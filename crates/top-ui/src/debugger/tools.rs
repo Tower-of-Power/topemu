@@ -4,13 +4,14 @@ mod a2600;
 mod beam;
 mod inspection;
 mod profile;
+mod render;
 mod search;
 use super::{Command, Debugger, View, hardware::Hardware};
 use egui::Ui;
 use top_host_api::{
-    A2600Debug, A2600EventsView, AddressSpace, BusIrqView, CdlFlags, CdlSummary, DebugCpu,
-    DebugError, DmaFifoView, FreezeEntry, MdAudioDebug, Probe, TraceLogView, TranscriptView,
-    VdpRasterView, WorkspaceCommand as Action,
+    A2600Debug, A2600EventsView, A2600RenderFrame, A2600RenderOptions, AddressSpace, BusIrqView,
+    CdlFlags, CdlSummary, DebugCpu, DebugError, DmaFifoView, FreezeEntry, MdAudioDebug, Probe,
+    TraceLogView, TranscriptView, VdpRasterView, WorkspaceCommand as Action,
 };
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,6 +35,8 @@ pub(super) enum Panel {
     Riot,
     /// The Atari 2600 event viewer.
     Events,
+    /// The Atari 2600 debug render.
+    Render,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -61,6 +64,8 @@ pub(super) enum Data {
         tracking: bool,
         view: Option<Box<A2600EventsView>>,
     },
+    /// An Atari 2600 probe on the debug render panel: its options and the frame.
+    A2600Render(A2600RenderOptions, Option<Box<A2600RenderFrame>>),
 }
 
 /// The panels a session offers. The Mega Drive family has all of them. Another machine
@@ -101,11 +106,20 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
     if probe.a2600_events_tracking().is_some() {
         panels.push(Panel::Events);
     }
+    if probe.a2600_render().is_some() {
+        panels.push(Panel::Render);
+    }
     panels
 }
 
 impl Request {
     pub(super) fn capture(self, probe: &dyn Probe) -> Option<Data> {
+        if self.panel == Panel::Render
+            && let Some(options) = probe.a2600_render()
+        {
+            let frame = probe.a2600_render_frame().ok().map(Box::new);
+            return Some(Data::A2600Render(options, frame));
+        }
         // The Atari 2600 chip pages read one snapshot of both chips.
         if matches!(
             self.panel,
@@ -120,7 +134,8 @@ impl Request {
             return None;
         }
         Some(match self.panel {
-            Panel::Cpu => Data::Cpu,
+            // The render panel exists only on an Atari 2600 probe, which answers above.
+            Panel::Cpu | Panel::Render => Data::Cpu,
             Panel::Search => Data::Search(
                 self.offset,
                 probe.memory_search_page(self.offset, search::PAGE).ok(),
@@ -168,6 +183,7 @@ pub(super) struct Tools {
     data: Option<Data>,
     hardware: Hardware,
     beam: beam::Beam,
+    render: render::Render,
     hot_pcs: bool,
     search: search::Search,
     inspection: inspection::Inspection,
@@ -225,6 +241,7 @@ impl Tools {
                 (Panel::Sound, "TIA sound"),
                 (Panel::Riot, "RIOT"),
                 (Panel::Events, "Events"),
+                (Panel::Render, "Debug render"),
                 (Panel::Audio, "Audio"),
                 (Panel::Profile, "Profiler"),
                 (Panel::Gdb, "GDB"),
@@ -315,6 +332,12 @@ impl Tools {
                     ui.label("Reading session…");
                 }
                 cmd
+            }
+            (Panel::Render, Data::A2600Render(options, frame)) => {
+                return self
+                    .render
+                    .show(ui, *options, frame.as_deref())
+                    .map(Command::Workspace);
             }
             (panel, Data::A2600(view)) => {
                 match view {

@@ -213,6 +213,21 @@ pub struct FieldPrefix {
     complete: bool,
 }
 
+impl FieldPrefix {
+    /// Colour codes retained so far. A parallel attribution arena indexes the
+    /// same way.
+    #[must_use]
+    pub const fn codes(&self) -> usize {
+        self.codes
+    }
+
+    /// Whether every span so far fit in the arenas.
+    #[must_use]
+    pub const fn complete(&self) -> bool {
+        self.complete
+    }
+}
+
 /// Session-lent arenas. A short arena marks the entire interval incomplete.
 /// Appending across a debugger stop coalesces the same spans as a single run.
 pub struct FieldWriter<'a> {

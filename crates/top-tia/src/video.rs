@@ -31,6 +31,25 @@ use top_state::Pod;
 pub const HBLANK: u32 = 1 << 16;
 pub const VBLANK: u32 = 1 << 17;
 
+/// Debug tags. A sink that answers `wants_palette` receives, before each colour
+/// span, a parallel span with one tag per colour clock: the six object sources
+/// that were lit (bit 0 P0, 1 P1, 2 M0, 3 M1, 4 BL, 5 PF) in the low bits, and
+/// [`TAG_PRIORITY`] or [`TAG_SCORE`] when CTRLPF reorders the playfield. The
+/// colour spans themselves are identical with or without tags.
+pub const TAG_SOURCES: u32 = 0x3f;
+/// CTRLPF bit 2 at the clock: playfield and ball above the players and missiles.
+pub const TAG_PRIORITY: u32 = 1 << 8;
+/// Score mode (CTRLPF bit 1 with bit 2 clear): the playfield takes a player's
+/// colour and beats player 1 and missile 1.
+pub const TAG_SCORE: u32 = 1 << 9;
+
+#[allow(clippy::cast_possible_truncation, reason = "six source bits")]
+fn tag(sources: usize, control: u8) -> u32 {
+    (sources as u32 & TAG_SOURCES)
+        | (u32::from(control & 4 != 0) * TAG_PRIORITY)
+        | (u32::from(control & 6 == 2) * TAG_SCORE)
+}
+
 // Write decodes and endpoints of contiguous register groups (§2).
 const NUSIZ0: u8 = 0x04;
 const NUSIZ1: u8 = 0x05;
@@ -464,7 +483,20 @@ impl Tia {
     }
 
     /// The picture half of a colour clock, after writes have taken effect.
+    #[inline]
     fn video(&mut self, rev: Revision) -> PixelCode {
+        self.video_with(rev).0
+    }
+
+    /// [`Self::video`] and the object sources of the clock (bit order of
+    /// [`TAG_SOURCES`]). The tagged run reads the sources; every other caller
+    /// drops them, and the inlined body is the one it had before.
+    #[allow(
+        clippy::inline_always,
+        reason = "the plain clock must compile to the body it had before the tags"
+    )]
+    #[inline(always)]
+    fn video_with(&mut self, rev: Revision) -> (PixelCode, usize) {
         let h = self.timing.h;
         let pos = self.timing.position();
         let accepted = self.motion(h, rev);
@@ -516,7 +548,7 @@ impl Tia {
         } else {
             u32::from(self.colour(sources, pos, rev))
         };
-        PixelCode((SourceId::Tia as u32) << 24 | code)
+        (PixelCode((SourceId::Tia as u32) << 24 | code), sources)
     }
 
     /// Ticks before an object decode, when no draw is live or moving.
@@ -788,7 +820,9 @@ impl Tia {
 
     /// Catch up a half-open interval of Md ticks through at most one line.
     /// The caller splits at a TIA access. It handles the final tick
-    /// separately for a bus strobe that can qualify a field.
+    /// separately for a bus strobe that can qualify a field. A sink that asks for
+    /// palette attribution gets the debug tags too (see [`TAG_SOURCES`]). That test
+    /// is the one cost the tags put on unarmed Play: a load and a branch per call.
     ///
     /// # Panics
     /// Panics if the interval crosses a line wrap.
@@ -800,6 +834,9 @@ impl Tia {
         rev: Revision,
         output: &mut impl FrameSink,
     ) -> Option<FieldBoundary> {
+        if output.wants_palette() {
+            return self.run_tagged(from, to, pending, rev, output);
+        }
         let period = u64::from(PERIOD);
         let clocks = to.div_ceil(period) - from.div_ceil(period);
         if clocks <= 16 {
@@ -807,6 +844,55 @@ impl Tia {
         } else {
             self.run_in::<64>(from, to, pending, rev, output)
         }
+    }
+
+    /// [`Self::run`] for a sink that wants the debug tags: one general clock at a
+    /// time, the one-clock reference of this module, so the pixels are the ones
+    /// `run` gives for the same cut. Each colour span is preceded by a parallel
+    /// span of tags (see [`TAG_SOURCES`]). Only a sink that asks for palette
+    /// attribution reaches it, so the normal path pays one test per call.
+    #[cold]
+    fn run_tagged(
+        &mut self,
+        from: u64,
+        to: u64,
+        mut pending: Option<(u8, u8)>,
+        rev: Revision,
+        output: &mut impl FrameSink,
+    ) -> Option<FieldBoundary> {
+        const N: usize = 16;
+        let mut codes = [PixelCode(0); N];
+        let mut tags = [PixelCode(0); N];
+        let mut count = 0;
+        let raster = self.timing.field_wraps;
+        let period = u64::from(PERIOD);
+        let mut at = from - from % period;
+        let mut start = from.div_ceil(period) * period;
+        let mut boundary = None;
+        while at < to {
+            if at >= from {
+                if count == N {
+                    emit(output, raster, start, &codes[..count], &tags[..count]);
+                    start = at;
+                    count = 0;
+                }
+                self.timing.start_clock(pending);
+                self.effects(pending.take(), rev);
+                let (code, sources) = self.video_with(rev);
+                codes[count] = code;
+                tags[count] = PixelCode(tag(sources, self.control));
+                count += 1;
+            }
+            at += period;
+            if at <= to {
+                boundary = self.timing.end_clock(at, None);
+                assert!(self.timing.h != 0 || at == to, "TIA run crossed line wrap");
+            }
+        }
+        if count != 0 {
+            emit(output, raster, start, &codes[..count], &tags[..count]);
+        }
+        boundary
     }
 
     fn run_in<const N: usize>(
@@ -875,6 +961,25 @@ impl Tia {
         }
         boundary
     }
+}
+
+/// One colour span and its parallel tags, in the order a tagging sink expects.
+fn emit(
+    output: &mut impl FrameSink,
+    raster: u16,
+    start: u64,
+    codes: &[PixelCode],
+    tags: &[PixelCode],
+) {
+    output.palette_span(tags);
+    output.span(
+        Span {
+            raster,
+            start,
+            period: PERIOD,
+        },
+        codes,
+    );
 }
 
 /// Catch-up bookkeeping for the lean path of `clock`.

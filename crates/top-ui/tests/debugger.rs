@@ -1915,3 +1915,55 @@ fn atari_event_viewer_shows_the_grid_the_list_and_the_budget() {
     assert_eq!(session.a2600_events_tracking(), Some(false));
     assert!(state.contains("Start capture"));
 }
+
+/// An Atari 2600 whose program lights playfield cells and then spins. No sync
+/// pulse: every field ends at the ceiling.
+fn a2600() -> top_session::A2600Session {
+    let mut rom = vec![0xea; 4096];
+    // LDA #$FF / STA PF1 / LDA #$1E / STA COLUPF / JMP $F008
+    let code = [
+        0xa9, 0xff, 0x85, 0x0e, 0xa9, 0x1e, 0x85, 0x08, 0x4c, 0x08, 0xf0,
+    ];
+    rom[..code.len()].copy_from_slice(&code);
+    rom[0xffc..0xffe].copy_from_slice(&0xf000_u16.to_le_bytes());
+    top_session::A2600Session::new(
+        top_session::A2600Settings::new(top_core::a2600::Config::default()),
+        rom.into(),
+        None,
+        std::num::NonZeroU64::MIN,
+    )
+    .unwrap()
+}
+
+/// Gallery case: `a2600_debug_render_panel_turns_the_render_on_and_paints_its_frame`
+/// dumps the panel before and after the frame arrives, then in the raw view.
+#[test]
+fn a2600_debug_render_panel_turns_the_render_on_and_paints_its_frame() {
+    let mut session = a2600();
+    let mut script = UiScript {
+        capture_view: true,
+        ..UiScript::default()
+    };
+    assert_eq!(run(&mut session), RunOutcome::FrameDone);
+    let initial = script.frame(&mut session, []);
+    let mut state = tool_click(&mut script, &mut session, &initial, "Debug render");
+    assert!(state.contains("Show the debug render"));
+    assert!(!state.contains("Picture window"));
+    assert!(!session.a2600_render().unwrap().enabled);
+    state = tool_click(&mut script, &mut session, &state, "Show the debug render");
+    assert!(session.a2600_render().unwrap().enabled);
+    assert!(state.contains("Run a field to see the frame."));
+    assert_eq!(run(&mut session), RunOutcome::FrameDone);
+    state = script.frame(&mut session, []);
+    assert!(state.contains("Picture window"));
+    assert!(!state.contains("Run a field to see the frame."));
+    assert!(session.a2600_render_frame().is_ok());
+    state = tool_click(&mut script, &mut session, &state, "Every colour clock");
+    assert!(session.a2600_render().unwrap().raw);
+    state = tool_click(&mut script, &mut session, &state, "PF");
+    assert!(!session.a2600_render().unwrap().visible[5]);
+    state = tool_click(&mut script, &mut session, &state, "Show the debug render");
+    assert!(!session.a2600_render().unwrap().enabled);
+    assert!(!state.contains("Picture window"));
+    assert!(!session.armed());
+}

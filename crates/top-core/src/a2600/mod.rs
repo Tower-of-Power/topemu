@@ -91,7 +91,7 @@ use top_bus::av::{
     Aperture, AudioSink, AvSink, Field, FieldCut, FieldInfo, FieldWriter, FrameSink, Parity,
     SourceId,
 };
-pub use top_tia::{HBLANK, Revision, VBLANK};
+pub use top_tia::{HBLANK, Revision, TAG_PRIORITY, TAG_SCORE, TAG_SOURCES, VBLANK};
 use top_tia::{Tia, TimingShell};
 
 pub use cart::Scheme;

@@ -59,6 +59,7 @@ mod debug;
 mod launch;
 mod palette_data;
 mod present;
+mod render;
 #[cfg(test)]
 mod tests;
 mod timeline;
@@ -66,6 +67,7 @@ mod timeline;
 pub use launch::{A2600Facts, a2600_settings};
 use present::{AutoCrop, Grid, Phosphor, Picture, WIDTH};
 pub use present::{Crop, Layout, Persistence, Window};
+use render::DebugRender;
 
 /// Stable option keys shared by the desktop and any other host.
 pub const A2600_PALETTE_KEY: &str = "a2600_palette";
@@ -114,6 +116,8 @@ const CLAIM_STANDARD: &str = "A forced television standard is a machine-altering
 const CLAIM_CHEATS: &str =
     "Cheats are machine-altering and are refused under Hardcore, Ranked and Verify.";
 const CLAIM_REVISION: &str = "Only the stock TIA revision can claim Hardcore, Ranked or Verify.";
+const CLAIM_RENDER: &str =
+    "The debug render is informed presentation and is refused under Hardcore, Ranked and Verify.";
 const CLAIM_BOOT_BANKS: &str = "Seeded boot banks randomise cartridge state and are refused under Hardcore, Ranked and Verify.";
 
 /// Devices a jack can host, in menu order: the stable controller code, the
@@ -416,6 +420,8 @@ pub struct A2600Session {
     cheats: top_cheats::Patches,
     /// Rules and steps of the debugger.
     debug: Box<crate::debug::a2600::A2600Debugger>,
+    /// The debug render, while it is on. A parallel observation frame.
+    render: Option<Box<DebugRender>>,
     /// The retained prefix of a field that a debugger stop interrupted.
     partial: Option<debug::Partial>,
     option_categories: Vec<OptionCategory>,
@@ -515,6 +521,7 @@ impl A2600Session {
             cheats_active: settings.patched_rom,
             cheats: top_cheats::Patches::new(),
             debug: Box::new(crate::debug::a2600::A2600Debugger::new()),
+            render: None,
             partial: None,
             option_categories,
             option_defs,
@@ -740,6 +747,9 @@ impl A2600Session {
         if self.settings.config.boot_banks == BootBanks::Seeded {
             return Err(DebugError::IntegrityOption(CLAIM_BOOT_BANKS));
         }
+        if self.render.is_some() {
+            return Err(DebugError::IntegrityOption(CLAIM_RENDER));
+        }
         if self.cold_boot_invalidated || self.cut().edge != 0 {
             return Err(DebugError::IntegrityRequiresColdBoot);
         }
@@ -893,6 +903,9 @@ impl A2600Session {
         self.auto_crop.discontinuity();
         self.prediction = None;
         self.grid_predicted = true;
+        if let Some(render) = &mut self.render {
+            render.invalidate();
+        }
         // A recording cannot span a load or rewind: its later cuts no longer
         // follow its earlier events.
         self.movie = None;
@@ -920,6 +933,7 @@ impl A2600Session {
             (&mut *self.recovery, &mut *self.equality),
             &mut self.arenas,
             (&mut self.pcm, ctl.audio.then_some(sink)),
+            self.render.as_mut().map(|render| &mut *render.tags),
             Time::md(horizon),
         ) {
             Ok(field) => field,
@@ -928,6 +942,9 @@ impl A2600Session {
         let info = crate::project_info(field.info);
         self.last_field = Some(info);
         let laid_out = self.grid.load(&field);
+        if let Some(render) = &mut self.render {
+            render.load(&field);
+        }
         self.grid_predicted = false;
         let vid2 = field.digest();
         self.complete_field(ctl, info, laid_out, vid2);
@@ -1124,6 +1141,7 @@ fn play_staged<'a, 'p>(
     (recovery, equality): (&mut Slot<Machine>, &mut Slot<Machine>),
     arenas: &'a mut Arenas,
     (pcm, live): (&'p mut Pcm, Option<&'p mut dyn AudioSink>),
+    tags: Option<&'p mut [PixelCode]>,
     horizon: Time,
 ) -> Result<Field<'a>, top_host_api::StopReason> {
     use top_core::RunOutcome::{DeviceStopped, Reached, UnknownHardware};
@@ -1133,6 +1151,8 @@ fn play_staged<'a, 'p>(
         video: FieldWriter::new(&mut arenas.lines, &mut arenas.spans, &mut arenas.codes),
         pcm,
         live,
+        tags,
+        pending: debug::PendingTags::default(),
     };
     let mut workspace = FrameWorkspace { recovery, equality };
     let run = system.run_frame_video(&mut Play, horizon, &mut workspace, &mut staged);
@@ -1542,6 +1562,9 @@ impl CoreSession for A2600Session {
         let mut enhancements = Vec::new();
         if self.settings.forced_standard || self.cheats_active {
             enhancements.push(EnhancementClass::MachineAltering);
+        }
+        if self.render.is_some() {
+            enhancements.push(EnhancementClass::InformedPresentation);
         }
         IntegrityReport {
             options: vec![

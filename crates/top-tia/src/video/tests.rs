@@ -355,6 +355,31 @@ impl FrameSink for Record {
     }
 }
 
+/// A sink that asks for tags. Its colour trace must equal the plain one.
+#[derive(Default)]
+struct Tagged {
+    codes: Record,
+    tags: Vec<u32>,
+    pending: Vec<u32>,
+}
+
+impl FrameSink for Tagged {
+    fn wants_palette(&self) -> bool {
+        true
+    }
+
+    fn palette_span(&mut self, codes: &[PixelCode]) {
+        assert!(self.pending.is_empty(), "a tag span with no colour span");
+        self.pending.extend(codes.iter().map(|code| code.0));
+    }
+
+    fn span(&mut self, span: Span, codes: &[PixelCode]) {
+        assert_eq!(self.pending.len(), codes.len());
+        self.tags.append(&mut self.pending);
+        self.codes.span(span, codes);
+    }
+}
+
 enum Run {
     Crossed,
     Done(Option<FieldBoundary>),
@@ -474,6 +499,18 @@ fn fuzz(seed: u64, trials: u64, check: bool, late_rsync: bool) -> u64 {
             let mut after = tia;
             let boundary = after.run(cursor, to, write, rev, &mut actual);
             if check {
+                let (mut again, mut tagged) = (tia, Tagged::default());
+                let tagged_boundary = again.run(cursor, to, write, rev, &mut tagged);
+                assert_eq!(tagged_boundary, outcome, "trial {trial} cut {cursor}..{to}");
+                assert_eq!(tagged.codes.0, trace.0, "trial {trial} cut {cursor}..{to}");
+                assert_eq!(again, want, "trial {trial} cut {cursor}..{to}");
+                assert_eq!(tagged.tags.len(), trace.0.len());
+                assert!(
+                    tagged
+                        .tags
+                        .iter()
+                        .all(|&tag| tag & !(TAG_SOURCES | TAG_PRIORITY | TAG_SCORE) == 0)
+                );
                 assert_eq!(boundary, outcome, "trial {trial} cut {cursor}..{to}");
                 assert_eq!(actual.0, trace.0, "trial {trial} cut {cursor}..{to}");
                 assert_eq!(after, want, "trial {trial} cut {cursor}..{to}");
@@ -506,4 +543,22 @@ fn a2600_run_matches_the_one_clock_loop_under_random_cuts() {
 #[test]
 fn a2600_run_output_is_stable_across_optimisation() {
     assert_eq!(fuzz(0x2600_0991, 600, false, false), 0xf200_a14f_773c_3d77);
+}
+
+#[test]
+fn a2600_tags_name_the_lit_sources_and_the_priority_bit() {
+    for (control, priority) in [(0, 0), (2, TAG_SCORE), (4, TAG_PRIORITY)] {
+        let mut tia = Tia::COLD;
+        tia.control = control;
+        tia.colours = [1, 2, 3, 4];
+        tia.pf = [0xf0, 0, 0];
+        let mut out = Tagged::default();
+        let to = u64::from(crate::LINE_TICKS);
+        tia.run(0, to, None, Revision::default(), &mut out);
+        assert_eq!(out.tags.len(), 228);
+        // The playfield starts at colour clock 68 and nothing else is lit.
+        assert!(out.tags[..68].iter().all(|&tag| tag & TAG_SOURCES == 0));
+        assert_eq!(out.tags[68], (1 << 5) | priority);
+        assert_eq!(out.tags[227] & TAG_SOURCES, 0);
+    }
 }
