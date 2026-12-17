@@ -985,7 +985,7 @@ use super::{
 };
 use crate::profile::{Hooks, Stage};
 use top_bus::{CycleKind, CycleReq, CycleStatus, Received, Receiving, Size, Transaction};
-use top_lspc::{Graphics, Lspc, PALETTE_BANK_BYTES};
+use top_lspc::{Graphics, Lanes, Lspc, PALETTE_BANK_BYTES};
 use top_state::{MemBlock, MemClass, MemId, pod_struct};
 use top_time::Time;
 
@@ -1700,7 +1700,17 @@ impl Memory {
                 self.video
                     .palette_word_write(addr, u16::from_be_bytes([hi, lo]));
             }
-            0x40_0000..=0x7f_ffff => self.video.palette_byte_write(addr, lo),
+            0x40_0000..=0x7f_ffff => {
+                // NGCD lane rule: the byte lands in the half chosen by A1 of the
+                // addressed word, the high half when clear (single-source (Geolith),
+                // U-0734). The shared palette store only takes the lane.
+                let (value, lanes) = if addr & 2 == 0 {
+                    (u16::from(lo) << 8, Lanes::HIGH)
+                } else {
+                    (u16::from(lo), Lanes::LOW)
+                };
+                self.video.palette_write(addr, value, lanes);
+            }
             0x80_0000..=0xbf_ffff => {
                 assert!(self.ram[CARD].set((addr >> 1) & (CARD_LEN - 1), lo));
             }

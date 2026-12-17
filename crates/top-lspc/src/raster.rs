@@ -1,19 +1,18 @@
 // SPDX-License-Identifier: MPL-2.0
+use crate::grid::BoardGrid;
 use top_state::pod_struct;
-use top_time::NgcdTimebase as Grid;
 
 pub const DOTS: usize = 384;
 pub const LINES: usize = 264;
 pub const FIRST_VISIBLE_LINE: usize = 24;
 pub const FIRST_VISIBLE_DOT: usize = 28;
 pub const FIELD_CUT_LINE: usize = 248;
-pub const LINE_SAMPLE: u64 = 1_146 * Grid::MASTER;
-pub const V_ADVANCE: u64 = 1_424 * Grid::MASTER;
-const LATCH: u64 = 58 * Grid::MASTER;
-const VBLANK: u64 = Grid::LINE + LATCH;
-const ANIMATION: u64 = 24 * Grid::LINE + LATCH;
-const FIRST_RENDER: u64 = 22 * Grid::LINE + LINE_SAMPLE;
-const LAST_RENDER: u64 = 263 * Grid::LINE + LINE_SAMPLE;
+/// The render and reload slot of the Neo Geo CD grid, in ticks. Other boards
+/// read [`BoardGrid::line_sample`].
+pub const LINE_SAMPLE: u64 = BoardGrid::NGCD.line_sample();
+/// The readable V advance of the Neo Geo CD grid, in ticks. Other boards read
+/// [`BoardGrid::v_advance`].
+pub const V_ADVANCE: u64 = BoardGrid::NGCD.v_advance();
 const WRAP_DOTS: u64 = 1 << 32;
 
 #[derive(Clone, Copy)]
@@ -37,117 +36,122 @@ pub struct Events {
 }
 
 impl Raster {
-    pub(crate) fn new(at: u64) -> Self {
+    pub(crate) fn new(grid: BoardGrid, at: u64) -> Self {
         Self {
             mode: 0,
             reload: 0,
-            expiry: deadline(at, WRAP_DOTS),
+            expiry: deadline(grid, at, WRAP_DOTS),
             animation: 0,
             divider: 0,
         }
     }
 
-    fn load(&mut self, at: u64) {
+    fn load(&mut self, grid: BoardGrid, at: u64) {
         let dots = if self.reload == 0 {
             WRAP_DOTS
         } else {
             u64::from(self.reload)
         };
-        self.expiry = deadline(at, dots);
+        self.expiry = deadline(grid, at, dots);
     }
 
-    pub(crate) fn mode_write(&mut self, at: u64, mode: u16) {
-        if self.mode & 0x40 == 0 && mode & 0x40 != 0 && readable_v(at) >= 0x1f0 {
-            self.load(at);
+    pub(crate) fn mode_write(&mut self, grid: BoardGrid, at: u64, mode: u16) {
+        if self.mode & 0x40 == 0 && mode & 0x40 != 0 && readable_v(grid, at) >= 0x1f0 {
+            self.load(grid, at);
         }
         self.mode = mode;
     }
 
-    pub(crate) fn mode_read(self, at: u64) -> u16 {
-        (readable_v(at) << 7) | u16::from(self.animation)
+    pub(crate) fn mode_read(self, grid: BoardGrid, at: u64) -> u16 {
+        (readable_v(grid, at) << 7) | u16::from(self.animation)
     }
 
     pub(crate) fn timer_high(&mut self, value: u16) {
         self.reload = (self.reload & 0xffff) | (u32::from(value) << 16);
     }
 
-    pub(crate) fn timer_low(&mut self, at: u64, value: u16) {
+    pub(crate) fn timer_low(&mut self, grid: BoardGrid, at: u64, value: u16) {
         self.reload = (self.reload & 0xffff_0000) | u32::from(value);
         if self.mode & 0x20 != 0 {
-            self.load(at);
+            self.load(grid, at);
         }
     }
 
-    pub(crate) fn next(self, from: u64, video_enabled: bool) -> u64 {
-        let mut next = field_slot(from, VBLANK)
-            .min(field_slot(from, ANIMATION))
+    pub(crate) fn next(self, grid: BoardGrid, from: u64, video_enabled: bool) -> u64 {
+        let mut next = field_slot(grid, from, grid.vblank_slot())
+            .min(field_slot(grid, from, grid.animation_slot()))
             .min(self.expiry);
         if self.mode & 0x40 != 0 {
-            next = next.min(field_slot(from, LINE_SAMPLE));
+            next = next.min(field_slot(grid, from, grid.line_sample()));
         }
         if video_enabled {
-            let phase = from % Grid::FIELD;
-            let candidate = phase.div_euclid(Grid::LINE) * Grid::LINE + LINE_SAMPLE;
-            let candidate = candidate + u64::from(candidate < phase) * Grid::LINE;
-            let render = if candidate <= LAST_RENDER {
-                from.saturating_add(candidate.max(FIRST_RENDER) - phase)
+            let phase = from % grid.field();
+            let candidate = phase.div_euclid(grid.line()) * grid.line() + grid.line_sample();
+            let candidate = candidate + u64::from(candidate < phase) * grid.line();
+            let render = if candidate <= grid.last_render() {
+                from.saturating_add(candidate.max(grid.first_render()) - phase)
             } else {
-                field_slot(from, FIRST_RENDER)
+                field_slot(grid, from, grid.first_render())
             };
             next = next.min(render);
         }
         next
     }
 
-    pub(crate) fn service<T>(&mut self, at: u64, timing_scope: impl FnOnce() -> T) -> Events {
-        let phase = at % Grid::FIELD;
+    pub(crate) fn service<T>(
+        &mut self,
+        grid: BoardGrid,
+        at: u64,
+        timing_scope: impl FnOnce() -> T,
+    ) -> Events {
+        let phase = at % grid.field();
         let expired = at == self.expiry;
-        let reload = phase == LINE_SAMPLE && self.mode & 0x40 != 0;
-        let _scope = (expired || reload || matches!(phase, ANIMATION | VBLANK)).then(timing_scope);
+        let reload = phase == grid.line_sample() && self.mode & 0x40 != 0;
+        let animation = phase == grid.animation_slot();
+        let vblank = phase == grid.vblank_slot();
+        let _scope = (expired || reload || animation || vblank).then(timing_scope);
         let timer = expired && self.mode & 0x10 != 0;
         if expired {
             if self.mode & 0x80 != 0 {
-                self.load(at);
+                self.load(grid, at);
             } else {
-                self.expiry = at.saturating_add(WRAP_DOTS * Grid::DOT);
+                self.expiry = at.saturating_add(WRAP_DOTS * grid.dot());
             }
         }
-        match phase {
-            LINE_SAMPLE if reload => self.load(at),
-            ANIMATION if self.divider == 0 => {
+        if reload {
+            self.load(grid, at);
+        } else if animation {
+            if self.divider == 0 {
                 self.animation = (self.animation + 1) & 7;
                 self.divider = self.mode.to_be_bytes()[0];
+            } else {
+                self.divider -= 1;
             }
-            ANIMATION => self.divider -= 1,
-            _ => {}
         }
-        Events {
-            timer,
-            vblank: phase == VBLANK,
-        }
+        Events { timer, vblank }
     }
 }
 
-fn deadline(at: u64, dots: u64) -> u64 {
-    (at - at % Grid::DOT).saturating_add(dots * Grid::DOT)
+fn deadline(grid: BoardGrid, at: u64, dots: u64) -> u64 {
+    (at - at % grid.dot()).saturating_add(dots * grid.dot())
 }
 
-fn field_slot(from: u64, offset: u64) -> u64 {
-    let phase = from % Grid::FIELD;
+fn field_slot(grid: BoardGrid, from: u64, offset: u64) -> u64 {
+    let phase = from % grid.field();
     from.saturating_add(if phase <= offset {
         offset - phase
     } else {
-        Grid::FIELD - phase + offset
+        grid.field() - phase + offset
     })
 }
 
-pub(crate) fn line(at: u64) -> usize {
-    usize::try_from((at / Grid::LINE + FIELD_CUT_LINE as u64) % LINES as u64)
+pub(crate) fn line(grid: BoardGrid, at: u64) -> usize {
+    usize::try_from((at / grid.line() + FIELD_CUT_LINE as u64) % LINES as u64)
         .expect("physical line")
 }
 
-fn readable_v(at: u64) -> u16 {
-    let next = line(at) + usize::from(at % Grid::LINE >= V_ADVANCE);
+fn readable_v(grid: BoardGrid, at: u64) -> u16 {
+    let next = line(grid, at) + usize::from(at % grid.line() >= grid.v_advance());
     0xf8 + u16::try_from(next % LINES).expect("physical line")
 }
 
@@ -163,10 +167,19 @@ pub struct Beam {
 }
 
 impl Beam {
+    /// The beam on the Neo Geo CD grid.
     #[must_use]
     pub fn at(at: u64) -> Self {
-        let h = ((at % Grid::LINE) / Grid::DOT) as usize;
-        let line = line(at);
+        Self::on(BoardGrid::NGCD, at)
+    }
+
+    /// The beam at `at` on a board's grid.
+    #[must_use]
+    pub fn on(grid: BoardGrid, at: u64) -> Self {
+        // A dot position within a line is below 384.
+        #[allow(clippy::cast_possible_truncation)]
+        let h = ((at % grid.line()) / grid.dot()) as usize;
+        let line = line(grid, at);
         let dac_line = (line + LINES - usize::from(h < 14)) % LINES;
         Self {
             h,

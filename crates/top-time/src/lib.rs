@@ -74,6 +74,32 @@ impl Time {
             edge,
         }
     }
+
+    /// The edge count of this time when it lies on `domain`'s grid.
+    ///
+    /// A chip bound to one board grid calls this before it changes state, so a
+    /// timestamp from another grid is rejected and never reinterpreted as a tick
+    /// count of the chip's own grid.
+    ///
+    /// # Errors
+    /// [`ForeignDomain`] when the time belongs to a different grid.
+    pub const fn edge_on(self, domain: DomainId) -> Result<u64, ForeignDomain> {
+        if self.domain as u8 == domain as u8 {
+            Ok(self.edge)
+        } else {
+            Err(ForeignDomain {
+                expected: domain,
+                found: self.domain,
+            })
+        }
+    }
+}
+
+/// A timestamp from a grid other than the one a chip is bound to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ForeignDomain {
+    pub expected: DomainId,
+    pub found: DomainId,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -821,5 +847,25 @@ mod ngcd_tests {
         assert!(catch_unwind(|| sega.align_after(&ngcd_clock, md)).is_err());
         assert!(catch_unwind(|| grid.align_up(&ngcd_clock, md)).is_err());
         assert!(catch_unwind(|| grid.align_after(&md_clock, ngcd)).is_err());
+    }
+
+    #[test]
+    fn edge_on_accepts_only_the_bound_grid() {
+        assert_eq!(Time::ngcd(7).edge_on(DomainId::Ngcd), Ok(7));
+        assert_eq!(Time::ngp(7).edge_on(DomainId::Ngp), Ok(7));
+        assert_eq!(
+            Time::md(7).edge_on(DomainId::Ngcd),
+            Err(ForeignDomain {
+                expected: DomainId::Ngcd,
+                found: DomainId::Md
+            })
+        );
+        assert_eq!(
+            Time::ngcd(7).edge_on(DomainId::Md),
+            Err(ForeignDomain {
+                expected: DomainId::Md,
+                found: DomainId::Ngcd
+            })
+        );
     }
 }

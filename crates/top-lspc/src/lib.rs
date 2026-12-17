@@ -786,6 +786,18 @@
 //!   Geolith phase for every board. MAME's origin is eight lines later and is a
 //!   recorded divergence, not a board property.
 //!
+//! **Implemented (I-NG-SHARE1, #872).** `BoardGrid` is the board input: the
+//! grid domain and the ticks per master clock. `Lspc::with_grid` builds the
+//! chip on it and `Lspc::new` is the CD profile, `BoardGrid::NGCD`. The slot
+//! labels are written once in `grid.rs` as master-clock counts, and the raster
+//! reads them through the grid. `BoardGrid::edge` and `BoardGrid::order` take a
+//! `Time` and reject a time of another grid, the second operand as well as the
+//! first, before a board acts on it. The chip's own methods take tick counts,
+//! so the board converts at its boundary. `Stateful::Config` is the grid, and
+//! the restore check that a timer deadline lies on a dot uses it, so a board
+//! state is validated on its own grid. Scalars, blocks and the chunk version
+//! are unchanged, so every CD file loads and saves byte for byte as before.
+//!
 //! ### 9.2 Board fetch adapters
 //!
 //! The CD profile passes the `Graphics` struct: fixed arrays of 4 MiB sprite RAM,
@@ -808,6 +820,19 @@
 //! The CD adapter keeps its 15-bit mask and its plane order inside itself. A
 //! cartridge adapter keeps the other policies of §9.3 and §9.4 inside itself.
 //! Chip code never branches on the board name.
+//!
+//! **Implemented (I-NG-SHARE1, #872).** The `Fetch` trait carries the three pure
+//! functions: `sprite_pen` takes the 20-bit tile number (auto-animation
+//! applied, SCB1 bits 7–4 as tile bits 19–16), the final row and the final
+//! column, `fix_pen` takes the 12-bit tile number of the map cell and the row
+//! and column inside the 8 by 8 tile, and `lookup` takes the shrink table and
+//! the row. `Graphics` is the CD adapter and keeps the 15-bit mask, the CD
+//! plane order and the 128 KiB fix store inside itself. The banked fix input
+//! (§9.4) widens `fix_pen` in I-NG-LSPC2. Palette word storage is `PaletteRam`:
+//! it takes a bank-qualified offset, a word and the `Lanes` to replace. The
+//! byte-lane choice is not in the chip. The CD board picks the lane by A1
+//! (`crates/top-core/src/ngcd/board.rs`), and a cartridge board picks its own
+//! (U-2476).
 //!
 //! ### 9.3 Cartridge sprite tile addressing
 //!
@@ -1078,7 +1103,8 @@
 //!
 //! - I-NG-SHARE1 (#872): the board-supplied grid and the three adapters of
 //!   §9.2. The CD adapter keeps the 15-bit mask and the 1, 0, 3, 2 arrangement and
-//!   the NGCD baselines stay identical.
+//!   the NGCD baselines stay identical. Done: `BoardGrid`, `Fetch` and
+//!   `PaletteRam`, with fixtures in `board_tests.rs` written in raw ticks.
 //! - I-NG-LSPC2 (#877): the cartridge sprite adapter (§9.3), the S and SFIX
 //!   adapter with the three bank types (§9.4) and fixtures of §9.9. Banking
 //!   parameters come from the recipe, never from the chip.
@@ -1242,6 +1268,9 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+mod fetch;
+mod grid;
+mod palette;
 mod raster;
 mod render;
 
@@ -1250,12 +1279,16 @@ mod board_tests;
 #[cfg(test)]
 mod tests;
 
+pub use fetch::Fetch;
+pub use grid::BoardGrid;
+pub use palette::{Lanes, PaletteRam};
 use raster::Raster;
 pub use raster::{
     Beam, DOTS, Events, FIELD_CUT_LINE, FIRST_VISIBLE_DOT, FIRST_VISIBLE_LINE, LINE_SAMPLE, LINES,
     V_ADVANCE,
 };
 use top_state::{MemBlock, MemClass, MemId, StateError, Stateful, pod_struct};
+#[cfg(test)]
 use top_time::NgcdTimebase as Grid;
 
 pub const WIDTH: usize = 320;
@@ -1268,15 +1301,43 @@ pub const PATH: [u8; 4] = *b"LSPC";
 const VRAM_BYTES: usize = 0x8800 * 2;
 const PIXEL_BYTES: usize = 4;
 const INDEX_MASK: u16 = 0x0fff;
+/// Byte offset of each pixel pair of a fix tile row in the CD fix store.
+const FIX_PAIRS: [usize; 4] = [0x10, 0x18, 0, 8];
 const BANK: u16 = 0x1000;
 const SHADOW: u16 = 0x2000;
 const ACTIVE: u16 = 0x4000;
 
 /// Borrowed graphics inputs. CD RAM stores bytes in CPU/upload order.
+///
+/// This is the Neo Geo CD fetch adapter (spec section 9.2). It keeps the CD
+/// choices inside itself: the 15-bit sprite tile number, the CD plane order
+/// and the fixed 128 KiB fix store addressed through 12 tile bits.
 pub struct Graphics<'a> {
     pub sprites: &'a [u8; SPRITE_BYTES],
     pub fix: &'a [u8; FIX_BYTES],
     pub zoom: &'a [u8; ZOOM_BYTES],
+}
+
+impl Fetch for Graphics<'_> {
+    fn sprite_pen(&self, tile: u32, row: usize, col: usize) -> u16 {
+        // CD has 15 tile-address bits. SCB1's upper tile bits have no effect.
+        let tile = (tile & 0x7fff) as usize;
+        let half = if col < 8 { 64 } else { 0 };
+        let offset = tile * 128 + half + row * 4;
+        let planes = &self.sprites[offset..offset + 4];
+        let bit = col & 7;
+        let plane = |index: usize| u16::from((planes[index] >> bit) & 1);
+        plane(1) | (plane(0) << 1) | (plane(3) << 2) | (plane(2) << 3)
+    }
+
+    fn fix_pen(&self, tile: u16, row: usize, col: usize) -> u16 {
+        let offset = usize::from(tile & 0x0fff) * 32 + FIX_PAIRS[col / 2 % 4] + row;
+        u16::from((self.fix[offset] >> (4 * (col % 2))) & 15)
+    }
+
+    fn lookup(&self, table: usize, row: usize) -> u8 {
+        self.zoom[table * 256 + row]
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1369,23 +1430,31 @@ pod_struct!(Scalars {
 });
 
 impl Scalars {
-    const fn timer_deadline_on_grid(&self) -> bool {
-        self.raster.expiry == u64::MAX || self.raster.expiry % Grid::DOT == 0
+    const fn timer_deadline_on_grid(&self, grid: BoardGrid) -> bool {
+        self.raster.expiry == u64::MAX || self.raster.expiry % grid.dot() == 0
     }
 
+    /// Whether the continuation is consistent with a cut on the Neo Geo CD grid.
     #[must_use]
     pub fn valid_at(self, cut: u64) -> bool {
+        self.valid_on(BoardGrid::NGCD, cut)
+    }
+
+    /// Whether the continuation is consistent with a cut on a board's grid.
+    #[must_use]
+    pub fn valid_on(self, grid: BoardGrid, cut: u64) -> bool {
         self.raster.expiry >= cut
-            && self.timer_deadline_on_grid()
+            && self.timer_deadline_on_grid(grid)
             && self.last_address.is_none_or(|at| at < cut)
             && self.last_write.is_none_or(|at| at < cut)
     }
 }
 
 pub struct Lspc {
+    grid: BoardGrid,
     state: Scalars,
     vram: MemBlock,
-    palette: MemBlock,
+    palette: PaletteRam,
     prepared: MemBlock,
     picture: MemBlock,
 }
@@ -1397,16 +1466,31 @@ impl Default for Lspc {
 }
 
 impl Lspc {
+    /// The chip on the Neo Geo CD grid.
     #[must_use]
     pub fn new() -> Self {
+        Self::with_grid(BoardGrid::NGCD)
+    }
+
+    /// The chip on a board's grid. Every tick count the chip takes or returns
+    /// is a count of that grid.
+    #[must_use]
+    pub fn with_grid(grid: BoardGrid) -> Self {
         let block = |key, len| MemBlock::new(MemId { path: PATH, key }, MemClass::Volatile, len);
         Self {
-            state: reset_scalars(0),
+            grid,
+            state: reset_scalars(grid, 0),
             vram: block(1, VRAM_BYTES),
-            palette: block(2, 2 * PALETTE_BANK_BYTES),
+            palette: PaletteRam::new(PATH),
             prepared: block(3, 2 * WIDTH * 2),
             picture: block(4, WIDTH * HEIGHT * PIXEL_BYTES),
         }
+    }
+
+    /// The grid this chip was built for.
+    #[must_use]
+    pub const fn grid(&self) -> BoardGrid {
+        self.grid
     }
 
     /// Reset the controls and discard in-flight prepared lines.
@@ -1415,7 +1499,7 @@ impl Lspc {
     /// # Panics
     /// If the internal line-buffer layout violates its fixed geometry.
     pub fn reset(&mut self, at: u64) {
-        self.state = reset_scalars(at);
+        self.state = reset_scalars(self.grid, at);
         assert!(self.prepared.fill(0, self.prepared.len(), 0));
     }
 
@@ -1434,7 +1518,7 @@ impl Lspc {
     /// retained picture. The horizontal reference uses the current palette.
     #[must_use]
     pub fn signal(&self, at: u64) -> (Beam, Signal) {
-        let beam = Beam::at(at);
+        let beam = Beam::on(self.grid, at);
         let x = beam.h.checked_sub(FIRST_VISIBLE_DOT);
         let y = beam.line.checked_sub(FIRST_VISIBLE_LINE);
         let signal = if beam.vblank || beam.vsync || beam.hsync {
@@ -1448,7 +1532,7 @@ impl Lspc {
             Signal::HorizontalReference(Pixel {
                 bank: self.state.bank,
                 index: 0,
-                word: read_word(self.palette.bytes(), self.bank_offset()),
+                word: self.palette.word(self.bank_offset()),
                 shadow: self.state.shadow,
             })
         };
@@ -1485,33 +1569,27 @@ impl Lspc {
         self.palette.bytes()
     }
 
-    /// Selects the write lane by the parity of the addressed word.
-    ///
-    /// # Panics
-    /// If the internal palette layout violates its fixed geometry.
-    pub fn palette_byte_write(&mut self, aperture_offset: usize, value: u8) {
-        let word = aperture_offset & (PALETTE_BANK_BYTES - 2);
-        let lane = (word >> 1) & 1;
-        assert!(self.palette.set(self.bank_offset() + word + lane, value));
+    /// Replace the selected lanes of one word through the selected CPU
+    /// aperture. The aperture offset mirrors every 8 KiB and a byte offset
+    /// inside a word addresses that word. The chip never chooses the lanes: a
+    /// byte write picks them in the board that calls this (by A1 on the Neo Geo
+    /// CD), and `value` carries the byte in the lane that is replaced.
+    pub fn palette_write(&mut self, aperture_offset: usize, value: u16, lanes: Lanes) {
+        self.palette.write(
+            self.bank_offset() + (aperture_offset & (PALETTE_BANK_BYTES - 2)),
+            value,
+            lanes,
+        );
     }
 
     /// Full-word write through the selected CPU aperture.
     pub fn palette_word_write(&mut self, aperture_offset: usize, value: u16) {
-        self.palette_dma_write(
-            self.bank_offset() + (aperture_offset & (PALETTE_BANK_BYTES - 2)),
-            value,
-        );
+        self.palette_write(aperture_offset, value, Lanes::BOTH);
     }
 
     /// Full-word write to a bank-qualified byte offset latched by the board DMA.
-    ///
-    /// # Panics
-    /// If the internal palette layout violates its fixed geometry.
     pub fn palette_dma_write(&mut self, bank_offset: usize, value: u16) {
-        assert!(
-            self.palette
-                .set16(bank_offset & (2 * PALETTE_BANK_BYTES - 2), value)
-        );
+        self.palette.write(bank_offset, value, Lanes::BOTH);
     }
 
     const fn bank_offset(&self) -> usize {
@@ -1522,7 +1600,10 @@ impl Lspc {
     pub fn port_read(&self, port: usize, at: u64) -> u16 {
         match port & 6 {
             4 => self.state.modulo,
-            6 => self.state.raster.mode_read(at),
+            6 => {
+                let raster = self.state.raster;
+                self.grid.specialized(|grid| raster.mode_read(grid, at))
+            }
             _ => self.vram_word(usize::from(self.state.address)),
         }
     }
@@ -1532,7 +1613,7 @@ impl Lspc {
     #[must_use]
     pub fn needs_immediate_vram(&self, port: usize, write: bool, value: u16, at: u64) -> bool {
         let within = |last: Option<u64>, cycles: u64| {
-            last.is_some_and(|last| at.saturating_sub(last) < cycles * 2 * Grid::MASTER)
+            last.is_some_and(|last| at.saturating_sub(last) < cycles * 2 * self.grid.master())
         };
         match (write, port) {
             (false, 0 | 2 | 8 | 10) => within(self.state.last_address, 16),
@@ -1568,9 +1649,9 @@ impl Lspc {
                 self.state.last_write = Some(at);
             }
             4 => self.state.modulo = value,
-            6 => self.state.raster.mode_write(at, value),
+            6 => self.state.raster.mode_write(self.grid, at, value),
             8 => self.state.raster.timer_high(value),
-            10 => self.state.raster.timer_low(at, value),
+            10 => self.state.raster.timer_low(self.grid, at, value),
             12 => return value,
             _ => {}
         }
@@ -1584,25 +1665,36 @@ impl Lspc {
 
     #[must_use]
     pub fn next(&self, from: u64) -> u64 {
-        self.state.raster.next(from, self.state.video_enabled)
+        let (raster, video_enabled) = (self.state.raster, self.state.video_enabled);
+        self.grid
+            .specialized(|grid| raster.next(grid, from, video_enabled))
     }
 
-    pub fn service(&mut self, at: u64, graphics: &Graphics<'_>) -> Events {
-        self.service_with_scopes(at, graphics, || (), || ())
+    pub fn service<F: Fetch + ?Sized>(&mut self, at: u64, fetch: &F) -> Events {
+        self.service_with_scopes(at, fetch, || (), || ())
     }
 
     /// Bracket raster events and scanline production at their due edges.
-    pub fn service_with_scopes<T, R>(
+    pub fn service_with_scopes<F: Fetch + ?Sized, T, R>(
         &mut self,
         at: u64,
-        graphics: &Graphics<'_>,
+        fetch: &F,
         timing_scope: impl FnOnce() -> T,
         render_scope: impl FnOnce() -> R,
     ) -> Events {
-        let events = self.state.raster.service(at, timing_scope);
-        if self.state.video_enabled && at % Grid::LINE == LINE_SAMPLE {
+        let grid = self.grid;
+        let raster = &mut self.state.raster;
+        let events = grid.specialized(|grid| raster.service(grid, at, timing_scope));
+        let render_line = if self.state.video_enabled {
+            grid.specialized(|grid| {
+                (at % grid.line() == grid.line_sample()).then(|| raster::line(grid, at))
+            })
+        } else {
+            None
+        };
+        if let Some(line) = render_line {
             let _scope = render_scope();
-            self.render_slot(raster::line(at), graphics);
+            self.render_slot(line, fetch);
         }
         events
     }
@@ -1616,9 +1708,9 @@ impl Lspc {
     }
 }
 
-fn reset_scalars(at: u64) -> Scalars {
+fn reset_scalars(grid: BoardGrid, at: u64) -> Scalars {
     Scalars {
-        raster: Raster::new(at),
+        raster: Raster::new(grid, at),
         address: 0,
         modulo: 0,
         last_address: None,
@@ -1638,12 +1730,12 @@ fn read_word(bytes: &[u8], at: usize) -> u16 {
 
 impl Stateful for Lspc {
     type Scalars = Scalars;
-    type Config = ();
+    type Config = BoardGrid;
     const CHUNK: [u8; 4] = *b"LSPC";
     const VERSION: u16 = 1;
 
-    fn config(&self) -> &() {
-        &()
+    fn config(&self) -> &BoardGrid {
+        &self.grid
     }
     fn save_scalars(&self, out: &mut Scalars) {
         *out = self.state;
@@ -1651,8 +1743,8 @@ impl Stateful for Lspc {
     fn load_scalars(&mut self, src: &Scalars) {
         self.state = *src;
     }
-    fn validate(s: &Scalars, (): &()) -> Result<(), StateError> {
-        if s.timer_deadline_on_grid() {
+    fn validate(s: &Scalars, grid: &BoardGrid) -> Result<(), StateError> {
+        if s.timer_deadline_on_grid(*grid) {
             Ok(())
         } else {
             Err(StateError::InvalidScalar)
@@ -1660,7 +1752,12 @@ impl Stateful for Lspc {
     }
 
     fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
-        for block in [&self.vram, &self.palette, &self.prepared, &self.picture] {
+        for block in [
+            &self.vram,
+            self.palette.block(),
+            &self.prepared,
+            &self.picture,
+        ] {
             f(block);
         }
     }
@@ -1668,7 +1765,7 @@ impl Stateful for Lspc {
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
         for block in [
             &mut self.vram,
-            &mut self.palette,
+            self.palette.block_mut(),
             &mut self.prepared,
             &mut self.picture,
         ] {

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! YM2610 ADPCM-A, OPNB spec §4.
+use super::PcmBus;
 use top_state::pod_struct;
 
 const ADDRESS_MASK: u32 = 0x0f_ffff;
@@ -51,7 +52,7 @@ impl Voice {
         self.step = 0;
     }
 
-    fn clock(&mut self, pcm: &[u8]) -> bool {
+    fn clock<P: PcmBus + ?Sized>(&mut self, pcm: &P) -> bool {
         if !self.active {
             self.predictor = 0;
             return false;
@@ -66,7 +67,7 @@ impl Voice {
                 return true;
             }
             self.byte = if self.address <= ADDRESS_MASK {
-                pcm.get(self.address as usize).copied().unwrap_or(0)
+                pcm.read_a(self.address)
             } else {
                 0
             };
@@ -161,7 +162,7 @@ impl Adpcm {
         self.flags &= !self.mask;
     }
 
-    pub(super) fn clock(&mut self, pcm: &[u8]) {
+    pub(super) fn clock<P: PcmBus + ?Sized>(&mut self, pcm: &P) {
         for (i, voice) in self.voices.iter_mut().enumerate() {
             if voice.clock(pcm) {
                 self.flags |= 1 << i;
@@ -197,21 +198,21 @@ mod tests {
             step: 48,
             ..Voice::RESET
         };
-        assert!(!voice.clock(&[0x7f]));
+        assert!(!voice.clock::<[u8]>(&[0x7f]));
         assert_eq!((voice.predictor, voice.step), (854, 48));
-        assert!(!voice.clock(&[0]));
+        assert!(!voice.clock::<[u8]>(&[0]));
         assert_eq!((voice.predictor, voice.step), (2040, 48));
 
         voice.start();
         voice.predictor = -2040;
         voice.step = 48;
-        assert!(!voice.clock(&[0xf7]));
+        assert!(!voice.clock::<[u8]>(&[0xf7]));
         assert_eq!((voice.predictor, voice.step), (-854, 48));
-        assert!(!voice.clock(&[0]));
+        assert!(!voice.clock::<[u8]>(&[0]));
         assert_eq!((voice.predictor, voice.step), (-2040, 48));
 
         voice.start();
-        assert!(!voice.clock(&[0]));
+        assert!(!voice.clock::<[u8]>(&[0]));
         assert_eq!((voice.predictor, voice.step), (2, 0));
     }
 
@@ -223,20 +224,20 @@ mod tests {
         };
         voice.start();
         for _ in 0..511 {
-            assert!(!voice.clock(&[0x11; 256]));
+            assert!(!voice.clock::<[u8]>(&[0x11; 256]));
         }
         voice.end = 0;
-        assert!(!voice.clock(&[])); // The second nibble was already latched.
-        assert!(voice.clock(&[]));
+        assert!(!voice.clock::<[u8]>(&[])); // The second nibble was already latched.
+        assert!(voice.clock::<[u8]>(&[]));
         voice.start = 0x1000;
         voice.end = 0x1000;
         voice.start();
-        assert!(!voice.clock(&[0x77; 256]));
+        assert!(!voice.clock::<[u8]>(&[0x77; 256]));
         assert_eq!(voice.predictor, 2); // Out-of-range resolves to a zero byte.
-        assert!(!voice.clock(&[]));
+        assert!(!voice.clock::<[u8]>(&[]));
         voice.start = 0;
         voice.start();
-        assert!(!voice.clock(&[0x70]));
+        assert!(!voice.clock::<[u8]>(&[0x70]));
         assert_eq!((voice.predictor, voice.step), (30, 9));
     }
 }
