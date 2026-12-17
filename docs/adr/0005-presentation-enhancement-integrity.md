@@ -132,6 +132,10 @@ the port, on every frame.
 
 ### 2.1 The rule
 
+For software-timed Atari 2600 rasters, [ADR-0020](0020-atari-2600-family.md#amendment-to-adr-0005-21)
+amends rules 1–3 to use a bounded, detected field end (`frame_cut = 2`).
+The same exclusive interval and output ownership rules apply.
+
 ```rust
 // top-core
 impl<C: Composition> System<C> {
@@ -197,8 +201,9 @@ contiguous in time with the picture that follows them.
 **The frame-cut convention is not machine behaviour.** By split invariance
 (ADR-0002 §5, guarantee 5) where the host cuts changes nothing the machine
 computes. It does change which cuts are hashed and where an input without
-a timestamp lands, so the convention has an id, `frame_cut = 1`, recorded
-in movies and in the netplay handshake.
+a timestamp lands, so movies and the netplay handshake record the
+convention as `frame_cut = 1` for prediction or `frame_cut = 2` for
+the Atari 2600 detector alone.
 
 ---
 
@@ -1016,8 +1021,9 @@ behaviour; HDR.
 - **Snapshot VRAM, or export only the winning pixel.** A mid-line rewrite
   changes the snapshot, and a replacement with a transparent subpixel
   needs the covered plane. Recording fetches keeps both.
-- **End the frame where the raster ends, found during the run.** That is a
-  cut chosen after the fact; `Play` cannot make one (§2).
+- **End the frame where the raster ends, found during the run.** `Play`
+  cannot choose a cut after passing it (§2). The Atari 2600 detects
+  the boundary one tick in advance ([ADR-0020](0020-atari-2600-family.md#amendment-to-adr-0005-21)).
 - **A floor instead of a prediction.** Target the earliest time the field
   edge could occur under *any* future write, and repeat until the edge is
   reached. Every frame stays aligned, at the price of several runs per
