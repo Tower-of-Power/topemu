@@ -31,9 +31,10 @@ See also [U-1332](U-1332-ngp-poweroff-retention-and-handshake.md) and [U-1333](U
 **RTC1 update (2026-12-17).** The provisional rule above is implemented in
 `top_ngp::rtc::Rtc` and wired in `top-core::ngp`: the alarm line is INT0 itself,
 driven on every `$90–9B` write and after each calendar second. A match during
-elapsed off time latches the line, so a retained alarm is already high at
-power-on and reaches the interrupt controller as a rising edge after the
-reset or boot. Whether the pin is a level or a rise at power-on is part of the
-open question. The tie row "RTC disarm against matching minute carry" holds
+elapsed off time latches the line, so a retained alarm holds INT0 high from
+power-on and across a reset. With `IIMC` at its reset value (level mode) that
+sets no pending request, and the firmware sees the level. A rising edge in
+edge mode requests as usual. Whether the pin is a level or a rise at power-on
+is part of the open question. The tie row "RTC disarm against matching minute carry" holds
 through the real write path: a write after the carry at the same tick leaves
 INT0 pending and the line low.

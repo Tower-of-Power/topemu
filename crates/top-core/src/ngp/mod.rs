@@ -928,7 +928,7 @@ impl System<Ngp> {
             assert!(memory.work.write(0, &profile.work));
             assert!(memory.shared.write(0, &profile.shared));
         }
-        // A latched alarm of the retained profile is already high at power-on.
+        // A latched alarm of the retained profile holds INT0 high at power-on.
         let mut mcu = Mcu::default();
         mcu.pin(Source::Int0, started.rtc.line());
         let machine = Machine {
@@ -1240,7 +1240,7 @@ impl Machine {
         self.cpu = Cpu::power_on(end.max(at.saturating_add(RESET_HOLD)), 4);
         self.mcu = Mcu::reset_at(at);
         self.mcu.power_pin(b.power, false);
-        // The battery domain keeps its alarm. A held line is a fresh edge after reset.
+        // The battery domain keeps its alarm, so a held line stays high across reset.
         self.mcu.pin(Source::Int0, self.rtc.line());
         self.off = Off::new();
         b.selects = board::Selects::new();

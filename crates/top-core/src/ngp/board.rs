@@ -360,7 +360,7 @@ impl<X: Exec> MainPort<'_, '_, X> {
                 b.io[4] = v;
                 self.off.b6(v, at, self.instruction_address >= 0xff_0000);
             }
-            0xb4..=0xb7 => b.io[a as usize - 0xb2] = v,
+            0xb4 | 0xb5 | 0xb7 => b.io[a as usize - 0xb2] = v,
             0xb9 => b.gate(self.mcu, self.sound, v, at),
             0xba => b.strobe(self.sound),
             0xbc => b.mailbox = v,

@@ -256,7 +256,10 @@ fn a_retained_profile_boots_with_its_ram_and_the_time_spent_off() {
     assert_eq!((b.ngp_peek(0x4010), b.ngp_peek(0x7010)), (0x77, 0x66));
     assert_eq!(calendar(&b), [0x24, 6, 0x15, 0x10, 0x30, 0x15, 3]);
     assert!(b.machine.sys.rtc.line(), "the alarm latched while off");
-    assert!(int0(&b), "the latched alarm is waiting for the BIOS");
+    // IIMC resets to level mode: the held line is visible to the firmware as a
+    // level and sets no pending request until an edge mode is selected.
+    assert!(b.machine.sys.mcu.level(Source::Int0));
+    assert!(!int0(&b));
     assert_eq!(b.ngp_boot_record()[..16], Inputs::host(SEED, 45).to_bytes());
 
     // Replay inputs are identity. Another elapsed time, seed or profile is

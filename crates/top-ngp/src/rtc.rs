@@ -306,7 +306,7 @@ impl Inputs {
         let mut out = [0; 16];
         out[0] = self.policy as u8;
         out[1..8].copy_from_slice(&self.seed);
-        out[8..].copy_from_slice(&self.off_seconds.to_be_bytes()[1..]);
+        out[8..].copy_from_slice(&self.off_seconds.to_be_bytes());
         out
     }
 }
@@ -346,9 +346,6 @@ pub struct Started {
 pub fn start(inputs: &Inputs, backup: Option<&Backup>) -> Result<Started, Refusal> {
     if !valid_seed(inputs.seed) {
         return Err(Refusal::Seed);
-    }
-    if inputs.off_seconds >= 1 << 56 {
-        return Err(Refusal::OffSeconds);
     }
     if inputs.off_seconds != 0 && (backup.is_none() || inputs.policy == Policy::Fixed) {
         return Err(Refusal::OffSeconds);
