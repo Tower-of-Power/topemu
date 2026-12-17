@@ -487,9 +487,11 @@ mod audio;
 mod board;
 mod debugger;
 mod mutation;
+mod shutdown;
 mod sound;
 mod state;
 mod video;
+pub use shutdown::Shutdown;
 pub use video::Frame;
 #[cfg(test)]
 mod tests;
@@ -510,11 +512,12 @@ pub use mutation::{
     NgpMemory, NgpMemoryChange, NgpMemoryWrite, NgpMutationError, NgpRegisterChange,
 };
 use sha2::{Digest, Sha256};
+use shutdown::{Off, OffState};
 use top_bus::Master;
 use top_cart::ngp::{Evidence, Flash, Profile, Timing, normalize, resolve};
 use top_ngp::TICKS_PER_SECOND;
 use top_ngp::rtc;
-pub use top_ngp::rtc::Rtc;
+pub use top_ngp::rtc::{Backup, Inputs, Policy, Rtc};
 use top_state::{MachineIdentity, StateError, Synced};
 use top_time::{DomainId, Time};
 use top_tlcs900::{Cpu, Stop};
@@ -527,7 +530,7 @@ pub use top_time::NgpTimebase;
 
 pub const BIOS_LEN: usize = 0x1_0000;
 const CAPACITY: usize = 32;
-const EPOCH: u32 = 6;
+const EPOCH: u32 = 7;
 const RESET_HOLD: u64 = 10 * top_tlcs900::period(4);
 static TABLE: ResourceTable =
     ResourceTable::exact::<2, { Resource::Global as usize + 1 }>(|seed| {
@@ -574,6 +577,8 @@ pub struct Machine {
     sound: Z80,
     board: Board,
     rtc: Rtc,
+    /// The BIOS off path (ADR-0019 Power and shutdown sequence).
+    off: Off,
     flash: Flash,
     memory: Memory,
     audio: Audio,
@@ -586,7 +591,8 @@ pub struct Config {
     bios: Box<[u8]>,
     cart: Box<[u8]>,
     synthetic: bool,
-    calendar: [u8; 7],
+    /// The applied RTC inputs and the initial profile (ADR-0019 IDEN).
+    boot: Boot,
     /// Resolved flash geometry and timing (ADR-0019 IDEN).
     profile: Profile,
     /// SHA-256 over the normalized per-select images.
@@ -600,6 +606,131 @@ pub struct Cartridge {
     pub timing: Timing,
 }
 
+/// The battery-backed console profile of one physical model (ADR-0019 D7):
+/// the opaque work and shared RAM and the RTC contents. No CPU registers,
+/// video RAM or program counter belong to it, and it never holds a host clock.
+/// The session persists it and hands it back at the next boot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConsoleProfile {
+    /// `$4000–6FFF`, 12 KiB.
+    pub work: Box<[u8]>,
+    /// `$7000–7FFF`, 4 KiB shared with the sound CPU.
+    pub shared: Box<[u8]>,
+    pub rtc: Backup,
+}
+
+impl ConsoleProfile {
+    pub const WORK_LEN: usize = 0x3000;
+    pub const SHARED_LEN: usize = 0x1000;
+    /// A profile with the right lengths and a consistent clock.
+    #[must_use]
+    pub fn valid(&self) -> bool {
+        self.work.len() == Self::WORK_LEN
+            && self.shared.len() == Self::SHARED_LEN
+            && self.rtc.valid()
+    }
+    /// SHA-256 over the lengths and bytes, sealed into the state identity so a
+    /// recording names the profile it started from.
+    #[must_use]
+    pub fn digest(&self) -> [u8; 32] {
+        let mut hash = Sha256::new();
+        hash.update(b"NPRF");
+        for part in [&self.work, &self.shared] {
+            hash.update((part.len() as u64).to_be_bytes());
+            hash.update(part);
+        }
+        hash.update(self.rtc.to_bytes());
+        hash.finalize().into()
+    }
+}
+
+/// What the session decides before the first tick: the RTC inputs and the
+/// retained profile, if the model has one. The machine never reads a clock.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Start {
+    pub rtc: Inputs,
+    pub profile: Option<ConsoleProfile>,
+}
+
+impl Start {
+    /// A virgin profile with the BOOTIO1 fixed calendar.
+    pub const FIXED: Self = Self {
+        rtc: Inputs::FIXED,
+        profile: None,
+    };
+}
+
+/// Why a boot was refused before any state existed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BootError {
+    /// The firmware image is not 64 KiB.
+    Firmware,
+    /// The cartridge image fits no flash profile.
+    Cartridge,
+    /// The RTC seed is not a valid calendar (`$91–97`, ADR-0019 D6).
+    Calendar,
+    /// Elapsed off time was given without a retained profile to advance, or
+    /// together with the fixed policy.
+    ElapsedTime,
+    /// The retained profile has the wrong sizes or an inconsistent clock.
+    Profile,
+    /// The composed state is invalid.
+    State(StateError),
+}
+
+impl From<StateError> for BootError {
+    fn from(error: StateError) -> Self {
+        Self::State(error)
+    }
+}
+
+/// The resolved RTC boot: inputs, the calendar and fractional phase they
+/// produced and the hash of the profile they started from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Boot {
+    inputs: Inputs,
+    phase: u32,
+    calendar: [u8; 7],
+    profile: [u8; 32],
+}
+
+impl Boot {
+    /// Resolve the session inputs against the retained profile.
+    fn resolve(start: &Start) -> Result<(Self, rtc::Started), BootError> {
+        if start.profile.as_ref().is_some_and(|p| !p.valid()) {
+            return Err(BootError::Profile);
+        }
+        let started =
+            rtc::start(&start.rtc, start.profile.as_ref().map(|p| &p.rtc)).map_err(|refusal| {
+                match refusal {
+                    rtc::Refusal::Seed => BootError::Calendar,
+                    rtc::Refusal::OffSeconds => BootError::ElapsedTime,
+                    rtc::Refusal::Backup => BootError::Profile,
+                }
+            })?;
+        let boot = Self {
+            inputs: start.rtc,
+            phase: started.phase,
+            calendar: started.calendar,
+            profile: start
+                .profile
+                .as_ref()
+                .map_or([0; 32], ConsoleProfile::digest),
+        };
+        Ok((boot, started))
+    }
+    /// Policy, seed, applied off seconds, start phase, start calendar and the
+    /// initial profile hash, as the identity records them.
+    fn bytes(&self) -> [u8; 59] {
+        let mut out = [0; 59];
+        out[..16].copy_from_slice(&self.inputs.to_bytes());
+        out[16..20].copy_from_slice(&self.phase.to_be_bytes());
+        out[20..27].copy_from_slice(&self.calendar);
+        out[27..].copy_from_slice(&self.profile);
+        out
+    }
+}
+
 impl Config {
     fn new(
         model: Model,
@@ -607,7 +738,7 @@ impl Config {
         cart: Box<[u8]>,
         profile: Profile,
         synthetic: bool,
-        calendar: [u8; 7],
+        boot: Boot,
     ) -> Self {
         let mut digest = Sha256::new();
         for image in normalize(&profile, &cart).iter().flatten() {
@@ -619,7 +750,7 @@ impl Config {
             bios,
             cart,
             synthetic,
-            calendar,
+            boot,
             profile,
             images: digest.finalize().into(),
         }
@@ -631,7 +762,7 @@ impl Config {
         let mut hash = Sha256::new();
         hash.update(b"NGP ");
         hash.update([self.model as u8, u8::from(self.synthetic), 1, 1, 1, 1]); // tie, cut, input and audio policies
-        hash.update(self.calendar);
+        hash.update(self.boot.bytes());
         hash.update(TICKS_PER_SECOND.to_be_bytes());
         hash.update(TABLE.fingerprint().to_be_bytes());
         hash.update(sha1::Sha1::digest(&self.bios));
@@ -681,67 +812,106 @@ impl System<Ngp> {
         let profile = resolve(&cart, Evidence::Auto, timing)
             .map_err(|_| StateError::Layout)?
             .profile;
+        let (boot, started) = Boot::resolve(&Start::FIXED).map_err(|_| StateError::Layout)?;
         Self::power_on_ngp(
-            Config::new(model, bios, cart, profile, true, rtc::FIXED),
+            Config::new(model, bios, cart, profile, true, boot),
+            &started,
+            None,
             instance,
         )
     }
 
-    /// Boot a resolved stock BIOS with a cartridge. The caller validates the
-    /// firmware role and SHA-1 in top-content and the cartridge header with
-    /// `top_cart::ngp::classify`. The flash profile follows Flash §2.
+    /// Boot a resolved stock BIOS with a cartridge and a fixed RTC seed. The
+    /// caller validates the firmware role and SHA-1 in top-content and the
+    /// cartridge header with `top_cart::ngp::classify`. The flash profile
+    /// follows Flash §2.
     /// # Errors
-    /// Rejects the wrong firmware length, an invalid seed, an image no
-    /// profile can hold or an invalid state layout.
+    /// See [`Self::ngp_boot`].
     pub fn ngp_cartridge(
         model: Model,
         bios: Box<[u8]>,
         cartridge: Cartridge,
         calendar: [u8; 7],
         instance: NonZeroU64,
-    ) -> Result<Self, StateError> {
-        if bios.len() != BIOS_LEN || !rtc::valid_seed(calendar) {
-            return Err(StateError::Layout);
-        }
-        let Cartridge {
-            image,
-            evidence,
-            timing,
-        } = cartridge;
-        let profile = resolve(&image, evidence, timing)
-            .map_err(|_| StateError::Layout)?
-            .profile;
-        Self::power_on_ngp(
-            Config::new(model, bios, image, profile, false, calendar),
-            instance,
-        )
+    ) -> Result<Self, BootError> {
+        let start = Start {
+            rtc: Inputs::fixed(calendar),
+            profile: None,
+        };
+        Self::ngp_boot(model, bios, Some(cartridge), &start, instance)
     }
 
     /// Boot a resolved stock BIOS without a cartridge, with a fixed RTC seed.
     /// The caller validates the firmware role and SHA-1 in top-content.
     /// Calendar bytes follow $91–97 (MCU §20).
     /// # Errors
-    /// Rejects the wrong firmware length, an invalid seed or an invalid state layout.
+    /// See [`Self::ngp_boot`].
     pub fn ngp_bios(
         model: Model,
         bios: Box<[u8]>,
         calendar: [u8; 7],
         instance: NonZeroU64,
-    ) -> Result<Self, StateError> {
-        if bios.len() != BIOS_LEN || !rtc::valid_seed(calendar) {
-            return Err(StateError::Layout);
-        }
-        let profile = Profile {
-            chips: [None, None],
-            timing: Timing::IMMEDIATE,
+    ) -> Result<Self, BootError> {
+        let start = Start {
+            rtc: Inputs::fixed(calendar),
+            profile: None,
         };
-        Self::power_on_ngp(
-            Config::new(model, bios, Box::default(), profile, false, calendar),
-            instance,
-        )
+        Self::ngp_boot(model, bios, None, &start, instance)
     }
 
-    fn power_on_ngp(config: Config, instance: NonZeroU64) -> Result<Self, StateError> {
+    /// Boot a resolved stock BIOS with or without a cartridge from the
+    /// session's RTC inputs and the retained console profile (ADR-0019 D6–D7).
+    /// The machine never reads a clock: the host date and the seconds spent off
+    /// arrive in `start`, and both are recorded in the state identity. The
+    /// profile is applied before the first tick.
+    /// # Errors
+    /// Rejects a firmware that is not 64 KiB, an image no flash profile can
+    /// hold, an invalid seed, elapsed time with nothing to advance, a malformed
+    /// retained profile or an invalid state layout.
+    pub fn ngp_boot(
+        model: Model,
+        bios: Box<[u8]>,
+        cartridge: Option<Cartridge>,
+        start: &Start,
+        instance: NonZeroU64,
+    ) -> Result<Self, BootError> {
+        if bios.len() != BIOS_LEN {
+            return Err(BootError::Firmware);
+        }
+        let (boot, started) = Boot::resolve(start)?;
+        let (profile, cart) = match cartridge {
+            Some(Cartridge {
+                image,
+                evidence,
+                timing,
+            }) => {
+                let profile = resolve(&image, evidence, timing)
+                    .map_err(|_| BootError::Cartridge)?
+                    .profile;
+                (profile, image)
+            }
+            None => (
+                Profile {
+                    chips: [None, None],
+                    timing: Timing::IMMEDIATE,
+                },
+                Box::default(),
+            ),
+        };
+        Ok(Self::power_on_ngp(
+            Config::new(model, bios, cart, profile, false, boot),
+            &started,
+            start.profile.as_ref(),
+            instance,
+        )?)
+    }
+
+    fn power_on_ngp(
+        config: Config,
+        started: &rtc::Started,
+        profile: Option<&ConsoleProfile>,
+        instance: NonZeroU64,
+    ) -> Result<Self, StateError> {
         let identity = MachineIdentity {
             fingerprint: config.fingerprint(),
             behaviour_epoch: EPOCH,
@@ -752,14 +922,24 @@ impl System<Ngp> {
             ],
             host_event_capacity: u16::try_from(CAPACITY).map_err(|_| StateError::Layout)?,
         };
+        let mut memory = Memory::new(&config.profile, &config.cart);
+        if let Some(profile) = profile {
+            // Applied before execution. The profile holds no CPU or video state.
+            assert!(memory.work.write(0, &profile.work));
+            assert!(memory.shared.write(0, &profile.shared));
+        }
+        // A latched alarm of the retained profile is already high at power-on.
+        let mut mcu = Mcu::default();
+        mcu.pin(Source::Int0, started.rtc.line());
         let machine = Machine {
             board: Board::new(),
-            rtc: Rtc::new(config.calendar),
+            rtc: started.rtc,
+            off: Off::new(),
             flash: Flash::default(),
-            memory: Memory::new(&config.profile, &config.cart),
+            memory,
             config,
             cpu: Cpu::power_on(RESET_HOLD, 4),
-            mcu: Mcu::default(),
+            mcu,
             sound: sound::fresh(0),
             audio: Audio::new(),
             frame: Frame::new(),
@@ -767,6 +947,41 @@ impl System<Ngp> {
         let mut synced = Synced::new(machine, instance, &identity)?;
         synced.set_cut(Time::ngp(0));
         Ok(Self::new(synced))
+    }
+
+    /// The console profile at the current cut: the work and shared RAM and the
+    /// battery RTC contents with the time already spent in the current second.
+    /// A session writes it only from a confirmed cut (ADR-0019 D7).
+    #[must_use]
+    pub fn ngp_console_profile(&self) -> ConsoleProfile {
+        let m = &self.machine.sys;
+        ConsoleProfile {
+            work: m.memory.work.bytes().into(),
+            shared: m.memory.shared.bytes().into(),
+            rtc: m.rtc.backup(self.cut().edge),
+        }
+    }
+
+    /// The RTC inputs and resolved start this machine booted from, as the
+    /// state identity, movies and replay headers record them: policy, seed,
+    /// applied off seconds, start phase, start calendar and initial profile hash.
+    #[must_use]
+    pub fn ngp_boot_record(&self) -> [u8; 59] {
+        self.machine.sys.config.boot.bytes()
+    }
+
+    /// The completed BIOS shutdown, once the BIOS wrote `$50` to `$B6` and
+    /// halted in STOP mode from powered-on operation. The session then
+    /// confirms the terminal cut and commits the profile and flash pair.
+    #[must_use]
+    pub fn ngp_shutdown(&self) -> Option<Shutdown> {
+        self.machine.sys.off.report()
+    }
+
+    /// The BIOS has written its `$05` wake marker and not yet shut down.
+    #[must_use]
+    pub fn ngp_powered_on(&self) -> bool {
+        self.machine.sys.off.on()
     }
 
     /// # Errors
@@ -947,6 +1162,9 @@ impl Machine {
                 Input::Power(down) => {
                     self.mcu.power_pin(down, self.board.io[1] & 4 != 0);
                     self.board.power = down;
+                    if down {
+                        self.off.press(at);
+                    }
                 }
                 Input::Reset => reset = true,
             }
@@ -965,6 +1183,7 @@ impl Machine {
         reset |= self.mcu.take_reset();
         if self.rtc.next == at {
             self.rtc.second();
+            self.mcu.pin(Source::Int0, self.rtc.line());
         }
         // After the samples above: a poll at the deadline tick still sees status.
         if self.flash.deadline().is_some_and(|due| due <= at) {
@@ -980,6 +1199,7 @@ impl Machine {
             instruction_address: 0,
             board: &mut self.board,
             rtc: &mut self.rtc,
+            off: &mut self.off,
             flash: &mut self.flash,
             profile: self.config.profile,
             memory: &mut self.memory,
@@ -1003,6 +1223,8 @@ impl Machine {
                 _ => {}
             }
         }
+        self.off
+            .observe(self.mcu.stopped(), self.cpu.registers().pc, at);
         self.step_sound(exec, at, pins, zdata);
         self.mcu
             .settle_wake(&mut self.cpu, at)
@@ -1018,6 +1240,9 @@ impl Machine {
         self.cpu = Cpu::power_on(end.max(at.saturating_add(RESET_HOLD)), 4);
         self.mcu = Mcu::reset_at(at);
         self.mcu.power_pin(b.power, false);
+        // The battery domain keeps its alarm. A held line is a fresh edge after reset.
+        self.mcu.pin(Source::Int0, self.rtc.line());
+        self.off = Off::new();
         b.selects = board::Selects::new();
         b.io = [0; 6];
         assert!(self.memory.video.write(0x7e2, &[0]));

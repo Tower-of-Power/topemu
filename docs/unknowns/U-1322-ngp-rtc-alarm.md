@@ -27,3 +27,13 @@ disarm, independently of acknowledgement and the port mux. Save the selected
 fields and alarm state separately from INT0 pending.
 
 See also [U-1332](U-1332-ngp-poweroff-retention-and-handshake.md) and [U-1333](U-1333-ngp-rtc-crystal-and-off-domain.md).
+
+**RTC1 update (2026-12-17).** The provisional rule above is implemented in
+`top_ngp::rtc::Rtc` and wired in `top-core::ngp`: the alarm line is INT0 itself,
+driven on every `$90–9B` write and after each calendar second. A match during
+elapsed off time latches the line, so a retained alarm is already high at
+power-on and reaches the interrupt controller as a rising edge after the
+reset or boot. Whether the pin is a level or a rise at power-on is part of the
+open question. The tie row "RTC disarm against matching minute carry" holds
+through the real write path: a write after the carry at the same tick leaves
+INT0 pending and the line low.

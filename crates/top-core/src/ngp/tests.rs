@@ -10,6 +10,8 @@ fn layout() {
             "4e464c41 1 {:016x}",
             top_state::file::layout::<top_cart::ngp::Flash>()
         ),
+        alloc::format!("4e525443 2 {:016x}", top_state::file::layout::<Rtc>()),
+        alloc::format!("4e53444e 1 {:016x}", top_state::file::layout::<OffState>()),
         alloc::format!(
             "54365738 1 {:016x}",
             top_state::file::layout::<top_psg::t6w28::T6w28State>()
@@ -27,6 +29,7 @@ extern crate std;
 mod audio_wiring;
 mod flash;
 mod mutation;
+mod rtc_profile;
 use crate::{Inspect, Play, Rewind, RunOutcome};
 use alloc::{vec, vec::Vec};
 use top_bus::{Apply, Class, Event, Flow, Observer, ProbeEvent, Reservation};
@@ -66,8 +69,26 @@ fn hello(model: Model) -> System<Ngp> {
     guest(model, &[0xf1, 0, 0x40, 0, 0xa5, 0x68, 0xfe])
 }
 
+/// The private firmware directory, or a printed skip line. ADR-0019 wants
+/// checks that need media reported as not run, never as passed.
+fn bios_dir(test: &str) -> Option<std::ffi::OsString> {
+    let dir = std::env::var_os("NGP_BIOS_DIR");
+    if dir.is_none() {
+        std::println!(
+            "SKIPPED {test}: NGP_BIOS_DIR is not set, private firmware checks were not run"
+        );
+    }
+    dir
+}
+
 /// The assembled reset stub with `program` placed at the cartridge entry.
 fn guest(model: Model, program: &[u8]) -> System<Ngp> {
+    let (bios, cart) = guest_media(program);
+    System::ngp_testboot(model, bios.into(), cart.into(), NonZeroU64::MIN).unwrap()
+}
+
+/// The paired reset stub and cartridge behind [`guest`].
+fn guest_media(program: &[u8]) -> (Vec<u8>, Vec<u8>) {
     let mut bios = vec![0xff; BIOS_LEN];
     let reset = [
         6, 7, 0x47, 0, 0x6c, 0, 0, 0x08, 0x3c, 0x20, 0x08, 0x3d, 0xff, 0x08, 0x3e, 0x80, 0x08,
@@ -83,7 +104,7 @@ fn guest(model: Model, program: &[u8]) -> System<Ngp> {
     cart[35] = 16;
     cart[36..48].copy_from_slice(b"TOPEMU HELLO");
     cart[64..64 + program.len()].copy_from_slice(program);
-    System::ngp_testboot(model, bios.into(), cart.into(), NonZeroU64::MIN).unwrap()
+    (bios, cart)
 }
 
 fn fixture(model: Model) -> System<Ngp> {
@@ -291,6 +312,7 @@ fn poke(s: &mut System<Ngp>, a: u32, v: u8) {
         exec: &mut exec,
         board: &mut m.board,
         rtc: &mut m.rtc,
+        off: &mut m.off,
         flash: &mut m.flash,
         profile: m.config.profile,
         model: m.config.model,
@@ -343,6 +365,7 @@ fn bus_read(s: &mut System<Ngp>, a: u32) -> u8 {
         exec: &mut exec,
         board: &mut m.board,
         rtc: &mut m.rtc,
+        off: &mut m.off,
         flash: &mut m.flash,
         profile: m.config.profile,
         model: m.config.model,
@@ -605,7 +628,7 @@ fn terminal_line_wrap_and_vblank_obey_exclusive_cuts() {
 // NGP_BIOS_DIR selects the two raw images. The default suite needs neither.
 #[test]
 fn stock_video() {
-    let Some(dir) = std::env::var_os("NGP_BIOS_DIR") else {
+    let Some(dir) = bios_dir("stock_video") else {
         return;
     };
     for (model, name, sha1, expected) in [
@@ -642,6 +665,13 @@ fn stock_video() {
         assert_eq!((cs.select(0x20_0000), cs.select(0x80_0000)), (0, 1));
         assert!(s.machine.sys.cpu.halted());
         assert_eq!(s.ngp_peek(0xb3), 4);
+        // Restore leg: the field-90 cut resumes in a fresh machine, with the
+        // queued Power events inside the snapshot, and meets the straight run.
+        let mut restored = boot();
+        restored
+            .load_ngp_positional(&snapshot(&s), &mut restored.state_scratch())
+            .unwrap();
+        assert_eq!(hash(&mut restored), hash(&mut s));
 
         let mut trace = Inspect::trace(Trace::default(), TableKind::Exact);
         let target = Time::ngp(121 * Grid::FIELD);
@@ -676,6 +706,8 @@ fn stock_video() {
         let mut straight = boot();
         run(&mut straight, target.edge);
         assert_eq!(hash(&mut s), hash(&mut straight));
+        run(&mut restored, target.edge);
+        assert_eq!(hash(&mut restored), hash(&mut straight));
         assert_eq!(hash(&mut s), expected, "{model:?}");
         std::println!("{model:?} {sha1} {expected:016x}");
     }
@@ -706,7 +738,7 @@ fn write_ppm(s: &System<Ngp>, path: &std::path::Path) {
 // the 160 x 152 frame as RGB bytes. NGP_FRAME_DIR optionally keeps a PPM.
 #[test]
 fn stock_setup_screen() {
-    let Some(dir) = std::env::var_os("NGP_BIOS_DIR") else {
+    let Some(dir) = bios_dir("stock_setup_screen") else {
         return;
     };
     for (model, name, expected) in [
@@ -1004,7 +1036,7 @@ fn rtc_seed_is_validated_and_binds_state_identity() {
     ] {
         let mut bad = leap;
         bad[field] = invalid;
-        assert!(matches!(boot(bad), Err(StateError::Layout)));
+        assert!(matches!(boot(bad), Err(BootError::Calendar)));
     }
     let mut s = boot(leap).unwrap();
     let other = boot(rtc::FIXED).unwrap();
@@ -1060,10 +1092,15 @@ fn rejects_future_shared_hold_without_a_grant() {
     assert_eq!(hash(&mut live), before);
 }
 
-#[test]
-fn hello_file_continues_from_tick_16384() {
-    // NGPC, fixed RTC, no input, saved from the assembled testboot pair at epoch 6.
-    let bytes = include_bytes!("../../tests/fixtures/ngp-hello-epoch-6.topstate");
+/// The checked-in File of the epoch-7 `hello` fixture, when it is present.
+fn epoch_7_fixture() -> Option<Vec<u8>> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/ngp-hello-epoch-7.topstate");
+    std::fs::read(path).ok()
+}
+
+/// Load `bytes` into a fresh `hello` and prove it continues like a straight run.
+fn assert_hello_file_continues(bytes: &[u8]) {
     let mut resumed = hello(Model::Ngpc);
     let mut scratch = resumed.state_scratch();
     let (_, chunks) = resumed.ngp_file_requirements(&mut scratch).unwrap();
@@ -1093,6 +1130,47 @@ fn hello_file_continues_from_tick_16384() {
     assert_eq!(hash(&mut resumed), hash(&mut straight));
 }
 
+/// The File bytes of the assembled `hello` pair at tick 16,384 (NGPC, fixed RTC).
+fn hello_file() -> Vec<u8> {
+    let mut s = hello(Model::Ngpc);
+    run(&mut s, 16_384);
+    let mut scratch = s.state_scratch();
+    let (len, _) = s.ngp_file_requirements(&mut scratch).unwrap();
+    let mut bytes = vec![0; len];
+    let used = s.save_ngp_file(&mut bytes, &mut scratch).unwrap();
+    bytes.truncate(used);
+    bytes
+}
+
+#[test]
+fn hello_file_continues_from_tick_16384() {
+    // Saved from this build, so the check holds in every epoch.
+    assert_hello_file_continues(&hello_file());
+}
+
+// The checked-in epoch-7 fixture proves later builds still read this File.
+// Regenerate with `NGP_WRITE_FIXTURE=1` on the `hello_file_fixture_writer`
+// test, then commit the bytes.
+#[test]
+fn hello_file_epoch_7_fixture_continues() {
+    let Some(bytes) = epoch_7_fixture() else {
+        std::println!("SKIPPED hello_file_epoch_7_fixture_continues: fixture not generated yet");
+        return;
+    };
+    assert_hello_file_continues(&bytes);
+}
+
+#[test]
+fn hello_file_fixture_writer() {
+    if std::env::var_os("NGP_WRITE_FIXTURE").is_none() {
+        std::println!("SKIPPED hello_file_fixture_writer: NGP_WRITE_FIXTURE is not set");
+        return;
+    }
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/ngp-hello-epoch-7.topstate");
+    std::fs::write(path, hello_file()).unwrap();
+}
+
 // Boot audio of both stock World BIOSes (U-1356). Same Power hold as
 // `stock_video`, two A presses of six fields each at fields 330 and 390 (the
 // language prompt and the step after it), then 480 fields in 60-field cuts.
@@ -1100,7 +1178,7 @@ fn hello_file_continues_from_tick_16384() {
 // `i16` left/right.
 #[test]
 fn stock_boot_sound() {
-    let Some(dir) = std::env::var_os("NGP_BIOS_DIR") else {
+    let Some(dir) = bios_dir("stock_boot_sound") else {
         return;
     };
     for (model, name, sha1, first, peak, expected) in [

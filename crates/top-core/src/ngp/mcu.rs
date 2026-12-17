@@ -752,6 +752,16 @@ impl Mcu {
     pub fn gated_halt(&self) -> bool {
         self.wdmod & 0x0c != 0
     }
+    /// The clocks are gated in STOP mode (`WDMOD` HALTM = 01).
+    #[must_use]
+    pub(super) fn stopped(&self) -> bool {
+        self.gated && self.wdmod & 0x0c == 4
+    }
+    /// The level of an input pin, `true` for high.
+    #[must_use]
+    pub(super) fn level(&self, src: Source) -> bool {
+        self.irq.pins & (1 << src as u8) != 0
+    }
     #[must_use]
     pub fn sample(&mut self) -> Offer {
         self.irq.sample()
