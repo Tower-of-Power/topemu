@@ -470,6 +470,22 @@ pub(super) struct Chip {
     tone: Tone,
 }
 
+impl Chip {
+    /// What hovering the chip says. Pointer users have no screen reader to
+    /// read the description, so the tooltip carries it (#218). A chip
+    /// drawn with its short text also names its full label first. Nothing
+    /// is shown when the tooltip would only repeat the visible text.
+    fn hover_text(&self) -> Option<String> {
+        let same = self.description == self.label;
+        match (&self.short, same) {
+            (Some(_), true) => Some(self.label.clone()),
+            (Some(_), false) => Some(format!("{}\n{}", self.label, self.description)),
+            (None, true) => None,
+            (None, false) => Some(self.description.clone()),
+        }
+    }
+}
+
 /// Mounted disc and MD+ pack chips; MD+ warnings use the warning tone.
 fn media_chips(out: &mut Vec<Chip>, status: &ShellStatus<'_>) {
     if let Some(disc) = status.cd {
@@ -600,9 +616,9 @@ pub(super) fn show(ui: &mut Ui, lines: Vec<Vec<Placed>>) {
     for line in lines {
         ui.horizontal(|ui| {
             for Placed { chip, laid } in line {
-                let label = laid.show(ui, &chip.label);
-                if chip.short.is_some() {
-                    label.clone().on_hover_text(&chip.label);
+                let mut label = laid.show(ui, &chip.label);
+                if let Some(text) = chip.hover_text() {
+                    label = label.on_hover_text(text);
                 }
                 ui.ctx().accesskit_node_builder(label.id, |node| {
                     node.set_description(chip.description);
@@ -659,5 +675,93 @@ mod mdplus_tests {
             assert_eq!(chip.description, reading.detail);
             assert_eq!(matches!(chip.tone, Tone::Warning), warning);
         }
+    }
+}
+
+#[cfg(test)]
+mod hover_tests {
+    use super::*;
+    use egui::{Context, Event, Pos2, RawInput, Rect, accesskit};
+
+    fn hacks_chip() -> Chip {
+        let mut out = Vec::new();
+        hacks(&mut out, &[("H-001", "First"), ("H-002", "Second")]);
+        out.remove(0)
+    }
+
+    #[test]
+    fn hover_text_carries_the_description_and_the_hidden_full_label() {
+        let mut chip = hacks_chip();
+        let hover = chip.hover_text().unwrap();
+        assert_eq!(hover, chip.description);
+        assert!(hover.contains("H-001 First, H-002 Second"));
+
+        chip.short = Some("H".into());
+        assert_eq!(
+            chip.hover_text().unwrap(),
+            format!("Hacks\n{}", chip.description)
+        );
+
+        let scan = scan_chip("Scanning 3 of 9");
+        assert_eq!(scan.hover_text(), None);
+        let shortened = Chip {
+            short: Some("Scan".into()),
+            ..scan_chip("Scanning 3 of 9")
+        };
+        assert_eq!(shortened.hover_text().as_deref(), Some("Scanning 3 of 9"));
+    }
+
+    /// Runs one headless pass of the status bar and returns its tree.
+    fn pass(ctx: &Context, time: f64, events: Vec<Event>) -> accesskit::TreeUpdate {
+        let mut output = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(800., 200.))),
+                time: Some(time),
+                focused: true,
+                events,
+                ..RawInput::default()
+            },
+            |ui| {
+                let (lines, _) = lines(ui, vec![hacks_chip()], 800., egui::Margin::ZERO);
+                show(ui, lines);
+            },
+        );
+        output.textures_delta.clear();
+        output.platform_output.accesskit_update.unwrap()
+    }
+
+    #[test]
+    fn hovering_a_chip_shows_its_description_and_keeps_it_for_screen_readers() {
+        let ctx = Context::default();
+        crate::install_fonts(&ctx);
+        ctx.enable_accesskit();
+        let description = hacks_chip().description;
+        let first = pass(&ctx, 0., Vec::new());
+        let (_, node) = first
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label().or(node.value()) == Some("Hacks"))
+            .expect("the chip is in the tree");
+        assert_eq!(node.description(), Some(description.as_str()));
+        let r = node.bounds().unwrap();
+        #[allow(clippy::cast_possible_truncation)]
+        let centre = Pos2::new(
+            f64::midpoint(r.x0, r.x1) as f32,
+            f64::midpoint(r.y0, r.y1) as f32,
+        );
+        let says = |tree: &accesskit::TreeUpdate| {
+            tree.nodes
+                .iter()
+                .any(|(_, node)| node.label().or(node.value()) == Some(description.as_str()))
+        };
+        assert!(!says(&first), "no tooltip before hovering");
+        let mut tree = pass(&ctx, 0.1, vec![Event::PointerMoved(centre)]);
+        for frame in 2..20 {
+            if says(&tree) {
+                break;
+            }
+            tree = pass(&ctx, f64::from(frame) * 0.1, Vec::new());
+        }
+        assert!(says(&tree), "hovering shows the description as a tooltip");
     }
 }
