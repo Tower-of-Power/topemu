@@ -98,3 +98,6 @@
 # Mega EverDrive PRO board and standalone Exact continuation
 5850524f 1 4a46d76063c08138
 5850524c 1 e4118ee1f57ce08a
+
+# TLCS-900/H standalone CPU and continuation (ADR-0019)
+54394820 1 bc3f48d5b64a2e69

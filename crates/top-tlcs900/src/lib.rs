@@ -22,7 +22,7 @@
 //! Unless qualified, hardware statements below are `official` (Toshiba or
 //! SNK). Timing decomposition and sample placement identified as conventions
 //! are proposed test contracts. The companion `docs/specs/ngp/tlcs900h.extract.json`
-//! is the per-form encoding and timing table. This crate contains no engine.
+//! is the per-form encoding and timing table. The engine uses those local states.
 //!
 //! # Register / port map
 //!
@@ -513,3 +513,234 @@
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss
+)]
+
+mod actions;
+mod engine;
+mod state;
+mod tables;
+pub use engine::*;
+pub use state::*;
+use tables::Act;
+
+const MASK: u32 = 0xff_ffff;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode {
+    Base,
+    Short,
+    Extended,
+    Ind,
+    Disp8,
+    Abs8,
+    Abs16,
+    Abs24,
+    ExtInd,
+    Disp16,
+    Index8,
+    Index16,
+    Pre,
+    Post,
+    Ldar,
+}
+#[derive(Clone, Copy)]
+struct Prefix {
+    space: usize,
+    mode: Mode,
+    bytes: u8,
+    window: u8,
+    digest: u64,
+}
+impl Prefix {
+    const BASE: Self = Self {
+        space: 0,
+        mode: Mode::Base,
+        bytes: 0,
+        window: 0,
+        digest: tables::DECODE_DIGEST,
+    };
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Operand {
+    None,
+    Short,
+    Reg,
+    Pair,
+    Wide,
+    Control,
+    A,
+    Wa,
+    Flags,
+    Alt,
+    Status,
+    Mem,
+    Address,
+    Direct,
+    Fixed,
+    Pointer,
+    Dest,
+    Source,
+    Literal,
+    Small,
+    Nibble,
+    Condition,
+    Rel8,
+    Rel16,
+    Abs,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Path {
+    Normal,
+    Branch,
+    Element,
+    Mask,
+    Index,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Op {
+    Window(u8),
+    Shift(u8),
+    Read(u8),
+    Write(u8),
+    De,
+    Hl,
+    Push(u8),
+    Pop(u8),
+    PushPc,
+    PopPc,
+    PushSr,
+    PopSr,
+    Vector,
+    Reset,
+    Idle,
+    Redirect,
+    Halt,
+}
+struct Form {
+    act: Act,
+    mnemonic: &'static str,
+    left: Operand,
+    right: Operand,
+    width: u8,
+    inline: u8,
+    path: Path,
+    body: &'static [Op],
+    other: &'static [Op],
+}
+
+fn lookup(prefix: Prefix, opcode: u8) -> Option<&'static (u8, Form)> {
+    let id = tables::DISPATCH[prefix.space][usize::from(opcode)];
+    tables::FORMS.get(usize::from(id.checked_sub(1)?))
+}
+fn short(n: u8, width: u8) -> u8 {
+    let n = n & 7;
+    if width == 1 {
+        0xe0 + (n / 2) * 4 + (n ^ 1) % 2
+    } else {
+        0xe0 + n * 4
+    }
+}
+fn mask(w: u8) -> u32 {
+    match w {
+        1 => 255,
+        2 => 65535,
+        _ => u32::MAX,
+    }
+}
+fn sx(x: u32, w: u8) -> u32 {
+    match w {
+        1 => x as i8 as u32,
+        2 => x as i16 as u32,
+        _ => x,
+    }
+}
+#[derive(Clone, Copy)]
+struct Instruction<'a> {
+    bytes: &'a [u8; 10],
+    prefix: Prefix,
+    form: &'static Form,
+}
+impl Instruction<'_> {
+    fn opcode(self) -> u8 {
+        self.bytes[usize::from(self.prefix.bytes)]
+    }
+    fn imm(self) -> u32 {
+        let i = usize::from(self.prefix.bytes) + 1;
+        let b = self.bytes;
+        u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]])
+            & match self.form.inline {
+                0 => 0,
+                1 => 255,
+                2 => 65535,
+                3 => MASK,
+                _ => u32::MAX,
+            }
+    }
+    fn reg(self, operand: Operand) -> u8 {
+        let w = self.form.width;
+        match operand {
+            Operand::Reg | Operand::Wide => {
+                if self.prefix.mode == Mode::Extended {
+                    self.bytes[1]
+                } else {
+                    short(self.bytes[0], w)
+                }
+            }
+            Operand::Pair | Operand::Short => short(self.opcode(), w),
+            Operand::Pointer => short(self.bytes[0], 4),
+            Operand::Dest | Operand::Source => {
+                let src = if self.bytes[0] & 7 == 5 { 0xf4 } else { 0xec };
+                if operand == Operand::Dest {
+                    src - 4
+                } else {
+                    src
+                }
+            }
+            _ => 0xe0,
+        }
+    }
+    fn small(self) -> u8 {
+        if matches!(self.form.act, Act::Ei | Act::Ldf) {
+            self.imm() as u8 & 7
+        } else {
+            self.opcode() & 7
+        }
+    }
+}
+
+/// Inspect the opcode without executing it or fetching through a bus.
+/// Returns the mnemonic and complete byte count. Incomplete input returns
+/// `None`. For INTUNDEF, the count ends at the rejected byte.
+#[must_use]
+pub fn decode(input: &[u8]) -> Option<(&'static str, usize)> {
+    let (instruction, len) = decode_form(input)?;
+    let name = instruction.map_or("INTUNDEF", |(_, form)| {
+        if form.act == Act::Ei && input[1] & 7 == 7 {
+            "DI"
+        } else {
+            form.mnemonic
+        }
+    });
+    Some((name, len))
+}
+type Decoded = Option<(Prefix, &'static Form)>;
+fn decode_form(input: &[u8]) -> Option<(Decoded, usize)> {
+    let lead = *input.first()?;
+    let mut id = tables::LEAD[usize::from(lead)];
+    if id == 255 {
+        id = tables::selector(lead, *input.get(1)?);
+        if id == 0 {
+            return Some((None, 2));
+        }
+    }
+    let prefix = tables::PREFIXES[usize::from(id)];
+    let n = usize::from(prefix.bytes);
+    let Some((_, form)) = lookup(prefix, *input.get(n)?) else {
+        return Some((None, n + 1));
+    };
+    let len = n + 1 + usize::from(form.inline);
+    (input.len() >= len).then_some((Some((prefix, form)), len))
+}
