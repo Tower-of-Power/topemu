@@ -151,3 +151,6 @@
 
 # Atari 2600 TIA audio channels and the 48 kHz mixer (ADR-0020, I-TIA2).
 41323653 1 10c02799fe524ee1
+
+# Atari 2600 DPC chip state: fetchers, music oscillator and random-number generator (ADR-0020, I-DPC).
+41323643 5 da389b39e4cde986
