@@ -61,6 +61,7 @@ impl Latches {
                     && (self.flags & FLAG != 0) == (self.seg[0] != 0)
                     && (self.flags & FLAG != 0 || self.mark == 0),
             ),
+            Scheme::Ar => Some(self.valid_supercharger(banks)),
             Scheme::Cm => Some(
                 single
                     && idle

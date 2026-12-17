@@ -431,6 +431,9 @@ pub enum HostEventKind {
         port: u32,
         word: u16,
     },
+    /// Press a key of the cassette deck at the event tick: the Atari 2600
+    /// Supercharger's tape. Movies and netplay record it like any other input.
+    AtariTape(TapeKey),
     Reset(ResetKind),
     DiscEjected(bool),
     DiscIndex(u32),
@@ -519,6 +522,53 @@ pub trait MediaControl {
     /// # Errors
     /// Returns an error if selection is refused or the index is invalid.
     fn set_image_index(&mut self, index: u32) -> Result<(), ControlError>;
+
+    /// The cassette deck, for a family whose cartridge reads a tape. Other
+    /// families have none.
+    fn tape(&self) -> Option<TapeStatus> {
+        None
+    }
+
+    /// Press a deck key at the current cut, as a timestamped input.
+    ///
+    /// # Errors
+    /// `Unsupported` without a deck, `Refused` for a key the tape or the
+    /// session cannot take now, such as a cue to a load that does not exist.
+    fn tape_key(&mut self, _key: TapeKey) -> Result<(), ControlError> {
+        Err(ControlError::Unsupported)
+    }
+}
+
+/// A key of a cassette deck.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TapeKey {
+    Play,
+    Stop,
+    /// Stop and return to the start of the tape.
+    Rewind,
+    /// Stop and go to the start of the load at this position in file order.
+    /// Several loads on one tape may share a header ID, so the position, not
+    /// the ID, selects.
+    Cue(u32),
+}
+
+/// A cassette deck at one instant.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TapeStatus {
+    pub loads: u32,
+    /// The load the tape was last cued to.
+    pub selected: u32,
+    pub playing: bool,
+    /// Sample under the head.
+    pub position: u64,
+    pub length: u64,
+    /// Samples per second.
+    pub rate: u32,
+    /// Times the guest has entered its loader, wrapping. A change asks the
+    /// host to offer the next load.
+    pub cues: u16,
+    /// The load ID the guest asked for when it last entered the loader.
+    pub requested_id: u8,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
