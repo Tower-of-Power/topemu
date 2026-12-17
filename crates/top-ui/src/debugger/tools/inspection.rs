@@ -61,6 +61,11 @@ fn cpus(ui: &mut Ui, selected: &mut TraceCpuMask, supported: TraceCpuMask) {
         ui.label("TLCS-900/H");
         return;
     }
+    if supported == TraceCpuMask::M6507 {
+        *selected = supported;
+        ui.label("6507");
+        return;
+    }
     // The Pocket has a TLCS-900/H and a Z80 sound CPU. The Mega Drive family has a 68000.
     let options = if supported.contains(TraceCpuMask::TLCS900H) {
         [
@@ -190,15 +195,17 @@ impl Inspection {
     }
 
     fn memory(&mut self, ui: &mut Ui, probe: &dyn Probe) -> Option<Action> {
+        let editable = probe.editable_spaces();
         let space = self.space.get_or_insert(AddressSpace(3));
+        if !editable.contains(space) {
+            *space = *editable.first()?;
+        }
         ui.horizontal_wrapped(|ui| {
             ComboBox::from_label("Storage")
                 .selected_text(name(probe, *space))
                 .show_ui(ui, |ui| {
-                    for &(id, label) in probe.address_spaces() {
-                        if (3..=8).contains(&id.0) && probe.memory_len(id).is_some() {
-                            ui.selectable_value(space, id, label);
-                        }
+                    for &id in &editable {
+                        ui.selectable_value(space, id, name(probe, id));
                     }
                 });
             field(ui, "Offset", &mut self.offset, 82.);
@@ -320,6 +327,7 @@ impl Inspection {
                 action = Some(Action::Trace(Some(self.trace)));
             }
         });
+        let mos = supported == TraceCpuMask::M6507;
         let height = ui.text_style_height(&TextStyle::Monospace);
         ScrollArea::both()
             .id_salt("trace records")
@@ -327,22 +335,34 @@ impl Inspection {
             .show_rows(ui, height, log.entries.len(), |ui, range| {
                 for index in range {
                     let entry = &log.entries[log.entries.len() - 1 - index];
-                    let cpu = if entry.source == SourceId(1) {
-                        Cpu::M68k
-                    } else {
-                        Cpu::Z80
-                    };
                     let raw = entry.instruction_bytes();
-                    let instruction = decode(cpu, entry.pc, raw)
-                        .map_or_else(|| hex(raw), |line| line.instruction);
+                    let (name, instruction) = if mos {
+                        // The 6507 shares a source number with the 68000, so the probe says.
+                        let line = u16::try_from(entry.pc)
+                            .ok()
+                            .and_then(|pc| top_probe::mos6502::decode(pc, raw));
+                        (
+                            "6507",
+                            line.map_or_else(|| hex(raw), |row| row.text.clone()),
+                        )
+                    } else {
+                        let cpu = if entry.source == SourceId(1) {
+                            Cpu::M68k
+                        } else {
+                            Cpu::Z80
+                        };
+                        (
+                            cpu_name(entry.source),
+                            decode(cpu, entry.pc, raw)
+                                .map_or_else(|| hex(raw), |line| line.instruction),
+                        )
+                    };
                     let regs = entry
                         .registers
                         .map_or_else(String::new, |r| format!("  {}", register_summary(r)));
                     ui.monospace(format!(
-                        "{:>12}  {:5}  ${:06X}  {instruction}{regs}",
-                        entry.cut.edge,
-                        cpu_name(entry.source),
-                        entry.pc
+                        "{:>12}  {name:5}  ${:06X}  {instruction}{regs}",
+                        entry.cut.edge, entry.pc
                     ));
                 }
             });
@@ -374,7 +394,12 @@ impl Inspection {
         }
         ui.horizontal_wrapped(|ui| {
             ui.add_enabled_ui(summary.config.is_none(), |ui| {
-                cpus(ui, &mut self.cdl.cpus, TraceCpuMask::BOTH);
+                let supported = if probe.trace_cpus() == TraceCpuMask::M6507 {
+                    TraceCpuMask::M6507
+                } else {
+                    TraceCpuMask::BOTH
+                };
+                cpus(ui, &mut self.cdl.cpus, supported);
             });
             if summary.config.is_some() {
                 if ui.button("Stop and discard").clicked() {
@@ -405,8 +430,13 @@ impl Inspection {
         if let Some((id, start, flags)) =
             page.filter(|(id, start, _)| Some((*id, *start)) == self.cdl_request())
         {
+            let cpus = if probe.trace_cpus() == TraceCpuMask::M6507 {
+                ""
+            } else {
+                ", 6 68000, Z Z80"
+            };
             ui.label(format!(
-                "{} · C code, O operand, R read, W write, M modified, 6 68000, Z Z80",
+                "{} · C code, O operand, R read, W write, M modified{cpus}",
                 name(probe, *id)
             ));
             for (i, chunk) in flags.chunks(8).enumerate() {
@@ -484,6 +514,9 @@ fn register_summary(registers: top_host_api::TraceRegisters) -> String {
             im,
         },
         TraceRegisters::Tlcs900h { sr, f_alt, .. } => return format!("SR={sr:04X} F'={f_alt:02X}"),
+        TraceRegisters::Mos6502 { a, x, y, s, p } => {
+            return format!("A={a:02X} X={x:02X} Y={y:02X} S={s:02X} P={p:02X}");
+        }
     };
     format_registers(&snapshot)
 }

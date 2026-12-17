@@ -3,7 +3,7 @@
 
 - System — `neogeo`
 - Impact — medium
-- Source keys and contract — S-NG-MVS `crates/top-core/src/neogeo/slots.rs` slot-switch contract and quirks 1–6, issue #845, M-NG plan
+- Source keys and contract — S-NG-MVS `crates/top-neogeo/src/slots.rs` slot-switch contract and quirks 1–6, issue #845, M-NG plan
 
 ## Question
 

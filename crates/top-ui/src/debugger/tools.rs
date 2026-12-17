@@ -14,7 +14,7 @@ use top_host_api::{
 };
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
-enum Panel {
+pub(super) enum Panel {
     #[default]
     Cpu,
     Search,
@@ -27,7 +27,7 @@ enum Panel {
     Profile,
     Audio,
     Gdb,
-    /// The Atari 2600 panels, one snapshot of both chips.
+    /// The Atari 2600 chip pages, one snapshot of both chips.
     Objects,
     Collisions,
     Sound,
@@ -35,16 +35,6 @@ enum Panel {
     /// The Atari 2600 debug render.
     Render,
 }
-
-/// The panels of an Atari 2600 session. The CPU page is the shared one.
-const A2600_PANELS: [(Panel, &str); 6] = [
-    (Panel::Cpu, "CPU"),
-    (Panel::Objects, "TIA objects"),
-    (Panel::Collisions, "Collisions"),
-    (Panel::Sound, "TIA sound"),
-    (Panel::Riot, "RIOT"),
-    (Panel::Render, "Debug render"),
-];
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Request {
@@ -63,6 +53,7 @@ pub(super) enum Data {
     Bus(Option<Box<BusIrqView>>),
     Raster(Option<VdpRasterView>),
     Profile(Option<Box<top_host_api::MdProfilerView>>),
+    A2600Profile(Option<Box<top_host_api::A2600ProfilerView>>),
     Audio(Option<Box<MdAudioDebug>>),
     Gdb,
     A2600(Result<Box<A2600Debug>, DebugError>),
@@ -70,21 +61,68 @@ pub(super) enum Data {
     A2600Render(A2600RenderOptions, Option<Box<A2600RenderFrame>>),
 }
 
+/// The panels a session offers. The Mega Drive family has all of them. Another machine
+/// offers the panels its probe answers for, which is what keeps a panel without data off
+/// the selector.
+pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
+    if probe.dma_fifo_tracking().is_some() {
+        return vec![
+            Panel::Cpu,
+            Panel::Edits,
+            Panel::Search,
+            Panel::Trace,
+            Panel::Cdl,
+            Panel::Dma,
+            Panel::Bus,
+            Panel::Raster,
+            Panel::Audio,
+            Panel::Profile,
+            Panel::Gdb,
+        ];
+    }
+    let mut panels = vec![Panel::Cpu];
+    if probe.mutation_transcript().is_some() {
+        panels.extend([Panel::Edits, Panel::Search]);
+    }
+    if !probe.trace_cpus().is_empty() {
+        panels.push(Panel::Trace);
+    }
+    if probe.cdl_summary().is_ok() {
+        panels.push(Panel::Cdl);
+    }
+    if probe.a2600_profiler_enabled().is_some() {
+        panels.push(Panel::Profile);
+    }
+    if !matches!(probe.a2600_view(), Err(DebugError::Unsupported)) {
+        panels.extend([Panel::Objects, Panel::Collisions, Panel::Sound, Panel::Riot]);
+    }
+    if probe.a2600_render().is_some() {
+        panels.push(Panel::Render);
+    }
+    panels
+}
+
 impl Request {
     pub(super) fn capture(self, probe: &dyn Probe) -> Option<Data> {
-        // An Atari 2600 session offers its own panels, whatever the Mega Drive
-        // ones would answer.
         if self.panel == Panel::Render
             && let Some(options) = probe.a2600_render()
         {
             let frame = probe.a2600_render_frame().ok().map(Box::new);
             return Some(Data::A2600Render(options, frame));
         }
-        match probe.a2600_view() {
-            Err(DebugError::Unsupported) => {}
-            view => return Some(Data::A2600(view.map(Box::new))),
+        // The Atari 2600 chip pages read one snapshot of both chips.
+        if matches!(
+            self.panel,
+            Panel::Objects | Panel::Collisions | Panel::Sound | Panel::Riot
+        ) {
+            return match probe.a2600_view() {
+                Err(DebugError::Unsupported) => None,
+                view => Some(Data::A2600(view.map(Box::new))),
+            };
         }
-        probe.dma_fifo_tracking()?;
+        if probe.dma_fifo_tracking().is_none() && !panels(probe).contains(&self.panel) {
+            return None;
+        }
         Some(match self.panel {
             // The render panel exists only on an Atari 2600 probe, which answers above.
             Panel::Cpu | Panel::Render => Data::Cpu,
@@ -108,6 +146,9 @@ impl Request {
             Panel::Dma => Data::Dma(probe.dma_fifo_view().ok()),
             Panel::Bus => Data::Bus(probe.bus_irq_view().ok().map(Box::new)),
             Panel::Raster => Data::Raster(probe.vdp_raster_view().ok()),
+            Panel::Profile if probe.a2600_profiler_enabled().is_some() => {
+                Data::A2600Profile(probe.a2600_profiler_view().ok().map(Box::new))
+            }
             Panel::Profile => Data::Profile(probe.md_profiler_view().ok().map(Box::new)),
             Panel::Audio => Data::Audio(probe.md_audio_view().ok().map(Box::new)),
             Panel::Gdb => Data::Gdb,
@@ -119,6 +160,8 @@ impl Request {
 #[derive(Default)]
 pub(super) struct Tools {
     panel: Panel,
+    /// The panels the session supports, as the last view reported them.
+    panels: Vec<Panel>,
     data: Option<Data>,
     hardware: Hardware,
     render: render::Render,
@@ -134,6 +177,7 @@ impl Debugger {
     /// Move the requested data out of the incoming view without cloning histories.
     pub fn accept_tools(&mut self, view: &mut View) {
         self.tools.data = view.tools.take();
+        self.tools.panels = core::mem::take(&mut view.tool_panels);
     }
 
     pub fn clear_tools(&mut self) {
@@ -160,13 +204,8 @@ impl Tools {
         if self.data.is_none() {
             return false;
         }
-        if matches!(self.data, Some(Data::A2600(_) | Data::A2600Render(..))) {
-            ui.horizontal_wrapped(|ui| {
-                for (panel, name) in A2600_PANELS {
-                    ui.selectable_value(&mut self.panel, panel, name);
-                }
-            });
-            return self.panel != Panel::Cpu;
+        if !self.panels.contains(&self.panel) {
+            self.panel = Panel::Cpu;
         }
         ui.horizontal_wrapped(|ui| {
             for (panel, name) in [
@@ -178,11 +217,18 @@ impl Tools {
                 (Panel::Dma, "DMA / FIFO"),
                 (Panel::Bus, "Bus / IRQ"),
                 (Panel::Raster, "Raster"),
+                (Panel::Objects, "TIA objects"),
+                (Panel::Collisions, "Collisions"),
+                (Panel::Sound, "TIA sound"),
+                (Panel::Riot, "RIOT"),
+                (Panel::Render, "Debug render"),
                 (Panel::Audio, "Audio"),
                 (Panel::Profile, "Profiler"),
                 (Panel::Gdb, "GDB"),
             ] {
-                ui.selectable_value(&mut self.panel, panel, name);
+                if self.panels.contains(&panel) {
+                    ui.selectable_value(&mut self.panel, panel, name);
+                }
             }
         });
         self.panel != Panel::Cpu
@@ -232,6 +278,13 @@ impl Tools {
                 }
                 None
             }
+            (Panel::Profile, Data::A2600Profile(view)) => {
+                let cmd = tracking(ui, view.is_some(), Action::Profiler, Action::ClearProfile);
+                if let Some(view) = view {
+                    profile::show_a2600(ui, cpu, view, &mut self.hot_pcs);
+                }
+                cmd
+            }
             (Panel::Search, Data::Search(offset, page)) => {
                 self.search.show(ui, probe, running, *offset, page.as_ref())
             }
@@ -256,7 +309,6 @@ impl Tools {
                         Panel::Collisions => a2600::collisions(ui, view),
                         Panel::Sound => a2600::sound(ui, view),
                         Panel::Riot => a2600::riot(ui, view),
-                        // The CPU page is the shared one and never reaches here.
                         _ => {}
                     },
                     Err(_) => {

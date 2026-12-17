@@ -935,3 +935,50 @@ fn reset_supersedes_a_held_fetch_and_drains_a_granted_write() {
         check::<M6502>(cpu.proposal().unwrap(), step(0x0202, DiscardedOpcode, 0));
     }
 }
+
+#[test]
+fn registers_poke_only_between_instructions() {
+    let mut cpu = Cpu::<M6507>::new(Registers {
+        pc: 0x1000,
+        a: 1,
+        x: 2,
+        y: 3,
+        s: 0xfd,
+        p: 0,
+    });
+    assert!(cpu.debug_between_instructions());
+    cpu.debug_poke(DebugRegister::A, 0x80).unwrap();
+    cpu.debug_poke(DebugRegister::P, 0xff).unwrap();
+    assert_eq!(cpu.registers().a, 0x80);
+    // Only the six live flags survive, as a pull from the stack leaves them.
+    assert_eq!(cpu.registers().p, 0xcf);
+    assert_eq!(DebugRegister::P.masked(0xff), Ok(0xcf));
+    assert_eq!(
+        cpu.debug_poke(DebugRegister::X, 0x100),
+        Err(DebugPokeError::InvalidTarget)
+    );
+    assert_eq!(
+        cpu.debug_poke(DebugRegister::Pc, 0x1_0000),
+        Err(DebugPokeError::InvalidTarget)
+    );
+    // A granted fetch reads its address when it strobes, so a PC poke redirects it.
+    let request = cpu.proposal().unwrap();
+    cpu.grant(request.id, 0, Timing::timed(1, 0, 3)).unwrap();
+    assert!(cpu.debug_between_instructions());
+    cpu.debug_poke(DebugRegister::Pc, 0x2000).unwrap();
+    assert_eq!(cpu.in_flight().unwrap().0.logical_address, 0x2000);
+    cpu.sample(request.id, 0, Lines::default()).unwrap();
+    cpu.effect(request.id, 1, |proposal| {
+        assert_eq!(proposal.logical_address, 0x2000);
+        0xa9
+    })
+    .unwrap();
+    cpu.complete(request.id, 3).unwrap();
+    // The operand fetch of `LDA #` is inside an instruction.
+    assert!(!cpu.debug_between_instructions());
+    assert_eq!(
+        cpu.debug_poke(DebugRegister::A, 1),
+        Err(DebugPokeError::Unavailable)
+    );
+    assert_eq!(cpu.registers().a, 0x80);
+}

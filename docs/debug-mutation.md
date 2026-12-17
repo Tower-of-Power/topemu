@@ -712,6 +712,84 @@ deferred matches, drops the instruction-stop location and the call history gap m
 therefore gone, so the next run may report the stop site at the cut again, as §2.1 states
 for the Mega Drive.
 
+### 4.4 The 6507 (Atari 2600)
+
+Status: design choices for M-A26 DBG-5 (#404). The code is `crates/top-6502/src/cpu.rs`
+(`Cpu::debug_poke`), `crates/top-core/src/a2600/mutation.rs` (admitted primitives) and
+`crates/top-session/src/debug/a2600_edit.rs` (transcript, undo, freezes, search, last
+writer). Nothing here is hardware evidence. §§2, 5 and 6 apply, with these differences:
+the A2600 session gates on its integrity claim (`Refused` while one is held, and opening the
+debugger leaves it), `outside_writes` is `A2600Session::outside_writes`, and the write barrier
+is `MemBlock::write` on RIOT RAM and cartridge RAM.
+
+**Writable views.**
+
+| Space | Storage | Size | Writable |
+|---|---|---|---|
+| `RAM` (physical) | the 128 bytes of RIOT RAM, logical `$0080..=$00FF` and mirrors | 128 B | Yes, raw bytes |
+| `CART_RAM` (physical) | the cartridge's RAM in bank order | 0 to many KiB | Yes, raw bytes; absent on most cartridges (`InvalidTarget`) |
+| `BUS` (logical, 16 bits decoded on 13) | resolved side-effect-free to `RAM` | 64 KiB | Yes, only bytes that resolve to RIOT RAM |
+| `ROM`, `TIA_WRITES`, `RIOT` | the cartridge image, the write shadow, the RIOT registers | | No (`Refused`) |
+
+A logical byte that resolves to the TIA, the RIOT registers or the cartridge window is
+refused, and one such byte refuses the whole range. Those are ports and hotspots, and a
+poke would invent a bus effect. Cartridge RAM sits behind write ports that differ by
+scheme, so it is edited through its own view. A range past a view, two writes of one
+batch that overlap, an address at or above `$10000` and more than 4096 bytes are
+`InvalidTarget`. The 6507 has no prefetch queue, so an edit of the byte an instruction is
+about to fetch needs no patch: the fetch reads storage when its cycle strobes.
+
+**Registers.** The pokable names are those of the register projection: `PC`, `A`, `X`,
+`Y`, `S` and `P`. `PC` takes up to `$FFFF` and the others up to `$FF`, and a wider value is
+`InvalidTarget`. `P` keeps the six live flags `N V D I Z C`, as a pull from the stack does
+(`value & $CF`), and the masked value is what is compared for the no-op rule.
+
+**Admission table.** A register changes only where no instruction work depends on it. The
+core keeps the decoded operand, the effective address and the read-modify-write result in
+latches that derive from the registers.
+
+| Position | Register pokes |
+|---|---|
+| Between two instructions, the next opcode fetch proposed | **Admitted** |
+| Between two instructions, the next opcode fetch granted and not yet strobed | **Admitted** (below) |
+| Inside an instruction: after an operand, data, stack or vector cycle | Refused `Unavailable` |
+| A reset or interrupt sequence, a jam | Refused `Unavailable` |
+
+An instruction stop leaves the 6507 in one of the first two rows, which is the normal place
+to poke. A stop after a read or write cycle is inside the instruction and refuses. The
+opcode fetch reads its address from `PC` when it strobes, so a `PC` poke at a granted
+fetch redirects that fetch. The registers and the timing equal a hand-built state with
+those registers and the same fetch pending. The event stream does not: the `Insn` and
+`Before` events of a granted fetch were raised with the old address before the stop, and
+are not raised again. The instruction at the new address runs, but an execute rule on it
+does not see it, no trace entry or profile row describes it, and its writes have an unknown
+origin in the last-writer table. The other registers, and a `PC` poke at a fetch that is
+not yet granted (a cut at a `WSYNC` release), have no such gap.
+
+**Freezes.** Physical views only (`RAM`, `CART_RAM`). A logical freeze is `Refused`.
+Admission captures the stored bytes, changes no storage and counts nothing, with the caps
+of §6. Reassertion is at a field start, where the cheats of the session apply too. A
+reassertion that changes at least one byte is one accounting update and writes transcript
+entries of at most 4096 changed bytes each, with origin `Freeze`. It cancels no step. A
+stop inside a field leaves the frozen bytes alone, so inspecting it shows what the guest
+wrote. A session with freezes does not run ahead.
+
+**Search and last writer.** Memory search runs over `RAM` and `CART_RAM` with the formats
+and refinements of the Mega Drive search. A result can be frozen through
+`freeze_memory_search_result`. Last-writer tracking is opt-in. While it is on every run is
+observed, and each write cycle is kept with the address of the instruction that issued it.
+The table covers RIOT RAM and the 64 TIA write registers. `TIA_WRITES` reads the last value
+the program wrote to each register since coverage began, and is `Unavailable` while tracking
+is off. A register the program has not written reads as zero, and its last-writer query
+answers `UnknownBeforeCoverage`. Cartridge RAM and the RIOT registers are not tracked. A
+debug write never enters the table (§5.3).
+
+**After a changing transaction** the session cancels an armed step, forgets the resume keys,
+drops a published prediction, ends a recording and leaves the cold-boot timeline, so no
+integrity claim can follow. The stopped field keeps the picture it had drawn: the poke
+changes the pixels from the cut on. A stop at an instruction rule is cut at the fetch, so
+the next run may report that stop site again, as §2.1 states for the Mega Drive.
+
 ## 5. Bounded transcript & undo/redo model
 
 Every changing transaction (§2) appends one transcript entry. The
@@ -1124,3 +1202,28 @@ Implemented by `crates/top-core/src/ngp/tests/mutation.rs`,
   machine's registers and RAM identical to an untracked run.
 - [ ] Not covered: GDB writes (no NGP GDB stub), video RAM edits, flash writes (refused),
   Z80-side registers (the sound CPU is not yet a facet CPU, #1022).
+
+### 7.7 6507 (§4.4)
+
+Implemented by `crates/top-6502/src/tests.rs` (`registers_poke_only_between_instructions`),
+and `crates/top-session/src/a2600/tests.rs` (`mod edits`).
+
+- [x] An edit lands in RIOT RAM, a logical write resolves through the 13-bit decode, and the
+  next instruction reads it. Identical bytes count nothing.
+- [x] Refusals are atomic: ROM, the write shadow, the RIOT registers, the TIA and the
+  cartridge window are `Refused` (one bad byte refuses the range), a range past a view or
+  past `$10000` and an absent cartridge RAM are `InvalidTarget`, an unknown space is
+  `Unsupported`. Storage, `outside_writes` and the transcript are unchanged.
+- [x] Register pokes at an instruction stop redirect the next instruction (`PC` included),
+  mask `P`, and refuse a wide value, an unknown name and a stop inside an instruction.
+- [x] Undo and redo follow the head rule and the value match, and a run makes entries
+  historical.
+- [x] Freezes: a logical range is refused, ranges are checked, admission counts nothing,
+  reassertion happens at a field start and counts once per changing field, none when equal.
+- [x] Search refines over samples, and a result freezes only from the current sample.
+- [x] Last writer names the instruction, never an edit, and a tracked run leaves the same
+  state hash as an untracked one.
+- [x] An edit ends a recording and the cold-boot timeline, and a claim refuses every path.
+- [ ] Not covered: cartridge RAM edits on a cartridge that has RAM (no synthetic image),
+  GDB writes (no A2600 GDB stub).
+
