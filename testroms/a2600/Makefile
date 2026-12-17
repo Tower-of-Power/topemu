@@ -3,7 +3,7 @@ CA65 ?= ca65
 LD65 ?= ld65
 OUT ?= $(HOME)/.cache/topemu-scratch/371
 ROMS := timer mirrors sync cells late eeprom keypad driving audio pointer mindlink compumate
-TIER2 := ef df bf f0 sb x07 mdm fc 3e 3eplus 4in1 8in1 cm fa2 wd 4a50
+TIER2 := ef df bf f0 sb x07 mdm fc 3e 3eplus 4in1 8in1 cm fa2 wd 4a50 dpc
 IMAGES := $(addprefix $(OUT)/,$(addsuffix .a26,$(ROMS) $(TIER2)))
 
 .PHONY: all
@@ -103,3 +103,12 @@ $(OUT)/4a50.a26: fourafty.s rom4a50.cfg | $(OUT)
 	$(CA65) -o "$(OUT)/4a_c.o" fourafty.s; \
 	$(LD65) -C rom4a50.cfg -o "$@" "$(OUT)/4a_c.o"; \
 	rm -f "$(OUT)"/4a_*
+
+# DPC: bank 0 is filler, bank 1 holds the code, then a zero 2 KiB display ROM.
+$(OUT)/dpc.a26: dpc.s rom4k_dpc.cfg | $(OUT)
+	set -e; \
+	$(CA65) -o "$(OUT)/dpc_c.o" dpc.s; \
+	$(LD65) -C rom4k_dpc.cfg -o "$(OUT)/dpc_c.bin" "$(OUT)/dpc_c.o"; \
+	{ head -c 4096 /dev/zero | tr '\0' '\352'; cat "$(OUT)/dpc_c.bin"; \
+	  head -c 2048 /dev/zero; } > "$@"; \
+	rm -f "$(OUT)"/dpc_c.*

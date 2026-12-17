@@ -32,6 +32,7 @@ top-cargo test -p top-core --lib a2600_tier2_ca65 -- --ignored --nocapture
 | `bank4k.s` (CM, FA2) | 16 KiB (CM), 28 KiB (FA2) | CM: `03 01 02 00 5A 5A` (boot bank 3, three SWCHA selections, then RAM write enabled, RAM read-only). FA2: `00 03 06 01 42 00` (bank walk, then a flash write and read-back of RAM offset 0 through the busy bit, command byte cleared). |
 | `wd.s` | 8 KiB | `00 01 5A 01 02 04 5A 07`: layout 0 windows, RAM ports, layout 1 after three cycles, layout 3, RAM over window 0. |
 | `fourafty.s` | 128 KiB | `00 FF 18 FA EF 97 31 00 97`: reset windows, low slice 3, high page 5, middle slice 2, low RAM, high RAM, and back. |
+| `dpc.s` | 10 KiB | `FF FF FF 00 03 07 04`: fetcher 0 flag at low byte 5 (top), 4, 3 and 2 (bottom), the generator after a reseed, and the level of a gated music fetcher. The display ROM is zero. |
 
 The VID2 checks use the second qualified field, from h=15 to h=15,
 including the 675-tick opening offset and all horizontal blank clocks.
