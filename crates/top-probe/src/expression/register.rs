@@ -118,7 +118,7 @@ impl Main {
 }
 
 impl Sound {
-    fn parse(name: &str) -> Option<Self> {
+    pub(super) fn parse(name: &str) -> Option<Self> {
         let base = name.strip_suffix('\'').unwrap_or(name);
         let alternate = base != name;
         for (pair, word, high, low) in [
@@ -156,7 +156,7 @@ impl Sound {
         })
     }
 
-    fn read(self, r: &top_core::observe::Z80Sample) -> i64 {
+    pub(super) fn read(self, r: &top_core::observe::Z80Sample) -> i64 {
         match self {
             Self::Pair {
                 pair,
