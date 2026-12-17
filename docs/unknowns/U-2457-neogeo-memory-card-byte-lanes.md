@@ -1,0 +1,28 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+# U-2457 — Memory card byte-lane access
+
+- System — `neogeo`
+- Impact — low
+- Source keys and contract — S-NG-MVS `crates/top-core/src/neogeo/card.rs` quirks 1–3, issue #845, M-NG plan
+
+## Question
+
+What does a byte read or write at an even or odd address in the card window do on hardware, given that the 8-bit card sits on the low data byte but is enabled by /UDS?
+
+## Why it matters
+
+A BIOS or game that uses byte accesses would see card data in some emulators and all ones in others.
+
+## What the references say
+
+- MAME enables the card only for /UDS, returns FF in the high byte, ignores odd-address writes and stores the low lane of even-address and word writes (`mame@7713cf71:src/mame/snk/neogeo.cpp:1071-1098`; `mame@7713cf71:src/mame/snk/ng_memcard.cpp:7-20,95-107`).
+- Geolith returns card data on odd-address byte reads and stores byte writes at any address (`Geolith@b165a0df:src/geo_m68k.c:888-896,1137-1142`). FBNeo reads and writes odd bytes of its card buffer (`FBNeo@c6e0c699:src/burn/drv/neogeo/neo_run.cpp:2537-2560`).
+- The neogeodev wiki says card access must be word-sized or upper-byte (single-source).
+
+## How it could be settled
+
+A test ROM that writes a pattern with word writes, reads it back with byte reads at both addresses, and writes with odd-address byte writes, run on an AES or MVS with a NEO-IC8 card.
+
+## Current implementation choice
+
+MAME: byte reads return FF; even-address byte writes and word writes store; odd-address byte writes are ignored.
