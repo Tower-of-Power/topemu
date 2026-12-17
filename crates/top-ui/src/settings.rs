@@ -78,6 +78,7 @@ pub struct PlaybackPage<'a> {
 }
 
 /// The board a game's cartridge is run on (Q94).
+#[allow(clippy::struct_excessive_bools)] // Independent facts about one cartridge.
 #[derive(Clone, Debug, Default)]
 pub struct CartridgePage {
     pub xband: Option<(String, String)>,
@@ -85,6 +86,8 @@ pub struct CartridgePage {
     pub pcb: Option<PcbPage>,
     pub x32cd_pro: Option<bool>,
     pub sms_family: bool,
+    /// An Atari 2600 cartridge: the choice is a bank-switching scheme.
+    pub a2600_scheme: bool,
     pub coprocessor: Option<CartridgeCoprocessor>,
     pub supports_enhanced_psg: bool,
     pub system: Option<CartridgeSystemPage>,
@@ -1365,6 +1368,7 @@ fn mdplus_section(
     ui.separator();
 }
 
+#[allow(clippy::too_many_lines)] // One page: system, options, then the board menu.
 fn cartridge_page(
     ui: &mut Ui,
     page: &CartridgePage,
@@ -1407,7 +1411,10 @@ fn cartridge_page(
         ui.separator();
     }
     ui.label(
-        RichText::new(if page.sms_family {
+        RichText::new(if page.a2600_scheme {
+            "Auto reads the scheme from the cartridge catalogue, then the file name and the \
+             image itself. Choose a scheme when the game does not start or its picture breaks."
+        } else if page.sms_family {
             "Choose a cartridge board if you know which one the game uses."
         } else {
             "Auto reads the board from the cartridge's header. Choose a board when the \
@@ -1449,7 +1456,14 @@ fn cartridge_page(
     };
     let current = choice(&option, Some(&page.selected)).or_else(|| option.values.first());
     ui.horizontal(|ui| {
-        let label = ui.label(RichText::new("Cartridge board").strong());
+        let label = ui.label(
+            RichText::new(if page.a2600_scheme {
+                "Cartridge scheme"
+            } else {
+                "Cartridge board"
+            })
+            .strong(),
+        );
         let width = (ui.available_width() - 8.).clamp(0., 320.);
         let (response, picked) = ui
             .push_id("cartridge board", |ui| {
@@ -1715,7 +1729,10 @@ fn value_picker(
 }
 
 fn port_option(key: &str) -> bool {
-    matches!(key, "md_pad_1" | "md_pad_2" | "sms_port_1" | "sms_port_2")
+    matches!(
+        key,
+        "md_pad_1" | "md_pad_2" | "sms_port_1" | "sms_port_2" | "a2600_port_1" | "a2600_port_2"
+    )
 }
 
 /// One quiet line under a control: what it does, when it applies, and,

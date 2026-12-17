@@ -12,6 +12,9 @@ macro_rules! schemes {
         pub enum Scheme { $($variant),+ }
 
         impl Scheme {
+            /// Every scheme, in declaration order.
+            pub const ALL: &'static [Self] = &[$(Self::$variant),+];
+
             #[must_use]
             pub const fn id(self) -> &'static str {
                 match self { $(Self::$variant => $id),+ }

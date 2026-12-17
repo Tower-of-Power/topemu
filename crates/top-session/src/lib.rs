@@ -7,11 +7,16 @@ extern crate alloc;
 mod a2600;
 mod a2600_input;
 pub use a2600::{
-    A2600_ASPECT_KEY, A2600_FRAME_CUT, A2600_PALETTE_KEY, A2600_PHOSPHOR_KEY, A2600_RUN_AHEAD_KEY,
-    A2600_WINDOW_KEY, A2600Movie, A2600Session, A2600Settings, Aspect, Crop, Layout, MovieEvent,
-    Persistence, Window, apply_a2600_rom_patches,
+    A2600_ASPECT_KEY, A2600_BOOSTER_GRIP, A2600_DRIVING, A2600_FRAME_CUT, A2600_JOYSTICK,
+    A2600_JOYSTICK_2B, A2600_KEYPAD, A2600_MEGA_DRIVE_PAD, A2600_PADDLES, A2600_PALETTE_KEY,
+    A2600_PHOSPHOR_KEY, A2600_PORT_KEYS, A2600_POWER_ON_KEY, A2600_RUN_AHEAD_KEY,
+    A2600_STANDARD_KEY, A2600_WINDOW_KEY, A2600Facts, A2600Movie, A2600Session, A2600Settings,
+    Aspect, ConsoleSwitches, Crop, Layout, MovieEvent, Persistence, Window,
+    a2600_controller_choice, a2600_controller_value, a2600_option_schema, a2600_settings,
+    apply_a2600_rom_patches,
 };
 pub use a2600_input::submit_a2600_input;
+pub use top_core::a2600::EEPROM_LEN as A2600_EEPROM_LEN;
 
 pub use top_core::profile;
 pub use top_core::{PRO_SD_IDENTITY_FIELD, ProBattery, ProFpgaModel, ProLoadError, ProMount};

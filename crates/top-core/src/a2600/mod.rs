@@ -634,6 +634,15 @@ impl System<A2600> {
         self.machine.sys.ports.devices()
     }
 
+    /// The console switch levels as RIOT port B reads them at the current
+    /// cut, before the data-direction register: bit 0 Game Reset and bit 1
+    /// Select are low while pressed, bit 3 is high for colour, and bits 6
+    /// and 7 are high for difficulty A on the left and right.
+    #[must_use]
+    pub const fn a2600_switch_pins(&self) -> u8 {
+        self.machine.sys.board.switch_pins
+    }
+
     #[must_use]
     pub const fn a2600_timing(&self) -> TimingShell {
         self.machine.sys.tia.timing

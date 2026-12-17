@@ -98,6 +98,37 @@ fn cartridge_board(
     }
 }
 
+/// The Cartridge page of an Atari 2600 game: the scheme in use and the menu
+/// that overrides it. A scheme that does not fit the image is refused here,
+/// with the reason, before the game is started.
+fn a2600_scheme(
+    page: &mut CartridgePage,
+    config: &top_runtime::config::Config,
+    key: &str,
+    bytes: &[u8],
+    source: &top_content::Source,
+) {
+    let chosen = launch::a2600::chosen_scheme(config, key);
+    page.a2600_scheme = true;
+    page.choices = std::iter::once((AUTO_BOARD.to_owned(), "Auto".to_owned()))
+        .chain(launch::a2600::scheme_choices())
+        .collect();
+    page.selected = chosen.map_or_else(|| AUTO_BOARD.to_owned(), |scheme| scheme.id().to_owned());
+    let extension = source
+        .game_path()
+        .extension()
+        .map(|extension| extension.to_string_lossy().to_ascii_lowercase());
+    match launch::a2600::resolve(config, key, bytes, extension.as_deref()) {
+        Ok(resolved) => {
+            page.in_use = launch::a2600::board_status(&resolved, chosen.is_some()).full;
+        }
+        Err(error) => {
+            page.in_use = launch::a2600::resolve_problem(error).summary;
+            page.problem = true;
+        }
+    }
+}
+
 impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     pub(super) fn set_master_volume(&mut self, volume: top_runtime::MasterVolume) {
         self.config.settings.master_volume = volume;
@@ -448,7 +479,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                             },
                         });
                     }
-                    if pbc
+                    if resolution.family == Family::Atari2600 {
+                        a2600_scheme(&mut page, config, &key, &bytes, &source);
+                    } else if pbc
                         .as_ref()
                         .is_none_or(|pbc| pbc.as_ref().is_ok_and(|pbc| !pbc.card()))
                     {
@@ -542,6 +575,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let desktop_only = change.key == super::guest::GUEST_DIAGNOSTICS_KEY;
         let turns_off = desktop_only && change.value.as_deref() == Some("off");
         let sms_aperture = change.key == top_session::SMS_APERTURE_KEY;
+        let a2600_key = change.key.starts_with("a2600_");
         let md_port = top_session::PAD_KEYS.contains(&change.key.as_str());
         let sms_port = top_session::SMS_PORT_KEYS.contains(&change.key.as_str());
         let sms_3d = matches!(
@@ -574,6 +608,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
         if let ApplySetting::Live(event) | ApplySetting::FinalPresentation(event) = change.apply
             && let Some(game) = &mut self.game
+            && (a2600_key == (game.family == Family::Atari2600))
             && (!ngcd_run_ahead || game.ngcd)
             && (!game.ngcd || ngcd_run_ahead)
             && (!sms_aperture

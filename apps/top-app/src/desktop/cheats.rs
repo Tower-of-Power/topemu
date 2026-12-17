@@ -37,6 +37,7 @@ fn kind_label(kind: Kind) -> &'static str {
         Kind::GameGenie => "Game Genie",
         Kind::Par => "Pro Action Replay",
         Kind::Ram => "RAM code",
+        Kind::Rom => "ROM patch",
     }
 }
 

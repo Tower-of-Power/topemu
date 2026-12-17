@@ -697,6 +697,20 @@ const NGCD_ROWS: [(Button, &str); 10] = [
     (Button::Select, "Select"),
 ];
 
+/// An Atari 2600 jack: the stick and its buttons. A Booster Grip, a Joystick
+/// 2B+ and a Mega Drive pad use the second and third buttons.
+const A26_ROWS: [(Button, &str); 7] = [
+    SMS_ROWS[0],
+    SMS_ROWS[1],
+    SMS_ROWS[2],
+    SMS_ROWS[3],
+    (Button::B, "Fire"),
+    (Button::A, "Button 2"),
+    (Button::Y, "Button 3"),
+];
+const A26_CONSOLE: [(Button, &str); 2] =
+    [(Button::Start, "Game Reset"), (Button::Select, "Select")];
+
 type ButtonRows = &'static [(Button, &'static str)];
 
 pub(crate) fn binding_section(
@@ -706,12 +720,16 @@ pub(crate) fn binding_section(
     if layout == Layout::MasterSystem && index == 2 {
         return Some((Port::One, "Console", &SMS_ROWS[6..]));
     }
+    if layout == Layout::Atari2600 && index == 2 {
+        return Some((Port::One, "Console", &A26_CONSOLE));
+    }
     let &(port, ..) = PORTS.get(index).filter(|_| index < layout.ports())?;
     let rows = match layout {
         Layout::MegaDrive => ROWS.as_slice(),
         Layout::MasterSystem => &SMS_ROWS[..6],
         Layout::GameGear => GG_ROWS.as_slice(),
         Layout::NeoGeoCd => NGCD_ROWS.as_slice(),
+        Layout::Atari2600 => A26_ROWS.as_slice(),
     };
     Some((port, port_title(layout, port), rows))
 }
@@ -762,6 +780,8 @@ fn port_title(layout: Layout, port: Port) -> &'static str {
         (Layout::GameGear, _) => "Game Gear pad",
         (Layout::NeoGeoCd, Port::One) => "Player 1",
         (Layout::NeoGeoCd, Port::Two) => "Player 2",
+        (Layout::Atari2600, Port::One) => "Left jack",
+        (Layout::Atari2600, Port::Two) => "Right jack",
     }
 }
 
@@ -780,6 +800,13 @@ pub(crate) fn row_name(layout: Layout, port: Port, button: Button) -> String {
     if layout == Layout::MasterSystem
         && port == Port::One
         && let Some((_, label)) = SMS_ROWS[6..]
+            .iter()
+            .find(|(candidate, _)| *candidate == button)
+    {
+        return (*label).into();
+    }
+    if layout == Layout::Atari2600
+        && let Some((_, label)) = A26_CONSOLE
             .iter()
             .find(|(candidate, _)| *candidate == button)
     {
@@ -888,6 +915,9 @@ where
             let device = match layout {
                 Layout::MegaDrive => pbc_md_pad.is_none().then(|| PORTS[index].2.into()),
                 Layout::MasterSystem => top_session::SMS_PORT_KEYS
+                    .get(index)
+                    .map(|key| (*key).into()),
+                Layout::Atari2600 => top_session::A2600_PORT_KEYS
                     .get(index)
                     .map(|key| (*key).into()),
                 Layout::GameGear | Layout::NeoGeoCd => None,

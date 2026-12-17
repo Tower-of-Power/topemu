@@ -2,7 +2,9 @@
 //! Host controls are sampled together at the start of a field.
 use std::collections::{BTreeMap, BTreeSet};
 
+mod atari;
 mod profiles;
+pub use atari::ConsoleAction;
 pub use profiles::{Profile, ProfileBindings};
 
 use serde::{Deserialize, Serialize};
@@ -65,14 +67,16 @@ pub enum Layout {
     MasterSystem,
     GameGear,
     NeoGeoCd,
+    Atari2600,
 }
 
 impl Layout {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::MegaDrive,
         Self::MasterSystem,
         Self::GameGear,
         Self::NeoGeoCd,
+        Self::Atari2600,
     ];
 
     #[must_use]
@@ -89,6 +93,7 @@ impl Layout {
             Self::MasterSystem => ("sms_bindings", "game_sms_bindings"),
             Self::GameGear => ("gg_bindings", "game_gg_bindings"),
             Self::NeoGeoCd => ("ngcd_bindings", "game_ngcd_bindings"),
+            Self::Atari2600 => ("a26_bindings", "game_a26_bindings"),
         }
     }
 
@@ -99,6 +104,9 @@ impl Layout {
         }
         if self == Self::NeoGeoCd {
             return default_ngcd_bindings();
+        }
+        if self == Self::Atari2600 {
+            return default_a26_bindings();
         }
         let mut bindings = vec![Binding::new(
             Control::Gamepad(0, Button::Start),
@@ -201,6 +209,37 @@ pub(crate) fn default_ngcd_bindings() -> Vec<Binding> {
             bindings.push(Binding::new(Control::Key(key), port, button));
         }
     }
+    bindings
+}
+
+/// Atari 2600 pad rows: the stick, Fire on `B`, and the second and third
+/// buttons of a Booster Grip, Joystick 2B+ or Mega Drive pad on `A` and `Y`.
+/// `Start` is the console's Game Reset and `Select` its Select switch.
+pub(crate) fn default_a26_bindings() -> Vec<Binding> {
+    let buttons = [
+        Button::Up,
+        Button::Down,
+        Button::Left,
+        Button::Right,
+        Button::B,
+        Button::A,
+        Button::Y,
+    ];
+    let mut bindings = Vec::new();
+    for (slot, port, keys) in [
+        (0, Port::One, [0x52, 0x51, 0x50, 0x4f, 0x04, 0x16, 0x07]),
+        (1, Port::Two, [0x0c, 0x0e, 0x0d, 0x0f, 0x11, 0x10, 0x33]),
+    ] {
+        for (button, key) in buttons.into_iter().zip(keys) {
+            bindings.push(Binding::new(Control::Gamepad(slot, button), port, button));
+            bindings.push(Binding::new(Control::Key(key), port, button));
+        }
+    }
+    for button in [Button::Start, Button::Select] {
+        bindings.push(Binding::new(Control::Gamepad(0, button), Port::One, button));
+    }
+    bindings.push(Binding::new(Control::Key(0x28), Port::One, Button::Start));
+    bindings.push(Binding::new(Control::Key(0x15), Port::One, Button::Select));
     bindings
 }
 
@@ -652,6 +691,7 @@ pub struct Input {
     linked_game_gears: bool,
     keyboard_capacity: usize,
     adapter_keys: BTreeMap<(usize, u16), u8>,
+    atari: atari::State,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -687,6 +727,7 @@ impl Input {
             linked_game_gears: false,
             keyboard_capacity: 16,
             adapter_keys: BTreeMap::new(),
+            atari: atari::State::default(),
         }
     }
 
@@ -761,6 +802,7 @@ impl Input {
     pub(crate) fn loaded(&mut self) {
         self.clear_gun_pulses();
         self.adapter_keys.clear();
+        self.atari.loaded();
         self.last_field = None;
     }
 
@@ -783,6 +825,9 @@ impl Input {
         }
         self.last_field = Some(field);
         self.observe_devices(devices);
+        if self.layout == Layout::Atari2600 {
+            return self.latch_atari(field, cut, devices, push);
+        }
         let pad = |port: usize, buttons| HostEvent {
             at: Some(cut),
             kind: HostEventKind::Pad {
