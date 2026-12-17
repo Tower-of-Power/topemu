@@ -358,7 +358,8 @@ pub(super) trait Devices<const N: usize>: MdExt {
     }
 
     /// Clock local work strictly before the next external action. Return
-    /// its next edge as an exclusive bound on the selected master's entry.
+    /// its next edge. A CPU may run past it only if the port catches up
+    /// before replacing any shared reservation.
     fn advance_private(
         &mut self,
         _: impl crate::profile::Hooks,
@@ -3567,7 +3568,10 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
             && !X::STEPPED
             && !X::COUNTED
             && !PBC
-            && E::PLAY_CENSUS;
+            && E::PLAY_CENSUS
+            // The local-ROM slice never admits an SVP board. Avoid
+            // retrying the same board-level refusal at every CPU entry.
+            && !self.island.board.svp;
         let mut play_blocked = None;
         loop {
             #[cfg(any(debug_assertions, feature = "calendar-verify"))]
@@ -3713,7 +3717,15 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
                 continue;
             }
 
-            let frontier = self.frontier(first, &sources, change.min(private));
+            // The DSP cannot drive either CPU's pins. During Play, CPU-local
+            // work can cross DSP clocks. The port synchronizes shared grants
+            // below, and effects still bound the next scheduler iteration.
+            let deadline = if first < 2 && private > at {
+                change
+            } else {
+                change.min(private)
+            };
+            let frontier = self.frontier(first, &sources, deadline);
             let bound = if at >= frontier || self.exec.exact() || grant {
                 at.saturating_add(1).min(self.exec.target)
             } else {
@@ -4768,6 +4780,26 @@ impl Responses for ExtraResponses<'_> {
     }
 }
 
+trait PortResponses<const N: usize>: Responses {
+    fn before_shared_grant(&mut self, _: impl crate::profile::Hooks, _: DeviceView<'_, N>, _: u64) {
+    }
+}
+
+impl<const N: usize> PortResponses<N> for ExtraResponses<'_> {}
+
+impl<E: Devices<N>, const N: usize, const PBC: bool> PortResponses<N>
+    for DeviceResponses<'_, E, N, PBC>
+{
+    fn before_shared_grant(
+        &mut self,
+        hooks: impl crate::profile::Hooks,
+        view: DeviceView<'_, N>,
+        at: u64,
+    ) {
+        self.0.advance_private(hooks, view, at.saturating_add(1));
+    }
+}
+
 /// One master's view of the board. Timed effects may be inlined strictly
 /// below the caller's bound if they cannot emit a line or map change.
 struct Port<'a, 'b, E, X: Exec, const N: usize, const SLOT: usize> {
@@ -4790,7 +4822,7 @@ struct Port<'a, 'b, E, X: Exec, const N: usize, const SLOT: usize> {
     floor_audit: &'a mut FloorAudit<N>,
 }
 
-impl<E: Responses, X: Exec, const N: usize, const SLOT: usize> Port<'_, '_, E, X, N, SLOT> {
+impl<E: PortResponses<N>, X: Exec, const N: usize, const SLOT: usize> Port<'_, '_, E, X, N, SLOT> {
     #[cfg(feature = "x32-bench")]
     fn census_request(
         &self,
@@ -4868,6 +4900,14 @@ impl<E: Responses, X: Exec, const N: usize, const SLOT: usize> Port<'_, '_, E, X
         } else {
             match route.target {
                 Target::TmssRom | Target::WorkRam => !route.uses(Resource::Sound),
+                // Only immutable ROM reads. DRAM, mailbox, controls and DMA
+                // still need their ordered device effects.
+                Target::Svp => {
+                    !X::OBSERVED
+                        && route.address < 0x20_0000
+                        && matches!(req.kind, CycleKind::Read | CycleKind::Fetch)
+                        && !route.uses(Resource::Sound)
+                }
                 Target::Cartridge => {
                     self.extension.inline_cart(route, req) && !route.uses(Resource::Sound)
                 }
@@ -5463,6 +5503,22 @@ impl<E: Responses, X: Exec, const N: usize, const SLOT: usize> Port<'_, '_, E, X
             // Finish the already committed TAS lock before admitting BR.
             self.board.state.bank_resume = align(usize::from(SOUND), end);
         }
+        // The first grant was synchronized by the scheduler. For a later
+        // grant in this CPU entry the DSP must see the previous reservation
+        // through the grant tick itself. No peer or effect can intervene
+        // before the port bound.
+        if !X::OBSERVED
+            && self.board.svp
+            && route.target == Target::Svp
+            && at > self.at
+            && !self.exec.exact()
+        {
+            self.extension.before_shared_grant(
+                self.exec.exec.hooks(),
+                DeviceView::from_board(self.board),
+                at,
+            );
+        }
         self.reserve(req, route, timing, main_end);
         // A full FIFO may add a separate stall after this grant.
         if X::Obs::BUS_IRQ_TELEMETRY
@@ -5606,7 +5662,7 @@ impl<E: Responses, X: Exec, const N: usize, const SLOT: usize> Port<'_, '_, E, X
     }
 }
 
-impl<E: Responses, X: Exec, const N: usize, const SLOT: usize> top_bus::Bus
+impl<E: PortResponses<N>, X: Exec, const N: usize, const SLOT: usize> top_bus::Bus
     for Port<'_, '_, E, X, N, SLOT>
 {
     const OBSERVED: bool = X::OBSERVED;

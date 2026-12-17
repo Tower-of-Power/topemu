@@ -961,8 +961,6 @@ fn svp_media_routes_host_dram_and_is_part_of_snapshot_identity() {
 
 #[test]
 fn svp_rom_contention_and_exclusive_cuts_match_single_edges() {
-    use top_core::cartridge::Format;
-
     let mut rom = header();
     // The host fetches from the same ROM while copying XST into work RAM.
     emit(&mut rom, &[0x33f9, 0x00a1, 0x5000, 0x00ff, 0, 0x60f4]);
@@ -971,12 +969,36 @@ fn svp_rom_contention_and_exclusive_cuts_match_single_edges() {
     // DSP boot vector points at external program word $0400. Publish the
     // mailbox value and branch back, retrying any contended ROM reads.
     emit(&mut rom, &[0x08b0, 0xbeef, 0x4c00, 0x0400]);
+    let play = compare_svp_cuts(
+        &rom,
+        &[6, 7, 8, 20, 21, 22, 83, 84, 85, 421, 997, 4000, 16001],
+    );
+    assert_eq!(&play.work_ram()[..2], &[0xbe, 0xef]);
+}
+
+#[test]
+fn svp_shared_rom_grants_after_internal_cpu_work_match_exact() {
+    // MULU consumes internal clocks between ROM fetches. The DSP keeps
+    // reading the same ROM while the host writes and reads back DRAM.
+    let mut rom = header();
+    emit(
+        &mut rom,
+        &[0x7003, 0xc0c0, 0x33c0, 0x0030, 0, 0x3239, 0x0030, 0, 0x60ee],
+    );
+    rom.resize(0x800, 0);
+    rom[0x1c8..0x1ca].copy_from_slice(b"SV");
+    emit(&mut rom, &[0x08b0, 0x1234, 0x4c00, 0x0400]);
+    compare_svp_cuts(&rom, &[1_679, 1_680, 1_681, 9_799, 9_800, 9_801, 100_003]);
+}
+
+fn compare_svp_cuts(rom: &[u8], cuts: &[u64]) -> System<top_core::Md> {
+    use top_core::cartridge::Format;
     let mut irom = [0; 2048];
     irom[0x7f8..0x7fa].copy_from_slice(&0x0400u16.to_be_bytes());
     let open = |instance| {
         System::load_image(
             Board::EARLY_NTSC,
-            &rom,
+            rom,
             Format::Raw,
             Box::new([]),
             &irom,
@@ -990,7 +1012,7 @@ fn svp_rom_contention_and_exclusive_cuts_match_single_edges() {
     let mut reference = Inspect::trace(Silent, TableKind::Exact);
     let mut play_slot = play.slot();
     let mut exact_slot = exact.slot();
-    for at in [6, 7, 8, 20, 21, 22, 83, 84, 85, 421, 997, 4000, 16001] {
+    for &at in cuts {
         let cut = Time::md(at);
         assert_eq!(
             play.run_until(&mut Play, cut, &mut play_slot),
@@ -1002,7 +1024,7 @@ fn svp_rom_contention_and_exclusive_cuts_match_single_edges() {
         );
         assert_eq!(machine_hash(&mut play), machine_hash(&mut exact), "at {at}");
     }
-    assert_eq!(&play.work_ram()[..2], &[0xbe, 0xef]);
+    play
 }
 
 #[test]
