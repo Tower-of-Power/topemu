@@ -83,7 +83,7 @@
 //!    "128-bit address line" but masks the address with 0x7F, which is **128 bytes**
 //!    (`Thumbulator.cxx:2983,3023`): its buffers are eight times larger and hit
 //!    far more often \[1]\[2] (divergence; the manual and Gopher2600 agree, so the
-//!    contract is **16 bytes**, medium confidence; U-1470).
+//!    contract is **16 bytes**; single-source (Gopher2600), supported by the recalled manual; U-1470).
 //! 5. **Next-line prefetch.** The prefetch buffer fetches the following line while the
 //!    current one is consumed, so sequential instruction fetches normally hit; a data
 //!    access interrupts the prefetch and the next sequential fetch pays FC
@@ -102,8 +102,9 @@
 //!    program or data. Stella refuses reads and fetches below 0x750 (CDF family) or 0xC00
 //!    (DPC+) as "invalid ROM" because it does not execute the driver; Gopher2600 treats
 //!    accesses below 0x751 as null accesses (faults, `architecture.go:188`) \[1]\[2]
-//!    (consensus on the boundary being the first byte of custom code, not on the exact
-//!    value; U-1475).
+//!    (both place the boundary in the driver area just below the custom code base, not on
+//!    the exact value: 0x750 is the lowest helper entry of the CDF driver, custom code starts
+//!    at 0x800 or 0xC00; U-1475).
 //! 8. **SRAM.** 8 KiB, zero cycle penalty. Stella additionally write-protects the driver's
 //!    part of SRAM (DPC+ 0x28..0xBFF, CDF family driver area except the stream tables) and
 //!    faults on a write there; Gopher2600 faults on out-of-range accesses only

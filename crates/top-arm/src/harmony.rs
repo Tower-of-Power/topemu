@@ -188,8 +188,9 @@
 //!    CDF1/CDFJ/CDFJ+ only, charges `FC+1`, then 6, 6+FC+2, 6+FC+2 or 18+3FC+2, then the return
 //!    stub `2+FC+2`: at FC = 4 that is 19, 25, 25 and 45 \[1]\[2]
 //!    (`Thumbulator.cxx:1757-1790`, `cdf.go:604-690`). CDF0 charges nothing in Stella. The
-//!    contract adopts Stella's formulas for all four CDF versions (reference emulator),
-//!    flagged for measurement (U-1481).
+//!    contract adopts Stella's formulas for CDF1, CDFJ and CDFJ+. CDF0 uses the same formulas
+//!    although Stella charges it nothing, because its helpers sit at the same driver calls
+//!    and Gopher2600 charges them (single-source; flagged for measurement, U-1481).
 //! 7. **Call cost is deterministic.** The same program, the same inputs and the same MAM state
 //!    give the same A; MAM buffer contents (line addresses) are state of the cartridge
 //!    and are saved with it, as are the ARM clock residue and the stall remainder.

@@ -180,7 +180,7 @@
 //!    N then S \[4]\[5] (consensus, Stella `Thumbulator.cxx:789-808`, Gopher2600
 //!    `cycles.go:126-130`).
 //! 3. **What the references actually execute.** Both emulate **Thumb state only**.
-//!    A `BX`/`BLX` to an even target (ARM state) ends the run of custom code and returns
+//!    A `BX` to an even target (ARM state) ends the run of custom code and returns
 //!    control to the cartridge model; neither runs ARM-state code \[4]\[5] (consensus,
 //!    Stella `Thumbulator.cxx:1581-1827`, Gopher2600 `arm.go`, package comment
 //!    `doc.go:15-32`). The resident driver is therefore modelled natively, not executed
