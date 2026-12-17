@@ -487,7 +487,7 @@ impl Running {
         if self.ngcd {
             top_runtime::input::Layout::NeoGeoCd
         } else {
-            controls::input_layout(self.family)
+            controls::input_layout(self.family).unwrap_or(top_runtime::input::Layout::MegaDrive)
         }
     }
 

@@ -435,3 +435,19 @@ mod cd_movie;
 mod port_movie;
 pub use cd_movie::{CdSwap, CdSwapEvent, CdSwapMovie, CdSwapReplayError};
 pub use port_movie::{PortChange, PortMovie};
+
+/// A recognized cartridge family for which this session cannot be built.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct UnsupportedCartridgeFamily(pub &'static str);
+
+impl core::fmt::Display for UnsupportedCartridgeFamily {
+    fn fmt(&self, out: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(
+            out,
+            "{} cartridge playback is unavailable in this build.",
+            self.0
+        )
+    }
+}
+
+impl core::error::Error for UnsupportedCartridgeFamily {}

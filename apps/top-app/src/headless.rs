@@ -508,7 +508,8 @@ impl<B: GfxBackend> Runner<'_, B> {
         }
         if resolution.family != top_content::Family::MegaDrive {
             let config = config.unwrap_or(&defaults);
-            let settings = crate::launch::sms_settings(resolution.family, config, &key, &rom);
+            let settings = crate::launch::sms_settings(resolution.family, config, &key, &rom)
+                .map_err(|error| io::Error::new(io::ErrorKind::Unsupported, error))?;
             let bios = crate::bios::sms_firmware(settings.board(), config, None)?;
             if let Some(bios) = &bios {
                 eprintln!("{}", bios.notice());
@@ -807,7 +808,7 @@ impl<B: GfxBackend> Runner<'_, B> {
         }
         let (rom, source) = source.read(top_content::CartridgeKind::MegaDrive)?;
         if source.game_path().extension().is_some_and(|ext| {
-            ["sms", "gg", "sg", "sg1000", "sc", "sc3000"]
+            ["sms", "gg", "sg", "sg1000", "sc", "sc3000", "a26"]
                 .into_iter()
                 .any(|known| ext.eq_ignore_ascii_case(known))
         }) && config

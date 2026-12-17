@@ -247,6 +247,7 @@ impl Core {
                         "Ambiguous cartridge ({} or {}). Set Cartridge system in Core Options and retry.",
                         family_label(first), family_label(second),
                     ),
+                    FamilyError::AmbiguousAtari => format!("{error} Set Cartridge system in Core Options and retry."),
                     FamilyError::Foreign(Foreign::NotCartridge) => {
                         "Could not identify a supported cartridge. For a raw cartridge, set Cartridge system in Core Options and retry.".into()
                     }
@@ -264,6 +265,11 @@ impl Core {
             Session::Md(Box::new(session))
         } else {
             match payload.family {
+                Family::Atari2600 => {
+                    let error = top_session::UnsupportedCartridgeFamily(payload.family.label());
+                    self.diagnostic(abi::LogLevel::Error, &error.to_string());
+                    return false;
+                }
                 Family::NeoGeoCd => return false,
                 Family::MegaDrive => {
                     let Some(session) = self.load_md(bytes) else {
@@ -1350,6 +1356,28 @@ mod tests {
         MESSAGE.with(|message| {
             assert!(!message.borrow().as_ref().unwrap().contains("log"));
         });
+    }
+
+    #[test]
+    fn atari_cartridge_is_refused_before_installing_a_session() {
+        let mut core = Core {
+            initialized: true,
+            environment: Environment(Some(missing_firmware)),
+            ..Core::new()
+        };
+        let mut rom = vec![0; 4096];
+        rom[0] = 0xff;
+        let name = FileName {
+            base: Some("synthetic.a26"),
+            extension: Some("a26"),
+        };
+        assert!(!core.load(name, &rom));
+        assert!(core.loaded.is_none());
+        assert_diagnostic("Atari 2600 cartridge playback is unavailable in this build.");
+
+        assert!(!core.load(FileName::default(), &rom));
+        assert!(core.loaded.is_none());
+        assert_diagnostic("Choose a cartridge system for this possible Atari image.");
     }
 
     #[test]

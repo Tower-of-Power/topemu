@@ -20,6 +20,7 @@ enum System {
     Pbc,
     Ngcd,
     Mld,
+    Atari2600,
 }
 
 impl System {
@@ -39,6 +40,7 @@ impl System {
                 Family::MegaDrive if game.cd.is_some() => Self::MegaCd,
                 Family::MegaDrive => Self::MegaDrive,
                 Family::S32x => Self::Mars,
+                Family::Atari2600 => Self::Atari2600,
                 Family::NeoGeoCd => Self::Ngcd,
                 Family::MasterSystem | Family::GameGear | Family::Sg1000 | Family::Sc3000 => {
                     Self::Sega8
@@ -396,6 +398,7 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
                 (Family::GameGear, _) => "gg",
                 (Family::Sg1000, _) => "sg1000",
                 (Family::Sc3000, _) => "sc3000",
+                (Family::Atari2600, _) => "a26",
                 (Family::NeoGeoCd, _) => "ngcd",
             }
         };

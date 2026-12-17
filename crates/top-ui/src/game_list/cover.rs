@@ -19,6 +19,7 @@ pub fn system_mark(system: &str) -> (Color32, &'static str) {
     let system = match system {
         "Mega Drive" | "Genesis" => System::MegaDrive,
         "Mega LD" => System::MegaLd,
+        "Atari 2600" => System::Atari2600,
         "Neo Geo CD" => System::NeoGeoCd,
         "Mega-CD" | "Mega CD" | "Sega CD" => System::MegaCd,
         "32X CD" | "Sega - 32X CD" => System::X32Cd,

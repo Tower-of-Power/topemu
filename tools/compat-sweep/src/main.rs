@@ -21,7 +21,7 @@ use top_cart::{
 
 const USAGE: &str = "usage:
   compat-sweep run --output DIR [--fields N] [--stuck-fields N] [--black-fields N]
-                   [--silent-below N] [--script FILE] [--family auto|md|32x|sms|gg|sg|sc]
+                   [--silent-below N] [--script FILE] [--family auto|md|32x|sms|gg|sg|sc|a26]
                    [--sg-manifest FILE]
                    [--boot direct|bios] [--pal] [--japan]
                    [--32x-bios M68000 MASTER SLAVE] [--wall-time] [--timeout-seconds N]
@@ -32,7 +32,8 @@ const USAGE: &str = "usage:
   compat-sweep summary [--hashes] RESULTS.jsonl";
 
 const EXTENSIONS: &[&str] = &[
-    "bin", "md", "gen", "smd", "mdx", "sms", "gg", "32x", "sg", "sg1000", "sc", "sc3000", "sf",
+    "bin", "md", "gen", "smd", "mdx", "sms", "gg", "32x", "sg", "sg1000", "sc", "sc3000", "a26",
+    "sf",
 ];
 
 struct Options {
@@ -115,8 +116,9 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Options
                     Some("sms") => FamilyChoice::Explicit(Family::MasterSystem),
                     Some("gg") => FamilyChoice::Explicit(Family::GameGear),
                     Some("sg") => FamilyChoice::Explicit(Family::Sg1000),
+                    Some("a26") => FamilyChoice::Explicit(Family::Atari2600),
                     Some("sc") => FamilyChoice::Explicit(Family::Sc3000),
-                    _ => return Err("expected family auto, md, 32x, sms, gg, sg or sc".into()),
+                    _ => return Err("expected family auto, md, 32x, sms, gg, sg, sc or a26".into()),
                 };
             }
             Some("--sg-manifest") => sg_manifest = Some(read_sg_manifest(Path::new(&next()?))?),
@@ -410,6 +412,9 @@ enum FamilyDetails {
         #[serde(skip_serializing_if = "Option::is_none")]
         media: Option<&'static str>,
     },
+    Atari {
+        status: run::Status,
+    },
     Ambiguous {
         candidates: [&'static str; 2],
     },
@@ -451,6 +456,8 @@ enum Route {
     Sms(run::SmsProfile),
     ScDisk(run::SmsProfile),
     Ambiguous([&'static str; 2]),
+    AmbiguousAtari,
+    UnsupportedAtari,
 }
 
 const fn name(family: Family) -> &'static str {
@@ -461,6 +468,7 @@ const fn name(family: Family) -> &'static str {
         Family::GameGear => "gg",
         Family::Sg1000 => "sg",
         Family::Sc3000 => "sc",
+        Family::Atari2600 => "a26",
         Family::NeoGeoCd => "ngcd",
     }
 }
@@ -495,6 +503,7 @@ fn route(path: &Path, image: &[u8], choice: FamilyChoice, pal: bool) -> (Route, 
                 Family::S32x => Route::S32x,
                 Family::Sg1000 => Route::Sms(run::SmsProfile::Sg1000Ntsc),
                 Family::Sc3000 => Route::Sms(sc),
+                Family::Atari2600 => Route::UnsupportedAtari,
                 Family::NeoGeoCd => Route::LegacyLoadError,
             };
             return (route, result.conflicting_hints);
@@ -502,6 +511,7 @@ fn route(path: &Path, image: &[u8], choice: FamilyChoice, pal: bool) -> (Route, 
         Err(FamilyError::Ambiguous { first, second }) => {
             Route::Ambiguous([name(first), name(second)])
         }
+        Err(FamilyError::AmbiguousAtari) => Route::AmbiguousAtari,
         Err(FamilyError::Foreign(reason)) => {
             // The MD loader still validates its conventional formats. A
             // neutral file with no resolved family needs an explicit choice.
@@ -570,6 +580,7 @@ fn identify_s32x(
     })
 }
 
+#[allow(clippy::too_many_lines)] // Keep each route's output identity with its run-key inputs.
 fn identify_run(
     route: Route,
     bytes: &[u8],
@@ -633,6 +644,24 @@ fn identify_run(
         }
         // Disk routing only constructs an SC profile.
         Route::ScDisk(_) => unreachable!(),
+        Route::AmbiguousAtari | Route::UnsupportedAtari => {
+            sha256 = format!("{:x}", Sha256::digest(bytes));
+            if matches!(route, Route::AmbiguousAtari) {
+                (
+                    "unresolved",
+                    FamilyDetails::Atari {
+                        status: run::Status::Ambiguous,
+                    },
+                )
+            } else {
+                (
+                    "a26",
+                    FamilyDetails::Atari {
+                        status: run::Status::UnsupportedFamily,
+                    },
+                )
+            }
+        }
         Route::Ambiguous(candidates) => {
             sha256 = format!("{:x}", Sha256::digest(bytes));
             ("unresolved", FamilyDetails::Ambiguous { candidates })
@@ -789,7 +818,10 @@ fn sweep(
         }
         Route::Md => run::sweep(&bytes, settings, output, hash),
         Route::LegacyLoadError => run::Report::with_status(run::Status::LoadError),
-        Route::Ambiguous(_) => run::Report::with_status(run::Status::Ambiguous),
+        Route::Ambiguous(_) | Route::AmbiguousAtari => {
+            run::Report::with_status(run::Status::Ambiguous)
+        }
+        Route::UnsupportedAtari => run::Report::with_status(run::Status::UnsupportedFamily),
         Route::ScDisk(_) => run::Report::without_peripheral("sf7000"),
         Route::Sms(profile) if timeout.is_zero() => {
             run::sms_sweep(bytes.into_boxed_slice(), profile, settings, hints)
@@ -981,5 +1013,30 @@ fn main() -> ExitCode {
             eprintln!("{error}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn atari_routes_never_enter_a_legacy_runner() {
+        let mut bytes = vec![0; 4096];
+        bytes[0] = 0xff;
+
+        let (named, _) = route(Path::new("game.a26"), &bytes, FamilyChoice::Auto, false);
+        assert!(matches!(named, Route::UnsupportedAtari));
+
+        let (undecided, _) = route(Path::new("game.bin"), &bytes, FamilyChoice::Auto, false);
+        assert!(matches!(undecided, Route::AmbiguousAtari));
+
+        let (forced, _) = route(
+            Path::new("game.bin"),
+            &bytes,
+            FamilyChoice::Explicit(Family::Atari2600),
+            false,
+        );
+        assert!(matches!(forced, Route::UnsupportedAtari));
     }
 }
