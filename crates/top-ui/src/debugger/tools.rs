@@ -50,6 +50,7 @@ pub(super) enum Data {
     Bus(Option<Box<BusIrqView>>),
     Raster(Option<VdpRasterView>),
     Profile(Option<Box<top_host_api::MdProfilerView>>),
+    A2600Profile(Option<Box<top_host_api::A2600ProfilerView>>),
     Audio(Option<Box<MdAudioDebug>>),
     Gdb,
     A2600(Result<Box<A2600Debug>, DebugError>),
@@ -77,6 +78,15 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
     let mut panels = vec![Panel::Cpu];
     if probe.mutation_transcript().is_some() {
         panels.extend([Panel::Edits, Panel::Search]);
+    }
+    if !probe.trace_cpus().is_empty() {
+        panels.push(Panel::Trace);
+    }
+    if probe.cdl_summary().is_ok() {
+        panels.push(Panel::Cdl);
+    }
+    if probe.a2600_profiler_enabled().is_some() {
+        panels.push(Panel::Profile);
     }
     if !matches!(probe.a2600_view(), Err(DebugError::Unsupported)) {
         panels.extend([Panel::Objects, Panel::Collisions, Panel::Sound, Panel::Riot]);
@@ -121,6 +131,9 @@ impl Request {
             Panel::Dma => Data::Dma(probe.dma_fifo_view().ok()),
             Panel::Bus => Data::Bus(probe.bus_irq_view().ok().map(Box::new)),
             Panel::Raster => Data::Raster(probe.vdp_raster_view().ok()),
+            Panel::Profile if probe.a2600_profiler_enabled().is_some() => {
+                Data::A2600Profile(probe.a2600_profiler_view().ok().map(Box::new))
+            }
             Panel::Profile => Data::Profile(probe.md_profiler_view().ok().map(Box::new)),
             Panel::Audio => Data::Audio(probe.md_audio_view().ok().map(Box::new)),
             Panel::Gdb => Data::Gdb,
@@ -247,6 +260,13 @@ impl Tools {
                     ui.label("Audio is unavailable at this cut.");
                 }
                 None
+            }
+            (Panel::Profile, Data::A2600Profile(view)) => {
+                let cmd = tracking(ui, view.is_some(), Action::Profiler, Action::ClearProfile);
+                if let Some(view) = view {
+                    profile::show_a2600(ui, cpu, view, &mut self.hot_pcs);
+                }
+                cmd
             }
             (Panel::Search, Data::Search(offset, page)) => {
                 self.search.show(ui, probe, running, *offset, page.as_ref())

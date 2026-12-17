@@ -56,6 +56,12 @@ mod eeprom;
 mod input_tests;
 mod io;
 mod mutation;
+/// The cartridge ROM image, in the numbering of [`CycleBacking::space`].
+pub const BACKING_ROM: u8 = 0;
+/// The cartridge RAM.
+pub const BACKING_CART_RAM: u8 = 1;
+/// The 128 bytes of RIOT RAM.
+pub const BACKING_RIOT_RAM: u8 = 2;
 pub use mutation::{
     A2600Memory, A2600MemoryChange, A2600MemoryWrite, A2600MutationError, A2600RegisterChange,
     DebugPokeError, DebugRegister, RAM_LEN,
@@ -72,7 +78,7 @@ use core::{convert::Infallible, num::NonZeroU64};
 use sha2::{Digest, Sha256};
 pub use top_6502::Registers;
 use top_6502::{AccessKind, Cpu, Direction, Lines, M6507, Proposal, Timing};
-use top_bus::Size;
+use top_bus::{CycleBacking, CycleRole, Observer, Size};
 use top_state::{MachineIdentity, Pod, Slot, StateError, Synced, file::PowerOn};
 use top_time::DomainId;
 
@@ -1030,6 +1036,21 @@ impl Target {
     }
 }
 
+/// A discarded opcode (the fetch of a reset or interrupt entry) is never preceded by an
+/// `Insn` event, so an observer that assembles instructions from `Insn` drops it.
+const fn role(kind: AccessKind) -> CycleRole {
+    match kind {
+        AccessKind::Opcode | AccessKind::DiscardedOpcode => CycleRole::Opcode,
+        AccessKind::Operand => CycleRole::Operand,
+        AccessKind::DataRead
+        | AccessKind::DataWrite
+        | AccessKind::StackPush
+        | AccessKind::StackPull
+        | AccessKind::Vector => CycleRole::Data,
+        AccessKind::DummyRead | AccessKind::DummyWrite => CycleRole::Dummy,
+    }
+}
+
 fn cycle_kind(proposal: Proposal) -> CycleKind {
     match (proposal.kind, proposal.direction) {
         (AccessKind::Opcode | AccessKind::DiscardedOpcode, _) => CycleKind::Fetch,
@@ -1457,6 +1478,25 @@ impl Machine {
         if X::OBSERVED {
             let addr = u32::from(request.logical_address);
             if request.kind == AccessKind::Opcode {
+                if <X::Obs as Observer>::CPU_REGISTERS
+                    && let Some(observer) = exec.exec.observer()
+                {
+                    // The registers the instruction about to run will see: the previous
+                    // one retired when its last cycle completed above.
+                    let r = self.cpu.registers();
+                    observer.cpu_registers(
+                        0,
+                        addr,
+                        [
+                            r.pc,
+                            u16::from(r.a),
+                            u16::from(r.x),
+                            u16::from(r.y),
+                            u16::from(r.s),
+                            u16::from(r.p),
+                        ],
+                    );
+                }
                 // The cycle that completed at this edge retires the previous
                 // instruction. A stop here holds that retirement, as ADR-0013
                 // rule 1 asks of every instruction probe, so the registers it
@@ -1492,6 +1532,20 @@ impl Machine {
         Some(request)
     }
 
+    /// The storage a cycle at pin address `address` reaches, with no side effect.
+    fn backing(&self, address: u16, write: bool) -> Option<CycleBacking> {
+        let address = address & 0x1fff;
+        match Target::decode(address) {
+            Target::Cart => self.cart.backing(address, write),
+            Target::Riot if address & 0x200 == 0 => Some(CycleBacking {
+                space: BACKING_RIOT_RAM,
+                offset: u32::from(address & 0x7f),
+                bank: 0,
+            }),
+            Target::Riot | Target::Tia => None,
+        }
+    }
+
     fn strobe<X: Exec>(&mut self, exec: &mut Execution<'_, X>, at: u64, flight: Option<Proposal>) {
         self.riot.clock(self.ports.digital());
         let Some(request) = flight else {
@@ -1522,6 +1576,17 @@ impl Machine {
             let kind = cycle_kind(request);
             let addr = u32::from(request.logical_address);
             let data = u32::from(result.data);
+            if <X::Obs as Observer>::CYCLE_BACKING
+                && let Some(observer) = exec.exec.observer()
+                && observer.wants_backing()
+            {
+                let write = matches!(request.direction, Direction::Write(_));
+                observer.cycle_backing(
+                    0,
+                    role(request.kind),
+                    self.backing(request.pin_address, write),
+                );
+            }
             exec.event(
                 0,
                 &Event::Cycle {

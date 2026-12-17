@@ -3,6 +3,7 @@
 
 use alloc::{boxed::Box, collections::VecDeque};
 use top_6502::{Direction, Proposal};
+use top_bus::CycleBacking;
 use top_state::{MemBlock, MemClass, MemId, Pod, file::PowerOn};
 
 use super::{Bank, BankWindow, Cartridge, Hotspot, MapperError, Scheme, tape::Tape};
@@ -586,6 +587,42 @@ impl Mapper {
                 .wd_ram_port(address)
                 .or_else(|| self.cm_ram_port(address))
                 .or_else(|| self.s4a50_ram_port(address)),
+        }
+    }
+
+    /// The storage a CPU access to the cartridge window reaches, with no side effect.
+    /// The boards whose data is no plain image offset report nothing: the cassette, the
+    /// DPC chip, the 4A50 and the ARM boards, and a flash status read.
+    pub(in crate::a2600) fn backing(&self, address: u16, write: bool) -> Option<CycleBacking> {
+        if address & 0x1000 == 0
+            || self.arm.is_some()
+            || matches!(self.scheme, Scheme::Ar | Scheme::Dpc | Scheme::S4A50)
+            || self.fa2_status(address).is_some()
+        {
+            return None;
+        }
+        let ram = |offset: usize| {
+            u32::try_from(offset).ok().map(|offset| CycleBacking {
+                space: super::super::BACKING_CART_RAM,
+                offset,
+                bank: 0,
+            })
+        };
+        match self.ram_port(address) {
+            Some(Port::Read(offset)) => (!write).then(|| ram(offset)).flatten(),
+            Some(Port::Write(offset)) => write.then(|| ram(offset)).flatten(),
+            Some(Port::Both(offset, lands)) => (!write || lands).then(|| ram(offset)).flatten(),
+            None if write => None,
+            None => {
+                let offset = self.rom_offset(address);
+                let banks = usize::from(self.bank_count()).max(1);
+                let bank = offset / (self.rom.len() / banks).max(1);
+                Some(CycleBacking {
+                    space: super::super::BACKING_ROM,
+                    offset: u32::try_from(offset).ok()?,
+                    bank: u16::try_from(bank).ok()?,
+                })
+            }
         }
     }
 

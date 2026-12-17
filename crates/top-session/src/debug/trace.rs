@@ -830,7 +830,7 @@ pub(super) fn format_entry(entry: &TraceEntry, symbols: &Symbols) -> Option<Stri
             iff2,
             im,
         }),
-        TraceRegisters::Tlcs900h { .. } => None,
+        TraceRegisters::Tlcs900h { .. } | TraceRegisters::Mos6502 { .. } => None,
     });
     let record = TraceRecord {
         seq: entry.seq,
