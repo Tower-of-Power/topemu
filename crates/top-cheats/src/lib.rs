@@ -139,6 +139,12 @@ use core::fmt;
 pub enum System {
     MegaDrive,
     MasterSystem,
+    /// Atari 2600. RAM codes are `ADDRESS:VALUE` in CPU address space
+    /// (`$0080..=$00FF`, RIOT RAM). ROM codes are `OFFSET:VALUE` into the
+    /// cartridge image, so a bank number and an in-bank offset fold into
+    /// one `bank * size + offset` image address. The console has no code
+    /// device and no compare byte, so no Game Genie or PAR form exists.
+    Atari2600,
 }
 
 /// A code kind, named as the games index names it.
@@ -147,6 +153,9 @@ pub enum Kind {
     GameGenie,
     Par,
     Ram,
+    /// A raw cartridge-image byte patch (`OFFSET:VALUE`), for systems
+    /// whose cartridge is a flat image.
+    Rom,
 }
 
 impl Kind {
@@ -157,6 +166,7 @@ impl Kind {
             Self::GameGenie => "game-genie",
             Self::Par => "par",
             Self::Ram => "ram",
+            Self::Rom => "rom",
         }
     }
 
@@ -167,6 +177,7 @@ impl Kind {
             "game-genie" => Some(Self::GameGenie),
             "par" => Some(Self::Par),
             "ram" => Some(Self::Ram),
+            "rom" => Some(Self::Rom),
             _ => None,
         }
     }
@@ -272,6 +283,14 @@ pub fn decode(system: System, kind: Kind, code: &str) -> Result<Patch, DecodeErr
         return Err(DecodeError::Empty);
     }
     match (system, kind) {
+        (System::Atari2600, Kind::Ram) => match decode_raw(system, code)? {
+            patch @ Patch::RamByte { .. } => Ok(patch),
+            _ => Err(DecodeError::ValueTooWide),
+        },
+        (System::Atari2600, Kind::Rom) => decode_atari_rom(code),
+        (System::Atari2600, _) | (_, Kind::Rom) => {
+            Err(DecodeError::OutOfRange("the codes this system uses"))
+        }
         (System::MegaDrive, Kind::GameGenie) => decode_md_game_genie(code),
         (System::MasterSystem, Kind::GameGenie) => decode_sms_game_genie(code),
         (System::MasterSystem, Kind::Par) => decode_sms_par(code),
@@ -295,6 +314,7 @@ pub fn validate(system: System, patch: Patch) -> Result<(), DecodeError> {
                     || (0x00A0_0000..=last).contains(&address) && last <= 0x00A0_1FFF
             }
             System::MasterSystem => (0xC000..=last).contains(&address) && last <= 0xFFFF,
+            System::Atari2600 => (0x80..=last).contains(&address) && last <= 0xFF,
         }
     };
     match (system, patch) {
@@ -312,6 +332,15 @@ pub fn validate(system: System, patch: Patch) -> Result<(), DecodeError> {
                 return Err(DecodeError::OutOfRange("the ROM window"));
             }
             Ok(())
+        }
+        (System::Atari2600, Patch::RomByte { address, .. }) => {
+            if address >= ATARI_MAX_IMAGE {
+                return Err(DecodeError::OutOfRange("the cartridge image"));
+            }
+            Ok(())
+        }
+        (System::Atari2600, Patch::RamWord { .. }) => {
+            Err(DecodeError::OutOfRange("the byte-wide RAM"))
         }
         (_, Patch::RamByte { address, .. }) => {
             if in_ram(address, address) {
@@ -484,6 +513,28 @@ fn parse_hex(text: &str, too_wide: DecodeError) -> Result<u32, DecodeError> {
     Ok(value)
 }
 
+/// The largest cartridge image an Atari 2600 patch can address.
+const ATARI_MAX_IMAGE: u32 = 0x0020_0000;
+
+fn decode_atari_rom(code: &str) -> Result<Patch, DecodeError> {
+    let (address, value) = code
+        .split_once([':', '='])
+        .ok_or(DecodeError::MissingSeparator)?;
+    let (address, value) = (hex_text(address), hex_text(value));
+    if address.is_empty() || address.len() > 6 {
+        return Err(DecodeError::AddressTooWide);
+    }
+    if !(1..=2).contains(&value.len()) {
+        return Err(DecodeError::ValueTooWide);
+    }
+    Ok(Patch::RomByte {
+        address: parse_hex(address, DecodeError::AddressTooWide)?,
+        value: u8::try_from(parse_hex(value, DecodeError::ValueTooWide)?)
+            .map_err(|_| DecodeError::ValueTooWide)?,
+        compare: None,
+    })
+}
+
 fn decode_raw(system: System, code: &str) -> Result<Patch, DecodeError> {
     let (address, value) = code
         .split_once([':', '='])
@@ -496,6 +547,7 @@ fn decode_raw(system: System, code: &str) -> Result<Patch, DecodeError> {
     let address_ok = match system {
         System::MegaDrive => !address_text.is_empty() && address_text.len() <= 6,
         System::MasterSystem => address_text.len() == 4,
+        System::Atari2600 => !address_text.is_empty() && address_text.len() <= 4,
     };
     if !address_ok {
         return Err(
@@ -653,7 +705,7 @@ pub fn apply_ram(system: System, patches: &Patches, memory: &mut impl Memory) {
             Patch::RamWord { address, value } => {
                 let bytes = match system {
                     System::MegaDrive => value.to_be_bytes(),
-                    System::MasterSystem => value.to_le_bytes(),
+                    System::MasterSystem | System::Atari2600 => value.to_le_bytes(),
                 };
                 memory.write_word(address, bytes);
             }

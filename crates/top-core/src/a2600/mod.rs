@@ -705,6 +705,24 @@ impl System<A2600> {
         Ok(())
     }
 
+    /// Write one byte of the console's 128-byte RIOT RAM at a canonical cut,
+    /// for a session's cheat patches. `address` is the CPU address in
+    /// `$0080..=$00FF`. Returns false and changes nothing for another
+    /// address or a provisional cut. The write is a host mutation, not a bus
+    /// cycle: it is not recorded and replays only if the session repeats it.
+    pub fn a2600_poke_ram(&mut self, address: u16, value: u8) -> bool {
+        if !(0x80..=0xff).contains(&address) || self.machine.canonical().is_err() {
+            return false;
+        }
+        let index = usize::from(address & 0x7f);
+        let ram = &mut self.machine.sys.riot.ram;
+        let changed = ram.get(index) != Some(value) && ram.set(index, value);
+        if changed {
+            self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        }
+        changed
+    }
+
     /// Advance up to the first detected field edge or the exclusive horizon.
     pub fn run_frame_bounded(
         &mut self,

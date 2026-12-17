@@ -18,6 +18,8 @@ top-content = { path = "../../crates/top-content" }
 top-runtime = { path = "../../crates/top-runtime", default-features = false }
 top-session = { path = "../../crates/top-session" }
 top-core = { path = "../../crates/top-core" }
+top-cheats = { path = "../../crates/top-cheats" }
+top-host-api = { path = "../../crates/top-host-api" }
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", optional = true }
 sha2 = { version = "0.10", default-features = false }
