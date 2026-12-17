@@ -151,7 +151,7 @@ impl Mapper {
 
     /// Remember the time of the bus cycle about to run, for the oscillator.
     pub(super) fn dpc_time(&mut self, at: u64, ticks_per_second: u64) {
-        self.dpc_now = (at, ticks_per_second);
+        self.bus_time = (at, ticks_per_second);
     }
 
     /// Clock the random-number generator, as every cartridge access does.
@@ -161,7 +161,7 @@ impl Mapper {
 
     /// Advance the music oscillator to the current cycle (note 11).
     fn dpc_run_oscillator(&mut self) {
-        let (now, ticks_per_second) = self.dpc_now;
+        let (now, ticks_per_second) = self.bus_time;
         let dpc = &mut self.latches.dpc;
         if ticks_per_second == 0 {
             return;

@@ -77,7 +77,7 @@ impl Mapper {
     /// The audio sample: three summed waveform bytes, or one packed nibble (note 4).
     fn cdf_audio(&mut self, family: Family) -> u8 {
         let layout = family.layout();
-        let (now, tps) = self.dpc_now;
+        let (now, tps) = self.bus_time;
         self.latches.arm.music.catch_up(now, tps);
         let music = self.latches.arm.music;
         if self.latches.arm.cdf.sample {

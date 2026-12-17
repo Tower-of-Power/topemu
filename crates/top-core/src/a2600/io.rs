@@ -1418,6 +1418,8 @@
 
 use top_state::Pod;
 
+use super::cart::tape::TapeKey;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 #[repr(u8)]
 pub enum ConsoleSwitch {
@@ -1597,6 +1599,9 @@ pub enum Input {
         controller: Controller,
     },
     PowerOn,
+    /// A key of the Supercharger's cassette deck. Carried as a console switch
+    /// with a code past the five switches, so the input queue keeps its layout.
+    Tape(TapeKey),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
@@ -1709,6 +1714,7 @@ impl A2600InputChange {
                 Self::new(K::Modifiers, 0, [function as u8, shift as u8, 0, 0, 0])
             }
             Input::PowerOn => Self::new(K::Power, 0, [0; 5]),
+            Input::Tape(key) => Self::new(K::Switch, 0, [key.code(), 0, key.operand(), 0, 0]),
         }
     }
 
@@ -1721,9 +1727,16 @@ impl A2600InputChange {
         match self.kind {
             InputKind::Switch => {
                 self.port == 0
-                    && matches!(data[0], 0 | 1 | 3 | 6 | 7)
-                    && data[1] <= 1
-                    && [data[2], data[3], data[4]] == [0; 3]
+                    && match data[0] {
+                        0 | 1 | 3 | 6 | 7 => data[1] <= 1 && [data[2], data[3], data[4]] == [0; 3],
+                        // The deck keys of a cassette board: the operand is
+                        // the load of a cue.
+                        code => {
+                            data[1] == 0
+                                && data[3..] == [0; 2]
+                                && TapeKey::from_code(code, data[2]).is_some()
+                        }
+                    }
             }
             InputKind::Switches => self.port == 0 && self.data.iter().all(|&bit| bit <= 1),
             InputKind::Joypad => {

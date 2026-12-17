@@ -94,7 +94,7 @@ impl Mapper {
 
     /// Sum of the three waveform bytes at their counters (note 4).
     fn dpcp_amplitude(&mut self) -> u8 {
-        let (now, tps) = self.dpc_now;
+        let (now, tps) = self.bus_time;
         self.latches.arm.music.catch_up(now, tps);
         let music = self.latches.arm.music;
         (0..3).fold(0, |sum: u8, i| {
@@ -106,7 +106,7 @@ impl Mapper {
     /// A write to the register block (`$1028-$107F`).
     pub(super) fn dpcp_write(&mut self, offset: usize, value: u8) {
         let i = offset & 7;
-        let (now, tps) = self.dpc_now;
+        let (now, tps) = self.bus_time;
         let dpc = &mut self.latches.arm.dpc;
         match offset {
             // The fraction is cleared too: the "stable" driver (U-1486).

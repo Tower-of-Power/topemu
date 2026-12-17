@@ -57,6 +57,8 @@ mod input_tests;
 mod io;
 mod state;
 #[cfg(test)]
+mod supercharger_tests;
+#[cfg(test)]
 mod tests;
 
 use alloc::boxed::Box;
@@ -82,6 +84,7 @@ pub use top_tia::{HBLANK, Revision, VBLANK};
 use top_tia::{Tia, TimingShell};
 
 pub use cart::Scheme;
+pub use cart::tape::{Load, Tape, TapeError, TapeKey, TapeMedia, TapeStatus, WavError};
 pub use eeprom::EEPROM_LEN;
 use io::{A2600InputChange, InputKind, Jack};
 pub use io::{ConsoleSwitch, Controller, Input};
@@ -444,6 +447,8 @@ pub enum PowerOnError {
     Mapper(MapperError),
     State(StateError),
     PortConfiguration,
+    /// The cassette could not be built.
+    Tape(TapeError),
 }
 
 impl core::fmt::Display for PowerOnError {
@@ -451,6 +456,7 @@ impl core::fmt::Display for PowerOnError {
         match self {
             Self::Mapper(error) => error.fmt(f),
             Self::PortConfiguration => f.write_str("EEPROM requires the right controller jack"),
+            Self::Tape(error) => error.fmt(f),
             Self::State(error) => write!(f, "invalid Atari 2600 state layout: {error:?}"),
         }
     }
@@ -481,19 +487,7 @@ impl System<A2600> {
         image: Option<Box<[u8]>>,
         instance: NonZeroU64,
     ) -> Result<Self, PowerOnError> {
-        let [left, right] = config.controllers;
-        if left.has_eeprom()
-            || (image.is_some() && !config.has_eeprom_slot())
-            || (left == Controller::CompuMate) != (right == Controller::CompuMate)
-        {
-            return Err(PowerOnError::PortConfiguration);
-        }
-        if image
-            .as_ref()
-            .is_some_and(|bytes| bytes.len() != EEPROM_LEN)
-        {
-            return Err(PowerOnError::State(StateError::Identity));
-        }
+        Self::a2600_check_ports(config, image.as_deref())?;
         let medium = top_state::file::Medium {
             hash: Sha256::digest(&rom).into(),
             len: rom.len() as u64,
@@ -511,6 +505,74 @@ impl System<A2600> {
             config.game,
         )
         .map_err(PowerOnError::Mapper)?;
+        Self::a2600_assemble(config, cart, medium, image, instance)
+    }
+
+    /// Power on a Supercharger console: the cassette in the deck, stopped,
+    /// and the BIOS in the cartridge. The BIOS must already have been
+    /// identified against the firmware catalogue by its digest. The
+    /// cassette and the BIOS enter the identity as one manifest hash.
+    ///
+    /// # Errors
+    /// Refuses a configuration for another scheme, a BIOS of the wrong size
+    /// and a cassette that cannot be built.
+    pub fn a2600_power_on_supercharger(
+        config: Config,
+        tape: &TapeMedia,
+        bios: Box<[u8]>,
+        instance: NonZeroU64,
+    ) -> Result<Self, PowerOnError> {
+        Self::a2600_check_ports(config, None)?;
+        if config.scheme != Scheme::Ar {
+            return Err(PowerOnError::Mapper(MapperError::InvalidImage {
+                scheme: config.scheme,
+                len: tape.bytes().len(),
+            }));
+        }
+        let power = PowerOn {
+            seed: config.seed,
+            ..PowerOn::default()
+        };
+        let waveform = tape.build().map_err(PowerOnError::Tape)?;
+        let mut manifest = Sha256::new();
+        manifest.update(b"A2600 Supercharger cassette and BIOS");
+        manifest.update([tape.kind()]);
+        manifest.update(Sha256::digest(tape.bytes()));
+        manifest.update(Sha256::digest(&bios));
+        let medium = top_state::file::Medium {
+            hash: manifest.finalize().into(),
+            len: tape.bytes().len() as u64,
+        };
+        let cart =
+            Mapper::supercharger(waveform, bios, CART_PATH, power).map_err(PowerOnError::Mapper)?;
+        Self::a2600_assemble(config, cart, medium, None, instance)
+    }
+
+    fn a2600_check_ports(config: Config, image: Option<&[u8]>) -> Result<(), PowerOnError> {
+        let [left, right] = config.controllers;
+        if left.has_eeprom()
+            || (image.is_some() && !config.has_eeprom_slot())
+            || (left == Controller::CompuMate) != (right == Controller::CompuMate)
+        {
+            return Err(PowerOnError::PortConfiguration);
+        }
+        if image.is_some_and(|bytes| bytes.len() != EEPROM_LEN) {
+            return Err(PowerOnError::State(StateError::Identity));
+        }
+        Ok(())
+    }
+
+    fn a2600_assemble(
+        config: Config,
+        cart: Mapper,
+        medium: top_state::file::Medium,
+        image: Option<Box<[u8]>>,
+        instance: NonZeroU64,
+    ) -> Result<Self, PowerOnError> {
+        let power = PowerOn {
+            seed: config.seed,
+            ..PowerOn::default()
+        };
         let machine = Machine {
             parameters: state::Parameters {
                 config,
@@ -591,6 +653,20 @@ impl System<A2600> {
     #[must_use]
     pub fn a2600_registers(&self) -> Registers {
         self.machine.sys.cpu.registers()
+    }
+
+    /// The cassette deck of a Supercharger at the current cut, or `None` for
+    /// any other board. A change in [`TapeStatus::cues`] says the guest has
+    /// entered the BIOS loader and is waiting for [`TapeStatus::requested_id`].
+    #[must_use]
+    pub fn a2600_tape_status(&self) -> Option<TapeStatus> {
+        let m = &self.machine.sys;
+        let mut status = m
+            .cart
+            .tape_status(self.cut().edge, m.parameters.config.ticks_per_second())?;
+        // The guest leaves the wanted load ID in RIOT RAM $FA.
+        status.requested_id = m.riot.ram.get(0x7a).unwrap_or(0);
+        Some(status)
     }
 
     /// Inspect live cartridge mappings, RAM and optional hotspot history.
@@ -700,6 +776,17 @@ impl System<A2600> {
 
     fn enqueue_input(&mut self, at: Time, mut change: A2600InputChange) -> Result<(), SubmitError> {
         if at.domain != DomainId::Md || at.edge >= MAX_CUT {
+            return Err(SubmitError::Invalid);
+        }
+        // A deck key needs a cassette and, for a cue, a load to cue to.
+        if change.kind == InputKind::Switch
+            && TapeKey::from_code(change.data[0], change.data[2]).is_some()
+            && !self
+                .machine
+                .sys
+                .cart
+                .tape_accepts(change.data[0], change.data[2])
+        {
             return Err(SubmitError::Invalid);
         }
         // A sample must match the device plugged in at its tick, and an
@@ -1172,11 +1259,16 @@ impl Machine {
             ];
             match input.kind {
                 InputKind::Switch => {
-                    let switch = switches
-                        .into_iter()
-                        .find(|&switch| switch as u8 == input.data[0])
-                        .expect("validated switch");
-                    self.set_switch(switch, input.data[1] != 0);
+                    if let Some(key) = TapeKey::from_code(input.data[0], input.data[2]) {
+                        let ticks = self.parameters.config.ticks_per_second();
+                        self.cart.tape_key(at, ticks, key);
+                    } else {
+                        let switch = switches
+                            .into_iter()
+                            .find(|&switch| switch as u8 == input.data[0])
+                            .expect("validated switch");
+                        self.set_switch(switch, input.data[1] != 0);
+                    }
                 }
                 InputKind::Switches => {
                     for (switch, active) in switches.into_iter().zip(input.data) {
