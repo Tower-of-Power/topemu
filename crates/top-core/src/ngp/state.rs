@@ -47,7 +47,7 @@ impl Stateful for Machine {
     type Scalars = Scalars;
     type Config = Config;
     const CHUNK: [u8; 4] = *b"NGP ";
-    const VERSION: u16 = 2;
+    const VERSION: u16 = 3;
     fn config(&self) -> &Config {
         &self.config
     }
@@ -172,7 +172,7 @@ impl Stateful for Machine {
             || !s.mcu.valid_at(t)
             || s.rtc.next < t
             || s.rtc.next - t > Grid::TICKS_PER_SECOND
-            || !b.raster.valid_at(t)
+            || !b.kge.valid_at(t, c.model.kind())
             || b.shared_until > t && !shared_grant && b.shared_m1_tail.is_none()
             || b.shared_m1_tail.is_some_and(|edge| {
                 shared_grant || edge >= t || edge.saturating_add(sound::M1_TAIL) != b.shared_until

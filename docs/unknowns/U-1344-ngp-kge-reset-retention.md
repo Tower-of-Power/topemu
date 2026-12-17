@@ -20,6 +20,11 @@ Mednafen reset interrupt enables to zero at device reset, while ares sets both (
 Seed undefined power-on RAM with zero, following ares. Keep K2GE soft reset and per-chip
 retention open.
 
+**Implemented (#333).** `$87E0 = $52` restores the register defaults (window, outside index, sprite
+offset, plane order, scroll, shade LUTs, background, LED, REF and the interrupt enables) on both
+chips. RAM, the RGB palette, the sprite selectors and MODE are untouched. Any other value is ignored.
+Power-on RAM is zero except the register defaults of quirk 1.
+
 **Experiment.** Fill tile RAM, maps, sprite memory, palette RAM and display registers with
 distinguishable sentinels. Compare register reads and LCD/IRQ traces after the software command,
 board reset and cold power-on before ordinary BIOS setup.

@@ -489,6 +489,8 @@ mod rtc;
 pub use rtc::Rtc;
 mod sound;
 mod state;
+mod video;
+pub use video::Frame;
 #[cfg(test)]
 mod tests;
 
@@ -514,7 +516,7 @@ pub use top_time::NgpTimebase;
 
 pub const BIOS_LEN: usize = 0x1_0000;
 const CAPACITY: usize = 32;
-const EPOCH: u32 = 3;
+const EPOCH: u32 = 4;
 const RESET_HOLD: u64 = 10 * top_tlcs900::period(4);
 static TABLE: ResourceTable =
     ResourceTable::exact::<2, { Resource::Global as usize + 1 }>(|seed| {
@@ -531,6 +533,17 @@ pub enum Model {
     Ngp = 0,
     #[default]
     Ngpc = 1,
+}
+
+impl Model {
+    /// The graphics chip on this board.
+    #[must_use]
+    pub const fn kind(self) -> top_k2ge::Kind {
+        match self {
+            Self::Ngp => top_k2ge::Kind::K1ge,
+            Self::Ngpc => top_k2ge::Kind::K2ge,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -551,6 +564,8 @@ pub struct Machine {
     board: Board,
     rtc: Rtc,
     memory: Memory,
+    /// Finished lines, for display. Output only: not part of the state.
+    frame: Frame,
 }
 
 pub struct Config {
@@ -655,6 +670,7 @@ impl System<Ngp> {
             mcu: Mcu::default(),
             sound: sound::fresh(0),
             memory: Memory::new(),
+            frame: Frame::new(),
         };
         let mut synced = Synced::new(machine, instance, &identity)?;
         synced.set_cut(Time::ngp(0));
@@ -685,8 +701,22 @@ impl System<Ngp> {
     #[must_use]
     pub fn ngp_peek(&self, address: u32) -> u8 {
         let m = &self.machine.sys;
-        m.board
-            .read(&m.config, &m.memory, &m.mcu, &m.rtc, address & 0xff_ffff)
+        m.board.read(
+            &m.config,
+            &m.memory,
+            &m.mcu,
+            &m.rtc,
+            address & 0xff_ffff,
+            self.cut().edge,
+        )
+    }
+
+    /// The most recent finished lines, converted by the caller with
+    /// [`top_k2ge::rgb8`]. Output only: a state load keeps the previous
+    /// lines until the raster redraws them.
+    #[must_use]
+    pub fn ngp_frame(&self) -> &Frame {
+        &self.machine.sys.frame
     }
 
     #[must_use]
@@ -745,7 +775,7 @@ impl Machine {
             b.beat.map(|beat| beat.end),
             b.sound.pending_effect(),
             b.enabled.then(|| self.sound.now().max(b.retry)),
-            Some(b.raster.next),
+            Some(b.kge.next),
             Some(self.rtc.next),
         ]
         .into_iter()
@@ -776,8 +806,15 @@ impl Machine {
                 Input::Reset => reset = true,
             }
         }
-        if self.board.raster.next == at {
-            self.board.raster.advance(&mut self.mcu, at);
+        if self.board.kge.next == at {
+            let frame = &mut self.frame;
+            self.board.kge.advance(
+                self.config.model.kind(),
+                self.memory.video.bytes(),
+                at,
+                &mut |line, pixels| frame.line(line, pixels),
+            );
+            board::pins(&self.board.kge, &mut self.mcu);
         }
         self.mcu.advance_to(at);
         reset |= self.mcu.take_reset();
