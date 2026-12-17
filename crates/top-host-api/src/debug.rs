@@ -724,7 +724,7 @@ pub const MAX_CDL_SRAM_BYTES: usize = 256 * 1024;
 
 /// Per-byte classification flags recorded by the bounded Code/Data Logger (CDL).
 ///
-/// Uniform byte-level instruction convention across both 68000 and Z80:
+/// Uniform byte-level instruction convention across the 68000, the Z80 and the TLCS-900/H:
 /// - Byte `0` of every executed instruction sets [`Self::CODE`] along with the
 ///   executing CPU bit ([`Self::M68K`] or [`Self::Z80`]).
 /// - Subsequent bytes `1..len` of every executed instruction set [`Self::OPERAND`]
@@ -754,6 +754,8 @@ impl CdlFlags {
     pub const Z80: Self = Self(1 << 5);
     /// Writable-backing byte written after already having `CODE` or `OPERAND` set.
     pub const MODIFIED_CODE: Self = Self(1 << 6);
+    /// Executed or accessed by the Pocket's TLCS-900/H.
+    pub const TLCS900H: Self = Self(1 << 7);
 
     #[must_use]
     pub const fn from_bits(bits: u8) -> Self {
@@ -1587,6 +1589,28 @@ pub trait Probe {
     /// Returns `Unsupported` for other compositions or PBC, `Refused` in
     /// integrity mode, or `Unavailable` when profiling is disabled.
     fn md_profiler_view(&self) -> Result<MdProfilerView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// Whether this probe supports Pocket profiling and whether it is enabled.
+    fn ngp_profiler_enabled(&self) -> Option<bool> {
+        None
+    }
+    /// Enable or disable the TLCS-900/H profiler. Disabling releases the capture.
+    /// # Errors
+    /// Returns `Unsupported` on other probes.
+    fn set_ngp_profiler(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// Read the retained Pocket profiling totals and bounded tables.
+    /// # Errors
+    /// Returns `Unsupported` on other probes or `Unavailable` when profiling is disabled.
+    fn ngp_profiler_view(&self) -> Result<NgpProfilerView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// Clear totals and start a new capture epoch.
+    /// # Errors
+    /// Returns `Unsupported` on other probes or `Unavailable` when profiling is disabled.
+    fn clear_ngp_profiler(&mut self) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
     /// Clear totals and start a new capture epoch.

@@ -1,0 +1,74 @@
+topemu-neogeo-oracle 1
+oracle mame 0.289 (mame0289-dirty)
+mame-binary-sha256 ee1c59bafc5e5441e99fa4c58108a3e18048e60672f34de865c8a5a976094dba
+mame-for-ai 38d342ae00aeed50494d00697b8ca14d56c7bdc1 (reference only: its MCP surface has no region read)
+script neogeo_oracle.lua sha256=490657ff29bcd71d2682b41ab4eaa112432f2f4525da4e763443efe3e1753e2d
+options -debug -debugger none -video none -sound none -nothrottle -skip_gameinfo -seconds_to_run 600 -autoboot_delay 0 -hashpath <own softlist dir> -rompath <bios dir>;<set dir>
+fixture recipe=synthetic-tool0-v1 P=f43c4ebd12d23649c1258f9a35242df4dd9175f8dd82b793462a87b6f12cce39 S=7ccd52c62f7e55989826e62d0fb08b3434a3629af405e843c16a3b490622583a M1=b4d29dceb9dbdd7ca08d395412923f02547634f271739192572ff710ea8a57ee VA=a5132632d544ebea961d81c7aae4772ccb696d4c0bb9cb08ade546e252579984 VB=e024d98638d5644241da2a8159a2f1f7c7718c2cfa721141b1e8125759e51319 C=6dd08d1b4aaf81c6411547f83e98c4a3dfb5b21b0c4c8c5d471f647ae6f811ca
+
+run-args synthetic-mvs neogeo tngc -bios euro
+input synthetic-mvs sp-s2.sp1 length=131072 sha1=4f5ed7105b7128794654ce82b51723e16e389543
+input synthetic-mvs sm1.sm1 length=131072 sha1=42f9d7ddd6c0931fd64226a60dc73602b2819dcf
+input synthetic-mvs sfix.sfix length=131072 sha1=fd4a618cdcdbf849374f0a50dd8efe9dbab706c3
+input synthetic-mvs 000-lo.lo length=131072 sha1=5992277debadeb64d1c1c64b0a92d9293eaf7e4a
+input-note synthetic-mvs partial=yes (the firmware members this run reads; not the whole set)
+run synthetic-mvs mode=reset time-at-start=0000.000,000,000 m68k-pc-at-start=0 state-at-start=stop
+region synthetic-mvs P tag=:cslot1:maincpu length=131072 width=16 order=big-endian sha256=f43c4ebd12d23649c1258f9a35242df4dd9175f8dd82b793462a87b6f12cce39 unchanged-at-end=yes matches-fixture=yes
+region synthetic-mvs S tag=:cslot1:fixed length=32768 width=8 order=little-endian sha256=7ccd52c62f7e55989826e62d0fb08b3434a3629af405e843c16a3b490622583a unchanged-at-end=yes matches-fixture=yes
+region synthetic-mvs M1 tag=:cslot1:audiocpu length=65536 width=8 order=little-endian sha256=b4d29dceb9dbdd7ca08d395412923f02547634f271739192572ff710ea8a57ee unchanged-at-end=yes matches-fixture=yes
+region synthetic-mvs VA tag=:cslot1:ymsnd:adpcma length=65536 width=8 order=little-endian sha256=a5132632d544ebea961d81c7aae4772ccb696d4c0bb9cb08ade546e252579984 unchanged-at-end=yes matches-fixture=yes
+region synthetic-mvs VB tag=:cslot1:ymsnd:adpcmb length=65536 width=8 order=little-endian sha256=e024d98638d5644241da2a8159a2f1f7c7718c2cfa721141b1e8125759e51319 unchanged-at-end=yes matches-fixture=yes
+region synthetic-mvs C tag=:cslot1:sprites length=131072 width=8 order=little-endian sha256=6dd08d1b4aaf81c6411547f83e98c4a3dfb5b21b0c4c8c5d471f647ae6f811ca unchanged-at-end=yes matches-fixture=yes
+bus synthetic-mvs m68k-fixed-window first=0 last=1ffff length=131072 sha256=b59b1ca7e2d26d7a22dbba022e741cb555d3ae6a79e8c7eecbc5a1aa12f326f1
+bus synthetic-mvs ym-adpcm-a first=0 last=ffff length=65536 sha256=a5132632d544ebea961d81c7aae4772ccb696d4c0bb9cb08ade546e252579984
+bus synthetic-mvs ym-adpcm-b first=0 last=ffff length=65536 sha256=e024d98638d5644241da2a8159a2f1f7c7718c2cfa721141b1e8125759e51319
+bus synthetic-mvs z80-program first=0 last=ffff length=65536 sha256=b1d44ff0084e8f73e1a587dda2a8da1276c91c9af43dc7fea79857858b5c0d6f
+relation synthetic-mvs m68k-fixed-window-vs-P equal-from-0x80=yes first-0x80-bytes-equal=no
+relation synthetic-mvs z80-program-vs-M1 first-32KiB-equal=no
+trace synthetic-mvs m68k instructions=20000 requested=20000 first-pc=c00402 last-pc=c13144 file-length=3862435 file-sha256=ef3117ff9d31446d5111b92d80d514710940325ed913c2681f9dffd8b21931dc
+trace synthetic-mvs z80 instructions=5000 requested=5000 first-pc=013c last-pc=013d file-length=424303 file-sha256=110b3a45ea1162a90b246549c7ae4f0a0346c989b263b4a9e6c7b65d4fd4bb5a
+boot synthetic-mvs breakpoints=122,128,12e,134,200 result=not-reached pc=c18714 emulated-time=0060.014,591,999
+repeat synthetic-mvs runs=2 identical=yes
+clocks neogeo maincpu=12000000 audiocpu=4000000 ymsnd=8000000 pixclock=6000000
+clocks aes maincpu=12000000 audiocpu=4000000 ymsnd=8000000 pixclock=6000000
+
+run-args synthetic-mvs-wordswap neogeo tngcw -bios euro
+run synthetic-mvs-wordswap mode=regions time-at-start=0000.000,000,000 m68k-pc-at-start=0 state-at-start=stop
+region synthetic-mvs-wordswap P tag=:cslot1:maincpu length=131072 width=16 order=big-endian sha256=f43c4ebd12d23649c1258f9a35242df4dd9175f8dd82b793462a87b6f12cce39 unchanged-at-end=yes matches-fixture=yes
+region synthetic-mvs-wordswap S tag=:cslot1:fixed length=32768 width=8 order=little-endian sha256=7ccd52c62f7e55989826e62d0fb08b3434a3629af405e843c16a3b490622583a unchanged-at-end=yes matches-fixture=yes
+region synthetic-mvs-wordswap M1 tag=:cslot1:audiocpu length=65536 width=8 order=little-endian sha256=b4d29dceb9dbdd7ca08d395412923f02547634f271739192572ff710ea8a57ee unchanged-at-end=yes matches-fixture=yes
+region synthetic-mvs-wordswap VA tag=:cslot1:ymsnd:adpcma length=65536 width=8 order=little-endian sha256=a5132632d544ebea961d81c7aae4772ccb696d4c0bb9cb08ade546e252579984 unchanged-at-end=yes matches-fixture=yes
+region synthetic-mvs-wordswap VB tag=:cslot1:ymsnd:adpcmb length=65536 width=8 order=little-endian sha256=e024d98638d5644241da2a8159a2f1f7c7718c2cfa721141b1e8125759e51319 unchanged-at-end=yes matches-fixture=yes
+region synthetic-mvs-wordswap C tag=:cslot1:sprites length=131072 width=8 order=little-endian sha256=6dd08d1b4aaf81c6411547f83e98c4a3dfb5b21b0c4c8c5d471f647ae6f811ca unchanged-at-end=yes matches-fixture=yes
+bus synthetic-mvs-wordswap m68k-fixed-window first=0 last=1ffff length=131072 sha256=b59b1ca7e2d26d7a22dbba022e741cb555d3ae6a79e8c7eecbc5a1aa12f326f1
+bus synthetic-mvs-wordswap ym-adpcm-a first=0 last=ffff length=65536 sha256=a5132632d544ebea961d81c7aae4772ccb696d4c0bb9cb08ade546e252579984
+bus synthetic-mvs-wordswap ym-adpcm-b first=0 last=ffff length=65536 sha256=e024d98638d5644241da2a8159a2f1f7c7718c2cfa721141b1e8125759e51319
+bus synthetic-mvs-wordswap z80-program first=0 last=ffff length=65536 sha256=b1d44ff0084e8f73e1a587dda2a8da1276c91c9af43dc7fea79857858b5c0d6f
+relation synthetic-mvs-wordswap m68k-fixed-window-vs-P equal-from-0x80=yes first-0x80-bytes-equal=no
+relation synthetic-mvs-wordswap z80-program-vs-M1 first-32KiB-equal=no
+
+run-args synthetic-aes aes -cart tngc -bios asia
+input synthetic-aes neo-epo.bin length=131072 sha1=1b3b22092f30c4d1b2c15f04d1670eb1e9fbea07
+input synthetic-aes 000-lo.lo length=131072 sha1=5992277debadeb64d1c1c64b0a92d9293eaf7e4a
+input-note synthetic-aes partial=yes (the firmware members this run reads; not the whole set)
+run synthetic-aes mode=reset time-at-start=0000.000,000,000 m68k-pc-at-start=0 state-at-start=stop
+region synthetic-aes P tag=:cslot1:maincpu length=131072 width=16 order=big-endian sha256=f43c4ebd12d23649c1258f9a35242df4dd9175f8dd82b793462a87b6f12cce39 unchanged-at-end=yes matches-fixture=yes
+region synthetic-aes S tag=:cslot1:fixed length=32768 width=8 order=little-endian sha256=7ccd52c62f7e55989826e62d0fb08b3434a3629af405e843c16a3b490622583a unchanged-at-end=yes matches-fixture=yes
+region synthetic-aes M1 tag=:cslot1:audiocpu length=65536 width=8 order=little-endian sha256=b4d29dceb9dbdd7ca08d395412923f02547634f271739192572ff710ea8a57ee unchanged-at-end=yes matches-fixture=yes
+region synthetic-aes VA tag=:cslot1:ymsnd:adpcma length=65536 width=8 order=little-endian sha256=a5132632d544ebea961d81c7aae4772ccb696d4c0bb9cb08ade546e252579984 unchanged-at-end=yes matches-fixture=yes
+region synthetic-aes VB tag=:cslot1:ymsnd:adpcmb length=65536 width=8 order=little-endian sha256=e024d98638d5644241da2a8159a2f1f7c7718c2cfa721141b1e8125759e51319 unchanged-at-end=yes matches-fixture=yes
+region synthetic-aes C tag=:cslot1:sprites length=131072 width=8 order=little-endian sha256=6dd08d1b4aaf81c6411547f83e98c4a3dfb5b21b0c4c8c5d471f647ae6f811ca unchanged-at-end=yes matches-fixture=yes
+bus synthetic-aes m68k-fixed-window first=0 last=1ffff length=131072 sha256=b59b1ca7e2d26d7a22dbba022e741cb555d3ae6a79e8c7eecbc5a1aa12f326f1
+bus synthetic-aes ym-adpcm-a first=0 last=ffff length=65536 sha256=a5132632d544ebea961d81c7aae4772ccb696d4c0bb9cb08ade546e252579984
+bus synthetic-aes ym-adpcm-b first=0 last=ffff length=65536 sha256=e024d98638d5644241da2a8159a2f1f7c7718c2cfa721141b1e8125759e51319
+bus synthetic-aes z80-program first=0 last=ffff length=65536 sha256=eff1ed3e6490b68357c1a93d9b54bbc4cde2ad2fafa5f944c4351708f694d451
+relation synthetic-aes m68k-fixed-window-vs-P equal-from-0x80=yes first-0x80-bytes-equal=no
+relation synthetic-aes z80-program-vs-M1 first-32KiB-equal=yes
+trace synthetic-aes m68k instructions=20000 requested=20000 first-pc=c00402 last-pc=c1177e file-length=3866685 file-sha256=f8b0bc83ba4ab1d9146042fcf640fc43895e5b32fc4b80c49e6cc7b15a4725b9
+trace synthetic-aes z80 instructions=5000 requested=5000 first-pc=010d last-pc=0109 file-length=428351 file-sha256=0a4aba2bed98f8033bc105744c638d291b8767bcb5a4c1df2efd03e6e89d0b80
+boot synthetic-aes breakpoints=122,128,12e,134,200 result=not-reached pc=c15184 emulated-time=0060.014,591,999
+
+run-args control-kof98 kof98 (arcade set, cartridge regions under the slot)
+control control-kof98 P tag=:cslot1:maincpu length=6291456 width=16 order=big-endian region-sha256=4fc1d0d971b254a2e217fe6514f5b3004e5809c0dc146f79b82715bd194760cb members-word-swapped-sha256=44cf3c9ad11710017be66d97a0f8b2329ecc4fdcd30147f324c4bb40827b329c differs-from-members=yes first-difference=2050 differing-1MiB-blocks=0,1,2,3,4 member-sha1s=0452828785110601c65f667209fc2d2926cd3751/5e735929ec6c3ca5b2efae3c7de47bcbb8ade2c5
+control control-kof98 other-regions :cslot1:audiocpu=327680 :cslot1:fixed=131072 :cslot1:maincpu=6291456 :cslot1:sprites=67108864 :cslot1:ymsnd:adpcma=16777216
+boot control-kof98 breakpoints=122,128,12e,134,200 result=reached pc=122 emulated-time=0004.731,215,749

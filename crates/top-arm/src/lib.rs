@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
-//! `top-arm` — the shared ARM CPU crate: ARM7TDMI(-S) (`ARMv4T`) specification and the
-//! Atari 2600 Harmony/Melody ARM cartridge notes. Specification only: no behaviour yet.
+//! `top-arm` — the shared ARM CPU crate: the ARM7TDMI(-S) (`ARMv4T`) core and the Atari
+//! 2600 Harmony/Melody ARM cartridge specification. The core ([`Cpu`]) is implemented
+//! (issue #418) together with the LPC2103 flash/MAM cost model in `lpc2103`; `harmony` and
+//! `drivers` are still specification only. Aborts (prefetch and data) are not modelled: the
+//! `Bus` cannot signal a fault yet (U-1462).
 //!
 //! # Used in
 //!
@@ -25,6 +28,9 @@
 //! module     scope                                              owner / extends
 //! armv4t     ARM7TDMI-S: ARM + Thumb ISA, cycle timing, bus      shared. M-GBA S-GBA-CPU #464
 //!            cycle contract, exceptions                           appends GBA-specific sections
+//! cpu, arm,  the implementation of armv4t: state, banking,       shared; no cartridge knowledge
+//! thumb,     exceptions, table-generated ARM decode, Thumb
+//! alu, bus   formats, shifter and adder, the Bus trait
 //! lpc2103    NXP LPC2103 SoC: flash, MAM, SRAM, timers            A2600-specific (Harmony/Melody)
 //! harmony    Harmony/Melody board: 6507 <-> ARM exchange and      A2600-specific
 //!            the accounting of ARM time on the 6507 timeline
@@ -49,7 +55,10 @@
 //!
 //! # Provenance
 //!
-//! Written by the R-ARM research thread (Claude, issue #416) from Stella
+//! The core implementation (I-ARM1, issue #418) was written by a different thread from these
+//! specification headers, the `SingleStepTests` vectors and the architecture; it opened no
+//! emulator source. The specification was written by the R-ARM research thread (Claude, issue
+//! #416) from Stella
 //! (`d3b63f664e7a9ea77f19bd7d568ac2fef88d0137`), Gopher2600
 //! (`ad4c8d52bc797dff10d2a2c8e95a0de679235fa2`), MAME (`c94e98df8fa5e863db1cd7eca379200a96936d6a`,
 //! `harmony_melody.cpp` and `lpc210x.cpp` only) and the NXP LPC2103 errata sheet. Their
@@ -73,8 +82,27 @@
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    clippy::many_single_char_names,
+    reason = "register arithmetic masks and reinterprets 32-bit words on purpose; \
+              operand names follow the instruction formats"
+)]
 
+mod alu;
+mod arm;
 pub mod armv4t;
+pub mod bus;
+mod cpu;
 pub mod drivers;
 pub mod harmony;
 pub mod lpc2103;
+mod thumb;
+
+pub use bus::{Bus, Cycle, Dir, Kind, Size};
+pub use cpu::{Cpu, Lines, Mode, State};
+
+#[cfg(test)]
+mod tests;
