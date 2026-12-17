@@ -142,3 +142,6 @@
 54365738 1 9c2e9ddb814e5ed5
 4e50414d 1 cc7f23c742069fe8
 4e475020 4 92de7e685f8b1979
+
+# Atari 2600 tier-2 cartridge selectors: 3E family segments, FC staging, MDM lock, multicart slice (ADR-0020, I-CART2).
+41323643 3 5cb74c2da30fcaa3

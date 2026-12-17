@@ -696,6 +696,32 @@
 //!     native WD and WDSW normalization vectors even though the corpus
 //!     carries only the WDSW dump. \[2]\[3]\[6]\[8]\[13] (U-1449).
 //!
+//! 19. **Implemented boards and the choices they rest on.** The code covers
+//!     4KSC, 3E, 3EX, 3E+, EF/EFSC, DF/DFSC, BF/BFSC, F0, FC, MDM, SB, X07 and
+//!     the seven multicart wrappers, besides the tier-1 boards. The rest of
+//!     the tier-2 list (FA2, CM, WD/WDSW, 4A50) and every scheme in notes 10
+//!     to 14 still return `UnsupportedScheme`. These readings fill places
+//!     where notes 2 to 9 leave room. None changes a stated rule.
+//!
+//!     - Start banks follow the table: EF 1, EFSC 15, DF and DFSC 15, BF 1,
+//!       BFSC 15, F0 15, SB last, all others 0. The SC variants put the
+//!       128-byte RAM at $1000–10FF, so ROM starts at $1100 in every bank.
+//!     - 3E decodes only W $003E and W $003F, with no TIA mirrors. 3F keeps
+//!       its wider $0000–003F write decode. The 3E and 3EX low window is RAM
+//!       read at $1000–13FF and written at $1400–17FF, the reverse of E7.
+//!       The 3E+ window half read is the low 512 bytes, as in the table.
+//!       3E+ boots with ROM bank 0 in segment 3 and each other segment on a
+//!       ROM bank drawn from the D10 power-on byte stream.
+//!     - FC `fits` means the byte shifted left by two is below the bank
+//!       count. A write to $1FF9 stages `low + 4 * byte` in that case and the
+//!       raw byte otherwise, both modulo the bank count. Writes never commit.
+//!     - MDM decodes $0800–0BFF and SB $0800–0FFF, any address with A12
+//!       low and the stated bits set. The MDM lock flag is part of the state.
+//!     - A multicart runs the board its slice size names: 2 KiB flat 2K,
+//!       4 KiB 4K, then 8, 16 and 32 KiB as F8, F6 and F4. Larger slices are
+//!       not accepted. `Config::game` mounts the first slice. Each host power
+//!       cycle advances it, and the index is saved with the other latches.
+//!
 //! # Known unknowns
 //!
 //! - U-1435 — Physical power-on bank/volatile state and write-port bus capture.
@@ -834,8 +860,8 @@ mod tier1;
 use alloc::collections::VecDeque;
 use top_6502::Proposal;
 
-pub(super) use tier1::Latches;
 pub use tier1::Mapper;
+pub(super) use tier1::{Geometry, Latches};
 pub use top_cart::{A2600MapperError as MapperError, A2600Scheme as Scheme};
 
 /// A mapped bank and its CPU-visible window, or a separately selected RAM bank.

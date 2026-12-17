@@ -115,6 +115,9 @@ pub struct Config {
     pub scheme: Scheme,
     pub seed: u64,
     pub boot_banks: BootBanks,
+    /// Slice mounted by a multicart scheme when the console is first
+    /// powered; later power cycles advance it. Zero for every other scheme.
+    pub game: u8,
     pub revision: Revision,
     pub colour: bool,
     pub left_difficulty_a: bool,
@@ -136,6 +139,7 @@ impl Default for Config {
             scheme: Scheme::Rom4K,
             seed: PowerOn::default().seed,
             boot_banks: BootBanks::Documented,
+            game: 0,
             revision: Revision::default(),
             colour: true,
             left_difficulty_a: true,
@@ -467,18 +471,20 @@ impl System<A2600> {
             seed: config.seed,
             ..PowerOn::default()
         };
-        let cart = Mapper::new(
+        let cart = Mapper::with_game(
             config.scheme,
             rom,
             CART_PATH,
             power,
             config.boot_banks == BootBanks::Seeded,
+            config.game,
         )
         .map_err(PowerOnError::Mapper)?;
         let machine = Machine {
             parameters: state::Parameters {
                 config,
                 bank_count: cart.bank_count(),
+                ram_banks: cart.ram_bank_count(),
             },
             medium,
             cpu: cold_cpu(power),
