@@ -19,3 +19,5 @@ From guest RAM and flash, test every useful combination of latch value, register
 ## Current implementation choice
 
 Use matching firmware and board and adopt ares MODE protection, retaining the observed BIOS sequence in the executable ROM.
+
+See also [U-1340](U-1340-ngp-kge-mode-privilege.md).
