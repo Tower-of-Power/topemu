@@ -15,7 +15,7 @@ TopEmu or copied into the repository.
 | Executable SHA-256 | `fcb54790e1837ed653020dc25a4e51d9ba7288d789cf556299d5d4d2cf2f3bc1` |
 | `mame -version` | `0.289 (mame0289-dirty)` |
 | Package archive | <https://archive.archlinux.org/packages/m/mame/mame-0.289-1-x86_64.pkg.tar.zst> (94 434 483 bytes, with a detached `.sig` next to it) |
-| Package build | 2026-07-31T06:25:03Z, packager Antonio Rojas |
+| Package build | 2026-07-31T06:25:03Z, packager Antonio Rojas (`pacman -Qi mame`; size from the archive's HTTP `content-length`) |
 | Patches applied by this project | none |
 | MAME-for-ai | not used by the generator |
 | Capture script | `tools/tlcs900h_mame.lua`, SHA-256 `0f1019722da0f4f2022e67e8b82a5260605f083af30c07639b371ed547973750` |
@@ -30,7 +30,7 @@ How the pin was established (2026-12-17, #996):
   not a patch by this project.
 - The seed run drove this executable directly (`tools/generate_tlcs900h_vectors.py`
   runs `mame ngpc ... -autoboot_script tools/tlcs900h_mame.lua`). The MAME-for-ai
-  harness (`github.com/paulomanrique/mame-for-ai`, HEAD at the time `38d342a`)
+  harness (`github.com/paulomanrique/mame-for-ai`, HEAD `38d342ae00aeed50494d00697b8ca14d56c7bdc1` on 2026-12-17)
   is an MCP wrapper around the same packaged MAME, was not part of the
   capture, and is recorded as `null` in the provenance rather than guessed.
 - Re-running the unchanged generator against this executable reproduced the
@@ -50,6 +50,7 @@ replaces the file and the digest check below will fail. In that case, or on any
 other machine, extract the pinned member from the archive:
 
 ```sh
+set -e   # stop before the cleanup if the digest check fails
 mkdir -p "$HOME/.cache/mame-ngpc-0.289" && cd "$HOME/.cache/mame-ngpc-0.289"
 base=https://archive.archlinux.org/packages/m/mame
 curl --fail --location -O "$base/mame-0.289-1-x86_64.pkg.tar.zst" \
@@ -62,7 +63,7 @@ echo 'fcb54790e1837ed653020dc25a4e51d9ba7288d789cf556299d5d4d2cf2f3bc1  mame' | 
 rm mame-0.289-1-x86_64.pkg.tar.zst mame-0.289-1-x86_64.pkg.tar.zst.sig
 ```
 
-The digest identifies the MAME code only. The executable links the system
+`bsdtar` (libarchive) must be installed with zstd support. The digest identifies the MAME code only. The executable links the system
 libraries named in the package's `depends` (expat, flac, fontconfig, libgcc,
 glibc, libglvnd, libjpeg-turbo, libpulse, libstdc++, libutf8proc, libx11,
 libxi, lua, portaudio, portmidi, pugixml, qt6-base, sdl2, sdl2_ttf, sqlite,

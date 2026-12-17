@@ -25,7 +25,7 @@ See the [clean-room policy](../process/CLEAN-ROOM.md) and
 
 ## CPU1 seed dispositions (#328)
 
-Both entries refer to the unchanged [manifest](../../corpus/oracles/tlcs900h.sha256).
+Both entries refer to the [manifest](../../corpus/oracles/tlcs900h.sha256).
 MAME NGPC v1 is 0.289 (mame0289-dirty), SHA-256
 `17c75283eb5c43607f2013a60e3fdc5dbdf8f0a7695089173da0baa8e74eed77`.
 Toshiba manual v1 is CPU900H Appendix B, 2001-03-16, SHA-256

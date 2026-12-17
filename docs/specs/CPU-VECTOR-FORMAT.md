@@ -102,7 +102,7 @@ records about it.
 
 Run the [generator](../../tools/generate_tlcs900h_vectors.py) with Python 3.11
 or later. Point `MAME_BIN` at the pinned executable itself and `NGPC_BIOS`
-at the raw reference BIOS. The generator verifies both digests. Set
+at the raw reference BIOS. The generator verifies both digests and that `mame -version` matches the pin. Set
 `TOP_CORPUS_DIR` to the external corpus root. Optionally set
 `TLCS900H_SCRATCH_DIR` to an existing scratch directory. The generator
 cleans up its temporary MAME session, including its BIOS copy.
