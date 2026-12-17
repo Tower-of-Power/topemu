@@ -147,7 +147,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     #[allow(clippy::too_many_lines)] // Keep hold, runtime startup and publication transactional.
     pub(super) fn switch(
         &mut self,
-        mut staged: launch::Staged,
+        staged: launch::Staged,
         mut attachment: Option<super::disc::Attachment>,
         mut notice: Option<String>,
     ) -> io::Result<()> {
@@ -165,7 +165,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }
         };
         let pcb_path = staged.pcb_path().map(Path::to_owned);
-        let live_m92 = staged.live_m92();
         if pcb_path.is_some()
             && self
                 .game
@@ -177,8 +176,16 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
         // spawn reads the flushed save, even on a same-cartridge restart.
         let diagnostic_run = crate::diagnostic_log::Run::new();
-        let (core, audio) = loop {
-            let (options, audio) = self.start_options(&staged);
+        if let Some(reason) = self.compare_conflict(&staged) {
+            // Screen 2 would share a save file or a device with the new game.
+            if let Err(error) = self.leave_compare() {
+                self.report(error);
+            }
+            self.notify(format!("Compare closed. {reason}"), 6.);
+        }
+        let focus = self.compare_focus(top_ui::shell::Screen::One);
+        let (core, audio, gate) = loop {
+            let (options, audio, gate) = self.start_options(&staged, focus);
             let startup_span = staged.trace.step("runtime_startup");
             let result = if let Some(cd) = &attachment {
                 staged.spawn_with_media(self.clock.clone(), options, Some(cd.media.clone()))
@@ -197,7 +204,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 Ok(core)
             });
             match result {
-                Ok(core) => break (core, audio),
+                Ok(core) => break (core, audio, gate),
                 Err(refusal) => {
                     if let Some(cd) = attachment.take() {
                         let message = format!("{}: {}", cd.cue.display(), refusal.problem.detail);
@@ -227,10 +234,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if let Some(message) = staged.files.notice.clone() {
             self.dialog = Some(Dialog::plain("Game data", vec![message]));
         }
-        self.launch_id += 1;
         let diagnostic_media =
             staged.diagnostic_media(attachment.as_ref().map(|cd| cd.media.as_ref()));
         let rom_sha1 = (!diagnostic_media.is_disc_boot).then(|| staged.rom_sha1());
+        let svp_cartridge_boot = staged.svp_cartridge_boot;
         let diagnostic_sha1 = self
             .config
             .settings
@@ -240,7 +247,43 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if let Err(error) = self.remember_mode1_source(&staged) {
             self.report(error);
         }
-        let (cd, mdplus, xband) = self.mounted_media(attachment, core.media, &staged);
+        let media = self.mounted_media(attachment, core.media, &staged);
+        let running = self.assemble_running(
+            staged,
+            (core, audio, gate),
+            media,
+            (diagnostic_run, diagnostic_media, diagnostic_sha1, rom_sha1),
+        );
+        let started = running.source.path.display().to_string();
+        self.install_game(running, svp_cartridge_boot);
+        self.log_launch(format_args!("Launch started: {started}"));
+        if let Some(reason) = notice {
+            self.notify(format!("CD not attached. {reason}"), 9.);
+        }
+        closed
+    }
+
+    /// The desktop's record of a session that has just started: screen 1's
+    /// game, or the compare view's screen 2.
+    pub(super) fn assemble_running(
+        &mut self,
+        mut staged: launch::Staged,
+        (core, audio, input_gate): (crate::GameRuntime, Option<SdlAudio>, super::compare::Gate),
+        (cd, mdplus, xband): (
+            Option<super::disc::Mounted>,
+            Option<super::mdplus::Mounted>,
+            Option<launch::xband::Mounted>,
+        ),
+        (diagnostic_run, diagnostic_media, diagnostic_sha1, rom_sha1): (
+            crate::diagnostic_log::Run,
+            crate::diagnostic_log::Media,
+            Option<String>,
+            Option<String>,
+        ),
+    ) -> Running {
+        self.launch_id += 1;
+        let live_m92 = staged.live_m92();
+        let pcb_path = staged.pcb_path().map(Path::to_owned);
         let title = staged.mld().map_or_else(
             || {
                 staged
@@ -250,7 +293,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             },
             |media| media.title.clone(),
         );
-        let running = Running {
+        Running {
             live_m92,
             diagnostic_run,
             diagnostic_media,
@@ -279,6 +322,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             pcb_path,
             core,
             audio_owner: audio,
+            input_gate,
             load_trace: staged.trace.clone(),
             load_wait: staged.trace.step("first_frame_wait"),
             slots: std::array::from_fn(|_| None),
@@ -294,14 +338,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             display_rate: None,
             board: staged.board,
             playback: playback::Buttons::default(),
-        };
-        let started = running.source.path.display().to_string();
-        self.install_game(running, staged.svp_cartridge_boot);
-        self.log_launch(format_args!("Launch started: {started}"));
-        if let Some(reason) = notice {
-            self.notify(format!("CD not attached. {reason}"), 9.);
         }
-        closed
     }
 
     fn mounted_media(
@@ -324,72 +361,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 .insert(staged.source.clone(), mounted.badge());
             mounted
         });
-        let cd = cd.or_else(|| {
-            staged.sega_cd().map(|media| super::disc::Mounted {
-                reading: top_ui::shell::DiscReading {
-                    kind: if staged.is_x32cd() {
-                        top_ui::shell::DiscKind::X32Cd {
-                            exact: !staged.x32cd_play(),
-                        }
-                    } else {
-                        top_ui::shell::DiscKind::MegaCd
-                    },
-                    video_fault: false,
-                    tray: None,
-                    titles: media.disc_titles().to_vec(),
-                    short: media.short_status(),
-                    detail: staged.board.full.clone(),
-                },
-                slot_dir: staged.mode1_slot_dir().unwrap_or_default().into(),
-                warnings: false,
-                targets: staged.disc_targets.clone(),
-                x32cd: staged.is_x32cd(),
-            })
-        });
-        let cd = cd.or_else(|| {
-            staged.ngcd_titles().map(|titles| super::disc::Mounted {
-                reading: top_ui::shell::DiscReading {
-                    kind: top_ui::shell::DiscKind::NeoGeoCd,
-                    video_fault: false,
-                    tray: None,
-                    titles: titles.to_vec(),
-                    short: staged.board.short.clone(),
-                    detail: staged.board.full.clone(),
-                },
-                slot_dir: String::new(),
-                warnings: false,
-                targets: Vec::new(),
-                x32cd: false,
-            })
-        });
-        let cd = cd.or_else(|| {
-            staged.mld().map(|media| super::disc::Mounted {
-                reading: top_ui::shell::DiscReading {
-                    kind: top_ui::shell::DiscKind::MegaLd,
-                    video_fault: false,
-                    tray: None,
-                    titles: media.titles.clone(),
-                    short: staged.board.short.clone(),
-                    detail: staged.board.full.clone(),
-                },
-                slot_dir: String::new(),
-                warnings: false,
-                targets: Vec::new(),
-                x32cd: false,
-            })
-        });
+        let cd = cd.or_else(|| staged_disc(staged));
         self.publish_launch(staged, cd.is_some());
-        let mdplus = staged
-            .mdplus
-            .as_ref()
-            .map(|(media, firmware)| super::mdplus::Mounted::new(media, *firmware))
-            .or_else(|| {
-                staged
-                    .mdplus_off
-                    .as_deref()
-                    .map(super::mdplus::Mounted::off)
-            });
-        (cd, mdplus, xband)
+        (cd, staged_mdplus(staged), xband)
     }
 
     fn publish_launch(&mut self, staged: &launch::Staged, has_disc: bool) {
@@ -404,13 +378,23 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.publish_library();
     }
 
-    fn start_options(&mut self, staged: &launch::Staged) -> (RuntimeOptions, Option<SdlAudio>) {
+    /// Runtime options for a new session. `(takes_controllers, audible)` is
+    /// its focus from the start, so a compare screen that is not active
+    /// never reads the controllers or plays a sample.
+    pub(super) fn start_options(
+        &mut self,
+        staged: &launch::Staged,
+        (takes_controllers, audible): (bool, bool),
+    ) -> (RuntimeOptions, Option<SdlAudio>, super::compare::Gate) {
         let _options = staged.trace.step("input_and_runtime_options");
         let mut audio_config = self.audio_config;
         audio_config.output = self.config.settings.master_volume;
+        audio_config.output.muted |= !audible;
         let layout = super::controls::input_layout(staged.family);
+        let gate = super::compare::open_gate();
+        gate.set_open(takes_controllers);
         let mut input = Input::for_layout(
-            self.input.clone(),
+            super::compare::Gated::new(self.input.clone(), gate.clone(), self.gates.clone()),
             crate::library::launch_bindings(
                 self.binding_layer(layout, Some(&staged.key)),
                 staged.is_linked(),
@@ -448,7 +432,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             ..RuntimeOptions::default()
         };
         let audio = self.start_game_audio(staged, &mut options);
-        (options, audio)
+        (options, audio, gate)
     }
 
     fn install_game(&mut self, mut running: Running, svp_cartridge_boot: bool) {
@@ -466,6 +450,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.performance = Some(performance::History::default());
         }
         self.game = Some(running);
+        if self.compare.is_some() {
+            self.apply_compare_focus();
+        }
         if self.config.settings.save_diagnostic_logs {
             self.enable_diagnostic_log();
             self.load_report_logs();
@@ -637,4 +624,78 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             closed
         })
     }
+}
+
+/// The disc a staged launch mounts by itself, with no attached companion
+/// disc: a Mega CD, 32X CD, Neo Geo CD or Mega LD boot.
+pub(super) fn staged_disc(staged: &launch::Staged) -> Option<super::disc::Mounted> {
+    let sega_cd = || {
+        staged.sega_cd().map(|media| super::disc::Mounted {
+            reading: top_ui::shell::DiscReading {
+                kind: if staged.is_x32cd() {
+                    top_ui::shell::DiscKind::X32Cd {
+                        exact: !staged.x32cd_play(),
+                    }
+                } else {
+                    top_ui::shell::DiscKind::MegaCd
+                },
+                video_fault: false,
+                tray: None,
+                titles: media.disc_titles().to_vec(),
+                short: media.short_status(),
+                detail: staged.board.full.clone(),
+            },
+            slot_dir: staged.mode1_slot_dir().unwrap_or_default().into(),
+            warnings: false,
+            targets: staged.disc_targets.clone(),
+            x32cd: staged.is_x32cd(),
+        })
+    };
+    let ngcd = || {
+        staged.ngcd_titles().map(|titles| super::disc::Mounted {
+            reading: top_ui::shell::DiscReading {
+                kind: top_ui::shell::DiscKind::NeoGeoCd,
+                video_fault: false,
+                tray: None,
+                titles: titles.to_vec(),
+                short: staged.board.short.clone(),
+                detail: staged.board.full.clone(),
+            },
+            slot_dir: String::new(),
+            warnings: false,
+            targets: Vec::new(),
+            x32cd: false,
+        })
+    };
+    let mld = || {
+        staged.mld().map(|media| super::disc::Mounted {
+            reading: top_ui::shell::DiscReading {
+                kind: top_ui::shell::DiscKind::MegaLd,
+                video_fault: false,
+                tray: None,
+                titles: media.titles.clone(),
+                short: staged.board.short.clone(),
+                detail: staged.board.full.clone(),
+            },
+            slot_dir: String::new(),
+            warnings: false,
+            targets: Vec::new(),
+            x32cd: false,
+        })
+    };
+    sega_cd().or_else(ngcd).or_else(mld)
+}
+
+/// The MD+ cartridge state a staged launch mounts.
+pub(super) fn staged_mdplus(staged: &launch::Staged) -> Option<super::mdplus::Mounted> {
+    staged
+        .mdplus
+        .as_ref()
+        .map(|(media, firmware)| super::mdplus::Mounted::new(media, *firmware))
+        .or_else(|| {
+            staged
+                .mdplus_off
+                .as_deref()
+                .map(super::mdplus::Mounted::off)
+        })
 }

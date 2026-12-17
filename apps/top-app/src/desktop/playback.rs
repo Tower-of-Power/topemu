@@ -185,10 +185,21 @@ impl Desktop {
         if !accepts_holds {
             self.shell.release_playback_keys();
         }
-        if let Some(game) = &mut self.game {
+        // In compare, the pad's Rewind belongs to the active screen.
+        let active = self.compare_active();
+        let screens = [
+            self.game.as_mut(),
+            self.compare
+                .as_mut()
+                .map(super::compare::Compare::running_mut),
+        ];
+        for (screen, game) in top_ui::shell::Screen::BOTH.into_iter().zip(screens) {
+            let Some(game) = game else { continue };
+            let takes_pad = active.is_none_or(|active| active == screen);
             game.playback.update(
                 |buttons| {
                     buttons.pad_rewind = pad_rewind
+                        && takes_pad
                         && (game
                             .cd
                             .as_ref()

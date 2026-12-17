@@ -65,6 +65,34 @@ fn gg_view(mut frame: FrameRef<'_>, view: top_ui::shell::GgView) -> FrameRef<'_>
     frame
 }
 
+/// Keep a mailbox packet's picture in `picture`, recycling the one it
+/// replaces. Returns whether the picture changed, and the packet's ticket.
+fn keep_packet(
+    picture: &mut Option<OwnedFrame>,
+    frames: &mut FrameReceiver,
+    packet: Option<(FramePacket, Option<u64>)>,
+) -> (bool, Option<u64>) {
+    match packet {
+        Some((FramePacket::Software(frame), ticket)) => {
+            if let Some(previous) = picture.replace(frame) {
+                frames.recycle(previous);
+            }
+            (true, ticket)
+        }
+        Some((FramePacket::Blank, ticket)) => {
+            let previous = picture.take();
+            let changed = previous.is_some();
+            if let Some(frame) = previous {
+                frames.recycle(frame);
+            }
+            (changed, ticket)
+        }
+        Some((_, ticket)) => (false, ticket),
+        None => (false, None),
+    }
+}
+
+#[allow(clippy::struct_excessive_bools)] // Independent presentation switches.
 pub(crate) struct Presenter<B> {
     pub load_trace: crate::load_trace::Trace,
     pub defer_load_finish: bool,
@@ -86,6 +114,12 @@ pub(crate) struct Presenter<B> {
     pub external_preview: bool,
     pub crosshair: Option<([f32; 2], Rect)>,
     pub shot_marker: Option<(ShotMarker, Rect)>,
+    /// The compare view is open: both pictures draw plain, with no preset
+    /// and no dithering, from its first pass (issue #291).
+    pub compare_active: bool,
+    /// The compare view's second picture, drawn plain into `compare_rect`.
+    pub compare: Option<OwnedFrame>,
+    pub compare_rect: Option<Rect>,
     #[cfg(test)]
     clean_ui: Option<(Vec<top_ui::ClippedPrimitive>, f32, Option<Rect>)>,
     size: [u32; 2],
@@ -114,6 +148,9 @@ impl<B: GfxBackend> Presenter<B> {
             external_preview: false,
             crosshair: None,
             shot_marker: None,
+            compare_active: false,
+            compare: None,
+            compare_rect: None,
             #[cfg(test)]
             clean_ui: None,
             size: [0; 2],
@@ -126,24 +163,21 @@ impl<B: GfxBackend> Presenter<B> {
         if packet.is_some() {
             self.field_timing = frames.timing.take();
         }
-        match packet {
-            Some((FramePacket::Software(frame), ticket)) => {
-                if let Some(previous) = self.picture.replace(frame) {
-                    frames.recycle(previous);
-                }
-                (true, ticket)
-            }
-            Some((FramePacket::Blank, ticket)) => {
-                let previous = self.picture.take();
-                let changed = previous.is_some();
-                if let Some(frame) = previous {
-                    frames.recycle(frame);
-                }
-                (changed, ticket)
-            }
-            Some((_, ticket)) => (false, ticket),
-            None => (false, None),
-        }
+        keep_packet(&mut self.picture, frames, packet)
+    }
+
+    /// Take the compare view's newest second picture. Its session runs on
+    /// the timer, so no packet carries a ticket to acknowledge.
+    pub fn take_compare(&mut self, frames: &mut FrameReceiver) -> bool {
+        let packet = frames.take_for_present();
+        keep_packet(&mut self.compare, frames, packet).0
+    }
+
+    pub fn compare_video(&self) -> Option<GameVideo> {
+        self.compare.as_ref().map(|picture| GameVideo {
+            aspect: picture.as_frame().aspect,
+            native_height: picture.integer_lines(),
+        })
     }
 
     pub fn game_video(&self) -> Option<GameVideo> {
@@ -155,7 +189,7 @@ impl<B: GfxBackend> Presenter<B> {
 
     fn dither_settings(&self, source: FrameRef<'_>) -> top_gfx::dither::Dither {
         let mut settings = top_gfx::dither::Dither::displayed(
-            if self.preview.is_some() || self.external_preview {
+            if self.preview.is_some() || self.external_preview || self.compare_active {
                 top_gfx::dither::Mode::Off
             } else {
                 self.dither
@@ -227,12 +261,19 @@ impl<B: GfxBackend> Presenter<B> {
                 });
             let source = gg_view(source, self.gg_view);
             let dither = self.dither_settings(source);
+            // Compare draws both pictures plain: the same path on both sides,
+            // and a preset's history belongs to one source (issue #291).
+            let shader = if self.compare_active {
+                None
+            } else {
+                self.shader.as_deref_mut()
+            };
             self.backend
                 .draw_source(
                     &mut frame,
                     SourceRef::Software(source),
                     dst,
-                    self.shader.as_deref_mut(),
+                    shader,
                     &FrameParams {
                         rotation: Rotation::R0,
                         dither,
@@ -240,6 +281,7 @@ impl<B: GfxBackend> Presenter<B> {
                 )
                 .map_err(DrawError::Graphics)?;
         }
+        self.draw_compare(&mut frame)?;
         drop(picture);
         #[cfg(test)]
         {
@@ -267,6 +309,31 @@ impl<B: GfxBackend> Presenter<B> {
                 .map(|start| start.elapsed())
                 .unwrap_or_default();
         self.present_frame(frame, vsync, clock, encode, game_frame)
+    }
+
+    /// The compare view's second picture, plain (issue #291).
+    fn draw_compare(&mut self, frame: &mut top_gfx::FrameCtx) -> Result<(), DrawError> {
+        let Some((second, dst)) = self.compare.as_ref().zip(self.compare_rect) else {
+            return Ok(());
+        };
+        let source = second.as_frame();
+        self.backend
+            .draw_source(
+                frame,
+                SourceRef::Software(source),
+                dst,
+                None,
+                &FrameParams {
+                    rotation: Rotation::R0,
+                    dither: top_gfx::dither::Dither::displayed(
+                        top_gfx::dither::Mode::Off,
+                        source.width,
+                        second.gun_geometry,
+                        None,
+                    ),
+                },
+            )
+            .map_err(DrawError::Graphics)
     }
 
     fn present_frame(

@@ -97,6 +97,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if let Some(game) = &self.game {
             game.core.runtime.set_master_volume(volume);
         }
+        if self.compare.is_some() {
+            self.apply_compare_focus();
+        }
         self.audio.set_master_volume(volume);
         self.defer_config_save();
         self.notify(

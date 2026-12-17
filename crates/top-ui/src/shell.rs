@@ -3,6 +3,7 @@
 //! device settings and the game image drawn beneath these meshes.
 
 pub mod cheats;
+mod compare;
 pub mod performance;
 mod slots;
 mod status;
@@ -17,6 +18,7 @@ use top_host_api::Ratio;
 
 use crate::design;
 use crate::game_list::{GameId, GameList, GameListCommand};
+pub use compare::{CompareCommand, CompareModel, CompareSide, Screen};
 use slots::SlotPicker;
 pub use slots::{SLOT_COUNT, SavedSlot, SlotNumber, SlotThumbnail};
 pub use status::{
@@ -220,6 +222,10 @@ pub enum ShellCommand {
     RetryShader,
     /// The player closed the guest diagnostic; the shell has closed it.
     DismissGuestNotice,
+    /// Choose a game to run beside the current one (issue #291).
+    CompareWithGame,
+    /// A command of the compare view's middle column.
+    Compare(CompareCommand),
 }
 
 fn is_function_key(key: egui::Key) -> bool {
@@ -257,6 +263,10 @@ pub struct ShellOutput {
     pub video_rect: Option<Rect>,
     /// Central game viewport including bars, in physical pixels.
     pub game_rect: Option<Rect>,
+    /// The compare view's second picture, in physical pixels.
+    pub compare_rect: Option<Rect>,
+    /// The compare view's screen whose Rewind button is held.
+    pub compare_rewind: Option<Screen>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -516,6 +526,7 @@ pub struct Shell {
     open_sc_input_menu: bool,
     guest: Option<GuestOpen>,
     launching: Option<Launching>,
+    compare: Option<CompareModel>,
 }
 
 impl Shell {
@@ -703,13 +714,17 @@ impl Shell {
             .show(ui, |ui| {
                 let available = ui.available_rect_before_wrap();
                 output.game_rect = Some(physical_rect(ui, available));
-                output.video_rect = draw_game(
-                    ui,
-                    available,
-                    game.video,
-                    model.integer_scaling,
-                    model.status.mars_view,
-                );
+                if self.compare.is_some() {
+                    self.compare_view(ui, available, model.integer_scaling, true, &mut output);
+                } else {
+                    output.video_rect = draw_game(
+                        ui,
+                        available,
+                        game.video,
+                        model.integer_scaling,
+                        model.status.mars_view,
+                    );
+                }
                 self.osd(ui, available, model.notice, &mut output.commands);
                 self.guest_modal(ui, &mut output.commands);
             });
@@ -739,7 +754,10 @@ impl Shell {
         let area = ui.available_rect_before_wrap();
         output.game_only = true;
         output.game_rect = Some(physical_rect(ui, area));
-        if let Some(video) = model.game.and_then(|game| game.video) {
+        if self.compare.is_some() {
+            self.compare_view(ui, area, model.integer_scaling, false, output);
+            output.game_rect = Some(physical_rect(ui, area));
+        } else if let Some(video) = model.game.and_then(|game| game.video) {
             output.video_rect = draw_game(ui, area, Some(video), model.integer_scaling, None);
         }
         ui.ctx().set_cursor_icon(egui::CursorIcon::None);
@@ -781,7 +799,9 @@ impl Shell {
             }
         }
 
-        if let Some(video) = model.game.and_then(|game| game.video) {
+        if self.compare.is_some() && model.game.is_some() {
+            self.compare_view(ui, area, model.integer_scaling, true, output);
+        } else if let Some(video) = model.game.and_then(|game| game.video) {
             output.video_rect = draw_game(
                 ui,
                 area,
@@ -1266,6 +1286,24 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
                         );
                     }
                     self.hotkey_item(ui, model, Hotkey::Screenshot, out);
+                    ui.separator();
+                    if self.compare.is_some() {
+                        menu_item(
+                            ui,
+                            "Leave compare",
+                            true,
+                            ShellCommand::Compare(CompareCommand::Leave),
+                            out,
+                        );
+                    } else {
+                        menu_item(
+                            ui,
+                            "Compare with another game…",
+                            model.game.is_some(),
+                            ShellCommand::CompareWithGame,
+                            out,
+                        );
+                    }
                 });
                 menu_title(ui, &tools);
                 self.debug_menu(ui, model, debugger_open, out);
