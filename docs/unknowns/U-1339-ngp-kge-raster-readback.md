@@ -18,5 +18,9 @@ pixel output ([8], `k1ge.cpp:45–61`, [7], `kge/kge.cpp:40–60`, `kge/memory.c
 515 minus elapsed clocks as a working reload convention. The exact sample phase and byte pairing
 need a measurement.
 
+**Implemented (#333).** `$8008` reads `(515 − elapsed clocks) >> 2`, clamped at clock 514. A pixel
+column is output every three clocks from the line start, so immediate state (LUTs, palette words,
+maps, patterns, MODE) splits a line at the written column.
+
 **Experiment.** Capture time-stamped byte reads of both registers across line end and VBlank.
 Compare with aligned word reads and identify which byte changes first.

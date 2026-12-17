@@ -21,5 +21,8 @@ its blanking edges ([10], `graphics.c:730–746`).
 clipping. Start VBlank, assert BLNK and deliver enabled VINT on entry to line 152
 for every window size. Measure the manuals' window-extent claim and whether BLNK follows VINT.
 
+**Implemented (#333).** The four window bounds are sampled with the other line latches. Sums above
+256 are not wrapped or clamped below the panel edge. A zero dimension leaves only the fill.
+
 **Experiment.** Change each bound during active output and blanking while recording LCD output,
 INT4 and repeated reads of `$8010`. Include height zero and sums of 255, 256 and 257.

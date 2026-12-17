@@ -3069,6 +3069,10 @@ name = "top-apu"
 version = "0.1.0"
 
 [[package]]
+name = "top-arm"
+version = "0.1.0"
+
+[[package]]
 name = "top-audio"
 version = "0.1.0"
 dependencies = [
@@ -3152,6 +3156,7 @@ dependencies = [
  "top-cart",
  "top-cheats",
  "top-io",
+ "top-k2ge",
  "top-lspc",
  "top-m68000",
  "top-m92",
@@ -3231,6 +3236,9 @@ dependencies = [
 [[package]]
 name = "top-k2ge"
 version = "0.1.0"
+dependencies = [
+ "top-state",
+]
 
 [[package]]
 name = "top-libretro"

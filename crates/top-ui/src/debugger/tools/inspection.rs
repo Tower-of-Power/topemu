@@ -18,6 +18,7 @@ pub(super) struct Inspection {
     register: Option<(SourceId, &'static str)>,
     value: String,
     trace: TraceConfig,
+    trace_seeded: bool,
     cdl: CdlConfig,
     coverage: Option<AddressSpace>,
     start: String,
@@ -55,7 +56,11 @@ fn bytes(text: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
-fn cpus(ui: &mut Ui, selected: &mut TraceCpuMask) {
+fn cpus(ui: &mut Ui, selected: &mut TraceCpuMask, supported: TraceCpuMask) {
+    if supported == TraceCpuMask::TLCS900H {
+        ui.label("TLCS-900/H");
+        return;
+    }
     for (mask, label) in [
         (TraceCpuMask::BOTH, "Both CPUs"),
         (TraceCpuMask::M68K, "68000 only"),
@@ -259,15 +264,28 @@ impl Inspection {
         .inner
     }
 
-    pub(super) fn trace(&mut self, ui: &mut Ui, log: &TraceLogView) -> Option<Action> {
+    pub(super) fn trace(
+        &mut self,
+        ui: &mut Ui,
+        probe: &dyn Probe,
+        log: &TraceLogView,
+    ) -> Option<Action> {
         let mut action = None;
         ui.heading("Instruction trace");
+        let supported = probe.trace_cpus();
+        // The probe, not the Mega Drive default, says which CPUs this system traces.
+        if !self.trace_seeded || !self.trace.is_valid_for(supported) {
+            if let Some(config) = probe.default_trace_config() {
+                self.trace = config;
+            }
+            self.trace_seeded = true;
+        }
         if let Some(config) = log.config {
             self.trace = config;
         }
         ui.add_enabled_ui(log.config.is_none(), |ui| {
             ui.horizontal_wrapped(|ui| {
-                cpus(ui, &mut self.trace.cpus);
+                cpus(ui, &mut self.trace.cpus, supported);
                 ui.add(
                     egui::DragValue::new(&mut self.trace.capacity)
                         .range(1..=MAX_TRACE_CAPACITY)
@@ -345,7 +363,9 @@ impl Inspection {
             self.cdl = config;
         }
         ui.horizontal_wrapped(|ui| {
-            ui.add_enabled_ui(summary.config.is_none(), |ui| cpus(ui, &mut self.cdl.cpus));
+            ui.add_enabled_ui(summary.config.is_none(), |ui| {
+                cpus(ui, &mut self.cdl.cpus, TraceCpuMask::BOTH);
+            });
             if summary.config.is_some() {
                 if ui.button("Stop and discard").clicked() {
                     action = Some(Action::Cdl(None));

@@ -204,6 +204,10 @@
 //!    explicitly. Official \[1] pp. 10, 14–16, 21. Mednafen skips initial
 //!    zero and directly enters a completion handler. RACE can also queue
 //!    the original IRQ \[5]\[6].
+//!    A reserved mode, or a read byte the board leaves unspecified, is
+//!    fatal here: the board stops the run as unknown hardware, and the
+//!    CPU/MCU pair left behind is never resumed or restored. A completed
+//!    beat never repeats its bus effect (`TopEmu` policy, not hardware).
 //! 6. **CPU ordering.** Resolve at the instruction boundary, run the winning
 //!    DMA unit instead of issuing an opcode, then arbitrate again before
 //!    issuing one. A now-eligible completion can therefore enter immediately.
@@ -576,6 +580,9 @@ pub trait MainBus: Bus {
     fn mcu(&mut self) -> &mut Mcu;
 }
 
+/// Every fault the NGP board maps (`ngp/mod.rs`) is terminal for the run:
+/// the board reports unknown hardware and nothing resumes from the
+/// CPU/MCU pair it leaves.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Fault {
     ReservedStandby,

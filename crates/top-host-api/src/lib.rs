@@ -413,6 +413,16 @@ pub enum HostEventKind {
         function: bool,
         shift: bool,
     },
+    /// Plug `device` into `port` (0 left, 1 right) at the event tick, with no
+    /// restart. `device` is the stable code of the Atari 2600 controller
+    /// (0 open, 1 joystick, 2 paddles, 3 driving, 4 keypad, 5 Booster Grip,
+    /// 6 Mega Drive pad, 7 `Joy2B+`, 8 `SaveKey`, 9 `AtariVox`). The new device
+    /// starts released; the host then sends its samples. Movies and netplay
+    /// record the attach like any other input.
+    AtariAttach {
+        port: u32,
+        device: u8,
+    },
     /// Reload the complete `MindLink` sensor word at the event tick.
     AtariMindLink {
         port: u32,

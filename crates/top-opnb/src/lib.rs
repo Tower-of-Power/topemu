@@ -8,6 +8,10 @@
 //! the board mixer and CD-DA stems are assembled in
 //! `crates/top-core/src/ngcd/audio.rs` and `crates/top-audio/src/lib.rs`.
 //!
+//! Neo Geo AES and MVS cartridge boards also use this chip, with both ADPCM
+//! buses connected: the cartridge contract and the ADPCM-B behaviour are §8.
+//! Nothing in §§0–7 changes for the Neo Geo CD.
+//!
 //! # Overview
 //!
 //! Behaviour specification for M-NGCD, this OPNB module. The the clean-room
@@ -675,6 +679,9 @@
 //! neocd_libretro@b1e04c7:src/neogeocd.cpp:65-66`, `ref:
 //! neocd_libretro@b1e04c7:src/3rdparty/ym/ym2610.cpp:3145-3161` (single-source
 //! per emulator configuration).
+//!
+//! On cartridge boards the B bus is connected and ADPCM-B plays: §8 specifies it
+//! and leaves this CD rule unchanged.
 //! ## 6. Output and CD board mixing
 //!
 //! ### 6.1 OPNB serial output and board variants
@@ -912,6 +919,310 @@
 //!
 //! This spec filed U-0745..U-0754; U-0755..U-0759 stay reserved for it.
 //!
+//! ## 8. Cartridge boards (AES and MVS)
+//!
+//! Amendment for M-NG (S-NG-AV, #861). It adds the cartridge-board contract of
+//! this chip beside the Neo Geo CD contract above, and it specifies ADPCM-B, which
+//! §5 only documents. **Nothing in §§1–7 changes and no change to Neo Geo CD
+//! behaviour is proposed.** The CD profile keeps its fixed rule from §5 (a B start
+//! produces no output and sets no flag) and its 882-tick YM period. This is stage
+//! 1 of the clean-room pipeline only: every item is static source analysis at the
+//! pinned revisions, and no runnable oracle trace exists yet (I-NG-ORACLE0, #831).
+//! Wiki pages are single-source and pinned by `oldid`.
+//!
+//! ```text
+//! Source             Revision                                   Role for cartridge boards
+//! Geolith            b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43   Contract for the shared chip (CLEAN-ROOM.md row)
+//! ymfm               7c14828549bcfc0fde5347aa32518eb25386d68b   Newer model of the same chip. Its ADPCM source files are identical to the copy MAME vendors
+//! MAME               7713cf7196a5f412c206117ce2c0d01320e5379f   Contract for the cartridge board. Vendors ymfm under 3rdparty/ymfm
+//! FBNeo              c6e0c6995e71524e90757740645c857257cefd44   Third voice, older FM family
+//! Yamaha manual      [1]                                        Official, translated
+//! ```
+//!
+//! Geolith and ymfm are **not** one implementation for ADPCM-B. §7.1 counts them as
+//! one lineage for FM, SSG and ADPCM-A, where they agree. Geolith's ADPCM-B
+//! channel has a different structure from ymfm's (no prefetch buffer, addresses
+//! latched at the start write), and the differences are observable (§8.4). The
+//! upstream ymfm and MAME's vendored copy are byte-identical for the files read
+//! here (`ymfm_adpcm.cpp`, `ymfm_adpcm.h`, and the YM2610 part of `ymfm_opn.cpp`),
+//! so they count as one implementation.
+//!
+//! ### 8.1 Device clock inputs
+//!
+//! The chip periods in `lib.rs` (`FM_PERIOD`, `SSG_PERIOD`, `ADPCM_PERIOD`) are
+//! written from the Neo Geo CD constant `Grid::YM`. A cartridge profile needs the YM
+//! clock as a board input: the number of its grid ticks per YM input clock. On both
+//! cartridge boards the LSPC divides the master clock by 3 to make the 8 MHz YM
+//! clock (wiki \[34], `ref: MAME@7713cf7:src/mame/snk/neogeo.h:35`, `ref:
+//! MAME@7713cf7:src/mame/snk/neogeo.cpp:1960`), so only the master clock differs.
+//!
+//! ```text
+//! Board profile       Master (Hz)    YM clock (Hz)   FM/ADPCM-B update (÷144)   ADPCM-A nibble (÷432)   SSG counter step (÷32)   Evidence
+//! MVS, every slot     24,000,000     8,000,000       55,555.56 Hz               18,518.52 Hz            250,000 Hz               MAME neogeo.h:32-36 (consensus, Geolith and FBNeo use 8 MHz)
+//! AES                 24,167,829     8,055,943       55,944.05 Hz               18,648.02 Hz            251,748 Hz               wiki Clock [33], Geolith geo.h:68 (single-source), MAME uses 8 MHz
+//! Neo Geo CD (§0)     24,168,000     8,056,000       unchanged                  unchanged               unchanged                this crate, unchanged
+//! ```
+//!
+//! Geolith uses the same 144, 432 and 32 divisors on every board and changes only
+//! the reported rate; `FBNeo` initialises the chip with 8,000,000 Hz for both
+//! cartridge and CD. Divisors are therefore board-independent in all references.
+//! The AES crystal is U-2478. The ADPCM-B engine has no clock of its own: ymfm and
+//! Geolith advance it on every FM update (one call per 144 YM clocks), and the
+//! Delta-N formula of §8.3 follows from that. `ref:
+//! Geolith@b165a0d:src/ymfm/ymfm_opn.c:1022-1056`, `ref:
+//! MAME@7713cf7:3rdparty/ymfm/src/ymfm_opn.cpp:2167-2190`, `ref:
+//! Geolith@b165a0d:src/geo.c:48-54`, `ref:
+//! FBNeo@c6e0c69:src/burn/drv/neogeo/neo_run.cpp:4282-4286`.
+//!
+//! Requirements for the shared-chip cut (I-NG-SHARE1, #872): the three periods
+//! become board-supplied values and the chip rejects a foreign time grid before it
+//! mutates state. The Neo Geo CD profile supplies `144 * 882`, `32 * 882` and
+//! `432 * 882` exactly as today, so its baselines stay identical.
+//!
+//! ### 8.2 Two logical ADPCM buses and the V ROM adapters
+//!
+//! The YM2610 has two independent external memory interfaces. ADPCM-A uses the
+//! SDRAD/SDRA bus with SDRMPX and SDROE, and ADPCM-B uses SDPAD/SDPA with SDPMPX and
+//! SDPOE. Each demultiplexes to a 24-bit byte address, so each can address 16 MiB.
+//! No original game bank-switched past that (wiki \[2], single-source (wiki)). The
+//! Yamaha manual gives the ADPCM-B start and end registers as 16-bit values of
+//! 256-byte blocks, i.e. the same 24-bit address (\[1], ADPCM-B Register
+//! Functions, official). MAME gives the chip two 24-bit, 8-bit-wide address spaces
+//! `ref: MAME@7713cf7:src/devices/sound/ymopn.cpp:154-155,181-196`.
+//!
+//! The board supplies two read-only adapters: `read_a(address24) -> byte` and
+//! `read_b(address24) -> byte`. They have no time input.
+//!
+//! ```text
+//! Cartridge V ROM layout            read_a                read_b
+//! One V ROM region, no B region     The region            The same region, same addresses
+//! Separate V1 and V2 regions        V1                    V2
+//! ```
+//!
+//! All three references do the same: MAME maps the B space to the B region when the
+//! cartridge has one and otherwise to the A region; Geolith points V2 at V1 when
+//! the cartridge image has no V2; `FBNeo` keeps separate A and B ROM arrays on
+//! cartridges (and aliases them only for CD). **Contract:** a cartridge recipe
+//! declares one shared V region or two. Bytes past the end of a region read as
+//! **zero**. Geolith's check admits the first byte after the region (an off-by-one
+//! in its bounds test), and that byte is not adopted. The value MAME returns for
+//! unmapped reads, and `FBNeo` ending playback at the end of the ROM instead of
+//! reading zero, are recorded in §8.4 and U-2475. Whatever the PCM chips on later
+//! cartridges (NEO-PCM2) do to the address or data is cartridge protection
+//! (S-NG-PROT, #843) and is outside this chip. `ref:
+//! MAME@7713cf7:src/mame/snk/neogeo.cpp:1352-1370`, `ref:
+//! Geolith@b165a0d:src/geo_neo.c:113-122`, `ref:
+//! Geolith@b165a0d:src/geo_ymfm.c:43-61`, `ref:
+//! FBNeo@c6e0c69:src/burn/drv/neogeo/neo_run.cpp:4282-4286` (consensus for the two
+//! spaces and the shared-region fallback).
+//!
+//! ### 8.3 ADPCM-B behaviour
+//!
+//! **Registers.** In the YM2610's bank A, $10–$1B hold the ADPCM-B registers and
+//! $1C is the end-flag control (§1.2). The Yamaha manual lists them (\[1], official
+//! for allocation and field meaning):
+//!
+//! ```text
+//! Bank A  Field                                                                     Notes
+//! $10     D7 start, D4 repeat, D0 reset. D6 record forced 0, D5 external forced 1.  Chip forces D6 low and D5 high on every write (ymfm, Geolith, FBNeo agree).
+//! $11     D7 left, D6 right.                                                        Other bits ignored on playback.
+//! $12/$13 Start block low and high.                                                 Byte address = block × 256.
+//! $14/$15 End block low and high.                                                   Inclusive: the end block's last byte is the last byte (all three references).
+//! $16/$17 Prescale (record only).                                                   Not in the Yamaha YM2610 list. ymfm numbers it for the generic chip. Not used for playback.
+//! $18     CPU data.                                                                 Not in the Yamaha YM2610 list. External mode is forced, so the CPU-driven path of the generic chip is unreachable (§8.4).
+//! $19/$1A Delta-N low and high.                                                     16-bit playback rate.
+//! $1B     Level.                                                                    8 bits, $FF is the maximum.
+//! $1C     D7 masks and clears flag B.                                               D5–0 act on ADPCM-A (§4.3).
+//! ```
+//!
+//! The ymfm register numbers 0x0C and 0x0D (limit address) are not reachable from
+//! the YM2610: its write decoder maps $10–$1B to ADPCM-B registers 0–11 and $1C
+//! to the flag control, and the Yamaha manual's register list has no limit
+//! register. ymfm holds the limit at $FFFF and `FBNeo` at all ones, so the address
+//! wraps only at 2^24 bytes. **No programmable limit is exposed**, since nothing
+//! evidences one (U-2473). The manual's own sequence programs the mask, the start
+//! and end blocks, Delta-N and the level, and writes $10 last with D7 set ($80, or
+//! $90 to repeat). The address registers are therefore always written before the
+//! start in documented use. `ref:
+//! Geolith@b165a0d:src/ymfm/ymfm_opn.c:923-960`, `ref:
+//! MAME@7713cf7:3rdparty/ymfm/src/ymfm_opn.cpp:2002-2041`, `ref:
+//! FBNeo@c6e0c69:src/burn/snd/ymdeltat.c:184-215,266-296`, `ref:
+//! FBNeo@c6e0c69:src/burn/snd/fm.c:4226-4246`.
+//!
+//! **Rate and phase.** A 16-bit phase accumulator adds Delta-N at every FM update. A
+//! carry out of the 16 bits fires one nibble. At most one nibble fires per update,
+//! because Delta-N is below $10000. So the nibble rate is Delta-N ÷ 65,536 times the
+//! FM update rate: 55,555.56 Hz on MVS, 55,944.05 Hz on AES. The manual's own example
+//! (Delta-N $49BA = 18,874 for 16 kHz) agrees with that division by 65,536
+//! (\[1], official). The phase is cleared when playback starts. Delta-N 0 never
+//! fires. ymfm, Geolith and `FBNeo` use the same carry rule (consensus). `ref:
+//! Geolith@b165a0d:src/ymfm/ymfm_adpcm.c:626-640`, `ref:
+//! MAME@7713cf7:3rdparty/ymfm/src/ymfm_adpcm.cpp:447-466`, `ref:
+//! FBNeo@c6e0c69:src/burn/snd/ymdeltat.c:495-505`.
+//!
+//! **Decode.** Each byte holds two nibbles, high nibble first. A nibble has a sign
+//! (D3, set subtracts) and a magnitude m (D2–0). With step S, the change is the
+//! integer floor of (2m + 1) × S ÷ 8 (sign applied after the division), added to a
+//! 16-bit accumulator that clamps to −32,768..32,767. Then the step becomes
+//! S × K(m) ÷ 64 (integer division) with K = 57, 57, 57, 57, 77, 102, 128, 153,
+//! clamped to 127..24,576. Playback starts with accumulator 0 and step 127. All
+//! three implementations use these constants (consensus). `ref:
+//! Geolith@b165a0d:src/ymfm/ymfm_adpcm.c:649-709`, `ref:
+//! MAME@7713cf7:3rdparty/ymfm/src/ymfm_adpcm.cpp:466-490`, `ref:
+//! FBNeo@c6e0c69:src/burn/snd/ymdeltat.c:37-44,45-55,545-570`.
+//!
+//! **Output.** The output is a linear interpolation between the previous and the
+//! current accumulator value by the phase (0..65,535 as a fraction of 65,536): the
+//! interpolated value is (prev × (65,536 − phase) + current × phase) >> 16. Then it is
+//! multiplied by the level and shifted right by 9 (8 for the level scale and 1
+//! for the OPNB mix), and added to the left channel when $11.D7 is set and to the
+//! right channel when D6 is set. It is summed with FM and ADPCM-A and the sum
+//! clamps to signed 16 bits before the SSG is added (§6). ymfm and Geolith are
+//! identical here; `FBNeo` scales in its own units (consensus on structure, single-source
+//! (Geolith) on the integer scaling). `ref:
+//! Geolith@b165a0d:src/ymfm/ymfm_adpcm.c:718-733`, `ref:
+//! Geolith@b165a0d:src/ymfm/ymfm_opn.c:1044-1056`, `ref:
+//! MAME@7713cf7:3rdparty/ymfm/src/ymfm_adpcm.cpp:530-545`, `ref:
+//! FBNeo@c6e0c69:src/burn/snd/ymdeltat.c:585-590`.
+//!
+//! **Start, restart, repeat, stop and reset.**
+//!
+//! - A write to $10 with D7 set starts playback, clears flag B's live state and
+//!   restarts a sample that is playing. The cursor, accumulator and step are
+//!   re-initialised (all three).
+//! - At the end block's last byte, a non-repeating sample stops and flag B is
+//!   set. With repeat set, the sample restarts from the start block. Whether the
+//!   restart sets the flag, and how many nibbles play, differ (§8.4).
+//! - A write to $10 with D7 clear stops playback at the next update. The manual's
+//!   sequence writes $01 to force a stop and $00 to clear. D0 resets the channel.
+//! - The flag read at $06.D7 mirrors the channel's live end state through a
+//!   hidden bit. It is set when the live end state rises, and it clears when
+//!   the live state clears, and a write of $1C with D7 set clears the visible
+//!   flag and masks it (§4.3 for the A flags). The manual: a masked flag reads 0.
+//!   With the mask on, Geolith and ymfm still latch an end that happens meanwhile,
+//!   so unmasking can expose it (the same rule as §4.3), and `FBNeo` does not latch.
+//!
+//! `ref: Geolith@b165a0d:src/ymfm/ymfm_adpcm.c:608-619,626-710,789-833`, `ref:
+//! Geolith@b165a0d:src/ymfm/ymfm_opn.c:851-854,936-941,1038-1041`, `ref:
+//! MAME@7713cf7:3rdparty/ymfm/src/ymfm_adpcm.cpp:570-651`, `ref:
+//! MAME@7713cf7:3rdparty/ymfm/src/ymfm_opn.cpp:2025-2032`, \[1] ADPCM-B
+//! Synthesis Process and Flag Control (official).
+//!
+//! ### 8.4 Divergences between ymfm, Geolith, MAME and `FBNeo`
+//!
+//! MAME runs the ymfm code, so the second column is both. Where the cell says
+//! "same", the three agree. The **contract** is Geolith (shared-chip row); a
+//! different value in another column is recorded and does not change the contract
+//! without a witness. All entries are static analysis.
+//!
+//! ```text
+//! Topic                        Geolith (contract)                                ymfm and MAME                                      FBNeo
+//! Address latch time           Start block read when $10 is written with D7      Latched at the first access after the start        Start read when $10 is written; end changes apply live
+//!                              (documented order programs addresses first)       write, so addresses may be written after it
+//! EOS on a repeating sample    Not set when the sample restarts                  Set at every loop end (stays set until cleared)    Not set
+//! $1C D7 write                 Clears the visible flag and masks it;             Same, and also clears the live end state           Masks (stops latching) and clears
+//!                              the live end state is not cleared
+//! Flag latched while masked    Latched; unmasking can expose it                  Latched                                            Not latched
+//! Nibbles decoded, M bytes     2M − 1 (the last low nibble is dropped)           2M − 3 (a three-nibble pipeline drop at the end)   2M − 2 (the last byte is not played)
+//! Start latency                First nibble at the first carry                   One carry later (the prefetch buffer fills first)  First carry
+//! Output after the end         Zero (accumulators are cleared)                   Last level is held                                 Zero
+//! Output after a stop write    Last interpolated level is held                   Last level is held                                 Zero
+//! D0 reset during playback     Channel reset, no flag                            Stops, sets the flag if it was playing             Stops
+//! Write to $18 in external     Ignored                                           Acts as a read (address advances)                  Ignored
+//! mode, playback stopped
+//! Limit register               Held at $FFFF, wrap at 2^24                       Same                                               Held at all ones
+//! Read of ROM past its end     Zero, but admits the first byte past the end      Unmapped read (value not verified here)            Playback ends with the flag set
+//! ```
+//!
+//! `ref: Geolith@b165a0d:src/ymfm/ymfm_adpcm.c:429-435,573-710,745-833`, `ref:
+//! MAME@7713cf7:3rdparty/ymfm/src/ymfm_adpcm.cpp:447-840`, `ref:
+//! MAME@7713cf7:3rdparty/ymfm/src/ymfm_adpcm.h:302-398`, `ref:
+//! FBNeo@c6e0c69:src/burn/snd/ymdeltat.c:184-330,495-590`. Open questions are
+//! U-2470 (flag rules), U-2471 (latch time, tail length, start latency), U-2472
+//! (output level after stop and reset), U-2473 (Delta-N, limit, address width),
+//! U-2474 (the CPU data path and ignored register bits) and U-2475 (V ROM buses).
+//! The ymfm source marks several rules with its own "appears to" comments and does
+//! not publish a capture; those are single-source claims by its author and are not
+//! evidence from this cut.
+//!
+//! ### 8.5 ADPCM-A on a cartridge
+//!
+//! §4 applies unchanged except for the memory. A cartridge V ROM is read through
+//! `read_a` with the full 24-bit address. The start block is shifted left by 8 and
+//! the cursor counts up in 24 bits. The stop compares only the low 20 bits of the
+//! cursor with the end address plus one block, and the end is inclusive. The
+//! source comment in Geolith ties the 20-bit compare to two cartridge games, so it
+//! is a property of the chip, not of the CD board: a CD board's 1 MiB RAM cannot
+//! show it (§4.1). It is single-source (Geolith), observed through game behaviour
+//! and not through a hardware capture. `ref:
+//! Geolith@b165a0d:src/ymfm/ymfm_adpcm.c:200-237`, `ref:
+//! FBNeo@c6e0c69:src/burn/snd/fm.c:2826-2840` (`FBNeo` refuses to start a
+//! voice whose start block is past the ROM and deliberately leaves the end alone).
+//!
+//! ### 8.6 Audio mixer per board profile
+//!
+//! The digital sum of §6 is the same on every board: FM, ADPCM-A and ADPCM-B
+//! saturate in the chip, and the mono SSG is added to both channels. What differs
+//! between boards is the analogue gain after the DAC. The references give three
+//! models, in three different units:
+//!
+//! ```text
+//! Reference   AES and MVS stereo                                   MVS mono boards (MV1FZ and the mono drivers)   Evidence
+//! Geolith     FM and ADPCM at weight 1, SSG at weight 1,            No mono mode                                   geo_ymfm.c:106-114, geo_mixer.c
+//!             same for AES and MVS
+//! MAME        SSG 0.84 to each side, FM and ADPCM 0.98 per side     SSG 0.84, FM and ADPCM 0.49 per side into      neogeo.cpp:1965-1973,2003-2009,2050-2059,2461-2490,2805-2808; neopcb.cpp:78-81
+//!                                                                  the one speaker
+//! FBNeo       FM and ADPCM 1.00 per side, SSG 0.20 to both          No mono mode                                   neo_run.cpp:4289-4291
+//! ```
+//!
+//! The numeric weights are not comparable across emulators: each is in its own sample
+//! units. Only MAME separates stereo and mono boards. It selects the mono
+//! configuration for the MV1FZ, Kizuna 4 Player, Irritating Maze and Pop 'n Bounce
+//! drivers and for the NEO-PCB board driver. **Contract:** the core's digital
+//! output is the Geolith unit-weight sum of §6 for every cartridge board. A board
+//! profile (stereo AES, stereo MVS, mono MVS) is a revisioned presentation gain
+//! applied after it, as in §6.3 step 2 and ADR-0005, and no profile changes core
+//! state. The MAME numbers are the only per-board evidence and are single-source
+//! (MAME); calibrated gains and the AES headphone path need a measurement
+//! (U-2477). `ref: Geolith@b165a0d:src/geo_ymfm.c:106-114`, `ref:
+//! MAME@7713cf7:src/mame/snk/neogeo.cpp:1965-1973,2003-2009,2050-2059,2461-2490,2805-2808`,
+//! `ref: MAME@7713cf7:src/mame/snk/neopcb.cpp:78-81`, `ref:
+//! FBNeo@c6e0c69:src/burn/drv/neogeo/neo_run.cpp:4289-4291`, wiki \[35], \[36].
+//!
+//! ### 8.7 Cartridge fixture expectations
+//!
+//! Derived expectations, with no board runs implied. Programs use the manual's
+//! order: mask, addresses, Delta-N, level, then $10.
+//!
+//! ```text
+//! Fixture                     Stimulus                                                                                     Expected result and evidence
+//! Delta-N cadence             Delta-N $8000, then $4000, one block of constant nibbles, count nibble events per update.      One nibble per two updates, then one per four. Derived from §8.3 (consensus).
+//! Manual example              Delta-N $49BA on the MVS profile.                                                             16.000 kHz nibble rate (the manual's rounded 55.5 kHz gives 15.98). Derived from §8.3 and [1].
+//! Decode and output           Block of $77 bytes, level $FF, left only. Check accumulator and the sum.                      Accumulator steps by (15 × S) ÷ 8 each nibble with S growing by 153 ÷ 64 per nibble. Output only on the left. Derived from §8.3 (consensus).
+//! End, stop, flag             One block, no repeat, then read $06 and write $1C = $80, $00.                                 Flag B (D7) rises at the end, clears and masks on $80. A new start clears it. Derived from §8.3.
+//! End tail                    One block of constant nibbles, count decoded nibbles.                                         511 for the contract (Geolith). ymfm gives 509 and FBNeo 510. U-2471.
+//! Repeat                      The same block with D4 set.                                                                   Restarts with accumulator 0 and step 127. The flag does not set in the contract. ymfm sets it once. U-2470.
+//! Late address write          Write $10 = $80, then write the start block.                                                  Not defined by the manual. Contract: the start read at $10 time. U-2471.
+//! Single V ROM                One V region. The same bytes at the same addresses on A and B.                                Both engines read the region. Derived from §8.2 (consensus).
+//! Two V regions               Different V1 and V2 contents.                                                                 A reads V1, B reads V2. Derived from §8.2.
+//! Past the end                V region of 1 MiB, a sample that runs past it.                                                Zero bytes (silence nibbles). Derived from §8.2.
+//! ADPCM-A past 1 MiB          V region of 4 MiB, sample at 2 MiB, end block with the same low 20 bits as the cursor.        Plays from 2 MiB and stops when the low 20 bits match. Derived from §8.5 (single-source (Geolith)).
+//! CD profile unchanged        Start ADPCM-B on the CD profile.                                                              No output, no flag, no read of PCM RAM (§5).
+//! ```
+//!
+//! ### 8.8 Decisions for the implementation cuts
+//!
+//! - I-NG-SHARE1 (#872): the board-supplied YM period (§8.1) and the two V adapters
+//!   (§8.2), with the CD profile unchanged and the NGCD baselines identical.
+//! - I-NG-OPNB2 (#879): an ADPCM-B engine per §8.3 with the Geolith contract and
+//!   the register-vector fixtures of §8.7. It adds state to the OPNB chunk. At
+//!   implementation time, bump the chunk version or epoch, update `schema.lock`
+//!   and `crates/top-core/tests/standalone_ids.rs` (AGENTS.md), and keep the NGCD
+//!   profile's B path inert. A debugger mute and solo for the B stem stays outside
+//!   the canonical PCM, as with the A voices.
+//! - ADR (M-NG): the AES and MVS time grids (§8.1) and how the §8.4 divergences are
+//!   shown in accuracy claims.
+//!
 //! # Known unknowns
 //!
 //! - [U-0752] — Neo Geo CD sound clock by board
@@ -924,6 +1235,14 @@
 //! - [U-0753] — PCM RAM address decode and simultaneous accesses
 //! - [U-0749] — Neo Geo CD unused ADPCM-B bus
 //! - [U-0751] — CD-DA mute, transition and de-emphasis
+//! - U-2470 — ADPCM-B end flag: set on repeat, masked end, and the live end state cleared by a $1C write (§8.4)
+//! - U-2471 — ADPCM-B address latch time, decoded tail length and start latency (§8.4)
+//! - U-2472 — ADPCM-B output level after the end, a stop write and a reset (§8.4)
+//! - U-2473 — ADPCM-B Delta-N edge cases, address width and the absent limit register (§8.3)
+//! - U-2474 — ADPCM-B CPU data path and ignored register bits (§8.3, §8.4)
+//! - U-2475 — V ROM buses: unmapped reads, single-region aliasing and per-chip address mapping (§8.2)
+//! - U-2477 — Board audio gain profiles and analogue response for AES and MVS stereo and mono boards (§8.6)
+//! - U-2478 — AES crystal value and clock phase relations, shared with the LSPC header (§8.1)
 //!
 //! # References
 //!
@@ -1015,6 +1334,18 @@
 //!
 //! 32. Nuked-OPNB,
 //!     [Nuked-OPNB](https://github.com/nukeykt/Nuked-OPNB/tree/9d38c79294390401349b1be65fe46de6c8e04b1e)
+//!
+//! 33. Clock,
+//!     [Clock](https://wiki.neogeodev.org/index.php?title=Clock&oldid=9305)
+//!
+//! 34. LSPC2-A2,
+//!     [LSPC2-A2](https://wiki.neogeodev.org/index.php?title=LSPC2-A2&oldid=6156)
+//!
+//! 35. AES hardware,
+//!     [AES hardware](https://wiki.neogeodev.org/index.php?title=AES_hardware&oldid=6375)
+//!
+//! 36. MVS board types,
+//!     [MVS board types](https://wiki.neogeodev.org/index.php?title=MVS_board_types&oldid=9405)
 //!
 //! [U-0752]: archived source
 //! [U-0745]: archived source

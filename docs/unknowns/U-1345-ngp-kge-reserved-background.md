@@ -22,6 +22,10 @@ and its K2GE background fallback uses palette entry zero ([8], `k1ge.cpp:45–60
 fall back to shade 0 or RGB zero pending hardware measurements. Sprite palette selector writes
 repeat through `$8CFF`; reads in `$8C40–$8CFF` return zero. Use zero for holes and `$3F` at `$87FE`.
 
+**Implemented (#333).** Shade LUT bytes read back as written, including bits 7:3. Pixel-zero slots
+read zero and ignore writes. Holes read zero. `$87F0` retains its last write and has no effect.
+On K1GE the colour apertures (`$8200–$83FF`, `$8C00–$8CFF`) and MODE read zero and ignore writes.
+
 **Experiment.** On both chips, sweep background mode bits using a different color in every entry
 and sample the free area inside the window. Probe reserved addresses with different preceding
 bus data and test writes in `$8C40–$8CFF` for aliasing.

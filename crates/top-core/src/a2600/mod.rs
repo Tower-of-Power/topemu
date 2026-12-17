@@ -108,6 +108,7 @@ pub enum BootBanks {
     Seeded = 1,
 }
 
+#[allow(clippy::struct_excessive_bools)] // Independent console switches and the EEPROM slot.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Config {
     pub standard: VideoStandard,
@@ -121,7 +122,14 @@ pub struct Config {
     pub colour: bool,
     pub left_difficulty_a: bool,
     pub right_difficulty_a: bool,
+    /// The device in each jack at power-on. Part of the identity. A live
+    /// [`Input::Attach`] changes the jack, not this field; read the live
+    /// devices with [`System::a2600_controllers`].
     pub controllers: [Controller; 2],
+    /// Allocate the 32 KiB `SaveKey`/`AtariVox` image block so the right jack can
+    /// host one after power-on. A power-on right-jack `SaveKey` or `AtariVox`
+    /// implies it. Part of the identity because it fixes the state layout.
+    pub eeprom_slot: bool,
 }
 
 impl Default for Config {
@@ -137,11 +145,18 @@ impl Default for Config {
             left_difficulty_a: true,
             right_difficulty_a: true,
             controllers: [Controller::Joystick; 2],
+            eeprom_slot: false,
         }
     }
 }
 
 impl Config {
+    /// Whether the machine carries the right-jack EEPROM image block.
+    #[must_use]
+    pub const fn has_eeprom_slot(self) -> bool {
+        self.eeprom_slot || self.controllers[1].has_eeprom()
+    }
+
     #[must_use]
     pub const fn ticks_per_second(self) -> u64 {
         match self.standard {
@@ -199,34 +214,35 @@ struct Ports {
 impl Ports {
     fn new(config: Config, image: Option<Box<[u8]>>) -> Self {
         let mut ports = Self {
-            jacks: [Jack::COLD; 2],
+            jacks: config.controllers.map(Jack::cold),
             pins: InputPins {
                 triggers: TriggerInputs::COLD,
             },
             serial: eeprom::Serial::COLD,
-            image: config.controllers[1]
-                .has_eeprom()
-                .then(|| eeprom::Image::new(image)),
+            image: config.has_eeprom_slot().then(|| eeprom::Image::new(image)),
         };
         ports.publish(config, 0xff, 0, Tia::COLD.timing.vblank_pins());
         ports
     }
 
-    fn digital(&self, config: Config) -> u8 {
-        let [left, right] = config.controllers;
-        ((self.jacks[0].pins(left) << 4) | self.jacks[1].pins(right)) & self.serial.pins()
+    fn digital(&self) -> u8 {
+        ((self.jacks[0].pins() << 4) | self.jacks[1].pins()) & self.serial.pins()
+    }
+
+    fn devices(&self) -> [Controller; 2] {
+        self.jacks.map(|jack| jack.device)
     }
 
     fn publish(&mut self, config: Config, outputs: u8, at: u64, blank: u8) {
         let mut triggers = 0;
-        for (index, (jack, device)) in self.jacks.iter_mut().zip(config.controllers).enumerate() {
+        for (index, jack) in self.jacks.iter_mut().enumerate() {
             let rows = if index == 0 {
                 outputs >> 4
             } else {
                 outputs & 15
             };
-            jack.publish(device, rows, blank & 0x80 != 0, at, config.standard);
-            triggers |= u8::from(jack.trigger_high(device, rows)) << index;
+            jack.publish(rows, blank & 0x80 != 0, at, config.standard);
+            triggers |= u8::from(jack.trigger_high(rows)) << index;
         }
         self.pins.triggers.publish(triggers, blank);
     }
@@ -237,10 +253,40 @@ impl Ports {
     }
 
     fn port_a_changed(&mut self, config: Config, outputs: u8, at: u64, blank: u8) {
-        if let Some(image) = &mut self.image {
+        if self.jacks[1].device.has_eeprom()
+            && let Some(image) = &mut self.image
+        {
             let cycles = eeprom::busy_cycles(config);
             self.serial
                 .publish(outputs, at / CPU_TICKS, cycles, &mut image.working);
+        }
+        self.publish(config, outputs, at, blank);
+    }
+
+    /// Plug `device` into `port` at `at`: the jack republishes its pins and
+    /// the paddle capacitors re-anchor on the new connections. A device with
+    /// the EEPROM wakes with the lines at the level the guest presents, so a
+    /// hot attach never fabricates a START.
+    fn attach(
+        &mut self,
+        config: Config,
+        port: usize,
+        device: Controller,
+        outputs: u8,
+        at: u64,
+        blank: u8,
+    ) {
+        let was = self.jacks[port].device;
+        if was == device {
+            return;
+        }
+        self.jacks[port].attach(device);
+        if port == 1 && was.has_eeprom() != device.has_eeprom() {
+            self.serial = if device.has_eeprom() {
+                eeprom::Serial::attached(outputs)
+            } else {
+                eeprom::Serial::COLD
+            };
         }
         self.publish(config, outputs, at, blank);
     }
@@ -408,9 +454,7 @@ impl System<A2600> {
         image: Option<Box<[u8]>>,
         instance: NonZeroU64,
     ) -> Result<Self, PowerOnError> {
-        if config.controllers[0].has_eeprom()
-            || (image.is_some() && !config.controllers[1].has_eeprom())
-        {
+        if config.controllers[0].has_eeprom() || (image.is_some() && !config.has_eeprom_slot()) {
             return Err(PowerOnError::PortConfiguration);
         }
         if image
@@ -486,6 +530,13 @@ impl System<A2600> {
         self.machine.sys.parameters.config
     }
 
+    /// The devices plugged into the left and right jacks at the current cut.
+    /// `Config::controllers` keeps the power-on devices.
+    #[must_use]
+    pub fn a2600_controllers(&self) -> [Controller; 2] {
+        self.machine.sys.ports.devices()
+    }
+
     #[must_use]
     pub const fn a2600_timing(&self) -> TimingShell {
         self.machine.sys.tia.timing
@@ -526,11 +577,7 @@ impl System<A2600> {
         let address = address & 0x1fff;
         match Target::decode(address) {
             Target::Cart => m.cart.peek(address, m.board.residue),
-            Target::Riot => m.riot.peek(
-                address,
-                m.ports.digital(m.parameters.config),
-                m.board.switch_pins,
-            ),
+            Target::Riot => m.riot.peek(address, m.ports.digital(), m.board.switch_pins),
             Target::Tia => m.ports.tia_read(
                 &m.tia,
                 address,
@@ -561,7 +608,9 @@ impl System<A2600> {
         )
     }
 
-    /// Enqueue a sample at an exclusive Md tick, in admission order on ties.
+    /// Enqueue a sample or a controller attach at an exclusive Md tick, in
+    /// admission order on ties. An attach that would leave a later queued
+    /// sample without its device is refused; queue it after that sample's tick.
     /// Power takes effect at the next CPU boundary after draining the bus.
     ///
     /// # Errors
@@ -571,10 +620,25 @@ impl System<A2600> {
     }
 
     fn enqueue_input(&mut self, at: Time, mut change: A2600InputChange) -> Result<(), SubmitError> {
-        if at.domain != DomainId::Md
-            || at.edge >= MAX_CUT
-            || !change.valid(self.a2600_config().controllers)
-        {
+        if at.domain != DomainId::Md || at.edge >= MAX_CUT {
+            return Err(SubmitError::Invalid);
+        }
+        // A sample must match the device plugged in at its tick, and an
+        // attach must leave every later queued sample valid.
+        let queued = &self.machine.sys.board.events;
+        let used = queued.partition_point(|event| event.at.is_some());
+        let position =
+            queued[..used].partition_point(|event| event.at.is_some_and(|tick| tick <= at.edge));
+        let sequence = queued[..position]
+            .iter()
+            .copied()
+            .chain([change])
+            .chain(queued[position..used].iter().copied());
+        if !A2600InputChange::queue_valid(
+            self.machine.sys.ports.devices(),
+            self.a2600_config().has_eeprom_slot(),
+            sequence,
+        ) {
             return Err(SubmitError::Invalid);
         }
         if at.edge < self.cut().edge {
@@ -586,8 +650,6 @@ impl System<A2600> {
             .iter()
             .position(|event| event.at.is_none())
             .ok_or(SubmitError::Full)?;
-        let position =
-            events[..free].partition_point(|event| event.at.is_some_and(|tick| tick <= at.edge));
         events[position..=free].rotate_right(1);
         change.at = Some(at.edge);
         events[position] = change;
@@ -769,7 +831,7 @@ fn transfer(
         }
         Direction::Read => match Target::decode(addr) {
             Target::Cart => cart.read(addr, board.residue),
-            Target::Riot => riot.read(addr, ports.digital(config), board.switch_pins),
+            Target::Riot => riot.read(addr, ports.digital(), board.switch_pins),
             Target::Tia => ports.tia_read(tia, addr, board.residue, at, config),
         },
     };
@@ -984,6 +1046,17 @@ impl Machine {
                     }
                 }
                 InputKind::Power => self.board.power_pending = true,
+                InputKind::Attach => {
+                    let device = Controller::from_code(input.data[0]).expect("validated device");
+                    self.ports.attach(
+                        self.parameters.config,
+                        usize::from(input.port),
+                        device,
+                        self.riot.port_a_outputs(),
+                        at,
+                        self.tia.timing.vblank_pins(),
+                    );
+                }
                 _ => {
                     self.ports.jacks[usize::from(input.port)].sample(input);
                     self.ports.publish(
@@ -1106,7 +1179,7 @@ impl Machine {
     }
 
     fn strobe<X: Exec>(&mut self, exec: &mut Execution<'_, X>, at: u64) {
-        self.riot.clock(self.ports.digital(self.parameters.config));
+        self.riot.clock(self.ports.digital());
         let Some((request, grant, _)) = self.cpu.in_flight() else {
             return;
         };
