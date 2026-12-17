@@ -9,10 +9,11 @@ register. A fixed mask can match every unstalled vector and still fail
 AccuracyCoin during DMA.
 
 **What the references say** — [CPU spec §8](../../crates/top-6502/src/lib.rs),
-references 8, 13 and 14. The nes6502 set agrees with Mesen2 in the absence
+references 8, 13, 14 and 18. The nes6502 set agrees with Mesen2 in the absence
 of holds (high for the generated cases). Mesen2 drops the data mask on a
-DMA-interrupted dummy while retaining address corruption (single-source,
-medium). AccuracyCoin distinguishes several high-byte outcomes, including
+held dummy while retaining address corruption. The NMOS netlist gives
+the same result for the §8 probes (medium for Ricoh). AccuracyCoin distinguishes
+several high-byte outcomes, including
 an X-only mask for SHA/TAS, and tests loss of data masking. Its test
 expectations are not a run log from an identified chip.
 
@@ -23,5 +24,5 @@ Compare the write byte and address independently, plus S after TAS.
 Board-side M2 timing, DMA alignment and controller clocks belong to M-NES.
 
 **Current implementation choice** — Use the nes6502 rule without DMA.
-When the board reports DMA on that dummy, use Mesen2's unmasked data and
-unchanged address rule. No generic slow-cycle heuristic or SST waiver.
+If the dummy was held, drive unmasked data at the same address. Any
+Ricoh hold here is DMA. No generic slow-cycle heuristic or SST waiver.
