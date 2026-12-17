@@ -503,7 +503,7 @@ use audio::{Audio, Capture};
 pub use board::Board;
 use board::{MainPort, Memory};
 use core::num::NonZeroU64;
-pub use debugger::{InstructionByte, TraceObserver, disassemble};
+pub use debugger::{InstructionByte, Registers, TraceObserver, disassemble};
 use mcu::{Mcu, Source};
 use sha2::{Digest, Sha256};
 use top_bus::Master;
@@ -764,6 +764,12 @@ impl System<Ngp> {
     #[must_use]
     pub fn ngp_registers(&self) -> &top_tlcs900::Registers {
         self.machine.sys.cpu.registers()
+    }
+
+    /// Length in bytes of the normalized cartridge image, zero with no cartridge.
+    #[must_use]
+    pub fn ngp_cartridge_len(&self) -> usize {
+        self.machine.sys.config.cart.len()
     }
 }
 

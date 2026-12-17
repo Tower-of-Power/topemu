@@ -24,3 +24,5 @@ Time an instruction loop with MAMCR/MAMTIM set explicitly and compare with the d
 ## Current implementation choice
 
 Mode 2 until the program writes MAMCR, FC = 4, next-line prefetch aborted by a data access (Gopher2600).
+
+The cost model in `crates/top-arm/src/lpc2103.rs` (I-ARM1 #418) adds one reading of its own: only a flash data read interrupts the next-line prefetch; an SRAM or peripheral access does not.

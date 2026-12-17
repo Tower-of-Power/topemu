@@ -77,7 +77,7 @@
 //! 13 10110000   add offset to SP
 //! 14 1011 .10.  PUSH/POP, optional LR/PC
 //! 15 1100       multiple load/store (LDMIA/STMIA with write-back)
-//! 16 1101       conditional branch (condition 1110 undefined, 1111 is SWI)
+//! 16 1101       conditional branch (condition 1110 always taken (note 18), 1111 is SWI)
 //! 17 11011111   SWI
 //! 18 11100      unconditional branch (11-bit signed halfword offset)
 //! 19 1111 H     long branch with link (two halfwords)
@@ -125,7 +125,7 @@
 //! 14 POP (n registers)                   nS+1N+1I       POP with PC: (n+1)S+2N+1I
 //! 15 STMIA                               (n-1)S+2N
 //! 15 LDMIA                               nS+1N+1I
-//! 16 conditional branch                  taken 2S+1N, not taken 1S
+//! 16 conditional branch                  taken 2S+1N, not taken 1S (cond 1110 always taken)
 //! 17 SWI, 18 branch                      2S+1N
 //! 19 BL (both halves together)           3S+1N          first half 1S, second half 2S+1N
 //!
@@ -162,7 +162,9 @@
 //!   lasts as many core clocks as the addressed memory needs \[1] (official).
 //! - A shared cycle trace is the artefact the C-BUS0 extension (#480) and the per-cycle
 //!   gates need: `(kind, address, size, read|write, fetch|data, lock)` per cycle, in
-//!   program order, before any stretching.
+//!   program order, before any stretching. The core hands the bus the address exactly as the
+//!   CPU computes it (low bits included, as on the pins); the bus rounds it down to the transfer
+//!   size and the core rotates or sign-extends the data itself (note 7).
 //!
 //! # Behaviour and quirks
 //!
@@ -197,7 +199,10 @@
 //!    Thumb `MUL Rd, Rm`, which is `MULS Rd, Rm, Rd`, a strict reading makes Rs the
 //!    **old Rd**; both references instead test the source register Rm \[4]\[5]
 //!    (consensus, Stella `Thumbulator.cxx:2281-2312`, Gopher2600 `thumb.go:728-800`).
-//!    This is only a cycle-count difference (U-1460).
+//!    This is only a cycle-count difference (U-1460); the core follows the references. The
+//!    value left in C after any multiply is not defined by the architecture; the public
+//!    vectors \[10] hold an operand-dependent value that is not reproduced: the core clears C
+//!    (U-1463).
 //! 6. **Unmodelled memory stretch penalty.** Gopher2600 multiplies back-to-back N cost by
 //!    1.3 for flash and 1.8 for RAM, and calls the values "best guess and observation"
 //!    \[5] (single-source, `cycles_arm7tdmi.go:84-100`). The contract uses whole core
@@ -212,7 +217,10 @@
 //!    default setting logs and then ignores, so execution continues \[4]\[5]
 //!    (single-source each, Stella `Thumbulator.cxx:375-381,618-623`, Gopher2600
 //!    `memory_access.go:156-158,284-286`, `arm.go:1042-1048`, `architecture.go:148`).
-//!    Compiled cartridge code never emits them.
+//!    Compiled cartridge code never emits them. The core, following the public vectors \[10]
+//!    (single-source), reads the aligned halfword and then rotates a misaligned `LDRH` right by
+//!    8 bits (the odd byte lands in bits 7:0), and turns a misaligned `LDRSH` into a signed
+//!    byte load of the odd byte. Both put the unaligned address on the bus (U-1462).
 //! 8. **Block transfers.** Registers move lowest-numbered at the lowest address in all four
 //!    addressing modes (IA, IB, DA, DB). Write-back is the final address. With the base
 //!    register in the list: LDM keeps the loaded value; STM stores the **old** base if
@@ -224,7 +232,9 @@
 //!    SWP rotates like LDR \[2] (official).
 //! 10. **BX** copies bit 0 of the register into T and clears it from PC. Thumb `BX`
 //!     accepts R0-R14 and PC (PC reads plus 4) \[2]\[3] (official). The references treat
-//!     an odd target as "stay in Thumb" and an even target as an exit (note 3).
+//!     an odd target as "stay in Thumb" and an even target as an exit (note 3). The core
+//!     executes both states: an even target enters ARM state with bit 0 cleared (bit 1 is
+//!     kept, note 18).
 //! 11. **Thumb long branch with link.** The first halfword (H=10) sets LR to
 //!     `PC+4 + (signed offset high 11 bits << 12)`. The second (H=11) jumps to
 //!     `LR + (offset low 11 bits << 1)` and sets LR to the address after the pair, bit 0
@@ -237,6 +247,11 @@
 //!     inside its step function (an unimplemented SWI included) and converts the panic into
 //!     an execution-error yield \[4]\[5] (single-source each, Stella
 //!     `Thumbulator.cxx:2873-2881`, Gopher2600 `arm.go:848-856`, `thumb.go:1841`; U-1462).
+//!     The core implements the architecture: every undefined opcode and every coprocessor
+//!     instruction takes the undefined-instruction exception (vector 0x04, return address the
+//!     next instruction, mode UND, 2S+1N). The Thumb conditional branch with condition 1110
+//!     is not undefined here: the public vectors \[10] execute it as an always-true branch
+//!     (single-source, U-1466).
 //! 13. **Exceptions.** Vectors at 0x00 reset, 0x04 undefined, 0x08 SWI, 0x0C prefetch abort,
 //!     0x10 data abort, 0x14 reserved, 0x18 IRQ, 0x1C FIQ. Priority, highest first:
 //!     reset, data abort, FIQ, IRQ, prefetch abort, then SWI and undefined (mutually
@@ -261,23 +276,77 @@
 //!     \[2] (official).
 //! 16. **MSR/MRS.** In USR mode only the flag bits of CPSR are writable. The T bit cannot
 //!     be changed by MSR on `ARMv4T`; state changes only through BX, exceptions and return
-//!     forms \[2] (official).
+//!     forms \[2] (official). Divergence: the public vectors \[10] let a privileged-mode MSR
+//!     write T (state flips, the pipeline is not flushed); the core does the same (single-source,
+//!     note 18).
 //! 17. **Board-defined start.** The reference emulators do not run reset. They start custom
 //!     code in Thumb state at an address chosen by the driver layout with a stack pointer
 //!     and link register supplied by the cartridge model (see [`crate::drivers`] for
 //!     the four layouts) \[4]\[5]. Registers other than SP, LR and PC are zero in Stella
 //!     (`Thumbulator.cxx:2884-2891`).
 //!
+//! 18. **Behaviour settled by the public vectors \[10]** (U-1464; single-source, generated from
+//!     `NanoBoyAdvance`, which the GBA contract adopts; each fixes a case the architecture leaves
+//!     unpredictable or does not state; the core reproduces them and the vector test checks them):
+//!     - A branch target keeps all its bits in ARM state (R15 = target + 8 even when bit 1 or
+//!       bit 0 is set); the bus drops the low bits of the fetch address. Thumb state drops
+//!       bit 0. `BX` clears bit 0 in both states.
+//!     - A write to R15 other than a branch (`MRS PC`, no refill) leaves the written value plus 4.
+//!       A base write-back into R15 (single, halfword or block transfer) flushes the pipeline;
+//!       single and halfword transfers refill from the written value plus 4, block transfers from
+//!       the written value. A load of the base register wins over its write-back.
+//!     - Data processing with S and Rd = R15 copies SPSR to CPSR when the mode has an SPSR
+//!       (compare opcodes included); in user and system mode it sets N, Z, C, V normally.
+//!     - A multiply reads R15 one word further on (the internal cycles come first); `SWP` reads
+//!       its Rn and Rm the same way. A multiply or `SWP` with Rd = R15 refills the pipeline; with
+//!       `RdHi` = `RdLo` the high word wins.
+//!     - `STM`/`LDM` with S and no PC use the user bank and write the base back to the user
+//!       bank. An `STM` that lists the base after its first register stores the written-back base,
+//!       R15 included. A Thumb or ARM `STM` of R15 stores the instruction address plus 12 (ARM) or
+//!       plus 6 (Thumb, only reachable through an empty list).
+//!     - An empty register list transfers R15 alone and moves the base by 0x40.
+//!     - Writing a CPSR mode pattern that names no mode keeps the previous register bank and sets
+//!       the mode bits as written with bit 4 forced to 1; MSR may also set T.
+//!     - Thumb `POP {}` and `LDMIA` with an empty list keep bit 0 of the loaded PC; the core
+//!       drops it (U-1465, the vector test skips these cases).
+//!     - The first fetch of an instruction carries the sequential flag the bus history gives
+//!       it; the core says N or S by the cycle table. `SWP` locks both halves here, the vectors
+//!       lock only the write (U-1467).
+//!
 //! # Conformance material
 //!
-//! - Independent instruction vectors for ARM7TDMI (per-instruction before/after state with
-//!   the bus transactions) exist as a SingleStepTests-style set for the GBA plan; M-GBA
-//!   P0b #461 pins and hashes them. Whether they cover Thumb with cycle kinds, and whether
-//!   they exclude coprocessor and unpredictable cases, is not known here (U-1469). The
-//!   3DO issue #436 asks the same question for `ARMv3`.
+//! - The `SingleStepTests` ARM7TDMI vector set \[10] (45 files x 50 000 cases: every ARM class and
+//!   every Thumb format, including coprocessor and undefined encodings) is the independent
+//!   oracle for registers, banks, CPSR/SPSR, the two prefetched opcodes and the ordered list
+//!   of bus transactions with their widths and data. It carries no cycle counts and no
+//!   internal cycles, so the cycle table above is checked by the unit tests of this crate
+//!   instead. The files are media and stay out of the repository; `tests/vectors.sha256` pins
+//!   them. Fetch them into a scratch directory, run `sha256sum -c`, and run
+//!   `TOP_ARM_VECTORS=<dir> cargo test -p top-arm --test vectors -- --ignored`
+//!   (`TOP_ARM_VECTOR_LIMIT` caps the cases per file, 0 means all). All 2 250 000 cases pass
+//!   except two documented exclusions: the C flag after a multiply (U-1463) and Thumb
+//!   empty-list loads of PC (U-1465).
 //! - Cartridge code in these emulators is compiled C. The mix that matters is Thumb
 //!   data processing, shifts, MUL, load/store word and byte, PUSH/POP, LDMIA/STMIA, BL,
 //!   conditional branches and BX.
+//! - Timing of flash and the MAM is checked by the unit tests of [`crate::lpc2103`].
+//!
+//! # Implementation
+//!
+//! [`crate::Cpu`] runs one instruction per [`crate::Cpu::step`]; a stop point is an
+//! instruction boundary, and the whole state is the plain [`crate::State`] (registers with
+//! banking, CPSR, SPSR, the two prefetched opcodes, the live bank slot), a `Pod`, so a save at a
+//! boundary restores into a fresh core (ADR-0003/0013 form at instruction granularity; a
+//! micro-op form with mid-instruction stops, as the 68000 has, can replace `step` without
+//! changing the bus trait). The core is monomorphized per [`crate::Bus`]. Decode is
+//! table-generated (a 4096-entry class table keyed by opcode bits 27:20 and 7:4 for ARM, a
+//! `match` on the top five bits for Thumb); there is no JIT, no floating point and no
+//! `unsafe`. Every cycle is a [`crate::Cycle`] call carrying kind, the exact address, size,
+//! direction, fetch and lock, so a board adds wait states and the per-cycle trace of the
+//! bus-cycle contract is the stream of calls. IRQ and FIQ are level inputs sampled at the
+//! start of `step` (FIQ first, masked by CPSR F and I). GBA wait states, prefetch buffer, DMA
+//! and open bus are the board's `Bus` (M-GBA #464/#465, #480); the 3DO ARM60 is a sibling
+//! variant (#436).
 //!
 //! # Known unknowns
 //!
@@ -287,7 +356,16 @@
 //!   exception use.
 //! - U-1462: misaligned halfword loads, undefined instructions and out-of-range accesses on
 //!   the real cartridge chip.
-//! - U-1469: availability and coverage of the ARM7TDMI instruction vectors.
+//! - U-1463: the C flag left by MUL, MLA and the long multiplies.
+//! - U-1464: the unpredictable corners of note 18 (R15 as base or destination outside branches,
+//!   S-bit user-bank write-back, invalid mode patterns) which the vectors fix and hardware may not.
+//! - U-1465: Thumb `POP {}` and `LDMIA` with an empty list (bit 0 of the loaded PC).
+//! - U-1466: Thumb conditional branch with condition 1110 (architecturally undefined; the
+//!   vectors branch).
+//! - U-1467: whether `SWP` asserts the bus lock during its read, as this core does, or only
+//!   during its write, as the vectors record.
+//! - U-1469: availability and coverage of the ARM7TDMI instruction vectors (answered for the
+//!   architectural state by \[10]; cycle counts remain unanswered).
 //!
 //! # References
 //!
@@ -310,3 +388,6 @@
 //! 7. Same Stella and Gopher2600 revisions as above for the cycle sequences.
 //! 8. NXP, *LPC2103 errata sheet*, rev. 2, 1 March 2011 (opened; see [`crate::lpc2103`]).
 //! 9. NXP, *UM10161 LPC2101/02/03 user manual*. Not opened (the copy fetched was truncated).
+//! 10. `SingleStepTests`, *arm7tdmi*, `https://github.com/SingleStepTests/arm7tdmi` at
+//!     `e3097d88d428752736b949d94c094d5da50f0db6`, directory `v1` (binary `.json.bin` files,
+//!     generated from `NanoBoyAdvance`). SHA-256 of each file in `tests/vectors.sha256`.
