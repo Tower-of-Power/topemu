@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
-# U-0965 · PRO graphics bus and timing
+# U-0967 · PRO graphics bus and timing
 
 **Question.** How do the kit 14 ORFX and v4 CartFX-HUR boards arbitrate
 PSRAM and account for speculative reads, duplicate words, FIFO saturation

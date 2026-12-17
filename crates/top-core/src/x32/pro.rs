@@ -200,7 +200,7 @@
 //! - [U-0823] — EDIO full-card replies, position and partial writes
 //!   (see [`edio`]).
 //! - [U-0820] — Physical PCB behaviour (see `crate::x32cd::ram_cart`).
-//! - [U-0965] — ORFX and CartFX-HUR bus arbitration and timing (see
+//! - [U-0967] — ORFX and CartFX-HUR bus arbitration and timing (see
 //!   [`orfx`] and [`cartfx`]).
 //! - [U-0966] — EDCD launcher red screen after startup in 32X CD Mode 1.
 //!
@@ -222,7 +222,7 @@
 //! [U-0821]: archived source
 //! [U-0822]: archived source
 //! [U-0823]: archived source
-//! [U-0965]: archived source
+//! [U-0967]: archived source
 //! [U-0966]: archived source
 
 mod cartfx;

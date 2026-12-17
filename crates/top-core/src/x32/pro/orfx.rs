@@ -333,7 +333,7 @@
 //!
 //! # Known unknowns
 //!
-//! - \[U-0965] — Bus arbitration, FIFO saturation and console timing.
+//! - [U-0967] — Bus arbitration, FIFO saturation and console timing.
 //!   The model has no physical measurement.
 //!
 //! # References
@@ -347,7 +347,7 @@
 //! - [D · ORDBG recorder](https://github.com/MicroNut99/ares_android/blob/9a7010074fadf85f4297e5fb06b016402beb278e/ares/md/cartridge/board/ordbg/ordbg_model.h)
 //! - [G · CD32X guide](https://github.com/MicroNut99/ares_android/blob/9a7010074fadf85f4297e5fb06b016402beb278e/README-CD32X.md)
 //!
-//! \[U-0965]: archived source
+//! [U-0967]: archived source
 
 mod command;
 mod monitor;

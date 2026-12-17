@@ -211,7 +211,7 @@
 //!
 //! # Known unknowns
 //!
-//! - \[U-0965] — PSRAM arbitration, retries under contention and cold SRAM
+//! - [U-0967] — PSRAM arbitration, retries under contention and cold SRAM
 //!   contents.
 //!
 //! # References
@@ -230,7 +230,7 @@
 //!   [B](https://github.com/MicroNut99/CD32X-BootCamp/blob/26a0c122cc410573fd1211a43f9e9e37508f5424/cartfx/quartus/RBF_SHA256.txt)
 //!   lists the bitstreams.
 //!
-//! \[U-0965]: archived source
+//! [U-0967]: archived source
 
 use alloc::{collections::VecDeque, vec, vec::Vec};
 mod paint;

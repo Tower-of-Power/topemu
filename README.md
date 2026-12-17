@@ -115,7 +115,7 @@ from the desktop library with the kit folder structure intact.
 These model names also work in the per-image declaration above. Use Play
 with Strict video off. Save states, rewind, exact debugging and deterministic
 replay are unavailable for both accelerators. Timing and contention are
-[unverified on hardware](docs/unknowns/U-0965-pro-renderer-timing.md).
+[unverified on hardware](docs/unknowns/U-0967-pro-renderer-timing.md).
 
 For a standalone EDCD launcher with no FPGA files, the desktop app looks
 for a same-stem CUE, then pairs `name_EDCD.32X` with `name_MegaEverDrivePro.cue`
