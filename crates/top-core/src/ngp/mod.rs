@@ -484,6 +484,7 @@
 pub mod mcu;
 
 mod board;
+mod debugger;
 mod sound;
 mod state;
 #[cfg(test)]
@@ -496,6 +497,7 @@ use alloc::boxed::Box;
 pub use board::Board;
 use board::{MainPort, Memory};
 use core::num::NonZeroU64;
+pub use debugger::{InstructionByte, TraceObserver, disassemble};
 use mcu::{Mcu, Source};
 use sha2::{Digest, Sha256};
 use top_bus::Master;

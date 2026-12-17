@@ -421,7 +421,7 @@ pub enum DebugError {
     QueueFull,
 }
 
-/// An instruction-steppable source and its logical memory view.
+/// A CPU source and its logical memory view.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DebugCpu {
     pub source: SourceId,
@@ -531,8 +531,8 @@ pub struct CallHistory {
 pub const DEFAULT_TRACE_CAPACITY: usize = 4_096;
 /// Strict hard ceiling on the opt-in instruction trace ring buffer capacity.
 pub const MAX_TRACE_CAPACITY: usize = 65_536;
-/// Maximum raw instruction bytes captured per trace entry (10 for 68000, 4 for Z80).
-pub const MAX_TRACE_BYTES: usize = 10;
+/// Storage capacity for raw instruction bytes. Each producer applies its ISA limit.
+pub const MAX_TRACE_BYTES: usize = 16;
 
 /// Bitmask of CPUs recorded by the bounded instruction trace logger.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
@@ -542,6 +542,8 @@ impl TraceCpuMask {
     pub const NONE: Self = Self(0);
     pub const M68K: Self = Self(1 << 0);
     pub const Z80: Self = Self(1 << 1);
+    pub const TLCS900H: Self = Self(1 << 2);
+    /// The two CPU families traced on stand-alone Mega Drive.
     pub const BOTH: Self = Self(Self::M68K.0 | Self::Z80.0);
 
     #[must_use]
@@ -569,10 +571,10 @@ impl TraceCpuMask {
         Self(self.0 | other.0)
     }
 
-    /// True when at least one MD CPU is selected and no unknown bits are set.
+    /// True when at least one CPU is selected and the probe supports every selected CPU.
     #[must_use]
-    pub const fn is_valid_md(self) -> bool {
-        self.0 != 0 && (self.0 & !Self::BOTH.0) == 0
+    pub const fn is_valid_for(self, supported: Self) -> bool {
+        !self.is_empty() && supported.contains(self)
     }
 }
 
@@ -598,24 +600,40 @@ impl core::ops::BitAnd for TraceCpuMask {
     }
 }
 
-/// Configuration for the opt-in bounded dual-CPU instruction trace logger.
+/// Configuration for the opt-in bounded instruction trace logger.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TraceConfig {
     /// Maximum number of retained entries (`1..=MAX_TRACE_CAPACITY`).
     pub capacity: usize,
-    /// Which CPUs to trace (`M68K`, `Z80`, or `BOTH`).
+    /// Which CPU families to trace, selected from [`Probe::trace_cpus`].
     pub cpus: TraceCpuMask,
     /// Capture compact architectural registers at each instruction start.
     pub capture_registers: bool,
 }
 
-impl Default for TraceConfig {
-    fn default() -> Self {
+impl TraceConfig {
+    /// Default capacity and register policy for the selected CPU families.
+    #[must_use]
+    pub const fn for_cpus(cpus: TraceCpuMask) -> Self {
         Self {
             capacity: DEFAULT_TRACE_CAPACITY,
-            cpus: TraceCpuMask::BOTH,
+            cpus,
             capture_registers: false,
         }
+    }
+
+    #[must_use]
+    pub const fn is_valid_for(self, supported: TraceCpuMask) -> bool {
+        self.capacity != 0
+            && self.capacity <= MAX_TRACE_CAPACITY
+            && self.cpus.is_valid_for(supported)
+    }
+}
+
+impl Default for TraceConfig {
+    /// Default for stand-alone Mega Drive. Use [`Probe::default_trace_config`] with a probe.
+    fn default() -> Self {
+        Self::for_cpus(TraceCpuMask::BOTH)
     }
 }
 
@@ -642,22 +660,31 @@ pub enum TraceRegisters {
         iff2: bool,
         im: u8,
     },
+    Tlcs900h {
+        /// Four banks ordered by register-file pointer, each containing XWA, XBC, XDE, XHL.
+        banks: [[u32; 4]; 4],
+        /// Unbanked XIX, XIY, XIZ and XSP.
+        index: [u32; 4],
+        /// Status register, including the register-file pointer in bits 9:8.
+        sr: u16,
+        f_alt: u8,
+    },
 }
 
-/// One retained instruction recorded by the bounded dual-CPU trace logger.
+/// One retained instruction recorded by the bounded trace logger.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TraceEntry {
     /// Monotonic entry sequence number.
     pub seq: u64,
     /// Exact instruction-start edge in the machine's reference domain.
     pub cut: Time,
-    /// Executing CPU source (`M68K` or `Z80`).
+    /// Executing CPU source in the probe's source catalog.
     pub source: SourceId,
-    /// Masked architectural PC (24-bit for 68000, 16-bit for Z80).
+    /// Architectural PC in the logical address space of the source.
     pub pc: u32,
     /// Side-effect-free captured instruction bytes (`bytes[..usize::from(len)]`).
     pub bytes: [u8; MAX_TRACE_BYTES],
-    /// Valid byte count in `bytes` (up to 10 for 68000, 4 for Z80).
+    /// Valid byte count in `bytes`.
     pub len: u8,
     /// Optional architectural register snapshot (`Some` only when `capture_registers` is true).
     pub registers: Option<TraceRegisters>,
@@ -1701,6 +1728,17 @@ pub trait Probe {
     /// Returns `Unsupported` when the probe keeps no freezes.
     fn clear_freezes(&mut self) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
+    }
+
+    /// CPU families available for instruction tracing on this probe.
+    fn trace_cpus(&self) -> TraceCpuMask {
+        TraceCpuMask::NONE
+    }
+
+    /// Default instruction trace configuration for this probe, when supported.
+    fn default_trace_config(&self) -> Option<TraceConfig> {
+        let cpus = self.trace_cpus();
+        (!cpus.is_empty()).then_some(TraceConfig::for_cpus(cpus))
     }
 
     /// Active instruction trace logger configuration, or `None` when disabled or unsupported.
