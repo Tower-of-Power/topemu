@@ -90,6 +90,15 @@ impl Serial {
         busy_until: 0,
     };
 
+    /// A device that just woke on lines the guest already presents. It sees
+    /// no edge, so no START.
+    pub const fn attached(outputs: u8) -> Self {
+        Self {
+            lines: outputs & (SDA | SCL),
+            ..Self::COLD
+        }
+    }
+
     pub const fn pins(self) -> u8 {
         if self.pull_low { 0xff ^ SDA } else { 0xff }
     }
