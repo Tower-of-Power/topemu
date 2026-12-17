@@ -14,12 +14,13 @@ use top_core::{
     av::{FieldPrefix, FieldWriter, FrameSink, PixelCode, Span},
 };
 use top_host_api::{
-    A2600Debug, A2600ProfilerView, A2600RenderFrame, A2600RenderOptions, AddressSpace, AudioSink,
-    BeamPosition, CdlConfig, CdlFlags, CdlSummary, DebugCpu, DebugError, DeviceFault, Diagnostic,
-    FreezeEntry, LastWriter, ListingLine, Location, MemorySearchPage, MemorySearchRefinement,
-    MemorySearchRequest, MemorySearchRevision, MemorySearchSummary, PcmBatch, Probe, Register,
-    RegisterPoke, Rule, RuleHit, RuleId, RuleStatus, RunControl, RunOutcome, SourceId, StepUnit,
-    StopReason, Time, TraceConfig, TraceCpuMask, TraceLogView, TranscriptView,
+    A2600Debug, A2600EventsView, A2600ProfilerView, A2600RenderFrame, A2600RenderOptions,
+    AddressSpace, AudioSink, BeamPosition, CdlConfig, CdlFlags, CdlSummary, DebugCpu, DebugError,
+    DeviceFault, Diagnostic, FreezeEntry, LastWriter, ListingLine, Location, MemorySearchPage,
+    MemorySearchRefinement, MemorySearchRequest, MemorySearchRevision, MemorySearchSummary,
+    PcmBatch, Probe, Register, RegisterPoke, Rule, RuleHit, RuleId, RuleStatus, RunControl,
+    RunOutcome, SourceId, StepUnit, StopReason, Time, TraceConfig, TraceCpuMask, TraceLogView,
+    TranscriptView,
 };
 use top_probe::mos6502;
 
@@ -246,6 +247,7 @@ impl A2600Session {
             let horizon = Time::md(self.debug.horizon(&self.system, ceiling));
             let frame_step = self.debug.frame_step();
             self.debug.exec.stopping = true;
+            self.debug.begin_pass(&self.system);
             self.debug.begin_run(from);
             let before = self.pcm.frames.len();
             let mut staged = Staged {
@@ -276,6 +278,7 @@ impl A2600Session {
             let mark = video.prefix();
             let finished = end.is_some();
             let cut = self.system.cut();
+            self.debug.end_pass(from, cut);
             self.debug.end_run(
                 cut,
                 matches!(outcome, Core::Reached(_) | Core::Stopped { .. }),
@@ -317,6 +320,7 @@ impl A2600Session {
             }
             if finished {
                 let field = start.finish(&self.system, video);
+                self.debug.finish_event_field(&field.info);
                 let info = crate::project_info(field.info);
                 let laid_out = self.grid.load(&field);
                 if let Some(render) = &mut self.render {
@@ -455,6 +459,33 @@ impl Probe for A2600Session {
 
     fn rule_hits(&self) -> Vec<RuleHit> {
         self.debug.rule_hits()
+    }
+
+    fn a2600_events_tracking(&self) -> Option<bool> {
+        Some(self.debug.events_on())
+    }
+
+    fn set_a2600_events(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.admit()?;
+        self.debug.set_events(enabled);
+        Ok(())
+    }
+
+    fn a2600_events_view(&self) -> Result<A2600EventsView, DebugError> {
+        self.admit()?;
+        if !self.debug.events_on() {
+            return Err(DebugError::Unavailable);
+        }
+        Ok(self.debug.events_view(self.cut()))
+    }
+
+    fn clear_a2600_events(&mut self) -> Result<(), DebugError> {
+        self.admit()?;
+        if !self.debug.events_on() {
+            return Err(DebugError::Unavailable);
+        }
+        self.debug.restart_events();
+        Ok(())
     }
 
     fn set_rule(&mut self, rule: Rule) -> Result<RuleId, DebugError> {

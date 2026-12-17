@@ -9,11 +9,13 @@ use crate::{Field, FieldInfo, SourceId, Time};
 mod workspace;
 pub use workspace::WorkspaceCommand;
 mod a2600;
+mod a2600_events;
 mod a2600_render;
 mod audio;
 mod memory_search;
 mod profiler;
 pub use a2600::*;
+pub use a2600_events::*;
 pub use a2600_render::*;
 pub use audio::*;
 pub use memory_search::*;
@@ -1640,6 +1642,32 @@ pub trait Probe {
     /// Returns `Unsupported` for other compositions or PBC, `Refused` in
     /// integrity mode, or `Unavailable` when capture is disabled.
     fn clear_vdp_raster_history(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// Whether this probe supports the Atari 2600 event viewer and whether
+    /// capture is enabled.
+    fn a2600_events_tracking(&self) -> Option<bool> {
+        None
+    }
+    /// Enable or disable the opt-in event and cycle-budget capture. Disabling
+    /// releases the history. While it is on, runs take the observed path.
+    /// # Errors
+    /// Returns `Unsupported` on other probes or `Refused` in integrity mode.
+    fn set_a2600_events(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// Read the retained fields, including any stopped partial field.
+    /// # Errors
+    /// Returns `Unsupported` on other probes, `Refused` in integrity mode or
+    /// `Unavailable` when capture is disabled.
+    fn a2600_events_view(&self) -> Result<A2600EventsView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// Clear the history and start a new capture epoch.
+    /// # Errors
+    /// Returns `Unsupported` on other probes, `Refused` in integrity mode or
+    /// `Unavailable` when capture is disabled.
+    fn clear_a2600_events(&mut self) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
     /// Whether this probe supports stand-alone MD profiling and whether it is enabled.

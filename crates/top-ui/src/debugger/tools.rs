@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Sample just the selected debugger tool, on the core thread.
 mod a2600;
+mod beam;
 mod inspection;
 mod profile;
 mod render;
@@ -8,9 +9,9 @@ mod search;
 use super::{Command, Debugger, View, hardware::Hardware};
 use egui::Ui;
 use top_host_api::{
-    A2600Debug, A2600RenderFrame, A2600RenderOptions, AddressSpace, BusIrqView, CdlFlags,
-    CdlSummary, DebugCpu, DebugError, DmaFifoView, FreezeEntry, MdAudioDebug, Probe, TraceLogView,
-    TranscriptView, VdpRasterView, WorkspaceCommand as Action,
+    A2600Debug, A2600EventsView, A2600RenderFrame, A2600RenderOptions, AddressSpace, BusIrqView,
+    CdlFlags, CdlSummary, DebugCpu, DebugError, DmaFifoView, FreezeEntry, MdAudioDebug, Probe,
+    TraceLogView, TranscriptView, VdpRasterView, WorkspaceCommand as Action,
 };
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,6 +33,8 @@ pub(super) enum Panel {
     Collisions,
     Sound,
     Riot,
+    /// The Atari 2600 event viewer.
+    Events,
     /// The Atari 2600 debug render.
     Render,
 }
@@ -57,6 +60,10 @@ pub(super) enum Data {
     Audio(Option<Box<MdAudioDebug>>),
     Gdb,
     A2600(Result<Box<A2600Debug>, DebugError>),
+    A2600Events {
+        tracking: bool,
+        view: Option<Box<A2600EventsView>>,
+    },
     /// An Atari 2600 probe on the debug render panel: its options and the frame.
     A2600Render(A2600RenderOptions, Option<Box<A2600RenderFrame>>),
 }
@@ -95,6 +102,9 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
     }
     if !matches!(probe.a2600_view(), Err(DebugError::Unsupported)) {
         panels.extend([Panel::Objects, Panel::Collisions, Panel::Sound, Panel::Riot]);
+    }
+    if probe.a2600_events_tracking().is_some() {
+        panels.push(Panel::Events);
     }
     if probe.a2600_render().is_some() {
         panels.push(Panel::Render);
@@ -152,6 +162,14 @@ impl Request {
             Panel::Profile => Data::Profile(probe.md_profiler_view().ok().map(Box::new)),
             Panel::Audio => Data::Audio(probe.md_audio_view().ok().map(Box::new)),
             Panel::Gdb => Data::Gdb,
+            Panel::Events => {
+                let tracking = probe.a2600_events_tracking()?;
+                // The history is copied only while its panel is open.
+                let view = tracking
+                    .then(|| probe.a2600_events_view().ok().map(Box::new))
+                    .flatten();
+                Data::A2600Events { tracking, view }
+            }
             Panel::Objects | Panel::Collisions | Panel::Sound | Panel::Riot => return None,
         })
     }
@@ -164,6 +182,7 @@ pub(super) struct Tools {
     panels: Vec<Panel>,
     data: Option<Data>,
     hardware: Hardware,
+    beam: beam::Beam,
     render: render::Render,
     hot_pcs: bool,
     search: search::Search,
@@ -221,6 +240,7 @@ impl Tools {
                 (Panel::Collisions, "Collisions"),
                 (Panel::Sound, "TIA sound"),
                 (Panel::Riot, "RIOT"),
+                (Panel::Events, "Events"),
                 (Panel::Render, "Debug render"),
                 (Panel::Audio, "Audio"),
                 (Panel::Profile, "Profiler"),
@@ -232,6 +252,14 @@ impl Tools {
             }
         });
         self.panel != Panel::Cpu
+    }
+
+    /// The instruction the event viewer asked to open in the listing. Leaves the
+    /// tool panel so that the listing shows.
+    pub(super) fn take_jump(&mut self) -> Option<u32> {
+        let pc = self.beam.take_jump()?;
+        self.panel = Panel::Cpu;
+        Some(pc)
     }
 
     pub(super) fn show(
@@ -296,6 +324,15 @@ impl Tools {
                 self.inspection.cdl(ui, probe, summary, page.as_ref())
             }
             (Panel::Gdb, Data::Gdb) => return self.gdb_panel(ui),
+            (Panel::Events, Data::A2600Events { tracking: on, view }) => {
+                let cmd = tracking(ui, *on, Action::A2600Events, Action::ClearA2600Events);
+                if let Some(view) = view {
+                    self.beam.show(ui, view);
+                } else if *on {
+                    ui.label("Reading session…");
+                }
+                cmd
+            }
             (Panel::Render, Data::A2600Render(options, frame)) => {
                 return self
                     .render

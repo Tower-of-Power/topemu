@@ -35,14 +35,14 @@ pub(super) struct Hardware {
 }
 
 #[derive(Default)]
-struct RecordList {
+pub(super) struct RecordList {
     scope: Option<(u64, u64)>,
     focus: ListFocus<u64>,
     selected: Option<u64>,
 }
 
 impl RecordList {
-    fn show<T>(
+    pub(super) fn show<T>(
         &mut self,
         ui: &mut Ui,
         id: &'static str,

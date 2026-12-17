@@ -719,6 +719,10 @@ impl Debugger {
                 .auto_shrink(false)
                 .show(ui, |ui| self.tools.show(ui, probe, cpu, self.running))
                 .inner;
+            if let Some(pc) = self.tools.take_jump() {
+                self.listing_at = Some((cpu.source, pc));
+                self.listing_focus.request(pc);
+            }
             return cmd.or(action);
         }
         // Asked once per pass: the location line, the listing's first row

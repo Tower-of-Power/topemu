@@ -35,8 +35,10 @@
 //! The session passes every armed run through one non-generic observer,
 //! [`A2600SharedObserver`], so that the scheduler has one more instantiation and no
 //! more. With nothing armed the session runs `Play` as before. The observer holds
-//! rules and the step, and, while they are on, the last-writer journal and the
-//! collectors of [`super::a2600_collect`] (trace, code/data logger, profiler). It never
+//! rules and the step, and, while they are on, the last-writer journal, the
+//! collectors of [`super::a2600_collect`] (trace, code/data logger, profiler) and the
+//! event viewer's collector, one per pass ([`super::a2600_events`]). Capture counts as
+//! armed. It never
 //! alters emulation.
 //!
 //! # Unknowns
@@ -63,6 +65,7 @@ use top_probe::mos6502::{self, Flow as Transfer};
 use super::a2600_collect::{self as collect, Collected, Collector};
 use super::a2600_condition::{self as condition, Condition};
 use super::a2600_edit::{Edit, WriteJournal};
+use super::a2600_events::{self as events, Capture, Log, Pins, Seed};
 use super::{DEBUG_PAUSE, FIELD_PAUSE, PauseHandle, STEP_FIELDS, field_stop};
 
 /// The TIA, as the source of field events.
@@ -84,6 +87,8 @@ pub const TIA_WRITES: AddressSpace = AddressSpace(4);
 pub const RIOT: AddressSpace = AddressSpace(5);
 
 const BUS_MASK: u32 = 0x1fff;
+/// The kind byte of a power input in a `HostInput` event.
+const POWER_INPUT: u8 = 6;
 const HIT_LOG: usize = 128;
 /// The last line a field can show: 675 wraps end a field, counted from zero.
 const LAST_LINE: u16 = 674;
@@ -150,6 +155,8 @@ pub(crate) struct A2600SharedObserver {
     pub(crate) muted: alloc::collections::BTreeSet<RuleId>,
     /// A return was fetched since the last instruction start (step out).
     returned: bool,
+    /// The event collector of the pass in flight, while capture is on.
+    capture: Option<Capture>,
     /// The instruction the machine is executing, as the last `Insn` event named it.
     /// `None` after an unobserved stretch, which the debugger detects at a run's start.
     pub(crate) pc: Option<u32>,
@@ -212,11 +219,23 @@ impl Observer for A2600SharedObserver {
         }
     }
 
-    fn event(&mut self, _: u8, _: &top_core::Event) {}
+    fn event(&mut self, _: u8, event: &top_core::Event) {
+        // A power input restarts the TIA's beam. The kind byte is the board's
+        // `InputKind::Power` (top-core, a2600 io), in the sixth payload byte.
+        if let (Some(capture), top_core::Event::HostInput { payload, .. }) =
+            (&mut self.capture, event)
+            && payload[5] == POWER_INPUT
+        {
+            capture.power_cycled();
+        }
+    }
     fn apply(&mut self, _: u16, _: &top_core::Apply) {}
 
     #[allow(clippy::too_many_lines)] // One match over the probe events keeps the rule order visible.
     fn probe(&mut self, event: &ProbeEvent, _: bool) -> Flow<Self::Reason> {
+        if let Some(capture) = &mut self.capture {
+            capture.observe(event);
+        }
         let mut matches = Vec::new();
         match *event {
             ProbeEvent::Insn { pc, at, .. } => {
@@ -352,6 +371,7 @@ pub(crate) struct Snapshot {
     pc: Option<u32>,
     writes: usize,
     collect: Option<collect::Snapshot>,
+    events: Option<events::Mark>,
 }
 
 impl Rewind for A2600SharedObserver {
@@ -363,6 +383,7 @@ impl Rewind for A2600SharedObserver {
             pc: self.pc,
             writes: self.writes.as_ref().map_or(0, WriteJournal::mark),
             collect: self.collect.as_ref().map(|collector| collector.mark()),
+            events: self.capture.as_ref().map(Capture::mark),
         }
     }
 
@@ -374,6 +395,9 @@ impl Rewind for A2600SharedObserver {
         }
         if let (Some(collector), Some(snapshot)) = (&mut self.collect, &mark.collect) {
             collector.rewind(snapshot);
+        }
+        if let (Some(capture), Some(mark)) = (&mut self.capture, &mark.events) {
+            capture.rewind(mark);
         }
     }
 }
@@ -400,6 +424,11 @@ pub(crate) struct A2600Debugger {
     hits: VecDeque<RuleHit>,
     /// Fields a navigation step may still run through.
     remaining: u8,
+    /// The event viewer's history. Capture is on while `events_on` is set.
+    events: Log,
+    events_on: bool,
+    /// The history epoch the next [`Log`] gets.
+    epoch: u64,
     /// Edits, freezes, search and the last-writer table.
     pub(crate) edit: Edit,
     /// The trace ring, the profiler totals and the logger's epoch.
@@ -418,6 +447,9 @@ impl A2600Debugger {
             conditional: BTreeMap::new(),
             hits: VecDeque::new(),
             remaining: 0,
+            events: Log::new(1),
+            events_on: false,
+            epoch: 1,
             edit: Edit::default(),
             collected: Collected::default(),
             observed_until: None,
@@ -442,6 +474,72 @@ impl A2600Debugger {
             || !self.exec.obs.rules.is_empty()
             || self.exec.obs.writes.is_some()
             || self.exec.obs.collect.is_some()
+            || self.events_on
+    }
+
+    /// Whether the event viewer's capture is on.
+    pub(crate) fn events_on(&self) -> bool {
+        self.events_on
+    }
+
+    /// Turn the event capture on or off. Turning it off releases the history.
+    pub(crate) fn set_events(&mut self, on: bool) {
+        if on == self.events_on {
+            return;
+        }
+        self.events_on = on;
+        self.restart_events();
+    }
+
+    /// Drop the history and start a new epoch.
+    pub(crate) fn restart_events(&mut self) {
+        self.epoch += 1;
+        self.events = Log::new(self.epoch);
+        self.exec.obs.capture = None;
+    }
+
+    /// The history, as the viewer reads it.
+    pub(crate) fn events_view(&self, cut: Time) -> top_host_api::A2600EventsView {
+        self.events.view(cut)
+    }
+
+    /// Seed the collector of a pass that starts at the machine's cut.
+    pub(crate) fn begin_pass(&mut self, system: &System<A2600>) {
+        if !self.events_on {
+            return;
+        }
+        let cut = system.cut();
+        let timing = system.a2600_timing();
+        let position = timing.position();
+        let start =
+            (cut.edge - cut.edge % COLOUR_TICKS).saturating_sub(u64::from(position) * COLOUR_TICKS);
+        let seed = Seed {
+            line: timing.raster(),
+            start,
+            position,
+            end: system.a2600_line_end(),
+            // The last pass knows a write that the TIA has not applied yet.
+            pins: self.events.pins.unwrap_or(Pins {
+                vsync: timing.vsync(),
+                blank: timing.vblank_pins() & 2 != 0,
+            }),
+        };
+        let capacity = self.events.capacity(cut);
+        self.exec.obs.capture = Some(Capture::new(seed, self.events.pc, capacity));
+    }
+
+    /// Fold the pass that ran from `from` to `cut` into the history.
+    pub(crate) fn end_pass(&mut self, from: Time, cut: Time) {
+        if let Some(capture) = self.exec.obs.capture.take() {
+            let pass = capture.finish(cut.edge);
+            if pass.power_cycled {
+                // The pass crossed a power cycle, so its beam is no longer the
+                // one it started with. What came before belongs to another run.
+                self.restart_events();
+            } else {
+                self.events.retain(pass, from, cut);
+            }
+        }
     }
 
     /// Turn last-writer tracking on or off.
@@ -477,6 +575,14 @@ impl A2600Debugger {
         }
     }
 
+    /// The field that ended at `end` is complete.
+    pub(crate) fn finish_event_field(&mut self, info: &top_core::av::FieldInfo) {
+        if self.events_on {
+            self.events
+                .finish_field(info.index, info.start, info.end, info.complete);
+        }
+    }
+
     /// A debugger edit changed the machine. A step in flight and the resume keys no
     /// longer describe it.
     pub(crate) fn mutated(&mut self) {
@@ -489,6 +595,9 @@ impl A2600Debugger {
     /// or a reset. History and hit logs start afresh, and the rules stay.
     pub(crate) fn timeline_changed(&mut self, cut: Time) {
         self.edit.timeline_changed(cut);
+        if self.events_on {
+            self.restart_events();
+        }
         self.collected.timeline_changed(&mut self.exec.obs);
         self.observed_until = None;
         self.exec.invalidate_history();
@@ -503,6 +612,7 @@ impl A2600Debugger {
 
     /// Drop every rule and step, as entering an integrity claim does.
     pub(crate) fn clear(&mut self) {
+        self.set_events(false);
         self.cancel_step();
         self.edit.clear();
         self.collected.clear(&mut self.exec.obs);
