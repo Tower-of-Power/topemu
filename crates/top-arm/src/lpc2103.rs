@@ -341,6 +341,7 @@ impl<M: Memory> Bus for Chip<M> {
             return 0;
         }
         match cycle.dir {
+            Dir::Read if cycle.address & !3 == MAMCR => u32::from(self.timing.mode),
             Dir::Read => self.memory.read(cycle.address, cycle.size),
             Dir::Write => {
                 if cycle.address & !3 == MAMCR {

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 //! `top-arm` — the shared ARM CPU crate: the ARM7TDMI(-S) (`ARMv4T`) core and the Atari
 //! 2600 Harmony/Melody ARM cartridge specification. The core ([`Cpu`]) is implemented
-//! (issue #418); the cartridge-side modules (`lpc2103`, `harmony`, `drivers`) are still
-//! specification only.
+//! (issue #418) together with the LPC2103 flash/MAM cost model in `lpc2103`; `harmony` and
+//! `drivers` are still specification only. Aborts (prefetch and data) are not modelled: the
+//! `Bus` cannot signal a fault yet (U-1462).
 //!
 //! # Used in
 //!

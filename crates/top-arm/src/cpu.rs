@@ -458,10 +458,10 @@ impl Cpu {
 
     /// Power-on or RES: enter SVC with interrupts masked and fetch from address 0.
     pub fn reset<B: Bus>(&mut self, bus: &mut B) {
-        let regs = self.state.r;
+        // Registers other than PC are undefined after reset; keep what the board set. The
+        // mode switch parks the live bank so a reset from any mode leaves banking consistent.
+        self.switch_mode(Mode::Supervisor as u32);
         self.state.cpsr = BIT_I | BIT_F | Mode::Supervisor as u32;
-        // Registers other than PC are undefined after reset; keep what the board set.
-        self.state.r = regs;
         self.refill(bus, 0);
     }
 

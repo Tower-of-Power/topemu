@@ -423,6 +423,22 @@ fn register_banking_across_modes() {
 }
 
 #[test]
+fn reset_from_fiq_restores_a_consistent_bank() {
+    let mut ram = Ram::new();
+    let mut cpu = Cpu::new();
+    cpu.switch_mode(Mode::System as u32);
+    cpu.state.r[8] = 8;
+    cpu.state.r[13] = 13;
+    cpu.switch_mode(Mode::Fiq as u32);
+    cpu.state.r[8] = 0x88;
+    cpu.reset(&mut ram);
+    assert_eq!(cpu.mode(), Some(Mode::Supervisor));
+    assert_eq!(cpu.state.slot, 3);
+    assert_eq!(cpu.state.r[8], 8, "R8 is the shared set again outside FIQ");
+    assert_eq!(cpu.reg_in(Mode::Fiq, 8), 0x88);
+}
+
+#[test]
 fn reset_state() {
     let mut ram = Ram::new();
     ram.arm(0, &[0xE3A0_0001, 0xE3A0_0002]);
