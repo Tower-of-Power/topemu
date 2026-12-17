@@ -68,7 +68,7 @@ When manuals are silent or incomplete:
   that a hardware test should confirm later. It never blocks implementation
   when an emulator already models the behaviour.
 
-Reference emulators (owner, 2026-12-09; Neo Geo CD row added by the orchestrator under the owner's delegation, 2026-12-11; Neo Geo Pocket and NES / Famicom / Famicom Disk System rows added the same way, 2026-12-17; Atari 2600 row added the same way, 2026-12-17; Neo Geo AES / MVS cartridge row added the same way, 2026-12-17):
+Reference emulators (owner, 2026-12-09; Neo Geo CD row added by the orchestrator under the owner's delegation, 2026-12-11; Neo Geo Pocket and NES / Famicom / Famicom Disk System rows added the same way, 2026-12-17; Atari 2600 row added the same way, 2026-12-17; Neo Geo AES / MVS cartridge row added the same way, 2026-12-17; Game Boy row added the same way, 2026-12-17):
 
 | Scope | Reference | Then compare with |
 |---|---|---|
@@ -81,6 +81,7 @@ Reference emulators (owner, 2026-12-09; Neo Geo CD row added by the orchestrator
 | NES / Famicom / Famicom Disk System | [Mesen2](https://github.com/SourMesen/Mesen2) ([`b9fa69ddc6d0a331fb103fdb5eef6904305703c2`](https://github.com/SourMesen/Mesen2/commit/b9fa69ddc6d0a331fb103fdb5eef6904305703c2)) | puNES, Nestopia UE, ares, MAME |
 | Atari 2600 (6507, TIA, RIOT and cartridge schemes) | Stella (https://github.com/stella-emu/stella) | Gopher2600, MAME (`a2600`). CPU vectors: SingleStepTests `6502` (NMOS, decimal mode). Supercharger with its real BIOS and tape signal: MAME and hardware documentation, because Stella loads Supercharger images at a high level. |
 | Neo Geo AES / MVS cartridge (cartridge board, protection, encryption, MVS-only parts) | MAME ([`7713cf7196a5f412c206117ce2c0d01320e5379f`](https://github.com/mamedev/mame/commit/7713cf7196a5f412c206117ce2c0d01320e5379f): `src/mame/snk/neogeo.cpp`, `neopcb.cpp`, the `neogeo` software list). Shared Neo Geo chips (68000, Z80, LSPC2, YM2610) follow the Neo Geo CD row: Geolith ([`b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43`](https://github.com/libretro/geolith-libretro/commit/b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43)). | FBNeo as the third voice ([`c6e0c6995e71524e90757740645c857257cefd44`](https://github.com/finalburnneo/FBNeo/commit/c6e0c6995e71524e90757740645c857257cefd44)), with named revisions. Runnable oracle: MAME-for-ai ([`38d342ae00aeed50494d00697b8ca14d56c7bdc1`](https://github.com/paulomanrique/mame-for-ai/commit/38d342ae00aeed50494d00697b8ca14d56c7bdc1)). The MAME build it runs, its command line and the machine options are fixed per trace by ORACLE0 (M-NG plan, phase 0). Geolith runs only `.neo` files we export, so it confirms reproduction and never decryption. |
+| Game Boy / Game Boy Color (SM83, DMG/CGB PPU and APU, cartridges). Super Game Boy is a later phase. | [SameBoy](https://github.com/LIJI32/SameBoy) | Gambatte, mGBA, Mesen2, ares. CPU vectors: SingleStepTests `sm83`. Super Game Boy: Mesen2 and ares (LLE with the SNES side). BGB and Emulicious count only as public feature documentation for the debugger, never as behaviour authority. |
 | Cross-system composition (the "tower": MD + CD + 32X together) | ares | the per-system references above |
 
 The per-system reference decides behaviour inside one system. ares decides how

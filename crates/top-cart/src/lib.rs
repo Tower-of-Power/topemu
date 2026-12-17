@@ -154,6 +154,7 @@ pub use a2600_scheme::{MapperError as A2600MapperError, Scheme as A2600Scheme};
 mod board;
 mod eeprom;
 mod flash;
+pub mod gb;
 #[cfg(feature = "identify")]
 pub mod identify;
 mod image;
