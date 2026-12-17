@@ -1911,10 +1911,35 @@ mod edits {
             Err(DebugError::InvalidTarget)
         );
         assert_eq!(
+            session.poke_register(RegisterPoke {
+                master: top_host_api::SourceId(9),
+                name: "A",
+                value: 1,
+            }),
+            Err(DebugError::InvalidTarget)
+        );
+        assert_eq!(
             session.poke_register(poke("Z", 1)),
             Err(DebugError::InvalidTarget)
         );
         assert_eq!(session.outside_writes(), 2);
+    }
+
+    #[test]
+    fn a_pc_poke_at_a_granted_fetch_is_not_seen_by_rules_at_the_new_address() {
+        let mut session = at_load();
+        session
+            .poke_register(RegisterPoke {
+                master: CPU,
+                name: "PC",
+                value: 0xf026,
+            })
+            .unwrap();
+        // The `RTS` runs, because the fetch reads `PC` when it strobes, but the event
+        // that announced the fetch named the old address and is not raised again.
+        session.set_rule(execute(0xf026)).unwrap();
+        run(&mut session);
+        assert_eq!(register(&session, "S"), 0xff);
     }
 
     #[test]

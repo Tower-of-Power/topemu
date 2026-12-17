@@ -758,8 +758,13 @@ latches that derive from the registers.
 An instruction stop leaves the 6507 in one of the first two rows, which is the normal place
 to poke. A stop after a read or write cycle is inside the instruction and refuses. The
 opcode fetch reads its address from `PC` when it strobes, so a `PC` poke at a granted
-fetch redirects that fetch. Nothing else moves, so a poke equals a hand-built state with
-those registers and the same fetch pending.
+fetch redirects that fetch. The registers and the timing equal a hand-built state with
+those registers and the same fetch pending. The event stream does not: the `Insn` and
+`Before` events of a granted fetch were raised with the old address before the stop, and
+are not raised again. The instruction at the new address runs, but an execute rule on it
+does not see it, no trace entry or profile row describes it, and its writes have an unknown
+origin in the last-writer table. The other registers, and a `PC` poke at a fetch that is
+not yet granted (a cut at a `WSYNC` release), have no such gap.
 
 **Freezes.** Physical views only (`RAM`, `CART_RAM`). A logical freeze is `Refused`.
 Admission captures the stored bytes, changes no storage and counts nothing, with the caps
