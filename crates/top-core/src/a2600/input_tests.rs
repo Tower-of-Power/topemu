@@ -817,3 +817,367 @@ fn a2600_rejects_invalid_port_configuration_and_input_bits() {
         );
     }
 }
+
+fn attach(machine: &mut System<A2600>, at: u64, port: u8, controller: Controller) {
+    input(machine, at, Input::Attach { port, controller });
+}
+
+#[test]
+fn a2600_live_attach_swaps_joystick_paddles_keypad_without_rebuild() {
+    let rom = program(&[0x02]);
+    let mut system = boot(Config::default(), &rom);
+    input(
+        &mut system,
+        0,
+        Input::Joypad {
+            port: 0,
+            directions: 1,
+            fire: true,
+            extra: [false; 2],
+        },
+    );
+    play(&mut system, 1);
+    assert_eq!(system.a2600_controllers(), [Controller::Joystick; 2]);
+    assert_eq!(system.a2600_peek(0x280), 0xef);
+    assert_eq!(system.a2600_peek(0x0c) & 0x80, 0);
+
+    // Joystick to paddles at an arbitrary tick. The queued sample follows the
+    // attach in admission order.
+    let to_paddles = 1_000;
+    attach(&mut system, to_paddles, 0, Controller::Paddles);
+    input(
+        &mut system,
+        to_paddles,
+        Input::Paddles {
+            port: 0,
+            resistance: [0, u16::MAX],
+            fire: [true, false],
+        },
+    );
+    for stop in [to_paddles - 1, to_paddles] {
+        play(&mut system, stop);
+        assert_eq!(system.a2600_controllers(), [Controller::Joystick; 2]);
+        assert_eq!(
+            system.a2600_peek(0x280),
+            0xef,
+            "before the attach, t={stop}"
+        );
+        assert_eq!(system.a2600_peek(0x0c) & 0x80, 0);
+    }
+    play(&mut system, to_paddles + 1);
+    assert_eq!(
+        system.a2600_controllers(),
+        [Controller::Paddles, Controller::Joystick]
+    );
+    assert_eq!(system.a2600_peek(0x280), 0x7f);
+    assert_eq!(system.a2600_peek(0x0c) & 0x80, 0x80);
+    // The paddle capacitor charges from the attach tick, not from power-on.
+    play(&mut system, to_paddles + 155 * COLOUR_TICKS);
+    assert_eq!(system.a2600_peek(8) & 0x80, 0);
+    play(&mut system, to_paddles + 156 * COLOUR_TICKS);
+    assert_eq!(system.a2600_peek(8) & 0x80, 0x80);
+    assert_eq!(system.a2600_peek(9) & 0x80, 0);
+
+    // Paddles to keypad with a key on column 3 of row 1.
+    let to_keypad = to_paddles + 200 * COLOUR_TICKS;
+    attach(&mut system, to_keypad, 0, Controller::Keypad);
+    input(
+        &mut system,
+        to_keypad,
+        Input::Keypad {
+            port: 0,
+            rows: [4, 0, 0, 0],
+        },
+    );
+    for stop in [to_keypad - 1, to_keypad] {
+        play(&mut system, stop);
+        assert_eq!(system.a2600_controllers()[0], Controller::Paddles);
+        assert_eq!(system.a2600_peek(0x280), 0x7f);
+    }
+    play(&mut system, to_keypad + 1);
+    assert_eq!(system.a2600_controllers()[0], Controller::Keypad);
+    assert_eq!(system.a2600_peek(0x280), 0xff);
+    assert_eq!(system.a2600_peek(0x0c) & 0x80, 0x80);
+    // Drive row 1 low. The key now grounds pin 6.
+    let at = system.cut().edge;
+    let m = &mut system.machine.sys;
+    write(m, 0x280, 0, at);
+    write(m, 0x281, 0x10, at);
+    assert_eq!(system.a2600_peek(0x0c) & 0x80, 0);
+
+    // The same machine keeps its swapped devices through a power cycle.
+    input(&mut system, to_keypad + 2, Input::PowerOn);
+    play(&mut system, to_keypad + 4 * CPU_TICKS);
+    assert_eq!(
+        system.a2600_controllers(),
+        [Controller::Keypad, Controller::Joystick]
+    );
+    assert_eq!(system.a2600_config().controllers, [Controller::Joystick; 2]);
+}
+
+#[test]
+fn a2600_attach_keeps_paddle_charge_and_ignores_the_same_device() {
+    let rom = program(&[0x02]);
+    let mut system = boot(
+        with_devices(Controller::Paddles, Controller::Joystick),
+        &rom,
+    );
+    input(
+        &mut system,
+        0,
+        Input::Paddles {
+            port: 0,
+            resistance: [0; 2],
+            fire: [false; 2],
+        },
+    );
+    play(&mut system, 160 * COLOUR_TICKS);
+    assert_eq!(system.a2600_peek(8) & 0x80, 0x80);
+    // Re-attaching the present device changes nothing.
+    attach(&mut system, 161 * COLOUR_TICKS, 0, Controller::Paddles);
+    play(&mut system, 162 * COLOUR_TICKS);
+    assert_eq!(system.a2600_peek(8) & 0x80, 0x80);
+    // An open jack floats the node: the charge stays where it was.
+    attach(&mut system, 163 * COLOUR_TICKS, 0, Controller::Disconnected);
+    play(&mut system, 100_000 * COLOUR_TICKS);
+    assert_eq!(system.a2600_controllers()[0], Controller::Disconnected);
+    assert_eq!(system.a2600_peek(8) & 0x80, 0x80);
+}
+
+#[test]
+fn a2600_attach_admission_follows_the_device_at_each_tick() {
+    let rom = program(&[0x02]);
+    let mut system = boot(Config::default(), &rom);
+    let paddles = |port| Input::Paddles {
+        port,
+        resistance: [1; 2],
+        fire: [false; 2],
+    };
+    let submit =
+        |system: &mut System<A2600>, at, change| system.a2600_submit_input(Time::md(at), change);
+    // The right jack cannot host an EEPROM without a slot, nor the left ever.
+    for (port, controller) in [
+        (1, Controller::SaveKey),
+        (0, Controller::AtariVox),
+        (2, Controller::Joystick),
+    ] {
+        assert_eq!(
+            submit(&mut system, 0, Input::Attach { port, controller }),
+            Err(SubmitError::Invalid)
+        );
+    }
+    assert_eq!(
+        submit(&mut system, 0, paddles(0)),
+        Err(SubmitError::Invalid)
+    );
+    attach(&mut system, 100, 0, Controller::Paddles);
+    // Samples before the attach still need the old device. Same tick, the
+    // order of admission decides.
+    assert_eq!(
+        submit(&mut system, 99, paddles(0)),
+        Err(SubmitError::Invalid)
+    );
+    assert_eq!(submit(&mut system, 100, paddles(0)), Ok(()));
+    assert_eq!(submit(&mut system, 101, paddles(0)), Ok(()));
+    // An attach may not strand a queued sample. At tick 100 it queues after the
+    // paddle sample but before the one at 101. An earlier attach is harmless
+    // because the later one plugs the paddles in again.
+    assert_eq!(
+        submit(
+            &mut system,
+            50,
+            Input::Attach {
+                port: 0,
+                controller: Controller::Keypad
+            }
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        submit(
+            &mut system,
+            100,
+            Input::Attach {
+                port: 0,
+                controller: Controller::Keypad
+            }
+        ),
+        Err(SubmitError::Invalid)
+    );
+    assert_eq!(
+        submit(
+            &mut system,
+            101,
+            Input::Attach {
+                port: 0,
+                controller: Controller::Keypad
+            }
+        ),
+        Ok(())
+    );
+    play(&mut system, 200);
+    assert_eq!(system.a2600_controllers()[0], Controller::Keypad);
+    assert_eq!(
+        submit(
+            &mut system,
+            100,
+            Input::Attach {
+                port: 0,
+                controller: Controller::Joystick
+            }
+        ),
+        Err(SubmitError::Past)
+    );
+}
+
+#[test]
+fn a2600_swapped_devices_survive_file_positional_and_pending_queue() {
+    let rom = program(&[0x02]);
+    let mut system = boot(Config::default(), &rom);
+    attach(&mut system, 100, 1, Controller::Paddles);
+    input(
+        &mut system,
+        100,
+        Input::Paddles {
+            port: 1,
+            resistance: [2_000, 40_000],
+            fire: [false, true],
+        },
+    );
+    // The second swap is still queued when the checkpoint is taken.
+    attach(&mut system, 9_000, 0, Controller::Driving);
+    play(&mut system, 101);
+    let saved = file(&system);
+    let slot_image = positional(&system);
+
+    let mut restored = boot(Config::default(), &rom);
+    restored
+        .a2600_load_file(&saved, &mut restored.a2600_file_tools().unwrap())
+        .unwrap();
+    assert_eq!(
+        restored.a2600_controllers(),
+        [Controller::Joystick, Controller::Paddles]
+    );
+    assert_eq!(positional(&restored), slot_image);
+    let mut decoded = boot(Config::default(), &rom);
+    decoded
+        .a2600_decode(&slot_image, &mut decoded.state_scratch())
+        .unwrap();
+    assert_eq!(positional(&decoded), slot_image);
+
+    for system in [&mut system, &mut restored, &mut decoded] {
+        input(
+            system,
+            9_000,
+            Input::Driving {
+                port: 0,
+                steps: 1,
+                fire: true,
+            },
+        );
+        play(system, 20_000);
+        assert_eq!(
+            system.a2600_controllers(),
+            [Controller::Driving, Controller::Paddles]
+        );
+    }
+    assert_eq!(positional(&system), positional(&restored));
+    assert_eq!(positional(&system), positional(&decoded));
+    assert_eq!(restored.a2600_peek(0x0c) & 0x80, 0);
+    // Identity still records the power-on ports, so a console powered on with
+    // other devices refuses the image.
+    let mut other = boot(
+        with_devices(Controller::Paddles, Controller::Joystick),
+        &rom,
+    );
+    assert!(
+        other
+            .a2600_load_file(&saved, &mut other.a2600_file_tools().unwrap())
+            .is_err()
+    );
+}
+
+#[test]
+fn a2600_malformed_queue_for_the_swapped_device_is_refused() {
+    let rom = program(&[0x02]);
+    let live = boot(Config::default(), &rom);
+    let before = positional(&live);
+    let mut source = boot(Config::default(), &rom);
+    let mut sample = A2600InputChange::from_input(Input::Paddles {
+        port: 0,
+        resistance: [0; 2],
+        fire: [false; 2],
+    });
+    sample.at = Some(5);
+    source.machine.sys.board.events[0] = sample;
+    let mut live = live;
+    assert_eq!(
+        live.a2600_decode(&positional(&source), &mut live.state_scratch()),
+        Err(StateError::InvalidScalar)
+    );
+    assert_eq!(positional(&live), before);
+}
+
+#[test]
+fn a2600_attach_hosts_and_releases_the_right_jack_eeprom() {
+    let rom = program(&[0x02]);
+    let config = Config {
+        eeprom_slot: true,
+        ..Config::default()
+    };
+    let mut system = boot(config, &rom);
+    assert!(system.a2600_eeprom_dirty().is_none());
+    attach(&mut system, 0, 1, Controller::SaveKey);
+    play(&mut system, 1);
+    assert_eq!(system.a2600_controllers()[1], Controller::SaveKey);
+    let mut master = Master {
+        system: &mut system,
+        cycle: 0,
+        ddr: true,
+    };
+    master.address(0x20);
+    assert!(master.send(0x42));
+    master.stop();
+    assert_eq!(system.a2600_eeprom_dirty().unwrap()[0x20], 0x42);
+
+    // Unplugging releases the lines. The device no longer answers and the
+    // key's contents stay with the durable image.
+    attach(&mut system, 400 * CPU_TICKS, 1, Controller::Joystick);
+    play(&mut system, 400 * CPU_TICKS + 1);
+    let mut master = Master {
+        system: &mut system,
+        cycle: 500,
+        ddr: true,
+    };
+    master.start();
+    assert!(!master.send(0xa0), "no device, no ACK");
+    master.stop();
+    assert_eq!(system.a2600_eeprom_dirty().unwrap()[0x20], 0x42);
+    let detached = file(&system);
+    let mut reloaded = boot(config, &rom);
+    reloaded
+        .a2600_load_file(&detached, &mut reloaded.a2600_file_tools().unwrap())
+        .unwrap();
+    assert_eq!(reloaded.a2600_controllers()[1], Controller::Joystick);
+    assert_eq!(reloaded.a2600_eeprom_dirty().unwrap()[0x20], 0x42);
+
+    // Plugging it back in wakes a device on idle lines. It ACKs again and
+    // sees no phantom START from the level the guest already presents.
+    attach(&mut system, 900 * CPU_TICKS, 1, Controller::AtariVox);
+    play(&mut system, 900 * CPU_TICKS + 1);
+    let mut master = Master {
+        system: &mut system,
+        cycle: 1_000,
+        ddr: true,
+    };
+    master.start();
+    assert!(master.send(0xa0), "re-attached device ACKs");
+    master.stop();
+    let attached = file(&system);
+    let mut reloaded = boot(config, &rom);
+    reloaded
+        .a2600_load_file(&attached, &mut reloaded.a2600_file_tools().unwrap())
+        .unwrap();
+    assert_eq!(reloaded.a2600_controllers()[1], Controller::AtariVox);
+    assert_eq!(positional(&system), positional(&reloaded));
+}
