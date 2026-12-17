@@ -132,6 +132,10 @@ the port, on every frame.
 
 ### 2.1 The rule
 
+For software-timed Atari 2600 rasters, [ADR-0020](0020-atari-2600-family.md#amendment-to-adr-0005-21)
+proposes a bounded, detected field end in place of prediction in rules 1–3.
+The same exclusive interval and output ownership rules apply.
+
 ```rust
 // top-core
 impl<C: Composition> System<C> {
