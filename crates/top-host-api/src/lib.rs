@@ -402,7 +402,8 @@ pub enum HostEventKind {
         extra: [bool; 2],
     },
     /// One key transition on the keyboard that occupies both jacks.
-    /// Column 0–9 and row 0–3 use the R-IO matrix order.
+    /// Column 0–9 and row 0–3 use the R-IO matrix order. Admitted only while
+    /// the `CompuMate` is plugged in.
     AtariCompuMateKey {
         column: u8,
         row: u8,
@@ -416,9 +417,11 @@ pub enum HostEventKind {
     /// Plug `device` into `port` (0 left, 1 right) at the event tick, with no
     /// restart. `device` is the stable code of the Atari 2600 controller
     /// (0 open, 1 joystick, 2 paddles, 3 driving, 4 keypad, 5 Booster Grip,
-    /// 6 Mega Drive pad, 7 `Joy2B+`, 8 `SaveKey`, 9 `AtariVox`). The new device
-    /// starts released; the host then sends its samples. Movies and netplay
-    /// record the attach like any other input.
+    /// 6 Mega Drive pad, 7 `Joy2B+`, 8 `SaveKey`, 9 `AtariVox`, 10 Trak-Ball,
+    /// 11 Atari mouse, 12 Amiga mouse, 13 `CompuMate`, 14 `MindLink`). The new
+    /// device starts released; the host then sends its samples. The `CompuMate`
+    /// keyboard fills both jacks whichever `port` names it, and replacing it
+    /// frees both. Movies and netplay record the attach like any other input.
     AtariAttach {
         port: u32,
         device: u8,
