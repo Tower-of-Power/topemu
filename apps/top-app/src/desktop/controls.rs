@@ -25,6 +25,11 @@ enum A26Device {
     MegaDrivePad,
     /// A Booster Grip or a Joystick 2B+.
     TwoButtons,
+    /// A Trak-Ball, an Atari mouse or an Amiga mouse.
+    Pointer,
+    /// The `CompuMate` keyboard, which fills both jacks.
+    CompuMate,
+    MindLink,
 }
 
 fn a26_device(code: u8) -> Option<A26Device> {
@@ -35,9 +40,92 @@ fn a26_device(code: u8) -> Option<A26Device> {
         top_session::A2600_KEYPAD => A26Device::Keypad,
         top_session::A2600_MEGA_DRIVE_PAD => A26Device::MegaDrivePad,
         top_session::A2600_BOOSTER_GRIP | top_session::A2600_JOYSTICK_2B => A26Device::TwoButtons,
+        top_session::A2600_TRACKBALL
+        | top_session::A2600_ATARI_MOUSE
+        | top_session::A2600_AMIGA_MOUSE => A26Device::Pointer,
+        top_session::A2600_COMPUMATE => A26Device::CompuMate,
+        top_session::A2600_MINDLINK => A26Device::MindLink,
         0 | 8 | 9 => A26Device::Nothing,
         _ => return None,
     })
+}
+
+/// What each row of an Atari 2600 jack means for a device, and whether the
+/// device uses it. Rows are in page order: Up, Down, Left, Right, Fire,
+/// Button 2 and Button 3.
+fn a26_rows(device: A26Device) -> ([&'static str; 7], [bool; 7]) {
+    match device {
+        A26Device::Paddles => (
+            [
+                "Paddle 2 left",
+                "Paddle 2 right",
+                "Paddle 1 left",
+                "Paddle 1 right",
+                "Paddle 1 fire",
+                "Paddle 2 fire",
+                "Button 3",
+            ],
+            [true, true, true, true, true, true, false],
+        ),
+        A26Device::Driving => (
+            [
+                "Up",
+                "Down",
+                "Turn left",
+                "Turn right",
+                "Fire",
+                "Button 2",
+                "Button 3",
+            ],
+            [false, false, true, true, true, false, false],
+        ),
+        A26Device::Pointer => (
+            [
+                "Move up",
+                "Move down",
+                "Move left",
+                "Move right",
+                "Button",
+                "Button 2",
+                "Button 3",
+            ],
+            [true, true, true, true, true, false, false],
+        ),
+        A26Device::MindLink => (
+            [
+                "Up",
+                "Down",
+                "Sensor lower",
+                "Sensor higher",
+                "Button",
+                "Button 2",
+                "Button 3",
+            ],
+            [false, false, true, true, true, false, false],
+        ),
+        A26Device::Keypad | A26Device::Nothing | A26Device::CompuMate => (
+            [
+                "Up", "Down", "Left", "Right", "Fire", "Button 2", "Button 3",
+            ],
+            [false; 7],
+        ),
+        A26Device::Joystick => (
+            [
+                "Up", "Down", "Left", "Right", "Fire", "Button 2", "Button 3",
+            ],
+            [true, true, true, true, true, false, false],
+        ),
+        A26Device::MegaDrivePad => (
+            ["Up", "Down", "Left", "Right", "B", "C", "Button 3"],
+            [true, true, true, true, true, true, false],
+        ),
+        A26Device::TwoButtons => (
+            [
+                "Up", "Down", "Left", "Right", "Fire", "Button 2", "Button 3",
+            ],
+            [true; 7],
+        ),
+    }
 }
 
 const SYSTEMS: &[&str] = &[
@@ -85,9 +173,15 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
     }
 
+    /// Whether a keyboard device is plugged in: a Mega Drive keyboard, or the
+    /// Atari 2600 `CompuMate`, which the player captures to type on.
     pub(super) fn md_keyboard(&self) -> bool {
         self.game.as_ref().is_some_and(|game| {
             let status = game.core.runtime.status();
+            if game.family == top_content::Family::Atari2600 {
+                return [status.port_one_device, status.port_two_device]
+                    .contains(&Some(top_session::A2600_COMPUMATE));
+            }
             matches!(
                 game.family,
                 top_content::Family::MegaDrive | top_content::Family::S32x
@@ -98,8 +192,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         })
     }
 
-    /// Whether the mouse drives a jack: a Mega Drive mouse, or the knobs and
-    /// wheel of an Atari 2600 paddle or driving controller.
+    /// Whether the mouse drives a jack: a Mega Drive mouse, or an Atari 2600
+    /// paddle, driving controller, pointing device or `MindLink`.
     pub(super) fn md_mouse(&self) -> bool {
         self.game.as_ref().is_some_and(|game| {
             let status = game.core.runtime.status();
@@ -110,7 +204,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     .any(|device| {
                         matches!(
                             device,
-                            top_session::A2600_PADDLES | top_session::A2600_DRIVING
+                            top_session::A2600_PADDLES
+                                | top_session::A2600_DRIVING
+                                | top_session::A2600_TRACKBALL
+                                | top_session::A2600_ATARI_MOUSE
+                                | top_session::A2600_AMIGA_MOUSE
+                                | top_session::A2600_MINDLINK
                         )
                     });
             }
@@ -222,7 +321,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.binding_layer(input_layout_or_default(self.game_family(game)), Some(game))
     }
 
-    fn port_setting(&self, game: Option<&str>, option: &str) -> Option<&str> {
+    pub(super) fn port_setting(&self, game: Option<&str>, option: &str) -> Option<&str> {
         let config = &self.config.settings;
         game.and_then(|game| config.game_options.get(game))
             .and_then(|options| options.get(option))
@@ -381,55 +480,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             .and_then(top_session::a2600_controller_choice)
             .and_then(|controller| a26_device(controller.code()));
         let device = running.or(stored).unwrap_or(A26Device::Joystick);
-        // Rows in page order: Up, Down, Left, Right, Fire, Button 2, Button 3.
-        let (names, active): ([&str; 7], [bool; 7]) = match device {
-            A26Device::Paddles => (
-                [
-                    "Paddle 2 left",
-                    "Paddle 2 right",
-                    "Paddle 1 left",
-                    "Paddle 1 right",
-                    "Paddle 1 fire",
-                    "Paddle 2 fire",
-                    "Button 3",
-                ],
-                [true, true, true, true, true, true, false],
-            ),
-            A26Device::Driving => (
-                [
-                    "Up",
-                    "Down",
-                    "Turn left",
-                    "Turn right",
-                    "Fire",
-                    "Button 2",
-                    "Button 3",
-                ],
-                [false, false, true, true, true, false, false],
-            ),
-            A26Device::Keypad | A26Device::Nothing => (
-                [
-                    "Up", "Down", "Left", "Right", "Fire", "Button 2", "Button 3",
-                ],
-                [false; 7],
-            ),
-            A26Device::Joystick => (
-                [
-                    "Up", "Down", "Left", "Right", "Fire", "Button 2", "Button 3",
-                ],
-                [true, true, true, true, true, false, false],
-            ),
-            A26Device::MegaDrivePad => (
-                ["Up", "Down", "Left", "Right", "B", "C", "Button 3"],
-                [true, true, true, true, true, true, false],
-            ),
-            A26Device::TwoButtons => (
-                [
-                    "Up", "Down", "Left", "Right", "Fire", "Button 2", "Button 3",
-                ],
-                [true; 7],
-            ),
-        };
+        let (names, active) = a26_rows(device);
         for ((row, name), active) in section.rows.iter_mut().zip(names).zip(active) {
             row.action = name.into();
             row.inactive = !active;
@@ -439,6 +490,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             A26Device::Driving => " · mouse turns the wheel",
             A26Device::Keypad => " · fixed keys: 1–9, 0, [ for *, ] for #",
             A26Device::Nothing => " · nothing to press here",
+            A26Device::Pointer => " · mouse or direction keys move it, buttons press",
+            A26Device::MindLink => " · mouse or Left and Right moves the sensor",
+            A26Device::CompuMate => " · fills both jacks; capture the keyboard to type",
             _ => "",
         };
         section.title.push_str(note);

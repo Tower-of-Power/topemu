@@ -22,8 +22,16 @@ compatibility sweep has been run.
   difficulty switches are on a bar under the picture, in a Console menu and on hotkeys.
   The bar shows the switches as the machine reads them.
 - **Controllers.** Each jack takes a joystick, paddles, a driving controller, a keypad,
-  a Booster Grip, a Mega Drive pad or a Joystick 2B+. The right jack also takes a
-  SaveKey or an AtariVox. A change applies at once, with no restart.
+  a Booster Grip, a Mega Drive pad, a Joystick 2B+, a Trak-Ball, an Atari mouse, an
+  Amiga mouse, a MindLink or the CompuMate keyboard, which fills both jacks. The right
+  jack also takes a SaveKey or an AtariVox. A change applies at once, with no restart,
+  and a movie records it.
+  - The mouse moves a Trak-Ball or a mouse, with the direction keys as a fallback, and
+    its buttons press the button. The mouse also moves a MindLink sensor, and Left and
+    Right do the same.
+  - The CompuMate types from the captured keyboard (Ctrl+Alt+Esc releases it): letters,
+    digits, Enter, Space, `<` and `>` (also `[` and `]`), with Ctrl as Function and
+    Shift as Shift.
 - **Settings.** TV standard (Auto uses the catalogue), palette, visible window,
   phosphor persistence, aspect ratio, run-ahead and the power-on state.
 
@@ -32,7 +40,6 @@ compatibility sweep has been run.
 - A fixed-refresh vsync window for the 60 Hz and 50 Hz modes: the desktop paces by
   the timer (ADR-0020, "Output and pacing").
 - Cheats, headless launch and the benchmark scenario (issue #381, part 2).
-- Trackball, mouse, CompuMate and MindLink controllers (issue #392).
 - The Supercharger and its tape (issue #387), the DPC chip (issue #385) and ARM
   cartridges (issue #420).
 - Keypad keys are fixed: the number row and the numeric keypad.
