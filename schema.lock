@@ -151,3 +151,7 @@
 
 # Atari 2600 TIA audio channels and the 48 kHz mixer (ADR-0020, I-TIA2).
 41323653 1 10c02799fe524ee1
+
+# Atari 2600 tier-B controllers: pointer, `CompuMate` and `MindLink` input kinds and devices (ADR-0020, I-IO2).
+41323630 4 919f4cd58a3b32dc
+4132364a 3 7b9468f1223d3b00

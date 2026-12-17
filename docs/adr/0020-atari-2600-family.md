@@ -443,6 +443,10 @@ timestamped attach input changes it without a restart. It is recorded
 like any other input, and the right-jack EEPROM block exists whenever
 the identity allows that jack to host one.
 
+The `CompuMate` keyboard is one device in both jacks: plugging it into
+either port takes both, and plugging anything else into one of them frees
+the other. A power-on configuration with it in only one jack is refused.
+
 | Form | Required contract |
 |---|---|
 | Slot | Same-instance scalar continuations and stamped block pages at any exclusive cut, including mid-hold and mid-byte. |
