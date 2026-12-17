@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Neo Geo cartridge systems (AES, MVS): firmware inventory per board row (CORPUS0).
 //!
-//! This is a specification module (M-NG CORPUS0, issue #824). It holds no code
-//! yet. The BIOS loader cut (BOOT1) implements it. Board behaviour, the
+//! The inventory is a specification (M-NG CORPUS0, issue #824). The catalogue and
+//! the per-row loader below implement it (I-NG-PREP1, issue #870). The BIOS
+//! boot cut (BOOT1) feeds the result to the core. Board behaviour, the
 //! firmware roles and the Q5 source swap are S-NG-SYS
 //! (`crates/top-neogeo/src/board.rs`, "Firmware roles and accepted images").
 //! This header adds what the private corpus showed: which images exist, their
@@ -146,6 +147,50 @@
 //!    only by `FBNeo` (CRC only, \[7]); the SHA-1 above is from the corpus. No board
 //!    row adopts it. A later decision may add it as a diagnostic option.
 //!
+//! # Loader behaviour (I-NG-PREP1)
+//!
+//! The code below the header resolves the files a host supplies for one board
+//! row. It is our design from the quirks above and the ADR-0021 section "Boards,
+//! firmware and resolution". No other source was consulted.
+//!
+//! 8. **Identity is the SHA-1 of the stored file.** The loader checks the size
+//!    first (128 KiB for every role, plus 512 KiB for the BIOS role), then looks
+//!    the SHA-1 up in the whole catalogue. A file name never takes part.
+//! 9. **Typed errors, first failing role.** Roles are checked in the order BIOS,
+//!    SM1, SFIX, L0 and the first failure is reported with the images the row
+//!    accepts for that role, in catalogue order. Causes: missing role, wrong
+//!    length, unknown hash, wrong role (the hash is catalogued for another role)
+//!    and incompatible board (the hash is catalogued for this role, but not for
+//!    this row). A host path that cannot be read is a separate I/O cause. Size
+//!    is checked before the file is read.
+//! 10. **Rows.** `MVS` loads BIOS, SM1, SFIX and L0 and accepts the stock MVS
+//!     images and the Universe BIOS. `MVS-game` loads the same four roles and
+//!     accepts only the game-carried BIOS images (quirk 5). `AES` loads BIOS and
+//!     L0 and accepts the two console images and Universe 1.3 and later.
+//!     `AES-dev` loads BIOS and L0 and accepts the development ROM only. An
+//!     image whose rows column reads "none adopted" is identified and accepted
+//!     by no row. A role a row does not load is neither opened nor checked
+//!     (quirk 2). `MVS-game` taking the stock SM1, SFIX and L0 is our reading
+//!     of "an MVS image that a single game ships with": the set carries a BIOS
+//!     only. Confidence: derived from the inventory, not observed.
+//! 11. **Normalization.** The BIOS is returned in guest byte order (each 16-bit
+//!     word's bytes swapped, quirk 1) and cut to its first 128 KiB (quirk 3).
+//!     The other roles are returned as stored. The machine identity records the
+//!     SHA-256 of these guest-order bytes ([`Firmware::guest_sha256`]), never
+//!     the stored file's SHA-1. The byte-order rule is applied to every BIOS
+//!     row, including the two game-carried images that CORPUS0 did not check
+//!     (quirk 1).
+//! 12. **Eligibility.** [`Class`] carries the ADR-0021 claim rule: a Universe
+//!     BIOS, the development ROM and an unadopted image refuse claims that need
+//!     vendor behaviour ([`Resolved::vendor_claims`]).
+//! 13. **Preference order.** [`accepted`] lists a row's images in catalogue
+//!     order, which is the CORPUS0 order. The host's automatic MVS choice is the
+//!     first image it finds, so `sp-s2.sp1` comes first.
+//! 14. **Fixture interface.** The resolver takes the catalogue as a parameter
+//!     in its private form, so tests build synthetic firmware and a synthetic
+//!     catalogue from the hashes of their own bytes and never touch real
+//!     images. As for the Neo Geo CD, only [`CATALOG`] is public.
+//!
 //! # Missing firmware
 //!
 //! - **The MV-1B system Z80 ROM.** MAME's board table says the MV-1B has no SM1
@@ -205,3 +250,1392 @@
 //! hashed in memory from single-file copies that were deleted afterwards. The
 //! reference files were read at the pinned revisions in a scratch folder and
 //! removed. Nothing from them is copied here beyond the facts listed above.
+use super::{open_image, read_image};
+use sha1::{Digest, Sha1};
+use sha2::Sha256;
+use std::fmt;
+use std::path::Path;
+use top_core::neogeo::board::BIOS_WINDOW_BYTES;
+
+/// Revision of the catalogue below. Bump it when a row is added, removed or
+/// changes its accepted board rows.
+pub const CATALOG_REVISION: u16 = 1;
+
+/// Size of every system image except the two mask-ROM BIOS files (quirk 3).
+pub const IMAGE_BYTES: usize = BIOS_WINDOW_BYTES;
+/// Size of the two NEO-MVH MV-1C mask-ROM BIOS files.
+pub const MASK_ROM_BYTES: usize = 4 * BIOS_WINDOW_BYTES;
+
+/// A firmware role.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum Role {
+    /// The 68000 system ROM.
+    Bios,
+    /// The Z80 system ROM (MVS rows only).
+    Sm1,
+    /// The system fix-layer ROM (MVS rows only).
+    Sfix,
+    /// The Y-zoom table (`000-lo`), shared with the Neo Geo CD.
+    L0,
+}
+
+impl Role {
+    /// Every role in load order.
+    pub const ALL: [Role; 4] = [Role::Bios, Role::Sm1, Role::Sfix, Role::L0];
+
+    /// Short name used in messages.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Bios => "BIOS",
+            Self::Sm1 => "SM1",
+            Self::Sfix => "SFIX",
+            Self::L0 => "L0",
+        }
+    }
+
+    /// File sizes the role accepts, as stored.
+    #[must_use]
+    pub const fn stored_lengths(self) -> &'static [usize] {
+        match self {
+            Self::Bios => &[IMAGE_BYTES, MASK_ROM_BYTES],
+            Self::Sm1 | Self::Sfix | Self::L0 => &[IMAGE_BYTES],
+        }
+    }
+
+    /// Size of the normalized image the core receives.
+    #[must_use]
+    pub const fn guest_len(self) -> usize {
+        IMAGE_BYTES
+    }
+}
+
+/// A board row of the inventory: the configuration a firmware set loads for.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum Row {
+    /// Any MVS board with its stock BIOS choices.
+    Mvs,
+    /// An MVS board running the BIOS that a single game carries.
+    MvsGame,
+    /// The home console.
+    Aes,
+    /// The home console running the official development ROM.
+    AesDev,
+}
+
+const MVS: u8 = 1;
+const MVS_GAME: u8 = 2;
+const AES: u8 = 4;
+const AES_DEV: u8 = 8;
+const ALL_ROWS: u8 = MVS | MVS_GAME | AES | AES_DEV;
+
+impl Row {
+    /// Every row.
+    pub const ALL: [Row; 4] = [Row::Mvs, Row::MvsGame, Row::Aes, Row::AesDev];
+
+    const fn bit(self) -> u8 {
+        match self {
+            Self::Mvs => MVS,
+            Self::MvsGame => MVS_GAME,
+            Self::Aes => AES,
+            Self::AesDev => AES_DEV,
+        }
+    }
+
+    /// Short name used in messages.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Mvs => "MVS",
+            Self::MvsGame => "MVS-game",
+            Self::Aes => "AES",
+            Self::AesDev => "AES-dev",
+        }
+    }
+
+    /// The roles a row loads. An AES row never loads SM1 or SFIX (quirk 2).
+    #[must_use]
+    pub const fn roles(self) -> &'static [Role] {
+        match self {
+            Self::Mvs | Self::MvsGame => &Role::ALL,
+            Self::Aes | Self::AesDev => &[Role::Bios, Role::L0],
+        }
+    }
+}
+
+/// How an image is positioned among the firmware choices.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Class {
+    /// A vendor image of a console or board.
+    Stock,
+    /// A vendor image that one game ships with and needs.
+    GameCarried,
+    /// A third-party Universe BIOS: identified firmware with per-claim
+    /// eligibility.
+    Universe,
+    /// The official development ROM, a diagnostic row.
+    Development,
+    /// Identified, but no board row adopts it.
+    Unadopted,
+}
+
+impl Class {
+    /// Whether a claim that needs vendor behaviour (movies, netplay,
+    /// accuracy) may use an image of this class.
+    #[must_use]
+    pub const fn vendor_claims(self) -> bool {
+        matches!(self, Self::Stock | Self::GameCarried)
+    }
+}
+
+/// One catalogue row: an identified image.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Entry {
+    /// The file name the reference sets use. A lookup hint, never identity.
+    pub name: &'static str,
+    /// Lower-case hex SHA-1 of the file bytes as stored.
+    pub sha1: &'static str,
+    /// File size in bytes.
+    pub len: usize,
+    /// The role the image fills.
+    pub role: Role,
+    /// The firmware class.
+    pub class: Class,
+    rows: u8,
+}
+
+impl Entry {
+    /// Whether a board row accepts this image.
+    #[must_use]
+    pub const fn accepted_by(self, row: Row) -> bool {
+        self.rows & row.bit() != 0
+    }
+
+    /// The rows that accept this image, in [`Row::ALL`] order.
+    pub fn rows(self) -> impl Iterator<Item = Row> {
+        Row::ALL
+            .into_iter()
+            .filter(move |row| self.accepted_by(*row))
+    }
+}
+
+const fn bios(name: &'static str, sha1: &'static str, len: usize, rows: u8, class: Class) -> Entry {
+    Entry {
+        name,
+        sha1,
+        len,
+        role: Role::Bios,
+        class,
+        rows,
+    }
+}
+
+const fn system(name: &'static str, sha1: &'static str, role: Role, rows: u8) -> Entry {
+    Entry {
+        name,
+        sha1,
+        len: IMAGE_BYTES,
+        role,
+        class: Class::Stock,
+        rows,
+    }
+}
+
+/// The inventory, in preference order: the first stock Europe image of a row
+/// is the host's automatic choice (ADR-0021, "Boards, firmware and
+/// resolution"). Hashes are the SHA-1 of the file bytes as the reference sets
+/// store them.
+pub const CATALOG: &[Entry] = &[
+    bios(
+        "sp-s2.sp1",
+        "4f5ed7105b7128794654ce82b51723e16e389543",
+        IMAGE_BYTES,
+        MVS,
+        Class::Stock,
+    ),
+    bios(
+        "sp-s.sp1",
+        "09576ff20b4d6b365e78e6a5698ea450262697cd",
+        IMAGE_BYTES,
+        MVS,
+        Class::Stock,
+    ),
+    bios(
+        "sp-45.sp1",
+        "cdf1f49e3ff2bac528c21ed28449cf35b7957dc1",
+        MASK_ROM_BYTES,
+        MVS,
+        Class::Stock,
+    ),
+    bios(
+        "sp-s3.sp1",
+        "720a3e20d26818632aedf2c2fd16c54f213543e1",
+        IMAGE_BYTES,
+        MVS,
+        Class::Stock,
+    ),
+    bios(
+        "sp-u2.sp1",
+        "5c6bba07d2ec8ac95776aa3511109f5e1e2e92eb",
+        IMAGE_BYTES,
+        MVS,
+        Class::Stock,
+    ),
+    bios(
+        "sp-e.sp1",
+        "5dbff7531cf04886cde3ef022fb5ca687573dcb8",
+        IMAGE_BYTES,
+        MVS,
+        Class::Stock,
+    ),
+    bios(
+        "sp1-u2",
+        "62d372269e1b3161c64ae21123655a0a22ffd1bb",
+        IMAGE_BYTES,
+        MVS,
+        Class::Stock,
+    ),
+    bios(
+        "sp1-u4.bin",
+        "866817f47aa84d903d0b819d61f6ef356893d16a",
+        IMAGE_BYTES,
+        MVS,
+        Class::Stock,
+    ),
+    bios(
+        "sp1-u3.bin",
+        "73d774746196f377111cd7aa051cc8bb5dd948b3",
+        IMAGE_BYTES,
+        MVS,
+        Class::Stock,
+    ),
+    bios(
+        "vs-bios.rom",
+        "ecf01eda815909f1facec62abf3594eaa8d11075",
+        IMAGE_BYTES,
+        MVS,
+        Class::Stock,
+    ),
+    bios(
+        "sp-j2.sp1",
+        "b6f97acd282fd7e94d9426078a90f059b5e9dd91",
+        IMAGE_BYTES,
+        MVS,
+        Class::Stock,
+    ),
+    bios(
+        "sp1.jipan.1024",
+        "18a987ce2229df79a8cf6a84f968f0e42ce4e59d",
+        IMAGE_BYTES,
+        MVS,
+        Class::Stock,
+    ),
+    bios(
+        "japan-j3.bin",
+        "e92910e20092577a4523a6b39d578a71d4de7085",
+        IMAGE_BYTES,
+        MVS,
+        Class::Stock,
+    ),
+    bios(
+        "sp1-j3.bin",
+        "46b2b409b5b68869e367b40c846373623edb632a",
+        IMAGE_BYTES,
+        MVS,
+        Class::Stock,
+    ),
+    bios(
+        "sp-j3.sp1",
+        "52c21ea817928904b80745a8c8d15cbad61e1dc1",
+        MASK_ROM_BYTES,
+        MVS,
+        Class::Stock,
+    ),
+    bios(
+        "sp-1v1_3db8c.bin",
+        "fe1c6dd3dfcf97d960065b1bb46c1e11cb7bf271",
+        IMAGE_BYTES,
+        MVS,
+        Class::Stock,
+    ),
+    bios(
+        "236-bios.sp1",
+        "de369cb4a7df147b55168fa7aaf0b98c753b735e",
+        IMAGE_BYTES,
+        MVS_GAME,
+        Class::GameCarried,
+    ),
+    bios(
+        "236-bios_japan_hack.sp1",
+        "f4aa64bfe0b93e5df07b4fe2e0f638d91c7f2e71",
+        IMAGE_BYTES,
+        MVS_GAME,
+        Class::GameCarried,
+    ),
+    bios(
+        "neo-epo.bin",
+        "1b3b22092f30c4d1b2c15f04d1670eb1e9fbea07",
+        IMAGE_BYTES,
+        AES,
+        Class::Stock,
+    ),
+    bios(
+        "neo-po.bin",
+        "4e4a440cae46f3889d20234aebd7f8d5f522e22c",
+        IMAGE_BYTES,
+        AES,
+        Class::Stock,
+    ),
+    bios(
+        "neodebug.rom",
+        "081c49aa8cc7dad5939833dc1b18338321ea0a07",
+        IMAGE_BYTES,
+        AES_DEV,
+        Class::Development,
+    ),
+    bios(
+        "uni-bios_4_0.rom",
+        "938a0bda7d9a357240718c2cec319878d36b8f72",
+        IMAGE_BYTES,
+        MVS | AES,
+        Class::Universe,
+    ),
+    bios(
+        "uni-bios_3_3.rom",
+        "0ad92efb0c2338426635e0159d1f60b4473d0785",
+        IMAGE_BYTES,
+        MVS | AES,
+        Class::Universe,
+    ),
+    bios(
+        "uni-bios_3_2.rom",
+        "c92f18c3f1edda543d264ecd0ea915240e7c8258",
+        IMAGE_BYTES,
+        MVS | AES,
+        Class::Universe,
+    ),
+    bios(
+        "uni-bios_3_1.rom",
+        "29329a3448c2505e1ff45ffa75e61e9693165153",
+        IMAGE_BYTES,
+        MVS | AES,
+        Class::Universe,
+    ),
+    bios(
+        "uni-bios_3_0.rom",
+        "97a5eff3b119062f10e31ad6f04fe4b90d366e7f",
+        IMAGE_BYTES,
+        MVS | AES,
+        Class::Universe,
+    ),
+    bios(
+        "uni-bios_2_3.rom",
+        "5b02900a3ccf3df168bdcfc98458136fd2b92ac0",
+        IMAGE_BYTES,
+        MVS | AES,
+        Class::Universe,
+    ),
+    bios(
+        "uni-bios_2_3o.rom",
+        "1b8a72c720cdb5ee3f1d735bbcf447b09204b8d9",
+        IMAGE_BYTES,
+        MVS | AES,
+        Class::Universe,
+    ),
+    bios(
+        "uni-bios_2_2.rom",
+        "5241a4fb0c63b1a23fd1da8efa9c9a9bd3b4279c",
+        IMAGE_BYTES,
+        MVS | AES,
+        Class::Universe,
+    ),
+    bios(
+        "uni-bios_2_1.rom",
+        "c23732c4491d966cf0373c65c83c7a4e88f0082c",
+        IMAGE_BYTES,
+        MVS | AES,
+        Class::Universe,
+    ),
+    bios(
+        "uni-bios_2_0.rom",
+        "37bcd4d30f3892078b46841d895a6eff16dc921e",
+        IMAGE_BYTES,
+        MVS | AES,
+        Class::Universe,
+    ),
+    bios(
+        "uni-bios_1_3.rom",
+        "eca8851d30557b97c309a0d9f4a9d20e5b14af4e",
+        IMAGE_BYTES,
+        MVS | AES,
+        Class::Universe,
+    ),
+    bios(
+        "uni-bios_1_2.rom",
+        "682e13ec1c42beaa2d04473967840c88fd52c75a",
+        IMAGE_BYTES,
+        MVS,
+        Class::Universe,
+    ),
+    bios(
+        "uni-bios_1_2o.rom",
+        "af88ef837f44a3af2d7144bb46a37c8512b67770",
+        IMAGE_BYTES,
+        MVS,
+        Class::Universe,
+    ),
+    bios(
+        "uni-bios_1_1.rom",
+        "4153d533c02926a2577e49c32657214781ff29b7",
+        IMAGE_BYTES,
+        MVS,
+        Class::Universe,
+    ),
+    bios(
+        "uni-bios_1_0.rom",
+        "3b4c0cd26c176fc6b26c3a2f95143dd478f6abf9",
+        IMAGE_BYTES,
+        MVS,
+        Class::Universe,
+    ),
+    bios(
+        "neopen.sp1",
+        "11f95ee6c73b1bcc11d03d5b3127ba5948920c76",
+        IMAGE_BYTES,
+        0,
+        Class::Unadopted,
+    ),
+    system(
+        "sm1.sm1",
+        "42f9d7ddd6c0931fd64226a60dc73602b2819dcf",
+        Role::Sm1,
+        MVS | MVS_GAME,
+    ),
+    system(
+        "sfix.sfix",
+        "fd4a618cdcdbf849374f0a50dd8efe9dbab706c3",
+        Role::Sfix,
+        MVS | MVS_GAME,
+    ),
+    system(
+        "000-lo.lo",
+        "5992277debadeb64d1c1c64b0a92d9293eaf7e4a",
+        Role::L0,
+        ALL_ROWS,
+    ),
+];
+
+/// The firmware inputs a host supplies, by role. A role a row does not load is
+/// ignored.
+#[derive(Clone, Default)]
+pub struct Inputs {
+    /// The 68000 system ROM file.
+    pub bios: Option<Vec<u8>>,
+    /// The Z80 system ROM file.
+    pub sm1: Option<Vec<u8>>,
+    /// The system fix-layer ROM file.
+    pub sfix: Option<Vec<u8>>,
+    /// The Y-zoom table file.
+    pub l0: Option<Vec<u8>>,
+}
+
+impl Inputs {
+    fn take(&mut self, role: Role) -> Option<Vec<u8>> {
+        match role {
+            Role::Bios => self.bios.take(),
+            Role::Sm1 => self.sm1.take(),
+            Role::Sfix => self.sfix.take(),
+            Role::L0 => self.l0.take(),
+        }
+    }
+}
+
+/// Host paths of the firmware files, by role. A role a row does not load is
+/// never opened.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Paths<'a> {
+    /// The 68000 system ROM file.
+    pub bios: Option<&'a Path>,
+    /// The Z80 system ROM file.
+    pub sm1: Option<&'a Path>,
+    /// The system fix-layer ROM file.
+    pub sfix: Option<&'a Path>,
+    /// The Y-zoom table file.
+    pub l0: Option<&'a Path>,
+}
+
+impl<'a> Paths<'a> {
+    fn get(&self, role: Role) -> Option<&'a Path> {
+        match role {
+            Role::Bios => self.bios,
+            Role::Sm1 => self.sm1,
+            Role::Sfix => self.sfix,
+            Role::L0 => self.l0,
+        }
+    }
+}
+
+/// Why a firmware role could not be resolved.
+#[derive(Debug)]
+pub struct Diagnostic {
+    /// The requested row.
+    pub row: Row,
+    /// The role that failed.
+    pub role: Role,
+    /// The catalogue entries the row accepts for that role, in preference
+    /// order.
+    pub accepted: Vec<Entry>,
+    /// What went wrong.
+    pub cause: Cause,
+}
+
+/// The cause of a [`Diagnostic`].
+#[derive(Debug)]
+pub enum Cause {
+    /// The row loads the role and no image was supplied.
+    Missing,
+    /// The file size is not one the role accepts.
+    WrongLength {
+        /// The size found.
+        observed_len: u64,
+    },
+    /// The size is right and the SHA-1 is in no catalogue row.
+    UnknownHash {
+        /// SHA-1 of the supplied bytes.
+        observed_sha1: String,
+        /// Size of the supplied bytes.
+        observed_len: usize,
+    },
+    /// The image is identified, but it fills another role.
+    WrongRole {
+        /// The identified image.
+        observed: Entry,
+    },
+    /// The image is identified for this role, but the requested row does not
+    /// accept it.
+    IncompatibleBoard {
+        /// The identified image.
+        observed: Entry,
+    },
+    /// The file could not be read.
+    Io(std::io::Error),
+}
+
+impl fmt::Display for Diagnostic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (row, role) = (self.row.name(), self.role.name());
+        match &self.cause {
+            Cause::Missing => write!(f, "{row} needs a {role} image"),
+            Cause::WrongLength { observed_len } => {
+                write!(
+                    f,
+                    "{role} image has {observed_len} bytes, which {role} never has"
+                )
+            }
+            Cause::UnknownHash {
+                observed_sha1,
+                observed_len,
+            } => write!(
+                f,
+                "{role} image ({observed_len} bytes, SHA-1 {observed_sha1}) is not in the catalogue"
+            ),
+            Cause::WrongRole { observed } => {
+                write!(
+                    f,
+                    "image {} is a {} image, not {role}",
+                    observed.sha1,
+                    observed.role.name()
+                )
+            }
+            Cause::IncompatibleBoard { observed } => {
+                write!(f, "{role} image {} is not accepted by {row}", observed.sha1)
+            }
+            Cause::Io(error) => write!(f, "{role} image: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for Diagnostic {}
+
+/// The normalized images the core receives, in guest byte order.
+#[derive(Clone, Eq, PartialEq)]
+pub struct Firmware {
+    bios: Box<[u8]>,
+    sm1: Option<Box<[u8]>>,
+    sfix: Option<Box<[u8]>>,
+    l0: Box<[u8]>,
+}
+
+impl Firmware {
+    /// The 68000 system ROM, 128 KiB, in guest byte order.
+    #[must_use]
+    pub fn bios(&self) -> &[u8] {
+        &self.bios
+    }
+
+    /// The Z80 system ROM, present on MVS rows only.
+    #[must_use]
+    pub fn sm1(&self) -> Option<&[u8]> {
+        self.sm1.as_deref()
+    }
+
+    /// The system fix-layer ROM, present on MVS rows only.
+    #[must_use]
+    pub fn sfix(&self) -> Option<&[u8]> {
+        self.sfix.as_deref()
+    }
+
+    /// The Y-zoom table.
+    #[must_use]
+    pub fn l0(&self) -> &[u8] {
+        &self.l0
+    }
+
+    /// SHA-256 of a role's guest-order bytes, the form a machine identity
+    /// records. `None` when the row does not load the role.
+    #[must_use]
+    pub fn guest_sha256(&self, role: Role) -> Option<[u8; 32]> {
+        let bytes = match role {
+            Role::Bios => Some(&*self.bios),
+            Role::Sm1 => self.sm1.as_deref(),
+            Role::Sfix => self.sfix.as_deref(),
+            Role::L0 => Some(&*self.l0),
+        };
+        bytes.map(|bytes| Sha256::digest(bytes).into())
+    }
+}
+
+impl fmt::Debug for Firmware {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Firmware")
+            .field("bios", &self.bios.len())
+            .field("sm1", &self.sm1.as_ref().map(|b| b.len()))
+            .field("sfix", &self.sfix.as_ref().map(|b| b.len()))
+            .field("l0", &self.l0.len())
+            .finish()
+    }
+}
+
+/// A resolved firmware set.
+#[derive(Debug)]
+pub struct Resolved {
+    /// The row it was resolved for.
+    pub row: Row,
+    /// The identified 68000 system ROM.
+    pub bios: Entry,
+    /// The identified Z80 system ROM, on MVS rows.
+    pub sm1: Option<Entry>,
+    /// The identified system fix-layer ROM, on MVS rows.
+    pub sfix: Option<Entry>,
+    /// The identified Y-zoom table.
+    pub l0: Entry,
+    /// The normalized images.
+    pub firmware: Firmware,
+    /// [`CATALOG_REVISION`] at resolution time.
+    pub catalogue_revision: u16,
+}
+
+impl Resolved {
+    /// Whether a claim that needs vendor behaviour may use this set. A
+    /// Universe BIOS, the development ROM and an unadopted image refuse it.
+    #[must_use]
+    pub fn vendor_claims(&self) -> bool {
+        self.bios.class.vendor_claims()
+    }
+}
+
+fn digest(bytes: &[u8]) -> String {
+    format!("{:x}", Sha1::digest(bytes))
+}
+
+/// The entries a row accepts for a role, in catalogue (preference) order.
+fn accepted_in(catalogue: &[Entry], row: Row, role: Role) -> Vec<Entry> {
+    catalogue
+        .iter()
+        .copied()
+        .filter(|entry| entry.role == role && entry.accepted_by(row))
+        .collect()
+}
+
+/// The entries a row accepts for a role, in preference order.
+#[must_use]
+pub fn accepted(row: Row, role: Role) -> Vec<Entry> {
+    accepted_in(CATALOG, row, role)
+}
+
+fn problem(catalogue: &[Entry], row: Row, role: Role, cause: Cause) -> Diagnostic {
+    Diagnostic {
+        row,
+        role,
+        accepted: accepted_in(catalogue, row, role),
+        cause,
+    }
+}
+
+fn identify_input(
+    catalogue: &[Entry],
+    row: Row,
+    role: Role,
+    bytes: &[u8],
+) -> Result<Entry, Diagnostic> {
+    if !role.stored_lengths().contains(&bytes.len()) {
+        return Err(problem(
+            catalogue,
+            row,
+            role,
+            Cause::WrongLength {
+                observed_len: bytes.len() as u64,
+            },
+        ));
+    }
+    let observed_sha1 = digest(bytes);
+    let Some(entry) = catalogue
+        .iter()
+        .copied()
+        .find(|entry| entry.sha1 == observed_sha1)
+    else {
+        return Err(problem(
+            catalogue,
+            row,
+            role,
+            Cause::UnknownHash {
+                observed_sha1,
+                observed_len: bytes.len(),
+            },
+        ));
+    };
+    if entry.len != bytes.len() {
+        return Err(problem(
+            catalogue,
+            row,
+            role,
+            Cause::WrongLength {
+                observed_len: bytes.len() as u64,
+            },
+        ));
+    }
+    if entry.role != role {
+        return Err(problem(
+            catalogue,
+            row,
+            role,
+            Cause::WrongRole { observed: entry },
+        ));
+    }
+    if !entry.accepted_by(row) {
+        return Err(problem(
+            catalogue,
+            row,
+            role,
+            Cause::IncompatibleBoard { observed: entry },
+        ));
+    }
+    Ok(entry)
+}
+
+/// Normalize a stored image into the bytes the core receives. BIOS words are
+/// stored low byte first (quirk 1). A 512 KiB mask-ROM image maps its first
+/// 128 KiB only (quirk 3).
+fn normalize(role: Role, mut bytes: Vec<u8>) -> Box<[u8]> {
+    bytes.truncate(role.guest_len());
+    if role == Role::Bios {
+        for word in bytes.as_chunks_mut::<2>().0 {
+            word.swap(0, 1);
+        }
+    }
+    bytes.into_boxed_slice()
+}
+
+/// Resolve explicitly supplied firmware by size and SHA-1 for one board row.
+///
+/// The first failing role in [`Role::ALL`] order is reported. A role the row
+/// does not load is ignored, even when supplied.
+///
+/// # Errors
+/// A [`Diagnostic`] naming the role, the accepted catalogue entries and the
+/// cause: missing, wrong length, unknown hash, wrong role or a row that does
+/// not accept the image.
+pub fn resolve(row: Row, inputs: Inputs) -> Result<Resolved, Diagnostic> {
+    resolve_with(CATALOG, row, inputs)
+}
+
+/// The fixture interface: resolution against a caller-supplied catalogue, so
+/// tests use synthetic images and never real firmware.
+fn resolve_with(catalogue: &[Entry], row: Row, mut inputs: Inputs) -> Result<Resolved, Diagnostic> {
+    let mut entries: [Option<Entry>; 4] = [None; 4];
+    let mut images: [Option<Box<[u8]>>; 4] = [None, None, None, None];
+    for (slot, role) in Role::ALL.into_iter().enumerate() {
+        if !row.roles().contains(&role) {
+            continue;
+        }
+        let bytes = inputs
+            .take(role)
+            .ok_or_else(|| problem(catalogue, row, role, Cause::Missing))?;
+        entries[slot] = Some(identify_input(catalogue, row, role, &bytes)?);
+        images[slot] = Some(normalize(role, bytes));
+    }
+    let [bios_entry, sm1, sfix, l0_entry] = entries;
+    let [bios, sm1_image, sfix_image, l0] = images;
+    Ok(Resolved {
+        row,
+        bios: bios_entry.expect("every row loads the BIOS"),
+        sm1,
+        sfix,
+        l0: l0_entry.expect("every row loads L0"),
+        firmware: Firmware {
+            bios: bios.expect("every row loads the BIOS"),
+            sm1: sm1_image,
+            sfix: sfix_image,
+            l0: l0.expect("every row loads L0"),
+        },
+        catalogue_revision: CATALOG_REVISION,
+    })
+}
+
+/// Identify a loose file for the host's firmware inventory.
+///
+/// # Errors
+/// Reports errors opening or reading the file.
+pub fn inspect(path: &Path) -> std::io::Result<Option<Entry>> {
+    let file = open_image(path)?;
+    let len = file.metadata()?.len();
+    if !Role::ALL
+        .iter()
+        .any(|role| role.stored_lengths().iter().any(|l| *l as u64 == len))
+    {
+        return Ok(None);
+    }
+    let bytes = read_image(file, len)?;
+    let sha1 = digest(&bytes);
+    Ok(CATALOG
+        .iter()
+        .copied()
+        .find(|entry| entry.sha1 == sha1 && entry.len == bytes.len()))
+}
+
+/// Read bounded firmware files from host paths and resolve them by hash.
+///
+/// A role the row does not load is never opened.
+///
+/// # Errors
+/// A [`Diagnostic`], with [`Cause::Io`] when a file cannot be read and
+/// [`Cause::WrongLength`] when its size is wrong (checked before reading).
+pub fn load(row: Row, paths: Paths<'_>) -> Result<Resolved, Diagnostic> {
+    load_with(CATALOG, row, paths)
+}
+
+fn load_with(catalogue: &[Entry], row: Row, paths: Paths<'_>) -> Result<Resolved, Diagnostic> {
+    let mut inputs = Inputs::default();
+    for role in Role::ALL {
+        if !row.roles().contains(&role) {
+            continue;
+        }
+        let Some(path) = paths.get(role) else {
+            continue;
+        };
+        let io = |error: std::io::Error| problem(catalogue, row, role, Cause::Io(error));
+        let file = open_image(path).map_err(io)?;
+        let len = file.metadata().map_err(io)?.len();
+        if !role.stored_lengths().iter().any(|l| *l as u64 == len) {
+            return Err(problem(
+                catalogue,
+                row,
+                role,
+                Cause::WrongLength { observed_len: len },
+            ));
+        }
+        let bytes = Some(read_image(file, len).map_err(io)?);
+        match role {
+            Role::Bios => inputs.bios = bytes,
+            Role::Sm1 => inputs.sm1 = bytes,
+            Role::Sfix => inputs.sfix = bytes,
+            Role::L0 => inputs.l0 = bytes,
+        }
+    }
+    resolve_with(catalogue, row, inputs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Synthetic firmware: every image is a fill byte with a marker pair at
+    /// the front, and the catalogue row is built from its own hash.
+    fn synthetic(fill: u8, len: usize) -> Vec<u8> {
+        let mut bytes = vec![fill; len];
+        bytes[..4].copy_from_slice(&[0x12, 0x34, 0x56, 0x78]);
+        bytes
+    }
+
+    fn row_for(name: &'static str, bytes: &[u8], role: Role, rows: u8, class: Class) -> Entry {
+        Entry {
+            name,
+            sha1: digest(bytes).leak(),
+            len: bytes.len(),
+            role,
+            class,
+            rows,
+        }
+    }
+
+    struct Fixture {
+        mvs: Vec<u8>,
+        mask_rom: Vec<u8>,
+        aes: Vec<u8>,
+        dev: Vec<u8>,
+        universe: Vec<u8>,
+        game: Vec<u8>,
+        unadopted: Vec<u8>,
+        sm1: Vec<u8>,
+        sfix: Vec<u8>,
+        l0: Vec<u8>,
+        catalogue: Vec<Entry>,
+    }
+
+    fn fixture() -> Fixture {
+        let mvs = synthetic(0x11, IMAGE_BYTES);
+        let mut mask_rom = synthetic(0xFF, MASK_ROM_BYTES);
+        mask_rom[4..IMAGE_BYTES].fill(0x77);
+        let aes = synthetic(0x22, IMAGE_BYTES);
+        let dev = synthetic(0x33, IMAGE_BYTES);
+        let universe = synthetic(0x44, IMAGE_BYTES);
+        let game = synthetic(0x55, IMAGE_BYTES);
+        let unadopted = synthetic(0x66, IMAGE_BYTES);
+        let sm1 = synthetic(0x88, IMAGE_BYTES);
+        let sfix = synthetic(0x99, IMAGE_BYTES);
+        let l0 = synthetic(0xAA, IMAGE_BYTES);
+        let catalogue = vec![
+            row_for("mvs", &mvs, Role::Bios, MVS, Class::Stock),
+            row_for("mask", &mask_rom, Role::Bios, MVS, Class::Stock),
+            row_for("aes", &aes, Role::Bios, AES, Class::Stock),
+            row_for("dev", &dev, Role::Bios, AES_DEV, Class::Development),
+            row_for("uni", &universe, Role::Bios, MVS | AES, Class::Universe),
+            row_for("game", &game, Role::Bios, MVS_GAME, Class::GameCarried),
+            row_for("none", &unadopted, Role::Bios, 0, Class::Unadopted),
+            row_for("sm1", &sm1, Role::Sm1, MVS | MVS_GAME, Class::Stock),
+            row_for("sfix", &sfix, Role::Sfix, MVS | MVS_GAME, Class::Stock),
+            row_for("l0", &l0, Role::L0, ALL_ROWS, Class::Stock),
+        ];
+        Fixture {
+            mvs,
+            mask_rom,
+            aes,
+            dev,
+            universe,
+            game,
+            unadopted,
+            sm1,
+            sfix,
+            l0,
+            catalogue,
+        }
+    }
+
+    impl Fixture {
+        fn inputs(&self, bios: &[u8]) -> Inputs {
+            Inputs {
+                bios: Some(bios.to_vec()),
+                sm1: Some(self.sm1.clone()),
+                sfix: Some(self.sfix.clone()),
+                l0: Some(self.l0.clone()),
+            }
+        }
+
+        fn resolve(&self, row: Row, inputs: Inputs) -> Result<Resolved, Diagnostic> {
+            resolve_with(&self.catalogue, row, inputs)
+        }
+    }
+
+    fn swapped(bytes: &[u8]) -> Vec<u8> {
+        bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .flat_map(|pair| [pair[1], pair[0]])
+            .collect()
+    }
+
+    #[test]
+    fn an_mvs_row_loads_all_four_roles_and_swaps_bios_words_only() {
+        let f = fixture();
+        let resolved = f.resolve(Row::Mvs, f.inputs(&f.mvs)).ok().unwrap();
+        assert_eq!(resolved.row, Row::Mvs);
+        assert_eq!(resolved.bios.name, "mvs");
+        assert_eq!(resolved.sm1.unwrap().name, "sm1");
+        assert_eq!(resolved.sfix.unwrap().name, "sfix");
+        assert_eq!(resolved.l0.name, "l0");
+        assert_eq!(resolved.catalogue_revision, CATALOG_REVISION);
+        let firmware = &resolved.firmware;
+        assert_eq!(firmware.bios(), swapped(&f.mvs));
+        assert_eq!(&firmware.bios()[..4], &[0x34, 0x12, 0x78, 0x56]);
+        assert_eq!(firmware.sm1(), Some(f.sm1.as_slice()));
+        assert_eq!(firmware.sfix(), Some(f.sfix.as_slice()));
+        assert_eq!(firmware.l0(), f.l0.as_slice());
+        assert_eq!(
+            firmware.guest_sha256(Role::Bios),
+            Some(Sha256::digest(swapped(&f.mvs)).into())
+        );
+        assert_eq!(
+            firmware.guest_sha256(Role::L0),
+            Some(Sha256::digest(&f.l0).into())
+        );
+        assert!(resolved.vendor_claims());
+    }
+
+    #[test]
+    fn an_aes_row_loads_bios_and_l0_and_ignores_the_mvs_pair() {
+        let f = fixture();
+        // The pair is supplied, and even malformed: the row never looks at it.
+        let mut inputs = f.inputs(&f.aes);
+        inputs.sm1 = Some(vec![1, 2, 3]);
+        let resolved = f.resolve(Row::Aes, inputs).ok().unwrap();
+        assert_eq!(resolved.bios.name, "aes");
+        assert!(resolved.sm1.is_none() && resolved.sfix.is_none());
+        assert!(resolved.firmware.sm1().is_none() && resolved.firmware.sfix().is_none());
+        assert_eq!(resolved.firmware.guest_sha256(Role::Sm1), None);
+        assert_eq!(resolved.firmware.guest_sha256(Role::Sfix), None);
+        let bare = Inputs {
+            bios: Some(f.aes.clone()),
+            l0: Some(f.l0.clone()),
+            ..Inputs::default()
+        };
+        assert!(f.resolve(Row::Aes, bare).is_ok());
+    }
+
+    #[test]
+    fn the_mask_rom_bios_maps_its_first_128_kib() {
+        let f = fixture();
+        let resolved = f.resolve(Row::Mvs, f.inputs(&f.mask_rom)).ok().unwrap();
+        assert_eq!(resolved.bios.len, MASK_ROM_BYTES);
+        assert_eq!(resolved.firmware.bios().len(), IMAGE_BYTES);
+        assert_eq!(
+            resolved.firmware.bios(),
+            swapped(&f.mask_rom[..IMAGE_BYTES])
+        );
+    }
+
+    #[test]
+    fn the_development_rom_universe_and_game_images_load_on_their_rows() {
+        let f = fixture();
+        let dev = f.resolve(Row::AesDev, f.inputs(&f.dev)).ok().unwrap();
+        assert!(!dev.vendor_claims());
+        let uni_aes = f.resolve(Row::Aes, f.inputs(&f.universe)).ok().unwrap();
+        let uni_mvs = f.resolve(Row::Mvs, f.inputs(&f.universe)).ok().unwrap();
+        assert!(!uni_aes.vendor_claims() && !uni_mvs.vendor_claims());
+        let game = f.resolve(Row::MvsGame, f.inputs(&f.game)).ok().unwrap();
+        assert!(game.vendor_claims());
+        assert!(game.sm1.is_some() && game.sfix.is_some());
+    }
+
+    #[test]
+    fn a_missing_role_is_reported_with_the_accepted_images() {
+        let f = fixture();
+        let mut inputs = f.inputs(&f.mvs);
+        inputs.sm1 = None;
+        let error = f.resolve(Row::Mvs, inputs).err().unwrap();
+        assert_eq!((error.row, error.role), (Row::Mvs, Role::Sm1));
+        assert!(matches!(error.cause, Cause::Missing));
+        assert_eq!(error.accepted.len(), 1);
+        assert_eq!(error.accepted[0].name, "sm1");
+
+        let error = f.resolve(Row::Aes, Inputs::default()).err().unwrap();
+        assert_eq!(error.role, Role::Bios);
+        assert!(matches!(error.cause, Cause::Missing));
+        let names: Vec<_> = error.accepted.iter().map(|e| e.name).collect();
+        assert_eq!(names, ["aes", "uni"]);
+
+        let bios_only = Inputs {
+            bios: Some(f.aes.clone()),
+            ..Inputs::default()
+        };
+        let error = f.resolve(Row::Aes, bios_only).err().unwrap();
+        assert_eq!(error.role, Role::L0);
+        assert!(matches!(error.cause, Cause::Missing));
+    }
+
+    #[test]
+    fn a_wrong_length_is_rejected_before_hashing() {
+        let f = fixture();
+        let mut inputs = f.inputs(&f.mvs);
+        inputs.bios = Some(vec![0; 100]);
+        let error = f.resolve(Row::Mvs, inputs).err().unwrap();
+        assert_eq!(error.role, Role::Bios);
+        assert!(matches!(
+            error.cause,
+            Cause::WrongLength { observed_len: 100 }
+        ));
+
+        // 512 KiB is a BIOS size and no other role's.
+        let mut inputs = f.inputs(&f.mvs);
+        inputs.sm1 = Some(f.mask_rom.clone());
+        let error = f.resolve(Row::Mvs, inputs).err().unwrap();
+        assert_eq!(error.role, Role::Sm1);
+        assert!(matches!(
+            error.cause,
+            Cause::WrongLength {
+                observed_len: 524_288
+            }
+        ));
+
+        let mut inputs = f.inputs(&f.mvs);
+        inputs.l0 = Some(Vec::new());
+        let error = f.resolve(Row::Mvs, inputs).err().unwrap();
+        assert!(matches!(
+            error.cause,
+            Cause::WrongLength { observed_len: 0 }
+        ));
+    }
+
+    #[test]
+    fn an_unknown_hash_reports_the_observed_digest() {
+        let f = fixture();
+        let mut unknown = f.mvs.clone();
+        unknown[IMAGE_BYTES - 1] ^= 0xFF;
+        let error = f.resolve(Row::Mvs, f.inputs(&unknown)).err().unwrap();
+        assert_eq!(error.role, Role::Bios);
+        let Cause::UnknownHash {
+            observed_sha1,
+            observed_len,
+        } = error.cause
+        else {
+            panic!("expected an unknown hash");
+        };
+        assert_eq!(observed_sha1, digest(&unknown));
+        assert_eq!(observed_len, IMAGE_BYTES);
+        assert!(!error.accepted.is_empty());
+    }
+
+    #[test]
+    fn an_image_of_another_role_is_a_wrong_role() {
+        let f = fixture();
+        let error = f.resolve(Row::Mvs, f.inputs(&f.sm1)).err().unwrap();
+        assert_eq!(error.role, Role::Bios);
+        let Cause::WrongRole { observed } = error.cause else {
+            panic!("expected a wrong role");
+        };
+        assert_eq!(observed.role, Role::Sm1);
+
+        let mut inputs = f.inputs(&f.mvs);
+        inputs.l0 = Some(f.sfix.clone());
+        let error = f.resolve(Row::Mvs, inputs).err().unwrap();
+        assert_eq!(error.role, Role::L0);
+        assert!(
+            matches!(error.cause, Cause::WrongRole { observed } if observed.role == Role::Sfix)
+        );
+    }
+
+    #[test]
+    fn an_image_the_row_does_not_accept_is_an_incompatible_board() {
+        let f = fixture();
+        let cases: [(Row, &[u8], &str); 8] = [
+            (Row::Aes, &f.mvs, "mvs"),
+            (Row::Aes, &f.dev, "dev"),
+            (Row::AesDev, &f.aes, "aes"),
+            (Row::Mvs, &f.aes, "aes"),
+            (Row::Mvs, &f.game, "game"),
+            (Row::MvsGame, &f.mvs, "mvs"),
+            (Row::Mvs, &f.unadopted, "none"),
+            (Row::Aes, &f.unadopted, "none"),
+        ];
+        for (row, bios, name) in cases {
+            let error = f.resolve(row, f.inputs(bios)).err().unwrap();
+            assert_eq!(error.role, Role::Bios, "{row:?} {name}");
+            let Cause::IncompatibleBoard { observed } = error.cause else {
+                panic!("{row:?} {name}: expected an incompatible board");
+            };
+            assert_eq!(observed.name, name);
+            assert!(!observed.accepted_by(row));
+            assert!(error.accepted.iter().all(|entry| entry.accepted_by(row)));
+        }
+    }
+
+    #[test]
+    fn the_first_failing_role_is_the_one_reported() {
+        let f = fixture();
+        let inputs = Inputs {
+            bios: Some(vec![0; 7]),
+            sm1: None,
+            sfix: None,
+            l0: None,
+        };
+        assert_eq!(f.resolve(Row::Mvs, inputs).err().unwrap().role, Role::Bios);
+        let inputs = Inputs {
+            bios: Some(f.mvs.clone()),
+            sm1: None,
+            sfix: Some(vec![0; 7]),
+            l0: None,
+        };
+        assert_eq!(f.resolve(Row::Mvs, inputs).err().unwrap().role, Role::Sm1);
+    }
+
+    #[test]
+    fn diagnostics_render_a_sentence_for_every_cause() {
+        let f = fixture();
+        let mut inputs = f.inputs(&f.mvs);
+        inputs.sm1 = None;
+        let text = f.resolve(Row::Mvs, inputs).err().unwrap().to_string();
+        assert_eq!(text, "MVS needs a SM1 image");
+        let text = f
+            .resolve(Row::Aes, f.inputs(&f.mvs))
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(text.contains("not accepted by AES"), "{text}");
+        let mut inputs = f.inputs(&f.mvs);
+        inputs.bios = Some(vec![0; 3]);
+        let text = f.resolve(Row::Mvs, inputs).err().unwrap().to_string();
+        assert!(text.contains("3 bytes"), "{text}");
+    }
+
+    #[test]
+    fn host_paths_load_through_bounded_reads() {
+        let f = fixture();
+        let dir = tempfile::tempdir().unwrap();
+        let write = |name: &str, bytes: &[u8]| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, bytes).unwrap();
+            path
+        };
+        let bios = write("bios", &f.mvs);
+        let sm1 = write("sm1", &f.sm1);
+        let sfix = write("sfix", &f.sfix);
+        let l0 = write("l0", &f.l0);
+        let paths = Paths {
+            bios: Some(&bios),
+            sm1: Some(&sm1),
+            sfix: Some(&sfix),
+            l0: Some(&l0),
+        };
+        let resolved = load_with(&f.catalogue, Row::Mvs, paths).ok().unwrap();
+        assert_eq!(resolved.firmware.bios(), swapped(&f.mvs));
+
+        // An AES row never opens the pair, so a missing file there is fine.
+        let gone = dir.path().join("absent");
+        let aes_bios = write("aes", &f.aes);
+        let paths = Paths {
+            bios: Some(&aes_bios),
+            sm1: Some(&gone),
+            sfix: Some(&gone),
+            l0: Some(&l0),
+        };
+        assert!(load_with(&f.catalogue, Row::Aes, paths).is_ok());
+
+        let short = write("short", &[0; 9]);
+        let paths = Paths {
+            bios: Some(&short),
+            ..paths
+        };
+        let error = load_with(&f.catalogue, Row::Aes, paths).err().unwrap();
+        assert!(matches!(
+            error.cause,
+            Cause::WrongLength { observed_len: 9 }
+        ));
+
+        let paths = Paths {
+            bios: Some(&gone),
+            ..paths
+        };
+        let error = load_with(&f.catalogue, Row::Aes, paths).err().unwrap();
+        assert_eq!(error.role, Role::Bios);
+        assert!(matches!(error.cause, Cause::Io(_)));
+
+        let paths = Paths {
+            bios: Some(dir.path()),
+            ..paths
+        };
+        let error = load_with(&f.catalogue, Row::Aes, paths).err().unwrap();
+        assert!(matches!(error.cause, Cause::Io(_)));
+
+        let paths = Paths {
+            bios: Some(&aes_bios),
+            l0: None,
+            ..paths
+        };
+        let error = load_with(&f.catalogue, Row::Aes, paths).err().unwrap();
+        assert_eq!(error.role, Role::L0);
+        assert!(matches!(error.cause, Cause::Missing));
+    }
+
+    #[test]
+    fn real_catalogue_has_the_corpus0_inventory() {
+        assert_eq!(CATALOG.len(), 40);
+        let by_role = |role| CATALOG.iter().filter(|e| e.role == role).count();
+        assert_eq!(by_role(Role::Bios), 37);
+        assert_eq!(by_role(Role::Sm1), 1);
+        assert_eq!(by_role(Role::Sfix), 1);
+        assert_eq!(by_role(Role::L0), 1);
+        let mut hashes: Vec<_> = CATALOG.iter().map(|e| e.sha1).collect();
+        hashes.sort_unstable();
+        hashes.dedup();
+        assert_eq!(hashes.len(), CATALOG.len(), "SHA-1 identifies one row");
+        let mut names: Vec<_> = CATALOG.iter().map(|e| e.name).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), CATALOG.len());
+        for entry in CATALOG {
+            assert_eq!(entry.sha1.len(), 40, "{}", entry.name);
+            assert!(
+                entry
+                    .sha1
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+                "{}",
+                entry.name
+            );
+            assert!(entry.role.stored_lengths().contains(&entry.len));
+        }
+        let mask: Vec<_> = CATALOG
+            .iter()
+            .filter(|e| e.len == MASK_ROM_BYTES)
+            .map(|e| e.name)
+            .collect();
+        assert_eq!(mask, ["sp-45.sp1", "sp-j3.sp1"]);
+    }
+
+    #[test]
+    fn real_catalogue_rows_follow_the_inventory() {
+        let names =
+            |row, role| -> Vec<&str> { accepted(row, role).into_iter().map(|e| e.name).collect() };
+        // The automatic MVS choice is the first stock Europe image.
+        assert_eq!(names(Row::Mvs, Role::Bios)[0], "sp-s2.sp1");
+        assert_eq!(names(Row::Mvs, Role::Bios).len(), 16 + 15);
+        assert_eq!(
+            names(Row::MvsGame, Role::Bios),
+            ["236-bios.sp1", "236-bios_japan_hack.sp1"]
+        );
+        assert_eq!(names(Row::AesDev, Role::Bios), ["neodebug.rom"]);
+        let aes = names(Row::Aes, Role::Bios);
+        assert_eq!(aes.len(), 2 + 11);
+        assert!(aes.contains(&"neo-epo.bin") && aes.contains(&"neo-po.bin"));
+        assert!(aes.contains(&"uni-bios_1_3.rom") && !aes.contains(&"uni-bios_1_2.rom"));
+        assert!(
+            CATALOG
+                .iter()
+                .filter(|e| e.name == "neopen.sp1")
+                .all(|e| e.rows().next().is_none() && e.class == Class::Unadopted)
+        );
+        for row in Row::ALL {
+            for role in Role::ALL {
+                let loaded = row.roles().contains(&role);
+                assert_eq!(!accepted(row, role).is_empty(), loaded, "{row:?} {role:?}");
+            }
+        }
+        assert_eq!(
+            CATALOG
+                .iter()
+                .filter(|e| e.class == Class::Universe)
+                .count(),
+            15
+        );
+    }
+
+    #[test]
+    fn the_l0_image_is_the_one_the_neo_geo_cd_catalogues() {
+        let l0 = CATALOG.iter().find(|e| e.role == Role::L0).unwrap();
+        let cd = super::super::ngcd::CATALOG
+            .iter()
+            .find(|e| e.revision.is_none())
+            .unwrap();
+        assert_eq!(l0.sha1, cd.sha1);
+    }
+}
