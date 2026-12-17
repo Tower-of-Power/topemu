@@ -114,3 +114,22 @@ the program writes RSYNC, because RSYNC moves the end of the line.
 A stop inside a field keeps the picture and the sound the field produced so far.
 Continuing finishes the same field, with the same picture, the same sound and the
 same state as a run that never stopped.
+
+**Chip inspectors.** With the workspace open, the tab bar above the listing offers
+four chip pages beside **CPU**. They read the chips at the cut where the machine
+stopped. Nothing is read through the bus, so no flag clears, and the pages cost
+nothing while another tab is open.
+
+| Tab | Shows |
+|---|---|
+| TIA objects | For each of P0, P1, M0, M1 and the ball: the position counter (0 to 159), ticks to the next copy start, the HM nibble and the move it means (positive is left), whether HMOVE motion is still pending, and whether a copy is drawing. Players add NUSIZ, the pattern name, the size in effect, the next graphics bit, GRP and its delayed copy, VDEL and REFP. Missiles add width, enable and RESMP lock. The ball adds CTRLPF, width, enable, the delayed enable and VDEL. Below: PF0 to PF2, CTRLPF, the four colour registers, the HMOVE compare step and the writes still in flight. |
+| Collisions | The fifteen latches as a matrix of P0, P1, M0, M1, BL and PF, with the eight CX register values as a read returns them. |
+| TIA sound | For each channel: AUDC, AUDF, AUDV, the waveform and its repeat length, the pitch, the divider count, both shift sections and the output level. Below: the audio phase and the last averages. |
+| RIOT | The interval timer (INTIM, the interval, cycles to the next count, the timer and edge flags, the PA7 edge), SWCHA and SWCHB (latch, direction, pins and the value a read returns) and the console switches. |
+
+Registers show the byte the program wrote, so a value can be compared with the
+operand of its store. The sound page gives the nominal pitch of the waveform's
+repeat: the output shift rate (two per 228 colour clocks of the console's
+standard) divided by AUDF plus one and by the shifts in one cycle. A noise
+setting repeats at that rate and has no single note, so the page shows no note
+name for it.

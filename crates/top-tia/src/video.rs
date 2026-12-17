@@ -22,7 +22,7 @@
 //! and revisions, and pin its output to a hash recorded before the shortcuts.
 
 use super::{
-    FieldBoundary, HBLANK_CLOCKS, LINE_CLOCKS, PERIOD, TimingShell,
+    FieldBoundary, HBLANK_CLOCKS, LINE_CLOCKS, PERIOD, QueuedWrite, TiaView, TimingShell,
     objects::{Object, Player, Pulse},
 };
 use top_bus::av::{FrameSink, PixelCode, SourceId, Span};
@@ -193,6 +193,43 @@ impl Tia {
                 };
                 n > 0 && n <= max
             })
+    }
+
+    /// The registers, counters and latches the debugger shows, copied without
+    /// any effect on the chip.
+    #[must_use]
+    pub fn view(&self) -> TiaView {
+        let [p0, p1] = self.players;
+        let [m0, m1] = self.missiles;
+        // The missile width is stored as 1 << NUSIZ bits 5:4.
+        let nusiz = |p: Player, m: Pulse| {
+            let size = match m.width {
+                2 => 1,
+                4 => 2,
+                8 => 3,
+                _ => 0,
+            };
+            (p.pattern & 7) | size << 4
+        };
+        TiaView {
+            players: [p0.view(), p1.view()],
+            missiles: [m0.view_missile(p0.pattern), m1.view_missile(p1.pattern)],
+            ball: self.ball.view_ball(),
+            nusiz: [nusiz(p0, m0), nusiz(p1, m1)],
+            colours: self.colours.map(|c| c << 1),
+            control: self.control,
+            playfield: self.pf,
+            collisions: core::array::from_fn(|i| self.collisions.to_le_bytes()[i] & 0xc0),
+            hmove_step: self.ordinal,
+            hmove_on_line: self.extend,
+            queued: self.queue.map(|write| {
+                write.map(|[register, data, clocks]| QueuedWrite {
+                    register,
+                    data,
+                    clocks,
+                })
+            }),
+        }
     }
 
     /// §9. Unused upper pins resolve to zero even on an offset with no
