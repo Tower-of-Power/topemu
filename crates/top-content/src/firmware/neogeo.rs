@@ -102,14 +102,17 @@
 //! Every image in MAME's tables at the pinned revision is in the corpus: 16 MVS,
 //! 3 AES, 15 Universe BIOS, SM1, SFIX and L0 \[1]\[3]\[4]\[5], and the two
 //! Irritating Maze images \[2]. No archive held an image outside those tables
-//! except `NeoOpen` (E). No second SM1 or SFIX exists in any of the five archives.
+//! except `NeoOpen` (E). The archives that carry system ROMs (A, B and E) each
+//! hold exactly one SM1 and one SFIX, the same pair; C and D hold none.
 //!
 //! # Behaviour and quirks
 //!
-//! 1. **Byte order.** Every BIOS image above stores each 16-bit word with
-//!    its low byte first. Swapping each byte pair gives a reset stack pointer
-//!    in work RAM and a reset PC inside the C00000 BIOS window, in all 35 images
-//!    (corpus observation of the first eight bytes, 2026-12-17). MAME loads them
+//! 1. **Byte order.** The BIOS images store each 16-bit word with its low
+//!    byte first. Swapping each byte pair gives a reset stack pointer in work
+//!    RAM and a reset PC inside the C00000 BIOS window. This was observed on
+//!    35 of the 37 BIOS images above (the first eight bytes, 2026-12-17); the
+//!    two Irritating Maze images were not checked, and MAME loads them with the
+//!    same word swap \[2]. MAME loads the others
 //!    the same way, with its word-swap load \[1]\[3]. SM1, SFIX and L0 are byte
 //!    data and load as stored. The loader swaps BIOS words; identity stays the
 //!    hash of the stored file.
@@ -149,8 +152,8 @@
 //!   ROM. No reference set and no corpus archive holds an MV-1B-specific SM1,
 //!   SFIX or "no SM1" configuration. The MV-1B row runs with the single SM1
 //!   until an MV-1B trace settles it. [U-2410]
-//! - **SM1 / SFIX from other boards.** All five archives hold exactly one SM1
-//!   and one SFIX, the MV1FS pair. Images from earlier boards (MV-1, MV-2B,
+//! - **SM1 / SFIX from other boards.** Each archive that carries system ROMs
+//!   (A, B, E) holds exactly one SM1 and one SFIX, the MV1FS pair. Images from earlier boards (MV-1, MV-2B,
 //!   MV-4, MV-6) are not catalogued anywhere we read. [U-2410]
 //! - **An MVS development BIOS.** None in any source. The only development ROM is
 //!   the AES `neodebug.rom`. [U-2412]
