@@ -777,6 +777,45 @@ class HookGuardTests(FixtureCase):
         )
         self.assertEqual(self.errors_of(arch_lint.check_hook_guards), [])
 
+    def test_positive_guard_must_be_an_exact_path_or_required_conjunct(self) -> None:
+        cases = [
+            ("!(X::OBSERVED)", False),
+            ("X::OBSERVED == false", False),
+            ("!X::OBSERVED && ready", False),
+            ("(X::OBSERVED && ready) != true", False),
+            ("ready && X::OBSERVED || fallback", False),
+            ("fallback || X::OBSERVED && ready", False),
+            ("ready && (X::OBSERVED || fallback)", False),
+            ("enabled(X::OBSERVED)", False),
+            ("config.OBSERVED", False),
+            ("let _ = &&X::OBSERVED", False),
+            ("let _ = &mut &&X::OBSERVED", False),
+            ("let _ = |ready| ready && X::OBSERVED", False),
+            ("let _ = move |ready| ready && X::OBSERVED", False),
+            ("(X::OBSERVED)", True),
+            ("ready && (X::OBSERVED && valid)", True),
+            ("(ready || fallback) && (X::ACCESS_PROBES)", True),
+            ("X::Obs::ENABLED && ready != fallback", True),
+            ('mode == "trace" && X::OBSERVED', True),
+            ("!X::OBSERVED && Y::ENABLED", True),
+            ("X::OBSERVED && let Some(event) = next()", True),
+            ("let Some(event) = next() && X::OBSERVED", True),
+            ("X::OBSERVED && let _ = || ready", True),
+        ]
+        for condition, guarded in cases:
+            with self.subTest(condition=condition):
+                self.add_crate("top-m68000", files={"engine.rs": (
+                    "fn run(b: &mut B) {\n"
+                    f"    if {condition} {{\n"
+                    "        b.probe(event);\n"
+                    "    }\n"
+                    "}\n"
+                )})
+                errors = self.errors_of(arch_lint.check_hook_guards)
+                self.assertEqual(len(errors), 0 if guarded else 1, errors)
+                if not guarded:
+                    self.assertIn("engine.rs:3:", errors[0])
+
     def test_multiline_match_pattern_is_not_a_hook_call(self) -> None:
         self.add_crate(
             "top-core",
@@ -805,6 +844,33 @@ class HookGuardTests(FixtureCase):
         errors = self.errors_of(arch_lint.check_hook_guards)
         self.assertEqual(len(errors), 1, errors)
         self.assertIn("sys.rs:3:", errors[0])
+
+    def test_probe_event_construction_on_match_arm_rhs_is_reported(self) -> None:
+        self.add_crate(
+            "top-core",
+            files={"sys.rs": (
+                "fn f(event: ProbeEvent) -> ProbeEvent {\n"
+                "    match event {\n"
+                "        ProbeEvent::Insn { .. } => ProbeEvent::Insn { at: 0 },\n"
+                "        other => other,\n"
+                "    }\n"
+                "}\n"
+            )},
+        )
+        errors = self.errors_of(arch_lint.check_hook_guards)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("sys.rs:3:", errors[0])
+
+    def test_module_enabled_in_tests_or_by_feature_is_linted(self) -> None:
+        self.add_crate(
+            "top-m68000", extra_manifest='\n[features]\ntrace = []\n',
+            files={"engine.rs": "fn run(b: &mut B) { b.probe(event); }\n"},
+        )
+        write(self.root, "crates/top-m68000/src/lib.rs",
+              CORE_LIB + '#[cfg(any(test, feature = "trace"))]\nmod engine;\n')
+        errors = self.errors_of(arch_lint.check_hook_guards)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("engine.rs:1:", errors[0])
 
     def test_early_return_guard_requires_exact_negation_and_unconditional_exit(self) -> None:
         for label, source in [
