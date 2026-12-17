@@ -118,3 +118,6 @@
 
 # Atari 2600 cartridge bank selectors and FE latch (ADR-0020).
 41323643 2 1f4bc62555f8b017
+
+# Neo Geo Pocket board (ADR-0019 CORE1)
+4e475020 1 3bc06aea002cdc42

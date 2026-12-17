@@ -24,7 +24,7 @@ impl PalScClock {
     pub const CPU_PSG_PERIOD: NonZeroU32 = NonZeroU32::new(2_147_727).unwrap();
 }
 
-/// ADR-0019 reserves tag 4 for Ngp on merge. CORE1 (#331) adds the variant.
+/// Append-only wire tags shared by observations and state cuts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u8)]
 pub enum DomainId {
@@ -33,6 +33,7 @@ pub enum DomainId {
     Cd = 1,
     Drive = 2,
     Ngcd = 3,
+    Ngp = 4,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -42,6 +43,14 @@ pub struct Time {
 }
 
 impl Time {
+    #[must_use]
+    pub const fn ngp(edge: u64) -> Self {
+        Self {
+            domain: DomainId::Ngp,
+            edge,
+        }
+    }
+
     #[must_use]
     pub const fn ngcd(edge: u64) -> Self {
         Self {
@@ -310,7 +319,7 @@ impl DomainTimebase {
     pub const fn is_live(self, t: Time) -> bool {
         match t.domain {
             DomainId::Md => true,
-            DomainId::Ngcd => false,
+            DomainId::Ngcd | DomainId::Ngp => false,
             DomainId::Cd => t.edge >= self.cd.edge_origin,
             DomainId::Drive => matches!(self.drive, Some(d) if t.edge >= d.0.edge_origin),
         }
@@ -319,7 +328,7 @@ impl DomainTimebase {
     fn rational(self, t: Time) -> (u128, u128) {
         match t.domain {
             DomainId::Md => (t.edge.into(), 1),
-            DomainId::Ngcd => unreachable!("NGCD time on the Sega grid"),
+            DomainId::Ngcd | DomainId::Ngp => unreachable!("foreign time on the Sega grid"),
             DomainId::Cd => self.cd.rational(t.edge),
             DomainId::Drive => self.drive.expect("live drive domain").0.rational(t.edge),
         }
@@ -328,7 +337,7 @@ impl DomainTimebase {
     fn align(self, clock: &ClockDef, at: Time, strict: bool) -> u64 {
         assert!(self.is_live(at), "timestamp outside the Sega grid");
         assert!(
-            clock.domain != DomainId::Ngcd
+            !matches!(clock.domain, DomainId::Ngcd | DomainId::Ngp)
                 && (clock.domain != DomainId::Drive || self.drive.is_some()),
             "clock outside the Sega grid"
         );
@@ -339,7 +348,7 @@ impl DomainTimebase {
         let phase = u128::from(clock.phase);
         let (num, den) = match clock.domain {
             DomainId::Md => self.rational(at),
-            DomainId::Ngcd => unreachable!("NGCD clock on the Sega grid"),
+            DomainId::Ngcd | DomainId::Ngp => unreachable!("foreign clock on the Sega grid"),
             DomainId::Cd | DomainId::Drive => {
                 let epoch = if clock.domain == DomainId::Cd {
                     self.cd
@@ -438,6 +447,57 @@ impl Timebase for NgcdTimebase {
 
     fn to_ref_floor(&self, t: Time) -> u64 {
         assert!(self.is_live(t), "timestamp outside the NGCD grid");
+        t.edge
+    }
+}
+
+/// Independent integer clock grid for both Pocket models (ADR-0019).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NgpTimebase;
+
+impl NgpTimebase {
+    pub const TICKS_PER_SECOND: u64 = 12_288_000;
+    pub const MASTER: u64 = 2;
+    pub const Z80: NonZeroU32 = NonZeroU32::new(4).unwrap();
+    pub const RTC: u64 = 375;
+    pub const LINE: u64 = 515 * Self::MASTER;
+    pub const FIELD: u64 = 199 * Self::LINE;
+    pub const FIELD_RATE: (u32, u32) = (1_228_800, 20_497);
+    pub const OUTPUT_PAIR: u64 = 256;
+
+    #[must_use]
+    pub const fn is_live(self, t: Time) -> bool {
+        matches!(t.domain, DomainId::Ngp)
+    }
+
+    fn align(self, clock: &ClockDef, at: Time, strict: bool) -> u64 {
+        assert!(
+            self.is_live(at) && clock.domain == DomainId::Ngp,
+            "timestamp or clock outside the NGP grid"
+        );
+        align_local(clock, at.edge, strict)
+    }
+}
+
+impl Timebase for NgpTimebase {
+    fn cmp(&self, a: Time, b: Time) -> Ordering {
+        assert!(
+            self.is_live(a) && self.is_live(b),
+            "timestamp outside the NGP grid"
+        );
+        a.edge.cmp(&b.edge)
+    }
+
+    fn align_up(&self, clock: &ClockDef, at: Time) -> u64 {
+        self.align(clock, at, false)
+    }
+
+    fn align_after(&self, clock: &ClockDef, at: Time) -> u64 {
+        self.align(clock, at, true)
+    }
+
+    fn to_ref_floor(&self, t: Time) -> u64 {
+        assert!(self.is_live(t), "timestamp outside the NGP grid");
         t.edge
     }
 }
@@ -698,6 +758,39 @@ mod ngcd_tests {
         assert_eq!(grid.align_after(&clock, Time::ngcd(588)), 1176);
         assert_eq!(grid.align_up(&clock, Time::ngcd(u64::MAX)), u64::MAX);
         assert_eq!(grid.to_ref_floor(Time::ngcd(589)), 589);
+    }
+
+    #[test]
+    fn pocket_grid_rejects_foreign_times_and_clocks() {
+        let grid = NgpTimebase;
+        let sega = DomainTimebase::new(Epoch::NTSC_CD);
+        let t = Time::ngp(4);
+        let clock = ClockDef {
+            domain: t.domain,
+            period: NgpTimebase::Z80,
+            phase: 0,
+            cost: Ratio::IDENTITY,
+        };
+        assert_eq!(NgpTimebase::FIELD, 204_970);
+        assert_eq!(grid.align_up(&clock, Time::ngp(1)), 4);
+        assert_eq!(grid.align_after(&clock, t), 8);
+        assert_eq!(grid.to_ref_floor(t), 4);
+        for domain in [DomainId::Md, DomainId::Cd, DomainId::Drive, DomainId::Ngcd] {
+            let other = Time { domain, edge: 4 };
+            let foreign = ClockDef { domain, ..clock };
+            for (a, b) in [(t, other), (other, t), (other, other)] {
+                assert!(catch_unwind(|| grid.cmp(a, b)).is_err());
+            }
+            assert!(catch_unwind(|| grid.to_ref_floor(other)).is_err());
+            assert!(catch_unwind(|| grid.align_up(&clock, other)).is_err());
+            assert!(catch_unwind(|| grid.align_after(&foreign, t)).is_err());
+        }
+        for (a, b) in [(t, Time::md(4)), (Time::md(4), t), (t, t)] {
+            assert!(catch_unwind(|| sega.cmp(a, b)).is_err());
+            assert!(catch_unwind(|| NgcdTimebase.cmp(a, b)).is_err());
+        }
+        assert!(catch_unwind(|| sega.align_up(&clock, Time::md(4))).is_err());
+        assert!(catch_unwind(|| NgcdTimebase.align_up(&clock, Time::ngcd(4))).is_err());
     }
 
     #[test]

@@ -726,7 +726,7 @@ fn reset_tray_audio(
             DomainId::Md => MD_EPOCH,
             DomainId::Cd => config.epoch,
             DomainId::Drive => config.drive.0,
-            DomainId::Ngcd => unreachable!("CD composition cut"),
+            DomainId::Ngcd | DomainId::Ngp => unreachable!("CD composition cut"),
         };
         md.change_cdda(at.edge, epoch, [0; 2]);
         cd.stream.held = [0; 2];
@@ -2522,8 +2522,14 @@ impl Stateful for CdMachine {
             || s.board.next_sub % 4 != 0
             || s.cpu.in_reset() != s.board.lines.awaiting_release
             || !s.board.cycle.is_valid()
-            || s.board.lines.ipl_time().domain == DomainId::Ngcd
-            || s.board.cycle.req().request.domain == DomainId::Ngcd
+            || matches!(
+                s.board.lines.ipl_time().domain,
+                DomainId::Ngcd | DomainId::Ngp
+            )
+            || matches!(
+                s.board.cycle.req().request.domain,
+                DomainId::Ngcd | DomainId::Ngp
+            )
         {
             return Err(StateError::InvalidScalar);
         }
@@ -3320,7 +3326,7 @@ impl System<MdCd> {
                 DomainId::Md => MD_EPOCH,
                 DomainId::Cd => m.config.epoch,
                 DomainId::Drive => m.config.drive.0,
-                DomainId::Ngcd => return Err(SubmitError::Invalid),
+                DomainId::Ngcd | DomainId::Ngp => return Err(SubmitError::Invalid),
             };
             for input in &mut pac.sound.inputs {
                 if input.held() != [0; 2] {

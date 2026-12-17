@@ -359,3 +359,88 @@
 //! and BIOS HLE), RACE (flash, memory, BIOS shim and SWI dispatch), and the Open Source
 //! Cartridge Reader (NGP driver). The author will not implement this
 //! component. The original SNK SDK documents and BIOS images were not inspected.
+
+/// Bounded, allocation-free candidate check shared by scan and launch
+/// (ADR-0019). It does not predict whether firmware accepts the header.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Header {
+    pub entry: u32,
+    pub catalog: u16,
+    pub revision: u8,
+    pub color: bool,
+    pub title: [u8; 12],
+    pub reserved_nonzero: bool,
+    pub licensed: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HeaderError {
+    Length,
+    Recognition,
+    Mode,
+    Entry,
+}
+
+/// Only an explicit family selection admits an unlicensed header. CS1 needs
+/// evidence of a fitted second chip, never just a few surplus bytes.
+/// # Errors
+/// Returns the first structural defect or an unmapped entry point.
+pub fn classify(bytes: &[u8], explicit: bool, second_chip: bool) -> Result<Header, HeaderError> {
+    if !(64..=0x40_0000).contains(&bytes.len()) {
+        return Err(HeaderError::Length);
+    }
+    let licensed = matches!(
+        &bytes[..28],
+        b"COPYRIGHT BY SNK CORPORATION" | b" LICENSED BY SNK CORPORATION"
+    );
+    if !licensed && !explicit {
+        return Err(HeaderError::Recognition);
+    }
+    if !matches!(bytes[35], 0 | 16) {
+        return Err(HeaderError::Mode);
+    }
+    let entry = u32::from_le_bytes([bytes[28], bytes[29], bytes[30], 0]);
+    let offset = match entry {
+        0x20_0040..=0x3f_ffff => entry - 0x20_0000,
+        0x80_0000..=0x9f_ffff if second_chip => entry - 0x60_0000,
+        _ => return Err(HeaderError::Entry),
+    };
+    if offset as usize >= bytes.len() {
+        return Err(HeaderError::Entry);
+    }
+    let mut title = [0; 12];
+    title.copy_from_slice(&bytes[36..48]);
+    Ok(Header {
+        entry,
+        catalog: u16::from_le_bytes([bytes[32], bytes[33]]),
+        revision: bytes[34],
+        color: bytes[35] != 0,
+        title,
+        reserved_nonzero: bytes[48..64] != [0; 16],
+        licensed,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn exact_header_and_supplied_payload_only() {
+        let mut rom = [0; 65];
+        rom[..28].copy_from_slice(b" LICENSED BY SNK CORPORATION");
+        rom[28..32].copy_from_slice(&0xff20_0040u32.to_le_bytes());
+        assert_eq!(classify(&rom, false, false).unwrap().entry, 0x20_0040);
+        assert_eq!(classify(&rom[..63], false, false), Err(HeaderError::Length));
+        assert_eq!(classify(&rom[..64], false, false), Err(HeaderError::Entry));
+        rom[0] = 0;
+        assert_eq!(classify(&rom, false, false), Err(HeaderError::Recognition));
+        assert!(!classify(&rom, true, false).unwrap().licensed);
+        rom[35] = 1;
+        assert_eq!(classify(&rom, true, false), Err(HeaderError::Mode));
+        rom[35] = 16;
+        for entry in [0x20_003fu32, 0x40_0000, 0x80_0000, 0xff_0000] {
+            rom[28..32].copy_from_slice(&entry.to_le_bytes());
+            assert_eq!(classify(&rom, true, false), Err(HeaderError::Entry));
+        }
+    }
+}

@@ -424,7 +424,7 @@
 //! 6. [NGPC Technical Data](https://devrs.com/ngp/files/ngpctech.txt),
 //!    22–78, 117–147 (contemporary reverse-engineering notes).
 //! 7. Toshiba, [TMP95C061 data sheet](https://bitsavers.trailing-edge.com/components/toshiba/_dataSheet/TMP95c061-ds.pdf),
-//!    §3.1, §3.3, §3.6 and read/write timing diagrams (official for the MCU family).
+//!    §3.1, §3.3, §3.6 (including mask table 3.6(4), p.57) and read/write timing diagrams (official for the MCU family).
 //! 8. [ares](https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/ngp)
 //!    at `99a40a48677075c4b6b120ef69c656fe48fbed98`,
 //!    `ares/ngp/cpu/memory.cpp:28–137,210–339`, `cpu/cpu.cpp:18–109,248–328`,
@@ -482,3 +482,314 @@
 //! T6W28/DAC spec (#323) owns the audio consequence.
 
 pub mod mcu;
+
+mod board;
+mod sound;
+mod state;
+#[cfg(test)]
+mod tests;
+
+use crate::{
+    Composition, Exec, Execution, Resource, ResourceTable, RunFault, SubmitError, System, TableKind,
+};
+use alloc::boxed::Box;
+pub use board::Board;
+use board::{MainPort, Memory};
+use core::num::NonZeroU64;
+use mcu::{Mcu, Source};
+use sha2::{Digest, Sha256};
+use top_bus::Master;
+use top_state::{MachineIdentity, StateError, Synced};
+use top_time::{DomainId, Time};
+use top_tlcs900::{Cpu, Stop};
+use top_z80::Z80;
+
+use NgpTimebase as Grid;
+pub use state::Scalars;
+pub use top_time::NgpTimebase;
+
+pub const BIOS_LEN: usize = 0x1_0000;
+const CAPACITY: usize = 32;
+const EPOCH: u32 = 1;
+const RESET_HOLD: u64 = 10 * top_tlcs900::period(4);
+static TABLE: ResourceTable =
+    ResourceTable::exact::<2, { Resource::Global as usize + 1 }>(|seed| {
+        top_state::xxh64(
+            seed,
+            b"NGP tie 1: main/DMA then Z80, shared RAM, reset raster",
+        )
+    });
+
+/// Both boards share the same scheduler. Auto resolves to Color even for mono games.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Model {
+    Ngp = 0,
+    #[default]
+    Ngpc = 1,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Input {
+    /// Up, Down, Left, Right, A, B and Option, active high in bits 0..6.
+    Pad(u8),
+    Power(bool),
+    Reset,
+}
+
+pub struct Ngp;
+
+pub struct Machine {
+    config: Config,
+    cpu: Cpu,
+    mcu: Mcu,
+    sound: Z80,
+    board: Board,
+    memory: Memory,
+}
+
+pub struct Config {
+    model: Model,
+    bios: Box<[u8]>,
+    cart: Box<[u8]>,
+    synthetic: bool,
+}
+
+impl Config {
+    fn fingerprint(&self) -> [u8; 16] {
+        let mut hash = Sha256::new();
+        hash.update(b"NGP ");
+        hash.update([self.model as u8, u8::from(self.synthetic), 1, 1, 1]); // tie, cut and input policies
+        hash.update(Grid::TICKS_PER_SECOND.to_be_bytes());
+        hash.update(TABLE.fingerprint().to_be_bytes());
+        hash.update(sha1::Sha1::digest(&self.bios));
+        for image in [&self.bios, &self.cart] {
+            hash.update((image.len() as u64).to_be_bytes());
+            hash.update(Sha256::digest(image));
+        }
+        let mut out = [0; 16];
+        out.copy_from_slice(&hash.finalize()[..16]);
+        out
+    }
+}
+
+impl System<Ngp> {
+    /// Explicit paired synthetic fixture only. No path or production firmware lookup.
+    /// The reset stub omits chip-select setup, so its harness supplies the SYS §2
+    /// settings. Ordinary reset starts with CS0 and CS1 disabled.
+    /// # Errors
+    /// Rejects invalid fixture geometry, header or state layout.
+    pub fn ngp_testboot(
+        model: Model,
+        bios: Box<[u8]>,
+        cart: Box<[u8]>,
+        instance: NonZeroU64,
+    ) -> Result<Self, StateError> {
+        if bios.len() != BIOS_LEN
+            || !matches!(cart.len(), 0x8_0000 | 0x10_0000 | 0x20_0000 | 0x40_0000)
+            || top_cart::ngp::classify(&cart, false, cart.len() == 0x40_0000).is_err()
+        {
+            return Err(StateError::Layout);
+        }
+        Self::power_on_ngp(
+            Config {
+                model,
+                bios,
+                cart,
+                synthetic: true,
+            },
+            instance,
+        )
+    }
+
+    fn power_on_ngp(config: Config, instance: NonZeroU64) -> Result<Self, StateError> {
+        let identity = MachineIdentity {
+            fingerprint: config.fingerprint(),
+            behaviour_epoch: EPOCH,
+            tables: TABLE.fingerprint(),
+            continuations: &[
+                Cpu::continuation_digest(),
+                crate::md::continuation_identity()[1],
+            ],
+            host_event_capacity: u16::try_from(CAPACITY).map_err(|_| StateError::Layout)?,
+        };
+        let machine = Machine {
+            board: Board::new(config.synthetic),
+            config,
+            cpu: Cpu::power_on(RESET_HOLD, 4),
+            mcu: Mcu::default(),
+            sound: sound::fresh(0),
+            memory: Memory::new(),
+        };
+        let mut synced = Synced::new(machine, instance, &identity)?;
+        synced.set_cut(Time::ngp(0));
+        Ok(Self::new(synced))
+    }
+
+    /// # Errors
+    /// Refuses invalid, retroactive or excess events before changing the queue.
+    pub fn submit_ngp(&mut self, at: Time, input: Input) -> Result<(), SubmitError> {
+        if !Grid.is_live(at) || at.edge == u64::MAX || matches!(input, Input::Pad(128..)) {
+            return Err(SubmitError::Invalid);
+        }
+        if at.edge < self.cut().edge {
+            return Err(SubmitError::Past);
+        }
+        let queue = &mut self.machine.sys.board.events;
+        if queue[CAPACITY - 1].is_some() {
+            return Err(SubmitError::Full);
+        }
+        let index = queue.partition_point(|e| e.is_some_and(|e| e.at <= at.edge));
+        queue[index..].rotate_right(1);
+        queue[index] = Some(board::Change::new(at.edge, input));
+        self.debug_admissions = self.debug_admissions.wrapping_add(1);
+        Ok(())
+    }
+
+    /// Side-effect-free view for the headless harness.
+    #[must_use]
+    pub fn ngp_peek(&self, address: u32) -> u8 {
+        let m = &self.machine.sys;
+        m.board
+            .read(&m.config, &m.memory, &m.mcu, address & 0xff_ffff)
+    }
+
+    #[must_use]
+    pub fn ngp_registers(&self) -> &top_tlcs900::Registers {
+        self.machine.sys.cpu.registers()
+    }
+}
+
+impl Composition for Ngp {
+    type Machine = Machine;
+    const REFERENCE_DOMAIN: DomainId = DomainId::Ngp;
+    fn table(_: TableKind) -> &'static ResourceTable {
+        &TABLE
+    }
+    fn scalar_seed(m: &Machine) -> Scalars {
+        m.scalars()
+    }
+    fn device_can_stop(_: &Machine) -> bool {
+        true
+    }
+    fn device_stop_source() -> top_bus::SourceId {
+        top_bus::SourceId::Master(0)
+    }
+    fn run<X: Exec>(m: &mut Machine, exec: &mut Execution<'_, X>, from: u64) {
+        Self::run_interval(m, exec, from, Time::ngp(exec.target)).expect("retained Pocket prefix");
+    }
+    fn run_interval<X: Exec>(
+        m: &mut Machine,
+        exec: &mut Execution<'_, X>,
+        _: u64,
+        _: Time,
+    ) -> Result<(), (Time, RunFault)> {
+        loop {
+            let at = m.next();
+            exec.check_frontier(at);
+            if at >= exec.target {
+                break;
+            }
+            exec.verify_cut(at);
+            m.step(exec, at)
+                .map_err(|reason| (Time::ngp(at), RunFault::UnknownHardware(reason)))?;
+        }
+        m.mcu.advance_to(exec.target.saturating_sub(1));
+        Ok(())
+    }
+}
+
+impl Machine {
+    fn next(&self) -> u64 {
+        let b = &self.board;
+        let main = b.main_deadline(&self.mcu, &self.cpu);
+        [
+            main,
+            self.mcu.next_deadline(),
+            b.events[0].map(|event| event.at),
+            b.beat.map(|beat| beat.end),
+            b.sound.pending_effect(),
+            b.enabled.then(|| self.sound.now().max(b.retry)),
+            Some(b.raster.next),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+        .unwrap_or(u64::MAX)
+    }
+
+    fn step<X: Exec>(&mut self, exec: &mut Execution<'_, X>, at: u64) -> Result<(), &'static str> {
+        // Samples use the state strictly before this edge, even if a strobe,
+        // host input or timer changes the same register during this tick.
+        let prior = self.mcu;
+        let pins = self.sound_inputs();
+        let data = self
+            .board
+            .sample_main(&self.config, &self.memory, &prior, at);
+        let zdata = self.sample_sound(at);
+        let mut reset = false;
+        while let Some(event) = self.board.events[0].filter(|e| e.at == at) {
+            self.board.events.rotate_left(1);
+            self.board.events[CAPACITY - 1] = None;
+            match event.input() {
+                Input::Pad(bits) => self.board.pad = bits,
+                Input::Power(down) => {
+                    if down && !self.board.power && self.board.io[1] & 4 != 0 {
+                        self.mcu.request(Source::Nmi);
+                    }
+                    self.board.power = down;
+                }
+                Input::Reset => reset = true,
+            }
+        }
+        if self.board.raster.next == at {
+            self.board.raster.advance(&mut self.mcu, at);
+        }
+        self.mcu.advance_to(at);
+        reset |= self.mcu.take_reset();
+        if reset {
+            self.reset(at);
+        }
+        let mut port = MainPort {
+            exec,
+            privileged: self.config.model == Model::Ngpc
+                && !self.mcu.dma_active()
+                && self.cpu.instruction_address() >= 0xff_0000,
+            board: &mut self.board,
+            memory: &mut self.memory,
+            mcu: &mut self.mcu,
+            prior,
+            data,
+            sound: &mut self.sound,
+        };
+        port.commit_abandoned(at);
+        loop {
+            match mcu::advance(&mut self.cpu, &mut port, at + 1) {
+                Ok(Stop::Pending | Stop::Bound) => break,
+                Ok(Stop::InvalidTiming | Stop::Unspecified) => return Err("NGP main bus timing"),
+                Err(mcu::Fault::ReservedDma(_)) => return Err("TMP95C061 reserved DMA mode"),
+                Err(mcu::Fault::ReservedStandby) => return Err("TMP95C061 reserved standby"),
+                Err(_) => return Err("NGP main slot boundary"),
+                _ => {}
+            }
+        }
+        self.step_sound(exec, at, pins, zdata);
+        self.mcu
+            .settle_wake(&mut self.cpu, at)
+            .map_err(|_| "NGP wake boundary")
+    }
+
+    fn reset(&mut self, at: u64) {
+        let b = &mut self.board;
+        let end = b.beat.as_mut().map_or(at, |beat| {
+            beat.abandoned = true;
+            beat.end
+        });
+        self.cpu = Cpu::power_on(end.max(at.saturating_add(RESET_HOLD)), 4);
+        self.mcu = Mcu::reset_at(at);
+        b.selects = board::Selects::new(self.config.synthetic);
+        b.io = [0; 6];
+        assert!(self.memory.video.write(0x7e2, &[0]));
+        b.gate(&mut self.mcu, &mut self.sound, 0xaa, at);
+    }
+}

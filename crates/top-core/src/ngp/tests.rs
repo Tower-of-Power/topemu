@@ -1,0 +1,485 @@
+// SPDX-License-Identifier: MPL-2.0
+use super::*;
+
+#[test]
+fn layout() {
+    let row = alloc::format!("4e475020 1 {:016x}", top_state::file::layout::<Board>());
+    assert!(
+        include_str!("../../../../schema.lock")
+            .lines()
+            .any(|l| l == row),
+        "missing {row}"
+    );
+}
+
+extern crate std;
+use crate::{Inspect, Play, Rewind, RunOutcome};
+use alloc::{vec, vec::Vec};
+use top_bus::{Apply, Class, Event, Flow, Observer, ProbeEvent, Reservation};
+use top_state::file::Directory;
+use top_tlcs900::Descriptor;
+
+#[derive(Default)]
+struct Trace(Vec<Apply>, Vec<Reservation>);
+impl Observer for Trace {
+    type Reason = core::convert::Infallible;
+    const ENABLED: bool = true;
+    fn apply(&mut self, _: u16, event: &Apply) {
+        self.0.push(*event);
+    }
+    fn reserve(&mut self, _: u16, event: &Reservation) {
+        self.1.push(*event);
+    }
+    fn event(&mut self, _: u8, _: &Event) {}
+    fn probe(&mut self, _: &ProbeEvent, _: bool) -> Flow<Self::Reason> {
+        Flow::Continue
+    }
+}
+impl Rewind for Trace {
+    type Mark = (usize, usize);
+    fn mark(&mut self) -> Self::Mark {
+        (self.0.len(), self.1.len())
+    }
+    fn rewind(&mut self, m: &Self::Mark) {
+        self.0.truncate(m.0);
+        self.1.truncate(m.1);
+    }
+}
+
+// Project-authored instruction vectors qualified by testroms/ngp/verify.py.
+// NGP_FIXTURES selects the actual AS output for the full assembly witness.
+fn fixture(model: Model) -> System<Ngp> {
+    let (bios, cart) = if let Some(path) = std::env::var_os("NGP_FIXTURES") {
+        let path = std::path::PathBuf::from(path);
+        (
+            std::fs::read(path.join("reset.bin")).unwrap(),
+            std::fs::read(path.join("hello.ngc")).unwrap(),
+        )
+    } else {
+        let mut bios = vec![0xff; BIOS_LEN];
+        bios[..19].copy_from_slice(&[
+            6, 7, 0x47, 0, 0x6c, 0, 0, 0xf1, 0, 0x40, 0, 0, 0xe2, 0x1c, 0, 0x20, 0x20, 0xb0, 0xd8,
+        ]);
+        bios[0xff00..0xff04].copy_from_slice(&[0, 0, 0xff, 0]);
+        let mut cart = vec![0xff; 0x80000];
+        cart[..64].fill(0);
+        cart[..28].copy_from_slice(b" LICENSED BY SNK CORPORATION");
+        cart[28..32].copy_from_slice(&0x20_0040u32.to_le_bytes());
+        cart[35] = 16;
+        cart[36..48].copy_from_slice(b"TOPEMU HELLO");
+        cart[64..71].copy_from_slice(&[0xf1, 0, 0x40, 0, 0xa5, 0x68, 0xfe]);
+        (bios, cart)
+    };
+    System::ngp_testboot(model, bios.into(), cart.into(), NonZeroU64::MIN).unwrap()
+}
+
+fn run(s: &mut System<Ngp>, end: u64) {
+    let target = Time::ngp(end);
+    assert_eq!(
+        s.run_until(&mut Play, target, &mut s.slot()),
+        RunOutcome::Reached(target)
+    );
+}
+fn hash(s: &mut System<Ngp>) -> u64 {
+    let (mut scratch, mut cache) = s.hash_tools();
+    s.state_hash(&mut scratch, &mut cache).unwrap()
+}
+fn snapshot(s: &System<Ngp>) -> Vec<u8> {
+    let mut bytes = vec![0; s.ngp_positional_size()];
+    s.save_ngp_positional(&mut bytes, &mut s.state_scratch())
+        .unwrap();
+    bytes
+}
+fn restore(s: &System<Ngp>) -> System<Ngp> {
+    let mut fresh = fixture(s.machine.sys.config.model);
+    fresh
+        .load_ngp_positional(&snapshot(s), &mut fresh.state_scratch())
+        .unwrap();
+    fresh
+}
+
+#[test]
+fn paired_reset_to_hello_across_grants_and_cuts() {
+    // Stop well before even the first watchdog expiry.
+    let end = 16_384;
+    let mut straight = fixture(Model::Ngpc);
+    let mut trace = Inspect::trace(Trace::default(), TableKind::Exact);
+    let target = Time::ngp(end);
+    assert_eq!(
+        straight.run_until(&mut trace, target, &mut straight.slot()),
+        RunOutcome::Reached(target)
+    );
+    let effects = &trace.obs.0;
+    assert_eq!(trace.obs.1[0].grant, Time::ngp(RESET_HOLD));
+    assert_eq!((effects[0].addr, effects[1].addr), (0xff_ff00, 0xff_ff02));
+    assert!(effects.iter().all(|e| Grid.is_live(e.at)));
+    let writes: Vec<_> = effects
+        .iter()
+        .filter(|e| e.addr == 0x4000 && e.class == Class::Change)
+        .collect();
+    assert_eq!(
+        writes.iter().map(|w| w.written).collect::<Vec<_>>(),
+        [0, 0xa5]
+    );
+    assert!(writes[1].at.edge < Grid::FIELD);
+    assert_eq!(straight.ngp_peek(0x4000), 0xa5);
+    assert_eq!(straight.ngp_registers().index[3], 0x6c00);
+    let expected = hash(&mut straight);
+    assert_eq!(expected, 0x4f4d_cbf3_34ea_cad8);
+    std::println!(
+        "pending={} pass={} hash={expected:016x}",
+        writes[0].at.edge,
+        writes[1].at.edge
+    );
+    let mut split = fixture(Model::Ngpc);
+    let mut restored = fixture(Model::Ngpc);
+    for edge in [
+        0,
+        1,
+        RESET_HOLD,
+        RESET_HOLD + 1,
+        767,
+        768,
+        769,
+        writes[0].at.edge,
+        writes[0].at.edge + 1,
+        writes[1].at.edge - 1,
+        writes[1].at.edge,
+        writes[1].at.edge + 1,
+        end,
+    ] {
+        run(&mut split, edge);
+        run(&mut restored, edge);
+        restored = restore(&restored);
+        assert_eq!(
+            split.ngp_peek(0x4000),
+            if edge > writes[1].at.edge { 0xa5 } else { 0 }
+        );
+        assert_eq!(hash(&mut split), hash(&mut restored), "cut {edge}");
+    }
+    assert_eq!(expected, hash(&mut split));
+    assert_eq!(expected, hash(&mut restored));
+}
+
+#[test]
+fn foreign_cuts_events_and_models_fail_atomically() {
+    let mut s = fixture(Model::Ngp);
+    let before = hash(&mut s);
+    for foreign in [Time::md(0), Time::ngcd(0)] {
+        assert_eq!(
+            s.submit_ngp(foreign, Input::Pad(3)),
+            Err(SubmitError::Invalid)
+        );
+        assert_eq!(
+            s.run_until(&mut Play, foreign, &mut s.slot()),
+            RunOutcome::InvalidTarget
+        );
+        let mut bytes = snapshot(&s);
+        bytes[38] = foreign.domain as u8;
+        assert_eq!(
+            s.load_ngp_positional(&bytes, &mut s.state_scratch()),
+            Err(StateError::InvalidScalar)
+        );
+    }
+    let bytes = snapshot(&fixture(Model::Ngpc));
+    assert_eq!(
+        s.load_ngp_positional(&bytes, &mut s.state_scratch()),
+        Err(StateError::Identity)
+    );
+    assert_eq!(before, hash(&mut s));
+}
+
+#[test]
+fn fixed_regions_select_priority_and_official_wait_codes() {
+    let mut cs = board::Selects::new(false);
+    assert_eq!(cs.select(0x20_0000), 2);
+    for a in [0, 0x80, 0xff] {
+        assert_eq!(cs.descriptor(a), Descriptor::NARROW);
+    }
+    for a in [
+        0x4000, 0x6fff, 0x7000, 0x7fff, 0x8000, 0xbfff, 0xff_0000, 0xff_ffff,
+    ] {
+        let d = cs.descriptor(a);
+        assert!(d.wide && d.waits == 0);
+    }
+    cs = board::Selects::new(true);
+    for (a, i) in [
+        (0x1f_ffff, 2),
+        (0x20_0000, 0),
+        (0x3f_ffff, 0),
+        (0x40_0000, 2),
+        (0x80_0000, 1),
+        (0x9f_ffff, 1),
+        (0xa0_0000, 2),
+    ] {
+        assert_eq!(cs.select(a), i);
+    }
+    cs.write(0x3c, 0x80);
+    for code in 0..4 {
+        cs.write(0x68, 0x14 | code);
+        assert_eq!(cs.select(0x80_0000), 0);
+        assert_eq!(cs.descriptor(0x80_0000), Descriptor::external(false, code));
+    }
+    cs.write(0x68, 0);
+    cs.write(0x69, 0);
+    cs.write(0x6a, 0);
+    cs.write(0x5e, 0x40);
+    cs.write(0x5f, 0);
+    cs.write(0x6b, 0x11);
+    cs.write(0x6c, 0x07);
+    assert_eq!(cs.select(0x40_7fff), 3);
+    assert_eq!(cs.select(0x40_8000), 4);
+    assert_eq!(cs.descriptor(0x40_8000), Descriptor::NARROW);
+}
+
+#[test]
+fn file_roundtrip_with_both_processors_in_flight() {
+    let mut s = fixture(Model::Ngpc);
+    let m = &mut s.machine.sys;
+    m.board.gate(&mut m.mcu, &mut m.sound, 0x55, 0);
+    run(&mut s, 773);
+    let mut scratch = s.state_scratch();
+    let (len, chunks) = s.ngp_file_requirements(&mut scratch).unwrap();
+    let mut bytes = vec![0; len];
+    let actual = s.save_ngp_file(&mut bytes, &mut scratch).unwrap();
+    let mut fresh = fixture(Model::Ngpc);
+    fresh
+        .load_ngp_file(&bytes[..actual], &mut scratch, &mut Directory::new(chunks))
+        .unwrap();
+    run(&mut fresh, 16000);
+    run(&mut s, 16000);
+    assert_eq!(hash(&mut s), hash(&mut fresh));
+}
+
+fn poke(s: &mut System<Ngp>, a: u32, v: u8) {
+    let at = s.cut().edge;
+    let m = &mut s.machine.sys;
+    let mut play = Play;
+    let mut exec = Execution::new_reference(&mut play, Time::ngp(at + 1), &TABLE);
+    MainPort {
+        exec: &mut exec,
+        board: &mut m.board,
+        privileged: false,
+        prior: m.mcu,
+        mcu: &mut m.mcu,
+        memory: &mut m.memory,
+        sound: &mut m.sound,
+        data: top_tlcs900::Data::default(),
+    }
+    .write(a, v, at);
+}
+
+#[test]
+fn panel_order_power_gate_and_edge_retention() {
+    let mut s = fixture(Model::Ngp);
+    for input in [Input::Pad(3), Input::Pad(0x75), Input::Power(true)] {
+        s.submit_ngp(Time::ngp(100), input).unwrap();
+    }
+    run(&mut s, 100);
+    assert_eq!((s.ngp_peek(0xb0), s.ngp_peek(0xb1)), (0, 7));
+    let mut s = restore(&s);
+    run(&mut s, 101);
+    assert_eq!((s.ngp_peek(0xb0), s.ngp_peek(0xb1)), (0x75, 6));
+    assert!(!s.machine.sys.mcu.pending(Source::Nmi));
+    poke(&mut s, 0xb3, 4);
+    s.submit_ngp(Time::ngp(102), Input::Power(true)).unwrap();
+    run(&mut s, 103);
+    assert!(!s.machine.sys.mcu.pending(Source::Nmi));
+    for down in [false, true] {
+        s.submit_ngp(Time::ngp(104), Input::Power(down)).unwrap();
+    }
+    run(&mut s, 105);
+    assert!(s.machine.sys.mcu.pending(Source::Nmi));
+    assert_eq!(
+        s.submit_ngp(Time::ngp(104), Input::Reset),
+        Err(SubmitError::Past)
+    );
+}
+
+#[test]
+fn remapped_cartridge_retains_identity_and_absent_select_reads_zero() {
+    let mut s = fixture(Model::Ngp);
+    assert_eq!(s.ngp_peek(0x20_0001), b'L');
+    assert_eq!(s.ngp_peek(0x28_0001), b'L');
+    assert_eq!(s.ngp_peek(0x80_0001), 0);
+    poke(&mut s, 0x3c, 0x80);
+    assert_eq!(s.ngp_peek(0x20_0001), 0);
+    assert_eq!(s.ngp_peek(0x80_0001), b'L');
+    poke(&mut s, 0x80_0001, 0);
+    assert_eq!(s.ngp_peek(0x180_0001), b'L');
+    poke(&mut s, 0xff_0000, 0);
+    assert_eq!(s.ngp_peek(0xff_0000), 6);
+}
+
+// SYS §§3–4, single-source board ordering. Real Z80 instructions read and
+// publish the mailbox, write shared RAM, assert INT5, and drive OUT xxFF.
+#[test]
+fn z80_mailbox_timer_ack_and_nmi() {
+    let mut s = fixture(Model::Ngpc);
+    let code = [
+        0x31, 0, 0x10, // LD SP,$1000
+        0x3a, 0, 0x80, // LD A,($8000)
+        0x32, 0xff, 0x0f, // LD ($0fff),A
+        0x32, 0, 0xc0, // raise INT5
+        0x76, // HALT
+    ];
+    let handler = [0x3e, 0x96, 0x32, 0, 0x80, 0xd3, 0xfe, 0xd3, 0xff, 0x76];
+    assert!(s.machine.sys.memory.shared.write(0, &code));
+    assert!(s.machine.sys.memory.shared.write(0x66, &handler));
+    poke(&mut s, 0xbc, 0x45);
+    for (a, v) in [(0x26, 1), (0x27, 2), (0x28, 1), (0x20, 0x8c), (0x25, 0xfc)] {
+        poke(&mut s, a, v);
+    }
+    run(&mut s, 64);
+    assert_eq!(s.ngp_peek(0x7fff), 0);
+    poke(&mut s, 0xba, 0);
+    poke(&mut s, 0xb9, 0x55);
+    assert_eq!(s.machine.sys.board.nmi, 0);
+    run(&mut s, 513);
+    assert_eq!(s.ngp_peek(0x7fff), 0x45);
+    assert!(s.machine.sys.mcu.z80_irq() && s.machine.sys.mcu.pending(Source::Int5));
+    poke(&mut s, 0xba, 0);
+    poke(&mut s, 0xba, 1);
+    assert_eq!(s.machine.sys.board.nmi, 1);
+    let mut other = restore(&s);
+    run(&mut s, 950);
+    for t in [514, 540, 601, 689, 720, 822, 950] {
+        run(&mut other, t);
+    }
+    assert_eq!(hash(&mut s), hash(&mut other));
+    assert_eq!(s.ngp_peek(0xbc), 0x96);
+    assert!(!s.machine.sys.mcu.z80_irq());
+    assert!(s.machine.sys.mcu.pending(Source::Int5));
+    poke(&mut s, 0xb9, 0xaa);
+    let now = s.machine.sys.sound.now();
+    run(&mut s, 1200);
+    assert_eq!(s.machine.sys.sound.now(), now);
+    poke(&mut s, 0xb9, 0x55);
+    assert_eq!((s.ngp_peek(0xbc), s.ngp_peek(0x7000)), (0x96, 0x31));
+}
+
+fn dma_setup() -> System<Ngp> {
+    use top_tlcs900::{Dma, Registers};
+    let mut s = fixture(Model::Ngp);
+    let mut regs = Registers {
+        sr: 0xe800,
+        pc: 0x4100,
+        ..Registers::COLD
+    };
+    regs.dma[0] = Dma {
+        source: 0x4000,
+        destination: 0x7000,
+        count: 1,
+        mode: 0,
+    };
+    s.machine.sys.cpu = Cpu::queued(regs, &[0; 4]).unwrap();
+    poke(&mut s, 0x80, 0);
+    poke(&mut s, 0x4000, 0x76);
+    poke(&mut s, 0x7c, 0x10);
+    s.machine.sys.mcu.request(Source::T0);
+    s
+}
+
+// U-1327, main-first on a free tie. An older M1 holds the shared bus
+// through its last T-state even though the opcode arrived two states earlier.
+#[test]
+fn shared_dma_and_m1_grants_survive_retry_and_restore() {
+    let mut s = dma_setup();
+    run(&mut s, 10);
+    let grant = s.machine.sys.mcu.dma_deadline().unwrap() + 8;
+    run(&mut s, grant);
+    poke(&mut s, 0xb9, 0x55);
+    run(&mut s, grant + 1);
+    assert_eq!(s.machine.sys.board.retry, grant + 4);
+    let mut resumed = restore(&s);
+    run(&mut s, grant + 80);
+    run(&mut resumed, grant + 8);
+    assert_eq!(resumed.ngp_peek(0x7000), 0);
+    assert_eq!(resumed.machine.sys.board.retry, grant + 8);
+    run(&mut resumed, grant + 9);
+    assert_eq!(resumed.ngp_peek(0x7000), 0x76);
+    assert_eq!(resumed.machine.sys.board.sound.timing().grant, grant + 8);
+    run(&mut resumed, grant + 80);
+    assert_eq!(hash(&mut resumed), hash(&mut s));
+    assert_eq!(s.ngp_registers().dma[0].count, 0);
+
+    let mut older = dma_setup();
+    run(&mut older, grant - 4);
+    poke(&mut older, 0xb9, 0x55);
+    run(&mut older, grant + 5);
+    assert_eq!(older.machine.sys.board.shared_until, grant + 12);
+    assert!(older.machine.sys.board.beat.is_none());
+    let mut cancelled = restore(&older);
+    cancelled
+        .submit_ngp(Time::ngp(grant + 12), Input::Reset)
+        .unwrap();
+    run(&mut cancelled, grant + 21);
+    assert_eq!(cancelled.ngp_peek(0x7000), 0);
+    let mut restored = restore(&older);
+    run(&mut older, grant + 21);
+    run(&mut restored, grant + 20);
+    assert_eq!(restored.ngp_peek(0x7000), 0);
+    run(&mut restored, grant + 21);
+    assert_eq!(restored.ngp_peek(0x7000), 0x76);
+    assert_eq!(hash(&mut older), hash(&mut restored));
+}
+
+#[test]
+fn reset_preserves_a_granted_write_through_its_strobe() {
+    for tick in [3967, 3968] {
+        let mut s = fixture(Model::Ngpc);
+        s.submit_ngp(Time::ngp(tick), Input::Reset).unwrap();
+        run(&mut s, 3968);
+        assert_eq!(s.ngp_peek(0x4000), 0);
+        let mut resumed = restore(&s);
+        run(&mut resumed, 3969);
+        run(&mut s, 3969);
+        assert_eq!(resumed.ngp_peek(0x4000), 0xa5);
+        assert_eq!(hash(&mut resumed), hash(&mut s));
+    }
+}
+
+#[test]
+fn mode_checks_the_issuing_instruction_and_physical_board() {
+    // Same store and branch as hello, targeting MODE instead of the mailbox.
+    let code = [0xf1, 0xe2, 0x87, 0, 0xff, 0x68, 0xfe];
+    for (model, pc, expected) in [
+        (Model::Ngpc, 0xff_0000, 128),
+        (Model::Ngp, 0xff_0000, 0),
+        (Model::Ngpc, 0x4100, 0),
+    ] {
+        let mut s = fixture(model);
+        let m = &mut s.machine.sys;
+        m.config.bios[..code.len()].copy_from_slice(&code);
+        assert!(m.memory.work.write(0x100, &code));
+        m.cpu = Cpu::new(top_tlcs900::Registers {
+            pc,
+            ..top_tlcs900::Registers::COLD
+        });
+        poke(&mut s, 0x87f0, 0xaa);
+        run(&mut s, 4096);
+        assert_eq!(s.ngp_peek(0x87e2), expected, "{model:?} {pc:x}");
+    }
+}
+
+#[test]
+fn terminal_line_wrap_and_vblank_obey_exclusive_cuts() {
+    let mut s = fixture(Model::Ngpc);
+    poke(&mut s, 0x6e, 0);
+    poke(&mut s, 0x6f, 0xb1);
+    run(&mut s, 1);
+    assert_eq!((s.ngp_peek(0x8009), s.ngp_peek(0x8010)), (152, 64));
+    run(&mut s, 47 * Grid::LINE);
+    assert_eq!(s.ngp_peek(0x8009), 198);
+    run(&mut s, 47 * Grid::LINE + 1);
+    assert_eq!((s.ngp_peek(0x8009), s.ngp_peek(0x8010)), (0, 0));
+    run(&mut s, Grid::FIELD);
+    assert_eq!(s.ngp_peek(0x8009), 151);
+    let mut resumed = restore(&s);
+    run(&mut resumed, Grid::FIELD + 1);
+    assert_eq!(resumed.ngp_peek(0x8009), 152);
+    poke(&mut resumed, 0x8006, 1);
+    assert_eq!(resumed.ngp_peek(0x8006), 152);
+    run(&mut resumed, Grid::FIELD + Grid::LINE + 1);
+    assert_eq!(resumed.ngp_peek(0x8009), 0);
+}
