@@ -10,6 +10,7 @@ mod disc;
 pub mod firmware;
 mod identify;
 pub mod mmi;
+pub mod neogeo;
 pub mod patch;
 
 pub use archive::{

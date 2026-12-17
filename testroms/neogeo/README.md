@@ -1,0 +1,109 @@
+# Neo Geo cartridge fixtures
+
+A synthetic cartridge authored for TopEmu, so later Neo Geo cuts can build
+test cartridges without commercial media. It contains no ROM, BIOS or
+extracted data. All bytes come from the sources in this directory.
+
+```sh
+make -C testroms/neogeo          # toolchain, cartridge and packed image
+make -C testroms/neogeo check    # also diff against expected.manifest
+```
+
+Output goes to `~/.cache/topemu/neogeo/fixtures` (override with `OUT=`).
+Nothing generated is committed. The build needs GNU Make, Python 3, curl,
+GCC, G++, GNU tar and bzip2 for the toolchain, and Rust for the packer. SDCC's
+configure also needs the Boost Graph headers. The toolchain script downloads a
+pinned copy when the system has none.
+
+## Toolchain pin
+
+[ngdevkit-toolchain][1] is the collection of open-source projects behind the
+ngdevkit SDK. [`tools/build-ngdevkit-toolchain.sh`](../../tools/build-ngdevkit-toolchain.sh)
+builds it from the exact upstream commit and the exact source archives
+below. It checks every SHA-256 and builds nothing from a mismatching archive.
+The install goes to `~/.cache/topemu/ngdevkit/ngdevkit-toolchain-5479fbf10bfb`.
+
+| Component | Version | SHA-256 of the source archive | Used for |
+| --- | --- | --- | --- |
+| ngdevkit-toolchain | commit `5479fbf10bfb214e1476412c62013244447a9f18` (2026-11-22) | `918a80c357c109965f805dc427e64c3696b078614474631b4a12796a801f20ec` | build recipes and patches |
+| GNU Binutils, target `m68k-neogeo-elf` | 2.44 | `f66390a661faa117d00fab2e79cf2dc9d097b42cc296bf3f8677d1e7b452dc3a` | 68000 assembler, linker, objcopy |
+| SDCC, Z80 port only, prefix `z80-neogeo-ihx-` | 4.4.0 | `ae8c12165eb17680dff44b328d8879996306b7241efa3a83b2e3b2d2f7906a75` | Z80 assembler and linker |
+| GCC, target `m68k-neogeo-elf` (`--with-gcc`) | 15.3.0 | `fa59c1beef8995f27c4d71c1df227587189315d3e6faff1bb4306e61b0c530eb` | C for later carts; not built by default |
+| newlib (`--with-gcc`) | 4.0.0 | `71ffb00979ce978216debb2b037dc8b1b3d780ebc2e0fa0e2757188704291052` | C library for later carts |
+| Boost headers (fallback) | 1.86.0 | `1bed88e40401b2cb7a1f76d4bab499e352fa4d0c5f31c0dbae64e24d34d7513b` | SDCC configure, only when absent |
+
+Install with `tools/build-ngdevkit-toolchain.sh` (assembler, linker and Z80
+tools, enough for this cartridge) or `tools/build-ngdevkit-toolchain.sh
+--with-gcc` (adds the C compiler for later carts; pinned here but not built or
+qualified in this cut). Set `NGDEVKIT_JOBS` to change
+the default of four build jobs. Set `TOPEMU_NGDEVKIT_CACHE` to move the install.
+
+ngdevkit itself publishes only nightly tags and no release assets, so the pin
+is a commit of its toolchain repository. This cartridge is assembly only and
+uses nothing from the ngdevkit libraries. Later C carts that want them pin
+the `ngdevkit` repository the same way in their own cut.
+
+## The cartridge
+
+| Region | Size | Content |
+| --- | --- | --- |
+| P | 128 KiB | 68000 self-test, vector table, header, entry jumps; padded with `$FF` |
+| S | 32 KiB | tile 0 blank, tile 1 solid colour 1, the rest a fixed pattern |
+| M1 | 64 KiB | Z80 program: NMI command handler, reply, ADPCM-A key-on; padded with `$FF` |
+| V-A | 64 KiB | layout-agnostic test pattern |
+| V-B | 64 KiB | layout-agnostic test pattern |
+| C | 128 KiB | layout-agnostic test pattern |
+
+Cartridge RAM size is 0 and the recipe id is `synthetic-tool0-v1`. The
+regions are the bytes as stored; the byte order, plane interleave and padding
+rules of normalized regions belong to S-NG-CART and I-NG-PREP1, which may
+regenerate the C and V patterns. The P and M1 programs and the S tiles are
+final for this cut.
+
+The P program keeps every interrupt masked. Unexpected exceptions land in
+`fault`, which sets status `$80FF`. It reports through a mailbox in user work
+RAM at `$100000`:
+
+| Offset | Size | Field |
+| --- | --- | --- |
+| `$00` | long | magic `$544E4743` (`TNGC`) once the program starts |
+| `$04` | word | mailbox version, 1 |
+| `$06` | word | last stage entered; 0 before stage 1 |
+| `$08` | word | status: 0 running, 1 pass, `$8000` + stage on failure, `$80FF` on an exception |
+| `$0A` | word | failure detail: stage 1 pattern index; stage 4 command (1 or 2) |
+| `$0C` | long | sum of the first 64 KiB of P as big-endian words |
+| `$10` | word | Z80 reply to command 1, expected `$5B` (`$01` xor `$5A`) |
+| `$12` | word | Z80 reply to command 2, expected `$58` (`$02` xor `$5A`) |
+| `$20` | 32 bytes | scratch for the stage 1 readback |
+
+Stages: 1 work RAM readback with three patterns; 2 P ROM word sum; 3 palette
+and fix-layer writes (no readback, visible in a frame); 4 two Z80 commands,
+each polled for its reply. A pass ends at stage 4 with status 1, then the
+program kicks the watchdog forever. The C and V regions are data only in this
+cut; later cuts exercise them through video and ADPCM-A.
+
+The register addresses, Z80 ports and header layout come from community
+documentation and are not yet qualified against an oracle or hardware. That is
+recorded as [U-2415](../../docs/unknowns/U-2415-neogeo-fixture-register-assumptions.md).
+Neither the build nor the packing format depends on the answer.
+
+## Prepared-image packing format
+
+[`top-content::neogeo::prepared`](../../crates/top-content/src/neogeo/prepared.rs)
+documents the container in its module header: versioned header, recipe id,
+cartridge RAM size, per-region SHA-256 and a manifest digest. The build packs
+the six regions into `synthetic.tpi` and writes `synthetic.manifest`. The
+committed [`expected.manifest`](expected.manifest) is that manifest: it pins the
+SHA-256 of every region and the manifest digest, which is the compatibility
+identity of the fixture. `make check` rebuilds and diffs it.
+Pack other region files with `cargo run -p top-content --example neogeo_pack`.
+
+## References
+
+1. [ngdevkit-toolchain][1], Damien Ciabrini, LGPL-3.0-or-later. Consulted for
+   the component list, versions and build recipe only.
+2. Neo Geo Development Wiki, public memory-map, LSPC, system-register and
+   Z80-port pages, for the register assumptions in U-2415. No emulator or
+   vendor source was consulted. Confidence: community documentation.
+
+[1]: https://github.com/dciabrin/ngdevkit-toolchain
