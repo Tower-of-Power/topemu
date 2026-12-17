@@ -5,6 +5,7 @@ mod group0;
 mod locks;
 mod model;
 mod sh7604;
+mod tlcs900;
 mod validate;
 mod z80;
 
@@ -79,7 +80,9 @@ fn generate(
         .flat_map(|actions| &actions.arms)
         .map(|(name, act)| (name.clone(), act.revision.rev))
         .collect();
-    let (mut generated, nodes, paths, opcodes, signatures, entries) = if cpu == "z80" {
+    let (mut generated, nodes, paths, opcodes, signatures, entries) = if cpu == "tlcs900" {
+        tlcs900::generate(root, &revs, behaviour_rev)?
+    } else if cpu == "z80" {
         let desc = read_json(&desc_file)?;
         let extract = read_json(&extract_file)?;
         let prog = z80::validate(&desc, &extract, &revs, behaviour_rev)?;
@@ -185,13 +188,13 @@ fn run() -> Result<()> {
             generate(&root, "m68000", "", "", None, true)?;
             return Ok(());
         }
-        ["--list-actions", "z80"] => {
-            generate(&root, "z80", "", "", None, true)?;
+        ["--list-actions", cpu] if matches!(*cpu, "z80" | "tlcs900") => {
+            generate(&root, cpu, "", "", None, true)?;
             return Ok(());
         }
         _ => {
             return Err(
-                "usage: tablegen [--check [--base-actions] | --update-locks | --list-actions [m68000|z80]]".into(),
+                "usage: tablegen [--check [--base-actions] | --update-locks | --list-actions [m68000|z80|tlcs900]]".into(),
             );
         }
     };
@@ -201,16 +204,21 @@ fn run() -> Result<()> {
     let old_actions = previous(&actions_file, update)?;
     let old_cont = previous(&cont_file, update)?;
     let (legacy, sh_actions) = sh7604::split(&old_actions);
+    let (legacy, tlcs_actions) = tlcs900::split(legacy);
+    let (old_cont_legacy, tlcs_cont) = tlcs900::split(&old_cont);
     let (m68k_actions, z80_actions) = locks::split_cpu_sections(legacy);
-    let (m68k_cont, z80_cont) = locks::split_cpu_sections(&old_cont);
-    let (base_m68k, base_z80) = trusted.as_deref().map_or((None, None), |lock| {
-        let (m68k, z80) = locks::split_cpu_sections(sh7604::split(lock).0);
-        (Some(m68k), Some(z80))
+    let (m68k_cont, z80_cont) = locks::split_cpu_sections(old_cont_legacy);
+    let (base_m68k, base_z80, base_tlcs) = trusted.as_deref().map_or((None, None, None), |lock| {
+        let (legacy, tlcs) = tlcs900::split(sh7604::split(lock).0);
+        let (m68k, z80) = locks::split_cpu_sections(legacy);
+        (Some(m68k), Some(z80), (!tlcs.is_empty()).then_some(tlcs))
     });
     let outputs = [
         generate(&root, "m68000", m68k_actions, m68k_cont, base_m68k, false)?
             .expect("generation mode"),
         generate(&root, "z80", z80_actions, z80_cont, base_z80, false)?.expect("generation mode"),
+        generate(&root, "tlcs900", tlcs_actions, tlcs_cont, base_tlcs, false)?
+            .expect("generation mode"),
     ];
     let mut new_actions: String = outputs
         .iter()
