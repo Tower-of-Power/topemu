@@ -3,7 +3,7 @@ CA65 ?= ca65
 LD65 ?= ld65
 OUT ?= $(HOME)/.cache/topemu-scratch/371
 ROMS := timer mirrors sync cells late eeprom keypad driving audio
-TIER2 := ef df bf f0 sb x07 mdm fc 3e 3eplus 4in1 8in1
+TIER2 := ef df bf f0 sb x07 mdm fc 3e 3eplus 4in1 8in1 cm fa2 wd 4a50
 IMAGES := $(addprefix $(OUT)/,$(addsuffix .a26,$(ROMS) $(TIER2)))
 
 .PHONY: all
@@ -24,12 +24,12 @@ $(OUT)/%.a26: $(OUT)/%.o rom4k.cfg
 # Tier-2 bank walkers (cartridge spec; issue #390). Each image concatenates one
 # assembled copy per bank. NAME:BANKS:T1,T2,T3 for the linear 4 KiB boards.
 define walker
-$(OUT)/$(1).a26: bank4k.s rom4k.cfg | $(OUT)
+$(OUT)/$(1).a26: bank4k.s $(or $(7),rom4k.cfg) | $(OUT)
 	set -e; : > "$$@"; \
 	for b in $$$$(seq 0 $$$$(($(2) - 1))); do \
 	  $(CA65) -D SCHEME_$(3) -D BANKID=$$$$b -D T1=$(4) -D T2=$(5) -D T3=$(6) \
 	    -o "$(OUT)/$(1)_$$$$b.o" bank4k.s; \
-	  $(LD65) -C rom4k.cfg -o "$(OUT)/$(1)_$$$$b.bin" "$(OUT)/$(1)_$$$$b.o"; \
+	  $(LD65) -C $(or $(7),rom4k.cfg) -o "$(OUT)/$(1)_$$$$b.bin" "$(OUT)/$(1)_$$$$b.o"; \
 	  cat "$(OUT)/$(1)_$$$$b.bin" >> "$$@"; \
 	  rm -f "$(OUT)/$(1)_$$$$b.o" "$(OUT)/$(1)_$$$$b.bin"; \
 	done
@@ -42,6 +42,8 @@ $(eval $(call walker,sb,32,SB,3,17,0))
 $(eval $(call walker,x07,16,X07,5,14,2))
 $(eval $(call walker,mdm,8,MDM,2,5,7))
 $(eval $(call walker,fc,8,FC,3,6,1))
+$(eval $(call walker,cm,4,CM,1,2,0))
+$(eval $(call walker,fa2,7,FA2,3,6,1,rom4k_fa.cfg))
 
 # 3E: five 2 KiB banks, the last one holds the code. 3E+: eight 1 KiB banks,
 # bank 0 holds the code (segment 3 at power-on).
@@ -81,3 +83,23 @@ $(OUT)/$(1)in1.a26: multi2k.s rom2k.cfg | $(OUT)
 endef
 $(eval $(call multi,4))
 $(eval $(call multi,8))
+
+# WD: eight 1 KiB banks, bank 3 holds the code (window 3 in layouts 0, 1 and 3).
+$(OUT)/wd.a26: wd.s wdbank.s romwd.cfg plain.cfg | $(OUT)
+	set -e; : > "$@"; \
+	for b in 0 1 2 4 5 6 7; do \
+	  $(CA65) -D BANKID=$$b -o "$(OUT)/wd_p$$b.o" wdbank.s; \
+	  $(LD65) -C plain.cfg -D BANKSIZE=1024 -o "$(OUT)/wd_p$$b.bin" "$(OUT)/wd_p$$b.o"; \
+	done; \
+	$(CA65) -o "$(OUT)/wd_c.o" wd.s; \
+	$(LD65) -C romwd.cfg -o "$(OUT)/wd_c.bin" "$(OUT)/wd_c.o"; \
+	cat "$(OUT)/wd_p0.bin" "$(OUT)/wd_p1.bin" "$(OUT)/wd_p2.bin" "$(OUT)/wd_c.bin" \
+	  "$(OUT)/wd_p4.bin" "$(OUT)/wd_p5.bin" "$(OUT)/wd_p6.bin" "$(OUT)/wd_p7.bin" > "$@"; \
+	rm -f "$(OUT)"/wd_*
+
+# 4A50: 128 KiB, page p of L holds p and page p of H holds 255 - p.
+$(OUT)/4a50.a26: fourafty.s rom4a50.cfg | $(OUT)
+	set -e; \
+	$(CA65) -o "$(OUT)/4a_c.o" fourafty.s; \
+	$(LD65) -C rom4a50.cfg -o "$@" "$(OUT)/4a_c.o"; \
+	rm -f "$(OUT)"/4a_*

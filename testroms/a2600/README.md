@@ -26,6 +26,9 @@ top-cargo test -p top-core --lib a2600_tier2_ca65 -- --ignored --nocapture
 | `bank4k.s` | 16–256 x 4 KiB | One copy per bank (`make` builds EF, DF, BF, F0, SB, X07, MDM, FC). RAM $80+ holds the identity byte of each visited bank: EF `01 07 0F 00`, DF `0F 14 1F 00`, BF `01 21 3F 00`, F0 `0F 00 01 02`, SB `1F 03 11 00`, X07 `00 05 0E 02`, MDM `00 02 05 07 02 02`, FC `00 03 06 01`. The first byte of SB, X07 and MDM is not checked: the cold 6507 fetches from a seeded PC during reset and may already have switched. |
 | `bank3e.s` | 10 KiB (3E), 8 KiB (3E+) | 3E: `03 01 5A 5A 02` (ROM bank, ROM bank, RAM write then read, RAM bank survives a switch, ROM bank). 3E+: `05 06 5A 5A` (two ROM segments, then one RAM cell through the write port, the read port, and a second segment). |
 | `multi2k.s` | 8 KiB (4IN1), 16 KiB (8IN1) | Each 2 KiB slice stores its game number at $80. After n host power cycles slice n modulo the game count boots. |
+| `bank4k.s` (CM, FA2) | 16 KiB (CM), 28 KiB (FA2) | CM: `03 01 02 00 5A 5A` (boot bank 3, three SWCHA selections, then RAM write enabled, RAM read-only). FA2: `00 03 06 01 42 00` (bank walk, then a flash write and read-back of RAM offset 0 through the busy bit, command byte cleared). |
+| `wd.s` | 8 KiB | `00 01 5A 01 02 04 5A 07`: layout 0 windows, RAM ports, layout 1 after three cycles, layout 3, RAM over window 0. |
+| `fourafty.s` | 128 KiB | `00 FF 18 FA EF 97 31 00 97`: reset windows, low slice 3, high page 5, middle slice 2, low RAM, high RAM, and back. |
 
 The VID2 checks use the second qualified field, from h=15 to h=15,
 including the 675-tick opening offset and all horizontal blank clocks.

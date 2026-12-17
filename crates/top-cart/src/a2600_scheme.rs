@@ -84,6 +84,11 @@ impl Scheme {
                 | Self::Mdm
                 | Self::Sb
                 | Self::X07
+                | Self::Fa2
+                | Self::Cm
+                | Self::Wd
+                | Self::WdSw
+                | Self::S4A50
                 | Self::TwoInOne
                 | Self::FourInOne
                 | Self::EightInOne
@@ -134,10 +139,15 @@ impl Scheme {
             Self::Rom2K => (1..=2048).contains(&len) || mirror(2048),
             Self::Rom4K => len == 4096 || mirror(4096),
             Self::Rom4KSc => len == 4096,
-            Self::F8 | Self::F8Sc | Self::Fe | Self::E0 | Self::Ua | Self::UaSw | Self::S0840 => {
-                len == 8192
-            }
-            Self::F6 | Self::F6Sc => len == 16_384,
+            Self::F8
+            | Self::F8Sc
+            | Self::Fe
+            | Self::E0
+            | Self::Ua
+            | Self::UaSw
+            | Self::S0840
+            | Self::Wd => len == 8192,
+            Self::F6 | Self::F6Sc | Self::Cm => len == 16_384,
             Self::F4 | Self::F4Sc => len == 32_768,
             Self::E7 => matches!(len, 8192 | 12_288 | 16_384),
             Self::ThreeF | Self::ThreeE | Self::ThreeEx => {
@@ -152,6 +162,15 @@ impl Scheme {
             Self::Fc => matches!(len, 4096 | 8192 | 16_384 | 32_768),
             Self::Mdm => (8192..=1_048_576).contains(&len) && len % 4096 == 0,
             Self::Sb => matches!(len, 131_072 | 262_144),
+            Self::WdSw => len == 8195,
+            Self::S4A50 => matches!(len, 32_768 | 65_536 | 131_072),
+            // 24 and 28 KiB hold six and seven banks. The 29 and 32 KiB
+            // containers put seven banks after a 1 KiB loader prefix; the
+            // 32 KiB one is zero from 29 KiB on.
+            Self::Fa2 => {
+                matches!(len, 24_576 | 28_672 | 29_696)
+                    || (len == 32_768 && image[29_696..].iter().all(|&byte| byte == 0))
+            }
             Self::TwoInOne
             | Self::FourInOne
             | Self::EightInOne

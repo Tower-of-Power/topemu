@@ -577,6 +577,41 @@ fn a2600_ca65_roms() {
     super::input_tests::check_controller_roms(&load);
 }
 
+fn check_tier2_boards(root: &std::path::Path) {
+    // WD, CM, FA2 and 4A50 walkers. FA2 also runs a flash write and read-back,
+    // so it needs several fields.
+    let boards: [(&str, Scheme, &[u8], u64); 4] = [
+        ("wd.a26", Scheme::Wd, &[0, 1, 0x5a, 1, 2, 4, 0x5a, 7], 200),
+        ("cm.a26", Scheme::Cm, &[3, 1, 2, 0, 0x5a, 0x5a], 200),
+        ("fa2.a26", Scheme::Fa2, &[0, 3, 6, 1, 0x42, 0], 400_000),
+        (
+            "4a50.a26",
+            Scheme::S4A50,
+            &[0, 255, 24, 250, 239, 0x97, 0x31, 0, 0x97],
+            2000,
+        ),
+    ];
+    for (name, scheme, expected, cycles) in boards {
+        let rom = std::fs::read(root.join(name)).unwrap();
+        let config = Config {
+            scheme,
+            ..Config::default()
+        };
+        let mut machine = boot(config, &rom);
+        play(&mut machine, cycles * CPU_TICKS);
+        let ram = machine.machine.sys.riot.ram.bytes();
+        assert_eq!(&ram[..expected.len()], expected, "{name}");
+        if cycles < 1000 {
+            check_splits(
+                config,
+                &rom,
+                &[40 * CPU_TICKS, 77 * CPU_TICKS],
+                150 * CPU_TICKS,
+            );
+        }
+    }
+}
+
 #[test]
 #[ignore = "assemble the source fixtures first, then set TOP_A2600_TESTROMS"]
 fn a2600_tier2_ca65_boot_fixtures() {
@@ -612,6 +647,7 @@ fn a2600_tier2_ca65_boot_fixtures() {
             150 * CPU_TICKS,
         );
     }
+    check_tier2_boards(&root);
     for (name, scheme, expected) in [
         ("3e.a26", Scheme::ThreeE, &[3_u8, 1, 0x5a, 0x5a, 2][..]),
         ("3eplus.a26", Scheme::ThreeEPlus, &[5, 6, 0x5a, 0x5a][..]),
@@ -685,6 +721,7 @@ fn a2600_catalogue_boot_milestone() {
         "46977baf0e1ee6124b524258879c46f80d624fae" => (Scheme::F0, 0xf27c),
         "ce616d66d4ed90ddc972ea22555df73f6b41af8c" => (Scheme::Fc, 0xb035),
         "97ffc252438a5c9361096a1151bdbf79bd717cb3" => (Scheme::ThirtyTwoInOne, 0xf029),
+        "b1d552d77add00d1e75af3f122cbcd9e547948fb" => (Scheme::WdSw, 0xd645),
         _ => panic!("no boot fixture for SHA-1 {hash}"),
     };
     let resolved = top_cart::a2600::resolve(&rom, None, None).unwrap();
@@ -726,7 +763,7 @@ fn a2600_catalogue_boot_milestone() {
 fn a2600_mapper_file_layout() {
     assert_eq!(
         top_state::file::layout::<cart::Latches>(),
-        0x5cb7_4c2d_a30f_caa3
+        0x0141_f3d3_aa17_cb73
     );
 }
 
