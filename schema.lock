@@ -159,3 +159,6 @@
 # Neo Geo Pocket cartridge flash and board wiring (ADR-0019 CART1)
 4e475020 5 92de7e685f8b1979
 4e464c41 1 65dea99d5c8c27cf
+
+# Atari 2600 DPC chip state: fetchers, music oscillator and random-number generator (ADR-0020, I-DPC).
+41323643 5 da389b39e4cde986

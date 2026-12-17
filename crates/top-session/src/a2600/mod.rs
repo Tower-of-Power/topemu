@@ -943,6 +943,10 @@ fn apply_cheats(system: &mut System<A2600>, patches: &top_cheats::Patches) {
                 self.0.a2600_poke_ram(address, value);
             }
         }
+
+        // The console's RAM is byte-wide: a word patch applies whole or not
+        // at all, and none is ever decoded for it.
+        fn write_word(&mut self, _: u32, _: [u8; 2]) {}
     }
     if !patches.ram_is_empty() {
         top_cheats::apply_ram(top_cheats::System::Atari2600, patches, &mut Ram(system));

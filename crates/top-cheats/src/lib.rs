@@ -55,6 +55,13 @@
 //! * Master System / Game Gear PAR: eight hex digits `00AAAAVV`. The
 //!   first byte is ignored, `AAAA` is a Z80 address, `VV` the byte
 //!   written there every field.
+//! * Atari 2600: a RAM code is `ADDRESS:VALUE` with a one- or two-digit
+//!   value and a CPU address in `$0080..=$00FF` (canonical cells only,
+//!   no mirrors, no words). A ROM code (`Kind::Rom`, key `rom`) is
+//!   `OFFSET:VALUE`, an offset into the cartridge image: bank number
+//!   times bank size plus the in-bank offset. The console has no code
+//!   device, so Game Genie and PAR forms are refused, and a ROM patch
+//!   changes the cartridge image the session powers on with.
 //! * Mega Drive PAR and raw codes on any system: `ADDRESS:VALUE` in hex
 //!   (an `=` separator is also accepted). A two-digit value writes one
 //!   RAM byte; a four-digit value writes one RAM word (big-endian on the

@@ -17,7 +17,7 @@ use top_host_api::{
     AudioSink, CoreSession, EffectSink, ExecutionPhase, FrameOutputs, HostEvent, HostEventKind,
     RunControl, RunOutcome, VideoOut,
 };
-use top_session::{A2600Session, A2600Settings, Window, WriteAck, apply_a2600_rom_patches};
+use top_session::{A2600Session, A2600Settings, Layout, Window, WriteAck, apply_a2600_rom_patches};
 
 pub(super) const USAGE: &str = "top-run --a2600 IMAGE FIELDS [--scheme ID] [--pal | --secam] [--left DEVICE] [--right DEVICE] [--seed N] [--seeded-banks] [--eeprom-in PATH] [--eeprom-out PATH] [--pad FIELD:PORT:HEX]... [--ram-cheat ADDRESS:VALUE]... [--rom-cheat OFFSET:VALUE]...\n  DEVICE: nothing joystick paddles driving keypad booster-grip sega-pad joystick-2b-plus savekey atarivox";
 
@@ -125,6 +125,20 @@ impl Options {
                 _ => return Err(USAGE.into()),
             }
         }
+        if out.fields == 0 {
+            return Err("FIELDS must be at least 1".into());
+        }
+        if out.pads.iter().any(|pad| pad.field >= out.fields) {
+            return Err("every --pad FIELD must fall within the run".into());
+        }
+        if out.eeprom_out.is_some()
+            && !matches!(
+                out.controllers[1],
+                Controller::SaveKey | Controller::AtariVox
+            )
+        {
+            return Err("--eeprom-out needs --right savekey or --right atarivox".into());
+        }
         out.pads.sort_by_key(|pad| pad.field);
         Ok(out)
     }
@@ -140,6 +154,15 @@ fn catalogue_standard(console: &str) -> Option<VideoStandard> {
         "NTSC" | "NTSC50" => Some(VideoStandard::Ntsc),
         "PAL" | "PAL60" => Some(VideoStandard::Pal),
         "SECAM" => Some(VideoStandard::Secam),
+        _ => None,
+    }
+}
+
+/// The raster class a catalogue display-format column names, if it is certain.
+fn catalogue_layout(display: &str) -> Option<Layout> {
+    match display {
+        "NTSC" | "PAL60" => Some(Layout::Hz60),
+        "PAL" | "SECAM" | "NTSC50" => Some(Layout::Hz50),
         _ => None,
     }
 }
@@ -207,6 +230,9 @@ fn power_on(opts: &Options) -> Result<A2600Session, String> {
     }
     let rom_cheats = top_cheats::Patches::from_patches(opts.rom.iter().copied());
     let patched = apply_a2600_rom_patches(&mut image, &rom_cheats);
+    if !opts.rom.is_empty() && patched == 0 {
+        return Err("no --rom-cheat changed the image: every offset is past its end or already holds the value".into());
+    }
     let eeprom = opts
         .eeprom_in
         .as_deref()
@@ -227,6 +253,9 @@ fn power_on(opts: &Options) -> Result<A2600Session, String> {
             .and_then(|row| Window::from_catalogue(row.visible_window)),
         forced_standard: opts.standard.is_some() && known.is_some_and(|known| known != standard),
         patched_rom: patched != 0,
+        layout: resolution
+            .catalogue
+            .and_then(|row| catalogue_layout(row.display)),
         ..A2600Settings::new(config)
     };
     let mut session =

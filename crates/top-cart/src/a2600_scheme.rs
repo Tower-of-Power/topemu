@@ -154,6 +154,9 @@ impl Scheme {
                 (8192..=524_288).contains(&len) && len % 2048 == 0
             }
             Self::Fa => len == 12_288,
+            // Two program banks and the display ROM; up to 256 trailing bytes
+            // of the dump belong to no board.
+            Self::Dpc => (10_240..=10_496).contains(&len),
             Self::Cv => (1..=2048).contains(&len) || len == 4096,
             Self::ThreeEPlus => (8192..=65_536).contains(&len) && len % 1024 == 0,
             Self::Ef | Self::EfSc | Self::F0 | Self::X07 => len == 65_536,

@@ -1135,3 +1135,294 @@ fn tier2_latches_are_bounded() {
     plain.stamp = 1;
     assert!(!plain.valid(Scheme::F8, geometry(2, 0)));
 }
+
+/// Two program banks filled with $10 and $20, then a display ROM whose byte k
+/// is `7 * k + 3` modulo 256.
+fn dpc_image() -> Box<[u8]> {
+    let mut rom = vec![0x10; 4096];
+    rom.extend([0x20; 4096]);
+    rom.extend((0..2048_usize).map(|k| u8::try_from((7 * k + 3) % 256).unwrap()));
+    rom.into()
+}
+
+fn display(k: usize) -> u8 {
+    u8::try_from((7 * k + 3) % 256).unwrap()
+}
+
+fn dpc() -> Mapper {
+    Mapper::new(
+        Scheme::Dpc,
+        dpc_image(),
+        [4, 0, 0, 0],
+        PowerOn::default(),
+        false,
+    )
+    .unwrap()
+}
+
+/// Ticks per second at which one oscillator clock is exactly eight ticks.
+const DPC_TICKS: u64 = 160_000;
+
+/// Read a chip register or ROM address with the data bus at `bus`.
+fn dpc_read(cart: &mut Mapper, address: u16) -> u8 {
+    dummy_read(cart, address, 0xaa)
+}
+
+/// The next random value after `r`, from the feedback rule of note 10.
+fn next_random(r: u8) -> u8 {
+    let tap = |bit: u8| (r >> bit) & 1;
+    let feedback = 1 ^ (tap(7) ^ tap(5) ^ tap(4) ^ tap(3));
+    (r << 1) | feedback
+}
+
+#[test]
+fn dpc_image_geometry_and_program_banks() {
+    for len in [10_240, 10_495, 10_496] {
+        let image: Box<[u8]> = vec![0; len].into();
+        assert!(Mapper::new(Scheme::Dpc, image, [4; 4], PowerOn::default(), false).is_ok());
+    }
+    for len in [8192, 10_239, 10_497] {
+        let image: Box<[u8]> = vec![0; len].into();
+        assert!(matches!(
+            Mapper::new(Scheme::Dpc, image, [4; 4], PowerOn::default(), false),
+            Err(MapperError::InvalidImage { .. })
+        ));
+    }
+    // The trailing bytes of a 10 495-byte dump belong to no board.
+    let mut long = dpc_image().into_vec();
+    long.extend([0xee; 255]);
+    let trailing =
+        Mapper::new(Scheme::Dpc, long.into(), [4; 4], PowerOn::default(), false).unwrap();
+    let mut cart = dpc();
+    for address in [0x1080, 0x1ff0, 0x1fc0] {
+        assert_eq!(trailing.peek(address, 0), cart.peek(address, 0));
+    }
+    // Bank 1 is mapped at power-on; $1FF8 and $1FF9 select the banks.
+    assert_eq!(cart.peek(0x1080, 0), 0x20);
+    assert_eq!(
+        cart.banks()[0],
+        Some(BankWindow {
+            start: 0x1080,
+            end: 0x1fff,
+            bank: Bank::Rom(1)
+        })
+    );
+    assert_eq!(dummy_read(&mut cart, 0x1ff8, 0), 0x10);
+    assert_eq!(cart.peek(0x1400, 0), 0x10);
+    assert_eq!(dummy_read(&mut cart, 0x1ff9, 0), 0x20);
+    assert_eq!(cart.peek(0x1400, 0), 0x20);
+    assert_eq!(cart.dpc_music_level(), Some(0));
+    assert_eq!(mapper(Scheme::F8, 4096, 2).dpc_music_level(), None);
+}
+
+#[test]
+fn dpc_random_numbers_clock_on_cartridge_accesses() {
+    let mut cart = dpc();
+    let mut expected = 1;
+    for i in 0..300_u16 {
+        expected = next_random(expected);
+        // $1000–1003 all show the generator.
+        assert_eq!(dpc_read(&mut cart, 0x1000 + (i & 3)), expected, "{i}");
+    }
+    assert_eq!(next_random(1), 3);
+    write(&mut cart, 0x1070, 0x55);
+    assert_eq!(cart.latches.dpc.rng, 1);
+    assert_eq!(dpc_read(&mut cart, 0x1001), 3);
+    assert_eq!(dpc_read(&mut cart, 0x1002), 7);
+    // Ordinary program reads, A12-low cycles and peeks leave it alone.
+    dpc_read(&mut cart, 0x1400);
+    dpc_read(&mut cart, 0x1fbf);
+    dummy_read(&mut cart, 0x0080, 0);
+    write(&mut cart, 0x0080, 1);
+    cart.peek(0x1000, 0);
+    assert_eq!(cart.latches.dpc.rng, 7);
+    // The last 64 bytes of the program window, cartridge writes and the
+    // other registers each clock it once.
+    dpc_read(&mut cart, 0x1fc0);
+    assert_eq!(cart.latches.dpc.rng, next_random(7));
+    write(&mut cart, 0x1500, 0);
+    write(&mut cart, 0x1040, 0);
+    dpc_read(&mut cart, 0x1004);
+    dpc_read(&mut cart, 0x1008);
+    dpc_read(&mut cart, 0x1ff0);
+    let mut r = next_random(7);
+    for _ in 0..5 {
+        r = next_random(r);
+    }
+    assert_eq!(cart.latches.dpc.rng, r);
+    write(&mut cart, 0x1077, 0);
+    assert_eq!(cart.latches.dpc.rng, 1);
+    // Writes to $1078–107F and $1060–106F do not reseed.
+    for address in [0x1078, 0x107f, 0x1060, 0x106f] {
+        write(&mut cart, address, 0);
+    }
+    assert_eq!(
+        cart.latches.dpc.rng,
+        next_random(next_random(next_random(next_random(1))))
+    );
+}
+
+#[test]
+fn dpc_fetchers_count_down_and_raise_flags() {
+    let mut cart = dpc();
+    write(&mut cart, 0x1050, 0x05);
+    write(&mut cart, 0x1058, 0x01);
+    write(&mut cart, 0x1040, 5);
+    write(&mut cart, 0x1048, 2);
+    assert_eq!(cart.latches.dpc.counter[0], 0x105);
+    // The low byte equals top: the flag rises before the data is returned.
+    assert_eq!(dpc_read(&mut cart, 0x1008), display(2047 - 0x105));
+    assert_eq!(cart.latches.dpc.counter[0], 0x104);
+    assert_eq!(dpc_read(&mut cart, 0x1010), display(2047 - 0x104));
+    // The flag read shows $FF until the low byte reaches bottom.
+    assert_eq!(dpc_read(&mut cart, 0x1038), 0xff);
+    assert_eq!(cart.latches.dpc.counter[0], 0x102);
+    // Low byte two equals bottom: the flag falls.
+    assert_eq!(dpc_read(&mut cart, 0x1038), 0);
+    assert_eq!(dpc_read(&mut cart, 0x1010), 0);
+    assert_eq!(dpc_read(&mut cart, 0x1038), 0);
+    assert_eq!(cart.latches.dpc.counter[0], 0x0ff);
+    // The zero functions still count.
+    assert_eq!(dpc_read(&mut cart, 0x1018), 0);
+    assert_eq!(dpc_read(&mut cart, 0x1020), 0);
+    assert_eq!(cart.latches.dpc.counter[0], 0x0fd);
+    // Other fetchers are separate; the index is the low address bits.
+    write(&mut cart, 0x1052, 0x40);
+    assert_eq!(dpc_read(&mut cart, 0x100a), display(2047 - 0x40));
+    assert_eq!(cart.latches.dpc.counter[2], 0x3f);
+    assert_eq!(cart.latches.dpc.counter[0], 0x0fd);
+    // A top write clears the flag; an equal top and bottom raises it.
+    write(&mut cart, 0x1040, 0x77);
+    write(&mut cart, 0x1048, 0x77);
+    write(&mut cart, 0x1050, 0x77);
+    dpc_read(&mut cart, 0x1038);
+    assert_eq!(cart.latches.dpc.flags & 1, 1);
+    write(&mut cart, 0x1040, 0x10);
+    assert_eq!(cart.latches.dpc.flags & 1, 0);
+    // The counter wraps modulo 2048 and a high write keeps the low byte.
+    write(&mut cart, 0x1050, 0);
+    write(&mut cart, 0x1058, 0);
+    dpc_read(&mut cart, 0x1038);
+    assert_eq!(cart.latches.dpc.counter[0], 0x7ff);
+    write(&mut cart, 0x1058, 0xfe);
+    assert_eq!(cart.latches.dpc.counter[0], 0x6ff);
+    // Debugger peeks change nothing and see the current state.
+    let before = cart.latches.dpc.counter;
+    assert_eq!(cart.peek(0x1008, 0), display(2047 - 0x6ff));
+    assert_eq!(cart.latches.dpc.counter, before);
+    // Registers not read at $1040 and up come from the open bus.
+    assert_eq!(dpc_read(&mut cart, 0x1040), 0xaa);
+}
+
+#[test]
+fn dpc_music_fetchers_follow_the_oscillator() {
+    let mut cart = dpc();
+    for (fetcher, top, bottom) in [(5_u16, 3, 1), (6, 3, 0), (7, 3, 0)] {
+        write(&mut cart, 0x1040 + fetcher, top);
+        write(&mut cart, 0x1048 + fetcher, bottom);
+        write(&mut cart, 0x1058 + fetcher, 0x10);
+        // In music mode the low write selects the top value.
+        write(&mut cart, 0x1050 + fetcher, 0x77);
+        assert_eq!(cart.latches.dpc.counter[usize::from(fetcher)], 3);
+    }
+    let level = |cart: &mut Mapper, at: u64| {
+        cart.clock(at, DPC_TICKS);
+        let level = dpc_read(cart, 0x1004);
+        for i in 5..8 {
+            assert_eq!(dpc_read(cart, 0x1000 + i), level);
+        }
+        level
+    };
+    // Eight ticks per clock: fetcher 5 counts 3, 2, 1, 0, 3 and is gated
+    // above its bottom of one; the others are gated above zero.
+    assert_eq!(level(&mut cart, 0), 15);
+    assert_eq!(level(&mut cart, 8), 15);
+    assert_eq!(level(&mut cart, 16), 11);
+    assert_eq!(level(&mut cart, 24), 0);
+    assert_eq!(level(&mut cart, 32), 15);
+    assert_eq!(cart.dpc_music_level(), Some(15));
+    // Many clocks at once land on the same phase as stepping.
+    assert_eq!(level(&mut cart, 32 + 8 * 4000 + 16), 11);
+    assert_eq!(cart.latches.dpc.counter[5], 1);
+    // Reading a music fetcher's data does not move its counter.
+    dpc_read(&mut cart, 0x100d);
+    assert_eq!(cart.latches.dpc.counter[5], 1);
+    // Fetcher 6 leaves music mode: it counts on reads and drops out of the sum.
+    write(&mut cart, 0x105e, 0x00);
+    assert_eq!(level(&mut cart, 32 + 8 * 4000 + 16), 6);
+    dpc_read(&mut cart, 0x100e);
+    assert_eq!(cart.latches.dpc.counter[6], 0);
+}
+
+#[test]
+fn dpc_oscillator_is_independent_of_how_reads_split_time() {
+    let setup = || {
+        let mut cart = dpc();
+        write(&mut cart, 0x1045, 100);
+        write(&mut cart, 0x104d, 30);
+        write(&mut cart, 0x105d, 0x15);
+        write(&mut cart, 0x1055, 0);
+        assert_eq!(cart.latches.dpc.counter[5], 0x564);
+        cart
+    };
+    let mut stepped = setup();
+    for tick in (5..=40_000).step_by(5) {
+        stepped.clock(tick, DPC_TICKS);
+        dpc_read(&mut stepped, 0x1004);
+    }
+    let mut once = setup();
+    once.clock(40_000, DPC_TICKS);
+    dpc_read(&mut once, 0x1004);
+    // 5 000 clocks of period 101 from 100: 5000 mod 101 is 51, so 100 - 51.
+    assert_eq!(once.latches.dpc.counter[5], 0x531);
+    assert_eq!(stepped.latches.dpc.counter, once.latches.dpc.counter);
+    assert_eq!(stepped.latches.dpc.phase, once.latches.dpc.phase);
+    assert_eq!(stepped.latches.dpc.flags, once.latches.dpc.flags);
+    // A top of zero holds zero; a start above top runs down through zero.
+    let mut cart = setup();
+    write(&mut cart, 0x1045, 0);
+    cart.clock(80, DPC_TICKS);
+    assert_eq!(dpc_read(&mut cart, 0x1004), 0);
+    assert_eq!(cart.latches.dpc.counter[5], 0x500);
+    write(&mut cart, 0x1045, 9);
+    write(&mut cart, 0x1055, 0);
+    assert_eq!(cart.latches.dpc.counter[5], 0x509);
+    // Eleven clocks down from nine wrap once, through zero and back to top.
+    cart.clock(80 + 8 * 11, DPC_TICKS);
+    dpc_read(&mut cart, 0x1004);
+    assert_eq!(cart.latches.dpc.counter[5] & 0xff, 8);
+}
+
+#[test]
+fn dpc_latches_are_bounded() {
+    let geometry = Geometry {
+        banks: 2,
+        ram_banks: 0,
+    };
+    let mut cart = dpc();
+    assert!(cart.latches.valid(Scheme::Dpc, geometry));
+    let base = cart.latches;
+    let mut bad = base;
+    bad.dpc.counter[3] = 2048;
+    assert!(!bad.valid(Scheme::Dpc, geometry));
+    bad.dpc.counter[3] = 2047;
+    assert!(bad.valid(Scheme::Dpc, geometry));
+    bad.dpc.music = 1;
+    assert!(!bad.valid(Scheme::Dpc, geometry));
+    bad.dpc.music = 0x80;
+    assert!(bad.valid(Scheme::Dpc, geometry));
+    let mut bad = base;
+    bad.dpc.phase = 161_079_525;
+    assert!(!bad.valid(Scheme::Dpc, geometry));
+    // Another board carries no chip state; the chip needs its seed state.
+    assert!(!base.valid(Scheme::F8, geometry));
+    let plain = mapper(Scheme::F8, 4096, 2).latches;
+    assert!(plain.valid(Scheme::F8, geometry));
+    assert_eq!(plain.dpc.rng, 0);
+    // A restore round-trips the chip state.
+    write(&mut cart, 0x1050, 9);
+    let saved = cart.latches;
+    write(&mut cart, 0x1050, 1);
+    cart.restore(saved);
+    assert_eq!(cart.latches.dpc.counter[0], 9);
+}

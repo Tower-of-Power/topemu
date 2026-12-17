@@ -876,6 +876,7 @@ fn transfer(
     at: u64,
 ) -> u8 {
     let InputBus { tia, ports, config } = inputs;
+    cart.clock(at, config.ticks_per_second());
     cart.address(proposal);
     let addr = proposal.pin_address;
     let data = match proposal.direction {

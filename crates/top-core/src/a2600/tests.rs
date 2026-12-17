@@ -578,9 +578,9 @@ fn a2600_ca65_roms() {
 }
 
 fn check_tier2_boards(root: &std::path::Path) {
-    // WD, CM, FA2 and 4A50 walkers. FA2 also runs a flash write and read-back,
+    // WD, CM, FA2, 4A50 and DPC walkers. FA2 also runs a flash write and read-back,
     // so it needs several fields.
-    let boards: [(&str, Scheme, &[u8], u64); 4] = [
+    let boards: [(&str, Scheme, &[u8], u64); 5] = [
         ("wd.a26", Scheme::Wd, &[0, 1, 0x5a, 1, 2, 4, 0x5a, 7], 200),
         ("cm.a26", Scheme::Cm, &[3, 1, 2, 0, 0x5a, 0x5a], 200),
         ("fa2.a26", Scheme::Fa2, &[0, 3, 6, 1, 0x42, 0], 400_000),
@@ -590,6 +590,7 @@ fn check_tier2_boards(root: &std::path::Path) {
             &[0, 255, 24, 250, 239, 0x97, 0x31, 0, 0x97],
             2000,
         ),
+        ("dpc.a26", Scheme::Dpc, &[0xff, 0xff, 0xff, 0, 3, 7, 4], 200),
     ];
     for (name, scheme, expected, cycles) in boards {
         let rom = std::fs::read(root.join(name)).unwrap();
@@ -722,6 +723,7 @@ fn a2600_catalogue_boot_milestone() {
         "ce616d66d4ed90ddc972ea22555df73f6b41af8c" => (Scheme::Fc, 0xb035),
         "97ffc252438a5c9361096a1151bdbf79bd717cb3" => (Scheme::ThirtyTwoInOne, 0xf029),
         "b1d552d77add00d1e75af3f122cbcd9e547948fb" => (Scheme::WdSw, 0xd645),
+        "920cfbd517764ad3fa6a7425c031bd72dc7d927c" => (Scheme::Dpc, 0xf95d),
         _ => panic!("no boot fixture for SHA-1 {hash}"),
     };
     let resolved = top_cart::a2600::resolve(&rom, None, None).unwrap();
@@ -763,7 +765,7 @@ fn a2600_catalogue_boot_milestone() {
 fn a2600_mapper_file_layout() {
     assert_eq!(
         top_state::file::layout::<cart::Latches>(),
-        0x0141_f3d3_aa17_cb73
+        0xda38_9b39_e4cd_e986
     );
 }
 
@@ -946,6 +948,67 @@ fn a2600_multicart_slice_advances_on_each_power_cycle() {
     );
 }
 
+/// A DPC image that programs music fetcher 5 and then copies the music level
+/// to AUDV0 and RIOT RAM $80, and two random numbers to $81 and $82. The code
+/// sits in bank 1 at $F100, above the chip's registers.
+fn dpc_music_image() -> Vec<u8> {
+    let code: &[u8] = &[
+        0xa9, 0x00, 0x85, 0x15, // AUDC0 = 0: the volume is the output
+        0xa9, 0x03, 0x8d, 0x45, 0xf0, // top = 3
+        0xa9, 0x01, 0x8d, 0x4d, 0xf0, // bottom = 1
+        0xa9, 0x10, 0x8d, 0x5d, 0xf0, // music mode on
+        0xa9, 0x00, 0x8d, 0x55, 0xf0, // counter low: the top value
+        0xad, 0x04, 0xf0, 0x85, 0x19, 0x85, 0x80, // level to AUDV0 and $80
+        0xad, 0x00, 0xf0, 0x85, 0x81, // random to $81
+        0xad, 0x00, 0xf0, 0x85, 0x82, // random to $82
+        0x4c, 0x18, 0xf1, // loop
+    ];
+    let mut image = vec![0xea; 10_240];
+    image[4096 + 0x100..][..code.len()].copy_from_slice(code);
+    image[4096 + 0xffc..][..2].copy_from_slice(&0xf100_u16.to_le_bytes());
+    image
+}
+
+#[test]
+fn a2600_dpc_music_level_reaches_the_tia_volume_register() {
+    let rom = dpc_music_image();
+    let config = Config {
+        scheme: Scheme::Dpc,
+        ..Config::default()
+    };
+    let mut machine = boot(config, &rom);
+    let mut levels = std::collections::BTreeSet::new();
+    let (mut paired, mut volume) = (0, 0);
+    let step = |r: u8| {
+        let tap = |bit: u8| (r >> bit) & 1;
+        (r << 1) | (1 ^ (tap(7) ^ tap(5) ^ tap(4) ^ tap(3)))
+    };
+    for k in 1..=200_u64 {
+        play(&mut machine, (400 + 37 * k) * CPU_TICKS);
+        let level = machine.a2600_peek(0x80);
+        // One oscillator clock is about 60 CPU cycles; fetcher 5 is gated for
+        // two of its four counts.
+        assert!(matches!(level, 0 | 4), "level {level}");
+        let amplitude = machine.a2600_audio().amplitudes[0];
+        assert!(matches!(amplitude, 0 | 4), "amplitude {amplitude}");
+        volume += usize::from(amplitude == level);
+        levels.insert(level);
+        // A cut inside the loop can fall between the two reads.
+        paired += usize::from(machine.a2600_peek(0x82) == step(machine.a2600_peek(0x81)));
+    }
+    assert!(volume > 100, "{volume} of 200 cuts saw the level in AUDV0");
+    assert!(paired > 100, "{paired} of 200 cuts saw consecutive numbers");
+    assert_eq!(levels.into_iter().collect::<Vec<_>>(), [0, 4]);
+    assert!(machine.a2600_cartridge().dpc_music_level().is_some());
+    // Split runs, restores and the file layout see the oscillator state.
+    check_splits(
+        config,
+        &rom,
+        &[100 * CPU_TICKS, 333 * CPU_TICKS],
+        700 * CPU_TICKS,
+    );
+}
+
 mod audio;
 mod video;
 
@@ -963,4 +1026,69 @@ fn a2600_poke_ram_writes_riot_ram_at_a_canonical_cut() {
     let before = positional(&machine);
     assert!(machine.a2600_poke_ram(0x91, 1));
     assert_ne!(positional(&machine), before);
+}
+
+#[test]
+#[ignore = "requires the SHA-1 verified Pitfall II cartridge in TOP_A2600_BOOT_ROM"]
+fn a2600_dpc_pitfall2_plays_music_in_gameplay() {
+    use sha1::{Digest, Sha1};
+    let Some(path) = std::env::var_os("TOP_A2600_BOOT_ROM") else {
+        return;
+    };
+    let rom = std::fs::read(path).expect("read the supplied cartridge");
+    if alloc::format!("{:x}", Sha1::digest(&rom)) != "920cfbd517764ad3fa6a7425c031bd72dc7d927c" {
+        return;
+    }
+    let config = Config {
+        scheme: Scheme::Dpc,
+        ..Config::default()
+    };
+    let mut machine = boot(config, &rom);
+    let mut cut = 0;
+    let (mut quiet, mut levels, mut amplitudes) = (true, std::collections::BTreeSet::new(), 0);
+    let mut seen = std::collections::BTreeSet::new();
+    for field in 0..300_u32 {
+        // The game waits for Game Reset, then for the joystick button.
+        if matches!(field, 20 | 26) {
+            let input = Input::Switches {
+                reset: field == 20,
+                select: false,
+                colour: true,
+                difficulty_a: [true, true],
+            };
+            machine
+                .a2600_submit_input(Time::md(cut + 10), input)
+                .unwrap();
+        }
+        if matches!(field, 40 | 44) {
+            let input = Input::Joypad {
+                port: 0,
+                directions: 0,
+                fire: field == 40,
+                extra: [false; 2],
+            };
+            machine
+                .a2600_submit_input(Time::md(cut + 10), input)
+                .unwrap();
+        }
+        let result = frame(&mut machine, cut + MAX_FIELD_TICKS + LINE_TICKS);
+        let RunOutcome::Reached(next) = result.outcome else {
+            panic!("unexpected stop in field {field}");
+        };
+        cut = next.edge;
+        let level = machine.a2600_cartridge().dpc_music_level().unwrap();
+        if field < 40 {
+            quiet &= level == 0;
+        } else if field > 45 {
+            levels.insert(level);
+            seen.insert(machine.a2600_audio().amplitudes[0]);
+            amplitudes += usize::from(machine.a2600_audio().amplitudes[0] != 0);
+        }
+    }
+    assert!(quiet, "music before the game starts");
+    // Three voices sum their weights of 4, 5 and 6 as the tune plays.
+    assert!(levels.len() >= 5, "levels {levels:?}");
+    assert!(levels.iter().all(|&level| level <= 15));
+    assert!(amplitudes > 50, "{amplitudes} fields with TIA volume");
+    assert!(seen.len() >= 3, "TIA volumes {seen:?}");
 }
