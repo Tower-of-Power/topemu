@@ -434,7 +434,9 @@ impl<P: Profile> Cpu<P> {
     /// Write one register between instructions. `P` keeps only the six live
     /// flags, as a pull from the stack does. The opcode fetch, proposed or
     /// granted, reads its address from `PC` when it strobes, so a `PC` poke
-    /// redirects it.
+    /// redirects it. A board that already announced a granted fetch to an
+    /// observer cannot take the announcement back: the observer saw the old
+    /// address.
     ///
     /// # Errors
     /// `Unavailable` unless [`Self::debug_between_instructions`], and
