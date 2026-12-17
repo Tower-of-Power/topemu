@@ -27,6 +27,7 @@ pub use mld::{
     LdFormat, LdLine, LdMix, LdRegion, LdRegions, LdRun, LdSide, LdVideo, PictureKey, SegaPacBios,
 };
 pub mod ngcd;
+pub mod ngp;
 pub mod profile;
 pub mod sms;
 pub use cdrom::{

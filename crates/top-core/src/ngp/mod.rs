@@ -1,0 +1,474 @@
+// SPDX-License-Identifier: MPL-2.0
+//! SNK Neo Geo Pocket system — Toshiba TLCS-900/H (TMP95C061 family), Z80,
+//! K1GE/K2GE video and T6W28 sound.
+//!
+//! # Used in
+//!
+//! Neo Geo Pocket (NGP, monochrome K1GE) and Neo Geo Pocket Color (NGPC, K2GE),
+//! including the smaller Color model. The same cartridge connector and base
+//! CPU/audio architecture serve both models. See the firmware and cartridge
+//! matrix below. \[1]\[5]\[8]
+//!
+//! # Overview
+//!
+//! The TLCS-900/H runs the SNK system ROM and cartridge program. It shares a
+//! 4 KiB RAM with the sound Z80, which has no private ROM on the board. The
+//! KxGE drives the 160 × 152 LCD. Low I/O combines MCU peripherals and
+//! console-specific wiring. The MCU register and pin contract is issue #320,
+//! video is #322, sound is #323, and cartridge flash is #324. \[1]\[5]\[8]\[10]
+//!
+//! The master/fastest CPU clock is 6,144,000 Hz. The Z80 and T6W28 run at half
+//! that frequency, 3,072,000 Hz. SNK's CPU gear values 0–4 divide the CPU
+//! clock by 1, 2, 4, 8 or 16. A TLCS timing-table *state* consumes two CPU
+//! clocks at the selected gear. A one-state transfer at gear 0 therefore
+//! takes two master clocks. The video clock stays at the master frequency
+//! (official CPU gear and raster period, consensus board dividers). \[2]\[5]\[7]\[8]\[10]
+//!
+//! # Register / port map
+//!
+//! TLCS addresses below are inclusive and hexadecimal. These are the normal
+//! boot mappings after BIOS chip-select setup. Width describes the bus
+//! interface. Waits are *extra* CPU states per transfer. \[1]\[7]\[8]\[10]\[13]
+//!
+//! ```text
+//! Address range    Width   Waits           Device / effect
+//! 000000–00007F      8     0 in ares       MCU registers (#320)
+//! 000080–0000FF      8     0 in ares       Console low I/O and unused slots
+//! 000100–003FFF      —     CS/fallback     Unassigned
+//! 004000–006BFF     16     0               Work RAM, user area including stack
+//! 006C00–006FFF     16     0               Same work RAM, BIOS work area
+//! 007000–007FFF     16     0 in ares       Shared Z80 RAM, 8-bit on Z80 side
+//! 008000–0087FF     16     0 in ares       KxGE registers and palette apertures
+//! 008800–008FFF     16     0 in ares       Sprite attributes and K2GE palette indices
+//! 009000–009FFF     16     0 in ares       Scroll maps, 2 KiB per plane
+//! 00A000–00BFFF     16     0 in ares       Character RAM
+//! 00C000–1FFFFF      —     CS/fallback     Unassigned
+//! 200000–3FFFFF      8     0 at boot       CS0, cartridge flash chip 0
+//! 400000–7FFFFF      —     CS/fallback     Unassigned
+//! 800000–9FFFFF      8     0 at boot       CS1, cartridge flash chip 1 if fitted
+//! A00000–FEFFFF      —     CS/fallback     Unassigned
+//! FF0000–FFFFFF     16     0               64 KiB system ROM, read-only
+//! ```
+//!
+//! ```text
+//! TLCS addr    Access  Console function
+//! 000080       R/W     CPU clock gear, bits 2:0
+//! 000090–97    R/W     RTC enable, BCD calendar/time, weekday and leap data
+//! 0000A0–A3    W       PSG right/left, DAC right/left
+//! 0000B0       R       Up, Down, Left, Right, A, B, Option in bits 0–6
+//! 0000B1       R       Bit 0 Power pin (active low in ares), bit 1 backup good, bit 2 link sense
+//! 0000B2       R/W     Link RTS disable, bit 0
+//! 0000B3       R/W     Power NMI gate, bit 2
+//! 0000B4–B7    R/W     Board latches in ares, $B6 used in BIOS power transitions
+//! 0000B8       W       Sound path select, $55 PSG / $AA DAC (ares)
+//! 0000B9       W       Z80 run/reset gate, $55 start / $AA halt
+//! 0000BA       W       Z80 NMI strobe
+//! 0000BC       R/W     Main CPU side of the one-byte mailbox
+//! ```
+//!
+//! ```text
+//! Z80 space    Access  Function
+//! 0000–0FFF    R/W     4 KiB RAM, same bytes as TLCS $007000–$007FFF
+//! 4000/4001    W       PSG right/left ports
+//! 8000         R/W     Same mailbox byte as TLCS $0000BC
+//! C000         W       Raise TLCS INT5, data ignored
+//! other mem    R/W     Unmapped, reads $00 in ares, writes ignored
+//! I/O xxFF     OUT     Clear Z80 IRQ and lower TLCS INT5 in ares
+//! other I/O    IN/OUT  Reads $00 in ares, writes ignored
+//! ```
+//!
+//! # Behaviour and quirks
+//!
+//! 1. **Transfer ordering and waits.** Addresses wrap at 24 bits. Accesses are
+//!    little endian. An 8-bit region transfers one byte at a time in ascending
+//!    address order. On a 16-bit region a word takes one transfer at an even
+//!    address and two at an odd address. A long takes two transfers when even
+//!    and three when odd (one byte, one aligned word, one byte). BIOS ROM and
+//!    work RAM timings are official. Shared RAM and video 16-bit zero-wait
+//!    timings follow ares pending board measurements. The Toshiba manual gives
+//!    zero or one extra internal I/O state depending on CPU state. ares charges
+//!    zero for its combined internal/board I/O page. Its dispatch selects the
+//!    bus from the starting address. Re-decode at a boundary and exact I/O
+//!    stalls are covered by U-1324. \[1]\[7]\[8]
+//!
+//! 2. **Chip selects and undriven regions.** Fixed I/O, ROM, work, sound and
+//!    video decode precedes programmable CS0, CS1, CS2 and CS3 in ares, with
+//!    CSX as the fallback. CS0/CS1 are disabled at reset. The inspected BIOSes write $20/$80 to $3C/$3E
+//!    for the bases, $FF/$7F to $3D/$3F for the masks and $17 to both
+//!    $68 and $69 to enable the selects with byte width and no extra waits. Width bit 2
+//!    selects byte when set. Official wait codes 0/1/2/3 are +2/+1/+1 with
+//!    external WAIT/+0. ares swaps the first two timings and leaves external
+//!    WAIT unmodelled. Code 3, used for cartridge boot, agrees. Preserve chip
+//!    identity when a select moves. A small fitted device can mirror inside its
+//!    window according to flash geometry (#324). An absent chip is not a
+//!    mirror of the other chip. In ares, the unconnected selects/fallback and
+//!    absent flash each read $00 per byte and ignore writes. The active select
+//!    still charges its transfer cost. Open-bus electrical behavior and select
+//!    reset/overlap details are U-1325/U-1326. \[1]\[7]\[8]\[10]\[13]
+//!
+//! 3. **Z80 execution and communication.** Reset starts with the sound CPU
+//!    halted. TLCS can load RAM with the Z80 held, then write $55 to $B9 to
+//!    restart execution at $0000. Every accepted $55 resets the processor and
+//!    clears its local IRQ/NMI in ares. $AA stops execution without erasing the
+//!    RAM, and other values have no effect. Any write to $BA requests a Z80
+//!    NMI. ares consumes a pending strobe before checking its level IRQ at
+//!    the next Z80 instruction boundary. Multiple pending strobes collapse
+//!    into one. Both mailbox views read/write the same byte, with last
+//!    completed write winning and no handshake on read. ares retains that
+//!    byte across Z80 enable even as it resets CPU interrupt state. In normal
+//!    operation the main CPU publishes a payload before strobing NMI. ares
+//!    gives main-bus traffic priority: the Z80 waits in one-clock increments
+//!    while the TLCS bus address is in shared RAM. The implementation should
+//!    serialize visible accesses on emulated time, including DMA and a stable
+//!    main-first tie, pending U-1327. \[6]\[8]\[9]\[10]
+//!
+//! 4. **Interrupt directions.** Rising TO3 (the TLCS timer 3 output) sets a
+//!    latched Z80 IRQ. CPU acceptance alone leaves the board latch asserted.
+//!    A Z80 $C000 memory write raises INT5 at the TLCS (hardware vector slot
+//!    $FFFF30, game hook $006FD0). In ares an OUT with low address byte $FF
+//!    acknowledges the Z80 latch and lowers the INT5 input. Lowering the pin
+//!    and clearing an MCU pending request are separate events (#320). MAME
+//!    acknowledges both lines on any OUT and explicitly flags its INT5 clear
+//!    as uncertain. Keep ares's port decode until measured (U-1328).
+//!    \[1]\[8]\[9]\[10]
+//!
+//! 5. **Panel and Power.** The click stick has four digital direction signals.
+//!    Adjacent directions make diagonals. In $B0, 1 means pressed, and
+//!    bits 0–6 are ordered as in the map. BIOS $6F82 is a debounced copy.
+//!    MAME leaves raw bit 7 unused and ares assigns it a development input.
+//!    Opposed directions are a host-input edge case, U-1329. Power is a
+//!    separate input, reading high when released in ares. A falling edge with
+//!    the $B3 gate enabled requests NMI. ares polls at the end of each scanline.
+//!    MAME delivers changes through its input callback and has different raw
+//!    $B1 polarity. ares returns 1 for the backup-good and link-sense bits
+//!    with no link. The NGPC Dev Wiki reports link sense low with a peer. Queue
+//!    presses and releases on the emulated time line for firmware to service. \[3]\[8]\[10]\[17]
+//!
+//! 6. **Cartridge header.** Offsets are relative to flash chip 0 and also
+//!    visible from $200000. SNK's header contract is as follows (official).
+//!
+//!    ```text
+//!    Offset     Bytes  Interpretation
+//!    00–1B        28  ASCII recognition code
+//!    1C–1F         4  Little-endian entry address, low 24 bits reach the bus
+//!    20–21         2  Little-endian BCD catalog ID
+//!    22            1  Catalog sub-ID / revision
+//!    23            1  Mode, $00 monochrome or $10 color-capable
+//!    24–2F        12  ASCII title
+//!    30–3F        16  Reserved, set to zero
+//!    ```
+//!
+//!    The 28 bytes are `COPYRIGHT BY SNK CORPORATION` for SNK or
+//!    ` LICENSED BY SNK CORPORATION` for third parties (the latter starts
+//!    with one space). RACE checks only their common suffix at $09–$1B.
+//!    The inspected English mono and World Color BIOSes have a full 28-byte
+//!    comparison routine and copy header entry, ID, revision, title and
+//!    mode to $6C00, $6C04, $6C06, $6C08 and $6F90 respectively. The byte
+//!    at $23 signals display mode intent. Dual-mode and color-only
+//!    programs can both declare $10. File extension, catalog revision and
+//!    BIOS version are distinct fields. Actual licence comparisons on unusual
+//!    headers are U-1330. \[1]\[6]\[12]\[13]
+//!
+//! 7. **Reset, setup and game entry.** Fetch the 24-bit reset PC from
+//!    $FFFF00–$FFFF02. On insertion of batteries the BIOS initializes its
+//!    environment and can enter a wait for a Power edge. SNK's firmware takes
+//!    over the reserved RAM, sets up the map and board I/O, processes the
+//!    retained profile and startup reason, and recognizes a cartridge before
+//!    handing off to its entry address. It sets $6F84 (boot flags), $6F87
+//!    (language, 0 Japanese / 1 English), $6F91 (OS version, $00–$0F mono
+//!    family, $10+ Color), and owns the interrupt-hook table at $6FB8–$6FFF.
+//!    With no recognized cartridge the BIOS can run its internal utilities.
+//!    A virgin or lost-backup profile enters firmware setup. On Color, a
+//!    hardware report records language, date/time and color background
+//!    prompts, followed by the intro and, with the sub-battery removed, a
+//!    battery warning. Firmware chooses the exact prompts and defaults. MAME
+//!    reports that an initial Power cycle is required to save the settings.
+//!    ares offers optional boot-ROM patching and synthesizes a Power press in
+//!    BIOS HALT. Those are emulator policies. TopEmu's boot should execute the
+//!    unmodified ROM and model the power input. \[1]\[3]\[7]\[8]\[13]\[16]
+//!
+//! 8. **BIOS calls for the debugger.** Put the numeric selector in RW3 with
+//!    the arguments in register bank 3. Games can use SWI 1 or link SNK's
+//!    SYSTEM_CALL wrapper for an indirect subroutine call. SWI 1 masks ordinary
+//!    interrupts during dispatch. SNK specifies this route for shutdown and
+//!    flash operations. Each entry is four bytes at $FFFE00 + 4 × ID. The
+//!    actual target is the low 24 bits of that BIOS's entry, independent of
+//!    the firmware revision's code layout. Log arguments at entry and
+//!    outputs/status on the matching return, using the call form and return
+//!    context to avoid mistaking aliased or internally reached targets for
+//!    separate calls. SWI and the hardware interrupt table at $FFFF00 are
+//!    a separate table from the BIOS ABI. A slot with no known name can be reported
+//!    by number without assuming an argument or a return ABI.
+//!    \[1]\[2]\[4]\[8]\[11]\[13]
+//!
+//!    The numeric IDs below agree with the ares/Mednafen lookup and the
+//!    inspected BIOS tables. Arguments and results are from SNK unless noted.
+//!    “—” means the manual specifies no input/output for that column. It
+//!    does not bless other registers or reserved state as stable. \[2]\[4]\[8]\[11]\[13]
+//!
+//!    | ID | Name | Inputs | Outputs | Effect |
+//!    |---|---|---|---|---|
+//!    | $00 | VECT_SHUTDOWN | — | No ordinary return | Begin the BIOS power-down sequence. |
+//!    | $01 | VECT_CLOCKGEARSET | RB3 gear 0–4, RC3 nonzero to auto-restore fast gear on panel input | — | Change the TLCS clock gear independently of the other board domains. |
+//!    | $02 | VECT_RTCGET | XHL3 destination | Seven bytes through XHL3 | Write BCD year, month, day, hour, minute, second, then leap phase in bits 7–4 and weekday in bits 3–0. |
+//!    | $03 | Unnamed | XHL3 points to a time record in examined retail BIOSes | Unverified | Validates time fields. The full contract is undocumented. |
+//!    | $04 | VECT_INTLVSET | RB3 level 0–5, RC3 source 0–9 | — | Change priority while preserving a pending request. Zero disables. |
+//!    | $05 | VECT_SYSFONTSET | RA3 high nibble background, low nibble foreground, each 0–3 | — | Load 256 system glyph patterns into $00A000–$00AFFF. |
+//!    | $06 | VECT_FLASHWRITE | RA3 chip, RBC3 count of 256-byte units, XHL3 source, XDE3 chip-relative destination | RA3 status | Program flash. RBC3/XHL3/XDE3 may change. |
+//!    | $07 | VECT_FLASHALLERS | RA3 chip | RA3 status | Erase unprotected blocks on the selected chip. |
+//!    | $08 | VECT_FLASHERS | RA3 chip, RB3 block | RA3 status | Erase one unprotected block. SNK documents special handling for 16 Mbit blocks 32–34. |
+//!    | $09 | VECT_ALARMSET | QC3 day, RB3 hour, RC3 minute | RA3 success/failure | Arm the active game's alarm for the running state. Calls the game's $6FC8 hook on a match, subject to the cartridge check. |
+//!    | $0A | Unnamed | Unverified on mono | Unverified on mono | Color World returns immediately. English mono uses a display-related routine. |
+//!    | $0B | VECT_ALARMDOWNSET | QC3 day, RB3 hour, RC3 minute | RA3 success/failure | Arm a wake alarm for the matching cartridge while powered off. Set the alarm boot flag on wake. |
+//!    | $0C | Unnamed | Unknown | Unknown | Populated in the inspected BIOSes. |
+//!    | $0D | VECT_FLASHPROTECT | RA3 = 1, RB3 first block, RC3 chip type (0/1/2 = 4/8/16 Mbit), RD3 number of blocks | RA3 status | Development-card CS1 operation. May clobber about $400 bytes from $006000. Protected blocks resist programming and erasing. |
+//!    | $0E | VECT_GEMODESET | RA3 $00 for K1GE compatibility, $10 for native K2GE | — | Mode switches immediately on Color BIOS. Actual register bit polarity is given below. |
+//!    | $0F | Unnamed | — in examined retail BIOSes | — in examined retail BIOSes | Immediate return in English mono and World Color. The beta slot is null. |
+//!    | $10 | VECT_COMINIT | — | — | Initialize serial communication ports and BIOS state. |
+//!    | $11 | VECT_COMSENDSTART | — | — | Start transmission of the queued bytes. |
+//!    | $12 | VECT_COMRECIVESTART | — | — | Enable reception. |
+//!    | $13 | VECT_COMCREATEDATA | RB3 byte | RA3 buffer status | Append to the 64-byte transmit ring or report full. |
+//!    | $14 | VECT_COMGETDATA | — | RA3 buffer status, RB3 received byte on success | Dequeue a byte or report empty. |
+//!    | $15 | VECT_COMONRTS | — | — | Drive RTS low so the peer may transmit. |
+//!    | $16 | VECT_COMOFFRTS | — | — | Drive RTS high to pause the peer. |
+//!    | $17 | VECT_COMSENDSTATUS | — | RWA3 count and error bits | Report transmit FIFO occupancy and overflow status. |
+//!    | $18 | VECT_COMRECIVESTATUS | — | RWA3 count and error bits | Report receive occupancy, overflow, framing, parity and overrun, then clear receive error flags. |
+//!    | $19 | VECT_COMCREATEBUFDATA | XHL3 source, RB3 byte count | XHL3 next source, RB3 bytes remaining | Append as much of the source buffer as fits. |
+//!    | $1A | VECT_COMGETBUFDATA | XHL3 destination, RB3 byte count | XHL3 next destination, RB3 bytes remaining | Drain available bytes into the destination up to the requested count. |
+//!
+//!    INTLVSET source 0 is RTC alarm, 1 is Z80, 2–5 are timers 0–3 and
+//!    6–9 are micro-DMA completion 0–3. Alarm fields are BCD and $FF makes
+//!    that field a wildcard. The two alarm calls share one setting, so a new
+//!    alarm replaces the preceding one. Both may clobber RB3/RC3. For flash,
+//!    chip 0 is $200000 and chip 1 is $800000, and success is $00 in Mednafen's
+//!    HLE. Preserve raw status in the debugger until retail error codes are
+//!    validated. SNK's spelling is used for the two `COMRECI…` labels and
+//!    GEMODESET. ares labels $0E GETMODESET and logs only RC3 of the flash page
+//!    count. The NGPC Dev Wiki reports disassembly-derived serial statuses:
+//!    RA3 $00 for success, $FF for full on transmit, $01 for empty on receive.
+//!    RWA3 bits 0–7 report byte count, bit 8 buffer overflow and, for receive,
+//!    bits 9–11 framing, parity and hardware overrun respectively (single-source).
+//!    Unknown slots and remaining revision-dependent encodings are U-1331.
+//!    \[2]\[4]\[8]\[11]\[13]\[17]
+//!
+//! 9. **Shutdown, retained state and resume.** Main cells power normal
+//!    operation (two AAA in NGP, two AA in the original NGPC). The CR2032
+//!    maintains the clock and settings when main power is unavailable. The
+//!    BIOS samples main supply through AN0 and publishes a 10-bit result at
+//!    $6F80. Backup-good is separate at $B1. Firmware can force shutdown on
+//!    Power. For low voltage and optional inactivity timeout (documented as
+//!    ten minutes), software should poll $6F85, finish any flash save and
+//!    promptly invoke VECT_SHUTDOWN. The BIOS power-down/up path writes $50/$05
+//!    respectively to $B6 in the inspected BIOSes. Use the actual shutdown
+//!    path and off/wait state to identify a completed guest shutdown, since a
+//!    title can call the vector and there can still be firmware work before
+//!    the machine is off. \[1]\[2]\[3]\[8]\[10]\[13]\[16]
+//!
+//!    Setting the resume request in $6F86 makes $004000–$005FFF eligible for
+//!    retention. With sufficient battery, matching catalog ID and no
+//!    intervening game or internal utility (the daily alarm is an exception),
+//!    BIOS can skip the intro, set the resume flag in $6F84 and enter the
+//!    cartridge at its usual entry. The game validates and restores its own
+//!    state from those bytes. Alarm wake and resume flags can coexist. This
+//!    is a RAM-based software protocol, with a fresh entry PC and no promise
+//!    of continued CPU, Z80 or video state. The $006000–$006BFF user area and
+//!    the $006C00–$006FFF system work area have different BIOS ownership from
+//!    the guaranteed resume range. \[1]\[3]
+//!
+//!    Preserve the whole $004000–$006FFF work RAM as opaque backing for
+//!    console settings and resume, subject to BIOS reinitialization. ares
+//!    also persists $007000–$007FFF independently. MAME persists work RAM
+//!    and its first $20 board I/O bytes and seeds the RTC from host time.
+//!    Model shared-RAM persistence as in ares pending U-1332. Neither snooped
+//!    VRAM nor the CPU and Z80 register files form part of the console
+//!    profile. Keep the RTC's calendar, fractional phase, enable and alarm
+//!    state with the battery-backed profile, and keep cartridge flash durable
+//!    independently of the console cells. When main power is off, the
+//!    backed RTC domain keeps time while the ordinary CPU/video/audio work
+//!    stops. Wake on the powered-off alarm is conditional on the BIOS's
+//!    matching-cartridge check. Common-timeline emulated elapsed time drives
+//!    on-session progression, including HALT, and external time at a session
+//!    boundary is an explicit input. STOP oscillator and retention-domain
+//!    details need measurement (U-1332/U-1333). \[1]\[2]\[3]\[8]\[9]\[10]\[16]
+//!
+//!    On a host relaunch with retained RAM, ares starts with stack $6C00
+//!    and enters vector 0 when $6C7A is nonzero, to let the BIOS perform
+//!    shutdown cleanup. MAME instead jumps to $FF1800 with NVRAM loaded.
+//!    These are relaunch conventions. A continuous guest power cycle preserves
+//!    its actual BIOS wait state and wakes on the appropriate input. The
+//!    monitored cold boot entered a wait with $A5 at $6C7A. It wrote $5A
+//!    transiently on wake, then $A5 again. Release/B6 handling and the exact
+//!    completion marker are U-1332. \[8]\[10]\[13]
+//!
+//! 10. **Hardware, BIOS and cartridge matrix.** The OS version byte ($6F91)
+//!     identifies the firmware family. K2GE mode is controlled separately.
+//!     World Color firmware reads the header mode cached at $6F90 and selects
+//!     compatibility below $10 or native mode at $10 and above. It reports
+//!     the active compatibility setting in $6F95
+//!     ($00 compatibility / $10 native in the examined World BIOS).
+//!
+//!     | Board | BIOS family | Monochrome cart, $00 | Dual-mode cart, usually $10 | Color-only cart, usually $10 |
+//!     |---|---|---|---|---|
+//!     | NGP / K1GE | Mono production | K1GE shades | Cartridge uses its monochrome path | Cartridge can boot and take its own incompatibility path on detecting the mono system |
+//!     | NGP / K1GE | Mono beta | Same intended path, beta acceptance unverified | Same intended path, beta acceptance unverified | Revision-specific acceptance unverified |
+//!     | NGPC / K2GE | Color World | K1GE-compatible rendering through the BIOS-selected color palette | Native K2GE for a $10 header | Native K2GE for a $10 header |
+//!     | NGP / K1GE | Color firmware | Unvalidated cross-model pairing | Unvalidated cross-model pairing | Unvalidated cross-model pairing |
+//!     | NGPC / K2GE | Mono firmware | Unvalidated cross-model pairing | Unvalidated cross-model pairing | Unvalidated cross-model pairing |
+//!
+//!     SNK documents the MODE write as privileged. On K2GE, bit 7 at $87E2
+//!     is 0 for native color (reset) and 1 for K1GE upper-palette
+//!     compatibility. The Color BIOS's VECT_GEMODESET writes $AA to $87F0,
+//!     sets MODE and updates $6F95, then writes $55 to $87F0. MAME gates
+//!     MODE on the $AA latch, which matches that firmware sequence. ares
+//!     instead gates it on execution from the BIOS range and ignores direct
+//!     game writes. Follow ares for the privilege check pending U-1334.
+//!     K1GE has no native K2GE mode. In compatibility mode the 3-bit
+//!     monochrome levels select RGB entries from the upper palette. The
+//!     firmware's settings select that palette (black/white, red, green,
+//!     blue or sepia observed on Color). The frontend's board selection
+//!     leaves the palette to firmware. \[2]\[3]\[5]\[8]\[10]\[13]\[15]
+//!
+//!     Mono rejection is guest software behavior. For example, an original
+//!     monochrome NGP owner reported that Dynamite Slugger ran far enough to
+//!     play music and display a title-specific incompatibility warning.
+//!     Match of the Millennium also has its own warning artwork and messages.
+//!     These paths require the cartridge entry to run. The available evidence
+//!     does not support a universal BIOS reject screen on $10. TopEmu should
+//!     let the selected firmware and cartridge execute the path, without
+//!     using the header as a frontend compatibility gate. \[1]\[5]\[13]\[14]
+//!
+//! 11. **Firmware identities.** Each row was hashed on the uncompressed
+//!     65,536-byte No-Intro payload. Equivalent filenames share one identity.
+//!     Regions below are catalogue labels. Pair the firmware with its
+//!     matching board family. A missing firmware image should be diagnosed
+//!     before launch. The reset and vector-0 targets are ROM observations.
+//!     \[10]\[13]
+//!
+//!     | Model | No-Intro region and variant | SHA-1 | Reset PC | Vector 0 |
+//!     |---|---|---|---|---|
+//!     | NGP | World (En,Ja), Monochrome | `470781ddb614d4eca11e5a3d8a97be0e04314af6` | $FF1DE4 | $FF243E |
+//!     | NGP | Japan, Europe (En,Ja), Monochrome | `470781ddb614d4eca11e5a3d8a97be0e04314af6` | $FF1DE4 | $FF243E |
+//!     | NGP | Japan, Europe (En) | `2f6429b68446536d8b03f35d02f1e98beb6460a0` | $FF1DE8 | $FF2456 |
+//!     | NGP | Japan (En), Beta | `50db9b1c267baf88a0d969dea4f72d92e46cdfaf` | $FF1DD8 | $FF2432 |
+//!     | NGPC | World (En,Ja) | `edc13192054a59be49c6d55f83b70e2510968e86` | $FF204A | $FF27A2 |
+//!
+//! 12. **Raster period and tick grid.** The default terminal-line byte is
+//!     $C6. Lines 0 through $C6 count inclusively, so a frame is 515 × 199
+//!     = 102,485 master clocks and the rate is exactly 6,144,000/102,485 Hz
+//!     (about 59.95 Hz). In ares, VBlank begins at line 152 and the raster
+//!     returns to line 0 after the terminal line. Writing $8006 updates the
+//!     terminal value immediately, clamped to at least 152. It affects
+//!     comparisons at subsequent line boundaries. Lowering it below the
+//!     current line wraps at the next boundary in ares. Mednafen uses the
+//!     value un-clamped and wraps on equality with period + 1. MAME stores
+//!     a reset value at $8007 while running fixed screen geometry. RACE
+//!     chooses a fixed ending line with per-title exceptions. SNK calls
+//!     the frame-rate register privileged. In the first five emulated
+//!     seconds covering cold initialization, Power wake and initial setup,
+//!     none of the four distinct BIOSes wrote $8006 or $8007. This trace
+//!     leaves the reset $C6 in force in the ares model. Cartridge handoff,
+//!     the physical write gate and mid-frame behavior remain U-1335.
+//!     \[5]\[8]\[10]\[11]\[12]\[13]
+//!
+//!     Use 12,288,000 ticks/s as the proposed exact grid. This represents
+//!     the 32.768 kHz RTC crystal candidate and the board clocks as integer
+//!     periods. The RTC figure and divider/oscillator gating need physical
+//!     confirmation (U-1333). ares synthesizes RTC seconds from system
+//!     clocks. MAME uses a one-second timer. Record RTC phase independently
+//!     of CPU gear. \[2]\[5]\[8]\[10]\[16]
+//!
+//!     ```text
+//!     Event                                Ticks
+//!     One master/video clock                   2
+//!     One Z80 / T6W28 clock                    4
+//!     TLCS state, gears 0/1/2/3/4      4/8/16/32/64
+//!     One 48 kHz host audio sample           256
+//!     One 32,768 Hz oscillator period        375
+//!     Raster line                           1030
+//!     Reset frame                         204970
+//!     RTC second                        12288000
+//!     ```
+//!
+//! # Known unknowns
+//!
+//! - U-1324 — Access width, I/O wait phase and decode at region crossings.
+//! - U-1325 — Undriven bus values and absent flash apertures.
+//! - U-1326 — Chip-select fallback, overlap and WAIT wiring.
+//! - U-1327 — Shared-RAM arbitration and same-tick visibility.
+//! - U-1328 — Z80 IRQ decode, NMI strobe depth and INT5 clearance.
+//! - U-1329 — Power input polarity, panel sampling and battery status bits.
+//! - U-1330 — Licence checks and malformed cartridge headers.
+//! - U-1331 — Unnamed BIOS vectors and detailed ABI status encodings.
+//! - U-1332 — Physical power-state completion and RAM retention domains.
+//! - U-1333 — RTC oscillator, clock gating and backup alarm timing.
+//! - U-1334 — K2GE privilege mechanism and foreign-BIOS pairings.
+//! - U-1335 — Terminal-line privilege, range and write timing.
+//!
+//! # References
+//!
+//! 1. SNK, [System Programming Reference Manual](https://neogeopocket.es/articles/desarrollo-docs/system-programming/),
+//!    “NeoGeo Pocket Function Table,” “Memory Map,” “User Program Startup/Shutdown”
+//!    and “System Program Management Area” (official).
+//! 2. SNK, [System Call Reference Manual v1.0](https://neogeopocket.es/articles/desarrollo-docs/system-calls/)
+//!    and [System Library](https://neogeopocket.es/articles/desarrollo-docs/system-library/),
+//!    dispatch and vector definitions (official).
+//! 3. SNK, [System Work Reference Manual v1.0](https://neogeopocket.es/articles/desarrollo-docs/system-work-area/),
+//!    “System Work Definition” (official).
+//! 4. SNK, [Serial Communication Reference Manual v1.0](https://neogeopocket.es/articles/desarrollo-docs/serial-communication/),
+//!    communication vector table and per-call definitions (official).
+//! 5. SNK, [K1GE Technical Reference](https://neogeopocket.es/articles/desarrollo-docs/k1ge-technical-reference/)
+//!    and [K2GE Technical Reference](https://neogeopocket.es/articles/desarrollo-docs/k2ge-technical-reference/),
+//!    especially K2GE §4-7 through §4-9 and §5-3 (official).
+//! 6. [NGPC Technical Data](https://devrs.com/ngp/files/ngpctech.txt),
+//!    22–78, 117–147 (contemporary reverse-engineering notes).
+//! 7. Toshiba, [TMP95C061 data sheet](https://bitsavers.trailing-edge.com/components/toshiba/_dataSheet/TMP95c061-ds.pdf),
+//!    §3.1, §3.3, §3.6 and read/write timing diagrams (official for the MCU family).
+//! 8. [ares](https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/ngp)
+//!    at `99a40a48677075c4b6b120ef69c656fe48fbed98`,
+//!    `ares/ngp/cpu/memory.cpp:28–137,210–339`, `cpu/cpu.cpp:18–109,248–328`,
+//!    `cpu/cpu.hpp:35–44`, `cpu/io.cpp:629–682,1030–1071,1268–1302,1463–1527`,
+//!    `cpu/interrupts.cpp:106–148`, `cpu/timers.cpp:83–87`, `cpu/rtc.cpp:1–45`,
+//!    `cpu/debugger.cpp:21–27,41–169`, `cartridge/cartridge.cpp:19–30,61–69`,
+//!    `kge/kge.cpp:20–25,40–87`, `kge/kge.hpp:166–167`,
+//!    `kge/memory.cpp:84–86,103–118,170–179`, `kge/dac.cpp:16–42,77–91`,
+//!    `system/system.hpp:47`, `system/system.cpp:37–112` and
+//!    `system/controls.cpp:1–36` (reference behavior).
+//! 9. Same ares revision, `ares/ngp/apu/apu.cpp:10–25,33–81` and
+//!    `ares/ngp/apu/memory.cpp:1–43` (reference behavior).
+//! 10. [MAME](https://github.com/mamedev/mame/tree/c94e98df8fa5e863db1cd7eca379200a96936d6a/src/mame/snk)
+//!     at `c94e98df8fa5e863db1cd7eca379200a96936d6a`,
+//!     `src/mame/snk/ngp.cpp:16–27,235–331,560–654,710–742,752–785,804–877,918–927`,
+//!     `src/mame/snk/k1ge.cpp:45–59,64–140,459–466`.
+//! 11. [Mednafen](https://github.com/libretro/mednafen-git/tree/f0ee9d595db68ad5247ba5ac6a8367fdced9c3fc/src/ngp)
+//!     at `f0ee9d595db68ad5247ba5ac6a8367fdced9c3fc`,
+//!     `src/ngp/bios.cpp:189–216`, `biosHLE.cpp:60–630`,
+//!     `mem.cpp:198–241,616–658` and `gfx.cpp:62,112,171,256,350`.
+//! 12. [RACE](https://github.com/libretro/RACE/tree/c660d9ab5aafb47aefff90182ca90d319ad9b077)
+//!     at `c660d9ab5aafb47aefff90182ca90d319ad9b077`, `main.c:120–155,169–215`
+//!     and `tlcs900h.c:7670–7700` (high-level boot and header checks).
+//! 13. No-Intro BIOS payload survey for the SHA-1 values above. Static inspection
+//!     of the reset/vector entries, CS initialization at $FF1E03–$FF1E30
+//!     (mono variants) or $FF2075–$FF2092 (Color), and MODE service at
+//!     $FF17C4–$FF17F2 (Color), mode selection at $FF1CCC–$FF1CF8
+//!     and $FF269B–$FF26B8 (Color), plus header handling at $FF2BE5–$FF2C2E
+//!     (English mono) and $FF31EA–$FF3233 (World Color).
+//!     Dynamic check in headless MAME 0.289 with
+//!     no NVRAM and no cartridge: monitored main-bus writes to $8006–$8007,
+//!     $87E2, $B6 and $6C7A for 300 frames, with Power pressed at frame 90
+//!     and released at 100. This is firmware evidence on an emulator.
+//! 14. [VGMuseum's NGPC warning screen gallery](https://www.vgmuseum.com/features/warn/ngpc.htm)
+//!     and [original NGP owner report](https://smbhax.com/cgi-bin/gdb/n.pl?c=557)
+//!     (observations of title-specific warnings).
+//! 15. [Vidgame.net's NGPC console survey](https://www.vidgame.net/SNK/NGPC.html)
+//!     (single-source report of compatibility palette options).
+//! 16. [Physical NGPC first-boot report](https://pyra-handheld.com/boards/threads/neo-geo-pocket-color.67073/),
+//!     [sub-battery replacement observations](https://livegamedeals.com/2020/04/16/how-to-replace-a-neo-geo-pocket-color-sub-battery/)
+//!     and [NGP/NGPC battery comparison](https://en.wikipedia.org/wiki/Neo_Geo_Pocket#Technical_specifications).
+//! 17. [NGPC Dev Wiki BIOS Reference](https://tixul.github.io/NgpCraft_dev_ref/01_Hardware/BIOS/),
+//!     §10.2–10.3 (single-source disassembly report on status and cable sense).
+//!
+//! Research provenance (S-NGP-SYS, #321): read ares NGP and TLCS-900/H
+//! disassembler source, Mednafen NGP, MAME NGP/K1GE/K2GE, and RACE NGP
+//! source. Also consulted the SNK documents and Toshiba data sheet, and
+//! inspected the hash-identified firmware. This researcher is excluded from
+//! implementing the NGP system component under the clean-room policy.
