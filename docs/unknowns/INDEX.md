@@ -44,6 +44,8 @@ U-2426 through U-2429 were filed from the link-cable section of the [Neo Geo MVS
 
 U-2430 through U-2437 were filed from the [Neo Geo protection spec](../../crates/top-cart/src/neogeo/protection.rs) (issue #843) on 2026-12-17.
 
+U-2449 was filed from the oracle qualification ([`neogeo_oracle.rs`](../../crates/top-content/tests/neogeo_oracle.rs), issue #831) on 2026-12-17; it uses a free number of the protection range.
+
 U-2450 through U-2464 were filed from the Neo Geo MVS specification ([`mvs.rs`](../../crates/top-core/src/neogeo/mvs.rs), [`rtc.rs`](../../crates/top-core/src/neogeo/rtc.rs), [`card.rs`](../../crates/top-core/src/neogeo/card.rs), [`slots.rs`](../../crates/top-core/src/neogeo/slots.rs); issue #845) on 2026-12-17.
 
 | id | system | component | one-line question | impact |
@@ -598,6 +600,7 @@ U-2450 through U-2464 were filed from the Neo Geo MVS specification ([`mvs.rs`](
 | [U-2435](U-2435-neogeo-pro-ct0-security-mode.md) | neogeo | PRO-CT0 security mode details | What does the PRO-CT0 shift register hold at reset, what is on the upper data byte, does it decode the whole window, and does a read clock it? | low — Fatal Fury 2 and Super Sidekicks; MAME pin model |
 | [U-2436](U-2436-neogeo-mslugx-serial-mechanism.md) | neogeo | Metal Slug X serial protection mechanism | How does the Metal Slug X PROG board compute the answer that all references serve by reading 68000 work RAM, and what do byte reads and a reset do? | medium — Metal Slug X; MAME plus a registered hack |
 | [U-2437](U-2437-neogeo-brezzasoft-io.md) | neogeo | BrezzaSoft unclaimed reads and inputs | What do unclaimed reads of the banked window return on the BrezzaSoft cartridges, what is the input at `$2C0000`, and what does a new battery RAM hold? | low — Jockey GP and V-Liner; MAME window, `$2C0000` idle `$0003` |
+| [U-2449](U-2449-neogeo-bios-cartridge-acceptance.md) | neogeo | BIOS cartridge acceptance | Which header bytes and checks make the MVS and AES BIOS call the cartridge entry points, given that the synthetic cartridge with a `NEO-GEO` tag and entry jumps is never started? | medium — the fixture cannot run on the oracle until it is known |
 | [U-2450](U-2450-neogeo-hard-dip-classes.md) | neogeo | Hard DIP classes and BIOS sampling | Which of the eight MVS DIP switches does each BIOS sample only at boot and which does it read while a game runs, what exactly does the freeze switch do, and doe... | medium — frontend DIP changes and movie validity on MVS |
 | [U-2451](U-2451-neogeo-coin-pulse-counters-lockouts.md) | neogeo | Coin pulse width, counters and lockouts | How long must a coin input stay active for each BIOS to count it, what state do the coin lockouts and counters take at power-on and reset, and which coin inputs... | low — coin acceptance timing and cabinet outputs |
 | [U-2452](U-2452-neogeo-backup-ram-layout.md) | neogeo | Backup RAM layout and BIOS migration | Is the backup RAM layout (signature, settings, per-slot records, soft DIPs, game blocks, bookkeeping) the same for every MVS BIOS revision, what lies above offs... | low — debugger views and stored-image migration only |
