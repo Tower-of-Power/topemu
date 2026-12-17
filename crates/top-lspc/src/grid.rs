@@ -6,14 +6,12 @@
 //! those ticks belong to. Every slot label of section 5.2 is a count of master
 //! clocks, so the labels are written once below and scale with the board.
 
-use crate::raster::{DOTS, LINES};
+use crate::raster::{DOTS, LINES, WRAP_DOTS};
 use core::cmp::Ordering;
 use top_time::{DomainId, ForeignDomain, NgcdTimebase, Time};
 
 /// Master clocks per dot (the dot clock is the master divided by four).
 const DOT_CLOCKS: u64 = 4;
-/// Master clocks per field: 384 dots of 4 clocks on 264 lines.
-const FIELD_CLOCKS: u64 = DOT_CLOCKS * DOTS as u64 * LINES as u64;
 /// Label 1,146: sprite and fix output, preparation and the timer reload (68000 cycle 573).
 const LINE_SAMPLE_CLOCKS: u64 = 1_146;
 /// Label 1,424: the readable V counter advances (68000 cycle 712).
@@ -45,11 +43,12 @@ impl BoardGrid {
     /// A board grid of `master` ticks per 24 MHz-class master clock.
     ///
     /// # Panics
-    /// If `master` is zero or so large that a field of ticks overflows `u64`.
+    /// If `master` is zero or so large that the timer wrap (2^32 dots, doubled
+    /// for headroom) or a field of ticks overflows `u64`.
     #[must_use]
     pub const fn new(domain: DomainId, master: u64) -> Self {
         assert!(
-            master != 0 && master <= u64::MAX / (2 * FIELD_CLOCKS),
+            master != 0 && master <= u64::MAX / (2 * WRAP_DOTS * DOT_CLOCKS),
             "master clock ticks out of range"
         );
         Self { domain, master }
@@ -128,7 +127,7 @@ impl BoardGrid {
     /// with another grid takes the general path. Both arms run the same code.
     #[inline]
     pub(crate) fn specialized<R>(self, f: impl FnOnce(Self) -> R) -> R {
-        if self.master == Self::NGCD.master {
+        if self.master == Self::NGCD.master && self.domain as u8 == Self::NGCD.domain as u8 {
             f(Self::NGCD)
         } else {
             f(self)

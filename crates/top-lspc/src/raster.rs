@@ -13,7 +13,8 @@ pub const LINE_SAMPLE: u64 = BoardGrid::NGCD.line_sample();
 /// The readable V advance of the Neo Geo CD grid, in ticks. Other boards read
 /// [`BoardGrid::v_advance`].
 pub const V_ADVANCE: u64 = BoardGrid::NGCD.v_advance();
-const WRAP_DOTS: u64 = 1 << 32;
+/// Dots a zero timer reload takes to expire (2^32).
+pub(crate) const WRAP_DOTS: u64 = 1 << 32;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Raster {
