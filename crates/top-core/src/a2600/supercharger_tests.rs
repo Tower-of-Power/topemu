@@ -209,67 +209,137 @@ fn only_a_supercharger_configuration_takes_a_cassette() {
     ));
 }
 
-/// The real BIOS decodes a cassette: after the first load, the guest unmaps
-/// the BIOS. A multi-load image then advances to its second load when the
-/// guest asks for it.
+/// Page 1 of RAM bank 2: the map byte is (page 1 << 2) | bank 2. The code
+/// runs at $F100, outside $F000-F0FF: every fetch from that page is a read in
+/// $1000-10FF and would replace the held byte.
+const MAP: u8 = 0x06;
+/// Mode 2 with the BIOS powered off.
+const CONTROL: u8 = 0x09;
+const BIOS_SHA1: &str = "cd9d030a59f5bdcc88f1f80a6cc9fc2cd932f7db";
+
+/// The real BIOS, from `TOP_A2600_SUPERCHARGER_BIOS`, after its digest check.
+fn real_bios() -> Option<Box<[u8]>> {
+    use sha1::{Digest, Sha1};
+    let bios =
+        std::fs::read(std::env::var_os("TOP_A2600_SUPERCHARGER_BIOS")?).expect("read the BIOS");
+    assert_eq!(alloc::format!("{:x}", Sha1::digest(&bios)), BIOS_SHA1);
+    Some(bios.into())
+}
+
+/// Run `machine` in tenth-of-a-second steps until the guest has taken the
+/// BIOS out of the upper window, or `limit` ticks. Returns the tick reached.
+fn run_until_bios_unmapped(machine: &mut System<A2600>, mut at: u64, limit: u64) -> Option<u64> {
+    let step = config().ticks_per_second() / 10;
+    while at < limit {
+        at += step;
+        play(machine, at);
+        let [_, upper, ..] = machine.a2600_cartridge().banks();
+        if !matches!(upper.map(|window| window.bank), Some(cart::Bank::Rom(_))) {
+            return Some(at);
+        }
+    }
+    None
+}
+
+/// The real BIOS decodes the first load of a cassette and the guest starts:
+/// the BIOS leaves the upper window within the first load's stretch of tape.
+/// Later loads wait for the game to ask for them, which needs a player, so
+/// the multi-load handoff has its own synthetic test.
 #[test]
 #[ignore = "requires the SHA-1 verified NTSC BIOS in TOP_A2600_SUPERCHARGER_BIOS and a Supercharger image in TOP_A2600_AR_ROM"]
-fn the_real_bios_loads_a_cassette() {
-    use sha1::{Digest, Sha1};
-    let (Some(bios), Some(image)) = (
-        std::env::var_os("TOP_A2600_SUPERCHARGER_BIOS"),
-        std::env::var_os("TOP_A2600_AR_ROM"),
-    ) else {
+fn the_real_bios_boots_the_first_load_of_a_cassette() {
+    let (Some(bios), Some(image)) = (real_bios(), std::env::var_os("TOP_A2600_AR_ROM")) else {
         return;
     };
-    let bios = std::fs::read(bios).expect("read the BIOS");
-    assert_eq!(
-        alloc::format!("{:x}", Sha1::digest(&bios)),
-        "cd9d030a59f5bdcc88f1f80a6cc9fc2cd932f7db"
-    );
     let image = std::fs::read(image).expect("read the Supercharger image");
     let media = TapeMedia::A26(image.into());
     let mut machine =
-        System::<A2600>::a2600_power_on_supercharger(config(), &media, bios.into(), INSTANCE)
-            .unwrap();
-    let loads = machine.a2600_tape_status().unwrap().loads;
+        System::<A2600>::a2600_power_on_supercharger(config(), &media, bios, INSTANCE).unwrap();
+    let tape = machine.a2600_cartridge().tape().unwrap();
+    // The first load ends where the second begins, or with the tape.
+    let first_end = tape.loads().get(1).map_or(tape.len(), |load| load.start);
     let tps = config().ticks_per_second();
-    let mut at = 0;
+    let limit = u64::try_from(u128::from(first_end) * u128::from(tps) / u128::from(tape.rate()))
+        .unwrap()
+        + 2 * tps;
     machine
-        .a2600_submit_input(Time::md(at), Input::Tape(TapeKey::Play))
+        .a2600_submit_input(Time::md(0), Input::Tape(TapeKey::Play))
         .unwrap();
-    for load in 0..loads {
-        // The BIOS lets go of the upper window when the load starts the game.
-        let limit = at + 120 * tps;
-        let mut unmapped = false;
-        while at < limit && !unmapped {
-            at += tps / 10;
-            play(&mut machine, at);
-            let [_, upper, ..] = machine.a2600_cartridge().banks();
-            unmapped = !matches!(upper.map(|window| window.bank), Some(cart::Bank::Rom(_)));
-        }
-        assert!(unmapped, "load {load} did not start within the tape");
-        if load + 1 == loads {
-            break;
-        }
-        // Wait for the guest to ask for the next load, then offer it.
-        let mut last_cues = machine.a2600_tape_status().unwrap().cues;
-        let mut asked = false;
-        while at < limit + 120 * tps && !asked {
-            at += tps / 10;
-            play(&mut machine, at);
-            let status = machine.a2600_tape_status().unwrap();
-            asked = status.cues != last_cues;
-            last_cues = status.cues;
-        }
-        assert!(asked, "the guest never asked for load {}", load + 1);
-        let key = TapeKey::Cue(u8::try_from(load + 1).unwrap());
+    let started = run_until_bios_unmapped(&mut machine, 0, limit);
+    assert!(started.is_some(), "the first load did not start its game");
+}
+
+/// A two-load image of our own whose first load asks the BIOS for the second
+/// and jumps to the loader entry at once. Load 0 runs in RAM bank 2 at $F100
+/// and switches to mode 0 (BIOS up, same lower window) with the usual latch
+/// and $1FF8 read, with ID 1 left in RIOT RAM $FA. Load 1 marks $81.
+#[test]
+#[ignore = "requires the SHA-1 verified NTSC BIOS in TOP_A2600_SUPERCHARGER_BIOS"]
+fn the_real_bios_advances_to_a_second_load() {
+    let Some(bios) = real_bios() else {
+        return;
+    };
+    let first = super::cart::tape::test_program(
+        0,
+        0xf100,
+        CONTROL,
+        MAP,
+        &[
+            0xa9, 0x00, // LDA #0
+            0x85, 0x81, // STA $81: clear the mark load 1 sets
+            0xa9, 0x01, // LDA #1
+            0x85, 0xfa, // STA $FA: the load the guest wants
+            0xa9, 0x00, // LDA #0
+            0x85, 0x80, // STA $80: no delay
+            0xad, 0x00, 0xf0, // LDA $F000: latch $00, mode 0 with the BIOS on
+            0xad, 0xf8, 0xff, // LDA $FFF8: commit the held byte
+            0x4c, 0x00, 0xf8, // JMP $F800: the loader entry
+        ],
+    );
+    let second = super::cart::tape::test_program(
+        1,
+        0xf100,
+        CONTROL,
+        MAP,
+        &[
+            0xa9, 0xa5, // LDA #$A5
+            0x85, 0x81, // STA $81
+            0x4c, 0x04, 0xf1, // JMP $F104
+        ],
+    );
+    let image: Vec<u8> = first.into_iter().chain(second).collect();
+    let media = TapeMedia::A26(image.into());
+    let mut machine =
+        System::<A2600>::a2600_power_on_supercharger(config(), &media, bios, INSTANCE).unwrap();
+    let tps = config().ticks_per_second();
+    machine
+        .a2600_submit_input(Time::md(0), Input::Tape(TapeKey::Play))
+        .unwrap();
+    // The first second of the tape is silence, so no load has arrived at 0.2 s.
+    // Whatever the BIOS counted by then is its own entry at power-on.
+    let mut at = tps / 5;
+    play(&mut machine, at);
+    let before = machine.a2600_tape_status().unwrap().cues;
+    // Load 0 runs its program, which hands back to the loader and asks for 1.
+    let mut asked = false;
+    while at < 12 * tps && !asked {
+        at += tps / 10;
+        play(&mut machine, at);
+        asked = machine.a2600_tape_status().unwrap().cues != before;
+    }
+    assert!(asked, "the guest never asked for load 1");
+    assert_eq!(machine.a2600_tape_status().unwrap().requested_id, 1);
+    // Offer the second load: cue to it (which stops the deck) and play.
+    for key in [TapeKey::Cue(1), TapeKey::Play] {
         machine
             .a2600_submit_input(Time::md(at), Input::Tape(key))
             .unwrap();
-        machine
-            .a2600_submit_input(Time::md(at), Input::Tape(TapeKey::Play))
-            .unwrap();
     }
-    assert_eq!(machine.a2600_tape_status().unwrap().selected, loads - 1);
+    let limit = at + 8 * tps;
+    while at < limit && machine.a2600_peek(0x81) != 0xa5 {
+        at += tps / 10;
+        play(&mut machine, at);
+    }
+    assert_eq!(machine.a2600_peek(0x81), 0xa5, "load 1 did not run");
+    assert_eq!(machine.a2600_tape_status().unwrap().selected, 1);
 }

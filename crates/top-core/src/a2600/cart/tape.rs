@@ -471,6 +471,28 @@ pub(in crate::a2600) fn test_load(id: u8, pages: u8, fill: u8) -> Vec<u8> {
     block
 }
 
+/// A one-page load for tests that carries its own code: the page of `code`
+/// goes where `map` says, the header names `start` and `control`.
+#[cfg(test)]
+pub(in crate::a2600) fn test_program(
+    id: u8,
+    start: u16,
+    control: u8,
+    map: u8,
+    code: &[u8],
+) -> Vec<u8> {
+    let mut block = alloc::vec![0; BLOCK_LEN];
+    block[..code.len()].copy_from_slice(code);
+    block[MAP_AT] = map;
+    let total = sum(&block[..PAGE_LEN]).wrapping_add(map);
+    block[SUM_AT] = CHECKSUM.wrapping_sub(total);
+    let [low, high] = start.to_le_bytes();
+    let header = &mut block[HEADER_AT..HEADER_AT + HEADER_LEN];
+    header.copy_from_slice(&[low, high, control, 1, 0, id, 0x24, 0x02]);
+    header[4] = CHECKSUM.wrapping_sub(sum(header));
+    block
+}
+
 #[cfg(test)]
 mod tests {
     use super::test_load as block;
