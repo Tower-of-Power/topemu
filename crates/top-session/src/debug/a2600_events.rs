@@ -139,6 +139,8 @@ pub(crate) struct Pass {
     lost: u64,
     /// The instruction that issued the last cycle, for the next pass.
     pub(crate) pc: u32,
+    /// The TIA pins after the last cycle of the pass.
+    pins: Option<Pins>,
     /// The console was powered off and on during the pass, which restarts the
     /// beam: the counter this collector was seeded with no longer holds.
     pub(crate) power_cycled: bool,
@@ -293,6 +295,7 @@ impl Capture {
         }
         self.pass.events.retain(|event| event.tick < cut);
         self.pass.pc = self.pc;
+        self.pass.pins = Some(self.beam.pins);
         self.pass
     }
 }
@@ -329,6 +332,9 @@ pub(crate) struct Log {
     gaps: u64,
     /// The instruction that issued the last recorded cycle.
     pub(crate) pc: u32,
+    /// The pins the last pass ended with. A write at the last cycle of a pass
+    /// is still in flight in the TIA at the cut, so the machine cannot say.
+    pub(crate) pins: Option<Pins>,
 }
 
 impl Log {
@@ -340,6 +346,7 @@ impl Log {
             evicted_fields: 0,
             gaps: 0,
             pc: 0,
+            pins: None,
         }
     }
 
@@ -359,6 +366,7 @@ impl Log {
             return;
         }
         self.pc = pass.pc;
+        self.pins = pass.pins;
         if self.partial.as_ref().is_some_and(|field| field.end != from)
             || (self.partial.is_none() && self.fields.back().is_some_and(|field| field.end != from))
         {

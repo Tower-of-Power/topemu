@@ -432,10 +432,11 @@ impl A2600Debugger {
             start,
             position,
             end: system.a2600_line_end(),
-            pins: Pins {
+            // The last pass knows a write that the TIA has not applied yet.
+            pins: self.events.pins.unwrap_or(Pins {
                 vsync: timing.vsync(),
                 blank: timing.vblank_pins() & 2 != 0,
-            },
+            }),
         };
         let capacity = self.events.capacity(cut);
         self.exec.obs.capture = Some(Capture::new(seed, self.events.pc, capacity));
