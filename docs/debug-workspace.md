@@ -114,3 +114,20 @@ the program writes RSYNC, because RSYNC moves the end of the line.
 A stop inside a field keeps the picture and the sound the field produced so far.
 Continuing finishes the same field, with the same picture, the same sound and the
 same state as a run that never stopped.
+
+**Edit, freeze and search.** Pause, then open **Edit & freeze** or **Search**. The editable
+storage is the 128 bytes of RIOT RAM and the cartridge's RAM, when it has any. A bus write
+resolves to RIOT RAM only. The TIA, the RIOT registers and the cartridge window are ports,
+and are refused. A register poke needs a stop on an instruction (a breakpoint, a step or a
+run to cursor): after a read or write stop the CPU is inside the instruction and refuses. A
+poke of `PC` redirects the instruction about to run. Edits mark the session as modified,
+end a recording and leave the cold-boot timeline, so no integrity claim can follow. A
+freeze puts its bytes back at the start of each field. A session with a freeze does not
+run ahead.
+
+**Last writer and the TIA write shadow.** **Track last writer** observes every run and
+keeps, for each byte of RIOT RAM and each TIA register, the instruction that wrote it last.
+The memory view **TIA write shadow** shows the last value written to each of the 64
+registers since tracking began, and **RIOT registers** shows the eight RIOT registers
+without side effects.
+

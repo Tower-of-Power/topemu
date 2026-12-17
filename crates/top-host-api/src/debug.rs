@@ -1302,6 +1302,17 @@ pub trait Probe {
         None
     }
 
+    /// The physical views the editor, the freezes and the search accept, in the order the
+    /// desktop lists them. The default is the Mega Drive family's writable storage, the
+    /// spaces numbered 3 to 8 that exist.
+    fn editable_spaces(&self) -> Vec<AddressSpace> {
+        self.address_spaces()
+            .iter()
+            .map(|&(id, _)| id)
+            .filter(|id| (3..=8).contains(&id.0) && self.memory_len(*id).is_some())
+            .collect()
+    }
+
     /// Sample a writable physical range on native stand-alone MD. A
     /// successful start replaces the previous search and enables refinement.
     ///

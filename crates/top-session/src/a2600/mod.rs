@@ -879,7 +879,7 @@ impl A2600Session {
     /// A timeline change the picture and the votes cannot follow.
     pub(crate) fn restored_timeline(&mut self) {
         self.partial = None;
-        self.debug.timeline_changed();
+        self.debug.timeline_changed(self.system.cut());
         self.pending_attach = None;
         self.digests = None;
         self.last_field = None;
@@ -906,6 +906,7 @@ impl A2600Session {
         self.partial = None;
         self.speculative |= ctl.phase == ExecutionPhase::Speculative;
         apply_cheats(&mut self.system, &self.cheats);
+        self.reassert_freezes();
         self.digests = None;
         self.shown.info = None;
         self.pcm.first = self.system.a2600_audio().next_frame;
@@ -1492,6 +1493,7 @@ impl CoreSession for A2600Session {
             && retained
             && self.claim.is_none()
             && !self.debug_active()
+            && !self.debug.edit.has_freezes()
             && self.run_ahead.is_some_and(|depth| self.predict(depth));
         let this: &'frame Self = self;
         out.video = if !ctl.video || !finished {

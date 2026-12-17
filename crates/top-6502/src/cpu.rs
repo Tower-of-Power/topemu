@@ -97,6 +97,45 @@ impl Registers {
     };
 }
 
+/// A register a debugger can write between instructions.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DebugRegister {
+    Pc,
+    A,
+    X,
+    Y,
+    S,
+    P,
+}
+
+impl DebugRegister {
+    /// The value a poke stores, after the masking the register applies.
+    ///
+    /// # Errors
+    /// `InvalidTarget` when `value` does not fit the register.
+    pub fn masked(self, value: u32) -> Result<u16, DebugPokeError> {
+        let wide = u16::try_from(value).map_err(|_| DebugPokeError::InvalidTarget)?;
+        match self {
+            Self::Pc => Ok(wide),
+            Self::P => u8::try_from(wide)
+                .map(|p| u16::from(p & LIVE))
+                .map_err(|_| DebugPokeError::InvalidTarget),
+            _ => u8::try_from(wide)
+                .map(u16::from)
+                .map_err(|_| DebugPokeError::InvalidTarget),
+        }
+    }
+}
+
+/// Why a register poke was refused. A refusal changes nothing.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DebugPokeError {
+    /// The CPU is not between two instructions.
+    Unavailable,
+    /// The value does not fit the register.
+    InvalidTarget,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Pod)]
 #[repr(u8)]
 enum Phase {
@@ -364,6 +403,62 @@ impl<P: Profile> Cpu<P> {
             && self.state.receipt.is_none()
             && !self.state.reset_low
             && self.state.entry == Entry::None
+    }
+
+    /// Whether the CPU stands between two instructions: the next opcode fetch is
+    /// proposed, or granted and not yet strobed. A debugger may poke the registers
+    /// here. An instruction in flight, an interrupt or reset sequence and a jam are
+    /// outside this state, because their latches derive from the registers.
+    #[must_use]
+    pub fn debug_between_instructions(&self) -> bool {
+        self.state.phase == Phase::Fetch
+            && self.state.entry == Entry::None
+            && !self.state.reset_low
+            && !self.state.reset_pending
+    }
+
+    /// The value of one register as a debugger sees it.
+    #[must_use]
+    pub fn debug_register(&self, register: DebugRegister) -> u16 {
+        let r = self.state.registers;
+        match register {
+            DebugRegister::Pc => r.pc,
+            DebugRegister::A => u16::from(r.a),
+            DebugRegister::X => u16::from(r.x),
+            DebugRegister::Y => u16::from(r.y),
+            DebugRegister::S => u16::from(r.s),
+            DebugRegister::P => u16::from(r.p),
+        }
+    }
+
+    /// Write one register between instructions. `P` keeps only the six live
+    /// flags, as a pull from the stack does. The opcode fetch, proposed or
+    /// granted, reads its address from `PC` when it strobes, so a `PC` poke
+    /// redirects it.
+    ///
+    /// # Errors
+    /// `Unavailable` unless [`Self::debug_between_instructions`], and
+    /// `InvalidTarget` for a value wider than the register. Nothing changes on error.
+    pub fn debug_poke(
+        &mut self,
+        register: DebugRegister,
+        value: u32,
+    ) -> Result<(), DebugPokeError> {
+        let wide = u16::try_from(value).map_err(|_| DebugPokeError::InvalidTarget)?;
+        let narrow = || u8::try_from(wide).map_err(|_| DebugPokeError::InvalidTarget);
+        if !self.debug_between_instructions() {
+            return Err(DebugPokeError::Unavailable);
+        }
+        let r = &mut self.state.registers;
+        match register {
+            DebugRegister::Pc => r.pc = wide,
+            DebugRegister::A => r.a = narrow()?,
+            DebugRegister::X => r.x = narrow()?,
+            DebugRegister::Y => r.y = narrow()?,
+            DebugRegister::S => r.s = narrow()?,
+            DebugRegister::P => r.p = narrow()? & LIVE,
+        }
+        Ok(())
     }
 
     #[must_use]

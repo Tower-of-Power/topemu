@@ -11,7 +11,7 @@ use top_host_api::{
 };
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
-enum Panel {
+pub(super) enum Panel {
     #[default]
     Cpu,
     Search,
@@ -47,9 +47,37 @@ pub(super) enum Data {
     Gdb,
 }
 
+/// The panels a session offers. The Mega Drive family has all of them. Another machine
+/// offers the panels its probe answers for, which is what keeps a panel without data off
+/// the selector.
+pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
+    if probe.dma_fifo_tracking().is_some() {
+        return vec![
+            Panel::Cpu,
+            Panel::Edits,
+            Panel::Search,
+            Panel::Trace,
+            Panel::Cdl,
+            Panel::Dma,
+            Panel::Bus,
+            Panel::Raster,
+            Panel::Audio,
+            Panel::Profile,
+            Panel::Gdb,
+        ];
+    }
+    let mut panels = vec![Panel::Cpu];
+    if probe.mutation_transcript().is_some() {
+        panels.extend([Panel::Edits, Panel::Search]);
+    }
+    panels
+}
+
 impl Request {
     pub(super) fn capture(self, probe: &dyn Probe) -> Option<Data> {
-        probe.dma_fifo_tracking()?;
+        if probe.dma_fifo_tracking().is_none() && !panels(probe).contains(&self.panel) {
+            return None;
+        }
         Some(match self.panel {
             Panel::Cpu => Data::Cpu,
             Panel::Search => Data::Search(
@@ -82,6 +110,8 @@ impl Request {
 #[derive(Default)]
 pub(super) struct Tools {
     panel: Panel,
+    /// The panels the session supports, as the last view reported them.
+    panels: Vec<Panel>,
     data: Option<Data>,
     hardware: Hardware,
     hot_pcs: bool,
@@ -96,6 +126,7 @@ impl Debugger {
     /// Move the requested data out of the incoming view without cloning histories.
     pub fn accept_tools(&mut self, view: &mut View) {
         self.tools.data = view.tools.take();
+        self.tools.panels = core::mem::take(&mut view.tool_panels);
     }
 
     pub fn clear_tools(&mut self) {
@@ -122,6 +153,9 @@ impl Tools {
         if self.data.is_none() {
             return false;
         }
+        if !self.panels.contains(&self.panel) {
+            self.panel = Panel::Cpu;
+        }
         ui.horizontal_wrapped(|ui| {
             for (panel, name) in [
                 (Panel::Cpu, "CPU"),
@@ -136,7 +170,9 @@ impl Tools {
                 (Panel::Profile, "Profiler"),
                 (Panel::Gdb, "GDB"),
             ] {
-                ui.selectable_value(&mut self.panel, panel, name);
+                if self.panels.contains(&panel) {
+                    ui.selectable_value(&mut self.panel, panel, name);
+                }
             }
         });
         self.panel != Panel::Cpu
