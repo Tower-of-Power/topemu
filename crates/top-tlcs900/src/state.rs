@@ -132,6 +132,17 @@ pub struct Descriptor {
     pub external: bool,
 }
 impl Descriptor {
+    /// TMP95C061 programmed wait code (CPU §7).
+    #[must_use]
+    pub const fn external(wide: bool, code: u8) -> Self {
+        let (waits, external) = super::timing::waits(code);
+        Self {
+            wide,
+            waits,
+            external,
+        }
+    }
+
     /// Local I/O timing, including synchronization at ALE rise (CPU §7).
     #[must_use]
     pub const fn io(clk_high: bool) -> Self {
@@ -207,7 +218,27 @@ pub struct Request {
     #[id(12)]
     pub states: u16,
 }
+/// ADR-0019 grid ticks per local state. Codes 5–7 are provisional (U-1306).
+#[must_use]
+pub const fn period(gear: u8) -> u64 {
+    4 << (gear & 7)
+}
+
 impl Request {
+    /// Earliest completion, before external WAIT holds.
+    #[must_use]
+    pub fn end(self) -> u64 {
+        self.start
+            .saturating_add(u64::from(self.states) * period(self.gear))
+    }
+
+    pub(crate) fn valid_end(self, end: u64) -> bool {
+        end >= self.end()
+            && end > self.start
+            && (end - self.start) % period(self.gear) == 0
+            && (end == self.end() || self.descriptor.external)
+    }
+
     pub const IDLE: Self = Self {
         sequence: 0,
         start: 0,
@@ -232,6 +263,7 @@ pub enum Position {
     InCycle = 2,
     Finish = 3,
     Commit = 4,
+    Wait = 5,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Pod)]
@@ -384,6 +416,16 @@ impl Decode {
     }
 }
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Pod)]
+#[repr(u8)]
+pub(crate) enum Boundary {
+    Running = 0,
+    Dma = 1,
+    AfterDma = 2,
+    Gated = 3,
+    Restart = 4,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Pod)]
 pub struct Scalars {
     #[id(1)]
     pub(crate) regs: Registers,
@@ -413,6 +455,16 @@ pub struct Scalars {
     pub(crate) edge: u64,
     #[id(14)]
     pub(crate) accepted: Offer,
+    #[id(15)]
+    pub(crate) anchor: u64,
+    #[id(16)]
+    pub(crate) boundary: Boundary,
+    #[id(17)]
+    pub(crate) resume_at: u64,
+    #[id(18)]
+    pub(crate) selected: Offer,
+    #[id(19)]
+    pub(crate) int0: bool,
 }
 impl Scalars {
     pub const COLD: Self = Self {
@@ -425,11 +477,16 @@ impl Scalars {
         cycle: Cycle::EMPTY,
         time: 0,
         sequence: 0,
-        gear: 0,
+        gear: 4,
         halted: false,
         candidate: Offer::NONE,
         edge: 0,
         accepted: Offer::NONE,
+        anchor: 0,
+        boundary: Boundary::Running,
+        resume_at: 0,
+        selected: Offer::NONE,
+        int0: false,
     };
 }
 
@@ -470,8 +527,37 @@ impl Cpu {
     pub fn position(&self) -> Position {
         self.0.cycle.position
     }
+    /// Change at a committed boundary or stage the new rate until the
+    /// already issued beat commits. Rewriting the rate preserves phase.
     pub fn set_gear(&mut self, gear: u8) {
-        self.0.gear = gear.min(4);
+        let s = &mut self.0;
+        if s.gear != gear & 7 {
+            s.gear = gear & 7;
+            if s.cycle.position == Position::Ready {
+                s.anchor = s.time;
+            }
+        }
+    }
+    #[must_use]
+    pub fn anchor(&self) -> u64 {
+        self.0.anchor
+    }
+    #[must_use]
+    pub fn gear(&self) -> u8 {
+        self.0.gear
+    }
+
+    /// Initialize an instruction boundary with a known FIFO, head first.
+    /// # Errors
+    /// More than four queued bytes cannot be represented.
+    pub fn queued(regs: Registers, bytes: &[u8]) -> Result<Self, StateError> {
+        let mut cpu = Self::new(regs);
+        let Some(slots) = cpu.0.queue.get_mut(..bytes.len()) else {
+            return Err(StateError::InvalidScalar);
+        };
+        slots.copy_from_slice(bytes);
+        cpu.0.count = bytes.len() as u8;
+        Ok(cpu)
     }
     #[must_use]
     pub fn continuation(&self) -> Continuation {
@@ -489,6 +575,87 @@ impl Cpu {
     }
 }
 impl Scalars {
+    fn validate_cycle(&self) -> Result<(), StateError> {
+        let cycle = &self.cycle;
+        let transfer = &self.transfer;
+        if cycle.position != Position::Ready {
+            let starting = matches!(cycle.position, Position::Start | Position::Wait);
+            if starting && (cycle.end != 0 || cycle.inline)
+                || cycle.position == Position::Wait && !cycle.req.descriptor.external
+                || !starting && !cycle.req.valid_end(cycle.end)
+                || cycle.position == Position::Finish && cycle.inline
+                || cycle.sampled && self.edge != self.sample_edge()
+            {
+                return Err(StateError::InvalidScalar);
+            }
+            let mut check = *self;
+            check.gear = cycle.req.gear;
+            check.issue();
+            if check.cycle.req != cycle.req
+                || check.cycle.sample_due != cycle.sample_due
+                || cycle.sampled
+                    != (matches!(cycle.position, Position::Finish | Position::Commit)
+                        && cycle.sample_due)
+            {
+                return Err(StateError::InvalidScalar);
+            }
+        }
+        if cycle.position != Position::Ready
+            && (cycle.req.sequence != self.sequence
+                || cycle.req.start != self.time
+                || cycle.req.states == 0
+                || cycle.req.offset != transfer.offset
+                || transfer.offset + cycle.req.bytes > transfer.len
+                || cycle.req.kind != Kind::Idle && cycle.req.bytes == 0
+                || !matches!(cycle.position, Position::Start | Position::Wait)
+                    && cycle.end <= self.time)
+        {
+            return Err(StateError::InvalidScalar);
+        }
+        Ok(())
+    }
+    fn valid_selection(&self) -> bool {
+        let d = &self.decode;
+        // The occurrence lives from dispatch through the last stack
+        // commit. Acknowledgement precedes the first vector request.
+        if (3..=7).contains(&d.entry) {
+            if !(1..=7).contains(&d.level) {
+                return false;
+            }
+            if d.step < 3 || d.step == 3 && self.transfer.len == 0 {
+                return !self.selected.dma
+                    && self.selected.level == d.level
+                    && self.selected.vector == d.vector;
+            }
+        }
+        self.selected == Offer::NONE
+    }
+    fn valid_clock(&self) -> bool {
+        let active = if self.cycle.position == Position::Ready {
+            self.gear
+        } else {
+            self.cycle.req.gear
+        };
+        if self.gear > 7
+            || self.anchor > self.time
+            || (self.time - self.anchor) % period(active) != 0
+            || self.boundary != Boundary::Running
+                && (self.transfer.len != 0 || self.decode.entry != 0)
+            || (self.boundary == Boundary::Dma) != self.accepted.dma
+        {
+            return false;
+        }
+        match self.boundary {
+            Boundary::AfterDma => self.next_edge(self.time, self.halted) == Some(self.resume_at),
+            Boundary::Restart => {
+                self.halted
+                    && self.resume_at > self.time
+                    && (self.resume_at - self.anchor) % period(self.gear) == 0
+            }
+            Boundary::Gated => self.halted && self.resume_at == 0,
+            _ => self.resume_at == 0,
+        }
+    }
     fn key(&self) -> Continuation {
         let d = &self.decode;
         let (form, digest, segment, step) = if d.entry != 0 {
@@ -498,6 +665,8 @@ impl Scalars {
                 if d.entry == 8 { 3 } else { 2 },
                 d.step,
             )
+        } else if self.halted && !d.executing {
+            (135, tables::ENTRIES[7].1, 3, 0)
         } else if d.executing {
             let p = d.prefix();
             let first = lookup(p, d.bytes[usize::from(p.bytes)]).map_or(0, |e| e.0);
@@ -523,7 +692,7 @@ impl Stateful for Cpu {
     type Scalars = Scalars;
     type Config = ();
     const CHUNK: [u8; 4] = *b"T9H ";
-    const VERSION: u16 = 1;
+    const VERSION: u16 = 2;
     fn config(&self) -> &() {
         &()
     }
@@ -540,7 +709,8 @@ impl Stateful for Cpu {
         if state.count > 4
             || state.regs.f_alt & 0x28 != 0
             || state.unknown >> state.count != 0
-            || state.gear > 4
+            || !state.valid_clock()
+            || !state.valid_selection()
             || decode.len > 9
             || usize::from(decode.prefix) >= tables::PREFIXES.len()
             || decode.entry > 8
@@ -555,7 +725,7 @@ impl Stateful for Cpu {
                 && transfer.budget == 0
             || transfer.kind == Kind::Refill && state.count + transfer.len - transfer.offset > 4
             || cycle.req.bytes > 2
-            || cycle.req.gear > 4
+            || cycle.req.gear > 7
             || state.regs.sr & 0x8c28 != 0x8800
         {
             return Err(StateError::InvalidScalar);
@@ -599,39 +769,7 @@ impl Stateful for Cpu {
         {
             return Err(StateError::InvalidScalar);
         }
-        if cycle.position != Position::Ready {
-            if cycle.position == Position::Start && (cycle.end != 0 || cycle.inline)
-                || cycle.position != Position::Start
-                    && cycle.end.saturating_sub(state.time) < u64::from(cycle.req.states)
-                || cycle.position == Position::Finish && cycle.inline
-                || cycle.sampled && state.edge != cycle.end.saturating_sub(1)
-            {
-                return Err(StateError::InvalidScalar);
-            }
-            let mut check = *state;
-            check.gear = cycle.req.gear;
-            check.issue();
-            if check.cycle.req != cycle.req
-                || check.cycle.sample_due != cycle.sample_due
-                || cycle.sampled
-                    != (matches!(cycle.position, Position::Finish | Position::Commit)
-                        && cycle.sample_due)
-            {
-                return Err(StateError::InvalidScalar);
-            }
-        }
-        if cycle.position != Position::Ready
-            && (cycle.req.sequence != state.sequence
-                || cycle.req.start != state.time
-                || cycle.req.states == 0
-                || cycle.req.offset != transfer.offset
-                || transfer.offset + cycle.req.bytes > transfer.len
-                || cycle.req.kind != Kind::Idle && cycle.req.bytes == 0
-                || cycle.position != Position::Start && cycle.end <= state.time)
-        {
-            return Err(StateError::InvalidScalar);
-        }
-        Ok(())
+        state.validate_cycle()
     }
     fn blocks<F: FnMut(&MemBlock)>(&self, _: F) {}
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, _: F) {}
@@ -641,7 +779,12 @@ use top_state::file::{CpuFile, Error, FileMachine, Key, Schema, Visitor};
 
 impl CpuFile for Scalars {
     fn has_continuation(&self) -> bool {
-        self.decode.entry != 0 || self.decode.len != 0 || self.transfer.len != 0
+        self.decode.entry != 0
+            || self.decode.len != 0
+            || self.transfer.len != 0
+            || self.halted
+            || self.boundary != Boundary::Running
+            || self.accepted != Offer::NONE
     }
     fn indices(&self) -> (u16, u16) {
         (0, u16::from(self.decode.step))

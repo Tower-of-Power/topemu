@@ -20,4 +20,4 @@ Trace code and data selects for aligned and odd loops containing NOP, MULA, LDX,
 
 ## Current implementation choice
 
-Spec only. The first opcode miss adds a full beat. Charge later demand reads against the next internal window of the same instruction before offering speculative refill (§8). This is a reproducible ordering convention. Treat any physical trace comparison as provisional.
+CPU2 (#329). The first opcode miss adds a full beat. Charge later demand reads against the next internal window of the same instruction before offering speculative refill (§8). This is a reproducible ordering convention. Treat any physical trace comparison as provisional.

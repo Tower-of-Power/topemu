@@ -2,8 +2,8 @@
 //! Bounded local-state engine. A transfer owns one descriptor snapshot.
 //! Only the positive-duration part crosses the public bus interface.
 use super::{
-    Act, Cpu, Cycle, Decode, Descriptor, Kind, MASK, Offer, Op, Operand, Path, Position, Request,
-    Scalars, Transfer, tables,
+    Act, Boundary, Cpu, Cycle, Decode, Descriptor, Kind, MASK, Offer, Op, Operand, Path, Position,
+    Request, Scalars, Transfer, period, tables, timing,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -27,6 +27,15 @@ pub trait Bus {
     fn finish(&mut self, req: Request, end: u64, limit: u64) -> Option<Data>;
     /// Non-consuming snapshot. Only the selected retirement can accept it.
     fn sample(&mut self, edge: u64) -> Offer;
+    /// Independent wake pin when INT0 is masked or routed elsewhere.
+    fn int0_wake(&self, _edge: u64) -> bool {
+        false
+    }
+    /// Resolve and acknowledge this occurrence once, before the first
+    /// vector beat. A withdrawn request maps to $28 (U-1301).
+    fn acknowledge(&mut self, selected: Offer, _tick: u64) -> u8 {
+        selected.vector
+    }
     fn bound(&self) -> u64 {
         u64::MAX
     }
@@ -42,6 +51,7 @@ pub enum Stop {
     Element,
     Entry,
     Standby,
+    Boundary,
 }
 
 impl Cpu {
@@ -54,6 +64,11 @@ impl Cpu {
             regs: s.regs,
             time: s.time,
             gear: s.gear,
+            anchor: if s.cycle.position != Position::Ready && s.gear != s.cycle.req.gear {
+                s.time
+            } else {
+                s.anchor
+            },
             sequence: s.sequence,
             decode: Decode {
                 entry: 2,
@@ -62,8 +77,44 @@ impl Cpu {
             ..Scalars::COLD
         };
     }
-    pub fn wake(&mut self) {
-        self.0.halted = false;
+    /// MCU enters IDLE or STOP at the HALT retirement boundary.
+    pub fn gate(&mut self) -> bool {
+        let s = &mut self.0;
+        if !s.halted || s.boundary != Boundary::Running || s.decode.entry != 0 || s.decode.executing
+        {
+            return false;
+        }
+        s.boundary = Boundary::Gated;
+        true
+    }
+    /// Supply the asynchronous wake tick plus any MCU warm-up delay.
+    pub fn restart_after(&mut self, deadline: u64) -> bool {
+        let s = &mut self.0;
+        if s.boundary != Boundary::Gated || deadline < s.time {
+            return false;
+        }
+        let Some(edge) = s.next_edge(deadline, false) else {
+            return false;
+        };
+        s.resume_at = edge;
+        s.boundary = Boundary::Restart;
+        true
+    }
+    /// No CPU starts or polls while the composition owns the DMA unit.
+    /// Return its last effect tick on the same divider grid.
+    pub fn dma_complete(&mut self, end: u64) -> bool {
+        let s = &mut self.0;
+        if s.boundary != Boundary::Dma || end <= s.time || (end - s.anchor) % period(s.gear) != 0 {
+            return false;
+        }
+        let Some(edge) = s.next_edge(end, s.halted) else {
+            return false;
+        };
+        s.time = end;
+        s.resume_at = edge;
+        s.boundary = Boundary::AfterDma;
+        s.accepted = Offer::NONE;
+        true
     }
     #[must_use]
     pub fn poll(&self) -> (u64, Offer) {
@@ -73,7 +124,7 @@ impl Cpu {
     pub fn accepted(&self) -> Offer {
         self.0.accepted
     }
-    /// Advance one resumable transition, with an exclusive local-state limit.
+    /// Advance one resumable transition, with an exclusive ADR-0019 tick limit.
     pub fn advance(&mut self, bus: &mut impl Bus, limit: u64) -> Stop {
         let s = &mut self.0;
         let limit = limit.min(bus.bound());
@@ -83,6 +134,31 @@ impl Cpu {
         if s.time >= limit {
             return Stop::Bound;
         }
+        match s.boundary {
+            Boundary::Gated | Boundary::Dma => return Stop::Pending,
+            Boundary::AfterDma | Boundary::Restart => {
+                if s.resume_at >= limit {
+                    return Stop::Bound;
+                }
+                let restart = s.boundary == Boundary::Restart;
+                s.time = core::mem::take(&mut s.resume_at);
+                s.boundary = Boundary::Running;
+                s.capture(bus, s.time);
+                if restart {
+                    s.halted = false;
+                }
+                let repeat = s.decode.executing;
+                if s.accept(false) && repeat {
+                    s.redirect(s.decode.start);
+                    s.decode = Decode {
+                        start: s.regs.pc,
+                        ..Decode::EMPTY
+                    };
+                }
+                return Stop::Boundary;
+            }
+            Boundary::Running => {}
+        }
         if s.transfer.len != 0 {
             return s.issue();
         }
@@ -90,6 +166,9 @@ impl Cpu {
             if s.halted {
                 s.accepted = Offer::NONE;
                 s.decode.entry = 8;
+                // Start on either half of CLK. The first rise is strictly
+                // after retirement, even if retirement was itself a rise.
+                s.decode.step = u8::from((s.time - s.anchor) % (2 * period(s.gear)) != 0);
             } else {
                 return s.fetch(bus);
             }
@@ -108,25 +187,48 @@ impl Cpu {
 }
 
 impl Scalars {
+    pub(super) fn next_edge(&self, after: u64, rising: bool) -> Option<u64> {
+        let stride = period(self.gear) << u8::from(rising);
+        after.checked_add(stride - (after - self.anchor) % stride)
+    }
+    pub(super) fn sample_edge(&self) -> u64 {
+        if self.decode.entry == 8 {
+            self.cycle.end
+        } else {
+            self.cycle.end.saturating_sub(period(self.cycle.req.gear))
+        }
+    }
+    fn capture(&mut self, bus: &mut impl Bus, edge: u64) {
+        self.edge = edge;
+        self.int0 = bus.int0_wake(edge);
+        self.candidate = bus.sample(edge);
+    }
     fn clock(&mut self, bus: &mut impl Bus, limit: u64) -> Stop {
         let c = &mut self.cycle;
         match c.position {
-            Position::Start => {
+            Position::Start | Position::Wait => {
                 if self.time >= limit {
                     return Stop::Bound;
                 }
                 let grant = if c.req.kind == Kind::Idle {
                     Grant::Done {
-                        end: self.time.saturating_add(u64::from(c.req.states)),
+                        end: c.req.end(),
                         data: Data::default(),
                     }
                 } else {
                     bus.start(c.req, limit)
                 };
                 match grant {
-                    Grant::Open | Grant::Posted => return Stop::Pending,
+                    Grant::Posted => return Stop::Pending,
+                    Grant::Open => {
+                        if !c.req.descriptor.external {
+                            return Stop::InvalidTiming;
+                        }
+                        c.position = Position::Wait;
+                        return Stop::Pending;
+                    }
                     Grant::Granted { end } | Grant::Done { end, .. } => {
-                        if end <= self.time || end - self.time < u64::from(c.req.states) {
+                        if !c.req.valid_end(end) {
                             return Stop::InvalidTiming;
                         }
                         c.end = end;
@@ -141,14 +243,14 @@ impl Scalars {
             }
             Position::InCycle => {
                 if c.sample_due {
-                    if c.end > limit {
+                    let edge = self.sample_edge();
+                    if edge >= limit {
                         return Stop::Bound;
                     }
-                    self.edge = c.end - 1;
-                    self.candidate = bus.sample(self.edge);
-                    c.sampled = true;
+                    self.capture(bus, edge);
+                    self.cycle.sampled = true;
                 }
-                c.position = if c.inline {
+                self.cycle.position = if self.cycle.inline {
                     Position::Commit
                 } else {
                     Position::Finish
@@ -204,8 +306,7 @@ impl Scalars {
         self.transfer = t;
     }
     fn window(&mut self, bus: &impl Bus, states: u8) {
-        let remaining = u16::from(states).saturating_sub(self.decode.debt);
-        self.decode.debt = 0;
+        let remaining = timing::window(states, &mut self.decode.debt);
         if remaining != 0 {
             self.begin(
                 bus,
@@ -233,34 +334,19 @@ impl Scalars {
         if d.entry != 0 || !d.executing || d.instruction().is_some_and(|i| i.form.act == Act::Swi) {
             return false;
         }
-        d.program()
-            .iter()
-            .skip(usize::from(d.step) + 1)
-            .all(|op| matches!(op, Op::Halt | Op::Redirect))
+        timing::final_step(d.program(), usize::from(d.step))
     }
     pub(super) fn issue(&mut self) -> Stop {
         let t = self.transfer;
         let address = (t.base + u32::from(t.offset)) & MASK;
         let desc = t.descriptors[usize::from(t.offset)];
         let quote = 2 + u16::from(desc.waits);
-        let idle =
-            t.kind == Kind::Idle || t.kind == Kind::Refill && (self.count > 2 || quote > t.budget);
-        let word = desc.wide && address & 1 == 0 && t.len - t.offset >= 2;
-        let bytes = if idle {
-            0
-        } else if word {
-            2
+        let idle = t.kind == Kind::Idle
+            || t.kind == Kind::Refill && !timing::refill(self.count, t.budget, quote);
+        let (bytes, lanes) = if idle {
+            (0, 0)
         } else {
-            1
-        };
-        let lanes = if idle {
-            0
-        } else if word {
-            3
-        } else if desc.wide && address & 1 != 0 {
-            2
-        } else {
-            1
+            timing::beat(address, t.len - t.offset, desc.wide)
         };
         let req = Request {
             sequence: self.sequence,
@@ -274,7 +360,7 @@ impl Scalars {
             descriptor: desc,
             write: t.write,
             value: if t.write {
-                (t.data >> (8 * t.offset)) as u16 & if word { 65535 } else { 255 }
+                (t.data >> (8 * t.offset)) as u16 & if bytes == 2 { 65535 } else { 255 }
             } else {
                 0
             },
@@ -290,19 +376,14 @@ impl Scalars {
         // the candidate until another timed step supersedes it.
         let sample_due = if t.kind == Kind::Demand {
             let d = &self.decode;
-            // Do not sample mid-prefix. A suffix can itself finish
-            // decoding, or a wide demand can bring the last inline byte.
-            if d.len == 0
-                || d.len < d.prefix().bytes
-                || (d.len == 1 && tables::LEAD[usize::from(d.bytes[0])] == 255)
-            {
-                false
-            } else if d.len == d.prefix().bytes {
-                true
-            } else {
-                d.instruction()
-                    .is_some_and(|i| d.len + bytes >= i.prefix.bytes + 1 + i.form.inline)
-            }
+            let unresolved = d.len == 1 && tables::LEAD[usize::from(d.bytes[0])] == 255;
+            !unresolved
+                && timing::candidate(
+                    d.len,
+                    d.prefix().bytes,
+                    d.instruction().map_or(0, |i| i.form.inline),
+                    bytes,
+                )
         } else {
             last && self.final_op()
         };
@@ -318,6 +399,9 @@ impl Scalars {
         let c = core::mem::replace(&mut self.cycle, Cycle::EMPTY);
         let req = c.req;
         self.time = c.end;
+        if req.gear != self.gear {
+            self.anchor = c.end;
+        }
         self.sequence = self.sequence.wrapping_add(1);
         let t = &mut self.transfer;
         match req.kind {
@@ -421,6 +505,7 @@ impl Scalars {
                     (false, true) => 6,
                     (true, false) => 7,
                 };
+                self.selected = a;
                 d.level = a.level;
                 d.vector = a.vector;
                 self.accepted = Offer::NONE;
@@ -493,7 +578,34 @@ impl Scalars {
         self.count = 0;
         self.unknown = 0;
     }
-    fn execute(&mut self, bus: &impl Bus) -> Stop {
+    fn vector(&mut self, bus: &mut impl Bus, op: Op) {
+        let d = &self.decode;
+
+        let vector = if d.level == 0 {
+            d.vector
+        } else {
+            let offer = core::mem::replace(&mut self.selected, Offer::NONE);
+            bus.acknowledge(offer, self.time)
+        };
+        let addr = 0x00ff_ff00 + u32::from(vector);
+        if op == Op::Vector {
+            self.regs.intnest = self.regs.intnest.wrapping_add(1);
+            if d.level != 0 {
+                self.regs.sr =
+                    (self.regs.sr & !0x7000) | (u16::from(d.level.saturating_add(1).min(7)) << 12);
+            }
+        }
+        self.begin(
+            bus,
+            Kind::Vector,
+            addr,
+            if op == Op::Reset { 3 } else { 4 },
+            false,
+            0,
+            0,
+        );
+    }
+    fn execute(&mut self, bus: &mut impl Bus) -> Stop {
         let d = &self.decode;
         let Some(&op) = d.program().get(usize::from(d.step)) else {
             return self.retire();
@@ -546,25 +658,7 @@ impl Scalars {
                 0,
                 0,
             ),
-            Op::Vector | Op::Reset => {
-                let addr = 0x00ff_ff00 + u32::from(d.vector);
-                if op == Op::Vector {
-                    self.regs.intnest = self.regs.intnest.wrapping_add(1);
-                    if d.level != 0 {
-                        self.regs.sr = (self.regs.sr & !0x7000)
-                            | (u16::from(d.level.saturating_add(1).min(7)) << 12);
-                    }
-                }
-                self.begin(
-                    bus,
-                    Kind::Vector,
-                    addr,
-                    if op == Op::Reset { 3 } else { 4 },
-                    false,
-                    0,
-                    0,
-                );
-            }
+            Op::Vector | Op::Reset => self.vector(bus, op),
             _ => {
                 let push = matches!(op, Op::Push(_) | Op::PushPc | Op::PushSr);
                 let n = match op {
@@ -593,6 +687,31 @@ impl Scalars {
         }
         Stop::Progress
     }
+    fn accept(&mut self, defer: bool) -> bool {
+        let offer = self.candidate;
+        let iff = ((self.regs.sr >> 12) & 7) as u8;
+        let eligible = if offer.dma {
+            iff <= 6
+        } else {
+            (1..=7).contains(&offer.level) && offer.level >= iff
+        };
+        self.accepted = Offer::NONE;
+        if defer {
+            return false;
+        }
+        if eligible {
+            self.accepted = core::mem::replace(&mut self.candidate, Offer::NONE);
+            if offer.dma {
+                self.boundary = Boundary::Dma;
+                return false;
+            }
+        }
+        if eligible || self.int0 || (!offer.dma && offer.vector == 0x28) {
+            self.halted = false;
+        }
+        eligible
+    }
+
     fn retire(&mut self) -> Stop {
         self.apply();
         let d = &self.decode;
@@ -604,22 +723,9 @@ impl Scalars {
             return Stop::Progress;
         }
         let defer = entry || i.is_some_and(|i| i.form.act == Act::Swi);
-        let offer = self.candidate;
-        let interrupt = !defer
-            && offer.level > 0
-            && offer.level >= ((self.regs.sr >> 12) & 7) as u8
-            && !offer.dma;
-        self.accepted = if interrupt || (!defer && offer.dma) {
-            self.candidate = Offer::NONE;
-            offer
-        } else {
-            Offer::NONE
-        };
-        if interrupt {
-            self.halted = false;
-            if repeat {
-                self.redirect(d.start);
-            }
+        let interrupt = self.accept(defer);
+        if interrupt && repeat {
+            self.redirect(self.decode.start);
         }
         let d = &mut self.decode;
         if repeat && !interrupt {

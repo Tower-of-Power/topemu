@@ -20,4 +20,4 @@ Count a register-only loop between display edges at gears 0 through 4. Capture t
 
 ## Current implementation choice
 
-Spec only. Use §7 input-clock scaling and gear latched per beat (single-source ares for the scale and reset value). The MCU supplies current gear.
+CPU2 (#329). Use §7 input-clock scaling and gear latched per beat (single-source ares for the scale and reset value). Use the ADR-0019 grid and anchor each new rate at the end of the last span charged at the old rate. The board supplies gear changes at the write strobe.

@@ -20,4 +20,4 @@ Trace a read-counting source with BC=0,1,2. Force an IRQ on each element of LDIR
 
 ## Current implementation choice
 
-Spec only. Poll once per completed element, restart at the opcode on continuation, omit an extra read. Follow §5 pointer order and allow BC to alias the address register.
+CPU2 (#329). Poll once per completed element, restart at the opcode on continuation, omit an extra read. Follow §5 pointer order and allow BC to alias the address register.

@@ -72,3 +72,33 @@ observation is single-source. For these eight pinned IDs require that
 the producer supplies the set bit and that the core differs by exactly
 0400h. Compare all flags and the bank independently. A producer change
 requires a new manifest and reconsideration of this entry.
+
+### T9-003 — Cold instruction lookahead (accepted for CPU2, #329)
+
+All 256 MAME seed IDs above, suffixes 00–15, start at 004100h. The same
+manifest, invocation and three modes apply. Every ordered MAME trace
+reads the instruction and **three more sequential bytes** before any data
+taps. The manual suite has no bus trace. CPU2 follows the bounded refill
+windows in [CPU §§7–8](../../crates/top-tlcs900/src/lib.rs) and
+[ADR-0019](../adr/0019-neo-geo-pocket-family.md), provisional under
+[U-1300](../unknowns/U-1300-ngp-cpu-prefetch.md). The first differing
+zero-based tap is the CPU2 sequential length below.
+
+| ID stem | MAME sequential bytes | CPU2 sequential bytes | CPU2 next event |
+|---|---:|---:|---|
+| nop, rcf, ex-f-alt, incf, decf | 4 | 2 | end |
+| push-a, push-sr | 4 | 1 | stack write |
+| pop-a, pop-sr | 4 | 2 | stack read |
+| ld-a-imm, add-a-a, ldf | 5 | 2 | end |
+| inc-xix-mem | 5 | 2 | data read |
+| jr-z | 5 | 2 | read 004108h if taken, otherwise end |
+| ld-wa-imm | 6 | 3 | end |
+| ld-xbc-imm | 8 | 5 | end |
+
+Require exact agreement on common bytes and ordered data. Check each
+producer-only read against its initial RAM and its position before data.
+Check the model-only target against initial RAM. Reject missing bytes,
+extra events, changed regions or any other reordering. The rig also checks
+the model's elapsed states and final sample against hand-expanded cold
+rows. Neither suite supplies timestamps. This disposition gives no
+hardware confidence to the MAME lookahead.

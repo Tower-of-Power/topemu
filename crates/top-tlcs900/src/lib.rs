@@ -311,6 +311,12 @@
 //! change phase and whether SNK MHz counts states or input clocks are
 //! `single-source (ares)` choices pending U-1306. Avoid applying gear twice.
 //!
+//! ADR-0019 uses a 12.288 MHz grid, twice the master rate above.
+//! Request starts, completions, bounds and samples use grid ticks. One
+//! state takes `4 << gear` ticks. The phase origin is zero until a rate
+//! change, then the end of the last charged span. HALT RUN polls on
+//! positive even state edges from that origin (provisional U-1306).
+//!
 //! Nominal execution starts with four queued bytes, even PC and data
 //! addresses, 16-bit memory and no waits. Longer forms use §8.1 to pay
 //! for demand reads from internal states. Add §2 extras once. Slashes separate
@@ -527,10 +533,12 @@ mod disasm;
 mod engine;
 mod state;
 mod tables;
+mod timing;
 pub use disasm::disassemble;
 pub use engine::*;
 pub use state::*;
 use tables::Act;
+use timing::Op;
 
 const MASK: u32 = 0xff_ffff;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -603,26 +611,6 @@ enum Path {
     Element,
     Mask,
     Index,
-}
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Op {
-    Window(u8),
-    Shift(u8),
-    Read(u8),
-    Write(u8),
-    De,
-    Hl,
-    Push(u8),
-    Pop(u8),
-    PushPc,
-    PopPc,
-    PushSr,
-    PopSr,
-    Vector,
-    Reset,
-    Idle,
-    Redirect,
-    Halt,
 }
 struct Form {
     act: Act,
