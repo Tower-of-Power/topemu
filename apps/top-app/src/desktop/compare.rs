@@ -23,7 +23,7 @@ use std::{
     fs, io,
     path::Path,
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError, Weak,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -41,20 +41,78 @@ use top_ui::shell::{
 use super::{Desktop, Dialog, Pending, Running, slots};
 use crate::launch;
 
-/// Whether a session takes the controllers. Shared with its provider on
-/// the core thread.
-pub(crate) type Gate = Arc<AtomicBool>;
+/// One session's link to the controllers, shared with its provider on the
+/// core thread.
+#[derive(Debug)]
+pub(crate) struct GateState {
+    /// The session takes the controllers.
+    open: AtomicBool,
+    /// The session's own playback is suspended (paused, or between fields).
+    suspended: AtomicBool,
+}
+
+pub(crate) type Gate = Arc<GateState>;
 
 /// A gate for a new session: open, as every session outside compare is.
 pub(super) fn open_gate() -> Gate {
-    Arc::new(AtomicBool::new(true))
+    Arc::new(GateState {
+        open: AtomicBool::new(true),
+        suspended: AtomicBool::new(false),
+    })
 }
 
-/// An input provider that a closed gate silences. Closing releases what it
-/// had reported held, so no button sticks; opening presses what is held.
+impl GateState {
+    pub(super) fn set_open(&self, open: bool) {
+        self.open.store(open, Ordering::Release);
+    }
+
+    fn is_open(&self) -> bool {
+        self.open.load(Ordering::Acquire)
+    }
+}
+
+/// Every session's gate. The platform's input keeps one suspension flag for
+/// all sessions (it drops typing and pad taps while set), so it follows the
+/// sessions that take the controllers: suspended only when all of them are.
+#[derive(Clone, Default)]
+pub(crate) struct Gates(Arc<Mutex<Vec<Weak<GateState>>>>);
+
+impl Gates {
+    pub(super) fn add(&self, gate: &Gate) {
+        let mut gates = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        gates.retain(|gate| gate.strong_count() > 0);
+        gates.push(Arc::downgrade(gate));
+    }
+
+    /// Whether every open session is suspended, or `None` with none open.
+    fn suspended(&self) -> Option<bool> {
+        let gates = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut open = gates
+            .iter()
+            .filter_map(Weak::upgrade)
+            .filter(|gate| gate.is_open())
+            .peekable();
+        open.peek()?;
+        Some(open.all(|gate| gate.suspended.load(Ordering::Acquire)))
+    }
+
+    /// Give the platform the suspension of the sessions now taking the
+    /// controllers, after the gates changed.
+    pub(super) fn sync(&self, platform: &impl InputProvider) {
+        if let Some(suspended) = self.suspended() {
+            platform.set_suspended(suspended);
+        }
+    }
+}
+
+/// An input provider that a closed gate silences. A closed gate never reads
+/// the platform's shared queues (pad taps, typing, pointer motion), so the
+/// session taking the controllers keeps all of them. Closing releases what
+/// it had reported held, so no button sticks; opening presses what is held.
 pub(crate) struct Gated<P> {
     inner: P,
     gate: Gate,
+    gates: Gates,
     /// Held according to the inner provider.
     held: BTreeSet<Control>,
     /// Held according to what this provider reported.
@@ -63,10 +121,12 @@ pub(crate) struct Gated<P> {
 }
 
 impl<P> Gated<P> {
-    pub(crate) fn new(inner: P, gate: Gate) -> Self {
+    pub(crate) fn new(inner: P, gate: Gate, gates: Gates) -> Self {
+        gates.add(&gate);
         Self {
             inner,
             gate,
+            gates,
             held: BTreeSet::new(),
             sent: BTreeSet::new(),
             keys_sent: BTreeSet::new(),
@@ -74,7 +134,7 @@ impl<P> Gated<P> {
     }
 
     fn open(&self) -> bool {
-        self.gate.load(Ordering::Acquire)
+        self.gate.is_open()
     }
 
     /// After a poll, release what a closed gate still reports held, or
@@ -100,22 +160,16 @@ impl<P> Gated<P> {
         self.sent = want;
     }
 
-    /// Pass one poll's changes through. An open gate keeps every edge in
-    /// order, so a press and release in one field stay a tap; a closed one
-    /// passes only releases of what it had reported.
+    /// Pass one open poll's changes through in order, so a press and
+    /// release in one field stay a tap.
     fn pass(
-        open: bool,
         (held, sent): (&mut BTreeSet<Control>, &mut BTreeSet<Control>),
         inner: ControlChange,
         change: &mut dyn FnMut(ControlChange),
     ) {
         Self::track(held, inner);
-        if open {
-            Self::track(sent, inner);
-            change(inner);
-        } else if !inner.pressed && sent.remove(&inner.control) {
-            change(inner);
-        }
+        Self::track(sent, inner);
+        change(inner);
     }
 
     fn track(held: &mut BTreeSet<Control>, change: ControlChange) {
@@ -129,39 +183,43 @@ impl<P> Gated<P> {
 
 impl<P: InputProvider> InputProvider for Gated<P> {
     fn gun(&mut self) -> Option<top_host_api::GunInput> {
-        let gun = self.inner.gun();
-        gun.filter(|_| self.open())
+        if self.open() { self.inner.gun() } else { None }
     }
     fn set_gun(&self, input: Option<top_host_api::GunInput>) {
         self.inner.set_gun(input);
     }
     fn keyboard(&mut self, capacity: usize, change: &mut dyn FnMut(ControlChange)) {
-        let open = self.open();
-        let sent = &mut self.keys_sent;
-        self.inner.keyboard(capacity, &mut |key| {
-            if key.pressed {
-                if open {
-                    sent.insert(key.control);
-                    change(key);
-                }
-            } else if sent.remove(&key.control) {
+        if self.open() {
+            let sent = &mut self.keys_sent;
+            self.inner.keyboard(capacity, &mut |key| {
+                Self::track(sent, key);
                 change(key);
-            }
-        });
+            });
+            return;
+        }
+        // Closed: release the keys this session still holds, and leave the
+        // shared typing queue to the session that takes the controllers.
+        let released: Vec<_> = self.keys_sent.iter().copied().take(capacity).collect();
+        for control in released {
+            self.keys_sent.remove(&control);
+            change(ControlChange {
+                control,
+                pressed: false,
+            });
+        }
     }
     fn set_suspended(&self, suspended: bool) {
-        // The platform's typing queue is shared by every session: only the
-        // one taking the controllers may drop or resynchronize it.
-        if self.open() {
+        self.gate.suspended.store(suspended, Ordering::Release);
+        // Alone, or agreeing with every other session that takes the
+        // controllers: this session may drop or resynchronize the shared
+        // queues. Otherwise another open session is still playing.
+        if self.open() && self.gates.suspended() == Some(suspended) {
             self.inner.set_suspended(suspended);
-        } else {
-            self.inner.clear_gun_pulses();
         }
     }
     fn mouse(&mut self) -> TrackballInput {
-        let mouse = self.inner.mouse();
         if self.open() {
-            mouse
+            self.inner.mouse()
         } else {
             TrackballInput::default()
         }
@@ -170,9 +228,8 @@ impl<P: InputProvider> InputProvider for Gated<P> {
         self.inner.set_mouse(input);
     }
     fn trackball(&mut self) -> TrackballInput {
-        let trackball = self.inner.trackball();
         if self.open() {
-            trackball
+            self.inner.trackball()
         } else {
             TrackballInput::default()
         }
@@ -181,22 +238,28 @@ impl<P: InputProvider> InputProvider for Gated<P> {
         self.inner.set_trackball(input);
     }
     fn clear_gun_pulses(&self) {
-        self.inner.clear_gun_pulses();
+        if self.open() {
+            self.inner.clear_gun_pulses();
+        }
     }
     fn poll(&mut self, field: u64, change: &mut dyn FnMut(ControlChange)) {
-        let open = self.open();
-        let sets = (&mut self.held, &mut self.sent);
-        self.inner.poll(field, &mut |inner| {
-            Self::pass(open, (&mut *sets.0, &mut *sets.1), inner, change);
-        });
+        // Closed, the inner provider is not sampled at all: its own last
+        // sample stays where `held` is, so reopening reports the difference.
+        if self.open() {
+            let sets = (&mut self.held, &mut self.sent);
+            self.inner.poll(field, &mut |inner| {
+                Self::pass((&mut *sets.0, &mut *sets.1), inner, change);
+            });
+        }
         self.reconcile(change);
     }
     fn poll_with_sc_capture(&mut self, field: u64, change: &mut dyn FnMut(ControlChange)) -> bool {
-        let open = self.open();
-        let sets = (&mut self.held, &mut self.sent);
-        let capture = self.inner.poll_with_sc_capture(field, &mut |inner| {
-            Self::pass(open, (&mut *sets.0, &mut *sets.1), inner, change);
-        });
+        let capture = self.open() && {
+            let sets = (&mut self.held, &mut self.sent);
+            self.inner.poll_with_sc_capture(field, &mut |inner| {
+                Self::pass((&mut *sets.0, &mut *sets.1), inner, change);
+            })
+        };
         self.reconcile(change);
         capture
     }
@@ -210,6 +273,20 @@ pub(super) struct Compare {
     running: Running,
     active: Screen,
     sync: bool,
+}
+
+impl Compare {
+    pub(super) const fn running_mut(&mut self) -> &mut Running {
+        &mut self.running
+    }
+
+    /// Screen 2's session while it is the active screen, which the
+    /// playback hotkeys, menus and main toolbar then act on.
+    pub(super) fn active_two(compare: Option<&Self>) -> Option<&Running> {
+        compare
+            .filter(|compare| compare.active == Screen::Two)
+            .map(|compare| &compare.running)
+    }
 }
 
 /// The system's name as the compare captions show it.
@@ -238,28 +315,53 @@ fn system_name(running: &Running) -> &'static str {
     }
 }
 
+const MEGA_CD_BRAM: &str = "Mega CD backup RAM";
+const NGCD_CARD: &str = "Neo Geo CD memory card";
+const MLD_BRAM: &str = "Mega LD backup RAM";
+
 /// The backup store a disc system shares across games, if any.
 fn shared_store(running: &Running) -> Option<&'static str> {
     if running.ngcd {
-        return Some("Neo Geo CD memory card");
+        return Some(NGCD_CARD);
     }
-    running.cd.as_ref().and_then(|cd| match cd.reading.kind {
-        top_ui::shell::DiscKind::MegaCd | top_ui::shell::DiscKind::X32Cd { .. } => {
-            Some("Mega CD backup RAM")
-        }
-        top_ui::shell::DiscKind::NeoGeoCd => Some("Neo Geo CD memory card"),
-        top_ui::shell::DiscKind::MegaLd => None,
+    running.cd.as_ref().map(|cd| match cd.reading.kind {
+        top_ui::shell::DiscKind::MegaCd | top_ui::shell::DiscKind::X32Cd { .. } => MEGA_CD_BRAM,
+        top_ui::shell::DiscKind::NeoGeoCd => NGCD_CARD,
+        top_ui::shell::DiscKind::MegaLd => MLD_BRAM,
     })
 }
 
 fn staged_store(staged: &launch::Staged) -> Option<&'static str> {
     if staged.ngcd_titles().is_some() {
-        Some("Neo Geo CD memory card")
+        Some(NGCD_CARD)
     } else if staged.sega_cd().is_some() || staged.is_x32cd() {
-        Some("Mega CD backup RAM")
+        Some(MEGA_CD_BRAM)
+    } else if staged.mld().is_some() {
+        Some(MLD_BRAM)
     } else {
         None
     }
+}
+
+/// Why `staged` cannot run while `running` runs on the other screen: they
+/// would write the same save file or backup store, or one of them owns
+/// files this check cannot see (an XBAND game, Game Gear B).
+fn shares_files(running: &Running, staged: &launch::Staged) -> Option<String> {
+    if running.xband.is_some() || running.linked {
+        return Some("Compare cannot run beside an XBAND modem or linked Game Gears.".into());
+    }
+    if let Some(store) = staged_store(staged).filter(|store| shared_store(running) == Some(*store))
+    {
+        return Some(format!(
+            "Both screens would share one {store}. Choose a game for another system."
+        ));
+    }
+    if staged.key == running.key || staged.files.save == running.files.save {
+        return Some(
+            "This game is already on the other screen. Choose another port to compare with.".into(),
+        );
+    }
+    None
 }
 
 /// Why screen 2 cannot run this game beside `game`, if it cannot.
@@ -273,17 +375,7 @@ fn conflict(game: &Running, staged: &launch::Staged) -> Option<String> {
     if staged.live_m92() || staged.pcb_path().is_some() {
         return Some("Screen 2 cannot use a cartridge in a physical slot.".into());
     }
-    if staged.key == game.key || staged.files.save == game.files.save {
-        return Some(
-            "This game is already on screen 1. Choose another port to compare with.".into(),
-        );
-    }
-    if let Some(store) = staged_store(staged).filter(|store| shared_store(game) == Some(*store)) {
-        return Some(format!(
-            "Both screens would share one {store}. Choose a game for another system."
-        ));
-    }
-    None
+    shares_files(game, staged)
 }
 
 impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
@@ -358,7 +450,22 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.refuse_compare(source, vec![reason]);
             return;
         }
-        let (options, audio, input_gate) = self.start_options(&staged);
+        // The screen 2 being replaced shuts down first, so its saves are on
+        // disk before its replacement reads them, even for the same game.
+        let (active, sync) = self
+            .compare
+            .as_ref()
+            .map_or((Screen::One, false), |compare| {
+                (compare.active, compare.sync)
+            });
+        if let Some(previous) = self.compare.take() {
+            self.presenter.compare = None;
+            if let Err(error) = previous.running.core.runtime.shutdown() {
+                self.report(format!("Screen 2 stopped with an error: {error}"));
+            }
+        }
+        let focus = (sync || active == Screen::Two, active == Screen::Two);
+        let (options, audio, input_gate) = self.start_options(&staged, focus);
         let core = match staged
             .spawn(self.clock.clone(), options)
             .and_then(|mut core| {
@@ -367,6 +474,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }) {
             Ok(core) => core,
             Err(refusal) => {
+                // Screen 1 takes the controllers again if screen 2 had them.
+                self.apply_compare_focus();
                 self.refuse_compare(
                     source,
                     vec![refusal.problem.summary, refusal.problem.detail],
@@ -374,22 +483,16 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 return;
             }
         };
-        // A replaced screen 2 has nothing left to write once it shuts down.
-        let previous = self.compare.take();
-        let (active, sync) = previous.as_ref().map_or((Screen::One, false), |compare| {
-            (compare.active, compare.sync)
-        });
-        if let Some(previous) = previous
-            && let Err(error) = previous.running.core.runtime.shutdown()
-        {
-            self.report(format!("Screen 2 stopped with an error: {error}"));
-        }
-        self.presenter.compare = None;
+        let media = (
+            super::game_switch::staged_disc(&staged),
+            super::game_switch::staged_mdplus(&staged),
+            None,
+        );
         let diagnostic_media = staged.diagnostic_media(None);
         let mut running = self.assemble_running(
             staged,
             (core, audio, input_gate),
-            (None, None, None),
+            media,
             (
                 crate::diagnostic_log::Run::new(),
                 diagnostic_media,
@@ -428,6 +531,25 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         compare.running.core.runtime.shutdown()
     }
 
+    /// `(takes_controllers, audible)` for a session starting on `screen`.
+    pub(super) fn compare_focus(&self, screen: Screen) -> (bool, bool) {
+        self.compare.as_ref().map_or((true, true), |compare| {
+            (
+                compare.sync || compare.active == screen,
+                compare.active == screen,
+            )
+        })
+    }
+
+    /// Why a game starting on screen 1 cannot run beside screen 2.
+    pub(super) fn compare_conflict(&self, staged: &launch::Staged) -> Option<String> {
+        let compare = self.compare.as_ref()?;
+        if staged.xband().is_some() || staged.is_xband() || staged.is_linked() {
+            return Some("Compare cannot run beside an XBAND modem or linked Game Gears.".into());
+        }
+        shares_files(&compare.running, staged)
+    }
+
     /// Open the gates and set the output gain for the active screen.
     pub(super) fn apply_compare_focus(&mut self) {
         let volume = self.config.settings.master_volume;
@@ -445,14 +567,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         ];
         for (screen, running) in Screen::BOTH.into_iter().zip(screens) {
             let Some(running) = running else { continue };
-            running
-                .input_gate
-                .store(sync || active == screen, Ordering::Release);
+            running.input_gate.set_open(sync || active == screen);
             running
                 .core
                 .runtime
                 .set_master_volume(if active == screen { volume } else { muted });
         }
+        self.gates.sync(&self.input);
     }
 
     /// Drain screen 2's events and take its newest picture, on every pump.
@@ -551,6 +672,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     | ShellCommand::Continue
                     | ShellCommand::AdvanceFrame
                     | ShellCommand::RewindField
+                    | ShellCommand::ToggleFastForward
                     | ShellCommand::SaveSlot(_)
                     | ShellCommand::LoadSlot(_)
             )
@@ -558,17 +680,36 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
 
     /// Run a playback command on screen 2.
     pub(super) fn screen_two_command(&mut self, command: ShellCommand) -> io::Result<()> {
-        let screen_two = match command {
-            ShellCommand::TogglePause | ShellCommand::Continue => {
-                CompareCommand::TogglePause(Screen::Two)
+        let selected = self.shell.selected_slot();
+        let (screen_two, slot) = match command {
+            ShellCommand::TogglePause => (CompareCommand::TogglePause(Screen::Two), selected),
+            ShellCommand::Continue => {
+                // Continue only resumes; it never pauses a running screen.
+                let Some(compare) = &mut self.compare else {
+                    return Ok(());
+                };
+                if compare.running.core.runtime.status().paused {
+                    compare.running.core.send(Command::Resume)?;
+                }
+                return Ok(());
             }
-            ShellCommand::AdvanceFrame => CompareCommand::StepAhead(Screen::Two),
-            ShellCommand::RewindField => CompareCommand::RewindField(Screen::Two),
-            ShellCommand::SaveSlot(_) => CompareCommand::SaveState(Screen::Two),
-            ShellCommand::LoadSlot(_) => CompareCommand::LoadState(Screen::Two),
+            ShellCommand::ToggleFastForward => {
+                let Some(compare) = &mut self.compare else {
+                    return Ok(());
+                };
+                let running = &mut compare.running;
+                return running.playback.update(
+                    |buttons| buttons.fast_forward_latched = !buttons.fast_forward_latched,
+                    |command| running.core.send(command),
+                );
+            }
+            ShellCommand::AdvanceFrame => (CompareCommand::StepAhead(Screen::Two), selected),
+            ShellCommand::RewindField => (CompareCommand::RewindField(Screen::Two), selected),
+            ShellCommand::SaveSlot(slot) => (CompareCommand::SaveState(Screen::Two), slot),
+            ShellCommand::LoadSlot(slot) => (CompareCommand::LoadState(Screen::Two), slot),
             _ => return Ok(()),
         };
-        self.compare_screen_two(screen_two)
+        self.compare_screen_two(screen_two, slot)
     }
 
     /// A command of the compare column.
@@ -621,15 +762,22 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 self.game_command(ShellCommand::SaveSlot(slot))?;
             }
             CompareCommand::LoadState(Screen::One) => {
-                self.game_command(ShellCommand::LoadSlot(slot))?;
+                if self
+                    .game
+                    .as_ref()
+                    .is_some_and(|game| !game.slot_path(slot).exists())
+                {
+                    self.notify(format!("Screen 1: slot {} is empty.", slot.get()), 3.);
+                } else {
+                    self.game_command(ShellCommand::LoadSlot(slot))?;
+                }
             }
-            command => self.compare_screen_two(command)?,
+            command => self.compare_screen_two(command, slot)?,
         }
         Ok(())
     }
 
-    fn compare_screen_two(&mut self, command: CompareCommand) -> io::Result<()> {
-        let slot = self.shell.selected_slot();
+    fn compare_screen_two(&mut self, command: CompareCommand, slot: SlotNumber) -> io::Result<()> {
         let Some(compare) = &mut self.compare else {
             return Ok(());
         };
@@ -781,10 +929,10 @@ mod tests {
     fn a_closed_gate_releases_what_it_reported_and_reports_nothing_new() {
         let pad = Pad::default();
         let gate = open_gate();
-        let mut gated = Gated::new(pad.clone(), gate.clone());
+        let mut gated = Gated::new(pad.clone(), gate.clone(), Gates::default());
         pad.held.lock().unwrap().insert(A);
         assert_eq!(poll(&mut gated), [(A, true)]);
-        gate.store(false, Ordering::Release);
+        gate.set_open(false);
         assert_eq!(poll(&mut gated), [(A, false)]);
         assert_eq!(poll(&mut gated), []);
         // Released and pressed again while closed: still nothing.
@@ -793,7 +941,7 @@ mod tests {
         pad.held.lock().unwrap().insert(A);
         assert_eq!(poll(&mut gated), []);
         // Opening presses what is held now.
-        gate.store(true, Ordering::Release);
+        gate.set_open(true);
         assert_eq!(poll(&mut gated), [(A, true)]);
     }
 
@@ -820,7 +968,7 @@ mod tests {
                 pressed: false,
             },
         ]);
-        let mut gated = Gated::new(tap, open_gate());
+        let mut gated = Gated::new(tap, open_gate(), Gates::default());
         assert_eq!(poll(&mut gated), [(A, true), (A, false)]);
         assert_eq!(poll(&mut gated), []);
     }
@@ -828,13 +976,14 @@ mod tests {
     #[test]
     fn two_open_gates_both_see_the_same_pad() {
         let pad = Pad::default();
-        let mut one = Gated::new(pad.clone(), open_gate());
+        let mut one = Gated::new(pad.clone(), open_gate(), Gates::default());
         let mut two = Gated::new(
             Pad {
                 held: pad.held.clone(),
                 ..Pad::default()
             },
             open_gate(),
+            Gates::default(),
         );
         pad.held.lock().unwrap().insert(A);
         assert_eq!(poll(&mut one), [(A, true)]);

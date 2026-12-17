@@ -252,6 +252,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         screen.presenter.shot_marker = self.presenter.shot_marker;
         screen.presenter.profiling = self.presenter.profiling;
         screen.presenter.timing_enabled = self.performance.is_some() || self.recording.is_some();
+        screen.presenter.compare_active = self.presenter.compare_active;
         screen.presenter.compare_rect = self.presenter.compare_rect;
         std::mem::swap(&mut screen.presenter.compare, &mut self.presenter.compare);
         let drawn = screen.draw(size, rect, frame, Some(&self.clock), source, field);

@@ -254,7 +254,8 @@ impl Shell {
         let left = Rect::from_min_size(area.min, vec2(half, area.height()));
         let right = Rect::from_min_size(pos2(area.right() - half, area.top()), left.size());
         let middle = Rect::from_x_y_ranges(left.right()..=right.left(), area.y_range());
-        ui.painter().rect_filled(area, 0., Color32::BLACK);
+        // The host draws both pictures under the UI on a cleared black
+        // frame: paint nothing over them (draw_game leaves a picture bare).
         for (screen, rect) in [(Screen::One, left), (Screen::Two, right)] {
             let dst = compare_side(ui, &model, screen, rect, integer, controls, output);
             match screen {
@@ -445,12 +446,10 @@ fn compare_side(
             );
         }
         let label = format!("{} · {} — {}", screen.number(), side.system, side.title);
-        let galley = ui.painter().layout(
-            label,
-            font,
-            if active { DARK.strong } else { DARK.muted },
-            (bar.width() - 2. * space::MD).max(0.),
-        );
+        // One line: a long title runs off under the clip, never wraps.
+        let galley =
+            ui.painter()
+                .layout_no_wrap(label, font, if active { DARK.strong } else { DARK.muted });
         ui.painter().with_clip_rect(bar).galley(
             pos2(
                 bar.left() + space::MD,
@@ -466,16 +465,20 @@ fn compare_side(
             .id_salt(("compare picture", screen.index())),
     );
     let dst = draw_game(&mut child, picture, side.video, integer, None);
-    // Clicking a picture gives that screen the controllers and audio.
-    let response = ui.interact(
-        picture,
-        ui.make_persistent_id(("compare activate", screen.index())),
-        Sense::click(),
-    );
-    if caption && !active && response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-        output
-            .commands
-            .push(ShellCommand::Compare(CompareCommand::Activate(screen)));
+    // Clicking the other screen, caption or picture, gives it the
+    // controllers and audio. Not a tab stop: the column's labeled 1 and 2
+    // buttons are the keyboard path.
+    if caption && !active {
+        let response = ui.interact(
+            rect,
+            ui.make_persistent_id(("compare activate", screen.index())),
+            Sense::CLICK,
+        );
+        if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+            output
+                .commands
+                .push(ShellCommand::Compare(CompareCommand::Activate(screen)));
+        }
     }
     dst
 }

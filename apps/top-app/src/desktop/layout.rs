@@ -80,9 +80,15 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let mut cheat_actions = Vec::new();
         let record_toggle = std::rc::Rc::new(std::cell::Cell::new(false));
         let mut panel = self.performance_panel(fullscreen, status.as_ref(), record_toggle.clone());
-        let slots = self.game.as_ref().map_or([None; SLOT_COUNT], |game| {
-            std::array::from_fn(|index| game.slots[index].as_ref().map(slots::Slot::view))
-        });
+        // With screen 2 active, the playback hotkeys, menus, main toolbar
+        // and slot picker act on it, so they read its state (issue #291).
+        let two = super::compare::Compare::active_two(self.compare.as_ref());
+        let screen_two = two.map(|running| running.core.runtime.status());
+        let slots = two
+            .or(self.game.as_ref())
+            .map_or([None; SLOT_COUNT], |game| {
+                std::array::from_fn(|index| game.slots[index].as_ref().map(slots::Slot::view))
+            });
         let hacks: Vec<_> =
             top_session::fired_video_hack_titles(status.map_or(0, |s| s.fired_video_hacks))
                 .collect();
@@ -138,6 +144,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         == Some(top_session::GgSeat::B),
                 });
         status_model.board = board.as_ref();
+        if let Some(two) = screen_two {
+            status_model.rewind_fields = two.rewind_fields;
+            status_model.rewinding = two.rewinding;
+        }
         status_model.recording_seconds = self.recording.as_ref().map(|r| r.elapsed().as_secs_f64());
         let now = self.clock.now();
         let launching = self
@@ -156,12 +166,21 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 .as_ref()
                 .filter(|_| !self.shell.background_game)
                 .zip(status)
-                .map(|(game, status)| RunningGame {
-                    id: game.id,
-                    paused: status.paused,
-                    slot_ready: status.slot_ready,
-                    slots: &slots,
-                    video: self.presenter.game_video(),
+                .map(|(game, status)| match screen_two {
+                    Some(two) => RunningGame {
+                        id: game.id,
+                        paused: two.paused,
+                        slot_ready: two.slot_ready,
+                        slots: &slots,
+                        video: self.presenter.compare_video(),
+                    },
+                    None => RunningGame {
+                        id: game.id,
+                        paused: status.paused,
+                        slot_ready: status.slot_ready,
+                        slots: &slots,
+                        video: self.presenter.game_video(),
+                    },
                 }),
             status: status_model,
             integer_scaling: self.integer_scaling,

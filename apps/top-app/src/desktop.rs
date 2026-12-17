@@ -380,6 +380,7 @@ fn event_loop(
                     app.layout(input, fullscreen, std::mem::take(&mut ui_events));
                 drop(layout_span);
                 app.laid_out = true;
+                app.presenter.compare_active = app.compare.is_some();
                 app.presenter.compare_rect = output.compare_rect.filter(|_| app.compare.is_some());
                 redraw = Instant::now()
                     .checked_add(frame.repaint_after)
@@ -508,6 +509,8 @@ struct Desktop<I = SdlInput> {
     /// The compare view's screen 2, beside `game` (issue #291).
     compare: Option<compare::Compare>,
     compare_picker: Option<Receiver<FileChoice>>,
+    /// Every session's controller gate (`compare`).
+    gates: compare::Gates,
     cheats: cheats::State,
     performance: Option<performance::History>,
     recording: Option<top_runtime::performance::recording::Recorder>,
@@ -646,6 +649,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             game: None,
             compare: None,
             compare_picker: None,
+            gates: compare::Gates::default(),
             cheats: cheats::State::default(),
             launch_id: 0,
             performance: None,

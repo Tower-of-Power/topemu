@@ -92,6 +92,7 @@ fn keep_packet(
     }
 }
 
+#[allow(clippy::struct_excessive_bools)] // Independent presentation switches.
 pub(crate) struct Presenter<B> {
     pub load_trace: crate::load_trace::Trace,
     pub defer_load_finish: bool,
@@ -113,6 +114,9 @@ pub(crate) struct Presenter<B> {
     pub external_preview: bool,
     pub crosshair: Option<([f32; 2], Rect)>,
     pub shot_marker: Option<(ShotMarker, Rect)>,
+    /// The compare view is open: both pictures draw plain, with no preset
+    /// and no dithering, from its first pass (issue #291).
+    pub compare_active: bool,
     /// The compare view's second picture, drawn plain into `compare_rect`.
     pub compare: Option<OwnedFrame>,
     pub compare_rect: Option<Rect>,
@@ -144,6 +148,7 @@ impl<B: GfxBackend> Presenter<B> {
             external_preview: false,
             crosshair: None,
             shot_marker: None,
+            compare_active: false,
             compare: None,
             compare_rect: None,
             #[cfg(test)]
@@ -184,7 +189,7 @@ impl<B: GfxBackend> Presenter<B> {
 
     fn dither_settings(&self, source: FrameRef<'_>) -> top_gfx::dither::Dither {
         let mut settings = top_gfx::dither::Dither::displayed(
-            if self.preview.is_some() || self.external_preview {
+            if self.preview.is_some() || self.external_preview || self.compare_active {
                 top_gfx::dither::Mode::Off
             } else {
                 self.dither
@@ -258,7 +263,7 @@ impl<B: GfxBackend> Presenter<B> {
             let dither = self.dither_settings(source);
             // Compare draws both pictures plain: the same path on both sides,
             // and a preset's history belongs to one source (issue #291).
-            let shader = if self.compare_rect.is_some() {
+            let shader = if self.compare_active {
                 None
             } else {
                 self.shader.as_deref_mut()
