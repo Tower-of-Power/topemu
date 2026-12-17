@@ -37,6 +37,28 @@ pub struct Mux {
     stack: stack::StackMark,
 }
 
+impl Mux {
+    /// Arm the step of an observer that keeps its own rule table, so that
+    /// step over and step out read the same stack journal as the MD observer.
+    /// Follow with [`Mux::set_goal`] for anything beyond one instruction.
+    pub fn arm_step(&mut self, rule_id: u64, master: MasterSlot) {
+        self.stack.goal = stack::Goal::Instruction;
+        self.step = Some((rule_id, master));
+    }
+
+    /// Drop the armed step and its goal.
+    pub fn disarm_step(&mut self) {
+        self.stack.goal = stack::Goal::Instruction;
+        self.step = None;
+    }
+
+    /// Whether an instruction ending at `at` completes the armed goal.
+    #[must_use]
+    pub fn step_complete(&self, master: MasterSlot, at: u64) -> bool {
+        self.complete(master, at)
+    }
+}
+
 /// Configure the shipping MD observer and invalidate history for replaced rules.
 pub trait MdRules {
     /// Installs or replaces a breakpoint on the 68000 or Z80.
