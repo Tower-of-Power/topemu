@@ -78,7 +78,7 @@
 //! Motorola's programmer's manual documents `N` and `V` as undefined and warns that `Z` is only cleared when the result is nonzero. The equations below are deterministic for non-BCD nibbles `A–F` as well as for legal BCD. `ABCD` and `SBCD` each have an independent destination and source, so each is `256 × 256 × 2 × 2 = 262,144` tuples of `(dst, src, X, Z)`. **`NBCD` has no independent destination** (`dst` is fixed at 0); its domain is `(operand, X, Z) = 1,024` tuples. Precise Moira matched those three counts (`ref: Moira@67e7a46:MoiraALU_cpp.h:310-393`). The same equations match FX68K (`ref: fx68k@0602ee4:fx68kAlu.sv:298,457-488`) and ares (`ref: ares@f14ca4059:instructions.cpp:903-936,1154-1187`) (`consensus`). `flamewing/68k-bcd-verifier` reports a sweep on a Model 1 and a Genesis 3 VA2; this revision did not re-run that capture and does not identify a board log, so that hardware claim is a citation of the project rather than a measurement made here.
 //!
 //! **`ABCD` (`dst = dst + src + X`, 8-bit)**:
-//! ```
+//! ```text
 //! raw    = (u16)(dst & 0xFF) + (u16)(src & 0xFF) + (u16)X
 //! bin    = raw & 0xFF
 //! hcarry = ((dst ^ src ^ raw) & 0x10) != 0       // binary carry out of bit 3
@@ -97,7 +97,7 @@
 //! ```
 //!
 //! **`SBCD` (`dst = dst - src - X`, 8-bit) and `NBCD` (`dst = 0 - src - X`, 8-bit)**:
-//! ```
+//! ```text
 //! // For NBCD, set dst = 0
 //! raw    = (u16)(dst & 0xFF) - (u16)(src & 0xFF) - (u16)X
 //! bin    = (u8)(raw & 0xFF)

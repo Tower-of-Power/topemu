@@ -1,6 +1,6 @@
 # m68000 action revisions, source-arm digests and CPU behaviour digest (FNV-1a)
 # pending means the action body has yet to be implemented.
-behaviour_rev 2 d72e9975fb3733b1
+behaviour_rev 2 d5d2520f001bcc0c
 AbcdPreStep1Idle 2 a2229d5553da4a08
 AbcdPreStep2ReadByte 2 801de563d6d8a22a
 AbcdPreStep3ReadByte 2 81605564ac656c58
@@ -1126,7 +1126,7 @@ UnlkStep2ReadLow 2 ed64543942fcdc6a
 UnlkStep3Fetch 2 011bbddd8d167e7e
 # z80 action revisions, source-arm digests and CPU behaviour digest (FNV-1a)
 # pending means the action body has yet to be implemented.
-behaviour_rev 2 2fe9135efb42c927
+behaviour_rev 2 2b73614333bedd98
 AdcByteDataStep2 1 884b29fb997c770a
 AdcByteDataStep4 1 52a0d7510d29144c
 AdcByteDisplacementStep2 1 b29f9bbe2c1782b0
@@ -1383,7 +1383,7 @@ XorByteIndexAddressStep3 1 7429b834501b9c8d
 XorByteOpcodeStep1 1 e1b6e9f3cb4c4627
 # sh7604 action revisions, source-arm digests and CPU behaviour digest (FNV-1a)
 # pending means the action body has yet to be implemented.
-behaviour_rev 9 7c862f0f4dd94d30
-Dma 3 38167d841ff0bda8
-Instruction 1 db414af5565b7ef8
-Transfer 7 1c031c6d1e6c0029
+behaviour_rev 9 71b36cd69abc231c
+Dma 3 19ffc7bbd0e60d37
+Instruction 1 7045ec54b68bd624
+Transfer 7 dcf97552d2cc3d78
