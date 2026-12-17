@@ -95,6 +95,12 @@
 //!      evidence of ambiguity since a fitted chip can contain those bytes.
 //!      If there are multiple credible geometries, map the available bytes
 //!      read-only with a diagnostic until a profile is selected.
+//!    - A non-canonical image below 2 MiB (for example a 32 KiB homebrew
+//!      build or a 600 KiB trim) rounds up to the smallest profile that
+//!      holds it (4, 8 or 16 Mbit). The bytes above the file length count
+//!      as confirmed omitted erased bytes and read as $FF, which is what
+//!      MAME and RACE effectively do. The cartridge stays writable, and
+//!      saves bind to the rounded geometry \[3]\[5].
 //!    - For an image at or above 2 MiB with a verified absent second chip,
 //!      map only the first chip. If the file contains bytes above 2 MiB,
 //!      accept them as unmapped padding only when normalization establishes
@@ -124,6 +130,13 @@
 //!    at the cartridge connector for autoselect. Treat $5555/$2AAA as
 //!    canonical TLCS offsets, and use the ares alias rule for the baseline
 //!    until connector alias coverage is measured \[1]\[3]\[5]\[8]\[9].
+//!
+//!    In autoselect mode the baseline keeps the third-cycle progress: a
+//!    bare `A0`, `80`, `9A` or `90` at $5555 counts as the third cycle of
+//!    a new command. Any other write, including `AA @ $5555`, returns to
+//!    array mode, so a full unlock sent from autoselect is dropped (ares).
+//!    MAME instead treats `AA @ $5555` in that mode as the start of a new
+//!    unlock. The divergence is single-source (ares) \[1]\[3].
 //!
 //! ```text
 //! Operation     | Ordered byte writes
@@ -162,7 +175,9 @@
 //!    intact, and chip erase skips protected blocks. ares acknowledges even
 //!    a rejected block erase once. Its initial blocks are writable, and
 //!    its command reset does not clear protection. MAME recognizes protect
-//!    framing with the final $9A at $5555 and enforces no lock. RACE rejects writes to block
+//!    framing with the final $9A at $5555 and enforces no lock. Under the
+//!    ares baseline that MAME-style sequence addresses block 0, so
+//!    software written for MAME's framing would lock block 0 (U-1353). RACE rejects writes to block
 //!    zero as a title-specific workaround. Neither proves which blocks
 //!    ship locked. The related Toshiba TC58FVT160 documents a different
 //!    hardware-qualified protection mechanism, including temporary unprotect
@@ -265,7 +280,10 @@
 //!    topology and normalization identity. Store full replacement bytes
 //!    for changed blocks, by chip and block number, including blocks now
 //!    entirely $FF when the base was programmed. Include any confirmed
-//!    nonvolatile mutable protection metadata. A missing record means
+//!    nonvolatile mutable protection metadata. Under the baseline no
+//!    protection state is durable: block locks are cleared when the
+//!    cartridge reloads or the power cycles, as in ares, and live only in
+//!    savestates until U-1353 is settled. A missing record means
 //!    restore the original normalized bytes. Validate version, ROM hash,
 //!    topology, block identities, exact lengths, duplicate entries and
 //!    integrity before applying the diff atomically. A complete image
