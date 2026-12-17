@@ -9,7 +9,8 @@ use top_core::{
 };
 use top_host_api::{
     AddressSpace, CdlConfig, CdlFlags, DebugError, Probe, Rule, RuleAction, RuleHitCategory,
-    RuleOptions, RuleSelector, RuleTrigger, SourceId, StopDetail, StopReason, TraceCpuMask,
+    RuleOptions, RuleSelector, RuleTrigger, SourceId, StepUnit, StopDetail, StopReason,
+    TraceConfig, TraceCpuMask,
 };
 use top_session::{NgpDebugSession, NgpRun, TLCS900H, TLCS900H_SPACE};
 
@@ -509,4 +510,62 @@ fn profiling_is_the_same_across_cuts_and_stops() {
     let expected = straight.ngp_profiler_view().unwrap();
     assert_eq!(split.ngp_profiler_view().unwrap(), expected);
     assert_eq!(stopping.ngp_profiler_view().unwrap(), expected);
+}
+
+#[test]
+fn a_step_from_a_reported_once_stop_moves_on() {
+    let mut session = fixture();
+    session
+        .set_rule(conditional(CALL, None, RuleAction::Stop, None, true))
+        .unwrap();
+    let reason = stopped(session.run_until(FAR));
+    assert_eq!(reason.stops[0].detail, StopDetail::Instruction { pc: CALL });
+    session
+        .step(StepUnit::Instruction { master: TLCS900H })
+        .unwrap();
+    let reason = stopped(session.run_until(FAR));
+    assert_eq!(reason.stops.len(), 1);
+    assert_eq!(reason.stops[0].location.as_ref().unwrap().pc, SUBROUTINE);
+}
+
+/// The call frames the history holds, in order, as program counter and flow.
+fn frames(session: &NgpDebugSession) -> Vec<(u32, String)> {
+    session
+        .call_history(TLCS900H)
+        .unwrap()
+        .events
+        .iter()
+        .map(|(boundary, _)| (boundary.pc, format!("{:?}", boundary.flow)))
+        .collect()
+}
+
+#[test]
+fn enabling_the_profiler_mid_instruction_keeps_the_call_history_boundary() {
+    let observed = || {
+        let mut session = fixture();
+        session
+            .set_trace_logging(Some(TraceConfig::for_cpus(TraceCpuMask::TLCS900H)))
+            .unwrap();
+        session
+    };
+    let mut straight = observed();
+    reached(&straight.run_until(END), END);
+    let expected = frames(&straight);
+    assert!(
+        expected
+            .iter()
+            .any(|(pc, flow)| *pc == CALL && flow.starts_with("Call")),
+        "{expected:?}"
+    );
+    // Whatever instruction the cut falls in, switching the profiler on there loses no frame.
+    for edge in (1..600).step_by(3) {
+        let cut = Time::ngp(edge);
+        let mut session = observed();
+        reached(&session.run_until(cut), cut);
+        session.set_ngp_profiler(true).unwrap();
+        reached(&session.run_until(END), END);
+        assert_eq!(frames(&session), expected, "enabled at {edge}");
+        let view = session.ngp_profiler_view().unwrap();
+        assert!(view.tlcs900h.total.executions > 0);
+    }
 }
