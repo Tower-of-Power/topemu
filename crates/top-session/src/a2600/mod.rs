@@ -1,0 +1,1386 @@
+// SPDX-License-Identifier: MPL-2.0
+//! The Atari 2600 session (ADR-0020, "Storage" and "Output and pacing").
+//!
+//! `NativeSession` predicts a field length and sizes its capture for it. A
+//! 2600 program decides where a field ends by writing VSYNC, so the length is
+//! unknown until the board detects the cut. This session therefore owns its
+//! capture storage, sized for the longest admitted field (675 wraps), and
+//! hands each detected field to a presentation step that turns it into one
+//! 160-wide picture.
+//!
+//! The session is the only layer that knows about:
+//!
+//! - **time at rest.** Every call to [`CoreSession::run_frame`] ends at a
+//!   detected field cut. A rewind checkpoint, a run-ahead prediction, a
+//!   File or positional state and an EEPROM confirmation are all taken at
+//!   those cuts.
+//! - **durable media.** The `SaveKey`/`AtariVox` image reaches storage only
+//!   from a confirmed retained field, never from a speculative or rewound
+//!   one (ADR-0020, "Power, input and identity").
+//! - **final presentation.** Palette, window, phosphor and aspect never touch
+//!   machine state and are admitted under every integrity claim.
+//! - **live controllers.** A device change is a timestamped
+//!   [`HostEventKind::AtariAttach`], never a rebuild (owner rule: a controller
+//!   swap needs no restart).
+
+use alloc::{boxed::Box, format, vec, vec::Vec};
+use core::num::{NonZeroU8, NonZeroU64};
+use top_core::{
+    Play, Slot, System,
+    a2600::{
+        A2600, A2600FileTools, BootBanks, Config, Controller, EEPROM_LEN, FrameWorkspace,
+        MAX_FIELD_TICKS, Machine, PowerOnError, VideoStandard,
+    },
+    av::{self, Field, FieldWriter, PixelCode, SourceLine, SourceSpan},
+};
+use top_host_api::{
+    AddressSpace, AudioSink, AvInfo, ControlError, CoreInfo, CoreSession, DebugError, Effect,
+    EffectKind, EnhancementClass, EventError, ExecutionPhase, FieldInfo, FrameOutputs, FrameRef,
+    HostEvent, HostEventKind, IntegrityReport, LayerTap, Level, MediaControl, MemoryDescriptor,
+    MemoryMap, Message, MessageLevel, MessageTarget, MessageType, OptionCategory, OptionDef,
+    OptionSet, OptionValue, PcmBatch, PixelFormat, PortDevice, PortSet, Probe, Ratio, ResetKind,
+    RunControl, RunOutcome, SessionCaps, SourceId, StateContext, StateError, StateSink,
+    StateSource, StateToken, Time, VideoOut,
+};
+use top_state::{HashCache, Scratch, StateHash};
+
+use crate::{
+    FrameDigests, IntegrityClaim, Pcm, PortChange, PortMovie, SaveWrite, WriteAck,
+    persistence::SaveRam,
+    state::{file_error, positional_error},
+    submit_a2600_input,
+    system::stopped,
+};
+
+mod palette_data;
+mod present;
+#[cfg(test)]
+mod tests;
+mod timeline;
+
+use present::{AutoCrop, Grid, Phosphor, Picture, WIDTH};
+pub use present::{Crop, Layout, Persistence, Window};
+
+/// Stable option keys shared by the desktop and any other host.
+pub const A2600_PALETTE_KEY: &str = "a2600_palette";
+pub const A2600_WINDOW_KEY: &str = "a2600_window";
+pub const A2600_PHOSPHOR_KEY: &str = "a2600_phosphor";
+pub const A2600_ASPECT_KEY: &str = "a2600_aspect";
+pub const A2600_RUN_AHEAD_KEY: &str = "a2600_run_ahead";
+
+/// The cut convention recorded in movies and the netplay handshake for the
+/// first-detected-boundary rule (ADR-0020, "Amendment to ADR-0005 §2.1").
+pub const A2600_FRAME_CUT: u8 = 2;
+
+const PCM_RATE: Ratio = ratio(48_000, 1);
+const CONSOLE_AREA: &str = "a2600_display";
+/// Stereo pairs a field can produce: `ceil(6,925,500 × 48,000 / 159,610,272)`
+/// at the slowest scheduled rate, with room for the retained and provisional
+/// halves of a split field (ADR-0020, "Storage").
+const PCM_PAIRS: usize = 2_083 * 2;
+/// Line fragments, including the split ends, of the longest field.
+const LINES: usize = 676;
+/// One code per colour clock of the 675 wraps the detector admits.
+const CODES: usize = 153_900;
+const EEPROM_SPACE: AddressSpace = AddressSpace(u32::from_be_bytes(*b"EEPR"));
+
+const CLAIM_STANDARD: &str = "A forced television standard is a machine-altering option and is refused under Hardcore, Ranked and Verify.";
+const CLAIM_CHEATS: &str =
+    "Cheats are machine-altering and are refused under Hardcore, Ranked and Verify.";
+const CLAIM_REVISION: &str = "Only the stock TIA revision can claim Hardcore, Ranked or Verify.";
+const CLAIM_BOOT_BANKS: &str = "Seeded boot banks randomise cartridge state and are refused under Hardcore, Ranked and Verify.";
+
+/// Devices a jack can host, in menu order. The device ids are the stable
+/// controller codes carried by host events and movies.
+const DEVICES: [(Controller, &str); 10] = [
+    (Controller::Disconnected, "Nothing"),
+    (Controller::Joystick, "Joystick"),
+    (Controller::Paddles, "Paddles"),
+    (Controller::Driving, "Driving controller"),
+    (Controller::Keypad, "Keypad"),
+    (Controller::BoosterGrip, "Booster Grip"),
+    (Controller::SegaPad, "Mega Drive pad"),
+    (Controller::Joy2BPlus, "Joystick 2B+"),
+    (Controller::SaveKey, "SaveKey"),
+    (Controller::AtariVox, "AtariVox"),
+];
+
+const fn is_eeprom(controller: Controller) -> bool {
+    matches!(controller, Controller::SaveKey | Controller::AtariVox)
+}
+
+const fn ratio(numerator: u64, denominator: u64) -> Ratio {
+    Ratio {
+        numerator,
+        denominator: NonZeroU64::new(denominator).unwrap(),
+    }
+}
+
+const fn gcd(mut a: u64, mut b: u64) -> u64 {
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a
+}
+
+/// How the picture is shaped for the host. Never part of machine identity.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Aspect {
+    /// 4:3 television.
+    Tv,
+    /// 1:1 pixels of the cropped 160-wide picture.
+    Square,
+}
+
+/// Everything a session needs at power-on besides the cartridge bytes.
+#[derive(Clone, Copy, Debug)]
+pub struct A2600Settings {
+    /// Machine configuration. Part of the state identity.
+    pub config: Config,
+    /// A calibrated absolute crop from the catalogue. See
+    /// [`Window::from_catalogue`].
+    pub catalogue_window: Option<Window>,
+    /// Display layout class, by standard when absent.
+    pub layout: Option<Layout>,
+    /// Palette override, by standard when absent.
+    pub palette: Option<VideoStandard>,
+    /// How the window is chosen.
+    pub crop: Crop,
+    pub phosphor: Persistence,
+    pub aspect: Aspect,
+    /// The standard was forced away from the catalogue's for an identified
+    /// title: machine-altering (ADR-0020, "Options and claims").
+    pub forced_standard: bool,
+}
+
+impl A2600Settings {
+    #[must_use]
+    pub const fn new(config: Config) -> Self {
+        Self {
+            config,
+            catalogue_window: None,
+            layout: None,
+            palette: None,
+            crop: Crop::Auto,
+            phosphor: Persistence::Off,
+            aspect: Aspect::Tv,
+            forced_standard: false,
+        }
+    }
+
+    const fn layout(&self) -> Layout {
+        match self.layout {
+            Some(layout) => layout,
+            None => Layout::for_standard(self.config.standard),
+        }
+    }
+
+    const fn palette(&self) -> VideoStandard {
+        match self.palette {
+            Some(standard) => standard,
+            None => self.config.standard,
+        }
+    }
+}
+
+/// One host input as accepted, with the cut it was accepted at.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MovieEvent {
+    /// The cut the session stood at when it accepted the event.
+    pub cut: Time,
+    /// The event, always carrying its own tick.
+    pub event: HostEvent,
+}
+
+/// An input recording: the File checkpoint of the start, the identity values
+/// a replay must agree on and the accepted inputs in order (ADR-0020,
+/// "Stops and replay").
+pub struct A2600Movie {
+    checkpoint: Vec<u8>,
+    /// The cut convention. Replays reject any other value.
+    pub frame_cut: u8,
+    /// The power-on seed of the recording.
+    pub seed: u64,
+    /// SHA-256 of the initial EEPROM image, when the machine has one.
+    pub initial_eeprom: Option<[u8; 32]>,
+    pub events: Vec<MovieEvent>,
+}
+
+impl A2600Movie {
+    /// Restore the starting cut.
+    ///
+    /// # Errors
+    /// Refuses a different cut convention, seed or EEPROM image, and any
+    /// incompatible File state.
+    pub fn restore_start(&self, session: &mut A2600Session) -> Result<(), StateError> {
+        if self.frame_cut != A2600_FRAME_CUT
+            || self.seed != session.settings.config.seed
+            || self.initial_eeprom != session.system.a2600_initial_eeprom_hash()
+        {
+            return Err(StateError::Incompatible);
+        }
+        session.load_state(StateContext::File, StateSource::Bytes(&self.checkpoint))
+    }
+
+    /// Feed the events accepted at the session's current cut, advancing
+    /// `cursor`. Call once before each field.
+    ///
+    /// # Errors
+    /// Reports an event the session refuses, or one recorded for a cut the
+    /// session has already passed.
+    pub fn replay_due(
+        &self,
+        session: &mut A2600Session,
+        cursor: &mut usize,
+    ) -> Result<(), EventError> {
+        let cut = session.cut();
+        while let Some(entry) = self.events.get(*cursor) {
+            match entry.cut.edge.cmp(&cut.edge) {
+                core::cmp::Ordering::Less => return Err(EventError::Past),
+                core::cmp::Ordering::Greater => break,
+                core::cmp::Ordering::Equal => {
+                    session.push_event(entry.event.clone())?;
+                    *cursor += 1;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+struct Arenas {
+    lines: Vec<SourceLine>,
+    spans: Vec<SourceSpan>,
+    codes: Vec<PixelCode>,
+}
+
+impl Arenas {
+    fn new() -> Self {
+        Self {
+            lines: vec![SourceLine::default(); LINES],
+            spans: vec![SourceSpan::default(); CODES],
+            codes: vec![PixelCode(0); CODES],
+        }
+    }
+}
+
+pub(crate) struct States {
+    scratch: Scratch<Machine>,
+    rewind: Option<crate::rewind::Ring>,
+    hash: Option<HashCache>,
+    file: Option<A2600FileTools>,
+    bytes: Vec<u8>,
+}
+
+impl States {
+    fn new(system: &System<A2600>) -> Self {
+        Self {
+            scratch: system.state_scratch(),
+            rewind: None,
+            hash: None,
+            file: None,
+            bytes: Vec::new(),
+        }
+    }
+}
+
+struct Shown {
+    picture: Picture,
+    info: Option<FieldInfo>,
+}
+
+impl Shown {
+    const fn new() -> Self {
+        Self {
+            picture: Picture::new(),
+            info: None,
+        }
+    }
+}
+
+struct Prediction {
+    slot: Slot<Machine>,
+    shown: Shown,
+}
+
+/// The Atari 2600 session.
+#[allow(clippy::struct_excessive_bools)]
+pub struct A2600Session {
+    pub(crate) system: System<A2600>,
+    pub(crate) states: Box<States>,
+    recovery: Box<Slot<Machine>>,
+    equality: Box<Slot<Machine>>,
+    arenas: Box<Arenas>,
+    grid: Box<Grid>,
+    pcm: Pcm,
+    shown: Shown,
+    phosphor: Phosphor,
+    auto_crop: AutoCrop,
+    prediction: Option<Box<Prediction>>,
+    run_ahead: Option<NonZeroU8>,
+    digests: Option<FrameDigests>,
+    saves: Option<SaveRam>,
+    eeprom_detached: bool,
+    eeprom_notice: bool,
+    speculative: bool,
+    settings: A2600Settings,
+    movie: Option<A2600Movie>,
+    port_movie: Option<PortMovie>,
+    claim: Option<IntegrityClaim>,
+    cold_boot_invalidated: bool,
+    cheats_active: bool,
+    option_categories: Vec<OptionCategory>,
+    option_defs: Vec<OptionDef>,
+    devices: [Vec<PortDevice>; 2],
+    info: CoreInfo,
+    caps: SessionCaps,
+}
+
+impl A2600Session {
+    /// Power on a console with an explicitly resolved cartridge scheme.
+    /// `eeprom` is the confirmed 32 KiB `SaveKey`/`AtariVox` image of the
+    /// shared per-profile store, or `None` for a blank one (erased to $FF).
+    /// The caller assigns a distinct instance ID to each live machine lineage.
+    ///
+    /// # Errors
+    /// Refuses unsupported schemes, malformed images and invalid port or
+    /// EEPROM configurations.
+    pub fn new(
+        settings: A2600Settings,
+        rom: Box<[u8]>,
+        eeprom: Option<Box<[u8]>>,
+        instance: NonZeroU64,
+    ) -> Result<Self, PowerOnError> {
+        let initial = eeprom
+            .as_deref()
+            .map_or_else(|| vec![0xff; EEPROM_LEN], <[u8]>::to_vec);
+        let system = System::a2600_power_on_with_eeprom(settings.config, rom, eeprom, instance)?;
+        let saves = settings
+            .config
+            .has_eeprom_slot()
+            .then(|| SaveRam::new(&initial));
+        let (option_categories, option_defs) = option_schema();
+        let mut devices = [Vec::new(), Vec::new()];
+        for (port, list) in devices.iter_mut().enumerate() {
+            *list = DEVICES
+                .iter()
+                .filter(|(controller, _)| {
+                    !is_eeprom(*controller) || (port == 1 && settings.config.has_eeprom_slot())
+                })
+                .map(|&(controller, label)| PortDevice {
+                    id: u32::from(controller.code()),
+                    label: label.into(),
+                })
+                .collect();
+        }
+        let layout = settings.layout();
+        Ok(Self {
+            states: Box::new(States::new(&system)),
+            recovery: Box::new(system.slot()),
+            equality: Box::new(system.slot()),
+            arenas: Box::new(Arenas::new()),
+            grid: Box::new(Grid::new()),
+            pcm: Pcm {
+                first: 0,
+                frames: Vec::with_capacity(PCM_PAIRS),
+                complete: true,
+            },
+            shown: Shown::new(),
+            phosphor: Phosphor::new(settings.phosphor),
+            auto_crop: AutoCrop::new(layout.window()),
+            prediction: None,
+            run_ahead: None,
+            digests: None,
+            saves,
+            eeprom_detached: false,
+            eeprom_notice: false,
+            speculative: false,
+            movie: None,
+            port_movie: None,
+            claim: None,
+            cold_boot_invalidated: false,
+            cheats_active: false,
+            option_categories,
+            option_defs,
+            devices,
+            info: CoreInfo {
+                name: "TopEmu · Atari 2600".into(),
+                version: env!("CARGO_PKG_VERSION").into(),
+                build_id: env!("CARGO_PKG_VERSION").into(),
+                systems: vec!["Atari 2600".into()],
+                content_types: vec!["cartridge".into()],
+            },
+            caps: SessionCaps {
+                timestamped_input: true,
+                determinism_claim: true,
+                preserves_state_on_load_failure: true,
+                ..SessionCaps::default()
+            },
+            system,
+            settings,
+        })
+    }
+
+    #[must_use]
+    pub const fn cut(&self) -> Time {
+        self.system.cut()
+    }
+
+    #[must_use]
+    pub const fn settings(&self) -> &A2600Settings {
+        &self.settings
+    }
+
+    /// Scheduled ticks per second of the resolved console.
+    #[must_use]
+    pub const fn ticks_per_second(&self) -> u64 {
+        self.settings.config.ticks_per_second()
+    }
+
+    /// Digests of the last complete field. Absent for an incomplete or failed run.
+    #[must_use]
+    pub const fn digests(&self) -> Option<FrameDigests> {
+        self.digests
+    }
+
+    /// The controllers plugged in at the current cut.
+    #[must_use]
+    pub fn controllers(&self) -> [Controller; 2] {
+        self.system.a2600_controllers()
+    }
+
+    /// The window the next picture will show.
+    #[must_use]
+    pub fn window(&self) -> Window {
+        match self.settings.crop {
+            Crop::User(window) => window,
+            Crop::Layout(layout) => layout.window(),
+            Crop::Auto => self
+                .settings
+                .catalogue_window
+                .unwrap_or_else(|| self.auto_crop.window()),
+        }
+    }
+
+    /// Replace the window with an absolute user crop, or hand the choice back
+    /// to the layout and auto-detection with `None`.
+    ///
+    /// # Errors
+    /// Refuses a window that is empty or taller than a picture can be.
+    pub fn set_user_crop(&mut self, window: Option<Window>) -> Result<(), ControlError> {
+        match window {
+            Some(window) if !window.valid() => return Err(ControlError::Invalid),
+            Some(window) => self.settings.crop = Crop::User(window),
+            None => self.settings.crop = Crop::Auto,
+        }
+        self.presentation_changed();
+        Ok(())
+    }
+
+    fn presentation_changed(&mut self) {
+        self.phosphor.invalidate();
+        self.auto_crop.discontinuity();
+        if self.shown.info.is_some() {
+            // Repaint the retained field's picture under the new settings.
+            self.repaint();
+        }
+    }
+
+    /// The picture of the last retained field, repainted from the grid it
+    /// was laid out on.
+    fn repaint(&mut self) {
+        let window = self.window();
+        self.shown
+            .picture
+            .paint(&self.grid, window, self.settings.palette());
+        self.phosphor.apply(&mut self.shown.picture);
+    }
+
+    /// The picture of the last retained field.
+    #[must_use]
+    pub fn retained_picture(&self) -> Option<FrameRef<'_>> {
+        self.frame(&self.shown)
+    }
+
+    fn frame<'a>(&self, shown: &'a Shown) -> Option<FrameRef<'a>> {
+        let picture = &shown.picture;
+        Some(FrameRef {
+            pixels: picture.bytes(),
+            width: picture.width,
+            height: picture.height,
+            pitch: picture.pitch(),
+            format: PixelFormat::Xrgb8888,
+            aspect: self.aspect(picture.height),
+            field: Some(shown.info.as_ref()?),
+        })
+    }
+
+    fn aspect(&self, height: u32) -> Ratio {
+        match self.settings.aspect {
+            Aspect::Tv => ratio(4, 3),
+            Aspect::Square => ratio(WIDTH as u64, u64::from(height.max(1))),
+        }
+    }
+
+    fn fps(&self) -> Ratio {
+        let rate = self.settings.config.ticks_per_second();
+        let lines = self.settings.layout().lines();
+        let per_field = top_core::a2600::LINE_TICKS * lines;
+        let divisor = gcd(rate, per_field);
+        ratio(rate / divisor, per_field / divisor)
+    }
+
+    /// Select a run-ahead depth, or `None` to turn prediction off.
+    pub fn set_run_ahead(&mut self, depth: Option<NonZeroU8>) {
+        self.run_ahead = depth;
+        if depth.is_none() {
+            self.prediction = None;
+        }
+    }
+
+    /// The active run-ahead depth.
+    #[must_use]
+    pub const fn run_ahead(&self) -> Option<NonZeroU8> {
+        self.run_ahead
+    }
+
+    /// Whether a claim currently holds the session to stock behaviour.
+    #[must_use]
+    pub const fn active_integrity_claim(&self) -> Option<IntegrityClaim> {
+        self.claim
+    }
+
+    /// Admit an ADR-0005 integrity claim.
+    ///
+    /// # Errors
+    /// Refuses a machine-altering option or a non-stock configuration, and
+    /// any timeline that did not start from a cold boot.
+    pub fn enter_integrity_claim(&mut self, claim: IntegrityClaim) -> Result<(), DebugError> {
+        if self.settings.forced_standard {
+            return Err(DebugError::IntegrityOption(CLAIM_STANDARD));
+        }
+        if self.cheats_active {
+            return Err(DebugError::IntegrityOption(CLAIM_CHEATS));
+        }
+        if self.settings.config.revision != top_core::a2600::Revision::default() {
+            return Err(DebugError::IntegrityOption(CLAIM_REVISION));
+        }
+        if self.settings.config.boot_banks == BootBanks::Seeded {
+            return Err(DebugError::IntegrityOption(CLAIM_BOOT_BANKS));
+        }
+        if self.cold_boot_invalidated || self.cut().edge != 0 {
+            return Err(DebugError::IntegrityRequiresColdBoot);
+        }
+        self.claim = Some(claim);
+        self.prediction = None;
+        Ok(())
+    }
+
+    pub const fn leave_integrity_claim(&mut self) {
+        self.claim = None;
+    }
+
+    /// Start recording accepted inputs from this cut.
+    ///
+    /// # Errors
+    /// The session must support a File checkpoint at the starting cut.
+    pub fn begin_movie(&mut self) -> Result<(), StateError> {
+        let mut checkpoint = crate::state::Buffer(Vec::new());
+        self.save_state(StateContext::File, &mut checkpoint)?;
+        self.movie = Some(A2600Movie {
+            checkpoint: checkpoint.0,
+            frame_cut: A2600_FRAME_CUT,
+            seed: self.settings.config.seed,
+            initial_eeprom: self.system.a2600_initial_eeprom_hash(),
+            events: Vec::new(),
+        });
+        Ok(())
+    }
+
+    pub fn finish_movie(&mut self) -> Option<A2600Movie> {
+        self.movie.take()
+    }
+
+    /// Start recording accepted port changes from this cut.
+    ///
+    /// # Errors
+    /// The session must support a File checkpoint at the starting cut.
+    pub fn begin_port_movie(&mut self) -> Result<(), StateError> {
+        let mut checkpoint = crate::state::Buffer(Vec::new());
+        self.save_state(StateContext::File, &mut checkpoint)?;
+        self.port_movie = Some(PortMovie::new(checkpoint.0));
+        Ok(())
+    }
+
+    pub fn finish_port_movie(&mut self) -> Option<PortMovie> {
+        self.port_movie.take()
+    }
+
+    /// After restoring the start, advance to each cut and replay the entries
+    /// in order alongside the recording's other host inputs.
+    ///
+    /// # Errors
+    /// Refuses a different cut, an unsupported device or a full queue.
+    pub fn replay_port_change(&mut self, change: PortChange) -> Result<(), ControlError> {
+        if self.cut() != change.at {
+            return Err(ControlError::Invalid);
+        }
+        self.set_device(change.port, change.device)
+    }
+
+    /// The durable EEPROM bytes the store holds, once every offered write was
+    /// acknowledged.
+    #[must_use]
+    pub fn persisted_eeprom(&self) -> Option<&[u8]> {
+        self.saves.as_ref().map(|saves| saves.persisted.as_slice())
+    }
+
+    /// The confirmed working image: the last bytes a retained field produced.
+    #[must_use]
+    pub fn confirmed_eeprom(&self) -> Option<&[u8]> {
+        self.saves.as_ref().map(|saves| saves.confirmed.as_slice())
+    }
+
+    /// Whether this session no longer owns the shared EEPROM store, after a
+    /// load or rewind that left the guest with different bytes.
+    #[must_use]
+    pub const fn eeprom_detached(&self) -> bool {
+        self.eeprom_detached
+    }
+
+    /// The next write for the I/O worker, if the confirmed image differs
+    /// from what the store holds.
+    pub fn save_write(&mut self) -> Option<&SaveWrite> {
+        if self.eeprom_detached {
+            return None;
+        }
+        self.saves.as_mut()?.offer()
+    }
+
+    pub fn acknowledge_save(&mut self, id: u64, ack: WriteAck) -> bool {
+        self.saves
+            .as_mut()
+            .is_some_and(|saves| saves.acknowledge(id, ack))
+    }
+
+    /// The detach notice, delivered even while the host is paused.
+    pub fn take_eeprom_notice(&mut self) -> Option<Effect> {
+        core::mem::take(&mut self.eeprom_notice).then(|| Effect {
+            time: self.cut(),
+            source: SourceId(0),
+            ordinal: 0,
+            kind: EffectKind::Message(Message {
+                text: "The SaveKey is private to this session. Its progress is kept in savestates. Reopen the game to resume the shared store.".into(),
+                duration_ms: 6_000,
+                priority: 1,
+                level: MessageLevel::Warn,
+                target: MessageTarget::All,
+                kind: MessageType::Notification,
+                progress: -1,
+            }),
+        })
+    }
+
+    /// After a load or rewind, stop writing the shared store if the guest's
+    /// EEPROM no longer matches what this session confirmed.
+    fn check_eeprom_branch(&mut self) {
+        if self.saves.is_some()
+            && !self.eeprom_detached
+            && self.system.a2600_eeprom_dirty().is_some()
+        {
+            self.eeprom_detached = true;
+            self.eeprom_notice = true;
+        }
+    }
+
+    /// Acknowledge a retained field's EEPROM bytes to the core and the store.
+    fn confirm_eeprom(&mut self) {
+        if self.eeprom_detached || self.speculative {
+            return;
+        }
+        let Some(saves) = &mut self.saves else { return };
+        if let Some(bytes) = self.system.a2600_eeprom_dirty() {
+            let bytes = bytes.to_vec();
+            saves.confirm(&bytes);
+            // A canonical retained cut always accepts the acknowledgement.
+            let _ = self.system.a2600_confirm_eeprom(&bytes);
+        }
+    }
+
+    /// A timeline change the picture and the votes cannot follow.
+    pub(crate) fn restored_timeline(&mut self) {
+        self.digests = None;
+        self.shown.info = None;
+        self.speculative = false;
+        self.pcm.first = u64::MAX;
+        self.phosphor.invalidate();
+        self.auto_crop.discontinuity();
+        self.prediction = None;
+        self.check_eeprom_branch();
+    }
+
+    fn advance_field(&mut self, ctl: RunControl, sink: &mut dyn AudioSink) -> RunOutcome {
+        let cut = self.system.cut();
+        let Some(horizon) = cut.edge.checked_add(MAX_FIELD_TICKS) else {
+            return RunOutcome::Stopped(stopped(cut, cut));
+        };
+        self.speculative |= ctl.phase == ExecutionPhase::Speculative;
+        self.digests = None;
+        self.shown.info = None;
+        self.pcm.first = self.system.a2600_audio().next_frame;
+        self.pcm.frames.clear();
+        self.pcm.complete = true;
+        let mut audio = OutputAudio {
+            capture: &mut self.pcm,
+            sink: ctl.audio.then_some(sink),
+        };
+        let field = match play_field(
+            &mut self.system,
+            (&mut *self.recovery, &mut *self.equality),
+            &mut self.arenas,
+            Time::md(horizon),
+            &mut audio,
+        ) {
+            Ok(field) => field,
+            Err(reason) => return RunOutcome::Stopped(reason),
+        };
+        let info = crate::project_info(field.info);
+        let laid_out = self.grid.load(&field);
+        let vid2 = field.digest();
+        self.digests = vid2
+            .zip(self.pcm.digest())
+            .map(|(vid2, aud1)| FrameDigests { vid2, aud1 });
+        if ctl.video {
+            let qualified = laid_out && info.complete && info.aligned;
+            self.present(info, qualified);
+        }
+        if ctl.phase == ExecutionPhase::Retained {
+            self.confirm_eeprom();
+        }
+        RunOutcome::FrameDone
+    }
+
+    fn present(&mut self, info: FieldInfo, qualified: bool) {
+        if self.settings.crop == Crop::Auto && self.settings.catalogue_window.is_none() {
+            let candidate = qualified.then(|| self.grid.candidate()).flatten();
+            self.auto_crop.observe(candidate);
+        }
+        let window = self.window();
+        if self
+            .shown
+            .picture
+            .paint(&self.grid, window, self.settings.palette())
+        {
+            self.phosphor.invalidate();
+        }
+        self.phosphor.apply(&mut self.shown.picture);
+        self.shown.info = Some(info);
+    }
+
+    /// Run `depth` fields ahead on private storage and paint the last one,
+    /// then put the live machine back. The phosphor and the crop votes are
+    /// not continuous across a prediction, so both restart.
+    fn predict(&mut self, depth: NonZeroU8) -> bool {
+        let system = &self.system;
+        let prediction = self.prediction.get_or_insert_with(|| {
+            Box::new(Prediction {
+                slot: system.slot(),
+                shown: Shown::new(),
+            })
+        });
+        if self.system.save(&mut prediction.slot).is_err() {
+            return false;
+        }
+        prediction.shown.info = None;
+        let mut complete = true;
+        for lead in 1..=depth.get() {
+            let cut = self.system.cut();
+            let Some(horizon) = cut.edge.checked_add(MAX_FIELD_TICKS) else {
+                complete = false;
+                break;
+            };
+            let Ok(field) = play_field(
+                &mut self.system,
+                (&mut *self.recovery, &mut *self.equality),
+                &mut self.arenas,
+                Time::md(horizon),
+                &mut (),
+            ) else {
+                complete = false;
+                break;
+            };
+            if lead == depth.get() {
+                let info = crate::project_info(field.info);
+                self.grid.load(&field);
+                prediction.shown.picture.paint(
+                    &self.grid,
+                    match self.settings.crop {
+                        Crop::User(window) => window,
+                        Crop::Layout(layout) => layout.window(),
+                        Crop::Auto => self
+                            .settings
+                            .catalogue_window
+                            .unwrap_or_else(|| self.auto_crop.window()),
+                    },
+                    self.settings.palette(),
+                );
+                prediction.shown.info = Some(info);
+            }
+        }
+        self.system
+            .load(&mut prediction.slot)
+            .expect("restore the retained A2600 prediction slot");
+        self.phosphor.invalidate();
+        self.auto_crop.discontinuity();
+        complete
+    }
+
+    fn live_option(&mut self, key: &str, value: &str) -> Result<(), EventError> {
+        match key {
+            A2600_PALETTE_KEY => {
+                self.settings.palette = match value {
+                    "auto" => None,
+                    "ntsc" => Some(VideoStandard::Ntsc),
+                    "pal" => Some(VideoStandard::Pal),
+                    "secam" => Some(VideoStandard::Secam),
+                    _ => return Err(EventError::Unsupported),
+                };
+            }
+            A2600_WINDOW_KEY => {
+                self.settings.crop = match value {
+                    "auto" => Crop::Auto,
+                    "layout-60" => Crop::Layout(Layout::Hz60),
+                    "layout-50" => Crop::Layout(Layout::Hz50),
+                    _ => return Err(EventError::Unsupported),
+                };
+            }
+            A2600_PHOSPHOR_KEY => {
+                self.settings.phosphor = match value {
+                    "off" => Persistence::Off,
+                    "low" => Persistence::Low,
+                    "medium" => Persistence::Medium,
+                    "high" => Persistence::High,
+                    _ => return Err(EventError::Unsupported),
+                };
+                self.phosphor.set(self.settings.phosphor);
+            }
+            A2600_ASPECT_KEY => {
+                self.settings.aspect = match value {
+                    "tv" => Aspect::Tv,
+                    "square" => Aspect::Square,
+                    _ => return Err(EventError::Unsupported),
+                };
+            }
+            A2600_RUN_AHEAD_KEY => {
+                if self.claim.is_some() {
+                    return Err(EventError::Refused);
+                }
+                let depth = match value {
+                    "0" => None,
+                    "1" => NonZeroU8::new(1),
+                    "2" => NonZeroU8::new(2),
+                    _ => return Err(EventError::Unsupported),
+                };
+                self.set_run_ahead(depth);
+                return Ok(());
+            }
+            _ => return Err(EventError::Unsupported),
+        }
+        self.presentation_changed();
+        Ok(())
+    }
+}
+
+/// Run one detected field with Play. The returned field borrows the arenas.
+fn play_field<'a>(
+    system: &mut System<A2600>,
+    (recovery, equality): (&mut Slot<Machine>, &mut Slot<Machine>),
+    arenas: &'a mut Arenas,
+    horizon: Time,
+    audio: &mut impl av::AudioSink,
+) -> Result<Field<'a>, top_host_api::StopReason> {
+    use top_core::RunOutcome::{DeviceStopped, Reached, UnknownHardware};
+    let start = system.a2600_video_start();
+    let from = system.cut();
+    let mut writer = FieldWriter::new(&mut arenas.lines, &mut arenas.spans, &mut arenas.codes);
+    let mut workspace = FrameWorkspace { recovery, equality };
+    let run = system.run_frame_av(&mut Play, horizon, &mut workspace, &mut writer, audio);
+    match (run.outcome, run.end) {
+        (Reached(cut), Some(_)) if cut == system.cut() => Ok(start.finish(system, writer)),
+        (DeviceStopped { cut, errors, .. }, _) => Err(crate::md::device_stop(cut, horizon, errors)),
+        (UnknownHardware { cut, evidence }, _) => Err(top_host_api::StopReason {
+            device_errors: vec![top_host_api::DeviceFault {
+                source: SourceId(0),
+                code: 0,
+                diagnostics: vec![top_host_api::Diagnostic::Evidence(evidence)],
+            }],
+            ..stopped(cut, horizon)
+        }),
+        // A detected cut always arrives before the 675-wrap ceiling. Anything
+        // else is a refused or broken run, not a field.
+        _ => Err(stopped(from, horizon)),
+    }
+}
+
+struct OutputAudio<'a> {
+    capture: &'a mut Pcm,
+    sink: Option<&'a mut dyn AudioSink>,
+}
+
+impl av::AudioSink for OutputAudio<'_> {
+    fn push(&mut self, batch: av::PcmBatch<'_>) {
+        if let Some(sink) = &mut self.sink {
+            sink.push(PcmBatch {
+                first: batch.first,
+                frames: batch.frames,
+                rate: PCM_RATE,
+            });
+        }
+        self.capture.push(batch);
+    }
+}
+
+fn option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
+    let values = |list: &[(&str, &str)]| {
+        list.iter()
+            .map(|&(key, label)| OptionValue {
+                key: key.into(),
+                label: label.into(),
+            })
+            .collect::<Vec<_>>()
+    };
+    let def = |key: &str, label: &str, description: &str, list: &[(&str, &str)], default: &str| {
+        OptionDef {
+            key: key.into(),
+            label: label.into(),
+            description: description.into(),
+            category: Some(CONSOLE_AREA.into()),
+            values: values(list),
+            default: default.into(),
+            takes_effect_on_load: false,
+            enhancement: Some(EnhancementClass::FinalPresentation),
+        }
+    };
+    (
+        vec![OptionCategory {
+            key: CONSOLE_AREA.into(),
+            label: "Atari 2600 Display".into(),
+            description:
+                "Palette, visible window, phosphor and aspect. None of them changes the machine."
+                    .into(),
+        }],
+        vec![
+            def(
+                A2600_PALETTE_KEY,
+                "Palette",
+                "Colour table used to show the TIA's colour codes.",
+                &[
+                    ("auto", "Console standard"),
+                    ("ntsc", "NTSC"),
+                    ("pal", "PAL"),
+                    ("secam", "SECAM"),
+                ],
+                "auto",
+            ),
+            def(
+                A2600_WINDOW_KEY,
+                "Visible window",
+                "Which scan lines the picture shows. Auto uses the catalogue crop, then the picture's own extent.",
+                &[
+                    ("auto", "Automatic"),
+                    ("layout-60", "60 Hz layout"),
+                    ("layout-50", "50 Hz layout"),
+                ],
+                "auto",
+            ),
+            def(
+                A2600_PHOSPHOR_KEY,
+                "Phosphor persistence",
+                "Blend the previous picture into the next one, as a television does.",
+                &[
+                    ("off", "Off"),
+                    ("low", "Low"),
+                    ("medium", "Medium"),
+                    ("high", "High"),
+                ],
+                "off",
+            ),
+            def(
+                A2600_ASPECT_KEY,
+                "Aspect ratio",
+                "Television 4:3, or the picture's own square pixels.",
+                &[("tv", "4:3"), ("square", "Square pixels")],
+                "tv",
+            ),
+        ],
+    )
+}
+
+impl CoreSession for A2600Session {
+    fn info(&self) -> &CoreInfo {
+        &self.info
+    }
+
+    fn caps(&self) -> &SessionCaps {
+        &self.caps
+    }
+
+    fn av_info(&self) -> AvInfo {
+        let window = self.window();
+        AvInfo {
+            width: present::WIDTH_PX,
+            height: u32::from(window.height),
+            max_width: present::WIDTH_PX,
+            max_height: present::MAX_HEIGHT_PX,
+            aspect: self.aspect(u32::from(window.height)),
+            fps: self.fps(),
+            sample_rate: PCM_RATE,
+        }
+    }
+
+    fn options(&mut self) -> &mut dyn OptionSet {
+        self
+    }
+
+    fn ports(&mut self) -> &mut dyn PortSet {
+        self
+    }
+
+    fn media(&mut self) -> Option<&mut dyn MediaControl> {
+        None
+    }
+
+    fn memory(&self) -> &dyn MemoryMap {
+        self
+    }
+
+    fn levels(&self) -> Option<&[Level]> {
+        None
+    }
+
+    fn probe(&mut self) -> Option<&mut dyn Probe> {
+        None
+    }
+
+    fn layers(&mut self) -> Option<&mut dyn LayerTap> {
+        None
+    }
+
+    fn push_event(&mut self, ev: HostEvent) -> Result<(), EventError> {
+        if let HostEventKind::Option { key, value } = &ev.kind {
+            return self.live_option(key, value);
+        }
+        let at = ev.at.unwrap_or_else(|| self.cut());
+        let stamped = HostEvent {
+            at: Some(at),
+            kind: ev.kind.clone(),
+        };
+        submit_a2600_input(&mut self.system, &stamped)?;
+        // Every accepted input leaves the cold-boot timeline.
+        self.cold_boot_invalidated = true;
+        if let Some(movie) = &mut self.movie {
+            movie.events.push(MovieEvent {
+                cut: self.system.cut(),
+                event: stamped,
+            });
+        }
+        Ok(())
+    }
+
+    fn run_frame<'frame>(
+        &'frame mut self,
+        ctl: RunControl,
+        out: &mut FrameOutputs<'_, 'frame>,
+    ) -> RunOutcome {
+        let retained = ctl.phase == ExecutionPhase::Retained;
+        if retained {
+            self.checkpoint_rewind();
+        }
+        let result = self.advance_field(ctl, out.audio);
+        let done = result == RunOutcome::FrameDone && retained;
+        if done {
+            self.checkpoint_rewind();
+            if let Some(notice) = self.take_eeprom_notice() {
+                out.effects.stage(notice);
+            }
+        }
+        let predicted = ctl.video
+            && done
+            && self.claim.is_none()
+            && self.run_ahead.is_some_and(|depth| self.predict(depth));
+        let this: &'frame Self = self;
+        out.video = if !ctl.video || result != RunOutcome::FrameDone {
+            VideoOut::None
+        } else {
+            let shown = match (&this.prediction, predicted) {
+                (Some(prediction), true) => &prediction.shown,
+                _ => &this.shown,
+            };
+            this.frame(shown).map_or(VideoOut::None, VideoOut::Software)
+        };
+        result
+    }
+
+    fn save_state(
+        &mut self,
+        ctx: StateContext,
+        sink: &mut dyn StateSink,
+    ) -> Result<StateToken, StateError> {
+        self.save_bytes(ctx, sink)?;
+        Ok(StateToken::Unmanaged)
+    }
+
+    fn load_state(&mut self, ctx: StateContext, src: StateSource<'_>) -> Result<(), StateError> {
+        let StateSource::Bytes(input) = src else {
+            return Err(StateError::Unsupported);
+        };
+        self.load_bytes(ctx, input)
+    }
+
+    fn release_state(&mut self, _: StateToken) {}
+
+    fn reset(&mut self, kind: ResetKind) -> Result<(), EventError> {
+        self.push_event(HostEvent {
+            at: None,
+            kind: HostEventKind::Reset(kind),
+        })
+    }
+
+    fn integrity(&self) -> IntegrityReport {
+        let config = self.settings.config;
+        let [left, right] = self.system.a2600_controllers();
+        let mut enhancements = Vec::new();
+        if self.settings.forced_standard || self.cheats_active {
+            enhancements.push(EnhancementClass::MachineAltering);
+        }
+        IntegrityReport {
+            options: vec![
+                ("a2600_standard".into(), format!("{:?}", config.standard)),
+                ("a2600_revision".into(), format!("{:?}", config.revision)),
+                ("a2600_scheme".into(), format!("{:?}", config.scheme)),
+                (
+                    "a2600_boot_banks".into(),
+                    format!("{:?}", config.boot_banks),
+                ),
+                ("a2600_seed".into(), format!("{:016x}", config.seed)),
+                (
+                    "a2600_ports".into(),
+                    format!("{}/{}", left.code(), right.code()),
+                ),
+            ],
+            hacks: Vec::new(),
+            enhancements,
+        }
+    }
+}
+
+impl OptionSet for A2600Session {
+    fn categories(&self) -> &[OptionCategory] {
+        &self.option_categories
+    }
+
+    fn schema(&self) -> &[OptionDef] {
+        &self.option_defs
+    }
+
+    fn value(&self, key: &str) -> Option<&str> {
+        Some(match key {
+            A2600_PALETTE_KEY => match self.settings.palette {
+                None => "auto",
+                Some(VideoStandard::Ntsc) => "ntsc",
+                Some(VideoStandard::Pal) => "pal",
+                Some(VideoStandard::Secam) => "secam",
+            },
+            A2600_WINDOW_KEY => match self.settings.crop {
+                Crop::Auto => "auto",
+                Crop::Layout(Layout::Hz60) => "layout-60",
+                Crop::Layout(Layout::Hz50) => "layout-50",
+                Crop::User(_) => "custom",
+            },
+            A2600_PHOSPHOR_KEY => match self.settings.phosphor {
+                Persistence::Off => "off",
+                Persistence::Low => "low",
+                Persistence::Medium => "medium",
+                Persistence::High => "high",
+            },
+            A2600_ASPECT_KEY => match self.settings.aspect {
+                Aspect::Tv => "tv",
+                Aspect::Square => "square",
+            },
+            A2600_RUN_AHEAD_KEY => match self.run_ahead.map(NonZeroU8::get) {
+                None => "0",
+                Some(1) => "1",
+                Some(_) => "2",
+            },
+            _ => return None,
+        })
+    }
+}
+
+impl PortSet for A2600Session {
+    fn devices(&self, port: u32) -> &[PortDevice] {
+        usize::try_from(port)
+            .ok()
+            .and_then(|port| self.devices.get(port))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    fn device(&self, port: u32) -> Option<u32> {
+        let controllers = self.system.a2600_controllers();
+        let port = usize::try_from(port).ok()?;
+        controllers.get(port).map(|c| u32::from(c.code()))
+    }
+
+    /// Plug a device in at the current cut. The attach is a timestamped,
+    /// recorded input: the machine is never rebuilt.
+    fn set_device(&mut self, port: u32, device: u32) -> Result<(), ControlError> {
+        if self.devices(port).is_empty() {
+            return Err(ControlError::Unsupported);
+        }
+        if !self.devices(port).iter().any(|d| d.id == device) {
+            return Err(ControlError::Unsupported);
+        }
+        if self.device(port) == Some(device) {
+            return Ok(());
+        }
+        let code = u8::try_from(device).map_err(|_| ControlError::Invalid)?;
+        self.push_event(HostEvent {
+            at: None,
+            kind: HostEventKind::AtariAttach { port, device: code },
+        })
+        .map_err(|error| match error {
+            EventError::Unsupported => ControlError::Invalid,
+            _ => ControlError::Refused,
+        })?;
+        if let Some(movie) = &mut self.port_movie {
+            movie.record(PortChange {
+                at: self.system.cut(),
+                port,
+                device,
+            });
+        }
+        Ok(())
+    }
+}
+
+impl MemoryMap for A2600Session {
+    fn descriptors(&self) -> &[MemoryDescriptor] {
+        const EEPROM: MemoryDescriptor = MemoryDescriptor {
+            space: EEPROM_SPACE,
+            start: 0,
+            len: EEPROM_LEN as u64,
+            read_only: true,
+            big_endian: false,
+        };
+        if self.saves.is_some() {
+            core::slice::from_ref(&EEPROM)
+        } else {
+            &[]
+        }
+    }
+
+    fn view(&self, region: usize) -> Option<&[u8]> {
+        (region == 0).then(|| self.confirmed_eeprom()).flatten()
+    }
+}
+
+impl A2600Session {
+    pub(crate) fn positional_len(&self) -> usize {
+        self.system.a2600_positional_len()
+    }
+
+    /// The File bound of this configuration.
+    ///
+    /// # Errors
+    /// Refuses a configuration whose File size cannot be represented.
+    pub fn host_state_size(&mut self) -> Result<usize, StateError> {
+        let bound = self.file_tools()?.size_bound();
+        Ok(bound.max(self.positional_len()))
+    }
+
+    fn file_tools(&mut self) -> Result<&mut A2600FileTools, StateError> {
+        if self.states.file.is_none() {
+            self.states.file = Some(self.system.a2600_file_tools().map_err(file_error)?);
+        }
+        Ok(self
+            .states
+            .file
+            .as_mut()
+            .expect("File tools were just built"))
+    }
+
+    /// # Errors
+    /// Refuses a provisional or incompatible state.
+    pub fn state_hash(&mut self) -> Result<StateHash, StateError> {
+        let states = &mut *self.states;
+        let hash = states.hash.get_or_insert_with(|| {
+            let (scratch, hash) = self.system.hash_tools();
+            states.scratch = scratch;
+            hash
+        });
+        self.system
+            .state_hash(&mut states.scratch, hash)
+            .map_err(positional_error)
+    }
+
+    fn save_bytes(
+        &mut self,
+        ctx: StateContext,
+        sink: &mut dyn StateSink,
+    ) -> Result<(), StateError> {
+        match ctx {
+            StateContext::File => {
+                let bound = self.file_tools()?.size_bound();
+                let mut bytes = core::mem::take(&mut self.states.bytes);
+                bytes.resize(bound, 0);
+                let used = {
+                    let tools = self.states.file.as_mut().expect("File tools exist");
+                    self.system.a2600_save_file(&mut bytes, tools)
+                };
+                let result = used
+                    .map_err(file_error)
+                    .and_then(|used| sink.write(&bytes[..used]));
+                self.states.bytes = bytes;
+                result
+            }
+            StateContext::SameInstance | StateContext::SameBinary | StateContext::Netplay => {
+                let len = self.positional_len();
+                let mut bytes = core::mem::take(&mut self.states.bytes);
+                bytes.resize(len, 0);
+                let result = self
+                    .system
+                    .a2600_encode(&mut bytes, &mut self.states.scratch)
+                    .map_err(positional_error)
+                    .and_then(|()| sink.write(&bytes));
+                self.states.bytes = bytes;
+                result
+            }
+            StateContext::SameInstanceManaged => Err(StateError::Unsupported),
+        }
+    }
+
+    fn load_bytes(&mut self, ctx: StateContext, input: &[u8]) -> Result<(), StateError> {
+        if self.claim.is_some() {
+            return Err(StateError::Refused);
+        }
+        match ctx {
+            StateContext::File => {
+                self.file_tools()?;
+                let tools = self.states.file.as_mut().expect("File tools exist");
+                self.system
+                    .a2600_load_file(input, tools)
+                    .map_err(file_error)?;
+            }
+            StateContext::SameInstance | StateContext::SameBinary | StateContext::Netplay => {
+                self.system
+                    .a2600_decode(input, &mut self.states.scratch)
+                    .map_err(positional_error)?;
+            }
+            StateContext::SameInstanceManaged => return Err(StateError::Unsupported),
+        }
+        self.cold_boot_invalidated = true;
+        self.clear_rewind();
+        self.restored_timeline();
+        Ok(())
+    }
+}
