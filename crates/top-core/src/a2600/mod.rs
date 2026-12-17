@@ -57,7 +57,7 @@ use crate::{
     Composition, CycleKind, CycleStatus, Event, Exec, Execution, Play, ProbeEvent, Reservation,
     Resource, ResourceTable, RunOutcome, SubmitError, System, TableKind, Time,
 };
-use cart::{Cartridge, Flat};
+use cart::{Cartridge, Mapper, MapperError};
 use top_tia::TimingShell;
 
 pub use cart::Scheme;
@@ -90,11 +90,20 @@ static AUDIT: ResourceTable = ResourceTable {
 /// Native Atari 2600 family.
 pub enum A2600 {}
 
+/// Cartridge bank selection at power-on.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum BootBanks {
+    Documented = 0,
+    Seeded = 1,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Config {
     pub standard: VideoStandard,
     pub scheme: Scheme,
     pub seed: u64,
+    pub boot_banks: BootBanks,
     pub colour: bool,
     pub left_difficulty_a: bool,
     pub right_difficulty_a: bool,
@@ -106,6 +115,7 @@ impl Default for Config {
             standard: VideoStandard::Ntsc,
             scheme: Scheme::Rom4K,
             seed: PowerOn::default().seed,
+            boot_banks: BootBanks::Documented,
             colour: true,
             left_difficulty_a: true,
             right_difficulty_a: true,
@@ -171,12 +181,12 @@ struct A2600BoardState {
 }
 
 pub struct Machine {
-    config: Config,
+    parameters: state::Parameters,
     medium: top_state::file::Medium,
     cpu: Cpu<M6507>,
     tia: TimingShell,
     riot: top_riot::Riot,
-    cart: Flat,
+    cart: Mapper,
     board: A2600BoardState,
 }
 
@@ -219,25 +229,49 @@ impl Composition for A2600 {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PowerOnError {
+    Mapper(MapperError),
+    State(StateError),
+}
+
+impl core::fmt::Display for PowerOnError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Mapper(error) => error.fmt(f),
+            Self::State(error) => write!(f, "invalid Atari 2600 state layout: {error:?}"),
+        }
+    }
+}
+
+impl core::error::Error for PowerOnError {}
+
 impl System<A2600> {
-    /// Power on a console with an explicitly selected flat cartridge scheme.
+    /// Power on a console with an explicitly selected cartridge scheme.
     ///
     /// # Errors
-    /// Refuses a cartridge whose image geometry does not match the scheme.
+    /// Refuses unsupported schemes, malformed images and invalid state layouts.
     pub fn a2600_power_on(
         config: Config,
         rom: Box<[u8]>,
         instance: NonZeroU64,
-    ) -> Result<Self, StateError> {
+    ) -> Result<Self, PowerOnError> {
         let medium = top_state::file::Medium {
             hash: Sha256::digest(&rom).into(),
             len: rom.len() as u64,
         };
-        let cart = Flat::new(config.scheme, rom).ok_or(StateError::Identity)?;
         let power = PowerOn {
             seed: config.seed,
             ..PowerOn::default()
         };
+        let cart = Mapper::new(
+            config.scheme,
+            rom,
+            CART_PATH,
+            power,
+            config.boot_banks == BootBanks::Seeded,
+        )
+        .map_err(PowerOnError::Mapper)?;
         let byte = |field, offset| power.byte(CPU_PATH, 2, field, offset);
         let mut cpu = Cpu::new(Registers {
             pc: u16::from_be_bytes([byte(1, 0), byte(1, 1)]),
@@ -250,7 +284,10 @@ impl System<A2600> {
         cpu.reset(true);
         cpu.reset(false);
         let machine = Machine {
-            config,
+            parameters: state::Parameters {
+                config,
+                bank_count: cart.bank_count(),
+            },
             medium,
             cpu,
             tia: TimingShell::COLD,
@@ -278,18 +315,19 @@ impl System<A2600> {
             instance,
             &MachineIdentity {
                 fingerprint,
-                behaviour_epoch: 1,
+                behaviour_epoch: 2,
                 tables: TABLE.fingerprint(),
                 continuations: &[],
                 host_event_capacity: HOST_SLOTS,
             },
         )
         .map(Self::new)
+        .map_err(PowerOnError::State)
     }
 
     #[must_use]
     pub const fn a2600_config(&self) -> Config {
-        self.machine.sys.config
+        self.machine.sys.parameters.config
     }
 
     #[must_use]
@@ -300,6 +338,17 @@ impl System<A2600> {
     #[must_use]
     pub fn a2600_registers(&self) -> Registers {
         self.machine.sys.cpu.registers()
+    }
+
+    /// Inspect live cartridge mappings, RAM and optional hotspot history.
+    #[must_use]
+    pub const fn a2600_cartridge(&self) -> &Mapper {
+        &self.machine.sys.cart
+    }
+
+    /// Enable or discard the bounded debugger history.
+    pub fn a2600_log_hotspots(&mut self, enabled: bool) {
+        self.machine.sys.cart.set_hotspot_logging(enabled);
     }
 
     /// Read the current board decode without clearing RIOT flags or changing
@@ -531,7 +580,7 @@ impl Machine {
                 input.switch,
                 input.active
                     && !(input.switch == ConsoleSwitch::Colour
-                        && self.config.standard == VideoStandard::Secam),
+                        && self.parameters.config.standard == VideoStandard::Secam),
             );
             if X::OBSERVED {
                 let mut payload = [0; 16];

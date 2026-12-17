@@ -52,6 +52,7 @@ top-vdp = { path = "../top-vdp" }
 top-lspc = { path = "../top-lspc" }
 
 [dev-dependencies]
+top-cart = { path = "../top-cart", features = ["identify"] }
 tempfile = "3"
 top-music = { path = "../top-music" }
 top-mmi-synth = { path = "../top-mmi-synth" }
