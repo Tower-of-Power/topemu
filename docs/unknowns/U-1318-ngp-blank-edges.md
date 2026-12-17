@@ -19,3 +19,5 @@ enables inside blank. Repeat with a short frame and Z80 INT5 pulses.
 **Current implementation choice.** Spec only. Single-source (ares) [2] for line
 polarity, wrap and direct routing. Do not synthesize extra capture events absent
 evidence.
+
+**Capture versus count on the same edge (MCU1).** When an external TI4/TI6 edge both clocks the counter and triggers a capture, MCU1 latches the capture first, so the capture sees the count from before that edge. Provisional; settle with a hardware capture on a single shared edge.

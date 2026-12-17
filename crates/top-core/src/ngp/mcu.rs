@@ -247,7 +247,8 @@
 //!      duty and overflow. Overflow raises the lower IRQ, restarts the period
 //!      and loads the buffer. ares also restarts on duty match \[2]. Follow
 //!      the waveform on p. 88.
-//! 9. **T4/T5.** Each independent 16-bit up-counter has two compares
+//! 9. **T4/T5.** A capture on the same external edge that clocks the
+//!    counter latches the pre-edge count (provisional, U-1318). Each independent 16-bit up-counter has two compares
 //!    (4/5 or 6/7) and two captures (1/2 or 3/4). MOD bits 1..0 select
 //!    rising TI4/TI6 or φT1, φT4, φT16. Each equality raises its own INTTR.
 //!    Bit 2 permits clear on second match, otherwise free-run. Second match
@@ -317,6 +318,8 @@
 //!     this sequence \[4]. ares starts disabled and uses a fixed second
 //!     independent of period selection \[2]. Use 65,536, 262,144, 1,048,576
 //!     or 4,194,304 master ticks independent of gear (unknown, U-1316).
+//!     A period change while running keeps the elapsed phase modulo the
+//!     new period (provisional, U-1316).
 //!     The example durations on p. 158 agree with pp. 155–157 despite
 //!     the smaller exponents in the lower part of the figure.
 //! 14. **HALT.** WDMOD bits 3..2 select the following states. Official

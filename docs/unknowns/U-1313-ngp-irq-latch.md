@@ -18,3 +18,5 @@ disarming. Repeat in edge mode and vary programmed priority.
 
 **Current implementation choice.** Single-source (ares) [2], keep a held
 level pending at acceptance, honor explicit clear and return zero for level fields.
+
+**Level-mode INT0 falling edge (MCU1).** In level mode a falling INT0 line clears its pending bit. Provisional.

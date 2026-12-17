@@ -24,3 +24,5 @@ watchdog and STOP warm-up, independent of gear. Retain the RTC per [8].
 External deep-sleep clocks remain unknown.
 
 See also [U-1332](U-1332-ngp-poweroff-retention-and-handshake.md) and [U-1333](U-1333-ngp-rtc-crystal-and-off-domain.md).
+
+**Watchdog phase on a period change (MCU1).** When WDMOD changes the period while the watchdog runs, MCU1 keeps the elapsed phase modulo the new period. Provisional; measure the first overflow after a period change on hardware.

@@ -33,3 +33,9 @@ change to the last effect of the unit. This keeps the original divider
 through every split beat and gives the post-unit poll the new phase.
 Compare the final two strobes and first following fetch of a long transfer
 to `$80` at two different gear settings on hardware.
+
+**DMA after a late clear (MCU1).** Once a request has been sampled for a micro-DMA route, MCU1 still performs that one unit even if software clears or replaces the request before the unit starts. This differs from the vectored path, which falls back to `$28` when the request is withdrawn. Provisional.
+
+**INT0 as both DMA source and wake (MCU1).** When INT0 is the selected DMA source during HALT RUN, the same pending request feeds the unit and also releases HALT through `int0_wake`. Provisional.
+
+The staged gear change above departs from ADR-0019's "use the new period from the next start" for the remaining beats of the unit; this unknown governs that case.
