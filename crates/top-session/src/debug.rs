@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
+pub(crate) mod a2600;
+mod a2600_condition;
 mod access_observer;
 mod audio;
 mod bus_irq;
@@ -2276,7 +2278,7 @@ impl Probe for DebugSession {
         let master = match unit {
             StepUnit::Instruction { master } => Some(slot(master)?),
             StepUnit::Field => None,
-            StepUnit::Line => return Err(DebugError::Unsupported),
+            StepUnit::Line | StepUnit::Beam(_) => return Err(DebugError::Unsupported),
             _ if self.is_pbc() => return Err(DebugError::Unsupported),
             StepUnit::Over { master } | StepUnit::Out { master } => Some(slot(master)?),
             StepUnit::RunTo { master, pc } => {

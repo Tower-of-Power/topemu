@@ -394,6 +394,13 @@ impl Mapper {
         }
     }
 
+    /// The mounted ROM image, every bank in order. A multicart shows the
+    /// mounted game's slice.
+    #[must_use]
+    pub fn rom(&self) -> &[u8] {
+        &self.rom
+    }
+
     pub fn set_hotspot_logging(&mut self, enabled: bool) {
         if enabled != self.hotspots.is_some() {
             self.hotspots = enabled.then(|| VecDeque::with_capacity(HOTSPOT_CAPACITY));

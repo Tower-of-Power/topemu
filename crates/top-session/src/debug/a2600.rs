@@ -1,0 +1,840 @@
+// SPDX-License-Identifier: MPL-2.0
+//! The Atari 2600 debugger: rules, steps and the stop projection (ADR-0020, ADR-0013).
+//!
+//! # What it offers
+//!
+//! - **Rules** on the 6507: execute breakpoints (`Instruction`, or an `Access`
+//!   rule of kind `Execute`), read and write watchpoints on the 13-bit bus
+//!   (`Access`, `Post` phase, optional value), conditional execute breakpoints
+//!   (`Conditional` with a `Pc` trigger and an expression, see
+//!   [`super::a2600_condition`]) and `Field` rules on the TIA. Addresses compare
+//!   modulo the 13-bit bus, so `$F123` and `$1123` are the same location.
+//!   A read or write rule sees every bus cycle that is not an opcode fetch:
+//!   operand fetches, the dummy reads of indexed and stack instructions and both
+//!   writes of a read-modify-write instruction are real bus traffic.
+//! - **Steps**: instruction, over (a `JSR` runs to its return address with the
+//!   original stack pointer), out (the next instruction after a return that
+//!   leaves the stack above where the step began), run to an address, line,
+//!   field, run to the next `WSYNC` strobe and run to a beam position.
+//!
+//! # Where a stop cuts
+//!
+//! The core runs through `System<A2600>::run_frame_stoppable_video`, which keeps
+//! the exclusive-cut rule of ADR-0013. An instruction rule cuts on the edge after
+//! the fetch is granted, so that the cut holds the retirement of the previous
+//! instruction: its registers and its last bus effect are in, the fetch has not
+//! taken effect, and the stop shows the instruction about to run. After a WSYNC
+//! release, or at power on, no cycle retires at that edge and the cut is the
+//! fetch edge itself. An access rule cuts at the edge after its bus cycle. A step
+//! line cuts at colour clock 0 of the next line (the edge of the wrap, with the
+//! events of that edge still pending). A step field stops at the detected field
+//! end, whatever armed it and wherever the field started.
+//!
+//! # Observation cost
+//!
+//! The session passes every armed run through one non-generic observer,
+//! [`A2600SharedObserver`], so that the scheduler has one more instantiation and no
+//! more. With nothing armed the session runs `Play` as before. The observer holds
+//! rules and the step. It never alters emulation.
+//!
+//! # Unknowns
+//!
+//! The debugger relies on the core's behaviour and adds none. Read and write rules
+//! report the address as the CPU issued it on its 16-bit program-counter bus
+//! (before the 13-bit decode), and `Instruction` stops report the program counter
+//! as fetched.
+
+use alloc::{collections::BTreeMap, collections::VecDeque, vec::Vec};
+use core::num::NonZeroU32;
+use top_core::{
+    CycleKind, Flow, Inspect, Observer, ProbeEvent, Rewind, RuleMatch, StopRequest, StopSite,
+    System, TableKind,
+    a2600::{A2600, COLOUR_TICKS},
+};
+use top_host_api::{
+    AccessKind, AccessPhase, AccessSpace, AddressSpace, BeamTarget, CpuAccess, CpuActivity,
+    DebugError, DebugStop, Location, Rule, RuleAction, RuleHit, RuleHitCategory, RuleId,
+    RuleSelector, RuleStatus, RuleTrigger, SourceId, StepUnit, StopDetail, Time,
+};
+use top_probe::mos6502::{self, Flow as Transfer};
+
+use super::a2600_condition::{self as condition, Condition};
+use super::{DEBUG_PAUSE, FIELD_PAUSE, PauseHandle, STEP_FIELDS, field_stop};
+
+/// The TIA, as the source of field events.
+pub const TIA: SourceId = SourceId(0);
+/// The 6507.
+pub const M6507: SourceId = SourceId(1);
+/// The 6507's bus as the program sees it. Addresses mirror modulo 8 KiB.
+pub const BUS: AddressSpace = AddressSpace(0);
+/// The 128 bytes of RIOT RAM.
+pub const RAM: AddressSpace = AddressSpace(1);
+/// Every ROM bank of the cartridge, in image order.
+pub const ROM: AddressSpace = AddressSpace(2);
+/// The cartridge's RAM, in bank order.
+pub const CART_RAM: AddressSpace = AddressSpace(3);
+
+const BUS_MASK: u32 = 0x1fff;
+const HIT_LOG: usize = 128;
+/// The last line a field can show: 675 wraps end a field, counted from zero.
+const LAST_LINE: u16 = 674;
+/// Colour clocks in a line.
+const LINE_CLOCKS: u16 = 228;
+
+const fn mirror(address: u32) -> u32 {
+    address & BUS_MASK
+}
+
+/// Whether the 13-bit bus location of `address` lies in `range`, which a user
+/// gives in any of the mirrors.
+fn covers(range: &core::ops::RangeInclusive<u64>, address: u32) -> bool {
+    let (start, end) = (*range.start(), *range.end());
+    if end - start >= u64::from(BUS_MASK) {
+        return true;
+    }
+    let at = u64::from(mirror(address));
+    let (low, high) = (start & u64::from(BUS_MASK), end & u64::from(BUS_MASK));
+    if low <= high {
+        (low..=high).contains(&at)
+    } else {
+        at >= low || at <= high
+    }
+}
+
+/// Where a step ends.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Goal {
+    /// The next instruction start.
+    Instruction,
+    /// An instruction start at this address (13-bit).
+    RunTo { pc: u32 },
+    /// The instruction after the next return.
+    Out,
+    /// The write of the next `WSYNC` strobe.
+    Wsync,
+    /// Colour clock 0 of the next line. The session computes the horizon.
+    Line,
+    /// The end of the field.
+    Field,
+    /// A colour clock of a line. The session computes the horizon.
+    Beam { line: u16, clock: u16 },
+}
+
+/// An armed step.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct Step {
+    pub(crate) id: RuleId,
+    pub(crate) unit: StepUnit,
+    pub(crate) goal: Goal,
+    /// The edge of the cut that armed it. An instruction that starts there has
+    /// not run, so it is the one the step runs.
+    pub(crate) start: u64,
+    /// The stack pointer to compare at a candidate stop, for over and out.
+    pub(crate) sp: Option<u8>,
+}
+
+/// The one observer of every armed Atari 2600 run.
+#[derive(Default)]
+pub(crate) struct A2600SharedObserver {
+    pub(crate) rules: BTreeMap<RuleId, Rule>,
+    pub(crate) step: Option<Step>,
+    /// A return was fetched since the last instruction start (step out).
+    returned: bool,
+}
+
+/// A write to the TIA register `register`, as the bus decodes it.
+fn tia_write(address: u32, register: u32) -> bool {
+    let address = mirror(address);
+    address & 0x1080 == 0 && address & 0x3f == register
+}
+
+fn instruction_hit(selector: &RuleSelector, pc: u32) -> Option<StopDetail> {
+    match selector {
+        RuleSelector::Instruction { pc: want }
+        | RuleSelector::Conditional {
+            trigger: RuleTrigger::Pc(want),
+            ..
+        } if mirror(*want) == mirror(pc) => Some(StopDetail::Instruction { pc }),
+        RuleSelector::Access {
+            space,
+            addresses,
+            kind: AccessKind::Execute,
+            ..
+        } if covers(addresses, pc) => Some(StopDetail::Access {
+            space: *space,
+            address: u64::from(pc),
+            kind: AccessKind::Execute,
+            lanes: 0,
+            phase: AccessPhase::Post,
+            value: None,
+            status: None,
+        }),
+        _ => None,
+    }
+}
+
+impl Observer for A2600SharedObserver {
+    type Reason = Vec<RuleMatch<StopDetail>>;
+    const ENABLED: bool = true;
+
+    fn event(&mut self, _: u8, _: &top_core::Event) {}
+    fn apply(&mut self, _: u16, _: &top_core::Apply) {}
+
+    #[allow(clippy::too_many_lines)] // One match over the probe events keeps the rule order visible.
+    fn probe(&mut self, event: &ProbeEvent, _: bool) -> Flow<Self::Reason> {
+        let mut matches = Vec::new();
+        match *event {
+            ProbeEvent::Insn { pc, at, .. } => {
+                for (&rule_id, rule) in &self.rules {
+                    if let Some(reason) = instruction_hit(&rule.selector, pc) {
+                        matches.push(RuleMatch { rule_id, reason });
+                    }
+                }
+                if let Some(step) = self.step {
+                    let fresh = at != step.start;
+                    let reached = match step.goal {
+                        Goal::Instruction => fresh,
+                        Goal::RunTo { pc: want } => fresh && mirror(pc) == want,
+                        Goal::Out => core::mem::take(&mut self.returned),
+                        _ => false,
+                    };
+                    if reached {
+                        matches.push(RuleMatch {
+                            rule_id: step.id,
+                            reason: StopDetail::Step(step.unit),
+                        });
+                    }
+                }
+            }
+            ProbeEvent::After {
+                addr, data, kind, ..
+            } => {
+                let byte = u8::try_from(data & 0xff).expect("masked");
+                let bus = mirror(addr);
+                match kind {
+                    CycleKind::Fetch => {
+                        if matches!(
+                            self.step,
+                            Some(Step {
+                                goal: Goal::Out,
+                                ..
+                            })
+                        ) && mos6502::flow(byte) == Transfer::Return
+                        {
+                            self.returned = true;
+                        }
+                    }
+                    CycleKind::Read | CycleKind::Write => {
+                        let write = kind == CycleKind::Write;
+                        for (&rule_id, rule) in &self.rules {
+                            let RuleSelector::Access {
+                                space,
+                                addresses,
+                                kind: wanted,
+                                value,
+                                ..
+                            } = &rule.selector
+                            else {
+                                continue;
+                            };
+                            let wanted_write = match wanted {
+                                AccessKind::Read => false,
+                                AccessKind::Write => true,
+                                AccessKind::Execute => continue,
+                            };
+                            if wanted_write == write
+                                && covers(addresses, bus)
+                                && value.is_none_or(|v| v == u64::from(byte))
+                            {
+                                matches.push(RuleMatch {
+                                    rule_id,
+                                    reason: StopDetail::Access {
+                                        space: *space,
+                                        address: u64::from(addr),
+                                        kind: *wanted,
+                                        lanes: 1,
+                                        phase: AccessPhase::Post,
+                                        value: Some(u64::from(byte)),
+                                        status: None,
+                                    },
+                                });
+                            }
+                        }
+                        if let Some(step) = self.step
+                            && write
+                        {
+                            // WSYNC ends the step. An RSYNC strobe moves the line
+                            // end that a line or beam step computed, so it hands
+                            // control back to recompute it.
+                            let hit = match step.goal {
+                                Goal::Wsync => tia_write(addr, 2),
+                                Goal::Line | Goal::Beam { .. } => tia_write(addr, 3),
+                                _ => false,
+                            };
+                            if hit {
+                                matches.push(RuleMatch {
+                                    rule_id: step.id,
+                                    reason: StopDetail::Step(step.unit),
+                                });
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        if matches.is_empty() {
+            Flow::Continue
+        } else {
+            Flow::Stop(matches)
+        }
+    }
+}
+
+impl Rewind for A2600SharedObserver {
+    type Mark = bool;
+
+    fn mark(&mut self) -> bool {
+        self.returned
+    }
+
+    fn rewind(&mut self, mark: &bool) {
+        self.returned = *mark;
+    }
+}
+
+struct Spec {
+    condition: Option<Condition>,
+    action: RuleAction,
+    every: Option<NonZeroU32>,
+    once: bool,
+}
+
+struct Conditional {
+    spec: Spec,
+    status: RuleStatus,
+    active: bool,
+}
+
+/// The debugger state of an Atari 2600 session.
+pub(crate) struct A2600Debugger {
+    pub(crate) exec: Inspect<A2600SharedObserver>,
+    pause: PauseHandle,
+    next_id: RuleId,
+    conditional: BTreeMap<RuleId, Conditional>,
+    hits: VecDeque<RuleHit>,
+    /// Fields a navigation step may still run through.
+    remaining: u8,
+}
+
+impl A2600Debugger {
+    pub(crate) fn new() -> Self {
+        Self {
+            exec: Inspect::trace(A2600SharedObserver::default(), TableKind::Fast),
+            pause: PauseHandle::default(),
+            next_id: 1,
+            conditional: BTreeMap::new(),
+            hits: VecDeque::new(),
+            remaining: 0,
+        }
+    }
+
+    pub(crate) fn pause_handle(&self) -> PauseHandle {
+        self.pause.clone()
+    }
+
+    pub(crate) fn take_pause(&self) -> bool {
+        self.pause.update(DEBUG_PAUSE, false)
+    }
+
+    pub(crate) fn take_field_pause(&self) -> bool {
+        self.pause.update(FIELD_PAUSE, false)
+    }
+
+    /// A rule or a step is armed, so the next run takes the observed path.
+    pub(crate) fn armed(&self) -> bool {
+        self.exec.obs.step.is_some() || !self.exec.obs.rules.is_empty()
+    }
+
+    /// The accepted event history changed outside this debugger: a load, a rewind
+    /// or a reset. History and hit logs start afresh, and the rules stay.
+    pub(crate) fn timeline_changed(&mut self) {
+        self.exec.invalidate_history();
+        self.cancel_step();
+        self.hits.clear();
+        for entry in self.conditional.values_mut() {
+            entry.status = RuleStatus::default();
+            entry.active = true;
+        }
+    }
+
+    /// Drop every rule and step, as entering an integrity claim does.
+    pub(crate) fn clear(&mut self) {
+        self.cancel_step();
+        self.exec.obs.rules.clear();
+        self.conditional.clear();
+        self.exec.invalidate_history();
+        self.hits.clear();
+    }
+
+    pub(crate) fn cancel_step(&mut self) {
+        if let Some(step) = self.exec.obs.step.take() {
+            self.exec.invalidate_rule::<StopDetail>(step.id);
+        }
+        self.exec.obs.returned = false;
+        self.remaining = 0;
+    }
+
+    fn allocate(&mut self) -> Result<RuleId, DebugError> {
+        let id = self.next_id;
+        self.next_id = id.checked_add(1).ok_or(DebugError::QueueFull)?;
+        Ok(id)
+    }
+
+    fn has_rule(&self, id: RuleId) -> bool {
+        self.exec.obs.rules.contains_key(&id)
+    }
+
+    pub(crate) fn drop_rule(&mut self, id: RuleId) -> bool {
+        let known = self.exec.obs.rules.remove(&id).is_some();
+        self.conditional.remove(&id);
+        self.exec.invalidate_rule::<StopDetail>(id);
+        known
+    }
+
+    pub(crate) fn rule_status(&self, id: RuleId) -> Option<RuleStatus> {
+        self.conditional.get(&id).map(|entry| entry.status)
+    }
+
+    pub(crate) fn rule_hits(&self) -> Vec<RuleHit> {
+        self.hits.iter().copied().collect()
+    }
+
+    /// Admit a rule, replacing `old` when given.
+    pub(crate) fn install(
+        &mut self,
+        rule: Rule,
+        old: Option<RuleId>,
+    ) -> Result<RuleId, DebugError> {
+        let mut spec = None;
+        let valid = match &rule.selector {
+            RuleSelector::Instruction { pc } => rule.source == M6507 && *pc <= 0xffff,
+            RuleSelector::Access {
+                space: AccessSpace::Architectural(BUS),
+                addresses,
+                kind,
+                lanes,
+                phase: AccessPhase::Post,
+                value,
+                status: None,
+                action: RuleAction::Stop,
+            } => {
+                rule.source == M6507
+                    && !addresses.is_empty()
+                    && *addresses.end() <= 0xffff
+                    && match kind {
+                        AccessKind::Execute => *lanes == 0 && value.is_none(),
+                        AccessKind::Read | AccessKind::Write => {
+                            matches!(*lanes, 0 | 1) && value.is_none_or(|v| v <= 0xff)
+                        }
+                    }
+            }
+            RuleSelector::Conditional {
+                trigger: RuleTrigger::Pc(pc),
+                options,
+            } => {
+                let condition = options
+                    .condition
+                    .as_deref()
+                    .map(Condition::compile)
+                    .transpose()
+                    .map_err(|diagnostic| DebugError::InvalidCondition {
+                        offset: diagnostic.offset,
+                    })?;
+                spec = Some(Spec {
+                    condition,
+                    action: options.action,
+                    every: options.every,
+                    once: options.once,
+                });
+                rule.source == M6507 && *pc <= 0xffff
+            }
+            RuleSelector::Field { .. } => rule.source == TIA,
+            _ => return Err(DebugError::Unsupported),
+        };
+        if !valid {
+            return Err(DebugError::InvalidTarget);
+        }
+        if old.is_some_and(|id| !self.has_rule(id)) {
+            return Err(DebugError::UnknownRule);
+        }
+        let id = self.allocate()?;
+        if let Some(old) = old {
+            self.drop_rule(old);
+        }
+        if let Some(spec) = spec {
+            self.conditional.insert(
+                id,
+                Conditional {
+                    spec,
+                    status: RuleStatus::default(),
+                    active: true,
+                },
+            );
+        }
+        self.exec.obs.rules.insert(id, rule);
+        Ok(id)
+    }
+
+    /// Arm a step from the machine at its cut.
+    pub(crate) fn arm_step(
+        &mut self,
+        system: &System<A2600>,
+        unit: StepUnit,
+    ) -> Result<RuleId, DebugError> {
+        let registers = system.a2600_registers();
+        let cpu = |master: SourceId| {
+            if master == M6507 {
+                Ok(())
+            } else {
+                Err(DebugError::InvalidTarget)
+            }
+        };
+        let (goal, sp, navigation) = match unit {
+            StepUnit::Instruction { master } => {
+                cpu(master)?;
+                (Goal::Instruction, None, false)
+            }
+            StepUnit::Over { master } => {
+                cpu(master)?;
+                // Only a call about to run goes to its return. Anywhere else
+                // the step is one instruction.
+                match system.a2600_next_opcode() {
+                    Some(at) if system.a2600_peek(mirror_u16(at)) == 0x20 => {
+                        let ret = mirror(u32::from(at) + 3);
+                        (Goal::RunTo { pc: ret }, Some(registers.s), true)
+                    }
+                    _ => (Goal::Instruction, None, false),
+                }
+            }
+            StepUnit::Out { master } => {
+                cpu(master)?;
+                (Goal::Out, Some(registers.s), true)
+            }
+            StepUnit::RunTo { master, pc } => {
+                cpu(master)?;
+                if pc > 0xffff {
+                    return Err(DebugError::InvalidTarget);
+                }
+                (Goal::RunTo { pc: mirror(pc) }, None, true)
+            }
+            StepUnit::Line => (Goal::Line, None, false),
+            StepUnit::Field => (Goal::Field, None, false),
+            StepUnit::Beam(BeamTarget::Wsync) => (Goal::Wsync, None, true),
+            StepUnit::Beam(BeamTarget::Position { line, clock }) => {
+                if line > LAST_LINE || clock >= LINE_CLOCKS {
+                    return Err(DebugError::InvalidTarget);
+                }
+                (Goal::Beam { line, clock }, None, true)
+            }
+        };
+        let id = self.allocate()?;
+        self.cancel_step();
+        self.exec.obs.step = Some(Step {
+            id,
+            unit,
+            goal,
+            start: system.cut().edge,
+            sp,
+        });
+        self.remaining = if navigation { STEP_FIELDS } else { 0 };
+        Ok(id)
+    }
+
+    /// The reason a field-end stop carries when a step field is armed.
+    pub(crate) fn frame_step(&self) -> Option<RuleMatch<StopDetail>> {
+        self.exec
+            .obs
+            .step
+            .filter(|step| step.goal == Goal::Field)
+            .map(|step| RuleMatch {
+                rule_id: step.id,
+                reason: StopDetail::Step(step.unit),
+            })
+    }
+
+    /// The exclusive edge a run goes to: the field ceiling, or the earlier end of
+    /// a line or beam step.
+    pub(crate) fn horizon(&self, system: &System<A2600>, ceiling: u64) -> u64 {
+        let from = system.cut().edge;
+        let goal = match self.exec.obs.step.map(|step| step.goal) {
+            Some(Goal::Line) => system.a2600_line_end(),
+            Some(Goal::Beam { line, clock }) => beam_edge(system, line, clock),
+            _ => u64::MAX,
+        };
+        ceiling.min(goal).max(from)
+    }
+
+    /// Settle a run that reached its horizon without a stop: a line or beam step
+    /// arrives, or has not yet.
+    pub(crate) fn arrival(&mut self, system: &System<A2600>, start: Time) -> Option<DebugStop> {
+        let step = self.exec.obs.step?;
+        let cut = system.cut();
+        let timing = system.a2600_timing();
+        if cut == start || timing.position() != beam_clock(&step) {
+            return None;
+        }
+        let detail = match step.goal {
+            Goal::Line => StopDetail::Line {
+                raster: timing.raster(),
+            },
+            Goal::Beam { line, .. } if timing.raster() == line => StopDetail::Step(step.unit),
+            _ => return None,
+        };
+        self.cancel_step();
+        Some(DebugStop {
+            source: M6507,
+            detail,
+            ..field_stop(step.id, cut)
+        })
+    }
+
+    /// Account a completed field: field rules, and the limit of a navigation step.
+    pub(crate) fn field_done(
+        &mut self,
+        system: &System<A2600>,
+        cut: Time,
+        stops: &mut Vec<DebugStop>,
+    ) {
+        let sequence = system.a2600_timing().boundary().map_or(0, |b| b.sequence);
+        let index = sequence.saturating_sub(1);
+        let first = stops.len();
+        for (&id, rule) in &self.exec.obs.rules {
+            if rule.selector == (RuleSelector::Field { index }) {
+                stops.push(field_stop(id, cut));
+            }
+        }
+        if self.remaining != 0 {
+            self.remaining -= 1;
+            if self.remaining == 0
+                && let Some(step) = self.exec.obs.step
+            {
+                stops.push(DebugStop {
+                    source: M6507,
+                    detail: StopDetail::StepLimit {
+                        unit: step.unit,
+                        fields: STEP_FIELDS,
+                    },
+                    ..field_stop(step.id, cut)
+                });
+                self.cancel_step();
+            }
+        }
+        stops[first..].sort_unstable_by_key(|stop| stop.rule_id);
+    }
+
+    /// Turn the stops of a run into the reportable ones. A stop that only
+    /// asked to look again (a conditional rule that is false, a call whose stack
+    /// has not unwound, a line step that must recompute its edge) resumes.
+    pub(crate) fn project(
+        &mut self,
+        system: &System<A2600>,
+        hits: Vec<StopRequest<StopDetail>>,
+        stops: &mut Vec<DebugStop>,
+    ) {
+        // Every hit is waived on resume, reported or not, so that the same
+        // pending event does not stop the run again.
+        self.exec.resume.replace(&hits);
+        for hit in hits {
+            if let Some(step) = self.exec.obs.step.filter(|step| step.id == hit.rule_id) {
+                if !step_reached(system, step, &hit) {
+                    continue;
+                }
+                self.cancel_step();
+            } else if self.conditional.contains_key(&hit.rule_id) {
+                let StopDetail::Instruction { pc } = hit.reason else {
+                    continue;
+                };
+                if !self.resolve(system, hit.rule_id, pc, system.cut()) {
+                    continue;
+                }
+            }
+            stops.push(debug_stop(system, hit));
+        }
+    }
+
+    /// Evaluate a conditional rule at its stop, count the match and say whether the
+    /// stop is reported.
+    fn resolve(&mut self, system: &System<A2600>, id: RuleId, pc: u32, cut: Time) -> bool {
+        let Some(entry) = self.conditional.get_mut(&id) else {
+            return true;
+        };
+        if !entry.active {
+            return false;
+        }
+        let timing = system.a2600_timing();
+        let peek = |address: u16| system.a2600_peek(address);
+        let result = entry.spec.condition.as_ref().map_or(Ok(1), |condition| {
+            condition.evaluate(&condition::Context {
+                registers: system.a2600_registers(),
+                pc,
+                tick: cut.edge,
+                beam: condition::Beam {
+                    frame: timing.boundary().map_or(0, |b| b.sequence),
+                    line: timing.raster(),
+                    clock: timing.position(),
+                },
+                peek: &peek,
+            })
+        });
+        let source = u16::try_from(M6507.0).expect("small source id");
+        let mut record = |status: &mut RuleStatus, occurrence: u64, category: RuleHitCategory| {
+            let hit = RuleHit {
+                rule_id: id,
+                source,
+                at: cut,
+                occurrence,
+                category,
+            };
+            status.last = Some(hit);
+            if self.hits.len() == HIT_LOG {
+                self.hits.pop_front();
+            }
+            self.hits.push_back(hit);
+        };
+        let status = &mut entry.status;
+        let value = match result {
+            Ok(value) => value,
+            Err(diagnostic) => {
+                status.unavailable += 1;
+                status.disabled = true;
+                entry.active = false;
+                let matches = status.matches;
+                record(
+                    status,
+                    matches,
+                    RuleHitCategory::Unavailable {
+                        offset: diagnostic.offset,
+                        reason: diagnostic.reason.text(),
+                    },
+                );
+                return false;
+            }
+        };
+        if value == 0 {
+            return false;
+        }
+        status.matches += 1;
+        let occurrence = status.matches;
+        if entry
+            .spec
+            .every
+            .is_some_and(|every| occurrence % u64::from(every.get()) != 0)
+        {
+            return false;
+        }
+        status.actions += 1;
+        let stop = entry.spec.action == RuleAction::Stop;
+        record(
+            status,
+            occurrence,
+            if stop {
+                RuleHitCategory::Stop
+            } else {
+                RuleHitCategory::Mark
+            },
+        );
+        if entry.spec.once {
+            status.disabled = true;
+            entry.active = false;
+        }
+        stop
+    }
+}
+
+const fn mirror_u16(address: u16) -> u16 {
+    address & 0x1fff
+}
+
+/// The colour clock a beam step waits for. A line step waits for clock 0.
+const fn beam_clock(step: &Step) -> u16 {
+    match step.goal {
+        Goal::Beam { clock, .. } => clock,
+        _ => 0,
+    }
+}
+
+/// The edge at which the beam reaches `clock` of `line`, if it is ahead on this
+/// line, else the end of this line.
+fn beam_edge(system: &System<A2600>, line: u16, clock: u16) -> u64 {
+    let timing = system.a2600_timing();
+    let from = system.cut().edge;
+    let position = timing.position();
+    if timing.raster() == line && position < clock && !timing.held() {
+        (from - from % COLOUR_TICKS) + u64::from(clock - position) * COLOUR_TICKS
+    } else {
+        system.a2600_line_end()
+    }
+}
+
+/// Whether a stop of the armed step is the step's end.
+fn step_reached(system: &System<A2600>, step: Step, hit: &StopRequest<StopDetail>) -> bool {
+    let registers = system.a2600_registers();
+    match step.goal {
+        Goal::Instruction | Goal::Wsync => true,
+        Goal::Field => matches!(hit.site, StopSite::FieldEnd),
+        // The call returned when the stack is where it was before the call.
+        Goal::RunTo { .. } => step.sp.is_none_or(|sp| registers.s == sp),
+        // The return left the stack above where the step began.
+        Goal::Out => step.sp.is_none_or(|sp| registers.s > sp),
+        Goal::Line | Goal::Beam { .. } => false,
+    }
+}
+
+/// The location of the instruction at `pc` in the live mapping.
+pub(crate) fn location(system: &System<A2600>, pc: u32) -> Location {
+    let at = u16::try_from(pc & 0xffff).expect("masked");
+    let first = system.a2600_peek(mirror_u16(at));
+    let len = mos6502::instruction_len(first);
+    let bytes = (0..len)
+        .map(|offset| {
+            let offset = u16::try_from(offset).expect("at most three bytes");
+            system.a2600_peek(mirror_u16(at.wrapping_add(offset)))
+        })
+        .collect();
+    Location {
+        pc: u32::from(at),
+        bytes,
+        complete: true,
+        label: None,
+    }
+}
+
+fn debug_stop(system: &System<A2600>, hit: StopRequest<StopDetail>) -> DebugStop {
+    let field = matches!(hit.site, StopSite::FieldEnd);
+    let pc = match hit.reason {
+        StopDetail::Instruction { pc } => Some(pc),
+        _ if field => None,
+        _ => Some(u32::from(system.a2600_registers().pc)),
+    };
+    DebugStop {
+        source: if field { TIA } else { M6507 },
+        at: hit.at,
+        occurrence: hit.occurrence,
+        rule_id: hit.rule_id,
+        pending: hit.pending,
+        detail: hit.reason,
+        location: pc.map(|pc| location(system, pc)),
+        activity: hit.activity.map(|activity| CpuActivity {
+            access: activity.access.map(|access| CpuAccess {
+                address: access.address,
+                kind: access.kind,
+                pending: access.pending,
+            }),
+            address_registers: Vec::new(),
+            exception_vector: activity.exception_vector,
+            interrupt_accepted: activity.interrupt_accepted,
+        }),
+    }
+}

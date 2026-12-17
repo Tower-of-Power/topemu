@@ -878,7 +878,7 @@ impl NeoDebugger {
                 (Some(cpu), Nav::RunTo(pc), Goal::Instruction)
             }
             StepUnit::Field => (None, Nav::Stack, Goal::Instruction),
-            StepUnit::Line => return Err(DebugError::Unsupported),
+            StepUnit::Line | StepUnit::Beam(_) => return Err(DebugError::Unsupported),
         };
         let id = self.allocate()?;
         self.cancel_step();

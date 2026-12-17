@@ -50,6 +50,7 @@ mod audio;
 pub use audio::AudioView;
 pub mod cart;
 mod debugger;
+pub use debugger::Retain;
 mod eeprom;
 #[cfg(test)]
 mod input_tests;
@@ -62,7 +63,8 @@ use alloc::boxed::Box;
 use core::{convert::Infallible, num::NonZeroU64};
 
 use sha2::{Digest, Sha256};
-use top_6502::{AccessKind, Cpu, Direction, Lines, M6507, Proposal, Registers, Timing};
+pub use top_6502::Registers;
+use top_6502::{AccessKind, Cpu, Direction, Lines, M6507, Proposal, Timing};
 use top_bus::Size;
 use top_state::{MachineIdentity, Pod, Slot, StateError, Synced, file::PowerOn};
 use top_time::DomainId;
@@ -630,6 +632,39 @@ impl System<A2600> {
                 m.parameters.config,
             ),
         }
+    }
+
+    /// The exclusive edge at which the current line ends: the first colour
+    /// clock of the next line. A pending RSYNC strobe moves it to three colour
+    /// clocks after the next bus boundary, as the render loop does.
+    #[must_use]
+    pub fn a2600_line_end(&self) -> u64 {
+        let m = &self.machine.sys;
+        let from = self.cut().edge;
+        if matches!(m.board.tia_write, Some([3, _])) {
+            return from.next_multiple_of(CPU_TICKS).saturating_add(CPU_TICKS);
+        }
+        (from - from % COLOUR_TICKS)
+            .saturating_add(u64::from(top_tia::LINE_CLOCKS - m.tia.timing.h()) * COLOUR_TICKS)
+    }
+
+    /// The address of the opcode the 6507 is about to run: a fetch it has been
+    /// granted and that has yet to finish, or the fetch it proposes next.
+    /// Between those two there is no opcode, and mid-instruction there is none.
+    #[must_use]
+    pub fn a2600_next_opcode(&self) -> Option<u16> {
+        let cpu = &self.machine.sys.cpu;
+        let request = cpu
+            .in_flight()
+            .map(|(request, _, _)| request)
+            .or_else(|| cpu.proposal())?;
+        (request.kind == AccessKind::Opcode).then_some(request.logical_address)
+    }
+
+    /// The physical cartridge RAM in bank order, including unmapped banks.
+    #[must_use]
+    pub fn a2600_cart_ram(&self) -> &[u8] {
+        self.machine.sys.cart.ram()
     }
 
     /// Enqueue a console switch transition at an exclusive Md tick.
@@ -1271,11 +1306,20 @@ impl Machine {
         if X::OBSERVED {
             let addr = u32::from(request.logical_address);
             if request.kind == AccessKind::Opcode {
-                exec.probe(&ProbeEvent::Insn {
-                    master: 0,
-                    pc: addr,
-                    at,
-                });
+                // The cycle that completed at this edge retires the previous
+                // instruction. A stop here holds that retirement, as ADR-0013
+                // rule 1 asks of every instruction probe, so the registers it
+                // shows are those of the instruction about to run. Without a
+                // cycle to retire (a release from WSYNC, power on) the probe
+                // keeps its exclusive cut at the fetch edge.
+                exec.probe_committed(
+                    &ProbeEvent::Insn {
+                        master: 0,
+                        pc: addr,
+                        at,
+                    },
+                    flight.map(|_| at),
+                );
             }
             exec.probe(&ProbeEvent::Before {
                 master: 0,

@@ -7,9 +7,11 @@ use alloc::{boxed::Box, vec, vec::Vec};
 use core::num::{NonZeroU8, NonZeroU64};
 use top_core::a2600::{BootBanks, Config, Controller, LINE_TICKS, MAX_FIELD_TICKS, Revision};
 use top_host_api::{
-    AudioSink, CoreSession, DebugError, EffectSink, EventError, ExecutionPhase, FrameOutputs,
-    HostEvent, HostEventKind, PcmBatch, PortSet, ResetKind, RunControl, RunOutcome, StateContext,
-    StateError, StateSink, StateSource, Time, VideoOut,
+    AccessKind, AccessPhase, AccessSpace, AudioSink, BeamTarget, CoreSession, DebugError,
+    EffectSink, EventError, ExecutionPhase, FrameOutputs, HostEvent, HostEventKind, PcmBatch,
+    PortSet, Probe, ResetKind, Rule, RuleAction, RuleOptions, RuleSelector, RuleTrigger,
+    RunControl, RunOutcome, StateContext, StateError, StateSink, StateSource, StepUnit, StopDetail,
+    StopReason, Time, VideoOut,
 };
 
 use super::*;
@@ -1209,4 +1211,459 @@ fn rom_patches_change_the_image_and_the_identity() {
             .enhancements
             .contains(&top_host_api::EnhancementClass::MachineAltering)
     );
+}
+
+// The debugger, on a call and a field kernel.
+
+const CPU: top_host_api::SourceId = crate::debug::a2600::M6507;
+
+/// `SEI CLD LDX #$FF TXS`, `JSR $F020`, then a jump to itself. The subroutine
+/// at `$F020` loads 5, stores it at `$80`, reads it back and returns.
+fn caller() -> Box<[u8]> {
+    let mut a = Asm(Vec::new());
+    a.raw(&[0x78, 0xd8, 0xa2, 0xff, 0x9a]);
+    a.raw(&[0x20, 0x20, 0xf0]);
+    a.raw(&[0x4c, 0x08, 0xf0]);
+    a.0.resize(0x20, 0xea);
+    a.raw(&[0xa9, 0x05, 0x85, 0x80, 0xa5, 0x80, 0x60]);
+    a.image()
+}
+
+fn go_raw(session: &mut A2600Session, sink: &mut Sink) -> (RunOutcome, Option<Vec<u8>>) {
+    let mut effects = Sink::default();
+    let mut out = FrameOutputs {
+        video: VideoOut::None,
+        audio: sink,
+        effects: &mut effects,
+    };
+    let outcome = session.run_frame(control(ExecutionPhase::Retained), &mut out);
+    let picture = match &out.video {
+        VideoOut::Software(frame) => Some(frame.pixels.to_vec()),
+        _ => None,
+    };
+    (outcome, picture)
+}
+
+/// Run to the next stop.
+fn go(session: &mut A2600Session) -> StopReason {
+    match go_raw(session, &mut Sink::default()).0 {
+        RunOutcome::Stopped(reason) => reason,
+        other @ RunOutcome::FrameDone => panic!("expected a stop, ran {other:?}"),
+    }
+}
+
+fn pc_of(session: &A2600Session) -> u64 {
+    register(session, "PC")
+}
+
+fn register(session: &A2600Session, name: &str) -> u64 {
+    session
+        .registers(CPU)
+        .unwrap()
+        .into_iter()
+        .find(|r| r.name == name)
+        .unwrap()
+        .value
+}
+
+fn execute(pc: u32) -> Rule {
+    Rule {
+        source: CPU,
+        selector: RuleSelector::Instruction { pc },
+    }
+}
+
+fn access(address: u64, kind: AccessKind, value: Option<u64>) -> Rule {
+    Rule {
+        source: CPU,
+        selector: RuleSelector::Access {
+            space: AccessSpace::Architectural(crate::debug::a2600::BUS),
+            addresses: address..=address,
+            kind,
+            lanes: u8::from(kind != AccessKind::Execute),
+            phase: AccessPhase::Post,
+            value,
+            status: None,
+            action: RuleAction::Stop,
+        },
+    }
+}
+
+fn instruction() -> StepUnit {
+    StepUnit::Instruction { master: CPU }
+}
+
+#[test]
+fn an_execute_rule_stops_before_the_instruction_and_a_step_runs_it() {
+    let mut session = boot(caller());
+    let rule = session.set_rule(execute(0xf005)).unwrap();
+    let stop = go(&mut session);
+    assert_eq!(stop.stops.len(), 1);
+    assert_eq!(stop.stops[0].rule_id, rule);
+    assert_eq!(stop.stops[0].detail, StopDetail::Instruction { pc: 0xf005 });
+    assert_eq!(
+        stop.stops[0].location.as_ref().unwrap().bytes,
+        [0x20, 0x20, 0xf0]
+    );
+    assert!(!stop.field_finalized);
+    assert_eq!((pc_of(&session), register(&session, "S")), (0xf005, 0xff));
+    // The 13-bit decode makes the mirrors one location: no second stop here.
+    let armed = session.step(instruction()).unwrap();
+    let after = go(&mut session);
+    assert_eq!(after.stops.len(), 1);
+    assert_eq!(after.stops[0].rule_id, armed);
+    assert_eq!(after.stops[0].detail, StopDetail::Step(instruction()));
+    assert_eq!((pc_of(&session), register(&session, "S")), (0xf020, 0xfd));
+    assert!(!after.step_pending);
+}
+
+#[test]
+fn a_rule_in_any_mirror_finds_the_same_instruction() {
+    let mut session = boot(caller());
+    session.set_rule(execute(0x1020)).unwrap();
+    assert_eq!(
+        go(&mut session).stops[0].detail,
+        StopDetail::Instruction { pc: 0xf020 }
+    );
+}
+
+#[test]
+fn step_over_runs_a_call_and_step_out_leaves_it() {
+    let mut session = boot(caller());
+    let rule = session.set_rule(execute(0xf005)).unwrap();
+    go(&mut session);
+    session.clear_rule(rule).unwrap();
+    session.step(StepUnit::Over { master: CPU }).unwrap();
+    let stop = go(&mut session);
+    assert_eq!(
+        stop.stops[0].detail,
+        StopDetail::Step(StepUnit::Over { master: CPU })
+    );
+    assert_eq!((pc_of(&session), register(&session, "S")), (0xf008, 0xff));
+    // The subroutine ran: its store is in RIOT RAM.
+    let mut ram = [0];
+    session.peek(crate::debug::a2600::RAM, 0, &mut ram).unwrap();
+    assert_eq!(ram, [5]);
+
+    let mut inside = boot(caller());
+    inside.set_rule(execute(0xf024)).unwrap();
+    go(&mut inside);
+    assert_eq!(register(&inside, "S"), 0xfd);
+    inside.step(StepUnit::Out { master: CPU }).unwrap();
+    let stop = go(&mut inside);
+    assert_eq!(
+        stop.stops[0].detail,
+        StopDetail::Step(StepUnit::Out { master: CPU })
+    );
+    assert_eq!((pc_of(&inside), register(&inside, "S")), (0xf008, 0xff));
+
+    let mut to = boot(caller());
+    let rule = to.set_rule(execute(0xf005)).unwrap();
+    go(&mut to);
+    to.clear_rule(rule).unwrap();
+    to.step(StepUnit::RunTo {
+        master: CPU,
+        pc: 0xf026,
+    })
+    .unwrap();
+    go(&mut to);
+    assert_eq!(pc_of(&to), 0xf026);
+}
+
+#[test]
+fn access_rules_see_reads_and_writes_with_their_value() {
+    let mut session = boot(caller());
+    session
+        .set_rule(access(0x80, AccessKind::Write, Some(5)))
+        .unwrap();
+    let stop = go(&mut session);
+    assert!(matches!(
+        stop.stops[0].detail,
+        StopDetail::Access {
+            kind: AccessKind::Write,
+            address: 0x80,
+            value: Some(5),
+            ..
+        }
+    ));
+    // A write of another value does not match, and the read comes next.
+    let mut other = boot(caller());
+    other
+        .set_rule(access(0x80, AccessKind::Write, Some(6)))
+        .unwrap();
+    other
+        .set_rule(access(0x80, AccessKind::Read, None))
+        .unwrap();
+    let stop = go(&mut other);
+    assert!(matches!(
+        stop.stops[0].detail,
+        StopDetail::Access {
+            kind: AccessKind::Read,
+            address: 0x80,
+            value: Some(5),
+            ..
+        }
+    ));
+    // The execute kind of an access rule is an instruction start.
+    let mut exec = boot(caller());
+    exec.set_rule(access(0xf024, AccessKind::Execute, None))
+        .unwrap();
+    go(&mut exec);
+    assert_eq!(pc_of(&exec), 0xf024);
+}
+
+#[test]
+fn conditions_read_registers_beam_and_live_memory() {
+    let conditional = |condition: &str| Rule {
+        source: CPU,
+        selector: RuleSelector::Conditional {
+            trigger: RuleTrigger::Pc(0xf024),
+            options: RuleOptions {
+                condition: Some(condition.into()),
+                ..RuleOptions::default()
+            },
+        },
+    };
+    let mut session = boot(caller());
+    let rule = session
+        .set_rule(conditional(
+            "cpu.A == 5 && peek8(a2600, $80) == 5 && scanline < 3 && cpu.S == $fd",
+        ))
+        .unwrap();
+    let stop = go(&mut session);
+    assert_eq!(stop.stops[0].rule_id, rule);
+    assert_eq!(session.rule_status(rule).unwrap().matches, 1);
+
+    let mut never = boot(caller());
+    let rule = never.set_rule(conditional("cpu.A == 9")).unwrap();
+    let (outcome, _) = go_raw(&mut never, &mut Sink::default());
+    assert_eq!(outcome, RunOutcome::FrameDone);
+    assert_eq!(never.rule_status(rule).unwrap().matches, 0);
+
+    assert_eq!(
+        never.set_rule(conditional("cpu.A ==")),
+        Err(DebugError::InvalidCondition { offset: 8 })
+    );
+    // A division by zero disables the rule and records why.
+    let mut broken = boot(caller());
+    let rule = broken.set_rule(conditional("1 / 0")).unwrap();
+    let (outcome, _) = go_raw(&mut broken, &mut Sink::default());
+    assert_eq!(outcome, RunOutcome::FrameDone);
+    let status = broken.rule_status(rule).unwrap();
+    assert!(status.disabled);
+    assert_eq!(status.unavailable, 1);
+}
+
+#[test]
+fn rules_are_validated_and_refused_under_a_claim() {
+    let mut session = boot(caller());
+    assert_eq!(
+        session.set_rule(execute(0x1_0000)),
+        Err(DebugError::InvalidTarget)
+    );
+    let mut pre = access(0x80, AccessKind::Read, None);
+    if let RuleSelector::Access { phase, .. } = &mut pre.selector {
+        *phase = AccessPhase::Pre;
+    }
+    assert_eq!(session.set_rule(pre), Err(DebugError::Unsupported));
+    let field = Rule {
+        source: CPU,
+        selector: RuleSelector::Field { index: 1 },
+    };
+    assert_eq!(session.set_rule(field), Err(DebugError::InvalidTarget));
+    assert_eq!(session.clear_rule(99), Err(DebugError::UnknownRule));
+    assert_eq!(
+        session.step(StepUnit::Over {
+            master: top_host_api::SourceId(0)
+        }),
+        Err(DebugError::InvalidTarget)
+    );
+
+    session
+        .enter_integrity_claim(IntegrityClaim::Hardcore)
+        .unwrap();
+    assert_eq!(session.set_rule(execute(0xf005)), Err(DebugError::Refused));
+    assert_eq!(session.step(instruction()), Err(DebugError::Refused));
+    assert!(session.pause_handle().is_err());
+    // Opening the debugger leaves the claim.
+    session.set_integrity_mode(false).unwrap();
+    assert!(session.active_integrity_claim().is_none());
+    session.set_rule(execute(0xf005)).unwrap();
+}
+
+#[test]
+fn the_listing_decodes_the_live_mapping() {
+    let session = boot(caller());
+    let rows = session.listing(CPU, 0xf020, 4).unwrap();
+    let text: Vec<_> = rows.iter().map(|row| row.text.as_str()).collect();
+    assert_eq!(text, ["LDA #$05", "STA $80", "LDA $80", "RTS"]);
+    let rows = session.listing(CPU, 0xf005, 2).unwrap();
+    assert_eq!((rows[0].text.as_str(), rows[0].pc), ("JSR $F020", 0xf005));
+    assert_eq!(rows[1].pc, 0xf008);
+    assert_eq!(
+        session.listing(CPU, 0x1_0000, 1),
+        Err(DebugError::InvalidTarget)
+    );
+}
+
+/// Fields of a kernel, with the stops of the armed rules resumed. Every field's
+/// state, digests, cut and picture, and all the sound.
+fn drive(session: &mut A2600Session, fields: usize) -> Driven {
+    let mut sink = Sink::default();
+    let mut done = Vec::new();
+    let mut stops = 0;
+    while done.len() < fields {
+        let (outcome, picture) = go_raw(session, &mut sink);
+        let finished = match &outcome {
+            RunOutcome::FrameDone => true,
+            RunOutcome::Stopped(reason) => {
+                stops += reason.stops.len();
+                reason.field_finalized
+            }
+        };
+        if finished {
+            done.push((
+                (
+                    session.state_hash().unwrap(),
+                    session.digests(),
+                    session.cut(),
+                ),
+                picture,
+            ));
+        }
+    }
+    assert!(stops > 0, "the rules never stopped");
+    (done, sink.pcm)
+}
+
+type Field2 = (top_state::StateHash, Option<FrameDigests>, Time);
+type Driven = (Vec<(Field2, Option<Vec<u8>>)>, Vec<(u64, [i16; 2])>);
+
+#[test]
+fn stops_leave_the_machine_the_pictures_and_the_sound_unchanged() {
+    let mut plain = boot(kernel(true));
+    let mut sink = Sink::default();
+    let expected: Vec<_> = (0..4)
+        .map(|_| {
+            let field = run_with(&mut plain, ExecutionPhase::Retained, &mut sink);
+            ((field.hash, field.digests, field.cut), field.picture)
+        })
+        .collect();
+
+    let mut armed = boot(kernel(true));
+    // The top of the frame loop, the VSYNC writes and the colour register.
+    armed.set_rule(execute(0xf009)).unwrap();
+    armed
+        .set_rule(access(0x00, AccessKind::Write, None))
+        .unwrap();
+    armed
+        .set_rule(access(u64::from(COLUPF), AccessKind::Write, None))
+        .unwrap();
+    let (fields, pcm) = drive(&mut armed, 4);
+    assert_eq!(fields, expected);
+    assert_eq!(pcm, sink.pcm);
+}
+
+#[test]
+fn steps_by_line_and_beam_stop_on_their_clock() {
+    let mut session = boot(kernel(false));
+    session.step(StepUnit::Line).unwrap();
+    let stop = go(&mut session);
+    assert_eq!(session.cut().edge, LINE_TICKS);
+    assert!(matches!(
+        stop.stops[0].detail,
+        StopDetail::Line { raster: 1 }
+    ));
+    let beam = session.beam().unwrap();
+    assert_eq!((beam.line, beam.clock), (1, 0));
+    session.step(StepUnit::Line).unwrap();
+    go(&mut session);
+    assert_eq!(session.cut().edge, 2 * LINE_TICKS);
+
+    let mut beam = boot(kernel(false));
+    let target = StepUnit::Beam(BeamTarget::Position {
+        line: 3,
+        clock: 100,
+    });
+    beam.step(target).unwrap();
+    let stop = go(&mut beam);
+    assert_eq!(stop.stops[0].detail, StopDetail::Step(target));
+    assert_eq!(beam.cut().edge, 3 * LINE_TICKS + 100 * 45);
+    let at = beam.beam().unwrap();
+    assert_eq!((at.line, at.clock), (3, 100));
+    assert_eq!(
+        beam.step(StepUnit::Beam(BeamTarget::Position {
+            line: 3,
+            clock: 228
+        })),
+        Err(DebugError::InvalidTarget)
+    );
+}
+
+#[test]
+fn a_run_to_wsync_stops_after_the_strobe_write() {
+    let mut session = boot(kernel(false));
+    let target = StepUnit::Beam(BeamTarget::Wsync);
+    session.step(target).unwrap();
+    let stop = go(&mut session);
+    assert_eq!(stop.stops[0].detail, StopDetail::Step(target));
+    // The first strobe is the first of the three VSYNC lines at `$F00D`.
+    assert!(!stop.step_pending);
+    assert!(session.cut().edge > 0);
+}
+
+#[test]
+fn a_step_field_completes_the_field_a_line_step_interrupted() {
+    let mut plain = boot(kernel(false));
+    let expected = run(&mut plain);
+
+    let mut session = boot(kernel(false));
+    session.step(StepUnit::Line).unwrap();
+    go(&mut session);
+    session.step(StepUnit::Field).unwrap();
+    let (outcome, picture) = go_raw(&mut session, &mut Sink::default());
+    let RunOutcome::Stopped(stop) = outcome else {
+        panic!("a step field ends in a stop");
+    };
+    assert!(stop.field_finalized);
+    assert_eq!(stop.stops[0].detail, StopDetail::Step(StepUnit::Field));
+    assert_eq!(session.cut(), expected.cut);
+    assert_eq!(session.digests(), expected.digests);
+    assert_eq!(session.state_hash().unwrap(), expected.hash);
+    assert_eq!(picture, expected.picture);
+}
+
+#[test]
+fn the_pause_handle_stops_a_run_at_the_cut_or_after_the_field() {
+    let mut session = boot(kernel(false));
+    let handle = session.pause_handle().unwrap();
+    handle.request();
+    let stop = go(&mut session);
+    assert!(stop.stops.is_empty() && !stop.field_finalized);
+    assert_eq!(session.cut().edge, 0);
+    // Without a request the run goes on.
+    let first = run(&mut session);
+    handle.request_field_boundary();
+    let (outcome, picture) = go_raw(&mut session, &mut Sink::default());
+    let RunOutcome::Stopped(stop) = outcome else {
+        panic!("a field pause ends in a stop");
+    };
+    assert!(stop.field_finalized && stop.stops.is_empty() && !stop.step_pending);
+    assert!(picture.is_some());
+    assert!(session.cut().edge > first.cut.edge);
+}
+
+#[test]
+fn a_loaded_state_forgets_the_stopped_field() {
+    let mut session = boot(kernel(false));
+    let image = bytes(&mut session, StateContext::SameInstance);
+    session.step(StepUnit::Line).unwrap();
+    go(&mut session);
+    assert!(session.partial.is_some());
+    session
+        .load_state(StateContext::SameInstance, StateSource::Bytes(&image))
+        .unwrap();
+    assert!(session.partial.is_none());
+    assert!(!session.armed());
+    assert_eq!(session.cut().edge, 0);
 }

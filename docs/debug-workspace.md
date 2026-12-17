@@ -64,3 +64,51 @@ Open **GDB**, choose a port and select **Start GDB server**. Use
 The desktop binds to loopback. Memory and register writes require opting in
 before starting the server. Select **Stop GDB server** when finished.
 Enabling integrity mode from the desktop also stops the server.
+
+## Atari 2600 debugger
+
+The debugger workspace also opens on an Atari 2600 game and stops the 6507.
+Opening it leaves any integrity claim, as on the Mega Drive.
+Nothing here changes the machine, and with nothing armed the console runs as it
+always does.
+
+**Listing and memory.** The listing decodes the live mapping, so a banked
+cartridge shows the bank the CPU sees now. Undocumented opcodes keep their
+usual names (`LAX`, `SAX`, `DCP`, `ISC`, `SLO`, `SRE`, `RLA`, `RRA`, `ANC`, `ALR`,
+`ARR`, `ANE`, `LXA`, `AXS`, `SHA`, `SHX`, `SHY`, `TAS`, `LAS`) and the
+twelve `JAM` encodings are one byte. The memory views are the 6507 bus, the
+128 bytes of RIOT RAM, every ROM bank in image order and the cartridge RAM. The
+bus view reads without side effects, so a TIA or RIOT register shows its value
+and does not clear a latch.
+
+**Breakpoints.** Instruction, read and write rules compare addresses modulo the
+13-bit bus: `$F123` and `$1123` are one location. A read or write rule sees every
+bus cycle that is not an opcode fetch, including operand fetches, the dummy reads
+of indexed and stack instructions and both writes of a read-modify-write
+instruction. A conditional breakpoint takes an expression (see the Atari 2600
+conditions above) with the TIA and RIOT register names and the beam.
+
+**Where it stops.** An instruction breakpoint stops with the previous instruction
+retired and the next one about to run, so the registers are those the
+instruction will see. A read or write breakpoint stops just after the cycle.
+
+**Steps.**
+
+| Step | Stops |
+|---|---|
+| Step | At the next instruction start. |
+| Step over | A `JSR` runs to its return address with the original stack pointer. Any other instruction is one step. |
+| Step out | At the instruction after the next return that leaves the stack above where the step began. |
+| Run to cursor | At an instruction start at the address. |
+| Step line | At colour clock 0 of the next line. |
+| Step field | At the detected end of the field, wherever the field started. |
+| To WSYNC | Just after the next write to WSYNC retires. The CPU then waits for the end of the line. Step line follows it to the release. |
+| To beam | At the first colour clock of a line and clock of the field, in this field or a later one. |
+
+Over, out, run to cursor and to WSYNC or beam give up after 60 fields with a step
+limit stop. A step line or a run to a beam position recomputes its target when
+the program writes RSYNC, because RSYNC moves the end of the line.
+
+A stop inside a field keeps the picture and the sound the field produced so far.
+Continuing finishes the same field, with the same picture, the same sound and the
+same state as a run that never stopped.

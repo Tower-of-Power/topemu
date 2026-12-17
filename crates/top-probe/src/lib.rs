@@ -7,6 +7,7 @@ extern crate alloc;
 pub mod access;
 pub mod expression;
 pub mod listing;
+pub mod mos6502;
 pub mod rules;
 pub mod stack;
 pub mod symbols;
