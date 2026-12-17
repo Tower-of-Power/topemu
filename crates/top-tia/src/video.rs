@@ -570,36 +570,24 @@ impl Tia {
         self.video(rev)
     }
 
-    /// Render up to `limit` whole clocks of the picture in one pass, when
-    /// nothing is queued, moving or locked. The objects are independent of
-    /// one another then, so each runs the whole stretch on its own and the
-    /// pixels combine as bit masks (bit k is clock k). Returns the number
-    /// of clocks written to `out`, and leaves the beam after them.
-    fn stretch(&mut self, limit: usize, rev: Revision, out: &mut [PixelCode]) -> usize {
-        let h0 = self.timing.h;
-        let blank_end = if self.timing.bar { 76 } else { HBLANK_CLOCKS };
-        if h0 < blank_end
-            || self.timing.rsync_origin.is_some()
-            || self.timing.blank_next_clock.is_some()
-            || self.queue[0].is_some()
-            || self.queue[1].is_some()
-            || self.missiles.iter().any(|m| m.lock || m.obj.moving)
+    /// No object moves or locks, so the objects are independent of one
+    /// another and of the beam position.
+    fn still(&self) -> bool {
+        !(self.missiles.iter().any(|m| m.lock || m.obj.moving)
             || self.players.iter().any(|p| p.obj.moving)
-            || self.ball.obj.moving
-        {
-            return 0;
-        }
-        let n = limit
-            .min(usize::from(LINE_CLOCKS - 1 - h0))
-            .min(out.len())
-            .min(64);
-        if n < 2 {
-            return 0;
-        }
+            || self.ball.obj.moving)
+    }
+
+    /// Render `n` picture clocks from `h0`, none of them in blank, while
+    /// the chip is `still`. Each object runs the whole stretch on its own
+    /// and the pixels combine as bit masks (bit k is clock k), so an idle
+    /// object or a plain background costs almost nothing. The caller owns
+    /// the beam and the queue.
+    fn render(&mut self, h0: u16, n: usize, rev: Revision, out: &mut [PixelCode]) {
         let count = n as u32;
         let [p0, p1] = &mut self.players;
         let [m0, m1] = &mut self.missiles;
-        let masks = [
+        let mut masks = [
             p0.run(count),
             p1.run(count),
             m0.run(p0.pattern, false, count, h0),
@@ -607,7 +595,6 @@ impl Tia {
             self.ball.run(0, true, count, h0),
             0,
         ];
-        let mut masks = masks;
         for k in 0..n {
             masks[5] |= u64::from(self.playfield(h0 + k as u16)) << k;
         }
@@ -635,6 +622,31 @@ impl Tia {
             };
             out[k] = PixelCode(tia | code);
         }
+    }
+
+    /// Render up to `limit` whole clocks of the picture in one pass, when
+    /// nothing is queued, moving or locked. Returns the number of clocks
+    /// written to `out`, and leaves the beam after them.
+    fn stretch(&mut self, limit: usize, rev: Revision, out: &mut [PixelCode]) -> usize {
+        let h0 = self.timing.h;
+        let blank_end = if self.timing.bar { 76 } else { HBLANK_CLOCKS };
+        if h0 < blank_end
+            || self.timing.rsync_origin.is_some()
+            || self.timing.blank_next_clock.is_some()
+            || self.queue[0].is_some()
+            || self.queue[1].is_some()
+            || !self.still()
+        {
+            return 0;
+        }
+        let n = limit
+            .min(usize::from(LINE_CLOCKS - 1 - h0))
+            .min(out.len())
+            .min(64);
+        if n < 2 {
+            return 0;
+        }
+        self.render(h0, n, rev, out);
         for _ in 0..n {
             self.timing.end_clock(0, None);
         }

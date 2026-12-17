@@ -809,6 +809,9 @@ impl Machine {
         output: &mut impl FrameSink,
     ) {
         let mut cursor = from;
+        // The occupied 6507 request, kept across iterations so the CPU
+        // does not rebuild it at every bus phase.
+        let mut flight = self.cpu.in_flight().map(|(request, _, _)| request);
         let mut wrap = (from - from % COLOUR_TICKS)
             .saturating_add(u64::from(top_tia::LINE_CLOCKS - self.tia.timing.h()) * COLOUR_TICKS);
         let phase = from % CPU_TICKS;
@@ -839,7 +842,7 @@ impl Machine {
                 if power || matches!(pending, Some(1..=3)) {
                     self.catch_up(&mut cursor, at + 1, output);
                 }
-                self.arbitrate(exec, at);
+                flight = self.arbitrate(exec, at, flight);
                 if power {
                     wrap = at.saturating_add(LINE_TICKS);
                 } else if pending == Some(3) {
@@ -849,14 +852,12 @@ impl Machine {
                 continue;
             }
             let next = at + 1;
-            let access = self
-                .cpu
-                .in_flight()
-                .is_some_and(|(p, _, _)| matches!(Target::decode(p.pin_address), Target::Tia));
+            let access =
+                flight.is_some_and(|p| matches!(Target::decode(p.pin_address), Target::Tia));
             if access {
                 self.catch_up(&mut cursor, at, output);
             }
-            self.strobe(exec, at);
+            self.strobe(exec, at, flight);
             let boundary = if access {
                 // The final CC has already sampled collisions. Count its
                 // wrap under the old VSYNC level before qualifying a fall.
@@ -887,6 +888,7 @@ impl Machine {
         bounded: bool,
         output: &mut impl FrameSink,
     ) {
+        let mut flight = self.cpu.in_flight().map(|(request, _, _)| request);
         let phase = from % COLOUR_TICKS;
         let mut beam = if phase == 0 {
             from
@@ -929,13 +931,13 @@ impl Machine {
                     &[pixel],
                 );
                 if at % CPU_TICKS == 0 {
-                    self.arbitrate(exec, at);
+                    flight = self.arbitrate(exec, at, flight);
                 }
                 beam += COLOUR_TICKS - 1;
             } else {
                 let next = at + 1;
                 if next % CPU_TICKS == 0 {
-                    self.strobe(exec, at);
+                    self.strobe(exec, at, flight);
                 }
                 let write = self
                     .board
@@ -1045,8 +1047,15 @@ impl Machine {
         );
     }
 
-    fn arbitrate<X: Exec>(&mut self, exec: &mut Execution<'_, X>, at: u64) {
-        if let Some((request, _, _)) = self.cpu.in_flight() {
+    /// Complete the occupied cycle, then grant the next request unless a
+    /// WSYNC hold denies it. Returns the request now occupying the bus.
+    fn arbitrate<X: Exec>(
+        &mut self,
+        exec: &mut Execution<'_, X>,
+        at: u64,
+        flight: Option<Proposal>,
+    ) -> Option<Proposal> {
+        if let Some(request) = flight {
             self.cpu
                 .complete(request.id, at)
                 .expect("completed 6507 receipt");
@@ -1065,7 +1074,7 @@ impl Machine {
                     .hold(request.id, Lines::default())
                     .expect("read can wait");
             }
-            return;
+            return None;
         }
         let end = at + CPU_TICKS;
         self.cpu
@@ -1097,11 +1106,12 @@ impl Machine {
             );
         }
         exec.count(|c| c.masters[0].cycles += 1);
+        Some(request)
     }
 
-    fn strobe<X: Exec>(&mut self, exec: &mut Execution<'_, X>, at: u64) {
+    fn strobe<X: Exec>(&mut self, exec: &mut Execution<'_, X>, at: u64, flight: Option<Proposal>) {
         self.riot.clock(self.ports.digital(self.parameters.config));
-        let Some((request, grant, _)) = self.cpu.in_flight() else {
+        let Some(request) = flight else {
             return;
         };
         let result = self
@@ -1125,6 +1135,7 @@ impl Machine {
             .sample(request.id, at, Lines::default())
             .expect("one sample per grant");
         if X::OBSERVED {
+            let (_, grant, _) = self.cpu.in_flight().expect("occupied bus");
             let kind = cycle_kind(request);
             let addr = u32::from(request.logical_address);
             let data = u32::from(result.data);
