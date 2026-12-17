@@ -165,10 +165,10 @@
 //!
 //! A strobe applied at h ≥ 226 would put the old origin past the end of
 //! the line, because the tail is always three CC. This model saturates
-//! the origin at 225, so the tail redraws x 225..227 and the output
-//! position never leaves the line (U-1410 covers the real behaviour).
-//! The playfield lookup reflects the right half by `39 − x/4` and relies
-//! on that bound.
+//! the origin at 225, so the tail redraws h 225..227 (picture x
+//! 157..159) and the output position never leaves the line. U-1410
+//! covers the real behaviour. The playfield lookup reflects the right
+//! half by `39 − x/4` and relies on that bound.
 //!
 //! VSYNC D1 is software level, independent of VBLANK D1. Only VBLANK
 //! suppresses picture and collision accumulation in the reference pixel
@@ -1137,7 +1137,10 @@ mod tests {
             assert_eq!(tia.h(), 225, "strobe at {strobe}");
             let mut last = 0;
             for _ in 0..3 {
-                assert!(tia.valid() || strobe % 3 != 0, "strobe at {strobe}");
+                assert!(
+                    tia.valid() || (strobe < 225 && strobe % 3 != 0),
+                    "strobe at {strobe}"
+                );
                 assert_eq!(tia.position(), strobe.min(225) + tia.h() - 225);
                 last = tia.position();
                 tia.end_clock(0, None);
