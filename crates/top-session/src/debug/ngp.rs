@@ -18,10 +18,19 @@
 //!   the location and `Over` use the instruction in decode, which prefetch can leave behind
 //!   the accessing one. `Over` then degrades to running on, never to a wrong stop.
 //! - **Block repeats.** `LDIR`-style repeats decode once and iterate inside the core
-//!   without a refetch. They produce one trace entry, one `Insn` event and complete in
-//!   one step, unlike the Mega Drive Z80, whose repeats refetch every iteration. A
-//!   breakpoint on a repeat therefore stops once. The remaining count is in the
-//!   registers at that stop.
+//!   without a refetch. By default they produce one trace entry, one `Insn` event and
+//!   complete in one step, unlike the Mega Drive Z80, whose repeats refetch every
+//!   iteration. A breakpoint on a repeat therefore stops once. The remaining count is in
+//!   the registers at that stop. [`NgpDebugSession::set_iterations`] opts in to one
+//!   instruction event per element instead. Each element boundary of a repeat that
+//!   continues then raises an `Insn` at the repeat's own address, one edge after the
+//!   completed element. A breakpoint, a conditional rule, `Into` and the trace all see
+//!   it, with the count register already stepped. The final element and a repeat an
+//!   interrupt cuts short are ordinary retirements, so a repeat of `n` elements raises
+//!   `n - 1` extra events. The call history, the profile and the logger treat the whole
+//!   repeat as one instruction, and the core's timing is unchanged. Where the boundary sits
+//!   in hardware is U-1302. The event exists in
+//!   observed runs only, and the flag is off in a new session.
 //! - **Data accesses.** A read or write rule sees each committed data or stack beat,
 //!   after its effect (`Post` phase). Instruction fetches are not data accesses, and a
 //!   micro-DMA beat is observed with no instruction address. A rule's value filter
@@ -30,7 +39,11 @@
 //! - **Call history.** It is rebuilt from the retired instruction stream while the run is
 //!   observed, so it starts afresh after unobserved execution. `CALL`, `CALR` and `SWI`
 //!   open a frame, `RET`, `RETD` and `RETI` close one, and a change of flow that no
-//!   control instruction explains is recorded as an interrupt entry.
+//!   control instruction explains is recorded as an interrupt entry. A conditional
+//!   `CALL cc` or `RET cc` that falls through (the next instruction starts at the next
+//!   address) opens or closes nothing, and does not satisfy a step out. `CALR` and `RETD`
+//!   have no condition field. A taken conditional form whose target is its own next
+//!   address looks the same as one that fell through, and is not recorded.
 //! - **Conditional rules.** A rule on an instruction address can carry a condition, an
 //!   every-N count, a once flag and a Stop or Mark action (`docs/debug-expressions.md`).
 //!   A condition that reads no memory is tried inside the run against the registers at
@@ -57,7 +70,9 @@ use core::num::NonZeroU32;
 use top_core::{
     Apply, Event, Flow, Inspect, Observer, Play, ProbeEvent, Rewind, RuleMatch, RunOutcome, Slot,
     StopRequest, StopSite, System, TableKind, Time,
-    ngp::{InstructionByte, Machine, Ngp, Registers, TraceObserver, disassemble},
+    ngp::{
+        InstructionByte, InstructionIteration, Machine, Ngp, Registers, TraceObserver, disassemble,
+    },
 };
 use top_host_api::observe::{StackBoundary, StackFlow, StackLevel};
 use top_host_api::{
@@ -181,6 +196,24 @@ impl NgpDebugSession {
     #[must_use]
     pub const fn cut(&self) -> Time {
         self.system.cut()
+    }
+
+    /// Observe each element of a TLCS-900/H block repeat as an instruction event. Off by
+    /// default, and only observed runs ever see it.
+    ///
+    /// Changing it discards the retained stop history, because the same run would stop at
+    /// different places.
+    pub fn set_iterations(&mut self, enabled: bool) {
+        if self.exec.obs.iterations != enabled {
+            self.exec.obs.iterations = enabled;
+            self.exec.invalidate_history();
+        }
+    }
+
+    /// Whether every element of a block repeat is an instruction event.
+    #[must_use]
+    pub const fn iterations(&self) -> bool {
+        self.exec.obs.iterations
     }
 
     /// Whether a rule or a step makes the next run take the stoppable path.
@@ -559,6 +592,18 @@ impl NgpDebugSession {
         stop
     }
 
+    /// With iterations observed, whether the instruction at `pc` is a block repeat, and where
+    /// it ends. Stepping over one then runs through every element. Otherwise a repeat is one
+    /// event already and one instruction is the whole of it.
+    fn repeat_at(&self, pc: u32) -> Option<u32> {
+        if !self.exec.obs.iterations {
+            return None;
+        }
+        let (bytes, text, complete) = self.decode(pc);
+        let len = u32::try_from(bytes.len()).expect("bounded instruction length");
+        (complete && Class::repeats(&text)).then_some((pc + len) & ADDRESS_MASK)
+    }
+
     /// Whether the instruction at `pc` opens a call frame, and where it ends.
     fn call_at(&self, pc: u32) -> Option<u32> {
         let (bytes, text, complete) = self.decode(pc);
@@ -814,11 +859,15 @@ impl Probe for NgpDebugSession {
                 return Err(DebugError::InvalidTarget);
             }
             StepUnit::Instruction { .. } => Nav::Into,
-            // A taken call runs to its return address at the original stack. Anything
-            // else (including a jump or a return) is one instruction.
-            StepUnit::Over { .. } => self
-                .call_at(self.current_pc())
-                .map_or(Nav::Into, |pc| Nav::Over { pc, sp }),
+            // A taken call runs to its return address at the original stack, and so does a
+            // block repeat whose elements are events. Anything else (including a jump or a
+            // return) is one instruction.
+            StepUnit::Over { .. } => {
+                let pc = self.current_pc();
+                self.call_at(pc)
+                    .or_else(|| self.repeat_at(pc))
+                    .map_or(Nav::Into, |pc| Nav::Over { pc, sp })
+            }
             StepUnit::Out { .. } => Nav::Out { sp },
             StepUnit::RunTo { pc, .. } if pc <= ADDRESS_MASK => Nav::RunTo { pc },
             StepUnit::RunTo { .. } => return Err(DebugError::InvalidTarget),
@@ -973,6 +1022,27 @@ impl Class {
             _ => Self::Other,
         }
     }
+
+    /// Whether the text is one of the four block repeats, which iterate inside the core.
+    fn repeats(text: &str) -> bool {
+        matches!(
+            text.split(' ').next(),
+            Some("LDIR" | "LDDR" | "CPIR" | "CPDR")
+        )
+    }
+
+    /// Whether the text is a call or return with a condition code (`CALL cc,mem`, `RET cc`).
+    /// `CALR` and `RETD` have no condition field, and a plain `CALL` or `RET` has no operand
+    /// that names one.
+    fn conditional(text: &str) -> bool {
+        let mut parts = text.splitn(2, ' ');
+        let rest = parts.next().zip(parts.next());
+        match rest {
+            Some(("CALL", operands)) => operands.contains(','),
+            Some(("RET", cc)) => !cc.trim().is_empty(),
+            _ => false,
+        }
+    }
 }
 
 /// The instruction in decode and the one that retired before it.
@@ -1040,6 +1110,8 @@ struct NgpObserver {
     conds: BTreeMap<RuleId, Arc<Spec>>,
     cdl: Option<Cdl>,
     stage: Option<profile::Stage>,
+    /// Whether every element of a block repeat is an instruction event.
+    iterations: bool,
 }
 
 impl NgpObserver {
@@ -1065,12 +1137,19 @@ impl NgpObserver {
     fn classify(cur: &Current, next_pc: u32, at: u64) -> (Class, Option<StackBoundary>) {
         let mut text = String::new();
         let decoded = disassemble(cur.pc, &cur.bytes, &mut text).unwrap_or(0);
+        let fall = (cur.pc + u32::from(cur.len)) & ADDRESS_MASK;
         let class = if decoded == 0 {
             Class::Other
         } else {
             Class::of(&text)
         };
-        let fall = (cur.pc + u32::from(cur.len)) & ADDRESS_MASK;
+        // A conditional call or return that falls through moved no frame. Control did not
+        // leave the next address, the rule the profiler already applies.
+        let class = if next_pc == fall && Class::conditional(&text) {
+            Class::Other
+        } else {
+            class
+        };
         let level = StackLevel {
             sp: cur.sp,
             supervisor: false,
@@ -1111,11 +1190,9 @@ impl NgpObserver {
             sp: cur.sp,
         });
         if let Some(stage) = &mut self.stage {
-            // A conditional call or return that falls through changes no frame.
-            let fall = (cur.pc + u32::from(cur.len)) & ADDRESS_MASK;
             let flow = match boundary.as_ref().map(|b| b.flow) {
-                Some(StackFlow::Call { .. }) if next_pc != fall => profile::Flow::Call(next_pc),
-                Some(StackFlow::Return { .. }) if next_pc != fall => profile::Flow::Return,
+                Some(StackFlow::Call { .. }) => profile::Flow::Call(next_pc),
+                Some(StackFlow::Return { .. }) => profile::Flow::Return,
                 Some(StackFlow::Interrupt) => profile::Flow::Interrupt(next_pc),
                 _ => profile::Flow::Plain,
             };
@@ -1308,6 +1385,44 @@ impl Rewind for NgpObserver {
 }
 
 impl TraceObserver for NgpObserver {
+    fn iterations(&self) -> bool {
+        self.iterations
+    }
+
+    /// One more element of the repeat in decode. It is the same instruction, so the call
+    /// history, the profile and the logger see nothing new. The trace gets an entry with the
+    /// registers after the completed element, and a condition reads them too.
+    fn instruction_iteration(&mut self, event: InstructionIteration<'_>) {
+        let Some(cur) = self.current.as_mut().filter(|cur| cur.pc == event.pc) else {
+            return;
+        };
+        cur.registers = *event.registers;
+        let (bytes, len) = (cur.bytes, cur.len);
+        let Some(pass) = self.pass.as_mut() else {
+            return;
+        };
+        let regs = event.registers;
+        let registers =
+            pass.entries
+                .config()
+                .capture_registers
+                .then_some(TraceRegisters::Tlcs900h {
+                    banks: regs.banks,
+                    index: regs.index,
+                    sr: regs.sr,
+                    f_alt: regs.f_alt,
+                });
+        pass.entries.record(TraceEntry {
+            seq: 0,
+            cut: event.at,
+            source: TLCS900H,
+            pc: event.pc,
+            bytes,
+            len,
+            registers,
+        });
+    }
+
     fn instruction_byte(&mut self, event: InstructionByte<'_>) {
         if let Some(cdl) = &mut self.cdl {
             cdl.instruction_byte(
@@ -1392,6 +1507,37 @@ mod tests {
             ("RETIX", Class::Other),
         ] {
             assert_eq!(Class::of(text), class, "{text}");
+        }
+    }
+
+    #[test]
+    fn conditional_calls_and_returns_and_repeats_are_told_by_their_text() {
+        for (text, conditional) in [
+            ("CALL C,FF0020h", true),
+            ("CALL T,FF0020h", true),
+            ("RET NZ", true),
+            ("RET T", true),
+            ("CALL FF0020h", false),
+            ("CALL 2221h", false),
+            ("CALL (XWA)", false),
+            ("CALR FF0100h", false),
+            ("RET", false),
+            ("RETD 4", false),
+            ("RETI", false),
+            ("JP T,FF0000h", false),
+        ] {
+            assert_eq!(Class::conditional(text), conditional, "{text}");
+        }
+        for (text, repeats) in [
+            ("LDIR (XDE+),(XHL+)", true),
+            ("LDDR (XDE-),(XHL-)", true),
+            ("CPIR A,(XHL+)", true),
+            ("CPDR A,(XHL-)", true),
+            ("LDI (XDE+),(XHL+)", false),
+            ("CPI A,(XHL+)", false),
+            ("LD XWA,12345678h", false),
+        ] {
+            assert_eq!(Class::repeats(text), repeats, "{text}");
         }
     }
 }

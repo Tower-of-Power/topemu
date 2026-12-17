@@ -679,7 +679,8 @@ pub struct TraceEntry {
     /// Instruction-start edge in the machine's reference domain: the edge at which decode
     /// begins for the Mega Drive CPUs and consumes the first byte for the TLCS-900/H. After
     /// a redirect that is later than the redirect, because decode waits for the demand fill.
-    /// A TLCS-900/H block repeat is one entry for the whole repeat.
+    /// A TLCS-900/H block repeat is one entry for the whole repeat, unless the session
+    /// observes each iteration, which adds one entry per further element.
     pub cut: Time,
     /// Executing CPU source in the probe's source catalog.
     pub source: SourceId,

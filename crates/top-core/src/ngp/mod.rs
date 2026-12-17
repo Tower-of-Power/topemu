@@ -503,7 +503,7 @@ use audio::{Audio, Capture};
 pub use board::Board;
 use board::{MainPort, Memory};
 use core::num::NonZeroU64;
-pub use debugger::{InstructionByte, Registers, TraceObserver, disassemble};
+pub use debugger::{InstructionByte, InstructionIteration, Registers, TraceObserver, disassemble};
 use mcu::{Mcu, Source};
 use sha2::{Digest, Sha256};
 use top_bus::Master;
