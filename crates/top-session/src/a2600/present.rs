@@ -24,11 +24,11 @@ pub const WIDTH: usize = 160;
 pub const WIDTH_PX: u32 = 160;
 /// Tallest window a picture can carry, as a pixel count.
 pub const MAX_HEIGHT_PX: u32 = 312;
-const FIRST_VISIBLE: usize = 68;
-const LINE_CLOCKS: usize = 228;
+pub(super) const FIRST_VISIBLE: usize = 68;
+pub(super) const LINE_CLOCKS: usize = 228;
 /// Rasters the grid holds. Fields end at 675 horizontal wraps, plus the
 /// opening fragment.
-const MAX_RASTERS: usize = 676;
+pub(super) const MAX_RASTERS: usize = 676;
 /// Tallest window a picture can carry.
 pub const MAX_HEIGHT: usize = 312;
 const MISSING: u32 = u32::MAX;
@@ -157,6 +157,12 @@ impl Grid {
     /// Lay a field's spans on the grid. Returns false for a field that cannot
     /// be laid out; the picture then keeps what fits.
     pub fn load(&mut self, field: &Field<'_>) -> bool {
+        self.load_codes(field, field.codes)
+    }
+
+    /// [`Self::load`] with the spans of `field` laid over `codes`, an array
+    /// parallel to the field's own colour codes (the debug render's tags).
+    pub fn load_codes(&mut self, field: &Field<'_>, source: &[PixelCode]) -> bool {
         self.codes[..self.rows * LINE_CLOCKS].fill(MISSING);
         self.rows = 0;
         let mut fits = true;
@@ -174,7 +180,7 @@ impl Grid {
             };
             for span in spans {
                 let at = span.first as usize;
-                let Some(codes) = field.codes.get(at..at + usize::from(span.count)) else {
+                let Some(codes) = source.get(at..at + usize::from(span.count)) else {
                     fits = false;
                     continue;
                 };
@@ -192,6 +198,18 @@ impl Grid {
 
     fn row(&self, raster: usize) -> &[u32] {
         &self.codes[raster * LINE_CLOCKS + FIRST_VISIBLE..(raster + 1) * LINE_CLOCKS]
+    }
+
+    /// Rasters the last field laid out.
+    pub const fn rows(&self) -> usize {
+        self.rows
+    }
+
+    /// The code of colour clock `clock` of `raster`, or `None` where the field
+    /// never emitted one.
+    pub fn code(&self, raster: usize, clock: usize) -> Option<u32> {
+        let code = *self.codes.get(raster * LINE_CLOCKS + clock)?;
+        (clock < LINE_CLOCKS && shown(code)).then_some(code)
     }
 
     /// The picture's own extent: the first through the last line with the

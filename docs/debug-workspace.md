@@ -179,3 +179,22 @@ All three observe every run while they are on, and stopping one discards what it
 collected. They never change the machine: a collected run ends at the same state as one with
 nothing armed.
 
+
+### Debug render
+
+The **Debug render** tool paints a second frame of the last completed field, next
+to the game's picture and never instead of it. Every colour clock wears the fixed
+colour of the object that won it: P0, P1, M0, M1, BL, PF and BK each have their
+own, and horizontal blank, the extended blank that HMOVE leaves at colour clocks
+68 to 75 (the HMOVE bar) and VBLANK are drawn in colours of their own. A layer
+toggle hides one object and gives its colour clocks to the next object in the
+TIA's priority order, so priority mode and score mode behave as on the chip.
+**Picture window** shows the 160-wide picture. **Every colour clock** shows all
+228 clocks of every line of the field, with the lines outside the picture window
+dimmed, so HBLANK, the HMOVE bar, VBLANK and overscan are all on screen.
+
+The render is an observation layer, not a TIA mode. With it off nothing is tagged
+and the console runs as it always does. With it on the canonical picture, the
+digests and the machine are the same; only a second set of per-clock tags is kept.
+The render is informed presentation: it is refused while an integrity claim is
+held, and it is dropped when integrity mode is entered.

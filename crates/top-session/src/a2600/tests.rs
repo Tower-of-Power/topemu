@@ -2501,3 +2501,116 @@ mod collectors {
         assert_eq!(session.cdl_summary(), Err(DebugError::Refused));
     }
 }
+
+mod debug_render {
+    use super::*;
+    use top_host_api::{
+        A2600_RENDER_HBLANK, A2600RenderFrame, A2600RenderObject, A2600RenderOptions,
+        EnhancementClass,
+    };
+
+    const ON: A2600RenderOptions = A2600RenderOptions {
+        enabled: true,
+        raw: false,
+        visible: [true; 7],
+    };
+
+    fn pack(object: A2600RenderObject) -> u32 {
+        let [red, green, blue] = object.colour();
+        u32::from(red) << 16 | u32::from(green) << 8 | u32::from(blue)
+    }
+
+    /// The frame of the second field, so the first one's fragment is behind us.
+    fn frame(session: &mut A2600Session) -> A2600RenderFrame {
+        run(session);
+        run(session);
+        session.a2600_render_frame().unwrap()
+    }
+
+    #[test]
+    fn it_is_off_until_asked_and_never_touches_the_canonical_field() {
+        let mut off = boot(kernel(false));
+        assert_eq!(off.a2600_render(), Some(A2600RenderOptions::OFF));
+        run(&mut off);
+        assert_eq!(off.a2600_render_frame(), Err(DebugError::Unavailable));
+
+        let mut plain = boot(kernel(false));
+
+        let mut shown = boot(kernel(false));
+        shown.set_a2600_render(ON).unwrap();
+        for _ in 0..3 {
+            let (plain, shown) = (run(&mut plain), run(&mut shown));
+            assert_eq!(shown.digests, plain.digests);
+            assert_eq!(shown.hash, plain.hash);
+            assert_eq!(shown.cut, plain.cut);
+            assert_eq!(shown.picture, plain.picture);
+        }
+        assert!(shown.a2600_render_frame().is_ok());
+    }
+
+    #[test]
+    fn objects_wear_their_fixed_colours_and_toggles_hide_them() {
+        let mut session = boot(kernel(false));
+        session.set_a2600_render(ON).unwrap();
+        let picture = frame(&mut session);
+        assert_eq!(picture.width, 160);
+        let mid = picture.height as usize / 2;
+        let row = &picture.pixels[mid * 160..(mid + 1) * 160];
+        // PF1 = $FF fills playfield cells 4 to 11: colour clocks 84 to 115.
+        assert_eq!(row[16..48], [pack(A2600RenderObject::Playfield); 32]);
+        assert_eq!(row[0], pack(A2600RenderObject::Background));
+
+        let mut hidden = ON;
+        hidden.visible[A2600RenderObject::Playfield as usize] = false;
+        session.set_a2600_render(hidden).unwrap();
+        let picture = session.a2600_render_frame().unwrap();
+        let row = &picture.pixels[mid * 160..(mid + 1) * 160];
+        assert_eq!(row[16..48], [pack(A2600RenderObject::Background); 32]);
+    }
+
+    #[test]
+    fn the_raw_view_shows_every_colour_clock_and_the_blanking() {
+        let mut session = boot(kernel(false));
+        session
+            .set_a2600_render(A2600RenderOptions { raw: true, ..ON })
+            .unwrap();
+        let raw = frame(&mut session);
+        assert_eq!(raw.width, 228);
+        assert!(raw.height >= 262);
+        assert_eq!(raw.first_raster, 0);
+        let (first, count) = raw.window;
+        assert!(count > 0 && usize::from(first + count) <= raw.height as usize);
+        // Inside the picture window, colour clock 0 is horizontal blank.
+        let at = (usize::from(first) + usize::from(count) / 2) * 228;
+        let [red, green, blue] = A2600_RENDER_HBLANK;
+        assert_eq!(
+            raw.pixels[at],
+            u32::from(red) << 16 | u32::from(green) << 8 | u32::from(blue)
+        );
+    }
+
+    #[test]
+    fn it_reports_informed_presentation_and_refuses_integrity_claims() {
+        let mut session = boot(kernel(false));
+        session.set_a2600_render(ON).unwrap();
+        assert!(
+            session
+                .integrity()
+                .enhancements
+                .contains(&EnhancementClass::InformedPresentation)
+        );
+        assert!(matches!(
+            session.enter_integrity_claim(IntegrityClaim::Hardcore),
+            Err(DebugError::IntegrityOption(_))
+        ));
+        // Entering the debugger's integrity mode drops the render first.
+        session.set_integrity_mode(true).unwrap();
+        assert_eq!(session.a2600_render(), Some(A2600RenderOptions::OFF));
+        assert!(session.integrity().enhancements.is_empty());
+        assert_eq!(session.set_a2600_render(ON), Err(DebugError::Refused));
+        session.set_integrity_mode(false).unwrap();
+        session.set_a2600_render(ON).unwrap();
+        session.set_a2600_render(A2600RenderOptions::OFF).unwrap();
+        assert_eq!(session.a2600_render_frame(), Err(DebugError::Unavailable));
+    }
+}

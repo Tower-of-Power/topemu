@@ -27,6 +27,8 @@ pub enum WorkspaceCommand {
     Refine(super::MemorySearchRefinement),
     ClearSearch,
     FreezeResult(super::MemorySearchRevision, u64),
+    /// Atari 2600 debug render options.
+    A2600Render(super::A2600RenderOptions),
 }
 
 impl WorkspaceCommand {
@@ -82,6 +84,7 @@ impl WorkspaceCommand {
                 .freeze_memory_search_result(&revision, address)
                 .map(drop),
             Self::RemoveFreeze(id) => probe.remove_freeze(id),
+            Self::A2600Render(options) => probe.set_a2600_render(options),
         }
     }
 }
