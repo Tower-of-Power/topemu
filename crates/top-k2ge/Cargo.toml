@@ -9,3 +9,6 @@ description = "SNK K1GE and K2GE graphics hardware specification for TopEmu"
 
 [lints]
 workspace = true
+
+[dependencies]
+top-state = { path = "../top-state" }

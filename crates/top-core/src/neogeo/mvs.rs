@@ -273,6 +273,18 @@
 //!     byte returns the dial for select value 0 (bits 2..0) and the joystick
 //!     otherwise, the P2 byte the same for bits 5..3. Geolith has no dial.
 //!     Adopted: MAME. [U-2464] \[1]\[2]\[8]
+//! 20. **V-Liner and Jockey Grand Prix (input profiles named by S-NG-PROT).**
+//!     V-Liner has no edge controls or controller ports in MAME: a word read
+//!     of `300000` returns the panel joystick (up, down, left, right on bits
+//!     8..11) and four buttons (bits 12..15) in the high byte and the DIP
+//!     byte in the low byte; the coin and service bits of `320001` are unused
+//!     (the coins come through the cartridge's operator panel, S-NG-PROT
+//!     quirk 51); status B bits 1 and 3 are read by the game with an unknown
+//!     meaning. Geolith matches that profile (no coins or service on
+//!     `320001`, panel on the P1 byte). For Jockey Grand Prix MAME notes that
+//!     the game freezes while status B bit 0 or bit 2 reads active, and
+//!     leaves both inactive. Adopted: MAME; the unknown bits read inactive
+//!     (1). \[1]\[7]\[10]
 //!
 //! # Known unknowns
 //!
@@ -298,8 +310,9 @@
 //!    reset 1673–1680, input ports 1813–1885, backup RAM fill 1999, board
 //!    machines 2019–2108, `kizuna4p` 2461–2469, `irrmaze` 2483–2493, mahjong
 //!    machine 2759–2773, `popbounc` 2805–2813, mahjong and `kizuna4p` ports
-//!    2990–3006, `kizuna4p` BIOS list 7315–7327, `irrmaze` BIOS list
-//!    8025–8041.
+//!    2990–3006, V-Liner and Jockey GP ports 3008–3056 and V-Liner port
+//!    installation 1529–1536, `kizuna4p` BIOS list 7315–7327, `irrmaze` BIOS
+//!    list 8025–8041.
 //! 2. MAME `src/devices/bus/neogeo_ctrl/` — `ref: mame@7713cf7196a5f412c206117ce2c0d01320e5379f:src/devices/bus/neogeo_ctrl`:
 //!    `ctrl.cpp:191-221` (which device fits which connector), `joystick.cpp:30-42,129-151`,
 //!    `mahjong.cpp:21-61,122-161`, `irrmaze.cpp:20-37,87-126`,
@@ -317,7 +330,8 @@
 //! 7. Geolith `libretro/libretro.c` — `ref: Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:libretro/libretro.c`:
 //!    status A 306–323, status B and the splitter 329–393, test 397–406, DIPs
 //!    409–420, splitter bytes 517–550, trackball 553–597, coin 3/4 995–1002,
-//!    trackball BIOS 1302–1313, input routing 1336–1366.
+//!    V-Liner profile 325–327, 385–395, 423–475, trackball BIOS 1302–1313,
+//!    input routing 1336–1366.
 //! 8. `FBNeo` `src/burn/drv/neogeo/neo_run.cpp` — `ref: FBNeo@c6e0c6995e71524e90757740645c857257cefd44:src/burn/drv/neogeo/neo_run.cpp`:
 //!    watchdog protection note 42–55, multiplexed port table 160–178,
 //!    trackball BIOS 470–487, splitter 1971–1986, port reads 1988–2046,
@@ -325,7 +339,8 @@
 //!    4769–4799.
 //! 9. `FBNeo` `src/burn/drv/neogeo/d_neogeo.cpp` — `ref: FBNeo@c6e0c6995e71524e90757740645c857257cefd44:src/burn/drv/neogeo/d_neogeo.cpp:807-841,1798-1799`
 //!    (DIP list, trackball BIOS entries).
-//! 10. S-NG-CART, `crates/top-cart/src/neogeo/mod.rs` (program header owner).
+//! 10. S-NG-CART, `crates/top-cart/src/neogeo/mod.rs` (program header owner) and
+//!     S-NG-PROT, `crates/top-cart/src/neogeo/protection.rs` quirks 51–52.
 //! 11. neogeodev wiki, pages "Backup RAM" (revision of 2026-09-27), "Software
 //!     DIPs" (2026-05-10), "Hardware DIPs" (2019-09-02) and "Memory mapped
 //!     registers" (2026-08-12), <https://wiki.neogeodev.org/> — community
