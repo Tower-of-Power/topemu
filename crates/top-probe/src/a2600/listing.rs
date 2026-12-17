@@ -103,7 +103,7 @@ impl Listing {
         let mut missing = 0;
         let mut placed = Vec::with_capacity(named.len());
         for symbol in named {
-            let in_cart = symbol.bus & 0x1000 != 0;
+            let in_cart = symbol.bus & super::WINDOW != 0;
             let real = if in_cart {
                 self.find(&symbol.key, symbol.bus)
             } else {

@@ -44,7 +44,10 @@ pub(super) fn report(text: &str) -> Result<Listing, String> {
             continue;
         };
         let address = raw.get(8..12).and_then(hex);
-        let bytes = raw.get(13..32).map_or(0, |field| field.trim().len() / 2);
+        // The field is nineteen columns wide, so the count is small.
+        let bytes = raw.get(13..32).map_or(0, |field| {
+            u32::try_from(field.trim().len() / 2).unwrap_or(0)
+        });
         let source = raw.get(32..).unwrap_or("");
         // A global label starts in the first source column with a letter or an
         // underscore. A line that starts with anything else is a directive, a
@@ -69,7 +72,7 @@ pub(super) fn report(text: &str) -> Result<Listing, String> {
                     line: number,
                     real: address,
                     bus: None,
-                    len: u32::try_from(bytes).unwrap_or(u32::MAX),
+                    len: bytes,
                 });
             }
         } else if let Some(label) = label {
