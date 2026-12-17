@@ -457,8 +457,15 @@ mod mapper_tests {
         );
         assert_eq!(
             resolve(&image, Some("DPC+"), None),
+            Err(ResolveError::Mapper(MapperError::InvalidImage {
+                scheme: Scheme::DpcPlus,
+                len: 8192
+            })),
+        );
+        assert_eq!(
+            resolve(&image, Some("ELF"), None),
             Err(ResolveError::Mapper(MapperError::UnsupportedScheme(
-                Scheme::DpcPlus
+                Scheme::Elf
             ))),
         );
         assert_eq!(

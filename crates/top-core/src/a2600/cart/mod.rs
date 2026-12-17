@@ -462,8 +462,11 @@
 //!     service ABI. The reference baseline uses Cortex-M0 (ARMv6-M Thumb
 //!     subset), while Phase 7 must qualify the Cortex-M ISA required by
 //!     its chosen targets before promising broader Thumb-2 coverage.
-//!     Recognize them now and return a typed unsupported-scheme result
-//!     until the necessary CPU path exists. \[3]\[7]\[12]\[15] (high).
+//!     Recognize them and return a typed unsupported-scheme result until
+//!     the necessary CPU path exists. DPC+, CDF, CDFJ and CDFJ+ run on
+//!     the shared ARM7TDMI core (`top-arm`) since I-ARMCART (#420); the
+//!     `tier1::arm` module header lists the readings. ELF still returns
+//!     the typed result. \[3]\[7]\[12]\[15] (high).
 //!
 //! 15. **Identification order.** `TopEmu` resolves the explicit user choice,
 //!     then full uncompressed SHA-1, then explicit mapper extension, then
@@ -698,8 +701,8 @@
 //!
 //! 19. **Implemented boards and the choices they rest on.** The code covers
 //!     4KSC, 3E, 3EX, 3E+, EF/EFSC, DF/DFSC, BF/BFSC, F0, FC, MDM, SB, X07,
-//!     FA2, CM, WD, WDSW, 4A50, DPC, AR and the seven multicart wrappers,
-//!     besides the tier-1 boards. The ARM boards of note 14 still return
+//!     FA2, CM, WD, WDSW, 4A50, DPC, DPC+, CDF, CDFJ, CDFJ+, AR and the seven
+//!     multicart wrappers, besides the tier-1 boards. ELF still returns
 //!     `UnsupportedScheme`. These readings fill places where notes 2 to 13
 //!     leave room. None changes a stated rule.
 //!
@@ -769,7 +772,8 @@
 //!       one into whole clocks at 20,000 Hz and keeps the remainder in the
 //!       cartridge state, in ticks times hertz, so any split of the same
 //!       elapsed time gives the same counters. A debugger peek runs nothing.
-//!       The cartridge chunk `A26C` is version 5: fetcher registers, flags,
+//!       The cartridge chunk `A26C` is version 6 (ARM boards add the music, register,
+//!       stall and debugger state of the `tier1::arm` module). Version 5 holds fetcher registers, flags,
 //!       music modes, generator, last update tick and the remainder.
 //!     - AR needs two media the generic constructors cannot supply, so they
 //!       refuse it with a missing-firmware error. `Mapper::supercharger` takes
@@ -959,7 +963,7 @@ mod tier1;
 use alloc::collections::VecDeque;
 use top_6502::Proposal;
 
-pub use tier1::Mapper;
+pub use tier1::{ArmDebug, ArmExit, Mapper};
 pub(super) use tier1::{Geometry, Latches};
 pub use top_cart::{A2600MapperError as MapperError, A2600Scheme as Scheme};
 

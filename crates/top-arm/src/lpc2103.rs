@@ -234,6 +234,10 @@ pub struct Timing {
     branch_line: u32,
     #[id(6)]
     data_line: u32,
+    /// Last byte address of the flash: [`FLASH_END`] for the 32 KiB part, larger on the
+    /// 64 to 512 KiB parts that carry CDFJ+ images (U-1472).
+    #[id(7)]
+    pub flash_end: u32,
 }
 
 impl Timing {
@@ -247,7 +251,15 @@ impl Timing {
             ahead: false,
             branch_line: NONE,
             data_line: NONE,
+            flash_end: FLASH_END,
         }
+    }
+
+    /// The same model on a part whose flash ends at byte address `flash_end` (inclusive).
+    #[must_use]
+    pub const fn with_flash_end(mut self, flash_end: u32) -> Self {
+        self.flash_end = flash_end;
+        self
     }
 
     /// Harmony and Melody: FC 4 at 70 MHz.
@@ -263,7 +275,7 @@ impl Timing {
 
     /// Clocks consumed by `cycle` and the buffer update it causes.
     pub fn cost(&mut self, cycle: &Cycle) -> u32 {
-        let flash = cycle.address <= FLASH_END;
+        let flash = cycle.address <= self.flash_end;
         if cycle.kind == Kind::I || !flash {
             return 1;
         }
@@ -466,6 +478,15 @@ mod tests {
         assert_eq!(t.cost(&fetch(Kind::S, 0x112)), 1);
         assert_eq!(t.cost(&data(0x4000_0000)), 1);
         assert_eq!(t.cost(&fetch(Kind::S, 0x120)), 1);
+    }
+
+    #[test]
+    fn a_larger_flash_part_charges_flash_clocks_above_32_kib() {
+        let mut large = Timing::harmony().with_flash_end(0x7_ffff);
+        large.set_mode(0);
+        assert_eq!(large.cost(&data(0x9000)), 4);
+        let mut small = Timing::harmony();
+        assert_eq!(small.cost(&data(0x9000)), 1, "not flash on the 32 KiB part");
     }
 
     #[test]

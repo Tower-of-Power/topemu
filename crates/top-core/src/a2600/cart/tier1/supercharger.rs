@@ -110,6 +110,7 @@ impl Mapper {
             hotspots: None,
             tape: Some(tape),
             ar_commit: false,
+            arm: None,
         };
         mapper.reset(power);
         Ok(mapper)
@@ -271,7 +272,7 @@ impl Mapper {
 
     /// Keep the cassette where it is across a power cycle: the deck is not
     /// part of the console.
-    pub(super) fn ar_keep_transport(&mut self, kept: Latches) {
+    pub(super) fn ar_keep_transport(&mut self, kept: &Latches) {
         let latches = &mut self.latches;
         latches.flags = (latches.flags & !PLAYING) | (kept.flags & PLAYING);
         latches.stamp = kept.stamp;

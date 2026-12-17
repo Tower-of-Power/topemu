@@ -1423,6 +1423,6 @@ fn dpc_latches_are_bounded() {
     write(&mut cart, 0x1050, 9);
     let saved = cart.latches;
     write(&mut cart, 0x1050, 1);
-    cart.restore(saved);
+    cart.restore(&saved);
     assert_eq!(cart.latches.dpc.counter[0], 9);
 }
