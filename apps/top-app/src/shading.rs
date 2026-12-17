@@ -437,12 +437,29 @@ mod tests {
             options.value(crate::desktop::GUEST_DIAGNOSTICS_KEY),
             Some("on")
         );
-        // The session's rows are all still there.
+        // The session's rows are all still there, and so are the Atari 2600's
+        // Display and Console rows, each in a category of its own. Its jacks
+        // live on the Controls page and are not in this set.
+        let a2600 = desktop
+            .for_family(Some(top_content::Family::Atari2600))
+            .schema()
+            .iter()
+            .filter(|option| option.category.as_deref() != Some("input"))
+            .count();
         assert_eq!(
             options.schema().len(),
             top_session::MdSettings::default().schema().len()
                 + 6
                 + desktop.for_ngcd().schema().len()
+                + a2600
+        );
+        assert!(
+            options
+                .schema()
+                .iter()
+                .filter(|option| option.category.as_deref() == Some("video"))
+                .all(|option| !option.key.starts_with("a2600_")),
+            "the Atari 2600 rows stay out of the shared Video category"
         );
 
         let mut config = Config::default();

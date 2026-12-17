@@ -77,6 +77,11 @@ pub const A2600_KEYPAD: u32 = 4;
 pub const A2600_BOOSTER_GRIP: u32 = 5;
 pub const A2600_MEGA_DRIVE_PAD: u32 = 6;
 pub const A2600_JOYSTICK_2B: u32 = 7;
+pub const A2600_TRACKBALL: u32 = 10;
+pub const A2600_ATARI_MOUSE: u32 = 11;
+pub const A2600_AMIGA_MOUSE: u32 = 12;
+pub const A2600_COMPUMATE: u32 = 13;
+pub const A2600_MINDLINK: u32 = 14;
 /// The device in each jack. Live: a change is a timestamped attach.
 pub const A2600_PORT_KEYS: [&str; 2] = ["a2600_port_1", "a2600_port_2"];
 /// The television standard of the console, or `auto` for the catalogue's.
@@ -109,7 +114,7 @@ const CLAIM_BOOT_BANKS: &str = "Seeded boot banks randomise cartridge state and 
 
 /// Devices a jack can host, in menu order: the stable controller code, the
 /// option value a host stores and the label it shows.
-const DEVICES: [(Controller, &str, &str); 10] = [
+const DEVICES: [(Controller, &str, &str); 15] = [
     (Controller::Disconnected, "none", "Nothing"),
     (Controller::Joystick, "joystick", "Joystick"),
     (Controller::Paddles, "paddles", "Paddles"),
@@ -118,6 +123,11 @@ const DEVICES: [(Controller, &str, &str); 10] = [
     (Controller::BoosterGrip, "booster-grip", "Booster Grip"),
     (Controller::SegaPad, "mega-drive-pad", "Mega Drive pad"),
     (Controller::Joy2BPlus, "joystick-2b", "Joystick 2B+"),
+    (Controller::Trackball, "trackball", "Trak-Ball"),
+    (Controller::AtariMouse, "atari-mouse", "Atari mouse"),
+    (Controller::AmigaMouse, "amiga-mouse", "Amiga mouse"),
+    (Controller::CompuMate, "compumate", "CompuMate keyboard"),
+    (Controller::MindLink, "mindlink", "MindLink"),
     (Controller::SaveKey, "savekey", "SaveKey"),
     (Controller::AtariVox, "atarivox", "AtariVox"),
 ];

@@ -2616,6 +2616,89 @@ fn atari_2600_settings_page_lists_the_console_rows() {
 }
 
 #[test]
+fn atari_2600_controllers_page_offers_the_pointing_devices_and_the_keyboard() {
+    let options = a2600_rows();
+    let jacks = options
+        .1
+        .iter()
+        .find(|row| row.key == "a2600_port_1")
+        .expect("the left jack row");
+    for label in [
+        "Trak-Ball",
+        "Atari mouse",
+        "Amiga mouse",
+        "MindLink",
+        "CompuMate keyboard",
+    ] {
+        assert!(
+            jacks.values.iter().any(|value| value.label == label),
+            "{label}"
+        );
+    }
+    let global = BTreeMap::new();
+    let per_game = BTreeMap::from([(
+        "asteroids".to_owned(),
+        BTreeMap::from([
+            ("a2600_port_1".to_owned(), "trackball".to_owned()),
+            ("a2600_port_2".to_owned(), "mindlink".to_owned()),
+        ]),
+    )]);
+    let mut gallery = gallery();
+    let mut window = SettingsWindow::default();
+    let model = SettingsModel {
+        options: &options,
+        global: &global,
+        per_game: &per_game,
+        running_game: None,
+        integrity_mode: false,
+        cartridge: None,
+        folders: None,
+        library: None,
+        bios: None,
+        controls: None,
+        hotkeys: None,
+        playback: None,
+        master_volume: None,
+        save_diagnostic_logs: None,
+        enhanced_psg_running: None,
+    };
+    let mut draw = |gallery: &mut Gallery, events: Vec<UiEvent>| {
+        gallery.see().page(events, |ui| {
+            let opener = ui.button("Open");
+            if !window.is_open() {
+                window.open_game(&opener, "asteroids".into(), "Asteroids".into());
+            }
+            window.show(ui, &model);
+        })
+    };
+    draw(&mut gallery, vec![]);
+    let state = draw(&mut gallery, vec![]);
+    let page = state
+        .find(Role::Button, "Controllers")
+        .map(|(id, _)| id)
+        .expect("the Atari 2600 Controllers page");
+    let click = UiEvent::Accessibility(ActionRequest {
+        action: Action::Click,
+        target_node: page,
+        target_tree: TreeId::ROOT,
+        data: None,
+    });
+    draw(&mut gallery, vec![click]);
+    let state = draw(&mut gallery, vec![]);
+    for label in ["Left jack", "Right jack", "Trak-Ball", "MindLink"] {
+        assert!(
+            state
+                .tree
+                .nodes
+                .iter()
+                .any(|(_, node)| node.label() == Some(label) || node.value() == Some(label)),
+            "{label}"
+        );
+    }
+    state.dump("atari-controllers-settings");
+}
+
+#[test]
 fn atari_2600_secam_console_ignores_the_tv_type_hotkey() {
     let mut gallery = gallery();
     let model = atari(&EMPTY, &SECAM_BOARD);

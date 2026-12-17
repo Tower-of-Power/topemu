@@ -1032,13 +1032,43 @@ fn jack_options_swap_the_controller_live_and_read_back() {
     );
     // A name that is not a device, and a device the jack cannot host.
     assert_eq!(
-        option(&mut session, A2600_PORT_KEYS[0], "trackball"),
+        option(&mut session, A2600_PORT_KEYS[0], "plasma-ball"),
         Err(EventError::Unsupported)
     );
     assert_eq!(
         option(&mut session, A2600_PORT_KEYS[0], "savekey"),
         Err(EventError::Unsupported)
     );
+}
+
+#[test]
+fn the_tier_b_devices_plug_in_live_and_the_keyboard_takes_both_jacks() {
+    let mut session = boot(kernel(false));
+    run(&mut session);
+    for (value, code) in [
+        ("trackball", 10),
+        ("atari-mouse", 11),
+        ("amiga-mouse", 12),
+        ("mindlink", 14),
+    ] {
+        option(&mut session, A2600_PORT_KEYS[0], value).unwrap();
+        run(&mut session);
+        assert_eq!(session.device(0), Some(code), "{value}");
+        assert_eq!(session.options().value(A2600_PORT_KEYS[0]), Some(value));
+    }
+    option(&mut session, A2600_PORT_KEYS[1], "compumate").unwrap();
+    run(&mut session);
+    assert_eq!(session.device(0), Some(13));
+    assert_eq!(session.device(1), Some(13));
+    assert_eq!(
+        session.options().value(A2600_PORT_KEYS[0]),
+        Some("compumate")
+    );
+    // Plugging anything else in frees the other jack as well.
+    option(&mut session, A2600_PORT_KEYS[0], "joystick").unwrap();
+    run(&mut session);
+    assert_eq!(session.device(0), Some(1));
+    assert_eq!(session.device(1), Some(0));
 }
 
 #[test]

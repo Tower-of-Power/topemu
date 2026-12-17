@@ -327,8 +327,8 @@ fn mouse_and_keyboard_choices_persist_globally_and_per_game() {
 }
 
 /// Astra's second case (reference 342): `advance_frame` holds a shortcut this
-/// build cannot read, and runs as its default. Setting Pause to F8
-/// changes the Pause line only. A shortcut that moves from another
+/// build cannot read, and runs as its default. Setting Pause to F13, a key no
+/// action has by default, changes the Pause line only. A shortcut that moves from another
 /// action changes that action's line too, and nothing else.
 #[test]
 fn a_hotkey_edit_touches_only_the_actions_it_changes() {
@@ -338,8 +338,8 @@ fn a_hotkey_edit_touches_only_the_actions_it_changes() {
         .position(|&action| action == Hotkey::TogglePause)
         .unwrap();
     let key = |key| Some(KeyboardShortcut::new(top_ui::Modifiers::NONE, key));
-    app.hotkey_edit(pause, key(top_ui::Key::F8));
-    let expected = edited(&[("toggle_pause = \"P\"", "toggle_pause = \"F8\"")]);
+    app.hotkey_edit(pause, key(top_ui::Key::F13));
+    let expected = edited(&[("toggle_pause = \"P\"", "toggle_pause = \"F13\"")]);
     assert_eq!(saved(&path), expected);
 
     // Rewind's default, Comma, moves to Pause: Rewind now has none.
@@ -567,7 +567,7 @@ fn hotkey_edit(app: &mut Desktop, action: Hotkey, shortcut: Option<KeyboardShort
 const PAUSE_ON_F2: &str = "[hotkeys]\ntoggle_pause = \"F2\"\n";
 
 /// Astra's case (reference 342, round 5). F2 belongs to Pause and Save slot has
-/// no shortcut. Moving Pause to F8 leaves F2 unbound in the session, and
+/// no shortcut. Moving Pause to F13 leaves F2 unbound in the session, and
 /// a restart must not hand F2 back to Save slot: the F2 press that emits
 /// nothing now emits nothing then (the shell runs the action
 /// `Hotkeys::action` finds; see `all_default_hotkeys_emit_their_commands_
@@ -583,7 +583,7 @@ fn moving_a_hotkey_off_a_taken_default_keeps_it_unbound_after_reload() {
     hotkey_edit(
         &mut app,
         Hotkey::TogglePause,
-        Some(shortcut(top_ui::Key::F8)),
+        Some(shortcut(top_ui::Key::F13)),
     );
     assert_eq!(app.shell.hotkeys.action(f2), None);
     assert_reloads_as_live(&app, &path);
@@ -592,7 +592,7 @@ fn moving_a_hotkey_off_a_taken_default_keeps_it_unbound_after_reload() {
     assert_eq!(reloaded.action(f2), None);
     assert_eq!(
         saved_hotkeys(&path),
-        pairs(&[("save_slot", ""), ("toggle_pause", "F8")])
+        pairs(&[("save_slot", ""), ("toggle_pause", "F13")])
     );
 }
 
@@ -671,12 +671,12 @@ fn an_unreadable_hotkey_is_replaced_only_to_keep_the_round_trip() {
     hotkey_edit(
         &mut app,
         Hotkey::TogglePause,
-        Some(shortcut(top_ui::Key::F8)),
+        Some(shortcut(top_ui::Key::F13)),
     );
     assert_reloads_as_live(&app, &path);
     assert_eq!(
         saved_hotkeys(&path),
-        pairs(&[("advance_frame", ""), ("toggle_pause", "F8")])
+        pairs(&[("advance_frame", ""), ("toggle_pause", "F13")])
     );
 }
 

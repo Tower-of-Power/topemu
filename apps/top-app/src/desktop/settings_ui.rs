@@ -544,6 +544,33 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         true
     }
 
+    /// The `CompuMate` keyboard fills both jacks. When a jack now resolves to
+    /// it, the other jack is stored as it too, and when it resolves to anything
+    /// else, a keyboard stored for the other jack is freed, so that the stored
+    /// choices read as the machine does.
+    /// Only the edited scope is paired: a global keyboard with a per-game choice
+    /// for the other jack stays as stored until power-on makes it a keyboard.
+    fn pair_keyboard_jacks(&mut self, game: Option<&str>, jack: usize) {
+        let [this, other] = [jack, 1 - jack].map(|index| top_session::A2600_PORT_KEYS[index]);
+        let value = if self.port_setting(game, this) == Some("compumate") {
+            "compumate"
+        } else if self.port_setting(game, other) == Some("compumate") {
+            "none"
+        } else {
+            return;
+        };
+        let options = match game {
+            Some(game) => self
+                .config
+                .settings
+                .game_options
+                .entry(game.to_owned())
+                .or_default(),
+            None => &mut self.config.settings.options,
+        };
+        options.insert(other.to_owned(), value.to_owned());
+    }
+
     pub(super) fn apply(&mut self, change: SettingsChange) -> io::Result<()> {
         self.diagnostic(format_args!(
             "Setting changed for {}: {} = {:?} ({:?})",
@@ -558,6 +585,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         ));
         let cd_region_changed =
             change.game.is_none() && matches!(change.key.as_str(), "md_region" | "md_board");
+        let a2600_jack = top_session::A2600_PORT_KEYS
+            .iter()
+            .position(|&key| key == change.key);
+        let scope = change.game.clone();
         let options = if let Some(key) = change.game {
             self.config.settings.game_options.entry(key).or_default()
         } else {
@@ -589,6 +620,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             options.insert(change.key, value);
         } else {
             options.remove(&change.key);
+        }
+        if let Some(jack) = a2600_jack {
+            self.pair_keyboard_jacks(scope.as_deref(), jack);
         }
         if cd_region_changed {
             self.publish_library();
