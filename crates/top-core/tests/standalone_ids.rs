@@ -365,10 +365,10 @@ fn a2600_tables_files_and_probes() {
 fn ngp_board_identity() {
     use top_core::ngp::{BIOS_LEN, Machine, Model, Ngp};
     use top_state::Stateful;
-    assert_eq!((Machine::CHUNK, Machine::VERSION), (*b"NGP ", 2));
+    assert_eq!((Machine::CHUNK, Machine::VERSION), (*b"NGP ", 3));
     assert_eq!(
         top_state::file::layout::<top_core::ngp::Board>(),
-        0xdcde_21ed_f9c0_e441
+        0xa5af_bdf9_3e2d_c434
     );
     let mut cart = vec![0; 0x80000].into_boxed_slice();
     cart[..28].copy_from_slice(b" LICENSED BY SNK CORPORATION");
@@ -380,7 +380,7 @@ fn ngp_board_identity() {
         INSTANCE,
     )
     .unwrap();
-    assert_eq!(system.ngp_state_identity().1, 3);
+    assert_eq!(system.ngp_state_identity().1, 4);
     assert_eq!(Ngp::REFERENCE_DOMAIN, top_time::DomainId::Ngp);
     for kind in KINDS {
         assert_eq!(Ngp::table(kind).fingerprint(), 0x6a0c_15a5_9d00_97da);
