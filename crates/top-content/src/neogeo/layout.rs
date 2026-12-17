@@ -146,8 +146,13 @@
 //!    `consensus (MAME, Geolith)` for plane order, halves and the bit of each
 //!    pixel (bit `i` of a half-row byte is pixel `i`, counted from the left).
 //!    `FBNeo`'s sprite decode was not read.
-//! 6. **C size and wrap.** A tile fetch beyond the loaded data wraps. MAME
-//!    rounds the region up to the next power of two and masks the byte address
+//! 6. **C size and wrap.** A tile fetch beyond the loaded data wraps. MAME's
+//!    live sprite path masks the pixel-expanded tile address (256 bytes per
+//!    tile, so twice the source size). The mask is the all-ones value below
+//!    the highest set bit of `2 * length - 1`, which in source bytes wraps at
+//!    the next power of two of the C length. Tiles between the loaded length
+//!    and that power of two read a zero-filled buffer, not a modulo wrap
+//!    (a 6 MiB C wraps at 8 MiB, and its last 2 MiB read as transparent)
 //!    \[10]. Geolith takes the tile address modulo the loaded size \[11]. The
 //!    two agree for power-of-two sizes. The catalogue has C sizes of `$600000`
 //!    (6 MiB) and similar, so they differ for those entries. Contract: MAME
@@ -212,7 +217,7 @@
 //!    MAME@7713cf7:hash/neogeo.xml`). Region sizes and operation counts above
 //!    were measured on this revision with a throwaway script. Entry
 //!    `nam1975` at `:34-70`, continue at `:2165-2168`, skip at `:11366-11368`,
-//!    four-way lanes at `:510-513`, 32-bit word swap at `:9362-9363`, clones at
+//!    four-way lanes at `:511-514`, 32-bit word swap at `:9362-9363`, clones at
 //!    `:123`, `:307`.
 //! 3. MAME arcade driver tables: audio macros (`ref:
 //!    MAME@7713cf7:src/mame/snk/neogeo.cpp:2296-2350`) and the first title
@@ -230,8 +235,10 @@
 //!    MAME@7713cf7:src/mame/snk/neogeo_spr.cpp:375`) and Geolith
 //!    (`ref: Geolith@b165a0d:src/geo_lspc.c:870-880`).
 //! 10. MAME sprite fetch and decode (`ref:
-//!     MAME@7713cf7:src/mame/snk/neogeo_spr.cpp:392-395,613-646`) and region
-//!     mask (`:542-561`, `src/devices/bus/neogeo/slot.cpp:43-58`).
+//!     MAME@7713cf7:src/mame/snk/neogeo_spr.cpp:392-395,662-710`; the decode at
+//!     `:613-646` belongs to a reference-only class that its own comment marks
+//!     as unused) and region mask (`:542-561`,
+//!     `src/devices/bus/neogeo/slot.cpp:43-58`).
 //! 11. Geolith sprite tile base (`ref:
 //!     Geolith@b165a0d:src/geo_lspc.c:355-357,925`).
 //!

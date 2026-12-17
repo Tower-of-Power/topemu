@@ -17,7 +17,7 @@ case, and a wrong core would pass tests written from the same assumption.
 
 ## What the references say
 
-MAME masks with the next power of two. Geolith takes the tile address modulo the loaded size. They agree for powers of two only. The C chips are mask ROMs on address lines that are partly decoded, so real behaviour depends on the board.
+MAME masks the pixel-expanded tile address, which wraps at the next power of two of the C length and reads a zero-filled buffer between the loaded length and that power of two. Geolith takes the tile address modulo the loaded size. They agree for powers of two only. The C chips are mask ROMs on address lines that are partly decoded, so real behaviour depends on the board.
 
 ## How it could be settled
 

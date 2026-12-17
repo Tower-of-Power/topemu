@@ -46,12 +46,15 @@
 //!    bank 0 (offset `$100000`). With a P of 1 MiB or less, the banked window
 //!    shows P offset 0 (a second view of the fixed window). Confidence
 //!    `consensus` (MAME and Geolith and `FBNeo` set the same initial base)
-//!    \[3]\[4]\[5]. The register keeps its value across a soft reset until
-//!    written. Whether a hardware reset clears the latch is U-2419.
-//! 4. **Bank beyond the P data.** A bank whose range lies wholly or partly past the
-//!    loaded P data selects bank 0. MAME tests `(bank + 1) MiB >= P size` and
-//!    falls back to bank 0, so for P of exactly 3 MiB banks 0 and 1 are valid
-//!    and 2 to 7 give bank 0. `FBNeo` does the same \[3]\[5]. Geolith masks the
+//!    \[3]\[4]\[5]. Whether a reset clears the latch is observed divergence: MAME
+//!    has no reset hook for it and keeps the value, Geolith's reset path
+//!    clears it and `FBNeo`'s reset zeroes its bank variable \[3]\[4]\[5].
+//!    `single-source` for each; the hardware answer is U-2419.
+//! 4. **Bank beyond the P data.** A bank is mapped only when `(bank + 1) MiB`
+//!    is below the P size; otherwise the window falls back to bank 0. MAME
+//!    tests exactly this, so for P of exactly 3 MiB banks 0 and 1 are valid
+//!    and 2 to 7 give bank 0 (a partly-present bank, such as bank 1 of a
+//!    2.5 MiB P, is still mapped). `FBNeo` does the same \[3]\[5]. Geolith masks the
 //!    value with a mask from the bank count and therefore maps some invalid
 //!    values to valid banks (3 MiB P: value 3 gives bank 1) \[4]. Contract:
 //!    MAME (the cartridge reference), `consensus (MAME, FBNeo)`; the Geolith

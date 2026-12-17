@@ -25,4 +25,4 @@ A fixture that writes the latch with byte and word writes at even and odd addres
 
 ## Current implementation choice
 
-A write of any width latches `value & 7`; bank 0 (or the base of a 1 MiB P) at power-on; the latch keeps its value on soft reset.
+A write of any width latches `value & 7`; bank 0 (or the base of a 1 MiB P) at power-on; the latch keeps its value on reset (MAME; Geolith and `FBNeo` re-initialise it, see the module header, quirk 3).
