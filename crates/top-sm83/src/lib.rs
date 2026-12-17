@@ -340,8 +340,9 @@
 //! - **RETI** is `RET` followed by `IME = 1` **with no delay**: an enabled pending
 //!   request is dispatched at the very next boundary, and the pushed return address
 //!   is the one `RETI` just popped. consensus \[1]\[5]\[10] (`reti_timing`,
-//!   `reti_intr_timing`, hw-claimed). If several requests are pending, every
-//!   dispatch before the first handler instruction pushes the same address \[5].
+//!   `reti_intr_timing`, hw-claimed). With several requests pending, each
+//!   `RETI` is followed at once by another dispatch that pushes the same address, until
+//!   none is left \[5].
 //! - Dispatch (§6) clears IME and leaves no armed `EI`. consensus
 //!   (constructed from \[1] and the Mesen2 comment `GbCpu.cpp:96–99`).
 //! - `EI` immediately followed by `HALT`: the armed enable becomes effective as
@@ -375,8 +376,9 @@
 //! **Choosing the vector.** After D3 completes the core reads IE again, because the
 //! pushed byte can be the IE register itself (`SP = $0000` before dispatch). After D4
 //! completes it reads IF. The set `IE_after_D3 & IF & $1F` selects the vector.
-//! If the PCL write itself addressed IF (`SP = $FF10` before dispatch), IF is the value
-//! **before** that write. The lowest-numbered bit wins (`VBlank` first). If the set is
+//! If the PCL write itself addressed IF (`SP = $FF11` before dispatch), IF is the value
+//! **before** that write. If instead the PCH write addressed IF (`SP = $FF10` before
+//! dispatch), the new IF value counts. The lowest-numbered bit wins (`VBlank` first). If the set is
 //! empty, dispatch is **cancelled**: `PC = $0000`, IF is not modified, IME is 0. Otherwise the winning IF bit
 //! is cleared and `PC = $40 + 8 * bit`. A write of IE during D3 can therefore cancel
 //! the dispatch or demote it to a lower-priority source; a write of IE during D4 is
@@ -600,7 +602,7 @@
 //!   general-purpose and H-blank DMA hold the CPU, the speed-switch pause is a hold
 //!   or a halted state). While held, the core keeps its proposal identity and phase. OAM-DMA
 //!   bus conflicts are not holds: the board substitutes the read data.
-//! - **State.** Scalars: `A F B C D E H L SP PC`, IME, armed-EI bit, `halt_bug` bit,
+//! - **State.** Scalars: `A F B C D E H L SP PC`, IME, armed-EI bit, `halt_skip` bit,
 //!   halted, stopped, locked, `IR`, and the continuation. Savestate identity is append-only
 //!   (AGENTS.md). Registers, flags and `IR` are the instruction's visible results. No
 //!   counter of the speed-switch pause lives in the core; the board owns it.
