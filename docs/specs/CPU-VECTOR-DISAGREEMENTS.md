@@ -22,3 +22,53 @@ unsettled. Apparent differences caused by mismatched stimulus, capture
 coverage or clock definitions belong in the ledger with that disposition.
 See the [clean-room policy](../process/CLEAN-ROOM.md) and
 [unknowns process](../unknowns/README.md).
+
+## CPU1 seed dispositions (#328)
+
+Both entries refer to the unchanged [manifest](../../corpus/oracles/tlcs900h.sha256).
+MAME NGPC v1 is 0.289 (mame0289-dirty), SHA-256
+`02a1d6a82391ae214326652750f43d99e97cf5233199290d04a390e94a61951e`.
+Toshiba manual v1 is CPU900H Appendix B, 2001-03-16, SHA-256
+`858500adc223f619599e5f5a13e99ef3de0344c5055d4da7167ae0a43fd30719`.
+Use the recorded seed-v1 options and exact initial register/RAM blocks
+for each ID. Both suites start cold and have no interrupt script or bus
+clock. With the corpus mounted, reproduce all three modes with
+`top-cargo test -p top-vectors --test tlcs900 pinned_seeds -- --nocapture`.
+Each run compares one retirement. MAME supplies byte taps on narrow RAM.
+The six manual vectors supply no ordered trace.
+
+### T9-001 — Separate normal stack pointer (accepted)
+
+All 256 MAME IDs and all six manual IDs (`nop-00`, `jr-z-00`, `jr-z-01`,
+`ld-a-imm-02`, `push-a-06`, `pop-a-07`) have `xnsp = 0x5208` in both
+snapshots. The manual fixture format retains the producer field for
+identical stimulus. The first representational difference is already in
+`initial.xnsp`. The system-mode CPU has one XSP, per the
+[CPU register map and §1](../../crates/top-tlcs900/src/lib.rs) (official,
+CPU900H pp. 4–13). Parse the field as u32 and exclude only `xnsp` from
+both snapshots. Load and compare `xssp` and every stack access. This
+implements the ADR-0019 CPU1 row. No hardware question remains.
+
+### T9-002 — Reserved SR bit on bank wrap (accepted)
+
+The following MAME vectors each execute one byte at 004100h. The first
+difference is `final.sr`. The independent bank is correct and there is no
+data access. The manual suite has no overlapping wrap case.
+
+| ID | Byte | Initial SR | MAME final SR | CPU1 final SR | Bank |
+|---|---|---|---|---|---|
+| decf-00 | 0D | F800 | FF00 | FB00 | 3 |
+| decf-04 | 0D | F814 | FF14 | FB14 | 3 |
+| decf-08 | 0D | F880 | FF80 | FB80 | 3 |
+| decf-12 | 0D | F894 | FF94 | FB94 | 3 |
+| incf-03 | 0C | FB57 | FC57 | F857 | 0 |
+| incf-07 | 0C | FBD3 | FCD3 | F8D3 | 0 |
+| incf-11 | 0C | FBC7 | FCC7 | F8C7 | 0 |
+| incf-15 | 0C | FB53 | FC53 | F853 | 0 |
+
+Follow CPU900H pp. 6–10 and the [CPU header §1](../../crates/top-tlcs900/src/lib.rs)
+(official). RFP wraps modulo four and SR bit 10 is fixed low. The MAME
+observation is single-source. For these eight pinned IDs require that
+the producer supplies the set bit and that the core differs by exactly
+0400h. Compare all flags and the bank independently. A producer change
+requires a new manifest and reconsideration of this entry.
