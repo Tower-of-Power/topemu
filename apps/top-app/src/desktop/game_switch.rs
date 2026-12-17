@@ -605,6 +605,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.link_picker = None;
         self.xband_prompt = None;
         self.xband_file_picker = None;
+        self.tape_picker = None;
         self.game.take().map_or(Ok(()), |mut game| {
             let closed = if let Some(log) = game.core.diagnostic_log.take() {
                 let (mut status, closed) = game.core.runtime.shutdown_with_status();

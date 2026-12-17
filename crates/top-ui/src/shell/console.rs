@@ -285,6 +285,10 @@ impl Shell {
             self.hotkey_item(ui, model, Hotkey::Reset, out);
             self.hotkey_item(ui, model, Hotkey::GameReset, out);
             self.hotkey_item(ui, model, Hotkey::ConsoleSelect, out);
+            if let Some(tape) = model.status.tape() {
+                ui.separator();
+                Self::tape_menu_items(ui, &tape, out);
+            }
             ui.separator();
             for switch in [
                 ConsoleSwitch::Colour,

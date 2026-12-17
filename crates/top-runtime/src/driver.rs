@@ -1667,6 +1667,7 @@ impl Driver<'_> {
             port_one_device: self.session.port_one_device(),
             port_two_device: self.session.port_two_device(),
             console: self.session.console_switches(),
+            tape: self.session.tape(),
             slot_ready: self.session.slot_ready(),
             gg_audio_focus: self.session.gg_audio_focus(),
             ..self.status

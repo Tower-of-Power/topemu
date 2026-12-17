@@ -476,6 +476,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 }),
                 None,
             ),
+            ShellCommand::Tape(key) => (
+                Command::Input(top_host_api::HostEvent {
+                    at: None,
+                    kind: top_host_api::HostEventKind::AtariTape(key),
+                }),
+                None,
+            ),
             ShellCommand::Console(switch) => {
                 use top_runtime::input::ConsoleAction as Action;
                 use top_ui::shell::ConsoleSwitch as Switch;

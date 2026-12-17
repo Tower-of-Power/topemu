@@ -2973,6 +2973,63 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_supercharger_image_without_its_bios_points_at_the_bios_settings() {
+        let scratch = Scratch::new("a26-ar");
+        let cart = scratch.0.join("loader.a26");
+        let bytes = vec![0; 8448];
+        fs::write(&cart, &bytes).unwrap();
+        let mut config = Config::default();
+        config
+            .game_boards
+            .insert(crate::game_key(&bytes), "AR".into());
+
+        let refusal = stage(&config, &scratch.0.join("config"), &cart)
+            .err()
+            .expect("the BIOS is missing");
+        assert!(refusal.problem.firmware, "{:?}", refusal.problem);
+        assert!(refusal.problem.summary.contains("Settings → BIOS"));
+
+        // A file of the right size that the catalogue does not know is no BIOS.
+        let decoy = scratch.0.join("decoy.bin");
+        fs::write(&decoy, vec![0; 2048]).unwrap();
+        config.bios.insert(
+            a2600::BIOS_KEY.into(),
+            decoy.to_str().unwrap().to_owned().into(),
+        );
+        let refusal = stage(&config, &scratch.0.join("config"), &cart)
+            .err()
+            .expect("a placeholder is not the BIOS");
+        assert!(refusal.problem.summary.contains("not a known dump"));
+    }
+
+    #[test]
+    fn a_recording_starts_only_through_the_explicit_tape_path() {
+        let scratch = Scratch::new("a26-wav");
+        let tape = scratch.0.join("tape.wav");
+        let mut wav = b"RIFF".to_vec();
+        wav.extend_from_slice(&36_u32.to_le_bytes());
+        wav.extend_from_slice(b"WAVE");
+        fs::write(&tape, &wav).unwrap();
+
+        // The library path and Open game refuse the recording and point at Open tape.
+        let refusal = stage(&Config::default(), &scratch.0.join("config"), &tape)
+            .err()
+            .expect("a recording is not a cartridge");
+        assert!(
+            refusal.problem.summary.contains("Open tape"),
+            "{:?}",
+            refusal.problem
+        );
+
+        // The tape path asks for the BIOS before it reads the recording.
+        let folders = crate::folders::Folders::legacy(scratch.0.join("config"));
+        let refusal = a2600::stage_tape(&Config::default(), &folders, &Source::file(&tape))
+            .err()
+            .expect("the BIOS is missing");
+        assert!(refusal.problem.firmware, "{:?}", refusal.problem);
+    }
+
+    #[test]
     fn a_chosen_scheme_that_does_not_fit_the_image_is_refused() {
         let scratch = Scratch::new("a26-fit");
         let cart = scratch.0.join("game.a26");

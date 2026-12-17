@@ -17,6 +17,7 @@ pub use a2600::{
 };
 pub use a2600_input::submit_a2600_input;
 pub use top_core::a2600::EEPROM_LEN as A2600_EEPROM_LEN;
+pub use top_core::a2600::{PowerOnError as A2600PowerOnError, TapeMedia as A2600TapeMedia};
 
 pub use top_core::profile;
 pub use top_core::{PRO_SD_IDENTITY_FIELD, ProBattery, ProFpgaModel, ProLoadError, ProMount};

@@ -8,6 +8,7 @@ mod console;
 pub mod performance;
 mod slots;
 mod status;
+mod tape;
 mod toolbar;
 
 use egui::{
@@ -178,6 +179,10 @@ pub enum ShellCommand {
     MarsView(top_host_api::S32xView),
     /// Operate an Atari 2600 console switch.
     Console(ConsoleSwitch),
+    /// Press a key of the Supercharger's cassette deck.
+    Tape(top_host_api::TapeKey),
+    /// Choose a recording and start the Supercharger with it.
+    OpenTape,
     GgAudioFocus {
         seat_b: bool,
     },
@@ -719,6 +724,7 @@ impl Shell {
             .show(ui, |ui| status::show(ui, lines));
         if model.game.is_some() {
             self.console_bar(ui, model, &mut output.commands);
+            Self::tape_bar(ui, model, &mut output.commands);
         }
 
         let Some(game) = model.game else {
@@ -1166,6 +1172,7 @@ impl Shell {
             bar.ui(ui, |ui| {
                 let system = bar_menu(ui, "System", |ui| {
                     menu_item(ui, "Open game…", true, ShellCommand::OpenGame, out);
+                    menu_item(ui, "Open tape…", true, ShellCommand::OpenTape, out);
                     ui.menu_button("Mega LD (no disc)", |ui| {
                         menu_item(ui, "USA", true, ShellCommand::OpenMegaLd { japan: false }, out);
                         menu_item(ui, "Japan", true, ShellCommand::OpenMegaLd { japan: true }, out);
