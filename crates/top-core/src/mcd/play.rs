@@ -1784,111 +1784,18 @@ impl<const PAC: bool, const LOOKAHEAD: bool, H: Hooks> SubPlayBus<'_, PAC, LOOKA
     }
 }
 
-impl<const PAC: bool, const LOOKAHEAD: bool, H: Hooks> Bus for SubPlayBus<'_, PAC, LOOKAHEAD, H> {
-    const OBSERVED: bool = false;
-    const COUNT_STEPS: bool = false;
-
-    fn instruction_retired(&mut self, _: u64) {
-        // The private-read proof can be discarded. Only publish its count
-        // if finish_sub_read_ahead actually adopts the resulting CPU image.
-        if LOOKAHEAD {
-            if H::SPLIT_SH {
-                self.retired += 1;
-            }
-        } else if H::SPLIT_SH {
-            self.hooks.work(Stage::Sub68000, 1);
-        }
-    }
-
-    #[inline]
-    #[allow(clippy::too_many_lines)] // Exhaustive Sub 68000 address-space dispatch.
-    fn cycle(&mut self, req: &CycleReq) -> Access {
-        if LOOKAHEAD && !sub_prg_read(req) {
-            self.bound = self.bound.min(req.request.edge.max(self.floor));
-            return Access::Posted;
-        }
-        let phase = self.periph.cycle.phase();
-        if phase == RecordPhase::Granted {
-            debug_assert_eq!(self.periph.cycle.req(), req);
-            return Access::Granted(self.periph.cycle.timing());
-        }
-        if phase == RecordPhase::Posted {
-            debug_assert_eq!(self.periph.cycle.req(), req);
-            if self.held {
-                return Access::Posted;
-            }
-            *self.periph.cycle = Transaction::default();
-        } else if self.held {
-            *self.periph.cycle = Transaction::posted(*req);
-            return Access::Posted;
-        }
-
-        let at = req.request.edge.max(self.floor);
-        let clocks = 4 + u32::from(req.extra_clocks);
-        let base_end = at.saturating_add(4 * u64::from(clocks));
-
-        match req.kind {
-            CycleKind::Pin => {
-                if base_end >= self.bound {
-                    return self.grant_deferred(req, at, clocks, Some(base_end), false);
-                }
-                self.error = Some((cd(base_end), Unknown::ResetFanout.into()));
-                return Access::Posted;
-            }
-            CycleKind::Iack => {
-                if base_end >= self.bound {
-                    return self.grant_deferred(req, at, clocks, Some(base_end), false);
-                }
-                let level = u8::try_from((req.addr >> 1) & 7).unwrap();
-                self.periph.diagnostics.sub_iack(level);
-                let vector = self.periph.gate.iack(level);
-                self.bound = base_end;
-                return Access::Done(Cycle {
-                    grant: at,
-                    sample: SampleAt::None,
-                    effect: base_end,
-                    end: base_end,
-                    data: vector,
-                    status: CycleStatus::Ok,
-                });
-            }
-            _ => {}
-        }
-
-        let address = crate::mld::sub_address::<PAC>(req.addr);
-
-        // Hot path 1: PRG RAM ($00000..$7FFFF)
-        if address < 0x80000 {
-            if base_end >= self.bound {
-                return self.grant_deferred(req, at, clocks, Some(base_end), false);
-            }
-            if self.periph.cdc.destination() == 5
-                && (self.periph.cdc.next.is_some() || self.periph.cdc.grant.is_some())
-            {
-                match self.periph.advance_cdc_play(&self.t, base_end) {
-                    Ok(Some(_)) => self.bound = base_end,
-                    Ok(None) => {
-                        if self.periph.gate.drive_irq != 0 {
-                            self.bound = base_end;
-                        }
-                    }
-                    Err(err) => {
-                        self.error = Some(err);
-                        return Access::Posted;
-                    }
-                }
-            }
-            let data = self.periph.access_prg(req);
-            return Access::Done(Cycle {
-                grant: at,
-                sample: SampleAt::None,
-                effect: base_end,
-                end: base_end,
-                data,
-                status: CycleStatus::Ok,
-            });
-        }
-
+impl<const PAC: bool, const LOOKAHEAD: bool, H: Hooks> SubPlayBus<'_, PAC, LOOKAHEAD, H> {
+    // Keep peripheral arbitration out of the instruction-fetch path.
+    #[inline(never)]
+    #[allow(clippy::too_many_lines)] // Exhaustive non-PRG address-space dispatch.
+    fn mapped_cycle(
+        &mut self,
+        req: &CycleReq,
+        address: u32,
+        at: u64,
+        clocks: u32,
+        base_end: u64,
+    ) -> Access {
         // Hot path 2: Word RAM ($80000..$DFFFF)
         if address < 0xe0000 {
             let mut woke_irq = false;
@@ -2289,6 +2196,114 @@ impl<const PAC: bool, const LOOKAHEAD: bool, H: Hooks> Bus for SubPlayBus<'_, PA
             data,
             status: CycleStatus::Ok,
         })
+    }
+}
+
+impl<const PAC: bool, const LOOKAHEAD: bool, H: Hooks> Bus for SubPlayBus<'_, PAC, LOOKAHEAD, H> {
+    const OBSERVED: bool = false;
+    const COUNT_STEPS: bool = false;
+
+    fn instruction_retired(&mut self, _: u64) {
+        // The private-read proof can be discarded. Only publish its count
+        // if finish_sub_read_ahead actually adopts the resulting CPU image.
+        if LOOKAHEAD {
+            if H::SPLIT_SH {
+                self.retired += 1;
+            }
+        } else if H::SPLIT_SH {
+            self.hooks.work(Stage::Sub68000, 1);
+        }
+    }
+
+    #[inline]
+    fn cycle(&mut self, req: &CycleReq) -> Access {
+        if LOOKAHEAD && !sub_prg_read(req) {
+            self.bound = self.bound.min(req.request.edge.max(self.floor));
+            return Access::Posted;
+        }
+        let phase = self.periph.cycle.phase();
+        if phase == RecordPhase::Granted {
+            debug_assert_eq!(self.periph.cycle.req(), req);
+            return Access::Granted(self.periph.cycle.timing());
+        }
+        if phase == RecordPhase::Posted {
+            debug_assert_eq!(self.periph.cycle.req(), req);
+            if self.held {
+                return Access::Posted;
+            }
+            *self.periph.cycle = Transaction::default();
+        } else if self.held {
+            *self.periph.cycle = Transaction::posted(*req);
+            return Access::Posted;
+        }
+
+        let at = req.request.edge.max(self.floor);
+        let clocks = 4 + u32::from(req.extra_clocks);
+        let base_end = at.saturating_add(4 * u64::from(clocks));
+
+        match req.kind {
+            CycleKind::Pin => {
+                if base_end >= self.bound {
+                    return self.grant_deferred(req, at, clocks, Some(base_end), false);
+                }
+                self.error = Some((cd(base_end), Unknown::ResetFanout.into()));
+                return Access::Posted;
+            }
+            CycleKind::Iack => {
+                if base_end >= self.bound {
+                    return self.grant_deferred(req, at, clocks, Some(base_end), false);
+                }
+                let level = u8::try_from((req.addr >> 1) & 7).unwrap();
+                self.periph.diagnostics.sub_iack(level);
+                let vector = self.periph.gate.iack(level);
+                self.bound = base_end;
+                return Access::Done(Cycle {
+                    grant: at,
+                    sample: SampleAt::None,
+                    effect: base_end,
+                    end: base_end,
+                    data: vector,
+                    status: CycleStatus::Ok,
+                });
+            }
+            _ => {}
+        }
+
+        let address = crate::mld::sub_address::<PAC>(req.addr);
+
+        // Hot path 1: PRG RAM ($00000..$7FFFF)
+        if address < 0x80000 {
+            if base_end >= self.bound {
+                return self.grant_deferred(req, at, clocks, Some(base_end), false);
+            }
+            if self.periph.cdc.destination() == 5
+                && (self.periph.cdc.next.is_some() || self.periph.cdc.grant.is_some())
+            {
+                match self.periph.advance_cdc_play(&self.t, base_end) {
+                    Ok(Some(_)) => self.bound = base_end,
+                    Ok(None) => {
+                        if self.periph.gate.drive_irq != 0 {
+                            self.bound = base_end;
+                        }
+                    }
+                    Err(err) => {
+                        self.error = Some(err);
+                        return Access::Posted;
+                    }
+                }
+            }
+            let data = self.periph.access_prg(req);
+            return Access::Done(Cycle {
+                grant: at,
+                sample: SampleAt::None,
+                effect: base_end,
+                end: base_end,
+                data,
+                status: CycleStatus::Ok,
+            });
+        }
+
+        self.mapped_cycle(req, address, at, clocks, base_end)
     }
 
     #[inline]

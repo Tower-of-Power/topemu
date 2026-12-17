@@ -162,6 +162,7 @@ pub(crate) fn ram(path: [u8; 4]) -> MemBlock {
 pub(crate) fn index(way: usize, addr: u32) -> usize {
     ((way & 3) << 10) | (addr as usize & 1023)
 }
+#[inline]
 pub(crate) fn get(data: &MemBlock, index: usize, size: Size) -> u32 {
     let bytes = data.bytes();
     let index = index & 4095;

@@ -3411,18 +3411,19 @@ fn sdram_effect<X: Exec>(
     sdram_data(ram, req, offset)
 }
 
+#[inline]
 fn sdram_data(ram: &mut MemBlock, req: CycleReq, offset: usize) -> u32 {
-    let first = 4 - req.size as usize;
     if req.kind.is_write() {
         let data = req.data.to_be_bytes();
+        let first = 4 - req.size as usize;
         assert!(ram.write(offset, &data[first..]));
-        u32::from_be_bytes(core::array::from_fn(
-            |i| if i < first { 0 } else { data[i] },
-        ))
-    } else {
-        let mut data = [0; 4];
-        data[first..].copy_from_slice(&ram.bytes()[offset..offset + req.size as usize]);
-        u32::from_be_bytes(data)
+        return req.data & (u32::MAX >> (first * 8));
+    }
+    let bytes = &ram.bytes()[offset..];
+    match req.size {
+        Size::Byte => u32::from(bytes[0]),
+        Size::Word => u32::from(u16::from_be_bytes([bytes[0], bytes[1]])),
+        Size::Long => u32::from_be_bytes(bytes[..4].try_into().unwrap()),
     }
 }
 

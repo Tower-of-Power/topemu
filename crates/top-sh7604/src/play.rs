@@ -137,6 +137,22 @@ impl PlayState {
     pub fn split_word(&self) -> bool {
         self.op.is_some_and(|op| op.size == Size::Long) && self.index == 1
     }
+    // An uncached SDRAM operand neither charges clocks nor yields to the peer.
+    // Complete it here, retaining exactly the same continuation and operand
+    // latches as begin + finish_play_access, including for a store.
+    #[inline]
+    fn immediate_sdram(&mut self, port: &mut impl PlayPort, op: Operand, at: u64) -> Option<u32> {
+        if op.address.wrapping_sub(0x2600_0000) >= 0x4_0000 {
+            return None;
+        }
+        let address = op.address & 0x1fff_ffff & !(op.size as u32 - 1);
+        self.resume = Phase::Execute;
+        self.value = 0;
+        self.index = 0;
+        self.fill = None;
+        Some(port.sdram(Operand { address, ..op }, at, false))
+    }
+
     fn begin(&mut self, op: Operand, resume: Phase) {
         self.op = Some(op);
         self.phase = Phase::Memory;
@@ -246,7 +262,14 @@ impl Sh7604 {
                             continue;
                         }
                         p.phase = Phase::Fetch;
-                        if self.play_charge(p, 1, until) {
+                        // Specialize the one-clock issue step. Multi-clock
+                        // transfers still use the same endpoint below.
+                        s.now += TICK;
+                        if s.now >= until {
+                            p.owed = 1;
+                            break;
+                        }
+                        if self.endpoint(p, 1) {
                             break;
                         }
                     }
@@ -265,14 +288,16 @@ impl Sh7604 {
                                 cache::get(&self.data, cache::index(way, pc), Size::Word) as u16;
                             p.phase = Phase::Execute;
                         } else {
-                            p.begin(
-                                Operand {
-                                    kind: CycleKind::Fetch,
-                                    ..read(pc, Size::Word)
-                                },
-                                Phase::Execute,
-                            );
-                            continue;
+                            let fetch = Operand {
+                                kind: CycleKind::Fetch,
+                                ..read(pc, Size::Word)
+                            };
+                            let Some(value) = p.immediate_sdram(port, fetch, s.now) else {
+                                p.begin(fetch, Phase::Execute);
+                                continue;
+                            };
+                            s.word = value as u16;
+                            p.phase = Phase::Execute;
                         }
                     }
                     let op = decode(s.word);
@@ -280,6 +305,12 @@ impl Sh7604 {
                     if register_only(op) {
                         s.regs.register_effect(op, s.word);
                         s.regs.pc = s.slot.take().unwrap_or(pc.wrapping_add(2));
+                    } else if matches!(op, crate::decode::Instruction::Sleep) && s.slot.is_none() {
+                        // Repeat the cached instruction until an IRQ is sampled.
+                        // Every issue still clocks peripherals and offers the peer.
+                        if p.irq {
+                            s.regs.pc = pc.wrapping_add(2);
+                        }
                     } else if s.slot.is_none() && branch(op) {
                         (s.regs.pc, s.slot, _) = s.regs.branch_flow(op, s.word, false);
                     } else if let Some(load) = Load::decode(op) {
@@ -293,6 +324,10 @@ impl Sh7604 {
                                 && let Some(way) = s.cache.play_hit(addr)
                             {
                                 cache::get(&self.data, cache::index(way, addr), operand.size)
+                            } else if let Some(value) = p.immediate_sdram(port, operand, s.now) {
+                                s.values[0] = value;
+                                s.operand = 1;
+                                value
                             } else {
                                 p.begin(operand, Phase::Execute);
                                 continue;
@@ -304,8 +339,13 @@ impl Sh7604 {
                         s.regs.pc = s.slot.take().unwrap_or(pc.wrapping_add(2));
                     } else if store(op) {
                         if s.operand == 0 {
-                            p.begin(s.regs.store_operand(op, s.word), Phase::Execute);
-                            continue;
+                            let operand = s.regs.store_operand(op, s.word);
+                            let Some(value) = p.immediate_sdram(port, operand, s.now) else {
+                                p.begin(operand, Phase::Execute);
+                                continue;
+                            };
+                            s.values[0] = value;
+                            s.operand = 1;
                         }
                         s.regs.pc = s.slot.take().unwrap_or(pc.wrapping_add(2));
                     } else {

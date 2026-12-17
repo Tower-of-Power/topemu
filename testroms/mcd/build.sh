@@ -9,7 +9,7 @@ cd "$out"
 prefix=${TOP_X32_SDK:-$HOME/.local/opt/top-x32-binutils-2.44}/bin/m68k-elf
 version=$("$prefix-as" --version)
 [[ ${version%%$'\n'*} == *" 2.44" ]]
-for cpu in sub main word-sub word-main drive-sub drive-main pad-sub pad-main palette-main; do
+for cpu in sub main word-sub word-main drive-sub drive-main pad-sub pad-main palette-main active-sub active-main; do
     "$prefix-as" -m68000 -o "$cpu.o" "$src/$cpu.s"
     "$prefix-ld" -e 0 -Ttext=0 --oformat=binary -o "$cpu.bin" "$cpu.o"
 done

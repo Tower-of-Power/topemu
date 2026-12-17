@@ -254,12 +254,15 @@ fn run() {
     let args: Vec<_> = env::args().collect();
     assert!(
         args.len() == 4 && args[1] == "hold",
-        "usage: x32-bench hold synthetic|after-burner|virtua-racing|chaotix|brutal FIELDS"
+        "usage: x32-bench hold synthetic|after-burner|virtua-racing|chaotix|brutal|mode1|mode1-active FIELDS"
     );
     let fields: u32 = args[3].parse().unwrap();
     assert!(fields > 0);
     let row = &args[2];
-    if matches!(row.as_str(), "md" | "pbc" | "mode1" | "sonic2") {
+    if matches!(
+        row.as_str(),
+        "md" | "pbc" | "mode1" | "mode1-active" | "sonic2"
+    ) {
         return shared::run(row, fields);
     }
     let validate = env::var_os("TOP_X32_VALIDATE").is_some();

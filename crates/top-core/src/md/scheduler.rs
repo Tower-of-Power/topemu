@@ -77,10 +77,13 @@ const fn align_period(period: u64, edge: u64) -> u64 {
 
 const fn align_clock(clock: top_time::ClockDef, edge: u64) -> u64 {
     let phase = clock.phase as u64;
-    phase.saturating_add(align_period(
-        clock.period.get() as u64,
-        edge.saturating_sub(phase),
-    ))
+    // Keep the two common divisors constant even with a runtime clock.
+    let relative = edge.saturating_sub(phase);
+    phase.saturating_add(match clock.period.get() as u64 {
+        M => align_period(M, relative),
+        Z => align_period(Z, relative),
+        other => align_period(other, relative),
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

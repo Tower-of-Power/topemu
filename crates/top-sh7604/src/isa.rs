@@ -199,6 +199,7 @@ enum LoadMode {
 }
 
 impl Load {
+    #[inline]
     pub(crate) fn decode(op: I) -> Option<Self> {
         use LoadMode as M;
         use Size as S;
