@@ -89,6 +89,7 @@ impl Scheme {
                 | Self::Wd
                 | Self::WdSw
                 | Self::S4A50
+                | Self::Ar
                 | Self::TwoInOne
                 | Self::FourInOne
                 | Self::EightInOne
@@ -157,6 +158,9 @@ impl Scheme {
             // Two program banks and the display ROM; up to 256 trailing bytes
             // of the dump belong to no board.
             Self::Dpc => (10_240..=10_496).contains(&len),
+            // Whole 8,448-byte loads in tape order. A bare 6 KiB payload has
+            // no header to synthesize and waits for U-1447.
+            Self::Ar => len != 0 && len % 8448 == 0,
             Self::Cv => (1..=2048).contains(&len) || len == 4096,
             Self::ThreeEPlus => (8192..=65_536).contains(&len) && len % 1024 == 0,
             Self::Ef | Self::EfSc | Self::F0 | Self::X07 => len == 65_536,
@@ -217,7 +221,13 @@ impl fmt::Display for Scheme {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MapperError {
     UnsupportedScheme(Scheme),
-    InvalidImage { scheme: Scheme, len: usize },
+    InvalidImage {
+        scheme: Scheme,
+        len: usize,
+    },
+    /// The board runs a firmware image that was not supplied, such as the
+    /// Supercharger BIOS.
+    MissingFirmware(Scheme),
 }
 
 impl fmt::Display for MapperError {
@@ -226,6 +236,9 @@ impl fmt::Display for MapperError {
             Self::UnsupportedScheme(scheme) => write!(f, "unsupported Atari 2600 scheme {scheme}"),
             Self::InvalidImage { scheme, len } => {
                 write!(f, "invalid {len}-byte image for Atari 2600 scheme {scheme}")
+            }
+            Self::MissingFirmware(scheme) => {
+                write!(f, "Atari 2600 scheme {scheme} needs its firmware image")
             }
         }
     }

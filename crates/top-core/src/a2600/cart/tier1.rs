@@ -5,9 +5,10 @@ use alloc::{boxed::Box, collections::VecDeque};
 use top_6502::{Direction, Proposal};
 use top_state::{MemBlock, MemClass, MemId, Pod, file::PowerOn};
 
-use super::{Bank, BankWindow, Cartridge, Hotspot, MapperError, Scheme};
+use super::{Bank, BankWindow, Cartridge, Hotspot, MapperError, Scheme, tape::Tape};
 
 mod dpc;
+mod supercharger;
 mod tier2;
 
 const HOTSPOT_CAPACITY: usize = 64;
@@ -17,7 +18,7 @@ use tier2::Loc;
 #[derive(Clone, Copy, Pod)]
 pub struct Latches {
     #[id(1)]
-    rom: [u8; 3],
+    pub(super) rom: [u8; 3],
     #[id(2)]
     high_ram: u8,
     #[id(3)]
@@ -161,11 +162,16 @@ pub struct Mapper {
     /// Multicart slice currently copied into `rom`.
     mounted: u8,
     pub(in crate::a2600) latches: Latches,
-    /// DPC: time and tick rate of the bus cycle in progress. Refreshed before
-    /// every cycle, so it is not state.
-    dpc_now: (u64, u64),
+    /// DPC and Supercharger: time and tick rate of the bus cycle in progress.
+    /// Refreshed before every cycle, so it is not state.
+    bus_time: (u64, u64),
     pub(in crate::a2600) ram: Option<MemBlock>,
     hotspots: Option<VecDeque<Hotspot>>,
+    /// Supercharger: the cassette. `rom` holds the BIOS.
+    tape: Option<Tape>,
+    /// Supercharger: the cycle in progress accesses $1FF8 and commits the
+    /// held byte after its data phase.
+    ar_commit: bool,
 }
 
 impl Mapper {
@@ -200,6 +206,9 @@ impl Mapper {
         vary_banks: bool,
         game: u8,
     ) -> Result<Self, MapperError> {
+        if outer == Scheme::Ar {
+            return Err(MapperError::MissingFirmware(outer));
+        }
         outer.validate(&rom)?;
         let mut scheme = outer;
         let mut image = None;
@@ -251,9 +260,11 @@ impl Mapper {
             flash: Self::flash_block(scheme, path),
             mounted: game,
             latches: Latches::cold(game),
-            dpc_now: (0, 0),
+            bus_time: (0, 0),
             ram,
             hotspots: None,
+            tape: None,
+            ar_commit: false,
         };
         let last = mapper.last_bank();
         let mut rom_latches = match scheme {
@@ -298,7 +309,11 @@ impl Mapper {
         if let Some(games) = self.outer.multicart_games() {
             self.boot_latches.game = (self.latches.game + 1) % games;
         }
+        let kept = self.latches;
         self.reset(power);
+        if self.scheme == Scheme::Ar {
+            self.ar_keep_transport(kept);
+        }
     }
 
     fn reset(&mut self, power: PowerOn) {
@@ -318,6 +333,12 @@ impl Mapper {
     pub(in crate::a2600) fn bank_count(&self) -> u16 {
         let size = match self.scheme {
             Scheme::Rom2K | Scheme::Cv => return 1,
+            // A cassette's banks are its loads.
+            Scheme::Ar => {
+                return self.tape.as_ref().map_or(1, |tape| {
+                    u16::try_from(tape.loads().len()).expect("at most 32 loads")
+                });
+            }
             Scheme::E0 | Scheme::ThreeEPlus | Scheme::Wd | Scheme::WdSw => 1024,
             Scheme::E7 | Scheme::ThreeF | Scheme::ThreeE | Scheme::ThreeEx => 2048,
             _ => 4096,
@@ -539,6 +560,7 @@ fn ram_geometry(scheme: Scheme, rom: &[u8]) -> (usize, u16) {
         | Scheme::DfSc
         | Scheme::BfSc => (128, 0),
         Scheme::Fa | Scheme::Fa2 => (256, 0),
+        Scheme::Ar => (supercharger::RAM_LEN, 0),
         Scheme::Wd | Scheme::WdSw => (64, 0),
         Scheme::S4A50 => (32 * 1024, 0),
         Scheme::Cv => (1024, 0),
@@ -616,6 +638,10 @@ const fn ram_window(start: u16, end: u16, bank: u8) -> BankWindow {
 
 impl Cartridge for Mapper {
     fn address(&mut self, cycle: Proposal) {
+        if self.scheme == Scheme::Ar {
+            self.ar_address(cycle);
+            return;
+        }
         self.tier2_address(cycle);
         let addr = cycle.pin_address;
         let bank = match (self.scheme, addr) {
@@ -682,7 +708,7 @@ impl Cartridge for Mapper {
     }
 
     fn clock(&mut self, at: u64, ticks_per_second: u64) {
-        if self.scheme == Scheme::Dpc {
+        if matches!(self.scheme, Scheme::Dpc | Scheme::Ar) {
             self.dpc_time(at, ticks_per_second);
         }
     }
@@ -698,6 +724,9 @@ impl Cartridge for Mapper {
         if address & 0x1000 == 0 {
             return residue;
         }
+        if self.scheme == Scheme::Ar {
+            return self.ar_value(address, residue);
+        }
         if self.scheme == Scheme::Dpc {
             return self.dpc_value(address, residue);
         }
@@ -712,6 +741,10 @@ impl Cartridge for Mapper {
     }
 
     fn data(&mut self, cycle: Proposal, byte: u8) {
+        if self.scheme == Scheme::Ar {
+            self.ar_data(cycle);
+            return;
+        }
         let writing = matches!(cycle.direction, Direction::Write(_));
         match self.ram_port(cycle.pin_address) {
             Some(Port::Write(offset)) => assert!(
@@ -757,6 +790,9 @@ impl Cartridge for Mapper {
     }
 
     fn banks(&self) -> [Option<BankWindow>; 4] {
+        if self.scheme == Scheme::Ar {
+            return self.ar_banks();
+        }
         let mut windows = [None; 4];
         let mut slots = windows.iter_mut();
         let mut visit = |window| *slots.next().expect("mapper window capacity") = Some(window);

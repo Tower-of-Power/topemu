@@ -427,7 +427,7 @@ mod mapper_tests {
                 None => audio += 1,
             }
         }
-        assert_eq!((total, unsupported, audio), (915, 18, 7));
+        assert_eq!((total, unsupported, audio), (915, 1, 7));
     }
 
     #[test]

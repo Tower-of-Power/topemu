@@ -1058,3 +1058,75 @@ fn rom_patches_change_the_image_and_the_identity() {
             .contains(&top_host_api::EnhancementClass::MachineAltering)
     );
 }
+
+/// A one-channel 8-bit 8 kHz recording of eight samples.
+fn short_tape() -> TapeMedia {
+    let data = [255u8, 255, 0, 0, 255, 0, 255, 0];
+    let mut wav = Vec::new();
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + u32::try_from(data.len()).unwrap()).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&[1, 0, 1, 0]);
+    wav.extend_from_slice(&8_000u32.to_le_bytes());
+    wav.extend_from_slice(&8_000u32.to_le_bytes());
+    wav.extend_from_slice(&[1, 0, 8, 0]);
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&u32::try_from(data.len()).unwrap().to_le_bytes());
+    wav.extend_from_slice(&data);
+    TapeMedia::Wav(wav.into())
+}
+
+fn supercharger() -> A2600Session {
+    // A BIOS that spins on a NOP sled, so every field ends at the ceiling.
+    let mut bios = vec![0xea; 2048];
+    bios[0x7fc..0x7fe].copy_from_slice(&0xf800_u16.to_le_bytes());
+    let config = Config {
+        scheme: Scheme::Ar,
+        ..Config::default()
+    };
+    A2600Session::new_supercharger(
+        A2600Settings::new(config),
+        &short_tape(),
+        bios.into(),
+        INSTANCE,
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_supercharger_session_offers_the_deck_and_records_its_keys() {
+    assert!(boot(jam()).media().is_none());
+    let mut session = supercharger();
+    {
+        let deck = session.media().unwrap();
+        assert_eq!(
+            (deck.ejected(), deck.image_count(), deck.image_index()),
+            (false, 1, 0)
+        );
+        assert_eq!(deck.set_ejected(true), Err(ControlError::Unsupported));
+        // There is no second load to cue to.
+        assert_eq!(deck.set_image_index(1), Err(ControlError::Refused));
+        let status = deck.tape().unwrap();
+        assert_eq!((status.loads, status.length, status.rate), (1, 8, 8_000));
+        assert!(!status.playing);
+    }
+    run(&mut session);
+    session.begin_movie().unwrap();
+    session.media().unwrap().tape_key(TapeKey::Play).unwrap();
+    let recorded = run(&mut session);
+    assert!(session.media().unwrap().tape().unwrap().playing);
+    let movie = session.finish_movie().unwrap();
+    assert_eq!(movie.events.len(), 1);
+    assert_eq!(
+        movie.events[0].event.kind,
+        HostEventKind::AtariTape(TapeKey::Play)
+    );
+    // A replay presses the key at the same tick and ends in the same state.
+    let mut player = supercharger();
+    movie.restore_start(&mut player).unwrap();
+    let mut cursor = 0;
+    movie.replay_due(&mut player, &mut cursor).unwrap();
+    let replayed = run(&mut player);
+    assert_eq!((replayed.hash, replayed.cut), (recorded.hash, recorded.cut));
+}

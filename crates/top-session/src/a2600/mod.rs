@@ -29,7 +29,7 @@ use top_core::{
     Play, Slot, System,
     a2600::{
         A2600, A2600FileTools, BootBanks, Config, Controller, EEPROM_LEN, FrameWorkspace,
-        MAX_FIELD_TICKS, Machine, PowerOnError, VideoStandard,
+        MAX_FIELD_TICKS, Machine, PowerOnError, Scheme, TapeMedia, VideoStandard,
     },
     av::{self, Field, FieldWriter, PixelCode, SourceLine, SourceSpan},
 };
@@ -40,7 +40,7 @@ use top_host_api::{
     MemoryMap, Message, MessageLevel, MessageTarget, MessageType, OptionCategory, OptionDef,
     OptionSet, OptionValue, PcmBatch, PixelFormat, PortDevice, PortSet, Probe, Ratio, ResetKind,
     RunControl, RunOutcome, SessionCaps, SourceId, StateContext, StateError, StateSink,
-    StateSource, StateToken, Time, VideoOut,
+    StateSource, StateToken, TapeKey, TapeStatus, Time, VideoOut,
 };
 use top_state::{HashCache, Scratch, StateHash};
 
@@ -362,10 +362,31 @@ impl A2600Session {
             .as_deref()
             .map_or_else(|| vec![0xff; EEPROM_LEN], <[u8]>::to_vec);
         let system = System::a2600_power_on_with_eeprom(settings.config, rom, eeprom, instance)?;
+        Ok(Self::with_system(settings, system, &initial))
+    }
+
+    /// Power on a Supercharger console with its cassette and BIOS. The BIOS
+    /// must already have been identified against the firmware catalogue. The
+    /// deck starts stopped: press Play with [`MediaControl::tape_key`].
+    ///
+    /// # Errors
+    /// Refuses a configuration for another scheme, a BIOS of the wrong size
+    /// and a cassette that cannot be built.
+    pub fn new_supercharger(
+        settings: A2600Settings,
+        tape: &TapeMedia,
+        bios: Box<[u8]>,
+        instance: NonZeroU64,
+    ) -> Result<Self, PowerOnError> {
+        let system = System::a2600_power_on_supercharger(settings.config, tape, bios, instance)?;
+        Ok(Self::with_system(settings, system, &vec![0xff; EEPROM_LEN]))
+    }
+
+    fn with_system(settings: A2600Settings, system: System<A2600>, initial: &[u8]) -> Self {
         let saves = settings
             .config
             .has_eeprom_slot()
-            .then(|| SaveRam::new(&initial));
+            .then(|| SaveRam::new(initial));
         let (option_categories, option_defs) = option_schema();
         let mut devices = [Vec::new(), Vec::new()];
         for (port, list) in devices.iter_mut().enumerate() {
@@ -381,7 +402,7 @@ impl A2600Session {
                 .collect();
         }
         let layout = settings.layout();
-        Ok(Self {
+        Self {
             states: Box::new(States::new(&system)),
             recovery: Box::new(system.slot()),
             equality: Box::new(system.slot()),
@@ -427,7 +448,7 @@ impl A2600Session {
             },
             system,
             settings,
-        })
+        }
     }
 
     #[must_use]
@@ -1132,7 +1153,7 @@ impl CoreSession for A2600Session {
     }
 
     fn media(&mut self) -> Option<&mut dyn MediaControl> {
-        None
+        (self.settings.config.scheme == Scheme::Ar).then_some(self as &mut dyn MediaControl)
     }
 
     fn memory(&self) -> &dyn MemoryMap {
@@ -1299,6 +1320,53 @@ impl OptionSet for A2600Session {
             },
             _ => return None,
         })
+    }
+}
+
+/// The cassette deck of a Supercharger. There is no disc to eject: the image
+/// index is the load the tape is cued to.
+impl MediaControl for A2600Session {
+    fn ejected(&self) -> bool {
+        false
+    }
+
+    fn image_count(&self) -> u32 {
+        self.tape().map_or(0, |tape| tape.loads)
+    }
+
+    fn image_index(&self) -> u32 {
+        self.tape().map_or(0, |tape| tape.selected)
+    }
+
+    fn set_ejected(&mut self, _ejected: bool) -> Result<(), ControlError> {
+        Err(ControlError::Unsupported)
+    }
+
+    fn set_image_index(&mut self, index: u32) -> Result<(), ControlError> {
+        self.tape_key(TapeKey::Cue(index))
+    }
+
+    fn tape(&self) -> Option<TapeStatus> {
+        let status = self.system.a2600_tape_status()?;
+        let count = |value: usize| u32::try_from(value).unwrap_or(u32::MAX);
+        Some(TapeStatus {
+            loads: count(status.loads),
+            selected: count(status.selected),
+            playing: status.playing,
+            position: status.position,
+            length: status.length,
+            rate: status.rate,
+            cues: status.cues,
+            requested_id: status.requested_id,
+        })
+    }
+
+    fn tape_key(&mut self, key: TapeKey) -> Result<(), ControlError> {
+        self.push_event(HostEvent {
+            at: None,
+            kind: HostEventKind::AtariTape(key),
+        })
+        .map_err(|_| ControlError::Refused)
     }
 }
 
