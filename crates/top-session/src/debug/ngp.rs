@@ -40,7 +40,9 @@
 //!   at once. A hit that resumes is invisible to the caller. An operand that is
 //!   unavailable disables the rule, records a hit with the diagnostic and lets
 //!   execution continue. Counters live in the session, never in the observer, so a
-//!   rewound pass cannot disturb them.
+//!   rewound pass cannot disturb them. A hit's occurrence is the rule's match count, while
+//!   the `occurrence` of a reported `DebugStop` is the core's ordinal among the stops at
+//!   that edge, so the two differ once earlier hits have resumed.
 //! - **Code/Data Logger and profiler** (`ngp_cdl`, `ngp_profiler`). Both are off by
 //!   default. While either is on, every run takes the observed path. Their records are
 //!   withdrawn with a rewound pass and kept when the pass is retained.
