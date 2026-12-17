@@ -463,6 +463,7 @@ U-1400..U-1459 are reserved for M-A26, the Atari 2600 (epic #317): 6502/6507 U-1
 | [U-1402](U-1402-ricoh-store-corruption.md) | nes | Ricoh indexed stores | Which high-byte and data masks survive DMA on each revision? | medium — may change mapper writes and diagnostics |
 | [U-1403](U-1403-nmos-held-reads.md) | a2600, nes | NMOS RDY | Which strobes and pending edges survive a held read? | medium — affects bank selection and interrupt timing |
 | [U-1404](U-1404-nmos-reset-bus.md) | a2600, nes | NMOS reset bus | Which pre-entry RES reads reach external devices? | medium — may affect bank selection before the vector fetch |
+| [U-1405](U-1405-nmos-so-sampling.md) | full-pin 6502 | NMOS SO | When does a falling SO edge set V, and which update wins if the instruction also writes V? | low — affects overflow-dependent branches on boards that drive SO |
 | [U-1410](U-1410-tia-rsync.md) | a2600 | TIA horizontal phase | Which HSYNC and audio edges move on an RSYNC near line wrap? | medium — short lines can shift the next sync edge and audio sample |
 | [U-1411](U-1411-tia-vsync.md) | a2600 | TIA frame boundary | How short a VSYNC pulse locks a receiver at each horizontal phase? | high — a misplaced frame cut changes when input is sampled and audio is split |
 | [U-1412](U-1412-tia-resets.md) | a2600 | TIA object start | Which reset and scale changes cancel a pending copy at the blank boundary? | medium — a reset near blank release can add or remove a sprite copy |

@@ -23,7 +23,8 @@ phase 2, R/W, RES, SYNC where bonded, and device selects. Use a bank
 latch or read counter to separate driven addresses from decoded accesses.
 
 **Current implementation choice** — Respect prior irrevocable grants under
-ADR-0013. After reset acceptance, the board advances time without new CPU
-transfers through assertion and any board-defined release delay. Start the
-seven reads at the first reset fetch. Do not prescribe a universal delay
-or synthesize peripheral strobes in that interval.
+ADR-0013. An occupied cycle applies its bus effect once and keeps its
+register updates at completion. After reset acceptance, the board advances
+time through assertion and any board-defined release delay. The next
+transfer is the reset F!, which starts the seven entry reads. The board
+defines the release delay and any peripheral strobes before that fetch.

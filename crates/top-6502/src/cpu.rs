@@ -18,16 +18,28 @@ pub(crate) mod sealed {
     }
 }
 
-/// A static NMOS profile. Future chip variants can supply their own
-/// hold eligibility without changing the proposal or receipt protocol.
+/// A static CPU profile with its own address, pin and instruction behavior.
+///
+/// The current profiles use the NMOS §10 rules for line sampling and
+/// interrupt acceptance during a hold. Sally (#447) and Lynx must supply
+/// their own hold policy. This trait is sealed so that policy can be added
+/// without changing the board API.
 pub trait Profile: sealed::Sealed {
+    /// Stable profile identity stored and checked in CPU snapshots.
     const ID: u8;
+    /// Mask applied to the address driven on the board pins.
     const ADDRESS_MASK: u16;
+    /// Whether the D flag selects decimal arithmetic.
     const DECIMAL: bool;
+    /// Whether IRQ and NMI inputs are connected.
     const INTERRUPTS: bool;
+    /// Whether the SO input is connected.
     const SO: bool;
+    /// Whether the CPU drives a physical SYNC output.
     const SYNC: bool;
+    /// Whether write proposals are eligible for a pre-grant hold.
     const HOLD_WRITES: bool;
+    /// Profile constant for the unstable ANE and LXA instructions.
     const UNSTABLE_MAGIC: u8;
 }
 
@@ -307,6 +319,23 @@ impl Snapshot {
     }
 }
 
+/// A cycle-resumable CPU with a statically selected chip profile.
+///
+/// # Board protocol
+///
+/// 1. Call [`Cpu::proposal`] to inspect the pending access before arbitration.
+/// 2. Call [`Cpu::hold`] for each denied attempt of a hold-eligible proposal.
+///    Arbitration can also grant immediately. A hold can change the driven
+///    pins while preserving the proposal identity.
+/// 3. Call [`Cpu::grant`] at the winning board edge with that request identity.
+///    If an edge is open, call [`Cpu::reissue`] when its timing becomes known.
+/// 4. Call [`Cpu::sample`] and [`Cpu::effect`] in board-time order at their
+///    scheduled edges. Call [`Cpu::complete`] at the end edge, then return to
+///    [`Cpu::proposal`] for the next access.
+///
+/// [`Cpu::reset`] may be called at any time. After reset acceptance, finish
+/// any occupied cycle and advance board time until the CPU can propose the
+/// reset fetch.
 pub struct Cpu<P: Profile> {
     pub(crate) state: Snapshot,
     profile: PhantomData<P>,
@@ -372,6 +401,7 @@ impl<P: Profile> Cpu<P> {
     /// reset fetch. The board advances time while RES remains asserted.
     pub fn reset(&mut self, asserted: bool) {
         if asserted && !self.state.reset_low {
+            // U-1404: preserve an occupied cycle and block new proposals through RES.
             self.state.reset_pending = true;
             if self.state.receipt.is_none() {
                 self.begin_reset();
@@ -530,6 +560,7 @@ impl<P: Profile> Cpu<P> {
             s.nmi_low = lines.nmi_low;
         }
         if P::SO {
+            // U-1405: apply the edge at completion or hold before any instruction update to V.
             if !s.so_low && lines.so_low {
                 s.registers.set(V, true);
             }
@@ -842,6 +873,7 @@ impl<P: Profile> Cpu<P> {
             JamLowSecond | Jammed => Jammed,
         };
         if self.state.reset_pending {
+            // U-1404: keep this cycle's register updates and its once-applied effect.
             self.begin_reset();
         }
     }
@@ -882,12 +914,20 @@ impl<P: Profile> Stateful for Cpu<P> {
             return Err(StateError::Identity);
         }
         if s.registers.p & !LIVE != 0
-            || !P::INTERRUPTS && (s.nmi_low || s.nmi_pending)
+            || !P::INTERRUPTS
+                && (s.nmi_low
+                    || s.nmi_pending
+                    || s.previous_poll != Entry::None
+                    || s.branch_poll != Entry::None)
             || !P::SO && s.so_low
             || s.reset_pending && s.receipt.is_none()
+            || s.reset_low && s.receipt.is_none() && s.entry != Entry::Reset
+            || s.reset_low && s.receipt.is_some() && !s.reset_pending
             || !s.valid_phase::<P>()
             || matches!(s.previous_poll, Entry::Brk | Entry::Reset)
             || matches!(s.branch_poll, Entry::Brk | Entry::Reset)
+            || s.branch_poll != Entry::None
+                && !matches!(s.phase, Phase::BranchDummy | Phase::BranchFix)
             || s.indexed_dummy_held && !matches!(s.phase, Phase::IndexDummy | Phase::Store)
             || s.receipt.is_some_and(|receipt| {
                 !receipt.timing.valid(receipt.grant)
@@ -898,5 +938,49 @@ impl<P: Profile> Stateful for Cpu<P> {
             return Err(StateError::InvalidScalar);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_rejects_idle_asserted_reset_outside_reset_entry() {
+        let mut cpu = Cpu::<M6502>::new(Registers::ZERO);
+        let mut snapshot = cpu.snapshot();
+        snapshot.reset_low = true;
+        assert_eq!(cpu.restore(&snapshot), Err(StateError::InvalidScalar));
+    }
+
+    #[test]
+    fn snapshot_rejects_asserted_reset_with_an_unmarked_receipt() {
+        let mut cpu = Cpu::<M6502>::new(Registers::ZERO);
+        let id = cpu.proposal().unwrap().id;
+        cpu.grant(id, 0, crate::Timing::timed(0, 0, 1)).unwrap();
+        let mut snapshot = cpu.snapshot();
+        snapshot.reset_low = true;
+        assert_eq!(cpu.restore(&snapshot), Err(StateError::InvalidScalar));
+    }
+
+    #[test]
+    fn snapshot_rejects_both_interrupt_poll_latches_on_the_6507() {
+        let mut cpu = Cpu::<M6507>::new(Registers::ZERO);
+        let mut snapshot = cpu.snapshot();
+        snapshot.opcode = 0xd0;
+        snapshot.phase = Phase::BranchDummy;
+        snapshot.previous_poll = Entry::Irq;
+        assert_eq!(cpu.restore(&snapshot), Err(StateError::InvalidScalar));
+        snapshot.previous_poll = Entry::None;
+        snapshot.branch_poll = Entry::Nmi;
+        assert_eq!(cpu.restore(&snapshot), Err(StateError::InvalidScalar));
+    }
+
+    #[test]
+    fn snapshot_rejects_branch_poll_outside_branch_dummy_or_fix() {
+        let mut cpu = Cpu::<M6502>::new(Registers::ZERO);
+        let mut snapshot = cpu.snapshot();
+        snapshot.branch_poll = Entry::Irq;
+        assert_eq!(cpu.restore(&snapshot), Err(StateError::InvalidScalar));
     }
 }

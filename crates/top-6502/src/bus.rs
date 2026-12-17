@@ -1,39 +1,63 @@
 // SPDX-License-Identifier: MPL-2.0
+use core::fmt;
+
 use top_state::Pod;
 
 use crate::{Cpu, Profile};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Pod)]
+/// The role of a transfer in the CPU microsequence, independent of its address.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum AccessKind {
-    #[default]
+    /// Fetch an opcode for execution.
     Opcode = 0,
+    /// Fetch at interrupt or reset entry without executing the byte.
     DiscardedOpcode = 1,
+    /// Read an instruction operand from the program stream.
     Operand = 2,
+    /// Read memory data, including an indirect address byte.
     DataRead = 3,
+    /// Perform a read strobe whose byte the CPU discards.
     DummyRead = 4,
+    /// Write a store value or the result of a read-modify-write.
     DataWrite = 5,
+    /// Write back the original byte during a read-modify-write.
     DummyWrite = 6,
+    /// Write a byte to the stack.
     StackPush = 7,
+    /// Read a value from the stack.
     StackPull = 8,
+    /// Read an interrupt or reset vector byte.
     Vector = 9,
 }
 
+/// Bus direction and the driven byte for a write.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Direction {
+    /// The board supplies the byte at the effect edge.
     Read,
+    /// The CPU supplies the byte at proposal time.
     Write(u8),
 }
 
+/// One CPU request, visible before board arbitration.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Proposal {
+    /// CPU-local request identity, stable across holds and receipt reissues.
     pub id: u64,
+    /// The CPU's full 16-bit address for this cycle.
     pub logical_address: u16,
+    /// Current address on the board pins, including the profile's address mask.
     pub pin_address: u16,
+    /// Bus direction and write data, if any.
     pub direction: Direction,
+    /// CPU access role, independent of board address decoding.
     pub kind: AccessKind,
+    /// Whether this cycle is an opcode fetch, including a discarded fetch.
     pub logical_sync: bool,
+    /// Driven SYNC level. `None` means the profile has no SYNC pin.
     pub pin_sync: Option<bool>,
+    /// Whether the board may deny this proposal before grant.
     pub hold_eligible: bool,
 }
 
@@ -55,14 +79,18 @@ pub struct Lines {
     pub so_low: bool,
 }
 
-/// Absolute board ticks. Open timing may specify some edges before the end
-/// is known. The board owns readiness publication and schedules reissue.
+/// Absolute board ticks for a granted access. A `None` edge is still open.
+/// The board owns readiness publication and installs resolved edges via
+/// [`Cpu::reissue`] before consuming them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Pod)]
 pub struct Timing {
+    /// Transfer effect edge for the bus strobe.
     #[id(1)]
     pub effect: Option<u64>,
+    /// Input pin sample edge.
     #[id(2)]
     pub sample: Option<u64>,
+    /// Exclusive end edge at which the CPU consumes the captured result.
     #[id(3)]
     pub end: Option<u64>,
 }
@@ -111,19 +139,40 @@ pub(crate) struct Receipt {
     pub(crate) lines: Option<Lines>,
 }
 
+/// The actual transfer at the effect edge.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Transfer {
+    /// The request as driven at this effect.
     pub proposal: Proposal,
+    /// The byte sampled on a read or driven on a write.
     pub data: u8,
 }
 
+/// A board call that violates the CPU request or receipt protocol.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BusError {
+    /// The request identity does not match the proposal or receipt owed by the call.
     WrongRequest,
+    /// The board attempted to deny a proposal that must proceed.
     IneligibleHold,
+    /// The supplied edges fall outside the grant or conflict with known timing.
     InvalidTiming,
+    /// The requested phase is premature, at the wrong tick, or already consumed.
     PhaseNotDue,
 }
+
+impl fmt::Display for BusError {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str(match self {
+            Self::WrongRequest => "no matching CPU request or receipt",
+            Self::IneligibleHold => "CPU proposal cannot be held",
+            Self::InvalidTiming => "invalid grant or reissue timing",
+            Self::PhaseNotDue => "CPU bus phase is not due",
+        })
+    }
+}
+
+impl core::error::Error for BusError {}
 
 impl<P: Profile> Cpu<P> {
     /// Record a denied pre-access attempt and its line sample. No bus effect

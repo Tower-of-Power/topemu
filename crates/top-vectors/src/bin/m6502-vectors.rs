@@ -9,7 +9,9 @@ use std::{collections::BTreeMap, env, fs, path::Path, time::Instant};
 use serde::Deserialize;
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
-use top_6502::{Cpu, Direction, Lines, M6502, M6507, Profile, Registers, Rp2a03, Rp2a07, Timing};
+use top_6502::{
+    BusError, Cpu, Direction, Lines, M6502, M6507, Profile, Registers, Rp2a03, Rp2a07, Timing,
+};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -172,7 +174,8 @@ fn replay<P: Profile>(case: &Case, opcode: u8) -> std::result::Result<(), String
                 }
             }
             byte
-        });
+        })
+        .map_err(|error| format!("cycle {} bus protocol: {error}", cycle + 1))?;
     }
     if if jam {
         !cpu.jammed()
@@ -200,13 +203,13 @@ fn run_cycle<P: Profile>(
     cpu: &mut Cpu<P>,
     tick: u64,
     apply: impl FnOnce(top_6502::Proposal) -> u8,
-) {
-    let id = cpu.proposal().expect("pending cycle").id;
-    cpu.grant(id, tick, Timing::timed(tick, tick, tick + 1))
-        .expect("grant");
-    cpu.sample(id, tick, Lines::default()).expect("sample");
-    cpu.effect(id, tick, apply).expect("effect");
-    cpu.complete(id, tick + 1).expect("complete");
+) -> std::result::Result<(), BusError> {
+    let id = cpu.proposal().ok_or(BusError::WrongRequest)?.id;
+    cpu.grant(id, tick, Timing::timed(tick, tick, tick + 1))?;
+    cpu.sample(id, tick, Lines::default())?;
+    cpu.effect(id, tick, apply)?;
+    cpu.complete(id, tick + 1)?;
+    Ok(())
 }
 
 fn manifest() -> Result<BTreeMap<&'static str, &'static str>> {
@@ -350,7 +353,8 @@ fn dormann(root: &Path, test: &Dormann) -> Result<()> {
                 *value = data;
             }
             *value
-        });
+        })
+        .map_err(|error| format!("{} cycle {} bus protocol: {error}", test.label, tick + 1))?;
     }
     Err(format!("{} timed out", test.label).into())
 }
@@ -398,6 +402,16 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cycle_protocol_error_returns_to_the_runner() {
+        let mut cpu = Cpu::<M6502>::new(Registers::ZERO);
+        cpu.reset(true);
+        assert_eq!(
+            run_cycle(&mut cpu, 0, |_| panic!("unexpected bus effect")),
+            Err(BusError::WrongRequest)
+        );
+    }
 
     #[test]
     fn manifest_and_exception_pins() {
