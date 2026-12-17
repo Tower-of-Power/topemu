@@ -290,14 +290,15 @@
 //!
 //! Research for issue #974 (plan M-NG, "later" items), written 2026-12-17. The
 //! finding is that linked-cabinet play **exists**, on three titles and nothing
-//! else. Existence and the game list are `consensus` (the MAME notes, Geolith
-//! and `FBNeo` name the same three games and the same DIP switches; none of
+//! else. Existence, the game list and the DIP switches are `consensus` (MAME
+//! and Geolith name the same three games; MAME, Geolith, `FBNeo` and the wiki
+//! name the same DIP switches; `FBNeo` itself covers Riding Hero only; none of
 //! them measured hardware). Everything below that is `single-source` or
 //! `unknown`: no reference emulates the link, and no hardware trace was found.
 //!
 //! 21. **Games.** Three cartridges support a "Multi-Play" mode: Riding Hero (NGH
-//!     006), League Bowling (NGH 019) and Thrash Rally (NGH 038; MAME's ID list
-//!     gives the same numbers). Each ships on a PROG board with a communications
+//!     006), League Bowling (NGH 019) and Thrash Rally (NGH 038; MAME's driver
+//!     titles carry the same numbers). Each ships on a PROG board with a communications
 //!     microcontroller: PROG-HERO (Riding Hero, League Bowling) and PROG42G-COM
 //!     (Thrash Rally), in both MVS and AES variants. MAME names the controller
 //!     part NEO-COMA, a Hitachi HD6301V1, and lists these three games as the ones

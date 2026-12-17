@@ -16,7 +16,7 @@ A two-cabinet link needs distinct numbers. A swapped order only changes which sw
 ## What the references say
 
 - MAME's multi-play note lists switches 4, 5 and 6 per cabinet: cabinet 1 off/off/on, cabinet 2 off/on/on, cabinet 3 on/off/on, cabinet 4 on/on/on (`mame@7713cf71:src/mame/snk/neogeo.cpp:2942-2947`).
-- MAME's own DIP port gives the opposite order for the middle two: value `10` is cabinet 2 and value `08` is cabinet 3, with a clear bit meaning the switch is on (`mame@7713cf71:src/mame/snk/neogeo.cpp:1824-1828`). The note and the port disagree on cabinets 2 and 3.
+- MAME's own DIP port (switch 4 is bit 3 and switch 5 is bit 4, the lowest location first) gives the opposite order for the middle two: value `10` is cabinet 2 and value `08` is cabinet 3, with a clear bit meaning the switch is on (`mame@7713cf71:src/mame/snk/neogeo.cpp:1824-1828`). The note and the port disagree on cabinets 2 and 3.
 - FBNeo only says the machine ID is the inverted bits 3 and 4, without a numbering order (`FBNeo@c6e0c699:src/burn/drv/neogeo/d_neogeo.cpp:2764`). Geolith calls bits 3 and 4 the communication ID code (`Geolith@b165a0df:src/geo_m68k.c:816-817`).
 
 ## How it could be settled
