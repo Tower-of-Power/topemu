@@ -65,6 +65,36 @@
 //!   wakes the chip on whatever levels the guest presents, so the attach
 //!   itself is no START. Detaching releases the lines and idles the chip,
 //!   and the durable image keeps its bytes.
+//! - The Trak-Ball, Atari mouse and Amiga mouse (§8) take relative motion
+//!   in encoder counts: positive X is right and positive Y is down. A mouse
+//!   keeps an X and a Y count modulo four, and each count walks the Gray
+//!   tables of items 38 and 39 either way. The Trak-Ball keeps the same
+//!   counts for its phase pins and latches its last X and Y directions on
+//!   pins 1 and 3 (item 37). All three share pin 6 as the only button, held
+//!   while any host button is down (item 40). Power-on and a fresh attach
+//!   start at count 0.
+//! - The `CompuMate` (§9) fills both jacks: an attach to either port plugs
+//!   both, and replacing it with another device frees the other jack as
+//!   well. The key matrix lives in the left jack's sample (one nibble per
+//!   column, bit n = row n), the modifier bits in the right jack's, and the
+//!   column counter in the left jack's encoder byte. The counter follows
+//!   the resolved SWCHA levels at every port-A change: D5 high resets it
+//!   and wins over D6, and a rising edge on D6 with D5 low advances it
+//!   (item 42's hardware rule, not Stella's level trigger). The cartridge
+//!   side (CM bank select, RAM window, cassette) does not touch it. Function
+//!   and Shift read high while pressed and INPT1 and INPT2 sit at VCC
+//!   (items 44 and 45). A power cycle puts the counter back at column 0 and
+//!   keeps held keys.
+//! - The `MindLink` (§10) keeps its word in the sample and its shift state
+//!   in the encoder byte: the number of bits presented so far (it
+//!   saturates at 16, so the word never wraps) and whether pins 3 and 4 are
+//!   low. Every write to SWCHA, in any mirror and changing the pins or not,
+//!   runs one present-step while pin 1 resolves high. The step runs on SWCHA
+//!   writes only: a SWACNT write that merely changes a resolved level does
+//!   not clock the word (U-1456 leaves the choice open). A host reload
+//!   restarts the word and runs one step at once, so the first bit is
+//!   already on pin 4 when the guest looks. A fresh attach loads the
+//!   power-on word 0x2A00.
 //!
 //! # Register / port map
 //!
@@ -1435,11 +1465,25 @@ pub enum Controller {
     SaveKey = 8,
     /// Right-jack 24LC256 with speech READY held high.
     AtariVox = 9,
+    /// CX22/CX80 Trak-Ball in trackball mode.
+    Trackball = 10,
+    /// Homebrew Atari mouse: Gray-code quadrature on pins 1 to 4.
+    AtariMouse = 11,
+    /// Homebrew Amiga mouse: X on pins 4 and 2, Y on pins 3 and 1.
+    AmigaMouse = 12,
+    /// `SpectraVideo` `CompuMate` keyboard. It occupies both jacks at once.
+    CompuMate = 13,
+    /// Unreleased `MindLink` head controller.
+    MindLink = 14,
 }
 
 impl Controller {
     pub(super) const fn has_eeprom(self) -> bool {
         matches!(self, Self::SaveKey | Self::AtariVox)
+    }
+
+    const fn is_pointer(self) -> bool {
+        matches!(self, Self::Trackball | Self::AtariMouse | Self::AmigaMouse)
     }
 
     /// Stable one-byte device code, as carried by host events and movies.
@@ -1462,9 +1506,32 @@ impl Controller {
             7 => Self::Joy2BPlus,
             8 => Self::SaveKey,
             9 => Self::AtariVox,
+            10 => Self::Trackball,
+            11 => Self::AtariMouse,
+            12 => Self::AmigaMouse,
+            13 => Self::CompuMate,
+            14 => Self::MindLink,
             _ => return None,
         })
     }
+}
+
+/// The devices in the two jacks after plugging `device` into `port`. The
+/// `CompuMate` keyboard spans both jacks: plugging it in takes both, and
+/// replacing it frees the other jack as well.
+pub(super) fn plug(
+    mut devices: [Controller; 2],
+    port: usize,
+    device: Controller,
+) -> [Controller; 2] {
+    if device == Controller::CompuMate {
+        return [Controller::CompuMate; 2];
+    }
+    if devices[port] == Controller::CompuMate {
+        devices = [Controller::Disconnected; 2];
+    }
+    devices[port] = device;
+    devices
 }
 
 /// A complete controller sample, with port 0 on the left and port 1 on the
@@ -1490,6 +1557,32 @@ pub enum Input {
     Keypad {
         port: u8,
         rows: [u8; 4],
+    },
+    /// Relative motion since the previous sample, in encoder counts: positive
+    /// `dx` is right and positive `dy` is down. Applies to the Trak-Ball and
+    /// both mouse types. The host timestamps each count where it happened.
+    Pointer {
+        port: u8,
+        dx: i16,
+        dy: i16,
+        fire: bool,
+    },
+    /// Reload the whole 16-bit `MindLink` sensor word.
+    MindLink {
+        port: u8,
+        word: u16,
+    },
+    /// One key of the `CompuMate` matrix goes down or up. Columns 0 to 9 run
+    /// left to right and rows 0 to 3 top to bottom.
+    CompuMateKey {
+        column: u8,
+        row: u8,
+        down: bool,
+    },
+    /// Both `CompuMate` modifier keys at once.
+    CompuMateModifiers {
+        function: bool,
+        shift: bool,
     },
     Switches {
         reset: bool,
@@ -1517,6 +1610,10 @@ pub(super) enum InputKind {
     Keypad = 5,
     Power = 6,
     Attach = 7,
+    Pointer = 8,
+    MindLink = 9,
+    Key = 10,
+    Modifiers = 11,
 }
 
 #[derive(Clone, Copy, Pod)]
@@ -1596,6 +1693,21 @@ impl A2600InputChange {
             Input::Attach { port, controller } => {
                 Self::new(K::Attach, port, [controller.code(), 0, 0, 0, 0])
             }
+            Input::Pointer { port, dx, dy, fire } => {
+                let [xl, xh] = dx.to_le_bytes();
+                let [yl, yh] = dy.to_le_bytes();
+                Self::new(K::Pointer, port, [xl, xh, yl, yh, fire as u8])
+            }
+            Input::MindLink { port, word } => {
+                let [low, high] = word.to_le_bytes();
+                Self::new(K::MindLink, port, [low, high, 0, 0, 0])
+            }
+            Input::CompuMateKey { column, row, down } => {
+                Self::new(K::Key, 0, [column, row, down as u8, 0, 0])
+            }
+            Input::CompuMateModifiers { function, shift } => {
+                Self::new(K::Modifiers, 0, [function as u8, shift as u8, 0, 0, 0])
+            }
             Input::PowerOn => Self::new(K::Power, 0, [0; 5]),
         }
     }
@@ -1640,6 +1752,25 @@ impl A2600InputChange {
                         .all(|&row| row <= 7)
                     && data[4] == 0
             }
+            InputKind::Pointer => device.is_some_and(Controller::is_pointer) && data[4] <= 1,
+            InputKind::MindLink => {
+                device == Some(Controller::MindLink) && [data[2], data[3], data[4]] == [0; 3]
+            }
+            InputKind::Key => {
+                self.port == 0
+                    && controllers == [Controller::CompuMate; 2]
+                    && data[0] < 10
+                    && data[1] < 4
+                    && data[2] <= 1
+                    && [data[3], data[4]] == [0; 2]
+            }
+            InputKind::Modifiers => {
+                self.port == 0
+                    && controllers == [Controller::CompuMate; 2]
+                    && data[0] <= 1
+                    && data[1] <= 1
+                    && data[2..] == [0; 3]
+            }
             InputKind::Power => self.port == 0 && self.data == [0; 5],
             InputKind::Attach => Controller::from_code(data[0]).is_some_and(|controller| {
                 (self.port == 1 || (self.port == 0 && !controller.has_eeprom()))
@@ -1662,7 +1793,7 @@ impl A2600InputChange {
             }
             if event.kind == InputKind::Attach {
                 let controller = Controller::from_code(event.data[0]).expect("validated device");
-                controllers[usize::from(event.port)] = controller;
+                controllers = plug(controllers, usize::from(event.port), controller);
             }
         }
         true
@@ -1807,10 +1938,87 @@ impl Capacitor {
     }
 }
 
+/// What the shared `CompuMate` keyboard presents on one jack. The board
+/// resolves it from both jacks, because the matrix, the column counter and
+/// the modifier keys live in different jacks' chunks.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct Mate {
+    /// 0 for the left jack, 1 for the right jack.
+    side: u8,
+    /// Pins 1 to 4 in bits 0 to 3, 0 while a pressed key pulls the line low.
+    pins: u8,
+    /// Pin 6, high while released.
+    trigger: bool,
+    /// Pins 5 and 9.
+    analog: [Connection; 2],
+}
+
+impl Mate {
+    const fn open(side: u8) -> Self {
+        Self {
+            side,
+            pins: 15,
+            trigger: true,
+            analog: [Connection::FLOATING; 2],
+        }
+    }
+}
+
+/// The keyboard's presentation on both jacks at the current column.
+pub(super) fn mates(jacks: &[Jack; 2]) -> [Mate; 2] {
+    let mut mates = [Mate::open(0), Mate::open(1)];
+    if jacks[0].device != Controller::CompuMate || jacks[1].device != Controller::CompuMate {
+        return mates;
+    }
+    let column = usize::from(jacks[0].gray).min(9);
+    let pressed = (jacks[0].sample[column / 2] >> ((column % 2) * 4)) & 15;
+    let modifiers = jacks[1].sample[0];
+    let [left, right] = &mut mates;
+    left.trigger = pressed & 1 == 0;
+    left.analog = [
+        if modifiers & 1 != 0 {
+            Connection::SUPPLY
+        } else {
+            Connection::GROUND
+        },
+        Connection::SUPPLY,
+    ];
+    right.pins = 15 & !(((pressed >> 1) & 1) << 2) & !(((pressed >> 3) & 1) << 3);
+    right.trigger = pressed & 4 == 0;
+    right.analog = [
+        Connection::SUPPLY,
+        if modifiers & 2 != 0 {
+            Connection::SUPPLY
+        } else {
+            Connection::GROUND
+        },
+    ];
+    mates
+}
+
+/// Gray sequence of one encoder line pair as (high pin, low pin) values.
+const ATARI_MOUSE: [u8; 4] = [0, 1, 3, 2];
+const AMIGA_MOUSE: [u8; 4] = [0, 2, 3, 1];
+/// Power-on word of the `MindLink` sensor.
+const MINDLINK_WORD: [u8; 5] = [0x00, 0x2a, 0, 0, 0];
+/// `MindLink` encoder byte: bits 0 to 4 count the bits presented so far
+/// (saturating at 16), bits 5 and 6 are set while pin 3 and pin 4 are low.
+const MINDLINK_POSITION: u8 = 0x1f;
+const MINDLINK_PIN3_LOW: u8 = 0x20;
+const MINDLINK_PIN4_LOW: u8 = 0x40;
+
 #[derive(Clone, Copy, Pod)]
 pub(super) struct Jack {
+    /// The latest host sample. A pointer keeps only its fire level here, a
+    /// `MindLink` its sensor word, and the `CompuMate` keyboard its key matrix
+    /// (one nibble per column, rows in bits 0 to 3) in the left jack and its
+    /// modifier bits in the right jack.
     #[id(1)]
     sample: [u8; 5],
+    /// Encoder state: the driving Gray step; a pointer's X and Y counts in
+    /// bits 0 to 1 and 2 to 3 and, for the Trak-Ball, its last X and Y
+    /// directions (left, down) in bits 4 and 5; the `MindLink` shift state; the
+    /// `CompuMate` column counter in the left jack.
     #[id(2)]
     gray: u8,
     #[id(3)]
@@ -1823,10 +2031,18 @@ pub(super) struct Jack {
 impl Jack {
     pub const fn cold(device: Controller) -> Self {
         Self {
-            sample: [0; 5],
+            sample: Self::released(device),
             gray: 0,
             capacitors: [Capacitor::COLD; 2],
             device,
+        }
+    }
+
+    const fn released(device: Controller) -> [u8; 5] {
+        if matches!(device, Controller::MindLink) {
+            MINDLINK_WORD
+        } else {
+            [0; 5]
         }
     }
 
@@ -1836,22 +2052,106 @@ impl Jack {
     pub fn attach(&mut self, device: Controller) {
         if self.device != device {
             self.device = device;
-            self.sample = [0; 5];
+            self.sample = Self::released(device);
             self.gray = 0;
         }
     }
 
-    pub fn sample(&mut self, change: A2600InputChange) {
-        if change.kind == InputKind::Driving {
-            // The low two bits of a two's-complement delta encode modulo four.
-            self.gray = (self.gray + (change.data[0] & 3)) & 3;
+    /// Apply a sample at its tick. `outputs` is the resolved level of this
+    /// jack's four port-A pins (pin 1 in bit 0).
+    pub fn sample(&mut self, change: A2600InputChange, outputs: u8) {
+        let data = change.data;
+        match change.kind {
+            InputKind::Driving => {
+                // The low two bits of a two's-complement delta encode modulo four.
+                self.gray = (self.gray + (data[0] & 3)) & 3;
+            }
+            InputKind::Pointer => {
+                let dx = i16::from_le_bytes([data[0], data[1]]);
+                let dy = i16::from_le_bytes([data[2], data[3]]);
+                self.point(dx, dy);
+                self.sample = [0, 0, 0, 0, data[4]];
+                return;
+            }
+            InputKind::MindLink => {
+                self.sample = data;
+                self.gray = 0;
+                self.mindlink_step(outputs);
+                return;
+            }
+            InputKind::Key => {
+                let (index, shift) = (usize::from(data[0] / 2), (data[0] % 2) * 4 + data[1]);
+                if data[2] != 0 {
+                    self.sample[index] |= 1 << shift;
+                } else {
+                    self.sample[index] &= !(1 << shift);
+                }
+                return;
+            }
+            InputKind::Modifiers => {
+                self.sample = [data[0] | (data[1] << 1), 0, 0, 0, 0];
+                return;
+            }
+            _ => {}
         }
-        self.sample = change.data;
+        self.sample = data;
     }
 
     pub fn power(&mut self) {
         self.gray = 0;
         self.capacitors = [Capacitor::COLD; 2];
+    }
+
+    fn point(&mut self, dx: i16, dy: i16) {
+        // The remainder modulo four of a two's-complement delta.
+        let quarter = |delta: i16| u8::try_from(delta.rem_euclid(4)).expect("below four");
+        let x = (self.gray + quarter(dx)) & 3;
+        let y = ((self.gray >> 2) + quarter(dy)) & 3;
+        let mut state = x | (y << 2) | (self.gray & 0x30);
+        if self.device == Controller::Trackball {
+            // The direction level is a latch of the last step direction.
+            if dx != 0 {
+                state = (state & !0x10) | (u8::from(dx < 0) << 4);
+            }
+            if dy != 0 {
+                state = (state & !0x20) | (u8::from(dy > 0) << 5);
+            }
+        }
+        self.gray = state;
+    }
+
+    /// One `MindLink` present-step: while pin 1 is effectively high, pin 3
+    /// drops and pin 4 takes the next sensor bit. The word never wraps.
+    fn mindlink_step(&mut self, outputs: u8) {
+        if outputs & 1 == 0 {
+            return;
+        }
+        let position = self.gray & MINDLINK_POSITION;
+        let word = u16::from_le_bytes([self.sample[0], self.sample[1]]);
+        let bit = position < 16 && (word >> position) & 1 != 0;
+        self.gray =
+            (position + 1).min(16) | MINDLINK_PIN3_LOW | if bit { 0 } else { MINDLINK_PIN4_LOW };
+    }
+
+    /// The `MindLink` clocks on a write to SWCHA.
+    pub fn swcha_written(&mut self, outputs: u8) {
+        if self.device == Controller::MindLink {
+            self.mindlink_step(outputs);
+        }
+    }
+
+    /// The `CompuMate` column counter sees the resolved levels of the left
+    /// jack around a port-A change: D5 high resets it and holds it there, and
+    /// a rising edge on D6 advances it one column.
+    pub fn clock_column(&mut self, before: u8, after: u8) {
+        if self.device != Controller::CompuMate {
+            return;
+        }
+        if after & 2 != 0 {
+            self.gray = 0;
+        } else if before & 4 == 0 && after & 4 != 0 {
+            self.gray = (self.gray + 1) % 10;
+        }
     }
 
     const fn directions(self) -> u8 {
@@ -1879,7 +2179,26 @@ impl Jack {
         [row1, row2, row3, row4]
     }
 
-    pub const fn pins(self) -> u8 {
+    /// Pins 1 to 4 in bits 0 to 3, low while driven or pressed.
+    const fn pointer_pins(self) -> u8 {
+        let (x, y) = (self.gray & 3, (self.gray >> 2) & 3);
+        match self.device {
+            Controller::Trackball => {
+                // Pin 1 and pin 3 carry the direction, pins 2 and 4 the phase.
+                ((self.gray >> 4) & 1)
+                    | ((x & 1) << 1)
+                    | ((((self.gray >> 5) & 1) ^ 1) << 2)
+                    | ((y & 1) << 3)
+            }
+            Controller::AtariMouse => ATARI_MOUSE[x as usize] | (ATARI_MOUSE[y as usize] << 2),
+            _ => {
+                let (x, y) = (AMIGA_MOUSE[x as usize], AMIGA_MOUSE[y as usize]);
+                ((x & 1) << 1) | ((x >> 1) << 3) | (y & 1) | ((y >> 1) << 2)
+            }
+        }
+    }
+
+    pub const fn pins(self, mate: Mate) -> u8 {
         match self.device {
             Controller::Joystick
             | Controller::BoosterGrip
@@ -1890,18 +2209,30 @@ impl Jack {
                 15 ^ ((a as u8) << 3) ^ ((b as u8) << 2)
             }
             Controller::Driving => 0x0c | [3, 1, 0, 2][self.gray as usize],
+            Controller::Trackball | Controller::AtariMouse | Controller::AmigaMouse => {
+                self.pointer_pins()
+            }
+            Controller::MindLink => {
+                3 | (((self.gray & MINDLINK_PIN3_LOW == 0) as u8) << 2)
+                    | (((self.gray & MINDLINK_PIN4_LOW == 0) as u8) << 3)
+            }
+            Controller::CompuMate => mate.pins,
             _ => 15,
         }
     }
 
-    pub fn trigger_high(self, outputs: u8) -> bool {
+    pub fn trigger_high(self, outputs: u8, mate: Mate) -> bool {
         match self.device {
             Controller::Joystick
             | Controller::BoosterGrip
             | Controller::SegaPad
             | Controller::Joy2BPlus => self.sample[1] == 0,
             Controller::Driving => self.sample[2] == 0,
+            Controller::Trackball | Controller::AtariMouse | Controller::AmigaMouse => {
+                self.sample[4] == 0
+            }
             Controller::Keypad => self.column(outputs, 4) != Connection::GROUND,
+            Controller::CompuMate => mate.trigger,
             _ => true,
         }
     }
@@ -1919,7 +2250,7 @@ impl Jack {
         connection
     }
 
-    fn connections(self, outputs: u8, dumped: bool) -> [Connection; 2] {
+    fn connections(self, outputs: u8, dumped: bool, mate: Mate) -> [Connection; 2] {
         if dumped {
             return [Connection::DUMP; 2];
         }
@@ -1939,17 +2270,25 @@ impl Jack {
             }),
             Controller::SegaPad => [Connection::SUPPLY, Connection::active_low(pin9)],
             Controller::Joy2BPlus => [Connection::active_low(pin5), Connection::active_low(pin9)],
+            Controller::CompuMate => mate.analog,
             _ => [Connection::FLOATING; 2],
         }
     }
 
-    pub fn publish(&mut self, outputs: u8, dumped: bool, at: u64, standard: super::VideoStandard) {
+    pub fn publish(
+        &mut self,
+        outputs: u8,
+        dumped: bool,
+        at: u64,
+        standard: super::VideoStandard,
+        mate: Mate,
+    ) {
         let rate = if standard == super::VideoStandard::Ntsc {
             NOMINAL_NTSC
         } else {
             NOMINAL_50HZ
         };
-        let connections = self.connections(outputs, dumped);
+        let connections = self.connections(outputs, dumped, mate);
         for (cap, connection) in self.capacitors.iter_mut().zip(connections) {
             cap.connect(at, rate, connection);
         }
@@ -1965,7 +2304,9 @@ impl Jack {
         cap.connection != Connection::DUMP && cap.voltage(at, rate) > trip
     }
 
-    pub fn valid(self, outputs: u8, dumped: bool, at: u64) -> bool {
+    /// Whether the stored sample and encoder byte are reachable by the host
+    /// and guest, given the device plugged in.
+    fn state_valid(self, mate: Mate) -> bool {
         let controller = self.device;
         let kind = match controller {
             Controller::Joystick
@@ -1977,16 +2318,50 @@ impl Jack {
             Controller::Keypad => Some(InputKind::Keypad),
             _ => None,
         };
-        let valid_sample = kind.map_or(self.sample == [0; 5], |kind| {
-            A2600InputChange::new(kind, 0, self.sample).valid([controller; 2], false)
-        });
-        valid_sample
-            && self.gray < 4
-            && (controller == Controller::Driving || self.gray == 0)
+        let sample = self.sample;
+        let (sample_valid, gray_valid) = match controller {
+            Controller::CompuMate if mate.side == 0 => (true, self.gray < 10),
+            Controller::CompuMate => (sample[0] <= 3 && sample[1..] == [0; 4], self.gray == 0),
+            Controller::Driving => (
+                A2600InputChange::new(InputKind::Driving, 0, sample).valid([controller; 2], false),
+                self.gray < 4,
+            ),
+            Controller::Trackball => (
+                sample[..4] == [0; 4]
+                    && A2600InputChange::new(InputKind::Pointer, 0, sample)
+                        .valid([controller; 2], false),
+                self.gray < 64,
+            ),
+            Controller::AtariMouse | Controller::AmigaMouse => (
+                sample[..4] == [0; 4]
+                    && A2600InputChange::new(InputKind::Pointer, 0, sample)
+                        .valid([controller; 2], false),
+                self.gray < 16,
+            ),
+            Controller::MindLink => {
+                let position = self.gray & MINDLINK_POSITION;
+                (
+                    A2600InputChange::new(InputKind::MindLink, 0, sample)
+                        .valid([controller; 2], false),
+                    self.gray & 0x80 == 0 && position <= 16 && (position != 0 || self.gray == 0),
+                )
+            }
+            _ => (
+                kind.map_or(sample == [0; 5], |kind| {
+                    A2600InputChange::new(kind, 0, sample).valid([controller; 2], false)
+                }),
+                self.gray == 0,
+            ),
+        };
+        sample_valid && gray_valid
+    }
+
+    pub fn valid(self, outputs: u8, dumped: bool, at: u64, mate: Mate) -> bool {
+        self.state_valid(mate)
             && self
                 .capacitors
                 .iter()
-                .zip(self.connections(outputs, dumped))
+                .zip(self.connections(outputs, dumped, mate))
                 .all(|(cap, connection)| {
                     cap.at <= at && cap.voltage <= ONE && cap.connection == connection
                 })

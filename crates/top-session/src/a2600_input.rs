@@ -9,6 +9,9 @@ use top_host_api::{EventError, HostEvent, HostEventKind, ResetKind};
 /// Stamp an Atari controller or console event at its supplied tick, or the
 /// current cut when the host omitted a timestamp. Pad buttons use libretro
 /// B and the four direction bits. Extra trigger levels use `AtariJoypadExtra`.
+/// `Trackball` feeds the Trak-Ball and both mouse types: positive X is right,
+/// positive Y is down, and any pressed button holds the pin-6 fire line. The
+/// host sends each encoder count at the tick where it happened.
 ///
 /// # Errors
 /// Returns the admission error for an unsupported, invalid, past or full event.
@@ -54,6 +57,22 @@ pub fn submit_a2600_input(system: &mut System<A2600>, event: &HostEvent) -> Resu
             port: port(p)?,
             rows,
         },
+        HostEventKind::Trackball { port: p, input } => Input::Pointer {
+            port: port(p)?,
+            dx: input.delta[0],
+            dy: input.delta[1],
+            fire: input.buttons != 0,
+        },
+        HostEventKind::AtariMindLink { port: p, word } => Input::MindLink {
+            port: port(p)?,
+            word,
+        },
+        HostEventKind::AtariCompuMateKey { column, row, down } => {
+            Input::CompuMateKey { column, row, down }
+        }
+        HostEventKind::AtariCompuMateModifiers { function, shift } => {
+            Input::CompuMateModifiers { function, shift }
+        }
         HostEventKind::AtariAttach { port: p, device } => Input::Attach {
             port: port(p)?,
             controller: Controller::from_code(device).ok_or(EventError::Unsupported)?,
@@ -90,6 +109,7 @@ mod tests {
         Play, RunOutcome, Time,
         a2600::{Config, Controller},
     };
+    use top_host_api::TrackballInput;
 
     #[test]
     fn a2600_host_attach_swaps_the_jack_at_its_tick_without_a_restart() {
@@ -132,7 +152,7 @@ mod tests {
                 30,
                 HostEventKind::AtariAttach {
                     port: 0,
-                    device: 10
+                    device: 15
                 }
             ),
             Err(EventError::Unsupported)
@@ -172,6 +192,105 @@ mod tests {
             [Controller::Driving, Controller::Joystick]
         );
         assert_eq!(machine.a2600_peek(0x0c) & 0x80, 0);
+    }
+
+    #[test]
+    fn a2600_host_maps_pointer_mindlink_and_compumate_events() {
+        let mut machine = System::a2600_power_on(
+            Config::default(),
+            vec![0x02; 4096].into_boxed_slice(),
+            NonZeroU64::MIN,
+        )
+        .unwrap();
+        let send = |machine: &mut System<A2600>, at, kind| {
+            submit_a2600_input(
+                machine,
+                &HostEvent {
+                    at: Some(Time::md(at)),
+                    kind,
+                },
+            )
+        };
+        let motion = HostEventKind::Trackball {
+            port: 0,
+            input: TrackballInput {
+                delta: [1, 0],
+                buttons: 2,
+            },
+        };
+        // The joystick in the jack does not take pointer samples.
+        assert_eq!(
+            send(&mut machine, 5, motion.clone()),
+            Err(EventError::Unsupported)
+        );
+        for (at, kind) in [
+            (
+                5,
+                HostEventKind::AtariAttach {
+                    port: 0,
+                    device: 10,
+                },
+            ),
+            (6, motion),
+            (
+                7,
+                HostEventKind::AtariAttach {
+                    port: 0,
+                    device: 14,
+                },
+            ),
+            (
+                8,
+                HostEventKind::AtariMindLink {
+                    port: 0,
+                    word: 0x0001,
+                },
+            ),
+            (
+                9,
+                HostEventKind::AtariAttach {
+                    port: 1,
+                    device: 13,
+                },
+            ),
+            (
+                10,
+                HostEventKind::AtariCompuMateKey {
+                    column: 9,
+                    row: 3,
+                    down: true,
+                },
+            ),
+            (
+                10,
+                HostEventKind::AtariCompuMateModifiers {
+                    function: true,
+                    shift: false,
+                },
+            ),
+        ] {
+            send(&mut machine, at, kind).unwrap();
+        }
+        let mut slot = machine.slot();
+        assert_eq!(
+            machine.run_until(&mut Play, Time::md(7), &mut slot),
+            RunOutcome::Reached(Time::md(7))
+        );
+        // Trak-Ball: one count right, fire held.
+        assert_eq!(machine.a2600_peek(0x280) >> 4, 0b0110);
+        assert_eq!(machine.a2600_peek(0x0c) & 0x80, 0);
+        assert_eq!(
+            machine.run_until(&mut Play, Time::md(9), &mut slot),
+            RunOutcome::Reached(Time::md(9))
+        );
+        // MindLink: the reload presents bit 0 of the word on pin 4.
+        assert_eq!(machine.a2600_peek(0x280) >> 4, 0b1011);
+        assert_eq!(
+            machine.run_until(&mut Play, Time::md(11), &mut slot),
+            RunOutcome::Reached(Time::md(11))
+        );
+        // Attaching the keyboard at port 1 took both jacks.
+        assert_eq!(machine.a2600_controllers(), [Controller::CompuMate; 2]);
     }
 
     #[test]

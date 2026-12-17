@@ -2,7 +2,7 @@
 CA65 ?= ca65
 LD65 ?= ld65
 OUT ?= $(HOME)/.cache/topemu-scratch/371
-ROMS := timer mirrors sync cells late eeprom keypad driving
+ROMS := timer mirrors sync cells late eeprom keypad driving pointer mindlink compumate
 TIER2 := ef df bf f0 sb x07 mdm fc 3e 3eplus 4in1 8in1 cm fa2 wd 4a50
 IMAGES := $(addprefix $(OUT)/,$(addsuffix .a26,$(ROMS) $(TIER2)))
 

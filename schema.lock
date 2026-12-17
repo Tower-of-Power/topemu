@@ -148,3 +148,7 @@
 
 # Atari 2600 timed and decoded cartridge latches: WD pending layout, FA2 flash command, 4A50 previous cycle (ADR-0020, I-CART2).
 41323643 4 0141f3d3aa17cb73
+
+# Atari 2600 tier-B controllers: pointer, `CompuMate` and `MindLink` input kinds and devices (ADR-0020, I-IO2).
+41323630 4 919f4cd58a3b32dc
+4132364a 3 7b9468f1223d3b00
