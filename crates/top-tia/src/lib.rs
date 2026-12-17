@@ -988,6 +988,13 @@ impl TimingShell {
         }
     }
 
+    /// Advance `n` clocks that neither wrap the line nor carry a write,
+    /// as `n` calls of [`Self::end_clock`] with no write would.
+    pub(crate) fn skip_clocks(&mut self, n: u16) {
+        debug_assert!(self.h + n < LINE_CLOCKS);
+        self.h += n;
+    }
+
     /// Advance the horizontal counter and count wraps, then qualify a fall
     /// already committed on the bus. The pin write stays pending at the new
     /// clock. All other per-colour-clock work belongs in [`Self::start_clock`]
