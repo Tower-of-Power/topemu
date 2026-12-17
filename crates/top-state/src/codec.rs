@@ -350,8 +350,8 @@ macro_rules! pod_enum {
     };
 }
 
-// Retain the legacy chip schema descriptor. NGCD admits an additional
-// discriminator under its own composition identity and validates the
+// Retain the legacy chip schema descriptor. NGCD and NGP each admit an additional
+// discriminator under their own composition identities and validate the
 // family of the saved pins and bus receipts before installing them.
 #[derive(Clone, Copy)]
 #[repr(u8)]
@@ -374,6 +374,7 @@ impl Pod for DomainId {
             0 => Self::Md,
             1 => Self::Cd,
             3 => Self::Ngcd,
+            4 => Self::Ngp,
             _ => return Err(StateError::InvalidScalar),
         };
         Ok(())

@@ -918,6 +918,24 @@ mod tests {
     use zip::{ZipWriter, write::SimpleFileOptions};
 
     #[test]
+    fn atari_mapper_suffix_is_an_archive_candidate() {
+        assert!(rom_member("nested/title.F8s"));
+        let bytes = [0x02; 8192];
+        let hints =
+            identify_family(Some(Path::new("nested/title.F8s")), &bytes, 8192, None).unwrap();
+        assert_eq!(
+            hints.resolve(FamilyChoice::Auto),
+            Err(FamilyError::AmbiguousAtari)
+        );
+        assert_eq!(
+            top_cart::a2600::resolve(&bytes, Some("F8s"), None)
+                .unwrap()
+                .scheme,
+            top_cart::a2600::Scheme::F8Sc,
+        );
+    }
+
+    #[test]
     fn atari_catalogue_candidates_keep_the_full_tail() {
         let mut bytes = vec![0; 64 * 1024];
         bytes[0] = 0xff;

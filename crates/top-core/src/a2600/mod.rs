@@ -62,7 +62,7 @@ use crate::{
     Composition, CycleKind, CycleStatus, Event, Exec, Execution, Play, ProbeEvent, Reservation,
     Resource, ResourceTable, RunOutcome, SubmitError, System, TableKind, Time,
 };
-use cart::{Cartridge, Flat};
+use cart::{Cartridge, Mapper, MapperError};
 use top_tia::TimingShell;
 
 pub use cart::Scheme;
@@ -98,11 +98,20 @@ static AUDIT: ResourceTable = ResourceTable {
 /// Native Atari 2600 family.
 pub enum A2600 {}
 
+/// Cartridge bank selection at power-on.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum BootBanks {
+    Documented = 0,
+    Seeded = 1,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Config {
     pub standard: VideoStandard,
     pub scheme: Scheme,
     pub seed: u64,
+    pub boot_banks: BootBanks,
     pub colour: bool,
     pub left_difficulty_a: bool,
     pub right_difficulty_a: bool,
@@ -115,6 +124,7 @@ impl Default for Config {
             standard: VideoStandard::Ntsc,
             scheme: Scheme::Rom4K,
             seed: PowerOn::default().seed,
+            boot_banks: BootBanks::Documented,
             colour: true,
             left_difficulty_a: true,
             right_difficulty_a: true,
@@ -267,12 +277,12 @@ fn cold_cpu(power: PowerOn) -> Cpu<M6507> {
 }
 
 pub struct Machine {
-    config: Config,
+    parameters: state::Parameters,
     medium: top_state::file::Medium,
     cpu: Cpu<M6507>,
     tia: TimingShell,
     riot: top_riot::Riot,
-    cart: Flat,
+    cart: Mapper,
     board: A2600BoardState,
     ports: Ports,
 }
@@ -316,16 +326,33 @@ impl Composition for A2600 {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PowerOnError {
+    Mapper(MapperError),
+    State(StateError),
+}
+
+impl core::fmt::Display for PowerOnError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Mapper(error) => error.fmt(f),
+            Self::State(error) => write!(f, "invalid Atari 2600 state layout: {error:?}"),
+        }
+    }
+}
+
+impl core::error::Error for PowerOnError {}
+
 impl System<A2600> {
-    /// Power on a console with an explicitly selected flat cartridge scheme.
+    /// Power on a console with an explicitly selected cartridge scheme.
     ///
     /// # Errors
-    /// Refuses a cartridge whose image geometry does not match the scheme.
+    /// Refuses unsupported schemes, malformed images and invalid state layouts.
     pub fn a2600_power_on(
         config: Config,
         rom: Box<[u8]>,
         instance: NonZeroU64,
-    ) -> Result<Self, StateError> {
+    ) -> Result<Self, PowerOnError> {
         Self::a2600_power_on_with_eeprom(config, rom, None, instance)
     }
 
@@ -338,25 +365,35 @@ impl System<A2600> {
         rom: Box<[u8]>,
         image: Option<Box<[u8]>>,
         instance: NonZeroU64,
-    ) -> Result<Self, StateError> {
+    ) -> Result<Self, PowerOnError> {
         if config.controllers[0].has_eeprom()
             || image.as_ref().is_some_and(|bytes| {
                 !config.controllers[1].has_eeprom() || bytes.len() != EEPROM_LEN
             })
         {
-            return Err(StateError::Identity);
+            return Err(PowerOnError::State(StateError::Identity));
         }
         let medium = top_state::file::Medium {
             hash: Sha256::digest(&rom).into(),
             len: rom.len() as u64,
         };
-        let cart = Flat::new(config.scheme, rom).ok_or(StateError::Identity)?;
         let power = PowerOn {
             seed: config.seed,
             ..PowerOn::default()
         };
+        let cart = Mapper::new(
+            config.scheme,
+            rom,
+            CART_PATH,
+            power,
+            config.boot_banks == BootBanks::Seeded,
+        )
+        .map_err(PowerOnError::Mapper)?;
         let machine = Machine {
-            config,
+            parameters: state::Parameters {
+                config,
+                bank_count: cart.bank_count(),
+            },
             medium,
             cpu: cold_cpu(power),
             ports: Ports::new(config, image),
@@ -389,18 +426,19 @@ impl System<A2600> {
             instance,
             &MachineIdentity {
                 fingerprint,
-                behaviour_epoch: 2,
+                behaviour_epoch: 3,
                 tables: TABLE.fingerprint(),
                 continuations: &[],
                 host_event_capacity: HOST_SLOTS,
             },
         )
         .map(Self::new)
+        .map_err(PowerOnError::State)
     }
 
     #[must_use]
     pub const fn a2600_config(&self) -> Config {
-        self.machine.sys.config
+        self.machine.sys.parameters.config
     }
 
     #[must_use]
@@ -413,6 +451,17 @@ impl System<A2600> {
         self.machine.sys.cpu.registers()
     }
 
+    /// Inspect live cartridge mappings, RAM and optional hotspot history.
+    #[must_use]
+    pub const fn a2600_cartridge(&self) -> &Mapper {
+        &self.machine.sys.cart
+    }
+
+    /// Enable or discard the bounded debugger history.
+    pub fn a2600_log_hotspots(&mut self, enabled: bool) {
+        self.machine.sys.cart.set_hotspot_logging(enabled);
+    }
+
     /// Read the current board decode without clearing RIOT flags or changing
     /// open bus.
     #[must_use]
@@ -422,14 +471,20 @@ impl System<A2600> {
         match Target::decode(address) {
             Target::Cart => m.cart.peek(address, m.board.residue),
             Target::Riot => mask_switch_read(
-                m.config,
+                m.parameters.config,
                 address,
-                m.riot
-                    .peek(address, m.ports.digital(m.config), m.board.switch_pins),
+                m.riot.peek(
+                    address,
+                    m.ports.digital(m.parameters.config),
+                    m.board.switch_pins,
+                ),
             ),
-            Target::Tia => m
-                .ports
-                .tia_read(address, m.board.residue, self.cut().edge, m.config),
+            Target::Tia => m.ports.tia_read(
+                address,
+                m.board.residue,
+                self.cut().edge,
+                m.parameters.config,
+            ),
         }
     }
 
@@ -674,8 +729,12 @@ impl Machine {
                     .take()
                     .map(|[register, data]| (register, data));
                 if let Some((1, value)) = write {
-                    self.ports
-                        .vblank(self.config, self.riot.port_a_outputs(), at, value);
+                    self.ports.vblank(
+                        self.parameters.config,
+                        self.riot.port_a_outputs(),
+                        at,
+                        value,
+                    );
                 }
                 self.tia.start_clock(write);
                 if at % CPU_TICKS == 0 {
@@ -731,7 +790,7 @@ impl Machine {
                 _ => {
                     self.ports.jacks[usize::from(input.port)].sample(input);
                     self.ports
-                        .publish(self.config, self.riot.port_a_outputs(), at);
+                        .publish(self.parameters.config, self.riot.port_a_outputs(), at);
                 }
             }
             if X::OBSERVED {
@@ -758,16 +817,17 @@ impl Machine {
             switch,
             active
                 && !(switch == ConsoleSwitch::Colour
-                    && self.config.standard == VideoStandard::Secam),
+                    && self.parameters.config.standard == VideoStandard::Secam),
         );
     }
 
     fn power_cycle(&mut self, at: u64) {
         let power = PowerOn {
-            seed: self.config.seed,
+            seed: self.parameters.config.seed,
             ..PowerOn::default()
         };
         self.cpu = cold_cpu(power);
+        self.cart.power_cycle(power);
         self.tia = TimingShell::COLD;
         let riot = top_riot::Riot::power_on(RIOT_PATH, power);
         self.riot.registers = riot.registers;
@@ -783,7 +843,7 @@ impl Machine {
         for jack in &mut self.ports.jacks {
             jack.power();
         }
-        self.ports.publish(self.config, 0xff, at);
+        self.ports.publish(self.parameters.config, 0xff, at);
     }
 
     fn arbitrate<X: Exec>(&mut self, exec: &mut Execution<'_, X>, at: u64) {
@@ -841,7 +901,7 @@ impl Machine {
     }
 
     fn strobe<X: Exec>(&mut self, exec: &mut Execution<'_, X>, at: u64) {
-        self.riot.clock(self.ports.digital(self.config));
+        self.riot.clock(self.ports.digital(self.parameters.config));
         let Some((request, grant, _)) = self.cpu.in_flight() else {
             return;
         };
@@ -853,7 +913,7 @@ impl Machine {
                     &mut self.riot,
                     &mut self.board,
                     &mut self.ports,
-                    self.config,
+                    self.parameters.config,
                     cycle,
                     at,
                 )

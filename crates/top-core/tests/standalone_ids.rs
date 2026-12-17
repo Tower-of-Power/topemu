@@ -356,3 +356,18 @@ fn a2600_tables_files_and_probes() {
         ]
     );
 }
+
+#[test]
+fn ngp_board_identity() {
+    use top_core::ngp::{Machine, Ngp};
+    use top_state::Stateful;
+    assert_eq!((Machine::CHUNK, Machine::VERSION), (*b"NGP ", 1));
+    assert_eq!(
+        top_state::file::layout::<top_core::ngp::Board>(),
+        0x3bc0_6aea_002c_dc42
+    );
+    assert_eq!(Ngp::REFERENCE_DOMAIN, top_time::DomainId::Ngp);
+    for kind in KINDS {
+        assert_eq!(Ngp::table(kind).fingerprint(), 0x6a0c_15a5_9d00_97da);
+    }
+}

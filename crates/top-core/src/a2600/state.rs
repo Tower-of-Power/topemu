@@ -10,14 +10,15 @@ use top_state::{
 
 use super::{
     A2600, CART_PATH, COLOUR_TICKS, CPU_PATH, CPU_TICKS, Config, Cpu, Direction, DomainId,
-    InputPins, Lines, M6507, MAX_CUT, Machine, RIOT_PATH, Registers, Scheme, System, TIA_PATH,
-    Time, Timing, VideoStandard, eeprom,
+    InputPins, Lines, M6507, MAX_CUT, Machine, RIOT_PATH, Registers, System, TIA_PATH, Time,
+    Timing, VideoStandard, eeprom,
     io::{A2600InputChange, Jack},
 };
-use crate::a2600::A2600BoardState;
+use super::{A2600BoardState, cart::Latches};
 use top_tia::TimingShell;
 
-pub(super) const POLICY: &[u8] = b"A2600/6507/stock-TIA/6532/phase-v1/frame-cut-2/tier-a-v1";
+pub(super) const POLICY: &[u8] =
+    b"A2600/6507/stock-TIA/6532/phase-v1/frame-cut-2/tier-a-v1/tier1-v2";
 const BOARD_CHUNK: [u8; 4] = *b"A260";
 const TIA_CHUNK: [u8; 4] = *b"TIA ";
 const RIOT_CHUNK: [u8; 4] = *b"RIOT";
@@ -29,13 +30,12 @@ const JACK_CHUNK: [u8; 4] = *b"A26J";
 const INPUT_CHUNK: [u8; 4] = *b"A26I";
 const SERIAL_CHUNK: [u8; 4] = *b"A26E";
 const BOARD_VERSION: u16 = 2;
+const CART_VERSION: u16 = 2;
 const CPU_CHUNK: [u8; 4] = Cpu::<M6507>::CHUNK;
 
-#[derive(Clone, Copy, Pod)]
-struct FlatState {
-    // Both supported cartridges have a single fixed bank and no RAM.
-    #[id(1)]
-    bank: u8,
+pub struct Parameters {
+    pub(super) config: Config,
+    pub(super) bank_count: u16,
 }
 
 #[derive(Clone, Copy, Pod)]
@@ -49,7 +49,7 @@ pub struct Scalars {
     #[id(4)]
     riot: top_riot::Registers,
     #[id(5)]
-    cart: FlatState,
+    cart: Latches,
     #[id(6)]
     jacks: [Jack; 2],
     #[id(7)]
@@ -79,7 +79,7 @@ impl Machine {
             cpu: self.cpu.snapshot(),
             tia: self.tia,
             riot: self.riot.registers,
-            cart: FlatState { bank: 0 },
+            cart: self.cart.latches,
             jacks: self.ports.jacks,
             pins: self.ports.pins,
             serial: self.ports.serial,
@@ -104,7 +104,7 @@ fn with_identity<T>(
     let manifest = &all[..count];
     f(&Identity {
         major: 0,
-        release: 2,
+        release: 3,
         power: PowerOn {
             seed: config.seed,
             ..PowerOn::default()
@@ -123,31 +123,32 @@ fn with_identity<T>(
     })
 }
 
-pub(super) fn config_bytes(config: Config) -> [u8; 13] {
+pub(super) fn config_bytes(config: Config) -> [u8; 14] {
     let console = match config.standard {
         VideoStandard::Ntsc => 0,
         VideoStandard::Pal => 1,
         VideoStandard::Secam => 2,
     };
-    let scheme = match config.scheme {
-        Scheme::Rom2K => 0,
-        Scheme::Rom4K => 1,
-    };
-    let mut bytes = [0; 13];
-    bytes[..3].copy_from_slice(&[console, scheme, config.switch_pins()]);
-    bytes[3..11].copy_from_slice(&config.ticks_per_second().to_le_bytes());
-    bytes[11..].copy_from_slice(&config.controllers.map(|device| device as u8));
+    let mut bytes = [0; 14];
+    bytes[..4].copy_from_slice(&[
+        console,
+        config.scheme as u8,
+        config.switch_pins(),
+        config.boot_banks as u8,
+    ]);
+    bytes[4..12].copy_from_slice(&config.ticks_per_second().to_le_bytes());
+    bytes[12..].copy_from_slice(&config.controllers.map(|device| device as u8));
     bytes
 }
 
 impl Stateful for Machine {
     type Scalars = Scalars;
-    type Config = Config;
+    type Config = Parameters;
     const CHUNK: [u8; 4] = BOARD_CHUNK;
     const VERSION: u16 = BOARD_VERSION;
 
-    fn config(&self) -> &Config {
-        &self.config
+    fn config(&self) -> &Parameters {
+        &self.parameters
     }
 
     fn save_scalars(&self, out: &mut Scalars) {
@@ -159,6 +160,7 @@ impl Stateful for Machine {
         self.cpu.load_scalars(&src.cpu);
         self.tia = src.tia;
         self.riot.registers = src.riot;
+        self.cart.restore(src.cart);
         self.ports.jacks = src.jacks;
         self.ports.pins = src.pins;
         self.ports.serial = src.serial;
@@ -169,7 +171,7 @@ impl Stateful for Machine {
         describe::<Snapshot, _>(w, CPU_PATH, CPU_CHUNK);
         describe::<TimingShell, _>(w, TIA_PATH, TIA_CHUNK);
         describe::<top_riot::Registers, _>(w, RIOT_PATH, RIOT_CHUNK);
-        describe::<FlatState, _>(w, CART_PATH, CART_CHUNK);
+        describe::<Latches, _>(w, CART_PATH, CART_CHUNK);
         describe::<Jack, _>(w, LEFT_PATH, JACK_CHUNK);
         describe::<Jack, _>(w, RIGHT_PATH, JACK_CHUNK);
         describe::<InputPins, _>(w, INPUT_PATH, INPUT_CHUNK);
@@ -188,13 +190,15 @@ impl Stateful for Machine {
         hash(&mut f, eeprom::PATH, SERIAL_CHUNK, &s.serial);
     }
 
-    fn validate(s: &Scalars, config: &Config) -> Result<(), StateError> {
+    fn validate(s: &Scalars, parameters: &Parameters) -> Result<(), StateError> {
         Cpu::<M6507>::validate(&s.cpu, &())?;
         if !s.riot.valid()
             || !s.tia.valid()
-            || s.cart.bank != 0
+            || !s
+                .cart
+                .valid(parameters.config.scheme, parameters.bank_count)
             || s.board.switch_pins & 0x34 != 0x34
-            || (config.standard == VideoStandard::Secam && s.board.switch_pins & 8 != 0)
+            || (parameters.config.standard == VideoStandard::Secam && s.board.switch_pins & 8 != 0)
             || s.board.tia_write.is_some_and(|[register, _]| register >= 4)
         {
             return Err(StateError::InvalidScalar);
@@ -205,7 +209,7 @@ impl Stateful for Machine {
                 Some(tick) => {
                     previous.is_some_and(|at| tick >= at)
                         && tick < MAX_CUT
-                        && event.valid(config.controllers)
+                        && event.valid(parameters.config.controllers)
                 }
                 None => {
                     event.kind == A2600InputChange::VACANT.kind
@@ -221,8 +225,8 @@ impl Stateful for Machine {
         Ok(())
     }
 
-    fn validate_cut(s: &Scalars, config: &Config, cut: Time) -> Result<(), StateError> {
-        Self::validate(s, config)?;
+    fn validate_cut(s: &Scalars, parameters: &Parameters, cut: Time) -> Result<(), StateError> {
+        Self::validate(s, parameters)?;
         let at = cut.edge;
         if cut.domain != DomainId::Md
             || at > MAX_CUT
@@ -235,7 +239,7 @@ impl Stateful for Machine {
             return Err(StateError::InvalidScalar);
         }
         let outputs = s.riot.port_a_outputs();
-        let [left, right] = config.controllers;
+        let [left, right] = parameters.config.controllers;
         let [left_jack, right_jack] = s.jacks;
         let dumped = s.pins.blank & 0x80 != 0;
         let live = u8::from(left_jack.trigger_high(left, outputs >> 4))
@@ -259,6 +263,9 @@ impl Stateful for Machine {
 
     fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
         f(&self.riot.ram);
+        if let Some(ram) = &self.cart.ram {
+            f(ram);
+        }
         if let Some(image) = &self.ports.image {
             f(&image.working);
         }
@@ -266,6 +273,9 @@ impl Stateful for Machine {
 
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
         f(&mut self.riot.ram);
+        if let Some(ram) = &mut self.cart.ram {
+            f(ram);
+        }
         if let Some(image) = &mut self.ports.image {
             f(&mut image.working);
         }
@@ -367,7 +377,11 @@ fn visit<T: Pod, V: Visitor>(
 }
 
 fn version(tag: [u8; 4]) -> u16 {
-    if tag == BOARD_CHUNK { BOARD_VERSION } else { 1 }
+    match tag {
+        BOARD_CHUNK => BOARD_VERSION,
+        CART_CHUNK => CART_VERSION,
+        _ => 1,
+    }
 }
 
 /// Reusable File staging and directory for an Atari 2600 console.
@@ -390,7 +404,7 @@ impl System<A2600> {
     pub fn a2600_file_tools(&self) -> Result<A2600FileTools, Error> {
         let mut scratch = self.state_scratch();
         let (bound, chunks) = with_identity(
-            self.machine.sys.config,
+            self.machine.sys.parameters.config,
             self.machine.sys.medium(),
             self.machine.sys.eeprom_medium(),
             |id| file::buffer_requirements(&self.machine, id, &mut scratch),
@@ -410,7 +424,7 @@ impl System<A2600> {
         tools: &mut A2600FileTools,
     ) -> Result<usize, Error> {
         with_identity(
-            self.machine.sys.config,
+            self.machine.sys.parameters.config,
             self.machine.sys.medium(),
             self.machine.sys.eeprom_medium(),
             |id| file::encode(&self.machine, id, out, &mut tools.scratch),
@@ -424,7 +438,7 @@ impl System<A2600> {
         bytes: &[u8],
         tools: &mut A2600FileTools,
     ) -> Result<LoadReport, Error> {
-        let config = self.machine.sys.config;
+        let config = self.machine.sys.parameters.config;
         let medium = self.machine.sys.medium();
         let initial = self.machine.sys.eeprom_medium();
         let report = with_identity(config, medium, initial, |id| {

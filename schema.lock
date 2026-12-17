@@ -116,6 +116,12 @@
 52494f54 1 16436f2df8099cd3
 41323643 1 5d48b05d66de8786
 
+# Atari 2600 cartridge bank selectors and FE latch (ADR-0020).
+41323643 2 1f4bc62555f8b017
+
+# Neo Geo Pocket board (ADR-0019 CORE1)
+4e475020 1 3bc06aea002cdc42
+
 # Atari 2600 controller queue, per-jack circuits, TIA input latches and EEPROM.
 41323630 2 d04db5bf52fdc14c
 4132364a 1 0212ca7325e16f28

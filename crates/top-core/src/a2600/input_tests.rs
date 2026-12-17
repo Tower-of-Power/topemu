@@ -34,7 +34,7 @@ fn write(machine: &mut Machine, addr: u16, data: u8, at: u64) {
         &mut machine.riot,
         &mut machine.board,
         &mut machine.ports,
-        machine.config,
+        machine.parameters.config,
         proposal,
         at,
     );
@@ -98,7 +98,9 @@ fn a2600_keypad_scans_rows_and_uses_ddr_release() {
     );
     play(&mut system, 1);
     let m = &mut system.machine.sys;
-    let read = |m: &Machine, at| [8, 9, 12].map(|reg| m.ports.tia_read(reg, 0xff, at, m.config));
+    let read = |m: &Machine, at| {
+        [8, 9, 12].map(|reg| m.ports.tia_read(reg, 0xff, at, m.parameters.config))
+    };
     assert_eq!(read(m, 1), [0x3f, 0x3f, 0xbf]);
     assert_eq!(read(m, 600 * COLOUR_TICKS), [0xbf; 3]);
     let mut at = 600 * COLOUR_TICKS;
@@ -550,4 +552,37 @@ fn a2600_eeprom_file_and_slot_resume_mid_byte() {
     input(&mut reloaded, end, Input::PowerOn);
     play(&mut reloaded, end + 1);
     assert_eq!(reloaded.a2600_eeprom_dirty().unwrap()[0x22], 0x35);
+}
+
+#[test]
+fn a2600_power_reapplies_cartridge_boot_banks_and_ram() {
+    let config = Config {
+        scheme: Scheme::F8Sc,
+        ..Config::default()
+    };
+    let mut system = boot(config, &alloc::vec![0xea; 8192]);
+    let initial_bank = system.a2600_cartridge().banks()[0];
+    let initial_ram = system.a2600_cartridge().ram()[0];
+    write(&mut system.machine.sys, 0x1ff8, 0, 0);
+    write(&mut system.machine.sys, 0x1000, !initial_ram, 0);
+    assert_ne!(system.a2600_cartridge().banks()[0], initial_bank);
+    assert_ne!(system.a2600_cartridge().ram()[0], initial_ram);
+    input(&mut system, 0, Input::PowerOn);
+    play(&mut system, 1);
+    assert_eq!(system.a2600_cartridge().banks()[0], initial_bank);
+    assert_eq!(system.a2600_cartridge().ram()[0], initial_ram);
+
+    let config = Config {
+        scheme: Scheme::Cv,
+        ..Config::default()
+    };
+    let mut rom = alloc::vec![0xea; 4096];
+    rom[0] = 0x15;
+    let mut system = boot(config, &rom);
+    assert_eq!(system.a2600_cartridge().ram()[0], 0x15);
+    write(&mut system.machine.sys, 0x1400, 0x38, 0);
+    assert_eq!(system.a2600_cartridge().ram()[0], 0x38);
+    input(&mut system, 0, Input::PowerOn);
+    play(&mut system, 1);
+    assert_eq!(system.a2600_cartridge().ram()[0], 0x15);
 }

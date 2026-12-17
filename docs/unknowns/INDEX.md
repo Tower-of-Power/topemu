@@ -26,7 +26,7 @@ U-1100..U-1199 are reserved for M-NES.
 
 U-1300..U-1359 are reserved for M-NGP (Neo Geo Pocket / Pocket Color, epic 350, 2026-12-17): TLCS-900/H CPU U-1300..1311, TMP95C061 peripherals U-1312..1323, system U-1324..1335, K1GE/K2GE U-1336..1345, sound U-1346..1351, cartridge flash U-1352..1355, link cable U-1356..1359.
 
-U-1400..U-1459 are reserved for M-A26, the Atari 2600 (epic #317): 6502/6507 U-1400..U-1409, TIA U-1410..U-1429, RIOT U-1430..U-1434, cartridges U-1435..U-1449, controllers and TV standards U-1450..U-1459.
+U-1400..U-1459 are reserved for M-A26, the Atari 2600 (epic #317): 6502/6507 U-1400..U-1409, TIA U-1410..U-1429, RIOT U-1430..U-1434, cartridges U-1435..U-1449 and U-1459, controllers and TV standards U-1450..U-1458.
 
 | id | system | component | one-line question | impact |
 |---|---|---|---|---|
@@ -503,6 +503,7 @@ U-1400..U-1459 are reserved for M-A26, the Atari 2600 (epic #317): 6502/6507 U-1
 | [U-1456](U-1456-mindlink-sensor-convention.md) | a2600 | MindLink | Are the Stella/z26 position range, trigger bit and handshake the real sensor values? | low — two unreleased titles |
 | [U-1457](U-1457-visible-window-autodetect-algorithm.md) | a2600 | Visible window | Decided by ADR-0020 — three-field lock, one-line tolerance and eight-field hysteresis. | medium — window jumping/cropping on every title |
 | [U-1458](U-1458-model-electrical-differences.md) | a2600 | Console models | Did four-switch/Jr. consolidation change anything electrically observable at the jacks? | low — would make model a machine config |
+| [U-1459](U-1459-a2600-cart-cv-image-padding.md) | a2600 | CV cartridge | CV images with non-power-of-two lengths: tile at original length or pad before mirroring? | low — catalogued CV images are 2048 or 4096 bytes |
 
 ## Reading notes
 
