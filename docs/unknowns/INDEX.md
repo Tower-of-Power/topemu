@@ -38,15 +38,15 @@ U-2000 through U-2009 were filed from the [SM83 CPU spec](../../crates/top-sm83/
 
 U-2400..U-2479 are reserved for M-NG, the Neo Geo AES / MVS cartridge (epic M-NG, 2026-12-17): system U-2400..2414, cartridge U-2415..2429, protection U-2430..2449, MVS U-2450..2464, audio and video U-2465..2479.
 
-U-2400 through U-2414 were filed from the [Neo Geo cartridge system spec](../../crates/top-core/src/neogeo/board.rs) (issue #836) on 2026-12-17.
+U-2400 through U-2414 were filed from the [Neo Geo cartridge system spec](../../crates/top-neogeo/src/board.rs) (issue #836) on 2026-12-17.
 
-U-2426 through U-2429 were filed from the link-cable section of the [Neo Geo MVS specification](../../crates/top-core/src/neogeo/mvs.rs) (issue #974) on 2026-12-17; they use the free numbers of the cartridge sub-range because the MVS sub-range is full and the link hardware sits on the cartridge.
+U-2426 through U-2429 were filed from the link-cable section of the [Neo Geo MVS specification](../../crates/top-neogeo/src/mvs.rs) (issue #974) on 2026-12-17; they use the free numbers of the cartridge sub-range because the MVS sub-range is full and the link hardware sits on the cartridge.
 
 U-2430 through U-2437 were filed from the [Neo Geo protection spec](../../crates/top-cart/src/neogeo/protection.rs) (issue #843) on 2026-12-17.
 
 U-2449 was filed from the oracle qualification ([`neogeo_oracle.rs`](../../crates/top-content/tests/neogeo_oracle.rs), issue #831) on 2026-12-17; it uses a free number of the protection range.
 
-U-2450 through U-2464 were filed from the Neo Geo MVS specification ([`mvs.rs`](../../crates/top-core/src/neogeo/mvs.rs), [`rtc.rs`](../../crates/top-core/src/neogeo/rtc.rs), [`card.rs`](../../crates/top-core/src/neogeo/card.rs), [`slots.rs`](../../crates/top-core/src/neogeo/slots.rs); issue #845) on 2026-12-17.
+U-2450 through U-2464 were filed from the Neo Geo MVS specification ([`mvs.rs`](../../crates/top-neogeo/src/mvs.rs), [`rtc.rs`](../../crates/top-neogeo/src/rtc.rs), [`card.rs`](../../crates/top-neogeo/src/card.rs), [`slots.rs`](../../crates/top-neogeo/src/slots.rs); issue #845) on 2026-12-17.
 
 | id | system | component | one-line question | impact |
 |---|---|---|---|---|

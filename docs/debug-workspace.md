@@ -134,6 +134,51 @@ standard) divided by AUDF plus one and by the shifts in one cycle. A noise
 setting repeats at that rate and has no single note, so the page shows no note
 name for it.
 
+**Edit, freeze and search.** Pause, then open **Edit & freeze** or **Search**. The editable
+storage is the 128 bytes of RIOT RAM and the cartridge's RAM, when it has any. A bus write
+resolves to RIOT RAM only. The TIA, the RIOT registers and the cartridge window are ports,
+and are refused. A register poke needs a stop on an instruction (a breakpoint, a step or a
+run to cursor): after a read or write stop the CPU is inside the instruction and refuses. A
+poke of `PC` redirects the instruction about to run. Edits mark the session as modified,
+end a recording and leave the cold-boot timeline, so no integrity claim can follow. A
+freeze puts its bytes back at the start of each field. A session with a freeze does not
+run ahead.
+
+**Last writer and the TIA write shadow.** **Track last writer** observes every run and
+keeps, for each byte of RIOT RAM and each TIA register, the instruction that wrote it last.
+The memory view **TIA write shadow** shows the last value written to each of the 64
+registers since tracking began, and **RIOT registers** shows the eight RIOT registers
+without side effects.
+
+**Trace.** **Trace** records each instruction the 6507 starts: the edge, the address, its
+bytes and, when asked, the registers it sees (`A X Y S P`). An instruction appears once it
+has all its bytes, so a stop inside one leaves it out until the run goes on. The ring keeps
+the newest entries up to its capacity, and the counters say how many it evicted.
+
+**Code / data.** The logger keeps one flag set for each byte of the cartridge ROM image
+(every bank, in image order), the cartridge RAM and the 128 bytes of RIOT RAM. The core
+resolves each bus cycle to its byte through the live bank mapping, so a byte carries the same
+flags whichever window of the address space the program used to reach it, and a bank the
+program never ran stays unclassified. An opcode byte is `C`, the operand bytes `O`, a data
+or stack read `R` and a data or stack write `W`. A write over a RAM byte that already ran
+as code is `M` and counts in the modified-code total. The dummy cycles of the 6502 (the read
+after an implied opcode, an indexed read that crosses a page, the first write of a
+read-modify-write) are not logged. A cartridge whose data is no plain image offset (the
+Supercharger, the DPC chip, the 4A50 and the ARM boards) leaves no flag in the ROM or
+cartridge RAM views.
+
+**Profiler.** The profiler charges each instruction the master ticks from its start to the
+start of the next one (135 ticks a CPU cycle), so a `WSYNC` hold charges the instruction that
+strobed it. A row is an address and the ROM bank it ran from. `JSR` and `BRK` open a routine
+and `RTS` and `RTI` close one. Self time excludes callees and inclusive time counts every
+active frame. A routine entered by `JMP` stays in the one that jumped. A tilde marks costs
+the profiler inferred, for example before the first call it saw. An instruction is charged
+when its successor starts, so the one a stop interrupted waits for the next run.
+
+All three observe every run while they are on, and stopping one discards what it
+collected. They never change the machine: a collected run ends at the same state as one with
+nothing armed.
+
 **Event viewer.** The **Events** tool plots every access to the TIA, to the RIOT's
 I/O ports and timer, and to a cartridge hotspot on a grid of colour clocks by
 lines over a field. Select **Start capture**, then run or step the game. Capture is

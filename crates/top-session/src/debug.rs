@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 
 pub(crate) mod a2600;
+pub(crate) mod a2600_cdl;
+pub(crate) mod a2600_collect;
 mod a2600_condition;
+pub(crate) mod a2600_edit;
 pub(crate) mod a2600_events;
+mod a2600_profiler;
 mod access_observer;
 mod audio;
 mod bus_irq;

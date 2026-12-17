@@ -574,6 +574,8 @@ impl TraceCpuMask {
     pub const M68K: Self = Self(1 << 0);
     pub const Z80: Self = Self(1 << 1);
     pub const TLCS900H: Self = Self(1 << 2);
+    /// The Atari 2600's 6507.
+    pub const M6507: Self = Self(1 << 3);
     /// The two CPU families traced on stand-alone Mega Drive.
     pub const BOTH: Self = Self(Self::M68K.0 | Self::Z80.0);
 
@@ -699,6 +701,14 @@ pub enum TraceRegisters {
         /// Status register, including the register-file pointer in bits 9:8.
         sr: u16,
         f_alt: u8,
+    },
+    /// The 6502 family's registers as an instruction starts. `PC` is the entry's own.
+    Mos6502 {
+        a: u8,
+        x: u8,
+        y: u8,
+        s: u8,
+        p: u8,
     },
 }
 
@@ -1317,6 +1327,17 @@ pub trait Probe {
         None
     }
 
+    /// The physical views the editor, the freezes and the search accept, in the order the
+    /// desktop lists them. The default is the Mega Drive family's writable storage, the
+    /// spaces numbered 3 to 8 that exist.
+    fn editable_spaces(&self) -> Vec<AddressSpace> {
+        self.address_spaces()
+            .iter()
+            .map(|&(id, _)| id)
+            .filter(|id| (3..=8).contains(&id.0) && self.memory_len(*id).is_some())
+            .collect()
+    }
+
     /// Sample a writable physical range on native stand-alone MD. A
     /// successful start replaces the previous search and enables refinement.
     ///
@@ -1685,6 +1706,30 @@ pub trait Probe {
     /// # Errors
     /// Returns `Unsupported` on other probes or `Unavailable` when profiling is disabled.
     fn clear_ngp_profiler(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// Whether this probe supports Atari 2600 profiling and whether it is enabled.
+    fn a2600_profiler_enabled(&self) -> Option<bool> {
+        None
+    }
+    /// Enable or disable the 6507 profiler. Disabling releases the capture.
+    /// # Errors
+    /// Returns `Unsupported` on other probes or `Refused` in integrity mode.
+    fn set_a2600_profiler(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// Read the retained 6507 profiling totals and bounded tables.
+    /// # Errors
+    /// Returns `Unsupported` on other probes, `Refused` in integrity mode or
+    /// `Unavailable` when profiling is disabled.
+    fn a2600_profiler_view(&self) -> Result<A2600ProfilerView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// Clear totals and start a new capture epoch.
+    /// # Errors
+    /// Returns `Unsupported` on other probes, `Refused` in integrity mode or
+    /// `Unavailable` when profiling is disabled.
+    fn clear_a2600_profiler(&mut self) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
     /// Clear totals and start a new capture epoch.

@@ -35,8 +35,10 @@
 //! The session passes every armed run through one non-generic observer,
 //! [`A2600SharedObserver`], so that the scheduler has one more instantiation and no
 //! more. With nothing armed the session runs `Play` as before. The observer holds
-//! rules and the step, and, while the event viewer's capture is on, one collector
-//! per pass ([`super::a2600_events`]). Capture counts as armed. The observer never
+//! rules and the step, and, while they are on, the last-writer journal, the
+//! collectors of [`super::a2600_collect`] (trace, code/data logger, profiler) and the
+//! event viewer's collector, one per pass ([`super::a2600_events`]). Capture counts as
+//! armed. It never
 //! alters emulation.
 //!
 //! # Unknowns
@@ -46,11 +48,11 @@
 //! (before the 13-bit decode), and `Instruction` stops report the program counter
 //! as fetched.
 
-use alloc::{collections::BTreeMap, collections::VecDeque, vec::Vec};
+use alloc::{boxed::Box, collections::BTreeMap, collections::VecDeque, vec::Vec};
 use core::num::NonZeroU32;
 use top_core::{
-    CycleKind, Flow, Inspect, Observer, ProbeEvent, Rewind, RuleMatch, StopRequest, StopSite,
-    System, TableKind,
+    CycleBacking, CycleKind, CycleRole, Flow, Inspect, Observer, ProbeEvent, Rewind, RuleMatch,
+    StopRequest, StopSite, System, TableKind,
     a2600::{A2600, COLOUR_TICKS, LINE_CLOCKS},
 };
 use top_host_api::{
@@ -60,7 +62,9 @@ use top_host_api::{
 };
 use top_probe::mos6502::{self, Flow as Transfer};
 
+use super::a2600_collect::{self as collect, Collected, Collector};
 use super::a2600_condition::{self as condition, Condition};
+use super::a2600_edit::{Edit, WriteJournal};
 use super::a2600_events::{self as events, Capture, Log, Pins, Seed};
 use super::{DEBUG_PAUSE, FIELD_PAUSE, PauseHandle, STEP_FIELDS, field_stop};
 
@@ -76,6 +80,11 @@ pub const RAM: AddressSpace = AddressSpace(1);
 pub const ROM: AddressSpace = AddressSpace(2);
 /// The cartridge's RAM, in bank order.
 pub const CART_RAM: AddressSpace = AddressSpace(3);
+/// The TIA write shadow: the last value written to each of the 64 write registers
+/// since last-writer tracking began. Unavailable while tracking is off.
+pub const TIA_WRITES: AddressSpace = AddressSpace(4);
+/// The RIOT registers, `$0280..=$0287`, read without side effects.
+pub const RIOT: AddressSpace = AddressSpace(5);
 
 const BUS_MASK: u32 = 0x1fff;
 /// The kind byte of a power input in a `HostInput` event.
@@ -148,6 +157,13 @@ pub(crate) struct A2600SharedObserver {
     returned: bool,
     /// The event collector of the pass in flight, while capture is on.
     capture: Option<Capture>,
+    /// The instruction the machine is executing, as the last `Insn` event named it.
+    /// `None` after an unobserved stretch, which the debugger detects at a run's start.
+    pub(crate) pc: Option<u32>,
+    /// Write cycles of the run, while last-writer tracking is on.
+    pub(crate) writes: Option<WriteJournal>,
+    /// The trace, the Code/Data Logger and the profiler, while any is on.
+    pub(crate) collect: Option<Box<Collector>>,
 }
 
 /// A write to the TIA register `register`, as the bus decodes it.
@@ -184,6 +200,24 @@ fn instruction_hit(selector: &RuleSelector, pc: u32) -> Option<StopDetail> {
 impl Observer for A2600SharedObserver {
     type Reason = Vec<RuleMatch<StopDetail>>;
     const ENABLED: bool = true;
+    const CPU_REGISTERS: bool = true;
+    const CYCLE_BACKING: bool = true;
+
+    fn wants_backing(&self) -> bool {
+        self.collect.is_some()
+    }
+
+    fn cpu_registers(&mut self, _: u8, _: u32, registers: [u16; 6]) {
+        if let Some(collector) = &mut self.collect {
+            collector.registers(registers);
+        }
+    }
+
+    fn cycle_backing(&mut self, _: u8, role: CycleRole, backing: Option<CycleBacking>) {
+        if let Some(collector) = &mut self.collect {
+            collector.note(role, backing);
+        }
+    }
 
     fn event(&mut self, _: u8, event: &top_core::Event) {
         // A power input restarts the TIA's beam. The kind byte is the board's
@@ -205,6 +239,10 @@ impl Observer for A2600SharedObserver {
         let mut matches = Vec::new();
         match *event {
             ProbeEvent::Insn { pc, at, .. } => {
+                self.pc = Some(pc);
+                if let Some(collector) = &mut self.collect {
+                    collector.insn(pc, at);
+                }
                 for (&rule_id, rule) in &self.rules {
                     if self.muted.contains(&rule_id) {
                         continue;
@@ -230,10 +268,17 @@ impl Observer for A2600SharedObserver {
                 }
             }
             ProbeEvent::After {
-                addr, data, kind, ..
+                addr,
+                data,
+                kind,
+                at: edge,
+                ..
             } => {
                 let byte = u8::try_from(data & 0xff).expect("masked");
                 let bus = mirror(addr);
+                if let Some(collector) = &mut self.collect {
+                    collector.cycle(kind, byte);
+                }
                 match kind {
                     CycleKind::Fetch => {
                         if matches!(
@@ -249,6 +294,9 @@ impl Observer for A2600SharedObserver {
                     }
                     CycleKind::Read | CycleKind::Write => {
                         let write = kind == CycleKind::Write;
+                        if write && let Some(journal) = &mut self.writes {
+                            journal.record(self.pc, bus, byte, edge);
+                        }
                         for (&rule_id, rule) in &self.rules {
                             let RuleSelector::Access {
                                 space,
@@ -315,16 +363,40 @@ impl Observer for A2600SharedObserver {
     }
 }
 
-impl Rewind for A2600SharedObserver {
-    type Mark = (bool, Option<events::Mark>);
+/// What a withdrawn pass must restore: the step-out latch, the running instruction and
+/// the length of the write journal.
+#[derive(Clone, Copy)]
+pub(crate) struct Snapshot {
+    returned: bool,
+    pc: Option<u32>,
+    writes: usize,
+    collect: Option<collect::Snapshot>,
+    events: Option<events::Mark>,
+}
 
-    fn mark(&mut self) -> Self::Mark {
-        (self.returned, self.capture.as_ref().map(Capture::mark))
+impl Rewind for A2600SharedObserver {
+    type Mark = Snapshot;
+
+    fn mark(&mut self) -> Snapshot {
+        Snapshot {
+            returned: self.returned,
+            pc: self.pc,
+            writes: self.writes.as_ref().map_or(0, WriteJournal::mark),
+            collect: self.collect.as_ref().map(|collector| collector.mark()),
+            events: self.capture.as_ref().map(Capture::mark),
+        }
     }
 
-    fn rewind(&mut self, (returned, capture): &Self::Mark) {
-        self.returned = *returned;
-        if let (Some(capture), Some(mark)) = (&mut self.capture, capture) {
+    fn rewind(&mut self, mark: &Snapshot) {
+        self.returned = mark.returned;
+        self.pc = mark.pc;
+        if let Some(journal) = &mut self.writes {
+            journal.rewind(mark.writes);
+        }
+        if let (Some(collector), Some(snapshot)) = (&mut self.collect, &mark.collect) {
+            collector.rewind(snapshot);
+        }
+        if let (Some(capture), Some(mark)) = (&mut self.capture, &mark.events) {
             capture.rewind(mark);
         }
     }
@@ -357,6 +429,13 @@ pub(crate) struct A2600Debugger {
     events_on: bool,
     /// The history epoch the next [`Log`] gets.
     epoch: u64,
+    /// Edits, freezes, search and the last-writer table.
+    pub(crate) edit: Edit,
+    /// The trace ring, the profiler totals and the logger's epoch.
+    pub(crate) collected: Collected,
+    /// The cut at which the last observed run ended. A run that starts elsewhere
+    /// followed unobserved execution, so the observer's instruction is stale.
+    observed_until: Option<Time>,
 }
 
 impl A2600Debugger {
@@ -371,6 +450,9 @@ impl A2600Debugger {
             events: Log::new(1),
             events_on: false,
             epoch: 1,
+            edit: Edit::default(),
+            collected: Collected::default(),
+            observed_until: None,
         }
     }
 
@@ -386,9 +468,13 @@ impl A2600Debugger {
         self.pause.update(FIELD_PAUSE, false)
     }
 
-    /// A rule or a step is armed, so the next run takes the observed path.
+    /// A rule, a step or a collector is armed, so the next run takes the observed path.
     pub(crate) fn armed(&self) -> bool {
-        self.exec.obs.step.is_some() || !self.exec.obs.rules.is_empty() || self.events_on
+        self.exec.obs.step.is_some()
+            || !self.exec.obs.rules.is_empty()
+            || self.exec.obs.writes.is_some()
+            || self.exec.obs.collect.is_some()
+            || self.events_on
     }
 
     /// Whether the event viewer's capture is on.
@@ -456,6 +542,39 @@ impl A2600Debugger {
         }
     }
 
+    /// Turn last-writer tracking on or off.
+    pub(crate) fn set_tracking(&mut self, enabled: bool, cut: Time) {
+        self.edit.set_tracking(enabled, cut);
+        self.exec.obs.writes = enabled.then(WriteJournal::default);
+        self.observed_until = None;
+    }
+
+    /// Prepare an observed run that starts at `from`.
+    pub(crate) fn begin_run(&mut self, from: Time) {
+        let continuous = self.observed_until == Some(from);
+        if !continuous {
+            self.exec.obs.pc = None;
+        }
+        self.collected.begin(&mut self.exec.obs, continuous);
+        if let Some(journal) = &mut self.exec.obs.writes {
+            journal.clear();
+        }
+    }
+
+    /// Account an observed run that ended at `cut`. A pass the machine kept folds its
+    /// writes into the last-writer table. Any other pass leaves nothing behind.
+    pub(crate) fn end_run(&mut self, cut: Time, kept: bool) {
+        self.observed_until = kept.then_some(cut);
+        self.collected.end(&mut self.exec.obs, cut, kept);
+        if let Some(journal) = &mut self.exec.obs.writes {
+            if kept {
+                self.edit.fold(journal, cut);
+            } else {
+                journal.clear();
+            }
+        }
+    }
+
     /// The field that ended at `end` is complete.
     pub(crate) fn finish_event_field(&mut self, info: &top_core::av::FieldInfo) {
         if self.events_on {
@@ -464,12 +583,23 @@ impl A2600Debugger {
         }
     }
 
+    /// A debugger edit changed the machine. A step in flight and the resume keys no
+    /// longer describe it.
+    pub(crate) fn mutated(&mut self) {
+        self.cancel_step();
+        self.exec.invalidate_history();
+        self.observed_until = None;
+    }
+
     /// The accepted event history changed outside this debugger: a load, a rewind
     /// or a reset. History and hit logs start afresh, and the rules stay.
-    pub(crate) fn timeline_changed(&mut self) {
+    pub(crate) fn timeline_changed(&mut self, cut: Time) {
+        self.edit.timeline_changed(cut);
         if self.events_on {
             self.restart_events();
         }
+        self.collected.timeline_changed(&mut self.exec.obs);
+        self.observed_until = None;
         self.exec.invalidate_history();
         self.cancel_step();
         self.hits.clear();
@@ -484,6 +614,10 @@ impl A2600Debugger {
     pub(crate) fn clear(&mut self) {
         self.set_events(false);
         self.cancel_step();
+        self.edit.clear();
+        self.collected.clear(&mut self.exec.obs);
+        self.exec.obs.writes = None;
+        self.observed_until = None;
         self.exec.obs.rules.clear();
         self.conditional.clear();
         self.exec.obs.muted.clear();

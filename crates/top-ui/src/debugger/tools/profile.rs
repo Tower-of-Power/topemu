@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Per-CPU emulated time, independent of host performance counters.
 use egui::{ScrollArea, TextStyle, Ui};
-use top_host_api::{DebugCpu, MdProfilerView, ProfileAddress, ProfileLoss, SourceId};
+use top_host_api::{
+    A2600ProfilerView, DebugCpu, MdProfilerView, ProfileAddress, ProfileCpu, ProfileLoss, SourceId,
+};
 
 fn location(address: ProfileAddress) -> String {
     match address.bank {
@@ -37,6 +39,24 @@ pub(super) fn show(ui: &mut Ui, cpu: &DebugCpu, view: &MdProfilerView, hot: &mut
         data.total.executions, data.total.ticks, data.resets, view.gaps
     ));
     ui.weak("Ticks include instruction waits. The two CPUs can overlap.");
+    table(ui, cpu, data, hot);
+}
+
+/// The Atari 2600's one CPU. A row with a bank is a cartridge ROM bank.
+pub(super) fn show_a2600(ui: &mut Ui, cpu: &DebugCpu, view: &A2600ProfilerView, hot: &mut bool) {
+    let data = &view.m6507;
+    ui.heading(format!("{} profile", cpu.name));
+    ui.label(format!(
+        "{} instructions · {} master ticks · {} gaps",
+        data.total.executions, data.total.ticks, view.gaps
+    ));
+    ui.weak(
+        "135 ticks are one CPU cycle. Ticks include WSYNC holds, which charge the instruction that strobed it.",
+    );
+    table(ui, cpu, data, hot);
+}
+
+fn table(ui: &mut Ui, cpu: &DebugCpu, data: &ProfileCpu, hot: &mut bool) {
     coverage(ui, &data.loss);
     ui.horizontal(|ui| {
         ui.selectable_value(hot, false, "Functions");

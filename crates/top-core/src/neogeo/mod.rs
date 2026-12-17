@@ -1,16 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Neo Geo cartridge systems: the AES home console and the MVS arcade boards.
+//! Neo Geo AES/MVS composition boundary (ADR-0021).
 //!
-//! Only specifications exist so far (M-NG). [`board`] is S-NG-SYS (#836): the
-//! 68000 and Z80 buses, system registers, interrupts, clocks and firmware
-//! roles. S-NG-MVS (#845) is split over [`mvs`] (DIPs, coins, test and
-//! service, backup RAM, controller select and peripherals), [`rtc`] (the
-//! uPD4990A calendar), [`card`] (the 2 KiB memory card) and [`slots`] (slot
-//! switching, LED displays and marquee). The cartridge board and the
-//! composition arrive in later cuts.
+//! Board devices live in `top-neogeo`. Keep the system integration here
+//! so the family crate can be built and tested independently.
 
-pub mod board;
-pub mod card;
-pub mod mvs;
-pub mod rtc;
-pub mod slots;
+pub use top_neogeo::{board, card, mvs, rtc, slots};
