@@ -52,12 +52,14 @@ use crate::{
     system::stopped,
 };
 
+mod launch;
 mod palette_data;
 mod present;
 #[cfg(test)]
 mod tests;
 mod timeline;
 
+pub use launch::{A2600Facts, a2600_settings};
 use present::{AutoCrop, Grid, Phosphor, Picture, WIDTH};
 pub use present::{Crop, Layout, Persistence, Window};
 
@@ -67,6 +69,21 @@ pub const A2600_WINDOW_KEY: &str = "a2600_window";
 pub const A2600_PHOSPHOR_KEY: &str = "a2600_phosphor";
 pub const A2600_ASPECT_KEY: &str = "a2600_aspect";
 pub const A2600_RUN_AHEAD_KEY: &str = "a2600_run_ahead";
+/// Stable device codes of the jacks, as `PortSet::device` reports them.
+pub const A2600_JOYSTICK: u32 = 1;
+pub const A2600_PADDLES: u32 = 2;
+pub const A2600_DRIVING: u32 = 3;
+pub const A2600_KEYPAD: u32 = 4;
+pub const A2600_BOOSTER_GRIP: u32 = 5;
+pub const A2600_MEGA_DRIVE_PAD: u32 = 6;
+pub const A2600_JOYSTICK_2B: u32 = 7;
+/// The device in each jack. Live: a change is a timestamped attach.
+pub const A2600_PORT_KEYS: [&str; 2] = ["a2600_port_1", "a2600_port_2"];
+/// The television standard of the console, or `auto` for the catalogue's.
+/// Read at power-on only.
+pub const A2600_STANDARD_KEY: &str = "a2600_standard";
+/// How undefined power-on bank selection is chosen. Read at power-on only.
+pub const A2600_POWER_ON_KEY: &str = "a2600_power_on";
 
 /// The cut convention recorded in movies and the netplay handshake for the
 /// first-detected-boundary rule (ADR-0020, "Amendment to ADR-0005 §2.1").
@@ -90,20 +107,60 @@ const CLAIM_CHEATS: &str =
 const CLAIM_REVISION: &str = "Only the stock TIA revision can claim Hardcore, Ranked or Verify.";
 const CLAIM_BOOT_BANKS: &str = "Seeded boot banks randomise cartridge state and are refused under Hardcore, Ranked and Verify.";
 
-/// Devices a jack can host, in menu order. The device ids are the stable
-/// controller codes carried by host events and movies.
-const DEVICES: [(Controller, &str); 10] = [
-    (Controller::Disconnected, "Nothing"),
-    (Controller::Joystick, "Joystick"),
-    (Controller::Paddles, "Paddles"),
-    (Controller::Driving, "Driving controller"),
-    (Controller::Keypad, "Keypad"),
-    (Controller::BoosterGrip, "Booster Grip"),
-    (Controller::SegaPad, "Mega Drive pad"),
-    (Controller::Joy2BPlus, "Joystick 2B+"),
-    (Controller::SaveKey, "SaveKey"),
-    (Controller::AtariVox, "AtariVox"),
+/// Devices a jack can host, in menu order: the stable controller code, the
+/// option value a host stores and the label it shows.
+const DEVICES: [(Controller, &str, &str); 10] = [
+    (Controller::Disconnected, "none", "Nothing"),
+    (Controller::Joystick, "joystick", "Joystick"),
+    (Controller::Paddles, "paddles", "Paddles"),
+    (Controller::Driving, "driving", "Driving controller"),
+    (Controller::Keypad, "keypad", "Keypad"),
+    (Controller::BoosterGrip, "booster-grip", "Booster Grip"),
+    (Controller::SegaPad, "mega-drive-pad", "Mega Drive pad"),
+    (Controller::Joy2BPlus, "joystick-2b", "Joystick 2B+"),
+    (Controller::SaveKey, "savekey", "SaveKey"),
+    (Controller::AtariVox, "atarivox", "AtariVox"),
 ];
+
+/// The controller a stored `a2600_port_*` option value names.
+#[must_use]
+pub fn a2600_controller_choice(value: &str) -> Option<Controller> {
+    DEVICES
+        .iter()
+        .find(|&&(_, key, _)| key == value)
+        .map(|&(controller, ..)| controller)
+}
+
+/// The option value of a controller, as `a2600_port_*` stores it.
+#[must_use]
+pub fn a2600_controller_value(controller: Controller) -> Option<&'static str> {
+    DEVICES
+        .iter()
+        .find(|&&(candidate, ..)| candidate == controller)
+        .map(|&(_, key, _)| key)
+}
+
+fn port_choice(key: &str, value: &str) -> Option<(u32, u32)> {
+    let port = A2600_PORT_KEYS.iter().position(|&k| k == key)?;
+    let controller = a2600_controller_choice(value)?;
+    Some((u32::try_from(port).ok()?, u32::from(controller.code())))
+}
+
+/// The console switches as the machine reads them at a cut.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[allow(clippy::struct_excessive_bools)] // Five independent switches.
+pub struct ConsoleSwitches {
+    /// Game Reset is held down.
+    pub reset: bool,
+    /// Select is held down.
+    pub select: bool,
+    /// TV Type is Color. On a SECAM console the switch has no effect.
+    pub colour: bool,
+    /// Left and right difficulty: true is position A.
+    pub difficulty_a: [bool; 2],
+    /// Whether the TV Type switch changes anything on this console.
+    pub colour_wired: bool,
+}
 
 const fn is_eeprom(controller: Controller) -> bool {
     matches!(controller, Controller::SaveKey | Controller::AtariVox)
@@ -334,6 +391,10 @@ pub struct A2600Session {
     port_movie: Option<PortMovie>,
     claim: Option<IntegrityClaim>,
     cold_boot_invalidated: bool,
+    /// Devices after an attach queued at this edge. The machine applies the
+    /// attach when it runs, but a sample queued behind it must already be for
+    /// the new device.
+    pending_attach: Option<(u64, [Controller; 2])>,
     cheats_active: bool,
     cheats: top_cheats::Patches,
     option_categories: Vec<OptionCategory>,
@@ -371,10 +432,10 @@ impl A2600Session {
         for (port, list) in devices.iter_mut().enumerate() {
             *list = DEVICES
                 .iter()
-                .filter(|(controller, _)| {
+                .filter(|(controller, ..)| {
                     !is_eeprom(*controller) || (port == 1 && settings.config.has_eeprom_slot())
                 })
-                .map(|&(controller, label)| PortDevice {
+                .map(|&(controller, _, label)| PortDevice {
                     id: u32::from(controller.code()),
                     label: label.into(),
                 })
@@ -407,6 +468,7 @@ impl A2600Session {
             port_movie: None,
             claim: None,
             cold_boot_invalidated: false,
+            pending_attach: None,
             cheats_active: settings.patched_rom,
             cheats: top_cheats::Patches::new(),
             option_categories,
@@ -455,7 +517,23 @@ impl A2600Session {
     /// The controllers plugged in at the current cut.
     #[must_use]
     pub fn controllers(&self) -> [Controller; 2] {
-        self.system.a2600_controllers()
+        match self.pending_attach {
+            Some((edge, controllers)) if edge == self.system.cut().edge => controllers,
+            _ => self.system.a2600_controllers(),
+        }
+    }
+
+    /// The console switches at the current cut.
+    #[must_use]
+    pub fn console_switches(&self) -> ConsoleSwitches {
+        let pins = self.system.a2600_switch_pins();
+        ConsoleSwitches {
+            reset: pins & 0x01 == 0,
+            select: pins & 0x02 == 0,
+            colour: pins & 0x08 != 0,
+            difficulty_a: [pins & 0x40 != 0, pins & 0x80 != 0],
+            colour_wired: self.settings.config.standard != VideoStandard::Secam,
+        }
     }
 
     /// The window the next picture will show.
@@ -742,6 +820,7 @@ impl A2600Session {
 
     /// A timeline change the picture and the votes cannot follow.
     pub(crate) fn restored_timeline(&mut self) {
+        self.pending_attach = None;
         self.digests = None;
         self.shown.info = None;
         self.speculative = false;
@@ -914,6 +993,13 @@ impl A2600Session {
                     _ => return Err(EventError::Unsupported),
                 };
             }
+            key if A2600_PORT_KEYS.contains(&key) => {
+                let (port, device) = port_choice(key, value).ok_or(EventError::Unsupported)?;
+                return PortSet::set_device(self, port, device).map_err(|error| match error {
+                    ControlError::Refused => EventError::Full,
+                    _ => EventError::Unsupported,
+                });
+            }
             A2600_RUN_AHEAD_KEY => {
                 if self.claim.is_some() {
                     return Err(EventError::Refused);
@@ -1025,7 +1111,17 @@ impl av::AudioSink for OutputAudio<'_> {
     }
 }
 
+/// The options of a running session: the live display rows and the two jacks.
 fn option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
+    a2600_option_schema(false)
+}
+
+/// The Atari 2600 option schema. A session offers the display rows. A desktop
+/// host asks for all of them: the display rows, the two jacks, run-ahead and
+/// the rows that are read when the console powers on.
+#[must_use]
+#[allow(clippy::too_many_lines)] // One table of rows, display then host.
+pub fn a2600_option_schema(host: bool) -> (Vec<OptionCategory>, Vec<OptionDef>) {
     let values = |list: &[(&str, &str)]| {
         list.iter()
             .map(|&(key, label)| OptionValue {
@@ -1034,71 +1130,172 @@ fn option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
             })
             .collect::<Vec<_>>()
     };
-    let def = |key: &str, label: &str, description: &str, list: &[(&str, &str)], default: &str| {
+    let def = |area: &str,
+               key: &str,
+               label: &str,
+               description: &str,
+               list: &[(&str, &str)],
+               default: &str| {
         OptionDef {
             key: key.into(),
             label: label.into(),
             description: description.into(),
-            category: Some(CONSOLE_AREA.into()),
+            category: Some(area.into()),
             values: values(list),
             default: default.into(),
             takes_effect_on_load: false,
             enhancement: Some(EnhancementClass::FinalPresentation),
         }
     };
-    (
-        vec![OptionCategory {
-            key: CONSOLE_AREA.into(),
-            label: "Atari 2600 Display".into(),
-            description:
-                "Palette, visible window, phosphor and aspect. None of them changes the machine."
-                    .into(),
-        }],
-        vec![
-            def(
-                A2600_PALETTE_KEY,
-                "Palette",
-                "Colour table used to show the TIA's colour codes.",
-                &[
-                    ("auto", "Console standard"),
-                    ("ntsc", "NTSC"),
-                    ("pal", "PAL"),
-                    ("secam", "SECAM"),
-                ],
-                "auto",
-            ),
-            def(
-                A2600_WINDOW_KEY,
-                "Visible window",
-                "Which scan lines the picture shows. Auto uses the catalogue crop, then the picture's own extent.",
-                &[
-                    ("auto", "Automatic"),
-                    ("layout-60", "60 Hz layout"),
-                    ("layout-50", "50 Hz layout"),
-                ],
-                "auto",
-            ),
-            def(
-                A2600_PHOSPHOR_KEY,
-                "Phosphor persistence",
-                "Blend the previous picture into the next one, as a television does.",
-                &[
-                    ("off", "Off"),
-                    ("low", "Low"),
-                    ("medium", "Medium"),
-                    ("high", "High"),
-                ],
-                "off",
-            ),
-            def(
-                A2600_ASPECT_KEY,
-                "Aspect ratio",
-                "Television 4:3, or the picture's own square pixels.",
-                &[("tv", "4:3"), ("square", "Square pixels")],
-                "tv",
-            ),
-        ],
-    )
+    let display =
+        |key: &str, label: &str, description: &str, list: &[(&str, &str)], default: &str| {
+            def(CONSOLE_AREA, key, label, description, list, default)
+        };
+    let mut categories = vec![OptionCategory {
+        key: CONSOLE_AREA.into(),
+        label: "Display".into(),
+        description:
+            "Atari 2600 palette, visible window, phosphor and aspect. None of them changes the machine.".into(),
+    }];
+    let mut defs = vec![
+        display(
+            A2600_PALETTE_KEY,
+            "Palette",
+            "Color table used to show the TIA's color codes.",
+            &[
+                ("auto", "Console standard"),
+                ("ntsc", "NTSC"),
+                ("pal", "PAL"),
+                ("secam", "SECAM"),
+            ],
+            "auto",
+        ),
+        display(
+            A2600_WINDOW_KEY,
+            "Visible window",
+            "Which scan lines the picture shows. Auto uses the catalogue crop, then the picture's own extent.",
+            &[
+                ("auto", "Automatic"),
+                ("layout-60", "60 Hz layout"),
+                ("layout-50", "50 Hz layout"),
+            ],
+            "auto",
+        ),
+        display(
+            A2600_PHOSPHOR_KEY,
+            "Phosphor persistence",
+            "Blend the previous picture into the next one, as a television does.",
+            &[
+                ("off", "Off"),
+                ("low", "Low"),
+                ("medium", "Medium"),
+                ("high", "High"),
+            ],
+            "off",
+        ),
+        display(
+            A2600_ASPECT_KEY,
+            "Aspect ratio",
+            "Television 4:3, or the picture's own square pixels.",
+            &[("tv", "4:3"), ("square", "Square pixels")],
+            "tv",
+        ),
+    ];
+    if host {
+        let jacks: Vec<(&str, &str)> = DEVICES
+            .iter()
+            .map(|&(_, key, label)| (key, label))
+            .collect();
+        categories.push(OptionCategory {
+            key: "input".into(),
+            label: "Controllers".into(),
+            description: "What is plugged into each jack.".into(),
+        });
+        for (port, key) in A2600_PORT_KEYS.into_iter().enumerate() {
+            let mut row = def(
+                "input",
+                key,
+                if port == 0 { "Left jack" } else { "Right jack" },
+                "Choose what is plugged into this jack. The change applies at once.",
+                &jacks,
+                "joystick",
+            );
+            row.enhancement = None;
+            defs.push(row);
+        }
+    }
+    if host {
+        categories.push(OptionCategory {
+            key: "a2600_console".into(),
+            label: "Console".into(),
+            description: "Atari 2600: how the console runs and how it powers on. A power-on choice applies the next time the game starts."
+                .into(),
+        });
+        let mut run_ahead = def(
+            "a2600_console",
+            A2600_RUN_AHEAD_KEY,
+            "Run-ahead",
+            "Show the picture a field or two ahead of the controls, to hide input delay. It costs the same processing time again for each field. Refused under Hardcore, Ranked and Verify.",
+            &[("0", "Off"), ("1", "1 field"), ("2", "2 fields")],
+            "0",
+        );
+        run_ahead.enhancement = Some(EnhancementClass::Configuration);
+        defs.push(run_ahead);
+    }
+    if host {
+        let launch_row =
+            |key: &str, label: &str, description: &str, list: &[(&str, &str)], default: &str| {
+                let mut row = def("a2600_console", key, label, description, list, default);
+                row.takes_effect_on_load = true;
+                row.enhancement = Some(EnhancementClass::Configuration);
+                row
+            };
+        let mut standard = launch_row(
+            A2600_STANDARD_KEY,
+            "TV standard",
+            "Auto uses the standard the catalogue records for the game, and NTSC for a game it does not know. Forcing another standard changes the machine and is refused under Hardcore, Ranked and Verify.",
+            &[
+                ("auto", "Auto"),
+                ("ntsc", "NTSC"),
+                ("pal", "PAL"),
+                ("secam", "SECAM"),
+            ],
+            "auto",
+        );
+        standard.enhancement = Some(EnhancementClass::MachineAltering);
+        defs.push(standard);
+        defs.push(launch_row(
+            "a2600_tv_type",
+            "TV type switch",
+            "The TV type switch (Color or B&W) at power-on. SECAM consoles ignore it.",
+            &[("colour", "Color"), ("bw", "B&W")],
+            "colour",
+        ));
+        defs.push(launch_row(
+            "a2600_difficulty_left",
+            "Left difficulty",
+            "The left difficulty switch at power-on. B (Amateur) is how a console ships.",
+            &[("a", "A (Pro)"), ("b", "B (Amateur)")],
+            "b",
+        ));
+        defs.push(launch_row(
+            "a2600_difficulty_right",
+            "Right difficulty",
+            "The right difficulty switch at power-on. B (Amateur) is how a console ships.",
+            &[("a", "A (Pro)"), ("b", "B (Amateur)")],
+            "b",
+        ));
+        let mut power_on = launch_row(
+            A2600_POWER_ON_KEY,
+            "Power-on cartridge state",
+            "Documented starts every cartridge on the bank its hardware selects. Randomised picks the bank from the session seed, as a real cartridge may power up, and is refused under Hardcore, Ranked and Verify.",
+            &[("documented", "Documented"), ("seeded", "Randomised")],
+            "documented",
+        );
+        power_on.enhancement = Some(EnhancementClass::MachineAltering);
+        defs.push(power_on);
+    }
+    (categories, defs)
 }
 
 impl CoreSession for A2600Session {
@@ -1161,6 +1358,19 @@ impl CoreSession for A2600Session {
             kind: ev.kind.clone(),
         };
         submit_a2600_input(&mut self.system, &stamped)?;
+        if let HostEventKind::AtariAttach { port, device } = stamped.kind
+            && stamped.at == Some(self.system.cut())
+            && let Some(controller) = Controller::from_code(device)
+            && let Ok(port) = usize::try_from(port)
+        {
+            let mut controllers = self.controllers();
+            if controller == Controller::CompuMate {
+                controllers = [controller; 2];
+            } else if let Some(jack) = controllers.get_mut(port) {
+                *jack = controller;
+            }
+            self.pending_attach = Some((self.system.cut().edge, controllers));
+        }
         // Every accepted input leaves the cold-boot timeline.
         self.cold_boot_invalidated = true;
         if let Some(movie) = &mut self.movie {
@@ -1292,6 +1502,11 @@ impl OptionSet for A2600Session {
                 Aspect::Tv => "tv",
                 Aspect::Square => "square",
             },
+            key if A2600_PORT_KEYS.contains(&key) => {
+                let port = A2600_PORT_KEYS.iter().position(|&k| k == key)?;
+                let controller = self.controllers()[port];
+                return a2600_controller_value(controller);
+            }
             A2600_RUN_AHEAD_KEY => match self.run_ahead.map(NonZeroU8::get) {
                 None => "0",
                 Some(1) => "1",
@@ -1311,7 +1526,7 @@ impl PortSet for A2600Session {
     }
 
     fn device(&self, port: u32) -> Option<u32> {
-        let controllers = self.system.a2600_controllers();
+        let controllers = self.controllers();
         let port = usize::try_from(port).ok()?;
         controllers.get(port).map(|c| u32::from(c.code()))
     }

@@ -57,12 +57,13 @@ impl System {
             XDriver, XPair, XPrefix, XScan, Ym2610, Z80,
         };
         match stage {
-            Presentation | Scheduler | Idle | Z80 => true,
+            Presentation | Scheduler | Idle => true,
+            Z80 => !matches!(self, Self::Atari2600),
             M68000 => matches!(
                 self,
                 Self::MegaDrive | Self::MegaCd | Self::Mars | Self::Ngcd
             ),
-            Video | Vdp | Psg | Mix => !matches!(self, Self::Ngcd),
+            Video | Vdp | Psg | Mix => !matches!(self, Self::Ngcd | Self::Atari2600),
             Fm | Svp => matches!(self, Self::MegaDrive | Self::MegaCd | Self::Mars),
             MdContext | MdTail | MdMaterialize => {
                 matches!(
@@ -83,6 +84,7 @@ impl System {
         match stage {
             Stage::Presentation => "Frame overhead",
             Stage::Scheduler if matches!(self, Self::Ngcd) => "Scheduler loop",
+            Stage::Scheduler if matches!(self, Self::Atari2600) => "Console (6507, TIA, RIOT)",
             _ => stage.label(),
         }
     }

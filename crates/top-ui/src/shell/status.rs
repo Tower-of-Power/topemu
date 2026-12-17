@@ -75,6 +75,12 @@ pub struct ShellStatus<'a> {
 }
 
 impl ShellStatus<'_> {
+    /// The running Atari 2600's console switches.
+    #[must_use]
+    pub fn console(&self) -> Option<super::ConsoleReading> {
+        self.board.and_then(|board| board.console)
+    }
+
     pub(super) fn rewind_supported(&self) -> bool {
         self.cd.is_none_or(|disc| disc.kind.supports_rewind())
     }
@@ -122,6 +128,9 @@ pub struct BoardReading<'a> {
     /// The whole board, for the chip's description.
     pub full: &'a str,
     pub source: BoardSource,
+    /// The Atari 2600's console switches, while one is running. They sit here
+    /// because the shell's model is passed by value and must stay small.
+    pub console: Option<super::ConsoleReading>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -135,6 +144,12 @@ pub enum BoardSource {
     Revision,
     Explicit,
     Converter,
+    /// An Atari 2600 scheme the catalogue names.
+    Catalogue,
+    /// An Atari 2600 scheme named by the file's suffix.
+    FileName,
+    /// An Atari 2600 scheme read from the image itself.
+    Detected,
 }
 
 impl BoardSource {
@@ -149,6 +164,9 @@ impl BoardSource {
             Self::Exception => "Known exception",
             Self::Revision => "Verified revision",
             Self::Explicit | Self::Converter => "Explicit",
+            Self::Catalogue => "Catalogue",
+            Self::FileName => "File name",
+            Self::Detected => "Detected",
         }
     }
 
@@ -162,6 +180,9 @@ impl BoardSource {
             Self::Exception => "matched a known board exception",
             Self::Revision => "matched a verified board revision",
             Self::Explicit | Self::Converter => "chosen in this game's settings",
+            Self::Catalogue => "named by the cartridge catalogue",
+            Self::FileName => "named by the file name",
+            Self::Detected => "read from the cartridge image",
         }
     }
 
@@ -311,14 +332,19 @@ fn launching_chip(launching: &super::Launching) -> Chip {
 fn board_chip(board: &BoardReading<'_>) -> Chip {
     let tone = board.source.tone();
     let converter = board.source == BoardSource::Converter;
+    // An Atari 2600 cartridge has a bank-switching scheme, not a board, and
+    // its reading already says where the scheme came from.
+    let scheme = board.console.is_some();
     Chip {
         label: if converter {
             board.short.to_owned()
+        } else if scheme {
+            format!("Scheme {} · {}", board.short, board.source.label())
         } else {
             format!("Board {} · {}", board.short, board.source.label())
         },
         short: matches!(tone, Tone::Quiet).then(|| board.short.to_owned()),
-        description: if converter {
+        description: if converter || scheme {
             board.full.to_owned()
         } else {
             format!(

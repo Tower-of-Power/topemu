@@ -44,6 +44,7 @@ pub(crate) struct DesktopOptions {
     x32cd: MdDesktopOptions,
     sms: VideoOptions,
     gg: VideoOptions,
+    a2600: VideoOptions,
 }
 
 impl Default for DesktopOptions {
@@ -113,6 +114,7 @@ impl Default for DesktopOptions {
         };
         let sms = eight_bit(top_session::SmsBoard::Sms2ExportNtsc);
         let gg = eight_bit(top_session::SmsBoard::GameGear3155378Ntsc);
+        let a2600 = a2600_options(&schema[at]);
         let mut mars = MdSettings::default();
         mars.add_s32x_hacks();
         let mut mars_schema = mars.schema().to_vec();
@@ -126,7 +128,7 @@ impl Default for DesktopOptions {
             categories: vec![crate::launch::ngcd::category()],
         };
         Self {
-            global: global_options(&md, &schema, at, &ngcd),
+            global: global_options(&md, &schema, at, &ngcd, &a2600),
             x32cd: x32cd_options(&schema[at]),
             md: MdDesktopOptions {
                 categories: md.categories().to_vec(),
@@ -141,8 +143,23 @@ impl Default for DesktopOptions {
             sms,
             gg,
             ngcd,
+            a2600,
         }
     }
+}
+
+/// The Atari 2600 rows of the settings window: the display, the console and
+/// the jacks, with the desktop's shader beside the picture rows.
+fn a2600_options(shader: &OptionDef) -> VideoOptions {
+    let (categories, mut rows) = top_session::a2600_option_schema(true);
+    let mut shader = shader.clone();
+    shader.category = Some("a2600_display".into());
+    let at = rows
+        .iter()
+        .rposition(|row| row.category.as_deref() == Some("a2600_display"))
+        .map_or(rows.len(), |last| last + 1);
+    rows.insert(at, shader);
+    VideoOptions { rows, categories }
 }
 
 fn x32cd_options(shader: &OptionDef) -> MdDesktopOptions {
@@ -177,14 +194,31 @@ fn global_options(
     schema: &[OptionDef],
     at: usize,
     ngcd: &VideoOptions,
+    a2600: &VideoOptions,
 ) -> MdDesktopOptions {
     let mut schema = global_video_schema(schema, at);
     schema.extend(ngcd.rows.iter().cloned());
+    // The jacks live on the Controls page, which every layout shares.
+    let console = |category: Option<&String>| category.is_none_or(|key| key != "input");
+    schema.extend(
+        a2600
+            .rows
+            .iter()
+            .filter(|row| console(row.category.as_ref()))
+            .cloned(),
+    );
     let categories = md
         .categories()
         .iter()
         .cloned()
         .chain(ngcd.categories.iter().cloned())
+        .chain(
+            a2600
+                .categories
+                .iter()
+                .filter(|category| category.key != "input")
+                .cloned(),
+        )
         .collect();
     MdDesktopOptions {
         md: md.clone(),
@@ -246,7 +280,8 @@ impl DesktopOptions {
             Some(top_content::Family::MasterSystem) => &self.sms,
             Some(top_content::Family::GameGear) => &self.gg,
             Some(top_content::Family::S32x) => &self.mars,
-            Some(top_content::Family::Atari2600) | None => &self.global,
+            Some(top_content::Family::Atari2600) => &self.a2600,
+            None => &self.global,
             _ => &self.md,
         }
     }

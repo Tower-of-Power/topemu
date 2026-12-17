@@ -7,7 +7,8 @@ use top_host_api::{
     CoreSession, StateContext, StateError, StateSink, StateSource, StateToken, Time,
 };
 use top_session::{
-    DebugSession, GgPairSession, GgSeat, GuardError, PauseHandle, WriteAck, guarded_load,
+    A2600Session, DebugSession, GgPairSession, GgSeat, GuardError, PauseHandle, WriteAck,
+    guarded_load,
 };
 
 /// Rewind services shared by native cartridge sessions.
@@ -226,6 +227,11 @@ pub trait RuntimeSession {
     }
 
     fn port_one_device(&self) -> Option<u32> {
+        None
+    }
+
+    /// The Atari 2600 console switches at the current cut.
+    fn console_switches(&self) -> Option<top_session::ConsoleSwitches> {
         None
     }
 
@@ -624,6 +630,89 @@ impl RuntimeSession for top_session::SmsSession {
 
     fn acknowledge_save_ram(&mut self, id: u64, ack: WriteAck) {
         self.acknowledge_save(id, ack);
+    }
+}
+
+impl RuntimeSession for top_session::A2600Session {
+    fn diagnostic_epoch(&self) -> Option<u32> {
+        None
+    }
+
+    fn core(&mut self) -> &mut dyn CoreSession {
+        self
+    }
+
+    fn rewind_session(&mut self) -> Option<&mut dyn RuntimeRewind> {
+        Some(self)
+    }
+
+    fn frame_digests(&mut self) -> Option<top_session::FrameDigests> {
+        self.digests()
+    }
+
+    fn cut(&self) -> Time {
+        self.cut()
+    }
+
+    fn ticks_per_second(&self) -> NonZeroU64 {
+        NonZeroU64::new(self.ticks_per_second()).expect("a console clock")
+    }
+
+    fn port_one_device(&self) -> Option<u32> {
+        top_host_api::PortSet::device(self, 0)
+    }
+
+    fn port_two_device(&self) -> Option<u32> {
+        top_host_api::PortSet::device(self, 1)
+    }
+
+    fn console_switches(&self) -> Option<top_session::ConsoleSwitches> {
+        Some(A2600Session::console_switches(self))
+    }
+
+    fn active_lines(&self) -> Option<u32> {
+        Some(self.av_info().height)
+    }
+
+    fn save_ram_write(&mut self) -> Option<(u64, Vec<u8>)> {
+        let write = self.save_write()?.clone();
+        let image = self.persisted_eeprom()?;
+        Some(save_image(&write, image))
+    }
+
+    fn acknowledge_save_ram(&mut self, id: u64, ack: WriteAck) {
+        self.acknowledge_save(id, ack);
+    }
+
+    fn take_save_notice(&mut self) -> Option<top_host_api::Effect> {
+        self.take_eeprom_notice()
+    }
+}
+
+impl RuntimeRewind for top_session::A2600Session {
+    fn integrity_mode(&self) -> bool {
+        self.active_integrity_claim().is_some()
+    }
+    fn configure_rewind(&mut self, bytes: usize, fields: usize) -> bool {
+        A2600Session::configure_rewind(self, bytes, fields)
+    }
+    fn disable_rewind(&mut self) {
+        A2600Session::disable_rewind(self);
+    }
+    fn rewind_available(&self) -> usize {
+        A2600Session::rewind_available(self)
+    }
+    fn rewind_storage(&self) -> (usize, usize, bool) {
+        A2600Session::rewind_storage(self)
+    }
+    fn capture_rewind(&mut self) -> Result<Option<top_session::RewindCapture>, StateError> {
+        A2600Session::capture_rewind(self)
+    }
+    fn accept_rewind(&mut self, result: top_session::RewindResult) -> bool {
+        A2600Session::accept_rewind(self, result)
+    }
+    fn rewind(&mut self, fields: usize) -> Result<(), StateError> {
+        A2600Session::rewind(self, fields)
     }
 }
 
