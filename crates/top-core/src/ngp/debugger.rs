@@ -14,7 +14,7 @@ use crate::{
     TableKind,
 };
 
-pub use top_tlcs900::disassemble;
+pub use top_tlcs900::{Registers, disassemble};
 
 /// One byte consumed from the instruction FIFO, in decode order.
 ///

@@ -98,6 +98,19 @@ SHA-256 of every region and the manifest digest, which is the compatibility
 identity of the fixture. `make check` rebuilds and diffs it.
 Pack other region files with `cargo run -p top-content --example neogeo_pack`.
 
+## Oracle run
+
+[`oracle.manifest`](oracle.manifest) records what MAME (the pinned oracle) saw
+when it loaded this cartridge: region hashes, lengths and byte order, a 20,000
+instruction 68000 trace and a 5,000 instruction Z80 trace by hash, and whether
+the BIOS starts the cartridge. The dumps and traces are private and stay in the
+maintainer's corpus. The qualification note, the pinned build and the limits are
+the header of
+[`crates/top-content/tests/neogeo_oracle.rs`](../../crates/top-content/tests/neogeo_oracle.rs).
+The procedure is `tools/neogeo_oracle.py`. Result in short: the regions match,
+the traces repeat, and neither BIOS starts the program yet
+([U-2449](../../docs/unknowns/U-2449-neogeo-bios-cartridge-acceptance.md)).
+
 ## References
 
 1. [ngdevkit-toolchain][1], Damien Ciabrini, LGPL-3.0-or-later. Consulted for
