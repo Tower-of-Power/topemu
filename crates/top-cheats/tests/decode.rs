@@ -341,3 +341,76 @@ fn empty_engine_changes_nothing() {
     apply_ram(System::MegaDrive, &patches, &mut guest);
     assert!(guest.ram.iter().all(|byte| *byte == 0xEE));
 }
+
+#[test]
+fn atari_2600_ram_codes_are_raw_bytes_in_riot_ram() {
+    let patch = decode(System::Atari2600, Kind::Ram, "00A3:09").unwrap();
+    assert_eq!(
+        patch,
+        Patch::RamByte {
+            address: 0xa3,
+            value: 9
+        }
+    );
+    assert_eq!(validate(System::Atari2600, patch), Ok(()));
+    // A word, a missing separator and addresses outside $80..=$FF are refused.
+    assert!(decode(System::Atari2600, Kind::Ram, "80:1234").is_err());
+    assert_eq!(
+        decode(System::Atari2600, Kind::Ram, "80"),
+        Err(DecodeError::MissingSeparator)
+    );
+    assert_eq!(
+        decode(System::Atari2600, Kind::Ram, "12345:00"),
+        Err(DecodeError::AddressTooWide)
+    );
+    for address in [0x7f, 0x100] {
+        let patch = Patch::RamByte { address, value: 0 };
+        assert!(validate(System::Atari2600, patch).is_err());
+    }
+    assert!(
+        validate(
+            System::Atari2600,
+            Patch::RamWord {
+                address: 0x80,
+                value: 0
+            }
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn atari_2600_rom_codes_address_the_image() {
+    // Bank 3 of a 4 KiB-banked image, offset $123.
+    let patch = decode(System::Atari2600, Kind::Rom, "3123:EA").unwrap();
+    assert_eq!(
+        patch,
+        Patch::RomByte {
+            address: 0x3123,
+            value: 0xea,
+            compare: None
+        }
+    );
+    assert_eq!(validate(System::Atari2600, patch), Ok(()));
+    assert!(
+        validate(
+            System::Atari2600,
+            Patch::RomByte {
+                address: 0x20_0000,
+                value: 0,
+                compare: None
+            }
+        )
+        .is_err()
+    );
+    assert!(decode(System::Atari2600, Kind::Rom, "10:1234").is_err());
+    assert!(decode(System::Atari2600, Kind::Rom, "1234567:00").is_err());
+    // No code device exists for the console, and "rom" is the console's only
+    // ROM form.
+    for kind in [Kind::GameGenie, Kind::Par] {
+        assert!(decode(System::Atari2600, kind, "0080:00").is_err());
+    }
+    assert!(decode(System::MegaDrive, Kind::Rom, "0:0").is_err());
+    assert_eq!(Kind::from_key("rom"), Some(Kind::Rom));
+    assert_eq!(Kind::Rom.key(), "rom");
+}

@@ -1013,6 +1013,22 @@ mod audio;
 mod video;
 
 #[test]
+fn a2600_poke_ram_writes_riot_ram_at_a_canonical_cut() {
+    let mut machine = boot(Config::default(), &program(&[0xea]));
+    assert!(machine.a2600_poke_ram(0x90, 0x5a));
+    assert_eq!(machine.a2600_peek(0x90), 0x5a);
+    // The same value again changes nothing; the mirror at $0190 is the same cell.
+    assert!(!machine.a2600_poke_ram(0x90, 0x5a));
+    assert_eq!(machine.a2600_peek(0x190), 0x5a);
+    // Outside $80..=$FF is refused.
+    assert!(!machine.a2600_poke_ram(0x7f, 1));
+    assert!(!machine.a2600_poke_ram(0x100, 1));
+    let before = positional(&machine);
+    assert!(machine.a2600_poke_ram(0x91, 1));
+    assert_ne!(positional(&machine), before);
+}
+
+#[test]
 #[ignore = "requires the SHA-1 verified Pitfall II cartridge in TOP_A2600_BOOT_ROM"]
 fn a2600_dpc_pitfall2_plays_music_in_gameplay() {
     use sha1::{Digest, Sha1};

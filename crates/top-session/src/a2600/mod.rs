@@ -151,6 +151,9 @@ pub struct A2600Settings {
     /// The standard was forced away from the catalogue's for an identified
     /// title: machine-altering (ADR-0020, "Options and claims").
     pub forced_standard: bool,
+    /// ROM cheat patches were applied to the image before power-on (see
+    /// [`apply_a2600_rom_patches`]). Machine-altering, like a RAM cheat.
+    pub patched_rom: bool,
 }
 
 impl A2600Settings {
@@ -165,6 +168,7 @@ impl A2600Settings {
             phosphor: Persistence::Off,
             aspect: Aspect::Tv,
             forced_standard: false,
+            patched_rom: false,
         }
     }
 
@@ -331,6 +335,7 @@ pub struct A2600Session {
     claim: Option<IntegrityClaim>,
     cold_boot_invalidated: bool,
     cheats_active: bool,
+    cheats: top_cheats::Patches,
     option_categories: Vec<OptionCategory>,
     option_defs: Vec<OptionDef>,
     devices: [Vec<PortDevice>; 2],
@@ -402,7 +407,8 @@ impl A2600Session {
             port_movie: None,
             claim: None,
             cold_boot_invalidated: false,
-            cheats_active: false,
+            cheats_active: settings.patched_rom,
+            cheats: top_cheats::Patches::new(),
             option_categories,
             option_defs,
             devices,
@@ -547,6 +553,28 @@ impl A2600Session {
     #[must_use]
     pub const fn run_ahead(&self) -> Option<NonZeroU8> {
         self.run_ahead
+    }
+
+    /// Replace the session's enabled cheat patches. RAM patches write the
+    /// console's RIOT RAM at the start of every field; ROM patches cannot be
+    /// installed live (they change the cartridge image, see
+    /// [`apply_a2600_rom_patches`]) and are dropped. Cheats are
+    /// machine-altering: an active claim refuses them.
+    pub fn set_cheats(&mut self, mut patches: top_cheats::Patches) -> top_cheats::Support {
+        let support = top_cheats::Support {
+            rom: false,
+            ram: self.claim.is_none(),
+        };
+        patches.retain_supported(support);
+        self.cheats_active = !patches.is_empty() || self.settings.patched_rom;
+        self.cheats = patches;
+        support
+    }
+
+    /// The enabled cheat patches.
+    #[must_use]
+    pub const fn cheats(&self) -> &top_cheats::Patches {
+        &self.cheats
     }
 
     /// Whether a claim currently holds the session to stock behaviour.
@@ -735,6 +763,7 @@ impl A2600Session {
             return RunOutcome::Stopped(stopped(cut, cut));
         };
         self.speculative |= ctl.phase == ExecutionPhase::Speculative;
+        apply_cheats(&mut self.system, &self.cheats);
         self.digests = None;
         self.shown.info = None;
         self.pcm.first = self.system.a2600_audio().next_frame;
@@ -810,6 +839,7 @@ impl A2600Session {
                 complete = false;
                 break;
             };
+            apply_cheats(&mut self.system, &self.cheats);
             let Ok(field) = play_field(
                 &mut self.system,
                 (&mut *self.recovery, &mut *self.equality),
@@ -902,6 +932,48 @@ impl A2600Session {
         self.presentation_changed();
         Ok(())
     }
+}
+
+/// Write one field of RAM cheats into the console's RIOT RAM.
+fn apply_cheats(system: &mut System<A2600>, patches: &top_cheats::Patches) {
+    struct Ram<'a>(&'a mut System<A2600>);
+    impl top_cheats::Memory for Ram<'_> {
+        fn write_byte(&mut self, address: u32, value: u8) {
+            if let Ok(address) = u16::try_from(address) {
+                self.0.a2600_poke_ram(address, value);
+            }
+        }
+
+        // The console's RAM is byte-wide: a word patch applies whole or not
+        // at all, and none is ever decoded for it.
+        fn write_word(&mut self, _: u32, _: [u8; 2]) {}
+    }
+    if !patches.ram_is_empty() {
+        top_cheats::apply_ram(top_cheats::System::Atari2600, patches, &mut Ram(system));
+    }
+}
+
+/// Apply ROM patches (`OFFSET:VALUE`, an offset into the cartridge image) to
+/// `image` before power-on and return how many bytes changed. A patch past
+/// the end of the image changes nothing. The patched bytes are the content
+/// the machine identity covers, so set [`A2600Settings::patched_rom`] when
+/// this returns a non-zero count.
+pub fn apply_a2600_rom_patches(image: &mut [u8], patches: &top_cheats::Patches) -> usize {
+    if patches.rom_is_empty() {
+        return 0;
+    }
+    let mut changed = 0;
+    for (offset, byte) in image.iter_mut().enumerate() {
+        if let Some(value) = u32::try_from(offset)
+            .ok()
+            .and_then(|offset| patches.rom_byte(offset, *byte))
+            && value != *byte
+        {
+            *byte = value;
+            changed += 1;
+        }
+    }
+    changed
 }
 
 /// Run one detected field with Play. The returned field borrows the arenas.

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+mod a2600;
 mod gdb;
 #[cfg(feature = "serial-measurement")]
 mod measurement;
@@ -486,6 +487,9 @@ fn dispatch(args: impl Iterator<Item = OsString>) -> Result<(), String> {
     if args.next_if(|arg| arg == "--32xcd").is_some() {
         return x32cd::dispatch(args).map_err(|error| error.to_string());
     }
+    if args.next_if(|arg| arg == "--a2600").is_some() {
+        return a2600::dispatch(args);
+    }
     if args.next_if(|arg| arg == "--ngcd-qualify").is_some() {
         return ngcd_qualify::run_qualify(args);
     }
@@ -537,7 +541,12 @@ fn dispatch(args: impl Iterator<Item = OsString>) -> Result<(), String> {
 
 fn main() -> ExitCode {
     if env::args_os().nth(1).is_some_and(|arg| arg == "--help") {
-        println!("{USAGE}\n       {}\n       {}", ngcd::USAGE, x32cd::USAGE);
+        println!(
+            "{USAGE}\n       {}\n       {}\n       {}",
+            ngcd::USAGE,
+            x32cd::USAGE,
+            a2600::USAGE
+        );
         return ExitCode::SUCCESS;
     }
     match dispatch(env::args_os().skip(1)) {
