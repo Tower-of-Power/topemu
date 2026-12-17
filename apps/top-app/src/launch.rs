@@ -615,7 +615,7 @@ pub(crate) fn sms_settings(
     config: &Config,
     key: &str,
     payload: &[u8],
-) -> SmsSettings {
+) -> Result<SmsSettings, top_session::UnsupportedCartridgeFamily> {
     let board = match family {
         Family::MasterSystem => SmsBoard::for_sms_cartridge_with_tv(
             payload,
@@ -626,8 +626,8 @@ pub(crate) fn sms_settings(
         Family::Sg1000 | Family::Sc3000 => {
             SmsBoard::for_sg_cartridge(family == Family::Sc3000, system_choice(config, key))
         }
-        Family::MegaDrive | Family::S32x | Family::NeoGeoCd => {
-            unreachable!("only Z80 cartridge systems")
+        Family::MegaDrive | Family::S32x | Family::NeoGeoCd | Family::Atari2600 => {
+            return Err(top_session::UnsupportedCartridgeFamily(family.label()));
         }
     };
     let option = |name| {
@@ -651,7 +651,7 @@ pub(crate) fn sms_settings(
             settings = settings.with_device(port, device);
         }
     }
-    settings
+    Ok(settings)
 }
 
 pub(crate) fn sms_board_choice(config: &Config, key: &str) -> SmsBoardChoice {
@@ -704,6 +704,10 @@ pub(crate) fn system_status(resolution: FamilyResolution) -> BoardStatus {
         FamilyProvenance::Explicit => (BoardSource::Explicit, "You chose this system."),
         FamilyProvenance::Header => (BoardSource::Header, "Identified by the cartridge header."),
         FamilyProvenance::Extension => (BoardSource::Header, "Identified by the file extension."),
+        FamilyProvenance::Catalogue => (
+            BoardSource::Header,
+            "Identified by the cartridge catalogue.",
+        ),
         FamilyProvenance::BoardProfile => (
             BoardSource::Exception,
             "Identified by the cartridge board profile.",
@@ -1174,6 +1178,7 @@ fn stage_bytes_with_key(
         choose_system: matches!(
             error,
             FamilyError::Ambiguous { .. }
+                | FamilyError::AmbiguousAtari
                 | FamilyError::Foreign(top_content::Foreign::NotCartridge)
         ),
         ..refuse(Some(&key), load_error::family_problem(error))
@@ -1185,6 +1190,14 @@ fn stage_bytes_with_key(
     }
     let resolution = resolution.payload;
     report_conflicting_hints(resolution);
+    if resolution.family == Family::Atari2600 {
+        return Err(refuse(
+            Some(&key),
+            load_error::unsupported_family(top_session::UnsupportedCartridgeFamily(
+                resolution.family.label(),
+            )),
+        ));
+    }
     if !matches!(resolution.family, Family::MegaDrive | Family::S32x) {
         return stage_sms(config, folders, source, key, bytes, resolution, true);
     }
@@ -1456,7 +1469,8 @@ fn stage_sms(
         problem,
     };
     let rom = &source.path;
-    let sms = sms_settings(resolution.family, config, &key, &bytes);
+    let sms = sms_settings(resolution.family, config, &key, &bytes)
+        .map_err(|error| refuse(load_error::unsupported_family(error)))?;
     let bios = crate::bios::sms_firmware(sms.board(), config, Some(&folders.default_bios()))
         .map_err(|error| {
             refuse(Problem::new(
@@ -2684,7 +2698,8 @@ pub(crate) mod tests {
             top_session::SMS_ANAGLYPH_COLOUR_KEY.into(),
             "half-colour".into(),
         );
-        let resolve = |config: &Config| sms_settings(Family::MasterSystem, config, "cart", &[]);
+        let resolve =
+            |config: &Config| sms_settings(Family::MasterSystem, config, "cart", &[]).unwrap();
         let old = resolve(&config);
         assert_eq!(old.value(top_session::SMS_SWAP_EYES_KEY), Some("off"));
         assert_eq!(old.value(top_session::SMS_3D_KEY), Some("left"));
@@ -2726,7 +2741,11 @@ pub(crate) mod tests {
         bytes[0x1ff0..0x1ff8].copy_from_slice(b"TMR SEGA");
         bytes[0x1fff] = 0x4a;
         let mut config = Config::default();
-        let select = |config: &Config, family| sms_settings(family, config, "cart", &bytes).board();
+        let select = |config: &Config, family| {
+            sms_settings(family, config, "cart", &bytes)
+                .unwrap()
+                .board()
+        };
         assert_eq!(
             select(&config, Family::MasterSystem),
             SmsBoard::Sms2ExportNtsc
@@ -2906,6 +2925,24 @@ pub(crate) mod tests {
         let staged = stage(&config, &root, &cart).unwrap();
         assert_eq!(staged.board.source, BoardSource::Explicit);
         assert_eq!(staged.board.short, "EEPROM");
+    }
+
+    #[test]
+    fn atari_launch_refuses_before_creating_a_session() {
+        let scratch = Scratch::new("a26");
+        let cart = scratch.0.join("game.a26");
+        let mut bytes = vec![0; 4096];
+        bytes[0] = 0xff;
+        fs::write(&cart, &bytes).unwrap();
+
+        let refusal = stage(&Config::default(), &scratch.0.join("config"), &cart)
+            .err()
+            .expect("Atari 2600 launch must be refused");
+        assert_eq!(
+            refusal.problem.kind,
+            crate::load_error::ProblemKind::UnsupportedFamily
+        );
+        assert!(!refusal.choose_system);
     }
 
     /// The review's case (reference 341): a second cartridge with valid SRAM

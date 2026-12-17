@@ -672,6 +672,7 @@ fn report_system(system: System) -> (&'static str, &'static str) {
     match system {
         System::MegaDrive => ("GEN", "sys:gen"),
         System::MegaLd => ("LD", "sys:mld"),
+        System::Atari2600 => ("2600", ""),
         System::NeoGeoCd => ("NGCD", "sys:ngcd"),
         System::MegaCd => ("MCD", "sys:mcd"),
         System::X32Cd => ("32XCD", "sys:32xcd"),

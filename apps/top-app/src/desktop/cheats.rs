@@ -28,7 +28,7 @@ fn cheat_system(family: Family) -> Option<System> {
         Family::MasterSystem | Family::GameGear | Family::Sg1000 | Family::Sc3000 => {
             Some(System::MasterSystem)
         }
-        Family::NeoGeoCd => None,
+        Family::NeoGeoCd | Family::Atari2600 => None,
     }
 }
 

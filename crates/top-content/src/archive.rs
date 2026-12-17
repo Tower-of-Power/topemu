@@ -377,7 +377,7 @@ fn family_candidate(
 ) -> Option<FamilyCandidates> {
     let candidate = identify_family(Some(path), head, size, declared).ok()?;
     match candidate.resolve(choice) {
-        Ok(_) | Err(FamilyError::Ambiguous { .. }) => Some(candidate),
+        Ok(_) | Err(FamilyError::Ambiguous { .. } | FamilyError::AmbiguousAtari) => Some(candidate),
         Err(FamilyError::Foreign(Foreign::NotCartridge)) if candidate.sega_header.is_some() => {
             Some(candidate)
         }
@@ -613,7 +613,9 @@ pub fn read_prefix(reader: &mut dyn Read, size: u64) -> io::Result<Vec<u8>> {
     let count = size.min(HEAD as u64);
     let mut prefix = Vec::new();
     reader.take(count).read_to_end(&mut prefix)?;
-    let count = if top_cart::identify::needs_board_digest(&prefix, size) {
+    let count = if top_cart::identify::needs_board_digest(&prefix, size)
+        || top_cart::a2600::needs_catalogue_digest(size)
+    {
         reader.take(size - count).read_to_end(&mut prefix)?;
         size
     } else {
@@ -914,6 +916,23 @@ mod tests {
         io::{Cursor, Write},
     };
     use zip::{ZipWriter, write::SimpleFileOptions};
+
+    #[test]
+    fn atari_catalogue_candidates_keep_the_full_tail() {
+        let mut bytes = vec![0; 64 * 1024];
+        bytes[0] = 0xff;
+        for tail in [1, 2] {
+            *bytes.last_mut().unwrap() = tail;
+            let read = read_prefix(&mut bytes.as_slice(), bytes.len() as u64).unwrap();
+            assert_eq!(read, bytes);
+            assert_eq!(
+                identify_family(None, &read, bytes.len() as u64, None)
+                    .unwrap()
+                    .resolve(FamilyChoice::Auto),
+                Err(FamilyError::AmbiguousAtari)
+            );
+        }
+    }
 
     #[test]
     fn family_scan_and_open_keep_ambiguity_and_large_members() {

@@ -312,6 +312,7 @@ fn system_name(running: &Running) -> &'static str {
         Family::Sg1000 => "SG-1000",
         Family::Sc3000 => "SC-3000",
         Family::NeoGeoCd => "Neo Geo CD",
+        Family::Atari2600 => "Atari 2600",
     }
 }
 

@@ -17,6 +17,7 @@ use top_session::{CartError, ImageError, MdLoadError, ProfileReason};
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) enum ProblemKind {
     General,
+    UnsupportedFamily,
     X32CdBoot,
     X32CdFirmware(X32CdFirmwareProblem),
     X32CdPairing(PairingProblem),
@@ -209,6 +210,7 @@ impl Problem {
     /// error as the program names it.
     pub(crate) fn log_kind(&self) -> String {
         match &self.kind {
+            ProblemKind::UnsupportedFamily => "unsupported_family".into(),
             ProblemKind::General => "general".into(),
             kind => format!("{kind:?}"),
         }
@@ -319,6 +321,13 @@ pub(crate) fn battery_size(path: &Path, actual: usize, expected: usize) -> Probl
     )
 }
 
+pub(crate) fn unsupported_family(error: top_session::UnsupportedCartridgeFamily) -> Problem {
+    Problem {
+        kind: ProblemKind::UnsupportedFamily,
+        ..Problem::new(error.to_string(), format!("{error:?}"))
+    }
+}
+
 pub(crate) fn family_problem(error: FamilyError) -> Problem {
     match error {
         FamilyError::Ambiguous { first, second } => Problem::new(
@@ -329,6 +338,7 @@ pub(crate) fn family_problem(error: FamilyError) -> Problem {
             ),
             error.to_string(),
         ),
+        FamilyError::AmbiguousAtari => Problem::new(error.to_string(), format!("{error:?}")),
         FamilyError::Foreign(Foreign::NotCartridge) => Problem::new(
             "TopEmu could not identify this cartridge. If you know which system it is for, choose its cartridge system and open it again.",
             error.to_string(),

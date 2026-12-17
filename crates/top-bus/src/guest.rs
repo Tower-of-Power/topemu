@@ -86,6 +86,7 @@ pub enum GuestCpu {
     Z80,
     /// The MD VDP's 68000-bus DMA.
     VdpDma,
+    M6507,
 }
 
 impl GuestCpu {
@@ -95,6 +96,7 @@ impl GuestCpu {
             Self::M68000 => "68000",
             Self::Z80 => "Z80",
             Self::VdpDma => "VDP DMA",
+            Self::M6507 => "6507",
         }
     }
 }

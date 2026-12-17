@@ -430,9 +430,9 @@ fn cartridge(source: Source, head: &[u8], size: u64, system: Option<&str>) -> Op
     let path = source.game_path();
     let (family, pbc) = match cartridge_system(path, head, size, system) {
         Ok(launch) => (Some(launch.payload.family), launch.pbc),
-        Err(FamilyError::Ambiguous { .. }) => (None, false),
+        Err(FamilyError::Ambiguous { .. } | FamilyError::AmbiguousAtari) => (None, false),
         Err(FamilyError::Foreign(Foreign::OtherSystem(
-            "Mega Drive" | "Game Gear" | "SG-1000" | "SC-3000",
+            "Mega Drive" | "Game Gear" | "SG-1000" | "SC-3000" | "Atari 2600",
         ))) if system == Some(PBC_KEY) => {
             // Keep the row available so its rejected override can be edited.
             let auto = cartridge_system(path, head, size, None).ok();

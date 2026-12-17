@@ -28,6 +28,7 @@ pub enum System {
     Sg1000,
     NeoGeoCd,
     Unidentified,
+    Atari2600,
 }
 
 pub struct SystemInfo {
@@ -55,8 +56,9 @@ const fn info(
 }
 
 impl System {
-    pub const ROWS: [Self; 12] = [
+    pub const ROWS: [Self; 13] = [
         Self::All,
+        Self::Atari2600,
         Self::S32x,
         Self::X32Cd,
         Self::GameGear,
@@ -75,6 +77,13 @@ impl System {
         let [md, mcd, s32x, sms, gg, sg] = DARK.system;
         match self {
             Self::All => info("all", "All Games", "All Games", DARK.text, ""),
+            Self::Atari2600 => info(
+                "atari.2600",
+                "Atari - 2600",
+                "Atari 2600",
+                Color32::from_rgb(204, 139, 94),
+                "2600",
+            ),
             Self::S32x => info("sega.32x", "Sega - 32X", "32X", s32x, "32X"),
             Self::X32Cd => info("sega.32xcd", "Sega - 32X CD", "32X CD", s32x, "32XCD"),
             Self::GameGear => info("sega.gg", "Sega - Game Gear", "Game Gear", gg, "GG"),

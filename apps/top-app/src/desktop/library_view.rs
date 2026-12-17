@@ -202,6 +202,7 @@ fn catalogue_system(family: Option<top_content::Family>, pbc: bool) -> System {
         (Some(Family::GameGear), false) => System::GameGear,
         (Some(Family::Sg1000), false) => System::Sg1000,
         (Some(Family::Sc3000), false) => System::Sc3000,
+        (Some(Family::Atari2600), false) => System::Atari2600,
         (Some(Family::NeoGeoCd), false) => System::NeoGeoCd,
         (None, false) => System::Unidentified,
     }

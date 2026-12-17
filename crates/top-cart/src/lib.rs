@@ -147,6 +147,8 @@
 
 extern crate alloc;
 
+#[cfg(feature = "identify")]
+pub mod a2600;
 mod board;
 mod eeprom;
 mod flash;
