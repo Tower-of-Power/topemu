@@ -44,12 +44,17 @@ use top_core::{
 use top_host_api::observe::{StackBoundary, StackFlow, StackLevel};
 use top_host_api::{
     AccessKind, AccessPhase, AccessSpace, AddressSpace, CallHistory, DebugCpu, DebugError,
-    DebugStop, LastWriter, ListingLine, Location, MAX_TRACE_BYTES, Probe, Register, Rule, RuleId,
-    RuleSelector, SourceId, StepUnit, StopDetail, StopReason, TraceConfig, TraceCpuMask,
-    TraceEntry, TraceLogView, TraceRegisters,
+    DebugStop, FreezeEntry, LastWriter, ListingLine, Location, MAX_TRACE_BYTES, MemorySearchPage,
+    MemorySearchRefinement, MemorySearchRequest, MemorySearchRevision, MemorySearchSummary, Probe,
+    Register, RegisterPoke, Rule, RuleId, RuleSelector, SourceId, StepUnit, StopDetail, StopReason,
+    TraceConfig, TraceCpuMask, TraceEntry, TraceLogView, TraceRegisters, TranscriptView,
 };
 
 use super::trace::TraceBuffer;
+
+mod mutation;
+use mutation::{Edit, WriteJournal};
+pub use mutation::{SHARED_RAM, SOUND_Z80, WORK_RAM};
 
 /// Source number shared with the Mega Drive 68000. Probe catalogs are per system, so the
 /// numbers never meet.
@@ -95,6 +100,8 @@ pub struct NgpDebugSession {
     observed_until: Option<Time>,
     /// The instruction a stop at an `Insn` site is about to execute.
     stop_pc: Option<(Time, u32)>,
+    /// Edits, freezes, search and last-writer tables. See `mutation.rs`.
+    edit: Edit,
 }
 
 impl NgpDebugSession {
@@ -113,6 +120,7 @@ impl NgpDebugSession {
             next_id: 1,
             observed_until: None,
             stop_pc: None,
+            edit: Edit::default(),
         }
     }
 
@@ -126,12 +134,11 @@ impl NgpDebugSession {
         !self.exec.obs.rules.is_empty() || self.exec.obs.step.is_some()
     }
 
-    /// Drive the system to an exclusive target, or to the earliest armed stop before it.
-    /// Only retained trace bytes and retained call history are published.
-    pub fn run_until(&mut self, target: Time) -> NgpRun {
+    /// One run to an exclusive target or to the earliest armed stop before it.
+    fn run_core(&mut self, target: Time) -> NgpRun {
         let armed = self.armed_rules();
         self.stop_pc = None;
-        if !armed && self.trace.is_none() {
+        if !armed && self.trace.is_none() && self.exec.obs.writes.is_none() {
             self.observed_until = None;
             return match self.system.run_until(&mut Play, target, &mut self.recovery) {
                 RunOutcome::Reached(cut) => NgpRun::Reached(cut),
@@ -327,7 +334,7 @@ impl Probe for NgpDebugSession {
     }
 
     fn address_spaces(&self) -> &[(AddressSpace, &'static str)] {
-        &[(TLCS900H_SPACE, CPU_NAME)]
+        &mutation::SPACES
     }
 
     fn peek(&self, space: AddressSpace, address: u64, out: &mut [u8]) -> Result<(), DebugError> {
@@ -548,8 +555,111 @@ impl Probe for NgpDebugSession {
         Ok(self.cut())
     }
 
-    fn last_writer(&self, _: AddressSpace, _: u64) -> Result<LastWriter, DebugError> {
-        Err(DebugError::Unsupported)
+    fn last_writer_tracking(&self) -> Option<bool> {
+        Some(self.tracking_impl())
+    }
+
+    fn set_last_writer_tracking(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.set_tracking_impl(enabled);
+        Ok(())
+    }
+
+    fn last_writer_storage(
+        &self,
+        space: AddressSpace,
+        address: u64,
+    ) -> Option<(AddressSpace, u64)> {
+        Self::writer_storage_impl(space, address)
+    }
+
+    fn last_writer(&self, storage: AddressSpace, offset: u64) -> Result<LastWriter, DebugError> {
+        self.last_writer_impl(storage, offset)
+    }
+
+    fn memory_len(&self, space: AddressSpace) -> Option<u64> {
+        Self::memory_len_impl(space)
+    }
+
+    fn memory_search_start(
+        &mut self,
+        request: MemorySearchRequest,
+    ) -> Result<MemorySearchSummary, DebugError> {
+        self.search_start_impl(request)
+    }
+
+    fn memory_search_refine(
+        &mut self,
+        refinement: MemorySearchRefinement,
+    ) -> Result<MemorySearchSummary, DebugError> {
+        self.search_refine_impl(refinement)
+    }
+
+    fn memory_search_page(
+        &self,
+        offset: usize,
+        limit: usize,
+    ) -> Result<MemorySearchPage, DebugError> {
+        self.search_page_impl(offset, limit)
+    }
+
+    fn memory_search_clear(&mut self) -> Result<(), DebugError> {
+        self.search_clear_impl();
+        Ok(())
+    }
+
+    fn freeze_memory_search_result(
+        &mut self,
+        revision: &MemorySearchRevision,
+        address: u64,
+    ) -> Result<u64, DebugError> {
+        self.freeze_result_impl(revision, address)
+    }
+
+    fn edit_memory(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        bytes: &[u8],
+    ) -> Result<(), DebugError> {
+        self.edit_memory_impl(space, address, bytes)
+    }
+
+    fn undo_mutation(&mut self) -> Result<(), DebugError> {
+        self.undo_redo_impl(true)
+    }
+
+    fn redo_mutation(&mut self) -> Result<(), DebugError> {
+        self.undo_redo_impl(false)
+    }
+
+    fn mutation_transcript(&self) -> Option<TranscriptView> {
+        Some(self.transcript_impl())
+    }
+
+    fn poke_registers(&mut self, pokes: &[RegisterPoke]) -> Result<(), DebugError> {
+        self.poke_registers_impl(pokes)
+    }
+
+    fn add_freeze(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        len: u64,
+    ) -> Result<u64, DebugError> {
+        self.add_freeze_impl(space, address, len)
+    }
+
+    fn remove_freeze(&mut self, id: u64) -> Result<(), DebugError> {
+        self.remove_freeze_impl(id)
+    }
+
+    fn freezes(&self) -> Vec<FreezeEntry> {
+        self.freezes_impl()
+    }
+
+    fn clear_freezes(&mut self) -> Result<(), DebugError> {
+        self.clear_freezes_impl();
+        Ok(())
     }
 
     fn write(&mut self, _: AddressSpace, _: u64, _: u8, _: u64, _: Time) -> Result<(), DebugError> {
@@ -647,6 +757,7 @@ struct Snapshot {
     current: Option<Current>,
     retired: Option<Retired>,
     calls: VecDeque<StackBoundary>,
+    writes: usize,
 }
 
 /// Matches rules against the instruction stream and keeps the retained call history.
@@ -658,6 +769,8 @@ struct NgpObserver {
     current: Option<Current>,
     retired: Option<Retired>,
     calls: VecDeque<StackBoundary>,
+    /// Write beats for last-writer tracking, present only while it is on.
+    writes: Option<WriteJournal>,
 }
 
 impl NgpObserver {
@@ -759,6 +872,9 @@ impl Observer for NgpObserver {
     fn apply(&mut self, _: u16, _: &Apply) {}
 
     fn probe(&mut self, event: &ProbeEvent, resumed: bool) -> Flow<Self::Reason> {
+        if let Some(journal) = self.writes.as_mut() {
+            journal.record(event);
+        }
         if self.rules.is_empty() && self.step.is_none() {
             return Flow::Continue;
         }
@@ -849,6 +965,7 @@ impl Rewind for NgpObserver {
             current: self.current,
             retired: self.retired,
             calls: self.calls.clone(),
+            writes: self.writes.as_ref().map_or(0, WriteJournal::mark),
         }
     }
 
@@ -860,6 +977,9 @@ impl Rewind for NgpObserver {
         self.current = mark.current;
         self.retired = mark.retired;
         self.calls.clone_from(&mark.calls);
+        if let Some(journal) = self.writes.as_mut() {
+            journal.rewind(mark.writes);
+        }
     }
 }
 

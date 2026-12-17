@@ -89,7 +89,7 @@ impl MutationLog {
         }
     }
 
-    fn head(&self, cut: Time, epoch: u64) -> Option<&StoredEntry> {
+    pub(crate) fn head(&self, cut: Time, epoch: u64) -> Option<&StoredEntry> {
         self.entries.last().filter(|stored| {
             !stored.historical && stored.entry.cut == cut && stored.entry.epoch == epoch
         })
