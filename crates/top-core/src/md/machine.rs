@@ -1107,13 +1107,10 @@ impl MdMachine {
     /// cartridge's ROM read path. A PBC (Master System) cartridge has
     /// no native interface here and keeps the stock path.
     /// Returns false when there is no native cartridge to patch
-    /// (a Power Base Converter game, a disc-only boot), or when an
-    /// SVP is present: the SVP serves the ROM window from its own
-    /// copy, so cartridge patches would never be seen there. In
-    /// that case no patches are installed, avoiding partial
-    /// application through any non-SVP cartridge path.
+    /// (a Power Base Converter game, a disc-only boot). On an SVP
+    /// board the SVP drives the ROM window itself; the chip bus applies
+    /// the same patches to those edge reads (`chips::svp_cheat`).
     pub fn set_cheats(&mut self, patches: &top_cheats::Patches) -> bool {
-        let svp_present = self.chips.svp.is_some();
         let Some(cart) = self
             .chips
             .cart
@@ -1123,15 +1120,11 @@ impl MdMachine {
             return false;
         };
         let was_patched = cart.rom_patched();
-        cart.set_cheats(if svp_present {
-            top_cheats::Patches::new()
-        } else {
-            patches.clone()
-        });
+        cart.set_cheats(patches.clone());
         if was_patched != cart.rom_patched() {
             self.island.scheduling.invalidate_decode();
         }
-        !svp_present
+        true
     }
 
     /// The RAM pages one field of cheat RAM writes would change, as

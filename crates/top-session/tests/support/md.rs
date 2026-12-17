@@ -103,7 +103,7 @@ fn rom_only_cheat_marks_session_integrity_even_after_removal() {
 }
 
 #[test]
-fn svp_board_reports_rom_cheats_unsupported_but_ram_supported() {
+fn svp_board_reports_rom_and_ram_cheats_supported() {
     let mut rom = idle();
     rom[0x1c8..0x1ca].copy_from_slice(b"SV");
     let irom = [0; 2048];
@@ -122,15 +122,9 @@ fn svp_board_reports_rom_cheats_unsupported_but_ram_supported() {
             value: 0xabcd,
         },
     ]);
-    assert_eq!(
-        session.set_cheats(patches),
-        top_cheats::Support {
-            rom: false,
-            ram: true,
-        }
-    );
-    // retain_supported stripped the ROM patch; the RAM patch remains.
-    assert!(session.cheats().rom_is_empty());
+    assert_eq!(session.set_cheats(patches), top_cheats::Support::FULL);
+    // Both kinds stay installed: the SVP ROM window applies ROM patches.
+    assert!(!session.cheats().rom_is_empty());
     assert!(!session.cheats().ram_is_empty());
 }
 

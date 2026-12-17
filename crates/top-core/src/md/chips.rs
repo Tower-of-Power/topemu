@@ -1559,6 +1559,41 @@ impl<H: Hooks, const PRO: bool> Dots<'_, H, PRO> {
     }
 }
 
+/// Game Genie substitution for a read the SVP drives on the cartridge
+/// edge. The patch device sits between the console and the cartridge,
+/// so it sees only the edge: a 68000 read or a VDP DMA source beat in
+/// the SVP ROM window (`0x000000..=0x1FFFFF`). It matches the bus
+/// address of the beat and replaces whatever the SVP drove there,
+/// including the word its one-word DMA latch releases on that beat.
+/// The SSP1601's own ROM port (program fetch, PMC reads) is internal
+/// to the cartridge and stays unpatched. See `top_cheats` quirk 4.
+fn svp_cheat(
+    cart: Option<&top_cart::Cartridge>,
+    req: &CycleReq,
+    sample: top_svp::HostResponse,
+) -> top_svp::HostResponse {
+    let Some(patches) = cart.map(top_cart::Cartridge::cheats) else {
+        return sample;
+    };
+    if patches.rom_is_empty()
+        || !sample.acknowledged
+        || sample.mask == 0
+        || req.kind.is_write()
+        || req.addr > 0x1f_ffff
+    {
+        return sample;
+    }
+    let Some(word) = patches.rom_word(req.addr & !1) else {
+        return sample;
+    };
+    let data = if req.size == Size::Byte {
+        u16::from(word.to_be_bytes()[(req.addr & 1) as usize])
+    } else {
+        word
+    };
+    top_svp::HostResponse { data, ..sample }
+}
+
 fn pending<H: Hooks>(hooks: H, at: Time, before: obs::Irq, after: obs::Irq) {
     for (bit, claim, slot) in [
         (1, obs::CLAIM_IRQ_EXT, obs::SLOT_EXT_PENDING),
@@ -2359,7 +2394,7 @@ impl Devices<3> for Chips {
                 if req.master == DMA
                     && let Some(svp) = &mut self.svp
                 {
-                    let sample = svp.dma_source(req);
+                    let sample = svp_cheat(self.cart.native(), req, svp.dma_source(req));
                     if sample.acknowledged {
                         return Some((sample.data, sample.mask));
                     }
@@ -2373,7 +2408,7 @@ impl Devices<3> for Chips {
                 Some((data << shift, mask << shift))
             }
             Target::Svp => {
-                let sample = self.svp.as_ref()?.host_peek(req);
+                let sample = svp_cheat(self.cart.native(), req, self.svp.as_ref()?.host_peek(req));
                 let pack = |value| {
                     if req.size == Size::Byte && req.addr & 1 == 0 {
                         value << 8
