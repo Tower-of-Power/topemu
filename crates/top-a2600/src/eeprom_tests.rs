@@ -68,7 +68,8 @@ impl Guest {
         self.drive(true, false);
     }
 
-    /// STOP; returns the cycle of the SDA rise that commits.
+    /// STOP; returns the cycle passed to `publish` for the committing SDA
+    /// rise, which is the cycle item 60 counts the write cycle from.
     fn stop(&mut self) -> u64 {
         self.drive(false, false);
         self.drive(true, false);
