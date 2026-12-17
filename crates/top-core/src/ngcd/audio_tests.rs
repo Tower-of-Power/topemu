@@ -8,9 +8,9 @@ use top_sound_rig::{
 };
 
 #[derive(Clone, Default, PartialEq, Eq, Debug)]
-struct Samples {
-    first: u64,
-    frames: Vec<[i16; 2]>,
+pub(super) struct Samples {
+    pub(super) first: u64,
+    pub(super) frames: Vec<[i16; 2]>,
 }
 
 impl AudioSink for Samples {
@@ -21,7 +21,7 @@ impl AudioSink for Samples {
     }
 }
 
-fn capture<X: Exec>(
+pub(super) fn capture<X: Exec>(
     sys: &mut System<Ngcd>,
     exec: &mut X,
     cut: u64,
@@ -45,7 +45,7 @@ fn register(chip: &mut Opnb, bank: u8, register: u8, value: u8) {
     chip.write(5 + 2 * bank, value);
 }
 
-fn sound_program(m: &mut NgcdMachine, from: u64, code: &[u8]) {
+pub(super) fn sound_program(m: &mut NgcdMachine, from: u64, code: &[u8]) {
     assert!(m.memory.ram[board::SOUND_RAM].write(0, code));
     write(m, 0xff_0183, Size::Byte, 1);
     m.sound = Z80::new(SOUND_CPU, top_z80::Registers::power_on(), from);
@@ -386,7 +386,7 @@ fn host_and_watchdog_resets_restart_dividers_on_the_ym_input_grid() {
     }
 }
 
-fn batch_fixture() -> System<Ngcd> {
+pub(super) fn batch_fixture() -> System<Ngcd> {
     let mut sys = boot(&[
         0x46fc, 0x2000, // Allow IRQs
         0x13fc, 0x40, 0xff, 0x0061, // Start DMA
@@ -618,7 +618,7 @@ fn play_matches_single_step_with_pad_and_tray_inside_a_batch() {
     assert!(play.machine.sys.controls.open);
 }
 
-fn sound_rig_parity_program() -> Vec<u8> {
+pub(super) fn sound_rig_parity_program() -> Vec<u8> {
     fn wr(code: &mut Vec<u8>, bank: u8, reg: u8, value: u8) {
         code.extend_from_slice(&[
             0x3e,

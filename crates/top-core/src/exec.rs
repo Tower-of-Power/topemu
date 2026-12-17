@@ -394,6 +394,9 @@ pub trait Exec {
     }
     type Obs: Observer;
     const OBSERVED: bool = Self::Obs::ENABLED;
+    /// Deliver each consumed TLCS-900/H instruction byte. These two items name one system on
+    /// the shared trait. Replace them with a generic instruction-byte hook when a second CPU
+    /// needs byte-level observation.
     const NGP_TRACE: bool = false;
     #[doc(hidden)]
     fn ngp_instruction_byte(&mut self, _: crate::ngp::InstructionByte<'_>) {}

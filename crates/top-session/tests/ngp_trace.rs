@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 use core::num::NonZeroU64;
 use top_core::{
-    RunOutcome, System, Time,
+    System, Time,
     ngp::{BIOS_LEN, Model},
 };
 use top_host_api::{DebugError, Probe, SourceId, TraceCpuMask, TraceRegisters};
-use top_session::{NgpDebugSession, TLCS900H, TLCS900H_SPACE};
+use top_session::{NgpDebugSession, NgpRun, TLCS900H, TLCS900H_SPACE};
 
 const START: u32 = 0xff_0000;
 const BOOT: &[u8] = &[
@@ -66,10 +66,10 @@ fn tlcs900h_registers_and_traces_across_exclusive_cuts() {
     split.set_trace_logging(Some(config)).unwrap();
 
     let end = Time::ngp(4096);
-    assert_eq!(straight.run_until(end), RunOutcome::Reached(end));
+    assert!(matches!(straight.run_until(end), NgpRun::Reached(cut) if cut == end));
     for edge in (31..end.edge).step_by(31).chain([end.edge]) {
         let target = Time::ngp(edge);
-        assert_eq!(split.run_until(target), RunOutcome::Reached(target));
+        assert!(matches!(split.run_until(target), NgpRun::Reached(cut) if cut == target));
         assert!(
             split
                 .trace_log()
@@ -102,7 +102,7 @@ fn tlcs900h_registers_and_traces_across_exclusive_cuts() {
     config.capacity = 2;
     config.capture_registers = false;
     split.set_trace_logging(Some(config)).unwrap();
-    assert_eq!(split.run_until(end), RunOutcome::Reached(end));
+    assert!(matches!(split.run_until(end), NgpRun::Reached(cut) if cut == end));
     let bounded = split.trace_log().unwrap();
     assert_eq!(bounded.entries.len(), 2);
     assert_eq!(bounded.dropped + 2, bounded.total_recorded);
