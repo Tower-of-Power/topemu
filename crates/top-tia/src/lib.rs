@@ -163,6 +163,13 @@
 //! counter reset separately. MAME ignores RSYNC \[5]\[7]\[10]\[11].
 //! U-1410 covers the physical edge.
 //!
+//! A strobe applied at h ≥ 226 would put the old origin past the end of
+//! the line, because the tail is always three CC. This model saturates
+//! the origin at 225, so the tail redraws x 225..227 and the output
+//! position never leaves the line (U-1410 covers the real behaviour).
+//! The playfield lookup reflects the right half by `39 − x/4` and relies
+//! on that bound.
+//!
 //! VSYNC D1 is software level, independent of VBLANK D1. Only VBLANK
 //! suppresses picture and collision accumulation in the reference pixel
 //! path. Neither stops object sequencing. Atari recommends three lines
@@ -1011,7 +1018,8 @@ impl TimingShell {
             }
             Some((2, _)) => self.wsync = self.h != 0,
             Some((3, _)) => {
-                self.rsync_origin = Some(self.h);
+                // A late strobe keeps the three-clock tail inside the line.
+                self.rsync_origin = Some(self.h.min(225));
                 self.h = 225;
             }
             _ => {}
@@ -1115,6 +1123,29 @@ mod tests {
             tia.end_clock(at, None);
         }
         assert_eq!(tia.h(), 0);
+    }
+
+    #[test]
+    fn a2600_late_rsync_keeps_the_tail_inside_the_line() {
+        for strobe in 218..LINE_CLOCKS {
+            let mut tia = TimingShell::COLD;
+            for _ in 0..strobe {
+                tia.start_clock(None);
+                tia.end_clock(0, None);
+            }
+            tia.start_clock(Some((3, 0)));
+            assert_eq!(tia.h(), 225, "strobe at {strobe}");
+            let mut last = 0;
+            for _ in 0..3 {
+                assert!(tia.valid() || strobe % 3 != 0, "strobe at {strobe}");
+                assert_eq!(tia.position(), strobe.min(225) + tia.h() - 225);
+                last = tia.position();
+                tia.end_clock(0, None);
+            }
+            assert_eq!(last, strobe.min(225) + 2);
+            assert!(last < LINE_CLOCKS, "strobe at {strobe}");
+            assert_eq!(tia.h(), 0);
+        }
     }
 
     #[test]
