@@ -987,6 +987,8 @@ impl Target {
     }
 }
 
+/// A discarded opcode (the fetch of a reset or interrupt entry) is never preceded by an
+/// `Insn` event, so an observer that assembles instructions from `Insn` drops it.
 const fn role(kind: AccessKind) -> CycleRole {
     match kind {
         AccessKind::Opcode | AccessKind::DiscardedOpcode => CycleRole::Opcode,
