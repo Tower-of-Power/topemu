@@ -7,7 +7,7 @@ shared pins latch captures?
 **Why it matters.** High — scanline effects and frame IRQ.
 
 **What the references say.** Numbers refer to the [MCU
-specification](../../crates/top-core/src/ngp/mcu.rs#L437).
+specification](../../crates/top-core/src/ngp/mcu.rs#L497).
 Official [1] pp. 20, 95–104 specifies the pin detectors. [2] drives active-low blank
 and bypasses capture inputs. [3] asserts VBlank high and strobes TI0 at line starts.
 [5] dispatches at VBlank entry. [4] FF2454 selects falling INT4.

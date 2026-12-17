@@ -7,7 +7,7 @@ rollover behave?
 **Why it matters.** Medium — clock drift and save restoration.
 
 **What the references say.** Numbers refer to the [MCU
-specification](../../crates/top-core/src/ngp/mcu.rs#L437).
+specification](../../crates/top-core/src/ngp/mcu.rs#L497).
 [4] FF1335–1375 writes phase and high control bits and FF1440–1486 rereads live
 fields. [2] derives phase from packed year bits and indexes month lengths by day. [5]
 latches on year read. [3] uses calendar services. None measures carry behaviour.

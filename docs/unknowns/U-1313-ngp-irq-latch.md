@@ -7,7 +7,7 @@ bits read back?
 **Why it matters.** Medium — duplicate wake or lost alarm.
 
 **What the references say.** Numbers refer to the [MCU
-specification](../../crates/top-core/src/ngp/mcu.rs#L437).
+specification](../../crates/top-core/src/ngp/mcu.rs#L497).
 Official [1] pp. 17–22, 184 defines W0C requests and write-only levels. [2] preserves
 a held level at acceptance and returns zero levels. [3] clears at service and returns
 levels. Neither settles the physical reassertion delay.

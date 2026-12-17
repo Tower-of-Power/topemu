@@ -7,7 +7,7 @@ integrated part?
 **Why it matters.** Medium — startup and power sequencing.
 
 **What the references say.** Numbers refer to the [MCU
-specification](../../crates/top-core/src/ngp/mcu.rs#L437).
+specification](../../crates/top-core/src/ngp/mcu.rs#L497).
 Official [1] pp. 32–36 and 175–177 disagree in prose and tables. [2] and [3] differ
 on PA and alternate functions. [4] FF2378–2390 writes the muxes and FF1123, FF1859
 use $B4. No reference identifies every bit of $B4–B7.

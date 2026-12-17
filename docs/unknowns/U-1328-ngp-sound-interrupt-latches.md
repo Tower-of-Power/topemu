@@ -19,3 +19,5 @@ Exercise multiple OUT address high/low combinations, hold the Z80 in reset durin
 ## Current implementation choice
 
 Follow ares for the strobe and port acknowledge and model the MCU pending state independently.
+
+See also [U-1319](U-1319-ngp-z80-ack.md).

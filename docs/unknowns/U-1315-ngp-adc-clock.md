@@ -6,7 +6,7 @@
 **Why it matters.** Medium — battery reporting and polling.
 
 **What the references say.** Numbers refer to the [MCU
-specification](../../crates/top-core/src/ngp/mcu.rs#L437).
+specification](../../crates/top-core/src/ngp/mcu.rs#L497).
 Official [1] pp. 149–152 gives 160/320 states per sample and recommends masking
 repeat. [2] counts master ticks for one selected input. [3] also posts repeated
 completions.
@@ -16,5 +16,5 @@ through four channels and two gears. Log pending before and after low and high r
 in single and repeat modes.
 
 **Current implementation choice.** Spec only. Use documented scan and read effects,
-single-source (ares) [2] elapsed ticks and a completion request per repeated
-sequence.
+single-source (ares) [2] 160/320 master ticks per channel independent of gear
+and a completion request per repeated sequence.

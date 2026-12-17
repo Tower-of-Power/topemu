@@ -19,3 +19,5 @@ Measure the RTC oscillator and alarm signal with the CPU running, halted, stoppe
 ## Current implementation choice
 
 Use a separately serialized RTC phase, the proposed 12,288,000 tick grid and guest-backed clock/alarms. Treat 32.768 kHz as the board-clock candidate pending measurement.
+
+See also [U-1316](U-1316-ngp-standby.md) and [U-1322](U-1322-ngp-rtc-alarm.md).

@@ -19,3 +19,5 @@ Fill work and sound RAM with distinguishable sentinels. Save, power-cycle, swap 
 ## Current implementation choice
 
 Keep an opaque console profile with main and sound RAM plus RTC. Let firmware own the resume decision and persist after guest shutdown has reached its wait state.
+
+See also [U-1316](U-1316-ngp-standby.md) and [U-1322](U-1322-ngp-rtc-alarm.md).

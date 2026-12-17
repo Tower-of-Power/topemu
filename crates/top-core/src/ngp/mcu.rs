@@ -13,10 +13,13 @@
 //! The interrupt controller arbitrates pin changes, timer events, serial
 //! traffic and conversion results. A request can cause a CPU exception or
 //! move one DMA unit. Timer outputs can change without either happening.
-//! Toshiba's oscillator frequency is called fc below, with two periods per
-//! CPU state \[1] pp. 16, 156. The console reference clock is 6.144 MHz
-//! (consensus \[2]\[3]). Keep oscillator periods, CPU states and console
-//! ticks distinct. The timer divider on the console is disputed (U-1312).
+//! Toshiba calls the oscillator frequency fc. On the discrete part a state
+//! spans two fc periods (official \[1] pp. 16, 156). Here a **master tick**
+//! is one 6.144 MHz board clock (consensus \[2]\[3]), or two ticks on the
+//! [system](super) 12.288 MHz scheduler grid (item 12). CPU states scale
+//! with gear (item 16). For serial, watchdog and warm-up only, provisionally
+//! count one fc period per master tick. Timer taps and ADC have separate
+//! console timings (items 7 and 12).
 //!
 //! # Register / port map
 //!
@@ -114,6 +117,35 @@
 //! undefined instruction sharing $08. $3C and $84..FC are reserved \[1]
 //! p. 12. The console alarm uses $28. Do not assign it to $3C \[3]\[4].
 //!
+//! ## Console extensions
+//!
+//! These registers share the low I/O page, outside Toshiba's $00–7F.
+//! Addresses are hex. Parenthesized numbers in the tables identify
+//! references. Reset observations are model defaults or BIOS actions,
+//! never assumed silicon power-on values. Firmware accesses are official
+//! for that image alone. Use single-source (ares) \[2] for emulated defaults
+//! and readback where the references differ. For example, MAME sends both
+//! main PSG addresses to one port and gates writes on $B8/$B9 \[3].
+//!
+//! ```text
+//! Addr   Access   Console function                                    Evidence
+//! 80     RW       clock gear bits 2..0, ares initializes to 4         (2,4)
+//! 90     RW       RTC control bit 0 run, bit 1 alarm arm              (2 bit 0, 4)
+//! 91–96  RW       BCD year, month, day, hour, minute, second          (2–5)
+//! 97     RW       weekday low, year phase high                        (2,4,5)
+//! 98–9B  W seen   alarm day of month, hour, minute, weekday           (4)
+//! A0–A3  W        PSG right/left, DAC right/left                      (2,3)
+//! B0     R        bits 0..6 up down left right A B Option, active high (2,3)
+//! B1     R        bits 0..2 power released, backup OK, link idle      (2–4,7)
+//! B2     RW       bit 0 RTS, high blocks peer                         (2,4,7)
+//! B3     RW       bit 2 power NMI gate, ares starts disabled          (2–4)
+//! B4–B7  RW       ares byte latches, power sequencing use              (2–4)
+//! B8     W        55 PSG, AA DAC path in ares                         (2,3)
+//! B9     W        55 reset and run Z80, AA stop, initially stopped    (2,3)
+//! BA     W        any write strobes Z80 NMI                           (2,3,5)
+//! BC     RW       bidirectional byte shared with Z80 $8000            (2,3,5,6)
+//! ```
+//!
 //! # Behaviour and quirks
 //!
 //! 1. **Request and acknowledgement.** Each source has one pending latch.
@@ -143,7 +175,8 @@
 //!    In level mode ares retains pending on acceptance while asserted,
 //!    but software clear removes it and a static line creates no fresh
 //!    edge. MAME follows line changes and clears on service (single-source
-//!    (ares) \[2]\[3], U-1313). Configure PB inputs for these functions.
+//!    (ares) \[2]\[3], U-1313). PB input setup applies to the
+//!    discrete pins. See the console routes below for the integrated part.
 //! 4. **Micro-DMA (HDMA).** Program channel 0..3 through CPU control
 //!    registers before writing its start byte. DMAS and DMAD are 32-bit
 //!    addresses with 24 external bits, DMAC a 16-bit count and DMAM an
@@ -176,8 +209,12 @@
 //!    issuing one. A now-eligible completion can therefore enter immediately.
 //!    Single-source (ares) \[2], U-1314. MAME checks DMA after stepping timers
 //!    at instruction end \[3]. Keep the accepted source separate from new
-//!    arrivals during the unit. HDMA start alone cannot release HALT
-//!    (official \[1] p. 23, also \[3], unlike \[2]). INTTC is a separate request.
+//!    arrivals during the unit. HDMA start cannot release HALT (official
+//!    \[1] p. 23). ares checks requests before testing HALT, performs a
+//!    matched transfer and clears HALT even without terminal count in
+//!    every mode (single-source (ares) \[2]). It pends `INTTCx` on completion
+//!    and tests it on the next arbitration, with the CPU already awake.
+//!    Use the mode rules in item 14 instead (U-1314).
 //! 7. **Timer clocks.** TRUN bit n enables counter n. Clearing it stops and
 //!    zeroes that counter. Bit 7 runs the shared prescaler, clear stops and
 //!    zeroes its phase. An external event needs no prescaler. For either
@@ -186,7 +223,8 @@
 //!    the upper timer. The four taps divide fc by 8, 32, 128, 2048 on the
 //!    discrete part (official \[1] pp. 71–84). **Console** periods in master
 //!    ticks are 128, 512, 2048, 32768 from falling edges of divider bits
-//!    6, 8, 10, 14 (single-source (ares) \[2], supported by MAME \[3]).
+//!    6, 8, 10, 14 (single-source (ares) \[2], U-1312).
+//!    MAME also uses a 128-tick base \[3].
 //!    Mednafen starts at 256 except T2's first tap at 128. RACE uses a
 //!    240 base \[5]\[6]. Do not substitute CPU gear for the timer divider.
 //! 8. **T0/T1 and T2/T3.** Bits 7..6 choose the following modes (official
@@ -237,6 +275,13 @@
 //!     `SCnCR`.0 selects external synchronous clock, bit 1 falling instead of
 //!     rising. No incoming edges means no external shift. Synchronous TX/RX
 //!     requests follow the last shift. Official \[1] pp. 124–143.
+//!     Console bit periods (provisional, unknown gear coupling, U-1320) in
+//!     master ticks are `divider × divisor × 16` for generator UART and
+//!     `divider × divisor × 2` for synchronous output (\[1] pp. 134–136).
+//!     Thus `BR0CR`=$05 gives 320 ticks, matching SNK's official 19,200
+//!     bit/s and firmware setup \[4]\[9]. For UART on φ1 use 32 ticks, on
+//!     T2 use 16 match intervals. Take all three sources as independent
+//!     of gear. External shifts follow the peer clock.
 //! 11. **UART.** Start low, send least significant bit first, stop high.
 //!     `SCnCR`.5 adds parity in 7/8-bit modes, .6 selects even. `SCnMOD`.7
 //!     supplies the ninth bit, .5 enables RX, .4 filters nine-bit RX
@@ -251,39 +296,58 @@
 //!     alone does not model these events \[2]. No peer supplies no RX frame.
 //! 12. **ADC.** Set ADMOD.2 (reads zero) to start while idle. Select AN0..3
 //!     with bits 1..0, or set .4 to scan from AN0 through that index. Busy
-//!     is .6. Budget 160 states per channel, 320 with .3 set. Store the
+//!     is .6. Toshiba specifies 160 states per channel, 320 with .3 set
+//!     on the discrete part (official \[1] pp. 149–152). Store the
 //!     ten-bit result left-aligned at $60+2n. End of single or last scan
 //!     channel clears busy, sets .7 and requests INTAD. Reading any result
 //!     clears .7, high byte of an active channel also clears INTAD pending.
 //!     Bit 5 repeats, clear to finish the conversion in progress. Toshiba
 //!     advises masking INTAD during repeat (official \[1] pp. 148–152, 183).
-//!     ares uses 160/320 master ticks, repeats with an IRQ each time and
-//!     samples only the selected channel even in scan. MAME also reissues
-//!     INTAD. Use the manual for scan, ares for unresolved console timing
-//!     (single-source (ares) \[2]\[3], U-1315).
+//!     Console duration per channel is 160 master ticks with .3 clear or
+//!     320 with .3 set, independent of gear (single-source (ares) \[2],
+//!     U-1315). Multiply by channel count for a scan. ares samples only
+//!     the selected channel even in scan. Follow Toshiba for scan order.
+//!     Request once per completed sequence in repeat, as ares and MAME
+//!     do for repeated single conversions \[2]\[3].
 //! 13. **Watchdog.** Enabled at reset. WDMOD bits 6..5 choose 2^16, 2^18,
 //!     2^20 or 2^22 fc periods. Overflow asserts INTWD and active-low
 //!     watchdog output, internally wired to reset if .1 is set. Service
 //!     with $4E to WDCR. To disable, clear WDMOD.7 then write $B1 to WDCR.
 //!     Set .7 to re-enable. Official \[1] pp. 154–160, 181. Firmware uses
 //!     this sequence \[4]. ares starts disabled and uses a fixed second
-//!     independent of period selection \[2]. Keep Toshiba's programmable
-//!     interval, with the console clock source to verify (U-1316).
+//!     independent of period selection \[2]. Use 65,536, 262,144, 1,048,576
+//!     or 4,194,304 master ticks independent of gear (unknown, U-1316).
+//!     The example durations on p. 158 agree with pp. 155–157 despite
+//!     the smaller exponents in the lower part of the figure.
 //! 14. **HALT.** WDMOD bits 3..2 select the following states. Official
 //!     \[1] pp. 23–28, 160, 181. Code 3 is unspecified. ares continues
 //!     stepping peripherals in a common halt loop \[2]. Use the documented
 //!     gates, with external domains tracked separately (U-1316).
+//!     The following DMA rules are provisional (unknown, U-1314). Toshiba
+//!     gives `INTTCx` ordinary maskable priority (\[1] p. 14) but omits it
+//!     from the HALT release table (p. 28). In each mode an independent
+//!     wake source such as INT0 keeps its own wake path.
 //!     - 0 RUN: CPU in dummy cycles. Oscillator, ports, timers, pattern
 //!       generation, serial, ADC, watchdog, DRAM and interrupt controller
-//!       continue. Serviceable interrupts wake. INT0 can also wake masked.
+//!       continue. An eligible HDMA match transfers one unit during RUN
+//!       and leaves the CPU halted (\[1] pp. 23–24, 28). A serviceable
+//!       `INTTCx` then wakes and vectors like any other enabled maskable
+//!       interrupt. A masked completion stays pending without waking.
+//!       INT0 can also wake masked.
 //!     - 2 IDLE: oscillator and port state remain, system clock and clocked
 //!       peripherals stop. Only NMI, INT0 and reset wake. Wake request is
-//!       asynchronous, restart synchronous.
+//!       asynchronous, restart synchronous. An HDMA match performs no
+//!       transfer and leaves the CPU halted. `INTTCx` cannot wake it
+//!       (\[1] pp. 25, 28).
 //!     - 1 STOP: oscillator also stops. Most pins float unless .0 retains
-//!       drive. Same wake sources as IDLE. Before resuming on interrupt,
-//!       wait 2^14 or 2^16 oscillator periods according to .4. Reset
-//!       reinitializes directly. In all three modes masked INT0 wake
-//!       continues after HALT without vectoring.
+//!       drive. Only NMI, INT0 and reset wake. An HDMA match performs no
+//!       transfer and leaves the CPU halted. `INTTCx` cannot wake it
+//!       (\[1] pp. 26, 28). On interrupt wake, `WDMOD`.4 selects 2^14 or
+//!       2^16 fc periods (0 or 1, official \[1] pp. 26, 158). Use 16,384
+//!       or 65,536 master ticks independent of gear (unknown, U-1316).
+//!       Reset bypasses warm-up. In all modes masked INT0 wake continues
+//!       after HALT without vectoring. Re-arbitrate any retained requests
+//!       only once the system clock runs again.
 //! 15. **Pins and external bus.** CR bits select input (0) or output (1).
 //!     FC selects alternate outputs with one. Inputs on P5/7/8/A/B start
 //!     pulled up. P5.0 clear extends RD to internal accesses. PG0/1 can
@@ -301,39 +365,12 @@
 //!     zero as in ares, ignoring unassigned writes (single-source (ares)
 //!     \[2], U-1317).
 //!
-//! ## Console extensions and wiring
-//!
-//! These registers share the low I/O page, outside Toshiba's $00–7F.
-//! Addresses are hex. Parenthesized numbers in both tables identify
-//! references. Reset observations are model defaults or BIOS actions,
-//! never assumed silicon power-on values. Firmware accesses are official
-//! for that image alone. Use single-source (ares) \[2] for emulated defaults
-//! and readback where the references differ. For example, MAME sends both
-//! main PSG addresses to one port and gates writes on $B8/$B9 \[3].
-//!
-//! ```text
-//! Addr   Access   Console function                                    Evidence
-//! 80     RW       clock gear bits 2..0, ares initializes to 4         (2,4)
-//! 90     RW       RTC control bit 0 run, bit 1 alarm arm              (2,4)
-//! 91–96  RW       BCD year, month, day, hour, minute, second          (2–5)
-//! 97     RW       weekday low, year phase high                        (2,4,5)
-//! 98–9B  W seen   alarm day of month, hour, minute, weekday           (4)
-//! A0–A3  W        PSG right/left, DAC right/left                      (2,3)
-//! B0     R        bits 0..6 up down left right A B Option, active high (2,3)
-//! B1     R        bits 0..2 power released, backup OK, link idle      (2–4,7)
-//! B2     RW       bit 0 RTS, high blocks peer                         (2,4,7)
-//! B3     RW       bit 2 power NMI gate, ares starts disabled          (2–4)
-//! B4–B7  RW       ares byte latches, power sequencing use              (2–4)
-//! B8     W        55 PSG, AA DAC path in ares                         (2,3)
-//! B9     W        55 reset and run Z80, AA stop, initially stopped    (2,3)
-//! BA     W        any write strobes Z80 NMI                           (2,3,5)
-//! BC     RW       bidirectional byte shared with Z80 $8000            (2,3,5,6)
-//! ```
+//! ## Console wiring
 //!
 //! ```text
 //! Source                      → sink                            Route evidence
 //! Power button, gated B3.2    → NMI, also B1.0 active low       consensus (2–4)
-//! RTC alarm                   → PB7 INT0, vector $28           consensus (3,4,7)
+//! RTC alarm                   → PB7 INT0, vector $28           official (firmware vector $28) + single-source (MAME) (4,3)
 //! K1GE/K2GE VBlank, $8000.7   → PB0 INT4                       consensus (2–5)
 //! Z80 write $C000             → PB1 INT5                       consensus (2,3,5,6)
 //! K1GE/K2GE HBlank, $8000.6   → PA1 TI0 external T0 clock      consensus (2,3,5)
@@ -346,13 +383,21 @@
 //! Main $7000–7FFF             ↔ Z80 $0000–0FFF shared RAM      consensus (2,3)
 //! ```
 //!
+//! The INT4/5, TI0 and TO3 → Z80 IRQ routes ignore `PBCR`, `PBFC`, `PACR`
+//! and `PAFC` (single-source (ares) \[2], U-1318/U-1319).
+//! Apply the same rule provisionally to alarm → INT0
+//! (unknown, U-1322). Source enables, edge selection and `IIMC` still apply.
+//!
 //! 16. **Clock gear.** Codes 0..4 divide CPU frequency by 1,2,4,8,16.
 //!     Color firmware clamps larger requests to 4 and steps toward 0 on
 //!     wake (official vendor behaviour \[4]). Direct 5..7 writes, readback
 //!     and reset are provisional. Use ares' three-bit power-of-two divider.
-//!     A CPU clock advances 2^gear master ticks. Timers, ADC and watchdog
-//!     advance in elapsed master time in RUN. Video, Z80 at master/2 and
-//!     RTC retain their rates (single-source (ares) \[2], U-1312, U-1316).
+//!     A CPU clock takes `2^gear` master ticks, so one CPU state takes
+//!     `2^(gear+1)` master ticks, or 4/8/16/32/64 scheduler ticks at gears
+//!     0..4 (official state length \[1] pp. 16, 156, board divider \[2]\[9]).
+//!     Timers, ADC and watchdog advance in elapsed master time in RUN.
+//!     Video, Z80 at master/2 and RTC retain their rates
+//!     (single-source (ares) \[2], U-1312, U-1316).
 //! 17. **Blanking edges.** Follow ares \[2] (single-source (ares), U-1318).
 //!     With enables set, INT4 goes low entering line 152 and high wrapping
 //!     to line 0. BIOS T4MOD=$30 selects falling detection \[4]. MAME
@@ -390,7 +435,8 @@
 //!     Wiring as above, disputed inputs single-source (ares) \[2]\[3]\[4]\[7],
 //!     U-1317, U-1320. SIO1 has no established console route here.
 //! 20. **Calendar.** Advance by emulated time, one second per 6,144,000
-//!     master ticks. Preserve subsecond phase across saves and continue
+//!     master ticks regardless of gear (single-source (ares) \[2]).
+//!     Preserve subsecond phase across saves and continue
 //!     the battery domain through STOP. Never sample host time in the
 //!     core \[8]. Accept an initial calendar from the profile or fixed seed.
 //!     Record that input for replay and restore phase and alarm on load.
@@ -409,34 +455,48 @@
 //! 21. **Alarm.** Color firmware multiplexes system and application alarms
 //!     onto one register group. It clears $90.1, sets .0, then writes
 //!     selected fields in BCD (day 01..31, hour 00..23, minute 00..59,
-//!     weekday 0..6) and sets .1. An API argument $FF skips that field's
-//!     write. It is not proof of a hardware wildcard. The INT0 path can
-//!     reprogram the next alarm or clear .1 and set .0. The game callback
-//!     at $6FC8 is conditional on firmware state including $6F83.6
-//!     (official vendor behaviour \[4]). No complete comparator or acknowledge
-//!     protocol was found in ares, MAME, Mednafen or RACE \[2]\[3]\[5]\[6].
-//!     Preserve register writes, divider phase and pending alarm separately
-//!     from INT0 pending. Match, retrigger and clear timing remain unknown
-//!     (U-1322). No separate RTC vector or seconds field for the alarm
-//!     appears in this evidence.
+//!     weekday 0..6) and sets .1. See [system](super) items 8–9 for
+//!     `VECT_ALARMSET` (running) and `VECT_ALARMDOWNSET` (powered off).
+//!     Both share one setting. $FF is a BIOS wildcard for day, hour or
+//!     minute (official \[9]). Firmware skips that write \[4]. This does
+//!     not establish a hardware wildcard. The INT0 handler can reprogram
+//!     the next alarm or clear .1 and set .0. The game callback at $6FC8
+//!     depends on firmware state including $6F83.6 (official for \[4]).
+//!     No reference models the complete comparator \[2]\[3]\[5]\[6].
+//!
+//!     **Provisional firing rule (unknown, U-1322).** A write clearing
+//!     $90.1 disarms, lowers INT0 and clears the field selection. Each
+//!     write to $98–9B selects that field until disarm. Setting $90.1
+//!     arms the alarm. On each minute carry with $90.0 set (seconds become
+//!     $00), after calendar rollover, compare the selected day, hour,
+//!     minute and weekday with $93, $94, $95 and the low nibble of $97.
+//!     Require equality for every selected field. An empty selection
+//!     matches every minute. A literal $FF compares as data. Neither
+//!     arming nor setting time triggers an immediate comparison.
+//!     A match while armed latches the alarm and drives INT0 high until
+//!     $90.1 is cleared. Further matches while high create no new edge.
+//!     Apply items 1–3 and 14 to that line. CPU acknowledgement does
+//!     not release it. Preserve selection, arm and line state with the
+//!     RTC independently of the interrupt controller's pending bit \[8].
+//!     Firmware owns cartridge validation and game dispatch \[4]\[9].
 //!
 //! # Known unknowns
 //!
 //! - U-1312 — What are the timer tap periods and gear-switch phase on each console?
 //! - U-1313 — What survives INT0 acknowledgement with a held level, and do priority bits read back?
-//! - U-1314 — Can terminal count interrupt before the next opcode and how do same-tick requests arbitrate?
+//! - U-1314 — How do DMA arbitration, transfers during HALT and completion wake interact?
 //! - U-1315 — How do gear, repeat and scan affect ADC duration and request timing?
 //! - U-1316 — Which console clocks continue in standby and how is watchdog time scaled?
 //! - U-1317 — Which port latches, unmapped reads and power-control bits differ on the integrated part?
 //! - U-1318 — Which blank transitions reach TI0 and INT4, including at wrap, and do shared pins latch captures?
 //! - U-1319 — Which OUT addresses release IRQ and INT5 and can a repeated $C000 write retrigger without OUT?
-//! - U-1320 — How are Power edges sampled across gating, what drives AN1–3 and what is the disconnected link level?
+//! - U-1320 — How do Power gating, spare ADC inputs, link sense and serial clocks behave?
 //! - U-1321 — How do $90 high bits, $97 phase, invalid BCD and decade or month rollover behave?
 //! - U-1322 — When does alarm matching assert INT0, which fields qualify it and what releases it?
 //!
 //! # References
 //!
-//! 1. Toshiba, [TMP95C061 CMOS 16-bit Microcontrollers](https://archive.decromancer.ca/bitsavers.org/components/toshiba/_dataSheet/TMP95c061-ds.pdf),
+//! 1. Toshiba, [TMP95C061 CMOS 16-bit Microcontrollers](https://bitsavers.trailing-edge.com/components/toshiba/_dataSheet/TMP95c061-ds.pdf),
 //!    1996, printed pages cited above. Includes 900/H interrupt and HDMA
 //!    flowcharts, register figures and pin tables. Official for the MCU.
 //! 2. ares team, [ares](https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/ngp),
@@ -470,9 +530,13 @@
 //!    `race-memory.c:105–159`, `tlcs900h.c:5786–5790,7165–7259,7331–7374,7391–7420`.
 //! 7. Tixul, NGPC Dev Wiki, [Link Cable §§2–5](https://tixul.github.io/NgpCraft_dev_ref/05_Systems/Link-Cable/)
 //!    and [BIOS §§5.6–5.7](https://tixul.github.io/NgpCraft_dev_ref/01_Hardware/BIOS/).
-//!    Secondary evidence. No original SNK programming guide verified.
+//!    Secondary evidence for the link pins and BIOS calls.
 //! 8. `TopEmu`, [M-NGP v4](https://plans.paulo.dev/p/m-ngp-neo-geo-pocket-e-pocket-color-b1adcf98),
 //!    D6–D8, deterministic RTC and profile policy, not hardware evidence.
+//! 9. SNK, [System Call Reference Manual](https://neogeopocket.es/articles/desarrollo-docs/system-calls/),
+//!    `VECT_CLOCKGEARSET`, `VECT_ALARMSET`, `VECT_ALARMDOWNSET` and the $FF
+//!    setting, and [Serial Communication Reference Manual](https://neogeopocket.es/articles/desarrollo-docs/serial-communication/),
+//!    “Serial Communication Specification” (official BIOS interface).
 //!
 //! **Clean-room provenance.** Research read ares NGP CPU, DMA, GPIO, APU
 //! and KGE connections, MAME TLCS-900, TMP95C061 including serial and
