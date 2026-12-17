@@ -91,6 +91,9 @@ pub fn a2600_settings<'a>(
     {
         controllers[0] = Controller::Joystick;
     }
+    if controllers.contains(&Controller::CompuMate) {
+        controllers = [Controller::CompuMate; 2];
+    }
     let config = Config {
         standard,
         scheme,
@@ -225,6 +228,15 @@ mod tests {
         let option = |key: &str| (key == "a2600_port_1").then_some("savekey");
         let settings = a2600_settings(Scheme::Rom4K, None, &option);
         assert_eq!(settings.config.controllers[0], Controller::Joystick);
+    }
+
+    #[test]
+    fn a_keyboard_in_either_jack_takes_both() {
+        for key in ["a2600_port_1", "a2600_port_2"] {
+            let option = |name: &str| (name == key).then_some("compumate");
+            let settings = a2600_settings(Scheme::Rom4K, None, &option);
+            assert_eq!(settings.config.controllers, [Controller::CompuMate; 2]);
+        }
     }
 
     #[test]

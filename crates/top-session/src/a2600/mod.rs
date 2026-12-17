@@ -78,6 +78,11 @@ pub const A2600_KEYPAD: u32 = 4;
 pub const A2600_BOOSTER_GRIP: u32 = 5;
 pub const A2600_MEGA_DRIVE_PAD: u32 = 6;
 pub const A2600_JOYSTICK_2B: u32 = 7;
+pub const A2600_TRACKBALL: u32 = 10;
+pub const A2600_ATARI_MOUSE: u32 = 11;
+pub const A2600_AMIGA_MOUSE: u32 = 12;
+pub const A2600_COMPUMATE: u32 = 13;
+pub const A2600_MINDLINK: u32 = 14;
 /// The device in each jack. Live: a change is a timestamped attach.
 pub const A2600_PORT_KEYS: [&str; 2] = ["a2600_port_1", "a2600_port_2"];
 /// The television standard of the console, or `auto` for the catalogue's.
@@ -110,7 +115,7 @@ const CLAIM_BOOT_BANKS: &str = "Seeded boot banks randomise cartridge state and 
 
 /// Devices a jack can host, in menu order: the stable controller code, the
 /// option value a host stores and the label it shows.
-const DEVICES: [(Controller, &str, &str); 10] = [
+const DEVICES: [(Controller, &str, &str); 15] = [
     (Controller::Disconnected, "none", "Nothing"),
     (Controller::Joystick, "joystick", "Joystick"),
     (Controller::Paddles, "paddles", "Paddles"),
@@ -119,6 +124,11 @@ const DEVICES: [(Controller, &str, &str); 10] = [
     (Controller::BoosterGrip, "booster-grip", "Booster Grip"),
     (Controller::SegaPad, "mega-drive-pad", "Mega Drive pad"),
     (Controller::Joy2BPlus, "joystick-2b", "Joystick 2B+"),
+    (Controller::Trackball, "trackball", "Trak-Ball"),
+    (Controller::AtariMouse, "atari-mouse", "Atari mouse"),
+    (Controller::AmigaMouse, "amiga-mouse", "Amiga mouse"),
+    (Controller::CompuMate, "compumate", "CompuMate keyboard"),
+    (Controller::MindLink, "mindlink", "MindLink"),
     (Controller::SaveKey, "savekey", "SaveKey"),
     (Controller::AtariVox, "atarivox", "AtariVox"),
 ];
@@ -383,6 +393,9 @@ pub struct A2600Session {
     prediction: Option<Box<Prediction>>,
     run_ahead: Option<NonZeroU8>,
     digests: Option<FrameDigests>,
+    /// Header of the last completed field, for the runtime's cadence window.
+    /// Runtime metadata only: it is not machine state and never saved.
+    last_field: Option<FieldInfo>,
     saves: Option<SaveRam>,
     eeprom_detached: bool,
     eeprom_notice: bool,
@@ -486,6 +499,7 @@ impl A2600Session {
             prediction: None,
             run_ahead: None,
             digests: None,
+            last_field: None,
             saves,
             eeprom_detached: false,
             eeprom_notice: false,
@@ -535,6 +549,21 @@ impl A2600Session {
     #[must_use]
     pub const fn ticks_per_second(&self) -> u64 {
         self.settings.config.ticks_per_second()
+    }
+
+    /// Nominal length of one field of the resolved display format, in
+    /// scheduled ticks, and the half-line tolerance the fixed-vsync cadence
+    /// window accepts around it (ADR-0020, output and pacing).
+    #[must_use]
+    pub const fn fixed_vsync_field(&self) -> (u64, u64) {
+        let line = top_core::a2600::LINE_TICKS;
+        (line * self.settings.layout().lines(), line / 2)
+    }
+
+    /// Hand over the header of the field completed since the last call.
+    /// Absent after a stopped run, a load or when already taken.
+    pub const fn take_last_field(&mut self) -> Option<FieldInfo> {
+        self.last_field.take()
     }
 
     /// Digests of the last complete field. Absent for an incomplete or failed run.
@@ -853,6 +882,7 @@ impl A2600Session {
         self.debug.timeline_changed();
         self.pending_attach = None;
         self.digests = None;
+        self.last_field = None;
         self.shown.info = None;
         self.speculative = false;
         self.pcm.first = u64::MAX;
@@ -896,6 +926,7 @@ impl A2600Session {
             Err(reason) => return RunOutcome::Stopped(reason),
         };
         let info = crate::project_info(field.info);
+        self.last_field = Some(info);
         let laid_out = self.grid.load(&field);
         self.grid_predicted = false;
         let vid2 = field.digest();

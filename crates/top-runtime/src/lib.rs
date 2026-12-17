@@ -40,7 +40,7 @@ pub use io_worker::{atomic_replace, save_error_path};
 pub use mdcd::{MdCdLaunch, PreparedMdCd, build_mdcd_session, companion_cue};
 pub use observe::{PacketIdentity, SharedObservation};
 pub use pacing::vsync_interval;
-pub use session::{LinkedGgSession, RuntimeSession};
+pub use session::{FieldCadence, FixedVsyncField, LinkedGgSession, RuntimeSession};
 pub use top_session::{
     NGCD_PROTECTION_OPTION_KEY, NGCD_SPEED_OPTION_KEY, NgcdFirmwareClass, NgcdReplayIdentity,
     NgcdSession, ResolvedNgcdSettings, ngcd_card_filename,

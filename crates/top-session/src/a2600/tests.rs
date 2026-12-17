@@ -52,6 +52,12 @@ impl Asm {
 /// show SWCHA in the playfield colour, and an overscan of 30 lines. With
 /// `alternate` set, every other frame adds 100 more overscan lines.
 fn kernel(alternate: bool) -> Box<[u8]> {
+    kernel_with(alternate, 30)
+}
+
+/// The same frame with `overscan` lines after the picture, so a steady field
+/// is `232 + overscan` lines long.
+fn kernel_with(alternate: bool, overscan: u8) -> Box<[u8]> {
     let mut a = Asm(Vec::new());
     a.raw(&[0x78, 0xd8, 0xa2, 0xff, 0x9a]); // SEI CLD LDX #$FF TXS
     a.raw(&[0xa9, 0x00, 0x85, 0x80]); // frame counter
@@ -74,10 +80,10 @@ fn kernel(alternate: bool) -> Box<[u8]> {
         a.raw(&[0xf0, 0x04, 0xa9, 100, 0xd0, 0x02, 0xa9, 0x00]);
         a.raw(&[0x18, 0x69, 30, 0xaa]);
     } else {
-        a.raw(&[0xa2, 30]);
+        a.raw(&[0xa2, overscan]);
     }
-    let overscan = a.at();
-    a.raw(&[0x85, WSYNC, 0xca]).branch(0xd0, overscan);
+    let overscan_loop = a.at();
+    a.raw(&[0x85, WSYNC, 0xca]).branch(0xd0, overscan_loop);
     let [low, high] = (0xf000 + u16::try_from(frame).unwrap()).to_le_bytes();
     a.raw(&[0x4c, low, high]);
     a.image()
@@ -252,6 +258,57 @@ fn a_field_ends_at_the_detected_cut_and_reports_av() {
         (rate / g, per_field / g)
     );
     assert_eq!((av.sample_rate.numerator, av.aspect.numerator), (48_000, 4));
+}
+
+#[test]
+fn each_completed_field_reports_its_length_once_for_the_runtime_cadence_window() {
+    for (standard, overscan, lines) in [
+        (top_core::a2600::VideoStandard::Ntsc, 30, 262),
+        (top_core::a2600::VideoStandard::Pal, 80, 312),
+    ] {
+        let config = Config {
+            standard,
+            ..Config::default()
+        };
+        let mut session = A2600Session::new(
+            A2600Settings::new(config),
+            kernel_with(false, overscan),
+            None,
+            INSTANCE,
+        )
+        .unwrap();
+        assert_eq!(
+            session.fixed_vsync_field(),
+            (lines * LINE_TICKS, LINE_TICKS / 2)
+        );
+        assert!(session.take_last_field().is_none());
+        run(&mut session);
+        let _ = session.take_last_field();
+        for _ in 0..4 {
+            let field = run(&mut session);
+            let info = session.take_last_field().unwrap();
+            assert_eq!(Some(info), field.info);
+            assert!(info.aligned);
+            assert_eq!(info.end.edge - info.start.edge, lines * LINE_TICKS);
+            assert!(session.take_last_field().is_none(), "reported twice");
+        }
+    }
+}
+
+#[test]
+fn variable_fields_leave_the_declared_length_in_the_cadence_report() {
+    let mut session = boot(kernel(true));
+    run(&mut session);
+    let (nominal, tolerance) = session.fixed_vsync_field();
+    let misses = (0..6)
+        .filter(|_| {
+            run(&mut session);
+            let info = session.take_last_field().unwrap();
+            let ticks = info.end.edge - info.start.edge;
+            !info.aligned || ticks.abs_diff(nominal) >= tolerance
+        })
+        .count();
+    assert_eq!(misses, 3, "alternate fields are 100 lines longer");
 }
 
 #[test]
@@ -977,13 +1034,43 @@ fn jack_options_swap_the_controller_live_and_read_back() {
     );
     // A name that is not a device, and a device the jack cannot host.
     assert_eq!(
-        option(&mut session, A2600_PORT_KEYS[0], "trackball"),
+        option(&mut session, A2600_PORT_KEYS[0], "plasma-ball"),
         Err(EventError::Unsupported)
     );
     assert_eq!(
         option(&mut session, A2600_PORT_KEYS[0], "savekey"),
         Err(EventError::Unsupported)
     );
+}
+
+#[test]
+fn the_tier_b_devices_plug_in_live_and_the_keyboard_takes_both_jacks() {
+    let mut session = boot(kernel(false));
+    run(&mut session);
+    for (value, code) in [
+        ("trackball", 10),
+        ("atari-mouse", 11),
+        ("amiga-mouse", 12),
+        ("mindlink", 14),
+    ] {
+        option(&mut session, A2600_PORT_KEYS[0], value).unwrap();
+        run(&mut session);
+        assert_eq!(session.device(0), Some(code), "{value}");
+        assert_eq!(session.options().value(A2600_PORT_KEYS[0]), Some(value));
+    }
+    option(&mut session, A2600_PORT_KEYS[1], "compumate").unwrap();
+    run(&mut session);
+    assert_eq!(session.device(0), Some(13));
+    assert_eq!(session.device(1), Some(13));
+    assert_eq!(
+        session.options().value(A2600_PORT_KEYS[0]),
+        Some("compumate")
+    );
+    // Plugging anything else in frees the other jack as well.
+    option(&mut session, A2600_PORT_KEYS[0], "joystick").unwrap();
+    run(&mut session);
+    assert_eq!(session.device(0), Some(1));
+    assert_eq!(session.device(1), Some(0));
 }
 
 #[test]
