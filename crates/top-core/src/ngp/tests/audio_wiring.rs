@@ -12,7 +12,7 @@ use top_bus::{Class, SourceId};
 use top_psg::t6w28::{Port, T6w28};
 
 #[derive(Default)]
-struct Pairs {
+pub(super) struct Pairs {
     batches: Vec<(u64, Vec<[i16; 2]>)>,
 }
 
@@ -25,7 +25,7 @@ impl AudioSink for Pairs {
 
 impl Pairs {
     /// Index of the first pair and every pair, asserting the batches are contiguous.
-    fn frames(&self) -> (u64, Vec<[i16; 2]>) {
+    pub(super) fn frames(&self) -> (u64, Vec<[i16; 2]>) {
         let first = self.batches.first().map_or(0, |b| b.0);
         let mut next = first;
         let mut all = Vec::new();
