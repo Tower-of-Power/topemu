@@ -312,7 +312,7 @@ pub fn resolve(
             let first_cap = first.density.bytes() as usize;
             let window = WINDOW as usize;
             // File bytes between the first chip's end and 2 MiB have no chip.
-            if len > first_cap && (len <= window || chips[1].is_some() && first_cap < window) {
+            if len > first_cap && (len <= window || (chips[1].is_some() && first_cap < window)) {
                 return Err(GeometryError::Inconsistent);
             }
             let end = window + chips[1].map_or(0, |c| c.density.bytes() as usize);
@@ -742,6 +742,7 @@ impl Flash {
                         && cut.is_none_or(|t| s.deadline >= t)
                         && s.deadline != 0
                         && s.deadline != STALLED
+                        && s.data == 0
                 }
                 _ => return Err(StateError::InvalidScalar),
             };
