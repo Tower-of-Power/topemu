@@ -6,21 +6,36 @@ use super::{
 use top_bus::{
     Apply, Class, CycleKind, CycleStatus, ProbeEvent, Reservation, Size, SourceId, Transaction,
 };
+use top_cart::ngp::{Flash, Profile};
 use top_k2ge::{Kge, Write};
 use top_state::{MemBlock, MemClass, MemId, Pod};
 use top_time::Time;
 use top_tlcs900::{Bus, Cpu, Data, Descriptor, Grant, Kind, Offer, Request, period};
 
 pub(super) const PATH: [u8; 4] = *b"NPBD";
+/// Instance path of the cartridge flash arrays (ADR-0019 NFLA / NPFL).
+pub(super) const FLASH_PATH: [u8; 4] = *b"NPFL";
+
 pub(super) struct Memory {
     pub work: MemBlock,
     pub shared: MemBlock,
     pub video: MemBlock,
+    /// The normalized array of each fitted select, keys 1 and 2.
+    pub flash: [Option<MemBlock>; 2],
 }
 
 impl Memory {
-    pub fn new() -> Self {
+    pub fn new(profile: &Profile, cart: &[u8]) -> Self {
+        let images = top_cart::ngp::normalize(profile, cart);
         Self {
+            flash: [0, 1].map(|select| {
+                let key = u8::try_from(select).ok()? + 1;
+                let id = MemId {
+                    path: FLASH_PATH,
+                    key,
+                };
+                Some(MemBlock::media_backed(id, images[select].clone()?))
+            }),
             work: MemBlock::new(MemId { path: PATH, key: 1 }, MemClass::Durable, 0x3000),
             shared: MemBlock::new(MemId { path: PATH, key: 2 }, MemClass::Durable, 0x1000),
             // The raw KxGE aperture. `top-k2ge` classifies every access.
@@ -34,6 +49,26 @@ impl Memory {
             },
         }
     }
+}
+
+impl Memory {
+    /// Complete every timed flash operation due at `at` (Flash §5).
+    pub fn settle_flash(&mut self, flash: &mut Flash, profile: &Profile, at: u64) {
+        for select in 0..2 {
+            let Some(block) = self.flash[select].as_mut() else {
+                continue;
+            };
+            let effect = flash.settle(profile, select, block.bytes(), at);
+            if let (Some(effect), Some(chip)) = (effect, profile.chip(select)) {
+                effect.apply(chip, block);
+            }
+        }
+    }
+}
+
+/// The cartridge decode of the main bus: whatever the fixed windows leave over.
+pub(super) fn cart_window(a: u32) -> bool {
+    !(a < 0x100 || (0x4000..0xc000).contains(&a) || a >= 0xff_0000)
 }
 
 #[derive(Clone, Copy, Pod, Default)]
@@ -222,7 +257,22 @@ impl Board {
             shared_m1_tail: None,
         }
     }
-    pub(super) fn read(&self, c: &Config, m: &Memory, mcu: &Mcu, rtc: &Rtc, a: u32, at: u64) -> u8 {
+    /// The fitted flash select of a cartridge address.
+    fn flash_select(&self, c: &Config, a: u32) -> Option<usize> {
+        let select = self.selects.select(a);
+        (cart_window(a) && select < 2 && c.profile.chip(select).is_some()).then_some(select)
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn read(
+        &self,
+        c: &Config,
+        m: &Memory,
+        mcu: &Mcu,
+        rtc: &Rtc,
+        flash: &Flash,
+        a: u32,
+        at: u64,
+    ) -> u8 {
         match a {
             0x3c..=0x3f | 0x5c..=0x5f => self.selects.base_mask[Selects::index(a.to_le_bytes()[0])],
             0..=0x80 => mcu.read(a.to_le_bytes()[0]),
@@ -240,12 +290,13 @@ impl Board {
             }
             0xff_0000..=0xff_ffff => c.bios[a as usize & 0xffff],
             _ => {
-                let chip = self.selects.select(a);
-                let len = c.cart.len().min(0x20_0000);
-                if chip > 1 || chip * 0x20_0000 >= c.cart.len() {
+                // A missing chip answers $00 (Flash §0 baseline). Reads
+                // repeat a smaller array through the whole window.
+                let Some(select) = self.flash_select(c, a) else {
                     return 0;
-                }
-                c.cart[chip * 0x20_0000 + (a as usize % len)]
+                };
+                let array = m.flash[select].as_ref().map_or(&[][..], MemBlock::bytes);
+                flash.read(&c.profile, select, array, a & (top_cart::ngp::WINDOW - 1))
             }
         }
     }
@@ -255,19 +306,19 @@ impl Board {
         m: &Memory,
         mcu: &Mcu,
         rtc: &Rtc,
+        flash: &Flash,
         at: u64,
     ) -> Data {
         let mut data = Data::default();
         if let Some(Beat { req, .. }) = self.beat.filter(|b| b.end == at && !b.req.write) {
+            // The flash sees the bytes of a wide read as successive strobes.
+            let mut strobes = *flash;
             for i in 0..req.bytes {
-                data.value |= u16::from(self.read(
-                    c,
-                    m,
-                    mcu,
-                    rtc,
-                    (req.address + u32::from(i)) & 0xff_ffff,
-                    at,
-                )) << (8 * i);
+                let a = (req.address + u32::from(i)) & 0xff_ffff;
+                data.value |= u16::from(self.read(c, m, mcu, rtc, &strobes, a, at)) << (8 * i);
+                if let Some(select) = self.flash_select(c, a) {
+                    strobes.commit_read(&c.profile, select);
+                }
             }
         }
         data
@@ -280,6 +331,8 @@ pub(super) struct MainPort<'a, 'e, X: Exec> {
     pub memory: &'a mut Memory,
     pub mcu: &'a mut Mcu,
     pub rtc: &'a mut Rtc,
+    pub flash: &'a mut Flash,
+    pub profile: Profile,
     pub model: Model,
     pub instruction_address: u32,
     pub prior: Mcu,
@@ -305,7 +358,32 @@ impl<X: Exec> MainPort<'_, '_, X> {
             0x4000..=0x6fff => assert!(self.memory.work.write(a as usize - 0x4000, &[v])),
             0x7000..=0x7fff => assert!(self.memory.shared.write(a as usize - 0x7000, &[v])),
             0x8000..=0xbfff => self.video_write(a as usize - 0x8000, v, at),
-            _ => {} // ROM, unconnected space and read-only flash until CART1.
+            _ if cart_window(a) => self.cart_write(a, v, at),
+            _ => {}
+        }
+    }
+    /// One byte strobe of a cartridge command cycle.
+    fn cart_write(&mut self, a: u32, v: u8, at: u64) {
+        let select = self.board.selects.select(a);
+        if select > 1 {
+            return;
+        }
+        let Some(block) = self.memory.flash[select].as_mut() else {
+            return;
+        };
+        let offset = a & (top_cart::ngp::WINDOW - 1);
+        let effect = self
+            .flash
+            .write(&self.profile, select, block.bytes(), offset, v, at);
+        if let (Some(effect), Some(chip)) = (effect, self.profile.chip(select)) {
+            effect.apply(chip, block);
+        }
+    }
+    /// The side effects of a read strobe on the cartridge.
+    pub(super) fn cart_read(&mut self, a: u32) {
+        let select = self.board.selects.select(a);
+        if select < 2 {
+            self.flash.commit_read(&self.profile, select);
         }
     }
     /// One byte of the `$8000` aperture. MODE needs the privileged beat.
@@ -342,6 +420,8 @@ impl<X: Exec> MainPort<'_, '_, X> {
                 self.write(addr, r.value.to_le_bytes()[usize::from(i)], end);
             } else if let Ok(reg) = u8::try_from(addr) {
                 self.mcu.commit_read(reg);
+            } else if cart_window(addr) {
+                self.cart_read(addr);
             }
         }
         self.board.beat = None;
@@ -395,6 +475,27 @@ impl<X: Exec> super::mcu::MainBus for MainPort<'_, '_, X> {
 }
 impl<X: Exec> Bus for MainPort<'_, '_, X> {
     const TRACE_INSTRUCTIONS: bool = X::NGP_TRACE || X::OBSERVED;
+    const TRACE_ITERATIONS: bool = X::NGP_ITERATIONS;
+
+    fn iteration(&mut self, at: u64, pc: u32, registers: &top_tlcs900::Registers) {
+        if !self.exec.exec.ngp_iterations() {
+            return;
+        }
+        self.exec.exec.ngp_iteration(super::InstructionIteration {
+            at: Time::ngp(at),
+            pc,
+            registers,
+        });
+        // Stamped like an instruction start: the cut one edge on holds the completed element
+        // and none of the next one's work.
+        if X::OBSERVED {
+            self.exec.probe(&ProbeEvent::Insn {
+                master: 0,
+                pc,
+                at: at + 1,
+            });
+        }
+    }
 
     fn instruction_byte(
         &mut self,

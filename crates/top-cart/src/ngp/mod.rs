@@ -360,6 +360,12 @@
 //! Cartridge Reader (NGP driver). The author will not implement this
 //! component. The original SNK SDK documents and BIOS images were not inspected.
 
+mod flash;
+pub use flash::{
+    Chip, Density, Diagnostic, Effect, Evidence, Flash, GeometryError, Profile, Resolved, Timing,
+    WINDOW, normalize, resolve,
+};
+
 /// Bounded, allocation-free candidate check shared by scan and launch
 /// (ADR-0019). It does not predict whether firmware accepts the header.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

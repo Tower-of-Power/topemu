@@ -12,7 +12,7 @@ use top_bus::{Class, SourceId};
 use top_psg::t6w28::{Port, T6w28};
 
 #[derive(Default)]
-struct Pairs {
+pub(super) struct Pairs {
     batches: Vec<(u64, Vec<[i16; 2]>)>,
 }
 
@@ -25,7 +25,7 @@ impl AudioSink for Pairs {
 
 impl Pairs {
     /// Index of the first pair and every pair, asserting the batches are contiguous.
-    fn frames(&self) -> (u64, Vec<[i16; 2]>) {
+    pub(super) fn frames(&self) -> (u64, Vec<[i16; 2]>) {
         let first = self.batches.first().map_or(0, |b| b.0);
         let mut next = first;
         let mut all = Vec::new();
@@ -511,20 +511,25 @@ fn identity_rows_and_the_epoch_4_file() {
         ),
         (*b"NPMX", *b"NPAM", 1)
     );
-    assert_eq!((Machine::CHUNK, Machine::VERSION, EPOCH), (*b"NGP ", 4, 5));
+    assert_eq!((Machine::CHUNK, Machine::VERSION, EPOCH), (*b"NGP ", 5, 6));
 
-    // The pre-audio file keeps its bytes but no reader. It is refused whole.
-    let old = include_bytes!("../../../tests/fixtures/ngp-hello-epoch-4.topstate");
-    let mut s = hello(Model::Ngpc);
-    let before = hash(&mut s);
-    let mut scratch = s.state_scratch();
-    let (_, chunks) = s.ngp_file_requirements(&mut scratch).unwrap();
-    assert!(
-        s.load_ngp_file(old, &mut scratch, &mut Directory::new(chunks))
-            .is_err()
-    );
-    assert_eq!(s.cut(), Time::ngp(0));
-    assert_eq!(hash(&mut s), before);
+    // Older files keep their bytes but have no reader. Each is refused whole.
+    let olds: [&[u8]; 2] = [
+        include_bytes!("../../../tests/fixtures/ngp-hello-epoch-4.topstate"),
+        include_bytes!("../../../tests/fixtures/ngp-hello-epoch-5.topstate"),
+    ];
+    for old in olds {
+        let mut s = hello(Model::Ngpc);
+        let before = hash(&mut s);
+        let mut scratch = s.state_scratch();
+        let (_, chunks) = s.ngp_file_requirements(&mut scratch).unwrap();
+        assert!(
+            s.load_ngp_file(old, &mut scratch, &mut Directory::new(chunks))
+                .is_err()
+        );
+        assert_eq!(s.cut(), Time::ngp(0));
+        assert_eq!(hash(&mut s), before);
+    }
 }
 
 #[test]

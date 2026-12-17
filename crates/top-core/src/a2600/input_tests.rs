@@ -196,11 +196,14 @@ fn a2600_paddle_thresholds_and_movement() {
             m.ports.tia_read(&m.tia, 8, 0, at + COLOUR_TICKS, config),
             0x80
         );
-        m.ports.jacks[0].sample(A2600InputChange::from_input(Input::Paddles {
-            port: 0,
-            resistance: [65535; 2],
-            fire: [false; 2],
-        }));
+        m.ports.jacks[0].sample(
+            A2600InputChange::from_input(Input::Paddles {
+                port: 0,
+                resistance: [65535; 2],
+                fire: [false; 2],
+            }),
+            0xf,
+        );
         m.ports
             .publish(config, 0xff, at + COLOUR_TICKS, m.tia.timing.vblank_pins());
         assert_eq!(
@@ -654,6 +657,150 @@ pub(super) fn check_controller_roms(load: &impl Fn(&str) -> Vec<u8>) {
         &system.machine.sys.riot.ram.bytes()[..5],
         &[0x30, 0x10, 0, 0x20, 0x30]
     );
+    check_tier_b_roms(load);
+}
+
+fn pointer_rom(
+    device: Controller,
+    script: &[(u64, i16, i16, bool)],
+    load: &impl Fn(&str) -> Vec<u8>,
+) -> Vec<u8> {
+    let rom = load("pointer.a26");
+    let mut system = boot(with_devices(device, Controller::Joystick), &rom);
+    for &(line, dx, dy, fire) in script {
+        input(
+            &mut system,
+            line * LINE_TICKS + 1,
+            Input::Pointer {
+                port: 0,
+                dx,
+                dy,
+                fire,
+            },
+        );
+    }
+    play(&mut system, 14 * LINE_TICKS);
+    system.machine.sys.riot.ram.bytes()[..12].to_vec()
+}
+
+fn check_tier_b_roms(load: &impl Fn(&str) -> Vec<u8>) {
+    // Spec §8 items 37 to 40. Each sample is the left-jack pin nibble in the
+    // high half and the pin-6 level in bit 0 (1 = released).
+    let trackball = [
+        (2, 1, 0, false),
+        (3, 1, 0, false),
+        (4, -1, 0, false),
+        (5, -1, 0, false),
+        (6, 0, 1, false),
+        (7, 0, -1, false),
+        (8, 0, 0, true),
+        (9, 1, 0, true),
+        (10, 0, 0, false),
+    ];
+    assert_eq!(
+        pointer_rom(Controller::Trackball, &trackball, load),
+        [
+            0x41, 0x61, 0x41, 0x71, 0x51, 0x91, 0x51, 0x50, 0x60, 0x61, 0x61, 0x61
+        ]
+    );
+    let mouse = [
+        (2, 1, 0, false),
+        (3, 1, 0, false),
+        (4, 1, 0, false),
+        (5, -1, 0, false),
+        (6, 0, 1, false),
+        (7, 0, 1, false),
+        (8, -2, 0, false),
+        (9, 0, -3, false),
+        (10, 0, 0, true),
+        (11, 0, 0, false),
+    ];
+    assert_eq!(
+        pointer_rom(Controller::AtariMouse, &mouse, load),
+        [
+            0x01, 0x11, 0x31, 0x21, 0x31, 0x71, 0xf1, 0xc1, 0x81, 0x80, 0x81, 0x81
+        ]
+    );
+    assert_eq!(
+        pointer_rom(Controller::AmigaMouse, &mouse, load),
+        [
+            0x01, 0x81, 0xa1, 0x21, 0xa1, 0xe1, 0xf1, 0x51, 0x11, 0x10, 0x11, 0x11
+        ]
+    );
+
+    // MindLink: with the power-on word 0x2A00 the first write presents bit 0.
+    let rom = load("mindlink.a26");
+    let mut system = boot(
+        with_devices(Controller::MindLink, Controller::Joystick),
+        &rom,
+    );
+    play(&mut system, 6_000 * CPU_TICKS);
+    let mut expected = [0u8; 20];
+    expected[0] = 0xc0;
+    for bit in 0..16 {
+        expected[bit + 1] = u8::from(0x2a00 >> bit & 1 != 0) << 7;
+    }
+    assert_eq!(&system.machine.sys.riot.ram.bytes()[..20], &expected);
+    // A host reload presents bit 0 at once; the word then runs out, no wrap.
+    let mut system = boot(
+        with_devices(Controller::MindLink, Controller::Joystick),
+        &rom,
+    );
+    input(
+        &mut system,
+        0,
+        Input::MindLink {
+            port: 0,
+            word: 0xa5c3,
+        },
+    );
+    play(&mut system, 6_000 * CPU_TICKS);
+    for (bit, slot) in expected.iter_mut().enumerate() {
+        *slot = u8::from(bit < 16 && 0xa5c3_u16 >> bit & 1 != 0) << 7;
+    }
+    assert_eq!(&system.machine.sys.riot.ram.bytes()[..20], &expected);
+
+    check_compumate_rom(load);
+}
+
+fn check_compumate_rom(load: &impl Fn(&str) -> Vec<u8>) {
+    // The column counter walks the matrix, row lines are active low,
+    // Function reads high while pressed and Shift stays low.
+    let rom = load("compumate.a26");
+    let mut system = boot(
+        with_devices(Controller::CompuMate, Controller::CompuMate),
+        &rom,
+    );
+    for (column, row) in [(0, 0), (3, 1), (3, 3), (5, 2), (9, 3)] {
+        input(
+            &mut system,
+            0,
+            Input::CompuMateKey {
+                column,
+                row,
+                down: true,
+            },
+        );
+    }
+    input(
+        &mut system,
+        0,
+        Input::CompuMateModifiers {
+            function: true,
+            shift: false,
+        },
+    );
+    play(&mut system, 6_000 * CPU_TICKS);
+    let ram = system.machine.sys.riot.ram.bytes();
+    let mut swcha = [0x0c; 10];
+    swcha[3] = 0x00;
+    swcha[9] = 0x04;
+    let mut triggers = [0xc0; 10];
+    triggers[0] = 0x40;
+    triggers[5] = 0x80;
+    assert_eq!(&ram[0x00..0x0a], &swcha);
+    assert_eq!(&ram[0x10..0x1a], &triggers);
+    assert_eq!(&ram[0x20..0x24], &[0x80, 0x80, 0x80, 0x00]);
 }
 
 #[test]
@@ -1184,8 +1331,391 @@ fn a2600_attach_hosts_and_releases_the_right_jack_eeprom() {
 
 #[test]
 fn a2600_controller_codes_round_trip() {
-    for code in 0..=9 {
+    for code in 0..=14 {
         assert_eq!(Controller::from_code(code).unwrap().code(), code);
     }
-    assert_eq!(Controller::from_code(10), None);
+    assert_eq!(Controller::from_code(15), None);
+}
+
+fn left_pins(system: &System<A2600>) -> u8 {
+    system.a2600_peek(0x280) >> 4
+}
+
+fn pointer(system: &mut System<A2600>, at: u64, dx: i16, dy: i16, fire: bool) {
+    input(
+        system,
+        at,
+        Input::Pointer {
+            port: 0,
+            dx,
+            dy,
+            fire,
+        },
+    );
+    play(system, at + 1);
+}
+
+#[test]
+fn a2600_trackball_latches_direction_and_toggles_phase_per_count() {
+    let rom = program(&[0x02]);
+    let mut system = boot(
+        with_devices(Controller::Trackball, Controller::Joystick),
+        &rom,
+    );
+    // Spec §8 item 37: (pin2, pin1) = (0, 0), (pin4, pin3) = (0, 1) at power-on.
+    assert_eq!(left_pins(&system), 0b0100);
+    let steps = [
+        (1, 0, 0b0110),  // right: phase 1, direction right
+        (1, 0, 0b0100),  // right: phase 0
+        (-1, 0, 0b0111), // reversal: direction flips, the phase walks back
+        (0, 1, 0b1011),  // down: pin 3 low, Y phase 1
+        (0, -1, 0b0111), // up: pin 3 high again, Y phase 0
+        (3, 0, 0b0100),  // three counts right from count 1: direction right, phase 0
+        (0, 0, 0b0100),  // no motion keeps every line
+    ];
+    for (index, (dx, dy, pins)) in (1..).zip(steps) {
+        pointer(&mut system, index * 10, dx, dy, false);
+        assert_eq!(left_pins(&system), pins, "step {index}");
+    }
+    // Pin 6 is the only button, and the right jack is untouched.
+    assert_ne!(system.a2600_peek(0x0c) & 0x80, 0);
+    pointer(&mut system, 100, 0, 0, true);
+    assert_eq!(system.a2600_peek(0x0c) & 0x80, 0);
+    assert_eq!(system.a2600_peek(0x280) & 15, 15);
+}
+
+#[test]
+fn a2600_mouse_encoders_walk_their_gray_sequences_in_both_directions() {
+    let rom = program(&[0x02]);
+    // (pin2, pin1) then (pin4, pin3) for the Atari mouse.
+    let atari = [0b0000, 0b0001, 0b0011, 0b0010];
+    // (pin4, pin2) then (pin3, pin1) for the Amiga mouse.
+    let amiga = [0b0000, 0b1000, 0b1010, 0b0010];
+    for (device, x_walk, y_pins) in [
+        (Controller::AtariMouse, atari, [0, 0b01, 0b11, 0b10]),
+        (Controller::AmigaMouse, amiga, [0, 0b10, 0b11, 0b01]),
+    ] {
+        let mut system = boot(with_devices(device, Controller::Joystick), &rom);
+        assert_eq!(left_pins(&system), 0, "{device:?} powers on at count 0");
+        let mut at = 0;
+        for step in [1, 1, 1, 1, -1, -1, -1, -1, 5, -6] {
+            at += 10;
+            pointer(&mut system, at, step, 0, false);
+        }
+        // Net count: 0 forward-back, then +5 - 6 = -1 = 3.
+        assert_eq!(left_pins(&system), x_walk[3], "{device:?} X");
+        let mut system = boot(with_devices(device, Controller::Joystick), &rom);
+        for (index, expected) in (1..).zip(y_pins) {
+            let want = if device == Controller::AtariMouse {
+                expected << 2
+            } else {
+                // Y rides pins 3 (high) and 1 (low).
+                ((expected >> 1) << 2) | (expected & 1)
+            };
+            if index > 1 {
+                pointer(&mut system, index * 10, 0, 1, false);
+            }
+            assert_eq!(left_pins(&system), want, "{device:?} Y count {}", index - 1);
+        }
+    }
+}
+
+#[test]
+fn a2600_pointer_samples_need_a_pointer_in_the_jack() {
+    let rom = program(&[0x02]);
+    let mut system = boot(Config::default(), &rom);
+    let sample = Input::Pointer {
+        port: 0,
+        dx: 1,
+        dy: 0,
+        fire: false,
+    };
+    assert_eq!(
+        system.a2600_submit_input(Time::md(5), sample),
+        Err(SubmitError::Invalid)
+    );
+    attach(&mut system, 5, 0, Controller::Trackball);
+    input(&mut system, 6, sample);
+    play(&mut system, 7);
+    assert_eq!(left_pins(&system), 0b0110);
+}
+
+#[test]
+fn a2600_mindlink_presents_one_word_bit_per_swcha_write() {
+    let rom = program(&[0x02]);
+    let mut system = boot(
+        with_devices(Controller::MindLink, Controller::Joystick),
+        &rom,
+    );
+    // Before any word is presented every pin rests high.
+    assert_eq!(left_pins(&system), 0b1111);
+    // The host reloads 0x8001: bit 0 is presented immediately.
+    input(
+        &mut system,
+        10,
+        Input::MindLink {
+            port: 0,
+            word: 0x8001,
+        },
+    );
+    play(&mut system, 11);
+    assert_eq!(left_pins(&system), 0b1011, "pin 3 low, pin 4 = bit 0");
+    let machine = &mut system.machine.sys;
+    // Pin 1 as an input is effectively high, so writes step the word.
+    let mut seen = alloc::vec::Vec::new();
+    for at in 0..17 {
+        write(machine, 0x280, 0x00, 20 + at);
+        seen.push(machine.ports.digital() >> 7);
+    }
+    // Bits 1..14 are zero, bit 15 is one, bit 16 and beyond read zero.
+    assert_eq!(seen, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0]);
+    // Driving pin 1 low blocks the step; a reload restarts the word.
+    write(machine, 0x281, 0x10, 40);
+    write(machine, 0x280, 0x00, 41);
+    for at in 0..20 {
+        write(machine, 0x280, 0x00, 50 + at);
+    }
+    assert_eq!(machine.ports.digital() >> 7, 0, "blocked by pin 1 low");
+    write(machine, 0x280, 0x10, 80);
+    assert_eq!(machine.ports.digital() >> 7, 0, "position stays exhausted");
+    input(
+        &mut system,
+        100,
+        Input::MindLink {
+            port: 0,
+            word: 0x0001,
+        },
+    );
+    play(&mut system, 101);
+    assert_eq!(left_pins(&system), 0b1011);
+}
+
+#[test]
+fn a2600_compumate_counter_resets_with_d5_and_advances_on_d6_edges() {
+    let rom = program(&[0x02]);
+    let mut system = boot(
+        with_devices(Controller::CompuMate, Controller::CompuMate),
+        &rom,
+    );
+    assert_eq!(
+        system.a2600_controllers(),
+        [Controller::CompuMate; 2],
+        "the keyboard fills both jacks"
+    );
+    // Column 2 and column 9 each carry row 1.
+    for column in [2, 9] {
+        input(
+            &mut system,
+            0,
+            Input::CompuMateKey {
+                column,
+                row: 1,
+                down: true,
+            },
+        );
+    }
+    play(&mut system, 1);
+    let row1 = |system: &System<A2600>| system.a2600_peek(0x280) & 4 == 0;
+    let machine = &mut system.machine.sys;
+    let mut at = 10;
+    let mut pulse = |machine: &mut Machine, value: u8| {
+        at += 1;
+        write(machine, 0x280, value, at);
+    };
+    write(machine, 0x281, 0x70, 5);
+    pulse(machine, 0x20); // reset
+    pulse(machine, 0x00);
+    let mut columns = alloc::vec::Vec::new();
+    for _ in 0..12 {
+        columns.push(machine.ports.digital() & 4 == 0);
+        pulse(machine, 0x40);
+        pulse(machine, 0x00);
+    }
+    // Columns 2 and 9 show the key; the counter wraps after column 9.
+    assert_eq!(
+        columns,
+        [
+            false, false, true, false, false, false, false, false, false, true, false, false
+        ]
+    );
+    // Reset wins over a simultaneous clock, and D6 held high does not repeat.
+    pulse(machine, 0x60);
+    assert!(machine.ports.digital() & 4 != 0, "reset left column 0");
+    pulse(machine, 0x20);
+    pulse(machine, 0x40);
+    pulse(machine, 0x40);
+    pulse(machine, 0x40);
+    pulse(machine, 0x00);
+    pulse(machine, 0x40);
+    // 0x40 once from 0x00 -> column 1, then one more rising edge -> column 2.
+    assert!(row1(&system));
+}
+
+#[test]
+fn a2600_compumate_fills_both_jacks_and_leaves_with_either() {
+    let rom = program(&[0x02]);
+    let mut system = boot(Config::default(), &rom);
+    attach(&mut system, 1, 1, Controller::CompuMate);
+    play(&mut system, 2);
+    assert_eq!(system.a2600_controllers(), [Controller::CompuMate; 2]);
+    // Key and modifier events are admitted only while the keyboard is in.
+    let key = Input::CompuMateKey {
+        column: 9,
+        row: 3,
+        down: true,
+    };
+    assert_eq!(system.a2600_submit_input(Time::md(3), key), Ok(()));
+    let bad = Input::CompuMateKey {
+        column: 10,
+        row: 0,
+        down: true,
+    };
+    assert_eq!(
+        system.a2600_submit_input(Time::md(3), bad),
+        Err(SubmitError::Invalid)
+    );
+    // A joystick replacing it on one port frees the other port too, and the
+    // queued key is then refused.
+    assert_eq!(
+        system.a2600_submit_input(
+            Time::md(2),
+            Input::Attach {
+                port: 0,
+                controller: Controller::Joystick
+            }
+        ),
+        Err(SubmitError::Invalid),
+        "the queued key at tick 3 would lose its keyboard"
+    );
+    attach(&mut system, 4, 0, Controller::Joystick);
+    play(&mut system, 5);
+    assert_eq!(
+        system.a2600_controllers(),
+        [Controller::Joystick, Controller::Disconnected]
+    );
+    // One keyboard jack alone is not a console configuration.
+    for controllers in [
+        [Controller::CompuMate, Controller::Joystick],
+        [Controller::Joystick, Controller::CompuMate],
+    ] {
+        assert!(matches!(
+            System::a2600_power_on(
+                with_devices(controllers[0], controllers[1]),
+                rom.clone().into(),
+                core::num::NonZeroU64::MIN
+            ),
+            Err(PowerOnError::PortConfiguration)
+        ));
+    }
+}
+
+#[test]
+fn a2600_compumate_analog_lines_follow_function_and_shift() {
+    let rom = program(&[0x02]);
+    let mut system = boot(
+        with_devices(Controller::CompuMate, Controller::CompuMate),
+        &rom,
+    );
+    input(
+        &mut system,
+        0,
+        Input::CompuMateModifiers {
+            function: true,
+            shift: true,
+        },
+    );
+    // 400 line times charge every RC node through its pull.
+    play(&mut system, 400 * LINE_TICKS);
+    let high = |system: &System<A2600>, input| system.a2600_peek(input) & 0x80 != 0;
+    assert!([8, 9, 10, 11].iter().all(|&input| high(&system, input)));
+    input(
+        &mut system,
+        400 * LINE_TICKS + 1,
+        Input::CompuMateModifiers {
+            function: false,
+            shift: false,
+        },
+    );
+    play(&mut system, 800 * LINE_TICKS);
+    assert!(!high(&system, 8) && high(&system, 9) && high(&system, 10) && !high(&system, 11));
+}
+
+#[test]
+fn a2600_tier_b_state_round_trips_through_file_and_positional() {
+    let rom = program(&[0x02]);
+    for (config, setup) in [
+        (
+            with_devices(Controller::Trackball, Controller::AmigaMouse),
+            alloc::vec![
+                Input::Pointer {
+                    port: 0,
+                    dx: -3,
+                    dy: 2,
+                    fire: true
+                },
+                Input::Pointer {
+                    port: 1,
+                    dx: 2,
+                    dy: 1,
+                    fire: false
+                },
+            ],
+        ),
+        (
+            with_devices(Controller::MindLink, Controller::AtariMouse),
+            alloc::vec![
+                Input::MindLink {
+                    port: 0,
+                    word: 0x1234
+                },
+                Input::Pointer {
+                    port: 1,
+                    dx: 1,
+                    dy: 1,
+                    fire: true
+                },
+            ],
+        ),
+        (
+            with_devices(Controller::CompuMate, Controller::CompuMate),
+            alloc::vec![
+                Input::CompuMateKey {
+                    column: 7,
+                    row: 2,
+                    down: true
+                },
+                Input::CompuMateKey {
+                    column: 8,
+                    row: 0,
+                    down: true
+                },
+                Input::CompuMateModifiers {
+                    function: false,
+                    shift: true
+                },
+            ],
+        ),
+    ] {
+        let mut system = boot(config, &rom);
+        for event in setup {
+            input(&mut system, 20, event);
+        }
+        play(&mut system, 21);
+        write(&mut system.machine.sys, 0x281, 0x70, 22);
+        write(&mut system.machine.sys, 0x280, 0x00, 23);
+        write(&mut system.machine.sys, 0x280, 0x40, 24);
+        let saved = file(&system);
+        let image = positional(&system);
+        let mut restored = boot(config, &rom);
+        restored
+            .a2600_load_file(&saved, &mut restored.a2600_file_tools().unwrap())
+            .unwrap();
+        assert_eq!(positional(&restored), image);
+        let mut decoded = boot(config, &rom);
+        decoded
+            .a2600_decode(&image, &mut decoded.state_scratch())
+            .unwrap();
+        assert_eq!(positional(&decoded), image);
+        assert_eq!(restored.a2600_peek(0x280), system.a2600_peek(0x280));
+    }
 }

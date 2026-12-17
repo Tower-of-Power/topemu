@@ -32,6 +32,14 @@ pub trait Bus {
         _registers: &super::Registers,
     ) {
     }
+    /// Observe each element boundary of a block repeat that continues. Off by default, so a
+    /// bus that does not ask pays nothing for it.
+    const TRACE_ITERATIONS: bool = false;
+    /// A repeat finished an element and starts the next one. `pc` is the instruction's own
+    /// address and `at` the edge of the boundary. The registers hold the completed element's
+    /// effects, so the count register shows the elements left. Fired only when the repeat
+    /// continues: a final element or an interrupted repeat is an ordinary retirement.
+    fn iteration(&mut self, _at: u64, _pc: u32, _registers: &super::Registers) {}
     fn descriptor(&self, address: u32) -> Descriptor;
     /// An open wait or posted request is retried under the same ID.
     fn start(&mut self, req: Request, limit: u64) -> Grant;
@@ -643,10 +651,15 @@ impl Scalars {
             0,
         );
     }
-    fn execute(&mut self, bus: &mut impl Bus) -> Stop {
+    fn execute<B: Bus>(&mut self, bus: &mut B) -> Stop {
         let d = &self.decode;
         let Some(&op) = d.program().get(usize::from(d.step)) else {
-            return self.retire(self.halted && d.entry == 0 && bus.gated_halt());
+            let stop = self.retire(self.halted && d.entry == 0 && bus.gated_halt());
+            // A repeat that continues keeps its decode. An interrupted one clears it.
+            if B::TRACE_ITERATIONS && stop == Stop::Element && self.decode.len != 0 {
+                bus.iteration(self.time, self.decode.start & MASK, &self.regs);
+            }
+            return stop;
         };
         match op {
             Op::Window(n) => self.window(bus, n),
