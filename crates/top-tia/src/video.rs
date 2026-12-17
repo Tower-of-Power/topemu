@@ -637,7 +637,13 @@ impl Tia {
         masks[5] = self.playfield_run(h0, n);
         let video_blank = self.timing.video_blank;
         let any = masks.iter().fold(0, |all, mask| all | mask);
-        if !video_blank {
+        // Sources with any lit clock. A pair can collide only when both
+        // of its sources are lit, and the table knows which pairs those are.
+        let lit = masks
+            .iter()
+            .enumerate()
+            .fold(0, |bits, (i, &mask)| bits | usize::from(mask != 0) << i);
+        if !video_blank && HITS[lit] != 0 {
             for (i, &(first, second)) in PAIRS.iter().enumerate() {
                 // Pair (6, 6) is an inert sentinel with no mask; `&&` keeps it unindexed.
                 if first != 6 && masks[usize::from(first)] & masks[usize::from(second)] != 0 {
@@ -647,18 +653,27 @@ impl Tia {
         }
         let tia = (SourceId::Tia as u32) << 24;
         let background = u32::from(self.colours[3]);
-        for (k, slot) in (0..n).zip(out.iter_mut()) {
-            let code = if video_blank {
-                PixelCode::SOURCE_BLANK | VBLANK
-            } else if (any >> k) & 1 == 0 {
-                background
-            } else {
-                let bit = |i: usize| ((masks[i] >> k) & 1) as usize;
-                let sources =
-                    bit(0) | bit(1) << 1 | bit(2) << 2 | bit(3) << 3 | bit(4) << 4 | bit(5) << 5;
-                u32::from(self.colour(sources, h0 + k, rev))
-            };
-            *slot = PixelCode(tia | code);
+        let out = &mut out[..usize::from(n)];
+        if video_blank {
+            out.fill(PixelCode(tia | PixelCode::SOURCE_BLANK | VBLANK));
+        } else if any == 0 {
+            out.fill(PixelCode(tia | background));
+        } else {
+            for (k, slot) in (0..n).zip(out.iter_mut()) {
+                let code = if (any >> k) & 1 == 0 {
+                    background
+                } else {
+                    let bit = |i: usize| ((masks[i] >> k) & 1) as usize;
+                    let sources = bit(0)
+                        | bit(1) << 1
+                        | bit(2) << 2
+                        | bit(3) << 3
+                        | bit(4) << 4
+                        | bit(5) << 5;
+                    u32::from(self.colour(sources, h0 + k, rev))
+                };
+                *slot = PixelCode(tia | code);
+            }
         }
     }
 
@@ -683,7 +698,13 @@ impl Tia {
         self.queue
             .iter()
             .flatten()
-            .map(|&[r, _, n]| if matches!(r, GRP0 | GRP1) { 1 } else { u16::from(n) })
+            .map(|&[r, _, n]| {
+                if matches!(r, GRP0 | GRP1) {
+                    1
+                } else {
+                    u16::from(n)
+                }
+            })
             .fold(u16::MAX, u16::min)
     }
 
@@ -704,7 +725,9 @@ impl Tia {
     ) -> u16 {
         // The last clock of a line wraps the beam, so it stays general.
         let room = u16::try_from(out.len()).unwrap_or(u16::MAX);
-        let limit = starts.min(LINE_CLOCKS.saturating_sub(1 + self.timing.h)).min(room);
+        let limit = starts
+            .min(LINE_CLOCKS.saturating_sub(1 + self.timing.h))
+            .min(room);
         let mut done = 0;
         while done < limit && self.segment_ready(*pending) {
             // The write is not a timing write, so only the queue sees it.
