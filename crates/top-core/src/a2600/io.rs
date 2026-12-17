@@ -112,8 +112,7 @@
 //! INPT5   right 6    digital, optionally latched   VBLANK D6 = latch
 //! ```
 //!
-//! Only D7 of each INPT read is driven by the TIA (plan decision D10);
-//! D6–D0 follow the open-bus rule of the TIA cut. \[1\]\[10\]
+//! INPT uses D7 for data, drives D6 low and leaves D5–D0 open (D10 refinement, `top-tia` §9, U-1414).
 //!
 //! ## SWCHB (RIOT port B, `$0282`, console switches)
 //!
