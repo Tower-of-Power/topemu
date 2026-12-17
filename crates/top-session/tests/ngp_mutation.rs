@@ -340,6 +340,18 @@ fn freezes_reassert_after_a_run_and_count_once_per_changing_boundary() {
 }
 
 #[test]
+fn a_later_freeze_wins_an_overlap() {
+    let mut session = fixture();
+    session.edit_memory(NGP_WORK_RAM, 0x10, &[1, 2]).unwrap();
+    session.add_freeze(NGP_WORK_RAM, 0x10, 2).unwrap();
+    session.edit_memory(NGP_WORK_RAM, 0x11, &[9]).unwrap();
+    session.add_freeze(NGP_WORK_RAM, 0x11, 1).unwrap();
+    run(&mut session, 40_000);
+    assert_eq!(byte(&session, 0x4010), 1);
+    assert_eq!(byte(&session, 0x4011), 9);
+}
+
+#[test]
 fn freeze_admission_is_physical_bounded_and_changes_no_storage() {
     let mut session = fixture();
     let writes = session.outside_writes();

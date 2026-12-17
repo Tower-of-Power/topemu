@@ -106,6 +106,10 @@ fn register_name(register: DebugRegister) -> &'static str {
     }
 }
 
+/// Master numbers of the probe events: the TLCS-900/H and the sound Z80.
+const TLCS_MASTER: u8 = 0;
+const Z80_MASTER: u8 = 1;
+
 /// One committed write beat seen by the observer.
 #[derive(Clone, Copy)]
 struct Record {
@@ -135,7 +139,7 @@ impl WriteJournal {
             kind: CycleKind::Write,
             at,
         } = *event
-            && master <= 1
+            && matches!(master, TLCS_MASTER | Z80_MASTER)
         {
             self.records.push(Record {
                 master,
@@ -181,7 +185,7 @@ impl Writers {
             for (n, &stored) in (0..).zip(bytes.iter().take(usize::from(record.size))) {
                 let address = record.addr.wrapping_add(n) & 0xff_ffff;
                 let located = match record.master {
-                    0 => NgpMemory::locate(address),
+                    TLCS_MASTER => NgpMemory::locate(address),
                     _ if address < 0x1000 => Some((NgpMemory::Shared, u64::from(address))),
                     _ => None,
                 };
@@ -203,7 +207,7 @@ impl Writers {
                         || WriterOrigin::Dma { beat: record.at },
                         |pc| WriterOrigin::Instruction { pc },
                     ),
-                    source: if record.master == 0 {
+                    source: if record.master == TLCS_MASTER {
                         TLCS900H
                     } else {
                         SOUND_Z80
@@ -580,7 +584,9 @@ impl NgpDebugSession {
                 }),
             }
         }
-        // A freeze never fails: its bytes were validated against the same views.
+        // Admission validated the ranges, so the only refusal is a changed byte inside the
+        // code lookahead while a fetch is in flight. The freezes stay registered, so the
+        // reassertion is deferred to the end of the next run that reaches its target.
         let Ok(changes) = self.system.ngp_debug_write(&writes) else {
             return;
         };
@@ -624,6 +630,7 @@ impl NgpDebugSession {
         }
         if counted {
             self.edit.outside_writes = self.edit.outside_writes.wrapping_add(1);
+            self.cancel_step();
             self.exec.invalidate_history();
             self.stop_pc = None;
             self.observed_until = None;

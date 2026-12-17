@@ -690,7 +690,9 @@ right at the program counter is admitted mainly at a gate. This is the TLCS anal
 with the caps of §6 (256 entries, 64 KiB, `QueueFull`). Application is at the end of a
 `run_until` that reaches its target, never inside a run, at a stop, or at a provisional
 cut; a run that stops on a rule or a step leaves frozen bytes alone, so inspecting a stop
-shows what the guest wrote. Later freezes win an overlap. A reassertion that changes at
+shows what the guest wrote. A reassertion that the queue rule below refuses (a changed
+byte inside the code lookahead with a fetch in flight) is deferred: the freezes stay
+registered and the next run that reaches its target tries again. Later freezes win an overlap. A reassertion that changes at
 least one byte is one accounting update (§6) and writes transcript entries of at most
 4096 changed bytes each.
 
