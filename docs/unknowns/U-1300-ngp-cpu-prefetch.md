@@ -21,3 +21,7 @@ Trace code and data selects for aligned and odd loops containing NOP, MULA, LDX,
 ## Current implementation choice
 
 CPU2 (#329). The first opcode miss adds a full beat. Charge later demand reads against the next internal window of the same instruction before offering speculative refill (§8). This is a reproducible ordering convention. Treat any physical trace comparison as provisional.
+
+## Debugger interaction
+
+A debugger PC poke empties the queue like a taken jump, and a write over queued code bytes patches the queue in place (`docs/debug-mutation.md` §4.3). Both are design choices. Neither claims that hardware refills this way. A physical trace that settles the refill schedule also settles whether a store into the next four code bytes is seen, and the patch rule would then change.

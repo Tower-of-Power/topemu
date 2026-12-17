@@ -36,7 +36,7 @@ use top_time::{ClockDef, DomainId, Ratio, Time, Timebase};
 use top_z80::{Silicon, Z80, Z80Config, Z80Inputs};
 
 use NgcdTimebase as Grid;
-pub use debugger::{NgcdCpu, NgcdDebugMemory};
+pub use debugger::{NgcdCpu, NgcdDebugMemory, NgcdMemoryChange, NgcdMemoryWrite, NgcdWriteSpace};
 pub use drive::{Disc, DiscAdmissionError};
 pub use firmware::{
     Board, CARD_LEN, Firmware, FirmwareIdentity, FirmwareSize, Profile, Region, SYSTEM_ROM_LEN,

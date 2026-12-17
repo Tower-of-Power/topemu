@@ -1,0 +1,506 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Register file, mode banking, exceptions and the instruction step of the ARM7TDMI core.
+//!
+//! Implemented from the `armv4t` header (ISA classes, cycle table, quirks 1-17). The
+//! pipeline is explicit: [`State::pipe`] holds the two prefetched opcodes and `r[15]` is the
+//! address of the next fetch, so R15 read by an instruction is the instruction address plus
+//! 8 (ARM) or 4 (Thumb) with no adjustment, and self-modifying code sees real prefetch
+//! behaviour (note 1).
+
+use top_state::Pod;
+
+use crate::bus::{Bus, Cycle, Dir, Kind, Size};
+
+pub(crate) const FLAG_N: u32 = 1 << 31;
+pub(crate) const FLAG_Z: u32 = 1 << 30;
+pub(crate) const FLAG_C: u32 = 1 << 29;
+pub(crate) const FLAG_V: u32 = 1 << 28;
+pub(crate) const BIT_I: u32 = 1 << 7;
+pub(crate) const BIT_F: u32 = 1 << 6;
+pub(crate) const BIT_T: u32 = 1 << 5;
+
+/// Processor mode (CPSR bits 4:0).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Mode {
+    User = 0x10,
+    Fiq = 0x11,
+    Irq = 0x12,
+    Supervisor = 0x13,
+    Abort = 0x17,
+    Undefined = 0x1B,
+    System = 0x1F,
+}
+
+impl Mode {
+    #[must_use]
+    pub const fn from_bits(bits: u32) -> Option<Self> {
+        Some(match bits & 0x1F {
+            0x10 => Self::User,
+            0x11 => Self::Fiq,
+            0x12 => Self::Irq,
+            0x13 => Self::Supervisor,
+            0x17 => Self::Abort,
+            0x1B => Self::Undefined,
+            0x1F => Self::System,
+            _ => return None,
+        })
+    }
+
+    /// Index into [`State::bank`]: user and system share slot 0.
+    #[must_use]
+    const fn slot(self) -> usize {
+        match self {
+            Self::User | Self::System => 0,
+            Self::Fiq => 1,
+            Self::Irq => 2,
+            Self::Supervisor => 3,
+            Self::Abort => 4,
+            Self::Undefined => 5,
+        }
+    }
+
+    /// Index into [`State::spsr`] (order: FIQ, SVC, ABT, IRQ, UND), `None` in user and system.
+    #[must_use]
+    const fn spsr_slot(self) -> Option<usize> {
+        match self {
+            Self::User | Self::System => None,
+            Self::Fiq => Some(0),
+            Self::Supervisor => Some(1),
+            Self::Abort => Some(2),
+            Self::Irq => Some(3),
+            Self::Undefined => Some(4),
+        }
+    }
+}
+
+/// Exception kinds the core can take (`armv4t` header, note 13).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Exception {
+    Undefined,
+    Swi,
+    Irq,
+    Fiq,
+}
+
+/// Level-sensitive input pins, sampled at instruction boundaries.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Lines {
+    pub irq: bool,
+    pub fiq: bool,
+}
+
+/// Complete architectural state (the savestate scalars of the core).
+///
+/// `bank` holds the R13/R14 pair of every mode that is **not** the current one; the slot of the
+/// current mode is stale. `fiq_hi` swaps with R8-R12 when FIQ mode is entered or left.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Pod)]
+pub struct State {
+    /// Visible registers R0-R15. `r[15]` is the address of the next instruction fetch.
+    #[id(1)]
+    pub r: [u32; 16],
+    #[id(2)]
+    pub cpsr: u32,
+    /// SPSR of FIQ, SVC, ABT, IRQ, UND, in that order.
+    #[id(3)]
+    pub spsr: [u32; 5],
+    /// R13, R14 per bank slot: user/system, FIQ, IRQ, SVC, ABT, UND.
+    #[id(4)]
+    pub bank: [[u32; 2]; 6],
+    /// The other R8-R12 set: user's while in FIQ mode, FIQ's otherwise.
+    #[id(5)]
+    pub fiq_hi: [u32; 5],
+    /// Prefetched opcodes: `pipe[0]` executes next, `pipe[1]` follows it.
+    #[id(6)]
+    pub pipe: [u32; 2],
+    /// Bank slot of the live R13/R14 (and R8-R12 when 1): 0 user/system, 1 FIQ, 2 IRQ, 3 SVC,
+    /// 4 ABT, 5 UND. An unrecognised mode pattern written to the CPSR leaves it unchanged.
+    #[id(7)]
+    pub slot: u8,
+}
+
+impl State {
+    /// Reset state (`armv4t` header, overview): SVC mode, ARM state, I and F set, PC 0 with the
+    /// pipeline empty. [`Cpu::reset`] performs the refill.
+    #[must_use]
+    pub const fn reset() -> Self {
+        Self {
+            r: [0; 16],
+            cpsr: BIT_I | BIT_F | Mode::Supervisor as u32,
+            spsr: [0; 5],
+            bank: [[0; 2]; 6],
+            fiq_hi: [0; 5],
+            pipe: [0; 2],
+            slot: 3,
+        }
+    }
+}
+
+/// The ARM7TDMI core. `step` runs one instruction on a [`Bus`] and is monomorphized per bus.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Cpu {
+    pub state: State,
+}
+
+impl Default for Cpu {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Cpu {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            state: State::reset(),
+        }
+    }
+
+    #[must_use]
+    pub fn mode(&self) -> Option<Mode> {
+        Mode::from_bits(self.state.cpsr)
+    }
+
+    #[must_use]
+    pub const fn thumb(&self) -> bool {
+        self.state.cpsr & BIT_T != 0
+    }
+
+    /// Read a register as seen by `mode` regardless of the current mode (used by `STM ^`,
+    /// `LDM ^` and by tests).
+    #[must_use]
+    pub fn reg_in(&self, mode: Mode, n: usize) -> u32 {
+        let cur = usize::from(self.state.slot);
+        let s = &self.state;
+        match n {
+            0..=7 | 15 => s.r[n],
+            8..=12 => {
+                if (cur == 1) == (mode == Mode::Fiq) {
+                    s.r[n]
+                } else {
+                    s.fiq_hi[n - 8]
+                }
+            }
+            _ => {
+                if mode.slot() == cur {
+                    s.r[n]
+                } else {
+                    s.bank[mode.slot()][n - 13]
+                }
+            }
+        }
+    }
+
+    fn set_reg_in(&mut self, mode: Mode, n: usize, v: u32) {
+        let cur = usize::from(self.state.slot);
+        let s = &mut self.state;
+        match n {
+            0..=7 | 15 => s.r[n] = v,
+            8..=12 => {
+                if (cur == 1) == (mode == Mode::Fiq) {
+                    s.r[n] = v;
+                } else {
+                    s.fiq_hi[n - 8] = v;
+                }
+            }
+            _ => {
+                if mode.slot() == cur {
+                    s.r[n] = v;
+                } else {
+                    s.bank[mode.slot()][n - 13] = v;
+                }
+            }
+        }
+    }
+
+    /// Change the CPSR mode field and bank registers accordingly. An unrecognised mode
+    /// pattern keeps the current register bank (unpredictable on `ARMv4T`, note 18).
+    pub(crate) fn switch_mode(&mut self, new_bits: u32) {
+        if let Some(new) = Mode::from_bits(new_bits) {
+            let old = usize::from(self.state.slot);
+            if old != new.slot() {
+                let s = &mut self.state;
+                s.bank[old] = [s.r[13], s.r[14]];
+                [s.r[13], s.r[14]] = s.bank[new.slot()];
+                if old == 1 || new.slot() == 1 {
+                    for i in 0..5 {
+                        core::mem::swap(&mut s.r[8 + i], &mut s.fiq_hi[i]);
+                    }
+                }
+                s.slot = new.slot() as u8;
+            }
+        }
+        self.state.cpsr = (self.state.cpsr & !0x1F) | (new_bits & 0x1F);
+    }
+
+    /// Replace the whole CPSR (mode switch included).
+    pub(crate) fn set_cpsr(&mut self, value: u32) {
+        // Mode bit 4 is hard-wired to 1 in 32-bit-only cores (note 18).
+        let value = value | 0x10;
+        self.switch_mode(value & 0x1F);
+        self.state.cpsr = value;
+    }
+
+    pub(crate) fn spsr(&self) -> Option<u32> {
+        let slot = self.mode()?.spsr_slot()?;
+        Some(self.state.spsr[slot])
+    }
+
+    pub(crate) fn set_spsr(&mut self, value: u32) {
+        if let Some(slot) = self.mode().and_then(Mode::spsr_slot) {
+            self.state.spsr[slot] = value;
+        }
+    }
+
+    /// Restore CPSR from SPSR (exception return forms). Returns `false`, changing nothing, in
+    /// user and system mode where there is no SPSR.
+    pub(crate) fn restore_cpsr(&mut self) -> bool {
+        if let Some(spsr) = self.spsr() {
+            self.set_cpsr(spsr);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) const fn flag(&self, mask: u32) -> bool {
+        self.state.cpsr & mask != 0
+    }
+
+    pub(crate) fn set_flag(&mut self, mask: u32, on: bool) {
+        if on {
+            self.state.cpsr |= mask;
+        } else {
+            self.state.cpsr &= !mask;
+        }
+    }
+
+    pub(crate) fn set_nz(&mut self, v: u32) {
+        self.set_flag(FLAG_N, v >> 31 != 0);
+        self.set_flag(FLAG_Z, v == 0);
+    }
+
+    /// Condition field test (`armv4t` header, note 15).
+    pub(crate) fn condition(&self, cond: u32) -> bool {
+        let (n, z, c, v) = (
+            self.flag(FLAG_N),
+            self.flag(FLAG_Z),
+            self.flag(FLAG_C),
+            self.flag(FLAG_V),
+        );
+        match cond & 0xF {
+            0x0 => z,
+            0x1 => !z,
+            0x2 => c,
+            0x3 => !c,
+            0x4 => n,
+            0x5 => !n,
+            0x6 => v,
+            0x7 => !v,
+            0x8 => c && !z,
+            0x9 => !c || z,
+            0xA => n == v,
+            0xB => n != v,
+            0xC => !z && n == v,
+            0xD => z || n != v,
+            0xE => true,
+            _ => false,
+        }
+    }
+
+    // --- bus helpers ---
+
+    const fn width(&self) -> u32 {
+        if self.thumb() { 2 } else { 4 }
+    }
+
+    /// Fetch an instruction at `address` (no state change).
+    pub(crate) fn fetch<B: Bus>(&self, bus: &mut B, address: u32, kind: Kind) -> u32 {
+        let (size, address) = if self.thumb() {
+            (Size::Half, address & !1)
+        } else {
+            (Size::Word, address & !3)
+        };
+        bus.cycle(
+            Cycle {
+                kind,
+                address,
+                size,
+                dir: Dir::Read,
+                fetch: true,
+                lock: false,
+            },
+            0,
+        )
+    }
+
+    /// The fetch every instruction performs: shift the pipeline and read the next opcode.
+    pub(crate) fn advance<B: Bus>(&mut self, bus: &mut B, kind: Kind) {
+        let next = self.fetch(bus, self.state.r[15], kind);
+        self.state.pipe = [self.state.pipe[1], next];
+        self.state.r[15] = self.state.r[15].wrapping_add(self.width());
+    }
+
+    /// Discard the pipeline and refill it from `target` (note 2): an N fetch then an S fetch.
+    /// The low bits of `target` stay in R15 (a branch to an unaligned target keeps them); only
+    /// the bus drops them (note 18).
+    pub(crate) fn refill<B: Bus>(&mut self, bus: &mut B, target: u32) {
+        let w = self.width();
+        // Thumb state drops bit 0 of a branch target; ARM state keeps all bits (note 18).
+        let target = if self.thumb() { target & !1 } else { target };
+        let a = self.fetch(bus, target, Kind::N);
+        let b = self.fetch(bus, target.wrapping_add(w), Kind::S);
+        self.state.pipe = [a, b];
+        self.state.r[15] = target.wrapping_add(2 * w);
+    }
+
+    /// An internal cycle. The address is the one the core would broadcast next.
+    #[allow(
+        clippy::unused_self,
+        reason = "bus helpers keep the method form for a later micro-op core"
+    )]
+    pub(crate) fn internal<B: Bus>(&self, bus: &mut B, address: u32) {
+        bus.cycle(
+            Cycle {
+                kind: Kind::I,
+                address,
+                size: Size::Word,
+                dir: Dir::Read,
+                fetch: false,
+                lock: false,
+            },
+            0,
+        );
+    }
+
+    #[allow(
+        clippy::unused_self,
+        reason = "bus helpers keep the method form for a later micro-op core"
+    )]
+    pub(crate) fn read<B: Bus>(
+        &self,
+        bus: &mut B,
+        kind: Kind,
+        address: u32,
+        size: Size,
+        lock: bool,
+    ) -> u32 {
+        bus.cycle(
+            Cycle {
+                kind,
+                address,
+                size,
+                dir: Dir::Read,
+                fetch: false,
+                lock,
+            },
+            0,
+        )
+    }
+
+    #[allow(
+        clippy::unused_self,
+        reason = "bus helpers keep the method form for a later micro-op core"
+    )]
+    pub(crate) fn write<B: Bus>(
+        &self,
+        bus: &mut B,
+        kind: Kind,
+        address: u32,
+        size: Size,
+        value: u32,
+        lock: bool,
+    ) {
+        bus.cycle(
+            Cycle {
+                kind,
+                address,
+                size,
+                dir: Dir::Write,
+                fetch: false,
+                lock,
+            },
+            value,
+        );
+    }
+
+    /// Write to R15 as a branch: refill from `target` in the current instruction set.
+    pub(crate) fn branch<B: Bus>(&mut self, bus: &mut B, target: u32) {
+        self.refill(bus, target);
+    }
+
+    // --- exceptions ---
+
+    /// Take an exception. `lr` is the value stored in the new mode's R14. Costs the wasted
+    /// fetch (S) plus the refill at the vector (N, S): 2S+1N.
+    pub(crate) fn enter<B: Bus>(&mut self, bus: &mut B, exception: Exception, lr: u32) {
+        let (mode, vector, fiq_mask) = match exception {
+            Exception::Undefined => (Mode::Undefined, 0x04, false),
+            Exception::Swi => (Mode::Supervisor, 0x08, false),
+            Exception::Irq => (Mode::Irq, 0x18, false),
+            Exception::Fiq => (Mode::Fiq, 0x1C, true),
+        };
+        let old = self.state.cpsr;
+        // The wasted fetch of the sequential instruction after the faulting one.
+        let next = self.fetch(bus, self.state.r[15], Kind::S);
+        let _ = next;
+        self.switch_mode(mode as u32);
+        if let Some(slot) = mode.spsr_slot() {
+            self.state.spsr[slot] = old;
+        }
+        self.state.r[14] = lr;
+        self.state.cpsr &= !BIT_T;
+        self.state.cpsr |= BIT_I;
+        if fiq_mask {
+            self.state.cpsr |= BIT_F;
+        }
+        self.refill(bus, vector);
+    }
+
+    /// Power-on or RES: enter SVC with interrupts masked and fetch from address 0.
+    pub fn reset<B: Bus>(&mut self, bus: &mut B) {
+        // Registers other than PC are undefined after reset; keep what the board set. The
+        // mode switch parks the live bank so a reset from any mode leaves banking consistent.
+        self.switch_mode(Mode::Supervisor as u32);
+        self.state.cpsr = BIT_I | BIT_F | Mode::Supervisor as u32;
+        self.refill(bus, 0);
+    }
+
+    /// Run one instruction, or take a pending interrupt. Returns after the instruction's last
+    /// bus cycle.
+    pub fn step<B: Bus>(&mut self, bus: &mut B, lines: Lines) {
+        if lines.fiq && !self.flag(BIT_F) {
+            let lr = self.state.r[15].wrapping_sub(if self.thumb() { 0 } else { 4 });
+            self.enter(bus, Exception::Fiq, lr);
+        } else if lines.irq && !self.flag(BIT_I) {
+            let lr = self.state.r[15].wrapping_sub(if self.thumb() { 0 } else { 4 });
+            self.enter(bus, Exception::Irq, lr);
+        } else if self.thumb() {
+            let op = self.state.pipe[0] & 0xFFFF;
+            self.exec_thumb(bus, op);
+        } else {
+            let op = self.state.pipe[0];
+            self.exec_arm(bus, op);
+        }
+    }
+
+    // Undefined-instruction entry from an instruction handler: R15 holds the next fetch
+    // address (A+8 or A+4), so the next instruction is one step behind it.
+    pub(crate) fn undefined<B: Bus>(&mut self, bus: &mut B) {
+        let lr = self.state.r[15].wrapping_sub(if self.thumb() { 2 } else { 4 });
+        self.enter(bus, Exception::Undefined, lr);
+    }
+
+    pub(crate) fn swi<B: Bus>(&mut self, bus: &mut B) {
+        let lr = self.state.r[15].wrapping_sub(if self.thumb() { 2 } else { 4 });
+        self.enter(bus, Exception::Swi, lr);
+    }
+
+    /// Visible register for use as `mode`-independent user bank (STM/LDM with the S bit).
+    pub(crate) fn user_reg(&self, n: usize) -> u32 {
+        self.reg_in(Mode::User, n)
+    }
+
+    pub(crate) fn set_user_reg(&mut self, n: usize, v: u32) {
+        self.set_reg_in(Mode::User, n, v);
+    }
+}

@@ -737,3 +737,401 @@ fn restored_latches_stay_within_the_mapper_geometry() {
     plus.seg[0] = 0x100 | 63;
     assert!(plus.valid(Scheme::ThreeEPlus, geometry(8, 64)));
 }
+
+#[test]
+fn wd_layout_commits_on_the_first_read_after_three_cycles() {
+    let mut cart = mapper(Scheme::Wd, 1024, 8);
+    let windows =
+        |cart: &Mapper| [0x1000, 0x1400, 0x1800, 0x1c00].map(|addr| cart.peek(addr | 0x200, 0));
+    assert_eq!(windows(&cart), [0, 0, 1, 3]);
+    // The hotspot read and the three cycles after it keep the old mapping.
+    dummy_read(&mut cart, 0x0032, 0);
+    for _ in 0..3 {
+        dummy_read(&mut cart, 0x0001, 0);
+        assert_eq!(windows(&cart), [0, 0, 1, 3]);
+    }
+    // The next read, even in TIA space, commits before it is sourced.
+    dummy_read(&mut cart, 0x0001, 0);
+    assert_eq!(windows(&cart), [4, 5, 6, 7]);
+    assert_eq!(
+        cart.banks().map(|w| w.unwrap().bank),
+        [4, 5, 6, 7].map(Bank::Rom)
+    );
+    // The low nibble is reduced modulo eight.
+    dummy_read(&mut cart, 0x003f, 0);
+    for _ in 0..4 {
+        dummy_read(&mut cart, 0x1400, 0);
+    }
+    assert_eq!(windows(&cart), [6, 0, 5, 1]);
+    // Writes count as cycles but never commit; a later hotspot read replaces
+    // the pending layout and its timestamp.
+    dummy_read(&mut cart, 0x0031, 0);
+    for _ in 0..6 {
+        write(&mut cart, 0x0002, 0);
+    }
+    assert_eq!(windows(&cart), [6, 0, 5, 1]);
+    // An expired request commits before a new hotspot read is applied.
+    dummy_read(&mut cart, 0x0033, 0);
+    assert_eq!(windows(&cart), [0, 1, 2, 3]);
+    for _ in 0..3 {
+        dummy_read(&mut cart, 0x0001, 0);
+    }
+    assert_eq!(windows(&cart), [0, 1, 2, 3]);
+    dummy_read(&mut cart, 0x0001, 0);
+    assert_eq!(windows(&cart), [7, 4, 2, 3]);
+    // A hotspot read inside the delay replaces the selection and the clock.
+    dummy_read(&mut cart, 0x0034, 0);
+    dummy_read(&mut cart, 0x0035, 0);
+    for _ in 0..3 {
+        dummy_read(&mut cart, 0x0001, 0);
+    }
+    assert_eq!(windows(&cart), [7, 4, 2, 3]);
+    dummy_read(&mut cart, 0x0001, 0);
+    assert_eq!(windows(&cart), [0, 1, 7, 6]);
+}
+
+#[test]
+fn wd_ram_ports_overlay_every_layout() {
+    let mut cart = mapper(Scheme::Wd, 1024, 8);
+    assert_eq!(cart.ram().len(), 64);
+    check_split_ports(&mut cart, 0x1040, 0x1000);
+    check_split_ports(&mut cart, 0x107f, 0x103f);
+    dummy_read(&mut cart, 0x0032, 0);
+    for _ in 0..4 {
+        dummy_read(&mut cart, 0x1400, 0);
+    }
+    assert_eq!(cart.peek(0x103f, 0), 0x91);
+    assert_eq!(cart.peek(0x1080, 0), 4);
+}
+
+#[test]
+fn wd_swapped_image_trades_its_second_and_third_blocks() {
+    let mut rom = vec![0xee; 8195];
+    for block in 0..8 {
+        rom[block * 1024..][..1024].fill(u8::try_from(block).unwrap());
+    }
+    let cart = Mapper::new(
+        Scheme::WdSw,
+        rom.into(),
+        [4, 0, 0, 0],
+        PowerOn::default(),
+        false,
+    )
+    .unwrap();
+    assert_eq!(cart.bank_count(), 8);
+    // Layout 0 shows banks 0, 0, 1, 3 and the swap puts block 2 behind bank 3.
+    assert_eq!(
+        [0x1080, 0x1480, 0x1800, 0x1c00].map(|addr| cart.peek(addr, 0)),
+        [0, 0, 1, 2]
+    );
+}
+
+fn fa2_image(banks: u8, len: usize, offset: usize) -> Box<[u8]> {
+    let mut rom = vec![0; len];
+    rom[..offset].fill(0xaa);
+    for bank in 0..usize::from(banks) {
+        rom[offset + bank * 4096..][..4096].fill(u8::try_from(bank).unwrap() + 1);
+    }
+    rom.into()
+}
+
+fn fa2(banks: u8, len: usize, offset: usize) -> Mapper {
+    Mapper::new(
+        Scheme::Fa2,
+        fa2_image(banks, len, offset),
+        [4, 0, 0, 0],
+        PowerOn::default(),
+        false,
+    )
+    .unwrap()
+}
+
+#[test]
+fn fa2_containers_and_hotspots() {
+    for (banks, len, offset) in [
+        (6, 24_576, 0),
+        (7, 28_672, 0),
+        (7, 29_696, 1024),
+        (7, 32_768, 1024),
+    ] {
+        let mut cart = fa2(banks, len, offset);
+        assert_eq!(cart.bank_count(), u16::from(banks));
+        assert_eq!(cart.peek(0x1400, 0), 1);
+        for bank in 0..banks {
+            dummy_read(&mut cart, 0x1ff5 + u16::from(bank), 0);
+            assert_eq!(
+                cart.peek(0x1400, 0),
+                bank % banks.min(6 + u8::from(banks == 7)) + 1
+            );
+        }
+        check_split_ports(&mut cart, 0x10ff, 0x11ff);
+    }
+    // Stella-style wrap: $1FFB selects bank 0 on a six-bank image.
+    let mut cart = fa2(6, 24_576, 0);
+    dummy_read(&mut cart, 0x1ff8, 0);
+    dummy_read(&mut cart, 0x1ffb, 0);
+    assert_eq!(cart.peek(0x1400, 0), 1);
+    // A 32 KiB container must be zero from 29 KiB.
+    let mut image = fa2_image(7, 32_768, 1024).into_vec();
+    image[30_000] = 1;
+    assert!(
+        Mapper::new(
+            Scheme::Fa2,
+            image.into(),
+            [4, 0, 0, 0],
+            PowerOn::default(),
+            false
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn fa2_flash_commands_complete_after_their_budget() {
+    let mut cart = fa2(7, 28_672, 0);
+    assert_eq!(cart.flash.as_ref().unwrap().bytes(), [0xff; 256]);
+    let wait = |cart: &mut Mapper, cycles: u64| {
+        for _ in 0..cycles {
+            dummy_read(cart, 0x1500, 0);
+        }
+    };
+    // Flash write: RAM offset 255 holds the command, offset 0 the data.
+    write(&mut cart, 0x1000, 0x42);
+    write(&mut cart, 0x10ff, 2);
+    assert_eq!(cart.peek(0x1ff4, 0) & 0x40, 0);
+    let first = dummy_read(&mut cart, 0x1ff4, 0);
+    assert_eq!(first, 0x41, "D6 reports busy, other bits come from ROM");
+    wait(&mut cart, 120_512 - 2);
+    assert_eq!(dummy_read(&mut cart, 0x1ff4, 0), 0x41);
+    assert_eq!(cart.flash.as_ref().unwrap().bytes()[0], 0xff);
+    assert_eq!(dummy_read(&mut cart, 0x1ff4, 0), 0x01);
+    assert_eq!(cart.flash.as_ref().unwrap().bytes()[0], 0x42);
+    assert_eq!(cart.ram()[255], 0);
+    // Flash read brings the data back after 0.5 ms.
+    write(&mut cart, 0x1000, 0x99);
+    write(&mut cart, 0x10ff, 1);
+    dummy_read(&mut cart, 0x1ff4, 0);
+    wait(&mut cart, 597 - 2);
+    assert_eq!(dummy_read(&mut cart, 0x1ff4, 0), 0x41);
+    assert_eq!(dummy_read(&mut cart, 0x1ff4, 0), 0x01);
+    assert_eq!(cart.ram()[0], 0x42);
+    assert_eq!(cart.ram()[255], 0);
+    // Other command bytes start nothing.
+    write(&mut cart, 0x10ff, 7);
+    assert_eq!(dummy_read(&mut cart, 0x1ff4, 0), 0x01);
+    // Six-bank images have no flash port.
+    let mut six = fa2(6, 24_576, 0);
+    write(&mut six, 0x10ff, 2);
+    assert_eq!(dummy_read(&mut six, 0x1ff4, 0), 1);
+    assert!(six.flash.is_some());
+}
+
+#[test]
+fn cm_snoops_swcha_for_bank_and_ram() {
+    let mut cart = mapper(Scheme::Cm, 4096, 4);
+    assert_eq!(cart.banks()[0].unwrap().bank, Bank::Rom(3));
+    assert_eq!(cart.peek(0x1000, 0), 3);
+    write(&mut cart, 0x0280, 0x12);
+    assert_eq!(cart.peek(0x1000, 0), 2);
+    assert_eq!(cart.banks()[1].unwrap().bank, Bank::Rom(2));
+    // D4 low maps RAM over the upper half for reads only.
+    write(&mut cart, 0x0280, 0x02);
+    assert_eq!(cart.banks()[1].unwrap().bank, Bank::Ram(0));
+    let seeded = cart.peek(0x1800, 0);
+    write(&mut cart, 0x1800, seeded ^ 0xff);
+    assert_eq!(cart.peek(0x1800, 0), seeded);
+    assert_eq!(cart.peek(0x1000, 0), 2);
+    // D5 high also enables writes, and the same address is read and written.
+    write(&mut cart, 0x0280, 0x22);
+    write(&mut cart, 0x1fff, 0x5a);
+    assert_eq!(cart.peek(0x1fff, 0), 0x5a);
+    assert_eq!(cart.ram()[0x7ff], 0x5a);
+    dummy_read(&mut cart, 0x1fff, 0x11);
+    assert_eq!(cart.ram()[0x7ff], 0x5a);
+    // D5 without D4 low does nothing, and only exactly $0280 is decoded.
+    write(&mut cart, 0x0280, 0x30);
+    assert_eq!(cart.peek(0x1fff, 0), 0);
+    write(&mut cart, 0x0281, 0x00);
+    write(&mut cart, 0x0680, 0x00);
+    assert_eq!(cart.banks()[1].unwrap().bank, Bank::Rom(0));
+}
+
+fn four_a_fifty() -> Mapper {
+    // Low 64 KiB: page p holds p. High 64 KiB: page p holds 255 - p.
+    let mut rom = vec![0; 131_072];
+    for page in 0..256_usize {
+        rom[page * 256..][..256].fill(u8::try_from(page).unwrap());
+        rom[65_536 + page * 256..][..256].fill(255 - u8::try_from(page).unwrap());
+    }
+    Mapper::new(
+        Scheme::S4A50,
+        rom.into(),
+        [4, 0, 0, 0],
+        PowerOn::default(),
+        false,
+    )
+    .unwrap()
+}
+
+fn arm(cart: &mut Mapper) {
+    // A previous write in $0000-01FF with D7-D5 = 011.
+    write(cart, 0x0080, 0x60);
+}
+
+#[test]
+fn four_a_fifty_decodes_console_accesses_after_a_011_cycle() {
+    let mut cart = four_a_fifty();
+    assert_eq!(cart.peek(0x1000, 0), 0);
+    assert_eq!(cart.peek(0x1800, 0), 255);
+    assert_eq!(cart.peek(0x1e00, 0), 255);
+    assert_eq!(cart.peek(0x1f00, 0), 0, "the last H page is fixed");
+    // Without the arming cycle nothing is decoded.
+    dummy_read(&mut cart, 0x0e03, 0);
+    assert_eq!(cart.peek(0x1000, 0), 0);
+    // Previous D7-D5 other than 011, or a previous address in console space
+    // outside $0000-01FF, leaves the bank alone.
+    write(&mut cart, 0x0080, 0x40);
+    dummy_read(&mut cart, 0x0e03, 0);
+    write(&mut cart, 0x0280, 0x60);
+    dummy_read(&mut cart, 0x0e03, 0);
+    assert_eq!(cart.peek(0x1000, 0), 0);
+    arm(&mut cart);
+    dummy_read(&mut cart, 0x0e03, 0);
+    assert_eq!(cart.peek(0x1000, 0), 24, "low slice 3 of L");
+    // A cartridge-space previous cycle also arms it, and the arming lasts one cycle.
+    write(&mut cart, 0x1000, 0x60);
+    dummy_read(&mut cart, 0x0c05, 0);
+    assert_eq!(cart.peek(0x1e00, 0), 250);
+    dummy_read(&mut cart, 0x0c09, 0);
+    assert_eq!(cart.peek(0x1e00, 0), 250);
+    arm(&mut cart);
+    dummy_read(&mut cart, 0x0f02, 0);
+    assert_eq!(cart.peek(0x1800, 0), 255 - 16);
+    assert_eq!(cart.banks()[1].unwrap().bank, Bank::Rom(2));
+    // Toggles flip bits 11 and 12 of the slice offset.
+    for (address, window, expected) in [
+        (0x0400, 0x1000, 16),
+        (0x0500, 0x1000, 0),
+        (0x0800, 0x1800, 231),
+        (0x0900, 0x1800, 247),
+    ] {
+        arm(&mut cart);
+        dummy_read(&mut cart, address, 0);
+        assert_eq!(cart.peek(window, 0), expected, "{address:04x}");
+    }
+}
+
+#[test]
+fn four_a_fifty_ram_windows_and_aliases() {
+    let mut cart = four_a_fifty();
+    assert_eq!(cart.ram().len(), 32 * 1024);
+    arm(&mut cart);
+    dummy_read(&mut cart, 0x0e43, 0);
+    assert_eq!(cart.banks()[0].unwrap().bank, Bank::Ram(3));
+    write(&mut cart, 0x1005, 0x77);
+    assert_eq!(cart.ram()[3 * 2048 + 5], 0x77);
+    assert_eq!(cart.peek(0x1005, 0), 0x77);
+    arm(&mut cart);
+    dummy_read(&mut cart, 0x0f42, 0);
+    assert_eq!(cart.banks()[1].unwrap().bank, Bank::Ram(2));
+    write(&mut cart, 0x1dff, 0x31);
+    assert_eq!(cart.ram()[2 * 2048 + 0x5ff], 0x31);
+    arm(&mut cart);
+    dummy_read(&mut cart, 0x0d05, 0);
+    assert_eq!(cart.banks()[2].unwrap().bank, Bank::Ram(5));
+    write(&mut cart, 0x1e10, 0x44);
+    assert_eq!(cart.ram()[5 * 256 + 0x10], 0x44);
+    // The fixed page is always ROM and a write there changes nothing.
+    write(&mut cart, 0x1f00, 0x99);
+    assert_eq!(cart.peek(0x1f00, 0), 0);
+    // A fixed-page access after an arming cycle rewrites the page's low nibble
+    // from A3 and A6-A4 and keeps RAM.
+    arm(&mut cart);
+    dummy_read(&mut cart, 0x1f58, 0);
+    assert_eq!(cart.banks()[2].unwrap().bank, Bank::Ram(0x0d));
+    // Unconditional aliases: $0074/$0075 pick the high page from the data
+    // and $0078 the low or middle slice from D7-D4.
+    write(&mut cart, 0x0074, 0x07);
+    assert_eq!(cart.banks()[2].unwrap().bank, Bank::Rom(7));
+    write(&mut cart, 0x0075, 0xff);
+    assert_eq!(cart.banks()[2].unwrap().bank, Bank::Ram(0x7f));
+    write(&mut cart, 0x0078, 0x02);
+    assert_eq!(cart.banks()[0].unwrap().bank, Bank::Rom(2));
+    write(&mut cart, 0x007b, 0x45);
+    assert_eq!(cart.banks()[0].unwrap().bank, Bank::Ram(5));
+    write(&mut cart, 0x0078, 0x95);
+    assert_eq!(cart.banks()[1].unwrap().bank, Bank::Rom(21));
+    write(&mut cart, 0x0078, 0xc3);
+    assert_eq!(cart.banks()[1].unwrap().bank, Bank::Ram(3));
+    write(&mut cart, 0x0078, 0x2f);
+    assert_eq!(cart.banks()[1].unwrap().bank, Bank::Ram(3));
+}
+
+#[test]
+fn four_a_fifty_mirrors_short_images() {
+    let rom = vec![0x5a; 32_768];
+    let cart = Mapper::new(
+        Scheme::S4A50,
+        rom.into(),
+        [4, 0, 0, 0],
+        PowerOn::default(),
+        false,
+    )
+    .unwrap();
+    assert_eq!(cart.peek(0x1f00, 0), 0x5a);
+    assert!(
+        Mapper::new(
+            Scheme::S4A50,
+            vec![0; 40_000].into(),
+            [4, 0, 0, 0],
+            PowerOn::default(),
+            false
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn tier2_latches_are_bounded() {
+    let geometry = |banks, ram_banks| Geometry { banks, ram_banks };
+    let mut wd = mapper(Scheme::Wd, 1024, 8).latches;
+    assert!(wd.valid(Scheme::Wd, geometry(8, 0)));
+    wd.flags = 1;
+    assert!(!wd.valid(Scheme::Wd, geometry(8, 0)) || wd.seg[0] == 0);
+    wd.stamp = 5;
+    wd.mark = 9;
+    assert!(!wd.valid(Scheme::Wd, geometry(8, 0)));
+    wd.mark = 4;
+    wd.seg[0] = 8;
+    assert!(!wd.valid(Scheme::Wd, geometry(8, 0)));
+    wd.seg[0] = 7;
+    assert!(wd.valid(Scheme::Wd, geometry(8, 0)));
+    assert!(!wd.valid(Scheme::Cm, geometry(4, 0)));
+    let mut fa = fa2(7, 28_672, 0).latches;
+    assert!(fa.valid(Scheme::Fa2, geometry(7, 0)));
+    fa.flags = 1;
+    assert!(!fa.valid(Scheme::Fa2, geometry(7, 0)));
+    fa.seg[0] = 2;
+    fa.mark = 1;
+    assert!(fa.valid(Scheme::Fa2, geometry(7, 0)));
+    let mut cm = mapper(Scheme::Cm, 4096, 4).latches;
+    cm.flags = 2;
+    assert!(!cm.valid(Scheme::Cm, geometry(4, 0)));
+    cm.flags = 3;
+    assert!(cm.valid(Scheme::Cm, geometry(4, 0)));
+    let mut big = four_a_fifty().latches;
+    assert!(big.valid(Scheme::S4A50, geometry(32, 0)));
+    big.seg[0] = 0x0801;
+    assert!(!big.valid(Scheme::S4A50, geometry(32, 0)));
+    big.seg[0] = 0x8000;
+    assert!(big.valid(Scheme::S4A50, geometry(32, 0)));
+    big.flags = 1;
+    assert!(!big.valid(Scheme::S4A50, geometry(32, 0)));
+    big.seg[0] = 0x7800;
+    assert!(big.valid(Scheme::S4A50, geometry(32, 0)));
+    big.last_addr = 0x2000;
+    assert!(!big.valid(Scheme::S4A50, geometry(32, 0)));
+    let mut plain = mapper(Scheme::F8, 4096, 2).latches;
+    plain.stamp = 1;
+    assert!(!plain.valid(Scheme::F8, geometry(2, 0)));
+}

@@ -321,7 +321,7 @@ additionally go through the existing `debug_set_cram` semantics above
 `crates/top-vdp/src/ports.rs:526-537`). A0-mut writes synthesise **no**
 bus transaction, raster event, DMA beat, FIFO entry or IRQ of any kind.
 
-## 4. 68000 & Z80 register-poke and prefetch contract
+## 4. 68000, Z80 and TLCS-900/H register-poke and prefetch contract
 
 Register pokes are admitted only from the position tables below (design
 choice in the tables themselves; the position/run-state meanings and the
@@ -594,6 +594,123 @@ poked PC unless redirected by an accepted interrupt (a halted CPU's PC
 poke is refused above). Unlike the 68000, a memory poke to the
 bytes at the next PC needs no refill either — the fetch happens after
 the poke, in execution order.
+
+### 4.3 The TLCS-900/H (Neo Geo Pocket family)
+
+Status: design choices for F-NGP-DBG2 (#347). The code is
+`crates/top-tlcs900/src/debug.rs` (register file, queue), `crates/top-core/src/ngp/mutation.rs`
+(admitted primitives) and `crates/top-session/src/debug/ngp/mutation.rs` (transcript, undo,
+freezes, search, last writer). Nothing here is hardware evidence. §§2, 5 and 6 apply
+unchanged, with these differences: the NGP facet has no integrity gate, so
+`outside_writes` is a session counter only (`NgpDebugSession::outside_writes`), and the
+write barrier is `MemBlock::write` on the two RAM blocks.
+
+**Writable views (§3.1/§3.2 for this machine).**
+
+| Space | Storage | Size | Writable |
+|---|---|---|---|
+| `WORK_RAM` (physical) | main work RAM, logical `$4000..=$6FFF` | 12 KiB | Yes, raw bytes |
+| `SHARED_RAM` (physical) | RAM shared with the sound Z80, logical `$7000..=$7FFF` | 4 KiB | Yes, raw bytes |
+| `TLCS900H_SPACE` (logical, 24-bit) | resolved side-effect-free to the two views above | 16 MiB | Yes, only bytes that resolve to a view |
+
+A logical byte outside both views is refused (`Refused`), and one such byte refuses the
+whole range: the I/O page `$000000..=$0000FF`, the K2GE aperture `$008000..=$00BFFF`,
+the BIOS `$FF0000..`, and the cartridge window `$200000..`. Ports are never byte pokes
+(§3.2). **Debugger writes to cartridge flash are refused** in this cut. A flash write
+needs admission, integrity and undo rules that no cut has specified (the cartridge spec
+in `crates/top-cart/src/ngp/mod.rs` owns the chip model), so the debugger offers no way
+around the device protocol. Writing the K2GE aperture needs the chip's own access
+classification, so video RAM edits are a follow-up. A logical range that crosses
+`$6FFF`/`$7000` is one transaction of two changes. An address at or above `$1000000` is
+`InvalidTarget`, as is a range past a physical view, overlapping writes in one batch, or
+more than 4096 bytes.
+
+**Registers.** The pokable names are those of the register projection: `PC`, `SR`, `F'`,
+`RFP`, the sixteen bank registers `XWA.n`, `XBC.n`, `XDE.n`, `XHL.n` (n = 0..=3) and
+`XIX`, `XIY`, `XIZ`, `XSP`. The DMA registers, `INTNEST` and the decode latches have no
+poke. Masking follows the guest write path, and is applied before the no-op comparison
+(§2 step 4):
+
+- `SR`: a value above `$FFFF` is `InvalidTarget`; fixed bits are forced as `LDC`/`POP SR`
+  force them, `(value & $73D7) | $8800`.
+- `F'`: a value above `$FF` is `InvalidTarget`; bits 5 and 3 are cleared, `value & $D7`.
+- `RFP`: 0..=3, replacing SR bits 9:8. One batch may not name both `SR` and `RFP`
+  (`InvalidTarget`), so the recorded before and after images stay exact.
+- `PC`: at most `$FFFFFF`. Any value is admitted, aligned or not, mapped or not. The
+  fetch is a real bus beat on resume, so the poke invents no readability rule (the
+  Z80 rule of §4.2.1).
+- Bank and index registers take all 32 bits.
+
+**Admission table.** A register changes only where no instruction work depends on it. The
+engine keeps decode results (operand address, branch target, condition, pre/post-modified
+base) and bus beats in flight, all derived from the registers, so a poke mid-instruction
+would leave a stale latch. `Cpu::debug_quiescent` names the admitted state: no bus beat in
+flight, no pending multi-beat transfer, an empty decode (no byte consumed, nothing
+executing, no vector entry), no accepted or selected interrupt, and either between
+instructions or held at a HALT gate.
+
+| Position | Register pokes | PC poke |
+|---|---|---|
+| Between instructions, nothing in flight | **Admitted** | **Admitted** (flush below) |
+| Held at an IDLE or STOP gate after `HALT` | **Admitted** | **Admitted** |
+| `HALT RUN` spin (halted, not gated) | Refused `Unavailable` | Refused |
+| Anything else: a beat in flight, a started decode, an executing instruction, a vector entry, an accepted interrupt, a DMA or a restart in progress | Refused `Unavailable` | Refused |
+
+A cut inside a running instruction stream is almost never quiescent: the CPU consumes
+queued bytes and starts execution within the same tick. A stop on an instruction
+(`Insn` site) leaves its first byte consumed, so it is not quiescent either. The
+admitted cut a debugger meets in practice is a CPU held at an IDLE or STOP gate (the usual
+wait for the frame interrupt). A refusal is the normal answer elsewhere. It is atomic, counts nothing, and a host that wants a poke runs to a gate.
+
+**PC poke and the prefetch queue (the TLCS-900/H refill rule).** The core's `pc` is the
+address of the next *unconsumed* code byte, and the four-byte queue holds the bytes at
+`pc..pc+count`. A PC poke sets `pc` and the instruction origin to the new value and
+empties the queue, exactly as a taken jump does (`redirect`). The next fetch then
+demand-fills from the new address on the bus. No memory is read when poking, so no
+side-effect-free read can fail, and the timing of the first fetch is the one a jump would
+pay (the refill schedule itself is U-1300). Nothing else moves: `SR`, the banks, the
+interrupt state and the HALT gate stay as they were, so a gated CPU still wakes through
+its normal path and then fetches from the poked address. A PC poke equal to the current
+`pc` is a no-op and does **not** flush the queue.
+
+**Memory pokes that alias the queue.** A write that changes a byte in `pc..pc+count`
+patches the queued copy in place, so the next instruction decodes the written byte
+without a refetch and without any timing change (design choice; a flush would add fetch
+beats the machine never had). The patch needs no instruction fetch in flight, because
+an in-flight fetch has already sampled its bytes. When a changed byte lies in the
+four-byte lookahead `pc..pc+4` and a Demand or Refill beat is in flight, the whole
+transaction is refused `Unavailable` and nothing is applied. A byte outside that window
+never reads or touches the queue, and a no-op byte never counts as aliased. A straight run
+of short instructions keeps a refill in flight on nearly every state, so editing the code
+right at the program counter is admitted mainly at a gate. This is the TLCS analogue of
+§4.1.2.
+
+**Freezes.** Physical views only (`WORK_RAM`, `SHARED_RAM`). A logical freeze is refused
+`Refused`. Admission captures the stored bytes, changes no storage and counts nothing,
+with the caps of §6 (256 entries, 64 KiB, `QueueFull`). Application is at the end of a
+`run_until` that reaches its target, never inside a run, at a stop, or at a provisional
+cut; a run that stops on a rule or a step leaves frozen bytes alone, so inspecting a stop
+shows what the guest wrote. A reassertion that the queue rule below refuses (a changed
+byte inside the code lookahead with a fetch in flight) is deferred: the freezes stay
+registered and the next run that reaches its target tries again. Later freezes win an overlap. A reassertion that changes at
+least one byte is one accounting update (§6) and writes transcript entries of at most
+4096 changed bytes each.
+
+**Search and last writer.** Memory search runs over the two physical views, with the
+formats and refinements of the Mega Drive search. A search result can be frozen through
+`freeze_memory_search_result`. Last-writer tracking is opt-in. While it is on, every run
+is observed, so the last write beat to each byte of the two views is kept with its
+instruction address, or, for a micro-DMA beat, its edge; a Z80 write to shared RAM is
+recorded with the sound CPU as its source. The recorded `value` is the byte stored
+and `lanes` is 0. Coverage starts at the cut where tracking was switched on, and a byte
+nobody wrote since then reports `UnknownBeforeCoverage`. A debug write never enters the
+table (§5.3).
+
+**After a changing transaction** the facet cancels an armed step, forgets resume keys and
+deferred matches, drops the instruction-stop location and the call history gap marker
+(so a stale `PC` row is never shown), and bumps the core debug epoch once. Resume keys are
+therefore gone, so the next run may report the stop site at the cut again, as §2.1 states
+for the Mega Drive.
 
 ## 5. Bounded transcript & undo/redo model
 
@@ -981,4 +1098,29 @@ Play when the feature is off):
 - [ ] No new CI gate is introduced by this contract; these are B6
   implementation acceptance tests recorded here.
 
+### 7.6 TLCS-900/H (§4.3)
 
+Implemented by `crates/top-core/src/ngp/tests/mutation.rs`,
+`crates/top-tlcs900/src/debug.rs` (unit tests) and
+`crates/top-session/tests/ngp_mutation.rs`.
+
+- [x] Physical and logical pokes land in work and shared RAM, resolve across
+  `$6FFF`/`$7000` as one transaction, and report both images; identical bytes count nothing.
+- [x] Refusals are atomic: I/O page, K2GE aperture, BIOS and cartridge are `Refused` (one bad
+  byte refuses the range), out-of-range and overlapping writes are `InvalidTarget`, an unknown
+  space is `Unsupported`; epoch, `outside_writes` and transcript are unchanged.
+- [x] Register table (§4.3): bank, index, `SR`, `F'`, `RFP` and `PC` poke at a halt gate and
+  at a built boundary with guest masks; refusals mid-instruction leave registers and epoch alone;
+  `SR` with `RFP` in one batch is `InvalidTarget`; a no-op poke counts nothing.
+- [x] PC poke: the new address runs on resume, the old queue is dropped, and an unchanged PC
+  does not flush.
+- [x] Queue aliasing: a write over queued bytes is patched in place and runs as written; with a
+  fetch in flight an aliasing write is refused `Unavailable` and applies nothing.
+- [x] Undo and redo follow the head rule and the value match; running makes entries historical.
+- [x] Freezes: logical refused, caps `QueueFull`, reassertion once per changing boundary,
+  none when equal.
+- [x] Search refines over samples and freezes a result with a stale-revision refusal.
+- [x] Last writer names the instruction, never records an edit, and tracking leaves the
+  machine's registers and RAM identical to an untracked run.
+- [ ] Not covered: GDB writes (no NGP GDB stub), video RAM edits, flash writes (refused),
+  Z80-side registers (the sound CPU is not yet a facet CPU, #1022).

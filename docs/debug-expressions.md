@@ -164,3 +164,34 @@ decodes the captured issuing bytes. A missing instruction or bank is labelled
 unavailable. Choose **Stop** or **Mark**, edit the prefilled condition and click
 **Create rule**. Closing the window ends capture. Installed rules keep their
 own lifetime.
+
+## Neo Geo Pocket conditions
+
+The Pocket debugger accepts the same language for conditional rules on the
+TLCS-900/H. A rule triggers on an instruction address (`RuleTrigger::Pc`) and
+carries the same options: an optional condition, Stop or Mark, every N and Once.
+The Pocket has no event schema, so an event trigger is unsupported.
+
+An unqualified `pc` is the address of the instruction, and `tick` is the
+scheduler edge of the cut. Registers use the prefix `tlcs.` and either case.
+
+| Name | Value |
+|---|---|
+| `tlcs.XWA0`–`tlcs.XHL3` | 32-bit register of bank 0–3. `tlcs.XWA`, `tlcs.XBC`, `tlcs.XDE` and `tlcs.XHL` select the current bank (`RFP`). |
+| `tlcs.WA0`–`tlcs.HL3`, `tlcs.WA`–`tlcs.HL` | Low 16 bits of the same registers. |
+| `tlcs.W0`, `tlcs.A0`, `tlcs.B0`, `tlcs.C0`, `tlcs.D0`, `tlcs.E0`, `tlcs.H0`, `tlcs.L0` | Bytes of bank 0–3. A bank number is required. |
+| `tlcs.XIX`, `tlcs.XIY`, `tlcs.XIZ`, `tlcs.XSP` | Shared 32-bit registers. |
+| `tlcs.PC`, `tlcs.SR`, `tlcs.F'` | Instruction address, status register, alternate flags. |
+| `tlcs.S`, `Z`, `H`, `V`, `N`, `C` | Flag bits of `SR`. |
+| `tlcs.IFF`, `tlcs.RFP`, `tlcs.SYSM`, `tlcs.MAX` | Interrupt mask, register file pointer, system and maximum mode bits. |
+
+A peek takes the space `tlcs`, as in `peek16le(tlcs, tlcs.XSP) == $FF0009`.
+The address is 24 bits. The I/O area `$000000`–`$0000FF` is refused. Every
+other byte is read as the CPU would see it at the cut, without side effects.
+The peek limits are those of the Mega Drive.
+
+A condition is evaluated against the registers at the start of the instruction
+and the memory at the cut before it. A condition that reads no memory is also
+tried inside the run, so a false one costs no stop. Any other hit stops at the
+cut, where the session evaluates the condition and resumes the run at once if
+it is false or the action is Mark.

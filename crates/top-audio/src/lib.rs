@@ -370,6 +370,7 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
 
+pub mod a2600;
 mod fm;
 pub mod md;
 mod ngcd;
