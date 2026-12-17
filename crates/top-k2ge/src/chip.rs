@@ -302,6 +302,11 @@ impl Kge {
         if self.pixels.iter().any(|&p| p > top) {
             return false;
         }
+        // A snapshot stores a four-bit selector, and none on K1GE.
+        let palette_top = if kind == Kind::K2ge { 15 } else { 0 };
+        if self.sprites.iter().any(|s| s.palette > palette_top) {
+            return false;
+        }
         let limit = match (self.line, self.drawing_end, self.horizontal) {
             (0..=151, true, false) => DRAW_TICKS,
             (0..=150, false, true) | (151, false, false) => LINE_TICKS - DRAW_TICKS,
@@ -457,6 +462,23 @@ pub fn rgb8(kind: Kind, pixel: u16) -> [u8; 3] {
         Kind::K2ge => {
             let nibble = |shift: u16| u8::try_from((pixel >> shift) & 15).unwrap_or(0) * 17;
             [nibble(0), nibble(4), nibble(8)]
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_sprite_palettes_no_snapshot_can_hold() {
+        for kind in [Kind::K1ge, Kind::K2ge] {
+            let mut kge = Kge::new();
+            assert!(kge.valid_at(0, kind));
+            kge.sprites[9].palette = 15;
+            assert_eq!(kge.valid_at(0, kind), kind == Kind::K2ge);
+            kge.sprites[9].palette = 16;
+            assert!(!kge.valid_at(0, kind));
         }
     }
 }

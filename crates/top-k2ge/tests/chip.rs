@@ -136,7 +136,8 @@ fn reset_values_and_reserved_bytes() {
     assert_eq!(rig.read(0x402), 0x80);
     assert_eq!(rig.read(0x7fe), 0x3f);
     assert_eq!(rig.read(0x040), 0, "unmapped");
-    assert_eq!(rig.read(0x8ff + 0x400), 0, "unmapped");
+    assert_eq!(rig.read(0x900), 0, "unmapped");
+    assert_eq!(rig.read(0x8ff + 0x400), 0, "selector repeat range");
     assert_eq!(rig.read(0xc40), 0, "selector repeats read zero");
 
     let mut rig = rig;
