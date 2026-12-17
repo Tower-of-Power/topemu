@@ -24,6 +24,7 @@ impl PalScClock {
     pub const CPU_PSG_PERIOD: NonZeroU32 = NonZeroU32::new(2_147_727).unwrap();
 }
 
+/// ADR-0019 reserves tag 4 for Ngp on merge. CORE1 (#331) adds the variant.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u8)]
 pub enum DomainId {

@@ -20,8 +20,9 @@
 //! The master/fastest CPU clock is 6,144,000 Hz. The Z80 and T6W28 run at half
 //! that frequency, 3,072,000 Hz. SNK's CPU gear values 0–4 divide the CPU
 //! clock by 1, 2, 4, 8 or 16. A TLCS timing-table *state* consumes two CPU
-//! clocks at the selected gear. A one-state transfer at gear 0 therefore
-//! takes two master clocks. The video clock stays at the master frequency
+//! clocks at the selected gear. At gear 0 one state takes two master clocks,
+//! so a zero-wait external beat (T1 + T2) takes four master clocks or eight
+//! scheduler ticks (TLCS-900/H §7). The video clock stays at the master frequency
 //! (official CPU gear and raster period, consensus board dividers). \[2]\[5]\[7]\[8]\[10]
 //!
 //! # Register / port map
