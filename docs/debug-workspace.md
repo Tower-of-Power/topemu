@@ -238,8 +238,10 @@ Stopping the detectors forgets the findings.
 The undriven-bit rule follows the six undriven bits through A, X, Y and the flags by
 evaluating each instruction for every value of the tainted bits, so `AND #$C0` or
 a compare that only the driven bits decide clears the taint without a rule of its
-own. Decimal mode and the undocumented opcodes other than `NOP`, `LAX` and `SAX` end
-the tracking. The detectors can therefore miss a use, and never invent one.
+own. In decimal mode an `ADC` or `SBC` with a tainted input taints every result bit and
+flag. The undocumented opcodes other than `NOP`, `LAX` and `SAX` end the tracking, and
+the taint does not follow memory. The detectors can therefore miss a use, and never
+invent one.
 
 ### Debug render
 

@@ -35,10 +35,10 @@
 //! The effect of an instruction on the taint is not looked up in a table of masks. Each
 //! instruction is evaluated for every value of its tainted input bits, and a result bit
 //! or flag is tainted exactly when it differs between those evaluations. The same code
-//! therefore treats `AND #$80`, `CMP #$80` or a shift without a rule of its own. The
-//! decimal mode and the undocumented opcodes other than `NOP`, `LAX` and `SAX` end the
-//! tracking instead of guessing (the taint is dropped, so these cases can miss a use and
-//! never invent one).
+//! therefore treats `AND #$80`, `CMP #$80` or a shift without a rule of its own. In
+//! decimal mode an `ADC` or `SBC` with a tainted input taints every result bit and flag.
+//! The undocumented opcodes other than `NOP`, `LAX` and `SAX` end the tracking instead of
+//! guessing (the taint is dropped, so these cases can miss a use and never invent one).
 //!
 //! # Where the facts come from
 //!
@@ -59,6 +59,8 @@
 //!
 //! # Known limits
 //!
+//! - The taint does not follow memory: a tainted register pushed and pulled back
+//!   (`PHA`, `PLA`) counts as a store at the push and is clean after the pull.
 //! - The RAM rule needs the whole life of the RAM: it is armed only for a capture that
 //!   starts at power-on or sees a power cycle. A load, a rewind or a debugger edit
 //!   disarms it until the next power cycle.
