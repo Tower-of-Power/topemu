@@ -74,7 +74,7 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> super::Desktop<I> {
         // the reply must not resume the game behind it.
         self.guest.release_on_reply = false;
         if self.guest.hold == Hold::None {
-            match game.core.send(Command::NoticePause) {
+            match game.send_pause(Command::NoticePause, true) {
                 Ok(tag) => self.guest.hold = Hold::Asked(tag),
                 Err(error) => self.report(error),
             }
@@ -111,7 +111,7 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> super::Desktop<I> {
     fn guest_release(&mut self) {
         if std::mem::take(&mut self.guest.hold) == Hold::Owned
             && let Some(game) = &mut self.game
-            && let Err(error) = game.core.send(Command::Resume)
+            && let Err(error) = game.send_pause(Command::Resume, false)
         {
             self.report(error);
         }

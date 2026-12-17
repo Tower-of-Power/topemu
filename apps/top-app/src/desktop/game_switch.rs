@@ -327,6 +327,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             load_wait: staged.trace.step("first_frame_wait"),
             slots: std::array::from_fn(|_| None),
             pending: HashMap::new(),
+            pause_intent: None,
             stop: None,
             view: View::default(),
             fired_hacks: 0,
@@ -525,7 +526,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     fn release(&mut self, resume: bool) {
         if resume
             && let Some(game) = &mut self.game
-            && let Err(error) = game.core.send(Command::Resume)
+            && let Err(error) = game.send_pause(Command::Resume, false)
         {
             self.report(error);
         }
