@@ -212,3 +212,32 @@ latch (`$8000`) answer. Every other address is a device or open, and a peek of i
 unavailable. The rest follows the TLCS-900/H rules above: registers at the start of the
 instruction, memory at the cut before it, and a condition that reads no memory is also
 tried inside the run.
+
+## Atari 2600 conditions
+
+The Atari 2600 debugger accepts the same language for conditional rules on the
+6507. A rule triggers on an instruction address (`RuleTrigger::Pc`) and carries
+the same options: an optional condition, Stop or Mark, every N and Once. The
+console has no event schema, so an event trigger is unsupported. Names are
+case-insensitive.
+
+| Name | Value |
+|---|---|
+| `pc`, `tick` | Address of the instruction as the CPU fetched it (`$F020`, not its mirror `$1020`). Scheduler edge of the cut. |
+| `cpu.A`, `cpu.X`, `cpu.Y`, `cpu.S`, `cpu.P`, `cpu.PC` | The registers at the start of the instruction. |
+| `cpu.N`, `cpu.V`, `cpu.D`, `cpu.I`, `cpu.Z`, `cpu.C` | The flags of `P`, each 0 or 1. |
+| `scanline` (or `line`), `clock`, `frame` | Lines since the start of the field, colour clocks since the start of the line, and completed fields. They read the beam at the cut. |
+| `VSYNC`–`CXCLR`, `CXM0P`–`INPT5` | The addresses of the TIA write and read registers. Both maps start at `$00`. |
+| `SWCHA`, `SWACNT`, `SWCHB`, `SWBCNT`, `INTIM`, `INSTAT`, `TIM1T`, `TIM8T`, `TIM64T`, `T1024T` | The addresses of the RIOT registers. |
+
+A register name is a constant. To read the register, peek it:
+`peek8(a2600, INTIM) < 3 && scanline > 100` stops near the end of the timer on
+a late line, and `peek8(a2600, CXP0FB) & $80` tests a collision latch. A peek
+takes the space `a2600` and a bus address. The address is taken modulo the
+13-bit bus. A peek reads the byte the CPU would read, without changing a
+register, a latch or a bank, and counts against the 32-byte budget of the
+Mega Drive. `peek16le` and `peek16be` read two bytes.
+
+The conditions are evaluated at the stop of the instruction rule, with the
+registers of the instruction about to run, and a false one resumes the run at
+once.

@@ -38,9 +38,9 @@ use top_host_api::{
     EffectKind, EnhancementClass, EventError, ExecutionPhase, FieldInfo, FrameOutputs, FrameRef,
     HostEvent, HostEventKind, IntegrityReport, LayerTap, Level, MediaControl, MemoryDescriptor,
     MemoryMap, Message, MessageLevel, MessageTarget, MessageType, OptionCategory, OptionDef,
-    OptionSet, OptionValue, PcmBatch, PixelFormat, PortDevice, PortSet, Probe, Ratio, ResetKind,
-    RunControl, RunOutcome, SessionCaps, SourceId, StateContext, StateError, StateSink,
-    StateSource, StateToken, TapeKey, TapeStatus, Time, VideoOut,
+    OptionSet, OptionValue, PixelFormat, PortDevice, PortSet, Probe, Ratio, ResetKind, RunControl,
+    RunOutcome, SessionCaps, SourceId, StateContext, StateError, StateSink, StateSource,
+    StateToken, TapeKey, TapeStatus, Time, VideoOut,
 };
 use top_state::{HashCache, Scratch, StateHash};
 
@@ -52,6 +52,7 @@ use crate::{
     system::stopped,
 };
 
+mod debug;
 mod launch;
 mod palette_data;
 mod present;
@@ -410,6 +411,10 @@ pub struct A2600Session {
     pending_attach: Option<(u64, [Controller; 2])>,
     cheats_active: bool,
     cheats: top_cheats::Patches,
+    /// Rules and steps of the debugger.
+    debug: Box<crate::debug::a2600::A2600Debugger>,
+    /// The retained prefix of a field that a debugger stop interrupted.
+    partial: Option<debug::Partial>,
     option_categories: Vec<OptionCategory>,
     option_defs: Vec<OptionDef>,
     devices: [Vec<PortDevice>; 2],
@@ -506,6 +511,8 @@ impl A2600Session {
             pending_attach: None,
             cheats_active: settings.patched_rom,
             cheats: top_cheats::Patches::new(),
+            debug: Box::new(crate::debug::a2600::A2600Debugger::new()),
+            partial: None,
             option_categories,
             option_defs,
             devices,
@@ -517,6 +524,7 @@ impl A2600Session {
                 content_types: vec!["cartridge".into()],
             },
             caps: SessionCaps {
+                probe: true,
                 timestamped_input: true,
                 determinism_claim: true,
                 preserves_state_on_load_failure: true,
@@ -870,6 +878,8 @@ impl A2600Session {
 
     /// A timeline change the picture and the votes cannot follow.
     pub(crate) fn restored_timeline(&mut self) {
+        self.partial = None;
+        self.debug.timeline_changed();
         self.pending_attach = None;
         self.digests = None;
         self.last_field = None;
@@ -892,6 +902,8 @@ impl A2600Session {
         let Some(horizon) = cut.edge.checked_add(MAX_FIELD_TICKS) else {
             return RunOutcome::Stopped(stopped(cut, cut));
         };
+        // A field that restarts here forgets the prefix of a stopped one.
+        self.partial = None;
         self.speculative |= ctl.phase == ExecutionPhase::Speculative;
         apply_cheats(&mut self.system, &self.cheats);
         self.digests = None;
@@ -899,16 +911,12 @@ impl A2600Session {
         self.pcm.first = self.system.a2600_audio().next_frame;
         self.pcm.frames.clear();
         self.pcm.complete = true;
-        let mut audio = OutputAudio {
-            capture: &mut self.pcm,
-            sink: ctl.audio.then_some(sink),
-        };
-        let field = match play_field(
+        let field = match play_staged(
             &mut self.system,
             (&mut *self.recovery, &mut *self.equality),
             &mut self.arenas,
+            (&mut self.pcm, ctl.audio.then_some(sink)),
             Time::md(horizon),
-            &mut audio,
         ) {
             Ok(field) => field,
             Err(reason) => return RunOutcome::Stopped(reason),
@@ -918,16 +926,7 @@ impl A2600Session {
         let laid_out = self.grid.load(&field);
         self.grid_predicted = false;
         let vid2 = field.digest();
-        self.digests = vid2
-            .zip(self.pcm.digest())
-            .map(|(vid2, aud1)| FrameDigests { vid2, aud1 });
-        if ctl.video {
-            let qualified = laid_out && info.complete && info.aligned;
-            self.present(info, qualified);
-        }
-        if ctl.phase == ExecutionPhase::Retained {
-            self.confirm_eeprom();
-        }
+        self.complete_field(ctl, info, laid_out, vid2);
         RunOutcome::FrameDone
     }
 
@@ -1114,6 +1113,41 @@ pub fn apply_a2600_rom_patches(image: &mut [u8], patches: &top_cheats::Patches) 
     changed
 }
 
+/// Run one detected field with Play through the sink that a stoppable run uses.
+/// The returned field borrows the arenas.
+fn play_staged<'a, 'p>(
+    system: &mut System<A2600>,
+    (recovery, equality): (&mut Slot<Machine>, &mut Slot<Machine>),
+    arenas: &'a mut Arenas,
+    (pcm, live): (&'p mut Pcm, Option<&'p mut dyn AudioSink>),
+    horizon: Time,
+) -> Result<Field<'a>, top_host_api::StopReason> {
+    use top_core::RunOutcome::{DeviceStopped, Reached, UnknownHardware};
+    let start = system.a2600_video_start();
+    let from = system.cut();
+    let mut staged = debug::Staged {
+        video: FieldWriter::new(&mut arenas.lines, &mut arenas.spans, &mut arenas.codes),
+        pcm,
+        live,
+    };
+    let mut workspace = FrameWorkspace { recovery, equality };
+    let run = system.run_frame_video(&mut Play, horizon, &mut workspace, &mut staged);
+    let writer = staged.video;
+    match (run.outcome, run.end) {
+        (Reached(cut), Some(_)) if cut == system.cut() => Ok(start.finish(system, writer)),
+        (DeviceStopped { cut, errors, .. }, _) => Err(crate::md::device_stop(cut, horizon, errors)),
+        (UnknownHardware { cut, evidence }, _) => Err(top_host_api::StopReason {
+            device_errors: vec![top_host_api::DeviceFault {
+                source: SourceId(0),
+                code: 0,
+                diagnostics: vec![top_host_api::Diagnostic::Evidence(evidence)],
+            }],
+            ..stopped(cut, horizon)
+        }),
+        _ => Err(stopped(from, horizon)),
+    }
+}
+
 /// Run one detected field with Play. The returned field borrows the arenas.
 fn play_field<'a>(
     system: &mut System<A2600>,
@@ -1142,24 +1176,6 @@ fn play_field<'a>(
         // A detected cut always arrives before the 675-wrap ceiling. Anything
         // else is a refused or broken run, not a field.
         _ => Err(stopped(from, horizon)),
-    }
-}
-
-struct OutputAudio<'a> {
-    capture: &'a mut Pcm,
-    sink: Option<&'a mut dyn AudioSink>,
-}
-
-impl av::AudioSink for OutputAudio<'_> {
-    fn push(&mut self, batch: av::PcmBatch<'_>) {
-        if let Some(sink) = &mut self.sink {
-            sink.push(PcmBatch {
-                first: batch.first,
-                frames: batch.frames,
-                rate: PCM_RATE,
-            });
-        }
-        self.capture.push(batch);
     }
 }
 
@@ -1393,7 +1409,7 @@ impl CoreSession for A2600Session {
     }
 
     fn probe(&mut self) -> Option<&mut dyn Probe> {
-        None
+        Some(self)
     }
 
     fn layers(&mut self) -> Option<&mut dyn LayerTap> {
@@ -1440,11 +1456,31 @@ impl CoreSession for A2600Session {
         out: &mut FrameOutputs<'_, 'frame>,
     ) -> RunOutcome {
         let retained = ctl.phase == ExecutionPhase::Retained;
-        if retained {
+        // A stopped field has no canonical image to keep.
+        if retained && self.partial.is_none() {
             self.checkpoint_rewind();
         }
-        let result = self.advance_field(ctl, out.audio);
-        let done = result == RunOutcome::FrameDone && retained;
+        let result = if retained && self.debug_active() {
+            self.advance_debug(ctl, out.audio)
+        } else if self.debug.take_pause() {
+            let cut = self.cut();
+            RunOutcome::Stopped(stopped(cut, cut))
+        } else {
+            let result = self.advance_field(ctl, out.audio);
+            if result == RunOutcome::FrameDone && self.debug.take_field_pause() {
+                let cut = self.cut();
+                let mut reason = stopped(cut, cut);
+                reason.field_finalized = true;
+                RunOutcome::Stopped(reason)
+            } else {
+                result
+            }
+        };
+        let finished = match &result {
+            RunOutcome::FrameDone => true,
+            RunOutcome::Stopped(reason) => reason.field_finalized,
+        };
+        let done = finished && retained;
         if done {
             self.checkpoint_rewind();
             if let Some(notice) = self.take_eeprom_notice() {
@@ -1452,11 +1488,13 @@ impl CoreSession for A2600Session {
             }
         }
         let predicted = ctl.video
-            && done
+            && result == RunOutcome::FrameDone
+            && retained
             && self.claim.is_none()
+            && !self.debug_active()
             && self.run_ahead.is_some_and(|depth| self.predict(depth));
         let this: &'frame Self = self;
-        out.video = if !ctl.video || result != RunOutcome::FrameDone {
+        out.video = if !ctl.video || !finished {
             VideoOut::None
         } else {
             let shown = match (&this.prediction, predicted) {

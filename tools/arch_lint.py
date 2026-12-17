@@ -2076,6 +2076,10 @@ def check_inspect_mux(root: Path, errors: list[str]) -> None:
                         continue  # The bounded SH-2 debugger stop/replay observer.
                     if observer == "MuxSms" and rel == Path("crates/top-session/src/debug/sms.rs"):
                         continue  # The bounded SMS debugger observer (ADR-0013).
+                    if observer == "A2600SharedObserver" and rel == Path(
+                        "crates/top-session/src/debug/a2600.rs"
+                    ):
+                        continue  # The bounded Atari 2600 debugger observer (ADR-0013, ADR-0020).
                     if observer != "Mux":
                         errors.append(
                             f"{rel}:{lineno}: 'Inspect<{observer}>' outside "

@@ -109,6 +109,9 @@ pub struct Debugger {
     log: VecDeque<String>,
     running: bool,
     focus_step: bool,
+    /// The beam position typed for a run to beam, on a raster machine.
+    beam_line: u16,
+    beam_clock: u16,
     error: Option<String>,
     last_stop: Snapshot,
     /// The cut of the pause the log last recorded. A pause is answered
@@ -780,6 +783,7 @@ impl Debugger {
         cmd
     }
 
+    #[allow(clippy::too_many_lines)] // The run, step and beam controls share one row of buttons.
     fn controls(&mut self, ui: &mut Ui, probe: &dyn Probe, cpus: &[DebugCpu]) -> Option<Command> {
         let mut cmd = None;
         let stopped = !self.running;
@@ -797,7 +801,8 @@ impl Debugger {
             && !egui::Popup::is_any_open(ui.ctx())
             && ui.memory(|memory| memory.is_above_modal_layer(ui.layer_id()));
         let master = cpus[self.cpu].source;
-        let navigation = probe.call_history(master).is_some();
+        let beam = probe.beam();
+        let navigation = probe.call_history(master).is_some() || beam.is_some();
         let keys = [
             self.keys.run,
             self.keys.step,
@@ -839,6 +844,9 @@ impl Debugger {
             }
             if ui.add_enabled(stopped, Button::new("Step field")).clicked() {
                 cmd = Some(Command::Step(StepUnit::Field));
+            }
+            if let Some(beam) = beam {
+                cmd = cmd.take().or(self.beam_controls(ui, stopped, beam));
             }
             ui.separator();
             ui.scope(|ui| {
@@ -883,6 +891,50 @@ impl Debugger {
                     .accesskit_node_builder(said.id, |n| n.set_live(Live::Polite));
             }
         });
+        cmd
+    }
+
+    /// The steps of a raster machine: to the next line, to the next WSYNC strobe
+    /// and to a beam position, with the beam it stands at.
+    fn beam_controls(
+        &mut self,
+        ui: &mut Ui,
+        stopped: bool,
+        beam: top_host_api::BeamPosition,
+    ) -> Option<Command> {
+        use top_host_api::BeamTarget;
+        let mut cmd = None;
+        if ui.add_enabled(stopped, Button::new("Step line")).clicked() {
+            cmd = Some(Command::Step(StepUnit::Line));
+        }
+        if ui
+            .add_enabled(stopped, Button::new("To WSYNC"))
+            .on_hover_text("Run until the next write to WSYNC retires")
+            .clicked()
+        {
+            cmd = Some(Command::Step(StepUnit::Beam(BeamTarget::Wsync)));
+        }
+        ui.add(egui::DragValue::new(&mut self.beam_line).range(0..=674))
+            .on_hover_text("Line, counted from the start of the field");
+        ui.add(egui::DragValue::new(&mut self.beam_clock).range(0..=227))
+            .on_hover_text("Colour clock, counted from the start of the line");
+        if ui
+            .add_enabled(stopped, Button::new("To beam"))
+            .on_hover_text("Run to this line and colour clock")
+            .clicked()
+        {
+            cmd = Some(Command::Step(StepUnit::Beam(BeamTarget::Position {
+                line: self.beam_line,
+                clock: self.beam_clock,
+            })));
+        }
+        ui.label(format!(
+            "Beam line {} clock {} · field {}{}",
+            beam.line,
+            beam.clock,
+            beam.frame,
+            if beam.held { " · WSYNC hold" } else { "" }
+        ));
         cmd
     }
 
@@ -1657,6 +1709,10 @@ const fn reason(hit: &DebugStop) -> &'static str {
         StopDetail::Step(StepUnit::Over { .. }) => "Step over",
         StopDetail::Step(StepUnit::Out { .. }) => "Step out",
         StopDetail::Step(StepUnit::RunTo { .. }) => "Run to cursor",
+        StopDetail::Step(StepUnit::Beam(top_host_api::BeamTarget::Wsync)) => "Run to WSYNC",
+        StopDetail::Step(StepUnit::Beam(top_host_api::BeamTarget::Position { .. })) => {
+            "Run to beam"
+        }
         StopDetail::StepLimit { .. } => "Step limit",
         StopDetail::Step(_) => "Step",
         StopDetail::HandlerEntry { .. } => "Handler entry",

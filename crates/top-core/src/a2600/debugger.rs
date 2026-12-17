@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 use alloc::vec::Vec;
 
-use top_bus::{SourceId, av::FieldWriter};
+use top_bus::{
+    SourceId,
+    av::{FieldPrefix, FieldWriter, FrameSink},
+};
 
 use crate::{
     Inspect, Observer, Rewind, RuleMatch, StopRequest, StopSite,
@@ -12,6 +15,35 @@ use super::{
     A2600, Composition, Execution, FrameRun, FrameWorkspace, MAX_CUT, Machine, RunOutcome, Slot,
     StateError, System, Target, Time,
 };
+
+/// Output that a stopped run can roll back to the end of its retained prefix.
+///
+/// A discarded pass writes tentative spans and samples. The sink must forget
+/// them when the run restores its entry state and replays only the prefix, and
+/// it must append the replayed prefix once, so that a run with stops produces
+/// the output of one without.
+pub trait Retain: FrameSink {
+    /// A position in the output.
+    type Mark: Copy;
+
+    /// The end of what the sink holds.
+    fn mark(&self) -> Self::Mark;
+
+    /// Forget everything after `mark`.
+    fn resume(&mut self, mark: Self::Mark);
+}
+
+impl Retain for FieldWriter<'_> {
+    type Mark = FieldPrefix;
+
+    fn mark(&self) -> FieldPrefix {
+        self.prefix()
+    }
+
+    fn resume(&mut self, mark: FieldPrefix) {
+        FieldWriter::resume(self, mark);
+    }
+}
 
 impl System<A2600> {
     /// Observe a bounded frame run and collect all armed matches at its
@@ -26,37 +58,45 @@ impl System<A2600> {
     where
         O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
     {
-        self.run_frame_stoppable_video(exec, horizon, workspace, frame_step, None)
+        self.run_frame_stoppable_video(
+            exec,
+            horizon,
+            workspace,
+            frame_step,
+            None::<&mut FieldWriter<'_>>,
+        )
     }
 
     /// Retain the same video prefix as a Play run to the selected stop.
     /// Tentative pixels are discarded along with speculative observations.
-    pub fn run_frame_stoppable_video<O, R>(
+    pub fn run_frame_stoppable_video<O, R, S>(
         &mut self,
         exec: &mut Inspect<O>,
         horizon: Time,
         workspace: &mut FrameWorkspace<'_>,
         frame_step: Option<RuleMatch<R>>,
-        output: Option<&mut FieldWriter<'_>>,
+        output: Option<&mut S>,
     ) -> FrameRun<R>
     where
         O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+        S: Retain,
     {
         let from = self.cut();
         let outcome = self.run_frame_observed(exec, horizon, workspace, frame_step, output);
         self.frame_result(from, outcome)
     }
 
-    fn run_frame_observed<O, R>(
+    fn run_frame_observed<O, R, S>(
         &mut self,
         exec: &mut Inspect<O>,
         horizon: Time,
         workspace: &mut FrameWorkspace<'_>,
         frame_step: Option<RuleMatch<R>>,
-        mut output: Option<&mut FieldWriter<'_>>,
+        mut output: Option<&mut S>,
     ) -> RunOutcome<R>
     where
         O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+        S: Retain,
     {
         let from = self.cut();
         if A2600::reference_bounds(&self.machine.sys, from, horizon).is_none() {
@@ -93,7 +133,7 @@ impl System<A2600> {
         run.from = from.edge;
         run.with_matches();
         self.machine.begin_provisional();
-        let prefix = output.as_deref().map(FieldWriter::prefix);
+        let prefix = output.as_deref().map(Retain::mark);
         if let Some(writer) = output.as_deref_mut() {
             self.machine.sys.render(&mut run, from.edge, true, writer);
         } else {

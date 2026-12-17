@@ -1042,7 +1042,9 @@ impl Probe for NgpDebugSession {
             StepUnit::Out { .. } => Nav::Out { sp },
             StepUnit::RunTo { pc, .. } if pc <= ADDRESS_MASK => Nav::RunTo { pc },
             StepUnit::RunTo { .. } => return Err(DebugError::InvalidTarget),
-            StepUnit::Line | StepUnit::Field => return Err(DebugError::Unsupported),
+            StepUnit::Line | StepUnit::Field | StepUnit::Beam(_) => {
+                return Err(DebugError::Unsupported);
+            }
         };
         let id = self.allocate()?;
         self.cancel_step();

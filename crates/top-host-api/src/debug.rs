@@ -122,6 +122,33 @@ pub enum StepUnit {
     },
     Line,
     Field,
+    /// A raster machine. Run to a beam event or position.
+    Beam(BeamTarget),
+}
+
+/// Where a [`StepUnit::Beam`] run ends.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BeamTarget {
+    /// The release of the next horizontal-sync wait: the start of the next line
+    /// after a CPU wrote the strobe.
+    Wsync,
+    /// The first colour clock of this position in the current or the next field.
+    /// `line` counts lines from the start of the field, `clock` colour clocks
+    /// from the start of the line.
+    Position { line: u16, clock: u16 },
+}
+
+/// The raster position at a cut of a machine that scans a picture.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BeamPosition {
+    /// Completed fields since power on.
+    pub frame: u64,
+    /// Lines since the start of the field.
+    pub line: u16,
+    /// Colour clocks since the start of the line.
+    pub clock: u16,
+    /// The CPU is held until the end of the line.
+    pub held: bool,
 }
 
 impl StepUnit {
@@ -1232,6 +1259,11 @@ pub trait Probe {
     /// Available on CPUs supporting `Over`, `Out` and `RunTo`. The accompanying
     /// bank is meaningful only on the Z80.
     fn call_history(&self, _master: SourceId) -> Option<CallHistory> {
+        None
+    }
+
+    /// The beam at the current cut, on a machine that has a raster to run to.
+    fn beam(&self) -> Option<BeamPosition> {
         None
     }
 

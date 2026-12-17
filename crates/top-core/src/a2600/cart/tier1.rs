@@ -425,6 +425,13 @@ impl Mapper {
         }
     }
 
+    /// The mounted ROM image, every bank in order. A multicart shows the
+    /// mounted game's slice.
+    #[must_use]
+    pub fn rom(&self) -> &[u8] {
+        &self.rom
+    }
+
     pub fn set_hotspot_logging(&mut self, enabled: bool) {
         if enabled != self.hotspots.is_some() {
             self.hotspots = enabled.then(|| VecDeque::with_capacity(HOTSPOT_CAPACITY));
@@ -787,6 +794,8 @@ impl Cartridge for Mapper {
         self.peek(address, residue)
     }
 
+    #[allow(clippy::inline_always)] // Per-cycle ROM read, shared by the bus transfer and the side-effect-free peek.
+    #[inline(always)]
     fn peek(&self, address: u16, residue: u8) -> u8 {
         if address & 0x1000 == 0 {
             return residue;

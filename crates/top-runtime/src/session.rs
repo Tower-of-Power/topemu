@@ -719,6 +719,20 @@ impl RuntimeSession for top_session::A2600Session {
         Some(A2600Session::console_switches(self))
     }
 
+    fn pause_handle(&mut self) -> Option<PauseHandle> {
+        A2600Session::pause_handle(self).ok()
+    }
+
+    fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), top_host_api::DebugError> {
+        A2600Session::set_integrity_mode(self, enabled)
+    }
+
+    /// The debugger's gate is the integrity claim. Nothing mutates the machine
+    /// yet, so the session reports no outside writes.
+    fn debugger_status(&mut self) -> (bool, bool) {
+        (self.active_integrity_claim().is_some(), false)
+    }
+
     fn tape(&self) -> Option<top_host_api::TapeStatus> {
         top_host_api::MediaControl::tape(self)
     }
