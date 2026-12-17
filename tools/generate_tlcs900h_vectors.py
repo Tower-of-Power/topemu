@@ -241,7 +241,10 @@ def manual_fixtures(cases):
 
 
 def capture(mame, bios, cases):
-    scratch = os.environ.get("TLCS900H_SCRATCH_DIR")
+    scratch = os.environ.get("TLCS900H_SCRATCH_DIR") or os.path.join(
+        os.path.expanduser("~"), ".cache", "tlcs900h-vectors"
+    )
+    os.makedirs(scratch, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="tlcs900h-", dir=scratch) as temporary:
         path = Path(temporary)
         (path / "ngpc").mkdir()

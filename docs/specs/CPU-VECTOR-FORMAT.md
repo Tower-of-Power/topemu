@@ -58,6 +58,10 @@ physical transfers. Use a distinct future format for pin-level transfer
 details. With a declared clock, `cycle` is a nondecreasing integer relative
 to the start of the instruction window, with array order breaking ties.
 When there is no event-level clock, use `null` for every `cycle`.
+
+On a byte-wide producer, each observed byte tap is its own transfer and keeps its observed order; the increasing-address rule above applies only to a producer that reports one multi-byte transfer.
+
+Consumers ignore fields they do not recognise. Adding an optional field keeps version 1; changing the meaning of an existing field requires a new version.
 Instruction totals, scheduler timestamps, and array indices cannot substitute
 for event-level cycle stamps.
 
@@ -70,7 +74,7 @@ for event-level cycle stamps.
 | `f_alt` | 8-bit alternate flags. |
 | `bank` | Active register bank, 0 through 3. Record the observed selector when the producer exposes it independently of SR. |
 | `banks` | Four objects in bank-number order, each with 32-bit `xwa`, `xbc`, `xde`, `xhl`. |
-| `xix`, `xiy`, `xiz`, `xnsp`, `xssp` | 32-bit index and separate normal and system stack pointers. |
+| `xix`, `xiy`, `xiz`, `xnsp`, `xssp` | 32-bit index and separate normal and system stack pointers. `xnsp` is producer-specific (MAME models a separate normal stack pointer); a core that models the single TLCS-900/H XSP masks it through a ledger entry. |
 | `dma` | Four objects in channel order with `source` (32-bit), `destination` (32-bit), `count` (16-bit), `mode` (8-bit). |
 
 Compare raw producer values within a suite. When comparing two suites, first
