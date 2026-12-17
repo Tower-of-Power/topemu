@@ -21,7 +21,9 @@ impl Mapper {
         let cdf = self.latches.arm.cdf;
         if cdf.jump_owed {
             self.latches.arm.cdf.jump_owed = false;
-            return self.cdf_jump(family, cdf.jump_stream);
+            if access == AccessKind::Operand {
+                return self.cdf_jump(family, cdf.jump_stream);
+            }
         }
         if !cdf.fast || access != AccessKind::Operand {
             return byte;

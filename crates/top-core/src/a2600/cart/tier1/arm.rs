@@ -69,6 +69,9 @@
 //!     audio when the high nibble is 0 (U-1491). Only `LDA #` fast-fetches a stream; `LDX #`
 //!     and `LDY #` are not enabled (U-1493). Both fast paths need the operand to be the
 //!     very next bus cycle.
+//!     A call with function $FE runs like $FF: no extra cost and no per-sample audio writes
+//!     (U-1483). A DPC+ image shorter than 32 KiB must be exactly 29 KiB, the only short
+//!     size the references load; any other length is refused.
 //!
 //! # Known unknowns
 //!
@@ -556,6 +559,7 @@ impl ArmState {
             && self.music.phase < MAX_TICKS_PER_SECOND
             && self.dpc.valid(!family.cdf())
             && self.cdf.valid(family.cdf())
+            && (self.cdf.jump_stream == 0 || matches!(family, Family::CdfJ | Family::CdfJPlus))
             && (!family.cdf() || self.music.wave.iter().all(|&shift| shift < 64))
             && (family.cdf() || self.music.wave.iter().all(|&wave| wave < 0x80))
     }
