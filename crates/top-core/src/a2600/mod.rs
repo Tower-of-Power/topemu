@@ -101,8 +101,29 @@ use io::{A2600InputChange, InputKind, Jack};
 pub use io::{ConsoleSwitch, Controller, Input};
 pub use state::A2600FileTools;
 pub use top_bus::av::VideoStandard;
+pub use top_riot::RegistersView as RiotRegisters;
 use top_tia::TriggerInputs;
+pub use top_tia::{
+    BallView, ChannelView, MissileView, ObjectView, PlayerView, QueuedWrite, SoundView, TiaView,
+};
 pub use top_tia::{FieldBoundary, FieldEnd};
+
+/// The RIOT at the current cut: its registers, what the 6507 reads from its
+/// ports, and the pins around them.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RiotView {
+    pub registers: RiotRegisters,
+    /// SWCHA as a read returns it: the controller lines on the pins the
+    /// program leaves as inputs, and the output latch on the others.
+    pub swcha: u8,
+    /// SWCHB as a read returns it: the console switches on the pins the
+    /// program leaves as inputs, and the output latch on the others.
+    pub swchb: u8,
+    /// The levels the controllers present on port A.
+    pub controller_pins: u8,
+    /// The console switch levels on port B, as `a2600_switch_pins` gives them.
+    pub switch_pins: u8,
+}
 
 pub const COLOUR_TICKS: u64 = top_tia::PERIOD as u64;
 pub const CPU_TICKS: u64 = 3 * COLOUR_TICKS;
@@ -661,6 +682,34 @@ impl System<A2600> {
     #[must_use]
     pub const fn a2600_timing(&self) -> TimingShell {
         self.machine.sys.tia.timing
+    }
+
+    /// The TIA's objects, collisions, colours and motion at the current cut.
+    #[must_use]
+    pub fn a2600_tia_view(&self) -> TiaView {
+        self.machine.sys.tia.view()
+    }
+
+    /// The two audio channels at the current cut.
+    #[must_use]
+    pub const fn a2600_sound_view(&self) -> SoundView {
+        self.machine.sys.sound.chip.view()
+    }
+
+    /// The RIOT's timer, flags and ports at the current cut. Nothing is
+    /// read through the bus, so no flag clears.
+    #[must_use]
+    pub fn a2600_riot_view(&self) -> RiotView {
+        let m = &self.machine.sys;
+        let controller_pins = m.ports.digital();
+        let switch_pins = m.board.switch_pins;
+        RiotView {
+            registers: m.riot.registers.view(),
+            swcha: m.riot.peek(0x280, controller_pins, switch_pins),
+            swchb: m.riot.peek(0x282, controller_pins, switch_pins),
+            controller_pins,
+            switch_pins,
+        }
     }
 
     #[must_use]
