@@ -36,7 +36,7 @@
 //! If R=44100 bypass filtering. Otherwise define the following fixed rational FIR
 //! law independently for L and R, using mathematical integers:
 //!
-//! ```
+//! ```text
 //! A = max(R, 44100)
 //! w(k,j) = max(0, A - abs(j*44100 - k*R))
 //! z[k] = round_even(sum_j w(k,j)*x[clamp(j,0,N-1)] / sum_j w(k,j))
