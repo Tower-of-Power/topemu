@@ -1153,6 +1153,7 @@ impl Class {
         let mut parts = text.splitn(2, ' ');
         let rest = parts.next().zip(parts.next());
         match rest {
+            // The only `CALL` form with a second operand is `CALL cc,mem`.
             Some(("CALL", operands)) => operands.contains(','),
             Some(("RET", cc)) => !cc.trim().is_empty(),
             _ => false,
@@ -1201,6 +1202,8 @@ struct TracePass {
     carry: Option<TraceEntry>,
 }
 
+/// What a rewind restores. The `iterations` flag is not here: it is constant within a run,
+/// and changing it discards the stop history between runs.
 #[derive(Clone)]
 struct Snapshot {
     trace: Option<((u64, u64, u64), Option<TraceEntry>)>,

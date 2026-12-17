@@ -418,3 +418,24 @@ fn step_out_ignores_an_untaken_conditional_return() {
     assert_eq!(location(&reason), AFTER_TAKEN_CALL);
     assert_eq!(register(&session, "XSP"), 0x6000);
 }
+
+#[test]
+fn the_profiler_counts_only_the_taken_conditional_call() {
+    let mut session = session_with_calls();
+    session.set_ngp_profiler(true).unwrap();
+    let end = Time::ngp(4096);
+    assert!(matches!(session.run_until(end), NgpRun::Reached(cut) if cut == end));
+    let view = session.ngp_profiler_view().unwrap();
+    let cpu = &view.tlcs900h;
+    let routine = cpu
+        .functions
+        .iter()
+        .find(|f| f.entry.pc == SUBROUTINE)
+        .expect("the called routine");
+    // The untaken `CALL C` did not enter it, and the untaken `RET C` did not leave it.
+    assert_eq!(routine.entries, 1);
+    // `RCF`, the untaken `RET C` and `SCF` stay inside it. Had the untaken return closed the
+    // frame, only `RCF` and that return would be.
+    assert_eq!(routine.self_cost.executions, 3);
+    assert_eq!(cpu.loss.stack_discontinuities, 0);
+}
