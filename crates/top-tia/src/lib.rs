@@ -1170,6 +1170,7 @@ impl TriggerInputs {
         self.live <= 3 && self.held <= 3 && (vblank & 0x40 == 0 || self.held & !self.live == 0)
     }
 }
+pub mod audio;
 mod objects;
 mod video;
 pub use video::{HBLANK, Revision, Tia, VBLANK, function_mask};
