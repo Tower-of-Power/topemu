@@ -239,9 +239,11 @@ impl Unit {
     }
     /// Take the data of a finished beat. The beat's side effect has run
     /// by now, so the unit always leaves `Finish` and a later transition
-    /// can never run `finish` again. An unspecified byte of a read still
-    /// stops the run (`Stop::Unspecified` is fatal for the board); the
-    /// unit then holds only the specified bytes, zero elsewhere.
+    /// can never run `finish` again for this beat (the next beat's
+    /// `finish` runs normally). An unspecified byte of a read still stops
+    /// the run (`Stop::Unspecified` is fatal for the board); the unit then
+    /// holds only the specified bytes, zero elsewhere. Only the two byte
+    /// bits of a beat exist, so higher bits are never set by a sound board.
     fn receive(&mut self, data: Data) -> Stop {
         let mut value = data.value;
         let unspecified = data.unspecified != 0 && !self.req.write;

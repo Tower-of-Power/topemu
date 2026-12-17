@@ -580,8 +580,9 @@ pub trait MainBus: Bus {
     fn mcu(&mut self) -> &mut Mcu;
 }
 
-/// Every fault is terminal for the run: the board reports unknown
-/// hardware and nothing resumes from the CPU/MCU pair it leaves.
+/// Every fault the NGP board maps (`ngp/mod.rs`) is terminal for the run:
+/// the board reports unknown hardware and nothing resumes from the
+/// CPU/MCU pair it leaves.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Fault {
     ReservedStandby,
