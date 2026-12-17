@@ -16,7 +16,7 @@ use top_session::{MdSettings, PbcLaunch, SmsBoard};
 use super::{Environment, Session, message};
 
 const FAMILY_KEY: &str = "top_system";
-const FAMILY_CHOICES: [(&str, &str, FamilyChoice); 16] = [
+const FAMILY_CHOICES: [(&str, &str, FamilyChoice); 17] = [
     ("auto", "Auto", FamilyChoice::Auto),
     ("32x", "32X", FamilyChoice::Explicit(Family::S32x)),
     (
@@ -35,6 +35,11 @@ const FAMILY_CHOICES: [(&str, &str, FamilyChoice); 16] = [
         FamilyChoice::Explicit(Family::MasterSystem),
     ),
     ("gg", "Game Gear", FamilyChoice::Explicit(Family::GameGear)),
+    (
+        "a26",
+        "Atari 2600",
+        FamilyChoice::Explicit(Family::Atari2600),
+    ),
     profile(SmsBoard::Sms1ExportNtsc, Family::MasterSystem),
     profile(SmsBoard::Sms2ExportNtsc, Family::MasterSystem),
     profile(SmsBoard::SmsJapanNtsc, Family::MasterSystem),

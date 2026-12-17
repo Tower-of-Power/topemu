@@ -138,11 +138,13 @@ pub enum SourceId {
     MarsVdp = 3,
     DiscreteTiVdp = 4,
     ScIoBus = 5,
+    Tia = 6,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum VideoStandard {
     Ntsc,
     Pal,
+    Secam,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]

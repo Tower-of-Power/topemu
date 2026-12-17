@@ -16,14 +16,19 @@ use crate::library;
 
 const SYSTEMS: &[&str] = &["Mega Drive", "Master System", "Game Gear", "Neo Geo CD"];
 
-pub(super) const fn input_layout(family: top_content::Family) -> Layout {
+pub(super) fn input_layout_or_default(family: Option<top_content::Family>) -> Layout {
+    family.and_then(input_layout).unwrap_or(Layout::MegaDrive)
+}
+
+const fn input_layout(family: top_content::Family) -> Option<Layout> {
     match family {
-        top_content::Family::S32x | top_content::Family::MegaDrive => Layout::MegaDrive,
+        top_content::Family::S32x | top_content::Family::MegaDrive => Some(Layout::MegaDrive),
         top_content::Family::MasterSystem
         | top_content::Family::Sg1000
-        | top_content::Family::Sc3000 => Layout::MasterSystem,
-        top_content::Family::GameGear => Layout::GameGear,
-        top_content::Family::NeoGeoCd => Layout::NeoGeoCd,
+        | top_content::Family::Sc3000 => Some(Layout::MasterSystem),
+        top_content::Family::GameGear => Some(Layout::GameGear),
+        top_content::Family::NeoGeoCd => Some(Layout::NeoGeoCd),
+        top_content::Family::Atari2600 => None,
     }
 }
 
@@ -152,8 +157,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 if crate::launch::ngcd::game_key(key) {
                     Layout::NeoGeoCd
                 } else {
-                    self.game_family(key)
-                        .map_or(Layout::MegaDrive, input_layout)
+                    input_layout_or_default(self.game_family(key))
                 }
             })
     }
@@ -170,11 +174,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
 
     #[cfg(test)]
     pub(super) fn game_bindings(&self, game: &str) -> Vec<input::Binding> {
-        self.binding_layer(
-            self.game_family(game)
-                .map_or(Layout::MegaDrive, input_layout),
-            Some(game),
-        )
+        self.binding_layer(input_layout_or_default(self.game_family(game)), Some(game))
     }
 
     fn port_setting(&self, game: Option<&str>, option: &str) -> Option<&str> {

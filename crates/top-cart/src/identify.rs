@@ -3,7 +3,7 @@
 
 use sha1::{Digest, Sha1};
 
-use crate::{Image, ImageError, sms};
+use crate::{Image, ImageError, a2600, sms};
 
 /// A file this build recognises and does not run, named by its contents
 /// (or, for a disc's text files, its extension).
@@ -147,6 +147,7 @@ fn identify_md(
     .iter()
     .any(|magic| at(0, magic))
         || (at(0, b"RIFF") && [b"WEBP", b"WAVE", b"AVI "].iter().any(|tag| at(8, *tag)))
+        || (at(0, b"\x7fELF") && !a2600::arm_elf_header(head))
         || (at(0, b"BM") && at(6, &[0; 4]))
         || is_iso_media(head, len)
         || is_mpeg_audio(head, len)
@@ -213,6 +214,7 @@ pub enum Family {
     Sg1000,
     Sc3000,
     NeoGeoCd,
+    Atari2600,
 }
 
 impl From<sms::System> for Family {
@@ -227,6 +229,15 @@ impl From<sms::System> for Family {
 }
 
 impl Family {
+    /// ADR-0005 frame-cut convention as amended by ADR-0020.
+    #[must_use]
+    pub const fn frame_cut(self) -> u8 {
+        match self {
+            Self::Atari2600 => 2,
+            _ => 1,
+        }
+    }
+
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
@@ -237,6 +248,7 @@ impl Family {
             Self::Sg1000 => "SG-1000",
             Self::Sc3000 => "SC-3000",
             Self::NeoGeoCd => "Neo Geo CD",
+            Self::Atari2600 => "Atari 2600",
         }
     }
 }
@@ -269,7 +281,12 @@ pub enum FamilyChoice {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FamilyError {
-    Ambiguous { first: Family, second: Family },
+    Ambiguous {
+        first: Family,
+        second: Family,
+    },
+    /// A headerless Atari candidate needs an explicit family choice.
+    AmbiguousAtari,
     Foreign(Foreign),
 }
 
@@ -284,6 +301,9 @@ impl core::fmt::Display for FamilyError {
                     second.label()
                 )
             }
+            Self::AmbiguousAtari => {
+                out.write_str("Choose a cartridge system for this possible Atari image.")
+            }
             Self::Foreign(reason) => write!(out, "Unidentified cartridge: {reason:?}"),
         }
     }
@@ -294,6 +314,7 @@ impl core::error::Error for FamilyError {}
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FamilyProvenance {
     BoardProfile,
+    Catalogue,
     Explicit,
     Declaration,
     Header,
@@ -310,6 +331,7 @@ pub struct FamilyCandidates {
     pub md_vectors: bool,
     pub declaration: Option<Family>,
     known_md_board: bool,
+    atari: AtariEvidence,
     md_error: Option<MdEvidenceError>,
 }
 
@@ -330,6 +352,13 @@ pub struct CartridgeLaunch {
 pub const PBC_KEY: &str = "pbc";
 pub const PBC_LABEL: &str = "Mega Drive with Power Base Converter";
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum AtariEvidence {
+    None,
+    Candidate,
+    Catalogue,
+}
+
 impl FamilyCandidates {
     /// The full image matches the headerless USA XBAND board profile.
     #[must_use]
@@ -347,6 +376,11 @@ impl FamilyCandidates {
         pbc: bool,
     ) -> Result<CartridgeLaunch, FamilyError> {
         let payload = if pbc {
+            if self.atari == AtariEvidence::Catalogue {
+                return Err(FamilyError::Foreign(Foreign::OtherSystem(
+                    Family::Atari2600.label(),
+                )));
+            }
             if self.known_md_board {
                 return Err(FamilyError::Foreign(Foreign::OtherSystem("Mega Drive")));
             }
@@ -367,7 +401,9 @@ impl FamilyCandidates {
                 [self.extension, self.declaration]
                     .into_iter()
                     .flatten()
-                    .find(|family| matches!(family, Family::Sg1000 | Family::Sc3000))
+                    .find(|family| {
+                        matches!(family, Family::Sg1000 | Family::Sc3000 | Family::Atari2600)
+                    })
                     .map(Family::label)
             };
             if let Some(system) = foreign {
@@ -390,7 +426,8 @@ impl FamilyCandidates {
             .into_iter()
             .flatten()
             .find(|&family| sg(family));
-        match (choice, sg_hint) {
+        let auto_hint = sg_hint.or(self.extension.filter(|&family| family == Family::Atari2600));
+        match (choice, auto_hint) {
             (FamilyChoice::Explicit(family), _) if sg(family) => Ok(FamilyResolution {
                 family,
                 provenance: FamilyProvenance::Explicit,
@@ -418,12 +455,55 @@ impl FamilyCandidates {
         }
     }
 
+    fn resolve_atari(self, choice: FamilyChoice, adapter_header: bool) -> Option<FamilyResolution> {
+        if !adapter_header && matches!(self.md_error, Some(MdEvidenceError::Foreign(_))) {
+            return None;
+        }
+        let catalogue = self.atari == AtariEvidence::Catalogue;
+        let named = self.extension == Some(Family::Atari2600);
+        let (family, provenance) = match choice {
+            FamilyChoice::Explicit(family) if family == Family::Atari2600 || catalogue || named => {
+                (family, FamilyProvenance::Explicit)
+            }
+            FamilyChoice::Auto if catalogue => (Family::Atari2600, FamilyProvenance::Catalogue),
+            _ => return None,
+        };
+        Some(FamilyResolution {
+            family,
+            provenance,
+            conflicting_hints: [
+                self.extension,
+                self.declaration,
+                (self.md_header || self.known_md_board).then_some(Family::MegaDrive),
+                adapter_header.then_some(Family::S32x),
+                self.sega_header
+                    .and_then(sms::Header::system)
+                    .map(Family::from),
+                catalogue.then_some(Family::Atari2600),
+            ]
+            .into_iter()
+            .flatten()
+            .any(|hint| hint != family),
+        })
+    }
+
     /// Resolve the collected hints or apply a supported pre-load override.
     ///
     /// # Errors
     /// Returns typed disagreement or an unidentified/foreign cartridge.
     pub fn resolve(self, choice: FamilyChoice) -> Result<FamilyResolution, FamilyError> {
         let adapter_header = self.md_error == Some(MdEvidenceError::Foreign(Foreign::S32x));
+        if let Some(resolution) = self.resolve_atari(choice, adapter_header) {
+            return Ok(resolution);
+        }
+        self.resolve_sega(choice, adapter_header)
+    }
+
+    fn resolve_sega(
+        self,
+        choice: FamilyChoice,
+        adapter_header: bool,
+    ) -> Result<FamilyResolution, FamilyError> {
         if adapter_header
             || !self.known_md_board
                 && self.extension == Some(Family::S32x)
@@ -463,7 +543,8 @@ impl FamilyCandidates {
             return Ok(resolution(family, FamilyProvenance::Explicit));
         }
         if self.known_md_board {
-            if let Some(other) = self.declaration
+            let atari_extension = self.extension.filter(|&family| family == Family::Atari2600);
+            if let Some(other) = atari_extension.or(self.declaration)
                 && other != Family::MegaDrive
             {
                 return Err(disagreement(other, Family::MegaDrive));
@@ -512,6 +593,12 @@ impl FamilyCandidates {
             }
             return Ok(resolution(declared, FamilyProvenance::Declaration));
         }
+        if inferred.is_none()
+            && self.atari == AtariEvidence::Candidate
+            && self.sega_header.is_none()
+        {
+            return Err(FamilyError::AmbiguousAtari);
+        }
         inferred
             .map(|(family, source)| resolution(family, source))
             .ok_or(FamilyError::Foreign(match self.md_error {
@@ -535,7 +622,9 @@ pub fn identify_family(
     let declaration = declared.map(|DeclaredSystem::Supported(family)| family);
     let extension = sg_family(name).or_else(|| {
         name.extension.and_then(|ext| {
-            if ext.eq_ignore_ascii_case("32x") {
+            if ext.eq_ignore_ascii_case("a26") {
+                Some(Family::Atari2600)
+            } else if ext.eq_ignore_ascii_case("32x") {
                 Some(Family::S32x)
             } else if ext.eq_ignore_ascii_case("sms") {
                 Some(Family::MasterSystem)
@@ -551,6 +640,7 @@ pub fn identify_family(
             }
         })
     });
+    let atari_catalogue = a2600::catalogue_match(head, len);
     let known_md_board = known_board(head, len);
     let count = usize::try_from(len).unwrap_or(usize::MAX).min(HEAD);
     let head = &head[..head.len().min(count)];
@@ -580,6 +670,19 @@ pub fn identify_family(
         md_vectors,
         declaration,
         known_md_board,
+        // A non-constant prefix may prompt a choice. It never selects Atari.
+        atari: if atari_catalogue {
+            AtariEvidence::Catalogue
+        } else if (name.extension.is_none() || name.has_extension("bin"))
+            && a2600::candidate_size(len)
+            && head
+                .first()
+                .is_some_and(|first| head.iter().any(|byte| byte != first))
+        {
+            AtariEvidence::Candidate
+        } else {
+            AtariEvidence::None
+        },
         md_error: if known_md_board { None } else { legacy.err() },
     })
 }
@@ -786,6 +889,92 @@ fn has_68000_vectors(head: &[u8], len: u64) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn atari_filename_disagrees_with_sega_headers() {
+        let name = FileName {
+            base: None,
+            extension: Some("a26"),
+        };
+        let mut bytes = alloc::vec![0; HEAD];
+        for (family, offset, header) in [
+            (Family::MegaDrive, 0x100, b"SEGA MEGA DRIVE ".as_slice()),
+            (Family::MasterSystem, 0x7ff0, b"TMR SEGA\0\0\0\0\0\0\0\x4c"),
+            (Family::S32x, 0x100, b"SEGA 32X        "),
+        ] {
+            bytes.fill(0);
+            bytes[offset..offset + header.len()].copy_from_slice(header);
+            let candidates = identify_family(name, &bytes, bytes.len() as u64, None).unwrap();
+            assert_eq!(
+                candidates.resolve(FamilyChoice::Auto),
+                Err(FamilyError::Ambiguous {
+                    first: Family::Atari2600,
+                    second: family,
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn atari_audio_filename_override_keeps_md_header() {
+        let mut bytes = [0; 4096];
+        bytes[0x100..0x110].copy_from_slice(b"SEGA MEGA DRIVE ");
+        for extension in ["wav", "mp3"] {
+            let name = FileName {
+                base: None,
+                extension: Some(extension),
+            };
+            assert_eq!(
+                identify_family(name, &bytes, bytes.len() as u64, None)
+                    .unwrap()
+                    .resolve(FamilyChoice::Auto)
+                    .unwrap()
+                    .family,
+                Family::MegaDrive
+            );
+        }
+    }
+
+    #[test]
+    fn atari_catalogue_evidence_takes_precedence_over_md_header() {
+        let mut bytes = [0; 4096];
+        bytes[0x100..0x110].copy_from_slice(b"SEGA MEGA DRIVE ");
+        let mut candidates =
+            identify_family(FileName::default(), &bytes, bytes.len() as u64, None).unwrap();
+        assert!(candidates.md_header);
+        candidates.atari = AtariEvidence::Catalogue;
+        assert_eq!(
+            candidates.resolve(FamilyChoice::Auto),
+            Ok(FamilyResolution {
+                family: Family::Atari2600,
+                provenance: FamilyProvenance::Catalogue,
+                conflicting_hints: true,
+            })
+        );
+    }
+
+    #[test]
+    fn atari_declaration_competes_with_inferred_sega_family() {
+        let declared = Some(DeclaredSystem::Supported(Family::Atari2600));
+        let mut bytes = [0; 4096];
+        bytes[0] = 0xff;
+        let probe = |bytes: &[u8]| {
+            identify_family(FileName::default(), bytes, bytes.len() as u64, declared)
+                .unwrap()
+                .resolve(FamilyChoice::Auto)
+        };
+        let resolved = probe(&bytes).unwrap();
+        assert_eq!(resolved.family, Family::Atari2600);
+        assert_eq!(resolved.provenance, FamilyProvenance::Declaration);
+        bytes[0x100..0x110].copy_from_slice(b"SEGA MEGA DRIVE ");
+        assert_eq!(
+            probe(&bytes),
+            Err(FamilyError::Ambiguous {
+                first: Family::Atari2600,
+                second: Family::MegaDrive,
+            })
+        );
+    }
+
     use super::*;
     use alloc::vec;
 

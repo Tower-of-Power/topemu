@@ -62,7 +62,14 @@ fn cartridge_board(
         };
     } else {
         use top_session::SmsBoardChoice;
-        let settings = launch::sms_settings(family, config, key, bytes);
+        let settings = match launch::sms_settings(family, config, key, bytes) {
+            Ok(settings) => settings,
+            Err(error) => {
+                page.in_use = error.to_string();
+                page.problem = true;
+                return;
+            }
+        };
         let system = settings.board().cartridge_system();
         let choice = launch::sms_board_choice(config, key).for_system(system);
         let selection = settings.cartridge_board(bytes.len() as u64);
@@ -405,9 +412,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         Family::MasterSystem | Family::GameGear | Family::Sc3000 | Family::Sg1000
                     ) && !launch.pbc
                     {
-                        self.cartridge_sms_board = Some(
-                            launch::sms_settings(resolution.family, config, &key, &bytes).board(),
-                        );
+                        self.cartridge_sms_board =
+                            launch::sms_settings(resolution.family, config, &key, &bytes)
+                                .ok()
+                                .map(|settings| settings.board());
                     }
                     family = Some(if launch.pbc {
                         Family::MegaDrive

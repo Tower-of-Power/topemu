@@ -83,7 +83,7 @@ impl Drop for HashWorker {
 fn database_system(family: Option<Family>) -> Option<&'static str> {
     match family? {
         Family::Sg1000 => Some("sg1000"),
-        Family::Sc3000 => None, // The published service has no SC-3000 index.
+        Family::Sc3000 | Family::Atari2600 => None,
         family => Some(top_runtime::content::family_key(family)),
     }
 }

@@ -286,7 +286,8 @@ pub const fn multitap_pad(port: u8, socket: u8, ea: bool) -> u8 {
 
 /// Host events are the only way in for outside input (ADR-0003 §10).
 /// `CoreSession::reset` and the `MediaControl` setters push the same
-/// events, stamped at the current cut.
+/// events, stamped at the current cut. Movie and netplay encodings must assign
+/// stable, explicit event tags independent of variant order.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum HostEventKind {
     /// The whole state of one pad. Bit `n` of `buttons` is libretro's
@@ -359,6 +360,63 @@ pub enum HostEventKind {
     ScKeyboard {
         rows: [u16; 7],
         reset: bool,
+    },
+    /// Momentary Game Reset/Select and latched TV type/difficulty levels.
+    /// True means pressed for `reset` and `select`, Colour for `color`
+    /// (SWCHB D3 = 1), and position A for each `difficulty_a` entry (left, right).
+    /// Power uses `Reset(PowerOn)`.
+    AtariSwitches {
+        reset: bool,
+        select: bool,
+        color: bool,
+        difficulty_a: [bool; 2],
+    },
+    /// Both paddles in jack order A, B. The resistance step spans 0 Ω to 1 MΩ.
+    AtariPaddles {
+        port: u32,
+        resistance: [u16; 2],
+        fire: [bool; 2],
+    },
+    /// Signed relative wheel steps and the current fire level. Positive steps
+    /// advance the Gray sequence 11 → 01 → 00 → 10 → 11.
+    AtariDriving {
+        port: u32,
+        steps: i16,
+        fire: bool,
+    },
+    /// Four keypad rows in order. Column 1 is bit 0 (pin 5), column 2 is
+    /// bit 1 (pin 9), and column 3 is bit 2 (pin 6), per R-IO §5.
+    AtariKeypad {
+        port: u32,
+        rows: [u8; 4],
+    },
+    /// Joystick directions (up, down, left, right in bits 0 through 3)
+    /// and three independent trigger levels. Extra buttons are ordered by jack
+    /// pins 5, 9. True means pressed. The core applies the attached device's
+    /// polarity: INPT reads 1 for a pressed Booster Grip button and 0 for
+    /// a pressed Mega Drive C or `Joy2B+` button (R-IO §6 item 31, §7 items 32/36).
+    AtariJoypadExtra {
+        port: u32,
+        directions: u8,
+        fire: bool,
+        extra: [bool; 2],
+    },
+    /// One key transition on the keyboard that occupies both jacks.
+    /// Column 0–9 and row 0–3 use the R-IO matrix order.
+    AtariCompuMateKey {
+        column: u8,
+        row: u8,
+        down: bool,
+    },
+    /// State of both modifier keys on the two-jack keyboard.
+    AtariCompuMateModifiers {
+        function: bool,
+        shift: bool,
+    },
+    /// Reload the complete `MindLink` sensor word at the event tick.
+    AtariMindLink {
+        port: u32,
+        word: u16,
     },
     Reset(ResetKind),
     DiscEjected(bool),

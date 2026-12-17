@@ -246,7 +246,7 @@ impl DesktopOptions {
             Some(top_content::Family::MasterSystem) => &self.sms,
             Some(top_content::Family::GameGear) => &self.gg,
             Some(top_content::Family::S32x) => &self.mars,
-            None => &self.global,
+            Some(top_content::Family::Atari2600) | None => &self.global,
             _ => &self.md,
         }
     }

@@ -214,6 +214,7 @@ pub(super) mod family {
             Family::Sg1000,
             Family::Sc3000,
             Family::NeoGeoCd,
+            Family::Atari2600,
         ]
         .into_iter()
         .find(|&family| top_runtime::content::family_key(family) == key)

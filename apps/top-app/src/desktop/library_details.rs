@@ -184,6 +184,7 @@ fn read_board(config: &Config, key: &str, family: Family, source: &Source) -> Op
             }),
         _ => Some(
             crate::launch::sms_settings(family, config, key, &bytes)
+                .ok()?
                 .cartridge_board(bytes.len() as u64)
                 .board
                 .label()

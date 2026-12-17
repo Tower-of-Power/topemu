@@ -508,7 +508,8 @@ impl<B: GfxBackend> Runner<'_, B> {
         }
         if resolution.family != top_content::Family::MegaDrive {
             let config = config.unwrap_or(&defaults);
-            let settings = crate::launch::sms_settings(resolution.family, config, &key, &rom);
+            let settings = crate::launch::sms_settings(resolution.family, config, &key, &rom)
+                .map_err(|error| io::Error::new(io::ErrorKind::Unsupported, error))?;
             let bios = crate::bios::sms_firmware(settings.board(), config, None)?;
             if let Some(bios) = &bios {
                 eprintln!("{}", bios.notice());

@@ -84,6 +84,7 @@ pub enum Status {
     NeedsBoardProfile,
     RunError,
     Ambiguous,
+    UnsupportedFamily,
     UnavailableBios,
     HostFailure,
     HostTimeout,
