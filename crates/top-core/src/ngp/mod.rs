@@ -479,3 +479,5 @@
 //! sound-chip enable ($55 on, $AA off) rather than the ares PSG/DAC path
 //! select. This is unverified here and recorded as a divergence; the
 //! T6W28/DAC spec (#323) owns the audio consequence.
+
+pub mod mcu;
