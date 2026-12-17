@@ -52,7 +52,7 @@
 //!    Sharp device/density pairing nor a retail revision inventory. Preserve
 //!    the reported manufacturer byte when the cartridge has a verified profile
 //!    or an explicitly supplied known geometry. The reader also lists $20/$4C
-//!    as a possible ST 4 Mbit part and $04/$C7 for FlashMasta USB. Neither
+//!    as a possible ST 4 Mbit part and $04/$C7 for `FlashMasta` USB. Neither
 //!    establishes a retail SNK command/protection profile \[1]\[3]\[5]\[7]\[8].
 //!
 //! ```text
@@ -73,7 +73,7 @@
 //!    datasheet as a comparison for the SNK profiles
 //!    \[1]\[3]\[5]\[6]\[9].
 //!
-//! 2. **Profile selection (TopEmu policy).** Prefer an explicit, validated
+//! 2. **Profile selection (the project policy).** Prefer an explicit, validated
 //!    chip map (board information or measured IDs plus geometry), then a
 //!    catalog match for the exact base image hash, then the retail length
 //!    defaults. Base image length alone describes a dump, which can include
@@ -275,7 +275,7 @@
 //!    \[9]. A per-retail-title inventory and ROM-hash-pinned flash call trace
 //!    were not established by the reviewed material \[3]\[4]\[5]\[9]\[10].
 //!
-//! 7. **TopEmu durability (format recommendation).** Use a versioned diff
+//! 7. **Emulator durability (format recommendation).** Use a versioned diff
 //!    over the immutable hash-identified base ROM, keyed by cartridge
 //!    topology and normalization identity. Store full replacement bytes
 //!    for changed blocks, by chip and block number, including blocks now
@@ -333,7 +333,7 @@
 //! characteristics. Official for the catalog part.
 //! [Toshiba datasheet](https://media.digikey.com/pdf/Data%20Sheets/Toshiba%20PDFs/TC58FV%28B%2CT%29160%28AFT%2CAXB%29-10%2C-70.pdf).
 //!
-//! \[7] PsyK0p4T, Open Source Cartridge Reader discussion #184,
+//! \[7] `PsyK0p4T`, Open Source Cartridge Reader discussion #184,
 //! 2021-08-11 and 2021-08-16 reports on physical cartridges and CFI.
 //! [Cartridge-reader discussion](https://github.com/sanni/cartreader/discussions/184).
 //!
@@ -351,7 +351,7 @@
 //! `SysCall.txt` calling convention as reported by the wiki.
 //! [BIOS Reference](https://tixul.github.io/NgpCraft_dev_ref/01_Hardware/BIOS/).
 //!
-//! \[11] TopEmu M-NGP approved plan v4, D7–D9.
+//! \[11] The M-NGP approved plan v4, D7–D9.
 //! [M-NGP plan](https://plans.paulo.dev/p/m-ngp-neo-geo-pocket-e-pocket-color-b1adcf98).
 //!
 //! Provenance. The research author read source from ares (flash, cartridge
