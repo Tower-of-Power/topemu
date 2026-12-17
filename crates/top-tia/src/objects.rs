@@ -15,6 +15,28 @@ fn decode(c: u8, pattern: u8) -> bool {
     }
 }
 
+/// Ticks before `c` reaches a count that starts a draw for this pattern.
+fn decode_distance(c: u8, pattern: u8) -> u8 {
+    let ahead = |count: u8| {
+        if count >= c {
+            count - c
+        } else {
+            count + (160 - c)
+        }
+    };
+    let mut nearest = ahead(156);
+    if matches!(pattern, 1 | 3) {
+        nearest = nearest.min(ahead(12));
+    }
+    if matches!(pattern, 2 | 3 | 6) {
+        nearest = nearest.min(ahead(28));
+    }
+    if matches!(pattern, 4 | 6) {
+        nearest = nearest.min(ahead(60));
+    }
+    nearest
+}
+
 fn scale(pattern: u8) -> u8 {
     match pattern {
         5 => 2,
@@ -49,6 +71,16 @@ impl Object {
 
     fn valid(self) -> bool {
         self.c < 160 && self.stop < 16
+    }
+
+    fn idle(self) -> bool {
+        self.age == IDLE && !self.moving
+    }
+
+    /// Advance an idle counter by `n` ticks that decode nothing.
+    fn skip(&mut self, n: u16) {
+        let c = u16::from(self.c) + n;
+        self.c = u8::try_from(if c >= 160 { c - 160 } else { c }).unwrap_or(0);
     }
 }
 
@@ -148,10 +180,49 @@ impl Player {
         if self.scale == 1 { 5 } else { 6 }
     }
 
+    /// No draw is live or moving.
+    pub fn idle(self) -> bool {
+        self.obj.idle()
+    }
+
+    /// Ticks that cannot start a draw.
+    pub fn distance(self) -> u8 {
+        decode_distance(self.obj.c, self.pattern)
+    }
+
+    pub fn skip(&mut self, n: u16) {
+        self.obj.skip(n);
+    }
+
+    /// Tick `n` ordinary clocks and return the pre-tick pixels, bit k for
+    /// clock k. Idle stretches that decode nothing are skipped whole.
+    pub fn run(&mut self, n: u32) -> u64 {
+        let mut mask = 0;
+        let mut k = 0;
+        while k < n {
+            if self.obj.idle() {
+                let ticks = u32::from(decode_distance(self.obj.c, self.pattern)).min(n - k);
+                self.obj.skip(ticks as u16);
+                k += ticks;
+                if k == n {
+                    break;
+                }
+            }
+            mask |= u64::from(self.pixel()) << k;
+            self.tick();
+            k += 1;
+        }
+        mask
+    }
+
     pub fn pixel(self) -> bool {
+        let age = self.obj.age;
+        if age == IDLE || age < self.first() {
+            return false;
+        }
         let data = if self.delayed { self.old } else { self.live };
         let index = if self.reflect { self.bit } else { 7 - self.bit };
-        self.obj.age != IDLE && self.obj.age >= self.first() && data & (1 << index) != 0
+        data & (1 << index) != 0
     }
 
     pub fn tick(&mut self) {
@@ -163,7 +234,7 @@ impl Player {
             let first = self.first();
             // Each increment reaching the old scale’s start age or later counts, even between bit changes.
             if a >= first {
-                if a > first && (a - first) % self.scale == 0 {
+                if a > first && (a - first) & (self.scale - 1) == 0 {
                     self.bit += 1;
                     if self.bit == 8 {
                         self.obj.age = IDLE;
@@ -271,6 +342,42 @@ impl Pulse {
             (true, 3) => self.width.max(2),
             _ => self.width,
         }
+    }
+
+    /// No draw is live or moving.
+    pub fn idle(self) -> bool {
+        self.obj.idle()
+    }
+
+    /// Ticks that cannot start a draw. `pattern` is the player's NUSIZ
+    /// pattern, or 0 for the ball.
+    pub fn distance(self, pattern: u8) -> u8 {
+        decode_distance(self.obj.c, pattern)
+    }
+
+    pub fn skip(&mut self, n: u16) {
+        self.obj.skip(n);
+    }
+
+    /// Tick `n` ordinary clocks from beam position `h` and return the
+    /// pre-tick pixels, bit k for clock k.
+    pub fn run(&mut self, pattern: u8, ball: bool, n: u32, h: u16) -> u64 {
+        let mut mask = 0;
+        let mut k = 0;
+        while k < n {
+            if self.obj.idle() {
+                let ticks = u32::from(decode_distance(self.obj.c, pattern)).min(n - k);
+                self.obj.skip(ticks as u16);
+                k += ticks;
+                if k == n {
+                    break;
+                }
+            }
+            mask |= u64::from(self.pixel()) << k;
+            self.tick(pattern, ball, true, h + k as u16);
+            k += 1;
+        }
+        mask
     }
 
     pub fn pixel(self) -> bool {

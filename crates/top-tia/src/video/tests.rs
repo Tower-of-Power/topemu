@@ -398,11 +398,22 @@ fn fuzz(seed: u64, trials: u64, check: bool) -> u64 {
         let density = [2, 6, 24, 80][trial as usize % 4];
         let mut tia = Tia::COLD;
         let mut cursor = 0_u64;
+        // Light the objects and the playfield first, so the picture clocks
+        // exercise sprites, missiles, the ball and every priority.
+        let mut setup: Vec<(u8, u8)> = [
+            0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10, 0x11,
+            0x12, 0x13, 0x14, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f, 0x25, 0x26, 0x27, 0x28, 0x29,
+        ]
+        .iter()
+        .map(|&register| (register, rng.next() as u8))
+        .collect();
         let end = 6 * u64::from(crate::LINE_TICKS);
         while cursor < end {
-            let span = if rng.below(4) == 0 { 40 } else { 700 };
+            let span = [40, 700, 700, 4000][rng.below(4) as usize];
             let mut to = cursor + 1 + rng.below(span);
-            let write = if rng.below(100) < density {
+            let write = if let Some(write) = setup.pop() {
+                Some(write)
+            } else if rng.below(100) < density {
                 let register = match rng.below(8) {
                     0 => 0x2a,
                     1 => 0x10 + rng.below(5) as u8,
@@ -457,11 +468,11 @@ fn fuzz(seed: u64, trials: u64, check: bool) -> u64 {
 
 #[test]
 fn a2600_run_matches_the_one_clock_loop_under_random_cuts() {
-    assert!(fuzz(0x2600_0990, 400, true) != 0);
+    assert!(fuzz(0x2600_0990, 1200, true) != 0);
 }
 
 // Recorded on the chip model before PERF1. Any change is a behaviour change.
 #[test]
 fn a2600_run_output_is_stable_across_optimisation() {
-    assert_eq!(fuzz(0x2600_0991, 600, false), 0x93ac338a06b87972);
+    assert_eq!(fuzz(0x2600_0991, 600, false), 0xf200a14f773c3d77);
 }

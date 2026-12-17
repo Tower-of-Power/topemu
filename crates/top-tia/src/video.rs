@@ -87,7 +87,7 @@ const PAIRS: [(u8, u8); 16] = [
     (0, 1),
     (2, 3),
 ];
-const HITS: [u64; 64] = {
+static HITS: [u64; 64] = {
     let mut table = [0; 64];
     let mut sources = 0;
     while sources < 64 {
@@ -383,6 +383,11 @@ impl Tia {
     pub fn start_clock(&mut self, write: Option<(u8, u8)>, rev: Revision) -> PixelCode {
         self.timing.start_clock(write);
         self.effects(write, rev);
+        self.video(rev)
+    }
+
+    /// The picture half of a colour clock, after writes have taken effect.
+    fn video(&mut self, rev: Revision) -> PixelCode {
         let h = self.timing.h;
         let pos = self.timing.position();
         let accepted = self.motion(h, rev);
@@ -437,6 +442,205 @@ impl Tia {
         PixelCode((SourceId::Tia as u32) << 24 | code)
     }
 
+    /// Ticks before an object decode, when no draw is live or moving.
+    fn idle_budget(&self) -> Option<u8> {
+        let [p0, p1] = &self.players;
+        let [m0, m1] = &self.missiles;
+        if !(p0.idle() && p1.idle() && m0.idle() && m1.idle() && self.ball.idle()) {
+            return None;
+        }
+        Some(
+            p0.distance()
+                .min(p1.distance())
+                .min(m0.distance(p0.pattern))
+                .min(m1.distance(p1.pattern))
+                .min(self.ball.distance(0)),
+        )
+    }
+
+    /// Apply the object ticks that a lean run still owes.
+    fn settle(&mut self, lean: &mut Lean) {
+        if lean.owed != 0 {
+            let n = u16::from(lean.owed);
+            for player in &mut self.players {
+                player.skip(n);
+            }
+            for missile in &mut self.missiles {
+                missile.skip(n);
+            }
+            self.ball.skip(n);
+            lean.owed = 0;
+        }
+    }
+
+    /// Pixel bits of the five objects in source order.
+    fn object_sources(&self) -> u8 {
+        let [p0, p1] = &self.players;
+        let [m0, m1] = &self.missiles;
+        u8::from(p0.pixel())
+            | u8::from(p1.pixel()) << 1
+            | u8::from(m0.pixel()) << 2
+            | u8::from(m1.pixel()) << 3
+            | u8::from(self.ball.pixel()) << 4
+    }
+
+    /// Classify the sequencers for the lean path.
+    fn assess(&self, blank: bool) -> Lean {
+        if let Some(budget) = self.idle_budget() {
+            return Lean {
+                idle: Some(budget),
+                ..Lean::OFF
+            };
+        }
+        if blank {
+            let moving = self.players.iter().any(|p| p.obj.moving)
+                || self.missiles.iter().any(|m| m.obj.moving)
+                || self.ball.obj.moving;
+            return Lean {
+                held: Some((self.object_sources(), moving)),
+                ..Lean::OFF
+            };
+        }
+        Lean::OFF
+    }
+
+    /// One colour clock of a catch-up. While no object ticks, a clock
+    /// changes only the playfield, the collision latches and the beam, so
+    /// it skips the object sequencers. Idle objects count their ticks in
+    /// `lean.owed`. In blank only a motion clock ticks anything, so the
+    /// other clocks reuse the object pixels held in `lean.held`.
+    fn clock(&mut self, write: Option<(u8, u8)>, rev: Revision, lean: &mut Lean) -> PixelCode {
+        if write.is_some() || self.queue[0].is_some() {
+            // Sequencer counters must be current before a write reads them.
+            self.settle(lean);
+            self.timing.start_clock(write);
+            self.effects(write, rev);
+            lean.known = false;
+        } else {
+            self.timing.start_clock(None);
+        }
+        let h = self.timing.h;
+        // RSYNC moves the beam off h, and a short late motion clock at h=0
+        // advances the ordinal: both stay on the general path.
+        if self.timing.rsync_origin.is_none() && !(h == 0 && rev.short_late_motion) {
+            if h == 0 {
+                self.extend = false;
+                self.timing.bar = false;
+            }
+            if h == 67 {
+                self.timing.bar = self.extend;
+            }
+            let blank = h < if self.timing.bar { 76 } else { HBLANK_CLOCKS };
+            if !lean.known {
+                let owed = lean.owed;
+                *lean = self.assess(blank);
+                lean.owed = owed;
+                lean.known = true;
+            }
+            let objects = match (lean.idle, lean.held) {
+                (Some(_), _) if blank => Some(0),
+                (Some(budget), _) if budget != 0 => {
+                    lean.idle = Some(budget - 1);
+                    lean.owed += 1;
+                    Some(0)
+                }
+                (None, Some((sources, moving))) if blank && !(moving && h & 3 == 0) => {
+                    Some(sources)
+                }
+                _ => None,
+            };
+            if let Some(objects) = objects {
+                let sources = usize::from(objects) | usize::from(self.playfield(h)) << 5;
+                let video_blank = self.timing.video_blank;
+                if !video_blank {
+                    self.collisions |= HITS[sources];
+                }
+                let code = if blank || video_blank {
+                    PixelCode::SOURCE_BLANK
+                        | (u32::from(blank) * HBLANK)
+                        | (u32::from(video_blank) * VBLANK)
+                } else {
+                    u32::from(self.colour(sources, h, rev))
+                };
+                return PixelCode((SourceId::Tia as u32) << 24 | code);
+            }
+        }
+        self.settle(lean);
+        lean.known = false;
+        self.video(rev)
+    }
+
+    /// Render up to `limit` whole clocks of the picture in one pass, when
+    /// nothing is queued, moving or locked. The objects are independent of
+    /// one another then, so each runs the whole stretch on its own and the
+    /// pixels combine as bit masks (bit k is clock k). Returns the number
+    /// of clocks written to `out`, and leaves the beam after them.
+    fn stretch(&mut self, limit: usize, rev: Revision, out: &mut [PixelCode]) -> usize {
+        let h0 = self.timing.h;
+        let blank_end = if self.timing.bar { 76 } else { HBLANK_CLOCKS };
+        if h0 < blank_end
+            || self.timing.rsync_origin.is_some()
+            || self.timing.blank_next_clock.is_some()
+            || self.queue[0].is_some()
+            || self.queue[1].is_some()
+            || self.missiles.iter().any(|m| m.lock || m.obj.moving)
+            || self.players.iter().any(|p| p.obj.moving)
+            || self.ball.obj.moving
+        {
+            return 0;
+        }
+        let n = limit
+            .min(usize::from(LINE_CLOCKS - 1 - h0))
+            .min(out.len())
+            .min(64);
+        if n < 2 {
+            return 0;
+        }
+        let count = n as u32;
+        let [p0, p1] = &mut self.players;
+        let [m0, m1] = &mut self.missiles;
+        let masks = [
+            p0.run(count),
+            p1.run(count),
+            m0.run(p0.pattern, false, count, h0),
+            m1.run(p1.pattern, false, count, h0),
+            self.ball.run(0, true, count, h0),
+            0,
+        ];
+        let mut masks = masks;
+        for k in 0..n {
+            masks[5] |= u64::from(self.playfield(h0 + k as u16)) << k;
+        }
+        let video_blank = self.timing.video_blank;
+        let any = masks.iter().fold(0, |all, mask| all | mask);
+        if !video_blank {
+            for (i, &(a, b)) in PAIRS.iter().enumerate() {
+                if a != 6 && masks[usize::from(a)] & masks[usize::from(b)] != 0 {
+                    self.collisions |= (0x80 >> (i % 2)) << (8 * (i / 2));
+                }
+            }
+        }
+        let tia = (SourceId::Tia as u32) << 24;
+        let background = u32::from(self.colours[3]);
+        for k in 0..n {
+            let code = if video_blank {
+                PixelCode::SOURCE_BLANK | VBLANK
+            } else if any >> k & 1 == 0 {
+                background
+            } else {
+                let sources = masks.iter().enumerate().fold(0, |bits, (i, mask)| {
+                    bits | (usize::from(mask >> k & 1 != 0) << i)
+                });
+                u32::from(self.colour(sources, h0 + k as u16, rev))
+            };
+            out[k] = PixelCode(tia | code);
+        }
+        for _ in 0..n {
+            self.timing.end_clock(0, None);
+        }
+        n
+    }
+
     /// Catch up a half-open interval of Md ticks through at most one line.
     /// The caller splits at a TIA access. It handles the final tick
     /// separately for a bus strobe that can qualify a field.
@@ -447,20 +651,62 @@ impl Tia {
         &mut self,
         from: u64,
         to: u64,
+        pending: Option<(u8, u8)>,
+        rev: Revision,
+        output: &mut impl FrameSink,
+    ) -> Option<FieldBoundary> {
+        let period = u64::from(PERIOD);
+        let clocks = to.div_ceil(period) - from.div_ceil(period);
+        if clocks <= 16 {
+            self.run_in::<16>(from, to, pending, rev, output)
+        } else {
+            self.run_in::<64>(from, to, pending, rev, output)
+        }
+    }
+
+    fn run_in<const N: usize>(
+        &mut self,
+        from: u64,
+        to: u64,
         mut pending: Option<(u8, u8)>,
         rev: Revision,
         output: &mut impl FrameSink,
     ) -> Option<FieldBoundary> {
-        let mut codes = [PixelCode(0); LINE_CLOCKS as usize];
+        let mut codes = [PixelCode(0); N];
         let mut count = 0;
         let raster = self.timing.field_wraps;
         let period = u64::from(PERIOD);
         let mut at = from - from % period;
-        let first = from.div_ceil(period) * period;
+        let mut start = from.div_ceil(period) * period;
         let mut boundary = None;
+        let mut lean = Lean::OFF;
         while at < to {
             if at >= from {
-                codes[count] = self.start_clock(pending.take(), rev);
+                if count == N {
+                    output.span(
+                        Span {
+                            raster,
+                            start,
+                            period: PERIOD,
+                        },
+                        &codes,
+                    );
+                    start = at;
+                    count = 0;
+                }
+                let whole = ((to - at) / period) as usize;
+                if whole > 1 && pending.is_none() {
+                    self.settle(&mut lean);
+                    let done = self.stretch(whole, rev, &mut codes[count..]);
+                    if done != 0 {
+                        lean.known = false;
+                        count += done;
+                        at += done as u64 * period;
+                        boundary = None;
+                        continue;
+                    }
+                }
+                codes[count] = self.clock(pending.take(), rev, &mut lean);
                 count += 1;
             }
             at += period;
@@ -469,11 +715,12 @@ impl Tia {
                 assert!(self.timing.h != 0 || at == to, "TIA run crossed line wrap");
             }
         }
+        self.settle(&mut lean);
         if count != 0 {
             output.span(
                 Span {
                     raster,
-                    start: first,
+                    start,
                     period: PERIOD,
                 },
                 &codes[..count],
@@ -481,6 +728,27 @@ impl Tia {
         }
         boundary
     }
+}
+
+/// Catch-up bookkeeping for the lean path of `clock`.
+struct Lean {
+    /// The classification below holds until the next write or general clock.
+    known: bool,
+    /// Every object is idle: ticks left before one reaches a decode count.
+    idle: Option<u8>,
+    /// Object pixel bits and whether any object is moving, in blank.
+    held: Option<(u8, bool)>,
+    /// Ticks the idle counters have not yet been advanced by.
+    owed: u8,
+}
+
+impl Lean {
+    const OFF: Self = Self {
+        known: false,
+        idle: None,
+        held: None,
+        owed: 0,
+    };
 }
 
 #[cfg(test)]
