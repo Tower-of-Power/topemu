@@ -44,11 +44,11 @@
 //! (before the 13-bit decode), and `Instruction` stops report the program counter
 //! as fetched.
 
-use alloc::{collections::BTreeMap, collections::VecDeque, vec::Vec};
+use alloc::{boxed::Box, collections::BTreeMap, collections::VecDeque, vec::Vec};
 use core::num::NonZeroU32;
 use top_core::{
-    CycleKind, Flow, Inspect, Observer, ProbeEvent, Rewind, RuleMatch, StopRequest, StopSite,
-    System, TableKind,
+    CycleBacking, CycleKind, CycleRole, Flow, Inspect, Observer, ProbeEvent, Rewind, RuleMatch,
+    StopRequest, StopSite, System, TableKind,
     a2600::{A2600, COLOUR_TICKS, LINE_CLOCKS},
 };
 use top_host_api::{
@@ -58,6 +58,7 @@ use top_host_api::{
 };
 use top_probe::mos6502::{self, Flow as Transfer};
 
+use super::a2600_collect::{self as collect, Collected, Collector};
 use super::a2600_condition::{self as condition, Condition};
 use super::a2600_edit::{Edit, WriteJournal};
 use super::{DEBUG_PAUSE, FIELD_PAUSE, PauseHandle, STEP_FIELDS, field_stop};
@@ -152,6 +153,8 @@ pub(crate) struct A2600SharedObserver {
     pub(crate) pc: Option<u32>,
     /// Write cycles of the run, while last-writer tracking is on.
     pub(crate) writes: Option<WriteJournal>,
+    /// The trace, the Code/Data Logger and the profiler, while any is on.
+    pub(crate) collect: Option<Box<Collector>>,
 }
 
 /// A write to the TIA register `register`, as the bus decodes it.
@@ -188,6 +191,24 @@ fn instruction_hit(selector: &RuleSelector, pc: u32) -> Option<StopDetail> {
 impl Observer for A2600SharedObserver {
     type Reason = Vec<RuleMatch<StopDetail>>;
     const ENABLED: bool = true;
+    const CPU_REGISTERS: bool = true;
+    const CYCLE_BACKING: bool = true;
+
+    fn wants_backing(&self) -> bool {
+        self.collect.is_some()
+    }
+
+    fn cpu_registers(&mut self, _: u8, _: u32, registers: [u16; 6]) {
+        if let Some(collector) = &mut self.collect {
+            collector.registers(registers);
+        }
+    }
+
+    fn cycle_backing(&mut self, _: u8, role: CycleRole, backing: Option<CycleBacking>) {
+        if let Some(collector) = &mut self.collect {
+            collector.note(role, backing);
+        }
+    }
 
     fn event(&mut self, _: u8, _: &top_core::Event) {}
     fn apply(&mut self, _: u16, _: &top_core::Apply) {}
@@ -198,6 +219,9 @@ impl Observer for A2600SharedObserver {
         match *event {
             ProbeEvent::Insn { pc, at, .. } => {
                 self.pc = Some(pc);
+                if let Some(collector) = &mut self.collect {
+                    collector.insn(pc, at);
+                }
                 for (&rule_id, rule) in &self.rules {
                     if self.muted.contains(&rule_id) {
                         continue;
@@ -231,6 +255,9 @@ impl Observer for A2600SharedObserver {
             } => {
                 let byte = u8::try_from(data & 0xff).expect("masked");
                 let bus = mirror(addr);
+                if let Some(collector) = &mut self.collect {
+                    collector.cycle(kind, byte);
+                }
                 match kind {
                     CycleKind::Fetch => {
                         if matches!(
@@ -322,6 +349,7 @@ pub(crate) struct Snapshot {
     returned: bool,
     pc: Option<u32>,
     writes: usize,
+    collect: Option<collect::Snapshot>,
 }
 
 impl Rewind for A2600SharedObserver {
@@ -332,6 +360,7 @@ impl Rewind for A2600SharedObserver {
             returned: self.returned,
             pc: self.pc,
             writes: self.writes.as_ref().map_or(0, WriteJournal::mark),
+            collect: self.collect.as_ref().map(|collector| collector.mark()),
         }
     }
 
@@ -340,6 +369,9 @@ impl Rewind for A2600SharedObserver {
         self.pc = mark.pc;
         if let Some(journal) = &mut self.writes {
             journal.rewind(mark.writes);
+        }
+        if let (Some(collector), Some(snapshot)) = (&mut self.collect, &mark.collect) {
+            collector.rewind(snapshot);
         }
     }
 }
@@ -368,6 +400,8 @@ pub(crate) struct A2600Debugger {
     remaining: u8,
     /// Edits, freezes, search and the last-writer table.
     pub(crate) edit: Edit,
+    /// The trace ring, the profiler totals and the logger's epoch.
+    pub(crate) collected: Collected,
     /// The cut at which the last observed run ended. A run that starts elsewhere
     /// followed unobserved execution, so the observer's instruction is stale.
     observed_until: Option<Time>,
@@ -383,6 +417,7 @@ impl A2600Debugger {
             hits: VecDeque::new(),
             remaining: 0,
             edit: Edit::default(),
+            collected: Collected::default(),
             observed_until: None,
         }
     }
@@ -404,6 +439,7 @@ impl A2600Debugger {
         self.exec.obs.step.is_some()
             || !self.exec.obs.rules.is_empty()
             || self.exec.obs.writes.is_some()
+            || self.exec.obs.collect.is_some()
     }
 
     /// Turn last-writer tracking on or off.
@@ -415,9 +451,11 @@ impl A2600Debugger {
 
     /// Prepare an observed run that starts at `from`.
     pub(crate) fn begin_run(&mut self, from: Time) {
-        if self.observed_until != Some(from) {
+        let continuous = self.observed_until == Some(from);
+        if !continuous {
             self.exec.obs.pc = None;
         }
+        self.collected.begin(&mut self.exec.obs, continuous);
         if let Some(journal) = &mut self.exec.obs.writes {
             journal.clear();
         }
@@ -427,6 +465,7 @@ impl A2600Debugger {
     /// writes into the last-writer table. Any other pass leaves nothing behind.
     pub(crate) fn end_run(&mut self, cut: Time, kept: bool) {
         self.observed_until = kept.then_some(cut);
+        self.collected.end(&mut self.exec.obs, cut, kept);
         if let Some(journal) = &mut self.exec.obs.writes {
             if kept {
                 self.edit.fold(journal, cut);
@@ -448,6 +487,7 @@ impl A2600Debugger {
     /// or a reset. History and hit logs start afresh, and the rules stay.
     pub(crate) fn timeline_changed(&mut self, cut: Time) {
         self.edit.timeline_changed(cut);
+        self.collected.timeline_changed(&mut self.exec.obs);
         self.observed_until = None;
         self.exec.invalidate_history();
         self.cancel_step();
@@ -463,6 +503,7 @@ impl A2600Debugger {
     pub(crate) fn clear(&mut self) {
         self.cancel_step();
         self.edit.clear();
+        self.collected.clear(&mut self.exec.obs);
         self.exec.obs.writes = None;
         self.observed_until = None;
         self.exec.obs.rules.clear();

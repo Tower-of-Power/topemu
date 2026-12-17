@@ -131,3 +131,24 @@ pub struct NgpProfilerView {
     pub gaps: u64,
     pub tlcs900h: ProfileCpu,
 }
+
+/// Bounded totals from the Atari 2600's retained 6507 execution. The table limits and the
+/// loss accounting match [`MdProfilerView`]. [`ProfileAddress::bank`] is the cartridge ROM
+/// bank the instruction was fetched from, so one `PC` in two banks is two rows, and it is
+/// `None` for an instruction fetched from RAM or from a cartridge with no ROM image offset.
+///
+/// An instruction's cost is the time from its start to the start of the next instruction,
+/// in master ticks (135 per 6507 cycle), so a `WSYNC` hold charges the instruction that
+/// strobed it. A call is a `JSR` and a return is an `RTS` or `RTI`. A routine entered by
+/// `JMP`, or by a stack trick, stays in the function that was running.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct A2600ProfilerView {
+    /// Changes on enable and clear.
+    pub epoch: u64,
+    /// Latest retained cut seen by this capture, if any.
+    pub through: Option<Time>,
+    /// Intervals skipped between retained runs. Each gap discards the incomplete
+    /// instruction and the stack context.
+    pub gaps: u64,
+    pub m6507: ProfileCpu,
+}

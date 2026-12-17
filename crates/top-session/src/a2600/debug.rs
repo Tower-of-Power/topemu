@@ -14,11 +14,12 @@ use top_core::{
     av::{FieldPrefix, FieldWriter, FrameSink, PixelCode, Span},
 };
 use top_host_api::{
-    AddressSpace, AudioSink, BeamPosition, DebugCpu, DebugError, DeviceFault, Diagnostic,
-    FreezeEntry, LastWriter, ListingLine, Location, MemorySearchPage, MemorySearchRefinement,
-    MemorySearchRequest, MemorySearchRevision, MemorySearchSummary, PcmBatch, Probe, Register,
-    RegisterPoke, Rule, RuleHit, RuleId, RuleStatus, RunControl, RunOutcome, SourceId, StepUnit,
-    StopReason, Time, TranscriptView,
+    A2600ProfilerView, AddressSpace, AudioSink, BeamPosition, CdlConfig, CdlFlags, CdlSummary,
+    DebugCpu, DebugError, DeviceFault, Diagnostic, FreezeEntry, LastWriter, ListingLine, Location,
+    MemorySearchPage, MemorySearchRefinement, MemorySearchRequest, MemorySearchRevision,
+    MemorySearchSummary, PcmBatch, Probe, Register, RegisterPoke, Rule, RuleHit, RuleId,
+    RuleStatus, RunControl, RunOutcome, SourceId, StepUnit, StopReason, Time, TraceConfig,
+    TraceCpuMask, TraceLogView, TranscriptView,
 };
 use top_probe::mos6502;
 
@@ -26,7 +27,7 @@ use super::{A2600Session, FrameDigests, PCM_RATE, apply_cheats};
 use crate::{
     PauseHandle, Pcm,
     debug::a2600::{BUS, CART_RAM, M6507, RAM, RIOT, ROM, TIA, TIA_WRITES, location},
-    debug::a2600_edit::Edit,
+    debug::{a2600_cdl::Cdl, a2600_collect::Collected, a2600_edit::Edit},
     system::stopped,
 };
 
@@ -634,6 +635,90 @@ impl Probe for A2600Session {
 
     fn freezes(&self) -> Vec<FreezeEntry> {
         self.debug.edit.freezes()
+    }
+
+    fn trace_cpus(&self) -> TraceCpuMask {
+        TraceCpuMask::M6507
+    }
+
+    fn trace_config(&self) -> Option<TraceConfig> {
+        self.debug.collected.trace_config()
+    }
+
+    fn set_trace_logging(&mut self, config: Option<TraceConfig>) -> Result<(), DebugError> {
+        self.admit()?;
+        self.debug
+            .collected
+            .set_trace(&mut self.debug.exec.obs, config)
+    }
+
+    fn trace_log(&self) -> Result<TraceLogView, DebugError> {
+        self.admit()?;
+        Ok(self.debug.collected.trace_view())
+    }
+
+    fn clear_trace_log(&mut self) -> Result<(), DebugError> {
+        self.admit()?;
+        self.debug.collected.clear_trace()
+    }
+
+    fn cdl_config(&self) -> Option<CdlConfig> {
+        Collected::cdl(&self.debug.exec.obs).map(Cdl::config)
+    }
+
+    fn set_cdl_logging(&mut self, config: Option<CdlConfig>) -> Result<(), DebugError> {
+        self.admit()?;
+        let rom = self.system.a2600_cartridge().rom().len();
+        let ram = self.system.a2600_cart_ram().len();
+        self.debug
+            .collected
+            .set_cdl(&mut self.debug.exec.obs, config, rom, ram)
+    }
+
+    fn cdl_read(
+        &self,
+        space: AddressSpace,
+        offset: u64,
+        len: usize,
+    ) -> Result<Vec<CdlFlags>, DebugError> {
+        self.admit()?;
+        Collected::cdl(&self.debug.exec.obs)
+            .ok_or(DebugError::Unavailable)?
+            .read(space, offset, len)
+    }
+
+    fn cdl_summary(&self) -> Result<CdlSummary, DebugError> {
+        self.admit()?;
+        Ok(Collected::cdl(&self.debug.exec.obs).map_or_else(CdlSummary::default, Cdl::summary))
+    }
+
+    fn clear_cdl(&mut self) -> Result<(), DebugError> {
+        self.admit()?;
+        self.debug.collected.clear_cdl(&mut self.debug.exec.obs)
+    }
+
+    fn a2600_profiler_enabled(&self) -> Option<bool> {
+        Some(self.debug.collected.profiler_enabled())
+    }
+
+    fn set_a2600_profiler(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.admit()?;
+        self.debug
+            .collected
+            .set_profiler(&mut self.debug.exec.obs, enabled);
+        Ok(())
+    }
+
+    fn a2600_profiler_view(&self) -> Result<A2600ProfilerView, DebugError> {
+        self.admit()?;
+        self.debug.collected.profiler_view()
+    }
+
+    fn clear_a2600_profiler(&mut self) -> Result<(), DebugError> {
+        self.admit()?;
+        self.debug
+            .collected
+            .clear_profiler(&mut self.debug.exec.obs)
     }
 
     fn clear_freezes(&mut self) -> Result<(), DebugError> {

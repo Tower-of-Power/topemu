@@ -1001,6 +1001,28 @@ pub enum BusIrqEvent {
     },
 }
 
+/// The storage behind one bus cycle of a single-CPU board, in the board's own numbering
+/// of `space`. `bank` is the cartridge bank the byte belongs to, or zero.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CycleBacking {
+    pub space: u8,
+    pub offset: u32,
+    pub bank: u16,
+}
+
+/// What a bus cycle of a single-CPU board does for its instruction.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CycleRole {
+    /// The opcode fetch.
+    Opcode,
+    /// An operand byte, in instruction order.
+    Operand,
+    /// A data or stack access the program asked for, or a vector read.
+    Data,
+    /// A dummy cycle, which the bus sees and the program does not ask for.
+    Dummy,
+}
+
 pub trait Observer {
     type Reason;
     const ENABLED: bool;
@@ -1067,6 +1089,29 @@ pub trait Observer {
     fn md_announced_handler(&self, _: &observe::ObservationFact) {}
     fn md_instruction(&self, _: u8, _: observe::InstructionStart) {}
     fn md_bytes(&self, _: u8, _: u32, _: &[u8]) {}
+    /// Whether this observer wants the register file of a 6502-family CPU as each
+    /// instruction starts. Off, the board never builds it.
+    const CPU_REGISTERS: bool = false;
+    /// `[pc, a, x, y, s, p]` of master `master`, with the registers the instruction at
+    /// `pc` will see. Delivered just before its `ProbeEvent::Insn`.
+    fn cpu_registers(&mut self, _master: MasterId, _pc: u32, _registers: [u16; 6]) {}
+    /// Whether this observer wants the storage behind each bus cycle of a board that
+    /// can say (`cycle_backing`). Default off, so Play and shipping observers pay nothing.
+    const CYCLE_BACKING: bool = false;
+    /// Runtime gate paired with [`Self::CYCLE_BACKING`].
+    fn wants_backing(&self) -> bool {
+        Self::CYCLE_BACKING
+    }
+    /// What a bus cycle was for and the storage it touched, delivered just before its
+    /// `ProbeEvent::After`. `None` where nothing backs the address, such as a device
+    /// register.
+    fn cycle_backing(
+        &mut self,
+        _master: MasterId,
+        _role: CycleRole,
+        _backing: Option<CycleBacking>,
+    ) {
+    }
     fn event(&mut self, master: MasterId, event: &Event);
     fn apply(&mut self, resource: ResourceId, event: &Apply);
     fn reserve(&mut self, _resource: ResourceId, _reservation: &Reservation) {}
