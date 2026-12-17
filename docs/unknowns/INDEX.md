@@ -398,6 +398,7 @@ U-0920 through U-0924 cover the [M14 music editor](../adr/0018-music-editor.md).
 | [U-0924](U-0924-topsound-standalone-active-display.md) | md | TopSound standalone | Does the H32 title screen affect the Z80 ROM-window or VBlank timing? | high — sets the standalone ROM hardware timing envelope |
 | [U-0926](U-0926-topsound-mode1-field-sync.md) | mcd | TopSound Mode 1 field sync | Main VBlank to Sub PCM strobe skew on boards | medium — physical PCM timing |
 | [U-0963](U-0963-sms-game-genie-cloak.md) | sms | Game Genie codes | What rule checks the cloak digit, and does the device reject a mismatch? | low — a typo'd compare group is accepted silently |
+| [U-0965](U-0965-svp-game-genie-edge.md) | md | SVP Game Genie | Does a patch follow the connector (68000 reads, DMA beats after the latch) and never reach DSP ROM reads? | low — only codes on DSP code or latched DMA words differ |
 
 ## Reading notes
 

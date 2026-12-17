@@ -73,6 +73,19 @@
 //!    the patch assembly runs it again, so an out-of-range patch
 //!    never applies. A word patch whose second byte would leave its
 //!    RAM region is refused whole, at validation and again at apply.
+//! 4. On an SVP cartridge (*Virtua Racing*) the SVP chip drives the
+//!    ROM window `0x000000..=0x1FFFFF` from its own copy of the ROM. A
+//!    Game Genie sits on the cartridge connector, so a patch replaces
+//!    what the SVP drives there on a 68000 read or a VDP DMA source
+//!    beat, matched by the bus address of that beat. Behind the SVP's
+//!    one-word DMA latch this means the patch replaces the word
+//!    released on the beat at the patched address, not the ROM word
+//!    stored there. The SSP1601's own ROM reads (program fetch,
+//!    programmable-port reads) stay on the cartridge's internal bus
+//!    and are never patched. This follows from the device's position
+//!    on the connector (inference from the topology, medium; no
+//!    period document describes a Game Genie on an SVP cartridge;
+//!    `docs/unknowns/U-0965-svp-game-genie-edge.md`).
 //!
 //! # Known unknowns
 //! * The exact cloak-nibble rule for the 8-bit Game Genie check digit
