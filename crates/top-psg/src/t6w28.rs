@@ -23,6 +23,9 @@
 //! The dual-port decoder, stereo attenuators, noise state and counter rules
 //! define a distinct variant. In particular, the MD/SMS path's mono ladder,
 //! 16-stage noise feedback and period-one timing do not describe this profile.
+//! The implementation adds a separate variant type in `top-psg` that reuses
+//! only the ÷16 visit cadence and byte-format helpers, if any. The Sega PSG
+//! path, its savestate chunk and the MD/SMS goldens stay bit-identical.
 //!
 //! # Register / port map
 //!
@@ -126,6 +129,8 @@
 //!    same right port. RACE also checks those gate bytes, routes them to
 //!    distinct ports, and ties both control addresses to sound-CPU start/stop
 //!    (\[3]\[4]\[5], U-1348).
+//!    A TLCS word store to $B8 splits into byte writes to $B8 then $B9,
+//!    in ascending address order (ares and Mednafen), as for $A2/$A3.
 //!
 //! # Known unknowns
 //!

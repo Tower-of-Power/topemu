@@ -83,6 +83,8 @@
 //!    channels. The average is a project model choice with unity gain for
 //!    identical sides. It does not specify the hardware circuit. Keep the
 //!    canonical stereo baseline independent of host headphone detection.
+//!    The canonical `PcmBatch` is the headphone stereo. The speaker average
+//!    is an optional presentation and stays out of the canonical digest.
 //!
 //! # Canonical 48 kHz projection
 //!
@@ -104,7 +106,8 @@
 //! must pin its output tie order, integer coefficients, rounding and sample
 //! projection revision before freezing an exact PCM fixture. ares's 20 Hz
 //! filter is model evidence for DC removal. The physical network has yet
-//! to be measured (U-1351).
+//! to be measured (U-1351). DC removal is left to the host; it is not part
+//! of the canonical projection.
 //!
 //! # Known unknowns
 //!
