@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! SYS §§1–5, 12. One main-bus receipt serves the TLCS and its DMA substitute.
-use super::{
-    CAPACITY, Config, Exec, Execution, Grid, Input, Mcu, Model, Resource, Rtc, Source, Z80,
-};
+use super::{CAPACITY, Config, Exec, Execution, Input, Mcu, Model, Resource, Rtc, Source, Z80};
 use top_bus::{
     Apply, Class, CycleKind, CycleStatus, ProbeEvent, Reservation, Size, SourceId, Transaction,
 };
