@@ -60,7 +60,7 @@
 //! 0000B2       R/W     Link RTS disable, bit 0
 //! 0000B3       R/W     Power NMI gate, bit 2
 //! 0000B4–B7    R/W     Board latches in ares, $B6 used in BIOS power transitions
-//! 0000B8       W       Sound path select, $55 PSG / $AA DAC (ares)
+//! 0000B8       W       Sound path select, $55 PSG / $AA DAC (ares; see quirk note)
 //! 0000B9       W       Z80 run/reset gate, $55 start / $AA halt
 //! 0000BA       W       Z80 NMI strobe
 //! 0000BC       R/W     Main CPU side of the one-byte mailbox
@@ -98,7 +98,8 @@
 //!    $68 and $69 to enable the selects with byte width and no extra waits. Width bit 2
 //!    selects byte when set. Official wait codes 0/1/2/3 are +2/+1/+1 with
 //!    external WAIT/+0. ares swaps the first two timings and leaves external
-//!    WAIT unmodelled. Code 3, used for cartridge boot, agrees. Preserve chip
+//!    WAIT unmodelled. The contract follows the Toshiba definitions, not
+//!    the ares swap (U-1326). Code 3, used for cartridge boot, agrees. Preserve chip
 //!    identity when a select moves. A small fitted device can mirror inside its
 //!    window according to flash geometry (#324). An absent chip is not a
 //!    mirror of the other chip. In ares, the unconnected selects/fallback and
@@ -347,7 +348,7 @@
 //!     | Model | No-Intro region and variant | SHA-1 | Reset PC | Vector 0 |
 //!     |---|---|---|---|---|
 //!     | NGP | World (En,Ja), Monochrome | `470781ddb614d4eca11e5a3d8a97be0e04314af6` | $FF1DE4 | $FF243E |
-//!     | NGP | Japan, Europe (En,Ja), Monochrome | `470781ddb614d4eca11e5a3d8a97be0e04314af6` | $FF1DE4 | $FF243E |
+//!     | NGP | Japan, Europe (En,Ja), Monochrome (alias of the row above) | `470781ddb614d4eca11e5a3d8a97be0e04314af6` | $FF1DE4 | $FF243E |
 //!     | NGP | Japan, Europe (En) | `2f6429b68446536d8b03f35d02f1e98beb6460a0` | $FF1DE8 | $FF2456 |
 //!     | NGP | Japan (En), Beta | `50db9b1c267baf88a0d969dea4f72d92e46cdfaf` | $FF1DD8 | $FF2432 |
 //!     | NGPC | World (En,Ja) | `edc13192054a59be49c6d55f83b70e2510968e86` | $FF204A | $FF27A2 |
@@ -471,4 +472,10 @@
 //! disassembler source, Mednafen NGP, MAME NGP/K1GE/K2GE, and RACE NGP
 //! source. Also consulted the SNK documents and Toshiba data sheet, and
 //! inspected the hash-identified firmware. This researcher is excluded from
-//! implementing the NGP system component under the clean-room policy.
+//! implementing the NGP system component, the TLCS-900/H CPU and the
+//! K1GE/K2GE video under the clean-room policy.
+//!
+//! Review note on $B8: MAME and Mednafen are reported to treat $B8 as a
+//! sound-chip enable ($55 on, $AA off) rather than the ares PSG/DAC path
+//! select. This is unverified here and recorded as a divergence; the
+//! T6W28/DAC spec (#323) owns the audio consequence.
