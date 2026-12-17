@@ -1667,17 +1667,18 @@ fn steps_by_line_and_beam_stop_on_their_clock() {
     go(&mut session);
     assert_eq!(session.cut().edge, 2 * LINE_TICKS);
 
+    // The first field ends at the VSYNC fall in line 3, so line 2 is inside it.
     let mut beam = boot(kernel(false));
     let target = StepUnit::Beam(BeamTarget::Position {
-        line: 3,
+        line: 2,
         clock: 100,
     });
     beam.step(target).unwrap();
     let stop = go(&mut beam);
     assert_eq!(stop.stops[0].detail, StopDetail::Step(target));
-    assert_eq!(beam.cut().edge, 3 * LINE_TICKS + 100 * 45);
+    assert_eq!(beam.cut().edge, 2 * LINE_TICKS + 100 * 45);
     let at = beam.beam().unwrap();
-    assert_eq!((at.line, at.clock), (3, 100));
+    assert_eq!((at.line, at.clock), (2, 100));
     assert_eq!(
         beam.step(StepUnit::Beam(BeamTarget::Position {
             line: 3,

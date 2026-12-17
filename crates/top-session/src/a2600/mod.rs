@@ -38,9 +38,9 @@ use top_host_api::{
     EffectKind, EnhancementClass, EventError, ExecutionPhase, FieldInfo, FrameOutputs, FrameRef,
     HostEvent, HostEventKind, IntegrityReport, LayerTap, Level, MediaControl, MemoryDescriptor,
     MemoryMap, Message, MessageLevel, MessageTarget, MessageType, OptionCategory, OptionDef,
-    OptionSet, OptionValue, PcmBatch, PixelFormat, PortDevice, PortSet, Probe, Ratio, ResetKind,
-    RunControl, RunOutcome, SessionCaps, SourceId, StateContext, StateError, StateSink,
-    StateSource, StateToken, TapeKey, TapeStatus, Time, VideoOut,
+    OptionSet, OptionValue, PixelFormat, PortDevice, PortSet, Probe, Ratio, ResetKind, RunControl,
+    RunOutcome, SessionCaps, SourceId, StateContext, StateError, StateSink, StateSource,
+    StateToken, TapeKey, TapeStatus, Time, VideoOut,
 };
 use top_state::{HashCache, Scratch, StateHash};
 
@@ -911,16 +911,12 @@ impl A2600Session {
         self.pcm.first = self.system.a2600_audio().next_frame;
         self.pcm.frames.clear();
         self.pcm.complete = true;
-        let mut audio = OutputAudio {
-            capture: &mut self.pcm,
-            sink: ctl.audio.then_some(sink),
-        };
-        let field = match play_field(
+        let field = match play_staged(
             &mut self.system,
             (&mut *self.recovery, &mut *self.equality),
             &mut self.arenas,
+            (&mut self.pcm, ctl.audio.then_some(sink)),
             Time::md(horizon),
-            &mut audio,
         ) {
             Ok(field) => field,
             Err(reason) => return RunOutcome::Stopped(reason),
@@ -1117,6 +1113,41 @@ pub fn apply_a2600_rom_patches(image: &mut [u8], patches: &top_cheats::Patches) 
     changed
 }
 
+/// Run one detected field with Play through the sink that a stoppable run uses.
+/// The returned field borrows the arenas.
+fn play_staged<'a, 'p>(
+    system: &mut System<A2600>,
+    (recovery, equality): (&mut Slot<Machine>, &mut Slot<Machine>),
+    arenas: &'a mut Arenas,
+    (pcm, live): (&'p mut Pcm, Option<&'p mut dyn AudioSink>),
+    horizon: Time,
+) -> Result<Field<'a>, top_host_api::StopReason> {
+    use top_core::RunOutcome::{DeviceStopped, Reached, UnknownHardware};
+    let start = system.a2600_video_start();
+    let from = system.cut();
+    let mut staged = debug::Staged {
+        video: FieldWriter::new(&mut arenas.lines, &mut arenas.spans, &mut arenas.codes),
+        pcm,
+        live,
+    };
+    let mut workspace = FrameWorkspace { recovery, equality };
+    let run = system.run_frame_video(&mut Play, horizon, &mut workspace, &mut staged);
+    let writer = staged.video;
+    match (run.outcome, run.end) {
+        (Reached(cut), Some(_)) if cut == system.cut() => Ok(start.finish(system, writer)),
+        (DeviceStopped { cut, errors, .. }, _) => Err(crate::md::device_stop(cut, horizon, errors)),
+        (UnknownHardware { cut, evidence }, _) => Err(top_host_api::StopReason {
+            device_errors: vec![top_host_api::DeviceFault {
+                source: SourceId(0),
+                code: 0,
+                diagnostics: vec![top_host_api::Diagnostic::Evidence(evidence)],
+            }],
+            ..stopped(cut, horizon)
+        }),
+        _ => Err(stopped(from, horizon)),
+    }
+}
+
 /// Run one detected field with Play. The returned field borrows the arenas.
 fn play_field<'a>(
     system: &mut System<A2600>,
@@ -1145,24 +1176,6 @@ fn play_field<'a>(
         // A detected cut always arrives before the 675-wrap ceiling. Anything
         // else is a refused or broken run, not a field.
         _ => Err(stopped(from, horizon)),
-    }
-}
-
-struct OutputAudio<'a> {
-    capture: &'a mut Pcm,
-    sink: Option<&'a mut dyn AudioSink>,
-}
-
-impl av::AudioSink for OutputAudio<'_> {
-    fn push(&mut self, batch: av::PcmBatch<'_>) {
-        if let Some(sink) = &mut self.sink {
-            sink.push(PcmBatch {
-                first: batch.first,
-                frames: batch.frames,
-                rate: PCM_RATE,
-            });
-        }
-        self.capture.push(batch);
     }
 }
 

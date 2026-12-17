@@ -269,6 +269,9 @@ impl<P: Profile> Cpu<P> {
     ///
     /// # Errors
     /// Both sample and effect must have happened and the end must be due.
+    #[allow(clippy::inline_always)]
+    // The board loop calls this per bus cycle from one Play and one observed instantiation. Both must keep it inline.
+    #[inline(always)]
     pub fn complete(&mut self, id: u64, at: u64) -> Result<u64, BusError> {
         let receipt = self.receipt_mut(id)?;
         let (Some(data), Some(lines)) = (receipt.data, receipt.lines) else {

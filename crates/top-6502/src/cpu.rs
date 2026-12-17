@@ -621,6 +621,8 @@ impl<P: Profile> Cpu<P> {
         clippy::too_many_lines,
         reason = "keep the phase transition table in one match"
     )]
+    #[allow(clippy::inline_always)] // Called per bus cycle by `complete`, which every board loop inlines.
+    #[inline(always)]
     pub(crate) fn advance(&mut self, data: u8, lines: Lines) {
         #[allow(clippy::enum_glob_use)]
         use Phase::*;

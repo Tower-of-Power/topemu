@@ -1000,6 +1000,9 @@ struct InputBus<'a> {
     config: Config,
 }
 
+#[allow(clippy::inline_always)]
+// Per-cycle bus transfer: the Play and the observed strobe both inline it, so its callees keep one caller each.
+#[inline(always)]
 fn transfer(
     cart: &mut impl Cartridge,
     riot: &mut top_riot::Riot,

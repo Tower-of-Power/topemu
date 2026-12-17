@@ -49,10 +49,14 @@ pub(super) struct Partial {
     prefix: FieldPrefix,
 }
 
-/// The picture and the sound of one stoppable pass. Rolling back forgets both.
-struct Staged<'a, 'b> {
-    video: FieldWriter<'a>,
-    pcm: &'b mut Pcm,
+/// The picture and the sound of one pass, for `Play` and for a stoppable run alike,
+/// so that the two share one instantiation of the picture and sound loops. Rolling
+/// back, which only a stoppable run does, forgets both. `live` hands the sound to
+/// the host as it arrives and belongs to a run that never rolls back.
+pub(super) struct Staged<'a, 'b> {
+    pub(super) video: FieldWriter<'a>,
+    pub(super) pcm: &'b mut Pcm,
+    pub(super) live: Option<&'b mut dyn AudioSink>,
 }
 
 impl FrameSink for Staged<'_, '_> {
@@ -61,6 +65,13 @@ impl FrameSink for Staged<'_, '_> {
     }
 
     fn pcm(&mut self, batch: top_core::av::PcmBatch<'_>) {
+        if let Some(live) = &mut self.live {
+            live.push(PcmBatch {
+                first: batch.first,
+                frames: batch.frames,
+                rate: PCM_RATE,
+            });
+        }
         top_core::av::AudioSink::push(&mut *self.pcm, batch);
     }
 }
@@ -171,6 +182,7 @@ impl A2600Session {
                     &mut self.arenas.codes,
                 ),
                 pcm: &mut self.pcm,
+                live: None,
             };
             if let Some(prefix) = prefix {
                 staged.video.resume(prefix);

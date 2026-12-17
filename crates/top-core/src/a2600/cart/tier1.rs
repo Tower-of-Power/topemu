@@ -794,6 +794,8 @@ impl Cartridge for Mapper {
         self.peek(address, residue)
     }
 
+    #[allow(clippy::inline_always)] // Per-cycle ROM read, shared by the bus transfer and the side-effect-free peek.
+    #[inline(always)]
     fn peek(&self, address: u16, residue: u8) -> u8 {
         if address & 0x1000 == 0 {
             return residue;
