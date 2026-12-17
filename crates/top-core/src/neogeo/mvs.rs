@@ -286,8 +286,107 @@
 //!     leaves both inactive. Adopted: MAME; the unknown bits read inactive
 //!     (1). \[1]\[7]\[10]
 //!
+//! # Link cable (multi-play)
+//!
+//! Research for issue #974 (plan M-NG, "later" items), written 2026-12-17. The
+//! finding is that linked-cabinet play **exists**, on three titles and nothing
+//! else. Existence, the game list and the DIP switches are `consensus` (MAME
+//! and Geolith name the same three games; MAME, Geolith, `FBNeo` and the wiki
+//! name the same DIP switches; `FBNeo` itself covers Riding Hero only; none of
+//! them measured hardware). Everything below that is `single-source` or
+//! `unknown`: no reference emulates the link, and no hardware trace was found.
+//!
+//! 21. **Games.** Three cartridges support a "Multi-Play" mode: Riding Hero (NGH
+//!     006), League Bowling (NGH 019) and Thrash Rally (NGH 038; MAME's driver
+//!     titles carry the same numbers). Each ships on a PROG board with a communications
+//!     microcontroller: PROG-HERO (Riding Hero, League Bowling) and PROG42G-COM
+//!     (Thrash Rally), in both MVS and AES variants. MAME names the controller
+//!     part NEO-COMA, a Hitachi HD6301V1, and lists these three games as the ones
+//!     that support the mode. Geolith picks the same three NGH numbers for its
+//!     "linkable" board. MAME's second Riding Hero set (an unverified program
+//!     image) carries the same MCU entry. Consensus on the list. \[1]\[12]\[13]
+//! 22. **Link belongs to the cartridge.** MAME's description says the *carts* are
+//!     connected to each other by the cable; the console has no link logic of its
+//!     own beyond three DIP switches (quirk 23). The MCU is reached from the
+//!     68000 through a two-byte window in the cartridge address space (quirk 25)
+//!     and from the cable through its own pins. Consequence: link support is a
+//!     property of the cartridge board profile, not of the MVS board or of the AES
+//!     console, and MAME says the AES, which has no DIPs, always tries to talk to
+//!     the MCU. `single-source (MAME comment)`. \[12]
+//! 23. **Cabinet switches (MVS).** Switch 6 enables link play (bit 5 of `300001`,
+//!     0 = on) and switches 4 and 5 hold the cabinet number (bits 3 and 4);
+//!     MAME's multi-play note lists the four settings. Up to four MVS cabinets
+//!     (one number each) or two AES consoles can be chained. MAME's own text and
+//!     its input-port definition disagree on which setting is cabinet 2 and which
+//!     is cabinet 3 (the note swaps the two relative to the port), and `FBNeo`
+//!     only says in a comment that the machine ID is the inverted bits 3 and 4,
+//!     which gives no numbering order. Cabinet 1 (both switches off, bits = 11) and cabinet
+//!     4 (both on, bits = 00) are not in dispute. [U-2426] \[1]\[12]\[14]
+//! 24. **Cable.** A "communicator cable": an ordinary stereo headphone lead with
+//!     a plug at each end, daisy-chained between the cartridges. MAME also says
+//!     it was reported that an MVS and an AES can be linked together. What the
+//!     tip, ring and sleeve carry (a serial pair plus ground is the obvious
+//!     guess, not evidence), the signalling levels, speed, framing and whether
+//!     the chain is a bus or point-to-point are not documented in any reference
+//!     read. `single-source (MAME comment, reported)`, protocol `unknown`.
+//!     [U-2427] \[12]
+//! 25. **68000 window.** `FBNeo`'s comments, written from watching what the game
+//!     does, mark two bytes in the program bank window, `200000` and `200001`:
+//!     a status byte at `200000` that the game polls (the comment ends in a
+//!     question mark) and a result byte at `200001` that the game reads after a
+//!     status poll (also a question mark), plus commands written to `200001`
+//!     whose high nibble selects the action. The only commands the comments name
+//!     are guesses (send my cabinet number, request the partner's number, prepare
+//!     to receive a number); the rest are marked unknown even there. Geolith
+//!     repeats the same two bytes, keeps its ordinary bank register and ROM reads
+//!     for every other address of the window, and names `FBNeo` as its basis, so
+//!     the two are one source, not two. The bank window itself is S-NG-CART.
+//!     `single-source (FBNeo)`. [U-2427] \[13]\[14]
+//! 26. **Without a partner (the case that matters).** With no cable, the games
+//!     still talk to the window. MAME reports that Riding Hero runs in slow
+//!     motion on its AES driver (the AES has no DIPs, so the game always polls
+//!     the MCU) and that setting the link-enable switch on an MVS reproduces the
+//!     same slow motion (its note implies the game runs normally with the
+//!     switch off). `FBNeo` and Geolith
+//!     both run it correctly with a stub: every read of `200000` flips bit 3 of a
+//!     one-byte value and returns it (`FBNeo` starts that value at 0, so its
+//!     first read returns `08`; Geolith's start value is the reset state of a
+//!     shared cartridge register and is not established), every read of `200001`
+//!     returns 0, and writes there are ignored.
+//!     `FBNeo`'s own comment says this is "just enough to make AES mode work";
+//!     Geolith adds that more research is required. Adopted contract for the
+//!     no-partner cabinet: that stub, as `single-source (FBNeo)`; it is a
+//!     contract choice, not a measurement, and the test that covers it is
+//!     tagged so. League Bowling and Thrash Rally are not stubbed in `FBNeo`
+//!     (only Geolith applies the stub to them), and whether they poll the same
+//!     two bytes is not established. [U-2428] \[1]\[12]\[13]\[14]
+//! 27. **MCU firmware.** MAME carries an 8 KiB HD6301V1 image for Riding Hero,
+//!     taken from a *prototype with external ROM*, "not 100% confirmed" to match
+//!     a final board or the other two games; for League Bowling and Thrash Rally
+//!     it lists a 4 KiB image as not dumped, and its multi-play note says the
+//!     part has a 4 KiB internal ROM that has not been dumped. MAME declares the
+//!     region but wires no CPU to it and flags all three games (and the second
+//!     Riding Hero set) with its missing-LAN-support machine flag. No reference
+//!     implements the MCU. The firmware is third-party data; it may only be
+//!     loaded from the user's own files at run time, never committed. [U-2429]
+//!     \[12]
+//! 28. **Scope for the core.** Level 1, a single cabinet: the stub of quirk 26
+//!     on the three cartridges, selected by the cartridge profile (the NGH number
+//!     in the program header, or the catalogue row), enabled on the MVS by the
+//!     link-enable DIP and always on the AES. Level 2, two or more cabinets:
+//!     needs the protocol (quirks 24 and 25) and either an MCU model fed from a
+//!     user-supplied dump or a protocol re-derived from the games' behaviour;
+//!     neither exists. A level-2 core would be a composed pair or group of Neo
+//!     Geo machines on one scheduler, like the Game Gear pair, so that a link is
+//!     deterministic and movies and savestates cover it. Wire-level netplay is
+//!     outside this spec. \[12]\[13]\[14]
+//!
 //! # Known unknowns
 //!
+//! - [U-2426] — Link cabinet-number encoding (MVS DIP switches 4 and 5)
+//! - [U-2427] — Link cable protocol and the 68000 window
+//! - [U-2428] — Link games without a partner
+//! - [U-2429] — Link MCU firmware identity and availability
 //! - [U-2450] — Hard DIP classes and BIOS sampling
 //! - [U-2451] — Coin pulse width, counters and lockouts
 //! - [U-2452] — Backup RAM layout and BIOS migration
@@ -345,11 +444,31 @@
 //!     DIPs" (2026-05-10), "Hardware DIPs" (2019-09-02) and "Memory mapped
 //!     registers" (2026-08-12), <https://wiki.neogeodev.org/> — community
 //!     documentation, `single-source`; read 2026-12-17 through a fetch summary.
+//! 12. MAME link notes, for quirks 21 to 28 (issue #974) —
+//!     `ref: mame@7713cf7196a5f412c206117ce2c0d01320e5379f:src/mame/snk/neogeo.cpp`:
+//!     NEO-COMA in the chip list 205, board names 243–251 and 300–308, the AES
+//!     driver note 544–548, the DIP port 1818–1831, the multi-play note and its
+//!     cabinet table 2928–2948, the MCU regions of `ridhero` 3288–3295,
+//!     `ridheroh` 3317–3324, `lbowling` 3818–3823 and `trally` 4481–4488, and the
+//!     machine flags 11911–11912, 11927 and 12084. The wiki's "Hardware DIPs"
+//!     page (reference 11) names the same three switches.
+//! 13. Geolith — `ref: Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43`:
+//!     `src/geo_m68k.c:218-249` (linkable board and its two window handlers),
+//!     `src/geo_m68k.c:816-817` (DIP comment), `src/geo_m68k.c:1383-1386` (board
+//!     selection), `src/geo_m68k.h:35`, `src/geo_neo.c:142-147` (the three NGH
+//!     numbers).
+//! 14. `FBNeo` — `ref: FBNeo@c6e0c6995e71524e90757740645c857257cefd44:src/burn/drv/neogeo/d_neogeo.cpp`:
+//!     the link stub and its comments 2761–2819, its installation for
+//!     `ridhero` and `ridheroh` 2829–2845 and 2877–2885; `lbowling` (3442–3452) and
+//!     `trally` (11902–11912) use the plain initialiser.
 //!
 //! Provenance. Written 2026-12-17 by a research agent that read the references
 //! above only as evidence. No reference-source file was copied. Scratch clones
 //! were fetched at the pinned revisions and removed afterwards. No hardware
-//! was measured; `hw-measured` appears nowhere.
+//! was measured; `hw-measured` appears nowhere. The link section (issue #974)
+//! was added the same day by a research agent that read the three emulator
+//! sources above; it has no vendor source, hardware trace or MCU image, and
+//! that agent does not implement the link.
 
 /// 68000 byte address of the hard DIP byte (odd byte). Consensus \[1]\[6]\[8].
 pub const DIP_PORT: u32 = 0x30_0001;
@@ -370,6 +489,16 @@ pub const DIP_FREEZE: u8 = 0x80;
 /// DIP bits whose changes are live inputs (plan D8 class); the rest are boot
 /// inputs. Adopted contract, U-2450.
 pub const DIP_LIVE_MASK: u8 = DIP_FREE_PLAY | DIP_FREEZE;
+
+/// 68000 byte address of the link status byte on the three linkable cartridges
+/// (program bank window). `single-source (FBNeo)`; Geolith repeats it \[13]\[14].
+pub const LINK_STATUS_PORT: u32 = 0x20_0000;
+/// 68000 byte address of the link result and command byte. `single-source (FBNeo)`
+/// \[13]\[14].
+pub const LINK_DATA_PORT: u32 = 0x20_0001;
+/// Bit of the link status byte the no-partner stub flips on every read.
+/// `single-source (FBNeo)`; contract choice, not a measurement (quirk 26) \[14].
+pub const LINK_STATUS_FLIP_BIT: u8 = 0x08;
 
 /// 68000 byte address of the test-button byte (odd byte). Consensus \[1]\[6]\[8].
 pub const TEST_PORT: u32 = 0x30_0081;
@@ -429,6 +558,10 @@ const _: () = {
     );
     assert!(COIN_1 | COIN_2 | SERVICE_BUTTON | COIN_3 | COIN_4 == 0x1F);
     assert!(SELECT_PORT_1_MASK | SELECT_PORT_2_MASK == SELECT_HEADER_MASK);
+    // The link status and data bytes are one 16-bit word of the bank window.
+    assert!(LINK_DATA_PORT == LINK_STATUS_PORT + 1);
+    assert!(LINK_STATUS_FLIP_BIT.is_power_of_two());
+    assert!(DIP_LINK_ID & DIP_LINK_ENABLE == 0);
     // Address bit 2 picks lockouts over counters, bit 1 chute 2 over chute 1.
     assert!(COIN_LOCKOUT_1_OFF - COIN_COUNTER_1_OFF == 4);
     assert!(COIN_COUNTER_2_OFF - COIN_COUNTER_1_OFF == 2);
