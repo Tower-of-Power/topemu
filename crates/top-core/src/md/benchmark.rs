@@ -2,6 +2,8 @@
 #[cfg(feature = "md-bench")]
 use top_bus::{AsyncIn, Bus, Limit, Stop};
 
+use crate::exec::static_table;
+
 use super::{
     Board, Box, Composition, EXACT, Execution, FAST, M68000, MdIsland, NonZeroU64, RESETS,
     ResourceTable, System, TableKind, board, initial_main,
@@ -60,9 +62,9 @@ impl Composition for MdCpuOnly {
 
     fn table(kind: TableKind) -> &'static ResourceTable {
         match kind {
-            TableKind::Fast => &FAST,
-            TableKind::Exact => &EXACT,
-            TableKind::Audit => &super::BARE_AUDIT,
+            TableKind::Fast => static_table!(FAST),
+            TableKind::Exact => static_table!(EXACT),
+            TableKind::Audit => static_table!(super::BARE_AUDIT),
         }
     }
 
@@ -110,9 +112,9 @@ impl Composition for MdWithDormantMaster {
 
     fn table(kind: TableKind) -> &'static ResourceTable {
         match kind {
-            TableKind::Fast => &FAST_THREE,
-            TableKind::Exact => &EXACT_THREE,
-            TableKind::Audit => &AUDIT_THREE,
+            TableKind::Fast => static_table!(FAST_THREE),
+            TableKind::Exact => static_table!(EXACT_THREE),
+            TableKind::Audit => static_table!(AUDIT_THREE),
         }
     }
 

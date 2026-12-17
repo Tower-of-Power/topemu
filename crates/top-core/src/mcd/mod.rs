@@ -423,6 +423,7 @@ mod bios;
 mod bram;
 #[cfg(test)]
 use crate::cdrom as ecc;
+use crate::exec::static_table;
 pub use bios::{
     CD_BIOS_LEN, CD_BOOT_NONSTRICT_PROFILE, CdBios, CdBiosError, CdBiosIdentity, CdBiosStatus,
     CdBoard, CdCartridgeConflict, CdLoadError, CdModel, CdRegion, MSU_MD_NONSTRICT_PROFILE,
@@ -1188,9 +1189,9 @@ impl Composition for MdCd {
     type Machine = CdMachine;
     fn table(kind: TableKind) -> &'static ResourceTable {
         match kind {
-            TableKind::Fast => &FAST,
-            TableKind::Exact => &EXACT,
-            TableKind::Audit => &AUDIT,
+            TableKind::Fast => static_table!(FAST),
+            TableKind::Exact => static_table!(EXACT),
+            TableKind::Audit => static_table!(AUDIT),
         }
     }
     fn master_rank(machine: &CdMachine, master: u8) -> u8 {

@@ -294,9 +294,10 @@ const TI_INPUT_TICKS: NonZeroU32 = NonZeroU32::new(15).unwrap();
 pub const SC_BUS_READ_EVIDENCE: &str = "SC-3000 I/O read requires HACK-0017 (U-0521)";
 
 const SC_HACKS: VideoHacks = VideoHacks::TI_DEFAULT.with(HackId::ScBusRead, true);
-const TABLE: ResourceTable = ResourceTable::exact::<1, { Resource::Global as usize + 1 }>(|seed| {
-    top_state::xxh64(seed, b"SMS/GG VDP / SESSION1")
-});
+static TABLE: ResourceTable =
+    ResourceTable::exact::<1, { Resource::Global as usize + 1 }>(|seed| {
+        top_state::xxh64(seed, b"SMS/GG VDP / SESSION1")
+    });
 
 const Z80_CONFIG: Z80Config = Z80Config {
     master: CPU,

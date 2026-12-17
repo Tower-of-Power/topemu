@@ -24,9 +24,10 @@ use top_time::DomainId;
 
 const BOARD: SmsBoard = SmsBoard::GameGear3155378Ntsc;
 pub(super) const BEHAVIOUR_EPOCH: u32 = 1;
-const TABLE: ResourceTable = ResourceTable::exact::<2, { Resource::Global as usize + 1 }>(|seed| {
-    top_state::xxh64(seed, b"GG pair / composition")
-});
+static TABLE: ResourceTable =
+    ResourceTable::exact::<2, { Resource::Global as usize + 1 }>(|seed| {
+        top_state::xxh64(seed, b"GG pair / composition")
+    });
 
 /// The two independent pad, cartridge, video and audio owners.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

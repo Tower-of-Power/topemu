@@ -3,7 +3,10 @@
 use top_bus::{Apply, CycleReq, ProbeEvent, Reservation, SourceId};
 use top_time::{DomainId, M68000_TICKS, SH2_TICKS, Z80_TICKS};
 
-use crate::{MasterSlot, Resource, ResourceTable, TableKind, exec::MAX_MASTERS};
+use crate::{
+    MasterSlot, Resource, ResourceTable, TableKind,
+    exec::{MAX_MASTERS, static_table},
+};
 
 const MX_IDS: [u8; 7] = [0, 1, 2, 3, 4, 5, 6];
 const MC_IDS: [u8; 6] = [0, 1, 2, 7, 8, 9];
@@ -282,9 +285,9 @@ const MX_AUDIT: ResourceTable = ResourceTable {
 /// Both projections must be checked before using a route which crosses a link.
 pub(crate) const fn tables(kind: TableKind) -> (&'static ResourceTable, &'static ResourceTable) {
     match kind {
-        TableKind::Fast => (&MX_FAST, &MC_FAST),
-        TableKind::Exact => (&MX_EXACT, &MC_EXACT),
-        TableKind::Audit => (&MX_AUDIT, &MC_AUDIT),
+        TableKind::Fast => (static_table!(MX_FAST), static_table!(MC_FAST)),
+        TableKind::Exact => (static_table!(MX_EXACT), static_table!(MC_EXACT)),
+        TableKind::Audit => (static_table!(MX_AUDIT), static_table!(MC_AUDIT)),
     }
 }
 

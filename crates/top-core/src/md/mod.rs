@@ -45,7 +45,7 @@ use top_state::{MemBlock, Pod, Put, StateError, Stateful, xxh64};
 use top_time::{ClockDef, DomainId, DomainTimebase, Epoch, M68000_TICKS, Ratio, Time, Z80_TICKS};
 use top_z80::{Silicon, Z80, Z80Config};
 
-use crate::exec::{Composition, Execution, SubmitError, System, TableKind};
+use crate::exec::{Composition, Execution, SubmitError, System, TableKind, static_table};
 use crate::{MasterSlot, Resource, ResourceTable};
 
 use board::BoardState;
@@ -209,9 +209,9 @@ impl Composition for Md {
 
     fn table(kind: TableKind) -> &'static ResourceTable {
         match kind {
-            TableKind::Fast => &MACHINE_FAST,
-            TableKind::Exact => &MACHINE_EXACT,
-            TableKind::Audit => &MACHINE_AUDIT,
+            TableKind::Fast => static_table!(MACHINE_FAST),
+            TableKind::Exact => static_table!(MACHINE_EXACT),
+            TableKind::Audit => static_table!(MACHINE_AUDIT),
         }
     }
 
