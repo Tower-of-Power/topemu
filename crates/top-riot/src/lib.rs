@@ -56,21 +56,27 @@
 //! $296                      INTIM  (mirror)     TIM64T:   load, ÷64
 //! $297                      TIMINT (mirror)     TIM1024T: load, ÷1024
 //! $298–$29B                 port mirrors        port mirrors (by A1–A0)
-//! $29C–$29F                 port/timer mirrors  TIMxT with the timer IRQ enabled
+//! $29C                      INTIM  (mirror)     TIM1T with the timer IRQ enabled
+//! $29D                      TIMINT (mirror)     TIM8T with the timer IRQ enabled
+//! $29E                      INTIM  (mirror)     TIM64T with the timer IRQ enabled
+//! $29F                      TIMINT (mirror)     TIM1024T with the timer IRQ enabled
 //! ```
 //!
 //! Read decode uses only A2–A0 inside the I/O space: offsets 4 and 6 read the
 //! timer, 5 and 7 the flags, 0–3 the ports; A3 is the generic chip's
 //! "timer interrupt enabled" read mirror and carries the same values. Write
-//! decode uses A4, A2, A1 and A0: with A2 = 0 the low two bits select a port
-//! register; with A2 = 1 and A4 = 0 the address is the edge-detect control
-//! (A0 = polarity, A1 = PA7 IRQ enable); with A2 = 1 and A4 = 1 the low two
-//! bits select the prescaler and the written byte loads the counter (A3 is the
-//! timer IRQ enable). Writes at `$298–$29B` (A4 = 1, A2 = 0) fall in the port
-//! group by A1–A0 in the reference model \[2]; on the board the IRQ-enable
-//! bits have no observable effect at all (behaviour 10), so an implementation
-//! may decode writes with A3 and A1 simply dropped, keeping A0 (edge
-//! polarity) and the prescaler bits.
+//! decode uses A4, A2, A1 and A0 throughout: with A2 = 0 the low two bits
+//! A1–A0 select a port register (SWCHA/SWACNT/SWCHB/SWBCNT — dropping A1 here
+//! would alias SWCHB onto SWCHA and SWBCNT onto SWACNT); with A2 = 1 and
+//! A4 = 0 the address is the edge-detect control (A0 = polarity, and only
+//! here is A1 the PA7 IRQ enable, so only here may A1 be ignored); with
+//! A2 = 1 and A4 = 1 the low two bits A1–A0 select the prescaler (dropping
+//! them would collapse the four dividers into two) and the written byte loads
+//! the counter, with A3 as the timer IRQ enable — the one address bit that
+//! may be dropped wherever it merely selects an IRQ-enable variant, because
+//! the IRQ output is not connected on the board (behaviour 10). Writes at
+//! `$298–$29B` (A4 = 1, A2 = 0) fall in the port group by A1–A0 in the
+//! reference model \[2].
 //!
 //! Port B pin meanings on the 2600 (behaviour 4); a 1 bit in DDR means the
 //! latch drives the pin, a 0 bit means the pin is read.
@@ -80,18 +86,20 @@
 //! 0    Game Reset            0 while pressed  momentary; a software input, not a chip reset
 //! 1    Game Select           0 while pressed  momentary
 //! 2    — (unused)            pull-up reads 1   free storage when DDR bit = 1
-//! 3    TV type               1 = colour       fixed at 1 on SECAM boards (no switch)
+//! 3    TV type               1 = colour       hardwired to B&W (0) on SECAM boards (no switch)
 //! 4    — (unused)            pull-up reads 1   free storage when DDR bit = 1
 //! 5    — (unused)            pull-up reads 1   free storage when DDR bit = 1
 //! 6    Left difficulty       1 = A, 0 = B
 //! 7    Right difficulty      1 = A, 0 = B
 //! ```
 //!
-//! Port A carries both controller connectors: bits 7–4 are the left-hand
-//! connector's digital pins 4–1 and bits 3–0 the right-hand connector's
-//! pins 4–1, in each case the pin that drives its bit low when active
-//! (up/down/left/right for a joystick). PA7 is therefore the left
-//! connector's pin-4 line, and it alone feeds the edge detector.
+//! Port A carries both controller connectors. Each connector's digital pins
+//! are 1 = up, 2 = down, 3 = left, 4 = right, and each pin drives its bit low
+//! when active: bits 4–7 are the left-hand connector's pins 1–4 (up, down,
+//! left, right respectively) and bits 3–0 are the right-hand connector's
+//! pins 4–1 in reverse order (bit 3 = pin 4/right, bit 0 = pin 1/up).
+//! PA7 is therefore the left connector's pin-4 (right) line, and it alone
+//! feeds the edge detector.
 //!
 //! # Behaviour and quirks
 //!
@@ -99,20 +107,28 @@
 //!    A9 = 0 selects RAM (cell bits A6–A0, so the stack page and every higher
 //!    mirror alias the same 128 cells), A9 = 1 selects the I/O/timer space
 //!    decoded by the low address bits as in the map above (official pin-level
-//!    description \[1]; consensus \[2]\[3]). A5 never participates, and A6
-//!    participates only as a RAM cell bit: in the I/O space the reference and
-//!    one comparison implementation ignore both, so e.g. `$2A0` reads as
-//!    SWCHA \[2]\[3]. MAME instead windows the I/O space to `$280–$29F` (plus
-//!    the high-bit mirrors) and leaves the A5/A6 mirrors unmapped \[4]; that
-//!    is a divergence, and the reference behaviour is the contract
-//!    (single-source (Stella) for the A5/A6 mirrors, consensus for the rest).
+//!    description \[1]; consensus \[2]\[3]). In the RAM space A5 and A6 are
+//!    both ordinary cell bits (the cell is A6–A0); the following restriction
+//!    applies only to I/O decode: there A5 never participates and A6 is
+//!    ignored, both in the reference and in one comparison implementation, so
+//!    e.g. `$2A0` reads as SWCHA \[2]\[3]. MAME instead windows the I/O space
+//!    to `$280–$29F` (plus the high-bit mirrors) and leaves those A5/A6
+//!    mirrors unmapped \[4]; that is a divergence, and the reference
+//!    behaviour is the contract (single-source (Stella), corroborated by
+//!    Gopher2600 and contradicted by MAME, for the I/O-space mirrors;
+//!    consensus for the rest).
 //! 2. **RAM.** 128 plain read/write cells addressed by A6–A0 (official \[1]).
 //!    There is no separate stack storage: push/pull cycles land in the cells
 //!    the A9 = 0 mirrors name. Reads and writes have no side effects.
 //! 3. **Port A.** Each bit has an output latch (SWCHA write) and a direction
-//!    bit (SWACNT: 1 = output). The level presented to the peripheral is the
-//!    latch bit where the direction is output and a high level where it is
-//!    input (consensus \[2]\[3]\[4]). A read returns, per bit, the presented
+//!    bit (SWACNT: 1 = output); reading SWACNT returns the stored direction
+//!    byte. A data write replaces the entire latch, including bits currently
+//!    configured as inputs (their latch bits simply have no pin effect until
+//!    the direction changes) \[1]\[2]. The level presented to the peripheral
+//!    is the latch bit where the direction is output and a high level where
+//!    it is input (consensus \[2]\[3]\[4]), and a new presented level is
+//!    published after either a SWCHA write or a SWACNT write \[2]. A read
+//!    returns, per bit, the presented
 //!    level ANDed with the pin level as driven by the arrangement:
 //!
 //!    ```text
@@ -124,12 +140,22 @@
 //!    ```
 //!
 //!    So an input bit reads its pin, and an output bit reads back its latch
-//!    unless an attached device holds the pin low. The wired-AND outcome for
-//!    output bits is the reference and comparison behaviour \[2]\[3]; the
-//!    generic device model reads the latch alone \[4] (U-1434).
+//!    unless an attached device holds the pin low. This is the datasheet's
+//!    rule — port A data "is read directly from the PA pins", even for output
+//!    pins, whose readback equals the output register only if the pin voltage
+//!    is allowed to reach a logic-one level (official \[1] p. 7) — and the
+//!    reference/comparison behaviour \[2]\[3]; the generic device model reads
+//!    the latch alone \[4]. Whether an attached device can in fact pull a
+//!    driven-high pad below the input threshold is the electrical question
+//!    left open (U-1434).
 //! 4. **Port B.** The read rule differs from port A: an input bit reads its
 //!    pin, an output bit reads its latch unconditionally — the read value is
-//!    `(latch & DDR) | (pin & ~DDR)` (consensus \[2]\[3]).
+//!    `(latch & DDR) | (pin & ~DDR)`. The datasheet states the mechanism:
+//!    port B's push-pull output buffers are served by "sufficient logic" so
+//!    that a read returns the output register instead of the peripheral pin
+//!    (official \[1] p. 7; consensus \[2]\[3]). Reading SWBCNT likewise returns
+//!    the stored direction byte, and data writes update the whole latch
+//!    \[1]\[2].
 //!    Consequently the three switchless bits (2, 4, 5) read 1 through their
 //!    pull-ups while configured as inputs, and become plain storage — write
 //!    the latch, read it back — when configured as outputs; programs do use
@@ -138,9 +164,10 @@
 //!    high for colour; each difficulty switch reads high in position A
 //!    \[2]\[4]. The Game Reset bit is only an input the program polls; it
 //!    does not reset the chip, the CPU or anything else by itself. On SECAM
-//!    boards there is no colour switch and the composition supplies bit 3
-//!    permanently high (board wiring, see the plan's D9; the pin value is an
-//!    input to this chip, not chip state).
+//!    boards there is no colour switch: bit 3 is grounded, hardwired to the
+//!    B&W position, so it reads 0 when configured as an input (Atari's Stella
+//!    Programmer's Guide §4.1 and its SECAM conversions note \[6]; the
+//!    composition supplies that pin value, it is not chip state).
 //! 5. **Timer load.** A write to TIM1T/TIM8T/TIM64T/TIM1024T loads the counter
 //!    with the data byte, selects the prescaler from A1–A0 (1, 8, 64, 1024
 //!    cycles per count) and restarts the prescaler phase so that the first
@@ -156,9 +183,9 @@
 //!    interrupt cycle, D × N + 1 cycles after a load of N at divider D, and
 //!    it sets the timer flag (TIMINT bit 7). From then on the counter
 //!    decrements once per CPU cycle, wrapping through `$00` back to `$FF`
-//!    every 256 cycles; the elapsed cycles since the interrupt can be read
-//!    as the two's-complement distance from `$FF` (official \[1],
-//!    consensus \[2]\[3]\[4]). A read of INTIM in a cycle after the interrupt
+//!    every 256 cycles; within one uninterrupted free run, the cycles
+//!    elapsed since the most recent wrap are `($FF − INTIM) mod 256`
+//!    (official \[1]; consensus \[2]\[3]\[4]). A read of INTIM in a cycle after the interrupt
 //!    cycle (behaviour 7) clears the flag, ends the free run and returns the
 //!    counter to prescaled decrements; which prescaler phase it resumes with
 //!    is U-1431, and the contract meanwhile is behaviour 8.
@@ -169,15 +196,28 @@
 //!    timer at the same time the interrupt occurs will not reset the
 //!    interrupt flag"). One cycle earlier the same read returns `$00` with
 //!    the flag still clear; one cycle later it returns `$FE`, clears the
-//!    flag and ends the free run. A TIMxT write in the wrap cycle likewise
-//!    leaves the flag set \[2]\[3] even though it loads the new value — the
-//!    loaded counter then free-runs from that value until a non-wrap INTIM
-//!    read. The generic device model clears the flag on any timer write and
-//!    protects reads inside an approximately two-cycle window instead of
-//!    the exact effect cycle \[4] (U-1433). The reference model also
-//!    protects a read landing exactly on a later free-run wrap
-//!    (`$00` → `$FF` again, 256 cycles on) \[2]\[3]; whether only the first
-//!    wrap is protected is part of U-1433.
+//!    flag and ends the free run. A TIMxT write whose effect falls in the
+//!    wrap cycle likewise leaves the flag set even though it fully applies
+//!    otherwise — it installs the new value, the new divider and a fresh
+//!    prescaler phase \[2] — so the loaded counter then free-runs at ÷1 from
+//!    that value until a non-wrap INTIM read (or a later non-wrap TIMxT
+//!    write, which clears the flag and so ends the free run too). The exact
+//!    effect-cycle rule, for both reads and writes, is the contract here and
+//!    applies explicitly at the first wrap and at every later free-run
+//!    re-wrap (`$00` → `$FF` again, every 256 cycles) \[2]. For the write
+//!    protection and the re-wrap protection that is single-source (Stella),
+//!    corroborated by Gopher2600's predicate (below); for the read
+//!    protection at the interrupt cycle it is also official \[1].
+//!    The comparisons differ in shape: MAME clears the flag on any timer
+//!    write and, for reads, protects only while the guard
+//!    `timeout < now − 1/(2·clock)` is false — a half-cycle window measured
+//!    from the *initial* timeout timestamp, which its free-run re-arms do
+//!    not refresh \[4]. Gopher2600 protects when its remaining-tick budget
+//!    is zero and the counter reads `$FF` \[3]; that predicate can also fire
+//!    without a counting wrap — a load of zero underflows in the load's own
+//!    step, after which the budget is zero at `$FF`, and adjacent writes
+//!    after a load of `$FF` can meet it likewise \[3]. Whether silicon
+//!    protects exactly the effect cycle, and at every re-wrap, is U-1433.
 //! 8. **Reading INTIM away from the wrap.** The returned byte is the counter
 //!    after the current cycle's tick. The read clears the timer flag
 //!    (already clear before underflow, where it changes nothing) and, if the
@@ -196,44 +236,70 @@
 //!    timer flag and any free run are untouched. A TIMINT read in the wrap
 //!    cycle therefore reports bit 7 set. A side-effect-free peek returns the
 //!    same byte and clears nothing.
-//! 10. **Interrupts that go nowhere.** The generic chip can gate its IRQ
-//!    output (driven onto the PB7 line) with the A3 bit on timer accesses
-//!    and the A1 bit on edge-control writes, and the flag bits are set
-//!    whether or not the corresponding enable is on (official \[1]\[5]).
-//!    On the 2600 the IRQ function is not connected — the 6507 has no
-//!    interrupt input — so both enables are unobservable and an
-//!    implementation need not store them; PB7 is simply the right
-//!    difficulty input/output bit (consensus \[2]\[4]). The data byte of an
-//!    edge-control write is ignored; only its address bits matter.
+//! 10. **Interrupts that go nowhere.** The 6532 has a dedicated IRQ pin,
+//!    normally high and driven low to signal a timer timeout or an enabled
+//!    PA7 edge (official \[1] p. 6, Interface Signal Description). That pin
+//!    is distinct from PB7: it is the ROM-bearing 6530 sibling whose
+//!    interrupt output is folded onto the PB7 line \[4]. Either way, the
+//!    enables (A3 on timer accesses, A1 on edge-control writes) only gate
+//!    the IRQ output; the flag bits themselves are set whether or not the
+//!    corresponding enable is on (official \[1]\[5]). On the 2600 the 6532's
+//!    IRQ pin is not connected — the 6507 has no interrupt input — so both
+//!    enables are unobservable and an implementation need not store them;
+//!    PB7 is simply the right difficulty input/output bit (consensus
+//!    \[2]\[4]). The data byte of an edge-control write is ignored; only its
+//!    address bits matter.
 //! 11. **PA7 edge flag.** The flag (TIMINT bit 6) is set when the PA7 line
 //!    makes the transition selected by the most recent edge-control write
 //!    (A0 = 1: low to high; A0 = 0: high to low), whether or not the PA7
-//!    interrupt enable (A1) is on (official \[1]). The sampled line is the
+//!    interrupt enable (A1) is on (official \[1] p. 7). The sampled line is the
 //!    pin when the bit is an input, and the output latch bit when DDRA bit 7
 //!    makes it an output — so writing SWCHA or SWACNT can itself produce the
 //!    detected edge \[2]\[4]. Reading TIMINT clears the flag after returning
-//!    it; reading INTIM or the ports does not. The control write alone does
-//!    not set the flag merely because the current level matches the new
-//!    polarity; a transition is required \[2]\[4]. *When* the flag becomes
-//!    visible after a pin transition is not settled: the reference samples
-//!    the line through a two-flip-flop synchroniser, evaluated when the chip
-//!    is next accessed \[2], while the generic model compares on the pin
-//!    change itself with a single previous-level sample \[4] (U-1432). The
-//!    contract meanwhile is the reference sampling.
+//!    it; reading INTIM or the ports does not. The exact sampling rule
+//!    contracted here is the reference emulator's (single-source (Stella)
+//!    for the sampling detail; the flag semantics are official \[1]):
+//!
+//!    - The chip is updated at each new CPU-cycle timestamp, including an
+//!      update caused by a RAM access. Repeated accesses within the same
+//!      cycle do not advance sampling.
+//!    - An update first compares the previously captured sample against the
+//!      previous stable level, using the polarity in effect *before* the
+//!      current access, and sets the flag if they differ and the new stable
+//!      level equals the selected polarity; it then captures the current
+//!      raw level for the next update. Both the capture register and the
+//!      stable level start high.
+//!    - The update runs before the bus operation itself, so a TIMINT read
+//!      returns a flag raised by that very update and then clears it. A
+//!      port write's new level is only captured by a later update.
+//!
+//!    The generic model instead compares on the pin change itself with a
+//!    single previous-level sample \[4]. MOS warns that the flag may also
+//!    be set by changing the active-transition polarity, and recommends
+//!    clearing the flag before enabling PA7 interrupting (official \[1]
+//!    p. 7) — under the rule above a polarity change can expose a sampled
+//!    transition that has not propagated yet. The hardware sampling latency
+//!    behind this model is U-1432.
 //! 12. **Power-on state.** The console's reset switch is not this chip's
 //!    reset (behaviour 4); the state below is the power-on state, and the
-//!    composition applies it once at power-on. Defined parts: both DDRs and
-//!    both output latches are zero, both flags are clear, the edge polarity
-//!    is negative (the chip's RES sets exactly this much: interrupts
-//!    disabled, negative edge armed — official \[1]\[5], consensus
-//!    \[2]\[4]), and the timer starts at the ÷1024 prescaler with a fresh
-//!    phase (consensus \[2]\[3]). Undefined parts, recorded as such and
-//!    seeded by the session (plan D10): the 128 RAM cells and the timer
-//!    counter's initial value, which no reference settles for hardware
-//!    (U-1430). Implementations of the references zero the RAM or take a
-//!    randomised value at power-on and seed the counter likewise \[2]\[3];
-//!    the composition instead derives both from its durable seed, never from
-//!    wall-clock time.
+//!    composition applies it once at power-on. What RES is documented to do
+//!    (official \[1] p. 6): zero all four I/O registers (both DDRs and both
+//!    output latches, so every peripheral bus acts as an input), disable the
+//!    interrupt capability, and arm the negative PA7 edge (p. 7); RES must
+//!    be held low for at least one clock. MOS also warns the PA7 flag may be
+//!    set by a negative transition *during* reset, so a clear PA7 flag after
+//!    RES is not a documented guarantee (official \[1] pp. 7, 10). The
+//!    remaining initial state is the emulators' choice, contracted here
+//!    from the reference (single-source (Stella)): both flags clear, timer
+//!    flag included, and the timer at ÷1024 with a fresh phase whose first
+//!    decrement lands 1024 CPU cycles after the power-on cycle origin
+//!    \[2]; Gopher2600 likewise starts at ÷1024 with the budget full \[3].
+//!    Undefined parts, recorded as such and seeded by the session (plan
+//!    D10): the 128 RAM cells and the timer counter's initial value, which
+//!    no reference settles for hardware (U-1430). The references zero the
+//!    RAM or take a randomised value at power-on and seed the counter
+//!    likewise \[2]\[3]; the composition instead derives both from its
+//!    durable seed, never from wall-clock time.
 //!
 //! # Known unknowns
 //!
@@ -245,19 +311,28 @@
 //!
 //! # References
 //!
-//! 1. MOS Technology, [6532 RIOT datasheet](http://retro.hansotten.nl/uploads/riot653x/mos_6532_riot.pdf),
-//!    Interval Timer, Interrupt Flag Register and PA7 sections (official).
+//! 1. MOS Technology, [6532 RIOT datasheet](http://retro.hansotten.nl/uploads/riot653x/mos_6532_riot.pdf)
+//!    (official): p. 6 Interface Signal Description (RES, IRQ pin), p. 7
+//!    Internal Organization (port reads, PA7 edge control), pp. 8–9 Interval
+//!    Timer and Interrupt Flag Register, p. 10 Addressing and Table 1
+//!    (address decode).
 //! 2. Stella contributors, [Stella at d3b63f66](https://github.com/stella-emu/stella/tree/d3b63f664e7a9ea77f19bd7d568ac2fef88d0137) —
-//!    the reference emulator for the 2600 (D1); `src/emucore/M6532.cxx:142-188,191-215,217-365,367-396`,
-//!    `M6532.hxx:254-318`, `Switches.cxx:59-145` (SWCHB bits).
+//!    the reference emulator for the 2600 (D1); `src/emucore/M6532.cxx:47-77`
+//!    (power-on), `:106-140` (PA7 sampling), `:142-188,191-215,217-365,367-396`,
+//!    `M6532.hxx:254-318`, `Switches.cxx:24-145` (SWCHB bits, TV-type polarity).
 //! 3. JetSetIlly, [Gopher2600 at ad4c8d52](https://github.com/JetSetIlly/Gopher2600/tree/ad4c8d52bc797dff10d2a2c8e95a0de679235fa2) —
 //!    `hardware/riot/timer/timer.go:26-261`, `hardware/riot/ports/ports.go:326-598`,
 //!    `hardware/memory/memorymap/memorymap.go:90-151`, `hardware/memory/cpubus/cpubus.go:168-193`.
 //! 4. MAME contributors, [MAME at c94e98df](https://github.com/mamedev/mame/tree/c94e98df8fa5e863db1cd7eca379200a96936d6a) —
 //!    generic 6532 device `src/devices/machine/mos6530.cpp:44-76,138-188,195-348,394-594`
 //!    and 2600 board wiring `src/mame/atari/a2600.cpp:267-268,349-387,514-560,624-629`.
-//! 5. Rockwell, [R6532 RIOT datasheet](http://retro.hansotten.nl/uploads/riot653x/Rockwell%20R6532%20RAM%20IO%20Internal%20Timer%20Device%20(RIOT).pdf),
-//!    register addressing table and PA7 section (official, second vendor).
+//! 5. Rockwell, [R6532 RIOT datasheet](http://retro.hansotten.nl/uploads/riot653x/Rockwell%20R6532%20RAM%20IO%20Internal%20Timer%20Device%20(RIOT).pdf)
+//!    (official, second vendor): Table 2 Register Addressing (A3/A1 IRQ-enable
+//!    addressing) and the PA7/RES paragraphs.
+//! 6. Atari, [Stella Programmer's Guide](http://atarihq.com/danb/files/stella.pdf)
+//!    §4.1 Port B — Console Switches (bit meanings and polarities) and the
+//!    SECAM conversions note (colour/B&W switch hardwired as black & white)
+//!    (official board wiring).
 //!
 //! [U-1430]: archived source
 //! [U-1431]: archived source
