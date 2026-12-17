@@ -499,6 +499,70 @@ impl Default for Cpu {
     }
 }
 impl Cpu {
+    /// Start reset-vector acquisition after the board has held RESET.
+    #[must_use]
+    pub fn power_on(release: u64, gear: u8) -> Self {
+        let mut cpu = Self::default();
+        cpu.0.time = release;
+        cpu.0.anchor = release;
+        cpu.set_gear(gear);
+        cpu.reset();
+        cpu
+    }
+
+    /// Next finite phase, excluding DMA and the board's asynchronous wake.
+    #[must_use]
+    pub fn next_phase(&self) -> Option<u64> {
+        let s = &self.0;
+        match s.boundary {
+            Boundary::Gated | Boundary::Dma => None,
+            Boundary::AfterDma | Boundary::Restart => Some(s.resume_at),
+            Boundary::Running => Some(match s.cycle.position {
+                Position::InCycle if s.cycle.sample_due => s.sample_edge(),
+                Position::InCycle | Position::Finish | Position::Commit => s.cycle.end,
+                _ => s.time,
+            }),
+        }
+    }
+
+    /// Instruction origin, independent of fetch lookahead.
+    #[must_use]
+    pub fn instruction_address(&self) -> u32 {
+        self.0.decode.start & 0xff_ffff
+    }
+
+    /// An issued request awaiting its first grant.
+    #[must_use]
+    pub fn starting(&self) -> Option<Request> {
+        let c = self.0.cycle;
+        (c.position == Position::Start && c.req.kind != Kind::Idle).then_some(c.req)
+    }
+
+    /// Board receipt expected at an exclusive cut.
+    #[must_use]
+    pub fn outstanding(&self) -> Option<(Request, u64)> {
+        let c = self.0.cycle;
+        (!c.inline && matches!(c.position, Position::InCycle | Position::Finish))
+            .then_some((c.req, c.end))
+    }
+
+    /// Seal all generated continuation families, including prefix and entry paths.
+    #[must_use]
+    pub fn continuation_digest() -> u64 {
+        use top_state::xxh64;
+        let mut hash = xxh64(0, &tables::BEHAVIOUR_REV.to_le_bytes());
+        for p in &tables::PREFIXES {
+            hash = xxh64(hash, &p.digest.to_le_bytes());
+        }
+        for (_, digest) in &tables::ENTRIES {
+            hash = xxh64(hash, &digest.to_le_bytes());
+        }
+        for (id, digest) in &tables::DIGESTS {
+            hash = xxh64(xxh64(hash, &id.to_le_bytes()), &digest.to_le_bytes());
+        }
+        hash
+    }
+
     #[must_use]
     pub fn new(mut regs: Registers) -> Self {
         regs.set_sr(regs.sr);

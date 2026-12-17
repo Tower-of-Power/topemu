@@ -876,3 +876,20 @@ impl Stateful for Mcu {
     fn blocks<F: FnMut(&MemBlock)>(&self, _: F) {}
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, _: F) {}
 }
+
+impl Mcu {
+    pub(super) fn reset_at(now: u64) -> Self {
+        Self {
+            now,
+            ..Self::default()
+        }
+    }
+    pub(super) fn sample_before(&mut self, mut prior: Self) -> Offer {
+        let offer = prior.sample();
+        self.irq.sampled_channel = prior.irq.sampled_channel;
+        offer
+    }
+    pub(super) fn valid_at(&self, cut: u64) -> bool {
+        self.now == cut.saturating_sub(1)
+    }
+}
