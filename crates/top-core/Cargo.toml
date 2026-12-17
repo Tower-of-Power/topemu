@@ -28,6 +28,7 @@ psg-coverage = ["top-psg/path-coverage"]
 
 [dependencies]
 top-6502 = { path = "../top-6502" }
+top-arm = { path = "../top-arm" }
 top-riot = { path = "../top-riot" }
 top-tia = { path = "../top-tia" }
 top-m92 = { path = "../top-m92" }

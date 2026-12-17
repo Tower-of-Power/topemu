@@ -7,8 +7,11 @@ use top_state::{MemBlock, MemClass, MemId, Pod, file::PowerOn};
 
 use super::{Bank, BankWindow, Cartridge, Hotspot, MapperError, Scheme};
 
+mod arm;
 mod dpc;
 mod tier2;
+
+pub use arm::{ArmDebug, ArmExit};
 
 const HOTSPOT_CAPACITY: usize = 64;
 
@@ -50,6 +53,9 @@ pub struct Latches {
     /// DPC fetchers, music oscillator and random-number generator.
     #[id(12)]
     pub(super) dpc: dpc::Dpc,
+    /// DPC+, CDF, CDFJ and CDFJ+: music, registers, ARM time and the stall.
+    #[id(13)]
+    pub(super) arm: arm::ArmState,
 }
 
 const RAM_SEGMENT: u16 = 0x100;
@@ -79,6 +85,7 @@ impl Latches {
             last_addr: 0,
             last_data: 0,
             dpc: dpc::Dpc::ABSENT,
+            arm: arm::ArmState::ABSENT,
         }
     }
 
@@ -87,6 +94,24 @@ impl Latches {
         let games = scheme.multicart_games().unwrap_or(1);
         if !self.dpc.valid(scheme == Scheme::Dpc) {
             return false;
+        }
+        let family = arm::class(scheme);
+        if !self.arm.valid(family) {
+            return false;
+        }
+        if family.is_some() {
+            return u16::from(self.rom[0]) < banks
+                && self.rom[1..] == [0, 0]
+                && self.high_ram == 0
+                && !self.fe_armed
+                && self.seg == [0; 4]
+                && self.staged == 0
+                && self.flags == 0
+                && self.game == 0
+                && self.stamp == 0
+                && self.mark == 0
+                && self.last_addr == 0
+                && self.last_data == 0;
         }
         if let Some(ok) = self.valid_tier2(scheme, banks) {
             return ok
@@ -166,6 +191,8 @@ pub struct Mapper {
     dpc_now: (u64, u64),
     pub(in crate::a2600) ram: Option<MemBlock>,
     hotspots: Option<VecDeque<Hotspot>>,
+    /// DPC+, CDF, CDFJ and CDFJ+: the family and the cycle in progress.
+    arm: Option<arm::Board>,
 }
 
 impl Mapper {
@@ -222,11 +249,15 @@ impl Mapper {
             rom = slice_of(&whole, game, slice);
             image = Some(whole);
         }
+        let family = arm::Family::of(scheme, &rom);
         let (ram_len, ram_banks) = ram_geometry(scheme, &rom);
         let ram = (ram_len != 0)
             .then(|| MemBlock::new(MemId { path, key: 1 }, MemClass::Volatile, ram_len));
         let rom = Self::normalize(scheme, rom);
-        let mut rom = rom;
+        let mut rom = match family {
+            Some(family) => Self::arm_normalize(family, rom),
+            None => rom,
+        };
         let cv_ram_image = (scheme == Scheme::Cv && rom.len() == 4096).then(|| rom[..1024].into());
         match (scheme, rom.len()) {
             (Scheme::Rom2K, 4096) => rom = rom[..2048].into(),
@@ -254,9 +285,11 @@ impl Mapper {
             dpc_now: (0, 0),
             ram,
             hotspots: None,
+            arm: family.map(arm::Board::new),
         };
         let last = mapper.last_bank();
         let mut rom_latches = match scheme {
+            _ if mapper.arm.is_some() => [family.map_or(0, arm::Family::start_bank), 0, 0],
             Scheme::E0 => [4, 5, 6],
             Scheme::F8 | Scheme::F8Sc | Scheme::Dpc | Scheme::Ef | Scheme::Bf => [1, 0, 0],
             Scheme::Fa | Scheme::EfSc | Scheme::Df | Scheme::DfSc | Scheme::BfSc | Scheme::F0 => {
@@ -266,7 +299,10 @@ impl Mapper {
             Scheme::Cm => [3, 0, 0],
             _ => [0; 3],
         };
-        if vary_banks && !matches!(scheme, Scheme::ThreeEPlus | Scheme::S4A50) {
+        if vary_banks
+            && mapper.arm.is_none()
+            && !matches!(scheme, Scheme::ThreeEPlus | Scheme::S4A50)
+        {
             let windows = if scheme == Scheme::E0 { 3 } else { 1 };
             let count = mapper.bank_count();
             for (i, bank) in rom_latches[..windows].iter_mut().enumerate() {
@@ -277,6 +313,9 @@ impl Mapper {
             }
         }
         mapper.latches.rom = rom_latches;
+        if let Some(family) = family {
+            mapper.latches.arm = arm::ArmState::cold(family);
+        }
         if scheme == Scheme::Dpc {
             mapper.latches.dpc = dpc::Dpc::COLD;
         }
@@ -302,7 +341,12 @@ impl Mapper {
     }
 
     fn reset(&mut self, power: PowerOn) {
-        self.restore(self.boot_latches);
+        let boot = self.boot_latches;
+        self.restore(&boot);
+        if let Some(board) = self.arm {
+            self.arm_init_sram(board.family);
+            return;
+        }
         if let Some(ram) = &mut self.ram {
             if let Some(image) = &self.cv_ram_image {
                 assert!(ram.write(0, image));
@@ -316,6 +360,9 @@ impl Mapper {
     }
 
     pub(in crate::a2600) fn bank_count(&self) -> u16 {
+        if let Some(board) = self.arm {
+            return board.family.banks();
+        }
         let size = match self.scheme {
             Scheme::Rom2K | Scheme::Cv => return 1,
             Scheme::E0 | Scheme::ThreeEPlus | Scheme::Wd | Scheme::WdSw => 1024,
@@ -353,11 +400,11 @@ impl Mapper {
         }
     }
 
-    pub(in crate::a2600) fn restore(&mut self, latches: Latches) {
+    pub(in crate::a2600) fn restore(&mut self, latches: &Latches) {
         if latches.game != self.mounted {
             self.mount(latches.game);
         }
-        self.latches = latches;
+        self.latches = *latches;
         if let Some(log) = self.hotspots.as_mut() {
             log.clear();
         }
@@ -443,7 +490,7 @@ impl Mapper {
             | Scheme::BfSc => 0x1100,
             Scheme::Fa | Scheme::Fa2 => 0x1200,
             // The chip's registers take $1000–107F.
-            Scheme::Dpc => 0x1080,
+            Scheme::Dpc | Scheme::DpcPlus => 0x1080,
             _ => 0x1000,
         }
     }
@@ -540,9 +587,10 @@ fn ram_geometry(scheme: Scheme, rom: &[u8]) -> (usize, u16) {
         | Scheme::BfSc => (128, 0),
         Scheme::Fa | Scheme::Fa2 => (256, 0),
         Scheme::Wd | Scheme::WdSw => (64, 0),
-        Scheme::S4A50 => (32 * 1024, 0),
+        Scheme::S4A50 | Scheme::CdfJPlus => (32 * 1024, 0),
         Scheme::Cv => (1024, 0),
         Scheme::E7 | Scheme::Cm => (2048, 0),
+        Scheme::DpcPlus | Scheme::Cdf | Scheme::CdfJ => (8 * 1024, 0),
         Scheme::ThreeE => (32 * 1024, 32),
         // One plus the byte six bytes from the end, 1 KiB per bank.
         Scheme::ThreeEx => {
@@ -616,6 +664,10 @@ const fn ram_window(start: u16, end: u16, bank: u8) -> BankWindow {
 
 impl Cartridge for Mapper {
     fn address(&mut self, cycle: Proposal) {
+        if self.arm.is_some() {
+            self.arm_address(cycle);
+            return;
+        }
         self.tier2_address(cycle);
         let addr = cycle.pin_address;
         let bank = match (self.scheme, addr) {
@@ -684,10 +736,15 @@ impl Cartridge for Mapper {
     fn clock(&mut self, at: u64, ticks_per_second: u64) {
         if self.scheme == Scheme::Dpc {
             self.dpc_time(at, ticks_per_second);
+        } else if self.arm.is_some() {
+            self.arm_time(at, ticks_per_second);
         }
     }
 
     fn read(&mut self, address: u16, residue: u8) -> u8 {
+        if self.arm.is_some() {
+            return self.arm_read(address, residue);
+        }
         if self.scheme == Scheme::Dpc {
             return self.dpc_read(address, residue);
         }
@@ -697,6 +754,9 @@ impl Cartridge for Mapper {
     fn peek(&self, address: u16, residue: u8) -> u8 {
         if address & 0x1000 == 0 {
             return residue;
+        }
+        if self.arm.is_some() {
+            return self.arm_peek(address, residue);
         }
         if self.scheme == Scheme::Dpc {
             return self.dpc_value(address, residue);
@@ -712,6 +772,10 @@ impl Cartridge for Mapper {
     }
 
     fn data(&mut self, cycle: Proposal, byte: u8) {
+        if self.arm.is_some() {
+            self.arm_data(cycle, byte);
+            return;
+        }
         let writing = matches!(cycle.direction, Direction::Write(_));
         match self.ram_port(cycle.pin_address) {
             Some(Port::Write(offset)) => assert!(
@@ -763,7 +827,7 @@ impl Cartridge for Mapper {
         let start = self.linear_rom_start();
         let low = self.latches.rom[0];
         let last = self.last_bank();
-        if self.tier2_banks(&mut visit) {
+        if self.arm_banks(&mut visit) || self.tier2_banks(&mut visit) {
             return windows;
         }
         match self.scheme {

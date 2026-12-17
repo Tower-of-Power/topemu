@@ -765,7 +765,7 @@ fn a2600_catalogue_boot_milestone() {
 fn a2600_mapper_file_layout() {
     assert_eq!(
         top_state::file::layout::<cart::Latches>(),
-        0xda38_9b39_e4cd_e986
+        0xb05c_8778_38cb_4358
     );
 }
 
