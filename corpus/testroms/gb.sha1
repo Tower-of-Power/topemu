@@ -1,5 +1,5 @@
 # Paths are relative to $TOP_CORPUS_DIR/testroms/gb/game-boy-test-roms-v7.0. See corpus/README.md ("Game Boy and Game Boy Color test suites").
-# Bundle: https://github.com/c-sp/gameboy-test-roms/releases/tag/v7.0 (tag commit 791133bec9a99e3b593aba3649ab11050dd863c4)
+# Bundle: https://github.com/c-sp/gameboy-test-roms/releases/tag/v7.0 (tag v7.0, commit 8e1f6d7f3a1d8683f11fdf23008d1b1b26e51b52)
 # Archive game-boy-test-roms-v7.0.zip SHA-256: b9a9d7a1075aa35a3d07c07c34974048672d8520dca9e07a50178f5860c3832c
 # Archive game-boy-test-roms-v7.0.zip SHA-1:   6d8ddb9f96bafb8c83a09edb91d3f182271905ac
 # Extract the archive into that directory. Every extracted file is listed (SHA-1).

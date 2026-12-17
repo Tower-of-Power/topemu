@@ -33,7 +33,7 @@ if installed; then
     exit 0
 fi
 
-for need in cmake c++ bison flex pkg-config curl tar sha256sum; do
+for need in cmake make c++ bison flex pkg-config curl tar sha256sum; do
     command -v "$need" >/dev/null || { echo "missing build requirement: $need" >&2; exit 1; }
 done
 pkg-config --exists libpng || { echo "missing build requirement: libpng development files" >&2; exit 1; }

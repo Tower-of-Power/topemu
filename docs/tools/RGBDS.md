@@ -32,8 +32,8 @@ tools/build-rgbds.sh [prefix]
 The script downloads the release archive, checks the SHA-256 above, builds with
 CMake in a throwaway directory under `$TOP_SCRATCH` (default
 `~/.cache/topemu-scratch`), installs, and removes the build tree. It needs
-CMake, a C++ compiler, bison, flex, pkg-config, libpng development files, curl,
-tar and coreutils. The default prefix is `$TOP_GB_RGBDS` or
+CMake, make, a C++ compiler, bison, flex, pkg-config, libpng development files, curl,
+tar and coreutils (make is needed by CMake's default generator). `RGBDS_JOBS` sets the build parallelism (default 4). The default prefix is `$TOP_GB_RGBDS` or
 `~/.local/opt/top-rgbds-1.0.4`. The script is idempotent: it exits at once if
 the prefix already holds all four programs at the pinned version. The prefix
 keeps the upstream `LICENSE` and a `PIN` file with the tag and commit under
