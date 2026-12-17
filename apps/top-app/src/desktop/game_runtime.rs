@@ -391,13 +391,19 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.notify(SAVE_NEEDS_PICTURE.into(), 6.);
             return Ok(());
         }
+        // Two quick presses must not both read the same stale status.
+        let pausing = command == ShellCommand::TogglePause
+            && self.game.as_ref().is_some_and(|game| !game.paused());
+        if pausing {
+            // A pause by hand is the player's, never the notice's.
+            self.guest_pause_taken();
+        }
         let Some(game) = &mut self.game else {
             return Ok(());
         };
         let (command, pending) = match command {
             ShellCommand::Screenshot => return self.save_screenshot(),
-            // Two quick presses must not both read the same stale status.
-            ShellCommand::TogglePause if !game.paused() => (
+            ShellCommand::TogglePause if pausing => (
                 Command::UserPause,
                 Some(Pending::Debug(debugger::Command::Pause)),
             ),
@@ -557,11 +563,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             debugger::Command::Step(unit) => Command::Step(*unit),
         };
         let tag = match &action {
-            debugger::Command::Continue => game.send_pause(command, false)?,
-            // A step ends paused, at its stop.
-            debugger::Command::Pause | debugger::Command::Step(_) => {
-                game.send_pause(command, true)?
+            // The core resumes when it admits a step and pauses again at its
+            // stop, so a press before the stop pauses, as it would after.
+            debugger::Command::Continue | debugger::Command::Step(_) => {
+                game.send_pause(command, false)?
             }
+            debugger::Command::Pause => game.send_pause(command, true)?,
             _ => game.core.send(command)?,
         };
         game.pending.insert(tag, Pending::Debug(action));

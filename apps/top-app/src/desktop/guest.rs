@@ -38,6 +38,9 @@ pub(super) struct Queue {
     game: Option<GameId>,
     pub waiting: VecDeque<GuestCard>,
     hold: Hold,
+    /// Whether the game was paused, as far as the desktop knew, when the
+    /// notice asked for its pause: the state a release returns to.
+    paused_before: bool,
     /// The last card closed before the pause was acknowledged.
     release_on_reply: bool,
 }
@@ -74,6 +77,7 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> super::Desktop<I> {
         // the reply must not resume the game behind it.
         self.guest.release_on_reply = false;
         if self.guest.hold == Hold::None {
+            self.guest.paused_before = game.paused();
             match game.send_pause(Command::NoticePause, true) {
                 Ok(tag) => self.guest.hold = Hold::Asked(tag),
                 Err(error) => self.report(error),
@@ -101,8 +105,15 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> super::Desktop<I> {
             self.shell.show_guest_diagnostic(game.id, card);
             return;
         }
-        if matches!(self.guest.hold, Hold::Asked(_)) {
+        if let Hold::Asked(tag) = self.guest.hold {
             self.guest.release_on_reply = true;
+            // The reply now releases the pause it made, so the game goes back
+            // to where it was before the notice.
+            if let Some(game) = &mut self.game
+                && game.pause_intent == Some((tag, true))
+            {
+                game.pause_intent = Some((tag, self.guest.paused_before));
+            }
         } else {
             self.guest_release();
         }

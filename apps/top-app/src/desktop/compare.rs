@@ -466,23 +466,24 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
         let focus = (sync || active == Screen::Two, active == Screen::Two);
         let (options, audio, input_gate) = self.start_options(&staged, focus);
-        let core = match staged
-            .spawn(self.clock.clone(), options)
-            .and_then(|mut core| {
-                core.send(Command::Resume).map_err(|e| staged.refusal(&e))?;
-                Ok(core)
-            }) {
-            Ok(core) => core,
-            Err(refusal) => {
-                // Screen 1 takes the controllers again if screen 2 had them.
-                self.apply_compare_focus();
-                self.refuse_compare(
-                    source,
-                    vec![refusal.problem.summary, refusal.problem.detail],
-                );
-                return;
-            }
-        };
+        let (core, launch_resume) =
+            match staged
+                .spawn(self.clock.clone(), options)
+                .and_then(|mut core| {
+                    let resume = core.send(Command::Resume).map_err(|e| staged.refusal(&e))?;
+                    Ok((core, resume))
+                }) {
+                Ok(started) => started,
+                Err(refusal) => {
+                    // Screen 1 takes the controllers again if screen 2 had them.
+                    self.apply_compare_focus();
+                    self.refuse_compare(
+                        source,
+                        vec![refusal.problem.summary, refusal.problem.detail],
+                    );
+                    return;
+                }
+            };
         let media = (
             super::game_switch::staged_disc(&staged),
             super::game_switch::staged_mdplus(&staged),
@@ -500,6 +501,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 None,
             ),
         );
+        // The launch Resume is still on its way to the new core.
+        running.pause_intent = Some((launch_resume, false));
         drop(running.load_wait.take());
         running.load_trace.finish("compare");
         for number in 1..=10 {
@@ -617,6 +620,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             return;
         };
         let running = &mut compare.running;
+        if let Event::Command { tag, .. } = &event
+            && running.pause_intent.is_some_and(|(sent, _)| sent == *tag)
+        {
+            // The core has taken the newest pause or resume; its status rules.
+            running.pause_intent = None;
+        }
         let message = match event {
             Event::Command { tag, result } => match (running.pending.remove(&tag), result) {
                 (Some(Pending::Save(slot)), Ok(Reply::State(bytes))) => {
@@ -688,8 +697,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 let Some(compare) = &mut self.compare else {
                     return Ok(());
                 };
-                if compare.running.core.runtime.status().paused {
-                    compare.running.core.send(Command::Resume)?;
+                if compare.running.paused() {
+                    compare.running.send_pause(Command::Resume, false)?;
                 }
                 return Ok(());
             }
@@ -743,11 +752,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             CompareCommand::ChangeGame => self.choose_compare_game(window)?,
             CompareCommand::Leave => self.leave_compare()?,
             CompareCommand::StepAhead(Screen::One) => {
-                if self
-                    .game
-                    .as_ref()
-                    .is_some_and(|game| !game.core.runtime.status().paused)
-                {
+                if self.game.as_ref().is_some_and(|game| !game.paused()) {
                     self.game_command(ShellCommand::TogglePause)?;
                 }
                 self.game_command(ShellCommand::AdvanceFrame)?;
@@ -783,17 +788,19 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         };
         let running = &mut compare.running;
         let status = running.core.runtime.status();
+        // Quick presses read the newest in-flight intent, not stale status.
+        let paused = running.paused();
         match command {
             CompareCommand::TogglePause(_) => {
-                running.core.send(if status.paused {
-                    Command::Resume
+                if paused {
+                    running.send_pause(Command::Resume, false)?;
                 } else {
-                    Command::UserPause
-                })?;
+                    running.send_pause(Command::UserPause, true)?;
+                }
             }
             CompareCommand::StepAhead(_) => {
-                if !status.paused {
-                    running.core.send(Command::UserPause)?;
+                if !paused {
+                    running.send_pause(Command::UserPause, true)?;
                 }
                 running.core.send(Command::RunField)?;
             }

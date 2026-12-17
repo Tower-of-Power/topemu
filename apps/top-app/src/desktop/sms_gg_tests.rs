@@ -1032,6 +1032,8 @@ fn gg_link_desktop_runs_both_pads_crops_focus_reset_and_resume() {
     send.send(Ok(Some(b))).unwrap();
     app.poll_choices();
     let save_b = save_a.with_file_name(format!("gg-{}-sega-32k-link-b.srm", game_key(&cart_b)));
+    // Take the launch Resume's reply before `command` drains it unseen.
+    sms_drain(&mut app);
     let running = game(&mut app);
     assert!(running.linked);
     assert_eq!(running.title, "Red patch");

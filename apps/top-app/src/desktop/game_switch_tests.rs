@@ -267,9 +267,13 @@ fn a_new_board_is_checked_against_the_save_on_disk() {
 /// returned sender is dropped or sent to, as a busy core would be.
 fn block(app: &mut Desktop) -> mpsc::Sender<()> {
     let (gate, wait) = mpsc::channel::<()>();
+    let (entered, held) = mpsc::channel::<()>();
     let _ = game(app).core.runtime.inspect(move |_, _| {
+        let _ = entered.send(());
         let _ = wait.recv();
     });
+    held.recv_timeout(Duration::from_secs(20))
+        .expect("the core reaches the inspection");
     gate
 }
 
@@ -300,6 +304,8 @@ fn a_failed_switch_keeps_the_players_last_command() {
         let first = write(&scratch.0, "first.bin", &counter(b'A'));
         let second = write(&scratch.0, "second.bin", &counter(b'B'));
         app.open(&first).unwrap();
+        // Take the launch Resume's reply before `command` drains it unseen.
+        pump(&mut app);
         let id = game(&mut app).id;
         if paused_first {
             command(&mut game(&mut app).core, Command::Pause);
@@ -352,6 +358,8 @@ fn two_quick_pause_presses_restore_the_starting_state() {
         let mut app = desktop(&scratch.0.join("config"));
         let rom = write(&scratch.0, "game.bin", &counter(b'T'));
         app.open(&rom).unwrap();
+        // Take the launch Resume's reply before `command` drains it unseen.
+        pump(&mut app);
         if paused_first {
             command(&mut game(&mut app).core, Command::Pause);
         } else {

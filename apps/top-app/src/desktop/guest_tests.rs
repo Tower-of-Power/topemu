@@ -106,3 +106,30 @@ fn a_card_that_arrives_before_the_pause_reply_keeps_the_pause() {
     assert!(!paused(&mut app));
     app.close().unwrap();
 }
+
+/// Issue 208 review: the card closes before the runtime answers its
+/// `NoticePause`, and the player presses Pause straight away. The press
+/// pauses the running game; the notice's reply must not resume it.
+#[test]
+fn a_pause_press_after_an_early_card_close_keeps_the_game_paused() {
+    use top_host_api::guest::GuestDiagnosticKind as Kind;
+    let scratch = Scratch::new("desktop-guest-toggle");
+    let mut app = desktop(&scratch.0.join("config"));
+    let rom = write(&scratch.0, "game.bin", &counter(b'P'));
+    app.open(&rom).unwrap();
+    pump(&mut app);
+    wait_for("the game to run", || !paused(&mut app));
+    let gate = block(&mut app);
+    app.event(guest(Kind::X32RvWindowFetch, 0x88_020a));
+    app.shell.clear_guest_diagnostic();
+    app.guest_closed();
+    assert!(!game(&mut app).paused(), "the release returns to running");
+    app.game_command(ShellCommand::TogglePause).unwrap();
+    assert!(game(&mut app).paused(), "the press pauses");
+    gate.send(()).unwrap();
+    pump(&mut app);
+    pump(&mut app);
+    assert!(paused(&mut app), "the player's pause holds");
+    assert_eq!(game(&mut app).pause_intent, None);
+    app.close().unwrap();
+}
