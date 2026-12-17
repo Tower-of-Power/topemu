@@ -827,3 +827,58 @@
 //! [gopher]: https://github.com/JetSetIlly/Gopher2600/tree/ad4c8d52bc797dff10d2a2c8e95a0de679235fa2
 //! [mame]: https://github.com/mamedev/mame/tree/c94e98df8fa5e863db1cd7eca379200a96936d6a
 //! [plan]: https://plans.paulo.dev/p/m-a26-atari-2600-bb8cffbe
+
+use alloc::boxed::Box;
+use top_6502::Proposal;
+
+/// Two-phase observation of a single physical bus transfer. The proposal's
+/// pin address is the connector address and direction and kind are metadata.
+pub trait Cartridge {
+    fn address(&mut self, _cycle: Proposal) {}
+
+    /// Polled only for reads with A12 high after address observation.
+    fn read(&mut self, address: u16, residue: u8) -> u8;
+
+    /// Called once with the resolved bus byte, also for A12-low cycles.
+    fn data(&mut self, _cycle: Proposal, _byte: u8) {}
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Scheme {
+    Rom2K,
+    Rom4K,
+}
+
+pub(super) struct Flat(Box<[u8]>);
+
+impl Flat {
+    pub(super) fn new(scheme: Scheme, mut rom: Box<[u8]>) -> Option<Self> {
+        match (scheme, rom.len()) {
+            (Scheme::Rom2K, 1..=2048) if !rom.len().is_power_of_two() => {
+                let mut padded = rom.into_vec();
+                padded.resize(padded.len().next_power_of_two(), 0);
+                rom = padded.into_boxed_slice();
+            }
+            (Scheme::Rom2K, 1..=2048) | (Scheme::Rom4K, 4096) => (),
+            (Scheme::Rom2K, 4096) | (Scheme::Rom4K, 8192) => {
+                let (low, high) = rom.split_at(rom.len() / 2);
+                if low != high {
+                    return None;
+                }
+                rom = low.into();
+            }
+            _ => return None,
+        }
+        Some(Self(rom))
+    }
+
+    pub(super) fn peek(&self, address: u16) -> u8 {
+        self.0[usize::from(address & 0xfff) & (self.0.len() - 1)]
+    }
+}
+
+impl Cartridge for Flat {
+    fn read(&mut self, address: u16, _: u8) -> u8 {
+        self.peek(address)
+    }
+}

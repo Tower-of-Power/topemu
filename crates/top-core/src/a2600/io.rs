@@ -1368,3 +1368,26 @@
 //! [U-1456]: archived source
 //! [U-1457]: archived source
 //! [U-1458]: archived source
+
+use top_state::Pod;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+#[repr(u8)]
+pub enum ConsoleSwitch {
+    /// True while the momentary switch is pressed.
+    Reset = 0,
+    /// True while the momentary switch is pressed.
+    Select = 1,
+    /// True for colour.
+    Colour = 3,
+    /// True for difficulty A.
+    LeftDifficulty = 6,
+    /// True for difficulty A.
+    RightDifficulty = 7,
+}
+
+pub(super) const fn set_switch(pins: u8, switch: ConsoleSwitch, active: bool) -> u8 {
+    let high = active ^ matches!(switch, ConsoleSwitch::Reset | ConsoleSwitch::Select);
+    let mask = 1 << (switch as u8);
+    (pins & !mask) | if high { mask } else { 0 }
+}

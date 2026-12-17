@@ -9,3 +9,6 @@ description = "MOS 6532 RIOT (RAM, I/O, timer) for TopEmu"
 
 [lints]
 workspace = true
+
+[dependencies]
+top-state = { path = "../top-state" }

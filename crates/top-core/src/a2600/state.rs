@@ -1,0 +1,379 @@
+// SPDX-License-Identifier: MPL-2.0
+use top_6502::Snapshot;
+use top_state::{
+    Form, MemBlock, Pod, Put, Scratch, StateError, Stateful,
+    file::{
+        self, Directory, Error, FileMachine, Identity, IdentityField, LoadReport, MediaPolicy,
+        PowerOn, Schema, Visitor,
+    },
+};
+
+use super::{
+    A2600, CART_PATH, COLOUR_TICKS, CPU_PATH, CPU_TICKS, Config, ConsoleSwitch, Cpu, Direction,
+    DomainId, Lines, M6507, MAX_CUT, Machine, RIOT_PATH, Registers, Scheme, System, TIA_PATH, Time,
+    Timing, VideoStandard,
+};
+use crate::a2600::A2600BoardState;
+use top_tia::TimingShell;
+
+pub(super) const POLICY: &[u8] = b"A2600/6507/stock-TIA/6532/phase-v1/frame-cut-2/ports-open";
+const BOARD_CHUNK: [u8; 4] = *b"A260";
+const TIA_CHUNK: [u8; 4] = *b"TIA ";
+const RIOT_CHUNK: [u8; 4] = *b"RIOT";
+const CART_CHUNK: [u8; 4] = *b"A26C";
+const CPU_CHUNK: [u8; 4] = Cpu::<M6507>::CHUNK;
+
+#[derive(Clone, Copy, Pod)]
+struct FlatState {
+    // Both supported cartridges have a single fixed bank and no RAM.
+    #[id(1)]
+    bank: u8,
+}
+
+#[derive(Clone, Copy, Pod)]
+pub struct Scalars {
+    #[id(1)]
+    board: A2600BoardState,
+    #[id(2)]
+    cpu: Snapshot,
+    #[id(3)]
+    tia: TimingShell,
+    #[id(4)]
+    riot: top_riot::Registers,
+    #[id(5)]
+    cart: FlatState,
+}
+
+impl Machine {
+    fn medium(&self) -> file::Medium {
+        file::Medium {
+            hash: self.medium.hash,
+            len: self.medium.len,
+        }
+    }
+
+    pub(super) fn scalars(&self) -> Scalars {
+        Scalars {
+            board: self.board,
+            cpu: self.cpu.snapshot(),
+            tia: self.tia,
+            riot: self.riot.registers,
+            cart: FlatState { bank: 0 },
+        }
+    }
+}
+
+fn with_identity<T>(config: Config, medium: file::Medium, f: impl FnOnce(&Identity<'_>) -> T) -> T {
+    f(&Identity {
+        major: 0,
+        release: 1,
+        power: PowerOn {
+            seed: config.seed,
+            ..PowerOn::default()
+        },
+        fields: &[
+            IdentityField {
+                name: "composition",
+                bytes: POLICY,
+            },
+            IdentityField {
+                name: "console and cartridge configuration",
+                bytes: &config_bytes(config),
+            },
+        ],
+        manifest: &[medium],
+    })
+}
+
+pub(super) fn config_bytes(config: Config) -> [u8; 11] {
+    let console = match config.standard {
+        VideoStandard::Ntsc => 0,
+        VideoStandard::Pal => 1,
+        VideoStandard::Secam => 2,
+    };
+    let scheme = match config.scheme {
+        Scheme::Rom2K => 0,
+        Scheme::Rom4K => 1,
+    };
+    let mut bytes = [0; 11];
+    bytes[..3].copy_from_slice(&[console, scheme, config.switch_pins()]);
+    bytes[3..].copy_from_slice(&config.ticks_per_second().to_le_bytes());
+    bytes
+}
+
+impl Stateful for Machine {
+    type Scalars = Scalars;
+    type Config = Config;
+    const CHUNK: [u8; 4] = BOARD_CHUNK;
+    const VERSION: u16 = 1;
+
+    fn config(&self) -> &Config {
+        &self.config
+    }
+
+    fn save_scalars(&self, out: &mut Scalars) {
+        *out = self.scalars();
+    }
+
+    fn load_scalars(&mut self, src: &Scalars) {
+        self.board = src.board;
+        self.cpu.load_scalars(&src.cpu);
+        self.tia = src.tia;
+        self.riot.registers = src.riot;
+    }
+
+    fn describe_instances<W: Put>(w: &mut W) {
+        describe::<A2600BoardState, _>(w, [0; 4], BOARD_CHUNK);
+        describe::<Snapshot, _>(w, CPU_PATH, CPU_CHUNK);
+        describe::<TimingShell, _>(w, TIA_PATH, TIA_CHUNK);
+        describe::<top_riot::Registers, _>(w, RIOT_PATH, RIOT_CHUNK);
+        describe::<FlatState, _>(w, CART_PATH, CART_CHUNK);
+    }
+
+    fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &Scalars, mut f: F) {
+        hash(&mut f, [0; 4], BOARD_CHUNK, &s.board);
+        hash(&mut f, CPU_PATH, CPU_CHUNK, &s.cpu);
+        hash(&mut f, TIA_PATH, TIA_CHUNK, &s.tia);
+        hash(&mut f, RIOT_PATH, RIOT_CHUNK, &s.riot);
+        hash(&mut f, CART_PATH, CART_CHUNK, &s.cart);
+    }
+
+    fn validate(s: &Scalars, config: &Config) -> Result<(), StateError> {
+        Cpu::<M6507>::validate(&s.cpu, &())?;
+        if !s.riot.valid()
+            || !s.tia.valid()
+            || s.cart.bank != 0
+            || s.board.switch_pins & 0x34 != 0x34
+            || (config.standard == VideoStandard::Secam && s.board.switch_pins & 8 != 0)
+            || s.board.tia_write.is_some_and(|[register, _]| register >= 4)
+        {
+            return Err(StateError::InvalidScalar);
+        }
+        let mut previous = Some(0);
+        for event in s.board.events {
+            let valid = match event.at {
+                Some(tick) => previous.is_some_and(|at| tick >= at) && tick < MAX_CUT,
+                None => event.switch == ConsoleSwitch::Reset && !event.active,
+            };
+            if !valid {
+                return Err(StateError::InvalidScalar);
+            }
+            previous = event.at;
+        }
+        Ok(())
+    }
+
+    fn validate_cut(s: &Scalars, config: &Config, cut: Time) -> Result<(), StateError> {
+        Self::validate(s, config)?;
+        let at = cut.edge;
+        if cut.domain != DomainId::Md
+            || at > MAX_CUT
+            || u64::from(s.tia.h()) % 3 != (at / COLOUR_TICKS) % 3
+            || s.board.events[0].at.is_some_and(|tick| tick < at)
+            || s.tia.boundary().is_some_and(|b| {
+                b.at > at || b.at % CPU_TICKS != 0 || b.sequence > b.at / CPU_TICKS
+            })
+        {
+            return Err(StateError::InvalidScalar);
+        }
+        validate_bus(s, at)
+    }
+
+    fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
+        f(&self.riot.ram);
+    }
+
+    fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
+        f(&mut self.riot.ram);
+    }
+}
+
+fn describe<T: Pod, W: Put>(w: &mut W, path: [u8; 4], tag: [u8; 4]) {
+    w.put(&path);
+    w.put(&tag);
+    1_u16.put(w);
+    T::describe(w);
+}
+
+fn hash<T: Pod>(f: &mut impl FnMut([u8; 4], [u8; 4], u64), path: [u8; 4], tag: [u8; 4], value: &T) {
+    f(path, tag, top_state::scalar_hash(path, tag, value));
+}
+
+fn validate_bus(s: &Scalars, at: u64) -> Result<(), StateError> {
+    let mut cpu = Cpu::<M6507>::new(Registers::ZERO);
+    cpu.load_scalars(&s.cpu);
+    let Some((cycle, grant, timing)) = cpu.in_flight() else {
+        let held = cpu.proposal().is_some_and(|request| request.hold_eligible)
+            && cpu.was_held()
+            && (s.tia.held() || (at % CPU_TICKS == 0 && s.tia.h() == 0));
+        return if s.board.tia_write.is_none()
+            && match s.board.requested_at {
+                Some(request) => held && request < at && request % CPU_TICKS == 0,
+                None => at == 0 && cpu.proposal().is_some() && !cpu.was_held(),
+            } {
+            Ok(())
+        } else {
+            Err(StateError::InvalidScalar)
+        };
+    };
+    let end = grant
+        .checked_add(CPU_TICKS)
+        .ok_or(StateError::InvalidScalar)?;
+    let strobe = end - 1;
+    if grant % CPU_TICKS != 0
+        || !(grant < at && at <= end)
+        || timing != Timing::timed(strobe, strobe, end)
+        || s.board
+            .requested_at
+            .is_none_or(|r| r > grant || r % CPU_TICKS != 0 || (r < grant) != cpu.was_held())
+    {
+        return Err(StateError::InvalidScalar);
+    }
+    let pending = match cycle.direction {
+        Direction::Write(data) if at == end && cycle.pin_address & 0x10bf < 4 => {
+            Some([(cycle.pin_address & 3) as u8, data])
+        }
+        _ => None,
+    };
+    if s.board.tia_write != pending {
+        return Err(StateError::InvalidScalar);
+    }
+    // Before the strobe both callbacks remain due. At completion both must
+    // already be captured. Exercise the frozen API on disposable state.
+    let ready = at == end;
+    let sample_due = cpu.sample(cycle.id, strobe, Lines::default()).is_ok();
+    let effect_due = cpu.effect(cycle.id, strobe, |_| 0).is_ok();
+    if sample_due == ready || effect_due == ready || cpu.complete(cycle.id, end).is_err() {
+        return Err(StateError::InvalidScalar);
+    }
+    Ok(())
+}
+
+impl FileMachine for Machine {
+    fn visit<V: Visitor>(s: &mut Scalars, v: &mut V) -> Result<(), Error> {
+        visit(v, [0; 4], BOARD_CHUNK, &mut s.board)?;
+        visit(v, CPU_PATH, CPU_CHUNK, &mut s.cpu)?;
+        visit(v, TIA_PATH, TIA_CHUNK, &mut s.tia)?;
+        visit(v, RIOT_PATH, RIOT_CHUNK, &mut s.riot)?;
+        visit(v, CART_PATH, CART_CHUNK, &mut s.cart)
+    }
+}
+
+fn visit<T: Pod, V: Visitor>(
+    v: &mut V,
+    path: [u8; 4],
+    tag: [u8; 4],
+    value: &mut T,
+) -> Result<(), Error> {
+    v.instance(
+        path,
+        &Schema {
+            tag,
+            version: 1,
+            previous: None,
+        },
+        value,
+    )
+}
+
+/// Reusable File staging and directory for an Atari 2600 console.
+pub struct A2600FileTools {
+    scratch: Scratch<Machine>,
+    directory: Directory,
+    bound: usize,
+}
+
+impl A2600FileTools {
+    #[must_use]
+    pub const fn size_bound(&self) -> usize {
+        self.bound
+    }
+}
+
+impl System<A2600> {
+    /// # Errors
+    /// Refuses unrepresentable state buffer sizes.
+    pub fn a2600_file_tools(&self) -> Result<A2600FileTools, Error> {
+        let mut scratch = self.state_scratch();
+        let (bound, chunks) =
+            with_identity(self.machine.sys.config, self.machine.sys.medium(), |id| {
+                file::buffer_requirements(&self.machine, id, &mut scratch)
+            })?;
+        Ok(A2600FileTools {
+            scratch,
+            directory: Directory::try_new(chunks)?,
+            bound,
+        })
+    }
+
+    /// # Errors
+    /// Refuses provisional cuts, unregistered schemas or short buffers.
+    pub fn a2600_save_file(
+        &self,
+        out: &mut [u8],
+        tools: &mut A2600FileTools,
+    ) -> Result<usize, Error> {
+        with_identity(self.machine.sys.config, self.machine.sys.medium(), |id| {
+            file::encode(&self.machine, id, out, &mut tools.scratch)
+        })
+    }
+
+    /// # Errors
+    /// Refuses incompatible or malformed images before committing state.
+    pub fn a2600_load_file(
+        &mut self,
+        bytes: &[u8],
+        tools: &mut A2600FileTools,
+    ) -> Result<LoadReport, Error> {
+        let config = self.machine.sys.config;
+        let medium = self.machine.sys.medium();
+        let report = with_identity(config, medium, |id| {
+            file::decode(
+                &mut self.machine,
+                id,
+                bytes,
+                &mut tools.scratch,
+                &mut tools.directory,
+                MediaPolicy::Require,
+            )
+        })?;
+        self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        Ok(report)
+    }
+
+    #[must_use]
+    pub const fn a2600_positional_len(&self) -> usize {
+        top_state::size_bound(&self.machine)
+    }
+
+    /// # Errors
+    /// Refuses a provisional cut or short buffer.
+    pub fn a2600_encode(
+        &self,
+        out: &mut [u8],
+        scratch: &mut Scratch<Machine>,
+    ) -> Result<(), StateError> {
+        top_state::encode(&self.machine, Form::Positional, out, scratch)
+    }
+
+    /// # Errors
+    /// Refuses incompatible or malformed images before committing state.
+    pub fn a2600_decode(
+        &mut self,
+        bytes: &[u8],
+        scratch: &mut Scratch<Machine>,
+    ) -> Result<(), StateError> {
+        if bytes.len() != self.a2600_positional_len() {
+            return Err(StateError::Layout);
+        }
+        top_state::decode_checked(
+            &mut self.machine,
+            Form::Positional,
+            bytes,
+            scratch,
+            Machine::validate_cut,
+        )?;
+        self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        Ok(())
+    }
+}

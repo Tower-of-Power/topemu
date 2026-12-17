@@ -1,9 +1,637 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Atari 2600 (VCS) family — board composition.
+//! Atari 2600 (VCS) board. The 6507, 6532 and TIA share a 13-bit bus.
 //!
-//! Placeholder for M-A26 (epic #317). The family ADR and the core cuts
-//! fill this module; the research cuts R-CART and R-IO write their
-//! specifications in `cart` and `io`.
+//! # Register map
+//!
+//! - A12 high: cartridge window, read data only.
+//! - A12 low and A7 low: TIA, A3–A0 on reads and A5–A0 on writes.
+//! - A12 low and A7 high: RIOT, A9 selecting RAM or registers.
+//!
+//! # Behaviour and quirks
+//!
+//! 1. The local Md domain uses 45 ticks per colour clock and 135 per 6507
+//!    cycle. RIOT updates before the bus strobe at g+134. A TIA write
+//!    takes effect from g+135, before arbitration. \[1]
+//! 2. At the strobe every granted cycle goes through the cartridge address
+//!    and data phases, including discarded transfers and A12-low accesses.
+//!    Held reads produce no transfer. \[1]
+//! 3. Count wraps under the outgoing VSYNC level and qualify the next fall
+//!    at the preceding strobe. The new CC and CPU completion remain pending
+//!    at the field cut. \[1]
+//!
+//! # Known unknowns
+//!
+//! See the TIA, RIOT, 6507 and cartridge specifications for hardware unknowns.
+//!
+//! # References
+//!
+//! 1. ADR-0020, Composition and clocks, One bus cycle and its ties, and
+//!    Amendment to ADR-0005 §2.1, docs/adr/0020-atari-2600-family.md:29–210.
 
-mod cart;
+pub mod cart;
+mod debugger;
 mod io;
+mod state;
+#[cfg(test)]
+mod tests;
+
+use alloc::boxed::Box;
+use core::{convert::Infallible, num::NonZeroU64};
+
+use sha2::{Digest, Sha256};
+use top_6502::{AccessKind, Cpu, Direction, Lines, M6507, Proposal, Registers, Timing};
+use top_bus::Size;
+use top_state::{MachineIdentity, Pod, Slot, StateError, Synced, file::PowerOn};
+use top_time::DomainId;
+
+use crate::{
+    Composition, CycleKind, CycleStatus, Event, Exec, Execution, Play, ProbeEvent, Reservation,
+    Resource, ResourceTable, RunOutcome, SubmitError, System, TableKind, Time,
+};
+use cart::{Cartridge, Flat};
+use top_tia::TimingShell;
+
+pub use cart::Scheme;
+pub use io::ConsoleSwitch;
+pub use state::A2600FileTools;
+pub use top_bus::av::VideoStandard;
+pub use top_tia::{FieldBoundary, FieldEnd};
+
+pub const COLOUR_TICKS: u64 = 45;
+pub const CPU_TICKS: u64 = 3 * COLOUR_TICKS;
+pub const LINE_TICKS: u64 = top_tia::LINE_CLOCKS as u64 * COLOUR_TICKS;
+pub const MAX_FIELD_TICKS: u64 = top_tia::FIELD_WRAP_LIMIT as u64 * LINE_TICKS;
+
+const HOST_SLOTS: u16 = 32;
+const MAX_CUT: u64 = u64::MAX - u64::MAX % CPU_TICKS;
+const CPU_PATH: [u8; 4] = [1, 0, 0, 0];
+const TIA_PATH: [u8; 4] = [2, 0, 0, 0];
+const RIOT_PATH: [u8; 4] = [3, 0, 0, 0];
+const CART_PATH: [u8; 4] = [4, 0, 0, 0];
+
+static TABLE: ResourceTable =
+    ResourceTable::exact::<1, { Resource::Global as usize + 1 }>(|seed| {
+        top_state::xxh64(seed, b"A2600/6507/TIA/6532 phase and field v1")
+    });
+static AUDIT: ResourceTable = ResourceTable {
+    audit: true,
+    ..TABLE
+};
+
+/// Native Atari 2600 family.
+pub enum A2600 {}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Config {
+    pub standard: VideoStandard,
+    pub scheme: Scheme,
+    pub seed: u64,
+    pub colour: bool,
+    pub left_difficulty_a: bool,
+    pub right_difficulty_a: bool,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            standard: VideoStandard::Ntsc,
+            scheme: Scheme::Rom4K,
+            seed: PowerOn::default().seed,
+            colour: true,
+            left_difficulty_a: true,
+            right_difficulty_a: true,
+        }
+    }
+}
+
+impl Config {
+    #[must_use]
+    pub const fn ticks_per_second(self) -> u64 {
+        match self.standard {
+            VideoStandard::Ntsc => 161_079_525,
+            VideoStandard::Pal => 159_610_272,
+            VideoStandard::Secam => 160_312_500,
+        }
+    }
+
+    const fn switch_pins(self) -> u8 {
+        let pins = io::set_switch(0xff, ConsoleSwitch::LeftDifficulty, self.left_difficulty_a);
+        let pins = io::set_switch(
+            pins,
+            ConsoleSwitch::RightDifficulty,
+            self.right_difficulty_a,
+        );
+        io::set_switch(
+            pins,
+            ConsoleSwitch::Colour,
+            self.colour && !matches!(self.standard, VideoStandard::Secam),
+        )
+    }
+}
+
+#[derive(Clone, Copy, Pod)]
+struct SwitchChange {
+    #[id(1)]
+    at: Option<u64>,
+    #[id(2)]
+    switch: ConsoleSwitch,
+    #[id(3)]
+    active: bool,
+}
+
+impl SwitchChange {
+    const VACANT: Self = Self {
+        at: None,
+        switch: ConsoleSwitch::Reset,
+        active: false,
+    };
+}
+
+#[derive(Clone, Copy, Pod)]
+struct A2600BoardState {
+    #[id(1)]
+    residue: u8,
+    #[id(2)]
+    switch_pins: u8,
+    #[id(3)]
+    events: [SwitchChange; HOST_SLOTS as usize],
+    #[id(4)]
+    requested_at: Option<u64>,
+    #[id(5)]
+    tia_write: Option<[u8; 2]>,
+}
+
+pub struct Machine {
+    config: Config,
+    medium: top_state::file::Medium,
+    cpu: Cpu<M6507>,
+    tia: TimingShell,
+    riot: top_riot::Riot,
+    cart: Flat,
+    board: A2600BoardState,
+}
+
+/// A normal field completion can shorten a run's horizon.
+#[derive(Debug, PartialEq, Eq)]
+pub struct FrameRun<R> {
+    pub outcome: RunOutcome<R>,
+    pub end: Option<FieldEnd>,
+}
+
+pub struct FrameWorkspace<'a> {
+    pub recovery: &'a mut Slot<Machine>,
+    pub equality: &'a mut Slot<Machine>,
+}
+
+impl Composition for A2600 {
+    type Machine = Machine;
+
+    fn table(kind: TableKind) -> &'static ResourceTable {
+        match kind {
+            TableKind::Fast | TableKind::Exact => &TABLE,
+            TableKind::Audit => &AUDIT,
+        }
+    }
+
+    fn reference_bounds(_: &Machine, from: Time, target: Time) -> Option<(u64, u64)> {
+        (from.domain == DomainId::Md
+            && target.domain == DomainId::Md
+            && from.edge <= target.edge
+            && target.edge <= MAX_CUT)
+            .then_some((from.edge, target.edge))
+    }
+
+    fn scalar_seed(m: &Machine) -> state::Scalars {
+        m.scalars()
+    }
+
+    fn run<X: Exec>(m: &mut Machine, exec: &mut Execution<'_, X>, from: u64) {
+        m.advance(exec, from, false);
+    }
+}
+
+impl System<A2600> {
+    /// Power on a console with an explicitly selected flat cartridge scheme.
+    ///
+    /// # Errors
+    /// Refuses a cartridge whose image geometry does not match the scheme.
+    pub fn a2600_power_on(
+        config: Config,
+        rom: Box<[u8]>,
+        instance: NonZeroU64,
+    ) -> Result<Self, StateError> {
+        let medium = top_state::file::Medium {
+            hash: Sha256::digest(&rom).into(),
+            len: rom.len() as u64,
+        };
+        let cart = Flat::new(config.scheme, rom).ok_or(StateError::Identity)?;
+        let power = PowerOn {
+            seed: config.seed,
+            ..PowerOn::default()
+        };
+        let byte = |field, offset| power.byte(CPU_PATH, 2, field, offset);
+        let mut cpu = Cpu::new(Registers {
+            pc: u16::from_be_bytes([byte(1, 0), byte(1, 1)]),
+            a: byte(2, 0),
+            x: byte(3, 0),
+            y: byte(4, 0),
+            s: byte(5, 0),
+            p: byte(6, 0),
+        });
+        cpu.reset(true);
+        cpu.reset(false);
+        let machine = Machine {
+            config,
+            medium,
+            cpu,
+            tia: TimingShell::COLD,
+            riot: top_riot::Riot::power_on(RIOT_PATH, power),
+            cart,
+            board: A2600BoardState {
+                residue: power.byte([0; 4], 2, 1, 0),
+                switch_pins: config.switch_pins(),
+                events: [SwitchChange::VACANT; HOST_SLOTS as usize],
+                requested_at: None,
+                tia_write: None,
+            },
+        };
+        let mut digest = Sha256::new();
+        digest.update(state::POLICY);
+        digest.update(state::config_bytes(config));
+        digest.update(config.seed.to_le_bytes());
+        digest.update(machine.medium.len.to_le_bytes());
+        digest.update(machine.medium.hash);
+        let mut fingerprint = [0; 16];
+        fingerprint.copy_from_slice(&digest.finalize()[..16]);
+        Synced::new(
+            machine,
+            instance,
+            &MachineIdentity {
+                fingerprint,
+                behaviour_epoch: 1,
+                tables: TABLE.fingerprint(),
+                continuations: &[],
+                host_event_capacity: HOST_SLOTS,
+            },
+        )
+        .map(Self::new)
+    }
+
+    #[must_use]
+    pub const fn a2600_config(&self) -> Config {
+        self.machine.sys.config
+    }
+
+    #[must_use]
+    pub const fn a2600_timing(&self) -> TimingShell {
+        self.machine.sys.tia
+    }
+
+    #[must_use]
+    pub fn a2600_registers(&self) -> Registers {
+        self.machine.sys.cpu.registers()
+    }
+
+    /// Read the current board decode without clearing RIOT flags or changing
+    /// open bus. The TIA input fixture leaves triggers released.
+    #[must_use]
+    pub fn a2600_peek(&self, address: u16) -> u8 {
+        let m = &self.machine.sys;
+        let address = address & 0x1fff;
+        match Target::decode(address) {
+            Target::Cart => m.cart.peek(address),
+            Target::Riot => m.riot.peek(address, 0xff, m.board.switch_pins),
+            Target::Tia => tia_read(address, m.board.residue),
+        }
+    }
+
+    /// Enqueue a console switch transition at an exclusive Md tick.
+    ///
+    /// # Errors
+    /// Rejects foreign or past ticks and a full input queue.
+    pub fn a2600_submit_switch(
+        &mut self,
+        at: Time,
+        switch: ConsoleSwitch,
+        active: bool,
+    ) -> Result<(), SubmitError> {
+        if at.domain != DomainId::Md || at.edge >= MAX_CUT {
+            return Err(SubmitError::Invalid);
+        }
+        if at.edge < self.cut().edge {
+            return Err(SubmitError::Past);
+        }
+        self.machine.canonical().map_err(|_| SubmitError::Invalid)?;
+        let events = &mut self.machine.sys.board.events;
+        let free = events
+            .iter()
+            .position(|event| event.at.is_none())
+            .ok_or(SubmitError::Full)?;
+        let position =
+            events[..free].partition_point(|event| event.at.is_some_and(|tick| tick <= at.edge));
+        events[position..=free].rotate_right(1);
+        events[position] = SwitchChange {
+            at: Some(at.edge),
+            switch,
+            active,
+        };
+        self.debug_admissions = self.debug_admissions.wrapping_add(1);
+        Ok(())
+    }
+
+    /// Advance up to the first detected field edge or the exclusive horizon.
+    pub fn run_frame_bounded(
+        &mut self,
+        exec: &mut Play,
+        horizon: Time,
+        workspace: &mut FrameWorkspace<'_>,
+    ) -> FrameRun<Infallible> {
+        let from = self.cut();
+        let outcome = if A2600::reference_bounds(&self.machine.sys, from, horizon).is_none() {
+            RunOutcome::InvalidTarget
+        } else if let Err(error) = self
+            .machine
+            .canonical()
+            .and_then(|()| workspace.recovery.check(&self.machine))
+        {
+            RunOutcome::StateError(error)
+        } else if horizon == from {
+            RunOutcome::Reached(from)
+        } else {
+            self.machine.begin_provisional();
+            let mut run = Execution::new(exec, horizon.edge, &TABLE);
+            self.machine.sys.advance(&mut run, from.edge, true);
+            let cut = Time::md(run.stop_at);
+            self.machine.set_cut(cut);
+            RunOutcome::Reached(cut)
+        };
+        self.frame_result(from, outcome)
+    }
+
+    fn frame_result<R>(&self, from: Time, outcome: RunOutcome<R>) -> FrameRun<R> {
+        let end = match &outcome {
+            RunOutcome::Reached(cut) | RunOutcome::Stopped { cut, .. } => self
+                .a2600_timing()
+                .boundary()
+                .filter(|b| b.at > from.edge && b.at == cut.edge)
+                .map(|b| b.reason),
+            _ => None,
+        };
+        FrameRun { outcome, end }
+    }
+}
+
+#[derive(Clone, Copy)]
+#[repr(u16)]
+enum Target {
+    Tia = 0,
+    Riot = 1,
+    Cart = 2,
+}
+
+impl Target {
+    const fn decode(address: u16) -> Self {
+        if address & 0x1000 != 0 {
+            Self::Cart
+        } else if address & 0x80 != 0 {
+            Self::Riot
+        } else {
+            Self::Tia
+        }
+    }
+}
+
+fn cycle_kind(proposal: Proposal) -> CycleKind {
+    match (proposal.kind, proposal.direction) {
+        (AccessKind::Opcode | AccessKind::DiscardedOpcode, _) => CycleKind::Fetch,
+        (_, Direction::Read) => CycleKind::Read,
+        (_, Direction::Write(_)) => CycleKind::Write,
+    }
+}
+
+// The observer's bus sequence is a wrapping u32 token. The live CPU
+// receipt keeps the full request ID.
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "wrapping observation token"
+)]
+const fn observe_id(id: u64) -> u32 {
+    id as u32
+}
+
+const fn tia_read(address: u16, residue: u8) -> u8 {
+    // Collision and controller circuitry are deferred. Released triggers
+    // are high in the fixed disconnected-peripheral fixture.
+    let driven = if matches!(address & 0xf, 12 | 13) {
+        0x80
+    } else {
+        0
+    };
+    driven | (residue & 0x3f)
+}
+
+fn transfer(
+    cart: &mut impl Cartridge,
+    riot: &mut top_riot::Riot,
+    board: &mut A2600BoardState,
+    proposal: Proposal,
+) -> u8 {
+    cart.address(proposal);
+    let addr = proposal.pin_address;
+    let data = match proposal.direction {
+        Direction::Write(data) => {
+            match Target::decode(addr) {
+                Target::Tia if addr & 0x3f < 4 => {
+                    board.tia_write = Some([(addr & 3) as u8, data]);
+                }
+                Target::Riot => riot.write(addr, data),
+                _ => {}
+            }
+            data
+        }
+        Direction::Read => match Target::decode(addr) {
+            Target::Cart => cart.read(addr, board.residue),
+            Target::Riot => riot.read(addr, 0xff, board.switch_pins),
+            Target::Tia => tia_read(addr, board.residue),
+        },
+    };
+    cart.data(proposal, data);
+    board.residue = data;
+    data
+}
+
+impl Machine {
+    fn advance<X: Exec>(&mut self, exec: &mut Execution<'_, X>, from: u64, bounded: bool) {
+        let phase = from % COLOUR_TICKS;
+        let mut beam = if phase == 0 {
+            from
+        } else {
+            from + COLOUR_TICKS - 1 - phase
+        };
+        loop {
+            let at = self.board.events[0].at.map_or(beam, |tick| tick.min(beam));
+            if at >= exec.stop_at {
+                break;
+            }
+            exec.verify_cut(at);
+            self.apply_switches(exec, at);
+            if at != beam {
+                continue;
+            }
+
+            if at % COLOUR_TICKS == 0 {
+                let write = self
+                    .board
+                    .tia_write
+                    .take()
+                    .map(|[register, data]| (register, data));
+                self.tia.start_clock(write);
+                if at % CPU_TICKS == 0 {
+                    self.arbitrate(exec, at);
+                }
+                beam += COLOUR_TICKS - 1;
+            } else {
+                let next = at + 1;
+                if next % CPU_TICKS == 0 {
+                    self.strobe(exec, at);
+                }
+                let write = self
+                    .board
+                    .tia_write
+                    .map(|[register, data]| (register, data));
+                if self.tia.end_clock(next, write).is_some() && bounded {
+                    exec.stop_at = exec.stop_at.min(next);
+                }
+                if self.tia.h() == 0 {
+                    debug_assert_eq!(next % CPU_TICKS, 0);
+                }
+                beam = next;
+            }
+        }
+    }
+
+    fn apply_switches<X: Exec>(&mut self, exec: &mut Execution<'_, X>, at: u64) {
+        let mut order = 0;
+        while self.board.events[0].at == Some(at) {
+            let input = core::mem::replace(&mut self.board.events[0], SwitchChange::VACANT);
+            self.board.events.rotate_left(1);
+            self.board.switch_pins = io::set_switch(
+                self.board.switch_pins,
+                input.switch,
+                input.active
+                    && !(input.switch == ConsoleSwitch::Colour
+                        && self.config.standard == VideoStandard::Secam),
+            );
+            if X::OBSERVED {
+                let mut payload = [0; 16];
+                payload[..2].copy_from_slice(&[input.switch as u8, u8::from(input.active)]);
+                exec.event(
+                    0,
+                    &Event::HostInput {
+                        port: 0,
+                        payload,
+                        at,
+                        order,
+                    },
+                );
+                order += 1;
+            }
+        }
+    }
+
+    fn arbitrate<X: Exec>(&mut self, exec: &mut Execution<'_, X>, at: u64) {
+        if let Some((request, _, _)) = self.cpu.in_flight() {
+            self.cpu
+                .complete(request.id, at)
+                .expect("completed 6507 receipt");
+            self.board.requested_at = None;
+        }
+        let request = self.cpu.proposal().expect("RES released");
+        self.board.requested_at.get_or_insert(at);
+        if self.tia.held() && request.hold_eligible {
+            // Report the denied arbitration once. The request remains pending
+            // and its CPU phase stays fixed until horizontal release.
+            if !self.cpu.was_held() {
+                self.cpu
+                    .hold(request.id, Lines::default())
+                    .expect("read can wait");
+            }
+            return;
+        }
+        let end = at + CPU_TICKS;
+        self.cpu
+            .grant(request.id, at, Timing::timed(end - 1, end - 1, end))
+            .expect("free 6507 bus");
+        if X::OBSERVED {
+            let addr = u32::from(request.logical_address);
+            if request.kind == AccessKind::Opcode {
+                exec.probe(&ProbeEvent::Insn {
+                    master: 0,
+                    pc: addr,
+                    at,
+                });
+            }
+            exec.probe(&ProbeEvent::Before {
+                master: 0,
+                addr,
+                kind: cycle_kind(request),
+                at,
+            });
+            exec.reserve(
+                Resource::Global as u16,
+                &Reservation {
+                    master: 0,
+                    seq: observe_id(request.id),
+                    grant: Time::md(at),
+                    end: Some(Time::md(end)),
+                },
+            );
+        }
+        exec.count(|c| c.masters[0].cycles += 1);
+    }
+
+    fn strobe<X: Exec>(&mut self, exec: &mut Execution<'_, X>, at: u64) {
+        self.riot.clock(0xff);
+        let Some((request, grant, _)) = self.cpu.in_flight() else {
+            return;
+        };
+        let result = self
+            .cpu
+            .effect(request.id, at, |cycle| {
+                transfer(&mut self.cart, &mut self.riot, &mut self.board, cycle)
+            })
+            .expect("one strobe per grant");
+        self.cpu
+            .sample(request.id, at, Lines::default())
+            .expect("one sample per grant");
+        if X::OBSERVED {
+            let kind = cycle_kind(request);
+            let addr = u32::from(request.logical_address);
+            let data = u32::from(result.data);
+            exec.event(
+                0,
+                &Event::Cycle {
+                    seq: observe_id(request.id),
+                    target: Target::decode(request.pin_address) as u16,
+                    kind,
+                    addr,
+                    data,
+                    status: CycleStatus::Ok,
+                    request: self.board.requested_at.expect("occupied bus"),
+                    grant,
+                    effect: at,
+                    end: at + 1,
+                },
+            );
+            exec.probe(&ProbeEvent::After {
+                master: 0,
+                addr,
+                size: Size::Byte,
+                pc: None,
+                data,
+                kind,
+                at,
+            });
+        }
+    }
+}
