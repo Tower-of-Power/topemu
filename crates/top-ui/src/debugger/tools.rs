@@ -2,12 +2,14 @@
 //! Sample just the selected debugger tool, on the core thread.
 mod inspection;
 mod profile;
+mod render;
 mod search;
 use super::{Command, Debugger, View, hardware::Hardware};
 use egui::Ui;
 use top_host_api::{
-    AddressSpace, BusIrqView, CdlFlags, CdlSummary, DebugCpu, DmaFifoView, FreezeEntry,
-    MdAudioDebug, Probe, TraceLogView, TranscriptView, VdpRasterView, WorkspaceCommand as Action,
+    A2600RenderFrame, A2600RenderOptions, AddressSpace, BusIrqView, CdlFlags, CdlSummary, DebugCpu,
+    DmaFifoView, FreezeEntry, MdAudioDebug, Probe, TraceLogView, TranscriptView, VdpRasterView,
+    WorkspaceCommand as Action,
 };
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,6 +26,8 @@ enum Panel {
     Profile,
     Audio,
     Gdb,
+    /// The Atari 2600 debug render.
+    Render,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -45,13 +49,22 @@ pub(super) enum Data {
     Profile(Option<Box<top_host_api::MdProfilerView>>),
     Audio(Option<Box<MdAudioDebug>>),
     Gdb,
+    /// An Atari 2600 probe: the render options and, while that panel is open, the frame.
+    A2600(A2600RenderOptions, Option<Box<A2600RenderFrame>>),
 }
 
 impl Request {
     pub(super) fn capture(self, probe: &dyn Probe) -> Option<Data> {
+        if let Some(options) = probe.a2600_render() {
+            let frame = (self.panel == Panel::Render)
+                .then(|| probe.a2600_render_frame().ok().map(Box::new))
+                .flatten();
+            return Some(Data::A2600(options, frame));
+        }
         probe.dma_fifo_tracking()?;
         Some(match self.panel {
-            Panel::Cpu => Data::Cpu,
+            // The render panel exists only on an Atari 2600 probe, which answers above.
+            Panel::Cpu | Panel::Render => Data::Cpu,
             Panel::Search => Data::Search(
                 self.offset,
                 probe.memory_search_page(self.offset, search::PAGE).ok(),
@@ -84,6 +97,7 @@ pub(super) struct Tools {
     panel: Panel,
     data: Option<Data>,
     hardware: Hardware,
+    render: render::Render,
     hot_pcs: bool,
     search: search::Search,
     inspection: inspection::Inspection,
@@ -122,20 +136,26 @@ impl Tools {
         if self.data.is_none() {
             return false;
         }
+        let console = matches!(self.data, Some(Data::A2600(..)));
         ui.horizontal_wrapped(|ui| {
-            for (panel, name) in [
-                (Panel::Cpu, "CPU"),
-                (Panel::Edits, "Edit & freeze"),
-                (Panel::Search, "Search"),
-                (Panel::Trace, "Trace"),
-                (Panel::Cdl, "Code / data"),
-                (Panel::Dma, "DMA / FIFO"),
-                (Panel::Bus, "Bus / IRQ"),
-                (Panel::Raster, "Raster"),
-                (Panel::Audio, "Audio"),
-                (Panel::Profile, "Profiler"),
-                (Panel::Gdb, "GDB"),
-            ] {
+            let panels: &[(Panel, &str)] = if console {
+                &[(Panel::Cpu, "CPU"), (Panel::Render, "Debug render")]
+            } else {
+                &[
+                    (Panel::Cpu, "CPU"),
+                    (Panel::Edits, "Edit & freeze"),
+                    (Panel::Search, "Search"),
+                    (Panel::Trace, "Trace"),
+                    (Panel::Cdl, "Code / data"),
+                    (Panel::Dma, "DMA / FIFO"),
+                    (Panel::Bus, "Bus / IRQ"),
+                    (Panel::Raster, "Raster"),
+                    (Panel::Audio, "Audio"),
+                    (Panel::Profile, "Profiler"),
+                    (Panel::Gdb, "GDB"),
+                ]
+            };
+            for &(panel, name) in panels {
                 ui.selectable_value(&mut self.panel, panel, name);
             }
         });
@@ -197,6 +217,12 @@ impl Tools {
                 self.inspection.cdl(ui, probe, summary, page.as_ref())
             }
             (Panel::Gdb, Data::Gdb) => return self.gdb_panel(ui),
+            (Panel::Render, Data::A2600(options, frame)) => {
+                return self
+                    .render
+                    .show(ui, *options, frame.as_deref())
+                    .map(Command::Workspace);
+            }
             _ => {
                 ui.label("Reading session…");
                 None

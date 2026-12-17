@@ -8,9 +8,11 @@ use crate::{Field, FieldInfo, SourceId, Time};
 
 mod workspace;
 pub use workspace::WorkspaceCommand;
+mod a2600_render;
 mod audio;
 mod memory_search;
 mod profiler;
+pub use a2600_render::*;
 pub use audio::*;
 pub use memory_search::*;
 pub use profiler::*;
@@ -1622,6 +1624,24 @@ pub trait Probe {
     /// Returns `Unsupported` for other compositions or PBC, `Refused` in
     /// integrity mode, or `Unavailable` when profiling is disabled.
     fn md_profiler_view(&self) -> Result<MdProfilerView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// The Atari 2600 debug render options, on a probe that offers the render.
+    fn a2600_render(&self) -> Option<A2600RenderOptions> {
+        None
+    }
+    /// Turn the Atari 2600 debug render on or off and choose what it shows. The
+    /// render is informed presentation: it is a parallel frame, never a TIA mode.
+    /// # Errors
+    /// Returns `Unsupported` on other probes and `Refused` in integrity mode.
+    fn set_a2600_render(&mut self, _options: A2600RenderOptions) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// The debug frame of the last completed field.
+    /// # Errors
+    /// Returns `Unsupported` on other probes and `Unavailable` while the render is
+    /// off or no field has completed since it was turned on.
+    fn a2600_render_frame(&self) -> Result<A2600RenderFrame, DebugError> {
         Err(DebugError::Unsupported)
     }
     /// Whether this probe supports Pocket profiling and whether it is enabled.

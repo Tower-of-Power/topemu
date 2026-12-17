@@ -7,20 +7,21 @@
 //! With nothing armed and no stopped field the session runs `Play`, as before.
 //! The rules and steps live in [`crate::debug::a2600`].
 
-use alloc::{vec, vec::Vec};
+use alloc::{boxed::Box, vec, vec::Vec};
 use top_core::{
     RunOutcome as Core,
     a2600::{FrameRun, FrameWorkspace, MAX_FIELD_TICKS, Retain},
     av::{FieldPrefix, FieldWriter, FrameSink, PixelCode, Span},
 };
 use top_host_api::{
-    AddressSpace, AudioSink, BeamPosition, DebugCpu, DebugError, DeviceFault, Diagnostic,
-    LastWriter, ListingLine, Location, PcmBatch, Probe, Register, Rule, RuleHit, RuleId,
-    RuleStatus, RunControl, RunOutcome, SourceId, StepUnit, StopReason, Time,
+    A2600RenderFrame, A2600RenderOptions, AddressSpace, AudioSink, BeamPosition, DebugCpu,
+    DebugError, DeviceFault, Diagnostic, LastWriter, ListingLine, Location, PcmBatch, Probe,
+    Register, Rule, RuleHit, RuleId, RuleStatus, RunControl, RunOutcome, SourceId, StepUnit,
+    StopReason, Time,
 };
 use top_probe::mos6502;
 
-use super::{A2600Session, FrameDigests, PCM_RATE, apply_cheats};
+use super::{A2600Session, FrameDigests, PCM_RATE, apply_cheats, render::DebugRender};
 use crate::{
     PauseHandle, Pcm,
     debug::a2600::{BUS, CART_RAM, M6507, RAM, ROM, TIA, location},
@@ -57,11 +58,58 @@ pub(super) struct Staged<'a, 'b> {
     pub(super) video: FieldWriter<'a>,
     pub(super) pcm: &'b mut Pcm,
     pub(super) live: Option<&'b mut dyn AudioSink>,
+    /// The debug render's tag arena, indexed like the field's colour codes.
+    /// `None` with the render off: nothing is tagged and the TIA takes the path
+    /// it always took.
+    pub(super) tags: Option<&'b mut [PixelCode]>,
+    pub(super) pending: PendingTags,
+}
+
+/// The tags of the colour span that follows, as the TIA hands them over.
+pub(super) struct PendingTags {
+    tags: [PixelCode; 64],
+    len: usize,
+}
+
+impl Default for PendingTags {
+    fn default() -> Self {
+        Self {
+            tags: [PixelCode(0); 64],
+            len: 0,
+        }
+    }
 }
 
 impl FrameSink for Staged<'_, '_> {
+    fn wants_palette(&self) -> bool {
+        self.tags.is_some()
+    }
+
+    fn palette_span(&mut self, codes: &[PixelCode]) {
+        let n = codes.len().min(self.pending.tags.len());
+        self.pending.tags[..n].copy_from_slice(&codes[..n]);
+        // A span longer than the buffer cannot be paired, so it keeps no tags.
+        self.pending.len = if n == codes.len() { n } else { 0 };
+    }
+
     fn span(&mut self, span: Span, codes: &[PixelCode]) {
+        let Some(tags) = self.tags.as_deref_mut() else {
+            self.video.span(span, codes);
+            return;
+        };
+        let before = self.video.prefix();
         self.video.span(span, codes);
+        let after = self.video.prefix();
+        let n = core::mem::take(&mut self.pending.len);
+        // The arena has the same index as the colour codes the writer retained.
+        if before.complete()
+            && after.complete()
+            && n == codes.len()
+            && after.codes() == before.codes() + n
+            && let Some(dst) = tags.get_mut(before.codes()..after.codes())
+        {
+            dst.copy_from_slice(&self.pending.tags[..n]);
+        }
     }
 
     fn pcm(&mut self, batch: top_core::av::PcmBatch<'_>) {
@@ -112,6 +160,8 @@ impl A2600Session {
     pub fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), DebugError> {
         if enabled {
             if self.claim.is_none() {
+                // A claim is stock behaviour: the render is informed presentation.
+                self.render = None;
                 self.enter_integrity_claim(crate::IntegrityClaim::Hardcore)?;
             }
             self.debug.clear();
@@ -183,6 +233,8 @@ impl A2600Session {
                 ),
                 pcm: &mut self.pcm,
                 live: None,
+                tags: self.render.as_mut().map(|render| &mut *render.tags),
+                pending: PendingTags::default(),
             };
             if let Some(prefix) = prefix {
                 staged.video.resume(prefix);
@@ -240,6 +292,9 @@ impl A2600Session {
                 let field = start.finish(&self.system, video);
                 let info = crate::project_info(field.info);
                 let laid_out = self.grid.load(&field);
+                if let Some(render) = &mut self.render {
+                    render.load(&field);
+                }
                 self.grid_predicted = false;
                 let vid2 = field.digest();
                 self.complete_field(ctl, info, laid_out, vid2);
@@ -308,6 +363,39 @@ impl Probe for A2600Session {
 
     fn armed(&self) -> bool {
         self.debug.armed()
+    }
+
+    fn a2600_render(&self) -> Option<A2600RenderOptions> {
+        Some(
+            self.render
+                .as_ref()
+                .map_or(A2600RenderOptions::OFF, |r| r.options),
+        )
+    }
+
+    fn set_a2600_render(&mut self, options: A2600RenderOptions) -> Result<(), DebugError> {
+        if !options.enabled {
+            self.render = None;
+            return Ok(());
+        }
+        self.admit()?;
+        let in_progress = self.partial.is_some();
+        match &mut self.render {
+            Some(render) => render.options = options,
+            None => self.render = Some(Box::new(DebugRender::new(options, in_progress))),
+        }
+        Ok(())
+    }
+
+    fn a2600_render_frame(&self) -> Result<A2600RenderFrame, DebugError> {
+        let render = self.render.as_ref().ok_or(DebugError::Unavailable)?;
+        // After a prediction or a restore the grid is not the retained field's.
+        if self.grid_predicted || self.shown.info.is_none() {
+            return Err(DebugError::Unavailable);
+        }
+        render
+            .frame(&self.grid, self.window())
+            .ok_or(DebugError::Unavailable)
     }
 
     fn rules(&self) -> Vec<(RuleId, Rule)> {
