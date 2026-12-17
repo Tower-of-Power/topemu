@@ -196,13 +196,13 @@ impl Player {
 
     /// Tick `n` ordinary clocks and return the pre-tick pixels, bit k for
     /// clock k. Idle stretches that decode nothing are skipped whole.
-    pub fn run(&mut self, n: u32) -> u64 {
+    pub fn run(&mut self, n: u16) -> u64 {
         let mut mask = 0;
         let mut k = 0;
         while k < n {
             if self.obj.idle() {
-                let ticks = u32::from(decode_distance(self.obj.c, self.pattern)).min(n - k);
-                self.obj.skip(ticks as u16);
+                let ticks = u16::from(decode_distance(self.obj.c, self.pattern)).min(n - k);
+                self.obj.skip(ticks);
                 k += ticks;
                 if k == n {
                     break;
@@ -361,20 +361,20 @@ impl Pulse {
 
     /// Tick `n` ordinary clocks from beam position `h` and return the
     /// pre-tick pixels, bit k for clock k.
-    pub fn run(&mut self, pattern: u8, ball: bool, n: u32, h: u16) -> u64 {
+    pub fn run(&mut self, pattern: u8, ball: bool, n: u16, h: u16) -> u64 {
         let mut mask = 0;
         let mut k = 0;
         while k < n {
             if self.obj.idle() {
-                let ticks = u32::from(decode_distance(self.obj.c, pattern)).min(n - k);
-                self.obj.skip(ticks as u16);
+                let ticks = u16::from(decode_distance(self.obj.c, pattern)).min(n - k);
+                self.obj.skip(ticks);
                 k += ticks;
                 if k == n {
                     break;
                 }
             }
             mask |= u64::from(self.pixel()) << k;
-            self.tick(pattern, ball, true, h + k as u16);
+            self.tick(pattern, ball, true, h + k);
             k += 1;
         }
         mask

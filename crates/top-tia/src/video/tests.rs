@@ -332,7 +332,12 @@ impl FrameSink for Record {
     }
 }
 
-/// `None` when the interval crosses a line wrap.
+enum Run {
+    Crossed,
+    Done(Option<FieldBoundary>),
+}
+
+/// `Crossed` when the interval crosses a line wrap.
 fn reference_run(
     tia: &mut Tia,
     from: u64,
@@ -340,7 +345,7 @@ fn reference_run(
     mut pending: Option<(u8, u8)>,
     rev: Revision,
     out: &mut Record,
-) -> Option<Option<FieldBoundary>> {
+) -> Run {
     let period = u64::from(PERIOD);
     let mut at = from - from % period;
     let mut boundary = None;
@@ -352,11 +357,11 @@ fn reference_run(
         if at <= to {
             boundary = tia.timing.end_clock(at, None);
             if tia.timing.h == 0 && at != to {
-                return None;
+                return Run::Crossed;
             }
         }
     }
-    Some(boundary)
+    Run::Done(boundary)
 }
 
 struct Rng(u64);
@@ -374,6 +379,7 @@ impl Rng {
     }
 }
 
+#[allow(clippy::cast_possible_truncation, reason = "bounded generator values")]
 /// Drive random cuts, writes and revisions. Compare `run` with the
 /// reference after every cut and fold everything observable into a hash.
 fn fuzz(seed: u64, trials: u64, check: bool) -> u64 {
@@ -432,12 +438,12 @@ fn fuzz(seed: u64, trials: u64, check: bool) -> u64 {
             } else {
                 None
             };
-            let (outcome, expect, seen) = loop {
-                let (mut expect, mut seen) = (tia, Record::default());
-                if let Some(boundary) =
-                    reference_run(&mut expect, cursor, to, write, rev, &mut seen)
+            let (outcome, want, trace) = loop {
+                let (mut want, mut trace) = (tia, Record::default());
+                if let Run::Done(boundary) =
+                    reference_run(&mut want, cursor, to, write, rev, &mut trace)
                 {
-                    break (boundary, expect, seen);
+                    break (boundary, want, trace);
                 }
                 to = cursor + (to - cursor) / 2;
             };
@@ -446,8 +452,8 @@ fn fuzz(seed: u64, trials: u64, check: bool) -> u64 {
             let boundary = after.run(cursor, to, write, rev, &mut actual);
             if check {
                 assert_eq!(boundary, outcome, "trial {trial} cut {cursor}..{to}");
-                assert_eq!(actual.0, seen.0, "trial {trial} cut {cursor}..{to}");
-                assert_eq!(after, expect, "trial {trial} cut {cursor}..{to}");
+                assert_eq!(actual.0, trace.0, "trial {trial} cut {cursor}..{to}");
+                assert_eq!(after, want, "trial {trial} cut {cursor}..{to}");
             }
             for (at, code) in &actual.0 {
                 fold(&mut hash, *at);
@@ -474,5 +480,5 @@ fn a2600_run_matches_the_one_clock_loop_under_random_cuts() {
 // Recorded on the chip model before PERF1. Any change is a behaviour change.
 #[test]
 fn a2600_run_output_is_stable_across_optimisation() {
-    assert_eq!(fuzz(0x2600_0991, 600, false), 0xf200a14f773c3d77);
+    assert_eq!(fuzz(0x2600_0991, 600, false), 0xf200_a14f_773c_3d77);
 }

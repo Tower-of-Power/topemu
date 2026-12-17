@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+#![allow(clippy::cast_precision_loss, reason = "report arithmetic")]
 //! Atari 2600 reference kernel (ADR-0020, Performance and acceptance).
 //!
 //! The kernel is project-authored and synthetic: a hand-assembled 6502
@@ -15,7 +16,7 @@
 //! comparison metric: they repeat to five digits under any host load.
 //! Wall time and the real-time multiple are quoted only from a quiet run.
 //!
-//! The TIA audio channels are not modelled yet (U-1409 area); the AUDx
+//! The TIA audio channels are not modelled yet (U-1409 area); the `AUDx`
 //! writes decode and are dropped, so sound adds no cost until that lands.
 //!
 //! `a2600-bench [--fields N] [--warmup N]` prints one report. `a2600-bench

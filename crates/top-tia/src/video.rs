@@ -340,19 +340,19 @@ impl Tia {
     /// `n` calls of [`Self::playfield`] from `h0` (picture clocks only),
     /// as a bit mask. The cell latches once per four clocks, so a run of
     /// clocks sharing a cell is filled at once.
-    fn playfield_run(&mut self, h0: u16, n: usize) -> u64 {
+    fn playfield_run(&mut self, h0: u16, n: u16) -> u64 {
         let mut mask = 0;
         let mut k = 0;
         while k < n {
-            let x = h0 + k as u16 - HBLANK_CLOCKS;
+            let x = h0 + k - HBLANK_CLOCKS;
             if x % 4 == 0 {
-                self.playfield(h0 + k as u16);
+                self.playfield(h0 + k);
             }
-            let run = (4 - usize::from(x % 4)).min(n - k);
-            if (x..x + run as u16).contains(&79) {
+            let run = (4 - x % 4).min(n - k);
+            if (x..x + run).contains(&79) {
                 self.reflect = self.control & 1 != 0;
             }
-            mask |= u64::from(self.cell) * (u64::MAX >> (64 - run)) << k;
+            mask |= (u64::from(self.cell) * (u64::MAX >> (64 - run))) << k;
             k += run;
         }
         mask
@@ -565,7 +565,7 @@ impl Tia {
                     lean.owed += 1;
                     Some(0)
                 }
-                (None, Some((sources, moving))) if blank && !(moving && h & 3 == 0) => {
+                (None, Some((sources, moving))) if blank && !(moving && h % 4 == 0) => {
                     Some(sources)
                 }
                 _ => None,
@@ -604,53 +604,48 @@ impl Tia {
     /// and the pixels combine as bit masks (bit k is clock k), so an idle
     /// object or a plain background costs almost nothing. The caller owns
     /// the beam and the queue.
-    fn render(&mut self, h0: u16, n: usize, rev: Revision, out: &mut [PixelCode]) {
-        let count = n as u32;
+    fn render(&mut self, h0: u16, n: u16, rev: Revision, out: &mut [PixelCode]) {
         let [p0, p1] = &mut self.players;
         let [m0, m1] = &mut self.missiles;
         let mut masks = [
-            p0.run(count),
-            p1.run(count),
-            m0.run(p0.pattern, false, count, h0),
-            m1.run(p1.pattern, false, count, h0),
-            self.ball.run(0, true, count, h0),
+            p0.run(n),
+            p1.run(n),
+            m0.run(p0.pattern, false, n, h0),
+            m1.run(p1.pattern, false, n, h0),
+            self.ball.run(0, true, n, h0),
             0,
         ];
         masks[5] = self.playfield_run(h0, n);
         let video_blank = self.timing.video_blank;
-        let [a, b, c, d, e, f] = masks;
-        let any = a | b | c | d | e | f;
+        let any = masks.iter().fold(0, |all, mask| all | mask);
         if !video_blank {
-            for (i, &(x, y)) in PAIRS.iter().enumerate() {
-                if x != 6 && masks[usize::from(x)] & masks[usize::from(y)] != 0 {
+            for (i, &(first, second)) in PAIRS.iter().enumerate() {
+                if first != 6 && masks[usize::from(first)] & masks[usize::from(second)] != 0 {
                     self.collisions |= (0x80 >> (i % 2)) << (8 * (i / 2));
                 }
             }
         }
         let tia = (SourceId::Tia as u32) << 24;
         let background = u32::from(self.colours[3]);
-        for k in 0..n {
+        for (k, slot) in (0..n).zip(out.iter_mut()) {
             let code = if video_blank {
                 PixelCode::SOURCE_BLANK | VBLANK
-            } else if any >> k & 1 == 0 {
+            } else if (any >> k) & 1 == 0 {
                 background
             } else {
-                let sources = (a >> k & 1)
-                    | (b >> k & 1) << 1
-                    | (c >> k & 1) << 2
-                    | (d >> k & 1) << 3
-                    | (e >> k & 1) << 4
-                    | (f >> k & 1) << 5;
-                u32::from(self.colour(sources as usize, h0 + k as u16, rev))
+                let bit = |i: usize| ((masks[i] >> k) & 1) as usize;
+                let sources =
+                    bit(0) | bit(1) << 1 | bit(2) << 2 | bit(3) << 3 | bit(4) << 4 | bit(5) << 5;
+                u32::from(self.colour(sources, h0 + k, rev))
             };
-            out[k] = PixelCode(tia | code);
+            *slot = PixelCode(tia | code);
         }
     }
 
     /// Render up to `limit` whole clocks of the picture in one pass, when
     /// nothing is queued, moving or locked. Returns the number of clocks
     /// written to `out`, and leaves the beam after them.
-    fn stretch(&mut self, limit: usize, rev: Revision, out: &mut [PixelCode]) -> usize {
+    fn stretch(&mut self, limit: u16, rev: Revision, out: &mut [PixelCode]) -> u16 {
         let h0 = self.timing.h;
         let blank_end = if self.timing.bar { 76 } else { HBLANK_CLOCKS };
         if h0 < blank_end
@@ -662,15 +657,13 @@ impl Tia {
         {
             return 0;
         }
-        let n = limit
-            .min(usize::from(LINE_CLOCKS - 1 - h0))
-            .min(out.len())
-            .min(64);
+        let room = u16::try_from(out.len()).unwrap_or(u16::MAX);
+        let n = limit.min(LINE_CLOCKS - 1 - h0).min(room).min(64);
         if n < 2 {
             return 0;
         }
         self.render(h0, n, rev, out);
-        self.timing.skip_clocks(n as u16);
+        self.timing.skip_clocks(n);
         n
     }
 
@@ -727,14 +720,14 @@ impl Tia {
                     start = at;
                     count = 0;
                 }
-                let whole = ((to - at) / period) as usize;
+                let whole = u16::try_from((to - at) / period).unwrap_or(u16::MAX);
                 if whole > 1 && pending.is_none() && self.queue[0].is_none() {
                     self.settle(&mut lean);
                     let done = self.stretch(whole, rev, &mut codes[count..]);
                     if done != 0 {
                         lean.known = false;
-                        count += done;
-                        at += done as u64 * period;
+                        count += usize::from(done);
+                        at += u64::from(done) * period;
                         boundary = None;
                         continue;
                     }
