@@ -147,7 +147,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     #[allow(clippy::too_many_lines)] // Keep hold, runtime startup and publication transactional.
     pub(super) fn switch(
         &mut self,
-        mut staged: launch::Staged,
+        staged: launch::Staged,
         mut attachment: Option<super::disc::Attachment>,
         mut notice: Option<String>,
     ) -> io::Result<()> {
@@ -165,7 +165,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }
         };
         let pcb_path = staged.pcb_path().map(Path::to_owned);
-        let live_m92 = staged.live_m92();
         if pcb_path.is_some()
             && self
                 .game
@@ -177,8 +176,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
         // spawn reads the flushed save, even on a same-cartridge restart.
         let diagnostic_run = crate::diagnostic_log::Run::new();
-        let (core, audio) = loop {
-            let (options, audio) = self.start_options(&staged);
+        let (core, audio, gate) = loop {
+            let (options, audio, gate) = self.start_options(&staged);
             let startup_span = staged.trace.step("runtime_startup");
             let result = if let Some(cd) = &attachment {
                 staged.spawn_with_media(self.clock.clone(), options, Some(cd.media.clone()))
@@ -197,7 +196,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 Ok(core)
             });
             match result {
-                Ok(core) => break (core, audio),
+                Ok(core) => break (core, audio, gate),
                 Err(refusal) => {
                     if let Some(cd) = attachment.take() {
                         let message = format!("{}: {}", cd.cue.display(), refusal.problem.detail);
@@ -227,10 +226,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if let Some(message) = staged.files.notice.clone() {
             self.dialog = Some(Dialog::plain("Game data", vec![message]));
         }
-        self.launch_id += 1;
         let diagnostic_media =
             staged.diagnostic_media(attachment.as_ref().map(|cd| cd.media.as_ref()));
         let rom_sha1 = (!diagnostic_media.is_disc_boot).then(|| staged.rom_sha1());
+        let svp_cartridge_boot = staged.svp_cartridge_boot;
         let diagnostic_sha1 = self
             .config
             .settings
@@ -240,7 +239,43 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if let Err(error) = self.remember_mode1_source(&staged) {
             self.report(error);
         }
-        let (cd, mdplus, xband) = self.mounted_media(attachment, core.media, &staged);
+        let media = self.mounted_media(attachment, core.media, &staged);
+        let running = self.assemble_running(
+            staged,
+            (core, audio, gate),
+            media,
+            (diagnostic_run, diagnostic_media, diagnostic_sha1, rom_sha1),
+        );
+        let started = running.source.path.display().to_string();
+        self.install_game(running, svp_cartridge_boot);
+        self.log_launch(format_args!("Launch started: {started}"));
+        if let Some(reason) = notice {
+            self.notify(format!("CD not attached. {reason}"), 9.);
+        }
+        closed
+    }
+
+    /// The desktop's record of a session that has just started: screen 1's
+    /// game, or the compare view's screen 2.
+    pub(super) fn assemble_running(
+        &mut self,
+        mut staged: launch::Staged,
+        (core, audio, input_gate): (crate::GameRuntime, Option<SdlAudio>, super::compare::Gate),
+        (cd, mdplus, xband): (
+            Option<super::disc::Mounted>,
+            Option<super::mdplus::Mounted>,
+            Option<launch::xband::Mounted>,
+        ),
+        (diagnostic_run, diagnostic_media, diagnostic_sha1, rom_sha1): (
+            crate::diagnostic_log::Run,
+            crate::diagnostic_log::Media,
+            Option<String>,
+            Option<String>,
+        ),
+    ) -> Running {
+        self.launch_id += 1;
+        let live_m92 = staged.live_m92();
+        let pcb_path = staged.pcb_path().map(Path::to_owned);
         let title = staged.mld().map_or_else(
             || {
                 staged
@@ -250,7 +285,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             },
             |media| media.title.clone(),
         );
-        let running = Running {
+        Running {
             live_m92,
             diagnostic_run,
             diagnostic_media,
@@ -279,6 +314,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             pcb_path,
             core,
             audio_owner: audio,
+            input_gate,
             load_trace: staged.trace.clone(),
             load_wait: staged.trace.step("first_frame_wait"),
             slots: std::array::from_fn(|_| None),
@@ -294,14 +330,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             display_rate: None,
             board: staged.board,
             playback: playback::Buttons::default(),
-        };
-        let started = running.source.path.display().to_string();
-        self.install_game(running, staged.svp_cartridge_boot);
-        self.log_launch(format_args!("Launch started: {started}"));
-        if let Some(reason) = notice {
-            self.notify(format!("CD not attached. {reason}"), 9.);
         }
-        closed
     }
 
     fn mounted_media(
@@ -404,13 +433,17 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.publish_library();
     }
 
-    fn start_options(&mut self, staged: &launch::Staged) -> (RuntimeOptions, Option<SdlAudio>) {
+    pub(super) fn start_options(
+        &mut self,
+        staged: &launch::Staged,
+    ) -> (RuntimeOptions, Option<SdlAudio>, super::compare::Gate) {
         let _options = staged.trace.step("input_and_runtime_options");
         let mut audio_config = self.audio_config;
         audio_config.output = self.config.settings.master_volume;
         let layout = super::controls::input_layout(staged.family);
+        let gate = super::compare::open_gate();
         let mut input = Input::for_layout(
-            self.input.clone(),
+            super::compare::Gated::new(self.input.clone(), gate.clone()),
             crate::library::launch_bindings(
                 self.binding_layer(layout, Some(&staged.key)),
                 staged.is_linked(),
@@ -448,7 +481,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             ..RuntimeOptions::default()
         };
         let audio = self.start_game_audio(staged, &mut options);
-        (options, audio)
+        (options, audio, gate)
     }
 
     fn install_game(&mut self, mut running: Running, svp_cartridge_boot: bool) {

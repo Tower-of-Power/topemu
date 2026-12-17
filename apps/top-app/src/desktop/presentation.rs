@@ -252,7 +252,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         screen.presenter.shot_marker = self.presenter.shot_marker;
         screen.presenter.profiling = self.presenter.profiling;
         screen.presenter.timing_enabled = self.performance.is_some() || self.recording.is_some();
+        screen.presenter.compare_rect = self.presenter.compare_rect;
+        std::mem::swap(&mut screen.presenter.compare, &mut self.presenter.compare);
         let drawn = screen.draw(size, rect, frame, Some(&self.clock), source, field);
+        std::mem::swap(&mut screen.presenter.compare, &mut self.presenter.compare);
         screen.presenter.profiling = None;
         match drawn {
             gl::Drawn::Shown { feedback, notice } => {
@@ -335,8 +338,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     }
 
     pub(super) fn select_pacing(&mut self, window: &Window, drawable: bool) -> io::Result<()> {
-        if self.gl_active() {
+        if self.gl_active() || self.compare.is_some() {
             // The `gl` presenter swaps without waiting; the timer paces.
+            // So it does in compare: two content rates cannot both lock to
+            // the display.
             return self.set_refresh(None);
         }
         let candidate = self.game.as_ref().filter(|_| drawable).and_then(|game| {

@@ -2,6 +2,7 @@
 mod audio;
 mod bram;
 mod cheats;
+mod compare;
 #[cfg(all(test, unix))]
 mod config_edits;
 mod controls;
@@ -211,6 +212,7 @@ impl shutdown::Shutdown for Desktop {
             )
         });
         self.close_music_scene();
+        let compare = self.leave_compare();
         self.audio.shutdown();
         let close = Desktop::close(self);
         self.library_data.finish_hashes();
@@ -218,7 +220,7 @@ impl shutdown::Shutdown for Desktop {
             .recording
             .take()
             .map_or(Ok(()), |r| r.finish().map(|_| ()));
-        shutdown::combine_results([config, recovery, close, recording])
+        shutdown::combine_results([config, recovery, compare, close, recording])
     }
     fn settle_builds(&mut self, limit: Duration) -> bool {
         self.finish_shader_builds(limit)
@@ -363,6 +365,7 @@ fn event_loop(
             app.report(error);
         }
         let (changed, ticket) = app.refresh_game();
+        let changed = app.refresh_compare() || changed;
         app.sync_presenter(window);
         app.select_pacing(window, drawable)?;
         let (synced, awaiting_field) = app.vsync_state();
@@ -377,6 +380,7 @@ fn event_loop(
                     app.layout(input, fullscreen, std::mem::take(&mut ui_events));
                 drop(layout_span);
                 app.laid_out = true;
+                app.presenter.compare_rect = output.compare_rect.filter(|_| app.compare.is_some());
                 redraw = Instant::now()
                     .checked_add(frame.repaint_after)
                     .unwrap_or_else(|| Instant::now() + Duration::from_secs(60));
@@ -436,6 +440,8 @@ struct Running {
     pcb_path: Option<PathBuf>,
     core: crate::GameRuntime,
     audio_owner: Option<SdlAudio>,
+    /// Open while this session takes the controllers (`compare`).
+    input_gate: compare::Gate,
     load_trace: crate::load_trace::Trace,
     load_wait: Option<crate::load_trace::Span>,
     slots: [Option<slots::Slot>; SLOT_COUNT],
@@ -499,6 +505,9 @@ struct Desktop<I = SdlInput> {
     database_online: std::sync::Arc<std::sync::atomic::AtomicBool>,
     hack_browser: Option<hack_browser::Browser>,
     game: Option<Running>,
+    /// The compare view's screen 2, beside `game` (issue #291).
+    compare: Option<compare::Compare>,
+    compare_picker: Option<Receiver<FileChoice>>,
     cheats: cheats::State,
     performance: Option<performance::History>,
     recording: Option<top_runtime::performance::recording::Recorder>,
@@ -635,6 +644,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             )),
             hack_browser: None,
             game: None,
+            compare: None,
+            compare_picker: None,
             cheats: cheats::State::default(),
             launch_id: 0,
             performance: None,
@@ -732,6 +743,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     fn poll_choices(&mut self) -> bool {
         let mut changed = self.poll_config_save(self.clock.now());
         changed |= self.poll_load();
+        changed |= self.poll_compare_picker();
         while let Ok((id, export, choice)) = self.bram_choices.1.try_recv() {
             if let Err(error) = choice
                 .and_then(|path| path.map_or(Ok(()), |path| self.bram_choice(id, export, path)))
@@ -889,7 +901,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 fast_forward: output.fast_forward_held,
             }
         };
-        if let Some(game) = &mut self.game
+        if self.compare.is_some() {
+            if let Err(error) = self.compare_holds(shell, output.compare_rewind) {
+                self.report(error);
+            }
+        } else if let Some(game) = &mut self.game
             && let Err(error) = game.playback.update(
                 |buttons| buttons.shell = shell,
                 |command| game.core.send(command),
@@ -998,7 +1014,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     }
 
     fn command(&mut self, command: ShellCommand, window: &Window) -> io::Result<()> {
+        if self.routes_to_screen_two(command) {
+            return self.screen_two_command(command);
+        }
         match command {
+            ShellCommand::CompareWithGame => self.choose_compare_game(window)?,
+            ShellCommand::Compare(command) => self.compare_command(command, window)?,
             ShellCommand::VolumeUp | ShellCommand::VolumeDown => {
                 self.set_master_volume(
                     self.config
@@ -1045,7 +1066,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 }
             }
             ShellCommand::ToggleFullscreen => top_platform_sdl::toggle_fullscreen(window)?,
-            ShellCommand::CloseGame => self.close()?,
+            ShellCommand::CloseGame => {
+                let left = self.leave_compare();
+                self.close()?;
+                left?;
+            }
             ShellCommand::MouseCapture(captured) => {
                 self.mouse_capture_request = Some(captured);
             }
