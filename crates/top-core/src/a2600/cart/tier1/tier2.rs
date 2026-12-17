@@ -107,6 +107,7 @@ impl Mapper {
     pub(super) fn normalize(scheme: Scheme, rom: Box<[u8]>) -> Box<[u8]> {
         match scheme {
             Scheme::S4A50 => rom.repeat(131_072 / rom.len()).into_boxed_slice(),
+            Scheme::Dpc => Self::dpc_image(&rom),
             Scheme::Fa2 => match rom.len() {
                 24_576 | 28_672 => rom,
                 _ => rom[1024..1024 + 28_672].into(),

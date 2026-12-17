@@ -7,6 +7,7 @@ use top_state::{MemBlock, MemClass, MemId, Pod, file::PowerOn};
 
 use super::{Bank, BankWindow, Cartridge, Hotspot, MapperError, Scheme};
 
+mod dpc;
 mod tier2;
 
 const HOTSPOT_CAPACITY: usize = 64;
@@ -46,6 +47,9 @@ pub struct Latches {
     pub(super) last_addr: u16,
     #[id(11)]
     pub(super) last_data: u8,
+    /// DPC fetchers, music oscillator and random-number generator.
+    #[id(12)]
+    pub(super) dpc: dpc::Dpc,
 }
 
 const RAM_SEGMENT: u16 = 0x100;
@@ -74,12 +78,16 @@ impl Latches {
             mark: 0,
             last_addr: 0,
             last_data: 0,
+            dpc: dpc::Dpc::ABSENT,
         }
     }
 
     pub(in crate::a2600) fn valid(self, scheme: Scheme, geometry: Geometry) -> bool {
         let Geometry { banks, ram_banks } = geometry;
         let games = scheme.multicart_games().unwrap_or(1);
+        if !self.dpc.valid(scheme == Scheme::Dpc) {
+            return false;
+        }
         if let Some(ok) = self.valid_tier2(scheme, banks) {
             return ok
                 && self.high_ram == 0
@@ -153,6 +161,9 @@ pub struct Mapper {
     /// Multicart slice currently copied into `rom`.
     mounted: u8,
     pub(in crate::a2600) latches: Latches,
+    /// DPC: time and tick rate of the bus cycle in progress. Refreshed before
+    /// every cycle, so it is not state.
+    dpc_now: (u64, u64),
     pub(in crate::a2600) ram: Option<MemBlock>,
     hotspots: Option<VecDeque<Hotspot>>,
 }
@@ -240,13 +251,14 @@ impl Mapper {
             flash: Self::flash_block(scheme, path),
             mounted: game,
             latches: Latches::cold(game),
+            dpc_now: (0, 0),
             ram,
             hotspots: None,
         };
         let last = mapper.last_bank();
         let mut rom_latches = match scheme {
             Scheme::E0 => [4, 5, 6],
-            Scheme::F8 | Scheme::F8Sc | Scheme::Ef | Scheme::Bf => [1, 0, 0],
+            Scheme::F8 | Scheme::F8Sc | Scheme::Dpc | Scheme::Ef | Scheme::Bf => [1, 0, 0],
             Scheme::Fa | Scheme::EfSc | Scheme::Df | Scheme::DfSc | Scheme::BfSc | Scheme::F0 => {
                 [boot_bank(scheme), 0, 0]
             }
@@ -265,6 +277,9 @@ impl Mapper {
             }
         }
         mapper.latches.rom = rom_latches;
+        if scheme == Scheme::Dpc {
+            mapper.latches.dpc = dpc::Dpc::COLD;
+        }
         if scheme == Scheme::ThreeEPlus {
             // Segment 3 holds ROM bank 0; the others are undefined at power-on.
             let count = mapper.bank_count();
@@ -427,6 +442,8 @@ impl Mapper {
             | Scheme::DfSc
             | Scheme::BfSc => 0x1100,
             Scheme::Fa | Scheme::Fa2 => 0x1200,
+            // The chip's registers take $1000–107F.
+            Scheme::Dpc => 0x1080,
             _ => 0x1000,
         }
     }
@@ -603,7 +620,7 @@ impl Cartridge for Mapper {
         let addr = cycle.pin_address;
         let bank = match (self.scheme, addr) {
             (Scheme::Fa2, _) if self.fa2_bank(addr).is_some() => self.fa2_bank(addr).unwrap_or(0),
-            (Scheme::F8 | Scheme::F8Sc | Scheme::Fa, 0x1ff8..=0x1ffa)
+            (Scheme::F8 | Scheme::F8Sc | Scheme::Dpc | Scheme::Fa, 0x1ff8..=0x1ffa)
                 if addr != 0x1ffa || self.scheme == Scheme::Fa =>
             {
                 addr - 0x1ff8
@@ -664,13 +681,25 @@ impl Cartridge for Mapper {
         self.select_rom(cycle, 0, bank.to_le_bytes()[0]);
     }
 
+    fn clock(&mut self, at: u64, ticks_per_second: u64) {
+        if self.scheme == Scheme::Dpc {
+            self.dpc_time(at, ticks_per_second);
+        }
+    }
+
     fn read(&mut self, address: u16, residue: u8) -> u8 {
+        if self.scheme == Scheme::Dpc {
+            return self.dpc_read(address, residue);
+        }
         self.peek(address, residue)
     }
 
     fn peek(&self, address: u16, residue: u8) -> u8 {
         if address & 0x1000 == 0 {
             return residue;
+        }
+        if self.scheme == Scheme::Dpc {
+            return self.dpc_value(address, residue);
         }
         if let Some(status) = self.fa2_status(address) {
             return status;
@@ -721,6 +750,7 @@ impl Cartridge for Mapper {
                 self.stage_fc(cycle.pin_address, byte);
             }
             Scheme::Cm => self.cm_data(cycle, byte),
+            Scheme::Dpc => self.dpc_write(cycle, byte),
             Scheme::S4A50 => self.s4a50_data(cycle, byte),
             _ => {}
         }
@@ -773,6 +803,8 @@ impl Cartridge for Mapper {
                 visit(ram_window(0x1000, 0x17ff, 0));
                 visit(rom_window(0x1800, 0x1fff, 0));
             }
+            // The chip's registers take $1000–107F.
+            Scheme::Dpc => visit(rom_window(0x1080, 0x1fff, low)),
             _ => {
                 if start > 0x1000 {
                     visit(ram_window(0x1000, start - 1, 0));

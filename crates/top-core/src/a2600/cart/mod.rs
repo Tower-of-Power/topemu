@@ -698,10 +698,10 @@
 //!
 //! 19. **Implemented boards and the choices they rest on.** The code covers
 //!     4KSC, 3E, 3EX, 3E+, EF/EFSC, DF/DFSC, BF/BFSC, F0, FC, MDM, SB, X07,
-//!     FA2, CM, WD, WDSW, 4A50 and the seven multicart wrappers, besides the
-//!     tier-1 boards. Every scheme in notes 10 to 14 still returns
-//!     `UnsupportedScheme`. These readings fill places where notes 2 to 9
-//!     leave room. None changes a stated rule.
+//!     FA2, CM, WD, WDSW, 4A50, DPC and the seven multicart wrappers, besides
+//!     the tier-1 boards. AR and the ARM boards of notes 12 to 14 still
+//!     return `UnsupportedScheme`. These readings fill places where notes 2 to
+//!     10 leave room. None changes a stated rule.
 //!
 //!     - Start banks follow the table: EF 1, EFSC 15, DF and DFSC 15, BF 1,
 //!       BFSC 15, F0 15, SB last, CM 3, all others 0. The SC variants put the
@@ -744,6 +744,33 @@
 //!       only after an arming cycle. RAM is 32 KiB, addressed in 2 KiB
 //!       slices for the low and middle windows and 256-byte pages for the
 //!       high window. A short image is mirrored to 128 KiB.
+//!     - DPC keeps the first 10,240 bytes: banks 0 and 1 then the display
+//!       ROM, which a fetcher addresses at 2047 minus its counter before the
+//!       read decrements it. Bank 1 is
+//!       mapped at power-on. Every access with A12 high that note 10 names
+//!       clocks the generator before anything else happens: a read of
+//!       $1000–1003 returns the value after that clock, and a write to
+//!       $1070–1077 reseeds after it. Writes to $1078–107F and $1060–106F
+//!       clock it and do nothing else. A read of $1040–107F returns the
+//!       resolved bus value, and a write of $1080 and up changes nothing but
+//!       the generator.
+//!     - Every read of $1008–103F updates its fetcher's flag from the
+//!       pre-decrement low byte and then decrements the counter, including
+//!       the zero functions of $1018–1037, which return zero. A fetcher in
+//!       music mode keeps its counter. The gate of note 11 is that same flag
+//!       bit: a top write clears it, and the oscillator sets and clears it.
+//!       The amplitude nibble sums the gates of the fetchers whose music
+//!       mode is on. D4 of a high-counter write sets or clears the mode of
+//!       fetchers 5 to 7, and a low-counter write in music mode loads the
+//!       top value rather than the data byte.
+//!     - The oscillator runs on guest time. The board hook `clock` gives each
+//!       cycle's master-clock tick and the console's tick rate before the
+//!       cycle starts. A $1004–1007 read converts the ticks since the last
+//!       one into whole clocks at 20,000 Hz and keeps the remainder in the
+//!       cartridge state, in ticks times hertz, so any split of the same
+//!       elapsed time gives the same counters. A debugger peek runs nothing.
+//!       The cartridge chunk `A26C` is version 5: fetcher registers, flags,
+//!       music modes, generator, last update tick and the remainder.
 //!
 //! # Known unknowns
 //!
@@ -918,6 +945,10 @@ pub trait Cartridge {
     /// Read the currently mapped A12-high byte without observing a cycle,
     /// activating a hotspot, or updating the supplied bus residue.
     fn peek(&self, address: u16, residue: u8) -> u8;
+
+    /// Called before every cycle with its master-clock time and the tick rate
+    /// of the video standard, for boards with their own oscillator.
+    fn clock(&mut self, _at: u64, _ticks_per_second: u64) {}
 
     /// Called once with the resolved bus byte, also for A12-low cycles.
     fn data(&mut self, _cycle: Proposal, _byte: u8) {}
