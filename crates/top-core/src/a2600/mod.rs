@@ -717,7 +717,7 @@ impl System<A2600> {
 
     /// [`Self::run_frame_video`] with the canonical 48 kHz PCM of the same
     /// interval. Frames arrive in index order with no gap across cuts, and
-    /// every frame whose grid edge lies before the cut has been emitted.
+    /// every frame whose grid edge lies strictly before the cut has been emitted.
     pub fn run_frame_av(
         &mut self,
         exec: &mut Play,

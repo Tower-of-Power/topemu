@@ -17,8 +17,9 @@ use top_state::Pod;
 /// Colour clocks per audio period.
 pub const PERIOD: u8 = 228;
 /// Divider phases, then the output phases that follow them.
-const DIVIDER: [u8; 2] = [9, 81];
-const OUTPUT: [u8; 2] = [37, 149];
+const EVENTS: [u8; 4] = [9, 37, 81, 149];
+const DIVIDER: [u8; 2] = [EVENTS[0], EVENTS[2]];
+const OUTPUT: [u8; 2] = [EVENTS[1], EVENTS[3]];
 const AUDC0: u8 = 0x15;
 const AUDV1: u8 = 0x1a;
 
@@ -319,10 +320,10 @@ impl Audio {
         while count != 0 {
             // Clocks up to and including the next phase event.
             let phase = self.phase;
-            let event = [9, 37, 81, 149]
+            let event = EVENTS
                 .into_iter()
                 .find(|&e| e >= phase)
-                .map_or(PERIOD - phase + 9, |e| e - phase);
+                .map_or(PERIOD - phase + EVENTS[0], |e| e - phase);
             let quiet = u64::from(event).min(count);
             // Amplitudes are constant until the next event or write.
             for channel in &mut self.channels {
