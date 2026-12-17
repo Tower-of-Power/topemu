@@ -456,7 +456,8 @@ impl Timebase for NgcdTimebase {
 pub struct NgpTimebase;
 
 impl NgpTimebase {
-    pub const TICKS_PER_SECOND: u64 = 12_288_000;
+    // The tick rate (12,288,000 per second) is owned by `top-ngp`, which sits
+    // above this crate. Every constant below is a count of those ticks.
     pub const MASTER: u64 = 2;
     pub const Z80: NonZeroU32 = NonZeroU32::new(4).unwrap();
     pub const RTC: u64 = 375;

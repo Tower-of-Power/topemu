@@ -14,6 +14,7 @@ members = [
     "crates/top-content",
     "crates/top-core",
     "crates/top-neogeo",
+    "crates/top-ngp",
     "crates/top-probe",
     "crates/top-host-api",
     "crates/top-session",
