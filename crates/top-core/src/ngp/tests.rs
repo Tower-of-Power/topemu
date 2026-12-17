@@ -5,7 +5,11 @@ use super::*;
 fn layout() {
     let lock = include_str!("../../../../schema.lock");
     for row in [
-        alloc::format!("4e475020 4 {:016x}", top_state::file::layout::<Board>()),
+        alloc::format!("4e475020 5 {:016x}", top_state::file::layout::<Board>()),
+        alloc::format!(
+            "4e464c41 1 {:016x}",
+            top_state::file::layout::<top_cart::ngp::Flash>()
+        ),
         alloc::format!(
             "54365738 1 {:016x}",
             top_state::file::layout::<top_psg::t6w28::T6w28State>()
@@ -21,6 +25,7 @@ fn layout() {
 
 extern crate std;
 mod audio_wiring;
+mod flash;
 mod mutation;
 use crate::{Inspect, Play, Rewind, RunOutcome};
 use alloc::{vec, vec::Vec};
@@ -143,7 +148,7 @@ fn paired_reset_to_hello_across_grants_and_cuts() {
     assert_eq!(straight.ngp_peek(0x4000), 0xa5);
     assert_eq!(straight.ngp_registers().index[3], 0x6c00);
     let expected = hash(&mut straight);
-    assert_eq!(expected, 0x9838_9d9b_8aee_bebf);
+    assert_eq!(expected, 0x0c78_85d0_2169_a1d4);
     std::println!(
         "pending={} pass={} hash={expected:016x}",
         writes[0].at.edge,
@@ -286,6 +291,8 @@ fn poke(s: &mut System<Ngp>, a: u32, v: u8) {
         exec: &mut exec,
         board: &mut m.board,
         rtc: &mut m.rtc,
+        flash: &mut m.flash,
+        profile: m.config.profile,
         model: m.config.model,
         instruction_address: m.cpu.instruction_address(),
         prior: m.mcu,
@@ -323,6 +330,32 @@ fn panel_order_power_gate_and_edge_retention() {
         s.submit_ngp(Time::ngp(104), Input::Reset),
         Err(SubmitError::Past)
     );
+}
+
+/// A bus read at the cut: the value and the strobe's side effects.
+fn bus_read(s: &mut System<Ngp>, a: u32) -> u8 {
+    let value = s.ngp_peek(a);
+    let at = s.cut().edge;
+    let m = &mut s.machine.sys;
+    let mut play = Play;
+    let mut exec = Execution::new_reference(&mut play, Time::ngp(at + 1), &TABLE);
+    MainPort {
+        exec: &mut exec,
+        board: &mut m.board,
+        rtc: &mut m.rtc,
+        flash: &mut m.flash,
+        profile: m.config.profile,
+        model: m.config.model,
+        instruction_address: m.cpu.instruction_address(),
+        prior: m.mcu,
+        mcu: &mut m.mcu,
+        memory: &mut m.memory,
+        sound: &mut m.sound,
+        audio: &mut m.audio,
+        data: top_tlcs900::Data::default(),
+    }
+    .cart_read(a);
+    value
 }
 
 #[test]
@@ -580,13 +613,13 @@ fn stock_video() {
             Model::Ngp,
             "ngp.bin",
             "470781ddb614d4eca11e5a3d8a97be0e04314af6",
-            0xd926_8433_f2df_3340,
+            0xdb82_86ea_58be_8d5f,
         ),
         (
             Model::Ngpc,
             "ngpc.bin",
             "edc13192054a59be49c6d55f83b70e2510968e86",
-            0x6e71_7b2d_c6f5_360d,
+            0xa036_4dac_5d4e_1318,
         ),
     ] {
         let bios = std::fs::read(std::path::Path::new(&dir).join(name)).unwrap();
@@ -1029,8 +1062,8 @@ fn rejects_future_shared_hold_without_a_grant() {
 
 #[test]
 fn hello_file_continues_from_tick_16384() {
-    // NGPC, fixed RTC, no input, saved from the assembled testboot pair at epoch 5.
-    let bytes = include_bytes!("../../tests/fixtures/ngp-hello-epoch-5.topstate");
+    // NGPC, fixed RTC, no input, saved from the assembled testboot pair at epoch 6.
+    let bytes = include_bytes!("../../tests/fixtures/ngp-hello-epoch-6.topstate");
     let mut resumed = hello(Model::Ngpc);
     let mut scratch = resumed.state_scratch();
     let (_, chunks) = resumed.ngp_file_requirements(&mut scratch).unwrap();
@@ -1058,4 +1091,82 @@ fn hello_file_continues_from_tick_16384() {
     assert_eq!(resumed_trace.obs.0, straight_trace.obs.0);
     assert_eq!(resumed_trace.obs.1, straight_trace.obs.1);
     assert_eq!(hash(&mut resumed), hash(&mut straight));
+}
+
+// Boot audio of both stock World BIOSes (U-1356). Same Power hold as
+// `stock_video`, two A presses of six fields each at fields 330 and 390 (the
+// language prompt and the step after it), then 480 fields in 60-field cuts.
+// The digest covers every 48 kHz pair of `[0, 480 fields)` as little-endian
+// `i16` left/right.
+#[test]
+fn stock_boot_sound() {
+    let Some(dir) = std::env::var_os("NGP_BIOS_DIR") else {
+        return;
+    };
+    for (model, name, sha1, first, peak, expected) in [
+        (
+            Model::Ngp,
+            "ngp.bin",
+            "470781ddb614d4eca11e5a3d8a97be0e04314af6",
+            314_785,
+            8192,
+            0x7a43_1287_9e41_4288,
+        ),
+        (
+            Model::Ngpc,
+            "ngpc.bin",
+            "edc13192054a59be49c6d55f83b70e2510968e86",
+            131_696,
+            21_415,
+            0xa72c_cfb1_6a84_8243,
+        ),
+    ] {
+        let bios = std::fs::read(std::path::Path::new(&dir).join(name)).unwrap();
+        assert_eq!(bios.len(), BIOS_LEN);
+        assert_eq!(alloc::format!("{:x}", sha1::Sha1::digest(&bios)), sha1);
+        let mut s = System::ngp_bios(model, bios.into(), rtc::FIXED, NonZeroU64::MIN).unwrap();
+        s.submit_ngp(Time::ngp(90 * Grid::FIELD), Input::Power(true))
+            .unwrap();
+        s.submit_ngp(Time::ngp(120 * Grid::FIELD), Input::Power(false))
+            .unwrap();
+        for press in [330, 390] {
+            s.submit_ngp(Time::ngp(press * Grid::FIELD), Input::Pad(0x10))
+                .unwrap();
+            s.submit_ngp(Time::ngp((press + 6) * Grid::FIELD), Input::Pad(0))
+                .unwrap();
+        }
+        let mut sink = audio_wiring::Pairs::default();
+        for end in (60..=480).step_by(60) {
+            let target = Time::ngp(end * Grid::FIELD);
+            assert_eq!(
+                s.run_ngp_with_audio(&mut Play, target, &mut s.slot(), &mut sink),
+                RunOutcome::Reached(target)
+            );
+        }
+        let (start, pairs) = sink.frames();
+        assert_eq!(start, 0);
+        assert_eq!(
+            pairs.len() as u64,
+            (480 * Grid::FIELD).div_ceil(top_audio::ngp::PAIR_TICKS)
+        );
+        let loud = pairs.iter().filter(|p| **p != [0, 0]).count();
+        assert!(loud > 0, "{model:?} boot is silent");
+        let bytes: Vec<u8> = pairs
+            .iter()
+            .flat_map(|p| p.iter().flat_map(|v| v.to_le_bytes()))
+            .collect();
+        let got_first = pairs.iter().position(|p| *p != [0, 0]).unwrap();
+        let got_peak = pairs
+            .iter()
+            .flatten()
+            .map(|v| v.unsigned_abs())
+            .max()
+            .unwrap();
+        let got = top_state::xxh64(0, &bytes);
+        assert_eq!(
+            (got_first, got_peak, got),
+            (first, peak, expected),
+            "{model:?}"
+        );
+    }
 }

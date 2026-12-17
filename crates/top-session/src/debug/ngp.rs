@@ -4,7 +4,57 @@
 //! The facet drives a [`System<Ngp>`] to explicit exclusive cuts and offers, for the
 //! TLCS-900/H main CPU, the read views, an opt-in instruction trace, instruction and
 //! data-access rules, conditional rules, the four step units, a call history, a
-//! Code/Data Logger and a profiler.
+//! Code/Data Logger and a profiler. The 3.072 MHz sound Z80 is a second source of the same
+//! facet ([`SOUND_Z80`]) with the same read views, trace, rules, conditions, steps and call
+//! history. Its half is in `ngp/z80.rs`.
+//!
+//! # The sound Z80 (F-NGP-DBG1c)
+//!
+//! - **Source and map.** [`SOUND_Z80`] is source 2, the Mega Drive Z80's number, so the
+//!   per-CPU views read it as the same CPU family. [`SOUND_Z80_SPACE`] is its 16-bit logical
+//!   map, which the Z80 sees with no translation: the 4 KiB shared RAM at `0000h..=0FFFh`
+//!   and the mailbox latch at `8000h`. A peek of any other address is
+//!   [`DebugError::Unavailable`], so it never strobes a device that a bus read would.
+//!   The listing and the instruction bytes of a stop read those addresses as zero, as the
+//!   core's bus does (U-1325).
+//! - **Rules.** An instruction rule or a conditional rule names [`SOUND_Z80`] and a 16-bit
+//!   PC. A data-access rule names [`SOUND_Z80_SPACE`], `Read` or `Write`, `Post` and lane 1
+//!   (0 also means the one lane), with an optional byte value. It sees each memory cycle
+//!   of the Z80 after its effect: shared RAM, the mailbox, and the sound-chip and
+//!   interrupt-latch writes at `4000h`, `4001h`, `8000h` and `C000h`. Opcode fetches are not
+//!   data accesses and `IN`/`OUT` port cycles are not matched (the `OUT ($FF)` acknowledge
+//!   of U-1319 included). A rule's source and space must agree, and no rule of one CPU
+//!   fires on the other's events.
+//! - **Conditions.** The shared language with the `z80.` registers of the Mega Drive
+//!   (`z80.A`, `z80.AF'`, `z80.IX`, `z80.SP`, `z80.IFF1`...), read at the start of the
+//!   instruction, and peeks in the space `z80`. A condition is written for one CPU and a
+//!   register of the other is refused when the rule is installed.
+//! - **Instruction identity.** The Z80's `Insn` site is stamped one edge after the edge at
+//!   which the instruction starts, as the main CPU's is. The previous instruction retires on
+//!   the start edge together with its last bus effect, so the exclusive cut at the stop
+//!   holds that retirement (registers and memory) and the start of the new instruction's
+//!   first cycle, and none of its own effects. The `PC` row of a stop shows the instruction
+//!   address, not the fetch pointer.
+//! - **Steps.** `Over` steps a `CALL` or `RST` to the instruction after it, once the stack
+//!   pointer is back at its level before the call. A conditional call that is not taken is
+//!   one instruction. `Out` runs until a return leaves the stack pointer above the one at
+//!   the start, so a return from a deeper call does not count. An interrupt taken during
+//!   an `Over` or `Out` runs inside the step, and an `Instruction` step stops at its first
+//!   handler instruction. A Z80 repeat (`LDIR`, `CPIR`...) refetches every
+//!   iteration, so a breakpoint on one stops once per iteration.
+//! - **Call history.** The Z80 core's own call, return and interrupt boundaries, bounded to
+//!   256 and rebuilt while the run is observed, like the main CPU's.
+//! - **Trace.** A Z80 entry holds the instruction bytes and, when asked, the registers before
+//!   the instruction. Both CPUs share one ring, ordered by the edge at which each
+//!   instruction starts. A Z80 entry that falls while a main-CPU instruction is still
+//!   receiving bytes is held back until that entry is complete, so no main-CPU entry loses
+//!   a byte. The default trace configuration covers both CPUs.
+//! - **Last writer.** A Z80 write to the shared RAM is recorded with source [`SOUND_Z80`]
+//!   and the writing instruction's address, and the Z80's map names the shared RAM at its
+//!   bottom.
+//! - **Not done.** The Code/Data Logger and the profiler cover the TLCS-900/H only, and a
+//!   Z80 data access is no longer fed to the main CPU's logger. Register pokes, memory
+//!   edits through the Z80's map and Z80 `IN`/`OUT` rules are not offered.
 //!
 //! Presentation decisions (DBG1, answering the DBG0 review):
 //!
@@ -18,10 +68,19 @@
 //!   the location and `Over` use the instruction in decode, which prefetch can leave behind
 //!   the accessing one. `Over` then degrades to running on, never to a wrong stop.
 //! - **Block repeats.** `LDIR`-style repeats decode once and iterate inside the core
-//!   without a refetch. They produce one trace entry, one `Insn` event and complete in
-//!   one step, unlike the Mega Drive Z80, whose repeats refetch every iteration. A
-//!   breakpoint on a repeat therefore stops once. The remaining count is in the
-//!   registers at that stop.
+//!   without a refetch. By default they produce one trace entry, one `Insn` event and
+//!   complete in one step, unlike the Mega Drive Z80, whose repeats refetch every
+//!   iteration. A breakpoint on a repeat therefore stops once. The remaining count is in
+//!   the registers at that stop. [`NgpDebugSession::set_iterations`] opts in to one
+//!   instruction event per element instead. Each element boundary of a repeat that
+//!   continues then raises an `Insn` at the repeat's own address, one edge after the
+//!   completed element. A breakpoint, a conditional rule, `Into` and the trace all see
+//!   it, with the count register already stepped. The final element and a repeat an
+//!   interrupt cuts short are ordinary retirements, so a repeat of `n` elements raises
+//!   `n - 1` extra events. The call history, the profile and the logger treat the whole
+//!   repeat as one instruction, and the core's timing is unchanged. Where the boundary sits
+//!   in hardware is U-1302. The event exists in
+//!   observed runs only, and the flag is off in a new session.
 //! - **Data accesses.** A read or write rule sees each committed data or stack beat,
 //!   after its effect (`Post` phase). Instruction fetches are not data accesses, and a
 //!   micro-DMA beat is observed with no instruction address. A rule's value filter
@@ -30,7 +89,11 @@
 //! - **Call history.** It is rebuilt from the retired instruction stream while the run is
 //!   observed, so it starts afresh after unobserved execution. `CALL`, `CALR` and `SWI`
 //!   open a frame, `RET`, `RETD` and `RETI` close one, and a change of flow that no
-//!   control instruction explains is recorded as an interrupt entry.
+//!   control instruction explains is recorded as an interrupt entry. A conditional
+//!   `CALL cc` or `RET cc` that falls through (the next instruction starts at the next
+//!   address) opens or closes nothing, and does not satisfy a step out. `CALR` and `RETD`
+//!   have no condition field. A taken conditional form whose target is its own next
+//!   address looks the same as one that fell through, and is not recorded.
 //! - **Conditional rules.** A rule on an instruction address can carry a condition, an
 //!   every-N count, a once flag and a Stop or Mark action (`docs/debug-expressions.md`).
 //!   A condition that reads no memory is tried inside the run against the registers at
@@ -57,7 +120,10 @@ use core::num::NonZeroU32;
 use top_core::{
     Apply, Event, Flow, Inspect, Observer, Play, ProbeEvent, Rewind, RuleMatch, RunOutcome, Slot,
     StopRequest, StopSite, System, TableKind, Time,
-    ngp::{InstructionByte, Machine, Ngp, Registers, TraceObserver, disassemble},
+    ngp::{
+        InstructionByte, InstructionIteration, Machine, Ngp, Registers, SoundEvent, TraceObserver,
+        disassemble,
+    },
 };
 use top_host_api::observe::{StackBoundary, StackFlow, StackLevel};
 use top_host_api::{
@@ -76,8 +142,10 @@ use super::ngp_profiler::{self as profile, Profiler};
 use super::trace::TraceBuffer;
 
 mod mutation;
+mod z80;
 use mutation::{Edit, WriteJournal};
 pub use mutation::{SHARED_RAM, SOUND_Z80, WORK_RAM};
+pub use z80::SOUND_Z80_SPACE;
 
 /// Source number shared with the Mega Drive 68000. Probe catalogs are per system, so the
 /// numbers never meet.
@@ -89,13 +157,14 @@ const CALL_HISTORY: usize = 256;
 /// Retained rule hits.
 const HIT_LOG: usize = 128;
 /// The logical view of the 24-bit map, then the physical regions of the logger.
-const ADDRESS_SPACES: [(AddressSpace, &str); 6] = [
+const ADDRESS_SPACES: [(AddressSpace, &str); 7] = [
     (TLCS900H_SPACE, CPU_NAME),
     ngp_cdl::SPACES[0],
     ngp_cdl::SPACES[1],
     ngp_cdl::SPACES[2],
     ngp_cdl::SPACES[3],
     (SHARED_RAM, "Shared RAM"),
+    (SOUND_Z80_SPACE, z80::CPU_NAME),
 ];
 
 /// How one command to a cut ended.
@@ -134,6 +203,8 @@ pub struct NgpDebugSession {
     observed_until: Option<Time>,
     /// The instruction a stop at an `Insn` site is about to execute.
     stop_pc: Option<(Time, u32)>,
+    /// The Z80 instruction a stop at one of its `Insn` sites is about to execute.
+    stop_sound_pc: Option<(Time, u16)>,
     /// Edits, freezes, search and last-writer tables. See `mutation.rs`.
     edit: Edit,
     /// Conditional rules, enabled or not, with their counters.
@@ -154,6 +225,8 @@ struct Conditional {
 
 /// What a conditional rule needs to match and to act, shared with the observer.
 struct Spec {
+    /// Whether the rule is on the sound Z80 rather than the TLCS-900/H.
+    z80: bool,
     pc: u32,
     condition: Option<Condition>,
     action: RuleAction,
@@ -178,6 +251,7 @@ impl NgpDebugSession {
             next_id: 1,
             observed_until: None,
             stop_pc: None,
+            stop_sound_pc: None,
             edit: Edit::default(),
             conditional: BTreeMap::new(),
             hits: VecDeque::new(),
@@ -191,6 +265,24 @@ impl NgpDebugSession {
     #[must_use]
     pub const fn cut(&self) -> Time {
         self.system.cut()
+    }
+
+    /// Observe each element of a TLCS-900/H block repeat as an instruction event. Off by
+    /// default, and only observed runs ever see it.
+    ///
+    /// Changing it discards the retained stop history, because the same run would stop at
+    /// different places.
+    pub fn set_iterations(&mut self, enabled: bool) {
+        if self.exec.obs.iterations != enabled {
+            self.exec.obs.iterations = enabled;
+            self.exec.invalidate_history();
+        }
+    }
+
+    /// Whether every element of a block repeat is an instruction event.
+    #[must_use]
+    pub const fn iterations(&self) -> bool {
+        self.exec.obs.iterations
     }
 
     /// Whether a rule or a step makes the next run take the stoppable path.
@@ -216,6 +308,7 @@ impl NgpDebugSession {
         let armed = self.armed_rules();
         let logging = self.exec.obs.cdl.is_some();
         self.stop_pc = None;
+        self.stop_sound_pc = None;
         if !armed
             && !logging
             && self.trace.is_none()
@@ -234,6 +327,7 @@ impl NgpDebugSession {
         {
             profiler.gap();
             self.exec.obs.current = None;
+            self.exec.obs.z80.clear();
         }
         self.exec.obs.begin_pass(self.trace.as_ref());
         // The stoppable path also delivers the data accesses the logger needs.
@@ -265,7 +359,11 @@ impl NgpDebugSession {
         if retained {
             self.observed_until = Some(self.system.cut());
             if let (Some(log), Some((buffer, carry))) = (self.trace.as_mut(), pass) {
-                if let (Some(last), Some(carry)) = (log.entries.back_mut(), carry) {
+                // The entry that was still receiving bytes is the newest main-CPU one, which
+                // a Z80 entry may follow.
+                if let Some(carry) = carry
+                    && let Some(last) = log.entries.iter_mut().rev().find(|e| e.seq == carry.seq)
+                {
                     *last = carry;
                 }
                 log.append(buffer);
@@ -280,6 +378,7 @@ impl NgpDebugSession {
         } else {
             self.observed_until = None;
             self.exec.obs.current = None;
+            self.exec.obs.z80.clear();
             if let Some(cdl) = &mut self.exec.obs.cdl {
                 cdl.abort();
             }
@@ -309,6 +408,18 @@ impl NgpDebugSession {
             {
                 continue;
             }
+            let sound = matches!(
+                stop.site,
+                StopSite::Probe(
+                    ProbeEvent::Insn {
+                        master: z80::MASTER,
+                        ..
+                    } | ProbeEvent::After {
+                        master: z80::MASTER,
+                        ..
+                    }
+                )
+            );
             if self
                 .exec
                 .obs
@@ -318,22 +429,38 @@ impl NgpDebugSession {
             {
                 self.cancel_step();
             }
-            let pc = match stop.site {
-                StopSite::Probe(ProbeEvent::Insn { pc, .. }) => {
-                    self.stop_pc.get_or_insert((cut, pc));
-                    pc
-                }
-                StopSite::Probe(ProbeEvent::After { pc: Some(pc), .. }) => pc,
-                _ => self.system.ngp_instruction_address(),
+            let (source, location) = if sound {
+                let pc = match stop.site {
+                    StopSite::Probe(ProbeEvent::Insn { pc, .. }) => {
+                        let pc = u16::try_from(pc).unwrap_or(0);
+                        self.stop_sound_pc.get_or_insert((cut, pc));
+                        pc
+                    }
+                    StopSite::Probe(ProbeEvent::After { pc: Some(pc), .. }) => {
+                        u16::try_from(pc).unwrap_or(0)
+                    }
+                    _ => self.system.ngp_sound_instruction_address(),
+                };
+                (SOUND_Z80, self.sound_location(pc))
+            } else {
+                let pc = match stop.site {
+                    StopSite::Probe(ProbeEvent::Insn { pc, .. }) => {
+                        self.stop_pc.get_or_insert((cut, pc));
+                        pc
+                    }
+                    StopSite::Probe(ProbeEvent::After { pc: Some(pc), .. }) => pc,
+                    _ => self.system.ngp_instruction_address(),
+                };
+                (TLCS900H, self.location_at(pc))
             };
             reported.push(DebugStop {
-                source: TLCS900H,
+                source,
                 at: stop.at,
                 occurrence: stop.occurrence,
                 rule_id: stop.rule_id,
                 pending: stop.pending,
                 detail: stop.reason,
-                location: Some(self.location_at(pc)),
+                location: Some(location),
                 activity: None,
             });
         }
@@ -391,20 +518,31 @@ impl NgpDebugSession {
             return self.install_conditional(rule, old);
         }
         let valid = match &rule.selector {
-            RuleSelector::Instruction { pc } => rule.source == TLCS900H && *pc <= ADDRESS_MASK,
+            RuleSelector::Instruction { pc } => {
+                (rule.source == TLCS900H && *pc <= ADDRESS_MASK)
+                    || (rule.source == SOUND_Z80 && *pc <= z80::MASK)
+            }
             RuleSelector::Access {
-                space: AccessSpace::Architectural(TLCS900H_SPACE),
+                space: AccessSpace::Architectural(space),
                 addresses,
                 kind: AccessKind::Read | AccessKind::Write,
-                lanes: 0,
+                lanes,
                 phase: AccessPhase::Post,
                 value,
                 status: None,
                 action: top_host_api::RuleAction::Stop,
             } => {
-                rule.source == TLCS900H
+                (rule.source == TLCS900H
+                    && *space == TLCS900H_SPACE
+                    && *lanes == 0
                     && *addresses.end() <= u64::from(ADDRESS_MASK)
-                    && value.is_none_or(|v| u32::try_from(v).is_ok())
+                    && value.is_none_or(|v| u32::try_from(v).is_ok()))
+                    // The Z80's bus is one byte wide, so it has lane 1 only; 0 means "any".
+                    || (rule.source == SOUND_Z80
+                        && *space == SOUND_Z80_SPACE
+                        && matches!(*lanes, 0 | 1)
+                        && *addresses.end() <= u64::from(z80::MASK)
+                        && value.is_none_or(|v| v <= 0xff))
             }
             RuleSelector::Access { .. } => false,
             _ => return Err(DebugError::Unsupported),
@@ -442,20 +580,22 @@ impl NgpDebugSession {
         let RuleSelector::Conditional { trigger, options } = &rule.selector else {
             return Err(DebugError::Unsupported);
         };
-        if rule.source != TLCS900H {
-            return Err(DebugError::InvalidTarget);
-        }
+        let (cpu, mask) = match rule.source {
+            TLCS900H => (condition::Cpu::Tlcs, ADDRESS_MASK),
+            SOUND_Z80 => (condition::Cpu::Z80, z80::MASK),
+            _ => return Err(DebugError::InvalidTarget),
+        };
         // The Pocket has no event schema, so only an instruction address can trigger.
         let RuleTrigger::Pc(pc) = *trigger else {
             return Err(DebugError::Unsupported);
         };
-        if pc > ADDRESS_MASK {
+        if pc > mask {
             return Err(DebugError::InvalidTarget);
         }
         let condition = options
             .condition
             .as_deref()
-            .map(Condition::compile)
+            .map(|source| Condition::compile_for(source, cpu))
             .transpose()
             .map_err(|diagnostic| DebugError::InvalidCondition {
                 offset: diagnostic.offset,
@@ -464,6 +604,7 @@ impl NgpDebugSession {
             return Err(DebugError::UnknownRule);
         }
         let spec = Arc::new(Spec {
+            z80: rule.source == SOUND_Z80,
             pc,
             condition,
             action: options.action,
@@ -494,23 +635,35 @@ impl NgpDebugSession {
             return true;
         };
         let spec = Arc::clone(&entry.spec);
+        let source = entry.rule.source;
         let registers = self
             .exec
             .obs
             .current
             .filter(|current| current.pc == pc)
             .map_or_else(|| *self.system.ngp_registers(), |current| current.registers);
+        let sample = spec
+            .z80
+            .then(|| z80::register_sample(&self.exec.obs, &self.system, pc));
         let result = spec.condition.as_ref().map_or(Ok(1), |condition| {
             let system = &self.system;
-            let peek = |address| system.ngp_peek(address);
+            let peek = |address: u32| {
+                if spec.z80 {
+                    system.ngp_sound_peek(u16::try_from(address).ok()?)
+                } else {
+                    Some(system.ngp_peek(address))
+                }
+            };
             condition.evaluate(&condition::Context {
-                registers: &registers,
+                registers: sample
+                    .as_ref()
+                    .map_or(condition::Regs::Tlcs(&registers), condition::Regs::Z80),
                 pc,
                 tick: cut.edge,
                 peek: &peek,
             })
         });
-        let source = u16::try_from(TLCS900H.0).expect("source ids are small");
+        let source = u16::try_from(source.0).expect("source ids are small");
         let mut hit = |status: &mut RuleStatus, occurrence, category| {
             let hit = RuleHit {
                 rule_id: id,
@@ -573,6 +726,18 @@ impl NgpDebugSession {
         stop
     }
 
+    /// With iterations observed, whether the instruction at `pc` is a block repeat, and where
+    /// it ends. Stepping over one then runs through every element. Otherwise a repeat is one
+    /// event already and one instruction is the whole of it.
+    fn repeat_at(&self, pc: u32) -> Option<u32> {
+        if !self.exec.obs.iterations {
+            return None;
+        }
+        let (bytes, text, complete) = self.decode(pc);
+        let len = u32::try_from(bytes.len()).expect("bounded instruction length");
+        (complete && Class::repeats(&text)).then_some((pc + len) & ADDRESS_MASK)
+    }
+
     /// Whether the instruction at `pc` opens a call frame, and where it ends.
     fn call_at(&self, pc: u32) -> Option<u32> {
         let (bytes, text, complete) = self.decode(pc);
@@ -583,17 +748,26 @@ impl NgpDebugSession {
 
 impl Probe for NgpDebugSession {
     fn cpus(&self) -> &[DebugCpu] {
-        &[DebugCpu {
-            source: TLCS900H,
-            name: CPU_NAME,
-            address_digits: 6,
-            space: TLCS900H_SPACE,
-            ram_start: 0x4000,
-        }]
+        &[
+            DebugCpu {
+                source: TLCS900H,
+                name: CPU_NAME,
+                address_digits: 6,
+                space: TLCS900H_SPACE,
+                ram_start: 0x4000,
+            },
+            DebugCpu {
+                source: SOUND_Z80,
+                name: z80::CPU_NAME,
+                address_digits: 4,
+                space: SOUND_Z80_SPACE,
+                ram_start: 0,
+            },
+        ]
     }
 
     fn sources(&self) -> &[(SourceId, &'static str)] {
-        &[(TLCS900H, CPU_NAME)]
+        &[(TLCS900H, CPU_NAME), (SOUND_Z80, z80::CPU_NAME)]
     }
 
     fn address_spaces(&self) -> &[(AddressSpace, &'static str)] {
@@ -620,6 +794,9 @@ impl Probe for NgpDebugSession {
             }
             return Ok(());
         }
+        if space == SOUND_Z80_SPACE {
+            return self.sound_peek(address, out);
+        }
         if space != TLCS900H_SPACE
             || address.saturating_add(out.len() as u64) > u64::from(ADDRESS_MASK) + 1
         {
@@ -639,6 +816,9 @@ impl Probe for NgpDebugSession {
             ["XWA.2", "XBC.2", "XDE.2", "XHL.2"],
             ["XWA.3", "XBC.3", "XDE.3", "XHL.3"],
         ];
+        if master == SOUND_Z80 {
+            return Ok(self.sound_register_rows());
+        }
         if master != TLCS900H {
             return Err(DebugError::InvalidTarget);
         }
@@ -671,6 +851,9 @@ impl Probe for NgpDebugSession {
     }
 
     fn location(&self, master: SourceId) -> Result<Location, DebugError> {
+        if master == SOUND_Z80 {
+            return Ok(self.sound_location(self.sound_pc()));
+        }
         if master != TLCS900H {
             return Err(DebugError::InvalidTarget);
         }
@@ -683,6 +866,9 @@ impl Probe for NgpDebugSession {
         pc: u32,
         rows: usize,
     ) -> Result<Vec<ListingLine>, DebugError> {
+        if master == SOUND_Z80 {
+            return Ok(self.sound_listing(pc, rows));
+        }
         if master != TLCS900H {
             return Err(DebugError::InvalidTarget);
         }
@@ -705,13 +891,15 @@ impl Probe for NgpDebugSession {
     }
 
     fn call_history(&self, master: SourceId) -> Option<CallHistory> {
-        if master != TLCS900H {
-            return None;
-        }
+        let calls = match master {
+            TLCS900H => &self.exec.obs.calls,
+            SOUND_Z80 => &self.exec.obs.z80.calls,
+            _ => return None,
+        };
         // Unobserved execution since the last view leaves a gap, so show none.
         let mut events = Vec::new();
         if self.observed_until == Some(self.cut()) {
-            events.extend(self.exec.obs.calls.iter().map(|&b| (b, 0)));
+            events.extend(calls.iter().map(|&b| (b, 0)));
         }
         Some(CallHistory {
             events,
@@ -720,7 +908,7 @@ impl Probe for NgpDebugSession {
     }
 
     fn trace_cpus(&self) -> TraceCpuMask {
-        TraceCpuMask::TLCS900H
+        TraceCpuMask::TLCS900H.union(TraceCpuMask::Z80)
     }
 
     fn trace_config(&self) -> Option<TraceConfig> {
@@ -820,6 +1008,18 @@ impl Probe for NgpDebugSession {
 
     fn step(&mut self, unit: StepUnit) -> Result<RuleId, DebugError> {
         let sp = self.system.ngp_registers().index[3];
+        if let StepUnit::Instruction { master }
+        | StepUnit::Over { master }
+        | StepUnit::Out { master }
+        | StepUnit::RunTo { master, .. } = unit
+            && master == SOUND_Z80
+        {
+            let step = self.sound_step(unit)?;
+            let id = self.allocate()?;
+            self.cancel_step();
+            self.exec.obs.step = Some(Step { id, ..step });
+            return Ok(id);
+        }
         let nav = match unit {
             StepUnit::Instruction { master }
             | StepUnit::Over { master }
@@ -830,11 +1030,15 @@ impl Probe for NgpDebugSession {
                 return Err(DebugError::InvalidTarget);
             }
             StepUnit::Instruction { .. } => Nav::Into,
-            // A taken call runs to its return address at the original stack. Anything
-            // else (including a jump or a return) is one instruction.
-            StepUnit::Over { .. } => self
-                .call_at(self.current_pc())
-                .map_or(Nav::Into, |pc| Nav::Over { pc, sp }),
+            // A taken call runs to its return address at the original stack, and so does a
+            // block repeat whose elements are events. Anything else (including a jump or a
+            // return) is one instruction.
+            StepUnit::Over { .. } => {
+                let pc = self.current_pc();
+                self.call_at(pc)
+                    .or_else(|| self.repeat_at(pc))
+                    .map_or(Nav::Into, |pc| Nav::Over { pc, sp })
+            }
             StepUnit::Out { .. } => Nav::Out { sp },
             StepUnit::RunTo { pc, .. } if pc <= ADDRESS_MASK => Nav::RunTo { pc },
             StepUnit::RunTo { .. } => return Err(DebugError::InvalidTarget),
@@ -842,7 +1046,12 @@ impl Probe for NgpDebugSession {
         };
         let id = self.allocate()?;
         self.cancel_step();
-        self.exec.obs.step = Some(Step { id, unit, nav });
+        self.exec.obs.step = Some(Step {
+            id,
+            unit,
+            nav,
+            source: TLCS900H,
+        });
         Ok(id)
     }
 
@@ -1088,6 +1297,28 @@ impl Class {
             _ => Self::Other,
         }
     }
+
+    /// Whether the text is one of the four block repeats, which iterate inside the core.
+    fn repeats(text: &str) -> bool {
+        matches!(
+            text.split(' ').next(),
+            Some("LDIR" | "LDDR" | "CPIR" | "CPDR")
+        )
+    }
+
+    /// Whether the text is a call or return with a condition code (`CALL cc,mem`, `RET cc`).
+    /// `CALR` and `RETD` have no condition field, and a plain `CALL` or `RET` has no operand
+    /// that names one.
+    fn conditional(text: &str) -> bool {
+        let mut parts = text.splitn(2, ' ');
+        let rest = parts.next().zip(parts.next());
+        match rest {
+            // The only `CALL` form with a second operand is `CALL cc,mem`.
+            Some(("CALL", operands)) => operands.contains(','),
+            Some(("RET", cc)) => !cc.trim().is_empty(),
+            _ => false,
+        }
+    }
 }
 
 /// The instruction in decode and the one that retired before it.
@@ -1122,6 +1353,8 @@ struct Step {
     id: RuleId,
     unit: StepUnit,
     nav: Nav,
+    /// The CPU whose instructions the step counts.
+    source: SourceId,
 }
 
 /// Command-local trace output. The log merges it once the command is retained.
@@ -1131,12 +1364,15 @@ struct TracePass {
     carry: Option<TraceEntry>,
 }
 
+/// What a rewind restores. The `iterations` flag is not here: it is constant within a run,
+/// and changing it discards the stop history between runs.
 #[derive(Clone)]
 struct Snapshot {
     trace: Option<((u64, u64, u64), Option<TraceEntry>)>,
     current: Option<Current>,
     retired: Option<Retired>,
     calls: VecDeque<StackBoundary>,
+    sound: z80::SoundState,
     writes: usize,
     cdl: Option<ngp_cdl::Mark>,
     /// Staged profile records and the ones dropped for want of room.
@@ -1152,27 +1388,54 @@ struct NgpObserver {
     current: Option<Current>,
     retired: Option<Retired>,
     calls: VecDeque<StackBoundary>,
+    /// The sound Z80's half of the observation.
+    z80: z80::SoundState,
     /// Write beats for last-writer tracking, present only while it is on.
     writes: Option<WriteJournal>,
     /// Enabled conditional rules, by id.
     conds: BTreeMap<RuleId, Arc<Spec>>,
     cdl: Option<Cdl>,
     stage: Option<profile::Stage>,
+    /// Whether every element of a block repeat is an instruction event.
+    iterations: bool,
 }
 
 impl NgpObserver {
+    /// Feed a main-CPU data access to the Code/Data Logger.
+    fn log_access(&mut self, event: &ProbeEvent) {
+        if let ProbeEvent::After {
+            addr, size, kind, ..
+        } = *event
+            && let Some(cdl) = &mut self.cdl
+        {
+            match kind {
+                top_core::CycleKind::Read => cdl.access(addr, size as u32, false),
+                top_core::CycleKind::Write => cdl.access(addr, size as u32, true),
+                _ => {}
+            }
+        }
+    }
+
     fn begin_pass(&mut self, log: Option<&TraceBuffer>) {
         self.pass = log.map(|log| {
             let config = log.config();
             TracePass {
                 entries: TraceBuffer::pass(config, log.next_seq()),
                 real: config.capacity,
-                carry: log.entries.back().copied(),
+                carry: log
+                    .entries
+                    .iter()
+                    .rev()
+                    .find(|e| e.source == TLCS900H)
+                    .copied(),
             }
         });
     }
 
     fn end_pass(&mut self) -> Option<(TraceBuffer, Option<TraceEntry>)> {
+        // A Z80 entry held behind a main-CPU entry that is still receiving bytes belongs to
+        // this pass. It follows that entry, which the next pass completes through its carry.
+        self.flush_sound_trace(true);
         let mut pass = self.pass.take()?;
         pass.entries.settle(pass.real);
         Some((pass.entries, pass.carry))
@@ -1183,12 +1446,19 @@ impl NgpObserver {
     fn classify(cur: &Current, next_pc: u32, at: u64) -> (Class, Option<StackBoundary>) {
         let mut text = String::new();
         let decoded = disassemble(cur.pc, &cur.bytes, &mut text).unwrap_or(0);
+        let fall = (cur.pc + u32::from(cur.len)) & ADDRESS_MASK;
         let class = if decoded == 0 {
             Class::Other
         } else {
             Class::of(&text)
         };
-        let fall = (cur.pc + u32::from(cur.len)) & ADDRESS_MASK;
+        // A conditional call or return that falls through moved no frame. Control did not
+        // leave the next address, the rule the profiler already applies.
+        let class = if next_pc == fall && Class::conditional(&text) {
+            Class::Other
+        } else {
+            class
+        };
         let level = StackLevel {
             sp: cur.sp,
             supervisor: false,
@@ -1229,11 +1499,9 @@ impl NgpObserver {
             sp: cur.sp,
         });
         if let Some(stage) = &mut self.stage {
-            // A conditional call or return that falls through changes no frame.
-            let fall = (cur.pc + u32::from(cur.len)) & ADDRESS_MASK;
             let flow = match boundary.as_ref().map(|b| b.flow) {
-                Some(StackFlow::Call { .. }) if next_pc != fall => profile::Flow::Call(next_pc),
-                Some(StackFlow::Return { .. }) if next_pc != fall => profile::Flow::Return,
+                Some(StackFlow::Call { .. }) => profile::Flow::Call(next_pc),
+                Some(StackFlow::Return { .. }) => profile::Flow::Return,
                 Some(StackFlow::Interrupt) => profile::Flow::Interrupt(next_pc),
                 _ => profile::Flow::Plain,
             };
@@ -1262,10 +1530,10 @@ impl NgpObserver {
             return false;
         };
         let context = condition::Context {
-            registers: &current.registers,
+            registers: condition::Regs::Tlcs(&current.registers),
             pc,
             tick: at,
-            peek: &|_| 0,
+            peek: &|_| None,
         };
         matches!(condition.evaluate(&context), Ok(0))
     }
@@ -1296,17 +1564,13 @@ impl Observer for NgpObserver {
         if let Some(journal) = self.writes.as_mut() {
             journal.record(event);
         }
-        if let ProbeEvent::After {
-            addr, size, kind, ..
-        } = *event
-            && let Some(cdl) = &mut self.cdl
+        // The sound CPU's events belong to its own rules, steps and call history.
+        if let ProbeEvent::Insn { master, .. } | ProbeEvent::After { master, .. } = *event
+            && master == z80::MASTER
         {
-            match kind {
-                top_core::CycleKind::Read => cdl.access(addr, size as u32, false),
-                top_core::CycleKind::Write => cdl.access(addr, size as u32, true),
-                _ => {}
-            }
+            return self.probe_sound(event, resumed);
         }
+        self.log_access(event);
         if self.rules.is_empty() && self.conds.is_empty() && self.step.is_none() {
             return Flow::Continue;
         }
@@ -1314,7 +1578,9 @@ impl Observer for NgpObserver {
         match *event {
             ProbeEvent::Insn { pc, at, .. } => {
                 for (&rule_id, rule) in &self.rules {
-                    if rule.selector == (RuleSelector::Instruction { pc }) {
+                    if rule.source == TLCS900H
+                        && rule.selector == (RuleSelector::Instruction { pc })
+                    {
                         matches.push(RuleMatch {
                             rule_id,
                             reason: StopDetail::Instruction { pc },
@@ -1322,7 +1588,7 @@ impl Observer for NgpObserver {
                     }
                 }
                 for (&rule_id, spec) in &self.conds {
-                    if spec.pc == pc && !self.false_at(spec, pc, at) {
+                    if !spec.z80 && spec.pc == pc && !self.false_at(spec, pc, at) {
                         matches.push(RuleMatch {
                             rule_id,
                             reason: StopDetail::Instruction { pc },
@@ -1332,6 +1598,7 @@ impl Observer for NgpObserver {
                 // The stop being resumed is the instruction a step starts from.
                 if !resumed
                     && let Some(step) = self.step
+                    && step.source == TLCS900H
                     && self.step_hits(step.nav, pc)
                 {
                     matches.push(RuleMatch {
@@ -1355,12 +1622,13 @@ impl Observer for NgpObserver {
                 let first = u64::from(addr);
                 let last = first + (size as u64).saturating_sub(1);
                 for (&rule_id, rule) in &self.rules {
-                    if let RuleSelector::Access {
-                        addresses,
-                        kind: wanted,
-                        value,
-                        ..
-                    } = &rule.selector
+                    if rule.source == TLCS900H
+                        && let RuleSelector::Access {
+                            addresses,
+                            kind: wanted,
+                            value,
+                            ..
+                        } = &rule.selector
                         && *wanted == kind
                         && *addresses.start() <= last
                         && first <= *addresses.end()
@@ -1405,6 +1673,7 @@ impl Rewind for NgpObserver {
             current: self.current,
             retired: self.retired,
             calls: self.calls.clone(),
+            sound: self.z80.clone(),
             writes: self.writes.as_ref().map_or(0, WriteJournal::mark),
             cdl: self.cdl.as_ref().map(Cdl::mark),
             staged: self.stage.as_ref().map(|s| (s.events.len(), s.dropped)),
@@ -1419,6 +1688,7 @@ impl Rewind for NgpObserver {
         self.current = mark.current;
         self.retired = mark.retired;
         self.calls.clone_from(&mark.calls);
+        self.z80.clone_from(&mark.sound);
         if let Some(journal) = self.writes.as_mut() {
             journal.rewind(mark.writes);
         }
@@ -1433,6 +1703,44 @@ impl Rewind for NgpObserver {
 }
 
 impl TraceObserver for NgpObserver {
+    fn iterations(&self) -> bool {
+        self.iterations
+    }
+
+    /// One more element of the repeat in decode. It is the same instruction, so the call
+    /// history, the profile and the logger see nothing new. The trace gets an entry with the
+    /// registers after the completed element, and a condition reads them too.
+    fn instruction_iteration(&mut self, event: InstructionIteration<'_>) {
+        let Some(cur) = self.current.as_mut().filter(|cur| cur.pc == event.pc) else {
+            return;
+        };
+        cur.registers = *event.registers;
+        let (bytes, len) = (cur.bytes, cur.len);
+        let Some(pass) = self.pass.as_mut() else {
+            return;
+        };
+        let regs = event.registers;
+        let registers =
+            pass.entries
+                .config()
+                .capture_registers
+                .then_some(TraceRegisters::Tlcs900h {
+                    banks: regs.banks,
+                    index: regs.index,
+                    sr: regs.sr,
+                    f_alt: regs.f_alt,
+                });
+        pass.entries.record(TraceEntry {
+            seq: 0,
+            cut: event.at,
+            source: TLCS900H,
+            pc: event.pc,
+            bytes,
+            len,
+            registers,
+        });
+    }
+
     fn instruction_byte(&mut self, event: InstructionByte<'_>) {
         if let Some(cdl) = &mut self.cdl {
             cdl.instruction_byte(
@@ -1459,10 +1767,17 @@ impl TraceObserver for NgpObserver {
             *slot = event.byte;
             cur.len += 1;
         }
+        if event.offset == 0 {
+            // A held-back Z80 entry is older than this instruction.
+            self.flush_sound_trace(true);
+        }
         let Some(pass) = self.pass.as_mut() else {
             return;
         };
         if event.offset == 0 {
+            if !pass.entries.config().cpus.contains(TraceCpuMask::TLCS900H) {
+                return;
+            }
             let regs = event.registers;
             let registers =
                 pass.entries
@@ -1486,6 +1801,7 @@ impl TraceObserver for NgpObserver {
                 registers,
             });
         } else if let Some(entry) = pass.entries.entries.back_mut().or(pass.carry.as_mut())
+            && entry.source == TLCS900H
             && entry.pc == event.pc
             && entry.len == event.offset
             && let Some(byte) = entry.bytes.get_mut(usize::from(event.offset))
@@ -1493,6 +1809,11 @@ impl TraceObserver for NgpObserver {
             *byte = event.byte;
             entry.len += 1;
         }
+        self.flush_sound_trace(false);
+    }
+
+    fn sound_event(&mut self, event: SoundEvent) {
+        self.sound_observation(event);
     }
 }
 
@@ -1517,6 +1838,37 @@ mod tests {
             ("RETIX", Class::Other),
         ] {
             assert_eq!(Class::of(text), class, "{text}");
+        }
+    }
+
+    #[test]
+    fn conditional_calls_and_returns_and_repeats_are_told_by_their_text() {
+        for (text, conditional) in [
+            ("CALL C,FF0020h", true),
+            ("CALL T,FF0020h", true),
+            ("RET NZ", true),
+            ("RET T", true),
+            ("CALL FF0020h", false),
+            ("CALL 2221h", false),
+            ("CALL (XWA)", false),
+            ("CALR FF0100h", false),
+            ("RET", false),
+            ("RETD 4", false),
+            ("RETI", false),
+            ("JP T,FF0000h", false),
+        ] {
+            assert_eq!(Class::conditional(text), conditional, "{text}");
+        }
+        for (text, repeats) in [
+            ("LDIR (XDE+),(XHL+)", true),
+            ("LDDR (XDE-),(XHL-)", true),
+            ("CPIR A,(XHL+)", true),
+            ("CPDR A,(XHL-)", true),
+            ("LDI (XDE+),(XHL+)", false),
+            ("CPI A,(XHL+)", false),
+            ("LD XWA,12345678h", false),
+        ] {
+            assert_eq!(Class::repeats(text), repeats, "{text}");
         }
     }
 }
