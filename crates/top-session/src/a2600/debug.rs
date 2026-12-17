@@ -14,9 +14,9 @@ use top_core::{
     av::{FieldPrefix, FieldWriter, FrameSink, PixelCode, Span},
 };
 use top_host_api::{
-    AddressSpace, AudioSink, BeamPosition, DebugCpu, DebugError, DeviceFault, Diagnostic,
-    LastWriter, ListingLine, Location, PcmBatch, Probe, Register, Rule, RuleHit, RuleId,
-    RuleStatus, RunControl, RunOutcome, SourceId, StepUnit, StopReason, Time,
+    A2600EventsView, AddressSpace, AudioSink, BeamPosition, DebugCpu, DebugError, DeviceFault,
+    Diagnostic, LastWriter, ListingLine, Location, PcmBatch, Probe, Register, Rule, RuleHit,
+    RuleId, RuleStatus, RunControl, RunOutcome, SourceId, StepUnit, StopReason, Time,
 };
 use top_probe::mos6502;
 
@@ -174,6 +174,7 @@ impl A2600Session {
             let horizon = Time::md(self.debug.horizon(&self.system, ceiling));
             let frame_step = self.debug.frame_step();
             self.debug.exec.stopping = true;
+            self.debug.begin_pass(&self.system);
             let before = self.pcm.frames.len();
             let mut staged = Staged {
                 video: FieldWriter::new(
@@ -201,6 +202,7 @@ impl A2600Session {
             let mark = video.prefix();
             let finished = end.is_some();
             let cut = self.system.cut();
+            self.debug.end_pass(from, cut);
             let mut stops = Vec::new();
             match outcome {
                 Core::Reached(_) => {}
@@ -238,6 +240,7 @@ impl A2600Session {
             }
             if finished {
                 let field = start.finish(&self.system, video);
+                self.debug.finish_event_field(&field.info);
                 let info = crate::project_info(field.info);
                 let laid_out = self.grid.load(&field);
                 self.grid_predicted = false;
@@ -326,6 +329,33 @@ impl Probe for A2600Session {
 
     fn rule_hits(&self) -> Vec<RuleHit> {
         self.debug.rule_hits()
+    }
+
+    fn a2600_events_tracking(&self) -> Option<bool> {
+        Some(self.debug.events_on())
+    }
+
+    fn set_a2600_events(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.admit()?;
+        self.debug.set_events(enabled);
+        Ok(())
+    }
+
+    fn a2600_events_view(&self) -> Result<A2600EventsView, DebugError> {
+        self.admit()?;
+        if !self.debug.events_on() {
+            return Err(DebugError::Unavailable);
+        }
+        Ok(self.debug.events_view(self.cut()))
+    }
+
+    fn clear_a2600_events(&mut self) -> Result<(), DebugError> {
+        self.admit()?;
+        if !self.debug.events_on() {
+            return Err(DebugError::Unavailable);
+        }
+        self.debug.restart_events();
+        Ok(())
     }
 
     fn set_rule(&mut self, rule: Rule) -> Result<RuleId, DebugError> {

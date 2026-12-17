@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Sample just the selected debugger tool, on the core thread.
+mod beam;
 mod inspection;
 mod profile;
 mod search;
 use super::{Command, Debugger, View, hardware::Hardware};
 use egui::Ui;
 use top_host_api::{
-    AddressSpace, BusIrqView, CdlFlags, CdlSummary, DebugCpu, DmaFifoView, FreezeEntry,
-    MdAudioDebug, Probe, TraceLogView, TranscriptView, VdpRasterView, WorkspaceCommand as Action,
+    A2600EventsView, AddressSpace, BusIrqView, CdlFlags, CdlSummary, DebugCpu, DmaFifoView,
+    FreezeEntry, MdAudioDebug, Probe, TraceLogView, TranscriptView, VdpRasterView,
+    WorkspaceCommand as Action,
 };
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,6 +23,7 @@ enum Panel {
     Dma,
     Bus,
     Raster,
+    Events,
     Profile,
     Audio,
     Gdb,
@@ -42,6 +45,10 @@ pub(super) enum Data {
     Dma(Option<DmaFifoView>),
     Bus(Option<Box<BusIrqView>>),
     Raster(Option<VdpRasterView>),
+    A2600 {
+        tracking: bool,
+        view: Option<Box<A2600EventsView>>,
+    },
     Profile(Option<Box<top_host_api::MdProfilerView>>),
     Audio(Option<Box<MdAudioDebug>>),
     Gdb,
@@ -49,9 +56,16 @@ pub(super) enum Data {
 
 impl Request {
     pub(super) fn capture(self, probe: &dyn Probe) -> Option<Data> {
+        if let Some(tracking) = probe.a2600_events_tracking() {
+            // The history is copied only while its panel is open.
+            let view = (tracking && self.panel == Panel::Events)
+                .then(|| probe.a2600_events_view().ok().map(Box::new))
+                .flatten();
+            return Some(Data::A2600 { tracking, view });
+        }
         probe.dma_fifo_tracking()?;
         Some(match self.panel {
-            Panel::Cpu => Data::Cpu,
+            Panel::Cpu | Panel::Events => Data::Cpu,
             Panel::Search => Data::Search(
                 self.offset,
                 probe.memory_search_page(self.offset, search::PAGE).ok(),
@@ -84,6 +98,7 @@ pub(super) struct Tools {
     panel: Panel,
     data: Option<Data>,
     hardware: Hardware,
+    beam: beam::Beam,
     hot_pcs: bool,
     search: search::Search,
     inspection: inspection::Inspection,
@@ -119,11 +134,18 @@ impl Tools {
     }
 
     pub(super) fn select(&mut self, ui: &mut Ui) -> bool {
-        if self.data.is_none() {
+        let Some(data) = &self.data else {
             return false;
+        };
+        let a2600 = matches!(data, Data::A2600 { .. });
+        // A panel of the other machine family has nothing to show here.
+        if a2600 != matches!(self.panel, Panel::Events) && self.panel != Panel::Cpu {
+            self.panel = Panel::Cpu;
         }
-        ui.horizontal_wrapped(|ui| {
-            for (panel, name) in [
+        let panels: &[(Panel, &str)] = if a2600 {
+            &[(Panel::Cpu, "CPU"), (Panel::Events, "Events")]
+        } else {
+            &[
                 (Panel::Cpu, "CPU"),
                 (Panel::Edits, "Edit & freeze"),
                 (Panel::Search, "Search"),
@@ -135,11 +157,22 @@ impl Tools {
                 (Panel::Audio, "Audio"),
                 (Panel::Profile, "Profiler"),
                 (Panel::Gdb, "GDB"),
-            ] {
+            ]
+        };
+        ui.horizontal_wrapped(|ui| {
+            for &(panel, name) in panels {
                 ui.selectable_value(&mut self.panel, panel, name);
             }
         });
         self.panel != Panel::Cpu
+    }
+
+    /// The instruction the event viewer asked to open in the listing. Leaves the
+    /// tool panel so that the listing shows.
+    pub(super) fn take_jump(&mut self) -> Option<u32> {
+        let pc = self.beam.take_jump()?;
+        self.panel = Panel::Cpu;
+        Some(pc)
     }
 
     pub(super) fn show(
@@ -168,6 +201,15 @@ impl Tools {
                 let cmd = tracking(ui, view.is_some(), Action::Raster, Action::ClearRaster);
                 if let Some(view) = view {
                     self.hardware.raster(ui, view);
+                }
+                cmd
+            }
+            (Panel::Events, Data::A2600 { tracking: on, view }) => {
+                let cmd = tracking(ui, *on, Action::A2600Events, Action::ClearA2600Events);
+                if let Some(view) = view {
+                    self.beam.show(ui, view);
+                } else if *on {
+                    ui.label("Reading session…");
                 }
                 cmd
             }

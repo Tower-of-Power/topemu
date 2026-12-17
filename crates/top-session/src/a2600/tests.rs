@@ -1827,3 +1827,87 @@ fn a_supercharger_session_offers_the_deck_and_records_its_keys() {
     let replayed = run(&mut player);
     assert_eq!((replayed.hash, replayed.cut), (recorded.hash, recorded.cut));
 }
+
+/// `testroms/a2600/beam.s` assembled with ca65 and linked with `rom4k.cfg`,
+/// without the fill and the vectors. The image checksum is in `SHA256SUMS`.
+const BEAM_CODE: &[u8] = &[
+    0x78, 0xd8, 0xa2, 0xff, 0x9a, 0xa9, 0x02, 0x85, 0x00, 0x85, 0x02, 0x85, 0x02, 0x85, 0x02, 0xa9,
+    0x00, 0x85, 0x00, 0xa9, 0x02, 0x85, 0x01, 0xa2, 0x05, 0x85, 0x02, 0xca, 0xd0, 0xfb, 0xa9, 0x00,
+    0x85, 0x01, 0xa2, 0x0a, 0x85, 0x09, 0xea, 0x85, 0x08, 0xad, 0x82, 0x02, 0x8d, 0x96, 0x02, 0xca,
+    0x85, 0x02, 0xd0, 0xf0, 0xa9, 0x02, 0x85, 0x01, 0xa2, 0x04, 0x85, 0x02, 0xca, 0xd0, 0xfb, 0x4c,
+    0x05, 0xf0,
+];
+
+fn beam() -> Box<[u8]> {
+    Asm(BEAM_CODE.to_vec()).image()
+}
+
+#[test]
+fn the_event_viewer_places_each_chip_access_on_its_colour_clock() {
+    use top_host_api::A2600Region;
+    let mut session = boot(beam());
+    assert_eq!(session.a2600_events_tracking(), Some(false));
+    assert_eq!(session.a2600_events_view(), Err(DebugError::Unavailable));
+    session.set_a2600_events(true).unwrap();
+    for _ in 0..3 {
+        run(&mut session);
+    }
+    let view = session.a2600_events_view().unwrap();
+    let field = view
+        .fields
+        .iter()
+        .rev()
+        .find(|field| field.field_index.is_some() && field.complete)
+        .expect("a finished field");
+    // The kernel lines of the fixture: a write lands on the colour clock after
+    // its CPU cycle, which is three clocks per cycle.
+    let signature = [
+        ("COLUBK", 18),
+        ("COLUPF", 33),
+        ("SWCHB", 45),
+        ("TIM64T", 57),
+        ("WSYNC", 72),
+    ];
+    let matching: Vec<_> = field
+        .lines
+        .iter()
+        .filter(|line| {
+            let on_line: Vec<_> = field
+                .events
+                .iter()
+                .filter(|event| event.line == line.line)
+                .map(|event| (event.register().unwrap_or(""), event.clock))
+                .collect();
+            on_line == signature
+        })
+        .collect();
+    assert!(matching.len() >= 8, "{} lines match", matching.len());
+    for line in matching {
+        assert_eq!(
+            (line.cycles, line.clocks, line.wsync, line.held()),
+            (24, Some(228), true, Some(52))
+        );
+        assert_eq!(line.region, A2600Region::Kernel);
+    }
+    let regions = field.regions();
+    assert_eq!(regions.len(), 4);
+    let kernel = regions
+        .iter()
+        .find(|total| total.region == A2600Region::Kernel)
+        .unwrap();
+    assert_eq!(kernel.lines, 10);
+    // Turning capture off releases the history.
+    session.set_a2600_events(false).unwrap();
+    assert_eq!(session.a2600_events_view(), Err(DebugError::Unavailable));
+}
+
+#[test]
+fn capturing_events_never_changes_the_machine() {
+    let mut plain = boot(beam());
+    let mut watched = boot(beam());
+    watched.set_a2600_events(true).unwrap();
+    for _ in 0..3 {
+        let (a, b) = (run(&mut plain), run(&mut watched));
+        assert_eq!((a.hash, a.cut), (b.hash, b.cut));
+    }
+}

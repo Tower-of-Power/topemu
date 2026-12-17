@@ -1774,7 +1774,7 @@ fn symbol_browser_filters_for_the_selected_cpu_and_activates_actions_from_the_ke
 
 fn tool_click(
     script: &mut UiScript,
-    session: &mut DebugSession,
+    session: &mut dyn CoreSession,
     state: &State,
     label: &str,
 ) -> State {
@@ -1853,4 +1853,65 @@ fn workspace_search_freezes_a_sample_and_exposes_it_in_edits() {
     );
     tool_click(&mut script, &mut session, &state, &remove);
     assert!(session.freezes().is_empty());
+}
+
+/// `testroms/a2600/beam.s` without the fill and the vectors.
+const BEAM_CODE: &[u8] = &[
+    0x78, 0xd8, 0xa2, 0xff, 0x9a, 0xa9, 0x02, 0x85, 0x00, 0x85, 0x02, 0x85, 0x02, 0x85, 0x02, 0xa9,
+    0x00, 0x85, 0x00, 0xa9, 0x02, 0x85, 0x01, 0xa2, 0x05, 0x85, 0x02, 0xca, 0xd0, 0xfb, 0xa9, 0x00,
+    0x85, 0x01, 0xa2, 0x0a, 0x85, 0x09, 0xea, 0x85, 0x08, 0xad, 0x82, 0x02, 0x8d, 0x96, 0x02, 0xca,
+    0x85, 0x02, 0xd0, 0xf0, 0xa9, 0x02, 0x85, 0x01, 0xa2, 0x04, 0x85, 0x02, 0xca, 0xd0, 0xfb, 0x4c,
+    0x05, 0xf0,
+];
+
+fn atari_beam() -> top_session::A2600Session {
+    let mut image = vec![0xea; 4096];
+    image[..BEAM_CODE.len()].copy_from_slice(BEAM_CODE);
+    image[0xffc..0xffe].copy_from_slice(&0xf000_u16.to_le_bytes());
+    top_session::A2600Session::new(
+        top_session::A2600Settings::new(top_core::a2600::Config::default()),
+        image.into(),
+        None,
+        std::num::NonZeroU64::MIN,
+    )
+    .unwrap()
+}
+
+fn shows(state: &State, fragment: &str) -> bool {
+    state.tree.nodes.iter().any(|(_, node)| {
+        node.value().is_some_and(|value| value.contains(fragment))
+            || node.label().is_some_and(|label| label.contains(fragment))
+    })
+}
+
+/// Frames: the empty panel, the captured grid, the event list and the budget.
+/// `TOP_UI_DUMP=<dir>` writes each one.
+#[test]
+fn atari_event_viewer_shows_the_grid_the_list_and_the_budget() {
+    let mut session = atari_beam();
+    let mut script = UiScript {
+        capture_view: true,
+        ..UiScript::default()
+    };
+    let initial = script.frame(&mut session, []);
+    let mut state = tool_click(&mut script, &mut session, &initial, "Events");
+    assert!(state.contains("Start capture"), "{:?}", state.texts());
+    tool_click(&mut script, &mut session, &state, "Start capture");
+    assert_eq!(session.a2600_events_tracking(), Some(true));
+    for _ in 0..3 {
+        assert_eq!(run(&mut session), RunOutcome::FrameDone);
+    }
+    state = script.frame(&mut session, []);
+    assert!(state.contains("Stop capture"), "{:?}", state.texts());
+    assert!(shows(&state, "events shown"), "{:?}", state.texts());
+    assert!(shows(&state, "Select a mark"), "{:?}", state.texts());
+    state = tool_click(&mut script, &mut session, &state, "Event list");
+    assert!(shows(&state, "VBLANK"), "{:?}", state.texts());
+    assert!(shows(&state, "WSYNC"), "{:?}", state.texts());
+    state = tool_click(&mut script, &mut session, &state, "Cycle budget");
+    assert!(shows(&state, "Cycles used"), "{:?}", state.texts());
+    assert!(shows(&state, "Kernel"), "{:?}", state.texts());
+    state = tool_click(&mut script, &mut session, &state, "Stop capture");
+    assert_eq!(session.a2600_events_tracking(), Some(false));
+    assert!(state.contains("Start capture"));
 }

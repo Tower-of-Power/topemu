@@ -35,7 +35,9 @@
 //! The session passes every armed run through one non-generic observer,
 //! [`A2600SharedObserver`], so that the scheduler has one more instantiation and no
 //! more. With nothing armed the session runs `Play` as before. The observer holds
-//! rules and the step. It never alters emulation.
+//! rules and the step, and, while the event viewer's capture is on, one collector
+//! per pass ([`super::a2600_events`]). Capture counts as armed. The observer never
+//! alters emulation.
 //!
 //! # Unknowns
 //!
@@ -59,6 +61,7 @@ use top_host_api::{
 use top_probe::mos6502::{self, Flow as Transfer};
 
 use super::a2600_condition::{self as condition, Condition};
+use super::a2600_events::{self as events, Capture, Log, Pins, Seed};
 use super::{DEBUG_PAUSE, FIELD_PAUSE, PauseHandle, STEP_FIELDS, field_stop};
 
 /// The TIA, as the source of field events.
@@ -141,6 +144,8 @@ pub(crate) struct A2600SharedObserver {
     pub(crate) muted: alloc::collections::BTreeSet<RuleId>,
     /// A return was fetched since the last instruction start (step out).
     returned: bool,
+    /// The event collector of the pass in flight, while capture is on.
+    capture: Option<Capture>,
 }
 
 /// A write to the TIA register `register`, as the bus decodes it.
@@ -183,6 +188,9 @@ impl Observer for A2600SharedObserver {
 
     #[allow(clippy::too_many_lines)] // One match over the probe events keeps the rule order visible.
     fn probe(&mut self, event: &ProbeEvent, _: bool) -> Flow<Self::Reason> {
+        if let Some(capture) = &mut self.capture {
+            capture.observe(event);
+        }
         let mut matches = Vec::new();
         match *event {
             ProbeEvent::Insn { pc, at, .. } => {
@@ -297,14 +305,17 @@ impl Observer for A2600SharedObserver {
 }
 
 impl Rewind for A2600SharedObserver {
-    type Mark = bool;
+    type Mark = (bool, Option<events::Mark>);
 
-    fn mark(&mut self) -> bool {
-        self.returned
+    fn mark(&mut self) -> Self::Mark {
+        (self.returned, self.capture.as_ref().map(Capture::mark))
     }
 
-    fn rewind(&mut self, mark: &bool) {
-        self.returned = *mark;
+    fn rewind(&mut self, (returned, capture): &Self::Mark) {
+        self.returned = *returned;
+        if let (Some(capture), Some(mark)) = (&mut self.capture, capture) {
+            capture.rewind(mark);
+        }
     }
 }
 
@@ -330,6 +341,11 @@ pub(crate) struct A2600Debugger {
     hits: VecDeque<RuleHit>,
     /// Fields a navigation step may still run through.
     remaining: u8,
+    /// The event viewer's history. Capture is on while `events_on` is set.
+    events: Log,
+    events_on: bool,
+    /// The history epoch the next [`Log`] gets.
+    epoch: u64,
 }
 
 impl A2600Debugger {
@@ -341,6 +357,9 @@ impl A2600Debugger {
             conditional: BTreeMap::new(),
             hits: VecDeque::new(),
             remaining: 0,
+            events: Log::new(1),
+            events_on: false,
+            epoch: 1,
         }
     }
 
@@ -358,12 +377,80 @@ impl A2600Debugger {
 
     /// A rule or a step is armed, so the next run takes the observed path.
     pub(crate) fn armed(&self) -> bool {
-        self.exec.obs.step.is_some() || !self.exec.obs.rules.is_empty()
+        self.exec.obs.step.is_some() || !self.exec.obs.rules.is_empty() || self.events_on
+    }
+
+    /// Whether the event viewer's capture is on.
+    pub(crate) fn events_on(&self) -> bool {
+        self.events_on
+    }
+
+    /// Turn the event capture on or off. Turning it off releases the history.
+    pub(crate) fn set_events(&mut self, on: bool) {
+        if on == self.events_on {
+            return;
+        }
+        self.events_on = on;
+        self.restart_events();
+    }
+
+    /// Drop the history and start a new epoch.
+    pub(crate) fn restart_events(&mut self) {
+        self.epoch += 1;
+        self.events = Log::new(self.epoch);
+        self.exec.obs.capture = None;
+    }
+
+    /// The history, as the viewer reads it.
+    pub(crate) fn events_view(&self, cut: Time) -> top_host_api::A2600EventsView {
+        self.events.view(cut)
+    }
+
+    /// Seed the collector of a pass that starts at the machine's cut.
+    pub(crate) fn begin_pass(&mut self, system: &System<A2600>) {
+        if !self.events_on {
+            return;
+        }
+        let cut = system.cut();
+        let timing = system.a2600_timing();
+        let position = timing.position();
+        let start =
+            (cut.edge - cut.edge % COLOUR_TICKS).saturating_sub(u64::from(position) * COLOUR_TICKS);
+        let seed = Seed {
+            line: timing.raster(),
+            start,
+            position,
+            end: system.a2600_line_end(),
+            pins: Pins {
+                vsync: timing.vsync(),
+                blank: timing.vblank_pins() & 2 != 0,
+            },
+        };
+        let capacity = self.events.capacity(cut);
+        self.exec.obs.capture = Some(Capture::new(seed, self.events.pc, capacity));
+    }
+
+    /// Fold the pass that ran from `from` to `cut` into the history.
+    pub(crate) fn end_pass(&mut self, from: Time, cut: Time) {
+        if let Some(capture) = self.exec.obs.capture.take() {
+            self.events.retain(capture.finish(cut.edge), from, cut);
+        }
+    }
+
+    /// The field that ended at `end` is complete.
+    pub(crate) fn finish_event_field(&mut self, info: &top_core::av::FieldInfo) {
+        if self.events_on {
+            self.events
+                .finish_field(info.index, info.start, info.end, info.complete);
+        }
     }
 
     /// The accepted event history changed outside this debugger: a load, a rewind
     /// or a reset. History and hit logs start afresh, and the rules stay.
     pub(crate) fn timeline_changed(&mut self) {
+        if self.events_on {
+            self.restart_events();
+        }
         self.exec.invalidate_history();
         self.cancel_step();
         self.hits.clear();
@@ -376,6 +463,7 @@ impl A2600Debugger {
 
     /// Drop every rule and step, as entering an integrity claim does.
     pub(crate) fn clear(&mut self) {
+        self.set_events(false);
         self.cancel_step();
         self.exec.obs.rules.clear();
         self.conditional.clear();

@@ -114,3 +114,34 @@ the program writes RSYNC, because RSYNC moves the end of the line.
 A stop inside a field keeps the picture and the sound the field produced so far.
 Continuing finishes the same field, with the same picture, the same sound and the
 same state as a run that never stopped.
+
+**Event viewer.** The **Events** tool plots every access to the TIA, to the RIOT's
+I/O ports and timer, and to a cartridge hotspot on a grid of colour clocks by
+lines over a field. Select **Start capture**, then run or step the game. Capture is
+opt-in and off by default. While it is on the console runs through the observed
+path, as it does for a breakpoint, and it never changes the machine. Stopping the
+capture releases the history, and loading a state or rewinding starts a new one.
+
+- **Position.** A mark sits on the colour clock where the chip sees the access. A
+  TIA write takes effect on the first clock after its CPU cycle (three clocks per
+  cycle), so a write in the last cycle of a line lands on clock 0 of the next line.
+  An RSYNC strobe shortens the line the way the board does. A field that opens
+  mid-line (a VSYNC fall) counts its first line from the real start of that line.
+- **Views.** The beam grid shows the marks, with each line tinted by its region
+  and horizontal blank darker. The event list holds the same events, with the
+  keyboard. Filters keep a chip, reads or writes, and a register name or a
+  `$address`. A selected event names the instruction that issued it, and **Show
+  in listing** opens that instruction.
+- **Cycle budget.** For each line the viewer counts the CPU cycles that ran, whether
+  the program wrote WSYNC, and the cycles the CPU spent held until the end of the
+  line (76 cycles in an ordinary line). Regions are read at colour clock 68: VSYNC
+  while the VSYNC pin is on, the kernel while VBLANK is off, and otherwise VBLANK
+  before the first kernel line of the field and overscan after it. The totals leave
+  out lines that were cut short by the field's start or end.
+- **Cartridge hotspots.** The viewer does not know the mapper. A non-fetch
+  cartridge access counts as a hotspot candidate when its address is in the top 64
+  bytes of a 4 KiB window (`$xFC0` to `$xFFF`), where the common bank-switch
+  hotspots sit. Hotspots in TIA or RIOT space (3F, 3E, UA, 0840) show up as TIA
+  and RIOT events at their raw address.
+- **Limits.** Each field keeps up to 65,536 events and counts what it dropped. The
+  view holds the last two finished fields and the open one.
