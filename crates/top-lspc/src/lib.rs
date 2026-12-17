@@ -1246,6 +1246,8 @@ mod raster;
 mod render;
 
 #[cfg(test)]
+mod board_tests;
+#[cfg(test)]
 mod tests;
 
 use raster::Raster;

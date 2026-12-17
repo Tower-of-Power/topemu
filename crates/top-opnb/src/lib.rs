@@ -1642,6 +1642,8 @@ impl Opnb {
 }
 
 #[cfg(test)]
+mod board_tests;
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]
