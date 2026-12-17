@@ -15,15 +15,18 @@ use top_core::{
 };
 use top_host_api::{
     A2600Debug, AddressSpace, AudioSink, BeamPosition, DebugCpu, DebugError, DeviceFault,
-    Diagnostic, LastWriter, ListingLine, Location, PcmBatch, Probe, Register, Rule, RuleHit,
-    RuleId, RuleStatus, RunControl, RunOutcome, SourceId, StepUnit, StopReason, Time,
+    Diagnostic, FreezeEntry, LastWriter, ListingLine, Location, MemorySearchPage,
+    MemorySearchRefinement, MemorySearchRequest, MemorySearchRevision, MemorySearchSummary,
+    PcmBatch, Probe, Register, RegisterPoke, Rule, RuleHit, RuleId, RuleStatus, RunControl,
+    RunOutcome, SourceId, StepUnit, StopReason, Time, TranscriptView,
 };
 use top_probe::mos6502;
 
 use super::{A2600Session, FrameDigests, PCM_RATE, apply_cheats};
 use crate::{
     PauseHandle, Pcm,
-    debug::a2600::{BUS, CART_RAM, M6507, RAM, ROM, TIA, location},
+    debug::a2600::{BUS, CART_RAM, M6507, RAM, RIOT, ROM, TIA, TIA_WRITES, location},
+    debug::a2600_edit::Edit,
     system::stopped,
 };
 
@@ -34,12 +37,17 @@ const CPUS: [DebugCpu; 1] = [DebugCpu {
     space: BUS,
     ram_start: 0x80,
 }];
-const SPACES: [(AddressSpace, &str); 4] = [
+const SPACES: [(AddressSpace, &str); 6] = [
     (BUS, "6507 bus"),
     (RAM, "RIOT RAM"),
     (ROM, "Cartridge ROM banks"),
     (CART_RAM, "Cartridge RAM"),
+    (TIA_WRITES, "TIA write shadow"),
+    (RIOT, "RIOT registers"),
 ];
+/// The TIA's write registers, and the RIOT's readable registers at `$0280`.
+const TIA_REGISTERS: usize = 0x40;
+const RIOT_REGISTERS: usize = 8;
 const SOURCES: [(SourceId, &str); 2] = [(TIA, "TIA"), (M6507, "6507")];
 
 /// The retained prefix of a field that a stop interrupted.
@@ -153,6 +161,7 @@ impl A2600Session {
             (partial.start, Some(partial.prefix))
         } else {
             apply_cheats(&mut self.system, &self.cheats);
+            self.reassert_freezes();
             self.digests = None;
             self.shown.info = None;
             self.pcm.first = self.system.a2600_audio().next_frame;
@@ -174,6 +183,7 @@ impl A2600Session {
             let horizon = Time::md(self.debug.horizon(&self.system, ceiling));
             let frame_step = self.debug.frame_step();
             self.debug.exec.stopping = true;
+            self.debug.begin_run(from);
             let before = self.pcm.frames.len();
             let mut staged = Staged {
                 video: FieldWriter::new(
@@ -201,6 +211,10 @@ impl A2600Session {
             let mark = video.prefix();
             let finished = end.is_some();
             let cut = self.system.cut();
+            self.debug.end_run(
+                cut,
+                matches!(outcome, Core::Reached(_) | Core::Stopped { .. }),
+            );
             let mut stops = Vec::new();
             match outcome {
                 Core::Reached(_) => {}
@@ -307,8 +321,17 @@ impl Probe for A2600Session {
             RAM => Some(0x80),
             ROM => Some(self.system.a2600_cartridge().rom().len() as u64),
             CART_RAM => Some(self.system.a2600_cart_ram().len() as u64).filter(|&len| len != 0),
+            TIA_WRITES => Some(TIA_REGISTERS as u64),
+            RIOT => Some(RIOT_REGISTERS as u64),
             _ => None,
         }
+    }
+
+    fn editable_spaces(&self) -> Vec<AddressSpace> {
+        [RAM, CART_RAM]
+            .into_iter()
+            .filter(|&space| self.memory_len(space).is_some())
+            .collect()
     }
 
     fn armed(&self) -> bool {
@@ -394,6 +417,28 @@ impl Probe for A2600Session {
                         .a2600_peek(u16::try_from(0x80 + at).expect("small"));
                 }
             }
+            TIA_WRITES => {
+                if end > TIA_REGISTERS {
+                    return Err(DebugError::InvalidTarget);
+                }
+                // The shadow is the table of the last-writer tracker. Without it the
+                // bytes are unknown.
+                let mut bytes = Vec::with_capacity(out.len());
+                for at in start..end {
+                    bytes.push(self.debug.edit.shadow(at).ok_or(DebugError::Unavailable)?);
+                }
+                out.copy_from_slice(&bytes);
+            }
+            RIOT => {
+                if end > RIOT_REGISTERS {
+                    return Err(DebugError::InvalidTarget);
+                }
+                for (byte, at) in out.iter_mut().zip(start..end) {
+                    *byte = self
+                        .system
+                        .a2600_peek(u16::try_from(0x280 + at).expect("small"));
+                }
+            }
             ROM | CART_RAM => {
                 let bytes = if space == ROM {
                     self.system.a2600_cartridge().rom()
@@ -465,8 +510,141 @@ impl Probe for A2600Session {
         Ok(lines)
     }
 
-    fn last_writer(&self, _: AddressSpace, _: u64) -> Result<LastWriter, DebugError> {
-        Err(DebugError::Unsupported)
+    fn last_writer_tracking(&self) -> Option<bool> {
+        Some(self.debug.edit.tracking())
+    }
+
+    fn set_last_writer_tracking(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.admit()?;
+        self.debug.set_tracking(enabled, self.system.cut());
+        Ok(())
+    }
+
+    fn last_writer_storage(
+        &self,
+        space: AddressSpace,
+        address: u64,
+    ) -> Option<(AddressSpace, u64)> {
+        Edit::writer_storage(space, address)
+    }
+
+    fn last_writer(&self, storage: AddressSpace, offset: u64) -> Result<LastWriter, DebugError> {
+        self.admit()?;
+        self.debug.edit.last_writer(storage, offset)
+    }
+
+    fn memory_search_start(
+        &mut self,
+        request: MemorySearchRequest,
+    ) -> Result<MemorySearchSummary, DebugError> {
+        self.admit()?;
+        self.debug.edit.search_start(&self.system, request)
+    }
+
+    fn memory_search_refine(
+        &mut self,
+        refinement: MemorySearchRefinement,
+    ) -> Result<MemorySearchSummary, DebugError> {
+        self.admit()?;
+        self.debug.edit.search_refine(&self.system, refinement)
+    }
+
+    fn memory_search_page(
+        &self,
+        offset: usize,
+        limit: usize,
+    ) -> Result<MemorySearchPage, DebugError> {
+        self.admit()?;
+        self.debug.edit.search_page(offset, limit)
+    }
+
+    fn memory_search_clear(&mut self) -> Result<(), DebugError> {
+        self.admit()?;
+        self.debug.edit.search_clear();
+        Ok(())
+    }
+
+    fn freeze_memory_search_result(
+        &mut self,
+        revision: &MemorySearchRevision,
+        address: u64,
+    ) -> Result<u64, DebugError> {
+        self.admit()?;
+        self.debug
+            .edit
+            .freeze_result(&self.system, revision, address)
+    }
+
+    fn edit_memory(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        bytes: &[u8],
+    ) -> Result<(), DebugError> {
+        self.admit()?;
+        if self
+            .debug
+            .edit
+            .edit_memory(&mut self.system, space, address, bytes)?
+        {
+            self.mutated();
+        }
+        Ok(())
+    }
+
+    fn undo_mutation(&mut self) -> Result<(), DebugError> {
+        self.admit()?;
+        self.debug.edit.undo_redo(&mut self.system, true)?;
+        self.mutated();
+        Ok(())
+    }
+
+    fn redo_mutation(&mut self) -> Result<(), DebugError> {
+        self.admit()?;
+        self.debug.edit.undo_redo(&mut self.system, false)?;
+        self.mutated();
+        Ok(())
+    }
+
+    fn mutation_transcript(&self) -> Option<TranscriptView> {
+        self.admit()
+            .ok()
+            .map(|()| self.debug.edit.transcript(&self.system))
+    }
+
+    fn poke_registers(&mut self, pokes: &[RegisterPoke]) -> Result<(), DebugError> {
+        self.admit()?;
+        if self.debug.edit.poke_registers(&mut self.system, pokes)? {
+            self.mutated();
+        }
+        Ok(())
+    }
+
+    fn add_freeze(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        len: u64,
+    ) -> Result<u64, DebugError> {
+        self.admit()?;
+        self.debug
+            .edit
+            .add_freeze(&self.system, space, address, len)
+    }
+
+    fn remove_freeze(&mut self, id: u64) -> Result<(), DebugError> {
+        self.admit()?;
+        self.debug.edit.remove_freeze(id)
+    }
+
+    fn freezes(&self) -> Vec<FreezeEntry> {
+        self.debug.edit.freezes()
+    }
+
+    fn clear_freezes(&mut self) -> Result<(), DebugError> {
+        self.admit()?;
+        self.debug.edit.clear_freezes();
+        Ok(())
     }
 
     fn write(&mut self, _: AddressSpace, _: u64, _: u8, _: u64, _: Time) -> Result<(), DebugError> {
@@ -475,6 +653,36 @@ impl Probe for A2600Session {
 }
 
 impl A2600Session {
+    /// Debug-modified writes admitted since the session began. A nonzero count marks a
+    /// run that no integrity claim can follow.
+    #[must_use]
+    pub const fn outside_writes(&self) -> u64 {
+        self.debug.edit.outside_writes
+    }
+
+    /// The machine changed outside the guest's own execution, so no recording, cold-boot
+    /// timeline or prediction describes it any more.
+    fn leave_recorded_timeline(&mut self) {
+        self.prediction = None;
+        self.movie = None;
+        self.port_movie = None;
+        self.cold_boot_invalidated = true;
+    }
+
+    /// An admitted edit changed the machine between runs.
+    fn mutated(&mut self) {
+        self.debug.mutated();
+        self.leave_recorded_timeline();
+    }
+
+    /// Put the frozen bytes back at a field start. The reassertion is part of a
+    /// continuous run, so it cancels no step.
+    pub(super) fn reassert_freezes(&mut self) {
+        if self.debug.edit.has_freezes() && self.debug.edit.reassert_freezes(&mut self.system) {
+            self.leave_recorded_timeline();
+        }
+    }
+
     pub(super) fn complete_field(
         &mut self,
         ctl: RunControl,

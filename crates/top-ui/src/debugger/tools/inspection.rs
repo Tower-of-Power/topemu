@@ -190,15 +190,17 @@ impl Inspection {
     }
 
     fn memory(&mut self, ui: &mut Ui, probe: &dyn Probe) -> Option<Action> {
+        let editable = probe.editable_spaces();
         let space = self.space.get_or_insert(AddressSpace(3));
+        if !editable.contains(space) {
+            *space = *editable.first()?;
+        }
         ui.horizontal_wrapped(|ui| {
             ComboBox::from_label("Storage")
                 .selected_text(name(probe, *space))
                 .show_ui(ui, |ui| {
-                    for &(id, label) in probe.address_spaces() {
-                        if (3..=8).contains(&id.0) && probe.memory_len(id).is_some() {
-                            ui.selectable_value(space, id, label);
-                        }
+                    for &id in &editable {
+                        ui.selectable_value(space, id, name(probe, id));
                     }
                 });
             field(ui, "Offset", &mut self.offset, 82.);

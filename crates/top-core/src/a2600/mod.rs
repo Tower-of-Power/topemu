@@ -55,6 +55,11 @@ mod eeprom;
 #[cfg(test)]
 mod input_tests;
 mod io;
+mod mutation;
+pub use mutation::{
+    A2600Memory, A2600MemoryChange, A2600MemoryWrite, A2600MutationError, A2600RegisterChange,
+    DebugPokeError, DebugRegister, RAM_LEN,
+};
 mod state;
 #[cfg(test)]
 mod supercharger_tests;

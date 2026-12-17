@@ -1827,3 +1827,363 @@ fn a_supercharger_session_offers_the_deck_and_records_its_keys() {
     let replayed = run(&mut player);
     assert_eq!((replayed.hash, replayed.cut), (recorded.hash, recorded.cut));
 }
+
+/// Edits, freezes, search and last-writer tracking (`docs/debug-mutation.md` §4.4).
+mod edits {
+    use super::*;
+    use crate::debug::a2600::{BUS, CART_RAM, RAM, RIOT, ROM, TIA_WRITES};
+    use top_host_api::{
+        LastWriter, MemorySearchEndian, MemorySearchFormat, MemorySearchInitial,
+        MemorySearchRefinement, MemorySearchRequest, MemorySearchSignedness, MemorySearchWidth,
+        MutationChange, MutationOrigin, RegisterPoke, WriterOrigin,
+    };
+
+    /// Stopped before `LDA $80` with the 5 that the subroutine stored there, and no
+    /// rule left armed.
+    fn at_load() -> A2600Session {
+        let mut session = boot(caller());
+        let rule = session.set_rule(execute(0xf024)).unwrap();
+        go(&mut session);
+        session.clear_rule(rule).unwrap();
+        session
+    }
+
+    fn ram(session: &A2600Session) -> Vec<u8> {
+        let mut bytes = vec![0; 0x80];
+        session.peek(RAM, 0, &mut bytes).unwrap();
+        bytes
+    }
+
+    fn byte_search(initial: MemorySearchInitial) -> MemorySearchRequest {
+        MemorySearchRequest {
+            space: RAM,
+            address: 0,
+            len: 0x80,
+            format: MemorySearchFormat {
+                width: MemorySearchWidth::Byte,
+                endian: MemorySearchEndian::Big,
+                signedness: MemorySearchSignedness::Unsigned,
+            },
+            initial,
+        }
+    }
+
+    #[test]
+    fn an_edit_lands_in_ram_and_the_next_instruction_reads_it() {
+        let mut session = at_load();
+        assert_eq!(ram(&session)[0], 5);
+        assert_eq!(session.outside_writes(), 0);
+        session.edit_memory(RAM, 0, &[9]).unwrap();
+        assert_eq!(ram(&session)[0], 9);
+        assert_eq!(session.outside_writes(), 1);
+        // The same bytes again change nothing and count nothing.
+        session.edit_memory(RAM, 0, &[9]).unwrap();
+        assert_eq!(session.outside_writes(), 1);
+        // A logical write resolves through the 13-bit decode to the same storage.
+        session.edit_memory(BUS, 0x1080, &[3]).unwrap_err();
+        session.edit_memory(BUS, 0x0180, &[4]).unwrap();
+        assert_eq!(ram(&session)[0], 4);
+        session.step(instruction()).unwrap();
+        go(&mut session);
+        assert_eq!(register(&session, "A"), 4);
+    }
+
+    #[test]
+    fn a_register_poke_redirects_the_next_instruction() {
+        let mut session = at_load();
+        let poke = |name, value| RegisterPoke {
+            master: CPU,
+            name,
+            value,
+        };
+        session.poke_register(poke("A", 0x42)).unwrap();
+        assert_eq!(register(&session, "A"), 0x42);
+        // Skip `LDA $80` and run the `RTS` after it, which returns to the loop.
+        session.poke_register(poke("PC", 0xf026)).unwrap();
+        assert_eq!(session.outside_writes(), 2);
+        session.step(instruction()).unwrap();
+        go(&mut session);
+        assert_eq!((pc_of(&session), register(&session, "S")), (0xf008, 0xff));
+        assert_eq!(register(&session, "A"), 0x42);
+        // A value wider than its register, an unknown name and another CPU are refused.
+        assert_eq!(
+            session.poke_register(poke("A", 0x100)),
+            Err(DebugError::InvalidTarget)
+        );
+        assert_eq!(
+            session.poke_register(RegisterPoke {
+                master: top_host_api::SourceId(9),
+                name: "A",
+                value: 1,
+            }),
+            Err(DebugError::InvalidTarget)
+        );
+        assert_eq!(
+            session.poke_register(poke("Z", 1)),
+            Err(DebugError::InvalidTarget)
+        );
+        assert_eq!(session.outside_writes(), 2);
+    }
+
+    #[test]
+    fn a_pc_poke_at_a_granted_fetch_is_not_seen_by_rules_at_the_new_address() {
+        let mut session = at_load();
+        session
+            .poke_register(RegisterPoke {
+                master: CPU,
+                name: "PC",
+                value: 0xf026,
+            })
+            .unwrap();
+        // The `RTS` runs, because the fetch reads `PC` when it strobes, but the event
+        // that announced the fetch named the old address and is not raised again.
+        session.set_rule(execute(0xf026)).unwrap();
+        run(&mut session);
+        assert_eq!(register(&session, "S"), 0xff);
+    }
+
+    #[test]
+    fn a_register_poke_inside_an_instruction_is_refused_and_changes_nothing() {
+        let mut session = boot(caller());
+        // Just after the operand fetch of `STA $80`: the instruction is in flight.
+        session
+            .set_rule(access(0xf023, AccessKind::Read, None))
+            .unwrap();
+        go(&mut session);
+        let poke = RegisterPoke {
+            master: CPU,
+            name: "A",
+            value: 1,
+        };
+        assert_eq!(session.poke_register(poke), Err(DebugError::Unavailable));
+        assert_eq!(session.outside_writes(), 0);
+        assert_eq!(register(&session, "A"), 5);
+    }
+
+    #[test]
+    fn refusals_apply_nothing_and_count_nothing() {
+        let mut session = at_load();
+        let before = ram(&session);
+        for (space, address, bytes, error) in [
+            (ROM, 0, vec![1], DebugError::Refused),
+            (TIA_WRITES, 0, vec![1], DebugError::Refused),
+            (RIOT, 0, vec![1], DebugError::Refused),
+            // The TIA, the RIOT registers and the cartridge window are ports.
+            (BUS, 0x0000, vec![1], DebugError::Refused),
+            (BUS, 0x0280, vec![1], DebugError::Refused),
+            (BUS, 0x1000, vec![1], DebugError::Refused),
+            // One refused byte refuses the whole range, even after a RAM byte.
+            (BUS, 0x00ff, vec![1, 2], DebugError::Refused),
+            (BUS, 0xffff, vec![1, 2], DebugError::InvalidTarget),
+            (RAM, 0x7f, vec![1, 2], DebugError::InvalidTarget),
+            // This cartridge has no RAM.
+            (CART_RAM, 0, vec![1], DebugError::InvalidTarget),
+            (AddressSpace(99), 0, vec![1], DebugError::Unsupported),
+        ] {
+            assert_eq!(
+                session.edit_memory(space, address, &bytes),
+                Err(error),
+                "{space:?} {address:#x}"
+            );
+        }
+        assert_eq!(ram(&session), before);
+        assert_eq!(session.outside_writes(), 0);
+        assert!(session.mutation_transcript().unwrap().entries.is_empty());
+    }
+
+    #[test]
+    fn undo_and_redo_follow_the_head_until_the_machine_runs() {
+        let mut session = at_load();
+        session.edit_memory(RAM, 0, &[9]).unwrap();
+        let log = session.mutation_transcript().unwrap();
+        assert!(log.can_undo && !log.can_redo);
+        assert_eq!(log.entries.len(), 1);
+        assert_eq!(log.entries[0].origin, MutationOrigin::UserEdit);
+        assert!(matches!(
+            &log.entries[0].changes[..],
+            [MutationChange::Memory { space, address: 0, before, after }]
+                if *space == RAM && before == &[5] && after == &[9]
+        ));
+        session.undo_mutation().unwrap();
+        assert_eq!(ram(&session)[0], 5);
+        let log = session.mutation_transcript().unwrap();
+        assert!(!log.can_undo && log.can_redo);
+        session.redo_mutation().unwrap();
+        assert_eq!(ram(&session)[0], 9);
+        // The guest may have changed the bytes, so a run makes the entries historical.
+        session.step(instruction()).unwrap();
+        go(&mut session);
+        let log = session.mutation_transcript().unwrap();
+        assert!(!log.can_undo && !log.can_redo);
+        assert_eq!(session.undo_mutation(), Err(DebugError::Unavailable));
+    }
+
+    #[test]
+    fn a_freeze_reasserts_its_bytes_at_each_field_start() {
+        let mut session = boot(caller());
+        run(&mut session);
+        assert_eq!(ram(&session)[0], 5);
+        assert_eq!(
+            session.add_freeze(BUS, 0x80, 1),
+            Err(DebugError::Refused),
+            "a logical range would follow bank changes"
+        );
+        assert_eq!(
+            session.add_freeze(RAM, 0x7f, 2),
+            Err(DebugError::InvalidTarget)
+        );
+        let id = session.add_freeze(RAM, 0, 1).unwrap();
+        // Admission changes and counts nothing.
+        assert_eq!(session.outside_writes(), 0);
+        session.edit_memory(RAM, 0, &[9]).unwrap();
+        run(&mut session);
+        assert_eq!(ram(&session)[0], 5, "the freeze put its byte back");
+        assert_eq!(session.outside_writes(), 2);
+        let log = session.mutation_transcript().unwrap();
+        assert_eq!(log.entries.last().unwrap().origin, MutationOrigin::Freeze);
+        // A field that finds the bytes equal counts nothing.
+        run(&mut session);
+        assert_eq!(session.outside_writes(), 2);
+        session.remove_freeze(id).unwrap();
+        assert!(session.freezes().is_empty());
+        assert_eq!(session.remove_freeze(id), Err(DebugError::InvalidTarget));
+    }
+
+    #[test]
+    fn a_search_refines_over_samples_and_freezes_a_current_result() {
+        let mut session = at_load();
+        let first = session
+            .memory_search_start(byte_search(MemorySearchInitial::Unknown))
+            .unwrap();
+        assert_eq!(first.total, 0x80);
+        session.edit_memory(RAM, 0, &[7]).unwrap();
+        let second = session
+            .memory_search_refine(MemorySearchRefinement::Changed)
+            .unwrap();
+        assert_eq!(second.total, 1);
+        let page = session.memory_search_page(0, 8).unwrap();
+        assert_eq!((page.rows[0].address, page.rows[0].value), (0, 7));
+        assert_eq!(
+            session.freeze_memory_search_result(&first.revision, 0),
+            Err(DebugError::Unavailable),
+            "a result from an earlier sample is stale"
+        );
+        session
+            .freeze_memory_search_result(&second.revision, 0)
+            .unwrap();
+        assert_eq!(session.freezes()[0].bytes, [7]);
+        session.memory_search_clear().unwrap();
+        assert_eq!(
+            session.memory_search_page(0, 8),
+            Err(DebugError::Unavailable)
+        );
+        // A cartridge without RAM has nothing to search.
+        let mut request = byte_search(MemorySearchInitial::Unknown);
+        request.space = CART_RAM;
+        assert_eq!(
+            session.memory_search_start(request),
+            Err(DebugError::Unavailable)
+        );
+    }
+
+    #[test]
+    fn last_writer_names_the_instruction_and_never_an_edit() {
+        let mut session = boot(caller());
+        assert_eq!(session.last_writer_tracking(), Some(false));
+        assert_eq!(
+            session.peek(TIA_WRITES, 0, &mut [0]),
+            Err(DebugError::Unavailable),
+            "the shadow needs the tracker"
+        );
+        session.set_last_writer_tracking(true).unwrap();
+        assert_eq!(session.last_writer_tracking(), Some(true));
+        run(&mut session);
+        let Ok(LastWriter::Covered { write, .. }) = session.last_writer(RAM, 0) else {
+            panic!("the subroutine wrote `$80`");
+        };
+        assert_eq!(write.origin, WriterOrigin::Instruction { pc: 0xf022 });
+        assert_eq!((write.source, write.value), (CPU, 5));
+        assert!(matches!(
+            session.last_writer(RAM, 1),
+            Ok(LastWriter::UnknownBeforeCoverage { .. })
+        ));
+        assert_eq!(
+            session.last_writer_storage(BUS, 0x0180),
+            Some((RAM, 0)),
+            "the stack page mirrors RIOT RAM"
+        );
+        assert_eq!(session.last_writer_storage(BUS, 0x1000), None);
+        // An edit is not a write of the program.
+        session.edit_memory(RAM, 0, &[9]).unwrap();
+        let Ok(LastWriter::Covered { write, .. }) = session.last_writer(RAM, 0) else {
+            panic!("still covered");
+        };
+        assert_eq!(write.value, 5);
+        // The shadow reads once tracking is on.
+        let mut shadow = [0xff; 4];
+        session.peek(TIA_WRITES, 0, &mut shadow).unwrap();
+    }
+
+    #[test]
+    fn tracking_leaves_the_machine_where_an_untracked_run_leaves_it() {
+        let mut plain = boot(caller());
+        let mut tracked = boot(caller());
+        tracked.set_last_writer_tracking(true).unwrap();
+        for _ in 0..3 {
+            assert_eq!(run(&mut plain).hash, run(&mut tracked).hash);
+        }
+        tracked.set_last_writer_tracking(false).unwrap();
+        assert_eq!(run(&mut plain).hash, run(&mut tracked).hash);
+    }
+
+    #[test]
+    fn the_riot_registers_and_the_spaces_are_named() {
+        let session = boot(caller());
+        assert_eq!(session.memory_len(RIOT), Some(8));
+        assert_eq!(session.memory_len(TIA_WRITES), Some(0x40));
+        assert_eq!(session.memory_len(RAM), Some(0x80));
+        assert!(session.address_spaces().iter().any(|&(id, _)| id == RIOT));
+        let mut registers = [0; 8];
+        session.peek(RIOT, 0, &mut registers).unwrap();
+        assert_eq!(
+            session.peek(RIOT, 0, &mut [0; 9]),
+            Err(DebugError::InvalidTarget)
+        );
+        assert_eq!(session.editable_spaces(), [RAM]);
+    }
+
+    #[test]
+    fn a_claim_refuses_edits_and_entering_one_drops_freezes_and_tracking() {
+        let mut session = boot(caller());
+        session.add_freeze(RAM, 0, 1).unwrap();
+        session.set_last_writer_tracking(true).unwrap();
+        session.set_integrity_mode(true).unwrap();
+        assert!(session.freezes().is_empty());
+        assert_eq!(session.last_writer_tracking(), Some(false));
+        assert_eq!(session.edit_memory(RAM, 0, &[1]), Err(DebugError::Refused));
+        assert_eq!(
+            session.poke_register(RegisterPoke {
+                master: CPU,
+                name: "A",
+                value: 1,
+            }),
+            Err(DebugError::Refused)
+        );
+        assert_eq!(session.add_freeze(RAM, 0, 1), Err(DebugError::Refused));
+        assert_eq!(session.mutation_transcript(), None);
+    }
+
+    #[test]
+    fn an_edit_ends_a_recording_and_the_cold_boot_timeline() {
+        let mut session = boot(caller());
+        session.begin_movie().unwrap();
+        assert!(session.movie.is_some());
+        run(&mut session);
+        session.edit_memory(RAM, 0, &[9]).unwrap();
+        assert!(session.movie.is_none());
+        assert_eq!(
+            session.enter_integrity_claim(IntegrityClaim::Hardcore),
+            Err(DebugError::IntegrityRequiresColdBoot)
+        );
+    }
+}

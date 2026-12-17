@@ -432,6 +432,14 @@ impl Mapper {
         &self.rom
     }
 
+    /// Write cartridge RAM bytes for a debugger. False, changing nothing, when the
+    /// cartridge has no RAM or the range lies outside it.
+    pub(in crate::a2600) fn debug_write_ram(&mut self, offset: usize, bytes: &[u8]) -> bool {
+        self.ram
+            .as_mut()
+            .is_some_and(|ram| ram.write(offset, bytes))
+    }
+
     pub fn set_hotspot_logging(&mut self, enabled: bool) {
         if enabled != self.hotspots.is_some() {
             self.hotspots = enabled.then(|| VecDeque::with_capacity(HOTSPOT_CAPACITY));

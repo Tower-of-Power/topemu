@@ -727,10 +727,13 @@ impl RuntimeSession for top_session::A2600Session {
         A2600Session::set_integrity_mode(self, enabled)
     }
 
-    /// The debugger's gate is the integrity claim. Nothing mutates the machine
-    /// yet, so the session reports no outside writes.
+    /// The debugger's gate is the integrity claim. An admitted edit or freeze counts
+    /// as an outside write.
     fn debugger_status(&mut self) -> (bool, bool) {
-        (self.active_integrity_claim().is_some(), false)
+        (
+            self.active_integrity_claim().is_some(),
+            self.outside_writes() != 0,
+        )
     }
 
     fn tape(&self) -> Option<top_host_api::TapeStatus> {

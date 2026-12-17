@@ -2,6 +2,7 @@
 
 pub(crate) mod a2600;
 mod a2600_condition;
+pub(crate) mod a2600_edit;
 mod access_observer;
 mod audio;
 mod bus_irq;

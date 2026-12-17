@@ -117,6 +117,8 @@ impl ViewRequest {
             })
             .collect();
         View {
+            tool_panels: super::tools::panels(probe),
+            editable: probe.editable_spaces(),
             tools: self.tools.and_then(|request| request.capture(probe)),
             console,
             data,
@@ -217,6 +219,10 @@ impl CpuView {
 #[derive(Default)]
 pub struct View {
     pub(super) tools: Option<super::tools::Data>,
+    /// The tool panels the session supports.
+    pub(super) tool_panels: Vec<super::tools::Panel>,
+    /// The physical views that accept edits, freezes and a search.
+    editable: Vec<AddressSpace>,
     pub(super) console: Option<top_host_api::ConsoleView>,
     cpus: Vec<DebugCpu>,
     /// The session's names for its sources and spaces. Without them a
@@ -300,6 +306,9 @@ impl Probe for View {
     }
     fn memory_len(&self, space: AddressSpace) -> Option<u64> {
         self.lengths.get(&space).copied()
+    }
+    fn editable_spaces(&self) -> Vec<AddressSpace> {
+        self.editable.clone()
     }
     fn ram_write_watch(&self, source: SourceId) -> Option<(std::ops::RangeInclusive<u64>, u8)> {
         self.cpu(source).ok()?.ram_watch.clone()

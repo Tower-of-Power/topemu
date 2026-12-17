@@ -83,14 +83,18 @@ impl Search {
     }
 
     fn setup(&mut self, ui: &mut Ui, probe: &dyn Probe) -> Option<Action> {
+        let editable = probe.editable_spaces();
+        if !editable.contains(&self.space) {
+            self.space = *editable.first()?;
+        }
         ui.horizontal_wrapped(|ui| {
             ComboBox::from_label("Storage")
                 .selected_text(storage(probe, self.space))
                 .show_ui(ui, |ui| {
-                    for &(id, label) in probe.address_spaces() {
-                        if (3..=8).contains(&id.0)
-                            && probe.memory_len(id).is_some()
-                            && ui.selectable_value(&mut self.space, id, label).changed()
+                    for id in editable {
+                        if ui
+                            .selectable_value(&mut self.space, id, storage(probe, id))
+                            .changed()
                         {
                             self.start = "0".into();
                             self.len.clear();
