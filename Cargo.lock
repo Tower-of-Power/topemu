@@ -3062,6 +3062,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-apu"
+version = "0.1.0"
+
+[[package]]
 name = "top-audio"
 version = "0.1.0"
 dependencies = [
@@ -3342,6 +3346,10 @@ dependencies = [
  "top-test-pattern",
  "top-ui",
 ]
+
+[[package]]
+name = "top-ppu"
+version = "0.1.0"
 
 [[package]]
 name = "top-probe"
