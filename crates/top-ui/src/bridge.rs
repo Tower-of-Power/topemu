@@ -177,6 +177,9 @@ pub(crate) struct TypeAhead {
     pub field: egui::Id,
     pub caret: egui::Rect,
     pub started: bool,
+    /// The list's layer: a popup or modal opened later in the same pass
+    /// covers it.
+    pub layer: egui::LayerId,
 }
 
 impl TypeAhead {
@@ -327,9 +330,16 @@ impl UiBridge {
             .and_then(|ime| Some((self.ctx.memory(egui::Memory::focused)?, ime)));
         let moved = editing.map(|(id, _)| id) != self.editing;
         self.editing = editing.map(|(id, _)| id);
+        // The list registered before the rest of the pass was laid out. A
+        // popup or modal may have opened after it; an idle frame would then
+        // keep the device listening under it until the next input.
         let target = self
             .ctx
-            .data(|data| data.get_temp::<TypeAhead>(TypeAhead::key()));
+            .data(|data| data.get_temp::<TypeAhead>(TypeAhead::key()))
+            .filter(|t| {
+                !egui::Popup::is_any_open(&self.ctx)
+                    && self.ctx.memory(|m| m.is_above_modal_layer(t.layer))
+            });
         editing
             .map(|(id, ime)| TextInput {
                 caret: pixels(ime.cursor_rect),

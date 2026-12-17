@@ -573,6 +573,52 @@ fn game_list_first_preedit_keeps_native_composition_active() {
 }
 
 #[test]
+fn game_list_type_ahead_only_listens_while_the_list_waits() {
+    let mut s = LibraryScript::new();
+    let first = s.frame([]);
+    let row = first.action(Role::Button, "Café 000", Action::Focus);
+    let ready = s.frame([row.clone()]);
+    assert!(ready.text_input.is_some_and(|t| t.type_ahead));
+
+    // A header button with the focus holds no text input open, and typing
+    // there does not reach the filter.
+    let header = ready.action(Role::Button, "Title", Action::Focus);
+    assert_eq!(s.frame([header]).text_input, None);
+    let ignored = s.frame([UiEvent::Commit("c".into())]);
+    assert_eq!(ignored.text_input, None);
+    assert_eq!(ignored.node(Role::TextInput, "Filter").1.value(), Some(""));
+
+    // A context menu opening over the list stops it on that same frame.
+    let back = s.frame([row]);
+    assert!(back.text_input.is_some_and(|t| t.type_ahead));
+    let bounds = back.node(Role::Button, "Café 000").1.bounds().unwrap();
+    #[allow(clippy::cast_possible_truncation)]
+    let pos = [
+        f64::midpoint(bounds.x0, bounds.x1) as f32,
+        f64::midpoint(bounds.y0, bounds.y1) as f32,
+    ];
+    let menu = s.frame([
+        UiEvent::PointerMoved(pos),
+        UiEvent::PointerButton {
+            pos,
+            button: top_ui::PointerButton::Secondary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        },
+        UiEvent::PointerButton {
+            pos,
+            button: top_ui::PointerButton::Secondary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        },
+    ]);
+    assert_eq!(menu.text_input, None);
+    let shown = s.frame([]);
+    shown.node(Role::Button, "Find hacks for this game");
+    assert_eq!(shown.text_input, None);
+}
+
+#[test]
 fn game_list_journey_composes_filters_and_launches() {
     let mut s = LibraryScript::new();
     let first = s.frame([]);

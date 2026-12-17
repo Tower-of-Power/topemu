@@ -321,6 +321,9 @@ pub struct GameList {
     cover_height: u16,
     lookahead: std::ops::Range<usize>,
     empty_widget: Option<egui::Id>,
+    /// The filter's type-to-search target, laid out with the toolbar and
+    /// registered once the list has taken this pass's focus changes.
+    type_ahead: Option<crate::bridge::TypeAhead>,
     table_headers: [Option<egui::Id>; Column::ALL.len()],
     sort_trigger: Option<egui::Id>,
     grid_columns: Option<usize>,
@@ -1161,6 +1164,14 @@ impl GameList {
             }
             ViewMode::Grid | ViewMode::List => self.draw_rows(ui, sidebar_id, details_id),
         };
+        // After the rows: a row that took the focus in this pass already
+        // waits, so the frame that focuses it starts the device's text input
+        // and the next key's text is not lost.
+        if let Some(target) = self.type_ahead.take()
+            && (target.started || self.list_waits(ui))
+        {
+            target.register(ui.ctx());
+        }
         command.or(refresh)
     }
 
@@ -1358,23 +1369,27 @@ impl GameList {
         }
     }
 
-    fn typing_in_list(&self, ui: &Ui) -> bool {
-        let in_list = self.focus.has_focus(ui)
+    /// The list, its empty view or nothing holds the keyboard focus: typing
+    /// would go nowhere else.
+    fn list_waits(&self, ui: &Ui) -> bool {
+        self.focus.has_focus(ui)
             || ui.memory(|m| {
                 m.focused().is_none() || self.empty_widget.is_some_and(|id| m.has_focus(id))
-            });
-        in_list
-            && ui.input(|input| {
-                input.focused
-                    && input.events.iter().any(|event| match event {
-                        egui::Event::Text(text)
-                        | egui::Event::Paste(text)
-                        | egui::Event::Ime(
-                            egui::ImeEvent::Commit(text) | egui::ImeEvent::Preedit { text, .. },
-                        ) => text.chars().any(|c| !c.is_control() && !c.is_whitespace()),
-                        _ => false,
-                    })
             })
+    }
+
+    fn typing(ui: &Ui) -> bool {
+        ui.input(|input| {
+            input.focused
+                && input.events.iter().any(|event| match event {
+                    egui::Event::Text(text)
+                    | egui::Event::Paste(text)
+                    | egui::Event::Ime(
+                        egui::ImeEvent::Commit(text) | egui::ImeEvent::Preedit { text, .. },
+                    ) => text.chars().any(|c| !c.is_control() && !c.is_whitespace()),
+                    _ => false,
+                })
+        })
     }
 
     /// The library controls: filter, view, game count and Refresh.
@@ -1403,7 +1418,7 @@ impl GameList {
                 )
                 .inner;
             // Leave the original events for TextEdit, including IME preedit.
-            let started = type_ahead && self.typing_in_list(ui);
+            let started = type_ahead && self.list_waits(ui) && Self::typing(ui);
             if started {
                 ui.memory_mut(|m| m.request_focus(filter_id));
             }
@@ -1418,16 +1433,19 @@ impl GameList {
                 field = field.hint_text("Title, system or region");
             }
             let response = ui.add(field).labelled_by(label.id);
-            if type_ahead {
+            // Registered only while the list waits (see `draw`): a sidebar
+            // or header button with the focus must not hold the device's
+            // text input open.
+            self.type_ahead = type_ahead.then(|| {
                 let mut caret = response.rect;
                 caret.set_width(1.);
                 crate::bridge::TypeAhead {
                     field: filter_id,
                     caret,
                     started,
+                    layer: ui.layer_id(),
                 }
-                .register(ui.ctx());
-            }
+            });
             if response.changed() {
                 self.changed = true;
                 ui.ctx().request_repaint();
