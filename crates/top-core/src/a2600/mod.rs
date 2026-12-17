@@ -68,9 +68,9 @@ pub use state::A2600FileTools;
 pub use top_bus::av::VideoStandard;
 pub use top_tia::{FieldBoundary, FieldEnd};
 
-pub const COLOUR_TICKS: u64 = 45;
+pub const COLOUR_TICKS: u64 = top_tia::PERIOD as u64;
 pub const CPU_TICKS: u64 = 3 * COLOUR_TICKS;
-pub const LINE_TICKS: u64 = top_tia::LINE_CLOCKS as u64 * COLOUR_TICKS;
+pub const LINE_TICKS: u64 = top_tia::LINE_TICKS as u64;
 pub const MAX_FIELD_TICKS: u64 = top_tia::FIELD_WRAP_LIMIT as u64 * LINE_TICKS;
 
 const HOST_SLOTS: u16 = 32;
@@ -233,7 +233,7 @@ impl VideoStart {
             start_cut: (self.offset != 0).then_some(FieldCut {
                 raster: self.raster,
                 offset: self.offset,
-                line_ticks: 10_260,
+                line_ticks: top_tia::LINE_TICKS,
             }),
         };
         writer.finish_source(
@@ -464,7 +464,7 @@ impl System<A2600> {
         let boundary = timing.boundary();
         VideoStart {
             at,
-            offset: u32::from(timing.position()) * 45
+            offset: u32::from(timing.position()) * top_tia::PERIOD
                 + u32::try_from(at % COLOUR_TICKS).unwrap_or_default(),
             raster: timing.raster(),
             sequence: boundary.map_or(0, |b| b.sequence),
@@ -616,9 +616,13 @@ impl Machine {
             return false;
         }
         let pending = self.board.tia_write.take().map(|[r, d]| (r, d));
-        let end = self
-            .tia
-            .run(*cursor, to, pending, self.parameters.config.revision, output);
+        let end = self.tia.run(
+            *cursor,
+            to,
+            pending,
+            self.parameters.config.revision,
+            output,
+        );
         *cursor = to;
         end.is_some()
     }
@@ -733,7 +737,7 @@ impl Machine {
                     top_bus::av::Span {
                         raster,
                         start: at,
-                        period: 45,
+                        period: top_tia::PERIOD,
                     },
                     &[pixel],
                 );

@@ -4,7 +4,7 @@ use super::*;
 
 fn tick(tia: &mut Tia, write: Option<(u8, u8)>) -> u32 {
     let code = tia.start_clock(write, Revision::default());
-    tia.timing.end_clock(45, None);
+    tia.timing.end_clock(u64::from(PERIOD), None);
     code.0 & 0x00ff_ffff
 }
 
@@ -173,7 +173,7 @@ fn a2600_sticky_pairs_clear_rehit_blank_and_bus_residue() {
         tick(&mut tia, None);
     }
     assert_eq!(tia.read(7, 0) & 0x80, 0);
-    tick(&mut tia, Some((0x2c, 0)));
+    tick(&mut tia, Some((CXCLR, 0)));
     for addr in 0..16 {
         let expected = match addr {
             0..=5 | 7 => 0xff,
@@ -182,13 +182,45 @@ fn a2600_sticky_pairs_clear_rehit_blank_and_bus_residue() {
         };
         assert_eq!(tia.read(addr | 0x70, 255), expected);
     }
+    // Inject both strobes at the same clock, impossible on a single 6507 bus.
+    tia.write(CXCLR, 0, Revision::default());
+    assert_eq!(tia.collisions, 0);
     tick(&mut tia, Some((1, 2)));
-    assert_eq!(tia.read(7, 0), 0xc0);
+    assert_eq!(tia.read(7, 0), 0xc0); // t still sees a fresh overlap.
+    // VBLANK inhibits new hits from t+1, but does not clear a sticky hit.
     assert_eq!(
-        tick(&mut tia, Some((0x2c, 0))),
+        tick(&mut tia, Some((CXCLR, 0))),
         PixelCode::SOURCE_BLANK | VBLANK
     );
     assert_eq!(tia.collisions, 0);
+    for _ in 74..79 {
+        tick(&mut tia, None);
+        assert_eq!(tia.collisions, 0);
+    }
+}
+
+#[test]
+fn a2600_two_pending_writes_require_an_older_hmove() {
+    let mut tia = Tia::COLD;
+    tia.queue = [Some([HMOVE, 0, 3]), Some([PF0, 0, 2])];
+    assert!(tia.valid());
+    tia.queue[0] = Some([HMOVE, 0, 4]);
+    assert!(!tia.valid());
+    tia.queue[0] = Some([PF0, 0, 2]);
+    assert!(!tia.valid());
+}
+
+#[test]
+#[should_panic(expected = "TIA run crossed line wrap")]
+fn a2600_catch_up_rejects_crossing_a_line() {
+    let mut tia = Tia::COLD;
+    tia.run(
+        0,
+        u64::from(crate::LINE_TICKS) + 1,
+        None,
+        Revision::default(),
+        &mut (),
+    );
 }
 
 #[test]
@@ -278,6 +310,6 @@ fn a2600_revision_delay_is_independent_of_live_graphics() {
         if h >= 68 {
             assert_eq!(code.0 & 127, if h < 70 { 0 } else { 31 });
         }
-        tia.timing.end_clock(45, None);
+        tia.timing.end_clock(u64::from(PERIOD), None);
     }
 }

@@ -778,7 +778,10 @@
 
 use top_state::Pod;
 
+/// Md ticks per colour clock (ADR-0020).
+pub const PERIOD: u32 = 45;
 pub const LINE_CLOCKS: u16 = 228;
+pub const LINE_TICKS: u32 = LINE_CLOCKS as u32 * PERIOD;
 pub const HBLANK_CLOCKS: u16 = 68;
 pub const FIELD_WRAP_LIMIT: u16 = 675;
 
@@ -1013,7 +1016,7 @@ mod tests {
         let mut pending = None;
         for i in 0..3 {
             tia.start_clock(None);
-            *clock += 45;
+            *clock += u64::from(PERIOD);
             pending = tia.end_clock(*clock, if i == 2 { write } else { None });
         }
         // Apply the write separately where the test can inspect the pin tie.
@@ -1029,7 +1032,10 @@ mod tests {
             tia.start_clock((h == 66).then_some((1, 0xc2)));
             assert_eq!(tia.vblank(), h >= 67);
             assert_eq!(tia.vblank_pins(), if h >= 66 { 0xc2 } else { 0 });
-            assert_eq!(tia.end_clock(u64::from(h + 1) * 45, None), None);
+            assert_eq!(
+                tia.end_clock(u64::from(h + 1) * u64::from(PERIOD), None),
+                None
+            );
         }
         tia.start_clock(Some((2, 0xff)));
         assert!(!tia.held());
@@ -1092,7 +1098,7 @@ mod tests {
                 );
             }
         }
-        assert_eq!(clock, 675 * 10_260);
+        assert_eq!(clock, 675 * u64::from(LINE_TICKS));
     }
 }
 

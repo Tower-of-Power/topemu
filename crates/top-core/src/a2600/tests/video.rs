@@ -95,12 +95,14 @@ fn expected(writer: &mut FieldWriter<'_>, start: u64, late: bool) {
             };
             *pixel = PixelCode((6 << 24) | code);
         }
-        let at = start - 15 * 45 + u64::from(raster) * LINE_TICKS + (first as u64) * 45;
+        let at = start - 15 * COLOUR_TICKS
+            + u64::from(raster) * LINE_TICKS
+            + (first as u64) * COLOUR_TICKS;
         writer.span(
             Span {
                 raster,
                 start: at,
-                period: 45,
+                period: top_tia::PERIOD,
             },
             &row[first..end],
         );
@@ -123,7 +125,7 @@ fn a2600_ca65_video() {
         let mut oracle = golden.writer();
         expected(&mut oracle, field.start, late);
         let want = oracle
-            .finish_source(field, SourceId::Tia, field.start - 675)
+            .finish_source(field, SourceId::Tia, field.start - 15 * COLOUR_TICKS)
             .digest()
             .unwrap();
         assert_eq!(
@@ -136,7 +138,7 @@ fn a2600_ca65_video() {
         );
         std::println!("{name} expected VID2 {want:016x}");
         let actual_field = opening.finish(&m, writer);
-        assert_eq!(actual_field.spans[0].start, 675);
+        assert_eq!(actual_field.spans[0].start, 15 * top_tia::PERIOD);
         let got = actual_field.digest().unwrap();
         for (i, (a, b)) in actual.codes.iter().zip(&golden.codes).enumerate() {
             assert_eq!(
@@ -247,64 +249,113 @@ fn a2600_retail_reset() {
     }
 }
 
+fn compare_chunks(rom: &[u8], cuts: &[u64], expected: Option<(u64, FieldEnd)>) {
+    let mut machines = [boot(Config::default(), rom), boot(Config::default(), rom)];
+    let mut traces =
+        core::array::from_fn::<_, 2, _>(|_| Inspect::trace(Trace::default(), TableKind::Exact));
+    let mut arenas = [Arenas::new(), Arenas::new()];
+    for m in &mut machines {
+        m.a2600_submit_switch(Time::md(7042), ConsoleSwitch::Select, true)
+            .unwrap();
+    }
+    let mut from = 0;
+    for &to in cuts {
+        // Only the catch-up side crosses a positional save/restore at every cut.
+        let mut restored = boot(Config::default(), rom);
+        restored
+            .a2600_decode(&positional(&machines[0]), &mut restored.state_scratch())
+            .unwrap();
+        machines[0] = restored;
+        let mut digests = [0; 2];
+        let end = expected.map_or(to, |(limit, _)| limit.min(to));
+        for i in 0..2 {
+            let mut writer = arenas[i].writer();
+            let mut exec = Execution::new(&mut traces[i], to, &TABLE);
+            let m = &mut machines[i].machine;
+            m.begin_provisional();
+            if i == 0 {
+                m.sys
+                    .render(&mut exec, from, expected.is_some(), &mut writer);
+            } else {
+                m.sys
+                    .reference(&mut exec, from, expected.is_some(), &mut writer);
+            }
+            assert_eq!(exec.stop_at, end);
+            m.set_cut(Time::md(end));
+            digests[i] = digest(writer, info(from, end, false));
+        }
+        assert_eq!(traces[0].obs, traces[1].obs, "trace at {end}");
+        assert_eq!(digests[0], digests[1], "VID2 at {end}");
+        assert_eq!(
+            positional(&machines[0]),
+            positional(&machines[1]),
+            "state at {end}"
+        );
+        from = end;
+    }
+    if let Some((at, reason)) = expected {
+        let boundary = machines[0].a2600_timing().boundary().unwrap();
+        assert_eq!((boundary.at, boundary.reason), (at, reason));
+    }
+}
+
 #[test]
 fn a2600_video_catch_up_matches_reference() {
     let code = [
         0xa9, 0xff, 0x85, 0x1b, 0x85, 0x0d, 0x85, 6, 0x85, 0x10, 0x85, 2, 0x85, 0x2a, 0x85, 0x20,
-        0xa5, 2, 0x85, 3, 0x4c, 0, 0xf0,
+        0x85, 1, 0x85, 0x2c, // HMOVE, HMP0, VBLANK, CXCLR
+        0x85, 0x25, 0x85, 0x27, 0x85, 0x1d, 0x85, 0x1e, 0x85, 0x1f, // VDEL, ENA
+        0x85, 4, 0x85, 0x0b, 0x85, 0x2b, 0x85, 0x28, // NUSIZ, REFP, HMCLR, RESMP
+        0xa9, 0, 0x85, 0x28, 0x85, 1, 0xa5, 2, 0x85, 3, 0x4c, 0, 0xf0,
     ];
-    for rom in [program(&code), program(SYNC_CODE)] {
-        let mut machines = [boot(Config::default(), &rom), boot(Config::default(), &rom)];
-        let mut traces =
-            core::array::from_fn::<_, 2, _>(|_| Inspect::trace(Trace::default(), TableKind::Exact));
-        let mut arenas = [Arenas::new(), Arenas::new()];
-        for m in &mut machines {
-            m.a2600_submit_switch(Time::md(7042), ConsoleSwitch::Select, true)
-                .unwrap();
-        }
-        let mut from = 0;
-        for to in [
-            1,
-            44,
-            45,
-            46,
-            134,
-            135,
-            136,
-            7043,
-            LINE_TICKS - 1,
-            LINE_TICKS,
-            FALL - 1,
-            FALL,
-            FALL + 1,
-            RSYNC + 1,
-            RSYNC + CPU_TICKS,
-            20 * LINE_TICKS,
-        ] {
-            let mut digests = [0; 2];
-            for i in 0..2 {
-                let mut writer = arenas[i].writer();
-                let mut exec = Execution::new(&mut traces[i], to, &TABLE);
-                let m = &mut machines[i].machine;
-                m.begin_provisional();
-                if i == 0 {
-                    m.sys.render(&mut exec, from, false, &mut writer);
-                } else {
-                    m.sys.reference(&mut exec, from, false, &mut writer);
-                }
-                m.set_cut(Time::md(to));
-                digests[i] = digest(writer, info(from, to, false));
-            }
-            assert_eq!(traces[0].obs, traces[1].obs, "trace at {to}");
-            assert_eq!(digests[0], digests[1], "VID2 at {to}");
-            assert_eq!(
-                positional(&machines[0]),
-                positional(&machines[1]),
-                "state at {to}"
-            );
-            from = to;
-        }
+    // At t the strobe is pending on the board, at t+1 the TIA owns its delay.
+    let pf = 15 * CPU_TICKS;
+    let motion = LINE_TICKS + 3 * CPU_TICKS;
+    let blank = LINE_TICKS + 9 * CPU_TICKS;
+    let cuts = [
+        1,
+        COLOUR_TICKS - 1,
+        COLOUR_TICKS,
+        COLOUR_TICKS + 1,
+        CPU_TICKS - 1,
+        CPU_TICKS,
+        CPU_TICKS + 1,
+        pf,
+        pf + 1,
+        7043,
+        LINE_TICKS - 1,
+        LINE_TICKS,
+        motion,
+        motion + 1,
+        blank,
+        blank + 1,
+        FALL - 1,
+        FALL,
+        FALL + 1,
+        RSYNC + 1,
+        RSYNC + CPU_TICKS,
+        20 * LINE_TICKS,
+    ];
+    let rom = program(&code);
+    let mut pending = boot(Config::default(), &rom);
+    for (t, register) in [(pf, 0x0d), (motion, 0x2a), (blank, 1)] {
+        play(&mut pending, t);
+        assert_eq!(pending.machine.sys.board.tia_write, Some([register, 0xff]));
     }
+    compare_chunks(&rom, &cuts, None);
+    compare_chunks(&program(SYNC_CODE), &cuts, None);
+    compare_chunks(
+        &program(SYNC_CODE),
+        &[1, FALL - 1, FALL + CPU_TICKS],
+        Some((FALL, FieldEnd::QualifiedFall)),
+    );
+    // Hold VSYNC high and loop on WSYNC through the forced cut.
+    let held = program(&[0xa9, 2, 0x85, 0, 0x85, 2, 0x4c, 4, 0xf0]);
+    compare_chunks(
+        &held,
+        &[LINE_TICKS, MAX_FIELD_TICKS - 1, MAX_FIELD_TICKS + CPU_TICKS],
+        Some((MAX_FIELD_TICKS, FieldEnd::Forced675)),
+    );
 }
 
 fn render_to(m: &mut System<A2600>, to: u64, output: &mut FieldWriter<'_>) {
@@ -320,48 +371,115 @@ fn render_to(m: &mut System<A2600>, to: u64, output: &mut FieldWriter<'_>) {
     assert_eq!(result.outcome, RunOutcome::Reached(Time::md(to)));
 }
 
-fn tie_program(later: bool) -> Vec<u8> {
+fn overlap_program(later: bool) -> Vec<u8> {
+    // Stretch both players, reset in blank, then move them left three clocks.
+    // The next line's first overlap is exactly at the h=69 CPU boundary.
     let mut code = vec![
-        0xa9, 255, 0x85, 0x1b, 0x85, 0x1c, 0x85, 6, 0x85, 2, 0x85, 16, 0x85, 17, 0x85, 2,
+        0xa9, 255, 0x85, 0x1b, 0x85, 0x1c, 0x85, 6, 0xa9, 5, 0x85, 4, 0x85, 5, 0xa9, 0x32, 0x85,
+        0x20, 0x85, 0x21, 0x85, 2, 0x85, 16, 0x85, 17, 0x85, 2, 0x85, 0x2a, 0x85, 2, 0x85,
+        0x2c, // discard all hits from the setup lines
     ];
-    // The power-on decode can overlap on line 1. Clear the sticky
-    // result before testing the first new hit on line 2.
-    code.extend([0x85, 0x2c]);
     if later {
         code.extend([0xea; 9]);
     } else {
         code.extend([0xea; 7]);
         code.extend([0x24, 0x80]);
     }
+    code
+}
+
+const HIT: u64 = 3 * LINE_TICKS + 69 * COLOUR_TICKS;
+
+#[test]
+fn a2600_video_delayed_collision_inhibit() {
+    // A=$32. With one strobe per cycle, set VBLANK on the first hit,
+    // then clear the sticky bit while the 16-clock overlap continues.
+    let mut code = overlap_program(false);
+    code.extend([0x85, 1, 0x85, 0x2c, 0x02]);
+    let rom = program(&code);
+    let clear = HIT + 9 * COLOUR_TICKS;
+    let until = HIT + 16 * COLOUR_TICKS;
+    check_splits(
+        Config::default(),
+        &rom,
+        &[HIT, HIT + COLOUR_TICKS, clear],
+        until,
+    );
+    let mut m = boot(Config::default(), &rom);
+    for cc in 0..16 {
+        play(&mut m, HIT + cc * COLOUR_TICKS);
+        if cc == 0 {
+            assert_eq!(m.a2600_peek(7) & 128, 0);
+        }
+        play(&mut m, HIT + cc * COLOUR_TICKS + 1);
+        assert_eq!(m.a2600_timing().vblank(), cc >= 1);
+        assert_eq!(m.a2600_peek(7) & 128 != 0, cc < 9);
+    }
+}
+
+fn tie_program(later: bool) -> Vec<u8> {
+    let mut code = overlap_program(later);
     code.extend([
         0xa5, 7, 0x85, 0x2c, 0x85, 9, 0x85, 2, 0xa9, 0x90, 0x85, 0x20, 0xea, 0xea, 0xea, 0x85,
-        0x2a, 0x85, 2, 0x02,
+        0x2a, 0x85, 2,
     ]);
+    // Strobe RESP0 during the active copy at h=81 or h=84.
+    if later {
+        code.extend([0xea; 11]);
+        code.extend([0x24, 0x80]);
+    } else {
+        code.extend([0xea; 12]);
+    }
+    code.extend([0x85, 0x10, 0x85, 2, 0x02]);
     program(&code)
+}
+
+fn assert_tie_pixels(arena: &Arenas, colour: u64, resp: u64, later: bool) {
+    let pixel = |at: u64| arena.codes[(at / COLOUR_TICKS) as usize].0 & 0x00ff_ffff;
+    assert_eq!(pixel(colour - COLOUR_TICKS), 0);
+    assert_eq!(pixel(colour), if later { 67 } else { 3 });
+    assert_eq!(pixel(HIT - COLOUR_TICKS), 0);
+    assert_eq!(pixel(HIT), 127);
+    // $90 at h=42 delivers one extra advance, moving x=1 to x=8.
+    let x = |n: u64| pixel(4 * LINE_TICKS + (68 + n) * COLOUR_TICKS);
+    for n in 0..8 {
+        assert_eq!(x(n), PixelCode::SOURCE_BLANK | HBLANK);
+    }
+    for n in 8..24 {
+        assert_eq!(x(n), 127);
+    }
+    assert_ne!(x(24), 127);
+    // An active copy survives RESP0. The next stretched copy starts
+    // six clocks after the reset phase on the following line.
+    assert_eq!(pixel(resp - COLOUR_TICKS), 127);
+    assert_eq!(pixel(resp), 127);
+    let next = resp + LINE_TICKS + 6 * COLOUR_TICKS;
+    assert_ne!(pixel(next - COLOUR_TICKS), 127);
+    assert_eq!(pixel(next), 127);
 }
 
 #[test]
 fn a2600_video_ties_and_retained_pixels() {
-    // Change the final padding instruction by one CPU cycle. The CXPPMM
-    // sample then brackets the first P0/P1 overlap on line 2 at h=71.
     for later in [false, true] {
         let rom = tie_program(later);
-        let reset = LINE_TICKS + 9 * 45;
-        let hit = 2 * LINE_TICKS + 71 * 45;
-        let read = 2 * LINE_TICKS + if later { 72 * 45 } else { 69 * 45 };
-        let clear = read + 9 * 45;
-        let colour = clear + 9 * 45;
-        let motion = 3 * LINE_TICKS + 42 * 45;
-        let until = 5 * LINE_TICKS;
-        let mut edges = vec![hit, motion + 6 * 45, motion + 10 * 45];
+        let reset = LINE_TICKS + 9 * COLOUR_TICKS;
+        let shift = if later { CPU_TICKS } else { 0 };
+        let read = HIT + shift;
+        let clear = read + 9 * COLOUR_TICKS;
+        let colour = clear + 9 * COLOUR_TICKS;
+        let motion = 4 * LINE_TICKS + 42 * COLOUR_TICKS;
+        let resp = 5 * LINE_TICKS + 81 * COLOUR_TICKS + shift;
+        let until = 7 * LINE_TICKS;
+        let mut edges = vec![HIT, motion + 6 * COLOUR_TICKS, motion + 10 * COLOUR_TICKS];
         for t in [
             reset,
-            reset + 9 * 45,
+            reset + 9 * COLOUR_TICKS,
             read,
             clear,
             colour,
-            motion - 27 * 45,
+            motion - 27 * COLOUR_TICKS,
             motion,
+            resp,
         ] {
             edges.extend([t - CPU_TICKS, t - 1, t]);
         }
@@ -371,11 +489,7 @@ fn a2600_video_ties_and_retained_pixels() {
         let mut writer = arena.writer();
         render_to(&mut straight, until, &mut writer);
         let full = digest(writer, info(0, until, false));
-        let index = (colour / 45) as usize;
-        assert_eq!(arena.codes[index - 1].0 & 127, 0);
-        assert_eq!(arena.codes[index].0 & 127, if later { 67 } else { 3 });
-        assert_eq!(arena.codes[2 * 228 + 70].0 & 127, 0);
-        assert_eq!(arena.codes[2 * 228 + 71].0 & 127, 127);
+        assert_tie_pixels(&arena, colour, resp, later);
         let mut split = Arenas::new();
         for edge in edges.into_iter().flat_map(|t| [t - 1, t, t + 1]) {
             let mut m = boot(Config::default(), &rom);
@@ -385,7 +499,7 @@ fn a2600_video_ties_and_retained_pixels() {
                 assert_eq!(m.machine.sys.board.residue, if later { 0x87 } else { 7 });
             }
             if edge == clear + 1 {
-                assert_eq!(m.a2600_peek(7) & 0x80, if later { 0 } else { 128 });
+                assert_eq!(m.a2600_peek(7) & 0x80, 128);
             }
             let mut restored = boot(Config::default(), &rom);
             restored
@@ -405,6 +519,7 @@ fn a2600_video_ties_and_retained_pixels() {
             clear - 1,
             colour - 1,
             motion - 1,
+            resp - 1,
         ] {
             let mut m = boot(Config::default(), &rom);
             let mut output = split.writer();

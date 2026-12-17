@@ -92,6 +92,7 @@ impl Player {
 
     pub fn valid(self) -> bool {
         self.obj.valid()
+            && self.origin < 160
             && matches!(self.scale, 1 | 2 | 4)
             && self.bit < 8
             && self.pattern < 8
@@ -160,6 +161,7 @@ impl Player {
             self.obj.age += 1;
             let a = self.obj.age;
             let first = self.first();
+            // Each increment reaching the old scale’s start age or later counts, even between bit changes.
             if a >= first {
                 if a > first && (a - first) % self.scale == 0 {
                     self.bit += 1;
@@ -300,4 +302,13 @@ impl Pulse {
         }
         self.obj.advance();
     }
+}
+
+#[test]
+fn a2600_player_origin_must_be_a_counter_phase() {
+    let mut player = Player::COLD;
+    player.origin = 159;
+    assert!(player.valid());
+    player.origin = 160;
+    assert!(!player.valid());
 }

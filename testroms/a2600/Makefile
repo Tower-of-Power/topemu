@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 CA65 ?= ca65
 LD65 ?= ld65
-OUT ?= $(HOME)/.cache/topemu-scratch/369
+OUT ?= $(HOME)/.cache/topemu-scratch/371
 ROMS := timer mirrors sync cells late
 IMAGES := $(addprefix $(OUT)/,$(addsuffix .a26,$(ROMS)))
 

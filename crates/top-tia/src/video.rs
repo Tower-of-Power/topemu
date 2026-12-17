@@ -3,7 +3,7 @@
 //! clocks, uncertainties and evidence see the crate specification §§1–9, 12.
 
 use super::{
-    FieldBoundary, HBLANK_CLOCKS, LINE_CLOCKS, TimingShell,
+    FieldBoundary, HBLANK_CLOCKS, LINE_CLOCKS, PERIOD, TimingShell,
     objects::{Object, Player, Pulse},
 };
 use top_bus::av::{FrameSink, PixelCode, SourceId, Span};
@@ -11,7 +11,35 @@ use top_state::Pod;
 
 pub const HBLANK: u32 = 1 << 16;
 pub const VBLANK: u32 = 1 << 17;
-const PERIOD: u64 = 45;
+
+// Write decodes and endpoints of contiguous register groups (§2).
+const NUSIZ0: u8 = 0x04;
+const NUSIZ1: u8 = 0x05;
+const COLUP0: u8 = 0x06;
+const COLUPF: u8 = 0x08;
+const COLUBK: u8 = 0x09;
+const CTRLPF: u8 = 0x0a;
+const REFP0: u8 = 0x0b;
+const REFP1: u8 = 0x0c;
+const PF0: u8 = 0x0d;
+const PF2: u8 = 0x0f;
+const RESP0: u8 = 0x10;
+const RESBL: u8 = 0x14;
+const GRP0: u8 = 0x1b;
+const GRP1: u8 = 0x1c;
+const ENAM0: u8 = 0x1d;
+const ENAM1: u8 = 0x1e;
+const ENABL: u8 = 0x1f;
+const HMP0: u8 = 0x20;
+const HMBL: u8 = 0x24;
+const VDELP0: u8 = 0x25;
+const VDELP1: u8 = 0x26;
+const VDELBL: u8 = 0x27;
+const RESMP0: u8 = 0x28;
+const RESMP1: u8 = 0x29;
+const HMOVE: u8 = 0x2a;
+const HMCLR: u8 = 0x2b;
+const CXCLR: u8 = 0x2c;
 
 /// §12. Class indices are player, missile, ball. All variations default off.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -134,13 +162,14 @@ impl Tia {
             && self.ordinal <= 16
             && self.colours.iter().all(|c| *c < 128)
             && self.collisions & !HITS[63] == 0
-            && (self.queue[0].is_some() || self.queue[1].is_none())
+            // Only a six-clock HMOVE can outlive a second CPU strobe.
+            && (self.queue[1].is_none() || matches!(self.queue[0], Some([HMOVE, _, 1..=3])))
             && self.queue.iter().flatten().all(|&[r, _, n]| {
                 let max = match r {
-                    8 | 9 | 11 | 12 | 0x1d..=0x1f => 1,
-                    0x1b | 0x1c | 0x20..=0x24 | 0x2b => 2,
-                    13..=15 => 3,
-                    0x2a => 6,
+                    COLUPF | COLUBK | REFP0 | REFP1 | ENAM0..=ENABL => 1,
+                    GRP0 | GRP1 | HMP0..=HMBL | HMCLR => 2,
+                    PF0..=PF2 => 3,
+                    HMOVE => 6,
                     _ => 0,
                 };
                 n > 0 && n <= max
@@ -172,24 +201,24 @@ impl Tia {
     }
 
     fn write(&mut self, r: u8, data: u8, rev: Revision) -> u8 {
-        let i = usize::from(r);
+        // The scale-transition b flag and narrow missile cancellation both include extended blank.
         let blank = self.blank();
         match r {
-            4 | 5 => {
-                self.players[i - 4].resize(data & 7, blank);
-                self.missiles[i - 4].resize(1 << ((data >> 4) & 3));
+            NUSIZ0 | NUSIZ1 => {
+                self.players[usize::from(r - NUSIZ0)].resize(data & 7, blank);
+                self.missiles[usize::from(r - NUSIZ0)].resize(1 << ((data >> 4) & 3));
             }
-            8 if rev.slow_colupf => return 1,
-            9 if rev.slow_colubk => return 1,
-            6..=9 => self.colours[i - 6] = data >> 1,
-            10 => {
+            COLUPF if rev.slow_colupf => return 1,
+            COLUBK if rev.slow_colubk => return 1,
+            COLUP0..=COLUBK => self.colours[usize::from(r - COLUP0)] = data >> 1,
+            CTRLPF => {
                 self.control = data;
                 self.ball.width = 1 << ((data >> 4) & 3);
             }
-            11 | 12 | 0x1b..=0x1f => return 1,
-            13..=15 => return 2 + u8::from(rev.slow_pf),
-            0x10..=0x14 => {
-                let index = i - 0x10;
+            REFP0 | REFP1 | GRP0..=ENABL => return 1,
+            PF0..=PF2 => return 2 + u8::from(rev.slow_pf),
+            RESP0..=RESBL => {
+                let index = usize::from(r - RESP0);
                 let late =
                     rev.late_reset[index / 2] && self.ordinal == 0 && self.object(index).moving;
                 let c = if blank {
@@ -203,25 +232,24 @@ impl Tia {
                     _ => self.ball.reset(c, blank, true),
                 }
             }
-            0x20..=0x24 | 0x2b => return 2,
-            0x25 | 0x26 => self.players[i - 0x25].delayed = data & 1 != 0,
-            0x27 => self.ball.delayed = data & 1 != 0,
-            0x28 | 0x29 => self.missiles[i - 0x28].lock = data & 2 != 0,
-            0x2a => return 6,
-            0x2c => self.collisions = 0,
+            HMP0..=HMBL | HMCLR => return 2,
+            VDELP0 | VDELP1 => self.players[usize::from(r - VDELP0)].delayed = data & 1 != 0,
+            VDELBL => self.ball.delayed = data & 1 != 0,
+            RESMP0 | RESMP1 => self.missiles[usize::from(r - RESMP0)].lock = data & 2 != 0,
+            HMOVE => return 6,
+            CXCLR => self.collisions = 0,
             _ => {}
         }
         0
     }
 
     fn retire(&mut self, r: u8, data: u8, n: u8, rev: Revision) -> bool {
-        let i = usize::from(r);
         match r {
-            8 | 9 => self.colours[i - 6] = data >> 1,
-            11 | 12 => self.players[i - 11].reflect = data & 8 != 0,
-            13..=15 => self.pf[i - 13] = data,
-            0x1b | 0x1c => {
-                let player = i - 0x1b;
+            COLUPF | COLUBK => self.colours[usize::from(r - COLUP0)] = data >> 1,
+            REFP0 | REFP1 => self.players[usize::from(r - REFP0)].reflect = data & 8 != 0,
+            PF0..=PF2 => self.pf[usize::from(r - PF0)] = data,
+            GRP0 | GRP1 => {
+                let player = usize::from(r - GRP0);
                 if n == 1 {
                     self.players[player].live = data;
                     if player == 1 {
@@ -234,17 +262,17 @@ impl Tia {
                 let other = &mut self.players[1 - player];
                 other.old = other.live;
             }
-            0x1d | 0x1e => self.missiles[i - 0x1d].live = data & 2 != 0,
-            0x1f => self.ball.live = data & 2 != 0,
-            0x20..=0x24 => self.object(i - 0x20).stop = (data >> 4) ^ 8,
-            0x2a => {
+            ENAM0 | ENAM1 => self.missiles[usize::from(r - ENAM0)].live = data & 2 != 0,
+            ENABL => self.ball.live = data & 2 != 0,
+            HMP0..=HMBL => self.object(usize::from(r - HMP0)).stop = (data >> 4) ^ 8,
+            HMOVE => {
                 self.ordinal = 0;
                 self.extend = true;
                 for j in 0..5 {
                     self.object(j).moving = true;
                 }
             }
-            0x2b => {
+            HMCLR => {
                 for j in 0..5 {
                     self.object(j).stop = 8;
                 }
@@ -265,7 +293,7 @@ impl Tia {
         }
         let mut used = 0;
         for [r, d, n] in self.queue.into_iter().flatten() {
-            let next = if matches!(r, 0x1b | 0x1c) {
+            let next = if matches!(r, GRP0 | GRP1) {
                 if self.retire(r, d, n, rev) { 2 } else { 0 }
             } else if n == 1 {
                 self.retire(r, d, n, rev);
@@ -372,6 +400,7 @@ impl Tia {
             let [p, m, b] = rev.inverted;
             !(accepted & ((3 * u8::from(p)) | (12 * u8::from(m)) | (16 * u8::from(b))))
         };
+        // In HBLANK, sample collisions from object outputs after any extra motion clock.
         let mut sources = usize::from(self.playfield(pos)) << 5;
         for i in 0..2 {
             let p = &mut self.players[i];
@@ -411,6 +440,9 @@ impl Tia {
     /// Catch up a half-open interval of Md ticks through at most one line.
     /// The caller splits at a TIA access. It handles the final tick
     /// separately for a bus strobe that can qualify a field.
+    ///
+    /// # Panics
+    /// Panics if the interval crosses a line wrap.
     pub fn run(
         &mut self,
         from: u64,
@@ -422,18 +454,19 @@ impl Tia {
         let mut codes = [PixelCode(0); LINE_CLOCKS as usize];
         let mut count = 0;
         let raster = self.timing.field_wraps;
-        let mut at = from - from % PERIOD;
-        let first = from.div_ceil(PERIOD) * PERIOD;
+        let period = u64::from(PERIOD);
+        let mut at = from - from % period;
+        let first = from.div_ceil(period) * period;
         let mut boundary = None;
         while at < to {
             if at >= from {
                 codes[count] = self.start_clock(pending.take(), rev);
                 count += 1;
             }
-            at += PERIOD;
+            at += period;
             if at <= to {
                 boundary = self.timing.end_clock(at, None);
-                debug_assert!(self.timing.h != 0 || at == to);
+                assert!(self.timing.h != 0 || at == to, "TIA run crossed line wrap");
             }
         }
         if count != 0 {
@@ -441,7 +474,7 @@ impl Tia {
                 Span {
                     raster,
                     start: first,
-                    period: 45,
+                    period: PERIOD,
                 },
                 &codes[..count],
             );
