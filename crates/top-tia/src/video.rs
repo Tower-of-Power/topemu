@@ -337,6 +337,27 @@ impl Tia {
         self.cell
     }
 
+    /// `n` calls of [`Self::playfield`] from `h0` (picture clocks only),
+    /// as a bit mask. The cell latches once per four clocks, so a run of
+    /// clocks sharing a cell is filled at once.
+    fn playfield_run(&mut self, h0: u16, n: usize) -> u64 {
+        let mut mask = 0;
+        let mut k = 0;
+        while k < n {
+            let x = h0 + k as u16 - HBLANK_CLOCKS;
+            if x % 4 == 0 {
+                self.playfield(h0 + k as u16);
+            }
+            let run = (4 - usize::from(x % 4)).min(n - k);
+            if (x..x + run as u16).contains(&79) {
+                self.reflect = self.control & 1 != 0;
+            }
+            mask |= u64::from(self.cell) * (u64::MAX >> (64 - run)) << k;
+            k += run;
+        }
+        mask
+    }
+
     fn colour(&self, sources: usize, h: u16, rev: Revision) -> u8 {
         let score = self.control & 6 == 2;
         let index = if self.control & 4 != 0 && sources & 0x30 != 0 {
@@ -398,7 +419,7 @@ impl Tia {
         if h == 67 {
             self.timing.bar = self.extend;
         }
-        let blank = self.blank();
+        let blank = pos < if self.timing.bar { 76 } else { HBLANK_CLOCKS };
         let step = if blank {
             accepted
         } else {
@@ -595,9 +616,7 @@ impl Tia {
             self.ball.run(0, true, count, h0),
             0,
         ];
-        for k in 0..n {
-            masks[5] |= u64::from(self.playfield(h0 + k as u16)) << k;
-        }
+        masks[5] = self.playfield_run(h0, n);
         let video_blank = self.timing.video_blank;
         let any = masks.iter().fold(0, |all, mask| all | mask);
         if !video_blank {
@@ -647,9 +666,7 @@ impl Tia {
             return 0;
         }
         self.render(h0, n, rev, out);
-        for _ in 0..n {
-            self.timing.end_clock(0, None);
-        }
+        self.timing.skip_clocks(n as u16);
         n
     }
 
