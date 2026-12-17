@@ -373,6 +373,7 @@
 mod fm;
 pub mod md;
 mod ngcd;
+pub mod ngp;
 pub mod sms;
 pub use ngcd::NgcdMixer;
 mod pcm;
