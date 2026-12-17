@@ -1295,11 +1295,17 @@ impl System<S32xCd> {
     /// A PRO renderer with device state outside the checkpoint.
     #[must_use]
     pub fn has_graphics_board(&self) -> bool {
+        self.accelerator().is_some()
+    }
+
+    /// Name of the mounted board with device-local, noncheckpointable state.
+    #[must_use]
+    pub fn accelerator(&self) -> Option<&'static str> {
         self.machine
             .sys
             .md
             .pro()
-            .is_some_and(|cart| cart.accelerator().is_some())
+            .and_then(crate::x32::pro::Cart::accelerator)
     }
 
     /// Power on a pure-disc 32X CD machine in the Exact profile.

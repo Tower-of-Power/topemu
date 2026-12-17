@@ -1061,6 +1061,11 @@ impl CoreSession for NativeSession<S32xCd> {
                 .enhancements
                 .push(top_host_api::EnhancementClass::MachineAltering);
         }
+        if let Some(model) = self.system.accelerator() {
+            report
+                .options
+                .push(("cartridge_board".into(), model.into()));
+        }
         report
     }
 
