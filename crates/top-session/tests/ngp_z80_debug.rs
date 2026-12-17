@@ -642,3 +642,73 @@ fn a_z80_write_to_shared_ram_is_the_last_writer_of_that_byte() {
     assert_eq!(write.origin, WriterOrigin::Instruction { pc: SUB_STORE });
     assert_eq!((write.source, write.value), (NGP_SOUND_Z80, 0x66));
 }
+
+#[test]
+fn a_tick_condition_stops_at_the_edge_of_the_instruction() {
+    let mut session = fixture();
+    session.set_rule(breakpoint(SUB_STORE)).unwrap();
+    let edge = stopped(session.run_until(FAR)).cut.edge;
+    // The in-run check of a condition that reads no memory sees the same tick as the cut.
+    let mut session = fixture();
+    session
+        .set_rule(conditional(SUB_STORE, &format!("tick == {edge}")))
+        .unwrap();
+    let reason = stopped(session.run_until(FAR));
+    assert_eq!((stop_pc(&reason), reason.cut.edge), (SUB_STORE, edge));
+    let mut session = fixture();
+    session
+        .set_rule(conditional(SUB_STORE, &format!("tick == {}", edge + 1)))
+        .unwrap();
+    assert!(matches!(session.run_until(FAR), NgpRun::Reached(_)));
+}
+
+#[test]
+fn a_stop_on_the_z80_keeps_its_entry_in_the_trace_while_a_main_instruction_is_in_flight() {
+    let mut both = TraceConfig::for_cpus(TraceCpuMask::TLCS900H.union(TraceCpuMask::Z80));
+    both.capacity = 4096;
+    let idle = idle_edge();
+    let end = Time::ngp(idle + 3000);
+    // Stop the Z80 at each of its instructions in turn, wherever the main CPU stands.
+    let mut interleaved = 0;
+    for pc in [LOAD_A, STORE_55, CALL, SUB, SUB_STORE, SUB_RET, AFTER_CALL] {
+        let mut session = fixture();
+        session.set_trace_logging(Some(both)).unwrap();
+        let id = session.set_rule(breakpoint(pc)).unwrap();
+        stopped(session.run_until(FAR));
+        let view = session.trace_log().unwrap();
+        let newest = view
+            .entries
+            .iter()
+            .rev()
+            .find(|e| e.source == NGP_SOUND_Z80)
+            .unwrap();
+        assert_eq!(newest.pc, pc, "the stopping instruction is traced");
+        if view.entries.last().unwrap().source == NGP_SOUND_Z80
+            && view.entries[view.entries.len() - 2].source == TLCS900H
+        {
+            interleaved += 1;
+        }
+        session.clear_rule(id).unwrap();
+        assert!(matches!(session.run_until(end), NgpRun::Reached(_)));
+        let view = session.trace_log().unwrap();
+        assert!(view.entries.windows(2).all(|w| w[0].seq < w[1].seq));
+        assert!(
+            view.entries
+                .windows(2)
+                .all(|w| w[0].cut.edge <= w[1].cut.edge)
+        );
+        let newest = view
+            .entries
+            .iter()
+            .rposition(|e| e.source == TLCS900H)
+            .unwrap();
+        for entry in view.entries[..newest]
+            .iter()
+            .filter(|e| e.source == TLCS900H)
+        {
+            let row = &session.listing(TLCS900H, entry.pc, 1).unwrap()[0];
+            assert_eq!(entry.instruction_bytes(), row.bytes, "{:06X}", entry.pc);
+        }
+    }
+    assert!(interleaved > 0, "no stop landed after a main-CPU entry");
+}

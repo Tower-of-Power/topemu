@@ -82,7 +82,7 @@ impl NgpObserver {
         }
         let mut matches = Vec::new();
         match *event {
-            ProbeEvent::Insn { pc, .. } => {
+            ProbeEvent::Insn { pc, at, .. } => {
                 for (&rule_id, rule) in &self.rules {
                     if spec_matches(rule, pc) {
                         matches.push(RuleMatch {
@@ -92,7 +92,7 @@ impl NgpObserver {
                     }
                 }
                 for (&rule_id, spec) in &self.conds {
-                    if spec.z80 && spec.pc == pc && !self.sound_false_at(spec, pc) {
+                    if spec.z80 && spec.pc == pc && !self.sound_false_at(spec, pc, at) {
                         matches.push(RuleMatch {
                             rule_id,
                             reason: StopDetail::Instruction { pc },
@@ -164,7 +164,7 @@ impl NgpObserver {
 
     /// Whether the condition of `spec` is decidably false at the Z80 instruction at `pc`.
     /// Only a condition that reads no memory can be decided here.
-    fn sound_false_at(&self, spec: &super::Spec, pc: u32) -> bool {
+    fn sound_false_at(&self, spec: &super::Spec, pc: u32, at: u64) -> bool {
         let Some(condition) = spec.condition.as_ref().filter(|c| !c.peeks()) else {
             return false;
         };
@@ -174,7 +174,7 @@ impl NgpObserver {
         let context = super::condition::Context {
             registers: super::condition::Regs::Z80(&current.registers),
             pc,
-            tick: 0,
+            tick: at,
             peek: &|_| None,
         };
         matches!(condition.evaluate(&context), Ok(0))

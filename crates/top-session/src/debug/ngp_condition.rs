@@ -426,7 +426,9 @@ impl Register {
     fn read(self, ctx: &Context<'_>) -> i64 {
         let regs = match (self, ctx.registers) {
             (Self::Z80(register), Regs::Z80(sample)) => return register.read(sample),
-            (Self::Z80(_), Regs::Tlcs(_)) | (_, Regs::Z80(_)) => return 0,
+            (Self::Z80(_), Regs::Tlcs(_)) | (_, Regs::Z80(_)) => {
+                unreachable!("a condition only names the registers of its own CPU")
+            }
             (_, Regs::Tlcs(regs)) => regs,
         };
         match self {

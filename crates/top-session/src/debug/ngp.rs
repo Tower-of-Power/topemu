@@ -325,7 +325,11 @@ impl NgpDebugSession {
         if retained {
             self.observed_until = Some(self.system.cut());
             if let (Some(log), Some((buffer, carry))) = (self.trace.as_mut(), pass) {
-                if let (Some(last), Some(carry)) = (log.entries.back_mut(), carry) {
+                // The entry that was still receiving bytes is the newest main-CPU one, which
+                // a Z80 entry may follow.
+                if let Some(carry) = carry
+                    && let Some(last) = log.entries.iter_mut().rev().find(|e| e.seq == carry.seq)
+                {
                     *last = carry;
                 }
                 log.append(buffer);
@@ -1342,12 +1346,20 @@ impl NgpObserver {
             TracePass {
                 entries: TraceBuffer::pass(config, log.next_seq()),
                 real: config.capacity,
-                carry: log.entries.back().copied(),
+                carry: log
+                    .entries
+                    .iter()
+                    .rev()
+                    .find(|e| e.source == TLCS900H)
+                    .copied(),
             }
         });
     }
 
     fn end_pass(&mut self) -> Option<(TraceBuffer, Option<TraceEntry>)> {
+        // A Z80 entry held behind a main-CPU entry that is still receiving bytes belongs to
+        // this pass. It follows that entry, which the next pass completes through its carry.
+        self.flush_sound_trace(true);
         let mut pass = self.pass.take()?;
         pass.entries.settle(pass.real);
         Some((pass.entries, pass.carry))
