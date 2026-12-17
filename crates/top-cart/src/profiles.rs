@@ -529,7 +529,8 @@ mod tests {
         assert!(find(ROWS, college_slam).unwrap().profile.is_none());
         assert!(find(ROWS, fantastic_dizzy_chip).is_none());
         // Re-check R2 on prior discussion: two-chip boards come only from explicit or
-        // revision profiles, even where the CSV marks a chip `exception`.
+        // revision profiles; their CSV chip rows stay `reference`, and the build
+        // script skips paired mappers whatever role a row carries.
         let sonic_knuckles_base = [
             0x88, 0xd6, 0x49, 0x9d, 0x87, 0x4d, 0xcb, 0x57, 0x21, 0xff, 0x58, 0xd7, 0x6f, 0xe1,
             0xb9, 0xaf, 0x81, 0x11, 0x92, 0xe3,
