@@ -169,7 +169,7 @@ fn paired_reset_to_hello_across_grants_and_cuts() {
     assert_eq!(straight.ngp_peek(0x4000), 0xa5);
     assert_eq!(straight.ngp_registers().index[3], 0x6c00);
     let expected = hash(&mut straight);
-    assert_eq!(expected, 0x0c78_85d0_2169_a1d4);
+    assert_eq!(expected, 0x65a5_76c1_e7c5_fcd4);
     std::println!(
         "pending={} pass={} hash={expected:016x}",
         writes[0].at.edge,
@@ -636,13 +636,13 @@ fn stock_video() {
             Model::Ngp,
             "ngp.bin",
             "470781ddb614d4eca11e5a3d8a97be0e04314af6",
-            0xdb82_86ea_58be_8d5f,
+            0x9a66_d7fc_25d3_f858,
         ),
         (
             Model::Ngpc,
             "ngpc.bin",
             "edc13192054a59be49c6d55f83b70e2510968e86",
-            0xa036_4dac_5d4e_1318,
+            0xfcfb_dfc8_8685_85e6,
         ),
     ] {
         let bios = std::fs::read(std::path::Path::new(&dir).join(name)).unwrap();

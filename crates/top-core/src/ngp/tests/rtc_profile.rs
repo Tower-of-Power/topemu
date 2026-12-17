@@ -417,7 +417,7 @@ fn replay_is_deterministic_for_both_policies_and_binds_its_inputs() {
     };
     let starts = [
         fresh(Inputs::fixed(SEED)),
-        fresh(Inputs::fixed([0x26, 12, 0x31, 0x23, 0x59, 0x50, 4])),
+        fresh(Inputs::fixed([0x26, 0x12, 0x31, 0x23, 0x59, 0x50, 4])),
         fresh(Inputs::host(SEED, 0)),
         retained(Inputs::host(SEED, 45)),
         retained(Inputs::host(SEED, 100_000)),
