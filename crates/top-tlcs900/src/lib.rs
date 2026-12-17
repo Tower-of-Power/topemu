@@ -529,11 +529,13 @@
 )]
 
 mod actions;
+mod debug;
 mod disasm;
 mod engine;
 mod state;
 mod tables;
 mod timing;
+pub use debug::{DebugPokeError, DebugRegister};
 pub use disasm::disassemble;
 pub use engine::*;
 pub use state::*;

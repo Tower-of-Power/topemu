@@ -77,16 +77,22 @@ use top_core::{
 use top_host_api::observe::{StackBoundary, StackFlow, StackLevel};
 use top_host_api::{
     AccessKind, AccessPhase, AccessSpace, AddressSpace, CallHistory, CdlConfig, CdlSummary,
-    DebugCpu, DebugError, DebugStop, LastWriter, ListingLine, Location, MAX_TRACE_BYTES,
-    NgpProfilerView, Probe, Register, Rule, RuleAction, RuleHit, RuleHitCategory, RuleId,
-    RuleSelector, RuleStatus, RuleTrigger, SourceId, StepUnit, StopDetail, StopReason, TraceConfig,
-    TraceCpuMask, TraceEntry, TraceLogView, TraceRegisters,
+    DebugCpu, DebugError, DebugStop, FreezeEntry, LastWriter, ListingLine, Location,
+    MAX_TRACE_BYTES, MemorySearchPage, MemorySearchRefinement, MemorySearchRequest,
+    MemorySearchRevision, MemorySearchSummary, NgpProfilerView, Probe, Register, RegisterPoke,
+    Rule, RuleAction, RuleHit, RuleHitCategory, RuleId, RuleSelector, RuleStatus, RuleTrigger,
+    SourceId, StepUnit, StopDetail, StopReason, TraceConfig, TraceCpuMask, TraceEntry,
+    TraceLogView, TraceRegisters, TranscriptView,
 };
 
 use super::ngp_cdl::{self, Cdl};
 use super::ngp_condition::{self as condition, Condition};
 use super::ngp_profiler::{self as profile, Profiler};
 use super::trace::TraceBuffer;
+
+mod mutation;
+use mutation::{Edit, WriteJournal};
+pub use mutation::{SHARED_RAM, SOUND_Z80, WORK_RAM};
 
 /// Source number shared with the Mega Drive 68000. Probe catalogs are per system, so the
 /// numbers never meet.
@@ -98,12 +104,13 @@ const CALL_HISTORY: usize = 256;
 /// Retained rule hits.
 const HIT_LOG: usize = 128;
 /// The logical view of the 24-bit map, then the physical regions of the logger.
-const ADDRESS_SPACES: [(AddressSpace, &str); 5] = [
+const ADDRESS_SPACES: [(AddressSpace, &str); 6] = [
     (TLCS900H_SPACE, CPU_NAME),
     ngp_cdl::SPACES[0],
     ngp_cdl::SPACES[1],
     ngp_cdl::SPACES[2],
     ngp_cdl::SPACES[3],
+    (SHARED_RAM, "Shared RAM"),
 ];
 
 /// How one command to a cut ended.
@@ -142,6 +149,8 @@ pub struct NgpDebugSession {
     observed_until: Option<Time>,
     /// The instruction a stop at an `Insn` site is about to execute.
     stop_pc: Option<(Time, u32)>,
+    /// Edits, freezes, search and last-writer tables. See `mutation.rs`.
+    edit: Edit,
     /// Conditional rules, enabled or not, with their counters.
     conditional: BTreeMap<RuleId, Conditional>,
     hits: VecDeque<RuleHit>,
@@ -184,6 +193,7 @@ impl NgpDebugSession {
             next_id: 1,
             observed_until: None,
             stop_pc: None,
+            edit: Edit::default(),
             conditional: BTreeMap::new(),
             hits: VecDeque::new(),
             profiler: None,
@@ -222,12 +232,11 @@ impl NgpDebugSession {
         !obs.rules.is_empty() || !obs.conds.is_empty() || obs.step.is_some()
     }
 
-    /// Drive the system to an exclusive target, or to the earliest armed stop before it.
-    /// Only retained trace bytes and retained call history are published.
+    /// One run to an exclusive target or to the earliest armed stop before it.
     ///
     /// A conditional rule whose condition is false, or whose action is Mark, does not end
     /// the command: the run resumes at the same target until a stop is worth reporting.
-    pub fn run_until(&mut self, target: Time) -> NgpRun {
+    fn run_core(&mut self, target: Time) -> NgpRun {
         loop {
             match self.run_pass(target) {
                 NgpRun::Stopped(reason) if reason.stops.is_empty() => {}
@@ -240,7 +249,12 @@ impl NgpDebugSession {
         let armed = self.armed_rules();
         let logging = self.exec.obs.cdl.is_some();
         self.stop_pc = None;
-        if !armed && !logging && self.trace.is_none() && self.profiler.is_none() {
+        if !armed
+            && !logging
+            && self.trace.is_none()
+            && self.profiler.is_none()
+            && self.exec.obs.writes.is_none()
+        {
             self.observed_until = None;
             return match self.system.run_until(&mut Play, target, &mut self.recovery) {
                 RunOutcome::Reached(cut) => NgpRun::Reached(cut),
@@ -633,7 +647,9 @@ impl Probe for NgpDebugSession {
 
     /// The length of a physical region. The logical view has none.
     fn memory_len(&self, space: AddressSpace) -> Option<u64> {
-        ngp_cdl::region_len(space, self.cart_len).map(|len| len as u64)
+        ngp_cdl::region_len(space, self.cart_len)
+            .map(|len| len as u64)
+            .or_else(|| Self::memory_len_impl(space))
     }
 
     /// A physical region is read through its window in the boot mapping.
@@ -968,8 +984,107 @@ impl Probe for NgpDebugSession {
         Ok(())
     }
 
-    fn last_writer(&self, _: AddressSpace, _: u64) -> Result<LastWriter, DebugError> {
-        Err(DebugError::Unsupported)
+    fn last_writer_tracking(&self) -> Option<bool> {
+        Some(self.tracking_impl())
+    }
+
+    fn set_last_writer_tracking(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.set_tracking_impl(enabled);
+        Ok(())
+    }
+
+    fn last_writer_storage(
+        &self,
+        space: AddressSpace,
+        address: u64,
+    ) -> Option<(AddressSpace, u64)> {
+        Self::writer_storage_impl(space, address)
+    }
+
+    fn last_writer(&self, storage: AddressSpace, offset: u64) -> Result<LastWriter, DebugError> {
+        self.last_writer_impl(storage, offset)
+    }
+
+    fn memory_search_start(
+        &mut self,
+        request: MemorySearchRequest,
+    ) -> Result<MemorySearchSummary, DebugError> {
+        self.search_start_impl(request)
+    }
+
+    fn memory_search_refine(
+        &mut self,
+        refinement: MemorySearchRefinement,
+    ) -> Result<MemorySearchSummary, DebugError> {
+        self.search_refine_impl(refinement)
+    }
+
+    fn memory_search_page(
+        &self,
+        offset: usize,
+        limit: usize,
+    ) -> Result<MemorySearchPage, DebugError> {
+        self.search_page_impl(offset, limit)
+    }
+
+    fn memory_search_clear(&mut self) -> Result<(), DebugError> {
+        self.search_clear_impl();
+        Ok(())
+    }
+
+    fn freeze_memory_search_result(
+        &mut self,
+        revision: &MemorySearchRevision,
+        address: u64,
+    ) -> Result<u64, DebugError> {
+        self.freeze_result_impl(revision, address)
+    }
+
+    fn edit_memory(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        bytes: &[u8],
+    ) -> Result<(), DebugError> {
+        self.edit_memory_impl(space, address, bytes)
+    }
+
+    fn undo_mutation(&mut self) -> Result<(), DebugError> {
+        self.undo_redo_impl(true)
+    }
+
+    fn redo_mutation(&mut self) -> Result<(), DebugError> {
+        self.undo_redo_impl(false)
+    }
+
+    fn mutation_transcript(&self) -> Option<TranscriptView> {
+        Some(self.transcript_impl())
+    }
+
+    fn poke_registers(&mut self, pokes: &[RegisterPoke]) -> Result<(), DebugError> {
+        self.poke_registers_impl(pokes)
+    }
+
+    fn add_freeze(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        len: u64,
+    ) -> Result<u64, DebugError> {
+        self.add_freeze_impl(space, address, len)
+    }
+
+    fn remove_freeze(&mut self, id: u64) -> Result<(), DebugError> {
+        self.remove_freeze_impl(id)
+    }
+
+    fn freezes(&self) -> Vec<FreezeEntry> {
+        self.freezes_impl()
+    }
+
+    fn clear_freezes(&mut self) -> Result<(), DebugError> {
+        self.clear_freezes_impl();
+        Ok(())
     }
 
     fn write(&mut self, _: AddressSpace, _: u64, _: u8, _: u64, _: Time) -> Result<(), DebugError> {
@@ -1092,6 +1207,7 @@ struct Snapshot {
     current: Option<Current>,
     retired: Option<Retired>,
     calls: VecDeque<StackBoundary>,
+    writes: usize,
     cdl: Option<ngp_cdl::Mark>,
     /// Staged profile records and the ones dropped for want of room.
     staged: Option<(usize, u64)>,
@@ -1106,6 +1222,8 @@ struct NgpObserver {
     current: Option<Current>,
     retired: Option<Retired>,
     calls: VecDeque<StackBoundary>,
+    /// Write beats for last-writer tracking, present only while it is on.
+    writes: Option<WriteJournal>,
     /// Enabled conditional rules, by id.
     conds: BTreeMap<RuleId, Arc<Spec>>,
     cdl: Option<Cdl>,
@@ -1252,6 +1370,9 @@ impl Observer for NgpObserver {
     fn apply(&mut self, _: u16, _: &Apply) {}
 
     fn probe(&mut self, event: &ProbeEvent, resumed: bool) -> Flow<Self::Reason> {
+        if let Some(journal) = self.writes.as_mut() {
+            journal.record(event);
+        }
         if let ProbeEvent::After {
             addr, size, kind, ..
         } = *event
@@ -1361,6 +1482,7 @@ impl Rewind for NgpObserver {
             current: self.current,
             retired: self.retired,
             calls: self.calls.clone(),
+            writes: self.writes.as_ref().map_or(0, WriteJournal::mark),
             cdl: self.cdl.as_ref().map(Cdl::mark),
             staged: self.stage.as_ref().map(|s| (s.events.len(), s.dropped)),
         }
@@ -1374,6 +1496,9 @@ impl Rewind for NgpObserver {
         self.current = mark.current;
         self.retired = mark.retired;
         self.calls.clone_from(&mark.calls);
+        if let Some(journal) = self.writes.as_mut() {
+            journal.rewind(mark.writes);
+        }
         if let (Some(cdl), Some(mark)) = (self.cdl.as_mut(), mark.cdl) {
             cdl.rewind(mark);
         }

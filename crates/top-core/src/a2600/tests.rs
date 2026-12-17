@@ -946,4 +946,5 @@ fn a2600_multicart_slice_advances_on_each_power_cycle() {
     );
 }
 
+mod audio;
 mod video;

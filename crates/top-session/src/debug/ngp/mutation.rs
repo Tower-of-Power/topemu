@@ -1,0 +1,804 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Memory edits, register pokes, undo and redo, freezes, search and last-writer
+//! tracking for the TLCS-900/H facet (`docs/debug-mutation.md` §4.3).
+//!
+//! Everything here runs between runs and goes through the admitted primitives of
+//! `top-core::ngp`, so a refusal changes nothing. Session metadata (transcript, freezes,
+//! search, writer tables) is never part of a machine state.
+
+use alloc::{boxed::Box, collections::BTreeMap, vec::Vec};
+use top_core::{
+    CycleKind, ProbeEvent,
+    ngp::{
+        DebugRegister, NgpMemory, NgpMemoryChange, NgpMemoryWrite, NgpMutationError,
+        NgpRegisterChange,
+    },
+};
+use top_host_api::{
+    AddressSpace, AppliedWrite, DebugError, FreezeEntry, LastWriter, MAX_MEMORY_SEARCH_BYTES,
+    MAX_MEMORY_SEARCH_PAGE, MemorySearchInitial, MemorySearchPage, MemorySearchRefinement,
+    MemorySearchRequest, MemorySearchRevision, MemorySearchRow, MemorySearchSummary,
+    MutationChange, MutationOrigin, RegisterPoke, SourceId, Time, TranscriptEntry, TranscriptView,
+    WriterOrigin,
+};
+
+use super::{NgpDebugSession, NgpRun, TLCS900H, TLCS900H_SPACE, ngp_cdl};
+use crate::debug::memory_search::{
+    Candidate, Search, matches, read_bits, region, validate_value, value,
+};
+use crate::debug::mutation::{
+    EntryKind, MAX_FREEZE_BYTES, MAX_FREEZE_ENTRIES, MAX_SINGLE_TXN_BYTES, MutationLog,
+};
+
+/// Physical view of the 12 KiB main work RAM, `$4000..=$6FFF` on the TLCS-900/H bus. It is
+/// the region the code/data logger already names.
+pub const WORK_RAM: AddressSpace = ngp_cdl::WORK_RAM;
+/// Physical view of the 4 KiB RAM shared with the sound CPU, `$7000..=$7FFF`.
+pub const SHARED_RAM: AddressSpace = AddressSpace(5);
+/// The sound Z80, as the source of a recorded shared-RAM write.
+pub const SOUND_Z80: SourceId = SourceId(2);
+
+const fn physical(space: AddressSpace) -> Option<NgpMemory> {
+    match space {
+        WORK_RAM => Some(NgpMemory::Work),
+        SHARED_RAM => Some(NgpMemory::Shared),
+        _ => None,
+    }
+}
+
+const fn host(space: NgpMemory) -> AddressSpace {
+    match space {
+        NgpMemory::Work => WORK_RAM,
+        NgpMemory::Shared => SHARED_RAM,
+    }
+}
+
+fn map(error: NgpMutationError) -> DebugError {
+    match error {
+        NgpMutationError::Provisional | NgpMutationError::Unavailable => DebugError::Unavailable,
+        NgpMutationError::InvalidTarget => DebugError::InvalidTarget,
+    }
+}
+
+const BANK_NAMES: [[&str; 4]; 4] = [
+    ["XWA.0", "XBC.0", "XDE.0", "XHL.0"],
+    ["XWA.1", "XBC.1", "XDE.1", "XHL.1"],
+    ["XWA.2", "XBC.2", "XDE.2", "XHL.2"],
+    ["XWA.3", "XBC.3", "XDE.3", "XHL.3"],
+];
+const INDEX_NAMES: [&str; 4] = ["XIX", "XIY", "XIZ", "XSP"];
+
+/// The register a facet name stands for.
+fn register(name: &str) -> Result<DebugRegister, DebugError> {
+    match name {
+        "PC" => return Ok(DebugRegister::Pc),
+        "SR" => return Ok(DebugRegister::Sr),
+        "F'" => return Ok(DebugRegister::FAlt),
+        "RFP" => return Ok(DebugRegister::Rfp),
+        _ => {}
+    }
+    if let Some((index, _)) = (0..).zip(INDEX_NAMES).find(|&(_, n)| n == name) {
+        return Ok(DebugRegister::Index(index));
+    }
+    for (bank, names) in (0..).zip(BANK_NAMES) {
+        if let Some((reg, _)) = (0..).zip(names).find(|&(_, n)| n == name) {
+            return Ok(DebugRegister::Bank { bank, reg });
+        }
+    }
+    Err(DebugError::InvalidTarget)
+}
+
+fn register_name(register: DebugRegister) -> &'static str {
+    match register {
+        DebugRegister::Pc => "PC",
+        DebugRegister::Sr => "SR",
+        DebugRegister::FAlt => "F'",
+        DebugRegister::Rfp => "RFP",
+        DebugRegister::Bank { bank, reg } => {
+            BANK_NAMES[usize::from(bank & 3)][usize::from(reg & 3)]
+        }
+        DebugRegister::Index(index) => INDEX_NAMES[usize::from(index & 3)],
+    }
+}
+
+/// Master numbers of the probe events: the TLCS-900/H and the sound Z80.
+const TLCS_MASTER: u8 = 0;
+const Z80_MASTER: u8 = 1;
+
+/// One committed write beat seen by the observer.
+#[derive(Clone, Copy)]
+struct Record {
+    master: u8,
+    addr: u32,
+    size: u8,
+    pc: Option<u32>,
+    data: u32,
+    at: u64,
+}
+
+/// Write beats of the run in flight. It follows the observer's marks, so a replayed or
+/// abandoned pass leaves no record behind.
+#[derive(Default)]
+pub(super) struct WriteJournal {
+    records: Vec<Record>,
+}
+
+impl WriteJournal {
+    pub(super) fn record(&mut self, event: &ProbeEvent) {
+        if let ProbeEvent::After {
+            master,
+            addr,
+            size,
+            pc,
+            data,
+            kind: CycleKind::Write,
+            at,
+        } = *event
+            && matches!(master, TLCS_MASTER | Z80_MASTER)
+        {
+            self.records.push(Record {
+                master,
+                addr,
+                size: size as u8,
+                pc,
+                data,
+                at,
+            });
+        }
+    }
+
+    pub(super) fn mark(&self) -> usize {
+        self.records.len()
+    }
+
+    pub(super) fn rewind(&mut self, mark: usize) {
+        self.records.truncate(mark);
+    }
+}
+
+/// The last write to each byte of work and shared RAM since tracking began.
+struct Writers {
+    from: Time,
+    through: Time,
+    work: Vec<Option<AppliedWrite>>,
+    shared: Vec<Option<AppliedWrite>>,
+}
+
+impl Writers {
+    fn new(cut: Time) -> Self {
+        Self {
+            from: cut,
+            through: cut,
+            work: alloc::vec![None; NgpMemory::Work.len()],
+            shared: alloc::vec![None; NgpMemory::Shared.len()],
+        }
+    }
+
+    fn fold(&mut self, records: &[Record], through: Time) {
+        for record in records {
+            let bytes = record.data.to_le_bytes();
+            for (n, &stored) in (0..).zip(bytes.iter().take(usize::from(record.size))) {
+                let address = record.addr.wrapping_add(n) & 0xff_ffff;
+                let located = match record.master {
+                    TLCS_MASTER => NgpMemory::locate(address),
+                    _ if address < 0x1000 => Some((NgpMemory::Shared, u64::from(address))),
+                    _ => None,
+                };
+                let Some((space, offset)) = located else {
+                    continue;
+                };
+                let table = match space {
+                    NgpMemory::Work => &mut self.work,
+                    NgpMemory::Shared => &mut self.shared,
+                };
+                let Some(slot) = usize::try_from(offset)
+                    .ok()
+                    .and_then(|offset| table.get_mut(offset))
+                else {
+                    continue;
+                };
+                *slot = Some(AppliedWrite {
+                    origin: record.pc.map_or_else(
+                        || WriterOrigin::Dma { beat: record.at },
+                        |pc| WriterOrigin::Instruction { pc },
+                    ),
+                    source: if record.master == TLCS_MASTER {
+                        TLCS900H
+                    } else {
+                        SOUND_Z80
+                    },
+                    lanes: 0,
+                    value: u64::from(stored),
+                    at: Time::ngp(record.at),
+                });
+            }
+        }
+        self.through = through;
+    }
+}
+
+/// Session metadata of the mutation tools.
+#[derive(Default)]
+pub(super) struct Edit {
+    log: MutationLog,
+    freezes: Vec<FreezeEntry>,
+    next_freeze: u64,
+    search: Option<Box<Search>>,
+    writers: Option<Writers>,
+    outside_writes: u64,
+}
+
+impl NgpDebugSession {
+    /// Writes admitted since the session began. A nonzero count marks a debug-modified run.
+    #[must_use]
+    pub const fn outside_writes(&self) -> u64 {
+        self.edit.outside_writes
+    }
+
+    /// Drive the system to an exclusive target, or to the earliest armed stop before it.
+    /// Only retained trace bytes and retained call history are published. Last-writer
+    /// tracking, when on, observes every run. Freezes reassert at the end of a run that
+    /// reaches its target.
+    pub fn run_until(&mut self, target: Time) -> NgpRun {
+        if let Some(journal) = self.exec.obs.writes.as_mut() {
+            journal.records.clear();
+        }
+        let run = self.run_core(target);
+        let retained = matches!(run, NgpRun::Reached(_) | NgpRun::Stopped(_));
+        if let (Some(journal), Some(writers)) =
+            (self.exec.obs.writes.as_mut(), self.edit.writers.as_mut())
+        {
+            let records = core::mem::take(&mut journal.records);
+            if let (true, Some(cut)) = (retained, run.cut()) {
+                writers.fold(&records, cut);
+            }
+        }
+        if matches!(run, NgpRun::Reached(_)) && !self.edit.freezes.is_empty() {
+            self.apply_freezes();
+        }
+        run
+    }
+
+    /// Count one changing transaction and drop everything it makes stale.
+    fn account(&mut self, changes: Vec<MutationChange>, origin: MutationOrigin, kind: EntryKind) {
+        let entry = TranscriptEntry {
+            seq: 0,
+            cut: self.cut(),
+            epoch: self.system.ngp_debug_epoch(),
+            origin,
+            changes,
+        };
+        self.edit.log.append(entry, kind);
+        self.edit.outside_writes = self.edit.outside_writes.wrapping_add(1);
+        self.cancel_step();
+        self.exec.invalidate_history();
+        self.stop_pc = None;
+        self.observed_until = None;
+    }
+
+    fn apply_memory(
+        &mut self,
+        writes: &[NgpMemoryWrite],
+        origin: MutationOrigin,
+        kind: EntryKind,
+    ) -> Result<bool, DebugError> {
+        let changes = self.system.ngp_debug_write(writes).map_err(map)?;
+        if changes.is_empty() {
+            return Ok(false);
+        }
+        let changes = changes
+            .into_iter()
+            .map(
+                |NgpMemoryChange {
+                     space,
+                     offset,
+                     before,
+                     after,
+                 }| MutationChange::Memory {
+                    space: host(space),
+                    address: offset,
+                    before,
+                    after,
+                },
+            )
+            .collect();
+        self.account(changes, origin, kind);
+        Ok(true)
+    }
+
+    fn apply_registers(
+        &mut self,
+        pokes: &[(DebugRegister, u32)],
+        kind: EntryKind,
+    ) -> Result<bool, DebugError> {
+        let changes = self.system.ngp_debug_poke(pokes).map_err(map)?;
+        if changes.is_empty() {
+            return Ok(false);
+        }
+        let changes = changes
+            .into_iter()
+            .map(
+                |NgpRegisterChange {
+                     register,
+                     before,
+                     after,
+                 }| MutationChange::Register {
+                    master: TLCS900H,
+                    name: register_name(register),
+                    before: u64::from(before),
+                    after: u64::from(after),
+                },
+            )
+            .collect();
+        self.account(changes, MutationOrigin::RegisterPoke, kind);
+        Ok(true)
+    }
+
+    /// Split a logical or physical byte range into physical writes.
+    fn resolve(
+        space: AddressSpace,
+        address: u64,
+        bytes: &[u8],
+    ) -> Result<Vec<NgpMemoryWrite>, DebugError> {
+        if let Some(view) = physical(space) {
+            return Ok(alloc::vec![NgpMemoryWrite {
+                space: view,
+                offset: address,
+                bytes: bytes.to_vec(),
+            }]);
+        }
+        if space != TLCS900H_SPACE {
+            return Err(DebugError::Unsupported);
+        }
+        if address.saturating_add(bytes.len() as u64) > 0x100_0000 {
+            return Err(DebugError::InvalidTarget);
+        }
+        let mut writes: Vec<NgpMemoryWrite> = Vec::new();
+        for (n, &byte) in bytes.iter().enumerate() {
+            // The I/O page, video, BIOS and cartridge are never ordinary byte pokes.
+            let (view, offset) = u32::try_from(address + n as u64)
+                .ok()
+                .and_then(NgpMemory::locate)
+                .ok_or(DebugError::Refused)?;
+            match writes.last_mut() {
+                Some(last)
+                    if last.space == view && last.offset + last.bytes.len() as u64 == offset =>
+                {
+                    last.bytes.push(byte);
+                }
+                _ => writes.push(NgpMemoryWrite {
+                    space: view,
+                    offset,
+                    bytes: alloc::vec![byte],
+                }),
+            }
+        }
+        Ok(writes)
+    }
+
+    fn read_range(&self, space: AddressSpace, offset: u64, len: usize) -> Option<Vec<u8>> {
+        let storage = self.system.ngp_memory(physical(space)?);
+        let start = usize::try_from(offset).ok()?;
+        Some(storage.get(start..start.checked_add(len)?)?.to_vec())
+    }
+
+    pub(super) fn edit_memory_impl(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        bytes: &[u8],
+    ) -> Result<(), DebugError> {
+        if bytes.len() > MAX_SINGLE_TXN_BYTES {
+            return Err(DebugError::InvalidTarget);
+        }
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        let writes = Self::resolve(space, address, bytes)?;
+        self.apply_memory(&writes, MutationOrigin::UserEdit, EntryKind::Normal)?;
+        Ok(())
+    }
+
+    pub(super) fn poke_registers_impl(&mut self, pokes: &[RegisterPoke]) -> Result<(), DebugError> {
+        let mut plan = Vec::with_capacity(pokes.len());
+        for poke in pokes {
+            if poke.master != TLCS900H {
+                return Err(DebugError::InvalidTarget);
+            }
+            let value = u32::try_from(poke.value).map_err(|_| DebugError::InvalidTarget)?;
+            plan.push((register(poke.name)?, value));
+        }
+        if plan.is_empty() {
+            return Ok(());
+        }
+        self.apply_registers(&plan, EntryKind::Normal)?;
+        Ok(())
+    }
+
+    pub(super) fn undo_redo_impl(&mut self, undo: bool) -> Result<(), DebugError> {
+        let head = self
+            .edit
+            .log
+            .head(self.cut(), self.system.ngp_debug_epoch())
+            .ok_or(DebugError::Unavailable)?;
+        if (head.kind != EntryKind::Undo) != undo {
+            return Err(DebugError::Unavailable);
+        }
+        let (origin, changes) = (head.entry.origin, head.entry.changes.clone());
+        // The head's stored images must still be the current ones, exactly.
+        let mut writes = Vec::new();
+        let mut pokes = Vec::new();
+        for change in &changes {
+            match change {
+                MutationChange::Memory {
+                    space,
+                    address,
+                    before,
+                    after,
+                } => {
+                    let current = self
+                        .read_range(*space, *address, after.len())
+                        .ok_or(DebugError::Unavailable)?;
+                    if current != *after {
+                        return Err(DebugError::Unavailable);
+                    }
+                    writes.push(NgpMemoryWrite {
+                        space: physical(*space).ok_or(DebugError::Unavailable)?,
+                        offset: *address,
+                        bytes: before.clone(),
+                    });
+                }
+                MutationChange::Register {
+                    name,
+                    before,
+                    after,
+                    ..
+                } => {
+                    let id = register(name)?;
+                    if u64::from(self.system.ngp_debug_register(id)) != *after {
+                        return Err(DebugError::Unavailable);
+                    }
+                    pokes.push((
+                        id,
+                        u32::try_from(*before).map_err(|_| DebugError::Unavailable)?,
+                    ));
+                }
+            }
+        }
+        let kind = if undo {
+            EntryKind::Undo
+        } else {
+            EntryKind::Redo
+        };
+        let applied = if writes.is_empty() {
+            self.apply_registers(&pokes, kind)?
+        } else if pokes.is_empty() {
+            self.apply_memory(&writes, origin, kind)?
+        } else {
+            return Err(DebugError::Unsupported);
+        };
+        if applied {
+            Ok(())
+        } else {
+            Err(DebugError::Unavailable)
+        }
+    }
+
+    pub(super) fn transcript_impl(&self) -> TranscriptView {
+        self.edit
+            .log
+            .view(self.cut(), self.system.ngp_debug_epoch())
+    }
+
+    pub(super) fn add_freeze_impl(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        len: u64,
+    ) -> Result<u64, DebugError> {
+        let Some(view) = physical(space) else {
+            // A frozen logical range would silently follow bank changes.
+            return if space == TLCS900H_SPACE {
+                Err(DebugError::Refused)
+            } else {
+                Err(DebugError::Unsupported)
+            };
+        };
+        let len = usize::try_from(len).map_err(|_| DebugError::InvalidTarget)?;
+        let start = usize::try_from(address).map_err(|_| DebugError::InvalidTarget)?;
+        let storage = self.system.ngp_memory(view);
+        let end = start
+            .checked_add(len)
+            .filter(|&end| len != 0 && end <= storage.len())
+            .ok_or(DebugError::InvalidTarget)?;
+        let bytes: usize = self.edit.freezes.iter().map(|f| f.bytes.len()).sum();
+        if self.edit.freezes.len() >= MAX_FREEZE_ENTRIES || bytes + len > MAX_FREEZE_BYTES {
+            return Err(DebugError::QueueFull);
+        }
+        let id = self.edit.next_freeze.max(1);
+        self.edit.next_freeze = id.wrapping_add(1);
+        self.edit.freezes.push(FreezeEntry {
+            id,
+            space,
+            address,
+            bytes: storage[start..end].to_vec(),
+        });
+        Ok(id)
+    }
+
+    pub(super) fn remove_freeze_impl(&mut self, id: u64) -> Result<(), DebugError> {
+        let index = self
+            .edit
+            .freezes
+            .iter()
+            .position(|f| f.id == id)
+            .ok_or(DebugError::InvalidTarget)?;
+        self.edit.freezes.remove(index);
+        Ok(())
+    }
+
+    pub(super) fn freezes_impl(&self) -> Vec<FreezeEntry> {
+        self.edit.freezes.clone()
+    }
+
+    pub(super) fn clear_freezes_impl(&mut self) {
+        self.edit.freezes.clear();
+    }
+
+    /// Reassert every frozen image as one counted transaction, later freezes winning an
+    /// overlap. An application that finds storage already equal changes and counts nothing.
+    fn apply_freezes(&mut self) {
+        let mut image: BTreeMap<(u8, u64), u8> = BTreeMap::new();
+        for freeze in &self.edit.freezes {
+            let Some(view) = physical(freeze.space) else {
+                continue;
+            };
+            for (n, &byte) in freeze.bytes.iter().enumerate() {
+                image.insert((view as u8, freeze.address + n as u64), byte);
+            }
+        }
+        let mut writes: Vec<NgpMemoryWrite> = Vec::new();
+        for ((view, offset), byte) in image {
+            let space = if view == NgpMemory::Work as u8 {
+                NgpMemory::Work
+            } else {
+                NgpMemory::Shared
+            };
+            match writes.last_mut() {
+                Some(last)
+                    if last.space == space
+                        && last.offset + last.bytes.len() as u64 == offset
+                        && last.bytes.len() < MAX_SINGLE_TXN_BYTES =>
+                {
+                    last.bytes.push(byte);
+                }
+                _ => writes.push(NgpMemoryWrite {
+                    space,
+                    offset,
+                    bytes: alloc::vec![byte],
+                }),
+            }
+        }
+        // Admission validated the ranges, so the only refusal is a changed byte inside the
+        // code lookahead while a fetch is in flight. The freezes stay registered, so the
+        // reassertion is deferred to the end of the next run that reaches its target.
+        let Ok(changes) = self.system.ngp_debug_write(&writes) else {
+            return;
+        };
+        let mut group: Vec<MutationChange> = Vec::new();
+        let mut weight = 0;
+        let mut groups = Vec::new();
+        for NgpMemoryChange {
+            space,
+            offset,
+            before,
+            after,
+        } in changes
+        {
+            if weight + before.len() > MAX_SINGLE_TXN_BYTES {
+                groups.push(core::mem::take(&mut group));
+                weight = 0;
+            }
+            weight += before.len();
+            group.push(MutationChange::Memory {
+                space: host(space),
+                address: offset,
+                before,
+                after,
+            });
+        }
+        if !group.is_empty() {
+            groups.push(group);
+        }
+        let counted = !groups.is_empty();
+        for group in groups {
+            self.edit.log.append(
+                TranscriptEntry {
+                    seq: 0,
+                    cut: self.cut(),
+                    epoch: self.system.ngp_debug_epoch(),
+                    origin: MutationOrigin::Freeze,
+                    changes: group,
+                },
+                EntryKind::Normal,
+            );
+        }
+        if counted {
+            self.edit.outside_writes = self.edit.outside_writes.wrapping_add(1);
+            self.cancel_step();
+            self.exec.invalidate_history();
+            self.stop_pc = None;
+            self.observed_until = None;
+        }
+    }
+
+    pub(super) fn memory_len_impl(space: AddressSpace) -> Option<u64> {
+        physical(space).map(|view| view.len() as u64)
+    }
+
+    pub(super) fn search_start_impl(
+        &mut self,
+        request: MemorySearchRequest,
+    ) -> Result<MemorySearchSummary, DebugError> {
+        let width = request.format.width.bytes();
+        if !(width..=MAX_MEMORY_SEARCH_BYTES).contains(&request.len) {
+            return Err(DebugError::InvalidTarget);
+        }
+        if let MemorySearchInitial::Exact(operand) = request.initial {
+            validate_value(request.format, operand)?;
+        }
+        let view = physical(request.space).ok_or(DebugError::InvalidTarget)?;
+        let bytes = region(self.system.ngp_memory(view), request)?;
+        let mut candidates = Vec::new();
+        for (offset, window) in (0_u32..).zip(bytes.windows(width)) {
+            let bits = read_bits(request.format.endian, window);
+            match request.initial {
+                MemorySearchInitial::Exact(operand) if value(request.format, bits) != operand => {}
+                _ => candidates.push(Candidate { offset, bits }),
+            }
+        }
+        let search = Search {
+            request,
+            revision: MemorySearchRevision::fresh(),
+            cut: self.cut(),
+            candidates,
+        };
+        let summary = search.summary();
+        self.edit.search = Some(Box::new(search));
+        Ok(summary)
+    }
+
+    pub(super) fn search_refine_impl(
+        &mut self,
+        refinement: MemorySearchRefinement,
+    ) -> Result<MemorySearchSummary, DebugError> {
+        let cut = self.cut();
+        let search = self.edit.search.as_mut().ok_or(DebugError::Unavailable)?;
+        let request = search.request;
+        if let MemorySearchRefinement::Value(_, operand) = refinement {
+            validate_value(request.format, operand)?;
+        }
+        let view = physical(request.space).ok_or(DebugError::InvalidTarget)?;
+        let bytes = region(self.system.ngp_memory(view), request)?;
+        let width = request.format.width.bytes();
+        search.candidates.retain_mut(|candidate| {
+            let start = candidate.offset as usize;
+            let bits = read_bits(request.format.endian, &bytes[start..start + width]);
+            let previous = value(request.format, candidate.bits);
+            candidate.bits = bits;
+            matches(refinement, value(request.format, bits), previous)
+        });
+        search.revision = MemorySearchRevision::fresh();
+        search.cut = cut;
+        Ok(search.summary())
+    }
+
+    pub(super) fn search_page_impl(
+        &self,
+        offset: usize,
+        limit: usize,
+    ) -> Result<MemorySearchPage, DebugError> {
+        let search = self.edit.search.as_ref().ok_or(DebugError::Unavailable)?;
+        if !(1..=MAX_MEMORY_SEARCH_PAGE).contains(&limit) || offset > search.candidates.len() {
+            return Err(DebugError::InvalidTarget);
+        }
+        let rows = search.candidates[offset..]
+            .iter()
+            .take(limit)
+            .map(|candidate| MemorySearchRow {
+                address: search.request.address + u64::from(candidate.offset),
+                value: value(search.request.format, candidate.bits),
+            })
+            .collect();
+        Ok(MemorySearchPage {
+            summary: search.summary(),
+            rows,
+        })
+    }
+
+    pub(super) fn search_clear_impl(&mut self) {
+        self.edit.search = None;
+    }
+
+    pub(super) fn freeze_result_impl(
+        &mut self,
+        revision: &MemorySearchRevision,
+        address: u64,
+    ) -> Result<u64, DebugError> {
+        let search = self.edit.search.as_ref().ok_or(DebugError::Unavailable)?;
+        if *revision != search.revision || search.cut != self.cut() {
+            return Err(DebugError::Unavailable);
+        }
+        let request = search.request;
+        let offset = address
+            .checked_sub(request.address)
+            .and_then(|offset| u32::try_from(offset).ok())
+            .ok_or(DebugError::InvalidTarget)?;
+        let index = search
+            .candidates
+            .binary_search_by_key(&offset, |candidate| candidate.offset)
+            .map_err(|_| DebugError::InvalidTarget)?;
+        let view = physical(request.space).ok_or(DebugError::InvalidTarget)?;
+        let bytes = region(self.system.ngp_memory(view), request)?;
+        let width = request.format.width.bytes();
+        let start = offset as usize;
+        let live = read_bits(request.format.endian, &bytes[start..start + width]);
+        if live != search.candidates[index].bits {
+            return Err(DebugError::Unavailable);
+        }
+        self.add_freeze_impl(request.space, address, width as u64)
+    }
+
+    pub(super) const fn tracking_impl(&self) -> bool {
+        self.edit.writers.is_some()
+    }
+
+    pub(super) fn set_tracking_impl(&mut self, enabled: bool) {
+        if enabled == self.tracking_impl() {
+            return;
+        }
+        let cut = self.cut();
+        self.edit.writers = enabled.then(|| Writers::new(cut));
+        self.exec.obs.writes = enabled.then(WriteJournal::default);
+    }
+
+    pub(super) fn writer_storage_impl(
+        space: AddressSpace,
+        address: u64,
+    ) -> Option<(AddressSpace, u64)> {
+        if physical(space).is_some() {
+            return Some((space, address));
+        }
+        if space != TLCS900H_SPACE {
+            return None;
+        }
+        let (view, offset) = NgpMemory::locate(u32::try_from(address).ok()?)?;
+        Some((host(view), offset))
+    }
+
+    pub(super) fn last_writer_impl(
+        &self,
+        storage: AddressSpace,
+        offset: u64,
+    ) -> Result<LastWriter, DebugError> {
+        let writers = self.edit.writers.as_ref().ok_or(DebugError::Unavailable)?;
+        let view = physical(storage).ok_or(DebugError::InvalidTarget)?;
+        let table = match view {
+            NgpMemory::Work => &writers.work,
+            NgpMemory::Shared => &writers.shared,
+        };
+        let slot = usize::try_from(offset)
+            .ok()
+            .and_then(|offset| table.get(offset))
+            .ok_or(DebugError::InvalidTarget)?;
+        let (from, through) = (writers.from, writers.through);
+        Ok(slot.map_or(
+            LastWriter::UnknownBeforeCoverage { from, through },
+            |write| LastWriter::Covered {
+                from,
+                through,
+                write,
+            },
+        ))
+    }
+}

@@ -486,6 +486,7 @@ pub mod mcu;
 mod audio;
 mod board;
 mod debugger;
+mod mutation;
 mod rtc;
 pub use rtc::Rtc;
 mod sound;
@@ -505,11 +506,15 @@ use board::{MainPort, Memory};
 use core::num::NonZeroU64;
 pub use debugger::{InstructionByte, InstructionIteration, Registers, TraceObserver, disassemble};
 use mcu::{Mcu, Source};
+pub use mutation::{
+    NgpMemory, NgpMemoryChange, NgpMemoryWrite, NgpMutationError, NgpRegisterChange,
+};
 use sha2::{Digest, Sha256};
 use top_bus::Master;
 use top_state::{MachineIdentity, StateError, Synced};
 use top_time::{DomainId, Time};
 use top_tlcs900::{Cpu, Stop};
+pub use top_tlcs900::{DebugPokeError, DebugRegister};
 use top_z80::Z80;
 
 use NgpTimebase as Grid;
