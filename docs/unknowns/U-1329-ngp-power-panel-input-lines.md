@@ -19,3 +19,5 @@ Capture Power electrical level and raw I/O reads on press/release. Compare $B1 w
 ## Current implementation choice
 
 Use ares polarity and normal battery defaults, with deterministic transitions. Treat opposing directions and development-input bit 7 as board or input-policy questions.
+
+See also [U-1320](U-1320-ngp-inputs.md).
