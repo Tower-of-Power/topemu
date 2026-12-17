@@ -561,15 +561,15 @@ fn a2600_power_reapplies_cartridge_boot_banks_and_ram() {
         ..Config::default()
     };
     let mut system = boot(config, &alloc::vec![0xea; 8192]);
-    let initial_bank = system.a2600_cartridge().banks()[0];
+    let initial_bank = system.a2600_cartridge().banks()[1];
     let initial_ram = system.a2600_cartridge().ram()[0];
     write(&mut system.machine.sys, 0x1ff8, 0, 0);
     write(&mut system.machine.sys, 0x1000, !initial_ram, 0);
-    assert_ne!(system.a2600_cartridge().banks()[0], initial_bank);
+    assert_ne!(system.a2600_cartridge().banks()[1], initial_bank);
     assert_ne!(system.a2600_cartridge().ram()[0], initial_ram);
     input(&mut system, 0, Input::PowerOn);
     play(&mut system, 1);
-    assert_eq!(system.a2600_cartridge().banks()[0], initial_bank);
+    assert_eq!(system.a2600_cartridge().banks()[1], initial_bank);
     assert_eq!(system.a2600_cartridge().ram()[0], initial_ram);
 
     let config = Config {
