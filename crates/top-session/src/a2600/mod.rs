@@ -126,8 +126,8 @@ const DEVICES: [(Controller, &str, &str); 15] = [
     (Controller::Trackball, "trackball", "Trak-Ball"),
     (Controller::AtariMouse, "atari-mouse", "Atari mouse"),
     (Controller::AmigaMouse, "amiga-mouse", "Amiga mouse"),
-    (Controller::MindLink, "mindlink", "MindLink"),
     (Controller::CompuMate, "compumate", "CompuMate keyboard"),
+    (Controller::MindLink, "mindlink", "MindLink"),
     (Controller::SaveKey, "savekey", "SaveKey"),
     (Controller::AtariVox, "atarivox", "AtariVox"),
 ];

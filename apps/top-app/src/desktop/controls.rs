@@ -490,8 +490,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             A26Device::Driving => " · mouse turns the wheel",
             A26Device::Keypad => " · fixed keys: 1–9, 0, [ for *, ] for #",
             A26Device::Nothing => " · nothing to press here",
-            A26Device::Pointer => " · mouse or direction keys move it, buttons press",
-            A26Device::MindLink => " · mouse or Left and Right moves the sensor",
+            A26Device::Pointer => " · mouse or direction keys move it, buttons press its button",
+            A26Device::MindLink => " · mouse or Left and Right move the sensor",
             A26Device::CompuMate => " · fills both jacks; capture the keyboard to type",
             _ => "",
         };

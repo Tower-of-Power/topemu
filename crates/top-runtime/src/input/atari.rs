@@ -12,7 +12,8 @@
 //! counts its encoder phase shows between two reads, so a field's counts are
 //! spread over the field, one per event, instead of landing at one tick. The
 //! `MindLink` keeps a sensor position that the mouse or the left and right
-//! keys move, and reloads its word whenever the word changes. The `CompuMate`
+//! keys move, and reloads its word at every field, because the device never
+//! wraps and a guest reads a word once per frame. The `CompuMate`
 //! keyboard reads the captured physical keyboard and sends only the keys whose
 //! level changed.
 //!
@@ -145,7 +146,6 @@ pub(super) struct State {
     pointer_fire: [Option<bool>; 2],
     /// The sensor position of each `MindLink`, and the word last sent to it.
     mind_position: [i32; 2],
-    mind_word: [Option<u16>; 2],
     /// What each jack held at the previous sample, to see an attach.
     seen: [Option<u32>; 2],
     mate: Mate,
@@ -162,7 +162,6 @@ impl Default for State {
             counts: [[0; 2]; 2],
             pointer_fire: [Some(false); 2],
             mind_position: [i32::from(MINDLINK_POWER_ON); 2],
-            mind_word: [Some(MINDLINK_POWER_ON); 2],
             seen: [None; 2],
             mate: Mate::default(),
         }
@@ -178,7 +177,6 @@ impl State {
         self.wheel = [0; 2];
         self.counts = [[0; 2]; 2];
         self.pointer_fire = [None; 2];
-        self.mind_word = [None; 2];
         self.mate.modifiers = None;
         self.mate.refresh = Some(0);
     }
@@ -364,10 +362,7 @@ impl Input {
                     let keys = i32::from(bit(Button::Right)) - i32::from(bit(Button::Left));
                     let button = bit(Button::B) || mouse.buttons != 0;
                     let word = self.mindlink_word(port, mouse.delta[0], keys, button);
-                    if self.atari.mind_word[port] != Some(word) {
-                        self.atari.mind_word[port] = Some(word);
-                        event(0, HostEventKind::AtariMindLink { port: jack, word })?;
-                    }
+                    event(0, HostEventKind::AtariMindLink { port: jack, word })?;
                     continue;
                 }
                 _ => continue,
@@ -386,7 +381,6 @@ impl Input {
                 self.atari.counts[port] = [0; 2];
                 self.atari.pointer_fire[port] = Some(false);
                 self.atari.mind_position[port] = i32::from(MINDLINK_POWER_ON);
-                self.atari.mind_word[port] = Some(MINDLINK_POWER_ON);
             }
         }
     }
@@ -758,7 +752,7 @@ mod tests {
     }
 
     #[test]
-    fn a_mindlink_reloads_its_word_only_when_the_word_changes() {
+    fn a_mindlink_reloads_its_word_every_field() {
         let mut rig = Rig::default();
         rig.mice.push_back(TrackballInput::default());
         rig.mice.push_back(TrackballInput {
@@ -766,19 +760,11 @@ mod tests {
             buttons: 0,
         });
         let mut input = rigged(rig);
-        // The power-on word is already in the device.
-        assert!(collect_timed(&mut input, 0, [Some(14), None]).is_empty());
-        assert_eq!(
-            collect_timed(&mut input, 1, [Some(14), None]),
-            [(
-                0,
-                HostEventKind::AtariMindLink {
-                    port: 0,
-                    word: 0x2b00
-                }
-            )]
-        );
-        assert!(collect_timed(&mut input, 2, [Some(14), None]).is_empty());
+        let word = |word| [(0, HostEventKind::AtariMindLink { port: 0, word })];
+        // The device never wraps, so even a still sensor sends its word again.
+        assert_eq!(collect_timed(&mut input, 0, [Some(14), None]), word(0x2a00));
+        assert_eq!(collect_timed(&mut input, 1, [Some(14), None]), word(0x2b00));
+        assert_eq!(collect_timed(&mut input, 2, [Some(14), None]), word(0x2b00));
     }
 
     #[test]

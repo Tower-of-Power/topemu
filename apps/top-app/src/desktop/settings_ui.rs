@@ -548,6 +548,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// it, the other jack is stored as it too, and when it resolves to anything
     /// else, a keyboard stored for the other jack is freed, so that the stored
     /// choices read as the machine does.
+    /// Only the edited scope is paired: a global keyboard with a per-game choice
+    /// for the other jack stays as stored until power-on makes it a keyboard.
     fn pair_keyboard_jacks(&mut self, game: Option<&str>, jack: usize) {
         let [this, other] = [jack, 1 - jack].map(|index| top_session::A2600_PORT_KEYS[index]);
         let value = if self.port_setting(game, this) == Some("compumate") {
