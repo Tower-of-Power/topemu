@@ -68,8 +68,8 @@ const fn master_mask(masters: usize) -> u8 {
 /// looks like a policy change (#266). A block-local `static` is one item.
 macro_rules! static_table {
     ($table:expr) => {{
-        static TABLE: $crate::exec::ResourceTable = $table;
-        &TABLE
+        static STATIC_TABLE: $crate::exec::ResourceTable = $table;
+        &STATIC_TABLE
     }};
 }
 pub(crate) use static_table;
