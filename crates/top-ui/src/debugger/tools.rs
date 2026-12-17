@@ -236,6 +236,7 @@ impl Tools {
                         Panel::Collisions => a2600::collisions(ui, view),
                         Panel::Sound => a2600::sound(ui, view),
                         Panel::Riot => a2600::riot(ui, view),
+                        // The CPU page is the shared one and never reaches here.
                         _ => {}
                     },
                     Err(_) => {

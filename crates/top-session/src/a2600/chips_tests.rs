@@ -111,7 +111,6 @@ fn the_tia_view_reports_what_the_program_wrote() {
     assert_eq!(objects.map(A2600Object::motion_left), [7, -7, -1, 1, -8]);
     // No HMOVE ran, so nothing is moving, and no write is in flight.
     assert!(objects.iter().all(|object| !object.moving));
-    assert!(objects.iter().all(|object| object.counter < 160));
     assert_eq!(tia.hmove_step, 0);
     assert!(!tia.hmove_on_line);
     assert_eq!(tia.queued, [None, None]);

@@ -117,8 +117,8 @@ same state as a run that never stopped.
 
 **Chip inspectors.** With the workspace open, the tab bar above the listing offers
 four chip pages beside **CPU**. They read the chips at the cut where the machine
-stopped. Nothing is read through the bus, so no flag clears, and the pages cost
-nothing while another tab is open.
+stopped. Nothing is read through the bus, so no flag clears. The snapshot is a
+small copy taken only while the debugger is open.
 
 | Tab | Shows |
 |---|---|
