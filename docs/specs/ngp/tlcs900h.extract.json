@@ -4,6 +4,7 @@
   "source": "top-tlcs900 module header [1-12], especially CPU900H pp. 156-171 and TMP95C061 pp. 11-13",
   "confidence": "Official base states and documented codes [5]. Ordering convention U-1300. See header sections 5-8 for aliases, exceptions, bus and sample qualifications.",
   "unit": "state",
+  "demand": "next-window",
   "counts": {
     "k": [
       0,

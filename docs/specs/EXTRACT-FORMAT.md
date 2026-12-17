@@ -149,8 +149,10 @@ Opt in with `(version, cpu) = (2, "tlcs900h")`. Version 1, its two
 grammars and its checkers stay unchanged. Reject unrecognised pairs.
 [NGP input](ngp/tlcs900h.extract.json) uses local **states**. The
 [CPU header](../../crates/top-tlcs900/src/lib.rs) §§2–8 defines fields,
-effects, evidence and physical expansion. Require unique keys and disjoint
-lead selectors across spaces and opcode selectors within each space.
+effects, evidence and physical expansion. Require unique keys, disjoint
+(lead, second-byte) selectors across spaces and disjoint opcode selectors
+within each space. For example, F3 13 selects `relative`, while F3 03
+selects `dst`. An unconstrained second byte matches all values.
 
 - Match either a `base` form's `opcode` or a `prefixes` triple
   `[selector, mode, sequence]` followed by a form in that space. A selector
@@ -168,6 +170,8 @@ lead selectors across spaces and opcode selectors within each space.
   For IRQ or NMI select `irqSxV` for narrow regions (stack S, vector V
   in bits), otherwise use the 16/16 row. Split the transfers before
   checking that total. The 8/8 internal reduction is provisional (U-1307).
+  SWI and illegal-instruction entry have no printed narrow-stack total.
+  Split their beats normally without applying an IRQ budget adjustment.
   A null total leaves elapsed time unqualified. Choose `normal`, condition
   `taken/fallthrough` (DJNZ tests the decremented result), EI
   `enable/disable` (disable iff low three bits are seven), or A-indexed
@@ -177,7 +181,13 @@ lead selectors across spaces and opcode selectors within each space.
   For an XBC alias, check one iteration and its exit conditions (CPU §5).
 - Split on spaces. `f` consumes one opcode byte, `dN` N stream bytes.
   `iN` offers N internal states for prefetch, `ik` offers k (omit zero).
-  Treat adjacent internal tokens as one refill window.
+  Treat adjacent internal tokens as one refill window. With
+  `demand: "next-window"`, a miss on the first `f` adds a full beat.
+  For each later miss in `dN` or a suffix `f`, fetch immediately and
+  subtract the quoted beat cost from the next window of this instruction
+  before speculative refill. Floor the remaining budget at zero and discard
+  any excess charge at that window. Excess time and dynamic holds delay
+  subsequent events (§8.1).
   `idle` costs one state without refill. `rB/W/L`, `wB/W/L` are operand
   transfers, `rDE rHL` ordered word reads, `push`/`pop` plus B/W/L/SR/PC
   stack transfers, `v` and `vReset` vector reads. `x` redirects and flushes,

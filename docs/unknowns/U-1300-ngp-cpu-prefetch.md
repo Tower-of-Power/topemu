@@ -16,8 +16,8 @@ Numbers refer to the [CPU spec and pinned references](../../crates/top-tlcs900/s
 
 ## How it could be settled
 
-Trace code and data selects for aligned and odd loops containing NOP, MULA, a taken branch and stores into the next four code bytes. Sweep waits and compare old versus new instruction execution.
+Trace code and data selects for aligned and odd loops containing NOP, MULA, LDX, LDAR, a taken branch and stores into the next four code bytes. Sweep waits and compare old versus new instruction execution.
 
 ## Current implementation choice
 
-Spec only. Use §8 to place internal states and offer ares-style word/byte refill. This is a reproducible ordering convention. Treat any physical trace comparison as provisional.
+Spec only. The first opcode miss adds a full beat. Charge later demand reads against the next internal window of the same instruction before offering speculative refill (§8). This is a reproducible ordering convention. Treat any physical trace comparison as provisional.

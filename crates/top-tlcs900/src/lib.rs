@@ -173,16 +173,20 @@
 //!    (\[8] `single-source (ares)`, U-1304).
 //! 3. MUL/MULS and DIV/DIVS use unsigned/signed B or W sources (r, memory
 //!    or literal). RR is twice that width. B selects WA,BC,DE,HL via odd
-//!    codes 1,3,5,7. W selects any short L. For immediate forms r encodes
-//!    the widened destination, including aligned extended codes. Multiply
-//!    its low half by the source and replace the whole pair, flags intact.
+//!    short codes 1,3,5,7 (\[3] p.74). W selects any short L. For
+//!    immediate forms r encodes the widened destination. B with C7 uses
+//!    aligned word codes F0,F4,F8,FC for IX,IY,IZ,SP (official \[3] p.74).
+//!    Multiply the pair's low half by the source and replace the whole
+//!    pair, flags intact.
 //!    Divide the whole pair, quotient low and remainder high, truncating
 //!    toward zero (remainder has dividend sign). Set only V on zero divisor
 //!    or quotient outside the destination half's signed/unsigned range,
-//!    clear it otherwise. No trap. Test 0100/01 in B mode for overflow.
-//!    ares tests remainder high bits instead. Mednafen and MAME use unsigned
-//!    maxima even for signed quotients. MAME changes the B result for dividends
-//!    at least 512 times the unsigned divisor. Retain truncated halves on
+//!    clear it otherwise. No trap. In DIV.B, `0100h ÷ 01h` must set V
+//!    because the quotient `0100h` exceeds `FFh` (\[3] p.73). ares tests the
+//!    high bits of the remainder, so this exact division leaves V clear
+//!    \[8]. Mednafen and MAME use unsigned maxima even for signed quotients.
+//!    MAME changes the B result for dividends at least 512 times the
+//!    unsigned divisor. Retain truncated halves on
 //!    overflow (`single-source (ares)` \[8] vs \[10]). For zero,
 //!    old low becomes remainder, complemented old high becomes quotient
 //!    (\[8]\[10]\[11] consensus on zero, U-1304).
@@ -196,8 +200,9 @@
 //!    yields 1237. Follow \[4] pp.101–106 and \[11]. ares, RACE and MAME
 //!    test the upper boundary for decrement too \[8]\[10]\[12].
 //! 5. BIT and TSET set Z to the **inverse** of the old bit, H=1,N=0,
-//!    S,V undefined, preserve C. TSET then sets the bit. Use the worked
-//!    example on p.150 over ares' uninverted Z \[8]\[10]. RES, SET, CHG
+//!    S,V undefined, preserve C. TSET then sets the bit. Follow the TSET
+//!    example in \[5] p.150 and MAME \[10]. ares copies the old bit directly
+//!    to Z for TSET but inverts it for BIT \[8]. RES, SET, CHG
 //!    clear, set or toggle without flags. All use immediate bit numbers,
 //!    four bits for BW registers, three for B memory. BS1F/BS1B scan W
 //!    from bit 0/15 respectively and write the first set bit's LSB-based
@@ -296,15 +301,16 @@
 //! One state is two oscillator periods (80 ns at 25 MHz). T1 and T2
 //! together make one zero-wait **external** transaction. A dummy cycle
 //! lasts one state. \[2] pp.30–39 \[6] pp.52,191. Use local states through
-//! decode. Under the ares mapping of SNK CPU frequency to input clock,
-//! one state costs `2 × 2^gear` ticks of 6.144 MHz. Latch gear per transaction,
-//! apply a change to subsequent work. \[7] gives speeds, \[9] scales by
+//! decode. As in `top-core::ngp::mcu` item 16, one CPU state costs
+//! `2^(gear+1)` master ticks (6.144 MHz). Latch gear per beat and apply
+//! a change to subsequent work. \[7] gives speeds, \[9] scales by
 //! the low three bits at 80 and starts at gear 4. Reset gear, codes 5..7,
 //! change phase and whether SNK MHz counts states or input clocks are
 //! `single-source (ares)` choices pending U-1306. Avoid applying gear twice.
 //!
-//! Nominal execution with available instruction bytes, no external waits,
-//! even addresses and 16-bit memory, before §2 extras. Slashes separate
+//! Nominal execution starts with four queued bytes, even PC and data
+//! addresses, 16-bit memory and no waits. Longer forms use §8.1 to pay
+//! for demand reads from internal states. Add §2 extras once. Slashes separate
 //! B/W/L where used. Full width and operand matrix in the extract, from
 //! \[5] pp.156–167. Each count includes its operand cycles.
 //!
@@ -326,7 +332,8 @@
 //! - Split by width and alignment in ascending address order. On 8-bit
 //!   memory every byte uses the low lane. On 16-bit memory an even byte uses
 //!   low, odd high, aligned pair both. Odd W is B+B, even L W+W, odd L
-//!   B+W+B. Mask each address to 24 bits. Re-evaluate width for each beat.
+//!   B+W+B. Mask each address to 24 bits. Use the §8.2 descriptor at each
+//!   beat address (board decode and boundary uncertainty in U-1324/U-1326).
 //!   Internal ROM/RAM use 16 bits without waits. Internal I/O uses 8 bits
 //!   with an extra synchronization state if CLK high at ALE rise. \[2] pp.29–31.
 //! - For external memory insert TW between T1 and T2 on **each** beat.
@@ -363,6 +370,12 @@
 //! internal memory. Keep the table independent of any implementation.
 //! Expand in program order as defined in EXTRACT-FORMAT v2.
 //!
+//! In `docs/specs/CPU-VECTOR-FORMAT.md`, `xssp` is XSP, `bank` is RFP
+//! and `f_alt` is F′. Mask `xnsp` through the disagreement ledger. Compare
+//! raw `sr` with bits 15 and 11 fixed at 1 and bit 10 at 0. With `entry: "cold"`
+//! the queue is empty, so the first fetch always adds time to §7 totals.
+//! MAME's byte-wide test RAM requires 8-bit beats even for aligned words.
+//!
 //! ```text
 //! symbol                 states     operation
 //! f, dN                  demand     consume opcode or N inline bytes at PC
@@ -379,19 +392,33 @@
 //! ```
 //!
 //! 1. `f,dN,x,halt` are actions, never zero-time bus micro-ops. For each
-//!    stream byte, consume queued head and advance PC once. If empty,
-//!    demand a beat first. Fill at PC+occupancy, W on even wide memory,
-//!    B otherwise, enqueue low addressed byte first. Four slots. Offer
-//!    speculative refill only with at least two free slots, earliest first,
-//!    replacing internal states when the full quoted beat fits. Spend
-//!    leftover time as idle, never bank it across operand traffic. A hold
-//!    beyond the quote delays subsequent events. A write does not snoop
+//!    byte consume the queue head and advance PC once. If empty, demand
+//!    a beat first. Fill at PC+occupancy, W on even wide memory, B otherwise,
+//!    low address first. Each demand is a separate one-beat transfer.
+//!    A miss on the leading `f` costs the full beat.
+//!    For any later miss (`dN` or suffix `f`), issue the beat immediately
+//!    and accumulate its quoted states against this instruction's next
+//!    internal window. Reduce that window by the accumulated cost down
+//!    to zero, then clear the cost. Only excess time delays later events.
+//!    Never carry a charge into another window or instruction.
+//!    In the remaining states refill speculatively at the earliest opportunity
+//!    only if the entire quote fits and at least two of four slots are free,
+//!    even for a byte at an odd refill address. Idle away the residue.
+//!    The quote is two states plus programmed waits. Any extra hold extends
+//!    elapsed time without consuming more window states. Writes do not snoop
 //!    queued code. Flush on `x` including taken branches to fallthrough.
 //!    The final `i2` after `x` offers the target read, never charge it twice.
 //!    Queue capacity and taken-only target fetch \[1] pp.1–2, policy based
 //!    on \[8] with placement and residual time provisional (U-1300).
-//! 2. Expand transfers to §7 beats, each with a distinct byte offset and
-//!    lane mask. Thus `pushPC` writes low then high word after reserving
+//! 2. Before issue, the composition supplies a pure, side-effect-free
+//!    descriptor (bus width and programmed waits per address) from board
+//!    decode and MCU chip-select state. At each window or transfer start
+//!    the engine latches descriptors for the possible byte addresses
+//!    (at most four) as machine state. This lets it test fit and select
+//!    lanes before `Start` without a speculative bus call. Dynamic WAIT
+//!    is resolved only on the issued beat. Expand transfers to §7 beats,
+//!    each with a distinct byte offset and lane mask.
+//!    Thus `pushPC` writes low then high word after reserving
 //!    four bytes. `v` reads both words, `vReset` reads W+B on a wide bus
 //!    (cold startup latency unspecified, U-1307). For two-memory LD read
 //!    the source before writing the destination. No implicit data read
@@ -405,19 +432,28 @@
 //!    iteration. HALT RUN polls once per rising CLK (two-state period),
 //!    other wake events come from #320. Exact phase U-1301, \[2] fig.7.7
 //!    explicitly warns about bus/execution overlap.
-//! 4. Allow at most one pre-cycle action, one bus cycle and one in-cycle
-//!    sample per expanded micro-op. Save queue, PC and instruction start,
-//!    decoded fields, EA, remaining
-//!    beats, partial data, condition, repeat position, gear, request ID,
-//!    sample due/taken/value and phase. A pure action returns a condition.
-//!    The engine owns edges, samples and bus calls. Run `Pre` and the action once,
-//!    `Start` with a stable request, `InCycle` once if due, `Finish` then commit
-//!    exactly once. Respect exclusive bounds before samples and requests.
+//! 4. The M-NGP ADR (#325) must amend ADR-0004 §§2 and 5 to admit the
+//!    descriptor latch and a bounded loop micro-op for each window and
+//!    transfer. The engine selects static beat, idle and exit edges from
+//!    the latch and counters. Bound a transfer by four beats and an `iN`
+//!    window by N budgeted states and at most four refill beats. Save the
+//!    latch, counters and pending demand cost across stops and restores,
+//!    along with queue, PC, instruction start, decoded fields, EA, partial
+//!    data, condition, repeat position, gear, request ID, sample status,
+//!    edge, sampled value and phase. Each expanded step has at most one
+//!    bus cycle and one in-cycle sample. No pre-cycle sample is used.
+//!    The action precedes `Start`, runs once and returns a condition
+//!    without reading inputs or calling the bus. The engine runs `Start`
+//!    with a stable request, `InCycle` once if due, then `Finish` and a
+//!    single commit. Respect exclusive bounds before samples and requests.
 //!    Pending retries cannot repeat an update. Use explicit taken, miss,
 //!    repeat, final, illegal and entry edges. Unroll shifts to at most
 //!    16 steps. Re-enter repeat at an element boundary, never spin inside
 //!    an action. Compare ordered expanded events and sample indices.
-//! 5. Examples with a warm queue and no waits. JR taken `f d1 i3 x i2`
+//! 5. With §7 entry conditions, `LD XWA,#32` (`f d4 i5`) demands one
+//!    word at byte five, leaving three internal states (2+3 = 5). LDX
+//!    (`f d5 i6 wB`) uses both bytes of that word (2+4+2 = 8). LDAR's
+//!    suffix `f` likewise uses two of its seven states. JR taken `f d1 i3 x i2`
 //!    costs five states, miss `f d1 i2` two. INC.W (XIX) expands from
 //!    `f f i2 rW wW` to six states aligned, ten odd. RETI is
 //!    `f i4 popSR popPC x i2` (4+2+4+2 = 12 states).
