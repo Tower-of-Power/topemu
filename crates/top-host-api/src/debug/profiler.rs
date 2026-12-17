@@ -112,3 +112,22 @@ pub struct MdProfilerView {
     pub m68k: ProfileCpu,
     pub z80: ProfileCpu,
 }
+
+/// Bounded totals from the Pocket's retained TLCS-900/H execution. The table limits
+/// and the loss accounting match [`MdProfilerView`]. Addresses carry no bank.
+///
+/// An instruction's cost is the time from its first decoded byte to the first decoded
+/// byte of the next instruction, in Pocket scheduler ticks. Wait states, interrupt
+/// entry and halted time therefore charge the instruction before them, and a block
+/// repeat is one instruction.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct NgpProfilerView {
+    /// Changes on enable and clear.
+    pub epoch: u64,
+    /// Latest retained cut seen by this capture, if any.
+    pub through: Option<Time>,
+    /// Intervals skipped between retained runs. Each gap discards the incomplete
+    /// instruction and the stack context.
+    pub gaps: u64,
+    pub tlcs900h: ProfileCpu,
+}

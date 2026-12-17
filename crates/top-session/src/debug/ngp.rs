@@ -3,7 +3,8 @@
 //!
 //! The facet drives a [`System<Ngp>`] to explicit exclusive cuts and offers, for the
 //! TLCS-900/H main CPU, the read views, an opt-in instruction trace, instruction and
-//! data-access rules, the four step units and a call history.
+//! data-access rules, conditional rules, the four step units, a call history, a
+//! Code/Data Logger and a profiler.
 //!
 //! Presentation decisions (DBG1, answering the DBG0 review):
 //!
@@ -30,26 +31,48 @@
 //!   observed, so it starts afresh after unobserved execution. `CALL`, `CALR` and `SWI`
 //!   open a frame, `RET`, `RETD` and `RETI` close one, and a change of flow that no
 //!   control instruction explains is recorded as an interrupt entry.
+//! - **Conditional rules.** A rule on an instruction address can carry a condition, an
+//!   every-N count, a once flag and a Stop or Mark action (`docs/debug-expressions.md`).
+//!   A condition that reads no memory is tried inside the run against the registers at
+//!   the start of the instruction, so a false one costs no stop. Every other hit stops
+//!   at the cut, where the session evaluates the condition, reading memory as the CPU
+//!   would see it, applies the counters and either reports the stop or resumes the run
+//!   at once. A hit that resumes is invisible to the caller. An operand that is
+//!   unavailable disables the rule, records a hit with the diagnostic and lets
+//!   execution continue. Counters live in the session, never in the observer, so a
+//!   rewound pass cannot disturb them. A hit's occurrence is the rule's match count, while
+//!   the `occurrence` of a reported `DebugStop` is the core's ordinal among the stops at
+//!   that edge, so the two differ once earlier hits have resumed.
+//! - **Code/Data Logger and profiler** (`ngp_cdl`, `ngp_profiler`). Both are off by
+//!   default. While either is on, every run takes the observed path. Their records are
+//!   withdrawn with a rewound pass and kept when the pass is retained.
 
 use alloc::{
     collections::{BTreeMap, VecDeque},
     string::String,
+    sync::Arc,
     vec::Vec,
 };
+use core::num::NonZeroU32;
 use top_core::{
     Apply, Event, Flow, Inspect, Observer, Play, ProbeEvent, Rewind, RuleMatch, RunOutcome, Slot,
     StopRequest, StopSite, System, TableKind, Time,
-    ngp::{InstructionByte, Machine, Ngp, TraceObserver, disassemble},
+    ngp::{InstructionByte, Machine, Ngp, Registers, TraceObserver, disassemble},
 };
 use top_host_api::observe::{StackBoundary, StackFlow, StackLevel};
 use top_host_api::{
-    AccessKind, AccessPhase, AccessSpace, AddressSpace, CallHistory, DebugCpu, DebugError,
-    DebugStop, FreezeEntry, LastWriter, ListingLine, Location, MAX_TRACE_BYTES, MemorySearchPage,
-    MemorySearchRefinement, MemorySearchRequest, MemorySearchRevision, MemorySearchSummary, Probe,
-    Register, RegisterPoke, Rule, RuleId, RuleSelector, SourceId, StepUnit, StopDetail, StopReason,
-    TraceConfig, TraceCpuMask, TraceEntry, TraceLogView, TraceRegisters, TranscriptView,
+    AccessKind, AccessPhase, AccessSpace, AddressSpace, CallHistory, CdlConfig, CdlSummary,
+    DebugCpu, DebugError, DebugStop, FreezeEntry, LastWriter, ListingLine, Location,
+    MAX_TRACE_BYTES, MemorySearchPage, MemorySearchRefinement, MemorySearchRequest,
+    MemorySearchRevision, MemorySearchSummary, NgpProfilerView, Probe, Register, RegisterPoke,
+    Rule, RuleAction, RuleHit, RuleHitCategory, RuleId, RuleSelector, RuleStatus, RuleTrigger,
+    SourceId, StepUnit, StopDetail, StopReason, TraceConfig, TraceCpuMask, TraceEntry,
+    TraceLogView, TraceRegisters, TranscriptView,
 };
 
+use super::ngp_cdl::{self, Cdl};
+use super::ngp_condition::{self as condition, Condition};
+use super::ngp_profiler::{self as profile, Profiler};
 use super::trace::TraceBuffer;
 
 mod mutation;
@@ -63,6 +86,17 @@ pub const TLCS900H_SPACE: AddressSpace = AddressSpace(0);
 const CPU_NAME: &str = "TLCS-900/H";
 const ADDRESS_MASK: u32 = 0xff_ffff;
 const CALL_HISTORY: usize = 256;
+/// Retained rule hits.
+const HIT_LOG: usize = 128;
+/// The logical view of the 24-bit map, then the physical regions of the logger.
+const ADDRESS_SPACES: [(AddressSpace, &str); 6] = [
+    (TLCS900H_SPACE, CPU_NAME),
+    ngp_cdl::SPACES[0],
+    ngp_cdl::SPACES[1],
+    ngp_cdl::SPACES[2],
+    ngp_cdl::SPACES[3],
+    (SHARED_RAM, "Shared RAM"),
+];
 
 /// How one command to a cut ended.
 #[derive(Debug)]
@@ -102,6 +136,29 @@ pub struct NgpDebugSession {
     stop_pc: Option<(Time, u32)>,
     /// Edits, freezes, search and last-writer tables. See `mutation.rs`.
     edit: Edit,
+    /// Conditional rules, enabled or not, with their counters.
+    conditional: BTreeMap<RuleId, Conditional>,
+    hits: VecDeque<RuleHit>,
+    profiler: Option<Profiler>,
+    profiler_epoch: u64,
+    cdl_epoch: u64,
+    cart_len: usize,
+}
+
+/// An installed conditional rule and what has happened to it.
+struct Conditional {
+    rule: Rule,
+    spec: Arc<Spec>,
+    status: RuleStatus,
+}
+
+/// What a conditional rule needs to match and to act, shared with the observer.
+struct Spec {
+    pc: u32,
+    condition: Option<Condition>,
+    action: RuleAction,
+    every: Option<NonZeroU32>,
+    once: bool,
 }
 
 impl NgpDebugSession {
@@ -109,6 +166,7 @@ impl NgpDebugSession {
     pub fn new(system: System<Ngp>) -> Self {
         let recovery = system.slot();
         let ceiling = system.slot();
+        let cart_len = system.ngp_cartridge_len();
         Self {
             system,
             recovery,
@@ -121,6 +179,12 @@ impl NgpDebugSession {
             observed_until: None,
             stop_pc: None,
             edit: Edit::default(),
+            conditional: BTreeMap::new(),
+            hits: VecDeque::new(),
+            profiler: None,
+            profiler_epoch: 0,
+            cdl_epoch: 0,
+            cart_len,
         }
     }
 
@@ -131,22 +195,49 @@ impl NgpDebugSession {
 
     /// Whether a rule or a step makes the next run take the stoppable path.
     fn armed_rules(&self) -> bool {
-        !self.exec.obs.rules.is_empty() || self.exec.obs.step.is_some()
+        let obs = &self.exec.obs;
+        !obs.rules.is_empty() || !obs.conds.is_empty() || obs.step.is_some()
     }
 
     /// One run to an exclusive target or to the earliest armed stop before it.
+    ///
+    /// A conditional rule whose condition is false, or whose action is Mark, does not end
+    /// the command: the run resumes at the same target until a stop is worth reporting.
     fn run_core(&mut self, target: Time) -> NgpRun {
+        loop {
+            match self.run_pass(target) {
+                NgpRun::Stopped(reason) if reason.stops.is_empty() => {}
+                run => return run,
+            }
+        }
+    }
+
+    fn run_pass(&mut self, target: Time) -> NgpRun {
         let armed = self.armed_rules();
+        let logging = self.exec.obs.cdl.is_some();
         self.stop_pc = None;
-        if !armed && self.trace.is_none() && self.exec.obs.writes.is_none() {
+        if !armed
+            && !logging
+            && self.trace.is_none()
+            && self.profiler.is_none()
+            && self.exec.obs.writes.is_none()
+        {
             self.observed_until = None;
             return match self.system.run_until(&mut Play, target, &mut self.recovery) {
                 RunOutcome::Reached(cut) => NgpRun::Reached(cut),
                 other => NgpRun::Failed(retype(other)),
             };
         }
+        let cut = self.cut();
+        if let Some(profiler) = &mut self.profiler
+            && profiler.through().is_some_and(|through| through != cut)
+        {
+            profiler.gap();
+            self.exec.obs.current = None;
+        }
         self.exec.obs.begin_pass(self.trace.as_ref());
-        let outcome = if armed {
+        // The stoppable path also delivers the data accesses the logger needs.
+        let outcome = if armed || logging {
             self.exec.stopping = true;
             let outcome = self.system.run_ngp_stoppable(
                 &mut self.exec,
@@ -179,8 +270,23 @@ impl NgpDebugSession {
                 }
                 log.append(buffer);
             }
+            if let Some(cdl) = &mut self.exec.obs.cdl {
+                cdl.commit();
+            }
+            if let (Some(profiler), Some(stage)) = (&mut self.profiler, &mut self.exec.obs.stage) {
+                profiler.apply(stage);
+                profiler.set_through(self.system.cut());
+            }
         } else {
             self.observed_until = None;
+            self.exec.obs.current = None;
+            if let Some(cdl) = &mut self.exec.obs.cdl {
+                cdl.abort();
+            }
+            if let Some(stage) = &mut self.exec.obs.stage {
+                stage.events.clear();
+                stage.dropped = 0;
+            }
         }
         match outcome {
             RunOutcome::Reached(cut) => NgpRun::Reached(cut),
@@ -198,6 +304,11 @@ impl NgpDebugSession {
         self.exec.resume.replace(&stops);
         let mut reported = Vec::with_capacity(stops.len());
         for stop in stops {
+            if let StopSite::Probe(ProbeEvent::Insn { pc, .. }) = stop.site
+                && !self.resolve_conditional(stop.rule_id, pc, cut)
+            {
+                continue;
+            }
             if self
                 .exec
                 .obs
@@ -276,6 +387,9 @@ impl NgpDebugSession {
     }
 
     fn install(&mut self, rule: Rule, old: Option<RuleId>) -> Result<RuleId, DebugError> {
+        if matches!(rule.selector, RuleSelector::Conditional { .. }) {
+            return self.install_conditional(rule, old);
+        }
         let valid = match &rule.selector {
             RuleSelector::Instruction { pc } => rule.source == TLCS900H && *pc <= ADDRESS_MASK,
             RuleSelector::Access {
@@ -298,16 +412,165 @@ impl NgpDebugSession {
         if !valid {
             return Err(DebugError::InvalidTarget);
         }
-        if old.is_some_and(|id| !self.exec.obs.rules.contains_key(&id)) {
+        if old.is_some_and(|id| !self.has_rule(id)) {
             return Err(DebugError::UnknownRule);
         }
         let id = self.allocate()?;
         if let Some(old) = old {
-            self.exec.obs.rules.remove(&old);
-            self.exec.invalidate_rule::<StopDetail>(old);
+            self.drop_rule(old);
         }
         self.exec.obs.rules.insert(id, rule);
         Ok(id)
+    }
+
+    fn has_rule(&self, id: RuleId) -> bool {
+        self.exec.obs.rules.contains_key(&id) || self.conditional.contains_key(&id)
+    }
+
+    fn drop_rule(&mut self, id: RuleId) {
+        self.exec.obs.rules.remove(&id);
+        self.exec.obs.conds.remove(&id);
+        self.conditional.remove(&id);
+        self.exec.invalidate_rule::<StopDetail>(id);
+    }
+
+    fn install_conditional(
+        &mut self,
+        rule: Rule,
+        old: Option<RuleId>,
+    ) -> Result<RuleId, DebugError> {
+        let RuleSelector::Conditional { trigger, options } = &rule.selector else {
+            return Err(DebugError::Unsupported);
+        };
+        if rule.source != TLCS900H {
+            return Err(DebugError::InvalidTarget);
+        }
+        // The Pocket has no event schema, so only an instruction address can trigger.
+        let RuleTrigger::Pc(pc) = *trigger else {
+            return Err(DebugError::Unsupported);
+        };
+        if pc > ADDRESS_MASK {
+            return Err(DebugError::InvalidTarget);
+        }
+        let condition = options
+            .condition
+            .as_deref()
+            .map(Condition::compile)
+            .transpose()
+            .map_err(|diagnostic| DebugError::InvalidCondition {
+                offset: diagnostic.offset,
+            })?;
+        if old.is_some_and(|id| !self.has_rule(id)) {
+            return Err(DebugError::UnknownRule);
+        }
+        let spec = Arc::new(Spec {
+            pc,
+            condition,
+            action: options.action,
+            every: options.every,
+            once: options.once,
+        });
+        let id = self.allocate()?;
+        if let Some(old) = old {
+            self.drop_rule(old);
+        }
+        self.exec.obs.conds.insert(id, Arc::clone(&spec));
+        self.conditional.insert(
+            id,
+            Conditional {
+                rule,
+                spec,
+                status: RuleStatus::default(),
+            },
+        );
+        Ok(id)
+    }
+
+    /// Settle a hit of a conditional rule at its stop: evaluate the condition at the cut,
+    /// count the match and say whether the stop is to be reported. A hit that is not
+    /// reported leaves the run to resume.
+    fn resolve_conditional(&mut self, id: RuleId, pc: u32, cut: Time) -> bool {
+        let Some(entry) = self.conditional.get_mut(&id) else {
+            return true;
+        };
+        let spec = Arc::clone(&entry.spec);
+        let registers = self
+            .exec
+            .obs
+            .current
+            .filter(|current| current.pc == pc)
+            .map_or_else(|| *self.system.ngp_registers(), |current| current.registers);
+        let result = spec.condition.as_ref().map_or(Ok(1), |condition| {
+            let system = &self.system;
+            let peek = |address| system.ngp_peek(address);
+            condition.evaluate(&condition::Context {
+                registers: &registers,
+                pc,
+                tick: cut.edge,
+                peek: &peek,
+            })
+        });
+        let source = u16::try_from(TLCS900H.0).expect("source ids are small");
+        let mut hit = |status: &mut RuleStatus, occurrence, category| {
+            let hit = RuleHit {
+                rule_id: id,
+                source,
+                at: cut,
+                occurrence,
+                category,
+            };
+            status.last = Some(hit);
+            if self.hits.len() == HIT_LOG {
+                self.hits.pop_front();
+            }
+            self.hits.push_back(hit);
+        };
+        let status = &mut entry.status;
+        let value = match result {
+            Ok(value) => value,
+            Err(diagnostic) => {
+                status.unavailable += 1;
+                status.disabled = true;
+                let matches = status.matches;
+                hit(
+                    status,
+                    matches,
+                    RuleHitCategory::Unavailable {
+                        offset: diagnostic.offset,
+                        reason: diagnostic.reason.text(),
+                    },
+                );
+                self.exec.obs.conds.remove(&id);
+                return false;
+            }
+        };
+        if value == 0 {
+            return false;
+        }
+        status.matches += 1;
+        let occurrence = status.matches;
+        if spec
+            .every
+            .is_some_and(|every| occurrence % u64::from(every.get()) != 0)
+        {
+            return false;
+        }
+        status.actions += 1;
+        let stop = spec.action == RuleAction::Stop;
+        hit(
+            status,
+            occurrence,
+            if stop {
+                RuleHitCategory::Stop
+            } else {
+                RuleHitCategory::Mark
+            },
+        );
+        if spec.once {
+            status.disabled = true;
+            self.exec.obs.conds.remove(&id);
+        }
+        stop
     }
 
     /// Whether the instruction at `pc` opens a call frame, and where it ends.
@@ -334,10 +597,29 @@ impl Probe for NgpDebugSession {
     }
 
     fn address_spaces(&self) -> &[(AddressSpace, &'static str)] {
-        &mutation::SPACES
+        &ADDRESS_SPACES
     }
 
+    /// The length of a physical region. The logical view has none.
+    fn memory_len(&self, space: AddressSpace) -> Option<u64> {
+        ngp_cdl::region_len(space, self.cart_len)
+            .map(|len| len as u64)
+            .or_else(|| Self::memory_len_impl(space))
+    }
+
+    /// A physical region is read through its window in the boot mapping.
     fn peek(&self, space: AddressSpace, address: u64, out: &mut [u8]) -> Result<(), DebugError> {
+        if let Some(len) = ngp_cdl::region_len(space, self.cart_len) {
+            let end = address.saturating_add(out.len() as u64);
+            if end > len as u64 {
+                return Err(DebugError::InvalidTarget);
+            }
+            let base = ngp_cdl::logical(space, address).ok_or(DebugError::InvalidTarget)?;
+            for (addr, byte) in (base..).zip(out) {
+                *byte = self.system.ngp_peek(addr);
+            }
+            return Ok(());
+        }
         if space != TLCS900H_SPACE
             || address.saturating_add(out.len() as u64) > u64::from(ADDRESS_MASK) + 1
         {
@@ -493,12 +775,28 @@ impl Probe for NgpDebugSession {
     }
 
     fn rules(&self) -> Vec<(RuleId, Rule)> {
-        self.exec
+        let mut rules: Vec<_> = self
+            .exec
             .obs
             .rules
             .iter()
             .map(|(&id, rule)| (id, rule.clone()))
-            .collect()
+            .chain(
+                self.conditional
+                    .iter()
+                    .map(|(&id, entry)| (id, entry.rule.clone())),
+            )
+            .collect();
+        rules.sort_by_key(|&(id, _)| id);
+        rules
+    }
+
+    fn rule_status(&self, id: RuleId) -> Option<RuleStatus> {
+        self.conditional.get(&id).map(|entry| entry.status)
+    }
+
+    fn rule_hits(&self) -> Vec<RuleHit> {
+        self.hits.iter().copied().collect()
     }
 
     fn set_rule(&mut self, rule: Rule) -> Result<RuleId, DebugError> {
@@ -512,13 +810,10 @@ impl Probe for NgpDebugSession {
     fn clear_rule(&mut self, id: RuleId) -> Result<(), DebugError> {
         if self.exec.obs.step.as_ref().is_some_and(|s| s.id == id) {
             self.cancel_step();
+        } else if self.has_rule(id) {
+            self.drop_rule(id);
         } else {
-            self.exec
-                .obs
-                .rules
-                .remove(&id)
-                .ok_or(DebugError::UnknownRule)?;
-            self.exec.invalidate_rule::<StopDetail>(id);
+            return Err(DebugError::UnknownRule);
         }
         Ok(())
     }
@@ -555,6 +850,91 @@ impl Probe for NgpDebugSession {
         Ok(self.cut())
     }
 
+    fn cdl_config(&self) -> Option<CdlConfig> {
+        self.exec.obs.cdl.as_ref().map(Cdl::config)
+    }
+
+    fn set_cdl_logging(&mut self, config: Option<CdlConfig>) -> Result<(), DebugError> {
+        match config {
+            None => {
+                if let Some(cdl) = self.exec.obs.cdl.take() {
+                    self.cdl_epoch = cdl.epoch().wrapping_add(1);
+                }
+            }
+            Some(config) if !Cdl::valid(config) => return Err(DebugError::InvalidTarget),
+            // The one valid configuration is the one in force.
+            Some(_) if self.exec.obs.cdl.is_some() => {}
+            Some(config) => {
+                self.exec.obs.cdl = Some(Cdl::new(config, self.cart_len, self.cdl_epoch));
+            }
+        }
+        Ok(())
+    }
+
+    fn cdl_read(
+        &self,
+        space: AddressSpace,
+        offset: u64,
+        len: usize,
+    ) -> Result<Vec<top_host_api::CdlFlags>, DebugError> {
+        self.exec
+            .obs
+            .cdl
+            .as_ref()
+            .ok_or(DebugError::Unavailable)?
+            .read(space, offset, len)
+    }
+
+    fn cdl_summary(&self) -> Result<CdlSummary, DebugError> {
+        Ok(self.exec.obs.cdl.as_ref().map_or_else(
+            || CdlSummary {
+                epoch: self.cdl_epoch,
+                ..CdlSummary::default()
+            },
+            Cdl::summary,
+        ))
+    }
+
+    fn clear_cdl(&mut self) -> Result<(), DebugError> {
+        let cdl = self.exec.obs.cdl.as_mut().ok_or(DebugError::Unavailable)?;
+        cdl.clear(cdl.epoch().wrapping_add(1));
+        Ok(())
+    }
+
+    fn ngp_profiler_enabled(&self) -> Option<bool> {
+        Some(self.profiler.is_some())
+    }
+
+    fn set_ngp_profiler(&mut self, enabled: bool) -> Result<(), DebugError> {
+        if enabled {
+            if self.profiler.is_none() {
+                self.profiler = Some(Profiler::new(self.profiler_epoch));
+                self.exec.obs.stage = Some(profile::Stage::default());
+                // An instruction decoded before the capture began has no start to measure.
+                self.exec.obs.current = None;
+            }
+        } else if self.profiler.take().is_some() {
+            self.profiler_epoch = self.profiler_epoch.wrapping_add(1);
+            self.exec.obs.stage = None;
+        }
+        Ok(())
+    }
+
+    fn ngp_profiler_view(&self) -> Result<NgpProfilerView, DebugError> {
+        self.profiler
+            .as_ref()
+            .map(Profiler::view)
+            .ok_or(DebugError::Unavailable)
+    }
+
+    fn clear_ngp_profiler(&mut self) -> Result<(), DebugError> {
+        self.profiler
+            .as_mut()
+            .ok_or(DebugError::Unavailable)?
+            .clear();
+        Ok(())
+    }
+
     fn last_writer_tracking(&self) -> Option<bool> {
         Some(self.tracking_impl())
     }
@@ -574,10 +954,6 @@ impl Probe for NgpDebugSession {
 
     fn last_writer(&self, storage: AddressSpace, offset: u64) -> Result<LastWriter, DebugError> {
         self.last_writer_impl(storage, offset)
-    }
-
-    fn memory_len(&self, space: AddressSpace) -> Option<u64> {
-        Self::memory_len_impl(space)
     }
 
     fn memory_search_start(
@@ -721,6 +1097,10 @@ struct Current {
     sp: u32,
     len: u8,
     bytes: [u8; MAX_TRACE_BYTES],
+    /// The edge at which decode consumed the first byte.
+    at: u64,
+    /// The registers before the instruction.
+    registers: Registers,
 }
 
 #[derive(Clone, Copy)]
@@ -758,6 +1138,9 @@ struct Snapshot {
     retired: Option<Retired>,
     calls: VecDeque<StackBoundary>,
     writes: usize,
+    cdl: Option<ngp_cdl::Mark>,
+    /// Staged profile records and the ones dropped for want of room.
+    staged: Option<(usize, u64)>,
 }
 
 /// Matches rules against the instruction stream and keeps the retained call history.
@@ -771,6 +1154,10 @@ struct NgpObserver {
     calls: VecDeque<StackBoundary>,
     /// Write beats for last-writer tracking, present only while it is on.
     writes: Option<WriteJournal>,
+    /// Enabled conditional rules, by id.
+    conds: BTreeMap<RuleId, Arc<Spec>>,
+    cdl: Option<Cdl>,
+    stage: Option<profile::Stage>,
 }
 
 impl NgpObserver {
@@ -841,12 +1228,46 @@ impl NgpObserver {
             returned: class == Class::Return,
             sp: cur.sp,
         });
+        if let Some(stage) = &mut self.stage {
+            // A conditional call or return that falls through changes no frame.
+            let fall = (cur.pc + u32::from(cur.len)) & ADDRESS_MASK;
+            let flow = match boundary.as_ref().map(|b| b.flow) {
+                Some(StackFlow::Call { .. }) if next_pc != fall => profile::Flow::Call(next_pc),
+                Some(StackFlow::Return { .. }) if next_pc != fall => profile::Flow::Return,
+                Some(StackFlow::Interrupt) => profile::Flow::Interrupt(next_pc),
+                _ => profile::Flow::Plain,
+            };
+            stage.push(profile::Retired {
+                pc: cur.pc,
+                ticks: at.saturating_sub(cur.at),
+                flow,
+            });
+        }
         if let Some(boundary) = boundary {
             if self.calls.len() == CALL_HISTORY {
                 self.calls.pop_front();
             }
             self.calls.push_back(boundary);
         }
+    }
+
+    /// Whether the condition of `spec` is decidably false at the instruction at `pc`.
+    /// Only a condition that reads no memory can be decided here. The session
+    /// settles every other case, and every true one, at the stop.
+    fn false_at(&self, spec: &Spec, pc: u32, at: u64) -> bool {
+        let Some(condition) = spec.condition.as_ref().filter(|c| !c.peeks()) else {
+            return false;
+        };
+        let Some(current) = self.current.filter(|current| current.pc == pc) else {
+            return false;
+        };
+        let context = condition::Context {
+            registers: &current.registers,
+            pc,
+            tick: at,
+            peek: &|_| 0,
+        };
+        matches!(condition.evaluate(&context), Ok(0))
     }
 
     fn step_hits(&self, nav: Nav, pc: u32) -> bool {
@@ -875,14 +1296,33 @@ impl Observer for NgpObserver {
         if let Some(journal) = self.writes.as_mut() {
             journal.record(event);
         }
-        if self.rules.is_empty() && self.step.is_none() {
+        if let ProbeEvent::After {
+            addr, size, kind, ..
+        } = *event
+            && let Some(cdl) = &mut self.cdl
+        {
+            match kind {
+                top_core::CycleKind::Read => cdl.access(addr, size as u32, false),
+                top_core::CycleKind::Write => cdl.access(addr, size as u32, true),
+                _ => {}
+            }
+        }
+        if self.rules.is_empty() && self.conds.is_empty() && self.step.is_none() {
             return Flow::Continue;
         }
         let mut matches = Vec::new();
         match *event {
-            ProbeEvent::Insn { pc, .. } => {
+            ProbeEvent::Insn { pc, at, .. } => {
                 for (&rule_id, rule) in &self.rules {
                     if rule.selector == (RuleSelector::Instruction { pc }) {
+                        matches.push(RuleMatch {
+                            rule_id,
+                            reason: StopDetail::Instruction { pc },
+                        });
+                    }
+                }
+                for (&rule_id, spec) in &self.conds {
+                    if spec.pc == pc && !self.false_at(spec, pc, at) {
                         matches.push(RuleMatch {
                             rule_id,
                             reason: StopDetail::Instruction { pc },
@@ -966,6 +1406,8 @@ impl Rewind for NgpObserver {
             retired: self.retired,
             calls: self.calls.clone(),
             writes: self.writes.as_ref().map_or(0, WriteJournal::mark),
+            cdl: self.cdl.as_ref().map(Cdl::mark),
+            staged: self.stage.as_ref().map(|s| (s.events.len(), s.dropped)),
         }
     }
 
@@ -980,11 +1422,24 @@ impl Rewind for NgpObserver {
         if let Some(journal) = self.writes.as_mut() {
             journal.rewind(mark.writes);
         }
+        if let (Some(cdl), Some(mark)) = (self.cdl.as_mut(), mark.cdl) {
+            cdl.rewind(mark);
+        }
+        if let (Some(stage), Some((len, dropped))) = (self.stage.as_mut(), mark.staged) {
+            stage.events.truncate(len);
+            stage.dropped = dropped;
+        }
     }
 }
 
 impl TraceObserver for NgpObserver {
     fn instruction_byte(&mut self, event: InstructionByte<'_>) {
+        if let Some(cdl) = &mut self.cdl {
+            cdl.instruction_byte(
+                event.pc.wrapping_add(u32::from(event.offset)),
+                event.offset == 0,
+            );
+        }
         if event.offset == 0 {
             self.retire(event.pc, event.at.edge);
             self.current = Some(Current {
@@ -992,6 +1447,8 @@ impl TraceObserver for NgpObserver {
                 sp: event.registers.index[3],
                 len: 0,
                 bytes: [0; MAX_TRACE_BYTES],
+                at: event.at.edge,
+                registers: *event.registers,
             });
         }
         if let Some(cur) = self.current.as_mut()

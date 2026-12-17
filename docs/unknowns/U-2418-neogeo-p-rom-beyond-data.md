@@ -19,6 +19,16 @@ case, and a wrong core would pass tests written from the same assumption.
 
 MAME leaves the unloaded part of a 1 MiB P region at zero and ignores a non-zero bank when P is at most 1 MiB. FBNeo mirrors a 512 KiB P ROM across the 1 MiB window. Geolith computes an address one MiB past the data for a P of 1 MiB or less. A real board with a single 512 KiB chip likely mirrors (unconnected top address line), but nobody measured it.
 
+## Oracle note (I-NG-ORACLE0, 2026-12-17)
+
+On MAME 0.289 a cartridge whose software list declares a 128 KiB P area gives
+bytes past it that differ from run to run (two exploratory runs, not in the manifest). With
+the same file in a declared 1 MiB area, one exploratory run read zero past the
+data, the 68000 window equalled the region from `$80`, and two runs agreed,
+which matches the MAME fill above. A fixture that wants this answer must
+declare the full area. Details in the header of
+`crates/top-content/tests/neogeo_oracle.rs`.
+
 ## How it could be settled
 
 A fixture or a real small-P cartridge that reads $080000 and $200000 on hardware.

@@ -22,7 +22,7 @@ use top_host_api::{
     WriterOrigin,
 };
 
-use super::{NgpDebugSession, NgpRun, TLCS900H, TLCS900H_SPACE};
+use super::{NgpDebugSession, NgpRun, TLCS900H, TLCS900H_SPACE, ngp_cdl};
 use crate::debug::memory_search::{
     Candidate, Search, matches, read_bits, region, validate_value, value,
 };
@@ -30,18 +30,13 @@ use crate::debug::mutation::{
     EntryKind, MAX_FREEZE_BYTES, MAX_FREEZE_ENTRIES, MAX_SINGLE_TXN_BYTES, MutationLog,
 };
 
-/// Physical view of the 12 KiB main work RAM, `$4000..=$6FFF` on the TLCS-900/H bus.
-pub const WORK_RAM: AddressSpace = AddressSpace(1);
+/// Physical view of the 12 KiB main work RAM, `$4000..=$6FFF` on the TLCS-900/H bus. It is
+/// the region the code/data logger already names.
+pub const WORK_RAM: AddressSpace = ngp_cdl::WORK_RAM;
 /// Physical view of the 4 KiB RAM shared with the sound CPU, `$7000..=$7FFF`.
-pub const SHARED_RAM: AddressSpace = AddressSpace(2);
+pub const SHARED_RAM: AddressSpace = AddressSpace(5);
 /// The sound Z80, as the source of a recorded shared-RAM write.
 pub const SOUND_Z80: SourceId = SourceId(2);
-
-pub(super) const SPACES: [(AddressSpace, &str); 3] = [
-    (TLCS900H_SPACE, "TLCS-900/H"),
-    (WORK_RAM, "Work RAM"),
-    (SHARED_RAM, "Shared RAM"),
-];
 
 const fn physical(space: AddressSpace) -> Option<NgpMemory> {
     match space {

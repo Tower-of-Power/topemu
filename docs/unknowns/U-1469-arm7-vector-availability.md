@@ -17,6 +17,10 @@ Without an independent expected value, the core can only be compared with itself
 
 M-GBA P0b (#461) and the 3DO issue #436 ask the same question; neither is answered when this header was written. Stella and Gopher2600 do not publish vectors. Confidence: none.
 
+## Status (I-ARM1 #418, 2026-12-17)
+
+The SingleStepTests ARM7TDMI set exists (`https://github.com/SingleStepTests/arm7tdmi`, generated from NanoBoyAdvance): 45 files of 50 000 cases covering every ARM class and every Thumb format, including coprocessor and undefined encodings. It records registers, banks, CPSR and SPSR, the two prefetched opcodes and the ordered bus transactions (kind, width, address, data, access flags), and no cycle counts or internal cycles. The ARM core passes all of it except the exclusions in U-1463 and U-1465. The cycle counts still rest on the specification table and the unit tests; the question stays open for those.
+
 ## How it could be settled
 
 Resolve P0b #461 and read what the vectors cover. If they exclude coprocessor or unpredictable cases, add dedicated Thumb cartridge programs under `testroms/a2600/`.

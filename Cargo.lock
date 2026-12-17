@@ -3071,6 +3071,9 @@ version = "0.1.0"
 [[package]]
 name = "top-arm"
 version = "0.1.0"
+dependencies = [
+ "top-state",
+]
 
 [[package]]
 name = "top-audio"
