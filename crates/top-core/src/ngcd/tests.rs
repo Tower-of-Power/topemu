@@ -4,6 +4,9 @@ use crate::{Inspect, Play, RuleMatch};
 use alloc::{boxed::Box, vec, vec::Vec};
 use top_bus::{Apply, CycleKind, Flow, Observer, Reservation, Transaction};
 
+#[path = "baseline_tests.rs"]
+mod baseline_tests;
+
 #[path = "boot_tests.rs"]
 mod boot_tests;
 
