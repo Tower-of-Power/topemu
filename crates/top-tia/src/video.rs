@@ -1,6 +1,25 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Stock raster and optional revision controls. For the register map,
 //! clocks, uncertainties and evidence see the crate specification §§1–9, 12.
+//!
+//! # Catch-up fast paths
+//!
+//! [`Tia::start_clock`] is the one-colour-clock reference. [`Tia::run`]
+//! must give the same pixels, collisions and chip state for any cut, so its
+//! shortcuts only skip work that cannot change anything:
+//!
+//! - While every object is idle (no draw live, nothing moving) a clock
+//!   changes only the playfield, the collision latches and the beam. The
+//!   object counters owe their ticks and are advanced when next read.
+//! - In blank only a motion clock ticks an object, so the other clocks
+//!   reuse the object pixels from the last one.
+//! - With nothing queued, moving or locked, the objects are independent
+//!   of each other. A stretch of picture clocks runs object by object and
+//!   the pixels combine as bit masks. An idle object skips to its next
+//!   decode count.
+//!
+//! The tests compare `run` with the one-clock loop under random cuts, writes
+//! and revisions, and pin its output to a hash recorded before the shortcuts.
 
 use super::{
     FieldBoundary, HBLANK_CLOCKS, LINE_CLOCKS, PERIOD, TimingShell,
