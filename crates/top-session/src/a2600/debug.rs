@@ -80,6 +80,28 @@ impl Default for PendingTags {
     }
 }
 
+impl Staged<'_, '_> {
+    /// Store the tags of the span just retained at the index of its colour codes.
+    #[cold]
+    #[inline(never)]
+    fn pair_tags(&mut self, before: &FieldPrefix, n: usize) {
+        let after = self.video.prefix();
+        let kept = core::mem::take(&mut self.pending.len);
+        let Some(tags) = self.tags.as_deref_mut() else {
+            return;
+        };
+        // The arena has the same index as the colour codes the writer retained.
+        if before.complete()
+            && after.complete()
+            && kept == n
+            && after.codes() == before.codes() + n
+            && let Some(dst) = tags.get_mut(before.codes()..after.codes())
+        {
+            dst.copy_from_slice(&self.pending.tags[..n]);
+        }
+    }
+}
+
 impl FrameSink for Staged<'_, '_> {
     fn wants_palette(&self) -> bool {
         self.tags.is_some()
@@ -93,22 +115,11 @@ impl FrameSink for Staged<'_, '_> {
     }
 
     fn span(&mut self, span: Span, codes: &[PixelCode]) {
-        let Some(tags) = self.tags.as_deref_mut() else {
-            self.video.span(span, codes);
-            return;
-        };
-        let before = self.video.prefix();
+        // One call into the writer, so that it inlines as it did before the tags.
+        let before = self.tags.is_some().then(|| self.video.prefix());
         self.video.span(span, codes);
-        let after = self.video.prefix();
-        let n = core::mem::take(&mut self.pending.len);
-        // The arena has the same index as the colour codes the writer retained.
-        if before.complete()
-            && after.complete()
-            && n == codes.len()
-            && after.codes() == before.codes() + n
-            && let Some(dst) = tags.get_mut(before.codes()..after.codes())
-        {
-            dst.copy_from_slice(&self.pending.tags[..n]);
+        if let Some(before) = before {
+            self.pair_tags(&before, codes.len());
         }
     }
 

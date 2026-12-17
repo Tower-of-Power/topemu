@@ -821,7 +821,8 @@ impl Tia {
     /// Catch up a half-open interval of Md ticks through at most one line.
     /// The caller splits at a TIA access. It handles the final tick
     /// separately for a bus strobe that can qualify a field. A sink that asks for
-    /// palette attribution gets the debug tags too (see [`TAG_SOURCES`]).
+    /// palette attribution gets the debug tags too (see [`TAG_SOURCES`]). That test
+    /// is the one cost the tags put on unarmed Play: a load and a branch per call.
     ///
     /// # Panics
     /// Panics if the interval crosses a line wrap.
