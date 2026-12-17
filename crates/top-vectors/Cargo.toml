@@ -20,6 +20,7 @@ top-z80 = { path = "../top-z80" }
 top-psg = { path = "../top-psg" }
 
 [dev-dependencies]
+top-tlcs900 = { path = "../top-tlcs900" }
 top-opn2 = { path = "../top-opn2" }
 top-ym2413 = { path = "../top-ym2413" }
 

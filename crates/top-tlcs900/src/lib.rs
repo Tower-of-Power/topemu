@@ -523,9 +523,11 @@
 )]
 
 mod actions;
+mod disasm;
 mod engine;
 mod state;
 mod tables;
+pub use disasm::disassemble;
 pub use engine::*;
 pub use state::*;
 use tables::Act;

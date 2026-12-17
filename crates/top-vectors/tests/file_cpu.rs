@@ -95,3 +95,10 @@ fn z80_reset_held_uses_the_absent_address_even_when_index_zero_names_a_step() {
     assert_eq!(&address[50..52], &[0; 2]);
     assert_eq!(address[59], 0);
 }
+
+#[test]
+fn tlcs900_reset_entry() {
+    let mut cpu = top_tlcs900::Cpu::default();
+    cpu.reset();
+    roundtrip(cpu, top_tlcs900::Scalars::COLD);
+}

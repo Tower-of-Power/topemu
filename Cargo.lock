@@ -3571,6 +3571,7 @@ dependencies = [
  "top-psg",
  "top-state",
  "top-time",
+ "top-tlcs900",
  "top-ym2413",
  "top-z80",
 ]

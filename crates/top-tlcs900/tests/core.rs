@@ -6,6 +6,7 @@ use top_state::{
 };
 use top_tlcs900::{
     Bus, Cpu, Data, Descriptor, Grant, Kind, Offer, Registers, Request, Scalars, Stop, decode,
+    disassemble,
 };
 
 #[path = "../../../testroms/ngp/emit.rs"]
@@ -156,8 +157,12 @@ fn assembler_coverage() {
             .collect();
         for n in 0..code.len() {
             assert!(decode(&code[..n]).is_none());
+            assert_eq!(disassemble(0, &code[..n], &mut String::new()).unwrap(), 0);
         }
         let (out, len) = decode(&code).unwrap();
+        let mut text = String::new();
+        assert_eq!(disassemble(0, &code, &mut text).unwrap(), len);
+        assert!(text.starts_with(out));
         assert_eq!(len, code.len(), "{line}");
         let name = source.split_whitespace().next().unwrap().to_uppercase();
         assert!(out.starts_with(name.trim_end_matches('W')), "{line}: {out}");
@@ -295,6 +300,9 @@ fn all_leads_and_second_bytes_make_progress() {
         let mut bus = Memory::new(&code);
         bus.narrow = pair & 1 != 0;
         let (out, len) = decode(&code).unwrap();
+        let mut text = String::new();
+        assert_eq!(disassemble(0, &code, &mut text).unwrap(), len);
+        assert!(text.starts_with(out));
         assert!((1..=8).contains(&len));
         let result = cpu.run(&mut bus, 1025);
         assert!(
@@ -367,6 +375,24 @@ fn io_sync_and_exclusive_bounds() {
     assert_eq!(bus.samples, [3]);
     assert_eq!(cpu.run(&mut bus, 5), Stop::Retired);
     assert_eq!(bus.samples, [3]);
+}
+
+#[test]
+fn disassembly_resolves_prefixes_and_relative_bases() {
+    for (code, expected) in [
+        (&emit::ld_wa_previous(false)[..], "LD WA,WA'"),
+        (&[0xf3, 0x13, 0xfc, 0xff, 0x30], "LDAR XWA,100h"),
+        (&[0xf3, 3, 0xf0, 0xe4, 0x41], "LD (XIX+C),A"),
+        (&[0x95, 0x11], "LDIR.W (XIX+),(XIY+)"),
+        (&[0x68, 0xfe], "JR T,100h"),
+        (&[0xc9, 9, 5], "MULS WA,5h"),
+        (&[0xf7, 1, 2, 3, 4, 5], "LDX (02h),4h"),
+        (&[6, 7], "DI"),
+    ] {
+        let mut text = String::new();
+        assert_eq!(disassemble(0x100, code, &mut text).unwrap(), code.len());
+        assert_eq!(text, expected);
+    }
 }
 
 #[test]
