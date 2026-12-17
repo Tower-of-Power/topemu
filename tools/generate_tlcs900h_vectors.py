@@ -17,6 +17,23 @@ ROOT = Path(__file__).resolve().parents[1]
 LUA = Path(__file__).with_name("tlcs900h_mame.lua").resolve()
 MAME_REVISION = "0.289 (mame0289-dirty)"
 MAME_SHA256 = "fcb54790e1837ed653020dc25a4e51d9ba7288d789cf556299d5d4d2cf2f3bc1"
+# The pinned executable is the unmodified distribution build of MAME, member
+# usr/lib/mame/mame of this package. The "-dirty" suffix in MAME_REVISION is
+# the package's own build string; nothing in this project patched MAME. The
+# generator drives that executable directly with tools/tlcs900h_mame.lua and
+# does not use the MAME-for-ai harness. docs/tools/MAME-NGPC-PRODUCER.md has
+# the recipe to fetch and verify this build.
+MAME_BUILD = {
+    "distribution": "Arch Linux package mame 0.289-1 (x86_64)",
+    "package_archive": (
+        "https://archive.archlinux.org/packages/m/mame/mame-0.289-1-x86_64.pkg.tar.zst"
+    ),
+    "package_member": "usr/lib/mame/mame",
+    "package_build_date": "2026-07-31T06:25:03Z",
+    "patches": [],
+    "mame_for_ai": None,
+    "recipe": "docs/tools/MAME-NGPC-PRODUCER.md",
+}
 BIOS_SHA1 = "edc13192054a59be49c6d55f83b70e2510968e86"
 TOSHIBA_MAPS = (
     "https://toshiba.semicon-storage.com/info/docget.jsp?did=7765&prodName=TMP95C061BDFG"
@@ -240,6 +257,12 @@ def manual_fixtures(cases):
         }
 
 
+def verify_version(mame):
+    result = subprocess.run([str(mame), "-version"], capture_output=True, text=True, timeout=60)
+    if result.returncode or result.stdout.strip() != MAME_REVISION:
+        raise ValueError(f"MAME_BIN must report version {MAME_REVISION!r}: {result.stdout!r}")
+
+
 def capture(mame, bios, cases):
     scratch = os.environ.get("TLCS900H_SCRATCH_DIR") or os.path.join(
         os.path.expanduser("~"), ".cache", "tlcs900h-vectors"
@@ -292,6 +315,7 @@ def main():
     with mame.open("rb") as binary:
         if hashlib.file_digest(binary, "sha256").hexdigest() != MAME_SHA256:
             raise ValueError(f"MAME_BIN must match the pinned {MAME_REVISION} binary")
+    verify_version(mame)
     bios = Path(os.environ["NGPC_BIOS"]).read_bytes()
     if len(bios) != 65536 or hashlib.sha1(bios).hexdigest() != BIOS_SHA1:
         raise ValueError("NGPC_BIOS must match the pinned NGPC BIOS SHA-1")
@@ -315,6 +339,8 @@ def main():
             "arguments": [*MAME_ARGS, "-autoboot_script", "tools/tlcs900h_mame.lua"],
             "campaign": "seed-v1",
             "bios_sha1": BIOS_SHA1,
+            "build": MAME_BUILD,
+            "lua_sha256": hashlib.sha256(LUA.read_bytes()).hexdigest(),
             "cartridge": None,
             "capture": "maincpu program-space byte taps",
         },

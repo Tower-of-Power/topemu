@@ -96,9 +96,13 @@ lists. Its overlapping cases check the final registers, synthetic RAM and
 data accesses independently of the MAME capture. Each vector names the
 relevant entry in the [Toshiba TLCS-900/H manual, Appendix B](https://toshiba.semicon-storage.com/info/docget.jsp?did=7765&prodName=TMP95C061BDFG).
 
+The [producer pin](../tools/MAME-NGPC-PRODUCER.md) names the MAME build
+(an unpatched distribution package), how to fetch it again and what the header
+records about it.
+
 Run the [generator](../../tools/generate_tlcs900h_vectors.py) with Python 3.11
 or later. Point `MAME_BIN` at the pinned executable itself and `NGPC_BIOS`
-at the raw reference BIOS. The generator verifies both digests. Set
+at the raw reference BIOS. The generator verifies both digests and that `mame -version` matches the pin. Set
 `TOP_CORPUS_DIR` to the external corpus root. Optionally set
 `TLCS900H_SCRATCH_DIR` to an existing scratch directory. The generator
 cleans up its temporary MAME session, including its BIOS copy.

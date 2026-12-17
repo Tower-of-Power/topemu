@@ -2745,7 +2745,8 @@ impl Probe for DebugSession {
         self.clear_freezes_inner()
     }
     fn trace_cpus(&self) -> top_host_api::TraceCpuMask {
-        if self.is_pbc() {
+        // Agree with `set_trace_logging`: a refused session offers nothing to trace.
+        if self.is_pbc() || self.admit_debug().is_err() {
             top_host_api::TraceCpuMask::NONE
         } else {
             top_host_api::TraceCpuMask::BOTH
