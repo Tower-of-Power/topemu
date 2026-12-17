@@ -181,18 +181,17 @@ impl Pass {
     }
 }
 
-pub(super) struct TraceLog {
+/// The retained trace ring and counters shared by the CPU collectors.
+pub(super) struct TraceBuffer {
     config: TraceConfig,
-    entries: VecDeque<TraceEntry>,
+    pub(super) entries: VecDeque<TraceEntry>,
     total_recorded: u64,
     dropped: u64,
     epoch: u64,
     next_seq: u64,
-    in_flight: [Option<CarryTarget>; 2],
-    scratch: Vec<StagedEntry>,
 }
 
-impl TraceLog {
+impl TraceBuffer {
     pub(super) fn new(config: TraceConfig, epoch: u64, next_seq: u64) -> Self {
         Self {
             config,
@@ -201,8 +200,6 @@ impl TraceLog {
             dropped: 0,
             epoch,
             next_seq,
-            in_flight: [None; 2],
-            scratch: Vec::new(),
         }
     }
 
@@ -226,7 +223,6 @@ impl TraceLog {
         self.total_recorded = 0;
         self.dropped = 0;
         self.epoch = new_epoch;
-        self.in_flight = [None; 2];
         true
     }
 
@@ -235,11 +231,6 @@ impl TraceLog {
         self.total_recorded = 0;
         self.dropped = 0;
         self.epoch = new_epoch;
-        self.in_flight = [None; 2];
-    }
-
-    pub(super) fn discontinuity(&mut self, new_epoch: u64) {
-        self.clear(new_epoch);
     }
 
     pub(super) fn view(&self) -> TraceLogView {
@@ -252,11 +243,82 @@ impl TraceLog {
         }
     }
 
+    pub(super) fn record(&mut self, mut entry: TraceEntry) {
+        entry.seq = self.next_seq;
+        self.next_seq = self.next_seq.wrapping_add(1);
+        self.total_recorded = self.total_recorded.saturating_add(1);
+        if self.entries.len() == self.config.capacity {
+            self.entries.pop_front();
+            self.dropped = self.dropped.saturating_add(1);
+        }
+        self.entries.push_back(entry);
+    }
+
+    /// Append the retained command journal, including entries it already evicted.
+    pub(super) fn append(&mut self, mut pass: Self) {
+        let room = self.config.capacity - pass.entries.len();
+        let evicted = self.entries.len().saturating_sub(room);
+        self.entries.drain(..evicted);
+        self.entries.append(&mut pass.entries);
+        self.next_seq = pass.next_seq;
+        self.total_recorded = self.total_recorded.saturating_add(pass.total_recorded);
+        self.dropped = self
+            .dropped
+            .saturating_add(pass.dropped)
+            .saturating_add(evicted as u64);
+    }
+}
+
+pub(super) struct TraceLog {
+    ring: TraceBuffer,
+    in_flight: [Option<CarryTarget>; 2],
+    scratch: Vec<StagedEntry>,
+}
+
+impl TraceLog {
+    pub(super) fn new(config: TraceConfig, epoch: u64, next_seq: u64) -> Self {
+        Self {
+            ring: TraceBuffer::new(config, epoch, next_seq),
+            in_flight: [None; 2],
+            scratch: Vec::new(),
+        }
+    }
+
+    pub(super) const fn config(&self) -> TraceConfig {
+        self.ring.config()
+    }
+
+    pub(super) const fn next_seq(&self) -> u64 {
+        self.ring.next_seq()
+    }
+
+    pub(super) fn reconfigure(&mut self, config: TraceConfig, epoch: u64) -> bool {
+        if self.ring.reconfigure(config, epoch) {
+            self.in_flight = [None; 2];
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(super) fn clear(&mut self, epoch: u64) {
+        self.ring.clear(epoch);
+        self.in_flight = [None; 2];
+    }
+
+    pub(super) fn discontinuity(&mut self, epoch: u64) {
+        self.clear(epoch);
+    }
+
+    pub(super) fn view(&self) -> TraceLogView {
+        self.ring.view()
+    }
+
     pub(super) fn begin(&mut self) -> Pass {
         let mut entries = core::mem::take(&mut self.scratch);
         entries.clear();
         Pass {
-            mask: self.config.cpus.bits(),
+            mask: self.config().cpus.bits(),
             entries,
             active: self.in_flight.map(|c| c.map(ActiveSlot::Carry)),
             finished_carry: [None; 2],
@@ -330,8 +392,7 @@ impl TraceLog {
 
         // 3. Assign monotonic sequence numbers and append to the bounded ring buffer.
         for staged in pass.entries.drain(..) {
-            let seq = self.next_seq;
-            self.next_seq = self.next_seq.wrapping_add(1);
+            let seq = self.next_seq();
             let m = usize::from(staged.master);
             if let Some(active) = staged_active[m]
                 && active.ord == staged.pass_ord
@@ -345,12 +406,7 @@ impl TraceLog {
                     dirty: false,
                 });
             }
-            self.total_recorded = self.total_recorded.saturating_add(1);
-            if self.entries.len() == self.config.capacity {
-                self.entries.pop_front();
-                self.dropped = self.dropped.saturating_add(1);
-            }
-            self.entries.push_back(TraceEntry {
+            self.ring.record(TraceEntry {
                 seq,
                 cut: staged.cut,
                 source: if staged.master == 0 { M68K } else { Z80 },
@@ -372,9 +428,9 @@ impl TraceLog {
     }
 
     fn entry_mut(&mut self, seq: u64) -> Option<&mut TraceEntry> {
-        let oldest = self.entries.front()?.seq;
+        let oldest = self.ring.entries.front()?.seq;
         let offset = usize::try_from(seq.checked_sub(oldest)?).ok()?;
-        let entry = self.entries.get_mut(offset)?;
+        let entry = self.ring.entries.get_mut(offset)?;
         (entry.seq == seq).then_some(entry)
     }
 
@@ -700,13 +756,16 @@ const fn convert_registers(sample: RegisterSample) -> TraceRegisters {
 /// Format a host-API [`TraceEntry`] using `top-probe::trace` and the session's symbols.
 #[must_use]
 pub(super) fn format_entry(entry: &TraceEntry, symbols: &Symbols) -> Option<String> {
+    if entry.cut.domain != top_host_api::DomainId::Md {
+        return None;
+    }
     let cpu = match entry.source {
         M68K => Cpu::M68k,
         Z80 => Cpu::Z80,
         _ => return None,
     };
-    let registers = entry.registers.map(|regs| match regs {
-        TraceRegisters::M68k { d, a, sr } => TraceRegisterSnapshot::M68k { d, a, sr },
+    let registers = entry.registers.and_then(|regs| match regs {
+        TraceRegisters::M68k { d, a, sr } => Some(TraceRegisterSnapshot::M68k { d, a, sr }),
         TraceRegisters::Z80 {
             af,
             bc,
@@ -720,7 +779,7 @@ pub(super) fn format_entry(entry: &TraceEntry, symbols: &Symbols) -> Option<Stri
             iff1,
             iff2,
             im,
-        } => TraceRegisterSnapshot::Z80 {
+        } => Some(TraceRegisterSnapshot::Z80 {
             af,
             bc,
             de,
@@ -733,7 +792,8 @@ pub(super) fn format_entry(entry: &TraceEntry, symbols: &Symbols) -> Option<Stri
             iff1,
             iff2,
             im,
-        },
+        }),
+        TraceRegisters::Tlcs900h { .. } => None,
     });
     let record = TraceRecord {
         seq: entry.seq,

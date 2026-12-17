@@ -391,6 +391,25 @@ impl<X: Exec> super::mcu::MainBus for MainPort<'_, '_, X> {
     }
 }
 impl<X: Exec> Bus for MainPort<'_, '_, X> {
+    const TRACE_INSTRUCTIONS: bool = X::NGP_TRACE;
+
+    fn instruction_byte(
+        &mut self,
+        at: u64,
+        pc: u32,
+        offset: u8,
+        byte: u8,
+        registers: &top_tlcs900::Registers,
+    ) {
+        self.exec.exec.ngp_instruction_byte(super::InstructionByte {
+            at: Time::ngp(at),
+            pc,
+            offset,
+            byte,
+            registers,
+        });
+    }
+
     fn descriptor(&self, a: u32) -> Descriptor {
         self.board.selects.descriptor(a)
     }
