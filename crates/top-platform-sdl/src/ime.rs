@@ -5,10 +5,10 @@ use std::{io, ptr};
 use sdl3::video::Window;
 use sdl3_sys::everything::{
     SDL_ClearComposition, SDL_CreateProperties, SDL_DestroyProperties,
-    SDL_PROP_TEXTINPUT_AUTOCORRECT_BOOLEAN, SDL_PROP_TEXTINPUT_TYPE_NUMBER, SDL_Rect,
-    SDL_SetBooleanProperty, SDL_SetNumberProperty, SDL_SetTextInputArea, SDL_StartTextInput,
-    SDL_StartTextInputWithProperties, SDL_StopTextInput, SDL_TEXTINPUT_TYPE_TEXT_PASSWORD_HIDDEN,
-    SDL_TextInputActive, SDL_TextInputType,
+    SDL_HasScreenKeyboardSupport, SDL_PROP_TEXTINPUT_AUTOCORRECT_BOOLEAN,
+    SDL_PROP_TEXTINPUT_TYPE_NUMBER, SDL_Rect, SDL_SetBooleanProperty, SDL_SetNumberProperty,
+    SDL_SetTextInputArea, SDL_StartTextInput, SDL_StartTextInputWithProperties, SDL_StopTextInput,
+    SDL_TEXTINPUT_TYPE_TEXT_PASSWORD_HIDDEN, SDL_TextInputActive, SDL_TextInputType,
 };
 use top_gfx::Rect;
 use top_ui::TextInput;
@@ -42,6 +42,9 @@ pub fn text_input_area(caret: Rect, pixel_density: f32) -> (SDL_Rect, i32) {
 /// unit tests below record these calls instead.
 trait TextInputDevice {
     fn active(&self) -> bool;
+    /// Starting text input raises an on-screen keyboard (Steam Deck through
+    /// `SDL_ENABLE_STEAM_SCREEN_KEYBOARD`, Android, consoles).
+    fn screen_keyboard(&self) -> bool;
     fn pixel_density(&self) -> f32;
     /// `None` starts plain text input.
     fn start(&mut self, kind: Option<SDL_TextInputType>) -> io::Result<()>;
@@ -57,6 +60,9 @@ struct SdlTextInput<'a>(&'a Window);
 impl TextInputDevice for SdlTextInput<'_> {
     fn active(&self) -> bool {
         unsafe { SDL_TextInputActive(self.0.raw()) }
+    }
+    fn screen_keyboard(&self) -> bool {
+        unsafe { SDL_HasScreenKeyboardSupport() }
     }
     fn pixel_density(&self) -> f32 {
         self.0.pixel_density()
@@ -110,6 +116,9 @@ impl Ime {
         input: Option<TextInput>,
     ) -> io::Result<()> {
         let active = device.active();
+        // Type-to-search must not cover the list with a keyboard nobody
+        // asked for; there it waits until a field takes the focus.
+        let input = input.filter(|i| !(i.type_ahead && device.screen_keyboard()));
         let Some(input) = input else {
             if active {
                 device.stop()?;
@@ -159,12 +168,16 @@ mod tests {
 
     struct Recording {
         active: bool,
+        keyboard: bool,
         density: f32,
         calls: Vec<Call>,
     }
     impl TextInputDevice for Recording {
         fn active(&self) -> bool {
             self.active
+        }
+        fn screen_keyboard(&self) -> bool {
+            self.keyboard
         }
         fn pixel_density(&self) -> f32 {
             self.density
@@ -199,6 +212,7 @@ mod tests {
             },
             secret,
             reset,
+            type_ahead: false,
         }
     }
 
@@ -214,6 +228,7 @@ mod tests {
         let mut ime = Ime::default();
         let mut device = Recording {
             active: false,
+            keyboard: false,
             density: 2.,
             calls: Vec::new(),
         };
@@ -246,5 +261,44 @@ mod tests {
         );
         assert_eq!(run(&mut ime, &mut device, None), [Call::Stop]);
         assert!(run(&mut ime, &mut device, None).is_empty());
+    }
+
+    /// Type-to-search starts text input on a desktop, so the first composed
+    /// character arrives, but never raises an on-screen keyboard. A field
+    /// that takes the focus still does.
+    #[test]
+    fn type_ahead_never_raises_a_screen_keyboard() {
+        let waiting = TextInput {
+            type_ahead: true,
+            ..field(false, false)
+        };
+        let area = Call::Area([15, 9, 3, 15, 0]);
+        let mut ime = Ime::default();
+        let mut desktop = Recording {
+            active: false,
+            keyboard: false,
+            density: 1.,
+            calls: Vec::new(),
+        };
+        assert_eq!(
+            run(&mut ime, &mut desktop, Some(waiting)),
+            [Call::Start(None), area]
+        );
+        // The filter takes the focus inside the open composition.
+        assert!(run(&mut ime, &mut desktop, Some(field(false, false))).is_empty());
+
+        let mut ime = Ime::default();
+        let mut deck = Recording {
+            active: false,
+            keyboard: true,
+            density: 1.,
+            calls: Vec::new(),
+        };
+        assert!(run(&mut ime, &mut deck, Some(waiting)).is_empty());
+        assert_eq!(
+            run(&mut ime, &mut deck, Some(field(false, false))),
+            [Call::Start(None), Call::Area([15, 9, 3, 15, 0])]
+        );
+        assert_eq!(run(&mut ime, &mut deck, Some(waiting)), [Call::Stop]);
     }
 }

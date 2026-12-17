@@ -202,6 +202,11 @@ pub struct TextInput {
     /// this is not the field of the last frame, and when the user moved the
     /// caret. The text an abandoned composition showed stays as typed.
     pub reset: bool,
+    /// No field is edited yet: the window only listens so that typing can
+    /// reach type-to-search. A device whose text input raises an on-screen
+    /// keyboard must not start it for this, or the keyboard would cover the
+    /// list whenever it is shown.
+    pub type_ahead: bool,
 }
 
 /// One root viewport's meshes and device requests. Apply the textures with the painter.
@@ -222,8 +227,9 @@ pub struct UiFrame {
     /// Links to open, in the order the UI emitted them.
     pub open_urls: Vec<egui::OpenUrl>,
     /// A level, not a transition: present on every frame while a field is
-    /// edited or awaiting typing. The shell starts the device's text input when it appears,
-    /// stops it when it goes, and moves the input area when the caret does.
+    /// edited or awaiting typing. The shell starts the device's text input
+    /// when it appears, stops it when it goes, and moves the input area when
+    /// the caret does.
     pub text_input: Option<TextInput>,
     pub accessibility: Option<accesskit::TreeUpdate>,
 }
@@ -331,12 +337,14 @@ impl UiBridge {
                 // Auto-focus continues the composition that triggered it.
                 reset: (moved || ime.should_interrupt_composition)
                     && !target.is_some_and(|t| t.started && t.field == id),
+                type_ahead: false,
             })
             .or_else(|| {
                 target.map(|t| TextInput {
                     caret: pixels(t.caret),
                     secret: false,
                     reset: moved,
+                    type_ahead: true,
                 })
             })
     }

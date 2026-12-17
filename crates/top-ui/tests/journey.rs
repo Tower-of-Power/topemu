@@ -534,10 +534,10 @@ impl State {
 fn game_list_typing_focuses_filter_and_keeps_first_character() {
     let mut s = LibraryScript::new();
     let first = s.frame([]);
-    assert!(first.text_input.is_some());
+    assert!(first.text_input.is_some_and(|t| t.type_ahead));
     let row = first.action(Role::Button, "Café 000", Action::Focus);
     let ready = s.frame([row]);
-    assert!(ready.text_input.is_some());
+    assert!(ready.text_input.is_some_and(|t| t.type_ahead));
     let idle = s.frame([UiEvent::Cancel, UiEvent::Commit(" ".into())]);
     assert_eq!(idle.tree.focus, idle.node(Role::Button, "Café 000").0);
 
@@ -546,6 +546,7 @@ fn game_list_typing_focuses_filter_and_keeps_first_character() {
     let (id, field) = typed.node(Role::TextInput, "Filter");
     assert_eq!(typed.tree.focus, id);
     assert_eq!(field.value(), Some("c"));
+    assert!(typed.text_input.is_some_and(|t| !t.type_ahead && !t.reset));
     let filtered = s.frame([UiEvent::Text("afé".into())]);
     assert_eq!(
         filtered.node(Role::TextInput, "Filter").1.value(),
