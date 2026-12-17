@@ -80,6 +80,7 @@ impl Object {
     /// Advance an idle counter by `n` ticks that decode nothing.
     fn skip(&mut self, n: u16) {
         let c = u16::from(self.c) + n;
+        debug_assert!(c < 320, "a skip wraps the counter at most once");
         self.c = u8::try_from(if c >= 160 { c - 160 } else { c }).unwrap_or(0);
     }
 }

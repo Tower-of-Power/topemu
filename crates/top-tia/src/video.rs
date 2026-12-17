@@ -639,6 +639,7 @@ impl Tia {
         let any = masks.iter().fold(0, |all, mask| all | mask);
         if !video_blank {
             for (i, &(first, second)) in PAIRS.iter().enumerate() {
+                // Pair (6, 6) is an inert sentinel with no mask; `&&` keeps it unindexed.
                 if first != 6 && masks[usize::from(first)] & masks[usize::from(second)] != 0 {
                     self.collisions |= (0x80 >> (i % 2)) << (8 * (i / 2));
                 }
