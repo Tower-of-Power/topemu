@@ -2,7 +2,7 @@
 //! Host event adapter for the native Atari 2600 board (ADR-0020).
 use top_core::{
     SubmitError, System,
-    a2600::{A2600, Input},
+    a2600::{A2600, Controller, Input},
 };
 use top_host_api::{EventError, HostEvent, HostEventKind, ResetKind};
 
@@ -54,6 +54,10 @@ pub fn submit_a2600_input(system: &mut System<A2600>, event: &HostEvent) -> Resu
             port: port(p)?,
             rows,
         },
+        HostEventKind::AtariAttach { port: p, device } => Input::Attach {
+            port: port(p)?,
+            controller: Controller::from_code(device).ok_or(EventError::Unsupported)?,
+        },
         HostEventKind::AtariSwitches {
             reset,
             select,
@@ -86,6 +90,89 @@ mod tests {
         Play, RunOutcome, Time,
         a2600::{Config, Controller},
     };
+
+    #[test]
+    fn a2600_host_attach_swaps_the_jack_at_its_tick_without_a_restart() {
+        let mut machine = System::a2600_power_on(
+            Config::default(),
+            vec![0x02; 4096].into_boxed_slice(),
+            NonZeroU64::MIN,
+        )
+        .unwrap();
+        let send = |machine: &mut System<A2600>, at, kind| {
+            submit_a2600_input(
+                machine,
+                &HostEvent {
+                    at: Some(Time::md(at)),
+                    kind,
+                },
+            )
+        };
+        send(
+            &mut machine,
+            20,
+            HostEventKind::AtariAttach { port: 0, device: 3 },
+        )
+        .unwrap();
+        send(
+            &mut machine,
+            20,
+            HostEventKind::AtariDriving {
+                port: 0,
+                steps: 1,
+                fire: true,
+            },
+        )
+        .unwrap();
+        // A code with no device, an unknown port and a sample for a device
+        // that is not plugged in at that tick are all refused.
+        assert_eq!(
+            send(
+                &mut machine,
+                30,
+                HostEventKind::AtariAttach {
+                    port: 0,
+                    device: 10
+                }
+            ),
+            Err(EventError::Unsupported)
+        );
+        assert_eq!(
+            send(
+                &mut machine,
+                30,
+                HostEventKind::AtariAttach { port: 2, device: 1 }
+            ),
+            Err(EventError::Unsupported)
+        );
+        assert_eq!(
+            send(
+                &mut machine,
+                19,
+                HostEventKind::AtariDriving {
+                    port: 0,
+                    steps: 1,
+                    fire: false
+                }
+            ),
+            Err(EventError::Unsupported)
+        );
+        let mut slot = machine.slot();
+        assert_eq!(
+            machine.run_until(&mut Play, Time::md(20), &mut slot),
+            RunOutcome::Reached(Time::md(20))
+        );
+        assert_eq!(machine.a2600_controllers(), [Controller::Joystick; 2]);
+        assert_eq!(
+            machine.run_until(&mut Play, Time::md(21), &mut slot),
+            RunOutcome::Reached(Time::md(21))
+        );
+        assert_eq!(
+            machine.a2600_controllers(),
+            [Controller::Driving, Controller::Joystick]
+        );
+        assert_eq!(machine.a2600_peek(0x0c) & 0x80, 0);
+    }
 
     #[test]
     fn a2600_host_event_reaches_the_configured_jack_at_its_tick() {

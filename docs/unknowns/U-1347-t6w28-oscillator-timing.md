@@ -23,3 +23,5 @@ Capture an isolated tone at periods 0, 1, 2 and a longer period, and single-side
 ## Current implementation choice
 
 Use the ares cold state, reload intervals, old-bit gate polarity and noise reseed behavior for the implementation fixture. This entry tracks hardware confirmation.
+
+SND1 (#334) pinned the one phase the spec leaves open: each timer holds a countdown, a visit with a zero countdown reloads and flips, and any other visit decrements. That matches "a toggle every period plus one visits" and the cold zero counters, so every tone and the noise timer flips on the first visit after power-on. The first-visit flip is an implementation reading, not a measured fact. A hardware capture of the first edge after reset would settle it.

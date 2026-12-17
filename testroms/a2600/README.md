@@ -26,7 +26,11 @@ The VID2 checks use the second qualified field, from h=15 to h=15,
 including the 675-tick opening offset and all horizontal blank clocks.
 Both kernels draw 256 rows in a 262-line field. The oracle constructs the
 expected rows from TIA §§2, 4, 6 and 7 independently of the chip model.
-These are spec-derived expectations pending a research-side black-box check.
+These are spec-derived expectations. The research-side black-box check
+(#991) ran both images in Stella at `d3b63f664e7a9ea77f19bd7d568ac2fef88d0137`:
+every row of the 228-row window it displays (rasters 23..250) matches, so
+the PF2 edge at x=46 and the late HMOVE at h=219 stand. Rasters outside
+that window are not observable there. Details: `top-tia` reference 31.
 
 The tests also compare the uninterrupted and split traces, and replay
 from Slot, Positional and File snapshots at the relevant Md edges.

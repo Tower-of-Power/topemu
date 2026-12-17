@@ -212,3 +212,333 @@
 //! [U-1349]: ../../../docs/unknowns/U-1349-t6w28-attenuation-transfer.md
 //! [U-1350]: ../../../docs/unknowns/U-1350-ngp-direct-dacs.md
 //! [U-1351]: ../../../docs/unknowns/U-1351-ngp-analog-mix.md
+
+// # Implementation notes
+//
+// This section is the implementer's reading of the spec above. Where the spec
+// is silent the choice is listed here and tracked by the unknown named.
+//
+// - The chip is driven one *visit* at a time (`T6w28::visit`). The board
+//   decides when a visit happens, so source gating (quirk 8) lives outside
+//   the chip, as in the cited baseline.
+// - A tone or the noise timer holds a countdown. A visit with a zero countdown
+//   reloads it from the period and flips polarity. Any other visit decrements.
+//   That gives a toggle every `N + 1` visits at a stable period (quirk 3),
+//   and a period write cannot touch a live countdown. The cold countdown is
+//   zero, so every timer flips on its first visit (U-1347, reset phase).
+// - The noise timer shifts the register on each low-to-high polarity change
+//   (quirk 4). The held noise gate is the inverse of the bit shifted out.
+// - Hidden state of the other emulators' per-port banks is not modelled
+//   (quirk 1, U-1346). A write to an unused slot only moves the selection.
+
+use top_state::{MemBlock, StateError, Stateful, pod_struct};
+
+/// Attenuation transfer in Q24 (quirk 6): `2^(24 - index/3)` rounded to
+/// nearest for codes 0–14 and zero for code 15.
+///
+/// The values are a deterministic integer table for the ares-style curve.
+/// The analog transfer on hardware is U-1349.
+pub const LEVELS_Q24: [u32; 16] = [
+    16_777_216, 13_316_085, 10_568_984, 8_388_608, 6_658_043, 5_284_492, 4_194_304, 3_329_021,
+    2_642_246, 2_097_152, 1_664_511, 1_321_123, 1_048_576, 832_255, 660_561, 0,
+];
+
+/// Visits between two shifts of the noise register at the fixed rates 0, 1
+/// and 2 are twice `reload + 1`: 34, 66 and 130 (quirk 4).
+const FIXED_NOISE_RELOAD: [u16; 3] = [16, 32, 64];
+/// Cold and write-time seed of the 15-stage noise register (quirk 5).
+const NOISE_SEED: u16 = 0x4000;
+/// Number of voices on each output: three tones and the noise generator.
+pub const VOICES: usize = 4;
+
+/// Which of the two byte ports receives a write.
+///
+/// The TLCS-900/H and the Z80 reach the same two ports. Port names identify
+/// the attenuation side they control (quirk 1).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Port {
+    /// `$0000A0` for the main CPU, `$4000` for the sound CPU.
+    Right,
+    /// `$0000A1` for the main CPU, `$4001` for the sound CPU.
+    Left,
+}
+
+/// Scalar machine state of the T6W28 (ADR-0019, chunk `T6W8`, instance `NPSG`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct T6w28State {
+    selection: u8,
+    periods: [u16; 3],
+    noise_period: u16,
+    atten_right: [u8; VOICES],
+    atten_left: [u8; VOICES],
+    noise_control: u8,
+    counters: [u16; 3],
+    noise_counter: u16,
+    gates: [bool; 3],
+    noise_clock: bool,
+    noise_gate: bool,
+    lfsr: u16,
+}
+
+pod_struct!(T6w28State {
+    1 => selection: u8 => 0..8, 2 => periods: [u16; 3], 3 => noise_period: u16 => 0..1024,
+    4 => atten_right: [u8; VOICES], 5 => atten_left: [u8; VOICES],
+    6 => noise_control: u8 => 0..8, 7 => counters: [u16; 3], 8 => noise_counter: u16 => 0..1024,
+    9 => gates: [bool; 3], 10 => noise_clock: bool, 11 => noise_gate: bool,
+    12 => lfsr: u16 => 0..0x8000,
+});
+
+impl T6w28State {
+    const COLD: Self = Self {
+        selection: 0,
+        periods: [0; 3],
+        noise_period: 0,
+        atten_right: [15; VOICES],
+        atten_left: [15; VOICES],
+        noise_control: 0,
+        counters: [0; 3],
+        noise_counter: 0,
+        gates: [false; 3],
+        noise_clock: false,
+        noise_gate: false,
+        lfsr: NOISE_SEED,
+    };
+}
+
+/// The stereo T6W28 sound generator.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct T6w28 {
+    st: T6w28State,
+}
+
+/// Where a byte lands once the receiving port and selection are known.
+enum Slot {
+    Tone(usize),
+    NoisePeriod,
+    NoiseControl,
+    Attenuation(usize),
+    Unused,
+}
+
+impl Slot {
+    const fn decode(port: Port, selection: u8) -> Self {
+        match (port, selection) {
+            (Port::Left, 0 | 2 | 4) => Self::Tone(selection as usize / 2),
+            (Port::Right, 4) => Self::NoisePeriod,
+            (Port::Right, 6) => Self::NoiseControl,
+            (_, 1 | 3 | 5 | 7) => Self::Attenuation(selection as usize / 2),
+            _ => Self::Unused,
+        }
+    }
+}
+
+impl T6w28 {
+    /// Instance path of the chip inside a composition (ADR-0019).
+    pub const PATH: [u8; 4] = *b"NPSG";
+
+    /// The cold chip of quirk 7: silent, selection 0, periodic noise rate 0.
+    #[must_use]
+    pub const fn power_on() -> Self {
+        Self {
+            st: T6w28State::COLD,
+        }
+    }
+
+    /// The chip's own reset restores the cold image (quirk 7).
+    pub fn reset(&mut self) {
+        *self = Self::power_on();
+    }
+
+    /// Advance one visit of every voice (192 kHz on the NGP board).
+    ///
+    /// Tones and the noise timer share the countdown rule described under
+    /// "Implementation notes". The caller owns source gating (quirk 8).
+    pub fn visit(&mut self) {
+        let st = &mut self.st;
+        for voice in 0..3 {
+            if st.counters[voice] == 0 {
+                st.counters[voice] = st.periods[voice];
+                st.gates[voice] = !st.gates[voice];
+            } else {
+                st.counters[voice] -= 1;
+            }
+        }
+        if st.noise_counter != 0 {
+            st.noise_counter -= 1;
+            return;
+        }
+        st.noise_counter = match st.noise_control & 3 {
+            rate @ 0..=2 => FIXED_NOISE_RELOAD[usize::from(rate)],
+            _ => st.noise_period,
+        };
+        st.noise_clock = !st.noise_clock;
+        if st.noise_clock {
+            let old = st.lfsr;
+            let feedback = if st.noise_control & 4 != 0 {
+                (old ^ (old >> 2)) & 1
+            } else {
+                old & 1
+            };
+            st.lfsr = (old >> 1) | (feedback << 14);
+            st.noise_gate = old & 1 == 0;
+        }
+    }
+
+    /// One byte write through either bus (quirks 1, 2 and 8).
+    ///
+    /// A byte with bit 7 set replaces the common selection and writes the low
+    /// nibble. A byte with bit 7 clear leaves the selection alone and writes
+    /// the high period bits of the receiving port, when that port owns a
+    /// period at the current selection.
+    pub fn write(&mut self, port: Port, byte: u8) {
+        let st = &mut self.st;
+        if byte & 0x80 != 0 {
+            st.selection = (byte >> 4) & 7;
+            match Slot::decode(port, st.selection) {
+                Slot::Tone(voice) => {
+                    st.periods[voice] = (st.periods[voice] & 0x3f0) | u16::from(byte & 15);
+                }
+                Slot::NoisePeriod => {
+                    st.noise_period = (st.noise_period & 0x3f0) | u16::from(byte & 15);
+                }
+                Slot::NoiseControl => {
+                    st.noise_control = byte & 7;
+                    // Each control latch reseeds, even when the value repeats.
+                    st.lfsr = NOISE_SEED;
+                }
+                Slot::Attenuation(voice) => match port {
+                    Port::Right => st.atten_right[voice] = byte & 15,
+                    Port::Left => st.atten_left[voice] = byte & 15,
+                },
+                Slot::Unused => {}
+            }
+            return;
+        }
+        let high = u16::from(byte & 0x3f) << 4;
+        match Slot::decode(port, st.selection) {
+            Slot::Tone(voice) => st.periods[voice] = (st.periods[voice] & 15) | high,
+            Slot::NoisePeriod => st.noise_period = (st.noise_period & 15) | high,
+            Slot::NoiseControl | Slot::Attenuation(_) | Slot::Unused => {}
+        }
+    }
+
+    /// Held output gates: tones 0–2, then the noise generator.
+    #[must_use]
+    pub const fn gates(&self) -> [bool; VOICES] {
+        let g = &self.st;
+        [g.gates[0], g.gates[1], g.gates[2], g.noise_gate]
+    }
+
+    /// Attenuation codes of one side for tones 0–2 and noise.
+    #[must_use]
+    pub const fn attenuation(&self, port: Port) -> [u8; VOICES] {
+        match port {
+            Port::Right => self.st.atten_right,
+            Port::Left => self.st.atten_left,
+        }
+    }
+
+    /// Sum of the four gated voice amplitudes of one side in Q24.
+    ///
+    /// A fully open voice at its high gate contributes `2^24`, so the sum
+    /// ranges over `0..=4 * 2^24`. The board divides by four (board audio
+    /// quirk 4).
+    #[must_use]
+    pub fn sum_q24(&self, port: Port) -> u32 {
+        let atten = self.attenuation(port);
+        self.gates()
+            .iter()
+            .zip(atten)
+            .filter(|(gate, _)| **gate)
+            .map(|(_, code)| LEVELS_Q24[usize::from(code)])
+            .sum()
+    }
+
+    /// The scalar image, for state saving and observation.
+    #[must_use]
+    pub const fn state(&self) -> &T6w28State {
+        &self.st
+    }
+
+    /// Common selection, 0–7 (quirk 2).
+    #[must_use]
+    pub const fn selection(&self) -> u8 {
+        self.st.selection
+    }
+
+    /// Tone periods for voices 0–2, each at most 1023.
+    #[must_use]
+    pub const fn tone_periods(&self) -> [u16; 3] {
+        self.st.periods
+    }
+
+    /// The dedicated rate-3 noise period (quirk 1).
+    #[must_use]
+    pub const fn noise_period(&self) -> u16 {
+        self.st.noise_period
+    }
+
+    /// Noise control: bit 2 selects white noise, bits 1–0 the rate.
+    #[must_use]
+    pub const fn noise_control(&self) -> u8 {
+        self.st.noise_control
+    }
+
+    /// The 15-stage noise register (quirk 5).
+    #[must_use]
+    pub const fn lfsr(&self) -> u16 {
+        self.st.lfsr
+    }
+
+    /// Countdowns of tones 0–2 and the noise timer, for debug observation.
+    #[must_use]
+    pub const fn countdowns(&self) -> ([u16; 3], u16) {
+        (self.st.counters, self.st.noise_counter)
+    }
+
+    /// Polarity of the noise timer, which shifts on its rising change.
+    #[must_use]
+    pub const fn noise_clock(&self) -> bool {
+        self.st.noise_clock
+    }
+}
+
+impl Stateful for T6w28 {
+    type Scalars = T6w28State;
+    type Config = ();
+    const CHUNK: [u8; 4] = *b"T6W8";
+    const VERSION: u16 = 1;
+
+    fn config(&self) -> &() {
+        &()
+    }
+
+    fn save_scalars(&self, out: &mut T6w28State) {
+        *out = self.st;
+    }
+
+    fn load_scalars(&mut self, src: &T6w28State) {
+        self.st = *src;
+    }
+
+    fn validate(scalars: &T6w28State, (): &()) -> Result<(), StateError> {
+        let s = scalars;
+        let ok = s.selection < 8
+            && s.periods.iter().all(|&p| p < 1024)
+            && s.noise_period < 1024
+            && s.atten_right.iter().chain(&s.atten_left).all(|&a| a < 16)
+            && s.noise_control < 8
+            && s.counters.iter().all(|&c| c < 1024)
+            && s.noise_counter < 1024
+            && s.lfsr < 0x8000;
+        if ok {
+            Ok(())
+        } else {
+            Err(StateError::InvalidScalar)
+        }
+    }
+
+    fn blocks<F: FnMut(&MemBlock)>(&self, _f: F) {}
+
+    fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, _f: F) {}
+}
