@@ -397,7 +397,7 @@
 //! - U-1325 — Undriven bus values and absent flash apertures.
 //! - U-1326 — Chip-select fallback, overlap and WAIT wiring.
 //! - U-1327 — Shared-RAM arbitration and same-tick visibility.
-//! - U-1328 — Z80 IRQ decode, NMI strobe depth and INT5 clearance.
+//! - U-1328 — Z80 IRQ decode, acknowledge byte, NMI strobe depth and INT5 clearance.
 //! - U-1329 — Power input polarity, panel sampling and battery status bits.
 //! - U-1330 — Licence checks and malformed cartridge headers.
 //! - U-1331 — Unnamed BIOS vectors and detailed ABI status encodings.
@@ -484,6 +484,7 @@
 pub mod mcu;
 
 mod board;
+mod debugger;
 mod rtc;
 pub use rtc::Rtc;
 mod sound;
@@ -498,6 +499,7 @@ use alloc::boxed::Box;
 pub use board::Board;
 use board::{MainPort, Memory};
 use core::num::NonZeroU64;
+pub use debugger::{InstructionByte, TraceObserver, disassemble};
 use mcu::{Mcu, Source};
 use sha2::{Digest, Sha256};
 use top_bus::Master;
@@ -512,7 +514,7 @@ pub use top_time::NgpTimebase;
 
 pub const BIOS_LEN: usize = 0x1_0000;
 const CAPACITY: usize = 32;
-const EPOCH: u32 = 2;
+const EPOCH: u32 = 3;
 const RESET_HOLD: u64 = 10 * top_tlcs900::period(4);
 static TABLE: ResourceTable =
     ResourceTable::exact::<2, { Resource::Global as usize + 1 }>(|seed| {
@@ -646,7 +648,7 @@ impl System<Ngp> {
             host_event_capacity: u16::try_from(CAPACITY).map_err(|_| StateError::Layout)?,
         };
         let machine = Machine {
-            board: Board::new(config.synthetic),
+            board: Board::new(),
             rtc: Rtc::new(config.calendar),
             config,
             cpu: Cpu::power_on(RESET_HOLD, 4),
@@ -787,9 +789,8 @@ impl Machine {
         }
         let mut port = MainPort {
             exec,
-            privileged: self.config.model == Model::Ngpc
-                && !self.mcu.dma_active()
-                && self.cpu.instruction_address() >= 0xff_0000,
+            model: self.config.model,
+            instruction_address: 0,
             board: &mut self.board,
             rtc: &mut self.rtc,
             memory: &mut self.memory,
@@ -800,6 +801,9 @@ impl Machine {
         };
         port.commit_abandoned(at);
         loop {
+            // Each transition can start at most one beat. Earlier
+            // transitions at this tick may have changed instruction origin.
+            port.instruction_address = self.cpu.instruction_address();
             match mcu::advance(&mut self.cpu, &mut port, at + 1) {
                 Ok(Stop::Pending | Stop::Bound) => break,
                 Ok(Stop::InvalidTiming | Stop::Unspecified) => return Err("NGP main bus timing"),
@@ -824,7 +828,7 @@ impl Machine {
         self.cpu = Cpu::power_on(end.max(at.saturating_add(RESET_HOLD)), 4);
         self.mcu = Mcu::reset_at(at);
         self.mcu.power_pin(b.power, false);
-        b.selects = board::Selects::new(self.config.synthetic);
+        b.selects = board::Selects::new();
         b.io = [0; 6];
         assert!(self.memory.video.write(0x7e2, &[0]));
         b.gate(&mut self.mcu, &mut self.sound, 0xaa, at);

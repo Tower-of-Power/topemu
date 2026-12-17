@@ -28,6 +28,8 @@ U-1300..U-1359 are reserved for M-NGP (Neo Geo Pocket / Pocket Color, epic 350, 
 
 U-1400..U-1459 are reserved for M-A26, the Atari 2600 (epic #317): 6502/6507 U-1400..U-1409, TIA U-1410..U-1429, RIOT U-1430..U-1434, cartridges U-1435..U-1449 and U-1459, controllers and TV standards U-1450..U-1458.
 
+U-2400..U-2479 are reserved for M-NG, the Neo Geo AES / MVS cartridge (epic M-NG, 2026-12-17): system U-2400..2414, cartridge U-2415..2429, protection U-2430..2449, MVS U-2450..2464, audio and video U-2465..2479.
+
 | id | system | component | one-line question | impact |
 |---|---|---|---|---|
 | [U-0001](U-0001-md-vdp-display-disabled-status.md) | md | MD VDP status | What VBlank/status-bit transitions does the MD VDP actually produce while the display is disabled, on the same board and boot sequence? | high — boot-critical poll loops on MD and 32X |
@@ -430,7 +432,7 @@ U-1400..U-1459 are reserved for M-A26, the Atari 2600 (epic #317): 6502/6507 U-1
 | [U-1325](U-1325-ngp-undriven-data-bus.md) | ngp | Undriven bus | What is sampled in board holes and absent flash ranges on each byte lane? | low — unmapped reads and cartridge probes |
 | [U-1326](U-1326-ngp-chip-select-wait-wiring.md) | ngp | Chip selects | How are CS2/CS3, CSX and WAIT wired, and what happens on overlaps or non-default profiles? | medium — direct bus-controller programming |
 | [U-1327](U-1327-ngp-shared-ram-bus-arbitration.md) | ngp | Shared sound RAM | Which transfer wins a TLCS/Z80 collision and how many cycles does the other CPU lose? | medium — sound driver timing and DMA |
-| [U-1328](U-1328-ngp-sound-interrupt-latches.md) | ngp | Sound interrupt latches | Does only OUT ($FF) acknowledge the sound IRQ, what lowers INT5, and how are repeated NMIs latched? | medium — audio IRQ and event delivery |
+| [U-1328](U-1328-ngp-sound-interrupt-latches.md) | ngp | Sound interrupt latches | Does only OUT ($FF) acknowledge the sound IRQ, what lowers INT5, and how are repeated NMIs latched? What byte does the Z80 sample on interrupt acknowledge? | medium — audio IRQ and event delivery |
 | [U-1329](U-1329-ngp-power-panel-input-lines.md) | ngp | Power and panel | What are the Power polarity, debounce, sampling and the full meaning of $B0/$B1 high bits? | medium — power event delivery and backup checks |
 | [U-1330](U-1330-ngp-cartridge-header-validation.md) | ngp | Cartridge header | Which malformed licence, ID, mode and entry fields are accepted by each retail BIOS? | low — homebrew and unusual cartridges |
 | [U-1331](U-1331-ngp-bios-call-undocumented-results.md) | ngp | BIOS vectors | What ABI, if any, belongs to slots $03/$0A/$0C/$0F, and how are numeric status/error bits encoded across BIOS revisions? | low — debugger annotation |

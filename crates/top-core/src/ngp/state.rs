@@ -47,7 +47,7 @@ impl Stateful for Machine {
     type Scalars = Scalars;
     type Config = Config;
     const CHUNK: [u8; 4] = *b"NGP ";
-    const VERSION: u16 = 1;
+    const VERSION: u16 = 2;
     fn config(&self) -> &Config {
         &self.config
     }
@@ -121,7 +121,6 @@ impl Stateful for Machine {
         if b.pad > 127
             || b.io[0] > 1
             || b.io[1] & !4 != 0
-            || b.raster.terminal < 152
             || b.events.iter().flatten().any(|e| !e.valid())
             || b.events
                 .windows(2)
@@ -168,12 +167,16 @@ impl Stateful for Machine {
         let mut cpu = Cpu::default();
         cpu.load_scalars(&s.cpu);
         let sound_phase = Z80::validate_transaction(&s.sound, &b.sound, 0)?;
+        let shared_grant = b.sound.phase() == RecordPhase::Granted && sound::shared(b.sound.req());
         if !Grid.is_live(cut)
             || !s.mcu.valid_at(t)
             || s.rtc.next < t
             || s.rtc.next - t > Grid::TICKS_PER_SECOND
-            || b.raster.next < t
-            || b.raster.next.saturating_sub(t) >= Grid::LINE
+            || !b.raster.valid_at(t)
+            || b.shared_until > t && !shared_grant && b.shared_m1_tail.is_none()
+            || b.shared_m1_tail.is_some_and(|edge| {
+                shared_grant || edge >= t || edge.saturating_add(sound::M1_TAIL) != b.shared_until
+            })
             || b.retry.saturating_sub(t) >= u64::from(Grid::Z80.get())
             || b.events[0].is_some_and(|e| e.at < t)
             || b.beat
