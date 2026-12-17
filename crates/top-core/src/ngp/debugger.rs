@@ -35,15 +35,63 @@ pub struct InstructionByte<'a> {
     pub registers: &'a top_tlcs900::Registers,
 }
 
+/// What the sound Z80 reports to a traced or stoppable run, besides its probe events.
+///
+/// Both items arrive in the order the CPU produces them, on the Z80's own edges.
+#[derive(Clone, Copy, Debug)]
+pub enum SoundEvent {
+    /// An instruction starts. `bytes` are the first four bytes at `pc` as the Z80 sees them,
+    /// read without side effects from the shared RAM (bytes outside it read as zero), and
+    /// `registers` are the registers before the instruction. The matching
+    /// [`ProbeEvent::Insn`] follows this event.
+    Instruction {
+        at: u64,
+        pc: u16,
+        bytes: [u8; 4],
+        registers: top_bus::observe::Z80Sample,
+    },
+    /// A call, return or interrupt entry committed, or an ordinary instruction retired.
+    Stack(top_bus::observe::StackBoundary),
+}
+
 /// The trace stream participates in the same mark and rewind as the observer's bus streams.
 pub trait TraceObserver: Observer + Rewind {
     fn instruction_byte(&mut self, byte: InstructionByte<'_>);
+
+    /// A sound-CPU observation. An observer of the main CPU alone ignores it.
+    fn sound_event(&mut self, _: SoundEvent) {}
 }
 
 impl System<Ngp> {
     #[must_use]
     pub fn ngp_instruction_address(&self) -> u32 {
         self.machine.sys.cpu.instruction_address()
+    }
+
+    /// The sound Z80's registers at the cut.
+    #[must_use]
+    pub fn ngp_sound_registers(&self) -> top_z80::Registers {
+        self.machine.sys.sound.state().regs
+    }
+
+    /// The address of the sound Z80 instruction in flight, else the next one.
+    #[must_use]
+    pub fn ngp_sound_instruction_address(&self) -> u16 {
+        let sound = &self.machine.sys.sound;
+        sound.debug_location(false).unwrap_or(sound.state().regs.pc)
+    }
+
+    /// One byte of the sound Z80's map without side effects: the shared RAM at `0000h..=0FFFh`
+    /// and the mailbox latch at `8000h`. Every other address is a device or open, and answers
+    /// `None`.
+    #[must_use]
+    pub fn ngp_sound_peek(&self, address: u16) -> Option<u8> {
+        let m = &self.machine.sys;
+        match address {
+            0..=0xfff => Some(m.memory.shared.bytes()[usize::from(address)]),
+            0x8000 => Some(m.board.mailbox),
+            _ => None,
+        }
     }
 
     /// Observe instruction bytes while running through the usual retained-cut path.
@@ -66,6 +114,10 @@ impl<O: TraceObserver> Exec for TraceExec<'_, O> {
 
     fn ngp_instruction_byte(&mut self, byte: InstructionByte<'_>) {
         self.0.instruction_byte(byte);
+    }
+
+    fn ngp_sound_event(&mut self, event: super::SoundEvent) {
+        self.0.sound_event(event);
     }
 
     fn observer(&mut self) -> Option<&mut O> {
@@ -272,6 +324,10 @@ impl<O: TraceObserver> Exec for NgpInspect<'_, O> {
 
     fn ngp_instruction_byte(&mut self, byte: InstructionByte<'_>) {
         self.0.obs.instruction_byte(byte);
+    }
+
+    fn ngp_sound_event(&mut self, event: super::SoundEvent) {
+        self.0.obs.sound_event(event);
     }
 
     fn observer(&mut self) -> Option<&mut O> {

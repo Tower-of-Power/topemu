@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! SYS §§3–4. The board owns the interrupt latches, RAM and bus occupancy.
 //! Keep the M1 data edge separate from the last T-state sample.
-use super::{Exec, Execution, Grid, Machine, Mcu, Resource, Source, board::Board};
+use super::{Exec, Execution, Grid, Machine, Mcu, Resource, SoundEvent, Source, board::Board};
+use top_bus::observe::{RegisterSample, StackBoundary, Z80Sample};
 use top_bus::{
     Access, Apply, Bus, Class, CycleKind, CycleReq, CycleStatus, Finish, Limit, Master, Received,
     Reservation, SampleAt, SourceId, Transaction,
@@ -147,6 +148,8 @@ impl Machine {
                 exec,
                 at,
                 waiting,
+                shared: self.memory.shared.bytes(),
+                sample: None,
             };
             let result = self.sound.run(
                 &mut bus,
@@ -166,6 +169,10 @@ struct Port<'a, 'e, X: Exec> {
     exec: &'a mut Execution<'e, X>,
     at: u64,
     waiting: bool,
+    /// The shared RAM, for the instruction bytes a trace reports.
+    shared: &'a [u8],
+    /// The registers sampled for the instruction that is about to be announced.
+    sample: Option<Z80Sample>,
 }
 
 pub(super) fn timing(req: &CycleReq, grant: u64) -> (top_bus::Timing, u32) {
@@ -196,6 +203,21 @@ pub(super) fn timing(req: &CycleReq, grant: u64) -> (top_bus::Timing, u32) {
 
 impl<X: Exec> Bus for Port<'_, '_, X> {
     const OBSERVED: bool = X::OBSERVED;
+    const RULE_REGISTERS: bool = X::NGP_TRACE;
+    const STACK_BOUNDARIES: bool = X::NGP_TRACE;
+    fn wants_pc_registers(&self, master: u8, _: u32) -> bool {
+        X::NGP_TRACE && master == 1
+    }
+    fn pc_registers(&mut self, registers: RegisterSample) {
+        if let RegisterSample::Z80(sample) = registers {
+            self.sample = Some(sample);
+        }
+    }
+    fn stack_boundary(&mut self, event: StackBoundary) {
+        if X::NGP_TRACE {
+            self.exec.exec.ngp_sound_event(SoundEvent::Stack(event));
+        }
+    }
     fn cycle(&mut self, req: &CycleReq) -> Access {
         let b = &mut *self.board;
         b.sound = Transaction::posted(*req);
@@ -246,6 +268,41 @@ impl<X: Exec> Bus for Port<'_, '_, X> {
         u32::from(nominal.max(1))
     }
     fn probe(&mut self, event: &top_bus::ProbeEvent) {
-        self.exec.probe(event);
+        if X::NGP_TRACE
+            && let top_bus::ProbeEvent::Insn {
+                master: 1, pc, at, ..
+            } = *event
+            && let Some(registers) = self.sample.take()
+            && let Ok(pc) = u16::try_from(pc)
+        {
+            let mut bytes = [0; 4];
+            for (offset, byte) in (0..).zip(&mut bytes) {
+                // The shared RAM is the bottom 4 KiB. Other addresses read as zero here.
+                *byte = self
+                    .shared
+                    .get(usize::from(pc.wrapping_add(offset)))
+                    .copied()
+                    .unwrap_or(0);
+            }
+            self.exec.exec.ngp_sound_event(SoundEvent::Instruction {
+                at,
+                pc,
+                bytes,
+                registers,
+            });
+        }
+        // The previous instruction retires on the edge this one starts, with its last bus
+        // effect. The site is stamped one edge later, so that the exclusive cut at it holds
+        // that retirement and the start of this instruction's first cycle, and none of its
+        // own effects. This is the stamp of the main CPU's `Insn` as well.
+        if let top_bus::ProbeEvent::Insn { master: 1, pc, at } = *event {
+            self.exec.probe(&top_bus::ProbeEvent::Insn {
+                master: 1,
+                pc,
+                at: at + 1,
+            });
+        } else {
+            self.exec.probe(event);
+        }
     }
 }

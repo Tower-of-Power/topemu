@@ -504,7 +504,7 @@ use audio::{Audio, Capture};
 pub use board::Board;
 use board::{MainPort, Memory};
 use core::num::NonZeroU64;
-pub use debugger::{InstructionByte, Registers, TraceObserver, disassemble};
+pub use debugger::{InstructionByte, Registers, SoundEvent, TraceObserver, disassemble};
 use mcu::{Mcu, Source};
 pub use mutation::{
     NgpMemory, NgpMemoryChange, NgpMemoryWrite, NgpMutationError, NgpRegisterChange,

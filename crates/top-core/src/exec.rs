@@ -400,6 +400,8 @@ pub trait Exec {
     const NGP_TRACE: bool = false;
     #[doc(hidden)]
     fn ngp_instruction_byte(&mut self, _: crate::ngp::InstructionByte<'_>) {}
+    #[doc(hidden)]
+    fn ngp_sound_event(&mut self, _: crate::ngp::SoundEvent) {}
     const STEPPED: bool;
     const COUNTED: bool = false;
     #[cfg(feature = "x32-bench")]
@@ -468,6 +470,9 @@ impl<'a, X: Exec> Exec for SingleStep<'a, X> {
     }
     fn ngp_instruction_byte(&mut self, byte: crate::ngp::InstructionByte<'_>) {
         self.0.ngp_instruction_byte(byte);
+    }
+    fn ngp_sound_event(&mut self, event: crate::ngp::SoundEvent) {
+        self.0.ngp_sound_event(event);
     }
     fn hooks(&self) -> impl crate::profile::Hooks + use<'a, X> {
         self.0.hooks()
