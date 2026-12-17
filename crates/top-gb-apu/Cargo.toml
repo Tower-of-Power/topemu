@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: MPL-2.0
+[package]
+name = "top-gb-apu"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Game Boy family audio processing unit (DMG, CGB, AGB) for TopEmu"
+
+[lints]
+workspace = true

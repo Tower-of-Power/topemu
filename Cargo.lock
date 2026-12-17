@@ -3174,6 +3174,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-gb-apu"
+version = "0.1.0"
+
+[[package]]
+name = "top-gb-ppu"
+version = "0.1.0"
+
+[[package]]
 name = "top-gfx"
 version = "0.1.0"
 dependencies = [
@@ -3479,6 +3487,10 @@ dependencies = [
  "blake3",
  "librashader",
 ]
+
+[[package]]
+name = "top-sm83"
+version = "0.1.0"
 
 [[package]]
 name = "top-sound-rig"

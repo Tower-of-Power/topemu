@@ -19,6 +19,7 @@ pub mod a2600;
 mod cdrom;
 mod diagnostics;
 mod exec;
+pub mod gb;
 pub mod iso9660;
 mod mcd;
 mod md;
