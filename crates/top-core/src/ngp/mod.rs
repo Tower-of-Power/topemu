@@ -487,8 +487,6 @@ mod audio;
 mod board;
 mod debugger;
 mod mutation;
-mod rtc;
-pub use rtc::Rtc;
 mod sound;
 mod state;
 mod video;
@@ -514,6 +512,9 @@ pub use mutation::{
 use sha2::{Digest, Sha256};
 use top_bus::Master;
 use top_cart::ngp::{Evidence, Flash, Profile, Timing, normalize, resolve};
+use top_ngp::TICKS_PER_SECOND;
+use top_ngp::rtc;
+pub use top_ngp::rtc::Rtc;
 use top_state::{MachineIdentity, StateError, Synced};
 use top_time::{DomainId, Time};
 use top_tlcs900::{Cpu, Stop};
@@ -631,7 +632,7 @@ impl Config {
         hash.update(b"NGP ");
         hash.update([self.model as u8, u8::from(self.synthetic), 1, 1, 1, 1]); // tie, cut, input and audio policies
         hash.update(self.calendar);
-        hash.update(Grid::TICKS_PER_SECOND.to_be_bytes());
+        hash.update(TICKS_PER_SECOND.to_be_bytes());
         hash.update(TABLE.fingerprint().to_be_bytes());
         hash.update(sha1::Sha1::digest(&self.bios));
         for image in [&self.bios, &self.cart] {
