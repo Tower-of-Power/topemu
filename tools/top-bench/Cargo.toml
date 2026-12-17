@@ -25,6 +25,10 @@ sha1 = { version = "0.10", default-features = false }
 name = "top-perf"
 path = "src/perf.rs"
 
+[[bin]]
+name = "a2600-bench"
+path = "src/a2600.rs"
+
 [dev-dependencies]
 tempfile = "3"
 
