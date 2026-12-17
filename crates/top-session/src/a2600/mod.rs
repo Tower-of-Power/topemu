@@ -52,6 +52,9 @@ use crate::{
     system::stopped,
 };
 
+mod chips;
+#[cfg(test)]
+mod chips_tests;
 mod debug;
 mod launch;
 mod palette_data;

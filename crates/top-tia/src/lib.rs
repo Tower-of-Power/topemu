@@ -1247,6 +1247,10 @@ impl TriggerInputs {
 pub mod audio;
 mod objects;
 mod video;
+mod view;
 pub use video::{
     HBLANK, Revision, TAG_PRIORITY, TAG_SCORE, TAG_SOURCES, Tia, VBLANK, function_mask,
+};
+pub use view::{
+    BallView, ChannelView, MissileView, ObjectView, PlayerView, QueuedWrite, SoundView, TiaView,
 };

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Sample just the selected debugger tool, on the core thread.
+mod a2600;
 mod inspection;
 mod profile;
 mod render;
@@ -7,9 +8,9 @@ mod search;
 use super::{Command, Debugger, View, hardware::Hardware};
 use egui::Ui;
 use top_host_api::{
-    A2600RenderFrame, A2600RenderOptions, AddressSpace, BusIrqView, CdlFlags, CdlSummary, DebugCpu,
-    DmaFifoView, FreezeEntry, MdAudioDebug, Probe, TraceLogView, TranscriptView, VdpRasterView,
-    WorkspaceCommand as Action,
+    A2600Debug, A2600RenderFrame, A2600RenderOptions, AddressSpace, BusIrqView, CdlFlags,
+    CdlSummary, DebugCpu, DebugError, DmaFifoView, FreezeEntry, MdAudioDebug, Probe, TraceLogView,
+    TranscriptView, VdpRasterView, WorkspaceCommand as Action,
 };
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,9 +27,24 @@ enum Panel {
     Profile,
     Audio,
     Gdb,
+    /// The Atari 2600 panels, one snapshot of both chips.
+    Objects,
+    Collisions,
+    Sound,
+    Riot,
     /// The Atari 2600 debug render.
     Render,
 }
+
+/// The panels of an Atari 2600 session. The CPU page is the shared one.
+const A2600_PANELS: [(Panel, &str); 6] = [
+    (Panel::Cpu, "CPU"),
+    (Panel::Objects, "TIA objects"),
+    (Panel::Collisions, "Collisions"),
+    (Panel::Sound, "TIA sound"),
+    (Panel::Riot, "RIOT"),
+    (Panel::Render, "Debug render"),
+];
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Request {
@@ -49,17 +65,24 @@ pub(super) enum Data {
     Profile(Option<Box<top_host_api::MdProfilerView>>),
     Audio(Option<Box<MdAudioDebug>>),
     Gdb,
-    /// An Atari 2600 probe: the render options and, while that panel is open, the frame.
-    A2600(A2600RenderOptions, Option<Box<A2600RenderFrame>>),
+    A2600(Result<Box<A2600Debug>, DebugError>),
+    /// An Atari 2600 probe on the debug render panel: its options and the frame.
+    A2600Render(A2600RenderOptions, Option<Box<A2600RenderFrame>>),
 }
 
 impl Request {
     pub(super) fn capture(self, probe: &dyn Probe) -> Option<Data> {
-        if let Some(options) = probe.a2600_render() {
-            let frame = (self.panel == Panel::Render)
-                .then(|| probe.a2600_render_frame().ok().map(Box::new))
-                .flatten();
-            return Some(Data::A2600(options, frame));
+        // An Atari 2600 session offers its own panels, whatever the Mega Drive
+        // ones would answer.
+        if self.panel == Panel::Render
+            && let Some(options) = probe.a2600_render()
+        {
+            let frame = probe.a2600_render_frame().ok().map(Box::new);
+            return Some(Data::A2600Render(options, frame));
+        }
+        match probe.a2600_view() {
+            Err(DebugError::Unsupported) => {}
+            view => return Some(Data::A2600(view.map(Box::new))),
         }
         probe.dma_fifo_tracking()?;
         Some(match self.panel {
@@ -88,6 +111,7 @@ impl Request {
             Panel::Profile => Data::Profile(probe.md_profiler_view().ok().map(Box::new)),
             Panel::Audio => Data::Audio(probe.md_audio_view().ok().map(Box::new)),
             Panel::Gdb => Data::Gdb,
+            Panel::Objects | Panel::Collisions | Panel::Sound | Panel::Riot => return None,
         })
     }
 }
@@ -136,26 +160,28 @@ impl Tools {
         if self.data.is_none() {
             return false;
         }
-        let console = matches!(self.data, Some(Data::A2600(..)));
+        if matches!(self.data, Some(Data::A2600(_) | Data::A2600Render(..))) {
+            ui.horizontal_wrapped(|ui| {
+                for (panel, name) in A2600_PANELS {
+                    ui.selectable_value(&mut self.panel, panel, name);
+                }
+            });
+            return self.panel != Panel::Cpu;
+        }
         ui.horizontal_wrapped(|ui| {
-            let panels: &[(Panel, &str)] = if console {
-                &[(Panel::Cpu, "CPU"), (Panel::Render, "Debug render")]
-            } else {
-                &[
-                    (Panel::Cpu, "CPU"),
-                    (Panel::Edits, "Edit & freeze"),
-                    (Panel::Search, "Search"),
-                    (Panel::Trace, "Trace"),
-                    (Panel::Cdl, "Code / data"),
-                    (Panel::Dma, "DMA / FIFO"),
-                    (Panel::Bus, "Bus / IRQ"),
-                    (Panel::Raster, "Raster"),
-                    (Panel::Audio, "Audio"),
-                    (Panel::Profile, "Profiler"),
-                    (Panel::Gdb, "GDB"),
-                ]
-            };
-            for &(panel, name) in panels {
+            for (panel, name) in [
+                (Panel::Cpu, "CPU"),
+                (Panel::Edits, "Edit & freeze"),
+                (Panel::Search, "Search"),
+                (Panel::Trace, "Trace"),
+                (Panel::Cdl, "Code / data"),
+                (Panel::Dma, "DMA / FIFO"),
+                (Panel::Bus, "Bus / IRQ"),
+                (Panel::Raster, "Raster"),
+                (Panel::Audio, "Audio"),
+                (Panel::Profile, "Profiler"),
+                (Panel::Gdb, "GDB"),
+            ] {
                 ui.selectable_value(&mut self.panel, panel, name);
             }
         });
@@ -217,11 +243,27 @@ impl Tools {
                 self.inspection.cdl(ui, probe, summary, page.as_ref())
             }
             (Panel::Gdb, Data::Gdb) => return self.gdb_panel(ui),
-            (Panel::Render, Data::A2600(options, frame)) => {
+            (Panel::Render, Data::A2600Render(options, frame)) => {
                 return self
                     .render
                     .show(ui, *options, frame.as_deref())
                     .map(Command::Workspace);
+            }
+            (panel, Data::A2600(view)) => {
+                match view {
+                    Ok(view) => match panel {
+                        Panel::Objects => a2600::objects(ui, view),
+                        Panel::Collisions => a2600::collisions(ui, view),
+                        Panel::Sound => a2600::sound(ui, view),
+                        Panel::Riot => a2600::riot(ui, view),
+                        // The CPU page is the shared one and never reaches here.
+                        _ => {}
+                    },
+                    Err(_) => {
+                        ui.label("The chips are unavailable while an integrity claim is held.");
+                    }
+                }
+                None
             }
             _ => {
                 ui.label("Reading session…");
