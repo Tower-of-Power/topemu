@@ -9,7 +9,8 @@ interrupt acknowledge?
 ## Why it matters
 
 Incorrect clear or merge behavior changes repeated interrupts and wake-up of a sound driver.
-The acknowledge byte selects the vector in IM2.
+The acknowledge byte selects the vector in IM2, and in IM0 the Z80 executes it
+as an instruction ($00 runs as NOP, $FF as RST 38h).
 
 ## What the references say
 
