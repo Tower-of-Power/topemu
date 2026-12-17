@@ -122,6 +122,8 @@ CHIP_CRATES = {
     "top-lspc",
     # Atari 2600 chips (M-A26): foundation deps only.
     "top-6502", "top-tia", "top-riot",
+    # NES / Famicom chips (M-NES): foundation deps only.
+    "top-ppu", "top-apu",
 }
 
 # Crates at or below top-core: no_std, no unsafe, no std-only dependencies.

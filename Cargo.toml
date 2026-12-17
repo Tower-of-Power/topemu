@@ -34,6 +34,8 @@ members = [
     "crates/top-vdp",
     "crates/top-lspc",
     "crates/top-k2ge",
+    "crates/top-ppu",
+    "crates/top-apu",
     "crates/top-psg",
     "crates/top-vectors",
     "crates/top-z80",
