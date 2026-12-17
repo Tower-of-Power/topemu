@@ -18,7 +18,7 @@ period with reset routing off. Enter each HALT mode with a Z80 counter, a runnin
 timer and a scheduled alarm. Compare RAM, timer phase, display position and wake
 latency.
 
-**Current implementation choice.** Spec only. Follow [1] for defined MCU gates and
+**Current implementation choice.** Follow [1] for defined MCU gates and
 watchdog periods. Provisionally count each fc period as one master tick for
 watchdog and STOP warm-up, independent of gear. Retain the RTC per [8].
 External deep-sleep clocks remain unknown.

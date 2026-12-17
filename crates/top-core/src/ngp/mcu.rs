@@ -398,6 +398,9 @@
 //!     Timers, ADC and watchdog advance in elapsed master time in RUN.
 //!     Video, Z80 at master/2 and RTC retain their rates
 //!     (single-source (ares) \[2], U-1312, U-1316).
+//!     A DMA write latches the byte at its strobe. Change the CPU divider
+//!     on the last effect of that unit, before scheduling the next poll
+//!     (provisional, U-1314).
 //! 17. **Blanking edges.** Follow ares \[2] (single-source (ares), U-1318).
 //!     With enables set, INT4 goes low entering line 152 and high wrapping
 //!     to line 0. BIOS T4MOD=$30 selects falling detection \[4]. MAME
@@ -546,3 +549,327 @@
 //! for source locations and inspected the SNK binary identified in \[4].
 //! The researcher must not implement the components examined. No hardware
 //! run or ROM material accompanies this specification.
+
+mod dma;
+mod interrupt;
+#[cfg(test)]
+mod tests;
+mod timers;
+
+use dma::Unit;
+use interrupt::Interrupts;
+pub use interrupt::Source;
+use timers::Timers;
+use top_state::{MemBlock, Pod, StateError, Stateful};
+use top_tlcs900::{Bus, Cpu, Offer, Stop};
+
+/// The board owns the address decoder and the main slot. Forward the CPU's
+/// `sample`, `int0_wake`, `gated_halt` and `acknowledge` calls to the MCU below.
+/// Advance deadlines through the change phase before committing strobes,
+/// and present pre-change state for samples (ADR-0019).
+pub trait MainBus: Bus {
+    fn mcu(&mut self) -> &mut Mcu;
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Fault {
+    ReservedStandby,
+    ReservedDma(u8),
+    InvalidBoundary,
+    TimeOverflow,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
+pub struct Mcu {
+    #[id(1)]
+    irq: Interrupts,
+    #[id(2)]
+    timers: Timers,
+    #[id(3)]
+    unit: Unit,
+    #[id(4)]
+    gear: u8,
+    #[id(5)]
+    wdmod: u8,
+    #[id(6)]
+    watchdog: bool,
+    #[id(7)]
+    elapsed: u32,
+    #[id(8)]
+    reset: bool,
+    #[id(9)]
+    now: u64,
+    #[id(10)]
+    gated: bool,
+    #[id(11)]
+    restart: u64,
+    #[id(12)]
+    wake_id: u64,
+    #[id(13)]
+    warm_until: u64,
+}
+
+impl Default for Mcu {
+    fn default() -> Self {
+        Self {
+            irq: Interrupts::default(),
+            timers: Timers::default(),
+            unit: Unit::default(),
+            gear: 4,
+            wdmod: 0x80,
+            watchdog: true,
+            elapsed: 0,
+            reset: false,
+            now: 0,
+            gated: false,
+            restart: 0,
+            wake_id: 0,
+            warm_until: 0,
+        }
+        .cold_pins()
+    }
+}
+impl Mcu {
+    fn cold_pins(mut self) -> Self {
+        // Released Power and blank lines. No synthetic cold edge.
+        self.irq.pins = (1 << Source::Nmi as u8) | (1 << Source::Int4 as u8);
+        self.timers.inputs = 1;
+        self
+    }
+    #[must_use]
+    pub fn read(&self, addr: u8) -> u8 {
+        match addr {
+            0x6e => self.wdmod,
+            0x70..=0x7a => self.irq.read(addr),
+            0x80 => self.gear,
+            _ => self.timers.read(addr),
+        }
+    }
+    /// One committed main-bus byte. The CPU wrapper applies gear before
+    /// another transition can issue. DMA applies it at unit completion.
+    pub fn write(&mut self, addr: u8, value: u8) {
+        match addr {
+            0x6e => {
+                self.wdmod = value;
+                if value & 128 != 0 {
+                    self.watchdog = true;
+                }
+                self.elapsed %= self.period();
+            }
+            0x6f => match value {
+                0x4e => self.elapsed = 0,
+                0xb1 if self.wdmod & 0x80 == 0 => {
+                    self.watchdog = false;
+                    self.elapsed = 0;
+                }
+                _ => {}
+            },
+            0x70..=0x7a => self.irq.write(addr, value),
+            0x7b => self.irq.iimc = value & 7,
+            0x7c..=0x7f => self.irq.selectors[usize::from(addr - 0x7c)] = value & 31,
+            0x80 => self.gear = value & 7,
+            _ => self.timers.write(addr, value),
+        }
+    }
+    pub fn pin(&mut self, src: Source, high: bool) {
+        self.irq.pin(src, high, self.timers.falling(src));
+    }
+    /// TI0, TI4–7 are distinct from the console's direct INT4/5 wiring.
+    pub fn timer_input(&mut self, pin: u8, high: bool) {
+        self.timers.input(&mut self.irq, pin, high, self.gated);
+    }
+    #[must_use]
+    pub fn output(&self, pin: u8) -> bool {
+        self.timers.output(pin)
+    }
+    #[must_use]
+    pub fn z80_irq(&self) -> bool {
+        self.timers.z80_irq
+    }
+    pub fn clear_z80_irq(&mut self) {
+        self.timers.z80_irq = false;
+    }
+    pub fn request(&mut self, src: Source) {
+        self.irq.request(src);
+    }
+    pub fn clear(&mut self, src: Source) {
+        self.irq.clear(src);
+    }
+    #[must_use]
+    pub fn pending(&self, src: Source) -> bool {
+        self.irq.pending(src)
+    }
+    #[must_use]
+    pub fn int0_wake(&self) -> bool {
+        self.irq.wake()
+    }
+    #[must_use]
+    pub fn gated_halt(&self) -> bool {
+        self.wdmod & 0x0c != 0
+    }
+    #[must_use]
+    pub fn sample(&mut self) -> Offer {
+        self.irq.sample()
+    }
+    pub fn acknowledge(&mut self, offer: Offer) -> u8 {
+        self.irq.acknowledge(offer)
+    }
+    /// Consume the reset output in the board's reset phase. INTWD has its
+    /// own pending latch, independent of service and of this signal.
+    pub fn take_reset(&mut self) -> bool {
+        core::mem::take(&mut self.reset)
+    }
+    fn period(&self) -> u32 {
+        1 << (17 + 2 * (self.wdmod >> 5 & 3))
+    }
+    fn delta(&self) -> u64 {
+        let watchdog = if self.watchdog {
+            u64::from(self.period() - self.elapsed)
+        } else {
+            u64::MAX
+        };
+        self.timers.next().min(watchdog)
+    }
+    #[must_use]
+    pub fn next_deadline(&self) -> Option<u64> {
+        if self.gated {
+            return (self.restart != 0).then_some(self.restart);
+        }
+        let delta = self.delta();
+        if delta == u64::MAX {
+            None
+        } else {
+            self.now.checked_add(delta)
+        }
+    }
+    /// Process the timer and watchdog change phase through tick t inclusive.
+    /// For an exclusive cut T, stop at T−1. Never step through a board
+    /// interaction (in particular a watchdog reset) without settling it.
+    #[allow(clippy::cast_possible_truncation)] // Enabled watchdog bounds delta to at most 2^23 ticks.
+    pub fn advance_to(&mut self, t: u64) {
+        if self.gated {
+            if self.restart == 0 || t < self.restart {
+                self.now = self.now.max(t);
+                return;
+            }
+            self.now = self.restart;
+            self.gated = false;
+            self.restart = 0;
+        }
+        while self.now < t {
+            let delta = self.delta().min(t - self.now);
+            self.now += delta;
+            self.timers.elapse(&mut self.irq, delta);
+            if self.watchdog {
+                self.elapsed += delta as u32;
+                if self.elapsed == self.period() {
+                    self.elapsed = 0;
+                    self.request(Source::Watchdog);
+                    self.reset |= self.wdmod & 2 != 0;
+                }
+            }
+        }
+    }
+    /// Settle asynchronous lines after changes at t, also on gate entry.
+    /// # Errors
+    /// Rejects unrepresentable deadlines or inconsistent CPU boundaries.
+    pub fn settle_wake(&mut self, cpu: &mut Cpu, t: u64) -> Result<(), Fault> {
+        if !self.gated || self.restart != 0 {
+            return Ok(());
+        }
+        let source = if self.pending(Source::Nmi) {
+            Source::Nmi
+        } else if self.int0_wake() {
+            Source::Int0
+        } else {
+            return Ok(());
+        };
+        let delay = if self.wdmod & 0x0c == 4 {
+            if self.wdmod & 16 == 0 { 32768 } else { 131_072 }
+        } else {
+            0
+        };
+        let deadline = t.checked_add(delay).ok_or(Fault::TimeOverflow)?;
+        if !cpu.restart_after(deadline) {
+            return Err(Fault::InvalidBoundary);
+        }
+        self.wake_id = self.irq.id(source);
+        self.warm_until = deadline;
+        self.restart = cpu.resume_at().ok_or(Fault::InvalidBoundary)?;
+        Ok(())
+    }
+    fn gate(&mut self, cpu: &mut Cpu) -> Result<(), Fault> {
+        if self.wdmod & 0x0c == 12 {
+            return Err(Fault::ReservedStandby);
+        }
+        if !cpu.gate() {
+            return Err(Fault::InvalidBoundary);
+        }
+        self.advance_to(cpu.time());
+        self.gated = true;
+        self.wake_id = 0;
+        self.warm_until = 0;
+        self.settle_wake(cpu, cpu.time())
+    }
+}
+
+/// One transition on the shared main slot. A DMA acceptance consumes the
+/// sampled occurrence in this transition, even if the first beat is delayed.
+/// # Errors
+/// Reports reserved modes, inconsistent ownership or overflow.
+pub fn advance(cpu: &mut Cpu, bus: &mut impl MainBus, limit: u64) -> Result<Stop, Fault> {
+    if bus.mcu().unit.active() {
+        return dma::step(cpu, bus, limit);
+    }
+    // A board-side strobe at a previous bound must precede issue. A
+    // CPU strobe in this transition must precede the following commit.
+    cpu.set_gear(bus.mcu().gear);
+    let result = cpu.advance(bus, limit);
+    let mcu = bus.mcu();
+    if result == Stop::Boundary && mcu.gated {
+        mcu.advance_to(cpu.time());
+    }
+    cpu.set_gear(mcu.gear);
+    if matches!(
+        result,
+        Stop::Retired | Stop::Standby | Stop::Element | Stop::Boundary
+    ) {
+        if cpu.accepted().dma {
+            mcu.start_dma(cpu)?;
+        } else if result == Stop::Retired && cpu.halted() && mcu.gated_halt() {
+            mcu.gate(cpu)?;
+        }
+    }
+    Ok(result)
+}
+
+impl Stateful for Mcu {
+    type Scalars = Self;
+    type Config = ();
+    const CHUNK: [u8; 4] = *b"NMCU";
+    const VERSION: u16 = 1;
+    fn config(&self) -> &() {
+        &()
+    }
+    fn save_scalars(&self, out: &mut Self) {
+        *out = *self;
+    }
+    fn load_scalars(&mut self, src: &Self) {
+        *self = *src;
+    }
+    fn validate(s: &Self, (): &()) -> Result<(), StateError> {
+        if !s.irq.valid()
+            || s.gear > 7
+            || s.elapsed >= s.period()
+            || !s.unit.valid()
+            || s.gated && (s.unit.active() || !matches!(s.wdmod & 0x0c, 4 | 8))
+            || s.restart != 0
+                && (!s.gated || s.restart <= s.now || s.restart <= s.warm_until || s.wake_id == 0)
+        {
+            return Err(StateError::InvalidScalar);
+        }
+        Ok(())
+    }
+    fn blocks<F: FnMut(&MemBlock)>(&self, _: F) {}
+    fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, _: F) {}
+}

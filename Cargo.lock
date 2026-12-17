@@ -3165,6 +3165,7 @@ dependencies = [
  "top-state",
  "top-svp",
  "top-time",
+ "top-tlcs900",
  "top-vdp",
  "top-ym2413",
  "top-z80",

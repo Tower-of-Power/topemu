@@ -1,4 +1,4 @@
-behaviour_rev 3
+behaviour_rev 4
 Adc 1 Normal
 Add 1 Normal
 And 1 Normal

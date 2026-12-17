@@ -111,6 +111,9 @@ impl Bus for Memory {
         self.retry = 0;
         Some(self.effect(r))
     }
+    fn int0_wake(&self, _: u64) -> bool {
+        self.offer.vector == 0x28
+    }
     fn sample(&mut self, edge: u64) -> Offer {
         self.samples.push(edge);
         self.offer
@@ -135,7 +138,7 @@ fn step(cpu: &mut Cpu, bus: &mut Memory) -> Stop {
 }
 #[test]
 fn layout_and_continuation() {
-    let row = format!("54394820 2 {:016x}", layout::<CpuImage<Scalars>>());
+    let row = format!("54394820 3 {:016x}", layout::<CpuImage<Scalars>>());
     assert!(
         include_str!("../../../schema.lock")
             .lines()

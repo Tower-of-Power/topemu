@@ -22,7 +22,8 @@ pub(crate) enum Op {
     Halt,
 }
 
-pub(crate) fn beat(address: u32, remaining: u8, wide: bool) -> (u8, u8) {
+#[must_use]
+pub fn beat(address: u32, remaining: u8, wide: bool) -> (u8, u8) {
     match (wide, address & 1, remaining) {
         (true, 0, 2..) => (2, 3),
         (true, 1, _) => (1, 2),

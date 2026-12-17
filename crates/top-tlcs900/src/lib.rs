@@ -539,6 +539,7 @@ pub use engine::*;
 pub use state::*;
 use tables::Act;
 use timing::Op;
+pub use timing::beat;
 
 const MASK: u32 = 0xff_ffff;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

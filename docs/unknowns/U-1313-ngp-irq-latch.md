@@ -16,5 +16,5 @@ levels. Neither settles the physical reassertion delay.
 ISR, clear while the source remains asserted and sample again before and after
 disarming. Repeat in edge mode and vary programmed priority.
 
-**Current implementation choice.** Spec only. Single-source (ares) [2], keep a held
+**Current implementation choice.** Single-source (ares) [2], keep a held
 level pending at acceptance, honor explicit clear and return zero for level fields.

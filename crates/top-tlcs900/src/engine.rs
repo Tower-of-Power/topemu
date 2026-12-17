@@ -31,6 +31,10 @@ pub trait Bus {
     fn int0_wake(&self, _edge: u64) -> bool {
         false
     }
+    /// IDLE and STOP defer even a pending DMA match until restart.
+    fn gated_halt(&self) -> bool {
+        false
+    }
     /// Resolve and acknowledge this occurrence once, before the first
     /// vector beat. A withdrawn request maps to $28 (U-1301).
     fn acknowledge(&mut self, selected: Offer, _tick: u64) -> u8 {
@@ -103,14 +107,33 @@ impl Cpu {
     /// No CPU starts or polls while the composition owns the DMA unit.
     /// Return its last effect tick on the same divider grid.
     pub fn dma_complete(&mut self, end: u64) -> bool {
-        let s = &mut self.0;
+        self.finish_dma(end, self.gear())
+    }
+
+    /// Commit the MCU's selected LDC tuple and any staged gear at the
+    /// last effect. The next poll uses the new divider, even in HALT RUN.
+    pub fn commit_dma(&mut self, end: u64, gear: u8, channel: usize, regs: super::Dma) -> bool {
+        if channel >= 4 || !self.finish_dma(end, gear) {
+            return false;
+        }
+        self.0.regs.dma[channel] = regs;
+        true
+    }
+
+    fn finish_dma(&mut self, end: u64, gear: u8) -> bool {
+        let s = &self.0;
         if s.boundary != Boundary::Dma || end <= s.time || (end - s.anchor) % period(s.gear) != 0 {
             return false;
         }
-        let Some(edge) = s.next_edge(end, s.halted) else {
-            return false;
+        let next = if gear & 7 == s.gear {
+            s.next_edge(end, s.halted)
+        } else {
+            end.checked_add(period(gear) << u8::from(s.halted))
         };
-        s.time = end;
+        let Some(edge) = next else { return false };
+        self.0.time = end;
+        self.set_gear(gear);
+        let s = &mut self.0;
         s.resume_at = edge;
         s.boundary = Boundary::AfterDma;
         s.accepted = Offer::NONE;
@@ -608,7 +631,7 @@ impl Scalars {
     fn execute(&mut self, bus: &mut impl Bus) -> Stop {
         let d = &self.decode;
         let Some(&op) = d.program().get(usize::from(d.step)) else {
-            return self.retire();
+            return self.retire(self.halted && d.entry == 0 && bus.gated_halt());
         };
         match op {
             Op::Window(n) => self.window(bus, n),
@@ -702,17 +725,22 @@ impl Scalars {
         if eligible {
             self.accepted = core::mem::replace(&mut self.candidate, Offer::NONE);
             if offer.dma {
+                // DMA itself cannot release HALT RUN. The independent
+                // INT0 wake input still can (MCU §14).
+                if self.int0 {
+                    self.halted = false;
+                }
                 self.boundary = Boundary::Dma;
                 return false;
             }
         }
-        if eligible || self.int0 || (!offer.dma && offer.vector == 0x28) {
+        if eligible || self.int0 {
             self.halted = false;
         }
         eligible
     }
 
-    fn retire(&mut self) -> Stop {
+    fn retire(&mut self, gated: bool) -> Stop {
         self.apply();
         let d = &self.decode;
         let i = d.instruction();
@@ -722,7 +750,7 @@ impl Scalars {
         if usize::from(d.step) < d.program().len() {
             return Stop::Progress;
         }
-        let defer = entry || i.is_some_and(|i| i.form.act == Act::Swi);
+        let defer = gated || entry || i.is_some_and(|i| i.form.act == Act::Swi);
         let interrupt = self.accept(defer);
         if interrupt && repeat {
             self.redirect(self.decode.start);

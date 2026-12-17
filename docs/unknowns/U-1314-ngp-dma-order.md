@@ -21,8 +21,15 @@ another. Log both in each completion handler. Repeat with DI. In each HALT
 mode trigger two HBlank transfers, mask and unmask INTTC in separate runs,
 and trace writes and opcode fetches before an independent NMI wake.
 
-**Current implementation choice.** Spec only. Follow [1] for channel priority,
+**Current implementation choice.** Follow [1] for channel priority,
 masking and exclusion of DMA start as a wake source. Use single-source (ares)
 [2] for re-arbitration before the next opcode. Provisionally transfer in RUN
 without leaving HALT, then wake only for a serviceable completion or independent
 wake source. In IDLE and STOP neither transfer nor wake on DMA or INTTC.
+
+**Gear during DMA.** Does a write to `$80` reprice later beats of the
+same unit? MCU1 latches the byte at its strobe and defers the CPU divider
+change to the last effect of the unit. This keeps the original divider
+through every split beat and gives the post-unit poll the new phase.
+Compare the final two strobes and first following fetch of a long transfer
+to `$80` at two different gear settings on hardware.
