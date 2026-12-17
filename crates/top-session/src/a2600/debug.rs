@@ -14,11 +14,11 @@ use top_core::{
     av::{FieldPrefix, FieldWriter, FrameSink, PixelCode, Span},
 };
 use top_host_api::{
-    AddressSpace, AudioSink, BeamPosition, DebugCpu, DebugError, DeviceFault, Diagnostic,
-    FreezeEntry, LastWriter, ListingLine, Location, MemorySearchPage, MemorySearchRefinement,
-    MemorySearchRequest, MemorySearchRevision, MemorySearchSummary, PcmBatch, Probe, Register,
-    RegisterPoke, Rule, RuleHit, RuleId, RuleStatus, RunControl, RunOutcome, SourceId, StepUnit,
-    StopReason, Time, TranscriptView,
+    A2600Debug, AddressSpace, AudioSink, BeamPosition, DebugCpu, DebugError, DeviceFault,
+    Diagnostic, FreezeEntry, LastWriter, ListingLine, Location, MemorySearchPage,
+    MemorySearchRefinement, MemorySearchRequest, MemorySearchRevision, MemorySearchSummary,
+    PcmBatch, Probe, Register, RegisterPoke, Rule, RuleHit, RuleId, RuleStatus, RunControl,
+    RunOutcome, SourceId, StepUnit, StopReason, Time, TranscriptView,
 };
 use top_probe::mos6502;
 
@@ -308,6 +308,11 @@ impl Probe for A2600Session {
             clock: timing.position(),
             held: timing.held(),
         })
+    }
+
+    fn a2600_view(&self) -> Result<A2600Debug, DebugError> {
+        self.admit()?;
+        Ok(super::chips::capture(&self.system))
     }
 
     fn memory_len(&self, space: AddressSpace) -> Option<u64> {

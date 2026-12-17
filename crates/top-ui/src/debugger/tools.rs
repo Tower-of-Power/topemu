@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Sample just the selected debugger tool, on the core thread.
+mod a2600;
 mod inspection;
 mod profile;
 mod search;
 use super::{Command, Debugger, View, hardware::Hardware};
 use egui::Ui;
 use top_host_api::{
-    AddressSpace, BusIrqView, CdlFlags, CdlSummary, DebugCpu, DmaFifoView, FreezeEntry,
-    MdAudioDebug, Probe, TraceLogView, TranscriptView, VdpRasterView, WorkspaceCommand as Action,
+    A2600Debug, AddressSpace, BusIrqView, CdlFlags, CdlSummary, DebugCpu, DebugError, DmaFifoView,
+    FreezeEntry, MdAudioDebug, Probe, TraceLogView, TranscriptView, VdpRasterView,
+    WorkspaceCommand as Action,
 };
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,6 +26,11 @@ pub(super) enum Panel {
     Profile,
     Audio,
     Gdb,
+    /// The Atari 2600 chip pages, one snapshot of both chips.
+    Objects,
+    Collisions,
+    Sound,
+    Riot,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -45,6 +52,7 @@ pub(super) enum Data {
     Profile(Option<Box<top_host_api::MdProfilerView>>),
     Audio(Option<Box<MdAudioDebug>>),
     Gdb,
+    A2600(Result<Box<A2600Debug>, DebugError>),
 }
 
 /// The panels a session offers. The Mega Drive family has all of them. Another machine
@@ -70,11 +78,24 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
     if probe.mutation_transcript().is_some() {
         panels.extend([Panel::Edits, Panel::Search]);
     }
+    if !matches!(probe.a2600_view(), Err(DebugError::Unsupported)) {
+        panels.extend([Panel::Objects, Panel::Collisions, Panel::Sound, Panel::Riot]);
+    }
     panels
 }
 
 impl Request {
     pub(super) fn capture(self, probe: &dyn Probe) -> Option<Data> {
+        // The Atari 2600 chip pages read one snapshot of both chips.
+        if matches!(
+            self.panel,
+            Panel::Objects | Panel::Collisions | Panel::Sound | Panel::Riot
+        ) {
+            return match probe.a2600_view() {
+                Err(DebugError::Unsupported) => None,
+                view => Some(Data::A2600(view.map(Box::new))),
+            };
+        }
         if probe.dma_fifo_tracking().is_none() && !panels(probe).contains(&self.panel) {
             return None;
         }
@@ -103,6 +124,7 @@ impl Request {
             Panel::Profile => Data::Profile(probe.md_profiler_view().ok().map(Box::new)),
             Panel::Audio => Data::Audio(probe.md_audio_view().ok().map(Box::new)),
             Panel::Gdb => Data::Gdb,
+            Panel::Objects | Panel::Collisions | Panel::Sound | Panel::Riot => return None,
         })
     }
 }
@@ -166,6 +188,10 @@ impl Tools {
                 (Panel::Dma, "DMA / FIFO"),
                 (Panel::Bus, "Bus / IRQ"),
                 (Panel::Raster, "Raster"),
+                (Panel::Objects, "TIA objects"),
+                (Panel::Collisions, "Collisions"),
+                (Panel::Sound, "TIA sound"),
+                (Panel::Riot, "RIOT"),
                 (Panel::Audio, "Audio"),
                 (Panel::Profile, "Profiler"),
                 (Panel::Gdb, "GDB"),
@@ -233,6 +259,21 @@ impl Tools {
                 self.inspection.cdl(ui, probe, summary, page.as_ref())
             }
             (Panel::Gdb, Data::Gdb) => return self.gdb_panel(ui),
+            (panel, Data::A2600(view)) => {
+                match view {
+                    Ok(view) => match panel {
+                        Panel::Objects => a2600::objects(ui, view),
+                        Panel::Collisions => a2600::collisions(ui, view),
+                        Panel::Sound => a2600::sound(ui, view),
+                        Panel::Riot => a2600::riot(ui, view),
+                        _ => {}
+                    },
+                    Err(_) => {
+                        ui.label("The chips are unavailable while an integrity claim is held.");
+                    }
+                }
+                None
+            }
             _ => {
                 ui.label("Reading session…");
                 None
