@@ -1440,6 +1440,10 @@ impl CoreSession for A2600Session {
         None
     }
 
+    fn take_guest_diagnostics(&mut self) -> Vec<top_host_api::guest::GuestDiagnostic> {
+        self.debug.faults.take()
+    }
+
     fn push_event(&mut self, ev: HostEvent) -> Result<(), EventError> {
         if let HostEventKind::Option { key, value } = &ev.kind {
             return self.live_option(key, value);
