@@ -261,11 +261,26 @@ struct Board {
     retry: u8,
     #[id(6)]
     wait_release: u64,
+    /// Unspecified-byte mask the board returns for reads at `$4000`.
+    #[id(7)]
+    unspecified: u8,
 }
 #[derive(Clone, Default)]
 struct Port {
     b: Board,
     log: Vec<Event>,
+    /// A source request stamped with its own tick. A poll at edge t sees
+    /// it only when stamped strictly before t, as the board's pre-change
+    /// sample does. A stamp at t lands right after that poll.
+    inject: Option<(u64, Source)>,
+}
+impl Port {
+    fn release(&mut self, due: impl Fn(u64) -> bool) {
+        if let Some((_, source)) = self.inject.filter(|&(at, _)| due(at)) {
+            self.inject = None;
+            self.b.m.request(source);
+        }
+    }
 }
 impl MainBus for Port {
     fn mcu(&mut self) -> &mut Mcu {
@@ -347,12 +362,18 @@ impl Bus for Port {
         }
         Some(Data {
             value: u16::from_le_bytes(bytes),
-            unspecified: 0,
+            unspecified: if !r.write && r.address == 0x4000 {
+                self.b.unspecified
+            } else {
+                0
+            },
         })
     }
     fn sample(&mut self, t: u64) -> Offer {
+        self.release(|at| at < t);
         let o = self.b.m.sample();
         self.log.push(Event::Poll(t, o));
+        self.release(|at| at == t);
         o
     }
     fn int0_wake(&self, _: u64) -> bool {
@@ -764,13 +785,33 @@ fn gear_strobe_and_halt_run_dma_at_off_grid_rise() {
         let mut r = compare(&r, 485);
         assert_eq!((r.cpu.anchor(), r.cpu.time(), r.cpu.gear()), (100, 484, 4));
         assert!(r.cpu.halted());
-        if t >= 612 {
-            r.at(t + 1, Stop::Standby);
-        }
-        r.m().request(Source::T0);
-        r.at(741, Stop::Standby);
+        // The request carries its own tick, so each case differs from its
+        // neighbour: t-1 precedes the poll at 612, t coincides with it and
+        // t+1 follows it.
+        r.port.inject = Some((t, Source::T0));
+        let r = compare(&r, 741);
+        assert_eq!(r.port.inject, None);
+        let polls: Vec<_> = r
+            .port
+            .log
+            .iter()
+            .filter_map(|e| match e {
+                Event::Poll(at, o) if (612..=740).contains(at) => Some((*at, o.dma)),
+                _ => None,
+            })
+            .collect();
+        // Only the t-1 request is seen by the first rising CLK. The other
+        // two wait for the next one, and a started unit ends the polling.
+        let expected: &[(u64, bool)] = if t == 611 {
+            &[(612, true)]
+        } else {
+            &[(612, false), (740, true)]
+        };
+        assert_eq!(polls, expected);
+        assert!(r.port.b.m.dma_active() && r.cpu.halted());
+        // The unit starts at the poll that accepts it, then the CPU waits
+        // out the setup states with no further poll.
         assert_eq!(r.cpu.time(), if t == 611 { 612 } else { 740 });
-        assert!(r.m().dma_active() && r.cpu.halted());
     }
 }
 #[test]
@@ -1012,6 +1053,13 @@ fn reserved_modes_and_corrupt_state_are_rejected() {
         },
         Err(Fault::ReservedDma(3))
     );
+    // The fault is terminal: the CPU holds the accepted offer while the
+    // MCU has no unit, a pair that cannot be restored as a healthy state.
+    assert!(r.cpu.accepted().dma && !r.m().dma_active());
+    assert_eq!(
+        r.port.b.m.validate_cpu(&r.cpu),
+        Err(StateError::InvalidScalar)
+    );
     let mut r = Rig::new(&[0; 4], 6, channel(0, 1));
     r.trigger();
     assert_eq!(
@@ -1022,6 +1070,43 @@ fn reserved_modes_and_corrupt_state_are_rejected() {
     assert_eq!(Mcu::validate(r.m(), &()), Err(StateError::InvalidScalar));
 }
 
+#[test]
+fn unspecified_dma_read_stops_once_and_never_repeats_the_read() {
+    for mask in [1, 2, 3] {
+        let mut r = Rig::new(&[0; 4], 6, channel(1, 1));
+        r.port.b.unspecified = mask;
+        r.port.b.scroll = 0xff;
+        r.port.b.ram[..2].copy_from_slice(&[0x34, 0x12]);
+        r.trigger();
+        let stop = loop {
+            match advance(&mut r.cpu, &mut r.port, 1_000_000) {
+                Ok(Stop::Progress | Stop::Pending) => {}
+                other => break other,
+            }
+        };
+        assert_eq!(stop, Ok(Stop::Unspecified));
+        let reads = |r: &Rig| {
+            r.port
+                .log
+                .iter()
+                .filter(|e| matches!(e, Event::Effect(q, _) if !q.write && q.address == 0x4000))
+                .count()
+        };
+        assert_eq!(reads(&r), 1);
+        // Even if a board resumed, the unit is consistent, does not run
+        // the finished beat again, and keeps only the specified bytes.
+        assert!(r.m().dma_active());
+        assert!(r.m().unit.valid());
+        r.reload();
+        r.finish_unit();
+        assert_eq!(reads(&r), 1);
+        let kept = u16::from_le_bytes([
+            if mask & 1 == 0 { 0x34 } else { 0 },
+            if mask & 2 == 0 { 0x12 } else { 0 },
+        ]);
+        assert_eq!(r.port.b.scroll, kept.to_le_bytes()[0]);
+    }
+}
 #[test]
 fn masked_int0_has_a_wake_path_even_with_dma() {
     let mut r = Rig::new(&[5, 0, 0, 0], 6, channel(0, 1));
@@ -1069,14 +1154,30 @@ fn wait_release_against_hold_sample_and_gear_before_start() {
         assert_eq!(r.cpu.time(), end);
         assert_eq!(r.port.b.scroll, 4);
     }
+    // The strobe lands before, on and after the edge that ends the span
+    // already charged at the old rate (retires at tick 8).
     for strobe in [7, 8, 9] {
         let mut r = Rig::new(&[0; 4], 6, channel(0, 1));
-        r.at(9, Stop::Retired);
-        // Shift a synthetic external gear change around the next span.
-        if strobe > 8 {
-            r.at(10, Stop::Bound);
+        match strobe {
+            // Still inside the span: the CPU has not retired yet.
+            7 => {
+                r.at(8, Stop::Bound);
+                assert!(r.cpu.time() < 8);
+                r.m().write(0x80, 4);
+                r.at(9, Stop::Retired);
+            }
+            // On the retiring edge: the span just ended, no new one began.
+            8 => {
+                r.at(9, Stop::Retired);
+                r.m().write(0x80, 4);
+            }
+            // After the next span started at the old rate.
+            _ => {
+                r.at(9, Stop::Retired);
+                r.at(10, Stop::Bound);
+                r.m().write(0x80, 4);
+            }
         }
-        r.m().write(0x80, 4);
         let end = if strobe > 8 { 16 } else { 136 };
         r.at(end + 1, Stop::Retired);
         assert_eq!(r.cpu.time(), end);
