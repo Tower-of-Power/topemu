@@ -400,6 +400,8 @@ pub trait Exec {
     const NGP_TRACE: bool = false;
     #[doc(hidden)]
     fn ngp_instruction_byte(&mut self, _: crate::ngp::InstructionByte<'_>) {}
+    #[doc(hidden)]
+    fn ngp_sound_event(&mut self, _: crate::ngp::SoundEvent) {}
     /// Offer each element boundary of a TLCS-900/H block repeat to `ngp_iteration`. Off, the
     /// engine never reaches the hook, so an unobserved run keeps its cost.
     const NGP_ITERATIONS: bool = false;
@@ -479,6 +481,9 @@ impl<'a, X: Exec> Exec for SingleStep<'a, X> {
     }
     fn ngp_instruction_byte(&mut self, byte: crate::ngp::InstructionByte<'_>) {
         self.0.ngp_instruction_byte(byte);
+    }
+    fn ngp_sound_event(&mut self, event: crate::ngp::SoundEvent) {
+        self.0.ngp_sound_event(event);
     }
     fn ngp_iterations(&self) -> bool {
         self.0.ngp_iterations()

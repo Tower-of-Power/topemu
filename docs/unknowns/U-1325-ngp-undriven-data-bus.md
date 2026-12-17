@@ -19,3 +19,7 @@ Read holes, the second flash aperture on a one-chip cartridge, and a fitted eras
 ## Current implementation choice
 
 Read $00 on absent/unconnected targets and charge the selected bus access.
+
+## Debugger interaction
+
+The sound CPU's map has the same holes. Its debugger view answers `Unavailable` to a peek of an address with no storage (everything outside the shared RAM and the mailbox latch), and its listing and instruction-start bytes read those addresses as $00, as the core's bus does. Neither claims a value for the hardware. A capture that settles the undriven level of the sound-CPU bus also settles what a listing of code placed there should show. This extends U-1325 for #1079 because the U-1300..U-1359 range has no free number.

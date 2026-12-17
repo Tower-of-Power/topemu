@@ -11,6 +11,25 @@ use crate::{listing::Cpu, symbols::Symbols};
 use alloc::vec::Vec;
 pub use context::{CapturedAddress, CapturedStorage, Context, CpuRegisters, EventOperands};
 
+/// A Z80 register name of the condition language, for a debugger facet that evaluates
+/// conditions against its own machine state instead of an MD observation.
+#[derive(Clone, Copy, Debug)]
+pub struct Z80Register(register::Sound);
+
+impl Z80Register {
+    /// The register for the part of a name after `z80.`, in upper case.
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        register::Sound::parse(name).map(Self)
+    }
+
+    /// The register's value in a sample taken at an instruction start.
+    #[must_use]
+    pub fn read(self, sample: &top_core::observe::Z80Sample) -> i64 {
+        self.0.read(sample)
+    }
+}
+
 pub const MAX_SOURCE_BYTES: usize = 4096;
 pub const MAX_NODES: usize = 128;
 pub const MAX_DEPTH: u8 = 32;
