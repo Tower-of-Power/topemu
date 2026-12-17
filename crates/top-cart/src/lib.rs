@@ -162,6 +162,7 @@ mod mapper;
 mod meganet;
 pub mod megasd;
 mod megasd_v3;
+pub mod neogeo;
 pub mod nes;
 pub mod ngp;
 mod paprium;
