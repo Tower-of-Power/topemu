@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! SYS §§1–5, 12. One main-bus receipt serves the TLCS and its DMA substitute.
-use super::{CAPACITY, Config, Exec, Execution, Input, Mcu, Model, Resource, Rtc, Source, Z80};
+use super::{
+    Audio, CAPACITY, Config, Exec, Execution, Input, Mcu, Model, Resource, Rtc, Source, Z80,
+};
 use top_bus::{
     Apply, Class, CycleKind, CycleStatus, ProbeEvent, Reservation, Size, SourceId, Transaction,
 };
@@ -176,10 +178,6 @@ pub struct Board {
     pub(super) retry: u64,
     #[id(12)]
     pub(super) shared_until: u64,
-    #[id(14)]
-    pub(super) audio: [u8; 4],
-    #[id(15)]
-    pub(super) psg: bool,
     /// Early M1 data edge. The RAM grant remains occupied through M1 end.
     #[id(16)]
     pub(super) shared_m1_tail: Option<u64>,
@@ -221,8 +219,6 @@ impl Board {
             retry: 0,
             shared_until: 0,
             kge: Kge::new(),
-            audio: [0; 4],
-            psg: false,
             shared_m1_tail: None,
         }
     }
@@ -289,6 +285,7 @@ pub(super) struct MainPort<'a, 'e, X: Exec> {
     pub prior: Mcu,
     pub data: Data,
     pub sound: &'a mut Z80,
+    pub audio: &'a mut Audio,
 }
 
 impl<X: Exec> MainPort<'_, '_, X> {
@@ -298,11 +295,10 @@ impl<X: Exec> MainPort<'_, '_, X> {
             0x3c..=0x3f | 0x5c..=0x5f | 0x68..=0x6c => b.selects.write(a.to_le_bytes()[0], v),
             0..=0x80 => self.mcu.write(a.to_le_bytes()[0], v),
             0x90..=0x97 => self.rtc.write(a.to_le_bytes()[0], v),
-            0xa0..=0xa3 => b.audio[a as usize - 0xa0] = v,
+            0xa0..=0xa3 | 0xb8 => self.audio.main_write(a, v, at),
             0xb2 => b.io[0] = v & 1,
             0xb3 => b.io[1] = v & 4,
             0xb4..=0xb7 => b.io[a as usize - 0xb2] = v,
-            0xb8 if matches!(v, 0x55 | 0xaa) => b.psg = v == 0x55,
             0xb9 => b.gate(self.mcu, self.sound, v, at),
             0xba => b.strobe(self.sound),
             0xbc => b.mailbox = v,

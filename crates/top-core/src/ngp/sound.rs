@@ -86,13 +86,13 @@ impl Machine {
             _ => 0,
         }
     }
-    fn sound_write(&mut self, r: CycleReq) {
+    fn sound_write(&mut self, r: CycleReq, at: u64) {
         let v = r.data.to_le_bytes()[0];
         match (r.kind, r.addr) {
             (CycleKind::Write, 0..=0xfff) => {
                 assert!(self.memory.shared.write(r.addr as usize, &[v]));
             }
-            (CycleKind::Write, 0x4000..=0x4001) => self.board.audio[r.addr as usize & 1] = v,
+            (CycleKind::Write, 0x4000..=0x4001) => self.audio.sound_write(r.addr, v, at),
             (CycleKind::Write, 0x8000) => self.board.mailbox = v,
             (CycleKind::Write, 0xc000) => self.mcu.pin(Source::Int5, true),
             (CycleKind::IoWrite, port) if port & 255 == 255 => {
@@ -114,7 +114,7 @@ impl Machine {
             if req.kind == CycleKind::Fetch && shared(&req) {
                 self.board.shared_m1_tail = Some(at);
             }
-            self.sound_write(req);
+            self.sound_write(req, at);
             self.board.sound.mark_sample_taken();
             assert!(self.board.sound.apply_effect(data.into(), CycleStatus::Ok));
             exec.apply(
