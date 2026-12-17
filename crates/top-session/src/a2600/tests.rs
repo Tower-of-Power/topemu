@@ -2187,3 +2187,317 @@ mod edits {
         );
     }
 }
+
+/// Trace, Code/Data Logger and profiler (`docs/debug-workspace.md`).
+mod collectors {
+    use super::*;
+    use crate::debug::a2600::{RAM, ROM};
+    use top_core::a2600::Scheme;
+    use top_host_api::{
+        CdlConfig, CdlFlags, ProfileAddress, TraceConfig, TraceCpuMask, TraceRegisters,
+    };
+
+    fn trace_config(registers: bool) -> TraceConfig {
+        TraceConfig {
+            capacity: 64,
+            cpus: TraceCpuMask::M6507,
+            capture_registers: registers,
+        }
+    }
+
+    fn cdl_config() -> CdlConfig {
+        CdlConfig {
+            cpus: TraceCpuMask::M6507,
+        }
+    }
+
+    /// `caller()` stopped before its `JMP $F008`, the first instruction after the return.
+    fn at_loop(session: &mut A2600Session) {
+        session.set_rule(execute(0xf008)).unwrap();
+        go(session);
+    }
+
+    fn flags(session: &A2600Session, space: AddressSpace, offset: u64) -> CdlFlags {
+        session.cdl_read(space, offset, 1).unwrap()[0]
+    }
+
+    /// Two 4 KiB banks. Each starts with `LDA $1FF9` (select bank 1) and `JMP $F010`.
+    /// Bank 1 has `NOP` and a `JMP` to itself at `$F010`, bank 0 has `JAM`.
+    fn banked() -> A2600Session {
+        let mut image = vec![0xea_u8; 8192];
+        for bank in 0..2 {
+            let base = bank * 4096;
+            image[base..base + 6].copy_from_slice(&[0xad, 0xf9, 0x1f, 0x4c, 0x10, 0xf0]);
+            image[base + 0xffc..base + 0xffe].copy_from_slice(&0xf000_u16.to_le_bytes());
+        }
+        image[0x10] = 0x02;
+        image[0x1010..0x1014].copy_from_slice(&[0xea, 0x4c, 0x10, 0xf0]);
+        let config = Config {
+            scheme: Scheme::F8,
+            ..Config::default()
+        };
+        let settings = A2600Settings {
+            config,
+            ..settings()
+        };
+        A2600Session::new(settings, image.into(), None, INSTANCE).unwrap()
+    }
+
+    #[test]
+    fn a_trace_keeps_each_instruction_once_with_its_bytes_and_registers() {
+        let mut session = boot(caller());
+        assert_eq!(session.trace_cpus(), TraceCpuMask::M6507);
+        assert_eq!(
+            session.default_trace_config().unwrap().cpus,
+            TraceCpuMask::M6507
+        );
+        session.set_trace_logging(Some(trace_config(true))).unwrap();
+        assert_eq!(session.trace_config(), Some(trace_config(true)));
+        assert!(session.armed());
+        at_loop(&mut session);
+        let view = session.trace_log().unwrap();
+        // The stop replays the pass up to its cut, which must record nothing twice.
+        let pcs: Vec<_> = view.entries.iter().map(|e| e.pc).collect();
+        assert_eq!(
+            pcs,
+            [
+                0xf000, 0xf001, 0xf002, 0xf004, 0xf005, 0xf020, 0xf022, 0xf024, 0xf026
+            ]
+        );
+        assert_eq!(view.total_recorded, 9);
+        assert!(view.entries.iter().all(|e| e.source == CPU));
+        let seqs: Vec<_> = view.entries.iter().map(|e| e.seq).collect();
+        assert_eq!(seqs, (0..9).collect::<Vec<_>>());
+        assert!(
+            view.entries
+                .windows(2)
+                .all(|w| w[0].cut.edge < w[1].cut.edge)
+        );
+        let at = |pc| view.entries.iter().find(|e| e.pc == pc).unwrap();
+        assert_eq!(at(0xf005).instruction_bytes(), [0x20, 0x20, 0xf0]);
+        assert_eq!(at(0xf004).instruction_bytes(), [0x9a]);
+        // The registers an instruction sees: `TXS` after `LDX #$FF`, `LDA $80` after the
+        // subroutine stored the 5 and the call pushed the return address.
+        let Some(TraceRegisters::Mos6502 { x, .. }) = at(0xf004).registers else {
+            panic!("registers were asked for");
+        };
+        assert_eq!(x, 0xff);
+        let Some(TraceRegisters::Mos6502 { a, s, .. }) = at(0xf024).registers else {
+            panic!("registers were asked for");
+        };
+        assert_eq!((a, s), (5, 0xfd));
+    }
+
+    #[test]
+    fn a_trace_without_registers_and_the_ring_bound() {
+        let mut session = boot(caller());
+        let mut config = trace_config(false);
+        config.capacity = 4;
+        session.set_trace_logging(Some(config)).unwrap();
+        at_loop(&mut session);
+        let view = session.trace_log().unwrap();
+        assert_eq!(view.entries.len(), 4);
+        assert_eq!((view.total_recorded, view.dropped), (9, 5));
+        assert!(view.entries.iter().all(|e| e.registers.is_none()));
+        assert_eq!(view.entries[3].pc, 0xf026);
+        let epoch = view.epoch;
+        session.clear_trace_log().unwrap();
+        let view = session.trace_log().unwrap();
+        assert!(view.entries.is_empty());
+        assert_ne!(view.epoch, epoch);
+        // Only the 6507 can be traced, and a bad capacity is refused.
+        let mut other = trace_config(false);
+        other.cpus = TraceCpuMask::BOTH;
+        assert_eq!(
+            session.set_trace_logging(Some(other)),
+            Err(DebugError::InvalidTarget)
+        );
+        other = trace_config(false);
+        other.capacity = 0;
+        assert_eq!(
+            session.set_trace_logging(Some(other)),
+            Err(DebugError::InvalidTarget)
+        );
+        session.set_trace_logging(None).unwrap();
+        assert_eq!(session.trace_config(), None);
+        assert!(session.trace_log().unwrap().config.is_none());
+        assert_eq!(session.clear_trace_log(), Err(DebugError::Unavailable));
+    }
+
+    #[test]
+    fn the_logger_classifies_code_operands_and_data_per_storage_byte() {
+        let mut session = boot(caller());
+        assert_eq!(session.cdl_config(), None);
+        assert!(session.cdl_summary().unwrap().config.is_none());
+        assert_eq!(
+            session.set_cdl_logging(Some(CdlConfig {
+                cpus: TraceCpuMask::BOTH
+            })),
+            Err(DebugError::InvalidTarget)
+        );
+        session.set_cdl_logging(Some(cdl_config())).unwrap();
+        assert_eq!(session.cdl_config(), Some(cdl_config()));
+        at_loop(&mut session);
+        let code = |offset| flags(&session, ROM, offset);
+        assert_eq!(code(0x000), CdlFlags::CODE);
+        assert_eq!(code(0x003), CdlFlags::OPERAND);
+        assert_eq!(code(0x005), CdlFlags::CODE);
+        assert_eq!(code(0x006), CdlFlags::OPERAND);
+        assert_eq!(code(0x020), CdlFlags::CODE);
+        assert_eq!(code(0x023), CdlFlags::OPERAND);
+        assert_eq!(code(0x026), CdlFlags::CODE);
+        // The `JMP` at `$F008` has started, but its bytes have not been fetched.
+        assert_eq!(code(0x008), CdlFlags::NONE);
+        // The reset vector is data the CPU read.
+        assert!(code(0xffc).contains(CdlFlags::DATA_READ));
+        // `STA $80` and `LDA $80`, and the stack the call pushed and the return pulled.
+        let ram = |offset| flags(&session, RAM, offset);
+        assert_eq!(ram(0), CdlFlags::DATA_WRITE | CdlFlags::DATA_READ);
+        assert_eq!(ram(0x7f), CdlFlags::DATA_WRITE | CdlFlags::DATA_READ);
+        let summary = session.cdl_summary().unwrap();
+        let rom = summary.spaces.iter().find(|s| s.space == ROM).unwrap();
+        assert_eq!((rom.code_bytes, rom.operand_bytes), (9, 6));
+        assert!(summary.spaces.iter().all(|s| s.space != CART_RAM_SPACE));
+        assert_eq!(summary.ram_code_writes, 0);
+        assert_eq!(
+            session.cdl_read(ROM, 0x1000, 1),
+            Err(DebugError::InvalidTarget)
+        );
+        let epoch = summary.epoch;
+        session.clear_cdl().unwrap();
+        assert_eq!(flags(&session, ROM, 0), CdlFlags::NONE);
+        assert_ne!(session.cdl_summary().unwrap().epoch, epoch);
+        session.set_cdl_logging(None).unwrap();
+        assert_eq!(session.cdl_read(ROM, 0, 1), Err(DebugError::Unavailable));
+    }
+
+    const CART_RAM_SPACE: AddressSpace = crate::debug::a2600::CART_RAM;
+
+    #[test]
+    fn coverage_and_profile_follow_the_bank_the_program_ran_in() {
+        let mut session = banked();
+        session.set_cdl_logging(Some(cdl_config())).unwrap();
+        session.set_a2600_profiler(true).unwrap();
+        session.set_rule(execute(0xf011)).unwrap();
+        go(&mut session);
+        // `$F010` in bank 1 is image offset `$1010`. Bank 0 never ran there.
+        assert_eq!(flags(&session, ROM, 0x1010), CdlFlags::CODE);
+        assert_eq!(flags(&session, ROM, 0x0010), CdlFlags::NONE);
+        // The `JMP $F010` at `$F003` ran from bank 1. The `NOP` after it has not been
+        // staged, because its cost waits for the next opcode fetch.
+        let view = session.a2600_profiler_view().unwrap();
+        let jump = ProfileAddress {
+            pc: 0xf003,
+            bank: Some(1),
+        };
+        assert!(view.m6507.pcs.iter().any(|row| row.address == jump));
+        assert!(
+            view.m6507
+                .pcs
+                .iter()
+                .all(|row| row.address.pc != 0xf003 || row.address.bank == Some(1))
+        );
+    }
+
+    #[test]
+    fn the_profiler_splits_self_and_inclusive_time_at_a_call() {
+        let mut session = boot(caller());
+        assert_eq!(session.a2600_profiler_enabled(), Some(false));
+        assert_eq!(session.a2600_profiler_view(), Err(DebugError::Unavailable));
+        session.set_a2600_profiler(true).unwrap();
+        assert_eq!(session.a2600_profiler_enabled(), Some(true));
+        at_loop(&mut session);
+        let view = session.a2600_profiler_view().unwrap();
+        let cpu = &view.m6507;
+        let function = |pc| {
+            cpu.functions
+                .iter()
+                .find(|f| f.entry.pc == pc)
+                .unwrap_or_else(|| panic!("no function at {pc:#x}"))
+        };
+        // The return is not staged until the next opcode fetch, so the stop before the
+        // `JMP` leaves the subroutine at its three instructions.
+        let root = function(0xf000);
+        assert_eq!(root.self_cost.executions, 5);
+        assert_eq!(root.self_cost.ticks, 135 * (2 + 2 + 2 + 2 + 6));
+        assert!(root.approximate_self.executions > 0);
+        let routine = function(0xf020);
+        assert_eq!(routine.entries, 1);
+        assert_eq!(routine.self_cost.executions, 3);
+        assert_eq!(routine.self_cost.ticks, 135 * (2 + 3 + 3));
+        assert_eq!(routine.approximate_self.executions, 0);
+        assert_eq!(
+            root.inclusive_cost.ticks,
+            root.self_cost.ticks + routine.self_cost.ticks
+        );
+        assert_eq!(cpu.total.executions, 8);
+        assert_eq!(view.through, Some(session.cut()));
+        let epoch = view.epoch;
+        session.clear_a2600_profiler().unwrap();
+        assert_eq!(
+            session
+                .a2600_profiler_view()
+                .unwrap()
+                .m6507
+                .total
+                .executions,
+            0
+        );
+        assert_ne!(session.a2600_profiler_view().unwrap().epoch, epoch);
+        session.set_a2600_profiler(false).unwrap();
+        assert_eq!(session.clear_a2600_profiler(), Err(DebugError::Unavailable));
+    }
+
+    #[test]
+    fn collectors_leave_the_machine_where_an_uncollected_run_leaves_it() {
+        let mut plain = boot(caller());
+        let mut observed = boot(caller());
+        observed
+            .set_trace_logging(Some(trace_config(true)))
+            .unwrap();
+        observed.set_cdl_logging(Some(cdl_config())).unwrap();
+        observed.set_a2600_profiler(true).unwrap();
+        for _ in 0..2 {
+            assert_eq!(run(&mut plain).hash, run(&mut observed).hash);
+        }
+        // A field is thousands of instructions: the trace keeps the newest, and the
+        // profiler and logger have seen all of them.
+        let view = observed.trace_log().unwrap();
+        assert_eq!(view.entries.len(), 64);
+        assert!(view.total_recorded > 1000);
+        assert!(
+            observed
+                .a2600_profiler_view()
+                .unwrap()
+                .m6507
+                .total
+                .executions
+                > 1000
+        );
+        observed.set_trace_logging(None).unwrap();
+        observed.set_cdl_logging(None).unwrap();
+        observed.set_a2600_profiler(false).unwrap();
+        assert!(!observed.armed());
+        assert_eq!(run(&mut plain).hash, run(&mut observed).hash);
+    }
+
+    #[test]
+    fn an_integrity_claim_drops_every_collector_and_refuses_new_ones() {
+        let mut session = boot(caller());
+        session
+            .set_trace_logging(Some(trace_config(false)))
+            .unwrap();
+        session.set_cdl_logging(Some(cdl_config())).unwrap();
+        session.set_a2600_profiler(true).unwrap();
+        session.set_integrity_mode(true).unwrap();
+        assert_eq!(session.trace_config(), None);
+        assert_eq!(session.cdl_config(), None);
+        assert_eq!(session.a2600_profiler_enabled(), Some(false));
+        assert_eq!(
+            session.set_trace_logging(Some(trace_config(false))),
+            Err(DebugError::Refused)
+        );
+        assert_eq!(session.set_a2600_profiler(true), Err(DebugError::Refused));
+        assert_eq!(session.cdl_summary(), Err(DebugError::Refused));
+    }
+}

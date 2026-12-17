@@ -35,7 +35,9 @@
 //! The session passes every armed run through one non-generic observer,
 //! [`A2600SharedObserver`], so that the scheduler has one more instantiation and no
 //! more. With nothing armed the session runs `Play` as before. The observer holds
-//! rules and the step. It never alters emulation.
+//! rules and the step, and, while they are on, the last-writer journal and the
+//! collectors of [`super::a2600_collect`] (trace, code/data logger, profiler). It never
+//! alters emulation.
 //!
 //! # Unknowns
 //!
