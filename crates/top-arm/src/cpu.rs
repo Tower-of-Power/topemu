@@ -428,6 +428,14 @@ impl Cpu {
         self.refill(bus, target);
     }
 
+    /// Start or redirect execution at `target` in the current instruction set: discard the
+    /// pipeline and refill it (an N fetch then an S fetch, note 2). A host that launches code
+    /// without the reset vector, such as a cartridge board entering a routine, sets the mode
+    /// and `T` bit in `state.cpsr` first and calls this.
+    pub fn jump_to<B: Bus>(&mut self, bus: &mut B, target: u32) {
+        self.refill(bus, target);
+    }
+
     // --- exceptions ---
 
     /// Take an exception. `lr` is the value stored in the new mode's R14. Costs the wasted

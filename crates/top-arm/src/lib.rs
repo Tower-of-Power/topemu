@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //! `top-arm` — the shared ARM CPU crate: the ARM7TDMI(-S) (`ARMv4T`) core and the Atari
 //! 2600 Harmony/Melody ARM cartridge specification. The core ([`Cpu`]) is implemented
-//! (issue #418) together with the LPC2103 flash/MAM cost model in `lpc2103`; `harmony` and
-//! `drivers` are still specification only. Aborts (prefetch and data) are not modelled: the
-//! `Bus` cannot signal a fault yet (U-1462).
+//! (issue #418) together with the LPC2103 flash/MAM cost model in `lpc2103`. `harmony` and
+//! `drivers` stay the specification of the cartridge side, which `top-core` implements in
+//! `a2600::cart::tier1::arm` (issue #420). Aborts (prefetch and data) are not modelled: the
+//! `Bus` cannot signal a fault yet (U-1462), and the cartridge treats an unmapped access as a
+//! program fault.
 //!
 //! # Used in
 //!
@@ -40,10 +42,9 @@
 //! `armv3` for the 3DO ARM60 and SNES ST018 (issue #436) is a sibling module added by that
 //! plan. Nothing in `lpc2103`, `harmony` or `drivers` belongs to the shared core, and the
 //! shared core must never learn about cartridges. The cartridge-facing behaviour in
-//! `harmony` and `drivers` will be implemented in `crates/top-core/src/a2600/cart/`
-//! (I-ARMCART #420) and their headers move there with the code (`AGENTS.md`: specs live in
-//! the source that implements them). They sit here for now to keep the ARM research
-//! together.
+//! `harmony` and `drivers` is implemented in `crates/top-core/src/a2600/cart/tier1/arm.rs`
+//! (I-ARMCART #420). That module's header records the readings it took; these headers stay
+//! here as the research record and the contract the implementation follows.
 //!
 //! # Scope
 //!
@@ -96,6 +97,7 @@ mod arm;
 pub mod armv4t;
 pub mod bus;
 mod cpu;
+pub mod disasm;
 pub mod drivers;
 pub mod harmony;
 pub mod lpc2103;

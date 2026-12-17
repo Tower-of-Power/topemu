@@ -162,3 +162,6 @@
 
 # Atari 2600 DPC chip state: fetchers, music oscillator and random-number generator (ADR-0020, I-DPC).
 41323643 5 da389b39e4cde986
+
+# Atari 2600 ARM boards (DPC+, CDF, CDFJ, CDFJ+): music, registers, ARM time and stall state added to the cartridge chunk (ADR-0020, I-ARMCART).
+41323643 6 b05c877838cb4358
