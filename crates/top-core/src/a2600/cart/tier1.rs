@@ -95,7 +95,9 @@ impl Latches {
             }
             && (!self.fe_armed || scheme == Scheme::Fe)
             && if scheme == Scheme::Fc {
-                self.staged < banks
+                // The first staging write holds a two-bit part even on a
+                // one-bank image, before the second write reduces it.
+                self.staged < banks.max(4)
             } else {
                 self.staged == 0
             }
@@ -157,6 +159,12 @@ impl Mapper {
         outer.validate(&rom)?;
         let mut scheme = outer;
         let mut image = None;
+        if game != 0 && outer.multicart_games().is_none() {
+            return Err(MapperError::InvalidImage {
+                scheme: outer,
+                len: rom.len(),
+            });
+        }
         if let Some(games) = outer.multicart_games() {
             if game >= games {
                 return Err(MapperError::InvalidImage {
@@ -295,7 +303,11 @@ impl Mapper {
 
     /// Mount slice `game` of a multicart image.
     fn mount(&mut self, game: u8) {
-        if let Some(image) = &self.image {
+        if let Some(image) = self.image.as_ref().filter(|_| {
+            self.outer
+                .multicart_games()
+                .is_some_and(|games| game < games)
+        }) {
             let slice = self.rom.len();
             self.rom = slice_of(image, game, slice);
             self.mounted = game;
@@ -572,7 +584,9 @@ impl Cartridge for Mapper {
             (Scheme::Df | Scheme::DfSc, 0x1fc0..=0x1fdf) => addr - 0x1fc0,
             (Scheme::Bf | Scheme::BfSc, 0x1f80..=0x1fbf) => addr - 0x1f80,
             (Scheme::F0, 0x1ff0) => (u16::from(self.latches.rom[0]) + 1) & 15,
-            (Scheme::Fc, 0x1ffc) if cycle.direction == Direction::Read => self.latches.staged,
+            (Scheme::Fc, 0x1ffc) if cycle.direction == Direction::Read => {
+                self.latches.staged % self.bank_count()
+            }
             (Scheme::Mdm, _) if addr & 0x1c00 == 0x0800 => {
                 if self.latches.flags & FLAG != 0 {
                     return;

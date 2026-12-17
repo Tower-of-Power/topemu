@@ -362,6 +362,18 @@ fn fc_stages_two_writes_and_commits_on_a_read_of_1ffc() {
 }
 
 #[test]
+fn fc_commit_reduces_a_lone_low_part_modulo_the_bank_count() {
+    let mut cart = mapper(Scheme::Fc, 4096, 1);
+    write(&mut cart, 0x1ff8, 0x03);
+    dummy_read(&mut cart, 0x1ffc, 0);
+    assert_eq!(bank_of(&cart), 0);
+    let mut cart = mapper(Scheme::Fc, 4096, 2);
+    write(&mut cart, 0x1ff8, 0x03);
+    dummy_read(&mut cart, 0x1ffc, 0);
+    assert_eq!(bank_of(&cart), 1);
+}
+
+#[test]
 fn mdm_selects_in_the_menu_window_and_high_selections_lock() {
     let mut cart = mapper(Scheme::Mdm, 4096, 4);
     assert_eq!(dummy_read(&mut cart, 0x0905, 0x35), 0x35);
@@ -676,6 +688,7 @@ fn multicart_geometry_requires_equal_supported_slices() {
             game,
         )
     };
+    assert!(build(Scheme::F8, 8192, 1).is_err());
     assert!(build(Scheme::FourInOne, 16_384, 3).is_ok());
     assert!(matches!(
         build(Scheme::FourInOne, 16_384, 4),
@@ -695,6 +708,8 @@ fn restored_latches_stay_within_the_mapper_geometry() {
     let base = mapper(Scheme::Fc, 4096, 8).latches;
     assert!(base.valid(Scheme::Fc, geometry(8, 0)));
     let mut bad = base;
+    bad.staged = 3;
+    assert!(bad.valid(Scheme::Fc, geometry(1, 0)));
     bad.staged = 8;
     assert!(!bad.valid(Scheme::Fc, geometry(8, 0)));
     let mut bad = base;

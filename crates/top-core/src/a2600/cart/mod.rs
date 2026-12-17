@@ -715,8 +715,8 @@
 //!     - FC `fits` means the byte shifted left by two is below the bank
 //!       count. A write to $1FF9 stages `low + 4 * byte` in that case and the
 //!       raw byte otherwise, both modulo the bank count. Writes never commit.
-//!     - MDM and SB decode any address with A12 low and the stated bits, so
-//!       mirrors above $0BFF reach them. The lock flag is part of the state.
+//!     - MDM decodes $0800–0BFF and SB $0800–0FFF, any address with A12
+//!       low and the stated bits set. The MDM lock flag is part of the state.
 //!     - A multicart runs the board its slice size names: 2 KiB flat 2K,
 //!       4 KiB 4K, then 8, 16 and 32 KiB as F8, F6 and F4. Larger slices are
 //!       not accepted. `Config::game` mounts the first slice. Each host power
