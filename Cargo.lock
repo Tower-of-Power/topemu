@@ -3030,6 +3030,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-a2600"
+version = "0.1.0"
+dependencies = [
+ "sha2 0.10.9",
+ "top-state",
+]
+
+[[package]]
 name = "top-app"
 version = "0.0.32-dev"
 dependencies = [
@@ -3154,6 +3162,7 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "top-6502",
+ "top-a2600",
  "top-arm",
  "top-audio",
  "top-bus",
