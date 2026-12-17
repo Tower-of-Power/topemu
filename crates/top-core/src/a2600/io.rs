@@ -39,7 +39,7 @@
 //!   answers on the same pins or on INPT lines (§5, §9, §11).
 //!
 //! This module is a research specification for M-A26 (epic #317, plan
-//! decisions D2, D4 and D9 \[10\]). It contains no implementation. Where the
+//! decisions D2, D4 and D9 \[10\]). Where the
 //! reference emulator Stella \[1\] and the comparators Gopher2600 \[2\] and
 //! MAME \[3\] disagree, Stella is the contract and the divergence is named.
 //!
@@ -1390,4 +1390,480 @@ pub(super) const fn set_switch(pins: u8, switch: ConsoleSwitch, active: bool) ->
     let high = active ^ matches!(switch, ConsoleSwitch::Reset | ConsoleSwitch::Select);
     let mask = 1 << (switch as u8);
     (pins & !mask) | if high { mask } else { 0 }
+}
+
+/// Device wired to a controller jack at power-on.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum Controller {
+    Disconnected = 0,
+    Joystick = 1,
+    Paddles = 2,
+    Driving = 3,
+    Keypad = 4,
+    BoosterGrip = 5,
+    SegaPad = 6,
+    Joy2BPlus = 7,
+    SaveKey = 8,
+    AtariVox = 9,
+}
+
+impl Controller {
+    pub(super) const fn has_eeprom(self) -> bool {
+        matches!(self, Self::SaveKey | Self::AtariVox)
+    }
+}
+
+/// A complete controller sample, with port 0 on the left and port 1 on the
+/// right. Analog values and wheel direction are already mapped by the host.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Input {
+    Joypad {
+        port: u8,
+        directions: u8,
+        fire: bool,
+        extra: [bool; 2],
+    },
+    Paddles {
+        port: u8,
+        resistance: [u16; 2],
+        fire: [bool; 2],
+    },
+    Driving {
+        port: u8,
+        steps: i16,
+        fire: bool,
+    },
+    Keypad {
+        port: u8,
+        rows: [u8; 4],
+    },
+    Switches {
+        reset: bool,
+        select: bool,
+        colour: bool,
+        difficulty_a: [bool; 2],
+    },
+    PowerOn,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+#[repr(u8)]
+pub(super) enum InputKind {
+    Switch = 0,
+    Switches = 1,
+    Joypad = 2,
+    Paddles = 3,
+    Driving = 4,
+    Keypad = 5,
+    Power = 6,
+}
+
+#[derive(Clone, Copy, Pod)]
+pub(super) struct A2600InputChange {
+    #[id(1)]
+    pub at: Option<u64>,
+    #[id(2)]
+    pub kind: InputKind,
+    #[id(3)]
+    pub port: u8,
+    #[id(4)]
+    pub data: [u8; 5],
+}
+
+impl A2600InputChange {
+    pub const VACANT: Self = Self::new(InputKind::Switch, 0, [0; 5]);
+
+    pub const fn new(kind: InputKind, port: u8, data: [u8; 5]) -> Self {
+        Self {
+            at: None,
+            kind,
+            port,
+            data,
+        }
+    }
+
+    pub const fn from_input(input: Input) -> Self {
+        use InputKind as K;
+        match input {
+            Input::Joypad {
+                port,
+                directions,
+                fire,
+                extra: [a, b],
+            } => Self::new(
+                K::Joypad,
+                port,
+                [directions & 15, fire as u8, a as u8, b as u8, 0],
+            ),
+            Input::Paddles {
+                port,
+                resistance: [a, b],
+                fire: [fa, fb],
+            } => {
+                let [al, ah] = a.to_le_bytes();
+                let [bl, bh] = b.to_le_bytes();
+                Self::new(
+                    K::Paddles,
+                    port,
+                    [al, ah, bl, bh, fa as u8 | ((fb as u8) << 1)],
+                )
+            }
+            Input::Driving { port, steps, fire } => {
+                let [lo, hi] = steps.to_le_bytes();
+                Self::new(K::Driving, port, [lo, hi, fire as u8, 0, 0])
+            }
+            Input::Keypad {
+                port,
+                rows: [a, b, c, d],
+            } => Self::new(K::Keypad, port, [a & 7, b & 7, c & 7, d & 7, 0]),
+            Input::Switches {
+                reset,
+                select,
+                colour,
+                difficulty_a: [left, right],
+            } => Self::new(
+                K::Switches,
+                0,
+                [
+                    reset as u8,
+                    select as u8,
+                    colour as u8,
+                    left as u8,
+                    right as u8,
+                ],
+            ),
+            Input::PowerOn => Self::new(K::Power, 0, [0; 5]),
+        }
+    }
+
+    pub fn valid(self, controllers: [Controller; 2]) -> bool {
+        let data = self.data;
+        let device = controllers.get(usize::from(self.port)).copied();
+        match self.kind {
+            InputKind::Switch => {
+                self.port == 0
+                    && matches!(data[0], 0 | 1 | 3 | 6 | 7)
+                    && data[1] <= 1
+                    && [data[2], data[3], data[4]] == [0; 3]
+            }
+            InputKind::Switches => self.port == 0 && self.data.iter().all(|&bit| bit <= 1),
+            InputKind::Joypad => {
+                matches!(
+                    device,
+                    Some(
+                        Controller::Joystick
+                            | Controller::BoosterGrip
+                            | Controller::SegaPad
+                            | Controller::Joy2BPlus
+                    )
+                ) && data[0] <= 15
+                    && data[1] <= 1
+                    && data[2] <= 1
+                    && data[3] <= 1
+                    && data[4] == 0
+            }
+            InputKind::Paddles => device == Some(Controller::Paddles) && data[4] <= 3,
+            InputKind::Driving => {
+                device == Some(Controller::Driving) && data[2] <= 1 && [data[3], data[4]] == [0; 2]
+            }
+            InputKind::Keypad => {
+                device == Some(Controller::Keypad)
+                    && [data[0], data[1], data[2], data[3]]
+                        .iter()
+                        .all(|&row| row <= 7)
+                    && data[4] == 0
+            }
+            InputKind::Power => self.port == 0 && self.data == [0; 5],
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
+#[repr(u8)]
+enum Source {
+    Floating = 0,
+    Ground = 1,
+    Supply = 2,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
+struct Connection {
+    #[id(1)]
+    source: Source,
+    #[id(2)]
+    ohms: u32,
+}
+
+impl Connection {
+    const FLOATING: Self = Self {
+        source: Source::Floating,
+        ohms: 0,
+    };
+    const GROUND: Self = Self {
+        source: Source::Ground,
+        ohms: 1_800,
+    };
+    const SUPPLY: Self = Self::pot(0);
+    const DUMP: Self = Self {
+        source: Source::Ground,
+        ohms: 50,
+    };
+
+    const fn pot(ohms: u32) -> Self {
+        Self {
+            source: Source::Supply,
+            ohms: 1_800 + ohms,
+        }
+    }
+
+    const fn active_low(pressed: bool) -> Self {
+        if pressed { Self::GROUND } else { Self::SUPPLY }
+    }
+}
+
+// Q48 unit voltage. Range-reduce the exponent to <=1/8, evaluate its
+// alternating series, then square back. Keeping the time and voltage at
+// the last physical edge makes guest reads independent of poll frequency.
+const ONE: u64 = 1 << 48;
+const fn multiply(a: u64, b: u64) -> u64 {
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "Q48 product shifted back into range"
+    )]
+    let result = ((a as u128 * b as u128 + (ONE / 2) as u128) >> 48) as u64;
+    result
+}
+
+const fn decay(elapsed: u64, ohms: u32, ticks_per_second: u64) -> u64 {
+    let numerator = elapsed as u128 * 1_000_000_000;
+    let denominator = ohms as u128 * 68 * ticks_per_second as u128;
+    if numerator >= 40 * denominator {
+        return 0;
+    }
+    let quotient = numerator * ONE as u128 / denominator;
+    #[allow(clippy::cast_possible_truncation, reason = "exponent bounded above")]
+    let mut x = quotient as u64;
+    let mut squarings = 0;
+    while x > ONE / 8 {
+        x = x.div_ceil(2);
+        squarings += 1;
+    }
+    let mut sum = ONE;
+    let mut term = ONE;
+    let mut n = 1;
+    while n <= 10 {
+        term = multiply(term, x) / n;
+        if n % 2 == 0 {
+            sum += term;
+        } else {
+            sum -= term;
+        }
+        n += 1;
+    }
+    while squarings != 0 {
+        sum = multiply(sum, sum);
+        squarings -= 1;
+    }
+    sum
+}
+
+const NOMINAL_NTSC: u64 = 60 * 228 * 262 * super::COLOUR_TICKS;
+const NOMINAL_50HZ: u64 = 50 * 228 * 312 * super::COLOUR_TICKS;
+const POT_MAX: u32 = 1_000_000;
+const CALIBRATION: u64 = 379 * super::LINE_TICKS;
+const NTSC_TRIP: u64 = ONE - decay(CALIBRATION, POT_MAX + 1_800, NOMINAL_NTSC);
+const PAL_TRIP: u64 = ONE - decay(CALIBRATION, POT_MAX + 1_800, NOMINAL_50HZ);
+
+#[derive(Clone, Copy, Pod)]
+struct Capacitor {
+    #[id(1)]
+    at: u64,
+    #[id(2)]
+    voltage: u64,
+    #[id(3)]
+    connection: Connection,
+}
+
+impl Capacitor {
+    const COLD: Self = Self {
+        at: 0,
+        voltage: 0,
+        connection: Connection::FLOATING,
+    };
+
+    fn voltage(self, at: u64, rate: u64) -> u64 {
+        match self.connection.source {
+            Source::Floating => self.voltage,
+            Source::Ground => multiply(
+                self.voltage,
+                decay(at - self.at, self.connection.ohms, rate),
+            ),
+            Source::Supply => {
+                ONE - multiply(
+                    ONE - self.voltage,
+                    decay(at - self.at, self.connection.ohms, rate),
+                )
+            }
+        }
+    }
+
+    fn connect(&mut self, at: u64, rate: u64, connection: Connection) {
+        if connection != self.connection {
+            self.voltage = self.voltage(at, rate);
+            self.at = at;
+            self.connection = connection;
+        }
+    }
+}
+
+#[derive(Clone, Copy, Pod)]
+pub(super) struct Jack {
+    #[id(1)]
+    sample: [u8; 5],
+    #[id(2)]
+    gray: u8,
+    #[id(3)]
+    capacitors: [Capacitor; 2],
+}
+
+impl Jack {
+    pub const COLD: Self = Self {
+        sample: [0; 5],
+        gray: 0,
+        capacitors: [Capacitor::COLD; 2],
+    };
+
+    pub fn sample(&mut self, change: A2600InputChange) {
+        if change.kind == InputKind::Driving {
+            // The low two bits of a two's-complement delta encode modulo four.
+            self.gray = (self.gray + (change.data[0] & 3)) & 3;
+        }
+        self.sample = change.data;
+    }
+
+    pub fn power(&mut self) {
+        self.gray = 0;
+        self.capacitors = [Capacitor::COLD; 2];
+    }
+
+    pub const fn pins(self, controller: Controller) -> u8 {
+        match controller {
+            Controller::Joystick
+            | Controller::BoosterGrip
+            | Controller::SegaPad
+            | Controller::Joy2BPlus => !self.sample[0] & 15,
+            Controller::Paddles => 15 ^ ((self.sample[4] & 1) << 3) ^ ((self.sample[4] & 2) << 1),
+            Controller::Driving => 0x0c | [3, 1, 0, 2][self.gray as usize],
+            _ => 15,
+        }
+    }
+
+    pub fn trigger_high(self, controller: Controller, outputs: u8) -> bool {
+        match controller {
+            Controller::Joystick
+            | Controller::BoosterGrip
+            | Controller::SegaPad
+            | Controller::Joy2BPlus => self.sample[1] == 0,
+            Controller::Driving => self.sample[2] == 0,
+            Controller::Keypad => self.column(outputs, 4) != Connection::GROUND,
+            _ => true,
+        }
+    }
+
+    fn column(self, outputs: u8, mask: u8) -> Connection {
+        let mut connection = Connection::pot(4_700);
+        for (row, keys) in self.sample[..4].iter().enumerate() {
+            if keys & mask != 0 {
+                if outputs & (1 << row) == 0 {
+                    return Connection::GROUND;
+                }
+                connection = Connection::SUPPLY;
+            }
+        }
+        connection
+    }
+
+    fn connections(self, controller: Controller, outputs: u8, dumped: bool) -> [Connection; 2] {
+        if dumped {
+            return [Connection::DUMP; 2];
+        }
+        let [al, ah, bl, bh, _] = self.sample;
+        match controller {
+            Controller::Paddles => [[al, ah], [bl, bh]].map(|r| {
+                let ohms =
+                    u64::from(u16::from_le_bytes(r)) * u64::from(POT_MAX) / u64::from(u16::MAX);
+                Connection::pot(u32::try_from(ohms).expect("one megohm pot"))
+            }),
+            Controller::Keypad => [self.column(outputs, 1), self.column(outputs, 2)],
+            Controller::BoosterGrip => [bl, bh].map(|button| {
+                if button == 0 {
+                    Connection::FLOATING
+                } else {
+                    Connection::SUPPLY
+                }
+            }),
+            Controller::SegaPad => [Connection::SUPPLY, Connection::active_low(bh != 0)],
+            Controller::Joy2BPlus => [
+                Connection::active_low(bl != 0),
+                Connection::active_low(bh != 0),
+            ],
+            _ => [Connection::FLOATING; 2],
+        }
+    }
+
+    pub fn publish(
+        &mut self,
+        controller: Controller,
+        outputs: u8,
+        dumped: bool,
+        at: u64,
+        standard: super::VideoStandard,
+    ) {
+        let rate = if standard == super::VideoStandard::Ntsc {
+            NOMINAL_NTSC
+        } else {
+            NOMINAL_50HZ
+        };
+        let connections = self.connections(controller, outputs, dumped);
+        for (cap, connection) in self.capacitors.iter_mut().zip(connections) {
+            cap.connect(at, rate, connection);
+        }
+    }
+
+    pub fn analog(self, index: usize, at: u64, standard: super::VideoStandard) -> bool {
+        let (rate, trip) = if standard == super::VideoStandard::Ntsc {
+            (NOMINAL_NTSC, NTSC_TRIP)
+        } else {
+            (NOMINAL_50HZ, PAL_TRIP)
+        };
+        let cap = self.capacitors[index];
+        cap.connection != Connection::DUMP && cap.voltage(at, rate) > trip
+    }
+
+    pub fn valid(self, controller: Controller, outputs: u8, dumped: bool, at: u64) -> bool {
+        let kind = match controller {
+            Controller::Joystick
+            | Controller::BoosterGrip
+            | Controller::SegaPad
+            | Controller::Joy2BPlus => Some(InputKind::Joypad),
+            Controller::Paddles => Some(InputKind::Paddles),
+            Controller::Driving => Some(InputKind::Driving),
+            Controller::Keypad => Some(InputKind::Keypad),
+            _ => None,
+        };
+        let valid_sample = kind.map_or(self.sample == [0; 5], |kind| {
+            A2600InputChange::new(kind, 0, self.sample).valid([controller; 2])
+        });
+        valid_sample
+            && self.gray < 4
+            && (controller == Controller::Driving || self.gray == 0)
+            && self
+                .capacitors
+                .iter()
+                .zip(self.connections(controller, outputs, dumped))
+                .all(|(cap, connection)| {
+                    cap.at <= at && cap.voltage <= ONE && cap.connection == connection
+                })
+    }
 }

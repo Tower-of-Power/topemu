@@ -449,7 +449,15 @@ fn a2600_cartridge_address_and_data_snoop() {
             hold_eligible: direction == Direction::Read,
         };
         assert_eq!(
-            transfer(&mut cart, &mut m.riot, &mut m.board, proposal),
+            transfer(
+                &mut cart,
+                &mut m.riot,
+                &mut m.board,
+                &mut m.ports,
+                m.config,
+                proposal,
+                0
+            ),
             expected
         );
         assert_eq!(cart.transfers.last(), Some(&(proposal, expected)));

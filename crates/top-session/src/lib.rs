@@ -4,6 +4,8 @@
 #![deny(clippy::float_arithmetic)]
 
 extern crate alloc;
+mod a2600_input;
+pub use a2600_input::submit_a2600_input;
 
 pub use top_core::profile;
 pub use top_core::{PRO_SD_IDENTITY_FIELD, ProBattery, ProFpgaModel, ProLoadError, ProMount};

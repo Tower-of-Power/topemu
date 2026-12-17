@@ -9,18 +9,26 @@ use top_state::{
 };
 
 use super::{
-    A2600, CART_PATH, COLOUR_TICKS, CPU_PATH, CPU_TICKS, Config, ConsoleSwitch, Cpu, Direction,
-    DomainId, Lines, M6507, MAX_CUT, Machine, RIOT_PATH, Registers, Scheme, System, TIA_PATH, Time,
-    Timing, VideoStandard,
+    A2600, CART_PATH, COLOUR_TICKS, CPU_PATH, CPU_TICKS, Config, Cpu, Direction, DomainId,
+    InputPins, Lines, M6507, MAX_CUT, Machine, RIOT_PATH, Registers, Scheme, System, TIA_PATH,
+    Time, Timing, VideoStandard, eeprom,
+    io::{A2600InputChange, Jack},
 };
 use crate::a2600::A2600BoardState;
 use top_tia::TimingShell;
 
-pub(super) const POLICY: &[u8] = b"A2600/6507/stock-TIA/6532/phase-v1/frame-cut-2/ports-open";
+pub(super) const POLICY: &[u8] = b"A2600/6507/stock-TIA/6532/phase-v1/frame-cut-2/tier-a-v1";
 const BOARD_CHUNK: [u8; 4] = *b"A260";
 const TIA_CHUNK: [u8; 4] = *b"TIA ";
 const RIOT_CHUNK: [u8; 4] = *b"RIOT";
 const CART_CHUNK: [u8; 4] = *b"A26C";
+const LEFT_PATH: [u8; 4] = [5, 0, 0, 0];
+const RIGHT_PATH: [u8; 4] = [6, 0, 0, 0];
+const INPUT_PATH: [u8; 4] = [8, 0, 0, 0];
+const JACK_CHUNK: [u8; 4] = *b"A26J";
+const INPUT_CHUNK: [u8; 4] = *b"A26I";
+const SERIAL_CHUNK: [u8; 4] = *b"A26E";
+const BOARD_VERSION: u16 = 2;
 const CPU_CHUNK: [u8; 4] = Cpu::<M6507>::CHUNK;
 
 #[derive(Clone, Copy, Pod)]
@@ -42,6 +50,12 @@ pub struct Scalars {
     riot: top_riot::Registers,
     #[id(5)]
     cart: FlatState,
+    #[id(6)]
+    jacks: [Jack; 2],
+    #[id(7)]
+    pins: InputPins,
+    #[id(8)]
+    serial: eeprom::Serial,
 }
 
 impl Machine {
@@ -52,6 +66,13 @@ impl Machine {
         }
     }
 
+    fn eeprom_medium(&self) -> Option<file::Medium> {
+        self.ports.image.as_ref().map(|image| file::Medium {
+            hash: image.initial.hash,
+            len: image.initial.len,
+        })
+    }
+
     pub(super) fn scalars(&self) -> Scalars {
         Scalars {
             board: self.board,
@@ -59,14 +80,31 @@ impl Machine {
             tia: self.tia,
             riot: self.riot.registers,
             cart: FlatState { bank: 0 },
+            jacks: self.ports.jacks,
+            pins: self.ports.pins,
+            serial: self.ports.serial,
         }
     }
 }
 
-fn with_identity<T>(config: Config, medium: file::Medium, f: impl FnOnce(&Identity<'_>) -> T) -> T {
+fn with_identity<T>(
+    config: Config,
+    medium: file::Medium,
+    eeprom: Option<file::Medium>,
+    f: impl FnOnce(&Identity<'_>) -> T,
+) -> T {
+    let count = 1 + usize::from(eeprom.is_some());
+    let all = [
+        file::Medium {
+            hash: medium.hash,
+            len: medium.len,
+        },
+        eeprom.unwrap_or(medium),
+    ];
+    let manifest = &all[..count];
     f(&Identity {
         major: 0,
-        release: 1,
+        release: 2,
         power: PowerOn {
             seed: config.seed,
             ..PowerOn::default()
@@ -81,11 +119,11 @@ fn with_identity<T>(config: Config, medium: file::Medium, f: impl FnOnce(&Identi
                 bytes: &config_bytes(config),
             },
         ],
-        manifest: &[medium],
+        manifest,
     })
 }
 
-pub(super) fn config_bytes(config: Config) -> [u8; 11] {
+pub(super) fn config_bytes(config: Config) -> [u8; 13] {
     let console = match config.standard {
         VideoStandard::Ntsc => 0,
         VideoStandard::Pal => 1,
@@ -95,9 +133,10 @@ pub(super) fn config_bytes(config: Config) -> [u8; 11] {
         Scheme::Rom2K => 0,
         Scheme::Rom4K => 1,
     };
-    let mut bytes = [0; 11];
+    let mut bytes = [0; 13];
     bytes[..3].copy_from_slice(&[console, scheme, config.switch_pins()]);
-    bytes[3..].copy_from_slice(&config.ticks_per_second().to_le_bytes());
+    bytes[3..11].copy_from_slice(&config.ticks_per_second().to_le_bytes());
+    bytes[11..].copy_from_slice(&config.controllers.map(|device| device as u8));
     bytes
 }
 
@@ -105,7 +144,7 @@ impl Stateful for Machine {
     type Scalars = Scalars;
     type Config = Config;
     const CHUNK: [u8; 4] = BOARD_CHUNK;
-    const VERSION: u16 = 1;
+    const VERSION: u16 = BOARD_VERSION;
 
     fn config(&self) -> &Config {
         &self.config
@@ -120,6 +159,9 @@ impl Stateful for Machine {
         self.cpu.load_scalars(&src.cpu);
         self.tia = src.tia;
         self.riot.registers = src.riot;
+        self.ports.jacks = src.jacks;
+        self.ports.pins = src.pins;
+        self.ports.serial = src.serial;
     }
 
     fn describe_instances<W: Put>(w: &mut W) {
@@ -128,6 +170,10 @@ impl Stateful for Machine {
         describe::<TimingShell, _>(w, TIA_PATH, TIA_CHUNK);
         describe::<top_riot::Registers, _>(w, RIOT_PATH, RIOT_CHUNK);
         describe::<FlatState, _>(w, CART_PATH, CART_CHUNK);
+        describe::<Jack, _>(w, LEFT_PATH, JACK_CHUNK);
+        describe::<Jack, _>(w, RIGHT_PATH, JACK_CHUNK);
+        describe::<InputPins, _>(w, INPUT_PATH, INPUT_CHUNK);
+        describe::<eeprom::Serial, _>(w, eeprom::PATH, SERIAL_CHUNK);
     }
 
     fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &Scalars, mut f: F) {
@@ -136,6 +182,10 @@ impl Stateful for Machine {
         hash(&mut f, TIA_PATH, TIA_CHUNK, &s.tia);
         hash(&mut f, RIOT_PATH, RIOT_CHUNK, &s.riot);
         hash(&mut f, CART_PATH, CART_CHUNK, &s.cart);
+        hash(&mut f, LEFT_PATH, JACK_CHUNK, &s.jacks[0]);
+        hash(&mut f, RIGHT_PATH, JACK_CHUNK, &s.jacks[1]);
+        hash(&mut f, INPUT_PATH, INPUT_CHUNK, &s.pins);
+        hash(&mut f, eeprom::PATH, SERIAL_CHUNK, &s.serial);
     }
 
     fn validate(s: &Scalars, config: &Config) -> Result<(), StateError> {
@@ -152,8 +202,16 @@ impl Stateful for Machine {
         let mut previous = Some(0);
         for event in s.board.events {
             let valid = match event.at {
-                Some(tick) => previous.is_some_and(|at| tick >= at) && tick < MAX_CUT,
-                None => event.switch == ConsoleSwitch::Reset && !event.active,
+                Some(tick) => {
+                    previous.is_some_and(|at| tick >= at)
+                        && tick < MAX_CUT
+                        && event.valid(config.controllers)
+                }
+                None => {
+                    event.kind == A2600InputChange::VACANT.kind
+                        && event.port == 0
+                        && event.data == [0; 5]
+                }
             };
             if !valid {
                 return Err(StateError::InvalidScalar);
@@ -176,22 +234,48 @@ impl Stateful for Machine {
         {
             return Err(StateError::InvalidScalar);
         }
+        let outputs = s.riot.port_a_outputs();
+        let [left, right] = config.controllers;
+        let [left_jack, right_jack] = s.jacks;
+        let dumped = s.pins.blank & 0x80 != 0;
+        let live = u8::from(left_jack.trigger_high(left, outputs >> 4))
+            | (u8::from(right_jack.trigger_high(right, outputs & 15)) << 1);
+        let serial_valid = if right.has_eeprom() {
+            s.serial.valid(outputs, at / CPU_TICKS)
+        } else {
+            s.serial == eeprom::Serial::COLD
+        };
+        if s.pins.blank != s.tia.vblank_pins() & 0xc0
+            || !s.pins.triggers.valid(s.pins.blank)
+            || s.pins.triggers.levels(0) != live
+            || !left_jack.valid(left, outputs >> 4, dumped, at)
+            || !right_jack.valid(right, outputs & 15, dumped, at)
+            || !serial_valid
+        {
+            return Err(StateError::InvalidScalar);
+        }
         validate_bus(s, at)
     }
 
     fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
         f(&self.riot.ram);
+        if let Some(image) = &self.ports.image {
+            f(&image.working);
+        }
     }
 
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
         f(&mut self.riot.ram);
+        if let Some(image) = &mut self.ports.image {
+            f(&mut image.working);
+        }
     }
 }
 
 fn describe<T: Pod, W: Put>(w: &mut W, path: [u8; 4], tag: [u8; 4]) {
     w.put(&path);
     w.put(&tag);
-    1_u16.put(w);
+    version(tag).put(w);
     T::describe(w);
 }
 
@@ -257,7 +341,11 @@ impl FileMachine for Machine {
         visit(v, CPU_PATH, CPU_CHUNK, &mut s.cpu)?;
         visit(v, TIA_PATH, TIA_CHUNK, &mut s.tia)?;
         visit(v, RIOT_PATH, RIOT_CHUNK, &mut s.riot)?;
-        visit(v, CART_PATH, CART_CHUNK, &mut s.cart)
+        visit(v, CART_PATH, CART_CHUNK, &mut s.cart)?;
+        visit(v, LEFT_PATH, JACK_CHUNK, &mut s.jacks[0])?;
+        visit(v, RIGHT_PATH, JACK_CHUNK, &mut s.jacks[1])?;
+        visit(v, INPUT_PATH, INPUT_CHUNK, &mut s.pins)?;
+        visit(v, eeprom::PATH, SERIAL_CHUNK, &mut s.serial)
     }
 }
 
@@ -271,11 +359,15 @@ fn visit<T: Pod, V: Visitor>(
         path,
         &Schema {
             tag,
-            version: 1,
+            version: version(tag),
             previous: None,
         },
         value,
     )
+}
+
+fn version(tag: [u8; 4]) -> u16 {
+    if tag == BOARD_CHUNK { BOARD_VERSION } else { 1 }
 }
 
 /// Reusable File staging and directory for an Atari 2600 console.
@@ -297,10 +389,12 @@ impl System<A2600> {
     /// Refuses unrepresentable state buffer sizes.
     pub fn a2600_file_tools(&self) -> Result<A2600FileTools, Error> {
         let mut scratch = self.state_scratch();
-        let (bound, chunks) =
-            with_identity(self.machine.sys.config, self.machine.sys.medium(), |id| {
-                file::buffer_requirements(&self.machine, id, &mut scratch)
-            })?;
+        let (bound, chunks) = with_identity(
+            self.machine.sys.config,
+            self.machine.sys.medium(),
+            self.machine.sys.eeprom_medium(),
+            |id| file::buffer_requirements(&self.machine, id, &mut scratch),
+        )?;
         Ok(A2600FileTools {
             scratch,
             directory: Directory::try_new(chunks)?,
@@ -315,9 +409,12 @@ impl System<A2600> {
         out: &mut [u8],
         tools: &mut A2600FileTools,
     ) -> Result<usize, Error> {
-        with_identity(self.machine.sys.config, self.machine.sys.medium(), |id| {
-            file::encode(&self.machine, id, out, &mut tools.scratch)
-        })
+        with_identity(
+            self.machine.sys.config,
+            self.machine.sys.medium(),
+            self.machine.sys.eeprom_medium(),
+            |id| file::encode(&self.machine, id, out, &mut tools.scratch),
+        )
     }
 
     /// # Errors
@@ -329,7 +426,8 @@ impl System<A2600> {
     ) -> Result<LoadReport, Error> {
         let config = self.machine.sys.config;
         let medium = self.machine.sys.medium();
-        let report = with_identity(config, medium, |id| {
+        let initial = self.machine.sys.eeprom_medium();
+        let report = with_identity(config, medium, initial, |id| {
             file::decode(
                 &mut self.machine,
                 id,
@@ -385,7 +483,10 @@ mod tests {
     use alloc::vec::Vec;
 
     use super::*;
-    use crate::a2600::tests::{boot, file, play, positional, program};
+    use crate::a2600::{
+        ConsoleSwitch,
+        tests::{boot, file, play, positional, program},
+    };
 
     const PENDING_WRITE: u64 = 12 * CPU_TICKS;
 
