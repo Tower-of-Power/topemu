@@ -1,9 +1,678 @@
 // SPDX-License-Identifier: MPL-2.0
-//! MOS 6502 family — NMOS 6502 and the 6507 variant.
+//! MOS Technology MCS6502 / MCS6507 and Ricoh RP2A03 / RP2A07 — NMOS CPU.
 //!
-//! Placeholder. The research cut R-6502 of M-A26 (Atari 2600, epic #317)
-//! writes the hardware specification here, in the order set by
-//! `docs/process/CLEAN-ROOM.md`. Implementation follows from that header.
+//! # Used in
+//!
+//! Atari VCS / 2600 (6507), Famicom and NTSC NES (2A03), PAL NES (2A07).
+//! The plain NMOS profile is the full-pin reference. Reserve Lynx CMOS
+//! and Atari 5200/7800 Sally below. \[1]\[3]\[6]\[9]\[16]\[19]
+//! (official pinouts, consensus high for boards).
+//!
+//! # Overview
+//!
+//! An 8-bit processor with a 16-bit program counter, little-endian words,
+//! one external transfer per active clock and no isolated I/O space. The
+//! 6502 generates two phases from its input clock. One VCS CPU cycle spans
+//! three TIA color clocks (135 Md ticks). One Ricoh CPU cycle spans 12 NTSC
+//! or 16 PAL master clocks. Boards supply time and resolve read data,
+//! including undriven bits. \[1]\[3]\[6]\[9]\[16] (consensus high).
+//!
+//! # Register / port map
+//!
+//! ```text
+//! Register  Bits       Read / write meaning
+//! PC        15..0      next instruction-stream byte, wraps at $FFFF
+//! A X Y      7..0      accumulator, X and Y index registers
+//! S          7..0      stack offset, page $01, wraps within page
+//! P          7..0      N V 1 B D I Z C in a stack image (see §4)
+//! Address   15..0 out  logical byte address, package width below
+//! Data       7..0 I/O  sampled on reads, driven on writes
+//! R/W        1    out  high for read, low for write
+//! SYNC       1    out  opcode fetch on full 6502
+//! RDY        1    in   low holds a read
+//! RES IRQ    1 ea in   active low reset and maskable request
+//! NMI SO     1 ea in   falling edges request NMI and set V respectively
+//! $FFFA/B    low/high  NMI vector in external memory
+//! $FFFC/D    low/high  reset vector
+//! $FFFE/F    low/high  IRQ and BRK vector
+//! ```
+//!
+//! Full NMOS view, no CPU-owned memory registers. \[1]\[2]\[3] (official),
+//! \[7] (high for stacked P). Internal signals need not be package pins.
+//!
+//! # Behaviour and quirks
+//!
+//! ## 1. Board profiles
+//!
+//! ```text
+//! Profile          Address  Decimal  Interrupt inputs   Hold eligibility
+//! NMOS 6502        A0–15    yes      IRQ NMI SO         reads
+//! Atari 6507       A0–12    yes      none               reads
+//! Ricoh 2A03/2A07  A0–15    no       IRQ NMI, no SO     reads (internal RDY)
+//! 6502C Sally      A0–15    yes      IRQ NMI, SO TBD    any cycle boundary (HALT), pending #447
+//! Lynx 65SC02      pending  pending  pending            any boundary
+//! ```
+//!
+//! On Ricoh 2A03/2A07, a DMA attempt on a write waits for the next eligible
+//! read. The board rechecks **would read now** on every proposal. No CPU
+//! lookahead is needed. \[12]\[19] (consensus high).
+//!
+//! Sally reserves the ability to withhold even a write for ANTIC (M-A52)
+//! or MARIA (M-A78). The actual HALT phases, SO and sampling policy during
+//! a burst await #447. The 7800 clock details belong to #569. \[19]
+//! (interface reservation).
+//!
+//! The first three share sections 3–10 with these overrides. On 6507 retain
+//! all 16 bits for arithmetic, PC, stack images and page tests. Present only
+//! the low 13 bits on **every** access, including dummies, JAM and reset
+//! ($1FFC/$1FFD). No external SYNC, IRQ, NMI or SO. BRK, I and the remaining
+//! flags still work. \[1]\[3]\[6]\[9]\[12] (official MOS, consensus high
+//! for integration).
+//!
+//! ### 65SC02 variant (M-LYNX)
+//!
+//! Reserved for M-LYNX. See §2 for revision selection.
+//! Allow a later Lynx II sub-profile with Rockwell RMB/SMB/BBR/BBS if
+//! confirmed. Each reserved byte needs explicit length, cycles, accesses
+//! and effects. Leave CMOS decode, RMW dummy reads in place of NMOS dummy
+//! writes, D clearing on entry and interrupt timing to that section. Do
+//! not inherit NMOS illegal opcodes by default. \[4]\[5]\[16] (interface
+//! requirement, no claim of fitted silicon).
+//!
+//! ## 2. Core bus interface contract
+//!
+//! Project requirements \[16]\[17]\[19], motivated by the observable transfers
+//! in \[2]\[4]\[7]\[9]–\[14]. On merge this interface and its test vectors
+//! freeze. Changes require agreement from M-A26, M-NES, M-LYNX, M-A52 and
+//! M-A78.
+//!
+//! ### Proposal and hold
+//!
+//! - Each profile and each revision or sub-profile changing any opcode,
+//!   cycle, hold, interrupt, decimal or unstable-opcode table has its own
+//!   type or const parameter. Board setup selects among monomorphized cores.
+//!   No dynamic dispatch per opcode. Save and validate the exact profile
+//!   and sub-profile identity on load. All share the same stop model.
+//! - Before arbitration expose a stable request identity, logical and pin
+//!   addresses, direction, write byte if any, access kind and logical SYNC
+//!   (§4). Report actual bus data at transfer. Never peek ahead for read
+//!   data. A dummy can select a VCS bank or touch NES $2002/$2007/$4015–$4017.
+//! - The core derives hold eligibility from the selected profile.
+//!   **Would read now** means the pending proposal is a read **and** is
+//!   eligible for hold. Expose direction and eligibility independently.
+//!   A holdable write on Sally or Lynx has eligibility true and would
+//!   read now false.
+//! - The board requests a hold by withholding grant **before** the access
+//!   takes effect. Withholding on an ineligible proposal violates the board
+//!   contract (core debug assertion). NMOS 6502, 6507 and Ricoh writes must
+//!   proceed even with RDY low. The board retains the line level or pending
+//!   DMA request and retries at the next eligible proposal if still asserted.
+//!   Thus INC WSYNC completes both writes before a possible halt.
+//! - While held, advance board time with no CPU cycles or CPU transfer.
+//!   Preserve proposal identity and phase. Board wait strobes are separate
+//!   observations (§§8,10). Lynx can wait even on writes for DRAM refetch at
+//!   a 16-byte boundary, refresh, display DMA, sleep or Suzy ownership.
+//!   NES OAM/DMC arbitration, M2 duty, halt alignment and port clocking
+//!   belong to `top-core::nes` (M-NES U-1100..1199).
+//!
+//! ### Grant, effect and completion
+//!
+//! The board alone places φ2, line samples and bus effects in board ticks.
+//! The core assumes neither a fixed phase offset nor a fixed duration.
+//! For a grant at g, the board supplies positive cost c for this access and
+//! the sample/effect instant e, `g ≤ e < g+c`. Cost excludes pre-grant
+//! holds. VCS and NES return constant costs per board, Lynx can vary them,
+//! and 7800 can select master/8 fast or master/12 for TIA/RIOT \[19].
+//! The board places the write strobe even within a stretched cycle.
+//!
+//! At e the board commits a write once or captures the read byte before
+//! applying any read-to-clear effect once. Keep the captured result in the
+//! transaction until completion. At `g+c` the core receives the read byte
+//! and sampled lines, completes the cycle once and may propose its next
+//! access. A cost returned at completion describes elapsed service from g.
+//! Never add that cost again or use it to delay an effect retroactively.
+//! If timing is open at grant, keep the receipt and occupancy. Resolve
+//! timing before the affected phase is due. Synchronize an open-ready
+//! update by reissue per ADR-0013 §5 without consuming the result early.
+//!
+//! With each completed cycle the board reports IRQ and NMI levels at its
+//! line sample instant, which need not coincide with e. The core
+//! detects NMI edges and polls (§9). During a multi-cycle hold the profile
+//! defines additional line samples, edge retention and interrupt acceptance.
+//! Supply those samples in order even without CPU completion when required
+//! by §10. Other profiles may override §10. No current board drives SO.
+//! Its falling-edge function is defined in the full-pin map but its exact
+//! sampling and collision timing are unspecified.
+//!
+//! ### Exclusive cuts and replay
+//!
+//! At exclusive T, events at T are pending. A posted retry spends nothing.
+//! At grant g reissue the same request and install its receipt immediately,
+//! charging one start unit per ADR-0013 §5. Keep the next phase and any
+//! consumed samples. A ready update alone performs no effect. Stop, save,
+//! restore and hash the same continuation at every boundary, even during a
+//! hold or mid-instruction. This example uses synthetic board ticks \[17].
+//!
+//! ```text
+//! t0=0 propose, wait until g=2, c=8, effect e=8, completion g+c=10
+//! Exclusive cut T    Persisted state
+//! 0 < T < 2          held proposal, no grant, charge or effect
+//! T = 2              same proposal, arbitration and start still pending
+//! 2 < T ≤ 8          receipt installed, bus occupied, effect still owed
+//! 8 < T < 10         receipt, applied effect, captured read if any, finish owed
+//! T = 10             same, completion and next proposal still pending
+//! T > 10             completed once at 10, next access eligible from 10
+//! ```
+//!
+//! Persist registers, opcode, phase, live addresses, data, carry, poll,
+//! edge and vector latches, JAM, held history, request identity, grant,
+//! cost, ready marker, due edges, captured lines and effect/finish progress
+//! across chip and board. Restore before grant, after grant, after sample
+//! and after effect. Compare ordered events, ticks, hash and next stop with
+//! uninterrupted execution. Never replay a consumed sample or applied effect.
+//!
+//! ## 3. Opcode index
+//!
+//! High nibble at left, low nibble across. Each entry gives the operation
+//! and mode. The suffix selects the cycle row in §4 or §5, **including**
+//! the fetch. A bare mnemonic uses implied mode except for the named special
+//! rows. Length is one plus the O count, with BRK also consuming padding.
+//! `A` denotes accumulator, `#` immediate, `r` relative, `z` zero page,
+//! `a` absolute, appended x/y indexed, `i` (zp,X), `j` (zp),Y and `p` (abs).
+//! JAM never retires. \[2] (official documented subset), \[4]\[5]\[8]\[9]
+//! (consensus high for decode, unstable semantics in §8).
+//!
+//! ```text
+//!      0     1     2     3     4     5     6     7     8     9     A     B     C     D     E     F
+//! 0   BRK   ORAi  JAM   SLOi  NOPz  ORAz  ASLz  SLOz  PHP   ORA#  ASLA  ANC#  NOPa  ORAa  ASLa  SLOa
+//! 1   BPLr  ORAj  JAM   SLOj  NOPzx ORAzx ASLzx SLOzx CLC   ORAay NOP   SLOay NOPax ORAax ASLax SLOax
+//! 2   JSRa  ANDi  JAM   RLAi  BITz  ANDz  ROLz  RLAz  PLP   AND#  ROLA  ANC#  BITa  ANDa  ROLa  RLAa
+//! 3   BMIr  ANDj  JAM   RLAj  NOPzx ANDzx ROLzx RLAzx SEC   ANDay NOP   RLAay NOPax ANDax ROLax RLAax
+//! 4   RTI   EORi  JAM   SREi  NOPz  EORz  LSRz  SREz  PHA   EOR#  LSRA  ALR#  JMPa  EORa  LSRa  SREa
+//! 5   BVCr  EORj  JAM   SREj  NOPzx EORzx LSRzx SREzx CLI   EORay NOP   SREay NOPax EORax LSRax SREax
+//! 6   RTS   ADCi  JAM   RRAi  NOPz  ADCz  RORz  RRAz  PLA   ADC#  RORA  ARR#  JMPp  ADCa  RORa  RRAa
+//! 7   BVSr  ADCj  JAM   RRAj  NOPzx ADCzx RORzx RRAzx SEI   ADCay NOP   RRAay NOPax ADCax RORax RRAax
+//! 8   NOP#  STAi  NOP#  SAXi  STYz  STAz  STXz  SAXz  DEY   NOP#  TXA   ANE#  STYa  STAa  STXa  SAXa
+//! 9   BCCr  STAj  JAM   SHAj  STYzx STAzx STXzy SAXzy TYA   STAay TXS   TASay SHYax STAax SHXay SHAay
+//! A   LDY#  LDAi  LDX#  LAXi  LDYz  LDAz  LDXz  LAXz  TAY   LDA#  TAX   LXA#  LDYa  LDAa  LDXa  LAXa
+//! B   BCSr  LDAj  JAM   LAXj  LDYzx LDAzx LDXzy LAXzy CLV   LDAay TSX   LASay LDYax LDAax LDXay LAXay
+//! C   CPY#  CMPi  NOP#  DCPi  CPYz  CMPz  DECz  DCPz  INY   CMP#  DEX   AXS#  CPYa  CMPa  DECa  DCPa
+//! D   BNEr  CMPj  JAM   DCPj  NOPzx CMPzx DECzx DCPzx CLD   CMPay NOP   DCPay NOPax CMPax DECax DCPax
+//! E   CPX#  SBCi  NOP#  ISCi  CPXz  SBCz  INCz  ISCz  INX   SBC#  NOP   SBC#  CPXa  SBCa  INCa  ISCa
+//! F   BEQr  SBCj  JAM   ISCj  NOPzx SBCzx INCzx ISCzx SED   SBCay NOP   ISCay NOPax SBCax INCax ISCax
+//! ```
+//!
+//! ## 4. Expanding one byte into a bus trace
+//!
+//! Each access below consumes one cycle. F and F! read at PC.
+//! The byte on every read, including
+//! a discard, is the board sample at e (§2). K = $0100+S. P(b) writes b
+//! at K then decrements S. Logical SYNC denotes an opcode fetch, even one
+//! the CPU discards. Only expose a physical SYNC pin where fitted.
+//! \[1]\[2] (official), \[4]\[7]–\[10]\[18] (consensus high, SYNC checked
+//! against the netlist).
+//!
+//! ```text
+//! Notation       Kind                              R/W   SYNC
+//! F              opcode fetch, PC advances          R      1
+//! F!             discarded opcode fetch, PC held    R      1
+//! O              operand at PC, PC advances         R      0
+//! R(a)           data read (includes pointers)      R      0
+//! D(a)           dummy read (includes branch D(W))  R      0
+//! D+             dummy PC read, advance (BRK 2)     R      0
+//! D(K)           dummy stack read                   R      0
+//! D(K)-          dummy stack read, decrement S      R      0
+//! W(a,v)         data write of v                    W      0
+//! R(E) in RMW    data read, RMW input               R      0
+//! W(E,old)       dummy write, RMW old value         W      0
+//! W(E,new)       data write, RMW result             W      0
+//! P(b)           stack push                         W      0
+//! L              stack pull (timing in §5)          R      0
+//! V(a)           vector fetch                       R      0
+//! ```
+//!
+//! Address alone never determines kind. D(W) may read the next sequential
+//! opcode's address but has SYNC low. IRQ, NMI and the seven-cycle RESET
+//! sequence all start with F! followed by D(U). Earlier RES-low activity
+//! is outside that sequence (§9). \[7]\[18]
+//!
+//! For the general memory rows append exactly one tail at effective address E.
+//!
+//! - Read (all other memory operations, including NOP) uses R(E). A memory
+//!   NOP discards this data. An immediate uses O alone after F.
+//! - Store (STA/STX/STY/SAX/SHA/SHX/SHY/TAS) uses W(E,source) with §8
+//!   overrides. No extra read of E beyond the listed prefix.
+//! - Memory RMW (ASL/LSR/ROL/ROR/INC/DEC/SLO/SRE/RLA/RRA/DCP/ISC) uses
+//!   R(E) → W(E,old) → W(E,new). Both writes strobe even for equal data.
+//!   Use the latched byte despite side effects between transfers. Re-decode
+//!   every address on the board, including after a bank switch.
+//!
+//! ```text
+//! Mode      Prefix before tail                     E          Read Store RMW
+//! implied/A F D(PC)                                no tail      2    -    -
+//! #         F O                                    no tail      2    -    -
+//! z         F O                                    z            3    3    5
+//! zx/zy     F O D(z)                               wrap8(z+I)   4    4    6
+//! a         F O O                                  B            4    4    6
+//! ax/ay     F O O [D(Q)]                           B+I          4+c  5    7
+//! i         F O D(z) R(t) R(wrap8(t+1))            B            6    6    8
+//! j         F O R(z) R(wrap8(z+1)) [D(Q)]          B+Y          5+c  6    8
+//! ```
+//!
+//! Only combinations in §3 exist. z is the single zero-page operand,
+//! t = wrap8(z+X), I here is the suffix's index register. B is low then
+//! high from O O or the pointer pair. E wraps at 16 bits. Q joins B's
+//! high byte to E's low byte. c=1 when E and B differ in page, else 0.
+//! Include D(Q) on c=1 for reads and **always** for stores and RMW. Thus
+//! an indexed RMW without carry reads the same address twice and modifies
+//! the second value. Example LDA $12FF,X with X=1 reads $1200 then $1300.
+//! STA at that index reads $1200 then writes $1300. \[2]\[4]\[9]\[10]
+//! (consensus high).
+//!
+//! P bit 5 reads as one in a push. B (bit 4) distinguishes PHP/BRK (one)
+//! from IRQ/NMI (zero). Neither is a writable latch. PLP and RTI restore
+//! only N,V,D,I,Z,C. \[7]\[8] (consensus high).
+//!
+//! ## 5. Control, stack and exception cycles
+//!
+//! Let U be the starting PC, H/L suffixes the high/low bytes of a word,
+//! B the word from two operand reads and T the word from the low/high
+//! pulls, target or vector reads. See §4 for transfer kinds.
+//! \[2]\[4]\[7]–\[10]
+//! (official instruction effects, consensus high for transfers).
+//!
+//! ```text
+//! Operation   Cycles  Transfers in order                                     Result
+//! JMPa          3     F O O                                                  PC=B
+//! JMPp          5     F O O R(B) R((B & $FF00) | wrap8(B+1))                 PC=T
+//! JSRa          6     F O D(K) P((U+2)H) P((U+2)L) O                         PC=B
+//! RTS           6     F D(PC) D(K) L L D(T)                                 PC=T+1
+//! RTI           6     F D(PC) D(K) L(status) L L                            PC=T
+//! PHA/PHP       3     F D(PC) P(A or P with B=1)
+//! PLA/PLP       4     F D(PC) D(K) L(A or status)
+//! BRK           7     F D+ P((U+2)H) P((U+2)L) P(status,B=1) V(v) V(v+1)    PC=T
+//! IRQ/NMI       7     F! D(U) P(UH) P(UL) P(status,B=0) V(v) V(v+1)         PC=T
+//! RESET         7     F! D(U) D(K)- D(K)- D(K)- V($FFFC) V($FFFD)           PC=T
+//! ```
+//!
+//! For pulls, D(K) reads at entry S. Increment S on completion of that
+//! dummy and each nonfinal L. L reads at the resulting K. A held dummy
+//! or pull leaves S and K unchanged until completion. The final pull
+//! leaves S alone, giving a net increment of one per byte. JSR
+//! reads its target high **after** both pushes, so stack aliases matter.
+//! JMP ($12FF) takes the high byte from $1200. \[4]\[8]\[9]\[10] (high).
+//!
+//! Relative branches start F O (2 cycles). Test N clear/set for BPL/BMI,
+//! V clear/set for BVC/BVS, C clear/set for BCC/BCS and Z clear/set for
+//! BNE/BEQ. Let W=U+2 and T=W+signed 8-bit displacement. False leaves
+//! PC=W. True adds D(W) (3 cycles) and, if pages differ, D(W high joined
+//! to T low) (4 cycles), then PC=T. Applies in both directions including
+//! 16-bit wrap. Target fetch belongs to the next sequence. \[2]\[4]\[7]
+//! (official and consensus high).
+//!
+//! ## 6. Register and ALU effects
+//!
+//! Only named destinations and flags change. Byte results wrap. NZ means
+//! N from bit 7 and Z from equality to zero. \[2] (official), \[4]\[9]\[10]
+//! (consensus high for stable undocumented combinations).
+//!
+//! - LDA/LDX/LDY and PLA load the named register, updating NZ. STA/STX/STY
+//!   drive that register. TAX/TAY/TXA/TYA/TSX/TXS copy first to second,
+//!   updating NZ except TXS. INX/INY/DEX/DEY increment/decrement and set NZ.
+//!   CLC/SEC, CLI/SEI, CLD/SED clear/set C,I,D respectively. CLV clears V.
+//!   NOP has no register effect irrespective of length.
+//! - AND/ORA/EOR combine A with the operand by AND/OR/XOR into A, updating
+//!   NZ. BIT sets Z from zero intersection with A and copies operand bits
+//!   7,6 to N,V. CMP/CPX/CPY test A/X/Y minus operand without storing,
+//!   setting NZ on the difference and C on unsigned greater or equal.
+//! - INC/DEC add/subtract one in memory, setting NZ. ASL/ROL shift left,
+//!   LSR/ROR right, on A or memory. C receives the displaced bit. The new
+//!   bit is old C for rotates, zero for shifts. Update NZ on the result.
+//! - ADC adds A, operand and C. SBC ($E9 and $EB) subtracts operand and
+//!   (1−C) from A. Binary result goes to A with NZ, C on carry/no borrow
+//!   and V on signed overflow. Decimal overrides follow in §7.
+//! - LAX loads A and X together, LAS loads A,X,S with memory AND old S,
+//!   both set NZ. SAX stores A AND X. ANC ($0B/$2B) performs AND then
+//!   copies N to C. ALR performs AND then LSR A. AXS/SBX subtracts the
+//!   immediate from (A AND X) into X with compare flags, ignoring C and D.
+//! - SLO, RLA, SRE, RRA apply ASL, ROL, LSR, ROR to memory then ORA, AND,
+//!   EOR, ADC respectively using the new byte. Preserve shift carry into
+//!   the second operation. DCP decrements then compares A, ISC increments
+//!   then subtracts with SBC. The second operation supplies final NZ.
+//!   RRA and ISC obey §7. No second bus read for the ALU operation.
+//!
+//! ## 7. Decimal mode, including invalid digits
+//!
+//! On MOS use decimal arithmetic iff D=1. Ricoh still sets, stacks, pulls
+//! and clears D, but always selects binary arithmetic, including ARR, RRA
+//! and ISC. No timing change. \[2] (official valid BCD), \[6]\[8]\[10]\[15]
+//! (consensus high for NMOS flags and invalid inputs, Ricoh die analysis).
+//!
+//! Use wide signed intermediates. Split A and operand M into upper and
+//! lower **digits** (0..15). For ADC let l be the sum of low digits and
+//! carry-in, h the upper sum plus **one** if l≥10. For each of l,h add
+//! six if ≥10 then retain its low four bits. Join corrected h:l into A.
+//! C is h≥10 before correction. Z uses the low byte of the unadjusted
+//! **binary** sum. N uses bit 3 of h before upper correction. V is set
+//! when original A and M signs agree and that N differs from A's sign.
+//!
+//! For SBC subtract lower digits with borrow-in 1−C. Subtract upper digits
+//! with a borrow of one iff the lower difference was negative. Subtract
+//! six independently from each negative difference and join their low
+//! four bits. C,N,V,Z all come from ordinary binary SBC. Never normalize
+//! invalid input digits first. \[6]\[8]\[10] (high).
+//!
+//! ```text
+//! A  op M   C-in    A'   N V Z C    D=1, MOS
+//! 79 +  00    1     80   1 1 0 0
+//! 89 +  76    1     66   0 0 1 1
+//! 2F +  4F    0     74   0 0 0 0
+//! BA -  1B    0     98   1 0 0 1
+//! 00 -  00    0     99   1 0 0 0
+//! ```
+//!
+//! ARR ($6B) forms m=A AND immediate, then rotates m right through C into
+//! r. NZ refer to r, V to XOR of r bits 6 and 5. Binary A=r and C=r bit 6.
+//! In decimal mode adjust each digit of r separately by adding six modulo
+//! 16 when the **corresponding digit of m plus its own low bit** exceeds
+//! five. C reports upper adjustment. Keep the pre-adjustment NZV.
+//! \[4]\[8]\[10]\[11] (consensus high).
+//!
+//! ## 8. Unstable operations and JAM
+//!
+//! These deterministic profile choices may vary on real parts.
+//! \[8] contains generated cases. Static source comparison
+//! uses normal execution, no debugger traps, random register overrides or
+//! developer timing options. The netlist probes below used \[18].
+//!
+//! - ANE/XAA ($8B) loads A with `(A | k) & X & immediate`. LXA ($AB)
+//!   loads A and X with `(A | k) & immediate`. Both set NZ. Use k=$EE for
+//!   both on all three profiles, also across holds. Of all 256 masks this
+//!   alone fits all 10,000 rows per opcode per set \[8]. Stella agrees.
+//!   `Gopher2600` uses zero for LXA, MAME effectively uses zero for ANE and
+//!   $FF for LXA, `Mesen2` effectively uses $FF for LXA. The Ricoh contract
+//!   follows `nes6502` here. `AccuracyCoin` deliberately tolerates differing
+//!   masks. \[9]–\[11]\[13]\[14] (high for corpus, medium for hardware,
+//!   U-1400). For LAS follow Stella, `Gopher2600` and `Mesen2` (§6), despite
+//!   MAME forcing X=$FF and ORing $51 into A.
+//! - For SHA/AHX ($93/$9F) and TAS/SHS ($9B) let G=A AND X. TAS also
+//!   sets S=G at the final write. For SHX ($9E) G=X and SHY ($9C) G=Y.
+//!   No flags change. Use §4's B,E,Q, with H=wrap8(high(B)+1).
+//!   In all cases D(Q) precedes the write.
+//! - **6502, 6507 and Ricoh** normally drive G AND H. Write to E without
+//!   carry. On carry replace E's high byte with G AND H, keeping E's low
+//!   byte. Apply the 6507 pin mask last. This agrees with all 50,000 final
+//!   writes per set \[8], MAME \[9] and the pinned NMOS netlist \[18].
+//!   Stella and `Gopher2600` \[10]\[11] keep E and mask with the adjusted
+//!   page plus one. Follow the shared NMOS die and CPU oracle \[3]\[16]\[20]
+//!   (high for the model, medium for individual packages, U-1401).
+//! - If **that D(Q) was held**, write G unmasked to the same destination.
+//!   Latch that fact on the first denied attempt, retain it across stops
+//!   through the write and clear it for the next operation. Earlier holds
+//!   and longer granted cycles do not qualify. On Ricoh this hold is DMA.
+//!   `Mesen2` agrees on the write \[13]. `AccuracyCoin` distinguishes other
+//!   SHA/TAS high-byte outcomes including dependence on X alone \[14].
+//!   Medium for Ricoh revisions (U-1402). SST has no stalls.
+//! - Netlist witness \[18] (die-derived, high). SHX $12FF,Y with X=$0F,
+//!   Y=1 reads $1200 then writes $03 to $0300. With RDY low during the
+//!   dummy, the first attempt still drives $1200. Subsequent read clocks
+//!   through release drive $0300, then the write drives $0F at $0300.
+//!   With base $12FE both read and write addresses stay $12FF, data $03
+//!   normally or $0F after a hold. In both cases holding the preceding
+//!   operand instead must leave the data mask intact.
+//! - Keep the original dummy request identity across the hold. Expose the
+//!   **current pin address** separately. For these stores use the final
+//!   write address on repeated dummy reads through release, without a new
+//!   CPU proposal. Boards decide which strobes reach devices or are hidden
+//!   by another master (§10). The netlist showed the same pattern for all
+//!   five opcodes with G=$0F and index 1. Generalizing to other inputs and
+//!   packages remains subject to U-1401/U-1402.
+//! - **JAM/KIL** has no finite cycle count. F, D(PC), D($FFFF),
+//!   D($FFFE), D($FFFE), then D($FFFF) indefinitely. Preserve PC=U+1
+//!   for observation. No retirement, polling or new opcode, even after
+//!   IRQ/NMI. Reset escapes. Keep the board running. \[8]\[9]\[18]
+//!   (consensus high for halt and bus pattern, PC convention from SST).
+//!   Stella's invalid-instruction error, `Gopher2600`'s idle loop and
+//!   `Mesen2`'s repeated opcode are host treatments of the halt. Use the
+//!   bus oracle for visible reads \[10]\[11]\[13]\[16].
+//!
+//! ## 9. Interrupt recognition, reset and cold state
+//!
+//! 1. At each completion use the board's φ2 samples (§2). The core
+//!    detects active-low IRQ level and high-to-low NMI transitions from
+//!    successive samples. Detector outputs are available the following
+//!    φ1. NMI stays pending until taken, needs a high sample before another
+//!    fall and wins over IRQ. IRQ is level sensitive and needs I clear.
+//!    A winning NMI does not queue a losing IRQ. \[1]\[7]\[13] (consensus high).
+//! 2. Normally use the **penultimate** cycle's line sample for the final
+//!    cycle's decision, including any page penalty. A hit substitutes the
+//!    §5 sequence for the next instruction. CLI, SEI and PLP poll with old
+//!    I, so CLI can let one instruction through and SEI can still admit
+//!    IRQ. RTI restored P on cycle 4, so the cycle 5 sample uses restored I.
+//!    Test both directions of each I change. \[7]\[13] (high).
+//! 3. Branches always use cycle 1, never cycle 2. A taken same-page
+//!    branch adds no poll. A crossing branch also uses cycle 3 before
+//!    fixing the high byte. Keep a hit at either point even if IRQ rises
+//!    again. An edge too late for the last poll waits through the target
+//!    instruction. Test pulses at each of cycles 1–4. \[7]\[18] (high).
+//! 4. Select v after cycle 4. Normally v=$FFFE for IRQ/BRK and $FFFA for
+//!    NMI. A pending NMI through cycle 4 of IRQ or BRK hijacks **both**
+//!    vector reads without changing return PC or stacked B. Consume that
+//!    edge once. A later edge cannot split the vector. A preaccepted IRQ
+//!    over a fetched BRK discards the fetch (B=0), whereas IRQ during a
+//!    committed BRK cannot redirect its vector. Push old I, set I on
+//!    vector low, leave D alone. No ordinary poll during entry. Run at
+//!    least one handler instruction before servicing a later edge. Test
+//!    NMI on cycles 4 and 5 for both frames. \[1]\[7]\[13] (high).
+//! 5. Accepted reset overrides JAM and interrupt dispatch. Discard pending
+//!    interrupt decisions. During §5's seven reads S decreases by three,
+//!    I becomes one and warm reset preserves A/X/Y and C/Z/D/V/N. Count
+//!    from the first reset F! after release. While RES is asserted the
+//!    board advances time. Once reset is accepted, issue no
+//!    new CPU transfers until that F! and preserve irrevocable effects per
+//!    \[17]. Pre-entry pin activity, including any release delay, is board
+//!    time. Netlist reads during reset make external strobes an open
+//!    question (U-1404).
+//!    Stella initializes state and reads the vector directly. For reset
+//!    bus traffic follow `Visual6502` and MAME \[7]\[9]\[10]\[18] (high).
+//! 6. Do not rely on cold A/X/Y, pre-reset S or PC, or C/Z/D/V/N on
+//!    generic MOS or VCS. The session supplies undefined inputs from its
+//!    recorded seed **before** the sequence, including the first dummy
+//!    address. S=$00 then yields $FD. Power cycles the VCS, Game Reset
+//!    is a console input. \[10]\[16] (project policy). For Ricoh use
+//!    A=X=Y=S=0 and C=Z=D=V=N=0 before cold entry as the NES-CPU-07
+//!    RP2A03G baseline \[7] (hw-measured for that board, medium when
+//!    extended to other revisions). Pre-vector PC remains unspecified.
+//!
+//! ## 10. RDY timing and dedicated test matrix
+//!
+//! For the 6502, 6507 and Ricoh RDY profiles the board samples RDY during
+//! φ2 following a legal change in φ1. Low on a read withholds grant for
+//! that attempt. Retain the logical proposal, direction and kind through
+//! every low sample. The **first high sample** allows the pending read
+//! to proceed with that cycle's data, delivered at completion (§2).
+//! A low pulse confined to writes has no delayed effect. If it persists,
+//! every consecutive write completes, then the first read holds. \[1]
+//! (official), \[4]\[10]\[12] (consensus high).
+//!
+//! These profiles do not advance the microsequence or take interrupts
+//! during holds. Where connected, the board supplies line samples at each
+//! held clock's sample instant. Update the NMI detector and retain a pending
+//! edge, use live IRQ on resumed polling and preserve decisions already taken
+//! (medium, U-1403). On a plain bus the held read remains driven subject to
+//! §8's pin change. Board logic owns physical strobes on wait clocks,
+//! including Ricoh DMA repeats \[12].
+//! For VCS WSYNC use Stella's wait before the next read, without additional
+//! device callbacks during the wait. `Gopher2600` checks between instructions,
+//! MAME adjusts remaining time at WSYNC. Test the finer read boundary even
+//! within an instruction. \[9]–\[11] (single-source (Stella), medium, U-1403).
+//!
+//! The following are synthetic acceptance vectors derived from §§2–9 and
+//! \[1]\[10]\[12]\[17]. Cycle numbers start at F=1. For each read listed,
+//! hold separately for 1, 2 and 7 clocks, then release. Vary returned data
+//! on each attempt. Compare with the unstalled trace using only release
+//! data for the CPU, allowing the explicit §8 held-dummy changes.
+//! Assert constant pending identity, zero CPU progress
+//! during each wait, exact elapsed board ticks and one completion. Repeat
+//! with stop/save/load in every held phase and on release.
+//!
+//! ```text
+//! Probe                                  Expected boundary or invariant
+//! LDA #imm, NOP                          hold 1 or 2, no extra PC increment
+//! LDA $12FF,X X=1                        4 holds $1200, 5 holds $1300
+//! STA $12FF,X X=1                        4 may hold, 5 writes despite low
+//! INC $02 (WSYNC), old=$7F               3 read, 4 writes $7F, 5 writes $80
+//!   WSYNC asserted by write 4            next F held if still low after 5
+//!   release before next F                no deferred hold or lost write
+//! ASL $1200,X X=0                        4 dummy, 5 data, 6/7 both write
+//! PHA / PLA with S=$00                   push 3 wraps S, pull 3/4 hold separately
+//! JSR with RDY low from 4                4 and 5 push, 6 holds target high
+//! BRK with RDY low from 3                3–5 push, 6 holds vector low
+//! RTI / RTS                              hold 2–6 singly, no repeated S change
+//! BNE false / true same / true crossing  hold 1–2 / 1–3 / 1–4, retain poll sites
+//! BNE at $12FD, offset +2, Z=0           3 reads $12FF, 4 reads $1201, next F $1301
+//! RESET / JAM                            hold each read, resume same sequence
+//! SHX example §8                         hold 3 vs 4, check repeat pins and write
+//! Lynx synthetic write, hold 2 ticks     §2 grant 2, strobe 8, finish 10
+//! ```
+//!
+//! Also pulse low for exactly each individual write, then span the entire
+//! write train and two read attempts. Verify no duplicate push or RMW,
+//! no stall in the first case, exactly two wait clocks in the second.
+//! Inject NMI and a short IRQ during a held read. Use a held opcode fetch
+//! of a two-cycle NOP with I clear. A pulse gone before release must not
+//! qualify as a live IRQ. A latched NMI must vector after that instruction.
+//! For 6507 ensure both lines have no effect. \[1]\[7]\[12]\[17] (test contract).
+//!
+//! ## 11. `SingleStepTests` harness and additional oracles
+//!
+//! Harness contract \[8]\[15]–\[17]. JSON, serde and test memory belong in
+//! `crates/top-vectors`, never this crate. Pin both sets in one
+//! `corpus/singlestep/m6502.sha256`. Start with `# Source` (URL),
+//! `# Commit` (pinned SHA) and `# Licence MIT` comments as in `m68000.sha256`
+//! \[8]\[17]. Use SHA-256, two spaces and the relative path per file,
+//! `6502/v1/00.json` through `ff.json` and likewise `nes6502/v1`. Verify
+//! digests before running, reserve another path prefix for CMOS.
+//!
+//! - Use `6502` for full NMOS and the 6507 execution profile, `nes6502` for
+//!   both Ricoh profiles. Supply flat 64 KiB sparse RAM on **logical**
+//!   addresses to isolate the CPU. Separately test physical 6507 aliases
+//!   (e.g. $1FFF and $FFFF), vectors and absent pins with board decode on.
+//! - Start at the supplied PC and registers with lines inactive, RDY high.
+//!   Load only initial RAM. Reject missing read data. Writes may introduce
+//!   final-only cells. Compare every address, byte and direction in order,
+//!   cycle count, final PC/S/A/X/Y, six live P bits and all specified final
+//!   RAM. Check stacked P exactly. Detect extra transfers and writes even
+//!   to ignored addresses. Stop before next F. For JAM compare the finite
+//!   trace as a prefix (11 reads for $02), then require persistent halt
+//!   and reset recovery separately. SST has no access kinds or pin changes.
+//!   Supplement with §§4–5 and §§8–10 traces.
+//! - Require `m6502.exceptions.tsv`, `m6507.exceptions.tsv` and
+//!   `rp2a03.exceptions.tsv` (both Ricoh profiles) beside the manifest.
+//!   Reserve `m65sc02.exceptions.tsv` for Lynx. Follow the 68000/Z80
+//!   precedent \[17]. Each empty file must exist with just the SPDX
+//!   comment and `# selector<TAB>reason` header as written.
+//!   Future rows separate selector and cited reason by one literal tab.
+//!   Pin exact hit counts per selector and input file in runner tests.
+//!   Reject any count mismatch, unknown selector or unlisted difference.
+//!   All three start empty. No mask, crossing-store or final RAM waivers.
+//!
+//! Klaus Dormann suite \[15] (single-source, high as regression tests).
+//! For full NMOS in flat RAM, functional image SHA-1
+//! `55c9ab5b137c8ced3c666bfdb55c8285782baad9` loads at zero, starts at
+//! $0400 and succeeds in the $3469 self-loop. Other traps or timeout fail.
+//! Bruce Clark's decimal test in that suite ships as source, SHA-1
+//! `cce00e7892ff03ec0c3ecd3c2129436770c4372f` (unmodified file, **not**
+//! a binary digest). Start at $0200, stop at DONE before its CMOS stop
+//! byte and require ERROR ($000B) zero. Select CPU type 0, allow invalid
+//! digits and test both carry inputs. Defaults check A and C only.
+//! For the full flag build copy that source to `decimal.a65`, changing
+//! only `chk_n`, `chk_v` and `chk_z` from 0 to 1. Keep `cputype=0`,
+//! `vld_bcd=0` and A/C checks enabled. Use Frank Kingswood's AS65 1.42
+//! from the pinned suite \[15], `as65 -l -z -odecimal.bin decimal.a65`
+//! (default NMOS binary output, zero fill). Hash the entire output file
+//! with SHA-1, without a load prefix or extra padding. Neither decimal
+//! oracle is a Ricoh pass criterion.
+//!
+//! # Known unknowns
+//!
+//! - U-1400 — ANE/LXA masks by die and bus history. Use $EE.
+//! - U-1401 — 6507 high-byte corruption on crossing stores. Use the shared NMOS rule.
+//! - U-1402 — Ricoh SHA/TAS variation and DMA overlap. Use §8.
+//! - U-1403 — held-read strobes and pending edges. Use §10.
+//! - U-1404 — pre-entry reset bus activity. Use the §9 boundary.
+//!
+//! # References
+//!
+//! 1. MOS Technology, [MCS6500 Hardware Manual, Jan 1976](https://bitsavers.trailing-edge.com/components/mosTechnology/6500-10A_MCS6500hwMan_Jan76.pdf),
+//!    §§1.3.1–3, 1.4.1.2.8–10 and 1.4.2, pp. 37–44.
+//! 2. MOS Technology, [MCS6500 Programming Manual, Jan 1976](https://bitsavers.trailing-edge.com/components/mosTechnology/6500-50A_MCS6500pgmManJan76.pdf),
+//!    chapters 5–6 and appendices A–F, especially E.6–9 (PDF pp. 240–243).
+//! 3. MOS Technology, [1982 Data Catalog](https://bitsavers.trailing-edge.com/components/mosTechnology/_dataBooks/1982_MOS_Technology_Data_Catalog.pdf#page=34),
+//!    MPS 6500 pin diagrams, PDF pp. 33–34.
+//! 4. John West and Marko Mäkelä, [NMOS 65xx instruction notes](https://www.nesdev.org/6502_cpu.txt),
+//!    `64doc` rev 1.8, `6502_cpu.txt:61–114,269–355,524–535,560–807,843–1310`.
+//! 5. NESdev, [CPU unofficial opcodes, Arrangement](https://www.nesdev.org/w/index.php?oldid=23975).
+//! 6. NESdev, [CPU clock](https://www.nesdev.org/w/index.php?oldid=24046)
+//!    and `Visual6502`, [decimal tests and RP2A03G die](https://www.nesdev.org/w/index.php?oldid=19143).
+//! 7. NESdev, [CPU interrupts](https://www.nesdev.org/w/index.php?oldid=21632),
+//!    [power-up measurements](https://www.nesdev.org/w/index.php?oldid=22091)
+//!    and Michael Steil, [Visual6502 reset trace](https://www.pagetable.com/?p=410).
+//! 8. [SingleStepTests 65x02](https://github.com/SingleStepTests/65x02/tree/2f6980a2d95757486c7bee24355c360e40e2a224),
+//!    `README.md:7–20`, `6502/README.md:7–39`, `nes6502/README.md:3–41`.
+//!    `LICENSE:1–5` (MIT). Both sets `v1/{02,8b,93,9b,9c,9e,9f,ab}.json` (10,000 cases each),
+//!    NMOS `v1/{00,20,28,40,60,69,6b,e9}.json` (examples).
+//! 9. [MAME](https://github.com/mamedev/mame/tree/c94e98df8fa5e863db1cd7eca379200a96936d6a),
+//!    `src/devices/cpu/m6502/` files `m6507.cpp:7–25`, `m6502.cpp:164–314`,
+//!    `om6502.lst:322–353,747–760,1187–1207,1439–1452,1931–2000,2208–2246,2286–2295`.
+//!    `src/mame/atari/a2600.cpp:264–269,606–610,639–643`, `src/mame/atari/tia.cpp:976–984`,
+//!    `src/devices/bus/vcs/rom.cpp:120–133`.
+//! 10. [Stella](https://github.com/stella-emu/stella/tree/d3b63f664e7a9ea77f19bd7d568ac2fef88d0137),
+//!     under `src/emucore/` see `M6502.cxx:67–115,151–199,364–372`,
+//!     `M6502.m4:64–310,398–490,531–544,625–630,680–704,745–751,882–937,949–973,2179–2210`,
+//!     `tia/TIA.cxx:288,629–631,1634–1642`.
+//! 11. [Gopher2600](https://github.com/JetSetIlly/Gopher2600/tree/ad4c8d52bc797dff10d2a2c8e95a0de679235fa2),
+//!     `hardware/cpu/cpu.go:99–106,151–154,599–618,1489–1497,1520–1607,1693–1747`,
+//!     `hardware/tia/tia.go:195–199,293–299`.
+//! 12. NESdev, [DMA, halt and repeated reads](https://www.nesdev.org/w/index.php?oldid=23450).
+//! 13. [Mesen2](https://github.com/SourMesen/Mesen2/tree/b9fa69ddc6d0a331fb103fdb5eef6904305703c2),
+//!     `Core/NES/NesCpu.cpp:33–35,178–238,294–320,327–361,571–580`,
+//!     `Core/NES/NesCpu.h:432–448,693–700,716–800`.
+//! 14. `100thCoin`, [AccuracyCoin](https://github.com/100thCoin/AccuracyCoin/tree/1de8bbccff1487e16a247c1f03627b515823df7d),
+//!     `README.md:167–181,813–816`, `AccuracyCoin.asm:5590–5624,5668–5672,5882–5904,6167–6274,6411–6474`.
+//!     Image SHA-1 `25d15a6ad784ae4b7ea398f0f2a15d321fc015a0`, author's
+//!     expectations only, no hardware run claimed.
+//! 15. Klaus Dormann, [functional tests](https://github.com/Klaus2m5/6502_65C02_functional_tests/tree/7954e2dbb49c469ea286070bf46cdd71aeb29e4b),
+//!     `bin_files/6502_functional_test.lst:739–740,13376–13377` and Bruce
+//!     Clark, `6502_decimal_test.a65:1–37,41–70,104–121,258–307`.
+//!     See `readme.txt:13–22` and `as65_142.zip` files `readme.txt:1–5`,
+//!     `as65.man:60–70,79–82,90–94,116–124` for AS65 and binary options.
+//! 16. `TopEmu`, [M-A26 D1–3, D9–10 and R-6502](https://plans.paulo.dev/p/m-a26-atari-2600-bb8cffbe),
+//!     [M-NES #353](https://github.com/Tower-of-Power/topemu/issues/353),
+//!     R-6502 shared interface requirements and M-LYNX amendment.
+//! 17. `TopEmu`, `docs/adr/0013-debugger-stop-and-replay.md:94–111,215–241,299–316`
+//!     and `corpus/singlestep/{m68000,z80}.exceptions.tsv:1–6`,
+//!     `corpus/singlestep/m68000.sha256:1–4`.
+//! 18. `Visual6502`, [timing states, branches and forever instructions](https://www.nesdev.org/w/index.php?oldid=19269),
+//!     Michael Steil, [perfect6502](https://github.com/mist64/perfect6502/tree/09fc542877a84318291aa42dab143a3e2c3db974),
+//!     `README.md:1–12`, `perfect6502.c:134–195`, `netlist_6502.h:66,106–107,157–159,177`.
+//!     R-6502 probes (2026-12-17) used `clang-repl` with padded host
+//!     allocations, unchanged netlist and clock logic. Sample address,
+//!     data, R/W and SYNC (node 539) after each rising clock. For §8 start
+//!     at $0200 in NOP-filled RAM, set index 1 and source $0F (both A and X
+//!     for SHA/TAS), use bases $12FE and $12FF, pointer $80 for $93.
+//!     Drive RDY low in φ1 of the dummy for 0, 1 or 2 clocks, also 7 on
+//!     SHX. For SYNC compare BRK, taken BEQ at $02FC with displacement +3,
+//!     IRQ or NMI after CLI, and reset entry. These are model observations.
+//! 19. `TopEmu`, [M-NES timing](https://github.com/Tower-of-Power/topemu/pull/789#issuecomment-7794612977),
+//!     [M-A52 and M-A78 interface request](https://github.com/Tower-of-Power/topemu/pull/789#issuecomment-7794618087),
+//!     [Sally HALT #447](https://github.com/Tower-of-Power/topemu/issues/447),
+//!     [7800 D2](https://github.com/Tower-of-Power/topemu/issues/535)
+//!     and [per-access timing #569](https://github.com/Tower-of-Power/topemu/issues/569).
+//! 20. Bruce Tomlin, [6507 bonding, 24 October 2004](https://forums.atariage.com/topic/59510-why-the-6507-in-the-2600-in-fact-why-the-6507-at-all/),
+//!     and [Conventional Memory, MOS 6507](https://conventionalmemory.io/history/mos-6507/),
+//!     secondary evidence for shared CPU logic. See also `docs/process/CLEAN-ROOM.md:82`
+//!     for the NMOS CPU oracle.
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
