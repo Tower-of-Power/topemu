@@ -163,6 +163,13 @@
 //! counter reset separately. MAME ignores RSYNC \[5]\[7]\[10]\[11].
 //! U-1410 covers the physical edge.
 //!
+//! A strobe applied at h ≥ 226 would put the old origin past the end of
+//! the line, because the tail is always three CC. This model saturates
+//! the origin at 225, so the tail redraws h 225..227 (picture x
+//! 157..159) and the output position never leaves the line. U-1410
+//! covers the real behaviour. The playfield lookup reflects the right
+//! half by `39 − x/4` and relies on that bound.
+//!
 //! VSYNC D1 is software level, independent of VBLANK D1. Only VBLANK
 //! suppresses picture and collision accumulation in the reference pixel
 //! path. Neither stops object sequencing. Atari recommends three lines
@@ -527,6 +534,39 @@
 //! halves its mono table output. MAME adds linear levels and shortcuts
 //! 0 and B to DC. These levels specify Stella compatibility, not
 //! calibrated voltages \[21]\[22], U-1416.
+//!
+//! ### Implementation contract
+//!
+//! The audio block is `audio::Audio`. It runs on its own 228-clock phase
+//! and never reads the horizontal counter. These choices fix what the
+//! sources leave open. They are project policy, with the confidence of the
+//! single-source timing above.
+//!
+//! 1. **Order within a clock.** A due AUDC, AUDF or AUDV write applies,
+//!    each channel adds its amplitude to its running sum, then the phase
+//!    event of that clock runs. A closure therefore takes its sample before
+//!    the shift at the same clock.
+//! 2. **Refresh, then compare.** A divider phase first refreshes the held
+//!    gate, saved N0 and N input when the **previous** enable was true. It
+//!    then compares the count and sets the enable for the output phase that
+//!    follows. The output phase shifts N, and Q when the gate is open, only
+//!    when that enable is set.
+//! 3. **Interval lengths.** The first interval sums clocks 0..=37 (38
+//!    clocks). Later intervals sum 112 clocks (38..=149) and 116 clocks
+//!    (150..=37 of the next period). Each channel's average is the integer
+//!    quotient of its sum by the clocks actually summed.
+//! 4. **Held level.** The mono level of a closure replaces the previous
+//!    one from the start of the clock that closed it, although that clock
+//!    is part of the interval it closes.
+//! 5. **Canonical stream.** Both lanes carry the mono level, converted to
+//!    48 kHz by the time-weighted integer mean of the held level over each
+//!    output interval, without filtering or DC removal
+//!    (`top_audio::a2600`). The stereo transfer and the two stems are
+//!    available to presentation through `Audio::stems` and
+//!    `audio::stereo_level`. They are not part of the canonical digest.
+//! 6. **Power.** A power cycle restarts both channels at phase zero and
+//!    silences the held level from that tick. The PCM grid keeps its
+//!    index.
 //!
 //! ## 11. Television standards and palette evidence
 //!
@@ -978,7 +1018,8 @@ impl TimingShell {
             }
             Some((2, _)) => self.wsync = self.h != 0,
             Some((3, _)) => {
-                self.rsync_origin = Some(self.h);
+                // A late strobe keeps the three-clock tail inside the line.
+                self.rsync_origin = Some(self.h.min(225));
                 self.h = 225;
             }
             _ => {}
@@ -1085,6 +1126,32 @@ mod tests {
     }
 
     #[test]
+    fn a2600_late_rsync_keeps_the_tail_inside_the_line() {
+        for strobe in 218..LINE_CLOCKS {
+            let mut tia = TimingShell::COLD;
+            for _ in 0..strobe {
+                tia.start_clock(None);
+                tia.end_clock(0, None);
+            }
+            tia.start_clock(Some((3, 0)));
+            assert_eq!(tia.h(), 225, "strobe at {strobe}");
+            let mut last = 0;
+            for _ in 0..3 {
+                assert!(
+                    tia.valid() || (strobe < 225 && strobe % 3 != 0),
+                    "strobe at {strobe}"
+                );
+                assert_eq!(tia.position(), strobe.min(225) + tia.h() - 225);
+                last = tia.position();
+                tia.end_clock(0, None);
+            }
+            assert_eq!(last, strobe.min(225) + 2);
+            assert!(last < LINE_CLOCKS, "strobe at {strobe}");
+            assert_eq!(tia.h(), 0);
+        }
+    }
+
+    #[test]
     fn a2600_pulse_floor_depends_on_actual_wraps_and_old_level() {
         for (start, high_cycles, qualifies) in [
             (0, 152, true),
@@ -1177,6 +1244,7 @@ impl TriggerInputs {
         self.live <= 3 && self.held <= 3 && (vblank & 0x40 == 0 || self.held & !self.live == 0)
     }
 }
+pub mod audio;
 mod objects;
 mod video;
 pub use video::{HBLANK, Revision, Tia, VBLANK, function_mask};

@@ -27,6 +27,13 @@
 //!    cycle and restarts the board on a CPU boundary in the same Md epoch.
 //!    The physical switch levels and committed EEPROM bytes survive power.
 //!
+//! 6. TIA audio advances with the picture on the same colour clocks. Its
+//!    closures update a mixer that emits the canonical 48 kHz PCM (mono on
+//!    both lanes). A run emits the frames whose grid edge lies strictly
+//!    before its cut, and a frame whose edge is the cut waits for the next
+//!    run. Chip phase, held level, grid index and partial area are state
+//!    (`A26S`). The frames are not. See the TIA spec §10. \[1]
+//!
 //! # Known unknowns
 //!
 //! See the TIA, RIOT, 6507 and cartridge specifications for hardware unknowns.
@@ -39,6 +46,8 @@
 //! 1. ADR-0020, Composition and clocks, One bus cycle and its ties, and
 //!    Amendment to ADR-0005 §2.1, docs/adr/0020-atari-2600-family.md:29–210.
 
+mod audio;
+pub use audio::AudioView;
 pub mod cart;
 mod debugger;
 mod eeprom;
@@ -63,7 +72,10 @@ use crate::{
     Resource, ResourceTable, RunOutcome, SubmitError, System, TableKind, Time,
 };
 use cart::{Cartridge, Mapper, MapperError};
-use top_bus::av::{Aperture, Field, FieldCut, FieldInfo, FieldWriter, FrameSink, Parity, SourceId};
+use top_bus::av::{
+    Aperture, AudioSink, AvSink, Field, FieldCut, FieldInfo, FieldWriter, FrameSink, Parity,
+    SourceId,
+};
 pub use top_tia::{HBLANK, Revision, VBLANK};
 use top_tia::{Tia, TimingShell};
 
@@ -338,6 +350,7 @@ pub struct Machine {
     medium: top_state::file::Medium,
     cpu: Cpu<M6507>,
     tia: Tia,
+    sound: audio::TiaSound,
     riot: top_riot::Riot,
     cart: Mapper,
     board: A2600BoardState,
@@ -506,6 +519,7 @@ impl System<A2600> {
             cpu: cold_cpu(power),
             ports: Ports::new(config, image),
             tia: Tia::COLD,
+            sound: audio::TiaSound::COLD,
             riot: top_riot::Riot::power_on(RIOT_PATH, power),
             cart,
             board: A2600BoardState {
@@ -539,6 +553,11 @@ impl System<A2600> {
         )
         .map(Self::new)
         .map_err(PowerOnError::State)
+    }
+
+    #[must_use]
+    pub const fn a2600_audio(&self) -> AudioView {
+        self.machine.sys.sound.view()
     }
 
     #[must_use]
@@ -712,6 +731,20 @@ impl System<A2600> {
         self.run_frame_video(exec, horizon, workspace, &mut ())
     }
 
+    /// [`Self::run_frame_video`] with the canonical 48 kHz PCM of the same
+    /// interval. Frames arrive in index order with no gap across cuts, and
+    /// every frame whose grid edge lies strictly before the cut has been emitted.
+    pub fn run_frame_av(
+        &mut self,
+        exec: &mut Play,
+        horizon: Time,
+        workspace: &mut FrameWorkspace<'_>,
+        video: &mut impl FrameSink,
+        audio: &mut impl AudioSink,
+    ) -> FrameRun<Infallible> {
+        self.run_frame_video(exec, horizon, workspace, &mut AvSink { video, audio })
+    }
+
     #[must_use]
     pub fn a2600_video_start(&self) -> VideoStart {
         let timing = self.a2600_timing();
@@ -877,6 +910,13 @@ impl Machine {
             self.parameters.config.revision,
             output,
         );
+        self.sound.run(
+            *cursor,
+            to,
+            pending,
+            self.parameters.config.ticks_per_second(),
+            output,
+        );
         if matches!(pending, Some((1, _))) {
             self.ports.vblank(
                 self.parameters.config,
@@ -966,6 +1006,12 @@ impl Machine {
             bus = next;
         }
         self.catch_up(&mut cursor, exec.stop_at, output);
+        // The cut can follow a strobe tick that already advanced the cursor.
+        self.sound.sync(
+            exec.stop_at,
+            self.parameters.config.ticks_per_second(),
+            output,
+        );
     }
 
     #[cfg(test)]
@@ -1002,6 +1048,8 @@ impl Machine {
                     .map(|[register, data]| (register, data));
                 let raster = self.tia.timing.raster();
                 let pixel = self.tia.start_clock(write, self.parameters.config.revision);
+                self.sound
+                    .clock(at, write, self.parameters.config.ticks_per_second(), output);
                 if matches!(write, Some((1, _))) {
                     self.ports.vblank(
                         self.parameters.config,
@@ -1040,6 +1088,11 @@ impl Machine {
                 beam = next;
             }
         }
+        self.sound.sync(
+            exec.stop_at,
+            self.parameters.config.ticks_per_second(),
+            output,
+        );
     }
 
     fn apply_inputs<X: Exec>(&mut self, exec: &mut Execution<'_, X>, at: u64) {
@@ -1132,6 +1185,7 @@ impl Machine {
         self.cpu = cold_cpu(power);
         self.cart.power_cycle(power);
         self.tia = Tia::COLD;
+        self.sound.power_cycle();
         let riot = top_riot::Riot::power_on(RIOT_PATH, power);
         self.riot.registers = riot.registers;
         assert!(self.riot.ram.write(0, riot.ram.bytes()));

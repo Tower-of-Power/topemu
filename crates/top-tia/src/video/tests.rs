@@ -21,6 +21,29 @@ fn line(tia: &mut Tia, writes: &[(u16, u8, u8)]) -> [u32; 228] {
     })
 }
 
+/// A strobe at h = 226 or 227 once left the origin past the line end, so a
+/// reflected playfield looked up a cell below zero.
+#[test]
+fn a2600_late_rsync_with_reflected_playfield_stays_in_range() {
+    for strobe in 220..228 {
+        for control in [0, 1] {
+            let mut tia = Tia::COLD;
+            tia.control = control;
+            tia.pf = [0xf0, 0xff, 0xff];
+            for _ in 0..strobe {
+                tick(&mut tia, None);
+            }
+            assert_eq!(tia.timing.h(), strobe);
+            tick(&mut tia, Some((3, 0)));
+            assert!(tia.timing.position() < 228, "strobe at {strobe}");
+            while tia.timing.h() != 0 {
+                tick(&mut tia, None);
+                assert!(tia.timing.position() < 228, "strobe at {strobe}");
+            }
+        }
+    }
+}
+
 #[test]
 fn a2600_pf_sampling_score_and_priority() {
     for (x, start) in [(43, 48), (46, 48), (49, 52)] {
@@ -382,7 +405,7 @@ impl Rng {
 #[allow(clippy::cast_possible_truncation, reason = "bounded generator values")]
 /// Drive random cuts, writes and revisions. Compare `run` with the
 /// reference after every cut and fold everything observable into a hash.
-fn fuzz(seed: u64, trials: u64, check: bool) -> u64 {
+fn fuzz(seed: u64, trials: u64, check: bool, late_rsync: bool) -> u64 {
     let mut rng = Rng(seed);
     let mut hash = 0xcbf2_9ce4_8422_2325_u64;
     let fold = |hash: &mut u64, value: u64| {
@@ -427,9 +450,9 @@ fn fuzz(seed: u64, trials: u64, check: bool) -> u64 {
                     3 => 0x04 + rng.below(2) as u8,
                     _ => rng.below(0x2d) as u8,
                 };
-                // An RSYNC strobe at h >= 226 leaves the origin beyond 225, a
-                // state `valid` rejects and the playfield cannot index.
-                let register = if register == 3 && tia.timing.h() >= 222 {
+                // The pinned-hash run keeps its pre-fix stream, so it still
+                // trades a strobe near the line end for WSYNC.
+                let register = if register == 3 && !late_rsync && tia.timing.h() >= 222 {
                     2
                 } else {
                     register
@@ -474,11 +497,13 @@ fn fuzz(seed: u64, trials: u64, check: bool) -> u64 {
 
 #[test]
 fn a2600_run_matches_the_one_clock_loop_under_random_cuts() {
-    assert!(fuzz(0x2600_0990, 1200, true) != 0);
+    assert!(fuzz(0x2600_0990, 1200, true, false) != 0);
+    // Strobes at every phase, including h >= 226.
+    assert!(fuzz(0x2600_1069, 1200, true, true) != 0);
 }
 
 // Recorded on the chip model before PERF1. Any change is a behaviour change.
 #[test]
 fn a2600_run_output_is_stable_across_optimisation() {
-    assert_eq!(fuzz(0x2600_0991, 600, false), 0xf200_a14f_773c_3d77);
+    assert_eq!(fuzz(0x2600_0991, 600, false, false), 0xf200_a14f_773c_3d77);
 }
