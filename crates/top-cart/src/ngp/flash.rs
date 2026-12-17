@@ -312,7 +312,7 @@ pub fn resolve(
             let first_cap = first.density.bytes() as usize;
             let window = WINDOW as usize;
             // File bytes between the first chip's end and 2 MiB have no chip.
-            if len > first_cap && len <= window {
+            if len > first_cap && (len <= window || chips[1].is_some() && first_cap < window) {
                 return Err(GeometryError::Inconsistent);
             }
             let end = window + chips[1].map_or(0, |c| c.density.bytes() as usize);
@@ -511,7 +511,7 @@ impl ChipState {
         self.data = value;
         self.poll = 0;
         if value & !old == 0 {
-            self.deadline = at.saturating_add(duration);
+            self.deadline = at.saturating_add(duration).min(STALLED - 1);
             return None;
         }
         self.deadline = STALLED;
@@ -549,7 +549,9 @@ impl ChipState {
                         flags: 0,
                         op: OP_ERASE,
                         target: u32::from(b),
-                        deadline: at.saturating_add(duration),
+                        data: 0,
+                        poll: 0,
+                        deadline: at.saturating_add(duration).min(STALLED - 1),
                         ..*self
                     };
                     return None;
@@ -596,7 +598,10 @@ impl ChipState {
                 _ => 0xff,
             };
         }
-        array[offset as usize % array.len()]
+        array
+            .get(offset as usize % array.len().max(1))
+            .copied()
+            .unwrap_or(0xff)
     }
 
     fn commit_read(&mut self) {
@@ -614,7 +619,7 @@ impl ChipState {
         let effect = if self.op == OP_PROGRAM {
             Effect::Program {
                 offset: self.target,
-                value: array[self.target as usize] & self.data,
+                value: array.get(self.target as usize).copied().unwrap_or(0xff) & self.data,
             }
         } else {
             Effect::Erase {
@@ -740,6 +745,15 @@ impl Flash {
                 }
                 _ => return Err(StateError::InvalidScalar),
             };
+            // A pending operation never outlives the gates that admitted it.
+            let admitted = s.op == 0
+                || chip.writable && {
+                    let block = match s.op {
+                        OP_PROGRAM => chip.density.block_of(s.target),
+                        _ => u8::try_from(s.target).ok(),
+                    };
+                    block.is_some_and(|b| s.locks >> b & 1 == 0)
+                };
             let flags_ok = match s.flags {
                 0 => true,
                 AUTOSELECT => s.phase == UNLOCKED_2,
@@ -752,6 +766,7 @@ impl Flash {
                 s.phase <= CONFIRM
             };
             if !(idle_op || timed)
+                || !admitted
                 || !flags_ok
                 || !phase_ok
                 || s.poll > 1
@@ -978,6 +993,21 @@ mod tests {
             assert_eq!(r.diagnostic, Some(Diagnostic::AmbiguousSecondChip));
             assert!(r.profile.chips.iter().flatten().all(|c| !c.writable));
         }
+    }
+
+    #[test]
+    fn explicit_evidence_never_drops_bytes_between_chips() {
+        let image = alloc::vec![0x44; 0x40_0000];
+        let small = Chip::toshiba(Density::Mbit4);
+        let full = Chip::toshiba(Density::Mbit16);
+        assert_eq!(
+            resolve(
+                &image,
+                Evidence::Explicit([Some(small), Some(full)]),
+                Timing::IMMEDIATE
+            ),
+            Err(GeometryError::Inconsistent)
+        );
     }
 
     #[test]
@@ -1353,6 +1383,21 @@ mod tests {
         let mut bad = good;
         bad.chips[0].op = 9;
         assert!(bad.check(&profile, None).is_err());
+        // A pending operation on a locked block or a read-only chip is refused.
+        let mut bad = good;
+        bad.chips[0].locks = 1;
+        assert!(bad.check(&profile, Some(1)).is_err());
+        let read_only = Profile {
+            chips: [
+                Some(Chip::toshiba(Density::Mbit4)).map(|c| Chip {
+                    writable: false,
+                    ..c
+                }),
+                None,
+            ],
+            timing: SCRIPT,
+        };
+        assert!(good.check(&read_only, Some(1)).is_err());
         let mut bad = Flash::default();
         bad.chips[0].locks = 1 << 11;
         assert!(bad.check(&profile, None).is_err());
