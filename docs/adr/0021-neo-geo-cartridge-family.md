@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0021 — Neo Geo AES and MVS as a cartridge family (`System<NeoGeo>`)
 
-- Status: proposed
+- Status: accepted (2026-12-17, orchestrator under the owner's delegation; one cross-family review by muse-spark-1.3, approved with no blocking findings)
 - Date: 2026-12-17
 - Decider: orchestrator under the owner's delegation, after one cross-family review
 - Scope: [#867](https://github.com/Tower-of-Power/topemu/issues/867) in [M-NG](https://github.com/Tower-of-Power/topemu/issues/816), [approved plan r2](https://plans.paulo.dev/p/m-ng-neo-geo-aes-mvs-b5b38b21) D1–D14
@@ -22,7 +22,7 @@ Build one static `System<NeoGeo>` in `top-core::neogeo`, a sibling of `System<Ng
 | Owner and specification | Boundary |
 |---|---|
 | [Board](../../crates/top-core/src/neogeo/board.rs), `top-core::neogeo::board` | Per-board 68000 decode, byte strobes and lanes, vector overlay, system latch, watchdog and reset, interrupt flops and acknowledge, Z80 command and reply latches, clocks and firmware roles (S-NG-SYS). Nothing here is shared with `ngcd`. |
-| [Cabinet](../../crates/top-core/src/neogeo/mvs.rs), `neogeo::{mvs,rtc,card,slots}` | MVS only: DIPs, coins, counters, test and service, 64 KiB backup RAM, controller select and peripherals, the uPD4990A, the 2 KiB card and slot switching with its LEDs (S-NG-MVS). The AES owns only the card window. |
+| [Cabinet](../../crates/top-core/src/neogeo/mvs.rs), `neogeo::{mvs,rtc,card,slots}` | MVS only: DIPs, coins, counters, test and service, 64 KiB backup RAM, controller select and peripherals, the uPD4990A, the 2 KiB card and slot switching with its LEDs (S-NG-MVS). The AES owns only the card window, which `neogeo::card` serves for both boards. |
 | [Cartridge](../../crates/top-cart/src/neogeo/mod.rs), `top-cart::neogeo` | P windows and bank latch, NEO-ZMC Z80 banking, the two logical ADPCM buses and the running protection devices (S-NG-CART, S-NG-PROT). One cartridge instance per slot. |
 | [Content](../../crates/top-content/src/neogeo/mod.rs), `top-content::neogeo` | Set resolution, the two-layer catalogue, `.neo`, prepared images and every static load transform, outside `top-core`. [Firmware roles](../../crates/top-content/src/firmware/neogeo.rs) per board. |
 | `top-m68000`, `top-z80` | Unchanged cores on the board's buses. The Z80 I/O read hook already carries the full 16-bit address NEO-ZMC needs (S-NG-CART Z80 §1). |
