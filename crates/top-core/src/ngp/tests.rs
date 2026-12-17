@@ -1061,25 +1061,35 @@ fn hello_file_continues_from_tick_16384() {
 
 // Boot audio of both stock World BIOSes (U-1356). Same Power hold as
 // `stock_video`, two A presses of six fields each at fields 330 and 390 (the
-// language prompt and the step after it), then 480 fields in 60-field cuts. The digest covers every 48 kHz pair of
-// `[0, 480 fields)` as little-endian `i16` left/right. The pair stream must
-// not depend on the cuts, so one run in cuts is the whole check.
+// language prompt and the step after it), then 480 fields in 60-field cuts.
+// The digest covers every 48 kHz pair of `[0, 480 fields)` as little-endian
+// `i16` left/right.
 #[test]
 fn stock_boot_sound() {
     let Some(dir) = std::env::var_os("NGP_BIOS_DIR") else {
         return;
     };
-    for (model, name, first, peak, expected) in [
-        (Model::Ngp, "ngp.bin", 314_785, 8192, 0x7a43_1287_9e41_4288),
+    for (model, name, sha1, first, peak, expected) in [
+        (
+            Model::Ngp,
+            "ngp.bin",
+            "470781ddb614d4eca11e5a3d8a97be0e04314af6",
+            314_785,
+            8192,
+            0x7a43_1287_9e41_4288,
+        ),
         (
             Model::Ngpc,
             "ngpc.bin",
+            "edc13192054a59be49c6d55f83b70e2510968e86",
             131_696,
             21_415,
             0xa72c_cfb1_6a84_8243,
         ),
     ] {
         let bios = std::fs::read(std::path::Path::new(&dir).join(name)).unwrap();
+        assert_eq!(bios.len(), BIOS_LEN);
+        assert_eq!(alloc::format!("{:x}", sha1::Sha1::digest(&bios)), sha1);
         let mut s = System::ngp_bios(model, bios.into(), rtc::FIXED, NonZeroU64::MIN).unwrap();
         s.submit_ngp(Time::ngp(90 * Grid::FIELD), Input::Power(true))
             .unwrap();
