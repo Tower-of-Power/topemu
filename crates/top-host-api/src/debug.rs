@@ -532,7 +532,7 @@ pub const DEFAULT_TRACE_CAPACITY: usize = 4_096;
 /// Strict hard ceiling on the opt-in instruction trace ring buffer capacity.
 pub const MAX_TRACE_CAPACITY: usize = 65_536;
 /// Storage capacity for raw instruction bytes. Each producer applies its ISA limit.
-pub const MAX_TRACE_BYTES: usize = 16;
+pub const MAX_TRACE_BYTES: usize = 10;
 
 /// Bitmask of CPUs recorded by the bounded instruction trace logger.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
