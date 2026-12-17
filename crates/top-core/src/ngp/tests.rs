@@ -965,7 +965,7 @@ fn rtc_live_bcd_through_stop_and_year_carry() {
     for (a, v) in (0x90..=0x97).zip([0xe0, 0x99, 0x12, 0x31, 0x23, 0x59, 0x59, 0x36]) {
         poke(&mut s, a, v);
     }
-    let second = Grid::TICKS_PER_SECOND;
+    let second = TICKS_PER_SECOND;
     run(&mut s, second + 375);
     assert!(s.machine.sys.cpu.halted());
     assert_eq!(s.ngp_peek(0x96), 0x59);
