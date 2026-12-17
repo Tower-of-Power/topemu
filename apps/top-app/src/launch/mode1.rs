@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Preflight for an explicitly paired 32X cartridge and Mega CD tray.
+//! Preflight for paired 32X cartridges and EDCD launchers.
 use std::{
     collections::HashSet,
     io,
@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 use top_content::{ErrorKind, Family, ImportOptions, PairedDisc, ResidentDisc, Source};
 use top_host_api::OptionSet;
 use top_runtime::config::Config;
-use top_session::{MdSettings, S32xCdProfile};
+use top_session::{MdSettings, ProFpgaModel, S32xCdProfile};
 use top_ui::shell::BoardSource;
 
 use super::{
@@ -69,6 +69,85 @@ pub(super) fn saved(config: &Config, source: &Source, key: &str) -> Result<Optio
         ));
     }
     Ok(pair)
+}
+
+pub(super) enum Tray {
+    Saved(Mode1),
+    Edcd(PathBuf, ProFpgaModel),
+}
+
+// CD32X EDCD boot modules (docs/specs/m92-live.md, EDCD discovery).
+// An FPGA kit may use the same stub with MD+ audio instead of a CD drive.
+// Leave those kits to the board selector and never guess from a loose CUE.
+fn edcd(source: &Source, bytes: &[u8]) -> io::Result<Option<ProFpgaModel>> {
+    if source.member.is_some()
+        || bytes.get(0x100..0x108) != Some(b"SEGA SSF")
+        || bytes.get(0x3c0..0x3d0) != Some(b"CD32X EDCD LOAD ")
+    {
+        return Ok(None);
+    }
+    match top_runtime::pro::cartridge_model(&source.path, bytes, false)? {
+        Some(ProFpgaModel::CartFxHur) => Ok(Some(ProFpgaModel::CartFxHur)),
+        None => Ok(Some(ProFpgaModel::Ssf)),
+        _ => Ok(None),
+    }
+}
+
+pub(super) fn tray(
+    config: &Config,
+    source: &Source,
+    key: &str,
+    bytes: &[u8],
+) -> Result<Option<Tray>, Refusal> {
+    if let Some(pair) = saved(config, source, key)? {
+        return Ok(Some(Tray::Saved(pair)));
+    }
+    if !resolve(source, bytes, config, key)
+        .is_ok_and(|launch| launch.payload.family == Family::S32x)
+    {
+        return Ok(None);
+    }
+    let fail = |error| {
+        Refusal::new(
+            source,
+            Some(key.to_owned()),
+            load_error::from_start(&error, &source.path),
+        )
+    };
+    let Some(model) = edcd(source, bytes).map_err(fail)? else {
+        return Ok(None);
+    };
+    let mut cue = top_runtime::companion_cue(&source.path).map_err(fail)?;
+    if model == ProFpgaModel::CartFxHur && cue.is_none() {
+        let nested = source
+            .path
+            .with_file_name("CD")
+            .join(source.path.file_name().unwrap());
+        cue = top_runtime::companion_cue(&nested).map_err(fail)?;
+    }
+    if let Some(base) = source
+        .path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .and_then(|stem| stem.strip_suffix("_EDCD"))
+        .filter(|_| cue.is_none())
+    {
+        let alternate = source
+            .path
+            .with_file_name(format!("{base}_MegaEverDrivePro.32x"));
+        cue = top_runtime::companion_cue(&alternate).map_err(fail)?;
+    }
+    let path = cue.ok_or_else(|| {
+        Refusal::new(
+            source,
+            Some(key.to_owned()),
+            Problem::new(
+                "This EDCD launcher needs a Mega CD disc.",
+                "Place a matching CUE beside the cartridge or pair the disc in the library.",
+            ),
+        )
+    })?;
+    Ok(Some(Tray::Edcd(path, model)))
 }
 
 fn invalid_pair(source: &Source, error: impl std::fmt::Display) -> Refusal {
@@ -217,9 +296,16 @@ fn open_member(
 
 fn load_discs(
     source: &Source,
-    pair: &Mode1,
+    tray: Tray,
     streaming: &top_content::StreamOptions,
 ) -> Result<Vec<(PathBuf, ResidentDisc)>, Refusal> {
+    let pair = match tray {
+        Tray::Saved(pair) => pair,
+        Tray::Edcd(path, _) => {
+            let disc = open_member(source, 1, &path, None, streaming)?;
+            return Ok(vec![(path, disc)]);
+        }
+    };
     if !(1..=99).contains(&pair.members().len()) {
         return Err(invalid_pair(source, "A disc set needs 1–99 members."));
     }
@@ -243,12 +329,22 @@ fn load_discs(
         .collect()
 }
 
+fn mode1_label(pro: bool, model: Option<ProFpgaModel>) -> &'static str {
+    if model == Some(ProFpgaModel::CartFxHur) {
+        "32X CD Mode 1 · CartFX-HUR"
+    } else if pro {
+        "32X CD Mode 1 · Mega EverDrive PRO"
+    } else {
+        "32X CD Mode 1"
+    }
+}
+
 pub(super) fn stage(
     config: &Config,
     folders: &Folders,
     source: &Source,
     (bytes, cart_key): (Vec<u8>, String),
-    pair: &Mode1,
+    tray: Tray,
     fallback: Option<(&str, &crate::folders::GameFiles)>,
     trace: &crate::load_trace::Trace,
 ) -> Result<Staged, Refusal> {
@@ -272,7 +368,13 @@ pub(super) fn stage(
             "32X CD Mode 1 requires standard cartridge ROM timing.",
         )));
     }
-    let discs = load_discs(source, pair, &ngcd::stream_options(folders, config))?;
+    let streaming = ngcd::stream_options(folders, config);
+    let model = match &tray {
+        Tray::Edcd(_, model) => Some(*model),
+        Tray::Saved(_) => edcd(source, &bytes)
+            .map_err(|error| refuse(load_error::from_start(&error, &source.path)))?,
+    };
+    let discs = load_discs(source, tray, &streaming)?;
     let (firmware, dump) = crate::bios::x32cd_firmware(config, &folders.default_bios(), &settings)
         .map_err(|error| refuse(Problem::x32cd_firmware(error)))?;
     let tmss = crate::bios::MdFirmware::resolve(
@@ -289,7 +391,7 @@ pub(super) fn stage(
             .game(config, &cart_key, Some(&source.title()))
             .map_err(|error| refuse(load_error::from_start(&error, &source.path)))?,
     };
-    let pro = super::pro_selected(config, &cart_key);
+    let pro = super::pro_selected(config, &cart_key) || model.is_some();
     if pro {
         let saves = folders.path(top_ui::settings::DataFolder::Saves, config);
         files.save = saves.join(format!("{cart_key}.pro.ram"));
@@ -311,8 +413,9 @@ pub(super) fn stage(
     let mut media = top_runtime::x32cd::X32CdMedia::new(&settings, firmware, &dump);
     media.cd = media.cd.with_imported_discs(discs, 0);
     if pro {
-        let mount = super::prepare_pro(config, &cart_key, &source.path)
+        let mut mount = super::prepare_pro(config, &cart_key, &source.path)
             .map_err(|error| refuse(load_error::from_start(&error, &source.path)))?;
+        mount.fpga = model.unwrap_or_default();
         media = media.with_pro(mount, files.save.clone());
     }
     let session = media
@@ -329,13 +432,16 @@ pub(super) fn stage(
         unreachable!()
     };
     launch.mode1 = Some(Mode1Boot { tmss, slot_dir });
-    staged.board.short = if pro {
-        "32X CD Mode 1 · Mega EverDrive PRO"
-    } else {
-        "32X CD Mode 1"
+    staged.board.short = mode1_label(pro, model).into();
+    staged.board.full = format!(
+        "{} · {}\n{}",
+        staged.board.short,
+        source.title(),
+        staged.board.full
+    );
+    if pro && !super::pro_selected(config, &cart_key) {
+        staged.board.source = BoardSource::CartridgeFiles;
     }
-    .into();
-    staged.board.full = format!("32X CD Mode 1 · {}\n{}", source.title(), staged.board.full);
     staged.family = Family::S32x;
     staged.files = files;
     staged.save_enabled = save_enabled;

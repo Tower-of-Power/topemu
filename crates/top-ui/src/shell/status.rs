@@ -126,6 +126,7 @@ pub struct BoardReading<'a> {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BoardSource {
+    CartridgeFiles,
     Linear,
     Header,
     Unverified,
@@ -140,6 +141,7 @@ impl BoardSource {
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
+            Self::CartridgeFiles => "Cartridge files",
             Self::Linear => "Plain linear",
             Self::Header => "Inferred from header",
             Self::Unverified => "Unverified",
@@ -152,6 +154,7 @@ impl BoardSource {
 
     const fn description(self) -> &'static str {
         match self {
+            Self::CartridgeFiles => "identified from cartridge configuration files",
             Self::Linear => "plain linear board",
             Self::Header => "inferred from the cartridge's header",
             Self::Unverified => "unverified board, using the ordinary header rules",

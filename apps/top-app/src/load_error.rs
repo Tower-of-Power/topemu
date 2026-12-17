@@ -375,10 +375,11 @@ pub(crate) fn from_start(error: &io::Error, save: &Path) -> Problem {
     {
         let detail = match pro {
             top_session::ProLoadError::UnsupportedFpga(top_session::ProFpgaModel::IremM92) => {
-                "Open the R-Type Leo V27 cartridge alongside its matching mega-pro.rbf."
+                "Open a standalone 32X cartridge built for the M92 board 0 layout."
             }
             top_session::ProLoadError::UnsupportedFpga(_) => "Use a standard SSF configuration.",
-            top_session::ProLoadError::LiveM92PlayOnly => {
+            top_session::ProLoadError::RendererPlayOnly
+            | top_session::ProLoadError::LiveM92PlayOnly => {
                 "Turn off Strict video before opening the cartridge."
             }
             top_session::ProLoadError::ProgramTooLarge => {

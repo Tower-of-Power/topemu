@@ -202,3 +202,150 @@ fn mode1_pairing_reports_the_member_that_is_missing_or_changed() {
             .contains(top_ui::game_list::REMOVE_MEGA_CD_PAIRING)
     );
 }
+
+#[test]
+fn mode1_edcd_disc_discovery_requires_a_matching_boot_module_and_disc() {
+    let root = tempfile::tempdir().unwrap();
+    let mut config = Config::default();
+    x32cd_bios(&mut config, root.path());
+    let rom = root.path().join("project_EDCD.32X");
+    let mut cart = cart_with_sram();
+    cart[0x100..0x108].copy_from_slice(b"SEGA SSF");
+    cart[0x3c0..0x3d0].copy_from_slice(b"CD32X EDCD LOAD ");
+    fs::write(&rom, &cart).unwrap();
+    cue(root.path(), "other", false);
+    let load = || super::super::stage(&config, root.path(), &rom);
+    assert!(load().err().unwrap().problem.summary.contains("EDCD"));
+    cue(root.path(), "project_MegaEverDrivePro", false);
+    let staged = load().unwrap();
+    assert!(staged.mode1_slot_dir().is_some());
+    assert!(staged.board.short.contains("Mega EverDrive PRO"));
+    assert_eq!(staged.board.source, BoardSource::CartridgeFiles);
+    let source = Source::file(&rom);
+    cue(root.path(), "project_EDCD", true);
+    let key = super::super::game_key(&cart);
+    let Some(Tray::Edcd(path, ProFpgaModel::Ssf)) = tray(&config, &source, &key, &cart).unwrap()
+    else {
+        panic!("expected an EDCD disc");
+    };
+    assert_eq!(path, root.path().join("project_EDCD.cue"));
+    let folders = Folders::legacy(root.path().to_owned());
+    let edit = prepare_edit(
+        &config,
+        &folders,
+        &source,
+        Some(&root.path().join("other.cue")),
+    )
+    .unwrap();
+    Mode1::write(&mut config, &edit.key, edit.pair.as_ref()).unwrap();
+    assert!(matches!(
+        tray(&config, &source, &key, &cart).unwrap(),
+        Some(Tray::Saved(_))
+    ));
+    fs::write(root.path().join("mega-pro.rbf"), [0]).unwrap();
+    assert!(edcd(&source, &cart).is_err());
+    fs::remove_file(root.path().join("mega-pro.rbf")).unwrap();
+    cart[0x3c0] = 0;
+    assert_eq!(edcd(&source, &cart).unwrap(), None);
+}
+
+#[test]
+fn mode1_cartfx_hur_finds_its_data_disc_in_cd() {
+    let root = tempfile::tempdir().unwrap();
+    let mut config = Config::default();
+    x32cd_bios(&mut config, root.path());
+    let path = root.path().join("demo.32x");
+    let mut bytes = cart_with_sram();
+    bytes[0x100..0x108].copy_from_slice(b"SEGA SSF");
+    bytes[0x3c0..0x3d0].copy_from_slice(b"CD32X EDCD LOAD ");
+    fs::write(&path, bytes).unwrap();
+    fs::write(top_runtime::pro::model_path(&path), "cartfx-hur").unwrap();
+    let dir = root.path().join("CD");
+    fs::create_dir(&dir).unwrap();
+    cue(&dir, "demo", false);
+    let game = super::super::stage(&config, root.path(), &path).unwrap();
+    assert!(game.board.short.contains("CartFX-HUR"));
+    assert!(game.mode1_slot_dir().is_some());
+}
+
+// Optional end-to-end smoke test with owner media. Samples native frames
+// without writing to the library or requiring a desktop or sound device.
+#[test]
+#[ignore = "requires TOP_TEST_CART and TOP_TEST_BIOS"]
+fn local_renderer_execution() {
+    use std::{
+        env,
+        io::Write,
+        time::{Duration, Instant},
+    };
+    let root = tempfile::tempdir().unwrap();
+    let mut config = Config::default();
+    config.bios.insert(
+        "folder".into(),
+        toml::Value::String(env::var("TOP_TEST_BIOS").unwrap()),
+    );
+    let file = PathBuf::from(env::var_os("TOP_TEST_CART").unwrap());
+    let game = super::super::stage(&config, root.path(), &file).unwrap();
+    eprintln!("Loaded {}", game.board.short);
+    let mut running = game
+        .spawn(MonotonicClock::default(), RuntimeOptions::default())
+        .unwrap();
+    command(&mut running, Command::Resume);
+    let mut start_button = env::var("TOP_TEST_START_FIELD")
+        .ok()
+        .map(|field| field.parse::<u64>().unwrap());
+    let mut release = None;
+    let mut goal = 10;
+    let start = Instant::now();
+    let mut pictures = HashSet::new();
+    loop {
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(start.elapsed().as_secs() < 900);
+        if let top_runtime::Reply::NativeCapture(Some(frame)) =
+            command(&mut running, Command::NativeCapture)
+        {
+            let view = frame.as_frame();
+            let index = view.field.unwrap().index;
+            let press = start_button.is_some_and(|field| index >= field);
+            if press || release.is_some_and(|field| index >= field) {
+                start_button = None;
+                release = press.then_some(index + 8);
+                let buttons = if press {
+                    1 << top_runtime::input::Button::Start as u8
+                } else {
+                    0
+                };
+                eprintln!("Field {index}: P1 Start {press}");
+                command(
+                    &mut running,
+                    Command::Input(top_host_api::HostEvent {
+                        at: None,
+                        kind: top_host_api::HostEventKind::Pad { port: 0, buttons },
+                    }),
+                );
+            }
+            if index >= goal {
+                let digest = Sha256::digest(view.pixels);
+                pictures.insert(digest);
+                eprintln!(
+                    "Field {index}: {} × {} pitch {} {:?} {digest:x}",
+                    view.width, view.height, view.pitch, view.format
+                );
+                if let Some(dir) = env::var_os("TOP_TEST_FRAMES") {
+                    let path = PathBuf::from(dir).join(format!("{index}.pixels"));
+                    fs::File::create_new(path)
+                        .unwrap()
+                        .write_all(view.pixels)
+                        .unwrap();
+                }
+                goal = index + 100;
+                if index >= 1200 {
+                    break;
+                }
+            }
+        }
+        assert!(!running.runtime.status().paused);
+    }
+    running.runtime.shutdown().unwrap();
+    assert!(pictures.len() > 1, "native picture did not change");
+}

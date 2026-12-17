@@ -1102,6 +1102,20 @@ impl Composition for S32xCd {
         !X::STEPPED && !X::OBSERVED && !X::COUNTED && exec.table_kind() == TableKind::Fast
     }
 
+    fn state_refusal(machine: &Machine) -> Option<&'static str> {
+        machine
+            .md
+            .pro()
+            .and_then(crate::x32::pro::Cart::accelerator)
+    }
+
+    fn mark_private_recovery(machine: &mut Machine) -> bool {
+        machine
+            .md
+            .pro_mut()
+            .is_some_and(crate::x32::pro::Cart::mark_graphics)
+    }
+
     fn device_can_stop(_: &Machine) -> bool {
         true
     }
@@ -1278,6 +1292,22 @@ fn fingerprint(id: &Identity<'_>) -> [u8; 16] {
 }
 
 impl System<S32xCd> {
+    /// A PRO renderer with device state outside the checkpoint.
+    #[must_use]
+    pub fn has_graphics_board(&self) -> bool {
+        self.accelerator().is_some()
+    }
+
+    /// Name of the mounted board with device-local, noncheckpointable state.
+    #[must_use]
+    pub fn accelerator(&self) -> Option<&'static str> {
+        self.machine
+            .sys
+            .md
+            .pro()
+            .and_then(crate::x32::pro::Cart::accelerator)
+    }
+
     /// Power on a pure-disc 32X CD machine in the Exact profile.
     ///
     /// # Errors
@@ -1568,7 +1598,16 @@ impl System<S32xCd> {
         } = power;
         let pro = pro
             .map(|mount| {
-                if mount.fpga != crate::ProFpgaModel::Ssf {
+                if mount.fpga == crate::ProFpgaModel::CartFxHur
+                    && (profile != Profile::Play || options.strict_video)
+                {
+                    return Err(MdLoadError::MegaEverDrivePro(
+                        crate::ProLoadError::RendererPlayOnly,
+                    ));
+                }
+                if mount.fpga != crate::ProFpgaModel::Ssf
+                    && !(mount.fpga == crate::ProFpgaModel::CartFxHur && cartridge.is_some())
+                {
                     return Err(MdLoadError::MegaEverDrivePro(
                         crate::ProLoadError::UnsupportedFpga(mount.fpga),
                     ));
@@ -1714,6 +1753,7 @@ impl System<S32xCd> {
         out: &mut [u8],
         scratch: &mut Scratch<Machine>,
     ) -> Result<(), StateError> {
+        self.check_state_support()?;
         top_state::encode(&self.machine, Form::Positional, out, scratch)
     }
 
@@ -1726,6 +1766,7 @@ impl System<S32xCd> {
         input: &[u8],
         scratch: &mut Scratch<Machine>,
     ) -> Result<(), StateError> {
+        self.check_state_support()?;
         top_state::decode_checked(
             &mut self.machine,
             Form::Positional,
@@ -2387,6 +2428,25 @@ mod tests {
             }
         }
         panic!("no overlapping CD and SH grants");
+    }
+
+    #[test]
+    fn cartfx_play_recovers_internally_but_refuses_public_snapshots() {
+        let mut p = power(Boot::Cartridge, Profile::Play);
+        p.pro = Some(crate::ProMount {
+            fpga: crate::ProFpgaModel::CartFxHur,
+            ..Default::default()
+        });
+        let mut system = build(p).unwrap();
+        let mut slot = system.slot();
+        assert!(system.save(&mut slot).is_err());
+        assert!(system.x32cd_file_tools(0).is_err());
+        let at = Time::md(210);
+        assert_eq!(
+            system.run_until(&mut crate::Play, at, &mut slot),
+            RunOutcome::Reached(at)
+        );
+        assert!(system.load(&mut slot).is_err());
     }
 
     #[test]

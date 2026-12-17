@@ -777,13 +777,13 @@ pub(crate) fn stage_game_traced(
     let span = trace.step("sha256");
     let key = game_key(&bytes);
     drop(span);
-    if let Some(pair) = mode1::saved(config, &source, &key)? {
+    if let Some(pair) = mode1::tray(config, &source, &key, &bytes)? {
         return mode1::stage(
             config,
             folders,
             &source,
             (bytes, key),
-            &pair,
+            pair,
             fallback,
             trace,
         );
@@ -1212,22 +1212,22 @@ fn stage_bytes_with_key(
     let span = trace.step("board_profile");
     // The loader's own selection, so the board shown is the one in use.
     let mut board = if let Some(pro) = &pro {
-        let live = pro.fpga == top_session::ProFpgaModel::IremM92;
+        let live = pro.fpga != top_session::ProFpgaModel::Ssf;
+        let label = match pro.fpga {
+            top_session::ProFpgaModel::Orfx => "ORFX",
+            top_session::ProFpgaModel::CartFxHur => "CartFX-HUR",
+            top_session::ProFpgaModel::IremM92 => "Live Irem M92",
+            top_session::ProFpgaModel::Ssf => "Mega EverDrive PRO",
+        };
         BoardStatus {
-            short: if live {
-                "32X · Live Irem M92"
-            } else {
-                "32X · Mega EverDrive PRO"
-            }
-            .into(),
+            short: format!("32X · {label}"),
             full: if live {
-                top_runtime::pro::M92_LABEL
+                format!("Mega EverDrive PRO · {label}")
             } else {
-                top_runtime::pro::LABEL
-            }
-            .into(),
-            source: if live && !pro_selected(config, &key) {
-                BoardSource::Revision
+                top_runtime::pro::LABEL.into()
+            },
+            source: if live || !pro_selected(config, &key) {
+                BoardSource::CartridgeFiles
             } else {
                 BoardSource::Explicit
             },
@@ -2425,6 +2425,31 @@ pub(crate) mod tests {
             panic!("no state");
         };
         bytes
+    }
+
+    #[test]
+    fn library_m92_selection_follows_the_project_file_across_rebuilds() {
+        let scratch = Scratch::new("mars-m92-project");
+        mars_fixture::install(&scratch.0);
+        let path = scratch.0.join("demo.32x");
+        fs::rename(scratch.0.join("fixture.md"), &path).unwrap();
+        let mut config = Config::default();
+        config.bios.insert(
+            "folder".into(),
+            toml::Value::String(scratch.0.display().to_string()),
+        );
+        let model = scratch.0.join("demo.32x.fpga");
+        fs::write(&model, "m92").unwrap();
+        for revision in 0..2 {
+            let mut rom = fs::read(&path).unwrap();
+            rom[0x180] = b'A' + revision;
+            fs::write(&path, rom).unwrap();
+            let staged = stage(&config, &scratch.0, &path).unwrap();
+            assert!(staged.live_m92());
+            assert_eq!(staged.board.source, BoardSource::CartridgeFiles);
+        }
+        fs::remove_file(model).unwrap();
+        assert!(!stage(&config, &scratch.0, &path).unwrap().live_m92());
     }
 
     #[test]

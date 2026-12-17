@@ -99,7 +99,7 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
         mut settings: MdSettings,
     ) -> Self {
         settings.scope_svp(false);
-        let live_m92 = system.live_m92();
+        let accelerated = system.accelerator().is_some();
         system.set_audio_mix(settings.audio_mix());
         let mut surface = Surface::md();
         surface.release_pixels();
@@ -132,10 +132,10 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
                 ],
             },
             caps: SessionCaps {
-                probe: !live_m92,
+                probe: !accelerated,
                 layers: true,
                 timestamped_input: true,
-                determinism_claim: !live_m92,
+                determinism_claim: !accelerated,
                 preserves_state_on_load_failure: true,
                 ..SessionCaps::default()
             },
@@ -146,6 +146,12 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
             cheats: top_cheats::Patches::new(),
             port_movie: None,
         }
+    }
+
+    /// Whether the cartridge has device state outside the checkpoint.
+    #[must_use]
+    pub fn has_accelerator(&self) -> bool {
+        self.system.accelerator().is_some()
     }
 
     /// Whether this cartridge has a live embedded M92 board.
@@ -396,7 +402,7 @@ impl<const PEER: bool> CoreSession for NativeSession<top_core::S32xProfile<false
         out: &mut FrameOutputs<'_, 'frame>,
     ) -> RunOutcome {
         out.video = VideoOut::None;
-        if self.live_m92() && ctl.phase != top_host_api::ExecutionPhase::Retained {
+        if self.has_accelerator() && ctl.phase != top_host_api::ExecutionPhase::Retained {
             return RunOutcome::Stopped(stopped(self.cut(), self.cut()));
         }
         self.apply_cheats_at_cut();
@@ -592,16 +598,16 @@ impl<const PEER: bool> CoreSession for NativeSession<top_core::S32xProfile<false
                 .integrity(self.profile.id, hacks, false, self.integrity_gate.forced);
         if self.outside_writes() != 0
             || hacks.used(top_core::HackId::X32FastCartridgeRom)
-            || self.live_m92()
+            || self.has_accelerator()
         {
             report
                 .enhancements
                 .push(top_host_api::EnhancementClass::MachineAltering);
         }
-        if self.live_m92() {
+        if let Some(model) = self.system.accelerator() {
             report
                 .options
-                .push(("cartridge_board".into(), "live-m92".into()));
+                .push(("cartridge_board".into(), model.into()));
         }
         report
     }
@@ -609,7 +615,7 @@ impl<const PEER: bool> CoreSession for NativeSession<top_core::S32xProfile<false
         self.system.take_guest_diagnostics()
     }
     fn probe(&mut self) -> Option<&mut dyn Probe> {
-        if self.live_m92() {
+        if self.has_accelerator() {
             return None;
         }
         self.integrity_gate.check().ok()?;

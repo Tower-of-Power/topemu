@@ -200,6 +200,9 @@
 //! - [U-0823] — EDIO full-card replies, position and partial writes
 //!   (see [`edio`]).
 //! - [U-0820] — Physical PCB behaviour (see `crate::x32cd::ram_cart`).
+//! - [U-0967] — ORFX and CartFX-HUR bus arbitration and timing (see
+//!   [`orfx`] and [`cartfx`]).
+//! - [U-0966] — EDCD launcher red screen after startup in 32X CD Mode 1.
 //!
 //! # References
 //!
@@ -219,10 +222,14 @@
 //! [U-0821]: archived source
 //! [U-0822]: archived source
 //! [U-0823]: archived source
+//! [U-0967]: archived source
+//! [U-0966]: archived source
 
+mod cartfx;
 mod edio;
 mod m92;
 mod music;
+mod orfx;
 
 use alloc::{boxed::Box, collections::BTreeSet, sync::Arc, vec::Vec};
 use sha2::{Digest, Sha256};
@@ -251,10 +258,12 @@ pub enum FpgaModel {
     #[default]
     Ssf,
     IremM92,
+    Orfx,
+    CartFxHur,
 }
 
 impl FpgaModel {
-    /// Recognize the known M92 bitstream without loading it as an executable.
+    /// Identify the board bitstream without loading it as an executable.
     #[must_use]
     pub fn from_sha1(sha1: [u8; 20]) -> Self {
         // crates/top-core/src/x32/pro.rs note 7, observation O.
@@ -262,10 +271,20 @@ impl FpgaModel {
             0xb9, 0x7c, 0x69, 0xdd, 0xa9, 0x7f, 0xd9, 0x05, 0x12, 0x9e, 0x92, 0x97, 0x8d, 0xaa,
             0x58, 0x8e, 0x20, 0xfe, 0xca, 0x56,
         ];
-        if sha1 == M92 {
-            Self::IremM92
-        } else {
-            Self::Ssf
+        // Board images only, never ROM identities. See the `orfx` and `cartfx` headers.
+        const ORFX: [u8; 20] = [
+            0xa5, 0x20, 0xef, 0x38, 0x14, 0x5f, 0xfb, 0xc5, 0x2, 0x7c, 0x66, 0x11, 0x69, 0xaa, 0x9,
+            0x7b, 0x62, 0x19, 0x41, 0xb5,
+        ];
+        const HUR: [u8; 20] = [
+            0x33, 0x86, 0x5b, 0xa2, 0x3e, 0x4f, 0x9e, 0xe6, 0x6b, 0x41, 0xff, 0xd5, 0xc9, 0xbe,
+            0xdf, 0x74, 0x32, 0xda, 0xce, 0x65,
+        ];
+        match sha1 {
+            M92 => Self::IremM92,
+            ORFX => Self::Orfx,
+            HUR => Self::CartFxHur,
+            _ => Self::Ssf,
         }
     }
 }
@@ -274,6 +293,7 @@ impl FpgaModel {
 pub enum ProLoadError {
     UnsupportedFpga(FpgaModel),
     LiveM92PlayOnly,
+    RendererPlayOnly,
     ProgramTooLarge,
     InvalidSdCard,
     InvalidMusicPack,
@@ -284,7 +304,8 @@ impl core::fmt::Display for ProLoadError {
         f.write_str(match self {
             Self::UnsupportedFpga(FpgaModel::IremM92) =>
                 "The live Irem M92 board requires a standalone 32X cartridge.",
-            Self::UnsupportedFpga(FpgaModel::Ssf) => "Unsupported Mega EverDrive PRO FPGA model.",
+            Self::RendererPlayOnly => "The PRO graphics accelerator requires Play with Strict video off.",
+            Self::UnsupportedFpga(_) => "Unsupported Mega EverDrive PRO FPGA model.",
             Self::LiveM92PlayOnly =>
                 "Live Irem M92 requires the 32X Play profile with Strict video off.",
             Self::ProgramTooLarge => "The program exceeds the 16 MiB Mega EverDrive PRO capacity.",
@@ -390,7 +411,30 @@ impl State {
     }
 }
 
+enum Graphics {
+    Orfx(Box<orfx::Board>),
+    Hur(Box<cartfx::Board>),
+}
+
+impl Graphics {
+    fn mount(model: FpgaModel, identity: &mut Sha256) -> Option<Self> {
+        match model {
+            FpgaModel::Orfx => {
+                identity.update(b"ORFX");
+                Some(Graphics::Orfx(Box::default()))
+            }
+            FpgaModel::CartFxHur => {
+                identity.update(b"CartFX-HUR");
+                Some(Graphics::Hur(Box::default()))
+            }
+            _ => None,
+        }
+    }
+}
+
 pub(crate) struct Cart {
+    graphics: Option<Graphics>,
+    recovery: Option<Box<cartfx::Board>>,
     pub(crate) state: State,
     pub(crate) config: Config,
     pub(crate) ram: MemBlock,
@@ -411,7 +455,7 @@ impl Cart {
         pal: bool,
     ) -> Result<Self, ProLoadError> {
         let m92 = match mount.fpga {
-            FpgaModel::Ssf => None,
+            FpgaModel::Ssf | FpgaModel::Orfx | FpgaModel::CartFxHur => None,
             FpgaModel::IremM92 => {
                 if program.is_none() || mount.battery != Battery::PerGame {
                     return Err(ProLoadError::UnsupportedFpga(mount.fpga));
@@ -455,7 +499,10 @@ impl Cart {
             identity.update(b"live Irem M92");
         }
 
+        let graphics = Graphics::mount(mount.fpga, &mut identity);
         let mut cart = Self {
+            graphics,
+            recovery: None,
             state: State {
                 edio: edio_state,
                 ..State::default()
@@ -520,7 +567,23 @@ impl Cart {
         }
     }
 
+    // CD reads may fault after the accelerator has consumed commands.
+    // Keep this private mark paired with the current run's recovery slot.
+    pub(crate) fn mark_graphics(&mut self) -> bool {
+        let Some(Graphics::Hur(board)) = &self.graphics else {
+            return false;
+        };
+        match &mut self.recovery {
+            Some(saved) => saved.clone_from(board),
+            None => self.recovery = Some(board.clone()),
+        }
+        true
+    }
+
     pub(crate) fn restore(&mut self, state: &State) {
+        if let (Some(Graphics::Hur(board)), Some(saved)) = (&mut self.graphics, &self.recovery) {
+            board.clone_from(saved);
+        }
         self.state = *state;
         self.written.clear();
     }
@@ -530,6 +593,11 @@ impl Cart {
         self.state.controls = if self.program.is_none() { W | C } else { 0 };
         self.state.overlap = Overlap::default();
         self.state.music.reset();
+        match &mut self.graphics {
+            Some(Graphics::Orfx(board)) => board.reset(),
+            Some(Graphics::Hur(board)) => board.reset(),
+            None => (),
+        }
         if let Some(window) = &mut self.m92 {
             window.power_reset();
         }
@@ -592,6 +660,9 @@ impl Cart {
         } else {
             u16::try_from(req.data & 0xffff).unwrap()
         };
+        if let Some(Graphics::Orfx(board)) = &mut self.graphics {
+            board.write(req.addr, word, 0, self.state.banks);
+        }
         match req.addr & !1 {
             0xa1_30d0 => self.state.edio.send(lo, &mut self.sd, &self.config.edio),
             0xa1_30f0 if word & 0x8000 != 0 => {
@@ -607,6 +678,74 @@ impl Cart {
 
     pub(crate) fn time_read(&mut self, addr: u32) -> Option<u16> {
         self.state.edio.read(addr, &self.sd, &self.config.edio)
+    }
+
+    pub(crate) fn accelerator(&self) -> Option<&'static str> {
+        match self.graphics {
+            Some(Graphics::Orfx(_)) => Some("orfx"),
+            Some(Graphics::Hur(_)) => Some("cartfx-hur"),
+            None => self.live_m92().then_some("live-m92"),
+        }
+    }
+
+    fn graphics_word(&mut self, offset: u32, at: u64, sh: bool) -> Option<u16> {
+        let local = offset & 0x3f_fffe;
+        if let Some(word) = self.state.music.read(local) {
+            return Some(word);
+        }
+        let ram = self.ram.bytes();
+        match self.graphics.as_mut()? {
+            Graphics::Orfx(board) => board.read(
+                local,
+                ram,
+                emulated_us(at, self.pal),
+                self.state.banks,
+                self.state.controls,
+            ),
+            Graphics::Hur(board) if sh => board.read(local, ram, at, master_hz(self.pal)),
+            Graphics::Hur(_) => None,
+        }
+    }
+
+    // Command addresses are logical. Drive each bus word once even for a
+    // partial read, and handle a long straddling a decode boundary in order.
+    fn graphics_read(&mut self, offset: u32, size: Size, at: u64, sh: bool) -> Option<u32> {
+        self.graphics.as_ref()?;
+        let first = self.graphics_word(offset, at, sh);
+        match size {
+            Size::Byte => first.map(|v| u32::from(v.to_be_bytes()[(offset & 1) as usize])),
+            Size::Word => first.map(u32::from),
+            Size::Long => {
+                let hi = first.map_or_else(|| self.read(offset, Size::Word), u32::from);
+                let next = offset.wrapping_add(2);
+                let last = self.graphics_word(next, at, sh);
+                if first.is_none() && last.is_none() {
+                    return None;
+                }
+                let lo = last.map_or_else(|| self.read(next, Size::Word), u32::from);
+                Some(hi << 16 | lo)
+            }
+        }
+    }
+
+    pub(crate) fn peek_sh(&self, offset: u32, size: Size) -> u32 {
+        if self.graphics.is_none() {
+            return self.read(offset, size);
+        }
+        (0..size as u32).fold(0, |result, i| {
+            let at = offset.wrapping_add(i);
+            let local = at & 0x3f_fffe;
+            let word = match &self.graphics {
+                Some(Graphics::Hur(board)) => board.peek(local),
+                Some(Graphics::Orfx(board)) => board.peek(local),
+                None => None,
+            };
+            let byte = word.map_or_else(
+                || self.read(at, Size::Byte),
+                |w| u32::from(w.to_be_bytes()[(at & 1) as usize]),
+            );
+            result << 8 | byte
+        })
     }
 
     pub(crate) fn read(&self, offset: u32, size: Size) -> u32 {
@@ -631,7 +770,8 @@ impl Cart {
     }
 
     pub(crate) fn read_at(&mut self, offset: u32, size: Size, at: u64) -> u32 {
-        self.m92_read(offset, size, at)
+        self.graphics_read(offset, size, at, false)
+            .or_else(|| self.m92_read(offset, size, at))
             .unwrap_or_else(|| self.read(offset, size))
     }
 
@@ -677,6 +817,17 @@ impl Cart {
 
     pub(crate) fn write(&mut self, req: &CycleReq, offset: u32, direct_low: bool, at: u64) {
         let index = self.index(offset);
+        if let Some(Graphics::Hur(board)) = &mut self.graphics {
+            board.advance(self.ram.bytes(), at, master_hz(self.pal));
+        }
+        if let Some(Graphics::Orfx(board)) = &mut self.graphics {
+            board.write(
+                offset,
+                u16::try_from(req.data & 0xffff).unwrap(),
+                emulated_us(at, self.pal),
+                self.state.banks,
+            );
+        }
         if let Some(window) = self.m92.as_mut().filter(|_| index / BANK_BYTES == M92_BANK) {
             window.advance(emulated_us(at, self.pal));
             if req.size == Size::Word {
@@ -746,7 +897,9 @@ impl Cart {
 
     pub(crate) fn sh_access(&mut self, req: &CycleReq, offset: u32, at: u64) -> u32 {
         if !req.kind.is_write()
-            && let Some(value) = self.m92_read(offset, req.size, at)
+            && let Some(value) = self
+                .graphics_read(offset, req.size, at, true)
+                .or_else(|| self.m92_read(offset, req.size, at))
         {
             return value;
         }
@@ -809,6 +962,74 @@ mod tests {
             kind: CycleKind::Write,
             ..CycleReq::default()
         }
+    }
+
+    // Single-source protocol examples from the `orfx` and `cartfx` headers.
+    #[test]
+    fn graphics_use_logical_word_reads_and_leave_the_mapper_intact() {
+        let make = |fpga| {
+            Cart::new(
+                Mount {
+                    fpga,
+                    ..Mount::default()
+                },
+                Some(program().bytes().into()),
+                &[],
+                false,
+            )
+            .unwrap()
+        };
+        let mut cart = make(FpgaModel::CartFxHur);
+        cart.state.banks[7] = 19;
+        let key = [0x3f_868c, 0x3f_b090, 0x3f_1802];
+        for addr in key {
+            assert_eq!(
+                cart.read_at(addr, Size::Word, 0),
+                cart.read(addr, Size::Word)
+            );
+            assert_eq!(cart.peek_sh(addr, Size::Word), cart.read(addr, Size::Word));
+        }
+        let read = CycleReq {
+            size: Size::Word,
+            kind: CycleKind::Read,
+            ..CycleReq::default()
+        };
+        assert_eq!(
+            cart.sh_access(&read, key[2], 0),
+            cart.read(key[2], Size::Word)
+        );
+        for addr in key {
+            cart.sh_access(&read, addr, 0);
+        }
+        let long = CycleReq {
+            size: Size::Long,
+            ..read
+        };
+        assert_eq!(cart.sh_access(&long, 0x3f_0010, 0), 0x0c01_0005);
+        assert_eq!(cart.state.banks[7], 19);
+        // A retry must recover the private key latch as well as the mapper.
+        let saved = cart.state;
+        assert!(cart.mark_graphics());
+        cart.reset();
+        assert_eq!(
+            cart.sh_access(&read, key[2], 0),
+            cart.read(key[2], Size::Word)
+        );
+        cart.restore(&saved);
+        assert_eq!(cart.sh_access(&long, 0x3f_0010, 0), 0x0c01_0005);
+        assert_eq!(cart.state.banks[7], 19);
+        let mut cart = make(FpgaModel::Orfx);
+        assert!(!cart.mark_graphics());
+        for addr in [0x3d_3e1e, 0x3d_3eb0, 0x3d_3fc2] {
+            cart.sh_access(&read, addr, 0);
+        }
+        assert_eq!(cart.sh_access(&long, 0x3d_3000, 0), 0x4f52_4658);
+        assert_eq!(cart.read_at(0x3d_3001, Size::Byte, 0), 0x52);
+        cart.reset();
+        assert_eq!(
+            cart.sh_access(&read, 0x3d_3000, 0),
+            cart.read(0x3d_3000, Size::Word)
+        );
     }
 
     fn program() -> crate::cartridge::Image {

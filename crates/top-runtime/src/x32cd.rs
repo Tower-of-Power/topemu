@@ -407,6 +407,11 @@ impl RuntimeSession for NativeSession<S32xCd> {
     }
 
     fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), DebugError> {
+        if enabled && self.has_graphics_board() {
+            return Err(DebugError::IntegrityOption(
+                "CartFX-HUR requires the Play profile.",
+            ));
+        }
         NativeSession::<S32xCd>::set_integrity_mode(self, enabled);
         Ok(())
     }

@@ -457,9 +457,9 @@ impl<const PEER: bool> RuntimeSession
     }
 
     fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), top_host_api::DebugError> {
-        if enabled && self.live_m92() {
+        if enabled && self.has_accelerator() {
             return Err(top_host_api::DebugError::IntegrityOption(
-                "Live Irem M92 requires the Play profile.",
+                "Live PRO boards require the Play profile.",
             ));
         }
         let fast_rom = top_core::VideoHacks::STRICT
@@ -476,7 +476,11 @@ impl<const PEER: bool> RuntimeSession
         self.picture()
     }
     fn rewind_session(&mut self) -> Option<&mut dyn RuntimeRewind> {
-        if self.live_m92() { None } else { Some(self) }
+        if self.has_accelerator() {
+            None
+        } else {
+            Some(self)
+        }
     }
     fn core(&mut self) -> &mut dyn CoreSession {
         self
