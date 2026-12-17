@@ -55,7 +55,7 @@
 //! # Provenance
 //!
 //! The core implementation (I-ARM1, issue #418) was written by a different thread from these
-//! specification headers, the SingleStepTests vectors and the architecture; it opened no
+//! specification headers, the `SingleStepTests` vectors and the architecture; it opened no
 //! emulator source. The specification was written by the R-ARM research thread (Claude, issue
 //! #416) from Stella
 //! (`d3b63f664e7a9ea77f19bd7d568ac2fef88d0137`), Gopher2600

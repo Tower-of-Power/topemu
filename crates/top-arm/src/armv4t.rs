@@ -286,7 +286,7 @@
 //!     (`Thumbulator.cxx:2884-2891`).
 //!
 //! 18. **Behaviour settled by the public vectors \[10]** (U-1464; single-source, generated from
-//!     NanoBoyAdvance, which the GBA contract adopts; each fixes a case the architecture leaves
+//!     `NanoBoyAdvance`, which the GBA contract adopts; each fixes a case the architecture leaves
 //!     unpredictable or does not state; the core reproduces them and the vector test checks them):
 //!     - A branch target keeps all its bits in ARM state (R15 = target + 8 even when bit 1 or
 //!       bit 0 is set); the bus drops the low bits of the fetch address. Thumb state drops
@@ -299,7 +299,7 @@
 //!       (compare opcodes included); in user and system mode it sets N, Z, C, V normally.
 //!     - A multiply reads R15 one word further on (the internal cycles come first); `SWP` reads
 //!       its Rn and Rm the same way. A multiply or `SWP` with Rd = R15 refills the pipeline; with
-//!       RdHi = RdLo the high word wins.
+//!       `RdHi` = `RdLo` the high word wins.
 //!     - `STM`/`LDM` with S and no PC use the user bank and write the base back to the user
 //!       bank. An `STM` that lists the base after its first register stores the written-back base,
 //!       R15 included. A Thumb or ARM `STM` of R15 stores the instruction address plus 12 (ARM) or
@@ -315,7 +315,7 @@
 //!
 //! # Conformance material
 //!
-//! - The SingleStepTests ARM7TDMI vector set \[10] (45 files x 50 000 cases: every ARM class and
+//! - The `SingleStepTests` ARM7TDMI vector set \[10] (45 files x 50 000 cases: every ARM class and
 //!   every Thumb format, including coprocessor and undefined encodings) is the independent
 //!   oracle for registers, banks, CPSR/SPSR, the two prefetched opcodes and the ordered list
 //!   of bus transactions with their widths and data. It carries no cycle counts and no
@@ -388,6 +388,6 @@
 //! 7. Same Stella and Gopher2600 revisions as above for the cycle sequences.
 //! 8. NXP, *LPC2103 errata sheet*, rev. 2, 1 March 2011 (opened; see [`crate::lpc2103`]).
 //! 9. NXP, *UM10161 LPC2101/02/03 user manual*. Not opened (the copy fetched was truncated).
-//! 10. SingleStepTests, *arm7tdmi*, `https://github.com/SingleStepTests/arm7tdmi` at
+//! 10. `SingleStepTests`, *arm7tdmi*, `https://github.com/SingleStepTests/arm7tdmi` at
 //!     `e3097d88d428752736b949d94c094d5da50f0db6`, directory `v1` (binary `.json.bin` files,
-//!     generated from NanoBoyAdvance). SHA-256 of each file in `tests/vectors.sha256`.
+//!     generated from `NanoBoyAdvance`). SHA-256 of each file in `tests/vectors.sha256`.
