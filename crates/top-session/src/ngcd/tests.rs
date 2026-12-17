@@ -556,3 +556,257 @@ fn integrity_claim_gates_refuse_speed_protection_universe_diagnostic_and_missing
         assert!(derived.enter_integrity_claim(claim).is_err());
     }
 }
+
+/// Synthetic firmware for the debugger smoke: release the Z80, which runs a
+/// NOP sled through zeroed RAM, then count in D0 forever.
+fn debug_firmware() -> Firmware {
+    let mut system = vec![0; SYSTEM_ROM_LEN];
+    system[..8].copy_from_slice(&[0x00, 0x10, 0xd0, 0x00, 0x00, 0xc0, 0x01, 0x00]);
+    let code: [u16; 7] = [
+        0x13fc, 1, 0x00ff, 0x0183, // c00100: move.b #1,$ff0183
+        0x7002, // c00108: moveq #2,d0
+        0x5280, // c0010a: addq.l #1,d0
+        0x60fc, // c0010c: bra.s c0010a
+    ];
+    for (bytes, word) in system[0x100..].chunks_exact_mut(2).zip(code) {
+        bytes.copy_from_slice(&word.to_be_bytes());
+    }
+    Firmware::from_normalized(system.into(), vec![0; ZOOM_ROM_LEN].into()).unwrap()
+}
+
+fn debug_boot() -> NgcdSession {
+    NgcdSession::from_ngcd_system(
+        System::ngcd_boot_with_media(
+            PROFILE,
+            debug_firmware(),
+            None,
+            NonZeroU64::MIN,
+            Box::default(),
+            None,
+        )
+        .unwrap(),
+    )
+}
+
+/// Run one `run_frame` and return its outcome, appending its PCM.
+fn debug_field(session: &mut NgcdSession, pcm: &mut Audio) -> RunOutcome {
+    let mut effects = Audio::default();
+    let mut out = FrameOutputs {
+        video: VideoOut::None,
+        audio: pcm,
+        effects: &mut effects,
+    };
+    session.run_frame(
+        RunControl {
+            video: true,
+            audio: true,
+            audio_never_needed: false,
+            phase: ExecutionPhase::Retained,
+        },
+        &mut out,
+    )
+}
+
+fn stop_of(outcome: RunOutcome) -> top_host_api::DebugStop {
+    let RunOutcome::Stopped(reason) = outcome else {
+        panic!("expected a debugger stop, got {outcome:?}")
+    };
+    assert_eq!(reason.stops.len(), 1, "{reason:?}");
+    reason.stops.into_iter().next().unwrap()
+}
+
+fn register(session: &mut NgcdSession, source: SourceId, name: &str) -> u64 {
+    session
+        .probe()
+        .unwrap()
+        .registers(source)
+        .unwrap()
+        .into_iter()
+        .find(|r| r.name == name)
+        .unwrap()
+        .value
+}
+
+/// The desktop's path: `CoreSession::probe` for rules and steps, `run_frame`
+/// to continue. Stops on both CPUs leave PCM and the machine identical to an
+/// undisturbed run over the same fields.
+#[test]
+#[allow(clippy::too_many_lines)]
+fn debugger_breakpoints_and_steps_on_both_cpus_preserve_pcm_and_state() {
+    use crate::debug::neo::{NEO_M68K, NEO_M68K_SPACE, NEO_Z80, NEO_Z80_SPACE};
+    use top_host_api::{DebugError, Rule, RuleSelector, StepUnit, StopDetail};
+
+    let mut plain = debug_boot();
+    let mut plain_pcm = Audio::default();
+    for _ in 0..2 {
+        assert_eq!(
+            debug_field(&mut plain, &mut plain_pcm),
+            RunOutcome::FrameDone
+        );
+    }
+
+    let mut session = debug_boot();
+    let mut pcm = Audio::default();
+    let probe = session.probe().unwrap();
+    let names: Vec<_> = probe
+        .cpus()
+        .iter()
+        .map(|cpu| (cpu.source, cpu.name))
+        .collect();
+    assert_eq!(names, [(NEO_M68K, "68000"), (NEO_Z80, "Z80")]);
+    assert_eq!(probe.address_spaces().len(), 11);
+    assert!(!probe.armed());
+    assert_eq!(
+        probe.set_rule(Rule {
+            source: NEO_M68K,
+            selector: RuleSelector::Field { index: 0 },
+        }),
+        Err(DebugError::Unsupported)
+    );
+    assert_eq!(
+        probe.step(StepUnit::Over { master: NEO_M68K }),
+        Err(DebugError::Unsupported)
+    );
+    let main_bp = probe
+        .set_rule(Rule {
+            source: NEO_M68K,
+            selector: RuleSelector::Instruction { pc: 0xc0_010a },
+        })
+        .unwrap();
+
+    // 68000 breakpoint: stops before ADDQ, with MOVEQ retired.
+    let stop = stop_of(debug_field(&mut session, &mut pcm));
+    assert_eq!(stop.source, NEO_M68K);
+    assert_eq!(stop.rule_id, main_bp);
+    assert_eq!(stop.detail, StopDetail::Instruction { pc: 0xc0_010a });
+    assert_eq!(stop.location.as_ref().unwrap().pc, 0xc0_010a);
+    assert_eq!(stop.location.unwrap().bytes, [0x52, 0x80]);
+    assert_eq!(register(&mut session, NEO_M68K, "D0"), 2);
+    let probe = session.probe().unwrap();
+    assert_eq!(probe.location(NEO_M68K).unwrap().pc, 0xc0_010a);
+    let listing = probe.listing(NEO_M68K, 0xc0_0108, 3).unwrap();
+    assert_eq!(
+        listing.iter().map(|row| row.pc).collect::<Vec<_>>(),
+        [0xc0_0108, 0xc0_010a, 0xc0_010c]
+    );
+
+    // The read views: CPU maps decode storage, ports refuse, storage is physical.
+    let mut code = [0; 4];
+    probe.peek(NEO_M68K_SPACE, 0xc0_0108, &mut code).unwrap();
+    assert_eq!(code, [0x70, 0x02, 0x52, 0x80]);
+    let mut rom = [0; 4];
+    probe.peek(AddressSpace(3), 0x108, &mut rom).unwrap();
+    assert_eq!(rom, code);
+    assert_eq!(
+        probe.peek(NEO_M68K_SPACE, 0x30_0000, &mut [0]),
+        Err(DebugError::Unavailable)
+    );
+    assert_eq!(
+        probe.peek(NEO_Z80_SPACE, 0xffff, &mut [0, 0]),
+        Err(DebugError::InvalidTarget)
+    );
+    assert_eq!(probe.memory_len(AddressSpace(2)), Some(0x20_0000));
+
+    // 68000 instruction step: one ADDQ, then the stop moves to BRA.
+    let step_id = probe
+        .step(StepUnit::Instruction { master: NEO_M68K })
+        .unwrap();
+    probe.clear_rule(main_bp).unwrap();
+    let stop = stop_of(debug_field(&mut session, &mut pcm));
+    assert_eq!(stop.rule_id, step_id);
+    assert_eq!(
+        stop.detail,
+        StopDetail::Step(StepUnit::Instruction { master: NEO_M68K })
+    );
+    assert_eq!(register(&mut session, NEO_M68K, "D0"), 3);
+    assert_eq!(
+        session.probe().unwrap().location(NEO_M68K).unwrap().pc,
+        0xc0_010c
+    );
+
+    // Z80 breakpoint inside the NOP sled, then one Z80 step.
+    let probe = session.probe().unwrap();
+    let sound_bp = probe
+        .set_rule(Rule {
+            source: NEO_Z80,
+            selector: RuleSelector::Instruction { pc: 0x0010 },
+        })
+        .unwrap();
+    let stop = stop_of(debug_field(&mut session, &mut pcm));
+    assert_eq!((stop.source, stop.rule_id), (NEO_Z80, sound_bp));
+    assert_eq!(stop.detail, StopDetail::Instruction { pc: 0x10 });
+    assert_eq!(stop.location.unwrap().bytes, [0x00]);
+    let probe = session.probe().unwrap();
+    probe.clear_rule(sound_bp).unwrap();
+    let step_id = probe
+        .step(StepUnit::Instruction { master: NEO_Z80 })
+        .unwrap();
+    let stop = stop_of(debug_field(&mut session, &mut pcm));
+    assert_eq!((stop.source, stop.rule_id), (NEO_Z80, step_id));
+    assert_eq!(session.probe().unwrap().location(NEO_Z80).unwrap().pc, 0x11);
+    assert!(!session.probe().unwrap().armed());
+
+    // A field step finishes the interrupted field and stops at its end.
+    let step_id = session.probe().unwrap().step(StepUnit::Field).unwrap();
+    assert!(!session.probe().unwrap().armed());
+    let RunOutcome::Stopped(reason) = debug_field(&mut session, &mut pcm) else {
+        panic!("expected a field step stop")
+    };
+    assert!(reason.field_finalized && !reason.step_pending);
+    assert_eq!(reason.cut, Time::ngcd(Grid::FIELD));
+    assert_eq!(reason.stops[0].rule_id, step_id);
+    assert_eq!(reason.stops[0].detail, StopDetail::FieldEnd);
+    assert!(session.retained_picture().is_some());
+
+    // Disarmed, the session finishes the second field as the plain run did.
+    assert_eq!(debug_field(&mut session, &mut pcm), RunOutcome::FrameDone);
+    assert_eq!(session.cut(), plain.cut());
+    assert_eq!(pcm, plain_pcm);
+    assert_eq!(session.digests(), plain.digests());
+    assert_eq!(
+        save(&mut session, StateContext::SameBinary),
+        save(&mut plain, StateContext::SameBinary)
+    );
+}
+
+/// Plan D10: an integrity claim withholds the probe and drops every rule.
+#[test]
+fn integrity_claim_closes_the_debugger_gate() {
+    use crate::debug::neo::NEO_M68K;
+    use top_core::ngcd::{CdSpeed, NgcdOptions, ProtectionMode, ProtectionRules};
+    use top_host_api::{Rule, RuleSelector};
+
+    let system = System::ngcd_boot_with_options(
+        PROFILE,
+        debug_firmware(),
+        None,
+        NonZeroU64::MIN,
+        Box::new([disc(1)]),
+        Some(0),
+        NgcdOptions {
+            speed: CdSpeed::Native,
+            protection: ProtectionMode::On,
+            rules: ProtectionRules::empty(),
+        },
+    )
+    .unwrap();
+    let mut session =
+        NgcdSession::from_ngcd_system_with_firmware_class(system, NgcdFirmwareClass::Stock);
+    let rule = Rule {
+        source: NEO_M68K,
+        selector: RuleSelector::Instruction { pc: 0xc0_010a },
+    };
+    session.probe().unwrap().set_rule(rule.clone()).unwrap();
+    session
+        .enter_integrity_claim(IntegrityClaim::Verify)
+        .unwrap();
+    assert!(session.probe().is_none());
+    assert_eq!(
+        Probe::set_rule(&mut session, rule),
+        Err(top_host_api::DebugError::Refused)
+    );
+    let mut pcm = Audio::default();
+    assert_eq!(debug_field(&mut session, &mut pcm), RunOutcome::FrameDone);
+    session.leave_integrity_claim();
+    assert!(session.probe().unwrap().rules().is_empty());
+}
