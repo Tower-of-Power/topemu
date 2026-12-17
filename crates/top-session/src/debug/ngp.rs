@@ -12,8 +12,10 @@
 //!   redirect, because decode waits for the demand fill. A trace entry carries that edge.
 //!   A stop or step on the instruction is cut one edge later. The previous instruction
 //!   retires on the consumption edge, ahead of the new decode, so the cut holds its
-//!   registers and none of the new instruction's work. The `PC` row of a stop shows the
-//!   instruction's address, not the advanced fetch pointer.
+//!   registers and none of the new instruction's work. The `PC` row of a stop on an
+//!   instruction shows its address, not the advanced fetch pointer. After a data-access stop
+//!   the location and `Over` use the instruction in decode, which prefetch can leave behind
+//!   the accessing one. `Over` then degrades to running on, never to a wrong stop.
 //! - **Block repeats.** `LDIR`-style repeats decode once and iterate inside the core
 //!   without a refetch. They produce one trace entry, one `Insn` event and complete in
 //!   one step, unlike the Mega Drive Z80, whose repeats refetch every iteration. A
@@ -836,6 +838,8 @@ impl Observer for NgpObserver {
 impl Rewind for NgpObserver {
     type Mark = Snapshot;
 
+    /// Settles the trace pass at its real size first (see [`TraceBuffer::checkpoint`]), so
+    /// a later rollback never needs an entry that was evicted.
     fn mark(&mut self) -> Snapshot {
         Snapshot {
             trace: self
@@ -911,6 +915,31 @@ impl TraceObserver for NgpObserver {
         {
             *byte = event.byte;
             entry.len += 1;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Class;
+
+    #[test]
+    fn control_flow_classes_follow_the_disassembler_mnemonics() {
+        for (text, class) in [
+            ("CALL FF0020h", Class::Call),
+            ("CALR FF0100h", Class::Call),
+            ("SWI 1", Class::Call),
+            ("RET", Class::Return),
+            ("RETD 4", Class::Return),
+            ("RETI", Class::Return),
+            ("JP T,FF0000h", Class::Jump),
+            ("JR NZ,FF0010h", Class::Jump),
+            ("JRL FF0000h", Class::Jump),
+            ("DJNZ BC,FF0000h", Class::Jump),
+            ("LD XWA,12345678h", Class::Other),
+            ("RETIX", Class::Other),
+        ] {
+            assert_eq!(Class::of(text), class, "{text}");
         }
     }
 }
