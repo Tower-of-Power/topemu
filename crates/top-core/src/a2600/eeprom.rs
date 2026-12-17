@@ -6,6 +6,11 @@
 //! The durable image is separate from the protocol continuation. `AtariVox`
 //! speech has no state and its READY pin is externally high.
 //!
+//! # Behaviour and quirks
+//!
+//! 1. The first SCL fall after START is not a data clock. Reception
+//!    begins with the fall following the first rising data clock.
+//!
 //! # Known unknowns
 //! See U-1453 for simultaneous clock/data changes on hardware.
 //!
@@ -13,7 +18,11 @@
 //! R-IO §11 in `io.rs`, including Microchip DS20001203 §§4–8.
 
 use alloc::{boxed::Box, vec};
-use top_state::{MemBlock, MemId, Pod};
+use top_state::{MemBlock, MemClass, MemId, Pod};
+
+pub(super) const fn busy_cycles(config: super::Config) -> u64 {
+    config.ticks_per_second().div_ceil(200 * super::CPU_TICKS)
+}
 
 pub const EEPROM_LEN: usize = 32 * 1024;
 pub(super) const PATH: [u8; 4] = [7, 0, 0, 0];
@@ -85,7 +94,7 @@ impl Serial {
         if self.pull_low { 0xff ^ SDA } else { 0xff }
     }
 
-    pub const fn valid(self, outputs: u8, at: u64) -> bool {
+    pub const fn valid(self, outputs: u8, at: u64, busy_cycles: u64) -> bool {
         self.lines == outputs & (SDA | SCL)
             && self.pointer <= ADDRESS_MASK
             && self.original <= ADDRESS_MASK
@@ -101,7 +110,7 @@ impl Serial {
                     )))
             && (!self.pull_low || self.ack || matches!(self.phase, Phase::Read))
             && (!matches!(self.phase, Phase::Idle | Phase::MasterAck) || self.bits == 0)
-            && self.busy_until <= at.saturating_add(5_966)
+            && self.busy_until <= at.saturating_add(busy_cycles)
     }
 
     pub fn publish(&mut self, outputs: u8, cycle: u64, busy_cycles: u64, image: &mut MemBlock) {
@@ -231,7 +240,7 @@ impl Serial {
 
 pub(super) struct Image {
     pub working: MemBlock,
-    pub initial: top_state::file::Medium,
+    pub initial_hash: [u8; 32],
     // Side-effect acknowledgement lives outside rollback. Compare bytes so
     // a rewound branch cannot alias a generation reused by a different branch.
     confirmed: Box<[u8]>,
@@ -241,14 +250,13 @@ impl Image {
     pub fn new(initial: Option<Box<[u8]>>) -> Self {
         use sha2::{Digest, Sha256};
         let confirmed = initial.unwrap_or_else(|| vec![0xff; EEPROM_LEN].into_boxed_slice());
-        let initial = top_state::file::Medium {
-            hash: Sha256::digest(&confirmed).into(),
-            len: EEPROM_LEN as u64,
-        };
-        let working = MemBlock::media_backed(MemId { path: PATH, key: 1 }, confirmed.clone());
+        let initial_hash = Sha256::digest(&confirmed).into();
+        let mut working =
+            MemBlock::new(MemId { path: PATH, key: 1 }, MemClass::Volatile, EEPROM_LEN);
+        assert!(working.write(0, &confirmed));
         Self {
             working,
-            initial,
+            initial_hash,
             confirmed,
         }
     }

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Synthetic board fixtures drive the same RIOT/TIA bus path as the 6507.
+extern crate std;
 
 use super::{
     tests::{boot, file, play, positional, program},
@@ -102,6 +103,14 @@ fn a2600_keypad_scans_rows_and_uses_ddr_release() {
         [8, 9, 12].map(|reg| m.ports.tia_read(reg, 0xff, at, m.parameters.config))
     };
     assert_eq!(read(m, 1), [0x3f, 0x3f, 0xbf]);
+    assert_eq!(read(m, 155 * COLOUR_TICKS)[0], 0x3f);
+    assert_eq!(read(m, 156 * COLOUR_TICKS)[0], 0xbf);
+    // Column two is also keyed high in this matrix. Use an idle row
+    // configuration for the slower pull-up threshold.
+    let idle = boot(with_devices(Controller::Keypad, Controller::Joystick), &rom);
+    let idle = &idle.machine.sys;
+    assert_eq!(read(idle, 560 * COLOUR_TICKS)[1], 0x3f);
+    assert_eq!(read(idle, 561 * COLOUR_TICKS)[1], 0xbf);
     assert_eq!(read(m, 600 * COLOUR_TICKS), [0xbf; 3]);
     let mut at = 600 * COLOUR_TICKS;
     write(m, 0x280, 0, at);
@@ -585,4 +594,213 @@ fn a2600_power_reapplies_cartridge_boot_banks_and_ram() {
     input(&mut system, 0, Input::PowerOn);
     play(&mut system, 1);
     assert_eq!(system.a2600_cartridge().ram()[0], 0x15);
+}
+
+pub(super) fn check_controller_roms(load: &impl Fn(&str) -> Vec<u8>) {
+    let rom = load("eeprom.a26");
+    let mut system = boot(
+        with_devices(Controller::Joystick, Controller::SaveKey),
+        &rom,
+    );
+    play(&mut system, 30_000 * CPU_TICKS);
+    let ram = system.machine.sys.riot.ram.bytes();
+    assert_eq!(&ram[..7], &[0x10, 0xa5, 0xff, 0x81, 0x3c, 0x7e, 0x42]);
+    assert_ne!(ram[7], 0, "busy polling must observe a NAK");
+
+    let rom = load("keypad.a26");
+    let mut system = boot(with_devices(Controller::Keypad, Controller::Joystick), &rom);
+    input(
+        &mut system,
+        0,
+        Input::Keypad {
+            port: 0,
+            rows: [1, 2, 4, 1],
+        },
+    );
+    play(&mut system, 5_000 * CPU_TICKS);
+    assert_eq!(&system.machine.sys.riot.ram.bytes()[..4], &[3, 5, 6, 3]);
+
+    let rom = load("driving.a26");
+    let mut system = boot(
+        with_devices(Controller::Driving, Controller::Joystick),
+        &rom,
+    );
+    for line in 2..=5 {
+        input(
+            &mut system,
+            line * LINE_TICKS + 1,
+            Input::Driving {
+                port: 0,
+                steps: 1,
+                fire: false,
+            },
+        );
+    }
+    play(&mut system, 6 * LINE_TICKS);
+    assert_eq!(
+        &system.machine.sys.riot.ram.bytes()[..5],
+        &[0x30, 0x10, 0, 0x20, 0x30]
+    );
+}
+
+#[test]
+fn a2600_guest_reads_observe_pin_changes_at_the_strobe() {
+    for (code, strobe, mask) in [
+        (
+            &[0xad, 0x80, 2, 0x85, 0x80, 0x02][..],
+            11 * CPU_TICKS - 1,
+            0x10,
+        ),
+        (&[0xa5, 12, 0x85, 0x80, 0x02][..], 10 * CPU_TICKS - 1, 0x80),
+    ] {
+        let rom = program(code);
+        for at in [strobe - 1, strobe, strobe + 1] {
+            let mut system = boot(Config::default(), &rom);
+            input(
+                &mut system,
+                at,
+                Input::Joypad {
+                    port: 0,
+                    directions: 1,
+                    fire: true,
+                    extra: [false; 2],
+                },
+            );
+            play(&mut system, 20 * CPU_TICKS);
+            assert_eq!(
+                system.machine.sys.riot.ram.bytes()[0] & mask != 0,
+                at > strobe
+            );
+        }
+    }
+}
+
+#[test]
+fn a2600_latch_pulses_tied_to_vblank_pin_writes() {
+    // Clear the cold latch, enable it, read, clear again, re-enable and read.
+    let rom = program(&[
+        0xa9, 0, 0x85, 1, 0xa9, 0x40, 0x85, 1, 0xa5, 12, 0x85, 0x80, 0xa9, 0, 0x85, 1, 0xa9, 0x40,
+        0x85, 1, 0xa5, 12, 0x85, 0x81, 0x02,
+    ]);
+    let enable = 17 * CPU_TICKS;
+    let clear = 28 * CPU_TICKS;
+    for edge in [enable, clear] {
+        for at in [edge - 2, edge - 1, edge, edge + 1] {
+            let mut system = boot(Config::default(), &rom);
+            for (tick, fire) in [(at, true), (at + 1, false)] {
+                input(
+                    &mut system,
+                    tick,
+                    Input::Joypad {
+                        port: 0,
+                        directions: 0,
+                        fire,
+                        extra: [false; 2],
+                    },
+                );
+            }
+            play(&mut system, 50 * CPU_TICKS);
+            let ram = system.machine.sys.riot.ram.bytes();
+            assert_eq!(ram[0] & 0x80 == 0, edge == enable && at >= edge);
+            assert_eq!(ram[1] & 0x80, 0x80);
+        }
+    }
+}
+
+#[test]
+fn a2600_power_tied_to_cpu_boundary() {
+    let rom = program(&[0xa9, 0x42, 0x85, 0x80, 0x02]);
+    let edge = 20 * CPU_TICKS;
+    for at in [edge - 1, edge, edge + 1] {
+        let mut system = boot(Config::default(), &rom);
+        let cold = system.machine.sys.riot.ram.bytes()[0];
+        input(&mut system, at, Input::PowerOn);
+        play(&mut system, edge + 2);
+        let expected = if at <= edge { cold } else { 0x42 };
+        assert_eq!(system.machine.sys.riot.ram.bytes()[0], expected);
+        play(&mut system, edge + CPU_TICKS + 1);
+        assert_eq!(system.machine.sys.riot.ram.bytes()[0], cold);
+    }
+}
+
+#[test]
+fn a2600_secam_tv_type_reads_output_latch() {
+    let rom = program(&[
+        0xad, 0x82, 2, 0x85, 0x80, 0xa9, 8, 0x8d, 0x83, 2, 0x8d, 0x82, 2, 0xad, 0x82, 2, 0x85,
+        0x81, 0x02,
+    ]);
+    let config = Config {
+        standard: VideoStandard::Secam,
+        ..Config::default()
+    };
+    let mut system = boot(config, &rom);
+    play(&mut system, 40 * CPU_TICKS);
+    let ram = system.machine.sys.riot.ram.bytes();
+    assert_eq!([ram[0] & 8, ram[1] & 8], [0, 8]);
+}
+
+#[test]
+fn a2600_earlier_file_loads_after_eeprom_is_persisted() {
+    let rom = program(&[0x02]);
+    let config = with_devices(Controller::Joystick, Controller::SaveKey);
+    let mut system = boot(config, &rom);
+    let earlier = file(&system);
+    let mut master = Master {
+        system: &mut system,
+        cycle: 0,
+        ddr: true,
+    };
+    master.address(0x20);
+    assert!(master.send(0x42));
+    master.stop();
+    let written = system.a2600_eeprom_dirty().unwrap().to_vec();
+    let disk = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(disk.path(), &written).unwrap();
+    system.a2600_confirm_eeprom(&written).unwrap();
+
+    let mut reopened = System::a2600_power_on_with_eeprom(
+        config,
+        rom.into(),
+        Some(std::fs::read(disk.path()).unwrap().into()),
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    assert_ne!(
+        reopened.a2600_initial_eeprom_hash(),
+        system.a2600_initial_eeprom_hash()
+    );
+    let mut tools = reopened.a2600_file_tools().unwrap();
+    reopened.a2600_load_file(&earlier, &mut tools).unwrap();
+    assert_eq!(reopened.a2600_eeprom_dirty().unwrap()[0x20], 0xff);
+}
+
+#[test]
+fn a2600_rejects_invalid_port_configuration_and_input_bits() {
+    let rom = program(&[0x02]);
+    assert!(matches!(
+        System::a2600_power_on(
+            with_devices(Controller::SaveKey, Controller::Keypad),
+            rom.as_slice().into(),
+            NonZeroU64::MIN
+        ),
+        Err(PowerOnError::PortConfiguration)
+    ));
+    let mut system = boot(with_devices(Controller::Joystick, Controller::Keypad), &rom);
+    for change in [
+        Input::Joypad {
+            port: 0,
+            directions: 0x10,
+            fire: false,
+            extra: [false; 2],
+        },
+        Input::Keypad {
+            port: 1,
+            rows: [0, 0, 8, 0],
+        },
+    ] {
+        assert_eq!(
+            system.a2600_submit_input(Time::md(0), change),
+            Err(SubmitError::Invalid)
+        );
+    }
 }

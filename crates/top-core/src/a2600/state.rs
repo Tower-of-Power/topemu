@@ -66,13 +66,6 @@ impl Machine {
         }
     }
 
-    fn eeprom_medium(&self) -> Option<file::Medium> {
-        self.ports.image.as_ref().map(|image| file::Medium {
-            hash: image.initial.hash,
-            len: image.initial.len,
-        })
-    }
-
     pub(super) fn scalars(&self) -> Scalars {
         Scalars {
             board: self.board,
@@ -87,21 +80,7 @@ impl Machine {
     }
 }
 
-fn with_identity<T>(
-    config: Config,
-    medium: file::Medium,
-    eeprom: Option<file::Medium>,
-    f: impl FnOnce(&Identity<'_>) -> T,
-) -> T {
-    let count = 1 + usize::from(eeprom.is_some());
-    let all = [
-        file::Medium {
-            hash: medium.hash,
-            len: medium.len,
-        },
-        eeprom.unwrap_or(medium),
-    ];
-    let manifest = &all[..count];
+fn with_identity<T>(config: Config, medium: file::Medium, f: impl FnOnce(&Identity<'_>) -> T) -> T {
     f(&Identity {
         major: 0,
         release: 3,
@@ -119,7 +98,7 @@ fn with_identity<T>(
                 bytes: &config_bytes(config),
             },
         ],
-        manifest,
+        manifest: &[medium],
     })
 }
 
@@ -245,7 +224,11 @@ impl Stateful for Machine {
         let live = u8::from(left_jack.trigger_high(left, outputs >> 4))
             | (u8::from(right_jack.trigger_high(right, outputs & 15)) << 1);
         let serial_valid = if right.has_eeprom() {
-            s.serial.valid(outputs, at / CPU_TICKS)
+            s.serial.valid(
+                outputs,
+                at / CPU_TICKS,
+                eeprom::busy_cycles(parameters.config),
+            )
         } else {
             s.serial == eeprom::Serial::COLD
         };
@@ -406,7 +389,6 @@ impl System<A2600> {
         let (bound, chunks) = with_identity(
             self.machine.sys.parameters.config,
             self.machine.sys.medium(),
-            self.machine.sys.eeprom_medium(),
             |id| file::buffer_requirements(&self.machine, id, &mut scratch),
         )?;
         Ok(A2600FileTools {
@@ -426,7 +408,6 @@ impl System<A2600> {
         with_identity(
             self.machine.sys.parameters.config,
             self.machine.sys.medium(),
-            self.machine.sys.eeprom_medium(),
             |id| file::encode(&self.machine, id, out, &mut tools.scratch),
         )
     }
@@ -440,8 +421,7 @@ impl System<A2600> {
     ) -> Result<LoadReport, Error> {
         let config = self.machine.sys.parameters.config;
         let medium = self.machine.sys.medium();
-        let initial = self.machine.sys.eeprom_medium();
-        let report = with_identity(config, medium, initial, |id| {
+        let report = with_identity(config, medium, |id| {
             file::decode(
                 &mut self.machine,
                 id,

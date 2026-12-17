@@ -38,10 +38,17 @@
 //!   columns): the RIOT drives SWCHA pins as outputs and the peripheral
 //!   answers on the same pins or on INPT lines (§5, §9, §11).
 //!
-//! This module is a research specification for M-A26 (epic #317, plan
+//! This module implements the controller specification for M-A26 (epic #317, plan
 //! decisions D2, D4 and D9 \[10\]). Where the
 //! reference emulator Stella \[1\] and the comparators Gopher2600 \[2\] and
 //! MAME \[3\] disagree, Stella is the contract and the divergence is named.
+//!
+//! # Implementation
+//!
+//! - RC charging and discharging use a Q48 fixed-point exponential.
+//! - Driving steps advance the Gray sequence modulo four.
+//! - Joypad bits 0–3 carry up, down, left and right in that order.
+//! - Extra buttons follow jack pin order 5, then 9.
 //!
 //! # Register / port map
 //!
@@ -121,7 +128,7 @@
 //! D0    Game Reset             low       0 while pressed, else 1
 //! D1    Game Select            low       0 while pressed, else 1
 //! D2    (no console switch)    —         1 as an input (see §12.3)
-//! D3    TV type                high=col. 1 = Color, 0 = B&W; SECAM: always 0
+//! D3    TV type                high=col. 1 = Color, 0 = B&W; SECAM input: 0
 //! D4    (no console switch)    —         1 as an input
 //! D5    (no console switch)    —         1 as an input
 //! D6    Left difficulty        high=A    1 = A, 0 = B
@@ -962,16 +969,10 @@
 //! ### 12.2 SECAM hardwires the TV-type bit low
 //!
 //! 69. On SECAM consoles there is no working Color/B&W switch input:
-//!     SWCHB D3 is **grounded and always reads 0 (B&W)** \[7\]
-//!     (confidence medium; `problemkaputt` hardware notes, corroborated by
-//!     the plan D9 decision \[10\]). SECAM software is written against
-//!     this: it reads the B&W luma tables and the SECAM encoder colours
-//!     them (§13). The core must therefore force D3 = 0 on SECAM
-//!     regardless of the host's colour/B&W setting, while still allowing
-//!     the presentation layer to show colour. Forcing D3 = 1 on SECAM is
-//!     a machine-visible error (games that misuse D3 as pause, e.g.
-//!     James Bond 007, behave differently). \[7\]\[10\] (consensus for
-//!     "fixed", medium confidence for the grounded value; contract: 0)
+//!     SWCHB D3 is **grounded and reads 0 (B&W)** as an input; with
+//!     SWBCNT D3 = 1 it reads its latch (RIOT behaviour 4). SECAM software
+//!     reads the B&W luma tables and the encoder colours them (§13).
+//!     \[7\]\[10\] (medium confidence for the grounded pin value)
 //!
 //! ### 12.3 Unused SWCHB bits
 //!
@@ -1396,15 +1397,25 @@ pub(super) const fn set_switch(pins: u8, switch: ConsoleSwitch, active: bool) ->
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
 pub enum Controller {
+    /// Open jack.
     Disconnected = 0,
+    /// Four directions and a pin-6 trigger.
     Joystick = 1,
+    /// Two potentiometers and two fire buttons.
     Paddles = 2,
+    /// CX50 Gray-code encoder and trigger.
     Driving = 3,
+    /// Four-row, three-column keypad matrix.
     Keypad = 4,
+    /// Joystick with two active-high analog buttons.
     BoosterGrip = 5,
+    /// Mega Drive pad with B and active-low C.
     SegaPad = 6,
+    /// Joystick with two active-low analog buttons.
     Joy2BPlus = 7,
+    /// Right-jack 24LC256 EEPROM.
     SaveKey = 8,
+    /// Right-jack 24LC256 with speech READY held high.
     AtariVox = 9,
 }
 
@@ -1494,7 +1505,7 @@ impl A2600InputChange {
             } => Self::new(
                 K::Joypad,
                 port,
-                [directions & 15, fire as u8, a as u8, b as u8, 0],
+                [directions, fire as u8, a as u8, b as u8, 0],
             ),
             Input::Paddles {
                 port,
@@ -1516,7 +1527,7 @@ impl A2600InputChange {
             Input::Keypad {
                 port,
                 rows: [a, b, c, d],
-            } => Self::new(K::Keypad, port, [a & 7, b & 7, c & 7, d & 7, 0]),
+            } => Self::new(K::Keypad, port, [a, b, c, d, 0]),
             Input::Switches {
                 reset,
                 select,
@@ -1747,13 +1758,41 @@ impl Jack {
         self.capacitors = [Capacitor::COLD; 2];
     }
 
+    const fn directions(self) -> u8 {
+        self.sample[0]
+    }
+
+    const fn extra_buttons(self) -> [bool; 2] {
+        [self.sample[2] != 0, self.sample[3] != 0]
+    }
+
+    const fn paddle_resistance(self) -> [u16; 2] {
+        let [a_low, a_high, b_low, b_high, _] = self.sample;
+        [
+            u16::from_le_bytes([a_low, a_high]),
+            u16::from_le_bytes([b_low, b_high]),
+        ]
+    }
+
+    const fn paddle_buttons(self) -> [bool; 2] {
+        [self.sample[4] & 1 != 0, self.sample[4] & 2 != 0]
+    }
+
+    const fn keypad_rows(self) -> [u8; 4] {
+        let [row1, row2, row3, row4, _] = self.sample;
+        [row1, row2, row3, row4]
+    }
+
     pub const fn pins(self, controller: Controller) -> u8 {
         match controller {
             Controller::Joystick
             | Controller::BoosterGrip
             | Controller::SegaPad
-            | Controller::Joy2BPlus => !self.sample[0] & 15,
-            Controller::Paddles => 15 ^ ((self.sample[4] & 1) << 3) ^ ((self.sample[4] & 2) << 1),
+            | Controller::Joy2BPlus => !self.directions() & 15,
+            Controller::Paddles => {
+                let [a, b] = self.paddle_buttons();
+                15 ^ ((a as u8) << 3) ^ ((b as u8) << 2)
+            }
             Controller::Driving => 0x0c | [3, 1, 0, 2][self.gray as usize],
             _ => 15,
         }
@@ -1773,7 +1812,7 @@ impl Jack {
 
     fn column(self, outputs: u8, mask: u8) -> Connection {
         let mut connection = Connection::pot(4_700);
-        for (row, keys) in self.sample[..4].iter().enumerate() {
+        for (row, keys) in self.keypad_rows().iter().enumerate() {
             if keys & mask != 0 {
                 if outputs & (1 << row) == 0 {
                     return Connection::GROUND;
@@ -1788,26 +1827,22 @@ impl Jack {
         if dumped {
             return [Connection::DUMP; 2];
         }
-        let [al, ah, bl, bh, _] = self.sample;
+        let [pin5, pin9] = self.extra_buttons();
         match controller {
-            Controller::Paddles => [[al, ah], [bl, bh]].map(|r| {
-                let ohms =
-                    u64::from(u16::from_le_bytes(r)) * u64::from(POT_MAX) / u64::from(u16::MAX);
+            Controller::Paddles => self.paddle_resistance().map(|r| {
+                let ohms = u64::from(r) * u64::from(POT_MAX) / u64::from(u16::MAX);
                 Connection::pot(u32::try_from(ohms).expect("one megohm pot"))
             }),
             Controller::Keypad => [self.column(outputs, 1), self.column(outputs, 2)],
-            Controller::BoosterGrip => [bl, bh].map(|button| {
-                if button == 0 {
-                    Connection::FLOATING
-                } else {
+            Controller::BoosterGrip => [pin5, pin9].map(|button| {
+                if button {
                     Connection::SUPPLY
+                } else {
+                    Connection::FLOATING
                 }
             }),
-            Controller::SegaPad => [Connection::SUPPLY, Connection::active_low(bh != 0)],
-            Controller::Joy2BPlus => [
-                Connection::active_low(bl != 0),
-                Connection::active_low(bh != 0),
-            ],
+            Controller::SegaPad => [Connection::SUPPLY, Connection::active_low(pin9)],
+            Controller::Joy2BPlus => [Connection::active_low(pin5), Connection::active_low(pin9)],
             _ => [Connection::FLOATING; 2],
         }
     }

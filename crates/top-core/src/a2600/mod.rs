@@ -239,7 +239,7 @@ impl Ports {
 
     fn port_a_changed(&mut self, config: Config, outputs: u8, at: u64) {
         if let Some(image) = &mut self.image {
-            let cycles = config.ticks_per_second().div_ceil(200 * CPU_TICKS);
+            let cycles = eeprom::busy_cycles(config);
             self.serial
                 .publish(outputs, at / CPU_TICKS, cycles, &mut image.working);
         }
@@ -330,12 +330,14 @@ impl Composition for A2600 {
 pub enum PowerOnError {
     Mapper(MapperError),
     State(StateError),
+    PortConfiguration,
 }
 
 impl core::fmt::Display for PowerOnError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Mapper(error) => error.fmt(f),
+            Self::PortConfiguration => f.write_str("EEPROM requires the right controller jack"),
             Self::State(error) => write!(f, "invalid Atari 2600 state layout: {error:?}"),
         }
     }
@@ -367,9 +369,13 @@ impl System<A2600> {
         instance: NonZeroU64,
     ) -> Result<Self, PowerOnError> {
         if config.controllers[0].has_eeprom()
-            || image.as_ref().is_some_and(|bytes| {
-                !config.controllers[1].has_eeprom() || bytes.len() != EEPROM_LEN
-            })
+            || (image.is_some() && !config.controllers[1].has_eeprom())
+        {
+            return Err(PowerOnError::PortConfiguration);
+        }
+        if image
+            .as_ref()
+            .is_some_and(|bytes| bytes.len() != EEPROM_LEN)
         {
             return Err(PowerOnError::State(StateError::Identity));
         }
@@ -416,9 +422,6 @@ impl System<A2600> {
         digest.update(config.seed.to_le_bytes());
         digest.update(machine.medium.len.to_le_bytes());
         digest.update(machine.medium.hash);
-        if let Some(image) = &machine.ports.image {
-            digest.update(image.initial.hash);
-        }
         let mut fingerprint = [0; 16];
         fingerprint.copy_from_slice(&digest.finalize()[..16]);
         Synced::new(
@@ -457,6 +460,17 @@ impl System<A2600> {
         &self.machine.sys.cart
     }
 
+    /// Initial EEPROM hash for movie and netplay admission.
+    #[must_use]
+    pub fn a2600_initial_eeprom_hash(&self) -> Option<[u8; 32]> {
+        self.machine
+            .sys
+            .ports
+            .image
+            .as_ref()
+            .map(|image| image.initial_hash)
+    }
+
     /// Enable or discard the bounded debugger history.
     pub fn a2600_log_hotspots(&mut self, enabled: bool) {
         self.machine.sys.cart.set_hotspot_logging(enabled);
@@ -470,14 +484,10 @@ impl System<A2600> {
         let address = address & 0x1fff;
         match Target::decode(address) {
             Target::Cart => m.cart.peek(address, m.board.residue),
-            Target::Riot => mask_switch_read(
-                m.parameters.config,
+            Target::Riot => m.riot.peek(
                 address,
-                m.riot.peek(
-                    address,
-                    m.ports.digital(m.parameters.config),
-                    m.board.switch_pins,
-                ),
+                m.ports.digital(m.parameters.config),
+                m.board.switch_pins,
             ),
             Target::Tia => m.ports.tia_read(
                 address,
@@ -651,14 +661,6 @@ const fn observe_id(id: u64) -> u32 {
     id as u32
 }
 
-const fn mask_switch_read(config: Config, address: u16, data: u8) -> u8 {
-    if matches!(config.standard, VideoStandard::Secam) && address & 0x207 == 0x202 {
-        data & !8
-    } else {
-        data
-    }
-}
-
 fn transfer(
     cart: &mut impl Cartridge,
     riot: &mut top_riot::Riot,
@@ -690,11 +692,7 @@ fn transfer(
         }
         Direction::Read => match Target::decode(addr) {
             Target::Cart => cart.read(addr, board.residue),
-            Target::Riot => mask_switch_read(
-                config,
-                addr,
-                riot.read(addr, ports.digital(config), board.switch_pins),
-            ),
+            Target::Riot => riot.read(addr, ports.digital(config), board.switch_pins),
             Target::Tia => ports.tia_read(addr, board.residue, at, config),
         },
     };
