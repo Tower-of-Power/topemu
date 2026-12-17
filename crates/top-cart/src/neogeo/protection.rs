@@ -162,7 +162,10 @@
 //! normalized byte order. A transform reads the raw region that the load
 //! operations built and writes the normalized region in place. Every transform
 //! is a bijection or a gather. None of them reads the console's BIOS or the
-//! clock, so each is a pure function of the members.
+//! clock, so each is a pure function of the members. Region shapes and sizes
+//! (member offsets, declared sizes, P of 1, 5, 6, 8 or 9 MiB) are facts about
+//! media read from the pinned software list \[1]. Like the catalogue, they
+//! carry no hardware confidence level. Behaviour claims carry one.
 //!
 //! ## T1 `CmcC`: NEO-CMC sprite (C) decryption
 //!
