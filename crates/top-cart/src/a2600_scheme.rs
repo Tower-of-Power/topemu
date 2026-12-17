@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Atari 2600 cartridge IDs from the R-CART specification.
+
+use core::fmt;
+
+macro_rules! schemes {
+    ($($variant:ident => $id:literal),+ $(,)?) => {
+        /// Hardware scheme. Discriminants are persistent A2600 configuration
+        /// IDs. Append new variants to keep existing values stable.
+        #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+        #[repr(u8)]
+        pub enum Scheme { $($variant),+ }
+
+        impl Scheme {
+            #[must_use]
+            pub const fn id(self) -> &'static str {
+                match self { $(Self::$variant => $id),+ }
+            }
+
+            #[must_use]
+            pub fn from_id(id: &str) -> Option<Self> {
+                $(if id.eq_ignore_ascii_case($id) { return Some(Self::$variant); })+
+                None
+            }
+        }
+    };
+}
+
+schemes! {
+    Rom2K => "2K", Rom4K => "4K",
+    Rom4KSc => "4KSC", F8 => "F8", F8Sc => "F8SC", F6 => "F6",
+    F6Sc => "F6SC", F4 => "F4", F4Sc => "F4SC", Fe => "FE", E0 => "E0",
+    E7 => "E7", ThreeF => "3F", Fa => "FA", Ua => "UA", UaSw => "UASW",
+    Cv => "CV", S0840 => "0840",
+    ThreeE => "3E", ThreeEx => "3EX", ThreeEPlus => "3E+",
+    Ef => "EF", EfSc => "EFSC", Df => "DF", DfSc => "DFSC",
+    Bf => "BF", BfSc => "BFSC", F0 => "F0", Fa2 => "FA2", Cm => "CM",
+    Fc => "FC", Mdm => "MDM", Wd => "WD", WdSw => "WDSW", Sb => "SB",
+    X07 => "X07", S4A50 => "4A50", Dpc => "DPC", Ar => "AR",
+    TwoInOne => "2IN1", FourInOne => "4IN1", EightInOne => "8IN1",
+    SixteenInOne => "16IN1", ThirtyTwoInOne => "32IN1", SixtyFourInOne => "64IN1",
+    OneTwentyEightInOne => "128IN1",
+    DpcPlus => "DPC+", Cdf => "CDF", CdfJ => "CDFJ", CdfJPlus => "CDFJ+", Elf => "ELF",
+    S03E0 => "03E0", S0FA0 => "0FA0", Gl => "GL", Jane => "JANE",
+    Devc => "DEVC", Bus => "BUS", Cty => "CTY", Eff => "EFF", TvBoy => "TVBOY",
+    Wf8 => "WF8", Mvc => "MVC", Ace => "ACE", ThreePo => "3PO",
+    Fv => "FV", Jvp => "JVP", Dc => "DC",
+}
+
+impl Scheme {
+    #[must_use]
+    pub const fn implemented(self) -> bool {
+        matches!(
+            self,
+            Self::Rom2K
+                | Self::Rom4K
+                | Self::Rom4KSc
+                | Self::F8
+                | Self::F8Sc
+                | Self::F6
+                | Self::F6Sc
+                | Self::F4
+                | Self::F4Sc
+                | Self::Fe
+                | Self::E0
+                | Self::E7
+                | Self::ThreeF
+                | Self::Fa
+                | Self::Ua
+                | Self::UaSw
+                | Self::Cv
+                | Self::S0840
+        )
+    }
+
+    /// Validate tier-1 geometry before constructing the cartridge.
+    ///
+    /// # Errors
+    /// Returns an unsupported scheme or a mismatched image shape.
+    pub fn validate(self, image: &[u8]) -> Result<(), MapperError> {
+        let mirror = |half| image.len() == 2 * half && image[..half] == image[half..];
+        let len = image.len();
+        let valid = match self {
+            Self::Rom2K => (1..=2048).contains(&len) || mirror(2048),
+            Self::Rom4K => len == 4096 || mirror(4096),
+            Self::Rom4KSc => len == 4096,
+            Self::F8 | Self::F8Sc | Self::Fe | Self::E0 | Self::Ua | Self::UaSw | Self::S0840 => {
+                len == 8192
+            }
+            Self::F6 | Self::F6Sc => len == 16_384,
+            Self::F4 | Self::F4Sc => len == 32_768,
+            Self::E7 => matches!(len, 8192 | 12_288 | 16_384),
+            Self::ThreeF => (8192..=524_288).contains(&len) && len % 2048 == 0,
+            Self::Fa => len == 12_288,
+            Self::Cv => (1..=2048).contains(&len) || len == 4096,
+            _ => return Err(MapperError::UnsupportedScheme(self)),
+        };
+        if !valid {
+            return Err(MapperError::InvalidImage { scheme: self, len });
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Display for Scheme {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.id())
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MapperError {
+    UnsupportedScheme(Scheme),
+    InvalidImage { scheme: Scheme, len: usize },
+}
+
+impl fmt::Display for MapperError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnsupportedScheme(scheme) => write!(f, "unsupported Atari 2600 scheme {scheme}"),
+            Self::InvalidImage { scheme, len } => {
+                write!(f, "invalid {len}-byte image for Atari 2600 scheme {scheme}")
+            }
+        }
+    }
+}
+
+impl core::error::Error for MapperError {}

@@ -24,6 +24,7 @@ pub fn has_rom_extension(path: &Path) -> bool {
             ROM_EXTENSIONS
                 .iter()
                 .any(|known| ext.eq_ignore_ascii_case(known))
+                || top_cart::a2600::mapper_extension(ext).is_some()
         })
 }
 

@@ -10,24 +10,24 @@ use top_state::{
 
 use super::{
     A2600, CART_PATH, COLOUR_TICKS, CPU_PATH, CPU_TICKS, Config, ConsoleSwitch, Cpu, Direction,
-    DomainId, Lines, M6507, MAX_CUT, Machine, RIOT_PATH, Registers, Scheme, System, TIA_PATH, Time,
-    Timing, VideoStandard,
+    DomainId, Lines, M6507, MAX_CUT, Machine, RIOT_PATH, Registers, System, TIA_PATH, Time, Timing,
+    VideoStandard,
 };
-use crate::a2600::A2600BoardState;
+use super::{A2600BoardState, cart::Latches};
 use top_tia::TimingShell;
 
-pub(super) const POLICY: &[u8] = b"A2600/6507/stock-TIA/6532/phase-v1/frame-cut-2/ports-open";
+pub(super) const POLICY: &[u8] =
+    b"A2600/6507/stock-TIA/6532/phase-v1/frame-cut-2/ports-open/tier1-v2";
 const BOARD_CHUNK: [u8; 4] = *b"A260";
 const TIA_CHUNK: [u8; 4] = *b"TIA ";
 const RIOT_CHUNK: [u8; 4] = *b"RIOT";
 const CART_CHUNK: [u8; 4] = *b"A26C";
+const CART_VERSION: u16 = 2;
 const CPU_CHUNK: [u8; 4] = Cpu::<M6507>::CHUNK;
 
-#[derive(Clone, Copy, Pod)]
-struct FlatState {
-    // Both supported cartridges have a single fixed bank and no RAM.
-    #[id(1)]
-    bank: u8,
+pub struct Parameters {
+    pub(super) config: Config,
+    pub(super) bank_count: u16,
 }
 
 #[derive(Clone, Copy, Pod)]
@@ -41,7 +41,7 @@ pub struct Scalars {
     #[id(4)]
     riot: top_riot::Registers,
     #[id(5)]
-    cart: FlatState,
+    cart: Latches,
 }
 
 impl Machine {
@@ -58,7 +58,7 @@ impl Machine {
             cpu: self.cpu.snapshot(),
             tia: self.tia,
             riot: self.riot.registers,
-            cart: FlatState { bank: 0 },
+            cart: self.cart.latches,
         }
     }
 }
@@ -66,7 +66,7 @@ impl Machine {
 fn with_identity<T>(config: Config, medium: file::Medium, f: impl FnOnce(&Identity<'_>) -> T) -> T {
     f(&Identity {
         major: 0,
-        release: 1,
+        release: 2,
         power: PowerOn {
             seed: config.seed,
             ..PowerOn::default()
@@ -85,30 +85,31 @@ fn with_identity<T>(config: Config, medium: file::Medium, f: impl FnOnce(&Identi
     })
 }
 
-pub(super) fn config_bytes(config: Config) -> [u8; 11] {
+pub(super) fn config_bytes(config: Config) -> [u8; 12] {
     let console = match config.standard {
         VideoStandard::Ntsc => 0,
         VideoStandard::Pal => 1,
         VideoStandard::Secam => 2,
     };
-    let scheme = match config.scheme {
-        Scheme::Rom2K => 0,
-        Scheme::Rom4K => 1,
-    };
-    let mut bytes = [0; 11];
-    bytes[..3].copy_from_slice(&[console, scheme, config.switch_pins()]);
-    bytes[3..].copy_from_slice(&config.ticks_per_second().to_le_bytes());
+    let mut bytes = [0; 12];
+    bytes[..4].copy_from_slice(&[
+        console,
+        config.scheme as u8,
+        config.switch_pins(),
+        config.boot_banks as u8,
+    ]);
+    bytes[4..].copy_from_slice(&config.ticks_per_second().to_le_bytes());
     bytes
 }
 
 impl Stateful for Machine {
     type Scalars = Scalars;
-    type Config = Config;
+    type Config = Parameters;
     const CHUNK: [u8; 4] = BOARD_CHUNK;
     const VERSION: u16 = 1;
 
-    fn config(&self) -> &Config {
-        &self.config
+    fn config(&self) -> &Parameters {
+        &self.parameters
     }
 
     fn save_scalars(&self, out: &mut Scalars) {
@@ -120,6 +121,7 @@ impl Stateful for Machine {
         self.cpu.load_scalars(&src.cpu);
         self.tia = src.tia;
         self.riot.registers = src.riot;
+        self.cart.restore(src.cart);
     }
 
     fn describe_instances<W: Put>(w: &mut W) {
@@ -127,7 +129,7 @@ impl Stateful for Machine {
         describe::<Snapshot, _>(w, CPU_PATH, CPU_CHUNK);
         describe::<TimingShell, _>(w, TIA_PATH, TIA_CHUNK);
         describe::<top_riot::Registers, _>(w, RIOT_PATH, RIOT_CHUNK);
-        describe::<FlatState, _>(w, CART_PATH, CART_CHUNK);
+        describe::<Latches, _>(w, CART_PATH, CART_CHUNK);
     }
 
     fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &Scalars, mut f: F) {
@@ -138,13 +140,15 @@ impl Stateful for Machine {
         hash(&mut f, CART_PATH, CART_CHUNK, &s.cart);
     }
 
-    fn validate(s: &Scalars, config: &Config) -> Result<(), StateError> {
+    fn validate(s: &Scalars, parameters: &Parameters) -> Result<(), StateError> {
         Cpu::<M6507>::validate(&s.cpu, &())?;
         if !s.riot.valid()
             || !s.tia.valid()
-            || s.cart.bank != 0
+            || !s
+                .cart
+                .valid(parameters.config.scheme, parameters.bank_count)
             || s.board.switch_pins & 0x34 != 0x34
-            || (config.standard == VideoStandard::Secam && s.board.switch_pins & 8 != 0)
+            || (parameters.config.standard == VideoStandard::Secam && s.board.switch_pins & 8 != 0)
             || s.board.tia_write.is_some_and(|[register, _]| register >= 4)
         {
             return Err(StateError::InvalidScalar);
@@ -163,8 +167,8 @@ impl Stateful for Machine {
         Ok(())
     }
 
-    fn validate_cut(s: &Scalars, config: &Config, cut: Time) -> Result<(), StateError> {
-        Self::validate(s, config)?;
+    fn validate_cut(s: &Scalars, parameters: &Parameters, cut: Time) -> Result<(), StateError> {
+        Self::validate(s, parameters)?;
         let at = cut.edge;
         if cut.domain != DomainId::Md
             || at > MAX_CUT
@@ -181,17 +185,27 @@ impl Stateful for Machine {
 
     fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
         f(&self.riot.ram);
+        if let Some(ram) = &self.cart.ram {
+            f(ram);
+        }
     }
 
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
         f(&mut self.riot.ram);
+        if let Some(ram) = &mut self.cart.ram {
+            f(ram);
+        }
     }
+}
+
+fn chunk_version(tag: [u8; 4]) -> u16 {
+    if tag == CART_CHUNK { CART_VERSION } else { 1 }
 }
 
 fn describe<T: Pod, W: Put>(w: &mut W, path: [u8; 4], tag: [u8; 4]) {
     w.put(&path);
     w.put(&tag);
-    1_u16.put(w);
+    chunk_version(tag).put(w);
     T::describe(w);
 }
 
@@ -271,7 +285,7 @@ fn visit<T: Pod, V: Visitor>(
         path,
         &Schema {
             tag,
-            version: 1,
+            version: chunk_version(tag),
             previous: None,
         },
         value,
@@ -297,10 +311,11 @@ impl System<A2600> {
     /// Refuses unrepresentable state buffer sizes.
     pub fn a2600_file_tools(&self) -> Result<A2600FileTools, Error> {
         let mut scratch = self.state_scratch();
-        let (bound, chunks) =
-            with_identity(self.machine.sys.config, self.machine.sys.medium(), |id| {
-                file::buffer_requirements(&self.machine, id, &mut scratch)
-            })?;
+        let (bound, chunks) = with_identity(
+            self.machine.sys.parameters.config,
+            self.machine.sys.medium(),
+            |id| file::buffer_requirements(&self.machine, id, &mut scratch),
+        )?;
         Ok(A2600FileTools {
             scratch,
             directory: Directory::try_new(chunks)?,
@@ -315,9 +330,11 @@ impl System<A2600> {
         out: &mut [u8],
         tools: &mut A2600FileTools,
     ) -> Result<usize, Error> {
-        with_identity(self.machine.sys.config, self.machine.sys.medium(), |id| {
-            file::encode(&self.machine, id, out, &mut tools.scratch)
-        })
+        with_identity(
+            self.machine.sys.parameters.config,
+            self.machine.sys.medium(),
+            |id| file::encode(&self.machine, id, out, &mut tools.scratch),
+        )
     }
 
     /// # Errors
@@ -327,7 +344,7 @@ impl System<A2600> {
         bytes: &[u8],
         tools: &mut A2600FileTools,
     ) -> Result<LoadReport, Error> {
-        let config = self.machine.sys.config;
+        let config = self.machine.sys.parameters.config;
         let medium = self.machine.sys.medium();
         let report = with_identity(config, medium, |id| {
             file::decode(
