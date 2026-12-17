@@ -8,4 +8,4 @@
 
 **How it could be settled** — Sweep assertion and release across line wrap and HSYNC for pulses of one to three lines. Record vertical retrace on named CRTs and capture devices, including missing and held sync.
 
-**Current implementation choice** — Cut at fall after two wraps. Use the §3 acquisition timeout. A separate 675-wrap ceiling is proposed for ADR #366.
+**Current implementation choice** — [ADR-0020](../adr/0020-atari-2600-family.md) cuts on the fall after two wraps and forces a boundary at 675 wraps if no fall qualifies. The receiver threshold remains unmeasured.

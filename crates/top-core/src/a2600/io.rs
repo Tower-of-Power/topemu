@@ -1019,9 +1019,9 @@
 //!   (presentation/palette domain), **not** CPU/TIA timing, and the core
 //!   does not schedule from it. Confidence: medium (board reconstruction
 //!   \[13\]; the 5:4 ratio is exact arithmetic on the tabulated rates).
-//! - **Scheduler (Md tick) rate** — plan D2's timebase (§13.3); an
-//!   approximation of the TIA clock for PAL and of SECAM (below), exact
-//!   only for NTSC.
+//! - **Scheduler (Md tick) rate** — ADR-0020 uses 45 ticks per colour
+//!   clock on each console's grid (§13.3). This is exact for NTSC and
+//!   SECAM and a scheduling approximation for PAL.
 //!
 //! | Standard | TIA clock (scheduler) | Video oscillator | CPU clk (÷3) | Nominal lines | Hz/frame |
 //! |---|---|---|---|---|---|
@@ -1080,16 +1080,13 @@
 //!     frame against the tabulated clock (≈1 ms/hour) — accepted by D2
 //!     as exact for scheduling. \[10\] (plan decision D2; arithmetic
 //!     verified for this specification)
-//! 77. **SECAM does not fit:** 3,562,500 Hz is not an integer submultiple
-//!     of either MD master (53,693,175 / 3,562,500 = 15.0717… → 45.215
-//!     ticks/cc; 53,203,424 / 3,562,500 = 14.9343… → 44.803 ticks/cc).
-//!     SECAM therefore needs a rational/accumulated tick ratio in the
-//!     scheduler, or a domain decision of its own. This is U-1450; the
-//!     contract meanwhile is: **never run SECAM at the PAL CPU rate**
-//!     (1.187500 MHz ≠ 1.182298 MHz). Rounding to 45 ticks/cc respeeds
-//!     SECAM by ≈0.48 % fast on the NTSC master or ≈0.44 % slow on the
-//!     PAL master, rescaling every timed effect. \[1\]\[2\]\[10\]
-//!     (consensus on the frequencies; scheduler choice open)
+//! 77. **SECAM has its own Md rate.** Its 3,562,500 Hz TIA clock
+//!     divides neither Sega master (about 45.215 NTSC or 44.803 PAL
+//!     ticks per colour clock). ADR-0020 resolves U-1450 with a local
+//!     160,312,500 Hz Md epoch. At 45 ticks per colour clock and 135
+//!     per CPU cycle this gives exactly 1,187,500 CPU cycles/s. Keep
+//!     the Md tag and use this rate throughout the board and host.
+//!     \[1\]\[2\]\[10\] (consensus on frequencies, project timing policy)
 //!
 //! ## 14. VSYNC, frame cutting and the visible window
 //!
@@ -1136,19 +1133,12 @@
 //!     ≥350 lines (`AbsoluteMaxScanlines`) if the previous frame was
 //!     synced, or past `min(349, TotalScanlines)` in continuing
 //!     unsynced state. \[2\] (single-source (Gopher2600))
-//!     80a. **Project interim contract (floor/ceiling owned by ADR #366).**
-//!     Until the family ADR (issue #366) fixes its own constants, this
-//!     core adopts Stella's rules as the interim contract, because
-//!     Stella is the reference (plan D1): qualify at **≥2 line-boundary
-//!     scanlines**, **cut at the VSYNC falling edge**, and force a
-//!     fallback cut by Stella's conditional >50-line timeout (its
-//!     increments are gated as in item 78 — guests that never assert
-//!     VSYNC still cut). The numeric floor (2 lines) and ceiling (50
-//!     conditional counts vs Gopher2600's 350-line absolute max) are
-//!     **open decisions owned by the family ADR #366**, which must
-//!     confirm or replace them; catalogued/user framing (plan D5)
-//!     outranks both. \[1\]\[2\]\[10\] (interim single-source (Stella);
-//!     constants open)
+//!     80a. **Project contract (ADR-0020).** Count horizontal wraps
+//!     while VSYNC is high. The second qualifies the pulse. Cut on
+//!     the subsequent fall even mid-line. Independently force a marked
+//!     cut at 675 wraps since the previous cut, counting every wrap
+//!     regardless of VBLANK or acquisition state. A coincident qualified
+//!     fall wins. Only presentation uses the selected visible window.
 //!
 //! 81. **Nominal anatomy inside one validated frame** (the Programmer's
 //!     Guide pattern quoted by Gopher2600 \[2\]): NTSC ≈ 3 VSYNC lines +
@@ -1242,14 +1232,11 @@
 //!     extent of non-black pixels \[2\]; Stella/MAME simply show their
 //!     fixed window). A catalogued window (plan D5) outranks auto-
 //!     detection. \[1\]\[2\]\[3\]\[10\] (consensus on the requirements;
-//!     algorithm open, U-1457)
+//!     ADR-0020 fixes the window policy recorded in U-1457)
 //!
 //! # Known unknowns
 //!
-//! - [U-1450] — SECAM colour clock (3,562,500 Hz) is not an integer
-//!   submultiple of the Md master clock; how the scheduler represents
-//!   44.803/45.215 ticks per colour clock (or whether SECAM gets its own
-//!   domain) is undecided (plan D2).
+//! - [U-1450] — Decided by ADR-0020. See §13.3 for the SECAM Md epoch.
 //! - [U-1451] — Paddle RC constants (1.8 kΩ, 68 nF, 50 Ω dump, 379-line
 //!   trip point) and the INPT4/5 latch power-on state rest on Stella
 //!   alone; no hardware measurement in the references confirms them.
@@ -1271,10 +1258,8 @@
 //!   in §10; the sensor range/power-on word rest on Stella/z26, bit 15 is
 //!   explicitly host-added there, and the real trigger mechanism is
 //!   unmeasured.
-//! - [U-1457] — Frame-cut floor/ceiling constants and visible-window
-//!   lock/hysteresis algorithm for plan D4, referenced behaviour vs
-//!   project requirements separated in §14: interim = Stella, constants
-//!   owned by family ADR #366.
+//! - [U-1457] — ADR-0020 decides the frame and crop policies. Physical
+//!   receiver lock thresholds remain open under U-1411.
 //! - [U-1458] — Whether the four-switch/Jr. board consolidation changed
 //!   anything electrically observable at the jacks (drive strength,
 //!   switch settling); adopted contract is "no observable difference".

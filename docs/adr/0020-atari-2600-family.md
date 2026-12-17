@@ -1,10 +1,10 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0020 — Atari 2600 as a native family
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-17
-- Decider: orchestrator under the owner's delegation after one cross-family review
-- Inputs: [#366 and discussion](https://github.com/Tower-of-Power/topemu/issues/366), [M-A26 r2, D1–D14](https://plans.paulo.dev/p/m-a26-atari-2600-bb8cffbe), [ADR-0015](0015-sms-gg-family.md), [ADR-0016](0016-neo-geo-cd-family.md)
+- Accepted 2026-12-17 by the orchestrator under the owner's delegation, after an opus-5.5 review.
+- Inputs: [#366 and discussion](https://github.com/Tower-of-Power/topemu/issues/366), [M-A26 r2, D1–D14](https://plans.paulo.dev/p/m-a26-atari-2600-bb8cffbe), [ADR-0015](0015-sms-gg-family.md), [ADR-0016](0016-neo-geo-cd-family.md), [ADR-0019](0019-neo-geo-pocket-family.md)
 
 ## Context
 
@@ -42,6 +42,8 @@ foreign domains, reversed bounds and incompatible profiles before
 mutation. Use checked absolute u64 edges. Cold tick zero starts h=0,
 CPU phase zero and PCM index zero. One colour clock (CC) takes 45 local
 ticks, a CPU/RIOT cycle 135 and a normal line 228 CC or 10,260 ticks.
+Assert that every h=0 starts on a CPU-cycle boundary (tick modulo
+135 is zero), including after RSYNC, during WSYNC and after restore.
 
 | Console | Local Md ticks/s (H) | Scheduled CC/s | Nominal lines |
 |---|---:|---:|---:|
@@ -55,7 +57,8 @@ NTSC is exact against the tabulated clock. PAL's 45 ticks are a
 and 4,453,125 Hz) concern colour encoding only ([I/O] §13).
 
 SECAM divides neither Sega master. Choose a **board-local Md epoch**
-as for PAL SC-3000 in ADR-0015. Set H to 45 × 3,562,500 so the frozen
+as for PAL SC-3000 in ADR-0015. ADR-0019's `DomainId::Ngp = 4` stays
+untouched. Set H to 45 × 3,562,500 so the frozen
 [CPU] §2 constant grant cost holds without jitter or a new wire tag.
 Carry the selected rate through every deadline, observation, state,
 audio conversion and host time mapping. A PAL boolean is insufficient.
@@ -157,9 +160,9 @@ A/V digests for straight, split, restored and armed runs.
 For a software-timed raster with this detector, replace prediction and
 the single preselected field target in [ADR-0005] §2.1 rules 1–3 with
 **first detected boundary**. Keep half-open intervals, exclusive cuts,
-split lines and host independence. Version this convention as
-`A2600/validated-fall-v1` in movies and netplay. Predictable families
-keep their existing rule and identity.
+split lines and host independence. Record the integer `frame_cut = 2`
+for A2600 only in movies and the netplay handshake ([ADR-0005] §10.5).
+Reject a mismatch. Predicted fields keep `frame_cut = 1`.
 
 **Detector.** Start low and unarmed at power-on. On a VSYNC D1 rise arm
 and zero the high-wrap count. Each actual horizontal wrap while high
@@ -184,9 +187,10 @@ all output captured is complete even if unaligned.
 
 **Execution.** Implement an A2600-specific bounded frame entry alongside
 ordinary exact-target runs. Both advance the same detector, including
-when capture is off. In `Play` the board computes the wrap from the last
-CC and knows the falling write at e. It can therefore lower a local
-exclusive horizon to T = e+1 before executing anything at T. A wrap
+when capture is off. [ADR-0005] §14 rejects discovering a cut after
+`Play` has passed it. Here the outgoing CC establishes the wrap and
+the bus strobe fixes the falling write at e. The board knows the
+decision **before** the exclusive cut T = e+1. A wrap
 without a transfer uses the same next-CC boundary. Record the decision
 in the outgoing cycle, leaving the TIA effect, cycle finish, new input
 and first pixel at T pending. Keep the detector's boundary sequence,
@@ -196,6 +200,47 @@ output and `system.cut()` at the **actual** endpoint. Do not return early
 through a generic `run_until` that installs its original target. No
 debug probe, sentinel fault, rollback search or extra scheduler
 instantiation is needed for normal frame completion.
+
+[`Execution::stop_device`](../../crates/top-core/src/exec.rs#L1581)
+already lowers `stop_at` in Play while recording a render error. Give
+the bounded entry the same minimum-horizon operation with a separate
+normal completion reason. A detected field never sets `device_stop`
+or returns `DeviceStopped` on its own.
+
+Signature sketch for `System<A2600>` (the workspace lends the recovery
+and equality slots and pass-local sinks of [ADR-0013] §1).
+
+```rust
+enum FieldEnd { QualifiedFall, Forced675 }
+
+struct FrameRun<R> {
+    outcome: RunOutcome<R>,
+    end: Option<FieldEnd>,
+}
+
+fn run_frame_bounded(
+    &mut self, exec: &mut Play, horizon: Time, workspace: &mut FrameWorkspace<'_>,
+) -> FrameRun<Infallible>;
+
+fn run_frame_stoppable<O, R>(
+    &mut self, exec: &mut Inspect<O>, horizon: Time, workspace: &mut FrameWorkspace<'_>,
+) -> FrameRun<R>
+where O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind;
+```
+
+| Retained result | `outcome` | `end` |
+|---|---|---|
+| Horizon before detection, including an empty run | `Reached(horizon)` | `None` |
+| Detector first or exactly at horizon in Play | `Reached(T)` | `Some(QualifiedFall)` or `Some(Forced675)` |
+| Armed watch before the boundary | `Stopped` at the watch cut | `None` |
+| Frame step or an armed watch tied with detection | `Stopped` at T with `StopSite::FieldEnd` and every tied watch | Same detected reason as Play |
+
+Use the ordinary reached result for an observed run with no matching
+stop or step. The session supplies the field-end timing rule for a
+tied stop. Report it once, already consumed, with no resume waiver.
+Preserve ADR-0013 fault precedence and tied reasons. Only a retained
+completed field carries `end`, never discarded discovery or an error
+that restores the entry state.
 
 A caller's earlier horizon returns a prefix and leaves the detector
 live. Equality reports the completed field once. An empty run emits
@@ -281,25 +326,39 @@ run-ahead or geometry change.
 Report stable rational `av_info().fps = H / (10,260 × L)`, reduced,
 where L is 262 or 312 from the resolved display format, defaulting to
 the console nominal. Report sample rate 48,000/1. Pace by **actual**
-cut edges relative to one host anchor using H. Start on the timer.
-Allow fixed vsync only after 16 consecutive aligned intervals of the
-declared length and the existing [pacer]'s inclusive 0.2% integer
-multiple check. On any differing length, forced cut, VRR or failed
-present feedback return to the timer and restart qualification. At
-60 Hz NTSC 262 fits (59.923 Hz), 263 does not (59.695 Hz). Do not
-change advertised fps on each call.
+cut edges relative to one host anchor using H. Keep advertised fps
+stable across fields.
 
-Submit the actual indexed PCM count. Size host staging and ring
-headroom for a maximum burst at the device rate plus correction and
-prime for the longest gap. The [rate controller]'s smoothed ±0.5%
+**A2600 only.** Keep a rolling window in the [runtime driver] beside
+the [pacer]. Other families retain their existing vsync behaviour.
+Start on the timer. For each confirmed field take `FieldInfo.aligned`
+and the tick difference d between `FieldInfo.end` and `FieldInfo.start`.
+Require 16 consecutive aligned fields of the declared length L, measured
+to the nearest whole line (`abs(d − 10,260 × L) < 5,130` ticks).
+This admits small changes in the horizontal position of VSYNC fall.
+For every full window call `vsync_interval` with the measured cadence
+`16 × H / sum(d)`. Enable fixed vsync only if this running average
+and the declared rate both pass the inclusive 0.2% check with the
+same integer refresh multiple.
+Return to timer pacing and clear the window on a failed check, a length
+or alignment miss, VRR, discontinuity or failed present feedback.
+
+At 60 Hz NTSC 262 fits (59.923 Hz), 263 does not (59.695 Hz). At
+50 Hz PAL 312 always misses the window (0.279% error) while SECAM 312
+fits (0.160%). Test a 262-line guest alternating the fall by three CC
+as well as one alternating 262 and 263 whole lines.
+
+Submit the actual indexed PCM count. The existing [audio ring][rate controller]
+has a 60 ms target and 120 ms capacity. At target, both the buffered
+audio and the free space cover the longest 43.4 ms field even with
+rate correction. Keep that design. The [rate controller]'s smoothed ±0.5%
 resampler trim handles residual drift (0.2% cadence plus 0.3% clock
-budget). The timer absorbs sustained duration changes. Even the longest
-field is about 43.4 ms. `SLIP_LIMIT` applies to **lateness** beyond
-the actual deadline. Above 50 ms re-anchor host time at the current
-edge, without dropping guest time or changing canonical PCM. Exercise
-262/263 alternation, fixed 263, 312, repeated forced cuts and a host
-stall over 50 ms. Check bounded fill, re-anchoring and identical digests
-with pacing disabled.
+budget). The timer absorbs sustained duration changes. `SLIP_LIMIT`
+applies to **lateness** beyond the actual deadline. Above 50 ms
+re-anchor host time at the current edge, without dropping guest time
+or changing canonical PCM. Exercise 262/263 alternation, fixed 263,
+312, repeated forced cuts and a host stall over 50 ms. Check bounded
+fill, re-anchoring and identical digests with pacing disabled.
 
 ### Resolution and firmware
 
@@ -311,10 +370,19 @@ for hashing and any required probes, as with `needs_board_digest`.
 Apply the same rule to loose files. Never classify by a prefix digest.
 Test two files with identical prefixes and different tails across hosts.
 
-After container validation, resolve explicit choice, full SHA-1
-[catalogue] match, explicit inner-name mapper suffix, then [cartridge]
-§§15–18 size/signature probes in that order. Keep cross-family ambiguity
-explicit on neutral files. Size alone cannot select Atari. Preserve
+**Family selection.** After container and media validation, honour an
+explicit family choice. Auto selects A2600 only for a full SHA-1
+[catalogue] cartridge hit or a final `.a26` extension on the file or
+archive member. A strong [cartridge] §§16–17 signature can only suggest
+A2600. Without either automatic key, return typed ambiguity for an
+undecided candidate and require an explicit choice before launch.
+The 5200 and 7800 share sizes and `.bin` with the 2600. Size alone
+never selects a family. Test a known digest, an unknown `.a26`, and
+the same unknown bytes as `.bin` and without a name.
+
+**Mapper selection.** Once A2600 is selected, apply [cartridge] §§15–18
+in order of explicit scheme, full SHA-1 match, explicit inner-name
+mapper suffix, then size/signature probes. Preserve
 scheme, both ports, console, display format, window and per-field
 provenance, including tentative defaults. Show conflicts and allow
 override. Reject a malformed forced image without silent retry. Introduce
@@ -433,13 +501,31 @@ and scheduler-symbol reporting thresholds. Compare tools on/off at
 common cuts. Run synthetic timing and replay fixtures first, then
 hash-identified boot milestones per scheme. No compatibility sweeps.
 
+## Alternatives rejected
+
+- **SECAM rate conversion or a separate domain tag.** Alternating
+  44/45-tick clocks on the PAL grid complicates the fixed 135-tick
+  grant. A new tag adds wire and decoder changes for a rate already
+  expressible with a local Md epoch.
+- **Gopher2600's next-wrap cut.** Waiting for h=0 moves the boundary
+  after a qualifying mid-line fall and assigns the tail to the old field.
+- **Stella's conditional 51-wrap timeout.** Its count depends on VBLANK
+  and acquisition state. Repeated acquisition resets defeat a simple
+  storage bound. An unconditional count guarantees progress.
+- **Repeated lower bounds ([ADR-0005] §14).** Software can change VSYNC
+  at successive bus strobes. Running to each earliest possible end
+  requires repeated entries when a single pass can detect the fall in time.
+
 ## Consequences
 
 The session must stage variable output and the host must tolerate
 irregular delivery. Predicting a fixed 262/312 lines would move input
 and split a software field. Cutting on rise would admit short glitches.
 The absolute ceiling guarantees progress without modelling a particular
-receiver's lock threshold. Hardware uncertainties remain in the headers.
+receiver's lock threshold. During long VBLANK-on stretches without
+VSYNC, fields can last longer than Stella's, so frame-relative input
+updates less often. Tick-stamped input keeps its original timing.
+Hardware uncertainties remain in the headers.
 This amendment changes only software-timed fields opting into this rule
 and their frame-step target in ADR-0013.
 
@@ -455,6 +541,7 @@ and their frame-step target in ADR-0013.
 [ADR-0005]: 0005-presentation-enhancement-integrity.md
 [ADR-0013]: 0013-debugger-stop-and-replay.md
 [pacer]: ../../crates/top-runtime/src/pacing.rs
+[runtime driver]: ../../crates/top-runtime/src/driver.rs
 [rate controller]: ../../crates/top-runtime/src/audio/mod.rs
 [identifier]: ../../crates/top-cart/src/identify.rs
 [catalogue]: ../../crates/top-cart/src/a2600_catalogue.tsv

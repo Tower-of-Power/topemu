@@ -16,9 +16,9 @@
 //! Nominal CC rates are about 3.579545 MHz NTSC, 3.546894 MHz PAL and
 //! 3.562500 MHz SECAM (high for the ratios, medium for nominal frequencies
 //! \[3]\[4]). MAME's NTSC console and Stella's DPC timing use
-//! 3.579575 MHz \[3]\[5]. Keep SECAM distinct. M-A26 assigns 45 Md
-//! ticks/CC for NTSC and PAL only \[6]. U-1450 tracks SECAM's
-//! fractional tick ratio \[27].
+//! 3.579575 MHz \[3]\[5]. ADR-0020 uses 45 Md ticks/CC on each board,
+//! approximate for PAL and exact for NTSC and SECAM. SECAM uses its
+//! own 160,312,500 Hz Md epoch (U-1450) \[6]\[27].
 //!
 //! The TIA power-on state is the fixture below. The D10 seed affects
 //! no TIA state unless the developer option to randomise TIA startup
@@ -180,16 +180,17 @@
 //! - **MAME** calls back and rebases on rise with no pulse-width test.
 //!   Its greater-than-five-line check gates a bitmap update only \[5].
 //!
-//! Recommend Stella's qualified fall as the session boundary \[6]\[12].
+//! ADR-0020 adopts Stella's qualified fall as the session boundary \[6]\[12].
 //! The two-wrap requirement supplies the floor. Keep the beam phase
 //! and split audio at the timestamp without clearing the partial sample.
 //! For unsynchronised output Stella counts eligible wraps while waiting
 //! for rise (past nominal lines minus three or first frame) or qualified
 //! fall (no age condition). Eligibility also requires VBLANK or age over
 //! 624 lines. The 51st counted wrap forces completion. The counter resets
-//! on completion and entry to picture \[12]. A separate ceiling of 675
-//! wraps (624+51) is **proposed for ADR #366** to bound even malformed
-//! pulse trains that disturb acquisition. Mark forced cuts. Never insert
+//! on completion and entry to picture \[12]. ADR-0020 instead counts
+//! **all 675 wraps** (624+51) since the last cut, even through malformed
+//! pulse trains. Mark the forced cut unless a qualified fall coincides,
+//! in which case report the qualified cut once. Never insert
 //! a fictitious VSYNC or use the user's crop to change frame timing.
 //!
 //! ## 4. Object counters, starts and resets
