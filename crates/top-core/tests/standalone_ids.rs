@@ -320,7 +320,7 @@ fn a2600_tables_files_and_probes() {
 
     let ids = KINDS.map(|kind| {
         let mut rom = vec![0xea; 4096];
-        // Repeated write/hold/read traffic plus reset and RAM cycles.
+        // The 8,000-tick cut lands in CPU cycle 59, during the first WSYNC hold.
         rom[..9].copy_from_slice(&[0xa9, 0, 0x85, 2, 0xa5, 0x80, 0x4c, 0, 0xf0]);
         rom[0xffc..0xffe].copy_from_slice(&0xf000_u16.to_le_bytes());
         let mut system =

@@ -839,6 +839,10 @@ pub trait Cartridge {
     /// Polled only for reads with A12 high after address observation.
     fn read(&mut self, address: u16, residue: u8) -> u8;
 
+    /// Read the currently mapped A12-high byte without observing a cycle,
+    /// activating a hotspot, or updating the supplied bus residue.
+    fn peek(&self, address: u16, residue: u8) -> u8;
+
     /// Called once with the resolved bus byte, also for A12-low cycles.
     fn data(&mut self, _cycle: Proposal, _byte: u8) {}
 }
@@ -871,14 +875,14 @@ impl Flat {
         }
         Some(Self(rom))
     }
-
-    pub(super) fn peek(&self, address: u16) -> u8 {
-        self.0[usize::from(address & 0xfff) & (self.0.len() - 1)]
-    }
 }
 
 impl Cartridge for Flat {
-    fn read(&mut self, address: u16, _: u8) -> u8 {
-        self.peek(address)
+    fn read(&mut self, address: u16, residue: u8) -> u8 {
+        self.peek(address, residue)
+    }
+
+    fn peek(&self, address: u16, _: u8) -> u8 {
+        self.0[usize::from(address & 0xfff) & (self.0.len() - 1)]
     }
 }

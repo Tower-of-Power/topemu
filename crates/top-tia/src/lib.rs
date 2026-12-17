@@ -919,6 +919,8 @@ impl TimingShell {
     }
 
     /// Apply immediate effects before the older one-clock video-blank entry.
+    /// Per-colour-clock work, including TIA1 collision latching, belongs here.
+    /// The board processes the third clock here before reads at the CPU strobe.
     pub fn start_clock(&mut self, write: Option<(u8, u8)>) {
         let older_blank = self.blank_next_clock.take();
         match write {
@@ -942,8 +944,10 @@ impl TimingShell {
         }
     }
 
-    /// Account for the outgoing clock, then qualify a fall already committed
-    /// on the bus. The pin write itself stays pending at the new clock.
+    /// Advance the horizontal counter and count wraps, then qualify a fall
+    /// already committed on the bus. The pin write stays pending at the new
+    /// clock. All other per-colour-clock work belongs in [`Self::start_clock`]
+    /// so collision latching precedes a read on the third clock (TIA §2).
     pub fn end_clock(&mut self, next: u64, write: Option<(u8, u8)>) -> Option<FieldBoundary> {
         self.h += 1;
         if self.h == LINE_CLOCKS {

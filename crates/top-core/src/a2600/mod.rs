@@ -18,10 +18,19 @@
 //! 3. Count wraps under the outgoing VSYNC level and qualify the next fall
 //!    at the preceding strobe. The new CC and CPU completion remain pending
 //!    at the field cut. \[1]
+//! 4. Before the first reset transfer, the undefined data-bus residue comes
+//!    from the configured ADR-0003 power-on seed (board path, scalar 1). The
+//!    6507 reset receives this residue on any undriven pins. See [U-1404]
+//!    for reset bus activity and [U-1414] for TIA read pin drive.
 //!
 //! # Known unknowns
 //!
 //! See the TIA, RIOT, 6507 and cartridge specifications for hardware unknowns.
+//! The fixed trigger fixture leaves INPT4/5 high even with VBLANK D6
+//! enabled. The trigger latches, including their cold low state, land in #374.
+//!
+//! [U-1404]: https://github.com/Tower-of-Power/topemu/blob/main/docs/unknowns/U-1404-nmos-reset-bus.md
+//! [U-1414]: https://github.com/Tower-of-Power/topemu/blob/main/docs/unknowns/U-1414-tia-bus.md
 //!
 //! # References
 //!
@@ -248,6 +257,7 @@ impl System<A2600> {
             riot: top_riot::Riot::power_on(RIOT_PATH, power),
             cart,
             board: A2600BoardState {
+                // ADR-0003's seeded undefined latch, before any reset transfer.
                 residue: power.byte([0; 4], 2, 1, 0),
                 switch_pins: config.switch_pins(),
                 events: [SwitchChange::VACANT; HOST_SLOTS as usize],
@@ -299,7 +309,7 @@ impl System<A2600> {
         let m = &self.machine.sys;
         let address = address & 0x1fff;
         match Target::decode(address) {
-            Target::Cart => m.cart.peek(address),
+            Target::Cart => m.cart.peek(address, m.board.residue),
             Target::Riot => m.riot.peek(address, 0xff, m.board.switch_pins),
             Target::Tia => tia_read(address, m.board.residue),
         }
@@ -421,7 +431,8 @@ const fn observe_id(id: u64) -> u32 {
 
 const fn tia_read(address: u16, residue: u8) -> u8 {
     // Collision and controller circuitry are deferred. Released triggers
-    // are high in the fixed disconnected-peripheral fixture.
+    // are high in the fixed disconnected-peripheral fixture. #374 adds
+    // the VBLANK D6 latch and its initially low stored trigger values.
     let driven = if matches!(address & 0xf, 12 | 13) {
         0x80
     } else {
@@ -548,7 +559,7 @@ impl Machine {
         }
         let request = self.cpu.proposal().expect("RES released");
         self.board.requested_at.get_or_insert(at);
-        if self.tia.held() && request.hold_eligible {
+        if self.tia.held() && request.would_read_now() {
             // Report the denied arbitration once. The request remains pending
             // and its CPU phase stays fixed until horizontal release.
             if !self.cpu.was_held() {

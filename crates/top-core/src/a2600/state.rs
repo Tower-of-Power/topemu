@@ -203,7 +203,9 @@ fn validate_bus(s: &Scalars, at: u64) -> Result<(), StateError> {
     let mut cpu = Cpu::<M6507>::new(Registers::ZERO);
     cpu.load_scalars(&s.cpu);
     let Some((cycle, grant, timing)) = cpu.in_flight() else {
-        let held = cpu.proposal().is_some_and(|request| request.hold_eligible)
+        let held = cpu
+            .proposal()
+            .is_some_and(top_6502::Proposal::would_read_now)
             && cpu.was_held()
             && (s.tia.held() || (at % CPU_TICKS == 0 && s.tia.h() == 0));
         return if s.board.tia_write.is_none()
@@ -375,5 +377,104 @@ impl System<A2600> {
         )?;
         self.debug_epoch = self.debug_epoch.wrapping_add(1);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::vec::Vec;
+
+    use super::*;
+    use crate::a2600::tests::{boot, file, play, positional, program};
+
+    const PENDING_WRITE: u64 = 12 * CPU_TICKS;
+
+    #[test]
+    fn a2600_malformed_images_leave_live_state_unchanged() {
+        // LDA #0, STA VSYNC, STA $80, JAM. Stop the source with VSYNC pending.
+        let rom = program(&[0xa9, 0, 0x85, 0, 0x85, 0x80, 0x02]);
+        let config = Config::default();
+        let mut live = boot(config, &rom);
+        play(&mut live, PENDING_WRITE + 4 * CPU_TICKS);
+        live.a2600_submit_switch(
+            Time::md(PENDING_WRITE + 5 * CPU_TICKS),
+            ConsoleSwitch::Reset,
+            true,
+        )
+        .unwrap();
+        let before = positional(&live);
+
+        for (case, corrupt) in [
+            (
+                "horizontal counter",
+                corrupt_horizontal_counter as fn(&mut System<A2600>),
+            ),
+            ("TIA write register", corrupt_tia_write),
+            ("switch queue order", corrupt_switch_order),
+            ("off-grid 6507 grant", corrupt_grant),
+        ] {
+            let mut source = boot(config, &rom);
+            corrupt(&mut source);
+            // Use the ordinary encoders so the malformed continuation has
+            // correct framing and File checksums.
+            assert_eq!(
+                live.a2600_decode(&positional(&source), &mut live.state_scratch()),
+                Err(StateError::InvalidScalar),
+                "{case}: Positional decoder"
+            );
+            assert_eq!(positional(&live), before, "{case}: Positional rollback");
+            assert_eq!(
+                live.a2600_load_file(&file(&source), &mut live.a2600_file_tools().unwrap()),
+                Err(file::Error::Scalar(StateError::InvalidScalar)),
+                "{case}: File decoder"
+            );
+            assert_eq!(positional(&live), before, "{case}: File rollback");
+        }
+    }
+
+    fn corrupt_horizontal_counter(source: &mut System<A2600>) {
+        struct Bytes(Vec<u8>);
+        impl Put for Bytes {
+            fn put(&mut self, bytes: &[u8]) {
+                self.0.extend_from_slice(bytes);
+            }
+        }
+        let tia = &mut source.machine.sys.tia;
+        let mut bytes = Bytes(Vec::new());
+        tia.put(&mut bytes);
+        // Horizontal count is the leading u16 in the TIA Positional scalar.
+        bytes.0[..2].copy_from_slice(&top_tia::LINE_CLOCKS.to_be_bytes());
+        tia.get(&mut bytes.0.as_slice()).unwrap();
+    }
+
+    fn corrupt_tia_write(source: &mut System<A2600>) {
+        play(source, PENDING_WRITE);
+        source.machine.sys.board.tia_write.as_mut().unwrap()[0] = 4;
+    }
+
+    fn corrupt_switch_order(source: &mut System<A2600>) {
+        source
+            .a2600_submit_switch(Time::md(2), ConsoleSwitch::Reset, true)
+            .unwrap();
+        source
+            .a2600_submit_switch(Time::md(3), ConsoleSwitch::Reset, false)
+            .unwrap();
+        source.machine.sys.board.events.swap(0, 1);
+    }
+
+    fn corrupt_grant(source: &mut System<A2600>) {
+        let board = &mut source.machine.sys;
+        let cycle = board.cpu.proposal().unwrap();
+        board.cpu.hold(cycle.id, Lines::default()).unwrap();
+        board
+            .cpu
+            .grant(
+                cycle.id,
+                1,
+                Timing::timed(CPU_TICKS, CPU_TICKS, CPU_TICKS + 1),
+            )
+            .unwrap();
+        board.board.requested_at = Some(0);
+        source.machine.set_cut(Time::md(2));
     }
 }

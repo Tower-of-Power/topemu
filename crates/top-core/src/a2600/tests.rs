@@ -9,6 +9,22 @@ const INSTANCE: NonZeroU64 = NonZeroU64::MIN;
 const FALL: u64 = 3 * LINE_TICKS + 5 * CPU_TICKS;
 const RSYNC: u64 = FALL + 6 * CPU_TICKS;
 
+const FIRST_FORCED: u64 = RSYNC + CPU_TICKS + 674 * LINE_TICKS;
+
+// timer.s, grouped by the three INTIM reads and the reload on wrap.
+const TIMER_CODE: &[u8] = &[
+    0xa9, 4, 0x8d, 0x94, 2, 0xad, 0x84, 2, 0x85, 0x80, 0xad, 0x85, 2, 0x85, 0x81, 0xa9, 3, 0x8d,
+    0x94, 2, 0xad, 0x84, 2, 0x85, 0x82, 0xad, 0x85, 2, 0x85, 0x83, 0xa9, 2, 0x8d, 0x94, 2, 0xad,
+    0x84, 2, 0x85, 0x84, 0xad, 0x85, 2, 0x85, 0x85, 0xa9, 3, 0xa2, 0x55, 0x8d, 0x94, 2, 0x8e, 0x95,
+    2, 0xad, 0x85, 2, 0x85, 0x86, 0xad, 0x84, 2, 0x85, 0x87, 0x4c, 0x41, 0xf0,
+];
+
+// sync.s, ending in a loop with VSYNC held high.
+const SYNC_CODE: &[u8] = &[
+    0xa9, 0, 0x85, 2, 0xa9, 2, 0x85, 0, 0x85, 1, 0xe6, 2, 0x85, 2, 0xa9, 0, 0x85, 0, 0x85, 1, 0x85,
+    3, 0xa9, 2, 0x85, 0, 0x4c, 0x1a, 0xf0,
+];
+
 #[derive(Default, Debug, PartialEq, Eq)]
 struct Trace {
     cycles: Vec<Event>,
@@ -60,11 +76,11 @@ impl Rewind for Trace {
     }
 }
 
-fn boot(config: Config, rom: &[u8]) -> System<A2600> {
+pub(super) fn boot(config: Config, rom: &[u8]) -> System<A2600> {
     System::a2600_power_on(config, rom.into(), INSTANCE).unwrap()
 }
 
-fn program(code: &[u8]) -> Vec<u8> {
+pub(super) fn program(code: &[u8]) -> Vec<u8> {
     let mut image = vec![0xea; 4096];
     image[..code.len()].copy_from_slice(code);
     image[0xffc..0xffe].copy_from_slice(&0xf000_u16.to_le_bytes());
@@ -79,7 +95,7 @@ fn run(machine: &mut System<A2600>, trace: &mut Inspect<Trace>, to: u64) {
     );
 }
 
-fn play(machine: &mut System<A2600>, to: u64) {
+pub(super) fn play(machine: &mut System<A2600>, to: u64) {
     let target = Time::md(to);
     assert_eq!(
         machine.run_until(&mut Play, target, &mut machine.slot()),
@@ -95,7 +111,7 @@ fn frame(machine: &mut System<A2600>, to: u64) -> FrameRun<Infallible> {
     machine.run_frame_bounded(&mut Play, Time::md(to), &mut workspace)
 }
 
-fn positional(machine: &System<A2600>) -> Vec<u8> {
+pub(super) fn positional(machine: &System<A2600>) -> Vec<u8> {
     let mut out = vec![0; machine.a2600_positional_len()];
     machine
         .a2600_encode(&mut out, &mut machine.state_scratch())
@@ -103,7 +119,7 @@ fn positional(machine: &System<A2600>) -> Vec<u8> {
     out
 }
 
-fn file(machine: &System<A2600>) -> Vec<u8> {
+pub(super) fn file(machine: &System<A2600>) -> Vec<u8> {
     let mut tools = machine.a2600_file_tools().unwrap();
     let mut out = vec![0; tools.size_bound()];
     let len = machine.a2600_save_file(&mut out, &mut tools).unwrap();
@@ -207,11 +223,7 @@ fn a2600_zero_wait_wsync_and_flat_bus_ties() {
 
 #[test]
 fn a2600_armed_field_tie_leaves_fall_and_completion_pending() {
-    // Seven reset cycles followed by this kernel's same sync layout as sync.s.
-    let rom = program(&[
-        0xa9, 0, 0x85, 2, 0xa9, 2, 0x85, 0, 0x85, 1, 0xe6, 2, 0x85, 2, 0xa9, 0, 0x85, 0, 0x85, 1,
-        0x85, 3, 0xa9, 2, 0x85, 0, 0x02,
-    ]);
+    let rom = program(SYNC_CODE);
     let mut straight = boot(Config::default(), &rom);
     let mut trace = Inspect::trace(
         Trace {
@@ -401,6 +413,9 @@ fn a2600_cartridge_address_and_data_snoop() {
         fn read(&mut self, address: u16, residue: u8) -> u8 {
             assert_eq!(self.seen.unwrap().pin_address, address);
             self.reads += 1;
+            self.peek(address, residue)
+        }
+        fn peek(&self, _: u16, residue: u8) -> u8 {
             residue ^ 0xff
         }
         fn data(&mut self, cycle: Proposal, data: u8) {
@@ -409,6 +424,9 @@ fn a2600_cartridge_address_and_data_snoop() {
         }
     }
     let mut machine = boot(Config::default(), &program(&[0x02]));
+    let before = positional(&machine);
+    assert_eq!(machine.a2600_peek(0xf000), 0x02);
+    assert_eq!(positional(&machine), before);
     let m = &mut machine.machine.sys;
     let mut cart = Snooper::default();
     for (id, (logical_address, direction, kind, expected)) in [
@@ -440,18 +458,19 @@ fn a2600_cartridge_address_and_data_snoop() {
     assert_eq!(cart.transfers.len(), 4);
 }
 
-#[test]
-#[ignore = "assemble the source fixtures first, then set TOP_A2600_TESTROMS"]
-fn a2600_ca65_roms() {
-    let root = std::path::PathBuf::from(std::env::var_os("TOP_A2600_TESTROMS").unwrap());
-    let load = |name| std::fs::read(root.join(name)).unwrap();
-    let timer = load("timer.a26");
-    let mut machine = boot(Config::default(), &timer);
+fn check_timer_fixture(rom: &[u8]) {
+    let mut machine = boot(Config::default(), rom);
     play(&mut machine, 100 * CPU_TICKS);
     assert_eq!(
         &machine.machine.sys.riot.ram.bytes()[..8],
         [0, 0x80, 0xff, 0x80, 0xfe, 0, 0x80, 0x4a]
     );
+}
+
+#[test]
+fn a2600_riot_timer_ties_restore_at_adjacent_ticks() {
+    let timer = program(TIMER_CODE);
+    check_timer_fixture(&timer);
     // INTIM one cycle before, on and after the wrap, plus the same-cycle reload.
     let timer_edges: Vec<_> = [17, 37, 57, 79, 90]
         .into_iter()
@@ -464,21 +483,10 @@ fn a2600_ca65_roms() {
         })
         .collect();
     check_splits(Config::default(), &timer, &timer_edges, 100 * CPU_TICKS);
+}
 
-    let mirrors = load("mirrors.a26");
-    let config = Config {
-        scheme: Scheme::Rom2K,
-        ..Config::default()
-    };
-    let mut machine = boot(config, &mirrors);
-    play(&mut machine, 100 * CPU_TICKS);
-    assert_eq!(
-        &machine.machine.sys.riot.ram.bytes()[1..8],
-        [0x5a, 0x5a, 0xff, 0x5a, 0x2e, 0x8c, 0x36]
-    );
-
-    let sync = load("sync.a26");
-    let mut machine = boot(Config::default(), &sync);
+fn check_sync_fixture(rom: &[u8]) {
+    let mut machine = boot(Config::default(), rom);
     assert_eq!(frame(&mut machine, FALL - 1).end, None);
     assert_eq!(frame(&mut machine, FALL).end, Some(FieldEnd::QualifiedFall));
     assert_eq!(machine.cut(), Time::md(FALL));
@@ -487,10 +495,9 @@ fn a2600_ca65_roms() {
     assert_eq!(frame(&mut machine, FALL).end, None);
     play(&mut machine, FALL + 1);
     assert!(!machine.a2600_timing().vsync());
-    let first_forced = RSYNC + CPU_TICKS + 674 * LINE_TICKS;
-    let second_forced = first_forced + MAX_FIELD_TICKS;
-    assert_eq!(frame(&mut machine, first_forced - 1).end, None);
-    for cut in [first_forced, second_forced] {
+    let second_forced = FIRST_FORCED + MAX_FIELD_TICKS;
+    assert_eq!(frame(&mut machine, FIRST_FORCED - 1).end, None);
+    for cut in [FIRST_FORCED, second_forced] {
         assert_eq!(
             frame(&mut machine, cut + 10),
             FrameRun {
@@ -502,6 +509,12 @@ fn a2600_ca65_roms() {
         assert_eq!(machine.a2600_timing().h(), 0);
         assert!(!machine.a2600_timing().boundary().unwrap().aligned);
     }
+}
+
+#[test]
+fn a2600_sync_and_first_ceiling_restore_at_adjacent_ticks() {
+    let sync = program(SYNC_CODE);
+    check_sync_fixture(&sync);
     check_splits(
         Config::default(),
         &sync,
@@ -518,5 +531,37 @@ fn a2600_ca65_roms() {
         ],
         RSYNC + 20 * CPU_TICKS,
     );
+    check_splits(
+        Config::default(),
+        &sync,
+        &[FIRST_FORCED],
+        FIRST_FORCED + CPU_TICKS,
+    );
+}
+
+#[test]
+#[ignore = "assemble the source fixtures first, then set TOP_A2600_TESTROMS"]
+fn a2600_ca65_roms() {
+    let root = std::path::PathBuf::from(std::env::var_os("TOP_A2600_TESTROMS").unwrap());
+    let load = |name| std::fs::read(root.join(name)).unwrap();
+    let timer = load("timer.a26");
+    assert_eq!(&timer[..TIMER_CODE.len()], TIMER_CODE);
+    check_timer_fixture(&timer);
+
+    let mirrors = load("mirrors.a26");
+    let config = Config {
+        scheme: Scheme::Rom2K,
+        ..Config::default()
+    };
+    let mut machine = boot(config, &mirrors);
+    play(&mut machine, 100 * CPU_TICKS);
+    assert_eq!(
+        &machine.machine.sys.riot.ram.bytes()[1..8],
+        [0x5a, 0x5a, 0xff, 0x5a, 0x2e, 0x8c, 0x36]
+    );
+
+    let sync = load("sync.a26");
+    assert_eq!(&sync[..SYNC_CODE.len()], SYNC_CODE);
+    check_sync_fixture(&sync);
     std::println!("timer, mirrors, sync: expected RAM bytes and field edges");
 }

@@ -6,6 +6,7 @@ TIA specifications and ADR-0020. Run the tests on the core with:
 
 ```sh
 make -C testroms/a2600
+(cd "$HOME/.cache/topemu-scratch/369" && sha256sum -c "$OLDPWD/testroms/a2600/SHA256SUMS")
 TOP_A2600_TESTROMS="$HOME/.cache/topemu-scratch/369" \
   top-cargo test -p top-core --lib a2600_ca65_roms -- --ignored --nocapture
 ```
