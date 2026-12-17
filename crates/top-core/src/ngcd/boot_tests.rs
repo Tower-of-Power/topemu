@@ -181,8 +181,8 @@ impl Rewind for BootTrace {
     }
 }
 
-#[test]
-fn mode1_volume_reaches_user_after_guest_ipl_and_uploads() {
+/// The synthetic Mode 1 volume and the system that boots it.
+pub(super) fn volume_system() -> (System<Ngcd>, alloc::vec::Vec<[u8; BLOCK]>) {
     let sectors = boot_volume();
     let frames = (0..150)
         .map(|at| raw(&[0; BLOCK], at))
@@ -210,7 +210,7 @@ fn mode1_volume_reaches_user_after_guest_ipl_and_uploads() {
     for (word, value) in fw.system[0x100..].chunks_exact_mut(2).zip(code) {
         word.copy_from_slice(&value.to_be_bytes());
     }
-    let mut system = System::ngcd_boot_with_media(
+    let system = System::ngcd_boot_with_media(
         Profile {
             board: Board::Front,
             ..PROFILE
@@ -222,6 +222,12 @@ fn mode1_volume_reaches_user_after_guest_ipl_and_uploads() {
         Some(0),
     )
     .unwrap();
+    (system, sectors)
+}
+
+#[test]
+fn mode1_volume_reaches_user_after_guest_ipl_and_uploads() {
+    let (mut system, sectors) = volume_system();
     let mut slot = system.slot();
     let mut trace = Inspect::trace(BootTrace::default(), TableKind::Fast);
     run(&mut system, &mut trace, 16 * Grid::FIELD, &mut slot);

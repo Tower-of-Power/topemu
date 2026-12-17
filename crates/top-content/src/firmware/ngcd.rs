@@ -827,4 +827,44 @@ mod tests {
             Cause::NativeLateStockUnavailable
         ));
     }
+
+    /// NGCD-BASE0 private matrix: every system image the catalogue admits on
+    /// every board, as an explicit board choice. Later cuts that claim
+    /// "NGCD unchanged" rerun these configurations (docs/process/NGCD-BASELINES.md).
+    #[test]
+    fn explicit_system_image_board_matrix_is_seventeen_configurations() {
+        let boards = [Board::Front, Board::EarlyTop, Board::LateTop, Board::Cdz];
+        let matrix: Vec<String> = CATALOG
+            .iter()
+            .filter_map(|entry| Some((entry.sha1, entry.revision?)))
+            .flat_map(|(sha1, revision)| {
+                boards
+                    .into_iter()
+                    .filter(move |&board| compatible(board, revision, true))
+                    .map(move |board| format!("{sha1} {board:?}"))
+            })
+            .collect();
+        assert_eq!(
+            matrix,
+            [
+                "53bc1f283cdf00fa2efbb79f2e36d4c8038d743a Front",
+                "a5f4a7a627b3083c979f6ebe1fabc5d2df6d083b Front",
+                "235f4d1d74364415910f73c10ae5482d90b4274f EarlyTop",
+                "235f4d1d74364415910f73c10ae5482d90b4274f LateTop",
+                "cc92b54a18a8bff6e595aabe8e5c360ba9e62eb5 EarlyTop",
+                "cc92b54a18a8bff6e595aabe8e5c360ba9e62eb5 LateTop",
+                "7bb26d1e5d1e930515219cb18bcde5b7b23e2eda Cdz",
+                "b0f1c4fa8d4492a04431805f6537138b842b549f Cdz",
+                "5158b728e62b391fb69493743dcf7abbc62abc82 Cdz",
+                "5142f205912869b673a71480c5828b1eaed782a8 Front",
+                "5142f205912869b673a71480c5828b1eaed782a8 EarlyTop",
+                "5142f205912869b673a71480c5828b1eaed782a8 LateTop",
+                "5142f205912869b673a71480c5828b1eaed782a8 Cdz",
+                "4a94719ee5d0e3f2b981498f70efc1b8f1cef325 Front",
+                "19729b51bdab60c42aafef6e20ea9234c7eb8410 EarlyTop",
+                "6a947457031dd3a702a296862446d7485aa89dbb Cdz",
+                "58f966724778d56c9c099c452e33e2264b5e1c0e EarlyTop",
+            ]
+        );
+    }
 }
