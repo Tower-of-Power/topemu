@@ -394,6 +394,9 @@ pub trait Exec {
     }
     type Obs: Observer;
     const OBSERVED: bool = Self::Obs::ENABLED;
+    const NGP_TRACE: bool = false;
+    #[doc(hidden)]
+    fn ngp_instruction_byte(&mut self, _: crate::ngp::InstructionByte<'_>) {}
     const STEPPED: bool;
     const COUNTED: bool = false;
     #[cfg(feature = "x32-bench")]
@@ -441,6 +444,7 @@ pub(crate) struct SingleStep<'a, X>(pub(crate) &'a mut X);
 impl<'a, X: Exec> Exec for SingleStep<'a, X> {
     type Obs = X::Obs;
     const OBSERVED: bool = X::OBSERVED;
+    const NGP_TRACE: bool = X::NGP_TRACE;
     const STEPPED: bool = true;
     const COUNTED: bool = X::COUNTED;
 
@@ -458,6 +462,9 @@ impl<'a, X: Exec> Exec for SingleStep<'a, X> {
     }
     fn wants_pc_registers(&self, master: u8, pc: u32) -> bool {
         self.0.wants_pc_registers(master, pc)
+    }
+    fn ngp_instruction_byte(&mut self, byte: crate::ngp::InstructionByte<'_>) {
+        self.0.ngp_instruction_byte(byte);
     }
     fn hooks(&self) -> impl crate::profile::Hooks + use<'a, X> {
         self.0.hooks()

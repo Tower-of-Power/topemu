@@ -8,6 +8,7 @@ mod dma_fifo;
 mod kdebug;
 mod memory_search;
 mod mutation;
+pub(crate) mod ngp;
 mod profiler;
 mod source;
 mod trace;
@@ -2743,6 +2744,14 @@ impl Probe for DebugSession {
     fn clear_freezes(&mut self) -> Result<(), DebugError> {
         self.clear_freezes_inner()
     }
+    fn trace_cpus(&self) -> top_host_api::TraceCpuMask {
+        if self.is_pbc() {
+            top_host_api::TraceCpuMask::NONE
+        } else {
+            top_host_api::TraceCpuMask::BOTH
+        }
+    }
+
     fn trace_config(&self) -> Option<top_host_api::TraceConfig> {
         self.admit_debug().ok()?;
         if self.is_pbc() {
@@ -2762,6 +2771,7 @@ impl Probe for DebugSession {
         if self.is_pbc() {
             return Err(DebugError::Unsupported);
         }
+        let supported = self.trace_cpus();
         let state = &mut self.staging.debug;
         match config {
             None => {
@@ -2772,10 +2782,7 @@ impl Probe for DebugSession {
                 Ok(())
             }
             Some(cfg) => {
-                if cfg.capacity == 0
-                    || cfg.capacity > top_host_api::MAX_TRACE_CAPACITY
-                    || !cfg.cpus.is_valid_md()
-                {
+                if !cfg.is_valid_for(supported) {
                     return Err(DebugError::InvalidTarget);
                 }
                 if let Some(existing) = &mut state.trace {
@@ -2846,7 +2853,7 @@ impl Probe for DebugSession {
                 Ok(())
             }
             Some(cfg) => {
-                if !cfg.cpus.is_valid_md() {
+                if !cfg.cpus.is_valid_for(top_host_api::TraceCpuMask::BOTH) {
                     return Err(DebugError::InvalidTarget);
                 }
                 if let Some(existing) = &mut state.cdl {

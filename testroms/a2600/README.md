@@ -5,10 +5,10 @@ as the NES fixtures. The expected results below come from the RIOT and
 TIA specifications and ADR-0020. Run the tests on the core with:
 
 ```sh
-make -C testroms/a2600
-(cd "$HOME/.cache/topemu-scratch/369" && sha256sum -c "$OLDPWD/testroms/a2600/SHA256SUMS")
-TOP_A2600_TESTROMS="$HOME/.cache/topemu-scratch/369" \
-  top-cargo test -p top-core --lib a2600_ca65_roms -- --ignored --nocapture
+export TOP_A2600_TESTROMS="$HOME/.cache/topemu-scratch/371"
+make -C testroms/a2600 OUT="$TOP_A2600_TESTROMS"
+(cd "$TOP_A2600_TESTROMS" && sha256sum -c "$OLDPWD/testroms/a2600/SHA256SUMS")
+top-cargo test -p top-core --lib a2600_ca65 -- --ignored --nocapture
 ```
 
 | Fixture | Image | Expected result |
@@ -16,6 +16,14 @@ TOP_A2600_TESTROMS="$HOME/.cache/topemu-scratch/369" \
 | `timer.s` | 4 KiB | RIOT RAM at $80–$87 is `00 80 FF 80 FE 00 80 4A`. INTIM reads immediately before, on and after a wrap. A reload on a wrap preserves the flag and free run. |
 | `mirrors.s` | 2 KiB | RIOT RAM at $81–$87 is `5A 5A FF 5A 2E 8C 36`. Results cover the stack and A5/A6 I/O mirrors, port B direction, TIA read decode and residue, and the mirrored cartridge byte. |
 | `sync.s` | 4 KiB | Qualified VSYNC fall at Md tick 31,455 (h=15). Both INC WSYNC writes occur before RDY holds the next read. An RSYNC tail shortens the following line. With VSYNC held high, the next boundaries are forced at ticks 6,947,640 and 13,873,140. |
+| `cells.s` | 4 KiB | VID2 `cfa01ce948e7674c`. PF2 written at x=46 reaches the x=48 sample. Code $27 occupies x=48–79 and 128–159. |
+| `late.s` | 4 KiB | VID2 `c8824052ec5944a3`. RESBL lights x=2. HMOVE at h=219 starts at 225 and delivers eight pulses from h=0 without a bar. The next line lights x=154. |
+
+The VID2 checks use the second qualified field, from h=15 to h=15,
+including the 675-tick opening offset and all horizontal blank clocks.
+Both kernels draw 256 rows in a 262-line field. The oracle constructs the
+expected rows from TIA §§2, 4, 6 and 7 independently of the chip model.
+These are spec-derived expectations pending a research-side black-box check.
 
 The tests also compare the uninterrupted and split traces, and replay
 from Slot, Positional and File snapshots at the relevant Md edges.

@@ -344,17 +344,17 @@ fn a2600_tables_files_and_probes() {
             (
                 0xa2a1_cf7b_d369_040f,
                 0xa17a_7549_422e_948c,
-                0x3b67_f757_abdf_4ffd,
+                0x8143_7bef_5c6a_8d10,
             ),
             (
                 0xa2a1_cf7b_d369_040f,
                 0xa17a_7549_422e_948c,
-                0x3b67_f757_abdf_4ffd,
+                0x8143_7bef_5c6a_8d10,
             ),
             (
                 0x9be7_58e9_4153_6ed6,
                 0xa17a_7549_422e_948c,
-                0x3b67_f757_abdf_4ffd,
+                0x8143_7bef_5c6a_8d10,
             ),
         ]
     );
@@ -362,13 +362,24 @@ fn a2600_tables_files_and_probes() {
 
 #[test]
 fn ngp_board_identity() {
-    use top_core::ngp::{Machine, Ngp};
+    use top_core::ngp::{BIOS_LEN, Machine, Model, Ngp};
     use top_state::Stateful;
-    assert_eq!((Machine::CHUNK, Machine::VERSION), (*b"NGP ", 1));
+    assert_eq!((Machine::CHUNK, Machine::VERSION), (*b"NGP ", 2));
     assert_eq!(
         top_state::file::layout::<top_core::ngp::Board>(),
-        0x3bc0_6aea_002c_dc42
+        0xdcde_21ed_f9c0_e441
     );
+    let mut cart = vec![0; 0x80000].into_boxed_slice();
+    cart[..28].copy_from_slice(b" LICENSED BY SNK CORPORATION");
+    cart[28..32].copy_from_slice(&0x20_0040_u32.to_le_bytes());
+    let system = System::ngp_testboot(
+        Model::Ngpc,
+        vec![0xff; BIOS_LEN].into_boxed_slice(),
+        cart,
+        INSTANCE,
+    )
+    .unwrap();
+    assert_eq!(system.ngp_state_identity().1, 3);
     assert_eq!(Ngp::REFERENCE_DOMAIN, top_time::DomainId::Ngp);
     for kind in KINDS {
         assert_eq!(Ngp::table(kind).fingerprint(), 0x6a0c_15a5_9d00_97da);
