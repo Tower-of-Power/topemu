@@ -665,6 +665,7 @@ impl Driver<'_> {
             Command::SetPlayback(playback) => self.set_playback(playback),
             Command::RewindHold(enabled) => self.rewind_hold(enabled)?,
             Command::Input(event) => self.input(event)?,
+            Command::Console(action) => self.update_input(|input| input.console_action(action)),
             Command::ExportCdBram => return self.cd_bram(None),
             Command::ImportCdBram(bytes) => return self.cd_bram(Some(&bytes)),
             Command::Save { label } => {
@@ -889,7 +890,9 @@ impl Driver<'_> {
         let video_view = matches!(&event.kind, HostEventKind::Option { key, .. }
             if key == top_session::S32X_VIDEO_VIEW_KEY);
         let port_change = matches!(&event.kind, HostEventKind::Option { key,.. }
-            if top_session::PAD_KEYS.contains(&key.as_str()) || top_session::SMS_PORT_KEYS.contains(&key.as_str()));
+            if top_session::PAD_KEYS.contains(&key.as_str())
+                || top_session::SMS_PORT_KEYS.contains(&key.as_str())
+                || top_session::A2600_PORT_KEYS.contains(&key.as_str()));
         let reset = matches!(event.kind, HostEventKind::Reset(_))
             && event.at.is_none_or(|at| at == self.session.cut());
         let buttons = self
@@ -1124,6 +1127,7 @@ impl Driver<'_> {
                 .unwrap_or(0)
                 .min(1);
             input.set_keyboard_capacity(capacity);
+            input.observe_console(self.session.console_switches());
             if let Err(error) = input.latch(self.field, cut, devices, |event| {
                 if let Some(capture) = &mut self.diagnostics {
                     let buttons = Buttons::from_event(&event.kind);
@@ -1608,6 +1612,7 @@ impl Driver<'_> {
             mld: self.session.mld_status(),
             port_one_device: self.session.port_one_device(),
             port_two_device: self.session.port_two_device(),
+            console: self.session.console_switches(),
             slot_ready: self.session.slot_ready(),
             gg_audio_focus: self.session.gg_audio_focus(),
             ..self.status

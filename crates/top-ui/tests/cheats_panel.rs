@@ -24,6 +24,7 @@ const BOARD: BoardReading<'_> = BoardReading {
     short: "SRAM",
     full: "Sega linear board with 8 KiB of battery-backed SRAM",
     source: BoardSource::Header,
+    console: None,
 };
 
 fn running<'a>(slots: &'a [Option<SavedSlot<'a>>; SLOT_COUNT]) -> ShellModel<'a> {

@@ -947,3 +947,119 @@ fn a_load_ends_a_recording() {
     assert!(session.finish_movie().is_none());
     assert!(session.finish_port_movie().is_none());
 }
+
+fn option(session: &mut A2600Session, key: &str, value: &str) -> Result<(), EventError> {
+    session.push_event(HostEvent {
+        at: None,
+        kind: HostEventKind::Option {
+            key: key.into(),
+            value: value.into(),
+        },
+    })
+}
+
+#[test]
+fn jack_options_swap_the_controller_live_and_read_back() {
+    let mut session = boot(kernel(false));
+    run(&mut session);
+    assert_eq!(
+        session.options().value(A2600_PORT_KEYS[0]),
+        Some("joystick")
+    );
+    option(&mut session, A2600_PORT_KEYS[0], "paddles").unwrap();
+    run(&mut session);
+    assert_eq!(session.options().value(A2600_PORT_KEYS[0]), Some("paddles"));
+    assert_eq!(
+        session.device(0),
+        Some(u32::from(Controller::Paddles.code()))
+    );
+    // A name that is not a device, and a device the jack cannot host.
+    assert_eq!(
+        option(&mut session, A2600_PORT_KEYS[0], "trackball"),
+        Err(EventError::Unsupported)
+    );
+    assert_eq!(
+        option(&mut session, A2600_PORT_KEYS[0], "savekey"),
+        Err(EventError::Unsupported)
+    );
+}
+
+#[test]
+fn the_desktop_schema_names_every_jack_and_the_power_on_rows() {
+    let (categories, rows) = a2600_option_schema(true);
+    for key in A2600_PORT_KEYS {
+        let row = rows.iter().find(|row| row.key == key).unwrap();
+        assert!(!row.takes_effect_on_load, "{key} applies at once");
+        assert!(
+            row.values
+                .iter()
+                .all(|value| a2600_controller_choice(&value.key).is_some())
+        );
+    }
+    for key in [A2600_STANDARD_KEY, A2600_POWER_ON_KEY, "a2600_tv_type"] {
+        let row = rows.iter().find(|row| row.key == key).unwrap();
+        assert!(row.takes_effect_on_load, "{key} is read at power-on");
+    }
+    // Every row belongs to a category the schema declares.
+    for row in &rows {
+        assert!(
+            categories
+                .iter()
+                .any(|category| Some(&category.key) == row.category.as_ref()),
+            "{}",
+            row.key
+        );
+    }
+    // The session itself offers only the display rows.
+    let mut session = boot(kernel(false));
+    assert!(
+        session
+            .options()
+            .schema()
+            .iter()
+            .all(|row| row.category.as_deref() == Some("a2600_display"))
+    );
+}
+
+#[test]
+fn console_switches_read_back_what_the_host_set() {
+    let mut session = boot(kernel(false));
+    run(&mut session);
+    let at_rest = session.console_switches();
+    assert_eq!(
+        at_rest,
+        ConsoleSwitches {
+            reset: false,
+            select: false,
+            colour: true,
+            difficulty_a: [true, true],
+            colour_wired: true,
+        }
+    );
+    session
+        .push_event(HostEvent {
+            at: None,
+            kind: HostEventKind::AtariSwitches {
+                reset: true,
+                select: false,
+                color: false,
+                difficulty_a: [true, false],
+            },
+        })
+        .unwrap();
+    run(&mut session);
+    let set = session.console_switches();
+    assert!(set.reset && !set.select && !set.colour);
+    assert_eq!(set.difficulty_a, [true, false]);
+}
+
+#[test]
+fn a_secam_console_reports_the_tv_type_switch_as_unwired() {
+    let config = Config {
+        standard: top_core::a2600::VideoStandard::Secam,
+        ..Config::default()
+    };
+    let session =
+        A2600Session::new(A2600Settings::new(config), kernel(false), None, INSTANCE).unwrap();
+    assert!(!session.console_switches().colour_wired);
+}

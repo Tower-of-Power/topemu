@@ -190,7 +190,11 @@ impl Shell {
             ("Start File", Icon::Glyph('\u{f3d8}'), true, Cmd::OpenGame),
             pause_button(model.game),
             (
-                "Reset",
+                if model.status.console().is_some() {
+                    "Power"
+                } else {
+                    "Reset"
+                },
                 Icon::Glyph('\u{f117}'),
                 model.game.is_some(),
                 Cmd::Reset,

@@ -4,6 +4,7 @@
 
 pub mod cheats;
 mod compare;
+mod console;
 pub mod performance;
 mod slots;
 mod status;
@@ -19,6 +20,7 @@ use top_host_api::Ratio;
 use crate::design;
 use crate::game_list::{GameId, GameList, GameListCommand};
 pub use compare::{CompareCommand, CompareModel, CompareSide, Screen};
+pub use console::{ConsoleReading, ConsoleSwitch};
 use slots::SlotPicker;
 pub use slots::{SLOT_COUNT, SavedSlot, SlotNumber, SlotThumbnail};
 pub use status::{
@@ -174,6 +176,8 @@ pub enum ShellCommand {
     LinkGameGears(Option<GameId>),
     GgView(GgView),
     MarsView(top_host_api::S32xView),
+    /// Operate an Atari 2600 console switch.
+    Console(ConsoleSwitch),
     GgAudioFocus {
         seat_b: bool,
     },
@@ -290,11 +294,16 @@ pub enum Hotkey {
     VolumeUp,
     VolumeDown,
     CycleMarsView,
+    GameReset,
+    ConsoleSelect,
+    ConsoleColour,
+    LeftDifficulty,
+    RightDifficulty,
 }
 
 impl Hotkey {
     /// Every action, in the order menus and the Hotkeys page list them.
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 23] = [
         Self::Reset,
         Self::TogglePause,
         Self::AdvanceFrame,
@@ -313,6 +322,11 @@ impl Hotkey {
         Self::VolumeUp,
         Self::VolumeDown,
         Self::CycleMarsView,
+        Self::GameReset,
+        Self::ConsoleSelect,
+        Self::ConsoleColour,
+        Self::LeftDifficulty,
+        Self::RightDifficulty,
     ];
 
     /// A stable name for the config file.
@@ -322,6 +336,11 @@ impl Hotkey {
             Self::JustifierReload => "justifier_reload",
             Self::VolumeUp => "volume_up",
             Self::CycleMarsView => "cycle_32x_view",
+            Self::GameReset => "console_game_reset",
+            Self::ConsoleSelect => "console_select",
+            Self::ConsoleColour => "console_tv_type",
+            Self::LeftDifficulty => "console_left_difficulty",
+            Self::RightDifficulty => "console_right_difficulty",
             Self::VolumeDown => "volume_down",
             Self::Reset => "reset",
             Self::TogglePause => "toggle_pause",
@@ -347,6 +366,11 @@ impl Hotkey {
             Self::JustifierReload => "Justifier reload",
             Self::VolumeUp => "Volume up",
             Self::CycleMarsView => "Cycle 32X video view",
+            Self::GameReset => "Atari 2600 Game Reset",
+            Self::ConsoleSelect => "Atari 2600 Select",
+            Self::ConsoleColour => "Atari 2600 TV Type (Color / B&W)",
+            Self::LeftDifficulty => "Atari 2600 left difficulty (A / B)",
+            Self::RightDifficulty => "Atari 2600 right difficulty (A / B)",
             Self::VolumeDown => "Volume down",
             Self::Reset => "Reset",
             Self::TogglePause => "Pause / Resume",
@@ -380,6 +404,11 @@ impl Hotkey {
         let Some(game) = model.game else { return false };
         match self {
             Self::CycleMarsView => model.status.mars_view.is_some(),
+            Self::GameReset
+            | Self::ConsoleSelect
+            | Self::ConsoleColour
+            | Self::LeftDifficulty
+            | Self::RightDifficulty => model.status.console().is_some(),
             Self::StepInstruction
                 if model.status.cd.is_some()
                     || model.status.linked_gg.is_some()
@@ -411,6 +440,15 @@ impl Default for Hotkeys {
                 Hotkey::JustifierReload => Key::R,
                 Hotkey::VolumeUp => Key::Equals,
                 Hotkey::CycleMarsView => Key::F6,
+                Hotkey::GameReset => Key::F7,
+                Hotkey::ConsoleSelect => Key::F8,
+                Hotkey::ConsoleColour => Key::F9,
+                Hotkey::LeftDifficulty => {
+                    return Some(KeyboardShortcut::new(egui::Modifiers::SHIFT, Key::F7));
+                }
+                Hotkey::RightDifficulty => {
+                    return Some(KeyboardShortcut::new(egui::Modifiers::SHIFT, Key::F8));
+                }
                 Hotkey::VolumeDown => Key::Minus,
                 Hotkey::Reset => Key::Tab,
                 Hotkey::TogglePause => Key::P,
@@ -675,6 +713,9 @@ impl Shell {
             .frame(frame)
             .exact_size(height)
             .show(ui, |ui| status::show(ui, lines));
+        if model.game.is_some() {
+            self.console_bar(ui, model, &mut output.commands);
+        }
 
         let Some(game) = model.game else {
             egui::CentralPanel::default()
@@ -1079,6 +1120,11 @@ impl Shell {
             Hotkey::VolumeUp => ShellCommand::VolumeUp,
             Hotkey::CycleMarsView => ShellCommand::MarsView(model.status.mars_view.unwrap().next()),
             Hotkey::VolumeDown => ShellCommand::VolumeDown,
+            Hotkey::GameReset => ShellCommand::Console(ConsoleSwitch::GameReset),
+            Hotkey::ConsoleSelect => ShellCommand::Console(ConsoleSwitch::Select),
+            Hotkey::ConsoleColour => ShellCommand::Console(ConsoleSwitch::Colour),
+            Hotkey::LeftDifficulty => ShellCommand::Console(ConsoleSwitch::LeftDifficulty),
+            Hotkey::RightDifficulty => ShellCommand::Console(ConsoleSwitch::RightDifficulty),
             Hotkey::Reset => ShellCommand::Reset,
             Hotkey::TogglePause => ShellCommand::TogglePause,
             Hotkey::AdvanceFrame => ShellCommand::AdvanceFrame,
@@ -1236,6 +1282,7 @@ impl Shell {
                 }
                 self.picker.restore_focus(ui, system.response.id);
                 menu_title(ui, &system);
+                self.console_menu(ui, model, out);
 
                 let menu = bar_menu(ui, "Settings", |ui| {
                     menu_item(ui, "Open settings…", true, ShellCommand::OpenSettings, out);

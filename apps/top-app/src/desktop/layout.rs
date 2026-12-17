@@ -113,10 +113,28 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 .filter(|(preset, _)| self.shader == Some(*preset))
                 .map(|(_, reason)| reason.as_str()),
         );
+        let console = status
+            .as_ref()
+            .and_then(|status| status.console)
+            .filter(|_| {
+                self.game
+                    .as_ref()
+                    .is_some_and(|game| game.family == top_content::Family::Atari2600)
+            })
+            .map(|console| {
+                top_ui::shell::ConsoleReading::new(
+                    console.reset,
+                    console.select,
+                    console.colour,
+                    console.colour_wired,
+                    console.difficulty_a,
+                )
+            });
         let board = self.game.as_ref().map(|game| BoardReading {
             short: &game.board.short,
             full: &game.board.full,
             source: game.board.source,
+            console,
         });
         status_model.mars_view = self
             .game

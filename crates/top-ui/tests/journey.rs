@@ -2048,6 +2048,7 @@ mod settings {
             x32cd_pro: None,
             coprocessor: None,
             sms_family: false,
+            a2600_scheme: false,
             supports_enhanced_psg: false,
             system: None,
             launch_options: Vec::new(),

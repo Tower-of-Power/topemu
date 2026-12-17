@@ -32,6 +32,7 @@ use crate::{
     native, settings,
 };
 
+pub(crate) mod a2600;
 pub(crate) mod mld;
 pub(crate) mod mode1;
 pub(crate) mod ngcd;
@@ -281,6 +282,7 @@ enum Launch {
     Mld(Box<mld::Media>),
     Md(Box<MdLaunch>),
     Sms(SmsLaunch),
+    A2600(Box<a2600::A2600Launch>),
     Linked(Box<LinkedLaunch>),
     Pbc(Box<PbcStart>),
 }
@@ -1191,12 +1193,7 @@ fn stage_bytes_with_key(
     let resolution = resolution.payload;
     report_conflicting_hints(resolution);
     if resolution.family == Family::Atari2600 {
-        return Err(refuse(
-            Some(&key),
-            load_error::unsupported_family(top_session::UnsupportedCartridgeFamily(
-                resolution.family.label(),
-            )),
-        ));
+        return a2600::stage(config, folders, source, key, bytes, resolution);
     }
     if !matches!(resolution.family, Family::MegaDrive | Family::S32x) {
         return stage_sms(config, folders, source, key, bytes, resolution, true);
@@ -1783,6 +1780,7 @@ impl Staged {
             }
             Launch::Ngcd(media) => return media.diagnostic_media(),
             Launch::Mld(media) => return media.diagnostic_media(),
+            Launch::A2600(a2600) => info.region = Some(a2600.region()),
             Launch::Sms(sms) => {
                 info.region = Some(sms.settings.board().label().into());
                 info.firmware
@@ -1929,6 +1927,7 @@ impl Staged {
             | Launch::Ngcd(_)
             | Launch::Mld(_)
             | Launch::Sms(_)
+            | Launch::A2600(_)
             | Launch::Pbc(_)
             | Launch::Linked(_) => None,
         }
@@ -1947,6 +1946,7 @@ impl Staged {
             | Launch::Ngcd(_)
             | Launch::Mld(_)
             | Launch::Md(_)
+            | Launch::A2600(_)
             | Launch::Pbc(_)
             | Launch::Linked(_) => None,
             Launch::Sms(sms) => {
@@ -2004,6 +2004,17 @@ impl Staged {
                 .map_err(|error| self.link_refusal(&error));
         }
         let bytes = self.bytes.clone();
+        if let Launch::A2600(a2600) = &self.launch {
+            if media.is_some() {
+                return Err(self.refusal(&io::Error::other(
+                    "An Atari 2600 cartridge cannot start with a companion disc.",
+                )));
+            }
+            return a2600
+                .spawn(clock, options, save_path, bytes)
+                .map(GameRuntime::new)
+                .map_err(|error| self.refusal(&error));
+        }
         if let Launch::Sms(sms) = &self.launch {
             let settings = sms.settings.clone();
             let battery = sms.save;
@@ -2928,21 +2939,55 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn atari_launch_refuses_before_creating_a_session() {
+    fn atari_cartridge_stages_with_its_scheme_and_a_shared_eeprom_file() {
         let scratch = Scratch::new("a26");
         let cart = scratch.0.join("game.a26");
-        let mut bytes = vec![0; 4096];
-        bytes[0] = 0xff;
+        let mut bytes = vec![0xea; 4096];
+        bytes[0xffc] = 0x00;
+        bytes[0xffd] = 0xf0;
         fs::write(&cart, &bytes).unwrap();
+
+        let staged = stage(&Config::default(), &scratch.0.join("config"), &cart).unwrap();
+        assert_eq!(staged.family, Family::Atari2600);
+        assert_eq!(staged.board.short, "4K");
+        assert_eq!(staged.board.source, BoardSource::Header);
+        assert_eq!(
+            staged.files.save.file_name().and_then(|name| name.to_str()),
+            Some(a2600::EEPROM_FILE),
+            "the SaveKey image belongs to the profile, not the game",
+        );
+        assert!(staged.enhanced_psg().is_none());
+    }
+
+    #[test]
+    fn atari_cartridge_with_no_scheme_asks_for_one_before_creating_a_session() {
+        let scratch = Scratch::new("a26-scheme");
+        let cart = scratch.0.join("game.a26");
+        fs::write(&cart, vec![0; 5000]).unwrap();
 
         let refusal = stage(&Config::default(), &scratch.0.join("config"), &cart)
             .err()
-            .expect("Atari 2600 launch must be refused");
-        assert_eq!(
-            refusal.problem.kind,
-            crate::load_error::ProblemKind::UnsupportedFamily
-        );
-        assert!(!refusal.choose_system);
+            .expect("an image of no known size has no scheme");
+        assert!(refusal.choose_system, "{:?}", refusal.problem);
+        assert!(refusal.problem.summary.contains("Cartridge settings"));
+    }
+
+    #[test]
+    fn a_chosen_scheme_that_does_not_fit_the_image_is_refused() {
+        let scratch = Scratch::new("a26-fit");
+        let cart = scratch.0.join("game.a26");
+        let bytes = vec![0xea; 4096];
+        fs::write(&cart, &bytes).unwrap();
+        let mut config = Config::default();
+        config
+            .game_boards
+            .insert(crate::game_key(&bytes), "F4".into());
+
+        let refusal = stage(&config, &scratch.0.join("config"), &cart)
+            .err()
+            .expect("F4 needs 32 KiB");
+        assert!(refusal.choose_system);
+        assert!(refusal.problem.summary.contains("does not fit"));
     }
 
     /// The review's case (reference 341): a second cartridge with valid SRAM

@@ -476,10 +476,32 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 }),
                 None,
             ),
+            ShellCommand::Console(switch) => {
+                use top_runtime::input::ConsoleAction as Action;
+                use top_ui::shell::ConsoleSwitch as Switch;
+                (
+                    Command::Console(match switch {
+                        Switch::GameReset => Action::GameReset,
+                        Switch::Select => Action::Select,
+                        Switch::Colour => Action::ToggleColour,
+                        Switch::LeftDifficulty => Action::ToggleLeftDifficulty,
+                        Switch::RightDifficulty => Action::ToggleRightDifficulty,
+                    }),
+                    None,
+                )
+            }
             ShellCommand::Reset => (
                 Command::Input(top_host_api::HostEvent {
                     at: None,
-                    kind: top_host_api::HostEventKind::Reset(top_host_api::ResetKind::Soft),
+                    // The console has no soft reset: its Game Reset switch is a
+                    // pad button. Reset here is the power switch.
+                    kind: top_host_api::HostEventKind::Reset(
+                        if game.family == top_content::Family::Atari2600 {
+                            top_host_api::ResetKind::PowerOn
+                        } else {
+                            top_host_api::ResetKind::Soft
+                        },
+                    ),
                 }),
                 None,
             ),

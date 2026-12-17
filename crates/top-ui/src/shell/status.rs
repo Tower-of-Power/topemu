@@ -75,6 +75,12 @@ pub struct ShellStatus<'a> {
 }
 
 impl ShellStatus<'_> {
+    /// The running Atari 2600's console switches.
+    #[must_use]
+    pub fn console(&self) -> Option<super::ConsoleReading> {
+        self.board.and_then(|board| board.console)
+    }
+
     pub(super) fn rewind_supported(&self) -> bool {
         self.cd.is_none_or(|disc| disc.kind.supports_rewind())
     }
@@ -122,6 +128,9 @@ pub struct BoardReading<'a> {
     /// The whole board, for the chip's description.
     pub full: &'a str,
     pub source: BoardSource,
+    /// The Atari 2600's console switches, while one is running. They sit here
+    /// because the shell's model is passed by value and must stay small.
+    pub console: Option<super::ConsoleReading>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

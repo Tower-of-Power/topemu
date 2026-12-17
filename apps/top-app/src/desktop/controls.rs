@@ -14,21 +14,53 @@ use top_ui::{
 use super::Desktop;
 use crate::library;
 
-const SYSTEMS: &[&str] = &["Mega Drive", "Master System", "Game Gear", "Neo Geo CD"];
-
-pub(super) fn input_layout_or_default(family: Option<top_content::Family>) -> Layout {
-    family.and_then(input_layout).unwrap_or(Layout::MegaDrive)
+/// The Atari 2600 devices whose buttons mean something different.
+#[derive(Clone, Copy, PartialEq)]
+enum A26Device {
+    Nothing,
+    Joystick,
+    Paddles,
+    Driving,
+    Keypad,
+    MegaDrivePad,
+    /// A Booster Grip or a Joystick 2B+.
+    TwoButtons,
 }
 
-const fn input_layout(family: top_content::Family) -> Option<Layout> {
+fn a26_device(code: u8) -> Option<A26Device> {
+    Some(match u32::from(code) {
+        top_session::A2600_JOYSTICK => A26Device::Joystick,
+        top_session::A2600_PADDLES => A26Device::Paddles,
+        top_session::A2600_DRIVING => A26Device::Driving,
+        top_session::A2600_KEYPAD => A26Device::Keypad,
+        top_session::A2600_MEGA_DRIVE_PAD => A26Device::MegaDrivePad,
+        top_session::A2600_BOOSTER_GRIP | top_session::A2600_JOYSTICK_2B => A26Device::TwoButtons,
+        0 | 8 | 9 => A26Device::Nothing,
+        _ => return None,
+    })
+}
+
+const SYSTEMS: &[&str] = &[
+    "Mega Drive",
+    "Master System",
+    "Game Gear",
+    "Neo Geo CD",
+    "Atari 2600",
+];
+
+pub(super) fn input_layout_or_default(family: Option<top_content::Family>) -> Layout {
+    family.map_or(Layout::MegaDrive, input_layout)
+}
+
+const fn input_layout(family: top_content::Family) -> Layout {
     match family {
-        top_content::Family::S32x | top_content::Family::MegaDrive => Some(Layout::MegaDrive),
+        top_content::Family::S32x | top_content::Family::MegaDrive => Layout::MegaDrive,
         top_content::Family::MasterSystem
         | top_content::Family::Sg1000
-        | top_content::Family::Sc3000 => Some(Layout::MasterSystem),
-        top_content::Family::GameGear => Some(Layout::GameGear),
-        top_content::Family::NeoGeoCd => Some(Layout::NeoGeoCd),
-        top_content::Family::Atari2600 => None,
+        | top_content::Family::Sc3000 => Layout::MasterSystem,
+        top_content::Family::GameGear => Layout::GameGear,
+        top_content::Family::NeoGeoCd => Layout::NeoGeoCd,
+        top_content::Family::Atari2600 => Layout::Atari2600,
     }
 }
 
@@ -66,9 +98,22 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         })
     }
 
+    /// Whether the mouse drives a jack: a Mega Drive mouse, or the knobs and
+    /// wheel of an Atari 2600 paddle or driving controller.
     pub(super) fn md_mouse(&self) -> bool {
         self.game.as_ref().is_some_and(|game| {
             let status = game.core.runtime.status();
+            if game.family == top_content::Family::Atari2600 {
+                return [status.port_one_device, status.port_two_device]
+                    .into_iter()
+                    .flatten()
+                    .any(|device| {
+                        matches!(
+                            device,
+                            top_session::A2600_PADDLES | top_session::A2600_DRIVING
+                        )
+                    });
+            }
             matches!(
                 game.family,
                 top_content::Family::MegaDrive | top_content::Family::S32x
@@ -224,7 +269,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let mut page = ControlsPage {
             catalog: self.device_catalog(),
             layouts: game.is_none().then_some((SYSTEMS, layout as usize)),
-            options: if layout == Layout::MasterSystem {
+            options: if layout == Layout::Atari2600 {
+                top_session::a2600_option_schema(true)
+                    .1
+                    .into_iter()
+                    .filter(|option| top_session::A2600_PORT_KEYS.contains(&option.key.as_str()))
+                    .collect()
+            } else if layout == Layout::MasterSystem {
                 use top_host_api::OptionSet;
                 top_session::SmsSettings::new(
                     game.and(running_board)
@@ -276,6 +327,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         || (game.is_none() && self.port_setting(None, "md_pad_2") == Some("ea-tap"))
                 },
             );
+        if layout == Layout::Atari2600 {
+            for (port, section) in page.ports.iter_mut().enumerate().take(2) {
+                self.describe_jack(game, port, section);
+            }
+        }
         for (port, section) in page.ports.iter_mut().enumerate().take(2) {
             if let Some(profile) = self.port_pad_profile(layout, game, port) {
                 let converter_pause = (profile == input::Profile::SmsPad && port == 0)
@@ -298,6 +354,94 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }
         }
         page
+    }
+
+    /// The jack's rows say what each button does for the device in the jack:
+    /// two knobs for paddles, a wheel for the driving controller, and so on.
+    fn describe_jack(
+        &self,
+        game: Option<&str>,
+        port: usize,
+        section: &mut top_ui::settings::PortBindings,
+    ) {
+        let running = self
+            .game
+            .as_ref()
+            .filter(|running| game.is_none_or(|key| key == running.key))
+            .filter(|running| running.family == top_content::Family::Atari2600)
+            .and_then(|running| {
+                let status = running.core.runtime.status();
+                [status.port_one_device, status.port_two_device][port]
+            })
+            .and_then(|code| u8::try_from(code).ok())
+            .and_then(a26_device);
+        let stored = top_session::A2600_PORT_KEYS
+            .get(port)
+            .and_then(|key| self.port_setting(game, key))
+            .and_then(top_session::a2600_controller_choice)
+            .and_then(|controller| a26_device(controller.code()));
+        let device = running.or(stored).unwrap_or(A26Device::Joystick);
+        // Rows in page order: Up, Down, Left, Right, Fire, Button 2, Button 3.
+        let (names, active): ([&str; 7], [bool; 7]) = match device {
+            A26Device::Paddles => (
+                [
+                    "Paddle 2 left",
+                    "Paddle 2 right",
+                    "Paddle 1 left",
+                    "Paddle 1 right",
+                    "Paddle 1 fire",
+                    "Paddle 2 fire",
+                    "Button 3",
+                ],
+                [true, true, true, true, true, true, false],
+            ),
+            A26Device::Driving => (
+                [
+                    "Up",
+                    "Down",
+                    "Turn left",
+                    "Turn right",
+                    "Fire",
+                    "Button 2",
+                    "Button 3",
+                ],
+                [false, false, true, true, true, false, false],
+            ),
+            A26Device::Keypad | A26Device::Nothing => (
+                [
+                    "Up", "Down", "Left", "Right", "Fire", "Button 2", "Button 3",
+                ],
+                [false; 7],
+            ),
+            A26Device::Joystick => (
+                [
+                    "Up", "Down", "Left", "Right", "Fire", "Button 2", "Button 3",
+                ],
+                [true, true, true, true, true, false, false],
+            ),
+            A26Device::MegaDrivePad => (
+                ["Up", "Down", "Left", "Right", "B", "C", "Button 3"],
+                [true, true, true, true, true, true, false],
+            ),
+            A26Device::TwoButtons => (
+                [
+                    "Up", "Down", "Left", "Right", "Fire", "Button 2", "Button 3",
+                ],
+                [true; 7],
+            ),
+        };
+        for ((row, name), active) in section.rows.iter_mut().zip(names).zip(active) {
+            row.action = name.into();
+            row.inactive = !active;
+        }
+        let note = match device {
+            A26Device::Paddles => " · mouse turns paddle 1, buttons fire",
+            A26Device::Driving => " · mouse turns the wheel",
+            A26Device::Keypad => " · fixed keys: 1–9, 0, [ for *, ] for #",
+            A26Device::Nothing => " · nothing plugged in",
+            _ => "",
+        };
+        section.title.push_str(note);
     }
 
     fn port_pad_profile(
@@ -585,6 +729,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     &top_session::PAD_KEYS[..]
                 }
                 top_content::Family::MasterSystem => &top_session::SMS_PORT_KEYS[..],
+                top_content::Family::Atari2600 => &top_session::A2600_PORT_KEYS[..],
                 _ => &[],
             };
             for &key in keys {
@@ -595,10 +740,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     .get(game)
                     .is_some_and(|opts| opts.contains_key(key))
                 {
-                    let default = if layout == Layout::MasterSystem {
-                        "pad"
-                    } else {
-                        "3"
+                    let default = match layout {
+                        Layout::MasterSystem => "pad",
+                        Layout::Atari2600 => "joystick",
+                        _ => "3",
                     };
                     inherited.push(top_host_api::HostEvent {
                         at: None,
@@ -634,11 +779,16 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         } else {
             let config = &mut self.config.settings;
             let mut changed = config.game_bindings_mut(layout).remove(game).is_some();
-            if layout == Layout::MasterSystem
+            if matches!(layout, Layout::MasterSystem | Layout::Atari2600)
                 && let Some(options) = config.game_options.get_mut(game)
             {
-                for key in top_session::SMS_PORT_KEYS {
-                    changed |= options.remove(key).is_some();
+                let keys = if layout == Layout::MasterSystem {
+                    &top_session::SMS_PORT_KEYS
+                } else {
+                    &top_session::A2600_PORT_KEYS
+                };
+                for key in keys {
+                    changed |= options.remove(*key).is_some();
                 }
                 if options.is_empty() {
                     config.game_options.remove(game);

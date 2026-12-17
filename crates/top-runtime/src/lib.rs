@@ -86,6 +86,8 @@ pub enum Command {
     SetMasterVolume(MasterVolume),
     RewindHold(bool),
     Input(HostEvent),
+    /// Press or flip an Atari 2600 console switch from the next field cut.
+    Console(input::ConsoleAction),
     Save {
         label: String,
     },
@@ -271,6 +273,8 @@ pub struct Status {
     pub video_accuracy_label: Option<&'static str>,
     pub port_one_device: Option<u32>,
     pub port_two_device: Option<u32>,
+    /// The console switches of an Atari 2600 at the published cut.
+    pub console: Option<top_session::ConsoleSwitches>,
     pub cut: Time,
     pub paused: bool,
     /// A user save can be encoded at `cut`. False at a stop inside a field,

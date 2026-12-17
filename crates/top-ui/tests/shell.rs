@@ -1644,6 +1644,7 @@ fn the_board_chip_says_who_chose_the_board() {
             short: "SSF",
             full: "SSF mapper, no save",
             source,
+            console: None,
         };
         model.status.board = Some(&board);
         let name = format!("Board SSF · {label}");
@@ -3098,6 +3099,7 @@ fn scaled_sram_game_keeps_controls_and_status_on_single_rows() {
         short: "SRAM",
         full: "SRAM",
         source: BoardSource::Header,
+        console: None,
     };
     let mut model = running(&EMPTY);
     model.status.board = Some(&board);

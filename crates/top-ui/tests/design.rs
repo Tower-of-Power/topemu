@@ -21,9 +21,9 @@ use top_ui::{
     notice::{Answer, Message, ask},
     settings::{DataFolder, MasterVolumePage, PlaybackPage, SettingsModel, SettingsWindow},
     shell::{
-        AudioBand, AudioState, BoardReading, BoardSource, GameVideo, GuestCard, Launching,
-        RunningGame, SLOT_COUNT, SavedSlot, Shell, ShellCommand, ShellModel, ShellOutput,
-        ShellStatus, SpeedBand, SpeedReading,
+        AudioBand, AudioState, BoardReading, BoardSource, ConsoleReading, ConsoleSwitch, GameVideo,
+        GuestCard, Launching, RunningGame, SLOT_COUNT, SavedSlot, Shell, ShellCommand, ShellModel,
+        ShellOutput, ShellStatus, SpeedBand, SpeedReading,
     },
 };
 
@@ -326,6 +326,7 @@ const BOARD: BoardReading<'_> = BoardReading {
     short: "SRAM",
     full: "Sega linear board with 8 KiB of battery-backed SRAM",
     source: BoardSource::Header,
+    console: None,
 };
 
 fn running<'a>(slots: &'a [Option<SavedSlot<'a>>; SLOT_COUNT]) -> ShellModel<'a> {
@@ -1986,6 +1987,7 @@ fn mega_ld_library_and_open_tray_gallery() {
         short: "Mega LD",
         full: "Mega LD · LaserActive · Sega PAC",
         source: BoardSource::Explicit,
+        console: None,
     };
     model.status.board = Some(&board);
     let bar = gallery.settled(model);
@@ -2317,4 +2319,292 @@ fn music_macro_keyboard() {
             .numeric_value(),
         Some(5.)
     );
+}
+
+const ATARI_BOARD: BoardReading<'_> = BoardReading {
+    short: "F8",
+    full: "F8 — 8 KiB, two banks. Identified by the cartridge catalogue.",
+    source: BoardSource::CartridgeFiles,
+    console: Some(ConsoleReading::new(false, false, true, true, [true, false])),
+};
+
+/// A SECAM console: the TV Type switch is not wired to anything.
+const SECAM_BOARD: BoardReading<'_> = BoardReading {
+    short: "4K",
+    full: "4K — 4 KiB, no banking. Identified by the cartridge catalogue.",
+    source: BoardSource::CartridgeFiles,
+    console: Some(ConsoleReading::new(false, false, true, false, [true, true])),
+};
+
+fn atari<'a>(
+    slots: &'a [Option<SavedSlot<'a>>; SLOT_COUNT],
+    board: &'a BoardReading<'a>,
+) -> ShellModel<'a> {
+    let mut model = running(slots);
+    model.status.board = Some(board);
+    model
+}
+
+#[test]
+fn atari_2600_console_bar_shows_every_switch_as_the_machine_reads_it() {
+    let mut gallery = gallery();
+    let state = gallery.settled(atari(&EMPTY, &ATARI_BOARD));
+    state.node(Role::Toolbar, "Console switches");
+    for name in [
+        "Power",
+        "Game Reset",
+        "Select",
+        "TV Type Color",
+        "TV Type B&W",
+        "Left difficulty A",
+        "Left difficulty B",
+        "Right difficulty A",
+        "Right difficulty B",
+    ] {
+        assert!(
+            !state.node(Role::Button, name).1.is_disabled(),
+            "{name} should be available"
+        );
+    }
+    // The machine reads Color, left A and right B; the bar says the same.
+    for (name, on) in [
+        ("TV Type Color", true),
+        ("TV Type B&W", false),
+        ("Left difficulty A", true),
+        ("Left difficulty B", false),
+        ("Right difficulty A", false),
+        ("Right difficulty B", true),
+    ] {
+        let toggled = state.node(Role::Button, name).1.toggled();
+        assert_eq!(toggled == Some(Toggled::True), on, "{name}");
+    }
+    // The toolbar's reset is the power switch on this console.
+    state.node(Role::Button, "Power");
+    state.dump("atari-console-bar");
+}
+
+#[test]
+fn atari_2600_bar_buttons_send_console_commands() {
+    let mut gallery = gallery();
+    let model = atari(&EMPTY, &ATARI_BOARD);
+    let state = gallery.settled(model);
+    for (name, switch) in [
+        ("Game Reset", ConsoleSwitch::GameReset),
+        ("Select", ConsoleSwitch::Select),
+        ("TV Type B&W", ConsoleSwitch::Colour),
+        ("Left difficulty B", ConsoleSwitch::LeftDifficulty),
+        ("Right difficulty A", ConsoleSwitch::RightDifficulty),
+    ] {
+        let click = state.click(Role::Button, name);
+        let pressed = gallery.frame(model, [click], |_, _| {});
+        assert!(
+            pressed
+                .output
+                .commands
+                .contains(&ShellCommand::Console(switch)),
+            "{name}"
+        );
+    }
+    // A switch already in that position sends nothing.
+    let click = state.click(Role::Button, "TV Type Color");
+    let same = gallery.frame(model, [click], |_, _| {});
+    assert!(
+        !same
+            .output
+            .commands
+            .iter()
+            .any(|command| matches!(command, ShellCommand::Console(_)))
+    );
+}
+
+#[test]
+fn atari_2600_hotkeys_work_only_while_a_console_runs() {
+    let mut gallery = gallery();
+    let model = atari(&EMPTY, &ATARI_BOARD);
+    gallery.settled(model);
+    for (key, modifiers, switch) in [
+        (Key::F7, Modifiers::NONE, ConsoleSwitch::GameReset),
+        (Key::F8, Modifiers::NONE, ConsoleSwitch::Select),
+        (Key::F9, Modifiers::NONE, ConsoleSwitch::Colour),
+        (Key::F7, Modifiers::SHIFT, ConsoleSwitch::LeftDifficulty),
+        (Key::F8, Modifiers::SHIFT, ConsoleSwitch::RightDifficulty),
+    ] {
+        let events = [true, false].map(|pressed| UiEvent::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers,
+        });
+        let state = gallery.frame(model, events, |_, _| {});
+        assert!(
+            state
+                .output
+                .commands
+                .contains(&ShellCommand::Console(switch)),
+            "{key:?} with {modifiers:?}"
+        );
+    }
+    // A Mega Drive game ignores them.
+    let mut other = gallery.frame(running(&EMPTY), press(Key::F7), |_, _| {});
+    other
+        .output
+        .commands
+        .retain(|command| matches!(command, ShellCommand::Console(_)));
+    assert!(other.output.commands.is_empty());
+}
+
+#[test]
+fn atari_2600_secam_console_disables_the_tv_type_switch() {
+    let mut gallery = gallery();
+    let state = gallery.settled(atari(&EMPTY, &SECAM_BOARD));
+    for name in ["TV Type Color", "TV Type B&W"] {
+        assert!(state.node(Role::Button, name).1.is_disabled(), "{name}");
+    }
+    assert!(
+        !state
+            .node(Role::Button, "Left difficulty A")
+            .1
+            .is_disabled()
+    );
+    state.dump("atari-console-bar-secam");
+}
+
+#[test]
+fn atari_2600_cartridge_page_offers_schemes_and_says_which_one_runs() {
+    use top_ui::settings::CartridgePage;
+
+    let mut gallery = gallery();
+    let mut window = SettingsWindow::default();
+    let options = MdSettings::default();
+    let (global, per_game) = (BTreeMap::new(), BTreeMap::new());
+    let page = CartridgePage {
+        a2600_scheme: true,
+        choices: [
+            ("auto", "Auto"),
+            ("2K", "2K — 2 KiB, no banking"),
+            ("4K", "4K — 4 KiB, no banking"),
+            ("F8", "F8 — 8 KiB, two banks"),
+            ("F6", "F6 — 16 KiB, four banks"),
+            ("F4", "F4 — 32 KiB, eight banks"),
+        ]
+        .map(|(key, label)| (key.to_owned(), label.to_owned()))
+        .to_vec(),
+        selected: "auto".into(),
+        in_use: "F8 — 8 KiB, two banks. Identified by the cartridge catalogue.".into(),
+        ..CartridgePage::default()
+    };
+    let model = SettingsModel {
+        options: &options,
+        global: &global,
+        per_game: &per_game,
+        running_game: None,
+        integrity_mode: false,
+        cartridge: Some(&page),
+        folders: None,
+        library: None,
+        bios: None,
+        controls: None,
+        hotkeys: None,
+        playback: None,
+        master_volume: None,
+        save_diagnostic_logs: None,
+        enhanced_psg_running: None,
+    };
+    let mut draw = |gallery: &mut Gallery| {
+        gallery.see().page([], |ui| {
+            let opener = ui.button("Open");
+            if !window.is_open() {
+                window.open_cartridge(&opener, "pitfall".into(), "Pitfall!".into());
+            }
+            window.show(ui, &model);
+        })
+    };
+    draw(&mut gallery);
+    let state = draw(&mut gallery);
+    assert!(state.find(Role::ComboBox, "Cartridge scheme").is_some());
+    assert!(state.find(Role::ComboBox, "Cartridge board").is_none());
+    state.node(
+        Role::Label,
+        "F8 — 8 KiB, two banks. Identified by the cartridge catalogue.",
+    );
+    state.dump("atari-cartridge-scheme");
+}
+
+#[test]
+fn atari_2600_settings_page_lists_the_console_rows() {
+    use top_host_api::{OptionCategory, OptionDef, OptionSet};
+
+    struct Rows(Vec<OptionCategory>, Vec<OptionDef>);
+    impl OptionSet for Rows {
+        fn categories(&self) -> &[OptionCategory] {
+            &self.0
+        }
+        fn schema(&self) -> &[OptionDef] {
+            &self.1
+        }
+        fn value(&self, key: &str) -> Option<&str> {
+            self.1
+                .iter()
+                .find(|row| row.key == key)
+                .map(|row| row.default.as_str())
+        }
+    }
+    let (categories, rows) = top_session::a2600_option_schema(true);
+    let options = Rows(categories, rows);
+    let (global, per_game) = (BTreeMap::new(), BTreeMap::new());
+    let mut gallery = gallery();
+    let mut window = SettingsWindow::default();
+    let model = SettingsModel {
+        options: &options,
+        global: &global,
+        per_game: &per_game,
+        running_game: None,
+        integrity_mode: false,
+        cartridge: None,
+        folders: None,
+        library: None,
+        bios: None,
+        controls: None,
+        hotkeys: None,
+        playback: None,
+        master_volume: None,
+        save_diagnostic_logs: None,
+        enhanced_psg_running: None,
+    };
+    let mut draw = |gallery: &mut Gallery, events: Vec<UiEvent>| {
+        gallery.see().page(events, |ui| {
+            let opener = ui.button("Open");
+            if !window.is_open() {
+                window.open_game(&opener, "pitfall".into(), "Pitfall!".into());
+            }
+            window.show(ui, &model);
+        })
+    };
+    draw(&mut gallery, vec![]);
+    let state = draw(&mut gallery, vec![]);
+    // The console page is the first page that has rows of its own.
+    let page = state
+        .find(Role::Button, "Atari 2600 Console")
+        .map(|(id, _)| id);
+    let page = page.expect("the Atari 2600 Console page");
+    let click = UiEvent::Accessibility(ActionRequest {
+        action: Action::Click,
+        target_node: page,
+        target_tree: TreeId::ROOT,
+        data: None,
+    });
+    draw(&mut gallery, vec![click]);
+    let state = draw(&mut gallery, vec![]);
+    for label in ["TV standard", "TV Type switch", "Power-on cartridge state"] {
+        assert!(
+            state
+                .tree
+                .nodes
+                .iter()
+                .any(|(_, node)| node.label() == Some(label) || node.value() == Some(label)),
+            "{label}"
+        );
+    }
+    state.dump("atari-console-settings");
 }
