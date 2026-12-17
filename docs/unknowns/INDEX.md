@@ -508,6 +508,7 @@ U-2400..U-2479 are reserved for M-NG, the Neo Geo AES / MVS cartridge (epic M-NG
 | [U-1457](U-1457-visible-window-autodetect-algorithm.md) | a2600 | Visible window | Decided by ADR-0020 — three-field lock, one-line tolerance and eight-field hysteresis. | medium — window jumping/cropping on every title |
 | [U-1458](U-1458-model-electrical-differences.md) | a2600 | Console models | Did four-switch/Jr. consolidation change anything electrically observable at the jacks? | low — would make model a machine config |
 | [U-1459](U-1459-a2600-cart-cv-image-padding.md) | a2600 | CV cartridge | CV images with non-power-of-two lengths: tile at original length or pad before mirroring? | low — catalogued CV images are 2048 or 4096 bytes |
+| [U-2415](U-2415-neogeo-fixture-register-assumptions.md) | neogeo | Synthetic cartridge | Do the register addresses, Z80 ports and header layout the synthetic cartridge assumes match a Neo Geo cartridge system? | low — fixture only, until the oracle runs it |
 
 ## Reading notes
 
