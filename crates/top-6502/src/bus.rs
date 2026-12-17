@@ -195,7 +195,10 @@ impl<P: Profile> Cpu<P> {
     /// # Errors
     /// The request must be pending and the supplied edges must be valid.
     pub fn grant(&mut self, id: u64, at: u64, timing: Timing) -> Result<(), BusError> {
-        self.pending(id)?;
+        // As `pending`, without rebuilding the proposal that is not read.
+        if !self.offers(id) {
+            return Err(BusError::WrongRequest);
+        }
         if !timing.valid(at) {
             return Err(BusError::InvalidTiming);
         }
