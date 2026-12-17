@@ -8,8 +8,10 @@ and display changes during a draw?
 **Why it matters.** A lost command can stall boot or expose an incomplete
 frame. ORDBG also records what the host actually placed on the bus.
 
-**Evidence.** The [ORFX kit 14 contract](../specs/pro-orfx.md) and
-[CartFX-HUR contract](../specs/pro-cartfx-hur.md) document the reference
+**Evidence.** The ORFX kit 14 contract
+([`orfx.rs`](../../crates/top-core/src/x32/pro/orfx.rs)) and the CartFX-HUR
+contract ([`cartfx.rs`](../../crates/top-core/src/x32/pro/cartfx.rs)) module
+headers document the reference
 fork, timing estimates and related RTL with line references. Treat both
 as single-source. The HUR v4 status fields differ from the reference at
 higher counter indices. Neither model establishes the console timing.

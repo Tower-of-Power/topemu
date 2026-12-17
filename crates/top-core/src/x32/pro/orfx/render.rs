@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! ORFX kit 14. See the rendering and timing sections of the parent spec.
+//! ORFX kit 14. See the compositing and timing sections of the parent module header.
 
 use alloc::{vec, vec::Vec};
 

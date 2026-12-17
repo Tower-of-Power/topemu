@@ -200,6 +200,9 @@
 //! - [U-0823] — EDIO full-card replies, position and partial writes
 //!   (see [`edio`]).
 //! - [U-0820] — Physical PCB behaviour (see `crate::x32cd::ram_cart`).
+//! - [U-0965] — ORFX and CartFX-HUR bus arbitration and timing (see
+//!   [`orfx`] and [`cartfx`]).
+//! - [U-0966] — EDCD launcher red screen after startup in 32X CD Mode 1.
 //!
 //! # References
 //!
@@ -219,6 +222,8 @@
 //! [U-0821]: archived source
 //! [U-0822]: archived source
 //! [U-0823]: archived source
+//! [U-0965]: archived source
+//! [U-0966]: archived source
 
 mod cartfx;
 mod edio;
@@ -266,7 +271,7 @@ impl FpgaModel {
             0xb9, 0x7c, 0x69, 0xdd, 0xa9, 0x7f, 0xd9, 0x05, 0x12, 0x9e, 0x92, 0x97, 0x8d, 0xaa,
             0x58, 0x8e, 0x20, 0xfe, 0xca, 0x56,
         ];
-        // Board images only, never ROM identities. See docs/specs/pro-*.md.
+        // Board images only, never ROM identities. See the `orfx` and `cartfx` headers.
         const ORFX: [u8; 20] = [
             0xa5, 0x20, 0xef, 0x38, 0x14, 0x5f, 0xfb, 0xc5, 0x2, 0x7c, 0x66, 0x11, 0x69, 0xaa, 0x9,
             0x7b, 0x62, 0x19, 0x41, 0xb5,
@@ -959,7 +964,7 @@ mod tests {
         }
     }
 
-    // Single-source protocol examples, docs/specs/pro-{orfx,cartfx-hur}.md.
+    // Single-source protocol examples from the `orfx` and `cartfx` headers.
     #[test]
     fn graphics_use_logical_word_reads_and_leave_the_mapper_intact() {
         let make = |fpga| {

@@ -226,7 +226,7 @@ mod tests {
     use super::*;
     use alloc::vec;
 
-    // Single-source layer contract, docs/specs/pro-cartfx-hur.md.
+    // Single-source layer contract from the parent module header.
     #[test]
     fn tile_flip_shade_break_mask_blend_and_foreground_order() {
         let mut scene = Scene {

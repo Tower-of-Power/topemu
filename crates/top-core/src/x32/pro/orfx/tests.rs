@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Single-source test vectors and arithmetic predictions from the kit 14 spec.
+//! Single-source test vectors and arithmetic predictions from the kit 14 module header.
 
 use super::{Board, ENABLE};
 use crate::x32::pro::IDENTITY_MAP;
