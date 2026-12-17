@@ -125,7 +125,7 @@ fn paired_reset_to_hello_across_grants_and_cuts() {
     assert_eq!(straight.ngp_peek(0x4000), 0xa5);
     assert_eq!(straight.ngp_registers().index[3], 0x6c00);
     let expected = hash(&mut straight);
-    assert_eq!(expected, 0x4f4d_cbf3_34ea_cad8);
+    assert_eq!(expected, 0x9640_43a4_2be2_7ed9);
     std::println!(
         "pending={} pass={} hash={expected:016x}",
         writes[0].at.edge,
@@ -259,6 +259,7 @@ fn poke(s: &mut System<Ngp>, a: u32, v: u8) {
     MainPort {
         exec: &mut exec,
         board: &mut m.board,
+        rtc: &mut m.rtc,
         privileged: false,
         prior: m.mcu,
         mcu: &mut m.mcu,
@@ -359,6 +360,10 @@ fn z80_mailbox_timer_ack_and_nmi() {
 }
 
 fn dma_setup() -> System<Ngp> {
+    dma_from(0x4000)
+}
+
+fn dma_from(source: u32) -> System<Ngp> {
     use top_tlcs900::{Dma, Registers};
     let mut s = fixture(Model::Ngp);
     let mut regs = Registers {
@@ -367,7 +372,7 @@ fn dma_setup() -> System<Ngp> {
         ..Registers::COLD
     };
     regs.dma[0] = Dma {
-        source: 0x4000,
+        source,
         destination: 0x7000,
         count: 1,
         mode: 0,
@@ -482,4 +487,251 @@ fn terminal_line_wrap_and_vblank_obey_exclusive_cuts() {
     assert_eq!(resumed.ngp_peek(0x8006), 152);
     run(&mut resumed, Grid::FIELD + Grid::LINE + 1);
     assert_eq!(resumed.ngp_peek(0x8009), 0);
+}
+
+// SYS §11 World rows, no cart, virgin RAM. Hold Power from field 90
+// through 119. A shorter press can return to the initial wait (U-1329).
+// NGP_BIOS_DIR selects the two raw images. The default suite needs neither.
+#[test]
+fn stock_video() {
+    let Some(dir) = std::env::var_os("NGP_BIOS_DIR") else {
+        return;
+    };
+    for (model, name, sha1, expected) in [
+        (
+            Model::Ngp,
+            "ngp.bin",
+            "470781ddb614d4eca11e5a3d8a97be0e04314af6",
+            0x6629_0852_5d3a_75b0,
+        ),
+        (
+            Model::Ngpc,
+            "ngpc.bin",
+            "edc13192054a59be49c6d55f83b70e2510968e86",
+            0x70fe_8e74_3a27_cbdb,
+        ),
+    ] {
+        let bios = std::fs::read(std::path::Path::new(&dir).join(name)).unwrap();
+        assert_eq!(bios.len(), BIOS_LEN);
+        assert_eq!(alloc::format!("{:x}", sha1::Sha1::digest(&bios)), sha1);
+        let boot = || {
+            let mut s =
+                System::ngp_bios(model, bios.clone().into(), rtc::FIXED, NonZeroU64::MIN).unwrap();
+            let cs = s.machine.sys.board.selects;
+            assert_eq!((cs.select(0x20_0000), cs.select(0x80_0000)), (2, 2));
+            s.submit_ngp(Time::ngp(90 * Grid::FIELD), Input::Power(true))
+                .unwrap();
+            s.submit_ngp(Time::ngp(120 * Grid::FIELD), Input::Power(false))
+                .unwrap();
+            s
+        };
+        let mut s = boot();
+        run(&mut s, 90 * Grid::FIELD);
+        let cs = s.machine.sys.board.selects;
+        assert_eq!((cs.select(0x20_0000), cs.select(0x80_0000)), (0, 1));
+        assert!(s.machine.sys.cpu.halted());
+        assert_eq!(s.ngp_peek(0xb3), 4);
+
+        let mut trace = Inspect::trace(Trace::default(), TableKind::Exact);
+        let target = Time::ngp(121 * Grid::FIELD);
+        assert_eq!(
+            s.run_until(&mut trace, target, &mut s.slot()),
+            RunOutcome::Reached(target)
+        );
+        // Require an actual post-wake battery read followed by LCD setup.
+        let effects = &trace.obs.0;
+        let battery = effects
+            .iter()
+            .position(|e| e.class == Class::Sample && e.addr == 0x61 && e.sampled == 255)
+            .expect("AN0 high byte");
+        let writes = effects[battery + 1..]
+            .iter()
+            .filter(|e| e.class == Class::Change);
+        // Video §1 specifies the reset key only for K1GE.
+        assert!(
+            writes
+                .clone()
+                .any(|e| e.addr == 0x87e0 && (model == Model::Ngpc || e.written == 0x52))
+        );
+
+        assert_eq!(s.ngp_peek(0xb6), 5, "BIOS wake marker");
+        assert!(
+            writes
+                .filter(|e| (0x9000..0xc000).contains(&e.addr))
+                .count()
+                >= 4096,
+            "{model:?} VRAM initialization"
+        );
+        let mut straight = boot();
+        run(&mut straight, target.edge);
+        assert_eq!(hash(&mut s), hash(&mut straight));
+        assert_eq!(hash(&mut s), expected, "{model:?}");
+        std::println!("{model:?} {sha1} {expected:016x}");
+    }
+}
+
+// A real TLCS read has no effects until the granted beat ends. Exercise a
+// split and a fresh restore on that boundary, including a coincident ADC IRQ.
+#[test]
+fn adc_read_clears_only_at_commit() {
+    fn setup() -> System<Ngp> {
+        let mut s = fixture(Model::Ngp);
+        let m = &mut s.machine.sys;
+        // LD A,($61) then JR to self (srcB.20).
+        assert!(m.memory.work.write(0x100, &[0xc0, 0x61, 0x21, 0x68, 0xfe]));
+        m.cpu = Cpu::new(top_tlcs900::Registers {
+            pc: 0x4100,
+            ..top_tlcs900::Registers::COLD
+        });
+        s
+    }
+    let mut probe = setup();
+    let mut trace = Inspect::trace(Trace::default(), TableKind::Exact);
+    let target = Time::ngp(2048);
+    assert_eq!(
+        probe.run_until(&mut trace, target, &mut probe.slot()),
+        RunOutcome::Reached(target)
+    );
+    let end = trace
+        .obs
+        .0
+        .iter()
+        .find(|e| e.addr == 0x61 && e.class == Class::Sample)
+        .unwrap()
+        .at
+        .edge;
+    for done in [end - 1, end, end + 1] {
+        let mut s = setup();
+        run(&mut s, done - 320 + 1);
+        poke(&mut s, 0x6d, 4);
+        run(&mut s, end);
+        let high = s.ngp_peek(0x61);
+        assert_eq!(high, if done < end { 255 } else { 0 });
+        assert_eq!(s.machine.sys.mcu.pending(Source::Ad), done < end);
+        let mut resumed = restore(&s);
+        run(&mut s, end + 2);
+        run(&mut resumed, end + 1);
+        assert!(!resumed.machine.sys.mcu.pending(Source::Ad));
+        run(&mut resumed, end + 2);
+        assert_eq!(s.machine.sys.mcu.pending(Source::Ad), done > end);
+        assert_eq!(s.ngp_peek(0x6d), if done > end { 128 } else { 0 });
+        assert_eq!(hash(&mut s), hash(&mut resumed));
+    }
+}
+
+#[test]
+fn power_release_obeys_iimc_and_closed_gate_tracks_level() {
+    for both in [false, true] {
+        let mut s = fixture(Model::Ngpc);
+        poke(&mut s, 0xb3, 4);
+        poke(&mut s, 0x7b, u8::from(both));
+        for (tick, down) in [
+            (1, true),
+            (2, true),
+            (3, false),
+            (4, true),
+            (5, false),
+            (6, true),
+        ] {
+            s.submit_ngp(Time::ngp(tick), Input::Power(down)).unwrap();
+        }
+        run(&mut s, 2);
+        assert_eq!(s.machine.sys.mcu.sample().vector, 0x20);
+        s.machine.sys.mcu.clear(Source::Nmi);
+        let mut s = restore(&s);
+        run(&mut s, 3);
+        assert!(!s.machine.sys.mcu.pending(Source::Nmi));
+        run(&mut s, 4);
+        assert_eq!(s.machine.sys.mcu.pending(Source::Nmi), both);
+        run(&mut s, 5);
+        s.machine.sys.mcu.clear(Source::Nmi);
+        poke(&mut s, 0xb3, 0);
+        run(&mut s, 6);
+        assert!(!s.machine.sys.mcu.pending(Source::Nmi));
+        poke(&mut s, 0xb3, 4);
+        run(&mut s, 7);
+        assert!(s.machine.sys.mcu.pending(Source::Nmi));
+    }
+}
+
+// Single-source divider gate (U-1321). The MCU sleeps, but the live
+// calendar keeps its phase across run-bit changes and a positional restore.
+#[test]
+fn rtc_live_bcd_through_stop_and_year_carry() {
+    let mut s = fixture(Model::Ngp);
+    poke(&mut s, 0x6e, 4);
+    poke(&mut s, 0x6f, 0xb1);
+    s.machine.sys.cpu = Cpu::queued(top_tlcs900::Registers::COLD, &[5, 0, 0, 0]).unwrap();
+    for (a, v) in (0x90..=0x97).zip([0xe0, 0x99, 0x12, 0x31, 0x23, 0x59, 0x59, 0x36]) {
+        poke(&mut s, a, v);
+    }
+    let second = Grid::TICKS_PER_SECOND;
+    run(&mut s, second + 375);
+    assert!(s.machine.sys.cpu.halted());
+    assert_eq!(s.ngp_peek(0x96), 0x59);
+    poke(&mut s, 0x90, 0xe1);
+    run(&mut s, 2 * second);
+    assert_eq!(s.ngp_peek(0x91), 0x99);
+    let mut resumed = restore(&s);
+    run(&mut s, 2 * second + 1);
+    run(&mut resumed, 2 * second + 1);
+    assert_eq!(hash(&mut s), hash(&mut resumed));
+    assert_eq!(
+        (0x90..=0x97).map(|a| s.ngp_peek(a)).collect::<Vec<_>>(),
+        [0xe1, 0, 1, 1, 0, 0, 0, 0]
+    );
+}
+
+#[test]
+fn rtc_seed_is_validated_and_binds_state_identity() {
+    let boot = |calendar| {
+        System::ngp_bios(
+            Model::Ngp,
+            vec![0; BIOS_LEN].into(),
+            calendar,
+            NonZeroU64::MIN,
+        )
+    };
+    let leap = [0x12, 2, 0x29, 0x23, 0x59, 0x59, 3];
+    for (field, invalid) in [
+        (0, 0x1a),
+        (1, 0x13),
+        (2, 0x30),
+        (3, 0x24),
+        (4, 0x60),
+        (5, 0x5c),
+        (6, 0x13),
+    ] {
+        let mut bad = leap;
+        bad[field] = invalid;
+        assert!(matches!(boot(bad), Err(StateError::Layout)));
+    }
+    let mut s = boot(leap).unwrap();
+    let other = boot(rtc::FIXED).unwrap();
+    assert_eq!(
+        s.load_ngp_positional(&snapshot(&other), &mut s.state_scratch()),
+        Err(StateError::Identity)
+    );
+    s.machine.sys.rtc.second();
+    assert_eq!(
+        (s.ngp_peek(0x92), s.ngp_peek(0x93), s.ngp_peek(0x97)),
+        (3, 1, 4)
+    );
+}
+
+#[test]
+fn dma_serial_read_acknowledges_at_the_strobe() {
+    let mut s = dma_from(0x50);
+    s.machine.sys.mcu.request(Source::Rx0);
+    run(&mut s, 10);
+    let read = s.machine.sys.mcu.dma_deadline().unwrap() + 8;
+    run(&mut s, read);
+    assert_eq!(s.ngp_peek(0x50), 0);
+    assert!(s.machine.sys.mcu.pending(Source::Rx0));
+    let mut resumed = restore(&s);
+    run(&mut resumed, read + 1);
+    assert!(!resumed.machine.sys.mcu.pending(Source::Rx0));
+    resumed.machine.sys.mcu.request(Source::Rx0);
+    run(&mut resumed, read + 32);
+    assert!(resumed.machine.sys.mcu.pending(Source::Rx0));
 }

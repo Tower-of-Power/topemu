@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! SYS §§1–5, 12. One main-bus receipt serves the TLCS and its DMA substitute.
-use super::{CAPACITY, Config, Exec, Execution, Grid, Input, Mcu, Resource, Source, Z80};
+use super::{CAPACITY, Config, Exec, Execution, Grid, Input, Mcu, Resource, Rtc, Source, Z80};
 use top_bus::{Apply, Class, CycleStatus, Reservation, SourceId, Transaction};
 use top_state::{MemBlock, MemClass, MemId, Pod};
 use top_time::Time;
@@ -256,10 +256,11 @@ impl Board {
             psg: false,
         }
     }
-    pub(super) fn read(&self, c: &Config, m: &Memory, mcu: &Mcu, a: u32) -> u8 {
+    pub(super) fn read(&self, c: &Config, m: &Memory, mcu: &Mcu, rtc: &Rtc, a: u32) -> u8 {
         match a {
             0x3c..=0x3f | 0x5c..=0x5f => self.selects.base_mask[Selects::index(a.to_le_bytes()[0])],
             0..=0x80 => mcu.read(a.to_le_bytes()[0]),
+            0x90..=0x97 => rtc.read(a.to_le_bytes()[0]),
             0xb0 => self.pad,
             0xb1 => 6 | u8::from(!self.power),
             0xb2..=0xb7 => self.io[a as usize - 0xb2],
@@ -285,12 +286,19 @@ impl Board {
             }
         }
     }
-    pub(super) fn sample_main(&self, c: &Config, m: &Memory, mcu: &Mcu, at: u64) -> Data {
+    pub(super) fn sample_main(
+        &self,
+        c: &Config,
+        m: &Memory,
+        mcu: &Mcu,
+        rtc: &Rtc,
+        at: u64,
+    ) -> Data {
         let mut data = Data::default();
         if let Some(Beat { req, .. }) = self.beat.filter(|b| b.end == at && !b.req.write) {
             for i in 0..req.bytes {
                 data.value |=
-                    u16::from(self.read(c, m, mcu, (req.address + u32::from(i)) & 0xff_ffff))
+                    u16::from(self.read(c, m, mcu, rtc, (req.address + u32::from(i)) & 0xff_ffff))
                         << (8 * i);
             }
         }
@@ -303,6 +311,7 @@ pub(super) struct MainPort<'a, 'e, X: Exec> {
     pub board: &'a mut Board,
     pub memory: &'a mut Memory,
     pub mcu: &'a mut Mcu,
+    pub rtc: &'a mut Rtc,
     pub privileged: bool,
     pub prior: Mcu,
     pub data: Data,
@@ -315,6 +324,7 @@ impl<X: Exec> MainPort<'_, '_, X> {
         match a {
             0x3c..=0x3f | 0x5c..=0x5f | 0x68..=0x6c => b.selects.write(a.to_le_bytes()[0], v),
             0..=0x80 => self.mcu.write(a.to_le_bytes()[0], v),
+            0x90..=0x97 => self.rtc.write(a.to_le_bytes()[0], v),
             0xa0..=0xa3 => b.audio[a as usize - 0xa0] = v,
             0xb2 => b.io[0] = v & 1,
             0xb3 => b.io[1] = v & 4,
@@ -347,13 +357,12 @@ impl<X: Exec> MainPort<'_, '_, X> {
         }
     }
     fn commit(&mut self, r: Request, end: u64) {
-        if r.write {
-            for i in 0..r.bytes {
-                self.write(
-                    (r.address + u32::from(i)) & 0xff_ffff,
-                    r.value.to_le_bytes()[usize::from(i)],
-                    end,
-                );
+        for i in 0..r.bytes {
+            let addr = (r.address + u32::from(i)) & 0xff_ffff;
+            if r.write {
+                self.write(addr, r.value.to_le_bytes()[usize::from(i)], end);
+            } else if let Ok(reg) = u8::try_from(addr) {
+                self.mcu.commit_read(reg);
             }
         }
         self.board.beat = None;
