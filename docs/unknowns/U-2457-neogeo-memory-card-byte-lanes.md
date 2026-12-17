@@ -3,7 +3,7 @@
 
 - System — `neogeo`
 - Impact — low
-- Source keys and contract — S-NG-MVS `crates/top-core/src/neogeo/card.rs` quirks 1–3, issue #845, M-NG plan
+- Source keys and contract — S-NG-MVS `crates/top-neogeo/src/card.rs` quirks 1–3, issue #845, M-NG plan
 
 ## Question
 
