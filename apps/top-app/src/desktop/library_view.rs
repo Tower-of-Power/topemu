@@ -701,21 +701,22 @@ mod tests {
     fn library_preferences_survive_reopening_the_file() {
         let root = Scratch::new("library-view");
         let path = root.0.join("config.toml");
-        let source = "# library\nfuture = 7\n[library_view]\nother = ['future'] # keep\n";
+        let source = "# library\nfuture = 7\n[library_view]\nother = ['future'] # keep\ncode_visible = true\nyear_visible = true\npublisher_visible = true\nsort = '-publisher'\n";
         std::fs::write(&path, source).unwrap();
         let mut file = ConfigFile::open(path.clone()).unwrap();
         let old = load(&file.settings);
         assert_eq!(old.mode, ViewMode::Table);
+        assert_eq!(old.all_sort.column, Column::Title);
         let mut view = old;
         view.mode = ViewMode::List;
-        view.toggle(Column::Publisher);
+        view.toggle(Column::Region);
         view.toolbar = false;
         view.systems_open = false;
         view.system = System::GameGear;
         view.performance = true;
-        view.columns[Column::Code as usize].width = 210;
+        view.columns[Column::Title as usize].width = 210;
         view.all_sort = Sort {
-            column: Column::Publisher,
+            column: Column::Region,
             descending: true,
         };
         store(&mut file.settings, old, view);

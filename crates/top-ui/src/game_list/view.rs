@@ -81,24 +81,18 @@ impl TileSize {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Column {
     System,
-    Code,
     Title,
     HeaderName,
-    Publisher,
-    Year,
     Size,
     Region,
     Compatibility,
     LastPlayed,
 }
 impl Column {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 7] = [
         Self::System,
-        Self::Code,
         Self::Title,
         Self::HeaderName,
-        Self::Publisher,
-        Self::Year,
         Self::Size,
         Self::Region,
         Self::Compatibility,
@@ -109,11 +103,8 @@ impl Column {
     pub const fn key(self) -> &'static str {
         match self {
             Self::System => "system",
-            Self::Code => "code",
             Self::Title => "title",
             Self::HeaderName => "header_name",
-            Self::Publisher => "publisher",
-            Self::Year => "year",
             Self::Size => "size",
             Self::Region => "region",
             Self::Compatibility => "compatibility",
@@ -124,11 +115,8 @@ impl Column {
     pub(super) const fn label(self) -> &'static str {
         match self {
             Self::System => "System",
-            Self::Code => "Code",
             Self::Title => "Title",
             Self::HeaderName => "Header name",
-            Self::Publisher => "Publisher",
-            Self::Year => "Year",
             Self::Size => "Size",
             Self::Region => "Region",
             Self::Compatibility => "Compatibility",
@@ -177,7 +165,7 @@ pub struct LibraryView {
 
 impl Default for LibraryView {
     fn default() -> Self {
-        let widths = [98, 100, 235, 235, 116, 64, 86, 108, 120, 110];
+        let widths = [98, 340, 235, 86, 108, 120, 110];
         Self {
             mode: ViewMode::Table,
             tile: TileSize::Medium,

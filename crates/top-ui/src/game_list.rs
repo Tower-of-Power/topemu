@@ -156,12 +156,6 @@ impl Sort {
         let cmp = match self.column {
             Column::Title => self.values(Some(&a.title), Some(&b.title)),
             Column::HeaderName => self.values(a.header_name.as_ref(), b.header_name.as_ref()),
-            Column::Code => self.values(a.game.details.code.as_ref(), b.game.details.code.as_ref()),
-            Column::Publisher => self.values(
-                a.game.details.publisher.as_ref(),
-                b.game.details.publisher.as_ref(),
-            ),
-            Column::Year => self.values(a.game.details.year, b.game.details.year),
             Column::Compatibility => self.values(
                 a.compatibility(results).and_then(Compat::level),
                 b.compatibility(results).and_then(Compat::level),
@@ -327,6 +321,9 @@ pub struct GameList {
     cover_height: u16,
     lookahead: std::ops::Range<usize>,
     empty_widget: Option<egui::Id>,
+    /// The filter's type-to-search target, laid out with the toolbar and
+    /// registered once the list has taken this pass's focus changes.
+    type_ahead: Option<crate::bridge::TypeAhead>,
     table_headers: [Option<egui::Id>; Column::ALL.len()],
     sort_trigger: Option<egui::Id>,
     grid_columns: Option<usize>,
@@ -1132,10 +1129,11 @@ impl GameList {
         }
 
         let switch = ui.make_persistent_id("library view switch");
-        if keyboard && !egui::Popup::is_any_open(ui.ctx()) {
+        let shortcuts = keyboard && !egui::Popup::is_any_open(ui.ctx());
+        if shortcuts {
             self.view_shortcut(ui, switch);
         }
-        let refresh = self.draw_toolbar(ui, filter_id, switch);
+        let refresh = self.draw_toolbar(ui, filter_id, switch, shortcuts);
         let (removed, enter_collection) = self.filter.facets.chips(ui);
         if removed {
             self.changed = true;
@@ -1166,6 +1164,14 @@ impl GameList {
             }
             ViewMode::Grid | ViewMode::List => self.draw_rows(ui, sidebar_id, details_id),
         };
+        // After the rows: a row that took the focus in this pass already
+        // waits, so the frame that focuses it starts the device's text input
+        // and the next key's text is not lost.
+        if let Some(target) = self.type_ahead.take()
+            && (target.started || self.list_waits(ui))
+        {
+            target.register(ui.ctx());
+        }
         command.or(refresh)
     }
 
@@ -1363,12 +1369,36 @@ impl GameList {
         }
     }
 
+    /// The list, its empty view or nothing holds the keyboard focus: typing
+    /// would go nowhere else.
+    fn list_waits(&self, ui: &Ui) -> bool {
+        self.focus.has_focus(ui)
+            || ui.memory(|m| {
+                m.focused().is_none() || self.empty_widget.is_some_and(|id| m.has_focus(id))
+            })
+    }
+
+    fn typing(ui: &Ui) -> bool {
+        ui.input(|input| {
+            input.focused
+                && input.events.iter().any(|event| match event {
+                    egui::Event::Text(text)
+                    | egui::Event::Paste(text)
+                    | egui::Event::Ime(
+                        egui::ImeEvent::Commit(text) | egui::ImeEvent::Preedit { text, .. },
+                    ) => text.chars().any(|c| !c.is_control() && !c.is_whitespace()),
+                    _ => false,
+                })
+        })
+    }
+
     /// The library controls: filter, view, game count and Refresh.
     fn draw_toolbar(
         &mut self,
         ui: &mut Ui,
         filter_id: egui::Id,
         switch: egui::Id,
+        type_ahead: bool,
     ) -> Option<GameListCommand> {
         let refresh_id = ui.make_persistent_id("library refresh");
         let facets_id = ui.make_persistent_id("library filters");
@@ -1387,6 +1417,11 @@ impl GameList {
                     |ui| ui.label("Filter"),
                 )
                 .inner;
+            // Leave the original events for TextEdit, including IME preedit.
+            let started = type_ahead && self.list_waits(ui) && Self::typing(ui);
+            if started {
+                ui.memory_mut(|m| m.request_focus(filter_id));
+            }
             let show_hint =
                 self.filter.text.is_empty() && !ui.memory(|memory| memory.has_focus(filter_id));
             let mut field = TextEdit::singleline(&mut self.filter.text)
@@ -1397,7 +1432,21 @@ impl GameList {
             if show_hint {
                 field = field.hint_text("Title, system or region");
             }
-            if ui.add(field).labelled_by(label.id).changed() {
+            let response = ui.add(field).labelled_by(label.id);
+            // Registered only while the list waits (see `draw`): a sidebar
+            // or header button with the focus must not hold the device's
+            // text input open.
+            self.type_ahead = type_ahead.then(|| {
+                let mut caret = response.rect;
+                caret.set_width(1.);
+                crate::bridge::TypeAhead {
+                    field: filter_id,
+                    caret,
+                    started,
+                    layer: ui.layer_id(),
+                }
+            });
+            if response.changed() {
                 self.changed = true;
                 ui.ctx().request_repaint();
             }
@@ -2254,7 +2303,6 @@ fn paint_cells(
     } else {
         (DARK.text, DARK.muted)
     };
-    let year = game.details.year.map(|v| v.to_string());
     let mut x = rect.left();
     for (column, cell) in view.visible() {
         let left = x;
@@ -2312,9 +2360,6 @@ fn paint_cells(
         }
         let (value, color, font) = match column {
             Column::Title => (Some(game.title.as_str()), title, text::MD),
-            Column::Code => (game.details.code.as_deref(), meta, text::BASE),
-            Column::Publisher => (game.details.publisher.as_deref(), meta, text::BASE),
-            Column::Year => (year.as_deref(), meta, text::BASE),
             Column::Size => (size, meta, text::BASE),
             Column::LastPlayed => (
                 game.last_played.as_ref().map(|d| d.label.as_str()),
