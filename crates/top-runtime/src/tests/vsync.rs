@@ -583,8 +583,11 @@ fn a_variable_length_session_stays_on_the_timer_when_the_window_never_qualifies(
         begin(&rig, field + 1);
         assert_eq!(rig.runtime.status().pacing, PacingMode::Timer, "{field}");
     }
-    // The timer paces the actual edges: no slip, steady speed.
+    // The timer paces the actual edges with no slip. The meter samples when
+    // a field ends, before the wait for its deadline: 40 fields of guest time
+    // over 39 field periods plus the last field's emulation cost.
     let status = rig.runtime.status();
     assert_eq!(status.slips, 0);
-    assert!((status.speed - 1.0).abs() < 0.000_001, "{status:?}");
+    let expected = (40.0 / 60.0) / (39.0 / 60.0 + EMULATE.as_secs_f64());
+    assert!((status.speed - expected).abs() < 0.000_001, "{status:?}");
 }
