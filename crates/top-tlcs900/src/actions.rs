@@ -81,6 +81,13 @@ impl Registers {
             Operand::Reg | Operand::Short | Operand::A | Operand::Wa => {
                 self.read(i.reg(o), i.form.width)
             }
+            // Even short codes multiply the named byte, then store into
+            // the enclosing word just like odd codes (§6.4, U-1305).
+            Operand::Wide | Operand::Pair
+                if i.form.width == 1 && matches!(i.form.act, Act::Mul | Act::Muls) =>
+            {
+                self.read(i.reg(o), 1)
+            }
             Operand::Wide | Operand::Pair => self.read(i.reg(o), 2 * i.form.width),
             Operand::Mem
             | Operand::Direct
@@ -292,12 +299,14 @@ impl Registers {
         x
     }
     fn bit_op(&mut self, d: &mut Decode, i: Instruction<'_>, index: u32, x: u32) {
-        let bit = 1 << (index & 15);
-        let f = self.flags();
-        let set = x & bit != 0;
+        // High A indices suppress byte operations (§4.6). Immediate indices
+        // alias within the operand width (§6.4, U-1305).
         if i.form.width == 1 && i.form.left == Operand::A && index & 8 != 0 {
             return;
         }
+        let bit = 1 << (index & if i.form.width == 1 { 7 } else { 15 });
+        let f = self.flags();
+        let set = x & bit != 0;
         let c = f & C != 0;
         let op = i.form.act;
         if matches!(op, Act::Bit | Act::Tset) {
@@ -417,7 +426,7 @@ impl Registers {
             Act::Calr => return,
             // tablegen: Ccf
             Act::Ccf => {
-                self.update(H | N | C, !f);
+                self.update(H | N | C, !f & C);
                 return;
             }
             // tablegen: Chg

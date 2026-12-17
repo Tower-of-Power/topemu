@@ -223,7 +223,10 @@ fn interrupted_repeat_and_return() {
     assert_eq!(step(&mut cpu, &mut bus), Stop::Element);
     assert_eq!(cpu.registers().pc, 0);
     assert_eq!(bus.ram[&0x200], 42);
+    let entry = bus.requests.len();
     assert_eq!(step(&mut cpu, &mut bus), Stop::Entry);
+    assert_eq!(bus.requests[entry].kind, Kind::Refill);
+    assert_eq!(bus.requests[entry].address, 0);
     assert_eq!(cpu.registers().pc, 16);
     bus.offer = Offer::NONE;
     assert_eq!(step(&mut cpu, &mut bus), Stop::Retired);
@@ -364,4 +367,90 @@ fn io_sync_and_exclusive_bounds() {
     assert_eq!(bus.samples, [3]);
     assert_eq!(cpu.run(&mut bus, 5), Stop::Retired);
     assert_eq!(bus.samples, [3]);
+}
+
+#[test]
+fn fallthrough_demand_polls_once_after_redirect() {
+    for branch in [&[0x60, 1][..], &[0x70, 1, 0]] {
+        for dma in [true, false] {
+            // JR to an odd address. The target refill only brings the opcode.
+            let mut bus = Memory::new(&[0x68, 1]);
+            bus.narrow = true;
+            bus.load(3, branch);
+            let next = 3 + u32::try_from(branch.len()).unwrap();
+            bus.load(next, branch);
+            bus.load(0xff_ff20, &next.to_le_bytes());
+            let mut regs = Registers::COLD;
+            regs.sr = 0x8800;
+            let mut cpu = Cpu::new(regs);
+            assert_eq!(step(&mut cpu, &mut bus), Stop::Retired);
+            assert_eq!(cpu.registers().pc, 3);
+
+            bus.samples.clear();
+            bus.offer = Offer {
+                level: if dma { 6 } else { 7 },
+                vector: 0x20,
+                id: 9,
+                dma,
+            };
+            assert_eq!(step(&mut cpu, &mut bus), Stop::Retired);
+            assert_eq!(cpu.registers().pc, next);
+            assert_eq!(bus.samples, [cpu.time() - 1]);
+            assert_eq!(cpu.accepted(), bus.offer);
+            assert_eq!(cpu.poll(), (cpu.time() - 1, Offer::NONE));
+
+            bus.offer = Offer::NONE;
+            if !dma {
+                assert_eq!(step(&mut cpu, &mut bus), Stop::Entry);
+                assert_eq!(cpu.registers().pc, next);
+            }
+            assert_eq!(step(&mut cpu, &mut bus), Stop::Retired);
+            assert_eq!(cpu.accepted(), Offer::NONE);
+            assert_eq!(cpu.poll().0, cpu.time() - 1);
+        }
+    }
+}
+
+#[test]
+fn ccf_complements_only_carry_and_clears_h_and_n() {
+    for flags in [0xc4, 0xc5, 0xd6, 0xd7] {
+        let mut regs = Registers::COLD;
+        regs.sr |= flags;
+        let mut cpu = Cpu::new(regs);
+        assert_eq!(step(&mut cpu, &mut Memory::new(&[0x12])), Stop::Retired);
+        assert_eq!(cpu.registers().sr, 0xf8c4 | (!flags & 1));
+    }
+}
+
+// Single-source aliases and operand overlap (U-1305).
+#[test]
+fn push_xsp_captures_before_reservation() {
+    let mut regs = Registers::COLD;
+    regs.index[3] = 0x1234_5678;
+    let mut cpu = Cpu::new(regs);
+    let mut bus = Memory::new(&[0x3f]);
+    assert_eq!(step(&mut cpu, &mut bus), Stop::Retired);
+    assert_eq!(cpu.registers().index[3], 0x1234_5674);
+    assert_eq!(
+        [0, 1, 2, 3].map(|n| bus.ram[&(0x34_5674 + n)]),
+        0x1234_5678u32.to_le_bytes()
+    );
+}
+
+#[test]
+fn byte_operand_aliases() {
+    for (code, initial, expected) in [
+        (&[0xc8, 0x08, 3][..], 0xfe01, 0x02fa), // MUL W,3
+        (&[0xcb, 0x48], 0xfe01, 0xfffa),        // MULS W,C
+        (&[0xc9, 0x31, 0xf9], 0, 2),            // SET 9,A
+        (&[0xd8, 0x31, 0xf9], 0, 0x200),        // SET 9,WA
+        (&[0xc8, 0x2c], 0xff09, 0xff09),        // STCF A,W suppresses high A indices
+    ] {
+        let mut regs = Registers::COLD;
+        regs.banks[0][0] = initial;
+        regs.banks[0][1] = 3;
+        let mut cpu = Cpu::new(regs);
+        assert_eq!(step(&mut cpu, &mut Memory::new(code)), Stop::Retired);
+        assert_eq!(cpu.registers().banks[0][0], expected, "{code:x?}");
+    }
 }

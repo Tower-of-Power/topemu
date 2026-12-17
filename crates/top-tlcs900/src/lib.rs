@@ -125,7 +125,8 @@
 //!   memory and register. MIRR reverses all 16 bits. EXTZ/EXTS fill the
 //!   upper half of W/L with zero/sign from the low half. PAA increments
 //!   an odd W/L to the next even value. NOP only advances the stream.
-//! - PUSH reserves the operand size downward from XSP then writes there.
+//! - PUSH captures the source (including XSP itself), reserves the operand
+//!   size downward from XSP then writes there.
 //!   POP reads there, loads the destination and advances XSP by that size.
 //!   BWL registers, BW memory, A, F, SR and push-only BW literals are
 //!   available. LINK saves an L register, copies the resulting XSP into it
@@ -204,9 +205,11 @@
 //!    example in \[5] p.150 and MAME \[10]. ares copies the old bit directly
 //!    to Z for TSET but inverts it for BIT \[8]. RES, SET, CHG
 //!    clear, set or toggle without flags. All use immediate bit numbers,
-//!    four bits for BW registers, three for B memory. BS1F/BS1B scan W
-//!    from bit 0/15 respectively and write the first set bit's LSB-based
-//!    index to A, V=0. No hit gives V=1 and undefined A (retain A \[8]).
+//!    encoded in four bits for BW registers, three for B memory. For B
+//!    registers only the low three immediate bits select the bit (§6.4).
+//!    BS1F/BS1B scan W from bit 0/15 respectively and write the first set
+//!    bit's LSB-based index to A, V=0. No hit gives V=1 and undefined A
+//!    (retain A \[8]).
 //! 6. ANDCF/ORCF/XORCF combine C with the addressed bit into C. LDCF
 //!    copies bit to C, STCF copies C to bit. Same widths as BIT, also
 //!    accepting A bits 3:0 as index. For B with A index 8..15 STCF leaves

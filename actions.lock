@@ -1383,18 +1383,18 @@ XorByteIndexAddressStep3 1 7429b834501b9c8d
 XorByteOpcodeStep1 1 e1b6e9f3cb4c4627
 # tlcs900 action revisions, source-arm digests and CPU behaviour digest (FNV-1a)
 # pending means the action body has yet to be implemented.
-behaviour_rev 1 b3f588f02c514c68
+behaviour_rev 2 657f7e46e865d56e
 Adc 1 68ca01f27e49357e
 Add 1 1494cfb11195fa78
 And 1 191258950077e4b0
-Andcf 1 bb42418d61c8225e
-Bit 1 dda1175e99082997
+Andcf 2 bb42418d61c8225e
+Bit 2 dda1175e99082997
 Bs1b 1 b7795b0836fa9e03
 Bs1f 1 14b764ab407942ec
 Call 1 0072e0cee1e728a6
 Calr 1 cfb44b69daced124
-Ccf 1 91ce91ea829f8ae8
-Chg 1 e2031865b0fe0eea
+Ccf 2 4da7a2bfa7ec7c31
+Chg 2 e2031865b0fe0eea
 Cp 1 6ef6d82c15505c1f
 Cpd 1 7bdb23b370cd4216
 Cpdr 1 ca023a54ffc4ae44
@@ -1421,7 +1421,7 @@ Ld 1 0e1f493f5aba99f7
 Lda 1 8a30a4e4fc668e19
 Ldar 1 245b0207a2e51dcb
 Ldc 1 b97155d73aeb7286
-Ldcf 1 cf8c1dbf0d167d4b
+Ldcf 2 cf8c1dbf0d167d4b
 Ldd 1 e74ca2314d85725c
 Lddr 1 bae381aa6c402a0c
 Ldf 1 a42e89baa6dfd59d
@@ -1436,18 +1436,18 @@ Minc1 1 8e17e936777f96bd
 Minc2 1 b7f5910143be1b89
 Minc4 1 61c9143653021bf5
 Mirr 1 16bc00d63bfeef22
-Mul 1 48e4a46bd1b7910a
+Mul 2 48e4a46bd1b7910a
 Mula 1 66fe30e6bf84e4c3
-Muls 1 effc87ec7ebac140
+Muls 2 effc87ec7ebac140
 Neg 1 14e8721c0884e423
 Nop 1 17bdbfdef6cbf3cd
 Or 1 0fe7a7fe1e4c4670
-Orcf 1 5f991e076665fe6c
+Orcf 2 5f991e076665fe6c
 Paa 1 53be0e3e0aa5b936
 Pop 1 3aca16dc3068f287
 Push 1 4e23e4cd64ab2337
 Rcf 1 1ea8ec2616ee5f3e
-Res 1 8d37498a116003f8
+Res 2 8d37498a116003f8
 Ret 1 11a5c2c6cd80950b
 Retd 1 c28bf2c674ca7e21
 Reti 1 c64d137349e44e26
@@ -1460,18 +1460,18 @@ Rrd 1 cca28512529fbdba
 Sbc 1 3e418b69f975f933
 Scc 1 bef4f84d6c56b1a1
 Scf 1 ea35838e47a94d3c
-Set 1 a19abb33caf386f6
+Set 2 a19abb33caf386f6
 Sla 1 0b7f42204e85dc19
 Sll 1 c750407703fd7776
 Sra 1 acbeab1c30724c63
 Srl 1 0c0951a650da1c88
-Stcf 1 7ce7d09b4cef4d26
+Stcf 2 7ce7d09b4cef4d26
 Sub 1 cca60f9d45c2bfa2
 Swi 1 bc67472c8db67051
-Tset 1 9576ebb586de1408
+Tset 2 9576ebb586de1408
 Unlk 1 a3a408f0adbe0d08
 Xor 1 f71dc0bab39b51b0
-Xorcf 1 5744c9ebf11cb872
+Xorcf 2 5744c9ebf11cb872
 Zcf 1 68e2455208eba36c
 # sh7604 action revisions, source-arm digests and CPU behaviour digest (FNV-1a)
 # pending means the action body has yet to be implemented.

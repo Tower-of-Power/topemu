@@ -300,9 +300,8 @@ impl Scalars {
             } else if d.len == d.prefix().bytes {
                 true
             } else {
-                d.instruction().is_some_and(|i| {
-                    d.len + bytes >= i.prefix.bytes + 1 + i.form.inline && i.form.body.len() == 1
-                })
+                d.instruction()
+                    .is_some_and(|i| d.len + bytes >= i.prefix.bytes + 1 + i.form.inline)
             }
         } else {
             last && self.final_op()
@@ -488,6 +487,12 @@ impl Scalars {
             d.applied = true;
         }
     }
+    fn redirect(&mut self, pc: u32) {
+        self.regs.pc = pc;
+        self.queue = [0; 4];
+        self.count = 0;
+        self.unknown = 0;
+    }
     fn execute(&mut self, bus: &impl Bus) -> Stop {
         let d = &self.decode;
         let Some(&op) = d.program().get(usize::from(d.step)) else {
@@ -501,10 +506,7 @@ impl Scalars {
             }
             Op::Idle => self.begin(bus, Kind::Idle, 0, 1, false, 0, 1),
             Op::Redirect => {
-                self.regs.pc = d.target;
-                self.queue = [0; 4];
-                self.count = 0;
-                self.unknown = 0;
+                self.redirect(d.target);
                 self.decode.step += 1;
             }
             Op::Halt => {
@@ -570,6 +572,7 @@ impl Scalars {
                     Op::PushSr | Op::PopSr => 2,
                     _ => 4,
                 };
+                // U-1305: PUSH XSP captures its source before reserving stack space.
                 let value = match op {
                     Op::PushPc => self.regs.pc,
                     Op::PushSr => u32::from(self.regs.sr),
@@ -592,7 +595,7 @@ impl Scalars {
     }
     fn retire(&mut self) -> Stop {
         self.apply();
-        let d = &mut self.decode;
+        let d = &self.decode;
         let i = d.instruction();
         let standby = d.entry == 8;
         let entry = d.entry != 0 && !standby;
@@ -607,6 +610,7 @@ impl Scalars {
             && offer.level >= ((self.regs.sr >> 12) & 7) as u8
             && !offer.dma;
         self.accepted = if interrupt || (!defer && offer.dma) {
+            self.candidate = Offer::NONE;
             offer
         } else {
             Offer::NONE
@@ -614,9 +618,10 @@ impl Scalars {
         if interrupt {
             self.halted = false;
             if repeat {
-                self.regs.pc = d.start;
+                self.redirect(d.start);
             }
         }
+        let d = &mut self.decode;
         if repeat && !interrupt {
             d.step = 0;
             d.applied = false;
