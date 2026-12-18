@@ -223,17 +223,17 @@ fn schema_v4_round_trip_and_migrations() {
     format::save_song(&path, &song).unwrap();
     assert_eq!(format::load_song(&path).unwrap(), song);
     let text = std::fs::read_to_string(&path).unwrap();
-    assert!(text.contains("version = 4"), "{text}");
+    assert!(text.contains("version = 5"), "{text}");
     assert!(text.contains("target = \"ngcd\""), "{text}");
     assert!(text.contains("render_profile = \"ngcd-v1\""), "{text}");
     assert!(text.contains("kind = \"adpcm-a\""), "{text}");
-    // The authored fixture reads and validates as schema 4 NGCD.
+    // The authored schema 4 fixture migrates to the current schema as NGCD.
     let fixture = format::read_song(include_str!("fixtures/ngcd.topsong")).unwrap();
     assert_eq!(fixture.target, System::Ngcd);
-    assert_eq!(fixture.version, 4);
+    assert_eq!(fixture.version, SCHEMA);
 
     // NGCD under schema 3 is rejected.
-    let downgraded = text.replace("version = 4", "version = 3");
+    let downgraded = text.replace("version = 5", "version = 3");
     let error = format::read_song(&downgraded).unwrap_err();
     assert!(
         error.to_string().contains("Neo Geo CD requires schema 4"),
@@ -242,9 +242,9 @@ fn schema_v4_round_trip_and_migrations() {
 
     // Schema 1 and 2 documents migrate forward.
     let groove = format::read_song(include_str!("fixtures/groove.topsong")).unwrap();
-    assert_eq!(groove.version, 4);
+    assert_eq!(groove.version, SCHEMA);
 
-    // Schema 3 Mega CD and 32X songs migrate cleanly to schema 4.
+    // Schema 3 Mega CD and 32X songs migrate cleanly to the current schema.
     for expansion in [Expansion::MegaCd, Expansion::X32] {
         let mut md = groove.clone();
         md.version = SCHEMA;
@@ -282,8 +282,8 @@ fn schema_v4_round_trip_and_migrations() {
         let path = dir.path().join(format!("md-{expansion:?}.topsong"));
         format::save_song(&path, &md).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
-        let migrated = format::read_song(&text.replace("version = 4", "version = 3")).unwrap();
-        assert_eq!(migrated.version, 4);
+        let migrated = format::read_song(&text.replace("version = 5", "version = 3")).unwrap();
+        assert_eq!(migrated.version, SCHEMA);
         assert_eq!(migrated.expansion, expansion);
         assert_eq!(migrated, md);
     }

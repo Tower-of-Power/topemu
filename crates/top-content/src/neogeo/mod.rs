@@ -4,7 +4,8 @@
 //! [`prepared`] is the on-disk form of a normalized cartridge image and [`load`]
 //! verifies one into a [`Cartridge`] with typed errors (I-NG-PREP1). [`import`]
 //! identifies a user's set or `.neo` file against the catalogue and builds the
-//! image (F-NG-CONTENT). [`recipe`] and [`inventory`] read the two catalogue
+//! image (F-NG-CONTENT). [`export`] writes a resolved cartridge back as `.neo`
+//! and refuses one the format cannot hold (F-NG-NEO). [`recipe`] and [`inventory`] read the two catalogue
 //! layers from `data/neogeo/`, which `tools/neogeo_catalogue.py` generates.
 //! Later cuts add the load transforms next to them. The per-board firmware rows
 //! are in `crate::firmware::neogeo`.
@@ -15,6 +16,7 @@
 //! container). The runtime mapping is in `top-cart::neogeo`.
 
 pub mod catalogue;
+pub mod export;
 pub mod import;
 pub mod inventory;
 pub mod layout;
@@ -23,6 +25,7 @@ pub mod neo_format;
 pub mod prepared;
 pub mod recipe;
 
+pub use export::{ExportError, Exporter, Needs, NeoMetadata, RegionFault};
 pub use import::{
     Collection, Conflict, DirStore, EntryInfo, FileKind, ImportError, Imported, Importer,
     MemberStore, MemoryStore, UNIDENTIFIED_RECIPE, Unsupported, ZipStore, file_kind,

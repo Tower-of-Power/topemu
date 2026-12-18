@@ -66,3 +66,32 @@ rebuilds the image from the hex of its code, so no image is committed. `expected
 the exporter's output for the logged run the test describes. It was assembled with the
 command of the `dasm` fixture and gave the image whose hash is in `SHA256SUMS`. To check
 a change of the exporter against DASM, run the test with `TOP_DASM` set to the assembler.
+
+## llvm-mos (`llvm-mos/`)
+
+Two original C programs, linked with the llvm-mos SDK v23.4.0 (`clang version
+24.0.0git`, LLD 24.0.0, Linux build) for the SDK's `mos-atari2600-4k` and
+`mos-atari2600-3e` targets. The tests import the linked ELF files, which hold the
+symbol table and the DWARF 5 line table. The ELF holds the code of the program
+and of the SDK's start-up stub, so it is a build output of our own source and no
+ROM. The flat images the linker writes beside it (`game.bin`, `banked.bin`) are
+not committed; `SHA256SUMS` has their hashes.
+
+- `game.c`: a frame loop with two non-inlined helpers, linked as a 4 KiB image
+  (`$F000`, one bank).
+- `banked.c`: one function in each of two switchable 2 KiB banks of the 3E
+  layout, plus `main` in the fixed part, linked as a 32 KiB image. The DWARF
+  addresses of the banked functions are `0x01013000` (bank 1) and `0x01025000`
+  (bank 2).
+
+```sh
+mos-atari2600-4k-clang -Os -g -fdebug-prefix-map=$PWD=. -o game.bin game.c
+mos-atari2600-3e-clang -Os -g -fdebug-prefix-map=$PWD=. -o banked.bin banked.c
+```
+
+The linker names its ELF output `game.bin.elf`. The `-fdebug-prefix-map` option
+leaves the machine path out of the line table (the compilation directory is
+`.`). Neither program includes an SDK header, so no other path is in the files.
+The layout rule of `top_probe::a2600` (header, item 15) was checked against the
+images: every loadable segment of each ELF equals the image bytes at the offset
+the rule gives.

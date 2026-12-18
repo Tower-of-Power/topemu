@@ -76,6 +76,8 @@ impl Music {
                 ("Game Gear", System::Gg, RenderProfile::GgNtsc),
                 ("SG-1000", System::Sg1000, RenderProfile::SgNtsc),
                 ("Neo Geo CD", System::Ngcd, RenderProfile::NgcdV1),
+                ("Atari 2600 NTSC", System::A2600, RenderProfile::A2600Ntsc),
+                ("Atari 2600 PAL", System::A2600, RenderProfile::A2600Pal),
             ] {
                 if ui.button(label).clicked() {
                     self.replace(
@@ -949,6 +951,7 @@ fn tree_label(row: &TreeRow, song: &top_music::Song) -> String {
                 Instrument::Pwm(_) => "PWM",
                 Instrument::Ym2413(_) => "YM2413",
                 Instrument::Rhythm(_) => "Rhythm",
+                Instrument::Tia(_) => "TIA",
             };
             super::inspector::instrument_name(song, *id).map_or_else(
                 || format!("    {:02X}  {kind}", id.0),

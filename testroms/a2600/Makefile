@@ -6,7 +6,7 @@ ROMS := timer mirrors sync cells late eeprom keypad driving audio pointer mindli
 TIER2 := ef df bf f0 sb x07 mdm fc 3e 3eplus 4in1 8in1 cm fa2 wd 4a50 dpc
 # Guest-fault fixtures (issue #409), one image per rule. Variants 5 and 10 are
 # F8 cartridges: two copies of the same 4 KiB bank.
-FAULTS := 0 1 2 3 4 6 7 8 9
+FAULTS := 0 1 2 3 4 6 7 8 9 11
 F8FAULTS := 5 10
 IMAGES := $(addprefix $(OUT)/,$(addsuffix .a26,$(ROMS) $(TIER2)))
 IMAGES += $(foreach n,$(FAULTS) $(F8FAULTS),$(OUT)/faults$(n).a26)

@@ -4,7 +4,7 @@
 //!
 //! **A2600-specific.** The ARM core is [`crate::armv4t`], its memory system is
 //! [`crate::lpc2103`], and entry, exit and time are [`crate::harmony`]. The implementation
-//! lives in `crates/top-core/src/a2600/cart/tier1/arm.rs` (I-ARMCART #420).
+//! lives in `crates/top-a2600/src/cart/tier1/arm.rs` (I-ARMCART #420).
 //!
 //! # Used in
 //!

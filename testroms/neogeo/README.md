@@ -47,14 +47,14 @@ the `ngdevkit` repository the same way in their own cut.
 
 | Region | Size | Content |
 | --- | --- | --- |
-| P | 128 KiB | 68000 self-test, vector table, header, entry jumps; padded with `$FF` |
+| P | 128 KiB | 68000 self-test, vector table, header, entry jumps, settings block and a zero-filled 122-byte hole for the BIOS-supplied block (below); padded with `$FF` |
 | S | 32 KiB | tile 0 blank, tile 1 solid colour 1, the rest a fixed pattern |
 | M1 | 64 KiB | Z80 program: NMI command handler, reply, ADPCM-A key-on; padded with `$FF` |
 | V-A | 64 KiB | layout-agnostic test pattern |
 | V-B | 64 KiB | layout-agnostic test pattern |
 | C | 128 KiB | layout-agnostic test pattern |
 
-Cartridge RAM size is 0 and the recipe id is `synthetic-tool0-v1`. The
+Cartridge RAM size is 0 and the recipe id is `synthetic-oracle1-v1`. The
 regions are the bytes as stored; the byte order, plane interleave and padding
 rules of normalized regions belong to S-NG-CART and I-NG-PREP1, which may
 regenerate the C and V patterns. The P and M1 programs and the S tiles are
@@ -83,9 +83,30 @@ program kicks the watchdog forever. The C and V regions are data only in this
 cut; later cuts exercise them through video and ADPCM-A.
 
 The register addresses, Z80 ports and header layout come from community
-documentation and are not yet qualified against an oracle or hardware. That is
-recorded as [U-2415](../../docs/unknowns/U-2415-neogeo-fixture-register-assumptions.md).
+documentation. The oracle qualified the work RAM, P read, watchdog, sound
+command and reply, Z80 handshake and entry paths on MAME 0.289; the palette,
+LSPC and ADPCM-A writes are not read back
+([U-2415](../../docs/unknowns/U-2415-neogeo-fixture-register-assumptions.md)).
 Neither the build nor the packing format depends on the answer.
+
+## Booting it on a real BIOS: the block stays BIOS-supplied
+
+Both BIOS images compare 122 bytes at the address stored at `$182` with a block
+held in their own ROM
+([U-2449](../../docs/unknowns/U-2449-neogeo-bios-cartridge-acceptance.md)). That
+block is vendor material and is not in this repository. The fixture reserves
+a zero-filled hole of that size at P `$10000` and points `$182` at it. Its other
+BIOS-facing parts are our own: vector 25 is the BIOS vertical-blank entry
+`$C00438`, and the region table at `$116` points at a 64-byte settings block at
+`$140`.
+
+**Any harness that boots this cartridge on a real BIOS copy must write the
+block from the user's BIOS image into the hole at run time**, in a private copy
+of the P image, and never commit or print it.
+[`tools/neogeo_oracle.py`](../../tools/neogeo_oracle.py) shows how: a probe run
+with the hole empty finds the block on the BIOS bus from the compare, and a
+second run boots the filled copy. The fixture hash and `expected.manifest` are
+those of the empty hole, so they do not depend on a BIOS revision.
 
 ## Prepared-image packing format
 
@@ -108,8 +129,10 @@ maintainer's corpus. The qualification note, the pinned build and the limits are
 the header of
 [`crates/top-content/tests/neogeo_oracle.rs`](../../crates/top-content/tests/neogeo_oracle.rs).
 The procedure is `tools/neogeo_oracle.py`. Result in short: the regions match,
-the traces repeat, and neither BIOS starts the program yet
-([U-2449](../../docs/unknowns/U-2449-neogeo-bios-cartridge-acceptance.md)).
+the traces repeat, and with the BIOS block filled in at run time both the MVS
+and the AES BIOS start the program, which reaches the mailbox with status 1 at
+stage 4. The first 20,000 instructions of the cartridge's own code are pinned
+by hash (`cart-trace` lines).
 
 ## References
 

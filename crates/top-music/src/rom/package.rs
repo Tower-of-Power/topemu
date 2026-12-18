@@ -33,6 +33,9 @@ pub fn export(
         }
         return super::ngcd::files(song, subsong, options);
     }
+    if song.target == System::A2600 {
+        return Err(Error::A2600Package);
+    }
     if song.expansion == Expansion::MegaCd {
         return Err(Error::Expansion);
     }
