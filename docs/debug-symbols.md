@@ -44,6 +44,7 @@ program needs no extra step beyond asking for them.
 | ca65/ld65 (cc65) | `ca65 -g`, `ld65 --dbgfile game.dbg` | labels, banks and source lines, C lines included |
 | ACME | `--symbollist game.sym` or `--vicelabels game.vice`, and `--report game.rep` | labels; with the report, banks and source lines |
 | 64tass | `--labels game.lbl` (add `--vice-labels` to list locals), and `--list game.lst` | labels; with the listing, banks |
+| llvm-mos | `mos-atari2600-4k-clang -Os -g -o game.bin game.c` (or `mos-atari2600-3e-clang`); the linker also writes `game.bin.elf` | names from the symbol table, banks, and lines of the C source from the DWARF line table |
 | TopEmu text map | `a2600 [BANK:]ADDRESS name` per line, in hexadecimal | names, with an optional bank |
 
 ## Banks
@@ -62,6 +63,10 @@ image offset.
   order, as `-f3` and `-f plain` write them.
 - ld65 records where each segment lands in the output file, so a `.dbg` file
   needs nothing else.
+- llvm-mos links a switchable ROM bank at an address whose bits above 16 carry the
+  bank number (`0x01013000` is bank 1 of the SDK's 3E layout), so a line of a banked
+  function names its bank. The ELF does not say how the linker packed the image, so
+  the debugger uses the image length and bank length of the cartridge it started.
 - A label file without a listing keeps bus addresses only. It still names
   registers, RAM and any cartridge address that no other bank shares.
 - Registers, RIOT RAM and cartridge RAM have no image offset.
@@ -70,10 +75,14 @@ image offset.
 
 Place the files next to the image with its base name, as for the Mega Drive. For
 `game.bin` the debugger looks for `game.map`, `game.sym`, `game.lbl`, `game.vice`,
-`game.lst`, `game.rep` and `game.dbg`. batari Basic names its files `game.bas.sym` and
-`game.bas.lst`, so a `game.bas.bin` image finds them. The text of a file, not its
-extension, says which importer reads it, and a listing is read with the label file of
-the same assembler. A TopEmu text map is read first, so its names win. A file that is
+`game.lst`, `game.rep` and `game.dbg`, and the ELF file of an llvm-mos program as
+`game.bin.elf` (the linker's name for it) or `game.elf`. batari Basic names its files
+`game.bas.sym` and `game.bas.lst`, so a `game.bas.bin` image finds them. The text of a
+file, not its extension, says which importer reads it, and a listing is read with the
+label file of the same assembler. If two listings could go with one label file (a
+`.lst` of one assembler beside a `.rep` of another), the one that gives the most of the
+label file's cartridge labels a bank is read, and the debugger's symbol messages say
+which one was left out. A TopEmu text map is read first, so its names win. A file that is
 no symbol file (a `.lst` or `.rep` from another tool is left unread, without a
 message), or that fails to import, is reported in the debugger's symbol messages and
 the others still load. Source files are read from the directory beside the
@@ -94,7 +103,7 @@ was fetched from.
 | Page | Shows |
 |---|---|
 | CPU location and listing | The name and distance at the program counter, and at the target of a branch, `JSR` or `JMP`. A branch names the target in the bank mapped now. |
-| Source | The lines around the current instruction, from the text of the source file, with the file and line. With **Interleave disassembly**, the instructions of each line. The instructions of a line in a bank that is not mapped are left out. A line cannot hold a breakpoint. Use **Step source**. |
+| Source | The lines around the current instruction, from the text of the source file, with the file and line. With **Interleave disassembly**, the instructions of each line. The instructions of a line in a bank that is not mapped are left out. A line that produced code can hold a breakpoint, which stops at every address the line produced in the bank that is mapped ([Atari 2600 debugger](debug-atari-2600.md#breakpoints-on-a-source-line)). |
 | Instruction trace | The name, qualified by the bank (`1:Bank1Entry+$2`), after each row. |
 | Profiler | The name of each function entry and of each hot address. |
 | Code and data coverage | The name at the first byte of each row of the ROM table, whose offsets are image offsets. |
@@ -114,14 +123,30 @@ that starts there is one instruction.
   names. The listing maps them to lines of the `.bas` file instead.
 - ACME's symbol list leaves out cheap local labels. The 64tass VICE list and the
   ld65 file keep them as `global:local` and `global:@local`.
-- llvm-mos writes its debug information as DWARF in an ELF file. It is not
-  imported. The ELF reader of the Mega Drive page takes 68000 and Z80 files, an
-  llvm-mos image is placed by its own linker script (a banked cartridge is several
-  load segments, so the image offset of a byte needs the segment table), and no
-  llvm-mos toolchain was available to write a fixture from our own source. A
-  program built with it can still use the TopEmu text map for names.
 - No importer reads source text: a host loads it from the path the sidecar
   records.
+
+## llvm-mos
+
+The importer reads the linked ELF file (`game.bin.elf`, or `game.elf`) of the SDK's
+`mos-atari2600-4k` and `mos-atari2600-3e` targets: the symbol table and the DWARF line
+table. The fixtures are built from our own C sources with SDK v23.4.0. Compile with
+`-g`, and with `-fdebug-prefix-map=$PWD=.` if you want the source paths relative, so
+that the debugger finds `game.c` beside the image.
+
+- Names: functions, objects and local labels in allocated sections. Absolute symbols
+  (the linker's constants), `.L` labels and symbols outside sections are skipped.
+  Where a function or object shares an address with an untyped marker such as
+  `__bss_start`, the function or object is the name shown.
+- Lines: a row covers the bytes up to the next statement row, rows of one line that
+  touch are one row, and the compiler's non-statement rows belong to the row before
+  them. A file under the compilation directory is named relative to it.
+- Banks: a bank-qualified byte is bank number times the cartridge's bank length plus
+  its place in the bank. The fixed part of a banked program is the last bank of the
+  image. Other mappers are assumed to pack the same way; a program laid out by its own
+  link script may get wrong bank names.
+- If the line table cannot be read (compressed DWARF, for instance) the names still
+  load and the symbol messages say why there are no lines.
 
 ## Exporting source
 

@@ -1,0 +1,11 @@
+# Synthetic review decisions for tools/tests.
+support alpha runnable tester 2026-12-01
+alias alpha-aes alpha
+alias shared-name zeta
+board alpha standard
+cartram alpha 2048
+ngh alpha 578
+bios crypt neogeo
+transform crypt cmc42
+device crypt sma-id
+norm alpha P 2e2cd64afe511635c90996ac8e53787c38380cc994d2b5806638c516951f81f5

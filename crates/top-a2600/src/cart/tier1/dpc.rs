@@ -22,33 +22,33 @@ const COUNTER_MASK: u16 = 0x07ff;
 
 /// Fetcher, music and random-number state of the cartridge chip.
 #[derive(Clone, Copy, Pod)]
-pub(in crate::a2600::cart) struct Dpc {
+pub(in crate::cart) struct Dpc {
     #[id(1)]
-    pub(in crate::a2600::cart) top: [u8; 8],
+    pub(in crate::cart) top: [u8; 8],
     #[id(2)]
-    pub(in crate::a2600::cart) bottom: [u8; 8],
+    pub(in crate::cart) bottom: [u8; 8],
     /// 11-bit down-counters.
     #[id(3)]
-    pub(in crate::a2600::cart) counter: [u16; 8],
+    pub(in crate::cart) counter: [u16; 8],
     /// Bit i is fetcher i's flag.
     #[id(4)]
-    pub(in crate::a2600::cart) flags: u8,
+    pub(in crate::cart) flags: u8,
     /// Bit i is music mode on fetcher i, for 5–7 only.
     #[id(5)]
-    pub(in crate::a2600::cart) music: u8,
+    pub(in crate::cart) music: u8,
     #[id(6)]
-    pub(in crate::a2600::cart) rng: u8,
+    pub(in crate::cart) rng: u8,
     /// Emulated time of the last oscillator update.
     #[id(7)]
-    pub(in crate::a2600::cart) at: u64,
+    pub(in crate::cart) at: u64,
     /// Oscillator remainder, in ticks times oscillator Hz below one clock.
     #[id(8)]
-    pub(in crate::a2600::cart) phase: u64,
+    pub(in crate::cart) phase: u64,
 }
 
 impl Dpc {
     /// Every other board carries this, all zero.
-    pub(in crate::a2600::cart) const ABSENT: Self = Self {
+    pub(in crate::cart) const ABSENT: Self = Self {
         top: [0; 8],
         bottom: [0; 8],
         counter: [0; 8],
@@ -60,13 +60,13 @@ impl Dpc {
     };
 
     /// Power-on state: fetchers and flags zero, music off, random seed 1.
-    pub(in crate::a2600::cart) const COLD: Self = Self {
+    pub(in crate::cart) const COLD: Self = Self {
         rng: 1,
         ..Self::ABSENT
     };
 
     /// Bounds for a restored state, on a DPC board or any other.
-    pub(in crate::a2600::cart) fn valid(self, board: bool) -> bool {
+    pub(in crate::cart) fn valid(self, board: bool) -> bool {
         if !board {
             return self.top == [0; 8]
                 && self.bottom == [0; 8]

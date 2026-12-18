@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub const CHANNELS: usize = 10;
-pub const SCHEMA: u32 = 4;
+pub const SCHEMA: u32 = 5;
 pub const ENGINE: u32 = 1;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -21,6 +21,9 @@ pub enum System {
     SmsFmRhythm,
     #[serde(rename = "ngcd")]
     Ngcd,
+    /// Atari 2600: the two TIA audio channels.
+    #[serde(rename = "a2600")]
+    A2600,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -81,6 +84,8 @@ pub const NGCD_NAMES: &[&str] = &[
     "FM1", "FM2", "FM3", "FM4", "SSG1", "SSG2", "SSG3", "ADPCM-A1", "ADPCM-A2", "ADPCM-A3",
     "ADPCM-A4", "ADPCM-A5", "ADPCM-A6",
 ];
+/// The two TIA audio channels, named for their registers.
+pub const A2600_NAMES: &[&str] = &["AUD0", "AUD1"];
 const RHYTHM_NAMES: &[&str] = &[
     "PSG1",
     "PSG2",
@@ -108,6 +113,7 @@ impl System {
             Self::SmsFm => OPLL_NAMES,
             Self::SmsFmRhythm => RHYTHM_NAMES,
             Self::Ngcd => NGCD_NAMES,
+            Self::A2600 => A2600_NAMES,
         }
     }
 
@@ -147,9 +153,10 @@ impl System {
                 } else if matches!(self, Self::Ngcd) {
                     matches!(channel, 4..7)
                 } else {
-                    channel < 4
+                    !matches!(self, Self::A2600) && channel < 4
                 }
             }
+            Instrument::Tia(_) => matches!(self, Self::A2600),
             Instrument::AdpcmA(_) => matches!(self, Self::Ngcd) && matches!(channel, 7..13),
             Instrument::Dac(_) => matches!(self, Self::Md) && channel == 5,
             Instrument::Pcm(_) | Instrument::Pwm(_) => false,
@@ -181,7 +188,15 @@ pub enum RenderProfile {
     SmsFmNtsc,
     #[serde(rename = "ngcd-v1")]
     NgcdV1,
+    #[serde(rename = "a2600-ntsc-v1")]
+    A2600Ntsc,
+    #[serde(rename = "a2600-pal-v1")]
+    A2600Pal,
 }
+
+/// Scanlines in one driver field of the Atari 2600 export, by region.
+pub const A2600_NTSC_LINES: u64 = 262;
+pub const A2600_PAL_LINES: u64 = 312;
 
 impl RenderProfile {
     #[must_use]
@@ -195,7 +210,14 @@ impl RenderProfile {
             Self::SgNtsc => "sg1000-ntsc-v1",
             Self::SmsFmNtsc => "sms-fm-ntsc-v1",
             Self::NgcdV1 => "ngcd-v1",
+            Self::A2600Ntsc => "a2600-ntsc-v1",
+            Self::A2600Pal => "a2600-pal-v1",
         }
+    }
+
+    #[must_use]
+    pub const fn is_a2600(self) -> bool {
+        matches!(self, Self::A2600Ntsc | Self::A2600Pal)
     }
 
     /// Master clocks per field for MD and 8-bit Sega boards. Use
@@ -203,15 +225,15 @@ impl RenderProfile {
     #[must_use]
     pub const fn field_mclk(self) -> u64 {
         debug_assert!(
-            !matches!(self, Self::NgcdV1),
-            "MD/SMS clock helper called for NGCD"
+            !matches!(self, Self::NgcdV1) && !self.is_a2600(),
+            "MD/SMS clock helper called for another board"
         );
         if self.is_pal() { 1_070_460 } else { 896_040 }
     }
 
     #[must_use]
     pub const fn is_pal(self) -> bool {
-        matches!(self, Self::Pal | Self::SmsPal)
+        matches!(self, Self::Pal | Self::SmsPal | Self::A2600Pal)
     }
 
     #[must_use]
@@ -224,6 +246,7 @@ impl RenderProfile {
                 | (Self::SgNtsc, System::Sg1000)
                 | (Self::SmsFmNtsc, System::SmsFm | System::SmsFmRhythm)
                 | (Self::NgcdV1, System::Ngcd)
+                | (Self::A2600Ntsc | Self::A2600Pal, System::A2600)
         )
     }
 
@@ -231,7 +254,7 @@ impl RenderProfile {
     pub const fn sms_board(self) -> Option<top_sound_rig::sms::Board> {
         use top_sound_rig::sms::Board;
         match self {
-            Self::Ntsc | Self::Pal | Self::NgcdV1 => None,
+            Self::Ntsc | Self::Pal | Self::NgcdV1 | Self::A2600Ntsc | Self::A2600Pal => None,
             Self::SmsNtsc => Some(Board::SmsNtsc),
             Self::SmsPal => Some(Board::SmsPal),
             Self::GgNtsc => Some(Board::GameGear),
@@ -244,6 +267,8 @@ impl RenderProfile {
     pub const fn field_ticks(self) -> u64 {
         match self {
             Self::NgcdV1 => top_sound_rig::ngcd::FIELD_TICKS,
+            Self::A2600Ntsc => A2600_NTSC_LINES * top_sound_rig::a2600::LINE_TICKS,
+            Self::A2600Pal => A2600_PAL_LINES * top_sound_rig::a2600::LINE_TICKS,
             _ => self.field_mclk() * 3,
         }
     }
@@ -252,6 +277,9 @@ impl RenderProfile {
     pub const fn tick_hz(self) -> u64 {
         match self {
             Self::NgcdV1 => top_sound_rig::ngcd::TICKS_PER_SECOND,
+            Self::A2600Ntsc | Self::A2600Pal => {
+                top_sound_rig::a2600::ticks_per_second(matches!(self, Self::A2600Pal))
+            }
             _ => match self.sms_board() {
                 Some(board) => board.ticks_per_second(),
                 None => top_sound_rig::ticks_per_second(self.is_pal()),
@@ -264,16 +292,16 @@ impl RenderProfile {
     #[must_use]
     pub const fn chip_hz(self) -> u64 {
         debug_assert!(
-            !matches!(self, Self::NgcdV1),
-            "MD/SMS clock helper called for NGCD"
+            !matches!(self, Self::NgcdV1) && !self.is_a2600(),
+            "MD/SMS clock helper called for another board"
         );
         (self.tick_hz() + 22) / 45
     }
 
     pub(crate) const fn mclk_hz(self) -> u64 {
         debug_assert!(
-            !matches!(self, Self::NgcdV1),
-            "MD/SMS clock helper called for NGCD"
+            !matches!(self, Self::NgcdV1) && !self.is_a2600(),
+            "MD/SMS clock helper called for another board"
         );
         self.tick_hz() / 3
     }
@@ -440,6 +468,22 @@ pub enum Instrument {
     AdpcmA(DacInstrument),
     Ym2413(Ym2413Instrument),
     Rhythm(RhythmInstrument),
+    Tia(TiaInstrument),
+}
+
+/// One TIA voice: a waveform (the AUDC value), the volume (AUDV) and macros.
+///
+/// The `noise` macro lane replaces the waveform on each tick. It is the one
+/// way to change AUDC inside a note, so a lane value is 0–15.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TiaInstrument {
+    /// AUDC, 0–15.
+    pub waveform: u8,
+    /// AUDV, 0–15.
+    pub volume: u8,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub macros: BTreeMap<MacroTarget, Macro>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

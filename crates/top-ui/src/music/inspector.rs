@@ -268,6 +268,7 @@ impl Music {
                     0..=7,
                 );
             }
+            Instrument::Tia(tia) => tia_controls(ui, tia, &mut releases),
             Instrument::Ym2413(patch) => opll_controls(ui, patch),
             Instrument::Rhythm(patch) => {
                 ui.horizontal(|ui| {
@@ -423,6 +424,34 @@ fn instrument_header(ui: &mut Ui, id: Id, key: &str, patch: &mut Instrument, edi
             ui.horizontal_wrapped(|ui| fm_parameters(ui, fm));
         }
     });
+}
+
+fn tia_controls(ui: &mut Ui, tia: &mut top_music::TiaInstrument, releases: &mut Value) {
+    ui.horizontal(|ui| {
+        ui.label("AUDC waveform");
+        number(ui, &mut tia.waveform, 0..=15, "TIA waveform");
+        ui.label("AUDV volume");
+        number(ui, &mut tia.volume, 0..=15, "TIA volume");
+    });
+    lane(
+        ui,
+        &mut tia.macros,
+        releases,
+        MacroTarget::Volume,
+        "Volume",
+        0..=15,
+    );
+    pitch_lanes(ui, &mut tia.macros, releases);
+    // The lane replaces AUDC on every tick, the one way to change waveform
+    // inside a note.
+    lane(
+        ui,
+        &mut tia.macros,
+        releases,
+        MacroTarget::Noise,
+        "Waveform",
+        0..=15,
+    );
 }
 
 fn opll_controls(ui: &mut Ui, patch: &mut top_music::Ym2413Instrument) {

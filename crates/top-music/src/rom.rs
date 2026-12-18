@@ -4,6 +4,7 @@
 
 use std::{borrow::Cow, fmt};
 
+pub mod a2600;
 mod mode1;
 mod ngcd;
 pub mod package;
@@ -45,6 +46,8 @@ pub enum Error {
     NgcdDisc,
     NgcdRegion,
     Capacity { required: usize, available: usize },
+    A2600Capacity { field: usize },
+    A2600Package,
 }
 
 impl fmt::Display for Error {
@@ -90,6 +93,13 @@ impl fmt::Display for Error {
                 out,
                 "Neo Geo CD Z80 stream requires {required} bytes. The player has {available} bytes"
             ),
+            Self::A2600Capacity { field } => write!(
+                out,
+                "field {field} exceeds the 32 KiB capacity of an Atari 2600 cartridge"
+            ),
+            Self::A2600Package => out.write_str(
+                "Atari 2600 export is a standalone cartridge, so there is no separate package",
+            ),
         }
     }
 }
@@ -111,6 +121,9 @@ pub fn export(
         // Standalone disc boot remains gated on U-0922; only the
         // host-loaded package export is available.
         return Err(Error::NgcdDisc);
+    }
+    if song.target == crate::System::A2600 {
+        return a2600::export(song, subsong, region);
     }
     if song.target != crate::System::Md {
         return sms::export(song, subsong, region);

@@ -1,0 +1,23 @@
+<?xml version="1.0"?>
+<datafile>
+	<header><name>synthetic fbneo</name><description>SENTINEL-FBNEO-HEADER</description></header>
+	<game name="zeta" romof="neogeo">
+		<description>Zeta (synthetic)</description>
+		<year>1991</year>
+		<manufacturer>Synthetic Works</manufacturer>
+		<rom name="sp-test.sp1" size="131072" crc="917bd7f2" sha1="dafde0988e95fd6d9f367f9cbb227c04c28c05fa"/>
+		<rom name="z-p1.p1" size="524288" crc="93312bde" sha1="888e1bf8993284139e0c32e3f1714cdd23336782"/>
+		<rom name="z-s1.s1" size="131072" crc="ffbc02cd" sha1="882f0aaf50cd4cb7ba89bdddb49564a0711ea3e0"/>
+	</game>
+	<game name="hackset" cloneof="zeta" romof="zeta">
+		<description>Hack Of Zeta (synthetic)</description>
+		<year>2020</year>
+		<manufacturer>Hacker</manufacturer>
+		<rom name="z-p1.p1" merge="z-p1.p1" size="524288" crc="93312bde" sha1="888e1bf8993284139e0c32e3f1714cdd23336782"/>
+		<rom name="hack-p1.p1" size="524288" crc="fb327d97" sha1="2ba326a9598cc2dd076761e9d7fcdbcb3b4cafe8"/>
+	</game>
+	<game name="neogeo" isbios="yes">
+		<description>Neo Geo board (synthetic)</description>
+		<rom name="sp-test.sp1" size="131072" crc="917bd7f2" sha1="dafde0988e95fd6d9f367f9cbb227c04c28c05fa"/>
+	</game>
+</datafile>

@@ -1,10 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Neo Geo cartridge catalogue: two layers, set layouts and alias rules (S-NG-CART, part 2).
 //!
-//! This is a specification module. It holds no code yet. I-NG-CAT1 and the
-//! catalogue tool implement it. It applies plan decision D5 and the data policy
-//! in `docs/process/CLEAN-ROOM.md`, section "Third-party data in the
+//! This is a specification module. The catalogue tool
+//! (`tools/neogeo_catalogue.py`) writes both layers, [`super::inventory`] and
+//! [`super::recipe`] read them and [`super::import`] applies the resolution
+//! rules below (F-NG-CONTENT, #889). It applies plan decision D5 and the data
+//! policy in `docs/process/CLEAN-ROOM.md`, section "Third-party data in the
 //! repository". Region and load-operation semantics are in [`super::layout`].
+//! The committed files are `crates/top-content/data/neogeo/inventory.tsv`
+//! (layer 1), `recipes.tsv` (layer 2, drafted from layer 1) and `review.tsv`
+//! (the hand-written layer 2 decisions), with a README of the pinned inputs.
 //!
 //! # Used in
 //!
@@ -43,11 +48,21 @@
 //! member.size      bytes
 //! member.crc32     8 hex
 //! member.sha1      40 hex, absent when the source only has a CRC
-//! member.region    P | S | M1 | M1-crypt | VA | VB | C | MCU (our names)
+//! member.region    P | S | M1 | M1-crypt | VA | VB | C | MCU (our names); the
+//!                  tool also writes PLD and the BIOS regions BIOS-P, BIOS-M1,
+//!                  BIOS-S, BIOS-ZOOM for the arcade source's board members
 //! member.offset    byte offset inside the source region
-//! member.op        one TopEmu operation from `layout` (Copy, Lane2, ...)
+//! member.op        the member's TopEmu operations from `layout` (Copy, Lane2, ...),
+//!                  with Continue and Skip chunks folded in; absent for
+//!                  mame-arcade and fbneo, whose lists carry no load flags
 //! member.flags     bad-dump, no-dump
 //! ```
+//!
+//! `member.size` is the size of the member's file. In the software list a
+//! member's first `size` is only its first chunk. The tool adds the sizes of
+//! the `Continue` and `Skip` chunks that follow, because the file hash covers
+//! all of them (a 2 MiB sprite chip is listed as 1 MiB plus a continuation).
+//! Only a continued or skipped member differs from the source's literal value.
 //!
 //! # Layer 1: what is never stored
 //!
@@ -71,8 +86,10 @@
 //! sets         set names (and aliases) that select this recipe
 //! board        the cartridge board profile (P window rule, Z80 banking profile,
 //!              ADPCM routing: shared or separate; from `top-cart::neogeo`)
+//! bios         set name of the BIOS set whose archive may hold members, if any
 //! regions      for each of P, S, M1, VA, VB, C: declared size and an ordered
-//!              list of operations over members named by SHA-1
+//!              list of operations over members named by SHA-1; inputs that only a
+//!              transform or a device reads (M1-crypt, MCU) are regions too
 //! transforms   ordered static transforms, e.g. CMC decryption (S-NG-PROT)
 //! devices      running devices the core must model (S-NG-PROT)
 //! provenance   spec reference, source names and revisions, reviewer, date
@@ -161,10 +178,92 @@
 //!     library identifies it by NGH and the SHA-1 of its normalized regions
 //!     against layer 2 (quirk 6 of [`super::neo_format`]).
 //!
+//! # Darksoft and `MiSTer` layouts (evaluation, #970)
+//!
+//! Two more ways to hold a game were evaluated against the importer. The
+//! verdict is that **neither needs an importer path of its own** today. The
+//! findings are in our words, from the public documentation of the `MiSTer` Neo
+//! Geo core and its loader configuration file \[5]. No source code of any
+//! core, loader or converter was read.
+//!
+//! 1. **What the layout is.** A Darksoft pack (the set the `MiSTer` core
+//!    recommends) is one zip or one flat folder per game, named after the
+//!    game's set name. A zip must not contain folders. Inside there is one
+//!    file per chip, and the loader tells the chip's role apart from the file
+//!    name's extension (P, S, M1, V, C pairs). The configuration file lists
+//!    explicit file rows only for titles that are not in the pack. Those rows
+//!    use the same chip file names as the MAME sets and give each file the
+//!    loader's own slot number. The names of the pack's own files are not
+//!    written in either document. Confidence `medium` (loader configuration and
+//!    README, the same project, no second source).
+//! 2. **It is the decrypted form.** The core does not run the cartridge
+//!    decryption chips. Its README says encrypted sets are unsupported, calls
+//!    the Darksoft pack the easy route, and points to a converter that turns a
+//!    Darksoft pack into a fully decrypted `.neo`. About twenty rows of the
+//!    configuration file carry a chip flag (the three decryption families and
+//!    the arithmetic and bank devices), which configures that core's own
+//!    hardware. Confidence `medium`, `single-source`.
+//! 3. **The configuration file is not content.** Each row has a set name
+//!    (sixty-odd rows add comma-separated alternates, which are other folder
+//!    names), display text and loader hints (SDRAM class, wait states, a V-B
+//!    offset, chip flags). The hints describe the other core's hardware and a
+//!    recipe never reads them. No row of it is copied into the catalogue (data
+//!    policy below).
+//! 4. **`.neo` and the arcade variant.** `.neo` is already imported (neo
+//!    quirk 6). The README names three converters and says a conversion of a
+//!    MAME set can leave some titles encrypted, which is why it points to the
+//!    Darksoft converter for those. A separate arcade build of the core is
+//!    described by a fork's README as loading MAME zips through an assembly
+//!    script (`MRA`). That is the MAME layout (quirk 1) and nothing new.
+//!    Confidence `low` for the arcade build (a fork's README and forum posts).
+//!
+//! What the importer does with them:
+//!
+//! - **Titles without decryption.** The pack's members are expected to be the
+//!   MAME members byte for byte (the file names mirror MAME's). The importer
+//!   already ignores names (layout quirk 12) and reads a flat folder
+//!   ([`super::DirStore`]) or a zip shaped like the pack, with no folders
+//!   ([`super::ZipStore`], which also reads zips that have folders), by
+//!   size, CRC32 and SHA-1. The set name is the folder or zip name (quirk 6).
+//!   `tests/neogeo_flat_packs.rs` pins this with synthetic files. A game folder
+//!   that holds loader files beside the chip files (the configuration file,
+//!   say) is also fine, since unrelated entries match nothing.
+//! - **Titles with decryption.** The pack holds the decrypted chip files. Their
+//!   SHA-1 equals no recipe member, so the importer names the member and
+//!   refuses ([`super::ImportError::HashMismatch`]). Accepting them needs the
+//!   byte layout of the decrypted files and recipe pins of the normalized
+//!   regions. Neither exists: the public documents do not give the layout and
+//!   no reviewed recipe pins a hash yet (I-NG-QUAL). The user's route for these
+//!   titles is the `.neo` converter above, which is imported.
+//!
+//! Decision: do not add a path whose byte layout cannot be checked against real
+//! files in this repository. A path built from an assumed layout would pass tests
+//! written from the same assumption. U-2447 records what to check and how.
+//! Revisit when a reviewed recipe pins its normalized hashes and a pack member
+//! can be hashed on a developer's machine (never committed).
+//!
+//! # Implementation notes (F-NG-CONTENT)
+//!
+//! - The tool drafts one recipe per software-list entry and sets `support` to
+//!   `listed-only` unless `review.tsv` has a `support` line for the set. The
+//!   shipped catalogue therefore identifies every software-list set and runs
+//!   none of them until I-NG-QUAL reviews it. A recipe's `provenance` says
+//!   `draft` or `reviewed:<who>:<date>`.
+//! - The arcade list gives no load flags, so the importer's operations come from
+//!   the software list alone. The arcade rows are evidence for names, parents and
+//!   hashes.
+//! - Quirk 6, step 4 and quirk 2 are applied by [`super::import`] as documented in
+//!   its header. Quirk 7's tool check runs on unlinked recipes with identical
+//!   members, operations, declared sizes, transforms and devices, and fails the
+//!   run only when one of them is reviewed.
+//! - Quirk 8: `neogeo_catalogue.py fbneo` writes the user's local `FBNeo` inventory
+//!   and refuses an output path inside the repository.
+//!
 //! # Known unknowns
 //!
 //! None for the schema. The behaviour of the regions the schema names is
-//! open in U-2418, U-2420, U-2422 to U-2425.
+//! open in U-2418, U-2420, U-2422 to U-2425. The byte layout of a Darksoft
+//! pack's decrypted chip files is U-2447.
 //!
 //! # References
 //!
@@ -180,7 +279,12 @@
 //!    delegation of 2026-12-17 in `docs/process/CLEAN-ROOM.md`.
 //! 4. Data policy and schema: `docs/process/CLEAN-ROOM.md`, "Third-party data
 //!    in the repository", and M-NG plan decision D5.
+//! 5. `MiSTer` Neo Geo core, README and loader configuration file (`ref:
+//!    MiSTer-devel/NeoGeo_MiSTer@ffaab14cd6cc8683bcf88b710cb7d52934f0ec68:README.md`;
+//!    `ref: MiSTer-devel/NeoGeo_MiSTer@a8496bfe0203c69f13b6c646c4bbf6a95f231482:releases/romsets.xml`,
+//!    the header comment and the explicit file rows). Read as format
+//!    documentation only. Confidence `medium`, `single-source`.
 //!
-//! Provenance. The set-layout and resolution rules (quirks 1 to 12) are `TopEmu`'s
+//! Provenance. The set-layout and resolution rules (quirks 1 to 12 and the Darksoft and `MiSTer` evaluation) are `TopEmu`'s
 //! design for importing the three layouts. They are not a hardware fact and
 //! carry no hardware confidence level.
