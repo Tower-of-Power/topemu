@@ -1029,6 +1029,24 @@ pub enum NeoWaitCause {
     SoundBusHold,
 }
 
+/// Where a program DMA of a Neo Geo family board stores its words (T-NEO-DBG4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NeoDmaTarget {
+    /// The 68000's program RAM.
+    Program,
+    /// The palette aperture, in the bank the board has selected.
+    Palette,
+    /// The sprite upload window.
+    Sprite,
+    /// The ADPCM sample upload window.
+    Pcm,
+    /// The fix layer upload window.
+    Fix,
+    /// The Z80's RAM upload window.
+    SoundRam,
+}
+
 /// One opt-in bus and interrupt telemetry fact of a Neo Geo family board (T-NEO-DBG2).
 ///
 /// Emitted only to an observer that compiles in [`Observer::NEO_BUS_TELEMETRY`] and
@@ -1075,6 +1093,36 @@ pub enum NeoBusEvent {
     /// The board was reset. A reset drops the interrupt level, the sound-bus request and
     /// both mailbox latches, so a collector closes what it holds open.
     Reset { cause: NeoResetCause, at: u64 },
+    /// The 68000 wrote an LSPC port (T-NEO-DBG4). `port` is the byte offset inside the
+    /// port window (`0` to `14`, even) and `value` the 16 bits the chip took.
+    LspcWrite { port: u8, value: u16, at: u64 },
+    /// The 68000 wrote the palette aperture (T-NEO-DBG4). `offset` is the byte offset
+    /// inside the aperture. `lanes` is `0b11` for a word and `0b10` or `0b01` for the
+    /// high or low byte of `value`.
+    PaletteWrite {
+        offset: u32,
+        value: u16,
+        lanes: u8,
+        at: u64,
+    },
+    /// The Z80 wrote the sound chip (T-NEO-DBG4). `port` is the chip's address line pair
+    /// (`0` to `3`).
+    YmWrite { port: u8, value: u8, at: u64 },
+    /// A program DMA programmed for `words` words into `target` (T-NEO-DBG4). `words` is
+    /// the count the board was asked for (after the decoder's length limit); a transfer
+    /// that laps its destination stores fewer. The transfer is applied at `at`; the
+    /// 68000's bus stays held until `release`. `from_decoder` is
+    /// whether the words came from the CD decoder's buffer.
+    Dma {
+        target: NeoDmaTarget,
+        from_decoder: bool,
+        words: u32,
+        release: u64,
+        at: u64,
+    },
+    /// The CD decoder took one data sector (`lba` counts from the first program sector)
+    /// (T-NEO-DBG4). Neo Geo CD only.
+    CdSector { lba: u32, at: u64 },
 }
 
 /// What reset a Neo Geo family board (T-NEO-DBG2).
@@ -1102,8 +1150,41 @@ impl NeoBusEvent {
             | Self::NmiGate { at, .. }
             | Self::WatchdogKick { at }
             | Self::WatchdogArm { at, .. }
-            | Self::Reset { at, .. } => at,
+            | Self::Reset { at, .. }
+            | Self::LspcWrite { at, .. }
+            | Self::PaletteWrite { at, .. }
+            | Self::YmWrite { at, .. }
+            | Self::Dma { at, .. }
+            | Self::CdSector { at, .. } => at,
         }
+    }
+
+    /// Whether the "Bus / IRQ" collector folds this fact (T-NEO-DBG2). An observer that
+    /// serves only the event viewer need not keep the rest.
+    #[must_use]
+    pub const fn feeds_bus(&self) -> bool {
+        !matches!(
+            self,
+            Self::LspcWrite { .. }
+                | Self::PaletteWrite { .. }
+                | Self::YmWrite { .. }
+                | Self::Dma { .. }
+                | Self::CdSector { .. }
+        )
+    }
+
+    /// Whether the line × dot event viewer shows this fact (T-NEO-DBG4). Waits, the
+    /// sound-bus request, the NMI gate and the watchdog are the bus panel's.
+    #[must_use]
+    pub const fn feeds_events(&self) -> bool {
+        !matches!(
+            self,
+            Self::Wait { .. }
+                | Self::SoundBus { .. }
+                | Self::NmiGate { .. }
+                | Self::WatchdogKick { .. }
+                | Self::WatchdogArm { .. }
+        )
     }
 }
 
