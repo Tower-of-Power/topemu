@@ -189,7 +189,7 @@ use super::trace::TraceBuffer;
 mod mutation;
 mod z80;
 use mutation::{Edit, WriteJournal};
-pub use mutation::{SHARED_RAM, SOUND_Z80, WORK_RAM};
+pub use mutation::{FLASH0, FLASH1, SHARED_RAM, SOUND_Z80, VIDEO, WORK_RAM};
 pub use z80::{SOUND_Z80_PORTS, SOUND_Z80_SPACE};
 
 /// Source number shared with the Mega Drive 68000. Probe catalogs are per system, so the
@@ -202,8 +202,8 @@ const CALL_HISTORY: usize = 256;
 /// Retained rule hits.
 const HIT_LOG: usize = 128;
 /// The logical view of the 24-bit map, then the physical regions of the logger, then the
-/// Z80's logical map and its I/O ports.
-const ADDRESS_SPACES: [(AddressSpace, &str); 8] = [
+/// Z80's logical map and its I/O ports, then the stored K2GE aperture.
+const ADDRESS_SPACES: [(AddressSpace, &str); 9] = [
     (TLCS900H_SPACE, CPU_NAME),
     ngp_cdl::SPACES[0],
     ngp_cdl::SPACES[1],
@@ -212,6 +212,7 @@ const ADDRESS_SPACES: [(AddressSpace, &str); 8] = [
     ngp_cdl::SPACES[4],
     (SOUND_Z80_SPACE, z80::CPU_NAME),
     (SOUND_Z80_PORTS, "Z80 I/O ports"),
+    (VIDEO, "K2GE aperture"),
 ];
 
 /// How one command to a cut ended.
@@ -870,6 +871,17 @@ impl Probe for NgpDebugSession {
         }
         if space == SOUND_Z80_SPACE {
             return self.sound_peek(address, out);
+        }
+        if space == VIDEO {
+            // The stored aperture, without the chip's read rules.
+            let aperture = self.system.ngp_video().aperture;
+            let start = usize::try_from(address).map_err(|_| DebugError::InvalidTarget)?;
+            let bytes = start
+                .checked_add(out.len())
+                .and_then(|end| aperture.get(start..end))
+                .ok_or(DebugError::InvalidTarget)?;
+            out.copy_from_slice(bytes);
+            return Ok(());
         }
         if space != TLCS900H_SPACE
             || address.saturating_add(out.len() as u64) > u64::from(ADDRESS_MASK) + 1

@@ -520,7 +520,8 @@ pub use debugger::{
 };
 use mcu::{Mcu, Source};
 pub use mutation::{
-    NgpMemory, NgpMemoryChange, NgpMemoryWrite, NgpMutationError, NgpRegisterChange,
+    NgpFlashChange, NgpFlashError, NgpFlashWrite, NgpMemory, NgpMemoryChange, NgpMemoryWrite,
+    NgpMutationError, NgpRegisterChange, NgpVideoChange, NgpVideoError, NgpVideoWrite,
 };
 use sha2::{Digest, Sha256};
 use shutdown::{Off, OffState};
@@ -528,6 +529,7 @@ use top_bus::Master;
 use top_cart::ngp::{
     Evidence, Flash, FlashSave, Profile, SaveIdentity, Timing, normalize, resolve,
 };
+pub use top_k2ge::Access as NgpVideoAccess;
 use top_ngp::TICKS_PER_SECOND;
 pub use top_ngp::persist;
 use top_ngp::persist::{Capture as SaveCapture, CartBody, ProfileBody};
@@ -599,6 +601,9 @@ pub struct Machine {
     audio: Audio,
     /// Finished lines, for display. Output only: not part of the state.
     frame: Frame,
+    /// The durable images a debugger flash edit froze (`docs/debug-mutation.md` §4.3.3).
+    /// Session metadata: not part of the state, and it survives a state load.
+    held: Option<alloc::boxed::Box<mutation::Held>>,
 }
 
 pub struct Config {
@@ -1082,6 +1087,7 @@ impl System<Ngp> {
             sound: sound::fresh(0),
             audio: Audio::new(),
             frame: Frame::new(),
+            held: None,
         };
         let mut synced = Synced::new(machine, instance, &identity)?;
         synced.set_cut(Time::ngp(0));
@@ -1116,6 +1122,9 @@ impl System<Ngp> {
     #[must_use]
     pub fn ngp_flash_save(&self) -> Option<FlashSave> {
         let m = &self.machine.sys;
+        if let Some(held) = &m.held {
+            return held.flash.clone();
+        }
         if cart_absent(&m.config) {
             return None;
         }
@@ -1135,8 +1144,12 @@ impl System<Ngp> {
     #[must_use]
     pub fn ngp_capture(&self, anchor: u64) -> SaveCapture {
         let m = &self.machine.sys;
+        let profile = m
+            .held
+            .as_ref()
+            .map_or_else(|| self.ngp_console_profile(), |held| held.profile.clone());
         SaveCapture {
-            profile: self.ngp_console_profile().to_body(m.config.model, anchor),
+            profile: profile.to_body(m.config.model, anchor),
             cart: self.ngp_flash_save().map(|save| CartBody {
                 key: flash_key(&save.identity),
                 body: save.to_body(),

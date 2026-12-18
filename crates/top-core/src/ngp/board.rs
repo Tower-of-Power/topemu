@@ -258,7 +258,7 @@ impl Board {
         }
     }
     /// The fitted flash select of a cartridge address.
-    fn flash_select(&self, c: &Config, a: u32) -> Option<usize> {
+    pub(super) fn flash_select(&self, c: &Config, a: u32) -> Option<usize> {
         let select = self.selects.select(a);
         (cart_window(a) && select < 2 && c.profile.chip(select).is_some()).then_some(select)
     }
