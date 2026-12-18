@@ -363,8 +363,8 @@
 mod flash;
 mod save;
 pub use flash::{
-    Chip, Density, Diagnostic, Effect, Evidence, Flash, GeometryError, Profile, Resolved, Timing,
-    WINDOW, normalize, resolve,
+    Busy, Chip, ChipView, CommandPhase, Density, Diagnostic, Effect, Evidence, Flash,
+    GeometryError, Profile, Resolved, Timing, WINDOW, normalize, resolve,
 };
 pub use save::{
     FlashSave, Identity as SaveIdentity, Record as SaveRecord, SaveError as FlashSaveError,

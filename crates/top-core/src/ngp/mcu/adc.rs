@@ -87,3 +87,16 @@ impl Adc {
         self.remaining = self.period();
     }
 }
+
+impl Adc {
+    /// A read-only copy for the debugger's viewers.
+    pub(super) fn view(self) -> super::view::AdcView {
+        super::view::AdcView {
+            mode: self.mode,
+            channel: self.channel,
+            remaining: self.remaining,
+            end: self.end,
+            results: self.results,
+        }
+    }
+}

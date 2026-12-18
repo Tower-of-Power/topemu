@@ -564,6 +564,7 @@ mod serial;
 #[cfg(test)]
 mod tests;
 mod timers;
+pub mod view;
 
 use dma::Unit;
 use interrupt::Interrupts;
