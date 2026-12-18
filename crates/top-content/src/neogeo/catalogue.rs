@@ -178,6 +178,69 @@
 //!     library identifies it by NGH and the SHA-1 of its normalized regions
 //!     against layer 2 (quirk 6 of [`super::neo_format`]).
 //!
+//! # Darksoft and `MiSTer` layouts (evaluation, #970)
+//!
+//! Two more ways to hold a game were evaluated against the importer. The
+//! verdict is that **neither needs an importer path of its own** today. The
+//! findings are in our words, from the public documentation of the `MiSTer` Neo
+//! Geo core and its loader configuration file \[5]. No source code of any
+//! core, loader or converter was read.
+//!
+//! 1. **What the layout is.** A Darksoft pack (the set the `MiSTer` core
+//!    recommends) is one zip or one flat folder per game, named after the
+//!    game's set name. A zip must not contain folders. Inside there is one
+//!    file per chip, and the loader tells the chip's role apart from the file
+//!    name's extension (P, S, M1, V, C pairs). The configuration file lists
+//!    explicit file rows only for titles that are not in the pack. Those rows
+//!    use the same chip file names as the MAME sets and give each file the
+//!    loader's own slot number. The names of the pack's own files are not
+//!    written in either document. Confidence `medium` (loader configuration and
+//!    README, the same project, no second source).
+//! 2. **It is the decrypted form.** The core does not run the cartridge
+//!    decryption chips. Its README says encrypted sets are unsupported, calls
+//!    the Darksoft pack the easy route, and points to a converter that turns a
+//!    Darksoft pack into a fully decrypted `.neo`. About twenty rows of the
+//!    configuration file carry a chip flag (the three decryption families and
+//!    the arithmetic and bank devices), which configures that core's own
+//!    hardware. Confidence `medium`, `single-source (MiSTer README)`.
+//! 3. **The configuration file is not content.** Each row has a set name
+//!    (sixty-odd rows add comma-separated alternates, which are other folder
+//!    names), display text and loader hints (SDRAM class, wait states, a V-B
+//!    offset, chip flags). The hints describe the other core's hardware and a
+//!    recipe never reads them. No row of it is copied into the catalogue (data
+//!    policy below).
+//! 4. **`.neo` and the arcade variant.** `.neo` is already imported (neo
+//!    quirk 6). The README names three converters and says a conversion of a
+//!    MAME set can leave some titles encrypted, which is why it points to the
+//!    Darksoft converter for those. A separate arcade build of the core is
+//!    described by a fork's README as loading MAME zips through an assembly
+//!    script (`MRA`). That is the MAME layout (quirk 1) and nothing new.
+//!    Confidence `low` for the arcade build (a fork's README and forum posts).
+//!
+//! What the importer does with them:
+//!
+//! - **Titles without decryption.** The pack's members are expected to be the
+//!   MAME members byte for byte (the file names mirror MAME's). The importer
+//!   already ignores names (layout quirk 12) and reads a flat folder
+//!   ([`super::DirStore`]) or a zip with no folders ([`super::ZipStore`]) by
+//!   size, CRC32 and SHA-1. The set name is the folder or zip name (quirk 6).
+//!   `tests/neogeo_flat_packs.rs` pins this with synthetic files. A game folder
+//!   that sits next to loader files (the configuration file, BIOS files) is
+//!   also fine, since unrelated entries match nothing.
+//! - **Titles with decryption.** The pack holds the decrypted chip files. Their
+//!   SHA-1 equals no recipe member, so the importer names the member and
+//!   refuses ([`super::ImportError::HashMismatch`]). Accepting them needs the
+//!   byte layout of the decrypted files and recipe pins of the normalized
+//!   regions. Neither exists: the public documents do not give the layout and
+//!   no reviewed recipe pins a hash yet (I-NG-QUAL). The user's route for these
+//!   titles is the `.neo` converter above, which is imported.
+//!
+//! Decision: do not add a path whose byte layout cannot be checked against real
+//! files in this repository. A path built from an assumed layout would pass tests
+//! written from the same assumption. U-2447 records what to check and how.
+//! Revisit when a reviewed recipe pins its normalized hashes and a pack member
+//! can be hashed on a developer's machine (never committed).
+//!
 //! # Implementation notes (F-NG-CONTENT)
 //!
 //! - The tool drafts one recipe per software-list entry and sets `support` to
@@ -198,7 +261,8 @@
 //! # Known unknowns
 //!
 //! None for the schema. The behaviour of the regions the schema names is
-//! open in U-2418, U-2420, U-2422 to U-2425.
+//! open in U-2418, U-2420, U-2422 to U-2425. The byte layout of a Darksoft
+//! pack's decrypted chip files is U-2447.
 //!
 //! # References
 //!
@@ -214,7 +278,12 @@
 //!    delegation of 2026-12-17 in `docs/process/CLEAN-ROOM.md`.
 //! 4. Data policy and schema: `docs/process/CLEAN-ROOM.md`, "Third-party data
 //!    in the repository", and M-NG plan decision D5.
+//! 5. `MiSTer` Neo Geo core, README and loader configuration file (`ref:
+//!    MiSTer-devel/NeoGeo_MiSTer@ffaab14cd6cc8683bcf88b710cb7d52934f0ec68:README.md`;
+//!    `ref: MiSTer-devel/NeoGeo_MiSTer@a8496bfe0203c69f13b6c646c4bbf6a95f231482:releases/romsets.xml`,
+//!    the header comment and the explicit file rows). Read as format
+//!    documentation only. Confidence `medium`, `single-source`.
 //!
-//! Provenance. The set-layout and resolution rules (quirks 1 to 12) are `TopEmu`'s
+//! Provenance. The set-layout and resolution rules (quirks 1 to 12 and the Darksoft and `MiSTer` evaluation) are `TopEmu`'s
 //! design for importing the three layouts. They are not a hardware fact and
 //! carry no hardware confidence level.
