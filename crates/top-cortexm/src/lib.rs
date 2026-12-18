@@ -325,7 +325,10 @@
 //!    counter as they were. Memory is the exception: writes the instruction already issued
 //!    stay. A blocked store of several words is therefore re-issued from its first word on
 //!    retry, with the same values. Loads read everything into temporaries before any register
-//!    changes.
+//!    changes. Register writes a bus makes through `HostContext` during a fetch are
+//!    outside this guarantee: a host call that writes R0 and then blocks on the second
+//!    halfword of a 32-bit instruction would run again on retry (the cartridge's stubs are
+//!    16-bit).
 //! 2. **Unaligned splitting.** The bus only ever sees aligned addresses. An unaligned `LDR`,
 //!    `LDRH`, `LDRSH`, `STR` or `STRH` is split into little-endian pieces (byte, halfword, byte
 //!    for a word at an odd address) and a fault reports the address of the piece.
@@ -342,7 +345,8 @@
 //!    align it down to a multiple of four. `MOV PC` and `ADD PC` are ordinary branches (no
 //!    interworking check, bit 0 ignored); `BX`, `BLX`, `POP`, `LDM` and `LDR` into PC check it.
 //! 6. **Unpredictable encodings.** Where the manuals say UNPREDICTABLE (SP or PC as an operand
-//!    where it is not allowed, a base register in a register list, `IT` inside an IT block,
+//!    where it is not allowed, a base register in a 32-bit register list (the 16-bit `LDM` and
+//!    `STM` follow the manual's write-back rule), `IT` inside an IT block,
 //!    a branch that is not last in an IT block, overlapping `LDRD` registers, a write-back
 //!    that overwrites its own source, and so on) the core stops with `Undefined`. The manuals
 //!    allow any behaviour there and no compiler emits them.
