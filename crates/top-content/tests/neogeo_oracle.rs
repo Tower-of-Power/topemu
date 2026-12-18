@@ -137,8 +137,30 @@
 //!     the end state. Confidence: two boards, one BIOS version per board; the
 //!     block compare was seen on every BIOS image of the maintainer's pool.
 //!
+//! # ADPCM-B tone (I-NG-OPNB2)
+//!
+//! 11. **The YM2610 ADPCM-B voice.** The variant `synthetic-adpcmb-v1`
+//!     (`testroms/neogeo/expected-adpcmb.manifest`: the same P, S, V-A and C, an
+//!     M1 whose command 2 plays one ADPCM-B block, and a V-B whose first block is
+//!     a triangle tone) boots on the MVS board like the base fixture (stage 4,
+//!     status 1). MAME's `-wavwrite` records its mixed output, also with
+//!     `-sound none` (SDL needs its dummy drivers on a machine without a display).
+//!     `tools/neogeo_adpcm_b.py` is an independent model of the OPNB header section
+//!     8.3. Slid over the wave of the burst, the resampled model correlates at
+//!     0.999999 and MAME's gain on it is 0.9798, which is MAME's 0.98 for the YM2610
+//!     (OPNB 8.6). So the nibble decode, the step law, the phase carry, the
+//!     interpolation and the level scale agree with MAME for this block. They differ
+//!     as the OPNB 8.4 table predicts at the end: MAME holds the last level
+//!     (here -1,999) where the contract returns to zero. The `oracle-adpcm-b.manifest`
+//!     also pins the model's frames by SHA-256, and `top-opnb` pins the same
+//!     frames by XXH64 (`adpcm_b_tests.rs`). The AES board was not run for it (the maintainer's
+//!     pool on the oracle machine has no `aes.zip`). Confidence: one block, one
+//!     board, one MAME build.
+//!
 //! # Known unknowns
 //!
+//! - U-2470 to U-2474: which end, flag and latch rules ADPCM-B follows on a real
+//!   board; the oracle fixes the shared decode and not those (11).
 //! - U-2415: fixture register assumptions; narrowed, the palette and LSPC writes
 //!   of stage 3 are not read back (10).
 //! - U-2418: P past the loaded data, which the oracle shows only with a full
@@ -509,4 +531,76 @@ fn private_dumps_match_the_manifest_when_present() {
             path.display()
         );
     }
+}
+
+fn adpcm_manifest() -> Vec<Line> {
+    parse(&std::fs::read_to_string(repo_file("testroms/neogeo/oracle-adpcm-b.manifest")).unwrap())
+}
+
+/// I-NG-OPNB2: the ADPCM-B variant of the fixture and what MAME rendered for it.
+#[test]
+fn the_adpcm_b_tone_run_matches_the_model_and_the_variant_fixture() {
+    let lines = adpcm_manifest();
+    let find = |kind: &str| {
+        lines
+            .iter()
+            .find(|l| l.kind == kind)
+            .unwrap_or_else(|| panic!("no {kind} line"))
+    };
+    // The run used exactly the committed variant.
+    let text =
+        std::fs::read_to_string(repo_file("testroms/neogeo/expected-adpcmb.manifest")).unwrap();
+    let mut variant = BTreeMap::new();
+    for line in text.lines() {
+        let mut p = line.split_whitespace();
+        if let (Some(name), Some(_), Some(hash), None) = (p.next(), p.next(), p.next(), p.next())
+            && REGIONS.contains(&name)
+        {
+            variant.insert(name.to_string(), hash.to_string());
+        }
+    }
+    assert_eq!(variant.len(), 6);
+    assert_eq!(find("fixture").fields["recipe"], "synthetic-adpcmb-v1");
+    for (name, hash) in &variant {
+        assert_eq!(find("fixture").fields[name], *hash, "{name}");
+    }
+    // The base fixture keeps its identity: only M1 and V-B differ.
+    let base = fixture();
+    for name in ["P", "S", "VA", "C"] {
+        assert_eq!(
+            base[name].1, variant[name],
+            "{name} is shared with the base"
+        );
+    }
+    for name in ["M1", "VB"] {
+        assert_ne!(base[name].1, variant[name], "{name} is the variant's own");
+    }
+    let boot = find("boot");
+    assert_eq!(boot.fields["result"], "reached");
+    assert_eq!(boot.fields["mailbox-status"], "1");
+    assert_eq!(boot.fields["stage"], "4");
+    let fit = find("fit");
+    let correlation: f64 = fit.fields["correlation"].parse().unwrap();
+    let gain: f64 = fit.fields["gain"].parse().unwrap();
+    assert!(correlation >= 0.9999, "{correlation}");
+    assert!((0.97..=0.99).contains(&gain), "{gain}");
+    assert_eq!(find("repeat").fields["identical"], "yes");
+    let wave = lines
+        .iter()
+        .find(|l| l.kind == "wave" && l.fields.contains_key("silent-before"))
+        .unwrap();
+    assert_eq!(wave.fields["silent-before"], "yes");
+    // The tail is the documented divergence: MAME holds a level, the contract is zero.
+    assert_eq!(find("tail").fields["model-after-end"], "0");
+    assert!(
+        find("tail").fields["wave-holds-level"]
+            .parse::<i32>()
+            .unwrap()
+            != 0
+    );
+    // The model's frames, the ones `top-opnb` pins by XXH64.
+    assert_eq!(
+        find("model").fields["sha256"],
+        "1f646545d264a91d0a458a2d35946a63dc25de0e1349f8af6f4d7dda7ea9d479"
+    );
 }

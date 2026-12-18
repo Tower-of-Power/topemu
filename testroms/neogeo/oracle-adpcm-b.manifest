@@ -1,0 +1,15 @@
+topemu-neogeo-oracle-adpcm-b 1
+oracle mame 0.289 (mame0289-dirty)
+script neogeo_oracle.lua sha256=2629c3fe8be5b3b282bc424193a75b93991cfd418992564a433990b3b786212e
+script neogeo_adpcm_b.py sha256=0e96c6862ba36a4576a832a0af736c37bb31db0e2ef048b5dfd6e6a7c9a1376e
+options -debug -debugger none -video none -sound none -nothrottle -skip_gameinfo -seconds_to_run 600 -autoboot_delay 0 -wavwrite <private wave> -hashpath <own softlist dir> -rompath <bios dir>;<set dir>
+fixture recipe=synthetic-adpcmb-v1 P=a43d461884016be22e6d52ee7ec8b8d173a8a6852f27a310899e03a843e8244c S=7ccd52c62f7e55989826e62d0fb08b3434a3629af405e843c16a3b490622583a M1=4d5e512f15917f4e35a2f2bbece9e56b3c4df57158e56f38267e921aaf44e489 VA=a5132632d544ebea961d81c7aae4772ccb696d4c0bb9cb08ade546e252579984 VB=d5b38ed851b14b56fe42c990d58d3d9b1d20767ddb79f96165c048e31288f7a4 C=6dd08d1b4aaf81c6411547f83e98c4a3dfb5b21b0c4c8c5d471f647ae6f811ca
+fill adpcmb-mvs hole=010000 length=122 source=bios-run-time located-by=compare-read bios-address-even=yes block-sha1-matches-known=yes
+boot adpcmb-mvs result=reached emulated-time=0004.731,213,583 mailbox-status=1 stage=4 reply2=58
+wave-file sha256=3ff2f309ff47c223def521759011d21c842378d98b5661151a7a4eb0d60e599a
+wave channels=2 rate=48000 frames=432001 channels-equal=yes
+wave first-nonzero-frame=230581 silent-before=yes
+fit frames=3418 correlation=0.999999 gain=0.9798 shift-updates=-6.0 peak-wave=3914/-3931 peak-model=4035/-4047
+tail wave-holds-level=-1999 from-frame=234097 model-last-level-before-end=-2867 model-after-end=0 contract=geolith-zero
+model updates=4200 nibbles-decoded=511 sha256=1f646545d264a91d0a458a2d35946a63dc25de0e1349f8af6f4d7dda7ea9d479
+repeat adpcmb-mvs runs=2 identical=yes

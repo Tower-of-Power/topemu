@@ -2,9 +2,10 @@
 //! Neo Geo cartridge sample memory: the two logical YM2610 buses and their routing (S-NG-CART, part 6).
 //!
 //! The specification and its routing implementation, [`PcmRegions`]
-//! (I-NG-CORE1, #874). I-NG-OPNB2 consumes the B bus. It covers what bytes each YM2610 sample engine
-//! can read from the cartridge. Delta-N, phase, repeat and the end flags of
-//! ADPCM-B are S-NG-AV. The ADPCM-A engine is documented in `top-opnb` (section
+//! (I-NG-CORE1, #874). It covers what bytes each YM2610 sample engine can read
+//! from the cartridge. Delta-N, phase, repeat and the end flags of ADPCM-B are
+//! S-NG-AV and are implemented in `top-opnb` (`AdpcmB`, I-NG-OPNB2, #879), which
+//! reads only the B bus. The ADPCM-A engine is documented in `top-opnb` (section
 //! 4 of its header).
 //!
 //! # Used in

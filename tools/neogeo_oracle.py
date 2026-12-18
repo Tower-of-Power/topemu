@@ -40,6 +40,7 @@ import zlib
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
 LUA = HERE / "neogeo_oracle.lua"
 REGION_FILES = {"P": "p.bin", "S": "s.bin", "M1": "m1.bin", "VA": "va.bin", "VB": "vb.bin", "C": "c.bin"}
 CART_TAGS = {
@@ -136,7 +137,8 @@ def add_filled_set(regions: Path, work: Path, name: str, block: bytes) -> None:
     xml_path.write_text(xml.replace("</softwarelist>\n", entry + "</softwarelist>\n"))
 
 
-def run_mame(out: Path, work: Path, system: str, args: list, rompath: list, mode: str, extra_env: dict = None) -> dict:
+def run_mame(out: Path, work: Path, system: str, args: list, rompath: list, mode: str, extra_env: dict = None,
+             mame_options: list = None) -> dict:
     if out.exists():
         shutil.rmtree(out)
     for sub in ("regions.start", "regions.end", "bus"):
@@ -151,7 +153,7 @@ def run_mame(out: Path, work: Path, system: str, args: list, rompath: list, mode
                
                ORACLE_STEPS=str(STEPS_68K), ORACLE_Z80=str(STEPS_Z80), **(extra_env or {}))
     cmd = ["mame", system, *args, "-hashpath", str(work / "hash"), "-rompath", ";".join(map(str, rompath)),
-           *MAME_OPTIONS, "-homepath", str(run_dir), "-cfg_directory", str(run_dir),
+           *(MAME_OPTIONS if mame_options is None else mame_options), "-homepath", str(run_dir), "-cfg_directory", str(run_dir),
            "-nvram_directory", str(run_dir), "-state_directory", str(run_dir),
            "-snapshot_directory", str(run_dir), "-autoboot_script", str(LUA)]
     subprocess.run(cmd, cwd=run_dir, env=env, check=True, timeout=1800,
@@ -295,12 +297,73 @@ def describe_run(name: str, out: Path, meta: dict, fixture: dict, lines: list) -
                          f"file-length={path.stat().st_size} file-sha256={sha256(path.read_bytes())}")
 
 
+def adpcm_b_main(a) -> None:
+    """The ADPCM-B tone of the synthetic-adpcmb-v1 variant on the MVS board.
+
+    Boots the cartridge with the BIOS block filled in at run time (as in the main
+    flow), lets the Z80 play command 2 and records MAME's mixed output with
+    -wavwrite. The wave is private: only the measurements of
+    tools/neogeo_adpcm_b.py are written to the manifest. -sound none keeps
+    MAME headless and the wave is written all the same.
+    """
+    import neogeo_adpcm_b as model
+    work = a.work
+    if work.exists():
+        sys.exit(f"{work} exists; give a fresh scratch directory")
+    work.mkdir(parents=True)
+    build_set(a.regions, work)
+    fixture = {r: sha256((a.regions / f"{r}.bin").read_bytes()) for r in REGION_FILES}
+    mame_version = subprocess.run(["mame", "-version"], capture_output=True, text=True, check=True).stdout.strip()
+    lines = [
+        "topemu-neogeo-oracle-adpcm-b 1",
+        f"oracle mame {mame_version}",
+        f"script neogeo_oracle.lua sha256={sha256(LUA.read_bytes())}",
+        f"script neogeo_adpcm_b.py sha256={sha256((HERE / 'neogeo_adpcm_b.py').read_bytes())}",
+        "options " + " ".join(MAME_OPTIONS) + " -wavwrite <private wave> -hashpath <own softlist dir> -rompath <bios dir>;<set dir>",
+        "fixture recipe=synthetic-adpcmb-v1 " + " ".join(f"{r}={h}" for r, h in fixture.items()),
+    ]
+    sets = [work / "roms"]
+    hole = hole_address((a.regions / "P.bin").read_bytes())
+    block = probe_block("adpcmb-mvs", work, "neogeo", ["tngc", "-bios", "euro"], [a.bios_dir, *sets], hole, lines)
+    add_filled_set(a.regions, work, "tngcf", block)
+    private = a.private
+    private.mkdir(parents=True, exist_ok=True)
+    wav = private / "adpcmb-mvs.wav"
+    out = work / "boot-adpcmb"
+    env = {"ORACLE_BREAKPOINTS": BOOT_BREAKPOINTS, "ORACLE_SECONDS": "60",
+           "ORACLE_CART_STEPS": "100", "ORACLE_SETTLE": str(SETTLE_SECONDS)}
+    meta = run_mame(out, work, "neogeo", ["tngcf", "-bios", "euro"], [a.bios_dir, *sets], "boot", extra_env=env,
+                    mame_options=MAME_OPTIONS + ["-wavwrite", str(wav)])
+    w = [int(x, 16) for x in meta["mailbox-words"].split()]
+    lines.append(f"boot adpcmb-mvs result={meta['boot-result']} emulated-time={meta['boot-time']} "
+                 f"mailbox-status={w[4]} stage={w[3]} reply2={w[9]:02x}")
+    lines.append(f"wave-file sha256={sha256(wav.read_bytes())}")
+    lines.extend(model.compare(wav, (a.regions / "VB.bin").read_bytes()[:256]))
+    # A second boot must write the same wave.
+    again = work / "boot-adpcmb-again"
+    wav2 = work / "adpcmb-again.wav"
+    run_mame(again, work, "neogeo", ["tngcf", "-bios", "euro"], [a.bios_dir, *sets], "boot", extra_env=env,
+             mame_options=MAME_OPTIONS + ["-wavwrite", str(wav2)])
+    lines.append(f"repeat adpcmb-mvs runs=2 identical={'yes' if wav.read_bytes() == wav2.read_bytes() else 'no'}")
+    a.manifest.write_text("\n".join(lines) + "\n")
+    print("wrote", a.manifest)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     for a in ("regions", "bios-dir", "aes-dir", "work", "private", "manifest"):
-        ap.add_argument(f"--{a}", required=True, type=Path)
+        ap.add_argument(f"--{a}", type=Path)
     ap.add_argument("--control-dir", type=Path)
+    ap.add_argument("--adpcm-b", action="store_true",
+                    help="only the ADPCM-B tone run on the MVS board (needs --regions of the synthetic-adpcmb-v1 variant)")
     a = ap.parse_args()
+    needed = ["regions", "bios_dir", "work", "private", "manifest"] + ([] if a.adpcm_b else ["aes_dir"])
+    missing = [n for n in needed if getattr(a, n) is None]
+    if missing:
+        ap.error("missing --" + ", --".join(n.replace("_", "-") for n in missing))
+    if a.adpcm_b:
+        adpcm_b_main(a)
+        return
     work = a.work
     if work.exists():
         sys.exit(f"{work} exists; give a fresh scratch directory")

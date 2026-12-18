@@ -1239,6 +1239,54 @@
 //!   and `crates/top-core/tests/standalone_ids.rs` (AGENTS.md), and keep the NGCD
 //!   profile's B path inert. A debugger mute and solo for the B stem stays outside
 //!   the canonical PCM, as with the A voices.
+//!
+//! **Implemented (I-NG-OPNB2, #879).** `AdpcmB` is the voice and `CartOpnb` is the
+//! cartridge-board chip: the shared `Opnb` plus one `AdpcmB`, as OPNB chunk
+//! version 2. `Opnb` keeps its layout, chunk version 1 and its inert `$10`–`$1B`
+//! writes, so Neo Geo CD identity, state and PCM are unchanged. The wrapper
+//! forwards to the same FM, SSG and ADPCM-A code with the voice attached.
+//! Neo Geo composes `CartOpnb` and supplies the two buses (`PcmBus`, built from
+//! the cartridge's `PcmRegions`). The voice advances at every FM update, reads
+//! `read_b` only, and adds into the DAC sum before the 16-bit clamp. `Stem::AdpcmB`
+//! selects the voice for a solo and mutes it for every other solo. A solo never
+//! changes chip state: it filters the mixed stems and nothing else. The register
+//! vectors are in `adpcm_b_tests.rs`.
+//!
+//! The cut fixes these points where §8.3 and §8.4 leave a choice. All are
+//! `TopEmu` decisions at `unknown` or `single-source (Geolith)` confidence and
+//! stay inside U-2470 to U-2474:
+//!
+//! - The start and end blocks are both read when `$10` is written with D7 set.
+//!   Later writes to `$12`–`$15` act on the next start. `$10` D0 set resets the
+//!   channel and ignores D7 in the same write.
+//! - The reset stops playback, clears the phase, the decoder and the output, and
+//!   sets no flag. It keeps the registers. A stop (D7 clear) keeps the last
+//!   interpolated level, and that level stays in the mix until a start or a reset.
+//! - A byte holds two nibbles, high first. The nibble event that would decode the
+//!   low half of the end block's last byte is the end event instead, so a block
+//!   of M bytes decodes 2M − 1 nibbles. A non-repeating end sets flag B and
+//!   clears the decoder, the phase and the output. A repeating end rewinds the
+//!   decoder (accumulator 0, step 127) at the start block, keeps the phase and
+//!   does not set the flag. Repeat is read from `$10` D4 at the end.
+//! - Flag B is one latch. An end sets it, a start clears it, `$1C` D7 set clears
+//!   and masks it, and `$1C` D7 clear unmasks without clearing. `$06` D7 is the
+//!   latch when unmasked. An end that comes while masked is kept.
+//! - On a carry the new nibble is decoded first and the output then interpolates
+//!   with the phase after the add, so the first nibble reaches the output one
+//!   update later and a start produces silence until the first carry. The stored
+//!   level is the interpolation truncated by an arithmetic shift, then `x level`
+//!   and `>> 9` (floor, also for negative values).
+//! - `$16`, `$17` and `$18` do nothing. `$11` keeps D7 and D6 only. No limit
+//!   register is exposed and the cursor wraps at 2^24.
+//!
+//! **Oracle.** The `synthetic-adpcmb-v1` variant of the cartridge in
+//! `testroms/neogeo` plays one ADPCM-B tone block on command 2 (see its README).
+//! MAME 0.289 rendered it; an independent model of this section
+//! (`tools/neogeo_adpcm_b.py`) matches that wave at a correlation of 0.999999 and
+//! MAME's gain of 0.98, and `adpcm_b_tests.rs` pins this implementation to the
+//! model's frames. MAME holds the last level after the end where the contract
+//! returns to zero (§8.4, U-2472). See item 11 of
+//! `crates/top-content/tests/neogeo_oracle.rs`.
 //! - ADR (M-NG): the AES and MVS time grids (§8.1) and how the §8.4 divergences are
 //!   shown in accuracy claims.
 //!
@@ -1381,12 +1429,16 @@
 #![deny(clippy::float_arithmetic)]
 
 mod adpcm;
+mod adpcm_b;
 mod arithmetic;
+mod cart;
 mod fm;
 mod ssg;
 mod tables;
 
 use adpcm::Adpcm;
+pub use adpcm_b::AdpcmB;
+pub use cart::CartOpnb;
 use fm::Fm;
 use ssg::Ssg;
 use top_state::pod_struct;
@@ -1475,8 +1527,7 @@ pub trait PcmBus {
     /// One byte of the ADPCM-A bus (24-bit address).
     fn read_a(&self, address: u32) -> u8;
 
-    /// One byte of the ADPCM-B bus (24-bit address). The chip does not play
-    /// ADPCM-B yet (I-NG-OPNB2).
+    /// One byte of the ADPCM-B bus (24-bit address). Only [`CartOpnb`] asks.
     fn read_b(&self, address: u32) -> u8;
 }
 
@@ -1585,13 +1636,15 @@ pod_struct!(Opnb {
 /// One addressable OPNB voice stem, used only to filter the mixed output
 /// of [`Opnb::service_solo`]. Valid indices are `Fm(0..=3)`, `Ssg(0..=2)`
 /// and `AdpcmA(0..=5)`; out-of-range indices produce silence instead of
-/// panicking. The selection is a runtime argument and is never stored in
-/// chip savestate.
+/// panicking. `AdpcmB` is the one cartridge-board voice (§8.3): on a chip
+/// without it ([`Opnb`] alone) it selects silence. The selection is a runtime
+/// argument and is never stored in chip savestate.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Stem {
     Fm(u8),
     Ssg(u8),
     AdpcmA(u8),
+    AdpcmB,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -1647,6 +1700,11 @@ impl Opnb {
 
     #[must_use]
     pub fn read(&self, port: u8) -> u8 {
+        self.read_with(port, None)
+    }
+
+    /// A port read, with the board's ADPCM-B engine when it has one.
+    fn read_with(&self, port: u8, b: Option<&AdpcmB>) -> u8 {
         match port {
             4 => self.timers.flags | (u8::from(self.busy != 0) << 7),
             5 => match self.select {
@@ -1655,32 +1713,46 @@ impl Opnb {
                 0xff => 1,
                 _ => 0,
             },
-            6 => self.adpcm.status(),
+            6 => self.adpcm.status() | b.map_or(0, AdpcmB::status),
             _ => 0,
         }
     }
 
     /// Apply a port strobe after the device deadlines at the same tick.
     pub fn write(&mut self, port: u8, data: u8) {
+        self.write_with(port, data, None);
+    }
+
+    /// A port strobe, with the board's ADPCM-B engine when it has one.
+    fn write_with(&mut self, port: u8, data: u8, b: Option<&mut AdpcmB>) {
         match port {
             4 | 6 => self.select = u16::from_le_bytes([data, (port - 4) / 2]),
             5 | 7 => {
                 let [addr, bank] = self.select.to_le_bytes();
                 if bank == (port - 5) / 2 {
                     self.busy = self.busy.saturating_add(192);
-                    self.write_data(bank, addr, data);
+                    self.write_data(bank, addr, data, b);
                 }
             }
             _ => {}
         }
     }
 
-    fn write_data(&mut self, bank: u8, addr: u8, data: u8) {
+    fn write_data(&mut self, bank: u8, addr: u8, data: u8, b: Option<&mut AdpcmB>) {
         match (bank, addr) {
             (0, 0..=13) => self.ssg.write(addr, data),
-            // OPNB §5: Neo Geo CD has no source for ADPCM-B.
-            (0, 0x10..=0x1b) => {}
-            (0, 0x1c) => self.adpcm.mask(data),
+            // OPNB §5: Neo Geo CD has no source for ADPCM-B. A cartridge board does (§8.3).
+            (0, 0x10..=0x1b) => {
+                if let Some(b) = b {
+                    b.write(addr, data);
+                }
+            }
+            (0, 0x1c) => {
+                self.adpcm.mask(data);
+                if let Some(b) = b {
+                    b.mask(data);
+                }
+            }
             (0, 0x24) => self.timers.a_load = (self.timers.a_load & 3) | (u16::from(data) << 2),
             (0, 0x25) => self.timers.a_load = (self.timers.a_load & !3) | u16::from(data & 3),
             (0, 0x26) => self.timers.b_load = data,
@@ -1723,6 +1795,17 @@ impl Opnb {
         pcm: &P,
         solo: Option<Stem>,
     ) -> Stems {
+        self.service_inner(clock, at, pcm, solo, None)
+    }
+
+    fn service_inner<P: PcmBus + ?Sized>(
+        &mut self,
+        clock: YmClock,
+        at: u64,
+        pcm: &P,
+        solo: Option<Stem>,
+        b: Option<&mut AdpcmB>,
+    ) -> Stems {
         debug_assert!(at <= self.next());
         let mut stems = Stems::default();
         let fm_due = at == self.next_fm;
@@ -1760,6 +1843,11 @@ impl Opnb {
                 Some(Stem::AdpcmA(voice)) => self.adpcm.mix_solo(&mut stereo, Some(voice)),
                 Some(_) => self.adpcm.mix_solo(&mut stereo, Some(u8::MAX)),
             }
+            // ADPCM-B advances at every update whatever the solo, like the A voices.
+            if let Some(b) = b {
+                b.clock(pcm);
+                b.mix(&mut stereo, matches!(solo, None | Some(Stem::AdpcmB)));
+            }
             stems.dac = Some(
                 stereo.map(|x| i16::try_from(x).unwrap_or(if x < 0 { i16::MIN } else { i16::MAX })),
             );
@@ -1785,6 +1873,8 @@ impl Opnb {
     }
 }
 
+#[cfg(test)]
+mod adpcm_b_tests;
 #[cfg(test)]
 mod board_tests;
 #[cfg(test)]
