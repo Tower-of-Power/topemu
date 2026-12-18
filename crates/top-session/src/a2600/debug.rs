@@ -22,7 +22,10 @@ use top_host_api::{
     RuleHit, RuleId, RuleStatus, RunControl, RunOutcome, SourceId, SourceView, StepUnit,
     StopReason, Time, TraceConfig, TraceCpuMask, TraceLogView, TranscriptView,
 };
-use top_probe::{a2600::A2600Symbols, mos6502};
+use top_probe::{
+    a2600::{A2600Symbols, export_dasm},
+    mos6502,
+};
 
 use super::{A2600Session, FrameDigests, PCM_RATE, apply_cheats, render::DebugRender};
 use crate::{
@@ -926,6 +929,26 @@ impl Probe for A2600Session {
     fn clear_cdl(&mut self) -> Result<(), DebugError> {
         self.admit()?;
         self.debug.collected.clear_cdl(&mut self.debug.exec.obs)
+    }
+
+    fn cdl_export_source(&self) -> Result<String, DebugError> {
+        self.admit()?;
+        let cdl = Collected::cdl(&self.debug.exec.obs).ok_or(DebugError::Unavailable)?;
+        let image = self.system.a2600_cartridge().rom();
+        // The logger's bits are the bits the exporter reads.
+        let flags: Vec<u8> = cdl
+            .read(ROM, 0, image.len())?
+            .into_iter()
+            .map(CdlFlags::bits)
+            .collect();
+        export_dasm(
+            image,
+            &flags,
+            self.system.a2600_rom_bank_len(),
+            &self.debug.symbols,
+        )
+        .map(|export| export.source)
+        .map_err(|_| DebugError::InvalidTarget)
     }
 
     fn a2600_profiler_enabled(&self) -> Option<bool> {

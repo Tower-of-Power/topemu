@@ -22,6 +22,8 @@ pub(super) struct Inspection {
     cdl: CdlConfig,
     coverage: Option<AddressSpace>,
     start: String,
+    /// What the last source export did.
+    export_note: String,
 }
 
 fn name(probe: &dyn Probe, space: AddressSpace) -> &'static str {
@@ -421,6 +423,22 @@ impl Inspection {
                 if ui.button("Clear coverage").clicked() {
                     action = Some(Action::ClearCdl);
                 }
+                // The Atari 2600 exports what it logged as assembler source.
+                if probe.trace_cpus() == TraceCpuMask::M6507
+                    && ui.button("Copy DASM source").clicked()
+                {
+                    self.export_note = match probe.cdl_export_source() {
+                        Ok(source) => {
+                            let note = format!(
+                                "Copied {} bytes of DASM source to the clipboard.",
+                                source.len()
+                            );
+                            ui.ctx().copy_text(source);
+                            note
+                        }
+                        Err(error) => format!("The source cannot be exported ({error:?})."),
+                    };
+                }
             } else if ui.button("Start logging").clicked() {
                 action = Some(Action::Cdl(Some(self.cdl)));
             }
@@ -432,6 +450,9 @@ impl Inspection {
             "{} writes to executed code · counts in bytes",
             summary.ram_code_writes
         ));
+        if !self.export_note.is_empty() {
+            ui.label(&self.export_note);
+        }
         for row in &summary.spaces {
             let selected = self.coverage.unwrap_or(AddressSpace(2)) == row.space;
             if ui.selectable_label(selected,format!("{} · {} code · {} operand · {} read · {} written · {} modified · {} unseen",name(probe,row.space),row.code_bytes,row.operand_bytes,row.data_read_bytes,row.data_write_bytes,row.modified_code_bytes,row.unclassified_bytes)).clicked(){

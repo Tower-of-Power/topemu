@@ -82,6 +82,12 @@
 //! 10. A `TopEmu` text map line is `a2600 [BANK:]ADDRESS name`, in hexadecimal.
 //!     A map name wins over an importer's binding for the same name.
 //!
+//! Export
+//!
+//! 11. [`export_dasm`] goes the other way: from an image, the code/data logger's
+//!     flags and the symbols to DASM source that assembles back into the same
+//!     bytes. Its own header is the specification.
+//!
 //! Known unknowns
 //!
 //! - None recorded. The A26 unknown block (U-1400..U-1459) is full.
@@ -105,6 +111,7 @@
 mod acme;
 mod ca65;
 mod dasm;
+mod export;
 mod labels;
 mod listing;
 mod source;
@@ -116,6 +123,7 @@ use alloc::{
     string::{String, ToString},
     vec::Vec,
 };
+pub use export::{CDL_CODE, CDL_DATA_READ, CDL_DATA_WRITE, CDL_OPERAND, Export, export_dasm};
 use source::RawRow;
 pub use source::SourceMap;
 
