@@ -121,3 +121,11 @@ that starts there is one instruction.
   program built with it can still use the TopEmu text map for names.
 - No importer reads source text: a host loads it from the path the sidecar
   records.
+
+## Exporting source
+
+The reverse direction, from the code and data logger's coverage to DASM source, is
+described in [Atari 2600 debugger](debug-workspace.md#atari-2600-debugger). The names
+the sidecars gave label the export: only names that are plain identifiers and no
+mnemonic or directive are written, so a local label such as `.again` or a ca65 scope
+(`outer::name`) is replaced by a generated `Code<bank>_<address>` label.
