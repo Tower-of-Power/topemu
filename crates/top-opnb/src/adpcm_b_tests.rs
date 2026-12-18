@@ -465,6 +465,8 @@ fn the_state_round_trips_and_rejects_impossible_values() {
     let mut chip = one_block(0x8000, 0x80);
     updates(&mut chip, &bus, 9);
     let wire = state(&chip);
+    // The voice as of the same cut as `wire`, before the chip advances.
+    let voice = state(chip.adpcm_b());
     let mut back = CartOpnb::power_on_with(clock(), 0);
     let mut slice = &wire[..];
     back.get(&mut slice).unwrap();
@@ -476,7 +478,6 @@ fn the_state_round_trips_and_rejects_impossible_values() {
     );
     // The voice is the tail of the wire: ... address, low_next, byte, phase,
     // prev, accum, step, output, flag, masked (4+1+1+2+2+2+4+2+1+1 = 20 bytes).
-    let voice = state(chip.adpcm_b());
     assert_eq!(wire[wire.len() - voice.len()..], voice[..]);
     let address = voice.len() - 20;
     for (offset, bytes) in [(address, [1u8, 0, 0, 0]), (address + 12, [0, 0, 0, 126])] {
