@@ -94,6 +94,17 @@
 //! `top-core`'s NGCD telemetry module header for the list). No cartridge type is
 //! named here.
 //!
+//! # Analysis tools (T-NEO-DBG7)
+//!
+//! Trace, code/data logger, profiler and guest-fault detectors live in
+//! [`super::neo_analysis`], on the same observer and the same host views as the Mega
+//! Drive's. They stage facts pass-locally, rewind with the observer and fold once per
+//! retained run, and they read no state the run does not already commit. **Cartridge
+//! extension points:** [`NeoBoard::CDL_SPACES`] and [`NeoBoard::cdl_target`] (the P ROM
+//! and M1 ROM blocks, with the bank latch and NEO-ZMC windows applied),
+//! [`NeoBoard::BANKED`] (profile rows qualified by bank), [`NeoBoard::FAULTS`] and
+//! [`NeoBoard::sprite_lines`] (the detectors' board inputs).
+//!
 //! # Session gate (plan D10, ADR-0005)
 //!
 //! An active integrity claim closes the gate: the probe is withheld from the
@@ -137,6 +148,7 @@ use super::{
         EntryKind, MAX_FREEZE_BYTES, MAX_FREEZE_ENTRIES, MAX_SINGLE_TXN_BYTES, MutationLog,
         register_id, register_name,
     },
+    neo_analysis::{Analysis, NeoFaultProfile, Stage, StageMark},
     neo_bus::NeoBusLog,
     z80_registers,
 };
@@ -168,7 +180,7 @@ pub enum NeoCpu {
 }
 
 impl NeoCpu {
-    const fn source(self) -> SourceId {
+    pub(super) const fn source(self) -> SourceId {
         match self {
             Self::M68k => NEO_M68K,
             Self::Z80 => NEO_Z80,
@@ -192,7 +204,7 @@ impl NeoCpu {
         }
     }
 
-    const fn master(self) -> u8 {
+    pub(super) const fn master(self) -> u8 {
         match self {
             Self::M68k => 0,
             Self::Z80 => 1,
@@ -206,7 +218,7 @@ impl NeoCpu {
         }
     }
 
-    const fn mask(self) -> u32 {
+    pub(super) const fn mask(self) -> u32 {
         match self {
             Self::M68k => M68K_MASK,
             Self::Z80 => Z80_MASK,
@@ -228,7 +240,7 @@ impl NeoCpu {
         }
     }
 
-    const fn listing(self) -> Cpu {
+    pub(super) const fn listing(self) -> Cpu {
         match self {
             Self::M68k => Cpu::M68k,
             Self::Z80 => Cpu::Z80,
@@ -253,8 +265,31 @@ pub trait NeoBoard {
     /// watchdog period and which waits it can have.
     const BUS: NeoBusProfile;
 
+    /// The physical blocks the code/data logger covers, in the order the host lists them
+    /// (T-NEO-DBG7). The cartridge names its P ROM and M1 ROM here.
+    const CDL_SPACES: &'static [AddressSpace] = &[];
+    /// Whether the board qualifies a profiled address with a bank (the cartridge's P bank
+    /// and NEO-ZMC windows). The Neo Geo CD has none.
+    const BANKED: bool = false;
+    /// What the guest-fault detectors need of the board.
+    const FAULTS: NeoFaultProfile = NeoFaultProfile::NONE;
+
     /// The board's time at a grid edge, for the telemetry records.
     fn bus_time(edge: u64) -> Time;
+
+    /// The physical block and byte offset a CPU access at `address` reaches, for the
+    /// blocks of [`Self::CDL_SPACES`] (T-NEO-DBG7). This is the cartridge extension point:
+    /// the P ROM bank latch and the NEO-ZMC windows resolve here. `None` for a device port
+    /// and for storage the logger does not cover.
+    fn cdl_target(&self, _cpu: NeoCpu, _address: u32) -> Option<(AddressSpace, u64)> {
+        None
+    }
+
+    /// How many sprites are vertically eligible on each displayed line, on the sprite
+    /// list at the cut (T-NEO-DBG7). `None` where the board has no such view.
+    fn sprite_lines(&self) -> Option<Vec<u16>> {
+        None
+    }
 
     /// One physical storage block, or `None` for a space that is not storage.
     fn storage(&self, space: AddressSpace) -> Option<&[u8]>;
@@ -345,6 +380,7 @@ pub(crate) struct NeoMark {
     writes: usize,
     bus: usize,
     pcs: [Option<u32>; 2],
+    stage: StageMark,
 }
 
 /// The board-independent rule set: instruction and access rules, one step, the
@@ -363,6 +399,8 @@ pub(crate) struct NeoObserver {
     /// Whether the bus telemetry is on, and the facts of this pass.
     bus_on: bool,
     bus_events: Vec<NeoBusEvent>,
+    /// What the trace, the logger, the profiler and the detectors stage (T-NEO-DBG7).
+    stage: Stage,
 }
 
 /// What a rule's access range and lanes see of one completed data cycle.
@@ -408,6 +446,7 @@ impl Observer for NeoObserver {
     const NEO_BUS_TELEMETRY: bool = true;
 
     fn md_stack(&mut self, master: u8, event: StackBoundary, bank: u16) {
+        self.stage.boundary(master, event, bank);
         self.mux.md_stack(master, event, bank);
     }
 
@@ -427,13 +466,19 @@ impl Observer for NeoObserver {
     #[allow(clippy::too_many_lines)] // One match over the family's probe events.
     fn probe(&mut self, event: &ProbeEvent, resumed: bool) -> Flow<Self::Reason> {
         let mut matches = Vec::new();
+        if let ProbeEvent::InsnEnd { master, .. } = *event
+            && let Some(cpu) = NeoCpu::from_master(master)
+        {
+            self.stage.insn_end(cpu);
+        }
         match *event {
-            ProbeEvent::Insn { master, pc, .. } => {
+            ProbeEvent::Insn { master, pc, at } => {
                 let Some(cpu) = NeoCpu::from_master(master) else {
                     return Flow::Continue;
                 };
                 let pc = pc & cpu.mask();
                 self.pcs[usize::from(master)] = Some(pc);
+                self.stage.insn(cpu, pc, at);
                 for (&rule_id, rule) in &self.rules {
                     if rule.source != cpu.source() {
                         continue;
@@ -502,7 +547,8 @@ impl Observer for NeoObserver {
                     });
                 }
             }
-            ProbeEvent::Accept { master, .. } => {
+            ProbeEvent::Accept { master, kind, at } => {
+                self.stage.accept(master, kind, at);
                 // An interrupt or reset entry stacks on behalf of no instruction.
                 if let Some(pc) = self.pcs.get_mut(usize::from(master)) {
                     *pc = None;
@@ -512,14 +558,23 @@ impl Observer for NeoObserver {
                 master,
                 addr,
                 size,
+                pc: origin,
                 kind,
                 data,
                 at,
-                ..
             } => {
                 let Some(cpu) = NeoCpu::from_master(master) else {
                     return Flow::Continue;
                 };
+                self.stage.access(
+                    cpu,
+                    addr,
+                    size as u8,
+                    data,
+                    kind,
+                    at,
+                    origin.or(self.pcs[usize::from(master)]),
+                );
                 let access = match kind {
                     top_core::CycleKind::Read | top_core::CycleKind::RmwRead => AccessKind::Read,
                     top_core::CycleKind::Write | top_core::CycleKind::RmwWrite => AccessKind::Write,
@@ -589,6 +644,7 @@ impl Rewind for NeoObserver {
             writes: self.writes.len(),
             bus: self.bus_events.len(),
             pcs: self.pcs,
+            stage: self.stage.mark(),
         }
     }
 
@@ -597,6 +653,7 @@ impl Rewind for NeoObserver {
         self.writes.truncate(mark.writes);
         self.bus_events.truncate(mark.bus);
         self.pcs = mark.pcs;
+        self.stage.rewind(&mark.stage);
     }
 }
 
@@ -629,6 +686,8 @@ pub(crate) struct NeoDebugger {
     search: Option<Box<Search>>,
     bus: Option<NeoBusLog>,
     bus_epoch: u64,
+    /// Trace, code/data logger, profiler and guest-fault detectors (T-NEO-DBG7).
+    pub(crate) analysis: Analysis,
 }
 
 impl Default for NeoDebugger {
@@ -645,6 +704,7 @@ impl Default for NeoDebugger {
             search: None,
             bus: None,
             bus_epoch: 0,
+            analysis: Analysis::default(),
         }
     }
 }
@@ -671,6 +731,7 @@ impl NeoDebugger {
                 .any(|rule| !matches!(rule.selector, RuleSelector::Field { .. }))
             || self.exec.obs.track
             || self.bus.is_some()
+            || self.analysis.active()
     }
 
     /// Whether a step is still armed after a stop.
@@ -685,7 +746,13 @@ impl NeoDebugger {
 
     /// Settle the field a run just finished: complete a field step and report
     /// a navigation step that outlived its fields.
-    pub(crate) fn field_boundary(&mut self, at: Time, index: u64) -> Vec<DebugStop> {
+    pub(crate) fn field_boundary<B: NeoBoard>(
+        &mut self,
+        board: &B,
+        at: Time,
+        index: u64,
+    ) -> Vec<DebugStop> {
+        self.analysis.field(board, at);
         let mut stops = Vec::new();
         for (&id, rule) in &self.exec.obs.rules {
             if rule.selector == (RuleSelector::Field { index }) {
@@ -744,6 +811,8 @@ impl NeoDebugger {
         self.freezes.clear();
         self.search = None;
         self.exec.obs.bus_events.clear();
+        self.exec.obs.stage.clear();
+        self.analysis.discontinuity();
         if let Some(log) = &mut self.bus {
             self.bus_epoch = self.bus_epoch.wrapping_add(1);
             log.discontinuity(self.bus_epoch);
@@ -760,6 +829,9 @@ impl NeoDebugger {
         }
         self.exec.obs.track = false;
         self.writers = None;
+        self.analysis.off();
+        self.exec.obs.stage.cap = None;
+        self.exec.obs.stage.clear();
         self.set_bus_off();
     }
 
@@ -895,6 +967,8 @@ impl NeoDebugger {
                 log.gap();
             }
         }
+        self.analysis
+            .begin(&mut self.exec.obs.stage, board, cut, gap);
         if let Some(writers) = &mut self.writers
             && (gap || writers.from.is_none())
         {
@@ -1008,12 +1082,16 @@ impl NeoDebugger {
         let facts = core::mem::take(&mut self.exec.obs.bus_events);
         if !retained {
             self.observed_until = None;
+            self.analysis
+                .finish(&mut self.exec.obs.stage, board, cut, false, &facts);
             return;
         }
         self.observed_until = Some(cut);
         if let Some(log) = &mut self.bus {
             log.fold(&facts, cut.edge);
         }
+        self.analysis
+            .finish(&mut self.exec.obs.stage, board, cut, true, &facts);
         let Some(writers) = &mut self.writers else {
             return;
         };
@@ -1195,7 +1273,15 @@ impl NeoDebugger {
         if self.bus.take().is_some() {
             self.bus_epoch = self.bus_epoch.wrapping_add(1);
         }
-        self.exec.obs.bus_on = false;
+        self.exec.obs.bus_on = self.analysis.wants_bus();
+        self.exec.obs.bus_events.clear();
+    }
+
+    /// A trace, logger, profiler or detector was turned on or off: refresh what the
+    /// observer stages and whether it collects the board's bus facts.
+    pub(crate) fn analysis_changed<B: NeoBoard>(&mut self) {
+        self.analysis.refresh::<B>(&mut self.exec.obs.stage);
+        self.exec.obs.bus_on = self.bus.is_some() || self.analysis.wants_bus();
         self.exec.obs.bus_events.clear();
     }
 

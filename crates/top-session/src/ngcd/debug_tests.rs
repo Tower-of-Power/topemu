@@ -8,11 +8,12 @@ use super::*;
 use crate::debug::neo::{NEO_M68K, NEO_M68K_SPACE, NEO_Z80, NEO_Z80_SPACE};
 use top_core::ngcd::{Firmware, SYSTEM_ROM_LEN, ZOOM_ROM_LEN};
 use top_host_api::{
-    AccessKind, AccessPhase, AccessSpace, DebugError, LastWriter, MemorySearchEndian,
-    MemorySearchFormat, MemorySearchInitial, MemorySearchRefinement, MemorySearchRequest,
-    MemorySearchSignedness, MemorySearchWidth, MutationChange, MutationOrigin, NeoBusSnapshot,
-    NeoBusTotals, NeoMailboxKind, RegisterPoke, Rule, RuleAction, RuleSelector, StepUnit,
-    StopDetail, WriterOrigin,
+    AccessKind, AccessPhase, AccessSpace, CdlConfig, CdlFlags, DebugError, LastWriter,
+    MAX_TRACE_CAPACITY, MemorySearchEndian, MemorySearchFormat, MemorySearchInitial,
+    MemorySearchRefinement, MemorySearchRequest, MemorySearchSignedness, MemorySearchWidth,
+    MutationChange, MutationOrigin, NeoBusSnapshot, NeoBusTotals, NeoFaultKind, NeoMailboxKind,
+    NeoSpacingRule, RegisterPoke, Rule, RuleAction, RuleSelector, StepUnit, StopDetail,
+    TraceConfig, TraceCpuMask, WriterOrigin,
 };
 
 const PROGRAM_RAM: AddressSpace = AddressSpace(2);
@@ -1188,4 +1189,264 @@ fn a_savestate_load_discontinues_the_bus_telemetry() {
     let resumed = session.probe().unwrap().neo_bus_view().unwrap();
     assert_eq!(resumed.gaps, 0);
     assert!(resumed.totals.commands_posted > 0);
+}
+
+fn session_with(firmware: Firmware, z80: &[u8]) -> NgcdSession {
+    let mut session = NgcdSession::from_ngcd_system(
+        System::ngcd_boot_with_media(
+            PROFILE,
+            firmware,
+            None,
+            NonZeroU64::MIN,
+            Box::default(),
+            None,
+        )
+        .unwrap(),
+    );
+    if !z80.is_empty() {
+        session
+            .probe()
+            .unwrap()
+            .edit_memory(Z80_RAM, 0, z80)
+            .unwrap();
+    }
+    session
+}
+
+/// Run `fields` fields on `session` and on a fresh `plain` session built the same way, and
+/// check that observing left the machine, its digests, its PCM and its savestate alone.
+fn assert_observation_left_the_run_alone(
+    mut session: NgcdSession,
+    pcm: &Audio,
+    mut plain: NgcdSession,
+    fields: usize,
+) {
+    let mut plain_pcm = Audio::default();
+    for _ in 0..fields {
+        assert_eq!(
+            debug_field(&mut plain, &mut plain_pcm),
+            RunOutcome::FrameDone
+        );
+    }
+    assert_eq!(session.cut(), plain.cut());
+    assert_eq!(session.digests(), plain.digests());
+    assert_eq!(pcm, &plain_pcm);
+    assert_eq!(
+        save(&mut session, StateContext::SameBinary),
+        save(&mut plain, StateContext::SameBinary)
+    );
+}
+
+/// T-NEO-DBG7: the trace, the code/data logger and the profiler follow both CPUs by the
+/// physical block and offset, and the observed run equals the plain one.
+#[test]
+#[allow(clippy::too_many_lines)] // One scenario per tool.
+fn trace_logger_and_profiler_follow_both_cpus_and_leave_the_run_alone() {
+    let mut session = session();
+    let probe = session.probe().unwrap();
+    assert_eq!(probe.trace_cpus(), TraceCpuMask::BOTH);
+    assert_eq!(probe.trace_config(), None);
+    assert_eq!(probe.cdl_config(), None);
+    assert_eq!(probe.md_profiler_enabled(), Some(false));
+    assert_eq!(probe.clear_trace_log(), Err(DebugError::Unavailable));
+    assert_eq!(
+        probe.cdl_read(PROGRAM_RAM, 0, 1),
+        Err(DebugError::Unavailable)
+    );
+    assert_eq!(probe.md_profiler_view(), Err(DebugError::Unavailable));
+    // Registers are not offered, and a capacity beyond the ceiling is refused.
+    let mut config = TraceConfig::for_cpus(TraceCpuMask::BOTH);
+    config.capture_registers = true;
+    assert_eq!(
+        probe.set_trace_logging(Some(config)),
+        Err(DebugError::Unsupported)
+    );
+    config.capture_registers = false;
+    config.capacity = MAX_TRACE_CAPACITY + 1;
+    assert_eq!(
+        probe.set_trace_logging(Some(config)),
+        Err(DebugError::InvalidTarget)
+    );
+    config.capacity = MAX_TRACE_CAPACITY;
+    probe.set_trace_logging(Some(config)).unwrap();
+    probe.set_cdl_logging(Some(CdlConfig::default())).unwrap();
+    probe.set_md_profiler(true).unwrap();
+    assert!(probe.armed(), "the tools need the observed path");
+
+    let mut pcm = Audio::default();
+    assert_eq!(debug_field(&mut session, &mut pcm), RunOutcome::FrameDone);
+
+    let probe = session.probe().unwrap();
+    // Trace: the 68000's `bsr.s` and the Z80's `inc a` with their own bytes.
+    let log = probe.trace_log().unwrap();
+    assert_eq!(log.total_recorded, log.entries.len() as u64 + log.dropped);
+    assert!(log.entries.windows(2).all(|pair| pair[0].seq < pair[1].seq));
+    let bsr = log
+        .entries
+        .iter()
+        .find(|entry| entry.source == NEO_M68K && entry.pc == 0xc0_010a)
+        .expect("the 68000 ran the call");
+    assert_eq!(bsr.instruction_bytes(), [0x61, 0x14]);
+    let call = log
+        .entries
+        .iter()
+        .find(|entry| entry.source == NEO_Z80 && entry.pc == 0)
+        .expect("the Z80 ran its program");
+    assert_eq!(call.instruction_bytes(), [0xcd, 0x10, 0x00]);
+    assert!(
+        log.entries
+            .iter()
+            .any(|entry| entry.source == NEO_Z80 && entry.pc == 0x10 && entry.len == 1)
+    );
+
+    // Code/data logger: physical offsets in the system ROM, program RAM and Z80 RAM.
+    let rom = probe.cdl_read(SYSTEM_ROM, 0x10a, 2).unwrap();
+    assert!(rom[0].contains(CdlFlags::CODE | CdlFlags::M68K), "{rom:?}");
+    assert!(
+        rom[1].contains(CdlFlags::OPERAND | CdlFlags::M68K),
+        "{rom:?}"
+    );
+    assert!(!rom[0].intersects(CdlFlags::DATA_READ), "{rom:?}");
+    let ram = probe.cdl_read(PROGRAM_RAM, 0x10_0000, 2).unwrap();
+    assert!(
+        ram.iter()
+            .all(|flags| flags.contains(CdlFlags::DATA_WRITE | CdlFlags::M68K))
+    );
+    let z80 = probe.cdl_read(Z80_RAM, 0, 3).unwrap();
+    assert!(z80[0].contains(CdlFlags::CODE | CdlFlags::Z80), "{z80:?}");
+    assert!(
+        z80[1].contains(CdlFlags::OPERAND | CdlFlags::Z80),
+        "{z80:?}"
+    );
+    assert!(
+        z80[2].contains(CdlFlags::OPERAND | CdlFlags::Z80),
+        "{z80:?}"
+    );
+    assert!(!z80[1].intersects(CdlFlags::DATA_READ), "{z80:?}");
+    assert_eq!(
+        probe.cdl_read(PROGRAM_RAM, 0x20_0000, 1),
+        Err(DebugError::InvalidTarget)
+    );
+    let summary = probe.cdl_summary().unwrap();
+    assert_eq!(summary.spaces.len(), 3);
+    assert!(
+        summary
+            .spaces
+            .iter()
+            .all(|space| space.code_bytes > 0 || space.space == PROGRAM_RAM)
+    );
+    let export = probe.cdl_export_source().unwrap();
+    assert!(export.contains("; block 3 System ROM"), "{export}");
+
+    // Profiler: the subroutine and the Z80's call are functions of their own.
+    let profile = probe.md_profiler_view().unwrap();
+    assert!(profile.m68k.total.executions > 0 && profile.z80.total.executions > 0);
+    assert!(
+        profile.m68k.functions.iter().any(|row| {
+            row.entry.pc == 0xc0_0120 && row.entry.bank.is_none() && row.entries > 0
+        })
+    );
+    assert!(
+        profile
+            .z80
+            .functions
+            .iter()
+            .any(|row| row.entry.pc == 0x10 && row.entries > 0)
+    );
+    assert_eq!(profile.gaps, 0);
+
+    assert_observation_left_the_run_alone(session, &pcm, self::session(), 1);
+
+    // Clearing starts a new epoch and keeps the tool on; a load discontinues the trace.
+    let mut session = self::session();
+    let probe = session.probe().unwrap();
+    probe.set_trace_logging(Some(config)).unwrap();
+    let mut pcm = Audio::default();
+    assert_eq!(debug_field(&mut session, &mut pcm), RunOutcome::FrameDone);
+    let before = session.probe().unwrap().trace_log().unwrap();
+    assert!(!before.entries.is_empty());
+    session.restored_timeline();
+    let after = session.probe().unwrap().trace_log().unwrap();
+    assert!(after.entries.is_empty() && after.epoch > before.epoch);
+    let probe = session.probe().unwrap();
+    probe.set_trace_logging(None).unwrap();
+    assert_eq!(probe.trace_config(), None);
+    assert!(!probe.armed());
+}
+
+/// 68000 loop: `lea $3c0002,a1`, then two `move.w d0,(a1)` eight clocks apart.
+fn spacing_firmware() -> Firmware {
+    let mut system = vec![0; SYSTEM_ROM_LEN];
+    system[..8].copy_from_slice(&[0x00, 0x10, 0xd0, 0x00, 0x00, 0xc0, 0x01, 0x00]);
+    let main: [u16; 6] = [0x43f9, 0x003c, 0x0002, 0x3280, 0x3280, 0x60fa];
+    for (bytes, word) in system[0x100..0x10c].chunks_exact_mut(2).zip(main) {
+        bytes.copy_from_slice(&word.to_be_bytes());
+    }
+    Firmware::from_normalized(system.into(), vec![0; ZOOM_ROM_LEN].into()).unwrap()
+}
+
+/// T-NEO-DBG7: two data writes to the VRAM port closer than SNK's twelve clocks are found
+/// with the rule they broke, and finding them changes nothing.
+#[test]
+fn vram_writes_closer_than_the_snk_minimum_are_found() {
+    let mut session = session_with(spacing_firmware(), &[]);
+    let probe = session.probe().unwrap();
+    assert_eq!(probe.neo_faults_tracking(), Some(false));
+    assert_eq!(probe.neo_faults_view(), Err(DebugError::Unavailable));
+    assert_eq!(probe.clear_neo_faults(), Err(DebugError::Unavailable));
+    probe.set_neo_faults(true).unwrap();
+    assert!(probe.armed());
+    let mut pcm = Audio::default();
+    assert_eq!(debug_field(&mut session, &mut pcm), RunOutcome::FrameDone);
+
+    let view = session.probe().unwrap().neo_faults_view().unwrap();
+    let found = view
+        .found
+        .iter()
+        .find(|found| found.kind == NeoFaultKind::VramSpacing)
+        .expect("the loop breaks the interval");
+    assert_eq!(found.rule, Some(NeoSpacingRule::DataToNext));
+    assert_eq!(found.bound, 12);
+    assert!(
+        found.measured < 12 && found.worst <= found.measured,
+        "{found:?}"
+    );
+    assert!(found.count > 1, "{found:?}");
+    assert!(found.pc.is_some());
+    assert_eq!(view.gaps, 0);
+    assert_observation_left_the_run_alone(session, &pcm, session_with(spacing_firmware(), &[]), 1);
+
+    // Clearing forgets the findings and keeps the detectors on.
+    let mut session = session_with(spacing_firmware(), &[]);
+    let probe = session.probe().unwrap();
+    probe.set_neo_faults(true).unwrap();
+    let mut pcm = Audio::default();
+    assert_eq!(debug_field(&mut session, &mut pcm), RunOutcome::FrameDone);
+    let probe = session.probe().unwrap();
+    let epoch = probe.neo_faults_view().unwrap().epoch;
+    probe.clear_neo_faults().unwrap();
+    let cleared = probe.neo_faults_view().unwrap();
+    assert!(cleared.found.is_empty() && cleared.epoch > epoch);
+    probe.set_neo_faults(false).unwrap();
+    assert!(!probe.armed());
+}
+
+/// T-NEO-DBG7: a command posted while the Z80 is known to have its NMI disabled.
+#[test]
+fn a_command_posted_with_the_nmi_gate_closed_is_found() {
+    // `OUT ($18),A` closes the gate, then the Z80 spins.
+    let mut session = session_with(mailbox_firmware(), &[0xd3, 0x18, 0x18, 0xfe]);
+    session.probe().unwrap().set_neo_faults(true).unwrap();
+    let mut pcm = Audio::default();
+    for _ in 0..2 {
+        assert_eq!(debug_field(&mut session, &mut pcm), RunOutcome::FrameDone);
+    }
+    let view = session.probe().unwrap().neo_faults_view().unwrap();
+    let found = view
+        .found
+        .iter()
+        .find(|found| found.kind == NeoFaultKind::CommandNmiDisabled)
+        .expect("the 68000 posts commands to a Z80 that closed its NMI");
+    assert!(found.count > 0);
+    assert!(found.kind.evidence().contains("quirk 10"));
 }

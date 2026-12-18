@@ -768,7 +768,7 @@ impl NgcdSession {
             let cut = self.cut();
             self.debug.apply_freezes(&mut self.system, cut);
         }
-        let boundary = self.debug.field_boundary(target, info.index);
+        let boundary = self.debug.field_boundary(&self.system, target, info.index);
         if !boundary.is_empty() {
             let reason = stop.get_or_insert_with(|| stopped(target, target));
             reason.stops.extend(boundary);
