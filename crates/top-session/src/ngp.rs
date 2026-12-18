@@ -43,6 +43,11 @@
 //!    and `top_cheats::System::NeoGeoPocket` has no ROM form. A games-index
 //!    entry reaches this hook through `top_cheats::admit_index_entry`, which
 //!    refuses an entry written for a different ROM hash.
+//! 7. **Achievements.** The 16 KiB map of the `RetroAchievements` console table
+//!    (offsets `$0000..=$3FFF` = guest `$4000..=$7FFF`, work then shared RAM)
+//!    reads through [`NgpSession::read_achievement_memory`]; see the
+//!    `achievements` module header. It was the last prerequisite of the
+//!    Hardcore claim (#342).
 //!
 //! # Known unknowns
 //!
@@ -82,6 +87,12 @@ use crate::{
     system::stopped,
 };
 
+mod achievements;
+pub use achievements::{
+    NGP_ACHIEVEMENT_GUEST_BASE, NGP_ACHIEVEMENT_LEN, ngp_achievement_guest, ngp_achievement_offset,
+};
+#[cfg(test)]
+mod achievements_tests;
 mod state;
 #[cfg(test)]
 mod tests;
