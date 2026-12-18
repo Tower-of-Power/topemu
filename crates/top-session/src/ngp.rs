@@ -39,7 +39,10 @@
 //!    out-of-band close cannot end it (ADR-0019 "Options and integrity").
 //! 6. **Cheats.** RAM codes write work or shared RAM at the start of each
 //!    field through the admitted debugger write path, a word in little-endian
-//!    order, whole or not at all. ROM codes are refused (#341 owns the codes).
+//!    order, whole or not at all. ROM codes are refused: the cartridge is flash
+//!    and `top_cheats::System::NeoGeoPocket` has no ROM form. A games-index
+//!    entry reaches this hook through `top_cheats::admit_index_entry`, which
+//!    refuses an entry written for a different ROM hash.
 //!
 //! # Known unknowns
 //!

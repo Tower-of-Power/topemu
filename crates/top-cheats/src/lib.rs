@@ -7,8 +7,9 @@
 //! reads that match an address (and, on the 8-bit device, an expected
 //! "compare" byte). A Pro Action Replay (PAR) writes chosen RAM bytes again
 //! on every field, so a game cannot overwrite them for long. This crate
-//! decodes the public code formats for the Mega Drive family and the
-//! Master System family into plain patches, and applies those patches at
+//! decodes the public code formats for the Mega Drive family, the
+//! Master System family, the Atari 2600 and the Neo Geo Pocket family into
+//! plain patches, and applies those patches at
 //! two fixed points chosen by the session layer:
 //!
 //! * ROM patches are consulted on the cartridge read path
@@ -62,6 +63,15 @@
 //!   times bank size plus the in-bank offset. The console has no code
 //!   device, so Game Genie and PAR forms are refused, and a ROM patch
 //!   changes the cartridge image the session powers on with.
+//! * Neo Geo Pocket / Pocket Color: a RAM code (`Kind::Ram`, key `ram`) is
+//!   `ADDRESS:VALUE` (an `=` separator is also accepted) with a CPU logical
+//!   address of at most six hex digits and a one- or two-digit byte, or a
+//!   four-digit word written little-endian (the CPU's byte order). Only the
+//!   console's own RAM is addressable: work RAM `$4000..=$6FFF` and the
+//!   4 KiB RAM shared with the sound CPU `$7000..=$7FFF`. A word must lie
+//!   whole inside one of the two views. The cartridge is flash and the
+//!   console has no code device, so ROM, Game Genie and PAR forms are
+//!   refused.
 //! * Mega Drive PAR and raw codes on any system: `ADDRESS:VALUE` in hex
 //!   (an `=` separator is also accepted). A two-digit value writes one
 //!   RAM byte; a four-digit value writes one RAM word (big-endian on the
@@ -93,6 +103,15 @@
 //!    on the connector (inference from the topology, medium; no
 //!    period document describes a Game Genie on an SVP cartridge;
 //!    `docs/unknowns/U-0965-svp-game-genie-edge.md`).
+//! 5. Games-index entries are bound to a ROM image by hash (the Neo Geo
+//!    Pocket path uses this first). The games
+//!    index serves a code set under the SHA-1 of the ROM it was written
+//!    for, and each cheat records the `validated_sha1` it was checked
+//!    against (`cheats/README.md`: it must equal `rom.sha1`).
+//!    [`admit_index_entry`] refuses a set whose serving hash, or whose
+//!    validated hash, differs from the running ROM, and refuses the all-zero
+//!    placeholder hash the schema example uses. An entry is admitted whole
+//!    or not at all.
 //!
 //! # Known unknowns
 //! * The exact cloak-nibble rule for the 8-bit Game Genie check digit
@@ -127,6 +146,11 @@
 //!   Game Genie digit layout and compare-byte rotation and XOR mask
 //!   (high for the Game Boy device; the Master System device sharing
 //!   the layout is corroborated by SMS Power).
+//! * ADR-0019 "Options and integrity" and the module header of
+//!   `top-session::ngp`: the Neo Geo Pocket cheat cut (RAM writes at the
+//!   start of each field through the admitted debugger write path, words
+//!   little-endian and whole, no ROM patches, none under a claim) and the
+//!   work/shared RAM extents (high: this project's own specs).
 //! * Tower-of-Power/games, `cheats/README.md` and
 //!   `schema/cheats-v1.schema.json`: the index code kinds
 //!   (`game-genie`, `par`, `ram`) and the `ADDRESS:VALUE` raw example
@@ -152,6 +176,12 @@ pub enum System {
     /// one `bank * size + offset` image address. The console has no code
     /// device and no compare byte, so no Game Genie or PAR form exists.
     Atari2600,
+    /// Neo Geo Pocket and Pocket Color. RAM codes are `ADDRESS:VALUE` over
+    /// the CPU's logical addresses; only work RAM (`$4000..=$6FFF`) and the
+    /// RAM shared with the sound CPU (`$7000..=$7FFF`) are writable, and a
+    /// word is little-endian. The cartridge is flash, so no ROM, Game Genie
+    /// or PAR form exists.
+    NeoGeoPocket,
 }
 
 /// A code kind, named as the games index names it.
@@ -295,9 +325,8 @@ pub fn decode(system: System, kind: Kind, code: &str) -> Result<Patch, DecodeErr
             _ => Err(DecodeError::ValueTooWide),
         },
         (System::Atari2600, Kind::Rom) => decode_atari_rom(code),
-        (System::Atari2600, _) | (_, Kind::Rom) => {
-            Err(DecodeError::OutOfRange("the codes this system uses"))
-        }
+        (System::Atari2600 | System::NeoGeoPocket, Kind::GameGenie | Kind::Par)
+        | (_, Kind::Rom) => Err(DecodeError::OutOfRange("the codes this system uses")),
         (System::MegaDrive, Kind::GameGenie) => decode_md_game_genie(code),
         (System::MasterSystem, Kind::GameGenie) => decode_sms_game_genie(code),
         (System::MasterSystem, Kind::Par) => decode_sms_par(code),
@@ -322,6 +351,12 @@ pub fn validate(system: System, patch: Patch) -> Result<(), DecodeError> {
             }
             System::MasterSystem => (0xC000..=last).contains(&address) && last <= 0xFFFF,
             System::Atari2600 => (0x80..=last).contains(&address) && last <= 0xFF,
+            // Work RAM and the shared RAM are separate views: a word may
+            // not straddle them.
+            System::NeoGeoPocket => {
+                (0x4000..=last).contains(&address) && last <= 0x6FFF
+                    || (0x7000..=last).contains(&address) && last <= 0x7FFF
+            }
         }
     };
     match (system, patch) {
@@ -552,7 +587,9 @@ fn decode_raw(system: System, code: &str) -> Result<Patch, DecodeError> {
     // not silently alias into the 16-bit map. A Mega Drive address
     // is at most six.
     let address_ok = match system {
-        System::MegaDrive => !address_text.is_empty() && address_text.len() <= 6,
+        System::MegaDrive | System::NeoGeoPocket => {
+            !address_text.is_empty() && address_text.len() <= 6
+        }
         System::MasterSystem => address_text.len() == 4,
         System::Atari2600 => !address_text.is_empty() && address_text.len() <= 4,
     };
@@ -712,11 +749,89 @@ pub fn apply_ram(system: System, patches: &Patches, memory: &mut impl Memory) {
             Patch::RamWord { address, value } => {
                 let bytes = match system {
                     System::MegaDrive => value.to_be_bytes(),
-                    System::MasterSystem | System::Atari2600 => value.to_le_bytes(),
+                    System::MasterSystem | System::Atari2600 | System::NeoGeoPocket => {
+                        value.to_le_bytes()
+                    }
                 };
                 memory.write_word(address, bytes);
             }
             Patch::RomWord { .. } | Patch::RomByte { .. } => {}
         }
     }
+}
+
+/// One games-index cheat entry as a host reads it, with the hashes that bind
+/// it to a ROM image.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct IndexEntry<'a> {
+    /// The ROM SHA-1 the index served this entry under (the index key).
+    pub served_for: [u8; 20],
+    /// The `validated_sha1` the entry records, when the index carries it.
+    /// When present it must equal the running ROM as well.
+    pub validated: Option<[u8; 20]>,
+    /// The games-index kind string (`ram`, ...).
+    pub kind: &'a str,
+    /// The code strings of the entry, applied together.
+    pub codes: &'a [&'a str],
+}
+
+/// Why [`admit_index_entry`] refused an entry.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AdmitError {
+    /// The entry was served for, or validated against, a different ROM.
+    HashMismatch,
+    /// The hash is all zero: the schematic example, never a real ROM.
+    PlaceholderHash,
+    /// The kind string is not one this crate knows.
+    UnknownKind,
+    /// The entry carries no codes.
+    NoCodes,
+    /// A code did not decode, or lies outside the system's RAM.
+    Code(DecodeError),
+}
+
+impl fmt::Display for AdmitError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::HashMismatch => f.write_str("These codes were written for a different ROM."),
+            Self::PlaceholderHash => f.write_str("The ROM hash is a placeholder."),
+            Self::UnknownKind => f.write_str("Unknown code type."),
+            Self::NoCodes => f.write_str("This entry has no codes."),
+            Self::Code(error) => error.fmt(f),
+        }
+    }
+}
+
+/// Admit one games-index entry for the ROM that is running: every hash the
+/// entry carries must equal `rom_sha1`, the kind must be known, and every
+/// code must decode and pass [`validate`] for `system`. The whole entry is
+/// refused when any check fails, so a half-valid set never applies.
+///
+/// # Errors
+/// Returns the first reason the entry cannot run on this ROM.
+pub fn admit_index_entry(
+    system: System,
+    rom_sha1: &[u8; 20],
+    entry: &IndexEntry<'_>,
+) -> Result<Vec<Patch>, AdmitError> {
+    if rom_sha1 == &[0u8; 20] || entry.served_for == [0u8; 20] || entry.validated == Some([0u8; 20])
+    {
+        return Err(AdmitError::PlaceholderHash);
+    }
+    if &entry.served_for != rom_sha1 || entry.validated.is_some_and(|hash| &hash != rom_sha1) {
+        return Err(AdmitError::HashMismatch);
+    }
+    let kind = Kind::from_key(entry.kind).ok_or(AdmitError::UnknownKind)?;
+    if entry.codes.is_empty() {
+        return Err(AdmitError::NoCodes);
+    }
+    entry
+        .codes
+        .iter()
+        .map(|code| {
+            let patch = decode(system, kind, code).map_err(AdmitError::Code)?;
+            validate(system, patch).map_err(AdmitError::Code)?;
+            Ok(patch)
+        })
+        .collect()
 }

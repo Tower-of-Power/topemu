@@ -4,7 +4,10 @@
 //! either the worked example from the public format documents or was
 //! computed by hand from the published formulas.
 
-use top_cheats::{DecodeError, Kind, Memory, Patch, Patches, System, apply_ram, decode, validate};
+use top_cheats::{
+    AdmitError, DecodeError, IndexEntry, Kind, Memory, Patch, Patches, System, admit_index_entry,
+    apply_ram, decode, validate,
+};
 
 #[test]
 fn mega_drive_game_genie_published_example() {
@@ -413,4 +416,196 @@ fn atari_2600_rom_codes_address_the_image() {
     assert!(decode(System::MegaDrive, Kind::Rom, "0:0").is_err());
     assert_eq!(Kind::from_key("rom"), Some(Kind::Rom));
     assert_eq!(Kind::Rom.key(), "rom");
+}
+
+/// The two Pocket RAM views as one 16 KiB block starting at `$4000`.
+struct PocketRam([u8; 0x4000]);
+
+impl Memory for PocketRam {
+    fn write_byte(&mut self, address: u32, value: u8) {
+        if let Some(cell) = self.0.get_mut(address as usize - 0x4000) {
+            *cell = value;
+        }
+    }
+}
+
+#[test]
+fn neo_geo_pocket_ram_codes_are_bytes_and_little_endian_words() {
+    let byte = decode(System::NeoGeoPocket, Kind::Ram, "4020:11").unwrap();
+    assert_eq!(
+        byte,
+        Patch::RamByte {
+            address: 0x4020,
+            value: 0x11
+        }
+    );
+    assert_eq!(validate(System::NeoGeoPocket, byte), Ok(()));
+    let word = decode(System::NeoGeoPocket, Kind::Ram, "0x7ffe=3344").unwrap();
+    assert_eq!(
+        word,
+        Patch::RamWord {
+            address: 0x7ffe,
+            value: 0x3344
+        }
+    );
+    assert_eq!(validate(System::NeoGeoPocket, word), Ok(()));
+    // Unaligned words are legal: the CPU has no alignment rule.
+    assert_eq!(
+        validate(
+            System::NeoGeoPocket,
+            decode(System::NeoGeoPocket, Kind::Ram, "4021:1234").unwrap()
+        ),
+        Ok(())
+    );
+    // A word is written little-endian, the CPU's byte order.
+    let mut guest = PocketRam([0; 0x4000]);
+    let patches = Patches::from_patches([word, byte]);
+    apply_ram(System::NeoGeoPocket, &patches, &mut guest);
+    assert_eq!(
+        (guest.0[0x20], guest.0[0x3ffe], guest.0[0x3fff]),
+        (0x11, 0x44, 0x33)
+    );
+}
+
+#[test]
+fn neo_geo_pocket_refuses_everything_outside_its_two_ram_views() {
+    for address in [0x3fff, 0x7, 0x8000, 0x00ff_ffff, 0x20_0000] {
+        let patch = Patch::RamByte { address, value: 0 };
+        assert!(
+            validate(System::NeoGeoPocket, patch).is_err(),
+            "{address:#x}"
+        );
+    }
+    // The last byte of work RAM and the first of shared RAM are two views.
+    for address in [0x6fff, 0x7fff] {
+        let word = Patch::RamWord { address, value: 0 };
+        assert!(
+            validate(System::NeoGeoPocket, word).is_err(),
+            "{address:#x}"
+        );
+    }
+    for address in [0x4000, 0x6fff, 0x7000, 0x7fff] {
+        let byte = Patch::RamByte { address, value: 0 };
+        assert_eq!(validate(System::NeoGeoPocket, byte), Ok(()), "{address:#x}");
+    }
+    // Only the raw RAM form exists: the cartridge is flash and there is no
+    // code device.
+    for kind in [Kind::GameGenie, Kind::Par, Kind::Rom] {
+        assert!(decode(System::NeoGeoPocket, kind, "4000:00").is_err());
+    }
+    assert!(
+        validate(
+            System::NeoGeoPocket,
+            Patch::RomByte {
+                address: 0,
+                value: 0,
+                compare: None
+            }
+        )
+        .is_err()
+    );
+    assert_eq!(
+        decode(System::NeoGeoPocket, Kind::Ram, "4000"),
+        Err(DecodeError::MissingSeparator)
+    );
+    assert_eq!(
+        decode(System::NeoGeoPocket, Kind::Ram, "1234567:00"),
+        Err(DecodeError::AddressTooWide)
+    );
+    assert_eq!(
+        decode(System::NeoGeoPocket, Kind::Ram, "4000:123"),
+        Err(DecodeError::ValueTooWide)
+    );
+}
+
+#[test]
+fn index_entries_apply_only_to_the_rom_they_were_validated_for() {
+    let rom = [0x5a; 20];
+    let other = [0xa5; 20];
+    let codes = ["4020:11", "6ffe:3344"];
+    let entry = IndexEntry {
+        served_for: rom,
+        validated: Some(rom),
+        kind: "ram",
+        codes: &codes,
+    };
+    assert_eq!(
+        admit_index_entry(System::NeoGeoPocket, &rom, &entry),
+        Ok(vec![
+            Patch::RamByte {
+                address: 0x4020,
+                value: 0x11
+            },
+            Patch::RamWord {
+                address: 0x6ffe,
+                value: 0x3344
+            },
+        ])
+    );
+    // The same entry on a different ROM is refused, from either hash.
+    assert_eq!(
+        admit_index_entry(System::NeoGeoPocket, &other, &entry),
+        Err(AdmitError::HashMismatch)
+    );
+    let served_elsewhere = IndexEntry {
+        served_for: other,
+        ..entry
+    };
+    assert_eq!(
+        admit_index_entry(System::NeoGeoPocket, &rom, &served_elsewhere),
+        Err(AdmitError::HashMismatch)
+    );
+    let validated_elsewhere = IndexEntry {
+        validated: Some(other),
+        ..entry
+    };
+    assert_eq!(
+        admit_index_entry(System::NeoGeoPocket, &rom, &validated_elsewhere),
+        Err(AdmitError::HashMismatch)
+    );
+    // An index that carries no validated hash is still bound by its key.
+    let keyed = IndexEntry {
+        validated: None,
+        ..entry
+    };
+    assert!(admit_index_entry(System::NeoGeoPocket, &rom, &keyed).is_ok());
+    // The schema example's all-zero hash is never a real ROM.
+    let zero = IndexEntry {
+        served_for: [0; 20],
+        validated: Some([0; 20]),
+        ..entry
+    };
+    assert_eq!(
+        admit_index_entry(System::NeoGeoPocket, &[0; 20], &zero),
+        Err(AdmitError::PlaceholderHash)
+    );
+}
+
+#[test]
+fn index_entries_are_admitted_whole_or_not_at_all() {
+    let rom = [7; 20];
+    let entry = |kind, codes| IndexEntry {
+        served_for: rom,
+        validated: Some(rom),
+        kind,
+        codes,
+    };
+    // One bad code refuses the whole entry, so a half-valid set never applies.
+    let mixed = ["4020:11", "8000:11"];
+    assert_eq!(
+        admit_index_entry(System::NeoGeoPocket, &rom, &entry("ram", &mixed)),
+        Err(AdmitError::Code(DecodeError::OutOfRange("RAM")))
+    );
+    assert_eq!(
+        admit_index_entry(System::NeoGeoPocket, &rom, &entry("ram", &[])),
+        Err(AdmitError::NoCodes)
+    );
+    assert_eq!(
+        admit_index_entry(System::NeoGeoPocket, &rom, &entry("cloak", &["4020:11"])),
+        Err(AdmitError::UnknownKind)
+    );
+    assert!(matches!(
+        admit_index_entry(System::NeoGeoPocket, &rom, &entry("par", &["4020:11"])),
+        Err(AdmitError::Code(_))
+    ));
 }
