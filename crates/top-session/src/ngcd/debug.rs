@@ -45,11 +45,11 @@ use top_core::{
 };
 use top_host_api::{
     AddressSpace, CallHistory, CdlConfig, CdlFlags, CdlSummary, DebugCpu, DebugError, FreezeEntry,
-    LastWriter, ListingLine, Location, MdProfilerView, MemorySearchPage, MemorySearchRefinement,
-    MemorySearchRequest, MemorySearchRevision, MemorySearchSummary, MutationChange, MutationOrigin,
-    NeoBeamGrid, NeoBusProfile, NeoBusView, NeoEventsProfile, NeoEventsView, NeoFaultsView, Probe,
-    Register, RegisterPoke, Rule, RuleId, SourceId, SourceView, StepUnit, Time, TraceConfig,
-    TraceCpuMask, TraceLogView, TranscriptView,
+    LastWriter, ListingLine, Location, LspcView, MdProfilerView, MemorySearchPage,
+    MemorySearchRefinement, MemorySearchRequest, MemorySearchRevision, MemorySearchSummary,
+    MutationChange, MutationOrigin, NeoBeamGrid, NeoBusProfile, NeoBusView, NeoEventsProfile,
+    NeoEventsView, NeoFaultsView, Probe, Register, RegisterPoke, Rule, RuleId, SourceId,
+    SourceView, StepUnit, Time, TraceConfig, TraceCpuMask, TraceLogView, TranscriptView,
 };
 
 use super::NgcdSession;
@@ -601,6 +601,25 @@ impl Probe for NgcdSession {
     fn clear_neo_events(&mut self) -> Result<(), DebugError> {
         self.admit_debug()?;
         self.debug.clear_events()
+    }
+
+    fn lspc_supported(&self) -> bool {
+        self.admit_debug().is_ok()
+    }
+
+    fn lspc(&self) -> Option<LspcView> {
+        self.admit_debug().ok()?;
+        Some(crate::debug::lspc::ngcd_lspc_view(&self.system))
+    }
+
+    fn lspc_sprite_tile(&self, tile: u32) -> Option<[[u8; 16]; 16]> {
+        self.admit_debug().ok()?;
+        self.system.ngcd_debug_sprite_tile(tile)
+    }
+
+    fn lspc_fix_tile(&self, tile: u16, bank: u8) -> Option<[[u8; 8]; 8]> {
+        self.admit_debug().ok()?;
+        self.system.ngcd_debug_fix_tile(tile, bank)
     }
 
     fn last_writer_tracking(&self) -> Option<bool> {
