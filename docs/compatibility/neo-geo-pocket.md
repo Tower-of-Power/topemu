@@ -42,7 +42,9 @@ cross-model image is refused before the running game is replaced.
   ([#310](https://github.com/Tower-of-Power/topemu/issues/310)).
 - The Pocket Color connection to a Dreamcast is future work
   ([#311](https://github.com/Tower-of-Power/topemu/issues/311)).
-- The wireless adapter is future work
+- The wireless unit (NEOP21020) is not available. It was sold in Japan.
+  The radio protocol is not documented well enough to emulate. The research
+  note is [ngp-wireless-adapter.md](../research/ngp-wireless-adapter.md)
   ([#312](https://github.com/Tower-of-Power/topemu/issues/312)).
 - A high-level BIOS, for a player who has no dump, is future work
   ([#309](https://github.com/Tower-of-Power/topemu/issues/309)).
