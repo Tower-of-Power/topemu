@@ -3538,6 +3538,7 @@ dependencies = [
  "top-opnb",
  "top-psg",
  "top-state",
+ "top-tia",
  "top-time",
 ]
 

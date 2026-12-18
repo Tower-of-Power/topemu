@@ -1,0 +1,21 @@
+version = 5
+engine = 1
+render_profile = "a2600-ntsc-v1"
+target = "a2600"
+
+[instruments.00]
+kind = "tia"
+waveform = 12
+volume = 12
+[instruments.01]
+kind = "tia"
+waveform = 8
+volume = 9
+
+[[subsongs]]
+speed = 3
+orders = [["00","00"]]
+patterns = [
+    { "00" = ["A-4 00 .. ...", "... .. .. ...", "E-5 00 0A ...", "OFF .. .. ..."] },
+    { "00" = ["... .. .. ...", "B-3 01 .. ...", "... .. .. ...", "OFF .. .. ..."] },
+]

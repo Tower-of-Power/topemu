@@ -637,6 +637,10 @@ U-2450 through U-2464 were filed from the Neo Geo MVS specification ([`mvs.rs`](
 | [U-2477](U-2477-neogeo-board-audio-mix.md) | neogeo | Board audio mixer | What are the calibrated gains and the frequency response of the SSG and FM/ADPCM paths on the AES, the MVS stereo boards and the mono MVS boards, and how does the AES... | low — analogue presentation only |
 | [U-2478](U-2478-neogeo-aes-crystal-and-clock-phase.md) | neogeo | AES crystal and clock phases | What is the exact frequency of the AES crystal on each console revision, what is its tolerance, and what are the phase relations of the 24, 12, 8, 6 and 4 MHz clocks... | medium — the AES frame and audio rates, and PAL AES |
 | [U-2479](U-2479-neogeo-fix-source-switch.md) | neogeo | Fix source switch | What fix source and Z80 program ROM does an MVS select at power-on, at which instant after a write to $3A000B or $3A001B does the LSPC fetch from the new source, and... | low — the first frames after a reset on MVS, and AES software that writes the switch |
+| [U-3130](U-3130-tia-nominal-pitch.md) | a2600 | TIA nominal pitch | What pitch does a listener hear from the gated and polynomial AUDC waveforms? | low — tuning of buzzy tracker notes |
+| [U-3131](U-3131-tia-driver-boot-alignment.md) | a2600 | TopSound player boot | How many scanlines pass between power-on and the player's first field? | low — shift-register phase at song start |
+| [U-3132](U-3132-tia-driver-hardware.md) | a2600 | TopSound cartridge hardware | Do exports play on real consoles and flash carts for F8, F6, F4 and PAL? | medium — gates a hardware claim |
+| [U-3133](U-3133-tia-secam-music-profile.md) | a2600 | TIA music profiles | Should the editor offer SECAM and PAL-60 profiles? | low — editor profiles |
 
 ## Reading notes
 
