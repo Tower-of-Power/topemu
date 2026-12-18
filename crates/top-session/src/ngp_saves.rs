@@ -59,6 +59,9 @@ pub enum OpenError {
     NoCartridge,
     /// The cartridge fits no flash profile.
     Cartridge(BootError),
+    /// A member claims a generation newer than the head the manifest named:
+    /// the store and its members disagree.
+    Generation,
 }
 
 /// Everything a boot needs, and the writer that keeps the result durable.
@@ -87,6 +90,9 @@ pub fn cartridge_key(cartridge: Option<&Cartridge>) -> Result<Option<[u8; 32]>, 
 
 /// Turn a load into the boot inputs and the writer.
 ///
+/// A member whose generation is newer than the head the manifest named is
+/// refused: recovery only ever loads older members (ADR-0019 "One host writer").
+///
 /// # Errors
 /// A member that does not decode or does not belong to this model or
 /// cartridge. Nothing in the store is touched.
@@ -96,22 +102,59 @@ pub fn open(
     loaded: &Loaded,
     rtc: RtcChoice,
 ) -> Result<NgpStart, OpenError> {
-    let retained = loaded
+    open_with(model, cartridge, loaded, rtc, false)
+}
+
+/// As [`open`], but boot a virgin console profile and keep the cartridge's
+/// durable save: "Restore factory profile" (ADR-0019 "RTC lifecycle"). The
+/// writer still knows what the store holds, so the first confirmed cut
+/// publishes a new generation of the virgin profile and leaves the cartridge
+/// head, and every other cartridge's save, alone.
+///
+/// # Errors
+/// As [`open`].
+pub fn open_factory(
+    model: Model,
+    cartridge: Option<&Cartridge>,
+    loaded: &Loaded,
+    rtc: RtcChoice,
+) -> Result<NgpStart, OpenError> {
+    open_with(model, cartridge, loaded, rtc, true)
+}
+
+fn open_with(
+    model: Model,
+    cartridge: Option<&Cartridge>,
+    loaded: &Loaded,
+    rtc: RtcChoice,
+    factory: bool,
+) -> Result<NgpStart, OpenError> {
+    let stored = loaded
         .profile
         .as_deref()
         .map(|bytes| {
-            let (body, _) = ProfileBody::open(bytes).map_err(OpenError::Profile)?;
+            let (body, generation) = ProfileBody::open(bytes).map_err(OpenError::Profile)?;
+            // A recovered member is older than the head, never newer.
+            if generation > loaded.expected.profile {
+                return Err(OpenError::Generation);
+            }
             let profile = ConsoleProfile::from_body(&body, model).ok_or(OpenError::Model)?;
             Ok::<_, OpenError>((body, profile))
         })
         .transpose()?;
+    let retained = if factory { None } else { stored.clone() };
     let identity = cartridge
         .map(|c| c.save_identity().map_err(OpenError::Cartridge))
         .transpose()?;
     let flash = match (loaded.cart.as_deref(), &identity) {
         (None, _) => None,
         (Some(_), None) => return Err(OpenError::NoCartridge),
-        (Some(bytes), Some((profile, identity))) => Some(decode_flash(bytes, identity, profile)?),
+        (Some(bytes), Some((profile, identity))) => Some(decode_flash(
+            bytes,
+            identity,
+            profile,
+            loaded.expected.cart,
+        )?),
     };
     let inputs = match rtc {
         RtcChoice::Fixed(seed) => Inputs::fixed(seed),
@@ -124,7 +167,7 @@ pub fn open(
     };
     // What the store holds, as a capture, so identical images are clean. A
     // cartridge with no member yet is durably pristine.
-    let durable = retained.as_ref().map(|(body, _)| Capture {
+    let durable = stored.as_ref().map(|(body, _)| Capture {
         profile: body.clone(),
         cart: identity.as_ref().map(|(profile, id)| {
             let save = flash
@@ -154,10 +197,14 @@ fn decode_flash(
     bytes: &[u8],
     identity: &SaveIdentity,
     profile: &Profile,
+    head: u64,
 ) -> Result<FlashSave, OpenError> {
     let sealed = unseal(persist::FLASH_MAGIC, bytes).map_err(OpenError::FlashFormat)?;
     if sealed.version != VERSION {
         return Err(OpenError::FlashFormat(FormatError::Version));
+    }
+    if sealed.generation > head {
+        return Err(OpenError::Generation);
     }
     FlashSave::from_body(sealed.body, identity, profile).map_err(OpenError::Flash)
 }
@@ -182,6 +229,12 @@ impl NgpSaves {
     #[must_use]
     pub const fn detached(&self) -> bool {
         self.writer.detached()
+    }
+
+    /// The newest image the writer holds: queued, in flight or durable.
+    #[must_use]
+    pub fn newest(&self) -> Option<&Capture> {
+        self.writer.newest()
     }
 
     pub fn take_notice(&mut self) -> Option<persist::Notice> {
