@@ -76,6 +76,7 @@ pub struct Viewer {
     banks: [Picture; 2],
     sprite_image: Picture,
     fix_image: Picture,
+    raster: Picture,
 }
 
 impl Default for Viewer {
@@ -106,6 +107,7 @@ impl Viewer {
             ],
             sprite_image: Picture::new("lspc-sprite-tile"),
             fix_image: Picture::new("lspc-fix-tile"),
+            raster: Picture::new("lspc-raster"),
         }
     }
 
@@ -138,7 +140,7 @@ impl Viewer {
             Page::Fix => self.fix(ui, view, fix),
             Page::Palettes => self.palettes(ui, view),
             Page::Tiles => self.tiles(ui, view, sprite, fix),
-            Page::Raster => Self::raster_page(ui, view),
+            Page::Raster => self.raster_page(ui, view),
         };
         let cell = self.cell(view);
         self.fix_tile = cell.tile;
@@ -340,8 +342,15 @@ impl Viewer {
         save
     }
 
-    fn raster_page(ui: &mut Ui, view: &LspcView) -> Option<Save> {
+    fn raster_page(&mut self, ui: &mut Ui, view: &LspcView) -> Option<Save> {
         ui.label("Raster");
+        let image = raster_image(view);
+        let response = self.raster.show(ui, &image, 1.);
+        let save = save_button(ui, "lspc-raster", &image).or(export_menu(
+            &response,
+            "lspc-raster",
+            &image,
+        ));
         ui.label(format!("Beam line {}", view.beam_line));
         ui.label(format!("Beam dot {}", view.beam_dot));
         ui.label(flag("Horizontal sync", view.hsync));
@@ -371,8 +380,10 @@ impl Viewer {
             "Auto-animation on"
         });
         ui.label(format!("Raster read ${:04X}", view.mode_read));
-        ui.weak("The beam is the chip's geometric position. The raster read is the mode port.");
-        None
+        ui.weak(
+            "The strip is one line of 384 dots. The mark is the beam. Active dots sit in the brighter band.",
+        );
+        save
     }
 
     fn cell(&self, view: &LspcView) -> FixCell {
@@ -383,6 +394,34 @@ impl Viewer {
             usize::from(self.fix_row),
         )
     }
+}
+
+/// One physical line. Active video is dots 28 through 347 (the 320-wide aperture).
+const RASTER_DOTS: usize = 384;
+const RASTER_ACTIVE_DOT: usize = 28;
+const RASTER_ACTIVE_WIDTH: usize = 320;
+
+fn raster_image(view: &LspcView) -> ColorImage {
+    let height = 32;
+    let mut image = ColorImage::filled([RASTER_DOTS, height], Color32::from_rgb(24, 24, 28));
+    let blank = view.vblank || view.vsync;
+    if !blank {
+        for x in RASTER_ACTIVE_DOT..RASTER_ACTIVE_DOT + RASTER_ACTIVE_WIDTH {
+            for y in 8..24 {
+                image.pixels[y * RASTER_DOTS + x] = Color32::from_rgb(48, 72, 96);
+            }
+        }
+    }
+    let dot = usize::from(view.beam_dot).min(RASTER_DOTS - 1);
+    let mark = if view.hsync || blank {
+        Color32::from_rgb(196, 64, 64)
+    } else {
+        Color32::WHITE
+    };
+    for y in 0..height {
+        image.pixels[y * RASTER_DOTS + dot] = mark;
+    }
+    image
 }
 
 fn flag(name: &str, on: bool) -> String {
