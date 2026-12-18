@@ -526,6 +526,7 @@ impl Calendar {
     }
 
     /// `seconds` later, for the frontend's off-time advance of a retained cabinet.
+    /// Linear in `seconds`: a frontend with a very long off time should cap it.
     pub fn advance_seconds(&mut self, seconds: u64) {
         for _ in 0..seconds {
             self.tick_second();

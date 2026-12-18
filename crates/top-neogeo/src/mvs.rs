@@ -855,19 +855,20 @@ impl Cabinet {
         Some(out)
     }
 
-    /// The coil level of counter `index` (0 or 1).
+    /// The coil level of counter `index` (0 or 1). Panics for any other index.
     #[must_use]
     pub const fn coil(&self, index: usize) -> bool {
         self.coil[index]
     }
 
-    /// Mechanical counter `index` (0 or 1): off-to-on pulses since power-on.
+    /// Mechanical counter `index` (0 or 1): off-to-on pulses since power-on. Panics
+    /// for any other index.
     #[must_use]
     pub const fn count(&self, index: usize) -> u32 {
         self.counts[index]
     }
 
-    /// Whether chute `index` (0 or 1) is locked out.
+    /// Whether chute `index` (0 or 1) is locked out. Panics for any other index.
     #[must_use]
     pub const fn locked_out(&self, index: usize) -> bool {
         self.lockout[index]

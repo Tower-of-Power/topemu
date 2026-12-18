@@ -690,7 +690,7 @@ pub enum BootError {
     /// A region of the cartridge has a size no board can map.
     Cartridge,
     /// The cabinet boot inputs do not fit the board: a backup image that is
-    /// not 64 KiB, a chip state that is not a start state, or any input on the AES.
+    /// not 64 KiB, a chip state that is not valid at tick zero, or any input on the AES.
     Cabinet,
     State(StateError),
 }

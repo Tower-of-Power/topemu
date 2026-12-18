@@ -2,8 +2,10 @@
 //! The 68000 and Z80 maps of the cartridge boards, applied to the devices.
 //!
 //! Decode is `top_neogeo::map`. Reads here never change state, so the debugger
-//! peek and the bus read agree. A write returns to the register file, the
-//! LSPC, the palette, work RAM and the cartridge latch.
+//! peek and the bus read agree at the same instant (the calendar bits of
+//! `320001` are a function of time). A write returns to the register file, the
+//! cabinet, the calendar, the backup RAM, the LSPC, the palette, work RAM and
+//! the cartridge latch.
 
 use super::{MAIN, NeoGeoConfig, NeoGeoMachine};
 use crate::{
