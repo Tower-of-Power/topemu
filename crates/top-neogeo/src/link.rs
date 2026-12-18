@@ -39,12 +39,11 @@ pub struct NmiSample {
 impl Link {
     /// Reset: the NMI enable is cleared, a pending command is acknowledged and
     /// both latches read zero.
+    ///
+    /// The Z80 restarts with it, so the edge count restarts too: a restarted
+    /// Z80 has seen no edge and must not see a stale one.
     pub fn reset(&mut self) {
-        let edges = self.edges;
-        *self = Self {
-            edges,
-            ..Self::default()
-        };
+        *self = Self::default();
     }
 
     fn refresh(&mut self, at: u64) {
