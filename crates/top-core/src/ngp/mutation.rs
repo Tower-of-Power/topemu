@@ -16,13 +16,19 @@
 //! opcode and operand bytes from storage at the edge of each bus cycle, so a write between
 //! cycles is what the next cycle reads.
 //!
-//! The video aperture, the I/O page, the BIOS and the cartridge are refused. Cartridge
-//! flash writes need admission, integrity and undo rules that no cut has specified yet.
+//! The K2GE aperture takes byte edits that follow the chip's own access classes
+//! ([`top_k2ge::access`]): a write the chip would store is stored, one it would lose is
+//! refused with the class that says why (`docs/debug-mutation.md` §4.3.2). The cartridge
+//! flash array takes raw cell edits that bypass the command bus under the admission rules of
+//! §4.3.3, and a first flash edit freezes the durable images so that nothing the debugger
+//! wrote reaches a save file. The I/O page and the BIOS are refused.
 
-use alloc::vec::Vec;
+use alloc::{boxed::Box, collections::BTreeMap, vec::Vec};
+use top_cart::ngp::{Busy, FlashSave, WINDOW};
+use top_k2ge::{APERTURE, Access, Kge};
 use top_tlcs900::{DebugPokeError, DebugRegister};
 
-use super::{Ngp, System};
+use super::{ConsoleProfile, Ngp, System};
 
 /// A writable physical storage view.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -409,6 +415,389 @@ impl System<Ngp> {
         if !changes.is_empty() {
             self.debug_epoch = self.debug_epoch.wrapping_add(1);
         }
+        Ok(changes)
+    }
+}
+
+/// One submitted byte range of the K2GE aperture. `offset` is relative to `$8000`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NgpVideoWrite {
+    pub offset: u64,
+    pub bytes: Vec<u8>,
+}
+
+/// One changed range of an admitted video batch, with the stored before and after images.
+/// `offset` is where the chip stored the bytes, which differs from the submitted offset for
+/// a K2GE sprite-selector repeat address.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NgpVideoChange {
+    pub offset: u64,
+    pub before: Vec<u8>,
+    pub after: Vec<u8>,
+}
+
+/// Why a video batch was refused. A refusal changes nothing.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NgpVideoError {
+    /// The machine stands at a provisional cut.
+    Provisional,
+    /// A range leaves the 16 KiB aperture, or two writes of the batch touch the same byte.
+    InvalidTarget,
+    /// The chip would not store the byte at `offset`.
+    Refused { offset: u64, access: Access },
+    /// An exact restore found the chip would store something else.
+    Unavailable,
+}
+
+/// One submitted byte range of a cartridge flash array. `offset` is chip-relative.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NgpFlashWrite {
+    pub select: usize,
+    pub offset: u64,
+    pub bytes: Vec<u8>,
+}
+
+/// One changed range of an admitted flash batch, with the stored before and after images.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NgpFlashChange {
+    pub select: usize,
+    pub offset: u64,
+    pub before: Vec<u8>,
+    pub after: Vec<u8>,
+}
+
+/// Why a flash batch was refused. A refusal changes nothing.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NgpFlashError {
+    /// The machine stands at a provisional cut.
+    Provisional,
+    /// A range leaves its array, names a select above 1, or overlaps another write.
+    InvalidTarget,
+    /// No chip is fitted at that select.
+    Absent,
+    /// The chip has no supported profile, so its array is read-only (Flash §2).
+    ReadOnly,
+    /// A changed byte lies in a protected block.
+    Protected,
+    /// A timed program or erase owns the chip.
+    Busy,
+    /// An edited byte lies in the code lookahead while an instruction fetch is in flight.
+    Queue,
+}
+
+/// The durable images a first flash edit freezes: the console profile and the flash save of
+/// that cut (§4.3.3). Taken from the machine as it stood before the edit.
+pub(super) struct Held {
+    pub profile: ConsoleProfile,
+    pub flash: Option<FlashSave>,
+}
+
+/// The stored `(before, after)` byte of each aperture cell a video batch reaches.
+type Stored = BTreeMap<usize, (u8, u8)>;
+
+impl System<Ngp> {
+    /// The classification and the stored image of a video batch, with the line catch-up
+    /// the chip performs for each store applied to a copy of its scalar state. Nothing in
+    /// the machine changes. With `exact`, a byte the chip would store differently, or at
+    /// another offset, is `Unavailable`.
+    // Every offset is validated below the 16 KiB aperture.
+    #[allow(clippy::cast_possible_truncation)]
+    fn video_plan(
+        &self,
+        writes: &[NgpVideoWrite],
+        exact: bool,
+    ) -> Result<(Kge, Stored), NgpVideoError> {
+        if self.machine.canonical().is_err() {
+            return Err(NgpVideoError::Provisional);
+        }
+        let sys = &self.machine.sys;
+        let kind = sys.config.model.kind();
+        let mut touched: Vec<(u64, u64)> = Vec::new();
+        for write in writes {
+            if write.bytes.is_empty() {
+                continue;
+            }
+            let end = write
+                .offset
+                .checked_add(write.bytes.len() as u64)
+                .filter(|&end| end <= APERTURE as u64)
+                .ok_or(NgpVideoError::InvalidTarget)?;
+            if touched.iter().any(|&(a, b)| write.offset < b && a < end) {
+                return Err(NgpVideoError::InvalidTarget);
+            }
+            touched.push((write.offset, end));
+        }
+        // Classify every byte before any is stored, so a refusal applies nothing.
+        for write in writes {
+            for n in 0..write.bytes.len() as u64 {
+                let offset = write.offset + n;
+                let class = top_k2ge::access(kind, offset as usize);
+                if class != Access::Storage {
+                    return Err(NgpVideoError::Refused {
+                        offset,
+                        access: class,
+                    });
+                }
+            }
+        }
+        let at = self.cut().edge;
+        let vram = sys.memory.video.bytes();
+        let mut probe = sys.board.kge;
+        let mut stored = Stored::new();
+        for write in writes {
+            for (n, &byte) in write.bytes.iter().enumerate() {
+                let offset = write.offset as usize + n;
+                let (at_offset, value) = probe.debug_store(kind, vram, offset, byte, at).ok_or(
+                    NgpVideoError::Refused {
+                        offset: offset as u64,
+                        access: Access::Absent,
+                    },
+                )?;
+                if exact && (at_offset != offset || value != byte) {
+                    return Err(NgpVideoError::Unavailable);
+                }
+                stored
+                    .entry(at_offset)
+                    .or_insert((vram[at_offset], vram[at_offset]))
+                    .1 = value;
+            }
+        }
+        Ok((probe, stored))
+    }
+
+    fn apply_video(
+        &mut self,
+        writes: &[NgpVideoWrite],
+        exact: bool,
+    ) -> Result<Vec<NgpVideoChange>, NgpVideoError> {
+        let (probe, stored) = self.video_plan(writes, exact)?;
+        let mut changes: Vec<NgpVideoChange> = Vec::new();
+        let mut cells: Vec<(usize, u8)> = Vec::new();
+        for (offset, (before, after)) in stored {
+            if before == after {
+                continue;
+            }
+            cells.push((offset, after));
+            match changes.last_mut() {
+                Some(last) if last.offset + last.after.len() as u64 == offset as u64 => {
+                    last.before.push(before);
+                    last.after.push(after);
+                }
+                _ => changes.push(NgpVideoChange {
+                    offset: offset as u64,
+                    before: alloc::vec![before],
+                    after: alloc::vec![after],
+                }),
+            }
+        }
+        if changes.is_empty() {
+            return Ok(changes);
+        }
+        let sys = &mut self.machine.sys;
+        sys.board.kge = probe;
+        for (offset, value) in cells {
+            assert!(sys.memory.video.write(offset, &[value]));
+        }
+        self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        Ok(changes)
+    }
+
+    /// Write byte ranges of the K2GE aperture as the chip would accept them from the main
+    /// bus (`docs/debug-mutation.md` §4.3.2). The chip's own classification decides each
+    /// byte ([`top_k2ge::access`]), its normalisation fixes the stored value, and the
+    /// raster catches up to the cut first, so columns already drawn keep their pixels and
+    /// latched registers take effect at the next line.
+    ///
+    /// # Errors
+    /// `Provisional` at a provisional cut, `InvalidTarget` for a range outside the aperture
+    /// or two writes that touch the same byte, `Refused` naming the first byte the chip would
+    /// not store. Nothing is applied on error.
+    pub fn ngp_debug_write_video(
+        &mut self,
+        writes: &[NgpVideoWrite],
+    ) -> Result<Vec<NgpVideoChange>, NgpVideoError> {
+        self.apply_video(writes, false)
+    }
+
+    /// Put back stored images a video change recorded. Each byte must be one the chip stores
+    /// as submitted, at the offset submitted, or the call is `Unavailable` and applies nothing.
+    ///
+    /// # Errors
+    /// As [`Self::ngp_debug_write_video`], and `Unavailable` as above.
+    pub fn ngp_debug_restore_video(
+        &mut self,
+        writes: &[NgpVideoWrite],
+    ) -> Result<Vec<NgpVideoChange>, NgpVideoError> {
+        self.apply_video(writes, true)
+    }
+
+    /// The array of one fitted flash chip, as stored (no command mode, no repeat).
+    #[must_use]
+    pub fn ngp_flash_array(&self, select: usize) -> Option<&[u8]> {
+        let block = self.machine.sys.memory.flash.get(select)?.as_ref()?;
+        Some(block.bytes())
+    }
+
+    /// The chip select and array cell the guest reads at a logical address through the
+    /// chip-select decode as programmed now. A smaller array repeats through its window, so
+    /// every repeat names the same cell.
+    #[must_use]
+    pub fn ngp_flash_locate(&self, address: u32) -> Option<(usize, u64)> {
+        let sys = &self.machine.sys;
+        let address = address & 0xff_ffff;
+        let select = sys.board.flash_select(&sys.config, address)?;
+        let len = self.ngp_flash_array(select)?.len().max(1) as u64;
+        Some((select, u64::from(address & (WINDOW - 1)) % len))
+    }
+
+    /// Whether a flash edit froze the durable images. Once set it stays set for the life of
+    /// the machine: [`Self::ngp_flash_save`] and [`Self::ngp_capture`] answer with the
+    /// images of the cut of the first edit.
+    #[must_use]
+    pub fn ngp_flash_held(&self) -> bool {
+        self.machine.sys.held.is_some()
+    }
+
+    /// Write byte ranges into the cartridge flash arrays, cell by cell, without the command
+    /// bus (`docs/debug-mutation.md` §4.3.3). Command state, locks and busy flags are never
+    /// touched, and no cell is reached through the device protocol, so bits can rise.
+    /// Bytes that alias the code queue are patched in place under the rule of the RAM edits.
+    /// The first admitted change freezes the durable images ([`Self::ngp_flash_held`]).
+    ///
+    /// # Errors
+    /// `Provisional` at a provisional cut, `InvalidTarget` for a range outside its array or
+    /// overlapping writes, `Absent` for a select with no chip, `ReadOnly` for a chip without a
+    /// supported profile, `Protected` when a changed byte lies in a locked block, `Busy` while
+    /// a timed operation owns the chip, `Queue` for an aliased code byte with a fetch in
+    /// flight. Nothing is applied on error. A write that changes no byte is admitted.
+    ///
+    /// # Panics
+    /// Panics only if a range validated above is inconsistent with its storage block.
+    // Every offset is validated below the array length, at most 2 MiB.
+    #[allow(clippy::cast_possible_truncation, clippy::too_many_lines)]
+    pub fn ngp_debug_write_flash(
+        &mut self,
+        writes: &[NgpFlashWrite],
+    ) -> Result<Vec<NgpFlashChange>, NgpFlashError> {
+        if self.machine.canonical().is_err() {
+            return Err(NgpFlashError::Provisional);
+        }
+        let sys = &self.machine.sys;
+        let mut touched: Vec<(usize, u64, u64)> = Vec::new();
+        let mut changes: Vec<NgpFlashChange> = Vec::new();
+        for write in writes {
+            if write.bytes.is_empty() {
+                continue;
+            }
+            if write.select > 1 {
+                return Err(NgpFlashError::InvalidTarget);
+            }
+            let (Some(chip), Some(array)) = (
+                sys.config.profile.chip(write.select),
+                self.ngp_flash_array(write.select),
+            ) else {
+                return Err(NgpFlashError::Absent);
+            };
+            if !chip.writable {
+                return Err(NgpFlashError::ReadOnly);
+            }
+            let end = write
+                .offset
+                .checked_add(write.bytes.len() as u64)
+                .filter(|&end| end <= array.len() as u64)
+                .ok_or(NgpFlashError::InvalidTarget)?;
+            if touched
+                .iter()
+                .any(|&(s, a, b)| s == write.select && write.offset < b && a < end)
+            {
+                return Err(NgpFlashError::InvalidTarget);
+            }
+            touched.push((write.select, write.offset, end));
+            let current = &array[write.offset as usize..end as usize];
+            if current != write.bytes.as_slice() {
+                changes.push(NgpFlashChange {
+                    select: write.select,
+                    offset: write.offset,
+                    before: current.to_vec(),
+                    after: write.bytes.clone(),
+                });
+            }
+        }
+        if changes.is_empty() {
+            return Ok(changes);
+        }
+        for change in &changes {
+            let Some(chip) = sys.config.profile.chip(change.select) else {
+                return Err(NgpFlashError::Absent);
+            };
+            if sys.flash.busy(change.select) {
+                return Err(NgpFlashError::Busy);
+            }
+            // Only a byte that changes needs its block unlocked.
+            let locks = sys.flash.locks(change.select);
+            for (n, (&old, &new)) in change.before.iter().zip(&change.after).enumerate() {
+                if old == new {
+                    continue;
+                }
+                let cell = u32::try_from(change.offset + n as u64).unwrap_or(u32::MAX);
+                let Some(block) = chip.density.block_of(cell) else {
+                    return Err(NgpFlashError::InvalidTarget);
+                };
+                if locks >> block & 1 != 0 {
+                    return Err(NgpFlashError::Protected);
+                }
+            }
+        }
+        // The queue holds bytes the CPU read from the bus. A byte is the array's only when the
+        // chip answers reads from its array, so a chip in autoselect keeps its queued bytes.
+        let (head, queued) = sys.cpu.debug_queue();
+        let mut patches: Vec<(u32, u8)> = Vec::new();
+        let mut near_fetch = false;
+        for change in &changes {
+            let array_mode = sys
+                .flash
+                .chip_view(&sys.config.profile, change.select)
+                .is_some_and(|view| {
+                    !view.autoselect && !view.acknowledge && view.busy == Busy::Idle
+                });
+            for (n, (&old, &byte)) in change.before.iter().zip(&change.after).enumerate() {
+                // A byte that does not change never counts as aliased.
+                if old == byte {
+                    continue;
+                }
+                let cell = change.offset + n as u64;
+                for i in 0..4_u32 {
+                    let address = head.wrapping_add(i) & 0xff_ffff;
+                    if self.ngp_flash_locate(address) == Some((change.select, cell)) {
+                        near_fetch = true;
+                        if i < u32::from(queued) && array_mode {
+                            patches.push((address, byte));
+                        }
+                    }
+                }
+            }
+        }
+        if near_fetch && sys.cpu.debug_fetch_in_flight() {
+            return Err(NgpFlashError::Queue);
+        }
+        if self.machine.sys.held.is_none() {
+            let frozen = Held {
+                profile: self.ngp_console_profile(),
+                flash: self.ngp_flash_save(),
+            };
+            self.machine.sys.held = Some(Box::new(frozen));
+        }
+        let sys = &mut self.machine.sys;
+        for change in &changes {
+            let block = sys.memory.flash[change.select]
+                .as_mut()
+                .expect("the array was found above");
+            assert!(block.write(change.offset as usize, &change.after));
+        }
+        for (address, byte) in patches {
+            sys.cpu.debug_patch_queue(address, byte);
+        }
+        self.debug_epoch = self.debug_epoch.wrapping_add(1);
         Ok(changes)
     }
 }

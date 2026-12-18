@@ -1,0 +1,87 @@
+------- FILE game.asm LEVEL 1 PASS 2
+      1  3000 ????						; TopEmu disassembly export fixture, DASM dialect. Original source for this
+      2  3000 ????						; repository. Two 4 KiB banks laid out like an F8 cartridge. The program is a
+      3  3000 ????						; stub that no console runs: it only has to hold the constructs the exporter
+      4  3000 ????						; must keep byte for byte (zero-page names, forced absolute forms, an
+      5  3000 ????						; undocumented encoding, indirect jumps, bank-switch hotspots, vectors).
+      6  3000 ????				      processor	6502
+      7  3000 ????
+      8  3000 ????	       00 00	   VSYNC      =	$00
+      9  3000 ????	       00 02	   WSYNC      =	$02
+     10  3000 ????	       00 09	   COLUBK     =	$09
+     11  3000 ????	       02 80	   SWCHA      =	$0280
+     12  3000 ????	       00 80	   TEMP       =	$80
+     13  3000 ????	       00 81	   FRAME      =	$81
+     14  3000 ????	       00 82	   POINTER    =	$82	; two bytes
+     15  3000 ????
+     16  3000 ????						; ---- bank 0 ----------------------------------------------------------
+     17  3000 ????				      seg	code
+     18  1000					      org	$1000
+     19  1000					      rorg	$F000
+     20  1000				   Reset
+     21  1000		       78		      sei
+     22  1001		       d8		      cld
+     23  1002		       a2 ff		      ldx	#$FF
+     24  1004		       9a		      txs
+     25  1005		       a9 00		      lda	#0
+     26  1007				   Clear
+     27  1007		       95 00		      sta	0,x
+     28  1009		       ca		      dex
+     29  100a		       d0 fb		      bne	Clear
+     30  100c		       ad f8 1f 	      lda	$1FF8	; hotspot: select bank 0
+     31  100f				   Main
+     32  100f		       20 2e f0 	      jsr	Draw
+     33  1012		       ad 80 00 	      lda.w	TEMP	; the absolute form of a zero-page address
+     34  1015		       8d 02 00 	      sta.w	WSYNC
+     35  1018		       a0 03		      ldy	#3
+     36  101a		       be 09 00 	      ldx.w	COLUBK,y
+     37  101d		       a1 82		      lda	(POINTER,x)
+     38  101f		       91 82		      sta	(POINTER),y
+     39  1021		       b9 40 f0 	      lda	Table,y
+     40  1024		       2c 80 02 	      bit	SWCHA
+     41  1027		       30 02		      bmi	Skip
+     42  1029		       87 80		      .byte.b	$87,TEMP	; SAX TEMP, an undocumented encoding
+     43  102b				   Skip
+     44  102b		       6c 82 00 	      jmp	(POINTER)
+     45  102e				   Draw
+     46  102e		       a9 0e		      lda	#$0E
+     47  1030		       85 09		      sta	COLUBK
+     48  1032		       85 02		      sta	WSYNC
+     49  1034		       e6 81		      inc	FRAME
+     50  1036		       0a		      asl
+     51  1037		       26 80		      rol	TEMP
+     52  1039		       60		      rts
+     53  103a				   Switch
+     54  103a		       ad f9 1f 	      lda	$1FF9	; hotspot: select bank 1
+     55  103d		       4c 00 f0 	      jmp	Bank1Entry
+     56  1040				   Table
+     57  1040		       00 02 04 06	      .byte.b	$00,$02,$04,$06
+     58  1044				   Same
+     59  1044		       aa aa aa aa*	      ds.b	24,$AA
+     60  105c				   Spare
+     61  105c		       11 22 33 	      .byte.b	$11,$22,$33
+     62  1ffa					      org	$1FFA
+     63  1ffa					      rorg	$FFFA
+     64  1ffa		       00 f0		      .word.w	Reset
+     65  1ffc		       00 f0		      .word.w	Reset
+     66  1ffe		       00 f0		      .word.w	Reset
+     67  2000
+     68  2000							; ---- bank 1 ----------------------------------------------------------
+     69  2000					      org	$2000
+     70  2000					      rorg	$F000
+     71  2000				   Bank1Entry
+     72  2000		       a2 04		      ldx	#4
+     73  2002				   .again
+     74  2002		       bd 10 f0 	      lda	Bank1Table,x
+     75  2005		       85 09		      sta	COLUBK
+     76  2007		       ca		      dex
+     77  2008		       10 f8		      bpl	.again
+     78  200a		       ad f8 1f 	      lda	$1FF8	; hotspot: back to bank 0
+     79  200d		       4c 0f f0 	      jmp	Main
+     80  2010				   Bank1Table
+     81  2010		       00 02 04 06*	      .byte.b	$00,$02,$04,$06,$08
+     82  2ffa					      org	$2FFA
+     83  2ffa					      rorg	$FFFA
+     84  2ffa		       00 f0		      .word.w	Bank1Entry
+     85  2ffc		       00 f0		      .word.w	Bank1Entry
+     86  2ffe		       00 f0		      .word.w	Bank1Entry

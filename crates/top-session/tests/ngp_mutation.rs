@@ -157,11 +157,11 @@ fn identical_edits_count_nothing_and_refusals_apply_nothing() {
     session.edit_memory(TLCS900H_SPACE, 0x4100, &[]).unwrap();
     assert_eq!(session.outside_writes(), writes);
     assert_eq!(session.mutation_transcript().unwrap().entries.len(), 1);
-    // The I/O page, video, BIOS and cartridge are never byte pokes, and one bad byte
-    // refuses the whole range.
+    // The I/O page, the BIOS and a chip select nothing answers are never byte pokes, a range
+    // never mixes RAM with video, and one bad byte refuses the whole range. The aperture and
+    // the cartridge have their own contract (`ngp_video_flash_edits.rs`).
     for (address, len) in [
         (0x00_0050_u64, 1),
-        (0x00_8000, 1),
         (0xff_0000, 1),
         (0x20_0000, 1),
         (0x00_7ffe, 4),
