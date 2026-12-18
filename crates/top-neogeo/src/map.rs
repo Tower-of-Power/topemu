@@ -79,8 +79,9 @@ pub const fn wait_clocks(region: Region) -> u8 {
     }
 }
 
-/// The byte of a read the 68000 cannot map: all ones (quirk 19, first
-/// slice; the prefetch-word rule of MAME is U-2401).
+/// The byte of an absent cartridge window (quirk 19). An unmapped read is
+/// the 68000 prefetch word, supplied where the CPU is visible; this constant
+/// is only the filled-window value. [U-2401]
 pub const OPEN_BUS: u8 = 0xff;
 
 #[cfg(test)]

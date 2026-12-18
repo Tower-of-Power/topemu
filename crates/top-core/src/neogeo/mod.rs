@@ -12,9 +12,10 @@
 //! One cartridge slot, no MVS cabinet devices (backup RAM, the calendar chip,
 //! the memory card and slot switching are I-NG-MVS1, I-NG-CARD1 and SLOTS1),
 //! no running protection devices (I-NG-PROT) and the plain fix layer (banked
-//! fix is I-NG-LSPC2). Every tick is single-stepped: the batched Play window
-//! of the NGCD composition is a performance follow-up, so Play and the
-//! observed runs share one schedule and equal digests by construction.
+//! fix is I-NG-LSPC2). Play batches private-memory cycles up to the next
+//! device or pin deadline, the same shape as the NGCD window. An observed,
+//! counted or single-stepped run still visits every tick, and its digest
+//! matches Play.
 
 mod audio;
 mod bus;
@@ -24,6 +25,8 @@ mod state;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tie_tests;
 
 pub use top_cart::neogeo::Cartridge;
 pub use top_neogeo::profile::{Board, Firmware, FirmwareError};
@@ -217,6 +220,27 @@ impl HostChange {
     }
 }
 
+// Interval-local only. A restore, replay or new input submission always
+// starts from the deadlines of the retained machine.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Deadlines {
+    board: u64,
+    video: u64,
+    audio: u64,
+}
+
+impl Deadlines {
+    fn next(self) -> u64 {
+        self.board.min(self.video).min(self.audio)
+    }
+}
+
+/// Play batches. Observation, counters and a one-tick step keep the schedule
+/// a reader can follow edge by edge.
+pub(super) const fn batched<X: Exec>() -> bool {
+    !X::OBSERVED && !X::COUNTED && !X::STEPPED
+}
+
 impl Composition for NeoGeo {
     type Machine = NeoGeoMachine;
     const REFERENCE_DOMAIN: DomainId = DomainId::NgMvs;
@@ -247,14 +271,17 @@ impl Composition for NeoGeo {
         mut from: u64,
         _target: Time,
     ) -> Result<(), (Time, RunFault)> {
+        let mut deadlines = m.deadlines(from);
         while from < exec.target {
-            let at = m.next(from);
+            debug_assert_eq!(deadlines, m.deadlines(from));
+            let at = m.next_with(deadlines);
             exec.check_frontier(at);
             if at >= exec.target {
                 break;
             }
             exec.verify_cut(at);
             m.step_devices(exec, at);
+            deadlines = m.deadlines(at + 1);
             from = at + 1;
         }
         // A provisional debugger pass may have executed the stop tick; its
@@ -281,22 +308,39 @@ impl NeoGeoMachine {
     }
 
     fn next(&self, from: u64) -> u64 {
-        self.next_main()
-            .min(self.next_sound())
-            .min(self.next_event(from))
+        self.next_with(self.deadlines(from))
     }
 
-    fn next_event(&self, from: u64) -> u64 {
+    fn next_with(&self, deadlines: Deadlines) -> u64 {
+        self.next_main()
+            .min(self.next_sound())
+            .min(self.next_event(deadlines))
+    }
+
+    fn next_event(&self, deadlines: Deadlines) -> u64 {
+        // A grant posted inside a batch is read live, not from the cache.
         let [main, sound] = &self.controls.records;
-        self.controls
+        deadlines
+            .next()
+            .min(main.pending_effect().unwrap_or(u64::MAX))
+            .min(sound.pending_effect().unwrap_or(u64::MAX))
+    }
+
+    fn deadlines(&self, from: u64) -> Deadlines {
+        let [main, sound] = &self.controls.records;
+        let board = self
+            .controls
             .regs
             .watchdog
             .due()
-            .min(self.memory.video.next(from))
-            .min(self.audio.next())
             .min(self.host[0].map_or(u64::MAX, |event| event.at))
             .min(main.pending_effect().unwrap_or(u64::MAX))
-            .min(sound.pending_effect().unwrap_or(u64::MAX))
+            .min(sound.pending_effect().unwrap_or(u64::MAX));
+        Deadlines {
+            board,
+            video: self.memory.video.next(from),
+            audio: self.audio.next(),
+        }
     }
 
     fn next_main(&self) -> u64 {
@@ -346,8 +390,16 @@ impl NeoGeoMachine {
         self.video_events(at, hooks);
         self.audio_service(at, hooks);
 
+        // A Z80 fetch already granted sees the ROM source from before this
+        // tick's 68000 effect (ADR-0021 Q5 row). Grants that start afterwards
+        // read the latch as the write left it.
+        let rom_source = self
+            .controls
+            .regs
+            .latch
+            .cartridge_source(board.has_system_pair());
         self.effect(exec, MAIN, at);
-        self.effect(exec, SOUND, at);
+        self.effect_with(exec, SOUND, at, rom_source);
 
         let level = self.controls.regs.irq.level();
         if level != self.controls.ipl.level {
@@ -355,64 +407,101 @@ impl NeoGeoMachine {
                 .ipl
                 .drive(&self.grid(), &ipl_receiver(board), level, self.time(at));
         }
-        self.run_cpus(exec, at, main_inputs, sound_inputs);
+        // Deadlines after this tick. The one being serviced has moved on,
+        // so the CPU window is the open interval up to the next one.
+        let until = if batched::<X>() {
+            self.deadlines(at + 1).next().min(exec.target)
+        } else {
+            at + 1
+        };
+        let main_until = if main_inputs.ipl.level == self.controls.ipl.level {
+            until
+        } else {
+            at + 1
+        };
+        self.run_main(exec, at, main_inputs, main_until);
+        let sound_now = self.sound_inputs(at + 1);
+        let sound_until = if !batched::<X>()
+            || sound_inputs.nmi != sound_now.nmi
+            || sound_inputs.int.level != sound_now.int.level
+        {
+            at + 1
+        } else {
+            // The 68000 may have posted a shared strobe inside this window.
+            main_until.min(self.next_main())
+        };
+        self.run_sound(exec, at, sound_inputs, sound_until);
     }
 
-    fn run_cpus<X: Exec>(
+    fn run_main<X: Exec>(
         &mut self,
         exec: &mut Execution<'_, X>,
         at: u64,
-        main_inputs: Inputs,
-        sound_inputs: Z80Inputs,
+        inputs: Inputs,
+        until: u64,
     ) {
-        self.run_main(exec, at, main_inputs);
-        self.run_sound(exec, at, sound_inputs);
-    }
-
-    fn run_main<X: Exec>(&mut self, exec: &mut Execution<'_, X>, at: u64, inputs: Inputs) {
-        let until = at + 1;
+        let grid = self.config.board.grid();
+        let steps = if until == at + 1 { 1 } else { exec.steps() };
         while at < exec.target && (at..until).contains(&self.next_main()) {
+            // A later phase reuses the input image only while the pin is stable.
+            debug_assert!(
+                self.main.now() == at
+                    || inputs.ipl
+                        == self.controls.ipl.sample(
+                            &grid,
+                            &ipl_receiver(self.config.board),
+                            self.main.now(),
+                        )
+            );
             let _scope = exec.exec.hooks().scope(Stage::M68000);
             let mut bus = bus::Port::new(
                 exec,
                 until,
                 MAIN,
-                self.config.board.grid(),
+                grid,
                 &mut self.controls,
+                &mut self.memory,
+                &self.config,
             );
-            let stop = self.main.run(&mut bus, &inputs, Limit { until, steps: 1 });
+            let stop = self.main.run(&mut bus, &inputs, Limit { until, steps });
             if stop == Stop::Dormant {
-                self.main.skip_to(later(
-                    self.main.now(),
-                    u64::from(self.config.board.grid().m68000().get()),
-                ));
+                self.main
+                    .skip_to(later(self.main.now(), u64::from(grid.m68000().get())));
             }
-            if stop != Stop::Bound {
+            if stop != Stop::Bound || steps != 1 {
                 break;
             }
         }
     }
 
-    fn run_sound<X: Exec>(&mut self, exec: &mut Execution<'_, X>, at: u64, inputs: Z80Inputs) {
-        let until = at + 1;
+    fn run_sound<X: Exec>(
+        &mut self,
+        exec: &mut Execution<'_, X>,
+        at: u64,
+        inputs: Z80Inputs,
+        until: u64,
+    ) {
+        let grid = self.config.board.grid();
+        let steps = if until == at + 1 { 1 } else { exec.steps() };
         while at < exec.target && (at..until).contains(&self.next_sound()) {
+            debug_assert!(self.sound.now() == at || inputs == self.sound_inputs(self.sound.now()));
             let _scope = exec.exec.hooks().scope(Stage::Z80);
             let mut bus = bus::Port::new(
                 exec,
                 until,
                 SOUND,
-                self.config.board.grid(),
+                grid,
                 &mut self.controls,
+                &mut self.memory,
+                &self.config,
             );
-            let stop = self.sound.run(&mut bus, &inputs, Limit { until, steps: 1 });
+            let stop = self.sound.run(&mut bus, &inputs, Limit { until, steps });
             if stop == Stop::Dormant && self.sound.now() == at {
                 let t_states = if self.sound.busack() { 1 } else { 4 };
-                self.sound.skip_to(later(
-                    at,
-                    t_states * u64::from(self.config.board.grid().z80().get()),
-                ));
+                self.sound
+                    .skip_to(later(at, t_states * u64::from(grid.z80().get())));
             }
-            if stop != Stop::Bound {
+            if stop != Stop::Bound || steps != 1 {
                 break;
             }
         }

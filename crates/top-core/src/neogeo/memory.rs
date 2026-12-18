@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The 68000 and Z80 maps of the cartridge boards, applied to the devices.
 //!
-//! Decode is `top_neogeo::map`. Reads here never change state, so the debugger
-//! peek and the bus read agree. A write returns to the register file, the
-//! LSPC, the palette, work RAM and the cartridge latch.
+//! Decode is `top_neogeo::map`. A storage read never changes state. The
+//! debugger peek and the bus read agree, except the LSPC window: a peek does
+//! not invent a prefetch word, and the bus read of an odd byte does (quirk
+//! 19). A write returns to the register file, the LSPC, the palette, work RAM
+//! and the cartridge latch.
 
 use super::{MAIN, NeoGeoConfig, NeoGeoMachine};
 use crate::{
@@ -134,30 +136,7 @@ fn palette_index(bank: bool, addr: u32) -> usize {
 impl NeoGeoMachine {
     /// One byte of a 68000 read, `None` for open bus. No side effects.
     pub(super) fn read_byte(&self, addr: u32) -> Option<u8> {
-        let c = &self.controls;
-        let cart = self.config.cartridge.as_ref();
-        match map::decode(addr) {
-            Region::Vectors if c.regs.latch.cartridge_vectors() && cart.is_some() => {
-                cart.map(|cart| PWindows::read_fixed(&cart.p, addr))
-            }
-            Region::Vectors | Region::Bios => Some(self.config.firmware.bios_byte(addr)),
-            Region::PFixed => Some(cart.map_or(0xff, |cart| PWindows::read_fixed(&cart.p, addr))),
-            Region::PBanked | Region::PBankSelect => {
-                Some(cart.map_or(0xff, |cart| c.pwin.read_banked(&cart.p, addr)))
-            }
-            Region::WorkRam => Some(self.memory.ram[WORK].bytes()[addr as usize & 0xffff]),
-            Region::Inputs300 | Region::Link320 | Region::Inputs340 | Region::Status380 => {
-                c.regs.read(addr)
-            }
-            Region::Palette => self
-                .memory
-                .video
-                .palette_bytes()
-                .get(palette_index(self.memory.video.bank(), addr))
-                .copied(),
-            // The LSPC window answers words only (quirk 8): a peek shows nothing.
-            Region::Lspc | Region::Latch | Region::Card | Region::Backup | Region::Open => None,
-        }
+        read_main_byte(&self.memory, &self.controls, &self.config, addr)
     }
 
     fn read_word(&self, addr: u32, at: u64) -> Option<u16> {
@@ -165,14 +144,33 @@ impl NeoGeoMachine {
             return (addr & 1 == 0).then(|| self.memory.video.port_read(addr as usize & 15, at));
         }
         let (hi, lo) = (self.read_byte(addr & !1), self.read_byte(addr | 1));
-        (hi.is_some() || lo.is_some())
-            .then(|| u16::from_be_bytes([hi.unwrap_or(map::OPEN_BUS), lo.unwrap_or(map::OPEN_BUS)]))
+        if hi.is_none() && lo.is_none() {
+            return None;
+        }
+        let [hi_lane, lo_lane] = self.prefetch_word().to_be_bytes();
+        Some(u16::from_be_bytes([
+            hi.unwrap_or(hi_lane),
+            lo.unwrap_or(lo_lane),
+        ]))
+    }
+
+    /// The last instruction word the 68000 has taken (S-NG-SYS quirk 19).
+    fn prefetch_word(&self) -> u16 {
+        self.main.registers().irc
+    }
+
+    fn open_lane(&self, addr: u32) -> u8 {
+        let [hi, lo] = self.prefetch_word().to_be_bytes();
+        if addr & 1 == 0 { hi } else { lo }
     }
 
     /// A side-effect-free byte of the 68000 map for the debugger. The LSPC
-    /// window answers nothing, so a peek never differs from the bus read.
+    /// window answers nothing: a peek must not look like a port read.
     pub(super) fn peek(&self, addr: u32) -> Option<u8> {
-        self.read_byte(addr)
+        if map::decode(addr) == Region::Lspc {
+            return None;
+        }
+        Some(self.read_byte(addr).unwrap_or_else(|| self.open_lane(addr)))
     }
 
     pub(super) fn main_bus(&mut self, req: &CycleReq, at: u64) -> (u32, CycleStatus) {
@@ -198,8 +196,15 @@ impl NeoGeoMachine {
         } else {
             self.read_byte(addr).map(u16::from)
         };
-        value.map_or(
-            (if word { 0xffff } else { 0xff }, CycleStatus::OpenBus),
+        value.map_or_else(
+            || {
+                let data = if word {
+                    u32::from(self.prefetch_word())
+                } else {
+                    u32::from(self.open_lane(addr))
+                };
+                (data, CycleStatus::OpenBus)
+            },
             |value| (u32::from(value), CycleStatus::Ok),
         )
     }
@@ -212,16 +217,7 @@ impl NeoGeoMachine {
             u16::from(lo)
         };
         match map::decode(addr) {
-            Region::WorkRam => {
-                let index = addr as usize & 0xffff;
-                let ram = &mut self.memory.ram[WORK];
-                if word {
-                    assert!(ram.set(index, hi));
-                    assert!(ram.set(index | 1, lo));
-                } else {
-                    assert!(ram.set(index, lo));
-                }
-            }
+            Region::WorkRam => write_work(&mut self.memory, addr, word, data),
             Region::PBankSelect => {
                 let p_len = self.config.p_len();
                 self.controls.pwin.write(p_len, value);
@@ -266,16 +262,22 @@ impl NeoGeoMachine {
     }
 
     pub(super) fn z80_peek(&self, addr: u16) -> u8 {
-        self.z80_read(addr)
+        self.z80_read(addr, self.rom_source())
     }
 
-    fn z80_read(&self, addr: u16) -> u8 {
+    fn rom_source(&self) -> bool {
+        self.controls
+            .regs
+            .latch
+            .cartridge_source(self.config.board.has_system_pair())
+    }
+
+    fn z80_read(&self, addr: u16, rom_from_cartridge: bool) -> u8 {
         let c = &self.controls;
         if addr >= 0xf800 {
             return self.memory.ram[SOUND_RAM].bytes()[usize::from(addr - 0xf800)];
         }
-        let board = self.config.board;
-        if addr < 0x8000 && !c.regs.latch.cartridge_source(board.has_system_pair()) {
+        if addr < 0x8000 && !rom_from_cartridge {
             return self
                 .config
                 .firmware
@@ -288,12 +290,17 @@ impl NeoGeoMachine {
             .map_or(0, |cart| c.banks.read_m1(&cart.m1, addr))
     }
 
-    pub(super) fn sound_bus(&mut self, req: &CycleReq, at: u64) -> (u32, CycleStatus) {
+    pub(super) fn sound_bus(
+        &mut self,
+        req: &CycleReq,
+        at: u64,
+        rom_from_cartridge: bool,
+    ) -> (u32, CycleStatus) {
         let [lo, hi, ..] = req.addr.to_le_bytes();
         let addr = u16::from_le_bytes([lo, hi]);
         let data = req.data.to_le_bytes()[0];
         let sampled = match req.kind {
-            CycleKind::Fetch | CycleKind::Read => self.z80_read(addr),
+            CycleKind::Fetch | CycleKind::Read => self.z80_read(addr, rom_from_cartridge),
             CycleKind::Write => {
                 if addr >= 0xf800 {
                     assert!(self.memory.ram[SOUND_RAM].set(usize::from(addr - 0xf800), data));
@@ -335,6 +342,18 @@ impl NeoGeoMachine {
         master: u8,
         at: u64,
     ) -> Option<CycleReq> {
+        self.effect_with(exec, master, at, self.rom_source())
+    }
+
+    /// As [`Self::effect`], with the Z80 ROM source captured before a
+    /// coincident 68000 latch write.
+    pub(super) fn effect_with<X: Exec>(
+        &mut self,
+        exec: &mut Execution<'_, X>,
+        master: u8,
+        at: u64,
+        rom_from_cartridge: bool,
+    ) -> Option<CycleReq> {
         let index = usize::from(master);
         let record = &self.controls.records[index];
         if record.pending_effect() != Some(at) {
@@ -353,7 +372,7 @@ impl NeoGeoMachine {
                 (CycleKind::IoRead | CycleKind::IoWrite, 4..=7) => Stage::Ym2610,
                 _ => Stage::BusDecode,
             });
-            self.sound_bus(&req, at)
+            self.sound_bus(&req, at, rom_from_cartridge)
         };
         let record = &mut self.controls.records[index];
         record.mark_sample_taken();
@@ -388,6 +407,143 @@ impl NeoGeoMachine {
         }
         Some(req)
     }
+}
+
+fn write_work(memory: &mut Memory, addr: u32, word: bool, data: u32) {
+    let [lo, hi, ..] = data.to_le_bytes();
+    let index = addr as usize & 0xffff;
+    let ram = &mut memory.ram[WORK];
+    if word {
+        assert!(ram.set(index, hi));
+        assert!(ram.set(index | 1, lo));
+    } else {
+        assert!(ram.set(index, lo));
+    }
+}
+
+fn read_main_byte(
+    memory: &Memory,
+    controls: &Controls,
+    config: &NeoGeoConfig,
+    addr: u32,
+) -> Option<u8> {
+    let cart = config.cartridge.as_ref();
+    match map::decode(addr) {
+        Region::Vectors if controls.regs.latch.cartridge_vectors() && cart.is_some() => {
+            cart.map(|cart| PWindows::read_fixed(&cart.p, addr))
+        }
+        Region::Vectors | Region::Bios => Some(config.firmware.bios_byte(addr)),
+        Region::PFixed => {
+            Some(cart.map_or(map::OPEN_BUS, |cart| PWindows::read_fixed(&cart.p, addr)))
+        }
+        Region::PBanked | Region::PBankSelect => Some(cart.map_or(map::OPEN_BUS, |cart| {
+            controls.pwin.read_banked(&cart.p, addr)
+        })),
+        Region::WorkRam => Some(memory.ram[WORK].bytes()[addr as usize & 0xffff]),
+        Region::Inputs300 | Region::Link320 | Region::Inputs340 | Region::Status380 => {
+            controls.regs.read(addr)
+        }
+        Region::Palette => memory
+            .video
+            .palette_bytes()
+            .get(palette_index(memory.video.bank(), addr))
+            .copied(),
+        Region::Lspc | Region::Latch | Region::Card | Region::Backup | Region::Open => None,
+    }
+}
+
+/// A 68000 cycle that only touches RAM or ROM. Shared registers, the LSPC,
+/// the palette, the latch and an open-bus read stay on the scheduler: the
+/// open-bus value is the prefetch word, which is known when the effect
+/// commits and not while the CPU is inside `run`.
+pub(super) fn private_main(
+    memory: &mut Memory,
+    controls: &Controls,
+    config: &NeoGeoConfig,
+    req: &CycleReq,
+) -> Option<u32> {
+    if matches!(req.kind, CycleKind::Pin | CycleKind::Iack) {
+        return None;
+    }
+    let addr = req.addr & 0xff_ffff;
+    let word = req.size == Size::Word;
+    let region = map::decode(addr);
+    let rom = matches!(
+        region,
+        Region::Vectors | Region::Bios | Region::PFixed | Region::PBanked | Region::PBankSelect
+    );
+    if req.kind.is_write() {
+        if region != Region::WorkRam {
+            return None;
+        }
+        write_work(memory, addr, word, req.data);
+        return Some(req.data);
+    }
+    // Registers, the palette and the LSPC can change at a deadline that this
+    // cycle has not reached yet. Only RAM and ROM are stable for the window.
+    if region != Region::WorkRam && !rom {
+        return None;
+    }
+    if word {
+        let hi = read_main_byte(memory, controls, config, addr & !1)?;
+        let lo = read_main_byte(memory, controls, config, addr | 1)?;
+        Some(u32::from(u16::from_be_bytes([hi, lo])))
+    } else {
+        read_main_byte(memory, controls, config, addr).map(u32::from)
+    }
+}
+
+fn read_sound(
+    memory: &Memory,
+    controls: &Controls,
+    config: &NeoGeoConfig,
+    addr: u16,
+    rom_from_cartridge: bool,
+) -> u8 {
+    if addr >= 0xf800 {
+        return memory.ram[SOUND_RAM].bytes()[usize::from(addr - 0xf800)];
+    }
+    if addr < 0x8000 && !rom_from_cartridge {
+        return config
+            .firmware
+            .sm1()
+            .map_or(0, |sm1| sm1[usize::from(addr) & (sm1.len() - 1)]);
+    }
+    config
+        .cartridge
+        .as_ref()
+        .map_or(0, |cart| controls.banks.read_m1(&cart.m1, addr))
+}
+
+/// A Z80 memory cycle. Port I/O stays on the scheduler.
+pub(super) fn private_sound(
+    memory: &mut Memory,
+    controls: &Controls,
+    config: &NeoGeoConfig,
+    req: &CycleReq,
+) -> Option<u32> {
+    if !matches!(
+        req.kind,
+        CycleKind::Fetch | CycleKind::Read | CycleKind::Write
+    ) {
+        return None;
+    }
+    let [lo, hi, ..] = req.addr.to_le_bytes();
+    let addr = u16::from_le_bytes([lo, hi]);
+    let source = controls
+        .regs
+        .latch
+        .cartridge_source(config.board.has_system_pair());
+    if req.kind == CycleKind::Write {
+        let data = req.data.to_le_bytes()[0];
+        if addr >= 0xf800 {
+            assert!(memory.ram[SOUND_RAM].set(usize::from(addr - 0xf800), data));
+        }
+        return Some(u32::from(data));
+    }
+    Some(u32::from(read_sound(
+        memory, controls, config, addr, source,
+    )))
 }
 
 /// The extra 68000 clocks of one cycle: the board's wait states (quirk 18).

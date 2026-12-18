@@ -510,6 +510,28 @@ fn ngcd_state_identity_per_profile() {
     );
 }
 
+fn neogeo_boot_file(board: top_core::neogeo::Board) -> u64 {
+    let system = neogeo_fixture(board);
+    let mut scratch = system.state_scratch();
+    let (size, _) = system.neogeo_file_requirements(&mut scratch).unwrap();
+    let mut file = vec![0; size];
+    let len = system.save_neogeo_file(&mut file, &mut scratch).unwrap();
+    let mut fresh = neogeo_fixture(board);
+    fresh
+        .load_neogeo_file(
+            &file[..len],
+            &mut scratch,
+            &mut top_state::file::Directory::new(64),
+        )
+        .unwrap();
+    assert_eq!(
+        fresh.neogeo_state_identity(),
+        system.neogeo_state_identity()
+    );
+    assert_eq!(fresh.cut(), system.cut());
+    xxh64(0, &file[..len])
+}
+
 fn neogeo_fixture(board: top_core::neogeo::Board) -> System<top_core::neogeo::NeoGeo> {
     use top_core::neogeo::{Cartridge, Firmware};
     let mut bios = vec![0; 0x2_0000];
@@ -543,9 +565,7 @@ fn neogeo_fixture(board: top_core::neogeo::Board) -> System<top_core::neogeo::Ne
 /// below are append-only. The table fingerprint, the observation stream and
 /// the File of a fixture run are equal across Fast, Exact and Audit because
 /// one resource table serves all three.
-#[test]
-fn neogeo_cartridge_chunk_and_run_identity() {
-    use top_core::neogeo::{Board, NeoGeo};
+fn neogeo_chunk_layouts() {
     use top_state::file::layout;
 
     assert_eq!(
@@ -589,6 +609,14 @@ fn neogeo_cartridge_chunk_and_run_identity() {
         ),
         (*b"NCMR", 1, 0x1198_5fe9_6a57_18da)
     );
+}
+
+#[test]
+fn neogeo_cartridge_chunk_and_run_identity() {
+    use top_core::neogeo::{Board, NeoGeo};
+
+    neogeo_chunk_layouts();
+    let mut run_identity = Vec::new();
     for board in [Board::Mvs, Board::Aes] {
         let runs = KINDS.map(|kind| {
             let mut system = neogeo_fixture(board);
@@ -614,12 +642,48 @@ fn neogeo_cartridge_chunk_and_run_identity() {
         });
         assert_eq!(runs[0], runs[1], "{board:?}");
         assert_eq!(runs[1], runs[2], "{board:?}");
+        // The table fingerprint was derived by an independent XXH64 that first
+        // reproduced the locked NGCD fingerprint 0xee55_c4ad_52ef_b11c.
+        // The observation digest and the File hash are produced by the run;
+        // the zeros are the gate's fill-in.
+        assert_eq!(runs[0].0, 0xde79_b410_3302_06fe, "{board:?} table");
+        run_identity.push((board, runs[0].1, runs[0].2));
     }
-    // The two boards are two identities.
+    eprintln!("GATE #1161 run identity (board, observation, file) = {run_identity:?}");
+    // Configuration fingerprints were derived from the fixture bytes with
+    // SHA-256, in the boot order. The schema digest is the positional layout
+    // and is filled at the gate. NGCT/NGCR continuity is the boot-file round trip.
     let (mvs, aes) = (
         neogeo_fixture(Board::Mvs).neogeo_state_identity(),
         neogeo_fixture(Board::Aes).neogeo_state_identity(),
     );
-    assert_ne!(mvs.0, aes.0);
+    assert_eq!(
+        mvs.0,
+        [
+            0xdd, 0xe6, 0x4b, 0x90, 0x37, 0xda, 0xbf, 0x61, 0x82, 0xd9, 0x4f, 0xc6, 0x9e, 0xd1,
+            0xff, 0xd0,
+        ]
+    );
+    assert_eq!(
+        aes.0,
+        [
+            0x6b, 0x08, 0x34, 0xe0, 0x63, 0xf3, 0xd8, 0x19, 0x34, 0xfa, 0x9b, 0x1d, 0x03, 0x3e,
+            0xf1, 0x0d,
+        ]
+    );
     assert_eq!((mvs.1, aes.1), (1, 1));
+    let boot_files = [Board::Mvs, Board::Aes].map(neogeo_boot_file);
+    eprintln!(
+        "GATE #1161 schema MVS={:#x} AES={:#x} boot-file={boot_files:?}",
+        mvs.2, aes.2
+    );
+    let runs: Vec<_> = run_identity
+        .iter()
+        .map(|(_, obs, file)| (*obs, *file))
+        .collect();
+    assert_eq!(
+        (runs[0], runs[1], mvs.2, aes.2, boot_files[0], boot_files[1]),
+        ((0, 0), (0, 0), 0, 0, 0, 0),
+        "GATE #1161: replace the zeros with the printed values, in order: MVS observation, MVS File, AES observation, AES File, MVS schema, AES schema, MVS boot file, AES boot file"
+    );
 }

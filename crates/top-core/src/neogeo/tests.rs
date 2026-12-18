@@ -8,6 +8,8 @@
 //! request and returns. The Z80 enables NMIs and halts. Its NMI handler
 //! forwards the command to the reply latch.
 
+extern crate std;
+
 use super::*;
 use crate::{Inspect, Play, RuleMatch};
 use alloc::{vec, vec::Vec};
@@ -32,7 +34,7 @@ fn z80_program() -> Vec<u8> {
     m
 }
 
-fn firmware(board: Board) -> Firmware {
+pub(super) fn firmware(board: Board) -> Firmware {
     let mut bios = vec![0; 0x2_0000];
     bios[..8].copy_from_slice(&[0x00, 0x10, 0xf3, 0x00, 0x00, 0xc0, 0x01, 0x00]);
     words(
@@ -101,11 +103,11 @@ fn cartridge(kick: bool) -> Cartridge {
     }
 }
 
-fn boot(board: Board) -> System<NeoGeo> {
+pub(super) fn boot(board: Board) -> System<NeoGeo> {
     boot_with(board, true)
 }
 
-fn boot_with(board: Board, kick: bool) -> System<NeoGeo> {
+pub(super) fn boot_with(board: Board, kick: bool) -> System<NeoGeo> {
     System::neogeo_boot(
         board,
         firmware(board),
@@ -115,14 +117,14 @@ fn boot_with(board: Board, kick: bool) -> System<NeoGeo> {
     .unwrap()
 }
 
-fn at(board: Board, edge: u64) -> Time {
+pub(super) fn at(board: Board, edge: u64) -> Time {
     Time {
         domain: board.domain(),
         edge,
     }
 }
 
-fn run(sys: &mut System<NeoGeo>, edge: u64) {
+pub(super) fn run(sys: &mut System<NeoGeo>, edge: u64) {
     let board = sys.neogeo_board();
     let mut slot = sys.slot();
     assert_eq!(
@@ -141,7 +143,7 @@ fn work_word(sys: &System<NeoGeo>, address: usize) -> u16 {
     u16::from_be_bytes([work[address], work[address + 1]])
 }
 
-const BOARDS: [Board; 2] = [Board::Mvs, Board::Aes];
+pub(super) const BOARDS: [Board; 2] = [Board::Mvs, Board::Aes];
 
 #[derive(Default)]
 struct Trace {
@@ -443,6 +445,79 @@ fn a_file_round_trip_resumes_to_the_same_digest() {
         assert_eq!(fresh.cut(), at(board, 2 * board.grid().field()));
         run(&mut fresh, end);
         assert_eq!(hash(&mut fresh), hash(&mut sys), "{board:?}");
+    }
+}
+
+#[test]
+fn batched_play_matches_the_single_step_schedule_around_device_edges() {
+    for board in BOARDS {
+        let grid = board.grid();
+        let mut cuts = vec![
+            grid.output_pair() - 1,
+            grid.output_pair(),
+            grid.output_pair() + 1,
+            grid.field() - 1,
+            grid.field(),
+            grid.field() + 1,
+        ];
+        let cpu = u64::from(grid.m68000().get());
+        for edge in [2, 3, 5, 8, 13, 21] {
+            cuts.push(edge * cpu);
+        }
+        cuts.sort_unstable();
+        cuts.dedup();
+        let mut play = boot(board);
+        let mut stepped = boot(board);
+        for cut in cuts {
+            run(&mut play, cut);
+            let mut slot = stepped.slot();
+            let mut trace = Inspect::trace(Trace::default(), TableKind::Exact);
+            assert_eq!(
+                stepped.run_until(&mut trace, at(board, cut), &mut slot),
+                RunOutcome::Reached(at(board, cut)),
+                "{board:?} {cut}"
+            );
+            assert_eq!(hash(&mut play), hash(&mut stepped), "{board:?} {cut}");
+        }
+    }
+}
+
+/// Instruction count of the single-step schedule over one field. The batched
+/// window retires the same instructions; time `batched_play_one_field` and
+/// divide this count by each wall-clock duration.
+#[test]
+#[ignore = "gate measurement: print the single-step instruction count"]
+fn instruction_count_single_step_one_field() {
+    for board in BOARDS {
+        let mut sys = boot(board);
+        let end = board.grid().field();
+        let mut inspect = Inspect::trace(crate::Silent, TableKind::Exact);
+        let mut slot = sys.slot();
+        assert_eq!(
+            sys.run_until(&mut inspect, at(board, end), &mut slot),
+            RunOutcome::Reached(at(board, end))
+        );
+        let steps = inspect.counters.masters[usize::from(MAIN)].steps
+            + inspect.counters.masters[usize::from(SOUND)].steps;
+        std::eprintln!(
+            "single-step {board:?} steps={steps} ticks={end} hz={}",
+            board.grid().ticks_per_second()
+        );
+    }
+}
+
+/// The batched Play window over the same field as the single-step count.
+#[test]
+#[ignore = "gate measurement: time this against the single-step count"]
+fn batched_play_one_field() {
+    for board in BOARDS {
+        let mut sys = boot(board);
+        run(&mut sys, board.grid().field());
+        std::eprintln!(
+            "batched {board:?} ticks={} hz={}",
+            board.grid().field(),
+            board.grid().ticks_per_second()
+        );
     }
 }
 
