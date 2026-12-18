@@ -145,12 +145,15 @@ impl NeoEventsLog {
             },
             NeoBusEvent::CdSector { lba, .. } => NeoEventKind::CdSector { lba },
             NeoBusEvent::Reset { cause, .. } => NeoEventKind::Reset { cause },
-            // The bus panel's: waits, the sound-bus request, the NMI gate and the watchdog.
+            // The bus panel's: waits, the sound-bus request, the NMI gate, the watchdog and
+            // the CD DMA provenance (the viewer has `Dma` and `CdSector` for those).
             NeoBusEvent::Wait { .. }
             | NeoBusEvent::SoundBus { .. }
             | NeoBusEvent::NmiGate { .. }
             | NeoBusEvent::WatchdogKick { .. }
-            | NeoBusEvent::WatchdogArm { .. } => return None,
+            | NeoBusEvent::WatchdogArm { .. }
+            | NeoBusEvent::CdDma { .. }
+            | NeoBusEvent::CdSectorBuffered { .. } => return None,
         })
     }
 
