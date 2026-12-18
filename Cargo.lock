@@ -3200,6 +3200,9 @@ dependencies = [
 [[package]]
 name = "top-cortexm"
 version = "0.1.0"
+dependencies = [
+ "top-state",
+]
 
 [[package]]
 name = "top-gb-apu"
@@ -3646,7 +3649,9 @@ dependencies = [
  "sha1",
  "sha2 0.10.9",
  "top-6502",
+ "top-arm",
  "top-bus",
+ "top-cortexm",
  "top-m68000",
  "top-opn2",
  "top-psg",

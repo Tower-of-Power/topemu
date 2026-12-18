@@ -17,7 +17,7 @@ use top_host_api::{
     AudioSink, CoreSession, EffectSink, ExecutionPhase, FrameOutputs, HostEvent, HostEventKind,
     RunControl, RunOutcome, VideoOut,
 };
-use top_session::{A2600Session, A2600Settings, Layout, Window, WriteAck, apply_a2600_rom_patches};
+use top_session::{A2600Session, A2600Settings, Layout, Window, WriteAck};
 
 pub(super) const USAGE: &str = "top-run --a2600 IMAGE FIELDS [--scheme ID] [--pal | --secam] [--left DEVICE] [--right DEVICE] [--seed N] [--seeded-banks] [--eeprom-in PATH] [--eeprom-out PATH] [--pad FIELD:PORT:HEX]... [--ram-cheat ADDRESS:VALUE]... [--rom-cheat OFFSET:VALUE]...\n  DEVICE: nothing joystick paddles driving keypad booster-grip sega-pad joystick-2b-plus savekey atarivox";
 
@@ -229,10 +229,6 @@ fn power_on(opts: &Options) -> Result<A2600Session, String> {
         config.seed = seed;
     }
     let rom_cheats = top_cheats::Patches::from_patches(opts.rom.iter().copied());
-    let patched = apply_a2600_rom_patches(&mut image, &rom_cheats);
-    if !opts.rom.is_empty() && patched == 0 {
-        return Err("no --rom-cheat changed the image: every offset is past its end or already holds the value".into());
-    }
     let eeprom = opts
         .eeprom_in
         .as_deref()
@@ -247,17 +243,21 @@ fn power_on(opts: &Options) -> Result<A2600Session, String> {
         })
         .transpose()?;
     config.eeprom_slot = eeprom.is_some() || opts.eeprom_out.is_some();
-    let settings = A2600Settings {
+    let mut settings = A2600Settings {
         catalogue_window: resolution
             .catalogue
             .and_then(|row| Window::from_catalogue(row.visible_window)),
         forced_standard: opts.standard.is_some() && known.is_some_and(|known| known != standard),
-        patched_rom: patched != 0,
         layout: resolution
             .catalogue
             .and_then(|row| catalogue_layout(row.display)),
         ..A2600Settings::new(config)
     };
+    // Patch and record in one step, so the integrity report cannot miss it.
+    let patched = settings.patch_rom(&mut image, &rom_cheats);
+    if !opts.rom.is_empty() && patched == 0 {
+        return Err("no --rom-cheat changed the image: every offset is past its end or already holds the value".into());
+    }
     let mut session =
         A2600Session::new(settings, image.into_boxed_slice(), eeprom, NonZeroU64::MIN)
             .map_err(|error| error.to_string())?;
