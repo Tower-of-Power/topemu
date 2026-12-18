@@ -1399,6 +1399,10 @@ impl Probe for NgpDebugSession {
         Ok(())
     }
 
+    fn ngp_hardware(&self) -> bool {
+        true
+    }
+
     fn ngp_view(&self) -> Result<NgpHardwareView, DebugError> {
         ngp_views::capture(&self.system).ok_or(DebugError::Unavailable)
     }

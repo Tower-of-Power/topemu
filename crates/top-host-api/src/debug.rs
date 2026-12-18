@@ -1837,6 +1837,12 @@ pub trait Probe {
     fn clear_ngp_profiler(&mut self) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
+    /// Whether this probe has the Pocket hardware viewers.
+    ///
+    /// This is the cheap check the panel list uses. [`Self::ngp_view`] copies the chips.
+    fn ngp_hardware(&self) -> bool {
+        false
+    }
     /// The Neo Geo Pocket hardware viewers at the current cut: the graphics chip, the
     /// TMP95C061 peripherals, the sound chip and the cartridge flash. A view reads nothing
     /// through a bus, so taking one never changes the machine.

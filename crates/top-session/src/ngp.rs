@@ -411,7 +411,9 @@ impl DebugMachine {
         }
     }
 
-    const fn cut(&self) -> Time {
+    /// The machine's cut. Named apart from [`System::cut`] so a const call does not
+    /// look like it goes through [`core::ops::Deref`].
+    const fn guest_cut(&self) -> Time {
         self.inner.system_ref().cut()
     }
 
@@ -609,7 +611,7 @@ impl NgpSession {
 
     #[must_use]
     pub const fn cut(&self) -> Time {
-        self.system.cut()
+        self.system.guest_cut()
     }
 
     #[must_use]
@@ -988,6 +990,11 @@ impl NgpSession {
 
     /// Run `depth` fields ahead on private storage, paint the last one and put
     /// the live machine back. Nothing here reaches the writer.
+    ///
+    /// The caller runs this only when the debugger is not observing. The plain
+    /// `Play` path then matches the field that just finished. A breakpoint, a
+    /// step, a trace, a logger or a profiler skips prediction, and the picture
+    /// is the machine's own.
     fn predict(&mut self, depth: NonZeroU8) -> bool {
         let prediction = self.prediction.get_or_insert_with(|| {
             Box::new(Prediction {

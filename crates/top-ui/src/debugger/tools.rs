@@ -126,8 +126,11 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
     if probe.a2600_profiler_enabled().is_some() || probe.ngp_profiler_enabled().is_some() {
         panels.push(Panel::Profile);
     }
+    if probe.ngp_hardware() {
+        panels.push(Panel::Hardware);
+    }
     if probe.ngp_bios_log_tracking().is_some() {
-        panels.extend([Panel::Hardware, Panel::Bios]);
+        panels.push(Panel::Bios);
     }
     if !matches!(probe.a2600_view(), Err(DebugError::Unsupported)) {
         panels.extend([Panel::Objects, Panel::Collisions, Panel::Sound, Panel::Riot]);
