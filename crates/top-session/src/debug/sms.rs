@@ -613,7 +613,9 @@ impl Probe for crate::SmsSession {
     }
     fn step(&mut self, unit: StepUnit) -> Result<RuleId, DebugError> {
         self.admit_sms_debug()?;
-        if unit.navigation_cpu().is_some() || matches!(unit, StepUnit::Beam(_)) {
+        if unit.navigation_cpu().is_some()
+            || matches!(unit, StepUnit::Beam(_) | StepUnit::Source { .. })
+        {
             return Err(DebugError::Unsupported);
         }
         if matches!(unit, StepUnit::Instruction { master } if master != Z80) {

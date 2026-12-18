@@ -21,7 +21,7 @@ pub use top_core::a2600::{PowerOnError as A2600PowerOnError, TapeMedia as A2600T
 
 pub use top_core::profile;
 pub use top_core::{PRO_SD_IDENTITY_FIELD, ProBattery, ProFpgaModel, ProLoadError, ProMount};
-pub use top_probe::{listing::Cpu as SymbolCpu, symbols::Symbols};
+pub use top_probe::{a2600 as a2600_symbols, listing::Cpu as SymbolCpu, symbols::Symbols};
 mod board_choice;
 mod debug;
 mod palette;

@@ -327,7 +327,7 @@ impl Tools {
             (Panel::Profile, Data::A2600Profile(view)) => {
                 let cmd = tracking(ui, view.is_some(), Action::Profiler, Action::ClearProfile);
                 if let Some(view) = view {
-                    profile::show_a2600(ui, cpu, view, &mut self.hot_pcs);
+                    profile::show_a2600(ui, probe, cpu, view, &mut self.hot_pcs);
                 }
                 cmd
             }

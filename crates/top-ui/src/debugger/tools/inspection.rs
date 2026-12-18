@@ -360,8 +360,21 @@ impl Inspection {
                     let regs = entry
                         .registers
                         .map_or_else(String::new, |r| format!("  {}", register_summary(r)));
+                    // A program's names, qualified by the bank the byte came from.
+                    let symbol = probe
+                        .symbol_at(entry.source, entry.pc, entry.bank)
+                        .map_or_else(String::new, |(label, offset)| {
+                            let bank = entry
+                                .bank
+                                .map_or_else(String::new, |bank| format!("{bank:X}:"));
+                            if offset == 0 {
+                                format!("  {bank}{label}")
+                            } else {
+                                format!("  {bank}{label}+${offset:X}")
+                            }
+                        });
                     ui.monospace(format!(
-                        "{:>12}  {name:5}  ${:06X}  {instruction}{regs}",
+                        "{:>12}  {name:5}  ${:06X}  {instruction}{regs}{symbol}",
                         entry.cut.edge, entry.pc
                     ));
                 }
@@ -445,7 +458,19 @@ impl Inspection {
                     .map(|&f| classification(f))
                     .collect::<Vec<_>>()
                     .join(" ");
-                ui.monospace(format!("${:06X}  {cells}", start + i as u64 * 8));
+                let at = start + i as u64 * 8;
+                // The name at the row's first byte, where the system has names.
+                let symbol =
+                    probe
+                        .space_symbol(*id, at)
+                        .map_or_else(String::new, |(label, offset)| {
+                            if offset == 0 {
+                                format!("  {label}")
+                            } else {
+                                format!("  {label}+${offset:X}")
+                            }
+                        });
+                ui.monospace(format!("${at:06X}  {cells}{symbol}"));
             }
         } else {
             ui.weak("Choose a valid offset in the selected space.");

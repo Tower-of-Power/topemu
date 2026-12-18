@@ -38,6 +38,9 @@ pub struct SourceMap {
     bus: BTreeMap<u16, usize>,
     /// Places of every row of a file line, in import order.
     lines: BTreeMap<(usize, u32), Vec<Place>>,
+    /// What a host read of the source files, by recorded path: the text, or
+    /// why there is none.
+    texts: BTreeMap<String, Result<String, String>>,
 }
 
 impl SourceMap {
@@ -46,16 +49,27 @@ impl SourceMap {
     /// banks that share one bus address.
     #[must_use]
     pub fn line_for(&self, address: u32, image: Option<u32>) -> Option<(&str, u32)> {
-        let row = if let Some(offset) = image {
+        let row = &self.rows[self.row_for(address, image)?];
+        Some((&self.files[row.file], row.line))
+    }
+
+    /// A key for the line [`Self::line_for`] names: equal keys are the same file
+    /// and line, and it is meaningful only for this map.
+    #[must_use]
+    pub fn line_key(&self, address: u32, image: Option<u32>) -> Option<(usize, u32)> {
+        let row = &self.rows[self.row_for(address, image)?];
+        Some((row.file, row.line))
+    }
+
+    fn row_for(&self, address: u32, image: Option<u32>) -> Option<usize> {
+        if let Some(offset) = image {
             let (&start, &row) = self.image.range(..=offset).next_back()?;
-            (offset - start < self.rows[row].len).then_some(row)?
+            (offset - start < self.rows[row].len).then_some(row)
         } else {
             let address = Place::new(address, None).address;
             let (&start, &row) = self.bus.range(..=address).next_back()?;
-            (u32::from(address - start) < self.rows[row].len).then_some(row)?
-        };
-        let row = &self.rows[row];
-        Some((&self.files[row.file], row.line))
+            (u32::from(address - start) < self.rows[row].len).then_some(row)
+        }
     }
 
     /// The places of every row of this exact file and line.
@@ -97,6 +111,22 @@ impl SourceMap {
     #[must_use]
     pub fn has_data(&self) -> bool {
         !self.rows.is_empty()
+    }
+
+    /// Record the text of a source file, or why a host could not read it. The
+    /// importers never read source text: the host does, from the recorded paths
+    /// in [`Self::files`].
+    pub fn set_text(&mut self, file: &str, text: Result<String, String>) {
+        self.texts.insert(file.to_string(), text);
+    }
+
+    /// The text of a recorded source file, or the reason a host gave for having none.
+    /// `None` when the host recorded nothing for it.
+    #[must_use]
+    pub fn text(&self, file: &str) -> Option<Result<&str, &str>> {
+        self.texts
+            .get(file)
+            .map(|text| text.as_ref().map(String::as_str).map_err(String::as_str))
     }
 
     pub(super) fn append(&mut self, rows: Vec<RawRow>) -> Result<(), String> {

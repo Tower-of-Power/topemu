@@ -60,6 +60,7 @@ mod launch;
 mod palette_data;
 mod present;
 mod render;
+mod source;
 #[cfg(test)]
 mod tests;
 mod timeline;

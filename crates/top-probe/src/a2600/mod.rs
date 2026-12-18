@@ -170,6 +170,17 @@ impl Place {
     }
 }
 
+/// The image offset of the byte at bus address `address` in ROM bank `bank` of a
+/// cartridge whose banks are `bank_len` bytes: what a host that knows the bank a
+/// byte was fetched from asks [`A2600Symbols::resolve`] with. A `bank_len` of zero
+/// is one byte.
+#[must_use]
+pub fn image_offset(bank: u32, bank_len: u32, address: u32) -> u32 {
+    let bank_len = bank_len.max(1);
+    bank.saturating_mul(bank_len)
+        .saturating_add((address & BUS_MASK) % bank_len)
+}
+
 #[derive(Clone, Debug)]
 struct Entry {
     name: String,
@@ -206,12 +217,17 @@ pub enum Sidecar {
 }
 
 /// Classify a sidecar by its text.
+///
+/// A text map is recognised by its first line that is not blank or a `#`
+/// comment, which is what [`A2600Symbols::add_map`] skips. A `;` line is the
+/// banner of an ACME report or a 64tass listing and a comment of a label file,
+/// never part of a map, so it does not hide the lines after it.
 #[must_use]
 pub fn detect(text: &str) -> Option<Sidecar> {
     let first = text
         .lines()
         .map(str::trim)
-        .find(|line| !line.is_empty() && !line.starts_with(['#', ';']));
+        .find(|line| !line.is_empty() && !line.starts_with('#'));
     if first.is_some_and(|line| line.starts_with("a2600 ")) {
         Some(Sidecar::Map)
     } else if ca65::is_debug_info(text) {
@@ -307,6 +323,17 @@ impl A2600Symbols {
     #[must_use]
     pub fn source(&self) -> &SourceMap {
         &self.source
+    }
+
+    /// The source rows, for a host to record the text of the files they name.
+    pub fn source_mut(&mut self) -> &mut SourceMap {
+        &mut self.source
+    }
+
+    /// Whether nothing has been imported: no name and no source row.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty() && !self.source.has_data()
     }
 
     /// Import a `TopEmu` text map.

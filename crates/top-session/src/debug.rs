@@ -2286,7 +2286,9 @@ impl Probe for DebugSession {
         let master = match unit {
             StepUnit::Instruction { master } => Some(slot(master)?),
             StepUnit::Field => None,
-            StepUnit::Line | StepUnit::Beam(_) => return Err(DebugError::Unsupported),
+            StepUnit::Line | StepUnit::Beam(_) | StepUnit::Source { .. } => {
+                return Err(DebugError::Unsupported);
+            }
             _ if self.is_pbc() => return Err(DebugError::Unsupported),
             StepUnit::Over { master } | StepUnit::Out { master } => Some(slot(master)?),
             StepUnit::RunTo { master, pc } => {

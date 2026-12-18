@@ -1926,6 +1926,15 @@ impl Staged {
         matches!(self.launch, Launch::Pbc(_))
     }
 
+    /// Why an Atari 2600 program's symbol sidecars were not all loaded, and nothing
+    /// for another system.
+    pub fn a2600_symbol_diagnostics(&self) -> Option<&[String]> {
+        match &self.launch {
+            Launch::A2600(a2600) => Some(&a2600.symbols.diagnostics),
+            _ => None,
+        }
+    }
+
     pub fn md(&self) -> Option<&MdLaunch> {
         match &self.launch {
             Launch::Md(md) => Some(md),

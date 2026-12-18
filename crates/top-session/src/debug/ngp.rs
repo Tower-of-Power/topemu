@@ -1116,7 +1116,7 @@ impl Probe for NgpDebugSession {
             StepUnit::Out { .. } => Nav::Out { sp },
             StepUnit::RunTo { pc, .. } if pc <= ADDRESS_MASK => Nav::RunTo { pc },
             StepUnit::RunTo { .. } => return Err(DebugError::InvalidTarget),
-            StepUnit::Line | StepUnit::Field | StepUnit::Beam(_) => {
+            StepUnit::Line | StepUnit::Field | StepUnit::Beam(_) | StepUnit::Source { .. } => {
                 return Err(DebugError::Unsupported);
             }
         };
@@ -1884,6 +1884,7 @@ impl TraceObserver for NgpObserver {
             cut: event.at,
             source: TLCS900H,
             pc: event.pc,
+            bank: None,
             bytes,
             len,
             registers,
@@ -1946,6 +1947,7 @@ impl TraceObserver for NgpObserver {
                 cut: event.at,
                 source: TLCS900H,
                 pc: event.pc,
+                bank: None,
                 bytes,
                 len: 1,
                 registers,

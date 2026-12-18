@@ -132,6 +132,12 @@ pub enum StepUnit {
     Field,
     /// A raster machine. Run to a beam event or position.
     Beam(BeamTarget),
+    /// Atari 2600. Run to the first instruction whose source line is not the line of
+    /// the instruction about to run, entering a call that has lines of its own. It needs
+    /// sidecars that give source lines; without them it is one instruction.
+    Source {
+        master: SourceId,
+    },
 }
 
 /// Where a [`StepUnit::Beam`] run ends.
@@ -731,6 +737,9 @@ pub struct TraceEntry {
     pub source: SourceId,
     /// Architectural PC in the logical address space of the source.
     pub pc: u32,
+    /// The cartridge ROM bank the instruction was fetched from, on boards that report one
+    /// (the Atari 2600). Bank-qualified names need it, since one `PC` is several bytes.
+    pub bank: Option<u16>,
     /// Side-effect-free captured instruction bytes (`bytes[..usize::from(len)]`).
     pub bytes: [u8; MAX_TRACE_BYTES],
     /// Valid byte count in `bytes`.
@@ -1451,6 +1460,17 @@ pub trait Probe {
         _rows: usize,
     ) -> Result<Vec<ListingLine>, DebugError> {
         Err(DebugError::Unsupported)
+    }
+    /// The name at or below `pc` and the distance from it, for a row of a trace or a
+    /// profile. `bank` is the cartridge ROM bank the row was fetched from, when the
+    /// board reports one. Nothing where this system has no names.
+    fn symbol_at(&self, _master: SourceId, _pc: u32, _bank: Option<u16>) -> Option<(String, u32)> {
+        None
+    }
+    /// The name at or below byte `offset` of a storage space, for a row of the
+    /// code/data logger. Nothing where this system has no names for it.
+    fn space_symbol(&self, _space: AddressSpace, _offset: u64) -> Option<(String, u32)> {
+        None
     }
     /// Look up the current source excerpt, optionally with its disassembly.
     /// None means this CPU has no source information to show.
