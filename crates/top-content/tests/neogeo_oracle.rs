@@ -125,17 +125,17 @@
 //!    (Japan, USA, Europe) and restarts forever when they are `$FF`. The
 //!    fixture's own 64-byte block satisfies it.
 //! 10. **Result.** With the hole filled, both boards reach `$122` (`boot` lines
-//!    `reached`: 4.731 s on the MVS board, 0.085 s on the AES board), and after
-//!    five emulated seconds the mailbox reads magic `TNGC`, version 1, stage 4,
-//!    status 1, replies `$5B` and `$58` (`mailbox` lines). The `cart-trace`
-//!    lines pin, by hash, the first 20,000 instructions of the cartridge's own
-//!    code on each board (the state before each instruction, starting at its
-//!    `start` routine); the MVS capture repeats byte for byte
-//!    (`repeat synthetic-mvs-cart`). Each run uses a fresh MAME home directory:
-//!    a second boot on the same backup RAM takes another path and another time.
-//!    The 20,000 instructions end inside the stage 2 loop; the mailbox shows
-//!    the end state. Confidence: two boards, one BIOS version per board; the
-//!    block compare was seen on every BIOS image of the maintainer's pool.
+//!     `reached`: 4.731 s on the MVS board, 0.085 s on the AES board), and after
+//!     five emulated seconds the mailbox reads magic `TNGC`, version 1, stage 4,
+//!     status 1, replies `$5B` and `$58` (`mailbox` lines). The `cart-trace`
+//!     lines pin, by hash, the first 20,000 instructions of the cartridge's own
+//!     code on each board (the state before each instruction, starting at its
+//!     `start` routine); the MVS capture repeats byte for byte
+//!     (`repeat synthetic-mvs-cart`). Each run uses a fresh MAME home directory:
+//!     a second boot on the same backup RAM takes another path and another time.
+//!     The 20,000 instructions end inside the stage 2 loop; the mailbox shows
+//!     the end state. Confidence: two boards, one BIOS version per board; the
+//!     block compare was seen on every BIOS image of the maintainer's pool.
 //!
 //! # Known unknowns
 //!
