@@ -9,7 +9,7 @@
     clippy::cast_possible_truncation,
     reason = "fixture codes are bounded or wrap on purpose"
 )]
-use top_audio::ngp::{NgpMixer, PAIR_TICKS, Past, VISIT_TICKS, dac_q24, speaker_fold};
+use top_audio::ngp::{Brackets, NgpMixer, PAIR_TICKS, Past, VISIT_TICKS, dac_q24, speaker_fold};
 use top_psg::t6w28::{Port, T6w28};
 use top_state::{Pod, Put, xxh64};
 
@@ -518,4 +518,45 @@ fn dac_transfer_and_speaker_fold() {
     assert_eq!(speaker_fold([32_767, 32_767]), [32_767, 32_767]);
     assert_eq!(speaker_fold([-32_768, -32_768]), [-32_768, -32_768]);
     assert_eq!(speaker_fold([7, 7]), [7, 7]);
+}
+
+/// Counts the brackets an advance opens, to prove they never move the output.
+#[derive(Default)]
+struct Counting {
+    visits: u64,
+    emits: u64,
+}
+
+impl Brackets for Counting {
+    type Guard = ();
+    fn visit(&mut self) {
+        self.visits += 1;
+    }
+    fn emit(&mut self) {
+        self.emits += 1;
+    }
+}
+
+#[test]
+fn brackets_see_every_visit_and_pair_and_change_nothing() {
+    let until = 5 * PAIR_TICKS + 17;
+    let mut plain = Rig::new();
+    plain.advance(until);
+    let mut bracketed = Rig::new();
+    let mut counting = Counting::default();
+    let frames = &mut bracketed.frames;
+    bracketed
+        .mixer
+        .advance_to_with(
+            &mut bracketed.psg,
+            until,
+            |i, f| frames.push((i, f)),
+            &mut counting,
+        )
+        .unwrap();
+    assert_eq!(bracketed.frames, plain.frames);
+    assert_eq!(bracketed.mixer, plain.mixer);
+    assert_eq!(counting.emits, bracketed.frames.len() as u64);
+    // Four 192 kHz visits feed each pair, and the interval ends inside a pair.
+    assert_eq!(counting.visits, (until - 1) / VISIT_TICKS);
 }

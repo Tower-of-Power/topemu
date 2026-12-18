@@ -53,14 +53,14 @@ impl System {
 
     fn includes(self, stage: Stage) -> bool {
         use Stage::{
-            BusDecode, CdDrive, CdStamp, Fm, Idle, LspcRender, LspcTiming, M68000, MdContext,
-            MdMaterialize, MdTail, Mix, NgcdDma, NgcdMix, NgcdOutput, Panel, Presentation, Psg,
-            Recovery, Scheduler, ShMaster, ShSlave, Sub68000, Svp, Ui, Vdp, Video, XChip, XDevices,
-            XDriver, XPair, XPrefix, XScan, Ym2610, Z80,
+            BusDecode, CdDrive, CdStamp, Fm, Idle, K2geRender, LspcRender, LspcTiming, M68000,
+            MdContext, MdMaterialize, MdTail, Mix, NgcdDma, NgcdMix, NgcdOutput, NgpMcu, NgpMix,
+            Panel, Presentation, Psg, Recovery, Scheduler, ShMaster, ShSlave, Sub68000, Svp, T6w28,
+            Tlcs900, Ui, Vdp, Video, XChip, XDevices, XDriver, XPair, XPrefix, XScan, Ym2610, Z80,
         };
         match stage {
             Presentation | Scheduler | Idle => true,
-            Z80 => !matches!(self, Self::Atari2600 | Self::Pocket),
+            Z80 => !matches!(self, Self::Atari2600),
             M68000 => matches!(
                 self,
                 Self::MegaDrive | Self::MegaCd | Self::Mars | Self::Ngcd
@@ -78,6 +78,7 @@ impl System {
             Sub68000 | CdStamp => matches!(self, Self::MegaCd),
             LspcRender | LspcTiming | Ym2610 | NgcdDma | NgcdMix | Recovery | NgcdOutput
             | BusDecode => matches!(self, Self::Ngcd),
+            Tlcs900 | NgpMcu | K2geRender | T6w28 | NgpMix => matches!(self, Self::Pocket),
             Ui | Panel | ShMaster | ShSlave => false,
         }
     }
@@ -87,7 +88,7 @@ impl System {
             Stage::Presentation => "Frame overhead",
             Stage::Scheduler if matches!(self, Self::Ngcd) => "Scheduler loop",
             Stage::Scheduler if matches!(self, Self::Atari2600) => "Console (6507, TIA, RIOT)",
-            Stage::Scheduler if matches!(self, Self::Pocket) => "Console (TLCS-900/H, Z80, K2GE)",
+            Stage::Scheduler if matches!(self, Self::Pocket) => "Console (scheduler, RTC, flash)",
             _ => stage.label(),
         }
     }

@@ -72,12 +72,13 @@
 use alloc::{boxed::Box, vec, vec::Vec};
 use core::num::{NonZeroU8, NonZeroU64};
 use top_core::{
-    Play, Slot, SubmitError, System, av,
+    Play, ProfiledPlay, Slot, SubmitError, System, av,
     ngp::{
         BootError, Cartridge, Input, Inputs, Machine, Model, Ngp, NgpMemory, NgpMemoryWrite,
         Policy, Start, VIDEO_HEIGHT, VIDEO_WIDTH,
         persist::{self, Lineage, Loaded, Notice, Warning},
     },
+    profile::{Callbacks, Hooks, SampleState, Stage},
 };
 use top_host_api::{
     AddressSpace, Aperture, AudioSink, AvInfo, ControlError, CoreInfo, CoreSession, DebugError,
@@ -474,6 +475,8 @@ pub struct NgpSession {
     info: CoreInfo,
     caps: SessionCaps,
     ports: [PortDevice; 1],
+    /// Host profiling callbacks, outside the saved state.
+    profiling: Option<Callbacks>,
 }
 
 impl NgpSession {
@@ -598,6 +601,7 @@ impl NgpSession {
                 id: JOYPAD,
                 label: "Neo Geo Pocket pad".into(),
             }],
+            profiling: None,
             system: DebugMachine::new(system),
         }
     }
@@ -606,6 +610,13 @@ impl NgpSession {
     /// and change nothing the machine does.
     pub fn set_symbols(&mut self, symbols: top_probe::ngp::NgpSymbols) {
         self.system.debug().set_symbols(symbols);
+    }
+
+    /// Install host profiling callbacks outside saved state. Field runs report
+    /// the stages of [`Stage`] while they are set; run-ahead predictions are not
+    /// profiled.
+    pub const fn set_profiling(&mut self, hooks: Option<Callbacks>) {
+        self.profiling = hooks;
     }
 
     /// Attach a durable writer to a session built with [`Self::from_system`].
@@ -980,24 +991,56 @@ impl NgpSession {
             capture: &mut self.pcm,
             sink: ctl.audio.then_some(sink),
         };
-        // The debugger's run is the Play run when nothing is armed, and the stoppable
-        // run when a rule, a step or a logger is. Either way the retained pairs are published.
-        let run = self.system.debug().run_until_with_audio(target, &mut audio);
-        // A stop before the field ends leaves the picture and the field count alone.
-        // A stop on the field's own cut still closes the field, then reports the stop.
+        // Host profiling and an armed debugger do not share one run. A rule, a step,
+        // a trace, a code/data log, the BIOS-call log, the Pocket profiler or a
+        // last-writer watch takes the debugger path, and this field is not profiled.
+        let observing = self.system.debug_ref().observing();
+        let hooks = self.profiling.filter(|_| !observing);
         let mut at_field_end = None;
-        let outcome = match run {
-            crate::NgpRun::Reached(cut) => top_core::RunOutcome::Reached(cut),
-            crate::NgpRun::Stopped(reason) if reason.cut != target => {
-                return RunOutcome::Stopped(reason);
+        let outcome = if let Some(hooks) = hooks {
+            let _core = hooks.scope(Stage::Scheduler);
+            let outcome = if let Some(callbacks) = hooks.sampling {
+                let state = SampleState::new(callbacks);
+                let outcome = self.system.run_ngp_with_audio(
+                    &mut ProfiledPlay(state.hooks()),
+                    target,
+                    &mut self.recovery,
+                    &mut audio,
+                );
+                state.finish();
+                outcome
+            } else {
+                self.system.run_ngp_with_audio(
+                    &mut ProfiledPlay(hooks),
+                    target,
+                    &mut self.recovery,
+                    &mut audio,
+                )
+            };
+            // An unarmed profiled run has no debugger stops. Drop that type so it
+            // meets the debugger path at the field close below.
+            forget_stops(outcome)
+        } else {
+            // The debugger's run is the Play run when nothing is armed, and the
+            // stoppable run when a rule, a step or a logger is. Either way the
+            // retained pairs are published.
+            let run = self.system.debug().run_until_with_audio(target, &mut audio);
+            // A stop before the field ends leaves the picture and the field count
+            // alone. A stop on the field's own cut still closes the field, then
+            // reports the stop.
+            match run {
+                crate::NgpRun::Reached(cut) => top_core::RunOutcome::Reached(cut),
+                crate::NgpRun::Stopped(reason) if reason.cut != target => {
+                    return RunOutcome::Stopped(reason);
+                }
+                crate::NgpRun::Stopped(mut reason) => {
+                    reason.field_finalized = true;
+                    let cut = reason.cut;
+                    at_field_end = Some(reason);
+                    top_core::RunOutcome::Reached(cut)
+                }
+                crate::NgpRun::Failed(outcome) => outcome,
             }
-            crate::NgpRun::Stopped(mut reason) => {
-                reason.field_finalized = true;
-                let cut = reason.cut;
-                at_field_end = Some(reason);
-                top_core::RunOutcome::Reached(cut)
-            }
-            crate::NgpRun::Failed(outcome) => outcome,
         };
         if let Err(stop) = settle(&self.system, target, outcome) {
             return RunOutcome::Stopped(stop);
@@ -1534,6 +1577,30 @@ const fn event_error(error: SubmitError) -> EventError {
         SubmitError::Past => EventError::Past,
         SubmitError::Full => EventError::Full,
         SubmitError::Invalid => EventError::Unsupported,
+    }
+}
+
+/// Drop a stop type an unarmed run never produces, so the profiled path and the
+/// debugger path close a field the same way.
+fn forget_stops<A, B>(outcome: top_core::RunOutcome<A>) -> top_core::RunOutcome<B> {
+    use top_core::RunOutcome::{
+        AuditError, DeviceStopped, InvalidPolicy, InvalidTarget, MediaFault, Reached, StateError,
+        Stopped, UnknownHardware,
+    };
+    match outcome {
+        Reached(cut) => Reached(cut),
+        Stopped { .. } => unreachable!("an unarmed Pocket run has no debugger stop"),
+        DeviceStopped { cut, errors, .. } => DeviceStopped {
+            cut,
+            errors,
+            stops: alloc::vec::Vec::new(),
+        },
+        UnknownHardware { cut, evidence } => UnknownHardware { cut, evidence },
+        MediaFault { cut, fault } => MediaFault { cut, fault },
+        InvalidTarget => InvalidTarget,
+        InvalidPolicy => InvalidPolicy,
+        AuditError(error) => AuditError(error),
+        StateError(error) => StateError(error),
     }
 }
 

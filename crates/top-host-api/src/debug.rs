@@ -15,6 +15,7 @@ mod audio;
 mod memory_search;
 mod neo_bus;
 mod neo_events;
+mod neo_faults;
 mod ngp;
 mod profiler;
 pub use a2600::*;
@@ -24,6 +25,7 @@ pub use audio::*;
 pub use memory_search::*;
 pub use neo_bus::*;
 pub use neo_events::*;
+pub use neo_faults::*;
 pub use ngp::*;
 pub use profiler::*;
 
@@ -1703,6 +1705,32 @@ pub trait Probe {
     fn clear_neo_bus(&mut self) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
+    /// Whether this probe supports the Neo Geo family guest-fault detectors
+    /// (T-NEO-DBG7) and whether they are on.
+    fn neo_faults_tracking(&self) -> Option<bool> {
+        None
+    }
+    /// Turn the opt-in Neo family guest-fault detectors on or off. While they are on,
+    /// runs take the observed path. Turning them off forgets what they found.
+    /// # Errors
+    /// Returns `Unsupported` on other probes or `Refused` in integrity mode.
+    fn set_neo_faults(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// What the detectors found so far.
+    /// # Errors
+    /// Returns `Unsupported` on other probes, `Refused` in integrity mode or
+    /// `Unavailable` when the detectors are off.
+    fn neo_faults_view(&self) -> Result<NeoFaultsView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// Forget the findings, so that each detector can report again.
+    /// # Errors
+    /// Returns `Unsupported` on other probes, `Refused` in integrity mode or
+    /// `Unavailable` when the detectors are off.
+    fn clear_neo_faults(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
     /// Whether this probe supports the Neo Geo family line × dot event viewer
     /// (T-NEO-DBG4) and whether it is enabled.
     fn neo_events_tracking(&self) -> Option<bool> {
@@ -1782,7 +1810,8 @@ pub trait Probe {
     fn clear_a2600_faults(&mut self) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
-    /// Whether this probe supports stand-alone MD profiling and whether it is enabled.
+    /// Whether this probe supports the two-CPU (68000 and Z80) profiler and whether it is
+    /// enabled. Stand-alone MD and the Neo Geo family (T-NEO-DBG7) share this view.
     fn md_profiler_enabled(&self) -> Option<bool> {
         None
     }

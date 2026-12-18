@@ -5,8 +5,9 @@
 //! so it names nothing of a particular board: the view's profile says what the board has.
 use egui::{Grid, Ui};
 use top_host_api::{
-    NeoBusProfile, NeoBusView, NeoIrqOutcome, NeoMailboxKind, NeoMasterWaits, NeoWaitCause,
-    NeoWatchdogKind, SourceId, WorkspaceCommand as Action, neo_irq_names, observe,
+    NeoBusProfile, NeoBusView, NeoDma, NeoDmaMode, NeoDmaOutcome, NeoDmaSource, NeoDmaTarget,
+    NeoIrqOutcome, NeoMailboxKind, NeoMasterWaits, NeoWaitCause, NeoWatchdogKind, SourceId,
+    WorkspaceCommand as Action, neo_irq_names, observe,
 };
 
 /// Newest rows each list shows.
@@ -38,6 +39,10 @@ fn show(ui: &mut Ui, view: &NeoBusView) {
     mailbox(ui, view);
     ui.separator();
     watchdog(ui, view);
+    if view.profile.is_some_and(|profile| profile.dma_hold) {
+        ui.separator();
+        cd_dma(ui, view);
+    }
 }
 
 fn warnings(ui: &mut Ui, view: &NeoBusView) {
@@ -50,8 +55,11 @@ fn warnings(ui: &mut Ui, view: &NeoBusView) {
             ),
         );
     }
-    let evicted =
-        view.dropped_waits + view.dropped_irqs + view.dropped_mailbox + view.dropped_watchdog;
+    let evicted = view.dropped_waits
+        + view.dropped_irqs
+        + view.dropped_mailbox
+        + view.dropped_watchdog
+        + view.dropped_dma;
     if evicted != 0 {
         ui.colored_label(
             ui.visuals().warn_fg_color,
@@ -213,6 +221,116 @@ fn watchdog(ui: &mut Ui, view: &NeoBusView) {
     };
     for record in view.watchdog.iter().rev().take(SHOWN) {
         ui.monospace(format!("{:>12}  {}", record.at.edge, dog(record.kind)));
+    }
+}
+
+/// The Neo Geo CD's program DMA: who owns the main bus, the contention it caused and where
+/// each transfer's words came from and went (T-NGCD-DMA).
+fn cd_dma(ui: &mut Ui, view: &NeoBusView) {
+    let t = view.totals.dma;
+    ui.strong("CD program DMA");
+    match view.snapshot.dma_hold_until {
+        Some(until) => ui.monospace(format!(
+            "Main bus: held by the program DMA until {}",
+            until.edge
+        )),
+        None => ui.monospace("Main bus: owned by the 68000 at this cut"),
+    };
+    ui.monospace(format!(
+        "{} transfers ({} from the decoder) · {} words stored · {} start(s) stored nothing",
+        t.transfers, t.from_decoder, t.stored_words, t.rejected
+    ));
+    ui.monospace(format!(
+        "bus held {} ticks (longest {}) · the 68000 lost {} ticks in {} contended hold(s)",
+        t.hold_ticks, t.longest_hold_ticks, t.parked_ticks, t.contended
+    ));
+    ui.monospace(format!(
+        "{} sectors buffered · {} decoder transfer(s) not attributed to a sector",
+        t.sectors_buffered, t.unattributed
+    ));
+    ui.weak(
+        "A sector is the one the decoder buffered at the address the transfer read. It is \
+         unknown when the panel did not see that sector arrive.",
+    );
+    ui.label("Newest first");
+    for record in view.dma.iter().rev().take(SHOWN) {
+        ui.monospace(dma_row(record));
+    }
+}
+
+fn dma_row(record: &NeoDma) -> String {
+    let what = match record.outcome {
+        NeoDmaOutcome::Applied => format!("{} → {}", dma_source(record), dma_destination(record)),
+        NeoDmaOutcome::Unarmed => "stored nothing: no decoder transfer was armed".to_owned(),
+        NeoDmaOutcome::Unsupported => {
+            "stored nothing: the program or an address did not resolve".to_owned()
+        }
+        NeoDmaOutcome::ZeroCount => "stored nothing: zero count".to_owned(),
+    };
+    let words = if record.words == record.programmed {
+        format!("{} words", record.words)
+    } else {
+        format!("{} of {} words", record.words, record.programmed)
+    };
+    let hold = match record.parked_ticks {
+        _ if record.outcome != NeoDmaOutcome::Applied => String::new(),
+        Some(lost) => format!(" · held {} ticks, 68000 lost {lost}", record.hold_ticks),
+        None => format!(" · held {} ticks", record.hold_ticks),
+    };
+    format!(
+        "{:>12}  {:<14} {what} · {words}{hold}",
+        record.at.edge,
+        record.mode.map_or("unknown mode", dma_mode),
+    )
+}
+
+fn dma_source(record: &NeoDma) -> String {
+    match record.source {
+        NeoDmaSource::Generated => "generated".to_owned(),
+        NeoDmaSource::Memory { address } => format!("RAM ${address:06x}"),
+        NeoDmaSource::Decoder { dac, .. } => {
+            let sector = match (record.source_lba, record.source_last_lba) {
+                (Some(first), Some(last)) if first == last => format!("sector {first}"),
+                (Some(first), Some(last)) => format!("sectors {first}-{last}"),
+                (Some(first), None) => format!("sector {first}, then unknown"),
+                (None, Some(last)) => format!("unknown, then sector {last}"),
+                (None, None) => "sector unknown".to_owned(),
+            };
+            format!("decoder ${dac:04x} ({sector})")
+        }
+    }
+}
+
+fn dma_destination(record: &NeoDma) -> String {
+    format!(
+        "${:06x} {}",
+        record.destination & 0xff_ffff,
+        record.target.map_or("", dma_target)
+    )
+}
+
+const fn dma_mode(mode: NeoDmaMode) -> &'static str {
+    match mode {
+        NeoDmaMode::Fill => "fill",
+        NeoDmaMode::Copy => "copy",
+        NeoDmaMode::Expand => "expand",
+        NeoDmaMode::DecoderCopy => "decoder copy",
+        NeoDmaMode::DecoderExpand => "decoder expand",
+        NeoDmaMode::AddressWords => "address words",
+        NeoDmaMode::AddressBytes => "address bytes",
+        _ => "other mode",
+    }
+}
+
+const fn dma_target(target: NeoDmaTarget) -> &'static str {
+    match target {
+        NeoDmaTarget::Program => "(program RAM)",
+        NeoDmaTarget::Palette => "(palette)",
+        NeoDmaTarget::Sprite => "(sprite window)",
+        NeoDmaTarget::Pcm => "(PCM window)",
+        NeoDmaTarget::Fix => "(fix window)",
+        NeoDmaTarget::SoundRam => "(Z80 RAM window)",
+        _ => "(other store)",
     }
 }
 
