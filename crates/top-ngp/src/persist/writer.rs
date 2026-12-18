@@ -521,8 +521,9 @@ impl Writer {
                 if self.detached {
                     return;
                 }
-                // Speculation beyond the restored cut is discarded. The
-                // images already confirmed before it stay queued.
+                // Only a queued terminal image is dropped. Confirmed images
+                // stay queued: the deterministic timeline reproduces their
+                // bytes and the next confirmed cut supersedes them.
                 self.last_cut = cut;
                 if self.queued.as_ref().is_some_and(|q| q.terminal) {
                     self.queued = None;
