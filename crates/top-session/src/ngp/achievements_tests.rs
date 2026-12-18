@@ -7,7 +7,7 @@ use super::{
     tests::{bios, boot_with, cart, cartridge, run_retained_field},
 };
 use crate::IntegrityClaim;
-use alloc::{vec, vec::Vec};
+use alloc::vec;
 use top_core::ngp::{Inputs, Model, NgpMemory};
 
 /// Guest addresses that straddle every edge of the map, with their markers.
@@ -24,7 +24,11 @@ const MARKERS: [(u32, u8); 8] = [
 
 /// A session whose cartridge stores every marker, then loops, run for a field.
 fn marked(rtc: RtcChoice) -> NgpSession {
-    let mut program = Vec::new();
+    // The reset stub parks the stack pointer at $6C00, so an interrupt frame
+    // pushed from the idle loop would overwrite $6BFC..$6BFF. Move the stack
+    // to $6800 first (the stub's own `LD XSP,imm32` encoding) so the markers
+    // at both sides of $6C00 survive.
+    let mut program = vec![0x47, 0x00, 0x68, 0, 0];
     for (address, value) in MARKERS {
         let [low, high, ..] = address.to_le_bytes();
         program.extend([0xf1, low, high, 0, value]);
