@@ -17,6 +17,7 @@ mod kdebug;
 mod memory_search;
 mod mutation;
 pub(crate) mod neo;
+mod neo_bus;
 pub(crate) mod ngp;
 mod ngp_bios;
 mod ngp_cdl;

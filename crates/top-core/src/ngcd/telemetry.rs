@@ -1,0 +1,214 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Opt-in bus and interrupt telemetry of the Neo Geo CD (T-NEO-DBG2).
+//!
+//! # Overview
+//!
+//! The debugger's "Bus / IRQ" panel needs facts that no bus signal shows: why a master
+//! waited, when a request reached the 68000's interrupt pins, and what crossed the
+//! 68000 to Z80 mailbox. This module is the board's half of that contract. It
+//! turns the state the board has already committed into [`NeoBusEvent`] facts for an
+//! observer that asks for them. The host half (rings, totals, the view) is the
+//! session's (`crates/top-session/src/debug/neo_bus.rs`).
+//!
+//! # Observation contract
+//!
+//! - **Read only.** Every site below reads committed state and writes none. No
+//!   timing, scheduling decision, deadline, savestate field, digest or trace record
+//!   depends on whether an observer subscribed. The facts travel through the
+//!   observer's own `neo_bus` channel, not through `Event`, `Apply`, `Reservation`
+//!   or `ProbeEvent`, so the NGCD-BASE0 trace digest, which formats those four,
+//!   never sees them.
+//! - **Erased in Play.** A site first asks [`Execution::wants_neo_bus`], which is a
+//!   compile-time false for every observer that does not set
+//!   `Observer::NEO_BUS_TELEMETRY` and a runtime false until the panel is on. Play,
+//!   profiled Play and every baseline observer take the false branch.
+//! - **Rewound with the observer.** A debugger pass that is discarded or replayed
+//!   rewinds the observer's facts with its other output (ADR-0013), so a fact is
+//!   kept exactly once.
+//!
+//! # What is reported
+//!
+//! | Fact | Site | Source of truth |
+//! |---|---|---|
+//! | `Wait` (68000, DMA hold) | the DMA release edge | the parked 68000 cycle's request edge and the release edge |
+//! | `SoundBus` | after the board effects of a tick | the sound-bus request latch (`$FF0127` set, `$FF0147` clear) |
+//! | `Ipl` | the tick that moves the 68000's IPL pins | the IPL level and the pending request bits (S-NG-CD board §3) |
+//! | `IrqAccept` | the 68000's interrupt-acknowledge cycle | the level on `A3-A1` and the vector the board returned |
+//! | `CommandPost`, `ReplyRead` | the 68000's write and read of `$320000` | the mailbox latches |
+//! | `CommandRead`, `ReplyPost`, `NmiGate` | the Z80's ports `$00`, `$0C`, `$08`-`$0B`, `$18` | the same latches |
+//! | `WatchdogKick`, `WatchdogArm`, `Reset` | `$300000`/`$300001`, `$FF016F`, the expiry edge and the host reset | the watchdog counter |
+//!
+//! The address decode here restates the board's own (`board.rs`, §1 and §2). It only
+//! classifies an access the board has already decoded and applied.
+//!
+//! # Known limits
+//!
+//! - The 68000's interrupt mask is not sampled. At the tick a request reaches the pins
+//!   the CPU can be between instructions with `SR` not yet current, so a "masked"
+//!   flag would be a guess. The panel reports assertion to acknowledge latency, which
+//!   includes any masked time.
+//! - A Z80 wait is the sound-bus hold. The Z80 has its own RAM and no arbitration with the 68000
+//!   (ADR-0004), so there is no per-cycle Z80 wait to attribute.
+//! - The program DMA's bus hold is reported through the cycle it parks. A hold during
+//!   which the 68000 posted no cycle charges nobody.
+//!
+//! # Cartridge board
+//!
+//! The cartridge `System<NeoGeo>` (I-NG-CORE1) emits the same [`NeoBusEvent`] values
+//! from its own run loop. It needs: the `Ipl` edge with the `neo_irq::VBLANK`,
+//! `TIMER` and `POWER_ON` bits, `IrqAccept` from its acknowledge write and cycle,
+//! the same mailbox and watchdog facts (the latch addresses are shared), and
+//! `Reset` from the expiry edge and the host reset. It has no DMA hold and no sound-bus
+//! request, so it emits no `Wait` and no `SoundBus`.
+use super::{MAIN, NgcdMachine, SOUND};
+use crate::{Exec, Execution};
+use top_bus::{
+    CycleKind, CycleReq, CycleStatus, NeoBusEvent, NeoResetCause, NeoWaitCause, RecordPhase, Size,
+};
+
+/// A control-register slot of the `$FF0000` window, as the board decodes it.
+fn writes_slot(addr: usize, word: bool, slot: usize) -> bool {
+    if !(0xf0_0000..=0xff_ffff).contains(&addr) {
+        return false;
+    }
+    let at = addr & 0x1ff;
+    at == slot || (word && at + 1 == slot)
+}
+
+impl NgcdMachine {
+    /// The command-NMI counter before a bus effect, when anything listens.
+    pub(super) fn telemetry_nmi_mark<X: Exec>(&self, exec: &mut Execution<'_, X>) -> Option<u64> {
+        exec.wants_neo_bus().then(|| self.controls.sound.nmi_id())
+    }
+
+    /// Report one committed bus effect. `nmi_mark` is [`Self::telemetry_nmi_mark`].
+    pub(super) fn telemetry_effect<X: Exec>(
+        &self,
+        exec: &mut Execution<'_, X>,
+        req: &CycleReq,
+        (data, status): (u32, CycleStatus),
+        nmi_mark: Option<u64>,
+        at: u64,
+    ) {
+        let Some(nmi_before) = nmi_mark else {
+            return;
+        };
+        let sound = self.controls.sound;
+        let value = data.to_le_bytes()[0];
+        if req.master == MAIN {
+            let addr = req.addr as usize & 0xff_ffff;
+            let word = req.size == Size::Word;
+            let event = match req.kind {
+                CycleKind::Iack => Some(NeoBusEvent::IrqAccept {
+                    // The same level the board decoded from the address.
+                    level: u8::try_from((addr >> 1) & 7).unwrap_or(0),
+                    vector: (status == CycleStatus::Ok).then_some(value),
+                    at,
+                }),
+                CycleKind::Pin => None,
+                kind if kind.is_write() => match addr {
+                    0x30_0000 if word => Some(NeoBusEvent::WatchdogKick { at }),
+                    0x30_0001 if !word => Some(NeoBusEvent::WatchdogKick { at }),
+                    0x32_0000 => Some(NeoBusEvent::CommandPost {
+                        value: sound.command(),
+                        nmi: sound.nmi_id() != nmi_before,
+                        at,
+                    }),
+                    _ if writes_slot(addr, word, 0x16f) => Some(NeoBusEvent::WatchdogArm {
+                        armed: self.controls.watchdog.is_some(),
+                        at,
+                    }),
+                    _ => None,
+                },
+                _ if addr == 0x32_0000 && !word => Some(NeoBusEvent::ReplyRead { value, at }),
+                _ => None,
+            };
+            if let Some(event) = event {
+                exec.neo_bus(event);
+            }
+        } else if req.master == SOUND {
+            let port = req.addr.to_le_bytes()[0];
+            let event = match req.kind {
+                CycleKind::IoRead if port == 0 => Some(NeoBusEvent::CommandRead { value, at }),
+                CycleKind::IoWrite => match port {
+                    0x0c => Some(NeoBusEvent::ReplyPost {
+                        value: req.data.to_le_bytes()[0],
+                        at,
+                    }),
+                    0x08..=0x0b => Some(NeoBusEvent::NmiGate { enabled: true, at }),
+                    0x18 => Some(NeoBusEvent::NmiGate { enabled: false, at }),
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let Some(event) = event {
+                exec.neo_bus(event);
+            }
+        }
+    }
+
+    /// The request edge of the 68000 cycle that the DMA hold parks and this tick
+    /// releases, when anything listens.
+    pub(super) fn telemetry_parked<X: Exec>(
+        &self,
+        exec: &mut Execution<'_, X>,
+        at: u64,
+    ) -> Option<u64> {
+        if !exec.wants_neo_bus() {
+            return None;
+        }
+        let record = &self.controls.records[usize::from(MAIN)];
+        (self.controls.dma.release == Some(at) && record.phase() == RecordPhase::Posted)
+            .then(|| record.req().request.edge)
+    }
+
+    pub(super) fn telemetry_released<X: Exec>(
+        exec: &mut Execution<'_, X>,
+        parked: Option<u64>,
+        at: u64,
+    ) {
+        if let Some(request) = parked {
+            exec.neo_bus(NeoBusEvent::Wait {
+                master: MAIN,
+                cause: NeoWaitCause::DmaHold,
+                request,
+                grant: at,
+            });
+        }
+    }
+
+    /// Report a change of the sound-bus request latch over one tick.
+    pub(super) fn telemetry_sound_bus<X: Exec>(
+        exec: &mut Execution<'_, X>,
+        was_held: bool,
+        held: bool,
+        at: u64,
+    ) {
+        if held != was_held && exec.wants_neo_bus() {
+            exec.neo_bus(NeoBusEvent::SoundBus { held, at });
+        }
+    }
+
+    /// Report a move of the 68000's IPL pins to `level`, with the pending request bits.
+    pub(super) fn telemetry_ipl<X: Exec>(
+        exec: &mut Execution<'_, X>,
+        level: u8,
+        sources: u8,
+        at: u64,
+    ) {
+        if exec.wants_neo_bus() {
+            exec.neo_bus(NeoBusEvent::Ipl { level, sources, at });
+        }
+    }
+
+    /// Report a reset of the board.
+    pub(super) fn telemetry_reset<X: Exec>(
+        exec: &mut Execution<'_, X>,
+        cause: NeoResetCause,
+        at: u64,
+    ) {
+        if exec.wants_neo_bus() {
+            exec.neo_bus(NeoBusEvent::Reset { cause, at });
+        }
+    }
+}

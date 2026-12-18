@@ -10,8 +10,9 @@ use top_core::ngcd::{Firmware, SYSTEM_ROM_LEN, ZOOM_ROM_LEN};
 use top_host_api::{
     AccessKind, AccessPhase, AccessSpace, DebugError, LastWriter, MemorySearchEndian,
     MemorySearchFormat, MemorySearchInitial, MemorySearchRefinement, MemorySearchRequest,
-    MemorySearchSignedness, MemorySearchWidth, MutationChange, MutationOrigin, RegisterPoke, Rule,
-    RuleAction, RuleSelector, StepUnit, StopDetail, WriterOrigin,
+    MemorySearchSignedness, MemorySearchWidth, MutationChange, MutationOrigin, NeoBusSnapshot,
+    NeoBusTotals, NeoMailboxKind, RegisterPoke, Rule, RuleAction, RuleSelector, StepUnit,
+    StopDetail, WriterOrigin,
 };
 
 const PROGRAM_RAM: AddressSpace = AddressSpace(2);
@@ -1028,4 +1029,145 @@ fn an_edit_inside_the_instruction_window_refills_the_prefetch() {
     stop_of(debug_field(&mut session, &mut pcm));
     assert_eq!(register(&mut session, NEO_M68K, "D2"), 2);
     assert_eq!(pc_of(&mut session, NEO_M68K), 0x10_0402);
+}
+
+/// 68000 loop that writes the Z80 command latch and reads the reply latch.
+///
+/// ```text
+/// c00100  move.b #1,$ff0183   release the Z80
+/// c00108  moveq  #0,d0
+/// c0010a  addq.l #1,d0
+/// c0010c  move.b d0,$320000   post a command
+/// c00112  move.b $320000,d1   read the reply
+/// c00118  bra.s  c0010a
+/// ```
+fn mailbox_firmware() -> Firmware {
+    let mut system = vec![0; SYSTEM_ROM_LEN];
+    system[..8].copy_from_slice(&[0x00, 0x10, 0xd0, 0x00, 0x00, 0xc0, 0x01, 0x00]);
+    let main: [u16; 13] = [
+        0x13fc, 1, 0x00ff, 0x0183, 0x7000, 0x5280, 0x13c0, 0x0032, 0x0000, 0x1239, 0x0032, 0x0000,
+        0x60f0,
+    ];
+    for (bytes, word) in system[0x100..0x11a].chunks_exact_mut(2).zip(main) {
+        bytes.copy_from_slice(&word.to_be_bytes());
+    }
+    Firmware::from_normalized(system.into(), vec![0; ZOOM_ROM_LEN].into()).unwrap()
+}
+
+/// Z80 loop: `LD A,5`, `OUT ($0C),A` (reply), `IN A,($00)` (command), `JR` back.
+const MAILBOX_Z80: [u8; 8] = [0x3e, 0x05, 0xd3, 0x0c, 0xdb, 0x00, 0x18, 0xf8];
+
+fn mailbox_session() -> NgcdSession {
+    let mut session = NgcdSession::from_ngcd_system(
+        System::ngcd_boot_with_media(
+            PROFILE,
+            mailbox_firmware(),
+            None,
+            NonZeroU64::MIN,
+            Box::default(),
+            None,
+        )
+        .unwrap(),
+    );
+    session
+        .probe()
+        .unwrap()
+        .edit_memory(Z80_RAM, 0, &MAILBOX_Z80)
+        .unwrap();
+    session
+}
+
+/// T-NEO-DBG2: the panel pairs the 68000's writes and reads of the mailbox with the
+/// Z80's, and observing changes nothing: the machine, its digests and its PCM equal
+/// those of the same two fields with the panel off.
+#[test]
+fn bus_telemetry_pairs_the_mailbox_and_leaves_the_run_alone() {
+    let mut session = mailbox_session();
+    let probe = session.probe().unwrap();
+    assert_eq!(probe.neo_bus_tracking(), Some(false));
+    assert_eq!(probe.neo_bus_view(), Err(DebugError::Unavailable));
+    assert_eq!(probe.clear_neo_bus(), Err(DebugError::Unavailable));
+    probe.set_neo_bus(true).unwrap();
+    assert_eq!(probe.neo_bus_tracking(), Some(true));
+    assert!(probe.armed(), "the panel needs the observed path");
+
+    let mut pcm = Audio::default();
+    for _ in 0..2 {
+        assert_eq!(debug_field(&mut session, &mut pcm), RunOutcome::FrameDone);
+    }
+
+    let view = session.probe().unwrap().neo_bus_view().unwrap();
+    let t = view.totals;
+    assert!(view.enabled);
+    assert_eq!(view.profile.map(|p| p.board), Some("Neo Geo CD"));
+    assert!(t.commands_posted > 0 && t.commands_read > 0, "{t:?}");
+    assert!(t.replies_posted > 0 && t.replies_read > 0, "{t:?}");
+    // The 68000's loop is about 2.4 times shorter than the Z80's, so it overwrites
+    // commands the Z80 has not read and polls a reply that is not new.
+    assert!(t.commands_dropped > 0, "{t:?}");
+    assert!(t.reply_polls > 0, "{t:?}");
+    // The Z80 never enables the command NMI.
+    assert_eq!(t.nmis_raised, 0);
+    // Two consecutive observed fields are one continuous observation.
+    assert_eq!(view.gaps, 0);
+    assert_eq!(view.totals.m68k.waits + view.totals.z80.waits, 0);
+    // Every record's delay is a real interval on the board's grid.
+    for record in &view.mailbox {
+        if let NeoMailboxKind::CommandRead { delay_ticks, .. }
+        | NeoMailboxKind::ReplyRead { delay_ticks, .. } = record.kind
+        {
+            assert!(delay_ticks.is_some_and(|ticks| ticks > 0), "{record:?}");
+        }
+    }
+
+    let mut plain = mailbox_session();
+    let mut plain_pcm = Audio::default();
+    for _ in 0..2 {
+        assert_eq!(
+            debug_field(&mut plain, &mut plain_pcm),
+            RunOutcome::FrameDone
+        );
+    }
+    assert_eq!(session.cut(), plain.cut());
+    assert_eq!(session.digests(), plain.digests());
+    assert_eq!(pcm, plain_pcm);
+    assert_eq!(
+        save(&mut session, StateContext::SameBinary),
+        save(&mut plain, StateContext::SameBinary)
+    );
+
+    // Clearing starts a new epoch and empties the records; switching off releases them.
+    let probe = session.probe().unwrap();
+    let epoch = view.epoch;
+    probe.clear_neo_bus().unwrap();
+    let cleared = probe.neo_bus_view().unwrap();
+    assert!(cleared.epoch > epoch);
+    assert_eq!(cleared.totals, NeoBusTotals::default());
+    assert!(cleared.mailbox.is_empty());
+    probe.set_neo_bus(false).unwrap();
+    assert_eq!(probe.neo_bus_tracking(), Some(false));
+    assert!(!probe.armed());
+    assert_eq!(probe.neo_bus_view(), Err(DebugError::Unavailable));
+}
+
+/// A load replaces the timeline: the records and everything open go with it.
+#[test]
+fn a_savestate_load_discontinues_the_bus_telemetry() {
+    let mut session = mailbox_session();
+    session.probe().unwrap().set_neo_bus(true).unwrap();
+    let mut pcm = Audio::default();
+    assert_eq!(debug_field(&mut session, &mut pcm), RunOutcome::FrameDone);
+    let before = session.probe().unwrap().neo_bus_view().unwrap();
+    assert!(before.totals.commands_posted > 0);
+    session.restored_timeline();
+    let after = session.probe().unwrap().neo_bus_view().unwrap();
+    assert!(after.epoch > before.epoch);
+    assert_eq!(after.totals, NeoBusTotals::default());
+    assert!(after.mailbox.is_empty());
+    assert_eq!(after.snapshot, NeoBusSnapshot::default());
+    // The run after a load starts a new observation, not a gap in the old one.
+    assert_eq!(debug_field(&mut session, &mut pcm), RunOutcome::FrameDone);
+    let resumed = session.probe().unwrap().neo_bus_view().unwrap();
+    assert_eq!(resumed.gaps, 0);
+    assert!(resumed.totals.commands_posted > 0);
 }
