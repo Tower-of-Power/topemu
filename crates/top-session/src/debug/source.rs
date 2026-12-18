@@ -6,7 +6,7 @@ use top_core::MasterSlot;
 use top_host_api::{
     DebugError, ListingLine, Probe, Rule, RuleId, RuleSelector, SourceRow, SourceView,
 };
-use top_probe::{MdRules, listing::Cpu};
+use top_probe::{MdRules, listing::Cpu, symbols::SourceLines};
 
 const CONTEXT_LINES: u32 = 6;
 const MAX_DISPLAY_CHARS: usize = 512;
@@ -30,13 +30,7 @@ pub(super) fn install_rule(
         return Err(DebugError::InvalidTarget);
     }
     let table = state.symbols.source_lines_for(symbol_cpu(master));
-    let path = table.resolve_file(file).ok_or(DebugError::InvalidTarget)?;
-    let (actual, ranges) = table
-        .code_at_or_after(path, *line)
-        .ok_or(DebugError::InvalidTarget)?;
-    *file = path.into();
-    *bound_line = Some(actual);
-    let pcs = ranges.iter().map(|range| range.start).collect::<Vec<_>>();
+    let pcs = bind(table, file, *line, bound_line)?;
     if let Some((&id, _)) = state.source_rule_pcs.iter().find(|&(id, prior)| {
         Some(*id) != old && *prior == pcs && state.rules[id].source == rule.source
     }) {
@@ -52,6 +46,23 @@ pub(super) fn install_rule(
     Ok((id, true))
 }
 
+/// Resolve a `file:line` request to the addresses of the first line at or after
+/// it that has code. Rewrites `file` to the recorded path and fills `bound_line`.
+pub(super) fn bind(
+    table: &SourceLines,
+    file: &mut String,
+    line: u32,
+    bound_line: &mut Option<u32>,
+) -> Result<Vec<u32>, DebugError> {
+    let path = table.resolve_file(file).ok_or(DebugError::InvalidTarget)?;
+    let (actual, ranges) = table
+        .code_at_or_after(path, line)
+        .ok_or(DebugError::InvalidTarget)?;
+    *file = path.into();
+    *bound_line = Some(actual);
+    Ok(ranges.iter().map(|range| range.start).collect())
+}
+
 pub(super) fn view(
     session: &DebugSession,
     source: SourceId,
@@ -64,6 +75,19 @@ pub(super) fn view(
         .debug
         .symbols
         .source_lines_for(symbol_cpu(master));
+    excerpt(table, pc, interleaved, |start, rows| {
+        session.listing(source, start, rows)
+    })
+}
+
+/// The source excerpt around `pc` from one CPU's table. `decode` returns up to
+/// the requested number of consecutive listing rows from an address.
+pub(super) fn excerpt(
+    table: &SourceLines,
+    pc: Option<u32>,
+    interleaved: bool,
+    decode: impl Fn(u32, usize) -> Result<Vec<ListingLine>, DebugError>,
+) -> Option<SourceView> {
     if !table.has_data() {
         return None;
     }
@@ -93,7 +117,7 @@ pub(super) fn view(
                     && let Some((actual, ranges)) = code
                     && actual == line
                 {
-                    (row.listing, row.listing_truncated) = listing(session, source, ranges);
+                    (row.listing, row.listing_truncated) = listing(&decode, ranges);
                 }
                 lines.push(row);
             }
@@ -124,15 +148,14 @@ fn display_text(text: &str) -> String {
 }
 
 fn listing(
-    session: &DebugSession,
-    source: SourceId,
+    decode: &impl Fn(u32, usize) -> Result<Vec<ListingLine>, DebugError>,
     ranges: &[Range<u32>],
 ) -> (Vec<ListingLine>, bool) {
     let mut listing = Vec::new();
     for range in ranges.iter().take(MAX_LISTING_ROWS) {
         let budget = MAX_LISTING_ROWS - listing.len();
         let end = range.end.max(range.start + 1);
-        let Ok(rows) = session.listing(source, range.start, budget + 1) else {
+        let Ok(rows) = decode(range.start, budget + 1) else {
             continue;
         };
         // At the bus wrap the decoder resumes at zero. End this range there.

@@ -120,6 +120,31 @@
 //! access rules above. **Cartridge extension point:** `System<NeoGeo>` fills
 //! `MAIN_MAP` with its program ROM, banked windows, work RAM and backup RAM.
 //!
+//! # Symbols and source (T-NEO-DBG8)
+//!
+//! [`NeoDebugger::symbols`] holds the author's names and source lines for both
+//! CPUs, filled by the host from sidecars (`docs/debug-symbols.md`). They are
+//! display data: the machine never reads them and a run is the same with none.
+//!
+//! - **Names.** The location, the listing rows and their branch targets, stops,
+//!   trace and profile rows ([`symbol_at`]) and the byte of a storage block
+//!   ([`space_symbol`], through [`NeoBoard::storage_base`]) show the nearest name at
+//!   or below an address and the distance from it.
+//! - **Source.** [`source_view`] shows the lines around the current instruction from
+//!   the CPU's table, with the disassembly of each line when asked.
+//! - **Breakpoints.** A `RuleSelector::SourceLine` rule is a breakpoint on every
+//!   address that starts the line's code on the rule's CPU, bound to the next line
+//!   with code when the requested one has none. [`NeoDebugger::break_at_label`] breaks
+//!   at a name.
+//! - **Where addresses go.** Neither CPU of the family translates its address
+//!   before the bus, so a symbol address is the CPU's logical address. A banked
+//!   Z80 window name is the address the CPU sees, not a bank-qualified one.
+//!
+//! **Cartridge extension point.** `System<NeoGeo>` gets all of this by owning a
+//! [`NeoDebugger`], implementing [`NeoBoard::storage_base`] and forwarding the
+//! `Probe` methods of `NgcdSession` (`crates/top-session/src/ngcd/debug.rs`) to the
+//! same helpers.
+//!
 //! # Session gate (plan D10, ADR-0005)
 //!
 //! An active integrity claim closes the gate: the probe is withheld from the
@@ -137,6 +162,7 @@
 use alloc::{
     boxed::Box,
     collections::{BTreeMap, VecDeque},
+    string::String,
     vec::Vec,
 };
 use top_core::{
@@ -154,7 +180,7 @@ use top_host_api::{
     TranscriptEntry, TranscriptView, WriterOrigin,
 };
 use top_probe::listing::{self, Cpu};
-use top_probe::{Mux, stack::Goal};
+use top_probe::{Mux, stack::Goal, symbols::Symbols};
 
 use super::{
     decode_location, m68k_registers,
@@ -165,7 +191,7 @@ use super::{
     },
     neo_bus::NeoBusLog,
     neo_events::NeoEventsLog,
-    z80_registers,
+    source, z80_registers,
 };
 
 /// The 68000 main CPU. Same number as on the Mega Drive.
@@ -343,6 +369,10 @@ pub trait NeoBoard {
     fn writer_target(&self, cpu: NeoCpu, address: u32) -> Option<(AddressSpace, u64)>;
     /// The debugger epoch: it advances when an edit changes the machine.
     fn debug_epoch(&self) -> u64;
+    /// The CPU and logical address of byte 0 of a storage block that a CPU maps
+    /// linearly, for naming a byte of that block with the CPU's symbols. `None`
+    /// for a block that has no linear CPU address.
+    fn storage_base(space: AddressSpace) -> Option<(NeoCpu, u32)>;
     /// Write RAM atomically at a canonical cut. Returns the bytes that changed,
     /// in the submitted spaces, as transcript changes.
     ///
@@ -421,6 +451,8 @@ pub(crate) struct NeoMark {
 #[derive(Default)]
 pub(crate) struct NeoObserver {
     rules: BTreeMap<RuleId, Rule>,
+    /// The addresses of each source-line rule, sorted by the line's code.
+    source_pcs: BTreeMap<RuleId, Vec<u32>>,
     step: Option<Step>,
     /// Only its stack journal and step goal are used, through the same
     /// observer the Mega Drive shares.
@@ -511,6 +543,17 @@ impl Observer for NeoObserver {
                     }
                     match &rule.selector {
                         RuleSelector::Instruction { pc: wanted } if *wanted == pc => {
+                            matches.push(RuleMatch {
+                                rule_id,
+                                reason: StopDetail::Instruction { pc },
+                            });
+                        }
+                        RuleSelector::SourceLine { .. }
+                            if self
+                                .source_pcs
+                                .get(&rule_id)
+                                .is_some_and(|pcs| pcs.contains(&pc)) =>
+                        {
                             matches.push(RuleMatch {
                                 rule_id,
                                 reason: StopDetail::Instruction { pc },
@@ -700,6 +743,9 @@ pub(crate) struct NeoDebugger {
     search: Option<Box<Search>>,
     bus: Option<NeoBusLog>,
     bus_epoch: u64,
+    /// Author names and source lines of both CPUs (T-NEO-DBG8). Display data:
+    /// the machine never reads them.
+    pub(crate) symbols: Symbols,
     events: Option<NeoEventsLog>,
     events_epoch: u64,
 }
@@ -718,6 +764,7 @@ impl Default for NeoDebugger {
             search: None,
             bus: None,
             bus_epoch: 0,
+            symbols: Symbols::neo_geo(),
             events: None,
             events_epoch: 0,
         }
@@ -838,6 +885,7 @@ impl NeoDebugger {
             self.exec.obs.rules.remove(&id);
             self.exec.invalidate_rule(id);
         }
+        self.exec.obs.source_pcs.clear();
         self.exec.obs.track = false;
         self.writers = None;
         self.set_bus_off();
@@ -930,9 +978,66 @@ impl NeoDebugger {
                 }
             }
             RuleSelector::Access { .. } => Self::validate_access(&rule, cpu)?,
+            RuleSelector::SourceLine { .. } => return self.install_source(cpu, rule, old),
             _ => return Err(DebugError::Unsupported),
         }
         self.insert(rule, old)
+    }
+
+    /// A `file:line` rule: it stops at every address the line's code starts at
+    /// on this CPU. A request for a line without code binds to the next line that
+    /// has some, and the rule records which. The same addresses are one rule.
+    fn install_source(
+        &mut self,
+        cpu: NeoCpu,
+        mut rule: Rule,
+        old: Option<RuleId>,
+    ) -> Result<RuleId, DebugError> {
+        let RuleSelector::SourceLine {
+            file,
+            line,
+            bound_line,
+        } = &mut rule.selector
+        else {
+            return Err(DebugError::Unsupported);
+        };
+        if *line == 0 {
+            return Err(DebugError::InvalidTarget);
+        }
+        let table = self.symbols.source_lines_for(cpu.listing());
+        let pcs = source::bind(table, file, *line, bound_line)?;
+        let same = self.exec.obs.source_pcs.iter().find(|&(id, prior)| {
+            Some(*id) != old && *prior == pcs && self.exec.obs.rules[id].source == rule.source
+        });
+        if let Some((&id, _)) = same {
+            return if old.is_none() {
+                Ok(id)
+            } else {
+                Err(DebugError::InvalidTarget)
+            };
+        }
+        let id = self.insert(rule, old)?;
+        self.exec.obs.source_pcs.insert(id, pcs);
+        Ok(id)
+    }
+
+    /// Break at a name: its address on the CPU that owns it.
+    ///
+    /// # Errors
+    /// An unknown or ambiguous name, or a refused rule.
+    pub(crate) fn break_at_label(&mut self, name: &str) -> Result<RuleId, DebugError> {
+        let (cpu, pc) = self.symbols.lookup(name).ok_or(DebugError::InvalidTarget)?;
+        let source = match cpu {
+            Cpu::M68k => NEO_M68K,
+            Cpu::Z80 => NEO_Z80,
+        };
+        self.install(
+            Rule {
+                source,
+                selector: RuleSelector::Instruction { pc },
+            },
+            None,
+        )
     }
 
     fn insert(&mut self, rule: Rule, old: Option<RuleId>) -> Result<RuleId, DebugError> {
@@ -942,6 +1047,7 @@ impl NeoDebugger {
         let id = self.allocate()?;
         if let Some(old) = old {
             self.exec.obs.rules.remove(&old);
+            self.exec.obs.source_pcs.remove(&old);
             self.exec.invalidate_rule(old);
         }
         self.exec.obs.rules.insert(id, rule);
@@ -957,6 +1063,7 @@ impl NeoDebugger {
                 .rules
                 .remove(&id)
                 .ok_or(DebugError::UnknownRule)?;
+            self.exec.obs.source_pcs.remove(&id);
             self.exec.invalidate_rule(id);
         }
         Ok(())
@@ -1077,7 +1184,9 @@ impl NeoDebugger {
                 rule_id: hit.rule_id,
                 pending: hit.pending,
                 detail,
-                location: cpu.zip(pc).map(|(cpu, pc)| location(board, cpu, pc)),
+                location: cpu
+                    .zip(pc)
+                    .map(|(cpu, pc)| location(board, &self.symbols, cpu, pc)),
                 activity: None,
             });
         }
@@ -1870,8 +1979,57 @@ fn byte<B: NeoBoard>(board: &B, cpu: NeoCpu, address: u32) -> Option<u8> {
     }
 }
 
-fn location<B: NeoBoard>(board: &B, cpu: NeoCpu, pc: u32) -> Location {
-    decode_location(cpu.listing(), pc, |address| byte(board, cpu, address))
+fn location<B: NeoBoard>(board: &B, symbols: &Symbols, cpu: NeoCpu, pc: u32) -> Location {
+    let mut location = decode_location(cpu.listing(), pc, |address| byte(board, cpu, address));
+    location.label = symbols
+        .resolve(cpu.listing(), location.pc)
+        .map(|(label, offset)| (label.into(), offset));
+    location
+}
+
+/// The name at or below a CPU address and the distance from it, for a trace or
+/// profile row.
+pub(crate) fn symbol_at(symbols: &Symbols, master: SourceId, pc: u32) -> Option<(String, u32)> {
+    let cpu = NeoCpu::from_source(master).ok()?;
+    let (name, offset) = symbols.resolve(cpu.listing(), pc & cpu.mask())?;
+    Some((name.into(), offset))
+}
+
+/// The name at or below byte `offset` of a storage block, through the CPU map
+/// that reaches the block linearly. A CPU's own logical map answers as itself.
+pub(crate) fn space_symbol<B: NeoBoard>(
+    symbols: &Symbols,
+    space: AddressSpace,
+    offset: u64,
+) -> Option<(String, u32)> {
+    let (cpu, base) = match space {
+        NEO_M68K_SPACE => (NeoCpu::M68k, 0),
+        NEO_Z80_SPACE => (NeoCpu::Z80, 0),
+        _ => B::storage_base(space)?,
+    };
+    let address = u32::try_from(offset).ok()?.checked_add(base)?;
+    if address > cpu.mask() {
+        return None;
+    }
+    symbol_at(symbols, cpu.source(), address)
+}
+
+/// The source excerpt around `pc` for one CPU, with its disassembly interleaved
+/// when asked. `None` where this CPU has no source lines.
+pub(crate) fn source_view<B: NeoBoard>(
+    board: &B,
+    symbols: &Symbols,
+    master: SourceId,
+    pc: Option<u32>,
+    interleaved: bool,
+) -> Option<top_host_api::SourceView> {
+    let cpu = NeoCpu::from_source(master).ok()?;
+    source::excerpt(
+        symbols.source_lines_for(cpu.listing()),
+        pc,
+        interleaved,
+        |start, rows| listing_rows(board, symbols, master, start, rows),
+    )
 }
 
 pub(crate) fn memory_len<B: NeoBoard>(board: &B, space: AddressSpace) -> Option<u64> {
@@ -1928,15 +2086,17 @@ pub(crate) fn registers<B: NeoBoard>(
 
 pub(crate) fn current_location<B: NeoBoard>(
     board: &B,
+    symbols: &Symbols,
     master: SourceId,
 ) -> Result<Location, DebugError> {
     let cpu = NeoCpu::from_source(master)?;
     let pc = board.location_pc(cpu).ok_or(DebugError::Unavailable)?;
-    Ok(location(board, cpu, pc))
+    Ok(location(board, symbols, cpu, pc))
 }
 
 pub(crate) fn listing_rows<B: NeoBoard>(
     board: &B,
+    symbols: &Symbols,
     master: SourceId,
     mut pc: u32,
     rows: usize,
@@ -1945,15 +2105,20 @@ pub(crate) fn listing_rows<B: NeoBoard>(
     if pc > cpu.mask() {
         return Err(DebugError::InvalidTarget);
     }
+    let label = |pc| {
+        symbols
+            .resolve(cpu.listing(), pc)
+            .map(|(name, offset)| (name.into(), offset))
+    };
     let mut lines = Vec::new();
     for _ in 0..rows {
-        let location = location(board, cpu, pc);
+        let location = location(board, symbols, cpu, pc);
         // Every 68000 word and every Z80 opcode decodes. A failure means a
         // port ends the storage, or a Z80 prefix train never reaches an opcode.
         let Some(row) = listing::decode(cpu.listing(), pc, &location.bytes) else {
             break;
         };
-        let text = row.instruction;
+        let (text, target) = (row.instruction, row.relative_target.and_then(label));
         let next = location
             .pc
             .wrapping_add(u32::try_from(location.bytes.len()).unwrap())
@@ -1961,9 +2126,9 @@ pub(crate) fn listing_rows<B: NeoBoard>(
         lines.push(ListingLine {
             pc: location.pc,
             bytes: location.bytes,
-            label: None,
+            label: location.label,
             text,
-            target: None,
+            target,
         });
         pc = next;
     }

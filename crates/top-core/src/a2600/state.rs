@@ -91,7 +91,28 @@ impl Machine {
     }
 }
 
+/// The identity entry of the machine-altering fast tape load (cartridge note
+/// 20). A console without it has no such entry, so its identity is the one it
+/// always had.
+pub(super) const FAST_LOAD_IDENTITY: &[u8] = b"A2600 Supercharger fast tape load v1";
+
 fn with_identity<T>(config: Config, medium: file::Medium, f: impl FnOnce(&Identity<'_>) -> T) -> T {
+    let bytes = config_bytes(config);
+    let fields = [
+        IdentityField {
+            name: "composition",
+            bytes: POLICY,
+        },
+        IdentityField {
+            name: "console and cartridge configuration",
+            bytes: &bytes,
+        },
+        IdentityField {
+            name: "machine-altering enhancements",
+            bytes: FAST_LOAD_IDENTITY,
+        },
+    ];
+    let used = if config.fast_tape_load { 3 } else { 2 };
     f(&Identity {
         major: 0,
         release: 3,
@@ -99,16 +120,7 @@ fn with_identity<T>(config: Config, medium: file::Medium, f: impl FnOnce(&Identi
             seed: config.seed,
             ..PowerOn::default()
         },
-        fields: &[
-            IdentityField {
-                name: "composition",
-                bytes: POLICY,
-            },
-            IdentityField {
-                name: "console and cartridge configuration",
-                bytes: &config_bytes(config),
-            },
-        ],
+        fields: &fields[..used],
         manifest: &[medium],
     })
 }
@@ -299,6 +311,7 @@ impl Stateful for Machine {
         if let Some(flash) = &self.cart.flash {
             f(flash);
         }
+        self.cart.elf_blocks(&mut f);
         if let Some(image) = &self.ports.image {
             f(&image.working);
         }
@@ -312,6 +325,7 @@ impl Stateful for Machine {
         if let Some(flash) = &mut self.cart.flash {
             f(flash);
         }
+        self.cart.elf_blocks_mut(&mut f);
         if let Some(image) = &mut self.ports.image {
             f(&mut image.working);
         }
