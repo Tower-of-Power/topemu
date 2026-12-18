@@ -307,6 +307,13 @@ fn migrate(version: i64, value: &mut toml::Value) -> Result<i64, Error> {
             "Neo Geo CD requires schema 4",
         )?;
     }
+    if version < 5 {
+        require(
+            value.get("target").and_then(toml::Value::as_str) != Some("a2600"),
+            "target",
+            "Atari 2600 requires schema 5",
+        )?;
+    }
     value["version"] = toml::Value::Integer(version + 1);
     Ok(version + 1)
 }
@@ -455,7 +462,7 @@ fn validate_instrument(
     samples: &BTreeMap<Id, Sample>,
     path: fmt::Arguments<'_>,
 ) -> Result<(), Error> {
-    let (fm, macros) = match i {
+    let (fm, macros, noise_max) = match i {
         Instrument::Ym2413(opll) => {
             return require(
                 opll.volume <= 15
@@ -480,7 +487,15 @@ fn validate_instrument(
         }
         Instrument::Psg(psg) => {
             require(psg.volume <= 15, path, "PSG volume exceeds 15")?;
-            (false, &psg.macros)
+            (false, &psg.macros, 7)
+        }
+        Instrument::Tia(tia) => {
+            require(
+                tia.waveform <= 15 && tia.volume <= 15,
+                path,
+                "TIA waveform and volume must be 0–15",
+            )?;
+            (false, &tia.macros, 15)
         }
         Instrument::Fm(fm) => {
             require(
@@ -504,7 +519,7 @@ fn validate_instrument(
                     "FM operator field out of range",
                 )?;
             }
-            (true, &fm.macros)
+            (true, &fm.macros, 7)
         }
     };
     for (&target, lane) in macros {
@@ -512,7 +527,7 @@ fn validate_instrument(
             MacroTarget::Arp => -119..=119,
             MacroTarget::Pitch => -3072..=3072,
             MacroTarget::Volume if !fm => 0..=15,
-            MacroTarget::Noise if !fm => 0..=7,
+            MacroTarget::Noise if !fm => 0..=noise_max,
             t if fm && MacroTarget::TL.contains(&t) => 0..=127,
             _ => return Err(error(format_args!("{path}: unsupported macro {target:?}"))),
         };
@@ -716,6 +731,15 @@ fn valid_effect(effect: Effect, sub: &Subsong, target: System, channel: usize) -
             0x21 => !(4..7).contains(&channel) && value <= 3,
             0x20 => (4..7).contains(&channel) && value <= 3,
             0x22 => (4..7).contains(&channel) && value <= 31,
+            _ => false,
+        };
+    }
+    if target == System::A2600 {
+        return match command {
+            9 => sub.grooves.contains_key(&Id(value)),
+            0xB => usize::from(value) < sub.orders.len(),
+            0xA | 0xD | 0xEC | 0xED | 0..=4 => true,
+            0xF => value != 0,
             _ => false,
         };
     }

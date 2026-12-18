@@ -662,6 +662,10 @@ U-2450 through U-2464 were filed from the Neo Geo MVS specification ([`mvs.rs`](
 | [U-3122](U-3122-cortexm-system-behaviour.md) | a2600 | Cortex-M system behaviour of ELF programs | Does any ELF program rely on exceptions, `SVC`, `PRIMASK`, `SysTick`, the DWT cycle counter, `CPACR` to enable the FPU, an unaligned fault, or on `BX` to an `EXC_RETURN`-like address? | low — programs with handlers or FPU set-up. |
 | [U-3123](U-3123-elf-flags-multicart-nv.md) | a2600 | ELF feature flags, multicart return and storage | Which feature flags should a standalone run pass, may `elf_main` return, and should the non-volatile storage calls store anything? | low — multicart-style returns and saved data. |
 | [U-3124](U-3124-elf-hardware-validation.md) | a2600 | ELF hardware validation corpus | Where is the evidence that ELF timing, bus stuffing and the start-up sequence match real hardware, given that no hardware capture is available to the project? | medium — every timing claim is unconfirmed. |
+| [U-3130](U-3130-tia-nominal-pitch.md) | a2600 | TIA nominal pitch | What pitch does a listener hear from the gated and polynomial AUDC waveforms? | low — tuning of buzzy tracker notes |
+| [U-3131](U-3131-tia-driver-boot-alignment.md) | a2600 | TopSound player boot | How many scanlines pass between power-on and the player's first field? | low — shift-register phase at song start |
+| [U-3132](U-3132-tia-driver-hardware.md) | a2600 | TopSound cartridge hardware | Do exports play on real consoles and flash carts for F8, F6, F4 and PAL? | medium — gates a hardware claim |
+| [U-3133](U-3133-tia-secam-music-profile.md) | a2600 | TIA music profiles | Should the editor offer SECAM and PAL-60 profiles? | low — editor profiles |
 
 ## Reading notes
 

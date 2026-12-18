@@ -82,6 +82,15 @@ impl Schedule {
                 field_ticks,
                 rows: compiled.rows,
             })
+        } else if song.target == System::A2600 {
+            let compiled = compiler::tia::compile(song, subsong, options)?;
+            Ok(Self {
+                end: compiled.end_time(),
+                loop_tick: compiled.loop_time(),
+                events: EditorEvents::Tia(Arc::new(compiled.events), profile.is_pal()),
+                field_ticks,
+                rows: compiled.rows,
+            })
         } else {
             let compiled = compiler::sms::compile(song, subsong, options)?;
             let board = profile.sms_board().ok_or(compiler::Error::Target)?;
@@ -609,7 +618,7 @@ mod tests {
     use std::collections::BTreeMap;
     use top_music::{
         DacInstrument, Effect, Expansion, FmInstrument, Id, Instrument, Note, Operator,
-        PsgInstrument, RenderProfile, Row, Sample, Subsong, format,
+        PsgInstrument, RenderProfile, Row, Sample, Subsong, TiaInstrument, format,
     };
 
     #[test]
@@ -789,5 +798,54 @@ mod tests {
         let cursor = schedule.cut(Play::Cursor, at).unwrap();
         assert_eq!(cursor.loop_tick, Some(loop_tick));
         assert!(cursor.start > song_cut.start);
+    }
+    #[test]
+    fn a2600_schedule_runs_on_the_console_clock_and_loops() {
+        let note = Row {
+            note: Note::Pitch(57),
+            instrument: Some(Id(0)),
+            volume: None,
+            effects: vec![None],
+        };
+        let jump = Row {
+            note: Note::Off,
+            instrument: None,
+            volume: None,
+            effects: vec![Some(Effect {
+                command: 0xb,
+                value: 0,
+            })],
+        };
+        let song = Song {
+            version: top_music::SCHEMA,
+            engine: top_music::ENGINE,
+            render_profile: RenderProfile::A2600Pal,
+            target: System::A2600,
+            expansion: Expansion::None,
+            pwm_rate: None,
+            instruments: BTreeMap::from([(
+                Id(0),
+                Instrument::Tia(TiaInstrument {
+                    waveform: 12,
+                    volume: 12,
+                    macros: BTreeMap::new(),
+                }),
+            )]),
+            samples: BTreeMap::new(),
+            subsongs: vec![Subsong {
+                speed: 2,
+                grooves: BTreeMap::new(),
+                orders: vec![vec![Id(0); 2]],
+                patterns: vec![
+                    BTreeMap::from([(Id(0), vec![note, jump])]),
+                    BTreeMap::from([(Id(0), vec![Row::default(); 2])]),
+                ],
+            }],
+            ext: BTreeMap::new().into_iter().collect(),
+        };
+        let schedule = Schedule::new(&song, 0).unwrap();
+        assert!(matches!(&schedule.events, EditorEvents::Tia(_, true)));
+        assert_eq!(schedule.events.tick_hz(), 159_610_272);
+        assert!(schedule.loop_tick.is_some());
     }
 }
