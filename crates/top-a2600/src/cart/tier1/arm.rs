@@ -465,7 +465,7 @@ impl Cdf {
 
 /// Everything about the ARM side of a board that changes while it runs.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
-pub(in crate::a2600::cart) struct ArmState {
+pub(in crate::cart) struct ArmState {
     /// MAM mode and buffer contents, kept across calls (`harmony` note 7).
     #[id(1)]
     timing: Timing,
