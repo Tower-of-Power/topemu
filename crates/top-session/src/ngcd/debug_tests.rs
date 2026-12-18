@@ -11,8 +11,8 @@ use top_host_api::{
     AccessKind, AccessPhase, AccessSpace, DebugError, LastWriter, MemorySearchEndian,
     MemorySearchFormat, MemorySearchInitial, MemorySearchRefinement, MemorySearchRequest,
     MemorySearchSignedness, MemorySearchWidth, MutationChange, MutationOrigin, NeoBusSnapshot,
-    NeoBusTotals, NeoMailboxKind, RegisterPoke, Rule, RuleAction, RuleSelector, StepUnit,
-    StopDetail, WriterOrigin,
+    NeoBusTotals, NeoEventKind, NeoMailboxKind, RegisterPoke, Rule, RuleAction, RuleId,
+    RuleSelector, SourceView, StepUnit, StopDetail, WriterOrigin,
 };
 
 const PROGRAM_RAM: AddressSpace = AddressSpace(2);
@@ -1188,4 +1188,437 @@ fn a_savestate_load_discontinues_the_bus_telemetry() {
     let resumed = session.probe().unwrap().neo_bus_view().unwrap();
     assert_eq!(resumed.gaps, 0);
     assert!(resumed.totals.commands_posted > 0);
+}
+
+// ---- T-NEO-DBG8: names, source lines and `file:line` breakpoints ----------
+
+/// The 68000 listing of `firmware()` in vasm's old format, as an author's build
+/// would write it.
+const FIRMWARE_LISTING: &str = "\
+F00:0001               org     $c00100
+F00:0002       Reset:
+F00:0003               move.b  #1,$ff0183
+               S01:00C00100:  13 FC 00 01 00 FF 01 83
+F00:0004               moveq   #0,d0
+               S01:00C00108:  70 00
+F00:0005       Loop:   bsr.s   Sub
+               S01:00C0010A:  61 14
+F00:0006               addq.l  #1,d0
+               S01:00C0010C:  52 80
+F00:0007               move.w  d0,$100000
+               S01:00C0010E:  33 C0 00 10 00 00
+F00:0008               bra.s   Loop
+               S01:00C00114:  60 F4
+F00:0009               org     $c00120
+F00:0010       Sub:    addq.l  #1,d1
+               S02:00C00120:  52 81
+F00:0011               addq.l  #1,d1
+               S02:00C00122:  52 81
+F00:0012               rts
+               S02:00C00124:  4E 75
+F00:0013
+
+
+Sections:
+S01  org0001:c00100
+S02  org0002:c00120
+
+
+Sources:
+F00  firmware.s
+
+
+Symbols:
+Sub EXPR(12583200=0xc00120) ABS
+Loop EXPR(12583178=0xc0010a) ABS
+Reset EXPR(12583168=0xc00100) ABS
+
+There have been no errors.
+";
+
+const FIRMWARE_SOURCE: &str = "\
+        org     $c00100
+Reset:
+        move.b  #1,$ff0183
+        moveq   #0,d0
+Loop:   bsr.s   Sub
+        addq.l  #1,d0
+        move.w  d0,$100000
+        bra.s   Loop
+        org     $c00120
+Sub:    addq.l  #1,d1
+        addq.l  #1,d1
+        rts
+";
+
+/// The assembly lines of `Z80_CODE` in an SDCC SDCDB file.
+const SOUND_CDB: &str =
+    "L:A$sound$1:0\nL:A$sound$2:3\nL:A$sound$9:10\nL:A$sound$10:11\nL:A$sound$11:12\n";
+
+const SOUND_SOURCE: &str = "\
+        call    bump
+again:  jr      again
+;
+;
+;
+;
+;
+;
+bump:   inc     a
+        inc     a
+        ret
+";
+
+fn source_rule(source: SourceId, file: &str, line: u32) -> Rule {
+    Rule {
+        source,
+        selector: RuleSelector::SourceLine {
+            file: file.into(),
+            line,
+            bound_line: None,
+        },
+    }
+}
+
+fn with_source(session: &mut NgcdSession) {
+    let symbols = session.symbols();
+    assert!(
+        symbols
+            .add_listing("firmware.lst", FIRMWARE_LISTING)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        symbols
+            .add_sdcc_cdb("sound.cdb", SOUND_CDB)
+            .unwrap()
+            .is_empty()
+    );
+    symbols.load_sources(|path, _, _| match path {
+        "firmware.s" => Ok(FIRMWARE_SOURCE.into()),
+        "sound.s" => Ok(SOUND_SOURCE.into()),
+        _ => Err("unexpected source".into()),
+    });
+}
+
+#[test]
+fn names_label_the_location_listing_and_stops_of_both_cpus() {
+    let mut session = session();
+    session
+        .symbols()
+        .add_map(
+            "fw.sym",
+            "m68k c00100 reset\nm68k c00120 add_two\nm68k 100000 mailbox\n\
+             z80 0000 sound_entry\nz80 0010 bump\n",
+        )
+        .unwrap();
+    let mut pcm = Audio::default();
+    let probe = session.probe().unwrap();
+    assert_eq!(
+        probe.symbol_at(NEO_M68K, 0xc0_0124, None),
+        Some(("add_two".into(), 4))
+    );
+    assert_eq!(
+        probe.symbol_at(NEO_Z80, 0x11, None),
+        Some(("bump".into(), 1))
+    );
+    assert_eq!(probe.symbol_at(SourceId(99), 0x11, None), None);
+    // A storage block is named through the CPU map that reaches it.
+    for (space, offset, name, distance) in [
+        (PROGRAM_RAM, 0x10_0004, "mailbox", 4),
+        (SYSTEM_ROM, 0x120, "add_two", 0),
+        (Z80_RAM, 0x11, "bump", 1),
+        (NEO_M68K_SPACE, 0xc0_0102, "reset", 2),
+        (NEO_Z80_SPACE, 0x10, "bump", 0),
+    ] {
+        assert_eq!(
+            probe.space_symbol(space, offset),
+            Some((name.into(), distance)),
+            "{space:?} {offset:#x}"
+        );
+    }
+    assert_eq!(probe.space_symbol(PALETTE_RAM, 0), None);
+
+    // Listing rows carry their own name and the name of a branch target.
+    let rows = probe.listing(NEO_M68K, 0xc0_0120, 2).unwrap();
+    assert_eq!(rows[0].label, Some(("add_two".into(), 0)));
+    assert_eq!(rows[1].label, Some(("add_two".into(), 2)));
+    let call = probe.listing(NEO_M68K, 0xc0_010a, 1).unwrap();
+    assert_eq!(call[0].target, Some(("add_two".into(), 0)));
+
+    // A label breakpoint stops there, and the stop and the location name it.
+    assert_eq!(probe.break_at_label("nope"), Err(DebugError::InvalidTarget));
+    let id = probe.break_at_label("add_two").unwrap();
+    let stop = stop_of(debug_field(&mut session, &mut pcm));
+    assert_eq!(stop.rule_id, id);
+    assert_eq!(stop.detail, StopDetail::Instruction { pc: 0xc0_0120 });
+    assert_eq!(
+        stop.location.unwrap().label,
+        Some(("add_two".into(), 0)),
+        "the stop names its instruction"
+    );
+    let here = session.probe().unwrap().location(NEO_M68K).unwrap();
+    assert_eq!(here.label, Some(("add_two".into(), 0)));
+    let probe = session.probe().unwrap();
+    probe.clear_rule(id).unwrap();
+    let z80 = probe.break_at_label("z80:bump").unwrap();
+    let stop = stop_of(debug_field(&mut session, &mut pcm));
+    assert_eq!((stop.source, stop.rule_id), (NEO_Z80, z80));
+}
+
+/// Run the first field with only `rule` armed and return its one stop.
+fn stop_at(rule: Rule) -> (RuleId, top_host_api::DebugStop) {
+    let mut session = session();
+    with_source(&mut session);
+    let id = session.probe().unwrap().set_rule(rule).unwrap();
+    let stop = stop_of(debug_field(&mut session, &mut Audio::default()));
+    (id, stop)
+}
+
+#[test]
+fn a_source_line_rule_stops_at_the_line_on_its_own_cpu() {
+    // The 68000 stops at the first `addq.l #1,d0`; the Z80 at `bump`.
+    let (id, stop) = stop_at(source_rule(NEO_M68K, "firmware.s", 6));
+    assert_eq!((stop.source, stop.rule_id), (NEO_M68K, id));
+    assert_eq!(stop.detail, StopDetail::Instruction { pc: 0xc0_010c });
+    let (id, stop) = stop_at(source_rule(NEO_Z80, "sound.s", 9));
+    assert_eq!((stop.source, stop.rule_id), (NEO_Z80, id));
+    assert_eq!(stop.detail, StopDetail::Instruction { pc: 0x10 });
+}
+
+#[test]
+fn a_source_line_rule_binds_dedups_and_clears() {
+    let mut session = session();
+    with_source(&mut session);
+    let mut pcm = Audio::default();
+    let probe = session.probe().unwrap();
+    let selector = |probe: &dyn Probe, id| {
+        probe
+            .rules()
+            .into_iter()
+            .find(|(rule, _)| *rule == id)
+            .map(|(_, rule)| rule.selector)
+            .unwrap()
+    };
+
+    let exact = probe
+        .set_rule(source_rule(NEO_M68K, "firmware.s", 6))
+        .unwrap();
+    assert_eq!(
+        selector(probe, exact),
+        RuleSelector::SourceLine {
+            file: "firmware.s".into(),
+            line: 6,
+            bound_line: Some(6)
+        }
+    );
+    // A line without code binds to the next line that has some.
+    let bound = probe.set_rule(source_rule(NEO_Z80, "sound.s", 4)).unwrap();
+    assert_eq!(
+        selector(probe, bound),
+        RuleSelector::SourceLine {
+            file: "sound.s".into(),
+            line: 4,
+            bound_line: Some(9)
+        }
+    );
+    // The same addresses are the same rule. Another CPU has no such file.
+    assert_eq!(
+        probe.set_rule(source_rule(NEO_Z80, "sound.s", 9)),
+        Ok(bound)
+    );
+    assert_eq!(probe.rules().len(), 2);
+    for (source, file, line) in [
+        (NEO_M68K, "sound.s", 9),
+        (NEO_M68K, "firmware.s", 0),
+        (NEO_M68K, "firmware.s", 99),
+        (NEO_M68K, "missing.s", 6),
+    ] {
+        assert_eq!(
+            probe.set_rule(source_rule(source, file, line)),
+            Err(DebugError::InvalidTarget),
+            "{file}:{line}"
+        );
+    }
+    assert!(probe.armed());
+
+    // Replacing a rule drops its addresses: only the new line stops.
+    probe.clear_rule(bound).unwrap();
+    let moved = probe
+        .replace_rule(exact, source_rule(NEO_M68K, "firmware.s", 11))
+        .unwrap();
+    assert_ne!(moved, exact);
+    assert_eq!(probe.rules().len(), 1);
+    let stop = stop_of(debug_field(&mut session, &mut pcm));
+    assert_eq!(stop.rule_id, moved);
+    assert_eq!(stop.detail, StopDetail::Instruction { pc: 0xc0_0122 });
+
+    // Clearing the last rule disarms the run.
+    let probe = session.probe().unwrap();
+    probe.clear_rule(moved).unwrap();
+    assert!(!probe.armed());
+    assert_eq!(probe.clear_rule(moved), Err(DebugError::UnknownRule));
+}
+
+#[test]
+fn the_source_view_shows_the_line_of_the_current_instruction() {
+    let mut session = session();
+    with_source(&mut session);
+    let probe = session.probe().unwrap();
+
+    let SourceView::Excerpt {
+        file,
+        current_line,
+        lines,
+        diagnostic,
+    } = probe.source_view(NEO_Z80, Some(0x11), false).unwrap()
+    else {
+        panic!("expected an excerpt")
+    };
+    assert_eq!(
+        (file.as_str(), current_line, diagnostic),
+        ("sound.s", 10, None)
+    );
+    let row = |line| lines.iter().find(|row| row.line == line).unwrap();
+    assert_eq!(row(10).text, "        inc     a");
+    assert!(row(9).can_break && row(10).can_break);
+    assert!(row(10).listing.is_empty());
+
+    // With the disassembly interleaved, the line shows its own instruction.
+    let SourceView::Excerpt { lines, .. } = probe.source_view(NEO_Z80, Some(0x11), true).unwrap()
+    else {
+        panic!("expected an excerpt")
+    };
+    let listing = &lines.iter().find(|row| row.line == 10).unwrap().listing;
+    assert_eq!(listing.len(), 1);
+    assert_eq!(listing[0].pc, 0x11);
+
+    let SourceView::Excerpt {
+        file, current_line, ..
+    } = probe.source_view(NEO_M68K, Some(0xc0_0122), false).unwrap()
+    else {
+        panic!("expected an excerpt")
+    };
+    assert_eq!((file.as_str(), current_line), ("firmware.s", 11));
+
+    // An address with no line says so; a CPU without a table shows nothing.
+    assert!(matches!(
+        probe.source_view(NEO_Z80, Some(0x4000), false),
+        Some(SourceView::Unavailable(_))
+    ));
+    assert_eq!(probe.source_view(SourceId(99), Some(0), false), None);
+}
+
+#[test]
+fn a_session_without_symbols_shows_no_source_and_runs_the_same() {
+    let mut session = session();
+    let probe = session.probe().unwrap();
+    assert_eq!(probe.source_view(NEO_M68K, Some(0xc0_0100), false), None);
+    assert_eq!(probe.symbol_at(NEO_M68K, 0xc0_0100, None), None);
+    assert_eq!(
+        probe.break_at_label("anything"),
+        Err(DebugError::InvalidTarget)
+    );
+    assert_eq!(
+        probe.set_rule(source_rule(NEO_M68K, "firmware.s", 6)),
+        Err(DebugError::InvalidTarget)
+    );
+    let rows = probe.listing(NEO_M68K, 0xc0_0100, 1).unwrap();
+    assert_eq!(rows[0].label, None);
+    assert!(!probe.armed());
+}
+
+/// T-NEO-DBG4: the mailbox accesses reach the event view on the beam their tick falls on,
+/// in order, and observing changes nothing: the machine, its digests and its PCM equal
+/// those of the same two fields with the capture off.
+#[test]
+fn event_capture_places_the_mailbox_on_the_beam_and_leaves_the_run_alone() {
+    let mut session = mailbox_session();
+    let probe = session.probe().unwrap();
+    assert_eq!(probe.neo_events_tracking(), Some(false));
+    assert_eq!(probe.neo_events_view(), Err(DebugError::Unavailable));
+    assert_eq!(probe.clear_neo_events(), Err(DebugError::Unavailable));
+    probe.set_neo_events(true).unwrap();
+    assert_eq!(probe.neo_events_tracking(), Some(true));
+    assert!(probe.armed(), "the capture needs the observed path");
+
+    let mut pcm = Audio::default();
+    for _ in 0..2 {
+        assert_eq!(debug_field(&mut session, &mut pcm), RunOutcome::FrameDone);
+    }
+
+    let view = session.probe().unwrap().neo_events_view().unwrap();
+    let profile = view.profile.expect("a board profile");
+    assert!(view.enabled);
+    assert_eq!(profile.board, "Neo Geo CD");
+    assert!(profile.cd);
+    // Two consecutive observed fields are one continuous observation.
+    assert_eq!(view.gaps, 0);
+    let has = |wanted: fn(&NeoEventKind) -> bool| view.events.iter().any(|e| wanted(&e.kind));
+    assert!(has(|k| matches!(k, NeoEventKind::CommandPosted { .. })));
+    assert!(has(|k| matches!(k, NeoEventKind::CommandRead { .. })));
+    assert!(has(|k| matches!(k, NeoEventKind::ReplyPosted { .. })));
+    assert!(has(|k| matches!(k, NeoEventKind::ReplyRead { .. })));
+    for event in &view.events {
+        assert_eq!(event.beam, profile.grid.beam(event.at.edge), "{event:?}");
+    }
+    for pair in view.events.windows(2) {
+        assert_eq!(pair[0].seq + 1, pair[1].seq);
+        assert!(pair[0].at.edge <= pair[1].at.edge);
+    }
+
+    let mut plain = mailbox_session();
+    let mut plain_pcm = Audio::default();
+    for _ in 0..2 {
+        assert_eq!(
+            debug_field(&mut plain, &mut plain_pcm),
+            RunOutcome::FrameDone
+        );
+    }
+    assert_eq!(session.cut(), plain.cut());
+    assert_eq!(session.digests(), plain.digests());
+    assert_eq!(pcm, plain_pcm);
+    assert_eq!(
+        save(&mut session, StateContext::SameBinary),
+        save(&mut plain, StateContext::SameBinary)
+    );
+
+    // Clearing starts a new epoch and empties the events; switching off releases them.
+    let probe = session.probe().unwrap();
+    let epoch = view.epoch;
+    probe.clear_neo_events().unwrap();
+    let cleared = probe.neo_events_view().unwrap();
+    assert!(cleared.epoch > epoch);
+    assert!(cleared.events.is_empty());
+    probe.set_neo_events(false).unwrap();
+    assert_eq!(probe.neo_events_tracking(), Some(false));
+    assert!(!probe.armed());
+    assert_eq!(probe.neo_events_view(), Err(DebugError::Unavailable));
+}
+
+/// The bus panel and the event viewer read one observer: either can be on alone, both
+/// see the mailbox, and switching one off leaves the other running.
+#[test]
+fn the_event_and_bus_panels_share_one_observer() {
+    let mut session = mailbox_session();
+    let probe = session.probe().unwrap();
+    probe.set_neo_bus(true).unwrap();
+    probe.set_neo_events(true).unwrap();
+    let mut pcm = Audio::default();
+    assert_eq!(debug_field(&mut session, &mut pcm), RunOutcome::FrameDone);
+    let probe = session.probe().unwrap();
+    assert!(probe.neo_bus_view().unwrap().totals.commands_posted > 0);
+    assert!(
+        probe
+            .neo_events_view()
+            .unwrap()
+            .events
+            .iter()
+            .any(|e| matches!(e.kind, NeoEventKind::CommandPosted { .. }))
+    );
+    probe.set_neo_bus(false).unwrap();
+    assert_eq!(probe.neo_events_tracking(), Some(true));
+    assert!(probe.armed());
+    probe.set_neo_events(false).unwrap();
+    assert!(!probe.armed());
 }

@@ -10,10 +10,12 @@ use super::{Bank, BankWindow, Cartridge, Hotspot, MapperError, Scheme, tape::Tap
 
 mod arm;
 mod dpc;
+mod elfboard;
 mod supercharger;
 mod tier2;
 
 pub use arm::{ArmDebug, ArmExit};
+pub use supercharger::FastLoad;
 
 const HOTSPOT_CAPACITY: usize = 64;
 
@@ -200,6 +202,11 @@ pub struct Mapper {
     ar_commit: bool,
     /// DPC+, CDF, CDFJ and CDFJ+: the family and the cycle in progress.
     arm: Option<arm::Board>,
+    /// ELF: the cartridge runtime. Its board record is `arm` with `Family::Elf`.
+    elf: Option<Box<super::elf::Runtime>>,
+    /// ELF: the byte that the board ORs into every cycle that the cartridge does not answer.
+    /// Not state: it follows the queue, which is.
+    drive_or: u8,
 }
 
 impl Mapper {
@@ -227,7 +234,33 @@ impl Mapper {
         Self::with_game(scheme, rom, path, power, vary_banks, 0)
     }
 
+    /// As [`Mapper::with_elf_options`] with the documented ELF options
+    /// (`tier1` on, the fast profile off).
+    ///
+    /// # Errors
+    /// Rejects unsupported schemes, invalid geometry and a game number past
+    /// the wrapper's slice count.
+    pub fn with_game(
+        outer: Scheme,
+        rom: Box<[u8]>,
+        path: [u8; 4],
+        power: PowerOn,
+        vary_banks: bool,
+        game: u8,
+    ) -> Result<Self, MapperError> {
+        Self::with_elf_options(
+            outer,
+            rom,
+            path,
+            power,
+            vary_banks,
+            game,
+            super::ElfOptions::default(),
+        )
+    }
+
     /// As [`Mapper::new`], mounting slice `game` of a multicart image.
+    /// `elf_options` apply only to an ELF image and take effect at this power-on.
     ///
     /// # Errors
     /// Rejects unsupported schemes, invalid geometry and a game number past
@@ -239,13 +272,14 @@ impl Mapper {
         clippy::too_many_lines,
         reason = "one constructor lists every board's power-on state"
     )]
-    pub fn with_game(
+    pub fn with_elf_options(
         outer: Scheme,
         mut rom: Box<[u8]>,
         path: [u8; 4],
         power: PowerOn,
         vary_banks: bool,
         game: u8,
+        elf_options: super::ElfOptions,
     ) -> Result<Self, MapperError> {
         Self::check_media(outer, &rom)?;
         let mut scheme = outer;
@@ -308,7 +342,17 @@ impl Mapper {
             tape: None,
             ar_commit: false,
             arm: family.map(arm::Board::new),
+            elf: None,
+            drive_or: 0,
         };
+        if scheme == Scheme::Elf {
+            mapper
+                .elf_attach(path, power, elf_options)
+                .map_err(|_| MapperError::InvalidImage {
+                    scheme,
+                    len: mapper.rom.len(),
+                })?;
+        }
         let last = mapper.last_bank();
         let mut rom_latches = match scheme {
             _ if mapper.arm.is_some() => [family.map_or(0, arm::Family::start_bank), 0, 0],
@@ -370,7 +414,11 @@ impl Mapper {
         let boot = self.boot_latches;
         self.restore(&boot);
         if let Some(board) = self.arm {
-            self.arm_init_sram(board.family);
+            if board.family == arm::Family::Elf {
+                self.elf_power_on(power);
+            } else {
+                self.arm_init_sram(board.family);
+            }
             return;
         }
         if let Some(ram) = &mut self.ram {
@@ -454,6 +502,9 @@ impl Mapper {
         self.latches = *latches;
         if let Some(log) = self.hotspots.as_mut() {
             log.clear();
+        }
+        if self.elf.is_some() {
+            self.elf_restore();
         }
     }
 
@@ -988,5 +1039,9 @@ impl Cartridge for Mapper {
 
     fn hotspots(&self) -> Option<&VecDeque<Hotspot>> {
         self.hotspots.as_ref()
+    }
+
+    fn drive(&self) -> Option<u8> {
+        Some(self.drive_or)
     }
 }

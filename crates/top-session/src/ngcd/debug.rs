@@ -37,7 +37,7 @@
 //! `Refused`. A 68000-map byte outside program RAM (a port, the vector overlay,
 //! an upload window) answers `Refused` as well.
 
-use alloc::vec::Vec;
+use alloc::{string::String, vec::Vec};
 use top_core::{
     DebugRegisterId, DebugRegisterPoke, DebugRegisterPokeError, DebugWriteMemoryError,
     M68kRegisters, System, Z80Registers,
@@ -46,8 +46,9 @@ use top_core::{
 use top_host_api::{
     AddressSpace, CallHistory, DebugCpu, DebugError, FreezeEntry, LastWriter, ListingLine,
     Location, MemorySearchPage, MemorySearchRefinement, MemorySearchRequest, MemorySearchRevision,
-    MemorySearchSummary, MutationChange, MutationOrigin, NeoBusProfile, NeoBusView, Probe,
-    Register, RegisterPoke, Rule, RuleId, SourceId, StepUnit, Time, TranscriptView,
+    MemorySearchSummary, MutationChange, MutationOrigin, NeoBeamGrid, NeoBusProfile, NeoBusView,
+    NeoEventsProfile, NeoEventsView, Probe, Register, RegisterPoke, Rule, RuleId, SourceId,
+    SourceView, StepUnit, Time, TranscriptView,
 };
 
 use super::NgcdSession;
@@ -55,6 +56,12 @@ use crate::debug::neo::{
     self, NEO_M68K, NEO_M68K_SPACE, NEO_Z80, NEO_Z80_SPACE, NeoBoard, NeoCpu, NeoDebugger,
     NeoMapAccess, NeoMapRegion,
 };
+
+/// The LSPC's raster grid, from the chip's own constants.
+const fn ngcd_beam_grid() -> NeoBeamGrid {
+    let (dot_ticks, dots, lines, cut_line) = System::<Ngcd>::ngcd_beam_grid();
+    NeoBeamGrid::new(dot_ticks, dots, lines, cut_line)
+}
 
 const STORAGE: [(AddressSpace, &str, NgcdDebugMemory); 9] = [
     (AddressSpace(2), "Program RAM", NgcdDebugMemory::Program),
@@ -204,6 +211,13 @@ impl NeoBoard for System<Ngcd> {
         sound_bus_request: true,
     };
 
+    /// The LSPC's own raster grid, and the CD's sectors and DMA.
+    const EVENTS: Option<NeoEventsProfile> = Some(NeoEventsProfile {
+        board: "Neo Geo CD",
+        grid: ngcd_beam_grid(),
+        cd: true,
+    });
+
     /// The windows that decode storage (`board.rs` §1). Ports, the unused
     /// `$200000` window and the register slots at `$F00000` stay out.
     const MAIN_MAP: &'static [NeoMapRegion] = &MAIN_MAP;
@@ -255,6 +269,17 @@ impl NeoBoard for System<Ngcd> {
 
     fn debug_epoch(&self) -> u64 {
         self.ngcd_debug_epoch()
+    }
+
+    /// Program RAM is the 68000's `$000000` window, and the Z80 RAM block is its
+    /// whole map. System ROM is the 68000's `$C00000` window.
+    fn storage_base(space: AddressSpace) -> Option<(NeoCpu, u32)> {
+        match space {
+            id if id == STORAGE[0].0 => Some((NeoCpu::M68k, 0)),
+            id if id == STORAGE[1].0 => Some((NeoCpu::M68k, 0xc0_0000)),
+            id if id == STORAGE[6].0 => Some((NeoCpu::Z80, 0)),
+            _ => None,
+        }
     }
 
     fn write_memory(
@@ -366,7 +391,7 @@ impl Probe for NgcdSession {
     }
     fn location(&self, master: SourceId) -> Result<Location, DebugError> {
         self.admit_debug()?;
-        neo::current_location(&self.system, master)
+        neo::current_location(&self.system, &self.debug.symbols, master)
     }
     fn listing(
         &self,
@@ -375,7 +400,28 @@ impl Probe for NgcdSession {
         rows: usize,
     ) -> Result<Vec<ListingLine>, DebugError> {
         self.admit_debug()?;
-        neo::listing_rows(&self.system, master, pc, rows)
+        neo::listing_rows(&self.system, &self.debug.symbols, master, pc, rows)
+    }
+    fn symbol_at(&self, master: SourceId, pc: u32, _bank: Option<u16>) -> Option<(String, u32)> {
+        self.admit_debug().ok()?;
+        neo::symbol_at(&self.debug.symbols, master, pc)
+    }
+    fn space_symbol(&self, space: AddressSpace, offset: u64) -> Option<(String, u32)> {
+        self.admit_debug().ok()?;
+        neo::space_symbol::<System<Ngcd>>(&self.debug.symbols, space, offset)
+    }
+    fn source_view(
+        &self,
+        master: SourceId,
+        pc: Option<u32>,
+        interleaved: bool,
+    ) -> Option<SourceView> {
+        self.admit_debug().ok()?;
+        neo::source_view(&self.system, &self.debug.symbols, master, pc, interleaved)
+    }
+    fn break_at_label(&mut self, name: &str) -> Result<RuleId, DebugError> {
+        self.admit_debug()?;
+        self.debug.break_at_label(name)
     }
     fn call_history(&self, master: SourceId) -> Option<CallHistory> {
         self.admit_debug().ok()?;
@@ -406,6 +452,25 @@ impl Probe for NgcdSession {
     fn clear_neo_bus(&mut self) -> Result<(), DebugError> {
         self.admit_debug()?;
         self.debug.clear_bus()
+    }
+
+    fn neo_events_tracking(&self) -> Option<bool> {
+        self.admit_debug().ok()?;
+        <System<Ngcd> as NeoBoard>::EVENTS?;
+        Some(self.debug.events_tracking())
+    }
+    fn set_neo_events(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        let cut = self.cut();
+        self.debug.set_events_tracking::<System<Ngcd>>(enabled, cut)
+    }
+    fn neo_events_view(&self) -> Result<NeoEventsView, DebugError> {
+        self.admit_debug()?;
+        self.debug.events_view()
+    }
+    fn clear_neo_events(&mut self) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        self.debug.clear_events()
     }
 
     fn last_writer_tracking(&self) -> Option<bool> {

@@ -23,4 +23,4 @@ Read the PAL BIOS with the same method as note 20 once an image with a verified 
 
 ## Current implementation choice
 
-Fast load is offered for NTSC only until this is settled. A PAL session with the option on keeps the real loader, and the identity records that choice.
+Implemented in issue #1098. The fast load runs only on an NTSC console. A PAL or SECAM console with the option on keeps the real loader, and the option is part of its identity all the same, so a state made with it on never matches one made with it off. The setting offered to the player says NTSC.

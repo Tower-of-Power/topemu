@@ -228,3 +228,79 @@ launch that adds one reads the files and calls `import`.
 The research for this page is dated 2026-12-18 and cites the NgpCraft developer
 reference's "Build Toolchain" page. A format becomes importable when a real file from
 the tool and a description of its columns are in hand.
+
+# Neo Geo debugger symbols and source
+
+The Neo Geo family debugger names addresses of both CPUs, the 68000 and the sound
+Z80, and shows source lines for both. The first board is the Neo Geo CD. The
+cartridge board reads the same sidecars through the same code
+(`apps/top-app/src/launch/neo_symbols.rs`) once its session exists. The importers
+live in `top_probe::symbols` (`crates/top-probe/src/symbols/`); the module header
+of `sdcc.rs` is the specification of the two SDCC formats.
+
+| Sidecar | Accepted output |
+| --- | --- |
+| `game.map`, `game.sym` | TopEmu text map (`m68k HEX name` or `z80 HEX name`) |
+| `game.noi` | SDCC linker NoICE file (`sdld -j`): Z80 names |
+| `game.cdb` | SDCC linker SDCDB file (`sdld -y`): Z80 source lines, assembly and C |
+| `game.lst` | 68000 listing: vasm old format, or SN Systems ASM68K 2.53 fixed columns |
+| `game.elf` | Linked 68000 or Z80 ELF, with DWARF source lines for the 68000 (ngdevkit's GCC writes these with `-g`) |
+
+## Where the files go
+
+Place the sidecars next to the image with its base name: `game.cue`, `.chd` or
+`.iso` for a Neo Geo CD disc, and `game.neo` or a set archive `game.zip` for a
+cartridge. A set directory holds them under its own name, as `set/set.map`.
+Source files are read from the directory beside the sidecar, at the paths it records,
+and never from outside it; only files with a source extension are read. A text map is
+read first, so its names win over a tool's for the same name. A file that cannot be
+read or imported is reported in the debugger's symbol messages and the others still
+load. The sidecars are display data: the machine never reads them, and a game with
+none behaves as before.
+
+## Z80: SDCC output
+
+```sh
+sdasz80 -alosjy sound.s              # assembler: -j and -y add the line symbols
+sdld -n -i -m -j -y sound.ihx sound.rel   # linker: writes sound.noi and sound.cdb
+```
+
+- `.noi` gives names. The linker's own bookkeeping (`s_AREA`, `l_AREA`, `$` and
+  `.`-prefixed names, `module.N` line markers) is dropped. **Assembler constants
+  stay**: the file does not say which names are addresses, so `PORT_CMD 0x0` is a
+  name at address 0 like a label. Put real labels first in a text map if that is
+  a problem. Values above `$FFFF` are skipped and counted in a warning.
+- `.cdb` gives lines. A line of assembly names its module, and the importer records
+  the file as `module.s`; keep the source as `module.s` beside the sidecar. A line
+  of C names the source by base name. A row covers the bytes up to the next row
+  (at most 32), so a line of C that became several instructions covers all of them.
+  When two records share an address the later wins.
+- The C record shape rests on the SDCC documentation and a hand-written sample: the
+  pinned toolchain could not compile C when this was written (`cc1` missing), so no
+  real C `.cdb` was available to check against.
+- A name is the address the Z80 sees; a bank number is not part of either file. The
+  Neo Geo's Z80 map is not the Mega Drive's, so the Mega Drive's "outside resident
+  RAM" notes do not apply.
+
+## 68000: ELF, vasm and ASM68K
+
+The ELF importer is the Mega Drive's: names from the symbol table and DWARF
+subprograms, and source lines from `.debug_line` (DWARF 2 to 5, uncompressed). A
+68000 address is 24 bits; a name or line above `$FFFFFF` is masked as on the Mega
+Drive. The listing importers are the Mega Drive's as well, so the same rules about
+flat `-Fbin` assemblies and absolute origins apply. A Neo Geo CD program runs from
+program RAM, so link it at the address the BIOS loads it to.
+
+## What the debugger shows
+
+| Page | Shows |
+|---|---|
+| CPU location and listing | The name and distance at the program counter of either CPU, on every listing row, and the name at the target of a relative branch or call |
+| Stops | The name of the instruction a rule or step stopped at |
+| Source | The lines around the current instruction, from the CPU's own table, with the instructions of each line when **Interleave disassembly** is on |
+| Break at | `file:line`, or a name. A basename works when it is unique. A line with no code binds to the next line that has some, and the breakpoint says which. It stops at every address the line's code starts at on that CPU, before the instruction runs |
+| Symbols | Search each CPU's names by name, hexadecimal address or origin file |
+| Trace, profile and logger rows | Where the board offers them, the name after each row. A byte of program RAM, system ROM or Z80 RAM is named through the CPU map that reaches it |
+
+Source rows and breakpoints belong to one CPU: a `file:line` of the Z80 program is
+not found in the 68000's table, and the other way round.
