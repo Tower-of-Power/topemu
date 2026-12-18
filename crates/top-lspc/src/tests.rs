@@ -522,3 +522,21 @@ fn restored_timer_deadline_must_be_on_the_dot_grid() {
     state.raster.expiry = u64::MAX;
     assert!(state.valid_at(3 * Grid::DOT));
 }
+
+#[test]
+fn controls_peek_leaves_the_vram_address_where_the_port_put_it() {
+    let mut chip = Lspc::new();
+    chip.port_write(0, 0x0010, 0);
+    chip.port_write(6, 0x0508, 10);
+    chip.set_shadow(true);
+    chip.select_bank(true);
+    let peek = chip.controls(10);
+    assert!(peek.shadow && peek.palette_bank && peek.substitution_disabled);
+    assert_eq!(
+        (peek.animation, peek.animation_speed, peek.animation_divider),
+        (0, 5, 0)
+    );
+    assert_eq!(peek.mode_read, chip.port_read(6, 10));
+    chip.port_write(2, 0xABCD, 100);
+    assert_eq!(&chip.vram_bytes()[0x20..0x22], &0xABCDu16.to_be_bytes());
+}

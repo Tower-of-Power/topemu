@@ -14,6 +14,7 @@ mod bus_irq;
 mod cdl;
 mod dma_fifo;
 mod kdebug;
+pub(crate) mod lspc;
 mod memory_search;
 mod mutation;
 pub(crate) mod neo;

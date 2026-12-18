@@ -140,6 +140,29 @@ impl System<NeoGeo> {
         })
     }
 
+    /// The bank of every fix map cell, row then column, from the same adapter
+    /// the renderer asks. `out` is filled up to 40 by 32 cells. A peek.
+    pub fn neogeo_debug_fix_banks(&self, out: &mut [u8]) {
+        let sys = &self.machine.sys;
+        let fetch = memory::fetch(&sys.config, &sys.controls);
+        let vram = sys.memory.video.vram_bytes();
+        let word = |index: usize| {
+            vram.get(index * 2..index * 2 + 2)
+                .map_or(0xffff, |pair| u16::from_be_bytes([pair[0], pair[1]]))
+        };
+        for (index, slot) in out.iter_mut().enumerate().take(40 * 32) {
+            let row = index / 40;
+            let column = index % 40;
+            *slot = fetch.fix_bank(&word, column, row);
+        }
+    }
+
+    /// Latches and the beam at this cut, without strobing a port.
+    #[must_use]
+    pub fn neogeo_lspc_controls(&self) -> super::LspcControls {
+        self.machine.sys.memory.video.controls(self.cut().edge)
+    }
+
     /// The bank the renderer gives the fix map cell at `column` and `row` in the
     /// VRAM as it stands now.
     #[must_use]

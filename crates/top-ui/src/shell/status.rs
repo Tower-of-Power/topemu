@@ -112,13 +112,13 @@ impl DiscKind {
         !matches!(self, Self::MegaCd | Self::X32Cd { .. })
     }
 
-    pub(super) const fn debugger_notice(self) -> &'static str {
+    pub(super) const fn debugger_notice(self) -> Option<&'static str> {
         match self {
-            Self::MegaCd => "Rewind, run-ahead and debugger unavailable.",
-            Self::X32Cd { exact: true } => "Rewind and run-ahead unavailable.",
-            Self::X32Cd { exact: false } => "The 32X CD debugger requires Exact.",
-            Self::MegaLd => "Mega LD debugger unavailable.",
-            Self::NeoGeoCd => "Neo Geo CD debugger unavailable.",
+            Self::MegaCd => Some("Rewind, run-ahead and debugger unavailable."),
+            Self::X32Cd { exact: true } => Some("Rewind and run-ahead unavailable."),
+            Self::X32Cd { exact: false } => Some("The 32X CD debugger requires Exact."),
+            Self::MegaLd => Some("Mega LD debugger unavailable."),
+            Self::NeoGeoCd => None,
         }
     }
 }

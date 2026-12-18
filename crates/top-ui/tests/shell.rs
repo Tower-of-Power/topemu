@@ -2450,6 +2450,29 @@ fn debug_menu_opens_only_the_32xcd_disc_debugger() {
 }
 
 #[test]
+fn debug_menu_opens_the_neo_geo_cd_debugger() {
+    use top_ui::shell::{DiscKind, DiscReading};
+
+    let disc = DiscReading {
+        kind: DiscKind::NeoGeoCd,
+        video_fault: false,
+        tray: None,
+        titles: vec!["Disc".into()],
+        short: "Disc".into(),
+        detail: "Disc".into(),
+    };
+    let mut script = UiScript::default();
+    let mut model = running(&EMPTY);
+    model.status.cd = Some(&disc);
+    let closed = script.frame(model, []);
+    script.frame(model, [closed.click("Debug")]);
+    let menu = script.frame(model, []);
+    assert!(!menu.node(Role::MenuItem, "Open debugger").1.is_disabled());
+    let clicked = script.frame(model, [menu.click("Open debugger")]);
+    assert_eq!(clicked.output.commands, [ShellCommand::OpenDebugger]);
+}
+
+#[test]
 fn debug_menu_opens_each_vdp_viewer_by_name() {
     use top_ui::{
         debugger::ViewRequest,

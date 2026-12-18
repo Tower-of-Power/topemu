@@ -12,6 +12,7 @@ mod a2600;
 mod a2600_events;
 mod a2600_render;
 mod audio;
+mod lspc;
 mod memory_search;
 mod neo_bus;
 mod neo_events;
@@ -21,6 +22,7 @@ pub use a2600::*;
 pub use a2600_events::*;
 pub use a2600_render::*;
 pub use audio::*;
+pub use lspc::*;
 pub use memory_search::*;
 pub use neo_bus::*;
 pub use neo_events::*;
@@ -1728,6 +1730,25 @@ pub trait Probe {
     /// `Unavailable` when the capture is disabled.
     fn clear_neo_events(&mut self) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
+    }
+    /// Whether this probe has an LSPC the viewer can read. This does not copy VRAM.
+    fn lspc_supported(&self) -> bool {
+        false
+    }
+    /// Owned LSPC snapshot. `None` when the probe has no LSPC or debugger
+    /// access is refused. The copy is taken only while the viewer is open.
+    fn lspc(&self) -> Option<LspcView> {
+        None
+    }
+    /// One sprite tile, `[row][column]` of 4-bit pens, through the board's fetch
+    /// adapter. `None` when the tile is outside the store or the probe has no LSPC.
+    fn lspc_sprite_tile(&self, _tile: u32) -> Option<[[u8; 16]; 16]> {
+        None
+    }
+    /// One fix tile, `[row][column]` of 4-bit pens, through the board's fetch
+    /// adapter. `bank` is the cell's bank; a board without banking ignores it.
+    fn lspc_fix_tile(&self, _tile: u16, _bank: u8) -> Option<[[u8; 8]; 8]> {
+        None
     }
     /// Whether this probe supports the Atari 2600 event viewer and whether
     /// capture is enabled.
