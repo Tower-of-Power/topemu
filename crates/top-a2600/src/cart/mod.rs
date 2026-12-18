@@ -964,7 +964,7 @@ use alloc::collections::VecDeque;
 use top_6502::Proposal;
 
 pub use tier1::{ArmDebug, ArmExit, Mapper};
-pub(super) use tier1::{Geometry, Latches};
+pub use tier1::{Geometry, Latches};
 pub use top_cart::{A2600MapperError as MapperError, A2600Scheme as Scheme};
 
 /// A mapped bank and its CPU-visible window, or a separately selected RAM bank.
