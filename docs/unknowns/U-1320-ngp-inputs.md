@@ -37,8 +37,9 @@ See also [U-1329](U-1329-ngp-power-panel-input-lines.md).
 The research note is
 [ngp-dreamcast-link.md](../research/ngp-dreamcast-link.md). The cable is a peer
 on this port. The implementation follow-up is
-[#1194](https://github.com/Tower-of-Power/topemu/issues/1194). U-1356..U-1359
-were already filed, so the open electrical questions stay here.
+[#1194](https://github.com/Tower-of-Power/topemu/issues/1194). U-1356 is the
+stock-BIOS boot-audio unknown. U-1357..U-1359 stay reserved and have no
+files, so the Dreamcast questions stay on this serial entry.
 
 **Added questions.** What voltage and polarity does the handheld plug present,
 and do the line drivers in the mid-cable box invert, buffer or translate?
@@ -46,7 +47,10 @@ What is the pinout at both ends? What does `$B1.2` read with no cable, with
 this cable and the Dreamcast off, and with the Dreamcast on? Do retail
 Dreamcast menus use CTS/RTS? Which clock gear does each paired title hold
 while it transfers, given SNK's statement that the serial speed follows the
-gear? Can a monochrome console complete any of these menus?
+gear? Can a monochrome console complete any of these menus? What are the
+byte layouts of the pairs that have no public capture, and which bytes
+inside the two captured fighter uploads are still hypotheses? Which
+*King of Fighters '99: Evolution* SKUs contain the link menu?
 
 **What the references say.** SNK's serial manual (rel 1.0, 1998-12-09) specifies
 19,200 bit/s, 8N1 and CTS/RTS, and says the speed depends on the clock gear

@@ -10,7 +10,7 @@
 
 The handheld end is the serial port the board already has. SNK's 1998 serial manual defines that port as 19,200 bit/s, 8 data bits, no parity, one stop bit, with CTS and RTS handshake, reached through the BIOS communication calls. A 2004 hardware write-up that opened a retail Dreamcast lead found line drivers in the mid-cable box and used that lead's Dreamcast plug as the console's 3.3 V serial connector. Game manuals and later catalogs describe short data uploads between paired titles, not a second machine inside the Pocket. TopEmu should expose SIO0 TX, RX, RTS and CTS, plus the existing link-sense bit, as one ordered peer on emulated time. The guest owns the bytes. A Dreamcast composition, a Maple bus and per-title unlock parsers stay out of `top-core`.
 
-[#1194](https://github.com/Tower-of-Power/topemu/issues/1194) is the implementation sub-issue of #350. It is blocked by this ticket and by [#310](https://github.com/Tower-of-Power/topemu/issues/310), because the two-console cable uses the same pins. Open electrical questions are recorded on [U-1320](../unknowns/U-1320-ngp-inputs.md). The numbers U-1356..U-1359, originally reserved for link cables, were already filed, so this note extends U-1320.
+[#1194](https://github.com/Tower-of-Power/topemu/issues/1194) is the implementation sub-issue of #350. It is blocked by this ticket and by [#310](https://github.com/Tower-of-Power/topemu/issues/310), because the two-console cable uses the same pins. Open questions are recorded on [U-1320](../unknowns/U-1320-ngp-inputs.md), the serial-port unknown. U-1356 is already the stock-BIOS boot-audio entry. U-1357..U-1359 stay reserved for link cables and have no files. This note does not take one of those numbers.
 
 Confidence on each claim below is `official`, `consensus`, `single-source` or `unknown`, as in the clean-room policy. Nothing in this pass was measured on a Pocket or a Dreamcast by us, so `hw-measured` is not used.
 
@@ -116,7 +116,7 @@ The same pins serve [#310](https://github.com/Tower-of-Power/topemu/issues/310).
 
 ## Open questions
 
-All of these extend [U-1320](../unknowns/U-1320-ngp-inputs.md). The range U-1300..U-1359 is full.
+All of these extend [U-1320](../unknowns/U-1320-ngp-inputs.md). The link-cable block U-1356..U-1359 is reserved, and U-1356 is already occupied by boot audio, so these questions stay on the serial unknown.
 
 - Handheld-side voltage, and whether the mid-cable drivers invert, buffer or translate levels.
 - Pinout and wire colors at both plugs.

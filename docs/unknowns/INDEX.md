@@ -24,7 +24,7 @@ U-0920 through U-0924 cover the [M14 music editor](../adr/0018-music-editor.md).
 
 U-1100..U-1199 are reserved for M-NES.
 
-U-1300..U-1359 are reserved for M-NGP (Neo Geo Pocket / Pocket Color, epic 350, 2026-12-17): TLCS-900/H CPU U-1300..1311, TMP95C061 peripherals U-1312..1323, system U-1324..1335, K1GE/K2GE U-1336..1345, sound U-1346..1351, cartridge flash U-1352..1355, link cable U-1356..1359. The link-cable numbers were already filed by later Pocket work, so the Dreamcast cable (#311, 2026-12-18) extends U-1320.
+U-1300..U-1359 are reserved for M-NGP (Neo Geo Pocket / Pocket Color, epic 350, 2026-12-17): TLCS-900/H CPU U-1300..1311, TMP95C061 peripherals U-1312..1323, system U-1324..1335, K1GE/K2GE U-1336..1345, sound U-1346..1351, cartridge flash U-1352..1355, link cable U-1356..1359. U-1356 was filed for stock BIOS boot audio. U-1357..U-1359 have no files and stay reserved. The Dreamcast cable (#311, 2026-12-18) extends U-1320 and does not take a new number. Some numbers inside the reservation, including U-1308..U-1311 and U-1323, also have no files.
 
 U-1400..U-1459 are reserved for M-A26, the Atari 2600 (epic #317): 6502/6507 U-1400..U-1409, TIA U-1410..U-1429, RIOT U-1430..U-1434, cartridges U-1435..U-1449 and U-1459, controllers and TV standards U-1450..U-1458.
 
