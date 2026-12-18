@@ -137,6 +137,16 @@
 //!     the end state. Confidence: two boards, one BIOS version per board; the
 //!     block compare was seen on every BIOS image of the maintainer's pool.
 //!
+//! 11. **Graphics fetch comparison (I-NG-LSPC2, #877).** The oracle pins the
+//!     SHA-256 of the S and C regions it held. A test rebuilds both from the
+//!     fixture's own formulas (`testroms/neogeo/mkregions.py`), requires the two
+//!     hashes to equal the oracle's, and then reads every tile through the
+//!     cartridge fetch adapter. The expected pens come from a decode written
+//!     from the specification tables (LSPC §3 and §9.3) in the test, never from
+//!     the adapter. The oracle records no pixels, so what the comparison proves is
+//!     that the adapter reads the bytes MAME held, in the documented order and
+//!     with the documented mirror. Confidence: one fixture, bytes and order only.
+//!
 //! # Known unknowns
 //!
 //! - U-2415: fixture register assumptions; narrowed, the palette and LSPC writes
@@ -508,5 +518,115 @@ fn private_dumps_match_the_manifest_when_present() {
             "{}",
             path.display()
         );
+    }
+}
+
+/// The S region of the synthetic cartridge: tile 0 blank, tile 1 solid pen 1,
+/// the rest a position-dependent pattern. The formula is the one in
+/// `testroms/neogeo/mkregions.py`.
+fn synthetic_s() -> Vec<u8> {
+    let mut rom = vec![0u8; 32 * 1024];
+    for tile in 1..rom.len() / 32 {
+        for i in 0..32 {
+            rom[tile * 32 + i] = if tile == 1 {
+                0x11
+            } else {
+                u8::try_from((tile * 5 + i * 3) & 0xff).unwrap()
+            };
+        }
+    }
+    rom
+}
+
+/// The C region of the synthetic cartridge, the layout-agnostic pattern.
+fn synthetic_c() -> Vec<u8> {
+    (0..128 * 1024usize)
+        .map(|i| u8::try_from((i * 11 + 3) & 0xff).unwrap())
+        .collect()
+}
+
+/// A fix pen decoded from LSPC §3: the four pairs of a tile row come from
+/// offsets `$10+r`, `$18+r`, `$00+r` and `$08+r`, low nibble first.
+fn reference_fix_pen(s: &[u8], tile: usize, row: usize, col: usize) -> u16 {
+    let base = [0x10, 0x18, 0x00, 0x08][col / 2];
+    let byte = s[(tile * 32 + base + row) % s.len()];
+    u16::from(if col.is_multiple_of(2) {
+        byte & 15
+    } else {
+        byte >> 4
+    })
+}
+
+/// A sprite pen decoded from the §9.3 table: the right half (pixels 8 to 15)
+/// is the first 64 bytes of the tile and the left half the second 64, four
+/// bytes per row feed pen bits 0, 2, 1 and 3 in that order, bit 0 of a byte is
+/// the left-most pixel of its half.
+fn reference_sprite_pen(c: &[u8], tile: usize, row: usize, col: usize) -> u16 {
+    let half = if col >= 8 { 0 } else { 0x40 };
+    let at = (tile * 128 + half + row * 4) % c.len();
+    let pen_bit_of_byte = [0, 2, 1, 3];
+    let mut pen = 0;
+    for (k, &bit) in pen_bit_of_byte.iter().enumerate() {
+        pen |= u16::from((c[at + k] >> (col % 8)) & 1) << bit;
+    }
+    pen
+}
+
+#[test]
+fn the_fetch_adapter_reads_the_regions_the_oracle_held() {
+    use top_core::neogeo::{Fetch, FixBank, fetch::CartridgeFetch};
+    let (s, c) = (synthetic_s(), synthetic_c());
+    // The bytes below are the bytes MAME held, on every synthetic run.
+    let lines = manifest();
+    let runs = runs_with_regions(&lines);
+    for run in runs.iter().filter(|r| r.starts_with("synthetic-")) {
+        for (name, bytes) in [("S", &s), ("C", &c)] {
+            let line = lines
+                .iter()
+                .find(|l| l.kind == "region" && l.words[0] == *run && l.words[1] == name)
+                .unwrap();
+            assert_eq!(line.fields["sha256"], sha256_hex(bytes), "{run} {name}");
+            assert_eq!(
+                line.fields["length"],
+                bytes.len().to_string(),
+                "{run} {name}"
+            );
+        }
+    }
+    let fetch = CartridgeFetch {
+        sprites: &c,
+        fix: &s,
+        zoom: &[],
+        banking: FixBank::None,
+    };
+    // Every fix tile, and the mirror of the 32 KiB source past 1,024 tiles.
+    for tile in 0..2048usize {
+        for row in 0..8 {
+            for col in 0..8 {
+                assert_eq!(
+                    fetch.fix_pen(u16::try_from(tile).unwrap(), 0, row, col),
+                    reference_fix_pen(&s, tile, row, col),
+                    "fix tile {tile} row {row} col {col}"
+                );
+            }
+        }
+    }
+    // Every sprite tile of the 1,024 the region holds, and the mirror of the
+    // 20-bit number past it (a power-of-two image repeats).
+    for tile in (0..1024usize).chain([1024, 1025, 0x1_0000, 0xf_ffff]) {
+        for row in 0..16 {
+            for col in 0..16 {
+                assert_eq!(
+                    fetch.sprite_pen(u32::try_from(tile).unwrap(), row, col),
+                    reference_sprite_pen(&c, tile % 1024, row, col),
+                    "sprite tile {tile} row {row} col {col}"
+                );
+            }
+        }
+    }
+    // The fixture's own description of S: tile 0 blank, tile 1 solid pen 1.
+    for (row, col) in (0..8).flat_map(|row| (0..8).map(move |col| (row, col))) {
+        assert_eq!(fetch.fix_pen(0, 0, row, col), 0);
+        assert_eq!(fetch.fix_pen(1, 0, row, col), 1);
     }
 }

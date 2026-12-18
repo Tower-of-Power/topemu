@@ -141,6 +141,22 @@ pub const MIB: usize = 0x10_0000;
 /// Cartridge region count of the prepared image that this module reads.
 pub const REGIONS: usize = 6;
 
+/// The fix bank type of a recipe (S-NG-AV LSPC §9.4, S-NG-PROT recipe table).
+///
+/// It is a parameter the recipe hands to the LSPC fetch adapter, not a device:
+/// the cartridge chip that adds the bank bits is not modelled as state. It has
+/// a visible effect only when S is larger than 128 KiB.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum FixBank {
+    /// The plain map. Larger S data is not banked.
+    #[default]
+    None,
+    /// One bank per map row, from the marker words at VRAM `$7500` and `$7580`.
+    PerLine,
+    /// One bank per map cell, from the packed words at VRAM `$7500` to `$75DF`.
+    PerTile,
+}
+
 /// The six normalized regions of one cartridge, in guest order (S-NG-CART
 /// layout part 1). The core never pads a region to a power of two. A region
 /// the recipe did not declare is empty. The regions are media: they stay
@@ -159,6 +175,8 @@ pub struct Cartridge {
     pub vb: Option<Box<[u8]>>,
     /// Sprite tiles, 128 bytes per 16 by 16 tile in the cartridge plane order.
     pub c: Box<[u8]>,
+    /// The recipe's fix bank type, which the LSPC adapter receives.
+    pub fix_bank: FixBank,
 }
 
 impl Cartridge {
