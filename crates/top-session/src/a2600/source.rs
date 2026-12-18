@@ -4,8 +4,9 @@
 //! read. Display only: nothing here reaches the machine, and a program with no sidecar
 //! has no excerpt.
 //!
-//! A line cannot hold a breakpoint here (`can_break` is false), since the rule set has
-//! no source-line rule; a source step (`StepUnit::Source`) is how a line is stepped.
+//! A line that produced code can hold a breakpoint (`can_break`): a source-line rule
+//! breaks at every address the line produced, in its own bank
+//! ([`crate::debug::a2600`]). A source step (`StepUnit::Source`) steps by line.
 
 use alloc::{format, string::String, vec::Vec};
 use top_host_api::{ListingLine, Probe, SourceRow, SourceView};
@@ -51,7 +52,7 @@ pub(super) fn view(
                 let mut row = SourceRow {
                     line,
                     text: display_text(text),
-                    can_break: false,
+                    can_break: !places.is_empty(),
                     listing: Vec::new(),
                     listing_truncated: false,
                 };
