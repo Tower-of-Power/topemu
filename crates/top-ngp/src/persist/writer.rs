@@ -360,7 +360,11 @@ impl Writer {
         self.fence.abrupt(now)
     }
 
-    fn newest(&self) -> Option<&Capture> {
+    /// The newest image the writer holds: queued, in flight or durable. A
+    /// restore compares its own cut against it to tell a rollback inside the
+    /// confirmed timeline from a divergent one.
+    #[must_use]
+    pub fn newest(&self) -> Option<&Capture> {
         self.queued
             .as_ref()
             .map(|q| &q.capture)

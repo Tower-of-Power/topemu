@@ -495,6 +495,7 @@ mod board;
 mod debugger;
 mod inspect;
 mod mutation;
+mod session;
 mod shutdown;
 mod sound;
 mod state;
@@ -502,6 +503,7 @@ mod video;
 pub use inspect::{
     Busy, ChipView, CommandPhase, FlashBlock, FlashChip, RtcView, SoundSnapshot, VideoView,
 };
+pub use session::{PAIR_TICKS, VIDEO_HEIGHT, VIDEO_WIDTH};
 pub use shutdown::Shutdown;
 pub use video::Frame;
 #[cfg(test)]
