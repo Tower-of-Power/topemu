@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! MD journal viewer. Positions are elapsed master ticks from observed line anchors.
-use egui::{Color32, Pos2, Rect, RichText, Ui};
+use crate::line_map::{LineMap, Mark};
+use egui::{Color32, RichText, Ui};
 use std::sync::Arc;
 use top_host_api::{
     Probe, Rule, RuleAction, RuleOptions, RuleSelector, RuleTrigger, SourceId,
@@ -225,32 +226,6 @@ impl Map {
             previous = Some(anchor);
         }
         Some(map)
-    }
-    #[allow(clippy::cast_precision_loss)]
-    fn point(&self, rect: Rect, row: &ObservationRecord) -> Option<Pos2> {
-        let (line, tick) = position(row)?;
-        Some(egui::pos2(
-            rect.left() + rect.width() * (tick as f32 / self.ticks as f32),
-            rect.top()
-                + rect.height() * ((line - self.first) as f32 + 0.5)
-                    / ((self.last - self.first) as f32 + 1.),
-        ))
-    }
-    fn hit(
-        &self,
-        rect: Rect,
-        pointer: Pos2,
-        rows: &[ObservationRecord],
-        matches: &[usize],
-    ) -> Option<usize> {
-        matches
-            .iter()
-            .filter_map(|&i| {
-                let d = self.point(rect, &rows[i])?.distance_sq(pointer);
-                (d <= 25.).then_some((i, d))
-            })
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(i, _)| i)
     }
 }
 
@@ -521,88 +496,60 @@ impl Viewer {
         rows: &[ObservationRecord],
         matches: &[usize],
     ) -> Option<usize> {
-        let (rect, response) =
-            ui.allocate_exact_size(egui::vec2(ui.available_width(), 166.), egui::Sense::click());
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "Field map"));
-        let painter = ui.painter();
-        painter.rect_filled(rect, 4., Color32::from_rgb(21, 27, 34));
-        let plot = Rect::from_min_max(
-            rect.min + egui::vec2(46., 9.),
-            rect.max - egui::vec2(22., 22.),
-        );
-        let ink = Color32::from_gray(174);
-        let font = egui::FontId::monospace(10.);
-        for (fraction, label) in [(0., 0), (0.5, map.ticks / 2), (1., map.ticks)] {
-            let at = egui::pos2(egui::lerp(plot.x_range(), fraction), plot.bottom() + 4.);
-            painter.text(
-                at,
-                egui::Align2::CENTER_TOP,
-                label.to_string(),
-                font.clone(),
-                ink,
-            );
-        }
-        for r in [
-            rows.iter().find(|r| position(r).is_some()),
-            rows.iter().rev().find(|r| position(r).is_some()),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            if let Some(point) = map.point(plot, r)
-                && let Some(anchor) = r.context.anchor
-            {
-                painter.text(
-                    egui::pos2(plot.left() - 6., point.y),
-                    egui::Align2::RIGHT_CENTER,
-                    anchor.position.v.to_string(),
-                    font.clone(),
-                    ink,
-                );
-            }
-        }
-        for fraction in [0.25, 0.5, 0.75] {
-            let x = egui::lerp(plot.x_range(), fraction);
-            painter.vline(x, plot.y_range(), (1., Color32::from_gray(52)));
-        }
-        let mut selected_point = None;
+        let mut marks = Vec::new();
+        let mut shown = Vec::new();
         for &i in matches {
             let r = &rows[i];
-            if let Some(pt) = map.point(plot, r) {
-                painter.circle_filled(pt, 1.8, CATEGORIES[category(r.kind)].1);
-                if self.selected.as_ref().is_some_and(|(id, _)| {
+            let Some((line, x)) = position(r) else {
+                continue;
+            };
+            marks.push(Mark {
+                line,
+                x,
+                color: CATEGORIES[category(r.kind)].1,
+                selected: self.selected.as_ref().is_some_and(|(id, _)| {
                     self.generation
                         .is_some_and(|(session, epoch, _)| *id == r.event_id(session, epoch))
-                }) {
-                    selected_point = Some(pt);
-                }
-            }
+                }),
+            });
+            shown.push(i);
         }
-        if let Some(pt) = selected_point {
-            painter.circle_stroke(pt, 5.5, (2., ui.visuals().strong_text_color()));
-        }
-        let hit = response
-            .hover_pos()
-            .and_then(|pt| map.hit(plot, pt, rows, matches));
-        let clicked = response.clicked();
-        if let Some(i) = hit {
-            response.on_hover_ui(|ui| description(ui, &rows[i]));
-        }
+        let label = |r: Option<&ObservationRecord>| {
+            let r = r?;
+            Some((position(r)?.0, r.context.anchor?.position.v.to_string()))
+        };
         let fast = rows.iter().any(|r| {
             r.context
                 .anchor
                 .is_some_and(|a| a.position.mode[2] & 0x81 == 0x80)
         });
-        ui.small(format!(
-            "Line ↓   ·   Master ticks →   ·   Anchors {}–{}{}",
-            map.first,
-            map.last,
-            if fast {
-                "   ·   Fast H32 unprojected"
-            } else {
-                ""
-            }
-        ));
+        let plot = LineMap {
+            name: "Field map",
+            first: map.first,
+            last: map.last,
+            width: map.ticks,
+            marks: &marks,
+            line_labels: [
+                label(rows.iter().find(|r| position(r).is_some())),
+                label(rows.iter().rev().find(|r| position(r).is_some())),
+            ],
+            footer: format!(
+                "Line ↓   ·   Master ticks →   ·   Anchors {}–{}{}",
+                map.first,
+                map.last,
+                if fast {
+                    "   ·   Fast H32 unprojected"
+                } else {
+                    ""
+                }
+            ),
+        }
+        .show(ui);
+        let hit = plot.hit.map(|k| shown[k]);
+        let clicked = plot.clicked;
+        if let Some(i) = hit {
+            plot.response.on_hover_ui(|ui| description(ui, &rows[i]));
+        }
         hit.filter(|_| clicked)
     }
 
