@@ -11,7 +11,10 @@
 //!   modulo the 13-bit bus, so `$F123` and `$1123` are the same location.
 //!   A read or write rule sees every bus cycle that is not an opcode fetch:
 //!   operand fetches, the dummy reads of indexed and stack instructions and both
-//!   writes of a read-modify-write instruction are real bus traffic.
+//!   writes of a read-modify-write instruction are real bus traffic. A
+//!   source-line rule (`SourceLine`) breaks at every address its line produced
+//!   in the program's sidecars (`top_probe::a2600`), and only where that
+//!   address's bank is the one mapped when the instruction is about to run.
 //! - **Steps**: instruction, over (a `JSR` runs to its return address with the
 //!   original stack pointer), out (the next instruction after a return that
 //!   leaves the stack above where the step began), run to an address, line,
@@ -61,7 +64,7 @@ use top_host_api::{
     RuleSelector, RuleStatus, RuleTrigger, SourceId, StepUnit, StopDetail, Time,
 };
 use top_probe::{
-    a2600::{A2600Symbols, image_offset},
+    a2600::{A2600Symbols, Place, image_offset},
     mos6502::{self, Flow as Transfer},
 };
 
@@ -157,6 +160,10 @@ pub(crate) struct Step {
 #[derive(Default)]
 pub(crate) struct A2600SharedObserver {
     pub(crate) rules: BTreeMap<RuleId, Rule>,
+    /// The places of each source-line rule, which `rules` holds with the line the
+    /// rule is bound to. Matched by bus address here, and by bank at the stop,
+    /// where the mapping is known.
+    pub(crate) sources: BTreeMap<RuleId, Vec<Place>>,
     pub(crate) step: Option<Step>,
     /// Conditional rules that disabled themselves (once, or an unavailable
     /// operand). They no longer stop the run.
@@ -288,6 +295,15 @@ impl Observer for A2600SharedObserver {
                     }
                     if let Some(reason) = instruction_hit(&rule.selector, pc) {
                         matches.push(RuleMatch { rule_id, reason });
+                    } else if let Some(places) = self.sources.get(&rule_id)
+                        && places
+                            .iter()
+                            .any(|place| u32::from(place.address) == mirror(pc))
+                    {
+                        matches.push(RuleMatch {
+                            rule_id,
+                            reason: StopDetail::Instruction { pc },
+                        });
                     }
                 }
                 if let Some(step) = self.step {
@@ -712,6 +728,7 @@ impl A2600Debugger {
         self.exec.obs.writes = None;
         self.observed_until = None;
         self.exec.obs.rules.clear();
+        self.exec.obs.sources.clear();
         self.conditional.clear();
         self.exec.obs.muted.clear();
         self.exec.invalidate_history();
@@ -750,6 +767,7 @@ impl A2600Debugger {
 
     pub(crate) fn drop_rule(&mut self, id: RuleId) -> bool {
         let known = self.exec.obs.rules.remove(&id).is_some();
+        self.exec.obs.sources.remove(&id);
         self.exec.obs.muted.remove(&id);
         self.conditional.remove(&id);
         self.exec.invalidate_rule::<StopDetail>(id);
@@ -764,12 +782,77 @@ impl A2600Debugger {
         self.hits.iter().copied().collect()
     }
 
+    /// Admit a source-line rule: bind it to the first line at or after the requested
+    /// one that has code, and keep the places of that line, bank-qualified. The
+    /// rule that stands for the same places is the same rule.
+    fn install_source(
+        &mut self,
+        mut rule: Rule,
+        old: Option<RuleId>,
+    ) -> Result<RuleId, DebugError> {
+        let source = rule.source;
+        let RuleSelector::SourceLine {
+            file,
+            line,
+            bound_line,
+        } = &mut rule.selector
+        else {
+            return Err(DebugError::Unsupported);
+        };
+        if source != M6507 || *line == 0 {
+            return Err(DebugError::InvalidTarget);
+        }
+        let table = self.symbols.source();
+        let path = table.resolve_file(file).ok_or(DebugError::InvalidTarget)?;
+        let (actual, places) = table
+            .code_at_or_after(path, *line)
+            .ok_or(DebugError::InvalidTarget)?;
+        let places = places.to_vec();
+        *file = path.into();
+        *bound_line = Some(actual);
+        if old.is_some_and(|id| !self.has_rule(id)) {
+            return Err(DebugError::UnknownRule);
+        }
+        let same = self
+            .exec
+            .obs
+            .sources
+            .iter()
+            .find(|&(id, prior)| Some(*id) != old && *prior == places)
+            .map(|(&id, _)| id);
+        if let Some(id) = same {
+            return if old.is_none() {
+                Ok(id)
+            } else {
+                Err(DebugError::InvalidTarget)
+            };
+        }
+        let id = self.allocate()?;
+        if let Some(old) = old {
+            self.drop_rule(old);
+        }
+        self.exec.obs.sources.insert(id, places);
+        self.exec.obs.rules.insert(id, rule);
+        Ok(id)
+    }
+
+    /// Withdraw every source-line rule: the lines they were bound to are gone.
+    pub(crate) fn drop_source_rules(&mut self) {
+        let ids: Vec<RuleId> = self.exec.obs.sources.keys().copied().collect();
+        for id in ids {
+            self.drop_rule(id);
+        }
+    }
+
     /// Admit a rule, replacing `old` when given.
     pub(crate) fn install(
         &mut self,
         rule: Rule,
         old: Option<RuleId>,
     ) -> Result<RuleId, DebugError> {
+        if matches!(rule.selector, RuleSelector::SourceLine { .. }) {
+            return self.install_source(rule, old);
+        }
         let mut spec = None;
         let valid = match &rule.selector {
             RuleSelector::Instruction { pc } => rule.source == M6507 && *pc <= 0xffff,
@@ -1017,6 +1100,15 @@ impl A2600Debugger {
                     continue;
                 }
                 self.cancel_step();
+            } else if self.exec.obs.sources.contains_key(&hit.rule_id) {
+                let StopDetail::Instruction { pc } = hit.reason else {
+                    continue;
+                };
+                // The bus address matched in the observer. Whether the bank the
+                // line's code is in is the one mapped is known here.
+                if !self.source_mapped(system, hit.rule_id, pc) {
+                    continue;
+                }
             } else if self.conditional.contains_key(&hit.rule_id) {
                 let StopDetail::Instruction { pc } = hit.reason else {
                     continue;
@@ -1031,6 +1123,20 @@ impl A2600Debugger {
             }
             stops.push(stop);
         }
+    }
+
+    /// Whether a place of the source-line rule `id` is at `pc` in the current
+    /// mapping: a place with no bank is wherever its bus address is, one with a
+    /// bank only while that bank's byte is the one a fetch there reaches.
+    fn source_mapped(&self, system: &System<A2600>, id: RuleId, pc: u32) -> bool {
+        let Some(places) = self.exec.obs.sources.get(&id) else {
+            return false;
+        };
+        let image = rom_image(system, pc);
+        places.iter().any(|place| {
+            u32::from(place.address) == mirror(pc)
+                && place.image.is_none_or(|wanted| image == Some(wanted))
+        })
     }
 
     /// Evaluate a conditional rule at its stop, count the match and say whether the

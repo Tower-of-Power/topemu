@@ -166,13 +166,16 @@ pub struct BeamPosition {
 }
 
 impl StepUnit {
-    /// MD navigation commands share the pause and field-limit policy.
+    /// Navigation commands share the pause and field-limit policy. A source step
+    /// is one where the machine has source lines (Atari 2600): it runs through
+    /// code that may take many fields, as a step over does.
     #[must_use]
     pub const fn navigation_cpu(self) -> Option<SourceId> {
         match self {
-            Self::Over { master } | Self::Out { master } | Self::RunTo { master, .. } => {
-                Some(master)
-            }
+            Self::Over { master }
+            | Self::Out { master }
+            | Self::RunTo { master, .. }
+            | Self::Source { master } => Some(master),
             _ => None,
         }
     }
