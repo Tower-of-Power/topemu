@@ -176,7 +176,7 @@ launch that adds one reads the files and calls `import`.
 
 | Page | Shows |
 |---|---|
-| CPU location and listing | The name and distance at the program counter of either CPU, and the name at the target of a jump, branch or call with a fixed target. A target held in a register or in memory is not named. |
+| CPU location and listing | The name and distance at the program counter of either CPU, and the name at the target of a TLCS-900/H jump, branch or call with a fixed target, or of a Z80 relative jump (`JR`, `DJNZ`). A target held in a register or in memory, and the target of an absolute Z80 `JP` or `CALL`, is not named. |
 | Instruction trace | The name and distance after each row, from the map of the CPU that ran it. |
 | Profiler | The name of each function entry and of each hot address. |
 | Code and data logger | The name at the first byte of each row. A row of the cartridge, the BIOS, the work RAM or the shared RAM is named through its main-CPU address, never through the Z80's map. |

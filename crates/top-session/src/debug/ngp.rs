@@ -2247,8 +2247,16 @@ mod tests {
         assert_eq!(at[0].label, Some(name("tick", 0)));
         // The same address on the main CPU is another map's business.
         assert_eq!(session.symbol_at(TLCS900H, 0x0012, None), None);
-        let call = NgpDebugSession::sound_branch_target(0, &[0xc3, 0x10, 0x00]);
-        assert_eq!(call, Some(0x10));
+        // `JR $+10h` at 0000h reaches 0010h. The Z80 listing decoder reports relative
+        // targets only, so an absolute `JP` has none (as on the Mega Drive's Z80).
+        assert_eq!(
+            NgpDebugSession::sound_branch_target(0, &[0x18, 0x0e]),
+            Some(0x10)
+        );
+        assert_eq!(
+            NgpDebugSession::sound_branch_target(0, &[0xc3, 0x10, 0x00]),
+            None
+        );
         assert_eq!(session.name_at(NameCpu::Z80, 0x10), Some(name("tick", 0)));
     }
 

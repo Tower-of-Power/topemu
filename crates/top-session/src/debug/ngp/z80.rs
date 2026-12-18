@@ -493,7 +493,8 @@ impl NgpDebugSession {
         (bytes, text)
     }
 
-    /// The static target of the jump, branch or call at `pc`, when `bytes` hold a whole one.
+    /// The target of the relative jump at `pc`, when `bytes` hold a whole one. The listing
+    /// decoder reports relative targets only, so an absolute `JP` or `CALL` has none.
     pub(super) fn sound_branch_target(pc: u16, bytes: &[u8]) -> Option<u32> {
         listing::decode(Cpu::Z80, u32::from(pc), bytes)?
             .relative_target
