@@ -3,10 +3,10 @@
 //! ELF cartridges (issue #1146 specifies it; issue #1147 implements it; the cartridge that
 //! drives it is #425 and is specified in `crates/top-a2600/src/cart/elf.rs`).
 //!
-//! **Spec only.** The crate is a stub that holds this header and nothing else. The author of
-//! this header must not implement the core. The implementer (#1147) works from this header, the
-//! two Arm manuals listed in the references, the cartridge header and the tests, and opens no
-//! emulator's source.
+//! **Status.** Implemented by #1147 from this header, the two Arm manuals listed in the
+//! references, the cartridge header and tests; no emulator's source was opened. Tiers T0 and
+//! T1 are in; T2 (DSP) and T3 (FPU) are not and stop with `Undefined`. The implementation
+//! notes below record every place where the header left a choice.
 //!
 //! # Used in
 //!
@@ -294,9 +294,11 @@
 //!   same operation, `ROR`/`LSL` carry against a bit-by-bit model, `REV*`/`SXT*` against shifts.
 //! - **Differential run against `top-arm`.** For the `T0` ALU, load/store, push/pop and
 //!   conditional-branch instructions whose semantics coincide with `ARMv4T` Thumb, drive the same
-//!   operands through both cores and compare results and flags. `top-arm` is a **dev-dependency
-//!   only** (the architecture lint ignores dev dependencies). Its `SingleStepTests` vectors
-//!   (`crates/top-arm/tests/vectors.rs`) may be adapted for the overlap.
+//!   operands through both cores and compare results and flags. ADR-0004
+//!   section 11 counts dev dependencies, so a chip crate may not depend on `top-arm` even for
+//!   tests: the run lives in `crates/top-vectors/tests/cortexm_vs_arm_thumb.rs`, the home of
+//!   the cross-chip tests, and `top-cortexm` itself depends on `top-state` only. Its
+//!   `SingleStepTests` vectors (`crates/top-arm/tests/vectors.rs`) may be adapted for the overlap.
 //! - **Timing tests.** Short sequences with the counts of the table above (a load pair, a
 //!   `PUSH` of 4 registers, a taken and a not-taken branch, an unaligned word load) in the `M4`
 //!   profile, and 1 per instruction in `Unit`. The expected values are derived from this
@@ -314,6 +316,65 @@
 //! - **Not tested here.** Cycle accuracy against silicon (needs a cycle counter capture on a
 //!   real board, queued under U-3112 and U-3124), the DSP extension (T2) and the exception
 //!   system (not modelled).
+//!
+//! # Implementation notes (#1147)
+//!
+//! Choices the header left open, and the places where this implementation is stricter than the
+//! manual. Each is covered by a test.
+//!
+//! 1. **Working copy.** `step` executes on a copy of [`State`] and commits it only when the
+//!    instruction completes, so every stop leaves the registers, flags, IT state and cycle
+//!    counter as they were. Memory is the exception: writes the instruction already issued
+//!    stay. A blocked store of several words is therefore re-issued from its first word on
+//!    retry, with the same values. Loads read everything into temporaries before any register
+//!    changes. Register writes a bus makes through `HostContext` during a fetch are
+//!    outside this guarantee: a host call that writes R0 and then blocks on the second
+//!    halfword of a 32-bit instruction would run again on retry (the cartridge's stubs are
+//!    16-bit).
+//! 2. **Unaligned splitting.** The bus only ever sees aligned addresses. An unaligned `LDR`,
+//!    `LDRH`, `LDRSH`, `STR` or `STRH` is split into little-endian pieces (byte, halfword, byte
+//!    for a word at an odd address) and a fault reports the address of the piece.
+//! 3. **SP.** R13 is the main stack pointer: `MSR MSP` and `MRS MSP` read and write R13, `PSP`
+//!    is a separate stored value. Bits 1..0 of SP are not masked (the manual leaves them
+//!    should-be-zero-or-preserved).
+//! 4. **`MRS` of the status registers.** `APSR` and `IAPSR` return the flags and GE field;
+//!    `EAPSR` and `XPSR` return them with `T` (bit 24) set; `IPSR` returns 0; `EPSR` and
+//!    `IEPSR` return only `T`. IT bits never show through `MRS` (the debugger accessor
+//!    `Cpu::xpsr` shows them). `MSR` to `IPSR`, `EPSR` and `IEPSR` is ignored; `MSR` to the
+//!    flags honours the two mask bits (nzcvq and GE). `BASEPRI_MAX` is `Undefined`.
+//! 5. **`ADD Rd, PC`.** The register form `ADD Rdn, Rm` with `Rm` = PC reads the plain value
+//!    (instruction address + 4); only `ADR`, the literal loads and `ADDW`/`SUBW` with `Rn` = PC
+//!    align it down to a multiple of four. `MOV PC` and `ADD PC` are ordinary branches (no
+//!    interworking check, bit 0 ignored); `BX`, `BLX`, `POP`, `LDM` and `LDR` into PC check it.
+//! 6. **Unpredictable encodings.** Where the manuals say UNPREDICTABLE (SP or PC as an operand
+//!    where it is not allowed, a base register in a 32-bit register list (the 16-bit `LDM` and
+//!    `STM` follow the manual's write-back rule), `IT` inside an IT block,
+//!    a branch that is not last in an IT block, overlapping `LDRD` registers, a write-back
+//!    that overwrites its own source, and so on) the core stops with `Undefined`. The manuals
+//!    allow any behaviour there and no compiler emits them.
+//! 7. **Skipped IT slots.** An instruction whose condition fails inside an IT block is fetched
+//!    (a 32-bit one as two halfwords) and retired in one cycle, but it is not decoded further:
+//!    an undefined encoding in a skipped slot is not reported.
+//! 8. **Stops are unconditional.** `SVC`, `BKPT` and `UDF` stop the core only when they
+//!    execute; in an IT block they follow the condition like any instruction.
+//! 9. **Costs the table does not list.** `LDREX` and `STREX` (all sizes) cost 2 like a single
+//!    load or store and never pipeline; `PLD` and `PLI` and the other memory hints cost 1;
+//!    `CLREX`, `DMB` and `DSB` cost 1; `ISB` costs 1 + P; `MOV PC` and `ADD PC` cost 1 + P;
+//!    `LDRT` and `STRT` cost like `LDR` and `STR`. A single load into R0..R14 sets the pipelining
+//!    history; every other instruction, including one skipped in an IT block, clears it.
+//! 10. **Exclusives.** Any store, including the `STREX` that uses it, disarms the monitor.
+//!     `LDREX`/`STREX` need natural alignment for their size.
+//! 11. **Savestate.** [`State`] is a `Pod` value with append-only field ids. The chunk that
+//!     carries it belongs to the cartridge (#425), which adds the identity row. The pipelining
+//!     history (`last_load`) and the exclusive monitor are part of it.
+//! 12. **Interface.** `Cpu::new(Profile)`, `reset`, `registers`, `set_register` (R15 drops
+//!     bit 0), `xpsr`, `set_xpsr` (refuses a clear `T`), `cycles`, `state`, `restore`
+//!     (validates), `step` and `run` (a budget in cycles; the last instruction may overshoot).
+//!     `HostContext` reads and writes R0..R14 and reads the retired cycles during a fetch.
+//! 13. **Tiers.** `SXTAB`, `SXTAH`, `UXTAB` and `UXTAH` are in the DSP extension of the
+//!     Armv7-M manual but this header lists them under T1, so they are implemented in T1.
+//!     The other DSP encodings, the coprocessor space (FPU) and `BASEPRI_MAX` stop with
+//!     `Undefined`.
 //!
 //! # Known unknowns
 //!
@@ -343,3 +404,26 @@
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    clippy::many_single_char_names,
+    clippy::similar_names,
+    clippy::too_many_lines,
+    clippy::verbose_bit_mask,
+    reason = "register arithmetic masks and reinterprets 32-bit words on purpose; operand \
+              names follow the instruction formats and the decoder is one table per group"
+)]
+
+pub mod alu;
+mod bus;
+mod cpu;
+mod ctx;
+mod exec16;
+mod exec32;
+mod state;
+
+pub use bus::{Access, Bus, HostContext, Stop};
+pub use cpu::{Cpu, RunResult};
+pub use state::{NO_LOAD, Profile, State};

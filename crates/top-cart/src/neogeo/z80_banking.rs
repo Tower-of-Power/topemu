@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! NEO-ZMC Z80 memory controller: fixed and banked windows of the M1 ROM (S-NG-CART, part 5).
 //!
-//! This is a specification module. It holds no code yet. I-NG-CART1 implements
-//! it. It shares the cartridge overview in [`super`] and the sample buses in
+//! The specification and its implementation (I-NG-CORE1, #874): [`Z80Banks`]
+//! holds the four bank numbers. It shares the cartridge overview in [`super`] and the sample buses in
 //! [`super::pcm_buses`]. The Z80 core and the sound latch are S-NG-SYS and
 //! S-NG-AV.
 //!
@@ -138,3 +138,189 @@
 //! Provenance. The three emulators were read at the pinned revisions. No code or
 //! comment text is copied. The community wiki page on Z80 banking, which MAME's
 //! board notes and Geolith's reset comment name, was not re-read for this spec.
+
+use top_state::pod_struct;
+
+/// Bytes in the 18-bit bank space of the NEO-ZMC (quirk 3).
+pub const BANK_SPACE: usize = 0x4_0000;
+/// Z80 address of each window, in port order `$08..=$0B`.
+pub const WINDOW_BASE: [u16; 4] = [0xf000, 0xe000, 0xc000, 0x8000];
+/// Window size in bytes, in port order.
+pub const WINDOW_SIZE: [usize; 4] = [0x800, 0x1000, 0x2000, 0x4000];
+/// Usable bank bits, in port order (quirk 3).
+pub const BANK_BITS: [u32; 4] = [7, 6, 5, 4];
+
+/// The four NEO-ZMC bank numbers, in the order of the select ports
+/// `$08..=$0B` (window 0 is the 2 KiB window at `$F000`).
+///
+/// The state is the numbers, never the derived addresses (quirk 10). The
+/// reset mapping is linear (quirk 4).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Z80Banks {
+    banks: [u8; 4],
+}
+
+pod_struct!(Z80Banks { 1 => banks: [u8; 4] });
+
+impl Default for Z80Banks {
+    fn default() -> Self {
+        Self::linear()
+    }
+}
+
+impl Z80Banks {
+    /// The reset mapping: each window shows M1 at its own Z80 address.
+    #[must_use]
+    pub const fn linear() -> Self {
+        Self {
+            banks: [30, 14, 6, 2],
+        }
+    }
+
+    #[must_use]
+    pub const fn banks(self) -> [u8; 4] {
+        self.banks
+    }
+
+    /// Whether every number fits its window's bank width.
+    #[must_use]
+    pub const fn valid(self) -> bool {
+        let mut i = 0;
+        while i < 4 {
+            if self.banks[i] >= 1 << BANK_BITS[i] {
+                return false;
+            }
+            i += 1;
+        }
+        true
+    }
+
+    /// A read of I/O port `$08..=$0B` with the full 16-bit address selects the
+    /// bank from the high address byte (quirk 1). Other ports select nothing
+    /// (quirk 7). Returns whether a window changed.
+    pub fn select(&mut self, port: u16) -> bool {
+        let [high, low] = port.to_be_bytes();
+        if !(0x08..=0x0b).contains(&low) {
+            return false;
+        }
+        let window = usize::from(low - 8);
+        let bank = high & ((1u8 << BANK_BITS[window]) - 1);
+        let changed = self.banks[window] != bank;
+        self.banks[window] = bank;
+        changed
+    }
+
+    /// One byte of the cartridge M1 behind a Z80 address `$0000..=$F7FF`.
+    /// The fixed window reads M1 from offset 0 (quirk 8: the board ROM choice
+    /// is the caller's). Banked reads wrap by the M1 size as MAME does
+    /// (quirk 6). An absent M1 reads zero.
+    #[must_use]
+    pub fn read_m1(self, m1: &[u8], address: u16) -> u8 {
+        if m1.is_empty() {
+            return 0;
+        }
+        let offset = if address < 0x8000 {
+            usize::from(address)
+        } else {
+            let window = if address >= 0xf000 {
+                0
+            } else if address >= 0xe000 {
+                1
+            } else if address >= 0xc000 {
+                2
+            } else {
+                3
+            };
+            let size = WINDOW_SIZE[window];
+            let within = usize::from(address - WINDOW_BASE[window]);
+            (usize::from(self.banks[window]) * size + within) & (BANK_SPACE - 1)
+        };
+        let index = if m1.len().is_power_of_two() {
+            offset & (m1.len() - 1)
+        } else {
+            offset % m1.len()
+        };
+        m1[index]
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::cast_possible_truncation)] // Fixture bytes are patterns, not values.
+mod tests {
+    use super::*;
+    use alloc::vec::Vec;
+
+    fn m1(len: usize) -> Vec<u8> {
+        (0..len).map(|i| (i >> 8) as u8 ^ (i as u8)).collect()
+    }
+
+    #[test]
+    fn reset_mapping_is_linear_for_a_64_kib_program() {
+        let m1 = m1(0x1_0000);
+        let banks = Z80Banks::linear();
+        for address in [
+            0x0000u16, 0x7fff, 0x8000, 0xbfff, 0xc000, 0xdfff, 0xe000, 0xefff, 0xf000, 0xf7ff,
+        ] {
+            assert_eq!(
+                banks.read_m1(&m1, address),
+                m1[usize::from(address)],
+                "{address:#x}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_high_port_byte_selects_the_bank_and_masks_by_window_width() {
+        let m1 = m1(0x4_0000);
+        let mut banks = Z80Banks::linear();
+        // IN A,(0B) with A = 5: the 16 KiB window shows M1 at 5 * 16 KiB.
+        assert!(banks.select(0x050b));
+        assert_eq!(banks.read_m1(&m1, 0x8000), m1[5 * 0x4000]);
+        assert_eq!(banks.read_m1(&m1, 0xbfff), m1[5 * 0x4000 + 0x3fff]);
+        // Only four bits count for the 16 KiB window: 0x15 selects 5 again.
+        assert!(!banks.select(0x150b));
+        // Port 0A: 8 KiB, five bits.
+        assert!(banks.select(0x3f0a));
+        assert_eq!(banks.banks()[2], 0x1f);
+        assert_eq!(banks.read_m1(&m1, 0xc000), m1[0x1f * 0x2000]);
+        // Port 09: 4 KiB, six bits. Port 08: 2 KiB, seven bits.
+        banks.select(0xff09);
+        banks.select(0xff08);
+        assert_eq!(banks.banks(), [0x7f, 0x3f, 0x1f, 5]);
+        assert!(banks.valid());
+        assert_eq!(banks.read_m1(&m1, 0xf000), m1[0x7f * 0x800]);
+        assert_eq!(banks.read_m1(&m1, 0xe000), m1[0x3f * 0x1000]);
+    }
+
+    #[test]
+    fn only_the_four_select_ports_change_a_bank() {
+        let mut banks = Z80Banks::linear();
+        for low in [0x00u16, 0x04, 0x0c, 0x18, 0x1b, 0x28, 0x4a, 0xff] {
+            assert!(!banks.select(0x0100 | low), "{low:#x}");
+        }
+        assert_eq!(banks, Z80Banks::linear());
+    }
+
+    #[test]
+    fn bank_addresses_wrap_by_the_m1_size() {
+        let m1 = m1(0x2_0000);
+        let mut banks = Z80Banks::linear();
+        banks.select(0x0f0b); // bank 15 of 16 KiB = 0x3c000, wraps to 0x1c000.
+        assert_eq!(banks.read_m1(&m1, 0x8000), m1[0x1_c000]);
+        let odd = m1_len_not_power_of_two();
+        banks.select(0x0f0b);
+        assert_eq!(banks.read_m1(&odd, 0x8000), odd[0x3c000 % odd.len()]);
+        assert_eq!(banks.read_m1(&[], 0x8000), 0);
+    }
+
+    fn m1_len_not_power_of_two() -> Vec<u8> {
+        m1(0x3_0000)
+    }
+
+    #[test]
+    fn a_restored_bank_wider_than_its_window_is_invalid() {
+        let mut banks = Z80Banks::linear();
+        banks.banks[3] = 16;
+        assert!(!banks.valid());
+    }
+}
