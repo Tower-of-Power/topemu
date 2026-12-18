@@ -357,6 +357,32 @@ fn display_text_comes_from_the_caller_then_from_layer_one() {
 }
 
 #[test]
+fn a_recipe_without_an_ngh_takes_the_callers_or_is_refused() {
+    let regions = regions(false);
+    let catalogue = catalogue(&pinned(
+        &Spec {
+            ngh: "",
+            ..Spec::default()
+        },
+        &regions,
+    ));
+    let cartridge = image("neogeo.synth.r1", 0, &regions).unwrap();
+    let exporter = Exporter::new(&catalogue);
+    assert_eq!(
+        exporter.export(&cartridge, &NeoMetadata::default()),
+        Err(ExportError::MissingNgh {
+            recipe: "neogeo.synth.r1".to_owned()
+        })
+    );
+    let metadata = NeoMetadata {
+        ngh: Some(77),
+        ..NeoMetadata::default()
+    };
+    let parsed = NeoFile::parse(&exporter.export(&cartridge, &metadata).unwrap()).unwrap();
+    assert_eq!(parsed.ngh, 77);
+}
+
+#[test]
 fn export_is_deterministic() {
     let regions = regions(true);
     let catalogue = catalogue(&pinned(&Spec::default(), &regions));
@@ -439,23 +465,27 @@ fn cartridge_ram_is_refused_whether_the_recipe_or_the_image_says_it() {
 #[test]
 fn a_protection_input_region_is_refused() {
     let regions = regions(false);
-    let mut lines = pinned(&Spec::default(), &regions);
-    let crypt = pattern(9, 4);
-    lines.push("G\tM1-crypt\t4\t".to_owned());
-    lines.push(format!(
-        "L\t{}\t4\t{:08x}\tm1c.m1c\t\tCopy:0:4",
-        hex(&Sha1::digest(&crypt)),
-        crc32fast::hash(&crypt)
-    ));
-    let catalogue = catalogue(&lines);
     let cartridge = image("neogeo.synth.r1", 0, &regions).unwrap();
-    assert_eq!(
-        export_error(&catalogue, &cartridge, &NeoMetadata::default()),
-        ExportError::Unrepresentable {
-            recipe: "neogeo.synth.r1".to_owned(),
-            needs: Needs::ProtectionInput("M1-crypt")
-        }
-    );
+    for name in ["M1-crypt", "MCU", "PLD"] {
+        let mut lines = pinned(&Spec::default(), &regions);
+        let input = pattern(9, 4);
+        lines.push(format!("G\t{name}\t4\t"));
+        lines.push(format!(
+            "L\t{}\t4\t{:08x}\tinput.bin\t\tCopy:0:4",
+            hex(&Sha1::digest(&input)),
+            crc32fast::hash(&input)
+        ));
+        let catalogue = catalogue(&lines);
+        let error = export_error(&catalogue, &cartridge, &NeoMetadata::default());
+        let ExportError::Unrepresentable {
+            needs: Needs::ProtectionInput(got),
+            ..
+        } = error
+        else {
+            panic!("expected a protection-input refusal for {name}, got {error:?}");
+        };
+        assert_eq!(got, name);
+    }
 }
 
 #[test]
@@ -536,10 +566,8 @@ fn a_region_the_recipe_does_not_fully_determine_is_refused() {
     let mut other = good.clone();
     other.insert(Region::S, pattern(77, 32));
     let cartridge = image("neogeo.synth.r1", 0, &other).unwrap();
-    assert_eq!(
-        region_fault(export_error(&catalogue, &cartridge, &metadata)).2,
-        RegionFault::Pin
-    );
+    let (_, name, fault) = region_fault(export_error(&catalogue, &cartridge, &metadata));
+    assert_eq!((name, fault), ("S", RegionFault::Pin));
 
     // The recipe declares V-B and the cartridge has none, and the other way round.
     let with_vb = regions(true);
@@ -550,10 +578,8 @@ fn a_region_the_recipe_does_not_fully_determine_is_refused() {
         ("neogeo.synth.r1".to_owned(), "VB", RegionFault::Missing)
     );
     let cartridge = image("neogeo.synth.r1", 0, &with_vb).unwrap();
-    assert_eq!(
-        region_fault(export_error(&catalogue, &cartridge, &metadata)).2,
-        RegionFault::Unexpected
-    );
+    let (_, name, fault) = region_fault(export_error(&catalogue, &cartridge, &metadata));
+    assert_eq!((name, fault), ("VB", RegionFault::Unexpected));
 
     // A present, empty V-B reads back as shared, so it cannot be written.
     let mut empty_vb = good.clone();

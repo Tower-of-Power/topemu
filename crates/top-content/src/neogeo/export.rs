@@ -32,6 +32,7 @@
 //!    [`ExportError`] that carries the recipe id and the thing the format cannot
 //!    hold ([`Needs`] or a region fault). Nothing is written and nothing is
 //!    approximated.
+//!    [`ExportError`] is the "export refused" error of ADR-0021's error table.
 //! 2. **A recipe is needed to judge a cartridge.** The recipe id of the
 //!    cartridge is looked up in the catalogue. An id that is not there is
 //!    [`ExportError::UnknownRecipe`]. The one exception is
@@ -53,7 +54,8 @@
 //!    below the declared size has an *unfilled tail*, which a `.neo` P or C
 //!    cannot say (neo quirk 6), so it is [`RegionFault::UnfilledTail`]. A
 //!    recipe with no steps (a pin-only recipe such as a `.neo` identification)
-//!    has no such tail. An empty V-B is [`RegionFault::EmptyVb`]. An absent
+//!    has no such tail. An empty V-B is [`RegionFault::EmptyVb`]. A required region of
+//!    zero length cannot occur, because [`Cartridge`] already refuses it at load. An absent
 //!    V-B writes V2 size zero, which a reader treats as "shared" (neo quirk 4).
 //! 5. **NGH.** The recipe's NGH is the file's NGH. A recipe that carries none
 //!    takes [`NeoMetadata::ngh`], and without either the export is
@@ -482,6 +484,9 @@ fn end_of(kind: Kind, offset: u64, len: u64) -> u64 {
     if len == 0 {
         return 0;
     }
+    // This mirrors `Kind::last_destination` in `recipe.rs` for every current kind.
+    // Computing it from `destination` keeps it right if a mapping changes, but a
+    // non-monotonic mapping would need the check revisited.
     // The word kinds place the last two bytes of a chunk in either order, so
     // the highest destination is the larger of the two.
     let last = kind.destination(offset, len - 1);
