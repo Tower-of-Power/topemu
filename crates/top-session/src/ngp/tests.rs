@@ -1,0 +1,1170 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Session tests on project-authored bytes only: the paired reset stub and
+//! tiny guest programs, no firmware and no game.
+use super::*;
+use crate::{inspect_slot, ngp_saves::cartridge_key};
+use top_core::{
+    cartridge::ngp::{Evidence, Timing},
+    ngp::{
+        BIOS_LEN,
+        persist::{MemFiles, Pumped, Store},
+    },
+};
+use top_host_api::EffectSink;
+
+const CAL: [u8; 7] = [0x24, 0x06, 0x15, 0x10, 0x29, 0x59, 3];
+const NOW: u64 = 1_800_000_000;
+const FIELD: u64 = 204_970;
+
+/// The paired reset stub of the synthetic fixtures, and optionally a BIOS-space
+/// shutdown routine the cartridge jumps to.
+pub(super) fn bios(shutdown: bool) -> Vec<u8> {
+    let mut bios = vec![0xff; BIOS_LEN];
+    let reset = [
+        6, 7, 0x47, 0, 0x6c, 0, 0, 0x08, 0x3c, 0x20, 0x08, 0x3d, 0xff, 0x08, 0x3e, 0x80, 0x08,
+        0x3f, 0x7f, 0x08, 0x5c, 0xff, 0x08, 0x5d, 0xff, 0x08, 0x68, 0x17, 0x08, 0x69, 0x17, 0x08,
+        0x6a, 0x10, 0xf1, 0, 0x40, 0, 0, 0xe2, 0x1c, 0, 0x20, 0x20, 0xb0, 0xd8,
+    ];
+    bios[..reset.len()].copy_from_slice(&reset);
+    bios[0xff00..0xff04].copy_from_slice(&[0, 0, 0xff, 0]);
+    if shutdown {
+        let store = |address: u8, value: u8| [0xf1, address, 0, 0, value];
+        let mut code = Vec::new();
+        for (address, value) in [(0x6e, 4), (0x6f, 0xb1), (0xb6, 0x05), (0xb6, 0x50)] {
+            code.extend(store(address, value));
+        }
+        code.extend([0x05, 0x68, 0xfe]);
+        bios[0x200..0x200 + code.len()].copy_from_slice(&code);
+    }
+    bios
+}
+
+/// A cartridge whose entry runs `program`.
+pub(super) fn cart(title: &[u8; 12], program: &[u8]) -> Vec<u8> {
+    let mut cart = vec![0xff; 0x8_0000];
+    cart[..64].fill(0);
+    cart[..28].copy_from_slice(b" LICENSED BY SNK CORPORATION");
+    cart[28..32].copy_from_slice(&0x20_0040u32.to_le_bytes());
+    cart[35] = 16;
+    cart[36..48].copy_from_slice(title);
+    cart[64..64 + program.len()].copy_from_slice(program);
+    cart
+}
+
+pub(super) fn cartridge(image: Vec<u8>) -> Cartridge {
+    Cartridge {
+        image: image.into(),
+        evidence: Evidence::Auto,
+        timing: Timing::IMMEDIATE,
+    }
+}
+
+/// `LD (4000+n),value` and a loop.
+fn writes(n: u8, value: u8) -> Vec<u8> {
+    vec![0xf1, n, 0x40, 0, value, 0x68, 0xfe]
+}
+
+fn game() -> Cartridge {
+    cartridge(cart(b"TOPEMU GAME1", &writes(0, 0xa5)))
+}
+
+pub(super) fn boot_with(
+    model: Model,
+    firmware: Vec<u8>,
+    game: Cartridge,
+    rtc: RtcChoice,
+    loaded: Option<&Loaded>,
+) -> NgpSession {
+    NgpSession::boot(NgpBoot {
+        model,
+        bios: firmware.into(),
+        cartridge: Some(game),
+        rtc,
+        loaded,
+        factory: false,
+        instance: NonZeroU64::MIN,
+    })
+    .expect("the synthetic boot opens")
+}
+
+fn session() -> NgpSession {
+    boot_with(
+        Model::Ngpc,
+        bios(false),
+        game(),
+        RtcChoice::Fixed(CAL),
+        None,
+    )
+}
+
+#[derive(Default, Debug, Eq, PartialEq)]
+struct Audio {
+    first: Option<u64>,
+    frames: Vec<[i16; 2]>,
+}
+
+impl AudioSink for Audio {
+    fn push(&mut self, batch: PcmBatch<'_>) {
+        let first = *self.first.get_or_insert(batch.first);
+        assert_eq!(batch.first, first + self.frames.len() as u64);
+        assert_eq!(batch.rate, PCM_RATE);
+        self.frames.extend_from_slice(batch.frames);
+    }
+}
+
+#[derive(Default)]
+struct Effects(Vec<Effect>);
+
+impl EffectSink for Effects {
+    fn stage(&mut self, effect: Effect) {
+        self.0.push(effect);
+    }
+}
+
+struct Field {
+    pcm: Audio,
+    picture: u64,
+    info: FieldInfo,
+    effects: Vec<Effect>,
+}
+
+fn run(session: &mut NgpSession, phase: ExecutionPhase) -> Field {
+    let mut pcm = Audio::default();
+    let mut effects = Effects::default();
+    let mut out = FrameOutputs {
+        video: VideoOut::None,
+        audio: &mut pcm,
+        effects: &mut effects,
+    };
+    assert_eq!(
+        session.run_frame(
+            RunControl {
+                video: true,
+                audio: true,
+                audio_never_needed: false,
+                phase
+            },
+            &mut out
+        ),
+        RunOutcome::FrameDone,
+    );
+    let VideoOut::Software(frame) = out.video else {
+        panic!("a field has a picture")
+    };
+    assert_eq!(frame.format, PixelFormat::Xrgb8888);
+    assert_eq!((frame.width, frame.height, frame.pitch), (160, 152, 640));
+    let picture = top_state::xxh64(0, frame.pixels);
+    let info = *frame.field.expect("a field header");
+    Field {
+        pcm,
+        picture,
+        info,
+        effects: effects.0,
+    }
+}
+
+fn retained(session: &mut NgpSession) -> Field {
+    run(session, ExecutionPhase::Retained)
+}
+
+/// One retained field, for the sibling tests that only need the machine to run.
+pub(super) fn run_retained_field(session: &mut NgpSession) {
+    retained(session);
+}
+
+#[derive(Default)]
+struct Bytes(Vec<u8>);
+
+impl StateSink for Bytes {
+    fn write(&mut self, bytes: &[u8]) -> Result<(), StateError> {
+        self.0.extend_from_slice(bytes);
+        Ok(())
+    }
+}
+
+fn save(session: &mut NgpSession, context: StateContext) -> Vec<u8> {
+    let mut bytes = Bytes::default();
+    session.save_state(context, &mut bytes).unwrap();
+    bytes.0
+}
+
+fn pad(session: &mut NgpSession, buttons: u16) {
+    session
+        .push_event(HostEvent {
+            at: None,
+            kind: HostEventKind::Pad { port: 0, buttons },
+        })
+        .unwrap();
+}
+
+fn pairs(through: u64) -> usize {
+    usize::try_from(through.div_ceil(256)).unwrap()
+}
+
+/// A store holding nothing, and the load a boot of `game` reads from it.
+fn empty_store(game: &Cartridge) -> (Store<MemFiles>, Loaded) {
+    let mut store = Store::new(MemFiles::default());
+    let key = cartridge_key(Some(game)).unwrap();
+    let loaded = store.load(Model::Ngpc as u8, key).unwrap();
+    (store, loaded)
+}
+
+#[test]
+fn a_field_runs_to_the_vblank_entry_with_pcm_video_and_digests() {
+    let mut s = session();
+    let first = retained(&mut s);
+    assert_eq!(s.cut(), Time::ngp(FIELD));
+    assert_eq!(
+        (first.info.index, first.info.aligned, first.info.complete),
+        (0, true, true)
+    );
+    assert_eq!((first.info.start, first.info.end), (Time::ngp(0), s.cut()));
+    assert_eq!(first.pcm.first, Some(0));
+    assert_eq!(first.pcm.frames.len(), pairs(FIELD));
+    assert!(s.digests().is_some());
+    let second = retained(&mut s);
+    assert_eq!(s.cut(), Time::ngp(2 * FIELD));
+    assert_eq!(second.info.index, 1);
+    // `[0, T)` holds exactly `ceil(T / 256)` pairs, so the next field resumes
+    // at the pair after the last one of the first.
+    assert_eq!(second.pcm.first, Some(FIELD.div_ceil(256)));
+    assert_eq!(
+        first.pcm.frames.len() + second.pcm.frames.len(),
+        pairs(2 * FIELD)
+    );
+    assert_eq!(s.av_info().fps, FPS);
+}
+
+#[test]
+fn the_pad_maps_the_stick_buttons_and_option_and_inputs_are_checked() {
+    let (up, b, a, option) = (1 << 4, 1 << 0, 1 << 8, 1 << 3);
+    assert_eq!(pad_bits(up | b | a | option), 0x01 | 0x20 | 0x10 | 0x40);
+    assert_eq!(pad_bits(1 << 5 | 1 << 6 | 1 << 7), 0x02 | 0x04 | 0x08);
+    // Select and the unused ids reach no button.
+    assert_eq!(pad_bits(1 << 2 | 1 << 1 | 1 << 9), 0);
+    let mut s = session();
+    assert_eq!(
+        s.push_event(HostEvent {
+            at: None,
+            kind: HostEventKind::Pad {
+                port: 1,
+                buttons: 0
+            },
+        }),
+        Err(EventError::Unsupported)
+    );
+    assert_eq!(
+        s.submit_input(Time::md(0), Input::Reset),
+        Err(EventError::Unsupported)
+    );
+    assert_eq!(
+        s.reset(ResetKind::PowerOn),
+        Err(EventError::Unsupported),
+        "a power-on is a new session"
+    );
+    retained(&mut s);
+    assert_eq!(
+        s.submit_input(Time::ngp(5), Input::Reset),
+        Err(EventError::Past)
+    );
+    pad(&mut s, 1 << 8);
+    s.reset(ResetKind::Soft).unwrap();
+    assert!(s.cold_boot_invalidated);
+}
+
+#[test]
+fn memory_and_options_describe_the_resolved_console() {
+    let mut s = session();
+    retained(&mut s);
+    assert_eq!(s.memory().descriptors().len(), 2);
+    assert_eq!(s.memory().view(0).map(<[u8]>::len), Some(0x3000));
+    assert_eq!(s.memory().view(1).map(<[u8]>::len), Some(0x1000));
+    assert_eq!(s.memory().view(2), None);
+    assert_eq!(s.memory().view(0).unwrap()[0], 0xa5);
+    assert_eq!(s.options().value(NGP_MODEL_KEY), Some("ngpc"));
+    assert_eq!(s.options().value(NGP_RTC_KEY), Some("fixed"));
+    assert_eq!(s.options().value(NGP_RUN_AHEAD_KEY), Some("0"));
+    for def in s.options().schema() {
+        assert!(
+            def.values.iter().any(|value| value.key == def.default),
+            "{} offers its own default",
+            def.key
+        );
+    }
+    assert_eq!(s.ports().device(0), Some(JOYPAD));
+    assert_eq!(s.ports().device(1), None);
+    assert_eq!(s.ports().set_device(0, 4), Err(ControlError::Unsupported));
+    let report = s.integrity();
+    assert!(
+        report
+            .options
+            .iter()
+            .any(|(key, value)| key == "ngp.firmware_class" && value == "unrecognized")
+    );
+    assert!(report.enhancements.is_empty());
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn positional_file_and_slot_states_restore_exactly_and_refuse_atomically() {
+    let mut source = session();
+    retained(&mut source);
+    retained(&mut source);
+    let positional = save(&mut source, StateContext::SameBinary);
+    let file = save(&mut source, StateContext::File);
+    let named = source.save_named_slot("generated").unwrap();
+    let third = retained(&mut source);
+    let reference = source.state_hash().unwrap();
+    let digests = source.digests();
+
+    for (context, bytes) in [
+        (StateContext::SameBinary, &positional),
+        (StateContext::File, &file),
+        (StateContext::File, &named),
+    ] {
+        let mut restored = session();
+        restored
+            .load_state(context, StateSource::Bytes(bytes))
+            .unwrap();
+        assert_eq!(restored.cut(), Time::ngp(2 * FIELD));
+        let again = retained(&mut restored);
+        assert_eq!(restored.state_hash().unwrap(), reference);
+        assert_eq!(restored.digests(), digests);
+        assert_eq!(again.pcm, third.pcm);
+        assert_eq!(again.picture, third.picture);
+    }
+
+    // The slot lists without a machine.
+    let mut directory = top_state::file::Directory::try_new(256).unwrap();
+    let info = inspect_slot(&named, &mut directory).unwrap();
+    assert_eq!(info.label, "generated");
+    assert_eq!(info.thumbnail_rgb.len(), 96 * 72 * 3);
+
+    // Refusals change nothing.
+    let mut target = session();
+    retained(&mut target);
+    let before = target.state_hash().unwrap();
+    let cut = target.cut();
+    let truncated = |bytes: &[u8]| bytes[..bytes.len() - 1].to_vec();
+    let mut bad_positional = positional.clone();
+    bad_positional[4] ^= 0x80; // envelope version
+    let mut bad_file = file.clone();
+    bad_file[4] ^= 0x80; // envelope version
+    let rejected = [
+        (StateContext::SameBinary, bad_positional),
+        (StateContext::SameBinary, truncated(&positional)),
+        (StateContext::SameBinary, Vec::new()),
+        (StateContext::File, bad_file),
+        (StateContext::File, truncated(&file)),
+        (StateContext::File, Vec::new()),
+    ];
+    for (context, bytes) in rejected {
+        assert!(
+            target
+                .load_state(context, StateSource::Bytes(&bytes))
+                .is_err(),
+            "{context:?} refuses {} bytes",
+            bytes.len()
+        );
+        assert_eq!(target.cut(), cut);
+        assert_eq!(target.state_hash().unwrap(), before);
+    }
+    assert_eq!(
+        target.load_state(
+            StateContext::SameInstanceManaged,
+            StateSource::Bytes(&positional)
+        ),
+        Err(StateError::Unsupported)
+    );
+
+    // Another console, another cartridge and another clock origin are other
+    // machines: the identity check refuses them, in both forms.
+    let others = vec![
+        boot_with(Model::Ngp, bios(false), game(), RtcChoice::Fixed(CAL), None),
+        boot_with(
+            Model::Ngpc,
+            bios(false),
+            cartridge(cart(b"TOPEMU GAME2", &writes(1, 0xb5))),
+            RtcChoice::Fixed(CAL),
+            None,
+        ),
+        boot_with(
+            Model::Ngpc,
+            bios(false),
+            game(),
+            RtcChoice::Fixed([0x25, 0x01, 0x02, 0x03, 0x04, 0x05, 4]),
+            None,
+        ),
+        // The same calendar under the other policy, and another firmware.
+        boot_with(
+            Model::Ngpc,
+            bios(false),
+            game(),
+            RtcChoice::Host {
+                now: NOW,
+                calendar: CAL,
+            },
+            None,
+        ),
+        boot_with(
+            Model::Ngpc,
+            {
+                let mut other = bios(false);
+                other[0x300] = 0x5a;
+                other
+            },
+            game(),
+            RtcChoice::Fixed(CAL),
+            None,
+        ),
+    ];
+    for mut other in others {
+        let kept = other.state_hash().unwrap();
+        for (context, bytes) in [
+            (StateContext::SameBinary, &positional),
+            (StateContext::File, &file),
+        ] {
+            assert!(
+                other
+                    .load_state(context, StateSource::Bytes(bytes))
+                    .is_err()
+            );
+        }
+        assert_eq!(other.state_hash().unwrap(), kept);
+    }
+    // A File off a field cut does not exist, and neither does its slot.
+    let mut partial = session();
+    assert!(matches!(
+        partial
+            .system
+            .run_until(&mut Play, Time::ngp(FIELD / 2), &mut partial.recovery),
+        top_core::RunOutcome::Reached(_)
+    ));
+    assert!(!partial.slot_ready());
+    let mut sink = Bytes::default();
+    assert!(matches!(
+        partial.save_state(StateContext::File, &mut sink),
+        Err(StateError::Invalid)
+    ));
+    assert_eq!(partial.save_named_slot("x"), Err(StateError::Invalid));
+    assert!(sink.0.is_empty());
+}
+
+#[test]
+fn run_ahead_shows_the_future_and_leaves_the_machine_and_the_writer_alone() {
+    let game = game();
+    let (_, loaded) = empty_store(&game);
+    let mut plain = boot_with(
+        Model::Ngpc,
+        bios(false),
+        self::game(),
+        RtcChoice::Host {
+            now: NOW,
+            calendar: CAL,
+        },
+        Some(&loaded),
+    );
+    let mut ahead = boot_with(
+        Model::Ngpc,
+        bios(false),
+        self::game(),
+        RtcChoice::Host {
+            now: NOW,
+            calendar: CAL,
+        },
+        Some(&loaded),
+    );
+    ahead
+        .push_event(HostEvent {
+            at: None,
+            kind: HostEventKind::Option {
+                key: NGP_RUN_AHEAD_KEY.into(),
+                value: "2".into(),
+            },
+        })
+        .unwrap();
+    assert_eq!(ahead.options().value(NGP_RUN_AHEAD_KEY), Some("2"));
+    let a = retained(&mut plain);
+    let b = retained(&mut ahead);
+    // The retained machine, its audio and its digests are the same.
+    assert_eq!(ahead.cut(), plain.cut());
+    assert_eq!(a.pcm, b.pcm);
+    // The picture of the prediction is the one of the last predicted field.
+    assert_eq!(
+        (b.info.index, b.info.start, b.info.end),
+        (2, Time::ngp(2 * FIELD), Time::ngp(3 * FIELD))
+    );
+    assert!(b.info.aligned && b.info.complete);
+    assert_eq!(a.info.index, 0);
+    assert_eq!(plain.cut(), Time::ngp(FIELD));
+    assert_eq!(ahead.digests(), plain.digests());
+    assert_eq!(ahead.state_hash().unwrap(), plain.state_hash().unwrap());
+    // The prediction never reached the writer: its newest image is the one of
+    // the retained cut, down to the calendar phase.
+    let expected = ahead.system.ngp_capture(NOW);
+    let held = ahead.saves_mut().unwrap().newest().cloned().unwrap();
+    assert_eq!(held, expected);
+    // Under a claim the prediction is off and the option refuses.
+    ahead.identity.firmware = NgpFirmwareClass::Stock;
+    assert_eq!(
+        ahead.enter_integrity_claim(IntegrityClaim::Hardcore),
+        Err(DebugError::IntegrityRequiresColdBoot)
+    );
+}
+
+#[test]
+fn only_confirmed_fields_feed_the_writer_and_a_store_round_trips() {
+    let game = game();
+    let (mut store, loaded) = empty_store(&game);
+    let rtc = RtcChoice::Host {
+        now: NOW,
+        calendar: CAL,
+    };
+    let mut s = boot_with(Model::Ngpc, bios(false), self::game(), rtc, Some(&loaded));
+    // A replay or speculative field never confirms.
+    run(&mut s, ExecutionPhase::Replay);
+    assert!(s.saves_mut().unwrap().newest().is_none());
+    s.set_anchor(NOW + 1);
+    retained(&mut s);
+    let newest = s.saves_mut().unwrap().newest().cloned().unwrap();
+    assert_eq!(newest.profile.anchor, NOW + 1);
+    assert_eq!(newest.profile.work[0], 0xa5);
+    assert_eq!(
+        s.saves_mut().unwrap().writer().pump(&mut store),
+        Ok(Pumped::Committed)
+    );
+    // Reopen an hour later: the RAM is in place and the elapsed time recorded.
+    let key = cartridge_key(Some(&self::game())).unwrap();
+    let loaded = store.load(Model::Ngpc as u8, key).unwrap();
+    let again = boot_with(
+        Model::Ngpc,
+        bios(false),
+        self::game(),
+        RtcChoice::Host {
+            now: NOW + 3_601,
+            calendar: CAL,
+        },
+        Some(&loaded),
+    );
+    assert_eq!(again.system.ngp_peek(0x4000), 0xa5);
+    assert_eq!(
+        again.system.ngp_boot_record()[8..16],
+        3_600u64.to_be_bytes()
+    );
+    // Restore factory profile: a virgin console with the cartridge save kept.
+    let reset = NgpSession::boot(NgpBoot {
+        model: Model::Ngpc,
+        bios: bios(false).into(),
+        cartridge: Some(self::game()),
+        rtc: RtcChoice::Host {
+            now: NOW + 3_601,
+            calendar: CAL,
+        },
+        loaded: Some(&loaded),
+        factory: true,
+        instance: NonZeroU64::MIN,
+    })
+    .unwrap();
+    assert_eq!(reset.system.ngp_peek(0x4000), 0);
+    assert_eq!(reset.system.ngp_boot_record()[8..16], 0u64.to_be_bytes());
+}
+
+#[test]
+fn a_factory_reset_publishes_a_new_profile_and_leaves_every_cartridge_alone() {
+    let a = game();
+    let b = cartridge(cart(b"TOPEMU GAME2", &writes(1, 0xb5)));
+    let rtc = RtcChoice::Host {
+        now: NOW,
+        calendar: CAL,
+    };
+    // Game B plays and saves: the shared profile and B's cartridge head.
+    let (mut store, loaded_b) = empty_store(&b);
+    let mut first = boot_with(Model::Ngpc, bios(false), b, rtc, Some(&loaded_b));
+    retained(&mut first);
+    assert_eq!(
+        first.saves_mut().unwrap().writer().pump(&mut store),
+        Ok(Pumped::Committed)
+    );
+    let key_a = cartridge_key(Some(&a)).unwrap();
+    let key_b = cartridge_key(Some(&cartridge(cart(b"TOPEMU GAME2", &writes(1, 0xb5))))).unwrap();
+    let head_b = store.load(Model::Ngpc as u8, key_b).unwrap().expected;
+    let before = store.files().files.clone();
+    // Game A boots from B's profile, with the factory option.
+    let loaded_a = store.load(Model::Ngpc as u8, key_a).unwrap();
+    assert!(loaded_a.profile.is_some());
+    let mut reset = NgpSession::boot(NgpBoot {
+        model: Model::Ngpc,
+        bios: bios(false).into(),
+        cartridge: Some(a),
+        rtc,
+        loaded: Some(&loaded_a),
+        factory: true,
+        instance: NonZeroU64::MIN,
+    })
+    .unwrap();
+    assert_eq!(
+        reset.system.ngp_peek(0x4001),
+        0,
+        "B's profile is not loaded"
+    );
+    retained(&mut reset);
+    assert_eq!(
+        reset.saves_mut().unwrap().writer().pump(&mut store),
+        Ok(Pumped::Committed)
+    );
+    // Every earlier member is as it was and B's cartridge head did not move.
+    for (name, bytes) in &before {
+        if !name.ends_with(".manifest") {
+            assert_eq!(store.files().files.get(name), Some(bytes), "{name}");
+        }
+    }
+    let after_b = store.load(Model::Ngpc as u8, key_b).unwrap().expected;
+    assert_eq!(after_b.cart, head_b.cart);
+    assert!(after_b.profile > head_b.profile, "a new profile generation");
+    // A normal reopen of A now finds the virgin profile A's boot wrote.
+    let reopened = store.load(Model::Ngpc as u8, key_a).unwrap();
+    let body = persist::ProfileBody::open(&reopened.profile.unwrap())
+        .unwrap()
+        .0;
+    assert_eq!((body.work[0], body.work[1]), (0xa5, 0));
+}
+
+#[test]
+fn external_restores_detach_the_writer_and_a_private_rollback_does_not() {
+    let game = game();
+    let (_, loaded) = empty_store(&game);
+    let mut s = boot_with(
+        Model::Ngpc,
+        bios(false),
+        self::game(),
+        RtcChoice::Host {
+            now: NOW,
+            calendar: CAL,
+        },
+        Some(&loaded),
+    );
+    retained(&mut s);
+    let mut slot = s.new_slot();
+    s.save_slot(&mut slot).unwrap();
+    let bytes = save(&mut s, StateContext::SameBinary);
+    retained(&mut s);
+    s.load_slot(&mut slot).unwrap();
+    assert_eq!(s.cut(), Time::ngp(FIELD));
+    assert!(!s.saves_mut().unwrap().detached());
+    assert!(s.take_save_notice().is_none());
+    // The field after a rollback confirms again.
+    retained(&mut s);
+    assert!(!s.saves_mut().unwrap().detached());
+    // Bytes of unknown provenance detach even though they match.
+    s.load_state(StateContext::SameBinary, StateSource::Bytes(&bytes))
+        .unwrap();
+    assert!(s.saves_mut().unwrap().detached());
+    let field = retained(&mut s);
+    assert_eq!(field.effects.len(), 1, "the notice goes out once");
+    assert!(matches!(
+        field.effects[0].kind,
+        EffectKind::Message(Message {
+            level: MessageLevel::Warn,
+            ..
+        })
+    ));
+    assert!(s.take_save_notice().is_none());
+    // A refused load detaches nothing.
+    let (_, fresh) = empty_store(&self::game());
+    let mut intact = boot_with(
+        Model::Ngpc,
+        bios(false),
+        self::game(),
+        RtcChoice::Fixed(CAL),
+        Some(&fresh),
+    );
+    assert!(
+        intact
+            .load_state(StateContext::SameBinary, StateSource::Bytes(&[0; 16]))
+            .is_err()
+    );
+    assert!(!intact.saves_mut().unwrap().detached());
+}
+
+#[test]
+fn a_speculative_field_keeps_the_timeline_off_the_writer_until_a_restore() {
+    let (_, loaded) = empty_store(&game());
+    let mut s = boot_with(
+        Model::Ngpc,
+        bios(false),
+        game(),
+        RtcChoice::Host {
+            now: NOW,
+            calendar: CAL,
+        },
+        Some(&loaded),
+    );
+    let mut slot = s.new_slot();
+    s.save_slot(&mut slot).unwrap();
+    run(&mut s, ExecutionPhase::Speculative);
+    retained(&mut s);
+    assert!(s.saves_mut().unwrap().newest().is_none());
+    // Rolling back to a state of this timeline makes it ordinary again.
+    s.load_slot(&mut slot).unwrap();
+    retained(&mut s);
+    assert!(s.saves_mut().unwrap().newest().is_some());
+}
+
+#[test]
+fn rewind_steps_back_exactly_and_detaches_only_a_divergent_timeline() {
+    let game = game();
+    let (_, loaded) = empty_store(&game);
+    let boot = || {
+        boot_with(
+            Model::Ngpc,
+            bios(false),
+            self::game(),
+            RtcChoice::Host {
+                now: NOW,
+                calendar: CAL,
+            },
+            Some(&loaded),
+        )
+    };
+    let mut s = boot();
+    assert!(!s.enable_rewind(1024), "a keyframe must fit the limit");
+    assert!(s.enable_rewind(1 << 28));
+    retained(&mut s);
+    let first_end = s.cut();
+    let first_hash = s.state_hash().unwrap();
+    // A replayed field confirms nothing and takes no checkpoint, so the
+    // writer holds exactly the image of the first cut. The guest RAM moves
+    // between fields, so only this tail rewinds onto the confirmed timeline.
+    run(&mut s, ExecutionPhase::Replay);
+    let second_hash = s.state_hash().unwrap();
+    assert!(s.rewind_available() >= 1);
+    assert_eq!(s.rewind(3), Err(StateError::Invalid));
+    s.rewind(1).unwrap();
+    assert_eq!(s.cut(), first_end);
+    assert_eq!(s.state_hash().unwrap(), first_hash);
+    assert!(!s.saves_mut().unwrap().detached());
+    retained(&mut s);
+    assert_eq!(s.state_hash().unwrap(), second_hash);
+
+    // A cheat writes RAM from the second field on: rewinding past it lands on
+    // a timeline whose RAM the writer has never held.
+    let mut d = boot();
+    assert!(d.enable_rewind(1 << 28));
+    retained(&mut d);
+    let support = d.set_cheats(top_cheats::Patches::from_patches([
+        top_cheats::Patch::RamByte {
+            address: 0x4010,
+            value: 0x77,
+        },
+    ]));
+    assert_eq!(
+        support,
+        top_cheats::Support {
+            rom: false,
+            ram: true
+        }
+    );
+    retained(&mut d);
+    assert_eq!(d.system.ngp_memory(NgpMemory::Work)[0x10], 0x77);
+    assert!(!d.saves_mut().unwrap().detached());
+    d.rewind(1).unwrap();
+    assert!(d.saves_mut().unwrap().detached());
+    assert!(d.take_save_notice().is_some());
+}
+
+#[test]
+fn cheats_write_whole_words_inside_one_view_and_say_what_they_cannot_do() {
+    let mut s = session();
+    retained(&mut s);
+    let patches = top_cheats::Patches::from_patches([
+        top_cheats::Patch::RamByte {
+            address: 0x4020,
+            value: 0x11,
+        },
+        top_cheats::Patch::RamWord {
+            address: 0x4022,
+            value: 0x3344,
+        },
+        // The last byte of work RAM and the first of shared RAM are two views.
+        top_cheats::Patch::RamWord {
+            address: 0x6fff,
+            value: 0xaabb,
+        },
+        top_cheats::Patch::RamByte {
+            address: 0x8000,
+            value: 0x99,
+        },
+        top_cheats::Patch::RomByte {
+            address: 0,
+            value: 1,
+            compare: None,
+        },
+    ]);
+    let support = s.set_cheats(patches);
+    assert!(support.ram && !support.rom);
+    assert!(s.apply_cheats_field());
+    let work = s.system.ngp_memory(NgpMemory::Work);
+    assert_eq!((work[0x20], work[0x22], work[0x23]), (0x11, 0x44, 0x33));
+    assert_eq!(work[0x2fff], 0, "a word never straddles two views");
+    assert_eq!(s.system.ngp_memory(NgpMemory::Shared)[0], 0);
+    assert!(!s.apply_cheats_field(), "nothing changes the second time");
+    assert!(
+        s.integrity()
+            .enhancements
+            .contains(&EnhancementClass::MachineAltering)
+    );
+    // An applied field writes them again after the guest overwrote them.
+    retained(&mut s);
+    assert_eq!(s.system.ngp_memory(NgpMemory::Work)[0x20], 0x11);
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn integrity_claims_refuse_what_the_adr_refuses_and_close_the_gates() {
+    // A synthetic boot and unrecognized firmware are not stock.
+    let mut synthetic = NgpSession::from_system(
+        System::ngp_testboot(
+            Model::Ngpc,
+            bios(false).into(),
+            cart(b"TOPEMU GAME1", &writes(0, 0xa5)).into(),
+            NonZeroU64::MIN,
+        )
+        .unwrap(),
+    );
+    assert_eq!(synthetic.model(), Model::Ngpc);
+    assert_eq!(
+        synthetic.enter_integrity_claim(IntegrityClaim::Hardcore),
+        Err(DebugError::IntegrityOption(CLAIM_SYNTHETIC))
+    );
+    let mut unknown = session();
+    for claim in [
+        IntegrityClaim::Hardcore,
+        IntegrityClaim::Ranked,
+        IntegrityClaim::Verify,
+    ] {
+        assert_eq!(
+            unknown.enter_integrity_claim(claim),
+            Err(DebugError::IntegrityOption(CLAIM_FIRMWARE))
+        );
+    }
+    assert_eq!(unknown.active_integrity_claim(), None);
+    for class in [NgpFirmwareClass::Diagnostic, NgpFirmwareClass::Unrecognized] {
+        unknown.identity.firmware = class;
+        assert!(
+            unknown
+                .enter_integrity_claim(IntegrityClaim::Verify)
+                .is_err()
+        );
+    }
+
+    // With stock firmware: cheats, then a user-entered clock seed.
+    let mut s = session();
+    s.identity.firmware = NgpFirmwareClass::Stock;
+    s.set_cheats(top_cheats::Patches::from_patches([
+        top_cheats::Patch::RamByte {
+            address: 0x4010,
+            value: 1,
+        },
+    ]));
+    assert_eq!(
+        s.enter_integrity_claim(IntegrityClaim::Verify),
+        Err(DebugError::IntegrityOption(CLAIM_CHEATS))
+    );
+    s.set_cheats(top_cheats::Patches::new());
+    for claim in [IntegrityClaim::Hardcore, IntegrityClaim::Ranked] {
+        assert_eq!(
+            s.enter_integrity_claim(claim),
+            Err(DebugError::IntegrityOption(CLAIM_SEED))
+        );
+    }
+    // Verify admits the recorded custom calendar and then takes no live input.
+    s.enter_integrity_claim(IntegrityClaim::Verify).unwrap();
+    assert_eq!(s.active_integrity_claim(), Some(IntegrityClaim::Verify));
+    assert_eq!(
+        s.submit_input(Time::ngp(0), Input::Reset),
+        Err(EventError::Refused)
+    );
+    assert_eq!(s.request_close(), Err(EventError::Refused));
+    // A recording of another start is not replayed into a claim.
+    let mut foreign = boot_with(
+        Model::Ngpc,
+        bios(false),
+        game(),
+        RtcChoice::Fixed([0x25, 0x01, 0x02, 0x03, 0x04, 0x05, 4]),
+        None,
+    );
+    retained(&mut foreign);
+    foreign.begin_movie().unwrap();
+    let movie = foreign.finish_movie().unwrap();
+    assert_eq!(movie.replay_due(&mut s, &mut 0), Err(EventError::Refused));
+    gates_are_closed(&mut s);
+    s.leave_integrity_claim();
+    assert!(s.submit_input(Time::ngp(0), Input::Pad(1)).is_ok());
+
+    // The prescribed fixed calendar is admitted by every claim, at cut zero.
+    let mut hardcore = boot_with(
+        Model::Ngpc,
+        bios(false),
+        game(),
+        RtcChoice::Fixed(Inputs::FIXED.seed),
+        None,
+    );
+    hardcore.identity.firmware = NgpFirmwareClass::Stock;
+    hardcore.enable_rewind(1 << 28);
+    hardcore.set_run_ahead(NonZeroU8::new(1));
+    hardcore
+        .enter_integrity_claim(IntegrityClaim::Hardcore)
+        .unwrap();
+    assert!(hardcore.submit_input(Time::ngp(0), Input::Pad(0)).is_ok());
+    gates_are_closed(&mut hardcore);
+    assert_eq!(hardcore.rewind_storage(), (0, 0, false));
+    // Entering later, or after any input, is refused.
+    let mut late = boot_with(
+        Model::Ngpc,
+        bios(false),
+        game(),
+        RtcChoice::Fixed(Inputs::FIXED.seed),
+        None,
+    );
+    late.identity.firmware = NgpFirmwareClass::Stock;
+    retained(&mut late);
+    assert_eq!(
+        late.enter_integrity_claim(IntegrityClaim::Hardcore),
+        Err(DebugError::IntegrityRequiresColdBoot)
+    );
+}
+
+/// Every route that changes the timeline or the machine is refused under a claim.
+fn gates_are_closed(s: &mut NgpSession) {
+    let mut slot = s.new_slot();
+    s.save_slot(&mut slot).unwrap();
+    assert_eq!(s.load_slot(&mut slot), Err(StateError::Refused));
+    assert_eq!(s.begin_movie(), Err(StateError::Refused));
+    assert_eq!(s.begin_port_movie(), Err(StateError::Refused));
+    s.set_run_ahead(NonZeroU8::new(2));
+    assert_eq!(s.options().value(NGP_RUN_AHEAD_KEY), Some("0"));
+    let positional = save(s, StateContext::SameBinary);
+    assert_eq!(
+        s.load_state(StateContext::SameBinary, StateSource::Bytes(&positional)),
+        Err(StateError::Refused)
+    );
+    assert_eq!(s.rewind(1), Err(StateError::Refused));
+    assert!(!s.enable_rewind(1 << 28));
+    assert_eq!(
+        s.push_event(HostEvent {
+            at: None,
+            kind: HostEventKind::Option {
+                key: NGP_RUN_AHEAD_KEY.into(),
+                value: "1".into(),
+            },
+        }),
+        Err(EventError::Refused)
+    );
+    let support = s.set_cheats(top_cheats::Patches::from_patches([
+        top_cheats::Patch::RamByte {
+            address: 0x4010,
+            value: 1,
+        },
+    ]));
+    assert_eq!(
+        support,
+        top_cheats::Support {
+            rom: false,
+            ram: false
+        }
+    );
+    assert!(s.cheats().is_empty());
+    assert!(!s.apply_cheats_field());
+}
+
+#[test]
+fn a_recording_replays_to_the_same_machine_and_a_load_ends_it() {
+    let mut a = session();
+    retained(&mut a);
+    a.begin_movie().unwrap();
+    pad(&mut a, 1 << 8);
+    retained(&mut a);
+    pad(&mut a, 0);
+    retained(&mut a);
+    let movie = a.finish_movie().unwrap();
+    assert_eq!(movie.entries.len(), 2);
+    assert_eq!(movie.entries[0].cut, Time::ngp(FIELD));
+    assert_eq!(movie.entries[1].cut, Time::ngp(2 * FIELD));
+
+    let mut b = session();
+    movie.restore_start(&mut b).unwrap();
+    let mut cursor = 0;
+    for _ in 0..2 {
+        movie.replay_due(&mut b, &mut cursor).unwrap();
+        retained(&mut b);
+    }
+    assert_eq!(cursor, 2);
+    assert_eq!(a.state_hash().unwrap(), b.state_hash().unwrap());
+
+    // A movie from another clock origin does not start here.
+    let mut other = boot_with(
+        Model::Ngpc,
+        bios(false),
+        game(),
+        RtcChoice::Fixed([0x25, 0x01, 0x02, 0x03, 0x04, 0x05, 4]),
+        None,
+    );
+    assert_eq!(
+        movie.restore_start(&mut other),
+        Err(StateError::Incompatible)
+    );
+
+    // A load ends a recording in progress.
+    let mut c = session();
+    retained(&mut c);
+    c.begin_movie().unwrap();
+    let positional = save(&mut c, StateContext::SameBinary);
+    c.load_state(StateContext::SameBinary, StateSource::Bytes(&positional))
+        .unwrap();
+    assert!(c.finish_movie().is_none());
+
+    // The port movie starts at a field cut and replays the one pad.
+    let mut d = session();
+    retained(&mut d);
+    let at = d.cut();
+    assert!(d.begin_port_movie().is_ok());
+    let port = d.finish_port_movie().unwrap();
+    assert!(port.events.is_empty());
+    port.restore_start(&mut session()).unwrap();
+    assert_eq!(
+        d.replay_port_change(PortChange {
+            at,
+            port: 0,
+            device: JOYPAD
+        }),
+        Ok(())
+    );
+    assert_eq!(
+        d.replay_port_change(PortChange {
+            at,
+            port: 0,
+            device: 9
+        }),
+        Err(ControlError::Unsupported)
+    );
+    assert_eq!(
+        d.replay_port_change(PortChange {
+            at: Time::ngp(at.edge + 1),
+            port: 0,
+            device: JOYPAD
+        }),
+        Err(ControlError::Invalid)
+    );
+}
+
+#[test]
+fn a_bios_shutdown_ends_the_session_and_commits_the_terminal_cut() {
+    let down = cartridge(cart(b"TOPEMU DOWN1", &[0x1b, 0x00, 0x02, 0xff, 0x68, 0xfe]));
+    let (mut store, loaded) = empty_store(&down);
+    let mut s = boot_with(
+        Model::Ngpc,
+        bios(true),
+        cartridge(cart(b"TOPEMU DOWN1", &[0x1b, 0x00, 0x02, 0xff, 0x68, 0xfe])),
+        RtcChoice::Host {
+            now: NOW,
+            calendar: CAL,
+        },
+        Some(&loaded),
+    );
+    assert_eq!(s.ended(), None);
+    let mut fields = 0;
+    while s.ended().is_none() {
+        retained(&mut s);
+        fields += 1;
+        assert!(fields < 4, "the shutdown routine ran");
+    }
+    assert_eq!(s.ended(), Some(NgpEnd::Shutdown));
+    let saves = s.saves_mut().unwrap();
+    assert_eq!(saves.writer().pump(&mut store), Ok(Pumped::Committed));
+    assert!(saves.writer().finished());
+}
+
+#[test]
+fn a_frontend_close_presses_power_and_fences_publication() {
+    let game = game();
+    let (_, loaded) = empty_store(&game);
+    let mut s = boot_with(
+        Model::Ngpc,
+        bios(false),
+        self::game(),
+        RtcChoice::Host {
+            now: NOW,
+            calendar: CAL,
+        },
+        Some(&loaded),
+    );
+    retained(&mut s);
+    s.request_close().unwrap();
+    assert!(s.cold_boot_invalidated);
+    let writer = s.saves_mut().unwrap().writer();
+    assert_eq!(
+        writer.fence().deadline(),
+        Some(FIELD + top_core::ngp::persist::FENCE_TICKS)
+    );
+    // A session with no writer still presses Power.
+    let mut bare = session();
+    retained(&mut bare);
+    bare.request_close().unwrap();
+    assert_eq!(bare.ended(), None);
+}
+
+#[test]
+fn a_store_that_does_not_fit_refuses_the_boot_and_a_member_past_its_head_is_not_trusted() {
+    let game = game();
+    let (mut store, loaded) = empty_store(&game);
+    let mut s = boot_with(
+        Model::Ngpc,
+        bios(false),
+        self::game(),
+        RtcChoice::Host {
+            now: NOW,
+            calendar: CAL,
+        },
+        Some(&loaded),
+    );
+    retained(&mut s);
+    s.saves_mut().unwrap().writer().pump(&mut store).unwrap();
+    let key = cartridge_key(Some(&self::game())).unwrap();
+    let mut saved = store.load(Model::Ngpc as u8, key).unwrap();
+    let boot = |model, loaded: &Loaded| {
+        NgpSession::boot(NgpBoot {
+            model,
+            bios: bios(false).into(),
+            cartridge: Some(self::game()),
+            rtc: RtcChoice::Fixed(CAL),
+            loaded: Some(loaded),
+            factory: false,
+            instance: NonZeroU64::MIN,
+        })
+        .err()
+    };
+    // The Pocket Color's profile never boots a Pocket.
+    assert_eq!(
+        boot(Model::Ngp, &saved),
+        Some(NgpBootError::Open(OpenError::Model))
+    );
+    assert_eq!(boot(Model::Ngpc, &saved), None);
+    // A member newer than the head the manifest named is a store that
+    // disagrees with itself.
+    saved.expected = persist::Expected::default();
+    assert_eq!(
+        boot(Model::Ngpc, &saved),
+        Some(NgpBootError::Open(OpenError::Generation))
+    );
+}
+
+#[test]
+fn the_firmware_classes_come_from_the_catalogue_hashes() {
+    assert_eq!(hex20("470781ddb614d4eca11e5a3d8a97be0e04314af6")[0], 0x47);
+    assert_eq!(hex20("50db9b1c267baf88a0d969dea4f72d92e46cdfaf")[19], 0xaf);
+    let s = session();
+    assert_eq!(s.replay_identity().firmware, NgpFirmwareClass::Unrecognized);
+    assert_eq!(s.replay_identity().model, Model::Ngpc);
+    assert_eq!(s.replay_identity().behaviour_epoch, 7);
+    assert_eq!(NgpFirmwareClass::Stock.as_str(), "stock");
+}

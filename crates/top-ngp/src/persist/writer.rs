@@ -112,6 +112,16 @@ impl Fence {
         }
     }
 
+    /// A retained restore to the cut `cut`. A close stays fenced, because it is
+    /// the session's intent and no state holds it. A marker fence stays unless
+    /// the restore went back before its entry: replay then meets the marker
+    /// again and fences afresh.
+    pub fn rolled_back(&mut self, cut: u64) {
+        if self.phase == Phase::Marker && cut < self.entry {
+            *self = Self::new();
+        }
+    }
+
     /// Whether the images of a cut ending at `cut` may be queued.
     #[must_use]
     pub const fn publishes(&self, cut: u64) -> bool {
@@ -360,7 +370,11 @@ impl Writer {
         self.fence.abrupt(now)
     }
 
-    fn newest(&self) -> Option<&Capture> {
+    /// The newest image the writer holds: queued, in flight or durable. A
+    /// restore compares its own cut against it to tell a rollback inside the
+    /// confirmed timeline from a divergent one.
+    #[must_use]
+    pub fn newest(&self) -> Option<&Capture> {
         self.queued
             .as_ref()
             .map(|q| &q.capture)
@@ -529,7 +543,7 @@ impl Writer {
                     self.queued = None;
                 }
                 self.ended = false;
-                self.fence = Fence::new();
+                self.fence.rolled_back(cut);
             }
         }
     }
@@ -697,6 +711,21 @@ mod tests {
         w.restore(Lineage::Foreign);
         assert!(w.detached() && w.idle());
         assert_eq!(w.take_notice(), Some(Notice::Detached));
+    }
+
+    #[test]
+    fn a_retained_restore_keeps_an_active_fence_unless_it_went_back_before_the_entry() {
+        let mut w = writer();
+        w.observe(100, Some(100));
+        assert_eq!(w.fence().phase(), Phase::Marker);
+        w.restore(Lineage::Retained { cut: 120 });
+        assert_eq!(w.fence().phase(), Phase::Marker, "after the entry: kept");
+        w.restore(Lineage::Retained { cut: 50 });
+        assert_eq!(w.fence().phase(), Phase::Open, "before the entry: replayed");
+        let mut w = writer();
+        w.close(100);
+        w.restore(Lineage::Retained { cut: 50 });
+        assert_eq!(w.fence().phase(), Phase::Close, "a close is the session's");
     }
 
     #[test]
