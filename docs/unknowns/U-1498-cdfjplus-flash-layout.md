@@ -3,7 +3,7 @@
 
 - System — `a2600`
 - Impact — medium
-- Source keys and contract — I-ARMCART (issue #420), `crates/top-core/src/a2600/cart/tier1/arm.rs`, M-A26 epic #317
+- Source keys and contract — I-ARMCART (issue #420), `crates/top-a2600/src/cart/tier1/arm.rs`, M-A26 epic #317
 
 ## Question
 

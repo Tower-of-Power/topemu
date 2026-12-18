@@ -21,7 +21,7 @@ use top_6502::{AccessKind, Direction, Proposal};
 use top_state::{MemBlock, MemClass, MemId, file::PowerOn};
 
 use super::{BankWindow, Latches, Mapper, MapperError, Scheme, ram_window, rom_window};
-use crate::a2600::cart::tape::{Tape, TapeKey, TapeStatus};
+use crate::cart::tape::{Tape, TapeKey, TapeStatus};
 
 pub(super) const BIOS_LEN: usize = 2048;
 const BANK: usize = 2048;
@@ -281,7 +281,7 @@ impl Mapper {
     }
 
     /// Whether a deck key with this code and operand is valid on this tape.
-    pub(in crate::a2600) fn tape_accepts(&self, code: u8, operand: u8) -> bool {
+    pub fn tape_accepts(&self, code: u8, operand: u8) -> bool {
         let Some(tape) = self.tape.as_ref() else {
             return false;
         };
@@ -293,12 +293,7 @@ impl Mapper {
     }
 
     /// Press a deck key at `at`. Returns false for a key this tape refuses.
-    pub(in crate::a2600) fn tape_key(
-        &mut self,
-        at: u64,
-        ticks_per_second: u64,
-        key: TapeKey,
-    ) -> bool {
+    pub fn tape_key(&mut self, at: u64, ticks_per_second: u64, key: TapeKey) -> bool {
         let Some(tape) = self.tape.as_ref() else {
             return false;
         };
@@ -333,11 +328,7 @@ impl Mapper {
     }
 
     /// The deck at `now`. The loader's requested ID is the board's to add.
-    pub(in crate::a2600) fn tape_status(
-        &self,
-        now: u64,
-        ticks_per_second: u64,
-    ) -> Option<TapeStatus> {
+    pub fn tape_status(&self, now: u64, ticks_per_second: u64) -> Option<TapeStatus> {
         let tape = self.tape.as_ref()?;
         let latches = &self.latches;
         let playing = latches.flags & PLAYING != 0;

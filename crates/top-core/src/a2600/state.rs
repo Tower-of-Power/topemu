@@ -56,7 +56,8 @@ pub struct Scalars {
     #[id(4)]
     riot: top_riot::Registers,
     #[id(5)]
-    cart: Latches,
+    // Spelled with the crate path so the arch-lint C6 rule can resolve the moved type.
+    cart: top_a2600::cart::Latches,
     #[id(6)]
     jacks: [Jack; 2],
     #[id(7)]

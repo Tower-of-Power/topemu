@@ -208,7 +208,7 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     "top-music-cli": {"top-music"},
     "top-neogeo": FOUNDATION | {"top-cart", "top-lspc", "top-opnb"},
     "top-ngp": FOUNDATION,
-    "top-a2600": FOUNDATION,
+    "top-a2600": FOUNDATION | {"top-6502", "top-arm", "top-cart"},
     "top-core": FOUNDATION | CHIP_CRATES | {"top-audio", "top-neogeo", "top-ngp", "top-a2600"},
     # Proc-macro crate (ADR-0003 section 12): build-time only, no
     # workspace dependencies, outside CORE_LAYER.

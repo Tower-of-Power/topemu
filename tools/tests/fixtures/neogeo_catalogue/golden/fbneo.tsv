@@ -1,0 +1,13 @@
+# Local FBNeo inventory. Never commit this file (catalogue.rs quirk 8).
+# input	fbneo	sha1:dfad6fddf6975bc08b6406a004fe2fbcfe2115ac
+# S: source, set, parent, bios_parent, title, year, manufacturer, fbneo-only
+# M: name, size, crc32, sha1, flags
+S	fbneo	hackset	zeta		Hack Of Zeta (synthetic)	2020	Hacker	fbneo-only
+M	hack-p1.p1	524288	fb327d97	2ba326a9598cc2dd076761e9d7fcdbcb3b4cafe8	
+M	z-p1.p1	524288	93312bde	888e1bf8993284139e0c32e3f1714cdd23336782	
+S	fbneo	neogeo			Neo Geo board (synthetic)			
+M	sp-test.sp1	131072	917bd7f2	dafde0988e95fd6d9f367f9cbb227c04c28c05fa	
+S	fbneo	zeta		neogeo	Zeta (synthetic)	1991	Synthetic Works	
+M	sp-test.sp1	131072	917bd7f2	dafde0988e95fd6d9f367f9cbb227c04c28c05fa	
+M	z-p1.p1	524288	93312bde	888e1bf8993284139e0c32e3f1714cdd23336782	
+M	z-s1.s1	131072	ffbc02cd	882f0aaf50cd4cb7ba89bdddb49564a0711ea3e0	

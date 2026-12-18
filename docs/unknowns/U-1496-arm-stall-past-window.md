@@ -3,7 +3,7 @@
 
 - System — `a2600`
 - Impact — high
-- Source keys and contract — I-ARMCART (issue #420), `crates/top-core/src/a2600/cart/tier1/arm.rs`, M-A26 epic #317
+- Source keys and contract — I-ARMCART (issue #420), `crates/top-a2600/src/cart/tier1/arm.rs`, M-A26 epic #317
 
 ## Question
 
@@ -23,4 +23,4 @@ Log the address bus of a real Harmony across a long CALLFUNCTION that starts nea
 
 ## Current implementation choice
 
-Past `$1FF0` the cartridge stops feeding NOP and feeds `JMP` to its own address, three cycles per loop, until the account is paid; then the resume `JMP` (`crates/top-core/src/a2600/cart/tier1/arm.rs`, note 3).
+Past `$1FF0` the cartridge stops feeding NOP and feeds `JMP` to its own address, three cycles per loop, until the account is paid; then the resume `JMP` (`crates/top-a2600/src/cart/tier1/arm.rs`, note 3).

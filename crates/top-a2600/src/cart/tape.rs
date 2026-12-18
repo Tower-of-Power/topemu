@@ -453,8 +453,8 @@ pub struct TapeStatus {
 
 /// A well-formed load for tests: `pages` pages bank 0, the payload of page
 /// `n` filled with `fill + n`, header ID `id`.
-#[cfg(test)]
-pub(in crate::a2600) fn test_load(id: u8, pages: u8, fill: u8) -> Vec<u8> {
+#[doc(hidden)]
+pub fn test_load(id: u8, pages: u8, fill: u8) -> Vec<u8> {
     let mut block = alloc::vec![0; BLOCK_LEN];
     for page in 0..usize::from(pages) {
         let payload = &mut block[page * PAGE_LEN..][..PAGE_LEN];
@@ -473,14 +473,8 @@ pub(in crate::a2600) fn test_load(id: u8, pages: u8, fill: u8) -> Vec<u8> {
 
 /// A one-page load for tests that carries its own code: the page of `code`
 /// goes where `map` says, the header names `start` and `control`.
-#[cfg(test)]
-pub(in crate::a2600) fn test_program(
-    id: u8,
-    start: u16,
-    control: u8,
-    map: u8,
-    code: &[u8],
-) -> Vec<u8> {
+#[doc(hidden)]
+pub fn test_program(id: u8, start: u16, control: u8, map: u8, code: &[u8]) -> Vec<u8> {
     let mut block = alloc::vec![0; BLOCK_LEN];
     block[..code.len()].copy_from_slice(code);
     block[MAP_AT] = map;
