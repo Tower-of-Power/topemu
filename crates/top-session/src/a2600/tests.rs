@@ -21,6 +21,7 @@ const INSTANCE: NonZeroU64 = NonZeroU64::MIN;
 const VSYNC: u8 = 0x00;
 const VBLANK: u8 = 0x01;
 const WSYNC: u8 = 0x02;
+const RSYNC: u8 = 0x03;
 const COLUPF: u8 = 0x08;
 const COLUBK: u8 = 0x09;
 const PF1: u8 = 0x0e;
@@ -85,6 +86,20 @@ fn kernel_with(alternate: bool, overscan: u8) -> Box<[u8]> {
     let overscan_loop = a.at();
     a.raw(&[0x85, WSYNC, 0xca]).branch(0xd0, overscan_loop);
     let [low, high] = (0xf000 + u16::try_from(frame).unwrap()).to_le_bytes();
+    a.raw(&[0x4c, low, high]);
+    a.image()
+}
+
+/// Lines that each strobe RSYNC four cycles after the WSYNC release. The strobe
+/// resets the colour clock counter in the middle of the line, so every step over
+/// it is computed while the strobe is pending. There is no VSYNC: the fields end
+/// at the 675-wrap ceiling.
+fn rsync_lines() -> Box<[u8]> {
+    let mut a = Asm(Vec::new());
+    a.raw(&[0x78, 0xd8, 0xa2, 0xff, 0x9a]); // SEI CLD LDX #$FF TXS
+    let line = a.at();
+    a.raw(&[0x85, WSYNC, 0xea, 0xea, 0x85, RSYNC]); // STA WSYNC, NOP, NOP, STA RSYNC
+    let [low, high] = (0xf000 + u16::try_from(line).unwrap()).to_le_bytes();
     a.raw(&[0x4c, low, high]);
     a.image()
 }
@@ -1278,14 +1293,18 @@ fn rom_patches_change_the_image_and_the_identity() {
         },
     ]);
     let mut image = plain.clone();
-    assert_eq!(apply_a2600_rom_patches(&mut image, &patches), 1);
-    assert_eq!(image[at + 1], 38);
-    assert_eq!(apply_a2600_rom_patches(&mut image, &patches), 0);
-    let rom_settings = A2600Settings {
-        patched_rom: true,
+    let mut rom_settings = A2600Settings {
         crop: Crop::Layout(Layout::Hz60),
         ..A2600Settings::new(Config::default())
     };
+    assert!(!rom_settings.patched_rom);
+    assert_eq!(rom_settings.patch_rom(&mut image, &patches), 1);
+    assert!(rom_settings.patched_rom);
+    assert_eq!(image[at + 1], 38);
+    // A second pass changes nothing and leaves the flag as it was.
+    assert_eq!(rom_settings.patch_rom(&mut image, &patches), 0);
+    assert!(rom_settings.patched_rom);
+    assert_eq!(apply_a2600_rom_patches(&mut image, &patches), 0);
     let mut session = A2600Session::new(rom_settings, image, None, INSTANCE).unwrap();
     let mut stock = boot(plain);
     run(&mut session);
@@ -1303,6 +1322,195 @@ fn rom_patches_change_the_image_and_the_identity() {
             .enhancements
             .contains(&top_host_api::EnhancementClass::MachineAltering)
     );
+}
+
+#[test]
+fn a_patched_launch_reports_altered_integrity_and_a_patch_that_changes_nothing_does_not() {
+    let plain = kernel(false);
+    // The blank-lines count: `LDX #37`.
+    let at = u32::try_from(plain.windows(2).position(|w| w == [0xa2, 37]).unwrap() + 1).unwrap();
+    let patch = |address, value| {
+        top_cheats::Patches::from_patches([top_cheats::Patch::RomByte {
+            address,
+            value,
+            compare: None,
+        }])
+    };
+    let altered = |settings: A2600Settings, image: Box<[u8]>| {
+        A2600Session::new(settings, image, None, INSTANCE)
+            .unwrap()
+            .integrity()
+            .enhancements
+            .contains(&top_host_api::EnhancementClass::MachineAltering)
+    };
+    for (address, value, changed) in [
+        // A byte that changes, a byte that already holds the value, and a
+        // patch past the end of the image.
+        (at, 38, 1),
+        (at, 37, 0),
+        (0x10_0000, 0, 0),
+    ] {
+        let mut image = plain.clone();
+        let mut settings = A2600Settings::new(Config::default());
+        assert_eq!(
+            settings.patch_rom(&mut image, &patch(address, value)),
+            changed
+        );
+        assert_eq!(settings.patched_rom, changed != 0);
+        assert_eq!(
+            altered(settings, image),
+            changed != 0,
+            "patch at {address:#x}"
+        );
+    }
+}
+
+#[test]
+fn the_report_lists_what_the_claims_refuse_as_machine_altering() {
+    let report = |config: Config| {
+        A2600Session::new(A2600Settings::new(config), kernel(false), None, INSTANCE)
+            .unwrap()
+            .integrity()
+    };
+    let altering = |report: &top_host_api::IntegrityReport| {
+        report
+            .enhancements
+            .contains(&top_host_api::EnhancementClass::MachineAltering)
+    };
+    // Randomised power-on banks are machine-altering, as their schema row says.
+    let seeded = report(Config {
+        boot_banks: BootBanks::Seeded,
+        ..Config::default()
+    });
+    assert!(altering(&seeded));
+    assert!(
+        seeded
+            .options
+            .contains(&("a2600_boot_banks".into(), "Seeded".into()))
+    );
+    // A non-stock TIA revision is a Configuration (ADR-0020, "Options and
+    // claims"): the report records it, and only the claim gate refuses it.
+    let revision = Revision {
+        slow_pf: true,
+        ..Revision::default()
+    };
+    let non_stock = report(Config {
+        revision,
+        ..Config::default()
+    });
+    assert!(!altering(&non_stock));
+    assert!(
+        non_stock
+            .options
+            .contains(&("a2600_revision".into(), format!("{revision:?}")))
+    );
+    assert!(report(Config::default()).enhancements.is_empty());
+}
+
+#[test]
+fn the_run_ahead_setter_and_the_live_option_agree_under_a_claim() {
+    let mut session = boot(kernel(false));
+    session
+        .enter_integrity_claim(IntegrityClaim::Hardcore)
+        .unwrap();
+    session.set_run_ahead(NonZeroU8::new(1));
+    assert_eq!(session.run_ahead(), None, "a claim admits no prediction");
+    assert_eq!(
+        option(&mut session, A2600_RUN_AHEAD_KEY, "1"),
+        Err(EventError::Refused)
+    );
+    assert_eq!(session.run_ahead(), None);
+    session.leave_integrity_claim();
+    session.set_run_ahead(NonZeroU8::new(2));
+    assert_eq!(session.run_ahead(), NonZeroU8::new(2));
+    // Turning prediction off stays allowed while a claim is held.
+    session
+        .enter_integrity_claim(IntegrityClaim::Hardcore)
+        .unwrap();
+    session.set_run_ahead(None);
+    assert_eq!(session.run_ahead(), None);
+}
+
+#[test]
+fn run_ahead_predicts_with_the_cheats_on() {
+    // `kernel(true)` alternates 262 and 362 lines by the parity of `$80`,
+    // which it increments once a field. The cheat pins `$80` to an even
+    // value at the start of every field, so each field the program runs is
+    // the odd, long one. A prediction that skipped the cheat would show the
+    // other parity after a retained field.
+    let shown = |cheat: bool, depth: u8| {
+        let mut session = boot(kernel(true));
+        if cheat {
+            session.set_cheats(ram_cheat(0x80, 0x40));
+        }
+        session.set_run_ahead(NonZeroU8::new(depth));
+        // The first fields start from power-on and are not complete.
+        (0..10)
+            .map(|_| lines(&run(&mut session)))
+            .skip(2)
+            .collect::<Vec<_>>()
+    };
+    for depth in [1, 2] {
+        let cheated = shown(true, depth);
+        assert!(
+            cheated.iter().all(|&n| n == 362),
+            "depth {depth}: {cheated:?}"
+        );
+    }
+    // Without the cheat the same program alternates, so the check can fail.
+    let free = shown(false, 1);
+    assert!(free.contains(&262) && free.contains(&362), "{free:?}");
+}
+
+#[test]
+fn rewind_replays_the_same_fields_with_the_cheats_on() {
+    let mut session = boot(kernel(true));
+    session.set_cheats(ram_cheat(0x80, 0x40));
+    assert!(session.enable_rewind(64 << 20));
+    let history: Vec<_> = (0..9)
+        .map(|_| {
+            let f = run(&mut session);
+            (f.hash, f.digests, f.cut)
+        })
+        .collect();
+    assert!(session.rewind_available() >= 4);
+    session.rewind(4).unwrap();
+    assert_eq!(session.cut(), history[4].2);
+    assert_eq!(session.state_hash().unwrap(), history[4].0);
+    // The cheats belong to the session, not to the rewound state.
+    assert!(!session.cheats().is_empty());
+    for (field, want) in history.iter().enumerate().skip(5) {
+        let f = run(&mut session);
+        assert_eq!((f.hash, f.digests, f.cut), *want, "field {field}");
+    }
+}
+
+#[test]
+fn a_loaded_state_continues_under_the_session_cheats() {
+    let mut original = boot(kernel(true));
+    original.set_cheats(ram_cheat(0x80, 0x40));
+    for _ in 0..3 {
+        run(&mut original);
+    }
+    let file = bytes(&mut original, StateContext::File);
+    let mut copy = boot(kernel(true));
+    copy.set_cheats(ram_cheat(0x80, 0x40));
+    copy.load_state(StateContext::File, StateSource::Bytes(&file))
+        .unwrap();
+    assert!(!copy.cheats().is_empty());
+    // The same state loaded into a session without the cheat leaves the
+    // cheats off: the program then runs the other parity.
+    let mut bare = boot(kernel(true));
+    bare.load_state(StateContext::File, StateSource::Bytes(&file))
+        .unwrap();
+    assert!(bare.cheats().is_empty());
+    let (a, b, c) = (run(&mut original), run(&mut copy), run(&mut bare));
+    assert_eq!((a.hash, a.digests, a.cut), (b.hash, b.digests, b.cut));
+    assert_ne!(a.hash, c.hash);
+    for _ in 0..3 {
+        let (a, b) = (run(&mut original), run(&mut copy));
+        assert_eq!((a.hash, a.digests, a.cut), (b.hash, b.digests, b.cut));
+    }
 }
 
 // The debugger, on a call and a field kernel.
@@ -1694,6 +1902,42 @@ fn steps_by_line_and_beam_stop_on_their_clock() {
 }
 
 #[test]
+fn line_steps_over_an_rsync_strobe_stop_at_clock_zero() {
+    let mut session = boot(rsync_lines());
+    let mut previous = session.cut().edge;
+    for _ in 0..8 {
+        session.step(StepUnit::Line).unwrap();
+        let stop = go(&mut session);
+        assert!(
+            matches!(stop.stops[0].detail, StopDetail::Line { .. }),
+            "{:?}",
+            stop.stops
+        );
+        // The line end a step computed before the strobe moved: the step hands
+        // control back at the strobe, computes it again, and stops at the wrap.
+        assert_eq!(session.beam().unwrap().clock, 0);
+        let edge = session.cut().edge;
+        assert!(edge > previous && edge - previous <= 2 * LINE_TICKS);
+        previous = edge;
+    }
+
+    // Stepping with RSYNC in the line changes nothing the run does: the field
+    // that the steps interrupted ends where an uninterrupted one ends.
+    let mut plain = boot(rsync_lines());
+    let expected = run(&mut plain);
+    let mut stepped = boot(rsync_lines());
+    stepped.step(StepUnit::Line).unwrap();
+    go(&mut stepped);
+    stepped.step(StepUnit::Field).unwrap();
+    let (outcome, picture) = go_raw(&mut stepped, &mut Sink::default());
+    assert!(matches!(outcome, RunOutcome::Stopped(_)));
+    assert_eq!(stepped.cut(), expected.cut);
+    assert_eq!(stepped.digests(), expected.digests);
+    assert_eq!(stepped.state_hash().unwrap(), expected.hash);
+    assert_eq!(picture, expected.picture);
+}
+
+#[test]
 fn a_run_to_wsync_stops_after_the_strobe_write() {
     let mut session = boot(kernel(false));
     let target = StepUnit::Beam(BeamTarget::Wsync);
@@ -1931,16 +2175,10 @@ fn a_supercharger_session_offers_the_deck_and_records_its_keys() {
     assert_eq!((replayed.hash, replayed.cut), (recorded.hash, recorded.cut));
 }
 
-/// `testroms/a2600/beam.s` assembled with ca65 and linked with `rom4k.cfg`,
-/// without the fill and the vectors. The image checksum is in `SHA256SUMS`. The
-/// event viewer test in `top-ui` holds a second copy: keep the two equal.
-const BEAM_CODE: &[u8] = &[
-    0x78, 0xd8, 0xa2, 0xff, 0x9a, 0xa9, 0x02, 0x85, 0x00, 0x85, 0x02, 0x85, 0x02, 0x85, 0x02, 0xa9,
-    0x00, 0x85, 0x00, 0xa9, 0x02, 0x85, 0x01, 0xa2, 0x05, 0x85, 0x02, 0xca, 0xd0, 0xfb, 0xa9, 0x00,
-    0x85, 0x01, 0xa2, 0x0a, 0x85, 0x09, 0xea, 0x85, 0x08, 0xad, 0x82, 0x02, 0x8d, 0x96, 0x02, 0xca,
-    0x85, 0x02, 0xd0, 0xf0, 0xa9, 0x02, 0x85, 0x01, 0xa2, 0x04, 0x85, 0x02, 0xca, 0xd0, 0xfb, 0x4c,
-    0x05, 0xf0,
-];
+/// `testroms/a2600/beam.s` assembled with ca65, without the fill and the vectors.
+/// One shared expression (`beam_code.in`) feeds this test and the event viewer test
+/// in `top-ui`; the image checksum is in `SHA256SUMS`.
+const BEAM_CODE: &[u8] = include!("../../../../testroms/a2600/beam_code.in");
 
 fn beam() -> Box<[u8]> {
     Asm(BEAM_CODE.to_vec()).image()
@@ -2251,6 +2489,86 @@ mod edits {
         session.remove_freeze(id).unwrap();
         assert!(session.freezes().is_empty());
         assert_eq!(session.remove_freeze(id), Err(DebugError::InvalidTarget));
+    }
+
+    /// A 3E cartridge: four banks of 2 KiB and the fixed bank that holds the code,
+    /// with 32 KiB of RAM behind the select writes.
+    fn cart_ram_session() -> A2600Session {
+        let mut image = vec![0xea; 5 * 2048];
+        // `JMP $F800` and the vectors of the fixed bank.
+        image[0x2000..0x2003].copy_from_slice(&[0x4c, 0x00, 0xf8]);
+        for vector in image[0x2000 + 0x7fa..].chunks_exact_mut(2) {
+            vector.copy_from_slice(&0xf800_u16.to_le_bytes());
+        }
+        let settings = A2600Settings {
+            crop: Crop::Layout(Layout::Hz60),
+            ..A2600Settings::new(Config {
+                scheme: top_core::a2600::Scheme::ThreeE,
+                ..Config::default()
+            })
+        };
+        A2600Session::new(settings, image.into(), None, INSTANCE).unwrap()
+    }
+
+    #[test]
+    fn a_reassertion_of_several_chunks_counts_and_undoes_as_one_edit() {
+        let mut session = cart_ram_session();
+        let frozen = session.system.a2600_cart_ram()[..5000].to_vec();
+        session.add_freeze(CART_RAM, 0, 5000).unwrap();
+        // Two edits that move more than 4096 bytes away from the frozen image.
+        session.edit_memory(CART_RAM, 0, &[0xaa; 4096]).unwrap();
+        session.edit_memory(CART_RAM, 4096, &[0xbb; 904]).unwrap();
+        assert_eq!(session.outside_writes(), 2);
+        let edited = session.system.a2600_cart_ram()[..5000].to_vec();
+        assert_ne!(edited, frozen);
+
+        session.reassert_freezes();
+        assert_eq!(session.system.a2600_cart_ram()[..5000], frozen[..]);
+        // One accounting update, and a transcript entry per 4096 changed bytes.
+        assert_eq!(session.outside_writes(), 3);
+        let log = session.mutation_transcript().unwrap();
+        let chunks: Vec<_> = log
+            .entries
+            .iter()
+            .filter(|entry| entry.origin == MutationOrigin::Freeze)
+            .collect();
+        assert_eq!(chunks.len(), 2);
+        assert_eq!(chunks[1].seq, chunks[0].seq + 1);
+        assert!(log.can_undo && !log.can_redo);
+
+        // Undo puts back both chunks, not the last one alone.
+        session.undo_mutation().unwrap();
+        assert_eq!(session.system.a2600_cart_ram()[..5000], edited[..]);
+        assert_eq!(session.outside_writes(), 4);
+        let log = session.mutation_transcript().unwrap();
+        assert!(!log.can_undo && log.can_redo);
+        session.redo_mutation().unwrap();
+        assert_eq!(session.system.a2600_cart_ram()[..5000], frozen[..]);
+        assert_eq!(session.outside_writes(), 5);
+        // A redo undoes like any entry, and an undone head offers no second undo.
+        session.undo_mutation().unwrap();
+        assert_eq!(session.undo_mutation(), Err(DebugError::Unavailable));
+    }
+
+    #[test]
+    fn a_power_cycle_drops_the_search_and_the_undo_head() {
+        let mut session = boot(caller());
+        run(&mut session);
+        session
+            .memory_search_start(byte_search(MemorySearchInitial::Unknown))
+            .unwrap();
+        session.edit_memory(RAM, 0, &[9]).unwrap();
+        assert!(session.mutation_transcript().unwrap().can_undo);
+        session.reset(ResetKind::PowerOn).unwrap();
+        // The reboot re-seeds the RAM: the sample and the entry describe the old boot.
+        let log = session.mutation_transcript().unwrap();
+        assert!(!log.can_undo && !log.can_redo);
+        assert_eq!(log.entries.len(), 1);
+        assert_eq!(
+            session.memory_search_refine(MemorySearchRefinement::Changed),
+            Err(DebugError::Unavailable)
+        );
+        assert_eq!(session.undo_mutation(), Err(DebugError::Unavailable));
     }
 
     #[test]
@@ -2776,6 +3094,42 @@ mod debug_render {
     }
 
     #[test]
+    fn a_stop_mid_field_leaves_the_field_and_the_debug_frame_as_a_straight_run_does() {
+        // The colour write of the kernel's setup lands in every field, so each
+        // field stops inside its retained prefix and resumes. The render records
+        // its tags across the stop (`Staged::span` and the warming path), and the
+        // field, its sound and the frame come out as without a stop.
+        let mut plain = boot(kernel(false));
+        plain.set_a2600_render(ON).unwrap();
+        let expected: Vec<_> = (0..3)
+            .map(|_| {
+                let field = run(&mut plain);
+                ((field.hash, field.digests, field.cut), field.picture)
+            })
+            .collect();
+
+        let mut stopped = boot(kernel(false));
+        stopped.set_a2600_render(ON).unwrap();
+        stopped
+            .set_rule(access(u64::from(COLUPF), AccessKind::Write, None))
+            .unwrap();
+        let (fields, _) = drive(&mut stopped, 3);
+        assert_eq!(fields, expected);
+
+        let (shown, straight) = (
+            stopped.a2600_render_frame().unwrap(),
+            plain.a2600_render_frame().unwrap(),
+        );
+        assert_eq!(shown, straight);
+        // And it is a real frame: the playfield of the kernel in a middle row.
+        assert_eq!(shown.width, 160);
+        let mid = shown.height as usize / 2;
+        let row = &shown.pixels[mid * 160..(mid + 1) * 160];
+        assert_eq!(row[16..48], [pack(A2600RenderObject::Playfield); 32]);
+        assert_eq!(row[0], pack(A2600RenderObject::Background));
+    }
+
+    #[test]
     fn objects_wear_their_fixed_colours_and_toggles_hide_them() {
         let mut session = boot(kernel(false));
         session.set_a2600_render(ON).unwrap();
@@ -2848,7 +3202,10 @@ mod debug_render {
 mod faults {
     use super::*;
     use top_core::a2600::Scheme;
-    use top_host_api::guest::{GuestDetail, GuestDiagnostic, GuestDiagnosticKind as Kind};
+    use top_host_api::{
+        A2600EventTarget,
+        guest::{GuestDetail, GuestDiagnostic, GuestDiagnosticKind as Kind},
+    };
 
     const FAULTS_0: &[u8] = &[
         0x78, 0xd8, 0xa2, 0x00, 0x8a, 0xa8, 0xca, 0x9a, 0x48, 0xd0, 0xfb, 0xa9, 0x02, 0x85, 0x00,
@@ -2934,6 +3291,14 @@ mod faults {
         0x02, 0xca, 0xd0, 0xfb, 0xa9, 0x00, 0x85, 0x00, 0xa2, 0x25, 0x85, 0x02, 0xca, 0xd0, 0xfb,
         0xa2, 0xc0, 0x85, 0x02, 0xca, 0xd0, 0xfb, 0xa9, 0x02, 0x85, 0x01, 0xa2, 0x1e, 0x85, 0x02,
         0xca, 0xd0, 0xfb, 0xa9, 0x00, 0x85, 0x01, 0x4c, 0x08, 0xf0,
+    ];
+
+    const FAULTS_11: &[u8] = &[
+        0x78, 0xd8, 0xa2, 0xff, 0x9a, 0xa2, 0x82, 0x9a, 0x20, 0x0e, 0xf0, 0x4c, 0x0b, 0xf0, 0x20,
+        0x12, 0xf0, 0x60, 0x4c, 0x12, 0xf0, 0xa9, 0x02, 0x85, 0x00, 0xa2, 0x03, 0x85, 0x02, 0xca,
+        0xd0, 0xfb, 0xa9, 0x00, 0x85, 0x00, 0xa2, 0x25, 0x85, 0x02, 0xca, 0xd0, 0xfb, 0xa2, 0xc0,
+        0x85, 0x02, 0xca, 0xd0, 0xfb, 0xa9, 0x02, 0x85, 0x01, 0xa2, 0x1e, 0x85, 0x02, 0xca, 0xd0,
+        0xfb, 0xa9, 0x00, 0x85, 0x01, 0x4c, 0x15, 0xf0,
     ];
 
     /// The image of a variant: the code at `$F000`, the vectors, and for the F8
@@ -3058,6 +3423,62 @@ mod faults {
         assert_eq!(d.cause.unwrap().pc, Some(0xfff7));
     }
 
+    /// The bank switches that the event viewer attributes in `fields` fields.
+    fn switches(rom: Box<[u8]>, scheme: Scheme, fields: usize) -> Vec<(A2600EventTarget, u16)> {
+        let mut session = boot_scheme(rom, scheme);
+        session.set_a2600_events(true).unwrap();
+        for _ in 0..fields {
+            run(&mut session);
+        }
+        let view = session.a2600_events_view().unwrap();
+        // A cartridge event exists only because its cycle switched.
+        assert!(
+            view.fields
+                .iter()
+                .flat_map(|field| &field.events)
+                .all(|event| event.target != A2600EventTarget::Cartridge || event.bank_switch)
+        );
+        view.fields
+            .iter()
+            .flat_map(|field| &field.events)
+            .filter(|event| event.bank_switch)
+            .map(|event| (event.target, event.address))
+            .collect()
+    }
+
+    #[test]
+    fn the_event_viewer_attributes_a_cartridge_hotspot_to_the_cycle_that_switches() {
+        // FAULTS_5 reads the F8 hotspot once at boot with an indexed load, and the image
+        // is two copies of the bank, so the loop never reads it again.
+        let seen = switches(rom(FAULTS_5, true, false), Scheme::F8, 2);
+        assert_eq!(seen, [(A2600EventTarget::Cartridge, 0x1ff8)]);
+    }
+
+    #[test]
+    fn the_event_viewer_attributes_a_hotspot_in_tia_space_to_its_tia_event() {
+        // 3F: STA $3F selects ROM bank 1 into the low window. The code sits in the
+        // fixed last 2 KiB, which the console sees at $F800, and loops through the
+        // field tail of FAULTS_5. Every TIA write below $40 selects a bank in 3F, so the
+        // tail's VSYNC and WSYNC writes switch as well: they are TIA events too, and the
+        // first switch is the STA $3F.
+        let mut code = vec![0x78, 0xd8, 0xa2, 0xff, 0x9a, 0xa9, 0x01, 0x85, 0x3f];
+        let start = code.len();
+        code.extend_from_slice(&FAULTS_5[10..]);
+        let jump = code.len() - 2;
+        code[jump..].copy_from_slice(&(0xf800_u16 + u16::try_from(start).unwrap()).to_le_bytes());
+        let mut image = vec![0xea; 8192];
+        image[6144..6144 + code.len()].copy_from_slice(&code);
+        for vector in image[8192 - 6..].chunks_exact_mut(2) {
+            vector.copy_from_slice(&0xf800_u16.to_le_bytes());
+        }
+        let seen = switches(image.into(), Scheme::ThreeF, 2);
+        assert_eq!(seen.first(), Some(&(A2600EventTarget::Tia, 0x3f)));
+        assert!(
+            seen.iter()
+                .all(|&(target, _)| target == A2600EventTarget::Tia)
+        );
+    }
+
     #[test]
     fn a_halting_opcode_reports_its_address() {
         let found = collect(plain(FAULTS_6), Scheme::Rom4K, 2);
@@ -3071,6 +3492,18 @@ mod faults {
         let d = only(&found, Kind::A2600StackOverflow);
         // The third PHA takes the pointer from $80 to $7F.
         assert_eq!(d.address, 0xf00a);
+    }
+
+    #[test]
+    fn a_call_below_the_stack_reports_the_instruction() {
+        let found = collect(plain(FAULTS_11), Scheme::Rom4K, 2);
+        let d = only(&found, Kind::A2600StackOverflow);
+        // The first JSR leaves the pointer at $80 and ends the TXS exemption. The
+        // second one, at $F00E, pushes its high byte at $0180 and takes the
+        // pointer to $7E: the report names it, and only once. The callee holds,
+        // so nothing returns through the low byte the TIA mirror swallowed.
+        assert_eq!(d.address, 0xf00e);
+        assert!(found.iter().all(|d| d.kind == Kind::A2600StackOverflow));
     }
 
     #[test]

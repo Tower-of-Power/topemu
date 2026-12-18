@@ -30,16 +30,23 @@
 //!
 //! # Cartridge hotspots
 //!
-//! The collector does not know the mapper, so a cartridge access that is not an
-//! opcode fetch counts as a hotspot candidate when its low 12 bits are at or
-//! above `$FC0`. That window holds the bank-switch hotspots of the common 2 KiB to
-//! 64 KiB schemes. Hotspots that sit in TIA space (3F, 3E) or RIOT space (UA,
-//! 0840) are TIA and RIOT events at their raw address.
+//! The collector does not know the mapper. The board reports a bank switch for
+//! the cycle in which the cartridge's mapped banks change (`CycleFact::BankSwitch`,
+//! from a comparison of the cartridge's windows around the access), and the
+//! collector uses it as the attribution. A cycle that switches is an event,
+//! whatever its address: on a cartridge address or the stack page (FE) it is a
+//! `Cartridge` event, and a hotspot that decodes to a chip (3F and 3E at
+//! `$3E`/`$3F`, UA at `$0220`/`$0240`, 0840 at `$0800`/`$0840`: all TIA decode,
+//! A12 and A7 low) is the chip's event at its raw address with `bank_switch` set. A
+//! hotspot access that leaves the map as it was (a read of the hotspot of the
+//! bank that is already mapped) is not an event. Delayed switches (FE, WD, the
+//! Supercharger) are attributed to the cycle in which the map changes.
 //!
 //! # Cost and determinism
 //!
 //! Capture is opt-in. While it is on the session takes the observed path, as it
-//! does for a rule. The collector only reads the cycles it is shown, so it never
+//! does for a rule, and asks the board for its cycle facts. Nothing of either
+//! exists in Play. The collector only reads the cycles it is shown, so it never
 //! alters emulation, and a pass the scheduler discards rewinds it.
 
 use alloc::{collections::VecDeque, vec::Vec};
@@ -150,6 +157,8 @@ pub(crate) struct Pass {
 pub(crate) struct Capture {
     beam: Beam,
     pc: u32,
+    /// The board said the cycle about to be shown changed the cartridge's banks.
+    switch: bool,
     capacity: usize,
     pass: Pass,
 }
@@ -163,6 +172,7 @@ pub(crate) struct Mark {
     lines: usize,
     lost: u64,
     power_cycled: bool,
+    switch: bool,
 }
 
 /// Where the machine stands at a cut, for seeding a pass.
@@ -192,6 +202,7 @@ impl Capture {
                 pins: seed.pins,
             },
             pc,
+            switch: false,
             capacity,
             pass: Pass::default(),
         }
@@ -205,17 +216,26 @@ impl Capture {
             lines: self.pass.lines.len(),
             lost: self.pass.lost,
             power_cycled: self.pass.power_cycled,
+            switch: self.switch,
         }
     }
 
     /// A power input reached the machine in this pass.
     pub(crate) fn power_cycled(&mut self) {
+        self.switch = false;
         self.pass.power_cycled = true;
+    }
+
+    /// The cartridge changed its mapped banks in the cycle that the next probe
+    /// event completes.
+    pub(crate) fn bank_switch(&mut self) {
+        self.switch = true;
     }
 
     pub(crate) fn rewind(&mut self, mark: &Mark) {
         self.beam = mark.beam;
         self.pc = mark.pc;
+        self.switch = mark.switch;
         self.pass.events.truncate(mark.events);
         self.pass.lines.truncate(mark.lines);
         self.pass.lost = mark.lost;
@@ -242,7 +262,8 @@ impl Capture {
         self.beam.rec.cycles = self.beam.rec.cycles.saturating_add(1);
         let bus = addr & BUS_MASK;
         let write = kind == CycleKind::Write;
-        let Some(target) = target(bus, kind) else {
+        let switch = core::mem::take(&mut self.switch);
+        let Some(target) = target(bus, switch) else {
             return;
         };
         let tia_register = (target == A2600EventTarget::Tia).then_some(bus & 0x3f);
@@ -278,6 +299,7 @@ impl Capture {
                 address: u16::try_from(bus).expect("13 bits"),
                 write,
                 value: byte,
+                bank_switch: switch,
             });
         } else {
             self.pass.lost = self.pass.lost.saturating_add(1);
@@ -300,15 +322,19 @@ impl Capture {
     }
 }
 
-/// The chip a bus cycle reaches, when it is an event.
-fn target(bus: u32, kind: CycleKind) -> Option<A2600EventTarget> {
+/// The chip a bus cycle reaches, when it is an event. A cycle that switched the
+/// cartridge's banks and reaches no chip I/O belongs to the cartridge.
+fn target(bus: u32, switch: bool) -> Option<A2600EventTarget> {
+    let cartridge = switch.then_some(A2600EventTarget::Cartridge);
     if bus & 0x1000 != 0 {
-        (kind != CycleKind::Fetch && bus & 0xfff >= 0xfc0).then_some(A2600EventTarget::Cartridge)
+        cartridge
     } else if bus & 0x80 == 0 {
         Some(A2600EventTarget::Tia)
-    } else {
+    } else if bus & 0x200 != 0 {
         // The RIOT selects its I/O and timer with A9 high and its RAM with A9 low.
-        (bus & 0x200 != 0).then_some(A2600EventTarget::Riot)
+        Some(A2600EventTarget::Riot)
+    } else {
+        cartridge
     }
 }
 
@@ -603,15 +629,65 @@ mod tests {
 
     #[test]
     fn classification_keeps_chip_accesses_only() {
+        use A2600EventTarget::{Riot, Tia};
+        assert_eq!(target(0x09, false), Some(Tia));
+        assert_eq!(target(0x0c, false), Some(Tia));
+        assert_eq!(target(0x280, false), Some(Riot));
+        assert_eq!(target(0x294, false), Some(Riot));
+        assert_eq!(target(0x80, false), None);
+        assert_eq!(target(0x1ff8, false), None);
+        assert_eq!(target(0x1234, false), None);
+    }
+
+    #[test]
+    fn a_bank_switch_makes_any_cycle_an_event() {
         use A2600EventTarget::{Cartridge, Riot, Tia};
-        assert_eq!(target(0x09, CycleKind::Write), Some(Tia));
-        assert_eq!(target(0x0c, CycleKind::Read), Some(Tia));
-        assert_eq!(target(0x280, CycleKind::Read), Some(Riot));
-        assert_eq!(target(0x294, CycleKind::Write), Some(Riot));
-        assert_eq!(target(0x80, CycleKind::Write), None);
-        assert_eq!(target(0x1ff8, CycleKind::Read), Some(Cartridge));
-        assert_eq!(target(0x1ff8, CycleKind::Fetch), None);
-        assert_eq!(target(0x1234, CycleKind::Read), None);
+        // A hotspot on a cartridge address, in the window or not, and on the stack page.
+        assert_eq!(target(0x1ff8, true), Some(Cartridge));
+        assert_eq!(target(0x1000, true), Some(Cartridge));
+        assert_eq!(target(0x01fe, true), Some(Cartridge));
+        // A hotspot in chip space stays the chip's event.
+        assert_eq!(target(0x3f, true), Some(Tia));
+        assert_eq!(target(0x220, true), Some(Tia));
+        assert_eq!(target(0x800, true), Some(Tia));
+        assert_eq!(target(0x280, true), Some(Riot));
+    }
+
+    #[test]
+    fn the_board_fact_attributes_the_switch_to_its_own_cycle() {
+        let mut capture = Capture::new(seed(5, 0), 0, 16);
+        // A read of a hotspot that switches, one that leaves the map alone, and a
+        // write to TIA space that switches (3F).
+        capture.bank_switch();
+        capture.cycle(0x1ff8, 0xa9, CycleKind::Read, strobe(0));
+        capture.cycle(0x1ff9, 0xa9, CycleKind::Read, strobe(1));
+        capture.bank_switch();
+        capture.cycle(0x003f, 0x01, CycleKind::Write, strobe(2));
+        capture.cycle(0x0009, 0x01, CycleKind::Write, strobe(3));
+        let pass = capture.finish(strobe(3) + 1);
+        let seen: Vec<_> = pass
+            .events
+            .iter()
+            .map(|event| (event.address, event.target, event.bank_switch))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                (0x1ff8, A2600EventTarget::Cartridge, true),
+                (0x003f, A2600EventTarget::Tia, true),
+                (0x0009, A2600EventTarget::Tia, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_rewind_forgets_a_fact_that_was_never_shown_a_cycle() {
+        let mut capture = Capture::new(seed(5, 0), 0, 16);
+        let mark = capture.mark();
+        capture.bank_switch();
+        capture.rewind(&mark);
+        capture.cycle(0x1ff8, 0xa9, CycleKind::Read, strobe(0));
+        assert!(capture.finish(strobe(0) + 1).events.is_empty());
     }
 
     #[test]

@@ -140,10 +140,11 @@
 //! [U-0704]: archived source
 use top_state::pod_struct;
 
-const VBLANK: u8 = 0x01;
-const TIMER: u8 = 0x02;
-const COMM: u8 = 0x10;
-const DECODER: u8 = 0x20;
+// The pending bits are the shared `neo_irq` masks the debugger reports.
+const VBLANK: u8 = top_bus::neo_irq::VBLANK;
+const TIMER: u8 = top_bus::neo_irq::TIMER;
+const COMM: u8 = top_bus::neo_irq::COMMUNICATION;
+const DECODER: u8 = top_bus::neo_irq::DECODER;
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Irq {
@@ -211,6 +212,11 @@ impl Irq {
     fn assert_cd(&mut self, source: u8) {
         self.status |= source;
         self.pending |= source;
+    }
+
+    /// The pending requests, as `top_bus::neo_irq` bits.
+    pub(super) const fn pending(self) -> u8 {
+        self.pending
     }
 
     pub(super) const fn level(self) -> u8 {

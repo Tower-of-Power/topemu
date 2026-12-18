@@ -16,6 +16,7 @@
 ;    8  INTIM read in the cycle where the counter wraps.
 ;    9  HMP0 written five cycles after HMOVE.
 ;   10  A NOP at $FFF7 whose dummy read is the F8 hotspot at $FFF8.
+;   11  A JSR from $80: its first push takes the stack pointer to $7F.
 ;
 ; Variants 5 and 10 are 8 KiB: two copies of the same 4 KiB bank.
 .ifndef FAULT
@@ -102,6 +103,23 @@ reset:
     pha
 @hold:
     jmp @hold
+.endif
+
+.if FAULT = 11
+    ; Two nested calls from $82. The first leaves the pointer at $80 and ends
+    ; the TXS exemption, the second one pushes at $0180 and $017F. $017F is the
+    ; TIA mirror, so the low return byte is lost: inner holds instead of
+    ; returning through it (a return would run garbage and trip the JAM rule).
+    ldx #$82
+    txs
+    jsr outer
+@hold:
+    jmp @hold
+outer:
+    jsr inner
+    rts
+inner:
+    jmp inner
 .endif
 
 .if FAULT = 8

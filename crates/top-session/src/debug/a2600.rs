@@ -56,7 +56,7 @@ use core::num::NonZeroU32;
 use top_core::{
     CycleBacking, CycleFact, CycleKind, CycleRole, Flow, Inspect, Observer, ProbeEvent, Rewind,
     RuleMatch, StopRequest, StopSite, System, TableKind,
-    a2600::{A2600, BACKING_ROM, COLOUR_TICKS, LINE_CLOCKS},
+    a2600::{self as board, A2600, BACKING_ROM, COLOUR_TICKS, LINE_CLOCKS},
 };
 use top_host_api::{
     AccessKind, AccessPhase, AccessSpace, AddressSpace, BeamTarget, CpuAccess, CpuActivity,
@@ -183,10 +183,13 @@ pub(crate) struct A2600SharedObserver {
     pub(crate) faults: Option<Box<Watch>>,
 }
 
-/// A write to the TIA register `register`, as the bus decodes it.
+/// A write to the TIA register `register`, as the bus decodes it: the board's own
+/// decode, so the two cannot disagree.
 fn tia_write(address: u32, register: u32) -> bool {
-    let address = mirror(address);
-    address & 0x1080 == 0 && address & 0x3f == register
+    u16::try_from(mirror(address))
+        .ok()
+        .and_then(board::tia_register)
+        .is_some_and(|reached| u32::from(reached) == register)
 }
 
 fn instruction_hit(selector: &RuleSelector, pc: u32) -> Option<StopDetail> {
@@ -226,7 +229,7 @@ impl Observer for A2600SharedObserver {
     }
 
     fn wants_cycle_facts(&self) -> bool {
-        self.faults.is_some()
+        self.faults.is_some() || self.capture.is_some()
     }
 
     fn cpu_registers(&mut self, _: u8, _: u32, registers: [u16; 6]) {
@@ -248,6 +251,11 @@ impl Observer for A2600SharedObserver {
     }
 
     fn cycle_fact(&mut self, _: u8, fact: CycleFact) {
+        if fact == CycleFact::BankSwitch
+            && let Some(capture) = &mut self.capture
+        {
+            capture.bank_switch();
+        }
         if let Some(watch) = &mut self.faults {
             watch.fact(fact);
         }
@@ -693,8 +701,16 @@ impl A2600Debugger {
         self.observed_until = None;
     }
 
+    /// A power cycle was accepted. It re-seeds the RAM and restarts every chip, so a
+    /// search, the writer tables and the entries of the transcript describe the machine
+    /// before it. Rules, traces and logs follow the program across the reboot (the
+    /// event history and the fault detectors restart on their own).
+    pub(crate) fn rebooted(&mut self, cut: Time) {
+        self.edit.timeline_changed(cut);
+    }
+
     /// The accepted event history changed outside this debugger: a load, a rewind
-    /// or a reset. History and hit logs start afresh, and the rules stay.
+    /// or a reset of the timeline. History and hit logs start afresh, and the rules stay.
     pub(crate) fn timeline_changed(&mut self, cut: Time) {
         self.edit.timeline_changed(cut);
         if self.events_on {

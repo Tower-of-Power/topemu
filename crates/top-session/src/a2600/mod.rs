@@ -234,6 +234,8 @@ pub struct A2600Settings {
     pub forced_standard: bool,
     /// ROM cheat patches were applied to the image before power-on (see
     /// [`apply_a2600_rom_patches`]). Machine-altering, like a RAM cheat.
+    /// A launcher sets it through [`Self::patch_rom`], which patches and
+    /// records in one step so the two cannot drift apart.
     pub patched_rom: bool,
 }
 
@@ -251,6 +253,20 @@ impl A2600Settings {
             forced_standard: false,
             patched_rom: false,
         }
+    }
+
+    /// Apply ROM cheat patches to the cartridge `image` that is about to
+    /// power on, and record that the machine's content was altered when any
+    /// byte changed. Returns how many bytes changed.
+    ///
+    /// This is the one place a launcher patches an image: a launcher that
+    /// called [`apply_a2600_rom_patches`] and forgot [`Self::patched_rom`]
+    /// would report clean integrity for a patched game. A patch that changes
+    /// nothing leaves the flag as it was. Call it before the session is built.
+    pub fn patch_rom(&mut self, image: &mut [u8], patches: &top_cheats::Patches) -> usize {
+        let changed = apply_a2600_rom_patches(image, patches);
+        self.patched_rom |= changed != 0;
+        changed
     }
 
     const fn layout(&self) -> Layout {
@@ -693,8 +709,14 @@ impl A2600Session {
         ratio(rate / divisor, per_field / divisor)
     }
 
-    /// Select a run-ahead depth, or `None` to turn prediction off.
+    /// Select a run-ahead depth, or `None` to turn prediction off. A claim
+    /// admits none, so a depth is ignored while one is active, as the
+    /// `a2600_run_ahead` live option refuses it. Turning prediction off is
+    /// always allowed.
     pub fn set_run_ahead(&mut self, depth: Option<NonZeroU8>) {
+        if depth.is_some() && self.claim.is_some() {
+            return;
+        }
         self.run_ahead = depth;
         if depth.is_none() {
             self.prediction = None;
@@ -1105,6 +1127,14 @@ impl A2600Session {
 }
 
 /// Write one field of RAM cheats into the console's RIOT RAM.
+///
+/// A byte that changes bumps the core's `debug_epoch`. The debugger keys two
+/// caches on it, the core's stop history and the mutation transcript head,
+/// and both are also bound to a cut. A cheat writes at a field start, so what
+/// it invalidates was already left behind by the cut. A run-ahead prediction
+/// pokes the live machine and then restores it with `System::load`, which
+/// bumps the epoch unconditionally: a write discarded with its prediction
+/// leaves nothing stale that the restore had not.
 fn apply_cheats(system: &mut System<A2600>, patches: &top_cheats::Patches) {
     struct Ram<'a>(&'a mut System<A2600>);
     impl top_cheats::Memory for Ram<'_> {
@@ -1488,6 +1518,9 @@ impl CoreSession for A2600Session {
             }
             self.pending_attach = Some((self.system.cut().edge, controllers));
         }
+        if matches!(stamped.kind, HostEventKind::Reset(ResetKind::PowerOn)) {
+            self.debug.rebooted(self.system.cut());
+        }
         // Every accepted input leaves the cold-boot timeline.
         self.cold_boot_invalidated = true;
         if let Some(movie) = &mut self.movie {
@@ -1585,7 +1618,18 @@ impl CoreSession for A2600Session {
         let config = self.settings.config;
         let [left, right] = self.system.a2600_controllers();
         let mut enhancements = Vec::new();
-        if self.settings.forced_standard || self.cheats_active || config.fast_tape_load {
+        // Machine-altering (ADR-0020, "Options and claims"): a standard forced
+        // away from the catalogue's, cheats and patched ROM, and randomised
+        // power-on banks, and the Supercharger fast load (#1098). Seeded banks match
+        // the schema row that names them. A
+        // non-stock TIA revision is a Configuration, not an alteration: the
+        // report records it under `a2600_revision`, and only the claim gate
+        // (`enter_integrity_claim`) holds a stock console.
+        if self.settings.forced_standard
+            || self.cheats_active
+            || config.boot_banks == BootBanks::Seeded
+            || config.fast_tape_load
+        {
             enhancements.push(EnhancementClass::MachineAltering);
         }
         if self.render.is_some() {

@@ -114,6 +114,7 @@ impl NgcdMachine {
                 exec.event(MAIN, &event);
             }
         }
+        let nmi_mark = self.telemetry_nmi_mark(exec);
         let (data, status) = if master == MAIN {
             let _scope = hooks.scope(match req.addr & 0xff_ffff {
                 0x3c_0000..=0x3c_000f | 0x40_0000..=0x7f_ffff => Stage::LspcTiming,
@@ -146,6 +147,7 @@ impl NgcdMachine {
             self.memory
                 .sound_bus(&mut self.controls, &mut self.audio.chip, &req)
         };
+        self.telemetry_effect(exec, &req, (data, status), nmi_mark, at);
         let record = &mut self.controls.records[index];
         record.mark_sample_taken();
         assert!(record.apply_effect(data, status));

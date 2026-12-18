@@ -101,28 +101,50 @@
 //!    Whether the instruction timing inside a frame matches hardware is not
 //!    measured here.
 //!
-//! # The synthetic cartridge does not boot on the BIOS
+//! # The synthetic cartridge boots on both BIOS images
 //!
-//! 8. The oracle runs the cartridge and the BIOS executes, but neither the MVS
-//!    BIOS (`euro`) nor the AES BIOS (`asia`) hands control to the cartridge in
-//!    60 emulated seconds (the `boot` lines). The control, `kof98`, reaches its
-//!    first entry at `$122` after 4.73 s with the same probe. An exploratory
-//!    read watch (not in the manifest) showed the BIOS reading the header bytes
-//!    `$100..$106`, then `$182` and `$184`, and, when the pointer at `$182` was
-//!    pointed into P, one read at that address, and no start. The fixture
-//!    carries the `NEO-GEO` tag and the entry jumps but fills `$182` with `$FF`.
-//!    So the cartridge program, the mailbox and the Z80 handshake were never
-//!    exercised and U-2415 stays open. What the BIOS requires of the header
-//!    is U-2449. An attempt to force the 68000 into the cartridge at the
-//!    crosshatch screen did not run cartridge code either and is not used.
-//!    Confidence: one board, one BIOS version per board.
+//! 8. **Acceptance.** Both BIOS images check the `NEO-GEO` tag at `$100`,
+//!    read the pointer at `$182` (it must be even) and compare 122 bytes there
+//!    with a block held in the BIOS's own ROM. That block is vendor material
+//!    and is not in this repository. The fixture holds a zero-filled hole of
+//!    that size at P `$10000` (above the first 64 KiB, so the stage 2 word sum
+//!    is the same with or without the fill). `tools/neogeo_oracle.py` first runs
+//!    a probe with the hole empty: it taps the pointer target, takes the BIOS
+//!    ROM address the same comparing instruction reads next, and reads the block
+//!    from the BIOS bus into its private work directory. It then boots a private
+//!    copy of the fixture with the hole filled. The `fill` lines record that
+//!    this happened and that the block equals the SHA-1 the harness guards; the
+//!    block itself is never printed or kept. The committed P image, its hash and
+//!    `expected.manifest` do not depend on a BIOS revision. Any other harness
+//!    that boots this fixture on a real BIOS copy must do the same.
+//! 9. **Interrupt vector and AES table.** The BIOS calls the entry `$122` from
+//!    its vertical-blank interrupt, so vector 25 of the cartridge table is the
+//!    BIOS entry `$C00438`; with every vector set to the cartridge's `fault`
+//!    the first interrupt lands there before the program starts. The AES BIOS
+//!    also copies a settings block through a table of three pointers at `$116`
+//!    (Japan, USA, Europe) and restarts forever when they are `$FF`. The
+//!    fixture's own 64-byte block satisfies it.
+//! 10. **Result.** With the hole filled, both boards reach `$122` (`boot` lines
+//!     `reached`: 4.731 s on the MVS board, 0.085 s on the AES board), and after
+//!     five emulated seconds the mailbox reads magic `TNGC`, version 1, stage 4,
+//!     status 1, replies `$5B` and `$58` (`mailbox` lines). The `cart-trace`
+//!     lines pin, by hash, the first 20,000 instructions of the cartridge's own
+//!     code on each board (the state before each instruction, starting at its
+//!     `start` routine); the MVS capture repeats byte for byte
+//!     (`repeat synthetic-mvs-cart`). Each run uses a fresh MAME home directory:
+//!     a second boot on the same backup RAM takes another path and another time.
+//!     The 20,000 instructions end inside the stage 2 loop; the mailbox shows
+//!     the end state. Confidence: two boards, one BIOS version per board; the
+//!     block compare was seen on every BIOS image of the maintainer's pool.
 //!
 //! # Known unknowns
 //!
-//! - U-2415: fixture register assumptions, still unqualified (8).
+//! - U-2415: fixture register assumptions; narrowed, the palette and LSPC writes
+//!   of stage 3 are not read back (10).
 //! - U-2418: P past the loaded data, which the oracle shows only with a full
 //!   declared area (5).
-//! - U-2449: what the BIOS requires of a cartridge header (8).
+//! - U-2449: what the BIOS requires of a cartridge header; settled for this
+//!   fixture, the block stays BIOS-supplied (8, 9).
 //!
 //! # References
 //!
@@ -305,12 +327,70 @@ fn the_boot_probe_can_say_reached_and_the_synthetic_result_is_recorded() {
             .fields["result"]
             .clone()
     };
-    // The probe must be able to say "reached": a real game does. The synthetic
-    // result is recorded as data (U-2449); this test does not pin it.
+    // A real game reaches its first entry, and so does the synthetic
+    // cartridge once the BIOS-supplied block is in its hole (U-2449).
     assert_eq!(boot("control-kof98"), "reached");
     for run in ["synthetic-mvs", "synthetic-aes"] {
-        // Recorded as data, not pinned: I-NG-ORACLE1 flips it.
-        assert!(matches!(boot(run).as_str(), "reached" | "not-reached"));
+        assert_eq!(boot(run), "reached", "{run}");
+    }
+}
+
+#[test]
+fn the_cartridge_program_reaches_the_mailbox_on_both_boards() {
+    let lines = manifest();
+    for run in ["synthetic-mvs", "synthetic-aes"] {
+        let mailbox = lines
+            .iter()
+            .find(|l| l.kind == "mailbox" && l.words[0] == run)
+            .unwrap_or_else(|| panic!("no mailbox line for {run}"));
+        // TNGC, layout version 1, last stage 4, status 1 (pass), no failure
+        // detail, and the Z80 replies of both commands (command xor $5A).
+        assert_eq!(mailbox.fields["magic"], "544e4743", "{run}");
+        assert_eq!(mailbox.fields["version"], "1", "{run}");
+        assert_eq!(mailbox.fields["stage"], "4", "{run}");
+        assert_eq!(mailbox.fields["status"], "1", "{run}");
+        assert_eq!(mailbox.fields["detail"], "0", "{run}");
+        assert_eq!(mailbox.fields["reply"], "5b", "{run}");
+        assert_eq!(mailbox.fields["reply2"], "58", "{run}");
+        let trace = lines
+            .iter()
+            .find(|l| l.kind == "cart-trace" && l.words[0] == run)
+            .unwrap_or_else(|| panic!("no cartridge trace for {run}"));
+        assert_eq!(trace.fields["requested"], "20000", "{run}");
+        assert_eq!(trace.fields["instructions"], "20000", "{run}");
+        assert_eq!(trace.fields["file-sha256"].len(), 64, "{run}");
+    }
+    // Both boards ran the same program over the same P sum.
+    let psum = |run: &str| {
+        lines
+            .iter()
+            .find(|l| l.kind == "mailbox" && l.words[0] == run)
+            .unwrap()
+            .fields["psum"]
+            .clone()
+    };
+    assert_eq!(psum("synthetic-mvs"), psum("synthetic-aes"));
+    assert!(
+        lines.iter().any(|l| l.kind == "repeat"
+            && l.words[0] == "synthetic-mvs-cart"
+            && l.fields["identical"] == "yes"),
+        "the cartridge trace must repeat byte for byte"
+    );
+}
+
+#[test]
+fn the_bios_block_is_filled_at_run_time_and_recorded_without_bytes() {
+    let lines = manifest();
+    for run in ["synthetic-mvs", "synthetic-aes"] {
+        let fill = lines
+            .iter()
+            .find(|l| l.kind == "fill" && l.words[0] == run)
+            .unwrap_or_else(|| panic!("no fill line for {run}"));
+        assert_eq!(fill.fields["hole"], "010000", "{run}");
+        assert_eq!(fill.fields["length"], "122", "{run}");
+        assert_eq!(fill.fields["source"], "bios-run-time", "{run}");
+        assert_eq!(fill.fields["bios-address-even"], "yes", "{run}");
+        assert_eq!(fill.fields["block-sha1-matches-known"], "yes", "{run}");
     }
 }
 
@@ -403,6 +483,16 @@ fn private_dumps_match_the_manifest_when_present() {
         assert_eq!(
             sha256_hex(&bytes),
             line.fields["sha256"],
+            "{}",
+            path.display()
+        );
+    }
+    for line in lines.iter().filter(|l| l.kind == "cart-trace") {
+        let path = root.join(&line.words[0]).join("cart.trace");
+        let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        assert_eq!(
+            sha256_hex(&bytes),
+            line.fields["file-sha256"],
             "{}",
             path.display()
         );

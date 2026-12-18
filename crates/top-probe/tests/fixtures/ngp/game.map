@@ -1,0 +1,15 @@
+# Names of an original test program, written by hand for the importer tests.
+# One `tlcs900` or `z80` line per name, the address in hexadecimal.
+tlcs900 200040 Start          # cartridge entry point
+tlcs900 200100 MainLoop
+tlcs900 200180 DrawFrame
+tlcs900 200180 DrawFrameAlias # same address as DrawFrame: the first name shows
+tlcs900 004000 WorkBase       # work RAM
+tlcs900 007000 SoundMailbox   # shared RAM, as the main CPU sees it
+tlcs900 FF0020 BiosVector
+
+z80 0000 SoundInit            # shared RAM, as the Z80 sees it
+z80 0010 SoundTick
+z80 0800 Pcm
+# The same name may exist under each CPU.
+z80 0100 Start
