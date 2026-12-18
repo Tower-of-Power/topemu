@@ -1116,8 +1116,9 @@ impl A2600Session {
                 self.set_run_ahead(depth);
                 return Ok(());
             }
-            // Part of the identity, fixed at power-on. A claim holds the session
-            // to the setting it started with.
+            // Read at the next power-on, never applied live: without a claim
+            // the key is unsupported here. A claim refuses the change so the
+            // session keeps the setting it started with.
             A2600_ELF_FAST_KEY if self.claim.is_some() => return Err(EventError::Refused),
             _ => return Err(EventError::Unsupported),
         }
