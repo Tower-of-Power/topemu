@@ -423,7 +423,8 @@ struct PocketRam([u8; 0x4000]);
 
 impl Memory for PocketRam {
     fn write_byte(&mut self, address: u32, value: u8) {
-        if let Some(cell) = self.0.get_mut(address as usize - 0x4000) {
+        let offset = (address as usize).checked_sub(0x4000);
+        if let Some(cell) = offset.and_then(|offset| self.0.get_mut(offset)) {
             *cell = value;
         }
     }
@@ -577,6 +578,11 @@ fn index_entries_apply_only_to_the_rom_they_were_validated_for() {
     };
     assert_eq!(
         admit_index_entry(System::NeoGeoPocket, &[0; 20], &zero),
+        Err(AdmitError::PlaceholderHash)
+    );
+    // A placeholder entry is refused on a real ROM too, before the mismatch.
+    assert_eq!(
+        admit_index_entry(System::NeoGeoPocket, &rom, &zero),
         Err(AdmitError::PlaceholderHash)
     );
 }

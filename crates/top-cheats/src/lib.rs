@@ -110,8 +110,9 @@
 //!    against (`cheats/README.md`: it must equal `rom.sha1`).
 //!    [`admit_index_entry`] refuses a set whose serving hash, or whose
 //!    validated hash, differs from the running ROM, and refuses the all-zero
-//!    placeholder hash the schema example uses. An entry is admitted whole
-//!    or not at all.
+//!    placeholder hash the schema example uses. An index that carries no
+//!    `validated_sha1` is bound by its serving key alone. An entry is
+//!    admitted whole or not at all.
 //!
 //! # Known unknowns
 //! * The exact cloak-nibble rule for the 8-bit Game Genie check digit
