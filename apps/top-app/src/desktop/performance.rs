@@ -21,6 +21,7 @@ enum System {
     Ngcd,
     Mld,
     Atari2600,
+    Pocket,
 }
 
 impl System {
@@ -42,6 +43,7 @@ impl System {
                 Family::S32x => Self::Mars,
                 Family::Atari2600 => Self::Atari2600,
                 Family::NeoGeoCd => Self::Ngcd,
+                Family::NeoGeoPocket | Family::NeoGeoPocketColor => Self::Pocket,
                 Family::MasterSystem | Family::GameGear | Family::Sg1000 | Family::Sc3000 => {
                     Self::Sega8
                 }
@@ -58,12 +60,12 @@ impl System {
         };
         match stage {
             Presentation | Scheduler | Idle => true,
-            Z80 => !matches!(self, Self::Atari2600),
+            Z80 => !matches!(self, Self::Atari2600 | Self::Pocket),
             M68000 => matches!(
                 self,
                 Self::MegaDrive | Self::MegaCd | Self::Mars | Self::Ngcd
             ),
-            Video | Vdp | Psg | Mix => !matches!(self, Self::Ngcd | Self::Atari2600),
+            Video | Vdp | Psg | Mix => !matches!(self, Self::Ngcd | Self::Atari2600 | Self::Pocket),
             Fm | Svp => matches!(self, Self::MegaDrive | Self::MegaCd | Self::Mars),
             MdContext | MdTail | MdMaterialize => {
                 matches!(
@@ -85,6 +87,7 @@ impl System {
             Stage::Presentation => "Frame overhead",
             Stage::Scheduler if matches!(self, Self::Ngcd) => "Scheduler loop",
             Stage::Scheduler if matches!(self, Self::Atari2600) => "Console (6507, TIA, RIOT)",
+            Stage::Scheduler if matches!(self, Self::Pocket) => "Console (TLCS-900/H, Z80, K2GE)",
             _ => stage.label(),
         }
     }
@@ -402,6 +405,8 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
                 (Family::Sc3000, _) => "sc3000",
                 (Family::Atari2600, _) => "a26",
                 (Family::NeoGeoCd, _) => "ngcd",
+                (Family::NeoGeoPocket, _) => "ngp",
+                (Family::NeoGeoPocketColor, _) => "ngpc",
             }
         };
         let stamp = std::time::SystemTime::now()

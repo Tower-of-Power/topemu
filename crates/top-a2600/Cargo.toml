@@ -15,5 +15,6 @@ sha2 = { version = "0.10", default-features = false }
 top-6502 = { path = "../top-6502" }
 top-arm = { path = "../top-arm" }
 top-bus = { path = "../top-bus" }
+top-cortexm = { path = "../top-cortexm" }
 top-cart = { path = "../top-cart", default-features = false }
 top-state = { path = "../top-state" }

@@ -1881,6 +1881,19 @@ pub(super) struct DmaTarget {
 }
 
 impl DmaTarget {
+    /// The family-wide name of the store this target resolves to (T-NEO-DBG4).
+    pub(super) const fn neo(self) -> top_bus::NeoDmaTarget {
+        use top_bus::NeoDmaTarget;
+        match self.block {
+            None => NeoDmaTarget::Palette,
+            Some(PROGRAM) => NeoDmaTarget::Program,
+            Some(SPRITE) => NeoDmaTarget::Sprite,
+            Some(PCM) => NeoDmaTarget::Pcm,
+            Some(FIX) => NeoDmaTarget::Fix,
+            Some(_) => NeoDmaTarget::SoundRam,
+        }
+    }
+
     pub(super) fn resolve(c: &Controls, palette_bank: bool, address: u32) -> Option<Self> {
         // The DMA path uses the 68000 address decode and word lanes, but
         // resolves the aperture without the CPU's bus-request condition.

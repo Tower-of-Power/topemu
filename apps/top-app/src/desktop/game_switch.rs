@@ -224,6 +224,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }
         };
         self.input.set_gun(None);
+        if staged.pocket_factory()
+            && launch::ngp::consume_factory(&mut self.config.settings, &staged.key)
+            && let Err(error) = self.config.save()
+        {
+            self.report(error);
+        }
         // The held game has nothing left to write, so this cannot lose
         // progress; an error here is its thread failing, and the new game
         // starts regardless.
@@ -473,7 +479,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     self.diagnostic(format_args!("gdb: listening on {bound}"));
                 }
                 Err(top_runtime::CommandError::Debug(top_host_api::DebugError::Unsupported)) => {
-                    self.report("GDB stub is only supported for Mega Drive sessions.");
+                    self.report(
+                        "GDB stub is only supported for Mega Drive and Neo Geo CD sessions.",
+                    );
                 }
                 Err(top_runtime::CommandError::Io(error)) => {
                     self.report(format!("GDB stub failed on {}: {error}", gdb.addr));
