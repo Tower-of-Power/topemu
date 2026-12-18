@@ -11,4 +11,5 @@ description = "Neo Geo Pocket and Pocket Color family hardware for TopEmu"
 workspace = true
 
 [dependencies]
+sha2 = { version = "0.10", default-features = false }
 top-state = { path = "../top-state" }

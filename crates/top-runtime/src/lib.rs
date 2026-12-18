@@ -20,6 +20,7 @@ pub mod mdcd;
 pub mod meganet;
 pub mod megasd;
 pub mod mld;
+pub mod ngp_store;
 mod observe;
 mod pacing;
 pub mod performance;

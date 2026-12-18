@@ -539,6 +539,66 @@ fn only_a_powered_on_bios_sequence_counts_as_shutdown() {
     assert_eq!(run_code(&off_code(&[0x05]), true).ngp_shutdown(), None);
 }
 
+#[test]
+fn the_shutdown_marker_is_pending_only_until_the_halt_or_a_wake() {
+    let code = off_code(&[0x05, 0x50]);
+    let mut done = off_path(&code, true);
+    run(&mut done, 20_000);
+    let report = done.ngp_shutdown().expect("marker then STOP halt");
+    assert!(report.halted > report.marker + 1);
+    let mut early = off_path(&code, true);
+    run(&mut early, report.marker + 1);
+    assert_eq!(early.ngp_shutdown_marker(), Some(report.marker));
+    assert_eq!(early.ngp_shutdown(), None);
+    assert_eq!(done.ngp_shutdown_marker(), None, "the halt completed it");
+    // The battery wait and a woken sequence never leave a marker pending.
+    for writes in [&[0x50][..], &[0x05, 0x50, 0x05][..]] {
+        let mut s = off_path(&off_code(writes), true);
+        run(&mut s, 20_000);
+        assert_eq!(s.ngp_shutdown_marker(), None);
+    }
+    let mut ram = off_path(&off_code(&[0x05, 0x50]), false);
+    run(&mut ram, 20_000);
+    assert_eq!(ram.ngp_shutdown_marker(), None, "not from the BIOS");
+}
+
+/// RTC1 review nit 1: the disarm-against-carry tie through timed beats. The
+/// guest stores `$01` to `$90` (disarm) from work RAM while the minute carry
+/// falls before, on and after the tick on which that store lands. The landing
+/// tick is measured on the same program, so no cycle count is assumed. The
+/// board applies the second before it starts any beat of a tick, so the carry
+/// wins the tie: the alarm matches and latches INT0 before the disarm lowers
+/// the line.
+#[test]
+fn a_guest_disarm_on_the_carry_tick_loses_to_the_carry() {
+    let mut code = store(0x90, 1).to_vec();
+    code.extend([0x05, 0x68, 0xfe]);
+    let build = |carry: u64| {
+        let mut s = off_path(&code, false);
+        arm_alarm(&mut s);
+        s.machine.sys.rtc.next = carry;
+        s
+    };
+    // The control byte reads `$01` from the first cut that includes the store.
+    let mut probe = build(SECOND);
+    let landed = (1..400)
+        .find(|&cut| {
+            run(&mut probe, cut);
+            probe.ngp_peek(0x90) == 1
+        })
+        .map(|cut| cut - 1)
+        .expect("the guest store runs");
+    assert!(landed >= 3, "the CPU needs a few ticks to reach the store");
+    for (carry, matches) in [(landed - 1, true), (landed, true), (landed + 1, false)] {
+        let mut s = build(carry);
+        run(&mut s, landed + 40);
+        assert_eq!(s.ngp_peek(0x95), 0x30, "the calendar rolls in every order");
+        assert_eq!(s.ngp_peek(0x90), 1, "the store landed");
+        assert!(!s.machine.sys.rtc.line(), "the disarm lowered the line");
+        assert_eq!(int0(&s), matches, "carry at {carry}, store at {landed}");
+    }
+}
+
 /// Media-gated. A virgin profile, the setup screen, a guest power-off if the
 /// firmware takes the press in this script, and a reboot from the profile it
 /// left. Nothing here depends on a pinned digest of the firmware.

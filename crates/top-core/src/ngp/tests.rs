@@ -29,6 +29,7 @@ extern crate std;
 mod audio_wiring;
 mod flash;
 mod mutation;
+mod persistence;
 mod rtc_profile;
 use crate::{Inspect, Play, Rewind, RunOutcome};
 use alloc::{vec, vec::Vec};
