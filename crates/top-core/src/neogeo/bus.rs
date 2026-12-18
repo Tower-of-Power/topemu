@@ -1,0 +1,244 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Two independent CPU buses on one board, with shared effects ordered by the
+//! scheduler (ADR-0021 "What happens at one tick").
+
+use super::{MAIN, SOUND, later, memory::Controls, memory::wait_clocks};
+use crate::{ArbiterId, Exec, Execution, Resource};
+use top_bus::{
+    Access, Bus, CycleKind, CycleReq, Event, Finish, Observer, ProbeEvent, RecordPhase,
+    Reservation, SampleAt, Timing, Transaction,
+};
+use top_time::NeoGeoTimebase;
+
+/// Grant, sample, effect and end edges of one cycle, and its charged clocks.
+pub(super) fn cycle_timing(grid: NeoGeoTimebase, req: &CycleReq) -> (Timing, u32) {
+    let (period, clocks) = if req.master == MAIN {
+        let base = if req.kind == CycleKind::Pin { 0 } else { 4 };
+        (
+            grid.m68000(),
+            base + u32::from(req.extra_clocks) + wait_clocks(req),
+        )
+    } else {
+        // Z80 data-timed M1 and IACK cycles supply the byte before the
+        // final-T input sample. Other accesses strobe at the cycle end.
+        let base = match req.kind {
+            CycleKind::Fetch | CycleKind::IoRead | CycleKind::IoWrite => 4,
+            CycleKind::Iack => 6,
+            _ => 3,
+        };
+        (grid.z80(), base + u32::from(req.extra_clocks))
+    };
+    let period = u64::from(period.get());
+    let grant = req.request.edge;
+    let end = later(grant, period * u64::from(clocks));
+    let timing = if end == u64::MAX {
+        Timing {
+            grant,
+            sample: if req.master == SOUND {
+                SampleAt::Open
+            } else {
+                SampleAt::None
+            },
+            effect: None,
+            end: None,
+        }
+    } else {
+        let sample = if req.master == SOUND {
+            SampleAt::At(end - period)
+        } else {
+            SampleAt::None
+        };
+        let effect =
+            if req.master == SOUND && matches!(req.kind, CycleKind::Fetch | CycleKind::Iack) {
+                end - 2 * period
+            } else {
+                end
+            };
+        Timing {
+            grant,
+            sample,
+            effect: Some(effect),
+            end: Some(end),
+        }
+    };
+    (timing, clocks)
+}
+
+const fn resource(master: u8) -> u16 {
+    if master == MAIN {
+        Resource::Main as u16
+    } else {
+        Resource::Sound as u16
+    }
+}
+
+pub(super) struct Port<'a, 'e, X: Exec> {
+    exec: &'a mut Execution<'e, X>,
+    until: u64,
+    master: u8,
+    grid: NeoGeoTimebase,
+    controls: &'a mut Controls,
+}
+
+impl<'a, 'e, X: Exec> Port<'a, 'e, X> {
+    pub(super) const fn new(
+        exec: &'a mut Execution<'e, X>,
+        until: u64,
+        master: u8,
+        grid: NeoGeoTimebase,
+        controls: &'a mut Controls,
+    ) -> Self {
+        Self {
+            exec,
+            until,
+            master,
+            grid,
+            controls,
+        }
+    }
+}
+
+impl<X: Exec> Bus for Port<'_, '_, X> {
+    const OBSERVED: bool = X::OBSERVED;
+    const COUNT_STEPS: bool = X::COUNTED;
+    const STACK_BOUNDARIES: bool = X::OBSERVED && X::Obs::STACK_BOUNDARIES;
+
+    fn stack_boundary(&mut self, event: top_bus::observe::StackBoundary) {
+        // Neither CPU banks its stack, so the bank slot of the shared channel is zero.
+        if let Some(observer) = self.exec.exec.observer() {
+            observer.md_stack(self.master, event, 0);
+        }
+    }
+
+    fn cycle(&mut self, req: &CycleReq) -> Access {
+        debug_assert_eq!(req.master, self.master);
+        debug_assert!(req.request.edge < self.until);
+        let index = usize::from(self.master);
+        debug_assert_eq!(self.controls.records[index].phase(), RecordPhase::Idle);
+        let (timing, clocks) = cycle_timing(self.grid, req);
+        let record = &mut self.controls.records[index];
+        *record = Transaction::posted(*req);
+        if timing.end.is_none() {
+            // Terminal overflow leaves an open receipt with no retry edge.
+            self.until = timing.grant;
+        }
+        let resource = resource(self.master);
+        assert!(record.grant(resource, timing, clocks));
+        self.exec.reserve(
+            resource,
+            &Reservation {
+                master: self.master,
+                seq: req.seq,
+                grant: self.exec.time(timing.grant),
+                end: timing.end.map(|edge| self.exec.time(edge)),
+            },
+        );
+        self.exec.count(|c| {
+            let master = &mut c.masters[usize::from(self.master)];
+            master.cycles += 1;
+            master.grants += 1;
+            let arbiter = if req.master == MAIN {
+                ArbiterId::Main
+            } else {
+                ArbiterId::Sound
+            };
+            c.buses[arbiter as usize].grants += 1;
+        });
+        Access::Granted(timing)
+    }
+
+    fn finish(&mut self, master: u8, seq: u32) -> Finish {
+        let index = usize::from(master);
+        let record = &mut self.controls.records[index];
+        debug_assert!(record.granted(master, seq));
+        let req = *record.req();
+        let Some(cycle) = record.retire() else {
+            return Finish::Pending;
+        };
+        debug_assert!(cycle.effect < self.until);
+        self.exec.event(
+            master,
+            &Event::Cycle {
+                seq,
+                target: resource(master),
+                kind: req.kind,
+                addr: req.addr,
+                data: cycle.data,
+                status: cycle.status,
+                request: req.request.edge,
+                grant: cycle.grant,
+                effect: cycle.effect,
+                end: cycle.end,
+            },
+        );
+        Finish::Done(cycle)
+    }
+
+    fn abandon(&mut self, _master: u8, at: u64) -> u64 {
+        // Board resets cancel the whole receipt before either CPU runs.
+        // CPU-initiated Pin cycles are bus strobes.
+        self.controls.records[usize::from(self.master)]
+            .abandon()
+            .unwrap_or(at)
+            .max(at)
+    }
+
+    fn dismiss(&mut self, _master: u8, _at: u64) {}
+
+    fn granted(&self, master: u8, seq: u32) -> bool {
+        self.controls.records[usize::from(master)].granted(master, seq)
+    }
+
+    fn until(&self) -> u64 {
+        self.until.min(self.exec.target)
+    }
+
+    fn charge(&mut self, nominal: u16) -> u32 {
+        u32::from(nominal.max(1))
+    }
+
+    fn step(&mut self) {
+        self.exec
+            .count(|c| c.masters[usize::from(self.master)].steps += 1);
+    }
+
+    fn interrupt_at(&mut self, accepted: Option<u64>) {
+        self.exec.irq_at[usize::from(self.master)] = accepted.map(|at| self.exec.time(at));
+    }
+
+    fn committed(&mut self, at: u64) {
+        self.exec.last_commit[usize::from(self.master)] = at;
+    }
+
+    fn boundary_horizon(&self) -> u64 {
+        self.exec.target
+    }
+
+    fn retain_boundary(&mut self, master: u8, at: u64, handler_pc: Option<u32>) {
+        let index = usize::from(master) * 2 + usize::from(handler_pc.is_some());
+        self.exec.boundaries[index] = Some(crate::exec::Boundary::with_time(
+            master,
+            self.exec.time(at),
+            handler_pc,
+            self.exec.irq_at[usize::from(master)],
+        ));
+    }
+
+    fn probe(&mut self, event: &ProbeEvent) {
+        if !Self::OBSERVED {
+            return;
+        }
+        if !self.exec.stopping()
+            || !matches!(
+                event,
+                ProbeEvent::After { .. } | ProbeEvent::AfterWithStatus { .. }
+            )
+        {
+            self.exec.probe(event);
+        }
+    }
+
+    fn probe_boundary(&mut self, event: &ProbeEvent, commit: u64) {
+        self.exec.probe_committed(event, Some(commit));
+    }
+}
