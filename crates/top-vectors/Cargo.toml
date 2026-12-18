@@ -25,6 +25,8 @@ top-psg = { path = "../top-psg" }
 top-tlcs900 = { path = "../top-tlcs900" }
 top-opn2 = { path = "../top-opn2" }
 top-ym2413 = { path = "../top-ym2413" }
+top-arm = { path = "../top-arm" }
+top-cortexm = { path = "../top-cortexm" }
 
 [lints]
 workspace = true
