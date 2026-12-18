@@ -114,6 +114,83 @@ fn a_kernel_run_is_the_same_straight_split_and_restored() {
     check_splits(config(), KERNEL, &edges, 3000 * CPU_TICKS);
 }
 
+fn clock_word(machine: &System<A2600>) -> u32 {
+    // Argument block word 1 (header section 4.1): stack top $0000_C000 minus 24, plus 4.
+    let base = 0x0000_C000 - 24 + 4;
+    let cart = machine.a2600_cartridge();
+    let bytes = [
+        cart.elf_memory(base).unwrap(),
+        cart.elf_memory(base + 1).unwrap(),
+        cart.elf_memory(base + 2).unwrap(),
+        cart.elf_memory(base + 3).unwrap(),
+    ];
+    u32::from_le_bytes(bytes)
+}
+
+#[test]
+fn elf_fast_off_keeps_the_identity_and_on_changes_it() {
+    let image = super::tests::program(&[0x02]);
+    let off = boot(Config::default(), &image);
+    let explicit = boot(
+        Config {
+            elf_fast: false,
+            ..Config::default()
+        },
+        &image,
+    );
+    assert_eq!(super::tests::file(&off), super::tests::file(&explicit));
+    assert_eq!(
+        super::tests::positional(&off),
+        super::tests::positional(&explicit)
+    );
+    let mut on = boot(
+        Config {
+            elf_fast: true,
+            ..Config::default()
+        },
+        &image,
+    );
+    // The flag is not on this board, so the machine bytes stay put.
+    assert_eq!(
+        super::tests::positional(&off),
+        super::tests::positional(&on)
+    );
+    let saved = super::tests::file(&on);
+    assert_ne!(saved, super::tests::file(&off));
+    let slow = super::tests::file(&off);
+    let mut tools = on.a2600_file_tools().unwrap();
+    assert!(matches!(
+        on.a2600_load_file(&slow, &mut tools),
+        Err(top_state::file::Error::Identity(_))
+    ));
+}
+
+#[test]
+fn each_elf_profile_reaches_the_kernel_and_reports_its_clock() {
+    let run = |fast: bool| {
+        let mut machine = boot(
+            Config {
+                scheme: Scheme::Elf,
+                elf_fast: fast,
+                ..Config::default()
+            },
+            KERNEL,
+        );
+        play(&mut machine, 3_000_000);
+        let cart = machine.a2600_cartridge();
+        let options = cart.elf_options().unwrap();
+        assert_eq!(options.fast, fast);
+        assert!(options.tier1);
+        assert_eq!(cart.elf_debug().unwrap().fault, None);
+        assert_eq!(machine.machine.sys.riot.ram.bytes()[0], 0x5a);
+        (clock_word(&machine), options)
+    };
+    let (hardware, _) = run(false);
+    let (fast, _) = run(true);
+    assert_eq!(hardware, 168_000_000);
+    assert_eq!(fast, 300_000_000);
+}
+
 #[test]
 fn an_image_the_loader_refuses_never_powers_on() {
     let refused = |image: &[u8]| {

@@ -91,7 +91,27 @@ impl Machine {
     }
 }
 
+/// The identity entry of the machine-altering ELF fast Arm (header section 6.1).
+/// A console without it has no such entry, so its identity is the one it always had.
+pub(super) const ELF_FAST_IDENTITY: &[u8] = b"A2600 ELF fast Arm v1";
+
 fn with_identity<T>(config: Config, medium: file::Medium, f: impl FnOnce(&Identity<'_>) -> T) -> T {
+    let bytes = config_bytes(config);
+    let fields = [
+        IdentityField {
+            name: "composition",
+            bytes: POLICY,
+        },
+        IdentityField {
+            name: "console and cartridge configuration",
+            bytes: &bytes,
+        },
+        IdentityField {
+            name: "machine-altering enhancements",
+            bytes: ELF_FAST_IDENTITY,
+        },
+    ];
+    let used = if config.elf_fast { 3 } else { 2 };
     f(&Identity {
         major: 0,
         release: 3,
@@ -99,16 +119,7 @@ fn with_identity<T>(config: Config, medium: file::Medium, f: impl FnOnce(&Identi
             seed: config.seed,
             ..PowerOn::default()
         },
-        fields: &[
-            IdentityField {
-                name: "composition",
-                bytes: POLICY,
-            },
-            IdentityField {
-                name: "console and cartridge configuration",
-                bytes: &config_bytes(config),
-            },
-        ],
+        fields: &fields[..used],
         manifest: &[medium],
     })
 }

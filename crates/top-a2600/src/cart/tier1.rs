@@ -233,7 +233,33 @@ impl Mapper {
         Self::with_game(scheme, rom, path, power, vary_banks, 0)
     }
 
+    /// As [`Mapper::with_elf_options`] with the documented ELF options
+    /// (`tier1` on, the fast profile off).
+    ///
+    /// # Errors
+    /// Rejects unsupported schemes, invalid geometry and a game number past
+    /// the wrapper's slice count.
+    pub fn with_game(
+        outer: Scheme,
+        rom: Box<[u8]>,
+        path: [u8; 4],
+        power: PowerOn,
+        vary_banks: bool,
+        game: u8,
+    ) -> Result<Self, MapperError> {
+        Self::with_elf_options(
+            outer,
+            rom,
+            path,
+            power,
+            vary_banks,
+            game,
+            super::ElfOptions::default(),
+        )
+    }
+
     /// As [`Mapper::new`], mounting slice `game` of a multicart image.
+    /// `elf_options` apply only to an ELF image and take effect at this power-on.
     ///
     /// # Errors
     /// Rejects unsupported schemes, invalid geometry and a game number past
@@ -245,13 +271,14 @@ impl Mapper {
         clippy::too_many_lines,
         reason = "one constructor lists every board's power-on state"
     )]
-    pub fn with_game(
+    pub fn with_elf_options(
         outer: Scheme,
         mut rom: Box<[u8]>,
         path: [u8; 4],
         power: PowerOn,
         vary_banks: bool,
         game: u8,
+        elf_options: super::ElfOptions,
     ) -> Result<Self, MapperError> {
         Self::check_media(outer, &rom)?;
         let mut scheme = outer;
@@ -319,7 +346,7 @@ impl Mapper {
         };
         if scheme == Scheme::Elf {
             mapper
-                .elf_attach(path, power)
+                .elf_attach(path, power, elf_options)
                 .map_err(|_| MapperError::InvalidImage {
                     scheme,
                     len: mapper.rom.len(),

@@ -987,6 +987,60 @@ fn claims_need_a_stock_cold_boot() {
 }
 
 #[test]
+fn the_elf_fast_arm_is_refused_under_a_claim() {
+    let elf_fast = A2600Settings::new(Config {
+        elf_fast: true,
+        ..Config::default()
+    });
+    assert!(matches!(
+        A2600Session::new(elf_fast, kernel(false), None, INSTANCE)
+            .unwrap()
+            .enter_integrity_claim(IntegrityClaim::Verify),
+        Err(DebugError::IntegrityOption(_))
+    ));
+    let report = A2600Session::new(elf_fast, kernel(false), None, INSTANCE)
+        .unwrap()
+        .integrity();
+    assert!(
+        report
+            .enhancements
+            .contains(&top_host_api::EnhancementClass::MachineAltering)
+    );
+    assert!(
+        report
+            .options
+            .iter()
+            .any(|(key, value)| key == A2600_ELF_FAST_KEY && value == "on")
+    );
+    let mut held = boot(kernel(false));
+    held.enter_integrity_claim(IntegrityClaim::Hardcore)
+        .unwrap();
+    assert_eq!(
+        held.push_event(HostEvent {
+            at: None,
+            kind: HostEventKind::Option {
+                key: A2600_ELF_FAST_KEY.into(),
+                value: "on".into(),
+            },
+        }),
+        Err(EventError::Refused)
+    );
+    for claim in [
+        IntegrityClaim::Hardcore,
+        IntegrityClaim::Ranked,
+        IntegrityClaim::Verify,
+    ] {
+        assert!(
+            A2600Session::new(elf_fast, kernel(false), None, INSTANCE)
+                .unwrap()
+                .enter_integrity_claim(claim)
+                .is_err(),
+            "{claim:?}"
+        );
+    }
+}
+
+#[test]
 fn power_on_reset_is_a_recorded_input_and_soft_reset_is_unsupported() {
     let mut session = boot(kernel(false));
     run(&mut session);
@@ -1100,7 +1154,12 @@ fn the_desktop_schema_names_every_jack_and_the_power_on_rows() {
                 .all(|value| a2600_controller_choice(&value.key).is_some())
         );
     }
-    for key in [A2600_STANDARD_KEY, A2600_POWER_ON_KEY, "a2600_tv_type"] {
+    for key in [
+        A2600_STANDARD_KEY,
+        A2600_POWER_ON_KEY,
+        A2600_ELF_FAST_KEY,
+        "a2600_tv_type",
+    ] {
         let row = rows.iter().find(|row| row.key == key).unwrap();
         assert!(row.takes_effect_on_load, "{key} is read at power-on");
     }

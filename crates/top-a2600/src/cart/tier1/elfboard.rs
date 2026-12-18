@@ -25,8 +25,9 @@ impl Mapper {
         &mut self,
         path: [u8; 4],
         power: PowerOn,
+        options: ElfOptions,
     ) -> Result<(), crate::cart::elf::ElfError> {
-        let runtime = Runtime::new(&self.rom, ElfOptions::default(), path, power)?;
+        let runtime = Runtime::new(&self.rom, options, path, power)?;
         self.elf = Some(Box::new(runtime));
         Ok(())
     }

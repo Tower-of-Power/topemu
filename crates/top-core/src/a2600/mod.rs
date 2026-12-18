@@ -84,7 +84,7 @@ use crate::{
     Composition, CycleKind, CycleStatus, Event, Exec, Execution, Play, ProbeEvent, Reservation,
     Resource, ResourceTable, RunOutcome, SubmitError, System, TableKind, Time,
 };
-use cart::{Cartridge, Mapper, MapperError};
+use cart::{Cartridge, ElfOptions, Mapper, MapperError};
 use top_bus::av::{
     Aperture, AudioSink, AvSink, Field, FieldCut, FieldInfo, FieldWriter, FrameSink, Parity,
     SourceId,
@@ -179,6 +179,13 @@ pub struct Config {
     /// host one after power-on. A power-on right-jack `SaveKey` or `AtariVox`
     /// implies it. Part of the identity because it fixes the state layout.
     pub eeprom_slot: bool,
+    /// ELF fast Arm (header section 6.1): each instruction takes one cycle at
+    /// 300 MHz instead of the Cortex-M4 cycle table at the 168 MHz clock of the
+    /// hardware. A machine-altering enhancement. Part of the identity when set,
+    /// so a state, a movie or a session made with it never matches one made
+    /// without. It has no effect on any board other than ELF. The T1 relocation
+    /// gate stays open and is not a field of this configuration (U-3110).
+    pub elf_fast: bool,
 }
 
 impl Default for Config {
@@ -195,6 +202,7 @@ impl Default for Config {
             right_difficulty_a: true,
             controllers: [Controller::Joystick; 2],
             eeprom_slot: false,
+            elf_fast: false,
         }
     }
 }
@@ -528,13 +536,19 @@ impl System<A2600> {
             seed: config.seed,
             ..PowerOn::default()
         };
-        let cart = Mapper::with_game(
+        let cart = Mapper::with_elf_options(
             config.scheme,
             rom,
             CART_PATH,
             power,
             config.boot_banks == BootBanks::Seeded,
             config.game,
+            // T1 stays on: the core implements it with T0, and U-3110 does not
+            // make the gate a player switch. `fast` is the machine-altering profile.
+            ElfOptions {
+                fast: config.elf_fast,
+                tier1: true,
+            },
         )
         .map_err(PowerOnError::Mapper)?;
         Self::a2600_assemble(config, cart, medium, image, instance)
@@ -634,6 +648,10 @@ impl System<A2600> {
         digest.update(config.seed.to_le_bytes());
         digest.update(machine.medium.len.to_le_bytes());
         digest.update(machine.medium.hash);
+        // Absent when off, so a console without the option keeps its fingerprint.
+        if config.elf_fast {
+            digest.update(state::ELF_FAST_IDENTITY);
+        }
         let mut fingerprint = [0; 16];
         fingerprint.copy_from_slice(&digest.finalize()[..16]);
         Synced::new(
