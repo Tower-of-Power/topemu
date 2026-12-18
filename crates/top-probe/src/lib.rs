@@ -9,6 +9,7 @@ pub mod access;
 pub mod expression;
 pub mod listing;
 pub mod mos6502;
+pub mod ngp;
 pub mod rules;
 pub mod stack;
 pub mod symbols;
