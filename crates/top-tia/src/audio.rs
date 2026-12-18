@@ -24,6 +24,33 @@ const OUTPUT: [u8; 2] = [EVENTS[1], EVENTS[3]];
 const AUDC0: u8 = 0x15;
 const AUDV1: u8 = 0x1a;
 
+/// Colour clocks between two divider phases on average. Two fall in each
+/// 228-clock period, at 72 then 156 clocks apart.
+pub const DIVIDER_CLOCKS: u32 = 114;
+
+/// Mean time between rising edges of each AUDC waveform at the output, in
+/// 1/128 shifts, for sources that need a nominal pitch (music targets). A
+/// shift takes AUDF + 1 divider periods, so a tone of frequency `f` needs
+/// `AUDF + 1 = clock / (114 × cycle × f)` with the cycle in whole shifts.
+/// Zero means no rising edge (a held level, AUDC 0 and 11).
+///
+/// Derived from the §10 shift logic, not measured on a console: the gated and
+/// polynomial waveforms only have a mean rate, and a tracker note on them is
+/// a timbre reference. The values hold for every AUDF, including zero, over
+/// one recurrence of the shift state.
+pub const MEAN_CYCLE: [u16; 16] = [
+    0, 480, 7440, 930, 256, 256, 3968, 496, 511, 496, 3968, 0, 768, 768, 11_904, 1488,
+];
+
+/// The mean cycle of `audc` in 1/128 shifts, if it has one.
+#[must_use]
+pub const fn mean_cycle(audc: u8) -> Option<u16> {
+    match MEAN_CYCLE[(audc & 15) as usize] {
+        0 => None,
+        cycle => Some(cycle),
+    }
+}
+
 /// Level of the two-channel sum at its maximum (`v` = 30), the reference
 /// transfer's full scale.
 pub const FULL_SCALE: u16 = 32_767;

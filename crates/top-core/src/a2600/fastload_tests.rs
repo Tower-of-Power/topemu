@@ -449,7 +449,7 @@ fn the_real_bios_and_the_fast_load_leave_the_same_state() {
             (f.x, f.y, f.s, f.pc),
             "{name}: registers"
         );
-        assert_eq!(r.p & 0x40, 0, "{name}: V");
+        assert_eq!((r.p | f.p) & 0x40, 0, "{name}: V");
         assert_eq!(r.p & 0x48, f.p & 0x48, "{name}: D");
         let (r, f) = (real.tia, fast.tia);
         assert_eq!(

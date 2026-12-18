@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The `.neo` cartridge container: header, region order and its limits (S-NG-CART, part 3).
 //!
-//! This module is the specification and the reader ([`NeoFile::parse`], F-NG-CONTENT,
-//! #889). Export (F-NG-NEO) is a later cut. `.neo` is a container made by
-//! third-party tools and read by several emulators. It is not our
-//! prepared-image format (`prepared.rs`). Region meaning is in
+//! This module is the specification, the reader ([`NeoFile::parse`], F-NG-CONTENT,
+//! #889) and the writer ([`NeoFile::encode`], F-NG-NEO, #958). `.neo` is a
+//! container made by third-party tools and read by several emulators. It is not
+//! our prepared-image format (`prepared.rs`). Region meaning is in
 //! [`super::layout`]. Identification against the recipes is in
-//! [`super::import`] (`Importer::import_neo`).
+//! [`super::import`] (`Importer::import_neo`). The policy that decides which
+//! cartridges may be written, and the typed refusals, are in [`super::export`].
 //!
 //! # Used in
 //!
@@ -113,10 +114,21 @@
 //!    Otherwise the exporter refuses with a typed error naming the missing
 //!    capability (plan D6). The header gets the NGH from the recipe, the
 //!    metadata from layer 1 and zero for year, genre or screenshot when the
-//!    catalogue has no value.
+//!    catalogue has no value. The policy is [`super::export`].
 //! 9. **Round trip.** Import then export must reproduce the same region bytes
 //!    and the same NGH. The file hash can differ when metadata or reserved bytes
 //!    differ, because those bytes are not identity.
+//! 10. **Writer.** [`NeoFile::encode`] is the inverse of [`NeoFile::parse`]. It
+//!     writes the magic, the six little-endian sizes, the metadata fields, zero
+//!     for every reserved byte and the regions in file order, P with the two
+//!     bytes of every word swapped back (quirk 1). V2 is written only when
+//!     [`NeoFile::vb`] is present, and an empty V-B is refused, because a zero V2
+//!     size reads back as "shared" (quirk 4). Name and manufacturer are written
+//!     as printable ASCII (any other byte becomes `?`), cut to 32 and 16 bytes so
+//!     that each field keeps a NUL terminator. The output is deterministic: the
+//!     same [`NeoFile`] always gives the same bytes. Confidence `project design`
+//!     (the writer follows the reader's field layout; no other tool's writer was
+//!     read).
 //!
 //! # Known unknowns
 //!
@@ -162,6 +174,10 @@ pub enum NeoError {
     },
     /// The 68000 program has an odd length, so it is not whole 16-bit words.
     OddProgram,
+    /// A region does not fit the 32-bit size field of the header (writer).
+    RegionTooLarge(&'static str),
+    /// V-B is present and empty, which a `.neo` reads back as "shared" (writer, quirk 10).
+    EmptyVb,
 }
 
 impl fmt::Display for NeoError {
@@ -174,6 +190,10 @@ impl fmt::Display for NeoError {
                 ".neo file has {actual} bytes but its header describes {expected}"
             ),
             Self::OddProgram => f.write_str(".neo program region is not whole 16-bit words"),
+            Self::RegionTooLarge(region) => {
+                write!(f, "region {region} is too large for a .neo size field")
+            }
+            Self::EmptyVb => f.write_str("an empty V-B cannot be stored in a .neo file"),
         }
     }
 }
@@ -211,6 +231,21 @@ pub struct NeoFile {
 
 fn le32(bytes: &[u8], at: usize) -> u32 {
     u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+}
+
+/// Longest name and manufacturer the writer stores, leaving a NUL terminator.
+const NAME_BYTES: usize = 32;
+const MANUFACTURER_BYTES: usize = 16;
+
+fn put_text(header: &mut [u8], at: usize, field: usize, text: &str) {
+    let cut = field - 1;
+    for (slot, ch) in header[at..at + cut].iter_mut().zip(text.chars()) {
+        *slot = if (' '..='~').contains(&ch) {
+            ch as u8
+        } else {
+            b'?'
+        };
+    }
 }
 
 fn display_text(field: &[u8]) -> String {
@@ -282,6 +317,55 @@ impl NeoFile {
             vb: (sizes[4] != 0).then_some(vb),
             c,
         })
+    }
+}
+
+impl NeoFile {
+    /// Write the file: the inverse of [`NeoFile::parse`] (quirk 10).
+    ///
+    /// # Errors
+    /// [`NeoError::OddProgram`] for a P that is not whole words,
+    /// [`NeoError::EmptyVb`] for a present and empty V-B and
+    /// [`NeoError::RegionTooLarge`] for a region over `u32::MAX` bytes.
+    pub fn encode(&self) -> Result<Vec<u8>, NeoError> {
+        if !self.p.len().is_multiple_of(2) {
+            return Err(NeoError::OddProgram);
+        }
+        if self.vb.as_ref().is_some_and(Vec::is_empty) {
+            return Err(NeoError::EmptyVb);
+        }
+        let empty = Vec::new();
+        let parts: [(&'static str, &Vec<u8>); 6] = [
+            ("P", &self.p),
+            ("S", &self.s),
+            ("M1", &self.m1),
+            ("V1", &self.va),
+            ("V2", self.vb.as_ref().unwrap_or(&empty)),
+            ("C", &self.c),
+        ];
+        let mut total = HEADER_BYTES;
+        let mut header = vec![0_u8; HEADER_BYTES];
+        header[..4].copy_from_slice(&MAGIC);
+        for (index, (name, bytes)) in parts.iter().enumerate() {
+            let size = u32::try_from(bytes.len()).map_err(|_| NeoError::RegionTooLarge(name))?;
+            header[4 + 4 * index..8 + 4 * index].copy_from_slice(&size.to_le_bytes());
+            total = total.saturating_add(bytes.len());
+        }
+        header[28..32].copy_from_slice(&self.year.to_le_bytes());
+        header[32..36].copy_from_slice(&self.genre.to_le_bytes());
+        header[36..40].copy_from_slice(&self.screenshot.to_le_bytes());
+        header[40..44].copy_from_slice(&self.ngh.to_le_bytes());
+        put_text(&mut header, 44, NAME_BYTES + 1, &self.name);
+        put_text(&mut header, 77, MANUFACTURER_BYTES + 1, &self.manufacturer);
+        let mut out = Vec::with_capacity(total);
+        out.extend_from_slice(&header);
+        for word in self.p.as_chunks::<2>().0 {
+            out.extend_from_slice(&[word[1], word[0]]);
+        }
+        for (_, bytes) in &parts[1..] {
+            out.extend_from_slice(bytes);
+        }
+        Ok(out)
     }
 }
 
@@ -370,5 +454,61 @@ mod tests {
             NeoFile::parse(&bytes),
             Err(NeoError::SizeMismatch { .. })
         ));
+    }
+
+    fn sample(vb: Option<Vec<u8>>) -> NeoFile {
+        NeoFile {
+            ngh: 0x242,
+            year: 1994,
+            genre: 3,
+            screenshot: 7,
+            name: "Title".to_owned(),
+            manufacturer: "Maker".to_owned(),
+            p: vec![2, 1, 4, 3],
+            s: vec![5; 32],
+            m1: vec![6; 3],
+            va: vec![7; 5],
+            vb,
+            c: vec![8; 128],
+        }
+    }
+
+    #[test]
+    fn encode_is_the_inverse_of_parse() {
+        for vb in [None, Some(vec![9, 9])] {
+            let neo = sample(vb);
+            let bytes = neo.encode().unwrap();
+            assert_eq!(NeoFile::parse(&bytes).unwrap(), neo);
+            assert_eq!(&bytes[4..8], &4_u32.to_le_bytes());
+            // P is stored in member order: the two bytes of every word are swapped back.
+            assert_eq!(&bytes[HEADER_BYTES..HEADER_BYTES + 4], &[1, 2, 3, 4]);
+            // Reserved bytes are zero.
+            assert!(bytes[94..HEADER_BYTES].iter().all(|&b| b == 0));
+            assert_eq!(neo.encode().unwrap(), bytes);
+        }
+    }
+
+    #[test]
+    fn text_fields_are_printable_ascii_and_keep_a_terminator() {
+        let mut neo = sample(None);
+        neo.name = "x".repeat(60);
+        neo.manufacturer = "caf\u{e9}\u{1b}".to_owned();
+        let bytes = neo.encode().unwrap();
+        assert_eq!(bytes[44 + 32], 0);
+        let back = NeoFile::parse(&bytes).unwrap();
+        assert_eq!(back.name, "x".repeat(32));
+        assert_eq!(back.manufacturer, "caf??");
+        neo.manufacturer = "m".repeat(40);
+        let bytes = neo.encode().unwrap();
+        assert_eq!(bytes[77 + 16], 0);
+        assert_eq!(NeoFile::parse(&bytes).unwrap().manufacturer, "m".repeat(16));
+    }
+
+    #[test]
+    fn the_writer_refuses_what_the_reader_could_not_read_back() {
+        let mut neo = sample(None);
+        neo.p = vec![1, 2, 3];
+        assert_eq!(neo.encode(), Err(NeoError::OddProgram));
+        assert_eq!(sample(Some(Vec::new())).encode(), Err(NeoError::EmptyVb));
     }
 }

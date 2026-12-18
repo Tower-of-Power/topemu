@@ -3,6 +3,7 @@
 mod expansion;
 pub mod ngcd;
 pub mod sms;
+pub mod tia;
 mod voice;
 
 use crate::driver::{self, DriverStream, Tick, Write};

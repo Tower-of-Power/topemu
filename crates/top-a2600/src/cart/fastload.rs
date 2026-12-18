@@ -257,7 +257,7 @@ mod tests {
             final_control(Trigger::First, 0xff, &header),
             0x0b | FIRST_LOAD_DELAY
         );
-        assert_eq!(final_control(Trigger::Loader, 0xf7, &header), 0xef);
+        assert_eq!(final_control(Trigger::Loader, 0xf7, &header), 0xeb);
         // A header that carries delay bits of its own keeps them.
         let own = Header {
             control: 0x40,

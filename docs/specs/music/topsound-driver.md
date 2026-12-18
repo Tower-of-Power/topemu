@@ -299,6 +299,52 @@ PCM with the scheduled rig at the same board-clock phase. The supported
 jitter budget is **0 reference ticks** in the tested core. Physical timing
 and BIOS coverage remain [U-0925](../../unknowns/U-0925-topsound-sms-board-timing.md).
 
+## Atari 2600 cartridge
+
+`top-music export song.topsong --rom out.a26` for an `a2600` song writes a
+cartridge of one to eight 4 KiB banks mapped at `$F000`: one bank without a
+hot spot, then F8, F6 and F4 for two, four and eight banks. The
+[authored 6502 player](../../../firmware/a2600-sound/player.s) is in every
+bank at the same addresses, so the CPU crosses a bank switch in the middle
+of the code. Its README defines the stream and the layout. `--region pal`
+selects the 312-line field and retunes the notes.
+
+The player owns the picture: it keeps the screen blank and runs VSYNC. One
+field is exactly the profile's line count, and the six audio registers are
+written on six consecutive scanlines of each field. Each write is the first
+instruction after a WSYNC release, so it affects the same colour clock of its
+line.
+
+| Field line | Work |
+|---:|---|
+| 0 | VSYNC on |
+| 1 | optional jump record |
+| 2 | decode the header, VSYNC stays on |
+| 3 | VSYNC off, prepare write slot 0 |
+| 4 + k | write slot k (k = 0..=5), the first instruction of the line, a four-cycle `STA zp,X` that completes in CPU cycle 4 and affects colour clock 12 |
+| 10 … | wait for the end of the field |
+
+A field's writes take slots in order and the player aims unused slots at a
+RAM byte, so every field takes the same time. The compiler
+([`compiler::tia`](../../../crates/top-music/src/compiler/tia.rs)) and the
+rig use the same constants (`FIRST_WRITE_LINE`, `WRITE_CLOCK`, `SLOTS`). The
+effect tick of slot k of field f is `f × field + (4 + k) × 10,260 + 12 × 45`.
+
+The player runs two scanlines of boot code between power-on and the first
+field (`BOOT_LINES`): it ends at the first WSYNC, which releases at line 2.
+The rig and the editor advance the audio block through those lines.
+
+[`a2600_music_l2`](../../../crates/top-core/tests/a2600_music_l2.rs) boots
+the exported cartridge on the standalone core for NTSC and PAL and compares
+every strobe tick with the compiler's EventLog, with a budget of 0 reference
+ticks. It then replays the captured trace through a fresh `TiaRig` from
+power-on and compares every 48 kHz frame with the core's PCM. The L2 test
+runs a single bank. The banked path is covered by the reader in
+`rom::a2600::read_fields`, which follows the player's stream through the jump
+records. Physical timing and real cartridge boards remain
+[U-3131](../../unknowns/U-3131-tia-driver-boot-alignment.md) and
+[U-3132](../../unknowns/U-3132-tia-driver-hardware.md).
+
 ## Boot and delivery matrix
 
 | Target | Delivery and qualification |
@@ -309,6 +355,7 @@ and BIOS coverage remain [U-0925](../../unknowns/U-0925-topsound-sms-board-timin
 | Mega CD, M14-13 | Mode 1 cart boots its authored sub-CPU program and plays RF5C164 PCM. Mode 2 disc export is excluded because it would require Sega security bytes. [Sega CD technical bulletin](https://segaretro.org/images/2/2e/Sega-CD_Technical_Bulletins.pdf#page=73) |
 | 32X, M14-13 | Homebrew package. Standalone stock-cart boot depends on [U-0052](../../unknowns/U-0052-x32-cartridge-header-mars-check.md). |
 | Neo Geo CD, M14-14 | Package with a Z80 player and a 68k loader for program and PCM RAM. Standalone disc acceptance is tracked in [U-0922](../../unknowns/U-0922-ngcd-music-disc-boot.md). |
+| Atari 2600, M-A26 phase 7 | Standalone 4–32 KiB cartridge (F8, F6 or F4) with an authored 6502 player that owns the picture. The single-bank cartridge is qualified headless on the standalone core; banked layouts are not yet ([U-3131](../../unknowns/U-3131-tia-driver-boot-alignment.md), [U-3132](../../unknowns/U-3132-tia-driver-hardware.md)). |
 
 ## L2 acceptance
 

@@ -50,6 +50,7 @@ members = [
     "crates/top-tia",
     "crates/top-riot",
     "crates/top-arm",
+    "crates/top-cortexm",
     "crates/top-sm83",
     "crates/top-gb-ppu",
     "crates/top-gb-apu",

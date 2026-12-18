@@ -23,4 +23,4 @@ The differential test of note 20 can read the latch at the first fetch of $00FA 
 
 ## Current implementation choice
 
-Issue #1098 sets the history to `$1A1C` (`HANDOFF_ADDRESS` in `top_a2600::cart::fastload`), with the write count and armed flag cleared. The differential test does not compare it.
+Issue #1098 sets the history to `$1A1C` (`HANDOFF_ADDRESS` in `top_a2600::cart::fastload`), with the write count and armed flag cleared. The differential test does not compare it, and does not compare the held byte either: the cartridge exposes neither latch to the console, so both need a debugger accessor before the test can check them. The held byte is covered by the board tests and by the stub's control commit in the console tests.

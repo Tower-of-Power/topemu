@@ -1274,6 +1274,7 @@
 //! [mame]: https://github.com/mamedev/mame/tree/c94e98df8fa5e863db1cd7eca379200a96936d6a
 //! [plan]: https://plans.paulo.dev/p/m-a26-atari-2600-bb8cffbe
 
+mod elf;
 pub mod fastload;
 pub mod tape;
 mod tier1;
