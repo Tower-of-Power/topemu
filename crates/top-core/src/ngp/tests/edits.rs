@@ -270,6 +270,11 @@ fn flash_refusals_leave_the_array_and_the_durable_images_alone() {
     assert_eq!(s.ngp_flash_array(0).unwrap(), array);
     assert_eq!(s.ngp_debug_epoch(), epoch);
     assert!(!s.ngp_flash_held());
+    // Only a changed byte needs its block unlocked: the byte in the locked block already holds
+    // $FF, so a range that spans the boundary and changes only the unlocked side is admitted.
+    s.ngp_debug_write_flash(&[flash(0, 0xffff, &[0, 0xff])])
+        .unwrap();
+    assert_eq!(s.ngp_flash_array(0).unwrap()[0xffff], 0);
     // The unlocked blocks still take edits, and the lock bits do not move.
     s.ngp_debug_write_flash(&[flash(0, 0x2_0020, &[0])])
         .unwrap();

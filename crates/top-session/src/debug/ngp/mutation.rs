@@ -100,7 +100,7 @@ const fn video_reason(access: Access) -> &'static str {
         Access::ReadOnly => "K2GE read-only register: the chip ignores writes there",
         Access::Reserved => "K2GE reserved shade slot: the chip ignores writes there",
         Access::Privileged => {
-            "K2GE mode register or gate: the chip takes it only from a privileged bus beat"
+            "K2GE mode register or gate: only a privileged bus beat writes the mode, and the gate's authorisation is unsettled (U-1340)"
         }
         Access::Absent => "No K2GE register or memory at that offset on this model",
         Access::Storage => "K2GE byte not stored",

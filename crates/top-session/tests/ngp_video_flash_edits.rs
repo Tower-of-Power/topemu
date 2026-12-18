@@ -120,7 +120,7 @@ fn video_refusals_name_why_the_chip_would_not_take_the_byte() {
         (0x7fe, "read-only"),
         (0x100, "reserved"),
         (0x7e2, "privileged"),
-        (0x7f0, "privileged"),
+        (0x7f0, "U-1340"),
         (0x500, "No K2GE"),
     ] {
         let physical = reason(session.edit_memory(NGP_VIDEO, offset, &[0x5a]));

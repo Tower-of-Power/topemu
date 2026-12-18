@@ -780,7 +780,7 @@ so the debugger and the bus share one rule table (K2GE quirks 1, 5, 7 and 10).
 | Scalar | `$8000` control, `$8006` terminal line, `$87E0` graphics reset | `RefusedBecause`: the write has pin and timing effects, not a stored byte. |
 | Read-only | `$8008`, `$8009`, `$8010`, `$87FE` | `RefusedBecause`: the chip loses the write. |
 | Reserved | the six pixel-zero shade slots | `RefusedBecause`: the chip loses the write. |
-| Privileged | `$87E2` MODE and `$87F0` gate (U-1340) | `RefusedBecause`: the chip takes them from a privileged bus beat only, and an edit has none. |
+| Privileged | `$87E2` MODE and `$87F0` gate (U-1340) | `RefusedBecause`: the chip takes MODE from a privileged bus beat only and an edit has none. The gate is refused by design until its authorisation is settled. |
 | Absent | unmapped offsets, and every K2GE-only aperture on a K1GE | `RefusedBecause`. |
 
 **Stored value.** The chip normalises before it stores. The odd byte of a palette word keeps

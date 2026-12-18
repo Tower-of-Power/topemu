@@ -733,19 +733,19 @@ impl System<Ngp> {
             if sys.flash.busy(change.select) {
                 return Err(NgpFlashError::Busy);
             }
-            let last = change.offset + change.after.len() as u64 - 1;
-            let (first, last) = (
-                chip.density
-                    .block_of(u32::try_from(change.offset).unwrap_or(u32::MAX)),
-                chip.density
-                    .block_of(u32::try_from(last).unwrap_or(u32::MAX)),
-            );
-            let (Some(first), Some(last)) = (first, last) else {
-                return Err(NgpFlashError::InvalidTarget);
-            };
+            // Only a byte that changes needs its block unlocked.
             let locks = sys.flash.locks(change.select);
-            if (first..=last).any(|block| locks >> block & 1 != 0) {
-                return Err(NgpFlashError::Protected);
+            for (n, (&old, &new)) in change.before.iter().zip(&change.after).enumerate() {
+                if old == new {
+                    continue;
+                }
+                let cell = u32::try_from(change.offset + n as u64).unwrap_or(u32::MAX);
+                let Some(block) = chip.density.block_of(cell) else {
+                    return Err(NgpFlashError::InvalidTarget);
+                };
+                if locks >> block & 1 != 0 {
+                    return Err(NgpFlashError::Protected);
+                }
             }
         }
         // The queue holds bytes the CPU read from the bus. A byte is the array's only when the
@@ -760,7 +760,11 @@ impl System<Ngp> {
                 .is_some_and(|view| {
                     !view.autoselect && !view.acknowledge && view.busy == Busy::Idle
                 });
-            for (n, &byte) in change.after.iter().enumerate() {
+            for (n, (&old, &byte)) in change.before.iter().zip(&change.after).enumerate() {
+                // A byte that does not change never counts as aliased.
+                if old == byte {
+                    continue;
+                }
                 let cell = change.offset + n as u64;
                 for i in 0..4_u32 {
                     let address = head.wrapping_add(i) & 0xff_ffff;
