@@ -106,9 +106,12 @@ and AUDV, and the pitch table comes from the TIA spec in `top-tia`. The rig
 in `top-sound-rig` wraps the board's audio block and 48 kHz projection, so
 the editor and the board produce one stream. There is no VGM export because
 no VGM chip exists. The cartridge export is an authored 0BSD 6502 player
-that writes one register per scanline, qualified at L2 on the standalone
-core, with banks up to 32 KiB. The target adds no TIA-specific code to
-`top-core`.
+that writes one register per scanline, with banks up to 32 KiB. The
+single-bank cartridge is qualified at L2 on the standalone core. The banked
+layouts (F8, F6 and F4) are covered only by a stream-reader round trip and a
+hand model of the player until a banked L2 run exists
+([U-3132](../unknowns/U-3132-tia-driver-hardware.md)). The target adds no
+TIA-specific code to `top-core`.
 
 ## Rejected alternatives
 

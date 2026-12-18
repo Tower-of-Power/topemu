@@ -25,6 +25,11 @@ stream, with no machine behind it. Single-source, low.
 
 ## How it could be settled
 
+Add a banked fixture to the L2 harness. It needs a song of more than 800
+fields to leave the first bank, so it is slow in a debug build and was not
+included. The stream reader shares the packer's hot-spot offsets, so it
+cannot catch a wrong offset on its own.
+
 Run exports for each scheme on named hardware and on the standalone core
 with a banked song. Compare the strobes with the schedule.
 

@@ -89,8 +89,8 @@ pub(super) fn blank_for(
         ext: std::iter::empty().collect(),
     };
     if target == System::A2600 {
-        // Pure tones need the divider range of their waveform. Divide by six
-        // reaches the middle octaves, and polynomial 9 is noise.
+        // Divide by six reaches the middle octaves, polynomial 9 is noise and
+        // waveform 6 (divide by 31) reaches the bass.
         song.instruments = [(12, 12), (8, 10), (6, 12)]
             .into_iter()
             .zip(0..)

@@ -355,7 +355,7 @@ records. Physical timing and real cartridge boards remain
 | Mega CD, M14-13 | Mode 1 cart boots its authored sub-CPU program and plays RF5C164 PCM. Mode 2 disc export is excluded because it would require Sega security bytes. [Sega CD technical bulletin](https://segaretro.org/images/2/2e/Sega-CD_Technical_Bulletins.pdf#page=73) |
 | 32X, M14-13 | Homebrew package. Standalone stock-cart boot depends on [U-0052](../../unknowns/U-0052-x32-cartridge-header-mars-check.md). |
 | Neo Geo CD, M14-14 | Package with a Z80 player and a 68k loader for program and PCM RAM. Standalone disc acceptance is tracked in [U-0922](../../unknowns/U-0922-ngcd-music-disc-boot.md). |
-| Atari 2600, M-A26 phase 7 | Standalone 4–32 KiB cartridge (F8, F6 or F4) with an authored 6502 player that owns the picture. Qualified headless on the standalone core ([U-3131](../../unknowns/U-3131-tia-driver-boot-alignment.md), [U-3132](../../unknowns/U-3132-tia-driver-hardware.md)). |
+| Atari 2600, M-A26 phase 7 | Standalone 4–32 KiB cartridge (F8, F6 or F4) with an authored 6502 player that owns the picture. The single-bank cartridge is qualified headless on the standalone core; banked layouts are not yet ([U-3131](../../unknowns/U-3131-tia-driver-boot-alignment.md), [U-3132](../../unknowns/U-3132-tia-driver-hardware.md)). |
 
 ## L2 acceptance
 
