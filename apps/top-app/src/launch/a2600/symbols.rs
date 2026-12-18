@@ -191,27 +191,25 @@ impl Sidecars {
             let name = path
                 .file_name()
                 .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+            // The first ELF file found is the program's. A failure is reported once.
             let bytes = match super::super::read_sidecar(&path, MAX_SIDECAR_BYTES) {
                 Ok(bytes) => bytes,
                 Err(error) => {
                     self.failed(&format!("{name}: {error}"));
-                    continue;
+                    return;
                 }
             };
             if !is_llvm_mos_elf(&bytes) {
                 self.failed(&format!(
                     "{name}: not a linked llvm-mos (MOS 6502) ELF file"
                 ));
-                continue;
+                return;
             }
             match self.symbols.add_llvm_mos(&name, &bytes, layout) {
-                Ok(warnings) => {
-                    self.diagnostics.extend(warnings);
-                    // One program has one ELF file.
-                    return;
-                }
+                Ok(warnings) => self.diagnostics.extend(warnings),
                 Err(error) => self.failed(&error),
             }
+            return;
         }
     }
 

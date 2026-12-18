@@ -103,7 +103,7 @@
 //! 14. A linked address has 16 bits the 6507 sees and, above them, a segment
 //!     kind. Kind 0 is fixed memory (RAM, the registers and the unbanked part
 //!     of the ROM). Kind 1 is a switchable ROM bank whose number is in bits 16
-//!     to 23, and kind 2 is cartridge RAM. The `TigerVision` 3E layout of the SDK
+//!     to 23, and kind 2 is cartridge RAM (from the link scripts; no fixture has one). The `TigerVision` 3E layout of the SDK
 //!     links bank `n` at `0x01nn____`, and its debug line table uses these
 //!     addresses, so a line of a banked function names its bank by itself.
 //!     Confidence: observed on the SDK's 3E and 4K link scripts \[7].

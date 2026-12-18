@@ -313,7 +313,10 @@ fn finish(map: &Map, sequence: &[(u64, Option<Position>)], end: u64, rows: &mut 
             last = None;
             continue;
         };
-        let len = u32::try_from(next - address).unwrap_or(u32::MAX);
+        let Ok(len) = u32::try_from(next - address) else {
+            last = None;
+            continue;
+        };
         if let Some((at, reaches)) = last
             && reaches == *address
             && rows[at].file == *file
