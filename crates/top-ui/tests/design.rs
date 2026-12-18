@@ -2836,7 +2836,12 @@ fn atari_2600_settings_page_lists_the_console_rows() {
     });
     draw(&mut gallery, vec![click]);
     let state = draw(&mut gallery, vec![]);
-    for label in ["TV standard", "TV type switch", "Power-on cartridge state"] {
+    for label in [
+        "TV standard",
+        "TV type switch",
+        "Power-on cartridge state",
+        "ELF fast Arm",
+    ] {
         assert!(
             state
                 .tree
