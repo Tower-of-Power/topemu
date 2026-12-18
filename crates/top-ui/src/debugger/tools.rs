@@ -4,6 +4,7 @@ mod a2600;
 mod beam;
 mod faults;
 mod inspection;
+mod neo_bus;
 mod profile;
 mod render;
 mod search;
@@ -12,7 +13,8 @@ use egui::Ui;
 use top_host_api::{
     A2600Debug, A2600EventsView, A2600FaultsView, A2600RenderFrame, A2600RenderOptions,
     AddressSpace, BusIrqView, CdlFlags, CdlSummary, DebugCpu, DebugError, DmaFifoView, FreezeEntry,
-    MdAudioDebug, Probe, TraceLogView, TranscriptView, VdpRasterView, WorkspaceCommand as Action,
+    MdAudioDebug, NeoBusView, Probe, TraceLogView, TranscriptView, VdpRasterView,
+    WorkspaceCommand as Action,
 };
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,6 +38,8 @@ pub(super) enum Panel {
     Riot,
     /// The Atari 2600 event viewer.
     Events,
+    /// The Neo Geo family bus and interrupt telemetry.
+    NeoBus,
     /// The Atari 2600 guest-fault detectors.
     Faults,
     /// The Atari 2600 debug render.
@@ -63,6 +67,10 @@ pub(super) enum Data {
     Audio(Option<Box<MdAudioDebug>>),
     Gdb,
     A2600(Result<Box<A2600Debug>, DebugError>),
+    NeoBus {
+        on: bool,
+        view: Option<Box<NeoBusView>>,
+    },
     A2600Events {
         tracking: bool,
         view: Option<Box<A2600EventsView>>,
@@ -112,6 +120,9 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
     }
     if probe.a2600_events_tracking().is_some() {
         panels.push(Panel::Events);
+    }
+    if probe.neo_bus_tracking().is_some() {
+        panels.push(Panel::NeoBus);
     }
     if probe.a2600_faults_tracking().is_some() {
         panels.push(Panel::Faults);
@@ -172,6 +183,14 @@ impl Request {
             Panel::Profile => Data::Profile(probe.md_profiler_view().ok().map(Box::new)),
             Panel::Audio => Data::Audio(probe.md_audio_view().ok().map(Box::new)),
             Panel::Gdb => Data::Gdb,
+            Panel::NeoBus => {
+                let on = probe.neo_bus_tracking()?;
+                // The history is copied only while its panel is open.
+                let view = on
+                    .then(|| probe.neo_bus_view().ok().map(Box::new))
+                    .flatten();
+                Data::NeoBus { on, view }
+            }
             Panel::Events => {
                 let tracking = probe.a2600_events_tracking()?;
                 // The history is copied only while its panel is open.
@@ -257,6 +276,7 @@ impl Tools {
                 (Panel::Collisions, "Collisions"),
                 (Panel::Sound, "TIA sound"),
                 (Panel::Riot, "RIOT"),
+                (Panel::NeoBus, "Bus / IRQ"),
                 (Panel::Events, "Events"),
                 (Panel::Faults, "Guest faults"),
                 (Panel::Render, "Debug render"),
@@ -351,6 +371,7 @@ impl Tools {
                 }
                 cmd
             }
+            (Panel::NeoBus, Data::NeoBus { on, view }) => neo_bus::panel(ui, *on, view.as_deref()),
             (Panel::Faults, Data::A2600Faults { on, view }) => {
                 faults::show(ui, *on, view.as_deref())
             }

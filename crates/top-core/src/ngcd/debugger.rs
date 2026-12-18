@@ -110,6 +110,12 @@ impl System<Ngcd> {
         self.debug_epoch
     }
 
+    /// The watchdog period in NGCD ticks, for the bus telemetry panel.
+    #[must_use]
+    pub const fn ngcd_watchdog_ticks() -> u64 {
+        board::WATCHDOG_TICKS
+    }
+
     /// The program RAM offset behind a 68000 address, when it decodes to RAM.
     #[must_use]
     pub fn ngcd_debug_program_offset(&self, address: u32) -> Option<usize> {

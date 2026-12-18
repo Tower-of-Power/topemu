@@ -202,3 +202,113 @@ fn baseline_table_kinds_agree_on_state_and_output() {
         );
     }
 }
+
+/// The digest observer, subscribed to the debugger's bus and interrupt telemetry.
+#[derive(Default)]
+struct Subscribed {
+    digest: Digest,
+    facts: Vec<top_bus::NeoBusEvent>,
+}
+
+impl Observer for Subscribed {
+    type Reason = ();
+    const ENABLED: bool = true;
+    const BUS_PROBES: u8 = top_bus::bus_probes::NONE;
+    const NEO_BUS_TELEMETRY: bool = true;
+
+    fn wants_neo_bus(&self) -> bool {
+        true
+    }
+
+    fn neo_bus(&mut self, event: top_bus::NeoBusEvent) {
+        self.facts.push(event);
+    }
+
+    fn event(&mut self, master: u8, event: &Event) {
+        self.digest.event(master, event);
+    }
+
+    fn apply(&mut self, resource: u16, event: &Apply) {
+        self.digest.apply(resource, event);
+    }
+
+    fn reserve(&mut self, resource: u16, reservation: &Reservation) {
+        self.digest.reserve(resource, reservation);
+    }
+
+    fn probe(&mut self, event: &ProbeEvent, resumed: bool) -> Flow<Self::Reason> {
+        self.digest.probe(event, resumed)
+    }
+}
+
+impl Rewind for Subscribed {
+    type Mark = ((u64, u64), usize);
+
+    fn mark(&mut self) -> Self::Mark {
+        (self.digest.mark(), self.facts.len())
+    }
+
+    fn rewind(&mut self, &(digest, facts): &Self::Mark) {
+        self.digest.rewind(&digest);
+        self.facts.truncate(facts);
+    }
+}
+
+/// T-NEO-DBG2: an observer that subscribes to the bus telemetry sees the facts of the
+/// run and moves nothing. The trace, File, picture, PCM and RAM digests equal the ones of
+/// the same run under the plain digest observer, which `baseline_video_dma_sound_and_reset`
+/// pins. The facts come from a fixture that exercises both CPUs, the mailbox, the sound-bus
+/// request, a `VBlank` interrupt and a host reset.
+#[test]
+fn baseline_bus_telemetry_observes_and_perturbs_nothing() {
+    use top_bus::{NeoBusEvent, NeoResetCause, neo_irq};
+
+    let cut = 4 * Grid::FIELD;
+    let plain = capture_run(batch_fixture(), TableKind::Exact, cut);
+
+    let mut system = batch_fixture();
+    let mut slot = system.slot();
+    let mut trace = Inspect::trace(Subscribed::default(), TableKind::Exact);
+    let mut pcm = Samples::default();
+    capture(&mut system, &mut trace, cut, &mut slot, &mut pcm);
+    let observed = Baseline {
+        trace: trace.obs.digest.value,
+        file: digest_file(&system),
+        video: system.ngcd_video().digest(),
+        pcm: digest_frames(&pcm),
+        ram: digest_ram(&system),
+    };
+    assert_eq!(observed, plain);
+
+    let facts = &trace.obs.facts;
+    assert!(facts.windows(2).all(|pair| pair[0].at() <= pair[1].at()));
+    let has = |wanted: &dyn Fn(&NeoBusEvent) -> bool| facts.iter().any(wanted);
+    assert!(has(&|f| matches!(
+        f,
+        NeoBusEvent::Ipl { level: 1, sources, .. } if sources & neo_irq::VBLANK != 0
+    )));
+    assert!(has(&|f| matches!(
+        f,
+        NeoBusEvent::IrqAccept {
+            level: 1,
+            vector: Some(0x1a),
+            ..
+        }
+    )));
+    assert!(has(&|f| matches!(
+        f,
+        NeoBusEvent::SoundBus { held: true, .. }
+    )));
+    assert!(has(&|f| matches!(
+        f,
+        NeoBusEvent::SoundBus { held: false, .. }
+    )));
+    assert!(has(&|f| matches!(f, NeoBusEvent::CommandPost { .. })));
+    assert!(has(&|f| matches!(f, NeoBusEvent::CommandRead { .. })));
+    assert!(has(&|f| matches!(f, NeoBusEvent::ReplyPost { .. })));
+    assert!(has(&|f| matches!(f, NeoBusEvent::ReplyRead { .. })));
+    assert!(has(&|f| matches!(
+        f,
+        NeoBusEvent::Reset { cause: NeoResetCause::Host, at } if *at == Grid::FIELD
+    )));
+}
