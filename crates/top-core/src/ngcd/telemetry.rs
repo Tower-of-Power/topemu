@@ -49,6 +49,9 @@
 //!   includes any masked time.
 //! - A Z80 wait is the sound-bus hold. The Z80 has its own RAM and no arbitration with the 68000
 //!   (ADR-0004), so there is no per-cycle Z80 wait to attribute.
+//! - A Z80 write to port `$00` or `$C0` clears the command latch without reading it. No
+//!   fact reports that clear, so a command cleared that way stays "unread" in the panel
+//!   until the next write replaces it and is then counted as dropped.
 //! - The program DMA's bus hold is reported through the cycle it parks. A hold during
 //!   which the 68000 posted no cycle charges nobody.
 //!
