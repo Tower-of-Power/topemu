@@ -32,6 +32,8 @@ U-1460..U-1499 are reserved for M-A26 phase 6, the ARM-assisted cartridges (R-AR
 
 U-3100..U-3139 are reserved for M-A26 phase 7, the optional Atari 2600 work (epic #317, 2026-12-18): Supercharger fast load U-3100..3109 (#1098), ELF cartridges and the Cortex-M core U-3110..3129 (#425), TIA as a music editor target U-3130..3135 (#428), spare U-3136..3139.
 
+U-3100 through U-3105 were filed from the Supercharger finished-load contract ([`top-a2600` cartridge specification](../../crates/top-a2600/src/cart/mod.rs), note 20, issue #1145) on 2026-12-18.
+
 U-1460 through U-1462, U-1469, U-1470 through U-1475, U-1480 through U-1483 and U-1486 through U-1494 were filed from the ARM specification ([`top-arm`](../../crates/top-arm/src/lib.rs), issue #416) on 2026-12-17. U-1463 through U-1467 were filed by the ARM core implementation (issue #418) the same day. U-1496 through U-1498 were filed by the ARM cartridge implementation (issue #420).
 
 U-2000..U-2079 are reserved for M-GB (Game Boy / Game Boy Color, epic #742, 2026-12-17): SM83 CPU U-2000..2009, PPU U-2010..2029, APU U-2030..2039, system U-2040..2049, cartridges U-2050..2064, peripherals and link U-2065..2071, Super Game Boy U-2072..2075, tools U-2076..2079.
@@ -637,6 +639,12 @@ U-2450 through U-2464 were filed from the Neo Geo MVS specification ([`mvs.rs`](
 | [U-2477](U-2477-neogeo-board-audio-mix.md) | neogeo | Board audio mixer | What are the calibrated gains and the frequency response of the SSG and FM/ADPCM paths on the AES, the MVS stereo boards and the mono MVS boards, and how does the AES... | low — analogue presentation only |
 | [U-2478](U-2478-neogeo-aes-crystal-and-clock-phase.md) | neogeo | AES crystal and clock phases | What is the exact frequency of the AES crystal on each console revision, what is its tolerance, and what are the phase relations of the 24, 12, 8, 6 and 4 MHz clocks... | medium — the AES frame and audio rates, and PAL AES |
 | [U-2479](U-2479-neogeo-fix-source-switch.md) | neogeo | Fix source switch | What fix source and Z80 program ROM does an MVS select at power-on, at which instant after a write to $3A000B or $3A001B does the LSPC fetch from the new source, and... | low — the first frames after a reset on MVS, and AES software that writes the switch |
+| [U-3100](U-3100-a2600-cart-ar-ram-residue.md) | a2600 | cartridge | Which Supercharger RAM bytes does the real loader leave outside the pages a load supplies (power-on test residue, star-field page)? | medium — A fast load that leaves different bytes lets a title that reads RAM it never loaded tell the difference. |
+| [U-3101](U-3101-a2600-cart-ar-handoff-phase.md) | a2600 | cartridge | What are the RIOT timer and the TIA line, colour-clock phase and strobe-set positions at the instant the 6507 is about to fetch $00FA after a real load? | medium — A title that reads INTIM before its first sync, or draws unpositioned objects, sees a different value after a fast load. |
+| [U-3102](U-3102-a2600-cart-ar-delay-calibration.md) | a2600 | cartridge | What write-pulse delay bits (D7–D5 of RIOT RAM $80) does the real loader calibrate against our write model? | low — $80 is guest-visible at the handoff; the field has no other effect in the mapper. |
+| [U-3103](U-3103-a2600-cart-ar-handoff-registers.md) | a2600 | cartridge | What accumulator value and which D and I flags does a game see after a real load, and do they depend on the tape? | low — A seeds random numbers in some titles; a host-dependent value would break determinism. |
+| [U-3104](U-3104-a2600-cart-ar-pal-handoff.md) | a2600 | cartridge | Does the PAL BIOS leave the same finished-load state as the NTSC BIOS? | medium — Note 20 rests on a static reading of the NTSC image only. |
+| [U-3105](U-3105-a2600-cart-ar-tape-after-fast-load.md) | a2600 | cartridge | Where do the tape cursor and deck stand after a fast load stands in for a real one? | low — A wrong choice makes the next request pick the wrong load and splits rewind or movie replay from the original run. |
 
 ## Reading notes
 
