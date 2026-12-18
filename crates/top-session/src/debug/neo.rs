@@ -94,6 +94,18 @@
 //! `top-core`'s NGCD telemetry module header for the list). No cartridge type is
 //! named here.
 //!
+//! # 68000 map and the GDB stub (T-NEO-GDB)
+//!
+//! [`NeoBoard::MAIN_MAP`] lists the windows of the 68000 map where a peek answers
+//! storage, with what the debugger admits there ([`NeoMapAccess`]) and whether
+//! the bytes depend on a board selector or a mirror ([`NeoMapRegion::banked`]).
+//! The GDB stub (`top-runtime`, `docs/tools/gdb-stub.md`) serves it as
+//! `qXfer:memory-map:read` and drives the session only through `Probe`: reads
+//! are the side-effect-free peeks above, writes and register pokes use the
+//! mutation path below, and breakpoints and watchpoints are the instruction and
+//! access rules above. **Cartridge extension point:** `System<NeoGeo>` fills
+//! `MAIN_MAP` with its program ROM, banked windows, work RAM and backup RAM.
+//!
 //! # Session gate (plan D10, ADR-0005)
 //!
 //! An active integrity claim closes the gate: the probe is withheld from the
@@ -159,6 +171,39 @@ const SOURCES: [(SourceId, &str); 3] = [(NEO_VIDEO, "LSPC"), (NEO_M68K, "68000")
 const STEP_FIELDS: u8 = 60;
 /// Byte runs the last-writer ring keeps.
 const WRITER_CAPACITY: usize = 1 << 16;
+
+/// What a host may do with one window of the 68000 map through the debugger.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NeoMapAccess {
+    /// A peek reads it and a debugger edit is admitted (program RAM).
+    ReadWrite,
+    /// A peek reads it and every edit answers [`DebugError::Refused`]: ROM, and
+    /// the video, card, backup and upload windows that are views of a device.
+    ReadOnly,
+}
+
+/// One window of a board's 68000 map as the debugger reaches it.
+///
+/// The table is the board's statement of where a peek answers storage. Every
+/// address outside it is a device port or open bus, and a peek there answers
+/// [`DebugError::Unavailable`]. Hosts read it to describe the map to a client
+/// (the GDB stub's `qXfer:memory-map`) without probing the machine.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NeoMapRegion {
+    /// First 68000 address of the window.
+    pub start: u32,
+    /// Window length in bytes. The window ends at `start + len - 1`.
+    pub len: u32,
+    /// What the debugger admits there.
+    pub access: NeoMapAccess,
+    /// True when what a peek returns depends on a board selector at the cut
+    /// (a vector overlay, a palette bank, an upload target) or the window
+    /// mirrors a smaller block, so the same address names different bytes
+    /// at different cuts.
+    pub banked: bool,
+    /// A short label for listings and tests.
+    pub name: &'static str,
+}
 
 /// A CPU of the family.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -252,6 +297,11 @@ pub trait NeoBoard {
     /// What the "Bus / IRQ" panel needs to know of this board: its name, its
     /// watchdog period and which waits it can have.
     const BUS: NeoBusProfile;
+    /// The windows of the 68000 map where a peek answers storage, in ascending
+    /// address order without overlap (see [`NeoMapRegion`]). The cartridge
+    /// board fills this in with its program ROM, banked windows, work RAM and
+    /// backup RAM; the GDB stub reads it and names no board.
+    const MAIN_MAP: &'static [NeoMapRegion];
 
     /// The board's time at a grid edge, for the telemetry records.
     fn bus_time(edge: u64) -> Time;
