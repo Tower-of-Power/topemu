@@ -35,8 +35,9 @@
 //! from a comparison of the cartridge's windows around the access), and the
 //! collector uses it as the attribution. A cycle that switches is an event,
 //! whatever its address: on a cartridge address or the stack page (FE) it is a
-//! `Cartridge` event, and a hotspot in TIA space (3F, 3E) or RIOT space (UA,
-//! 0840) is the TIA or RIOT event at its raw address with `bank_switch` set. A
+//! `Cartridge` event, and a hotspot that decodes to a chip (3F and 3E at
+//! `$3E`/`$3F`, UA at `$0220`/`$0240`, 0840 at `$0800`/`$0840`: all TIA decode,
+//! A12 and A7 low) is the chip's event at its raw address with `bank_switch` set. A
 //! hotspot access that leaves the map as it was (a read of the hotspot of the
 //! bank that is already mapped) is not an event. Delayed switches (FE, WD, the
 //! Supercharger) are attributed to the cycle in which the map changes.
@@ -171,6 +172,7 @@ pub(crate) struct Mark {
     lines: usize,
     lost: u64,
     power_cycled: bool,
+    switch: bool,
 }
 
 /// Where the machine stands at a cut, for seeding a pass.
@@ -214,11 +216,13 @@ impl Capture {
             lines: self.pass.lines.len(),
             lost: self.pass.lost,
             power_cycled: self.pass.power_cycled,
+            switch: self.switch,
         }
     }
 
     /// A power input reached the machine in this pass.
     pub(crate) fn power_cycled(&mut self) {
+        self.switch = false;
         self.pass.power_cycled = true;
     }
 
@@ -231,7 +235,7 @@ impl Capture {
     pub(crate) fn rewind(&mut self, mark: &Mark) {
         self.beam = mark.beam;
         self.pc = mark.pc;
-        self.switch = false;
+        self.switch = mark.switch;
         self.pass.events.truncate(mark.events);
         self.pass.lines.truncate(mark.lines);
         self.pass.lost = mark.lost;
@@ -644,7 +648,9 @@ mod tests {
         assert_eq!(target(0x01fe, true), Some(Cartridge));
         // A hotspot in chip space stays the chip's event.
         assert_eq!(target(0x3f, true), Some(Tia));
-        assert_eq!(target(0x220, true), Some(Riot));
+        assert_eq!(target(0x220, true), Some(Tia));
+        assert_eq!(target(0x800, true), Some(Tia));
+        assert_eq!(target(0x280, true), Some(Riot));
     }
 
     #[test]

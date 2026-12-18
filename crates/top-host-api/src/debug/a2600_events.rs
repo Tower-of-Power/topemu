@@ -44,8 +44,9 @@ pub struct A2600Event {
     pub write: bool,
     /// The byte written, or the byte the CPU read.
     pub value: u8,
-    /// The cartridge changed which banks it maps on this cycle. A hotspot in TIA
-    /// or RIOT space (3F, UA, 0840) carries it on its TIA or RIOT event.
+    /// The cartridge changed which banks it maps on this cycle. A hotspot that
+    /// decodes to a chip (3F, UA, 0840 are TIA addresses) carries it on that
+    /// chip's event.
     pub bank_switch: bool,
 }
 

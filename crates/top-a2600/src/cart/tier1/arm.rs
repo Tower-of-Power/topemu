@@ -45,7 +45,7 @@
 //!    TIA registers as opcodes.
 //! 4. **Timer.** T1TC and T0TC read the elapsed time since power-on at 70 MHz, from the
 //!    cycle time of the call, plus the clocks of the run so far and a bias that records
-//!    writes to the counter (`lpc2103` note 11). T1TCR reads 1.
+//!    writes to the counter (`lpc2103` note 11). T1TCR and T0TCR read 1.
 //! 5. **Overrun detector.** A single call that owes more than one nominal field of 6507
 //!    time (262 or 312 lines of 76 cycles) is a guest fault. It is counted and reported by
 //!    [`ArmDebug`]; execution continues.

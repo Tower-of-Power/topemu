@@ -2993,7 +2993,9 @@ mod faults {
     fn the_event_viewer_attributes_a_hotspot_in_tia_space_to_its_tia_event() {
         // 3F: STA $3F selects ROM bank 1 into the low window. The code sits in the
         // fixed last 2 KiB, which the console sees at $F800, and loops through the
-        // field tail of FAULTS_5.
+        // field tail of FAULTS_5. Every TIA write below $40 selects a bank in 3F, so the
+        // tail's VSYNC and WSYNC writes switch as well: they are TIA events too, and the
+        // first switch is the STA $3F.
         let mut code = vec![0x78, 0xd8, 0xa2, 0xff, 0x9a, 0xa9, 0x01, 0x85, 0x3f];
         let start = code.len();
         code.extend_from_slice(&FAULTS_5[10..]);
@@ -3005,7 +3007,11 @@ mod faults {
             vector.copy_from_slice(&0xf800_u16.to_le_bytes());
         }
         let seen = switches(image.into(), Scheme::ThreeF, 2);
-        assert_eq!(seen, [(A2600EventTarget::Tia, 0x3f)]);
+        assert_eq!(seen.first(), Some(&(A2600EventTarget::Tia, 0x3f)));
+        assert!(
+            seen.iter()
+                .all(|&(target, _)| target == A2600EventTarget::Tia)
+        );
     }
 
     #[test]
