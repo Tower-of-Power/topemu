@@ -178,7 +178,7 @@ fn ngp_options(shader: &OptionDef) -> VideoOptions {
     let mut shader = shader.clone();
     shader.category = Some("ngp".into());
     "LCD presentation".clone_into(&mut shader.label);
-    "A preset drawn over the screen, never over the menus. It needs OpenGL; without it the picture is drawn plain. Ghosting and the LCD grid have their own options in a later release."
+    "A preset drawn over the screen, never over the menus. It needs OpenGL; without it the picture is drawn plain. LCD ghosting and the pixel grid are separate options on this page."
         .clone_into(&mut shader.description);
     rows.push(shader);
     VideoOptions { rows, categories }
@@ -465,8 +465,17 @@ mod tests {
             ] {
                 assert!(row(key).takes_effect_on_load, "{key}");
             }
-            // Run-ahead and the picture apply at once.
+            // Run-ahead, the LCD and the picture apply at once.
             assert!(!row(top_session::NGP_RUN_AHEAD_KEY).takes_effect_on_load);
+            for key in [
+                top_session::NGP_LCD_GRID_KEY,
+                top_session::NGP_LCD_GHOSTING_KEY,
+            ] {
+                let lcd = row(key);
+                assert!(!lcd.takes_effect_on_load, "{key}");
+                assert_eq!(lcd.default, "off");
+                assert_eq!(lcd.enhancement, Some(EnhancementClass::FinalPresentation));
+            }
             let picture = row(SHADER_KEY);
             assert_eq!(picture.label, "LCD presentation");
             assert_eq!(
@@ -547,15 +556,15 @@ mod tests {
             .iter()
             .filter(|option| option.category.as_deref() != Some("input"))
             .count();
-        // The Pocket adds its console, clock, profile and run-ahead rows. Its
-        // presentation row is the shader row that is already there.
+        // The Pocket adds its console, clock, profile, LCD grid, ghosting and
+        // run-ahead rows. Its shader row is the one already on the page.
         let pocket = desktop
             .for_family(Some(top_content::Family::NeoGeoPocket))
             .schema()
             .iter()
             .filter(|option| option.key != SHADER_KEY)
             .count();
-        assert_eq!(pocket, 4);
+        assert_eq!(pocket, 6);
         assert_eq!(
             options.schema().len(),
             top_session::MdSettings::default().schema().len()
