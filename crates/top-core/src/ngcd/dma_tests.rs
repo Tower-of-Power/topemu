@@ -802,3 +802,170 @@ fn huge_program_copy_propagates_an_overlap_through_the_full_ram() {
         Some(start_tick(&trace.obs) + u64::from(u32::MAX) * 8 * M)
     );
 }
+
+/// Subscribed to the Neo bus telemetry, keeping only the program DMA's facts (T-NGCD-DMA).
+#[derive(Default)]
+struct DmaFacts(Vec<top_bus::NeoBusEvent>);
+
+impl Observer for DmaFacts {
+    const ENABLED: bool = true;
+    const NEO_BUS_TELEMETRY: bool = true;
+    type Reason = ();
+
+    fn wants_neo_bus(&self) -> bool {
+        true
+    }
+
+    fn neo_bus(&mut self, event: top_bus::NeoBusEvent) {
+        if matches!(event, top_bus::NeoBusEvent::CdDma { .. }) {
+            self.0.push(event);
+        }
+    }
+
+    fn event(&mut self, _: u8, _: &Event) {}
+
+    fn apply(&mut self, _: u16, _: &Apply) {}
+
+    fn probe(&mut self, _: &ProbeEvent, _: bool) -> Flow<()> {
+        Flow::Continue
+    }
+}
+
+impl Rewind for DmaFacts {
+    type Mark = usize;
+
+    fn mark(&mut self) -> usize {
+        self.0.len()
+    }
+
+    fn rewind(&mut self, mark: &usize) {
+        self.0.truncate(*mark);
+    }
+}
+
+fn dma_facts(setup: impl FnOnce(&mut NgcdMachine)) -> Vec<top_bus::NeoBusEvent> {
+    let mut sys = boot(&START_CODE);
+    setup(&mut sys.machine.sys);
+    let mut slot = sys.slot();
+    let mut trace = Inspect::trace(DmaFacts::default(), TableKind::Exact);
+    run(&mut sys, &mut trace, 100_000, &mut slot);
+    trace.obs.0
+}
+
+#[test]
+fn an_observer_is_told_where_a_dma_read_from_and_wrote_to() {
+    use top_bus::{NeoBusEvent, NeoDmaMode, NeoDmaOutcome, NeoDmaSource, NeoDmaTarget};
+
+    // A decoder copy capped by the armed byte count: 9 programmed, 3 used.
+    let facts = dma_facts(|m| {
+        program(m, 0xffc5, TARGET, TARGET, 9);
+        arm(m, 0xffff, 6, &SAMPLE);
+    });
+    let [
+        NeoBusEvent::CdDma {
+            outcome: NeoDmaOutcome::Applied,
+            mode: Some(NeoDmaMode::DecoderCopy),
+            target: Some(NeoDmaTarget::Program),
+            source:
+                NeoDmaSource::Decoder {
+                    dac: 0xffff,
+                    dbc: 6,
+                },
+            destination: TARGET,
+            programmed: 9,
+            words: 3,
+            release,
+            at,
+        },
+    ] = facts[..]
+    else {
+        panic!("one applied decoder copy expected, got {facts:?}");
+    };
+    assert_eq!(release - at, 3 * 12 * M);
+
+    // A program-RAM copy names its source address.
+    let facts = dma_facts(|m| {
+        program(m, 0xfe3d, SOURCE, TARGET, 3);
+        assert!(m.memory.ram[board::PROGRAM].write(SOURCE as usize, &SAMPLE));
+    });
+    let [
+        NeoBusEvent::CdDma {
+            outcome: NeoDmaOutcome::Applied,
+            mode: Some(NeoDmaMode::Copy),
+            source: NeoDmaSource::Memory { address: SOURCE },
+            destination: TARGET,
+            programmed: 3,
+            words: 3,
+            release,
+            at,
+            ..
+        },
+    ] = facts[..]
+    else {
+        panic!("one applied copy expected, got {facts:?}");
+    };
+    assert_eq!(release - at, 3 * 8 * M);
+
+    // A fill generates its own words.
+    let facts = dma_facts(|m| program(m, 0xffcd, TARGET, 0, 2));
+    assert!(matches!(
+        facts[..],
+        [NeoBusEvent::CdDma {
+            outcome: NeoDmaOutcome::Applied,
+            mode: Some(NeoDmaMode::Fill),
+            source: NeoDmaSource::Generated,
+            ..
+        }]
+    ));
+}
+
+#[test]
+fn an_observer_is_told_of_a_start_that_stores_nothing() {
+    use top_bus::{NeoBusEvent, NeoDmaMode, NeoDmaOutcome, NeoDmaSource};
+
+    // A decoder program with no armed transfer: the board does nothing and says nothing.
+    let facts = dma_facts(|m| program(m, 0xffc5, TARGET, 0, 3));
+    let [
+        NeoBusEvent::CdDma {
+            outcome: NeoDmaOutcome::Unarmed,
+            mode: Some(NeoDmaMode::DecoderCopy),
+            target: None,
+            source: NeoDmaSource::Decoder { dac: 0, dbc: 0 },
+            destination: TARGET,
+            programmed: 3,
+            words: 0,
+            release,
+            at,
+        },
+    ] = facts[..]
+    else {
+        panic!("one unarmed start expected, got {facts:?}");
+    };
+    assert_eq!(release, at);
+
+    // A first word the board does not run.
+    let facts = dma_facts(|m| program(m, 0x1234, TARGET, 0, 3));
+    assert!(matches!(
+        facts[..],
+        [NeoBusEvent::CdDma {
+            outcome: NeoDmaOutcome::Unsupported,
+            mode: None,
+            target: None,
+            words: 0,
+            ..
+        }]
+    ));
+
+    // A zero count.
+    let facts = dma_facts(|m| program(m, 0xffcd, TARGET, 0, 0));
+    assert!(matches!(
+        facts[..],
+        [NeoBusEvent::CdDma {
+            outcome: NeoDmaOutcome::ZeroCount,
+            mode: Some(NeoDmaMode::Fill),
+            programmed: 0,
+            words: 0,
+            ..
+        }]
+    ));
+}
