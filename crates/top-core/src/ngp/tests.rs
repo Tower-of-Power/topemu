@@ -32,6 +32,7 @@ mod flash;
 mod mutation;
 mod persistence;
 mod rtc_profile;
+mod stock_save;
 use crate::{Inspect, Play, Rewind, RunOutcome};
 use alloc::{vec, vec::Vec};
 use top_bus::{Apply, Class, Event, Flow, Observer, ProbeEvent, Reservation};
