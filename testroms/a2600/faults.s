@@ -107,7 +107,9 @@ reset:
 
 .if FAULT = 11
     ; Two nested calls from $82. The first leaves the pointer at $80 and ends
-    ; the TXS exemption, the second one pushes at $0180 and $017F.
+    ; the TXS exemption, the second one pushes at $0180 and $017F. $017F is the
+    ; TIA mirror, so the low return byte is lost: inner holds instead of
+    ; returning through it (a return would run garbage and trip the JAM rule).
     ldx #$82
     txs
     jsr outer
@@ -117,7 +119,7 @@ outer:
     jsr inner
     rts
 inner:
-    rts
+    jmp inner
 .endif
 
 .if FAULT = 8
