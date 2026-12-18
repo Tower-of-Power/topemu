@@ -921,6 +921,8 @@ impl NgpSession {
         let mut complete = true;
         let mut start = self.system.cut();
         for _ in 0..depth.get() {
+            // The header describes the last field of the prediction.
+            start = self.system.cut();
             let target = self.system.ngp_field_end();
             apply_cheats(&mut self.system, &self.cheats);
             let reached = matches!(
@@ -931,11 +933,10 @@ impl NgpSession {
                 complete = false;
                 break;
             }
-            start = target;
         }
         if complete {
             let info = field_info(
-                self.next_index,
+                self.next_index + u64::from(depth.get()) - 1,
                 start,
                 self.system.cut(),
                 self.system.ngp_field_aligned(),

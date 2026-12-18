@@ -484,7 +484,14 @@ fn run_ahead_shows_the_future_and_leaves_the_machine_and_the_writer_alone() {
     // The retained machine, its audio and its digests are the same.
     assert_eq!(ahead.cut(), plain.cut());
     assert_eq!(a.pcm, b.pcm);
-    assert_eq!(a.info, b.info);
+    // The picture of the prediction is the one of the last predicted field.
+    assert_eq!(
+        (b.info.index, b.info.start, b.info.end),
+        (2, Time::ngp(2 * FIELD), Time::ngp(3 * FIELD))
+    );
+    assert!(b.info.aligned && b.info.complete);
+    assert_eq!(a.info.index, 0);
+    assert_eq!(plain.cut(), Time::ngp(FIELD));
     assert_eq!(ahead.digests(), plain.digests());
     assert_eq!(ahead.state_hash().unwrap(), plain.state_hash().unwrap());
     // The prediction never reached the writer: its newest image is the one of
@@ -720,15 +727,16 @@ fn rewind_steps_back_exactly_and_detaches_only_a_divergent_timeline() {
     retained(&mut s);
     let first_end = s.cut();
     let first_hash = s.state_hash().unwrap();
-    retained(&mut s);
+    // A replayed field confirms nothing and takes no checkpoint, so the
+    // writer holds exactly the image of the first cut. The guest RAM moves
+    // between fields, so only this tail rewinds onto the confirmed timeline.
+    run(&mut s, ExecutionPhase::Replay);
     let second_hash = s.state_hash().unwrap();
     assert!(s.rewind_available() >= 1);
     assert_eq!(s.rewind(3), Err(StateError::Invalid));
     s.rewind(1).unwrap();
     assert_eq!(s.cut(), first_end);
     assert_eq!(s.state_hash().unwrap(), first_hash);
-    // The guest RAM did not change in between, so this is the confirmed
-    // timeline and the writer keeps going.
     assert!(!s.saves_mut().unwrap().detached());
     retained(&mut s);
     assert_eq!(s.state_hash().unwrap(), second_hash);
