@@ -1157,6 +1157,7 @@ fn the_desktop_schema_names_every_jack_and_the_power_on_rows() {
     for key in [
         A2600_STANDARD_KEY,
         A2600_POWER_ON_KEY,
+        A2600_FAST_LOAD_KEY,
         A2600_ELF_FAST_KEY,
         "a2600_tv_type",
     ] {
@@ -2092,6 +2093,104 @@ fn supercharger() -> A2600Session {
         INSTANCE,
     )
     .unwrap()
+}
+
+/// A Supercharger whose BIOS spins at its reset target and loader entries, on
+/// a one-load tape that marks RIOT RAM $81 and spins at $F104.
+fn fast_supercharger(fast: bool) -> A2600Session {
+    let mut bios = vec![0xea; 2048];
+    for (offset, target) in [(0x5c1, 0xfdc1_u16), (0x000, 0xf800), (0x00a, 0xf80a)] {
+        let [low, high] = target.to_le_bytes();
+        bios[offset..offset + 3].copy_from_slice(&[0x4c, low, high]);
+    }
+    bios[0x7fc..0x7fe].copy_from_slice(&0xfdc1_u16.to_le_bytes());
+    let program = top_core::a2600::cart::tape::test_program(
+        0,
+        0xf100,
+        0x09,
+        0x06,
+        &[0xa9, 0xa5, 0x85, 0x81, 0x4c, 0x04, 0xf1],
+    );
+    let config = Config {
+        scheme: Scheme::Ar,
+        fast_tape_load: fast,
+        ..Config::default()
+    };
+    A2600Session::new_supercharger(
+        A2600Settings::new(config),
+        &TapeMedia::A26(program.into()),
+        bios.into(),
+        INSTANCE,
+    )
+    .unwrap()
+}
+
+#[test]
+fn the_fast_load_is_machine_altering_and_a_claim_refuses_it() {
+    let mut session = fast_supercharger(true);
+    assert!(matches!(
+        session.enter_integrity_claim(IntegrityClaim::Hardcore),
+        Err(DebugError::IntegrityOption(_))
+    ));
+    assert!(
+        session
+            .integrity()
+            .enhancements
+            .contains(&top_host_api::EnhancementClass::MachineAltering)
+    );
+    assert!(
+        session
+            .integrity()
+            .options
+            .contains(&(A2600_FAST_LOAD_KEY.into(), "on".into()))
+    );
+    // The setting is fixed at power-on: a live change is refused under a claim
+    // and unsupported otherwise.
+    let change = |session: &mut A2600Session| {
+        session.push_event(HostEvent {
+            at: None,
+            kind: HostEventKind::Option {
+                key: A2600_FAST_LOAD_KEY.into(),
+                value: "off".into(),
+            },
+        })
+    };
+    assert_eq!(change(&mut session), Err(EventError::Unsupported));
+    // A stock Supercharger takes a claim, and the option off is no enhancement.
+    let mut stock = fast_supercharger(false);
+    assert!(stock.integrity().enhancements.is_empty());
+    stock
+        .enter_integrity_claim(IntegrityClaim::Hardcore)
+        .unwrap();
+    assert_eq!(change(&mut stock), Err(EventError::Refused));
+}
+
+#[test]
+fn a_fast_load_session_replays_and_rewinds_to_the_same_hashes() {
+    let mut recorder = fast_supercharger(true);
+    recorder.begin_movie().unwrap();
+    let mut expected = Vec::new();
+    for _ in 0..4 {
+        let field = run(&mut recorder);
+        expected.push((field.hash, field.cut));
+    }
+    // The load ran: the guest marked RIOT RAM $81 after the loader cleared it.
+    assert_eq!(recorder.system.a2600_peek(0x81), 0xa5);
+    let movie = recorder.finish_movie().unwrap();
+    let mut player = fast_supercharger(true);
+    movie.restore_start(&mut player).unwrap();
+    let mut cursor = 0;
+    for (field, want) in expected.iter().enumerate() {
+        movie.replay_due(&mut player, &mut cursor).unwrap();
+        let got = run(&mut player);
+        assert_eq!((got.hash, got.cut), *want, "field {field}");
+    }
+    // A session without the option is a different machine: it never takes the
+    // recording, and it runs the real loader, which spins in the BIOS.
+    let mut stock = fast_supercharger(false);
+    assert!(movie.restore_start(&mut stock).is_err());
+    run(&mut stock);
+    assert!((0xfdc1..=0xfdc3).contains(&stock.system.a2600_registers().pc));
 }
 
 #[test]

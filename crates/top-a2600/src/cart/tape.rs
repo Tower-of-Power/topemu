@@ -18,15 +18,15 @@ pub const A26_SAMPLE_RATE: u32 = 44_100;
 /// Most loads one image may carry. Real titles carry up to four.
 pub const MAX_LOADS: usize = 32;
 
-const PAGE_LEN: usize = 256;
-const MAX_PAGES: usize = 24;
-const HEADER_AT: usize = 0x2000;
-const HEADER_LEN: usize = 8;
-const MAP_AT: usize = 0x2010;
-const SUM_AT: usize = 0x2040;
+pub(super) const PAGE_LEN: usize = 256;
+pub(super) const MAX_PAGES: usize = 24;
+pub(super) const HEADER_AT: usize = 0x2000;
+pub(super) const HEADER_LEN: usize = 8;
+pub(super) const MAP_AT: usize = 0x2010;
+pub(super) const SUM_AT: usize = 0x2040;
 /// Sum modulo 256 of the header, and of each page's map byte, checksum byte
 /// and payload.
-const CHECKSUM: u8 = 0x55;
+pub(super) const CHECKSUM: u8 = 0x55;
 /// Samples per bit: a zero is the shorter period (note 13).
 const ZERO_SAMPLES: u32 = 10;
 const ONE_SAMPLES: u32 = 15;
@@ -143,6 +143,10 @@ pub struct Tape {
     samples: u64,
     bits: Box<[u8]>,
     loads: Box<[Load]>,
+    /// The `.a26` image the waveform was synthesized from, kept so that a fast
+    /// load can read the loads without decoding the signal. A recording has
+    /// none.
+    image: Option<Box<[u8]>>,
 }
 
 #[derive(Default)]
@@ -192,7 +196,7 @@ impl Writer {
     }
 }
 
-fn sum(bytes: &[u8]) -> u8 {
+pub(super) fn sum(bytes: &[u8]) -> u8 {
     bytes.iter().fold(0, |sum, &byte| sum.wrapping_add(byte))
 }
 
@@ -258,6 +262,7 @@ impl Tape {
             samples: out.len,
             bits: out.bits.into_boxed_slice(),
             loads: loads.into_boxed_slice(),
+            image: Some(image.into()),
         })
     }
 
@@ -335,6 +340,7 @@ impl Tape {
             samples: out.len,
             bits: out.bits.into_boxed_slice(),
             loads: Box::new([Load { start: 0, id: 0 }]),
+            image: None,
         })
     }
 
@@ -358,6 +364,34 @@ impl Tape {
     #[must_use]
     pub fn loads(&self) -> &[Load] {
         &self.loads
+    }
+
+    /// The 8,448 bytes of load `index` as the image carried them, or `None`
+    /// for a recording, which has no decoded loads, and for an index past the
+    /// last load.
+    #[must_use]
+    pub fn block(&self, index: usize) -> Option<&[u8]> {
+        self.image.as_deref()?.chunks_exact(BLOCK_LEN).nth(index)
+    }
+
+    /// The first sample of load `index`'s leader, the sample at which the
+    /// loader can first lock on to it, or `None` past the last load.
+    #[must_use]
+    pub fn leader(&self, index: usize) -> Option<u64> {
+        let load = self.loads.get(index)?;
+        Some(load.start + u64::from(SILENCE_SAMPLES))
+    }
+
+    /// The sample at which load `index` ends and the next one's silence
+    /// starts, or the end of the tape for the last load.
+    #[must_use]
+    pub fn load_end(&self, index: usize) -> Option<u64> {
+        self.loads.get(index)?;
+        Some(
+            self.loads
+                .get(index + 1)
+                .map_or(self.samples, |next| next.start),
+        )
     }
 
     /// Comparator level at `sample`. Past the end the tape is silent.

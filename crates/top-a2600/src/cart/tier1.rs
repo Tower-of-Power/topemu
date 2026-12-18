@@ -15,6 +15,7 @@ mod supercharger;
 mod tier2;
 
 pub use arm::{ArmDebug, ArmExit};
+pub use supercharger::FastLoad;
 
 const HOTSPOT_CAPACITY: usize = 64;
 
