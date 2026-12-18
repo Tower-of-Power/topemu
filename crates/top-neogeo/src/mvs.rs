@@ -288,13 +288,20 @@
 //!
 //! # Link cable (multi-play)
 //!
-//! Research for issue #974 (plan M-NG, "later" items), written 2026-12-17. The
-//! finding is that linked-cabinet play **exists**, on three titles and nothing
-//! else. Existence, the game list and the DIP switches are `consensus` (MAME
-//! and Geolith name the same three games; MAME, Geolith, `FBNeo` and the wiki
-//! name the same DIP switches; `FBNeo` itself covers Riding Hero only; none of
-//! them measured hardware). Everything below that is `single-source` or
-//! `unknown`: no reference emulates the link, and no hardware trace was found.
+//! Research for issue #974 (plan M-NG, "later" items), written 2026-12-17 and
+//! amended by issue #1064 (R-NG-LINK) on 2026-12-18. The finding of #974 is that
+//! linked-cabinet play **exists**, on three titles and nothing else. Existence,
+//! the game list and the DIP switches are `consensus` (MAME and Geolith name the
+//! same three games; MAME, Geolith, `FBNeo` and the wiki name the same DIP
+//! switches; `FBNeo` itself covers Riding Hero only; none of them measured
+//! hardware). Issue #1064 ran the three games under the MAME oracle with link
+//! play enabled and recorded every 68000 access to the two-byte window; quirks
+//! 23 to 28 carry what those runs show. The label for that evidence is
+//! `single-source (game trace)`: it says what the *game code* does at the window
+//! (read from the executed routines and counted in the traces, reference 15), it
+//! is one oracle run set, and it says nothing about what the cartridge's
+//! microcontroller or the cable do. No hardware trace and no MCU image was
+//! found, so the protocol behind the window is still `unknown`.
 //!
 //! 21. **Games.** Three cartridges support a "Multi-Play" mode: Riding Hero (NGH
 //!     006), League Bowling (NGH 019) and Thrash Rally (NGH 038; MAME's driver
@@ -317,49 +324,154 @@
 //!     0 = on) and switches 4 and 5 hold the cabinet number (bits 3 and 4);
 //!     MAME's multi-play note lists the four settings. Up to four MVS cabinets
 //!     (one number each) or two AES consoles can be chained. MAME's own text and
-//!     its input-port definition disagree on which setting is cabinet 2 and which
-//!     is cabinet 3 (the note swaps the two relative to the port), and `FBNeo`
-//!     only says in a comment that the machine ID is the inverted bits 3 and 4,
-//!     which gives no numbering order. Cabinet 1 (both switches off, bits = 11) and cabinet
-//!     4 (both on, bits = 00) are not in dispute. [U-2426] \[1]\[12]\[14]
+//!     its input-port definition disagreed on which setting is cabinet 2 and which
+//!     is cabinet 3. **Measured (U-2426):** Riding Hero reads `300001`, inverts
+//!     it and sends the two bits shifted down as a 2-bit cabinet identifier, so
+//!     the identifier is 1 for "switch 4 on, switch 5 off" (bits 4,3 = 1,0) and
+//!     2 for "switch 4 off, switch 5 on" (bits = 0,1); both off (bits 11) is 0 and
+//!     both on (bits 00) is 3. All four settings were run. League Bowling's
+//!     start-up routine computes the same identifier from its own copy of the
+//!     DIP byte (read from the routine, flow not reached). Numbering the cabinets
+//!     from 1 (cabinet = identifier + 1), this is MAME's input-port order, so the
+//!     port is right and the prose note in MAME's multi-play text has cabinets 2
+//!     and 3 swapped. That numbering is the user-facing convention: the games
+//!     never printed a cabinet number in any run (there was no partner), and the
+//!     wire value is the 0 to 3 identifier. Thrash Rally's handshake routine
+//!     reads no DIP switch, so its identifier path was not traced.
+//!     `single-source (game trace)` for the identifier; the numbering
+//!     (identifier plus one) is an assumption that agrees with MAME's port.
+//!     [U-2426] \[1]\[12]\[14]\[15]
 //! 24. **Cable.** A "communicator cable": an ordinary stereo headphone lead with
 //!     a plug at each end, daisy-chained between the cartridges. MAME also says
 //!     it was reported that an MVS and an AES can be linked together. What the
 //!     tip, ring and sleeve carry (a serial pair plus ground is the obvious
 //!     guess, not evidence), the signalling levels, speed, framing and whether
 //!     the chain is a bus or point-to-point are not documented in any reference
-//!     read. `single-source (MAME comment, reported)`, protocol `unknown`.
-//!     [U-2427] \[12]
-//! 25. **68000 window.** `FBNeo`'s comments, written from watching what the game
-//!     does, mark two bytes in the program bank window, `200000` and `200001`:
-//!     a status byte at `200000` that the game polls (the comment ends in a
-//!     question mark) and a result byte at `200001` that the game reads after a
-//!     status poll (also a question mark), plus commands written to `200001`
-//!     whose high nibble selects the action. The only commands the comments name
-//!     are guesses (send my cabinet number, request the partner's number, prepare
-//!     to receive a number); the rest are marked unknown even there. Geolith
-//!     repeats the same two bytes, keeps its ordinary bank register and ROM reads
-//!     for every other address of the window, and names `FBNeo` as its basis, so
-//!     the two are one source, not two. The bank window itself is S-NG-CART.
-//!     `single-source (FBNeo)`. [U-2427] \[13]\[14]
-//! 26. **Without a partner (the case that matters).** With no cable, the games
-//!     still talk to the window. MAME reports that Riding Hero runs in slow
-//!     motion on its AES driver (the AES has no DIPs, so the game always polls
-//!     the MCU) and that setting the link-enable switch on an MVS reproduces the
-//!     same slow motion (its note implies the game runs normally with the
-//!     switch off). `FBNeo` and Geolith
-//!     both run it correctly with a stub: every read of `200000` flips bit 3 of a
-//!     one-byte value and returns it (`FBNeo` starts that value at 0, so its
-//!     first read returns `08`; Geolith's start value is the reset state of a
-//!     shared cartridge register and is not established), every read of `200001`
-//!     returns 0, and writes there are ignored.
-//!     `FBNeo`'s own comment says this is "just enough to make AES mode work";
-//!     Geolith adds that more research is required. Adopted contract for the
-//!     no-partner cabinet: that stub, as `single-source (FBNeo)`; it is a
-//!     contract choice, not a measurement, and the test that covers it is
-//!     tagged so. League Bowling and Thrash Rally are not stubbed in `FBNeo`
-//!     (only Geolith applies the stub to them), and whether they poll the same
-//!     two bytes is not established. [U-2428] \[1]\[12]\[13]\[14]
+//!     read, and **no 68000-side trace can show them**: the cable ends at the
+//!     cartridge's MCU and the 68000 only sees the two window bytes. What the
+//!     traces do show is the shape of the 68000's view (quirk 25): a strictly
+//!     request and response exchange, one byte per transaction, in which the
+//!     partner's data arrives as the result of sending your own, so the cable
+//!     itself may be full duplex with the MCU doing the framing; that is an
+//!     inference from the 68000 side, not an observation. Hardware evidence
+//!     needed: a logic-analyser capture of two real cartridges on the cable, or
+//!     an MCU image run in a model of the part (U-2429).
+//!     `single-source (MAME comment, reported)`, protocol `unknown`.
+//!     [U-2427] \[12]\[15]
+//! 25. **68000 window.** Two bytes in the program bank window: `200000` (the
+//!     even byte of the word) and `200001` (the odd byte); a word read returns
+//!     both. `FBNeo`'s comments named them a status byte and a result byte;
+//!     Geolith repeats the same two bytes and names `FBNeo` as its basis, so the
+//!     two are one source. The traces of #1064 confirm and complete the 68000
+//!     side for all three games (`single-source (game trace)`):
+//!     - *One transaction* (Riding Hero and League Bowling): read the status
+//!       byte to remember its bit 3, write a command byte to `200001`, then read
+//!       the status byte up to 4,097 times until its bit 3 differs from the
+//!       remembered value; that change is the completion signal. Only then is
+//!       `200001` read, and the value is the partner or MCU's answer to this
+//!       command. If bit 3 never changes the transaction times out; the
+//!       polling loop costs about one frame of 68000 time (an estimate from the
+//!       loop's instruction timings, not a measurement). Riding Hero also keeps
+//!       its own copy of the expected bit and re-reads the status byte once
+//!       after every completed transaction, taking bits 1 and 2 of that read as
+//!       flags (below). Both games write the command *before* waiting, so a
+//!       write to `200001` with the link idle is normal and must be harmless.
+//!     - *Thrash Rally* uses the same two bytes with a different primitive:
+//!       it writes its command also to `300001`, and treats **any** change of
+//!       the low nibble of the status byte (not only bit 3) as completion, with
+//!       the same 4,097-read limit.
+//!     - *Commands.* The commands seen are single bytes. Riding Hero: `20` (ask
+//!       how many partners or what state; the answer's bits 2 to 7 non-zero
+//!       means "there is something to negotiate", bits 0 and 1 are ignored),
+//!       `70` (ask which cabinet identifiers are taken: the answer is read as a
+//!       bitmask in which bit n is identifier n, and the game aborts the
+//!       negotiation if its own bit is set), `10` plus the identifier
+//!       (announce my identifier), a header `C0` plus a small number that varies
+//!       from frame to frame, `B0` (sent last in every pass, purpose not
+//!       traced), and `50` or `51` followed by `4D` and thirteen zero bytes (an
+//!       identification probe whose last answer must be the complement of the
+//!       one before it). Every frame, once link play is up, Riding Hero sends
+//!       the header, then exchanges a 13-byte packet byte by byte (the answer to
+//!       each byte is stored as the partner's byte), then sends the complement
+//!       of its last byte; the packet is accepted only if status bits 1 and 2
+//!       are both set at its end, and the first packet byte carries the
+//!       countdown timer of the current screen. League Bowling sends a
+//!       per-frame packet of the same shape: `20`, then `50` plus a slot number
+//!       that cycles, `A5` as a marker, four data bytes, a fifth, and the
+//!       complement of the fifth. Thrash Rally sends `D0` and wants an answer
+//!       of `4F` ("O") and then, after a second completion, `4B` ("K"); on
+//!       success it continues with a longer set-up sequence (`D1`, `FF`, `DB`,
+//!       `00`, `E8`, `E1`, `E2`, `E3`, `DF`, `DC`, `06`, `D6`, `F8` plus
+//!       thirteen zeros, and `D4` with `F1`, `F2` and `F3`), whose meanings were
+//!       not traced. The three command sets are different; no command can be
+//!       assumed to mean the same thing across games.
+//!     - *What it is not.* No trace shows two real cartridges, so the byte
+//!       values a partner or the MCU would return for the packet bytes, the
+//!       meaning of status bits 1 and 2 beyond "both must be set for a valid
+//!       packet", and the Thrash Rally set-up commands remain unknown.
+//!       The bank window itself is S-NG-CART.
+//!
+//!     [U-2427] \[13]\[14]\[15]
+//! 26. **Without a partner (the case that matters).** With no cable the games
+//!     still talk to the window, and an unanswered window is expensive: the status
+//!     byte reads the cartridge's bank ROM in MAME, its bit 3 never changes, and
+//!     every transaction times out after 4,097 reads (about a frame) before the
+//!     game carries on. Measured per game (`single-source (game trace)`;
+//!     "answered" means the stub below, which toggles status bit 3 on every read
+//!     and returns 0 from `200001`):
+//!     - *Riding Hero, MVS, link switch off.* The game writes 17 null commands
+//!       at start-up and never reads the window again: the BIOS-published
+//!       system-type byte (`10FD82`, observed `80` on the MVS BIOS and `00` on
+//!       the AES BIOS used) makes it test the link switch before waiting. This
+//!       is the "runs normally with the switch off" case. *Link switch on,
+//!       unanswered:* the game attempts its whole per-frame sequence (about 22
+//!       transactions) and every transaction times out, about 4,090 reads each,
+//!       so one pass takes some twenty frames: slow motion, as MAME reports.
+//!       *AES, unanswered:* the same timeouts, and the identification probe.
+//!       *Answered (either board):* the first query returns 0, so the game skips
+//!       the negotiation and runs the per-frame packet at about 17 transactions
+//!       per frame at full speed, through the title, the mode select and into
+//!       the first mode. The packets fail the bits-1-and-2 check (the stub
+//!       never sets them) and the game takes its link-error path each frame
+//!       with no visible effect in the screens run. A non-zero answer (`80`) to
+//!       the first query, as `FBNeo`'s comment suggests "gives us more", makes the
+//!       game also send the identifier query (`70`) and its announcement on
+//!       every pass.
+//!     - *League Bowling.* Writes four null commands at start-up and, if the
+//!       last of them times out, marks link play inactive in a RAM flag; while
+//!       the flag is set every transaction returns at once (after the pre-read
+//!       and the write) with no waiting, which is why the game is not slowed
+//!       after the first miss. The flag was set in every run: unanswered, with
+//!       the stub, and with each of the answers `00`, `01`, `55`, `80` and `FF`
+//!       to the null commands, with the link switch on or off. The routine sets
+//!       it from a second RAM byte that was already non-zero at that point; where
+//!       that byte comes from was not traced. So no run made League Bowling
+//!       start link play, and whether any answer does is **not** settled. The
+//!       same two bytes are polled (bit 3 toggle, result in `200001`) as in
+//!       Riding Hero.
+//!     - *Thrash Rally.* The handshake `D0` is tried 11 times per call, and the
+//!       game makes one call on the AES, eleven on the MVS with the link switch
+//!       off and twenty-two with it on (counts from the runs; unanswered,
+//!       answered with 0 or answered with `80` alike). A timeout costs about
+//!       0.9 frames, so unanswered it lasts about 10 frames on the AES, 100 on
+//!       the MVS with the switch off and 210 with it on; with the stub it
+//!       takes about a dozen frames at most. Then the game stops using the window
+//!       and carries on. Only the pair `4F`, `4B` is accepted ("OK"); with it the
+//!       game moves on to the longer set-up sequence of quirk 25. It polls the
+//!       same two bytes as Riding Hero, with the nibble rule of quirk 25.
+//!
+//!     Adopted contract for the no-partner cabinet, unchanged: the stub
+//!     (`FBNeo`: every read of `200000` flips bit 3 of a one-byte value and
+//!     returns it, starting at 0 so the first read returns `08`; every read of
+//!     `200001` returns 0; writes ignored), `single-source (FBNeo)`, now also
+//!     shown sufficient for all three games to run at full speed with a
+//!     delay of at most a dozen frames at start-up; the covering test stays
+//!     tagged. It is a contract choice, not a measurement of the real MCU,
+//!     which very probably answers the Thrash Rally handshake with "OK" even
+//!     with nothing on the cable (unknown). Geolith's start value for the
+//!     flipped bit is not established and is not needed: either start works,
+//!     because the games compare against the previous read. [U-2428]
+//!     \[1]\[12]\[13]\[14]\[15]
 //! 27. **MCU firmware.** MAME carries an 8 KiB HD6301V1 image for Riding Hero,
 //!     taken from a *prototype with external ROM*, "not 100% confirmed" to match
 //!     a final board or the other two games; for League Bowling and Thrash Rally
@@ -368,25 +480,43 @@
 //!     region but wires no CPU to it and flags all three games (and the second
 //!     Riding Hero set) with its missing-LAN-support machine flag. No reference
 //!     implements the MCU. The firmware is third-party data; it may only be
-//!     loaded from the user's own files at run time, never committed. [U-2429]
-//!     \[12]
+//!     loaded from the user's own files at run time, never committed. The #1064
+//!     traces add one fact: the three games drive three different command sets
+//!     at the window (quirk 25), so one MCU image does not serve all three
+//!     unless the firmware is a general byte-exchange engine whose commands the
+//!     games define, or the images differ per game; the traces cannot tell
+//!     which. [U-2429] \[12]\[15]
 //! 28. **Scope for the core.** Level 1, a single cabinet: the stub of quirk 26
 //!     on the three cartridges, selected by the cartridge profile (the NGH number
-//!     in the program header, or the catalogue row), enabled on the MVS by the
-//!     link-enable DIP and always on the AES. Level 2, two or more cabinets:
-//!     needs the protocol (quirks 24 and 25) and either an MCU model fed from a
-//!     user-supplied dump or a protocol re-derived from the games' behaviour;
-//!     neither exists. A level-2 core would be a composed pair or group of Neo
-//!     Geo machines on one scheduler, like the Game Gear pair, so that a link is
-//!     deterministic and movies and savestates cover it. Wire-level netplay is
-//!     outside this spec. \[12]\[13]\[14]
+//!     in the program header, or the catalogue row), always installed on both
+//!     boards. This revises #974's "enabled on the MVS by the link-enable DIP":
+//!     only Riding Hero gates its waiting on the switch (it never reads the
+//!     window with the switch off), while Thrash Rally runs its handshake and
+//!     League Bowling its start-up writes with the switch off too, and without
+//!     an answer the former loses about 100 frames to timeouts. Installing the
+//!     stub whatever the switch says costs Riding Hero nothing. Level 2, two or more
+//!     cabinets: needs the protocol (quirks 24 and 25) and either an MCU model fed
+//!     from a user-supplied dump or a protocol re-derived from the games'
+//!     behaviour. The traces give the 68000-side shape for Riding Hero and League
+//!     Bowling (byte exchange, per-frame packet, toggle bit, identifier
+//!     negotiation) and the Thrash Rally handshake, but no partner-side values
+//!     and no Thrash Rally set-up semantics, so a protocol re-derived from them
+//!     would still be a guess for those parts; hardware or an MCU image is
+//!     needed for the rest. A level-2 core would be a composed pair or group of
+//!     Neo Geo machines on one scheduler, like the Game Gear pair, so that a
+//!     link is deterministic and movies and savestates cover it. Wire-level
+//!     netplay is outside this spec. \[12]\[13]\[14]\[15]
 //!
 //! # Known unknowns
 //!
-//! - [U-2426] — Link cabinet-number encoding (MVS DIP switches 4 and 5)
-//! - [U-2427] — Link cable protocol and the 68000 window
-//! - [U-2428] — Link games without a partner
-//! - [U-2429] — Link MCU firmware identity and availability
+//! - [U-2426] — Link cabinet-number encoding (MVS DIP switches 4 and 5); the
+//!   encoding is settled by the #1064 traces, the printed cabinet number is not
+//! - [U-2427] — Link cable protocol and the 68000 window; the 68000 side is
+//!   traced, the MCU and cable side is open
+//! - [U-2428] — Link games without a partner; the no-partner stub is shown
+//!   sufficient, the real MCU's answer is open
+//! - [U-2429] — Link MCU firmware identity and availability (not addressed by
+//!   #1064)
 //! - [U-2450] — Hard DIP classes and BIOS sampling
 //! - [U-2451] — Coin pulse width, counters and lockouts
 //! - [U-2452] — Backup RAM layout and BIOS migration
@@ -461,6 +591,23 @@
 //!     the link stub and its comments 2761–2819, its installation for
 //!     `ridhero` and `ridheroh` 2829–2845 and 2877–2885; `lbowling` (3442–3452) and
 //!     `trally` (11902–11912) use the plain initialiser.
+//! 15. Game traces for quirks 23 to 28 (issue #1064, 2026-12-18): the three
+//!     link games run under MAME 0.289 (the oracle build qualified by
+//!     I-NG-ORACLE0, binary SHA-256 `ee1c59ba…094dba`) on the MVS with the euro
+//!     BIOS set and on the AES with the asia BIOS set, with a Lua script that
+//!     taps every 68000 access to `200000`/`200001` (program counter, frame,
+//!     caller) and, per run, answers the window with none, the no-partner
+//!     stub, the stub with result `80`, or a scripted answer keyed on the last
+//!     command. Program sets by SHA-1 of the ZIP: Riding Hero
+//!     `46e5583b21c278595f00afb15729eb3665483041`, League Bowling
+//!     `046b88030fc8f9da4a4d677b105ba87fefae4608`, Thrash Rally
+//!     `c567f66b05918a178a22983792f1abf67f40c1e6`; BIOS sets `neogeo.zip`
+//!     `deb62b0074b8cae4f162c257662136733cfc76ad`, `aes.zip`
+//!     `23c66caa80b93199914fae246a5ea6e84db1be29`. The routines that touch the
+//!     window were disassembled for this research; their behaviour is described
+//!     above and no listing, address of game code or byte of a game is quoted.
+//!     The traces and listings are in the private corpus and are listed by
+//!     SHA-256 in the pull request for #1064. `single-source (game trace)`.
 //!
 //! Provenance. Written 2026-12-17 by a research agent that read the references
 //! above only as evidence. No reference-source file was copied. Scratch clones
@@ -469,6 +616,14 @@
 //! was added the same day by a research agent that read the three emulator
 //! sources above; it has no vendor source, hardware trace or MCU image, and
 //! that agent does not implement the link.
+//!
+//! Amended 2026-12-18 for issue #1064 by a research agent that ran the three
+//! link games under the MAME oracle and read the game routines that touch the
+//! window (reference 15). It read no vendor source and no MCU image, measured no
+//! hardware, and did not read emulator source again for this amendment. That
+//! agent does not implement the link devices (I-NG-LINK1 #1063, I-NG-LINK2
+//! #1065 are separate, clean-room pipeline work). The ROM and BIOS ZIPs were
+//! fetched to a scratch directory and deleted after the traces were captured.
 
 /// 68000 byte address of the hard DIP byte (odd byte). Consensus \[1]\[6]\[8].
 pub const DIP_PORT: u32 = 0x30_0001;
