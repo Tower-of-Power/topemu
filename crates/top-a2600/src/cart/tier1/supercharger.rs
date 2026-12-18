@@ -111,6 +111,8 @@ impl Mapper {
             tape: Some(tape),
             ar_commit: false,
             arm: None,
+            elf: None,
+            drive_or: 0,
         };
         mapper.reset(power);
         Ok(mapper)

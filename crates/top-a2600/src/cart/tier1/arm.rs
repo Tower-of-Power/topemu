@@ -211,6 +211,7 @@ pub(super) const fn class(scheme: Scheme) -> Option<Family> {
         Scheme::Cdf => Some(Family::Cdf1),
         Scheme::CdfJ => Some(Family::CdfJ),
         Scheme::CdfJPlus => Some(Family::CdfJPlus),
+        Scheme::Elf => Some(Family::Elf),
         _ => None,
     }
 }
@@ -223,6 +224,8 @@ pub(super) enum Family {
     Cdf1,
     CdfJ,
     CdfJPlus,
+    /// An ELF cartridge: the Cortex-M board of `cart::elf`, which rides the same dispatch.
+    Elf,
 }
 
 /// Where the CDF family keeps its tables in the driver SRAM (`drivers` header).
@@ -249,6 +252,7 @@ impl Family {
             Scheme::DpcPlus => Some(Self::DpcPlus),
             Scheme::CdfJ => Some(Self::CdfJ),
             Scheme::CdfJPlus => Some(Self::CdfJPlus),
+            Scheme::Elf => Some(Self::Elf),
             Scheme::Cdf => {
                 // The byte after the first `CDF` tag selects the driver (`drivers` header).
                 let version = flash[..flash.len().min(2048)]
@@ -266,13 +270,17 @@ impl Family {
     }
 
     pub(super) const fn banks(self) -> u16 {
-        if matches!(self, Self::DpcPlus) { 6 } else { 7 }
+        match self {
+            Self::Elf => 1,
+            Self::DpcPlus => 6,
+            _ => 7,
+        }
     }
 
     pub(super) const fn start_bank(self) -> u8 {
         match self {
             Self::DpcPlus => 5,
-            Self::CdfJPlus => 0,
+            Self::CdfJPlus | Self::Elf => 0,
             _ => 6,
         }
     }
@@ -292,7 +300,7 @@ impl Family {
 
     const fn layout(self) -> Layout {
         let (pointers, increments, waves, amplitude) = match self {
-            Self::DpcPlus | Self::Cdf0 => (0x6e0, 0x768, 0x7f0, 0x22),
+            Self::DpcPlus | Self::Cdf0 | Self::Elf => (0x6e0, 0x768, 0x7f0, 0x22),
             Self::Cdf1 => (0xa0, 0x128, 0x1b0, 0x22),
             Self::CdfJ | Self::CdfJPlus => (0x98, 0x124, 0x1b0, 0x23),
         };
@@ -680,6 +688,8 @@ fn entry(family: Family, flash: &[u8]) -> (u32, u32, u32) {
             let base = word(0x17f8) & !1;
             (base, base, word(0x17f4))
         }
+        // The ELF cartridge starts its own core.
+        Family::Elf => (0, 0, 0),
     }
 }
 
@@ -776,6 +786,10 @@ impl Mapper {
         };
         board.access = cycle.kind;
         let family = board.family;
+        if family == Family::Elf {
+            self.elf_address(cycle);
+            return;
+        }
         if self.latches.arm.phase != IDLE {
             return;
         }
@@ -810,6 +824,9 @@ impl Mapper {
         let Some(board) = self.arm else {
             return residue;
         };
+        if board.family == Family::Elf {
+            return self.elf_read(residue);
+        }
         if self.latches.arm.phase != IDLE {
             return self.arm_stall(address);
         }
@@ -828,12 +845,19 @@ impl Mapper {
         if address & 0x1000 == 0 || (board.family == Family::DpcPlus && address & 0xfff < 0x28) {
             return residue;
         }
+        if board.family == Family::Elf {
+            return self.elf_read(residue);
+        }
         self.arm_bank_byte(board.family, usize::from(address))
     }
 
     /// The resolved byte of a finished cycle: writes to the chip, and the opcode memory.
     pub(super) fn arm_data(&mut self, cycle: Proposal, byte: u8) {
         let Some(board) = self.arm else { return };
+        if board.family == Family::Elf {
+            self.elf_data(cycle, byte);
+            return;
+        }
         if self.latches.arm.phase != IDLE {
             return;
         }
@@ -1001,7 +1025,9 @@ impl Mapper {
     /// The ARM side of the board for a debugger, `None` on other boards.
     #[must_use]
     pub fn arm_debug(&self) -> Option<ArmDebug> {
-        self.arm?;
+        if self.arm.is_none_or(|board| board.family == Family::Elf) {
+            return None;
+        }
         let st = &self.latches.arm;
         Some(ArmDebug {
             registers: st.regs,
@@ -1018,7 +1044,9 @@ impl Mapper {
     /// The Thumb instruction at `address` of the flash, for a disassembly view.
     #[must_use]
     pub fn arm_thumb(&self, address: u32) -> Option<Thumb> {
-        self.arm?;
+        if self.arm.is_none_or(|board| board.family == Family::Elf) {
+            return None;
+        }
         let at = usize::try_from(address & !1).ok()?;
         let bytes = self.rom.get(at..at + 2)?;
         Some(Thumb {
@@ -1030,7 +1058,9 @@ impl Mapper {
     /// One byte of the ARM address space (flash or SRAM), for a memory view.
     #[must_use]
     pub fn arm_memory(&self, address: u32) -> Option<u8> {
-        self.arm?;
+        if self.arm.is_none_or(|board| board.family == Family::Elf) {
+            return None;
+        }
         if let Some(offset) = address.checked_sub(SRAM_BASE) {
             return self.arm_sram().get(usize::try_from(offset).ok()?).copied();
         }
@@ -1040,6 +1070,10 @@ impl Mapper {
     /// Windows of the mapped bank for [`Cartridge::banks`].
     pub(super) fn arm_banks(&self, visit: &mut impl FnMut(BankWindow)) -> bool {
         let Some(board) = self.arm else { return false };
+        if board.family == Family::Elf {
+            // No banks: the program is the cartridge.
+            return true;
+        }
         let start = if board.family == Family::DpcPlus {
             0x1080
         } else {
