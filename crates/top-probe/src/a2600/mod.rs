@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Atari 2600 debugger symbols and source lines (6507, cartridge banks).
 //!
-//! Used in: the Atari 2600 debugger (M-A26 DBG-6). The importers read the text
-//! sidecars of DASM, batari Basic, ca65/ld65 (cc65), ACME and 64tass. Nothing
-//! here touches an emulated bus.
+//! Used in: the Atari 2600 debugger (M-A26 DBG-6, DBG-6c). The importers read the
+//! text sidecars of DASM, batari Basic, ca65/ld65 (cc65), ACME and 64tass, and the
+//! linked ELF file of llvm-mos. Nothing here touches an emulated bus.
 //!
 //! Overview
 //!
@@ -66,8 +66,7 @@
 //!    over the generated assembly lines they contain. Symbols inside scopes are
 //!    qualified `outer::name`; a cheap local is `parent:@name`. Imports have no
 //!    value and are skipped. Confidence: observed on ca65/ld65/cc65 2.18 and a
-//!    2.19 build \[4]. llvm-mos writes DWARF in an ELF, not this file; it is
-//!    not imported here.
+//!    2.19 build \[4]. llvm-mos writes DWARF in an ELF, not this file (item 12).
 //! 8. ACME `--symbollist` (`name = $f000`, plus a tag) and `--vicelabels`
 //!    (`al C:f000 .name`) list global labels and constants. Cheap locals are
 //!    not listed. The `--report` file adds line numbers and the unrelocated
@@ -88,9 +87,50 @@
 //!     flags and the symbols to DASM source that assembles back into the same
 //!     bytes. Its own header is the specification.
 //!
+//! llvm-mos
+//!
+//! 12. The linker writes the program as a 32-bit little-endian ELF executable
+//!     whose machine number is 0x1966 (the MOS 6502 back end), next to the
+//!     image: `game.bin` comes with `game.bin.elf`. [`A2600Symbols::add_llvm_mos`]
+//!     reads its symbol table and its DWARF line table. Confidence: observed on
+//!     llvm-mos SDK v23.4.0 \[7].
+//! 13. Symbols come from the ELF symbol table. A symbol must sit in an allocated
+//!     section; absolute symbols (constants such as `__cart_rom_size`),
+//!     section and file symbols and compiler-local `.L` labels are skipped.
+//!     Where a typed symbol (function or object) and an untyped marker share a
+//!     place, the typed one is the name shown. Values are linked addresses.
+//!     Confidence: observed \[7].
+//! 14. A linked address has 16 bits the 6507 sees and, above them, a segment
+//!     kind. Kind 0 is fixed memory (RAM, the registers and the unbanked part
+//!     of the ROM). Kind 1 is a switchable ROM bank whose number is in bits 16
+//!     to 23, and kind 2 is cartridge RAM (from the link scripts; no fixture has one). The `TigerVision` 3E layout of the SDK
+//!     links bank `n` at `0x01nn____`, and its debug line table uses these
+//!     addresses, so a line of a banked function names its bank by itself.
+//!     Confidence: observed on the SDK's 3E and 4K link scripts \[7].
+//! 15. The image offset of a byte in the cartridge window (address line A12) is
+//!     found from the host's layout, the image length and the bank length of
+//!     its mapper, since the ELF does not say how the linker packed the image.
+//!     A bank-qualified byte is bank number times bank length plus its offset in
+//!     the window modulo the bank length. A fixed byte of a program with banks
+//!     is in the last bank, and of one without banks at its window offset
+//!     modulo the image length (`$F000` is offset 0 of a 4 KiB or a 2 KiB
+//!     image). Confidence: observed for the SDK's 4K and 3E images, whose
+//!     images are the linker's flat output; assumed for other mappers.
+//! 16. The line table has one row per statement start of a function section.
+//!     A row covers the bytes up to the next statement row, rows of one line
+//!     that touch are one row, and a row that is not a statement start is part
+//!     of the row before it. A row outside ROM (a discarded function has
+//!     address 0) is skipped. A file under the compilation directory is named
+//!     relative to it. A line table that cannot be read is a warning; the names
+//!     still load.
+//!
 //! Known unknowns
 //!
-//! - None recorded. The A26 unknown block (U-1400..U-1459) is full.
+//! - None recorded as numbered unknowns (the A26 block U-1400..U-1459 is full).
+//!   Open question: how another llvm-mos mapper (anything but the SDK's 4K and
+//!   3E) packs its ROM image. Item 15 is the rule for those two; an image that
+//!   a different link script lays out differently gets wrong image offsets, and
+//!   so wrong bank names, until its rule is added.
 //!
 //! References
 //!
@@ -107,6 +147,9 @@
 //!   fixtures in `crates/top-probe/tests/fixtures/a2600/acme`.
 //! - \[6] 64tass 1.59, <https://tass64.sourceforge.net/>; fixtures in
 //!   `crates/top-probe/tests/fixtures/a2600/tass`.
+//! - \[7] llvm-mos SDK v23.4.0, <https://llvm-mos.org/>; its Atari 2600 link
+//!   scripts and `llvm-readelf` / `llvm-dwarfdump` output on our own sources;
+//!   fixtures in `crates/top-probe/tests/fixtures/a2600/llvm-mos`.
 
 mod acme;
 mod ca65;
@@ -114,6 +157,7 @@ mod dasm;
 mod export;
 mod labels;
 mod listing;
+mod llvm_mos;
 mod source;
 mod tass;
 
@@ -187,6 +231,56 @@ pub fn image_offset(bank: u32, bank_len: u32, address: u32) -> u32 {
     let bank_len = bank_len.max(1);
     bank.saturating_mul(bank_len)
         .saturating_add((address & BUS_MASK) % bank_len)
+}
+
+/// How a cartridge image is cut into banks, which an ELF file does not say. The
+/// host knows it from the mapper.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ImageLayout {
+    /// Bytes of the whole image.
+    pub image_len: u32,
+    /// Bytes of one ROM bank, in the numbering of [`image_offset`]. For an
+    /// unbanked cartridge, the image length.
+    pub bank_len: u32,
+}
+
+/// Whether `bytes` are a linked ELF file of the llvm-mos (MOS 6502) back end, for
+/// [`A2600Symbols::add_llvm_mos`].
+#[must_use]
+pub fn is_llvm_mos_elf(bytes: &[u8]) -> bool {
+    llvm_mos::is_elf(bytes)
+}
+
+/// How many cartridge symbols of `symbols` (a DASM symbol file, or an ACME or
+/// 64tass label file) `listing` does not mention, so that they would have no
+/// bank. Zero is a complete pairing. `None` when either text is not a file the
+/// importers read, or the two are not of one assembler. A host with several
+/// listings beside one symbol file keeps the one with the fewest.
+#[must_use]
+pub fn unpaired_symbols(symbols: &str, listing: &str) -> Option<usize> {
+    let (named, listed) = if dasm::is_symbol_file(symbols) {
+        if !dasm::is_listing(listing) {
+            return None;
+        }
+        let (mut named, _) = dasm::symbols(symbols).ok()?;
+        let listed = dasm::listing(listing).ok()?;
+        if listed.basic {
+            named.retain(|symbol| !dasm::is_statement_label(&symbol.name));
+        }
+        (named, listed)
+    } else {
+        let format = labels::detect(symbols)?;
+        let (named, _) = labels::parse(symbols, format).ok()?;
+        let listed = if acme::is_report(listing) {
+            acme::report(listing)
+        } else if tass::is_listing(listing) {
+            tass::listing(listing)
+        } else {
+            return None;
+        };
+        (named, listed.ok()?)
+    };
+    Some(listed.place(named).2)
 }
 
 #[derive(Clone, Debug)]
@@ -472,6 +566,30 @@ impl A2600Symbols {
         } = ca65::parse(text).map_err(|error| format!("{file}: {error}"))?;
         let mut warnings = BTreeSet::new();
         skipped_warning(&mut warnings, file, skipped);
+        self.commit(file, symbols, rows, warnings)
+    }
+
+    /// Import a linked llvm-mos ELF file: its symbol table and its DWARF line
+    /// table, with image offsets from `layout`.
+    ///
+    /// # Errors
+    /// Files that are no llvm-mos ELF, malformed ELF data and debugger size limits.
+    /// A line table that cannot be read is a warning, and the names still load.
+    pub fn add_llvm_mos(
+        &mut self,
+        file: &str,
+        bytes: &[u8],
+        layout: ImageLayout,
+    ) -> Result<Vec<String>, String> {
+        let llvm_mos::Parsed {
+            symbols,
+            rows,
+            warnings,
+        } = llvm_mos::parse(bytes, layout).map_err(|error| format!("{file}: {error}"))?;
+        let warnings = warnings
+            .into_iter()
+            .map(|warning| format!("{file}: {warning}"))
+            .collect();
         self.commit(file, symbols, rows, warnings)
     }
 

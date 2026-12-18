@@ -125,6 +125,11 @@ CHIP_CRATES = {
     # Shared ARM7TDMI (ARMv4T) core, first used by the Atari 2600 Harmony/Melody
     # cartridges (M-A26), shared with M-GBA and M-3DO: foundation deps only.
     "top-arm",
+    # Cortex-M (Armv6-M / Armv7-M) user-level Thumb core for the Atari 2600 ELF
+    # cartridges (M-A26 phase 7, issue #1147): foundation deps only. Separate
+    # from top-arm because the architecture profile, exception model and
+    # decoder differ (see its header).
+    "top-cortexm",
     # NES / Famicom chips (M-NES): foundation deps only.
     "top-ppu", "top-apu",
     # Game Boy / Game Boy Color chips (M-GB): foundation deps only.
@@ -203,12 +208,12 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     # MD mixer feed extraction (ADR-0018 D4) plus the SMS FM chip, beside
     # the OPN2/PSG chips whose pins the mixer likewise accumulates.
     "top-audio": FOUNDATION | {"top-opn2", "top-psg", "top-ym2413"},
-    "top-sound-rig": {"top-audio", "top-opn2", "top-opnb", "top-psg", "top-state", "top-time"},
+    "top-sound-rig": {"top-audio", "top-opn2", "top-opnb", "top-psg", "top-state", "top-tia", "top-time"},
     "top-music": {"top-sound-rig"},
     "top-music-cli": {"top-music"},
     "top-neogeo": FOUNDATION | {"top-cart", "top-lspc", "top-opnb"},
     "top-ngp": FOUNDATION,
-    "top-a2600": FOUNDATION,
+    "top-a2600": FOUNDATION | {"top-6502", "top-arm", "top-cart", "top-cortexm"},
     "top-core": FOUNDATION | CHIP_CRATES | {"top-audio", "top-neogeo", "top-ngp", "top-a2600"},
     # Proc-macro crate (ADR-0003 section 12): build-time only, no
     # workspace dependencies, outside CORE_LAYER.
