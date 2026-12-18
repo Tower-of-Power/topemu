@@ -35,7 +35,8 @@ pub(super) fn view(
     if !table.has_data() {
         return None;
     }
-    let Some((file, current)) = pc.and_then(|pc| line_at(session, pc)) else {
+    let Some((pc, (file, current))) = pc.and_then(|pc| line_at(session, pc).map(|line| (pc, line)))
+    else {
         return Some(SourceView::Unavailable(
             "No source line for the current instruction.".into(),
         ));
@@ -55,7 +56,7 @@ pub(super) fn view(
                     listing_truncated: false,
                 };
                 if interleaved && !places.is_empty() {
-                    (row.listing, row.listing_truncated) = listing(session, &places);
+                    (row.listing, row.listing_truncated) = listing(session, pc, &places);
                 }
                 lines.push(row);
             }
@@ -87,11 +88,20 @@ fn display_text(text: &str) -> String {
 
 /// The instructions a line produced. A row in a bank that is not the mapped one
 /// cannot be read now, so it is left out and the view says the list is partial.
-fn listing(session: &A2600Session, places: &[top_probe::a2600::Place]) -> (Vec<ListingLine>, bool) {
+///
+/// A place holds a 13-bit bus address; it is shown in the mirror the program counter
+/// runs in (`$F020`, not `$1020`), as the rest of the listing and the user's own
+/// listing file show it.
+fn listing(
+    session: &A2600Session,
+    pc: u32,
+    places: &[top_probe::a2600::Place],
+) -> (Vec<ListingLine>, bool) {
+    let mirror = pc & !top_probe::a2600::BUS_MASK;
     let mut rows = Vec::new();
     let mut partial = places.len() > MAX_LISTING_ROWS;
     for place in places.iter().take(MAX_LISTING_ROWS) {
-        let address = u32::from(place.address);
+        let address = mirror | (u32::from(place.address) & top_probe::a2600::BUS_MASK);
         let mapped = place
             .image
             .is_none_or(|image| rom_image(&session.system, address) == Some(image));
