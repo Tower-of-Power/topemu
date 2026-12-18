@@ -3261,6 +3261,7 @@ fn lspc_raster_page_shows_the_beam_and_auto_animation() {
     state.node(Role::Label, "Auto-animation on");
     state.node(Role::Label, "Raster read $1403");
     state.dump("lspc-raster");
+}
 
 /// The LCD grid and ghosting rows, and the same page while integrity mode
 /// is on. Both stay available: a claim shows the raw picture itself.

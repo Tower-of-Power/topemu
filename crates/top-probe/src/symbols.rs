@@ -13,6 +13,7 @@ use elf::{ElfBytes, abi, endian::AnyEndian};
 use gimli::{Dwarf, EndianSlice, RunTimeEndian, Section};
 
 mod asm68k;
+mod sdcc;
 mod source;
 mod vasm;
 mod z80;
@@ -28,6 +29,7 @@ const DWARF32_TOMBSTONE: u64 = u32::MAX as u64 - 1;
 pub struct Symbols {
     maps: BTreeMap<(Cpu, String), (u32, String, usize)>,
     elf_loaded: bool,
+    neo_geo: bool,
     labels: BTreeMap<(Cpu, u32), String>,
     names: BTreeMap<(Cpu, String), BTreeMap<u32, String>>,
     z80_source: Arc<SourceLines>,
@@ -55,6 +57,20 @@ impl Symbols {
     /// Maximum byte length accepted by the Z80 sidecar importers.
     pub const MAX_Z80_SIDECAR_BYTES: usize = z80::MAX_BYTES;
 
+    /// Maximum byte length accepted by the SDCC `.noi` and `.cdb` importers.
+    pub const MAX_SDCC_SIDECAR_BYTES: usize = sdcc::MAX_BYTES;
+
+    /// An empty table for the Neo Geo family. The Z80 map there is not the Mega
+    /// Drive's, so a Z80 name carries no "outside resident RAM" note and the
+    /// import does not warn about it.
+    #[must_use]
+    pub fn neo_geo() -> Self {
+        Self {
+            neo_geo: true,
+            ..Self::default()
+        }
+    }
+
     fn insert(&mut self, cpu: Cpu, address: u32, name: &str, origin: &str) {
         if address <= cpu.mask() {
             self.labels
@@ -70,6 +86,7 @@ impl Symbols {
 
     /// All symbols for one CPU, including aliases, in name and address order.
     pub fn entries(&self, cpu: Cpu) -> impl Iterator<Item = Symbol<'_>> {
+        let neo_geo = self.neo_geo;
         self.names
             .range((cpu, String::new())..)
             .take_while(move |((owner, _), _)| *owner == cpu)
@@ -78,7 +95,7 @@ impl Symbols {
                     name,
                     address,
                     origin,
-                    note: (cpu == Cpu::Z80)
+                    note: (cpu == Cpu::Z80 && !neo_geo)
                         .then(|| z80::outside_resident_ram(address))
                         .flatten(),
                 })
@@ -108,7 +125,7 @@ impl Symbols {
         .map_err(|error| format!("{file}: {error}"))?;
         let outside = entries
             .iter()
-            .filter(|entry| z80::outside_resident_ram(entry.address).is_some())
+            .filter(|entry| !self.neo_geo && z80::outside_resident_ram(entry.address).is_some())
             .count();
         if outside != 0 {
             warnings.insert(format!(
@@ -126,6 +143,52 @@ impl Symbols {
             );
         }
         Ok(warnings.into_iter().collect())
+    }
+
+    #[must_use]
+    pub fn is_sdcc_noi(text: &str) -> bool {
+        sdcc::detect_noi(text)
+    }
+
+    #[must_use]
+    pub fn is_sdcc_cdb(text: &str) -> bool {
+        sdcc::detect_cdb(text)
+    }
+
+    /// Import Z80 names from an SDCC linker `NoICE` file (`sdld -j`). Returns warnings.
+    /// # Errors
+    /// Malformed records or debugger size limits.
+    pub fn add_sdcc_noi(&mut self, file: &str, text: &str) -> Result<Vec<String>, String> {
+        let (entries, outside) = sdcc::noi(text).map_err(|error| format!("{file}: {error}"))?;
+        let mut warnings = BTreeSet::new();
+        if outside != 0 {
+            warnings.insert(format!(
+                "{file}: {outside} values above $FFFF are no Z80 addresses and were skipped"
+            ));
+        }
+        for entry in entries {
+            self.import_entry(
+                file,
+                Cpu::Z80,
+                entry.address,
+                entry.name,
+                file,
+                &mut warnings,
+            );
+        }
+        Ok(warnings.into_iter().collect())
+    }
+
+    /// Import Z80 source lines from an SDCC linker SDCDB file (`sdld -y`): lines
+    /// of assembly and of C.
+    /// # Errors
+    /// Malformed records or debugger size limits.
+    pub fn add_sdcc_cdb(&mut self, file: &str, text: &str) -> Result<Vec<String>, String> {
+        let lines = sdcc::cdb(text).map_err(|error| format!("{file}: {error}"))?;
+        Arc::make_mut(&mut self.z80_source)
+            .append(lines)
+            .map_err(|error| format!("{file}: {error}"))?;
+        Ok(Vec::new())
     }
 
     /// Import instruction starts from a `SjASMPlus` version 1 SLD file.

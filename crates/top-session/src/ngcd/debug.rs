@@ -37,7 +37,7 @@
 //! `Refused`. A 68000-map byte outside program RAM (a port, the vector overlay,
 //! an upload window) answers `Refused` as well.
 
-use alloc::vec::Vec;
+use alloc::{string::String, vec::Vec};
 use top_core::{
     DebugRegisterId, DebugRegisterPoke, DebugRegisterPokeError, DebugWriteMemoryError,
     M68kRegisters, System, Z80Registers,
@@ -48,7 +48,7 @@ use top_host_api::{
     Location, LspcView, MemorySearchPage, MemorySearchRefinement, MemorySearchRequest,
     MemorySearchRevision, MemorySearchSummary, MutationChange, MutationOrigin, NeoBeamGrid,
     NeoBusProfile, NeoBusView, NeoEventsProfile, NeoEventsView, Probe, Register, RegisterPoke,
-    Rule, RuleId, SourceId, StepUnit, Time, TranscriptView,
+    Rule, RuleId, SourceId, SourceView, StepUnit, Time, TranscriptView,
 };
 
 use super::NgcdSession;
@@ -271,6 +271,17 @@ impl NeoBoard for System<Ngcd> {
         self.ngcd_debug_epoch()
     }
 
+    /// Program RAM is the 68000's `$000000` window, and the Z80 RAM block is its
+    /// whole map. System ROM is the 68000's `$C00000` window.
+    fn storage_base(space: AddressSpace) -> Option<(NeoCpu, u32)> {
+        match space {
+            id if id == STORAGE[0].0 => Some((NeoCpu::M68k, 0)),
+            id if id == STORAGE[1].0 => Some((NeoCpu::M68k, 0xc0_0000)),
+            id if id == STORAGE[6].0 => Some((NeoCpu::Z80, 0)),
+            _ => None,
+        }
+    }
+
     fn write_memory(
         &mut self,
         writes: &[(AddressSpace, u64, Vec<u8>)],
@@ -380,7 +391,7 @@ impl Probe for NgcdSession {
     }
     fn location(&self, master: SourceId) -> Result<Location, DebugError> {
         self.admit_debug()?;
-        neo::current_location(&self.system, master)
+        neo::current_location(&self.system, &self.debug.symbols, master)
     }
     fn listing(
         &self,
@@ -389,7 +400,28 @@ impl Probe for NgcdSession {
         rows: usize,
     ) -> Result<Vec<ListingLine>, DebugError> {
         self.admit_debug()?;
-        neo::listing_rows(&self.system, master, pc, rows)
+        neo::listing_rows(&self.system, &self.debug.symbols, master, pc, rows)
+    }
+    fn symbol_at(&self, master: SourceId, pc: u32, _bank: Option<u16>) -> Option<(String, u32)> {
+        self.admit_debug().ok()?;
+        neo::symbol_at(&self.debug.symbols, master, pc)
+    }
+    fn space_symbol(&self, space: AddressSpace, offset: u64) -> Option<(String, u32)> {
+        self.admit_debug().ok()?;
+        neo::space_symbol::<System<Ngcd>>(&self.debug.symbols, space, offset)
+    }
+    fn source_view(
+        &self,
+        master: SourceId,
+        pc: Option<u32>,
+        interleaved: bool,
+    ) -> Option<SourceView> {
+        self.admit_debug().ok()?;
+        neo::source_view(&self.system, &self.debug.symbols, master, pc, interleaved)
+    }
+    fn break_at_label(&mut self, name: &str) -> Result<RuleId, DebugError> {
+        self.admit_debug()?;
+        self.debug.break_at_label(name)
     }
     fn call_history(&self, master: SourceId) -> Option<CallHistory> {
         self.admit_debug().ok()?;

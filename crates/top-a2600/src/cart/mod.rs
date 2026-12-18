@@ -820,8 +820,9 @@
 //!       $F800 counts too. A `.mp3` has no tape variant and is refused as not
 //!       a recording.
 //!     - The cassette and the BIOS enter the state identity as one manifest
-//!       hash. Fast load, which replaces the loader's work, is not modelled;
-//!       note 20 is its contract.
+//!       hash. Fast load, which replaces the loader's work, is an option of
+//!       the console, off by default: note 20 is its contract and its
+//!       implementation paragraph says what the code does.
 //!
 //! 20. **Supercharger finished load and fast load.** This note is the
 //!     contract for the machine-altering option "fast tape load" of ADR-0020
@@ -1039,6 +1040,78 @@
 //!     rewind across the fast load and a replayed movie reproduce every
 //!     per-cut hash. The unknowns that bind the numbers are U-3100 to U-3105.
 //!
+//!     **Implementation (issue #1098).** The option is `Config::fast_tape_load`
+//!     of `top-core`. With it off nothing about the console, its state or its
+//!     identity changes. With it on the identity carries one extra field, so no
+//!     state, movie or session of the one is accepted by the other. The code
+//!     keeps note 20's contract and fills these places:
+//!
+//!     - *Where it runs.* The console checks the trigger once per instruction
+//!       boundary, after the previous cycle has retired and before the next
+//!       opcode fetch is granted, so the trigger fetch never reaches the bus
+//!       and the cue counter does not see it. The check lives in a separate
+//!       copy of the render loop that only a Supercharger on an NTSC console
+//!       with the option on runs; every other console runs the loop it always
+//!       did. A PAL or SECAM console with the option on keeps the real loader
+//!       (U-3104) and records the option in its identity all the same. The
+//!       chips are run up to the boundary first, so the effect does not
+//!       depend on how a run was cut.
+//!     - *When it stands aside.* The trigger is not taken while the 6507 is
+//!       mid-instruction, in a reset or interrupt entry or held by WSYNC. A
+//!       TIA write in flight does not stand in its way: the TIA is run up to
+//!       the boundary first, which applies the write, and the loader's own
+//!       writes supersede it, so a cut cannot change the decision. The fast
+//!       load declines (the real loader runs) for a
+//!       recording, a load that is not ahead of the head, a higher ID, a bad
+//!       header, a bad page checksum, bits 7–5 set in a map byte and a map
+//!       byte of bank 3. A decline changes nothing. The first load is
+//!       whichever fetch at the reset target finds the BIOS mapped, so a
+//!       declined attempt repeats at the next one; likewise a loader entry.
+//!     - *Selection.* The head is the deck position at the trigger: where it
+//!       was cued or left, advanced by the ticks since it was set playing. A
+//!       load is ahead of it while the head has not passed the load's
+//!       lead-in, which is one second after the load's start. The scan runs in
+//!       file order without wrapping, takes the first load whose ID is not
+//!       below the wanted one, and uses it only if the ID is equal. A first
+//!       load wants ID 0.
+//!     - *The cassette.* After a fast load `seg[0]` holds the consumed load,
+//!       the head stands at the next load's start (the end of the tape after
+//!       the last), the deck keeps its Play or Stop state and `seg[1]` is not
+//!       touched (U-3105).
+//!     - *The cartridge.* Each page is written in tape order. The control
+//!       register holds the delay bits of the final control byte and the held
+//!       byte holds all of it, with no write pending and the address history
+//!       at `$1A1C`, the high operand byte of the loader's final jump (U-3106).
+//!       Pages a load does not supply keep their bytes. After a first load the
+//!       real loader leaves its power-on test's pattern in pages 1–7 of each
+//!       bank and the star field in page 7 of bank 0, which the differential
+//!       test measured and the fast load does not write. After a later load
+//!       the pages keep the guest's bytes, which differs from the real loader
+//!       only in the star-field page, rewritten on every entry and not
+//!       isolated by the test (U-3100).
+//!     - *RIOT.* RAM is written as the table above says. The timer is loaded
+//!       in the 64-cycle divider and clocked 33 cycles, which leaves `INTIM`
+//!       at `$0A` with 32 cycles of its interval and the expiry flag clear,
+//!       and 31 after the fetch of the stub's first opcode, as the real loader
+//!       leaves it (U-3101). The port registers and PA7 are not touched.
+//!     - *TIA.* Zero is written to `$2C` down to `$04` in one instant, each
+//!       write taking effect at once, so every position reset takes the beam
+//!       position of the handoff and nothing is in flight afterwards. Audio
+//!       registers are zeroed the same way, and the mixer falls silent at its
+//!       next closure (U-3101). VSYNC and VBLANK are left alone.
+//!     - *The 6507.* PC, X, Y and S as the note says. V is cleared. A first
+//!       load sets I and clears D. A later load leaves D and I as they were.
+//!       N, Z and C stay as they were for the stub to overwrite. A is `$62`,
+//!       which the real loader leaves after every tape a fast load can read
+//!       (U-3103). The first load's delay bits are `$60` (U-3102).
+//!
+//!     The differential test is `the_real_bios_and_the_fast_load_leave_the_same_state`
+//!     in `top-core` (media-gated, `#[ignore]`). It asserts what the note
+//!     calls equal, with the timer, the accumulator and the delay bits now
+//!     included, for 24 pages, 5 pages, each control mode and multi-loads with
+//!     IDs 0, 4 and 5, in order and skipping 4. It prints the RAM residue per
+//!     page for U-3100.
+//!
 //!     **Divergences from the references.** Stella's stub copies a load on a
 //!     read of a hotspot at $1850 and takes the load number from $80
 //!     (\[5] `CartAR.cxx:202–205`; high); the real BIOS compares against $FA (\[19],
@@ -1075,6 +1148,7 @@
 //! - U-3103 — Accumulator, flags and completion-frame count at the handoff.
 //! - U-3104 — Supercharger finished-load state of the PAL BIOS.
 //! - U-3105 — Tape deck state after a fast load.
+//! - U-3106 — Cartridge address history at the loader handoff.
 //!
 //! # References
 //!
@@ -1212,6 +1286,7 @@
 //! [plan]: https://plans.paulo.dev/p/m-a26-atari-2600-bb8cffbe
 
 pub mod elf;
+pub mod fastload;
 pub mod tape;
 mod tier1;
 
@@ -1222,7 +1297,7 @@ pub use elf::{
     CAPACITY as ELF_QUEUE_CAPACITY, ElfDebug, ElfError, ElfOptions, Fault as ElfFault,
     FaultCause as ElfFaultCause, Stage as ElfStage,
 };
-pub use tier1::{ArmDebug, ArmExit, Mapper};
+pub use tier1::{ArmDebug, ArmExit, FastLoad, Mapper};
 pub use tier1::{Geometry, Latches};
 pub use top_cart::{A2600MapperError as MapperError, A2600Scheme as Scheme};
 

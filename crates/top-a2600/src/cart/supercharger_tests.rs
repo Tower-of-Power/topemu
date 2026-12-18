@@ -6,6 +6,7 @@ use top_6502::{AccessKind, Direction};
 use top_state::file::PowerOn;
 
 use super::{
+    fastload::{Decline, HANDOFF_ADDRESS, Trigger},
     tape::{A26_SAMPLE_RATE, Tape, TapeKey, test_load},
     *,
 };
@@ -446,4 +447,150 @@ fn the_generic_constructors_need_the_firmware() {
         })
     );
     assert_eq!(Scheme::Ar.validate(&vec![0; 16_896]), Ok(()));
+}
+
+/// A board with a BIOS whose reset vector points at $FDC1, as the NTSC image's
+/// does, and one load per `(id, pages)` entry.
+fn fast_board(loads: &[(u8, u8)]) -> Mapper {
+    let image: Vec<u8> = loads
+        .iter()
+        .flat_map(|&(id, pages)| test_load(id, pages, 1))
+        .collect();
+    let mut bios = vec![0xea; 2048];
+    bios[0x7fc..0x7fe].copy_from_slice(&0xfdc1_u16.to_le_bytes());
+    Mapper::supercharger(
+        Tape::from_a26(&image).unwrap(),
+        bios.into(),
+        PATH,
+        PowerOn::default(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn the_fast_load_triggers_are_the_reset_target_and_the_loader_entries() {
+    let mut cart = fast_board(&[(0, 1)]);
+    // At power-on the BIOS is mapped and powered.
+    assert_eq!(cart.fast_load_trigger(0x1dc1), Some(Trigger::First));
+    assert_eq!(cart.fast_load_trigger(0x1800), Some(Trigger::Loader));
+    assert_eq!(cart.fast_load_trigger(0x180a), Some(Trigger::Loader));
+    // The 6507 has 13 address pins: every mirror of an address is the same one.
+    assert_eq!(cart.fast_load_trigger(0xf800), Some(Trigger::Loader));
+    for other in [0x1801, 0x1809, 0x1dc0, 0x1dc2, 0x1000, 0x0000, 0x1ff8] {
+        assert_eq!(cart.fast_load_trigger(other), None, "{other:#06x}");
+    }
+    // Upper RAM mapped, or the BIOS powered off: the guest is not in the BIOS.
+    for byte in [2 << 2, 1] {
+        control(&mut cart, byte);
+        for address in [0x1dc1, 0x1800, 0x180a] {
+            assert_eq!(cart.fast_load_trigger(address), None, "{byte:#04x}");
+        }
+    }
+    // Other boards never trigger.
+    let f8 = Mapper::new(
+        Scheme::F8,
+        vec![0; 8192].into(),
+        PATH,
+        PowerOn::default(),
+        false,
+    )
+    .unwrap();
+    assert_eq!(f8.fast_load_trigger(0x1800), None);
+}
+
+#[test]
+fn a_fast_load_writes_its_pages_and_hands_over_the_control_byte() {
+    let mut cart = fast_board(&[(0, 2)]);
+    let before = cart.ram().to_vec();
+    let handoff = cart
+        .fast_load(Trigger::First, 0, 0, 0, NTSC)
+        .expect("the load is selected");
+    assert_eq!(handoff.index, 0);
+    // test_load's control byte is $0B; a first load adds the calibrated delay bits.
+    assert_eq!(handoff.control, 0x6b);
+    // Pages 0 and 1 of bank 0 hold the payloads, the rest what it held.
+    assert!(cart.ram()[..256].iter().all(|&b| b == 1));
+    assert!(cart.ram()[256..512].iter().all(|&b| b == 2));
+    assert_eq!(cart.ram()[512..], before[512..]);
+    // Control: delay bits only, the BIOS in the upper window. The whole byte is
+    // held, with no write pending, for the stub's read of $1FF8.
+    assert_eq!(cart.latches.rom[0], 0x60);
+    assert_eq!(cart.latches.last_data, 0x6b);
+    assert_eq!(cart.latches.last_addr, HANDOFF_ADDRESS);
+    assert_eq!(cart.latches.flags & 0x0f, 0);
+    assert_eq!(cart.peek(0x1801, 0), 0xea);
+    read(&mut cart, 0, 0x1ff8);
+    assert_eq!(cart.latches.rom[0], 0x6b);
+    // The deck stands at the end of the consumed load, stopped, with no cue.
+    let status = cart.tape_status(0, NTSC).unwrap();
+    assert_eq!(
+        (status.selected, status.cues, status.playing),
+        (0, 0, false)
+    );
+    assert_eq!(status.position, status.length);
+}
+
+#[test]
+fn a_declined_fast_load_changes_nothing() {
+    let mut cart = fast_board(&[(1, 1), (0, 1)]);
+    let (ram, rom0, last, flags, seg, mark) = (
+        cart.ram().to_vec(),
+        cart.latches.rom[0],
+        cart.latches.last_data,
+        cart.latches.flags,
+        cart.latches.seg,
+        cart.latches.mark,
+    );
+    // A first load wants ID 0 and the first load ahead of the head asks for 1.
+    assert_eq!(
+        cart.fast_load(Trigger::First, 0, 0, 0, NTSC).err(),
+        Some(Decline::HigherId)
+    );
+    assert_eq!(cart.ram(), ram);
+    assert_eq!(
+        (
+            cart.latches.rom[0],
+            cart.latches.last_data,
+            cart.latches.flags,
+            cart.latches.seg,
+            cart.latches.mark
+        ),
+        (rom0, last, flags, seg, mark)
+    );
+    // Cueing load 1 puts the head ahead of ID 0 and the request is answered.
+    assert!(cart.tape_key(0, NTSC, TapeKey::Cue(1)));
+    assert_eq!(
+        cart.fast_load(Trigger::First, 0, 0, 0, NTSC).unwrap().index,
+        1
+    );
+}
+
+#[test]
+fn a_loader_request_scans_forward_from_a_playing_deck() {
+    let mut cart = fast_board(&[(0, 1), (4, 1), (5, 1)]);
+    assert!(cart.tape_key(0, NTSC, TapeKey::Play));
+    // A request for 5 half a second in skips load 4, whose lead-in is ahead.
+    let half = NTSC / 2;
+    let handoff = cart
+        .fast_load(Trigger::Loader, 5, 0xa0, half, NTSC)
+        .unwrap();
+    assert_eq!(handoff.index, 2);
+    // The delay bits of $80 on entry are kept.
+    assert_eq!(handoff.control, 0x0b | 0xa0);
+    // The deck keeps playing from the end of the consumed load, and a later
+    // request for it finds nothing ahead.
+    let status = cart.tape_status(half, NTSC).unwrap();
+    assert!(status.playing);
+    assert_eq!((status.selected, status.position), (2, status.length));
+    assert_eq!(
+        cart.fast_load(Trigger::Loader, 5, 0, half, NTSC).err(),
+        Some(Decline::NoLoad)
+    );
+    // Two seconds in, the head has passed every lead-in.
+    let mut late = fast_board(&[(0, 1)]);
+    assert!(late.tape_key(0, NTSC, TapeKey::Play));
+    assert_eq!(
+        late.fast_load(Trigger::First, 0, 0, 2 * NTSC, NTSC).err(),
+        Some(Decline::NoLoad)
+    );
 }
