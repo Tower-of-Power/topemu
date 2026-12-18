@@ -147,6 +147,8 @@ impl ViewRequest {
                 .field()
                 .map(|field| field.info)
                 .or_else(|| probe.field_info()),
+            iterations: probe.ngp_iterations(),
+            steps_fields: probe.steps_fields(),
         }
     }
 }
@@ -243,6 +245,10 @@ pub struct View {
     rule_hits: Vec<top_host_api::RuleHit>,
     armed: bool,
     field: Option<FieldInfo>,
+    /// `Some` when the session can report each element of a block repeat, and whether that is on.
+    iterations: Option<bool>,
+    /// Whether Step field is a real command. Captured with the view the desktop paints.
+    steps_fields: bool,
 }
 
 impl View {
@@ -415,6 +421,12 @@ impl Probe for View {
     }
     fn last_writer_tracking(&self) -> Option<bool> {
         self.writer_tracking
+    }
+    fn ngp_iterations(&self) -> Option<bool> {
+        self.iterations
+    }
+    fn steps_fields(&self) -> bool {
+        self.steps_fields
     }
 
     fn kdebug_console(&self) -> Option<top_host_api::ConsoleView> {
