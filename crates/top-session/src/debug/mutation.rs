@@ -36,6 +36,9 @@ pub(crate) struct StoredEntry {
     pub(crate) entry: TranscriptEntry,
     pub(crate) kind: EntryKind,
     pub(crate) historical: bool,
+    /// The `seq` of the first entry of the edit this one belongs to. The chunks of
+    /// one large reassertion share it, so undo and redo take them together.
+    pub(crate) batch: u64,
 }
 
 #[derive(Default)]
@@ -61,26 +64,36 @@ fn entry_weight(entry: &TranscriptEntry) -> usize {
 }
 
 impl MutationLog {
-    pub(crate) fn append(&mut self, mut entry: TranscriptEntry, kind: EntryKind) {
-        entry.seq = self.next_seq.max(1);
-        self.next_seq = entry.seq.wrapping_add(1);
-        let weight = entry_weight(&entry);
-        while !self.entries.is_empty()
-            && (self.entries.len() >= MAX_ENTRIES
-                || self.payload_bytes + weight > MAX_PAYLOAD_BYTES)
-        {
-            let old = self.entries.remove(0);
-            let lost = entry_weight(&old.entry);
-            self.payload_bytes -= lost;
-            self.lost_entries += 1;
-            self.lost_bytes += lost as u64;
+    pub(crate) fn append(&mut self, entry: TranscriptEntry, kind: EntryKind) {
+        self.append_batch(Vec::from([entry]), kind);
+    }
+
+    /// Append the chunks of one edit, in order. They share a batch, so a head that
+    /// is one of them undoes and redoes with the rest.
+    pub(crate) fn append_batch(&mut self, entries: Vec<TranscriptEntry>, kind: EntryKind) {
+        let batch = self.next_seq.max(1);
+        for mut entry in entries {
+            entry.seq = self.next_seq.max(1);
+            self.next_seq = entry.seq.wrapping_add(1);
+            let weight = entry_weight(&entry);
+            while !self.entries.is_empty()
+                && (self.entries.len() >= MAX_ENTRIES
+                    || self.payload_bytes + weight > MAX_PAYLOAD_BYTES)
+            {
+                let old = self.entries.remove(0);
+                let lost = entry_weight(&old.entry);
+                self.payload_bytes -= lost;
+                self.lost_entries += 1;
+                self.lost_bytes += lost as u64;
+            }
+            self.payload_bytes += weight;
+            self.entries.push(StoredEntry {
+                entry,
+                kind,
+                historical: false,
+                batch,
+            });
         }
-        self.payload_bytes += weight;
-        self.entries.push(StoredEntry {
-            entry,
-            kind,
-            historical: false,
-        });
     }
 
     pub(crate) fn mark_historical(&mut self) {
@@ -93,6 +106,21 @@ impl MutationLog {
         self.entries.last().filter(|stored| {
             !stored.historical && stored.entry.cut == cut && stored.entry.epoch == epoch
         })
+    }
+
+    /// The chunks of the newest edit, oldest first, when the head is valid.
+    pub(crate) fn head_batch(&self, cut: Time, epoch: u64) -> Vec<&StoredEntry> {
+        let Some(head) = self.head(cut, epoch) else {
+            return Vec::new();
+        };
+        let mut chunks: Vec<&StoredEntry> = self
+            .entries
+            .iter()
+            .rev()
+            .take_while(|stored| stored.batch == head.batch && stored.kind == head.kind)
+            .collect();
+        chunks.reverse();
+        chunks
     }
 
     pub(crate) fn view(&self, cut: Time, epoch: u64) -> TranscriptView {

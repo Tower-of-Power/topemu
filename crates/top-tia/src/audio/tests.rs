@@ -189,6 +189,32 @@ fn audio_waveform_periods() {
 }
 
 #[test]
+fn audio_gated_waveform_periods() {
+    // The modes whose gate is not always open. AUDF 0 enables every phase, so the
+    // period counts output phases. The lengths come from the gate and feedback
+    // table of §10: a sparse gate (N=2 or 3) lets Q shift twice per 31-state
+    // cycle of N, and the N low bit gate sixteen times.
+    let mode = |audc: u8, len: usize| {
+        let mut channel = programmed(audc, 0);
+        bits(&mut channel, len)
+    };
+    assert_eq!(period(&mode(2, 3200)), Some(465), "sparse poly4: 15 x 31");
+    assert_eq!(
+        period(&mode(3, 3200)),
+        Some(465),
+        "poly5 clocks poly4: 15 x 31"
+    );
+    assert_eq!(period(&mode(7, 200)), Some(31), "poly5 clocks divide by 2");
+    assert_eq!(
+        period(&mode(10, 200)),
+        Some(31),
+        "sampled poly5, divide by 31"
+    );
+    assert_eq!(period(&mode(14, 400)), Some(93), "divide by 93");
+    assert_eq!(period(&mode(15, 400)), Some(93), "poly5 clocks divide by 6");
+}
+
+#[test]
 fn audio_divide_by_six_is_three_high_then_three_low() {
     let mut channel = programmed(12, 0);
     let sequence = bits(&mut channel, 60);

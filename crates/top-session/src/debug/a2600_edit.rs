@@ -183,6 +183,30 @@ impl Writers {
     }
 }
 
+/// Split the changes of one transaction into groups of at most
+/// `MAX_SINGLE_TXN_BYTES` changed bytes, keeping each change whole.
+fn chunks(changes: Vec<MutationChange>) -> Vec<Vec<MutationChange>> {
+    let mut groups = Vec::new();
+    let mut group: Vec<MutationChange> = Vec::new();
+    let mut weight = 0;
+    for change in changes {
+        let bytes = match &change {
+            MutationChange::Memory { before, .. } => before.len(),
+            MutationChange::Register { .. } => 0,
+        };
+        if weight + bytes > MAX_SINGLE_TXN_BYTES {
+            groups.push(core::mem::take(&mut group));
+            weight = 0;
+        }
+        weight += bytes;
+        group.push(change);
+    }
+    if !group.is_empty() {
+        groups.push(group);
+    }
+    groups
+}
+
 /// Session metadata of the mutation tools.
 #[derive(Default)]
 pub(crate) struct Edit {
@@ -247,7 +271,9 @@ impl Edit {
         Some(write.map_or(0, |write| write.value.to_le_bytes()[0]))
     }
 
-    /// Count one changing transaction.
+    /// Count one changing transaction. A transaction of more than
+    /// `MAX_SINGLE_TXN_BYTES` changed bytes (only a reassertion or an undo of one can
+    /// be) becomes several entries, one batch, so that it counts once and undoes once.
     fn account(
         &mut self,
         system: &System<A2600>,
@@ -255,16 +281,18 @@ impl Edit {
         origin: MutationOrigin,
         kind: EntryKind,
     ) {
-        self.log.append(
-            TranscriptEntry {
+        let (cut, epoch) = (system.cut(), system.a2600_debug_epoch());
+        let entries = chunks(changes)
+            .into_iter()
+            .map(|changes| TranscriptEntry {
                 seq: 0,
-                cut: system.cut(),
-                epoch: system.a2600_debug_epoch(),
+                cut,
+                epoch,
                 origin,
                 changes,
-            },
-            kind,
-        );
+            })
+            .collect();
+        self.log.append_batch(entries, kind);
         self.outside_writes = self.outside_writes.wrapping_add(1);
     }
 
@@ -421,20 +449,27 @@ impl Edit {
         self.apply_registers(system, &plan, EntryKind::Normal)
     }
 
-    /// Undo or redo the newest changing entry.
+    /// Undo or redo the newest changing edit: its entry, or all the chunks of a large
+    /// reassertion together.
     pub(crate) fn undo_redo(
         &mut self,
         system: &mut System<A2600>,
         undo: bool,
     ) -> Result<(), DebugError> {
-        let head = self
+        let batch = self
             .log
-            .head(system.cut(), system.a2600_debug_epoch())
-            .ok_or(DebugError::Unavailable)?;
+            .head_batch(system.cut(), system.a2600_debug_epoch());
+        let Some(head) = batch.first() else {
+            return Err(DebugError::Unavailable);
+        };
         if (head.kind != EntryKind::Undo) != undo {
             return Err(DebugError::Unavailable);
         }
-        let (origin, changes) = (head.entry.origin, head.entry.changes.clone());
+        let origin = head.entry.origin;
+        let changes: Vec<MutationChange> = batch
+            .iter()
+            .flat_map(|stored| stored.entry.changes.iter().cloned())
+            .collect();
         // The head's stored images must still be the current ones, exactly.
         let mut writes = Vec::new();
         let mut pokes = Vec::new();
@@ -484,6 +519,9 @@ impl Edit {
         } else if pokes.is_empty() {
             self.apply_memory(system, &writes, origin, kind)?
         } else {
+            // No writer records memory and registers in one entry (a poke and an edit
+            // are separate transactions), so a mixed head cannot arise. Refusing it
+            // keeps the two applications from half-applying if one ever does.
             return Err(DebugError::Unsupported);
         };
         if applied {
@@ -592,48 +630,27 @@ impl Edit {
         let Ok(changes) = system.a2600_debug_write(&writes) else {
             return false;
         };
-        let mut group: Vec<MutationChange> = Vec::new();
-        let mut weight = 0;
-        let mut groups = Vec::new();
-        for A2600MemoryChange {
-            space,
-            offset,
-            before,
-            after,
-        } in changes
-        {
-            if weight + before.len() > MAX_SINGLE_TXN_BYTES {
-                groups.push(core::mem::take(&mut group));
-                weight = 0;
-            }
-            weight += before.len();
-            group.push(MutationChange::Memory {
-                space: host(space),
-                address: offset,
-                before,
-                after,
-            });
-        }
-        if !group.is_empty() {
-            groups.push(group);
-        }
-        let counted = !groups.is_empty();
-        for group in groups {
-            self.log.append(
-                TranscriptEntry {
-                    seq: 0,
-                    cut: system.cut(),
-                    epoch: system.a2600_debug_epoch(),
-                    origin: MutationOrigin::Freeze,
-                    changes: group,
+        let changes: Vec<MutationChange> = changes
+            .into_iter()
+            .map(
+                |A2600MemoryChange {
+                     space,
+                     offset,
+                     before,
+                     after,
+                 }| MutationChange::Memory {
+                    space: host(space),
+                    address: offset,
+                    before,
+                    after,
                 },
-                EntryKind::Normal,
-            );
+            )
+            .collect();
+        if changes.is_empty() {
+            return false;
         }
-        if counted {
-            self.outside_writes = self.outside_writes.wrapping_add(1);
-        }
-        counted
+        self.account(system, changes, MutationOrigin::Freeze, EntryKind::Normal);
+        true
     }
 
     pub(crate) fn search_start(
