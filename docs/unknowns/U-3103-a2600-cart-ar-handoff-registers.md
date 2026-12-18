@@ -23,4 +23,4 @@ Run the real loader on synthesised tapes with different trailing silence (media-
 
 ## Current implementation choice
 
-None yet. Note 20 sets X $FF, Y $00, S $FF, V clear, D clear, I as stated, and lets A come from the session seed unless the differential run shows a rule to follow. N, Z and C are not set: the handoff stub's compare recomputes them.
+Settled for the tapes a fast load can read, in issue #1098. The real loader leaves A = `$62` at the first fetch of `$00FA` after every synthesized tape tried: first loads of different lengths and control modes and multi-loads with IDs 0, 4 and 5. A is the completion screen's frame counter and follows the tape's trailing signal, and every `.a26` image is synthesized with the same footer, so it is a constant. `HANDOFF_A` is `$62`. A recording would give another value, but a recording has no decoded loads and declines. The test asserts A, and also D and I (with V cleared): equal to the real loader's after a first load and after the multi-loads. X is $FF, Y $00, S $FF. N, Z and C are left to the stub's compare.

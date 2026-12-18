@@ -96,6 +96,10 @@ pub const A2600_PORT_KEYS: [&str; 2] = ["a2600_port_1", "a2600_port_2"];
 pub const A2600_STANDARD_KEY: &str = "a2600_standard";
 /// How undefined power-on bank selection is chosen. Read at power-on only.
 pub const A2600_POWER_ON_KEY: &str = "a2600_power_on";
+/// Whether a Supercharger starts a game without running the BIOS loader and
+/// its tape (`on`) or loads it as the console does (`off`). Read at power-on
+/// only: it is part of the state identity.
+pub const A2600_FAST_LOAD_KEY: &str = "a2600_fast_load";
 
 /// The cut convention recorded in movies and the netplay handshake for the
 /// first-detected-boundary rule (ADR-0020, "Amendment to ADR-0005 §2.1").
@@ -120,6 +124,7 @@ const CLAIM_REVISION: &str = "Only the stock TIA revision can claim Hardcore, Ra
 const CLAIM_RENDER: &str =
     "The debug render is informed presentation and is refused under Hardcore, Ranked and Verify.";
 const CLAIM_BOOT_BANKS: &str = "Seeded boot banks randomise cartridge state and are refused under Hardcore, Ranked and Verify.";
+const CLAIM_FAST_LOAD: &str = "The Supercharger fast load replaces the BIOS loader and is refused under Hardcore, Ranked and Verify.";
 
 /// Devices a jack can host, in menu order: the stable controller code, the
 /// option value a host stores and the label it shows.
@@ -770,6 +775,9 @@ impl A2600Session {
         if self.settings.config.boot_banks == BootBanks::Seeded {
             return Err(DebugError::IntegrityOption(CLAIM_BOOT_BANKS));
         }
+        if self.settings.config.fast_tape_load {
+            return Err(DebugError::IntegrityOption(CLAIM_FAST_LOAD));
+        }
         if self.render.is_some() {
             return Err(DebugError::IntegrityOption(CLAIM_RENDER));
         }
@@ -1108,6 +1116,9 @@ impl A2600Session {
                 self.set_run_ahead(depth);
                 return Ok(());
             }
+            // Part of the identity, fixed at power-on. A claim holds the session
+            // to the setting it started with.
+            A2600_FAST_LOAD_KEY if self.claim.is_some() => return Err(EventError::Refused),
             _ => return Err(EventError::Unsupported),
         }
         self.presentation_changed();
@@ -1417,6 +1428,15 @@ pub fn a2600_option_schema(host: bool) -> (Vec<OptionCategory>, Vec<OptionDef>) 
         );
         power_on.enhancement = Some(EnhancementClass::MachineAltering);
         defs.push(power_on);
+        let mut fast_load = launch_row(
+            A2600_FAST_LOAD_KEY,
+            "Supercharger fast load",
+            "Off loads a Supercharger tape with the BIOS loader, as the console does. On skips the loader and the tape and starts the game at once, on an NTSC console. It changes the machine and is refused under Hardcore, Ranked and Verify.",
+            &[("off", "Off"), ("on", "On")],
+            "off",
+        );
+        fast_load.enhancement = Some(EnhancementClass::MachineAltering);
+        defs.push(fast_load);
     }
     (categories, defs)
 }
@@ -1599,14 +1619,15 @@ impl CoreSession for A2600Session {
         let [left, right] = self.system.a2600_controllers();
         let mut enhancements = Vec::new();
         // Machine-altering (ADR-0020, "Options and claims"): a standard forced
-        // away from the catalogue's, cheats and patched ROM, and randomised
-        // power-on banks. The last matches the schema row that names it. A
-        // non-stock TIA revision is a Configuration, not an alteration: the
-        // report records it under `a2600_revision`, and only the claim gate
-        // (`enter_integrity_claim`) holds a stock console.
+        // away from the catalogue's, cheats and patched ROM, randomised power-on
+        // banks (matching the schema row that names them) and the Supercharger
+        // fast load (#1098). A non-stock TIA revision is a Configuration, not an
+        // alteration: the report records it under `a2600_revision`, and only the
+        // claim gate (`enter_integrity_claim`) holds a stock console.
         if self.settings.forced_standard
             || self.cheats_active
             || config.boot_banks == BootBanks::Seeded
+            || config.fast_tape_load
         {
             enhancements.push(EnhancementClass::MachineAltering);
         }
@@ -1621,6 +1642,10 @@ impl CoreSession for A2600Session {
                 (
                     "a2600_boot_banks".into(),
                     format!("{:?}", config.boot_banks),
+                ),
+                (
+                    A2600_FAST_LOAD_KEY.into(),
+                    if config.fast_tape_load { "on" } else { "off" }.into(),
                 ),
                 ("a2600_seed".into(), format!("{:016x}", config.seed)),
                 (
