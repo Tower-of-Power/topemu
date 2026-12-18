@@ -1,10 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Neo Geo cartridge catalogue: two layers, set layouts and alias rules (S-NG-CART, part 2).
 //!
-//! This is a specification module. It holds no code yet. I-NG-CAT1 and the
-//! catalogue tool implement it. It applies plan decision D5 and the data policy
-//! in `docs/process/CLEAN-ROOM.md`, section "Third-party data in the
+//! This is a specification module. The catalogue tool
+//! (`tools/neogeo_catalogue.py`) writes both layers, [`super::inventory`] and
+//! [`super::recipe`] read them and [`super::import`] applies the resolution
+//! rules below (F-NG-CONTENT, #889). It applies plan decision D5 and the data
+//! policy in `docs/process/CLEAN-ROOM.md`, section "Third-party data in the
 //! repository". Region and load-operation semantics are in [`super::layout`].
+//! The committed files are `crates/top-content/data/neogeo/inventory.tsv`
+//! (layer 1), `recipes.tsv` (layer 2, drafted from layer 1) and `review.tsv`
+//! (the hand-written layer 2 decisions), with a README of the pinned inputs.
 //!
 //! # Used in
 //!
@@ -43,11 +48,21 @@
 //! member.size      bytes
 //! member.crc32     8 hex
 //! member.sha1      40 hex, absent when the source only has a CRC
-//! member.region    P | S | M1 | M1-crypt | VA | VB | C | MCU (our names)
+//! member.region    P | S | M1 | M1-crypt | VA | VB | C | MCU (our names); the
+//!                  tool also writes PLD and the BIOS regions BIOS-P, BIOS-M1,
+//!                  BIOS-S, BIOS-ZOOM for the arcade source's board members
 //! member.offset    byte offset inside the source region
-//! member.op        one TopEmu operation from `layout` (Copy, Lane2, ...)
+//! member.op        the member's TopEmu operations from `layout` (Copy, Lane2, ...),
+//!                  with Continue and Skip chunks folded in; absent for
+//!                  mame-arcade and fbneo, whose lists carry no load flags
 //! member.flags     bad-dump, no-dump
 //! ```
+//!
+//! `member.size` is the size of the member's file. In the software list a
+//! member's first `size` is only its first chunk. The tool adds the sizes of
+//! the `Continue` and `Skip` chunks that follow, because the file hash covers
+//! all of them (a 2 MiB sprite chip is listed as 1 MiB plus a continuation).
+//! Only a continued or skipped member differs from the source's literal value.
 //!
 //! # Layer 1: what is never stored
 //!
@@ -71,8 +86,10 @@
 //! sets         set names (and aliases) that select this recipe
 //! board        the cartridge board profile (P window rule, Z80 banking profile,
 //!              ADPCM routing: shared or separate; from `top-cart::neogeo`)
+//! bios         set name of the BIOS set whose archive may hold members, if any
 //! regions      for each of P, S, M1, VA, VB, C: declared size and an ordered
-//!              list of operations over members named by SHA-1
+//!              list of operations over members named by SHA-1; inputs that only a
+//!              transform or a device reads (M1-crypt, MCU) are regions too
 //! transforms   ordered static transforms, e.g. CMC decryption (S-NG-PROT)
 //! devices      running devices the core must model (S-NG-PROT)
 //! provenance   spec reference, source names and revisions, reviewer, date
@@ -160,6 +177,23 @@
 //! 12. **Derived `.neo` sets.** A `.neo` file carries no set name or recipe. The
 //!     library identifies it by NGH and the SHA-1 of its normalized regions
 //!     against layer 2 (quirk 6 of [`super::neo_format`]).
+//!
+//! # Implementation notes (F-NG-CONTENT)
+//!
+//! - The tool drafts one recipe per software-list entry and sets `support` to
+//!   `listed-only` unless `review.tsv` has a `support` line for the set. The
+//!   shipped catalogue therefore identifies every software-list set and runs
+//!   none of them until I-NG-QUAL reviews it. A recipe's `provenance` says
+//!   `draft` or `reviewed:<who>:<date>`.
+//! - The arcade list gives no load flags, so the importer's operations come from
+//!   the software list alone. The arcade rows are evidence for names, parents and
+//!   hashes.
+//! - Quirk 6, step 4 and quirk 2 are applied by [`super::import`] as documented in
+//!   its header. Quirk 7's tool check runs on unlinked recipes with identical
+//!   members, operations, declared sizes, transforms and devices, and fails the
+//!   run only when one of them is reviewed.
+//! - Quirk 8: `neogeo_catalogue.py fbneo` writes the user's local `FBNeo` inventory
+//!   and refuses an output path inside the repository.
 //!
 //! # Known unknowns
 //!

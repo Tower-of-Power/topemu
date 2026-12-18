@@ -171,8 +171,9 @@ Use one pure bounded classifier in `top-content::neogeo` for library scan and la
 | `MissingMember` | A hash named by the recipe is in no supplied archive. |
 | `MissingParent` / `MissingBios` | A clone or split set lacks the parent or BIOS archive it needs. |
 | `HashMismatch` | The member exists with other bytes. It names the member, the expected SHA-1 and the actual SHA-1. |
-| `Conflict` | Two recipes or two plausible archive members match the same step (the catalogue's `Ambiguous`), or one member id carries different bytes across archives. |
+| `Conflict` | Two recipes match the same step (the catalogue's `Ambiguous`), or one archive holds several entries named like a member with different bytes and none of them is the member. A hash that decides never conflicts: the same name with other bytes in another archive is ignored. |
 | `RecipeUnsupported` | The set is identified, but no reviewed recipe, a required transform or a required device is unavailable. |
+| `NormalizedMismatch` | A built region differs from the hash its recipe pins. |
 | `SizeMismatch`, `NeoNeedsRecipe`, `ExportRefused` | A region disagrees with its recipe, a `.neo` needs a device without a recipe, or the target format cannot hold the behaviour. |
 
 Late sets pass 100 MiB. ROMs stay outside state and rewind, and the load runs off the video thread.

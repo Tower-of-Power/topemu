@@ -2,9 +2,12 @@
 //! Neo Geo cartridge content at the host boundary.
 //!
 //! [`prepared`] is the on-disk form of a normalized cartridge image and [`load`]
-//! verifies one into a [`Cartridge`] with typed errors (I-NG-PREP1). Later cuts
-//! add importers, the recipe catalogue and load transforms next to them. The
-//! per-board firmware rows are in `crate::firmware::neogeo`.
+//! verifies one into a [`Cartridge`] with typed errors (I-NG-PREP1). [`import`]
+//! identifies a user's set or `.neo` file against the catalogue and builds the
+//! image (F-NG-CONTENT). [`recipe`] and [`inventory`] read the two catalogue
+//! layers from `data/neogeo/`, which `tools/neogeo_catalogue.py` generates.
+//! Later cuts add the load transforms next to them. The per-board firmware rows
+//! are in `crate::firmware::neogeo`.
 //!
 //! The cartridge content specification (S-NG-CART, issue #840) is in the module
 //! headers of [`layout`] (regions, load operations, byte order), [`catalogue`]
@@ -12,10 +15,21 @@
 //! container). The runtime mapping is in `top-cart::neogeo`.
 
 pub mod catalogue;
+pub mod import;
+pub mod inventory;
 pub mod layout;
 pub mod load;
 pub mod neo_format;
 pub mod prepared;
+pub mod recipe;
+
+pub use import::{
+    Collection, Conflict, DirStore, EntryInfo, FileKind, ImportError, Imported, Importer,
+    MemberStore, MemoryStore, UNIDENTIFIED_RECIPE, Unsupported, ZipStore, file_kind,
+};
+pub use inventory::Inventory;
+pub use neo_format::{NeoError, NeoFile};
+pub use recipe::{Catalogue, CatalogueError, NameError, Recipe, Resolved, Support, Via, name_key};
 
 pub use load::{Cartridge, LoadError, MAX_IMAGE_BYTES, REQUIRED_REGIONS};
 pub use prepared::{
