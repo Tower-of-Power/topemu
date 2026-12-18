@@ -247,6 +247,8 @@ def read_arcade(path, rev):
         if element.tag != "machine":
             continue
         if element.get("isdevice") != "yes" and element.get("sourcefile") in ARCADE_SOURCEFILES:
+            if element.get("name") in machines:
+                raise CatalogueError(f"arcade list: machine {element.get('name')} appears twice")
             machines[element.get("name")] = read_machine(element)
         element.clear()
     if not machines:
@@ -532,6 +534,8 @@ def validate_recipe(recipe):
                 name = chunk[0]
                 if name == "Fill":
                     offset, length = chunk[1], chunk[2]
+                    if length != m.size:
+                        raise CatalogueError(f"{where}: fill size differs from its length")
                     use_kind = "Copy"
                 elif name == "Skip":
                     consumed += chunk[2]

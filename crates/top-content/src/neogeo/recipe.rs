@@ -210,21 +210,25 @@ impl Kind {
     #[must_use]
     pub fn destination(self, offset: u64, k: u64) -> u64 {
         match self {
-            Self::Copy => offset + k,
-            Self::WordSwap => offset + (k ^ 1),
-            Self::Lane2 => offset + 2 * k,
-            Self::Lane4 => offset + 4 * k,
-            Self::WordLane4 => offset + 4 * (k >> 1) + ((k & 1) ^ 1),
+            Self::Copy => offset.saturating_add(k),
+            Self::WordSwap => offset.saturating_add(k ^ 1),
+            Self::Lane2 => offset.saturating_add(k.saturating_mul(2)),
+            Self::Lane4 => offset.saturating_add(k.saturating_mul(4)),
+            Self::WordLane4 => offset
+                .saturating_add((k >> 1).saturating_mul(4))
+                .saturating_add((k & 1) ^ 1),
         }
     }
 
     /// The highest destination of a chunk of `len` bytes (`len` above zero).
     fn last_destination(self, offset: u64, len: u64) -> u64 {
+        // A length above the region limit is refused by the caller's comparison anyway.
+        let len = len.min(MAX_REGION_BYTES + 1);
         match self {
-            Self::Copy | Self::WordSwap => offset + len - 1,
-            Self::Lane2 => offset + 2 * (len - 1),
-            Self::Lane4 => offset + 4 * (len - 1),
-            Self::WordLane4 => offset + 4 * (len / 2 - 1) + 1,
+            Self::Copy | Self::WordSwap => offset.saturating_add(len - 1),
+            Self::Lane2 => offset.saturating_add(2 * (len - 1)),
+            Self::Lane4 => offset.saturating_add(4 * (len - 1)),
+            Self::WordLane4 => offset.saturating_add(4 * (len / 2 - 1)).saturating_add(1),
         }
     }
 
@@ -1112,6 +1116,24 @@ mod tests {
                 let walked = (0..len).map(|k| kind.destination(10, k)).max().unwrap();
                 assert_eq!(walked, kind.last_destination(10, len), "{kind:?} {len}");
             }
+        }
+    }
+
+    #[test]
+    fn hostile_offsets_are_errors_not_overflows() {
+        let head = format!(
+            "{}\nG\tP\t16\t\n",
+            recipe_line("neogeo.game.r1", "game", "", "", "runnable")
+        );
+        for op in [
+            "Copy:18446744073709551615:2",
+            "Lane2:18446744073709551615:2",
+            "Lane4:18446744073709551614:2",
+            "WordLane4:18446744073709551615:2",
+            "Copy:0:18446744073709551615",
+        ] {
+            let text = format!("{head}L\t{SHA_A}\t2\t\tp1.p1\t\t{op}");
+            assert!(Catalogue::parse(&text).is_err(), "{op}");
         }
     }
 

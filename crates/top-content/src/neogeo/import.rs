@@ -46,8 +46,9 @@
 //!    cause no confusion.
 //! 4. **Errors name the cause.** A member the recipe inherits from a parent whose
 //!    archive was not supplied is [`ImportError::MissingParent`]. A member a
-//!    BIOS-dependent recipe cannot find without a BIOS archive is
-//!    [`ImportError::MissingBios`]. When no archive holds the hash but one holds
+//!    BIOS-dependent recipe cannot find, when no BIOS archive was supplied and no
+//!    parent or name explains it, is [`ImportError::MissingBios`]. It names the
+//!    dependency, not a proof that the BIOS archive holds the member. When no archive holds the hash but one holds
 //!    an entry of the same name, the error is [`ImportError::SizeMismatch`] or
 //!    [`ImportError::HashMismatch`] with the expected and actual values. A name is
 //!    used only to explain a failure, never to accept a member. Two entries with
@@ -76,7 +77,8 @@
 //! 8. **Bounded work.** A recipe's regions together stay under
 //!    [`super::MAX_IMAGE_BYTES`] before any buffer is allocated, a member is read
 //!    only when its size is under [`MAX_MEMBER_BYTES`], an archive lists at most
-//!    [`MAX_ENTRIES`] entries and a failed candidate is read once.
+//!    [`MAX_ENTRIES`] entries. A candidate that fails its SHA-1 check is read again
+//!    only to explain the failure.
 //! 9. **Deterministic.** The same archives and catalogue give the same image and
 //!    the same error. Candidates sort by recipe id. Duplicate entries with one
 //!    hash resolve to the first in archive order.
@@ -806,9 +808,6 @@ impl<'c> Importer<'c> {
                 return Err(ImportError::Conflict(Conflict::Recipes { via, candidates }));
             }
             Err(NameError::Unknown) => {}
-        }
-        if selection.is_some() {
-            return Err(self.unknown(&name));
         }
         let mut found: Vec<&'c Recipe> = Vec::new();
         for recipe in self.catalogue.recipes() {

@@ -312,6 +312,19 @@ fn a_name_decides_before_the_hashes_are_looked_at() {
 }
 
 #[test]
+fn a_typed_name_that_selects_nothing_falls_through_to_the_member_hashes() {
+    let parts = Parts::new();
+    let catalogue = Catalogue::parse(&family(&parts)).unwrap();
+    let importer = Importer::new(&catalogue);
+    let renamed = parts.shared(MemoryStore::new().with("whatever.bin", &parts.b_p1));
+    let got = importer
+        .import_set(Some("typo"), &Collection::new("x.zip", &renamed))
+        .unwrap();
+    assert_eq!(got.via, Some(Via::MemberHash));
+    assert_eq!(got.cartridge.recipe(), "neogeo.alphb.r1");
+}
+
+#[test]
 fn an_unknown_archive_with_unknown_contents_is_not_identified() {
     let parts = Parts::new();
     let catalogue = Catalogue::parse(&family(&parts)).unwrap();
