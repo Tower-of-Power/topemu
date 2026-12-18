@@ -62,13 +62,13 @@ taskset -c 5 target/release/top-bench ngp --fields 60 --json ngp.json
 
 ### Fixture
 
-The images are built in `tools/top-bench/src/ngp.rs` from project-authored bytes on the test-only boot contract (`firmware/ngp-testboot/README.md`). No ROM, BIOS or dump is read or stored. The main program sets the stack, turns the watchdog off, copies an 11-byte Z80 program into the shared RAM and opens the sound gate. It then selects the PSG, loads one tile, eight map entries, one sprite and three palette words, and loops over audio, scroll and work-RAM stores padded with no-operations. The Z80 counts up through both PSG ports. Both CPUs, the K2GE, the T6W28 and the mixer run in every field. Interrupts stay masked and no micro-DMA channel is programmed, so the MCU row measures the timers, serial ports, ADC and watchdog only. The fixture does not stand for a retail game: it fixes a workload that repeats to the instruction, so a change in a row is a change in the code. Private cartridges with the stock BIOS are not wired into this tool yet.
+The images are built in `tools/top-bench/src/ngp.rs` from project-authored bytes on the test-only boot contract (`firmware/ngp-testboot/README.md`). No ROM, BIOS or dump is read or stored. The main program sets the stack, turns the watchdog off, copies an 11-byte Z80 program into the shared RAM and opens the sound gate. It then selects the PSG, loads one tile, eight map entries, one sprite and three palette words (the palette words take effect on the Color board only), and loops over audio, scroll and work-RAM stores padded with no-operations. The Z80 counts up through both PSG ports. Both CPUs, the K2GE, the T6W28 and the mixer run in every field. Interrupts stay masked and no micro-DMA channel is programmed, so the MCU row measures the timers, serial ports, ADC and watchdog only. The fixture does not stand for a retail game: it fixes a workload that repeats to the instruction, so a change in a row is a change in the code. Private cartridges with the stock BIOS are not wired into this tool yet.
 
 ### Rows
 
 | Stage | Deterministic work per measured window | Scope |
 |---|---|---|
-| TLCS-900/H | Instructions retired | CPU transitions and the main-bus accesses they make, including K2GE and cartridge accesses |
+| TLCS-900/H | Transitions that retire an instruction (an instruction that completes through an interrupt entry, standby or block-repeat element is not counted) | CPU transitions and the main-bus accesses they make, including K2GE and cartridge accesses |
 | Z80 | Instructions retired | Sound CPU and its shared-RAM arbitration |
 | K2GE rendering | Lines drawn | Line render and sprite snapshot at the raster events |
 | T6W28 / DACs | Native visits (192 kHz) | PSG step and source observation, from visits and from write catch-up |
@@ -104,4 +104,4 @@ The orchestrator fills this table from the first gate run; the cell values come 
 
 ### Performance panel
 
-The desktop panel lists the Pocket's rows with the names above, in the same table as the other systems. `Scheduler / bus` is the console's remaining time and `Presentation` is shown as frame overhead. Run-ahead predictions are not profiled, so a session with run-ahead enabled shows the retained field only.
+The stage rows are in place for the desktop panel, but the panel does not show them yet. The Pocket is not a panel system until the desktop integration (F-NGP-DESK, #339) lands. That change must forward `set_profiling` from the Pocket desktop session to `NgpSession::set_profiling` and show `Tlcs900`, `Z80`, `K2geRender`, `T6w28`, `NgpMix` and `NgpMcu` for the Pocket. `Scheduler / bus` is the console's remaining time and `Presentation` is shown as frame overhead. Run-ahead predictions are not profiled, so a session with run-ahead enabled shows the retained field only.
