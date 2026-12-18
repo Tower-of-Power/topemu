@@ -453,6 +453,18 @@ impl System<Ngp> {
         Media::new(&self.machine.sys.config)
             .with(|id| file::encode(&self.machine, id, out, scratch))
     }
+    /// Save a File with frontend slot metadata chunks.
+    /// # Errors
+    /// Reports incompatible layouts, invalid chunks and short buffers.
+    pub fn save_ngp_file_with_session(
+        &self,
+        out: &mut [u8],
+        scratch: &mut Scratch<Machine>,
+        chunks: &[file::SessionChunk<'_>],
+    ) -> Result<usize, Error> {
+        Media::new(&self.machine.sys.config)
+            .with(|id| file::encode_with_session(&self.machine, id, out, scratch, chunks))
+    }
     /// # Errors
     /// Rejects invalid files without importing partial state.
     pub fn load_ngp_file(
