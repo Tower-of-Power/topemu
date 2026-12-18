@@ -1,0 +1,21 @@
+--- Symbol List (sorted by symbol)
+0.again                  f002              (R )
+Bank1Entry               f000              (R )
+Bank1Table               f010              (R )
+Clear                    f007              (R )
+COLUBK                   0009              (R )
+Draw                     f02e              (R )
+FRAME                    0081              (R )
+Main                     f00f              (R )
+POINTER                  0082              (R )
+Reset                    f000              (R )
+Same                     f044
+Skip                     f02b              (R )
+Spare                    f05c
+SWCHA                    0280              (R )
+Switch                   f03a
+Table                    f040              (R )
+TEMP                     0080              (R )
+VSYNC                    0000
+WSYNC                    0002              (R )
+--- End of Symbol List.

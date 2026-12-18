@@ -2475,6 +2475,29 @@ mod collectors {
     const CART_RAM_SPACE: AddressSpace = crate::debug::a2600::CART_RAM;
 
     #[test]
+    fn the_logged_run_exports_as_dasm_source_with_the_program_names() {
+        let mut session = banked();
+        assert_eq!(session.cdl_export_source(), Err(DebugError::Unavailable));
+        session.set_cdl_logging(Some(cdl_config())).unwrap();
+        session.set_rule(execute(0xf011)).unwrap();
+        go(&mut session);
+        let mut symbols = top_probe::a2600::A2600Symbols::default();
+        symbols.add_map("game.map", "a2600 1:F010 Spin\n").unwrap();
+        session.set_symbols(symbols);
+        let source = session.cdl_export_source().unwrap();
+        // The jump ran from bank 1 and reached the named `NOP`. The hotspot
+        // read leaves the window, so it stays a number.
+        for text in [
+            "; ---- bank 1 (image offset $1000) ----\n",
+            "        lda $1FF9\n",
+            "        jmp Spin\n",
+            "Spin\n        nop\n",
+        ] {
+            assert!(source.contains(text), "{text:?} missing from\n{source}");
+        }
+    }
+
+    #[test]
     fn coverage_and_profile_follow_the_bank_the_program_ran_in() {
         let mut session = banked();
         session.set_cdl_logging(Some(cdl_config())).unwrap();

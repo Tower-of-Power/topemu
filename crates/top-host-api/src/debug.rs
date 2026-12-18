@@ -2071,4 +2071,18 @@ pub trait Probe {
     fn clear_cdl(&mut self) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
+
+    /// The program as assembler source, guided by the retained Code/Data Logger
+    /// coverage: executed bytes are instructions, the rest is data. A system
+    /// that supports it names the dialect in its documentation (the Atari 2600
+    /// writes DASM source that assembles back into the same image). A host
+    /// saves or copies the text.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` when unsupported, `Refused` in integrity mode,
+    /// `Unavailable` when CDL is disabled, or `InvalidTarget` when the image
+    /// cannot be exported.
+    fn cdl_export_source(&self) -> Result<String, DebugError> {
+        Err(DebugError::Unsupported)
+    }
 }

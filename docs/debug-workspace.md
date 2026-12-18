@@ -168,6 +168,22 @@ read-modify-write) are not logged. A cartridge whose data is no plain image offs
 Supercharger, the DPC chip, the 4A50 and the ARM boards) leaves no flag in the ROM or
 cartridge RAM views.
 
+**DASM source export.** While the logger runs, **Copy DASM source** on the code and data
+page puts the cartridge on the clipboard as DASM source, one `org` block for each bank. The
+program is the executed bytes as instructions, and the data and the unexplored bytes as
+`.byte` and `ds.b` rows. The three vectors at the end of a bank are `.word` rows when no
+executed instruction covers them. Names come from the program's sidecars
+([Atari 2600 debugger symbols and source](debug-symbols.md#atari-2600-debugger-symbols-and-source)):
+a symbol that is a plain identifier labels its byte, a register or RAM operand takes the
+name of its address, and a jump, branch, data operand or vector that points into its own
+bank gets a `Code<bank>_<address>` or `Data<bank>_<address>` label. Assembling the text with
+`dasm game.asm -f3 -ogame.bin` gives the cartridge image back, byte for byte, for any
+coverage. The coverage decides only what reads as code: an instruction the logger did not
+see is data, an undocumented encoding is a `.byte` row with its decoded text in a comment,
+and code that ran from RAM is not part of the image. A cartridge whose bytes are no plain
+image offset (see above) exports as data only. The specification is the module header of
+`crates/top-probe/src/a2600/export.rs`.
+
 **Profiler.** The profiler charges each instruction the master ticks from its start to the
 start of the next one (135 ticks a CPU cycle), so a `WSYNC` hold charges the instruction that
 strobed it. A row is an address and the ROM bank it ran from. `JSR` and `BRK` open a routine

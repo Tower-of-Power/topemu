@@ -19,6 +19,7 @@ Basic.
 | `bb` | batari Basic 1.9 (GitHub archive of `master`, fetched 2026-12-17) with DASM 2.20.18 | `game.bas.sym`, `game.bas.lst` |
 | `ca65` | ca65 / ld65 `V2.18 - Git 5552824` | `game.dbg` |
 | `cc65` | cc65 / ca65 / ld65 `V2.18 - Git 5552824` | `game.dbg` |
+| `export` | DASM 2.20.18 (as for `dasm`) | `game.sym`, `game.lst`, and `expected.asm`, the source `top_probe::a2600::export_dasm` writes for it |
 | `acme` | ACME 0.97 "Zem", 11 Jul 2025 (Arch Linux package `acme-2025.07.11-2`) | `game.sym`, `game.vice`, `game.rep` |
 | `tass` | 64tass 1.59.3120 (source archive, SHA-256 `a89a7b79ad234c6ea51a1c9d6c472d0f3827d01b2501b3f30cd0af9541423eef`) | `game.lbl`, `game.vice`, `game.lst` |
 
@@ -57,3 +58,11 @@ redistribute. The Basic source was built with:
 
 `SHA256SUMS` was made from the images of the commands above. Check it from a
 directory that holds the rebuilt images under the same relative names.
+
+`export` is the program of the DASM export test (`crates/top-probe/tests/a2600_export.rs`):
+two 4 KiB banks with registers named by zero-page operands, forced absolute forms,
+an undocumented encoding, an indirect jump, bank-switch hotspots and vectors. The test
+rebuilds the image from the hex of its code, so no image is committed. `expected.asm` is
+the exporter's output for the logged run the test describes. It was assembled with the
+command of the `dasm` fixture and gave the image whose hash is in `SHA256SUMS`. To check
+a change of the exporter against DASM, run the test with `TOP_DASM` set to the assembler.
