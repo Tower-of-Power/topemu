@@ -128,9 +128,9 @@
 //!    not fit \[6 elfLib.c:49-58] (official).
 //! 3. Capacity per segment is checked after layout and an overflow is `SegmentTooLarge`
 //!    (section 3 gives the sizes). Segment sizes use checked 32-bit addition; wrap is
-//!    `SegmentTooLarge` too \[2 ElfLinker.cxx:53-58] (single-source).
-//! 4. Segments must not overlap (Stella checks \[2 ElfLinker.cxx:286-290]); the fixed map of
-//!    section 3 makes this impossible once the capacities hold.
+//!    `SegmentTooLarge` too \[2 ElfLinker.cxx:53-58] (single-source, medium).
+//! 4. Segments must not overlap (Stella checks \[2 ElfLinker.cxx:286-290], single-source, high); the fixed map
+//!    of section 3 makes this impossible once the capacities hold.
 //!
 //! ## 2.2 Symbols
 //!
@@ -164,7 +164,8 @@
 //! relocation section applies to the section named by its `sh_info`. Relocations for sections
 //! that are not loaded are skipped. `S` is the symbol value (section 2.2), `A` the addend, `P`
 //! the address of the place, `T` is 1 when the symbol is a Thumb function (`STT_FUNC`, `S` odd).
-//! Type numbers were confirmed against LLVM output and Stella \[2 ElfFile.hxx:102-106].
+//! Type numbers were confirmed against LLVM output and Stella \[2 ElfFile.hxx:102-106]
+//! (consensus, high).
 //!
 //! ```text
 //! type  number  field        result                                         tier   references
@@ -235,7 +236,8 @@
 //! $0010_0000  1 MiB  text
 //! $0020_0000  512 KiB data and bss
 //! $0030_0000  512 KiB rodata
-//! $0040_0000  4 KiB  host tables (ColorLookup, ReverseByte)
+//! $0040_0000  4 KiB  host tables: ColorLookup (NTSC or PAL map for the system type) at +$000,
+//!                    ReverseByte at +$200 (the ELF symbols resolve to these addresses)
 //! $F000_0000  4 KiB  peripheral window (GPIO symbols resolve here; accesses are unsupported)
 //! anything else       unmapped
 //! ```
@@ -323,7 +325,7 @@
 //! The symbols below are the names ELF images link against. **Tier H** is exported by the
 //! hardware firmware \[6 cartridge_emulation_ELF.c:28-97] (official, high). **Tier S** is also
 //! exported by Stella \[2 ElfEnvironment.cxx:118-163]. **Tier G** only by Gopher2600
-//! \[4 strongarm_definitions.go:19-286]. All Tier H symbols must exist. Symbols exported only by
+//! \[4 strongarm_definitions.go:19-286]. All Tier H symbols must be linkable (the GPIO pointers resolve but fault when used). Symbols exported only by
 //! the emulators are optional extensions (U-3117) and are marked `(ext)`.
 //!
 //! ```text
@@ -359,7 +361,7 @@
 //! vcsLda2(v)               put($A9) put(v)                             2
 //! vcsLdx2(v)               put($A2) put(v)                             2
 //! vcsLdy2(v)               put($A0) put(v)                             2
-//! vcsLdaForBusStuff2()     vcsLda2(a_mask)   (X: vcsLdx2(x_mask), Y)    2       masks 0, note 2
+//! vcsLdaForBusStuff2()     put($A9) put(0)   (no argument; X: $A2, Y: $A0)  2   mask 0, note 2
 //! vcsSta3(zp)              put($85) put(zp)                            3       release(zp)
 //! vcsStx3(zp)              put($86) put(zp)                            3       release(zp)
 //! vcsSty3(zp)              put($84) put(zp)                            3       release(zp)
@@ -369,8 +371,8 @@
 //! vcsSty4(ad)              put($8C) put(ad lo) put(ad hi)              4       release(ad)
 //! vcsWrite5(zp, v)         put($A9) put(v) put($85) put(zp)            5       release(zp)
 //! vcsWrite6(ad, v)         put($A9) put(v) put($8D) put(lo) put(hi)    6       release(ad)
-//! vcsWrite3(zp, v)         put(stuff opcode for v) put(zp) stuff(v, zp) 3      none, bus stays driven
-//! vcsWrite4(ad, v)         put(stuff opcode + 8) put(lo) put(hi) stuff(v, ad)  4  none
+//! vcsWrite3(zp, v)         put($85) put(zp) stuff(v, zp)               3       none, bus stays driven
+//! vcsWrite4(ad, v)         put($8D) put(lo) put(hi) stuff(v, ad)       4       none
 //! vcsJmp3()                put($4C) put($00) put($10); next := $1000   3
 //! vcsNop2()                put($EA)                                    2
 //! vcsNop2n(n)              n = 0: nothing; else put($EA) skip(n - 1)   2n      the drive of $EA persists
@@ -417,7 +419,7 @@
 //!    the branch lands there. Gopher2600 first waits for the 6507 to be in the polling loop by
 //!    releasing at `$00A9`; the queue model gets the same effect from time stamps and address
 //!    matching \[4 strongarm_vcslib.go:319-337; 6 vcsLib.c:
-//!    408-416] (consensus).
+//!    408-416] (consensus, high).
 //! 5. **Reads.** `vcsRead6`/`vcsRead4` queue the three bytes of `LDA abs` and a release at the
 //!    target, then **block** the Arm until that read has happened, with an empty queue and the
 //!    address matching. Its result in R0 is the byte on the bus at the end of that cycle,
@@ -466,7 +468,9 @@
 //!     (PAL60) differs, Stella choosing PAL and Gopher2600 NTSC. The hardware firmware exports
 //!     neither `ColorLookup` nor a name for the tables \[2 ElfEnvironment.cxx:59-114; 4
 //!     `strongarm_tables.go`:16-109, `strongarm_definitions.go`:278-286; 6
-//!     `cartridge_emulation_ELF.c`:28-97] (consensus on content; single-source that titles use it). **Contract:** export it as
+//!     `cartridge_emulation_ELF.c`:28-97] (consensus on content; single-source that titles use it). The row maps are two hardware facts (a hue permutation), given here as the generating rule
+//!     and not as the transcribed 256-byte tables; a unit test builds each table from its row map.
+//!     **Contract:** export it as
 //!     an extension; PAL60 selects the NTSC row map because the console draws it with NTSC
 //!     colour (U-3117).
 //!
@@ -475,12 +479,14 @@
 //! The queue is the whole interface between the Arm and the console. It lives in the cartridge;
 //! its state is part of the savestate.
 //!
-//! 1. **Transaction.** `(address: 13 bits, mask: 16 bits, value: u8, stamp, release: bool)`. A
+//! 1. **Transaction.** `(address: 13 bits, mask: 16 bits, value: u8, stamp, release: bool)`; only mask bits 0..12
+//!    matter. A
 //!    `put` and a `stuff` become drives. Addresses are reduced modulo `$2000` when queued.
 //!    The queue holds 16,384 entries; a push into a full queue is the program fault
 //!    `QueueOverflow` \[2 BusTransactionQueue.cxx:215-229, CartELF.cxx:39].
 //! 2. **Coalescing.** A new transaction whose address equals the address of the **last** entry
-//!    **replaces** it; the queue does not grow. This models the hardware overwriting its data
+//!    **replaces** it (address, mask, value, release flag and stamp all come from the new entry;
+//!    only the address takes part in the match); the queue does not grow. This models the hardware overwriting its data
 //!    register before the 6507 got to the address \[2 BusTransactionQueue.cxx:215-224] (single-source,
 //!    medium; U-3114).
 //! 3. **The sequential counter.** `put` uses the next-address counter and increments it.
@@ -493,7 +499,7 @@
 //!    cycle that matches nothing leaves the drive state as it was \[2 BusTransactionQueue.cxx:
 //!    192-213, CartELF.cxx:446-466] (consensus, high).
 //! 5. **Effect on the bus.** While `driving`, the cartridge ORs `drive_byte` into the byte of
-//!    **every** cycle, reads and writes, at any address, after the consumption of this cycle.
+//!    **every** cycle (reads and writes, at any address) after the consumption of this cycle.
 //!    For a read with A12 high, where the cartridge is the only source, the byte is `drive_byte`
 //!    when driving and the previous bus value (open bus) when not. For every other cycle the
 //!    bitwise OR is Stella's; Gopher2600 replaces the whole byte on writes and reads
@@ -514,8 +520,9 @@
 //! integer). Count time in **units** in which one scheduler tick is `ARM_HZ` units and one Arm
 //! cycle is H units, so one 6507 cycle is `135 x ARM_HZ` units and there is no rounding for any
 //! access or field. Intermediate values need 128-bit integers or relative bookkeeping so that a
-//! day of play cannot overflow. The Harmony model in `top_arm::harmony` uses the same device
-//! (`tier1/arm.rs` note 2 applies the same arithmetic). Stella truncates the ratio
+//! day of play cannot overflow. The Harmony cartridge uses the same device: see the "Accounting
+//! arithmetic" section of the `top_arm::harmony` header and note 2 of `tier1/arm.rs` (the latter is a
+//! private module; mirror its scheme, do not import it). Stella truncates the ratio
 //! `mips x 10^6 / cpu_hz` to an integer (251 for NTSC at 300 MIPS) and Gopher2600 uses a
 //! 32-bit float per cycle \[1 CartELF.cxx:372-376; 4 elf.go:505-520]; both are exact enough
 //! for deadlines but neither is acceptable under the ADR.
@@ -542,7 +549,9 @@
 //!    reads exactly the bus time at that instant; the time it spent waiting is dropped. When a
 //!    blocked read completes, set `offset := e - core_time` in the same way.
 //! 4. At power-on `offset := 0`. After a change of console timing (a 50 Hz to 60 Hz switch)
-//!    keep `arm_time` continuous across the change by re-deriving `offset` with the new H
+//!    keep `arm_time` continuous across the change: a unit is a duration that depends on H, so
+//!    multiply `core_time`, `offset` and every queued stamp by `H' / H` (new over old), with the
+//!    division remainder carried in the saved state, so each denotes the same duration
 //!    \[1 CartELF.cxx:360-370].
 //!
 //! This is Stella's model with the rounding removed. It matches the hardware's spin loops: the
@@ -580,7 +589,13 @@
 //!    `vcsNop2n(1024)`. These are the console-side start-up: the 6507 copies a small routine into
 //!    RIOT RAM at `$80`, runs it for one blanking interval and arrives at `$1000` with a long
 //!    sled of NOPs (2,048 cycles, about 27 lines) during which the Arm starts.
-//! 5. Run every pre-init and init pointer, then `elf_main` (section 2.4).
+//! 5. Run every pre-init and init pointer, then `elf_main` (section 2.4), under the ordinary
+//!    stepping rules of sections 5.6 and 6.3. Steps 3 and 4 are queued by the cartridge itself and
+//!    bypass the back-pressure limit and the host-call path (they put about 250 entries in the
+//!    queue at once; the capacity of 16,384 holds them). The Arm therefore starts to run only when
+//!    the 6507 has consumed the queue down to fewer than 10 entries, which happens during the
+//!    overblank routine, long before the NOP sled ends. The first pre-init, init or `elf_main`
+//!    call is entered at that point with `offset = 0` still in force.
 //!
 //! **The overblank routine** lives at RIOT RAM `$80`, 49 bytes long, and runs while the program
 //! is busy on the Arm. Both emulators and the hardware carry the same byte string, which this
@@ -610,7 +625,8 @@
 //! A **program fault** is an event the program cannot recover from: an unmapped access, an
 //! undefined or unsupported instruction, an invalid state change (a branch to an even
 //! address), a `BKPT` or `SVC` (no handler exists), `ReturnedFromMain`, `QueueOverflow`, an
-//! unsupported host function and an unsupported peripheral access. On a fault the Arm stops for
+//! unsupported host function (`UnsupportedHostFunction`) and an unsupported peripheral access
+//! (`UnsupportedPeripheral`). On a fault the Arm stops for
 //! good, the drive is released, the queue is emptied, and the 6507 continues on open bus. The
 //! cartridge records a `Fault` with the program counter, the cause and the register file for
 //! the debugger, in the manner of `ArmExit::Fault` of the Harmony cartridge. Stella raises a

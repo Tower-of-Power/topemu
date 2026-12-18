@@ -29,7 +29,7 @@
 //!    merge conflicts and widens a shared review for a 2600-only phase-7 feature.
 //! 3. **Dependency hygiene.** GBA and 3DO builds should not link a Thumb-2 and FPU decoder they
 //!    never use, and `top-a2600` should name a core whose scope matches the cartridge. The
-//!    crate needs only `top-state` (savestate `Pod`), as `top-arm` does; the architecture lint
+//!    crate needs only `top-state` (savestate `Pod`), as `top-arm` does, added by #1147 (the stub declares no dependency); the architecture lint
 //!    registers it as a chip crate (foundation dependencies only, no family or `top-core` edge).
 //! 4. **Little to share.** The 16-bit Thumb encodings are common to both, but the `ARMv4T` Thumb
 //!    semantics differ in exactly the places that matter here (see "Differences from `top-arm`"),
@@ -52,8 +52,8 @@
 //!
 //! ```text
 //! tier  contents                                                        required  evidence
-//! T0    Armv6-M: all 16-bit Thumb, the 32-bit BL, hints, barriers,       yes       hardware recipe,
-//!       MRS/MSR/CPS as stored registers, BKPT/SVC/UDF as stops                    Stella, Gopher2600
+//! T0    Armv6-M: all 16-bit Thumb, hints, CPS, BKPT/SVC/UDF as stops;    yes       hardware recipe,
+//!       the 32-bit forms BL, DMB/DSB/ISB, MRS/MSR (stored registers)              Stella, Gopher2600
 //! T1    Armv7-M integer: every Thumb-2 encoding of the integer core,     yes       Gopher2600, the
 //!       IT, CBZ/CBNZ, MOVW/MOVT, SDIV/UDIV, bit-field, TBB/TBH, wide                 hardware core
 //!       loads and stores, long multiplies, saturate, unaligned single
@@ -184,7 +184,7 @@
 //! `YIELD`, `WFE`, `WFI`, `SEV`, `DMB`, `DSB`, `ISB`, `MRS`, `MSR`, `CPSID`, `CPSIE`, `SVC`, `BKPT`, `UDF`.
 //! Stella decodes none of the hints, barriers, `MRS`, `MSR`, `CPS` and has a `SETEND`
 //! (which Armv6-M has not) that stops \[3 CortexM0.cxx:98-170, 2264-2266]; the hardware core
-//! executes all of the above, so T0 does (single-source for what ELF programs contain, U-3110).
+//! executes all of the above, so T0 does (consensus for the ISA; single-source, medium, for what ELF programs contain; U-3110).
 //!
 //! **T1, Armv7-M integer.** The 32-bit encodings of: data processing with modified immediate,
 //! shifted register and plain binary immediate (`MOVW`, `MOVT`, `ADDW`, `SUBW`, `SSAT`, `USAT`,
@@ -194,7 +194,7 @@
 //! `LDRD`/`STRD`; `LDREX`/`STREX`/`LDREXB/H`/`STREXB/H`/`CLREX`; `TBB`, `TBH`; `B.W`, conditional `B.W`,
 //! `BL`; the 16-bit additions `IT`, `CBZ`, `CBNZ`, `MOV` with flags rules of the wide forms; the flag rules of
 //! section "Architectural state" note 4. Gopher2600 covers the same groups from the `Armv7-M`
-//! tables \[4 arm/thumb2*.go] (single-source).
+//! tables \[4 arm/thumb2*.go] (single-source, medium).
 //!
 //! **T2 and T3** are the DSP extension and `FPv4-SP-D16` of the Cortex-M4F manual \[1]\[2]. Gopher2600
 //! implements the FPU fully and the DSP extension only in part \[4 `arm/thumb2_32bit.go`,
@@ -209,7 +209,7 @@
 //!
 //! - **`Unit`**: every instruction costs 1 cycle regardless of kind. This is Stella's model and
 //!   it is how the abstract "300 MIPS" setting works \[3 CortexM0.cxx:822-846; ELF header ref. 1 CartELF.cxx:
-//!   372-376] (single-source).
+//!   372-376] (single-source, medium).
 //! - **`M4`** (default): the Cortex-M4 cycle counts of the Technical Reference Manual with a
 //!   zero-wait-state memory and perfect fetch. The numbers below come from a secondary excerpt of
 //!   the manual's tables 3-1, 3-2 and 7-1 and from a Cortex-M4F instruction summary \[7]; the
@@ -220,7 +220,7 @@
 //! class                                                        cycles
 //! data processing, moves, shifts, extends, bit field, hints,   1
 //!   MRS/MSR/CPS, barriers (ISB 1 + P), IT, not-taken branch
-//! MUL, MLA, MLS, SMULL, UMULL, SMLAL, UMLAL                    1   (the manual's first table said 2; its errata say 1)
+//! MUL, MLA, MLS, SMULL, UMULL, SMLAL, UMLAL                    1   (the manual's table said 2 and its errata 1; reported by the excerpt \[7])
 //! SDIV, UDIV                                                   6   (2..12 in the manual; fixed, U-3112)
 //! LDR, LDRB, LDRH, LDRSB, LDRSH, STR, STRB, STRH (any form)    2   -1 if pipelined behind a load (note 1)
 //! LDRD, STRD                                                   3
@@ -253,7 +253,7 @@
 //! status register              CPSR with mode bits, I/F/T                    xPSR: NZCVQ GE IT T, exception number 0
 //! Thumb BL                     two instructions (prefix, suffix) that        one 32-bit instruction; BLX label does
 //!                              execute separately; BLX label n/a on 7TDMI    not exist
-//! hi-register MOV/ADD/CMP      MOV and ADD of low regs unaffected            same, plus MOVS/ADDS rules inside IT
+//! hi-register MOV/ADD/CMP      do not set flags (CMP does)                   same; flag rules differ only inside IT
 //! SWI / SVC                    traps to vector 8, supervisor mode            stops; no vector
 //! unaligned word access        rotates the loaded word                       single accesses allowed; LDM etc fault
 //! LDM/STM base in list         ARMv4T rules                                  Armv6-M/v7-M rules (writeback, unpredictable)
