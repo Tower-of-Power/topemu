@@ -10,8 +10,24 @@
 # Stages: 1 work RAM readback, 2 P ROM word sum, 3 palette and fix layer
 # writes, 4 Z80 command handshake (two commands).
 #
-# Register addresses (confidence: community documentation, not yet qualified
-# against an oracle or hardware, see README.md):
+# Header and BIOS acceptance (U-2449, I-NG-ORACLE1). Both BIOS images check the
+# `NEO-GEO` tag at $100 and then compare 122 bytes at the address stored at
+# $182 with a block held in their own ROM. That block is vendor material and is
+# NOT in this repository: `secblock` below is a zero-filled hole of that size.
+# A harness that boots this cartridge on a real BIOS copies the block from the
+# user's BIOS image into the hole at run time (tools/neogeo_oracle.py does so
+# and never writes it to disk outside its private work directory). The P image
+# in the repository, its hash and expected.manifest therefore do not depend on a
+# BIOS revision. The hole lies above the first 64 KiB so the stage 2 word sum is
+# the same with or without the fill.
+#
+# The BIOS calls $122 from its vertical-blank interrupt, so vector 25 is the
+# BIOS interrupt entry. The AES BIOS also copies a settings block through a table
+# of three pointers at $116 (Japan, USA, Europe); all three point at ours.
+#
+# Register addresses (confidence: community documentation; the oracle qualified
+# the watchdog, sound command and reply, work RAM and entry paths on MAME 0.289,
+# see U-2415 and README.md):
 #   $300001 watchdog kick          $320000 sound command / reply
 #   $3c0000 LSPC VRAM address      $3c0002 LSPC VRAM data
 #   $3c0004 LSPC VRAM modulo       $400000 palette RAM
@@ -30,13 +46,19 @@
 vectors:
         .long 0x10f300          | 0: initial stack, below the BIOS-reserved top
         .long start             | 1: reset
-        .rept 62
-        .long fault             | 2..63: exceptions and interrupts; $100 and up is the header
+        .rept 23
+        .long fault             | 2..24: exceptions
+        .endr
+        .long 0xc00438          | 25: level 1 interrupt, the BIOS vertical-blank entry
+        .rept 38
+        .long fault             | 26..63: other interrupts and traps; $100 and up is the header
         .endr
         .org 0x100, 0xff
 header:
         .ascii "NEO-GEO"
         .byte 0
+        .org 0x116, 0xff
+        .long settings, settings, settings      | Japan, USA, Europe settings blocks
         .org 0x122, 0xff
         jmp start               | USER
         .org 0x128, 0xff
@@ -45,6 +67,12 @@ header:
         jmp start               | DEMO_END
         .org 0x134, 0xff
         jmp start               | COIN_SOUND
+        .org 0x140, 0xff
+settings:
+        .ascii "TOPEMU SYNTHETIC"       | 16 bytes of name, then 48 bytes of zero settings
+        .space 0x30
+        .org 0x182, 0xff
+        .long secblock                  | pointer the BIOS compares against its own block
         .org 0x200, 0xff
 
         .globl start
@@ -164,3 +192,9 @@ fault:
         move.w  #0x2700, %sr
         move.w  #0x80ff, MAILBOX + MB_STATUS
         bra     idle
+
+# Zero-filled hole for the BIOS-supplied block. The length is what the BIOS
+# compares (61 words). Filled at run time by the harness, never committed.
+        .org 0x10000, 0xff
+secblock:
+        .space 122, 0

@@ -1054,6 +1054,17 @@ impl Target {
     }
 }
 
+/// The TIA register that a CPU access at the 13-bit bus address `address` reaches:
+/// A12 low and A7 low select the chip, the low six address bits the register. The
+/// debugger's write rules and the step goals share this decode with the bus.
+#[must_use]
+pub const fn tia_register(address: u16) -> Option<u8> {
+    match Target::decode(address) {
+        Target::Tia => Some((address & 0x3f) as u8),
+        Target::Riot | Target::Cart => None,
+    }
+}
+
 /// A discarded opcode (the fetch of a reset or interrupt entry) is never preceded by an
 /// `Insn` event, so an observer that assembles instructions from `Insn` drops it.
 const fn role(kind: AccessKind) -> CycleRole {

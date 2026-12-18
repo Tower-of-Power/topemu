@@ -2,9 +2,18 @@
 # SPDX-License-Identifier: MPL-2.0
 """Run the Neo Geo MAME oracle on the synthetic cartridge and write its manifest.
 
-I-NG-ORACLE0 (#831). The qualification note is the module header of
-crates/top-content/tests/neogeo_oracle.rs. This script is the procedure it
-describes. It prints no region, BIOS or trace bytes, only hashes and lengths.
+I-NG-ORACLE0 (#831), I-NG-ORACLE1 (#1071). The qualification note is the
+module header of crates/top-content/tests/neogeo_oracle.rs. This script is the
+procedure it describes. It prints no region, BIOS or trace bytes, only hashes
+and lengths.
+
+BIOS-supplied block (U-2449). Both BIOS images compare 122 bytes at the
+cartridge's $182 pointer with a block in their own ROM. The fixture carries a
+zero-filled hole there and the block is never in the repository. For each
+board the script first runs a probe that finds the block on the BIOS bus from
+the compare itself, then boots a private copy of the fixture whose hole holds
+that block. The copy and the block live only under --work, which the caller
+deletes.
 
 usage: neogeo_oracle.py --regions DIR --bios-dir DIR --aes-dir DIR --work DIR
            --private DIR --manifest FILE [--control-dir DIR]
@@ -104,13 +113,40 @@ def build_set(regions: Path, work: Path) -> None:
     (work / "hash" / "neogeo.xml").write_text(xml)
 
 
+def hole_address(p: bytes) -> int:
+    """The address the cartridge header's $182 pointer holds (the block's home)."""
+    return int.from_bytes(p[0x182:0x186], "big")
+
+
+def add_filled_set(regions: Path, work: Path, name: str, block: bytes) -> None:
+    """Add a software entry whose P image is the fixture with the hole filled."""
+    files = {fname: (regions / f"{r}.bin").read_bytes() for r, fname in REGION_FILES.items()}
+    p = bytearray(files["p.bin"])
+    hole = hole_address(bytes(p))
+    assert p[hole:hole + HOLE_LEN] == bytes(HOLE_LEN), "the fixture hole must be zero"
+    p[hole:hole + HOLE_LEN] = block
+    files["p.bin"] = bytes(p)
+    d = work / "roms" / "neogeo" / name
+    d.mkdir(parents=True)
+    for n, data in files.items():
+        (d / n).write_bytes(data)
+    xml_path = work / "hash" / "neogeo.xml"
+    xml = xml_path.read_text()
+    entry = softlist(name, "TopEmu synthetic cartridge, BIOS block filled at run time (private)", "p.bin", "", files)
+    xml_path.write_text(xml.replace("</softwarelist>\n", entry + "</softwarelist>\n"))
+
+
 def run_mame(out: Path, work: Path, system: str, args: list, rompath: list, mode: str, extra_env: dict = None) -> dict:
     if out.exists():
         shutil.rmtree(out)
     for sub in ("regions.start", "regions.end", "bus"):
         (out / sub).mkdir(parents=True)
-    run_dir = work / "run"
-    run_dir.mkdir(exist_ok=True)
+    # A fresh run directory per run: the BIOS keeps backup RAM and settings there,
+    # and a second boot on the same files takes another path (and another time).
+    run_dir = work / f"run-{out.name}"
+    if run_dir.exists():
+        shutil.rmtree(run_dir)
+    run_dir.mkdir()
     env = dict(os.environ, ORACLE_OUT=str(out), ORACLE_MODE=mode,
                
                ORACLE_STEPS=str(STEPS_68K), ORACLE_Z80=str(STEPS_Z80), **(extra_env or {}))
@@ -120,6 +156,7 @@ def run_mame(out: Path, work: Path, system: str, args: list, rompath: list, mode
            "-snapshot_directory", str(run_dir), "-autoboot_script", str(LUA)]
     subprocess.run(cmd, cwd=run_dir, env=env, check=True, timeout=1800,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    shutil.rmtree(run_dir)
     meta = {}
     regions = {}
     for line in (out / "meta.txt").read_text().splitlines():
@@ -137,16 +174,76 @@ def run_mame(out: Path, work: Path, system: str, args: list, rompath: list, mode
 
 
 BOOT_BREAKPOINTS = "122 128 12e 134 200"
+HOLE_LEN = 122
+# SHA-1 of the block the BIOS compares, as measured on every BIOS image of the
+# maintainer's pool. A guard only: the block itself is never kept in the repository.
+KNOWN_BLOCK_SHA1 = "c84464d5e02e8cd7fec51f1f30095bb18b1ded80"
+CART_STEPS = 20000
+SETTLE_SECONDS = 5
 
 
-def boot_probe(name: str, work: Path, system: str, args: list, rompath: list, lines: list) -> None:
-    """Does the BIOS hand control to the cartridge within 60 emulated seconds?"""
+def cut_trace(path: Path, steps: int) -> None:
+    """Keep exactly the first `steps` instructions of a trace.
+
+    The debugger may log a few more before the trace is switched off. Each
+    instruction is a "T" state line followed by its disassembly line.
+    """
+    kept, count = [], 0
+    for line in path.read_text().splitlines(keepends=True):
+        if line.startswith("T "):
+            count += 1
+            if count > steps:
+                break
+        kept.append(line)
+    path.write_text("".join(kept))
+
+
+def boot_probe(name: str, work: Path, system: str, args: list, rompath: list, lines: list,
+               private: Path = None) -> None:
+    """Does the BIOS hand control to the cartridge within 60 emulated seconds?
+
+    With `private` the cartridge's own first CART_STEPS instructions are traced
+    after the hand-over and its result mailbox is read SETTLE_SECONDS later.
+    """
     out = work / f"boot-{name}"
-    meta = run_mame(out, work, system, args, rompath, "boot", extra_env={
-        "ORACLE_BREAKPOINTS": BOOT_BREAKPOINTS, "ORACLE_SECONDS": "60"})
+    env = {"ORACLE_BREAKPOINTS": BOOT_BREAKPOINTS, "ORACLE_SECONDS": "60"}
+    if private is not None:
+        env.update(ORACLE_CART_STEPS=str(CART_STEPS), ORACLE_SETTLE=str(SETTLE_SECONDS))
+    meta = run_mame(out, work, system, args, rompath, "boot", extra_env=env)
     lines.append(f"boot {name} breakpoints={BOOT_BREAKPOINTS.replace(' ', ',')} result={meta['boot-result']} "
                  f"pc={meta['boot-pc']} emulated-time={meta['boot-time']}")
+    if private is not None and meta["boot-result"] == "reached":
+        trace = out / "cart.trace"
+        cut_trace(trace, CART_STEPS)
+        t = tlines(trace)
+        lines.append(f"cart-trace {name} m68k instructions={len(t)} requested={meta['cart-steps']} "
+                     f"first-pc={t[0].split()[1]} last-pc={t[-1].split()[1]} "
+                     f"file-length={trace.stat().st_size} file-sha256={sha256(trace.read_bytes())}")
+        w = [int(x, 16) for x in meta["mailbox-words"].split()]
+        lines.append(f"mailbox {name} magic={w[0]:04x}{w[1]:04x} version={w[2]} stage={w[3]} status={w[4]} "
+                     f"detail={w[5]} psum={w[6]:04x}{w[7]:04x} reply={w[8]:02x} reply2={w[9]:02x} "
+                     f"settle-seconds={SETTLE_SECONDS}")
+        (private / name).mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(trace, private / name / "cart.trace")
     shutil.rmtree(out)
+
+
+def probe_block(name: str, work: Path, system: str, args: list, rompath: list, hole: int, lines: list) -> bytes:
+    """Find the BIOS-supplied block on the BIOS bus from the header compare (U-2449)."""
+    out = work / f"probe-{name}"
+    meta = run_mame(out, work, system, args, rompath, "probe", extra_env={
+        "ORACLE_HOLE": f"{hole:x}", "ORACLE_HOLE_LEN": str(HOLE_LEN), "ORACLE_SECONDS": "30"})
+    if meta.get("probe-result") != "found":
+        sys.exit(f"{name}: the BIOS did not compare the header block ({meta.get('probe-result')})")
+    block = (out / "block.bin").read_bytes()
+    if len(block) != HOLE_LEN:
+        sys.exit(f"{name}: block length {len(block)}")
+    known = hashlib.sha1(block).hexdigest() == KNOWN_BLOCK_SHA1
+    lines.append(f"fill {name} hole={hole:06x} length={HOLE_LEN} source=bios-run-time located-by=compare-read "
+                 f"bios-address-even={'yes' if int(meta['probe-address'], 16) % 2 == 0 else 'no'} "
+                 f"block-sha1-matches-known={'yes' if known else 'no'}")
+    shutil.rmtree(out)
+    return block
 
 
 def clocks(system: str, lines: list) -> None:
@@ -210,6 +307,7 @@ def main() -> None:
     work.mkdir(parents=True)
     build_set(a.regions, work)
     fixture = {r: sha256((a.regions / f"{r}.bin").read_bytes()) for r in REGION_FILES}
+    fixture_p = (a.regions / "P.bin").read_bytes()
 
     mame_version = subprocess.run(["mame", "-version"], capture_output=True, text=True, check=True).stdout.strip()
     mame_bin = shutil.which("mame")
@@ -220,7 +318,7 @@ def main() -> None:
         "mame-for-ai 38d342ae00aeed50494d00697b8ca14d56c7bdc1 (reference only: its MCP surface has no region read)",
         f"script neogeo_oracle.lua sha256={sha256(LUA.read_bytes())}",
         "options " + " ".join(MAME_OPTIONS) + " -hashpath <own softlist dir> -rompath <bios dir>;<set dir>",
-        "fixture recipe=synthetic-tool0-v1 " + " ".join(f"{r}={h}" for r, h in fixture.items()),
+        "fixture recipe=synthetic-oracle1-v1 " + " ".join(f"{r}={h}" for r, h in fixture.items()),
         "",
     ]
     private = a.private
@@ -250,8 +348,19 @@ def main() -> None:
         all((out / "regions.start" / f.name).read_bytes() == f.read_bytes()
             for f in (again / "regions.start").iterdir()) and \
         all((out / "bus" / f.name).read_bytes() == f.read_bytes() for f in (again / "bus").iterdir())
-    boot_probe("synthetic-mvs", work, "neogeo", ["tngc", "-bios", "euro"], [a.bios_dir, *sets], lines)
+    mvs_hole = hole_address(fixture_p)
+    block = probe_block("synthetic-mvs", work, "neogeo", ["tngc", "-bios", "euro"], [a.bios_dir, *sets], mvs_hole, lines)
+    add_filled_set(a.regions, work, "tngcf", block)
+    boot_probe("synthetic-mvs", work, "neogeo", ["tngcf", "-bios", "euro"], [a.bios_dir, *sets], lines, private)
+    # The cartridge trace must repeat byte for byte too.
+    first_cart = (private / "synthetic-mvs" / "cart.trace").read_bytes()
+    again_lines = []
+    boot_probe("synthetic-mvs-again", work, "neogeo", ["tngcf", "-bios", "euro"], [a.bios_dir, *sets], again_lines, private)
+    second_cart = (private / "synthetic-mvs-again" / "cart.trace").read_bytes()
+    shutil.rmtree(private / "synthetic-mvs-again")
+    cart_same = first_cart == second_cart
     lines.append(f"repeat synthetic-mvs runs=2 identical={'yes' if same else 'no'}")
+    lines.append(f"repeat synthetic-mvs-cart runs=2 identical={'yes' if cart_same else 'no'}")
     shutil.rmtree(again)
     shutil.rmtree(out / "regions.end")
     clocks("neogeo", lines)
@@ -273,7 +382,12 @@ def main() -> None:
     inputs("synthetic-aes", {aes_zip: ["neo-epo.bin"], bios_zip: ["000-lo.lo"]})
     describe_run("synthetic-aes", out3, meta, fixture, lines)
     shutil.rmtree(out3 / "regions.end")
-    boot_probe("synthetic-aes", work, "aes", ["-cart", "tngc", "-bios", "asia"], [a.aes_dir, a.bios_dir, *sets], lines)
+    aes_block = probe_block("synthetic-aes", work, "aes", ["-cart", "tngc", "-bios", "asia"],
+                            [a.aes_dir, a.bios_dir, *sets], mvs_hole, lines)
+    if aes_block != block:
+        sys.exit("the MVS and AES BIOS images gave different blocks")
+    boot_probe("synthetic-aes", work, "aes", ["-cart", "tngcf", "-bios", "asia"],
+               [a.aes_dir, a.bios_dir, *sets], lines, private)
     lines.append("")
 
     # 4. Post-transform control: a real set whose P member is scrambled at load.

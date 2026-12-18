@@ -7,7 +7,7 @@ BUILD_TOOLCHAIN := ../../tools/build-ngdevkit-toolchain.sh
 OUT ?= $(HOME)/.cache/topemu/neogeo/fixtures
 PYTHON ?= python3
 CARGO ?= cargo
-RECIPE := synthetic-tool0-v1
+RECIPE := synthetic-oracle1-v1
 
 M68K := $(TOOLCHAIN)/bin/m68k-neogeo-elf-
 SDAS := $(TOOLCHAIN)/bin/z80-neogeo-ihx-sdasz80
