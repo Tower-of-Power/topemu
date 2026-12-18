@@ -1111,14 +1111,32 @@ fn bus_telemetry_pairs_the_mailbox_and_leaves_the_run_alone() {
     // Two consecutive observed fields are one continuous observation.
     assert_eq!(view.gaps, 0);
     assert_eq!(view.totals.m68k.waits + view.totals.z80.waits, 0);
-    // Every record's delay is a real interval on the board's grid.
+    // Every read pairs with a write on the board's grid. The tie policy orders the
+    // 68000's effect before the Z80's at one tick (ADR-0021, "What happens at one tick"):
+    // a Z80 port-00 read at the tick of the command write sees it, so a command's delay
+    // can be zero ticks. A reply written by the Z80 at the tick of the 68000's read is
+    // not seen by that read, so a reply's delay is at least one tick.
     for record in &view.mailbox {
-        if let NeoMailboxKind::CommandRead { delay_ticks, .. }
-        | NeoMailboxKind::ReplyRead { delay_ticks, .. } = record.kind
-        {
-            assert!(delay_ticks.is_some_and(|ticks| ticks > 0), "{record:?}");
+        match record.kind {
+            NeoMailboxKind::CommandRead { delay_ticks, .. } => {
+                assert!(delay_ticks.is_some(), "{record:?}");
+            }
+            NeoMailboxKind::ReplyRead { delay_ticks, .. } => {
+                assert!(delay_ticks.is_some_and(|ticks| ticks > 0), "{record:?}");
+            }
+            _ => {}
         }
     }
+    assert!(
+        view.mailbox.iter().any(|record| matches!(
+            record.kind,
+            NeoMailboxKind::CommandRead {
+                delay_ticks: Some(0),
+                ..
+            }
+        )),
+        "the Z80 and 68000 loops meet on a tick in two fields"
+    );
 
     let mut plain = mailbox_session();
     let mut plain_pcm = Audio::default();

@@ -35,7 +35,9 @@
 //! - **Mailbox** ([`NeoMailbox`]): a command written, read or dropped, a reply
 //!   written or read, and the Z80's NMI gate. A command is *dropped* when the 68000
 //!   writes a second one before the Z80 read the first. A reply is dropped likewise.
-//!   Delays are write to read.
+//!   Delays are write to read, in board ticks. A command's delay can be zero: at one tick the
+//!   68000's write is ordered before the Z80's read, which sees it. A reply's cannot, because
+//!   the 68000's read at the tick of the Z80's write does not see it.
 //! - **Watchdog** ([`NeoWatchdog`]): kicks with the interval since the previous one,
 //!   arming and the expiry that reset the board.
 //!
