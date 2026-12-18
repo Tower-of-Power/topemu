@@ -14,7 +14,7 @@ use top_bus::{
     Apply, Class, CycleKind, CycleReq, CycleStatus, Filter, ProbeEvent, Receiving, Size, SourceId,
     Transaction,
 };
-use top_cart::neogeo::{PWindows, z80_banking::Z80Banks};
+use top_cart::neogeo::{FixBank, PWindows, z80_banking::Z80Banks};
 use top_lspc::{Lanes, Lspc, PALETTE_BANK_BYTES};
 use top_neogeo::{
     fetch::CartridgeFetch,
@@ -116,6 +116,10 @@ pub(super) fn fetch<'a>(config: &'a NeoGeoConfig, c: &Controls) -> CartridgeFetc
         sprites: cart.map_or(&[], |cart| &cart.c),
         fix,
         zoom: config.firmware.l0(),
+        // The cartridge chip banks its own S ROM and never the board SFIX.
+        banking: cart
+            .filter(|_| from_cartridge)
+            .map_or(FixBank::None, |cart| cart.fix_bank),
     }
 }
 

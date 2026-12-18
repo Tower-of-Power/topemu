@@ -127,7 +127,7 @@ pub(super) fn file(machine: &System<A2600>) -> Vec<u8> {
     out
 }
 
-fn check_splits(config: Config, rom: &[u8], edges: &[u64], until: u64) {
+pub(super) fn check_splits(config: Config, rom: &[u8], edges: &[u64], until: u64) {
     let mut straight = boot(config, rom);
     let mut baseline = Inspect::trace(Trace::default(), TableKind::Fast);
     run(&mut straight, &mut baseline, until);

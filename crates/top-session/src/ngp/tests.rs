@@ -1205,3 +1205,132 @@ fn the_firmware_classes_come_from_the_catalogue_hashes() {
     assert_eq!(s.replay_identity().behaviour_epoch, 7);
     assert_eq!(NgpFirmwareClass::Stock.as_str(), "stock");
 }
+
+fn lcd(session: &mut NgpSession, key: &str, value: &str) {
+    session
+        .push_event(HostEvent {
+            at: None,
+            kind: HostEventKind::Option {
+                key: key.into(),
+                value: value.into(),
+            },
+        })
+        .unwrap();
+}
+
+/// One field, without assuming the presented size. The raw panel stays
+/// 160×152 inside the session; the host picture may be the grid.
+fn presented(session: &mut NgpSession) -> ((u32, u32), Vec<u8>, Option<crate::FrameDigests>) {
+    let mut pcm = Audio::default();
+    let mut effects = Effects::default();
+    let mut out = FrameOutputs {
+        video: VideoOut::None,
+        audio: &mut pcm,
+        effects: &mut effects,
+    };
+    assert_eq!(
+        session.run_frame(
+            RunControl {
+                video: true,
+                audio: true,
+                audio_never_needed: false,
+                phase: ExecutionPhase::Retained,
+            },
+            &mut out
+        ),
+        RunOutcome::FrameDone
+    );
+    let (size, pixels) = {
+        let VideoOut::Software(frame) = out.video else {
+            panic!("a field has a picture");
+        };
+        ((frame.width, frame.height), frame.pixels.to_vec())
+    };
+    (size, pixels, session.digests())
+}
+
+#[test]
+fn lcd_effects_are_presentation_and_a_claim_shows_the_raw_panel() {
+    let mut plain = session();
+    let mut fancy = session();
+    assert_eq!(fancy.options().value(NGP_LCD_GRID_KEY), Some("off"));
+    assert_eq!(fancy.options().value(NGP_LCD_GHOSTING_KEY), Some("off"));
+    assert!(
+        fancy
+            .options()
+            .schema()
+            .iter()
+            .filter(|row| row.key == NGP_LCD_GRID_KEY || row.key == NGP_LCD_GHOSTING_KEY)
+            .all(|row| {
+                row.enhancement == Some(EnhancementClass::FinalPresentation)
+                    && !row.takes_effect_on_load
+                    && row.default == "off"
+            })
+    );
+    lcd(&mut fancy, NGP_LCD_GRID_KEY, "on");
+    lcd(&mut fancy, NGP_LCD_GHOSTING_KEY, "on");
+    assert_eq!(
+        fancy.push_event(HostEvent {
+            at: None,
+            kind: HostEventKind::Option {
+                key: NGP_LCD_GRID_KEY.into(),
+                value: "mesh".into(),
+            },
+        }),
+        Err(EventError::Unsupported)
+    );
+    fancy.identity.firmware = NgpFirmwareClass::Stock;
+    fancy.enter_integrity_claim(IntegrityClaim::Verify).unwrap();
+    let raw = presented(&mut plain);
+    let strict = presented(&mut fancy);
+    assert_eq!(strict.0, (160, 152), "a claim shows the raw panel");
+    assert_eq!(strict.2, raw.2, "presentation does not change VID2");
+    assert_eq!(strict.1, raw.1);
+    assert!(
+        !fancy
+            .integrity()
+            .enhancements
+            .contains(&EnhancementClass::FinalPresentation),
+        "the effects are off while the claim holds"
+    );
+    assert_eq!(
+        fancy
+            .integrity()
+            .options
+            .iter()
+            .find(|(k, _)| k == NGP_LCD_GRID_KEY)
+            .map(|(_, v)| v.as_str()),
+        Some("on")
+    );
+    fancy.leave_integrity_claim();
+    let raw = presented(&mut plain);
+    let (size, pixels, digests) = presented(&mut fancy);
+    assert_eq!(digests, raw.2);
+    assert_eq!(size, (320, 304));
+    assert_eq!(fancy.av_info().width, 320);
+    assert_eq!(fancy.av_info().aspect, ASPECT);
+    let source = fancy.retained_picture().unwrap();
+    assert_eq!((source.width, source.height), (160, 152));
+    for y in 0..152 {
+        for x in 0..160 {
+            let from = y * source.pitch as usize + x * 4;
+            let color: [u8; 4] = source.pixels[from..from + 4].try_into().unwrap();
+            let seam = color.map(|lane| lane / 4);
+            let cell = |cx, cy| -> [u8; 4] {
+                let at = (cy * 320 + cx) * 4;
+                pixels[at..at + 4].try_into().unwrap()
+            };
+            assert_eq!(cell(x * 2, y * 2), color);
+            assert_eq!(cell(x * 2 + 1, y * 2), seam);
+        }
+    }
+    assert!(
+        fancy
+            .integrity()
+            .enhancements
+            .contains(&EnhancementClass::FinalPresentation)
+    );
+    assert!(fancy.display.history_valid());
+    fancy.restored_timeline();
+    assert!(!fancy.display.history_valid());
+}
