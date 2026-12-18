@@ -13,7 +13,7 @@ pub use cartridge::{
 /// Loose files remain content-identified, including extensionless homebrew.
 pub const ROM_EXTENSIONS: &[&str] = &[
     "md", "bin", "gen", "smd", "32x", "68k", "sgd", "rom", "mgd", "sms", "gg", "sg", "sg1000",
-    "sc", "sc3000", "a26",
+    "sc", "sc3000", "a26", "ngp", "ngc", "npc",
 ];
 
 #[must_use]

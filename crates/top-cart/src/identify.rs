@@ -3,7 +3,7 @@
 
 use sha1::{Digest, Sha1};
 
-use crate::{Image, ImageError, a2600, sms};
+use crate::{Image, ImageError, a2600, ngp, sms};
 
 /// A file this build recognises and does not run, named by its contents
 /// (or, for a disc's text files, its extension).
@@ -215,6 +215,11 @@ pub enum Family {
     Sc3000,
     NeoGeoCd,
     Atari2600,
+    /// The Neo Geo Pocket, monochrome software. One native family with
+    /// [`Self::NeoGeoPocketColor`]; the library keeps a row for each.
+    NeoGeoPocket,
+    /// The Neo Geo Pocket Color, colour software.
+    NeoGeoPocketColor,
 }
 
 impl From<sms::System> for Family {
@@ -249,7 +254,15 @@ impl Family {
             Self::Sc3000 => "SC-3000",
             Self::NeoGeoCd => "Neo Geo CD",
             Self::Atari2600 => "Atari 2600",
+            Self::NeoGeoPocket => "Neo Geo Pocket",
+            Self::NeoGeoPocketColor => "Neo Geo Pocket Color",
         }
+    }
+
+    /// Either Pocket row: one native family, one session.
+    #[must_use]
+    pub const fn is_pocket(self) -> bool {
+        matches!(self, Self::NeoGeoPocket | Self::NeoGeoPocketColor)
     }
 }
 
@@ -331,6 +344,9 @@ pub struct FamilyCandidates {
     pub md_vectors: bool,
     pub declaration: Option<Family>,
     known_md_board: bool,
+    /// A recognised Pocket header at offset zero (ADR-0019 "Content, model
+    /// and firmware resolution"). The file name never supplies it.
+    ngp: Option<ngp::Header>,
     atari: AtariEvidence,
     md_error: Option<MdEvidenceError>,
 }
@@ -384,6 +400,11 @@ impl FamilyCandidates {
             if self.known_md_board {
                 return Err(FamilyError::Foreign(Foreign::OtherSystem("Mega Drive")));
             }
+            if self.ngp.is_some() {
+                return Err(FamilyError::Foreign(Foreign::OtherSystem(
+                    Family::NeoGeoPocket.label(),
+                )));
+            }
             if self.md_error == Some(MdEvidenceError::Foreign(Foreign::S32x))
                 || self.extension == Some(Family::S32x)
             {
@@ -402,7 +423,14 @@ impl FamilyCandidates {
                     .into_iter()
                     .flatten()
                     .find(|family| {
-                        matches!(family, Family::Sg1000 | Family::Sc3000 | Family::Atari2600)
+                        matches!(
+                            family,
+                            Family::Sg1000
+                                | Family::Sc3000
+                                | Family::Atari2600
+                                | Family::NeoGeoPocket
+                                | Family::NeoGeoPocketColor
+                        )
                     })
                     .map(Family::label)
             };
@@ -492,11 +520,60 @@ impl FamilyCandidates {
     /// # Errors
     /// Returns typed disagreement or an unidentified/foreign cartridge.
     pub fn resolve(self, choice: FamilyChoice) -> Result<FamilyResolution, FamilyError> {
+        if let Some(resolution) = self.resolve_pocket(choice)? {
+            return Ok(resolution);
+        }
         let adapter_header = self.md_error == Some(MdEvidenceError::Foreign(Foreign::S32x));
         if let Some(resolution) = self.resolve_atari(choice, adapter_header) {
             return Ok(resolution);
         }
         self.resolve_sega(choice, adapter_header)
+    }
+
+    /// The Pocket families. A licensed header at offset zero selects the row
+    /// its mode byte names; an explicit choice or a manifest declaration is
+    /// validated later, when the cartridge is staged. A Sega-only payload
+    /// stays Sega whatever the file is called.
+    fn resolve_pocket(self, choice: FamilyChoice) -> Result<Option<FamilyResolution>, FamilyError> {
+        let sega = self
+            .sega_header
+            .and_then(sms::Header::system)
+            .map(Family::from)
+            .or_else(|| (self.md_header || self.known_md_board).then_some(Family::MegaDrive));
+        let row = |header: ngp::Header| {
+            if header.color {
+                Family::NeoGeoPocketColor
+            } else {
+                Family::NeoGeoPocket
+            }
+        };
+        let (family, provenance) = match choice {
+            FamilyChoice::Explicit(family) if family.is_pocket() => {
+                (family, FamilyProvenance::Explicit)
+            }
+            FamilyChoice::Auto => match (self.ngp, self.declaration) {
+                (Some(header), _) => {
+                    if let Some(other) = sega {
+                        return Err(FamilyError::Ambiguous {
+                            first: row(header),
+                            second: other,
+                        });
+                    }
+                    (row(header), FamilyProvenance::Header)
+                }
+                (None, Some(declared)) if declared.is_pocket() => {
+                    (declared, FamilyProvenance::Declaration)
+                }
+                _ => return Ok(None),
+            },
+            FamilyChoice::Explicit(_) => return Ok(None),
+        };
+        Ok(Some(FamilyResolution {
+            family,
+            provenance,
+            conflicting_hints: sega.is_some()
+                || self.ngp.is_some_and(|header| row(header) != family),
+        }))
     }
 
     fn resolve_sega(
@@ -643,6 +720,9 @@ pub fn identify_family(
             }
         })
     });
+    // Only the licensed form, and only from the bytes: a suffix invites
+    // inspection but decides nothing.
+    let pocket = ngp::classify_prefix(head, len, false, false).ok();
     let atari_catalogue = a2600::catalogue_match(head, len);
     let atari_suggestion = name.extension.and_then(a2600::mapper_extension).is_some()
         || a2600::suggests_family(head, len);
@@ -675,6 +755,7 @@ pub fn identify_family(
         md_vectors,
         declaration,
         known_md_board,
+        ngp: pocket,
         // A non-constant prefix may prompt a choice. It never selects Atari.
         atari: if atari_catalogue {
             AtariEvidence::Catalogue
@@ -895,6 +976,96 @@ fn has_68000_vectors(head: &[u8], len: u64) -> bool {
 
 #[cfg(test)]
 mod tests {
+    fn pocket_image(mode: u8) -> alloc::vec::Vec<u8> {
+        let mut image = alloc::vec![0xff; 0x8_0000];
+        image[..64].fill(0);
+        image[..28].copy_from_slice(b" LICENSED BY SNK CORPORATION");
+        image[28..32].copy_from_slice(&0x20_0040u32.to_le_bytes());
+        image[35] = mode;
+        image
+    }
+
+    #[test]
+    fn a_licensed_pocket_header_picks_its_row_whatever_the_file_is_called() {
+        for (mode, family) in [(0, Family::NeoGeoPocket), (0x10, Family::NeoGeoPocketColor)] {
+            let image = pocket_image(mode);
+            for extension in [Some("ngp"), Some("ngc"), Some("bin"), None] {
+                let name = FileName {
+                    base: None,
+                    extension,
+                };
+                let found = identify_family(name, &image[..HEAD], image.len() as u64, None)
+                    .unwrap()
+                    .resolve(FamilyChoice::Auto)
+                    .unwrap();
+                assert_eq!(found.family, family, "{extension:?}");
+                assert_eq!(found.provenance, FamilyProvenance::Header);
+                assert!(!found.conflicting_hints);
+            }
+        }
+    }
+
+    #[test]
+    fn a_pocket_suffix_alone_decides_nothing_and_a_sega_payload_stays_sega() {
+        let name = FileName {
+            base: None,
+            extension: Some("ngc"),
+        };
+        let mut bytes = alloc::vec![0; HEAD];
+        bytes[0x100..0x110].copy_from_slice(b"SEGA MEGA DRIVE ");
+        let found = identify_family(name, &bytes, bytes.len() as u64, None)
+            .unwrap()
+            .resolve(FamilyChoice::Auto)
+            .unwrap();
+        assert_eq!(found.family, Family::MegaDrive);
+        let blank = alloc::vec![0; 0x8_0000];
+        assert!(
+            identify_family(name, &blank[..HEAD], blank.len() as u64, None)
+                .unwrap()
+                .resolve(FamilyChoice::Auto)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn an_explicit_choice_admits_an_unlicensed_pocket_image() {
+        let mut image = pocket_image(0x10);
+        image[..28].fill(0);
+        let candidates = identify_family(
+            FileName::default(),
+            &image[..HEAD],
+            image.len() as u64,
+            None,
+        )
+        .unwrap();
+        assert!(candidates.resolve(FamilyChoice::Auto).is_err());
+        let found = candidates
+            .resolve(FamilyChoice::Explicit(Family::NeoGeoPocket))
+            .unwrap();
+        assert_eq!(found.family, Family::NeoGeoPocket);
+        assert_eq!(found.provenance, FamilyProvenance::Explicit);
+    }
+
+    #[test]
+    fn a_pocket_header_against_a_sega_header_is_a_typed_conflict() {
+        let mut image = pocket_image(0);
+        image[0x100..0x110].copy_from_slice(b"SEGA MEGA DRIVE ");
+        let candidates = identify_family(
+            FileName::default(),
+            &image[..HEAD],
+            image.len() as u64,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            candidates.resolve(FamilyChoice::Auto),
+            Err(FamilyError::Ambiguous {
+                first: Family::NeoGeoPocket,
+                second: Family::MegaDrive,
+            })
+        );
+    }
+
     #[test]
     fn atari_filename_disagrees_with_sega_headers() {
         let name = FileName {

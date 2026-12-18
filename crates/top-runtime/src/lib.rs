@@ -20,6 +20,7 @@ pub mod mdcd;
 pub mod meganet;
 pub mod megasd;
 pub mod mld;
+pub mod ngp_desktop;
 pub mod ngp_store;
 mod observe;
 mod pacing;
@@ -39,6 +40,10 @@ pub use clock::{Clock, MonotonicClock};
 pub use events::EventReceiver;
 pub use io_worker::{atomic_replace, save_error_path};
 pub use mdcd::{MdCdLaunch, PreparedMdCd, build_mdcd_session, companion_cue};
+pub use ngp_desktop::{
+    CartridgeFacts as NgpCartridgeFacts, CartridgeProblem as NgpCartridgeProblem, ConsoleOff,
+    NgpDesktop, NgpLaunch, cartridge as ngp_cartridge, inspect_cartridge as ngp_inspect_cartridge,
+};
 pub use observe::{PacketIdentity, SharedObservation};
 pub use pacing::vsync_interval;
 pub use session::{FieldCadence, FixedVsyncField, LinkedGgSession, RuntimeSession};
@@ -174,6 +179,9 @@ pub enum Event {
     Effect(Effect),
     Levels(Vec<Level>),
     SaveFailed(io::Error),
+    /// The console powered itself off, or its close ran out of time. Its last
+    /// confirmed images are durable and the host can end the game.
+    ConsoleOff(ConsoleOff),
     /// The Mega Net modem could not establish a call.
     MegaNetDialFailed(String),
     RewindCaptureFailed(StateError),
