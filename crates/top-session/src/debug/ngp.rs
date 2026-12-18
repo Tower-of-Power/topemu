@@ -1844,6 +1844,7 @@ impl Rewind for NgpObserver {
         if let (Some(stage), Some(staged)) = (self.stage.as_mut(), mark.staged) {
             stage.rewind(staged);
         }
+        // The log is only switched on or off between runs, so a mark and its rewind agree.
         if let (Some(log), Some(saved)) = (self.bios.as_mut(), mark.bios.as_ref()) {
             log.clone_from(saved);
         }

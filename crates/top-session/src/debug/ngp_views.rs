@@ -278,7 +278,7 @@ mod tests {
     ];
     /// The handler leaves a status in RA3 and returns.
     const HANDLER: &[u8] = &[
-        0x20, 0x77, // LD A,#77h
+        0x21, 0x77, // LD A,#77h (code 0x21 is the low byte, 0x20 is the second)
         0x07, // RETI
     ];
 
@@ -293,7 +293,8 @@ mod tests {
         let mut cart = vec![0; 0x8_0000];
         cart[..28].copy_from_slice(b" LICENSED BY SNK CORPORATION");
         cart[28..32].copy_from_slice(&0x20_0040u32.to_le_bytes());
-        cart[35] = 16;
+        // The header byte at 0x23 marks a colour game. A monochrome console gets a mono one.
+        cart[35] = if model == Model::Ngpc { 16 } else { 0 };
         cart[36..48].copy_from_slice(b"TOPEMU DEBUG");
         NgpDebugSession::new(
             System::ngp_testboot(model, bios.into(), cart.into(), NonZeroU64::MIN).unwrap(),
@@ -335,8 +336,12 @@ mod tests {
         assert_eq!(tone.attenuation, [12, 3]);
         assert_eq!(view.sound.dac, [0x20, 0x80]);
         assert!(view.sound.dac_q24[0] > 0 && view.sound.dac_q24[0] < view.sound.dac_q24[1]);
-        // A silent chip mixes to nothing whatever the host listens to.
-        assert_eq!(view.sound.mixed_q24(NgpMixControl::default()), [0, 0]);
+        // No program selected the PSG, so the mixer is on the DAC path.
+        assert!(!view.sound.psg_selected);
+        assert_eq!(
+            view.sound.mixed_q24(NgpMixControl::default()),
+            view.sound.dac_q24
+        );
 
         // Flash: a 4 Mbit cartridge fits one chip at select 0, with all 11 blocks unchanged.
         assert!(view.flash.chips[1].is_none());
