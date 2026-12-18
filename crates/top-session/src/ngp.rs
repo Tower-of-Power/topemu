@@ -17,8 +17,7 @@
 //! 2. **States.** A Positional image is valid at any cut. A File and a named
 //!    slot are taken at field cuts only. Every load stages the whole image
 //!    first: a refusal changes neither the machine, the output nor either
-//!    durable image. A load, a rewind and a recording each end at a field
-//!    cut, and a load ends any recording in progress.
+//!    durable image. A load or a rewind ends any recording in progress.
 //! 3. **Confirmed saves.** Only a completed, retained, non-speculative field
 //!    feeds the durable writer. Run-ahead and rewind never do. An external
 //!    restore (File or Positional bytes, a rewind whose cut holds different
@@ -26,6 +25,9 @@
 //!    rest of the session and notifies once. A private slot rollback or a
 //!    rewind that reproduces the writer's newest images keeps ordinary
 //!    confirmation (ADR-0019 "One host writer", item 4).
+//!    A field run in the speculative phase leaves the timeline speculative until
+//!    the host restores a state: nothing after it is a save source, as for the
+//!    Neo Geo CD card.
 //! 4. **Host clock.** The session never reads a clock. The anchor of a
 //!    confirmed image is whatever the host last supplied
 //!    ([`NgpSession::set_anchor`]), and a boot's RTC inputs arrive in
@@ -272,6 +274,12 @@ impl NgpMovie {
         session: &mut NgpSession,
         cursor: &mut usize,
     ) -> Result<(), EventError> {
+        if session.claim == Some(IntegrityClaim::Verify)
+            && (self.boot != session.system.ngp_boot_record()
+                || self.flash != session.system.ngp_flash_record())
+        {
+            return Err(EventError::Refused);
+        }
         let cut = session.cut();
         while let Some(entry) = self.entries.get(*cursor) {
             match entry.cut.edge.cmp(&cut.edge) {
@@ -578,7 +586,10 @@ impl NgpSession {
         }
     }
 
+    /// Select a run-ahead depth, or `None` to turn prediction off. A claim
+    /// admits none, so the request is ignored while one is active.
     pub fn set_run_ahead(&mut self, depth: Option<NonZeroU8>) {
+        let depth = depth.filter(|_| self.claim.is_none());
         self.run_ahead = depth;
         if depth.is_none() {
             self.prediction = None;
@@ -710,6 +721,8 @@ impl NgpSession {
         self.run_ahead = None;
         self.prediction = None;
         self.states.rewind = None;
+        self.movie = None;
+        self.port_movie = None;
         Ok(())
     }
 
@@ -728,6 +741,9 @@ impl NgpSession {
     /// # Errors
     /// The cut must take a File checkpoint: a field cut.
     pub fn begin_movie(&mut self) -> Result<(), StateError> {
+        if self.claim.is_some() {
+            return Err(StateError::Refused);
+        }
         let mut checkpoint = Buffer(Vec::new());
         self.save_state(StateContext::File, &mut checkpoint)?;
         self.movie = Some(NgpMovie {
@@ -748,6 +764,9 @@ impl NgpSession {
     /// # Errors
     /// The cut must take a File checkpoint: a field cut.
     pub fn begin_port_movie(&mut self) -> Result<(), StateError> {
+        if self.claim.is_some() {
+            return Err(StateError::Refused);
+        }
         let mut checkpoint = Buffer(Vec::new());
         self.save_state(StateContext::File, &mut checkpoint)?;
         self.port_movie = Some(PortMovie::new(checkpoint.0));
@@ -860,23 +879,25 @@ impl NgpSession {
         if let Err(stop) = settle(&self.system, target, outcome) {
             return RunOutcome::Stopped(stop);
         }
-        let info = field_info(
-            self.next_index,
-            from,
-            target,
-            self.system.ngp_field_aligned(),
-            opened,
-        );
+        // A mid-field `REF` write can move the entry ahead of the promised
+        // target. Such a field is displaced: it has no digests and is no
+        // confirmed cut, and the next field is predicted afresh.
+        let closed = self.system.ngp_field_aligned();
+        let info = field_info(self.next_index, from, target, closed, opened);
         self.next_index = self.next_index.wrapping_add(1);
         let picture = vid2(&self.system, &mut self.scratch);
-        self.digests = self.pcm.digest().map(|aud1| FrameDigests {
-            vid2: picture,
-            aud1,
-        });
+        self.digests = self
+            .pcm
+            .digest()
+            .filter(|_| closed)
+            .map(|aud1| FrameDigests {
+                vid2: picture,
+                aud1,
+            });
         if ctl.video {
             self.picture.render(&self.system, info);
         }
-        if !self.speculative {
+        if !self.speculative && closed {
             self.confirmable = Some(target);
         }
         if ctl.phase == ExecutionPhase::Retained {

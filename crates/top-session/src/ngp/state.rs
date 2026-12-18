@@ -90,8 +90,16 @@ impl NgpSession {
     ///
     /// # Errors
     /// Refuses an invalid or incompatible slot before changing the timeline.
+    ///
+    /// The slot must come from this session's own timeline: the machine
+    /// identity is checked, its provenance cannot be. A claim admits no
+    /// rollback.
     pub fn load_slot(&mut self, slot: &mut Slot<Machine>) -> Result<(), StateError> {
+        if self.claim.is_some() {
+            return Err(StateError::Refused);
+        }
         self.system.load(slot).map_err(positional_error)?;
+        self.cold_boot_invalidated = true;
         self.clear_rewind();
         self.restored_timeline();
         let cut = self.system.cut().edge;

@@ -675,6 +675,30 @@ fn external_restores_detach_the_writer_and_a_private_rollback_does_not() {
 }
 
 #[test]
+fn a_speculative_field_keeps_the_timeline_off_the_writer_until_a_restore() {
+    let (_, loaded) = empty_store(&game());
+    let mut s = boot_with(
+        Model::Ngpc,
+        bios(false),
+        game(),
+        RtcChoice::Host {
+            now: NOW,
+            calendar: CAL,
+        },
+        Some(&loaded),
+    );
+    let mut slot = s.new_slot();
+    s.save_slot(&mut slot).unwrap();
+    run(&mut s, ExecutionPhase::Speculative);
+    retained(&mut s);
+    assert!(s.saves_mut().unwrap().newest().is_none());
+    // Rolling back to a state of this timeline makes it ordinary again.
+    s.load_slot(&mut slot).unwrap();
+    retained(&mut s);
+    assert!(s.saves_mut().unwrap().newest().is_some());
+}
+
+#[test]
 fn rewind_steps_back_exactly_and_detaches_only_a_divergent_timeline() {
     let game = game();
     let (_, loaded) = empty_store(&game);
@@ -782,6 +806,7 @@ fn cheats_write_whole_words_inside_one_view_and_say_what_they_cannot_do() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn integrity_claims_refuse_what_the_adr_refuses_and_close_the_gates() {
     // A synthetic boot and unrecognized firmware are not stock.
     let mut synthetic = NgpSession::from_system(
@@ -847,6 +872,18 @@ fn integrity_claims_refuse_what_the_adr_refuses_and_close_the_gates() {
         Err(EventError::Refused)
     );
     assert_eq!(s.request_close(), Err(EventError::Refused));
+    // A recording of another start is not replayed into a claim.
+    let mut foreign = boot_with(
+        Model::Ngpc,
+        bios(false),
+        game(),
+        RtcChoice::Fixed([0x25, 0x01, 0x02, 0x03, 0x04, 0x05, 4]),
+        None,
+    );
+    retained(&mut foreign);
+    foreign.begin_movie().unwrap();
+    let movie = foreign.finish_movie().unwrap();
+    assert_eq!(movie.replay_due(&mut s, &mut 0), Err(EventError::Refused));
     gates_are_closed(&mut s);
     s.leave_integrity_claim();
     assert!(s.submit_input(Time::ngp(0), Input::Pad(1)).is_ok());
@@ -886,6 +923,13 @@ fn integrity_claims_refuse_what_the_adr_refuses_and_close_the_gates() {
 
 /// Every route that changes the timeline or the machine is refused under a claim.
 fn gates_are_closed(s: &mut NgpSession) {
+    let mut slot = s.new_slot();
+    s.save_slot(&mut slot).unwrap();
+    assert_eq!(s.load_slot(&mut slot), Err(StateError::Refused));
+    assert_eq!(s.begin_movie(), Err(StateError::Refused));
+    assert_eq!(s.begin_port_movie(), Err(StateError::Refused));
+    s.set_run_ahead(NonZeroU8::new(2));
+    assert_eq!(s.options().value(NGP_RUN_AHEAD_KEY), Some("0"));
     let positional = save(s, StateContext::SameBinary);
     assert_eq!(
         s.load_state(StateContext::SameBinary, StateSource::Bytes(&positional)),
