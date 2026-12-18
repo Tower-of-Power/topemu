@@ -1,0 +1,706 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Starting a Neo Geo Pocket or Pocket Color cartridge (ADR-0019, "Content,
+//! model and firmware resolution").
+//!
+//! The family resolver has already chosen the library row from the header's
+//! mode byte. This module checks the cartridge, picks the console (Auto runs
+//! everything on the Pocket Color), finds the BIOS by its SHA-1 and explains
+//! what is missing before the running game is touched. The console profile and
+//! the cartridge's flash save live in one store folder shared by every game;
+//! the session opens it on the core thread.
+//!
+//! The settings follow the live-first rule: the console model and the clock
+//! policy apply at the next boot because a boot reads them, everything else
+//! (run-ahead, the shader) applies at once. "Restore factory profile" is a
+//! one-shot choice that the next boot consumes.
+use std::{
+    fmt::Write as _,
+    fs,
+    io::{self, Read},
+    num::NonZeroU8,
+    path::{Path, PathBuf},
+};
+
+use top_content::{
+    Source,
+    firmware::ngp::{self as firmware, Role},
+};
+use top_runtime::{
+    Clock, NgpCartridgeProblem, NgpDesktop, Runtime, RuntimeOptions, config::Config,
+    ngp_store::ngp_store_dir,
+};
+use top_session::{NGP_MODEL_KEY, NGP_RTC_KEY, NGP_RUN_AHEAD_KEY, NgpRtcChoice};
+use top_ui::settings::{BiosRow, DataFolder};
+
+use super::{Launch, Refusal, Staged, system_status};
+use crate::{
+    folders::Folders,
+    load_error::{self, Problem},
+};
+
+/// The monochrome console's BIOS row in Settings → BIOS.
+pub(crate) const BIOS_KEY_MONO: &str = "ngp_bios";
+/// The colour console's BIOS row in Settings → BIOS.
+pub(crate) const BIOS_KEY_COLOR: &str = "ngpc_bios";
+/// A one-shot choice, stored beside the console settings: the next boot starts
+/// with a virgin console profile and keeps the cartridge's save.
+pub(crate) const FACTORY_KEY: &str = "ngp.factory";
+/// The value of [`FACTORY_KEY`] that asks for the virgin profile.
+pub(crate) const FACTORY_RESTORE: &str = "restore";
+
+const MONO_FILES: &str =
+    "The 64 KiB Neo Geo Pocket BIOS. TopEmu identifies it by its SHA-1, not by its name.";
+const COLOR_FILES: &str =
+    "The 64 KiB Neo Geo Pocket Color BIOS. TopEmu identifies it by its SHA-1, not by its name.";
+
+pub(crate) const fn bios_key(role: Role) -> &'static str {
+    match role {
+        Role::Ngp => BIOS_KEY_MONO,
+        Role::Ngpc => BIOS_KEY_COLOR,
+    }
+}
+
+/// The console as the menus name it.
+const fn console(role: Role) -> &'static str {
+    match role {
+        Role::Ngp => "Neo Geo Pocket",
+        Role::Ngpc => "Neo Geo Pocket Color",
+    }
+}
+
+const fn bios_files(role: Role) -> &'static str {
+    match role {
+        Role::Ngp => MONO_FILES,
+        Role::Ngpc => COLOR_FILES,
+    }
+}
+
+/// The one-shot "restore factory profile" row of the Pocket's settings.
+pub(crate) fn factory_option() -> top_host_api::OptionDef {
+    use top_host_api::{EnhancementClass, OptionDef, OptionValue};
+    let value = |key: &str, label: &str| OptionValue {
+        key: key.into(),
+        label: label.into(),
+    };
+    OptionDef {
+        key: FACTORY_KEY.into(),
+        label: "Console profile".into(),
+        description: "The console keeps its own clock and setup between games, apart from each cartridge's save. Restore factory profile starts the next boot from a virgin console and keeps every cartridge's save. It applies once, at the next start.".into(),
+        category: Some("ngp".into()),
+        values: vec![
+            value("keep", "Keep the saved profile"),
+            value(FACTORY_RESTORE, "Restore factory profile"),
+        ],
+        default: "keep".into(),
+        takes_effect_on_load: true,
+        enhancement: Some(EnhancementClass::Configuration),
+    }
+}
+
+/// The two BIOS rows of Settings → BIOS, colour first because Auto uses it.
+pub(crate) fn bios_rows(config: &Config, folder: &Path) -> [BiosRow; 2] {
+    [Role::Ngpc, Role::Ngp].map(|role| bios_row(config, folder, role))
+}
+
+/// Whether a Settings → BIOS key belongs to the Pocket, and for which console.
+pub(crate) fn bios_role(key: &str) -> Option<Role> {
+    match key {
+        BIOS_KEY_MONO => Some(Role::Ngp),
+        BIOS_KEY_COLOR => Some(Role::Ngpc),
+        _ => None,
+    }
+}
+
+/// A game's value of one console setting: the game's own, else the global one.
+fn option<'a>(config: &'a Config, key: &str, name: &str) -> Option<&'a str> {
+    config
+        .game_options
+        .get(key)
+        .and_then(|options| options.get(name))
+        .or_else(|| config.options.get(name))
+        .map(String::as_str)
+}
+
+/// The console a game starts on. Auto is the Pocket Color for every cartridge.
+pub(crate) fn model(config: &Config, key: &str) -> Role {
+    match option(config, key, NGP_MODEL_KEY) {
+        Some("ngp") => Role::Ngp,
+        _ => Role::Ngpc,
+    }
+}
+
+/// The BIOS file the player chose, else the first file in the BIOS folder
+/// that the firmware catalogue verifies for `role`, the preferred revision
+/// first.
+pub(crate) fn find_bios(config: &Config, folder: &Path, role: Role) -> Option<PathBuf> {
+    if let Some(chosen) = crate::bios::path(config, bios_key(role)) {
+        return Some(chosen.to_owned());
+    }
+    let mut found: Vec<(firmware::Entry, PathBuf)> = fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| {
+            entry
+                .file_type()
+                .is_ok_and(|kind| kind.is_file() || kind.is_symlink())
+        })
+        .map(|entry| entry.path())
+        .filter_map(|path| {
+            firmware::inspect(&path)
+                .ok()
+                .flatten()
+                .map(|entry| (entry, path))
+        })
+        .collect();
+    found.sort_by(|a, b| a.1.cmp(&b.1));
+    let inventory: Vec<_> = found.iter().map(|(entry, _)| *entry).collect();
+    let chosen = firmware::select(role, None, &inventory).ok()?;
+    found
+        .into_iter()
+        .find(|(entry, _)| *entry == chosen)
+        .map(|(_, path)| path)
+}
+
+fn read_bios(path: &Path) -> io::Result<Vec<u8>> {
+    let file = fs::File::open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("Choose a regular file."));
+    }
+    let mut bytes = Vec::new();
+    // A longer file is read whole enough to report its real size.
+    file.take(firmware::BIOS_LEN as u64 * 8)
+        .read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+fn revision(revision: firmware::Revision) -> &'static str {
+    match revision {
+        firmware::Revision::MonoWorld | firmware::Revision::ColorWorld => "World revision",
+        firmware::Revision::MonoEnglish => "Japan and Europe English revision",
+        firmware::Revision::MonoBeta => "Japanese English beta (diagnostic)",
+    }
+}
+
+/// Check a file chosen in Settings → BIOS before it is stored.
+///
+/// # Errors
+/// Says why the file is not a BIOS for `role`.
+pub(crate) fn inspect_bios(role: Role, path: &Path) -> io::Result<()> {
+    match firmware::inspect(path)? {
+        Some(entry) if entry.revision == firmware::Revision::MonoBeta => Err(io::Error::other(
+            "This is a diagnostic revision of the Neo Geo Pocket BIOS. TopEmu runs only the production revisions.",
+        )),
+        Some(entry) if entry.role == role => Ok(()),
+        Some(entry) => Err(io::Error::other(format!(
+            "This is the {} BIOS, not the {} BIOS.",
+            console(entry.role),
+            console(role)
+        ))),
+        None => Err(io::Error::other(
+            "The file is not a 64 KiB Neo Geo Pocket BIOS that TopEmu knows.",
+        )),
+    }
+}
+
+fn bios_row(config: &Config, folder: &Path, role: Role) -> BiosRow {
+    let key = bios_key(role);
+    let explicit = crate::bios::path(config, key);
+    let found = find_bios(config, folder, role);
+    let name = |path: &Path| {
+        path.file_name()
+            .unwrap_or(path.as_os_str())
+            .to_string_lossy()
+            .into_owned()
+    };
+    let (status, warning) = match found.as_deref().map(|path| (path, firmware::inspect(path))) {
+        Some((path, Ok(Some(entry)))) if entry.role == role => (
+            format!("{} · Verified: {}", name(path), revision(entry.revision)),
+            false,
+        ),
+        Some((path, Ok(Some(entry)))) => (
+            format!("{} · This is the {} BIOS", name(path), console(entry.role)),
+            true,
+        ),
+        Some((path, Ok(None))) => (
+            format!("{} · Not a known {} BIOS", name(path), console(role)),
+            true,
+        ),
+        Some((path, Err(error))) => (format!("{} · {error}", name(path)), true),
+        None => (format!("Missing · {}", bios_files(role)), true),
+    };
+    BiosRow {
+        key,
+        label: match role {
+            Role::Ngp => "Neo Geo Pocket BIOS",
+            Role::Ngpc => "Neo Geo Pocket Color BIOS",
+        },
+        status,
+        detail: bios_files(role).into(),
+        overridden: explicit.is_some(),
+        warning,
+        alternative_boot: None,
+        candidates: Vec::new(),
+    }
+}
+
+/// Why the BIOS cannot be used, in words for the player.
+fn bios_problem(diagnostic: &firmware::Diagnostic) -> Problem {
+    use firmware::Cause;
+    let role = console(diagnostic.role);
+    let summary = match &diagnostic.cause {
+        Cause::Missing => {
+            let hint = if diagnostic.role == Role::Ngpc {
+                " Neo Geo Pocket Color runs every cartridge by default. With only the monochrome BIOS, set this game's console to Neo Geo Pocket in its settings."
+            } else {
+                ""
+            };
+            format!(
+                "The {role} needs its BIOS, which was not found. Add the {role} BIOS in Settings → BIOS.{hint}"
+            )
+        }
+        Cause::WrongLength(len) => format!(
+            "The file chosen as the {role} BIOS is {len} bytes, but the BIOS is {} bytes. Choose another file in Settings → BIOS.",
+            firmware::BIOS_LEN
+        ),
+        Cause::Unknown(_) => format!(
+            "The file chosen as the {role} BIOS is not a known dump. Choose another file in Settings → BIOS."
+        ),
+        Cause::WrongRole(entry) => format!(
+            "This is the {} BIOS, but this game starts on the {role}. Choose the matching BIOS in Settings → BIOS, or change the console in this game's settings.",
+            console(entry.role)
+        ),
+        Cause::WrongRevision(_) | Cause::DiagnosticOnly => {
+            "This is a diagnostic revision of the BIOS. Choose a production BIOS in Settings → BIOS.".to_owned()
+        }
+    };
+    let detail = format!(
+        "{role} BIOS {:?}; expected {}",
+        diagnostic.cause,
+        diagnostic.expected().join(", ")
+    );
+    let mut problem = Problem::new(summary, detail);
+    problem.firmware = true;
+    problem
+}
+
+/// Find, read and verify the BIOS of `role`.
+fn load_bios(config: &Config, folders: &Folders, role: Role) -> Result<Box<[u8]>, Problem> {
+    load_bios_from(config, &folders.path(DataFolder::Bios, config), role)
+}
+
+/// As [`load_bios`], searching `folder` when the player chose no file.
+fn load_bios_from(config: &Config, folder: &Path, role: Role) -> Result<Box<[u8]>, Problem> {
+    let read = find_bios(config, folder, role)
+        .map(|path| read_bios(&path).map_err(|error| (path, error)))
+        .transpose()
+        .map_err(|(path, error)| {
+            let mut problem = Problem::new(
+                format!(
+                    "TopEmu could not read the {} BIOS. Check the file in Settings → BIOS. {error}",
+                    console(role)
+                ),
+                format!("{}: {error}", path.display()),
+            );
+            problem.firmware = true;
+            problem
+        })?;
+    match firmware::resolve(role, None, read.as_deref()) {
+        Ok(_) => Ok(read.unwrap_or_default().into_boxed_slice()),
+        Err(diagnostic) => Err(bios_problem(&diagnostic)),
+    }
+}
+
+/// Why a cartridge image cannot start, in words for the player.
+fn cartridge_problem(problem: NgpCartridgeProblem) -> Problem {
+    use top_runtime::ngp_desktop::{GeometryError, HeaderError};
+    let (summary, detail) = match problem {
+        NgpCartridgeProblem::Header(HeaderError::Length) => (
+            "This file is too short or too long to be a Neo Geo Pocket cartridge.",
+            "header length",
+        ),
+        NgpCartridgeProblem::Header(HeaderError::Recognition) => (
+            "This file has no Neo Geo Pocket cartridge header. If it is a homebrew game, choose Neo Geo Pocket or Neo Geo Pocket Color in this game's settings, then open it again.",
+            "header recognition code",
+        ),
+        NgpCartridgeProblem::Header(HeaderError::Mode) => (
+            "This Neo Geo Pocket header names a colour mode TopEmu does not know.",
+            "header mode byte",
+        ),
+        NgpCartridgeProblem::Header(HeaderError::Entry) => (
+            "This cartridge's start address is outside its image, so there is nothing to run.",
+            "header entry point",
+        ),
+        NgpCartridgeProblem::Geometry(GeometryError::Length) => (
+            "This cartridge image is empty or larger than the 4 MiB a Neo Geo Pocket can hold.",
+            "flash length",
+        ),
+        NgpCartridgeProblem::Geometry(GeometryError::Inconsistent) => (
+            "This cartridge image does not fit the flash chips it describes.",
+            "flash geometry",
+        ),
+    };
+    Problem::new(summary, detail)
+}
+
+/// What a staged Pocket start needs besides the cartridge bytes.
+#[derive(Clone)]
+pub(super) struct NgpStart {
+    role: Role,
+    bios: Box<[u8]>,
+    store: PathBuf,
+    /// A virgin console profile at this boot, asked for in the settings.
+    factory: bool,
+    fixed_clock: bool,
+    /// Fields of run-ahead the player stored. It is a live option, so it is
+    /// applied after power-on rather than carried in the machine's identity.
+    run_ahead: Option<NonZeroU8>,
+}
+
+/// The run-ahead the player stored for this game, else for every game.
+fn stored_run_ahead(config: &Config, key: &str) -> Option<NonZeroU8> {
+    option(config, key, NGP_RUN_AHEAD_KEY)
+        .and_then(|value| value.parse().ok())
+        .and_then(NonZeroU8::new)
+        .filter(|depth| depth.get() <= 2)
+}
+
+/// The `$91–97` calendar of a local date: BCD year, month, day, hour, minute
+/// and second, then the leap-year counter over the weekday. The console keeps
+/// two digits for the year. A date outside 2000 to 2099 starts at the
+/// BIOS's own fixed calendar.
+pub(crate) fn calendar(
+    year: i32,
+    month: u8,
+    day: u8,
+    hour: u8,
+    minute: u8,
+    second: u8,
+    weekday: u8,
+) -> [u8; 7] {
+    let bcd = |value: u8| ((value / 10) << 4) | (value % 10);
+    let Some(short) = year
+        .checked_sub(2000)
+        .and_then(|years| u8::try_from(years).ok())
+        .filter(|years| *years <= 99)
+    else {
+        return top_runtime::ngp_desktop::FIXED_CALENDAR;
+    };
+    [
+        bcd(short),
+        bcd(month),
+        bcd(day),
+        bcd(hour),
+        bcd(minute),
+        bcd(second),
+        ((short % 4) << 4) | (weekday % 7),
+    ]
+}
+
+/// Sample the host clock once, for a console that starts from host time.
+fn host_rtc() -> io::Result<NgpRtcChoice> {
+    let now = top_platform_sdl::local_clock()?;
+    Ok(NgpRtcChoice::Host {
+        now: now.unix_seconds,
+        calendar: calendar(
+            now.year,
+            now.month,
+            now.day,
+            now.hour,
+            now.minute,
+            now.second,
+            now.weekday,
+        ),
+    })
+}
+
+impl NgpStart {
+    fn rtc(&self) -> io::Result<NgpRtcChoice> {
+        if self.fixed_clock {
+            Ok(NgpRtcChoice::Fixed(
+                top_runtime::ngp_desktop::FIXED_CALENDAR,
+            ))
+        } else {
+            host_rtc()
+        }
+    }
+
+    pub(super) const fn factory(&self) -> bool {
+        self.factory
+    }
+
+    /// The console the game starts on, as the menus name it.
+    pub(super) const fn console(&self) -> &'static str {
+        console(self.role)
+    }
+
+    pub(super) fn spawn(
+        &self,
+        clock: impl Clock + Send + 'static,
+        options: RuntimeOptions,
+        bytes: Vec<u8>,
+    ) -> io::Result<(Runtime, top_runtime::FrameReceiver)> {
+        let start = self.clone();
+        Runtime::spawn_with(clock, None, options, move |_| {
+            let launch = top_runtime::NgpLaunch {
+                model: start.role,
+                bios: start.bios.clone(),
+                cartridge: Some(top_runtime::ngp_cartridge(bytes)),
+                rtc: start.rtc()?,
+                factory: start.factory,
+            };
+            let mut desktop = NgpDesktop::open(&start.store, launch)?;
+            desktop.set_run_ahead(start.run_ahead);
+            Ok(desktop)
+        })
+    }
+}
+
+/// Stage a Pocket cartridge: check it, pick the console and the BIOS.
+pub(super) fn stage(
+    config: &Config,
+    folders: &Folders,
+    source: Source,
+    key: String,
+    bytes: Vec<u8>,
+    resolution: top_content::FamilyResolution,
+) -> Result<Staged, Refusal> {
+    let refuse = |choose_system, problem| Refusal {
+        source: Box::new(source.clone()),
+        key: Some(key.clone()),
+        choose_system,
+        disc_choice: None,
+        problem,
+    };
+    let explicit = matches!(
+        resolution.provenance,
+        top_content::FamilyProvenance::Explicit | top_content::FamilyProvenance::Declaration
+    );
+    let facts = top_runtime::ngp_inspect_cartridge(&bytes, explicit).map_err(|problem| {
+        refuse(
+            matches!(
+                problem,
+                NgpCartridgeProblem::Header(top_runtime::ngp_desktop::HeaderError::Recognition)
+            ),
+            cartridge_problem(problem),
+        )
+    })?;
+    let role = model(config, &key);
+    let bios = load_bios(config, folders, role).map_err(|problem| refuse(false, problem))?;
+    let mut board = system_status(resolution);
+    board.short = match role {
+        Role::Ngp => "NGP",
+        Role::Ngpc => "NGPC",
+    }
+    .into();
+    board.full = format!("Runs on the {}. {}", console(role), board.full);
+    if let Some(reason) = facts.read_only {
+        let _ = write!(board.full, " Saving is off. {reason}");
+    }
+    if !facts.color && role == Role::Ngpc {
+        board
+            .full
+            .push_str(" A monochrome game: the console's BIOS chooses its palette.");
+    }
+    let saves = folders.path(DataFolder::Saves, config);
+    let stem = format!("ngp-{key}");
+    let files = crate::folders::GameFiles {
+        save: ngp_store_dir(&saves),
+        slots: std::array::from_fn(|i| {
+            folders
+                .path(DataFolder::States, config)
+                .join(format!("{stem}.slot{}.state", i + 1))
+        }),
+        notice: None,
+    };
+    // Reserve the shared preferences name after the cartridge checks.
+    folders
+        .game(config, &key, Some(&source.title()))
+        .map_err(|error| refuse(false, load_error::from_start(&error, &source.path)))?;
+    let start = NgpStart {
+        role,
+        bios,
+        store: ngp_store_dir(&saves),
+        factory: option(config, &key, FACTORY_KEY) == Some(FACTORY_RESTORE),
+        fixed_clock: option(config, &key, NGP_RTC_KEY) == Some("fixed"),
+        run_ahead: stored_run_ahead(config, &key),
+    };
+    Ok(Staged {
+        trace: crate::load_trace::Trace::default(),
+        discovery: None,
+        mdplus: None,
+        mdplus_off: None,
+        patch_title: None,
+        source,
+        key,
+        files,
+        board,
+        family: resolution.family,
+        svp_cartridge_boot: false,
+        disc_targets: Vec::new(),
+        launch: Launch::Ngp(Box::new(start)),
+        // The store folder holds the saves, not a per-game file.
+        save_enabled: false,
+        bytes,
+    })
+}
+
+/// A headless Pocket: no store, so no durable profile and no host files
+/// beyond the cartridge and the BIOS the configuration names. The clock is
+/// the BIOS's fixed calendar unless the configuration asks for host time, so a
+/// scripted run repeats.
+///
+/// # Errors
+/// Says why the cartridge, the BIOS or the machine refused the start.
+pub(crate) fn headless(
+    config: &Config,
+    key: &str,
+    image: Vec<u8>,
+    explicit: bool,
+) -> io::Result<NgpDesktop> {
+    top_runtime::ngp_inspect_cartridge(&image, explicit)
+        .map_err(|problem| io::Error::other(cartridge_problem(problem).summary))?;
+    let role = model(config, key);
+    let folder = crate::bios::path(config, crate::bios::FOLDER).unwrap_or(Path::new(""));
+    let bios = load_bios_from(config, folder, role)
+        .map_err(|problem| io::Error::other(problem.summary))?;
+    let rtc = if option(config, key, NGP_RTC_KEY) == Some("host") {
+        host_rtc()?
+    } else {
+        NgpRtcChoice::Fixed(top_runtime::ngp_desktop::FIXED_CALENDAR)
+    };
+    let session = top_session::NgpSession::boot(top_session::NgpBoot {
+        model: role,
+        bios,
+        cartridge: Some(top_runtime::ngp_cartridge(image)),
+        rtc,
+        loaded: None,
+        factory: false,
+        instance: std::num::NonZeroU64::MIN,
+    })
+    .map_err(|error| {
+        io::Error::other(format!("The Neo Geo Pocket refused this start: {error:?}"))
+    })?;
+    let mut desktop = NgpDesktop::new(session, None);
+    desktop.set_run_ahead(stored_run_ahead(config, key));
+    Ok(desktop)
+}
+
+/// Take the one-shot "restore factory profile" choice out of the settings,
+/// after a boot that used it. Returns whether anything changed.
+pub(crate) fn consume_factory(config: &mut Config, key: &str) -> bool {
+    let mut changed = false;
+    for options in config
+        .game_options
+        .get_mut(key)
+        .into_iter()
+        .chain(std::iter::once(&mut config.options))
+    {
+        if options
+            .get(FACTORY_KEY)
+            .is_some_and(|value| value == FACTORY_RESTORE)
+        {
+            options.remove(FACTORY_KEY);
+            changed = true;
+        }
+    }
+    changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auto_is_the_colour_console_and_a_choice_picks_the_mono_one() {
+        let mut config = Config::default();
+        assert_eq!(model(&config, "game"), Role::Ngpc);
+        config.options.insert(NGP_MODEL_KEY.into(), "ngp".into());
+        assert_eq!(model(&config, "game"), Role::Ngp);
+        config
+            .game_options
+            .entry("game".into())
+            .or_default()
+            .insert(NGP_MODEL_KEY.into(), "auto".into());
+        assert_eq!(model(&config, "game"), Role::Ngpc);
+        assert_eq!(model(&config, "other"), Role::Ngp);
+    }
+
+    #[test]
+    fn the_calendar_is_bcd_with_the_leap_counter_over_the_weekday() {
+        // Saturday 2026-12-19 08:05:09: 26 % 4 = 2, weekday 6.
+        assert_eq!(
+            calendar(2026, 12, 19, 8, 5, 9, 6),
+            [0x26, 0x12, 0x19, 0x08, 0x05, 0x09, 0x26]
+        );
+        // A leap year has counter zero. Sunday is weekday zero.
+        assert_eq!(calendar(2024, 2, 29, 23, 59, 59, 0)[6], 0x00);
+        // The console cannot say a year outside 2000 to 2099.
+        assert_eq!(
+            calendar(1999, 1, 1, 0, 0, 0, 5),
+            top_runtime::ngp_desktop::FIXED_CALENDAR
+        );
+        assert_eq!(
+            calendar(2100, 1, 1, 0, 0, 0, 5),
+            top_runtime::ngp_desktop::FIXED_CALENDAR
+        );
+    }
+
+    #[test]
+    fn run_ahead_outside_the_menu_is_ignored() {
+        let mut config = Config::default();
+        assert_eq!(stored_run_ahead(&config, "game"), None);
+        config.options.insert(NGP_RUN_AHEAD_KEY.into(), "1".into());
+        assert_eq!(stored_run_ahead(&config, "game"), NonZeroU8::new(1));
+        config
+            .game_options
+            .entry("game".into())
+            .or_default()
+            .insert(NGP_RUN_AHEAD_KEY.into(), "9".into());
+        assert_eq!(stored_run_ahead(&config, "game"), None);
+    }
+
+    #[test]
+    fn the_factory_choice_is_taken_once_from_either_scope() {
+        let mut config = Config::default();
+        config
+            .options
+            .insert(FACTORY_KEY.into(), FACTORY_RESTORE.into());
+        config
+            .game_options
+            .entry("game".into())
+            .or_default()
+            .insert(FACTORY_KEY.into(), FACTORY_RESTORE.into());
+        assert!(consume_factory(&mut config, "game"));
+        assert!(!config.options.contains_key(FACTORY_KEY));
+        assert!(!config.game_options["game"].contains_key(FACTORY_KEY));
+        assert!(!consume_factory(&mut config, "game"));
+    }
+
+    #[test]
+    fn a_missing_bios_is_explained_with_the_other_console_as_a_way_out() {
+        let diagnostic = firmware::resolve(Role::Ngpc, None, None).unwrap_err();
+        let problem = bios_problem(&diagnostic);
+        assert!(problem.firmware);
+        assert!(problem.summary.contains("Settings → BIOS"));
+        assert!(problem.summary.contains("Neo Geo Pocket in its settings"));
+        let diagnostic = firmware::resolve(Role::Ngp, None, Some(&[1, 2, 3])).unwrap_err();
+        let problem = bios_problem(&diagnostic);
+        assert!(problem.summary.contains("3 bytes"));
+        assert!(problem.summary.contains("65536"));
+    }
+
+    #[test]
+    fn the_bios_rows_say_what_is_missing() {
+        let folder = tempfile::tempdir().unwrap();
+        let rows = bios_rows(&Config::default(), folder.path());
+        assert_eq!(rows[0].key, BIOS_KEY_COLOR);
+        assert_eq!(rows[1].key, BIOS_KEY_MONO);
+        for row in &rows {
+            assert!(row.warning);
+            assert!(row.status.starts_with("Missing · "), "{}", row.status);
+            assert!(row.status.contains("SHA-1"));
+            assert!(!row.overridden);
+        }
+    }
+}

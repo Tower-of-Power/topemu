@@ -21,6 +21,8 @@ pub fn system_mark(system: &str) -> (Color32, &'static str) {
         "Mega LD" => System::MegaLd,
         "Atari 2600" => System::Atari2600,
         "Neo Geo CD" => System::NeoGeoCd,
+        "Neo Geo Pocket" => System::NeoGeoPocket,
+        "Neo Geo Pocket Color" => System::NeoGeoPocketColor,
         "Mega-CD" | "Mega CD" | "Sega CD" => System::MegaCd,
         "32X CD" | "Sega - 32X CD" => System::X32Cd,
         name if name.ends_with("(Sega CD 32X)") || name.ends_with("(Mega-CD 32X)") => System::X32Cd,

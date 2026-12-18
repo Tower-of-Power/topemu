@@ -89,6 +89,9 @@ pub const NGP_MODEL_KEY: &str = "ngp.model";
 pub const NGP_RTC_KEY: &str = "ngp.rtc";
 /// Run-ahead depth in fields. Live.
 pub const NGP_RUN_AHEAD_KEY: &str = "ngp.run_ahead";
+/// An event, not a setting: the frontend presses Power. It fences publication
+/// and presses the switch for a fixed span, as a close does ([`NgpSession::request_close`]).
+pub const NGP_POWER_KEY: &str = "ngp.power";
 
 // The panel is 160 × 152.
 #[allow(clippy::cast_possible_truncation)]
@@ -472,7 +475,7 @@ impl NgpSession {
             bios_sha1: system.ngp_bios_sha1(),
             firmware: NgpFirmwareClass::of(&system),
         };
-        let (option_categories, option_defs) = option_schema();
+        let (option_categories, option_defs) = ngp_option_schema();
         Self {
             states: Box::new(state::States::new(&system)),
             recovery: Box::new(system.slot()),
@@ -1055,6 +1058,7 @@ impl CoreSession for NgpSession {
                 self.set_run_ahead(depth);
                 Ok(())
             }
+            HostEventKind::Option { key, .. } if key == NGP_POWER_KEY => self.request_close(),
             HostEventKind::Reset(ResetKind::Soft) => self.submit_input(at, Input::Reset),
             _ => Err(EventError::Unsupported),
         }
@@ -1217,7 +1221,10 @@ impl MemoryMap for NgpSession {
     }
 }
 
-fn option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
+/// The options of the Pocket session: the board and clock (read at boot) and
+/// run-ahead (live), for the desktop's settings pages and the session itself.
+#[must_use]
+pub fn ngp_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
     let categories = vec![OptionCategory {
         key: "ngp".into(),
         label: "Neo Geo Pocket".into(),

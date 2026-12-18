@@ -204,6 +204,8 @@ fn catalogue_system(family: Option<top_content::Family>, pbc: bool) -> System {
         (Some(Family::Sc3000), false) => System::Sc3000,
         (Some(Family::Atari2600), false) => System::Atari2600,
         (Some(Family::NeoGeoCd), false) => System::NeoGeoCd,
+        (Some(Family::NeoGeoPocket), false) => System::NeoGeoPocket,
+        (Some(Family::NeoGeoPocketColor), false) => System::NeoGeoPocketColor,
         (None, false) => System::Unidentified,
     }
 }

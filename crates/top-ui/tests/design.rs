@@ -328,6 +328,7 @@ const BOARD: BoardReading<'_> = BoardReading {
     source: BoardSource::Header,
     console: None,
     tape: None,
+    pocket: false,
 };
 
 fn running<'a>(slots: &'a [Option<SavedSlot<'a>>; SLOT_COUNT]) -> ShellModel<'a> {
@@ -1990,6 +1991,7 @@ fn mega_ld_library_and_open_tray_gallery() {
         source: BoardSource::Explicit,
         console: None,
         tape: None,
+        pocket: false,
     };
     model.status.board = Some(&board);
     let bar = gallery.settled(model);
@@ -2329,6 +2331,7 @@ const ATARI_BOARD: BoardReading<'_> = BoardReading {
     source: BoardSource::Catalogue,
     console: Some(ConsoleReading::new(false, false, true, true, [true, false])),
     tape: None,
+    pocket: false,
 };
 
 /// A SECAM console: the TV type switch is not wired to anything.
@@ -2338,6 +2341,7 @@ const SECAM_BOARD: BoardReading<'_> = BoardReading {
     source: BoardSource::Catalogue,
     console: Some(ConsoleReading::new(false, false, true, false, [true, true])),
     tape: None,
+    pocket: false,
 };
 
 fn atari<'a>(
@@ -2421,6 +2425,89 @@ fn atari_2600_bar_buttons_send_console_commands() {
     );
 }
 
+const POCKET_BOARD: BoardReading<'_> = BoardReading {
+    short: "NGPC",
+    full: "Runs on the Neo Geo Pocket Color. Identified by the cartridge header.",
+    source: BoardSource::Header,
+    console: None,
+    tape: None,
+    pocket: true,
+};
+
+/// Open the System menu of a running game and return its settled frame.
+fn system_menu(gallery: &mut Gallery, model: ShellModel<'_>, name: &str) -> Vec<(NodeId, bool)> {
+    let bar = gallery.settled(model);
+    gallery.frame(model, [bar.click(Role::Button, "System")], |_, _| {});
+    for _ in 0..10 {
+        gallery.frame(model, [], |_, _| {});
+    }
+    let menu = gallery.see().frame(model, [], |_, _| {});
+    menu.tree
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.label() == Some(name))
+        .map(|(id, node)| (*id, node.is_disabled()))
+        .collect()
+}
+
+#[test]
+fn the_pocket_power_switch_is_in_the_system_menu_of_a_pocket_game_only() {
+    let mut gallery = gallery();
+    let pocket = system_menu(
+        &mut gallery,
+        atari(&EMPTY, &POCKET_BOARD),
+        "Neo Geo Pocket Power",
+    );
+    assert_eq!(pocket.len(), 1, "one Power item");
+    assert!(!pocket[0].1, "it is available while the game runs");
+    // Another game's menu does not offer it.
+    let mut other_gallery = self::gallery();
+    let other = system_menu(
+        &mut other_gallery,
+        atari(&EMPTY, &BOARD),
+        "Neo Geo Pocket Power",
+    );
+    assert!(other.is_empty());
+}
+
+#[test]
+fn the_pocket_power_menu_item_sends_the_power_command() {
+    let mut gallery = gallery();
+    let model = atari(&EMPTY, &POCKET_BOARD);
+    let power = system_menu(&mut gallery, model, "Neo Geo Pocket Power")[0].0;
+    let chosen = gallery.frame(
+        model,
+        [UiEvent::Accessibility(ActionRequest {
+            action: Action::Click,
+            target_node: power,
+            target_tree: TreeId::ROOT,
+            data: None,
+        })],
+        |_, _| {},
+    );
+    assert!(
+        chosen
+            .output
+            .commands
+            .contains(&top_ui::shell::ShellCommand::PocketPower)
+    );
+}
+
+#[test]
+fn the_pocket_rows_are_distinct_library_systems() {
+    use top_ui::game_list::System;
+    let mono = System::NeoGeoPocket.info();
+    let colour = System::NeoGeoPocketColor.info();
+    assert_eq!(mono.short, "Neo Geo Pocket");
+    assert_eq!(colour.short, "Neo Geo Pocket Color");
+    assert_ne!(mono.key, colour.key);
+    assert_ne!(mono.mark, colour.mark);
+    for system in [System::NeoGeoPocket, System::NeoGeoPocketColor] {
+        assert_eq!(System::from_key(system.info().key), Some(system));
+        assert!(System::ROWS.contains(&system));
+    }
+}
+
 const fn deck(playing: bool, selected: u32, cues: u16) -> top_host_api::TapeStatus {
     top_host_api::TapeStatus {
         loads: 3,
@@ -2441,6 +2528,7 @@ const fn supercharger_board(tape: top_host_api::TapeStatus) -> BoardReading<'sta
         source: BoardSource::Catalogue,
         console: Some(ConsoleReading::new(false, false, true, true, [true, false])),
         tape: Some(tape),
+        pocket: false,
     }
 }
 

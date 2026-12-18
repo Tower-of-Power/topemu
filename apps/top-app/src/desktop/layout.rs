@@ -139,6 +139,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 .as_ref()
                 .and_then(|status| status.tape)
                 .filter(|_| game.family == top_content::Family::Atari2600),
+            pocket: game.family.is_pocket(),
         });
         status_model.mars_view = self
             .game
