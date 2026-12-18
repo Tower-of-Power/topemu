@@ -11,7 +11,8 @@
 //!
 //! The settings follow the live-first rule: the console model and the clock
 //! policy apply at the next boot because a boot reads them, everything else
-//! (run-ahead, the shader) applies at once. "Restore factory profile" is a
+//! (run-ahead, LCD ghosting, the LCD grid, the shader) applies at once.
+//! "Restore factory profile" is a
 //! one-shot choice that the next boot consumes.
 use std::{
     fmt::Write as _,
@@ -29,7 +30,10 @@ use top_runtime::{
     Clock, NgpCartridgeProblem, NgpDesktop, Runtime, RuntimeOptions, config::Config,
     ngp_store::ngp_store_dir,
 };
-use top_session::{NGP_MODEL_KEY, NGP_RTC_KEY, NGP_RUN_AHEAD_KEY, NgpRtcChoice};
+use top_session::{
+    NGP_LCD_GHOSTING_KEY, NGP_LCD_GRID_KEY, NGP_MODEL_KEY, NGP_RTC_KEY, NGP_RUN_AHEAD_KEY,
+    NgpRtcChoice,
+};
 use top_ui::settings::{BiosRow, DataFolder};
 
 use super::{Launch, Refusal, Staged, system_status};
@@ -350,6 +354,7 @@ fn cartridge_problem(problem: NgpCartridgeProblem) -> Problem {
 
 /// What a staged Pocket start needs besides the cartridge bytes.
 #[derive(Clone)]
+#[allow(clippy::struct_excessive_bools)] // Independent boot and presentation switches.
 pub(super) struct NgpStart {
     role: Role,
     bios: Box<[u8]>,
@@ -360,6 +365,9 @@ pub(super) struct NgpStart {
     /// Fields of run-ahead the player stored. It is a live option, so it is
     /// applied after power-on rather than carried in the machine's identity.
     run_ahead: Option<NonZeroU8>,
+    /// LCD grid and ghosting, applied after power-on. Off shows the raw panel.
+    lcd_grid: bool,
+    lcd_ghosting: bool,
 }
 
 /// The run-ahead the player stored for this game, else for every game.
@@ -456,6 +464,7 @@ impl NgpStart {
             };
             let mut desktop = NgpDesktop::open(&start.store, launch)?;
             desktop.set_run_ahead(start.run_ahead);
+            desktop.set_lcd(start.lcd_grid, start.lcd_ghosting);
             Ok(desktop)
         })
     }
@@ -529,6 +538,8 @@ pub(super) fn stage(
         factory: option(config, &key, FACTORY_KEY) == Some(FACTORY_RESTORE),
         fixed_clock: option(config, &key, NGP_RTC_KEY) == Some("fixed"),
         run_ahead: stored_run_ahead(config, &key),
+        lcd_grid: stored_on(config, &key, NGP_LCD_GRID_KEY),
+        lcd_ghosting: stored_on(config, &key, NGP_LCD_GHOSTING_KEY),
     };
     Ok(Staged {
         trace: crate::load_trace::Trace::default(),
@@ -588,7 +599,16 @@ pub(crate) fn headless(
     })?;
     let mut desktop = NgpDesktop::new(session, None);
     desktop.set_run_ahead(stored_run_ahead(config, key));
+    desktop.set_lcd(
+        stored_on(config, key, NGP_LCD_GRID_KEY),
+        stored_on(config, key, NGP_LCD_GHOSTING_KEY),
+    );
     Ok(desktop)
+}
+
+/// A stored on/off LCD option. Anything other than `on` stays off.
+fn stored_on(config: &Config, key: &str, name: &str) -> bool {
+    option(config, key, name) == Some("on")
 }
 
 /// Take the one-shot "restore factory profile" choice out of the settings,
@@ -663,6 +683,29 @@ mod tests {
             .or_default()
             .insert(NGP_RUN_AHEAD_KEY.into(), "9".into());
         assert_eq!(stored_run_ahead(&config, "game"), None);
+    }
+
+    #[test]
+    fn lcd_options_are_on_only_when_stored_as_on() {
+        let mut config = Config::default();
+        assert!(!stored_on(&config, "game", NGP_LCD_GRID_KEY));
+        config
+            .options
+            .insert(NGP_LCD_GHOSTING_KEY.into(), "on".into());
+        assert!(stored_on(&config, "game", NGP_LCD_GHOSTING_KEY));
+        config
+            .game_options
+            .entry("game".into())
+            .or_default()
+            .insert(NGP_LCD_GHOSTING_KEY.into(), "off".into());
+        assert!(
+            !stored_on(&config, "game", NGP_LCD_GHOSTING_KEY),
+            "the game's own value wins"
+        );
+        config
+            .options
+            .insert(NGP_LCD_GRID_KEY.into(), "mesh".into());
+        assert!(!stored_on(&config, "game", NGP_LCD_GRID_KEY));
     }
 
     #[test]
