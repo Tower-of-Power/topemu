@@ -3155,6 +3155,16 @@ fn the_pocket_lcd_settings_are_on_the_console_page() {
                 "{scene} shows {label}"
             );
         }
+        if integrity {
+            // Final presentation stays editable. The session, not this page,
+            // shows the raw picture while a claim is held.
+            for name in ["LCD grid", "LCD ghosting"] {
+                assert!(
+                    !state.node(Role::CheckBox, name).1.is_disabled(),
+                    "{name} stays available in integrity mode"
+                );
+            }
+        }
         state.dump(scene);
     }
 }

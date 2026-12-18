@@ -782,7 +782,7 @@ impl NgpSession {
         Ok(())
     }
 
-    pub fn leave_integrity_claim(&mut self) {
+    pub const fn leave_integrity_claim(&mut self) {
         self.claim = None;
         self.display.invalidate();
     }

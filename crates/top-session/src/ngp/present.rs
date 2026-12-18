@@ -49,6 +49,9 @@ impl Display {
         }
     }
 
+    /// Forget the blend only. `const` so leaving a claim can stay `const`.
+    /// [`Self::clear`] also drops the stored pixels, which a `Vec` cannot do
+    /// in a const function.
     pub(super) const fn invalidate(&mut self) {
         self.valid = false;
     }
@@ -56,7 +59,7 @@ impl Display {
     /// Drop the shown frame and its history. A restore cannot blend across
     /// the timeline it left.
     pub(super) fn clear(&mut self) {
-        self.valid = false;
+        self.invalidate();
         self.history.clear();
         self.info = None;
     }
@@ -100,7 +103,10 @@ impl Display {
             self.history.clear();
             self.valid = false;
         }
-        if grid && raw.len() == PIXELS {
+        // The grid's size is the cell geometry whenever it is on, including
+        // a short buffer. `av_info` advertises that same size, so the two
+        // cannot disagree.
+        if grid {
             expand(&shown, &mut self.pixels);
             self.width = WIDTH * CELL;
             self.height = HEIGHT * CELL;
@@ -138,7 +144,7 @@ fn expand(src: &[[u8; 4]], dst: &mut Vec<u8>) {
     let columns = WIDTH as usize;
     for y in 0..HEIGHT as usize {
         for x in 0..columns {
-            let color = src[y * columns + x];
+            let color = src.get(y * columns + x).copied().unwrap_or([0; 4]);
             let seam = color.map(|lane| lane / SEAM);
             put(dst, width, x * 2, y * 2, color);
             put(dst, width, x * 2 + 1, y * 2, seam);
@@ -217,5 +223,14 @@ mod tests {
         assert!(!display.history_valid());
         assert_eq!((display.width, display.height), (160, 152));
         assert_eq!(display.frame().unwrap().aspect, ASPECT);
+    }
+
+    #[test]
+    fn a_short_grid_source_keeps_the_cell_size() {
+        let mut display = Display::new();
+        display.compose(&[[9, 0, 0, 0]], info(true), false, true);
+        assert_eq!((display.width, display.height), (320, 304));
+        assert_eq!(at(&display.pixels, 320, 0, 0), [9, 0, 0, 0]);
+        assert_eq!(at(&display.pixels, 320, 2, 0), [0, 0, 0, 0]);
     }
 }
