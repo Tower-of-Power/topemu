@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: MPL-2.0
+# Neo Geo cartridge catalogue, layer 2 review decisions (F-NG-CONTENT, #889).
+# Hand-written. tools/neogeo_catalogue.py applies these to the drafted recipes.
+# One decision per line, whitespace separated:
+#   support <set> <runnable|listed-only|refused> <reviewer> <YYYY-MM-DD>
+#   alias <alias> <set>            extra name that selects the recipe of <set>
+#   board <set> <token>            board profile (default: standard)
+#   cartram <set> <bytes>          cartridge RAM size (default 0)
+#   ngh <set> <number>             NGH id the .neo header carries for this cartridge
+#   norm <set> <P|S|M1|VA|VB|C> <sha256>   pinned hash of the normalized region
+#   transform <set> <token>        static transform the recipe needs (S-NG-PROT)
+#   device <set> <token>           running device the recipe needs (S-NG-PROT)
+#   alias_of <set> <other set>     same cartridge identity as <other set> (quirk 7)
+# A set with no `support` line stays listed-only: known, not supported (quirk 9).
+# Support rises only through I-NG-QUAL, one line at a time.

@@ -570,8 +570,9 @@ fn finish(
     };
     // Power on once now, so that a configuration the machine refuses is
     // reported before the running game is touched.
-    power_on(settings, &bytes, cassette.as_ref(), None)
-        .map_err(|error| refuse(power_on_problem(&error)))?;
+    let layout = power_on(settings, &bytes, cassette.as_ref(), None)
+        .map_err(|error| refuse(power_on_problem(&error)))?
+        .image_layout();
     let stem = format!("a26-{key}");
     let files = crate::folders::GameFiles {
         save: folders
@@ -593,7 +594,7 @@ fn finish(
     let save_enabled = cassette.is_none();
     // Names and source lines come from files beside a cartridge image, not a tape.
     let symbols = if cassette.is_none() {
-        Sidecars::discover(&source.path)
+        Sidecars::discover(&source.path, layout)
     } else {
         Sidecars::default()
     };

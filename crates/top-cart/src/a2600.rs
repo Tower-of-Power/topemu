@@ -243,7 +243,7 @@ pub(crate) fn arm_elf_header(head: &[u8]) -> bool {
 
 /// R-CART §16 size evidence can prompt a family choice. The inclusive
 /// 10,240–10,496 byte range is the DPC range in
-/// `crates/top-core/src/a2600/cart/mod.rs` §16.
+/// `crates/top-a2600/src/cart/mod.rs` §16.
 pub(crate) fn candidate_size(len: u64) -> bool {
     matches!(
         len,

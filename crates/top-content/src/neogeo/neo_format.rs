@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The `.neo` cartridge container: header, region order and its limits (S-NG-CART, part 3).
 //!
-//! This is a specification module. It holds no code yet. I-NG-NEO1 (import) and
-//! F-NG-NEO (export) implement it. `.neo` is a container made by third-party
-//! tools and read by several emulators. It is not our prepared-image format
-//! (`prepared.rs`). Region meaning is in [`super::layout`].
+//! This module is the specification and the reader ([`NeoFile::parse`], F-NG-CONTENT,
+//! #889). Export (F-NG-NEO) is a later cut. `.neo` is a container made by
+//! third-party tools and read by several emulators. It is not our
+//! prepared-image format (`prepared.rs`). Region meaning is in
+//! [`super::layout`]. Identification against the recipes is in
+//! [`super::import`] (`Importer::import_neo`).
 //!
 //! # Used in
 //!
@@ -103,7 +105,8 @@
 //! 7. **Metadata.** Name, manufacturer, year, genre and screenshot are display
 //!    data. They never feed identity. The text encoding of name and manufacturer
 //!    is not defined in the loader (U-2425). The reader treats the bytes as
-//!    ASCII and replaces any byte above `$7F` with `?` for display.
+//!    ASCII and replaces any byte above `$7F` and any control byte with `?` for
+//!    display, so a file cannot put an escape sequence in a title.
 //! 8. **Export rule.** Export is allowed only for a recipe whose behaviour a
 //!    plain `.neo` reproduces: no running device, V-B absent or non-empty, P
 //!    larger than zero, and every region fully determined by the stored bytes.
@@ -135,3 +138,237 @@
 //! the loader above. The header fields at offset 94 and beyond were not read
 //! (the loader ignores them). The public documentation of the format by its
 //! authors was not re-read for this spec.
+
+use std::fmt;
+
+/// Bytes before the first region.
+pub const HEADER_BYTES: usize = 4096;
+/// The four bytes at offset 0.
+pub const MAGIC: [u8; 4] = *b"NEO\x01";
+
+/// Why a `.neo` file could not be read.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum NeoError {
+    /// The file is shorter than the header.
+    Truncated,
+    /// The file does not start with the `.neo` magic.
+    BadMagic,
+    /// `4096 + sum of the region sizes` differs from the file length (quirk 5).
+    SizeMismatch {
+        /// The length the header implies.
+        expected: u64,
+        /// The length of the file.
+        actual: u64,
+    },
+    /// The 68000 program has an odd length, so it is not whole 16-bit words.
+    OddProgram,
+}
+
+impl fmt::Display for NeoError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Truncated => f.write_str(".neo file is shorter than its 4096-byte header"),
+            Self::BadMagic => f.write_str("not a .neo file"),
+            Self::SizeMismatch { expected, actual } => write!(
+                f,
+                ".neo file has {actual} bytes but its header describes {expected}"
+            ),
+            Self::OddProgram => f.write_str(".neo program region is not whole 16-bit words"),
+        }
+    }
+}
+
+impl std::error::Error for NeoError {}
+
+/// A `.neo` file with its regions in normalized form ([`super::layout`]).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NeoFile {
+    /// The NGH game number.
+    pub ngh: u32,
+    /// Release year as the header gives it.
+    pub year: u32,
+    /// Genre code.
+    pub genre: u32,
+    /// Screenshot index.
+    pub screenshot: u32,
+    /// Display name, printable ASCII (quirk 7).
+    pub name: String,
+    /// Display manufacturer, printable ASCII (quirk 7).
+    pub manufacturer: String,
+    /// P as big-endian 16-bit words (the stored order is swapped back, quirk 1).
+    pub p: Vec<u8>,
+    /// S.
+    pub s: Vec<u8>,
+    /// M1, stored once.
+    pub m1: Vec<u8>,
+    /// V1: ADPCM-A, or the single shared V.
+    pub va: Vec<u8>,
+    /// V2: ADPCM-B, absent when its size is zero (quirk 4).
+    pub vb: Option<Vec<u8>>,
+    /// C in cartridge byte order.
+    pub c: Vec<u8>,
+}
+
+fn le32(bytes: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+}
+
+fn display_text(field: &[u8]) -> String {
+    field
+        .iter()
+        .take_while(|&&b| b != 0)
+        .map(|&b| {
+            if (0x20..0x7f).contains(&b) {
+                char::from(b)
+            } else {
+                '?'
+            }
+        })
+        .collect()
+}
+
+impl NeoFile {
+    /// Read a whole `.neo` file held in memory. The caller bounds the input.
+    ///
+    /// # Errors
+    /// [`NeoError::Truncated`], [`NeoError::BadMagic`], [`NeoError::SizeMismatch`]
+    /// or [`NeoError::OddProgram`].
+    pub fn parse(bytes: &[u8]) -> Result<Self, NeoError> {
+        if bytes.len() < HEADER_BYTES {
+            return Err(NeoError::Truncated);
+        }
+        if bytes[..4] != MAGIC {
+            return Err(NeoError::BadMagic);
+        }
+        let sizes: Vec<u64> = (0..6).map(|i| u64::from(le32(bytes, 4 + 4 * i))).collect();
+        let expected = sizes
+            .iter()
+            .fold(HEADER_BYTES as u64, |total, size| total + size);
+        let actual = bytes.len() as u64;
+        if expected != actual {
+            return Err(NeoError::SizeMismatch { expected, actual });
+        }
+        // The sum equals the file length, so every size fits `usize` and every slice is in range.
+        let mut at = HEADER_BYTES;
+        let mut take = |size: u64| {
+            let len = usize::try_from(size).unwrap_or(0);
+            let part = bytes[at..at + len].to_vec();
+            at += len;
+            part
+        };
+        let mut p = take(sizes[0]);
+        let s = take(sizes[1]);
+        let m1 = take(sizes[2]);
+        let va = take(sizes[3]);
+        let vb = take(sizes[4]);
+        let c = take(sizes[5]);
+        if p.len() % 2 != 0 {
+            return Err(NeoError::OddProgram);
+        }
+        for word in p.as_chunks_mut::<2>().0 {
+            word.swap(0, 1);
+        }
+        Ok(Self {
+            ngh: le32(bytes, 40),
+            year: le32(bytes, 28),
+            genre: le32(bytes, 32),
+            screenshot: le32(bytes, 36),
+            name: display_text(&bytes[44..77]),
+            manufacturer: display_text(&bytes[77..94]),
+            p,
+            s,
+            m1,
+            va,
+            vb: (sizes[4] != 0).then_some(vb),
+            c,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn file(p: &[u8], s: &[u8], m1: &[u8], v1: &[u8], v2: &[u8], c: &[u8]) -> Vec<u8> {
+        let mut out = vec![0_u8; HEADER_BYTES];
+        out[..4].copy_from_slice(&MAGIC);
+        for (i, part) in [p, s, m1, v1, v2, c].iter().enumerate() {
+            out[4 + 4 * i..8 + 4 * i]
+                .copy_from_slice(&u32::try_from(part.len()).unwrap().to_le_bytes());
+        }
+        out[28..32].copy_from_slice(&1994_u32.to_le_bytes());
+        out[40..44].copy_from_slice(&0x242_u32.to_le_bytes());
+        out[44..49].copy_from_slice(b"Title");
+        out[77..79].copy_from_slice(b"\x1bX");
+        for part in [p, s, m1, v1, v2, c] {
+            out.extend_from_slice(part);
+        }
+        out
+    }
+
+    #[test]
+    fn regions_are_read_in_order_and_p_is_swapped_back() {
+        let bytes = file(&[1, 2, 3, 4], &[5; 32], &[6; 3], &[7; 5], &[], &[8; 128]);
+        let neo = NeoFile::parse(&bytes).unwrap();
+        assert_eq!(neo.p, [2, 1, 4, 3]);
+        assert_eq!(neo.s, [5; 32]);
+        assert_eq!(neo.m1, [6; 3]);
+        assert_eq!(neo.va, [7; 5]);
+        assert_eq!(neo.vb, None);
+        assert_eq!(neo.c.len(), 128);
+        assert_eq!((neo.ngh, neo.year), (0x242, 1994));
+        assert_eq!(neo.name, "Title");
+        assert_eq!(neo.manufacturer, "?X");
+    }
+
+    #[test]
+    fn a_nonzero_v2_is_a_separate_adpcm_b_region() {
+        let bytes = file(&[0; 2], &[0; 32], &[0], &[1], &[9, 9], &[0; 128]);
+        assert_eq!(NeoFile::parse(&bytes).unwrap().vb, Some(vec![9, 9]));
+    }
+
+    #[test]
+    fn the_length_must_match_the_header_exactly() {
+        let mut bytes = file(&[0; 2], &[0; 32], &[0], &[1], &[], &[0; 128]);
+        let expected = bytes.len() as u64;
+        bytes.push(0);
+        assert_eq!(
+            NeoFile::parse(&bytes),
+            Err(NeoError::SizeMismatch {
+                expected,
+                actual: expected + 1
+            })
+        );
+        bytes.truncate(bytes.len() - 2);
+        assert_eq!(
+            NeoFile::parse(&bytes),
+            Err(NeoError::SizeMismatch {
+                expected,
+                actual: expected - 1
+            })
+        );
+    }
+
+    #[test]
+    fn short_and_foreign_files_are_refused() {
+        assert_eq!(NeoFile::parse(&[0; 10]), Err(NeoError::Truncated));
+        let mut bytes = file(&[0; 2], &[0; 32], &[0], &[1], &[], &[0; 128]);
+        bytes[0] = b'X';
+        assert_eq!(NeoFile::parse(&bytes), Err(NeoError::BadMagic));
+        let odd = file(&[1, 2, 3], &[0; 32], &[0], &[1], &[], &[0; 128]);
+        assert_eq!(NeoFile::parse(&odd), Err(NeoError::OddProgram));
+    }
+
+    #[test]
+    fn huge_declared_sizes_cannot_overflow_the_check() {
+        let mut bytes = vec![0_u8; HEADER_BYTES];
+        bytes[..4].copy_from_slice(&MAGIC);
+        for i in 0..6 {
+            bytes[4 + 4 * i..8 + 4 * i].copy_from_slice(&u32::MAX.to_le_bytes());
+        }
+        assert!(matches!(
+            NeoFile::parse(&bytes),
+            Err(NeoError::SizeMismatch { .. })
+        ));
+    }
+}

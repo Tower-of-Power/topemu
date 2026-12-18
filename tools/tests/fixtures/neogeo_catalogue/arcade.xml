@@ -1,0 +1,54 @@
+<?xml version="1.0"?>
+<!DOCTYPE mame [
+<!ELEMENT mame (machine+)>
+]>
+<mame build="0.0 (synthetic)" debug="no" mameconfig="10">
+	<machine name="neogeo" sourcefile="snk/neogeo.cpp" isbios="yes">
+		<description>Synthetic Neo Board</description>
+		<year>1990</year>
+		<manufacturer>Synthetic Works</manufacturer>
+		<biosset name="euro" description="SENTINEL-BIOSSET"/>
+		<rom name="sp-test.sp1" bios="euro" size="131072" crc="917bd7f2" sha1="dafde0988e95fd6d9f367f9cbb227c04c28c05fa" region="mainbios" offset="0"/>
+		<rom name="sm-test.sm1" size="131072" crc="bc47b1b6" sha1="66790d9a3dfcff86c1fe45f8ef2793d30890e6fd" region="audiobios" offset="0"/>
+		<driver status="good" emulation="good" SENTINEL-DRIVER="1"/>
+	</machine>
+	<machine name="zeta" sourcefile="snk/neogeo.cpp" romof="neogeo">
+		<description>Zeta Test Set (synthetic)</description>
+		<year>1991</year>
+		<manufacturer>Synthetic Works</manufacturer>
+		<biosset name="euro" description="SENTINEL-BIOSSET"/>
+		<rom name="sp-test.sp1" merge="sp-test.sp1" bios="euro" size="131072" crc="917bd7f2" sha1="dafde0988e95fd6d9f367f9cbb227c04c28c05fa" region="mainbios" offset="0"/>
+		<rom name="sm-test.sm1" merge="sm-test.sm1" size="131072" crc="bc47b1b6" sha1="66790d9a3dfcff86c1fe45f8ef2793d30890e6fd" region="audiobios" offset="0"/>
+		<rom name="z-p1.p1" size="524288" crc="93312bde" sha1="888e1bf8993284139e0c32e3f1714cdd23336782" region="cslot1:maincpu" offset="0"/>
+		<rom name="z-p2.p2" size="524288" crc="188dd58a" sha1="6da198d8836a5b03b724579d5e820a5c6dcd87d6" region="cslot1:maincpu" offset="80000"/>
+		<rom name="z-s1.s1" size="131072" crc="ffbc02cd" sha1="882f0aaf50cd4cb7ba89bdddb49564a0711ea3e0" region="cslot1:fixed" offset="0"/>
+		<rom name="z-v1.v1" size="2097152" crc="4a2b79f8" sha1="17ace962f45273ab3078a3ab3dd21a681f85d2ec" region="cslot1:ymsnd:adpcma" offset="0"/>
+		<rom name="z-v3.v3" size="1048576" crc="0e2cd05f" sha1="78200341236a5f18c030feedfbba183bddae35e7" region="cslot1:ymsnd:adpcmb" offset="0"/>
+		<rom name="z-c1.c1" size="2097152" crc="d59e871e" sha1="174860f174484d3e6fca25158ff7b6e65fbf13dc" region="cslot1:sprites" offset="0"/>
+		<dipswitch name="SENTINEL-DIP" tag="DSW"/>
+		<driver status="preliminary" emulation="good" SENTINEL-DRIVER="1"/>
+	</machine>
+	<machine name="zetab" sourcefile="snk/neogeo.cpp" cloneof="zeta" romof="zeta">
+		<description>Zeta Test Set (bootleg, synthetic)</description>
+		<year>1992</year>
+		<manufacturer>Bootleg Works</manufacturer>
+		<rom name="z-p1.p1" merge="z-p1.p1" size="524288" crc="93312bde" sha1="888e1bf8993284139e0c32e3f1714cdd23336782" region="cslot1:maincpu" offset="0"/>
+		<rom name="zb-p1.p1" size="524288" crc="02de7438" sha1="d1de01f562902c1d5760530168ad033e42ca462c" region="cslot1:maincpu" offset="80000"/>
+		<rom name="zb-nodump.bin" status="nodump" size="131072" crc="f888e0a5" sha1="b0cdc66a984ccf64520a021fb2dad6e90f10fbd2" region="cslot1:fixed" offset="0"/>
+	</machine>
+	<machine name="noisepcb" sourcefile="snk/neopcb.cpp">
+		<description>Noise PCB (synthetic)</description>
+		<year>2003</year>
+		<manufacturer>Pcb Works</manufacturer>
+		<rom name="pcb-bios.bin" size="131072" crc="eebed489" sha1="c0a6df3cb6b3113b6a2a5d6adb40746ec1d0a17e" region="mainbios" offset="0"/>
+		<rom name="pcb-p1.p1" status="baddump" size="1048576" crc="12a2562a" sha1="d00ddf4d93b0f5548c8a05b197751969cbbb0c98" region="maincpu" offset="0"/>
+	</machine>
+	<machine name="otherboard" sourcefile="sega/other.cpp">
+		<description>Not a Neo Geo board (synthetic)</description>
+		<rom name="other.bin" size="1024" crc="3b30b187" sha1="2714ab7e504e354ba3ab1561390183dd390aa456" region="maincpu" offset="0"/>
+	</machine>
+	<machine name="somedevice" sourcefile="snk/neogeo.cpp" isdevice="yes">
+		<description>A device (synthetic)</description>
+		<rom name="device.bin" size="1024" crc="935a478d" sha1="00bd02b99b79c38c689a0f22698bf61029c3620b" region="maincpu" offset="0"/>
+	</machine>
+</mame>
