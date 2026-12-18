@@ -169,9 +169,11 @@ instead of reaching it, and entering a claim drops the GDB-owned rules.
   machinery). Unlike the Mega Drive's work-RAM restriction, any 24-bit range
   of the map is accepted, because a watch is a rule on the bus and not a
   storage mirror.
-- **Mutation.** `M`, `X`, `P` and `G` are `GdbWrite` entries in the
-  family's mutation transcript. Only program RAM takes a write. A register
-  poke needs an instruction boundary, so one at the reset cut answers `E14`.
+- **Mutation.** `M` and `X` are `GdbWrite` entries and `P`/`G` register
+  pokes are `RegisterPoke` entries in the family's mutation transcript. Only
+  program RAM takes a write; a write to any other 68000 address (a port,
+  ROM, a device window) answers `E30`, not `E14`. A register poke needs an
+  instruction boundary, so one at the reset cut answers `E14`.
 - **Not served.** The Z80 sound CPU is not exposed; the stub is one thread.
   The cartridge board (`System<NeoGeo>`) plugs in by filling
   `NeoBoard::MAIN_MAP` and implementing `GdbTarget` for its session.

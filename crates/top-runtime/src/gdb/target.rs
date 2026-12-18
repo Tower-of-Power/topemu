@@ -22,7 +22,7 @@
 //! **Cartridge extension point.** The cartridge board (`System<NeoGeo>`)
 //! plugs in by filling `NeoBoard::MAIN_MAP` in `top-session` and by
 //! implementing [`GdbTarget`] for its session with the same one-line delegation
-//! the Neo Geo CD uses. No cartridge type is named here.
+//! the Neo Geo CD uses. No code here names a cartridge type.
 //!
 //! # Known unknowns
 //!
