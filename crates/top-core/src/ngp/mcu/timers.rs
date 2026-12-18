@@ -409,3 +409,38 @@ impl Timers {
         }
     }
 }
+
+impl Timers {
+    /// A read-only copy for the debugger's viewers.
+    pub(super) fn view(&self) -> super::view::TimersView {
+        let pair = |p: &Pair| super::view::PairView {
+            mode: p.mode,
+            count: p.count,
+            compare: p.compare,
+            buffer: p.buffer,
+            suspended: p.suspended,
+            ff: p.ff,
+        };
+        let wide = |w: &Wide| super::view::WideView {
+            mode: w.mode,
+            control: w.control,
+            count: w.count,
+            compare: w.compare,
+            buffer: w.buffer,
+            capture: w.capture,
+            output: w.output,
+            ff5: w.ff5,
+        };
+        super::view::TimersView {
+            run: self.run,
+            phase: self.phase,
+            pairs: [pair(&self.pair[0]), pair(&self.pair[1])],
+            wide: [wide(&self.wide[0]), wide(&self.wide[1])],
+            control: self.control,
+            trdc: self.trdc,
+            t45cr: self.t45cr,
+            inputs: self.inputs,
+            z80_irq: self.z80_irq,
+        }
+    }
+}

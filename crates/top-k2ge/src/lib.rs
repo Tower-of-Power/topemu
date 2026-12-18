@@ -357,5 +357,5 @@ mod render;
 
 pub use chip::{
     APERTURE, CLOCK_TICKS, DRAW_CLOCKS, DRAW_TICKS, HEIGHT, Kge, Kind, LINE_CLOCKS, LINE_TICKS,
-    WIDTH, Write, register_defaults, rgb8,
+    RasterView, WIDTH, Write, register_defaults, rgb8,
 };

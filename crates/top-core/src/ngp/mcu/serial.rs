@@ -132,3 +132,17 @@ impl Serial {
         self.start();
     }
 }
+
+impl Serial {
+    /// A read-only copy for the debugger's viewers.
+    pub(super) fn view(self) -> super::view::SerialView {
+        super::view::SerialView {
+            control: self.control,
+            mode: self.mode,
+            baud: self.baud,
+            queued: self.queued,
+            remaining: self.remaining,
+            stop: self.stop,
+        }
+    }
+}

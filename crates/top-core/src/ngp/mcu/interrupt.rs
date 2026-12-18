@@ -181,3 +181,24 @@ impl Interrupts {
         offer.vector
     }
 }
+
+impl Interrupts {
+    /// A read-only copy for the debugger's viewers.
+    pub(super) fn view(&self) -> super::view::IrqView {
+        let mut levels = [7; 24];
+        levels[..22].copy_from_slice(&self.priority);
+        let pending = self
+            .pending
+            .iter()
+            .enumerate()
+            .filter(|(_, id)| **id != 0)
+            .fold(0, |bits, (i, _)| bits | 1 << i);
+        super::view::IrqView {
+            pending,
+            levels,
+            iimc: self.iimc,
+            dma_vectors: self.selectors,
+            pins: self.pins,
+        }
+    }
+}

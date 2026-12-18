@@ -638,6 +638,57 @@ fn all(chip: Chip) -> u64 {
     (1_u64 << chip.density.blocks()) - 1
 }
 
+/// Where a chip stands in its command sequence, for observation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CommandPhase {
+    /// Array mode: reads return the array (or autoselect, see [`ChipView::autoselect`]).
+    Array,
+    /// The first unlock cycle was seen.
+    Unlocked1,
+    /// Both unlock cycles were seen. A command byte is next.
+    Unlocked2,
+    /// The next write programs one byte.
+    Program,
+    /// An erase or protect setup command was seen.
+    EraseSetup,
+    /// The first unlock cycle of the erase sequence was seen.
+    EraseUnlocked1,
+    /// Both erase unlock cycles were seen. The erase or protect confirmation is next.
+    EraseConfirm,
+}
+
+/// The timed operation a chip is busy with.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Busy {
+    Idle,
+    /// Programming the byte at the chip-relative offset with the data the host wrote.
+    Program {
+        offset: u32,
+        data: u8,
+    },
+    /// Erasing one block.
+    Erase {
+        block: u8,
+    },
+}
+
+/// A read-only copy of one chip's command state ([`Flash::chip_view`]).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ChipView {
+    pub phase: CommandPhase,
+    /// Reads at the autoselect addresses return the chip IDs.
+    pub autoselect: bool,
+    /// An erase finished and the next read returns `$FF`.
+    pub acknowledge: bool,
+    pub busy: Busy,
+    /// The tick the timed operation completes at. `None` when idle or stalled.
+    pub deadline: Option<u64>,
+    /// A program that needs an erase first never completes (spec §5).
+    pub stalled: bool,
+    /// Protected blocks, one bit per block.
+    pub locks: u64,
+}
+
 /// Both selects of a cartridge. A missing chip stays all zero.
 #[derive(Clone, Copy, Default, Pod)]
 pub struct Flash {
@@ -697,6 +748,42 @@ impl Flash {
             .filter(|c| c.op != 0 && c.deadline != STALLED)
             .map(|c| c.deadline)
             .min()
+    }
+
+    /// A read-only copy of the command state of `select`, or `None` for a missing chip.
+    #[must_use]
+    pub fn chip_view(&self, profile: &Profile, select: usize) -> Option<ChipView> {
+        profile.chip(select)?;
+        let c = self.chips.as_slice().get(select)?;
+        let phase = match c.phase {
+            UNLOCKED_1 => CommandPhase::Unlocked1,
+            UNLOCKED_2 => CommandPhase::Unlocked2,
+            PROGRAM => CommandPhase::Program,
+            SETUP => CommandPhase::EraseSetup,
+            SETUP_1 => CommandPhase::EraseUnlocked1,
+            CONFIRM => CommandPhase::EraseConfirm,
+            _ => CommandPhase::Array,
+        };
+        let busy = match c.op {
+            OP_PROGRAM => Busy::Program {
+                offset: c.target,
+                data: c.data,
+            },
+            OP_ERASE => Busy::Erase {
+                block: u8::try_from(c.target).unwrap_or(u8::MAX),
+            },
+            _ => Busy::Idle,
+        };
+        let stalled = c.op != 0 && c.deadline == STALLED;
+        Some(ChipView {
+            phase,
+            autoselect: c.flags & AUTOSELECT != 0,
+            acknowledge: c.flags & ACK != 0,
+            busy,
+            deadline: (c.op != 0 && !stalled).then_some(c.deadline),
+            stalled,
+            locks: c.locks,
+        })
     }
 
     /// Whether any chip is busy.
