@@ -434,6 +434,10 @@ impl RuntimeSession for NgpDesktop {
         self.session.set_cheats(patches)
     }
 
+    fn set_profiling(&mut self, hooks: Option<crate::performance::Callbacks>) {
+        self.session.set_profiling(hooks);
+    }
+
     fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), top_host_api::DebugError> {
         if enabled {
             self.session.enter_integrity_claim(IntegrityClaim::Hardcore)

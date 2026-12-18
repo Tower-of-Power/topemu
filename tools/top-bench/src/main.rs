@@ -15,8 +15,9 @@ use top_session::DebugSession;
 
 #[path = "../../../crates/top-core/tests/support/mod.rs"]
 mod fixture;
+mod ngp;
 
-const USAGE: &str = "top-bench [idle|dual|SHA1] [--warmup FIELDS] [--fields FIELDS] [--json FILE] [--compare BASELINE] [--threshold PERCENT] [--wall-only] [--exhaustive]";
+const USAGE: &str = "top-bench [idle|dual|ngp|ngpc|SHA1] [--warmup FIELDS] [--fields FIELDS] [--json FILE] [--compare BASELINE] [--threshold PERCENT] [--wall-only] [--exhaustive]";
 struct Options {
     workload: String,
     warmup: u32,
@@ -269,17 +270,14 @@ fn stage_table(
     sample: &performance::Measurement,
     fields: u32,
     per_second: impl Fn(u64) -> u64,
+    stages_shown: impl IntoIterator<Item = Stage>,
 ) -> BTreeMap<String, Row> {
     let mut stages = BTreeMap::new();
     println!(
         "{:<24} {:>18} {:>13} {:>10}",
         "Stage", "host instr/emu s", "work/window", "ms/field"
     );
-    for stage in Stage::ALL {
-        // These are 32X-only sampled stages, absent from this MD row.
-        if matches!(stage, Stage::XPrefix | Stage::XScan) {
-            continue;
-        }
+    for stage in stages_shown {
         let i = stage as usize;
         let rate = sample.instructions.map(|n| per_second(n[i]));
         let ms = sample.wall[i].as_secs_f64() * 1000. / f64::from(fields);
@@ -304,12 +302,34 @@ fn stage_table(
     stages
 }
 
+/// The 32X-only sampled stages and the Pocket stages are absent from an MD row.
+fn md_row(stage: Stage) -> bool {
+    !matches!(
+        stage,
+        Stage::XPrefix
+            | Stage::XScan
+            | Stage::Tlcs900
+            | Stage::NgpMcu
+            | Stage::K2geRender
+            | Stage::T6w28
+            | Stage::NgpMix
+    )
+}
+
 fn run() -> Result<(), String> {
     let opts = Options::parse()?;
     #[cfg(target_os = "linux")]
     let cpu = pin()?;
     #[cfg(not(target_os = "linux"))]
     let cpu = None;
+    if ngp::is_workload(&opts.workload) {
+        ngp::run(&opts, cpu)
+    } else {
+        run_md(&opts, cpu)
+    }
+}
+
+fn run_md(opts: &Options, cpu: Option<usize>) -> Result<(), String> {
     let (mut session, sha1, firmware_sha1) = load(&opts.workload)?;
     run_fields(&mut session, opts.warmup)?;
     let saved = session
@@ -376,7 +396,12 @@ fn run() -> Result<(), String> {
         plain_instructions_per_second.map_or_else(|| "unavailable".into(), |n| n.to_string())
     );
     println!("Profiled Play (wall hooks)  {profiled_ms_per_field:.3} ms/field");
-    let stages = stage_table(&sample, opts.fields, per_second);
+    let stages = stage_table(
+        &sample,
+        opts.fields,
+        per_second,
+        Stage::ALL.into_iter().filter(|&stage| md_row(stage)),
+    );
     let report = Report {
         version: 1,
         target: format!("{}-{}", env::consts::ARCH, env::consts::OS),
@@ -399,7 +424,7 @@ fn run() -> Result<(), String> {
         "{} fields after {} warm-up · H{} · {} resolved pixels · SHA-1 {}",
         report.fields, report.warmup, report.vdp_columns, report.width, report.sha1
     );
-    save_and_compare(&report, &opts)
+    save_and_compare(&report, opts)
 }
 
 fn save_and_compare(report: &Report, opts: &Options) -> Result<(), String> {

@@ -498,6 +498,19 @@ impl System<Ngcd> {
         }
     }
 
+    /// How many sprites are vertically eligible on each displayed line, counted
+    /// on the sprite list at this cut and with no limit (T-NEO-DBG7). Read only.
+    #[must_use]
+    pub fn ngcd_debug_sprite_lines(&self) -> [u16; top_lspc::HEIGHT] {
+        self.machine.sys.memory.video.eligible_sprites_per_line()
+    }
+
+    /// Ticks of one 68000 clock on the NGCD grid, for the guest-fault detectors.
+    #[must_use]
+    pub const fn ngcd_main_cycle_ticks() -> u64 {
+        2 * top_time::NgcdTimebase::MASTER
+    }
+
     /// One byte of the 68000 map with no side effect, or `None` for a port.
     #[must_use]
     pub fn ngcd_debug_main_byte(&self, address: u32) -> Option<u8> {
