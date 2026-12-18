@@ -202,7 +202,7 @@
 //!    Darksoft pack into a fully decrypted `.neo`. About twenty rows of the
 //!    configuration file carry a chip flag (the three decryption families and
 //!    the arithmetic and bank devices), which configures that core's own
-//!    hardware. Confidence `medium`, `single-source (MiSTer README)`.
+//!    hardware. Confidence `medium`, `single-source`.
 //! 3. **The configuration file is not content.** Each row has a set name
 //!    (sixty-odd rows add comma-separated alternates, which are other folder
 //!    names), display text and loader hints (SDRAM class, wait states, a V-B
@@ -222,11 +222,12 @@
 //! - **Titles without decryption.** The pack's members are expected to be the
 //!   MAME members byte for byte (the file names mirror MAME's). The importer
 //!   already ignores names (layout quirk 12) and reads a flat folder
-//!   ([`super::DirStore`]) or a zip with no folders ([`super::ZipStore`]) by
+//!   ([`super::DirStore`]) or a zip shaped like the pack, with no folders
+//!   ([`super::ZipStore`], which also reads zips that have folders), by
 //!   size, CRC32 and SHA-1. The set name is the folder or zip name (quirk 6).
 //!   `tests/neogeo_flat_packs.rs` pins this with synthetic files. A game folder
-//!   that sits next to loader files (the configuration file, BIOS files) is
-//!   also fine, since unrelated entries match nothing.
+//!   that holds loader files beside the chip files (the configuration file,
+//!   say) is also fine, since unrelated entries match nothing.
 //! - **Titles with decryption.** The pack holds the decrypted chip files. Their
 //!   SHA-1 equals no recipe member, so the importer names the member and
 //!   refuses ([`super::ImportError::HashMismatch`]). Accepting them needs the
