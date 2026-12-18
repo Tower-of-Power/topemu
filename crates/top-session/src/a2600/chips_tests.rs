@@ -160,31 +160,40 @@ fn the_riot_view_matches_the_registers_and_what_a_read_returns() {
     let mut program = Asm(PROLOGUE.to_vec());
     store_at(&mut program, 0x0281, 0x0f); // SWACNT: the low nibble drives
     store_at(&mut program, 0x0280, 0xa5); // SWCHA latch
+    store_at(&mut program, 0x0281, 0xf0); // SWACNT: now the high nibble drives
+    store_at(&mut program, 0x0283, 0x30); // SWBCNT: the two output lines of port B
+    store_at(&mut program, 0x0282, 0x20); // SWCHB latch
     store_at(&mut program, 0x0296, 0x20); // TIM64T
     let session = stopped_after(program);
     let view = session.a2600_view().unwrap();
     let riot = view.riot;
 
-    assert_eq!((riot.swacnt, riot.swcha_latch), (0x0f, 0xa5));
-    assert_eq!(riot.swbcnt, 0);
+    // The latches keep what the program wrote, whichever lines drive them.
+    assert_eq!((riot.swacnt, riot.swcha_latch), (0xf0, 0xa5));
+    assert_eq!((riot.swbcnt, riot.swchb_latch), (0x30, 0x20));
     assert_eq!(riot.interval, 64);
     assert!((1..=64).contains(&riot.remaining));
     // The program stops a few cycles after the load, well inside the first
     // prescaler interval.
     assert!((0x1e..=0x20).contains(&riot.timer), "{:#x}", riot.timer);
     assert!(!riot.timer_flag);
-    // The view equals a bus read, which clears nothing.
+    // What a port reads follows from the latch, the direction and the pins, which
+    // the program set: an output line returns its latch bit, an input line its pin.
+    // Computed here, not read back through the bus.
+    assert_eq!(riot.swcha, 0xa0 | (riot.controller_pins & 0x0f));
+    assert_eq!(riot.swchb, 0x20 | (riot.switch_pins & 0xcf));
+    assert_eq!(riot.switch_pins, session.system.a2600_switch_pins());
+    // The view also equals a bus read, which clears nothing.
     assert_eq!(riot.timer, read(&session, 0x0284));
     assert_eq!(riot.swcha, read(&session, 0x0280));
     assert_eq!(riot.swchb, read(&session, 0x0282));
-    assert_eq!(riot.swcha & 0x0f, 0x05);
-    assert_eq!(riot.switch_pins, session.system.a2600_switch_pins());
     let again = session.a2600_view().unwrap();
     assert_eq!(again.riot, view.riot, "taking a view changes nothing");
 }
 
-#[test]
-fn the_collision_matrix_matches_the_latches_a_read_returns() {
+/// A full playfield and a ball that overlaps it, for three lines: only the ball and
+/// playfield latch (CXBLPF, bit 7).
+fn ball_on_playfield() -> Asm {
     let mut program = Asm(PROLOGUE.to_vec());
     for register in [0x0d, 0x0e, 0x0f] {
         store(&mut program, register, 0xff); // a full playfield
@@ -195,18 +204,43 @@ fn the_collision_matrix_matches_the_latches_a_read_returns() {
     for _ in 0..3 {
         program.raw(&[0x85, 0x02]); // WSYNC
     }
-    let session = stopped_after(program);
+    program
+}
+
+#[test]
+fn the_collision_matrix_matches_the_latches_a_read_returns() {
+    let session = stopped_after(ball_on_playfield());
     let latches = session.a2600_view().unwrap().tia.collisions;
 
     assert!(latches.hit(A2600Source::Ball, A2600Source::Playfield));
     assert!(latches.hit(A2600Source::Playfield, A2600Source::Ball));
     assert!(!latches.hit(A2600Source::Player0, A2600Source::Player1));
+    // The latches the program's picture sets, from the collision table of the TIA
+    // spec: CXBLPF D7 alone. The other seven registers hold nothing.
+    assert_eq!(latches.registers, [0, 0, 0, 0, 0, 0, 0x80, 0]);
+    // A bus read returns the same bits, with the unused low six undriven.
     for (index, &latched) in latches.registers.iter().enumerate() {
         assert_eq!(
             latched,
             read(&session, index as u64) & 0xc0,
             "CX register {index}"
         );
+    }
+}
+
+#[test]
+fn a_cleared_collision_latch_stays_empty_in_the_view_and_on_the_bus() {
+    let mut program = ball_on_playfield();
+    // Take the ball away, then strobe CXCLR: nothing overlaps afterwards.
+    store(&mut program, 0x1f, 0x00); // ENABL off
+    store(&mut program, 0x2c, 0x00); // CXCLR
+    let session = stopped_after(program);
+    let latches = session.a2600_view().unwrap().tia.collisions;
+
+    assert_eq!(latches.registers, [0; 8]);
+    assert!(!latches.hit(A2600Source::Ball, A2600Source::Playfield));
+    for index in 0..8 {
+        assert_eq!(read(&session, index) & 0xc0, 0, "CX register {index}");
     }
 }
 

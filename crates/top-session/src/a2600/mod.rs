@@ -1468,6 +1468,9 @@ impl CoreSession for A2600Session {
             }
             self.pending_attach = Some((self.system.cut().edge, controllers));
         }
+        if matches!(stamped.kind, HostEventKind::Reset(ResetKind::PowerOn)) {
+            self.debug.rebooted(self.system.cut());
+        }
         // Every accepted input leaves the cold-boot timeline.
         self.cold_boot_invalidated = true;
         if let Some(movie) = &mut self.movie {

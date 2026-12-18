@@ -924,7 +924,9 @@ not yet granted (a cut at a `WSYNC` release), have no such gap.
 Admission captures the stored bytes, changes no storage and counts nothing, with the caps
 of §6. Reassertion is at a field start, where the cheats of the session apply too. A
 reassertion that changes at least one byte is one accounting update and writes transcript
-entries of at most 4096 changed bytes each, with origin `Freeze`. It cancels no step. A
+entries of at most 4096 changed bytes each, with origin `Freeze`. The entries of one
+reassertion form one batch: undo and redo take the whole batch together, as the count
+does. It cancels no step. A
 stop inside a field leaves the frozen bytes alone, so inspecting it shows what the guest
 wrote. A session with freezes does not run ahead.
 
@@ -937,6 +939,10 @@ the program wrote to each register since coverage began, and is `Unavailable` wh
 is off. A register the program has not written reads as zero, and its last-writer query
 answers `UnknownBeforeCoverage`. Cartridge RAM and the RIOT registers are not tracked. A
 debug write never enters the table (§5.3).
+
+**A power cycle** restarts every chip and re-seeds the RAM, so accepting one drops the
+memory search, restarts the writer tables at the cut and marks the transcript entries
+historical. Rules, traces and logs stay, as they do across a load. The freezes stay too.
 
 **After a changing transaction** the session cancels an armed step, forgets the resume keys,
 drops a published prediction, ends a recording and leaves the cold-boot timeline, so no
