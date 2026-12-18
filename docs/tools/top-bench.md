@@ -88,17 +88,19 @@ Visits and pairs that a PSG write completes before it applies are charged to the
 5. Record the table below and the commit it was measured at in the Neo Geo Pocket performance issue (#344). Keep `ngpc.json` and `ngp.json` with the other baselines, outside git.
 6. Check each later change with `--compare` against the same baseline. A row that grows more than the threshold, or passes its budget, fails the command and names the row.
 
-| Row | `ngpc` host instr/emulated s | `ngp` host instr/emulated s |
+Measured at `fe49d032` merged with `main` (2026-12-18), release build, one pinned logical CPU (`taskset -c 5`), five runs per workload with identical final state and ticks, 60 fields after 120 warm-up. Each cell is the largest of the five runs, then the recorded `budget` (that value plus 3%, rounded up to three significant digits). Stage rows come from the instrumented pass and can sum to more than Plain Play. Plain Play is about 4.7–4.9 ms per field on this host. The TLCS-900/H row is about 15% of the total; the scheduler and bus row is about 70% and is the first place to look for speed.
+
+| Row | `ngpc` host instr/emulated s (max of 5 · budget) | `ngp` host instr/emulated s (max of 5 · budget) |
 |---|---|---|
-| Plain Play | pending | pending |
-| TLCS-900/H | pending | pending |
-| Z80 | pending | pending |
-| K2GE rendering | pending | pending |
-| T6W28 / DACs | pending | pending |
-| Pocket mixer | pending | pending |
-| MCU peripherals | pending | pending |
-| Scheduler / bus | pending | pending |
-| Presentation | pending | pending |
+| Plain Play | 2,932,335,924 · 3,030,000,000 | 2,905,330,853 · 3,000,000,000 |
+| TLCS-900/H | 447,724,079 · 462,000,000 | 447,724,158 · 462,000,000 |
+| Z80 | 880,436,025 · 907,000,000 | 880,436,075 · 907,000,000 |
+| K2GE rendering | 388,675,933 · 401,000,000 | 366,044,958 · 378,000,000 |
+| T6W28 / DACs | 34,771,878 · 35,900,000 | 34,771,880 · 35,900,000 |
+| Pocket mixer | 7,511,674 · 7,740,000 | 7,511,673 · 7,740,000 |
+| MCU peripherals | 426,244,088 · 440,000,000 | 426,244,099 · 440,000,000 |
+| Scheduler / bus | 2,051,692,565 · 2,120,000,000 | 2,051,692,754 · 2,120,000,000 |
+| Presentation | 57,046,128 · 58,800,000 | 52,671,980 · 54,300,000 |
 
 The orchestrator fills this table from the first gate run; the cell values come from the JSON reports, never from the wall-clock rows.
 
