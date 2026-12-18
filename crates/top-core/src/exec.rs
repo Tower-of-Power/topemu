@@ -1732,6 +1732,24 @@ impl<X: Exec> Execution<'_, X> {
         }
     }
 
+    /// Whether the observer consumes Neo Geo bus and interrupt telemetry. A call site
+    /// reads and builds a fact only when this is true, so an observer that does not
+    /// subscribe costs nothing and can never see a difference.
+    pub(crate) fn wants_neo_bus(&mut self) -> bool {
+        X::OBSERVED
+            && X::Obs::NEO_BUS_TELEMETRY
+            && self.exec.observer().is_some_and(|obs| obs.wants_neo_bus())
+    }
+
+    pub(crate) fn neo_bus(&mut self, event: top_bus::NeoBusEvent) {
+        if X::OBSERVED
+            && X::Obs::NEO_BUS_TELEMETRY
+            && let Some(obs) = self.exec.observer()
+        {
+            obs.neo_bus(event);
+        }
+    }
+
     pub(crate) fn apply(&mut self, resource: u16, event: &Apply) {
         if X::OBSERVED
             && let Some(obs) = self.exec.observer()

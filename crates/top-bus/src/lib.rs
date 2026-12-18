@@ -1001,6 +1001,112 @@ pub enum BusIrqEvent {
     },
 }
 
+/// Bit meaning of the `sources` mask of [`NeoBusEvent::Ipl`]: which interrupt requests are
+/// pending behind the level the 68000 sees. The meaning is the request's kind, not its level,
+/// because the Neo Geo CD and the cartridge boards wire the same requests to different
+/// levels (NGCD: vertical blank 1, CD 2, timer 3; cartridge: vertical blank 1, raster 2,
+/// power-on 3).
+pub mod neo_irq {
+    /// The vertical-blank request of the LSPC.
+    pub const VBLANK: u8 = 0x01;
+    /// The raster (timer) request of the LSPC.
+    pub const TIMER: u8 = 0x02;
+    /// The cold power-on request. Cartridge boards only.
+    pub const POWER_ON: u8 = 0x04;
+    /// The CD drive communication request. Neo Geo CD only.
+    pub const COMMUNICATION: u8 = 0x10;
+    /// The CD decoder request. Neo Geo CD only.
+    pub const DECODER: u8 = 0x20;
+}
+
+/// Why a master of a Neo Geo family board waited (T-NEO-DBG2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NeoWaitCause {
+    /// The 68000 had a cycle parked while the program DMA held the main bus.
+    DmaHold,
+    /// The Z80 was held while the 68000 owned the sound bus (the sound-bus request latch).
+    SoundBusHold,
+}
+
+/// One opt-in bus and interrupt telemetry fact of a Neo Geo family board (T-NEO-DBG2).
+///
+/// Emitted only to an observer that compiles in [`Observer::NEO_BUS_TELEMETRY`] and
+/// answers [`Observer::wants_neo_bus`]. Every fact is read from state the board has
+/// already committed. Emitting one reads state and writes none, so Play, digests and
+/// savestates are the same with or without an observer. Host-only: never serialized,
+/// and never part of the `Debug` trace digest of [`Event`]. Edges are ticks of the
+/// board's own grid. A board names the requests behind a level with [`neo_irq`] bits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NeoBusEvent {
+    /// A master's cycle waited from `request` until `grant`.
+    Wait {
+        master: MasterId,
+        cause: NeoWaitCause,
+        request: u64,
+        grant: u64,
+    },
+    /// The Z80's bus was taken by the 68000 (`held`) or given back.
+    SoundBus { held: bool, at: u64 },
+    /// The interrupt level the 68000 sees changed to `level` (0 is none). `sources` is
+    /// the [`neo_irq`] mask of requests pending at that edge.
+    Ipl { level: u8, sources: u8, at: u64 },
+    /// The 68000 ran an interrupt-acknowledge cycle for `level`. `vector` is the byte the
+    /// board supplied, or `None` when no request was pending at that level.
+    IrqAccept {
+        level: u8,
+        vector: Option<u8>,
+        at: u64,
+    },
+    /// The 68000 wrote the sound command latch. `nmi` is whether that raised a Z80 NMI.
+    CommandPost { value: u8, nmi: bool, at: u64 },
+    /// The Z80 read the sound command latch.
+    CommandRead { value: u8, at: u64 },
+    /// The Z80 wrote the reply latch.
+    ReplyPost { value: u8, at: u64 },
+    /// The 68000 read the reply latch.
+    ReplyRead { value: u8, at: u64 },
+    /// The Z80 enabled or disabled the command NMI.
+    NmiGate { enabled: bool, at: u64 },
+    /// The 68000 kicked the watchdog.
+    WatchdogKick { at: u64 },
+    /// The watchdog was armed or disarmed.
+    WatchdogArm { armed: bool, at: u64 },
+    /// The board was reset. A reset drops the interrupt level, the sound-bus request and
+    /// both mailbox latches, so a collector closes what it holds open.
+    Reset { cause: NeoResetCause, at: u64 },
+}
+
+/// What reset a Neo Geo family board (T-NEO-DBG2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NeoResetCause {
+    /// The watchdog expired.
+    Watchdog,
+    /// The host asked for it.
+    Host,
+}
+
+impl NeoBusEvent {
+    /// The edge this fact belongs to: the grant edge of a wait.
+    #[must_use]
+    pub const fn at(&self) -> u64 {
+        match *self {
+            Self::Wait { grant, .. } => grant,
+            Self::SoundBus { at, .. }
+            | Self::Ipl { at, .. }
+            | Self::IrqAccept { at, .. }
+            | Self::CommandPost { at, .. }
+            | Self::CommandRead { at, .. }
+            | Self::ReplyPost { at, .. }
+            | Self::ReplyRead { at, .. }
+            | Self::NmiGate { at, .. }
+            | Self::WatchdogKick { at }
+            | Self::WatchdogArm { at, .. }
+            | Self::Reset { at, .. } => at,
+        }
+    }
+}
+
 /// The storage behind one bus cycle of a single-CPU board, in the board's own numbering
 /// of `space`. `bank` is the cartridge bank the byte belongs to, or zero.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1054,6 +1160,16 @@ pub trait Observer {
         Self::BUS_IRQ_TELEMETRY
     }
     fn md_bus_irq(&self, _event: BusIrqEvent) {}
+    /// Whether this observer consumes the Neo Geo family bus and interrupt telemetry
+    /// (`neo_bus`, T-NEO-DBG2). Default false: Play and shipping observers pay nothing and
+    /// the board never reads the state behind a fact.
+    const NEO_BUS_TELEMETRY: bool = false;
+    /// Runtime gate paired with [`Self::NEO_BUS_TELEMETRY`]: false until the debugger
+    /// turns the panel on.
+    fn wants_neo_bus(&self) -> bool {
+        false
+    }
+    fn neo_bus(&mut self, _event: NeoBusEvent) {}
     /// Compile-time gate for stand-alone MD sprite and raster observations.
     const VDP_RASTER: bool = false;
     fn wants_vdp_raster(&self) -> bool {

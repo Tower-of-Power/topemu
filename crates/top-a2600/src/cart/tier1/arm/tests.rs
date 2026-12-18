@@ -357,6 +357,119 @@ fn the_timer_counts_70_mhz_from_the_call_time() {
     assert!((time..time + 200).contains(&word), "{word}");
 }
 
+/// Custom code that loads the word at `0xE000_0000 + (mid << 8) + low` (`mid` is `0x40` for
+/// timer 0 and `0x80` for timer 1), stores it at SRAM offset 32 and returns.
+fn load_peripheral(mid: u16, low: u16) -> Vec<u16> {
+    vec![
+        MOV_R4_LR,
+        0x20e0,
+        0x0600,
+        0x2100 | mid,
+        0x0209,
+        0x3100 | low,
+        0x1840,
+        0x6802,
+        0x2140,
+        0x0609,
+        0x620a,
+        BX_R4,
+    ]
+}
+
+/// The word that custom code reads from a timer register in a call made at one second.
+fn peripheral_word(mid: u16, low: u16) -> u32 {
+    let mut cart = power_on(Scheme::DpcPlus, dpcplus(&load_peripheral(mid, low)));
+    cycle(
+        &mut cart,
+        NTSC_TICKS,
+        0x105a,
+        Direction::Write(0xff),
+        AccessKind::DataWrite,
+    );
+    assert_eq!(cart.arm_debug().unwrap().exit, ArmExit::Returned);
+    u32::from_le_bytes(cart.ram()[32..36].try_into().unwrap())
+}
+
+#[test]
+fn both_timers_count_and_both_control_registers_read_enabled() {
+    // lpc2103 note 11: a frozen counter breaks the TV-standard detection of custom code.
+    let time = time_value(NTSC_TICKS, NTSC_TICKS);
+    for mid in [0x40, 0x80] {
+        let word = peripheral_word(mid, 8);
+        assert!((time..time + 200).contains(&word), "{mid:#x}: {word}");
+        assert_eq!(peripheral_word(mid, 4), 1, "{mid:#x} control register");
+    }
+}
+
+#[test]
+fn a_timer_write_moves_the_base_and_the_count_keeps_running() {
+    // r4 = lr; r0 = 0xE000_8008; r1 = 0x100; [r0] = r1; r2 = [r0]; store r2 at SRAM + 32.
+    let code = [
+        MOV_R4_LR, 0x20e0, 0x0600, 0x2180, 0x0209, 0x3108, 0x1840, 0x2180, 0x0049, 0x6001, 0x6802,
+        0x2140, 0x0609, 0x620a, BX_R4,
+    ];
+    let mut cart = power_on(Scheme::DpcPlus, dpcplus(&code));
+    cycle(
+        &mut cart,
+        NTSC_TICKS,
+        0x105a,
+        Direction::Write(0xff),
+        AccessKind::DataWrite,
+    );
+    assert_eq!(cart.arm_debug().unwrap().exit, ArmExit::Returned);
+    // 0x100 written, then a few clocks of the program before the read.
+    let word = u32::from_le_bytes(cart.ram()[32..36].try_into().unwrap());
+    assert!((0x100..0x100 + 200).contains(&word), "{word:#x}");
+}
+
+#[test]
+fn an_unmapped_write_is_a_program_fault_like_an_unmapped_read() {
+    // U-1462: the cartridge model aborts the program, as for a read.
+    let code = [0x2010, 0x0600, 0x6000, BX_LR];
+    let mut cart = power_on(Scheme::DpcPlus, dpcplus(&code));
+    cycle(
+        &mut cart,
+        0,
+        0x105a,
+        Direction::Write(0xff),
+        AccessKind::DataWrite,
+    );
+    assert_eq!(cart.arm_debug().unwrap().exit, ArmExit::Fault);
+}
+
+#[test]
+fn the_order_of_internal_and_sequential_cycles_cannot_change_a_cost() {
+    // The core emits the I and S cycles of a register-shifted data operation in a different
+    // order from those of a multiply. An internal cycle costs one clock and leaves the memory
+    // accelerator alone, so only the count of each kind enters the time of a call.
+    use top_arm::{Cycle, Dir, Kind, Size, lpc2103::Timing};
+    let fetch = Cycle {
+        kind: Kind::S,
+        address: 0x104,
+        size: Size::Word,
+        dir: Dir::Read,
+        fetch: true,
+        lock: false,
+    };
+    let internal = Cycle {
+        kind: Kind::I,
+        ..fetch
+    };
+    let mut timing = Timing::harmony();
+    timing.cost(&Cycle {
+        kind: Kind::N,
+        address: 0x100,
+        ..fetch
+    });
+    let before = timing;
+    assert_eq!(timing.cost(&internal), 1);
+    assert_eq!(timing, before);
+    let (mut a, mut b) = (before, before);
+    let sum_a = a.cost(&internal) + a.cost(&fetch);
+    let sum_b = b.cost(&fetch) + b.cost(&internal);
+    assert_eq!((sum_a, a), (sum_b, b));
+}
+
 #[test]
 fn cdf_banks_start_at_six_and_use_the_cdf_hotspots() {
     let mut cart = power_on(Scheme::Cdf, cdf(1, &[]));

@@ -2906,7 +2906,10 @@ mod debug_render {
 mod faults {
     use super::*;
     use top_core::a2600::Scheme;
-    use top_host_api::guest::{GuestDetail, GuestDiagnostic, GuestDiagnosticKind as Kind};
+    use top_host_api::{
+        A2600EventTarget,
+        guest::{GuestDetail, GuestDiagnostic, GuestDiagnosticKind as Kind},
+    };
 
     const FAULTS_0: &[u8] = &[
         0x78, 0xd8, 0xa2, 0x00, 0x8a, 0xa8, 0xca, 0x9a, 0x48, 0xd0, 0xfb, 0xa9, 0x02, 0x85, 0x00,
@@ -3122,6 +3125,62 @@ mod faults {
         let d = only(&found, Kind::A2600DummyBankSwitch);
         assert_eq!((d.address, d.detail), (0x1ff8, GuestDetail::DummyCycle));
         assert_eq!(d.cause.unwrap().pc, Some(0xfff7));
+    }
+
+    /// The bank switches that the event viewer attributes in `fields` fields.
+    fn switches(rom: Box<[u8]>, scheme: Scheme, fields: usize) -> Vec<(A2600EventTarget, u16)> {
+        let mut session = boot_scheme(rom, scheme);
+        session.set_a2600_events(true).unwrap();
+        for _ in 0..fields {
+            run(&mut session);
+        }
+        let view = session.a2600_events_view().unwrap();
+        // A cartridge event exists only because its cycle switched.
+        assert!(
+            view.fields
+                .iter()
+                .flat_map(|field| &field.events)
+                .all(|event| event.target != A2600EventTarget::Cartridge || event.bank_switch)
+        );
+        view.fields
+            .iter()
+            .flat_map(|field| &field.events)
+            .filter(|event| event.bank_switch)
+            .map(|event| (event.target, event.address))
+            .collect()
+    }
+
+    #[test]
+    fn the_event_viewer_attributes_a_cartridge_hotspot_to_the_cycle_that_switches() {
+        // FAULTS_5 reads the F8 hotspot once at boot with an indexed load, and the image
+        // is two copies of the bank, so the loop never reads it again.
+        let seen = switches(rom(FAULTS_5, true, false), Scheme::F8, 2);
+        assert_eq!(seen, [(A2600EventTarget::Cartridge, 0x1ff8)]);
+    }
+
+    #[test]
+    fn the_event_viewer_attributes_a_hotspot_in_tia_space_to_its_tia_event() {
+        // 3F: STA $3F selects ROM bank 1 into the low window. The code sits in the
+        // fixed last 2 KiB, which the console sees at $F800, and loops through the
+        // field tail of FAULTS_5. Every TIA write below $40 selects a bank in 3F, so the
+        // tail's VSYNC and WSYNC writes switch as well: they are TIA events too, and the
+        // first switch is the STA $3F.
+        let mut code = vec![0x78, 0xd8, 0xa2, 0xff, 0x9a, 0xa9, 0x01, 0x85, 0x3f];
+        let start = code.len();
+        code.extend_from_slice(&FAULTS_5[10..]);
+        let jump = code.len() - 2;
+        code[jump..].copy_from_slice(&(0xf800_u16 + u16::try_from(start).unwrap()).to_le_bytes());
+        let mut image = vec![0xea; 8192];
+        image[6144..6144 + code.len()].copy_from_slice(&code);
+        for vector in image[8192 - 6..].chunks_exact_mut(2) {
+            vector.copy_from_slice(&0xf800_u16.to_le_bytes());
+        }
+        let seen = switches(image.into(), Scheme::ThreeF, 2);
+        assert_eq!(seen.first(), Some(&(A2600EventTarget::Tia, 0x3f)));
+        assert!(
+            seen.iter()
+                .all(|&(target, _)| target == A2600EventTarget::Tia)
+        );
     }
 
     #[test]

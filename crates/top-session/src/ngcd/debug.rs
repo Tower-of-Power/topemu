@@ -46,8 +46,8 @@ use top_core::{
 use top_host_api::{
     AddressSpace, CallHistory, DebugCpu, DebugError, FreezeEntry, LastWriter, ListingLine,
     Location, MemorySearchPage, MemorySearchRefinement, MemorySearchRequest, MemorySearchRevision,
-    MemorySearchSummary, MutationChange, MutationOrigin, Probe, Register, RegisterPoke, Rule,
-    RuleId, SourceId, StepUnit, Time, TranscriptView,
+    MemorySearchSummary, MutationChange, MutationOrigin, NeoBusProfile, NeoBusView, Probe,
+    Register, RegisterPoke, Rule, RuleId, SourceId, StepUnit, Time, TranscriptView,
 };
 
 use super::NgcdSession;
@@ -137,6 +137,17 @@ impl NeoBoard for System<Ngcd> {
         STORAGE[5].0,
         STORAGE[6].0,
     ];
+    /// A DMA that parks the 68000 and a sound-bus request that holds the Z80.
+    const BUS: NeoBusProfile = NeoBusProfile {
+        board: "Neo Geo CD",
+        watchdog_period_ticks: Self::ngcd_watchdog_ticks(),
+        dma_hold: true,
+        sound_bus_request: true,
+    };
+
+    fn bus_time(edge: u64) -> Time {
+        Time::ngcd(edge)
+    }
 
     fn storage(&self, space: AddressSpace) -> Option<&[u8]> {
         let &(.., memory) = STORAGE.iter().find(|&&(id, ..)| id == space)?;
@@ -313,6 +324,25 @@ impl Probe for NgcdSession {
             NEO_Z80 => Some((0..=0xffff, 1)),
             _ => None,
         }
+    }
+
+    fn neo_bus_tracking(&self) -> Option<bool> {
+        self.admit_debug().ok()?;
+        Some(self.debug.bus_tracking())
+    }
+    fn set_neo_bus(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        let cut = self.cut();
+        self.debug.set_bus_tracking::<System<Ngcd>>(enabled, cut);
+        Ok(())
+    }
+    fn neo_bus_view(&self) -> Result<NeoBusView, DebugError> {
+        self.admit_debug()?;
+        self.debug.bus_view(self.cut())
+    }
+    fn clear_neo_bus(&mut self) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        self.debug.clear_bus()
     }
 
     fn last_writer_tracking(&self) -> Option<bool> {

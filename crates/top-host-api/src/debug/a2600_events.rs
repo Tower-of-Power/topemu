@@ -23,7 +23,9 @@ pub enum A2600EventTarget {
     Tia,
     /// The RIOT's I/O ports and timer. Its RAM is not an event.
     Riot,
-    /// A cartridge hotspot candidate (see the session's module header).
+    /// A cycle outside the chips that changed the cartridge's bank map: a bank
+    /// switch on a cartridge address, or on the stack page (see the session's
+    /// module header).
     Cartridge,
 }
 
@@ -42,6 +44,10 @@ pub struct A2600Event {
     pub write: bool,
     /// The byte written, or the byte the CPU read.
     pub value: u8,
+    /// The cartridge changed which banks it maps on this cycle. A hotspot that
+    /// decodes to a chip (3F, UA, 0840 are TIA addresses) carries it on that
+    /// chip's event.
+    pub bank_switch: bool,
 }
 
 impl A2600Event {

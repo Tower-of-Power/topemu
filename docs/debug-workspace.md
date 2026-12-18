@@ -44,7 +44,7 @@ before drawing conclusions from missing records.
 | Trace | Select the CPUs, ring size and optional registers before starting. Instructions appear newest first. |
 | Code / data | Select a storage row and enter a hex offset to see executed bytes, operands, reads, writes and modified code. A byte can have several classifications. |
 | DMA / FIFO | Inspect transfer destinations, completion and FIFO stalls. Enable **Track last writer** for attribution in the memory viewer. |
-| Bus / IRQ | Compare waits by CPU and inspect interrupt masking and latency. |
+| Bus / IRQ | Compare waits by CPU and inspect interrupt masking and latency. On the Neo Geo family it shows the waits of each master, the 68000's interrupt latency, the 68000 to Z80 mailbox with its NMI and reply, and the watchdog, with gap and drop counters. It is read-only and opt-in. |
 | Raster | Compare sprite evaluation, fetches and scroll or window latches. The target sprite line can differ from the current beam line. Only Mode 5 is covered. |
 | Audio | Inspect live YM2612 channels, operators, DAC and timers alongside PSG tones and noise. No capture is required. |
 | Profiler | Switch between functions and hot PCs for each CPU. Self time excludes callees. Inclusive time counts every active frame, including recursive calls. |

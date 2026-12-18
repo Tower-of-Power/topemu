@@ -12,6 +12,7 @@ mod irq;
 mod options;
 mod protection_catalogue;
 mod state;
+mod telemetry;
 
 #[cfg(test)]
 mod tests;
@@ -374,6 +375,7 @@ impl NgcdMachine {
         if board_due {
             self.apply_host(exec, at);
             if self.controls.watchdog == Some(at) {
+                Self::telemetry_reset(exec, top_bus::NeoResetCause::Watchdog, at);
                 self.reset(exec, at);
             }
         }
@@ -391,7 +393,9 @@ impl NgcdMachine {
             self.audio.service(at, self.memory.ram[PCM].bytes(), hooks);
         }
         if board_due {
+            let parked = self.telemetry_parked(exec, at);
             self.release_dma_bus(at);
+            Self::telemetry_released(exec, parked, at);
         }
         let data_before_strobe = self.controls.next_data;
         let main = self.effect(exec, MAIN, at);
@@ -425,7 +429,9 @@ impl NgcdMachine {
         let level = c.irq.level();
         if level != c.ipl.level {
             c.ipl.drive(&Grid, &IPL, level, Time::ngcd(at));
+            Self::telemetry_ipl(exec, level, c.irq.pending(), at);
         }
+        Self::telemetry_sound_bus(exec, was_held, c.sound_requested(), at);
         // Host/reset, drive and DMA events, board writes and a polling
         // STAT3 read can change deadlines. Otherwise only refresh the device that
         // ran. Z80 port writes can move the sound chip deadline. Writes
@@ -518,7 +524,10 @@ impl NgcdMachine {
         for index in 0..count {
             let event = self.host[index].take().expect("due host event");
             match event.source {
-                InputSource::Reset => self.reset(exec, at),
+                InputSource::Reset => {
+                    Self::telemetry_reset(exec, top_bus::NeoResetCause::Host, at);
+                    self.reset(exec, at);
+                }
                 InputSource::Tray => {
                     let open = event.data != 0;
                     if self.controls.open != open {
