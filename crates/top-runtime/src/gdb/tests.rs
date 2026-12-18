@@ -13,6 +13,8 @@ use top_core::{Board, Md, MdOptions, Play, System};
 use top_host_api::{MutationOrigin, Probe};
 use top_session::{DebugSession, M68K_SPACE};
 
+mod neo;
+
 use super::{
     GdbConfig, GdbServer,
     m68k::{self, TARGET_XML},
