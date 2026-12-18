@@ -37,6 +37,10 @@ port or header assumption above was exercised. What the BIOS requires of the
 header is [U-2449](U-2449-neogeo-bios-cartridge-acceptance.md). This entry stays
 open until a fixture header makes the oracle reach the mailbox.
 
+## Oracle result 2 (I-NG-ORACLE1, 2026-12-18)
+
+With the BIOS requirements of [U-2449](U-2449-neogeo-bios-cartridge-acceptance.md) met in a private scratch copy of the fixture (not committed), the cartridge program ran to the end on both boards. The mailbox reached status 1 at stage 4, the work RAM readback and the P word sum passed, and the Z80 answered both commands with `$5B` and `$58`. That qualifies, on MAME 0.289 only, the watchdog write at `$300001`, the sound command and reply port at `$320000`, the Z80 command, NMI and reply path (the YM2610 register writes of command 2 were not read back), and the entry at `$122`. The palette (`$400000`) and LSPC (`$3C0000`..`$3C0004`) writes of stage 3 are not read back by the fixture, so they stay unqualified until a VRAM or frame capture. The entry stays open until the committed fixture, not a scratch copy, reaches the mailbox.
+
 ## How it could be settled
 
 S-NG-SYS and S-NG-AV settle each register in their module headers. Running the
