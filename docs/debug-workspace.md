@@ -210,6 +210,39 @@ capture releases the history, and loading a state, rewinding or a power cycle st
 - **Limits.** Each field keeps up to 65,536 events and counts what it dropped. The
   view holds the last two finished fields and the open one.
 
+### Guest faults
+
+The **Guest faults** tool turns on nine opt-in detectors for programs that lean on
+behaviour real hardware does not promise. Select **Start detectors**, then run or
+step the game. Like capture, the detectors put the console on the observed path
+while they are on, and with them off the console runs as it always does. They never
+change the machine, and a pass that the scheduler discards leaves nothing behind.
+
+Each rule reports once. A finding reaches the player as the same guest notice that
+the 32X and Mega Drive rules raise, with the same **Copy prompt** button, and the
+tool lists what was found. **Report again** lets every rule report once more.
+Stopping the detectors forgets the findings.
+
+| Rule | Reports |
+|---|---|
+| Lines per field | A field that is not 262 or 312 lines long, or that differs from the one before. The notice says when an odd count on a 50 Hz console also loses the colour. |
+| VSYNC length | A VSYNC pulse that did not span three line wraps. |
+| Undriven TIA bits | A branch, a consumed flag (the carry of `ADC`, `SBC`, `ROL` and `ROR`, or the flags `PHP` pushes), a store, a push, `TXS` or an index that depends on D5 to D0 of a TIA read. `BIT INPT4` then `BMI` is not a use. |
+| RAM before write | A program read of RIOT or cartridge RAM before the program wrote that byte since power-on. Armed only when the detectors start at power-on or see a power cycle, and disarmed by a load, a rewind or a debugger edit. |
+| Bank switch by a dummy or indexed access | A cycle in the hotspot window (`$xFC0` and up) that changes the mapped banks while it is a dummy cycle or an indexed access. |
+| KIL/JAM | An opcode of the twelve halting encodings fetched as an instruction. |
+| Stack overflow | A push or `JSR` that takes the stack pointer from `$80` to `$7F`, unless the program had just set the pointer with `TXS`. The `TXS`, `PHP` idiom that writes the TIA through `$011D` to `$011F`, and the clearing loop that runs the stack through all of `$0100` to `$01FF`, do not report. |
+| INTIM on the wrap | A read of INTIM in the cycle where the counter wraps, which returns `$FF` and keeps the timer flag. |
+| HMxx after HMOVE | A write to HMP0, HMP1, HMM0, HMM1 or HMBL within 24 CPU cycles of an HMOVE strobe. HMCLR does not report. |
+
+The undriven-bit rule follows the six undriven bits through A, X, Y and the flags by
+evaluating each instruction for every value of the tainted bits, so `AND #$C0` or
+a compare that only the driven bits decide clears the taint without a rule of its
+own. In decimal mode an `ADC` or `SBC` with a tainted input taints every result bit and
+flag. The undocumented opcodes other than `NOP`, `LAX` and `SAX` end the tracking, and
+the taint does not follow memory. The detectors can therefore miss a use, and never
+invent one.
+
 ### Debug render
 
 The **Debug render** tool paints a second frame of the last completed field, next
