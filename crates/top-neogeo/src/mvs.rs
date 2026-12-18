@@ -425,8 +425,10 @@
 //!       the AES BIOS used) makes it test the link switch before waiting. This
 //!       is the "runs normally with the switch off" case. *Link switch on,
 //!       unanswered:* the game attempts its whole per-frame sequence (about 22
-//!       transactions) and every transaction times out, about 4,090 reads each,
-//!       so one pass takes some twenty frames: slow motion, as MAME reports.
+//!       transactions) and every transaction times out, about 4,090 reads each
+//!       (the 4,097-read limit of quirk 25 counts the polls of one transaction;
+//!       the average over a run includes the other reads, hence "about") so one
+//!       pass takes some twenty frames: slow motion, as MAME reports.
 //!       *AES, unanswered:* the same timeouts, and the identification probe.
 //!       *Answered (either board):* the first query returns 0, so the game skips
 //!       the negotiation and runs the per-frame packet at about 17 transactions
@@ -467,8 +469,8 @@
 //!     shown sufficient for all three games to run at full speed with a
 //!     delay of at most a dozen frames at start-up; the covering test stays
 //!     tagged. It is a contract choice, not a measurement of the real MCU,
-//!     which very probably answers the Thrash Rally handshake with "OK" even
-//!     with nothing on the cable (unknown). Geolith's start value for the
+//!     which might answer the Thrash Rally handshake with "OK" even with
+//!     nothing on the cable (unknown). Geolith's start value for the
 //!     flipped bit is not established and is not needed: either start works,
 //!     because the games compare against the previous read. [U-2428]
 //!     \[1]\[12]\[13]\[14]\[15]
@@ -593,7 +595,8 @@
 //!     `trally` (11902–11912) use the plain initialiser.
 //! 15. Game traces for quirks 23 to 28 (issue #1064, 2026-12-18): the three
 //!     link games run under MAME 0.289 (the oracle build qualified by
-//!     I-NG-ORACLE0, binary SHA-256 `ee1c59ba…094dba`) on the MVS with the euro
+//!     I-NG-ORACLE0, binary SHA-256
+//!     `ee1c59bafc5e5441e99fa4c58108a3e18048e60672f34de865c8a5a976094dba`) on the MVS with the euro
 //!     BIOS set and on the AES with the asia BIOS set, with a Lua script that
 //!     taps every 68000 access to `200000`/`200001` (program counter, frame,
 //!     caller) and, per run, answers the window with none, the no-partner
