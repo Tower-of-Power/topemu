@@ -13,6 +13,7 @@ No ROM data, captures, private indexes or local library paths are published.
 | Game Gear | [No sweep yet](game-gear.md) |
 | NES / Famicom / Famicom Disk System | [No sweep yet](nes.md) |
 | Atari 2600 | [No sweep yet](atari-2600.md) |
+| Neo Geo Pocket / Pocket Color | [No sweep yet](neo-geo-pocket.md) |
 
 “Runs” means the game ran 2,700 automated fields (~45 s) with a picture and audio.
 It does **not** mean it is fully playable or verified. The sweep uses scripted input;
