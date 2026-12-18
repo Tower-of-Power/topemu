@@ -522,3 +522,21 @@ fn restored_timer_deadline_must_be_on_the_dot_grid() {
     state.raster.expiry = u64::MAX;
     assert!(state.valid_at(3 * Grid::DOT));
 }
+
+#[test]
+fn eligible_sprite_counts_follow_height_and_sticky_inheritance() {
+    let mut r = Rig::new();
+    // Sprite 1 covers display lines 0..32 and sprite 2 inherits that position.
+    r.strip(1, 0, 16, 2, 0x0fff);
+    r.strip(2, 0, 0, 0x40, 0x0000);
+    // Sprite 3 covers lines 16..32.
+    r.strip(3, 0, 32, 1, 0x0fff);
+    r.advance(SIX_FIELDS);
+    let counts = r.chip.eligible_sprites_per_line();
+    assert_eq!(counts[0], 2);
+    assert_eq!(counts[15], 2);
+    assert_eq!(counts[16], 3);
+    assert_eq!(counts[31], 3);
+    assert_eq!(counts[32], 0);
+    assert_eq!(counts[223], 0);
+}

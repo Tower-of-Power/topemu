@@ -44,17 +44,21 @@ use top_core::{
     ngcd::{Ngcd, NgcdCpu, NgcdDebugMemory, NgcdMemoryWrite, NgcdWriteSpace},
 };
 use top_host_api::{
-    AddressSpace, CallHistory, DebugCpu, DebugError, FreezeEntry, LastWriter, ListingLine,
-    Location, MemorySearchPage, MemorySearchRefinement, MemorySearchRequest, MemorySearchRevision,
-    MemorySearchSummary, MutationChange, MutationOrigin, NeoBeamGrid, NeoBusProfile, NeoBusView,
-    NeoEventsProfile, NeoEventsView, Probe, Register, RegisterPoke, Rule, RuleId, SourceId,
-    SourceView, StepUnit, Time, TranscriptView,
+    AddressSpace, CallHistory, CdlConfig, CdlFlags, CdlSummary, DebugCpu, DebugError, FreezeEntry,
+    LastWriter, ListingLine, Location, MdProfilerView, MemorySearchPage, MemorySearchRefinement,
+    MemorySearchRequest, MemorySearchRevision, MemorySearchSummary, MutationChange, MutationOrigin,
+    NeoBeamGrid, NeoBusProfile, NeoBusView, NeoEventsProfile, NeoEventsView, NeoFaultsView, Probe,
+    Register, RegisterPoke, Rule, RuleId, SourceId, SourceView, StepUnit, Time, TraceConfig,
+    TraceCpuMask, TraceLogView, TranscriptView,
 };
 
 use super::NgcdSession;
-use crate::debug::neo::{
-    self, NEO_M68K, NEO_M68K_SPACE, NEO_Z80, NEO_Z80_SPACE, NeoBoard, NeoCpu, NeoDebugger,
-    NeoMapAccess, NeoMapRegion,
+use crate::debug::{
+    neo::{
+        self, NEO_M68K, NEO_M68K_SPACE, NEO_Z80, NEO_Z80_SPACE, NeoBoard, NeoCpu, NeoDebugger,
+        NeoMapAccess, NeoMapRegion,
+    },
+    neo_analysis::NeoFaultProfile,
 };
 
 /// The LSPC's raster grid, from the chip's own constants.
@@ -211,6 +215,15 @@ impl NeoBoard for System<Ngcd> {
         sound_bus_request: true,
     };
 
+    /// Program RAM, system ROM and Z80 RAM: the NGCD has no cartridge ROM, and its
+    /// program and sound code live in the first and the last.
+    const CDL_SPACES: &'static [AddressSpace] = &[STORAGE[0].0, STORAGE[1].0, STORAGE[6].0];
+    /// The LSPC's word ports at `$3C0000`, and the 68000's clock on the NGCD grid.
+    const FAULTS: NeoFaultProfile = NeoFaultProfile {
+        cpu_cycle_ticks: Self::ngcd_main_cycle_ticks(),
+        lspc_ports: Some(0x3c_0000),
+    };
+
     /// The LSPC's own raster grid, and the CD's sectors and DMA.
     const EVENTS: Option<NeoEventsProfile> = Some(NeoEventsProfile {
         board: "Neo Geo CD",
@@ -224,6 +237,29 @@ impl NeoBoard for System<Ngcd> {
 
     fn bus_time(edge: u64) -> Time {
         Time::ngcd(edge)
+    }
+
+    fn cdl_target(&self, cpu: NeoCpu, address: u32) -> Option<(AddressSpace, u64)> {
+        match cpu {
+            NeoCpu::M68k => {
+                let address = address & 0xff_ffff;
+                if let Some(offset) = self.ngcd_debug_program_offset(address) {
+                    Some((STORAGE[0].0, offset as u64))
+                } else if (0xc0_0000..=0xcf_ffff).contains(&address) {
+                    Some((STORAGE[1].0, u64::from(address & 0x7_ffff)))
+                } else if address <= 0x7f {
+                    // Program RAM did not answer, so the vector overlay reads the ROM.
+                    Some((STORAGE[1].0, u64::from(address)))
+                } else {
+                    None
+                }
+            }
+            NeoCpu::Z80 => Some((STORAGE[6].0, u64::from(address & 0xffff))),
+        }
+    }
+
+    fn sprite_lines(&self) -> Option<Vec<u16>> {
+        Some(self.ngcd_debug_sprite_lines().to_vec())
     }
 
     fn storage(&self, space: AddressSpace) -> Option<&[u8]> {
@@ -452,6 +488,100 @@ impl Probe for NgcdSession {
     fn clear_neo_bus(&mut self) -> Result<(), DebugError> {
         self.admit_debug()?;
         self.debug.clear_bus()
+    }
+
+    fn neo_faults_tracking(&self) -> Option<bool> {
+        self.admit_debug().ok()?;
+        Some(self.debug.analysis.faults_enabled())
+    }
+    fn set_neo_faults(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        self.debug.analysis.set_faults::<System<Ngcd>>(enabled);
+        self.debug.analysis_changed::<System<Ngcd>>();
+        Ok(())
+    }
+    fn neo_faults_view(&self) -> Result<NeoFaultsView, DebugError> {
+        self.admit_debug()?;
+        self.debug.analysis.faults_view()
+    }
+    fn clear_neo_faults(&mut self) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        self.debug.analysis.clear_faults()
+    }
+
+    fn trace_cpus(&self) -> TraceCpuMask {
+        TraceCpuMask::BOTH
+    }
+    fn trace_config(&self) -> Option<TraceConfig> {
+        self.admit_debug().ok()?;
+        self.debug.analysis.trace_config()
+    }
+    fn set_trace_logging(&mut self, config: Option<TraceConfig>) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        self.debug.analysis.set_trace(config)?;
+        self.debug.analysis_changed::<System<Ngcd>>();
+        Ok(())
+    }
+    fn trace_log(&self) -> Result<TraceLogView, DebugError> {
+        self.admit_debug()?;
+        Ok(self.debug.analysis.trace_view())
+    }
+    fn clear_trace_log(&mut self) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        self.debug.analysis.clear_trace()
+    }
+
+    fn cdl_config(&self) -> Option<CdlConfig> {
+        self.admit_debug().ok()?;
+        self.debug.analysis.cdl_config()
+    }
+    fn set_cdl_logging(&mut self, config: Option<CdlConfig>) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        self.debug.analysis.set_cdl(&self.system, config)?;
+        self.debug.analysis_changed::<System<Ngcd>>();
+        Ok(())
+    }
+    fn cdl_read(
+        &self,
+        space: AddressSpace,
+        offset: u64,
+        len: usize,
+    ) -> Result<Vec<CdlFlags>, DebugError> {
+        self.admit_debug()?;
+        self.debug.analysis.cdl()?.read(space, offset, len)
+    }
+    fn cdl_summary(&self) -> Result<CdlSummary, DebugError> {
+        self.admit_debug()?;
+        Ok(self.debug.analysis.cdl_summary())
+    }
+    fn clear_cdl(&mut self) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        self.debug.analysis.clear_cdl()
+    }
+    fn cdl_export_source(&self) -> Result<String, DebugError> {
+        self.admit_debug()?;
+        Ok(self.debug.analysis.cdl()?.export(&self.system))
+    }
+
+    fn md_profiler_enabled(&self) -> Option<bool> {
+        self.admit_debug().ok()?;
+        Some(self.debug.analysis.profiler_enabled())
+    }
+    fn set_md_profiler(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        self.debug.analysis.set_profiler::<System<Ngcd>>(enabled);
+        self.debug.analysis_changed::<System<Ngcd>>();
+        Ok(())
+    }
+    fn md_profiler_view(&self) -> Result<MdProfilerView, DebugError> {
+        self.admit_debug()?;
+        self.debug.analysis.profiler_view()
+    }
+    fn clear_md_profiler(&mut self) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        self.debug.analysis.clear_profiler::<System<Ngcd>>()?;
+        self.debug.analysis_changed::<System<Ngcd>>();
+        Ok(())
     }
 
     fn neo_events_tracking(&self) -> Option<bool> {
