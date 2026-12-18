@@ -31,20 +31,26 @@ Build `System<A2600>` in `top_core::a2600`. The board owns bus decode,
 input wiring, cartridge, clock phases and the frame detector. Use the
 shared `top-6502` NMOS 6507 profile (decimal enabled, no IRQ, NMI or SO),
 `top-tia` for picture, audio and input pins, and `top-riot` for 6532
-RAM, ports and timer. Keep mapper modules in `a2600::cart`. Keep chip
+RAM, ports and timer. Keep mapper modules in `top_a2600::cart`, which
+`top_core::a2600::cart` re-exports. Keep chip
 crates under the architecture lint, free of host formats and I/O.
 
 The [top-a2600] crate is the family crate. It owns the right-jack
-[24LC256 EEPROM][eeprom] (`SaveKey` and `AtariVox`) and its local protocol
-tests. Run `cargo test -p top-a2600 --lib` to exercise them independently.
+[24LC256 EEPROM][eeprom] (`SaveKey` and `AtariVox`) and the [cartridge
+logic][cartridge]: the bus trait, every mapper scheme (tier 1 and tier 2,
+the 3E family, DPC, the ARM carts DPC+/CDF/CDFJ and the Supercharger with its
+tape), the three backing-space numbers and the unit tests that drive a
+mapper or the EEPROM directly. Run `cargo test -p top-a2600 --lib` to
+exercise them independently. Its dependencies are `top-6502`, `top-arm`,
+`top-bus`, `top-cart` (for `Scheme` and `MapperError`) and `top-state`.
 `top_core::a2600` keeps `System<A2600>`, the scheduler, the state adapters
 and the debugger, and re-exports the moved items through its own `eeprom`
-module. The write-cycle length depends on `Config` and `CPU_TICKS`, which
-stay in `top-core`: the crate takes the cycle count as an argument. The
-crate must stay independent of `top-core`, `top-content`, `top-session` and
-every sibling family. State identity is unchanged by the move: the EEPROM
-serial keeps instance path `[7,0,0,0]` and its image keeps block key 1.
-Cartridge logic moves in a later cut.
+and `cart` modules. The write-cycle length depends on `Config` and
+`CPU_TICKS`, which stay in `top-core`: the crate takes the cycle count as an
+argument. The crate must stay independent of `top-core`, `top-content`,
+`top-session` and every sibling family. State identity is unchanged by the
+move: the EEPROM serial keeps instance path `[7,0,0,0]` and its image keeps
+block key 1, and every mapper keeps its `MemId` paths and `Pod` layouts.
 
 Use a static [Composition] with a local resource table, 6507 at rank
 zero, initially identical Fast and Exact ordering. Keep the default
@@ -554,7 +560,7 @@ and their frame-step target in ADR-0013.
 [CPU]: ../../crates/top-6502/src/lib.rs
 [TIA]: ../../crates/top-tia/src/lib.rs
 [RIOT]: ../../crates/top-riot/src/lib.rs
-[cartridge]: ../../crates/top-core/src/a2600/cart/mod.rs
+[cartridge]: ../../crates/top-a2600/src/cart/mod.rs
 [I/O]: ../../crates/top-core/src/a2600/io.rs
 [top-a2600]: ../../crates/top-a2600/src/lib.rs
 [eeprom]: ../../crates/top-a2600/src/eeprom.rs

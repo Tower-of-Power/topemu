@@ -28,8 +28,17 @@ use std::path::PathBuf;
 
 use top_arm::{Bus, Cpu, Cycle, Dir, Kind, Lines, Mode, Size, State};
 
-fn u32_at(b: &[u8], p: usize) -> u32 {
-    u32::from_le_bytes(b[p..p + 4].try_into().unwrap())
+/// The word at byte `p`, or why the file ends before it.
+fn u32_at(b: &[u8], p: usize) -> Result<u32, String> {
+    p.checked_add(4)
+        .and_then(|end| b.get(p..end))
+        .map(|word| u32::from_le_bytes(word.try_into().expect("four bytes")))
+        .ok_or_else(|| {
+            format!(
+                "truncated vector file: no word at offset {p} of {}",
+                b.len()
+            )
+        })
 }
 
 #[derive(Clone, Copy, Default)]
@@ -63,9 +72,11 @@ struct Case {
     base: u32,
 }
 
-fn parse_state(b: &[u8], p: usize) -> (VState, usize) {
-    let size = u32_at(b, p) as usize;
-    let v: Vec<u32> = (0..40).map(|i| u32_at(b, p + 8 + 4 * i)).collect();
+fn parse_state(b: &[u8], p: usize) -> Result<(VState, usize), String> {
+    let size = u32_at(b, p)? as usize;
+    let v = (0..40)
+        .map(|i| u32_at(b, p + 8 + 4 * i))
+        .collect::<Result<Vec<u32>, _>>()?;
     let mut s = VState::default();
     s.r.copy_from_slice(&v[0..16]);
     s.fiq.copy_from_slice(&v[16..23]);
@@ -77,45 +88,47 @@ fn parse_state(b: &[u8], p: usize) -> (VState, usize) {
     s.spsr.copy_from_slice(&v[32..37]);
     s.pipe.copy_from_slice(&v[37..39]);
     s.access = v[39];
-    (s, size)
+    Ok((s, size))
 }
 
-fn parse(b: &[u8], limit: usize) -> Vec<Case> {
-    assert_eq!(u32_at(b, 0), 0xD33D_BAE0, "bad magic");
-    let count = u32_at(b, 4) as usize;
+fn parse(b: &[u8], limit: usize) -> Result<Vec<Case>, String> {
+    if u32_at(b, 0)? != 0xD33D_BAE0 {
+        return Err("bad magic".to_owned());
+    }
+    let count = u32_at(b, 4)? as usize;
     let mut p = 8;
     let mut out = Vec::new();
     for _ in 0..count.min(limit) {
-        let total = u32_at(b, p) as usize;
+        let total = u32_at(b, p)? as usize;
         let start = p + 4;
-        let (initial, s1) = parse_state(b, start);
-        let (fin, s2) = parse_state(b, start + s1);
+        let (initial, s1) = parse_state(b, start)?;
+        let (fin, s2) = parse_state(b, start + s1)?;
         let t = start + s1 + s2;
-        let ts = u32_at(b, t) as usize;
-        let n = u32_at(b, t + 8) as usize;
+        let ts = u32_at(b, t)? as usize;
+        let n = u32_at(b, t + 8)? as usize;
         let tx = (0..n)
             .map(|i| {
                 let q = t + 12 + 24 * i;
-                Tx {
-                    kind: u32_at(b, q),
-                    size: u32_at(b, q + 4),
-                    addr: u32_at(b, q + 8),
-                    data: u32_at(b, q + 12),
-                    access: u32_at(b, q + 20),
-                }
+                Ok(Tx {
+                    kind: u32_at(b, q)?,
+                    size: u32_at(b, q + 4)?,
+                    addr: u32_at(b, q + 8)?,
+                    data: u32_at(b, q + 12)?,
+                    access: u32_at(b, q + 20)?,
+                })
             })
-            .collect();
+            .collect::<Result<Vec<_>, String>>()?;
         let o = t + ts;
         out.push(Case {
             initial,
             fin,
             tx,
-            opcode: u32_at(b, o + 8),
-            base: u32_at(b, o + 12),
+            opcode: u32_at(b, o + 8)?,
+            base: u32_at(b, o + 12)?,
         });
         p += total;
     }
-    out
+    Ok(out)
 }
 
 const FLAG_C: u32 = 1 << 29;
@@ -380,7 +393,14 @@ fn single_step_vectors() {
     let mut failed_files = Vec::new();
     for name in &names {
         let bytes = std::fs::read(dir.join(name)).unwrap();
-        let cases = parse(&bytes, limit);
+        let cases = match parse(&bytes, limit) {
+            Ok(cases) => cases,
+            Err(why) => {
+                println!("{name}: {why}");
+                failed_files.push(name.clone());
+                continue;
+            }
+        };
         let mut bad = 0;
         let mut shown = 0;
         for case in &cases {

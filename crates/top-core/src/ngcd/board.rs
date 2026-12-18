@@ -989,7 +989,7 @@ use top_lspc::{Graphics, Lanes, Lspc, PALETTE_BANK_BYTES};
 use top_state::{MemBlock, MemClass, MemId, pod_struct};
 use top_time::Time;
 
-const WATCHDOG_TICKS: u64 = 3_244_030 * Grid::MASTER;
+pub(super) const WATCHDOG_TICKS: u64 = 3_244_030 * Grid::MASTER;
 
 pub(super) const PROGRAM: usize = 0;
 pub(super) const SPRITE: usize = 1;
@@ -1027,6 +1027,16 @@ pod_struct!(Sound {
 });
 
 impl Sound {
+    /// The command latch, for the debugger's mailbox telemetry.
+    pub(super) const fn command(self) -> u8 {
+        self.command
+    }
+
+    /// Z80 NMI edges raised since the sound bus was last released.
+    pub(super) const fn nmi_id(self) -> u64 {
+        self.nmi_id
+    }
+
     pub(super) fn nmi(self, at: u64) -> Received {
         Received {
             edge_id: self.nmi_id - u64::from(self.nmi_id != 0 && self.nmi_at == at),

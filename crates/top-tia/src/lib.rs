@@ -567,6 +567,14 @@
 //! 6. **Power.** A power cycle restarts both channels at phase zero and
 //!    silences the held level from that tick. The PCM grid keeps its
 //!    index.
+//! 7. **Nominal pitch.** Music targets need a pitch for each waveform.
+//!    `audio::MEAN_CYCLE` gives the mean rising-edge period of every AUDC
+//!    in shifts, found by running the §10 stage logic over its full
+//!    recurrence (project analysis of the §10 table, not a console
+//!    measurement, consensus of the stage logic only). A shift takes
+//!    AUDF+1 divider periods of 114 CC on average. Pure waveforms give
+//!    2, 6, 31 and 93 shifts (AUDC 4/5, C/D, 6/A and E). The gated and
+//!    polynomial ones have a mean rate only and serve as timbre (U-3130).
 //!
 //! ## 11. Television standards and palette evidence
 //!
@@ -938,10 +946,15 @@ impl TimingShell {
     }
 
     /// Physical output position, including the three-clock RSYNC tail.
+    ///
+    /// A tail only exists while `h` is in 225..=227, which [`Self::valid`]
+    /// enforces on a restore; the saturating subtraction keeps an unvalidated
+    /// state from wrapping, and the origin never exceeds 225, so the result
+    /// stays inside the line.
     #[must_use]
     pub const fn position(self) -> u16 {
         match self.rsync_origin {
-            Some(origin) => origin + (self.h - 225),
+            Some(origin) => origin + self.h.saturating_sub(225),
             None => self.h,
         }
     }

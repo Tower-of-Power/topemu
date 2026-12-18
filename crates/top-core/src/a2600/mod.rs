@@ -56,16 +56,12 @@ mod eeprom;
 mod input_tests;
 mod io;
 mod mutation;
-/// The cartridge ROM image, in the numbering of [`CycleBacking::space`].
-pub const BACKING_ROM: u8 = 0;
-/// The cartridge RAM.
-pub const BACKING_CART_RAM: u8 = 1;
-/// The 128 bytes of RIOT RAM.
-pub const BACKING_RIOT_RAM: u8 = 2;
+// The backing-space numbers live in `top-a2600`, beside the mappers that report them.
 pub use mutation::{
     A2600Memory, A2600MemoryChange, A2600MemoryWrite, A2600MutationError, A2600RegisterChange,
     DebugPokeError, DebugRegister, RAM_LEN,
 };
+pub use top_a2600::{BACKING_CART_RAM, BACKING_RIOT_RAM, BACKING_ROM};
 mod state;
 #[cfg(test)]
 mod supercharger_tests;
@@ -1055,6 +1051,17 @@ impl Target {
         } else {
             Self::Tia
         }
+    }
+}
+
+/// The TIA register that a CPU access at the 13-bit bus address `address` reaches:
+/// A12 low and A7 low select the chip, the low six address bits the register. The
+/// debugger's write rules and the step goals share this decode with the bus.
+#[must_use]
+pub const fn tia_register(address: u16) -> Option<u8> {
+    match Target::decode(address) {
+        Target::Tia => Some((address & 0x3f) as u8),
+        Target::Riot | Target::Cart => None,
     }
 }
 

@@ -189,6 +189,32 @@ fn audio_waveform_periods() {
 }
 
 #[test]
+fn audio_gated_waveform_periods() {
+    // The modes whose gate is not always open. AUDF 0 enables every phase, so the
+    // period counts output phases. The lengths come from the gate and feedback
+    // table of §10: a sparse gate (N=2 or 3) lets Q shift twice per 31-state
+    // cycle of N, and the N low bit gate sixteen times.
+    let mode = |audc: u8, len: usize| {
+        let mut channel = programmed(audc, 0);
+        bits(&mut channel, len)
+    };
+    assert_eq!(period(&mode(2, 3200)), Some(465), "sparse poly4: 15 x 31");
+    assert_eq!(
+        period(&mode(3, 3200)),
+        Some(465),
+        "poly5 clocks poly4: 15 x 31"
+    );
+    assert_eq!(period(&mode(7, 200)), Some(31), "poly5 clocks divide by 2");
+    assert_eq!(
+        period(&mode(10, 200)),
+        Some(31),
+        "sampled poly5, divide by 31"
+    );
+    assert_eq!(period(&mode(14, 400)), Some(93), "divide by 93");
+    assert_eq!(period(&mode(15, 400)), Some(93), "poly5 clocks divide by 6");
+}
+
+#[test]
 fn audio_divide_by_six_is_three_high_then_three_low() {
     let mut channel = programmed(12, 0);
     let sequence = bits(&mut channel, 60);
@@ -257,4 +283,37 @@ fn audio_ignores_every_other_register() {
         quiet.clock(None);
     }
     assert_eq!(audio.channels, quiet.channels);
+}
+
+#[test]
+fn mean_cycle_table_matches_the_shift_logic() {
+    const PAIRS: usize = 1_000_000;
+    const WARM_UP: usize = 64;
+    for audc in 0..16u8 {
+        let mut channel = programmed(audc, 1);
+        // Skip the cold-start transient: a holding mode shifts its register toward
+        // its fixed level for a few shifts, and Q0 may toggle on the way there.
+        let sequence = bits(&mut channel, PAIRS + WARM_UP);
+        let sequence = &sequence[WARM_UP..];
+        let rises = sequence.windows(2).filter(|w| !w[0] && w[1]).count() as u64;
+        match mean_cycle(audc) {
+            None => assert!(
+                rises <= 1,
+                "AUDC {audc:X} holds a level but rose {rises} times"
+            ),
+            Some(cycle) => {
+                // One pair is one divider period, and AUDF=1 takes two of them
+                // per shift. Allow one percent for the recurrence boundary.
+                let expected = PAIRS as u64 * 128 / (u64::from(cycle) * 2);
+                assert!(
+                    rises.abs_diff(expected) * 100 <= expected,
+                    "AUDC {audc:X}: {rises} rises, expected about {expected}"
+                );
+            }
+        }
+    }
+    assert_eq!(mean_cycle(0), None);
+    assert_eq!(mean_cycle(11), None);
+    assert_eq!(mean_cycle(4), Some(256));
+    assert_eq!(DIVIDER_CLOCKS * 2, u32::from(PERIOD));
 }

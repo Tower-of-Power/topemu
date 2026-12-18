@@ -1192,3 +1192,85 @@ fn neo_geo_cd_check_render_stems_vgm_midi_and_patch_import() {
     );
     assert!(run(&["check", patched.to_str().unwrap()]).status.success());
 }
+
+#[test]
+fn atari_2600_renders_stems_exports_a_cartridge_and_refuses_vgm() {
+    let scratch = Scratch::new();
+    let input = scratch.0.join("a2600.topsong");
+    fs::write(
+        &input,
+        include_str!("../../../crates/top-music/tests/fixtures/a2600.topsong"),
+    )
+    .unwrap();
+    let cli = env!("CARGO_BIN_EXE_top-music");
+    let run = |args: &[&std::ffi::OsStr]| Command::new(cli).args(args).output().unwrap();
+    let rom = scratch.0.join("song.a26");
+    let result = Command::new(cli)
+        .arg("export")
+        .arg(&input)
+        .arg("--rom")
+        .arg(&rom)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let bytes = fs::read(&rom).unwrap();
+    assert_eq!(bytes.len(), 4096);
+    assert_eq!(bytes[0xffc..], [0x00, 0xf0, 0x00, 0xf0]);
+    // The PAL region lengthens the driver's field to 312 lines.
+    let result = Command::new(cli)
+        .arg("export")
+        .arg(&input)
+        .arg("--rom")
+        .arg(&rom)
+        .args(["--region", "pal"])
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(fs::read(&rom).unwrap()[0xf3], 151);
+
+    // The TIA has no VGM chip.
+    let vgm = scratch.0.join("song.vgm");
+    let refused = Command::new(cli)
+        .arg("export")
+        .arg(&input)
+        .arg("--vgm")
+        .arg(&vgm)
+        .output()
+        .unwrap();
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("no VGM chip"),
+        "{}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    assert!(!vgm.exists());
+
+    // A mix and one stem for each channel.
+    let wav = scratch.0.join("mix.wav");
+    let stems = scratch.0.join("stems");
+    let rendered = run(&[
+        "render".as_ref(),
+        input.as_os_str(),
+        "-o".as_ref(),
+        wav.as_os_str(),
+        "--stems".as_ref(),
+        stems.as_os_str(),
+    ]);
+    assert!(
+        rendered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&rendered.stderr)
+    );
+    assert!(fs::metadata(&wav).unwrap().len() > 44);
+    for name in ["aud0.wav", "aud1.wav"] {
+        assert!(fs::metadata(stems.join(name)).unwrap().len() > 44, "{name}");
+    }
+}

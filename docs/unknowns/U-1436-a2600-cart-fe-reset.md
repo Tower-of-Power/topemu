@@ -3,7 +3,7 @@
 
 - System — `a2600`
 - Impact — high
-- Source keys and contract — Atari 2600 cartridge specification (`crates/top-core/src/a2600/cart/mod.rs`), M-A26 epic #317
+- Source keys and contract — Atari 2600 cartridge specification (`crates/top-a2600/src/cart/mod.rs`), M-A26 epic #317
 
 ## Question
 

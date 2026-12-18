@@ -13,6 +13,7 @@ mod a2600_events;
 mod a2600_render;
 mod audio;
 mod memory_search;
+mod neo_bus;
 mod ngp;
 mod profiler;
 pub use a2600::*;
@@ -20,6 +21,7 @@ pub use a2600_events::*;
 pub use a2600_render::*;
 pub use audio::*;
 pub use memory_search::*;
+pub use neo_bus::*;
 pub use ngp::*;
 pub use profiler::*;
 
@@ -166,13 +168,16 @@ pub struct BeamPosition {
 }
 
 impl StepUnit {
-    /// MD navigation commands share the pause and field-limit policy.
+    /// Navigation commands share the pause and field-limit policy. A source step
+    /// is one where the machine has source lines (Atari 2600): it runs through
+    /// code that may take many fields, as a step over does.
     #[must_use]
     pub const fn navigation_cpu(self) -> Option<SourceId> {
         match self {
-            Self::Over { master } | Self::Out { master } | Self::RunTo { master, .. } => {
-                Some(master)
-            }
+            Self::Over { master }
+            | Self::Out { master }
+            | Self::RunTo { master, .. }
+            | Self::Source { master } => Some(master),
             _ => None,
         }
     }
@@ -1668,6 +1673,32 @@ pub trait Probe {
     /// Returns `Unsupported` for other compositions or PBC, `Refused` in
     /// integrity mode, or `Unavailable` when capture is disabled.
     fn clear_vdp_raster_history(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// Whether this probe supports the Neo Geo family bus and interrupt telemetry
+    /// (T-NEO-DBG2) and whether it is enabled.
+    fn neo_bus_tracking(&self) -> Option<bool> {
+        None
+    }
+    /// Enable or disable the opt-in Neo family bus and interrupt telemetry.
+    /// Disabling releases the history. While it is on, runs take the observed path.
+    /// # Errors
+    /// Returns `Unsupported` on other probes or `Refused` in integrity mode.
+    fn set_neo_bus(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// Owned snapshot of the Neo family bus and interrupt telemetry.
+    /// # Errors
+    /// Returns `Unsupported` on other probes, `Refused` in integrity mode or
+    /// `Unavailable` when the telemetry is disabled.
+    fn neo_bus_view(&self) -> Result<NeoBusView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// Clear the records and totals and start a new epoch without disabling.
+    /// # Errors
+    /// Returns `Unsupported` on other probes, `Refused` in integrity mode or
+    /// `Unavailable` when the telemetry is disabled.
+    fn clear_neo_bus(&mut self) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
     /// Whether this probe supports the Atari 2600 event viewer and whether
