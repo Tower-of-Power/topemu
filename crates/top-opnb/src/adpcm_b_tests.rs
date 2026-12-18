@@ -553,3 +553,26 @@ fn the_fixture_tone_matches_the_independent_model_and_the_oracle() {
     assert_eq!(top_state::xxh64(0, &bytes), 0xed1b_8fe1_3649_e60a);
     assert_eq!(bus.seen_b.borrow().len(), 256);
 }
+
+/// `$16`, `$17` and `$18` (prescale, CPU data) do nothing in external mode, and
+/// a reset (`$10` D0) after the end keeps the latched flag and sets none itself.
+#[test]
+fn unused_registers_do_nothing_and_a_reset_keeps_a_latched_flag() {
+    let bus = Bus::filled(0x11);
+    let mut chip = one_block(0xffff, 0x80);
+    updates(&mut chip, &bus, 513);
+    assert_eq!(chip.read(6), 0x80);
+    let before = state(chip.adpcm_b());
+    for addr in [0x16, 0x17, 0x18] {
+        reg(&mut chip, 0, addr, 0xff);
+    }
+    assert_eq!(state(chip.adpcm_b()), before);
+    reg(&mut chip, 0, 0x10, 0x01);
+    assert_eq!(chip.read(6), 0x80);
+    // A reset while playing sets no flag.
+    let mut chip = one_block(0xffff, 0x80);
+    updates(&mut chip, &bus, 20);
+    reg(&mut chip, 0, 0x10, 0x01);
+    updates(&mut chip, &bus, 600);
+    assert_eq!(chip.read(6), 0);
+}
