@@ -1211,13 +1211,17 @@
 //! [mame]: https://github.com/mamedev/mame/tree/c94e98df8fa5e863db1cd7eca379200a96936d6a
 //! [plan]: https://plans.paulo.dev/p/m-a26-atari-2600-bb8cffbe
 
-mod elf;
+pub mod elf;
 pub mod tape;
 mod tier1;
 
 use alloc::collections::VecDeque;
 use top_6502::Proposal;
 
+pub use elf::{
+    CAPACITY as ELF_QUEUE_CAPACITY, ElfDebug, ElfError, ElfOptions, Fault as ElfFault,
+    FaultCause as ElfFaultCause, Stage as ElfStage,
+};
 pub use tier1::{ArmDebug, ArmExit, Mapper};
 pub use tier1::{Geometry, Latches};
 pub use top_cart::{A2600MapperError as MapperError, A2600Scheme as Scheme};
@@ -1273,6 +1277,14 @@ pub trait Cartridge {
 
     /// Recent bank selections in bus order, when logging is enabled.
     fn hotspots(&self) -> Option<&VecDeque<Hotspot>> {
+        None
+    }
+
+    /// The byte the cartridge drives onto D7..D0 right now, after [`Cartridge::address`] has run.
+    /// The board ORs it into every cycle except a read with A12 high, which the cartridge
+    /// answers through [`Cartridge::read`]: CPU writes and reads of TIA, RIOT and RAM. Only the
+    /// ELF cartridge drives the bus on cycles it does not answer. A peek never calls it.
+    fn drive(&self) -> Option<u8> {
         None
     }
 }
