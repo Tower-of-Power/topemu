@@ -1108,8 +1108,10 @@ pub enum NeoBusEvent {
     /// The Z80 wrote the sound chip (T-NEO-DBG4). `port` is the chip's address line pair
     /// (`0` to `3`).
     YmWrite { port: u8, value: u8, at: u64 },
-    /// A program DMA transferred `words` words into `target` (T-NEO-DBG4). The transfer is
-    /// applied at `at`; the 68000's bus stays held until `release`. `from_decoder` is
+    /// A program DMA programmed for `words` words into `target` (T-NEO-DBG4). `words` is
+    /// the count the board was asked for (after the decoder's length limit); a transfer
+    /// that laps its destination stores fewer. The transfer is applied at `at`; the
+    /// 68000's bus stays held until `release`. `from_decoder` is
     /// whether the words came from the CD decoder's buffer.
     Dma {
         target: NeoDmaTarget,

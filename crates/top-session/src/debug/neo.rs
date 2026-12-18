@@ -924,6 +924,9 @@ impl NeoDebugger {
             if let Some(log) = &mut self.bus {
                 log.gap();
             }
+            if let Some(log) = &mut self.events {
+                log.gap();
+            }
         }
         if let Some(writers) = &mut self.writers
             && (gap || writers.from.is_none())
@@ -1283,6 +1286,9 @@ impl NeoDebugger {
         }
         self.events = Some(log);
         self.exec.obs.events_on = true;
+        if !self.exec.obs.bus_on {
+            self.exec.obs.bus_events.clear();
+        }
         Ok(())
     }
 

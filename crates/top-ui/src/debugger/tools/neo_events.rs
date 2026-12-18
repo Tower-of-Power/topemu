@@ -333,7 +333,7 @@ fn describe(kind: &NeoEventKind) -> (&'static str, String) {
         } => (
             "Program DMA",
             format!(
-                "{words} words → {}{} · the 68000's bus is held until tick {release}",
+                "{words} words programmed → {}{} · the 68000's bus is held until tick {release}",
                 dma_target(target),
                 if from_decoder {
                     " from the decoder"

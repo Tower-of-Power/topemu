@@ -221,8 +221,8 @@ pub enum NeoEventKind {
     ReplyPosted { value: u8 },
     /// The 68000 read the reply latch.
     ReplyRead { value: u8 },
-    /// A program DMA applied `words` words to `target`. The 68000's bus is held until the
-    /// tick `release`.
+    /// A program DMA of `words` programmed words to `target` (a transfer that laps its
+    /// destination stores fewer). The 68000's bus is held until the tick `release`.
     Dma {
         target: NeoDmaTarget,
         from_decoder: bool,
