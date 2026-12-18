@@ -233,6 +233,7 @@ impl Collector {
                 cut: Time::md(open.at),
                 source: M6507,
                 pc: open.pc,
+                bank: open.address().bank,
                 bytes,
                 len: open.len,
                 registers: open

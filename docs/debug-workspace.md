@@ -101,14 +101,15 @@ instruction will see. A read or write breakpoint stops just after the cycle.
 | Step out | At the instruction after the next return that leaves the stack above where the step began. |
 | Run to cursor | At an instruction start at the address. |
 | Step line | At colour clock 0 of the next line. |
+| Step source | At the first instruction whose source line is not the line of the instruction about to run. A call that has lines of its own is entered. It needs the program's sidecars ([Atari 2600 debugger symbols and source](debug-symbols.md#atari-2600-debugger-symbols-and-source)); without a source line it is one instruction. |
 | Step field | At the detected end of the field, wherever the field started. |
 | To WSYNC | Just after the next write to WSYNC retires. The CPU then waits for the end of the line. Step line follows it to the release. |
 | To beam | At the first colour clock of a line and clock of the field, in this field or a later one. |
 
 Step over from a stop inside an instruction (after a read or write breakpoint) is one step, because only a call about to run is stepped over.
 
-Over, out, run to cursor and to WSYNC or beam give up after 60 fields with a step
-limit stop. A step line or a run to a beam position recomputes its target when
+Over, out, run to cursor, step source and to WSYNC or beam give up after 60 fields
+with a step limit stop. A step line or a run to a beam position recomputes its target when
 the program writes RSYNC, because RSYNC moves the end of the line.
 
 A stop inside a field keeps the picture and the sound the field produced so far.

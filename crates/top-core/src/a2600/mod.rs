@@ -772,6 +772,28 @@ impl System<A2600> {
         }
     }
 
+    /// The storage that a CPU read (or write) at bus address `address` reaches in
+    /// the current mapping, with no side effect: the numbering of
+    /// [`CycleBacking::space`]. Nothing for the TIA, the RIOT registers and a
+    /// board whose data is no plain image offset. The debugger names a
+    /// program counter with it, host side only.
+    #[must_use]
+    pub fn a2600_backing(&self, address: u16, write: bool) -> Option<CycleBacking> {
+        self.machine.sys.backing(address, write)
+    }
+
+    /// The size in bytes of one cartridge ROM bank, in the numbering of
+    /// [`CycleBacking::bank`]: the image offset of a byte is its bank times this
+    /// plus its offset in the bank. At least one.
+    #[must_use]
+    pub fn a2600_rom_bank_len(&self) -> u32 {
+        let cart = &self.machine.sys.cart;
+        let banks = usize::from(cart.bank_count()).max(1);
+        u32::try_from(cart.rom().len() / banks)
+            .unwrap_or(u32::MAX)
+            .max(1)
+    }
+
     /// The exclusive edge at which the current line ends: the first colour
     /// clock of the next line. A pending RSYNC strobe moves it to three colour
     /// clocks after the next bus boundary, as the render loop does.

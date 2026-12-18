@@ -849,6 +849,16 @@ impl Debugger {
             if ui.add_enabled(stopped, Button::new("Step field")).clicked() {
                 cmd = Some(Command::Step(StepUnit::Field));
             }
+            // A raster machine that has the program's source lines can step by them.
+            if beam.is_some()
+                && probe.source_view(master, None, false).is_some()
+                && ui
+                    .add_enabled(stopped, Button::new("Step source"))
+                    .on_hover_text("Run to the next source line, entering calls")
+                    .clicked()
+            {
+                cmd = Some(Command::Step(StepUnit::Source { master }));
+            }
             if let Some(beam) = beam {
                 cmd = cmd.take().or(self.beam_controls(ui, stopped, beam));
             }
@@ -1713,6 +1723,7 @@ const fn reason(hit: &DebugStop) -> &'static str {
         StopDetail::Step(StepUnit::Over { .. }) => "Step over",
         StopDetail::Step(StepUnit::Out { .. }) => "Step out",
         StopDetail::Step(StepUnit::RunTo { .. }) => "Run to cursor",
+        StopDetail::Step(StepUnit::Source { .. }) => "Step source",
         StopDetail::Step(StepUnit::Beam(top_host_api::BeamTarget::Wsync)) => "Run to WSYNC",
         StopDetail::Step(StepUnit::Beam(top_host_api::BeamTarget::Position { .. })) => {
             "Run to beam"

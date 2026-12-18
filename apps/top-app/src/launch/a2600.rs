@@ -32,10 +32,13 @@ use top_ui::{
 };
 
 use super::{BoardStatus, Launch, Refusal, Staged, system_status};
+
+mod symbols;
 use crate::{
     folders::Folders,
     load_error::{self, Problem},
 };
+pub(crate) use symbols::Sidecars;
 
 /// The Supercharger BIOS row in Settings → BIOS.
 pub(crate) const BIOS_KEY: &str = "a2600_supercharger_bios";
@@ -252,6 +255,8 @@ pub(super) struct A2600Launch {
     /// Fields of run-ahead the player stored. It is a live option, so it is
     /// applied to the session after power-on rather than carried in its identity.
     run_ahead: Option<NonZeroU8>,
+    /// The names and source lines beside the image, for the debugger.
+    pub(super) symbols: Sidecars,
 }
 
 /// The scheme the player chose for a game, if it names one.
@@ -586,6 +591,12 @@ fn finish(
     let run_ahead = stored_run_ahead(config, &key);
     // A cassette has no SaveKey: the profile's EEPROM file is not its to touch.
     let save_enabled = cassette.is_none();
+    // Names and source lines come from files beside a cartridge image, not a tape.
+    let symbols = if cassette.is_none() {
+        Sidecars::discover(&source.path)
+    } else {
+        Sidecars::default()
+    };
     Ok(Staged {
         trace: crate::load_trace::Trace::default(),
         discovery: None,
@@ -603,6 +614,7 @@ fn finish(
             settings,
             cassette,
             run_ahead,
+            symbols,
         })),
         save_enabled,
         bytes,
@@ -623,6 +635,7 @@ impl A2600Launch {
     ) -> io::Result<(Runtime, top_runtime::FrameReceiver)> {
         let (settings, run_ahead) = (self.settings, self.run_ahead);
         let cassette = self.cassette.clone();
+        let symbols = self.symbols.clone();
         Runtime::spawn_with(clock, save, options, move |eeprom| {
             // An empty file is a blank SaveKey, as a missing one is. A cassette
             // has no SaveKey, so a profile file of the wrong size is no concern.
@@ -642,6 +655,7 @@ impl A2600Launch {
             )
             .map_err(|error| io::Error::other(error.to_string()))?;
             session.set_run_ahead(run_ahead);
+            symbols.install(&mut session);
             Ok(session)
         })
     }

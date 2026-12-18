@@ -448,6 +448,7 @@ impl TraceLog {
                 cut: staged.cut,
                 source: if staged.master == 0 { M68K } else { Z80 },
                 pc: staged.pc,
+                bank: None,
                 bytes: staged.bytes,
                 len: staged.len,
                 registers: staged.registers,
