@@ -3,6 +3,7 @@
 use super::{
     Audio, CAPACITY, Config, Exec, Execution, Input, Mcu, Model, Off, Resource, Rtc, Source, Z80,
 };
+use crate::profile::Hooks;
 use top_bus::{
     Apply, Class, CycleKind, CycleStatus, ProbeEvent, Reservation, Size, SourceId, Transaction,
 };
@@ -353,7 +354,7 @@ impl<X: Exec> MainPort<'_, '_, X> {
                 // The alarm line is INT0 itself (MCU §21, U-1322).
                 self.mcu.pin(Source::Int0, self.rtc.line());
             }
-            0xa0..=0xa3 | 0xb8 => self.audio.main_write(a, v, at),
+            0xa0..=0xa3 | 0xb8 => self.audio.main_write(a, v, at, self.exec.exec.hooks()),
             0xb2 => b.io[0] = v & 1,
             0xb3 => b.io[1] = v & 4,
             0xb6 => {
@@ -477,9 +478,12 @@ impl<X: Exec> MainPort<'_, '_, X> {
         );
     }
 }
-impl<X: Exec> super::mcu::MainBus for MainPort<'_, '_, X> {
+impl<'a, 'e, X: Exec> super::mcu::MainBus for MainPort<'a, 'e, X> {
     fn mcu(&mut self) -> &mut Mcu {
         self.mcu
+    }
+    fn dma_hooks(&self) -> impl Hooks + use<'a, 'e, X> {
+        self.exec.exec.hooks()
     }
 }
 impl<X: Exec> Bus for MainPort<'_, '_, X> {

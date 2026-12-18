@@ -1282,6 +1282,7 @@
 
 mod fetch;
 mod grid;
+mod inspect;
 mod palette;
 mod raster;
 mod render;

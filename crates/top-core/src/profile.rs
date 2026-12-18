@@ -40,10 +40,15 @@ pub enum Stage {
     XDevices,
     ShMaster,
     ShSlave,
+    Tlcs900,
+    NgpMcu,
+    K2geRender,
+    T6w28,
+    NgpMix,
 }
 
 impl Stage {
-    pub const ALL: [Self; 35] = [
+    pub const ALL: [Self; 40] = [
         Self::M68000,
         Self::Z80,
         Self::Video,
@@ -79,6 +84,11 @@ impl Stage {
         Self::XDevices,
         Self::ShMaster,
         Self::ShSlave,
+        Self::Tlcs900,
+        Self::NgpMcu,
+        Self::K2geRender,
+        Self::T6w28,
+        Self::NgpMix,
     ];
 
     #[must_use]
@@ -119,21 +129,31 @@ impl Stage {
             Self::XDevices => "32X devices",
             Self::ShMaster => "SH master",
             Self::ShSlave => "SH slave",
+            Self::Tlcs900 => "TLCS-900/H",
+            Self::NgpMcu => "MCU peripherals (timers, DMA)",
+            Self::K2geRender => "K2GE rendering",
+            Self::T6w28 => "T6W28 / DACs",
+            Self::NgpMix => "Pocket mixer",
         }
     }
 
     #[must_use]
     pub const fn unit(self) -> &'static str {
         match self {
-            Self::M68000 | Self::Z80 | Self::Sub68000 | Self::ShMaster | Self::ShSlave => {
-                "instructions"
-            }
+            Self::M68000
+            | Self::Z80
+            | Self::Sub68000
+            | Self::ShMaster
+            | Self::ShSlave
+            | Self::Tlcs900 => "instructions",
             Self::Video => "dots",
             Self::Vdp => "device edges",
             Self::Fm => "operator slots",
             Self::Psg => "master ticks",
-            Self::Mix | Self::NgcdMix => "PCM frames",
-            Self::LspcRender => "scanlines",
+            Self::Mix | Self::NgcdMix | Self::NgpMix => "PCM frames",
+            Self::LspcRender | Self::K2geRender => "scanlines",
+            Self::T6w28 => "PSG visits",
+            Self::NgpMcu => "device updates",
             Self::Svp => "DSP edges",
             Self::CdDrive => "Sub CDC host reads",
             Self::XDevices => "DREQ DMA read bytes",

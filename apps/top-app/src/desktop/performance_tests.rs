@@ -221,6 +221,62 @@ fn private_ngcd_performance_panel() {
     app.close().unwrap();
 }
 
+/// Opt-in: needs the stock BIOS folder and a cartridge, which stay outside git.
+/// `TOP_UI_DUMP` names the directory that receives `perf-panel-pocket.png`.
+#[test]
+fn private_pocket_performance_panel() {
+    let (Some(rom), Some(bios)) = (
+        std::env::var_os("TOP_NGP_PERF_ROM").map(PathBuf::from),
+        std::env::var("TOP_NGP_PERF_BIOS").ok(),
+    ) else {
+        return;
+    };
+    let scratch = Scratch::new("pocket-performance");
+    let mut app = desktop(&scratch.0.join("config"));
+    app.config.settings.bios.insert("folder".into(), bios.into());
+    app.config
+        .settings
+        .options
+        .insert("rewind_enabled".into(), "false".into());
+    app.shell.library.view.performance = true;
+    app.save_library_view();
+    app.open(&rom).unwrap();
+    wait_for("Neo Geo Pocket launch for performance capture", || {
+        app.poll_load();
+        app.loading.is_none()
+    });
+    app.notice = None;
+    app.dialog = None;
+    let mut sampled = 0;
+    wait_for("Pocket performance samples", || {
+        let mut events = Vec::new();
+        game(&mut app).core.drain(&mut events);
+        for event in events {
+            if matches!(&event, Event::Performance(field) if field.stages.is_some()) {
+                sampled += 1;
+            }
+            app.event(event);
+        }
+        app.refresh_game();
+        sampled >= 8 && app.presenter.picture.is_some()
+    });
+    let game = app.game.as_ref().unwrap();
+    let data = app
+        .performance
+        .as_ref()
+        .unwrap()
+        .view_for_game(game, &game.core.runtime.status());
+    for name in ["TLCS-900/H", "Z80", "K2GE rendering", "T6W28 / DACs"] {
+        assert!(data.rows.iter().any(|r| r.name == name), "{name}");
+    }
+    assert!(!data.rows.iter().any(|r| r.name == "YM2612"));
+    capture_performance_panel(
+        &mut app,
+        std::env::var_os("TOP_UI_DUMP").map(|dir| PathBuf::from(dir).join("perf-panel-pocket.png")),
+    );
+    app.close().unwrap();
+}
+
 #[test]
 fn frame_wake_fires_on_runtime_post_and_pacing_sleep_delegates_timeout() {
     use std::sync::{
