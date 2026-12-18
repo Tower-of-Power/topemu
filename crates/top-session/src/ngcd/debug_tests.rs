@@ -11,9 +11,9 @@ use top_host_api::{
     AccessKind, AccessPhase, AccessSpace, CdlConfig, CdlFlags, DebugError, LastWriter,
     MAX_TRACE_CAPACITY, MemorySearchEndian, MemorySearchFormat, MemorySearchInitial,
     MemorySearchRefinement, MemorySearchRequest, MemorySearchSignedness, MemorySearchWidth,
-    MutationChange, MutationOrigin, NeoBusSnapshot, NeoBusTotals, NeoFaultKind, NeoMailboxKind,
-    NeoSpacingRule, RegisterPoke, Rule, RuleAction, RuleSelector, StepUnit, StopDetail,
-    TraceConfig, TraceCpuMask, WriterOrigin,
+    MutationChange, MutationOrigin, NeoBusSnapshot, NeoBusTotals, NeoEventKind, NeoFaultKind,
+    NeoMailboxKind, NeoSpacingRule, RegisterPoke, Rule, RuleAction, RuleSelector, StepUnit,
+    StopDetail, TraceConfig, TraceCpuMask, WriterOrigin,
 };
 
 const PROGRAM_RAM: AddressSpace = AddressSpace(2);
@@ -1189,6 +1189,101 @@ fn a_savestate_load_discontinues_the_bus_telemetry() {
     let resumed = session.probe().unwrap().neo_bus_view().unwrap();
     assert_eq!(resumed.gaps, 0);
     assert!(resumed.totals.commands_posted > 0);
+}
+
+/// T-NEO-DBG4: the mailbox accesses reach the event view on the beam their tick falls on,
+/// in order, and observing changes nothing: the machine, its digests and its PCM equal
+/// those of the same two fields with the capture off.
+#[test]
+fn event_capture_places_the_mailbox_on_the_beam_and_leaves_the_run_alone() {
+    let mut session = mailbox_session();
+    let probe = session.probe().unwrap();
+    assert_eq!(probe.neo_events_tracking(), Some(false));
+    assert_eq!(probe.neo_events_view(), Err(DebugError::Unavailable));
+    assert_eq!(probe.clear_neo_events(), Err(DebugError::Unavailable));
+    probe.set_neo_events(true).unwrap();
+    assert_eq!(probe.neo_events_tracking(), Some(true));
+    assert!(probe.armed(), "the capture needs the observed path");
+
+    let mut pcm = Audio::default();
+    for _ in 0..2 {
+        assert_eq!(debug_field(&mut session, &mut pcm), RunOutcome::FrameDone);
+    }
+
+    let view = session.probe().unwrap().neo_events_view().unwrap();
+    let profile = view.profile.expect("a board profile");
+    assert!(view.enabled);
+    assert_eq!(profile.board, "Neo Geo CD");
+    assert!(profile.cd);
+    // Two consecutive observed fields are one continuous observation.
+    assert_eq!(view.gaps, 0);
+    let has = |wanted: fn(&NeoEventKind) -> bool| view.events.iter().any(|e| wanted(&e.kind));
+    assert!(has(|k| matches!(k, NeoEventKind::CommandPosted { .. })));
+    assert!(has(|k| matches!(k, NeoEventKind::CommandRead { .. })));
+    assert!(has(|k| matches!(k, NeoEventKind::ReplyPosted { .. })));
+    assert!(has(|k| matches!(k, NeoEventKind::ReplyRead { .. })));
+    for event in &view.events {
+        assert_eq!(event.beam, profile.grid.beam(event.at.edge), "{event:?}");
+    }
+    for pair in view.events.windows(2) {
+        assert_eq!(pair[0].seq + 1, pair[1].seq);
+        assert!(pair[0].at.edge <= pair[1].at.edge);
+    }
+
+    let mut plain = mailbox_session();
+    let mut plain_pcm = Audio::default();
+    for _ in 0..2 {
+        assert_eq!(
+            debug_field(&mut plain, &mut plain_pcm),
+            RunOutcome::FrameDone
+        );
+    }
+    assert_eq!(session.cut(), plain.cut());
+    assert_eq!(session.digests(), plain.digests());
+    assert_eq!(pcm, plain_pcm);
+    assert_eq!(
+        save(&mut session, StateContext::SameBinary),
+        save(&mut plain, StateContext::SameBinary)
+    );
+
+    // Clearing starts a new epoch and empties the events; switching off releases them.
+    let probe = session.probe().unwrap();
+    let epoch = view.epoch;
+    probe.clear_neo_events().unwrap();
+    let cleared = probe.neo_events_view().unwrap();
+    assert!(cleared.epoch > epoch);
+    assert!(cleared.events.is_empty());
+    probe.set_neo_events(false).unwrap();
+    assert_eq!(probe.neo_events_tracking(), Some(false));
+    assert!(!probe.armed());
+    assert_eq!(probe.neo_events_view(), Err(DebugError::Unavailable));
+}
+
+/// The bus panel and the event viewer read one observer: either can be on alone, both
+/// see the mailbox, and switching one off leaves the other running.
+#[test]
+fn the_event_and_bus_panels_share_one_observer() {
+    let mut session = mailbox_session();
+    let probe = session.probe().unwrap();
+    probe.set_neo_bus(true).unwrap();
+    probe.set_neo_events(true).unwrap();
+    let mut pcm = Audio::default();
+    assert_eq!(debug_field(&mut session, &mut pcm), RunOutcome::FrameDone);
+    let probe = session.probe().unwrap();
+    assert!(probe.neo_bus_view().unwrap().totals.commands_posted > 0);
+    assert!(
+        probe
+            .neo_events_view()
+            .unwrap()
+            .events
+            .iter()
+            .any(|e| matches!(e.kind, NeoEventKind::CommandPosted { .. }))
+    );
+    probe.set_neo_bus(false).unwrap();
+    assert_eq!(probe.neo_events_tracking(), Some(true));
+    assert!(probe.armed());
+    probe.set_neo_events(false).unwrap();
+    assert!(!probe.armed());
 }
 
 fn session_with(firmware: Firmware, z80: &[u8]) -> NgcdSession {

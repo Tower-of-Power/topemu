@@ -83,6 +83,51 @@ pub fn screenshot_timestamp() -> io::Result<String> {
     ))
 }
 
+/// The host's local calendar at one instant, read once.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LocalClock {
+    /// Seconds since the Unix epoch.
+    pub unix_seconds: u64,
+    pub year: i32,
+    /// 1 to 12.
+    pub month: u8,
+    /// 1 to 31.
+    pub day: u8,
+    pub hour: u8,
+    pub minute: u8,
+    pub second: u8,
+    /// 0 is Sunday.
+    pub weekday: u8,
+}
+
+/// The local calendar now, as the operating system reports it.
+///
+/// # Errors
+/// Returns the platform error if the local clock cannot be read.
+#[allow(unsafe_code)]
+pub fn local_clock() -> io::Result<LocalClock> {
+    use sdl3_sys::time::{SDL_DateTime, SDL_GetCurrentTime, SDL_TimeToDateTime};
+    let mut ticks = 0;
+    let mut date = SDL_DateTime::default();
+    // SAFETY: both calls write to live stack values of the specified SDL types.
+    if !unsafe {
+        SDL_GetCurrentTime(&raw mut ticks) && SDL_TimeToDateTime(ticks, &raw mut date, true)
+    } {
+        return Err(io::Error::other(sdl3::get_error()));
+    }
+    let small = |value: i32| u8::try_from(value).unwrap_or(0);
+    Ok(LocalClock {
+        unix_seconds: u64::try_from(ticks / 1_000_000_000).unwrap_or(0),
+        year: date.year,
+        month: small(date.month),
+        day: small(date.day),
+        hour: small(date.hour),
+        minute: small(date.minute),
+        second: small(date.second),
+        weekday: small(date.day_of_week),
+    })
+}
+
 /// Calls to the shell's window and playback-device constructors, including failures.
 #[must_use]
 pub fn device_creation_attempts() -> [u64; 2] {

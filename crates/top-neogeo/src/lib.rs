@@ -1,20 +1,37 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Neo Geo cartridge systems: the AES home console and the MVS arcade boards.
 //!
-//! Only specifications exist so far (M-NG). [`board`] is S-NG-SYS (#836): the
+//! [`board`] is S-NG-SYS (#836): the
 //! 68000 and Z80 buses, system registers, interrupts, clocks and firmware
 //! roles. S-NG-MVS (#845) is split over [`mvs`] (DIPs, coins, test and
 //! service, backup RAM, controller select and peripherals), [`rtc`] (the
 //! uPD4990A calendar), [`card`] (the 2 KiB memory card) and [`slots`] (slot
-//! switching, LED displays and marquee). The cartridge board and the
-//! composition arrive in later cuts.
+//! switching, LED displays and marquee). I-NG-CORE1 (#874) adds the board
+//! logic that those specifications describe and tests it here: [`map`] (the
+//! 68000 address map and wait states), [`latch`], [`irq`], [`link`] (command,
+//! reply and NMI), [`watchdog`], [`regs`] (inputs and the register file),
+//! [`fetch`] and [`pcm`] (the LSPC and OPNB adapters of a cartridge) and
+//! [`profile`] (the AES and MVS profiles and their firmware). The composition
+//! lives in `top_core::neogeo`, which re-exports this crate. The cartridge
+//! side of the connector is `top_cart::neogeo`.
 
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
 
+extern crate alloc;
+
 pub mod board;
 pub mod card;
+pub mod fetch;
+pub mod irq;
+pub mod latch;
+pub mod link;
+pub mod map;
 pub mod mvs;
+pub mod pcm;
+pub mod profile;
+pub mod regs;
 pub mod rtc;
 pub mod slots;
+pub mod watchdog;

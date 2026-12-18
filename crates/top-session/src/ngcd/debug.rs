@@ -47,15 +47,25 @@ use top_host_api::{
     AddressSpace, CallHistory, CdlConfig, CdlFlags, CdlSummary, DebugCpu, DebugError, FreezeEntry,
     LastWriter, ListingLine, Location, MdProfilerView, MemorySearchPage, MemorySearchRefinement,
     MemorySearchRequest, MemorySearchRevision, MemorySearchSummary, MutationChange, MutationOrigin,
-    NeoBusProfile, NeoBusView, NeoFaultsView, Probe, Register, RegisterPoke, Rule, RuleId,
-    SourceId, StepUnit, Time, TraceConfig, TraceCpuMask, TraceLogView, TranscriptView,
+    NeoBeamGrid, NeoBusProfile, NeoBusView, NeoEventsProfile, NeoEventsView, NeoFaultsView, Probe,
+    Register, RegisterPoke, Rule, RuleId, SourceId, StepUnit, Time, TraceConfig, TraceCpuMask,
+    TraceLogView, TranscriptView,
 };
 
 use super::NgcdSession;
 use crate::debug::{
-    neo::{self, NEO_M68K, NEO_M68K_SPACE, NEO_Z80, NEO_Z80_SPACE, NeoBoard, NeoCpu, NeoDebugger},
+    neo::{
+        self, NEO_M68K, NEO_M68K_SPACE, NEO_Z80, NEO_Z80_SPACE, NeoBoard, NeoCpu, NeoDebugger,
+        NeoMapAccess, NeoMapRegion,
+    },
     neo_analysis::NeoFaultProfile,
 };
+
+/// The LSPC's raster grid, from the chip's own constants.
+const fn ngcd_beam_grid() -> NeoBeamGrid {
+    let (dot_ticks, dots, lines, cut_line) = System::<Ngcd>::ngcd_beam_grid();
+    NeoBeamGrid::new(dot_ticks, dots, lines, cut_line)
+}
 
 const STORAGE: [(AddressSpace, &str, NgcdDebugMemory); 9] = [
     (AddressSpace(2), "Program RAM", NgcdDebugMemory::Program),
@@ -84,6 +94,64 @@ const SPACES: [(AddressSpace, &str); 11] = [
 ];
 
 const CPUS: [DebugCpu; 2] = neo::cpus::<System<Ngcd>>();
+
+/// The 68000 windows a peek answers storage for. The vector overlay makes
+/// program RAM's first 128 bytes read system ROM or RAM, the palette window is
+/// the selected 8 KiB bank mirrored, the card window shows the card's odd
+/// bytes, system ROM mirrors 512 KiB, backup RAM mirrors 64 KiB, and the upload
+/// window decodes only while a target is selected.
+const MAIN_MAP: [NeoMapRegion; 6] = [
+    NeoMapRegion {
+        start: 0x00_0000,
+        len: 0x20_0000,
+        access: NeoMapAccess::ReadWrite,
+        banked: true,
+        name: "Program RAM",
+    },
+    NeoMapRegion {
+        start: 0x40_0000,
+        len: 0x40_0000,
+        access: NeoMapAccess::ReadOnly,
+        banked: true,
+        name: "Palette RAM",
+    },
+    NeoMapRegion {
+        start: 0x80_0000,
+        len: 0x40_0000,
+        access: NeoMapAccess::ReadOnly,
+        banked: true,
+        name: "Memory card",
+    },
+    NeoMapRegion {
+        start: 0xc0_0000,
+        len: 0x10_0000,
+        access: NeoMapAccess::ReadOnly,
+        banked: true,
+        name: "System ROM",
+    },
+    NeoMapRegion {
+        start: 0xd0_0000,
+        len: 0x10_0000,
+        access: NeoMapAccess::ReadOnly,
+        banked: true,
+        name: "Backup RAM",
+    },
+    NeoMapRegion {
+        start: 0xe0_0000,
+        len: 0x10_0000,
+        access: NeoMapAccess::ReadOnly,
+        banked: true,
+        name: "Upload window",
+    },
+];
+
+impl NgcdSession {
+    /// The 68000 windows the debugger reaches, for hosts that describe the map.
+    #[must_use]
+    pub fn neo_main_map(&self) -> &'static [NeoMapRegion] {
+        <System<Ngcd> as NeoBoard>::MAIN_MAP
+    }
+}
 
 fn write_space(space: AddressSpace) -> Option<NgcdWriteSpace> {
     match space {
@@ -155,6 +223,17 @@ impl NeoBoard for System<Ngcd> {
         cpu_cycle_ticks: Self::ngcd_main_cycle_ticks(),
         lspc_ports: Some(0x3c_0000),
     };
+
+    /// The LSPC's own raster grid, and the CD's sectors and DMA.
+    const EVENTS: Option<NeoEventsProfile> = Some(NeoEventsProfile {
+        board: "Neo Geo CD",
+        grid: ngcd_beam_grid(),
+        cd: true,
+    });
+
+    /// The windows that decode storage (`board.rs` §1). Ports, the unused
+    /// `$200000` window and the register slots at `$F00000` stay out.
+    const MAIN_MAP: &'static [NeoMapRegion] = &MAIN_MAP;
 
     fn bus_time(edge: u64) -> Time {
         Time::ngcd(edge)
@@ -471,6 +550,25 @@ impl Probe for NgcdSession {
         self.debug.analysis.clear_profiler::<System<Ngcd>>()?;
         self.debug.analysis_changed::<System<Ngcd>>();
         Ok(())
+    }
+
+    fn neo_events_tracking(&self) -> Option<bool> {
+        self.admit_debug().ok()?;
+        <System<Ngcd> as NeoBoard>::EVENTS?;
+        Some(self.debug.events_tracking())
+    }
+    fn set_neo_events(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        let cut = self.cut();
+        self.debug.set_events_tracking::<System<Ngcd>>(enabled, cut)
+    }
+    fn neo_events_view(&self) -> Result<NeoEventsView, DebugError> {
+        self.admit_debug()?;
+        self.debug.events_view()
+    }
+    fn clear_neo_events(&mut self) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        self.debug.clear_events()
     }
 
     fn last_writer_tracking(&self) -> Option<bool> {

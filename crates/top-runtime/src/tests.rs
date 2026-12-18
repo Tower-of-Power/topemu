@@ -1923,7 +1923,7 @@ fn workspace_admits_edits_only_when_paused_and_publishes_changes() {
 }
 
 /// Synthetic NGCD firmware: release the Z80 onto a NOP sled, then count in D0.
-fn ngcd_debug_session() -> top_session::NgcdSession {
+pub(crate) fn ngcd_debug_session() -> top_session::NgcdSession {
     use top_core::{
         System,
         ngcd::{Board, Firmware, Profile, Region, SYSTEM_ROM_LEN, ZOOM_ROM_LEN},

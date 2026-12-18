@@ -104,6 +104,31 @@
 //! and M1 ROM blocks, with the bank latch and NEO-ZMC windows applied),
 //! [`NeoBoard::BANKED`] (profile rows qualified by bank), [`NeoBoard::FAULTS`] and
 //! [`NeoBoard::sprite_lines`] (the detectors' board inputs).
+//! # Line × dot events (T-NEO-DBG4)
+//!
+//! Opt-in ([`NeoDebugger::set_events_tracking`]). The viewer reads the same observer
+//! channel as the bus panel: the board's [`NeoBusEvent`] facts, of which
+//! [`NeoBusEvent::feeds_events`] picks the ones it shows. [`super::neo_events`] places
+//! each on the beam of the board's grid. Either panel can be on alone, and the
+//! observer keeps only what an enabled panel folds. Collection is read-only, as for the
+//! bus panel, and the facts rewind with the observer.
+//!
+//! **Cartridge extension point.** `System<NeoGeo>` plugs in with [`NeoBoard::EVENTS`], its
+//! raster grid and name, and by emitting the same facts (`LspcWrite`, `PaletteWrite`,
+//! `YmWrite`, and the interrupt and mailbox facts of the bus panel). A board that leaves
+//! it at `None` answers `Unsupported` and shows no panel.
+//!
+//! # 68000 map and the GDB stub (T-NEO-GDB)
+//!
+//! [`NeoBoard::MAIN_MAP`] lists the windows of the 68000 map where a peek answers
+//! storage, with what the debugger admits there ([`NeoMapAccess`]) and whether
+//! the bytes depend on a board selector or a mirror ([`NeoMapRegion::banked`]).
+//! The GDB stub (`top-runtime`, `docs/tools/gdb-stub.md`) serves it as
+//! `qXfer:memory-map:read` and drives the session only through `Probe`: reads
+//! are the side-effect-free peeks above, writes and register pokes use the
+//! mutation path below, and breakpoints and watchpoints are the instruction and
+//! access rules above. **Cartridge extension point:** `System<NeoGeo>` fills
+//! `MAIN_MAP` with its program ROM, banked windows, work RAM and backup RAM.
 //!
 //! # Session gate (plan D10, ADR-0005)
 //!
@@ -134,9 +159,9 @@ use top_host_api::{
     DebugError, DebugStop, FreezeEntry, LastWriter, ListingLine, Location, MAX_MEMORY_SEARCH_BYTES,
     MAX_MEMORY_SEARCH_PAGE, MemorySearchPage, MemorySearchRefinement, MemorySearchRequest,
     MemorySearchRevision, MemorySearchRow, MemorySearchSummary, MutationChange, MutationOrigin,
-    NeoBusProfile, NeoBusView, Register, RegisterPoke, Rule, RuleAction, RuleId, RuleSelector,
-    SourceId, StepUnit, StopDetail, StopReason, Time, TranscriptEntry, TranscriptView,
-    WriterOrigin,
+    NeoBusProfile, NeoBusView, NeoEventsProfile, NeoEventsView, Register, RegisterPoke, Rule,
+    RuleAction, RuleId, RuleSelector, SourceId, StepUnit, StopDetail, StopReason, Time,
+    TranscriptEntry, TranscriptView, WriterOrigin,
 };
 use top_probe::listing::{self, Cpu};
 use top_probe::{Mux, stack::Goal};
@@ -150,6 +175,7 @@ use super::{
     },
     neo_analysis::{Analysis, NeoFaultProfile, Stage, StageMark},
     neo_bus::NeoBusLog,
+    neo_events::NeoEventsLog,
     z80_registers,
 };
 
@@ -171,6 +197,39 @@ const SOURCES: [(SourceId, &str); 3] = [(NEO_VIDEO, "LSPC"), (NEO_M68K, "68000")
 const STEP_FIELDS: u8 = 60;
 /// Byte runs the last-writer ring keeps.
 const WRITER_CAPACITY: usize = 1 << 16;
+
+/// What a host may do with one window of the 68000 map through the debugger.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NeoMapAccess {
+    /// A peek reads it and a debugger edit is admitted (program RAM).
+    ReadWrite,
+    /// A peek reads it and every edit answers [`DebugError::Refused`]: ROM, and
+    /// the video, card, backup and upload windows that are views of a device.
+    ReadOnly,
+}
+
+/// One window of a board's 68000 map as the debugger reaches it.
+///
+/// The table is the board's statement of where a peek answers storage. Every
+/// address outside it is a device port or open bus, and a peek there answers
+/// [`DebugError::Unavailable`]. Hosts read it to describe the map to a client
+/// (the GDB stub's `qXfer:memory-map`) without probing the machine.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NeoMapRegion {
+    /// First 68000 address of the window.
+    pub start: u32,
+    /// Window length in bytes. The window ends at `start + len - 1`.
+    pub len: u32,
+    /// What the debugger admits there.
+    pub access: NeoMapAccess,
+    /// True when what a peek returns depends on a board selector at the cut
+    /// (a vector overlay, a palette bank, an upload target) or the window
+    /// mirrors a smaller block, so the same address names different bytes
+    /// at different cuts.
+    pub banked: bool,
+    /// A short label for listings and tests.
+    pub name: &'static str,
+}
 
 /// A CPU of the family.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -264,6 +323,15 @@ pub trait NeoBoard {
     /// What the "Bus / IRQ" panel needs to know of this board: its name, its
     /// watchdog period and which waits it can have.
     const BUS: NeoBusProfile;
+    /// What the line × dot event viewer needs to know of this board: its name and its
+    /// raster grid. `None` (the default) is a board without the viewer.
+    const EVENTS: Option<NeoEventsProfile> = None;
+
+    /// The windows of the 68000 map where a peek answers storage, in ascending
+    /// address order without overlap (see [`NeoMapRegion`]). The cartridge
+    /// board fills this in with its program ROM, banked windows, work RAM and
+    /// backup RAM; the GDB stub reads it and names no board.
+    const MAIN_MAP: &'static [NeoMapRegion];
 
     /// The physical blocks the code/data logger covers, in the order the host lists them
     /// (T-NEO-DBG7). The cartridge names its P ROM and M1 ROM here.
@@ -398,6 +466,8 @@ pub(crate) struct NeoObserver {
     track: bool,
     /// Whether the bus telemetry is on, and the facts of this pass.
     bus_on: bool,
+    /// Whether the event viewer is on. Either panel keeps the pass's facts.
+    events_on: bool,
     bus_events: Vec<NeoBusEvent>,
     /// What the trace, the logger, the profiler and the detectors stage (T-NEO-DBG7).
     stage: Stage,
@@ -451,11 +521,11 @@ impl Observer for NeoObserver {
     }
 
     fn wants_neo_bus(&self) -> bool {
-        self.bus_on
+        self.bus_on || self.events_on
     }
 
     fn neo_bus(&mut self, event: NeoBusEvent) {
-        if self.bus_on {
+        if (self.bus_on && event.feeds_bus()) || (self.events_on && event.feeds_events()) {
             self.bus_events.push(event);
         }
     }
@@ -688,6 +758,8 @@ pub(crate) struct NeoDebugger {
     bus_epoch: u64,
     /// Trace, code/data logger, profiler and guest-fault detectors (T-NEO-DBG7).
     pub(crate) analysis: Analysis,
+    events: Option<NeoEventsLog>,
+    events_epoch: u64,
 }
 
 impl Default for NeoDebugger {
@@ -705,6 +777,8 @@ impl Default for NeoDebugger {
             bus: None,
             bus_epoch: 0,
             analysis: Analysis::default(),
+            events: None,
+            events_epoch: 0,
         }
     }
 }
@@ -732,6 +806,7 @@ impl NeoDebugger {
             || self.exec.obs.track
             || self.bus.is_some()
             || self.analysis.active()
+            || self.events.is_some()
     }
 
     /// Whether a step is still armed after a stop.
@@ -817,6 +892,10 @@ impl NeoDebugger {
             self.bus_epoch = self.bus_epoch.wrapping_add(1);
             log.discontinuity(self.bus_epoch);
         }
+        if let Some(log) = &mut self.events {
+            self.events_epoch = self.events_epoch.wrapping_add(1);
+            log.discontinuity(self.events_epoch);
+        }
     }
 
     /// Drop every rule and step, for an integrity claim.
@@ -833,6 +912,7 @@ impl NeoDebugger {
         self.exec.obs.stage.cap = None;
         self.exec.obs.stage.clear();
         self.set_bus_off();
+        self.set_events_off();
     }
 
     fn allocate(&mut self) -> Result<RuleId, DebugError> {
@@ -966,6 +1046,9 @@ impl NeoDebugger {
             if let Some(log) = &mut self.bus {
                 log.gap();
             }
+            if let Some(log) = &mut self.events {
+                log.gap();
+            }
         }
         self.analysis
             .begin(&mut self.exec.obs.stage, board, cut, gap);
@@ -1092,6 +1175,9 @@ impl NeoDebugger {
         }
         self.analysis
             .finish(&mut self.exec.obs.stage, board, cut, true, &facts);
+        if let Some(log) = &mut self.events {
+            log.fold(&facts, cut.edge);
+        }
         let Some(writers) = &mut self.writers else {
             return;
         };
@@ -1274,7 +1360,9 @@ impl NeoDebugger {
             self.bus_epoch = self.bus_epoch.wrapping_add(1);
         }
         self.exec.obs.bus_on = self.analysis.wants_bus();
-        self.exec.obs.bus_events.clear();
+        if !self.exec.obs.events_on && !self.exec.obs.bus_on {
+            self.exec.obs.bus_events.clear();
+        }
     }
 
     /// A trace, logger, profiler or detector was turned on or off: refresh what the
@@ -1282,7 +1370,9 @@ impl NeoDebugger {
     pub(crate) fn analysis_changed<B: NeoBoard>(&mut self) {
         self.analysis.refresh::<B>(&mut self.exec.obs.stage);
         self.exec.obs.bus_on = self.bus.is_some() || self.analysis.wants_bus();
-        self.exec.obs.bus_events.clear();
+        if !self.exec.obs.events_on && !self.exec.obs.bus_on {
+            self.exec.obs.bus_events.clear();
+        }
     }
 
     pub(crate) fn bus_view(&self, cut: Time) -> Result<NeoBusView, DebugError> {
@@ -1299,6 +1389,66 @@ impl NeoDebugger {
         let log = self.bus.as_mut().ok_or(DebugError::Unavailable)?;
         self.bus_epoch = self.bus_epoch.wrapping_add(1);
         log.clear(self.bus_epoch);
+        Ok(())
+    }
+
+    // ----- line × dot events -----
+
+    pub(crate) const fn events_tracking(&self) -> bool {
+        self.events.is_some()
+    }
+
+    /// Turn the event capture on or off. Turning it on starts an empty epoch; the run
+    /// that follows anchors it.
+    ///
+    /// # Errors
+    /// `Unsupported` when the board has no event viewer ([`NeoBoard::EVENTS`]).
+    pub(crate) fn set_events_tracking<B: NeoBoard>(
+        &mut self,
+        enabled: bool,
+        cut: Time,
+    ) -> Result<(), DebugError> {
+        if enabled == self.events.is_some() {
+            return Ok(());
+        }
+        if !enabled {
+            self.set_events_off();
+            return Ok(());
+        }
+        let profile = B::EVENTS.ok_or(DebugError::Unsupported)?;
+        self.events_epoch = self.events_epoch.wrapping_add(1);
+        let mut log = NeoEventsLog::new(profile, B::bus_time, self.events_epoch);
+        if self.observed_until == Some(cut) {
+            // The run that ended here was observed: continuity holds from this cut.
+            log.gap();
+        }
+        self.events = Some(log);
+        self.exec.obs.events_on = true;
+        if !self.exec.obs.bus_on {
+            self.exec.obs.bus_events.clear();
+        }
+        Ok(())
+    }
+
+    fn set_events_off(&mut self) {
+        if self.events.take().is_some() {
+            self.events_epoch = self.events_epoch.wrapping_add(1);
+        }
+        self.exec.obs.events_on = false;
+        if !self.exec.obs.bus_on {
+            self.exec.obs.bus_events.clear();
+        }
+    }
+
+    pub(crate) fn events_view(&self) -> Result<NeoEventsView, DebugError> {
+        let log = self.events.as_ref().ok_or(DebugError::Unavailable)?;
+        Ok(log.view())
+    }
+
+    pub(crate) fn clear_events(&mut self) -> Result<(), DebugError> {
+        let log = self.events.as_mut().ok_or(DebugError::Unavailable)?;
+        self.events_epoch = self.events_epoch.wrapping_add(1);
+        log.clear(self.events_epoch);
         Ok(())
     }
 

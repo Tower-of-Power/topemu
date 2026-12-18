@@ -1,7 +1,769 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Neo Geo AES/MVS composition boundary (ADR-0021).
+//! Neo Geo AES and MVS cartridge composition (ADR-0021).
 //!
-//! Board devices live in `top-neogeo`. Keep the system integration here
-//! so the family crate can be built and tested independently.
+//! The board devices, their local tests and the chips' adapters live in
+//! `top-neogeo`, re-exported here. This module owns the integration: the
+//! single static `System<NeoGeo>` with one machine per board profile, the two
+//! CPUs on the shared scheduler, the LSPC and YM2610 services, the host input
+//! queue, the state chunks and the stoppable run.
+//!
+//! # Scope of the first cut (I-NG-CORE1, #874)
+//!
+//! One cartridge slot, no MVS cabinet devices (backup RAM, the calendar chip,
+//! the memory card and slot switching are I-NG-MVS1, I-NG-CARD1 and SLOTS1),
+//! no running protection devices (I-NG-PROT) and the plain fix layer (banked
+//! fix is I-NG-LSPC2). Every tick is single-stepped: the batched Play window
+//! of the NGCD composition is a performance follow-up, so Play and the
+//! observed runs share one schedule and equal digests by construction.
 
-pub use top_neogeo::{board, card, mvs, rtc, slots};
+mod audio;
+mod bus;
+mod debugger;
+mod memory;
+mod state;
+
+#[cfg(test)]
+mod tests;
+
+pub use top_cart::neogeo::Cartridge;
+pub use top_neogeo::profile::{Board, Firmware, FirmwareError};
+pub use top_neogeo::{
+    board, card, fetch, irq, latch, link, map, mvs, pcm, profile as board_profile, regs, rtc,
+    slots, watchdog,
+};
+
+pub use debugger::{NeoGeoCpu, NeoGeoDebugMemory};
+pub use state::NeoGeoScalars;
+pub use top_lspc::{Beam, HEIGHT as VIDEO_HEIGHT, Pixel, Signal, Surface, WIDTH as VIDEO_WIDTH};
+pub use top_time::NeoGeoTimebase;
+
+use crate::{
+    Composition, Exec, Execution, Resource, ResourceTable, Rewind, RunFault, RunOutcome,
+    SubmitError, System, TableKind,
+    profile::{Hooks, Stage},
+};
+use audio::Audio;
+use core::num::NonZeroU64;
+use memory::{Controls, Memory};
+use sha2::{Digest, Sha256};
+use top_bus::{
+    EdgeRule, Event, Filter, InputKind, Limit, Master, ProbeEvent, Received, Receiver, RecordPhase,
+    Stop,
+};
+use top_m68000::{Config, Inputs, M68000};
+use top_state::{MachineIdentity, Slot, StateError, Synced, pod_enum, pod_struct};
+use top_time::{ClockDef, DomainId, Ratio, Time, Timebase};
+use top_z80::{Silicon, Z80, Z80Config, Z80Inputs};
+
+const MAIN: u8 = 0;
+const SOUND: u8 = 1;
+const HOST_CAPACITY: usize = 32;
+/// Behaviour epoch 1 of the cartridge family (ADR-0021 "State identity").
+const BEHAVIOUR_EPOCH: u32 = 1;
+/// NG tie revision 1 (ADR-0021 "What happens at one tick").
+const TIE_REVISION: u8 = 1;
+
+static TABLE: ResourceTable =
+    ResourceTable::exact::<2, { Resource::Global as usize + 1 }>(|seed| {
+        top_state::xxh64(
+            seed,
+            b"NG tie 1: host, watchdog, LSPC and OPNB, 68000 effect, Z80 effect, IPL",
+        )
+    });
+
+/// The static Neo Geo cartridge composition. The AES and the MVS are two board
+/// profiles of it, each on its own time grid.
+pub struct NeoGeo;
+
+/// The immutable configuration of one machine: the board, its firmware, the
+/// cartridge and the digests that identify them.
+pub struct NeoGeoConfig {
+    board: Board,
+    firmware: Firmware,
+    cartridge: Option<Cartridge>,
+    /// SHA-256 of BIOS, SM1, SFIX, L0 in role order; zero for an absent role.
+    firmware_digest: [[u8; 32]; 4],
+    /// SHA-256 of P, S, M1, V-A, V-B, C in region order; zero for an absent region.
+    region_digest: [[u8; 32]; 6],
+}
+
+impl NeoGeoConfig {
+    #[must_use]
+    pub const fn board(&self) -> Board {
+        self.board
+    }
+
+    fn grid(&self) -> NeoGeoTimebase {
+        self.board.grid()
+    }
+
+    fn p_len(&self) -> usize {
+        self.cartridge.as_ref().map_or(0, |c| c.p.len())
+    }
+
+    fn main_cpu(&self) -> Config {
+        main_cpu(self.board)
+    }
+
+    fn sound_cpu(&self) -> Z80Config {
+        sound_cpu(self.board)
+    }
+}
+
+fn main_clock(board: Board) -> ClockDef {
+    ClockDef {
+        domain: board.domain(),
+        period: board.grid().m68000(),
+        phase: 0,
+        cost: Ratio::IDENTITY,
+    }
+}
+
+fn main_cpu(board: Board) -> Config {
+    Config {
+        master: MAIN,
+        clock: main_clock(board),
+    }
+}
+
+fn sound_cpu(board: Board) -> Z80Config {
+    Z80Config {
+        master: SOUND,
+        domain: board.domain(),
+        period: board.grid().z80(),
+        silicon: Silicon::Nmos,
+        private_ram_halt: false,
+    }
+}
+
+fn sound_clock(board: Board) -> ClockDef {
+    ClockDef {
+        period: board.grid().z80(),
+        ..main_clock(board)
+    }
+}
+
+fn ipl_receiver(board: Board) -> Receiver {
+    Receiver {
+        clock: main_clock(board),
+        filter: Filter::Direct,
+        edge_rule: EdgeRule::Into(7),
+    }
+}
+
+pub struct NeoGeoMachine {
+    config: NeoGeoConfig,
+    main: M68000,
+    sound: Z80,
+    memory: Memory,
+    controls: Controls,
+    audio: Audio,
+    host: [Option<HostChange>; HOST_CAPACITY],
+}
+
+/// A host input. Times are ticks of the board's own grid.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Input {
+    /// A host reset: both CPUs, the sound chip and the LSPC restart.
+    Reset,
+    /// Bits 0 to 7 are Up, Down, Left, Right, A, B, C, D (one means pressed).
+    Pad {
+        port: u8,
+        pressed: u8,
+    },
+    /// Bits 0 to 3 are P1 Start, P1 Select, P2 Start, P2 Select (one means pressed).
+    StartSelect(u8),
+    /// Coin 1 to 4 in bits 0 to 3 (one means a coin switch is closed).
+    Coins(u8),
+    Service(bool),
+    Test(bool),
+}
+
+#[derive(Clone, Copy, Default)]
+#[repr(u8)]
+enum InputSource {
+    #[default]
+    Reset,
+    Pad1,
+    Pad2,
+    StartSelect,
+    Coins,
+    Service,
+    Test,
+}
+
+pod_enum!(InputSource: u8 {
+    Reset = 0, Pad1 = 1, Pad2 = 2, StartSelect = 3, Coins = 4, Service = 5, Test = 6,
+});
+
+#[derive(Clone, Copy, Default)]
+struct HostChange {
+    at: u64,
+    source: InputSource,
+    data: u8,
+}
+
+pod_struct!(HostChange { 1 => at: u64, 2 => source: InputSource, 3 => data: u8 });
+
+impl HostChange {
+    const fn valid(self) -> bool {
+        self.at != u64::MAX
+            && match self.source {
+                InputSource::Reset => self.data == 0,
+                InputSource::Pad1 | InputSource::Pad2 => true,
+                InputSource::StartSelect | InputSource::Coins => self.data < 16,
+                InputSource::Service | InputSource::Test => self.data <= 1,
+            }
+    }
+}
+
+impl Composition for NeoGeo {
+    type Machine = NeoGeoMachine;
+    const REFERENCE_DOMAIN: DomainId = DomainId::NgMvs;
+
+    fn table(_kind: TableKind) -> &'static ResourceTable {
+        &TABLE
+    }
+
+    fn reference_domain(m: &NeoGeoMachine) -> DomainId {
+        m.config.board.domain()
+    }
+
+    fn scalar_seed(m: &NeoGeoMachine) -> NeoGeoScalars {
+        m.scalars()
+    }
+
+    fn run<X: Exec>(m: &mut NeoGeoMachine, exec: &mut Execution<'_, X>, from: u64) {
+        let target = Time {
+            domain: m.config.board.domain(),
+            edge: exec.target,
+        };
+        Self::run_interval(m, exec, from, target).expect("NeoGeo runs cannot fault");
+    }
+
+    fn run_interval<X: Exec>(
+        m: &mut NeoGeoMachine,
+        exec: &mut Execution<'_, X>,
+        mut from: u64,
+        _target: Time,
+    ) -> Result<(), (Time, RunFault)> {
+        while from < exec.target {
+            let at = m.next(from);
+            exec.check_frontier(at);
+            if at >= exec.target {
+                break;
+            }
+            exec.verify_cut(at);
+            m.step_devices(exec, at);
+            from = at + 1;
+        }
+        // A provisional debugger pass may have executed the stop tick; its
+        // replay integrates only to the retained exclusive cut.
+        let cut = exec.stop_at.min(exec.target);
+        if m.audio.mixer.at() <= cut {
+            let _scope = exec.exec.hooks().scope(Stage::NgcdMix);
+            m.audio.mixer.advance(cut);
+        }
+        Ok(())
+    }
+}
+
+impl NeoGeoMachine {
+    fn grid(&self) -> NeoGeoTimebase {
+        self.config.grid()
+    }
+
+    fn time(&self, edge: u64) -> Time {
+        Time {
+            domain: self.config.board.domain(),
+            edge,
+        }
+    }
+
+    fn next(&self, from: u64) -> u64 {
+        self.next_main()
+            .min(self.next_sound())
+            .min(self.next_event(from))
+    }
+
+    fn next_event(&self, from: u64) -> u64 {
+        let [main, sound] = &self.controls.records;
+        self.controls
+            .regs
+            .watchdog
+            .due()
+            .min(self.memory.video.next(from))
+            .min(self.audio.next())
+            .min(self.host[0].map_or(u64::MAX, |event| event.at))
+            .min(main.pending_effect().unwrap_or(u64::MAX))
+            .min(sound.pending_effect().unwrap_or(u64::MAX))
+    }
+
+    fn next_main(&self) -> u64 {
+        next_cpu(self.main.now(), &self.controls.records[0])
+    }
+
+    fn next_sound(&self) -> u64 {
+        next_cpu(self.sound.now(), &self.controls.records[1])
+    }
+
+    fn sound_inputs(&self, at: u64) -> Z80Inputs {
+        let nmi = self.controls.regs.link.nmi(at);
+        Z80Inputs {
+            nmi: Received {
+                level: u8::from(nmi.level),
+                edge_id: nmi.edge_id,
+                ..Received::default()
+            },
+            int: Received {
+                level: u8::from(self.audio.chip.irq()),
+                ..Received::default()
+            },
+            ..Z80Inputs::default()
+        }
+    }
+
+    /// One tick, in the ADR-0021 order: host changes, the watchdog, the LSPC
+    /// and the YM2610 with the 48 kHz visit, the 68000 effect, the Z80 effect,
+    /// the interrupt level, then both CPUs.
+    fn step_devices<X: Exec>(&mut self, exec: &mut Execution<'_, X>, at: u64) {
+        let board = self.config.board;
+        let main_inputs = Inputs {
+            ipl: self
+                .controls
+                .ipl
+                .sample(&self.grid(), &ipl_receiver(board), at),
+            ..Inputs::default()
+        };
+        let sound_inputs = self.sound_inputs(at);
+
+        self.apply_host(exec, at);
+        // An expiry wins over a coincident kick: the kick is a 68000 effect, later.
+        if self.controls.regs.watchdog.expires(at) {
+            self.reset(exec, at);
+        }
+        let hooks = exec.exec.hooks();
+        self.video_events(at, hooks);
+        self.audio_service(at, hooks);
+
+        self.effect(exec, MAIN, at);
+        self.effect(exec, SOUND, at);
+
+        let level = self.controls.regs.irq.level();
+        if level != self.controls.ipl.level {
+            self.controls
+                .ipl
+                .drive(&self.grid(), &ipl_receiver(board), level, self.time(at));
+        }
+        self.run_cpus(exec, at, main_inputs, sound_inputs);
+    }
+
+    fn run_cpus<X: Exec>(
+        &mut self,
+        exec: &mut Execution<'_, X>,
+        at: u64,
+        main_inputs: Inputs,
+        sound_inputs: Z80Inputs,
+    ) {
+        self.run_main(exec, at, main_inputs);
+        self.run_sound(exec, at, sound_inputs);
+    }
+
+    fn run_main<X: Exec>(&mut self, exec: &mut Execution<'_, X>, at: u64, inputs: Inputs) {
+        let until = at + 1;
+        while at < exec.target && (at..until).contains(&self.next_main()) {
+            let _scope = exec.exec.hooks().scope(Stage::M68000);
+            let mut bus = bus::Port::new(
+                exec,
+                until,
+                MAIN,
+                self.config.board.grid(),
+                &mut self.controls,
+            );
+            let stop = self.main.run(&mut bus, &inputs, Limit { until, steps: 1 });
+            if stop == Stop::Dormant {
+                self.main.skip_to(later(
+                    self.main.now(),
+                    u64::from(self.config.board.grid().m68000().get()),
+                ));
+            }
+            if stop != Stop::Bound {
+                break;
+            }
+        }
+    }
+
+    fn run_sound<X: Exec>(&mut self, exec: &mut Execution<'_, X>, at: u64, inputs: Z80Inputs) {
+        let until = at + 1;
+        while at < exec.target && (at..until).contains(&self.next_sound()) {
+            let _scope = exec.exec.hooks().scope(Stage::Z80);
+            let mut bus = bus::Port::new(
+                exec,
+                until,
+                SOUND,
+                self.config.board.grid(),
+                &mut self.controls,
+            );
+            let stop = self.sound.run(&mut bus, &inputs, Limit { until, steps: 1 });
+            if stop == Stop::Dormant && self.sound.now() == at {
+                let t_states = if self.sound.busack() { 1 } else { 4 };
+                self.sound.skip_to(later(
+                    at,
+                    t_states * u64::from(self.config.board.grid().z80().get()),
+                ));
+            }
+            if stop != Stop::Bound {
+                break;
+            }
+        }
+    }
+
+    fn video_events(&mut self, at: u64, hooks: impl Hooks) {
+        if at != self.memory.video.next(at) {
+            return;
+        }
+        let events = {
+            let fetch = memory::fetch(&self.config, &self.controls);
+            self.memory.video.service_with_scopes(
+                at,
+                &fetch,
+                || hooks.scope(Stage::LspcTiming),
+                || {
+                    hooks.work(Stage::LspcRender, 1);
+                    hooks.scope(Stage::LspcRender)
+                },
+            )
+        };
+        if events.timer {
+            self.controls.regs.irq.raster();
+        }
+        if events.vblank {
+            self.controls.regs.irq.vblank();
+        }
+    }
+
+    fn audio_service(&mut self, at: u64, hooks: impl Hooks) {
+        let board = self.config.board;
+        let empty = [];
+        let regions = self.config.cartridge.as_ref().map_or(
+            top_cart::neogeo::pcm_buses::PcmRegions { a: &empty, b: None },
+            |c| c.pcm(),
+        );
+        self.audio
+            .service(at, board.ym_clock(), &pcm::CartridgePcm(regions), hooks);
+    }
+
+    fn apply_host<X: Exec>(&mut self, exec: &mut Execution<'_, X>, at: u64) {
+        let count = self
+            .host
+            .iter()
+            .take_while(|entry| entry.is_some_and(|event| event.at == at))
+            .count();
+        for index in 0..count {
+            let event = self.host[index].take().expect("due host event");
+            let inputs = &mut self.controls.regs.inputs;
+            match event.source {
+                InputSource::Reset => self.reset(exec, at),
+                InputSource::Pad1 => inputs.pads[0] = event.data,
+                InputSource::Pad2 => inputs.pads[1] = event.data,
+                InputSource::StartSelect => inputs.start_select = event.data,
+                InputSource::Coins => inputs.coins = event.data,
+                InputSource::Service => inputs.service = event.data != 0,
+                InputSource::Test => inputs.test = event.data != 0,
+            }
+            let mut payload = [0; 16];
+            payload[0] = event.data;
+            exec.event(
+                MAIN,
+                &Event::HostInput {
+                    at,
+                    port: event.source as u8,
+                    payload,
+                    order: u8::try_from(index).unwrap(),
+                },
+            );
+        }
+        self.host.rotate_left(count);
+    }
+
+    /// A host reset or a watchdog expiry (ADR-0021 tie step 1, SYS 13 and 14).
+    fn reset<X: Exec>(&mut self, exec: &mut Execution<'_, X>, at: u64) {
+        let board = self.config.board;
+        let grid = board.grid();
+        self.audio.silence_chip(at);
+        let ym = grid.ym();
+        let origin = at.div_ceil(ym).saturating_mul(ym);
+        self.audio.chip = top_opnb::Opnb::power_on_with(board.ym_clock(), origin);
+        self.controls.reset(at);
+        self.memory.video.reset(at);
+        self.memory.video.enable_video(true);
+        self.memory
+            .video
+            .set_shadow(self.controls.regs.latch.shadow());
+        self.memory
+            .video
+            .select_bank(self.controls.regs.latch.palette_bank());
+        self.main = M68000::power_on(
+            self.config.main_cpu(),
+            crate::md::initial_main(),
+            grid.align_up(&main_clock(board), self.time(at)),
+        );
+        self.sound = Z80::new(
+            self.config.sound_cpu(),
+            top_z80::Registers::power_on(),
+            grid.align_up(&sound_clock(board), self.time(at)),
+        );
+        exec.boundaries[..4].fill(None);
+        exec.irq_at[..2].fill(None);
+        if X::OBSERVED {
+            for master in [MAIN, SOUND] {
+                exec.probe(&ProbeEvent::Accept {
+                    master,
+                    kind: InputKind::Reset,
+                    at,
+                });
+            }
+        }
+    }
+}
+
+fn next_cpu(now: u64, record: &top_bus::Transaction) -> u64 {
+    if record.phase() == RecordPhase::Granted && record.timing().end.is_none() {
+        u64::MAX
+    } else {
+        now
+    }
+}
+
+fn later(at: u64, ticks: u64) -> u64 {
+    // MAX is an exclusive terminal bound. An unrepresentable event is never due.
+    at.saturating_add(ticks)
+}
+
+fn digest(bytes: &[u8]) -> [u8; 32] {
+    Sha256::digest(bytes).into()
+}
+
+/// Why a Neo Geo machine cannot be built.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BootError {
+    /// The firmware set does not fit the board.
+    Firmware(FirmwareError),
+    /// A region of the cartridge has a size no board can map.
+    Cartridge,
+    State(StateError),
+}
+
+impl From<StateError> for BootError {
+    fn from(error: StateError) -> Self {
+        Self::State(error)
+    }
+}
+
+impl From<FirmwareError> for BootError {
+    fn from(error: FirmwareError) -> Self {
+        Self::Firmware(error)
+    }
+}
+
+impl System<NeoGeo> {
+    /// Boot one board with its firmware and an optional cartridge, at tick zero.
+    ///
+    /// The cartridge regions are normalized (S-NG-CART layout). An absent
+    /// cartridge reads all ones from P, which the BIOS reports as an empty
+    /// slot.
+    ///
+    /// # Errors
+    /// [`BootError`] when a region is too large for its bus or the state layout fails.
+    pub fn neogeo_boot(
+        board: Board,
+        firmware: Firmware,
+        cartridge: Option<Cartridge>,
+        instance: NonZeroU64,
+    ) -> Result<Self, BootError> {
+        if let Some(c) = &cartridge
+            && (c.p.len() > 9 * top_cart::neogeo::MIB
+                || c.va.len() > 1 << 24
+                || c.vb.as_ref().is_some_and(|b| b.len() > 1 << 24)
+                || c.c.len() > 1 << 27
+                || c.s.len() > 1 << 19
+                || c.m1.len() > 1 << 19)
+        {
+            return Err(BootError::Cartridge);
+        }
+        let grid = board.grid();
+        let firmware_digest = [
+            Some(firmware.bios()),
+            firmware.sm1(),
+            firmware.sfix(),
+            Some(firmware.l0()),
+        ]
+        .map(|role| role.map_or([0; 32], digest));
+        let region_digest = cartridge.as_ref().map_or([[0; 32]; 6], |c| {
+            [
+                Some(&*c.p),
+                Some(&*c.s),
+                Some(&*c.m1),
+                Some(&*c.va),
+                c.vb.as_deref(),
+                Some(&*c.c),
+            ]
+            .map(|region| region.map_or([0; 32], digest))
+        });
+        let mut fingerprint = Sha256::new();
+        fingerprint.update(b"NeoGeo cartridge board v1, tie policy 1");
+        fingerprint.update([board as u8, TIE_REVISION]);
+        fingerprint.update(top_opnb::Opnb::VERSION.to_le_bytes());
+        fingerprint.update(top_audio::NeoGeoMixer::VERSION.to_le_bytes());
+        fingerprint.update(u8::from(cartridge.is_some()).to_le_bytes());
+        for digest in firmware_digest.iter().chain(&region_digest) {
+            fingerprint.update(digest);
+        }
+        let fingerprint = {
+            let mut out = [0; 16];
+            out.copy_from_slice(&fingerprint.finalize()[..16]);
+            out
+        };
+        let config = NeoGeoConfig {
+            board,
+            firmware,
+            cartridge,
+            firmware_digest,
+            region_digest,
+        };
+        let mut memory = Memory::new(board);
+        memory.video.enable_video(true);
+        let controls = Controls::new(board, 0);
+        let mut machine = Synced::new(
+            NeoGeoMachine {
+                main: M68000::power_on(main_cpu(board), crate::md::initial_main(), 0),
+                sound: Z80::new(sound_cpu(board), top_z80::Registers::power_on(), 0),
+                memory,
+                controls,
+                audio: Audio::new(board),
+                host: [None; HOST_CAPACITY],
+                config,
+            },
+            instance,
+            &MachineIdentity {
+                fingerprint,
+                behaviour_epoch: BEHAVIOUR_EPOCH,
+                tables: TABLE.fingerprint(),
+                continuations: &crate::md::continuation_identity(),
+                host_event_capacity: u16::try_from(HOST_CAPACITY)
+                    .map_err(|_| StateError::Layout)?,
+            },
+        )?;
+        machine.set_cut(Time {
+            domain: grid.domain(),
+            edge: 0,
+        });
+        Ok(Self::new(machine))
+    }
+
+    #[must_use]
+    pub const fn neogeo_board(&self) -> Board {
+        self.machine.sys.config.board
+    }
+
+    /// The resolved fingerprint, behaviour epoch and positional schema.
+    #[must_use]
+    pub const fn neogeo_state_identity(&self) -> ([u8; 16], u32, u64) {
+        (
+            self.machine.configuration_fingerprint(),
+            self.machine.behaviour_epoch(),
+            self.machine.schema_digest(),
+        )
+    }
+
+    /// The `[time, grid]` the machine runs on.
+    #[must_use]
+    pub fn neogeo_grid(&self) -> NeoGeoTimebase {
+        self.machine.sys.grid()
+    }
+
+    /// Admit a host input at a tick of this board's grid.
+    ///
+    /// # Errors
+    /// Rejects a time of another grid or the terminal edge, a time before the
+    /// cut, an invalid value and a full queue.
+    pub fn submit_neogeo(&mut self, at: Time, input: Input) -> Result<(), SubmitError> {
+        let (source, data) = match input {
+            Input::Reset => (InputSource::Reset, 0),
+            Input::Pad { port: 0, pressed } => (InputSource::Pad1, pressed),
+            Input::Pad { port: 1, pressed } => (InputSource::Pad2, pressed),
+            Input::StartSelect(pressed) => (InputSource::StartSelect, pressed),
+            Input::Coins(coins) => (InputSource::Coins, coins),
+            Input::Service(on) => (InputSource::Service, u8::from(on)),
+            Input::Test(on) => (InputSource::Test, u8::from(on)),
+            Input::Pad { .. } => return Err(SubmitError::Invalid),
+        };
+        let event = HostChange {
+            at: at.edge,
+            source,
+            data,
+        };
+        if at.domain != self.machine.sys.config.board.domain() || !event.valid() {
+            return Err(SubmitError::Invalid);
+        }
+        if at.edge < self.cut().edge {
+            return Err(SubmitError::Past);
+        }
+        let host = &mut self.machine.sys.host;
+        if host[HOST_CAPACITY - 1].is_some() {
+            return Err(SubmitError::Full);
+        }
+        let index = host.partition_point(|entry| entry.is_some_and(|prior| prior.at <= at.edge));
+        host[index..].rotate_right(1);
+        host[index] = Some(event);
+        self.debug_admissions = self.debug_admissions.wrapping_add(1);
+        Ok(())
+    }
+
+    /// Digital pixels retained at the current cut, in the 320 by 224 aperture.
+    #[must_use]
+    pub fn neogeo_video(&self) -> Surface<'_> {
+        self.machine.sys.memory.video.surface()
+    }
+
+    /// Digital blank, reference and sync at the retained beam position.
+    #[must_use]
+    pub fn neogeo_video_signal(&self) -> (Beam, Signal) {
+        self.machine.sys.memory.video.signal(self.cut().edge)
+    }
+
+    /// Run the board and publish the indexed 48 kHz pairs of the retained interval.
+    pub fn run_neogeo_with_audio<X: Exec>(
+        &mut self,
+        exec: &mut X,
+        target: Time,
+        recovery: &mut Slot<NeoGeoMachine>,
+        audio: &mut impl top_bus::av::AudioSink,
+    ) -> RunOutcome<<X::Obs as top_bus::Observer>::Reason>
+    where
+        X::Obs: Rewind,
+    {
+        let first = self.machine.sys.audio.mixer.index();
+        self.machine.sys.audio.output = Some(audio::Capture {
+            first,
+            frames: alloc::vec::Vec::new(),
+        });
+        let outcome = self.run_until(exec, target, recovery);
+        if let Some(capture) = self.machine.sys.audio.output.take()
+            && matches!(
+                outcome,
+                RunOutcome::Reached(_)
+                    | RunOutcome::DeviceStopped { .. }
+                    | RunOutcome::MediaFault { .. }
+            )
+            && !capture.frames.is_empty()
+        {
+            audio.push(top_bus::av::PcmBatch {
+                first,
+                rate: top_audio::RATE,
+                frames: &capture.frames,
+            });
+        }
+        outcome
+    }
+}

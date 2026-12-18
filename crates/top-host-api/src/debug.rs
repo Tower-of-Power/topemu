@@ -14,6 +14,7 @@ mod a2600_render;
 mod audio;
 mod memory_search;
 mod neo_bus;
+mod neo_events;
 mod neo_faults;
 mod ngp;
 mod profiler;
@@ -23,6 +24,7 @@ pub use a2600_render::*;
 pub use audio::*;
 pub use memory_search::*;
 pub use neo_bus::*;
+pub use neo_events::*;
 pub use neo_faults::*;
 pub use ngp::*;
 pub use profiler::*;
@@ -1727,6 +1729,32 @@ pub trait Probe {
     /// Returns `Unsupported` on other probes, `Refused` in integrity mode or
     /// `Unavailable` when the detectors are off.
     fn clear_neo_faults(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// Whether this probe supports the Neo Geo family line × dot event viewer
+    /// (T-NEO-DBG4) and whether it is enabled.
+    fn neo_events_tracking(&self) -> Option<bool> {
+        None
+    }
+    /// Enable or disable the opt-in Neo family event capture. Disabling releases the
+    /// history. While it is on, runs take the observed path.
+    /// # Errors
+    /// Returns `Unsupported` on other probes or `Refused` in integrity mode.
+    fn set_neo_events(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// Owned snapshot of the Neo family event capture.
+    /// # Errors
+    /// Returns `Unsupported` on other probes, `Refused` in integrity mode or
+    /// `Unavailable` when the capture is disabled.
+    fn neo_events_view(&self) -> Result<NeoEventsView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// Clear the events and start a new epoch without disabling.
+    /// # Errors
+    /// Returns `Unsupported` on other probes, `Refused` in integrity mode or
+    /// `Unavailable` when the capture is disabled.
+    fn clear_neo_events(&mut self) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
     /// Whether this probe supports the Atari 2600 event viewer and whether

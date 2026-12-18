@@ -81,6 +81,12 @@ impl ShellStatus<'_> {
         self.board.and_then(|board| board.console)
     }
 
+    /// A Neo Geo Pocket or Pocket Color game is running.
+    #[must_use]
+    pub fn pocket(&self) -> bool {
+        self.board.is_some_and(|board| board.pocket)
+    }
+
     /// The running Supercharger's cassette deck.
     #[must_use]
     pub fn tape(&self) -> Option<top_host_api::TapeStatus> {
@@ -139,6 +145,9 @@ pub struct BoardReading<'a> {
     pub console: Option<super::ConsoleReading>,
     /// The Supercharger's cassette deck, while one is running.
     pub tape: Option<top_host_api::TapeStatus>,
+    /// A Neo Geo Pocket or Pocket Color game is running: its Power switch is
+    /// offered. It sits here for the same reason as the console switches.
+    pub pocket: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

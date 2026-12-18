@@ -384,6 +384,10 @@ impl Driver<'_> {
     }
 
     fn poll_save(&mut self, now: Duration) -> io::Result<Option<Duration>> {
+        self.session.poll_durable();
+        if let Some(off) = self.session.console_off() {
+            self.emit(Event::ConsoleOff(off));
+        }
         if self.status.rewinding {
             return Ok(None);
         }
@@ -424,7 +428,7 @@ impl Driver<'_> {
     }
 
     fn commit_saves(&mut self) -> io::Result<()> {
-        let mut result = Ok(());
+        let mut result = self.session.commit_durable();
         for save in &mut self.saves {
             result = result.and(save.commit(&mut *self.session));
         }
@@ -433,7 +437,13 @@ impl Driver<'_> {
     }
 
     fn close_saves(&mut self, commit: bool) -> io::Result<()> {
-        let mut result = Ok(());
+        // A console with its own profile is brought down first, so its last
+        // confirmed images are what the files keep.
+        let mut result = if commit {
+            self.session.finish_console()
+        } else {
+            Ok(())
+        };
         for mut save in self.saves.drain(..) {
             let closed = if commit {
                 save.finish(&mut *self.session)
@@ -773,17 +783,13 @@ impl Driver<'_> {
         addr: std::net::SocketAddr,
         config: crate::gdb::GdbConfig,
     ) -> Result<std::net::SocketAddr, CommandError> {
-        if self
-            .session
-            .presenter_session()
-            .is_none_or(|session| session.is_pbc())
-        {
+        if self.session.gdb_target().is_none() {
             return Err(CommandError::Debug(DebugError::Unsupported));
         }
         let gdb = crate::gdb::LiveGdb::bind(addr, config).map_err(CommandError::Io)?;
         let bound = gdb.local_addr().map_err(CommandError::Io)?;
         if let Some(mut previous) = self.live_gdb.replace(gdb)
-            && let Some(session) = self.session.presenter_session()
+            && let Some(session) = self.session.gdb_target()
         {
             previous.shutdown(session);
         }
@@ -796,7 +802,7 @@ impl Driver<'_> {
 
     fn stop_gdb(&mut self, resume_if_paused: bool) {
         if let Some(mut gdb) = self.live_gdb.take() {
-            if let Some(session) = self.session.presenter_session() {
+            if let Some(session) = self.session.gdb_target() {
                 gdb.shutdown(session);
             }
             self.status.gdb_addr = None;
@@ -820,7 +826,7 @@ impl Driver<'_> {
         let running = !self.status.paused;
         let poll = self
             .session
-            .presenter_session()
+            .gdb_target()
             .map(|session| gdb.poll(session, running));
         self.live_gdb = Some(gdb);
         let Some(poll) = poll else {
@@ -880,7 +886,7 @@ impl Driver<'_> {
         };
         let outcome = self
             .session
-            .presenter_session()
+            .gdb_target()
             .map(|session| gdb.on_stop(session, reason));
         self.live_gdb = Some(gdb);
         match outcome {
@@ -997,7 +1003,7 @@ impl Driver<'_> {
         }
         self.gdb_paused = false;
         if let Some(mut gdb) = self.live_gdb.take() {
-            if let Some(session) = self.session.presenter_session() {
+            if let Some(session) = self.session.gdb_target() {
                 gdb.on_external_pause(session);
             }
             self.live_gdb = Some(gdb);

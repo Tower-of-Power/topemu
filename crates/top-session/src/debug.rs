@@ -19,6 +19,7 @@ mod mutation;
 pub(crate) mod neo;
 pub(crate) mod neo_analysis;
 mod neo_bus;
+mod neo_events;
 pub(crate) mod ngp;
 mod ngp_bios;
 mod ngp_cdl;
