@@ -1,0 +1,336 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Debugger access to a Neo Geo cartridge console at an exclusive cut.
+//!
+//! The stoppable run follows ADR-0013 §§1–3 with the two-CPU matrix of
+//! ADR-0021: the 68000 is rank 0, the Z80 rank 1. The read views borrow
+//! storage and decode the 68000 map without strobing a device: a peek at a
+//! port answers nothing rather than a value that would differ from the bus
+//! read, and the Z80 bank-select ports never move a bank.
+use super::{
+    NeoGeo, NeoGeoMachine, TABLE,
+    memory::{SOUND_RAM, WORK},
+};
+use crate::{
+    Composition, Execution, Inspect, Rewind, RuleMatch, RunOutcome, System,
+    exec::{DebugHistory, Pass, RunMark, flatten, match_announced, site_order, take_ties},
+};
+use alloc::vec::Vec;
+use top_bus::Observer;
+use top_state::Slot;
+use top_time::Time;
+
+/// A Neo Geo processor, in the order of its bus masters.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NeoGeoCpu {
+    /// The 68000 main CPU.
+    Main,
+    /// The Z80 sound CPU.
+    Sound,
+}
+
+/// Physical storage the debugger borrows at a cut.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NeoGeoDebugMemory {
+    /// 64 KiB work RAM at `0x100000`.
+    Work,
+    /// 2 KiB Z80 RAM at `0xf800`.
+    SoundRam,
+    /// Both palette banks, bank 0 first.
+    Palette,
+    /// The cartridge program region.
+    Program,
+    /// The BIOS image.
+    Bios,
+}
+
+impl System<NeoGeo> {
+    /// The debugger epoch. An edit that changes the machine advances it, which
+    /// invalidates retained receipts and the history of the stop.
+    #[must_use]
+    pub const fn neogeo_debug_epoch(&self) -> u64 {
+        self.debug_epoch
+    }
+
+    /// One byte of the 68000 map with no side effect, or `None` for a port.
+    #[must_use]
+    pub fn neogeo_debug_main_byte(&self, address: u32) -> Option<u8> {
+        self.machine.sys.peek(address & 0xff_ffff)
+    }
+
+    /// One byte of the Z80 map with no side effect. A bank-select port is not
+    /// part of the memory map, so a peek never moves a bank.
+    #[must_use]
+    pub fn neogeo_debug_sound_byte(&self, address: u16) -> u8 {
+        self.machine.sys.z80_peek(address)
+    }
+
+    /// Read-only view of a block of storage.
+    #[must_use]
+    pub fn neogeo_debug_memory(&self, memory: NeoGeoDebugMemory) -> &[u8] {
+        let sys = &self.machine.sys;
+        match memory {
+            NeoGeoDebugMemory::Work => sys.memory.ram[WORK].bytes(),
+            NeoGeoDebugMemory::SoundRam => sys.memory.ram[SOUND_RAM].bytes(),
+            NeoGeoDebugMemory::Palette => sys.memory.video.palette_bytes(),
+            NeoGeoDebugMemory::Program => sys.config.cartridge.as_ref().map_or(&[], |c| &c.p),
+            NeoGeoDebugMemory::Bios => sys.config.firmware.bios(),
+        }
+    }
+
+    #[must_use]
+    pub fn neogeo_main_registers(&self) -> top_m68000::Registers {
+        self.machine.sys.main.registers()
+    }
+
+    #[must_use]
+    pub fn neogeo_sound_registers(&self) -> top_z80::Registers {
+        self.machine.sys.sound.state().regs
+    }
+
+    /// The current or pending 68000 instruction at a debugger cut.
+    #[must_use]
+    pub fn neogeo_main_debug_pc(&self) -> u32 {
+        self.machine.sys.main.debug_pc() & 0xff_ffff
+    }
+
+    /// Instruction at the cut, including an end announced beyond it.
+    #[must_use]
+    pub fn neogeo_debug_location(&self, cpu: NeoGeoCpu) -> Option<u32> {
+        let master = match cpu {
+            NeoGeoCpu::Main => super::MAIN,
+            NeoGeoCpu::Sound => super::SOUND,
+        };
+        let owed = self.receipts.epoch == self.debug_epoch
+            && self.receipts.boundaries[usize::from(master) * 2].is_some();
+        let sys = &self.machine.sys;
+        match cpu {
+            NeoGeoCpu::Main => sys.main.debug_location(owed).map(|pc| pc & 0xff_ffff),
+            NeoGeoCpu::Sound => sys.sound.debug_location(owed).map(u32::from),
+        }
+    }
+
+    /// [`Self::run_neogeo_stoppable`] that publishes the retained PCM once.
+    ///
+    /// A replay or a rejected tie pass rewinds the capture with the mixer, so
+    /// the batch holds exactly the frames up to the returned cut.
+    pub fn run_neogeo_stoppable_with_audio<O, R>(
+        &mut self,
+        inspect: &mut Inspect<O>,
+        target: Time,
+        recovery: &mut Slot<NeoGeoMachine>,
+        endpoint: &mut Slot<NeoGeoMachine>,
+        audio: &mut impl top_bus::av::AudioSink,
+    ) -> RunOutcome<R>
+    where
+        O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+    {
+        let first = self.machine.sys.audio.mixer.index();
+        self.machine.sys.audio.output = Some(super::audio::Capture {
+            first,
+            frames: Vec::new(),
+        });
+        let outcome = self.run_neogeo_stoppable(inspect, target, recovery, endpoint);
+        if let Some(mut capture) = self.machine.sys.audio.output.take()
+            && matches!(
+                outcome,
+                RunOutcome::Reached(_)
+                    | RunOutcome::Stopped { .. }
+                    | RunOutcome::DeviceStopped { .. }
+                    | RunOutcome::MediaFault { .. }
+            )
+        {
+            let retained = self.machine.sys.audio.mixer.index().saturating_sub(first);
+            capture
+                .frames
+                .truncate(usize::try_from(retained).unwrap_or(usize::MAX));
+            if !capture.frames.is_empty() {
+                audio.push(top_bus::av::PcmBatch {
+                    first,
+                    rate: top_audio::RATE,
+                    frames: &capture.frames,
+                });
+            }
+        }
+        outcome
+    }
+
+    /// Run to the first stop or exclusive target, retaining only its prefix.
+    ///
+    /// The caller lends a recovery slot for the start and one for the
+    /// provisional endpoint check (ADR-0013 §§2–3).
+    #[allow(clippy::too_many_lines)] // Save, rewind and publish share one transaction.
+    pub fn run_neogeo_stoppable<O, R>(
+        &mut self,
+        inspect: &mut Inspect<O>,
+        target: Time,
+        recovery: &mut Slot<NeoGeoMachine>,
+        endpoint: &mut Slot<NeoGeoMachine>,
+    ) -> RunOutcome<R>
+    where
+        O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+    {
+        let from = self.cut();
+        let domain = self.machine.sys.config.board().domain();
+        let at = |edge: u64| Time { domain, edge };
+        if NeoGeo::reference_bounds(&self.machine.sys, from, target).is_none() {
+            return RunOutcome::InvalidTarget;
+        }
+        if !inspect.stopping {
+            return RunOutcome::InvalidPolicy;
+        }
+        if let Err(error) = self
+            .machine
+            .canonical()
+            .and_then(|()| endpoint.check(&self.machine))
+        {
+            return RunOutcome::StateError(error);
+        }
+        if target == from {
+            return RunOutcome::Reached(from);
+        }
+        if let Err(error) = self.save(recovery) {
+            return RunOutcome::StateError(error);
+        }
+        if let Some(history) = inspect.history {
+            if history.instance != self.machine.instance()
+                || history.epoch != self.debug_epoch
+                || history.cut != from
+            {
+                inspect.invalidate_history();
+            } else if history.admissions != self.debug_admissions {
+                inspect.resume.clear();
+            }
+        }
+        self.validate_receipts();
+        let entry = RunMark::take(inspect);
+        let mut announced =
+            match_announced(inspect, &self.receipts.boundaries, target.edge, &entry);
+        let horizon = announced
+            .iter()
+            .map(|hit| hit.cut.edge)
+            .fold(target.edge, u64::min);
+        self.machine.begin_provisional();
+        let mut run = Execution::new_reference(inspect, at(horizon), &TABLE);
+        run.pass = Pass::Armed;
+        run.from = from.edge;
+        run.irq_at = self.receipts.irq_at;
+        run.with_matches();
+        let fault =
+            NeoGeo::run_interval(&mut self.machine.sys, &mut run, from.edge, at(horizon)).err();
+        if let Some(fault) = fault
+            && fault.0.edge <= run.stop_at
+        {
+            return match self.retain_fault_prefix(
+                &mut run,
+                recovery,
+                &entry,
+                (from, from.edge),
+                fault,
+            ) {
+                Ok((cut, fault)) => fault.outcome(cut),
+                Err(error) => RunOutcome::StateError(error),
+            };
+        }
+        let cut = at(run.stop_at);
+        let mut ties = Vec::new();
+        take_ties(&mut announced, cut.edge, &mut ties);
+        take_ties(&mut run.requests, cut.edge, &mut ties);
+        let (boundaries, irq) = if run.through.is_some_and(|edge| edge >= cut.edge) {
+            entry.restore(run.exec);
+            if let Err(error) = top_state::load(&mut self.machine, recovery) {
+                return RunOutcome::StateError(error);
+            }
+            self.machine.begin_provisional();
+            let mut retained = Execution::new_reference(run.exec, cut, &TABLE);
+            retained.pass = Pass::Retain;
+            retained.from = from.edge;
+            retained.irq_at = self.receipts.irq_at;
+            retained.with_matches();
+            if let Err(fault) =
+                NeoGeo::run_interval(&mut self.machine.sys, &mut retained, from.edge, cut)
+            {
+                return match self.retain_fault_prefix(
+                    &mut retained,
+                    recovery,
+                    &entry,
+                    (from, from.edge),
+                    fault,
+                ) {
+                    Ok((cut, fault)) => fault.outcome(cut),
+                    Err(error) => RunOutcome::StateError(error),
+                };
+            }
+            take_ties(&mut retained.requests, cut.edge, &mut ties);
+            (retained.boundaries, retained.irq_at)
+        } else {
+            (run.boundaries, run.irq_at)
+        };
+        let inspect = run.exec;
+        self.machine.set_cut(cut);
+        if cut.edge != u64::MAX && self.machine.sys.next(cut.edge) == cut.edge {
+            if let Err(error) = self.save(endpoint) {
+                entry.restore(inspect);
+                let error = top_state::load(&mut self.machine, recovery)
+                    .err()
+                    .unwrap_or(error);
+                return RunOutcome::StateError(error);
+            }
+            let mark = RunMark::take(inspect);
+            self.machine.begin_provisional();
+            let mut instant = Execution::new_reference(inspect, at(cut.edge + 1), &TABLE);
+            instant.pass = Pass::Ties;
+            instant.from = cut.edge;
+            instant.irq_at = irq;
+            instant.with_matches();
+            let fault = NeoGeo::run_interval(
+                &mut self.machine.sys,
+                &mut instant,
+                cut.edge,
+                at(cut.edge + 1),
+            )
+            .err();
+            take_ties(&mut instant.requests, cut.edge, &mut ties);
+            mark.restore(instant.exec);
+            if let Err(error) = top_state::load(&mut self.machine, endpoint) {
+                entry.restore(inspect);
+                let error = top_state::load(&mut self.machine, recovery)
+                    .err()
+                    .unwrap_or(error);
+                return RunOutcome::StateError(error);
+            }
+            if let Some((_, fault)) = fault {
+                self.receipts.retain(&boundaries, irq, cut);
+                return fault.outcome(cut);
+            }
+        }
+        self.receipts.retain(&boundaries, irq, cut);
+        inspect.history = Some(DebugHistory {
+            instance: self.machine.instance(),
+            epoch: self.debug_epoch,
+            admissions: self.debug_admissions,
+            cut,
+        });
+        if cut != from {
+            inspect.resume.clear();
+        }
+        let mut stops = flatten(ties, |_| None);
+        stops.sort_by_key(|s| {
+            (
+                s.at.edge,
+                match s.source {
+                    top_bus::SourceId::Master(id) => id,
+                    _ => u8::MAX,
+                },
+                site_order(s.site),
+                s.occurrence,
+                s.rule_id,
+            )
+        });
+        stops.dedup_by_key(|s| (s.at, s.site, s.occurrence, s.rule_id));
+        if stops.is_empty() {
+            RunOutcome::Reached(cut)
+        } else {
+            RunOutcome::Stopped { cut, stops }
+        }
+    }
+}
