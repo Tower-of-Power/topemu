@@ -219,7 +219,7 @@ impl Observer for A2600SharedObserver {
     }
 
     fn wants_cycle_facts(&self) -> bool {
-        self.faults.is_some()
+        self.faults.is_some() || self.capture.is_some()
     }
 
     fn cpu_registers(&mut self, _: u8, _: u32, registers: [u16; 6]) {
@@ -241,6 +241,11 @@ impl Observer for A2600SharedObserver {
     }
 
     fn cycle_fact(&mut self, _: u8, fact: CycleFact) {
+        if fact == CycleFact::BankSwitch
+            && let Some(capture) = &mut self.capture
+        {
+            capture.bank_switch();
+        }
         if let Some(watch) = &mut self.faults {
             watch.fact(fact);
         }

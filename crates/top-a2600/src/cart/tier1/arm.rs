@@ -73,6 +73,15 @@
 //!     (U-1483). A DPC+ image shorter than 32 KiB must be exactly 29 KiB, the only short
 //!     size the references load; any other length is refused.
 //!
+//! 11. **Review items of #420 (the board half), closed.** The timer registers are served
+//!     (note 4: T0TC and T1TC count, both control registers read 1, a write moves the base),
+//!     so a program that tells the TV standards apart by the count sees time pass. An access
+//!     outside flash, SRAM and the peripheral windows, read or write, ends the run with
+//!     [`ArmExit::Fault`] (U-1462's current choice) instead of returning backing data. The
+//!     order in which the core emits the I and S cycles of one instruction is not
+//!     observable here: the bus costs an I cycle at one clock without touching the memory
+//!     accelerator, so the sum depends only on how many of each kind there are.
+//!
 //! # Known unknowns
 //!
 //! - U-1480 to U-1483: stall protocol, calibration, granularity, IRQ audio.
