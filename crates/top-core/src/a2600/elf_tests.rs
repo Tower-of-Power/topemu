@@ -150,11 +150,19 @@ fn elf_fast_off_keeps_the_identity_and_on_changes_it() {
         },
         &image,
     );
-    // The flag is not on this board, so the machine bytes stay put.
-    assert_eq!(
+    // The positional prefix stores the 16-byte identity fingerprint at bytes
+    // 22..38 (magic, wire version, length, epoch, schema: 4+2+4+4+8). The flag
+    // is not on this board, so only that fingerprint changes. The fast-load
+    // identity test compares File images across the option and positional
+    // images only for two machines that share it.
+    let (off_pos, on_pos) = (
         super::tests::positional(&off),
-        super::tests::positional(&on)
+        super::tests::positional(&on),
     );
+    assert_eq!(off_pos.len(), on_pos.len());
+    assert_eq!(&off_pos[..22], &on_pos[..22]);
+    assert_ne!(&off_pos[22..38], &on_pos[22..38]);
+    assert_eq!(&off_pos[38..], &on_pos[38..]);
     let saved = super::tests::file(&on);
     assert_ne!(saved, super::tests::file(&off));
     let slow = super::tests::file(&off);
