@@ -21,6 +21,7 @@ const INSTANCE: NonZeroU64 = NonZeroU64::MIN;
 const VSYNC: u8 = 0x00;
 const VBLANK: u8 = 0x01;
 const WSYNC: u8 = 0x02;
+const RSYNC: u8 = 0x03;
 const COLUPF: u8 = 0x08;
 const COLUBK: u8 = 0x09;
 const PF1: u8 = 0x0e;
@@ -85,6 +86,20 @@ fn kernel_with(alternate: bool, overscan: u8) -> Box<[u8]> {
     let overscan_loop = a.at();
     a.raw(&[0x85, WSYNC, 0xca]).branch(0xd0, overscan_loop);
     let [low, high] = (0xf000 + u16::try_from(frame).unwrap()).to_le_bytes();
+    a.raw(&[0x4c, low, high]);
+    a.image()
+}
+
+/// Lines that each strobe RSYNC four cycles after the WSYNC release. The strobe
+/// resets the colour clock counter in the middle of the line, so every step over
+/// it is computed while the strobe is pending. There is no VSYNC: the fields end
+/// at the 675-wrap ceiling.
+fn rsync_lines() -> Box<[u8]> {
+    let mut a = Asm(Vec::new());
+    a.raw(&[0x78, 0xd8, 0xa2, 0xff, 0x9a]); // SEI CLD LDX #$FF TXS
+    let line = a.at();
+    a.raw(&[0x85, WSYNC, 0xea, 0xea, 0x85, RSYNC]); // STA WSYNC, NOP, NOP, STA RSYNC
+    let [low, high] = (0xf000 + u16::try_from(line).unwrap()).to_le_bytes();
     a.raw(&[0x4c, low, high]);
     a.image()
 }
@@ -1689,6 +1704,42 @@ fn steps_by_line_and_beam_stop_on_their_clock() {
 }
 
 #[test]
+fn line_steps_over_an_rsync_strobe_stop_at_clock_zero() {
+    let mut session = boot(rsync_lines());
+    let mut previous = session.cut().edge;
+    for _ in 0..8 {
+        session.step(StepUnit::Line).unwrap();
+        let stop = go(&mut session);
+        assert!(
+            matches!(stop.stops[0].detail, StopDetail::Line { .. }),
+            "{:?}",
+            stop.stops
+        );
+        // The line end a step computed before the strobe moved: the step hands
+        // control back at the strobe, computes it again, and stops at the wrap.
+        assert_eq!(session.beam().unwrap().clock, 0);
+        let edge = session.cut().edge;
+        assert!(edge > previous && edge - previous <= 2 * LINE_TICKS);
+        previous = edge;
+    }
+
+    // Stepping with RSYNC in the line changes nothing the run does: the field
+    // that the steps interrupted ends where an uninterrupted one ends.
+    let mut plain = boot(rsync_lines());
+    let expected = run(&mut plain);
+    let mut stepped = boot(rsync_lines());
+    stepped.step(StepUnit::Line).unwrap();
+    go(&mut stepped);
+    stepped.step(StepUnit::Field).unwrap();
+    let (outcome, picture) = go_raw(&mut stepped, &mut Sink::default());
+    assert!(matches!(outcome, RunOutcome::Stopped(_)));
+    assert_eq!(stepped.cut(), expected.cut);
+    assert_eq!(stepped.digests(), expected.digests);
+    assert_eq!(stepped.state_hash().unwrap(), expected.hash);
+    assert_eq!(picture, expected.picture);
+}
+
+#[test]
 fn a_run_to_wsync_stops_after_the_strobe_write() {
     let mut session = boot(kernel(false));
     let target = StepUnit::Beam(BeamTarget::Wsync);
@@ -1828,16 +1879,10 @@ fn a_supercharger_session_offers_the_deck_and_records_its_keys() {
     assert_eq!((replayed.hash, replayed.cut), (recorded.hash, recorded.cut));
 }
 
-/// `testroms/a2600/beam.s` assembled with ca65 and linked with `rom4k.cfg`,
-/// without the fill and the vectors. The image checksum is in `SHA256SUMS`. The
-/// event viewer test in `top-ui` holds a second copy: keep the two equal.
-const BEAM_CODE: &[u8] = &[
-    0x78, 0xd8, 0xa2, 0xff, 0x9a, 0xa9, 0x02, 0x85, 0x00, 0x85, 0x02, 0x85, 0x02, 0x85, 0x02, 0xa9,
-    0x00, 0x85, 0x00, 0xa9, 0x02, 0x85, 0x01, 0xa2, 0x05, 0x85, 0x02, 0xca, 0xd0, 0xfb, 0xa9, 0x00,
-    0x85, 0x01, 0xa2, 0x0a, 0x85, 0x09, 0xea, 0x85, 0x08, 0xad, 0x82, 0x02, 0x8d, 0x96, 0x02, 0xca,
-    0x85, 0x02, 0xd0, 0xf0, 0xa9, 0x02, 0x85, 0x01, 0xa2, 0x04, 0x85, 0x02, 0xca, 0xd0, 0xfb, 0x4c,
-    0x05, 0xf0,
-];
+/// `testroms/a2600/beam.s` assembled with ca65, without the fill and the vectors.
+/// One shared expression (`beam_code.in`) feeds this test and the event viewer test
+/// in `top-ui`; the image checksum is in `SHA256SUMS`.
+const BEAM_CODE: &[u8] = include!("../../../../testroms/a2600/beam_code.in");
 
 fn beam() -> Box<[u8]> {
     Asm(BEAM_CODE.to_vec()).image()
@@ -2148,6 +2193,86 @@ mod edits {
         session.remove_freeze(id).unwrap();
         assert!(session.freezes().is_empty());
         assert_eq!(session.remove_freeze(id), Err(DebugError::InvalidTarget));
+    }
+
+    /// A 3E cartridge: four banks of 2 KiB and the fixed bank that holds the code,
+    /// with 32 KiB of RAM behind the select writes.
+    fn cart_ram_session() -> A2600Session {
+        let mut image = vec![0xea; 5 * 2048];
+        // `JMP $F800` and the vectors of the fixed bank.
+        image[0x2000..0x2003].copy_from_slice(&[0x4c, 0x00, 0xf8]);
+        for vector in image[0x2000 + 0x7fa..].chunks_exact_mut(2) {
+            vector.copy_from_slice(&0xf800_u16.to_le_bytes());
+        }
+        let settings = A2600Settings {
+            crop: Crop::Layout(Layout::Hz60),
+            ..A2600Settings::new(Config {
+                scheme: top_core::a2600::Scheme::ThreeE,
+                ..Config::default()
+            })
+        };
+        A2600Session::new(settings, image.into(), None, INSTANCE).unwrap()
+    }
+
+    #[test]
+    fn a_reassertion_of_several_chunks_counts_and_undoes_as_one_edit() {
+        let mut session = cart_ram_session();
+        let frozen = session.system.a2600_cart_ram()[..5000].to_vec();
+        session.add_freeze(CART_RAM, 0, 5000).unwrap();
+        // Two edits that move more than 4096 bytes away from the frozen image.
+        session.edit_memory(CART_RAM, 0, &[0xaa; 4096]).unwrap();
+        session.edit_memory(CART_RAM, 4096, &[0xbb; 904]).unwrap();
+        assert_eq!(session.outside_writes(), 2);
+        let edited = session.system.a2600_cart_ram()[..5000].to_vec();
+        assert_ne!(edited, frozen);
+
+        session.reassert_freezes();
+        assert_eq!(session.system.a2600_cart_ram()[..5000], frozen[..]);
+        // One accounting update, and a transcript entry per 4096 changed bytes.
+        assert_eq!(session.outside_writes(), 3);
+        let log = session.mutation_transcript().unwrap();
+        let chunks: Vec<_> = log
+            .entries
+            .iter()
+            .filter(|entry| entry.origin == MutationOrigin::Freeze)
+            .collect();
+        assert_eq!(chunks.len(), 2);
+        assert_eq!(chunks[1].seq, chunks[0].seq + 1);
+        assert!(log.can_undo && !log.can_redo);
+
+        // Undo puts back both chunks, not the last one alone.
+        session.undo_mutation().unwrap();
+        assert_eq!(session.system.a2600_cart_ram()[..5000], edited[..]);
+        assert_eq!(session.outside_writes(), 4);
+        let log = session.mutation_transcript().unwrap();
+        assert!(!log.can_undo && log.can_redo);
+        session.redo_mutation().unwrap();
+        assert_eq!(session.system.a2600_cart_ram()[..5000], frozen[..]);
+        assert_eq!(session.outside_writes(), 5);
+        // A redo undoes like any entry, and an undone head offers no second undo.
+        session.undo_mutation().unwrap();
+        assert_eq!(session.undo_mutation(), Err(DebugError::Unavailable));
+    }
+
+    #[test]
+    fn a_power_cycle_drops_the_search_and_the_undo_head() {
+        let mut session = boot(caller());
+        run(&mut session);
+        session
+            .memory_search_start(byte_search(MemorySearchInitial::Unknown))
+            .unwrap();
+        session.edit_memory(RAM, 0, &[9]).unwrap();
+        assert!(session.mutation_transcript().unwrap().can_undo);
+        session.reset(ResetKind::PowerOn).unwrap();
+        // The reboot re-seeds the RAM: the sample and the entry describe the old boot.
+        let log = session.mutation_transcript().unwrap();
+        assert!(!log.can_undo && !log.can_redo);
+        assert_eq!(log.entries.len(), 1);
+        assert_eq!(
+            session.memory_search_refine(MemorySearchRefinement::Changed),
+            Err(DebugError::Unavailable)
+        );
+        assert_eq!(session.undo_mutation(), Err(DebugError::Unavailable));
     }
 
     #[test]
@@ -2673,6 +2798,42 @@ mod debug_render {
     }
 
     #[test]
+    fn a_stop_mid_field_leaves_the_field_and_the_debug_frame_as_a_straight_run_does() {
+        // The colour write of the kernel's setup lands in every field, so each
+        // field stops inside its retained prefix and resumes. The render records
+        // its tags across the stop (`Staged::span` and the warming path), and the
+        // field, its sound and the frame come out as without a stop.
+        let mut plain = boot(kernel(false));
+        plain.set_a2600_render(ON).unwrap();
+        let expected: Vec<_> = (0..3)
+            .map(|_| {
+                let field = run(&mut plain);
+                ((field.hash, field.digests, field.cut), field.picture)
+            })
+            .collect();
+
+        let mut stopped = boot(kernel(false));
+        stopped.set_a2600_render(ON).unwrap();
+        stopped
+            .set_rule(access(u64::from(COLUPF), AccessKind::Write, None))
+            .unwrap();
+        let (fields, _) = drive(&mut stopped, 3);
+        assert_eq!(fields, expected);
+
+        let (shown, straight) = (
+            stopped.a2600_render_frame().unwrap(),
+            plain.a2600_render_frame().unwrap(),
+        );
+        assert_eq!(shown, straight);
+        // And it is a real frame: the playfield of the kernel in a middle row.
+        assert_eq!(shown.width, 160);
+        let mid = shown.height as usize / 2;
+        let row = &shown.pixels[mid * 160..(mid + 1) * 160];
+        assert_eq!(row[16..48], [pack(A2600RenderObject::Playfield); 32]);
+        assert_eq!(row[0], pack(A2600RenderObject::Background));
+    }
+
+    #[test]
     fn objects_wear_their_fixed_colours_and_toggles_hide_them() {
         let mut session = boot(kernel(false));
         session.set_a2600_render(ON).unwrap();
@@ -2833,6 +2994,14 @@ mod faults {
         0xca, 0xd0, 0xfb, 0xa9, 0x00, 0x85, 0x01, 0x4c, 0x08, 0xf0,
     ];
 
+    const FAULTS_11: &[u8] = &[
+        0x78, 0xd8, 0xa2, 0xff, 0x9a, 0xa2, 0x82, 0x9a, 0x20, 0x0e, 0xf0, 0x4c, 0x0b, 0xf0, 0x20,
+        0x12, 0xf0, 0x60, 0x4c, 0x12, 0xf0, 0xa9, 0x02, 0x85, 0x00, 0xa2, 0x03, 0x85, 0x02, 0xca,
+        0xd0, 0xfb, 0xa9, 0x00, 0x85, 0x00, 0xa2, 0x25, 0x85, 0x02, 0xca, 0xd0, 0xfb, 0xa2, 0xc0,
+        0x85, 0x02, 0xca, 0xd0, 0xfb, 0xa9, 0x02, 0x85, 0x01, 0xa2, 0x1e, 0x85, 0x02, 0xca, 0xd0,
+        0xfb, 0xa9, 0x00, 0x85, 0x01, 0x4c, 0x15, 0xf0,
+    ];
+
     /// The image of a variant: the code at `$F000`, the vectors, and for the F8
     /// variants two copies of the bank. `hot` adds the `JMP` opcode at `$FFF9`
     /// that jumps through the NMI vector to `$F008`.
@@ -2968,6 +3137,18 @@ mod faults {
         let d = only(&found, Kind::A2600StackOverflow);
         // The third PHA takes the pointer from $80 to $7F.
         assert_eq!(d.address, 0xf00a);
+    }
+
+    #[test]
+    fn a_call_below_the_stack_reports_the_instruction() {
+        let found = collect(plain(FAULTS_11), Scheme::Rom4K, 2);
+        let d = only(&found, Kind::A2600StackOverflow);
+        // The first JSR leaves the pointer at $80 and ends the TXS exemption. The
+        // second one, at $F00E, pushes its high byte at $0180 and takes the
+        // pointer to $7E: the report names it, and only once. The callee holds,
+        // so nothing returns through the low byte the TIA mirror swallowed.
+        assert_eq!(d.address, 0xf00e);
+        assert!(found.iter().all(|d| d.kind == Kind::A2600StackOverflow));
     }
 
     #[test]
