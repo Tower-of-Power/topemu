@@ -183,10 +183,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 "The console did not shut down in time. The last confirmed save was kept."
             }
         };
-        if let Err(error) = self.close() {
-            self.report(error);
+        match self.close() {
+            Ok(()) => self.notify(message.into(), 6.),
+            // The save could not be finished: say so, never that it is stored.
+            Err(error) => self.report(error),
         }
-        self.notify(message.into(), 6.);
     }
 
     #[allow(clippy::too_many_lines)] // One dispatch keeps tagged session replies and host UI updates together.

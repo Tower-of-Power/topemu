@@ -18,7 +18,7 @@ const FIELD: u64 = 204_970;
 
 /// The paired reset stub of the synthetic fixtures, and optionally a BIOS-space
 /// shutdown routine the cartridge jumps to.
-fn bios(shutdown: bool) -> Vec<u8> {
+pub(super) fn bios(shutdown: bool) -> Vec<u8> {
     let mut bios = vec![0xff; BIOS_LEN];
     let reset = [
         6, 7, 0x47, 0, 0x6c, 0, 0, 0x08, 0x3c, 0x20, 0x08, 0x3d, 0xff, 0x08, 0x3e, 0x80, 0x08,
@@ -40,7 +40,7 @@ fn bios(shutdown: bool) -> Vec<u8> {
 }
 
 /// A cartridge whose entry runs `program`.
-fn cart(title: &[u8; 12], program: &[u8]) -> Vec<u8> {
+pub(super) fn cart(title: &[u8; 12], program: &[u8]) -> Vec<u8> {
     let mut cart = vec![0xff; 0x8_0000];
     cart[..64].fill(0);
     cart[..28].copy_from_slice(b" LICENSED BY SNK CORPORATION");
@@ -51,7 +51,7 @@ fn cart(title: &[u8; 12], program: &[u8]) -> Vec<u8> {
     cart
 }
 
-fn cartridge(image: Vec<u8>) -> Cartridge {
+pub(super) fn cartridge(image: Vec<u8>) -> Cartridge {
     Cartridge {
         image: image.into(),
         evidence: Evidence::Auto,
@@ -68,7 +68,7 @@ fn game() -> Cartridge {
     cartridge(cart(b"TOPEMU GAME1", &writes(0, 0xa5)))
 }
 
-fn boot_with(
+pub(super) fn boot_with(
     model: Model,
     firmware: Vec<u8>,
     game: Cartridge,
@@ -165,6 +165,11 @@ fn run(session: &mut NgpSession, phase: ExecutionPhase) -> Field {
 
 fn retained(session: &mut NgpSession) -> Field {
     run(session, ExecutionPhase::Retained)
+}
+
+/// One retained field, for the sibling tests that only need the machine to run.
+pub(super) fn run_retained_field(session: &mut NgpSession) {
+    retained(session);
 }
 
 #[derive(Default)]

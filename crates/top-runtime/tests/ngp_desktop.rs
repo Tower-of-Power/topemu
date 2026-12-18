@@ -104,10 +104,8 @@ fn a_close_the_guest_ignores_ends_abruptly_and_keeps_the_confirmed_profile() {
     // Quitting presses Power; this guest never shuts down, so the close ends
     // when its budget is spent and the last confirmed images stand.
     desktop.finish_console().unwrap();
-    if let Some(off) = desktop.console_off() {
-        assert_eq!(off, ConsoleOff::Abrupt);
-        assert_eq!(desktop.console_off(), None, "reported once");
-    }
+    assert_eq!(desktop.console_off(), Some(ConsoleOff::Abrupt));
+    assert_eq!(desktop.console_off(), None, "reported once");
     drop(desktop);
 
     let again = NgpDesktop::open(dir.path(), launch(cart(0xa5))).unwrap();

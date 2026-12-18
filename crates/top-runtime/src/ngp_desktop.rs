@@ -268,9 +268,15 @@ impl NgpDesktop {
         let Some(job) = saves.writer().next_job().cloned() else {
             return;
         };
-        if worker.submit(job.clone()).is_ok() {
+        let submitted = worker.submit(job.clone()).is_ok();
+        if submitted {
             self.in_flight = Some(job.id);
             self.retry_at = None;
+        } else if self.notice.is_none() {
+            self.notice = Some(self.message(
+                "The Neo Geo Pocket save writer stopped. Progress is not being saved.",
+                MessageLevel::Warn,
+            ));
         }
     }
 

@@ -280,7 +280,7 @@ Apply [ADR-0005 §§8–10](0005-presentation-enhancement-integrity.md) at dispa
 
 | Claim | Eligibility on a clean stock boot |
 |---|---|
-| Hardcore | Qualified board/BIOS and recognized content, local recorded input, approved initial durable provenance and pace controls. Admit host-generated time or a prescribed fixed default. Refuse a user-entered seed. Require the achievement mapping in #342 before enabling. |
+| Hardcore | Qualified board/BIOS and recognized content, local recorded input, approved initial durable provenance and pace controls. Admit host-generated time or a prescribed fixed default. Refuse a user-entered seed. The achievement mapping of #342 (offsets `$0000..=$3FFF` = guest `$4000..=$7FFF`, in `crates/top-session/src/ngp/achievements.rs`) is in place, so the claim is enabled. |
 | Ranked | Same seed and pace restrictions, agreed build, identity, initial RTC inputs and byte-identical profile and flash, local and confirmed peer inputs. Negotiate one host seed or prescribed fixed default. Refuse any mismatch before play. |
 | Verify | Sealed movie inputs and initial durable bytes only, including the actual Host or Fixed seed. Admit recorded custom fixed time. No host reseeding, live input, durable publication or pace requirement. Trace-only inspection is permitted. |
 
