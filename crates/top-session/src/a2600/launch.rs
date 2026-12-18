@@ -9,9 +9,9 @@
 use top_core::a2600::{BootBanks, Config, Controller, Scheme, VideoStandard};
 
 use super::{
-    A2600_ASPECT_KEY, A2600_PALETTE_KEY, A2600_PHOSPHOR_KEY, A2600_PORT_KEYS, A2600_POWER_ON_KEY,
-    A2600_STANDARD_KEY, A2600_WINDOW_KEY, A2600Settings, Aspect, Crop, Layout, Persistence, Window,
-    a2600_controller_choice,
+    A2600_ASPECT_KEY, A2600_ELF_FAST_KEY, A2600_FAST_LOAD_KEY, A2600_PALETTE_KEY,
+    A2600_PHOSPHOR_KEY, A2600_PORT_KEYS, A2600_POWER_ON_KEY, A2600_STANDARD_KEY, A2600_WINDOW_KEY,
+    A2600Settings, Aspect, Crop, Layout, Persistence, Window, a2600_controller_choice,
 };
 
 /// What the cartridge catalogue records for a full SHA-1 hit. Every field is
@@ -108,6 +108,9 @@ pub fn a2600_settings<'a>(
         controllers,
         // Every console can take a SaveKey or AtariVox in the right jack later.
         eeprom_slot: true,
+        // The fast load is for a Supercharger. Another board has no loader to replace.
+        fast_tape_load: scheme == Scheme::Ar && option(A2600_FAST_LOAD_KEY) == Some("on"),
+        elf_fast: scheme == Scheme::Elf && option(A2600_ELF_FAST_KEY) == Some("on"),
         ..Config::default()
     };
     let mut settings = A2600Settings::new(config);
@@ -221,6 +224,34 @@ mod tests {
         assert_eq!(settings.config.boot_banks, BootBanks::Seeded);
         assert_eq!(settings.phosphor, Persistence::High);
         assert_eq!(settings.aspect, Aspect::Tv);
+    }
+
+    #[test]
+    fn elf_fast_is_read_only_for_an_elf_cartridge() {
+        let on = |key: &str| (key == A2600_ELF_FAST_KEY).then_some("on");
+        assert!(a2600_settings(Scheme::Elf, None, &on).config.elf_fast);
+        assert!(!a2600_settings(Scheme::Rom4K, None, &on).config.elf_fast);
+        let off = |key: &str| (key == A2600_ELF_FAST_KEY).then_some("off");
+        assert!(!a2600_settings(Scheme::Elf, None, &off).config.elf_fast);
+    }
+
+    #[test]
+    fn the_fast_load_is_an_opt_in_for_a_supercharger_only() {
+        let on = |key: &str| (key == A2600_FAST_LOAD_KEY).then_some("on");
+        assert!(a2600_settings(Scheme::Ar, None, &on).config.fast_tape_load);
+        assert!(
+            !a2600_settings(Scheme::Ar, None, &none)
+                .config
+                .fast_tape_load
+        );
+        let off = |key: &str| (key == A2600_FAST_LOAD_KEY).then_some("off");
+        assert!(!a2600_settings(Scheme::Ar, None, &off).config.fast_tape_load);
+        // Another board has no loader to replace, whatever the stored option.
+        assert!(
+            !a2600_settings(Scheme::Rom4K, None, &on)
+                .config
+                .fast_tape_load
+        );
     }
 
     #[test]

@@ -1,0 +1,14 @@
+M:tick
+F:G$next$0$0({2}DF,SC:U),Z,0,0,0,0,0
+S:G$next$0$0({2}DF,SC:U),C,0,0
+L:G$next$0$0:100
+L:C$tick.c$4$1$1:100
+L:C$tick.c$5$1$1:104
+L:C$tick.c$6$1$1:10B
+L:XG$next$0$0:110
+L:G$main$0$0:111
+L:C$tick.c$10$1$1:111
+L:C$tick.c$13$2$1:115
+L:C$tick.c$14$2$1:11A
+L:XG$main$0$0:11F
+L:.__.$$$.:2710

@@ -1844,6 +1844,7 @@ impl super::NgcdMachine {
                             &self.controls.decoder,
                             frame,
                         );
+                        Self::telemetry_buffered(exec, &self.controls.decoder, Some(lba), at);
                         if X::OBSERVED {
                             exec.event(super::MAIN, &top_bus::Event::NgcdSector { at, lba });
                         }
@@ -1971,6 +1972,7 @@ impl super::NgcdMachine {
             {
                 self.controls.irq.decoder();
             }
+            Self::telemetry_buffered(exec, &self.controls.decoder, None, at);
             if self.diagnostics.enabled() {
                 self.diagnostics.push(crate::DiagnosticEvent::SectorRead {
                     drive: crate::Drive::NeoGeoCd,

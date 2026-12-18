@@ -27,7 +27,7 @@ use top_ui::{
     shell::BoardSource,
 };
 
-use super::{BoardStatus, Launch, Refusal, Staged};
+use super::{BoardStatus, Launch, Refusal, Staged, neo_symbols::NeoSidecars};
 use crate::{
     GameRuntime,
     folders::{Folders, GameFiles},
@@ -633,6 +633,8 @@ pub(super) struct Media {
     selected: Option<u8>,
     run_ahead: Option<std::num::NonZeroU8>,
     pub titles: Vec<String>,
+    /// Names and source lines beside the selected disc image (T-NEO-DBG8).
+    pub symbols: NeoSidecars,
 }
 
 impl Media {
@@ -680,6 +682,7 @@ impl Media {
         let depth = self.run_ahead;
         let drive = self.drive.clone();
         let strap_override = self.resolved.strap_override;
+        let symbols = self.symbols.clone_symbols();
         Runtime::spawn_ngcd(clock, save_dir, profile, options, move |card| {
             let mut session = NgcdSession::boot_with_options(
                 profile,
@@ -692,6 +695,7 @@ impl Media {
             )
             .map_err(|error| io::Error::other(error.to_string()))?;
             session.set_run_ahead(depth);
+            *session.symbols() = symbols;
             Ok(session)
         })
         .map(GameRuntime::new)
@@ -719,6 +723,11 @@ pub(crate) fn stage(
     let inventory =
         Inventory::scan(crate::bios::path(config, crate::bios::FOLDER).unwrap_or(&folder));
     let resolved = resolve(config, &key, &inventory).map_err(refuse)?;
+    let symbols = mounted
+        .as_ref()
+        .map_or_else(NeoSidecars::default, |choice| {
+            NeoSidecars::discover(&choice.path)
+        });
     let DiscSet {
         discs,
         titles,
@@ -771,6 +780,7 @@ pub(crate) fn stage(
             selected,
             run_ahead,
             titles,
+            symbols,
         })),
         save_enabled: false,
         bytes: Vec::new(),

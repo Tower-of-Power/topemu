@@ -2,9 +2,12 @@
 //! ELF cartridges: a relocatable Arm object that drives the 6507 bus (issue #1146, the spec half
 //! of #425). The Cortex-M core it runs on is specified in the header of the `top-cortexm` crate.
 //!
-//! **Spec only.** This module holds no code. #425 implements the cartridge and #1147 the core
-//! from these two headers, the ADR and tests; neither opens an emulator's source. **The author
-//! of this specification must not implement either component.**
+//! **Status.** Implemented by #425 from this header, the `top-cortexm` header, ADR-0020 and
+//! tests; no emulator's source was opened. The specification was written by another agent,
+//! which implements neither #425 nor #1147. The module holds the loader (`load`), the host
+//! functions (`host`), the transaction queue (`queue`) and the running cartridge (`run`); the
+//! board glue is in `tier1/elfboard.rs`. The "Implementation notes" section before the known
+//! unknowns records every place where this header left a choice.
 //!
 //! # Used in
 //!
@@ -12,8 +15,7 @@
 //! Cortex-M4F microcontroller (STM32F407, 168 MHz) sits on the cartridge connector and plays
 //! the cartridge for the console \[6]. No retail title uses the format. Stella and Gopher2600
 //! load it \[1]\[4]; MAME was not checked. The scheme already exists as `Scheme::Elf` in `top-cart`
-//! and the detector in `cart/mod.rs` note 15 recognises the header; both return
-//! `UnsupportedScheme` until #425 lands.
+//! and the detector in `cart/mod.rs` note 15 recognises the header.
 //!
 //! # Overview
 //!
@@ -716,6 +718,57 @@
 //!   lines during a call, a stuffing calibration log, an ELF with direct GPIO) are tracked by
 //!   U-3110, U-3113, U-3114 and U-3119 and queued in `HARDWARE-LAB-QUEUE.md` terms.
 //!
+//! # Implementation notes (#425)
+//!
+//! Choices the header left open. Each is covered by a test in `elf/tests`.
+//!
+//! 1. **Board.** The board holds a concrete `Mapper`, so the ELF cartridge is not a separate
+//!    `Cartridge` value: `Mapper` carries a `Runtime` and the ARM boards' dispatch (`Family::Elf`)
+//!    hands it the cycles. A mapper without an Arm gains no test on its bus path. The one new
+//!    trait method, `Cartridge::drive`, defaults to `None`; `Mapper` returns a plain byte field
+//!    that stays zero, and `top_core::a2600::transfer` ORs it into writes and into reads of
+//!    TIA, RIOT and RAM, never into a read with A12 high.
+//! 2. **Savestate.** No new chunk. The state of the cartridge is four `MemBlock`s that exist
+//!    only for ELF cartridges (keys 3 state, 4 data and bss, 5 stack, 6 queue). The framework
+//!    restores blocks before scalars, so `Mapper::restore` decodes the live state from the state
+//!    block; `Runtime::sync` rewrites it after every change. The identity and the bytes of every
+//!    other Atari 2600 savestate are unchanged. Text and rodata are never written and stay as linked; the
+//!    tables are rebuilt from the tick rate. A restored block that fails its checks stops the Arm with `CorruptState`.
+//! 3. **Time.** `core_time`, `offset` and every stamp are `i128` units, saved as 16 bytes. A queue
+//!    entry takes 24 bytes, so the ring block is 384 KiB.
+//! 4. **Regions.** A loaded segment is mapped for its used length rounded up to 4 KiB; the data
+//!    region is at least one page. Instruction fetch is allowed from the stub page, text, data and
+//!    rodata. The stub page reads as `BX LR`. `ADDR_IDR`, `DATA_IDR`, `DATA_ODR` and
+//!    `DATA_MODER` resolve to four distinct words of the peripheral window.
+//! 5. **Entry and symbols.** A symbol in a reserved or an unloaded section is an error only when a
+//!    relocation or the entry names it. An unsuitable `elf_main` is `NoEntry`; `main` is used only
+//!    when no `elf_main` exists. Pre-init and init pointers are read after relocation; an even
+//!    pointer is the fault `InvalidState`.
+//! 6. **Queue.** `put_at(b, a)` leaves the counter at `a + 1` (U-3125). A host call that finds ten
+//!    or more entries answers "blocked" before it changes anything; the stepping loop already
+//!    refuses to run the Arm at ten, so the answer is a guard. The console-side start-up bypasses
+//!    the back-pressure and fills the queue directly. A fault empties the queue.
+//! 7. **Reads.** `vcsRead4` and `vcsRead6` queue `LDA abs` and a release at the address, then
+//!    block. The read completes on the data read of that address with an empty queue, sets
+//!    `offset := e - core_time` and unblocks; `vcsRead6` queues its `NOP` when the call resumes.
+//! 8. **Late cycles.** The debug counter counts cycles at which the head matched the address but
+//!    was not due.
+//! 9. **Start-up.** The argument block is written when `elf_main` is first entered, so the video
+//!    type and the clock word come from the tick rate of the first cycle (NTSC 0, PAL and SECAM
+//!    1; PAL60 is never produced). `ColorLookup` follows the same rate.
+//! 10. **Options.** `ElfOptions { fast, tier1 }`. `fast` selects the unit-cycle profile at
+//!     300 MHz and is the session option `a2600_elf_fast` (`Config::elf_fast`), read at
+//!     power-on, recorded in the identity only when on, and refused under Hardcore, Ranked
+//!     and Verify. `tier1` stays on. The core implements T0 and T1 together (cortex-m header,
+//!     "Scope and tiers") and U-3110 leaves that choice in place while it asks about the DSP
+//!     extension and the FPU, so the session always passes `tier1: true`. It is not a player
+//!     switch. Both are applied by `Mapper::with_elf_options` at power-on.
+//! 11. **Overblank routine.** The 49 bytes are our own: `testroms/a2600/elf/overblank.s` assembles
+//!     to them with ca65. The polling load is at `$A9` and the branch at `$AC`, as section 4.4 note 4
+//!     needs; one pass is at most 40 cycles after `WSYNC`.
+//! 12. **Random numbers.** `randint` is xorshift64* seeded from the session seed through the power-on
+//!     fill, `>> 33`, so it is a 31-bit value.
+//!
 //! # Known unknowns
 //!
 //! - U-3110: which instruction set released ELF programs actually use.
@@ -733,6 +786,7 @@
 //! - U-3122: Cortex-M system behaviour of ELF programs (exceptions, system registers).
 //! - U-3123: feature flags, multicart return, non-volatile storage.
 //! - U-3124: the lack of a hardware validation corpus for ELF timing.
+//! - U-3125: `put_at`, the completion of a blocked read and the queue after a fault.
 //!
 //! # References
 //!
@@ -759,3 +813,23 @@
 //!    are recalled.
 //! 8. *Armv7-M Architecture Reference Manual* (Arm DDI 0403) and *Armv6-M Architecture Reference
 //!    Manual* (Arm DDI 0419), instruction pages A7.7 and A6.7.
+
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap,
+    clippy::missing_panics_doc,
+    clippy::module_name_repetitions,
+    reason = "register words, addresses and times are reduced to their stored width on purpose"
+)]
+
+mod host;
+mod load;
+mod queue;
+mod run;
+#[cfg(test)]
+mod tests;
+
+pub use load::{ElfError, Linked, LoadOptions, Segment, header_ok, link};
+pub use queue::{CAPACITY, Entry, Overflow, Queue};
+pub use run::{ElfDebug, ElfOptions, Fault, FaultCause, Runtime, Stage};

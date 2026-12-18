@@ -37,6 +37,8 @@
 //! | `CommandPost`, `ReplyRead` | the 68000's write and read of `$320000` | the mailbox latches |
 //! | `CommandRead`, `ReplyPost`, `NmiGate` | the Z80's ports `$00`, `$0C`, `$08`-`$0B`, `$18` | the same latches |
 //! | `WatchdogKick`, `WatchdogArm`, `Reset` | `$300000`/`$300001`, `$FF016F`, the expiry edge and the host reset | the watchdog counter |
+//! | `CdDma` (T-NGCD-DMA) | the commit of a program DMA start, whatever its outcome | the operand registers, the decoder's transfer latch, the resolved target and the release edge the commit set |
+//! | `CdSectorBuffered` (T-NGCD-DMA) | the decoder publishing a sector into its buffer | the decoder's header pointer after the publication and the sector's address relative to the first program sector |
 //! | `LspcWrite` (T-NEO-DBG4) | the 68000's even-address writes in `$3C0000`-`$3C000E` | the value the board hands the chip |
 //! | `PaletteWrite` (T-NEO-DBG4) | the 68000's writes in `$400000`-`$7FFFFF` | the board's lane rule for a byte |
 //! | `YmWrite` (T-NEO-DBG4) | the Z80's port writes `$04`-`$07` | the port and the byte on the bus |
@@ -59,6 +61,12 @@
 //!   until the next write replaces it and is then counted as dropped.
 //! - The program DMA's bus hold is reported through the cycle it parks. A hold during
 //!   which the 68000 posted no cycle charges nobody.
+//! - `CdSectorBuffered` says where a sector's header landed, not what the guest later does
+//!   with the buffer. A decoder reset through its selector zero-fills the buffer without a
+//!   fact, and the guest can write the buffer's pointer registers. The session attributes a
+//!   DMA read to the newest sector whose span covers the address, so a read after such a
+//!   reset can name a sector that is no longer there until the next publication
+//!   overwrites it.
 //!
 //! # Cartridge board
 //!
@@ -70,12 +78,13 @@
 //! request, so it emits no `Wait` and no `SoundBus`. For the line × dot event viewer
 //! (T-NEO-DBG4) it also emits `LspcWrite` and `PaletteWrite` from its own decode of the
 //! LSPC ports and the palette aperture, and `YmWrite` from the Z80's chip ports. It has
-//! no program DMA and no decoder, so it emits no `Dma` and no `CdSector`.
-use super::{MAIN, NgcdMachine, SOUND};
+//! no program DMA and no decoder, so it emits no `Dma`, `CdSector`, `CdDma` and
+//! `CdSectorBuffered`.
+use super::{MAIN, NgcdMachine, SOUND, decoder::Decoder, dma::Provenance};
 use crate::{Exec, Execution};
 use top_bus::{
-    CycleKind, CycleReq, CycleStatus, NeoBusEvent, NeoDmaTarget, NeoResetCause, NeoWaitCause,
-    RecordPhase, Size,
+    CycleKind, CycleReq, CycleStatus, NeoBusEvent, NeoDmaOutcome, NeoDmaTarget, NeoResetCause,
+    NeoWaitCause, RecordPhase, Size,
 };
 
 /// A control-register slot of the `$FF0000` window, as the board decodes it.
@@ -267,6 +276,52 @@ impl NgcdMachine {
     pub(super) fn telemetry_sector<X: Exec>(exec: &mut Execution<'_, X>, lba: u32, at: u64) {
         if exec.wants_neo_bus() {
             exec.neo_bus(NeoBusEvent::CdSector { lba, at });
+        }
+    }
+
+    /// Report a program DMA start that has just been committed (T-NGCD-DMA). `provenance`
+    /// is [`super::dma::Start::provenance`], taken before the commit consumed the start.
+    pub(super) fn telemetry_cd_dma<X: Exec>(
+        &self,
+        exec: &mut Execution<'_, X>,
+        provenance: Option<Provenance>,
+        at: u64,
+    ) {
+        let Some(p) = provenance else {
+            return;
+        };
+        let release = match p.outcome {
+            NeoDmaOutcome::Applied => self.controls.dma.release.unwrap_or(at),
+            _ => at,
+        };
+        exec.neo_bus(NeoBusEvent::CdDma {
+            outcome: p.outcome,
+            mode: p.mode,
+            target: p.target,
+            source: p.source,
+            destination: p.destination,
+            programmed: p.programmed,
+            words: p.words,
+            release,
+            at,
+        });
+    }
+
+    /// Report a sector the decoder has just published into its buffer (T-NGCD-DMA). `lba` is
+    /// `None` for a CD-DA block. Nothing is reported when the decoder did not write its
+    /// buffer.
+    pub(super) fn telemetry_buffered<X: Exec>(
+        exec: &mut Execution<'_, X>,
+        decoder: &Decoder,
+        lba: Option<u32>,
+        at: u64,
+    ) {
+        if decoder.enabled() && decoder.writes_buffer() && exec.wants_neo_bus() {
+            exec.neo_bus(NeoBusEvent::CdSectorBuffered {
+                lba,
+                position: decoder.header_position(),
+                at,
+            });
         }
     }
 

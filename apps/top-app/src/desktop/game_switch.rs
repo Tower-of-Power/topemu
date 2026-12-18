@@ -376,7 +376,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     }
 
     fn publish_launch(&mut self, staged: &launch::Staged, has_disc: bool) {
-        if !has_disc && let Some(md) = staged.md() {
+        if let Some(neo) = staged.neo_symbols() {
+            self.debugger.set_symbols(neo.symbols());
+            self.debugger
+                .symbol_diagnostics
+                .clone_from(&neo.diagnostics);
+        } else if !has_disc && let Some(md) = staged.md() {
             self.debugger.set_symbols(md.symbols.symbols());
             self.debugger
                 .symbol_diagnostics
