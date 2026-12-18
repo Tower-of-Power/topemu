@@ -375,6 +375,8 @@ impl Pod for DomainId {
             1 => Self::Cd,
             3 => Self::Ngcd,
             4 => Self::Ngp,
+            5 => Self::NgMvs,
+            6 => Self::NgAes,
             _ => return Err(StateError::InvalidScalar),
         };
         Ok(())

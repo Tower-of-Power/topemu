@@ -37,6 +37,7 @@ pub(crate) mod mld;
 pub(crate) mod mode1;
 mod neo_symbols;
 pub(crate) mod ngcd;
+pub(crate) mod ngp;
 mod source;
 pub(crate) mod xband;
 
@@ -284,6 +285,7 @@ enum Launch {
     Md(Box<MdLaunch>),
     Sms(SmsLaunch),
     A2600(Box<a2600::A2600Launch>),
+    Ngp(Box<ngp::NgpStart>),
     Linked(Box<LinkedLaunch>),
     Pbc(Box<PbcStart>),
 }
@@ -629,7 +631,12 @@ pub(crate) fn sms_settings(
         Family::Sg1000 | Family::Sc3000 => {
             SmsBoard::for_sg_cartridge(family == Family::Sc3000, system_choice(config, key))
         }
-        Family::MegaDrive | Family::S32x | Family::NeoGeoCd | Family::Atari2600 => {
+        Family::MegaDrive
+        | Family::S32x
+        | Family::NeoGeoCd
+        | Family::Atari2600
+        | Family::NeoGeoPocket
+        | Family::NeoGeoPocketColor => {
             return Err(top_session::UnsupportedCartridgeFamily(family.label()));
         }
     };
@@ -1202,6 +1209,9 @@ fn stage_bytes_with_key(
     report_conflicting_hints(resolution);
     if resolution.family == Family::Atari2600 {
         return a2600::stage(config, folders, source, key, bytes, resolution);
+    }
+    if resolution.family.is_pocket() {
+        return ngp::stage(config, folders, source, key, bytes, resolution);
     }
     if !matches!(resolution.family, Family::MegaDrive | Family::S32x) {
         return stage_sms(config, folders, source, key, bytes, resolution, true);
@@ -1789,6 +1799,7 @@ impl Staged {
             Launch::Ngcd(media) => return media.diagnostic_media(),
             Launch::Mld(media) => return media.diagnostic_media(),
             Launch::A2600(a2600) => info.region = Some(a2600.region()),
+            Launch::Ngp(ngp) => info.region = Some(ngp.console().into()),
             Launch::Sms(sms) => {
                 info.region = Some(sms.settings.board().label().into());
                 info.firmware
@@ -1824,6 +1835,12 @@ impl Staged {
         } else {
             None
         }
+    }
+
+    /// This start asked for a virgin Pocket console profile, which a boot
+    /// consumes: the one-shot setting must be cleared once it did.
+    pub(crate) fn pocket_factory(&self) -> bool {
+        matches!(&self.launch, Launch::Ngp(ngp) if ngp.factory())
     }
 
     pub fn ngcd_titles(&self) -> Option<&[String]> {
@@ -1955,6 +1972,7 @@ impl Staged {
             | Launch::Mld(_)
             | Launch::Sms(_)
             | Launch::A2600(_)
+            | Launch::Ngp(_)
             | Launch::Pbc(_)
             | Launch::Linked(_) => None,
         }
@@ -1974,6 +1992,7 @@ impl Staged {
             | Launch::Mld(_)
             | Launch::Md(_)
             | Launch::A2600(_)
+            | Launch::Ngp(_)
             | Launch::Pbc(_)
             | Launch::Linked(_) => None,
             Launch::Sms(sms) => {
@@ -2039,6 +2058,17 @@ impl Staged {
             }
             return a2600
                 .spawn(clock, options, save_path, bytes)
+                .map(GameRuntime::new)
+                .map_err(|error| self.refusal(&error));
+        }
+        if let Launch::Ngp(ngp) = &self.launch {
+            if media.is_some() {
+                return Err(self.refusal(&io::Error::other(
+                    "A Neo Geo Pocket cartridge cannot start with a companion disc.",
+                )));
+            }
+            return ngp
+                .spawn(clock, options, bytes)
                 .map(GameRuntime::new)
                 .map_err(|error| self.refusal(&error));
         }
@@ -3027,6 +3057,97 @@ pub(crate) mod tests {
             .err()
             .expect("a placeholder is not the BIOS");
         assert!(refusal.problem.summary.contains("not a known dump"));
+    }
+
+    /// A licensed Pocket cartridge of 512 KiB whose mode byte is `mode`.
+    fn pocket_image(mode: u8) -> Vec<u8> {
+        let mut image = vec![0xff; 0x8_0000];
+        image[..64].fill(0);
+        image[..28].copy_from_slice(b" LICENSED BY SNK CORPORATION");
+        image[28..32].copy_from_slice(&0x20_0040u32.to_le_bytes());
+        image[35] = mode;
+        image[36..48].copy_from_slice(b"TOPEMU TEST ");
+        image
+    }
+
+    #[test]
+    fn a_pocket_cartridge_picks_its_library_row_from_the_header() {
+        let config = Config::default();
+        for (mode, family) in [(0, Family::NeoGeoPocket), (0x10, Family::NeoGeoPocketColor)] {
+            let image = pocket_image(mode);
+            let source = Source::file(Path::new("game.bin"));
+            let resolved = resolve(&source, &image, &config, &crate::game_key(&image)).unwrap();
+            assert_eq!(resolved.payload.family, family);
+            assert!(!resolved.pbc);
+        }
+    }
+
+    #[test]
+    fn a_pocket_cartridge_without_its_bios_says_which_one_and_where_to_add_it() {
+        let scratch = Scratch::new("ngp-bios");
+        let cart = scratch.0.join("game.ngc");
+        let bytes = pocket_image(0x10);
+        fs::write(&cart, &bytes).unwrap();
+        let mut config = Config::default();
+        let refusal = stage(&config, &scratch.0.join("config"), &cart)
+            .err()
+            .expect("the BIOS is missing");
+        assert!(refusal.problem.firmware, "{:?}", refusal.problem);
+        assert!(
+            refusal
+                .problem
+                .summary
+                .contains("Neo Geo Pocket Color BIOS")
+        );
+        assert!(refusal.problem.summary.contains("Settings → BIOS"));
+        // Auto is the colour console, so the way out is named.
+        assert!(refusal.problem.summary.contains("set this game's console"));
+        // One sentence names the console once; the way out names the other.
+        assert_eq!(refusal.problem.summary.matches("Color").count(), 1);
+
+        // Choosing the monochrome console asks for the other BIOS.
+        config.options.insert("ngp.model".into(), "ngp".into());
+        let refusal = stage(&config, &scratch.0.join("config"), &cart)
+            .err()
+            .expect("the other BIOS is missing");
+        assert!(refusal.problem.summary.contains("Neo Geo Pocket BIOS"));
+        assert!(!refusal.problem.summary.contains("Color"));
+
+        // A file of the right size that the catalogue does not know is no BIOS.
+        let decoy = scratch.0.join("decoy.bin");
+        fs::write(&decoy, vec![0; 0x1_0000]).unwrap();
+        config.bios.insert(
+            ngp::BIOS_KEY_MONO.into(),
+            decoy.to_str().unwrap().to_owned().into(),
+        );
+        let refusal = stage(&config, &scratch.0.join("config"), &cart)
+            .err()
+            .expect("a placeholder is not the BIOS");
+        assert!(refusal.problem.summary.contains("not a known dump"));
+    }
+
+    #[test]
+    fn an_image_with_no_pocket_header_asks_for_a_system_choice() {
+        let scratch = Scratch::new("ngp-header");
+        let cart = scratch.0.join("homebrew.ngp");
+        let mut bytes = pocket_image(0x10);
+        bytes[..28].fill(0);
+        fs::write(&cart, &bytes).unwrap();
+        let mut config = Config::default();
+        let refusal = stage(&config, &scratch.0.join("config"), &cart)
+            .err()
+            .expect("the header is not recognised");
+        assert!(refusal.choose_system);
+        // Choosing the system admits the unlicensed header and moves on to the BIOS.
+        config
+            .game_options
+            .entry(crate::game_key(&bytes))
+            .or_default()
+            .insert(top_runtime::content::CARTRIDGE_SYSTEM.into(), "ngpc".into());
+        let refusal = stage(&config, &scratch.0.join("config"), &cart)
+            .err()
+            .expect("the BIOS is missing");
+        assert!(refusal.problem.firmware, "{:?}", refusal.problem);
     }
 
     #[test]

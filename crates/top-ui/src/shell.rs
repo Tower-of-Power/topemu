@@ -198,6 +198,9 @@ pub enum ShellCommand {
     OpenGame,
     CloseGame,
     Reset,
+    /// Press the Neo Geo Pocket's Power switch. The BIOS shuts the console
+    /// down and the game ends once its save is durable.
+    PocketPower,
     ToggleFullscreen,
     Quit,
     OpenSettings,
@@ -304,11 +307,14 @@ pub enum Hotkey {
     ConsoleColour,
     LeftDifficulty,
     RightDifficulty,
+    /// The Neo Geo Pocket's Power switch: the console shuts down and the
+    /// game ends. It has no default key, so no stray press ends a game.
+    PocketPower,
 }
 
 impl Hotkey {
     /// Every action, in the order menus and the Hotkeys page list them.
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 24] = [
         Self::Reset,
         Self::TogglePause,
         Self::AdvanceFrame,
@@ -332,6 +338,7 @@ impl Hotkey {
         Self::ConsoleColour,
         Self::LeftDifficulty,
         Self::RightDifficulty,
+        Self::PocketPower,
     ];
 
     /// A stable name for the config file.
@@ -346,6 +353,7 @@ impl Hotkey {
             Self::ConsoleColour => "console_tv_type",
             Self::LeftDifficulty => "console_left_difficulty",
             Self::RightDifficulty => "console_right_difficulty",
+            Self::PocketPower => "ngp_power",
             Self::VolumeDown => "volume_down",
             Self::Reset => "reset",
             Self::TogglePause => "toggle_pause",
@@ -376,6 +384,7 @@ impl Hotkey {
             Self::ConsoleColour => "Atari 2600 TV type (Color / B&W)",
             Self::LeftDifficulty => "Atari 2600 left difficulty (A / B)",
             Self::RightDifficulty => "Atari 2600 right difficulty (A / B)",
+            Self::PocketPower => "Neo Geo Pocket Power",
             Self::VolumeDown => "Volume down",
             Self::Reset => "Reset",
             Self::TogglePause => "Pause / Resume",
@@ -410,6 +419,7 @@ impl Hotkey {
         let Some(game) = model.game else { return false };
         match self {
             Self::CycleMarsView => model.status.mars_view.is_some(),
+            Self::PocketPower => model.status.pocket(),
             Self::ConsoleColour => model
                 .status
                 .console()
@@ -472,7 +482,7 @@ impl Default for Hotkeys {
                 Hotkey::Screenshot => Key::F12,
                 Hotkey::RewindHold => Key::Backspace,
                 Hotkey::FastForwardHold => Key::Space,
-                Hotkey::FastForwardToggle => return None,
+                Hotkey::FastForwardToggle | Hotkey::PocketPower => return None,
             };
             Some(KeyboardShortcut::new(egui::Modifiers::NONE, key))
         }))
@@ -1135,6 +1145,7 @@ impl Shell {
             Hotkey::ConsoleColour => ShellCommand::Console(ConsoleSwitch::Colour),
             Hotkey::LeftDifficulty => ShellCommand::Console(ConsoleSwitch::LeftDifficulty),
             Hotkey::RightDifficulty => ShellCommand::Console(ConsoleSwitch::RightDifficulty),
+            Hotkey::PocketPower => ShellCommand::PocketPower,
             Hotkey::Reset => ShellCommand::Reset,
             Hotkey::TogglePause => ShellCommand::TogglePause,
             Hotkey::AdvanceFrame => ShellCommand::AdvanceFrame,
@@ -1247,6 +1258,9 @@ impl Shell {
                     );
                     ui.separator();
                     self.hotkey_item(ui, model, Hotkey::Reset, out);
+                    if model.status.pocket() {
+                        self.hotkey_item(ui, model, Hotkey::PocketPower, out);
+                    }
                     self.hotkey_item(ui, model, Hotkey::TogglePause, out);
                     self.hotkey_item(ui, model, Hotkey::AdvanceFrame, out);
                     self.hotkey_item(ui, model, Hotkey::RewindField, out);

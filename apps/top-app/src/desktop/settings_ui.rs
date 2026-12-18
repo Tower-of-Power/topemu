@@ -607,6 +607,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let turns_off = desktop_only && change.value.as_deref() == Some("off");
         let sms_aperture = change.key == top_session::SMS_APERTURE_KEY;
         let a2600_key = change.key.starts_with("a2600_");
+        let ngp_key = change.key.starts_with("ngp.");
         let md_port = top_session::PAD_KEYS.contains(&change.key.as_str());
         let sms_port = top_session::SMS_PORT_KEYS.contains(&change.key.as_str());
         let sms_3d = matches!(
@@ -643,6 +644,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if let ApplySetting::Live(event) | ApplySetting::FinalPresentation(event) = change.apply
             && let Some(game) = &mut self.game
             && (a2600_key == (game.family == Family::Atari2600))
+            && (ngp_key == game.family.is_pocket())
             && (!ngcd_run_ahead || game.ngcd)
             && (!game.ngcd || ngcd_run_ahead)
             && (!sms_aperture

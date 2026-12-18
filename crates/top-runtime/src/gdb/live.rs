@@ -14,12 +14,12 @@ use std::{
 };
 
 use top_host_api::StopReason;
-use top_session::DebugSession;
 
 use super::{
     GdbConfig,
     protocol::{NonBlockingConnection, PacketEvent, PollInterrupt, PollPacket},
     server::{Handler, PacketAction, bind_loopback},
+    target::GdbTarget,
 };
 
 /// Upper bound on RSP packets processed per driver poll so runtime commands
@@ -135,7 +135,7 @@ impl LiveGdb {
     }
 
     /// Poll the listener and active client without blocking.
-    pub(crate) fn poll(&mut self, session: &mut DebugSession, running: bool) -> LivePoll {
+    pub(crate) fn poll(&mut self, session: &mut dyn GdbTarget, running: bool) -> LivePoll {
         if self.client.is_none() {
             let Ok((stream, _)) = self.listener.accept() else {
                 return LivePoll::idle();
@@ -180,7 +180,7 @@ impl LiveGdb {
         }
     }
 
-    fn poll_running(&mut self, session: &mut DebugSession) -> LivePoll {
+    fn poll_running(&mut self, session: &mut dyn GdbTarget) -> LivePoll {
         let Some(client) = &mut self.client else {
             return LivePoll::idle();
         };
@@ -213,7 +213,7 @@ impl LiveGdb {
         }
     }
 
-    fn poll_prompt(&mut self, session: &mut DebugSession, running: bool) -> LivePoll {
+    fn poll_prompt(&mut self, session: &mut dyn GdbTarget, running: bool) -> LivePoll {
         let mut dirty = false;
         for _ in 0..MAX_PACKETS_PER_POLL {
             let Some(client) = &mut self.client else {
@@ -311,7 +311,7 @@ impl LiveGdb {
     /// stop reply after `c` / `s` / `vCont`.
     pub(crate) fn on_stop(
         &mut self,
-        session: &mut DebugSession,
+        session: &mut dyn GdbTarget,
         reason: &StopReason,
     ) -> StopOutcome {
         let Some(client) = &mut self.client else {
@@ -332,7 +332,7 @@ impl LiveGdb {
     }
 
     /// Notify an attached running client that the host paused the session.
-    pub(crate) fn on_external_pause(&mut self, session: &mut DebugSession) {
+    pub(crate) fn on_external_pause(&mut self, session: &mut dyn GdbTarget) {
         let Some(client) = &mut self.client else {
             return;
         };
@@ -362,7 +362,7 @@ impl LiveGdb {
     }
 
     /// Clear every GDB-owned rule and drop any attached client.
-    pub(crate) fn shutdown(&mut self, session: &mut DebugSession) {
+    pub(crate) fn shutdown(&mut self, session: &mut dyn GdbTarget) {
         if let Some(mut client) = self.client.take() {
             client.handler.clear_all(session);
         }
