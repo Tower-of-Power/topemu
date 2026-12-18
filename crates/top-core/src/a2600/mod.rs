@@ -1273,11 +1273,21 @@ impl Machine {
                 if FAST {
                     self.complete(at, flight);
                     if let Some(trigger) = self.fast_load_trigger() {
-                        // The chips run to the boundary first. That applies a
-                        // TIA write the last cycle left in flight, which a cut
-                        // would have applied anyway, so the loader's writes land
-                        // on the same state however the run was cut.
-                        self.catch_up(&mut cursor, at, output);
+                        // The chips run to the boundary first. After a TIA
+                        // access the cursor already stands on the boundary, so
+                        // a write the last cycle left in flight is still
+                        // pending and a catch-up to `at` would leave it for
+                        // after the loader's writes. Run the clock that starts
+                        // at the boundary too, which applies it. A cut leaves
+                        // the same write pending at the same place, so the
+                        // loader's writes land on the same state however the
+                        // run was cut.
+                        let until = if self.board.tia_write.is_some() {
+                            at + 1
+                        } else {
+                            at
+                        };
+                        self.catch_up(&mut cursor, until, output);
                         self.fast_load(trigger, at);
                     }
                     flight = self.grant(exec, at, flight);

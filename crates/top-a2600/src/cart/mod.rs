@@ -1082,9 +1082,13 @@
 //!       register holds the delay bits of the final control byte and the held
 //!       byte holds all of it, with no write pending and the address history
 //!       at `$1A1C`, the high operand byte of the loader's final jump (U-3106).
-//!       Pages a load does not supply keep their bytes: the star-field page
-//!       and the first load's test residue, whose layout the differential
-//!       test measured, are not written (U-3100).
+//!       Pages a load does not supply keep their bytes. After a first load the
+//!       real loader leaves its power-on test's pattern in pages 1–7 of each
+//!       bank and the star field in page 7 of bank 0, which the differential
+//!       test measured and the fast load does not write. After a later load
+//!       the pages keep the guest's bytes, which differs from the real loader
+//!       only in the star-field page, rewritten on every entry and not
+//!       isolated by the test (U-3100).
 //!     - *RIOT.* RAM is written as the table above says. The timer is loaded
 //!       in the 64-cycle divider and clocked 33 cycles, which leaves `INTIM`
 //!       at `$0A` with 32 cycles of its interval and the expiry flag clear,

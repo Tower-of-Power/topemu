@@ -23,12 +23,15 @@ Run the real loader once per synthesised load (media-gated, `#[ignore]`): a 24-p
 
 ## Current implementation choice
 
-Measured in issue #1098 by the media-gated differential test (`the_real_bios_and_the_fast_load_leave_the_same_state`, real NTSC BIOS, synthesized tapes), identical for every first load and for the multi-loads that follow it:
+Measured in issue #1098 by the media-gated differential test (`the_real_bios_and_the_fast_load_leave_the_same_state`, real NTSC BIOS, synthesized tapes). The test reads the six residue pages per bank at the first fetch of `$00FA`, so what it shows is the state after whatever ran since power-on. It separates a first load from a later load only in part.
 
-- Page 0 of each bank is untouched by the loader: it keeps its power-on bytes.
-- Pages 1–7 of each bank hold two distinct bytes, which begin `$00, $FF, $00, $FF`, the power-on test's pattern, except that page 7 of bank 1 and page 7 of bank 2 hold three distinct bytes.
-- Page 7 of bank 0 holds 20 distinct bytes starting `$00`: the star field.
-- A load's own pages are equal to the load.
-- RIOT RAM `$9E`–`$F9` is equal to the fast load's after a first load, so the power-on test zeroes it as the note says.
+**After a first load** (single-load tapes of 24 pages, 5 pages and each control mode), the pages the load does not supply hold:
 
-Not implemented. A fast load writes only the pages of the selected load and leaves every other RAM byte as it was (seed-random after a first load, the guest's after a multi-load), so a title that reads RAM it never loaded sees the seed where the real loader leaves the pattern. The exact bytes of the pattern, the two three-valued pages and the star field are not recorded here, because the test prints distinct-byte counts and the first four bytes only. Settling this needs a dump of the six residue pages per bank from the same run.
+- Page 0 of each bank: untouched, the power-on bytes.
+- Pages 1–7 of each bank: two distinct bytes, which begin `$00, $FF, $00, $FF`, the power-on test's pattern. Page 7 of bank 1 and page 7 of bank 2 hold three distinct bytes.
+- Page 7 of bank 0: 20 distinct bytes starting `$00`, the star field. On a first load it overwrites whatever the test left there.
+- RIOT RAM `$9E`–`$F9`: zero, as the note says.
+
+**After a later load** the test measured only the sum of both: tapes of three loads (IDs 0, 4, 5) start with a first load, so the state at the last handoff is the first load's residue plus whatever the later entries added. The layout is the same as above. What is not isolated: whether a later entry rewrites anything but the star-field page of bank 0 (the note says it does not), and what a later load leaves in RAM the guest wrote itself, since no case fills RAM with a known pattern before the entry. The test of "How it could be settled" has not been run.
+
+**What the code does.** A fast load writes only the pages of the selected load and leaves every other RAM byte as it was. After a first load that is the seeded power-on RAM where the real loader leaves the pattern and the star field, so a title that reads RAM it never loaded can tell the difference. After a later load it is the guest's own RAM, which agrees with the real loader except for the star-field page of bank 0, which the real loader redraws on entry and the fast load does not. The exact bytes of the pattern, of the two three-valued pages and of the star field are not recorded here, because the test prints distinct-byte counts and the first four bytes only. Settling this needs a dump of the residue pages from the same run.

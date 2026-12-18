@@ -307,6 +307,9 @@ fn a_tia_write_in_flight_does_not_make_the_decision_depend_on_the_cut() {
     run(&mut straight, until);
     // The fast load answered the request that follows the write.
     assert_eq!(straight.a2600_peek(0x81), 0xa5, "load 1 ran");
+    // The program's `STA COLUBK` was still in flight at the handoff and the
+    // loader's zeroing supersedes it: the write must not land after it.
+    assert_eq!(straight.a2600_tia_view().colours, [0; 4], "COLUBK cleared");
     let expected = positional(&straight);
     // A cut at each cycle around the program's end, including the one between
     // the write and the fetch at $F800, must give the state of the straight run.
@@ -323,6 +326,11 @@ fn a_tia_write_in_flight_does_not_make_the_decision_depend_on_the_cut() {
             let saved = file(&split);
             run(&mut split, until);
             assert_eq!(split.a2600_peek(0x81), 0xa5, "split at {edge}: load 1 ran");
+            assert_eq!(
+                split.a2600_tia_view().colours,
+                [0; 4],
+                "split at {edge}: COLUBK"
+            );
             assert_eq!(positional(&split), expected, "split at {edge}");
             split.load(&mut slot).unwrap();
             run(&mut split, until);
