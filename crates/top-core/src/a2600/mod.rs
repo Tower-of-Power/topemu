@@ -1263,9 +1263,10 @@ impl Machine {
                 if FAST {
                     self.complete(at, flight);
                     if let Some(trigger) = self.fast_load_trigger() {
-                        // The chips run to the boundary first, so the loader's
-                        // writes land at a time that does not depend on how the
-                        // run was cut.
+                        // The chips run to the boundary first. That applies a
+                        // TIA write the last cycle left in flight, which a cut
+                        // would have applied anyway, so the loader's writes land
+                        // on the same state however the run was cut.
                         self.catch_up(&mut cursor, at, output);
                         self.fast_load(trigger, at);
                     }

@@ -279,6 +279,128 @@ fn splits_and_restores_agree_across_the_fast_load() {
     }
 }
 
+/// Load 0 whose last instruction before the loader entry writes the TIA: it
+/// asks for load 1, maps the BIOS, jumps to the end of its page and runs
+/// `LDA #$55; STA COLUBK` at $F7FC, so the fetch at $F800 follows a TIA write.
+fn writes_the_tia_before_the_loader() -> Vec<u8> {
+    let mut page = vec![0xea; 256];
+    let code = [
+        0xa9, 0x01, // LDA #1
+        0x85, 0xfa, // STA $FA: the load the guest wants
+        0xa9, 0x00, // LDA #0
+        0x85, 0x80, // STA $80: no delay
+        0xad, 0x00, 0xf0, // LDA $F000: latch $00
+        0xad, 0xf8, 0xff, // LDA $FFF8: mode 0 with the BIOS on
+        0x4c, 0xfc, 0xf7, // JMP $F7FC
+    ];
+    page[..code.len()].copy_from_slice(&code);
+    page[0xfc..].copy_from_slice(&[0xa9, 0x55, 0x85, 0x09]);
+    // Page 7 of RAM bank 2, so the program's last byte is $F7FF.
+    test_program(0, 0xf700, CONTROL, 0x1e, &page)
+}
+
+#[test]
+fn a_tia_write_in_flight_does_not_make_the_decision_depend_on_the_cut() {
+    let loads = [writes_the_tia_before_the_loader(), second()];
+    let until = 600;
+    let mut straight = console(config(true), &loads);
+    run(&mut straight, until);
+    // The fast load answered the request that follows the write.
+    assert_eq!(straight.a2600_peek(0x81), 0xa5, "load 1 ran");
+    let expected = positional(&straight);
+    // A cut at each cycle around the program's end, including the one between
+    // the write and the fetch at $F800, must give the state of the straight run.
+    for cycle in 15..=50 {
+        for edge in [
+            cycle * CPU_TICKS - 1,
+            cycle * CPU_TICKS,
+            cycle * CPU_TICKS + 1,
+        ] {
+            let mut split = console(config(true), &loads);
+            play(&mut split, edge);
+            let mut slot = split.slot();
+            split.save(&mut slot).unwrap();
+            let saved = file(&split);
+            run(&mut split, until);
+            assert_eq!(split.a2600_peek(0x81), 0xa5, "split at {edge}: load 1 ran");
+            assert_eq!(positional(&split), expected, "split at {edge}");
+            split.load(&mut slot).unwrap();
+            run(&mut split, until);
+            assert_eq!(positional(&split), expected, "restored at {edge}");
+            let mut from_file = console(config(true), &loads);
+            from_file
+                .a2600_load_file(&saved, &mut from_file.a2600_file_tools().unwrap())
+                .unwrap();
+            run(&mut from_file, until);
+            assert_eq!(positional(&from_file), expected, "File at {edge}");
+        }
+    }
+}
+
+/// Load 0 that underflows the RIOT timer in the last cycle before the loader
+/// entry: `LDA #2; STA TIM1T; JMP $F800` wraps the counter on the jump's final
+/// cycle, so the timer is free-running at the boundary.
+fn underflows_the_timer_before_the_loader() -> Vec<u8> {
+    test_program(
+        0,
+        0xf100,
+        CONTROL,
+        MAP,
+        &[
+            0xa9, 0x01, // LDA #1
+            0x85, 0xfa, // STA $FA: the load the guest wants
+            0xa9, 0x00, // LDA #0
+            0x85, 0x80, // STA $80: no delay
+            0xad, 0x00, 0xf0, // LDA $F000: latch $00
+            0xad, 0xf8, 0xff, // LDA $FFF8: mode 0 with the BIOS on
+            0xa9, 0x02, // LDA #2
+            0x8d, 0x94, 0x02, // STA $0294: TIM1T
+            0x4c, 0x00, 0xf8, // JMP $F800: the counter wraps on its last cycle
+        ],
+    )
+}
+
+#[test]
+fn the_handoff_timer_does_not_depend_on_the_guests_timer() {
+    // Load 1 starts at $F104 so its handoff can be told from load 0's.
+    let second = test_program(
+        1,
+        0xf104,
+        CONTROL,
+        MAP,
+        &[0xa9, 0xa5, 0x85, 0x81, 0x4c, 0x04, 0xf1],
+    );
+    let mut machine = console(
+        config(true),
+        &[underflows_the_timer_before_the_loader(), second],
+    );
+    let mut at = 0;
+    loop {
+        assert!(at < 1_000 * CPU_TICKS, "the second handoff never came");
+        let stub = bytes(&machine, 0xfa, 4) == [0xcd, 0xf8, 0xff, 0x4c];
+        if stub
+            && bytes(&machine, 0xfe, 2) == [0x04, 0xf1]
+            && machine.a2600_next_opcode() == Some(0xfa)
+        {
+            break;
+        }
+        at += CPU_TICKS;
+        play(&mut machine, at);
+    }
+    // INTIM $0A, 31 cycles left of the 64, the expiry flag clear: the state the
+    // real loader leaves, whatever the guest did to the timer.
+    let timer = machine.a2600_riot_view().registers;
+    assert_eq!(
+        (
+            timer.timer,
+            timer.interval,
+            timer.remaining,
+            timer.timer_flag
+        ),
+        (0x0a, 64, 31, false)
+    );
+}
+
 /// The real BIOS, from `TOP_A2600_SUPERCHARGER_BIOS`, after its digest check.
 fn real_bios() -> Option<Box<[u8]>> {
     use sha1::{Digest, Sha1};

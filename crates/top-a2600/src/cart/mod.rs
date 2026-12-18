@@ -1057,8 +1057,11 @@
 //!       chips are run up to the boundary first, so the effect does not
 //!       depend on how a run was cut.
 //!     - *When it stands aside.* The trigger is not taken while the 6507 is
-//!       between a reset or interrupt entry, held by WSYNC or has a TIA write
-//!       in flight, and the fast load declines (the real loader runs) for a
+//!       mid-instruction, in a reset or interrupt entry or held by WSYNC. A
+//!       TIA write in flight does not stand in its way: the TIA is run up to
+//!       the boundary first, which applies the write, and the loader's own
+//!       writes supersede it, so a cut cannot change the decision. The fast
+//!       load declines (the real loader runs) for a
 //!       recording, a load that is not ahead of the head, a higher ID, a bad
 //!       header, a bad page checksum, bits 7–5 set in a map byte and a map
 //!       byte of bank 3. A decline changes nothing. The first load is

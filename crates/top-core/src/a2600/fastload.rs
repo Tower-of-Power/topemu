@@ -33,6 +33,8 @@ use top_6502::{AccessKind, DebugRegister};
 /// counts it down to $0A and the other 32 leave 32 cycles of the 64 in the
 /// interval, which is 31 after the fetch of the stub's first opcode.
 const TIMER_WRITE: u16 = 0x296;
+/// INTIM.
+const TIMER_READ: u16 = 0x284;
 const TIMER_LOAD: u8 = 0x0b;
 const TIMER_CYCLES: u32 = 33;
 /// 6507 status bits.
@@ -52,13 +54,14 @@ impl Machine {
 
     /// The trigger the next opcode fetch makes, once the previous cycle has
     /// retired and before the fetch is granted. Nothing is due while the 6507
-    /// is mid-instruction, in a reset or interrupt entry, held by WSYNC, or has
-    /// a TIA write in flight: the real loader then runs.
+    /// is mid-instruction, in a reset or interrupt entry, or held by WSYNC: the
+    /// real loader then runs. A TIA write the last cycle left in flight is not
+    /// a reason to decline. Whether it is still pending depends on where the
+    /// run was cut, so the decision must not read it; the caller runs the TIA
+    /// up to the boundary first, which applies it, and the loader's writes
+    /// then supersede it.
     pub(super) fn fast_load_trigger(&self) -> Option<Trigger> {
-        if !self.cpu.debug_between_instructions()
-            || self.tia.timing.held()
-            || self.board.tia_write.is_some()
-        {
+        if !self.cpu.debug_between_instructions() || self.tia.timing.held() {
             return None;
         }
         let request = self.cpu.proposal()?;
@@ -89,9 +92,15 @@ impl Machine {
         fastload::riot_ram(&mut ram, trigger, done.control, done.header.execution);
         assert!(self.riot.ram.write(0, &ram));
 
-        self.riot.write(TIMER_WRITE, TIMER_LOAD);
+        // Load the timer, count it once, then read INTIM: a wrap in the cycle
+        // before the write leaves the chip free-running through the write, and
+        // a read of INTIM with no wrap in progress ends that. The rest of the
+        // handoff does not depend on what the guest did to the timer.
         let pins = self.ports.digital();
-        for _ in 0..TIMER_CYCLES {
+        self.riot.write(TIMER_WRITE, TIMER_LOAD);
+        self.riot.clock(pins);
+        let _ = self.riot.read(TIMER_READ, pins, self.board.switch_pins);
+        for _ in 1..TIMER_CYCLES {
             self.riot.clock(pins);
         }
 
