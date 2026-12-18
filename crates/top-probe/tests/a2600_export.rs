@@ -343,6 +343,14 @@ fn a_partial_last_bank_has_no_vectors() {
 }
 
 #[test]
+fn a_large_cartridge_keeps_the_origin_of_every_bank() {
+    // 40 banks put the last `org` at `$28000`, past the 16-bit address space.
+    let (image, flags) = program(40 * 4096, &[(39 * 4096, &[0x4c, 0x00, 0xf0])]);
+    let source = export(&image, &flags, 4096, &A2600Symbols::default());
+    assert!(source.contains("        org  $28000\n        rorg $F000\n"));
+}
+
+#[test]
 fn bad_input_is_an_error() {
     let symbols = A2600Symbols::default();
     assert!(export_dasm(&[], &[], 4096, &symbols).is_err());

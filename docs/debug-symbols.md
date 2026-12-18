@@ -128,4 +128,5 @@ The reverse direction, from the code and data logger's coverage to DASM source, 
 described in [Atari 2600 debugger](debug-workspace.md#atari-2600-debugger). The names
 the sidecars gave label the export: only names that are plain identifiers and no
 mnemonic or directive are written, so a local label such as `.again` or a ca65 scope
-(`outer::name`) is replaced by a generated `Code<bank>_<address>` label.
+(`outer::name`) is left out. When a jump, branch, data operand or vector points at its
+byte, a generated `Code<bank>_<address>` or `Data<bank>_<address>` label stands in.

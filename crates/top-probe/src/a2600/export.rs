@@ -798,6 +798,8 @@ fn branch_number(row: &mos6502::Row<'_>) -> String {
     let linear = i32::from(row.pc) + distance;
     match u16::try_from(linear) {
         Ok(address) => number(address, true),
+        // Not reachable for a bank at `$1000` or above with a branch of at most
+        // 126 bytes back, but the operand stays right if a bank ever starts lower.
         Err(_) if distance < 0 => format!("*-{}", -distance),
         Err(_) => format!("*+{distance}"),
     }

@@ -170,8 +170,9 @@ cartridge RAM views.
 
 **DASM source export.** While the logger runs, **Copy DASM source** on the code and data
 page puts the cartridge on the clipboard as DASM source, one `org` block for each bank. The
-program is the executed bytes as instructions, and the data, the unexplored bytes and the
-vectors as `.byte`, `ds.b` and `.word` rows. Names come from the program's sidecars
+program is the executed bytes as instructions, and the data and the unexplored bytes as
+`.byte` and `ds.b` rows. The three vectors at the end of a bank are `.word` rows when no
+executed instruction covers them. Names come from the program's sidecars
 ([Atari 2600 debugger symbols and source](debug-symbols.md#atari-2600-debugger-symbols-and-source)):
 a symbol that is a plain identifier labels its byte, a register or RAM operand takes the
 name of its address, and a jump, branch, data operand or vector that points into its own
