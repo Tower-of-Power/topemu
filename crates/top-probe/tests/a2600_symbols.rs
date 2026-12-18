@@ -2,7 +2,7 @@
 //! Atari 2600 symbol and source importers, against sidecars that DASM,
 //! batari Basic, ca65/ld65, cc65, ACME and 64tass wrote for original programs.
 //! The fixtures are described in `fixtures/a2600/README.md`.
-use top_probe::a2600::{A2600Symbols, Place, Sidecar, detect};
+use top_probe::a2600::{A2600Symbols, Place, Sidecar, detect, image_offset};
 
 const DASM_SYM: &str = include_str!("fixtures/a2600/dasm/game.sym");
 const DASM_LST: &str = include_str!("fixtures/a2600/dasm/game.lst");
@@ -473,4 +473,57 @@ fn sidecars_are_classified_by_their_text() {
     }
     assert_eq!(detect("hello\nworld\n"), None);
     assert_eq!(detect(""), None);
+}
+
+#[test]
+fn a_map_is_recognised_past_blank_and_hash_comment_lines_only() {
+    // What `add_map` accepts is what `detect` calls a map.
+    assert_eq!(
+        detect("# generated\n\n  # more\na2600 1:F000 name\n"),
+        Some(Sidecar::Map)
+    );
+    // A `;` line is not a map comment, so the map line after it is not found
+    // and the file is not misrouted to the map importer.
+    assert_eq!(detect("; note\na2600 1:F000 name\n"), None);
+    // An ACME report still starts with its `;` banner.
+    assert_eq!(detect(ACME_REP), Some(Sidecar::AcmeReport));
+}
+
+#[test]
+fn a_line_key_names_the_line_a_byte_is_in_and_the_bank_keeps_them_apart() {
+    let symbols = dasm();
+    let lines = symbols.source();
+    let key = |address, image| lines.line_key(address, image);
+    // Two bytes of one row are one line, and the key agrees with `line_for`.
+    assert!(key(0xf000, Some(0)).is_some());
+    assert_eq!(key(0xf013, Some(0x13)), key(0xf014, Some(0x14)));
+    // The same bus address in the other bank is another line.
+    assert_ne!(key(0xf000, Some(0)), key(0xf000, Some(0x1000)));
+    assert_eq!(key(0xf024, Some(0x24)), None);
+    assert_eq!(key(0xf000, None), None);
+}
+
+#[test]
+fn a_host_records_the_text_of_the_files_the_rows_name() {
+    let mut symbols = dasm();
+    let rows = symbols.source_mut();
+    assert_eq!(rows.text("game.asm"), None);
+    rows.set_text("game.asm", Ok("one\ntwo\n".to_string()));
+    rows.set_text("equates.inc", Err("no such file".to_string()));
+    assert_eq!(rows.text("game.asm"), Some(Ok("one\ntwo\n")));
+    assert_eq!(rows.text("equates.inc"), Some(Err("no such file")));
+    assert!(!symbols.is_empty());
+    assert!(A2600Symbols::default().is_empty());
+}
+
+#[test]
+fn the_image_offset_of_a_banked_byte_is_its_bank_and_its_place_in_the_bank() {
+    // 4 KiB banks: the mirrors of the window are one byte.
+    assert_eq!(image_offset(0, 4096, 0xf005), 5);
+    assert_eq!(image_offset(1, 4096, 0xf010), 0x1010);
+    assert_eq!(image_offset(1, 4096, 0x1010), 0x1010);
+    // 1 KiB segments.
+    assert_eq!(image_offset(3, 1024, 0xf123), 3 * 1024 + 0x123);
+    // A board that reports no bank length is one byte, never a division by zero.
+    assert_eq!(image_offset(0, 0, 0xf005), 0);
 }

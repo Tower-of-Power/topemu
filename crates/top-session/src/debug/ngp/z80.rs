@@ -401,6 +401,7 @@ impl NgpObserver {
             cut: top_core::Time::ngp(at),
             source: SOUND_Z80,
             pc: u32::from(pc),
+            bank: None,
             bytes: captured,
             len: u8::try_from(len).unwrap_or(0),
             registers: config.capture_registers.then_some(TraceRegisters::Z80 {
@@ -552,7 +553,7 @@ impl NgpDebugSession {
             StepUnit::Out { .. } => Nav::Out { sp },
             StepUnit::RunTo { pc, .. } if pc <= MASK => Nav::RunTo { pc },
             StepUnit::RunTo { .. } => return Err(DebugError::InvalidTarget),
-            StepUnit::Line | StepUnit::Field | StepUnit::Beam(_) => {
+            StepUnit::Line | StepUnit::Field | StepUnit::Beam(_) | StepUnit::Source { .. } => {
                 return Err(DebugError::Unsupported);
             }
         };

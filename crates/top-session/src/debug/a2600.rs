@@ -48,19 +48,22 @@
 //! (before the 13-bit decode), and `Instruction` stops report the program counter
 //! as fetched.
 
-use alloc::{boxed::Box, collections::BTreeMap, collections::VecDeque, vec::Vec};
+use alloc::{boxed::Box, collections::BTreeMap, collections::VecDeque, string::String, vec::Vec};
 use core::num::NonZeroU32;
 use top_core::{
     CycleBacking, CycleFact, CycleKind, CycleRole, Flow, Inspect, Observer, ProbeEvent, Rewind,
     RuleMatch, StopRequest, StopSite, System, TableKind,
-    a2600::{A2600, COLOUR_TICKS, LINE_CLOCKS},
+    a2600::{A2600, BACKING_ROM, COLOUR_TICKS, LINE_CLOCKS},
 };
 use top_host_api::{
     AccessKind, AccessPhase, AccessSpace, AddressSpace, BeamTarget, CpuAccess, CpuActivity,
     DebugError, DebugStop, Location, Rule, RuleAction, RuleHit, RuleHitCategory, RuleId,
     RuleSelector, RuleStatus, RuleTrigger, SourceId, StepUnit, StopDetail, Time,
 };
-use top_probe::mos6502::{self, Flow as Transfer};
+use top_probe::{
+    a2600::{A2600Symbols, image_offset},
+    mos6502::{self, Flow as Transfer},
+};
 
 use super::a2600_collect::{self as collect, Collected, Collector};
 use super::a2600_condition::{self as condition, Condition};
@@ -119,6 +122,8 @@ fn covers(range: &core::ops::RangeInclusive<u64>, address: u32) -> bool {
 pub(crate) enum Goal {
     /// The next instruction start.
     Instruction,
+    /// The first instruction start whose source line is not the step's own.
+    Source,
     /// An instruction start at this address (13-bit).
     RunTo { pc: u32 },
     /// The instruction after the next return.
@@ -144,6 +149,8 @@ pub(crate) struct Step {
     pub(crate) start: u64,
     /// The stack pointer to compare at a candidate stop, for over and out.
     pub(crate) sp: Option<u8>,
+    /// The source line the step began on, for a source step.
+    pub(crate) line: Option<(usize, u32)>,
 }
 
 /// The one observer of every armed Atari 2600 run.
@@ -281,7 +288,7 @@ impl Observer for A2600SharedObserver {
                 if let Some(step) = self.step {
                     let fresh = at != step.start;
                     let reached = match step.goal {
-                        Goal::Instruction => fresh,
+                        Goal::Instruction | Goal::Source => fresh,
                         Goal::RunTo { pc: want } => fresh && mirror(pc) == want,
                         Goal::Out => core::mem::take(&mut self.returned),
                         _ => false,
@@ -473,6 +480,9 @@ pub(crate) struct A2600Debugger {
     /// The cut at which the last observed run ended. A run that starts elsewhere
     /// followed unobserved execution, so the observer's instruction is stale.
     observed_until: Option<Time>,
+    /// The names and source lines of the program, from its sidecars. Host side only:
+    /// the machine never reads them.
+    pub(crate) symbols: A2600Symbols,
 }
 
 impl A2600Debugger {
@@ -491,6 +501,7 @@ impl A2600Debugger {
             collected: Collected::default(),
             faults: Faults::default(),
             observed_until: None,
+            symbols: A2600Symbols::default(),
         }
     }
 
@@ -702,6 +713,18 @@ impl A2600Debugger {
         self.hits.clear();
     }
 
+    /// The source line of the instruction the 6507 is about to run.
+    fn source_line_of_next(&self, system: &System<A2600>) -> Option<(usize, u32)> {
+        source_key(&self.symbols, system, next_pc(system))
+    }
+
+    /// The name at or below `pc` in the current mapping, and the distance.
+    pub(crate) fn name_at(&self, system: &System<A2600>, pc: u32) -> Option<(String, u32)> {
+        self.symbols
+            .resolve(pc, rom_image(system, pc))
+            .map(|(name, offset)| (name.into(), offset))
+    }
+
     pub(crate) fn cancel_step(&mut self) {
         if let Some(step) = self.exec.obs.step.take() {
             self.exec.invalidate_rule::<StopDetail>(step.id);
@@ -826,6 +849,7 @@ impl A2600Debugger {
                 Err(DebugError::InvalidTarget)
             }
         };
+        let mut line = None;
         let (goal, sp, navigation) = match unit {
             StepUnit::Instruction { master } => {
                 cpu(master)?;
@@ -854,6 +878,16 @@ impl A2600Debugger {
                 }
                 (Goal::RunTo { pc: mirror(pc) }, None, true)
             }
+            StepUnit::Source { master } => {
+                cpu(master)?;
+                // Without a line to leave, a source step is one instruction.
+                line = self.source_line_of_next(system);
+                if line.is_some() {
+                    (Goal::Source, None, true)
+                } else {
+                    (Goal::Instruction, None, false)
+                }
+            }
             StepUnit::Line => (Goal::Line, None, false),
             StepUnit::Field => (Goal::Field, None, false),
             StepUnit::Beam(BeamTarget::Wsync) => (Goal::Wsync, None, true),
@@ -872,6 +906,7 @@ impl A2600Debugger {
             goal,
             start: system.cut().edge,
             sp,
+            line,
         });
         self.remaining = if navigation { STEP_FIELDS } else { 0 };
         Ok(id)
@@ -973,7 +1008,7 @@ impl A2600Debugger {
         self.exec.resume.replace(&hits);
         for hit in hits {
             if let Some(step) = self.exec.obs.step.filter(|step| step.id == hit.rule_id) {
-                if !step_reached(system, step, &hit) {
+                if !step_reached(&self.symbols, system, step, &hit) {
                     continue;
                 }
                 self.cancel_step();
@@ -985,7 +1020,11 @@ impl A2600Debugger {
                     continue;
                 }
             }
-            stops.push(debug_stop(system, hit));
+            let mut stop = debug_stop(system, hit);
+            if let Some(location) = &mut stop.location {
+                location.label = self.name_at(system, location.pc);
+            }
+            stops.push(stop);
         }
     }
 
@@ -1105,11 +1144,53 @@ fn beam_edge(system: &System<A2600>, line: u16, clock: u16) -> u64 {
     }
 }
 
+/// The image offset of the cartridge ROM byte a read at `address` reaches in the
+/// current mapping. Nothing for a byte that is not ROM or has no plain image offset.
+pub(crate) fn rom_image(system: &System<A2600>, address: u32) -> Option<u32> {
+    let address = u16::try_from(mirror(address)).expect("13 bits");
+    system
+        .a2600_backing(address, false)
+        .filter(|backing| backing.space == BACKING_ROM)
+        .map(|backing| backing.offset)
+}
+
+/// The image offset of a byte fetched from ROM bank `bank` at `address`.
+pub(crate) fn bank_image(system: &System<A2600>, bank: u16, address: u32) -> u32 {
+    image_offset(u32::from(bank), system.a2600_rom_bank_len(), address)
+}
+
+/// The address of the instruction the 6507 is about to run.
+fn next_pc(system: &System<A2600>) -> u32 {
+    u32::from(
+        system
+            .a2600_next_opcode()
+            .unwrap_or_else(|| system.a2600_registers().pc),
+    )
+}
+
+/// The source line of the instruction at `pc` in the current mapping, as a key.
+fn source_key(symbols: &A2600Symbols, system: &System<A2600>, pc: u32) -> Option<(usize, u32)> {
+    let rows = symbols.source();
+    rom_image(system, pc)
+        .and_then(|image| rows.line_key(pc, Some(image)))
+        .or_else(|| rows.line_key(pc, None))
+}
+
 /// Whether a stop of the armed step is the step's end.
-fn step_reached(system: &System<A2600>, step: Step, hit: &StopRequest<StopDetail>) -> bool {
+fn step_reached(
+    symbols: &A2600Symbols,
+    system: &System<A2600>,
+    step: Step,
+    hit: &StopRequest<StopDetail>,
+) -> bool {
     let registers = system.a2600_registers();
     match step.goal {
         Goal::Instruction | Goal::Wsync => true,
+        // A line the sidecars do not know is not a new line to stop on.
+        Goal::Source => {
+            let now = source_key(symbols, system, next_pc(system));
+            now.is_some() && now != step.line
+        }
         Goal::Field => matches!(hit.site, StopSite::FieldEnd),
         // The call returned when the stack is where it was before the call.
         Goal::RunTo { .. } => step.sp.is_none_or(|sp| registers.s == sp),

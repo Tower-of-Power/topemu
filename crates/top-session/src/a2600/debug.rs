@@ -7,7 +7,7 @@
 //! With nothing armed and no stopped field the session runs `Play`, as before.
 //! The rules and steps live in [`crate::debug::a2600`].
 
-use alloc::{boxed::Box, vec, vec::Vec};
+use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
 use top_core::{
     RunOutcome as Core,
     a2600::{FrameRun, FrameWorkspace, MAX_FIELD_TICKS, Retain},
@@ -17,17 +17,17 @@ use top_host_api::{
     A2600Debug, A2600EventsView, A2600FaultsView, A2600ProfilerView, A2600RenderFrame,
     A2600RenderOptions, AddressSpace, AudioSink, BeamPosition, CdlConfig, CdlFlags, CdlSummary,
     DebugCpu, DebugError, DeviceFault, Diagnostic, FreezeEntry, LastWriter, ListingLine, Location,
-    MemorySearchPage, MemorySearchRefinement, MemorySearchRequest, MemorySearchRevision,
-    MemorySearchSummary, PcmBatch, Probe, Register, RegisterPoke, Rule, RuleHit, RuleId,
-    RuleStatus, RunControl, RunOutcome, SourceId, StepUnit, StopReason, Time, TraceConfig,
-    TraceCpuMask, TraceLogView, TranscriptView,
+    MAX_PROFILE_SYMBOL_BYTES, MemorySearchPage, MemorySearchRefinement, MemorySearchRequest,
+    MemorySearchRevision, MemorySearchSummary, PcmBatch, Probe, Register, RegisterPoke, Rule,
+    RuleHit, RuleId, RuleStatus, RunControl, RunOutcome, SourceId, SourceView, StepUnit,
+    StopReason, Time, TraceConfig, TraceCpuMask, TraceLogView, TranscriptView,
 };
-use top_probe::mos6502;
+use top_probe::{a2600::A2600Symbols, mos6502};
 
 use super::{A2600Session, FrameDigests, PCM_RATE, apply_cheats, render::DebugRender};
 use crate::{
     PauseHandle, Pcm,
-    debug::a2600::{BUS, CART_RAM, M6507, RAM, RIOT, ROM, TIA, TIA_WRITES, location},
+    debug::a2600::{BUS, CART_RAM, M6507, RAM, RIOT, ROM, TIA, TIA_WRITES, bank_image, location},
     debug::{a2600_cdl::Cdl, a2600_collect::Collected, a2600_edit::Edit},
     system::stopped,
 };
@@ -164,7 +164,36 @@ impl Retain for Staged<'_, '_> {
     }
 }
 
+/// A profile row's label: the name, and the distance when the entry is not at it.
+fn bounded_symbol(name: &str, offset: u32) -> String {
+    let mut text = if offset == 0 {
+        String::from(name)
+    } else {
+        format!("{name}+${offset:X}")
+    };
+    let mut end = text.len().min(MAX_PROFILE_SYMBOL_BYTES);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text.truncate(end);
+    text
+}
+
 impl A2600Session {
+    /// The names and source lines the program's sidecars gave, for the debugger.
+    #[must_use]
+    pub fn symbols(&self) -> &A2600Symbols {
+        &self.debug.symbols
+    }
+
+    /// Replace the program's names and source lines. They are display only: the
+    /// machine never reads them, so nothing about a run changes. A step that is
+    /// armed ends, since the lines it counted are gone.
+    pub fn set_symbols(&mut self, symbols: A2600Symbols) {
+        self.debug.symbols = symbols;
+        self.debug.cancel_step();
+    }
+
     /// The handle that asks a running field to stop, from another thread.
     ///
     /// # Errors
@@ -629,10 +658,10 @@ impl Probe for A2600Session {
         if master != M6507 {
             return Err(DebugError::InvalidTarget);
         }
-        Ok(location(
-            &self.system,
-            u32::from(self.system.a2600_registers().pc),
-        ))
+        let pc = u32::from(self.system.a2600_registers().pc);
+        let mut here = location(&self.system, pc);
+        here.label = self.debug.name_at(&self.system, pc);
+        Ok(here)
     }
 
     fn listing(
@@ -656,13 +685,56 @@ impl Probe for A2600Session {
             lines.push(ListingLine {
                 pc: u32::from(at),
                 bytes: row.bytes.to_vec(),
-                label: None,
+                label: self.debug.name_at(&self.system, u32::from(at)),
                 text: row.text.clone(),
-                target: None,
+                target: row
+                    .target
+                    .and_then(|target| self.debug.name_at(&self.system, u32::from(target))),
             });
             at = at.wrapping_add(u16::try_from(row.bytes.len()).expect("at most three"));
         }
         Ok(lines)
+    }
+
+    fn symbol_at(&self, master: SourceId, pc: u32, bank: Option<u16>) -> Option<(String, u32)> {
+        if master != M6507 {
+            return None;
+        }
+        let image = bank.map(|bank| bank_image(&self.system, bank, pc));
+        self.debug
+            .symbols
+            .resolve(pc, image)
+            .map(|(name, offset)| (name.into(), offset))
+    }
+
+    fn space_symbol(&self, space: AddressSpace, offset: u64) -> Option<(String, u32)> {
+        let offset = u32::try_from(offset).ok()?;
+        let named = |address, image| {
+            self.debug
+                .symbols
+                .resolve(address, image)
+                .map(|(name, distance)| (name.into(), distance))
+        };
+        if space == ROM {
+            // A byte of the image is named by its image offset, in the window.
+            named(0x1000, Some(offset))
+        } else if space == BUS {
+            self.debug.name_at(&self.system, offset)
+        } else {
+            None
+        }
+    }
+
+    fn source_view(
+        &self,
+        master: SourceId,
+        pc: Option<u32>,
+        interleaved: bool,
+    ) -> Option<SourceView> {
+        if master != M6507 || self.admit().is_err() {
+            return None;
+        }
+        super::source::view(self, pc, interleaved)
     }
 
     fn last_writer_tracking(&self) -> Option<bool> {
@@ -870,7 +942,13 @@ impl Probe for A2600Session {
 
     fn a2600_profiler_view(&self) -> Result<A2600ProfilerView, DebugError> {
         self.admit()?;
-        self.debug.collected.profiler_view()
+        let mut view = self.debug.collected.profiler_view()?;
+        for function in &mut view.m6507.functions {
+            function.symbol = self
+                .symbol_at(M6507, function.entry.pc, function.entry.bank)
+                .map(|(name, offset)| bounded_symbol(&name, offset));
+        }
+        Ok(view)
     }
 
     fn clear_a2600_profiler(&mut self) -> Result<(), DebugError> {

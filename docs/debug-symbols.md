@@ -65,6 +65,44 @@ image offset.
   registers, RAM and any cartridge address that no other bank shares.
 - Registers, RIOT RAM and cartridge RAM have no image offset.
 
+## Sidecars beside the cartridge
+
+Place the files next to the image with its base name, as for the Mega Drive. For
+`game.bin` the debugger looks for `game.map`, `game.sym`, `game.lbl`, `game.vice`,
+`game.lst`, `game.rep` and `game.dbg`. batari Basic names its files `game.bas.sym` and
+`game.bas.lst`, so a `game.bas.bin` image finds them. The text of a file, not its
+extension, says which importer reads it, and a listing is read with the label file of
+the same assembler. A TopEmu text map is read first, so its names win. A file that is
+no symbol file (a `.lst` or `.rep` from another tool is left unread, without a
+message), or that fails to import, is reported in the debugger's symbol messages and
+the others still load. Source files are read from the directory beside the
+image, at the paths the sidecars record, and never from outside it. Only files with a
+source extension are read (`.asm`, `.s`, `.inc`, `.c`, `.h` and `.bas` among them).
+
+The sidecars are display data. Loading them changes nothing about a run: the machine
+never reads them, and a game with none behaves as before.
+
+## What the debugger shows
+
+A name is the nearest symbol at or before an address, and the distance from it. In the
+cartridge window it is looked up by the image offset of the byte, so one `$F000` in
+two banks is two names. The debugger knows that offset from the mapping at the stop
+(the listing, the location, the source excerpt) or from the bank a trace or profile row
+was fetched from.
+
+| Page | Shows |
+|---|---|
+| CPU location and listing | The name and distance at the program counter, and at the target of a branch, `JSR` or `JMP`. A branch names the target in the bank mapped now. |
+| Source | The lines around the current instruction, from the text of the source file, with the file and line. With **Interleave disassembly**, the instructions of each line. The instructions of a line in a bank that is not mapped are left out. A line cannot hold a breakpoint. Use **Step source**. |
+| Instruction trace | The name, qualified by the bank (`1:Bank1Entry+$2`), after each row. |
+| Profiler | The name of each function entry and of each hot address. |
+| Code and data coverage | The name at the first byte of each row of the ROM table, whose offsets are image offsets. |
+| Step source | See [Atari 2600 debugger](debug-workspace.md#atari-2600-debugger). |
+
+A routine the sidecars have no lines for, such as a kernel assembled without a listing,
+is not a line. A source step passes through it to the next line it knows, and a step
+that starts there is one instruction.
+
 ## What each importer skips
 
 - Values above `$FFFF` (DASM lists constants beside labels) are not addresses and
@@ -76,6 +114,10 @@ image offset.
 - ACME's symbol list leaves out cheap local labels. The 64tass VICE list and the
   ld65 file keep them as `global:local` and `global:@local`.
 - llvm-mos writes its debug information as DWARF in an ELF file. It is not
-  imported yet.
+  imported. The ELF reader of the Mega Drive page takes 68000 and Z80 files, an
+  llvm-mos image is placed by its own linker script (a banked cartridge is several
+  load segments, so the image offset of a byte needs the segment table), and no
+  llvm-mos toolchain was available to write a fixture from our own source. A
+  program built with it can still use the TopEmu text map for names.
 - No importer reads source text: a host loads it from the path the sidecar
   records.

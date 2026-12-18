@@ -7,8 +7,20 @@ use std::{
 };
 
 const EXTENSIONS: &[&str] = &[
-    "c", "h", "s", "asm", "inc", "i", "cpp", "cc", "hpp", "x68", "68k", "z80",
+    "c", "h", "s", "asm", "inc", "i", "cpp", "cc", "hpp", "x68", "68k", "z80", "bas",
 ];
+
+/// Read a source file that a sidecar names, from the directory beside it. The
+/// path is checked as for any sidecar source: it stays within that directory.
+pub(super) fn read_beside(sidecar: &Path, recorded: &str, limit: usize) -> Result<String, String> {
+    let directory = sidecar.parent().filter(|path| !path.as_os_str().is_empty());
+    let root = directory
+        .unwrap_or_else(|| Path::new("."))
+        .canonicalize()
+        .map_err(|error| format!("sidecar directory unavailable ({error})"))?;
+    read_source(&root, recorded, None, limit)
+        .map_err(|error| format!("Cannot read source {recorded} ({error})"))
+}
 
 pub(super) fn load(symbols: &mut top_session::Symbols, sidecar: &Path) {
     let directory = sidecar.parent().filter(|path| !path.as_os_str().is_empty());

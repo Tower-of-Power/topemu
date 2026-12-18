@@ -3033,3 +3033,239 @@ mod faults {
         assert_eq!(only(&found, Kind::A2600UninitialisedRam).address, 0x80);
     }
 }
+
+/// The names and source lines of a program's sidecars, shown by the debugger. They are
+/// display only, so a run with them is the run without.
+mod symbols {
+    use super::*;
+    use crate::debug::a2600::{RAM, ROM};
+    use alloc::string::{String, ToString};
+    use top_host_api::SourceView;
+    use top_probe::a2600::A2600Symbols;
+
+    /// A DASM symbol file and listing of `caller()`, written the way DASM 2.20 prints
+    /// them. The macro `SETUP` expands to the two rows of line 12.
+    const SYMBOLS: &str = concat!(
+        "--- Symbol List (sorted by symbol)\n",
+        "Loop                     f008              (R )\n",
+        "Start                    f000              (R )\n",
+        "Sub                      f020              (R )\n",
+        "--- End of Symbol List.\n",
+    );
+    const LISTING: &str = concat!(
+        "------- FILE test.asm LEVEL 1 PASS 2\n",
+        "      1  f000\t\t\t\t\t      org\t$F000\n",
+        "      2  f000\t\t\t\t   Start\n",
+        "      3  f000\t\t       78\t\t      sei\n",
+        "      4  f001\t\t       d8\t\t      cld\n",
+        "      5  f002\t\t       a2 ff\t\t      ldx\t#$FF\n",
+        "      6  f004\t\t       9a\t\t      txs\n",
+        "      7  f005\t\t       20 20 f0 \t      jsr\tSub\n",
+        "      8  f008\t\t\t\t   Loop\n",
+        "      9  f008\t\t       4c 08 f0 \t      jmp\tLoop\n",
+        "     10  f00b\t\t\t\t\t      org\t$F020\n",
+        "     11  f020\t\t\t\t   Sub\n",
+        "     12  f020\t\t       a9 05\t\t      lda\t#5\n",
+        "     12  f022\t\t       85 80\t\t      sta\t$80\n",
+        "     13  f024\t\t       a5 80\t\t      lda\t$80\n",
+        "     14  f026\t\t       60\t\t      rts\n",
+    );
+    const SOURCE: &str = "\torg $F000\nStart\n\tsei\n\tcld\n\tldx #$FF\n\ttxs\n\tjsr Sub\nLoop\n\tjmp Loop\n\torg $F020\nSub\n\tSETUP\n\tlda $80\n\trts\n";
+
+    fn program() -> A2600Symbols {
+        let mut symbols = A2600Symbols::default();
+        symbols
+            .add_dasm("test.sym", SYMBOLS, Some(("test.lst", LISTING)))
+            .unwrap();
+        symbols
+            .source_mut()
+            .set_text("test.asm", Ok(SOURCE.to_string()));
+        symbols
+    }
+
+    fn named(name: &str, offset: u32) -> (String, u32) {
+        (name.to_string(), offset)
+    }
+
+    #[test]
+    fn names_label_the_location_the_stop_and_the_listing() {
+        let mut session = boot(caller());
+        session.set_symbols(program());
+        session.set_rule(execute(0xf005)).unwrap();
+        let stop = go(&mut session);
+        assert_eq!(
+            stop.stops[0].location.as_ref().unwrap().label,
+            Some(named("Start", 5))
+        );
+        assert_eq!(
+            session.location(CPU).unwrap().label,
+            Some(named("Start", 5))
+        );
+        let rows = session.listing(CPU, 0xf005, 2).unwrap();
+        assert_eq!(rows[0].label, Some(named("Start", 5)));
+        assert_eq!(rows[0].target, Some(named("Sub", 0)));
+        assert_eq!(rows[1].label, Some(named("Loop", 0)));
+    }
+
+    #[test]
+    fn trace_and_coverage_rows_are_named_by_their_bank_and_offset() {
+        let mut session = boot(caller());
+        session.set_symbols(program());
+        assert_eq!(
+            session.symbol_at(CPU, 0xf024, Some(0)),
+            Some(named("Sub", 4))
+        );
+        // The mirror of the cartridge window is the same byte.
+        assert_eq!(
+            session.symbol_at(CPU, 0x1024, Some(0)),
+            Some(named("Sub", 4))
+        );
+        assert_eq!(session.space_symbol(ROM, 0x22), Some(named("Sub", 2)));
+        assert_eq!(session.space_symbol(RAM, 0), None);
+        // Another CPU has no names here.
+        assert_eq!(
+            session.symbol_at(crate::debug::a2600::TIA, 0xf024, Some(0)),
+            None
+        );
+    }
+
+    #[test]
+    fn the_profiler_names_the_functions_it_finds() {
+        let mut session = boot(caller());
+        session.set_symbols(program());
+        session.set_a2600_profiler(true).unwrap();
+        session.set_rule(execute(0xf008)).unwrap();
+        go(&mut session);
+        let view = session.a2600_profiler_view().unwrap();
+        let symbol = |pc| {
+            view.m6507
+                .functions
+                .iter()
+                .find(|function| function.entry.pc == pc)
+                .and_then(|function| function.symbol.as_deref())
+        };
+        assert_eq!(symbol(0xf020), Some("Sub"));
+        assert_eq!(symbol(0xf000), Some("Start"));
+    }
+
+    #[test]
+    fn a_source_step_runs_to_the_next_line_not_the_next_instruction() {
+        let mut session = boot(caller());
+        session.set_symbols(program());
+        let rule = session.set_rule(execute(0xf005)).unwrap();
+        go(&mut session);
+        session.clear_rule(rule).unwrap();
+        let source = StepUnit::Source { master: CPU };
+        // The call enters the subroutine, whose first line is 12.
+        session.step(source).unwrap();
+        let stop = go(&mut session);
+        assert_eq!(stop.stops[0].detail, StopDetail::Step(source));
+        assert_eq!(pc_of(&session), 0xf020);
+        assert_eq!(
+            stop.stops[0].location.as_ref().unwrap().label,
+            Some(named("Sub", 0))
+        );
+        // Line 12 is two instructions, `LDA #5` and `STA $80`. The step leaves both.
+        session.step(source).unwrap();
+        go(&mut session);
+        assert_eq!(pc_of(&session), 0xf024);
+        session.step(source).unwrap();
+        go(&mut session);
+        assert_eq!(pc_of(&session), 0xf026);
+    }
+
+    #[test]
+    fn a_source_step_with_no_lines_is_one_instruction() {
+        let mut session = boot(caller());
+        let rule = session.set_rule(execute(0xf005)).unwrap();
+        go(&mut session);
+        session.clear_rule(rule).unwrap();
+        let source = StepUnit::Source { master: CPU };
+        session.step(source).unwrap();
+        let stop = go(&mut session);
+        assert_eq!(stop.stops[0].detail, StopDetail::Step(source));
+        assert_eq!(pc_of(&session), 0xf020);
+    }
+
+    #[test]
+    fn the_source_excerpt_follows_the_program_counter() {
+        let mut session = boot(caller());
+        session.set_symbols(program());
+        let SourceView::Excerpt {
+            file,
+            current_line,
+            lines,
+            diagnostic,
+        } = session.source_view(CPU, Some(0xf024), false).unwrap()
+        else {
+            panic!("no excerpt");
+        };
+        assert_eq!(
+            (file.as_str(), current_line, diagnostic),
+            ("test.asm", 13, None)
+        );
+        let row = lines.iter().find(|row| row.line == 13).unwrap();
+        assert_eq!(row.text, "\tlda $80");
+        assert!(lines.iter().all(|row| !row.can_break));
+        assert!(lines.iter().all(|row| row.listing.is_empty()));
+
+        // With the disassembly interleaved, line 12 shows both its instructions.
+        let SourceView::Excerpt { lines, .. } =
+            session.source_view(CPU, Some(0xf024), true).unwrap()
+        else {
+            panic!("no excerpt");
+        };
+        let macro_row = lines.iter().find(|row| row.line == 12).unwrap();
+        let shown: Vec<_> = macro_row.listing.iter().map(|row| row.pc).collect();
+        assert_eq!(shown, [0xf020, 0xf022]);
+
+        // A byte no row covers has no line, and says so.
+        assert!(matches!(
+            session.source_view(CPU, Some(0xf030), false),
+            Some(SourceView::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn a_missing_source_file_is_reported_with_its_reason() {
+        let mut session = boot(caller());
+        let mut symbols = program();
+        symbols
+            .source_mut()
+            .set_text("test.asm", Err("Cannot read source test.asm (gone)".into()));
+        session.set_symbols(symbols);
+        let Some(SourceView::Excerpt {
+            lines, diagnostic, ..
+        }) = session.source_view(CPU, Some(0xf024), false)
+        else {
+            panic!("no excerpt");
+        };
+        assert!(lines.is_empty());
+        assert_eq!(
+            diagnostic.as_deref(),
+            Some("Cannot read source test.asm (gone)")
+        );
+    }
+
+    #[test]
+    fn a_program_with_no_sidecars_has_no_names_and_no_source() {
+        let session = boot(caller());
+        assert_eq!(session.source_view(CPU, Some(0xf000), true), None);
+        assert_eq!(session.symbol_at(CPU, 0xf000, Some(0)), None);
+        assert_eq!(session.listing(CPU, 0xf000, 1).unwrap()[0].label, None);
+    }
+
+    #[test]
+    fn names_never_change_what_a_run_does() {
+        let run = |symbols: Option<A2600Symbols>| {
+            let mut session = boot(caller());
+            if let Some(symbols) = symbols {
+                session.set_symbols(symbols);
+            }
+            session.set_rule(execute(0xf008)).unwrap();
+            let stop = go(&mut session);
+            (stop.cut, pc_of(&session), register(&session, "S"))
+        };
+        assert_eq!(run(None), run(Some(program())));
+    }
+}
