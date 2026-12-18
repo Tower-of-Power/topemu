@@ -2,7 +2,10 @@
 //! Atari 2600 symbol and source importers, against sidecars that DASM,
 //! batari Basic, ca65/ld65, cc65, ACME and 64tass wrote for original programs.
 //! The fixtures are described in `fixtures/a2600/README.md`.
-use top_probe::a2600::{A2600Symbols, Place, Sidecar, detect, image_offset};
+use top_probe::a2600::{
+    A2600Symbols, ImageLayout, Place, Sidecar, detect, image_offset, is_llvm_mos_elf,
+    unpaired_symbols,
+};
 
 const DASM_SYM: &str = include_str!("fixtures/a2600/dasm/game.sym");
 const DASM_LST: &str = include_str!("fixtures/a2600/dasm/game.lst");
@@ -16,6 +19,18 @@ const ACME_REP: &str = include_str!("fixtures/a2600/acme/game.rep");
 const TASS_LBL: &str = include_str!("fixtures/a2600/tass/game.lbl");
 const TASS_VICE: &str = include_str!("fixtures/a2600/tass/game.vice");
 const TASS_LST: &str = include_str!("fixtures/a2600/tass/game.lst");
+const PLAIN_ELF: &[u8] = include_bytes!("fixtures/a2600/llvm-mos/game.bin.elf");
+const BANKED_ELF: &[u8] = include_bytes!("fixtures/a2600/llvm-mos/banked.bin.elf");
+/// The SDK's `mos-atari2600-4k` image: one bank of 4 KiB.
+const PLAIN_LAYOUT: ImageLayout = ImageLayout {
+    image_len: 4096,
+    bank_len: 4096,
+};
+/// The SDK's `mos-atari2600-3e` image: sixteen banks of 2 KiB, the last one fixed.
+const BANKED_LAYOUT: ImageLayout = ImageLayout {
+    image_len: 32768,
+    bank_len: 2048,
+};
 
 /// A place in the cartridge window at the given image offset.
 fn rom(address: u32, image: u32) -> Place {
@@ -526,4 +541,140 @@ fn the_image_offset_of_a_banked_byte_is_its_bank_and_its_place_in_the_bank() {
     assert_eq!(image_offset(3, 1024, 0xf123), 3 * 1024 + 0x123);
     // A board that reports no bank length is one byte, never a division by zero.
     assert_eq!(image_offset(0, 0, 0xf005), 0);
+}
+
+fn plain_elf() -> A2600Symbols {
+    let mut symbols = A2600Symbols::default();
+    let warnings = symbols
+        .add_llvm_mos("game.bin.elf", PLAIN_ELF, PLAIN_LAYOUT)
+        .unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    symbols
+}
+
+fn banked_elf() -> A2600Symbols {
+    let mut symbols = A2600Symbols::default();
+    let warnings = symbols
+        .add_llvm_mos("banked.bin.elf", BANKED_ELF, BANKED_LAYOUT)
+        .unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    symbols
+}
+
+#[test]
+fn llvm_mos_names_come_from_the_symbol_table() {
+    let symbols = plain_elf();
+    assert_eq!(symbols.lookup("main"), Some(rom(0xf013, 0x13)));
+    assert_eq!(symbols.lookup("next_colour"), Some(rom(0xf02e, 0x2e)));
+    assert_eq!(symbols.lookup("set_colour"), Some(rom(0xf032, 0x32)));
+    // A local label with no type is a name too.
+    assert_eq!(symbols.lookup("clearLoop"), Some(rom(0xf004, 4)));
+    // RAM has no image offset.
+    assert_eq!(symbols.lookup("frame"), Some(bus(0xa0)));
+    // Constants the linker defines are not places.
+    assert_eq!(symbols.lookup("__stack_reserve_size"), None);
+    assert_eq!(symbols.lookup("__cart_rom_size"), None);
+    assert_eq!(symbols.resolve(0xf014, Some(0x14)), Some(("main", 1)));
+    // A typed symbol is shown where an untyped marker shares its place.
+    assert_eq!(symbols.resolve(0xa0, None), Some(("frame", 0)));
+    assert!(
+        symbols
+            .entries()
+            .all(|symbol| symbol.origin == "game.bin.elf")
+    );
+}
+
+#[test]
+fn llvm_mos_lines_cover_the_bytes_up_to_the_next_statement() {
+    let symbols = plain_elf();
+    let source = symbols.source();
+    assert_eq!(source.files().collect::<Vec<_>>(), ["game.c"]);
+    assert_eq!(source.line_for(0xf013, Some(0x13)), Some(("game.c", 16)));
+    assert_eq!(source.line_for(0xf016, Some(0x16)), Some(("game.c", 16)));
+    assert_eq!(source.line_for(0xf017, Some(0x17)), Some(("game.c", 19)));
+    // Line 23 has two rows that touch, and they are one.
+    assert_eq!(source.line_for(0xf021, Some(0x21)), Some(("game.c", 23)));
+    assert_eq!(source.line_for(0xf025, Some(0x25)), Some(("game.c", 23)));
+    assert_eq!(source.places_for("game.c", 23), [rom(0xf021, 0x21)]);
+    // A row that is not a statement start belongs to the row before it.
+    assert_eq!(source.line_for(0xf029, Some(0x29)), Some(("game.c", 24)));
+    assert_eq!(source.line_for(0xf02b, Some(0x2b)), Some(("game.c", 18)));
+    // Functions the compiler put after `main` have their own sequences.
+    assert_eq!(source.places_for("game.c", 13), [rom(0xf02e, 0x2e)]);
+    assert_eq!(source.places_for("game.c", 9), [rom(0xf032, 0x32)]);
+    // The first line with code at or after a line.
+    let (line, places) = source.code_at_or_after("game.c", 15).unwrap();
+    assert_eq!((line, places), (16, [rom(0xf013, 0x13)].as_slice()));
+    assert!(source.places_for("game.c", 15).is_empty());
+    // Past the end of the program nothing is known.
+    assert_eq!(source.line_for(0xf036, Some(0x36)), None);
+    // Without an image offset a byte has no row: every row has one.
+    assert_eq!(source.line_for(0xf013, None), None);
+}
+
+#[test]
+fn llvm_mos_banks_come_from_the_linked_address() {
+    let symbols = banked_elf();
+    assert_eq!(symbols.lookup("bank1_work"), Some(rom(0x1000, 0x800)));
+    assert_eq!(symbols.lookup("bank2_work"), Some(rom(0x1000, 0x1000)));
+    assert_eq!(symbols.lookup("bank1_work").unwrap().bank(), Some(0));
+    // The fixed part of the program is the last bank of the image.
+    assert_eq!(symbols.lookup("main"), Some(rom(0xf815, 0x7815)));
+    assert_eq!(symbols.lookup("_start"), Some(rom(0xf800, 0x7800)));
+    // One bus address, two banks, two names.
+    assert_eq!(
+        symbols.resolve(0x1001, Some(0x801)),
+        Some(("bank1_work", 1))
+    );
+    assert_eq!(
+        symbols.resolve(0x1001, Some(0x1001)),
+        Some(("bank2_work", 1))
+    );
+    let source = symbols.source();
+    assert_eq!(source.line_for(0x1004, Some(0x804)), Some(("banked.c", 7)));
+    assert_eq!(
+        source.line_for(0x1004, Some(0x1004)),
+        Some(("banked.c", 12))
+    );
+    assert_eq!(source.places_for("banked.c", 6), [rom(0x1000, 0x800)]);
+    assert_eq!(source.places_for("banked.c", 11), [rom(0x1000, 0x1000)]);
+    assert_eq!(source.places_for("banked.c", 18), [rom(0xf818, 0x7818)]);
+    assert_ne!(
+        source.line_key(0x1004, Some(0x804)),
+        source.line_key(0x1004, Some(0x1004))
+    );
+}
+
+#[test]
+fn an_elf_that_is_no_llvm_mos_program_is_refused_whole() {
+    assert!(is_llvm_mos_elf(PLAIN_ELF));
+    assert!(!is_llvm_mos_elf(DASM_SYM.as_bytes()));
+    let mut other_machine = PLAIN_ELF.to_vec();
+    other_machine[18] = 0x03;
+    assert!(!is_llvm_mos_elf(&other_machine));
+    for bytes in [
+        &other_machine[..],
+        &PLAIN_ELF[..60],
+        b"not an elf file at all",
+    ] {
+        let mut symbols = A2600Symbols::default();
+        let error = symbols
+            .add_llvm_mos("game.elf", bytes, PLAIN_LAYOUT)
+            .unwrap_err();
+        assert!(error.starts_with("game.elf: "), "{error}");
+        assert!(symbols.is_empty());
+    }
+}
+
+#[test]
+fn a_listing_pairs_with_the_symbol_file_that_names_its_labels() {
+    assert_eq!(unpaired_symbols(DASM_SYM, DASM_LST), Some(0));
+    assert_eq!(unpaired_symbols(BB_SYM, BB_LST), Some(2));
+    assert_eq!(unpaired_symbols(TASS_LBL, TASS_LST), Some(0));
+    // Another program's listing leaves labels with no bank.
+    assert!(unpaired_symbols(BB_SYM, DASM_LST).is_some_and(|missing| missing >= 2));
+    // A listing of another assembler, or a file that is neither, pairs with nothing.
+    assert_eq!(unpaired_symbols(DASM_SYM, TASS_LST), None);
+    assert_eq!(unpaired_symbols(TASS_LBL, DASM_LST), None);
+    assert_eq!(unpaired_symbols("junk", "junk"), None);
 }
