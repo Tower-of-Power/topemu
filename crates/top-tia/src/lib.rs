@@ -938,10 +938,15 @@ impl TimingShell {
     }
 
     /// Physical output position, including the three-clock RSYNC tail.
+    ///
+    /// A tail only exists while `h` is in 225..=227, which [`Self::valid`]
+    /// enforces on a restore; the saturating subtraction keeps an unvalidated
+    /// state from wrapping, and the origin never exceeds 225, so the result
+    /// stays inside the line.
     #[must_use]
     pub const fn position(self) -> u16 {
         match self.rsync_origin {
-            Some(origin) => origin + (self.h - 225),
+            Some(origin) => origin + self.h.saturating_sub(225),
             None => self.h,
         }
     }

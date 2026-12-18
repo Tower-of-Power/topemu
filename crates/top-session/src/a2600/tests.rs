@@ -1273,14 +1273,18 @@ fn rom_patches_change_the_image_and_the_identity() {
         },
     ]);
     let mut image = plain.clone();
-    assert_eq!(apply_a2600_rom_patches(&mut image, &patches), 1);
-    assert_eq!(image[at + 1], 38);
-    assert_eq!(apply_a2600_rom_patches(&mut image, &patches), 0);
-    let rom_settings = A2600Settings {
-        patched_rom: true,
+    let mut rom_settings = A2600Settings {
         crop: Crop::Layout(Layout::Hz60),
         ..A2600Settings::new(Config::default())
     };
+    assert!(!rom_settings.patched_rom);
+    assert_eq!(rom_settings.patch_rom(&mut image, &patches), 1);
+    assert!(rom_settings.patched_rom);
+    assert_eq!(image[at + 1], 38);
+    // A second pass changes nothing and leaves the flag as it was.
+    assert_eq!(rom_settings.patch_rom(&mut image, &patches), 0);
+    assert!(rom_settings.patched_rom);
+    assert_eq!(apply_a2600_rom_patches(&mut image, &patches), 0);
     let mut session = A2600Session::new(rom_settings, image, None, INSTANCE).unwrap();
     let mut stock = boot(plain);
     run(&mut session);
@@ -1298,6 +1302,195 @@ fn rom_patches_change_the_image_and_the_identity() {
             .enhancements
             .contains(&top_host_api::EnhancementClass::MachineAltering)
     );
+}
+
+#[test]
+fn a_patched_launch_reports_altered_integrity_and_a_patch_that_changes_nothing_does_not() {
+    let plain = kernel(false);
+    // The blank-lines count: `LDX #37`.
+    let at = u32::try_from(plain.windows(2).position(|w| w == [0xa2, 37]).unwrap() + 1).unwrap();
+    let patch = |address, value| {
+        top_cheats::Patches::from_patches([top_cheats::Patch::RomByte {
+            address,
+            value,
+            compare: None,
+        }])
+    };
+    let altered = |settings: A2600Settings, image: Box<[u8]>| {
+        A2600Session::new(settings, image, None, INSTANCE)
+            .unwrap()
+            .integrity()
+            .enhancements
+            .contains(&top_host_api::EnhancementClass::MachineAltering)
+    };
+    for (address, value, changed) in [
+        // A byte that changes, a byte that already holds the value, and a
+        // patch past the end of the image.
+        (at, 38, 1),
+        (at, 37, 0),
+        (0x10_0000, 0, 0),
+    ] {
+        let mut image = plain.clone();
+        let mut settings = A2600Settings::new(Config::default());
+        assert_eq!(
+            settings.patch_rom(&mut image, &patch(address, value)),
+            changed
+        );
+        assert_eq!(settings.patched_rom, changed != 0);
+        assert_eq!(
+            altered(settings, image),
+            changed != 0,
+            "patch at {address:#x}"
+        );
+    }
+}
+
+#[test]
+fn the_report_lists_what_the_claims_refuse_as_machine_altering() {
+    let report = |config: Config| {
+        A2600Session::new(A2600Settings::new(config), kernel(false), None, INSTANCE)
+            .unwrap()
+            .integrity()
+    };
+    let altering = |report: &top_host_api::IntegrityReport| {
+        report
+            .enhancements
+            .contains(&top_host_api::EnhancementClass::MachineAltering)
+    };
+    // Randomised power-on banks are machine-altering, as their schema row says.
+    let seeded = report(Config {
+        boot_banks: BootBanks::Seeded,
+        ..Config::default()
+    });
+    assert!(altering(&seeded));
+    assert!(
+        seeded
+            .options
+            .contains(&("a2600_boot_banks".into(), "Seeded".into()))
+    );
+    // A non-stock TIA revision is a Configuration (ADR-0020, "Options and
+    // claims"): the report records it, and only the claim gate refuses it.
+    let revision = Revision {
+        slow_pf: true,
+        ..Revision::default()
+    };
+    let non_stock = report(Config {
+        revision,
+        ..Config::default()
+    });
+    assert!(!altering(&non_stock));
+    assert!(
+        non_stock
+            .options
+            .contains(&("a2600_revision".into(), format!("{revision:?}")))
+    );
+    assert!(report(Config::default()).enhancements.is_empty());
+}
+
+#[test]
+fn the_run_ahead_setter_and_the_live_option_agree_under_a_claim() {
+    let mut session = boot(kernel(false));
+    session
+        .enter_integrity_claim(IntegrityClaim::Hardcore)
+        .unwrap();
+    session.set_run_ahead(NonZeroU8::new(1));
+    assert_eq!(session.run_ahead(), None, "a claim admits no prediction");
+    assert_eq!(
+        option(&mut session, A2600_RUN_AHEAD_KEY, "1"),
+        Err(EventError::Refused)
+    );
+    assert_eq!(session.run_ahead(), None);
+    session.leave_integrity_claim();
+    session.set_run_ahead(NonZeroU8::new(2));
+    assert_eq!(session.run_ahead(), NonZeroU8::new(2));
+    // Turning prediction off stays allowed while a claim is held.
+    session
+        .enter_integrity_claim(IntegrityClaim::Hardcore)
+        .unwrap();
+    session.set_run_ahead(None);
+    assert_eq!(session.run_ahead(), None);
+}
+
+#[test]
+fn run_ahead_predicts_with_the_cheats_on() {
+    // `kernel(true)` alternates 262 and 362 lines by the parity of `$80`,
+    // which it increments once a field. The cheat pins `$80` to an even
+    // value at the start of every field, so each field the program runs is
+    // the odd, long one. A prediction that skipped the cheat would show the
+    // other parity after a retained field.
+    let shown = |cheat: bool, depth: u8| {
+        let mut session = boot(kernel(true));
+        if cheat {
+            session.set_cheats(ram_cheat(0x80, 0x40));
+        }
+        session.set_run_ahead(NonZeroU8::new(depth));
+        // The first fields start from power-on and are not complete.
+        (0..10)
+            .map(|_| lines(&run(&mut session)))
+            .skip(2)
+            .collect::<Vec<_>>()
+    };
+    for depth in [1, 2] {
+        let cheated = shown(true, depth);
+        assert!(
+            cheated.iter().all(|&n| n == 362),
+            "depth {depth}: {cheated:?}"
+        );
+    }
+    // Without the cheat the same program alternates, so the check can fail.
+    let free = shown(false, 1);
+    assert!(free.contains(&262) && free.contains(&362), "{free:?}");
+}
+
+#[test]
+fn rewind_replays_the_same_fields_with_the_cheats_on() {
+    let mut session = boot(kernel(true));
+    session.set_cheats(ram_cheat(0x80, 0x40));
+    assert!(session.enable_rewind(64 << 20));
+    let history: Vec<_> = (0..9)
+        .map(|_| {
+            let f = run(&mut session);
+            (f.hash, f.digests, f.cut)
+        })
+        .collect();
+    assert!(session.rewind_available() >= 4);
+    session.rewind(4).unwrap();
+    assert_eq!(session.cut(), history[4].2);
+    assert_eq!(session.state_hash().unwrap(), history[4].0);
+    // The cheats belong to the session, not to the rewound state.
+    assert!(!session.cheats().is_empty());
+    for (field, want) in history.iter().enumerate().skip(5) {
+        let f = run(&mut session);
+        assert_eq!((f.hash, f.digests, f.cut), *want, "field {field}");
+    }
+}
+
+#[test]
+fn a_loaded_state_continues_under_the_session_cheats() {
+    let mut original = boot(kernel(true));
+    original.set_cheats(ram_cheat(0x80, 0x40));
+    for _ in 0..3 {
+        run(&mut original);
+    }
+    let file = bytes(&mut original, StateContext::File);
+    let mut copy = boot(kernel(true));
+    copy.set_cheats(ram_cheat(0x80, 0x40));
+    copy.load_state(StateContext::File, StateSource::Bytes(&file))
+        .unwrap();
+    assert!(!copy.cheats().is_empty());
+    // The same state loaded into a session without the cheat leaves the
+    // cheats off: the program then runs the other parity.
+    let mut bare = boot(kernel(true));
+    bare.load_state(StateContext::File, StateSource::Bytes(&file))
+        .unwrap();
+    assert!(bare.cheats().is_empty());
+    let (a, b, c) = (run(&mut original), run(&mut copy), run(&mut bare));
+    assert_eq!((a.hash, a.digests, a.cut), (b.hash, b.digests, b.cut));
+    assert_ne!(a.hash, c.hash);
+    for _ in 0..3 {
+        let (a, b) = (run(&mut original), run(&mut copy));
+        assert_eq!((a.hash, a.digests, a.cut), (b.hash, b.digests, b.cut));
+    }
 }
 
 // The debugger, on a call and a field kernel.
