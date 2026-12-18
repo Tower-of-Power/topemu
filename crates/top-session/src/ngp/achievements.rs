@@ -24,7 +24,7 @@
 //!    over `$4000..=$7FFF`. Work RAM ends at `$6FFF` and shared RAM starts at
 //!    `$7000`, so the two stores are adjacent and the map has no hole: offset
 //!    `$2FFF` is the last work byte and `$3000` the first shared byte. A read
-//!    may start in one store and end in the other. \[1]\[2]
+//!    may start in one store and end in the other. \[1]\[2]\[3]
 //! 2. **Byte order.** Bytes are the stored bytes in ascending guest order.
 //!    The TLCS-900/H is little endian, so a 16-bit value has its low byte at
 //!    the lower offset. The map never swaps bytes; an evaluator that reads
@@ -32,7 +32,7 @@
 //! 3. **Outside the map.** Offsets `$4000` and above read nothing. Low I/O,
 //!    video RAM, cartridge flash and system ROM are never exposed, and a read
 //!    that would end past `$3FFF` is refused whole. Guest addresses outside
-//!    `$4000..=$7FFF` have no offset.
+//!    `$4000..=$7FFF` have no offset. \[3]
 //! 4. **Authority.** The read is side-effect free and needs no debugger
 //!    authority (ADR-0005 §9, "Achievements"). It lends the stored bytes at
 //!    the session's current cut, as [`MemoryMap`](top_host_api::MemoryMap)
@@ -58,7 +58,8 @@
 //!    public protocol reference), Neo Geo Pocket entry: one 16 KiB system RAM
 //!    region at offset zero. A table of facts; no emulator code was read.
 //! 3. `System<Ngp>` header, "Register / port map" (work `$4000..=$6FFF`,
-//!    shared `$7000..=$7FFF`).
+//!    shared `$7000..=$7FFF`): `crates/top-core/src/ngp/mod.rs:28-52`, and the
+//!    view bases and sizes in `crates/top-core/src/ngp/mutation.rs:35-80`.
 
 use top_core::ngp::NgpMemory;
 

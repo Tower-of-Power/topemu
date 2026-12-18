@@ -154,13 +154,19 @@ fn hardcore_is_admitted_with_the_map_and_the_map_stays_readable_under_it() {
     assert!(session.integrity_mode());
     // The evaluator reads at the confirmed cut with no debugger authority, and
     // the read neither leaves the claim nor moves the machine.
-    let cut = session.cut();
+    let before = session.cut();
+    assert!(session.read_achievement_byte(0).is_some());
+    assert_eq!(session.cut(), before);
+    assert_eq!(
+        session.active_integrity_claim(),
+        Some(IntegrityClaim::Hardcore)
+    );
     run_retained_field(&mut session);
     assert_eq!(
         session.active_integrity_claim(),
         Some(IntegrityClaim::Hardcore)
     );
-    assert_ne!(session.cut(), cut);
+    assert_ne!(session.cut(), before);
     assert!(session.read_achievement_byte(0x3fff).is_some());
     assert_eq!(session.read_achievement_byte(NGP_ACHIEVEMENT_LEN), None);
 }
