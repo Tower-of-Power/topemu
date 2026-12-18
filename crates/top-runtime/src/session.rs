@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use std::{
+    io,
     num::NonZeroU64,
     path::{Path, PathBuf},
 };
@@ -179,6 +180,15 @@ pub trait RuntimeSession {
         None
     }
 
+    /// The session the live GDB stub attaches to: a native Mega Drive session
+    /// (not Power Base Converter mode) or a Neo Geo family session. Other
+    /// compositions answer `None` and the stub refuses to start on them.
+    fn gdb_target(&mut self) -> Option<&mut dyn crate::gdb::GdbTarget> {
+        self.presenter_session()
+            .filter(|session| !session.is_pbc())
+            .map(|session| session as &mut dyn crate::gdb::GdbTarget)
+    }
+
     fn set_profiling(&mut self, hooks: Option<crate::performance::Callbacks>) {
         if let Some(session) = self.presenter_session() {
             session.set_profiling(hooks);
@@ -325,6 +335,34 @@ pub trait RuntimeSession {
 
     fn take_save_notice(&mut self) -> Option<top_host_api::Effect> {
         None
+    }
+
+    /// Hand a console profile's queued writes to its store and take the
+    /// answers back. Called every pass of the core loop; it never blocks.
+    fn poll_durable(&mut self) {}
+
+    /// The guest powered the console off, or a close ran out of time. Reported
+    /// once, after the last confirmed images are durable.
+    fn console_off(&mut self) -> Option<crate::ConsoleOff> {
+        None
+    }
+
+    /// Wait until every image a console with its own profile has confirmed is
+    /// durable, as a hold for a game switch needs. The game keeps running.
+    ///
+    /// # Errors
+    /// Reports a store that could not take the images.
+    fn commit_durable(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+
+    /// Bring a console with its own profile down before the runtime closes
+    /// and wait for its confirmed images. Quitting always passes here.
+    ///
+    /// # Errors
+    /// Reports a store that could not take the final images.
+    fn finish_console(&mut self) -> io::Result<()> {
+        Ok(())
     }
 
     /// Raw regional internal backup RAM, when this composition has a CD unit.
@@ -795,6 +833,10 @@ pub(crate) fn save_image(write: &top_session::SaveWrite, persisted: &[u8]) -> (u
 }
 
 impl RuntimeSession for top_session::NgcdSession {
+    fn gdb_target(&mut self) -> Option<&mut dyn crate::gdb::GdbTarget> {
+        Some(self)
+    }
+
     fn diagnostic_machine(&mut self) -> Option<&mut dyn top_core::DiagnosticMachine> {
         Some(self)
     }

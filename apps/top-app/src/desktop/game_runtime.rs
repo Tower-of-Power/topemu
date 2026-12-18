@@ -165,11 +165,28 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
         match event {
             Event::GuestDiagnostic(diagnostic) => self.guest_diagnostic(&diagnostic),
+            Event::ConsoleOff(off) => self.console_off(off),
             Event::Command {
                 tag,
                 result: Ok(Reply::NoticePaused(paused)),
             } => self.guest_paused(tag, paused),
             event => self.game_event(event),
+        }
+    }
+
+    /// The console powered itself off, or its close ran out of time: the game
+    /// is over and its save is durable, so return to the library.
+    fn console_off(&mut self, off: top_runtime::ConsoleOff) {
+        let message = match off {
+            top_runtime::ConsoleOff::PoweredOff => "The console powered off. Its save is stored.",
+            top_runtime::ConsoleOff::Abrupt => {
+                "The console did not shut down in time. The last confirmed save was kept."
+            }
+        };
+        match self.close() {
+            Ok(()) => self.notify(message.into(), 6.),
+            // The save could not be finished: say so, never that it is stored.
+            Err(error) => self.report(error),
         }
     }
 
@@ -512,6 +529,21 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 }),
                 None,
             ),
+            ShellCommand::PocketPower => {
+                if !game.family.is_pocket() {
+                    return Ok(());
+                }
+                (
+                    Command::Input(top_host_api::HostEvent {
+                        at: None,
+                        kind: top_host_api::HostEventKind::Option {
+                            key: top_session::NGP_POWER_KEY.into(),
+                            value: "press".into(),
+                        },
+                    }),
+                    None,
+                )
+            }
             ShellCommand::RewindField => (Command::Rewind { fields: 1 }, None),
             ShellCommand::ToggleFastForward => {
                 return game.playback.update(

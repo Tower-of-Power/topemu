@@ -17,13 +17,15 @@ use top_session::{GgPairBootError, GgSeat};
 
 pub const CARTRIDGE_SYSTEM: &str = "cartridge_system";
 pub const CARTRIDGE_SYSTEM_PREFIX: &str = "cartridge_system_prefix";
-pub const CARTRIDGE_SYSTEMS: [(&str, &str); 16] = [
+pub const CARTRIDGE_SYSTEMS: [(&str, &str); 18] = [
     ("auto", "Auto"),
     ("md", "Mega Drive"),
     (PBC_KEY, PBC_LABEL),
     ("sms", "Master System"),
     ("gg", "Game Gear"),
     ("a26", Family::Atari2600.label()),
+    ("ngp", Family::NeoGeoPocket.label()),
+    ("ngpc", Family::NeoGeoPocketColor.label()),
     profile(top_session::SmsBoard::Sms1ExportNtsc),
     profile(top_session::SmsBoard::Sms2ExportNtsc),
     profile(top_session::SmsBoard::SmsJapanNtsc),
@@ -51,6 +53,8 @@ pub const fn family_key(family: Family) -> &'static str {
         Family::Sc3000 => "sc",
         Family::NeoGeoCd => "ngcd",
         Family::Atari2600 => "a26",
+        Family::NeoGeoPocket => "ngp",
+        Family::NeoGeoPocketColor => "ngpc",
     }
 }
 
@@ -81,6 +85,8 @@ pub fn family_choice(choice: Option<&str>) -> FamilyChoice {
         Some("gg") => FamilyChoice::Explicit(Family::GameGear),
         Some("sg") => FamilyChoice::Explicit(Family::Sg1000),
         Some("a26") => FamilyChoice::Explicit(Family::Atari2600),
+        Some("ngp") => FamilyChoice::Explicit(Family::NeoGeoPocket),
+        Some("ngpc") => FamilyChoice::Explicit(Family::NeoGeoPocketColor),
         Some("sc") => FamilyChoice::Explicit(Family::Sc3000),
         Some(key) => top_session::SmsBoard::SMS_PROFILES
             .into_iter()
@@ -371,7 +377,7 @@ fn identify(path: &Path) -> io::Result<(FileHash, Option<Territories>)> {
 fn is_media(path: &Path) -> bool {
     const EXTENSIONS: &[&str] = &[
         "md", "gen", "bin", "smd", "sms", "gg", "sg", "sg1000", "sc", "sc3000", "32x", "a26",
-        "iso", "cue", "chd", "zip", "7z", "wav", "flac", "ogg", "mp3", "m3u",
+        "ngp", "ngc", "npc", "iso", "cue", "chd", "zip", "7z", "wav", "flac", "ogg", "mp3", "m3u",
     ];
     path.extension()
         .and_then(|ext| ext.to_str())

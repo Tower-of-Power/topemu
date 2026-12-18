@@ -499,6 +499,12 @@ impl NeoBusLog {
                 }
                 self.sectors.push_back((position, lba));
             }
+            // The event viewer's facts (T-NEO-DBG4): the bus panel has nothing to pair.
+            NeoBusEvent::LspcWrite { .. }
+            | NeoBusEvent::PaletteWrite { .. }
+            | NeoBusEvent::YmWrite { .. }
+            | NeoBusEvent::Dma { .. }
+            | NeoBusEvent::CdSector { .. } => {}
             NeoBusEvent::Reset { cause, at } => {
                 // The pins, the latches and the sound-bus request restart.
                 self.live.dma_open = None;

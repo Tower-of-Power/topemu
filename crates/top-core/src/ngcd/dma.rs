@@ -638,6 +638,20 @@ impl Start {
         }
     }
 
+    /// What an observer of the event viewer is told of a transfer about to commit: its
+    /// target, whether the words come from the decoder, and the word count the commit
+    /// will use (T-NEO-DBG4). Reads the start and changes nothing.
+    pub(super) fn telemetry(&self) -> Option<(NeoDmaTarget, bool, u32)> {
+        let Self::Transfer(transfer) = self else {
+            return None;
+        };
+        Some((
+            transfer.target.neo(),
+            transfer.mode.uses_decoder(),
+            transfer.count,
+        ))
+    }
+
     pub(super) fn commit(self, memory: &mut Memory, c: &mut Controls, at: u64) -> Option<Event> {
         c.dma.busy = true;
         match self {

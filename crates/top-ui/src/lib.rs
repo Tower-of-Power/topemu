@@ -6,6 +6,7 @@ pub mod design;
 pub mod events;
 pub mod game_list;
 pub mod hacks;
+mod line_map;
 mod list_focus;
 pub mod music;
 pub mod notice;

@@ -110,6 +110,20 @@ impl System<Ngcd> {
         self.debug_epoch
     }
 
+    /// The raster grid the event viewer places a tick on (T-NEO-DBG4): ticks per dot, dots
+    /// per line, lines per field and the physical line the field cut falls on. These are
+    /// the LSPC's own constants, so a viewer's line and dot agree with the beam.
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation)] // 384, 264 and 248 fit.
+    pub const fn ngcd_beam_grid() -> (u64, u32, u32, u32) {
+        (
+            top_lspc::BoardGrid::NGCD.dot(),
+            top_lspc::DOTS as u32,
+            top_lspc::LINES as u32,
+            top_lspc::FIELD_CUT_LINE as u32,
+        )
+    }
+
     /// The watchdog period in NGCD ticks, for the bus telemetry panel.
     #[must_use]
     pub const fn ngcd_watchdog_ticks() -> u64 {

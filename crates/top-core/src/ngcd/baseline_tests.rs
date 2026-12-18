@@ -307,6 +307,8 @@ fn baseline_bus_telemetry_observes_and_perturbs_nothing() {
     assert!(has(&|f| matches!(f, NeoBusEvent::CommandRead { .. })));
     assert!(has(&|f| matches!(f, NeoBusEvent::ReplyPost { .. })));
     assert!(has(&|f| matches!(f, NeoBusEvent::ReplyRead { .. })));
+    // T-NEO-DBG4: the fixture's program DMA is reported once it is applied.
+    assert!(has(&|f| matches!(f, NeoBusEvent::Dma { .. })));
     assert!(has(&|f| matches!(
         f,
         NeoBusEvent::Reset { cause: NeoResetCause::Host, at } if *at == Grid::FIELD

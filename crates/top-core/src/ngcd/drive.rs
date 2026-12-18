@@ -1848,6 +1848,7 @@ impl super::NgcdMachine {
                         if X::OBSERVED {
                             exec.event(super::MAIN, &top_bus::Event::NgcdSector { at, lba });
                         }
+                        Self::telemetry_sector(exec, lba, at);
                     }
                 }
                 let c = &mut self.controls;

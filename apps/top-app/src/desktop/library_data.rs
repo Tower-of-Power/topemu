@@ -83,7 +83,10 @@ impl Drop for HashWorker {
 fn database_system(family: Option<Family>) -> Option<&'static str> {
     match family? {
         Family::Sg1000 => Some("sg1000"),
-        Family::Sc3000 | Family::Atari2600 => None,
+        // The game database has no Pocket rows yet (#343).
+        Family::Sc3000 | Family::Atari2600 | Family::NeoGeoPocket | Family::NeoGeoPocketColor => {
+            None
+        }
         family => Some(top_runtime::content::family_key(family)),
     }
 }
