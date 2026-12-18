@@ -412,6 +412,22 @@ fn reference_run(
     Run::Done(boundary)
 }
 
+/// The end of a cut from `cursor` that leaves `tia`, undisturbed by writes, on
+/// clock `target` (h = 226 or 227) at a clock boundary. A cursor inside a
+/// clock first completes it, so the cut still ends on a boundary.
+fn cut_to_late_clock(tia: &Tia, cursor: u64, target: u64) -> u64 {
+    let period = u64::from(PERIOD);
+    let (base, h) = if cursor % period == 0 {
+        (cursor, u64::from(tia.timing.h()))
+    } else {
+        (
+            cursor.div_ceil(period) * period,
+            u64::from(tia.timing.h()) + 1,
+        )
+    };
+    base + (target - h) * period
+}
+
 struct Rng(u64);
 
 impl Rng {
@@ -428,10 +444,17 @@ impl Rng {
 }
 
 #[allow(clippy::cast_possible_truncation, reason = "bounded generator values")]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one loop drives every cut and its checks"
+)]
 /// Drive random cuts, writes and revisions. Compare `run` with the
 /// reference after every cut and fold everything observable into a hash.
-fn fuzz(seed: u64, trials: u64, check: bool, late_rsync: bool) -> u64 {
+/// Returns the hash and the number of RSYNC strobes delivered at h >= 226
+/// (always zero unless `late_rsync` is set).
+fn fuzz(seed: u64, trials: u64, check: bool, late_rsync: bool) -> (u64, u64) {
     let mut rng = Rng(seed);
+    let mut late_strobes = 0_u64;
     let mut hash = 0xcbf2_9ce4_8422_2325_u64;
     let fold = |hash: &mut u64, value: u64| {
         *hash = (*hash ^ value).wrapping_mul(0x0100_0000_01b3);
@@ -465,8 +488,24 @@ fn fuzz(seed: u64, trials: u64, check: bool, late_rsync: bool) -> u64 {
         while cursor < end {
             let span = [40, 700, 700, 4000][rng.below(4) as usize];
             let mut to = cursor + 1 + rng.below(span);
+            // A late-strobe seed sometimes aims a write-free cut at h = 226 or
+            // 227; the next cut then opens with an RSYNC strobe there. Random
+            // cuts alone reach those two clocks only about once a run.
+            let late_aim = late_rsync
+                && setup.is_empty()
+                && tia.timing.rsync_origin.is_none()
+                && tia.timing.h() < 226
+                && rng.below(16) == 0;
+            if late_aim {
+                to = cut_to_late_clock(&tia, cursor, 226 + rng.below(2));
+            }
             let write = if let Some(write) = setup.pop() {
                 Some(write)
+            } else if late_aim {
+                None
+            } else if late_rsync && tia.timing.h() >= 226 && tia.timing.rsync_origin.is_none() {
+                late_strobes += 1;
+                Some((3, rng.next() as u8))
             } else if rng.below(100) < density {
                 let register = match rng.below(8) {
                     0 => 0x2a,
@@ -529,20 +568,26 @@ fn fuzz(seed: u64, trials: u64, check: bool, late_rsync: bool) -> u64 {
             cursor = to;
         }
     }
-    hash
+    (hash, late_strobes)
 }
 
 #[test]
 fn a2600_run_matches_the_one_clock_loop_under_random_cuts() {
-    assert!(fuzz(0x2600_0990, 1200, true, false) != 0);
-    // Strobes at every phase, including h >= 226.
-    assert!(fuzz(0x2600_1069, 1200, true, true) != 0);
+    assert!(fuzz(0x2600_0990, 1200, true, false).0 != 0);
+    // Strobes at every phase, including h >= 226: the counter proves the seed
+    // really delivers RSYNC at the last two clocks of a line.
+    let (hash, late_strobes) = fuzz(0x2600_1069, 1200, true, true);
+    assert!(hash != 0);
+    assert!(late_strobes > 0, "no RSYNC strobe at h >= 226");
 }
 
 // Recorded on the chip model before PERF1. Any change is a behaviour change.
 #[test]
 fn a2600_run_output_is_stable_across_optimisation() {
-    assert_eq!(fuzz(0x2600_0991, 600, false, false), 0xf200_a14f_773c_3d77);
+    assert_eq!(
+        fuzz(0x2600_0991, 600, false, false).0,
+        0xf200_a14f_773c_3d77
+    );
 }
 
 #[test]
