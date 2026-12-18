@@ -24,3 +24,5 @@ A fixture with a 512 KiB S ROM that fills each bank with a distinct tile, that w
 ## Current implementation choice
 
 Compute the banks from VRAM at the line output event, with initial bank 3 (MAME and `FBNeo`).
+
+Implemented in `top_neogeo::fetch` (I-NG-LSPC2, #877): the chip asks the adapter once per cell per line, and the adapter reads VRAM at that moment.
