@@ -23,4 +23,4 @@ Run the real loader on our mapper (media-gated) and read $80 at the handoff. Bec
 
 ## Current implementation choice
 
-None yet. Note 20 says to take the constant from the real loader run, to preserve D7–D5 of $80 on a multi-load entry, and to store the delay bits of the final control byte unchanged.
+Implemented in issue #1098. A multi-load keeps D7–D5 of `$80` as the guest left them on entry and ORs them into the header's control byte, which is also what the held byte takes. A first load uses the constant `FIRST_LOAD_DELAY` of `top_a2600::cart::fastload`, which is zero until the differential test reports the real value: it prints the delay bits of both runs and asserts the rest of `$80`.

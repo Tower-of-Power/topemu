@@ -32,7 +32,7 @@ U-1460..U-1499 are reserved for M-A26 phase 6, the ARM-assisted cartridges (R-AR
 
 U-3100..U-3139 are reserved for M-A26 phase 7, the optional Atari 2600 work (epic #317, 2026-12-18): Supercharger fast load U-3100..3109 (#1098), ELF cartridges and the Cortex-M core U-3110..3129 (#425), TIA as a music editor target U-3130..3135 (#428), spare U-3136..3139.
 
-U-3100 through U-3105 were filed from the Supercharger finished-load contract ([`top-a2600` cartridge specification](../../crates/top-a2600/src/cart/mod.rs), note 20, issue #1145) on 2026-12-18.
+U-3100 through U-3105 were filed from the Supercharger finished-load contract ([`top-a2600` cartridge specification](../../crates/top-a2600/src/cart/mod.rs), note 20, issue #1145) on 2026-12-18. U-3106 was filed by the fast-load implementation (issue #1098) the same day.
 
 U-1460 through U-1462, U-1469, U-1470 through U-1475, U-1480 through U-1483 and U-1486 through U-1494 were filed from the ARM specification ([`top-arm`](../../crates/top-arm/src/lib.rs), issue #416) on 2026-12-17. U-1463 through U-1467 were filed by the ARM core implementation (issue #418) the same day. U-1496 through U-1498 were filed by the ARM cartridge implementation (issue #420).
 
@@ -645,6 +645,7 @@ U-2450 through U-2464 were filed from the Neo Geo MVS specification ([`mvs.rs`](
 | [U-3103](U-3103-a2600-cart-ar-handoff-registers.md) | a2600 | cartridge | What accumulator value and which D and I flags does a game see after a real load, and do they depend on the tape? | low — A seeds random numbers in some titles; a host-dependent value would break determinism. |
 | [U-3104](U-3104-a2600-cart-ar-pal-handoff.md) | a2600 | cartridge | Does the PAL BIOS leave the same finished-load state as the NTSC BIOS? | medium — Note 20 rests on a static reading of the NTSC image only. |
 | [U-3105](U-3105-a2600-cart-ar-tape-after-fast-load.md) | a2600 | cartridge | Where do the tape cursor and deck stand after a fast load stands in for a real one? | low — A wrong choice makes the next request pick the wrong load and splits rewind or movie replay from the original run. |
+| [U-3106](U-3106-a2600-cart-ar-handoff-address.md) | a2600 | cartridge | What physical address and write-count state does the Supercharger board hold at the first fetch of $00FA after a real load? | low — The history enters the state hash but cannot change what a program reads. |
 
 ## Reading notes
 

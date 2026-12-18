@@ -23,4 +23,4 @@ Run the real loader on synthesised tapes with different trailing silence (media-
 
 ## Current implementation choice
 
-None yet. Note 20 sets X $FF, Y $00, S $FF, V clear, D clear, I as stated, and lets A come from the session seed unless the differential run shows a rule to follow. N, Z and C are not set: the handoff stub's compare recomputes them.
+Implemented in issue #1098. X is $FF, Y $00, S $FF and V clear. A first load sets I and clears D, as the power-on path does. A later load leaves D and I as the guest had them. N, Z and C are left to the stub's compare. A is a byte drawn from the session seed keyed by the position of the consumed load on the tape, so it is the same on every run of a session and differs between loads. The differential test prints the real accumulator next to it; no rule from the tape is implemented.

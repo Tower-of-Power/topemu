@@ -23,4 +23,4 @@ Run the real loader on a synthesised load (media-gated) and capture timer and TI
 
 ## Current implementation choice
 
-None yet. Note 20 requires the implementer to take the values from that run. An implementation may instead resume the real BIOS at its post-load completion frames and let it hand off itself; that satisfies this unknown by construction but needs BIOS-internal state this header does not specify.
+Implemented in issue #1098. The timer is loaded in the 64-cycle divider and clocked 34 cycles, which leaves `INTIM` at $0A with 31 cycles left in its interval and the expiry flag clear (the values the note cites). The TIA registers `$2C` down to `$04` are zeroed in one instant, each write taking effect at once, so every position reset lands on the beam position of the handoff boundary and the colour-clock phase and line are whatever the game was at when it asked for the load (first load: the end of the reset sequence). The differential test prints the real timer at the first fetch of $00FA for each load; the beam phase and object positions are not compared.

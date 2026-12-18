@@ -52,6 +52,9 @@ pub mod cart;
 mod debugger;
 pub use debugger::Retain;
 mod eeprom;
+mod fastload;
+#[cfg(test)]
+mod fastload_tests;
 #[cfg(test)]
 mod input_tests;
 mod io;
@@ -177,6 +180,13 @@ pub struct Config {
     /// host one after power-on. A power-on right-jack `SaveKey` or `AtariVox`
     /// implies it. Part of the identity because it fixes the state layout.
     pub eeprom_slot: bool,
+    /// Supercharger fast load (cartridge note 20): the console stands in for
+    /// the BIOS loader and its tape, and hands the game the state a finished
+    /// load leaves. A machine-altering enhancement. Part of the identity when
+    /// set, so a state, a movie or a session made with it never matches one made
+    /// without. It has no effect on any other board, and none on a PAL
+    /// console, whose BIOS has not been read (U-3104).
+    pub fast_tape_load: bool,
 }
 
 impl Default for Config {
@@ -193,6 +203,7 @@ impl Default for Config {
             right_difficulty_a: true,
             controllers: [Controller::Joystick; 2],
             eeprom_slot: false,
+            fast_tape_load: false,
         }
     }
 }
@@ -632,6 +643,9 @@ impl System<A2600> {
         digest.update(config.seed.to_le_bytes());
         digest.update(machine.medium.len.to_le_bytes());
         digest.update(machine.medium.hash);
+        if config.fast_tape_load {
+            digest.update(state::FAST_LOAD_IDENTITY);
+        }
         let mut fingerprint = [0; 16];
         fingerprint.copy_from_slice(&digest.finalize()[..16]);
         Synced::new(
@@ -1184,6 +1198,23 @@ impl Machine {
         bounded: bool,
         output: &mut impl FrameSink,
     ) {
+        // The fast load is checked at every instruction boundary, so a console
+        // that can run it has its own copy of the loop. Every other console
+        // runs the loop without the check, and pays one test per call.
+        if self.fast_load_armed() {
+            self.render_with::<X, true>(exec, from, bounded, output);
+        } else {
+            self.render_with::<X, false>(exec, from, bounded, output);
+        }
+    }
+
+    fn render_with<X: Exec, const FAST: bool>(
+        &mut self,
+        exec: &mut Execution<'_, X>,
+        from: u64,
+        bounded: bool,
+        output: &mut impl FrameSink,
+    ) {
         let mut cursor = from;
         // The occupied 6507 request, kept across iterations so the CPU
         // does not rebuild it at every bus phase.
@@ -1218,7 +1249,19 @@ impl Machine {
                 if power || matches!(pending, Some(1..=3)) {
                     self.catch_up(&mut cursor, at + 1, output);
                 }
-                flight = self.arbitrate(exec, at, flight);
+                if FAST {
+                    self.complete(at, flight);
+                    if let Some(trigger) = self.fast_load_trigger() {
+                        // The chips run to the boundary first, so the loader's
+                        // writes land at a time that does not depend on how the
+                        // run was cut.
+                        self.catch_up(&mut cursor, at, output);
+                        self.fast_load(trigger, at);
+                    }
+                    flight = self.grant(exec, at, flight);
+                } else {
+                    flight = self.arbitrate(exec, at, flight);
+                }
                 if power {
                     wrap = at.saturating_add(LINE_TICKS);
                 } else if pending == Some(3) {
@@ -1468,6 +1511,15 @@ impl Machine {
         at: u64,
         flight: Option<Proposal>,
     ) -> Option<Proposal> {
+        self.complete(at, flight);
+        self.grant(exec, at, flight)
+    }
+
+    /// The first half of an arbitration: complete the occupied cycle and
+    /// apply a pending power cycle.
+    #[allow(clippy::inline_always)] // Keeps `arbitrate` one body for every board that never fast loads.
+    #[inline(always)]
+    fn complete(&mut self, at: u64, flight: Option<Proposal>) {
         if let Some(request) = flight {
             self.cpu
                 .complete(request.id, at)
@@ -1477,6 +1529,18 @@ impl Machine {
         if self.board.power_pending {
             self.power_cycle(at);
         }
+    }
+
+    /// The second half: propose the next request and grant it unless a WSYNC
+    /// hold denies it. `flight` is the cycle that `complete` retired.
+    #[allow(clippy::inline_always)] // See `complete`.
+    #[inline(always)]
+    fn grant<X: Exec>(
+        &mut self,
+        exec: &mut Execution<'_, X>,
+        at: u64,
+        flight: Option<Proposal>,
+    ) -> Option<Proposal> {
         let request = self.cpu.proposal().expect("RES released");
         self.board.requested_at.get_or_insert(at);
         if self.tia.timing.held() && request.would_read_now() {

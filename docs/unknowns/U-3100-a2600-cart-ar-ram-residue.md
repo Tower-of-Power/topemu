@@ -23,4 +23,4 @@ Run the real loader once per synthesised load (media-gated, `#[ignore]`): a 24-p
 
 ## Current implementation choice
 
-None yet (fast load is not implemented). Note 20 asks the implementer to take the residue from that differential run and to treat pages the run did not touch as seed-defined (ADR-0020, D10).
+Implemented in issue #1098. A fast load writes only the pages of the selected load and leaves every other RAM byte as it was, so the star-field page and the first-load test residue are not modelled: after a first load those bytes come from the session seed (ADR-0020, D10), as they do at power-on, and after a multi-load they are the guest's. The media-gated differential test (`the_real_bios_and_the_fast_load_leave_the_same_state`) prints the number of cartridge RAM bytes that differ from the real loader's after each synthesised load; the page and offset ranges it implies are what this entry still needs.
