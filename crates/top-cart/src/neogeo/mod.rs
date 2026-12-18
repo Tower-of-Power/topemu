@@ -317,10 +317,17 @@ mod tests {
 
     #[test]
     fn a_restored_bank_the_p_cannot_map_is_invalid() {
+        // Bank 3 maps only while 4 MiB is below the P size, so a 5 MiB P keeps it.
         let mut w = PWindows::new();
-        w.write(4 * MIB, 3);
-        assert!(w.valid(4 * MIB));
+        w.write(5 * MIB, 3);
+        assert_eq!(w.bank(), 3);
+        assert!(w.valid(5 * MIB));
+        assert!(!w.valid(4 * MIB));
         assert!(!w.valid(2 * MIB));
         assert!(!w.valid(MIB));
+        // A write the P cannot map never leaves an invalid latch behind.
+        w.write(4 * MIB, 3);
+        assert_eq!(w.bank(), 0);
+        assert!(w.valid(4 * MIB));
     }
 }

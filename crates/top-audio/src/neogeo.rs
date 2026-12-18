@@ -163,10 +163,13 @@ mod tests {
         for period in [MVS, AES] {
             let mut mixer = NeoGeoMixer::power_on(period);
             assert_eq!(mixer.next(), 0);
-            first(&mut mixer);
-            assert_eq!(mixer.next(), period);
+            // A cut at tick 0 excludes pair 0, so the fresh state is the valid one.
             assert!(mixer.valid_at(period, 0));
             assert!(!mixer.valid_at(MVS + AES - period, 0));
+            first(&mut mixer);
+            assert_eq!(mixer.next(), period);
+            // Once pair 0 is out the state belongs to a later cut, not to cut 0.
+            assert!(!mixer.valid_at(period, 0));
         }
     }
 
