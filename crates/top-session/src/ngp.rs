@@ -63,12 +63,13 @@
 use alloc::{boxed::Box, vec, vec::Vec};
 use core::num::{NonZeroU8, NonZeroU64};
 use top_core::{
-    Play, Slot, SubmitError, System, av,
+    Play, ProfiledPlay, Slot, SubmitError, System, av,
     ngp::{
         BootError, Cartridge, Input, Inputs, Machine, Model, Ngp, NgpMemory, NgpMemoryWrite,
         Policy, Start, VIDEO_HEIGHT, VIDEO_WIDTH,
         persist::{self, Lineage, Loaded, Notice, Warning},
     },
+    profile::{Callbacks, Hooks, SampleState, Stage},
 };
 use top_host_api::{
     AddressSpace, Aperture, AudioSink, AvInfo, ControlError, CoreInfo, CoreSession, DebugError,
@@ -412,6 +413,8 @@ pub struct NgpSession {
     info: CoreInfo,
     caps: SessionCaps,
     ports: [PortDevice; 1],
+    /// Host profiling callbacks, outside the saved state.
+    profiling: Option<Callbacks>,
 }
 
 impl NgpSession {
@@ -533,8 +536,16 @@ impl NgpSession {
                 id: JOYPAD,
                 label: "Neo Geo Pocket pad".into(),
             }],
+            profiling: None,
             system,
         }
+    }
+
+    /// Install host profiling callbacks outside saved state. Field runs report
+    /// the stages of [`Stage`] while they are set; run-ahead predictions are not
+    /// profiled.
+    pub const fn set_profiling(&mut self, hooks: Option<Callbacks>) {
+        self.profiling = hooks;
     }
 
     /// Attach a durable writer to a session built with [`Self::from_system`].
@@ -887,9 +898,30 @@ impl NgpSession {
             capture: &mut self.pcm,
             sink: ctl.audio.then_some(sink),
         };
-        let outcome =
+        let outcome = if let Some(hooks) = self.profiling {
+            let _core = hooks.scope(Stage::Scheduler);
+            if let Some(callbacks) = hooks.sampling {
+                let state = SampleState::new(callbacks);
+                let outcome = self.system.run_ngp_with_audio(
+                    &mut ProfiledPlay(state.hooks()),
+                    target,
+                    &mut self.recovery,
+                    &mut audio,
+                );
+                state.finish();
+                outcome
+            } else {
+                self.system.run_ngp_with_audio(
+                    &mut ProfiledPlay(hooks),
+                    target,
+                    &mut self.recovery,
+                    &mut audio,
+                )
+            }
+        } else {
             self.system
-                .run_ngp_with_audio(&mut Play, target, &mut self.recovery, &mut audio);
+                .run_ngp_with_audio(&mut Play, target, &mut self.recovery, &mut audio)
+        };
         if let Err(stop) = settle(&self.system, target, outcome) {
             return RunOutcome::Stopped(stop);
         }

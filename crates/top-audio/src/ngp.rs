@@ -264,6 +264,25 @@ pub fn speaker_fold(frame: [i16; 2]) -> [i16; 2] {
     [mean; 2]
 }
 
+/// Host brackets around the two kinds of work an advance performs, for a
+/// profiler. [`NgpMixer::advance_to_with`] holds the returned guard across one
+/// native visit (the PSG step and the source observation) and across one pair
+/// emission. `()` brackets nothing and costs nothing.
+pub trait Brackets {
+    /// What each bracket keeps alive until the work ends.
+    type Guard;
+    /// A native visit begins.
+    fn visit(&mut self) -> Self::Guard;
+    /// A completed pair is emitted.
+    fn emit(&mut self) -> Self::Guard;
+}
+
+impl Brackets for () {
+    type Guard = ();
+    fn visit(&mut self) {}
+    fn emit(&mut self) {}
+}
+
 impl NgpMixer {
     /// Instance path of the mixer inside a composition.
     pub const PATH: [u8; 4] = *b"NPMX";
@@ -353,7 +372,22 @@ impl NgpMixer {
         &mut self,
         psg: &mut T6w28,
         until: u64,
+        sink: impl FnMut(u64, [i16; 2]),
+    ) -> Result<(), Past> {
+        self.advance_to_with(psg, until, sink, &mut ())
+    }
+
+    /// [`Self::advance_to`] with `brackets` held around each visit and each
+    /// emission. The brackets never change what the mixer computes.
+    ///
+    /// # Errors
+    /// `until` precedes the frontier.
+    pub fn advance_to_with<B: Brackets>(
+        &mut self,
+        psg: &mut T6w28,
+        until: u64,
         mut sink: impl FnMut(u64, [i16; 2]),
+        brackets: &mut B,
     ) -> Result<(), Past> {
         if until < self.frontier {
             return Err(Past);
@@ -366,9 +400,11 @@ impl NgpMixer {
                 break;
             }
             if tick == visit {
+                let _bracket = brackets.visit();
                 self.visit(psg);
             }
             if tick == deadline {
+                let _bracket = brackets.emit();
                 self.emit(&mut sink);
             }
             self.frontier = tick + 1;
@@ -425,7 +461,23 @@ impl NgpMixer {
         byte: u8,
         sink: impl FnMut(u64, [i16; 2]),
     ) -> Result<(), Past> {
-        self.advance_to(psg, at.saturating_add(1), sink)?;
+        self.write_psg_with(psg, at, port, byte, sink, &mut ())
+    }
+
+    /// [`Self::write_psg`] with `brackets` around the work it completes first.
+    ///
+    /// # Errors
+    /// `at` precedes work already processed.
+    pub fn write_psg_with<B: Brackets>(
+        &mut self,
+        psg: &mut T6w28,
+        at: u64,
+        port: Port,
+        byte: u8,
+        sink: impl FnMut(u64, [i16; 2]),
+        brackets: &mut B,
+    ) -> Result<(), Past> {
+        self.advance_to_with(psg, at.saturating_add(1), sink, brackets)?;
         psg.write(port, byte);
         Ok(())
     }
@@ -445,7 +497,23 @@ impl NgpMixer {
         code: u8,
         sink: impl FnMut(u64, [i16; 2]),
     ) -> Result<(), Past> {
-        self.advance_to(psg, at.saturating_add(1), sink)?;
+        self.write_dac_with(psg, at, port, code, sink, &mut ())
+    }
+
+    /// [`Self::write_dac`] with `brackets` around the work it completes first.
+    ///
+    /// # Errors
+    /// `at` precedes work already processed.
+    pub fn write_dac_with<B: Brackets>(
+        &mut self,
+        psg: &mut T6w28,
+        at: u64,
+        port: Port,
+        code: u8,
+        sink: impl FnMut(u64, [i16; 2]),
+        brackets: &mut B,
+    ) -> Result<(), Past> {
+        self.advance_to_with(psg, at.saturating_add(1), sink, brackets)?;
         match port {
             Port::Right => self.dac[1] = code,
             Port::Left => self.dac[0] = code,
@@ -465,7 +533,22 @@ impl NgpMixer {
         byte: u8,
         sink: impl FnMut(u64, [i16; 2]),
     ) -> Result<(), Past> {
-        self.advance_to(psg, at.saturating_add(1), sink)?;
+        self.write_source_with(psg, at, byte, sink, &mut ())
+    }
+
+    /// [`Self::write_source`] with `brackets` around the work it completes first.
+    ///
+    /// # Errors
+    /// `at` precedes work already processed.
+    pub fn write_source_with<B: Brackets>(
+        &mut self,
+        psg: &mut T6w28,
+        at: u64,
+        byte: u8,
+        sink: impl FnMut(u64, [i16; 2]),
+        brackets: &mut B,
+    ) -> Result<(), Past> {
+        self.advance_to_with(psg, at.saturating_add(1), sink, brackets)?;
         match byte {
             0x55 => self.psg_selected = true,
             0xaa => self.psg_selected = false,
