@@ -275,7 +275,7 @@
 //!    \[9]. A per-retail-title inventory and ROM-hash-pinned flash call trace
 //!    were not established by the reviewed material \[3]\[4]\[5]\[9]\[10].
 //!
-//! 7. **Emulator durability (format recommendation).** Use a versioned diff
+//! 7. **Emulator durability (format recommendation; body format in `save.rs`).** Use a versioned diff
 //!    over the immutable hash-identified base ROM, keyed by cartridge
 //!    topology and normalization identity. Store full replacement bytes
 //!    for changed blocks, by chip and block number, including blocks now
@@ -361,9 +361,13 @@
 //! component. The original SNK SDK documents and BIOS images were not inspected.
 
 mod flash;
+mod save;
 pub use flash::{
     Busy, Chip, ChipView, CommandPhase, Density, Diagnostic, Effect, Evidence, Flash,
     GeometryError, Profile, Resolved, Timing, WINDOW, normalize, resolve,
+};
+pub use save::{
+    FlashSave, Identity as SaveIdentity, Record as SaveRecord, SaveError as FlashSaveError,
 };
 
 /// Bounded, allocation-free candidate check shared by scan and launch
