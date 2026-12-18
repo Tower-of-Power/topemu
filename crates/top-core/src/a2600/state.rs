@@ -299,6 +299,7 @@ impl Stateful for Machine {
         if let Some(flash) = &self.cart.flash {
             f(flash);
         }
+        self.cart.elf_blocks(&mut f);
         if let Some(image) = &self.ports.image {
             f(&image.working);
         }
@@ -312,6 +313,7 @@ impl Stateful for Machine {
         if let Some(flash) = &mut self.cart.flash {
             f(flash);
         }
+        self.cart.elf_blocks_mut(&mut f);
         if let Some(image) = &mut self.ports.image {
             f(&mut image.working);
         }

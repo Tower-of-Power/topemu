@@ -38,13 +38,14 @@ impl Lspc {
         let bank = if self.state.bank { BANK } else { 0 };
         let shadow = if self.state.shadow { SHADOW } else { 0 };
         let logical_y = line - 8;
+        let banks = self.fix_banks(fetch, logical_y);
         let mut encoded = [0; WIDTH * PIXEL_BYTES];
         for (x, dst) in encoded.chunks_exact_mut(PIXEL_BYTES).enumerate() {
             let sprite = read_word(self.prepared.bytes(), offset + 2 * x);
             let fix = if self.state.fix_disabled {
                 0
             } else {
-                self.fix_pen(fetch, x, logical_y)
+                self.fix_pen(fetch, banks[x / 8], x, logical_y)
             };
             let index = if fix != 0 {
                 bank | fix
@@ -65,9 +66,19 @@ impl Lspc {
         );
     }
 
-    fn fix_pen<F: Fetch + ?Sized>(&self, fetch: &F, x: usize, y: usize) -> u16 {
+    /// The bank of each of the 40 map cells of the row that holds `y`, asked once
+    /// per line. The chip passes its VRAM and the board's adapter decides.
+    fn fix_banks<F: Fetch + ?Sized>(&self, fetch: &F, y: usize) -> [u8; WIDTH / 8] {
+        if self.state.fix_disabled {
+            return [0; WIDTH / 8];
+        }
+        let vram = |index: usize| self.vram_word(index);
+        core::array::from_fn(|column| fetch.fix_bank(&vram, column, y / 8))
+    }
+
+    fn fix_pen<F: Fetch + ?Sized>(&self, fetch: &F, bank: u8, x: usize, y: usize) -> u16 {
         let cell = self.vram_word(0x7000 + x / 8 * 32 + y / 8);
-        let pen = fetch.fix_pen(cell & 0x0fff, y % 8, x % 8);
+        let pen = fetch.fix_pen(cell & 0x0fff, bank, y % 8, x % 8);
         if pen == 0 {
             0
         } else {

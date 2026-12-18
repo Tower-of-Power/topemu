@@ -464,9 +464,10 @@ mod mapper_tests {
         );
         assert_eq!(
             resolve(&image, Some("ELF"), None),
-            Err(ResolveError::Mapper(MapperError::UnsupportedScheme(
-                Scheme::Elf
-            ))),
+            Err(ResolveError::Mapper(MapperError::InvalidImage {
+                scheme: Scheme::Elf,
+                len: 8192
+            })),
         );
         assert_eq!(
             resolve(&[0; 2050], None, None),

@@ -34,7 +34,7 @@ U-3100..U-3139 are reserved for M-A26 phase 7, the optional Atari 2600 work (epi
 
 U-3100 through U-3105 were filed from the Supercharger finished-load contract ([`top-a2600` cartridge specification](../../crates/top-a2600/src/cart/mod.rs), note 20, issue #1145) on 2026-12-18.
 
-U-3110 through U-3124 were filed from the ELF cartridge and Cortex-M core specifications ([`elf.rs`](../../crates/top-a2600/src/cart/elf.rs), [`top-cortexm`](../../crates/top-cortexm/src/lib.rs), issue #1146) on 2026-12-18.
+U-3110 through U-3124 were filed from the ELF cartridge and Cortex-M core specifications ([`elf.rs`](../../crates/top-a2600/src/cart/elf.rs), [`top-cortexm`](../../crates/top-cortexm/src/lib.rs), issue #1146) on 2026-12-18. U-3125 was filed by the ELF cartridge implementation (issue #425).
 
 U-1460 through U-1462, U-1469, U-1470 through U-1475, U-1480 through U-1483 and U-1486 through U-1494 were filed from the ARM specification ([`top-arm`](../../crates/top-arm/src/lib.rs), issue #416) on 2026-12-17. U-1463 through U-1467 were filed by the ARM core implementation (issue #418) the same day. U-1496 through U-1498 were filed by the ARM cartridge implementation (issue #420).
 
@@ -668,6 +668,7 @@ U-2450 through U-2464 were filed from the Neo Geo MVS specification ([`mvs.rs`](
 | [U-3122](U-3122-cortexm-system-behaviour.md) | a2600 | Cortex-M system behaviour of ELF programs | Does any ELF program rely on exceptions, `SVC`, `PRIMASK`, `SysTick`, the DWT cycle counter, `CPACR` to enable the FPU, an unaligned fault, or on `BX` to an `EXC_RETURN`-like address? | low — programs with handlers or FPU set-up. |
 | [U-3123](U-3123-elf-flags-multicart-nv.md) | a2600 | ELF feature flags, multicart return and storage | Which feature flags should a standalone run pass, may `elf_main` return, and should the non-volatile storage calls store anything? | low — multicart-style returns and saved data. |
 | [U-3124](U-3124-elf-hardware-validation.md) | a2600 | ELF hardware validation corpus | Where is the evidence that ELF timing, bus stuffing and the start-up sequence match real hardware, given that no hardware capture is available to the project? | medium — every timing claim is unconfirmed. |
+| [U-3125](U-3125-elf-queue-details.md) | a2600 | ELF queue details | Does `put_at` move the sequential counter, which cycle completes a blocked read, and what does the queue show after a fault? | low — kernels that mix `vcsEndOverblank` with their own byte stream. |
 | [U-3130](U-3130-tia-nominal-pitch.md) | a2600 | TIA nominal pitch | What pitch does a listener hear from the gated and polynomial AUDC waveforms? | low — tuning of buzzy tracker notes |
 | [U-3131](U-3131-tia-driver-boot-alignment.md) | a2600 | TopSound player boot | How many scanlines pass between power-on and the player's first field? | low — shift-register phase at song start |
 | [U-3132](U-3132-tia-driver-hardware.md) | a2600 | TopSound cartridge hardware | Do exports play on real consoles and flash carts for F8, F6, F4 and PAL? | medium — gates a hardware claim |
