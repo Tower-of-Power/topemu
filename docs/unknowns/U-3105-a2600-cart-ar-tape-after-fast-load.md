@@ -23,4 +23,4 @@ This is a design choice, not a hardware fact. Pick the choice that keeps the dec
 
 ## Current implementation choice
 
-None yet. Note 20 proposes: the cursor moves to the end of the consumed load, the deck's Play or Stop state is left as it was, selection scans forward only and never wraps, and the loader is left to run when no block matches.
+None yet. Note 20 proposes: the deck position moves to the end of the consumed load and `seg[0]` holds its index, the deck's Play or Stop state is left as it was, selection scans forward from the deck position and never wraps, and the loader is left to run when no block matches.

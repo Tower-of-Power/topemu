@@ -15,7 +15,7 @@ Note 20 rests on a static reading of the NTSC BIOS (SHA-1 `cd9d030a59f5bdcc88f1f
 
 ## What the references say
 
-Gopher2600 verifies a PAL image by MD5 and uses the same fast-load state for both regions (`bios.go:44–47`, `fastload.go:159–264`, \[7]; medium). Stella's sound load keeps a PAL BIOS copy and applies it by console region (`CartAR.cxx:91–93,104–110`, \[5]). Neither compares the finished state. No PAL BIOS image was available to this research.
+Gopher2600 verifies a PAL image by MD5 and uses the same fast-load state for both regions (`bios.go:44–47`, `fastload.go:159–264`, \[7]; medium). Stella's sound load keeps a PAL BIOS copy and applies it by console region (`CartAR.cxx:91–93,104–110`, \[5]; high). Neither compares the finished state. No PAL BIOS image was available to this research.
 
 ## How it could be settled
 
