@@ -11,19 +11,23 @@
 //!
 //! The script is the stock virgin boot (Power held from field 90 to 119, one A
 //! press every 60 fields from field 330 through the language and clock
-//! prompts and the logo), then one A press every 20 fields once the game runs
-//! (field 1700). Both games find no save in a pristine cartridge and write
+//! prompts and the logo, the last at field 1650), then one A press every 20
+//! fields from field 1710 once the game runs. Both games find no save in a pristine cartridge and write
 //! one the first time they start (Flash §§3-6 and the BIOS call table of the
 //! system header). Each test then checks, with the pristine cartridge as the
 //! base:
 //!
 //! 1. the BIOS entry points `VECT_FLASHWRITE` and `VECT_FLASHERS` were
-//!    entered, and every flash write the game phase made was issued by an
-//!    instruction inside the 64 KiB BIOS image: the save goes through the
-//!    stock routines and never by a direct command stream from the game;
+//!    entered (instruction fetches at the call-table targets, which a direct
+//!    jump would also count), and every flash mutation after field 1500 was
+//!    issued by an instruction inside the 64 KiB BIOS image. Only effects
+//!    that reach the array are watched, through the canonical chip-select
+//!    windows, which the test checks still hold at field 1500 and at the end:
+//!    the save goes through the stock routines and never by a successful
+//!    direct command stream from the game;
 //! 2. the live arrays differ from the normalized base in exactly the blocks
-//!    the D9 diff names, byte for byte, and nothing durable changed before
-//!    the game started;
+//!    the D9 diff names, byte for byte, and no durable diff existed at field
+//!    1500, before the game started (bus traffic before it is not watched);
 //! 3. the diff is non-empty, bound to the resolved chip geometry (a save of
 //!    another geometry is refused), and its body decodes back to itself;
 //! 4. a positional snapshot and a File round trip restore the arrays, the
@@ -106,7 +110,7 @@ const GAMES: [Game; 2] = [
     },
 ];
 
-/// Flash writes and BIOS entries seen from the instruction stream.
+/// Flash mutations and BIOS entries seen from the instruction stream.
 #[derive(Default)]
 struct Watch {
     pc: u32,
@@ -220,6 +224,7 @@ fn play(game: &Game, s: &mut System<Ngp>, bios: &[u8], before: impl FnOnce(&Syst
         if field <= TRACE_FROM {
             run(s, target.edge);
             if field == TRACE_FROM {
+                assert_canonical_selects(s);
                 before.take().unwrap()(s);
             }
         } else {
@@ -229,6 +234,7 @@ fn play(game: &Game, s: &mut System<Ngp>, bios: &[u8], before: impl FnOnce(&Syst
             );
         }
     }
+    assert_canonical_selects(s);
     watch
 }
 
@@ -239,6 +245,16 @@ fn sha256_hex(bytes: &[u8]) -> alloc::string::String {
         write!(out, "{byte:02x}").unwrap();
     }
     out
+}
+
+/// The usual BIOS-programmed chip-select mapping the watched windows assume.
+fn assert_canonical_selects(s: &System<Ngp>) {
+    let cs = s.machine.sys.board.selects;
+    assert_eq!(
+        (cs.select(0x20_0000), cs.select(0x80_0000)),
+        (0, 1),
+        "the flash windows watched by the test are the live ones"
+    );
 }
 
 fn arrays(s: &System<Ngp>) -> [Option<Vec<u8>>; 2] {
@@ -299,7 +315,9 @@ fn stock_flash_save(game: &Game) {
     for record in &save.records {
         let select = usize::from(record.chip);
         let density = profile.chip(select).unwrap().density;
-        let (start, len) = density.block(u8::try_from(record.block).unwrap()).unwrap();
+        let (start, len) = density
+            .block(u8::try_from(record.block).expect("block fits the density"))
+            .unwrap();
         let (start, len) = (start as usize, len as usize);
         assert_eq!(record.data.len(), len, "the physical block length");
         let now = &live[select].as_ref().unwrap()[start..start + len];
@@ -335,12 +353,12 @@ fn stock_flash_save(game: &Game) {
     let (_, other) = wider.save_identity().unwrap();
     assert_ne!(other.geometry, identity.geometry);
     // Only the geometry digest differs from the true identity.
-    let regeometried = SaveIdentity {
+    let swapped = SaveIdentity {
         geometry: other.geometry,
         ..identity
     };
     assert_eq!(
-        FlashSave::from_body(&body, &regeometried, &profile),
+        FlashSave::from_body(&body, &swapped, &profile),
         Err(FlashSaveError::Identity)
     );
     let capture = s.ngp_capture(7);
