@@ -44,6 +44,7 @@ program needs no extra step beyond asking for them.
 | ca65/ld65 (cc65) | `ca65 -g`, `ld65 --dbgfile game.dbg` | labels, banks and source lines, C lines included |
 | ACME | `--symbollist game.sym` or `--vicelabels game.vice`, and `--report game.rep` | labels; with the report, banks and source lines |
 | 64tass | `--labels game.lbl` (add `--vice-labels` to list locals), and `--list game.lst` | labels; with the listing, banks |
+| llvm-mos | `mos-atari2600-4k-clang -Os -g -o game.bin game.c` (or `mos-atari2600-3e-clang`); the linker also writes `game.bin.elf` | names from the symbol table, banks, and lines of the C source from the DWARF line table |
 | TopEmu text map | `a2600 [BANK:]ADDRESS name` per line, in hexadecimal | names, with an optional bank |
 
 ## Banks
@@ -62,6 +63,10 @@ image offset.
   order, as `-f3` and `-f plain` write them.
 - ld65 records where each segment lands in the output file, so a `.dbg` file
   needs nothing else.
+- llvm-mos links a switchable ROM bank at an address whose bits above 16 carry the
+  bank number (`0x01013000` is bank 1 of the SDK's 3E layout), so a line of a banked
+  function names its bank. The ELF does not say how the linker packed the image, so
+  the debugger uses the image length and bank length of the cartridge it started.
 - A label file without a listing keeps bus addresses only. It still names
   registers, RAM and any cartridge address that no other bank shares.
 - Registers, RIOT RAM and cartridge RAM have no image offset.
@@ -70,10 +75,14 @@ image offset.
 
 Place the files next to the image with its base name, as for the Mega Drive. For
 `game.bin` the debugger looks for `game.map`, `game.sym`, `game.lbl`, `game.vice`,
-`game.lst`, `game.rep` and `game.dbg`. batari Basic names its files `game.bas.sym` and
-`game.bas.lst`, so a `game.bas.bin` image finds them. The text of a file, not its
-extension, says which importer reads it, and a listing is read with the label file of
-the same assembler. A TopEmu text map is read first, so its names win. A file that is
+`game.lst`, `game.rep` and `game.dbg`, and the ELF file of an llvm-mos program as
+`game.bin.elf` (the linker's name for it) or `game.elf`. batari Basic names its files
+`game.bas.sym` and `game.bas.lst`, so a `game.bas.bin` image finds them. The text of a
+file, not its extension, says which importer reads it, and a listing is read with the
+label file of the same assembler. If two listings could go with one label file (a
+`.lst` of one assembler beside a `.rep` of another), the one that gives the most of the
+label file's cartridge labels a bank is read, and the debugger's symbol messages say
+which one was left out. A TopEmu text map is read first, so its names win. A file that is
 no symbol file (a `.lst` or `.rep` from another tool is left unread, without a
 message), or that fails to import, is reported in the debugger's symbol messages and
 the others still load. Source files are read from the directory beside the
@@ -94,7 +103,7 @@ was fetched from.
 | Page | Shows |
 |---|---|
 | CPU location and listing | The name and distance at the program counter, and at the target of a branch, `JSR` or `JMP`. A branch names the target in the bank mapped now. |
-| Source | The lines around the current instruction, from the text of the source file, with the file and line. With **Interleave disassembly**, the instructions of each line. The instructions of a line in a bank that is not mapped are left out. A line cannot hold a breakpoint. Use **Step source**. |
+| Source | The lines around the current instruction, from the text of the source file, with the file and line. With **Interleave disassembly**, the instructions of each line. The instructions of a line in a bank that is not mapped are left out. A line that produced code can hold a breakpoint, which stops at every address the line produced in the bank that is mapped ([Atari 2600 debugger](debug-atari-2600.md#breakpoints-on-a-source-line)). |
 | Instruction trace | The name, qualified by the bank (`1:Bank1Entry+$2`), after each row. |
 | Profiler | The name of each function entry and of each hot address. |
 | Code and data coverage | The name at the first byte of each row of the ROM table, whose offsets are image offsets. |
@@ -114,14 +123,30 @@ that starts there is one instruction.
   names. The listing maps them to lines of the `.bas` file instead.
 - ACME's symbol list leaves out cheap local labels. The 64tass VICE list and the
   ld65 file keep them as `global:local` and `global:@local`.
-- llvm-mos writes its debug information as DWARF in an ELF file. It is not
-  imported. The ELF reader of the Mega Drive page takes 68000 and Z80 files, an
-  llvm-mos image is placed by its own linker script (a banked cartridge is several
-  load segments, so the image offset of a byte needs the segment table), and no
-  llvm-mos toolchain was available to write a fixture from our own source. A
-  program built with it can still use the TopEmu text map for names.
 - No importer reads source text: a host loads it from the path the sidecar
   records.
+
+## llvm-mos
+
+The importer reads the linked ELF file (`game.bin.elf`, or `game.elf`) of the SDK's
+`mos-atari2600-4k` and `mos-atari2600-3e` targets: the symbol table and the DWARF line
+table. The fixtures are built from our own C sources with SDK v23.4.0. Compile with
+`-g`, and with `-fdebug-prefix-map=$PWD=.` if you want the source paths relative, so
+that the debugger finds `game.c` beside the image.
+
+- Names: functions, objects and local labels in allocated sections. Absolute symbols
+  (the linker's constants), `.L` labels and symbols outside sections are skipped.
+  Where a function or object shares an address with an untyped marker such as
+  `__bss_start`, the function or object is the name shown.
+- Lines: a row covers the bytes up to the next statement row, rows of one line that
+  touch are one row, and the compiler's non-statement rows belong to the row before
+  them. A file under the compilation directory is named relative to it.
+- Banks: a bank-qualified byte is bank number times the cartridge's bank length plus
+  its place in the bank. The fixed part of a banked program is the last bank of the
+  image. Other mappers are assumed to pack the same way; a program laid out by its own
+  link script may get wrong bank names.
+- If the line table cannot be read (compressed DWARF, for instance) the names still
+  load and the symbol messages say why there are no lines.
 
 ## Exporting source
 
@@ -131,3 +156,75 @@ the sidecars gave label the export: only names that are plain identifiers and no
 mnemonic or directive are written, so a local label such as `.again` or a ca65 scope
 (`outer::name`) is left out. When a jump, branch, data operand or vector points at its
 byte, a generated `Code<bank>_<address>` or `Data<bank>_<address>` label stands in.
+
+# Neo Geo Pocket debugger symbols
+
+The Pocket debugger names addresses of both of its CPUs: the TLCS-900/H main CPU and
+the sound Z80. The importer lives in `top_probe::ngp` (`crates/top-probe/src/ngp.rs`).
+Its module header is the specification. The only format is the TopEmu text map:
+
+| Sidecar | Accepted output |
+| --- | --- |
+| `game.map`, `game.sym` | TopEmu text map: `tlcs900 HEX name` or `z80 HEX name` per line |
+
+```text
+# One name per line, the address in hexadecimal. `#` starts a comment.
+tlcs900 200040 Start
+tlcs900 200100 MainLoop
+tlcs900 007000 SoundMailbox   # shared RAM, as the main CPU sees it
+z80     0000   SoundInit      # the same bytes, as the Z80 sees them
+z80     0010   SoundTick
+```
+
+Place the file next to the cartridge with its base name (`game.ngc` is paired with
+`game.map` and `game.sym`, the extensions in `SIDECAR_EXTENSIONS`). The text of a file,
+not its extension, says it is a text map. A file that is no text map, or that fails to
+import, is reported as a symbol message and the others still load
+(`NgpSymbols::import`). An error names the file and the line, and a file imports whole
+or not at all. The debugger session takes the result with `NgpDebugSession::set_symbols`.
+The desktop app does not read the sidecars yet: it has no Pocket launch path, and the
+launch that adds one reads the files and calls `import`.
+
+- A `tlcs900` address has 24 bits (`FFFFFF` at most) and a `z80` address 16 (`FFFF`).
+  The Z80's map puts the 4 KiB shared RAM at `0000..0FFF`, the same bytes as
+  `007000..007FFF` on the main CPU, so a shared RAM byte can have a name under each
+  CPU.
+- A name is unique within a CPU. The same name may be used once under each tag. Several
+  names at one address are allowed: the first in file order is displayed.
+- A name is the nearest symbol at or before an address, and the distance from it. It
+  never reaches 64 KiB or more past its address, so a work-RAM name does not label
+  cartridge code.
+- Names are display data. Loading them changes nothing about a run: the machine never
+  reads them.
+
+## What the debugger shows
+
+| Page | Shows |
+|---|---|
+| CPU location and listing | The name and distance at the program counter of either CPU, and the name at the target of a TLCS-900/H jump, branch or call with a fixed target, or of a Z80 relative jump (`JR`, `DJNZ`). A target held in a register or in memory, and the target of an absolute Z80 `JP` or `CALL`, is not named. |
+| Instruction trace | The name and distance after each row, from the map of the CPU that ran it. |
+| Profiler | The name of each function entry and of each hot address. |
+| Code and data logger | The name at the first byte of each row. A row of the cartridge, the BIOS, the work RAM or the shared RAM is named through its main-CPU address, never through the Z80's map. |
+
+## Formats that are not imported
+
+- **Toshiba linker maps, listings and objects.** The toolchain homebrew authors use is
+  Toshiba's `cc900` driver with its `asm900` assembler and `tulink` linker. A community
+  reference shows the linker's `.map` only as one row (`name`, a hexadecimal address, a
+  section) and does not describe the rest of the file. The linked `.abs` and the objects
+  are IEEE-695 binaries. No format description and no tool to write a fixture from
+  our own source were available, so none of them is read. A `game.map` that is a linker
+  map is reported as "not a TopEmu text map". Convert its names to a text map.
+- **The open community toolchain** (`t900as`, `t900ld`) documents no symbol output.
+- **ELF and DWARF.** No GCC or LLVM backend for the TLCS-900 is in use, so there is no
+  ELF flavour to read.
+- **Source lines.** No format that carries them is imported for either CPU, so the
+  Pocket debugger shows names, not source. Z80 assembler tables (SjASMPlus, z88dk) are
+  not read either: their warnings and the SLD trace rules describe the Mega Drive's
+  Z80 map. Put their names in the text map.
+- **No GDB stub.** GDB has no TLCS-900 architecture, so there is no remote protocol to
+  offer. The debugger is the only front end.
+
+The research for this page is dated 2026-12-18 and cites the NgpCraft developer
+reference's "Build Toolchain" page. A format becomes importable when a real file from
+the tool and a description of its columns are in hand.

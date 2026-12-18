@@ -393,6 +393,9 @@ fn detail(ui: &mut Ui, event: &A2600Event, jump: &mut Option<u32>) {
         event.value,
         event.tick
     ));
+    if event.bank_switch {
+        ui.label(text::label("Changed the cartridge's mapped banks"));
+    }
     ui.horizontal_wrapped(|ui| {
         ui.monospace(format!(
             "Issued by the instruction at ${:04X}",

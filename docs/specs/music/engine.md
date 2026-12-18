@@ -73,6 +73,40 @@ The rhythm layout sets the chip's rhythm bit and programs the three
 percussion pitch and volume pairs at song start.
 `YM2413 registers` (`crates/top-ym2413/src/lib.rs`)
 
+### Atari 2600
+
+The TIA has two channels with the registers AUDC (waveform), AUDF (divider)
+and AUDV (volume). One field is one video frame, 262 lines on NTSC and 312
+on PAL. A tick writes only the registers whose value changed, in the order
+AUDC, AUDF and AUDV for each channel, and silences a released note with
+AUDV. Notes keep their AUDC and AUDF.
+
+The pitch of a note comes from the AUDF whose frequency is nearest, clamped
+to 0–31:
+
+```text
+frequency = (clock / 45) / (114 × (AUDF + 1) × cycle)
+```
+
+The cycle is the waveform's mean rising-edge period in shifts from
+`top_tia::audio::MEAN_CYCLE` (2 for AUDC 4 and 5, 6 for C and D, 31 for 6
+and A, 93 for E, a fractional mean for the polynomial and gated waveforms).
+The two-shift waveforms reach only the upper octaves and the 93-shift one only
+the lower ones, so a tracker note out of range sounds at the nearest
+register value. AUDC 0 and B hold a level and have no pitch
+([U-3130](../../unknowns/U-3130-tia-nominal-pitch.md)).
+
+An instrument sets AUDC and the starting volume. The volume lane sets AUDV
+and the `noise` lane sets AUDC on each tick, so a note can change waveform.
+The common note, timing, pitch and volume effects (`0`–`4`, `A`, `9`, `B`,
+`D`, `F`, `EC` and `ED`) apply with a 0–15 volume range. The TIA has no
+pan, noise-mode or chip-specific effects.
+
+The rig is [`TiaRig`](../../../crates/top-sound-rig/src/a2600.rs). A strobe
+takes effect on the first colour clock at or after its tick, and the rig
+shares the board's closure and 48 kHz projection. The song time zero is the
+start of the first field, after the driver's two boot scanlines.
+
 ## Desktop playback
 
 A playback generation has an immutable EventLog, a board clock and

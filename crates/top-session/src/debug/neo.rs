@@ -81,6 +81,19 @@
 //! [`NeoBoard::write_memory`] and [`NeoBoard::poke_registers`]. Freezes
 //! re-apply at every retained field end and a load clears them.
 //!
+//! # Bus and interrupt telemetry (T-NEO-DBG2)
+//!
+//! Opt-in ([`NeoDebugger::set_bus_tracking`]). While on, the run takes the observed path
+//! and the observer collects the board's [`NeoBusEvent`] facts, which
+//! [`super::neo_bus`] pairs into per-master waits, interrupt latencies, the mailbox
+//! and the watchdog. Collection is read-only: the same run ends in the same state,
+//! digests and PCM with the panel on or off. The facts rewind with the observer.
+//!
+//! **Cartridge extension point.** `System<NeoGeo>` plugs in with [`NeoBoard::BUS`]
+//! and [`NeoBoard::bus_time`], and by emitting the same facts from its own run loop (see
+//! `top-core`'s NGCD telemetry module header for the list). No cartridge type is
+//! named here.
+//!
 //! # Session gate (plan D10, ADR-0005)
 //!
 //! An active integrity claim closes the gate: the probe is withheld from the
@@ -101,8 +114,8 @@ use alloc::{
     vec::Vec,
 };
 use top_core::{
-    DebugRegisterId, Flow, Inspect, M68kRegisters, MasterSlot, Observer, ProbeEvent, Rewind,
-    RuleMatch, StopRequest, StopSite, TableKind, Z80Registers,
+    DebugRegisterId, Flow, Inspect, M68kRegisters, MasterSlot, NeoBusEvent, Observer, ProbeEvent,
+    Rewind, RuleMatch, StopRequest, StopSite, TableKind, Z80Registers,
     observe::{StackBoundary, StackLevel},
 };
 use top_host_api::{
@@ -110,8 +123,9 @@ use top_host_api::{
     DebugError, DebugStop, FreezeEntry, LastWriter, ListingLine, Location, MAX_MEMORY_SEARCH_BYTES,
     MAX_MEMORY_SEARCH_PAGE, MemorySearchPage, MemorySearchRefinement, MemorySearchRequest,
     MemorySearchRevision, MemorySearchRow, MemorySearchSummary, MutationChange, MutationOrigin,
-    Register, RegisterPoke, Rule, RuleAction, RuleId, RuleSelector, SourceId, StepUnit, StopDetail,
-    StopReason, Time, TranscriptEntry, TranscriptView, WriterOrigin,
+    NeoBusProfile, NeoBusView, Register, RegisterPoke, Rule, RuleAction, RuleId, RuleSelector,
+    SourceId, StepUnit, StopDetail, StopReason, Time, TranscriptEntry, TranscriptView,
+    WriterOrigin,
 };
 use top_probe::listing::{self, Cpu};
 use top_probe::{Mux, stack::Goal};
@@ -123,6 +137,7 @@ use super::{
         EntryKind, MAX_FREEZE_BYTES, MAX_FREEZE_ENTRIES, MAX_SINGLE_TXN_BYTES, MutationLog,
         register_id, register_name,
     },
+    neo_bus::NeoBusLog,
     z80_registers,
 };
 
@@ -234,6 +249,12 @@ pub trait NeoBoard {
     const RAM_START: [u32; 2];
     /// The physical blocks a freeze or a search may name (writable RAM).
     const FREEZABLE: &'static [AddressSpace];
+    /// What the "Bus / IRQ" panel needs to know of this board: its name, its
+    /// watchdog period and which waits it can have.
+    const BUS: NeoBusProfile;
+
+    /// The board's time at a grid edge, for the telemetry records.
+    fn bus_time(edge: u64) -> Time;
 
     /// One physical storage block, or `None` for a space that is not storage.
     fn storage(&self, space: AddressSpace) -> Option<&[u8]>;
@@ -322,6 +343,7 @@ struct WriteRecord {
 pub(crate) struct NeoMark {
     stack: <Mux as Rewind>::Mark,
     writes: usize,
+    bus: usize,
     pcs: [Option<u32>; 2],
 }
 
@@ -338,6 +360,9 @@ pub(crate) struct NeoObserver {
     pcs: [Option<u32>; 2],
     writes: Vec<WriteRecord>,
     track: bool,
+    /// Whether the bus telemetry is on, and the facts of this pass.
+    bus_on: bool,
+    bus_events: Vec<NeoBusEvent>,
 }
 
 /// What a rule's access range and lanes see of one completed data cycle.
@@ -380,9 +405,20 @@ impl Observer for NeoObserver {
     type Reason = Vec<RuleMatch<StopDetail>>;
     const ENABLED: bool = true;
     const STACK_BOUNDARIES: bool = true;
+    const NEO_BUS_TELEMETRY: bool = true;
 
     fn md_stack(&mut self, master: u8, event: StackBoundary, bank: u16) {
         self.mux.md_stack(master, event, bank);
+    }
+
+    fn wants_neo_bus(&self) -> bool {
+        self.bus_on
+    }
+
+    fn neo_bus(&mut self, event: NeoBusEvent) {
+        if self.bus_on {
+            self.bus_events.push(event);
+        }
     }
 
     fn event(&mut self, _: u8, _: &top_core::Event) {}
@@ -551,6 +587,7 @@ impl Rewind for NeoObserver {
         NeoMark {
             stack: self.mux.mark(),
             writes: self.writes.len(),
+            bus: self.bus_events.len(),
             pcs: self.pcs,
         }
     }
@@ -558,6 +595,7 @@ impl Rewind for NeoObserver {
     fn rewind(&mut self, mark: &NeoMark) {
         self.mux.rewind(&mark.stack);
         self.writes.truncate(mark.writes);
+        self.bus_events.truncate(mark.bus);
         self.pcs = mark.pcs;
     }
 }
@@ -589,6 +627,8 @@ pub(crate) struct NeoDebugger {
     freezes: Vec<FreezeEntry>,
     next_freeze: u64,
     search: Option<Box<Search>>,
+    bus: Option<NeoBusLog>,
+    bus_epoch: u64,
 }
 
 impl Default for NeoDebugger {
@@ -603,6 +643,8 @@ impl Default for NeoDebugger {
             freezes: Vec::new(),
             next_freeze: 1,
             search: None,
+            bus: None,
+            bus_epoch: 0,
         }
     }
 }
@@ -628,6 +670,7 @@ impl NeoDebugger {
                 .values()
                 .any(|rule| !matches!(rule.selector, RuleSelector::Field { .. }))
             || self.exec.obs.track
+            || self.bus.is_some()
     }
 
     /// Whether a step is still armed after a stop.
@@ -700,6 +743,11 @@ impl NeoDebugger {
         self.mutations.mark_historical();
         self.freezes.clear();
         self.search = None;
+        self.exec.obs.bus_events.clear();
+        if let Some(log) = &mut self.bus {
+            self.bus_epoch = self.bus_epoch.wrapping_add(1);
+            log.discontinuity(self.bus_epoch);
+        }
     }
 
     /// Drop every rule and step, for an integrity claim.
@@ -712,6 +760,7 @@ impl NeoDebugger {
         }
         self.exec.obs.track = false;
         self.writers = None;
+        self.set_bus_off();
     }
 
     fn allocate(&mut self) -> Result<RuleId, DebugError> {
@@ -842,6 +891,9 @@ impl NeoDebugger {
                     .map(|cpu| board.location_pc(cpu).map(|_| stack_level(board, cpu))),
             );
             self.observed_until = Some(cut);
+            if let Some(log) = &mut self.bus {
+                log.gap();
+            }
         }
         if let Some(writers) = &mut self.writers
             && (gap || writers.from.is_none())
@@ -953,11 +1005,15 @@ impl NeoDebugger {
     /// prefix to keep (an error).
     pub(crate) fn finish_run<B: NeoBoard>(&mut self, board: &B, cut: Time, retained: bool) {
         let pending = core::mem::take(&mut self.exec.obs.writes);
+        let facts = core::mem::take(&mut self.exec.obs.bus_events);
         if !retained {
             self.observed_until = None;
             return;
         }
         self.observed_until = Some(cut);
+        if let Some(log) = &mut self.bus {
+            log.fold(&facts, cut.edge);
+        }
         let Some(writers) = &mut self.writers else {
             return;
         };
@@ -1106,6 +1162,58 @@ impl NeoDebugger {
             cpu,
             u32::try_from(address).ok().filter(|&a| a <= cpu.mask())?,
         )
+    }
+
+    // ----- bus and interrupt telemetry -----
+
+    pub(crate) const fn bus_tracking(&self) -> bool {
+        self.bus.is_some()
+    }
+
+    /// Turn the telemetry on or off. Turning it on starts an empty epoch; the
+    /// run that follows anchors it.
+    pub(crate) fn set_bus_tracking<B: NeoBoard>(&mut self, enabled: bool, cut: Time) {
+        if enabled == self.bus.is_some() {
+            return;
+        }
+        if !enabled {
+            self.set_bus_off();
+            return;
+        }
+        self.bus_epoch = self.bus_epoch.wrapping_add(1);
+        let mut log = NeoBusLog::new(B::BUS, B::bus_time, self.bus_epoch);
+        if self.observed_until == Some(cut) {
+            // The run that ended here was observed: continuity holds from this cut.
+            log.gap();
+        }
+        self.bus = Some(log);
+        self.exec.obs.bus_on = true;
+        self.exec.obs.bus_events.clear();
+    }
+
+    fn set_bus_off(&mut self) {
+        if self.bus.take().is_some() {
+            self.bus_epoch = self.bus_epoch.wrapping_add(1);
+        }
+        self.exec.obs.bus_on = false;
+        self.exec.obs.bus_events.clear();
+    }
+
+    pub(crate) fn bus_view(&self, cut: Time) -> Result<NeoBusView, DebugError> {
+        let log = self.bus.as_ref().ok_or(DebugError::Unavailable)?;
+        let mut view = log.view();
+        if self.observed_until != Some(cut) {
+            // What is open belongs to a cut the session has left.
+            view.snapshot = top_host_api::NeoBusSnapshot::default();
+        }
+        Ok(view)
+    }
+
+    pub(crate) fn clear_bus(&mut self) -> Result<(), DebugError> {
+        let log = self.bus.as_mut().ok_or(DebugError::Unavailable)?;
+        self.bus_epoch = self.bus_epoch.wrapping_add(1);
+        log.clear(self.bus_epoch);
+        Ok(())
     }
 
     // ----- mutation -----

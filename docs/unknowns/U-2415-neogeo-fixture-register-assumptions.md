@@ -34,14 +34,17 @@ documentation, unqualified.
 MAME 0.289 loads the cartridge and the six regions equal the fixture byte for
 byte, but neither the MVS nor the AES BIOS starts the program, so no register,
 port or header assumption above was exercised. What the BIOS requires of the
-header is [U-2449](U-2449-neogeo-bios-cartridge-acceptance.md). This entry stays
-open until a fixture header makes the oracle reach the mailbox.
+header is [U-2449](U-2449-neogeo-bios-cartridge-acceptance.md).
+
+## Oracle result 2 (I-NG-ORACLE1, 2026-12-18)
+
+With the BIOS requirements of [U-2449](U-2449-neogeo-bios-cartridge-acceptance.md) met by the committed fixture and the run-time fill, the cartridge program ran to the end on both boards (MAME 0.289, `euro` and `asia`). The mailbox reaches status 1 at stage 4, the work RAM readback and the P word sum pass, and the Z80 answers both commands with `$5B` and `$58` (`oracle.manifest`, `mailbox` lines). That qualifies, on MAME only, the watchdog write at `$300001`, the sound command and reply port at `$320000`, the Z80 command, NMI and reply path, and the entry at `$122`, which the BIOS reaches. The first 20,000 instructions of the cartridge's code are pinned by hash. The palette (`$400000`) and LSPC (`$3C0000`..`$3C0004`) writes of stage 3, the YM2610 ADPCM-A register writes of command 2 and the `NEO-GEO` header fields beyond the tag and entry jumps are not read back by the fixture, so they stay unqualified until a VRAM, palette or sound capture.
 
 ## How it could be settled
 
-S-NG-SYS and S-NG-AV settle each register in their module headers. Running the
-cartridge on the oracle chosen by I-NG-ORACLE0 (MAME-for-ai) with a CPU trace
-confirms the mailbox reaches status 1, stage 4. Failures narrow to a stage.
+S-NG-SYS and S-NG-AV settle each register in their module headers. The
+mailbox now reaches status 1, stage 4 on the oracle. What remains is a readback
+of the video, palette and ADPCM-A writes, by a frame or register capture.
 
 ## Current implementation choice
 

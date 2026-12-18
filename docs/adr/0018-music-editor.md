@@ -96,6 +96,23 @@ driver binaries. Later third-party formats carry data only. Keep authored
 fixture source and digests in Git and generated ROMs in build output.
 [Repository clean-room policy](../process/CLEAN-ROOM.md)
 
+### D10 — Atari 2600 target
+
+As of 2026-12-18 the editor offers the Atari 2600 (issue #428). The TIA has
+two channels, so the tracker has two columns and the schema gains the
+`a2600` target, its NTSC and PAL profiles and a `tia` instrument (AUDC,
+AUDV and macros, schema 5). The compiler turns each note into an AUDC, AUDF
+and AUDV, and the pitch table comes from the TIA spec in `top-tia`. The rig
+in `top-sound-rig` wraps the board's audio block and 48 kHz projection, so
+the editor and the board produce one stream. There is no VGM export because
+no VGM chip exists. The cartridge export is an authored 0BSD 6502 player
+that writes one register per scanline, with banks up to 32 KiB. The
+single-bank cartridge is qualified at L2 on the standalone core. The banked
+layouts (F8, F6 and F4) are covered only by a stream-reader round trip and a
+hand model of the player until a banked L2 run exists
+([U-3132](../unknowns/U-3132-tia-driver-hardware.md)). The target adds no
+TIA-specific code to `top-core`.
+
 ## Rejected alternatives
 
 - A separate desktop binary would duplicate packaging across five platforms

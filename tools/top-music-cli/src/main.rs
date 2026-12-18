@@ -16,7 +16,7 @@ use top_music::{
     patch::{PatchFormat, Y12Metadata},
     render::{
         Channel, MdChannel, NgcdChannel, Options, OutputSource, RATE, Renderer, SmsChannel,
-        resample_44100, wav,
+        TiaChannel, resample_44100, wav,
     },
     rom, vgm, xgm,
 };
@@ -34,8 +34,8 @@ const USAGE: &str = "Usage:
   top-music export <song.topsong> --echo DIR [--subsong N] [--echo-pcm-rate HZ]
                    (DIR must not exist)
   top-music import-midi <in.mid> -o out.topsong
-                   [--target md|sms|gg|sg1000|sms-fm|sms-fm-rhythm|ngcd]
-                   [--profile ntsc|pal|sms-ntsc|sms-pal|sms-fm-ntsc|gg-ntsc|sg-ntsc|ngcd-v1]
+                   [--target md|sms|gg|sg1000|sms-fm|sms-fm-rhythm|ngcd|a2600]
+                   [--profile ntsc|pal|sms-ntsc|sms-pal|sms-fm-ntsc|gg-ntsc|sg-ntsc|ngcd-v1|a2600-ntsc|a2600-pal]
                    [--speed N] [--rows N]
   top-music patch export <song.topsong> --instrument ID -o out.(tfi|vgi|eif|y12)
                    [--name S] [--dumper S] [--game S]
@@ -109,6 +109,12 @@ fn stems_for(song: &Song) -> Vec<(&'static str, Channel)> {
             ("adpcm-a4", Channel::Ngcd(NgcdChannel::AdpcmA(3))),
             ("adpcm-a5", Channel::Ngcd(NgcdChannel::AdpcmA(4))),
             ("adpcm-a6", Channel::Ngcd(NgcdChannel::AdpcmA(5))),
+        ];
+    }
+    if target == System::A2600 {
+        return vec![
+            ("aud0", Channel::Tia(TiaChannel::Tia0)),
+            ("aud1", Channel::Tia(TiaChannel::Tia1)),
         ];
     }
     let mut stems = ["psg1", "psg2", "psg3", "noise"]
@@ -432,9 +438,11 @@ fn parse_system(value: &OsStr) -> Result<System, String> {
         Ok(System::SmsFmRhythm)
     } else if value == "ngcd" {
         Ok(System::Ngcd)
+    } else if value == "a2600" {
+        Ok(System::A2600)
     } else {
         Err(format!(
-            "invalid --target value: {} (expected md|sms|gg|sg1000|sms-fm|sms-fm-rhythm|ngcd)",
+            "invalid --target value: {} (expected md|sms|gg|sg1000|sms-fm|sms-fm-rhythm|ngcd|a2600)",
             value.to_string_lossy()
         ))
     }
@@ -457,10 +465,14 @@ fn parse_profile(value: &OsStr) -> Result<RenderProfile, String> {
         Ok(RenderProfile::SmsFmNtsc)
     } else if value == "ngcd-v1" {
         Ok(RenderProfile::NgcdV1)
+    } else if value == "a2600-ntsc" {
+        Ok(RenderProfile::A2600Ntsc)
+    } else if value == "a2600-pal" {
+        Ok(RenderProfile::A2600Pal)
     } else {
         Err(format!(
             "invalid --profile value: {} (expected \
-             ntsc|pal|sms-ntsc|sms-pal|sms-fm-ntsc|gg-ntsc|sg-ntsc|ngcd-v1)",
+             ntsc|pal|sms-ntsc|sms-pal|sms-fm-ntsc|gg-ntsc|sg-ntsc|ngcd-v1|a2600-ntsc|a2600-pal)",
             value.to_string_lossy()
         ))
     }
@@ -474,6 +486,7 @@ fn default_profile(target: System) -> RenderProfile {
         System::Sg1000 => RenderProfile::SgNtsc,
         System::SmsFm | System::SmsFmRhythm => RenderProfile::SmsFmNtsc,
         System::Ngcd => RenderProfile::NgcdV1,
+        System::A2600 => RenderProfile::A2600Ntsc,
     }
 }
 
