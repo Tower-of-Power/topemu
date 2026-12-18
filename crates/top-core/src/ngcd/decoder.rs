@@ -507,6 +507,12 @@ impl Decoder {
         self.ctrl0 & WRRQ != 0
     }
 
+    /// The buffer address of the header of the sector the last publication wrote, which
+    /// is where the pointer register points until the guest moves it (T-NGCD-DMA).
+    pub(super) const fn header_position(&self) -> u16 {
+        self.pt
+    }
+
     pub(super) const fn correction_bypassed(&self) -> bool {
         self.ctrl0 & ECOR == 0 || self.ctrl0.trailing_zeros() >= 2 || self.ctrl1 & 0x10 == 0
     }

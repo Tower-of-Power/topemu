@@ -309,6 +309,15 @@ impl Audio {
         }
     }
 
+    /// Write zero to `AUDC0` through `AUDV1` at once, as a board does for a
+    /// loader that silences the chip before it hands over. The mixer's held
+    /// level changes at the next closure, as it does for a program's own write.
+    pub fn zero_registers(&mut self) {
+        for register in AUDC0..=AUDV1 {
+            self.write(register, 0);
+        }
+    }
+
     fn close(&mut self) -> Closure {
         // Integer average of each channel, truncated separately.
         let count = self.count.max(1);

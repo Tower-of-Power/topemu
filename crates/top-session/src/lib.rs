@@ -8,12 +8,13 @@ mod a2600;
 mod a2600_input;
 pub use a2600::{
     A2600_AMIGA_MOUSE, A2600_ASPECT_KEY, A2600_ATARI_MOUSE, A2600_BOOSTER_GRIP, A2600_COMPUMATE,
-    A2600_DRIVING, A2600_FRAME_CUT, A2600_JOYSTICK, A2600_JOYSTICK_2B, A2600_KEYPAD,
-    A2600_MEGA_DRIVE_PAD, A2600_MINDLINK, A2600_PADDLES, A2600_PALETTE_KEY, A2600_PHOSPHOR_KEY,
-    A2600_PORT_KEYS, A2600_POWER_ON_KEY, A2600_RUN_AHEAD_KEY, A2600_STANDARD_KEY, A2600_TRACKBALL,
-    A2600_WINDOW_KEY, A2600Facts, A2600Movie, A2600Session, A2600Settings, Aspect, ConsoleSwitches,
-    Crop, Layout, MovieEvent, Persistence, Window, a2600_controller_choice, a2600_controller_value,
-    a2600_option_schema, a2600_settings, apply_a2600_rom_patches,
+    A2600_DRIVING, A2600_ELF_FAST_KEY, A2600_FAST_LOAD_KEY, A2600_FRAME_CUT, A2600_JOYSTICK,
+    A2600_JOYSTICK_2B, A2600_KEYPAD, A2600_MEGA_DRIVE_PAD, A2600_MINDLINK, A2600_PADDLES,
+    A2600_PALETTE_KEY, A2600_PHOSPHOR_KEY, A2600_PORT_KEYS, A2600_POWER_ON_KEY,
+    A2600_RUN_AHEAD_KEY, A2600_STANDARD_KEY, A2600_TRACKBALL, A2600_WINDOW_KEY, A2600Facts,
+    A2600Movie, A2600Session, A2600Settings, Aspect, ConsoleSwitches, Crop, Layout, MovieEvent,
+    Persistence, Window, a2600_controller_choice, a2600_controller_value, a2600_option_schema,
+    a2600_settings, apply_a2600_rom_patches,
 };
 pub use a2600_input::submit_a2600_input;
 pub use top_core::a2600::EEPROM_LEN as A2600_EEPROM_LEN;
@@ -63,10 +64,10 @@ pub use ngcd::{
 };
 pub use ngcd_video::{NGCD_RGB_REVISION, NgcdPresentation};
 pub use ngp::{
-    NGP_ACHIEVEMENT_GUEST_BASE, NGP_ACHIEVEMENT_LEN, NGP_MODEL_KEY, NGP_POWER_KEY, NGP_RTC_KEY,
-    NGP_RUN_AHEAD_KEY, NgpBoot, NgpBootError, NgpEnd, NgpFirmwareClass, NgpMovie, NgpMovieEntry,
-    NgpReplayIdentity, NgpSession, ngp_achievement_guest, ngp_achievement_offset,
-    ngp_option_schema,
+    NGP_ACHIEVEMENT_GUEST_BASE, NGP_ACHIEVEMENT_LEN, NGP_LCD_GHOSTING_KEY, NGP_LCD_GRID_KEY,
+    NGP_MODEL_KEY, NGP_POWER_KEY, NGP_RTC_KEY, NGP_RUN_AHEAD_KEY, NgpBoot, NgpBootError, NgpEnd,
+    NgpFirmwareClass, NgpMovie, NgpMovieEntry, NgpReplayIdentity, NgpSession,
+    ngp_achievement_guest, ngp_achievement_offset, ngp_option_schema,
 };
 pub use ngp_saves::{
     Confirmed as NgpConfirmed, NgpSaves, NgpStart, OpenError as NgpOpenError,
