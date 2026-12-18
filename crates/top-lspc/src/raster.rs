@@ -67,6 +67,11 @@ impl Raster {
         (readable_v(grid, at) << 7) | u16::from(self.animation)
     }
 
+    /// The field divider countdown. A debugger peek: the counter itself is not a port.
+    pub(crate) const fn animation_divider(self) -> u8 {
+        self.divider
+    }
+
     pub(crate) fn timer_high(&mut self, value: u16) {
         self.reload = (self.reload & 0xffff) | (u32::from(value) << 16);
     }
