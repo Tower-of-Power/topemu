@@ -1120,13 +1120,13 @@ fn transfer(
     let InputBus { tia, ports, config } = inputs;
     cart.clock(at, config.ticks_per_second());
     cart.address(proposal);
-    // The byte the cartridge drives onto cycles it does not answer. Only an ELF cartridge drives
-    // one: for every other board it is the constant zero.
-    let drive = cart.drive().unwrap_or(0);
+    // The byte the cartridge drives onto cycles it does not answer is read where it is ORed in,
+    // after the device calls, so that no register holds it across them. Only an ELF cartridge
+    // drives one: for every other board it is the constant zero.
     let addr = proposal.pin_address;
     let data = match proposal.direction {
         Direction::Write(data) => {
-            let data = data | drive;
+            let data = data | cart.drive().unwrap_or(0);
             match Target::decode(addr) {
                 Target::Tia if addr & 0x3f <= 0x2c => {
                     board.tia_write = Some([(addr & 0x3f) as u8, data]);
@@ -1149,8 +1149,12 @@ fn transfer(
         }
         Direction::Read => match Target::decode(addr) {
             Target::Cart => cart.read(addr, board.residue),
-            Target::Riot => riot.read(addr, ports.digital(), board.switch_pins) | drive,
-            Target::Tia => ports.tia_read(tia, addr, board.residue, at, config) | drive,
+            Target::Riot => {
+                riot.read(addr, ports.digital(), board.switch_pins) | cart.drive().unwrap_or(0)
+            }
+            Target::Tia => {
+                ports.tia_read(tia, addr, board.residue, at, config) | cart.drive().unwrap_or(0)
+            }
         },
     };
     cart.data(proposal, data);

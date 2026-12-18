@@ -657,12 +657,15 @@ fn unsupported_host_functions_are_program_faults() {
         // The drive is released, the queue is emptied, the 6507 continues on open bus.
         assert!(!debug.driving);
         assert_eq!(debug.queue_len, 0);
+        // Open bus: a read with A12 high returns the previous bus value, which the idle cycle
+        // left as the console's own byte.
+        let previous = rig.residue;
         let out = rig.cycle(0x1000, Cycle::Fetch, 0xff);
         assert_eq!(
             out,
             Out {
                 drive: None,
-                byte: 0xff
+                byte: previous
             }
         );
     }

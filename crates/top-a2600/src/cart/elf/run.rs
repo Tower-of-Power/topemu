@@ -612,6 +612,8 @@ impl Runtime {
             self.st.offset = offset;
             self.st.rem_core = rem_core;
             self.st.rem_offset = rem_offset;
+            // A stamp is the core time of a call, which is a whole number of Arm cycles, so it is a
+            // multiple of the old H and the division below is exact: no remainder to carry.
             for i in 0..self.queue.len() {
                 if let Some(mut entry) = self.queue.get(i) {
                     entry.stamp = (entry.stamp * i128::from(new)).div_euclid(i128::from(old));

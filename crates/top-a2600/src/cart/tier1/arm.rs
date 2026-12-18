@@ -776,10 +776,6 @@ impl Mapper {
 
     /// Cycle time and rate of the bus cycle about to run.
     pub(super) fn arm_time(&mut self, at: u64, ticks_per_second: u64) {
-        if self.elf.is_some() {
-            self.elf_time(at, ticks_per_second);
-            return;
-        }
         self.bus_time = (at, ticks_per_second);
     }
 

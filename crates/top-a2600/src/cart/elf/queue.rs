@@ -49,7 +49,7 @@ impl Entry {
         stamp.copy_from_slice(&raw[8..24]);
         Self {
             address: u16::from_le_bytes([raw[0], raw[1]]) & 0x1fff,
-            mask: u16::from_le_bytes([raw[2], raw[3]]),
+            mask: u16::from_le_bytes([raw[2], raw[3]]) & FULL_MASK,
             value: raw[4],
             release: raw[5] != 0,
             stamp: i128::from_le_bytes(stamp),

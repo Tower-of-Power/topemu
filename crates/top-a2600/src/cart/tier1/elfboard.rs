@@ -14,6 +14,11 @@ use top_state::{MemBlock, file::PowerOn};
 use super::Mapper;
 use crate::cart::elf::{ElfDebug, ElfOptions, Runtime};
 
+// The ELF entry points stay out of line: inlined, the runtime's clock and queue code made
+// `Mapper::clock` too large to inline into the per-cycle strobe (+1.5% host instructions on
+// every other cartridge). `inline(never)` here is not a hint on the mapper bus path. ELF has no
+// clock hook of its own: `arm_time` stores the cycle's time like every ARM board and
+// `elf_address` passes it on, so `Mapper::clock` is the same code as without ELF.
 impl Mapper {
     /// Links and starts an ELF image. The caller has checked the header.
     pub(super) fn elf_attach(
@@ -26,27 +31,25 @@ impl Mapper {
         Ok(())
     }
 
-    /// The tick of the cycle about to run and the rate of the console.
-    pub(super) fn elf_time(&mut self, at: u64, ticks_per_second: u64) {
-        if let Some(runtime) = self.elf.as_mut() {
-            runtime.clock(at, ticks_per_second);
-        }
-    }
-
     /// The address of a cycle: runs the Arm, consumes a queued transaction.
+    #[inline(never)]
     pub(super) fn elf_address(&mut self, cycle: Proposal) {
         if let Some(runtime) = self.elf.as_mut() {
+            // The board refreshed `bus_time` through `Cartridge::clock` just before this cycle.
+            runtime.clock(self.bus_time.0, self.bus_time.1);
             runtime.address(cycle.pin_address);
             self.drive_or = runtime.drive().unwrap_or(0);
         }
     }
 
     /// A read with A12 high: the driven byte or the open bus.
+    #[inline(never)]
     pub(super) fn elf_read(&self, residue: u8) -> u8 {
         self.elf.as_ref().map_or(residue, |rt| rt.read(residue))
     }
 
     /// The resolved byte of a finished cycle.
+    #[inline(never)]
     pub(super) fn elf_data(&mut self, cycle: Proposal, byte: u8) {
         if let Some(runtime) = self.elf.as_mut() {
             runtime.data(cycle.pin_address, cycle.kind == AccessKind::DataRead, byte);
