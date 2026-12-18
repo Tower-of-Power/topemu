@@ -229,6 +229,12 @@ impl NgpDesktop {
         self.session.set_run_ahead(depth);
     }
 
+    /// The LCD grid and ghosting stored for this launch. A claim still shows
+    /// the raw picture until it ends.
+    pub fn set_lcd(&mut self, grid: bool, ghosting: bool) {
+        self.session.set_lcd(grid, ghosting);
+    }
+
     fn now_seconds() -> u64 {
         SystemTime::now()
             .duration_since(UNIX_EPOCH)

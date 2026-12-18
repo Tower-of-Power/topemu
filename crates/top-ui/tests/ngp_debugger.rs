@@ -233,7 +233,7 @@ fn the_pocket_workspace_opens_and_stops_on_a_breakpoint() {
 
     let trace = script.open(&mut session, &search, "Trace");
     trace.dump("pocket-debug-trace");
-    trace.assert_has("Start capture");
+    trace.assert_has("Start trace");
 
     let cdl = script.open(&mut session, &trace, "Code / data");
     cdl.dump("pocket-debug-cdl");
@@ -286,6 +286,7 @@ fn the_pocket_workspace_opens_and_stops_on_a_breakpoint() {
         script.workspace.observe(probe, &outcome);
     }
     let stopped = script.frame(&mut session, []);
-    stopped.dump("pocket-debug-breakpoint");
-    stopped.assert_has("TLCS-900/H $FF0005  CallSite");
+    let at_call = script.open(&mut session, &stopped, "CPU");
+    at_call.dump("pocket-debug-breakpoint");
+    at_call.assert_has("TLCS-900/H $FF0005  CallSite");
 }

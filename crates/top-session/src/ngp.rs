@@ -48,6 +48,15 @@
 //!    reads through [`NgpSession::read_achievement_memory`]; see the
 //!    `achievements` module header. It was the last prerequisite of the
 //!    Hardcore claim (#342).
+//! 8. **LCD presentation.** Ghosting (`ngp.lcd.ghosting`) and the pixel grid
+//!    (`ngp.lcd.grid`) are final-presentation enhancements. They paint the
+//!    resolved XRGB surface after VID2, in [`present`], and never touch the
+//!    machine. History is dropped on an unaligned field, a restore, or when
+//!    ghosting turns off. A claim shows the raw 160×152 picture. The blend
+//!    and the seam are a product choice, not a panel measurement. Integer
+//!    scaling uses the square-pixel aspect [`ASPECT`], the same way the Game
+//!    Gear's 160×144 window uses 10:9, so a whole number of lines is a whole
+//!    number of panel pixels.
 //!
 //! # Known unknowns
 //!
@@ -88,6 +97,7 @@ use crate::{
 };
 
 mod achievements;
+mod present;
 pub use achievements::{
     NGP_ACHIEVEMENT_GUEST_BASE, NGP_ACHIEVEMENT_LEN, ngp_achievement_guest, ngp_achievement_offset,
 };
@@ -103,6 +113,10 @@ pub const NGP_MODEL_KEY: &str = "ngp.model";
 pub const NGP_RTC_KEY: &str = "ngp.rtc";
 /// Run-ahead depth in fields. Live.
 pub const NGP_RUN_AHEAD_KEY: &str = "ngp.run_ahead";
+/// LCD pixel grid. Live final presentation, off while a claim is held.
+pub const NGP_LCD_GRID_KEY: &str = "ngp.lcd.grid";
+/// LCD ghosting. Live final presentation, off while a claim is held.
+pub const NGP_LCD_GHOSTING_KEY: &str = "ngp.lcd.ghosting";
 /// An event, not a setting: the frontend presses Power. It fences publication
 /// and presses the switch for a fixed span, as a close does ([`NgpSession::request_close`]).
 pub const NGP_POWER_KEY: &str = "ngp.power";
@@ -434,7 +448,10 @@ pub struct NgpSession {
     recovery: Box<Slot<Machine>>,
     prediction: Option<Box<Prediction>>,
     run_ahead: Option<NonZeroU8>,
+    lcd_grid: bool,
+    lcd_ghosting: bool,
     picture: Picture,
+    display: present::Display,
     scratch: Vec<u8>,
     pcm: Pcm,
     digests: Option<FrameDigests>,
@@ -537,7 +554,10 @@ impl NgpSession {
             recovery: Box::new(system.slot()),
             prediction: None,
             run_ahead: None,
+            lcd_grid: false,
+            lcd_ghosting: false,
             picture: Picture::new(),
+            display: present::Display::new(),
             scratch: Vec::with_capacity(PIXELS * 2),
             pcm: Pcm {
                 first: 0,
@@ -658,6 +678,24 @@ impl NgpSession {
         self.run_ahead = depth;
         if depth.is_none() {
             self.prediction = None;
+        }
+    }
+
+    /// Select the LCD grid and ghosting. Both are final presentation. A claim
+    /// keeps the choice and still shows the raw picture until it ends.
+    pub fn set_lcd(&mut self, grid: bool, ghosting: bool) {
+        if ghosting != self.lcd_ghosting {
+            self.display.invalidate();
+        }
+        self.lcd_grid = grid;
+        self.lcd_ghosting = ghosting;
+    }
+
+    fn presented_size(&self) -> (u32, u32) {
+        if self.lcd_grid && self.claim.is_none() {
+            (WIDTH * present::CELL, HEIGHT * present::CELL)
+        } else {
+            (WIDTH, HEIGHT)
         }
     }
 
@@ -783,6 +821,7 @@ impl NgpSession {
             return Err(DebugError::IntegrityRequiresColdBoot);
         }
         self.claim = Some(claim);
+        self.display.clear();
         self.run_ahead = None;
         self.prediction = None;
         self.states.rewind = None;
@@ -793,6 +832,7 @@ impl NgpSession {
 
     pub const fn leave_integrity_claim(&mut self) {
         self.claim = None;
+        self.display.invalidate();
     }
 
     /// The fixed policy with a calendar other than the prescribed default.
@@ -907,6 +947,7 @@ impl NgpSession {
         self.speculative = false;
         self.prediction = None;
         self.picture.info = None;
+        self.display.clear();
         self.pcm.first = u64::MAX;
         self.next_index = self.system.cut().edge / NOMINAL_FIELD;
         // A recording cannot span a load or a rewind: its later cuts no longer
@@ -1074,6 +1115,36 @@ fn apply_cheats(system: &mut System<Ngp>, patches: &top_cheats::Patches) -> bool
     changed
 }
 
+impl NgpSession {
+    /// Paint the host picture from the field just produced. Prediction, when
+    /// it completed, is what the player sees; the digest already used the
+    /// machine's own pixels.
+    fn compose(&mut self, predicted: bool, ghost: bool) {
+        let strict = self.claim.is_some();
+        let ghost = ghost && !strict;
+        let grid = self.lcd_grid && !strict;
+        let NgpSession {
+            prediction,
+            picture,
+            display,
+            ..
+        } = self;
+        let source = if predicted {
+            prediction.as_ref().and_then(|prediction| {
+                prediction
+                    .picture
+                    .info
+                    .map(|info| (prediction.picture.pixels.as_slice(), info))
+            })
+        } else {
+            picture.info.map(|info| (picture.pixels.as_slice(), info))
+        };
+        if let Some((pixels, info)) = source {
+            display.compose(pixels, info, ghost, grid);
+        }
+    }
+}
+
 impl CoreSession for NgpSession {
     fn info(&self) -> &CoreInfo {
         &self.info
@@ -1084,11 +1155,12 @@ impl CoreSession for NgpSession {
     }
 
     fn av_info(&self) -> AvInfo {
+        let (width, height) = self.presented_size();
         AvInfo {
-            width: WIDTH,
-            height: HEIGHT,
-            max_width: WIDTH,
-            max_height: HEIGHT,
+            width,
+            height,
+            max_width: WIDTH * present::CELL,
+            max_height: HEIGHT * present::CELL,
             aspect: ASPECT,
             fps: FPS,
             sample_rate: PCM_RATE,
@@ -1143,6 +1215,21 @@ impl CoreSession for NgpSession {
                 self.set_run_ahead(depth);
                 Ok(())
             }
+            HostEventKind::Option { key, value }
+                if key == NGP_LCD_GRID_KEY || key == NGP_LCD_GHOSTING_KEY =>
+            {
+                let on = match value.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    _ => return Err(EventError::Unsupported),
+                };
+                if key == NGP_LCD_GRID_KEY {
+                    self.set_lcd(on, self.lcd_ghosting);
+                } else {
+                    self.set_lcd(self.lcd_grid, on);
+                }
+                Ok(())
+            }
             HostEventKind::Option { key, .. } if key == NGP_POWER_KEY => self.request_close(),
             HostEventKind::Reset(ResetKind::Soft) => self.submit_input(at, Input::Reset),
             _ => Err(EventError::Unsupported),
@@ -1171,15 +1258,20 @@ impl CoreSession for NgpSession {
             && self.claim.is_none()
             && !self.system.debug_ref().observing()
             && self.run_ahead.is_some_and(|depth| self.predict(depth));
+        if ctl.video && result == RunOutcome::FrameDone {
+            // A speculative field is not the picture the player keeps. Blending
+            // it in, or remembering it, would ghost across a frame that rewind
+            // or run-ahead is about to discard.
+            let ghost = self.lcd_ghosting && ctl.phase != ExecutionPhase::Speculative;
+            self.compose(predicted, ghost);
+        }
         let this: &'frame Self = self;
         out.video = if !ctl.video || result != RunOutcome::FrameDone {
             VideoOut::None
         } else {
-            let picture = match (&this.prediction, predicted) {
-                (Some(prediction), true) => &prediction.picture,
-                _ => &this.picture,
-            };
-            picture.frame().map_or(VideoOut::None, VideoOut::Software)
+            this.display
+                .frame()
+                .map_or(VideoOut::None, VideoOut::Software)
         };
         result
     }
@@ -1226,9 +1318,17 @@ impl CoreSession for NgpSession {
         if self.system.ngp_flash_read_only() {
             options.push(("ngp.flash_geometry".into(), "unqualified".into()));
         }
+        options.push((NGP_LCD_GRID_KEY.into(), on_off(self.lcd_grid).into()));
+        options.push((
+            NGP_LCD_GHOSTING_KEY.into(),
+            on_off(self.lcd_ghosting).into(),
+        ));
         let mut enhancements = Vec::new();
         if self.cheats_active {
             enhancements.push(EnhancementClass::MachineAltering);
+        }
+        if self.claim.is_none() && (self.lcd_grid || self.lcd_ghosting) {
+            enhancements.push(EnhancementClass::FinalPresentation);
         }
         IntegrityReport {
             options,
@@ -1256,6 +1356,8 @@ impl OptionSet for NgpSession {
                 Some(1) => "1",
                 Some(_) => "2",
             }),
+            NGP_LCD_GRID_KEY => Some(on_off(self.lcd_grid)),
+            NGP_LCD_GHOSTING_KEY => Some(on_off(self.lcd_ghosting)),
             _ => None,
         }
     }
@@ -1314,7 +1416,8 @@ pub fn ngp_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
     let categories = vec![OptionCategory {
         key: "ngp".into(),
         label: "Neo Geo Pocket".into(),
-        description: "Board, clock and latency options of the Pocket and Pocket Color.".into(),
+        description: "Board, clock, latency and the LCD picture of the Pocket and Pocket Color."
+            .into(),
     }];
     let def =
         |key: &str, label: &str, description: &str, values: &[(&str, &str)], default: &str| {
@@ -1362,7 +1465,32 @@ pub fn ngp_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
         &[("0", "Off"), ("1", "1 field"), ("2", "2 fields")],
         "0",
     );
-    (categories, vec![model, rtc, run_ahead])
+    let lcd = |key: &str, label: &str, description: &str| {
+        let mut row = def(
+            key,
+            label,
+            description,
+            &[("off", "Off"), ("on", "On")],
+            "off",
+        );
+        row.enhancement = Some(EnhancementClass::FinalPresentation);
+        row
+    };
+    let grid = lcd(
+        NGP_LCD_GRID_KEY,
+        "LCD grid",
+        "Draw a dark seam between the panel's pixels. Integer scaling keeps each cell whole. Integrity mode shows the raw 160×152 picture.",
+    );
+    let ghosting = lcd(
+        NGP_LCD_GHOSTING_KEY,
+        "LCD ghosting",
+        "Keep a quarter of the previous picture, so the panel holds its last image. Integrity mode shows the raw 160×152 picture.",
+    );
+    (categories, vec![model, rtc, grid, ghosting, run_ahead])
+}
+
+const fn on_off(enabled: bool) -> &'static str {
+    if enabled { "on" } else { "off" }
 }
 
 const fn model_key(model: Model) -> &'static str {
