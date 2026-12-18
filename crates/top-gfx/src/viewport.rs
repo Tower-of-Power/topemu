@@ -212,6 +212,41 @@ mod tests {
             rect(240, 0, 1440, 1080)
         );
     }
+
+    /// The Pocket panel is 160×152 square pixels (aspect 20:19), the same
+    /// integer-line contract as the Game Gear's 160×144 window at 10:9.
+    /// A whole number of lines is then a whole number of panel pixels. The
+    /// LCD grid doubles each cell and keeps that aspect, so its seams scale
+    /// the same way.
+    #[test]
+    fn pocket_integer_scaling_lands_on_whole_panel_pixels() {
+        let panel = Ratio {
+            numerator: 20,
+            denominator: core::num::NonZeroU64::new(19).unwrap(),
+        };
+        let native = viewport(
+            [1920, 1080],
+            panel,
+            Rotation::R0,
+            Scaling::IntegerLines(152),
+        );
+        assert_eq!(native, rect(400, 8, 1120, 1064));
+        assert_eq!(native.width / 160, native.height / 152);
+        let grid = viewport(
+            [1920, 1080],
+            panel,
+            Rotation::R0,
+            Scaling::IntegerLines(304),
+        );
+        assert_eq!(grid, rect(480, 84, 960, 912));
+        assert_eq!(grid.width / 320, grid.height / 304);
+        let gear = Ratio {
+            numerator: 10,
+            denominator: core::num::NonZeroU64::new(9).unwrap(),
+        };
+        let gg = viewport([1920, 1080], gear, Rotation::R0, Scaling::IntegerLines(144));
+        assert_eq!(gg.width / 160, gg.height / 144);
+    }
 }
 
 #[cfg(test)]

@@ -3106,3 +3106,65 @@ fn the_pocket_bios_settings_controls_and_refusal_screens() {
     shown.node(Role::Dialog, message.title);
     shown.dump("pocket-bios-refusal");
 }
+
+/// The LCD grid and ghosting rows, and the same page while integrity mode
+/// is on. Both stay available: a claim shows the raw picture itself.
+#[test]
+fn the_pocket_lcd_settings_are_on_the_console_page() {
+    let (categories, rows) = top_session::ngp_option_schema();
+    let options = A2600Rows(categories, rows);
+    let (global, per_game) = (BTreeMap::new(), BTreeMap::new());
+    let model = |integrity_mode| SettingsModel {
+        options: &options,
+        global: &global,
+        per_game: &per_game,
+        running_game: None,
+        integrity_mode,
+        cartridge: None,
+        folders: None,
+        library: None,
+        bios: None,
+        controls: None,
+        hotkeys: None,
+        playback: None,
+        master_volume: None,
+        save_diagnostic_logs: None,
+        enhanced_psg_running: None,
+    };
+    let mut gallery = gallery();
+    for (scene, integrity) in [("pocket-lcd-settings", false), ("pocket-lcd-strict", true)] {
+        let mut window = SettingsWindow::default();
+        let mut draw = |gallery: &mut Gallery, events: Vec<UiEvent>| {
+            gallery.see().page(events, |ui| {
+                let opener = ui.button("Open");
+                if !window.is_open() {
+                    window.open_game(&opener, "pocket".into(), "Synthetic Pocket".into());
+                }
+                window.show(ui, &model(integrity));
+            })
+        };
+        draw(&mut gallery, vec![]);
+        let state = draw(&mut gallery, vec![]);
+        for label in ["LCD grid", "LCD ghosting", "raw 160\u{00d7}152 picture"] {
+            assert!(
+                state.tree.nodes.iter().any(|(_, node)| {
+                    node.label().is_some_and(|text| text.contains(label))
+                        || node.value().is_some_and(|text| text.contains(label))
+                        || node.description().is_some_and(|text| text.contains(label))
+                }),
+                "{scene} shows {label}"
+            );
+        }
+        if integrity {
+            // Final presentation stays editable. The session, not this page,
+            // shows the raw picture while a claim is held.
+            for name in ["LCD grid", "LCD ghosting"] {
+                assert!(
+                    !state.node(Role::CheckBox, name).1.is_disabled(),
+                    "{name} stays available in integrity mode"
+                );
+            }
+        }
+        state.dump(scene);
+    }
+}
