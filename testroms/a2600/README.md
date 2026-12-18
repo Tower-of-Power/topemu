@@ -49,3 +49,6 @@ that window are not observable there. Details: `top-tia` reference 31.
 The tests also compare the uninterrupted and split traces, and replay
 from Slot, Positional and File snapshots at the relevant Md edges.
 The authored assembly and expected results are the repository fixtures.
+
+The Cortex-M core tests (issue #1147) keep their own Thumb sources, images and
+`SHA256SUMS` in `elf/core/`; see `elf/core/README.md`.

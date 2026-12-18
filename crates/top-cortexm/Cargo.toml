@@ -7,5 +7,12 @@ license.workspace = true
 rust-version.workspace = true
 description = "Armv6-M and Armv7-M (Cortex-M) user-level Thumb core for TopEmu"
 
+[dependencies]
+top-state = { path = "../top-state" }
+
+[dev-dependencies]
+# Test oracle only (header, "Test strategy"): the architecture lint ignores dev dependencies.
+top-arm = { path = "../top-arm" }
+
 [lints]
 workspace = true
