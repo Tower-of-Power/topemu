@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Neo Geo cartridge sample memory: the two logical YM2610 buses and their routing (S-NG-CART, part 6).
 //!
-//! This is a specification module. It holds no code yet. I-NG-CART1 implements
-//! it and I-NG-OPNB2 consumes it. It covers what bytes each YM2610 sample engine
+//! The specification and its routing implementation, [`PcmRegions`]
+//! (I-NG-CORE1, #874). I-NG-OPNB2 consumes the B bus. It covers what bytes each YM2610 sample engine
 //! can read from the cartridge. Delta-N, phase, repeat and the end flags of
 //! ADPCM-B are S-NG-AV. The ADPCM-A engine is documented in `top-opnb` (section
 //! 4 of its header).
@@ -122,3 +122,58 @@
 //! Provenance. The three emulators were read at the pinned revisions. No code or
 //! comment text is copied. MAME's default value for an unmapped address was not
 //! checked. The Yamaha manual was not re-read.
+
+/// The two logical ADPCM buses of one cartridge (quirks 1 to 3). Each read is a
+/// pure function of the regions. A byte past the end of a region reads zero.
+#[derive(Clone, Copy, Debug)]
+pub struct PcmRegions<'a> {
+    /// V-A: the ADPCM-A bus.
+    pub a: &'a [u8],
+    /// V-B: the ADPCM-B bus. `None` shares V-A at the same address (quirk 2).
+    pub b: Option<&'a [u8]>,
+}
+
+impl PcmRegions<'_> {
+    /// One byte of the ADPCM-A bus, 24-bit address.
+    #[must_use]
+    pub fn read_a(&self, address: u32) -> u8 {
+        self.a
+            .get((address & 0xff_ffff) as usize)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// One byte of the ADPCM-B bus, 24-bit address.
+    #[must_use]
+    pub fn read_b(&self, address: u32) -> u8 {
+        self.b
+            .unwrap_or(self.a)
+            .get((address & 0xff_ffff) as usize)
+            .copied()
+            .unwrap_or(0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_b_region_shares_the_a_bytes_and_a_present_one_never_does() {
+        let a = [1u8, 2, 3];
+        let shared = PcmRegions { a: &a, b: None };
+        assert_eq!((shared.read_a(1), shared.read_b(1)), (2, 2));
+        let b = [9u8];
+        let separate = PcmRegions { a: &a, b: Some(&b) };
+        assert_eq!((separate.read_a(1), separate.read_b(0)), (2, 9));
+        // Past the end, and a present empty B, read zero.
+        assert_eq!((separate.read_a(3), separate.read_b(1)), (0, 0));
+        let empty = PcmRegions {
+            a: &a,
+            b: Some(&[]),
+        };
+        assert_eq!(empty.read_b(0), 0);
+        // The bus is 24 bits wide.
+        assert_eq!(shared.read_a(0x0100_0001), 2);
+    }
+}

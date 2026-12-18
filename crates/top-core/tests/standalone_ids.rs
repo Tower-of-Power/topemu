@@ -509,3 +509,117 @@ fn ngcd_state_identity_per_profile() {
         ]
     );
 }
+
+fn neogeo_fixture(board: top_core::neogeo::Board) -> System<top_core::neogeo::NeoGeo> {
+    use top_core::neogeo::{Cartridge, Firmware, NeoGeo};
+    let mut bios = vec![0; 0x2_0000];
+    bios[..8].copy_from_slice(&[0x00, 0x10, 0xf3, 0x00, 0x00, 0xc0, 0x01, 0x00]);
+    bios[0x100..0x102].copy_from_slice(&[0x60, 0xfe]); // BRA.S self
+    let (sm1, sfix) = if board.has_system_pair() {
+        (
+            Some(vec![0x76; 0x2_0000].into_boxed_slice()), // HALT
+            Some(vec![0; 0x2_0000].into_boxed_slice()),
+        )
+    } else {
+        (None, None)
+    };
+    let firmware = Firmware::new(
+        board,
+        bios.into_boxed_slice(),
+        sm1,
+        sfix,
+        vec![0; 0x1_0000].into_boxed_slice(),
+    )
+    .unwrap();
+    let cartridge = Cartridge {
+        p: vec![0; 0x10_0000].into_boxed_slice(),
+        m1: vec![0x76; 0x1_0000].into_boxed_slice(),
+        ..Cartridge::default()
+    };
+    let _ = NeoGeo::REFERENCE_DOMAIN;
+    System::neogeo_boot(board, firmware, Some(cartridge), INSTANCE).unwrap()
+}
+
+/// I-NG-CORE1 identity of the cartridge family (ADR-0021). The chunk layouts
+/// below are append-only. The table fingerprint, the observation stream and
+/// the File of a fixture run are equal across Fast, Exact and Audit because
+/// one resource table serves all three.
+#[test]
+fn neogeo_cartridge_chunk_and_run_identity() {
+    use top_core::neogeo::{Board, NeoGeo};
+    use top_state::file::layout;
+
+    assert_eq!(
+        layout::<top_core::neogeo::regs::Registers>(),
+        0x8e92_6811_6306_f0b2
+    );
+    assert_eq!(
+        layout::<top_core::neogeo::link::Link>(),
+        0x72d6_a8bd_e87f_910d
+    );
+    assert_eq!(
+        layout::<top_core::neogeo::regs::Inputs>(),
+        0xff92_14f0_a737_d00a
+    );
+    assert_eq!(
+        layout::<top_core::neogeo::latch::SystemLatch>(),
+        0x5d48_b05d_66de_8786
+    );
+    assert_eq!(
+        layout::<top_core::neogeo::irq::Interrupts>(),
+        0xfcb3_7942_cfa0_fed6
+    );
+    assert_eq!(
+        layout::<top_core::neogeo::watchdog::Watchdog>(),
+        0x70a5_3846_fe7f_9fcd
+    );
+    assert_eq!(
+        layout::<top_core::cartridge::neogeo::PWindows>(),
+        0xfcb3_7942_cfa0_fed6
+    );
+    assert_eq!(
+        layout::<top_core::cartridge::neogeo::z80_banking::Z80Banks>(),
+        0xaec2_0805_f11b_6339
+    );
+    assert_eq!(
+        (
+            top_audio::NeoGeoMixer::CHUNK,
+            top_audio::NeoGeoMixer::VERSION,
+            layout::<top_audio::NeoGeoMixer>()
+        ),
+        (*b"NCMR", 1, 0x1198_5fe9_6a57_18da)
+    );
+    for board in [Board::Mvs, Board::Aes] {
+        let runs = KINDS.map(|kind| {
+            let mut system = neogeo_fixture(board);
+            assert_eq!(system.behaviour_epoch(), 1);
+            let mut trace = Inspect::trace(Trace::default(), kind);
+            let at = Time {
+                domain: board.domain(),
+                edge: board.grid().field(),
+            };
+            assert_eq!(
+                system.run_until(&mut trace, at, &mut system.slot()),
+                RunOutcome::Reached(at)
+            );
+            let mut scratch = system.state_scratch();
+            let (size, _) = system.neogeo_file_requirements(&mut scratch).unwrap();
+            let mut file = vec![0; size];
+            let len = system.save_neogeo_file(&mut file, &mut scratch).unwrap();
+            (
+                NeoGeo::table(kind).fingerprint(),
+                trace.obs.digest,
+                xxh64(0, &file[..len]),
+            )
+        });
+        assert_eq!(runs[0], runs[1], "{board:?}");
+        assert_eq!(runs[1], runs[2], "{board:?}");
+    }
+    // The two boards are two identities.
+    let (mvs, aes) = (
+        neogeo_fixture(Board::Mvs).neogeo_state_identity(),
+        neogeo_fixture(Board::Aes).neogeo_state_identity(),
+    );
+    assert_ne!(mvs.0, aes.0);
+    assert_eq!((mvs.1, aes.1), (1, 1));
+}

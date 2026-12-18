@@ -1,0 +1,544 @@
+// SPDX-License-Identifier: MPL-2.0
+//! State chunks of the cartridge family (ADR-0021 "State identity and compatibility").
+//!
+//! Tags, behaviour epoch 1, tie revision 1, Positional schema revision 1:
+//!
+//! | File instance | Tag | Contents |
+//! |---|---|---|
+//! | `NCBD` | `NGCT` | register file, bus receipts, IPL line, host queue, board mix |
+//! | `NCS0` | `NGCR` | cartridge slot 0: P bank latch and Z80 bank numbers |
+//! | `NC68`, `NCZ8` | `M68K`, `Z80 ` | the CPUs, existing codecs |
+//! | `LSPC`, `OPNB` | `LSPC`, `OPNB` | the chips, existing codecs |
+//!
+//! `NGMV`, `NGRT` and `NGMC` (cabinet, calendar, card) arrive with I-NG-MVS1
+//! and I-NG-CARD1. Work RAM, Z80 RAM, palette and VRAM are blocks. ROM regions
+//! stay outside state and enter identity through their digests.
+
+use super::{
+    HOST_CAPACITY, HostChange, NeoGeo, NeoGeoConfig, NeoGeoMachine, System, TIE_REVISION,
+    bus::cycle_timing, memory::Controls,
+};
+use crate::{Scratch, StateError};
+use alloc::vec::Vec;
+use top_audio::NeoGeoMixer;
+use top_bus::{RecordPhase, SampleAt, Size, Transaction};
+use top_cart::neogeo::{PWindows, z80_banking::Z80Banks};
+use top_m68000::M68000;
+use top_neogeo::regs::Registers;
+use top_opnb::Opnb;
+use top_state::{
+    Form, MemBlock, Pod, Put, Stateful,
+    file::{
+        self, Directory, Error, FileMachine, Identity, IdentityField, LoadReport, MediaPolicy,
+        PowerOn, Schema, Visitor,
+    },
+    pod_struct,
+};
+use top_time::Time;
+use top_z80::Z80;
+
+/// The scalars of one machine: the board, both CPUs inside it, the LSPC and the YM2610.
+#[derive(Clone, Copy)]
+pub struct NeoGeoScalars {
+    board: BoardScalars,
+    video: top_lspc::Scalars,
+    chip: Opnb,
+}
+
+pod_struct!(NeoGeoScalars { 1 => board: BoardScalars, 2 => video: top_lspc::Scalars, 3 => chip: Opnb });
+
+#[derive(Clone, Copy)]
+struct BoardScalars {
+    main: top_m68000::Scalars,
+    sound: top_z80::Z80State,
+    controls: Controls,
+    host: [Option<HostChange>; HOST_CAPACITY],
+    mixer: NeoGeoMixer,
+}
+
+pod_struct!(BoardScalars {
+    1 => main: top_m68000::Scalars, 2 => sound: top_z80::Z80State, 3 => controls: Controls,
+    4 => host: [Option<HostChange>; HOST_CAPACITY], 5 => mixer: NeoGeoMixer,
+});
+
+/// `NGCT` v1: the board of the File form.
+#[derive(Clone, Copy)]
+struct BoardFile {
+    regs: Registers,
+    records: [Transaction; 2],
+    ipl: top_bus::Receiving<0>,
+    host: [Option<HostChange>; HOST_CAPACITY],
+    mixer: NeoGeoMixer,
+}
+
+pod_struct!(BoardFile {
+    1 => regs: Registers, 2 => records: [Transaction; 2], 3 => ipl: top_bus::Receiving<0>,
+    4 => host: [Option<HostChange>; HOST_CAPACITY], 5 => mixer: NeoGeoMixer,
+});
+
+/// `NGCR` v1: the mutable state of one cartridge slot.
+#[derive(Clone, Copy)]
+struct SlotFile {
+    pwin: PWindows,
+    banks: Z80Banks,
+}
+
+pod_struct!(SlotFile { 1 => pwin: PWindows, 2 => banks: Z80Banks });
+
+const BOARD_FILE: Schema<BoardFile> = Schema {
+    tag: *b"NGCT",
+    version: 1,
+    previous: None,
+};
+const SLOT_FILE: Schema<SlotFile> = Schema {
+    tag: *b"NGCR",
+    version: 1,
+    previous: None,
+};
+const VIDEO_FILE: Schema<top_lspc::Scalars> = Schema {
+    tag: top_lspc::Lspc::CHUNK,
+    version: top_lspc::Lspc::VERSION,
+    previous: None,
+};
+const CHIP_FILE: Schema<Opnb> = Schema {
+    tag: Opnb::CHUNK,
+    version: Opnb::VERSION,
+    previous: None,
+};
+
+const BOARD_PATH: [u8; 4] = *b"NCBD";
+const SLOT_PATH: [u8; 4] = *b"NCS0";
+
+impl FileMachine for NeoGeoMachine {
+    fn visit<V: Visitor>(s: &mut NeoGeoScalars, v: &mut V) -> Result<(), Error> {
+        s.board.main.visit_file(*b"NC68", v)?;
+        s.board.sound.visit_file(*b"NCZ8", v)?;
+        v.instance(top_lspc::PATH, &VIDEO_FILE, &mut s.video)?;
+        v.instance(Opnb::PATH, &CHIP_FILE, &mut s.chip)?;
+        let c = s.board.controls;
+        let mut board = BoardFile {
+            regs: c.regs,
+            records: c.records,
+            ipl: c.ipl,
+            host: s.board.host,
+            mixer: s.board.mixer,
+        };
+        v.instance(BOARD_PATH, &BOARD_FILE, &mut board)?;
+        let mut slot = SlotFile {
+            pwin: c.pwin,
+            banks: c.banks,
+        };
+        v.instance(SLOT_PATH, &SLOT_FILE, &mut slot)?;
+        s.board.controls = Controls {
+            records: board.records,
+            regs: board.regs,
+            ipl: board.ipl,
+            pwin: slot.pwin,
+            banks: slot.banks,
+        };
+        s.board.host = board.host;
+        s.board.mixer = board.mixer;
+        Ok(())
+    }
+
+    fn needs_block_wire(&self, id: top_state::MemId) -> bool {
+        id.path == top_lspc::PATH && matches!(id.key, 3 | 4)
+    }
+
+    fn validate_image(
+        s: &NeoGeoScalars,
+        config: &NeoGeoConfig,
+        cut: Time,
+    ) -> Result<(), StateError> {
+        Self::validate(s, config)?;
+        validate_cut(s, config, cut)
+    }
+}
+
+impl NeoGeoMachine {
+    pub(super) fn scalars(&self) -> NeoGeoScalars {
+        let mut s = NeoGeoScalars {
+            board: BoardScalars {
+                main: M68000::scalar_seed(crate::md::initial_main(), 0),
+                sound: *self.sound.state(),
+                controls: self.controls,
+                host: self.host,
+                mixer: self.audio.mixer,
+            },
+            video: self.memory.video.scalars(),
+            chip: self.audio.chip,
+        };
+        self.save_scalars(&mut s);
+        s
+    }
+}
+
+impl Stateful for NeoGeoMachine {
+    type Scalars = NeoGeoScalars;
+    type Config = NeoGeoConfig;
+    const CHUNK: [u8; 4] = *b"NGCT";
+    const VERSION: u16 = 1;
+
+    fn config(&self) -> &NeoGeoConfig {
+        &self.config
+    }
+
+    fn save_scalars(&self, out: &mut NeoGeoScalars) {
+        self.main.save_scalars(&mut out.board.main);
+        self.sound.save_scalars(&mut out.board.sound);
+        out.board.controls = self.controls;
+        out.board.host = self.host;
+        out.board.mixer = self.audio.mixer;
+        self.memory.video.save_scalars(&mut out.video);
+        out.chip = self.audio.chip;
+    }
+
+    fn load_scalars(&mut self, s: &NeoGeoScalars) {
+        self.main.load_scalars(&s.board.main);
+        self.sound.load_scalars(&s.board.sound);
+        self.controls = s.board.controls;
+        self.host = s.board.host;
+        self.memory.video.load_scalars(&s.video);
+        self.audio.restore(&s.chip, s.board.mixer);
+    }
+
+    fn describe_instances<W: Put>(w: &mut W) {
+        top_state::describe_instance::<top_lspc::Lspc, W>(top_lspc::PATH, w);
+        w.put(&BOARD_PATH);
+        w.put(&Self::CHUNK);
+        Self::VERSION.put(w);
+        BoardScalars::describe(w);
+        w.put(&Opnb::PATH);
+        w.put(&Opnb::CHUNK);
+        Opnb::VERSION.put(w);
+        Opnb::describe(w);
+    }
+
+    fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &NeoGeoScalars, mut f: F) {
+        f(
+            top_lspc::PATH,
+            top_lspc::Lspc::CHUNK,
+            top_state::scalar_hash(top_lspc::PATH, top_lspc::Lspc::CHUNK, &s.video),
+        );
+        f(
+            BOARD_PATH,
+            Self::CHUNK,
+            top_state::scalar_hash(BOARD_PATH, Self::CHUNK, &s.board),
+        );
+        f(
+            Opnb::PATH,
+            Opnb::CHUNK,
+            top_state::scalar_hash(Opnb::PATH, Opnb::CHUNK, &s.chip),
+        );
+    }
+
+    fn validate(s: &NeoGeoScalars, config: &NeoGeoConfig) -> Result<(), StateError> {
+        let board = config.board();
+        let grid = board.grid();
+        let main_cpu = config.main_cpu();
+        M68000::validate(&s.board.main, &main_cpu)?;
+        Z80::validate(&s.board.sound, &config.sound_cpu())?;
+        top_lspc::Lspc::validate(&s.video, &board.lspc_grid())?;
+        let c = &s.board.controls;
+        if c.regs.board != board
+            || !c.pwin.valid(config.p_len())
+            || !c.banks.valid()
+            || c.ipl.level != c.regs.irq.level()
+            || c.ipl.changed_at.domain != board.domain()
+            || !c.ipl.direct_valid(&super::ipl_receiver(board), 7)
+            || s.board.mixer.period() != grid.output_pair()
+            || c.records
+                .iter()
+                .enumerate()
+                .any(|(i, tx)| !valid_record(grid, i, tx))
+        {
+            return Err(StateError::InvalidScalar);
+        }
+        M68000::validate_transaction(&s.board.main, main_cpu, &c.records[0], 0)?;
+        Z80::validate_transaction(&s.board.sound, &c.records[1], 0)?;
+        let mut previous = Some(0);
+        for event in s.board.host {
+            if let Some(event) = event
+                && (!event.valid() || previous.is_none_or(|at| event.at < at))
+            {
+                return Err(StateError::InvalidScalar);
+            }
+            previous = event.map(|entry| entry.at);
+        }
+        Ok(())
+    }
+
+    fn validate_block_wire(
+        &self,
+        id: top_state::MemId,
+        wire: &[u8],
+        s: &NeoGeoScalars,
+        cut: Time,
+    ) -> Result<(), StateError> {
+        if id.path == top_lspc::PATH {
+            self.memory
+                .video
+                .validate_block_wire(id, wire, &s.video, cut)?;
+        }
+        Ok(())
+    }
+
+    fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
+        self.memory.video.blocks(&mut f);
+        self.memory.ram.iter().for_each(f);
+    }
+
+    fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
+        self.memory.video.blocks_mut(&mut f);
+        self.memory.ram.iter_mut().for_each(f);
+    }
+}
+
+fn valid_record(grid: top_time::NeoGeoTimebase, index: usize, record: &Transaction) -> bool {
+    if record.phase() == RecordPhase::Idle {
+        return record.is_valid();
+    }
+    let req = record.req();
+    if req.request.domain != grid.domain()
+        || usize::from(req.master) != index
+        || !record.is_valid()
+        || record.is_abandoned()
+        || if index == 0 {
+            req.size == Size::Long || (req.size == Size::Word && req.addr & 1 != 0)
+        } else {
+            req.size != Size::Byte || req.addr > 0xffff
+        }
+    {
+        return false;
+    }
+    let period = if index == 0 {
+        grid.m68000()
+    } else {
+        grid.z80()
+    };
+    if req.request.edge % u64::from(period.get()) != 0 {
+        return false;
+    }
+    if record.phase() != RecordPhase::Granted {
+        return false;
+    }
+    let (mut expected, clocks) = cycle_timing(grid, req);
+    let actual = record.timing();
+    if actual.sample == SampleAt::None && !expected.result_first() {
+        expected.sample = SampleAt::None;
+    }
+    clocks == record.charged() && expected == actual
+}
+
+fn validate_cut(s: &NeoGeoScalars, config: &NeoGeoConfig, cut: Time) -> Result<(), StateError> {
+    let board = config.board();
+    let grid = board.grid();
+    let c = &s.board.controls;
+    if cut.domain != grid.domain()
+        || !c.regs.watchdog.valid_at(grid, cut.edge)
+        || !c.regs.link.valid_at(cut.edge)
+        || !s.video.valid_on(board.lspc_grid(), cut.edge)
+        || !s.chip.valid_at_with(board.ym_clock(), cut.edge)
+        || !s.board.mixer.valid_at(grid.output_pair(), cut.edge)
+        || s.board.host[0].is_some_and(|event| event.at < cut.edge)
+        || c.records.iter().any(|tx| match tx.phase() {
+            RecordPhase::Idle => false,
+            RecordPhase::Posted => tx.req().request.edge >= cut.edge,
+            _ => {
+                tx.timing().grant >= cut.edge || tx.pending_effect().is_some_and(|at| at < cut.edge)
+            }
+        })
+    {
+        return Err(StateError::InvalidScalar);
+    }
+    let main = M68000::validate_transaction(&s.board.main, config.main_cpu(), &c.records[0], 0)?;
+    let sound = Z80::validate_transaction(&s.board.sound, &c.records[1], 0)?;
+    if main < cut.edge && !terminal_wait(&c.records[0]) {
+        return Err(StateError::InvalidScalar);
+    }
+    if sound < cut.edge && !terminal_wait(&c.records[1]) {
+        return Err(StateError::InvalidScalar);
+    }
+    Ok(())
+}
+
+fn terminal_wait(tx: &Transaction) -> bool {
+    tx.phase() == RecordPhase::Granted && tx.timing().end.is_none()
+}
+
+/// The File identity of one machine: board, tie revision, firmware roles and
+/// cartridge regions by their SHA-256 (ADR-0021 `IDEN` v1). Owned, so a load
+/// can borrow the machine mutably while the identity is in use.
+struct FileConfig {
+    ids: [u8; 2],
+    firmware: Vec<u8>,
+    regions: Vec<u8>,
+    manifest: Vec<file::Medium>,
+}
+
+impl FileConfig {
+    fn new(config: &NeoGeoConfig) -> Self {
+        let manifest = config.cartridge.as_ref().map_or_else(Vec::new, |c| {
+            [
+                Some(&*c.p),
+                Some(&*c.s),
+                Some(&*c.m1),
+                Some(&*c.va),
+                c.vb.as_deref(),
+                Some(&*c.c),
+            ]
+            .into_iter()
+            .zip(&config.region_digest)
+            .filter_map(|(region, hash)| {
+                region.map(|bytes| file::Medium {
+                    hash: *hash,
+                    len: bytes.len() as u64,
+                })
+            })
+            .collect()
+        });
+        Self {
+            ids: [config.board as u8, TIE_REVISION],
+            firmware: config.firmware_digest.iter().flatten().copied().collect(),
+            regions: config.region_digest.iter().flatten().copied().collect(),
+            manifest,
+        }
+    }
+
+    fn with_identity<T>(&self, f: impl FnOnce(&Identity<'_>) -> T) -> T {
+        f(&Identity {
+            major: 1,
+            release: super::BEHAVIOUR_EPOCH,
+            power: PowerOn {
+                seed: 0,
+                profile: file::FillProfile::Zeros,
+            },
+            fields: &[
+                IdentityField {
+                    name: "neogeo mix revision",
+                    bytes: &NeoGeoMixer::VERSION.to_le_bytes(),
+                },
+                IdentityField {
+                    name: "neogeo board and tie revision",
+                    bytes: &self.ids,
+                },
+                IdentityField {
+                    name: "neogeo firmware roles",
+                    bytes: &self.firmware,
+                },
+                IdentityField {
+                    name: "neogeo cartridge regions",
+                    bytes: &self.regions,
+                },
+            ],
+            manifest: &self.manifest,
+        })
+    }
+}
+
+impl System<NeoGeo> {
+    #[must_use]
+    pub const fn neogeo_positional_size(&self) -> usize {
+        top_state::size_bound(&self.machine)
+    }
+
+    /// # Errors
+    /// Rejects a provisional cut or a short output buffer.
+    pub fn save_neogeo_positional(
+        &self,
+        out: &mut [u8],
+        scratch: &mut Scratch<NeoGeoMachine>,
+    ) -> Result<(), StateError> {
+        top_state::encode(&self.machine, Form::Positional, out, scratch)
+    }
+
+    /// # Errors
+    /// Invalid or incompatible images leave the machine unchanged.
+    pub fn load_neogeo_positional(
+        &mut self,
+        bytes: &[u8],
+        scratch: &mut Scratch<NeoGeoMachine>,
+    ) -> Result<(), StateError> {
+        top_state::decode_checked(
+            &mut self.machine,
+            Form::Positional,
+            bytes,
+            scratch,
+            |scalars, config, cut| {
+                NeoGeoMachine::validate(scalars, config)?;
+                validate_cut(scalars, config, cut)
+            },
+        )?;
+        self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        Ok(())
+    }
+
+    /// # Errors
+    /// Rejects an unrepresentable File size or directory bound.
+    pub fn neogeo_file_requirements(
+        &self,
+        scratch: &mut Scratch<NeoGeoMachine>,
+    ) -> Result<(usize, usize), Error> {
+        FileConfig::new(&self.machine.sys.config)
+            .with_identity(|identity| file::buffer_requirements(&self.machine, identity, scratch))
+    }
+
+    /// Save a portable File.
+    ///
+    /// # Errors
+    /// Reports an invalid cut, a schema mismatch or a short output buffer.
+    pub fn save_neogeo_file(
+        &self,
+        out: &mut [u8],
+        scratch: &mut Scratch<NeoGeoMachine>,
+    ) -> Result<usize, Error> {
+        FileConfig::new(&self.machine.sys.config)
+            .with_identity(|identity| file::encode(&self.machine, identity, out, scratch))
+    }
+
+    /// Restore a compatible portable File.
+    ///
+    /// # Errors
+    /// A malformed or incompatible image leaves the machine unchanged.
+    pub fn load_neogeo_file(
+        &mut self,
+        input: &[u8],
+        scratch: &mut Scratch<NeoGeoMachine>,
+        directory: &mut Directory,
+    ) -> Result<LoadReport, Error> {
+        let config = FileConfig::new(&self.machine.sys.config);
+        let report = config.with_identity(|identity| {
+            file::decode(
+                &mut self.machine,
+                identity,
+                input,
+                scratch,
+                directory,
+                MediaPolicy::Require,
+            )
+        })?;
+        self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        Ok(report)
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+
+    /// The schema.lock rows of the cartridge chunks (append only).
+    #[test]
+    fn neogeo_chunk_layouts_are_locked() {
+        let lock = include_str!("../../../../schema.lock");
+        for (tag, version, layout) in [
+            (*b"NGCT", 1u16, file::layout::<BoardFile>()),
+            (*b"NGCR", 1, file::layout::<SlotFile>()),
+        ] {
+            let row = alloc::format!("{:08x} {version} {layout:016x}", u32::from_be_bytes(tag));
+            assert!(
+                lock.lines().any(|line| line.trim() == row),
+                "schema.lock missing {row}"
+            );
+        }
+    }
+}
