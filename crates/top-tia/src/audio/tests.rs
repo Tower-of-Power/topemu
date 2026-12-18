@@ -262,9 +262,13 @@ fn audio_ignores_every_other_register() {
 #[test]
 fn mean_cycle_table_matches_the_shift_logic() {
     const PAIRS: usize = 1_000_000;
+    const WARM_UP: usize = 64;
     for audc in 0..16u8 {
         let mut channel = programmed(audc, 1);
-        let sequence = bits(&mut channel, PAIRS);
+        // Skip the cold-start transient: a holding mode shifts its register toward
+        // its fixed level for a few shifts, and Q0 may toggle on the way there.
+        let sequence = bits(&mut channel, PAIRS + WARM_UP);
+        let sequence = &sequence[WARM_UP..];
         let rises = sequence.windows(2).filter(|w| !w[0] && w[1]).count() as u64;
         match mean_cycle(audc) {
             None => assert!(
