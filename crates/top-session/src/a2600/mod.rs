@@ -1619,12 +1619,11 @@ impl CoreSession for A2600Session {
         let [left, right] = self.system.a2600_controllers();
         let mut enhancements = Vec::new();
         // Machine-altering (ADR-0020, "Options and claims"): a standard forced
-        // away from the catalogue's, cheats and patched ROM, and randomised
-        // power-on banks, and the Supercharger fast load (#1098). Seeded banks match
-        // the schema row that names them. A
-        // non-stock TIA revision is a Configuration, not an alteration: the
-        // report records it under `a2600_revision`, and only the claim gate
-        // (`enter_integrity_claim`) holds a stock console.
+        // away from the catalogue's, cheats and patched ROM, randomised power-on
+        // banks (matching the schema row that names them) and the Supercharger
+        // fast load (#1098). A non-stock TIA revision is a Configuration, not an
+        // alteration: the report records it under `a2600_revision`, and only the
+        // claim gate (`enter_integrity_claim`) holds a stock console.
         if self.settings.forced_standard
             || self.cheats_active
             || config.boot_banks == BootBanks::Seeded
