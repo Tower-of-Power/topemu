@@ -571,6 +571,7 @@ fn the_shutdown_marker_is_pending_only_until_the_halt_or_a_wake() {
 /// the line.
 #[test]
 fn a_guest_disarm_on_the_carry_tick_loses_to_the_carry() {
+    const COARSE: u64 = 64;
     let mut code = store(0x90, 1).to_vec();
     code.extend([0x05, 0x68, 0xfe]);
     let build = |carry: u64| {
@@ -583,7 +584,6 @@ fn a_guest_disarm_on_the_carry_tick_loses_to_the_carry() {
     // The store lands after more than the first 400 ticks (instruction fetch
     // and bus timing at the default gear), so find the cut coarsely, then tick
     // by tick.
-    const COARSE: u64 = 64;
     let mut coarse = build(SECOND);
     let mut end = 0;
     while coarse.ngp_peek(0x90) != 1 {
