@@ -188,6 +188,13 @@ impl Scheme {
                 matches!(len, 24_576 | 28_672 | 29_696)
                     || (len == 32_768 && image[29_696..].iter().all(|&byte| byte == 0))
             }
+            // A relocatable Arm object. The loader of the cartridge checks the rest and names
+            // the failure; this is the cheap shape test that detection already uses.
+            Self::Elf => {
+                len >= 52
+                    && image.starts_with(b"\x7fELF\x01\x01\x01")
+                    && image.get(16..20) == Some(b"\x01\x00\x28\x00")
+            }
             Self::TwoInOne
             | Self::FourInOne
             | Self::EightInOne

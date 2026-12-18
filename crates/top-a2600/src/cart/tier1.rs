@@ -10,6 +10,7 @@ use super::{Bank, BankWindow, Cartridge, Hotspot, MapperError, Scheme, tape::Tap
 
 mod arm;
 mod dpc;
+mod elfboard;
 mod supercharger;
 mod tier2;
 
@@ -200,6 +201,11 @@ pub struct Mapper {
     ar_commit: bool,
     /// DPC+, CDF, CDFJ and CDFJ+: the family and the cycle in progress.
     arm: Option<arm::Board>,
+    /// ELF: the cartridge runtime. Its board record is `arm` with `Family::Elf`.
+    elf: Option<Box<super::elf::Runtime>>,
+    /// ELF: the byte that the board ORs into every cycle that the cartridge does not answer.
+    /// Not state: it follows the queue, which is.
+    drive_or: u8,
 }
 
 impl Mapper {
@@ -308,7 +314,17 @@ impl Mapper {
             tape: None,
             ar_commit: false,
             arm: family.map(arm::Board::new),
+            elf: None,
+            drive_or: 0,
         };
+        if scheme == Scheme::Elf {
+            mapper
+                .elf_attach(path, power)
+                .map_err(|_| MapperError::InvalidImage {
+                    scheme,
+                    len: mapper.rom.len(),
+                })?;
+        }
         let last = mapper.last_bank();
         let mut rom_latches = match scheme {
             _ if mapper.arm.is_some() => [family.map_or(0, arm::Family::start_bank), 0, 0],
@@ -370,7 +386,11 @@ impl Mapper {
         let boot = self.boot_latches;
         self.restore(&boot);
         if let Some(board) = self.arm {
-            self.arm_init_sram(board.family);
+            if board.family == arm::Family::Elf {
+                self.elf_power_on(power);
+            } else {
+                self.arm_init_sram(board.family);
+            }
             return;
         }
         if let Some(ram) = &mut self.ram {
@@ -454,6 +474,9 @@ impl Mapper {
         self.latches = *latches;
         if let Some(log) = self.hotspots.as_mut() {
             log.clear();
+        }
+        if self.elf.is_some() {
+            self.elf_restore();
         }
     }
 
@@ -988,5 +1011,9 @@ impl Cartridge for Mapper {
 
     fn hotspots(&self) -> Option<&VecDeque<Hotspot>> {
         self.hotspots.as_ref()
+    }
+
+    fn drive(&self) -> Option<u8> {
+        Some(self.drive_or)
     }
 }
