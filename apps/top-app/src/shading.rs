@@ -506,13 +506,15 @@ mod tests {
                 "{key}"
             );
         }
+        // The Atari 2600's rows already carry a second shader row; the Pocket
+        // adds none.
         assert_eq!(
             global
                 .schema()
                 .iter()
                 .filter(|row| row.key == SHADER_KEY)
                 .count(),
-            1
+            2
         );
     }
 
@@ -545,12 +547,22 @@ mod tests {
             .iter()
             .filter(|option| option.category.as_deref() != Some("input"))
             .count();
+        // The Pocket adds its console, clock, profile and run-ahead rows. Its
+        // presentation row is the shader row that is already there.
+        let pocket = desktop
+            .for_family(Some(top_content::Family::NeoGeoPocket))
+            .schema()
+            .iter()
+            .filter(|option| option.key != SHADER_KEY)
+            .count();
+        assert_eq!(pocket, 4);
         assert_eq!(
             options.schema().len(),
             top_session::MdSettings::default().schema().len()
                 + 6
                 + desktop.for_ngcd().schema().len()
                 + a2600
+                + pocket
         );
         assert!(
             options
