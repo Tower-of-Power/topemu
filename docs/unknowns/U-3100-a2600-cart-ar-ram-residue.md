@@ -23,4 +23,12 @@ Run the real loader once per synthesised load (media-gated, `#[ignore]`): a 24-p
 
 ## Current implementation choice
 
-Implemented in issue #1098. A fast load writes only the pages of the selected load and leaves every other RAM byte as it was, so the star-field page and the first-load test residue are not modelled: after a first load those bytes come from the session seed (ADR-0020, D10), as they do at power-on, and after a multi-load they are the guest's. The media-gated differential test (`the_real_bios_and_the_fast_load_leave_the_same_state`) prints the number of cartridge RAM bytes that differ from the real loader's after each synthesised load; the page and offset ranges it implies are what this entry still needs.
+Measured in issue #1098 by the media-gated differential test (`the_real_bios_and_the_fast_load_leave_the_same_state`, real NTSC BIOS, synthesized tapes), identical for every first load and for the multi-loads that follow it:
+
+- Page 0 of each bank is untouched by the loader: it keeps its power-on bytes.
+- Pages 1–7 of each bank hold two distinct bytes, which begin `$00, $FF, $00, $FF`, the power-on test's pattern, except that page 7 of bank 1 and page 7 of bank 2 hold three distinct bytes.
+- Page 7 of bank 0 holds 20 distinct bytes starting `$00`: the star field.
+- A load's own pages are equal to the load.
+- RIOT RAM `$9E`–`$F9` is equal to the fast load's after a first load, so the power-on test zeroes it as the note says.
+
+Not implemented. A fast load writes only the pages of the selected load and leaves every other RAM byte as it was (seed-random after a first load, the guest's after a multi-load), so a title that reads RAM it never loaded sees the seed where the real loader leaves the pattern. The exact bytes of the pattern, the two three-valued pages and the star field are not recorded here, because the test prints distinct-byte counts and the first four bytes only. Settling this needs a dump of the six residue pages per bank from the same run.

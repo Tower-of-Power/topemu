@@ -1080,11 +1080,13 @@
 //!       byte holds all of it, with no write pending and the address history
 //!       at `$1A1C`, the high operand byte of the loader's final jump (U-3106).
 //!       Pages a load does not supply keep their bytes: the star-field page
-//!       and the first load's test residue are not modelled (U-3100).
+//!       and the first load's test residue, whose layout the differential
+//!       test measured, are not written (U-3100).
 //!     - *RIOT.* RAM is written as the table above says. The timer is loaded
-//!       in the 64-cycle divider and clocked 34 cycles, which leaves `INTIM`
-//!       at `$0A` with 31 cycles of its interval and the expiry flag clear
-//!       (U-3101). The port registers and PA7 are not touched.
+//!       in the 64-cycle divider and clocked 33 cycles, which leaves `INTIM`
+//!       at `$0A` with 32 cycles of its interval and the expiry flag clear,
+//!       and 31 after the fetch of the stub's first opcode, as the real loader
+//!       leaves it (U-3101). The port registers and PA7 are not touched.
 //!     - *TIA.* Zero is written to `$2C` down to `$04` in one instant, each
 //!       write taking effect at once, so every position reset takes the beam
 //!       position of the handoff and nothing is in flight afterwards. Audio
@@ -1092,14 +1094,16 @@
 //!       next closure (U-3101). VSYNC and VBLANK are left alone.
 //!     - *The 6507.* PC, X, Y and S as the note says. V is cleared. A first
 //!       load sets I and clears D. A later load leaves D and I as they were.
-//!       N, Z and C stay as they were for the stub to overwrite. A is a byte
-//!       of the session seed keyed by the load's position on the tape
-//!       (U-3103). The first load's delay bits are zero (U-3102).
+//!       N, Z and C stay as they were for the stub to overwrite. A is `$62`,
+//!       which the real loader leaves after every tape a fast load can read
+//!       (U-3103). The first load's delay bits are `$60` (U-3102).
 //!
 //!     The differential test is `the_real_bios_and_the_fast_load_leave_the_same_state`
 //!     in `top-core` (media-gated, `#[ignore]`). It asserts what the note
-//!     calls equal and prints the quantities U-3100 to U-3103 leave to it, so
-//!     the constants above can be replaced by what it reports.
+//!     calls equal, with the timer, the accumulator and the delay bits now
+//!     included, for 24 pages, 5 pages, each control mode and multi-loads with
+//!     IDs 0, 4 and 5, in order and skipping 4. It prints the RAM residue per
+//!     page for U-3100.
 //!
 //!     **Divergences from the references.** Stella's stub copies a load on a
 //!     read of a hotspot at $1850 and takes the load number from $80

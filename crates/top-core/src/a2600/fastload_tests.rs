@@ -113,7 +113,7 @@ fn a_first_load_leaves_the_state_of_note_20() {
     let mut machine = console(config(true), &[marker()]);
     run(&mut machine, 4_000);
     // RIOT RAM: the control byte, the guest's own marks, zero, the stub.
-    assert_eq!(machine.a2600_peek(0x80), CONTROL);
+    assert_eq!(machine.a2600_peek(0x80), CONTROL | 0x60);
     for address in 0x81..=0xf9 {
         let expected = if address == 0x81 || address == 0xa0 {
             0xa5
@@ -301,15 +301,37 @@ fn final_load(id: u8, mode: u8) -> Vec<u8> {
     test_program(id, 0xf200, mode << 2, map, &[0x4c, 0x00, 0xf2])
 }
 
-/// `block` with its execution address changed to `start` and its header sum
-/// repaired.
-fn restart(mut block: Vec<u8>, start: u16) -> Vec<u8> {
-    block[0x2000..0x2002].copy_from_slice(&start.to_le_bytes());
-    block[0x2004] = 0;
-    let total = block[0x2000..0x2008]
-        .iter()
-        .fold(0u8, |sum, &byte| sum.wrapping_add(byte));
-    block[0x2004] = 0x55_u8.wrapping_sub(total);
+/// A final load that spins at $F200 and supplies `pages` as (bank, page)
+/// pairs, in tape order, each filled with `fill` plus its index. The page that
+/// lands where the control byte's lower window shows $F200 (bank 2, page 2,
+/// for the mode-2 control byte used here) starts with the spin, so the game
+/// that follows the handoff leaves the stub alone.
+fn custom_load(id: u8, pages: &[(u8, u8)], fill: u8) -> Vec<u8> {
+    let sum = |bytes: &[u8]| bytes.iter().fold(0u8, |sum, &b| sum.wrapping_add(b));
+    let mut block = vec![0; 8448];
+    for (index, &(bank, page)) in pages.iter().enumerate() {
+        let payload = &mut block[index * 256..(index + 1) * 256];
+        payload.fill(fill.wrapping_add(u8::try_from(index).unwrap()));
+        if (bank, page) == (2, 2) {
+            payload[..3].copy_from_slice(&[0x4c, 0x00, 0xf2]);
+        }
+        let map = (page << 2) | bank;
+        let total = sum(&block[index * 256..(index + 1) * 256]).wrapping_add(map);
+        block[0x2010 + index] = map;
+        block[0x2040 + index] = 0x55_u8.wrapping_sub(total);
+    }
+    let header = &mut block[0x2000..0x2008];
+    header.copy_from_slice(&[
+        0x00,
+        0xf2,
+        CONTROL,
+        u8::try_from(pages.len()).unwrap(),
+        0,
+        id,
+        0x24,
+        0x02,
+    ]);
+    header[4] = 0x55_u8.wrapping_sub(sum(header));
     block
 }
 
@@ -373,15 +395,22 @@ fn run_to_handoff(machine: &mut System<A2600>, limit: u64) -> bool {
 
 fn differential_cases() -> Vec<(String, Vec<Vec<u8>>)> {
     let mut cases: Vec<(String, Vec<Vec<u8>>)> = vec![
-        // Final loads of 24 pages and of fewer. Their pages are filled with data
-        // and their start address is moved to where the others spin.
+        // Final loads of 24 pages (every bank and page) and of fewer.
         (
             "24 pages".into(),
-            vec![restart(test_load(0, 24, 0x10), 0xf200)],
+            vec![custom_load(
+                0,
+                &(0..24).map(|i| (i / 8, i % 8)).collect::<Vec<_>>(),
+                0x10,
+            )],
         ),
         (
             "5 pages".into(),
-            vec![restart(test_load(0, 5, 0x40), 0xf200)],
+            vec![custom_load(
+                0,
+                &[(2, 2), (0, 0), (0, 1), (1, 3), (2, 7)],
+                0x40,
+            )],
         ),
     ];
     for mode in 0..8 {
@@ -425,13 +454,10 @@ fn the_real_bios_and_the_fast_load_leave_the_same_state() {
         assert!(run_to_handoff(&mut real, limit), "{name}: the real loader");
         assert!(run_to_handoff(&mut fast, limit), "{name}: the fast load");
         let (real, fast) = (handoff(&real), handoff(&fast));
-        assert_eq!(real.selected, fast.selected, "{name}: the load consumed");
-        // $80 is compared below the delay bits, $81-$9D and the stub exactly.
-        assert_eq!(
-            real.riot_ram[0] & 0x1f,
-            fast.riot_ram[0] & 0x1f,
-            "{name}: $80"
-        );
+        // A real deck only changes `selected` on a cue; the fast load names the
+        // load it consumed.
+        assert_eq!(fast.selected, loads.len() - 1, "{name}: the load consumed");
+        assert_eq!(real.riot_ram[0], fast.riot_ram[0], "{name}: $80");
         assert_eq!(
             real.riot_ram[1..0x1e],
             fast.riot_ram[1..0x1e],
@@ -450,7 +476,9 @@ fn the_real_bios_and_the_fast_load_leave_the_same_state() {
             "{name}: registers"
         );
         assert_eq!((r.p | f.p) & 0x40, 0, "{name}: V");
-        assert_eq!(r.p & 0x48, f.p & 0x48, "{name}: D");
+        assert_eq!(r.p & 0x4c, f.p & 0x4c, "{name}: D and I");
+        assert_eq!(r.a, f.a, "{name}: A");
+        assert_eq!(real.timer, fast.timer, "{name}: timer");
         let (r, f) = (real.tia, fast.tia);
         assert_eq!(
             (r.nusiz, r.colours, r.control, r.playfield, r.collisions),
@@ -478,6 +506,33 @@ fn the_real_bios_and_the_fast_load_leave_the_same_state() {
             );
         }
         let differing = |a: &[u8], b: &[u8]| a.iter().zip(b).filter(|(a, b)| a != b).count();
+        // Per page of the 6 KiB: S supplied, = equal to the seeded bytes the fast
+        // load leaves, otherwise the number of distinct bytes the real loader
+        // left and the first four of them.
+        let supplied: Vec<usize> = (0..usize::from(block[0x2003]))
+            .map(|page| {
+                let map = usize::from(block[0x2010 + page]);
+                (map & 3) * 2048 + ((map >> 2) & 7) * 256
+            })
+            .collect();
+        let pages: Vec<String> = (0..24)
+            .map(|index| {
+                let (bank, page) = (index / 8, index % 8);
+                let at = bank * 2048 + page * 256;
+                let (r, f) = (&real.cart_ram[at..at + 256], &fast.cart_ram[at..at + 256]);
+                let mut distinct = r.to_vec();
+                distinct.sort_unstable();
+                distinct.dedup();
+                if supplied.contains(&at) {
+                    format!("{bank}.{page}:S")
+                } else if r == f {
+                    format!("{bank}.{page}:=")
+                } else {
+                    format!("{bank}.{page}:d{}{:02x?}", distinct.len(), &r[..4])
+                }
+            })
+            .collect();
+        std::eprintln!("{name}: RAM pages {}", pages.join(" "));
         std::eprintln!(
             "{name}: delay bits real {:#04x} fast {:#04x}; A real {:#04x} fast {:#04x}; \
              timer real {:?} fast {:?}; cart RAM bytes differing {}; $9E-$F9 differing {}",

@@ -12,8 +12,8 @@
 //! unknown that owns it:
 //!
 //! - The first load's delay bits are [`FIRST_LOAD_DELAY`] (U-3102).
+//! - The accumulator is [`HANDOFF_A`] (U-3103).
 //! - The address history at the handoff is [`HANDOFF_ADDRESS`] (U-3101).
-//! - The accumulator comes from the session seed (U-3103), in `top-core`.
 //! - RAM pages a load does not supply keep what they held, so the star field
 //!   and the power-on test residue are not modelled (U-3100).
 //! - A recording (`.wav`) has no decoded loads, so a fast load declines it.
@@ -29,9 +29,15 @@ pub const HANDOFF_X: u8 = 0xff;
 pub const HANDOFF_Y: u8 = 0x00;
 pub const HANDOFF_S: u8 = 0xff;
 /// Delay bits (D7–D5 of RIOT RAM `$80`) a first load leaves. The real loader
-/// calibrates them against the write pulse. Zero until the differential test
-/// of note 20 reports the real value (U-3102).
-pub const FIRST_LOAD_DELAY: u8 = 0x00;
+/// calibrates them against the write pulse: the differential test of note 20
+/// read `$60` on every synthesized tape (U-3102).
+
+pub const FIRST_LOAD_DELAY: u8 = 0x60;
+/// The accumulator at the handoff. It is the completion screen's frame counter
+/// and follows the tape's trailing signal. Every tape a fast load can read is
+/// synthesized with the same footer, and the differential test read `$62` after
+/// every one of them, first loads and multi-loads alike (U-3103).
+pub const HANDOFF_A: u8 = 0x62;
 /// Pin address of the cycle before the first fetch of `$00FA`: the high
 /// operand byte of the loader's final `JMP $00FA`, which note 20 puts at BIOS
 /// `$FA1A` (U-3101).
@@ -253,10 +259,7 @@ mod tests {
             pages: 1,
             id: 0,
         };
-        assert_eq!(
-            final_control(Trigger::First, 0xff, &header),
-            0x0b | FIRST_LOAD_DELAY
-        );
+        assert_eq!(final_control(Trigger::First, 0xff, &header), 0x6b);
         assert_eq!(final_control(Trigger::Loader, 0xf7, &header), 0xeb);
         // A header that carries delay bits of its own keeps them.
         let own = Header {

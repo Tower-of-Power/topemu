@@ -20,25 +20,21 @@
 //!   left, the values the note cites (U-3101).
 //! - The TIA registers are zeroed in one instant at the boundary, so every
 //!   position reset lands on the beam position of that instant (U-3101).
-//! - The accumulator is a byte of the session seed for the load that ran
-//!   (U-3103). N, Z and C are left to the stub's compare.
+//! - The accumulator is the constant the real loader leaves after a
+//!   synthesized tape (U-3103). N, Z and C are left to the stub's compare.
 //! - A multi-load keeps D as the guest had it. The note's reading that the
 //!   loader needs D clear (medium) is not enforced.
 
-use top_6502::{AccessKind, DebugRegister};
-use top_state::file::PowerOn;
-
 use super::cart::fastload::{self, Trigger};
 use super::{Machine, Scheme, VideoStandard};
+use top_6502::{AccessKind, DebugRegister};
 
-/// Path of the seed byte the accumulator takes.
-const SEED_PATH: [u8; 4] = [10, 0, 0, 0];
-/// A write to the 64-cycle timer register of $0B, then 34 CPU cycles: the first
-/// counts it down to $0A and the other 33 leave 31 cycles of the 64 in the
-/// interval.
+/// A write to the 64-cycle timer register of $0B, then 33 CPU cycles: the first
+/// counts it down to $0A and the other 32 leave 32 cycles of the 64 in the
+/// interval, which is 31 after the fetch of the stub's first opcode.
 const TIMER_WRITE: u16 = 0x296;
 const TIMER_LOAD: u8 = 0x0b;
-const TIMER_CYCLES: u32 = 34;
+const TIMER_CYCLES: u32 = 33;
 /// 6507 status bits.
 const FLAG_V: u8 = 0x40;
 const FLAG_D: u8 = 0x08;
@@ -108,15 +104,9 @@ impl Machine {
             Trigger::First => (status & !(FLAG_V | FLAG_D)) | FLAG_I,
             Trigger::Loader => status & !FLAG_V,
         };
-        let seed = PowerOn {
-            seed: config.seed,
-            ..PowerOn::default()
-        };
-        let key = u16::try_from(done.index).unwrap_or(u16::MAX);
-        let accumulator = seed.byte(SEED_PATH, 2, key, 0);
         for (register, value) in [
             (DebugRegister::Pc, fastload::HANDOFF_PC),
-            (DebugRegister::A, u16::from(accumulator)),
+            (DebugRegister::A, u16::from(fastload::HANDOFF_A)),
             (DebugRegister::X, u16::from(fastload::HANDOFF_X)),
             (DebugRegister::Y, u16::from(fastload::HANDOFF_Y)),
             (DebugRegister::S, u16::from(fastload::HANDOFF_S)),

@@ -506,21 +506,21 @@ fn a_fast_load_writes_its_pages_and_hands_over_the_control_byte() {
         .fast_load(Trigger::First, 0, 0, 0, NTSC)
         .expect("the load is selected");
     assert_eq!(handoff.index, 0);
-    // test_load's control byte is $0B and its delay bits are zero.
-    assert_eq!(handoff.control, 0x0b);
+    // test_load's control byte is $0B; a first load adds the calibrated delay bits.
+    assert_eq!(handoff.control, 0x6b);
     // Pages 0 and 1 of bank 0 hold the payloads, the rest what it held.
     assert!(cart.ram()[..256].iter().all(|&b| b == 1));
     assert!(cart.ram()[256..512].iter().all(|&b| b == 2));
     assert_eq!(cart.ram()[512..], before[512..]);
     // Control: delay bits only, the BIOS in the upper window. The whole byte is
     // held, with no write pending, for the stub's read of $1FF8.
-    assert_eq!(cart.latches.rom[0], 0);
-    assert_eq!(cart.latches.last_data, 0x0b);
+    assert_eq!(cart.latches.rom[0], 0x60);
+    assert_eq!(cart.latches.last_data, 0x6b);
     assert_eq!(cart.latches.last_addr, HANDOFF_ADDRESS);
     assert_eq!(cart.latches.flags & 0x0f, 0);
     assert_eq!(cart.peek(0x1801, 0), 0xea);
     read(&mut cart, 0, 0x1ff8);
-    assert_eq!(cart.latches.rom[0], 0x0b);
+    assert_eq!(cart.latches.rom[0], 0x6b);
     // The deck stands at the end of the consumed load, stopped, with no cue.
     let status = cart.tape_status(0, NTSC).unwrap();
     assert_eq!(
