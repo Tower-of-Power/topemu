@@ -27,6 +27,7 @@ fn layout() {
 
 extern crate std;
 mod audio_wiring;
+mod edits;
 mod flash;
 mod mutation;
 mod persistence;

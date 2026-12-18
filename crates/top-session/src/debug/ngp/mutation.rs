@@ -6,6 +6,13 @@
 //! `top-core::ngp`, so a refusal changes nothing. Session metadata (transcript, freezes,
 //! search, writer tables) is never part of a machine state.
 //!
+//! Two more kinds of storage take edits (§§4.3.2 and 4.3.3). The K2GE aperture ([`VIDEO`])
+//! takes bytes the chip itself would store, and refuses the rest with the chip's own reason.
+//! A cartridge flash array ([`FLASH0`], [`FLASH1`], or the cartridge window of the main CPU's
+//! map through the chip selects as programmed) takes raw cell edits under the flash admission
+//! rules, and the first one freezes the durable images. Neither is ever part of a freeze or a
+//! search. One logical range names one kind of storage, so it is one admission.
+//!
 //! The sound Z80 shares all of it. An edit through its map ([`super::SOUND_Z80_SPACE`]) is
 //! one write to the shared RAM at the same offset, and a byte outside the shared RAM
 //! (the mailbox latch, the sound chips, open addresses) refuses the whole range. A poke
@@ -17,8 +24,9 @@ use alloc::{boxed::Box, collections::BTreeMap, vec::Vec};
 use top_core::{
     CycleKind, DebugRegisterId, ProbeEvent, RunOutcome, Z80DebugRegister,
     ngp::{
-        DebugRegister, NgpMemory, NgpMemoryChange, NgpMemoryWrite, NgpMutationError,
-        NgpRegisterChange,
+        DebugRegister, NgpFlashChange, NgpFlashError, NgpFlashWrite, NgpMemory, NgpMemoryChange,
+        NgpMemoryWrite, NgpMutationError, NgpRegisterChange, NgpVideoAccess as Access,
+        NgpVideoChange, NgpVideoError, NgpVideoWrite,
     },
 };
 use top_host_api::{
@@ -45,6 +53,16 @@ pub const WORK_RAM: AddressSpace = ngp_cdl::WORK_RAM;
 pub const SHARED_RAM: AddressSpace = ngp_cdl::SHARED_RAM;
 /// The sound Z80, as the source of a recorded shared-RAM write.
 pub const SOUND_Z80: SourceId = SourceId(2);
+/// The K2GE aperture as the chip stores it, `$8000..=$BFFF` on the TLCS-900/H bus (16 KiB).
+/// Offsets are relative to `$8000`. Reads return the stored bytes without the chip's read
+/// rules, so a raster register shows what the chip holds and not the live counter.
+pub const VIDEO: AddressSpace = AddressSpace(8);
+/// The first cartridge flash array, chip-relative (`$200000` in the usual mapping).
+pub const FLASH0: AddressSpace = ngp_cdl::FLASH0;
+/// The second cartridge flash array, chip-relative (`$800000` in the usual mapping).
+pub const FLASH1: AddressSpace = ngp_cdl::FLASH1;
+const VIDEO_LEN: u64 = 0x4000;
+const VIDEO_BASE: u64 = 0x8000;
 
 const fn physical(space: AddressSpace) -> Option<NgpMemory> {
     match space {
@@ -59,6 +77,65 @@ const fn host(space: NgpMemory) -> AddressSpace {
         NgpMemory::Work => WORK_RAM,
         NgpMemory::Shared => SHARED_RAM,
     }
+}
+
+const fn flash_select(space: AddressSpace) -> Option<usize> {
+    match space {
+        FLASH0 => Some(0),
+        FLASH1 => Some(1),
+        _ => None,
+    }
+}
+
+const fn flash_space(select: usize) -> AddressSpace {
+    if select == 0 { FLASH0 } else { FLASH1 }
+}
+
+/// Why the chip would not store a byte, in the words a host shows.
+const fn video_reason(access: Access) -> &'static str {
+    match access {
+        Access::Scalar => {
+            "K2GE scalar register: its write has pin or timing effects, not a stored byte"
+        }
+        Access::ReadOnly => "K2GE read-only register: the chip ignores writes there",
+        Access::Reserved => "K2GE reserved shade slot: the chip ignores writes there",
+        Access::Privileged => {
+            "K2GE mode register or gate: only a privileged bus beat writes the mode, and the gate's authorisation is unsettled (U-1340)"
+        }
+        Access::Absent => "No K2GE register or memory at that offset on this model",
+        Access::Storage => "K2GE byte not stored",
+    }
+}
+
+fn map_video(error: NgpVideoError) -> DebugError {
+    match error {
+        NgpVideoError::Provisional | NgpVideoError::Unavailable => DebugError::Unavailable,
+        NgpVideoError::InvalidTarget => DebugError::InvalidTarget,
+        NgpVideoError::Refused { access, .. } => DebugError::RefusedBecause(video_reason(access)),
+    }
+}
+
+fn map_flash(error: NgpFlashError) -> DebugError {
+    match error {
+        NgpFlashError::Provisional | NgpFlashError::Busy | NgpFlashError::Queue => {
+            DebugError::Unavailable
+        }
+        NgpFlashError::InvalidTarget => DebugError::InvalidTarget,
+        NgpFlashError::Absent => DebugError::RefusedBecause("No flash chip is fitted there"),
+        NgpFlashError::ReadOnly => DebugError::RefusedBecause(
+            "The flash chip has no supported profile, so its array is read-only",
+        ),
+        NgpFlashError::Protected => {
+            DebugError::RefusedBecause("A changed byte lies in a protected flash block")
+        }
+    }
+}
+
+/// Where the bytes of one edit go. A range names one kind.
+enum Plan {
+    Ram(Vec<NgpMemoryWrite>),
+    Video(Vec<NgpVideoWrite>),
+    Flash(Vec<NgpFlashWrite>),
 }
 
 fn map(error: NgpMutationError) -> DebugError {
@@ -380,18 +457,27 @@ impl NgpDebugSession {
         Ok(true)
     }
 
-    /// Split a logical or physical byte range into physical writes.
-    fn resolve(
-        space: AddressSpace,
-        address: u64,
-        bytes: &[u8],
-    ) -> Result<Vec<NgpMemoryWrite>, DebugError> {
+    /// Split a logical or physical byte range into physical writes of one kind of storage.
+    fn resolve(&self, space: AddressSpace, address: u64, bytes: &[u8]) -> Result<Plan, DebugError> {
         if let Some(view) = physical(space) {
-            return Ok(alloc::vec![NgpMemoryWrite {
+            return Ok(Plan::Ram(alloc::vec![NgpMemoryWrite {
                 space: view,
                 offset: address,
                 bytes: bytes.to_vec(),
-            }]);
+            }]));
+        }
+        if space == VIDEO {
+            return Ok(Plan::Video(alloc::vec![NgpVideoWrite {
+                offset: address,
+                bytes: bytes.to_vec(),
+            }]));
+        }
+        if let Some(select) = flash_select(space) {
+            return Ok(Plan::Flash(alloc::vec![NgpFlashWrite {
+                select,
+                offset: address,
+                bytes: bytes.to_vec(),
+            }]));
         }
         if space == SOUND_Z80_SPACE {
             // The Z80's map is 16 bits wide, and its shared RAM sits at the bottom of it.
@@ -403,11 +489,11 @@ impl NgpDebugSession {
             if address.saturating_add(bytes.len() as u64) > NgpMemory::Shared.len() as u64 {
                 return Err(DebugError::Refused);
             }
-            return Ok(alloc::vec![NgpMemoryWrite {
+            return Ok(Plan::Ram(alloc::vec![NgpMemoryWrite {
                 space: NgpMemory::Shared,
                 offset: address,
                 bytes: bytes.to_vec(),
-            }]);
+            }]));
         }
         if space != TLCS900H_SPACE {
             return Err(DebugError::Unsupported);
@@ -415,33 +501,150 @@ impl NgpDebugSession {
         if address.saturating_add(bytes.len() as u64) > 0x100_0000 {
             return Err(DebugError::InvalidTarget);
         }
-        let mut writes: Vec<NgpMemoryWrite> = Vec::new();
+        self.resolve_logical(address, bytes)
+    }
+
+    /// Resolve a range of the main CPU's map byte by byte, side-effect-free. Work and
+    /// shared RAM share a plan, so a range that crosses `$6FFF`/`$7000` stays one
+    /// transaction. Every other mix of storage is refused, and so is a byte the I/O page,
+    /// the BIOS or an unfitted chip select owns.
+    fn resolve_logical(&self, address: u64, bytes: &[u8]) -> Result<Plan, DebugError> {
+        let mut ram: Vec<NgpMemoryWrite> = Vec::new();
+        let mut video: Vec<NgpVideoWrite> = Vec::new();
+        let mut flash: Vec<NgpFlashWrite> = Vec::new();
         for (n, &byte) in bytes.iter().enumerate() {
-            // The I/O page, video, BIOS and cartridge are never ordinary byte pokes.
-            let (view, offset) = u32::try_from(address + n as u64)
-                .ok()
-                .and_then(NgpMemory::locate)
-                .ok_or(DebugError::Refused)?;
-            match writes.last_mut() {
-                Some(last)
-                    if last.space == view && last.offset + last.bytes.len() as u64 == offset =>
-                {
-                    last.bytes.push(byte);
+            let logical = u32::try_from(address + n as u64).map_err(|_| DebugError::Refused)?;
+            if let Some((view, offset)) = NgpMemory::locate(logical) {
+                match ram.last_mut() {
+                    Some(last)
+                        if last.space == view
+                            && last.offset + last.bytes.len() as u64 == offset =>
+                    {
+                        last.bytes.push(byte);
+                    }
+                    _ => ram.push(NgpMemoryWrite {
+                        space: view,
+                        offset,
+                        bytes: alloc::vec![byte],
+                    }),
                 }
-                _ => writes.push(NgpMemoryWrite {
-                    space: view,
-                    offset,
-                    bytes: alloc::vec![byte],
-                }),
+            } else if (0x8000..0xc000).contains(&logical) {
+                let offset = u64::from(logical) - VIDEO_BASE;
+                match video.last_mut() {
+                    Some(last) => last.bytes.push(byte),
+                    None => video.push(NgpVideoWrite {
+                        offset,
+                        bytes: alloc::vec![byte],
+                    }),
+                }
+            } else if let Some((select, offset)) = self.system.ngp_flash_locate(logical) {
+                match flash.last_mut() {
+                    // A range that leaves its chip or wraps a repeated array is not one run
+                    // of cells.
+                    Some(last)
+                        if last.select == select
+                            && last.offset + last.bytes.len() as u64 == offset =>
+                    {
+                        last.bytes.push(byte);
+                    }
+                    Some(_) => return Err(DebugError::Refused),
+                    None => flash.push(NgpFlashWrite {
+                        select,
+                        offset,
+                        bytes: alloc::vec![byte],
+                    }),
+                }
+            } else {
+                // The I/O page, the BIOS and an unfitted select are never byte pokes.
+                return Err(DebugError::Refused);
             }
         }
-        Ok(writes)
+        match (ram.is_empty(), video.is_empty(), flash.is_empty()) {
+            (false, true, true) => Ok(Plan::Ram(ram)),
+            (true, false, true) => Ok(Plan::Video(video)),
+            (true, true, false) => Ok(Plan::Flash(flash)),
+            _ => Err(DebugError::Refused),
+        }
     }
 
     fn read_range(&self, space: AddressSpace, offset: u64, len: usize) -> Option<Vec<u8>> {
-        let storage = self.system.ngp_memory(physical(space)?);
+        let storage = if let Some(view) = physical(space) {
+            self.system.ngp_memory(view)
+        } else if space == VIDEO {
+            self.system.ngp_video().aperture
+        } else {
+            self.system.ngp_flash_array(flash_select(space)?)?
+        };
         let start = usize::try_from(offset).ok()?;
         Some(storage.get(start..start.checked_add(len)?)?.to_vec())
+    }
+
+    fn apply_video(
+        &mut self,
+        writes: &[NgpVideoWrite],
+        origin: MutationOrigin,
+        kind: EntryKind,
+        exact: bool,
+    ) -> Result<bool, DebugError> {
+        let changes = if exact {
+            self.system.ngp_debug_restore_video(writes)
+        } else {
+            self.system.ngp_debug_write_video(writes)
+        }
+        .map_err(map_video)?;
+        if changes.is_empty() {
+            return Ok(false);
+        }
+        let changes = changes
+            .into_iter()
+            .map(
+                |NgpVideoChange {
+                     offset,
+                     before,
+                     after,
+                 }| MutationChange::Memory {
+                    space: VIDEO,
+                    address: offset,
+                    before,
+                    after,
+                },
+            )
+            .collect();
+        self.account(changes, origin, kind);
+        Ok(true)
+    }
+
+    fn apply_flash(
+        &mut self,
+        writes: &[NgpFlashWrite],
+        origin: MutationOrigin,
+        kind: EntryKind,
+    ) -> Result<bool, DebugError> {
+        let changes = self
+            .system
+            .ngp_debug_write_flash(writes)
+            .map_err(map_flash)?;
+        if changes.is_empty() {
+            return Ok(false);
+        }
+        let changes = changes
+            .into_iter()
+            .map(
+                |NgpFlashChange {
+                     select,
+                     offset,
+                     before,
+                     after,
+                 }| MutationChange::Memory {
+                    space: flash_space(select),
+                    address: offset,
+                    before,
+                    after,
+                },
+            )
+            .collect();
+        self.account(changes, origin, kind);
+        Ok(true)
     }
 
     pub(super) fn edit_memory_impl(
@@ -456,8 +659,17 @@ impl NgpDebugSession {
         if bytes.is_empty() {
             return Ok(());
         }
-        let writes = Self::resolve(space, address, bytes)?;
-        self.apply_memory(&writes, MutationOrigin::UserEdit, EntryKind::Normal)?;
+        match self.resolve(space, address, bytes)? {
+            Plan::Ram(writes) => {
+                self.apply_memory(&writes, MutationOrigin::UserEdit, EntryKind::Normal)?;
+            }
+            Plan::Video(writes) => {
+                self.apply_video(&writes, MutationOrigin::UserEdit, EntryKind::Normal, false)?;
+            }
+            Plan::Flash(writes) => {
+                self.apply_flash(&writes, MutationOrigin::UserEdit, EntryKind::Normal)?;
+            }
+        }
         Ok(())
     }
 
@@ -490,6 +702,8 @@ impl NgpDebugSession {
         Ok(())
     }
 
+    // One pass gathers every kind of change, so that a head names exactly one kind.
+    #[allow(clippy::too_many_lines)]
     pub(super) fn undo_redo_impl(&mut self, undo: bool) -> Result<(), DebugError> {
         let head = self
             .edit
@@ -502,6 +716,8 @@ impl NgpDebugSession {
         let (origin, changes) = (head.entry.origin, head.entry.changes.clone());
         // The head's stored images must still be the current ones, exactly.
         let mut writes = Vec::new();
+        let mut video = Vec::new();
+        let mut flash = Vec::new();
         let mut pokes = Vec::new();
         let mut sound_pokes = Vec::new();
         for change in &changes {
@@ -518,11 +734,24 @@ impl NgpDebugSession {
                     if current != *after {
                         return Err(DebugError::Unavailable);
                     }
-                    writes.push(NgpMemoryWrite {
-                        space: physical(*space).ok_or(DebugError::Unavailable)?,
-                        offset: *address,
-                        bytes: before.clone(),
-                    });
+                    if *space == VIDEO {
+                        video.push(NgpVideoWrite {
+                            offset: *address,
+                            bytes: before.clone(),
+                        });
+                    } else if let Some(select) = flash_select(*space) {
+                        flash.push(NgpFlashWrite {
+                            select,
+                            offset: *address,
+                            bytes: before.clone(),
+                        });
+                    } else {
+                        writes.push(NgpMemoryWrite {
+                            space: physical(*space).ok_or(DebugError::Unavailable)?,
+                            offset: *address,
+                            bytes: before.clone(),
+                        });
+                    }
                 }
                 MutationChange::Register {
                     master,
@@ -558,17 +787,26 @@ impl NgpDebugSession {
         } else {
             EntryKind::Redo
         };
+        let kinds = [
+            !writes.is_empty(),
+            !video.is_empty(),
+            !flash.is_empty(),
+            !pokes.is_empty(),
+            !sound_pokes.is_empty(),
+        ];
+        if kinds.into_iter().filter(|&named| named).count() > 1 {
+            return Err(DebugError::Unsupported);
+        }
         let applied = if !sound_pokes.is_empty() {
-            if !writes.is_empty() || !pokes.is_empty() {
-                return Err(DebugError::Unsupported);
-            }
             self.apply_sound_registers(&sound_pokes, kind)?
+        } else if !video.is_empty() {
+            self.apply_video(&video, origin, kind, true)?
+        } else if !flash.is_empty() {
+            self.apply_flash(&flash, origin, kind)?
         } else if writes.is_empty() {
             self.apply_registers(&pokes, kind)?
-        } else if pokes.is_empty() {
-            self.apply_memory(&writes, origin, kind)?
         } else {
-            return Err(DebugError::Unsupported);
+            self.apply_memory(&writes, origin, kind)?
         };
         if applied {
             Ok(())
@@ -726,6 +964,9 @@ impl NgpDebugSession {
     }
 
     pub(super) fn memory_len_impl(space: AddressSpace) -> Option<u64> {
+        if space == VIDEO {
+            return Some(VIDEO_LEN);
+        }
         physical(space).map(|view| view.len() as u64)
     }
 

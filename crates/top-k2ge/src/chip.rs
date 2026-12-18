@@ -126,6 +126,47 @@ fn region(kind: Kind, off: usize) -> Region {
     }
 }
 
+/// How the chip treats a byte write to one aperture offset when no bus beat issues it,
+/// as the debugger's mutation facet asks (`docs/debug-mutation.md` §4.3.2). It follows the
+/// access classes of the crate header: quirk 1 (reserved and read-only addresses), quirk 5
+/// (shade slots and palette bytes), quirk 7 (the mode write privilege) and the register map.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Access {
+    /// The chip stores the byte, after its own normalisation, at the same offset or at the
+    /// selector a K2GE repeat address aliases.
+    Storage,
+    /// A scalar register (control, terminal line, graphics reset). Writing it refreshes the
+    /// interrupt and timer pins or restores the register defaults, which no stored byte
+    /// reproduces.
+    Scalar,
+    /// A read-only register: raster position, status, reserved input port. Writes are lost.
+    ReadOnly,
+    /// A reserved pixel-zero shade slot. Writes are lost and reads return zero.
+    Reserved,
+    /// The K2GE mode register and the reported mode write gate (`$87F0`, stored by both
+    /// chips). Their authorisation is U-1340 and a debugger edit has no bus beat.
+    Privileged,
+    /// No register or memory at that offset on this chip: unmapped, or a K2GE-only
+    /// aperture on a K1GE.
+    Absent,
+}
+
+/// The access class of aperture offset `off` on `kind` for a byte write.
+#[must_use]
+pub fn access(kind: Kind, off: usize) -> Access {
+    if off == GATE {
+        return Access::Privileged;
+    }
+    match region(kind, off) {
+        Region::Control | Region::Terminal | Region::ResetKey => Access::Scalar,
+        Region::Raster | Region::Status | Region::Port => Access::ReadOnly,
+        Region::Lut if off % 4 == 0 => Access::Reserved,
+        Region::Mode => Access::Privileged,
+        Region::Unmapped => Access::Absent,
+        _ => Access::Storage,
+    }
+}
+
 /// Reset-time register bytes written into the aperture. Pixel-zero shade
 /// slots are reserved and keep reading zero (quirk 1).
 pub fn register_defaults() -> impl Iterator<Item = (usize, u8)> {
@@ -447,6 +488,27 @@ impl Kge {
             Region::Lut if off % 4 == 0 => 0,
             Region::Alias | Region::Unmapped => 0,
             _ => vram[off],
+        }
+    }
+
+    /// The byte the chip would store for a write of `value` at aperture offset `off`, and
+    /// where, for an offset whose [`access`] is [`Access::Storage`]. Anything else is `None`
+    /// and changes nothing. The chip catches the line up exactly as for a bus write, so the
+    /// columns already drawn keep the old contents. The caller stores the byte.
+    pub fn debug_store(
+        &mut self,
+        kind: Kind,
+        vram: &[u8],
+        off: usize,
+        value: u8,
+        at: u64,
+    ) -> Option<(usize, u8)> {
+        if access(kind, off) != Access::Storage {
+            return None;
+        }
+        match self.write(kind, vram, off, value, at) {
+            Write::Store(stored, byte) => Some((stored, byte)),
+            _ => None,
         }
     }
 
