@@ -240,7 +240,7 @@ are not logged. A cartridge whose data is no plain image offset (the Supercharge
 the DPC chip, the 4A50 and the ARM boards) leaves no flag in the ROM or cartridge
 RAM views.
 
-**Profiler.** **Start capture**, run, then read the **Functions** or hot-address
+**Profiler.** **Start capture**, run, then read the **Functions** or **Hot PCs**
 table. The profiler charges each instruction the master ticks from its start to the
 start of the next one (135 ticks a CPU cycle), so a `WSYNC` hold charges the
 instruction that strobed it. A row is an address and the ROM bank it ran from.
@@ -324,7 +324,7 @@ tool lists what was found. **Report again** lets every rule report once more.
 | RAM before write | A program read of RIOT or cartridge RAM before the program wrote that byte since power-on. Armed only when the detectors start at power-on or see a power cycle, and disarmed by a load, a rewind or a debugger edit. The tool says when it waits for the next power cycle. |
 | Bank switch by a dummy or indexed access | A cycle in the hotspot window (`$xFC0` and up) that changes the mapped banks while it is a dummy cycle or an indexed access. |
 | KIL/JAM | An opcode of the twelve halting encodings fetched as an instruction. |
-| Stack overflow | A push or `JSR` that takes the stack pointer from `$80` to `$7F`, unless the program had just set the pointer with `TXS`. The `TXS`, `PHP` idiom that writes the TIA through `$011D` to `$011F`, and the clearing loop that runs the stack through all of `$0100` to `$01FF`, do not report. |
+| Stack overflow | A `PHA`, `PHP`, `JSR` or `BRK` whose write lands at `$0180`, which takes the stack pointer from `$80` to `$7F`. It does not report while the pointer is one the program set with `TXS` and no stack operation has moved it since. A clearing loop that stores through `$0100` to `$01FF` with `STA` is not a push and does not report; one that pushes through `$0180` does. |
 | INTIM on the wrap | A read of INTIM in the cycle where the counter wraps, which returns `$FF` and keeps the timer flag. |
 | HMxx after HMOVE | A write to HMP0, HMP1, HMM0, HMM1 or HMBL within 24 CPU cycles of an HMOVE strobe. HMCLR does not report. |
 
@@ -333,8 +333,10 @@ by evaluating each instruction for every value of the tainted bits, so `AND #$C0
 or a compare that only the driven bits decide clears the taint without a rule of
 its own. In decimal mode an `ADC` or `SBC` with a tainted input taints every result
 bit and flag. The undocumented opcodes other than `NOP`, `LAX` and `SAX` end the
-tracking, and the taint does not follow memory (a tainted `PHA`, `PLA`, `STA` is a
-miss). The detectors can therefore miss a use, and never invent one.
+tracking, and the taint does not follow memory: a tainted register that is pushed
+or stored counts as a use at the push or store, and a value loaded back afterwards
+is clean, so its later use is a miss. The detectors can therefore miss a use, and
+never invent one.
 
 ## Integrity effects
 
@@ -362,10 +364,11 @@ miss). The detectors can therefore miss a use, and never invent one.
 
 - Event viewer hotspots are low-12-bit candidates, with no mapper attribution.
 - A `PC` poke at a granted fetch is not seen by execute rules at the new address.
-- The undriven-bit detector does not follow taint through memory and ends at most
-  undocumented opcodes.
+- The undriven-bit detector does not follow taint through memory and stops
+  tracking at most undocumented opcodes.
 - Symbols: no llvm-mos DWARF, no source-line breakpoints.
 - Code / data and the DASM export see no bytes of cartridges whose data is not a
   plain image offset (Supercharger, DPC, 4A50 and the ARM boards).
-- The DASM export is round-trip tested against DASM 2.20.18 only when `TOP_DASM`
-  names the assembler.
+- The DASM round-trip tests run when DASM is available (`TOP_DASM`, else `dasm` on
+  the `PATH`) and are skipped otherwise. The export's behaviour was confirmed
+  against DASM 2.20.18.
