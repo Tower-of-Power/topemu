@@ -773,6 +773,43 @@ fn rewind_steps_back_exactly_and_detaches_only_a_divergent_timeline() {
 }
 
 #[test]
+fn index_cheats_apply_on_every_field_and_a_mismatched_rom_hash_is_refused() {
+    let rom = [0x3c; 20];
+    let codes = ["4030:5a", "7004:1234"];
+    let entry = top_cheats::IndexEntry {
+        served_for: rom,
+        validated: Some(rom),
+        kind: "ram",
+        codes: &codes,
+    };
+    let system = top_cheats::System::NeoGeoPocket;
+    // A different ROM refuses the whole entry: nothing reaches the session.
+    assert_eq!(
+        top_cheats::admit_index_entry(system, &[0x4d; 20], &entry),
+        Err(top_cheats::AdmitError::HashMismatch)
+    );
+    let mut s = session();
+    retained(&mut s);
+    let patches = top_cheats::admit_index_entry(system, &rom, &entry).unwrap();
+    let support = s.set_cheats(top_cheats::Patches::from_patches(patches));
+    assert!(support.ram && !support.rom);
+    assert!(s.apply_cheats_field());
+    assert_eq!(s.system.ngp_memory(NgpMemory::Work)[0x30], 0x5a);
+    let shared = s.system.ngp_memory(NgpMemory::Shared);
+    assert_eq!((shared[4], shared[5]), (0x34, 0x12));
+    // The game overwrites the byte; the next field writes it again.
+    s.system
+        .ngp_debug_write(&[NgpMemoryWrite {
+            space: NgpMemory::Work,
+            offset: 0x30,
+            bytes: vec![0],
+        }])
+        .unwrap();
+    assert!(s.apply_cheats_field());
+    assert_eq!(s.system.ngp_memory(NgpMemory::Work)[0x30], 0x5a);
+}
+
+#[test]
 fn cheats_write_whole_words_inside_one_view_and_say_what_they_cannot_do() {
     let mut s = session();
     retained(&mut s);
