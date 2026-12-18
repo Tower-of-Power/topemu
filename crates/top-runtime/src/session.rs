@@ -180,6 +180,15 @@ pub trait RuntimeSession {
         None
     }
 
+    /// The session the live GDB stub attaches to: a native Mega Drive session
+    /// (not Power Base Converter mode) or a Neo Geo family session. Other
+    /// compositions answer `None` and the stub refuses to start on them.
+    fn gdb_target(&mut self) -> Option<&mut dyn crate::gdb::GdbTarget> {
+        self.presenter_session()
+            .filter(|session| !session.is_pbc())
+            .map(|session| session as &mut dyn crate::gdb::GdbTarget)
+    }
+
     fn set_profiling(&mut self, hooks: Option<crate::performance::Callbacks>) {
         if let Some(session) = self.presenter_session() {
             session.set_profiling(hooks);
@@ -824,6 +833,10 @@ pub(crate) fn save_image(write: &top_session::SaveWrite, persisted: &[u8]) -> (u
 }
 
 impl RuntimeSession for top_session::NgcdSession {
+    fn gdb_target(&mut self) -> Option<&mut dyn crate::gdb::GdbTarget> {
+        Some(self)
+    }
+
     fn diagnostic_machine(&mut self) -> Option<&mut dyn top_core::DiagnosticMachine> {
         Some(self)
     }

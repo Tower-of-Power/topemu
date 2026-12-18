@@ -27,7 +27,9 @@ pub use top_probe::{
 mod board_choice;
 mod debug;
 mod palette;
-pub use debug::neo::{NEO_M68K, NEO_M68K_SPACE, NEO_Z80, NEO_Z80_SPACE};
+pub use debug::neo::{
+    NEO_M68K, NEO_M68K_SPACE, NEO_Z80, NEO_Z80_SPACE, NeoMapAccess, NeoMapRegion,
+};
 pub use debug::ngp::{
     FLASH0 as NGP_FLASH0, FLASH1 as NGP_FLASH1, NgpDebugSession, NgpRun,
     SHARED_RAM as NGP_SHARED_RAM, SOUND_Z80 as NGP_SOUND_Z80,

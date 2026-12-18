@@ -479,7 +479,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     self.diagnostic(format_args!("gdb: listening on {bound}"));
                 }
                 Err(top_runtime::CommandError::Debug(top_host_api::DebugError::Unsupported)) => {
-                    self.report("GDB stub is only supported for Mega Drive sessions.");
+                    self.report(
+                        "GDB stub is only supported for Mega Drive and Neo Geo CD sessions.",
+                    );
                 }
                 Err(top_runtime::CommandError::Io(error)) => {
                     self.report(format!("GDB stub failed on {}: {error}", gdb.addr));

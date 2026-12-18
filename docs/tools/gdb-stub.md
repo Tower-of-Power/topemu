@@ -1,8 +1,9 @@
 # GDB stub (`top-run --gdb` and `topemu --gdb`)
 
 TopEmu exposes a single-client GDB Remote Serial Protocol (RSP) stub
-over a loopback TCP listener for the Mega Drive 68000, both standalone
-(`top-run --gdb`) and attached to a live desktop session (`topemu --gdb`).
+over a loopback TCP listener for the Mega Drive 68000 and the Neo Geo
+family 68000, standalone (`top-run --gdb`, Mega Drive) and attached to a
+live desktop session (`topemu --gdb`, Mega Drive and Neo Geo CD).
 It supports register and memory inspection, instruction breakpoints,
 data watchpoints, and admitted register/memory writes (subject to the
 A0-mut admission contract in `docs/debug-mutation.md`). Pass
@@ -43,8 +44,8 @@ once a Mega Drive session is running (defaulting to `127.0.0.1:2345`
 when `ADDR` is omitted). Passing `0` as the port lets the OS choose a
 free loopback port and prints `gdb: listening on <bound_addr>`. Pass
 `--gdb-read-only` to enforce read-only mode (`E30` on mutating packets).
-Non-loopback addresses, non-Mega Drive / Power Base Converter sessions,
-and `--headless*` modes are refused.
+Non-loopback addresses, sessions that are neither Mega Drive nor Neo Geo CD
+(Power Base Converter included), and `--headless*` modes are refused.
 
 - **Attach:** connecting a GDB client pauses a running desktop session
   at the current canonical cut so `?`, `g`, `m`, `Z`, `M`, `P`, `G`,
@@ -134,9 +135,55 @@ GDB reads the register list from the stub's `target.xml` (eighteen
   watchpoints stop with `T05` and `watch:<addr>;`, `rwatch:<addr>;`, or
   `awatch:<addr>;`; device errors stop with `T0b`.
 
+## Neo Geo family
+
+The Neo Geo CD (`System<Ngcd>`) is served by the same packet handler as the
+Mega Drive. The handler is written against the probe contract (`GdbTarget`
+in `crates/top-runtime/src/gdb/target.rs`), so every operation goes through
+the session gate that the desktop debugger uses: an active integrity claim
+(Hardcore, Ranked or Verify) makes every packet that touches the machine fail
+instead of reaching it, and entering a claim drops the GDB-owned rules.
+
+- **Registers.** The family's 68000 is the Mega Drive's, so `target.xml` and
+  the register numbers are identical (`d0`..`d7`, `a0`..`a5`, `fp`, `sp`,
+  `ps`, `pc`).
+- **Memory map.** The stub offers `qXfer:memory-map:read` (annex empty) with
+  the windows of the 68000 map where a read answers storage. `ram` means a
+  write is admitted, `rom` means every write answers `E30`. Every address
+  outside a window is a device port or open bus and answers `E14` to `m`: a
+  debugger read is a side-effect-free peek and never strobes a latch.
+
+  | Window | Size | Type | Banked or mirrored |
+  |--------|------|------|--------------------|
+  | `$000000` program RAM | 2 MiB | `ram` | first 128 bytes read system ROM or RAM (vector overlay) |
+  | `$400000` palette RAM | 4 MiB | `rom` | the selected 8 KiB bank, mirrored |
+  | `$800000` memory card | 4 MiB | `rom` | odd bytes of the 8 KiB card, mirrored |
+  | `$C00000` system ROM | 1 MiB | `rom` | 512 KiB, mirrored |
+  | `$D00000` backup RAM | 1 MiB | `rom` | 64 KiB, mirrored; reads only |
+  | `$E00000` upload window | 1 MiB | `rom` | decodes only while a target is selected |
+
+  A read that crosses a window edge returns the readable prefix, as on the
+  Mega Drive.
+- **Breakpoints and watchpoints.** `Z0`/`Z1` install instruction rules and
+  `Z2`/`Z3`/`Z4` access rules in the 68000's logical map (ADR-0013 stop
+  machinery). Unlike the Mega Drive's work-RAM restriction, any 24-bit range
+  of the map is accepted, because a watch is a rule on the bus and not a
+  storage mirror.
+- **Mutation.** `M` and `X` are `GdbWrite` entries and `P`/`G` register
+  pokes are `RegisterPoke` entries in the family's mutation transcript. Only
+  program RAM takes a write; a write to any other 68000 address (a port,
+  ROM, a device window) answers `E30`, not `E14`. A register poke needs an
+  instruction boundary, so one at the reset cut answers `E14`.
+- **Not served.** The Z80 sound CPU is not exposed; the stub is one thread.
+  The cartridge board (`System<NeoGeo>`) plugs in by filling
+  `NeoBoard::MAIN_MAP` and implementing `GdbTarget` for its session.
+  `top-run --gdb` still loads a Mega Drive cartridge only; the Neo Geo CD
+  attaches through the desktop (`topemu --gdb` with a disc).
+
 ## Limitations
 
-- Only the 68000, one thread, and one client session are supported.
+- Only the 68000, one thread, and one client session are supported (the Neo
+  Geo family's Z80 is not exposed).
 - Memory writes through the logical 68000 space target writable RAM
   backing only (ROM and memory-mapped I/O ports are refused per A0-mut
   §3.2).
