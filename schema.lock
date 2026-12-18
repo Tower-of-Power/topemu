@@ -173,3 +173,7 @@
 # Neo Geo AES and MVS cartridge family: board (NGCT) and cartridge slot (NGCR) (ADR-0021 CORE1)
 4e474354 1 85915108a8f45218
 4e474352 1 2e409573ba568f0d
+
+# Neo Geo MVS cabinet outputs (NGMV) and uPD4990A calendar chip (NGRT) (ADR-0021 MVS1)
+4e474d56 1 aa7a109c15beebe3
+4e475254 1 01e5fc1e3305bc5f

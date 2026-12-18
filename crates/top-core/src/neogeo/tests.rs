@@ -33,6 +33,10 @@ fn z80_program() -> Vec<u8> {
 }
 
 fn firmware(board: Board) -> Firmware {
+    firmware_z80(board, &z80_program())
+}
+
+fn firmware_z80(board: Board, z80: &[u8]) -> Firmware {
     let mut bios = vec![0; 0x2_0000];
     bios[..8].copy_from_slice(&[0x00, 0x10, 0xf3, 0x00, 0x00, 0xc0, 0x01, 0x00]);
     words(
@@ -46,7 +50,7 @@ fn firmware(board: Board) -> Firmware {
     );
     let (sm1, sfix) = if board.has_system_pair() {
         (
-            Some(z80_program().into_boxed_slice()),
+            Some(z80.to_vec().into_boxed_slice()),
             Some(vec![0; 0x2_0000].into_boxed_slice()),
         )
     } else {
@@ -497,5 +501,558 @@ fn the_bios_vectors_are_visible_until_the_latch_switches_them() {
         run(&mut sys, board.grid().field());
         assert_eq!(sys.neogeo_debug_main_byte(1), Some(0x00));
         assert_eq!(sys.neogeo_debug_main_byte(0x6e), Some(0x02));
+    }
+}
+
+// I-NG-MVS1: the cabinet devices. Programs are built word by word; every device
+// is driven by the 68000 over the real bus, with no ROM, BIOS or dump.
+
+/// A synthetic cartridge program: `code` at `$100`, then a spin loop. It never
+/// lowers the interrupt mask and never kicks the watchdog, so a test runs it
+/// for less than the watchdog period (eight fields).
+fn program_cartridge(code: &[u16], z80: &[u8]) -> Cartridge {
+    let mut p = vec![0; 0x10_0000];
+    for vector in [0x64, 0x68, 0x6c] {
+        p[vector..vector + 4].copy_from_slice(&0x0000_0200u32.to_be_bytes());
+    }
+    words(&mut p, 0x100, code);
+    words(&mut p, 0x100 + 2 * code.len(), &[0x60fe]);
+    Cartridge {
+        p: p.into_boxed_slice(),
+        m1: z80.to_vec().into_boxed_slice(),
+        ..Cartridge::default()
+    }
+}
+
+fn boot_program(
+    board: Board,
+    cabinet: &CabinetBoot,
+    code: &[u16],
+) -> Result<System<NeoGeo>, BootError> {
+    let z80 = z80_program();
+    System::neogeo_boot_cabinet(
+        board,
+        firmware_z80(board, &z80),
+        Some(program_cartridge(code, &z80)),
+        cabinet,
+        NonZeroU64::MIN,
+    )
+}
+
+fn halves(address: u32) -> [u16; 2] {
+    [
+        u16::try_from(address >> 16).unwrap(),
+        u16::try_from(address & 0xffff).unwrap(),
+    ]
+}
+
+/// A 68000 program under construction.
+#[derive(Default)]
+struct Code(Vec<u16>);
+
+impl Code {
+    /// `MOVE.B #byte,address.l`
+    fn write_byte(&mut self, address: u32, byte: u8) {
+        let [hi, lo] = halves(address);
+        self.0.extend([0x13fc, u16::from(byte), hi, lo]);
+    }
+
+    /// `MOVE.W #word,address.l`
+    fn write_word(&mut self, address: u32, word: u16) {
+        let [hi, lo] = halves(address);
+        self.0.extend([0x33fc, word, hi, lo]);
+    }
+
+    /// `MOVE.B source.l,destination.l`
+    fn copy_byte(&mut self, source: u32, destination: u32) {
+        let [shi, slo] = halves(source);
+        let [dhi, dlo] = halves(destination);
+        self.0.extend([0x13f9, shi, slo, dhi, dlo]);
+    }
+
+    fn rtc(&mut self, byte: u8) {
+        self.write_byte(rtc::RTC_WRITE_PORT, byte);
+    }
+
+    fn rtc_clock(&mut self, data: bool) {
+        let data = u8::from(data);
+        self.rtc(data);
+        self.rtc(data | rtc::RTC_CLK);
+        self.rtc(data);
+    }
+
+    fn rtc_strobe(&mut self) {
+        self.rtc(rtc::RTC_STB);
+        self.rtc(0);
+    }
+
+    fn rtc_command(&mut self, code: u8) {
+        for bit in 0..rtc::COMMAND_BITS {
+            self.rtc_clock(code >> bit & 1 != 0);
+        }
+        self.rtc_strobe();
+    }
+
+    /// The BIOS write sequence: shift mode, 48 record bits, command 2.
+    fn rtc_set_time(&mut self, calendar: Calendar) {
+        self.rtc_command(rtc::CMD_REGISTER_SHIFT);
+        let record = calendar.to_record();
+        for bit in 0..rtc::SHIFT_REGISTER_BITS {
+            self.rtc_clock(record >> bit & 1 != 0);
+        }
+        self.rtc_command_bits_without_strobe(rtc::CMD_TIME_SET);
+        self.rtc_strobe();
+    }
+
+    fn rtc_command_bits_without_strobe(&mut self, code: u8) {
+        for bit in 0..rtc::COMMAND_BITS {
+            self.rtc_clock(code >> bit & 1 != 0);
+        }
+    }
+
+    /// The BIOS read sequence, storing each sampled `320001` byte at
+    /// `$100100 + bit`.
+    fn rtc_read_time(&mut self) {
+        self.rtc_command(rtc::CMD_TIME_READ);
+        self.rtc_command(rtc::CMD_REGISTER_SHIFT);
+        for bit in 0..rtc::SHIFT_REGISTER_BITS {
+            self.copy_byte(rtc::RTC_READ_PORT, 0x10_0100 + bit);
+            self.rtc_clock(false);
+        }
+    }
+}
+
+fn a_time() -> Calendar {
+    Calendar {
+        year: 26,
+        month: 12,
+        weekday: 5,
+        day: 18,
+        hour: 9,
+        minute: 30,
+        second: 15,
+    }
+}
+
+/// The record a program sampled from DATA OUT, from the work RAM bytes.
+fn sampled_record(sys: &System<NeoGeo>) -> u64 {
+    let work = sys.neogeo_debug_memory(NeoGeoDebugMemory::Work);
+    (0..rtc::SHIFT_REGISTER_BITS as usize).fold(0, |record, bit| {
+        record | u64::from(work[0x100 + bit] >> 7) << bit
+    })
+}
+
+/// Only the read sequence: it shows the seed's time.
+fn rtc_read_program() -> Vec<u16> {
+    let mut code = Code::default();
+    code.rtc_read_time();
+    code.0
+}
+
+fn rtc_program() -> Vec<u16> {
+    let mut code = Code::default();
+    code.rtc_set_time(a_time());
+    code.rtc_read_time();
+    code.0
+}
+
+fn seeded() -> CabinetBoot {
+    CabinetBoot {
+        rtc: Upd4990a::start(
+            Calendar {
+                year: 26,
+                month: 1,
+                weekday: 4,
+                day: 1,
+                hour: 0,
+                minute: 0,
+                second: 0,
+            },
+            12_345,
+        ),
+        rtc_policy: RtcPolicy::Virgin,
+        ..CabinetBoot::default()
+    }
+}
+
+#[test]
+fn the_68000_sets_and_reads_the_calendar_over_the_serial_port() {
+    let mut sys = boot_program(Board::Mvs, &seeded(), &rtc_program()).unwrap();
+    run(&mut sys, Board::Mvs.grid().field());
+    assert_eq!(sampled_record(&sys), a_time().to_record());
+    let chip = sys.neogeo_rtc().unwrap();
+    assert_eq!(chip.calendar(), a_time());
+    assert_eq!(chip.mode(), rtc::Mode::Shift);
+    // The read released the hold; the divider then counts from the release.
+    assert!(!chip.held());
+}
+
+#[test]
+fn the_calendar_pins_reach_the_68000_on_bits_6_and_7_of_the_coin_byte() {
+    let mut code = Code::default();
+    code.copy_byte(rtc::RTC_READ_PORT, 0x10_0400);
+    code.rtc_command(rtc::CMD_REGISTER_HOLD);
+    code.copy_byte(rtc::RTC_READ_PORT, 0x10_0401);
+    let mut sys = boot_program(Board::Mvs, &CabinetBoot::default(), &code.0).unwrap();
+    run(&mut sys, Board::Mvs.grid().field());
+    let work = sys.neogeo_debug_memory(NeoGeoDebugMemory::Work);
+    // Before any command TP is low. A hold selects the 64 Hz pulse, high first.
+    assert_eq!(work[0x400] & rtc::RTC_TP, 0);
+    assert_eq!(work[0x401] & rtc::RTC_TP, rtc::RTC_TP);
+    // The 1 Hz output is in its first half either way.
+    assert_eq!(work[0x401] & rtc::RTC_DATA_OUT, rtc::RTC_DATA_OUT);
+    // The coin and service bits are idle high.
+    assert_eq!(work[0x401] & 0x3f, 0x3f);
+}
+
+#[test]
+fn a_save_in_the_middle_of_an_rtc_serial_transfer_restores_to_the_same_future() {
+    let board = Board::Mvs;
+    let boot = || boot_program(board, &seeded(), &rtc_program()).unwrap();
+    let mut sys = boot();
+    let end = board.grid().field();
+    // Step until the chip is shifting a record in: shift mode, some bits clocked.
+    let mut cut = 0;
+    loop {
+        cut += 4_000;
+        assert!(cut < end, "the transfer never started");
+        run(&mut sys, cut);
+        let chip = sys.neogeo_rtc().unwrap();
+        if chip.mode() == rtc::Mode::Shift && chip.shift_register() != 0 && !chip.held() {
+            break;
+        }
+    }
+    let mut scratch = sys.state_scratch();
+    let mut image = vec![0; sys.neogeo_positional_size()];
+    sys.save_neogeo_positional(&mut image, &mut scratch)
+        .unwrap();
+    let (size, _) = sys.neogeo_file_requirements(&mut scratch).unwrap();
+    let mut file = vec![0; size];
+    let len = sys.save_neogeo_file(&mut file, &mut scratch).unwrap();
+    file.truncate(len);
+    run(&mut sys, end);
+    assert_eq!(sampled_record(&sys), a_time().to_record());
+
+    let mut positional = boot();
+    positional
+        .load_neogeo_positional(&image, &mut scratch)
+        .unwrap();
+    assert_eq!(positional.cut(), at(board, cut));
+    run(&mut positional, end);
+    assert_eq!(hash(&mut positional), hash(&mut sys));
+    assert_eq!(positional.neogeo_rtc(), sys.neogeo_rtc());
+
+    let mut from_file = boot();
+    from_file
+        .load_neogeo_file(
+            &file,
+            &mut scratch,
+            &mut top_state::file::Directory::new(64),
+        )
+        .unwrap();
+    run(&mut from_file, end);
+    assert_eq!(hash(&mut from_file), hash(&mut sys));
+    assert_eq!(sampled_record(&from_file), a_time().to_record());
+}
+
+#[test]
+fn an_rtc_replay_from_a_sealed_seed_is_bit_identical_and_the_seed_matters() {
+    let board = Board::Mvs;
+    let end = board.grid().field() * 2;
+    let play = |boot: &CabinetBoot| {
+        let mut sys = boot_program(board, boot, &rtc_read_program()).unwrap();
+        run(&mut sys, end);
+        sys
+    };
+    let (mut a, mut b) = (play(&seeded()), play(&seeded()));
+    assert_eq!(hash(&mut a), hash(&mut b));
+    assert_eq!(a.neogeo_rtc(), b.neogeo_rtc());
+    assert_eq!(a.neogeo_cabinet_seal(), b.neogeo_cabinet_seal());
+    // The seal carries what a movie header needs.
+    let seal = a.neogeo_cabinet_seal().unwrap();
+    assert_eq!(seal.rtc, seeded().rtc);
+    assert_eq!(seal.rtc_policy, RtcPolicy::Virgin);
+    assert_eq!(sampled_record(&a), seeded().rtc.calendar().to_record());
+    // A different divider phase is a different start and a different state.
+    let other = CabinetBoot {
+        rtc: Upd4990a::start(Calendar::MIN, 12_345),
+        ..seeded()
+    };
+    let mut c = play(&other);
+    assert_ne!(hash(&mut a), hash(&mut c));
+    // An observed run of the same seed reaches the same digest as a played one.
+    let mut observed = boot_program(board, &seeded(), &rtc_read_program()).unwrap();
+    let mut slot = observed.slot();
+    let mut trace = Inspect::trace(Trace::default(), TableKind::Exact);
+    assert_eq!(
+        observed.run_until(&mut trace, at(board, end), &mut slot),
+        RunOutcome::Reached(at(board, end))
+    );
+    assert_eq!(hash(&mut observed), hash(&mut a));
+}
+
+#[test]
+fn the_backup_ram_is_write_protected_by_q6_mirrored_and_kept_across_a_reset() {
+    let board = Board::Mvs;
+    let mut code = Code::default();
+    code.copy_byte(0xd0_0010, 0x10_0200); // reads the old byte
+    code.write_byte(0xd0_0010, 0xa5); // protected: ignored
+    code.copy_byte(0xd0_0010, 0x10_0201);
+    code.write_byte(0x3a_001d, 0); // Q6 set: writable
+    code.write_byte(0xd0_0010, 0xa5);
+    code.copy_byte(0xd0_0010, 0x10_0202);
+    code.write_word(0xd0_0012, 0x1234); // both lanes
+    code.copy_byte(0xd1_0012, 0x10_0203); // through the 64 KiB mirror
+    code.copy_byte(0xd0_0040, 0x10_0204); // the initial image
+    let mut image = vec![0; 0x1_0000];
+    image[0x40] = 0x77;
+    let cabinet = CabinetBoot {
+        backup: Some(image.clone().into_boxed_slice()),
+        ..CabinetBoot::default()
+    };
+    let mut sys = boot_program(board, &cabinet, &code.0).unwrap();
+    assert_eq!(sys.neogeo_backup().unwrap()[0x40], 0x77);
+    run(&mut sys, board.grid().field());
+    let work = sys.neogeo_debug_memory(NeoGeoDebugMemory::Work);
+    assert_eq!(work[0x200], 0, "a fresh image reads zero");
+    assert_eq!(work[0x201], 0, "Q6 clear: the write was ignored");
+    assert_eq!(work[0x202], 0xa5);
+    assert_eq!(work[0x203], 0x12);
+    assert_eq!(work[0x204], 0x77);
+    let backup = sys.neogeo_backup().unwrap();
+    assert_eq!(
+        (backup[0x10], backup[0x12], backup[0x13]),
+        (0xa5, 0x12, 0x34)
+    );
+    assert_eq!(sys.neogeo_debug_main_byte(0xd0_0010), Some(0xa5));
+    assert_eq!(sys.neogeo_debug_main_byte(0xdf_0010), Some(0xa5));
+    assert_eq!(
+        sys.neogeo_debug_memory(NeoGeoDebugMemory::Backup),
+        sys.neogeo_backup().unwrap()
+    );
+    let seal = sys.neogeo_cabinet_seal().unwrap();
+    assert_eq!(seal.backup_sha256, digest(&image));
+
+    // A host reset runs the program again: it reads the byte the first run kept.
+    sys.submit_neogeo(at(board, board.grid().field() + 1_000), Input::Reset)
+        .unwrap();
+    run(&mut sys, 2 * board.grid().field());
+    let work = sys.neogeo_debug_memory(NeoGeoDebugMemory::Work);
+    assert_eq!(work[0x200], 0xa5, "the backup RAM survived the reset");
+}
+
+#[test]
+fn the_backup_ram_exists_on_the_mvs_only_and_the_boot_inputs_must_fit() {
+    let aes = boot(Board::Aes);
+    assert_eq!(aes.neogeo_backup(), None);
+    assert_eq!(aes.neogeo_cabinet_seal(), None);
+    assert_eq!(aes.neogeo_rtc(), None);
+    assert_eq!(
+        aes.neogeo_debug_memory(NeoGeoDebugMemory::Backup),
+        &[] as &[u8]
+    );
+    assert_eq!(aes.neogeo_debug_main_byte(0xd0_0000), None);
+    let wrong_size = CabinetBoot {
+        backup: Some(vec![0; 0x8000].into_boxed_slice()),
+        ..CabinetBoot::default()
+    };
+    assert!(matches!(
+        boot_program(Board::Mvs, &wrong_size, &[]),
+        Err(BootError::Cabinet)
+    ));
+    let image = CabinetBoot {
+        backup: Some(vec![0; 0x1_0000].into_boxed_slice()),
+        ..CabinetBoot::default()
+    };
+    assert!(matches!(
+        boot_program(Board::Aes, &image, &[]),
+        Err(BootError::Cabinet)
+    ));
+    let mut midway = Upd4990a::inert();
+    midway.write(0, 77);
+    let not_a_start = CabinetBoot {
+        rtc: midway,
+        ..CabinetBoot::default()
+    };
+    assert!(matches!(
+        boot_program(Board::Mvs, &not_a_start, &[]),
+        Err(BootError::Cabinet)
+    ));
+}
+
+#[test]
+fn coin_counters_count_pulses_and_lockouts_follow_their_addresses() {
+    let board = Board::Mvs;
+    let mut code = Code::default();
+    for write in [0x38_00e1, 0x38_0061, 0x38_00e1, 0x38_00e3, 0x38_0065] {
+        code.write_byte(write, 0xff);
+    }
+    let mut sys = boot_program(board, &CabinetBoot::default(), &code.0).unwrap();
+    assert!(
+        sys.neogeo_cabinet().unwrap().locked_out(0),
+        "locked at power-on"
+    );
+    run(&mut sys, board.grid().field());
+    let cabinet = sys.neogeo_cabinet().unwrap();
+    assert_eq!((cabinet.count(0), cabinet.count(1)), (2, 1));
+    assert!(cabinet.coil(0) && cabinet.coil(1));
+    assert!(!cabinet.locked_out(0), "released by 380065");
+    assert!(cabinet.locked_out(1));
+    // A word write to the output range acts on nothing (SYS quirk 20).
+    let mut word = Code::default();
+    word.write_word(0x38_00e0, 0xffff);
+    let mut sys = boot_program(board, &CabinetBoot::default(), &word.0).unwrap();
+    run(&mut sys, board.grid().field());
+    assert_eq!(sys.neogeo_cabinet().unwrap().count(0), 0);
+    // The AES has no outputs.
+    assert_eq!(boot(Board::Aes).neogeo_cabinet(), None);
+}
+
+#[test]
+fn coins_service_test_and_the_live_dips_are_levels_on_the_bus() {
+    let board = Board::Mvs;
+    let cabinet = CabinetBoot {
+        fit: Fit::JAMMA,
+        dips: 0xbf,
+        ..CabinetBoot::default()
+    };
+    let mut sys = boot_program(board, &cabinet, &[]).unwrap();
+    assert_eq!(sys.neogeo_debug_main_byte(0x30_0001), Some(0xbf));
+    assert_eq!(
+        sys.neogeo_debug_main_byte(0x30_0081).map(|b| b >> 7),
+        Some(1)
+    );
+    let grid = board.grid();
+    let tick = grid.field();
+    sys.submit_neogeo(at(board, tick), Input::Coins(0b1111))
+        .unwrap();
+    sys.submit_neogeo(at(board, tick), Input::Service(true))
+        .unwrap();
+    sys.submit_neogeo(at(board, tick), Input::Test(true))
+        .unwrap();
+    sys.submit_neogeo(at(board, tick), Input::Dips(0x3f))
+        .unwrap();
+    // Free play and freeze are live; a boot-class switch is not.
+    assert_eq!(
+        sys.submit_neogeo(at(board, tick), Input::Dips(0xbe)),
+        Err(SubmitError::Invalid)
+    );
+    run(&mut sys, tick + 1);
+    // Coins 1 and 2 and service are active; JAMMA wires no coins 3 and 4.
+    assert_eq!(
+        sys.neogeo_debug_main_byte(0x32_0001).map(|b| b & 0x1f),
+        Some(0x18)
+    );
+    assert_eq!(
+        sys.neogeo_debug_main_byte(0x30_0081).map(|b| b >> 7),
+        Some(0)
+    );
+    assert_eq!(sys.neogeo_debug_main_byte(0x30_0001), Some(0x3f));
+    // The same inputs on an MVS-edge board show all four coins.
+    let mut edge = boot_program(board, &CabinetBoot::default(), &[]).unwrap();
+    edge.submit_neogeo(at(board, tick), Input::Coins(0b1111))
+        .unwrap();
+    run(&mut edge, tick + 1);
+    assert_eq!(
+        edge.neogeo_debug_main_byte(0x32_0001).map(|b| b & 0x1f),
+        Some(0x04)
+    );
+    // The AES has no DIPs.
+    let mut aes = boot(Board::Aes);
+    assert_eq!(
+        aes.submit_neogeo(at(Board::Aes, 5), Input::Dips(0xff)),
+        Err(SubmitError::Invalid)
+    );
+}
+
+#[test]
+fn a_boot_class_dip_and_the_cabinet_wiring_are_identity_and_the_seed_is_not() {
+    let identity = |cabinet: &CabinetBoot| {
+        boot_program(Board::Mvs, cabinet, &[])
+            .unwrap()
+            .neogeo_state_identity()
+            .0
+    };
+    let base = CabinetBoot::default();
+    let live = CabinetBoot {
+        dips: 0x3f,
+        ..CabinetBoot::default()
+    };
+    let boot_class = CabinetBoot {
+        dips: 0xfe,
+        ..CabinetBoot::default()
+    };
+    let wiring = CabinetBoot {
+        fit: Fit::JAMMA_NO_LOCKOUT,
+        ..CabinetBoot::default()
+    };
+    assert_eq!(
+        identity(&base),
+        identity(&live),
+        "live DIPs are not identity"
+    );
+    assert_ne!(identity(&base), identity(&boot_class));
+    assert_ne!(identity(&base), identity(&wiring));
+    let reseeded = CabinetBoot {
+        rtc: Upd4990a::start(Calendar::MIN, 99),
+        backup: Some(vec![1; 0x1_0000].into_boxed_slice()),
+        ..CabinetBoot::default()
+    };
+    assert_eq!(
+        identity(&base),
+        identity(&reseeded),
+        "the seed and the initial backup are boot inputs"
+    );
+    let policy = CabinetBoot {
+        rtc_policy: RtcPolicy::Retained,
+        ..CabinetBoot::default()
+    };
+    assert_ne!(
+        identity(&base),
+        identity(&policy),
+        "the RTC policy is identity"
+    );
+}
+
+/// The synthetic Z80 of the self-test handshake: announce ready, enable NMIs and
+/// answer every command with its complement.
+fn handshake_z80() -> Vec<u8> {
+    let mut m = vec![0; 0x1_0000];
+    // LD A,1; OUT (0C),A; LD A,0; OUT (08),A; HALT; JR -3
+    m[..11].copy_from_slice(&[
+        0x3e, 0x01, 0xd3, 0x0c, 0x3e, 0x00, 0xd3, 0x08, 0x76, 0x18, 0xfd,
+    ]);
+    // NMI: IN A,(00); CPL; OUT (0C),A; RETN
+    m[0x66..0x6d].copy_from_slice(&[0xdb, 0x00, 0x2f, 0xd3, 0x0c, 0xed, 0x45]);
+    m
+}
+
+#[test]
+fn the_z80_self_test_handshake_completes_on_both_boards() {
+    // The 68000 waits for the Z80's ready byte, sends a command, waits for its
+    // complement and keeps it.
+    let mut code: Vec<u16> = vec![
+        0x1039, 0x0032, 0x0000, // MOVE.B $320000.l,D0
+        0x0c00, 0x0001, // CMPI.B #1,D0
+        0x66f4, // BNE.S back
+    ];
+    code.extend([0x13fc, 0x0003, 0x0032, 0x0000]); // MOVE.B #3,$320000.l
+    code.extend([
+        0x1039, 0x0032, 0x0000, 0x0c00, 0x00fc, 0x66f4, // wait for the reply $FC
+        0x13c0, 0x0010, 0x0300, // MOVE.B D0,$100300.l
+    ]);
+    for board in BOARDS {
+        let z80 = handshake_z80();
+        let mut sys = System::neogeo_boot(
+            board,
+            firmware_z80(board, &z80),
+            Some(program_cartridge(&code, &z80)),
+            NonZeroU64::MIN,
+        )
+        .unwrap();
+        run(&mut sys, 2 * board.grid().field());
+        let work = sys.neogeo_debug_memory(NeoGeoDebugMemory::Work);
+        assert_eq!(work[0x300], 0xfc, "{board:?}: the Z80 answered the command");
+        assert!(!sys.machine.sys.controls.regs.link.pending(), "{board:?}");
     }
 }

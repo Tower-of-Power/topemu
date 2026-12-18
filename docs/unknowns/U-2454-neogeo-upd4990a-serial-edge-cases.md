@@ -26,3 +26,5 @@ The uPD4990A datasheet for the serial timing and modes 12–15; a test ROM that 
 ## Current implementation choice
 
 MAME for the CLK/STB order, codes 8–11 and test mode; Geolith for codes 12–14; only 380051 reaches the chip.
+
+Implemented (I-NG-MVS1, #881): invalid time-set fields load as their minimum, a day above the month length wraps at the next carry, code 12 forces TP high until the interval wave's next falling edge, code 13 restarts the selected interval, code 14 freezes TP, any strobe other than code 15 leaves test mode, and test mode counts every 187,500 grid units and reads DATA OUT as 1. The time-set release waits for the 64th 64 Hz boundary strictly after the strobe.

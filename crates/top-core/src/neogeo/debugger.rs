@@ -41,6 +41,8 @@ pub enum NeoGeoDebugMemory {
     Program,
     /// The BIOS image.
     Bios,
+    /// The 64 KiB MVS battery RAM (empty on the AES).
+    Backup,
 }
 
 impl System<NeoGeo> {
@@ -74,6 +76,7 @@ impl System<NeoGeo> {
             NeoGeoDebugMemory::Palette => sys.memory.video.palette_bytes(),
             NeoGeoDebugMemory::Program => sys.config.cartridge.as_ref().map_or(&[], |c| &c.p),
             NeoGeoDebugMemory::Bios => sys.config.firmware.bios(),
+            NeoGeoDebugMemory::Backup => sys.memory.backup.as_ref().map_or(&[], |ram| ram.bytes()),
         }
     }
 

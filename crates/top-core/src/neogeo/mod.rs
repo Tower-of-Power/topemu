@@ -9,12 +9,21 @@
 //!
 //! # Scope of the first cut (I-NG-CORE1, #874)
 //!
-//! One cartridge slot, no MVS cabinet devices (backup RAM, the calendar chip,
-//! the memory card and slot switching are I-NG-MVS1, I-NG-CARD1 and SLOTS1),
-//! no running protection devices (I-NG-PROT) and the plain fix layer (banked
+//! One cartridge slot, no memory card or slot switching (I-NG-CARD1 and
+//! SLOTS1), no running protection devices (I-NG-PROT) and the plain fix layer (banked
 //! fix is I-NG-LSPC2). Every tick is single-stepped: the batched Play window
 //! of the NGCD composition is a performance follow-up, so Play and the
 //! observed runs share one schedule and equal digests by construction.
+//!
+//! # The MVS cabinet (I-NG-MVS1, #881)
+//!
+//! The MVS carries the devices of S-NG-MVS: 64 KiB battery RAM behind latch Q6,
+//! the uPD4990A calendar on the board's own time grid, the hard DIP byte with
+//! its live and boot classes, the coin counters and lockouts, and the test and
+//! service levels. A cabinet starts from [`CabinetBoot`], the boot inputs of
+//! plan D8: DIPs, the sealed RTC seed and the initial backup image. The chip
+//! is a lazy model, so it schedules nothing and a save at any cut restores to
+//! the same future. The AES has none of it.
 
 mod audio;
 mod bus;
@@ -26,7 +35,9 @@ mod state;
 mod tests;
 
 pub use top_cart::neogeo::Cartridge;
+pub use top_neogeo::mvs::{Cabinet, Fit};
 pub use top_neogeo::profile::{Board, Firmware, FirmwareError};
+pub use top_neogeo::rtc::{Calendar, RtcPolicy, Upd4990a};
 pub use top_neogeo::{
     board, card, fetch, irq, latch, link, map, mvs, pcm, profile as board_profile, regs, rtc,
     slots, watchdog,
@@ -42,6 +53,7 @@ use crate::{
     SubmitError, System, TableKind,
     profile::{Hooks, Stage},
 };
+use alloc::boxed::Box;
 use audio::Audio;
 use core::num::NonZeroU64;
 use memory::{Controls, Memory};
@@ -58,8 +70,9 @@ use top_z80::{Silicon, Z80, Z80Config, Z80Inputs};
 const MAIN: u8 = 0;
 const SOUND: u8 = 1;
 const HOST_CAPACITY: usize = 32;
-/// Behaviour epoch 1 of the cartridge family (ADR-0021 "State identity").
-const BEHAVIOUR_EPOCH: u32 = 1;
+/// Behaviour epoch 2 of the cartridge family (ADR-0021 "State identity"): epoch
+/// 1 was the CORE1 board; epoch 2 adds the MVS cabinet devices (I-NG-MVS1).
+const BEHAVIOUR_EPOCH: u32 = 2;
 /// NG tie revision 1 (ADR-0021 "What happens at one tick").
 const TIE_REVISION: u8 = 1;
 
@@ -81,10 +94,123 @@ pub struct NeoGeoConfig {
     board: Board,
     firmware: Firmware,
     cartridge: Option<Cartridge>,
+    /// The cabinet wiring and boot inputs (inert on the AES).
+    cabinet: CabinetConfig,
     /// SHA-256 of BIOS, SM1, SFIX, L0 in role order; zero for an absent role.
     firmware_digest: [[u8; 32]; 4],
     /// SHA-256 of P, S, M1, V-A, V-B, C in region order; zero for an absent region.
     region_digest: [[u8; 32]; 6],
+}
+
+/// The boot inputs of a cabinet (plan D8): everything that must be sealed to
+/// reproduce a start. The current backup RAM is mutable state, not a boot input.
+#[derive(Clone, Debug)]
+pub struct CabinetBoot {
+    /// What the board fits of the cabinet connectors.
+    pub fit: Fit,
+    /// The DIP byte at boot, active low. The boot-class bits keep this value
+    /// for the whole session; only freeze and free play (bits 7 and 6) change live.
+    pub dips: u8,
+    /// How the frontend resolved the start time.
+    pub rtc_policy: RtcPolicy,
+    /// The chip's start state: the sealed RTC seed.
+    pub rtc: Upd4990a,
+    /// The initial 64 KiB backup image, zeros when absent.
+    pub backup: Option<Box<[u8]>>,
+}
+
+impl Default for CabinetBoot {
+    fn default() -> Self {
+        Self {
+            fit: Fit::default(),
+            dips: 0xff,
+            rtc_policy: RtcPolicy::Fixed,
+            rtc: Upd4990a::inert(),
+            backup: None,
+        }
+    }
+}
+
+/// The sealed boot inputs of a cabinet, as a movie or replay header carries them.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CabinetSeal {
+    pub fit: Fit,
+    pub dips: u8,
+    pub rtc_policy: RtcPolicy,
+    pub rtc: Upd4990a,
+    /// SHA-256 of the initial backup image.
+    pub backup_sha256: [u8; 32],
+}
+
+/// The immutable part of a cabinet in a machine.
+#[derive(Clone, Copy, Debug)]
+struct CabinetConfig {
+    fit: Fit,
+    dips: u8,
+    policy: RtcPolicy,
+    seed: Upd4990a,
+    backup_digest: [u8; 32],
+}
+
+impl CabinetConfig {
+    /// The AES has no cabinet: no lockouts, no calendar, all inert.
+    fn none() -> Self {
+        Self {
+            fit: Fit::JAMMA_NO_LOCKOUT,
+            dips: 0xff,
+            policy: RtcPolicy::Fixed,
+            seed: Upd4990a::inert(),
+            backup_digest: [0; 32],
+        }
+    }
+
+    /// Check the boot inputs against the board and seal them.
+    fn resolve(board: Board, boot: &CabinetBoot) -> Result<Self, BootError> {
+        if board != Board::Mvs {
+            // The AES has no cabinet: only the default boot inputs fit it.
+            let default = CabinetBoot::default();
+            return if boot.backup.is_none()
+                && boot.dips == default.dips
+                && boot.rtc == default.rtc
+                && boot.rtc_policy == default.rtc_policy
+                && boot.fit == default.fit
+            {
+                Ok(Self::none())
+            } else {
+                Err(BootError::Cabinet)
+            };
+        }
+        if boot
+            .backup
+            .as_ref()
+            .is_some_and(|image| image.len() != board::BACKUP_RAM_BYTES)
+            || !boot.rtc.valid_at(0)
+            || boot.rtc.synced() != 0
+        {
+            return Err(BootError::Cabinet);
+        }
+        let backup_digest = boot
+            .backup
+            .as_deref()
+            .map_or_else(|| digest(&alloc::vec![0; board::BACKUP_RAM_BYTES]), digest);
+        Ok(Self {
+            fit: boot.fit,
+            dips: boot.dips,
+            policy: boot.rtc_policy,
+            seed: boot.rtc,
+            backup_digest,
+        })
+    }
+
+    /// The bytes that enter the identity of a machine: wiring, boot-class DIPs
+    /// and the RTC policy. The seed and the initial backup are boot inputs.
+    fn identity(&self) -> [u8; 3] {
+        [
+            self.fit.identity_byte(),
+            self.dips & !mvs::DIP_LIVE_MASK,
+            self.policy as u8,
+        ]
+    }
 }
 
 impl NeoGeoConfig {
@@ -95,6 +221,13 @@ impl NeoGeoConfig {
 
     fn grid(&self) -> NeoGeoTimebase {
         self.board.grid()
+    }
+
+    /// Whether the board takes this host change: DIPs exist on the MVS only and a
+    /// boot-class DIP bit never changes inside a session (plan D8).
+    fn accepts(&self, event: HostChange) -> bool {
+        event.source != InputSource::Dips
+            || (self.board == Board::Mvs && mvs::dips_follow_boot(self.cabinet.dips, event.data))
     }
 
     fn p_len(&self) -> usize {
@@ -177,9 +310,12 @@ pub enum Input {
     Coins(u8),
     Service(bool),
     Test(bool),
+    /// The DIP byte, active low. Only freeze and free play (bits 7 and 6) may
+    /// differ from the boot byte; a boot-class change needs a new boot.
+    Dips(u8),
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
 #[repr(u8)]
 enum InputSource {
     #[default]
@@ -190,10 +326,11 @@ enum InputSource {
     Coins,
     Service,
     Test,
+    Dips,
 }
 
 pod_enum!(InputSource: u8 {
-    Reset = 0, Pad1 = 1, Pad2 = 2, StartSelect = 3, Coins = 4, Service = 5, Test = 6,
+    Reset = 0, Pad1 = 1, Pad2 = 2, StartSelect = 3, Coins = 4, Service = 5, Test = 6, Dips = 7,
 });
 
 #[derive(Clone, Copy, Default)]
@@ -210,7 +347,7 @@ impl HostChange {
         self.at != u64::MAX
             && match self.source {
                 InputSource::Reset => self.data == 0,
-                InputSource::Pad1 | InputSource::Pad2 => true,
+                InputSource::Pad1 | InputSource::Pad2 | InputSource::Dips => true,
                 InputSource::StartSelect | InputSource::Coins => self.data < 16,
                 InputSource::Service | InputSource::Test => self.data <= 1,
             }
@@ -470,6 +607,7 @@ impl NeoGeoMachine {
                 InputSource::Coins => inputs.coins = event.data,
                 InputSource::Service => inputs.service = event.data != 0,
                 InputSource::Test => inputs.test = event.data != 0,
+                InputSource::Dips => inputs.dips = event.data,
             }
             let mut payload = [0; 16];
             payload[0] = event.data;
@@ -494,7 +632,7 @@ impl NeoGeoMachine {
         let ym = grid.ym();
         let origin = at.div_ceil(ym).saturating_mul(ym);
         self.audio.chip = top_opnb::Opnb::power_on_with(board.ym_clock(), origin);
-        self.controls.reset(at);
+        self.controls.reset(at, self.config.cabinet.fit);
         self.memory.video.reset(at);
         self.memory.video.enable_video(true);
         self.memory
@@ -551,6 +689,9 @@ pub enum BootError {
     Firmware(FirmwareError),
     /// A region of the cartridge has a size no board can map.
     Cartridge,
+    /// The cabinet boot inputs do not fit the board: a backup image that is
+    /// not 64 KiB, a chip state that is not a start state, or any input on the AES.
+    Cabinet,
     State(StateError),
 }
 
@@ -581,16 +722,29 @@ impl System<NeoGeo> {
         cartridge: Option<Cartridge>,
         instance: NonZeroU64,
     ) -> Result<Self, BootError> {
-        if let Some(c) = &cartridge
-            && (c.p.len() > 9 * top_cart::neogeo::MIB
-                || c.va.len() > 1 << 24
-                || c.vb.as_ref().is_some_and(|b| b.len() > 1 << 24)
-                || c.c.len() > 1 << 27
-                || c.s.len() > 1 << 19
-                || c.m1.len() > 1 << 19)
-        {
-            return Err(BootError::Cartridge);
-        }
+        Self::neogeo_boot_cabinet(
+            board,
+            firmware,
+            cartridge,
+            &CabinetBoot::default(),
+            instance,
+        )
+    }
+
+    /// Boot one board with the boot inputs of its cabinet (plan D8). The AES
+    /// has no cabinet: it accepts only [`CabinetBoot::default`].
+    ///
+    /// # Errors
+    /// [`BootError`] when a region is too large for its bus, the cabinet inputs
+    /// do not fit the board or the state layout fails.
+    pub fn neogeo_boot_cabinet(
+        board: Board,
+        firmware: Firmware,
+        cartridge: Option<Cartridge>,
+        cabinet: &CabinetBoot,
+        instance: NonZeroU64,
+    ) -> Result<Self, BootError> {
+        let cabinet_config = CabinetConfig::resolve(board, cabinet)?;
         let grid = board.grid();
         let firmware_digest = [
             Some(firmware.bios()),
@@ -616,6 +770,7 @@ impl System<NeoGeo> {
         fingerprint.update(top_opnb::Opnb::VERSION.to_le_bytes());
         fingerprint.update(top_audio::NeoGeoMixer::VERSION.to_le_bytes());
         fingerprint.update(u8::from(cartridge.is_some()).to_le_bytes());
+        fingerprint.update(cabinet_config.identity());
         for digest in firmware_digest.iter().chain(&region_digest) {
             fingerprint.update(digest);
         }
@@ -628,12 +783,13 @@ impl System<NeoGeo> {
             board,
             firmware,
             cartridge,
+            cabinet: cabinet_config,
             firmware_digest,
             region_digest,
         };
-        let mut memory = Memory::new(board);
+        let mut memory = Memory::new(board, cabinet.backup.as_deref());
         memory.video.enable_video(true);
-        let controls = Controls::new(board, 0);
+        let controls = Controls::new(board, 0, &cabinet_config);
         let mut machine = Synced::new(
             NeoGeoMachine {
                 main: M68000::power_on(main_cpu(board), crate::md::initial_main(), 0),
@@ -682,6 +838,45 @@ impl System<NeoGeo> {
         self.machine.sys.grid()
     }
 
+    /// The sealed boot inputs of the cabinet (MVS only): what a movie or replay
+    /// header carries to reproduce this start.
+    #[must_use]
+    pub fn neogeo_cabinet_seal(&self) -> Option<CabinetSeal> {
+        let config = &self.machine.sys.config;
+        (config.board == Board::Mvs).then_some(CabinetSeal {
+            fit: config.cabinet.fit,
+            dips: config.cabinet.dips,
+            rtc_policy: config.cabinet.policy,
+            rtc: config.cabinet.seed,
+            backup_sha256: config.cabinet.backup_digest,
+        })
+    }
+
+    /// The coin counters and lockouts (MVS only), for the frontend's outputs.
+    #[must_use]
+    pub fn neogeo_cabinet(&self) -> Option<Cabinet> {
+        (self.neogeo_board() == Board::Mvs).then_some(self.machine.sys.controls.cabinet)
+    }
+
+    /// The calendar chip as of its last access (MVS only). Its counter is only
+    /// accurate to [`Upd4990a::synced`]; advance a copy to read a later time.
+    #[must_use]
+    pub fn neogeo_rtc(&self) -> Option<Upd4990a> {
+        (self.neogeo_board() == Board::Mvs).then_some(self.machine.sys.controls.rtc)
+    }
+
+    /// The current 64 KiB backup RAM (MVS only). The frontend persists it
+    /// through the confirmed writer; the core only exposes it.
+    #[must_use]
+    pub fn neogeo_backup(&self) -> Option<&[u8]> {
+        self.machine
+            .sys
+            .memory
+            .backup
+            .as_ref()
+            .map(top_state::MemBlock::bytes)
+    }
+
     /// Admit a host input at a tick of this board's grid.
     ///
     /// # Errors
@@ -696,6 +891,7 @@ impl System<NeoGeo> {
             Input::Coins(coins) => (InputSource::Coins, coins),
             Input::Service(on) => (InputSource::Service, u8::from(on)),
             Input::Test(on) => (InputSource::Test, u8::from(on)),
+            Input::Dips(dips) => (InputSource::Dips, dips),
             Input::Pad { .. } => return Err(SubmitError::Invalid),
         };
         let event = HostChange {
@@ -703,7 +899,10 @@ impl System<NeoGeo> {
             source,
             data,
         };
-        if at.domain != self.machine.sys.config.board.domain() || !event.valid() {
+        if at.domain != self.machine.sys.config.board.domain()
+            || !event.valid()
+            || !self.machine.sys.config.accepts(event)
+        {
             return Err(SubmitError::Invalid);
         }
         if at.edge < self.cut().edge {
