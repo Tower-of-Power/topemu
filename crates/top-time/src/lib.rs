@@ -34,6 +34,10 @@ pub enum DomainId {
     Drive = 2,
     Ngcd = 3,
     Ngp = 4,
+    /// Neo Geo MVS cartridge board (ADR-0021): 1/1,536,000,000 s ticks.
+    NgMvs = 5,
+    /// Neo Geo AES cartridge board (ADR-0021): 1/386,685,264,000 s ticks.
+    NgAes = 6,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -43,6 +47,22 @@ pub struct Time {
 }
 
 impl Time {
+    #[must_use]
+    pub const fn ng_mvs(edge: u64) -> Self {
+        Self {
+            domain: DomainId::NgMvs,
+            edge,
+        }
+    }
+
+    #[must_use]
+    pub const fn ng_aes(edge: u64) -> Self {
+        Self {
+            domain: DomainId::NgAes,
+            edge,
+        }
+    }
+
     #[must_use]
     pub const fn ngp(edge: u64) -> Self {
         Self {
@@ -345,7 +365,7 @@ impl DomainTimebase {
     pub const fn is_live(self, t: Time) -> bool {
         match t.domain {
             DomainId::Md => true,
-            DomainId::Ngcd | DomainId::Ngp => false,
+            DomainId::Ngcd | DomainId::Ngp | DomainId::NgMvs | DomainId::NgAes => false,
             DomainId::Cd => t.edge >= self.cd.edge_origin,
             DomainId::Drive => matches!(self.drive, Some(d) if t.edge >= d.0.edge_origin),
         }
@@ -354,7 +374,9 @@ impl DomainTimebase {
     fn rational(self, t: Time) -> (u128, u128) {
         match t.domain {
             DomainId::Md => (t.edge.into(), 1),
-            DomainId::Ngcd | DomainId::Ngp => unreachable!("foreign time on the Sega grid"),
+            DomainId::Ngcd | DomainId::Ngp | DomainId::NgMvs | DomainId::NgAes => {
+                unreachable!("foreign time on the Sega grid")
+            }
             DomainId::Cd => self.cd.rational(t.edge),
             DomainId::Drive => self.drive.expect("live drive domain").0.rational(t.edge),
         }
@@ -363,8 +385,10 @@ impl DomainTimebase {
     fn align(self, clock: &ClockDef, at: Time, strict: bool) -> u64 {
         assert!(self.is_live(at), "timestamp outside the Sega grid");
         assert!(
-            !matches!(clock.domain, DomainId::Ngcd | DomainId::Ngp)
-                && (clock.domain != DomainId::Drive || self.drive.is_some()),
+            !matches!(
+                clock.domain,
+                DomainId::Ngcd | DomainId::Ngp | DomainId::NgMvs | DomainId::NgAes
+            ) && (clock.domain != DomainId::Drive || self.drive.is_some()),
             "clock outside the Sega grid"
         );
         if clock.domain == at.domain {
@@ -374,7 +398,9 @@ impl DomainTimebase {
         let phase = u128::from(clock.phase);
         let (num, den) = match clock.domain {
             DomainId::Md => self.rational(at),
-            DomainId::Ngcd | DomainId::Ngp => unreachable!("foreign clock on the Sega grid"),
+            DomainId::Ngcd | DomainId::Ngp | DomainId::NgMvs | DomainId::NgAes => {
+                unreachable!("foreign clock on the Sega grid")
+            }
             DomainId::Cd | DomainId::Drive => {
                 let epoch = if clock.domain == DomainId::Cd {
                     self.cd
@@ -525,6 +551,175 @@ impl Timebase for NgpTimebase {
 
     fn to_ref_floor(&self, t: Time) -> u64 {
         assert!(self.is_live(t), "timestamp outside the NGP grid");
+        t.edge
+    }
+}
+
+/// Integer clock grid of one Neo Geo cartridge board (ADR-0021, "Two clock
+/// grids"). The MVS and the AES are two grids, each bound to its own
+/// [`DomainId`]. A grid is one value of this type: every constant that depends
+/// on the master-clock tick count is a method, and the grid constants
+/// [`Self::MVS`] and [`Self::AES`] carry the two tick counts.
+///
+/// The MVS tick is 1/1,536,000,000 s (64 ticks per 24 MHz master clock, exact
+/// for the 32.768 kHz calendar crystal and the 48 kHz output). The AES tick is
+/// 1/386,685,264,000 s (16,000 ticks per master clock of the documented
+/// 24,167,829 Hz crystal, which keeps the YM2610 at 8,055,943 Hz). Neither is
+/// the Neo Geo CD unit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NeoGeoTimebase {
+    domain: DomainId,
+    master: u64,
+}
+
+impl NeoGeoTimebase {
+    /// The MVS grid, tag [`DomainId::NgMvs`].
+    pub const MVS: Self = Self {
+        domain: DomainId::NgMvs,
+        master: 64,
+    };
+    /// The AES grid, tag [`DomainId::NgAes`].
+    pub const AES: Self = Self {
+        domain: DomainId::NgAes,
+        master: 16_000,
+    };
+    const MVS_68000: NonZeroU32 = NonZeroU32::new(128).unwrap();
+    const AES_68000: NonZeroU32 = NonZeroU32::new(32_000).unwrap();
+    const MVS_Z80: NonZeroU32 = NonZeroU32::new(384).unwrap();
+    const AES_Z80: NonZeroU32 = NonZeroU32::new(96_000).unwrap();
+    /// Master clocks per line (384 dots at 4 master clocks).
+    pub const LINE_MASTER: u64 = 1_536;
+    /// Master clocks per field (264 lines).
+    pub const FIELD_MASTER: u64 = 405_504;
+    /// Master clocks of the watchdog period (S-NG-SYS quirk 14).
+    pub const WATCHDOG_MASTER: u64 = 3_244_030;
+
+    /// The grid of a board domain.
+    #[must_use]
+    pub const fn of(domain: DomainId) -> Option<Self> {
+        match domain {
+            DomainId::NgMvs => Some(Self::MVS),
+            DomainId::NgAes => Some(Self::AES),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn domain(self) -> DomainId {
+        self.domain
+    }
+
+    /// Ticks per master clock.
+    #[must_use]
+    pub const fn master(self) -> u64 {
+        self.master
+    }
+
+    /// Ticks per second.
+    #[must_use]
+    pub const fn ticks_per_second(self) -> u64 {
+        match self.domain {
+            DomainId::NgAes => 386_685_264_000,
+            _ => 1_536_000_000,
+        }
+    }
+
+    /// 68000 clock period, two master clocks.
+    #[must_use]
+    pub const fn m68000(self) -> NonZeroU32 {
+        match self.domain {
+            DomainId::NgAes => Self::AES_68000,
+            _ => Self::MVS_68000,
+        }
+    }
+
+    /// Z80 T-state period, six master clocks.
+    #[must_use]
+    pub const fn z80(self) -> NonZeroU32 {
+        match self.domain {
+            DomainId::NgAes => Self::AES_Z80,
+            _ => Self::MVS_Z80,
+        }
+    }
+
+    /// YM2610 input clock period, three master clocks.
+    #[must_use]
+    pub const fn ym(self) -> u64 {
+        3 * self.master
+    }
+
+    #[must_use]
+    pub const fn dot(self) -> u64 {
+        4 * self.master
+    }
+
+    #[must_use]
+    pub const fn line(self) -> u64 {
+        Self::LINE_MASTER * self.master
+    }
+
+    #[must_use]
+    pub const fn field(self) -> u64 {
+        Self::FIELD_MASTER * self.master
+    }
+
+    /// Fields per second as the reduced fraction `(numerator, denominator)`.
+    #[must_use]
+    pub const fn field_rate(self) -> (u32, u32) {
+        match self.domain {
+            DomainId::NgAes => (8_055_943, 135_168),
+            _ => (15_625, 264),
+        }
+    }
+
+    /// Watchdog period.
+    #[must_use]
+    pub const fn watchdog(self) -> u64 {
+        Self::WATCHDOG_MASTER * self.master
+    }
+
+    /// One 48 kHz stereo pair.
+    #[must_use]
+    pub const fn output_pair(self) -> u64 {
+        self.ticks_per_second() / 48_000
+    }
+
+    #[must_use]
+    pub const fn is_live(self, t: Time) -> bool {
+        t.domain as u8 == self.domain as u8
+    }
+
+    fn align(self, clock: &ClockDef, at: Time, strict: bool) -> u64 {
+        assert!(
+            self.is_live(at) && clock.domain == self.domain,
+            "timestamp or clock outside the Neo Geo cartridge grid"
+        );
+        align_local(clock, at.edge, strict)
+    }
+}
+
+impl Timebase for NeoGeoTimebase {
+    fn cmp(&self, a: Time, b: Time) -> Ordering {
+        assert!(
+            self.is_live(a) && self.is_live(b),
+            "timestamp outside the Neo Geo cartridge grid"
+        );
+        a.edge.cmp(&b.edge)
+    }
+
+    fn align_up(&self, clock: &ClockDef, at: Time) -> u64 {
+        self.align(clock, at, false)
+    }
+
+    fn align_after(&self, clock: &ClockDef, at: Time) -> u64 {
+        self.align(clock, at, true)
+    }
+
+    fn to_ref_floor(&self, t: Time) -> u64 {
+        assert!(
+            self.is_live(t),
+            "timestamp outside the Neo Geo cartridge grid"
+        );
         t.edge
     }
 }
@@ -868,5 +1063,117 @@ mod ngcd_tests {
                 found: DomainId::Ngcd
             })
         );
+    }
+
+    #[test]
+    fn neogeo_grids_follow_the_adr_table() {
+        let (mvs, aes) = (NeoGeoTimebase::MVS, NeoGeoTimebase::AES);
+        assert_eq!(mvs.ticks_per_second(), 24_000_000 * mvs.master());
+        assert_eq!(aes.ticks_per_second(), 24_167_829 * aes.master());
+        assert_eq!(
+            (mvs.m68000().get(), mvs.z80().get(), mvs.ym(), mvs.dot()),
+            (128, 384, 192, 256)
+        );
+        assert_eq!(
+            (aes.m68000().get(), aes.z80().get(), aes.ym(), aes.dot()),
+            (32_000, 96_000, 48_000, 64_000)
+        );
+        assert_eq!((mvs.line(), mvs.field()), (98_304, 25_952_256));
+        assert_eq!((aes.line(), aes.field()), (24_576_000, 6_488_064_000));
+        assert_eq!(mvs.watchdog(), 207_617_920);
+        assert_eq!(aes.watchdog(), 51_904_480_000);
+        assert_eq!((mvs.output_pair(), aes.output_pair()), (32_000, 8_055_943));
+        assert_eq!(aes.output_pair() * 48_000, aes.ticks_per_second());
+        for grid in [mvs, aes] {
+            let (num, den) = grid.field_rate();
+            assert_eq!(
+                u128::from(grid.ticks_per_second()) * u128::from(den),
+                u128::from(grid.field()) * u128::from(num)
+            );
+        }
+        assert_eq!(NeoGeoTimebase::of(DomainId::NgMvs), Some(mvs));
+        assert_eq!(NeoGeoTimebase::of(DomainId::NgAes), Some(aes));
+        assert_eq!(NeoGeoTimebase::of(DomainId::Ngcd), None);
+    }
+
+    #[test]
+    fn neogeo_grids_reject_every_other_tag_in_both_orders() {
+        let all = [
+            DomainId::Md,
+            DomainId::Cd,
+            DomainId::Drive,
+            DomainId::Ngcd,
+            DomainId::Ngp,
+            DomainId::NgMvs,
+            DomainId::NgAes,
+        ];
+        for (grid, own) in [
+            (NeoGeoTimebase::MVS, DomainId::NgMvs),
+            (NeoGeoTimebase::AES, DomainId::NgAes),
+        ] {
+            let mine = Time {
+                domain: own,
+                edge: 4,
+            };
+            let clock = ClockDef {
+                domain: own,
+                period: grid.z80(),
+                phase: 0,
+                cost: Ratio::IDENTITY,
+            };
+            assert_eq!(
+                grid.align_up(
+                    &clock,
+                    Time {
+                        domain: own,
+                        edge: 1
+                    }
+                ),
+                u64::from(grid.z80().get())
+            );
+            for domain in all.into_iter().filter(|d| *d != own) {
+                let other = Time { domain, edge: 4 };
+                assert!(!grid.is_live(other));
+                for (a, b) in [(mine, other), (other, mine), (other, other)] {
+                    assert!(catch_unwind(|| grid.cmp(a, b)).is_err());
+                }
+                assert!(catch_unwind(|| grid.to_ref_floor(other)).is_err());
+                assert!(catch_unwind(|| grid.align_up(&clock, other)).is_err());
+                let foreign = ClockDef { domain, ..clock };
+                assert!(catch_unwind(|| grid.align_after(&foreign, mine)).is_err());
+                // The older grids reject the cartridge tags too.
+                assert!(catch_unwind(|| NgcdTimebase.cmp(mine, other)).is_err());
+                assert!(catch_unwind(|| NgpTimebase.cmp(other, mine)).is_err());
+                assert!(
+                    catch_unwind(|| DomainTimebase::new(Epoch::NTSC_CD).cmp(mine, other)).is_err()
+                );
+            }
+            assert_eq!(mine.edge_on(own), Ok(4));
+            for domain in all.into_iter().filter(|d| *d != own) {
+                assert_eq!(
+                    mine.edge_on(domain),
+                    Err(ForeignDomain {
+                        expected: domain,
+                        found: own
+                    })
+                );
+                assert_eq!(
+                    Time { domain, edge: 4 }.edge_on(own),
+                    Err(ForeignDomain {
+                        expected: own,
+                        found: domain
+                    })
+                );
+            }
+        }
+        // Equal numeric edges on the two cartridge grids stay distinct.
+        assert!(
+            catch_unwind(|| NeoGeoTimebase::MVS.cmp(Time::ng_mvs(7), Time::ng_aes(7))).is_err()
+        );
+        assert!(
+            catch_unwind(|| NeoGeoTimebase::AES.cmp(Time::ng_mvs(7), Time::ng_aes(7))).is_err()
+        );
+        assert!(!DomainTimebase::new(Epoch::NTSC_CD).is_live(Time::ng_mvs(0)));
+        assert!(!DomainTimebase::new(Epoch::NTSC_CD).is_live(Time::ng_aes(0)));
     }
 }
