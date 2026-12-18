@@ -385,7 +385,6 @@ impl Mapper {
         }
     }
 
-    #[inline]
     pub fn bank_count(&self) -> u16 {
         if let Some(board) = self.arm {
             return board.family.banks();
@@ -594,7 +593,6 @@ impl Mapper {
     /// The storage a CPU access to the cartridge window reaches, with no side effect.
     /// The boards whose data is no plain image offset report nothing: the cassette, the
     /// DPC chip, the 4A50 and the ARM boards, and a flash status read.
-    #[inline]
     pub fn backing(&self, address: u16, write: bool) -> Option<CycleBacking> {
         if address & 0x1000 == 0
             || self.arm.is_some()
@@ -748,8 +746,10 @@ const fn ram_window(start: u16, end: u16, bank: u8) -> BankWindow {
     }
 }
 
+// No `#[inline]` hints on the bus path: release builds use fat LTO, which inlines across
+// the crate boundary on its own. Hints here moved the mapper helpers out of `read`/`data`
+// and cost 0.4% host instructions per field (measured on PR #1155).
 impl Cartridge for Mapper {
-    #[inline]
     fn address(&mut self, cycle: Proposal) {
         if self.scheme == Scheme::Ar {
             self.ar_address(cycle);
@@ -824,7 +824,6 @@ impl Cartridge for Mapper {
         self.select_rom(cycle, 0, bank.to_le_bytes()[0]);
     }
 
-    #[inline]
     fn clock(&mut self, at: u64, ticks_per_second: u64) {
         if matches!(self.scheme, Scheme::Dpc | Scheme::Ar) {
             self.dpc_time(at, ticks_per_second);
@@ -833,7 +832,6 @@ impl Cartridge for Mapper {
         }
     }
 
-    #[inline]
     fn read(&mut self, address: u16, residue: u8) -> u8 {
         if self.arm.is_some() {
             return self.arm_read(address, residue);
@@ -869,7 +867,6 @@ impl Cartridge for Mapper {
         }
     }
 
-    #[inline]
     fn data(&mut self, cycle: Proposal, byte: u8) {
         if self.scheme == Scheme::Ar {
             self.ar_data(cycle);
@@ -923,7 +920,6 @@ impl Cartridge for Mapper {
         }
     }
 
-    #[inline]
     fn banks(&self) -> [Option<BankWindow>; 4] {
         if self.scheme == Scheme::Ar {
             return self.ar_banks();
