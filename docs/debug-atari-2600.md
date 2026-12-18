@@ -88,8 +88,8 @@ clock and the field, and marks a WSYNC hold.
 
 A stop inside a field keeps the picture and the sound the field produced so far.
 Continuing finishes the same field, with the same picture, the same sound and the
-same state as a run that never stopped. Source lines cannot hold a breakpoint:
-use **Step source**.
+same state as a run that never stopped. A source line that produced code can hold a
+breakpoint ([Names and source](#names-and-source)); **Step source** steps by line.
 
 ## Read the chips
 
@@ -254,14 +254,17 @@ starts, so the one a stop interrupted waits for the next run.
 
 The debugger reads the files the assembler already writes. Place them next to the
 cartridge with the same base name. For `game.bin` it looks for `game.map`,
-`game.sym`, `game.lbl`, `game.vice`, `game.lst`, `game.rep` and `game.dbg`. batari
-Basic writes `game.bas.sym` and `game.bas.lst`, which a `game.bas.bin` image finds.
-The text of a file, not its extension, says which importer reads it, and a listing is
-read with the label file of the same assembler. A TopEmu text map is read first, so
+`game.sym`, `game.lbl`, `game.vice`, `game.lst`, `game.rep` and `game.dbg`, and for
+the linked ELF file of an llvm-mos program, `game.bin.elf` (the name the linker gives
+it) or `game.elf`. batari Basic writes `game.bas.sym` and `game.bas.lst`, which a
+`game.bas.bin` image finds. The text of a file, not its extension, says which importer
+reads it, and a listing is read with the label file of the same assembler. When
+several listings could go with one label file, the debugger reads the one that gives
+the most of its labels a bank, and says which it left out. A TopEmu text map is read first, so
 its names win. Source files are read from the directory beside the image and never
 from outside it.
 
-DASM, batari Basic, ca65/ld65, ACME and 64tass are supported, with the options
+DASM, batari Basic, ca65/ld65, ACME, 64tass and llvm-mos are supported, with the options
 and what each gives listed in
 [Atari 2600 debugger symbols and source](debug-symbols.md#atari-2600-debugger-symbols-and-source),
 together with how banks are named (`BANK:ADDRESS`, `BANK` being the image offset divided
@@ -277,11 +280,24 @@ Where they show up:
 - **Step source**, which needs source lines. A routine the sidecars have no lines for
   is not a line: a source step passes through it to the next line it knows, and a step
   that starts there is one instruction;
+- **source-line breakpoints**, below;
 - the trace, the profiler and the code / data table.
 
-Limits: llvm-mos DWARF is not imported (the reason is in
-[the symbols page](debug-symbols.md#what-each-importer-skips); a program built with it can
-use the TopEmu text map for names), and a source line cannot hold a breakpoint.
+### Breakpoints on a source line
+
+With source lines loaded, the gutter of a line that produced code in the **Source**
+excerpt sets or clears a breakpoint, and **Break at** takes `file:line` (a base name
+works when it is unique). A line with no code binds to the first line after it that has
+some, and the rule shows the line it is bound to. The rule stops at every address the
+line produced: a macro or a loop condition can give a line several. Each address
+belongs to the bank the sidecar put it in, and the rule stops there only while that
+bank is the one the cartridge has mapped, so a line in one bank never stops the same
+bus address in another. Loading new sidecars clears these breakpoints, since their
+lines are gone. A source-line breakpoint is an execute breakpoint without a
+condition; it costs nothing while no rule is set.
+
+Limits: the llvm-mos importer knows the SDK's 4K and 3E layouts and assumes the same
+packing for other mappers ([the symbols page](debug-symbols.md#llvm-mos)).
 
 ## Export what ran as DASM source
 
@@ -366,7 +382,8 @@ never invent one.
 - A `PC` poke at a granted fetch is not seen by execute rules at the new address.
 - The undriven-bit detector does not follow taint through memory and stops
   tracking at most undocumented opcodes.
-- Symbols: no llvm-mos DWARF, no source-line breakpoints.
+- Symbols: llvm-mos images are placed by the rule of the SDK's 4K and 3E layouts, and a
+  source-line breakpoint has no condition.
 - Code / data and the DASM export see no bytes of cartridges whose data is not a
   plain image offset (Supercharger, DPC, 4A50 and the ARM boards).
 - The DASM round-trip tests run when DASM is available (`TOP_DASM`, else `dasm` on

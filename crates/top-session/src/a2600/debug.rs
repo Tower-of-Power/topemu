@@ -189,11 +189,23 @@ impl A2600Session {
         &self.debug.symbols
     }
 
+    /// How the cartridge image is cut into banks: what a linked ELF file needs to
+    /// say where its bytes are in the image. A tape has no cartridge image.
+    #[must_use]
+    pub fn image_layout(&self) -> top_probe::a2600::ImageLayout {
+        top_probe::a2600::ImageLayout {
+            image_len: u32::try_from(self.system.a2600_cartridge().rom().len()).unwrap_or(u32::MAX),
+            bank_len: self.system.a2600_rom_bank_len(),
+        }
+    }
+
     /// Replace the program's names and source lines. They are display only: the
     /// machine never reads them, so nothing about a run changes. A step that is
-    /// armed ends, since the lines it counted are gone.
+    /// armed ends, since the lines it counted are gone, and so do the source-line
+    /// breakpoints, which were bound to those lines.
     pub fn set_symbols(&mut self, symbols: A2600Symbols) {
         self.debug.symbols = symbols;
+        self.debug.drop_source_rules();
         self.debug.cancel_step();
     }
 

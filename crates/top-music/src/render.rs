@@ -9,10 +9,12 @@ pub use resample::resample_44100;
 use crate::{Expansion, RenderProfile, Song, System, compiler};
 use std::fmt;
 use std::num::NonZeroU32;
+pub use top_sound_rig::a2600::TiaChannel;
 pub use top_sound_rig::ngcd::NgcdChannel;
 pub use top_sound_rig::sms::{OutputSource, SmsChannel};
 use top_sound_rig::{
     BoardRig, EventLog, SoundRig,
+    a2600::{BOOT_LINES, TiaRig, TiaWrite},
     ngcd::{NgcdRig, NgcdWrite},
     sms::{SmsRig, SmsWrite},
 };
@@ -78,6 +80,7 @@ enum Events {
     Md(EventLog),
     Sms(EventLog<SmsWrite>),
     Ngcd(EventLog<NgcdWrite>, Vec<u8>),
+    Tia(EventLog<TiaWrite>),
 }
 
 /// Source of one stem on the selected board.
@@ -87,6 +90,7 @@ pub enum Channel {
     Sms(SmsChannel),
     Expansion(ExpansionChannel),
     Ngcd(NgcdChannel),
+    Tia(TiaChannel),
 }
 
 impl Renderer {
@@ -110,6 +114,10 @@ impl Renderer {
             let compiled = compiler::ngcd::compile(song, subsong, opts).map_err(Error::Compile)?;
             let (end, start) = (compiled.end_time(), compiled.loop_time());
             (Events::Ngcd(compiled.events, compiled.pcm), end, start)
+        } else if song.target == System::A2600 {
+            let compiled = compiler::tia::compile(song, subsong, opts).map_err(Error::Compile)?;
+            let (end, start) = (compiled.end_time(), compiled.loop_time());
+            (Events::Tia(compiled.events), end, start)
         } else {
             let compiled = compiler::sms::compile(song, subsong, opts).map_err(Error::Compile)?;
             let (end, start) = (compiled.end_time(), compiled.loop_time());
@@ -194,6 +202,15 @@ impl Renderer {
                     None => None,
                 });
                 BoardRig::Ngcd(Box::new(rig))
+            }
+            Events::Tia(events) => {
+                let mut rig = TiaRig::with_boot(events, self.profile.is_pal(), BOOT_LINES);
+                rig.solo(match channel {
+                    Some(Channel::Tia(source)) => Some(source),
+                    Some(_) => return Err(Error::Stem),
+                    None => None,
+                });
+                BoardRig::A2600(Box::new(rig))
             }
         };
         let mut frames = Vec::new();

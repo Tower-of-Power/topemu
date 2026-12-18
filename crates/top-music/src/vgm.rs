@@ -67,6 +67,8 @@ pub enum Error {
     },
     Metadata(&'static str),
     Compression(io::Error),
+    /// The target has no VGM chip.
+    NoChip,
 }
 
 impl fmt::Display for Error {
@@ -85,6 +87,9 @@ impl fmt::Display for Error {
             }
             Self::Metadata(key) => write!(out, "ext.metadata.{key} must be a string without NUL"),
             Self::Compression(error) => write!(out, "VGZ compression: {error}"),
+            Self::NoChip => out.write_str(
+                "the Atari 2600 TIA has no VGM chip. Render audio or export a cartridge instead",
+            ),
         }
     }
 }
@@ -458,6 +463,9 @@ pub fn project_ngcd(
 /// # Errors
 /// Returns compiler, projection, metadata or compression diagnostics.
 pub fn export(song: &Song, subsong: usize, format: Format) -> Result<Vec<u8>, Error> {
+    if song.target == crate::System::A2600 {
+        return Err(Error::NoChip);
+    }
     let profile = song.render_profile;
     let opts = compiler::Options::default();
     let (projection, adpcm_a_rom) = if song.target == crate::System::Md {
@@ -730,6 +738,7 @@ fn gd3(bytes: &mut Vec<u8>, song: &Song) -> Result<(), Error> {
         crate::System::Gg => ("Sega Game Gear", ""),
         crate::System::Sg1000 => ("Sega SG-1000", ""),
         crate::System::Ngcd => ("SNK Neo Geo CD", "ネオジオCD"),
+        crate::System::A2600 => ("Atari 2600", ""),
     };
     let fields = [
         field("title")?,
