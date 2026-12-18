@@ -285,7 +285,14 @@
 //!    VRAM nor the CPU and Z80 register files form part of the console
 //!    profile. Keep the RTC's calendar, fractional phase, enable and alarm
 //!    state with the battery-backed profile, and keep cartridge flash durable
-//!    independently of the console cells. When main power is off, the
+//!    independently of the console cells. The durable formats, the paired
+//!    profile-and-flash transaction store, the Power publication fence and the
+//!    writer are `top_ngp::persist` (host writer in `top-runtime`); this
+//!    module exposes only the confirmed-cut images ([`System::ngp_capture`],
+//!    [`System::ngp_flash_save`]), the pending shutdown marker
+//!    ([`System::ngp_shutdown_marker`]) and a boot from a flash save
+//!    ([`System::ngp_boot_saved`], whose hash joins the state identity only
+//!    when a save is present). When main power is off, the
 //!    backed RTC domain keeps time while the ordinary CPU/video/audio work
 //!    stops. Wake on the powered-off alarm is conditional on the BIOS's
 //!    matching-cartridge check. Common-timeline emulated elapsed time drives
@@ -514,11 +521,15 @@ pub use mutation::{
 use sha2::{Digest, Sha256};
 use shutdown::{Off, OffState};
 use top_bus::Master;
-use top_cart::ngp::{Evidence, Flash, Profile, Timing, normalize, resolve};
+use top_cart::ngp::{
+    Evidence, Flash, FlashSave, Profile, SaveIdentity, Timing, normalize, resolve,
+};
 use top_ngp::TICKS_PER_SECOND;
+pub use top_ngp::persist;
+use top_ngp::persist::{Capture as SaveCapture, CartBody, ProfileBody};
 use top_ngp::rtc;
 pub use top_ngp::rtc::{Backup, Inputs, Policy, Rtc};
-use top_state::{MachineIdentity, StateError, Synced};
+use top_state::{MachineIdentity, MemBlock, StateError, Synced};
 use top_time::{DomainId, Time};
 use top_tlcs900::{Cpu, Stop};
 pub use top_tlcs900::{DebugPokeError, DebugRegister};
@@ -597,6 +608,8 @@ pub struct Config {
     profile: Profile,
     /// SHA-256 over the normalized per-select images.
     images: [u8; 32],
+    /// What binds a durable flash save to this cartridge (Flash §7).
+    flash: SaveIdentity,
 }
 
 /// A cartridge image with the evidence that resolves its flash profile.
@@ -628,6 +641,28 @@ impl ConsoleProfile {
         self.work.len() == Self::WORK_LEN
             && self.shared.len() == Self::SHARED_LEN
             && self.rtc.valid()
+    }
+    /// The durable `NPRF` body of this profile for `model`, with the host
+    /// anchor of the confirmed image (ADR-0019 "RTC lifecycle").
+    #[must_use]
+    pub fn to_body(&self, model: Model, anchor: u64) -> ProfileBody {
+        ProfileBody {
+            model: model as u8,
+            anchor,
+            work: self.work.to_vec(),
+            shared: self.shared.to_vec(),
+            rtc: self.rtc,
+        }
+    }
+    /// The profile a durable body holds, if it fits this model.
+    #[must_use]
+    pub fn from_body(body: &ProfileBody, model: Model) -> Option<Self> {
+        let profile = Self {
+            work: body.work.as_slice().into(),
+            shared: body.shared.as_slice().into(),
+            rtc: body.rtc,
+        };
+        (body.model == model as u8 && profile.valid()).then_some(profile)
     }
     /// SHA-256 over the lengths and bytes, sealed into the state identity so a
     /// recording names the profile it started from.
@@ -674,6 +709,8 @@ pub enum BootError {
     ElapsedTime,
     /// The retained profile has the wrong sizes or an inconsistent clock.
     Profile,
+    /// The durable flash save does not belong to this cartridge.
+    Flash,
     /// The composed state is invalid.
     State(StateError),
 }
@@ -692,6 +729,10 @@ struct Boot {
     phase: u32,
     calendar: [u8; 7],
     profile: [u8; 32],
+    /// SHA-256 of the durable flash save the cartridge started from, zero for
+    /// none. It joins the state identity only when present, so every machine
+    /// that starts from the pristine base keeps its identity.
+    flash: [u8; 32],
 }
 
 impl Boot {
@@ -716,6 +757,7 @@ impl Boot {
                 .profile
                 .as_ref()
                 .map_or([0; 32], ConsoleProfile::digest),
+            flash: [0; 32],
         };
         Ok((boot, started))
     }
@@ -745,15 +787,65 @@ impl Config {
             digest.update((image.len() as u64).to_be_bytes());
             digest.update(image);
         }
+        let images: [u8; 32] = digest.finalize().into();
         Self {
+            flash: flash_identity(&profile, &cart, images),
             model,
             bios,
             cart,
             synthetic,
             boot,
             profile,
-            images: digest.finalize().into(),
+            images,
         }
+    }
+}
+
+/// What binds a durable flash save to a cartridge: the full base hash and
+/// length, the normalized images and the resolved chip geometry (ADR-0019
+/// "Flash save v1"). Timing is not geometry and never part of it.
+fn flash_identity(profile: &Profile, cart: &[u8], images: [u8; 32]) -> SaveIdentity {
+    let mut geometry = Sha256::new();
+    geometry.update(b"NPGE");
+    geometry.update(&profile.identity()[..10]);
+    SaveIdentity {
+        base: Sha256::digest(cart).into(),
+        base_len: cart.len() as u64,
+        normalized: images,
+        geometry: geometry.finalize().into(),
+    }
+}
+
+/// The key that names a cartridge's durable flash save, independent of the
+/// model, the BIOS and the file name.
+#[must_use]
+pub fn flash_key(identity: &SaveIdentity) -> [u8; 32] {
+    let mut hash = Sha256::new();
+    hash.update(b"NPFK");
+    hash.update(identity.base);
+    hash.update(identity.base_len.to_be_bytes());
+    hash.update(identity.normalized);
+    hash.update(identity.geometry);
+    hash.finalize().into()
+}
+
+impl Cartridge {
+    /// The resolved flash profile and the identity of this cartridge's save,
+    /// as a boot of it would derive them.
+    ///
+    /// # Errors
+    /// The image fits no flash profile.
+    pub fn save_identity(&self) -> Result<(Profile, SaveIdentity), BootError> {
+        let profile = resolve(&self.image, self.evidence, self.timing)
+            .map_err(|_| BootError::Cartridge)?
+            .profile;
+        let mut images = Sha256::new();
+        for image in normalize(&profile, &self.image).iter().flatten() {
+            images.update((image.len() as u64).to_be_bytes());
+            images.update(image);
+        }
+        let identity = flash_identity(&profile, &self.image, images.finalize().into());
+        Ok((profile, identity))
     }
 }
 
@@ -772,6 +864,10 @@ impl Config {
         }
         hash.update(self.profile.identity());
         hash.update(self.images);
+        if self.boot.flash != [0; 32] {
+            hash.update(b"NPFD");
+            hash.update(self.boot.flash);
+        }
         let mut out = [0; 16];
         out.copy_from_slice(&hash.finalize()[..16]);
         out
@@ -816,6 +912,7 @@ impl System<Ngp> {
         Self::power_on_ngp(
             Config::new(model, bios, cart, profile, true, boot),
             &started,
+            None,
             None,
             instance,
         )
@@ -875,10 +972,29 @@ impl System<Ngp> {
         start: &Start,
         instance: NonZeroU64,
     ) -> Result<Self, BootError> {
+        Self::ngp_boot_saved(model, bios, cartridge, start, None, instance)
+    }
+
+    /// As [`Self::ngp_boot`], starting the cartridge from a durable flash
+    /// save (ADR-0019 "Flash save v1") instead of the pristine base. The save
+    /// must have been validated against this cartridge's
+    /// [`Cartridge::save_identity`]. Its hash joins the state identity, so a
+    /// recording names the flash it started from.
+    /// # Errors
+    /// As [`Self::ngp_boot`], and a save that does not belong to the cartridge
+    /// or is given without one.
+    pub fn ngp_boot_saved(
+        model: Model,
+        bios: Box<[u8]>,
+        cartridge: Option<Cartridge>,
+        start: &Start,
+        flash: Option<&FlashSave>,
+        instance: NonZeroU64,
+    ) -> Result<Self, BootError> {
         if bios.len() != BIOS_LEN {
             return Err(BootError::Firmware);
         }
-        let (boot, started) = Boot::resolve(start)?;
+        let (mut boot, started) = Boot::resolve(start)?;
         let (profile, cart) = match cartridge {
             Some(Cartridge {
                 image,
@@ -898,10 +1014,18 @@ impl System<Ngp> {
                 Box::default(),
             ),
         };
+        if let Some(save) = flash {
+            boot.flash = Sha256::digest(save.to_body()).into();
+        }
+        let config = Config::new(model, bios, cart, profile, false, boot);
+        if flash.is_some_and(|save| save.identity != config.flash || cart_absent(&config)) {
+            return Err(BootError::Flash);
+        }
         Ok(Self::power_on_ngp(
-            Config::new(model, bios, cart, profile, false, boot),
+            config,
             &started,
             start.profile.as_ref(),
+            flash,
             instance,
         )?)
     }
@@ -910,6 +1034,7 @@ impl System<Ngp> {
         config: Config,
         started: &rtc::Started,
         profile: Option<&ConsoleProfile>,
+        flash: Option<&FlashSave>,
         instance: NonZeroU64,
     ) -> Result<Self, StateError> {
         let identity = MachineIdentity {
@@ -927,6 +1052,16 @@ impl System<Ngp> {
             // Applied before execution. The profile holds no CPU or video state.
             assert!(memory.work.write(0, &profile.work));
             assert!(memory.shared.write(0, &profile.shared));
+        }
+        if let Some(save) = flash {
+            // Validated against this cartridge by the caller and by the
+            // identity check at boot: every record lies inside its array.
+            for (select, offset, bytes) in save.spans(&config.profile) {
+                let block = memory.flash[select].as_mut().ok_or(StateError::Layout)?;
+                if !block.write(offset, bytes) {
+                    return Err(StateError::Layout);
+                }
+            }
         }
         // A latched alarm of the retained profile holds INT0 high at power-on.
         let mut mcu = Mcu::default();
@@ -968,6 +1103,57 @@ impl System<Ngp> {
     #[must_use]
     pub fn ngp_boot_record(&self) -> [u8; 59] {
         self.machine.sys.config.boot.bytes()
+    }
+
+    /// The durable flash save of this cartridge at the current cut: every
+    /// physical block that differs from the normalized base. Completed
+    /// nonvolatile effects only (Flash §7). `None` without a cartridge. A
+    /// session writes it only from a confirmed cut.
+    #[must_use]
+    pub fn ngp_flash_save(&self) -> Option<FlashSave> {
+        let m = &self.machine.sys;
+        if cart_absent(&m.config) {
+            return None;
+        }
+        let base = normalize(&m.config.profile, &m.config.cart);
+        let current = [0, 1].map(|select| m.memory.flash[select].as_ref().map(MemBlock::bytes));
+        Some(FlashSave::capture(
+            m.config.flash,
+            &m.config.profile,
+            [base[0].as_deref(), base[1].as_deref()],
+            current,
+        ))
+    }
+
+    /// Both durable images of the current cut, for the host writer
+    /// (`top_ngp::persist`). `anchor` is the host time of the confirmed image,
+    /// which the session samples and the machine never sees.
+    #[must_use]
+    pub fn ngp_capture(&self, anchor: u64) -> SaveCapture {
+        let m = &self.machine.sys;
+        SaveCapture {
+            profile: self.ngp_console_profile().to_body(m.config.model, anchor),
+            cart: self.ngp_flash_save().map(|save| CartBody {
+                key: flash_key(&save.identity),
+                body: save.to_body(),
+            }),
+        }
+    }
+
+    /// SHA-256 of the durable flash save this machine started from, zero when
+    /// it started from the pristine base. Movie and replay headers seal it
+    /// beside [`Self::ngp_boot_record`] (ADR-0019 "RTC lifecycle", item 3).
+    #[must_use]
+    pub fn ngp_flash_record(&self) -> [u8; 32] {
+        self.machine.sys.config.boot.flash
+    }
+
+    /// The tick of the BIOS shutdown marker (`$50` to `$B6` from powered-on
+    /// operation) while it is pending: after the marker and before a wake
+    /// write or the completed shutdown. The writer's fence starts here.
+    #[must_use]
+    pub fn ngp_shutdown_marker(&self) -> Option<u64> {
+        self.machine.sys.off.marker()
     }
 
     /// The completed BIOS shutdown, once the BIOS wrote `$50` to `$B6` and
@@ -1075,6 +1261,11 @@ impl System<Ngp> {
     pub fn ngp_cartridge_len(&self) -> usize {
         self.machine.sys.config.cart.len()
     }
+}
+
+/// No cartridge is fitted: no select has a chip.
+fn cart_absent(config: &Config) -> bool {
+    config.profile.chips == [None, None]
 }
 
 impl Composition for Ngp {

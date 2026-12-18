@@ -48,6 +48,7 @@ pub mod mld;
 pub use mld::MldSession;
 mod ngcd;
 mod ngcd_video;
+mod ngp_saves;
 pub use mars::S32xView;
 pub use ngcd::{
     NGCD_FAST_CD_WARNING, NGCD_PROTECTION_OPTION_KEY, NGCD_RUN_AHEAD_KEY, NGCD_SPEED_OPTION_KEY,
@@ -55,6 +56,10 @@ pub use ngcd::{
     ngcd_default_hypotheses, ngcd_protection_option, ngcd_speed_option,
 };
 pub use ngcd_video::{NGCD_RGB_REVISION, NgcdPresentation};
+pub use ngp_saves::{
+    Confirmed as NgpConfirmed, NgpSaves, NgpStart, OpenError as NgpOpenError,
+    RtcChoice as NgpRtcChoice, cartridge_key as ngp_cartridge_key, open as ngp_open_saves,
+};
 pub use top_core::ngcd::{
     CdSpeed, HARDCORE_PROTECTION_NOTICE, NgcdOptions, ProtectionMode, SPEED_QUALIFICATION_LABEL,
     is_speed_available, native_only_reason, qualified_speeds,

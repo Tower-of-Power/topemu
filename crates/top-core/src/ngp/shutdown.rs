@@ -151,6 +151,16 @@ impl Off {
     pub(super) const fn on(&self) -> bool {
         self.state.on
     }
+    /// Tick of a qualified marker that no wake write or shutdown has
+    /// replaced yet. A halted sequence is no longer pending.
+    pub(super) const fn marker(&self) -> Option<u64> {
+        let s = &self.state;
+        if s.marker != 0 && s.qualified && s.halt == 0 {
+            Some(s.marker - 1)
+        } else {
+            None
+        }
+    }
 }
 
 impl Stateful for Off {
