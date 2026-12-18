@@ -580,14 +580,26 @@ fn a_guest_disarm_on_the_carry_tick_loses_to_the_carry() {
         s
     };
     // The control byte reads `$01` from the first cut that includes the store.
+    // The store lands after more than the first 400 ticks (instruction fetch
+    // and bus timing at the default gear), so find the cut coarsely, then tick
+    // by tick.
+    const COARSE: u64 = 64;
+    let mut coarse = build(SECOND);
+    let mut end = 0;
+    while coarse.ngp_peek(0x90) != 1 {
+        end += COARSE;
+        assert!(end <= 100_000, "the guest store never ran");
+        run(&mut coarse, end);
+    }
     let mut probe = build(SECOND);
-    let landed = (1..400)
+    run(&mut probe, end - COARSE + 1);
+    let landed = (end - COARSE + 1..=end)
         .find(|&cut| {
-            run(&mut probe, cut);
+            run_to(&mut probe, cut);
             probe.ngp_peek(0x90) == 1
         })
         .map(|cut| cut - 1)
-        .expect("the guest store runs");
+        .expect("the store lands inside the coarse window");
     assert!(landed >= 3, "the CPU needs a few ticks to reach the store");
     for (carry, matches) in [(landed - 1, true), (landed, true), (landed + 1, false)] {
         let mut s = build(carry);

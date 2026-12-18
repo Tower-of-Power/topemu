@@ -8,7 +8,7 @@ use top_core::{
     cartridge::ngp::{Evidence, Timing},
     ngp::{
         BIOS_LEN, Cartridge, Model, Ngp,
-        persist::{Confirm, Lineage, MemFiles, Notice, Phase, Pumped, Skipped, Store, Terminal},
+        persist::{Lineage, MemFiles, Notice, Phase, Pumped, Skipped, Store, Terminal},
     },
 };
 use top_session::{
@@ -168,20 +168,21 @@ fn a_saves_b_advances_the_shared_profile_and_an_old_a_state_cannot_undo_it() {
     assert!(a.saves.detached());
     assert_eq!(a.saves.take_notice(), Some(Notice::Detached));
     run(&mut a.system, 17_000);
-    assert_eq!(
-        a.saves.confirm(&a.system, NOW + 20),
-        NgpConfirmed::Cut(Confirm::Skipped(Skipped::Detached))
-    );
+    // A detached writer builds no images at all (ADR-0019 D7: nothing
+    // reattaches or flushes), so the cut is skipped before the writer.
+    assert_eq!(a.saves.confirm(&a.system, NOW + 20), NgpConfirmed::Skipped);
     assert_eq!(a.saves.writer().pump(&mut store), Ok(Pumped::Idle));
     assert_eq!(store.files().files, after_b, "the store is byte-identical");
-    // Reloading A keeps B's profile: the shared RAM holds both games' bytes.
+    // Reloading A keeps B's profile: B's byte at `$4001` is there. `$4000` is
+    // zero because this fixture's reset stub clears it on every boot, B's
+    // included, so B's saved profile (not A's older one) is what loads.
     let reload = open(&mut store, Model::Ngpc, &game_a(), false, NOW + 30);
     assert_eq!(
         (
             reload.system.ngp_peek(0x4000),
             reload.system.ngp_peek(0x4001)
         ),
-        (0xa5, 0xb5)
+        (0, 0xb5)
     );
 }
 
