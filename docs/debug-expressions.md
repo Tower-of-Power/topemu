@@ -213,6 +213,14 @@ unavailable. The rest follows the TLCS-900/H rules above: registers at the start
 instruction, memory at the cut before it, and a condition that reads no memory is also
 tried inside the run.
 
+A conditional rule triggers on an instruction address only. A cycle of the Z80's `IN` and
+`OUT` instructions is matched by a data-access rule instead, in the port space
+(`NGP_SOUND_Z80_PORTS`, 8-bit addresses). The rule names the port number, which is the low
+byte of the address the cycle drives, `Read` or `Write`, and optionally the byte. It stops
+after the cycle's effect, as a memory rule does, and the stop reports the port and the
+byte. A port is never an operand of an expression: `peek8(z80, ...)` reads the memory map
+only.
+
 ## Atari 2600 conditions
 
 The Atari 2600 debugger accepts the same language for conditional rules on the

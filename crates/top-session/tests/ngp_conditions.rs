@@ -386,8 +386,9 @@ fn the_logger_classifies_code_operands_and_data() {
     let bios = summary.spaces.iter().find(|s| s.space == BIOS).unwrap();
     assert_eq!(bios.total_bytes, BIOS_LEN as u64);
     assert!(bios.code_bytes >= 4 && bios.operand_bytes >= 10);
-    // The cartridge is 512 KiB, so there is one flash region.
-    assert_eq!(summary.spaces.len(), 3);
+    // The cartridge is 512 KiB, so there is one flash region, beside the BIOS and the work
+    // and shared RAMs.
+    assert_eq!(summary.spaces.len(), 4);
     assert_eq!(session.memory_len(AddressSpace(2)), Some(0x8_0000));
     assert_eq!(session.memory_len(AddressSpace(3)), Some(0));
     assert_eq!(session.memory_len(WORK_RAM), Some(0x3000));

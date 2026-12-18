@@ -5,10 +5,11 @@
 //! TLCS-900/H main CPU, the read views, an opt-in instruction trace, instruction and
 //! data-access rules, conditional rules, the four step units, a call history, a
 //! Code/Data Logger and a profiler. The 3.072 MHz sound Z80 is a second source of the same
-//! facet ([`SOUND_Z80`]) with the same read views, trace, rules, conditions, steps and call
-//! history. Its half is in `ngp/z80.rs`.
+//! facet ([`SOUND_Z80`]) with the same read views, trace, rules, conditions, steps, call
+//! history, Code/Data Logger, profiler, `IN`/`OUT` rules, and register pokes and memory edits.
+//! Its half is in `ngp/z80.rs`, and its edits are in `ngp/mutation.rs`.
 //!
-//! # The sound Z80 (F-NGP-DBG1c)
+//! # The sound Z80 (F-NGP-DBG1c, F-NGP-DBG1f)
 //!
 //! - **Source and map.** [`SOUND_Z80`] is source 2, the Mega Drive Z80's number, so the
 //!   per-CPU views read it as the same CPU family. [`SOUND_Z80_SPACE`] is its 16-bit logical
@@ -22,9 +23,19 @@
 //!   (0 also means the one lane), with an optional byte value. It sees each memory cycle
 //!   of the Z80 after its effect: shared RAM, the mailbox, and the sound-chip and
 //!   interrupt-latch writes at `4000h`, `4001h`, `8000h` and `C000h`. Opcode fetches are not
-//!   data accesses and `IN`/`OUT` port cycles are not matched (the `OUT ($FF)` acknowledge
-//!   of U-1319 included). A rule's source and space must agree, and no rule of one CPU
-//!   fires on the other's events.
+//!   data accesses. A rule's source and space must agree, and no rule of one CPU fires on
+//!   the other's events. The immediate and displacement bytes of an instruction are bus
+//!   reads, as on the hardware, and a read rule over them fires.
+//! - **Port rules.** [`SOUND_Z80_PORTS`] is the space of the Z80's `IN` and `OUT` cycles. A
+//!   data-access rule on it names the port, which is the low byte of the 16-bit address
+//!   the cycle drives (`OUT (n),A` puts `A` on the high byte and `(C)` forms put `B`),
+//!   `Read` or `Write`, `Post`, lane 0 or 1, and an optional byte. A port cycle is matched
+//!   after its effect like a memory cycle, and the stop reports the port number and the
+//!   byte sent or read. The `OUT ($FF)` acknowledge of U-1319 is a port cycle like any
+//!   other. A port rule never fires on a memory cycle and a memory rule never fires on a
+//!   port cycle, and a port rule is an 8-bit range. What an `IN` reads is what the board
+//!   answers, which is `$00` for every port (U-1325). The interrupt-acknowledge cycle is no
+//!   port cycle and is not matched.
 //! - **Conditions.** The shared language with the `z80.` registers of the Mega Drive
 //!   (`z80.A`, `z80.AF'`, `z80.IX`, `z80.SP`, `z80.IFF1`...), read at the start of the
 //!   instruction, and peeks in the space `z80`. A condition is written for one CPU and a
@@ -52,9 +63,28 @@
 //! - **Last writer.** A Z80 write to the shared RAM is recorded with source [`SOUND_Z80`]
 //!   and the writing instruction's address, and the Z80's map names the shared RAM at its
 //!   bottom.
-//! - **Not done.** The Code/Data Logger and the profiler cover the TLCS-900/H only, and a
-//!   Z80 data access is no longer fed to the main CPU's logger. Register pokes, memory
-//!   edits through the Z80's map and Z80 `IN`/`OUT` rules are not offered.
+//! - **Code/Data Logger.** The logger names the CPUs it records, the TLCS-900/H, the Z80 or
+//!   both, and a new selection drops the flags and starts a new epoch. The Z80's
+//!   instruction bytes come from the core as it consumes them, so the opcode, prefix and
+//!   operand bytes are `CODE` and `OPERAND` exactly, and the bus cycles that fetched them
+//!   are not data reads. Its data reads and writes are `DATA_READ` and `DATA_WRITE`, and a
+//!   write over a byte that was code is `MODIFIED_CODE`. Its flags land in the
+//!   `Shared RAM` region, [`SHARED_RAM`], next to the main CPU's at `$7000`, with the `Z80`
+//!   flag. Every other address of the Z80's map is outside the logger. See `ngp_cdl`.
+//! - **Profiler.** The Z80 has its own rows (`NgpProfilerView::z80`, selected with
+//!   `NgpProfilerView::cpu`) built from the same retired instruction stream as its call
+//!   history. An instruction costs the ticks to the start of the next one, so interrupt
+//!   entry and halted time charge the instruction before them. Each iteration of a Z80
+//!   repeat is one instruction. An instruction that never retired (the sound gate reset the
+//!   CPU under it) is dropped, and an instruction that did not start where the previous one
+//!   left the fetch pointer (a gate reset between instructions, or a poke of `PC`) keeps
+//!   its own time and ends the stack context. See `ngp_profiler`.
+//! - **Mutation.** A poke of `A`, `F`, `BC`, `DE`, `HL`, `AF'`, `BC'`, `DE'`, `HL'`, `IX`,
+//!   `IY`, `SP`, `PC`, `I`, `R`, `IM`, `IFF1` or `IFF2` is admitted where the Z80 stands
+//!   between instructions or halted, and while the sound gate lets it run. A stop on an
+//!   instruction has begun that instruction, so it refuses. An edit through the Z80's map
+//!   writes the shared RAM at the same offset. See `ngp/mutation.rs` and
+//!   `docs/debug-mutation.md` §4.2 and §4.3.
 //!
 //! Presentation decisions (DBG1, answering the DBG0 review):
 //!
@@ -145,7 +175,7 @@ mod mutation;
 mod z80;
 use mutation::{Edit, WriteJournal};
 pub use mutation::{SHARED_RAM, SOUND_Z80, WORK_RAM};
-pub use z80::SOUND_Z80_SPACE;
+pub use z80::{SOUND_Z80_PORTS, SOUND_Z80_SPACE};
 
 /// Source number shared with the Mega Drive 68000. Probe catalogs are per system, so the
 /// numbers never meet.
@@ -156,15 +186,17 @@ const ADDRESS_MASK: u32 = 0xff_ffff;
 const CALL_HISTORY: usize = 256;
 /// Retained rule hits.
 const HIT_LOG: usize = 128;
-/// The logical view of the 24-bit map, then the physical regions of the logger.
-const ADDRESS_SPACES: [(AddressSpace, &str); 7] = [
+/// The logical view of the 24-bit map, then the physical regions of the logger, then the
+/// Z80's logical map and its I/O ports.
+const ADDRESS_SPACES: [(AddressSpace, &str); 8] = [
     (TLCS900H_SPACE, CPU_NAME),
     ngp_cdl::SPACES[0],
     ngp_cdl::SPACES[1],
     ngp_cdl::SPACES[2],
     ngp_cdl::SPACES[3],
-    (SHARED_RAM, "Shared RAM"),
+    ngp_cdl::SPACES[4],
     (SOUND_Z80_SPACE, z80::CPU_NAME),
+    (SOUND_Z80_PORTS, "Z80 I/O ports"),
 ];
 
 /// How one command to a cut ended.
@@ -387,9 +419,7 @@ impl NgpDebugSession {
                 cdl.abort();
             }
             if let Some(stage) = &mut self.exec.obs.stage {
-                stage.events.clear();
-                stage.dropped = 0;
-                stage.dropped_ticks = 0;
+                stage.discard();
             }
         }
         match outcome {
@@ -543,11 +573,16 @@ impl NgpDebugSession {
                     && *addresses.end() <= u64::from(ADDRESS_MASK)
                     && value.is_none_or(|v| u32::try_from(v).is_ok()))
                     // The Z80's bus is one byte wide, so it has lane 1 only; 0 means "any".
+                    // Its memory map holds 16-bit addresses and its port space the 8-bit
+                    // port numbers of `IN` and `OUT`.
                     || (rule.source == SOUND_Z80
-                        && *space == SOUND_Z80_SPACE
                         && matches!(*lanes, 0 | 1)
-                        && *addresses.end() <= u64::from(z80::MASK)
-                        && value.is_none_or(|v| v <= 0xff))
+                        && value.is_none_or(|v| v <= 0xff)
+                        && match *space {
+                            SOUND_Z80_SPACE => *addresses.end() <= u64::from(z80::MASK),
+                            SOUND_Z80_PORTS => *addresses.end() <= u64::from(z80::PORT_MASK),
+                            _ => false,
+                        })
             }
             RuleSelector::Access { .. } => false,
             _ => return Err(DebugError::Unsupported),
@@ -1084,10 +1119,14 @@ impl Probe for NgpDebugSession {
                 }
             }
             Some(config) if !Cdl::valid(config) => return Err(DebugError::InvalidTarget),
-            // The one valid configuration is the one in force.
-            Some(_) if self.exec.obs.cdl.is_some() => {}
+            // A different selection of CPUs drops the flags and starts a new epoch. The
+            // one in force changes nothing.
             Some(config) => {
-                self.exec.obs.cdl = Some(Cdl::new(config, self.cart_len, self.cdl_epoch));
+                if let Some(cdl) = &mut self.exec.obs.cdl {
+                    cdl.reconfigure(config, cdl.epoch().wrapping_add(1));
+                } else {
+                    self.exec.obs.cdl = Some(Cdl::new(config, self.cart_len, self.cdl_epoch));
+                }
             }
         }
         Ok(())
@@ -1131,7 +1170,7 @@ impl Probe for NgpDebugSession {
         if enabled {
             if self.profiler.is_none() {
                 self.profiler = Some(Profiler::new(self.profiler_epoch));
-                self.exec.obs.stage = Some(profile::Stage::default());
+                self.exec.obs.stage = Some(profile::Stages::default());
                 // An instruction decoded before the capture began has no start to measure.
                 // It stays for the call history.
                 if let Some(current) = &mut self.exec.obs.current {
@@ -1395,7 +1434,7 @@ struct Snapshot {
     writes: usize,
     cdl: Option<ngp_cdl::Mark>,
     /// Staged profile records, and the count and ticks of the ones dropped for want of room.
-    staged: Option<(usize, u64, u64)>,
+    staged: Option<[(usize, u64, u64); 2]>,
 }
 
 /// Matches rules against the instruction stream and keeps the retained call history.
@@ -1414,7 +1453,7 @@ struct NgpObserver {
     /// Enabled conditional rules, by id.
     conds: BTreeMap<RuleId, Arc<Spec>>,
     cdl: Option<Cdl>,
-    stage: Option<profile::Stage>,
+    stage: Option<profile::Stages>,
     /// Whether every element of a block repeat is an instruction event.
     iterations: bool,
 }
@@ -1526,11 +1565,11 @@ impl NgpObserver {
                 Some(StackFlow::Interrupt) => profile::Flow::Interrupt(next_pc),
                 _ => profile::Flow::Plain,
             };
-            stage.push(profile::Retired {
-                pc: cur.pc,
-                ticks: at.saturating_sub(cur.at),
+            stage.tlcs.push(profile::Retired::new(
+                cur.pc,
+                at.saturating_sub(cur.at),
                 flow,
-            });
+            ));
         }
         if let Some(boundary) = boundary {
             if self.calls.len() == CALL_HISTORY {
@@ -1697,10 +1736,7 @@ impl Rewind for NgpObserver {
             sound: self.z80.clone(),
             writes: self.writes.as_ref().map_or(0, WriteJournal::mark),
             cdl: self.cdl.as_ref().map(Cdl::mark),
-            staged: self
-                .stage
-                .as_ref()
-                .map(|s| (s.events.len(), s.dropped, s.dropped_ticks)),
+            staged: self.stage.as_ref().map(profile::Stages::mark),
         }
     }
 
@@ -1719,12 +1755,8 @@ impl Rewind for NgpObserver {
         if let (Some(cdl), Some(mark)) = (self.cdl.as_mut(), mark.cdl) {
             cdl.rewind(mark);
         }
-        if let (Some(stage), Some((len, dropped, dropped_ticks))) =
-            (self.stage.as_mut(), mark.staged)
-        {
-            stage.events.truncate(len);
-            stage.dropped = dropped;
-            stage.dropped_ticks = dropped_ticks;
+        if let (Some(stage), Some(staged)) = (self.stage.as_mut(), mark.staged) {
+            stage.rewind(staged);
         }
     }
 }

@@ -1,14 +1,21 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Memory edits, register pokes, undo and redo, freezes, search and last-writer
-//! tracking for the TLCS-900/H facet (`docs/debug-mutation.md` §4.3).
+//! tracking for the Pocket facet (`docs/debug-mutation.md` §4.3, and §4.2 for the Z80).
 //!
 //! Everything here runs between runs and goes through the admitted primitives of
 //! `top-core::ngp`, so a refusal changes nothing. Session metadata (transcript, freezes,
 //! search, writer tables) is never part of a machine state.
+//!
+//! The sound Z80 shares all of it. An edit through its map ([`super::SOUND_Z80_SPACE`]) is
+//! one write to the shared RAM at the same offset, and a byte outside the shared RAM
+//! (the mailbox latch, the sound chips, open addresses) refuses the whole range. A poke
+//! names the Z80's registers with its own source and the Mega Drive Z80's names. A batch
+//! names one CPU. Its transcript entry records the register's CPU, so undo and redo put
+//! each change back on the CPU that made it.
 
 use alloc::{boxed::Box, collections::BTreeMap, vec::Vec};
 use top_core::{
-    CycleKind, ProbeEvent, RunOutcome,
+    CycleKind, DebugRegisterId, ProbeEvent, RunOutcome, Z80DebugRegister,
     ngp::{
         DebugRegister, NgpMemory, NgpMemoryChange, NgpMemoryWrite, NgpMutationError,
         NgpRegisterChange,
@@ -22,19 +29,20 @@ use top_host_api::{
     WriterOrigin,
 };
 
-use super::{NgpDebugSession, NgpRun, TLCS900H, TLCS900H_SPACE, ngp_cdl};
+use super::{NgpDebugSession, NgpRun, SOUND_Z80_SPACE, TLCS900H, TLCS900H_SPACE, ngp_cdl};
 use crate::debug::memory_search::{
     Candidate, Search, matches, read_bits, region, validate_value, value,
 };
 use crate::debug::mutation::{
     EntryKind, MAX_FREEZE_BYTES, MAX_FREEZE_ENTRIES, MAX_SINGLE_TXN_BYTES, MutationLog,
+    register_id, register_name as z80_register_name,
 };
 
 /// Physical view of the 12 KiB main work RAM, `$4000..=$6FFF` on the TLCS-900/H bus. It is
 /// the region the code/data logger already names.
 pub const WORK_RAM: AddressSpace = ngp_cdl::WORK_RAM;
 /// Physical view of the 4 KiB RAM shared with the sound CPU, `$7000..=$7FFF`.
-pub const SHARED_RAM: AddressSpace = AddressSpace(5);
+pub const SHARED_RAM: AddressSpace = ngp_cdl::SHARED_RAM;
 /// The sound Z80, as the source of a recorded shared-RAM write.
 pub const SOUND_Z80: SourceId = SourceId(2);
 
@@ -57,6 +65,16 @@ fn map(error: NgpMutationError) -> DebugError {
     match error {
         NgpMutationError::Provisional | NgpMutationError::Unavailable => DebugError::Unavailable,
         NgpMutationError::InvalidTarget => DebugError::InvalidTarget,
+        NgpMutationError::Refused => DebugError::Refused,
+    }
+}
+
+/// The sound Z80 register a facet name stands for. The internal latches map to ids the
+/// core refuses, as on the Mega Drive.
+fn z80_register(name: &str) -> Result<Z80DebugRegister, DebugError> {
+    match register_id(SOUND_Z80, name)? {
+        DebugRegisterId::Z80(register) => Ok(register),
+        DebugRegisterId::M68k(_) => Err(DebugError::InvalidTarget),
     }
 }
 
@@ -278,6 +296,7 @@ impl NgpDebugSession {
         self.cancel_step();
         self.exec.invalidate_history();
         self.stop_pc = None;
+        self.stop_sound_pc = None;
         self.observed_until = None;
     }
 
@@ -339,6 +358,28 @@ impl NgpDebugSession {
         Ok(true)
     }
 
+    fn apply_sound_registers(
+        &mut self,
+        pokes: &[(Z80DebugRegister, u64)],
+        kind: EntryKind,
+    ) -> Result<bool, DebugError> {
+        let changes = self.system.ngp_sound_debug_poke(pokes).map_err(map)?;
+        if changes.is_empty() {
+            return Ok(false);
+        }
+        let changes = changes
+            .into_iter()
+            .map(|(register, before, after)| MutationChange::Register {
+                master: SOUND_Z80,
+                name: z80_register_name(DebugRegisterId::Z80(register)),
+                before,
+                after,
+            })
+            .collect();
+        self.account(changes, MutationOrigin::RegisterPoke, kind);
+        Ok(true)
+    }
+
     /// Split a logical or physical byte range into physical writes.
     fn resolve(
         space: AddressSpace,
@@ -348,6 +389,22 @@ impl NgpDebugSession {
         if let Some(view) = physical(space) {
             return Ok(alloc::vec![NgpMemoryWrite {
                 space: view,
+                offset: address,
+                bytes: bytes.to_vec(),
+            }]);
+        }
+        if space == SOUND_Z80_SPACE {
+            // The Z80's map is 16 bits wide, and its shared RAM sits at the bottom of it.
+            // The mailbox latch, the sound chips and the open addresses are never byte
+            // pokes, and one such byte refuses the range, as on the main CPU's map.
+            if address.saturating_add(bytes.len() as u64) > 0x1_0000 {
+                return Err(DebugError::InvalidTarget);
+            }
+            if address.saturating_add(bytes.len() as u64) > NgpMemory::Shared.len() as u64 {
+                return Err(DebugError::Refused);
+            }
+            return Ok(alloc::vec![NgpMemoryWrite {
+                space: NgpMemory::Shared,
                 offset: address,
                 bytes: bytes.to_vec(),
             }]);
@@ -405,18 +462,31 @@ impl NgpDebugSession {
     }
 
     pub(super) fn poke_registers_impl(&mut self, pokes: &[RegisterPoke]) -> Result<(), DebugError> {
-        let mut plan = Vec::with_capacity(pokes.len());
-        for poke in pokes {
-            if poke.master != TLCS900H {
-                return Err(DebugError::InvalidTarget);
-            }
-            let value = u32::try_from(poke.value).map_err(|_| DebugError::InvalidTarget)?;
-            plan.push((register(poke.name)?, value));
-        }
-        if plan.is_empty() {
+        // A batch names one CPU, so that its admission and its undo are one CPU's.
+        let Some(first) = pokes.first() else {
             return Ok(());
+        };
+        if pokes.iter().any(|poke| poke.master != first.master) {
+            return Err(DebugError::InvalidTarget);
         }
-        self.apply_registers(&plan, EntryKind::Normal)?;
+        match first.master {
+            SOUND_Z80 => {
+                let mut plan = Vec::with_capacity(pokes.len());
+                for poke in pokes {
+                    plan.push((z80_register(poke.name)?, poke.value));
+                }
+                self.apply_sound_registers(&plan, EntryKind::Normal)?;
+            }
+            TLCS900H => {
+                let mut plan = Vec::with_capacity(pokes.len());
+                for poke in pokes {
+                    let value = u32::try_from(poke.value).map_err(|_| DebugError::InvalidTarget)?;
+                    plan.push((register(poke.name)?, value));
+                }
+                self.apply_registers(&plan, EntryKind::Normal)?;
+            }
+            _ => return Err(DebugError::InvalidTarget),
+        }
         Ok(())
     }
 
@@ -433,6 +503,7 @@ impl NgpDebugSession {
         // The head's stored images must still be the current ones, exactly.
         let mut writes = Vec::new();
         let mut pokes = Vec::new();
+        let mut sound_pokes = Vec::new();
         for change in &changes {
             match change {
                 MutationChange::Memory {
@@ -452,6 +523,18 @@ impl NgpDebugSession {
                         offset: *address,
                         bytes: before.clone(),
                     });
+                }
+                MutationChange::Register {
+                    master,
+                    name,
+                    before,
+                    after,
+                } if *master == SOUND_Z80 => {
+                    let id = z80_register(name)?;
+                    if self.system.ngp_sound_debug_register(id) != Some(*after) {
+                        return Err(DebugError::Unavailable);
+                    }
+                    sound_pokes.push((id, *before));
                 }
                 MutationChange::Register {
                     name,
@@ -475,7 +558,12 @@ impl NgpDebugSession {
         } else {
             EntryKind::Redo
         };
-        let applied = if writes.is_empty() {
+        let applied = if !sound_pokes.is_empty() {
+            if !writes.is_empty() || !pokes.is_empty() {
+                return Err(DebugError::Unsupported);
+            }
+            self.apply_sound_registers(&sound_pokes, kind)?
+        } else if writes.is_empty() {
             self.apply_registers(&pokes, kind)?
         } else if pokes.is_empty() {
             self.apply_memory(&writes, origin, kind)?
@@ -503,7 +591,7 @@ impl NgpDebugSession {
     ) -> Result<u64, DebugError> {
         let Some(view) = physical(space) else {
             // A frozen logical range would silently follow bank changes.
-            return if space == TLCS900H_SPACE {
+            return if matches!(space, TLCS900H_SPACE | SOUND_Z80_SPACE) {
                 Err(DebugError::Refused)
             } else {
                 Err(DebugError::Unsupported)

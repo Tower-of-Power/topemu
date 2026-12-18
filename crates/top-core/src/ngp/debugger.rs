@@ -52,6 +52,12 @@ pub enum SoundEvent {
     },
     /// A call, return or interrupt entry committed, or an ordinary instruction retired.
     Stack(top_bus::observe::StackBoundary),
+    /// One byte of the instruction in decode was consumed from `addr` of the Z80's map:
+    /// the opcode and any prefix, displacement and immediate operand, in decode order. The
+    /// event comes right before the [`ProbeEvent::After`] of the same bus cycle, so an
+    /// observer can tell an operand read from a data read. It follows the
+    /// [`SoundEvent::Instruction`] of its instruction.
+    Byte { addr: u16 },
 }
 
 /// An element boundary inside a block repeat that continues (`LDIR`, `LDDR`, `CPIR`, `CPDR`

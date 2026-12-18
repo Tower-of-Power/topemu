@@ -117,13 +117,25 @@ pub struct MdProfilerView {
     pub z80: ProfileCpu,
 }
 
-/// Bounded totals from the Pocket's retained TLCS-900/H execution. The table limits
-/// and the loss accounting match [`MdProfilerView`]. Addresses carry no bank.
+/// The CPU a Pocket profile row set belongs to.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NgpProfileCpu {
+    /// The 6.144 MHz TLCS-900/H main CPU.
+    Tlcs900h,
+    /// The 3.072 MHz sound Z80.
+    Z80,
+}
+
+/// Bounded totals from the Pocket's retained TLCS-900/H and sound Z80 execution. The table
+/// limits and the loss accounting match [`MdProfilerView`], and apply to each CPU on its
+/// own. Addresses carry no bank. Pick a CPU's rows with [`Self::cpu`].
 ///
-/// An instruction's cost is the time from its first decoded byte to the first decoded
-/// byte of the next instruction, in Pocket scheduler ticks. Wait states, interrupt
-/// entry and halted time therefore charge the instruction before them, and a block
-/// repeat is one instruction.
+/// An instruction's cost is the time from its first decoded byte (the Z80: the edge its
+/// instruction event is stamped with) to the first decoded byte of the next instruction of
+/// the same CPU, in Pocket scheduler ticks. Wait states, interrupt entry and halted time
+/// therefore charge the instruction before them. A TLCS-900/H block repeat is one
+/// instruction, and a Z80 block repeat is one instruction per element, as the Z80 refetches
+/// each iteration. The two CPUs overlap in time, so their totals are not additive.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct NgpProfilerView {
     /// Changes on enable and clear.
@@ -131,9 +143,21 @@ pub struct NgpProfilerView {
     /// Latest retained cut seen by this capture, if any.
     pub through: Option<Time>,
     /// Intervals skipped between retained runs. Each gap discards the incomplete
-    /// instruction and the stack context.
+    /// instruction and the stack context of both CPUs.
     pub gaps: u64,
     pub tlcs900h: ProfileCpu,
+    pub z80: ProfileCpu,
+}
+
+impl NgpProfilerView {
+    /// The rows of one CPU.
+    #[must_use]
+    pub const fn cpu(&self, cpu: NgpProfileCpu) -> &ProfileCpu {
+        match cpu {
+            NgpProfileCpu::Tlcs900h => &self.tlcs900h,
+            NgpProfileCpu::Z80 => &self.z80,
+        }
+    }
 }
 
 /// Bounded totals from the Atari 2600's retained 6507 execution. The table limits and the

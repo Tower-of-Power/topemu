@@ -4,6 +4,7 @@
 use super::super::mutation::{NgpMemory, NgpMemoryWrite, NgpMutationError, NgpRegisterChange};
 use super::*;
 use top_tlcs900::{DebugRegister, Registers};
+use top_z80::DebugRegister as SoundRegister;
 
 fn write(space: NgpMemory, offset: u64, bytes: &[u8]) -> NgpMemoryWrite {
     NgpMemoryWrite {
@@ -211,4 +212,113 @@ fn registers_are_refused_wherever_instruction_work_is_outstanding() {
         }
     }
     let _ = quiet;
+}
+
+#[test]
+fn sound_pokes_refuse_latches_wide_values_and_a_cpu_the_gate_holds_off() {
+    let mut s = fixture(Model::Ngpc);
+    let epoch = s.ngp_debug_epoch();
+    let before = s.ngp_sound_registers();
+    // The sound gate is closed at power-on, and a gate write rebuilds the CPU, so a poke now
+    // would be erased by the next one.
+    assert_eq!(
+        s.ngp_sound_debug_poke(&[(SoundRegister::Bc, 0x1234)]),
+        Err(NgpMutationError::Unavailable)
+    );
+    // The internal latches are never named. Their projection has no value.
+    for latch in [
+        SoundRegister::Wz,
+        SoundRegister::Q,
+        SoundRegister::Ei,
+        SoundRegister::P,
+    ] {
+        assert_eq!(
+            s.ngp_sound_debug_poke(&[(latch, 0)]),
+            Err(NgpMutationError::Refused),
+            "{latch:?}"
+        );
+        assert_eq!(s.ngp_sound_debug_register(latch), None);
+    }
+    for (register, value) in [
+        (SoundRegister::A, 0x100),
+        (SoundRegister::Bc, 0x1_0000),
+        (SoundRegister::Pc, 0x1_0000),
+        (SoundRegister::Iff1, 2),
+        (SoundRegister::Im, 3),
+    ] {
+        assert_eq!(
+            s.ngp_sound_debug_poke(&[(register, value)]),
+            Err(NgpMutationError::InvalidTarget),
+            "{register:?}"
+        );
+    }
+    assert_eq!(s.ngp_sound_registers(), before);
+    assert_eq!(s.ngp_debug_epoch(), epoch);
+    assert_eq!(
+        s.ngp_sound_debug_register(SoundRegister::Bc),
+        Some(u64::from(before.bc))
+    );
+    assert_eq!(
+        s.ngp_sound_debug_register(SoundRegister::Pc),
+        Some(u64::from(before.pc))
+    );
+}
+
+#[test]
+fn sound_registers_poke_between_instructions_once_the_gate_is_open() {
+    let (mut admitted, mut refused) = (0, 0);
+    for end in 1..400 {
+        let mut s = fixture(Model::Ngpc);
+        let m = &mut s.machine.sys;
+        m.board.gate(&mut m.mcu, &mut m.sound, 0x55, 0);
+        run(&mut s, end);
+        let before = s.ngp_sound_registers();
+        let epoch = s.ngp_debug_epoch();
+        let bc = u64::from(!before.bc);
+        let iff1 = u64::from(!before.iff1);
+        let pokes = [
+            (SoundRegister::Bc, bc),
+            (SoundRegister::Iff1, iff1),
+            // Naming a register twice takes the last value.
+            (SoundRegister::Bc, bc),
+        ];
+        match s.ngp_sound_debug_poke(&pokes) {
+            Ok(changes) => {
+                admitted += 1;
+                assert_eq!(
+                    changes,
+                    [
+                        (SoundRegister::Bc, u64::from(before.bc), bc),
+                        (SoundRegister::Iff1, u64::from(before.iff1), iff1),
+                    ],
+                    "edge {end}"
+                );
+                let after = s.ngp_sound_registers();
+                assert_eq!(u64::from(after.bc), bc);
+                assert_eq!(u64::from(after.iff1), iff1);
+                // A poke never sets the delayed-EI latch, and never touches the rest.
+                assert_eq!(after.ei, before.ei);
+                assert_eq!(
+                    (after.a, after.pc, after.sp),
+                    (before.a, before.pc, before.sp)
+                );
+                assert_eq!(s.ngp_debug_epoch(), epoch + 1);
+                // The same values are no change and count nothing.
+                assert!(s.ngp_sound_debug_poke(&pokes).unwrap().is_empty());
+                assert_eq!(s.ngp_debug_epoch(), epoch + 1);
+            }
+            Err(error) => {
+                refused += 1;
+                assert_eq!(error, NgpMutationError::Unavailable, "edge {end}");
+                assert_eq!(s.ngp_sound_registers(), before);
+                assert_eq!(s.ngp_debug_epoch(), epoch);
+            }
+        }
+    }
+    // The Z80 runs one instruction after another, so a poke is admitted only at the edges
+    // between them.
+    assert!(
+        admitted > 0 && refused > 0,
+        "admitted {admitted}, refused {refused}"
+    );
 }
