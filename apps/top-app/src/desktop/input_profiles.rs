@@ -183,7 +183,13 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                     Some(Family::GameGear) => p == Profile::GgPad,
                     Some(Family::Sg1000) => p == Profile::SgPad,
                     Some(Family::Sc3000) => matches!(p, Profile::SgPad | Profile::ScKeyboard),
-                    Some(Family::NeoGeoCd | Family::Atari2600) | None => false,
+                    Some(
+                        Family::NeoGeoCd
+                        | Family::Atari2600
+                        | Family::NeoGeoPocket
+                        | Family::NeoGeoPocketColor,
+                    )
+                    | None => false,
                 }
             })
             .collect();

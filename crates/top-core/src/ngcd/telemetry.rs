@@ -37,6 +37,11 @@
 //! | `CommandPost`, `ReplyRead` | the 68000's write and read of `$320000` | the mailbox latches |
 //! | `CommandRead`, `ReplyPost`, `NmiGate` | the Z80's ports `$00`, `$0C`, `$08`-`$0B`, `$18` | the same latches |
 //! | `WatchdogKick`, `WatchdogArm`, `Reset` | `$300000`/`$300001`, `$FF016F`, the expiry edge and the host reset | the watchdog counter |
+//! | `LspcWrite` (T-NEO-DBG4) | the 68000's even-address writes in `$3C0000`-`$3C000E` | the value the board hands the chip |
+//! | `PaletteWrite` (T-NEO-DBG4) | the 68000's writes in `$400000`-`$7FFFFF` | the board's lane rule for a byte |
+//! | `YmWrite` (T-NEO-DBG4) | the Z80's port writes `$04`-`$07` | the port and the byte on the bus |
+//! | `Dma` (T-NEO-DBG4) | the commit of a program DMA start | the resolved target, mode and count, and the release edge the commit set |
+//! | `CdSector` (T-NEO-DBG4) | the decoder taking a Mode 1 data sector | the sector's address relative to the first program sector |
 //!
 //! The address decode here restates the board's own (`board.rs`, §1 and §2). It only
 //! classifies an access the board has already decoded and applied.
@@ -62,11 +67,15 @@
 //! `TIMER` and `POWER_ON` bits, `IrqAccept` from its acknowledge write and cycle,
 //! the same mailbox and watchdog facts (the latch addresses are shared), and
 //! `Reset` from the expiry edge and the host reset. It has no DMA hold and no sound-bus
-//! request, so it emits no `Wait` and no `SoundBus`.
+//! request, so it emits no `Wait` and no `SoundBus`. For the line × dot event viewer
+//! (T-NEO-DBG4) it also emits `LspcWrite` and `PaletteWrite` from its own decode of the
+//! LSPC ports and the palette aperture, and `YmWrite` from the Z80's chip ports. It has
+//! no program DMA and no decoder, so it emits no `Dma` and no `CdSector`.
 use super::{MAIN, NgcdMachine, SOUND};
 use crate::{Exec, Execution};
 use top_bus::{
-    CycleKind, CycleReq, CycleStatus, NeoBusEvent, NeoResetCause, NeoWaitCause, RecordPhase, Size,
+    CycleKind, CycleReq, CycleStatus, NeoBusEvent, NeoDmaTarget, NeoResetCause, NeoWaitCause,
+    RecordPhase, Size,
 };
 
 /// A control-register slot of the `$FF0000` window, as the board decodes it.
@@ -121,6 +130,32 @@ impl NgcdMachine {
                         armed: self.controls.watchdog.is_some(),
                         at,
                     }),
+                    0x3c_0000..=0x3c_000e if addr & 1 == 0 => {
+                        let [lo, hi, ..] = req.data.to_le_bytes();
+                        Some(NeoBusEvent::LspcWrite {
+                            port: u8::try_from(addr & 0xf).unwrap_or(0),
+                            value: u16::from_be_bytes([if word { hi } else { lo }, lo]),
+                            at,
+                        })
+                    }
+                    0x40_0000..=0x7f_ffff => {
+                        let [lo, hi, ..] = req.data.to_le_bytes();
+                        let offset = u32::try_from(addr - 0x40_0000).unwrap_or(0);
+                        // The board's lane rule: a byte lands in the half A1 selects.
+                        let (value, lanes) = if word {
+                            (u16::from_be_bytes([hi, lo]), 0b11)
+                        } else if addr & 2 == 0 {
+                            (u16::from(lo) << 8, 0b10)
+                        } else {
+                            (u16::from(lo), 0b01)
+                        };
+                        Some(NeoBusEvent::PaletteWrite {
+                            offset,
+                            value,
+                            lanes,
+                            at,
+                        })
+                    }
                     _ => None,
                 },
                 _ if addr == 0x32_0000 && !word => Some(NeoBusEvent::ReplyRead { value, at }),
@@ -135,6 +170,11 @@ impl NgcdMachine {
                 CycleKind::IoRead if port == 0 => Some(NeoBusEvent::CommandRead { value, at }),
                 CycleKind::IoWrite => match port {
                     0x0c => Some(NeoBusEvent::ReplyPost {
+                        value: req.data.to_le_bytes()[0],
+                        at,
+                    }),
+                    0x04..=0x07 => Some(NeoBusEvent::YmWrite {
+                        port: port - 4,
                         value: req.data.to_le_bytes()[0],
                         at,
                     }),
@@ -201,6 +241,32 @@ impl NgcdMachine {
     ) {
         if exec.wants_neo_bus() {
             exec.neo_bus(NeoBusEvent::Ipl { level, sources, at });
+        }
+    }
+
+    /// Report a program DMA that has just been applied (T-NEO-DBG4). `transfer` is
+    /// [`super::dma::Start::telemetry`], taken before the commit consumed the start.
+    pub(super) fn telemetry_dma<X: Exec>(
+        &self,
+        exec: &mut Execution<'_, X>,
+        transfer: Option<(NeoDmaTarget, bool, u32)>,
+        at: u64,
+    ) {
+        if let Some((target, from_decoder, words)) = transfer {
+            exec.neo_bus(NeoBusEvent::Dma {
+                target,
+                from_decoder,
+                words,
+                release: self.controls.dma.release.unwrap_or(at),
+                at,
+            });
+        }
+    }
+
+    /// Report a data sector the decoder took (T-NEO-DBG4).
+    pub(super) fn telemetry_sector<X: Exec>(exec: &mut Execution<'_, X>, lba: u32, at: u64) {
+        if exec.wants_neo_bus() {
+            exec.neo_bus(NeoBusEvent::CdSector { lba, at });
         }
     }
 

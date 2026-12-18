@@ -684,6 +684,18 @@ const GG_ROWS: [(Button, &str); 7] = [
     (Button::Start, "Start"),
 ];
 
+/// The Pocket's one pad: the stick, `B` and `A`, and Option. Power is the
+/// console's own switch and has a hotkey, not a row.
+const NGP_ROWS: [(Button, &str); 7] = [
+    SMS_ROWS[0],
+    SMS_ROWS[1],
+    SMS_ROWS[2],
+    SMS_ROWS[3],
+    (Button::B, "B"),
+    (Button::A, "A"),
+    (Button::Start, "Option"),
+];
+
 const NGCD_ROWS: [(Button, &str); 10] = [
     SMS_ROWS[0],
     SMS_ROWS[1],
@@ -730,6 +742,7 @@ pub(crate) fn binding_section(
         Layout::GameGear => GG_ROWS.as_slice(),
         Layout::NeoGeoCd => NGCD_ROWS.as_slice(),
         Layout::Atari2600 => A26_ROWS.as_slice(),
+        Layout::NeoGeoPocket => NGP_ROWS.as_slice(),
     };
     Some((port, port_title(layout, port), rows))
 }
@@ -778,6 +791,7 @@ fn port_title(layout: Layout, port: Port) -> &'static str {
         (Layout::MasterSystem, Port::One) => "Pad 1",
         (Layout::MasterSystem, Port::Two) => "Pad 2",
         (Layout::GameGear, _) => "Game Gear pad",
+        (Layout::NeoGeoPocket, _) => "Pocket pad",
         (Layout::NeoGeoCd, Port::One) => "Player 1",
         (Layout::NeoGeoCd, Port::Two) => "Player 2",
         (Layout::Atari2600, Port::One) => "Left jack",
@@ -920,7 +934,7 @@ where
                 Layout::Atari2600 => top_session::A2600_PORT_KEYS
                     .get(index)
                     .map(|key| (*key).into()),
-                Layout::GameGear | Layout::NeoGeoCd => None,
+                Layout::GameGear | Layout::NeoGeoCd | Layout::NeoGeoPocket => None,
             };
             let mark_six =
                 layout == Layout::MegaDrive && pbc_md_pad.is_none() && !six_button[index];
@@ -1178,6 +1192,24 @@ pub(crate) fn hotkey_rows(
 
 #[cfg(test)]
 pub(crate) mod tests {
+    #[test]
+    fn the_pocket_pad_lists_every_direction_and_button_in_pad_order() {
+        let (_, title, rows) = binding_section(Layout::NeoGeoPocket, 0).expect("the Pocket pad");
+        assert_eq!(title, "Pocket pad");
+        let names: Vec<_> = rows.iter().map(|(_, name)| *name).collect();
+        assert_eq!(names, ["Up", "Down", "Left", "Right", "B", "A", "Option"]);
+        // One pad: no second port and no console section.
+        assert!(binding_section(Layout::NeoGeoPocket, 1).is_none());
+        // Every default binding drives one of these rows.
+        let defaults = Layout::NeoGeoPocket.defaults();
+        for (button, name) in rows {
+            assert!(
+                defaults.iter().any(|binding| binding.button == *button),
+                "{name} has a default binding"
+            );
+        }
+    }
+
     #[test]
     fn numbered_disc_row_survives_a_broken_sibling_and_tracks_its_repair() {
         use crate::disc_target::tests::cue;
