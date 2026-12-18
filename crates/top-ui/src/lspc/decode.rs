@@ -361,9 +361,14 @@ mod tests {
 
     #[test]
     fn dark_and_shadow_match_the_picture_projection() {
+        // $4F00 is (31,0,0) with dark clear: full red. $8F00 is (30,0,0,1), not
+        // the channel-31 dark red of $4F00|$8000 ($CF00). Bit 14 is the low red
+        // bit, so setting only bit 15 drops red from 31 to 30. The picture
+        // fixture's 191 and 95 are that channel-31 word (LSPC §4; ngcd_video
+        // revision 1). $20F0 with shadow is green 31 at half.
         assert_eq!(present(0x4f00, false), [255, 0, 0]);
-        assert_eq!(present(0x8f00, false), [191, 0, 0]);
-        assert_eq!(present(0x8f00, true), [95, 0, 0]);
+        assert_eq!(present(0x8f00, false), [185, 0, 0]);
+        assert_eq!(present(0x8f00, true), [92, 0, 0]);
         assert_eq!(present(0x20f0, true), [0, 127, 0]);
         assert!(describe_pen(false, 0, 1, 0x8f00, true).contains("dark"));
     }

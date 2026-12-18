@@ -263,39 +263,57 @@ impl Viewer {
             "Selected palette bank {}",
             usize::from(view.palette_bank)
         ));
-        ui.weak("Bit 15 darkens a pen. The shadow latch darkens every pen. Palettes 0–15 are shown; the rest follow.");
-        let mut save = None;
-        for (bank, picture) in self.banks.iter_mut().enumerate() {
-            ui.label(format!("Palette bank {bank}"));
-            let image = palette_image(&view.palette, bank == 1, view.shadow);
-            let response = picture.show(ui, &image, 1.);
-            if let Some(pointer) = response.interact_pointer_pos() {
-                let local = pointer - response.rect.min;
-                let pen = (local.x / 8.).floor() as i32;
-                let palette = (local.y / 8.).floor() as i32;
-                if (0..16).contains(&pen) && (0..16).contains(&palette) {
-                    self.pen = pen as u8;
-                    self.palette_index = palette as u8;
-                }
+        ui.weak(
+            "Bit 15 darkens a pen. The shadow latch darkens every pen. Each row is one palette, pens 0–15.",
+        );
+        let picked_pen = std::cell::Cell::new(self.pen);
+        let picked_palette = std::cell::Cell::new(self.palette_index);
+        let save = std::cell::RefCell::new(None);
+        let export_bank = palette_image(&view.palette, false, view.shadow);
+        ui.horizontal_top(|ui| {
+            for (bank, picture) in self.banks.iter_mut().enumerate() {
+                let picked_pen = &picked_pen;
+                let picked_palette = &picked_palette;
+                let save = &save;
+                ui.vertical(|ui| {
+                    ui.label(format!("Palette bank {bank}"));
+                    let image = palette_image(&view.palette, bank == 1, view.shadow);
+                    let response = picture.show(ui, &image, 1.);
+                    if let Some(pointer) = response.interact_pointer_pos() {
+                        let local = pointer - response.rect.min;
+                        let pen = (local.x / PALETTE_CELL as f32).floor() as i32;
+                        let palette = (local.y / PALETTE_CELL as f32).floor() as i32;
+                        if (0..16).contains(&pen) && (0..16).contains(&palette) {
+                            picked_pen.set(pen as u8);
+                            picked_palette.set(palette as u8);
+                        }
+                    }
+                    keep_save(
+                        save,
+                        export_menu(&response, &format!("lspc-palette-{bank}"), &image),
+                    );
+                });
             }
-            let menu = export_menu(&response, &format!("lspc-palette-{bank}"), &image);
-            let button = (bank == 0)
-                .then(|| save_button(ui, "lspc-palettes", &image))
-                .flatten();
-            save = save.or(button).or(menu);
-        }
-        let index = usize::from(self.palette_index) * 16 + usize::from(self.pen);
-        for bank in [false, true] {
-            let word = decode::palette_word(&view.palette, bank, index);
-            ui.label(decode::describe_pen(
-                bank,
-                self.palette_index,
-                self.pen,
-                word,
-                view.shadow,
-            ));
-        }
-        save
+            let picked_pen = picked_pen.get();
+            let picked_palette = picked_palette.get();
+            ui.vertical(|ui| {
+                let index = usize::from(picked_palette) * 16 + usize::from(picked_pen);
+                for bank in [false, true] {
+                    let word = decode::palette_word(&view.palette, bank, index);
+                    ui.label(decode::describe_pen(
+                        bank,
+                        picked_palette,
+                        picked_pen,
+                        word,
+                        view.shadow,
+                    ));
+                }
+                keep_save(&save, save_button(ui, "lspc-palettes", &export_bank));
+            });
+        });
+        self.pen = picked_pen.get();
+        self.palette_index = picked_palette.get();
+        save.into_inner()
     }
 
     fn tiles(
@@ -351,35 +369,48 @@ impl Viewer {
             "lspc-raster",
             &image,
         ));
-        ui.label(format!("Beam line {}", view.beam_line));
-        ui.label(format!("Beam dot {}", view.beam_dot));
-        ui.label(flag("Horizontal sync", view.hsync));
-        ui.label(flag("Vertical sync", view.vsync));
-        ui.label(flag("Vertical blank", view.vblank));
-        ui.label(if view.video_enabled {
-            "Video on"
-        } else {
-            "Video off"
-        });
-        ui.label(if view.sprites_disabled {
-            "Sprites disabled"
-        } else {
-            "Sprites enabled"
-        });
-        ui.label(if view.fix_disabled {
-            "Fix disabled"
-        } else {
-            "Fix enabled"
-        });
-        ui.label(format!("Animation counter {}", view.animation));
-        ui.label(format!("Animation divider {}", view.animation_divider));
-        ui.label(format!("Animation speed {}", view.animation_speed));
-        ui.label(if view.substitution_disabled {
-            "Auto-animation off"
-        } else {
-            "Auto-animation on"
-        });
-        ui.label(format!("Raster read ${:04X}", view.mode_read));
+        egui::Grid::new("lspc-raster-facts")
+            .num_columns(2)
+            .spacing(egui::vec2(24., 2.))
+            .show(ui, |ui| {
+                raster_fact(ui, "Beam line", &view.beam_line.to_string());
+                raster_fact(ui, "Beam dot", &view.beam_dot.to_string());
+                raster_fact(ui, "Horizontal sync", on_off(view.hsync));
+                raster_fact(ui, "Vertical sync", on_off(view.vsync));
+                raster_fact(ui, "Vertical blank", on_off(view.vblank));
+                raster_fact(ui, "Video", on_off(view.video_enabled));
+                raster_fact(
+                    ui,
+                    "Sprites",
+                    if view.sprites_disabled {
+                        "disabled"
+                    } else {
+                        "enabled"
+                    },
+                );
+                raster_fact(
+                    ui,
+                    "Fix",
+                    if view.fix_disabled {
+                        "disabled"
+                    } else {
+                        "enabled"
+                    },
+                );
+                raster_fact(ui, "Animation counter", &view.animation.to_string());
+                raster_fact(ui, "Animation divider", &view.animation_divider.to_string());
+                raster_fact(ui, "Animation speed", &view.animation_speed.to_string());
+                raster_fact(
+                    ui,
+                    "Auto-animation",
+                    if view.substitution_disabled {
+                        "off"
+                    } else {
+                        "on"
+                    },
+                );
+                raster_fact(ui, "Raster read", &format!("${:04X}", view.mode_read));
+            });
         ui.weak(
             "The strip is one line of 384 dots. The mark is the beam. Active dots sit in the brighter band.",
         );
@@ -422,10 +453,6 @@ fn raster_image(view: &LspcView) -> ColorImage {
         image.pixels[y * RASTER_DOTS + dot] = mark;
     }
     image
-}
-
-fn flag(name: &str, on: bool) -> String {
-    format!("{name} {}", if on { "on" } else { "off" })
 }
 
 fn fix_source(view: &LspcView) -> String {
@@ -521,25 +548,53 @@ fn bank_color(bank: u8, palette: u8) -> Color32 {
     )
 }
 
+/// One pen of palettes 0–15. Wide enough that a row of 16 reads as swatches.
+const PALETTE_CELL: usize = 16;
+
 fn palette_image(palette: &[u8], bank: bool, shadow: bool) -> ColorImage {
-    let mut image = ColorImage::filled([16 * 8, 16 * 8], Color32::from_rgb(16, 16, 20));
+    let side = 16 * PALETTE_CELL;
+    let mut image = ColorImage::filled([side, side], Color32::from_rgb(16, 16, 20));
     for palette_index in 0..16 {
         for pen in 0..16 {
             let word = decode::palette_word(palette, bank, palette_index * 16 + pen);
             let [red, green, blue] = decode::present(word, shadow);
+            let x = pen * PALETTE_CELL;
+            let y = palette_index * PALETTE_CELL;
             fill_cell(
                 &mut image,
-                pen * 8,
-                palette_index * 8,
-                8,
+                x,
+                y,
+                PALETTE_CELL,
                 Color32::from_rgb(red, green, blue),
             );
             if decode::dark(word) {
-                image.pixels[(palette_index * 8) * (16 * 8) + pen * 8] = Color32::WHITE;
+                image.pixels[y * side + x] = Color32::WHITE;
             }
         }
     }
     image
+}
+
+/// Key and value on one row. The value's accessible name is the sentence the
+/// gallery already looks up, such as "Beam line 40".
+fn raster_fact(ui: &mut Ui, key: &str, value: &str) {
+    ui.label(key);
+    let shown = ui.label(value);
+    let sentence = format!("{key} {value}");
+    ui.ctx()
+        .accesskit_node_builder(shown.id, |node| node.set_label(sentence));
+    ui.end_row();
+}
+
+fn on_off(on: bool) -> &'static str {
+    if on { "on" } else { "off" }
+}
+
+fn keep_save(slot: &std::cell::RefCell<Option<Save>>, next: Option<Save>) {
+    let mut slot = slot.borrow_mut();
+    if slot.is_none() {
+        *slot = next;
+    }
 }
 
 const PENS: [[u8; 3]; 16] = [
