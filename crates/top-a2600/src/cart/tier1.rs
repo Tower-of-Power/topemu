@@ -91,7 +91,7 @@ impl Latches {
         }
     }
 
-    pub(in crate::a2600) fn valid(self, scheme: Scheme, geometry: Geometry) -> bool {
+    pub fn valid(self, scheme: Scheme, geometry: Geometry) -> bool {
         let Geometry { banks, ram_banks } = geometry;
         let games = scheme.multicart_games().unwrap_or(1);
         if !self.dpc.valid(scheme == Scheme::Dpc) {
@@ -184,14 +184,14 @@ pub struct Mapper {
     cv_ram_image: Option<Box<[u8]>>,
     ram_banks: u16,
     /// FA2's guest flash.
-    pub(in crate::a2600) flash: Option<MemBlock>,
+    pub flash: Option<MemBlock>,
     /// Multicart slice currently copied into `rom`.
     mounted: u8,
-    pub(in crate::a2600) latches: Latches,
+    pub latches: Latches,
     /// DPC and Supercharger: time and tick rate of the bus cycle in progress.
     /// Refreshed before every cycle, so it is not state.
     bus_time: (u64, u64),
-    pub(in crate::a2600) ram: Option<MemBlock>,
+    pub ram: Option<MemBlock>,
     hotspots: Option<VecDeque<Hotspot>>,
     /// Supercharger: the cassette. `rom` holds the BIOS.
     tape: Option<Tape>,
@@ -355,7 +355,7 @@ impl Mapper {
 
     /// Power cycle. A multicart advances its slice index once, modulo the
     /// number of games, before the new slice boots (cartridge spec §9).
-    pub(in crate::a2600) fn power_cycle(&mut self, power: PowerOn) {
+    pub fn power_cycle(&mut self, power: PowerOn) {
         if let Some(games) = self.outer.multicart_games() {
             self.boot_latches.game = (self.latches.game + 1) % games;
         }
@@ -385,7 +385,7 @@ impl Mapper {
         }
     }
 
-    pub(in crate::a2600) fn bank_count(&self) -> u16 {
+    pub fn bank_count(&self) -> u16 {
         if let Some(board) = self.arm {
             return board.family.banks();
         }
@@ -405,7 +405,7 @@ impl Mapper {
     }
 
     /// Number of selectable RAM banks for the RAM-banked 3E family.
-    pub(in crate::a2600) const fn ram_bank_count(&self) -> u16 {
+    pub const fn ram_bank_count(&self) -> u16 {
         self.ram_banks
     }
 
@@ -435,7 +435,7 @@ impl Mapper {
 
     /// Write cartridge RAM bytes for a debugger. False, changing nothing, when the
     /// cartridge has no RAM or the range lies outside it.
-    pub(in crate::a2600) fn debug_write_ram(&mut self, offset: usize, bytes: &[u8]) -> bool {
+    pub fn debug_write_ram(&mut self, offset: usize, bytes: &[u8]) -> bool {
         self.ram
             .as_mut()
             .is_some_and(|ram| ram.write(offset, bytes))
@@ -447,7 +447,7 @@ impl Mapper {
         }
     }
 
-    pub(in crate::a2600) fn restore(&mut self, latches: &Latches) {
+    pub fn restore(&mut self, latches: &Latches) {
         if latches.game != self.mounted {
             self.mount(latches.game);
         }
@@ -593,7 +593,7 @@ impl Mapper {
     /// The storage a CPU access to the cartridge window reaches, with no side effect.
     /// The boards whose data is no plain image offset report nothing: the cassette, the
     /// DPC chip, the 4A50 and the ARM boards, and a flash status read.
-    pub(in crate::a2600) fn backing(&self, address: u16, write: bool) -> Option<CycleBacking> {
+    pub fn backing(&self, address: u16, write: bool) -> Option<CycleBacking> {
         if address & 0x1000 == 0
             || self.arm.is_some()
             || matches!(self.scheme, Scheme::Ar | Scheme::Dpc | Scheme::S4A50)
@@ -603,7 +603,7 @@ impl Mapper {
         }
         let ram = |offset: usize| {
             u32::try_from(offset).ok().map(|offset| CycleBacking {
-                space: super::super::BACKING_CART_RAM,
+                space: crate::BACKING_CART_RAM,
                 offset,
                 bank: 0,
             })
@@ -618,7 +618,7 @@ impl Mapper {
                 let banks = usize::from(self.bank_count()).max(1);
                 let bank = offset / (self.rom.len() / banks).max(1);
                 Some(CycleBacking {
-                    space: super::super::BACKING_ROM,
+                    space: crate::BACKING_ROM,
                     offset: u32::try_from(offset).ok()?,
                     bank: u16::try_from(bank).ok()?,
                 })
@@ -746,6 +746,9 @@ const fn ram_window(start: u16, end: u16, bank: u8) -> BankWindow {
     }
 }
 
+// No `#[inline]` hints on the bus path: release builds use fat LTO, which inlines across
+// the crate boundary on its own. Hints here moved the mapper helpers out of `read`/`data`
+// and cost 0.4% host instructions per field (measured on PR #1155).
 impl Cartridge for Mapper {
     fn address(&mut self, cycle: Proposal) {
         if self.scheme == Scheme::Ar {
