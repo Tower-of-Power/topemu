@@ -34,7 +34,7 @@ mod state;
 #[cfg(test)]
 mod tests;
 
-pub use top_cart::neogeo::Cartridge;
+pub use top_cart::neogeo::{Cartridge, FixBank};
 pub use top_neogeo::mvs::{Cabinet, Fit};
 pub use top_neogeo::profile::{Board, Firmware, FirmwareError};
 pub use top_neogeo::rtc::{Calendar, RtcPolicy, Upd4990a};
@@ -43,9 +43,11 @@ pub use top_neogeo::{
     slots, watchdog,
 };
 
-pub use debugger::{NeoGeoCpu, NeoGeoDebugMemory};
+pub use debugger::{NeoGeoCpu, NeoGeoDebugMemory, NeoGeoFixSource};
 pub use state::NeoGeoScalars;
-pub use top_lspc::{Beam, HEIGHT as VIDEO_HEIGHT, Pixel, Signal, Surface, WIDTH as VIDEO_WIDTH};
+pub use top_lspc::{
+    Beam, Fetch, HEIGHT as VIDEO_HEIGHT, Pixel, Signal, Surface, WIDTH as VIDEO_WIDTH,
+};
 pub use top_time::NeoGeoTimebase;
 
 use crate::{
@@ -773,6 +775,11 @@ impl System<NeoGeo> {
         fingerprint.update(cabinet_config.identity());
         for digest in firmware_digest.iter().chain(&region_digest) {
             fingerprint.update(digest);
+        }
+        // The recipe's fix bank type changes what the LSPC draws. A plain map
+        // adds nothing, so every identity written before the type existed holds.
+        if let Some(c) = cartridge.as_ref().filter(|c| c.fix_bank != FixBank::None) {
+            fingerprint.update([b'F', c.fix_bank as u8]);
         }
         let fingerprint = {
             let mut out = [0; 16];

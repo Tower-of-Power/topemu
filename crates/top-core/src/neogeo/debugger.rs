@@ -7,8 +7,8 @@
 //! port answers nothing rather than a value that would differ from the bus
 //! read, and the Z80 bank-select ports never move a bank.
 use super::{
-    NeoGeo, NeoGeoMachine, TABLE,
-    memory::{SOUND_RAM, WORK},
+    Fetch, FixBank, NeoGeo, NeoGeoMachine, TABLE,
+    memory::{self, SOUND_RAM, WORK},
 };
 use crate::{
     Composition, Execution, Inspect, Rewind, RuleMatch, RunOutcome, System,
@@ -43,6 +43,24 @@ pub enum NeoGeoDebugMemory {
     Bios,
     /// The 64 KiB MVS battery RAM (empty on the AES).
     Backup,
+    /// The LSPC's VRAM as big-endian words: the fix map at word `$7000`, the
+    /// bank marker words at `$7500` and the sprite control blocks from `$8000`.
+    Vram,
+    /// The cartridge C image: 128 bytes per sprite tile.
+    Sprites,
+    /// The cartridge S ROM: 32 bytes per fix tile, banked above 128 KiB.
+    CartridgeFix,
+    /// The board SFIX ROM, empty on the AES.
+    BoardFix,
+}
+
+/// Which fix source the system latch selects.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NeoGeoFixSource {
+    /// The cartridge S ROM. The AES always uses it.
+    Cartridge,
+    /// The board SFIX ROM.
+    Board,
 }
 
 impl System<NeoGeo> {
@@ -77,7 +95,66 @@ impl System<NeoGeo> {
             NeoGeoDebugMemory::Program => sys.config.cartridge.as_ref().map_or(&[], |c| &c.p),
             NeoGeoDebugMemory::Bios => sys.config.firmware.bios(),
             NeoGeoDebugMemory::Backup => sys.memory.backup.as_ref().map_or(&[], |ram| ram.bytes()),
+            NeoGeoDebugMemory::Vram => sys.memory.video.vram_bytes(),
+            NeoGeoDebugMemory::Sprites => sys.config.cartridge.as_ref().map_or(&[], |c| &c.c),
+            NeoGeoDebugMemory::CartridgeFix => sys.config.cartridge.as_ref().map_or(&[], |c| &c.s),
+            NeoGeoDebugMemory::BoardFix => sys.config.firmware.sfix().unwrap_or(&[]),
         }
+    }
+
+    /// The fix source in effect now, and the recipe's bank type that applies to
+    /// it ([`FixBank::None`] for the board SFIX).
+    #[must_use]
+    pub fn neogeo_debug_fix_source(&self) -> (NeoGeoFixSource, FixBank) {
+        let sys = &self.machine.sys;
+        let fetch = memory::fetch(&sys.config, &sys.controls);
+        let source = if sys
+            .controls
+            .regs
+            .latch
+            .cartridge_source(sys.config.board.has_system_pair())
+        {
+            NeoGeoFixSource::Cartridge
+        } else {
+            NeoGeoFixSource::Board
+        };
+        (source, fetch.banking)
+    }
+
+    /// The pens of one sprite tile through the same adapter the renderer uses:
+    /// `[row][column]` of the final 16 by 16 pixels, before any flip.
+    #[must_use]
+    pub fn neogeo_debug_sprite_tile(&self, tile: u32) -> [[u8; 16]; 16] {
+        let sys = &self.machine.sys;
+        let fetch = memory::fetch(&sys.config, &sys.controls);
+        core::array::from_fn(|row| {
+            core::array::from_fn(|col| fetch.sprite_pen(tile, row, col).to_le_bytes()[0] & 15)
+        })
+    }
+
+    /// The pens of one fix tile of one bank through the same adapter the
+    /// renderer uses: `[row][column]` of the 8 by 8 pixels.
+    #[must_use]
+    pub fn neogeo_debug_fix_tile(&self, tile: u16, bank: u8) -> [[u8; 8]; 8] {
+        let sys = &self.machine.sys;
+        let fetch = memory::fetch(&sys.config, &sys.controls);
+        core::array::from_fn(|row| {
+            core::array::from_fn(|col| fetch.fix_pen(tile, bank, row, col).to_le_bytes()[0] & 15)
+        })
+    }
+
+    /// The bank the renderer gives the fix map cell at `column` and `row` in the
+    /// VRAM as it stands now.
+    #[must_use]
+    pub fn neogeo_debug_fix_bank(&self, column: usize, row: usize) -> u8 {
+        let sys = &self.machine.sys;
+        let fetch = memory::fetch(&sys.config, &sys.controls);
+        let vram = sys.memory.video.vram_bytes();
+        let word = |index: usize| {
+            vram.get(index * 2..index * 2 + 2)
+                .map_or(0xffff, |pair| u16::from_be_bytes([pair[0], pair[1]]))
+        };
+        fetch.fix_bank(&word, column, row)
     }
 
     #[must_use]

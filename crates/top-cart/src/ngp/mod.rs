@@ -396,9 +396,24 @@ pub enum HeaderError {
 /// # Errors
 /// Returns the first structural defect or an unmapped entry point.
 pub fn classify(bytes: &[u8], explicit: bool, second_chip: bool) -> Result<Header, HeaderError> {
-    if !(64..=0x40_0000).contains(&bytes.len()) {
+    classify_prefix(bytes, bytes.len() as u64, explicit, second_chip)
+}
+
+/// As [`classify`] for a prefix of an image whose whole length is `len`, so a
+/// library scan reads the header without the whole file. The entry point is
+/// checked against `len`, not against the prefix.
+/// # Errors
+/// Returns the first structural defect or an unmapped entry point.
+pub fn classify_prefix(
+    head: &[u8],
+    len: u64,
+    explicit: bool,
+    second_chip: bool,
+) -> Result<Header, HeaderError> {
+    if !(64..=0x40_0000).contains(&len) || head.len() < 64 {
         return Err(HeaderError::Length);
     }
+    let bytes = head;
     let licensed = matches!(
         &bytes[..28],
         b"COPYRIGHT BY SNK CORPORATION" | b" LICENSED BY SNK CORPORATION"
@@ -415,7 +430,7 @@ pub fn classify(bytes: &[u8], explicit: bool, second_chip: bool) -> Result<Heade
         0x80_0000..=0x9f_ffff if second_chip => entry - 0x60_0000,
         _ => return Err(HeaderError::Entry),
     };
-    if offset as usize >= bytes.len() {
+    if u64::from(offset) >= len {
         return Err(HeaderError::Entry);
     }
     let mut title = [0; 12];

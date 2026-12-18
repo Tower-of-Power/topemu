@@ -94,6 +94,20 @@
 //! `top-core`'s NGCD telemetry module header for the list). No cartridge type is
 //! named here.
 //!
+//! # Line × dot events (T-NEO-DBG4)
+//!
+//! Opt-in ([`NeoDebugger::set_events_tracking`]). The viewer reads the same observer
+//! channel as the bus panel: the board's [`NeoBusEvent`] facts, of which
+//! [`NeoBusEvent::feeds_events`] picks the ones it shows. [`super::neo_events`] places
+//! each on the beam of the board's grid. Either panel can be on alone, and the
+//! observer keeps only what an enabled panel folds. Collection is read-only, as for the
+//! bus panel, and the facts rewind with the observer.
+//!
+//! **Cartridge extension point.** `System<NeoGeo>` plugs in with [`NeoBoard::EVENTS`], its
+//! raster grid and name, and by emitting the same facts (`LspcWrite`, `PaletteWrite`,
+//! `YmWrite`, and the interrupt and mailbox facts of the bus panel). A board that leaves
+//! it at `None` answers `Unsupported` and shows no panel.
+//!
 //! # 68000 map and the GDB stub (T-NEO-GDB)
 //!
 //! [`NeoBoard::MAIN_MAP`] lists the windows of the 68000 map where a peek answers
@@ -135,9 +149,9 @@ use top_host_api::{
     DebugError, DebugStop, FreezeEntry, LastWriter, ListingLine, Location, MAX_MEMORY_SEARCH_BYTES,
     MAX_MEMORY_SEARCH_PAGE, MemorySearchPage, MemorySearchRefinement, MemorySearchRequest,
     MemorySearchRevision, MemorySearchRow, MemorySearchSummary, MutationChange, MutationOrigin,
-    NeoBusProfile, NeoBusView, Register, RegisterPoke, Rule, RuleAction, RuleId, RuleSelector,
-    SourceId, StepUnit, StopDetail, StopReason, Time, TranscriptEntry, TranscriptView,
-    WriterOrigin,
+    NeoBusProfile, NeoBusView, NeoEventsProfile, NeoEventsView, Register, RegisterPoke, Rule,
+    RuleAction, RuleId, RuleSelector, SourceId, StepUnit, StopDetail, StopReason, Time,
+    TranscriptEntry, TranscriptView, WriterOrigin,
 };
 use top_probe::listing::{self, Cpu};
 use top_probe::{Mux, stack::Goal};
@@ -150,6 +164,7 @@ use super::{
         register_id, register_name,
     },
     neo_bus::NeoBusLog,
+    neo_events::NeoEventsLog,
     z80_registers,
 };
 
@@ -297,6 +312,10 @@ pub trait NeoBoard {
     /// What the "Bus / IRQ" panel needs to know of this board: its name, its
     /// watchdog period and which waits it can have.
     const BUS: NeoBusProfile;
+    /// What the line × dot event viewer needs to know of this board: its name and its
+    /// raster grid. `None` (the default) is a board without the viewer.
+    const EVENTS: Option<NeoEventsProfile> = None;
+
     /// The windows of the 68000 map where a peek answers storage, in ascending
     /// address order without overlap (see [`NeoMapRegion`]). The cartridge
     /// board fills this in with its program ROM, banked windows, work RAM and
@@ -412,6 +431,8 @@ pub(crate) struct NeoObserver {
     track: bool,
     /// Whether the bus telemetry is on, and the facts of this pass.
     bus_on: bool,
+    /// Whether the event viewer is on. Either panel keeps the pass's facts.
+    events_on: bool,
     bus_events: Vec<NeoBusEvent>,
 }
 
@@ -462,11 +483,11 @@ impl Observer for NeoObserver {
     }
 
     fn wants_neo_bus(&self) -> bool {
-        self.bus_on
+        self.bus_on || self.events_on
     }
 
     fn neo_bus(&mut self, event: NeoBusEvent) {
-        if self.bus_on {
+        if (self.bus_on && event.feeds_bus()) || (self.events_on && event.feeds_events()) {
             self.bus_events.push(event);
         }
     }
@@ -679,6 +700,8 @@ pub(crate) struct NeoDebugger {
     search: Option<Box<Search>>,
     bus: Option<NeoBusLog>,
     bus_epoch: u64,
+    events: Option<NeoEventsLog>,
+    events_epoch: u64,
 }
 
 impl Default for NeoDebugger {
@@ -695,6 +718,8 @@ impl Default for NeoDebugger {
             search: None,
             bus: None,
             bus_epoch: 0,
+            events: None,
+            events_epoch: 0,
         }
     }
 }
@@ -721,6 +746,7 @@ impl NeoDebugger {
                 .any(|rule| !matches!(rule.selector, RuleSelector::Field { .. }))
             || self.exec.obs.track
             || self.bus.is_some()
+            || self.events.is_some()
     }
 
     /// Whether a step is still armed after a stop.
@@ -798,6 +824,10 @@ impl NeoDebugger {
             self.bus_epoch = self.bus_epoch.wrapping_add(1);
             log.discontinuity(self.bus_epoch);
         }
+        if let Some(log) = &mut self.events {
+            self.events_epoch = self.events_epoch.wrapping_add(1);
+            log.discontinuity(self.events_epoch);
+        }
     }
 
     /// Drop every rule and step, for an integrity claim.
@@ -811,6 +841,7 @@ impl NeoDebugger {
         self.exec.obs.track = false;
         self.writers = None;
         self.set_bus_off();
+        self.set_events_off();
     }
 
     fn allocate(&mut self) -> Result<RuleId, DebugError> {
@@ -944,6 +975,9 @@ impl NeoDebugger {
             if let Some(log) = &mut self.bus {
                 log.gap();
             }
+            if let Some(log) = &mut self.events {
+                log.gap();
+            }
         }
         if let Some(writers) = &mut self.writers
             && (gap || writers.from.is_none())
@@ -1062,6 +1096,9 @@ impl NeoDebugger {
         }
         self.observed_until = Some(cut);
         if let Some(log) = &mut self.bus {
+            log.fold(&facts, cut.edge);
+        }
+        if let Some(log) = &mut self.events {
             log.fold(&facts, cut.edge);
         }
         let Some(writers) = &mut self.writers else {
@@ -1246,7 +1283,9 @@ impl NeoDebugger {
             self.bus_epoch = self.bus_epoch.wrapping_add(1);
         }
         self.exec.obs.bus_on = false;
-        self.exec.obs.bus_events.clear();
+        if !self.exec.obs.events_on {
+            self.exec.obs.bus_events.clear();
+        }
     }
 
     pub(crate) fn bus_view(&self, cut: Time) -> Result<NeoBusView, DebugError> {
@@ -1263,6 +1302,66 @@ impl NeoDebugger {
         let log = self.bus.as_mut().ok_or(DebugError::Unavailable)?;
         self.bus_epoch = self.bus_epoch.wrapping_add(1);
         log.clear(self.bus_epoch);
+        Ok(())
+    }
+
+    // ----- line × dot events -----
+
+    pub(crate) const fn events_tracking(&self) -> bool {
+        self.events.is_some()
+    }
+
+    /// Turn the event capture on or off. Turning it on starts an empty epoch; the run
+    /// that follows anchors it.
+    ///
+    /// # Errors
+    /// `Unsupported` when the board has no event viewer ([`NeoBoard::EVENTS`]).
+    pub(crate) fn set_events_tracking<B: NeoBoard>(
+        &mut self,
+        enabled: bool,
+        cut: Time,
+    ) -> Result<(), DebugError> {
+        if enabled == self.events.is_some() {
+            return Ok(());
+        }
+        if !enabled {
+            self.set_events_off();
+            return Ok(());
+        }
+        let profile = B::EVENTS.ok_or(DebugError::Unsupported)?;
+        self.events_epoch = self.events_epoch.wrapping_add(1);
+        let mut log = NeoEventsLog::new(profile, B::bus_time, self.events_epoch);
+        if self.observed_until == Some(cut) {
+            // The run that ended here was observed: continuity holds from this cut.
+            log.gap();
+        }
+        self.events = Some(log);
+        self.exec.obs.events_on = true;
+        if !self.exec.obs.bus_on {
+            self.exec.obs.bus_events.clear();
+        }
+        Ok(())
+    }
+
+    fn set_events_off(&mut self) {
+        if self.events.take().is_some() {
+            self.events_epoch = self.events_epoch.wrapping_add(1);
+        }
+        self.exec.obs.events_on = false;
+        if !self.exec.obs.bus_on {
+            self.exec.obs.bus_events.clear();
+        }
+    }
+
+    pub(crate) fn events_view(&self) -> Result<NeoEventsView, DebugError> {
+        let log = self.events.as_ref().ok_or(DebugError::Unavailable)?;
+        Ok(log.view())
+    }
+
+    pub(crate) fn clear_events(&mut self) -> Result<(), DebugError> {
+        let log = self.events.as_mut().ok_or(DebugError::Unavailable)?;
+        self.events_epoch = self.events_epoch.wrapping_add(1);
+        log.clear(self.events_epoch);
         Ok(())
     }
 
