@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Differential run against the `ARMv4T` Thumb of `top-arm` (a dev-dependency only): the same
+//! Differential run of `top-cortexm` against the `ARMv4T` Thumb of `top-arm`: the same
 //! 16-bit instruction, registers, flags and memory go through both cores and the results must
 //! agree. Only instructions whose semantics coincide on `ARMv4T` and `Armv6-M` are generated:
 //! no unaligned word or halfword accesses, no base register in an `LDM`/`STM` list, no

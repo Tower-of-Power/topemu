@@ -294,9 +294,11 @@
 //!   same operation, `ROR`/`LSL` carry against a bit-by-bit model, `REV*`/`SXT*` against shifts.
 //! - **Differential run against `top-arm`.** For the `T0` ALU, load/store, push/pop and
 //!   conditional-branch instructions whose semantics coincide with `ARMv4T` Thumb, drive the same
-//!   operands through both cores and compare results and flags. `top-arm` is a **dev-dependency
-//!   only** (the architecture lint ignores dev dependencies). Its `SingleStepTests` vectors
-//!   (`crates/top-arm/tests/vectors.rs`) may be adapted for the overlap.
+//!   operands through both cores and compare results and flags. ADR-0004
+//!   section 11 counts dev dependencies, so a chip crate may not depend on `top-arm` even for
+//!   tests: the run lives in `crates/top-vectors/tests/cortexm_vs_arm_thumb.rs`, the home of
+//!   the cross-chip tests, and `top-cortexm` itself depends on `top-state` only. Its
+//!   `SingleStepTests` vectors (`crates/top-arm/tests/vectors.rs`) may be adapted for the overlap.
 //! - **Timing tests.** Short sequences with the counts of the table above (a load pair, a
 //!   `PUSH` of 4 registers, a taken and a not-taken branch, an unaligned word load) in the `M4`
 //!   profile, and 1 per instruction in `Unit`. The expected values are derived from this

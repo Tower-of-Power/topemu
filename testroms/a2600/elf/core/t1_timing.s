@@ -10,7 +10,7 @@
     ldr r4, =0x20000400
     movs r0, #1
     ldr r1, [r4]
-    ldr r2, [r4, #4]
+    ldr r2, =0x20000400
     ldr r3, [r2]
     str r0, [r4, #8]
     ldr r1, [r4, #12]

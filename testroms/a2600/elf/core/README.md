@@ -35,4 +35,4 @@ side; nothing was copied from the core's output.
 The other tests of the crate (`crates/top-cortexm/tests`) check the pure helpers, stop and
 fault behaviour, branch offsets, the host-call hook, restartable `Blocked` at every access,
 savestate splits at every instruction boundary and a differential run against the `ARMv4T`
-Thumb of `top-arm` (a dev-dependency only).
+Thumb of `top-arm` (in `crates/top-vectors/tests/cortexm_vs_arm_thumb.rs`).
