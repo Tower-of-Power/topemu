@@ -674,9 +674,8 @@ fn report_system(system: System) -> (&'static str, &'static str) {
         System::MegaLd => ("LD", "sys:mld"),
         System::Atari2600 => ("2600", ""),
         System::NeoGeoCd => ("NGCD", "sys:ngcd"),
-        // The games repository publishes no Pocket labels yet (#343).
-        System::NeoGeoPocket => ("NGP", ""),
-        System::NeoGeoPocketColor => ("NGPC", ""),
+        System::NeoGeoPocket => ("NGP", "sys:ngp"),
+        System::NeoGeoPocketColor => ("NGPC", "sys:ngpc"),
         System::MegaCd => ("MCD", "sys:mcd"),
         System::X32Cd => ("32XCD", "sys:32xcd"),
         System::S32x => ("32X", "sys:32x"),
@@ -868,6 +867,15 @@ mod tests {
     #[test]
     fn sega_32x_cd_reports_use_the_disc_system_label() {
         assert_eq!(report_system(System::X32Cd), ("32XCD", "sys:32xcd"));
+    }
+
+    #[test]
+    fn pocket_reports_use_the_games_repository_labels() {
+        assert_eq!(report_system(System::NeoGeoPocket), ("NGP", "sys:ngp"));
+        assert_eq!(
+            report_system(System::NeoGeoPocketColor),
+            ("NGPC", "sys:ngpc")
+        );
     }
 
     #[test]
