@@ -208,8 +208,10 @@ pub struct NeoDma {
     pub destination: u32,
     /// The word count the guest wrote.
     pub programmed: u32,
-    /// The iterations the transfer ran (the programmed count, capped by the decoder's
-    /// byte count for a decoder-sourced mode). Zero when nothing was stored.
+    /// The iterations the transfer was charged for (the programmed count, capped by the
+    /// decoder's byte count for a decoder-sourced mode). A count that laps a small target
+    /// is charged in full, so this can exceed the stores that survive in it. Zero when
+    /// nothing was stored.
     pub words: u32,
     /// The tick the transfer was applied at.
     pub at: Time,
@@ -219,7 +221,7 @@ pub struct NeoDma {
     pub hold_ticks: u64,
     /// The wait charged to the 68000's parked cycle at the release. `Some(0)` when it posted
     /// no cycle during the hold. `None` while the hold is still open at the cut, and when a
-    /// gap lost the pairing.
+    /// gap or a board reset lost the pairing.
     pub parked_ticks: Option<u64>,
 }
 

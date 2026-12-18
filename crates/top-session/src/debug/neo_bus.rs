@@ -247,12 +247,16 @@ impl NeoBusLog {
         release: u64,
         at: u64,
     ) {
+        // A hold that ended before this start with no parked cycle reported charged nobody.
+        if self.live.dma_open.is_some_and(|(_, open)| open <= at) {
+            self.close_dma(0);
+        }
         let applied = outcome == NeoDmaOutcome::Applied;
         let (source_lba, source_last_lba) = match source {
             NeoDmaSource::Decoder { dac, .. } if applied && words != 0 => {
                 // One decoder word per iteration: the last byte read is `2 * words - 1` on.
-                let span = (u64::from(words) * 2 - 1) & 0xffff;
-                let last = dac.wrapping_add(u16::try_from(span).unwrap_or(0));
+                let [lo, hi, ..] = (u64::from(words) * 2 - 1).to_le_bytes();
+                let last = dac.wrapping_add(u16::from_le_bytes([lo, hi]));
                 (self.sector_at(dac), self.sector_at(last))
             }
             _ => (None, None),
@@ -1111,6 +1115,20 @@ mod tests {
         );
         assert_eq!(log.view().dma[0].source_lba, None);
         assert_eq!(log.view().totals.dma.sectors_buffered, 2);
+    }
+
+    #[test]
+    fn a_next_start_closes_the_previous_hold_that_parked_nothing() {
+        let mut log = log();
+        fold(
+            &mut log,
+            &[decoder_dma(0, 4, 500, 100), decoder_dma(0, 4, 900, 600)],
+        );
+        let view = log.view();
+        assert_eq!(view.dma[0].parked_ticks, Some(0));
+        // The second hold ended before the cut with no wait: closed at the fold's end.
+        assert_eq!(view.dma[1].parked_ticks, Some(0));
+        assert_eq!(view.totals.dma.contended, 0);
     }
 
     #[test]
