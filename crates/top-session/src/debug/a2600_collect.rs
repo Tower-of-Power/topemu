@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The instruction collectors of the Atari 2600 debugger: trace, Code/Data Logger and
-//! profiler (`docs/debug-workspace.md`).
+//! profiler (`docs/debug-atari-2600.md`).
 //!
 //! The one observer feeds them from three sources: the instruction start (`Insn`), the
 //! registers the board reports with it, and what each bus cycle was for and which storage

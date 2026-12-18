@@ -223,7 +223,7 @@ only.
 
 ## Atari 2600 conditions
 
-The Atari 2600 debugger accepts the same language for conditional rules on the
+The [Atari 2600 debugger](debug-atari-2600.md) accepts the same language for conditional rules on the
 6507. A rule triggers on an instruction address (`RuleTrigger::Pc`) and carries
 the same options: an optional condition, Stop or Mark, every N and Once. The
 console has no event schema, so an event trigger is unsupported. Names are
