@@ -1940,7 +1940,9 @@ fn explain(cmd: &Command, error: DebugError) -> String {
         (_, DebugError::IntegrityRequiresColdBoot) => {
             "Start the game again to enter integrity mode.".into()
         }
-        (_, DebugError::IntegrityOption(message)) => message.into(),
+        (_, DebugError::IntegrityOption(message) | DebugError::RefusedBecause(message)) => {
+            message.into()
+        }
         (_, DebugError::Unsupported) => "This session cannot do that.".into(),
     }
 }

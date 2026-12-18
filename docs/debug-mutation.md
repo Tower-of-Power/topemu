@@ -597,7 +597,8 @@ the poke, in execution order.
 
 ### 4.3 The TLCS-900/H (Neo Geo Pocket family)
 
-Status: design choices for F-NGP-DBG2 (#347). The code is
+Status: design choices for F-NGP-DBG2 (#347), extended by F-NGP-DBG2b (#1082) with the
+K2GE aperture (§4.3.2) and the cartridge flash (§4.3.3). The code is
 `crates/top-tlcs900/src/debug.rs` (register file, queue), `crates/top-core/src/ngp/mutation.rs`
 (admitted primitives) and `crates/top-session/src/debug/ngp/mutation.rs` (transcript, undo,
 freezes, search, last writer). Nothing here is hardware evidence. §§2, 5 and 6 apply
@@ -611,19 +612,22 @@ write barrier is `MemBlock::write` on the two RAM blocks.
 |---|---|---|---|
 | `WORK_RAM` (physical) | main work RAM, logical `$4000..=$6FFF` | 12 KiB | Yes, raw bytes |
 | `SHARED_RAM` (physical) | RAM shared with the sound Z80, logical `$7000..=$7FFF` | 4 KiB | Yes, raw bytes |
-| `TLCS900H_SPACE` (logical, 24-bit) | resolved side-effect-free to the two views above | 16 MiB | Yes, only bytes that resolve to a view |
+| `NGP_VIDEO` (physical, id 8) | the K2GE aperture as stored, logical `$8000..=$BFFF` | 16 KiB | Yes, bytes the chip would store (§4.3.2) |
+| `NGP_FLASH0`, `NGP_FLASH1` (physical, ids 2 and 3) | the cartridge flash array of each chip select, chip-relative | the fitted array | Yes, raw cells (§4.3.3) |
+| `TLCS900H_SPACE` (logical, 24-bit) | resolved side-effect-free to the views above | 16 MiB | Yes, only bytes that resolve to a view |
 
-A logical byte outside both views is refused (`Refused`), and one such byte refuses the
-whole range: the I/O page `$000000..=$0000FF`, the K2GE aperture `$008000..=$00BFFF`,
-the BIOS `$FF0000..`, and the cartridge window `$200000..`. Ports are never byte pokes
-(§3.2). **Debugger writes to cartridge flash are refused** in this cut. A flash write
-needs admission, integrity and undo rules that no cut has specified (the cartridge spec
-in `crates/top-cart/src/ngp/mod.rs` owns the chip model), so the debugger offers no way
-around the device protocol. Writing the K2GE aperture needs the chip's own access
-classification, so video RAM edits are a follow-up. A logical range that crosses
-`$6FFF`/`$7000` is one transaction of two changes. An address at or above `$1000000` is
-`InvalidTarget`, as is a range past a physical view, overlapping writes in one batch, or
-more than 4096 bytes.
+A logical byte outside the views is refused (`Refused`), and one such byte refuses the
+whole range: the I/O page `$000000..=$0000FF`, the BIOS `$FF0000..`, and a cartridge address
+that no fitted chip select answers. Ports are never byte pokes (§3.2). The K2GE aperture
+`$008000..=$00BFFF` and the cartridge window resolve to the video and flash storage of
+§§4.3.2 and 4.3.3. One logical range names one kind of storage, so a range that mixes RAM,
+video and flash is `Refused`, and a range that leaves its chip or wraps a repeated array is
+`Refused`. A logical range that crosses `$6FFF`/`$7000` is one transaction of two changes. An
+address at or above `$1000000` is `InvalidTarget`, as is a range past a physical view,
+overlapping writes in one batch, or more than 4096 bytes.
+
+A refusal that names a reason (`DebugError::RefusedBecause`) carries a short fixed sentence
+for the host to show. A plain `Refused` is a range the map has no storage for.
 
 **Registers.** The pokable names are those of the register projection: `PC`, `SR`, `F'`,
 `RFP`, the sixteen bank registers `XWA.n`, `XBC.n`, `XDE.n`, `XHL.n` (n = 0..=3) and
@@ -761,6 +765,105 @@ instruction-stop location of both CPUs, and bumps the core debug epoch once. A p
 `PC` writes the fetch pointer and the instruction address and nothing else (§4.2.1), so the
 next instruction starts at the new address. The profiler ends the stack context at that
 instruction (`ngp_profiler`, a start that did not follow the previous one).
+
+#### 4.3.2 The K2GE aperture (F-NGP-DBG2b, #1082)
+
+The video space `NGP_VIDEO` is the chip's 16 KiB aperture as it is stored, offset 0 at `$8000`.
+An edit is accepted exactly where the chip would accept the same byte write from the bus, and
+is refused with the chip's reason where it would not. The classification is the pure function
+`top_k2ge::access` of the crate header, and the stored value is what `Kge::debug_store` returns,
+so the debugger and the bus share one rule table (K2GE quirks 1, 5, 7 and 10).
+
+| Class | Offsets | Edit |
+|---|---|---|
+| Stored | sprite records, selectors and their repeat addresses (K2GE), tile maps, patterns, palette RAM (K2GE), shade LUTs, window, scroll, sprite offset, plane order, background, outside index, LED | Accepted. |
+| Scalar | `$8000` control, `$8006` terminal line, `$87E0` graphics reset | `RefusedBecause`: the write has pin and timing effects, not a stored byte. |
+| Read-only | `$8008`, `$8009`, `$8010`, `$87FE` | `RefusedBecause`: the chip loses the write. |
+| Reserved | the six pixel-zero shade slots | `RefusedBecause`: the chip loses the write. |
+| Privileged | `$87E2` MODE and `$87F0` gate (U-1340) | `RefusedBecause`: the chip takes them from a privileged bus beat only, and an edit has none. |
+| Absent | unmapped offsets, and every K2GE-only aperture on a K1GE | `RefusedBecause`. |
+
+**Stored value.** The chip normalises before it stores. The odd byte of a palette word keeps
+its low nibble, an LED control byte keeps bits 2:0 high, and a write to a sprite-selector
+repeat address (`$8C40..=$8CFF`) is stored at the selector its low six bits name. A change
+records the stored offset and the stored before and after images, so the transcript, undo and
+redo are exact.
+
+**Effect on the picture.** Latched registers (window, scroll, sprite offset, plane order,
+background control, outside index) and the sprite records take effect at the next line, as the
+chip samples them at line start (quirk 10). Palette words, shade LUTs, tile maps and patterns
+take effect for the columns not yet drawn: an edit first brings the line buffer up to the column
+the cut falls in, with the old contents, exactly as a bus write does, and then stores. A cut
+in the blanking interval changes the next line. An edit that changes no stored byte changes
+nothing, counts nothing, and does not move the raster state.
+
+**Atomicity and admission.** The whole batch is classified before any byte is stored, so one
+byte the chip would not take refuses the range. A range past the aperture or two writes that
+touch one byte is `InvalidTarget`. A provisional cut is `Unavailable`. No prefetch rule applies:
+a program does not run from the aperture, and a queued byte read from it is not patched.
+
+**Undo and redo.** The stored images go back byte for byte at the recorded offsets. A restore
+that the chip would store differently (a byte it normalises, or a repeat address) is
+`Unavailable`, and so is a head whose stored images are no longer the current ones. There are
+no freezes and no searches of the aperture (`Unsupported`): the guest rewrites it every frame.
+
+#### 4.3.3 Cartridge flash (F-NGP-DBG2b, #1082)
+
+A debugger flash edit is a **raw cell write into the array**. It is not a command on the flash
+bus: it never advances a command sequence, never sets or clears a lock, and is not subject to
+the program rule (a program can only clear bits, an edit can raise them). It is the debugger's
+patch of the cartridge, the one thing a Pocket's own device protocol cannot do.
+
+**Spaces.** `NGP_FLASH0` and `NGP_FLASH1` address the array of each chip select, chip-relative.
+The main CPU's map reaches the same cells through the chip selects as the guest programmed them
+(`System::ngp_flash_locate`), and a smaller array repeats through its 2 MiB window, so every
+repeat of a cell names the same cell. A byte on a select with no fitted chip is `Refused`.
+
+**Admission.** An edit is admitted only when all of these hold:
+
+1. The cut is canonical (not provisional).
+2. A chip is fitted at the select (`RefusedBecause`: no chip), and its profile is a supported
+   one (`RefusedBecause`: read-only). An unknown ID exposes its array read-only (cartridge spec
+   quirk 2), and the debugger does not widen that.
+3. The range lies inside the chip's array (`InvalidTarget` otherwise), one chip per write, no
+   two writes touching one byte.
+4. No timed program or erase owns the chip (`Unavailable`): its completion would write a cell
+   computed from the array as it stood, and an edit under it would be lost or doubled.
+5. No changed byte lies in a protected block (`RefusedBecause`). The debugger honours the
+   lock bits the guest or the BIOS set. This is a design choice, not hardware evidence: it
+   keeps a protected block the way the cartridge spec (quirk 4) describes it.
+6. The prefetch queue rule of §4.3 holds. A flash byte the CPU holds in its queue is patched in
+   place when the chip answers reads from its array, and an edit of a byte in the code
+   lookahead `pc..pc+4` with an instruction fetch in flight is `Unavailable`.
+
+A write that changes no byte is admitted and counts nothing. A refusal applies nothing.
+Command phase is not an admission condition: an edit leaves the command state untouched, so a
+program or erase sequence in progress continues over the edited array.
+
+**Integrity: the save file.** The durable flash save is a versioned diff of the array against
+the hash-identified base image (cartridge spec quirk 7, ADR-0019 D9), bound to the resolved
+geometry, and the console profile shares its commit generation (D7, D8). A debugger edit would
+otherwise become a replacement block in that diff, and a patched code byte would shadow the
+cartridge in every later boot. So:
+
+- The first admitted edit **freezes the durable images**: the machine keeps the console profile
+  and the flash save of that cut, and from then on `System::ngp_flash_save` and
+  `System::ngp_capture` answer with those, never with the edited array or with the guest's
+  later progress. The hold is session metadata: it is not part of any state, it survives a
+  state load and an undo, and it ends only with the machine.
+- The pair is held together, so the files the confirmed writer commits (`NgpSaves::confirm`,
+  the Power path included) are a profile and a flash save of one cut, as D8 requires. The
+  writer itself is unchanged, and an edit reaches no file by any other route.
+- The edit is part of the running machine, so savestates, movies and the viewers (dirty
+  blocks) see it. `ngp_flash_held` tells a host that this session's later saves are held.
+  This is the NGCD shared-card precedent (D7) applied to an edited private copy.
+
+**Undo and redo.** An edit is one transcript entry with the stored before and after images of
+each changed range, in the space of its chip (`NGP_FLASH0` or `NGP_FLASH1`). Undo and redo
+check that the stored images are still the array's, exactly, then re-run the admission above,
+so a chip that became busy or locked since refuses (`Unavailable` or a reason) and changes
+nothing. Undo does not release the hold. There are no freezes or searches of flash
+(`Unsupported`).
 
 ### 4.4 The 6507 (Atari 2600)
 
@@ -1255,7 +1358,18 @@ Implemented by `crates/top-core/src/ngp/tests/mutation.rs`,
   refusals (inside an instruction, a gated-off CPU, latches, wide values, mixed batches) apply
   nothing; a `PC` poke runs the new address; edits through the Z80's map land in the shared
   RAM, refuse a range that leaves it, and the Z80 runs the edited byte.
-- [ ] Not covered: GDB writes (no NGP GDB stub), video RAM edits, flash writes (refused).
+- [x] Video (§4.3.2, `crates/top-session/tests/ngp_video_flash_edits.rs` and
+  `crates/top-core/src/ngp/tests/edits.rs`): stored bytes through the physical and the logical
+  address with the chip's normalisation and alias, refusals that name the chip's class and
+  apply nothing, a mono chip without colour apertures, undo and redo of stored images, and an
+  edit inside a drawn line that keeps the columns already drawn and changes the rest.
+- [x] Flash (§4.3.3, same files and `crates/top-session/tests/ngp_flash_edit_saves.rs`): cell
+  edits through the chip space and the chip-select decode, repeat addressing, refusals (no
+  chip, range, lock, busy chip), undo and redo with the head rule, the dirty block shown by
+  the viewer, the durable images frozen at the first edit, and a reopened store that does not
+  hold the edit.
+- [ ] Not covered: GDB writes (no NGP GDB stub), a flash edit that patches a queued code byte
+  (the rule is shared with the RAM edits), freezes and searches of video and flash.
 
 ### 7.7 6507 (§4.4)
 

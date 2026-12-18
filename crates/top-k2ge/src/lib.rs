@@ -300,6 +300,12 @@
 //! - **Output.** A K1GE pixel is its three-bit shade. A K2GE pixel is the
 //!   12-bit RGB word, R in 3:0, G in 7:4, B in 11:8, in both display modes.
 //! - **Character over (U-1342).** `$8010` bit 7 stays clear.
+//! - **Debugger edits.** [`access`] classifies a byte write to an aperture offset as stored,
+//!   scalar (control, terminal line, graphics reset), read-only, a reserved shade slot,
+//!   privileged (MODE and its gate, U-1340) or absent, from the same rule table the bus
+//!   uses, and [`Kge::debug_store`] returns what the chip would store for a stored class.
+//!   The mutation facet refuses every other class with its name
+//!   (`docs/debug-mutation.md` §4.3.2).
 //!
 //! # Known unknowns
 //!
@@ -356,6 +362,6 @@ mod chip;
 mod render;
 
 pub use chip::{
-    APERTURE, CLOCK_TICKS, DRAW_CLOCKS, DRAW_TICKS, HEIGHT, Kge, Kind, LINE_CLOCKS, LINE_TICKS,
-    RasterView, WIDTH, Write, register_defaults, rgb8,
+    APERTURE, Access, CLOCK_TICKS, DRAW_CLOCKS, DRAW_TICKS, HEIGHT, Kge, Kind, LINE_CLOCKS,
+    LINE_TICKS, RasterView, WIDTH, Write, access, register_defaults, rgb8,
 };

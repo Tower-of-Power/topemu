@@ -451,11 +451,15 @@ pub struct TranscriptView {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DebugError {
-    InvalidCondition { offset: usize },
+    InvalidCondition {
+        offset: usize,
+    },
     Unsupported,
     UnknownRule,
     Unavailable,
     Refused,
+    /// A refusal that names why: the storage would not accept the write.
+    RefusedBecause(&'static str),
     IntegrityRequiresColdBoot,
     IntegrityOption(&'static str),
     InvalidTarget,
