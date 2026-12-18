@@ -7,7 +7,7 @@ use top_6502::{AccessKind, Direction, Proposal};
 use top_state::file::PowerOn;
 
 use super::{ArmExit, CYCLE_UNITS, Family, IDLE, MAX_DEBT, Mapper, NTSC_TICKS, Scheme, time_value};
-use crate::a2600::cart::{Bank, Cartridge, Geometry};
+use crate::cart::{Bank, Cartridge, Geometry};
 
 const PATH: [u8; 4] = [4, 0, 0, 0];
 
@@ -471,13 +471,13 @@ fn restored_arm_state_is_bounded() {
     assert!(!good.valid(Scheme::Cdf, geometry));
     assert!(!good.valid(Scheme::F8, geometry));
     for corrupt in [
-        |l: &mut crate::a2600::cart::Latches| l.arm.balance = MAX_DEBT + 1,
-        |l: &mut crate::a2600::cart::Latches| l.arm.phase = 9,
-        |l: &mut crate::a2600::cart::Latches| l.arm.resume = 0x2000,
-        |l: &mut crate::a2600::cart::Latches| l.arm.dpc.queued = 9,
-        |l: &mut crate::a2600::cart::Latches| l.arm.dpc.counter[3] = 0x1000,
-        |l: &mut crate::a2600::cart::Latches| l.arm.music.wave[0] = 0x80,
-        |l: &mut crate::a2600::cart::Latches| l.rom[0] = 6,
+        |l: &mut crate::cart::Latches| l.arm.balance = MAX_DEBT + 1,
+        |l: &mut crate::cart::Latches| l.arm.phase = 9,
+        |l: &mut crate::cart::Latches| l.arm.resume = 0x2000,
+        |l: &mut crate::cart::Latches| l.arm.dpc.queued = 9,
+        |l: &mut crate::cart::Latches| l.arm.dpc.counter[3] = 0x1000,
+        |l: &mut crate::cart::Latches| l.arm.music.wave[0] = 0x80,
+        |l: &mut crate::cart::Latches| l.rom[0] = 6,
     ] {
         let mut latches = good;
         corrupt(&mut latches);

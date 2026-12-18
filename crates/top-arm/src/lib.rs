@@ -42,7 +42,7 @@
 //! `armv3` for the 3DO ARM60 and SNES ST018 (issue #436) is a sibling module added by that
 //! plan. Nothing in `lpc2103`, `harmony` or `drivers` belongs to the shared core, and the
 //! shared core must never learn about cartridges. The cartridge-facing behaviour in
-//! `harmony` and `drivers` is implemented in `crates/top-core/src/a2600/cart/tier1/arm.rs`
+//! `harmony` and `drivers` is implemented in `crates/top-a2600/src/cart/tier1/arm.rs`
 //! (I-ARMCART #420). That module's header records the readings it took; these headers stay
 //! here as the research record and the contract the implementation follows.
 //!

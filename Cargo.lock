@@ -3034,6 +3034,10 @@ name = "top-a2600"
 version = "0.1.0"
 dependencies = [
  "sha2 0.10.9",
+ "top-6502",
+ "top-arm",
+ "top-bus",
+ "top-cart",
  "top-state",
 ]
 
