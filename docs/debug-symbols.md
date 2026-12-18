@@ -118,6 +118,6 @@ that starts there is one instruction.
   llvm-mos image is placed by its own linker script (a banked cartridge is several
   load segments, so the image offset of a byte needs the segment table), and no
   llvm-mos toolchain was available to write a fixture from our own source. A
-  program built with it can still use `ld65` or the TopEmu text map for names.
+  program built with it can still use the TopEmu text map for names.
 - No importer reads source text: a host loads it from the path the sidecar
   records.
