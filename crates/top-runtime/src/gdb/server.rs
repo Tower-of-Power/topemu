@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! A GDB Remote Serial Protocol server for one Mega Drive session.
+//! A GDB Remote Serial Protocol server for one Mega Drive or Neo Geo family session.
 //!
 //! The stub serves a single client over a loopback TCP listener. It can
 //! read and write registers and memory (subject to [`GdbConfig`] and
@@ -17,14 +17,15 @@ use std::{
 
 use top_host_api::{
     AccessKind, AccessPhase, AccessSpace, AudioSink, CoreSession, DebugError, Effect, EffectSink,
-    ExecutionPhase, FrameOutputs, PcmBatch, Probe, RegisterPoke, Rule, RuleAction, RuleId,
-    RuleSelector, RunControl, RunOutcome, StepUnit, StopDetail, StopReason, VideoOut,
+    ExecutionPhase, FrameOutputs, PcmBatch, RegisterPoke, Rule, RuleAction, RuleId, RuleSelector,
+    RunControl, RunOutcome, StepUnit, StopDetail, StopReason, VideoOut,
 };
 use top_session::{DebugSession, M68K, M68K_SPACE};
 
 use super::{
     m68k,
     protocol::{Connection, PacketEvent, PollInterrupt},
+    target::GdbTarget,
 };
 
 /// Default loopback address for the GDB stub when no address is specified.
@@ -117,7 +118,7 @@ impl GdbServer {
     ///
     /// # Errors
     /// Propagates accept and stream errors, including oversized packets.
-    pub fn serve(&self, session: &mut DebugSession) -> io::Result<()> {
+    pub fn serve<S: GdbTarget + CoreSession>(&self, session: &mut S) -> io::Result<()> {
         self.serve_with_config(session, GdbConfig::default())
     }
 
@@ -128,9 +129,9 @@ impl GdbServer {
     ///
     /// # Errors
     /// Propagates accept and stream errors, including oversized packets.
-    pub fn serve_with_config(
+    pub fn serve_with_config<S: GdbTarget + CoreSession>(
         &self,
-        session: &mut DebugSession,
+        session: &mut S,
         config: GdbConfig,
     ) -> io::Result<()> {
         let (stream, _) = self.listener.accept()?;
@@ -192,10 +193,10 @@ impl GdbServer {
     }
 }
 
-fn run_blocking(
+fn run_blocking<S: GdbTarget + CoreSession>(
     handler: &mut Handler,
     conn: &mut Connection<TcpStream>,
-    session: &mut DebugSession,
+    session: &mut S,
 ) -> io::Result<Option<String>> {
     let mut audio = NullAudio;
     let mut effects = NullEffects;
@@ -261,7 +262,7 @@ impl Handler {
         self.step_rule.is_some()
     }
 
-    pub(super) fn clear_all(&mut self, session: &mut DebugSession) {
+    pub(super) fn clear_all(&mut self, session: &mut dyn GdbTarget) {
         if let Some(id) = self.step_rule.take() {
             let _ = session.clear_rule(id);
         }
@@ -275,7 +276,7 @@ impl Handler {
         }
     }
 
-    fn cancel_step(&mut self, session: &mut DebugSession) {
+    fn cancel_step(&mut self, session: &mut dyn GdbTarget) {
         if let Some(id) = self.step_rule.take() {
             let _ = session.clear_rule(id);
         }
@@ -295,7 +296,7 @@ impl Handler {
     /// watchpoints, and any armed step rule live in `self` so both blocking
     /// [`GdbServer`] and non-blocking live desktop attach share identical
     /// protocol behaviour and cleanup.
-    pub(super) fn dispatch(&mut self, session: &mut DebugSession, payload: &[u8]) -> PacketAction {
+    pub(super) fn dispatch(&mut self, session: &mut dyn GdbTarget, payload: &[u8]) -> PacketAction {
         // Binary memory writes (`X`) carry arbitrary unescaped bytes
         // after `:`, so handle them before UTF-8 decoding.
         if let Some(rest) = payload.strip_prefix(b"X") {
@@ -319,7 +320,7 @@ impl Handler {
         if let Some(rest) = text.strip_prefix("vCont;") {
             return self.vcont_action(session, rest);
         }
-        if let Some(reply) = Self::query(&text) {
+        if let Some(reply) = Self::query(session, &text) {
             return PacketAction::Reply(reply);
         }
         if text.starts_with("Hg") || text.starts_with("Hc") {
@@ -397,16 +398,29 @@ impl Handler {
         }
     }
 
-    fn query(text: &str) -> Option<String> {
+    fn query(session: &dyn GdbTarget, text: &str) -> Option<String> {
         if text.starts_with("qSupported") {
-            return Some(
-                "PacketSize=4000;QStartNoAckMode+;qXfer:features:read+;\
+            let memory_map = if session.memory_map().is_empty() {
+                ""
+            } else {
+                "qXfer:memory-map:read+;"
+            };
+            return Some(format!(
+                "PacketSize=4000;QStartNoAckMode+;qXfer:features:read+;{memory_map}\
                  vContSupported+;swbreak+;hwbreak+"
-                    .replace(' ', ""),
-            );
+            ));
         }
         if text.starts_with("qXfer:features:read:") {
             return Some(m68k::features_read(text));
+        }
+        if text.starts_with("qXfer:memory-map:read:") {
+            // A target that does not describe its map is not offered one.
+            let regions = session.memory_map();
+            return Some(if regions.is_empty() {
+                String::new()
+            } else {
+                m68k::memory_map_read(text, &regions)
+            });
         }
         let reply = match text {
             "qAttached" => "1",
@@ -420,7 +434,7 @@ impl Handler {
         Some(reply.to_owned())
     }
 
-    fn vcont_action(&mut self, session: &mut DebugSession, rest: &str) -> PacketAction {
+    fn vcont_action(&mut self, session: &mut dyn GdbTarget, rest: &str) -> PacketAction {
         let action = rest.split(';').next().unwrap_or("");
         let action = action.split(':').next().unwrap_or("");
         match action.chars().next() {
@@ -431,7 +445,7 @@ impl Handler {
         }
     }
 
-    fn single_register(session: &DebugSession, rest: &str) -> String {
+    fn single_register(session: &dyn GdbTarget, rest: &str) -> String {
         let Ok(index) = u64::from_str_radix(rest.trim(), 16) else {
             return "E22".to_owned();
         };
@@ -449,7 +463,7 @@ impl Handler {
         }
     }
 
-    fn memory_read(session: &DebugSession, rest: &str) -> String {
+    fn memory_read(session: &dyn GdbTarget, rest: &str) -> String {
         let Some((addr_text, len_text)) = rest.trim().split_once(',') else {
             return "E22".to_owned();
         };
@@ -488,7 +502,7 @@ impl Handler {
         }
     }
 
-    fn write_single_register(&self, session: &mut DebugSession, rest: &str) -> String {
+    fn write_single_register(&self, session: &mut dyn GdbTarget, rest: &str) -> String {
         if !self.config.allow_writes {
             return "E30".to_owned();
         }
@@ -519,7 +533,7 @@ impl Handler {
         }
     }
 
-    fn write_all_registers(&self, session: &mut DebugSession, rest: &str) -> String {
+    fn write_all_registers(&self, session: &mut dyn GdbTarget, rest: &str) -> String {
         if !self.config.allow_writes {
             return "E30".to_owned();
         }
@@ -584,7 +598,7 @@ impl Handler {
         }
     }
 
-    fn memory_write_hex(&self, session: &mut DebugSession, rest: &str) -> String {
+    fn memory_write_hex(&self, session: &mut dyn GdbTarget, rest: &str) -> String {
         if !self.config.allow_writes {
             return "E30".to_owned();
         }
@@ -603,7 +617,7 @@ impl Handler {
         }
     }
 
-    fn memory_write_binary(&self, session: &mut DebugSession, rest: &[u8]) -> String {
+    fn memory_write_binary(&self, session: &mut dyn GdbTarget, rest: &[u8]) -> String {
         if !self.config.allow_writes {
             return "E30".to_owned();
         }
@@ -626,7 +640,7 @@ impl Handler {
         }
     }
 
-    fn breakpoint_or_watchpoint(&mut self, session: &mut DebugSession, text: &str) -> String {
+    fn breakpoint_or_watchpoint(&mut self, session: &mut dyn GdbTarget, text: &str) -> String {
         let insert = text.starts_with('Z');
         let Some(kind) = text.as_bytes().get(1).copied() else {
             return "E22".to_owned();
@@ -682,7 +696,7 @@ impl Handler {
 
     fn watchpoint(
         &mut self,
-        session: &mut DebugSession,
+        session: &mut dyn GdbTarget,
         insert: bool,
         wp_type: u8,
         rest: &str,
@@ -766,7 +780,7 @@ impl Handler {
 
     fn prepare_resume_at(
         &mut self,
-        session: &mut DebugSession,
+        session: &mut dyn GdbTarget,
         addr_text: &str,
         step: bool,
     ) -> PacketAction {
@@ -786,7 +800,7 @@ impl Handler {
         self.prepare_resume(session, step)
     }
 
-    fn prepare_resume(&mut self, session: &mut DebugSession, step: bool) -> PacketAction {
+    fn prepare_resume(&mut self, session: &mut dyn GdbTarget, step: bool) -> PacketAction {
         if step {
             match session.step(StepUnit::Instruction { master: M68K }) {
                 Ok(id) => self.step_rule = Some(id),
@@ -799,7 +813,7 @@ impl Handler {
 
     /// Consume a Ctrl-C interrupt while running, cancelling any armed step
     /// rule and formatting the `T02` reply.
-    pub(super) fn finish_interrupt(&mut self, session: &mut DebugSession) -> String {
+    pub(super) fn finish_interrupt(&mut self, session: &mut dyn GdbTarget) -> String {
         self.cancel_step(session);
         "T02thread:1;".to_owned()
     }
@@ -808,7 +822,7 @@ impl Handler {
     /// and formatting the exact RSP stop reply.
     pub(super) fn finish_stop(
         &mut self,
-        session: &mut DebugSession,
+        session: &mut dyn GdbTarget,
         reason: &StopReason,
     ) -> String {
         let was_step = self.step_rule.is_some();

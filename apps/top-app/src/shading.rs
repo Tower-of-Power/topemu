@@ -45,6 +45,7 @@ pub(crate) struct DesktopOptions {
     sms: VideoOptions,
     gg: VideoOptions,
     a2600: VideoOptions,
+    ngp: VideoOptions,
 }
 
 impl Default for DesktopOptions {
@@ -115,6 +116,7 @@ impl Default for DesktopOptions {
         let sms = eight_bit(top_session::SmsBoard::Sms2ExportNtsc);
         let gg = eight_bit(top_session::SmsBoard::GameGear3155378Ntsc);
         let a2600 = a2600_options(&schema[at]);
+        let ngp = ngp_options(&schema[at]);
         let mut mars = MdSettings::default();
         mars.add_s32x_hacks();
         let mut mars_schema = mars.schema().to_vec();
@@ -128,7 +130,7 @@ impl Default for DesktopOptions {
             categories: vec![crate::launch::ngcd::category()],
         };
         Self {
-            global: global_options(&md, &schema, at, &ngcd, &a2600),
+            global: global_options(&md, &schema, at, [&ngcd, &a2600, &ngp]),
             x32cd: x32cd_options(&schema[at]),
             md: MdDesktopOptions {
                 categories: md.categories().to_vec(),
@@ -144,6 +146,7 @@ impl Default for DesktopOptions {
             gg,
             ngcd,
             a2600,
+            ngp,
         }
     }
 }
@@ -159,6 +162,25 @@ fn a2600_options(shader: &OptionDef) -> VideoOptions {
         .rposition(|row| row.category.as_deref() == Some("a2600_display"))
         .map_or(rows.len(), |last| last + 1);
     rows.insert(at, shader);
+    VideoOptions { rows, categories }
+}
+
+/// The Pocket's rows of the settings window: the console, its clock and
+/// profile, run-ahead, and the picture's presentation. The console and the
+/// clock are read at boot; the rest apply at once.
+fn ngp_options(shader: &OptionDef) -> VideoOptions {
+    let (categories, mut rows) = top_session::ngp_option_schema();
+    let at = rows
+        .iter()
+        .position(|row| row.key == top_session::NGP_RUN_AHEAD_KEY)
+        .unwrap_or(rows.len());
+    rows.insert(at, crate::launch::ngp::factory_option());
+    let mut shader = shader.clone();
+    shader.category = Some("ngp".into());
+    "LCD presentation".clone_into(&mut shader.label);
+    "A preset drawn over the screen, never over the menus. It needs OpenGL; without it the picture is drawn plain. Ghosting and the LCD grid have their own options in a later release."
+        .clone_into(&mut shader.description);
+    rows.push(shader);
     VideoOptions { rows, categories }
 }
 
@@ -193,11 +215,12 @@ fn global_options(
     md: &MdSettings,
     schema: &[OptionDef],
     at: usize,
-    ngcd: &VideoOptions,
-    a2600: &VideoOptions,
+    [ngcd, a2600, ngp]: [&VideoOptions; 3],
 ) -> MdDesktopOptions {
     let mut schema = global_video_schema(schema, at);
     schema.extend(ngcd.rows.iter().cloned());
+    // The Pocket's presentation row is the one global shader row already.
+    schema.extend(ngp.rows.iter().filter(|row| row.key != SHADER_KEY).cloned());
     // The jacks live on the Controls page, which every layout shares.
     let console = |category: Option<&String>| category.is_none_or(|key| key != "input");
     schema.extend(
@@ -212,6 +235,7 @@ fn global_options(
         .iter()
         .cloned()
         .chain(ngcd.categories.iter().cloned())
+        .chain(ngp.categories.iter().cloned())
         .chain(
             a2600
                 .categories
@@ -281,6 +305,9 @@ impl DesktopOptions {
             Some(top_content::Family::GameGear) => &self.gg,
             Some(top_content::Family::S32x) => &self.mars,
             Some(top_content::Family::Atari2600) => &self.a2600,
+            Some(top_content::Family::NeoGeoPocket | top_content::Family::NeoGeoPocketColor) => {
+                &self.ngp
+            }
             None => &self.global,
             _ => &self.md,
         }
@@ -418,6 +445,80 @@ mod tests {
     use top_runtime::config::Config;
 
     #[test]
+    fn both_pocket_rows_share_one_settings_page_with_boot_and_live_rows() {
+        use top_content::Family;
+        let desktop = DesktopOptions::default();
+        for family in [Family::NeoGeoPocket, Family::NeoGeoPocketColor] {
+            let options = desktop.for_family(Some(family));
+            let row = |key: &str| {
+                options
+                    .schema()
+                    .iter()
+                    .find(|option| option.key == key)
+                    .unwrap_or_else(|| panic!("{key} is on the Pocket page"))
+            };
+            // The console and its clock are read at boot, as is the profile reset.
+            for key in [
+                top_session::NGP_MODEL_KEY,
+                top_session::NGP_RTC_KEY,
+                crate::launch::ngp::FACTORY_KEY,
+            ] {
+                assert!(row(key).takes_effect_on_load, "{key}");
+            }
+            // Run-ahead and the picture apply at once.
+            assert!(!row(top_session::NGP_RUN_AHEAD_KEY).takes_effect_on_load);
+            let picture = row(SHADER_KEY);
+            assert_eq!(picture.label, "LCD presentation");
+            assert_eq!(
+                picture.enhancement,
+                Some(EnhancementClass::FinalPresentation)
+            );
+            let model = row(top_session::NGP_MODEL_KEY);
+            assert_eq!(model.default, "auto");
+            assert_eq!(
+                model
+                    .values
+                    .iter()
+                    .map(|value| value.key.as_str())
+                    .collect::<Vec<_>>(),
+                ["auto", "ngpc", "ngp"]
+            );
+            assert_eq!(row(top_session::NGP_RTC_KEY).default, "host");
+            assert_eq!(row(crate::launch::ngp::FACTORY_KEY).default, "keep");
+            assert!(
+                options
+                    .categories()
+                    .iter()
+                    .any(|category| category.key == "ngp")
+            );
+        }
+        // The global page lists the same rows once, with the other systems'.
+        let global = desktop.for_family(None);
+        for key in [
+            top_session::NGP_MODEL_KEY,
+            top_session::NGP_RTC_KEY,
+            crate::launch::ngp::FACTORY_KEY,
+            top_session::NGP_RUN_AHEAD_KEY,
+        ] {
+            assert_eq!(
+                global.schema().iter().filter(|row| row.key == key).count(),
+                1,
+                "{key}"
+            );
+        }
+        // The Atari 2600's rows already carry a second shader row; the Pocket
+        // adds none.
+        assert_eq!(
+            global
+                .schema()
+                .iter()
+                .filter(|row| row.key == SHADER_KEY)
+                .count(),
+            2
+        );
+    }
+
+    #[test]
     fn the_video_page_lists_the_presets_with_a_per_game_choice() {
         let desktop = DesktopOptions::default();
         let options = desktop.for_family(None);
@@ -446,12 +547,22 @@ mod tests {
             .iter()
             .filter(|option| option.category.as_deref() != Some("input"))
             .count();
+        // The Pocket adds its console, clock, profile and run-ahead rows. Its
+        // presentation row is the shader row that is already there.
+        let pocket = desktop
+            .for_family(Some(top_content::Family::NeoGeoPocket))
+            .schema()
+            .iter()
+            .filter(|option| option.key != SHADER_KEY)
+            .count();
+        assert_eq!(pocket, 4);
         assert_eq!(
             options.schema().len(),
             top_session::MdSettings::default().schema().len()
                 + 6
                 + desktop.for_ngcd().schema().len()
                 + a2600
+                + pocket
         );
         assert!(
             options
