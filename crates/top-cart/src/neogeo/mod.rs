@@ -145,16 +145,17 @@ pub const REGIONS: usize = 6;
 ///
 /// It is a parameter the recipe hands to the LSPC fetch adapter, not a device:
 /// the cartridge chip that adds the bank bits is not modelled as state. It has
-/// a visible effect only when S is larger than 128 KiB.
+/// a visible effect only when S is larger than 128 KiB. The discriminants feed
+/// the configuration fingerprint, so they never change.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum FixBank {
     /// The plain map. Larger S data is not banked.
     #[default]
-    None,
+    None = 0,
     /// One bank per map row, from the marker words at VRAM `$7500` and `$7580`.
-    PerLine,
+    PerLine = 1,
     /// One bank per map cell, from the packed words at VRAM `$7500` to `$75DF`.
-    PerTile,
+    PerTile = 2,
 }
 
 /// The six normalized regions of one cartridge, in guest order (S-NG-CART
