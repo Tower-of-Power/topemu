@@ -50,7 +50,7 @@ fn field_image(lines: u16, wobble: Wobble) -> Box<[u8]> {
         // odd count.
         code.extend([0xe6, 0x80, 0xa5, 0x80, 0x29, 0x01, 0xf0, 0x02, 0x85, WSYNC]);
     }
-    code.extend([0x4c, 0x02, 0xf0]); // JMP back to the first VSYNC write
+    code.extend([0x4c, 0x02, 0xf0]); // JMP back to the LDA #2 that starts the next pulse
     image(&code)
 }
 
