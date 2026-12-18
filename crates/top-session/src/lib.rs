@@ -28,6 +28,7 @@ pub use top_probe::{
 mod board_choice;
 mod debug;
 mod palette;
+pub use debug::lspc::cartridge_lspc_view;
 pub use debug::neo::{
     NEO_M68K, NEO_M68K_SPACE, NEO_Z80, NEO_Z80_SPACE, NeoMapAccess, NeoMapRegion,
 };

@@ -8,6 +8,9 @@ OUT ?= $(HOME)/.cache/topemu/neogeo/fixtures
 PYTHON ?= python3
 CARGO ?= cargo
 RECIPE := synthetic-oracle1-v1
+# The ADPCM-B variant: same P, S, V-A and C, an M1 whose command 2 plays one
+# ADPCM-B block, and a V-B whose first block is a tone (I-NG-OPNB2, #879).
+RECIPE_B := synthetic-adpcmb-v1
 
 M68K := $(TOOLCHAIN)/bin/m68k-neogeo-elf-
 SDAS := $(TOOLCHAIN)/bin/z80-neogeo-ihx-sdasz80
@@ -16,13 +19,16 @@ PACK = $(CARGO) run -q -p top-content --example neogeo_pack --
 REGIONS := P S M1 VA VB C
 
 .DELETE_ON_ERROR:
-.PHONY: all check toolchain
-all: $(OUT)/synthetic.tpi
+.PHONY: all check check-b toolchain
+all: $(OUT)/synthetic.tpi $(OUT)/synthetic-adpcmb.tpi
 
 # The image and its manifest are the identity of the fixture. `check` fails
 # when a rebuild differs from the committed manifest.
-check: all
+check: all check-b
 	diff -u expected.manifest "$(OUT)/synthetic.manifest"
+
+check-b: $(OUT)/synthetic-adpcmb.tpi
+	diff -u expected-adpcmb.manifest "$(OUT)/synthetic-adpcmb.manifest"
 
 toolchain:
 	"$(BUILD_TOOLCHAIN)"
@@ -56,3 +62,22 @@ $(REGIONS:%=$(OUT)/regions/%.bin) &: $(OUT)/p.raw $(OUT)/m1.raw mkregions.py
 $(OUT)/synthetic.tpi: $(REGIONS:%=$(OUT)/regions/%.bin)
 	$(PACK) pack "$@" $(RECIPE) 0 $(foreach r,$(REGIONS),$(r)="$(OUT)/regions/$(r).bin")
 	$(PACK) manifest "$@" > "$(OUT)/synthetic.manifest"
+
+# The ADPCM-B variant. sound_b.s defines ADPCM_B and includes sound.s.
+$(OUT)/b/sound_b.rel: sound_b.s sound.s | toolchain $(OUT)
+	mkdir -p "$(OUT)/b"
+	cp sound.s sound_b.s "$(OUT)/b/"
+	cd "$(OUT)/b" && "$(SDAS)" -los sound_b.s
+
+$(OUT)/b/sound_b.ihx: $(OUT)/b/sound_b.rel
+	cd "$(OUT)/b" && "$(SDLD)" -i sound_b.ihx sound_b.rel
+
+$(OUT)/m1_b.raw: $(OUT)/b/sound_b.ihx
+	"$(M68K)objcopy" -I ihex -O binary "$<" "$@"
+
+$(REGIONS:%=$(OUT)/regions-b/%.bin) &: $(OUT)/p.raw $(OUT)/m1_b.raw mkregions.py
+	$(PYTHON) mkregions.py "$(OUT)/p.raw" "$(OUT)/m1_b.raw" "$(OUT)/regions-b" --adpcm-b
+
+$(OUT)/synthetic-adpcmb.tpi: $(REGIONS:%=$(OUT)/regions-b/%.bin)
+	$(PACK) pack "$@" $(RECIPE_B) 0 $(foreach r,$(REGIONS),$(r)="$(OUT)/regions-b/$(r).bin")
+	$(PACK) manifest "$@" > "$(OUT)/synthetic-adpcmb.manifest"
