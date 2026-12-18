@@ -2289,7 +2289,7 @@ mod edits {
     }
 }
 
-/// Trace, Code/Data Logger and profiler (`docs/debug-workspace.md`).
+/// Trace, Code/Data Logger and profiler (`docs/debug-atari-2600.md`).
 mod collectors {
     use super::*;
     use crate::debug::a2600::{RAM, ROM};

@@ -764,7 +764,8 @@ instruction (`ngp_profiler`, a start that did not follow the previous one).
 
 ### 4.4 The 6507 (Atari 2600)
 
-Status: design choices for M-A26 DBG-5 (#404). The code is `crates/top-6502/src/cpu.rs`
+Status: design choices for M-A26 DBG-5 (#404). For the user-facing steps see the
+[Atari 2600 debugger guide](debug-atari-2600.md#change-a-value). The code is `crates/top-6502/src/cpu.rs`
 (`Cpu::debug_poke`), `crates/top-core/src/a2600/mutation.rs` (admitted primitives) and
 `crates/top-session/src/debug/a2600_edit.rs` (transcript, undo, freezes, search, last
 writer). Nothing here is hardware evidence. §§2, 5 and 6 apply, with these differences:

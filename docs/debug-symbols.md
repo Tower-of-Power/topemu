@@ -31,6 +31,7 @@ with their full value.
 
 # Atari 2600 debugger symbols and source
 
+This page is part of the [Atari 2600 debugger guide](debug-atari-2600.md#names-and-source).
 The importers live in `top_probe::a2600` (`crates/top-probe/src/a2600/`). Its
 module header is the specification; this page lists what each file gives you.
 The sidecars are files the assembler already writes next to the image, so a
@@ -97,7 +98,7 @@ was fetched from.
 | Instruction trace | The name, qualified by the bank (`1:Bank1Entry+$2`), after each row. |
 | Profiler | The name of each function entry and of each hot address. |
 | Code and data coverage | The name at the first byte of each row of the ROM table, whose offsets are image offsets. |
-| Step source | See [Atari 2600 debugger](debug-workspace.md#atari-2600-debugger). |
+| Step source | See [Atari 2600 debugger](debug-atari-2600.md). |
 
 A routine the sidecars have no lines for, such as a kernel assembled without a listing,
 is not a line. A source step passes through it to the next line it knows, and a step
@@ -125,7 +126,7 @@ that starts there is one instruction.
 ## Exporting source
 
 The reverse direction, from the code and data logger's coverage to DASM source, is
-described in [Atari 2600 debugger](debug-workspace.md#atari-2600-debugger). The names
+described in [Atari 2600 debugger](debug-atari-2600.md). The names
 the sidecars gave label the export: only names that are plain identifiers and no
 mnemonic or directive are written, so a local label such as `.again` or a ca65 scope
 (`outer::name`) is left out. When a jump, branch, data operand or vector points at its
