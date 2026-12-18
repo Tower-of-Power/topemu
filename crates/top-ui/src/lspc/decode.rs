@@ -22,7 +22,7 @@ const FIRST_VISIBLE_LINE: usize = 24;
 pub struct Strip {
     pub index: u16,
     pub sticky: bool,
-    /// The chain head this strip inherits from. `None` when this strip is the head.
+    /// The chain head this strip inherits from. `None` for a chain head, and for a sticky strip with no predecessor.
     pub chain_from: Option<u16>,
     pub x: u16,
     pub y: u16,
@@ -97,9 +97,10 @@ pub fn line_counts(rows: &[Strip]) -> [u16; LSPC_VISIBLE_LINES] {
 
 #[must_use]
 pub fn describe_strip(strip: &Strip) -> String {
-    let chain = match strip.chain_from {
-        Some(from) if strip.sticky => format!("sticky from {from}"),
-        _ => "chain head".to_owned(),
+    let chain = match (strip.sticky, strip.chain_from) {
+        (true, Some(from)) => format!("sticky from {from}"),
+        (true, None) => "sticky (no head)".to_owned(),
+        (false, _) => "chain head".to_owned(),
     };
     format!(
         "Sprite {index} {chain}  X {x}  Y {y}  height {height}  H-shrink {h} ({width} px)  V-shrink {v}",
@@ -332,6 +333,7 @@ mod tests {
         let rows = strips(&vram);
         assert_eq!(rows[0].height, 0);
         assert_eq!(line_counts(&rows)[0], 0);
+        assert!(describe_strip(&rows[0]).contains("sticky (no head)"));
     }
 
     #[test]

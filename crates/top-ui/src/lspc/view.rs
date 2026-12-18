@@ -274,7 +274,6 @@ impl Viewer {
                 if (0..16).contains(&pen) && (0..16).contains(&palette) {
                     self.pen = pen as u8;
                     self.palette_index = palette as u8;
-                    self.page = Page::Palettes;
                 }
             }
             let menu = export_menu(&response, &format!("lspc-palette-{bank}"), &image);
