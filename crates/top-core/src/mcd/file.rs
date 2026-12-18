@@ -11,7 +11,10 @@ use top_time::{DomainId, DomainTimebase, Time, Timebase};
 impl FileMachine for CdMachine {
     fn validate_image(s: &CdScalars, config: &CdConfig, cut: Time) -> Result<(), StateError> {
         // Mega CD also admits live sub-CPU and drive cuts on the Sega grid.
-        if matches!(cut.domain, DomainId::Ngcd | DomainId::Ngp) {
+        if matches!(
+            cut.domain,
+            DomainId::Ngcd | DomainId::Ngp | DomainId::NgMvs | DomainId::NgAes
+        ) {
             return Err(StateError::InvalidScalar);
         }
         let t = DomainTimebase::with_drive(config.epoch, config.drive);
