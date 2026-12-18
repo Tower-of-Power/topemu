@@ -40,8 +40,12 @@ cross-model image is refused before the running game is replaced.
 
 - The link cable between two consoles is future work
   ([#310](https://github.com/Tower-of-Power/topemu/issues/310)).
-- The Pocket Color connection to a Dreamcast is future work
-  ([#311](https://github.com/Tower-of-Power/topemu/issues/311)).
+- The Pocket Color connection to a Dreamcast is future work.
+  The research note is
+  [ngp-dreamcast-link.md](../research/ngp-dreamcast-link.md)
+  ([#311](https://github.com/Tower-of-Power/topemu/issues/311));
+  the endpoint is
+  [#1194](https://github.com/Tower-of-Power/topemu/issues/1194).
 - The wireless adapter is future work
   ([#312](https://github.com/Tower-of-Power/topemu/issues/312)).
 - A high-level BIOS, for a player who has no dump, is future work
