@@ -3091,6 +3091,8 @@ pub(crate) mod tests {
         assert!(refusal.problem.summary.contains("Settings → BIOS"));
         // Auto is the colour console, so the way out is named.
         assert!(refusal.problem.summary.contains("set this game's console"));
+        // One sentence names the console once; the way out names the other.
+        assert_eq!(refusal.problem.summary.matches("Color").count(), 1);
 
         // Choosing the monochrome console asks for the other BIOS.
         config.options.insert("ngp.model".into(), "ngp".into());

@@ -85,7 +85,7 @@ pub(crate) fn factory_option() -> top_host_api::OptionDef {
     OptionDef {
         key: FACTORY_KEY.into(),
         label: "Console profile".into(),
-        description: "The console keeps its own clock and setup between games, apart from each cartridge's save. Restore factory profile starts the next boot from a virgin console and keeps every cartridge's save. It applies once, at the next start.".into(),
+        description: "The console keeps its own clock and setup between games, apart from each cartridge's save. Restore factory profile starts the next boot from a virgin console and keeps every cartridge's save. The choice is used once.".into(),
         category: Some("ngp".into()),
         values: vec![
             value("keep", "Keep the saved profile"),
@@ -219,7 +219,12 @@ fn bios_row(config: &Config, folder: &Path, role: Role) -> BiosRow {
             false,
         ),
         Some((path, Ok(Some(entry)))) => (
-            format!("{} · This is the {} BIOS", name(path), console(entry.role)),
+            format!(
+                "{} is the {} BIOS. Choose the {} one here.",
+                name(path),
+                console(entry.role),
+                console(role)
+            ),
             true,
         ),
         Some((path, Ok(None))) => (
@@ -250,13 +255,13 @@ fn bios_problem(diagnostic: &firmware::Diagnostic) -> Problem {
     let role = console(diagnostic.role);
     let summary = match &diagnostic.cause {
         Cause::Missing => {
-            let hint = if diagnostic.role == Role::Ngpc {
-                " Neo Geo Pocket Color runs every cartridge by default. With only the monochrome BIOS, set this game's console to Neo Geo Pocket in its settings."
+            let tail = if diagnostic.role == Role::Ngpc {
+                ", or, if you only have the monochrome BIOS, set this game's console to Neo Geo Pocket in its settings."
             } else {
-                ""
+                "."
             };
             format!(
-                "The {role} needs its BIOS, which was not found. Add the {role} BIOS in Settings → BIOS.{hint}"
+                "This game needs the {role} BIOS, which was not found. Add it in Settings → BIOS{tail}"
             )
         }
         Cause::WrongLength(len) => format!(

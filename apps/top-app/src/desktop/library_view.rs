@@ -36,6 +36,9 @@ fn system_label(disc: Option<ListedDisc>, game: &Listed, paired: bool) -> Option
         Some(ListedDisc::NeoGeoCd) => crate::launch::ngcd::NAME,
         _ if paired && game.family == Some(top_content::Family::S32x) => MODE1_BADGE,
         _ if game.pbc => top_content::PBC_LABEL,
+        // The full names do not fit the list's chip; the sidebar keeps them.
+        _ if game.family == Some(top_content::Family::NeoGeoPocket) => "Pocket",
+        _ if game.family == Some(top_content::Family::NeoGeoPocketColor) => "Pocket Color",
         _ => top_runtime::content::family_label(game.family?),
     };
     Some(label.into())

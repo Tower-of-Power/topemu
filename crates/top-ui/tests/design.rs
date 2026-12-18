@@ -2512,8 +2512,10 @@ fn the_pocket_rows_are_distinct_library_systems() {
     use top_ui::game_list::System;
     let mono = System::NeoGeoPocket.info();
     let colour = System::NeoGeoPocketColor.info();
-    assert_eq!(mono.short, "Neo Geo Pocket");
-    assert_eq!(colour.short, "Neo Geo Pocket Color");
+    // The chips are short enough not to clip; the sidebar keeps the full names.
+    assert_eq!(mono.short, "Pocket");
+    assert_eq!(colour.short, "Pocket Color");
+    assert_eq!(colour.label, "SNK - Neo Geo Pocket Color");
     assert_ne!(mono.key, colour.key);
     assert_ne!(mono.mark, colour.mark);
     for system in [System::NeoGeoPocket, System::NeoGeoPocketColor] {
@@ -2536,6 +2538,7 @@ fn the_pocket_rows_are_distinct_library_systems() {
                 ..Default::default()
             },
             sha1: None,
+            // What the desktop's list shows: the chip's short name.
             system: Some(system.info().short.into()),
             catalogue_system: system,
             region: None,
@@ -2978,7 +2981,7 @@ fn the_pocket_bios_settings_controls_and_refusal_screens() {
             row(
                 "ngp_bios",
                 "Neo Geo Pocket BIOS",
-                "bios.bin · This is the Neo Geo Pocket Color BIOS",
+                "bios.bin is the Neo Geo Pocket Color BIOS. Choose the Neo Geo Pocket one here.",
             ),
         ],
     };
@@ -2997,6 +3000,9 @@ fn the_pocket_bios_settings_controls_and_refusal_screens() {
             device: None,
             rows: vec![
                 action("Up", "Up", "Controller 1 D-pad up"),
+                action("Down", "Down", "Controller 1 D-pad down"),
+                action("Left", "Left", "Controller 1 D-pad left"),
+                action("Right", "Right", "Controller 1 D-pad right"),
                 action("B", "A", "Controller 1 South"),
                 action("A", "S", "Controller 1 East"),
                 action("Option", "Return", "Controller 1 Start"),
@@ -3047,6 +3053,20 @@ fn the_pocket_bios_settings_controls_and_refusal_screens() {
         };
         draw(&mut gallery, vec![]);
         let state = draw(&mut gallery, vec![]);
+        if open == 1 {
+            // Every direction and button of the Pocket is listed, so each can be remapped.
+            for action in ["Up", "Down", "Left", "Right", "B", "A", "Option"] {
+                let name = format!("{action} on pocket pad");
+                assert!(
+                    state
+                        .tree
+                        .nodes
+                        .iter()
+                        .any(|(_, node)| node.label() == Some(name.as_str())),
+                    "{name} is a row of the Pocket pad"
+                );
+            }
+        }
         if open == 0 {
             assert!(
                 state.tree.nodes.iter().any(|(_, node)| {
@@ -3061,9 +3081,9 @@ fn the_pocket_bios_settings_controls_and_refusal_screens() {
 
     // A refusal that explains the missing firmware and where to add it.
     let lines = vec![
-        "The Neo Geo Pocket Color needs its BIOS, which was not found. Add the Neo Geo Pocket \
-         Color BIOS in Settings \u{2192} BIOS. Neo Geo Pocket Color runs every cartridge by default. \
-         With only the monochrome BIOS, set this game's console to Neo Geo Pocket in its settings."
+        "This game needs the Neo Geo Pocket Color BIOS, which was not found. Add it in Settings \
+         \u{2192} BIOS, or, if you only have the monochrome BIOS, set this game's console to Neo \
+         Geo Pocket in its settings."
             .to_owned(),
     ];
     let message = Message {

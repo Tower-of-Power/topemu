@@ -1266,7 +1266,7 @@ pub fn ngp_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
     let mut model = def(
         NGP_MODEL_KEY,
         "Console",
-        "Auto runs every cartridge on the Pocket Color, with the compatibility palette for monochrome games. Applies at the next boot.",
+        "Auto runs every cartridge on the Pocket Color, with the compatibility palette for monochrome games.",
         &[
             ("auto", "Auto (Pocket Color)"),
             ("ngpc", "Neo Geo Pocket Color"),
@@ -1278,7 +1278,7 @@ pub fn ngp_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
     let mut rtc = def(
         NGP_RTC_KEY,
         "Clock",
-        "Host time seeds a new console from today's date and then keeps its own clock. Fixed time applies the same calendar at every boot. Applies at the next boot.",
+        "Host time seeds a new console from today's date and then keeps its own clock. Fixed time applies the same calendar at every boot.",
         &[("host", "Host time"), ("fixed", "Fixed time")],
         "host",
     );

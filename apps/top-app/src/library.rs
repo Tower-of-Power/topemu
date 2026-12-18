@@ -1193,6 +1193,24 @@ pub(crate) fn hotkey_rows(
 #[cfg(test)]
 pub(crate) mod tests {
     #[test]
+    fn the_pocket_pad_lists_every_direction_and_button_in_pad_order() {
+        let (_, title, rows) = binding_section(Layout::NeoGeoPocket, 0).expect("the Pocket pad");
+        assert_eq!(title, "Pocket pad");
+        let names: Vec<_> = rows.iter().map(|(_, name)| *name).collect();
+        assert_eq!(names, ["Up", "Down", "Left", "Right", "B", "A", "Option"]);
+        // One pad: no second port and no console section.
+        assert!(binding_section(Layout::NeoGeoPocket, 1).is_none());
+        // Every default binding drives one of these rows.
+        let defaults = Layout::NeoGeoPocket.defaults();
+        for (button, name) in rows {
+            assert!(
+                defaults.iter().any(|binding| binding.button == *button),
+                "{name} has a default binding"
+            );
+        }
+    }
+
+    #[test]
     fn numbered_disc_row_survives_a_broken_sibling_and_tracks_its_repair() {
         use crate::disc_target::tests::cue;
 

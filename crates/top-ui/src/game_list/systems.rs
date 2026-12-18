@@ -131,14 +131,14 @@ impl System {
             Self::NeoGeoPocket => info(
                 "snk.ngp",
                 "SNK - Neo Geo Pocket",
-                "Neo Geo Pocket",
+                "Pocket",
                 Color32::from_rgb(168, 190, 232),
                 "NGP",
             ),
             Self::NeoGeoPocketColor => info(
                 "snk.ngpc",
                 "SNK - Neo Geo Pocket Color",
-                "Neo Geo Pocket Color",
+                "Pocket Color",
                 Color32::from_rgb(232, 168, 196),
                 "NGPC",
             ),
