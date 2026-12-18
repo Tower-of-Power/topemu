@@ -35,7 +35,8 @@ pub use top_neogeo::{
 pub use debugger::{NeoGeoCpu, NeoGeoDebugMemory, NeoGeoFixSource};
 pub use state::NeoGeoScalars;
 pub use top_lspc::{
-    Beam, Fetch, HEIGHT as VIDEO_HEIGHT, Pixel, Signal, Surface, WIDTH as VIDEO_WIDTH,
+    Beam, Controls as LspcControls, Fetch, HEIGHT as VIDEO_HEIGHT, Pixel, Signal, Surface,
+    WIDTH as VIDEO_WIDTH,
 };
 pub use top_time::NeoGeoTimebase;
 

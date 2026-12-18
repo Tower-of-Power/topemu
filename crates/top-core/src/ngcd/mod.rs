@@ -53,7 +53,10 @@ pub use options::{
     speed_allowlist_row,
 };
 pub use state::NgcdScalars;
-pub use top_lspc::{Beam, HEIGHT as VIDEO_HEIGHT, Pixel, Signal, Surface, WIDTH as VIDEO_WIDTH};
+pub use top_lspc::{
+    Beam, Controls as LspcControls, HEIGHT as VIDEO_HEIGHT, Pixel, Signal, Surface,
+    WIDTH as VIDEO_WIDTH,
+};
 
 pub use top_time::NgcdTimebase;
 
