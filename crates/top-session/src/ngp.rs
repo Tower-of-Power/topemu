@@ -384,10 +384,50 @@ fn vid2(system: &System<Ngp>, scratch: &mut Vec<u8>) -> u64 {
     top_state::xxh64(VID2_SEED ^ u64::from(system.ngp_model() as u8), scratch)
 }
 
+/// The machine and the debugger that watches it. Method calls fall through to the machine,
+/// so the rest of the session keeps writing `self.system`.
+pub(crate) struct DebugMachine {
+    inner: crate::NgpDebugSession,
+}
+
+impl core::ops::Deref for DebugMachine {
+    type Target = System<Ngp>;
+
+    fn deref(&self) -> &System<Ngp> {
+        self.inner.system_ref()
+    }
+}
+
+impl core::ops::DerefMut for DebugMachine {
+    fn deref_mut(&mut self) -> &mut System<Ngp> {
+        self.inner.system_mut()
+    }
+}
+
+impl DebugMachine {
+    fn new(system: System<Ngp>) -> Self {
+        Self {
+            inner: crate::NgpDebugSession::new(system),
+        }
+    }
+
+    const fn cut(&self) -> Time {
+        self.inner.system_ref().cut()
+    }
+
+    fn debug(&mut self) -> &mut crate::NgpDebugSession {
+        &mut self.inner
+    }
+
+    fn debug_ref(&self) -> &crate::NgpDebugSession {
+        &self.inner
+    }
+}
+
 /// The Neo Geo Pocket session.
 #[allow(clippy::struct_excessive_bools)]
 pub struct NgpSession {
-    pub(crate) system: System<Ngp>,
+    pub(crate) system: DebugMachine,
     pub(crate) states: Box<state::States>,
     recovery: Box<Slot<Machine>>,
     prediction: Option<Box<Prediction>>,
@@ -536,8 +576,14 @@ impl NgpSession {
                 id: JOYPAD,
                 label: "Neo Geo Pocket pad".into(),
             }],
-            system,
+            system: DebugMachine::new(system),
         }
+    }
+
+    /// Install names from a `game.map` or `game.sym` sidecar. They label the debugger
+    /// and change nothing the machine does.
+    pub fn set_symbols(&mut self, symbols: top_probe::ngp::NgpSymbols) {
+        self.system.debug().set_symbols(symbols);
     }
 
     /// Attach a durable writer to a session built with [`Self::from_system`].
@@ -865,6 +911,7 @@ impl NgpSession {
         // follow its earlier events.
         self.movie = None;
         self.port_movie = None;
+        self.system.debug().note_timeline_changed();
     }
 
     /// Tell the writer how a restore relates to its timeline.
@@ -890,9 +937,25 @@ impl NgpSession {
             capture: &mut self.pcm,
             sink: ctl.audio.then_some(sink),
         };
-        let outcome =
-            self.system
-                .run_ngp_with_audio(&mut Play, target, &mut self.recovery, &mut audio);
+        // The debugger's run is the Play run when nothing is armed, and the stoppable
+        // run when a rule, a step or a logger is. Either way the retained pairs are published.
+        let run = self.system.debug().run_until_with_audio(target, &mut audio);
+        // A stop before the field ends leaves the picture and the field count alone.
+        // A stop on the field's own cut still closes the field, then reports the stop.
+        let mut at_field_end = None;
+        let outcome = match run {
+            crate::NgpRun::Reached(cut) => top_core::RunOutcome::Reached(cut),
+            crate::NgpRun::Stopped(reason) if reason.cut != target => {
+                return RunOutcome::Stopped(reason);
+            }
+            crate::NgpRun::Stopped(mut reason) => {
+                reason.field_finalized = true;
+                let cut = reason.cut;
+                at_field_end = Some(reason);
+                top_core::RunOutcome::Reached(cut)
+            }
+            crate::NgpRun::Failed(outcome) => outcome,
+        };
         if let Err(stop) = settle(&self.system, target, outcome) {
             return RunOutcome::Stopped(stop);
         }
@@ -920,7 +983,7 @@ impl NgpSession {
         if ctl.phase == ExecutionPhase::Retained {
             self.confirm_saves();
         }
-        RunOutcome::FrameDone
+        at_field_end.map_or(RunOutcome::FrameDone, RunOutcome::Stopped)
     }
 
     /// Run `depth` fields ahead on private storage, paint the last one and put
@@ -1046,7 +1109,8 @@ impl CoreSession for NgpSession {
     }
 
     fn probe(&mut self) -> Option<&mut dyn Probe> {
-        None
+        // An integrity claim refuses the debugger, as on Neo Geo CD.
+        self.claim.is_none().then_some(self.system.debug())
     }
 
     fn layers(&mut self) -> Option<&mut dyn LayerTap> {
@@ -1098,6 +1162,7 @@ impl CoreSession for NgpSession {
         let predicted = ctl.video
             && done
             && self.claim.is_none()
+            && !self.system.debug_ref().observing()
             && self.run_ahead.is_some_and(|depth| self.predict(depth));
         let this: &'frame Self = self;
         out.video = if !ctl.video || result != RunOutcome::FrameDone {

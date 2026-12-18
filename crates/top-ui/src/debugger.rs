@@ -531,6 +531,11 @@ impl Debugger {
         self.symbols = symbols::Browser::new(symbols);
     }
 
+    /// Labels from a Pocket program's `game.map` / `game.sym` sidecars.
+    pub fn set_ngp_symbols(&mut self, symbols: &top_probe::ngp::NgpSymbols) {
+        self.symbols = symbols::Browser::pocket(symbols);
+    }
+
     pub fn clear_symbols(&mut self) {
         self.symbols = symbols::Browser::default();
         self.symbol_diagnostics.clear();
@@ -846,8 +851,21 @@ impl Debugger {
             if navigation {
                 cmd = cmd.take().or(self.navigation_buttons(ui, master, pressed));
             }
-            if ui.add_enabled(stopped, Button::new("Step field")).clicked() {
+            if probe.steps_fields() && ui.add_enabled(stopped, Button::new("Step field")).clicked()
+            {
                 cmd = Some(Command::Step(StepUnit::Field));
+            }
+            if let Some(mut iterations) = probe.ngp_iterations()
+                && ui
+                    .checkbox(&mut iterations, "Each repeat")
+                    .on_hover_text(
+                        "Report every element of a block repeat. Off, a repeat is one instruction.",
+                    )
+                    .changed()
+            {
+                cmd = Some(Command::Workspace(
+                    top_host_api::WorkspaceCommand::NgpIterations(iterations),
+                ));
             }
             // A raster machine that has the program's source lines can step by them.
             if beam.is_some()

@@ -219,6 +219,11 @@ impl NgpDesktop {
         &self.session
     }
 
+    /// Labels from a sidecar. They change what the debugger shows, not the machine.
+    pub fn set_symbols(&mut self, symbols: top_session::ngp_symbols::NgpSymbols) {
+        self.session.set_symbols(symbols);
+    }
+
     /// Select a run-ahead depth, or `None` for none. A claim admits none.
     pub fn set_run_ahead(&mut self, depth: Option<std::num::NonZeroU8>) {
         self.session.set_run_ahead(depth);
