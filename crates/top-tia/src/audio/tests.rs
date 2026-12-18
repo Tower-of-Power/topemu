@@ -258,3 +258,36 @@ fn audio_ignores_every_other_register() {
     }
     assert_eq!(audio.channels, quiet.channels);
 }
+
+#[test]
+fn mean_cycle_table_matches_the_shift_logic() {
+    const PAIRS: usize = 1_000_000;
+    const WARM_UP: usize = 64;
+    for audc in 0..16u8 {
+        let mut channel = programmed(audc, 1);
+        // Skip the cold-start transient: a holding mode shifts its register toward
+        // its fixed level for a few shifts, and Q0 may toggle on the way there.
+        let sequence = bits(&mut channel, PAIRS + WARM_UP);
+        let sequence = &sequence[WARM_UP..];
+        let rises = sequence.windows(2).filter(|w| !w[0] && w[1]).count() as u64;
+        match mean_cycle(audc) {
+            None => assert!(
+                rises <= 1,
+                "AUDC {audc:X} holds a level but rose {rises} times"
+            ),
+            Some(cycle) => {
+                // One pair is one divider period, and AUDF=1 takes two of them
+                // per shift. Allow one percent for the recurrence boundary.
+                let expected = PAIRS as u64 * 128 / (u64::from(cycle) * 2);
+                assert!(
+                    rises.abs_diff(expected) * 100 <= expected,
+                    "AUDC {audc:X}: {rises} rises, expected about {expected}"
+                );
+            }
+        }
+    }
+    assert_eq!(mean_cycle(0), None);
+    assert_eq!(mean_cycle(11), None);
+    assert_eq!(mean_cycle(4), Some(256));
+    assert_eq!(DIVIDER_CLOCKS * 2, u32::from(PERIOD));
+}

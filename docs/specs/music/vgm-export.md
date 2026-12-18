@@ -4,6 +4,8 @@
 - Status: M14-9 implements the MD subset and checks it against L1.
   Neo Geo CD (YM2610) export follows the same L1 checks; other targets
   follow their system cuts.
+- No Atari 2600 export: the TIA has no VGM chip, so the exporter reports
+  that and the user exports a cartridge or renders audio.
 - Authority: [ADR-0018 D5](../../adr/0018-music-editor.md#d5--exactness-boundaries)
 - Format reference: [public VGM 1.71 specification][vgm]
 

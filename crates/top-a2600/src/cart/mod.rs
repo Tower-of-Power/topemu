@@ -820,9 +820,236 @@
 //!       $F800 counts too. A `.mp3` has no tape variant and is refused as not
 //!       a recording.
 //!     - The cassette and the BIOS enter the state identity as one manifest
-//!       hash. Fast load, which replaces the loader's work, is not modelled:
-//!       no note describes the loader's state well enough to do it without the
-//!       reference's source.
+//!       hash. Fast load, which replaces the loader's work, is not modelled;
+//!       note 20 is its contract.
+//!
+//! 20. **Supercharger finished load and fast load.** This note is the
+//!     contract for the machine-altering option "fast tape load" of ADR-0020
+//!     ("Options and claims") and for issue #1098. It says what the BIOS loader
+//!     has done to the machine at the moment it hands over, so that a
+//!     replacement can leave the same state without running the loader or the
+//!     tape. Provenance: the author of this note read the NTSC BIOS (note 12
+//!     digest) statically, never ran it and reproduces none of its bytes. An
+//!     implementer needs neither the BIOS source nor any emulator's. BIOS
+//!     addresses are CPU addresses in $F800–FFFF and are given only to cite.
+//!     Tags: \[17] Starpath developer notes (official, second-hand
+//!     transcription), \[18] the 8,448-byte layout (single-source), \[19] the
+//!     BIOS reading (high where it states a fixed instruction path, medium
+//!     where the path depends on tape data), \[5]\[7]\[8] the emulators.
+//!
+//!     **Entries.** The loader has two documented entries. A guest's
+//!     `JMP $F800` is "press play": the BIOS masks RIOT RAM $80 to D7–D5
+//!     itself, then shows its prompt and waits for the tape. `JMP $F80A` is
+//!     "rewind tape": it does not mask $80, which the guest must have done
+//!     (\[17] "MULTILOAD FORMATS"; \[19] at $F800 and $F80A; high). The
+//!     reset vector of the BIOS points at its power-on test, which zeroes RIOT
+//!     RAM and the TIA registers, calibrates the write delay (U-3102), then
+//!     falls into $F80A (\[19]; high). Note 19's loader cue counts only an
+//!     opcode fetch at $1800, so it sees neither a first load nor a `JMP $F80A`.
+//!     The fast load therefore has its own trigger, evaluated before every
+//!     opcode fetch and independent of that cue, which stays as it is. A first
+//!     load is the first opcode fetch at the BIOS reset-vector target after
+//!     power-on (the target is read from the BIOS image, $FDC1 in the NTSC
+//!     image), with the BIOS mapped and powered. A multi-load is an opcode
+//!     fetch at $1800 or $180A with the BIOS mapped in the upper window and
+//!     powered, taken at the instruction boundary before the fetch. The wanted
+//!     load ID is the byte in RIOT RAM $FA at that moment: the BIOS compares
+//!     every header ID with it and nothing is found to write $FA before the
+//!     handoff stub does (\[19]; medium, a static search). \[17] asks the guest to keep its stack
+//!     pointer above $FD at the jump, because the BIOS's first call pushes on
+//!     the guest's stack before it resets S. A first load wants ID 0, because
+//!     the power-on test cleared $FA.
+//!
+//!     **The handoff instant.** The loader ends with a jump to RIOT RAM $FA
+//!     (BIOS $FA1A, \[7] `bios.go:148`, \[19]). The contract below is the
+//!     machine state at the first opcode fetch of $00FA, after the preceding
+//!     instruction has completed. A fast load applies it at one instruction
+//!     boundary, as a function of the machine state at the trigger, the
+//!     selected load and the session seed. It charges the guest no cycles for
+//!     the skipped time and never reads host time.
+//!
+//!     **6507 registers at $00FA** (\[17] "REGISTERS"; \[19]). PC $00FA, X $FF,
+//!     Y $00, S $FF and V clear (high; the loader resets S, so the guest's
+//!     stack contents are lost). D clear and I set on a first load, because the
+//!     power-on path executes CLD and SEI. A multi-load leaves D and I as the
+//!     guest had them, and the loader's arithmetic needs D clear (medium; a
+//!     6507 has no interrupt pin, so only PHP can see I). A is an arbitrary
+//!     byte that Starpath's notes call a random-number seed. By a static
+//!     reading it is the completion screen's frame counter, and the loader
+//!     draws that screen until it has gone five frames without recognising
+//!     tape signal, so the value follows the tape's trailing signal (medium;
+//!     U-3103). Stella randomises it. The fast load draws A from the session
+//!     seed (ADR-0020, D10) unless the differential run of the test plan below
+//!     shows a rule. Do not set N, Z or C: the first instruction of the stub,
+//!     below, compares A with the byte at the control hotspot and sets them.
+//!
+//!     **RIOT RAM at $00FA** (\[17] "MEMORY": "$81–$9D zeroed", $FA–$FF as
+//!     below; \[19]; \[7] `fastload.go:197–221`; \[5] `CartAR.cxx:471–473`):
+//!
+//!     ```text
+//!      $80         final control byte: header control byte OR the delay bits;
+//!                  the delay bits are D7–D5 of $80 on entry (first load: the
+//!                  calibrated value, U-3102)
+//!      $81–$9D     zero (Gopher2600 clears $82–$9D only)
+//!      $9E–$F9     multi-load: untouched; first load: zero
+//!      $FA–$FD     the instructions CMP $FFF8 then the opcode of JMP absolute
+//!      $FE, $FF    execution address low and high, header bytes 0 and 1
+//!     ```
+//!
+//!     The BIOS writes the execution address by pushing it, so it appears at
+//!     $01FE and $01FF, which are the same RAM bytes as $FE and $FF (RIOT RAM
+//!     is mirrored through the stack page, \[1]); S $FF is consistent with that. The
+//!     stub is `CMP $FFF8`, not `LDA` as the Starpath transcription says: that
+//!     is what the BIOS holds and what Gopher2600 pokes, and `LDA` would
+//!     replace A (high; \[19], \[7] `fastload.go:211–221`). Nothing else in
+//!     RIOT RAM changes: the loader's own stack use and variables fall inside
+//!     $81–$9D and $FA–$FF (medium, static; the differential run checks it). A
+//!     first load clears the rest because the power-on test zeroes the whole
+//!     RIOT RAM and the BIOS zeroes $81–$FF again (\[19]; high). A multi-load
+//!     keeps the guest's variables, so a title may keep state across loads.
+//!     The BIOS was not found to write SWACNT or SWBCNT, so the RIOT port
+//!     directions stay as at power-on (medium, \[19], a static search).
+//!
+//!     **Mapper and RAM at $00FA.** Control: D7–D5 delay bits only, so mode 0
+//!     (RAM bank 2 in the lower window, the BIOS in the upper window), writes
+//!     disabled, BIOS powered. The held byte is the final control byte, the
+//!     same as $80, with no write pending, because the BIOS last read the
+//!     latch range to put it there and no read of $1000–10FF was found in its
+//!     completion frames (\[19]; medium, a static search). The stub's compare then reads $FFF8, which
+//!     applies the held byte, so the guest starts with the header's mode,
+//!     write enable and BIOS power as in \[17], \[18]. Under the old-window rule
+//!     of note 12 the compare reads from the BIOS in the upper window, so
+//!     N, Z and C are those of A against that BIOS byte, a fixed value for the
+//!     NTSC image (U-1440 stays open on which window answers). The fast load
+//!     should therefore set the state above and let the 6507 execute the stub
+//!     through the normal bus, as Gopher2600's full bootstrap does
+//!     (`fastload.go:156,226–237`, not its shortcut). If an implementation
+//!     skips the stub it must set the held byte, address history, control,
+//!     the three flags and cycle counts as the stub would. RAM: each page of
+//!     the selected load goes to the bank and page of its map byte (note 13) in
+//!     tape order, so a duplicate page overwrites an earlier one. A
+//!     load writes only its own pages. Other pages hold what they held, with
+//!     two exceptions (U-3100). The loader draws its star field in page 7 of the
+//!     bank that the loader's own entry control puts in the lower window (RAM
+//!     bank 0, whatever the handoff mapping is) every time it is entered,
+//!     so that page is overwritten on a multi-load too unless the load
+//!     rewrites it (\[17] "MEMORY"; \[19]; medium-high). The first-load power-on
+//!     test also writes pages 1–7 of each bank, so those pages are not
+//!     seed-random after a first load (\[19]; medium). Stella, Gopher2600 and
+//!     MAME model neither effect (high).
+//!
+//!     **TIA and RIOT at $00FA** (\[19]; high unless noted). The loader's last
+//!     act before the stub is to write zero to TIA $04–$2C once, in descending
+//!     address order. That clears sizes, colours, playfield, reflect, both
+//!     audio channels, graphics, enables, motion, vertical delays and missile
+//!     reset flags. Those writes are the strobes too: in that order CXCLR (so
+//!     no collisions are latched), HMCLR, HMOVE, and last the position resets
+//!     of the missiles, ball and players, one write each. The picture and the sound are therefore off and
+//!     silent. VSYNC and VBLANK are left as the last frame wrote them: both off
+//!     (medium). Object positions come from the instant of those strobes and
+//!     the beam phase (U-3101). The timer runs in the 64-cycle divider, its
+//!     expiry flag clear, with `INTIM` near $0A and about 31 cycles left in the
+//!     current interval (\[7] `fastload.go:239–244`; medium; a static count of
+//!     the BIOS agrees within a count, \[19]). Gopher2600 resets only vertical
+//!     delay, sizes and ball motion and leaves $81 untouched (\[7]
+//!     `fastload.go:246–261`); that is a subset, not a contract.
+//!
+//!     **First load against multi-load.** Differences that a game can see:
+//!
+//!     ```text
+//!                       first load                   multi-load
+//!      RIOT RAM         all zero but $80, $FA–$FF    only $81–$9D, $FA–$FF change
+//!      $80 delay bits   calibrated (U-3102)          kept from entry
+//!      RAM pages        test residue, then the load  guest's RAM, star page, load
+//!      I flag           set                          as the guest left it
+//!      wanted ID        0                            RIOT RAM $FA
+//!      tape             user cues the load           scan forward, below
+//!     ```
+//!
+//!     **Load selection.** A fast load takes the wanted ID, then scans the
+//!     tape's loads forward from the deck position (the cursor), as the BIOS
+//!     does with the signal
+//!     (\[19]; high). A load whose ID is lower is skipped without writing RAM.
+//!     The first whose ID equals the wanted ID is selected. A load whose ID is
+//!     higher makes the real loader abandon the attempt and wait to be rewound,
+//!     so the fast load declines and the real loader runs. A first load starts
+//!     at the load the user cued and needs ID 0. Before any RAM write, header
+//!     and page checksums must hold (note 13). The real loader refuses a bad
+//!     block and restarts; the fast load must decline and not repair it, which
+//!     is what the fast loads of the references do differently: Gopher2600
+//!     silently rewrites bad checksums (\[7] `fastload.go:116–119`; high) and
+//!     Stella reports them and loads on (\[5] `CartAR.cxx:430–457`; high). A
+//!     page map byte whose bank is 3 is refused, as the tape synthesis of note
+//!     19 does, so the fast load declines it. The BIOS has the same control
+//!     entry for bank 3 as for bank 2 and would write bank 2 (\[19]; medium).
+//!     After a fast load the deck position is the end of the consumed load
+//!     (U-3105): a later multi-load scans on from there, and a Cue puts the
+//!     position back at the start of the cued load. The cassette latches of
+//!     note 19 hold the consumed load's index in `seg[0]`. The entry the fast
+//!     load consumed does not increment the cue counter `seg[1]`, so the host
+//!     is not asked to offer a load and nothing else records the event; an
+//!     entry the fast load declines counts as before.
+//!
+//!     **What a fast load must reproduce and what it may skip.** Reproduce
+//!     everything above that a program can read: the registers, RIOT RAM
+//!     contents, the stub, RAM and control state, TIA register state and
+//!     collision latches, the timer, the beam phase and the residue pages. The
+//!     tape timeline, the BIOS screens and progress bars, the loading sound and
+//!     the elapsed guest time may be skipped. The 6507 state after the skip
+//!     cannot carry anything that depended on them. A title that measures time
+//!     since power-on sees a shorter boot, which is unavoidable and belongs to
+//!     the machine-altering class. Stella exposes a "fast BIOS" that only skips
+//!     the progress bars (`CartAR.cxx:399`).
+//!
+//!     **Identity, savestates, rewind, movies and claims** (ADR-0020
+//!     "Options and claims", "Power, input and identity", the determinism
+//!     rules; ADR-0005 §§10.3 and 10.5). Fast load is machine-altering. It is
+//!     recorded in the identity with the other machine-altering settings, so a
+//!     savestate, a movie and a netplay session made with it never match one
+//!     made without it. The identity is fixed at power-on and power is the
+//!     only reset, so changing the option means a power cycle and a new
+//!     identity. Hardcore, Ranked and Verify refuse the option, and the
+//!     machine-altering entries of an epoch are empty. Entering a claim with
+//!     the option on, or turning it on while a claim is held, is refused. The
+//!     state after a fast load is ordinary machine state (RIOT RAM, TIA and
+//!     RIOT, CPU, mapper and RAM) plus the cassette fields of note 19, so a
+//!     savestate holds no marker of it. The trigger is a function of state
+//!     already in the savestate, so any cut before the trigger, a rewind slot
+//!     or a loaded state reproduces the same fast load, and a rewind across it
+//!     restores the state before it exactly. A movie replays it from the
+//!     recorded deck operations (cue, play, stop) and the seed, without a
+//!     second record. Any extra state the implementation adds to the cartridge
+//!     chunk follows the append-only rule (bump the `A26C` version, update
+//!     `schema.lock` and `standalone_ids.rs`).
+//!
+//!     **Tests.** (1) A media-gated differential test (`#[ignore]`, real BIOS
+//!     fetched per task, nothing committed): for synthesised loads of 24
+//!     pages, fewer than 24 pages, each map mode, and multi-loads with IDs 0,
+//!     4, 5 including skip and a higher ID, run the real loader to the first
+//!     fetch of $00FA, snapshot the machine, run the fast load from the same
+//!     power-on state and compare. Equal: registers but A and flags, RIOT RAM,
+//!     RAM, control, held byte, TIA registers and collision latches. Equal
+//!     where U-3101 and U-3100 fix them: timer, beam phase and residue pages.
+//!     Free: A, N, Z, C and the elapsed time. Checked: V, D and I as above. (2) Pure tests of the state
+//!     function without BIOS: the zero-page table, the stub, a multi-load
+//!     keeping $9E–$F9, a first load zeroing them, unwritten pages left alone,
+//!     checksum failure declining, ID selection. (3) Identity and claim tests:
+//!     the option changes the identity; a claim refuses it; with it off the
+//!     machine and its hashes are unchanged. (4) Rewind and movie tests: a
+//!     rewind across the fast load and a replayed movie reproduce every
+//!     per-cut hash. The unknowns that bind the numbers are U-3100 to U-3105.
+//!
+//!     **Divergences from the references.** Stella's stub copies a load on a
+//!     read of a hotspot at $1850 and takes the load number from $80
+//!     (\[5] `CartAR.cxx:202–205`; high); the real BIOS compares against $FA (\[19],
+//!     \[7]). Stella
+//!     pokes $80 with the header control and $FE/$FF with the address
+//!     (`CartAR.cxx:471–473`) and agrees with the BIOS there. Gopher2600
+//!     applies the control through the stub, clears $82–$9D only, resets a
+//!     partial TIA subset and does not zero the rest of RIOT RAM on a first
+//!     load. MAME has no fast
+//!     load. This note follows the BIOS reading wherever they differ, and the
+//!     differential test is the arbiter.
 //!
 //! # Known unknowns
 //!
@@ -842,6 +1069,12 @@
 //! - U-1448 — Per-digest controller, clock/display and visible window evidence.
 //! - U-1449 — Boot milestone hashes for schemes absent from the corpus.
 //! - U-1459 — Padding and mirroring for non-power-of-two CV images.
+//! - U-3100 — Supercharger RAM the loader leaves outside the pages a load supplies.
+//! - U-3101 — RIOT timer and TIA phase at the loader handoff.
+//! - U-3102 — Write-pulse delay bits the loader calibrates.
+//! - U-3103 — Accumulator, flags and completion-frame count at the handoff.
+//! - U-3104 — Supercharger finished-load state of the PAL BIOS.
+//! - U-3105 — Tape deck state after a fast load.
 //!
 //! # References
 //!
@@ -884,7 +1117,8 @@
 //!    `src/common/AudioSettings.hxx:52–65`.
 //! 5. Stella team, AR loader, same [pin][stella].
 //!    `src/emucore/CartAR.cxx:40–126,143–218,224–320,416–480`;
-//!    `src/emucore/CartCreator.cxx:372–427,510–512`.
+//!    `src/emucore/CartCreator.cxx:372–427,510–512`; `CartAR.cxx:91–110,202–205,389–414,419–481`;
+//!    `src/emucore/CartAR.hxx:60–72`.
 //! 6. Stella team, catalogue properties, same [pin][stella].
 //!    `src/emucore/DefProps.hxx:30–3825`; `src/emucore/Props.hxx:183–247`;
 //!    `src/emucore/PropsSet.cxx:40–123`; `src/emucore/Console.cxx:152–207`,
@@ -902,9 +1136,10 @@
 //!    `mapper_dpc.go:114–245,247–295,375–408`;
 //!    `supercharger/bios.go:28–59,118–166`; `supercharger/registers.go:50–125`;
 //!    `supercharger/supercharger.go:150–256,374–381`;
-//!    `supercharger/fastload.go:49–62,81–95,159–245`;
+//!    `supercharger/fastload.go:49–62,81–95,116–119,156–264`;
 //!    `supercharger/fastload_block.go:23–95`;
-//!    `supercharger/soundload.go:108–139,178–249`. Controller database access
+//!    `supercharger/soundload.go:108–139,178–249,240–291`; `supercharger/bios.go:44–47,148`;
+//!    `supercharger/registers.go:50–56`. Controller database access
 //!    at `properties/properties.go:28–58` and loader TV hints at
 //!    `cartridgeloader/loader.go:194–201`.
 //! 8. MAME contributors, commit [c94e98df8fa5e863db1cd7eca379200a96936d6a][mame].
@@ -949,6 +1184,25 @@
 //!     historical controller and crop properties. src/emucore/DefProps.hxx
 //!     per-MD5 rows; `Props.cxx:308–327`; `Console.cxx:566–590` and
 //!     `TIA.cxx:158–214,546–577` (same directory).
+//! 17. Christopher Salomon, *Some notes about Starpath's Supercharger for
+//!     Atari VCS 2600*, 1997, transcribing Starpath developer documents
+//!     `tapedocs.txt`, `cntlbyte.doc` ("MULTILOAD FORMATS", "MEMORY",
+//!     "REGISTERS") and `excal48a.asm` (official period documents, second-hand
+//!     transcription). The sections "The Supercharger tape format", "Bank
+//!     Configuration" and "Loading a second (third, fourth...) part".
+//!     <https://web.archive.org/web/19990210092458/https://www.primenet.com/~nickb/sctech.txt>.
+//! 18. Eckhard Stolberg, "Re: \[stella] Supercharger BIN format", Stella
+//!     mailing list, 8 January 1999, the 8,448-byte load layout (single-source,
+//!     second-hand). <https://www.biglist.com/lists/stella/archives/199901/msg00026.html>.
+//! 19. The NTSC Supercharger BIOS image (2,048 bytes, SHA-1
+//!     `cd9d030a59f5bdcc88f1f80a6cc9fc2cd932f7db`, as in \[8]), read statically
+//!     by the author of note 20 from the firmware pool and never executed.
+//!     No bytes are reproduced. Cited by BIOS CPU address, for example
+//!     $FA06–FA1A (end of load, stub copy and jump), $FD96 (register clear),
+//!     $FCAE–FCD7 (final control and execution address), $FDC1–FF4F
+//!     (power-on test) and $F800–F83E (loader entry). The loader code is an
+//!     independent reading of a firmware image, a primary source for what the
+//!     machine does and no emulator's work.
 //!
 //! [stella]: https://github.com/stella-emu/stella/tree/d3b63f664e7a9ea77f19bd7d568ac2fef88d0137
 //! [stella-old]: https://github.com/stella-emu/stella/tree/8ab9090451a850b001bc102306ced492ee41c1ac
@@ -957,6 +1211,7 @@
 //! [mame]: https://github.com/mamedev/mame/tree/c94e98df8fa5e863db1cd7eca379200a96936d6a
 //! [plan]: https://plans.paulo.dev/p/m-a26-atari-2600-bb8cffbe
 
+mod elf;
 pub mod tape;
 mod tier1;
 

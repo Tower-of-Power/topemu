@@ -22,6 +22,8 @@ use std::{
     time::Duration,
 };
 
+pub use top_sound_rig::a2600::TiaWrite;
+use top_sound_rig::a2600::{BOOT_LINES, TiaRig};
 use top_sound_rig::ngcd::NgcdRig;
 pub use top_sound_rig::ngcd::NgcdWrite;
 pub use top_sound_rig::sms::{Board as SmsAudioBoard, SmsWrite};
@@ -47,6 +49,8 @@ pub enum EditorEvents {
     Md(Arc<EventLog>, bool, top_sound_rig::MdExpansion),
     Sms(Arc<EventLog<SmsWrite>>, SmsAudioBoard),
     Ngcd(Arc<EventLog<NgcdWrite>>, Arc<[u8]>),
+    /// Atari 2600 TIA writes and whether the console is PAL.
+    Tia(Arc<EventLog<TiaWrite>>, bool),
 }
 
 impl EditorEvents {
@@ -56,6 +60,7 @@ impl EditorEvents {
             Self::Md(_, pal, _) => ticks_per_second(*pal),
             Self::Sms(_, board) => board.ticks_per_second(),
             Self::Ngcd(_, _) => top_sound_rig::ngcd::TICKS_PER_SECOND,
+            Self::Tia(_, pal) => top_sound_rig::a2600::ticks_per_second(*pal),
         }
     }
 
@@ -68,11 +73,19 @@ impl EditorEvents {
             ))),
             Self::Sms(log, board) => BoardRig::Sms(Box::new(SmsRig::new(log.clone(), *board))),
             Self::Ngcd(log, pcm) => BoardRig::Ngcd(Box::new(NgcdRig::new(log.clone(), pcm))),
+            Self::Tia(log, pal) => {
+                BoardRig::A2600(Box::new(TiaRig::with_boot(log.clone(), *pal, BOOT_LINES)))
+            }
         }
     }
 }
 
-type EditorRig = BoardRig<Arc<EventLog>, Arc<EventLog<SmsWrite>>, Arc<EventLog<NgcdWrite>>>;
+type EditorRig = BoardRig<
+    Arc<EventLog>,
+    Arc<EventLog<SmsWrite>>,
+    Arc<EventLog<NgcdWrite>>,
+    Arc<EventLog<TiaWrite>>,
+>;
 
 /// An immutable playback generation and its exclusive end on the sample grid.
 /// Include any desired tail in `end`.
