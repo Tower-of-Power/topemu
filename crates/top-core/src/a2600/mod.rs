@@ -52,11 +52,11 @@ pub mod cart;
 mod debugger;
 pub use debugger::Retain;
 mod eeprom;
+#[cfg(test)]
+mod elf_tests;
 mod fastload;
 #[cfg(test)]
 mod fastload_tests;
-#[cfg(test)]
-mod elf_tests;
 #[cfg(test)]
 mod input_tests;
 mod io;
