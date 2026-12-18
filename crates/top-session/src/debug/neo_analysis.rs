@@ -16,7 +16,8 @@
 //! the observed path, as they do for a rule. The observer stages *facts* for the pass in
 //! progress ([`Stage`]); a pass that the scheduler withdraws rewinds them with the rest of
 //! the observer (ADR-0013), and the facts of the retained prefix are folded once, after
-//! the run, by [`Analysis::finish`]. A fact at or after the cut belongs to the next run.
+//! the run, by [`Analysis::finish`]. A fact at or after the cut is dropped, and the next run
+//! stages it again when it replays that edge.
 //! Observation reads and writes no machine state: the same run ends in the same state,
 //! digests and PCM with every tool on or off (rule C of M-NG, NGCD-BASE0).
 //!
@@ -61,15 +62,19 @@
 //! Z80 RAM, which are fixed maps.
 //!
 //! The export ([`NeoCdl::export`]) lists, per block, every run of classified bytes with its
-//! flags and, for a run of executed code, the disassembly of its instructions.
+//! flags and, for a run of executed code, the disassembly of its instructions. The
+//! disassembly decodes at the physical offset and with the first CPU flag of the run, so a
+//! PC-relative target shows against that base and a run mixing both CPUs shows one reading.
+//! `ram_code_writes` counts writes, including repeats to one byte.
 //!
 //! # Profiler
 //!
 //! The Mega Drive's profiler, unchanged, fed from the same boundaries
 //! (`Observer::md_stack`) the call history uses, and from the instruction starts the
 //! observer already sees. A row is the address, qualified by the bank when the board has
-//! banks ([`NeoBoard::BANKED`]): the NGCD has none, and the cartridge reports the P bank and
-//! the NEO-ZMC window of each instruction.
+//! banks ([`NeoBoard::BANKED`]): the NGCD has none. A cartridge board will report the P bank
+//! and the NEO-ZMC window of each instruction (`Banking::Reported`); until one does, the
+//! observer stages no bank and those rows carry none.
 //!
 //! # Guest-fault detectors
 //!
@@ -91,7 +96,9 @@
 //!    3,244,030 master clocks after its last kick (S-NG-SYS quirk 14, consensus of MAME and
 //!    Geolith, U-2407). The detector reports a kick that came after more than 7/8 of that
 //!    period, and a run that ends with more than 7/8 elapsed since the last kick. The 7/8
-//!    is the debugger's policy, not a hardware figure. A program that waits for the reset
+//!    is the debugger's policy, not a hardware figure. The two reports count separately: a
+//!    late kick is one occurrence, and the run that ends with the *next* interval past 7/8
+//!    is another. A program that waits for the reset
 //!    on purpose (a protection spin) is reported too, as it should be told.
 //! 3. **More than 96 sprites on a line.** The chip evaluates sprites 1 to 381 and keeps
 //!    the first 96 that cover a line (LSPC §2.4, SNK Hardware pp. 4 and 18, official).
@@ -949,6 +956,8 @@ impl NeoFaults {
                 2 => self.vram.modulo = value,
                 _ => {}
             }
+        // Ports 0 and 1 read the VRAM word, and ports 4 and 5 ($3C0008, $3C000A) are their
+        // read aliases (LSPC §1).
         } else if matches!(port, 0 | 1 | 4 | 5) {
             if let Some(cycles) = since(self.vram.last, LastAccess::AddressWrite)
                 && cycles < ADDRESS_TO_READ
