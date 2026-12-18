@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! State chunks of the cartridge family (ADR-0021 "State identity and compatibility").
 //!
-//! Tags, behaviour epoch 1, tie revision 1, Positional schema revision 1:
+//! Tags, behaviour epoch 2, tie revision 1, Positional schema revision 1 (`NGCT`
+//! File chunk version 2, the others version 1):
 //!
 //! | File instance | Tag | Contents |
 //! |---|---|---|
@@ -76,7 +77,7 @@ pod_struct!(BoardScalars {
     4 => host: [Option<HostChange>; HOST_CAPACITY], 5 => mixer: NeoGeoMixer,
 });
 
-/// `NGCT` v1: the board of the File form.
+/// `NGCT` v2: the board of the File form (v1 was the CORE1 layout).
 #[derive(Clone, Copy)]
 struct BoardFile {
     regs: Registers,
@@ -128,9 +129,12 @@ const RTC_FILE: Schema<RtcFile> = Schema {
 };
 const RTC_PATH: [u8; 4] = *b"NCRT";
 
+/// Version 2 (behaviour epoch 2): the host queue's input source gained `Dips`, which
+/// changes the layout of `NGCT`. A version 1 chunk belongs to epoch 1 and is not
+/// read (no migration: the epoch bump already refuses an epoch 1 File).
 const BOARD_FILE: Schema<BoardFile> = Schema {
     tag: *b"NGCT",
-    version: 1,
+    version: 2,
     previous: None,
 };
 const SLOT_FILE: Schema<SlotFile> = Schema {
@@ -606,7 +610,7 @@ mod layout_tests {
     fn neogeo_chunk_layouts_are_locked() {
         let lock = include_str!("../../../../schema.lock");
         for (tag, version, layout) in [
-            (*b"NGCT", 1u16, file::layout::<BoardFile>()),
+            (*b"NGCT", 2u16, file::layout::<BoardFile>()),
             (*b"NGCR", 1, file::layout::<SlotFile>()),
             (*b"NGMV", 1, file::layout::<CabinetFile>()),
             (*b"NGRT", 1, file::layout::<RtcFile>()),
