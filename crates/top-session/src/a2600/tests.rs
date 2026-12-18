@@ -2216,7 +2216,6 @@ mod edits {
 
     #[test]
     fn a_reassertion_of_several_chunks_counts_and_undoes_as_one_edit() {
-        use top_host_api::MutationOrigin;
         let mut session = cart_ram_session();
         let frozen = session.system.a2600_cart_ram()[..5000].to_vec();
         session.add_freeze(CART_RAM, 0, 5000).unwrap();

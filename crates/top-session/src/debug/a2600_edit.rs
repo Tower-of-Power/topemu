@@ -194,7 +194,7 @@ fn chunks(changes: Vec<MutationChange>) -> Vec<Vec<MutationChange>> {
             MutationChange::Memory { before, .. } => before.len(),
             MutationChange::Register { .. } => 0,
         };
-        if weight + bytes > MAX_SINGLE_TXN_BYTES {
+        if weight + bytes > MAX_SINGLE_TXN_BYTES && !group.is_empty() {
             groups.push(core::mem::take(&mut group));
             weight = 0;
         }
