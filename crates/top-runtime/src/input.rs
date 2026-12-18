@@ -68,21 +68,24 @@ pub enum Layout {
     GameGear,
     NeoGeoCd,
     Atari2600,
+    /// The Neo Geo Pocket and Pocket Color: one stick, A, B and Option.
+    NeoGeoPocket,
 }
 
 impl Layout {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::MegaDrive,
         Self::MasterSystem,
         Self::GameGear,
         Self::NeoGeoCd,
         Self::Atari2600,
+        Self::NeoGeoPocket,
     ];
 
     #[must_use]
     pub const fn ports(self) -> usize {
         match self {
-            Self::GameGear => 1,
+            Self::GameGear | Self::NeoGeoPocket => 1,
             _ => 2,
         }
     }
@@ -94,6 +97,7 @@ impl Layout {
             Self::GameGear => ("gg_bindings", "game_gg_bindings"),
             Self::NeoGeoCd => ("ngcd_bindings", "game_ngcd_bindings"),
             Self::Atari2600 => ("a26_bindings", "game_a26_bindings"),
+            Self::NeoGeoPocket => ("ngp_bindings", "game_ngp_bindings"),
         }
     }
 
@@ -107,6 +111,9 @@ impl Layout {
         }
         if self == Self::Atari2600 {
             return default_a26_bindings();
+        }
+        if self == Self::NeoGeoPocket {
+            return default_ngp_bindings();
         }
         let mut bindings = vec![Binding::new(
             Control::Gamepad(0, Button::Start),
@@ -208,6 +215,28 @@ pub(crate) fn default_ngcd_bindings() -> Vec<Binding> {
             bindings.push(Binding::new(Control::Gamepad(slot, control), port, button));
             bindings.push(Binding::new(Control::Key(key), port, button));
         }
+    }
+    bindings
+}
+
+/// Neo Geo Pocket rows: the stick, `B` and `A` on the pad's south and east
+/// buttons, and Option on Start. Power is a hotkey, not a pad row, because it
+/// is the console's own switch and ends the session.
+pub(crate) fn default_ngp_bindings() -> Vec<Binding> {
+    let buttons = [
+        Button::Up,
+        Button::Down,
+        Button::Left,
+        Button::Right,
+        Button::B,
+        Button::A,
+        Button::Start,
+    ];
+    let keys = [0x52, 0x51, 0x50, 0x4f, 0x04, 0x16, 0x28];
+    let mut bindings = Vec::new();
+    for (button, key) in buttons.into_iter().zip(keys) {
+        bindings.push(Binding::new(Control::Gamepad(0, button), Port::One, button));
+        bindings.push(Binding::new(Control::Key(key), Port::One, button));
     }
     bindings
 }

@@ -63,9 +63,10 @@ pub use ngcd::{
 };
 pub use ngcd_video::{NGCD_RGB_REVISION, NgcdPresentation};
 pub use ngp::{
-    NGP_ACHIEVEMENT_GUEST_BASE, NGP_ACHIEVEMENT_LEN, NGP_MODEL_KEY, NGP_RTC_KEY, NGP_RUN_AHEAD_KEY,
-    NgpBoot, NgpBootError, NgpEnd, NgpFirmwareClass, NgpMovie, NgpMovieEntry, NgpReplayIdentity,
-    NgpSession, ngp_achievement_guest, ngp_achievement_offset,
+    NGP_ACHIEVEMENT_GUEST_BASE, NGP_ACHIEVEMENT_LEN, NGP_MODEL_KEY, NGP_POWER_KEY, NGP_RTC_KEY,
+    NGP_RUN_AHEAD_KEY, NgpBoot, NgpBootError, NgpEnd, NgpFirmwareClass, NgpMovie, NgpMovieEntry,
+    NgpReplayIdentity, NgpSession, ngp_achievement_guest, ngp_achievement_offset,
+    ngp_option_schema,
 };
 pub use ngp_saves::{
     Confirmed as NgpConfirmed, NgpSaves, NgpStart, OpenError as NgpOpenError,

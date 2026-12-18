@@ -384,6 +384,10 @@ impl Driver<'_> {
     }
 
     fn poll_save(&mut self, now: Duration) -> io::Result<Option<Duration>> {
+        self.session.poll_durable();
+        if let Some(off) = self.session.console_off() {
+            self.emit(Event::ConsoleOff(off));
+        }
         if self.status.rewinding {
             return Ok(None);
         }
@@ -424,7 +428,7 @@ impl Driver<'_> {
     }
 
     fn commit_saves(&mut self) -> io::Result<()> {
-        let mut result = Ok(());
+        let mut result = self.session.commit_durable();
         for save in &mut self.saves {
             result = result.and(save.commit(&mut *self.session));
         }
@@ -433,7 +437,13 @@ impl Driver<'_> {
     }
 
     fn close_saves(&mut self, commit: bool) -> io::Result<()> {
-        let mut result = Ok(());
+        // A console with its own profile is brought down first, so its last
+        // confirmed images are what the files keep.
+        let mut result = if commit {
+            self.session.finish_console()
+        } else {
+            Ok(())
+        };
         for mut save in self.saves.drain(..) {
             let closed = if commit {
                 save.finish(&mut *self.session)

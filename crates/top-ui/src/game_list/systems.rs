@@ -29,6 +29,8 @@ pub enum System {
     NeoGeoCd,
     Unidentified,
     Atari2600,
+    NeoGeoPocket,
+    NeoGeoPocketColor,
 }
 
 pub struct SystemInfo {
@@ -56,7 +58,7 @@ const fn info(
 }
 
 impl System {
-    pub const ROWS: [Self; 13] = [
+    pub const ROWS: [Self; 15] = [
         Self::All,
         Self::Atari2600,
         Self::S32x,
@@ -69,6 +71,8 @@ impl System {
         Self::Sc3000,
         Self::Sg1000,
         Self::NeoGeoCd,
+        Self::NeoGeoPocket,
+        Self::NeoGeoPocketColor,
         Self::Unidentified,
     ];
 
@@ -123,6 +127,20 @@ impl System {
                 "Neo Geo CD",
                 Color32::from_rgb(206, 164, 238),
                 "NGCD",
+            ),
+            Self::NeoGeoPocket => info(
+                "snk.ngp",
+                "SNK - Neo Geo Pocket",
+                "Pocket",
+                Color32::from_rgb(168, 190, 232),
+                "NGP",
+            ),
+            Self::NeoGeoPocketColor => info(
+                "snk.ngpc",
+                "SNK - Neo Geo Pocket Color",
+                "Pocket Color",
+                Color32::from_rgb(232, 168, 196),
+                "NGPC",
             ),
             Self::Unidentified => info("unidentified", "Unidentified", "Unidentified", sg, "?"),
         }

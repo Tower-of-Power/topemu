@@ -16,7 +16,7 @@ use top_runtime::{
 use top_session::{MdSettings, SmsBios, SmsBoard, TMSS_KEY};
 use top_ui::settings::{AlternativeBoot, BiosEdit, BiosPage, BiosRow};
 
-use crate::launch::{a2600, ngcd};
+use crate::launch::{a2600, ngcd, ngp};
 
 pub(crate) const FOLDER: &str = "folder";
 const OPEN_BOOT: &str = "Built-in open boot ROM";
@@ -203,6 +203,7 @@ enum Picker {
     Ngcd(ngcd::Slot),
     Pac(PacSlot),
     Supercharger,
+    Pocket(top_content::firmware::ngp::Role),
 }
 
 type Choice = (Picker, io::Result<Option<PathBuf>>);
@@ -284,7 +285,8 @@ impl Settings {
                     })
                     .or_else(|| ngcd::Slot::from_key(key).map(Picker::Ngcd))
                     .or_else(|| PacSlot::from_key(key).map(Picker::Pac))
-                    .or_else(|| (key == a2600::BIOS_KEY).then_some(Picker::Supercharger));
+                    .or_else(|| (key == a2600::BIOS_KEY).then_some(Picker::Supercharger))
+                    .or_else(|| ngp::bios_role(key).map(Picker::Pocket));
             }
             BiosEdit::DirectBoot(key) => self.store(config, key, Some(false.into()))?,
             BiosEdit::UseFolder(key) => self.store(config, key, None)?,
@@ -313,7 +315,8 @@ impl Settings {
             | Picker::Sms(_)
             | Picker::Ngcd(_)
             | Picker::Pac(_)
-            | Picker::Supercharger => {
+            | Picker::Supercharger
+            | Picker::Pocket(_) => {
                 choose_firmware(window, finished)?;
             }
         }
@@ -338,6 +341,7 @@ impl Settings {
             Picker::Ngcd(slot) => slot.key(),
             Picker::Pac(slot) => slot.key(),
             Picker::Supercharger => a2600::BIOS_KEY,
+            Picker::Pocket(role) => ngp::bios_key(role),
         };
         let result = match picker {
             Picker::Folder => fs::read_dir(path).map(|_| ()),
@@ -348,6 +352,7 @@ impl Settings {
             Picker::Ngcd(slot) => slot.inspect(path).map(|_| ()),
             Picker::Pac(slot) => top_runtime::firmware::sega_pac_bios(path, slot.0).map(|_| ()),
             Picker::Supercharger => a2600::inspect_bios(path),
+            Picker::Pocket(role) => ngp::inspect_bios(role, path),
         };
         let value = result.and_then(|()| {
             path.to_str()
@@ -377,7 +382,11 @@ impl Settings {
         let saved = config.save_preserving_defaults();
         if saved.is_err() {
             config.settings.bios = previous;
-        } else if key == FOLDER || key == a2600::BIOS_KEY || ngcd::Slot::from_key(key).is_some() {
+        } else if key == FOLDER
+            || key == a2600::BIOS_KEY
+            || ngp::bios_role(key).is_some()
+            || ngcd::Slot::from_key(key).is_some()
+        {
             self.ngcd_status = None;
             self.page = snapshot(&config.settings, &self.default_folder);
         } else if let Some(slot) = PacSlot::from_key(key) {
@@ -537,6 +546,7 @@ fn snapshot(config: &Config, default_folder: &Path) -> BiosPage {
     page.rows
         .extend(ngcd::Inventory::scan(directory).rows(config));
     page.rows.push(a2600::bios_row(config, directory));
+    page.rows.extend(ngp::bios_rows(config, directory));
     page
 }
 
