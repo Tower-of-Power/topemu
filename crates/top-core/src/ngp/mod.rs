@@ -486,11 +486,15 @@ pub mod mcu;
 mod audio;
 mod board;
 mod debugger;
+mod inspect;
 mod mutation;
 mod shutdown;
 mod sound;
 mod state;
 mod video;
+pub use inspect::{
+    Busy, ChipView, CommandPhase, FlashBlock, FlashChip, RtcView, SoundSnapshot, VideoView,
+};
 pub use shutdown::Shutdown;
 pub use video::Frame;
 #[cfg(test)]

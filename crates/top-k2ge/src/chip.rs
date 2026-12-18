@@ -213,6 +213,39 @@ pub(crate) struct Sprite {
     pub palette: u8,
 }
 
+/// What the raster holds at a cut, as [`Kge::raster_view`] copies it. The latched fields
+/// are the values the line in progress samples at its start (quirk 10), which can differ
+/// from the register bytes in the aperture until the next line begins.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RasterView {
+    /// The raster line counter, 0..=terminal.
+    pub line: u8,
+    /// The inclusive terminal line (`REF`), at least 152.
+    pub terminal: u8,
+    /// `$8000`: bit 7 enables VINT, bit 6 enables HINT.
+    pub control: u8,
+    /// The horizontal-blank pin is asserted.
+    pub horizontal: bool,
+    /// The line is in its drawing phase (visible lines only).
+    pub drawing: bool,
+    /// Columns of the line buffer already produced for the current line.
+    pub rendered: u8,
+    /// Latched window origin X, Y.
+    pub window_origin: [u8; 2],
+    /// Latched window size X, Y.
+    pub window_size: [u8; 2],
+    /// Latched scroll: plane 1 X, Y then plane 2 X, Y.
+    pub scroll: [u8; 4],
+    /// Latched global sprite offset X, Y.
+    pub sprite_offset: [u8; 2],
+    /// Latched plane order, bit 7 (`$8030`).
+    pub priority: u8,
+    /// Latched background control (`$8118`).
+    pub background: u8,
+    /// Latched outside-window control (`$8012`).
+    pub outside: u8,
+}
+
 /// Raster timing, the effective registers of the line being drawn and its
 /// partial pixel buffer. Everything else lives in the board's aperture.
 #[derive(Clone, Copy, Pod)]
@@ -289,6 +322,27 @@ impl Kge {
     #[must_use]
     pub const fn hint_idle(&self) -> bool {
         !self.horizontal || self.control & 0x40 == 0
+    }
+
+    /// A read-only copy of the raster scalars and the registers the line in progress
+    /// latched, for the debugger's viewers. It reads nothing through the bus.
+    #[must_use]
+    pub const fn raster_view(&self) -> RasterView {
+        RasterView {
+            line: self.line,
+            terminal: self.terminal,
+            control: self.control,
+            horizontal: self.horizontal,
+            drawing: self.drawing_end,
+            rendered: self.rendered,
+            window_origin: self.latch.window_origin,
+            window_size: self.latch.window_size,
+            scroll: self.latch.scroll,
+            sprite_offset: self.latch.sprite_offset,
+            priority: self.latch.priority,
+            background: self.latch.background,
+            outside: self.latch.outside,
+        }
     }
 
     /// Whether this scalar state can occur at an exclusive cut. `next` is

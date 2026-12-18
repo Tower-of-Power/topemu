@@ -99,6 +99,13 @@ impl Rtc {
     pub const fn armed(&self) -> bool {
         self.control & 2 != 0
     }
+    /// The alarm bytes `$98–9B` as the guest wrote them (day, hour, minute, weekday), and a
+    /// mask with bit `i` set once alarm byte `i` was written since the last disarm. Read
+    /// only: the registers themselves read back zero.
+    #[must_use]
+    pub const fn alarm(&self) -> ([u8; 4], u8) {
+        (self.alarm, self.selected)
+    }
     /// The seven calendar bytes `$91–97`.
     #[must_use]
     pub const fn calendar(&self) -> [u8; 7] {

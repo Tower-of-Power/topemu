@@ -362,8 +362,8 @@
 
 mod flash;
 pub use flash::{
-    Chip, Density, Diagnostic, Effect, Evidence, Flash, GeometryError, Profile, Resolved, Timing,
-    WINDOW, normalize, resolve,
+    Busy, Chip, ChipView, CommandPhase, Density, Diagnostic, Effect, Evidence, Flash,
+    GeometryError, Profile, Resolved, Timing, WINDOW, normalize, resolve,
 };
 
 /// Bounded, allocation-free candidate check shared by scan and launch

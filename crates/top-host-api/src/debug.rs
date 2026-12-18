@@ -13,12 +13,14 @@ mod a2600_events;
 mod a2600_render;
 mod audio;
 mod memory_search;
+mod ngp;
 mod profiler;
 pub use a2600::*;
 pub use a2600_events::*;
 pub use a2600_render::*;
 pub use audio::*;
 pub use memory_search::*;
+pub use ngp::*;
 pub use profiler::*;
 
 pub type RuleId = u64;
@@ -1753,6 +1755,37 @@ pub trait Probe {
     /// # Errors
     /// Returns `Unsupported` on other probes or `Unavailable` when profiling is disabled.
     fn clear_ngp_profiler(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// The Neo Geo Pocket hardware viewers at the current cut: the graphics chip, the
+    /// TMP95C061 peripherals, the sound chip and the cartridge flash. A view reads nothing
+    /// through a bus, so taking one never changes the machine.
+    /// # Errors
+    /// Returns `Unsupported` on other probes.
+    fn ngp_view(&self) -> Result<NgpHardwareView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// Whether this probe supports the Pocket BIOS-call log and whether it is on.
+    fn ngp_bios_log_tracking(&self) -> Option<bool> {
+        None
+    }
+    /// Start or stop logging BIOS system calls. Stopping releases the log. While it is on every
+    /// run takes the observed path.
+    /// # Errors
+    /// Returns `Unsupported` on other probes.
+    fn set_ngp_bios_log(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// The retained BIOS system calls with their arguments and, once they return, results.
+    /// # Errors
+    /// Returns `Unsupported` on other probes or `Unavailable` when the log is off.
+    fn ngp_bios_log_view(&self) -> Result<NgpBiosLogView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// Drop the logged calls and start a new epoch.
+    /// # Errors
+    /// Returns `Unsupported` on other probes or `Unavailable` when the log is off.
+    fn clear_ngp_bios_log(&mut self) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
     /// Whether this probe supports Atari 2600 profiling and whether it is enabled.

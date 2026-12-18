@@ -136,6 +136,19 @@
 //!   rewound pass cannot disturb them. A hit's occurrence is the rule's match count, while
 //!   the `occurrence` of a reported `DebugStop` is the core's ordinal among the stops at
 //!   that edge, so the two differ once earlier hits have resumed.
+//! - **Hardware viewers** (`ngp_views`, F-NGP-DBG3). [`Probe::ngp_view`] copies the graphics
+//!   chip (registers, tile maps, sprites with their chains resolved, shade LUTs, palette RAM,
+//!   tiles, the window, the raster and the values the line in progress latched), the
+//!   TMP95C061 peripherals (interrupt requests and levels, timers, micro-DMA channels and
+//!   their triggers, serial, converter, watchdog, clock gear and calendar), the T6W28 with
+//!   both DACs, and the flash chips (command state, protected and dirty blocks). It reads
+//!   nothing through a bus, so it never changes the machine. Mute and solo are
+//!   `NgpMixControl`, a host-side preview, never a core input.
+//! - **BIOS-call log** (`ngp_bios`). Off by default. While it is on every run takes the
+//!   observed path, and the log is built from the retired instruction stream, so it adds no
+//!   hook to the core. Each call is decoded with the system-call table in
+//!   `top-core::ngp` quirk 8, with its arguments at the call and its results at the matching
+//!   return, and survives a rewound pass as the call history does.
 //! - **Code/Data Logger and profiler** (`ngp_cdl`, `ngp_profiler`). Both are off by
 //!   default. While either is on, every run takes the observed path. Their records are
 //!   withdrawn with a rewound pass and kept when the pass is retained.
@@ -160,15 +173,17 @@ use top_host_api::{
     AccessKind, AccessPhase, AccessSpace, AddressSpace, CallHistory, CdlConfig, CdlSummary,
     DebugCpu, DebugError, DebugStop, FreezeEntry, LastWriter, ListingLine, Location,
     MAX_TRACE_BYTES, MemorySearchPage, MemorySearchRefinement, MemorySearchRequest,
-    MemorySearchRevision, MemorySearchSummary, NgpProfilerView, Probe, Register, RegisterPoke,
-    Rule, RuleAction, RuleHit, RuleHitCategory, RuleId, RuleSelector, RuleStatus, RuleTrigger,
-    SourceId, StepUnit, StopDetail, StopReason, TraceConfig, TraceCpuMask, TraceEntry,
-    TraceLogView, TraceRegisters, TranscriptView,
+    MemorySearchRevision, MemorySearchSummary, NgpBiosLogView, NgpHardwareView, NgpProfilerView,
+    Probe, Register, RegisterPoke, Rule, RuleAction, RuleHit, RuleHitCategory, RuleId,
+    RuleSelector, RuleStatus, RuleTrigger, SourceId, StepUnit, StopDetail, StopReason, TraceConfig,
+    TraceCpuMask, TraceEntry, TraceLogView, TraceRegisters, TranscriptView,
 };
 
+use super::ngp_bios::{self as bios, BiosLog};
 use super::ngp_cdl::{self, Cdl};
 use super::ngp_condition::{self as condition, Condition};
 use super::ngp_profiler::{self as profile, Profiler};
+use super::ngp_views;
 use super::trace::TraceBuffer;
 
 mod mutation;
@@ -245,6 +260,7 @@ pub struct NgpDebugSession {
     profiler: Option<Profiler>,
     profiler_epoch: u64,
     cdl_epoch: u64,
+    bios_epoch: u64,
     cart_len: usize,
 }
 
@@ -290,6 +306,7 @@ impl NgpDebugSession {
             profiler: None,
             profiler_epoch: 0,
             cdl_epoch: 0,
+            bios_epoch: 0,
             cart_len,
         }
     }
@@ -315,6 +332,16 @@ impl NgpDebugSession {
     #[must_use]
     pub const fn iterations(&self) -> bool {
         self.exec.obs.iterations
+    }
+
+    /// The BIOS routine each system-call slot names, read with the side-effect-free peek.
+    fn bios_table(&self) -> [u32; bios::SLOTS] {
+        core::array::from_fn(|slot| {
+            let at = bios::TABLE + 4 * u32::try_from(slot).unwrap_or(0);
+            BiosLog::target(core::array::from_fn(|i| {
+                self.system.ngp_peek(at + u32::try_from(i).unwrap_or(0))
+            }))
+        })
     }
 
     /// Whether a rule or a step makes the next run take the stoppable path.
@@ -345,6 +372,7 @@ impl NgpDebugSession {
             && !logging
             && self.trace.is_none()
             && self.profiler.is_none()
+            && self.exec.obs.bios.is_none()
             && self.exec.obs.writes.is_none()
         {
             self.observed_until = None;
@@ -1199,6 +1227,46 @@ impl Probe for NgpDebugSession {
         Ok(())
     }
 
+    fn ngp_view(&self) -> Result<NgpHardwareView, DebugError> {
+        ngp_views::capture(&self.system).ok_or(DebugError::Unavailable)
+    }
+
+    fn ngp_bios_log_tracking(&self) -> Option<bool> {
+        Some(self.exec.obs.bios.is_some())
+    }
+
+    fn set_ngp_bios_log(&mut self, enabled: bool) -> Result<(), DebugError> {
+        if enabled {
+            if self.exec.obs.bios.is_none() {
+                self.exec.obs.bios = Some(BiosLog::new(self.bios_epoch, self.bios_table()));
+            }
+        } else if self.exec.obs.bios.take().is_some() {
+            self.bios_epoch = self.bios_epoch.wrapping_add(1);
+        }
+        Ok(())
+    }
+
+    fn ngp_bios_log_view(&self) -> Result<NgpBiosLogView, DebugError> {
+        self.exec
+            .obs
+            .bios
+            .as_ref()
+            .map(BiosLog::view)
+            .ok_or(DebugError::Unavailable)
+    }
+
+    fn clear_ngp_bios_log(&mut self) -> Result<(), DebugError> {
+        let epoch = self.bios_epoch.wrapping_add(1);
+        self.exec
+            .obs
+            .bios
+            .as_mut()
+            .ok_or(DebugError::Unavailable)?
+            .clear(epoch);
+        self.bios_epoch = epoch;
+        Ok(())
+    }
+
     fn last_writer_tracking(&self) -> Option<bool> {
         Some(self.tracking_impl())
     }
@@ -1435,6 +1503,7 @@ struct Snapshot {
     cdl: Option<ngp_cdl::Mark>,
     /// Staged profile records, and the count and ticks of the ones dropped for want of room.
     staged: Option<[(usize, u64, u64); 2]>,
+    bios: Option<BiosLog>,
 }
 
 /// Matches rules against the instruction stream and keeps the retained call history.
@@ -1454,6 +1523,8 @@ struct NgpObserver {
     conds: BTreeMap<RuleId, Arc<Spec>>,
     cdl: Option<Cdl>,
     stage: Option<profile::Stages>,
+    /// The BIOS system-call log, present only while it is on.
+    bios: Option<BiosLog>,
     /// Whether every element of a block repeat is an instruction event.
     iterations: bool,
 }
@@ -1570,6 +1641,20 @@ impl NgpObserver {
                 at.saturating_sub(cur.at),
                 flow,
             ));
+        }
+        if let Some(log) = &mut self.bios {
+            let mut text = String::new();
+            if disassemble(cur.pc, &cur.bytes, &mut text).unwrap_or(0) != 0 {
+                log.retire(&bios::Retiring {
+                    pc: cur.pc,
+                    sp: cur.sp,
+                    at: cur.at,
+                    fall: (cur.pc + u32::from(cur.len)) & ADDRESS_MASK,
+                    next_pc,
+                    text: &text,
+                    registers: &cur.registers,
+                });
+            }
         }
         if let Some(boundary) = boundary {
             if self.calls.len() == CALL_HISTORY {
@@ -1737,6 +1822,7 @@ impl Rewind for NgpObserver {
             writes: self.writes.as_ref().map_or(0, WriteJournal::mark),
             cdl: self.cdl.as_ref().map(Cdl::mark),
             staged: self.stage.as_ref().map(profile::Stages::mark),
+            bios: self.bios.clone(),
         }
     }
 
@@ -1757,6 +1843,9 @@ impl Rewind for NgpObserver {
         }
         if let (Some(stage), Some(staged)) = (self.stage.as_mut(), mark.staged) {
             stage.rewind(staged);
+        }
+        if let (Some(log), Some(saved)) = (self.bios.as_mut(), mark.bios.as_ref()) {
+            log.clone_from(saved);
         }
     }
 }
