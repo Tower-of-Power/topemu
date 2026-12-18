@@ -76,8 +76,8 @@ the same assembler. A TopEmu text map is read first, so its names win. A file th
 no symbol file (a `.lst` or `.rep` from another tool is left unread, without a
 message), or that fails to import, is reported in the debugger's symbol messages and
 the others still load. Source files are read from the directory beside the
-image, at the paths the sidecars record, and never from outside it. The extensions
-`.asm`, `.s`, `.inc`, `.c`, `.h` and `.bas` are read.
+image, at the paths the sidecars record, and never from outside it. Only files with a
+source extension are read (`.asm`, `.s`, `.inc`, `.c`, `.h` and `.bas` among them).
 
 The sidecars are display data. Loading them changes nothing about a run: the machine
 never reads them, and a game with none behaves as before.
