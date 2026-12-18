@@ -2,12 +2,12 @@
 # U-2449 — What the BIOS requires of a cartridge header before it starts the game
 
 - System — `neogeo`
-- Impact — medium
+- Impact — low
 - Source keys and contract — oracle qualification (`crates/top-content/tests/neogeo_oracle.rs`), I-NG-ORACLE0 #831, M-NG epic
 
 ## Question
 
-Which bytes of the cartridge header and which checks does the MVS and AES BIOS need before it calls the cartridge's entry points? The synthetic cartridge has the `NEO-GEO` tag at `$100` and entry jumps at `$122`, `$128`, `$12E` and `$134`, and the BIOS never reaches them.
+Which bytes of the cartridge header and which checks does the MVS and AES BIOS need before it calls the cartridge's entry points? The synthetic cartridge had the `NEO-GEO` tag at `$100` and entry jumps at `$122`, `$128`, `$12E` and `$134`, and the BIOS never reached them.
 
 ## Why it matters
 
@@ -30,12 +30,16 @@ Measured on MAME 0.289 with the MVS BIOS `euro` and the AES BIOS `asia`, using r
 
 Private end-to-end check (a scratch copy of the fixture with the block placed in a P hole, plus items 5 and 6; not committed, not reproducible without the BIOS): `$122` is reached after 4.309 s on the MVS board, and on both boards the mailbox reads magic `TNGC`, version 1, stage 4, status 1, replies `$5B` and `$58`. Declaring a full 1 MiB P area makes no difference. So the block, the vector and the AES table are the whole list for this cartridge.
 
-**Open point for the owner.** The fixture cannot pass the BIOS without those 122 bytes. Options, none applied yet: (a) the oracle and core test harnesses, which already require the private BIOS pool, write the block from the BIOS image into a reserved, zero-filled 122-byte hole of the otherwise committed fixture at run time (the repository and `expected.manifest` stay free of it, and the fixture identity does not depend on a BIOS revision); (b) the fixture builder reads the block from the BIOS at build time (the P hash then depends on the BIOS pool); (c) the owner supplies the block through some other route they consider clean; (d) no oracle boot for this fixture, and the core starts it through the programmatic entry only.
+## Decision and mechanism (owner, 2026-12-18)
+
+The block the BIOS compares against is vendor material, so it stays BIOS-supplied and never enters the repository, `cart.s`, `expected.manifest`, an issue or a pull request. The fixture holds a zero-filled 122-byte hole at P `$10000` and the `$182` pointer to it, vector 25 set to `$C00438`, and its own region table and 64-byte settings block. Any harness that boots the fixture on a real BIOS copy writes the block from the user's BIOS image into the hole at run time, into a private copy of the P image. `tools/neogeo_oracle.py` does so: a probe run with the hole empty taps the pointer target, takes the BIOS ROM address the comparing instruction reads next and reads the block from the BIOS bus. It never uses a stored copy; it only guards the result with a SHA-1 constant. The committed fixture hash therefore does not depend on a BIOS revision (the recipe id became `synthetic-oracle1-v1` because the P bytes changed). The hole lies above the first 64 KiB, so the mailbox P sum is the same with and without the fill.
+
+Result with the mechanism, committed in `testroms/neogeo/oracle.manifest`: the `boot` lines read `reached` for MVS (4.731 s) and AES (0.085 s), the mailbox reads status 1 at stage 4 with replies `$5B` and `$58`, and the first 20,000 instructions of the cartridge's own code are pinned by hash (private traces).
 
 ## How it could be settled
 
-A written specification of the header layout and of the BIOS check from sources that may be used under the clean-room policy, then a fixture header that satisfies it and a run on the oracle that reaches the mailbox with status 1. A vendor-supplied block that the BIOS compares against must not be copied into the fixture: the check does need one (oracle result 2), so the owner decides how the fixture gets it before this entry closes.
+Settled for the fixture and the oracle (see above). Still open for the core: what the real system does when the compare fails, and what the system ROM check does on other revisions of the BIOS; both belong to S-NG-SYS, which boots the same fixture on a BIOS copy and must fill the hole the same way. Whether a header that carries only our own block could ever pass is not asked: the compare is exact.
 
 ## Current implementation choice
 
-None. The fixture is unchanged and still does not boot on either BIOS. The oracle manifest records the boot probe result for both boards.
+The fixture header satisfies items 1, 2, 5 and 6 with our own bytes and item 3 through the run-time fill. The oracle manifest records the fill, boot, mailbox and cartridge-trace result for both boards.
