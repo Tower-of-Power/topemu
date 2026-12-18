@@ -261,7 +261,7 @@ impl Rewind for Subscribed {
 /// request, a `VBlank` interrupt and a host reset.
 #[test]
 fn baseline_bus_telemetry_observes_and_perturbs_nothing() {
-    use top_bus::{NeoBusEvent, NeoResetCause, neo_irq};
+    use top_bus::{NeoBusEvent, NeoDmaOutcome, NeoResetCause, neo_irq};
 
     let cut = 4 * Grid::FIELD;
     let plain = capture_run(batch_fixture(), TableKind::Exact, cut);
@@ -310,5 +310,15 @@ fn baseline_bus_telemetry_observes_and_perturbs_nothing() {
     assert!(has(&|f| matches!(
         f,
         NeoBusEvent::Reset { cause: NeoResetCause::Host, at } if *at == Grid::FIELD
+    )));
+    // The fixture's DMA is reported with the window it holds the 68000's bus for.
+    assert!(has(&|f| matches!(
+        f,
+        NeoBusEvent::CdDma {
+            outcome: NeoDmaOutcome::Applied,
+            release,
+            at,
+            ..
+        } if release > at
     )));
 }

@@ -74,6 +74,7 @@ const fn resource(master: u8) -> u16 {
 }
 
 impl NgcdMachine {
+    #[allow(clippy::too_many_lines)] // One cycle: DMA start, both buses, the effect and its probes.
     pub(super) fn effect<X: Exec>(
         &mut self,
         exec: &mut Execution<'_, X>,
@@ -101,6 +102,9 @@ impl NgcdMachine {
         if master == MAIN && Dma::is_start(&req) {
             let _scope = hooks.scope(Stage::NgcdDma);
             let start = Dma::prepare(&self.controls, self.memory.video.bank());
+            let provenance = exec
+                .wants_neo_bus()
+                .then(|| start.provenance(&self.controls));
             if matches!(start, Start::Transfer(_))
                 && self.stop_without_hypothesis(exec, at, dma::HYPOTHESIS)
             {
@@ -108,6 +112,7 @@ impl NgcdMachine {
             }
             debug_assert_eq!(record.timing().end, Some(at));
             let event = start.commit(&mut self.memory, &mut self.controls, at);
+            self.telemetry_dma(exec, provenance, at);
             if X::OBSERVED
                 && let Some(event) = event
             {

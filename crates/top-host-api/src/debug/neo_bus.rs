@@ -41,6 +41,25 @@
 //! - **Watchdog** ([`NeoWatchdog`]): kicks with the interval since the previous one,
 //!   arming and the expiry that reset the board.
 //!
+//! - **CD DMA** ([`NeoDma`], Neo Geo CD only, T-NGCD-DMA): one record per program DMA
+//!   start. It names what the guest asked for (the mode, the source, the destination, the
+//!   programmed and the used word count), how the start ended, and the window the 68000's
+//!   bus was held. For a decoder-sourced transfer it names the CD sector the words came from
+//!   (see below). The wait the 68000 charged to the hold is paired from the DMA-hold
+//!   [`NeoWait`] that ends at the record's release edge, so the record says how much of the
+//!   hold the 68000 actually lost.
+//!
+//! # Sector provenance
+//!
+//! The decoder's buffer is a ring the board overwrites. The panel is told where each
+//! sector's header landed ([`NeoBusEvent::CdSectorBuffered`](top_bus::NeoBusEvent)) and
+//! attributes a decoder-sourced DMA to the newest sector whose 2,352-byte block (the sync
+//! pattern, the header and the payload) covers the transfer's first byte, and its last
+//! byte. `source_lba` and `source_last_lba` are those sectors, counted from the first
+//! program sector, and differ when a transfer crosses a sector boundary. Either is `None`
+//! when the byte is not covered by a Mode 1 sector the panel saw: observation started after
+//! it was buffered, a gap intervened, the board reset, or a CD-DA block overwrote it.
+//!
 //! # Gaps and drops
 //!
 //! - `gaps`: how many times continuity was lost since the last clear: an unobserved
@@ -60,6 +79,8 @@
 use alloc::vec::Vec;
 
 use crate::{SourceId, Time};
+
+pub use top_bus::{NeoDmaMode, NeoDmaOutcome, NeoDmaSource, NeoDmaTarget};
 
 /// Hard bound on each retained record ring.
 pub const MAX_NEO_BUS_RECORDS: usize = 256;
@@ -167,6 +188,74 @@ pub struct NeoWatchdog {
     pub kind: NeoWatchdogKind,
 }
 
+/// One program DMA start of the Neo Geo CD (T-NGCD-DMA), oldest first in
+/// [`NeoBusView::dma`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NeoDma {
+    pub seq: u64,
+    pub outcome: NeoDmaOutcome,
+    /// `None` when the first program word was not one the board runs.
+    pub mode: Option<NeoDmaMode>,
+    /// Where the words went. `None` when nothing was stored.
+    pub target: Option<NeoDmaTarget>,
+    pub source: NeoDmaSource,
+    /// The CD sector the first word came from, for a decoder-sourced transfer whose buffer
+    /// position the panel could attribute (see the module header).
+    pub source_lba: Option<u32>,
+    /// The CD sector the last word came from.
+    pub source_last_lba: Option<u32>,
+    /// The address the first store goes to, as programmed.
+    pub destination: u32,
+    /// The word count the guest wrote.
+    pub programmed: u32,
+    /// The iterations the transfer ran (the programmed count, capped by the decoder's
+    /// byte count for a decoder-sourced mode). Zero when nothing was stored.
+    pub words: u32,
+    /// The tick the transfer was applied at.
+    pub at: Time,
+    /// The edge the 68000's bus is held until. Equal to `at.edge` when nothing was stored.
+    pub release_edge: u64,
+    /// `release_edge - at.edge`: how long the program DMA owned the main bus.
+    pub hold_ticks: u64,
+    /// The wait charged to the 68000's parked cycle at the release. `Some(0)` when it posted
+    /// no cycle during the hold. `None` while the hold is still open at the cut, and when a
+    /// gap lost the pairing.
+    pub parked_ticks: Option<u64>,
+}
+
+impl NeoDma {
+    /// The words stored: iterations times the words each stores.
+    #[must_use]
+    pub fn stored_words(&self) -> u64 {
+        u64::from(self.words) * u64::from(self.mode.map_or(0, NeoDmaMode::stores))
+    }
+}
+
+/// Cumulative CD DMA totals since the last clear. They survive ring eviction.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct NeoDmaTotals {
+    /// Starts that stored words.
+    pub transfers: u64,
+    /// Starts that stored nothing: unarmed, unsupported or a zero count.
+    pub rejected: u64,
+    /// Applied transfers that read the decoder's buffer.
+    pub from_decoder: u64,
+    /// Words stored by applied transfers.
+    pub stored_words: u64,
+    /// Ticks the program DMA owned the 68000's bus.
+    pub hold_ticks: u64,
+    /// The longest single hold.
+    pub longest_hold_ticks: u64,
+    /// Ticks the 68000 lost to those holds (paired waits).
+    pub parked_ticks: u64,
+    /// Holds in which the 68000 had a cycle parked.
+    pub contended: u64,
+    /// Sectors the decoder published into its buffer.
+    pub sectors_buffered: u64,
+    /// Decoder-sourced transfers whose first word could not be attributed to a sector.
+    pub unattributed: u64,
+}
+
 /// Waits of one master, split by cause.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct NeoMasterWaits {
@@ -220,6 +309,8 @@ pub struct NeoBusTotals {
     pub host_resets: u64,
     /// The longest interval between two observed kicks.
     pub longest_kick_gap_ticks: u64,
+    /// The Neo Geo CD's program DMA (all zero on a board without one).
+    pub dma: NeoDmaTotals,
 }
 
 /// A board's side of the panel: what it has, and its watchdog.
@@ -250,6 +341,8 @@ pub struct NeoBusSnapshot {
     pub nmi_enabled: Option<bool>,
     pub watchdog_armed: Option<bool>,
     pub last_kick: Option<Time>,
+    /// The program DMA still owns the 68000's bus at the cut: the edge it releases it at.
+    pub dma_hold_until: Option<Time>,
 }
 
 /// Owned snapshot of the opt-in Neo family bus and interrupt telemetry.
@@ -263,12 +356,15 @@ pub struct NeoBusView {
     pub irqs: Vec<NeoIrq>,
     pub mailbox: Vec<NeoMailbox>,
     pub watchdog: Vec<NeoWatchdog>,
+    /// CD program DMA starts (Neo Geo CD only).
+    pub dma: Vec<NeoDma>,
     /// Continuity losses since the last clear (see the module header).
     pub gaps: u64,
     pub dropped_waits: u64,
     pub dropped_irqs: u64,
     pub dropped_mailbox: u64,
     pub dropped_watchdog: u64,
+    pub dropped_dma: u64,
     /// Monotonic discontinuity epoch (clear, load, reset, rewind, integrity).
     pub epoch: u64,
 }

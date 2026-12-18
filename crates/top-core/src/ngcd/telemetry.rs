@@ -37,6 +37,8 @@
 //! | `CommandPost`, `ReplyRead` | the 68000's write and read of `$320000` | the mailbox latches |
 //! | `CommandRead`, `ReplyPost`, `NmiGate` | the Z80's ports `$00`, `$0C`, `$08`-`$0B`, `$18` | the same latches |
 //! | `WatchdogKick`, `WatchdogArm`, `Reset` | `$300000`/`$300001`, `$FF016F`, the expiry edge and the host reset | the watchdog counter |
+//! | `CdDma` (T-NGCD-DMA) | the commit of a program DMA start, whatever its outcome | the operand registers, the decoder's transfer latch, the resolved target and the release edge the commit set |
+//! | `CdSectorBuffered` (T-NGCD-DMA) | the decoder publishing a sector into its buffer | the decoder's header pointer after the publication and the sector's address relative to the first program sector |
 //!
 //! The address decode here restates the board's own (`board.rs`, §1 and §2). It only
 //! classifies an access the board has already decoded and applied.
@@ -54,6 +56,12 @@
 //!   until the next write replaces it and is then counted as dropped.
 //! - The program DMA's bus hold is reported through the cycle it parks. A hold during
 //!   which the 68000 posted no cycle charges nobody.
+//! - `CdSectorBuffered` says where a sector's header landed, not what the guest later does
+//!   with the buffer. A decoder reset through its selector zero-fills the buffer without a
+//!   fact, and the guest can write the buffer's pointer registers. The session attributes a
+//!   DMA read to the newest sector whose span covers the address, so a read after such a
+//!   reset can name a sector that is no longer there until the next publication
+//!   overwrites it.
 //!
 //! # Cartridge board
 //!
@@ -62,11 +70,13 @@
 //! `TIMER` and `POWER_ON` bits, `IrqAccept` from its acknowledge write and cycle,
 //! the same mailbox and watchdog facts (the latch addresses are shared), and
 //! `Reset` from the expiry edge and the host reset. It has no DMA hold and no sound-bus
-//! request, so it emits no `Wait` and no `SoundBus`.
-use super::{MAIN, NgcdMachine, SOUND};
+//! request, so it emits no `Wait` and no `SoundBus`, and it has no program DMA or decoder, so
+//! it emits no `CdDma` and no `CdSectorBuffered`.
+use super::{MAIN, NgcdMachine, SOUND, decoder::Decoder, dma::Provenance};
 use crate::{Exec, Execution};
 use top_bus::{
-    CycleKind, CycleReq, CycleStatus, NeoBusEvent, NeoResetCause, NeoWaitCause, RecordPhase, Size,
+    CycleKind, CycleReq, CycleStatus, NeoBusEvent, NeoDmaOutcome, NeoResetCause, NeoWaitCause,
+    RecordPhase, Size,
 };
 
 /// A control-register slot of the `$FF0000` window, as the board decodes it.
@@ -201,6 +211,52 @@ impl NgcdMachine {
     ) {
         if exec.wants_neo_bus() {
             exec.neo_bus(NeoBusEvent::Ipl { level, sources, at });
+        }
+    }
+
+    /// Report a program DMA start that has just been committed (T-NGCD-DMA). `provenance`
+    /// is [`super::dma::Start::provenance`], taken before the commit consumed the start.
+    pub(super) fn telemetry_dma<X: Exec>(
+        &self,
+        exec: &mut Execution<'_, X>,
+        provenance: Option<Provenance>,
+        at: u64,
+    ) {
+        let Some(p) = provenance else {
+            return;
+        };
+        let release = match p.outcome {
+            NeoDmaOutcome::Applied => self.controls.dma.release.unwrap_or(at),
+            _ => at,
+        };
+        exec.neo_bus(NeoBusEvent::CdDma {
+            outcome: p.outcome,
+            mode: p.mode,
+            target: p.target,
+            source: p.source,
+            destination: p.destination,
+            programmed: p.programmed,
+            words: p.words,
+            release,
+            at,
+        });
+    }
+
+    /// Report a sector the decoder has just published into its buffer (T-NGCD-DMA). `lba` is
+    /// `None` for a CD-DA block. Nothing is reported when the decoder did not write its
+    /// buffer.
+    pub(super) fn telemetry_buffered<X: Exec>(
+        exec: &mut Execution<'_, X>,
+        decoder: &Decoder,
+        lba: Option<u32>,
+        at: u64,
+    ) {
+        if decoder.enabled() && decoder.writes_buffer() && exec.wants_neo_bus() {
+            exec.neo_bus(NeoBusEvent::CdSectorBuffered {
+                lba,
+                position: decoder.header_position(),
+                at,
+            });
         }
     }
 

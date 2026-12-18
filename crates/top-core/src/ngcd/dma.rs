@@ -231,7 +231,9 @@ use super::{
     later,
 };
 use alloc::{vec, vec::Vec};
-use top_bus::{CycleReq, Event, HackId, Size};
+use top_bus::{
+    CycleReq, Event, HackId, NeoDmaMode, NeoDmaOutcome, NeoDmaSource, NeoDmaTarget, Size,
+};
 use top_state::{MemBlock, pod_struct};
 
 pub(super) const HYPOTHESIS: HackId = HackId::NgcdAtomicDma;
@@ -405,6 +407,19 @@ impl Mode {
         }
     }
 
+    /// The mode's family-wide name (T-NGCD-DMA).
+    const fn neo(self) -> NeoDmaMode {
+        match self {
+            Self::Fill => NeoDmaMode::Fill,
+            Self::Copy => NeoDmaMode::Copy,
+            Self::Expand => NeoDmaMode::Expand,
+            Self::DecoderCopy => NeoDmaMode::DecoderCopy,
+            Self::DecoderExpand => NeoDmaMode::DecoderExpand,
+            Self::AddressWords => NeoDmaMode::AddressWords,
+            Self::AddressBytes => NeoDmaMode::AddressBytes,
+        }
+    }
+
     const fn clocks(self) -> u64 {
         match self {
             Self::Fill => 4,
@@ -568,7 +583,61 @@ fn repeat_program_period(
     }
 }
 
+/// What an observer is told of a DMA start, read before the start commits (T-NGCD-DMA).
+/// The release edge and the start tick are added by the reporting site.
+#[derive(Clone, Copy)]
+pub(super) struct Provenance {
+    pub(super) outcome: NeoDmaOutcome,
+    pub(super) mode: Option<NeoDmaMode>,
+    pub(super) target: Option<NeoDmaTarget>,
+    pub(super) source: NeoDmaSource,
+    pub(super) destination: u32,
+    pub(super) programmed: u32,
+    pub(super) words: u32,
+}
+
 impl Start {
+    /// The provenance of this start: where the words come from, where they go and how
+    /// many. Reads the start, the operand registers and the decoder's transfer latch and
+    /// changes nothing (T-NGCD-DMA).
+    pub(super) fn provenance(&self, c: &Controls) -> Provenance {
+        let dma = &c.dma;
+        let mode = Mode::decode(dma.program[0]);
+        let [a1, a2] = dma.addresses;
+        let source = match mode {
+            Some(mode) if mode.uses_memory_source() => NeoDmaSource::Memory { address: a1 },
+            Some(mode) if mode.uses_decoder() => NeoDmaSource::Decoder {
+                dac: c.decoder.transfer.dac,
+                dbc: c.decoder.transfer.dbc,
+            },
+            _ => NeoDmaSource::Generated,
+        };
+        let destination = if mode.is_some_and(Mode::uses_memory_source) {
+            a2
+        } else {
+            a1
+        };
+        let (outcome, target, words) = match self {
+            Self::Zero => (NeoDmaOutcome::ZeroCount, None, 0),
+            Self::Unsupported => (NeoDmaOutcome::Unsupported, None, 0),
+            Self::Unarmed => (NeoDmaOutcome::Unarmed, None, 0),
+            Self::Transfer(transfer) => (
+                NeoDmaOutcome::Applied,
+                Some(transfer.target.neo()),
+                transfer.count,
+            ),
+        };
+        Provenance {
+            outcome,
+            mode: mode.map(Mode::neo),
+            target,
+            source,
+            destination,
+            programmed: dma.count,
+            words,
+        }
+    }
+
     pub(super) fn commit(self, memory: &mut Memory, c: &mut Controls, at: u64) -> Option<Event> {
         c.dma.busy = true;
         match self {

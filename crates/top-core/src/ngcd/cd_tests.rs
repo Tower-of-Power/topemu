@@ -1305,3 +1305,77 @@ fn inconsistent_drive_deadlines_are_refused_in_every_state_form() {
         assert_eq!(hash(&mut sys), before);
     }
 }
+
+/// Subscribed to the Neo bus telemetry, keeping the decoder's buffer facts (T-NGCD-DMA).
+#[derive(Default)]
+struct BufferFacts(Vec<top_bus::NeoBusEvent>);
+
+impl Observer for BufferFacts {
+    const ENABLED: bool = true;
+    const NEO_BUS_TELEMETRY: bool = true;
+    type Reason = ();
+
+    fn wants_neo_bus(&self) -> bool {
+        true
+    }
+
+    fn neo_bus(&mut self, event: top_bus::NeoBusEvent) {
+        if matches!(event, top_bus::NeoBusEvent::CdSectorBuffered { .. }) {
+            self.0.push(event);
+        }
+    }
+
+    fn event(&mut self, _: u8, _: &Event) {}
+
+    fn apply(&mut self, _: u16, _: &Apply) {}
+
+    fn probe(&mut self, _: &ProbeEvent, _: bool) -> Flow<()> {
+        Flow::Continue
+    }
+}
+
+impl Rewind for BufferFacts {
+    type Mark = usize;
+
+    fn mark(&mut self) -> usize {
+        self.0.len()
+    }
+
+    fn rewind(&mut self, mark: &usize) {
+        self.0.truncate(*mark);
+    }
+}
+
+#[test]
+fn an_observer_is_told_where_each_sector_landed_in_the_decoder_buffer() {
+    use top_bus::NeoBusEvent;
+
+    let (mut sys, _) = cd_boot(Board::Front, &STOP_CPU, true);
+    let mut slot = sys.slot();
+    let m = &mut sys.machine.sys;
+    dec_write(m, 10, 0x84);
+    send(m, track_cmd(1), 0);
+    let mut trace = Inspect::trace(BufferFacts::default(), TableKind::Fast);
+    run(&mut sys, &mut trace, 2 * Grid::DATA_SECTOR + 1, &mut slot);
+    let [
+        NeoBusEvent::CdSectorBuffered {
+            lba: Some(0),
+            position: first,
+            at: first_at,
+        },
+        NeoBusEvent::CdSectorBuffered {
+            lba: Some(1),
+            position: second,
+            at: second_at,
+        },
+    ] = trace.obs.0[..]
+    else {
+        panic!("two buffered sectors expected, got {:?}", trace.obs.0);
+    };
+    assert_eq!(
+        (first_at, second_at),
+        (Grid::DATA_SECTOR, 2 * Grid::DATA_SECTOR)
+    );
+    // The write pointer advances by one 2,352-byte block per sector.
+    assert_eq!(second, first.wrapping_add(2352));
+}
