@@ -468,6 +468,8 @@ impl NeoGeoMachine {
                 self.main
                     .skip_to(later(self.main.now(), u64::from(grid.m68000().get())));
             }
+            // One `run` owns the whole window. `steps` is 1 only for a
+            // single tick; a batch asks the CPU to walk up to `until` itself.
             if stop != Stop::Bound || steps != 1 {
                 break;
             }
@@ -501,6 +503,7 @@ impl NeoGeoMachine {
                 self.sound
                     .skip_to(later(at, t_states * u64::from(grid.z80().get())));
             }
+            // One `run` owns the whole window, as on the 68000.
             if stop != Stop::Bound || steps != 1 {
                 break;
             }

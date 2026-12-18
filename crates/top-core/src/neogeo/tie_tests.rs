@@ -107,6 +107,27 @@ fn set_vectors(sys: &mut System<NeoGeo>) {
 }
 
 #[test]
+fn a_power_on_unmapped_read_returns_the_initial_prefetch_word() {
+    // U-2401: IRC is the power-on 0 until the first prefetch completes.
+    // There is no 0xFFFF recursion guard.
+    for board in BOARDS {
+        let mut sys = boot(board);
+        assert_eq!(sys.machine.sys.main.registers().irc, 0, "{board:?}");
+        let word = req(
+            board,
+            MAIN,
+            CycleKind::Read,
+            0x36_0000,
+            Size::Word,
+            0,
+            tick(board),
+        );
+        let (data, status) = sys.machine.sys.main_bus(&word, 0);
+        assert_eq!((data, status), (0, CycleStatus::OpenBus), "{board:?}");
+    }
+}
+
+#[test]
 fn an_unmapped_read_returns_the_prefetch_word() {
     for board in BOARDS {
         let mut sys = boot(board);

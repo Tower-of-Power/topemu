@@ -410,14 +410,15 @@ impl NeoGeoMachine {
 }
 
 fn write_work(memory: &mut Memory, addr: u32, word: bool, data: u32) {
-    let [lo, hi, ..] = data.to_le_bytes();
+    // `b0` is the first little-endian byte of the bus word, `b1` the next.
+    let [b0, b1, ..] = data.to_le_bytes();
     let index = addr as usize & 0xffff;
     let ram = &mut memory.ram[WORK];
     if word {
-        assert!(ram.set(index, hi));
-        assert!(ram.set(index | 1, lo));
+        assert!(ram.set(index, b1));
+        assert!(ram.set(index | 1, b0));
     } else {
-        assert!(ram.set(index, lo));
+        assert!(ram.set(index, b0));
     }
 }
 
