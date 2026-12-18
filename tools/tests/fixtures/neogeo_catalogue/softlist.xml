@@ -1,0 +1,119 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE softwarelist SYSTEM "softwarelist.dtd">
+<!-- Synthetic software list for tools/tests. Not derived from any real list. SENTINEL-FILE-COMMENT -->
+<softwarelist name="neogeo" description="synthetic">
+
+	<software name="zeta">
+		<description>Zeta Test Set (synthetic)</description>
+		<year>1991</year>
+		<publisher>Synthetic Works</publisher>
+		<info name="serial" value="SENTINEL-SERIAL"/>
+		<info name="alt_title" value="SENTINEL-ALT-TITLE"/>
+		<sharedfeat name="compatibility" value="SENTINEL-COMPAT"/>
+		<part name="cart" interface="neo_cart">
+			<feature name="slot" value="SENTINEL-SLOT-CMC42"/>
+			<dataarea name="maincpu" width="16" endianness="big" size="0x100000">
+				<rom loadflag="load16_word_swap" name="z-p1.p1" offset="0x000000" size="0x080000" crc="93312bde" sha1="888e1bf8993284139e0c32e3f1714cdd23336782" /> <!-- SENTINEL-CHIP-COMMENT -->
+				<rom loadflag="load16_word_swap" name="z-p2.p2" offset="0x080000" size="0x080000" crc="188dd58a" sha1="6da198d8836a5b03b724579d5e820a5c6dcd87d6" />
+			</dataarea>
+			<dataarea name="fixed" size="0x20000">
+				<rom name="z-s1.s1" offset="0x000000" size="0x020000" crc="ffbc02cd" sha1="882f0aaf50cd4cb7ba89bdddb49564a0711ea3e0" />
+				<rom size="0x020000" loadflag="ignore" />
+			</dataarea>
+			<dataarea name="audiocpu" size="0x20000">
+				<rom name="z-m1.m1" offset="0x000000" size="0x020000" crc="f42d14f1" sha1="a489d4cf5ec95bff05d3d426fdd603131616855d" />
+			</dataarea>
+			<dataarea name="ymsnd:adpcma" size="0x300000">
+				<rom name="z-v1.v1" offset="0x000000" size="0x200000" crc="4a2b79f8" sha1="17ace962f45273ab3078a3ab3dd21a681f85d2ec" />
+				<rom name="z-v2.v2" offset="0x200000" size="0x100000" crc="c19787ac" sha1="1aa3e45906afd883b6a2e0b37c0f0b207852effa" />
+			</dataarea>
+			<dataarea name="ymsnd:adpcmb" size="0x100000">
+				<rom name="z-v3.v3" offset="0x000000" size="0x100000" crc="0e2cd05f" sha1="78200341236a5f18c030feedfbba183bddae35e7" />
+			</dataarea>
+			<dataarea name="sprites" size="0x600000">
+				<rom loadflag="load16_byte" name="z-c1.c1" offset="0x000000" size="0x100000" crc="d59e871e" sha1="174860f174484d3e6fca25158ff7b6e65fbf13dc" />
+				<rom size="0x100000" offset="0x400000" loadflag="continue" />
+				<rom loadflag="load16_byte" name="z-c2.c2" offset="0x000001" size="0x100000" crc="5e22794a" sha1="7851658ad666db5a2ca4dfdb916280ddbe15ce1d" />
+				<rom size="0x100000" offset="0x400001" loadflag="continue" />
+				<rom loadflag="load16_byte" name="z-c3.c3" offset="0x200000" size="0x080000" crc="91992eb9" sha1="e2f36e327ca6650dc4cc7048df39c3fd47326dca" />
+				<rom loadflag="load16_byte" name="z-c4.c4" offset="0x200001" size="0x080000" crc="922a83a3" sha1="489209d4af1e4d1f119a3002423e7e8524cdd49c" />
+			</dataarea>
+		</part>
+	</software>
+
+	<software name="alpha">
+		<description>Alpha Test Set (synthetic)</description>
+		<year>1990</year>
+		<publisher>Synthetic Works</publisher>
+		<part name="cart" interface="neo_cart">
+			<dataarea name="maincpu" width="16" endianness="big" size="0x100000">
+				<rom loadflag="load16_word_swap" name="a-p1.p1" offset="0x000000" size="0x080000" crc="f6e8e3ea" sha1="77a6c83ee8bd259ef84e1ee677de6e9eb28093c0" />
+			</dataarea>
+			<dataarea name="fixed" size="0x20000">
+				<rom name="a-s1.s1" offset="0x000000" size="0x020000" crc="9a65caf9" sha1="7c316f75c2e56bd631dd6a21bccca9c3c853ba24" />
+			</dataarea>
+			<dataarea name="audiocpu" size="0x20000">
+				<rom name="a-m1.m1" offset="0x000000" size="0x020000" crc="91f4dcc5" sha1="63ab9f23f7c6a1959853004a853b7379aa4be4a0" />
+			</dataarea>
+			<dataarea name="ymsnd:adpcma" size="0x80000">
+				<rom name="a-v1.v1" offset="0x000000" size="0x080000" crc="2ff2b1cc" sha1="9b67a0e4a06da5c56987d0acd4228b46cc588b53" />
+			</dataarea>
+			<dataarea name="sprites" size="0x100000">
+				<rom loadflag="load16_byte" name="a-c1.c1" offset="0x000000" size="0x080000" crc="b0474f2a" sha1="0441c230dfe14233a29b22ea87bd99bcff90509c" />
+				<rom loadflag="load16_byte" name="a-c2.c2" offset="0x000001" size="0x080000" crc="3bfbb17e" sha1="c7ca6137276addb4f633f2a7e611fc59de3c7efb" />
+			</dataarea>
+		</part>
+	</software>
+
+	<software name="alphab" cloneof="alpha">
+		<description>Alpha Test Set (revision B, synthetic)</description>
+		<year>1990</year>
+		<publisher>Synthetic Works</publisher>
+		<part name="cart" interface="neo_cart">
+			<dataarea name="maincpu" width="16" endianness="big" size="0x100000">
+				<rom loadflag="load16_word_swap" name="a-p1b.p1" offset="0x000000" size="0x080000" crc="9d779649" sha1="e941fcb554d4ff93409d7ee85e3ca338f22daa65" />
+			</dataarea>
+			<dataarea name="fixed" size="0x20000">
+				<rom name="a-s1.s1" offset="0x000000" size="0x020000" crc="9a65caf9" sha1="7c316f75c2e56bd631dd6a21bccca9c3c853ba24" />
+			</dataarea>
+			<dataarea name="audiocpu" size="0x20000">
+				<rom name="a-m1.m1" offset="0x000000" size="0x020000" crc="91f4dcc5" sha1="63ab9f23f7c6a1959853004a853b7379aa4be4a0" />
+			</dataarea>
+			<dataarea name="ymsnd:adpcma" size="0x80000">
+				<rom name="a-v1.v1" offset="0x000000" size="0x080000" crc="2ff2b1cc" sha1="9b67a0e4a06da5c56987d0acd4228b46cc588b53" />
+			</dataarea>
+			<dataarea name="sprites" size="0x100000">
+				<rom loadflag="load16_byte" name="a-c1.c1" offset="0x000000" size="0x080000" crc="b0474f2a" sha1="0441c230dfe14233a29b22ea87bd99bcff90509c" />
+				<rom loadflag="load16_byte" name="a-c2.c2" offset="0x000001" size="0x080000" crc="3bfbb17e" sha1="c7ca6137276addb4f633f2a7e611fc59de3c7efb" />
+			</dataarea>
+		</part>
+	</software>
+
+	<software name="crypt">
+		<description>Crypt Test Set (synthetic)</description>
+		<year>1999</year>
+		<publisher>Synthetic Works</publisher>
+		<part name="cart" interface="neo_cart">
+			<dataarea name="maincpu" width="16" endianness="big" size="0x200000">
+				<rom loadflag="load16_word_swap" name="k-p1.p1" offset="0x000000" size="0x100000" crc="5298bca4" sha1="51d80ba5120e03c2f6fe9d0d9f51d5c1fb35cfe2" status="baddump" />
+			</dataarea>
+			<dataarea name="fixed" size="0x20000">
+				<rom value="0" size="0x20000" offset="0x000000" loadflag="fill" />
+			</dataarea>
+			<dataarea name="audiocrypt" size="0x80000">
+				<rom name="k-m1.m1" offset="0x00000" size="0x40000" crc="3584838b" sha1="8af3d6459b21aff46131ca9f12c7b058ef84c78b" />
+			</dataarea>
+			<dataarea name="audiocpu" size="0x20000">
+				<rom name="k-nodump.m1" offset="0x000000" size="0x020000" status="nodump" />
+			</dataarea>
+			<dataarea name="ymsnd:adpcma" size="0x80000">
+				<rom name="k-v1.v1" offset="0x000000" size="0x080000" crc="8b82ee82" sha1="957948671542e0336b6dbb2c845d1f12f1a30c74" />
+			</dataarea>
+			<dataarea name="sprites" size="0x200000">
+				<rom loadflag="load16_byte" name="k-c1.c1" offset="0x000000" size="0x100000" crc="14371064" sha1="48f824f9b9f7fb0ba0e48376b6c429bb8dcd11f4" />
+				<rom loadflag="load16_byte" name="k-c2.c2" offset="0x000001" size="0x100000" crc="9f8bee30" sha1="e961b662600b1c06476680dee42c1a73626001fa" />
+			</dataarea>
+		</part>
+	</software>
+
+</softwarelist>
