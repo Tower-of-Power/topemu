@@ -756,9 +756,13 @@
 //! 9. **Start-up.** The argument block is written when `elf_main` is first entered, so the video
 //!    type and the clock word come from the tick rate of the first cycle (NTSC 0, PAL and SECAM
 //!    1; PAL60 is never produced). `ColorLookup` follows the same rate.
-//! 10. **Options.** `ElfOptions { fast, tier1 }`: `fast` selects the unit-cycle profile at
-//!     300 MHz, `tier1` gates `MOVW`/`MOVT`. They are set on the `Mapper` before a power cycle.
-//!     Wiring them to the session options is not part of this change.
+//! 10. **Options.** `ElfOptions { fast, tier1 }`. `fast` selects the unit-cycle profile at
+//!     300 MHz and is the session option `a2600_elf_fast` (`Config::elf_fast`), read at
+//!     power-on, recorded in the identity only when on, and refused under Hardcore, Ranked
+//!     and Verify. `tier1` stays on. The core implements T0 and T1 together (cortex-m header,
+//!     "Scope and tiers") and U-3110 leaves that choice in place while it asks about the DSP
+//!     extension and the FPU, so the session always passes `tier1: true`. It is not a player
+//!     switch. Both are applied by `Mapper::with_elf_options` at power-on.
 //! 11. **Overblank routine.** The 49 bytes are our own: `testroms/a2600/elf/overblank.s` assembles
 //!     to them with ca65. The polling load is at `$A9` and the branch at `$AC`, as section 4.4 note 4
 //!     needs; one pass is at most 40 cycles after `WSYNC`.
