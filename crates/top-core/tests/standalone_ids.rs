@@ -511,7 +511,7 @@ fn ngcd_state_identity_per_profile() {
 }
 
 fn neogeo_fixture(board: top_core::neogeo::Board) -> System<top_core::neogeo::NeoGeo> {
-    use top_core::neogeo::{Cartridge, Firmware, NeoGeo};
+    use top_core::neogeo::{Cartridge, Firmware};
     let mut bios = vec![0; 0x2_0000];
     bios[..8].copy_from_slice(&[0x00, 0x10, 0xf3, 0x00, 0x00, 0xc0, 0x01, 0x00]);
     bios[0x100..0x102].copy_from_slice(&[0x60, 0xfe]); // BRA.S self
@@ -536,7 +536,6 @@ fn neogeo_fixture(board: top_core::neogeo::Board) -> System<top_core::neogeo::Ne
         m1: vec![0x76; 0x1_0000].into_boxed_slice(),
         ..Cartridge::default()
     };
-    let _ = NeoGeo::REFERENCE_DOMAIN;
     System::neogeo_boot(board, firmware, Some(cartridge), INSTANCE).unwrap()
 }
 
@@ -573,6 +572,7 @@ fn neogeo_cartridge_chunk_and_run_identity() {
         layout::<top_core::neogeo::watchdog::Watchdog>(),
         0x70a5_3846_fe7f_9fcd
     );
+    // PWindows and Interrupts are both one u8 field in 0..8, so one digest.
     assert_eq!(
         layout::<top_core::cartridge::neogeo::PWindows>(),
         0xfcb3_7942_cfa0_fed6

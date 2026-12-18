@@ -67,7 +67,7 @@ static TABLE: ResourceTable =
     ResourceTable::exact::<2, { Resource::Global as usize + 1 }>(|seed| {
         top_state::xxh64(
             seed,
-            b"NG tie 1: 68000 then Z80, LSPC, OPNB, board registers",
+            b"NG tie 1: host, watchdog, LSPC and OPNB, 68000 effect, Z80 effect, IPL",
         )
     });
 
