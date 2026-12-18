@@ -30,6 +30,8 @@ U-1400..U-1459 are reserved for M-A26, the Atari 2600 (epic #317): 6502/6507 U-1
 
 U-1460..U-1499 are reserved for M-A26 phase 6, the ARM-assisted cartridges (R-ARM #416, 2026-12-17): ARM7TDMI instruction set and exceptions U-1460..1469, LPC2103 flash/MAM/RAM/peripherals U-1470..1479, ARM time against the 6507 timeline U-1480..1485, DPC+ U-1486..1489, CDF/CDFJ/CDFJ+ U-1490..1495, board implementation U-1496..1498 (I-ARMCART #420, 2026-12-17), spare U-1499.
 
+U-3100..U-3139 are reserved for M-A26 phase 7, the optional Atari 2600 work (epic #317, 2026-12-18): Supercharger fast load U-3100..3109 (#1098), ELF cartridges and the Cortex-M core U-3110..3129 (#425), TIA as a music editor target U-3130..3135 (#428), spare U-3136..3139.
+
 U-1460 through U-1462, U-1469, U-1470 through U-1475, U-1480 through U-1483 and U-1486 through U-1494 were filed from the ARM specification ([`top-arm`](../../crates/top-arm/src/lib.rs), issue #416) on 2026-12-17. U-1463 through U-1467 were filed by the ARM core implementation (issue #418) the same day. U-1496 through U-1498 were filed by the ARM cartridge implementation (issue #420).
 
 U-2000..U-2079 are reserved for M-GB (Game Boy / Game Boy Color, epic #742, 2026-12-17): SM83 CPU U-2000..2009, PPU U-2010..2029, APU U-2030..2039, system U-2040..2049, cartridges U-2050..2064, peripherals and link U-2065..2071, Super Game Boy U-2072..2075, tools U-2076..2079.

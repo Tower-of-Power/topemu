@@ -17,7 +17,7 @@ use std::{
     thread,
 };
 use top_core::ngp::{
-    Cartridge, Model,
+    BootError, Cartridge, Model,
     persist::{FileError, Files, Job, LoadError, Loaded, Outcome, Store},
 };
 
@@ -130,6 +130,17 @@ impl Files for FsFiles {
     }
 }
 
+/// Why a store load did not produce the members of a boot.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum NgpLoadError {
+    /// The cartridge fits no flash profile, so it has no save key. Retrying
+    /// cannot help: the content is the problem, never the store.
+    Cartridge(BootError),
+    /// The store was refused as corrupt, or a read failed. A transport failure
+    /// can be retried.
+    Store(LoadError),
+}
+
 /// The store of one data root.
 pub struct NgpStore {
     store: Store<FsFiles>,
@@ -147,16 +158,21 @@ impl NgpStore {
     /// The profile of `model` and the flash save of `cartridge`, still sealed.
     ///
     /// # Errors
-    /// A corrupt store, which is left untouched, or a failed read. A
-    /// cartridge that fits no flash profile counts as a corrupt request.
+    /// A cartridge that fits no flash profile ([`NgpLoadError::Cartridge`]),
+    /// a corrupt store, which is left untouched, or a failed read
+    /// ([`NgpLoadError::Store`]).
     pub fn load(
         &mut self,
         model: Model,
         cartridge: Option<&Cartridge>,
-    ) -> Result<Loaded, LoadError> {
-        let key = top_session::ngp_cartridge_key(cartridge)
-            .map_err(|_| LoadError::Io(FileError::new("the cartridge fits no flash profile")))?;
-        self.store.load(model as u8, key)
+    ) -> Result<Loaded, NgpLoadError> {
+        let key = top_session::ngp_cartridge_key(cartridge).map_err(|error| match error {
+            top_session::NgpOpenError::Cartridge(error) => NgpLoadError::Cartridge(error),
+            _ => NgpLoadError::Cartridge(BootError::Cartridge),
+        })?;
+        self.store
+            .load(model as u8, key)
+            .map_err(NgpLoadError::Store)
     }
 
     /// Run one writer job through the store.

@@ -49,6 +49,7 @@ pub mod mld;
 pub use mld::MldSession;
 mod ngcd;
 mod ngcd_video;
+mod ngp;
 mod ngp_saves;
 pub use mars::S32xView;
 pub use ngcd::{
@@ -57,9 +58,15 @@ pub use ngcd::{
     ngcd_default_hypotheses, ngcd_protection_option, ngcd_speed_option,
 };
 pub use ngcd_video::{NGCD_RGB_REVISION, NgcdPresentation};
+pub use ngp::{
+    NGP_ACHIEVEMENT_GUEST_BASE, NGP_ACHIEVEMENT_LEN, NGP_MODEL_KEY, NGP_RTC_KEY, NGP_RUN_AHEAD_KEY,
+    NgpBoot, NgpBootError, NgpEnd, NgpFirmwareClass, NgpMovie, NgpMovieEntry, NgpReplayIdentity,
+    NgpSession, ngp_achievement_guest, ngp_achievement_offset,
+};
 pub use ngp_saves::{
     Confirmed as NgpConfirmed, NgpSaves, NgpStart, OpenError as NgpOpenError,
     RtcChoice as NgpRtcChoice, cartridge_key as ngp_cartridge_key, open as ngp_open_saves,
+    open_factory as ngp_open_factory_saves,
 };
 pub use top_core::ngcd::{
     CdSpeed, HARDCORE_PROTECTION_NOTICE, NgcdOptions, ProtectionMode, SPEED_QUALIFICATION_LABEL,
