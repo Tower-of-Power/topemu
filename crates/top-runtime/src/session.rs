@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use std::{
+    io,
     num::NonZeroU64,
     path::{Path, PathBuf},
 };
@@ -334,6 +335,34 @@ pub trait RuntimeSession {
 
     fn take_save_notice(&mut self) -> Option<top_host_api::Effect> {
         None
+    }
+
+    /// Hand a console profile's queued writes to its store and take the
+    /// answers back. Called every pass of the core loop; it never blocks.
+    fn poll_durable(&mut self) {}
+
+    /// The guest powered the console off, or a close ran out of time. Reported
+    /// once, after the last confirmed images are durable.
+    fn console_off(&mut self) -> Option<crate::ConsoleOff> {
+        None
+    }
+
+    /// Wait until every image a console with its own profile has confirmed is
+    /// durable, as a hold for a game switch needs. The game keeps running.
+    ///
+    /// # Errors
+    /// Reports a store that could not take the images.
+    fn commit_durable(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+
+    /// Bring a console with its own profile down before the runtime closes
+    /// and wait for its confirmed images. Quitting always passes here.
+    ///
+    /// # Errors
+    /// Reports a store that could not take the final images.
+    fn finish_console(&mut self) -> io::Result<()> {
+        Ok(())
     }
 
     /// Raw regional internal backup RAM, when this composition has a CD unit.

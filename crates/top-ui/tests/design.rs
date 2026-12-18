@@ -328,6 +328,7 @@ const BOARD: BoardReading<'_> = BoardReading {
     source: BoardSource::Header,
     console: None,
     tape: None,
+    pocket: false,
 };
 
 fn running<'a>(slots: &'a [Option<SavedSlot<'a>>; SLOT_COUNT]) -> ShellModel<'a> {
@@ -1990,6 +1991,7 @@ fn mega_ld_library_and_open_tray_gallery() {
         source: BoardSource::Explicit,
         console: None,
         tape: None,
+        pocket: false,
     };
     model.status.board = Some(&board);
     let bar = gallery.settled(model);
@@ -2329,6 +2331,7 @@ const ATARI_BOARD: BoardReading<'_> = BoardReading {
     source: BoardSource::Catalogue,
     console: Some(ConsoleReading::new(false, false, true, true, [true, false])),
     tape: None,
+    pocket: false,
 };
 
 /// A SECAM console: the TV type switch is not wired to anything.
@@ -2338,6 +2341,7 @@ const SECAM_BOARD: BoardReading<'_> = BoardReading {
     source: BoardSource::Catalogue,
     console: Some(ConsoleReading::new(false, false, true, false, [true, true])),
     tape: None,
+    pocket: false,
 };
 
 fn atari<'a>(
@@ -2421,6 +2425,134 @@ fn atari_2600_bar_buttons_send_console_commands() {
     );
 }
 
+const POCKET_BOARD: BoardReading<'_> = BoardReading {
+    short: "NGPC",
+    full: "Runs on the Neo Geo Pocket Color. Identified by the cartridge header.",
+    source: BoardSource::Header,
+    console: None,
+    tape: None,
+    pocket: true,
+};
+
+/// Open the System menu of a running game and return its settled frame.
+fn system_menu(
+    gallery: &mut Gallery,
+    model: ShellModel<'_>,
+    name: &str,
+    scene: &str,
+) -> Vec<(NodeId, bool)> {
+    let bar = gallery.settled(model);
+    gallery.frame(model, [bar.click(Role::Button, "System")], |_, _| {});
+    for _ in 0..10 {
+        gallery.frame(model, [], |_, _| {});
+    }
+    let menu = gallery.see().frame(model, [], |_, _| {});
+    menu.dump(scene);
+    menu.tree
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.label() == Some(name))
+        .map(|(id, node)| (*id, node.is_disabled()))
+        .collect()
+}
+
+#[test]
+fn the_pocket_power_switch_is_in_the_system_menu_of_a_pocket_game_only() {
+    let mut gallery = gallery();
+    let pocket = system_menu(
+        &mut gallery,
+        atari(&EMPTY, &POCKET_BOARD),
+        "Neo Geo Pocket Power",
+        "pocket-system-menu",
+    );
+    assert_eq!(pocket.len(), 1, "one Power item");
+    assert!(!pocket[0].1, "it is available while the game runs");
+    // Another game's menu does not offer it.
+    let mut other_gallery = self::gallery();
+    let other = system_menu(
+        &mut other_gallery,
+        atari(&EMPTY, &BOARD),
+        "Neo Geo Pocket Power",
+        "other-system-menu",
+    );
+    assert!(other.is_empty());
+}
+
+#[test]
+fn the_pocket_power_menu_item_sends_the_power_command() {
+    let mut gallery = gallery();
+    let model = atari(&EMPTY, &POCKET_BOARD);
+    let power = system_menu(
+        &mut gallery,
+        model,
+        "Neo Geo Pocket Power",
+        "pocket-power-click",
+    )[0]
+    .0;
+    let chosen = gallery.frame(
+        model,
+        [UiEvent::Accessibility(ActionRequest {
+            action: Action::Click,
+            target_node: power,
+            target_tree: TreeId::ROOT,
+            data: None,
+        })],
+        |_, _| {},
+    );
+    assert!(
+        chosen
+            .output
+            .commands
+            .contains(&top_ui::shell::ShellCommand::PocketPower)
+    );
+}
+
+#[test]
+fn the_pocket_rows_are_distinct_library_systems() {
+    use top_ui::game_list::System;
+    let mono = System::NeoGeoPocket.info();
+    let colour = System::NeoGeoPocketColor.info();
+    // The chips are short enough not to clip; the sidebar keeps the full names.
+    assert_eq!(mono.short, "Pocket");
+    assert_eq!(colour.short, "Pocket Color");
+    assert_eq!(colour.label, "SNK - Neo Geo Pocket Color");
+    assert_ne!(mono.key, colour.key);
+    assert_ne!(mono.mark, colour.mark);
+    for system in [System::NeoGeoPocket, System::NeoGeoPocketColor] {
+        assert_eq!(System::from_key(system.info().key), Some(system));
+        assert!(System::ROWS.contains(&system));
+    }
+    let mut gallery = gallery();
+    gallery.window = Some([1920, 1080]);
+    let mut games = library();
+    for (id, title, system) in [
+        (200, "Synthetic Pocket", System::NeoGeoPocket),
+        (201, "Synthetic Pocket Colour", System::NeoGeoPocketColor),
+    ] {
+        games.push(Game {
+            id: GameId(id),
+            title: title.into(),
+            details: CartridgeDetails {
+                header_name: Some(title.into()),
+                file: Some(format!("{title}.ngc")),
+                ..Default::default()
+            },
+            sha1: None,
+            // What the desktop's list shows: the chip's short name.
+            system: Some(system.info().short.into()),
+            catalogue_system: system,
+            region: None,
+            size_bytes: Some(512 * 1024),
+            last_played: None,
+        });
+    }
+    gallery.shell.library.set_games(games);
+    let list = gallery.settled(ShellModel::default());
+    list.node(Role::Button, "SNK - Neo Geo Pocket, 1 game");
+    list.node(Role::Button, "SNK - Neo Geo Pocket Color, 1 game");
+    list.dump("pocket-library");
+}
+
 const fn deck(playing: bool, selected: u32, cues: u16) -> top_host_api::TapeStatus {
     top_host_api::TapeStatus {
         loads: 3,
@@ -2441,6 +2573,7 @@ const fn supercharger_board(tape: top_host_api::TapeStatus) -> BoardReading<'sta
         source: BoardSource::Catalogue,
         console: Some(ConsoleReading::new(false, false, true, true, [true, false])),
         tape: Some(tape),
+        pocket: false,
     }
 }
 
@@ -2812,4 +2945,164 @@ fn atari_2600_secam_console_ignores_the_tv_type_hotkey() {
             .iter()
             .any(|command| matches!(command, ShellCommand::Console(_)))
     );
+}
+
+/// The Pocket's BIOS, settings, controls and refusal screens.
+#[test]
+#[allow(clippy::too_many_lines)] // One fixture per screen.
+fn the_pocket_bios_settings_controls_and_refusal_screens() {
+    use top_ui::settings::{
+        BindingRow, BiosPage, BiosRow, ControlsPage, DeviceCatalog, HotkeyRow, PortBindings,
+    };
+
+    let (categories, rows) = top_session::ngp_option_schema();
+    let options = A2600Rows(categories, rows);
+    let (global, per_game) = (BTreeMap::new(), BTreeMap::new());
+    let row = |key, label, status: &str| BiosRow {
+        key,
+        label,
+        status: status.into(),
+        detail: "The 64 KiB BIOS. TopEmu identifies it by its SHA-1, not by its name.".into(),
+        overridden: false,
+        warning: true,
+        alternative_boot: None,
+        candidates: Vec::new(),
+    };
+    let bios = BiosPage {
+        folder: "/home/player/TopEmu/BIOS".into(),
+        folder_overridden: false,
+        note: None,
+        rows: vec![
+            row(
+                "ngpc_bios",
+                "Neo Geo Pocket Color BIOS",
+                "Missing · The 64 KiB Neo Geo Pocket Color BIOS. TopEmu identifies it by its SHA-1, not by its name.",
+            ),
+            row(
+                "ngp_bios",
+                "Neo Geo Pocket BIOS",
+                "bios.bin is the Neo Geo Pocket Color BIOS. Choose the Neo Geo Pocket one here.",
+            ),
+        ],
+    };
+    let action = |name: &str, key: &str, controller: &str| BindingRow {
+        action: name.into(),
+        keyboard: Some(key.into()),
+        controller: Some(controller.into()),
+        ..BindingRow::default()
+    };
+    let controls = ControlsPage {
+        catalog: DeviceCatalog::default(),
+        options: vec![],
+        layouts: None,
+        ports: vec![PortBindings {
+            title: "Pocket pad".into(),
+            device: None,
+            rows: vec![
+                action("Up", "Up", "Controller 1 D-pad up"),
+                action("Down", "Down", "Controller 1 D-pad down"),
+                action("Left", "Left", "Controller 1 D-pad left"),
+                action("Right", "Right", "Controller 1 D-pad right"),
+                action("B", "A", "Controller 1 South"),
+                action("A", "S", "Controller 1 East"),
+                action("Option", "Return", "Controller 1 Start"),
+            ],
+        }],
+    };
+    let hotkeys = [HotkeyRow {
+        action: "Neo Geo Pocket Power".into(),
+        key: None,
+        warning: None,
+    }];
+    let mut gallery = gallery();
+    let model = SettingsModel {
+        options: &options,
+        global: &global,
+        per_game: &per_game,
+        running_game: None,
+        integrity_mode: false,
+        cartridge: None,
+        folders: None,
+        library: None,
+        bios: Some(&bios),
+        controls: Some(&controls),
+        hotkeys: Some(&hotkeys),
+        playback: None,
+        master_volume: None,
+        save_diagnostic_logs: None,
+        enhanced_psg_running: None,
+    };
+    for (scene, open) in [
+        ("pocket-bios", 0),
+        ("pocket-controls", 1),
+        ("pocket-game", 2),
+    ] {
+        let mut window = SettingsWindow::default();
+        let mut draw = |gallery: &mut Gallery, events: Vec<UiEvent>| {
+            gallery.see().page(events, |ui| {
+                let opener = ui.button("Open");
+                if !window.is_open() {
+                    match open {
+                        0 => window.open_bios(&opener),
+                        1 => window.open_controls(&opener),
+                        _ => window.open_game(&opener, "pocket".into(), "Synthetic Pocket".into()),
+                    }
+                }
+                window.show(ui, &model);
+            })
+        };
+        draw(&mut gallery, vec![]);
+        let state = draw(&mut gallery, vec![]);
+        if open == 1 {
+            // Every direction and button of the Pocket is listed, so each can be remapped.
+            for action in ["Up", "Down", "Left", "Right", "B", "A", "Option"] {
+                let name = format!("{action} on pocket pad");
+                assert!(
+                    state
+                        .tree
+                        .nodes
+                        .iter()
+                        .any(|(_, node)| node.label() == Some(name.as_str())),
+                    "{name} is a row of the Pocket pad"
+                );
+            }
+        }
+        if open == 0 {
+            assert!(
+                state.tree.nodes.iter().any(|(_, node)| {
+                    node.label() == Some("Neo Geo Pocket Color BIOS")
+                        || node.value() == Some("Neo Geo Pocket Color BIOS")
+                }),
+                "{scene}"
+            );
+        }
+        state.dump(scene);
+    }
+
+    // A refusal that explains the missing firmware and where to add it.
+    let lines = vec![
+        "This game needs the Neo Geo Pocket Color BIOS, which was not found. Add it in Settings \
+         \u{2192} BIOS, or, if you only have the monochrome BIOS, set this game's console to Neo \
+         Geo Pocket in its settings."
+            .to_owned(),
+    ];
+    let message = Message {
+        title: "\u{201c}Synthetic Pocket\u{201d} did not start",
+        lines: &lines,
+        detail: Some("Neo Geo Pocket Color BIOS Missing"),
+        action: Some("Open BIOS settings\u{2026}"),
+        secondary: None,
+        dismiss: None,
+    };
+    let running_model = running(&EMPTY);
+    for _ in 0..2 {
+        gallery.frame(running_model, [], |ui, _| {
+            let _ = ask(ui, &message);
+        });
+    }
+    let shown = gallery.see().frame(running_model, [], |ui, _| {
+        let _ = ask(ui, &message);
+    });
+    shown.node(Role::Dialog, message.title);
+    shown.dump("pocket-bios-refusal");
 }

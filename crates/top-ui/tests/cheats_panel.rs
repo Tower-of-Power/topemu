@@ -26,6 +26,7 @@ const BOARD: BoardReading<'_> = BoardReading {
     source: BoardSource::Header,
     console: None,
     tape: None,
+    pocket: false,
 };
 
 fn running<'a>(slots: &'a [Option<SavedSlot<'a>>; SLOT_COUNT]) -> ShellModel<'a> {
