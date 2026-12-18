@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Neo Geo AES / MVS cartridge: how the console sees the regions (S-NG-CART, part 4).
 //!
-//! This is a specification module. It holds no code yet. I-NG-CART1 implements
-//! it in `top-cart::neogeo`. The regions and load operations are in
+//! This module holds the specification and its first implementation: the
+//! [`Cartridge`] regions, the [`PWindows`] bank latch, the NEO-ZMC
+//! [`z80_banking::Z80Banks`] and the [`pcm_buses::PcmRegions`] routing
+//! (I-NG-CORE1, #874). Running protection devices remain I-NG-PROT cuts. The regions and load operations are in
 //! `top-content::neogeo::layout`. The Z80 side is in [`z80_banking`] and the
 //! sample buses are in [`pcm_buses`]. Protection and encryption recipes
 //! (S-NG-PROT) are in [`protection`].
@@ -130,3 +132,202 @@
 pub mod pcm_buses;
 pub mod protection;
 pub mod z80_banking;
+
+use alloc::boxed::Box;
+use top_state::pod_struct;
+
+/// Bytes in one P window and in one bank step.
+pub const MIB: usize = 0x10_0000;
+/// Cartridge region count of the prepared image that this module reads.
+pub const REGIONS: usize = 6;
+
+/// The six normalized regions of one cartridge, in guest order (S-NG-CART
+/// layout part 1). The core never pads a region to a power of two. A region
+/// the recipe did not declare is empty. The regions are media: they stay
+/// outside state and rewind, and identity carries their digests.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Cartridge {
+    /// 68000 program, big-endian bytes.
+    pub p: Box<[u8]>,
+    /// Fix-layer tiles, 32 bytes per 8 by 8 tile.
+    pub s: Box<[u8]>,
+    /// Z80 program, stored once.
+    pub m1: Box<[u8]>,
+    /// ADPCM-A samples.
+    pub va: Box<[u8]>,
+    /// ADPCM-B samples. `None` routes the B bus to [`Self::va`] (`pcm_buses` quirk 2).
+    pub vb: Option<Box<[u8]>>,
+    /// Sprite tiles, 128 bytes per 16 by 16 tile in the cartridge plane order.
+    pub c: Box<[u8]>,
+}
+
+impl Cartridge {
+    /// The ADPCM bus routing of this cartridge.
+    #[must_use]
+    pub fn pcm(&self) -> pcm_buses::PcmRegions<'_> {
+        pcm_buses::PcmRegions {
+            a: &self.va,
+            b: self.vb.as_deref(),
+        }
+    }
+
+    /// Z80 bank state at power-on for this cartridge's M1.
+    #[must_use]
+    pub fn z80_banks(&self) -> z80_banking::Z80Banks {
+        z80_banking::Z80Banks::linear()
+    }
+}
+
+/// The P bank latch and its two windows (S-NG-CART quirks 1 to 6).
+///
+/// The state is the *effective* bank: a written value that the P size cannot
+/// map has already fallen back to bank 0 (quirk 4), so equal states always
+/// show equal windows.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct PWindows {
+    bank: u8,
+}
+
+pod_struct!(PWindows { 1 => bank: u8 => 0..8 });
+
+impl PWindows {
+    /// Power-on and slot-switch state: bank 0 (quirk 3).
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { bank: 0 }
+    }
+
+    /// The effective bank number, `0..=7`.
+    #[must_use]
+    pub const fn bank(self) -> u8 {
+        self.bank
+    }
+
+    /// Whether `p_len` can map `bank`: a bank is mapped only when
+    /// `(bank + 1) MiB` is below the P size (quirk 4).
+    #[must_use]
+    pub const fn maps(p_len: usize, bank: u8) -> bool {
+        (bank as usize + 1) * MIB < p_len
+    }
+
+    /// A write to `$2FFFF0..=$2FFFFF` of any width and either byte lane
+    /// latches `value & 7` (quirk 6). A P of 1 MiB or less ignores the write
+    /// (quirk 5). A bank the P cannot map falls back to bank 0 (quirk 4).
+    pub fn write(&mut self, p_len: usize, value: u16) {
+        if p_len <= MIB {
+            return;
+        }
+        let bank = (value & 7) as u8;
+        self.bank = if Self::maps(p_len, bank) { bank } else { 0 };
+    }
+
+    /// Whether a restored latch value is consistent with a P of `p_len` bytes.
+    #[must_use]
+    pub const fn valid(self, p_len: usize) -> bool {
+        self.bank < 8 && (self.bank == 0 || Self::maps(p_len, self.bank))
+    }
+
+    /// The P offset that the banked window shows at its first byte.
+    ///
+    /// P of 1 MiB or less shows offset 0, a second view of the fixed window
+    /// (quirk 3).
+    #[must_use]
+    pub const fn banked_base(self, p_len: usize) -> usize {
+        if p_len <= MIB {
+            0
+        } else {
+            MIB + MIB * self.bank as usize
+        }
+    }
+
+    /// One byte of the fixed window `$000000..=$0FFFFF`. Bytes past the loaded
+    /// region read zero (layout quirk 3, U-2418).
+    #[must_use]
+    pub fn read_fixed(p: &[u8], address: u32) -> u8 {
+        p.get((address as usize) & (MIB - 1)).copied().unwrap_or(0)
+    }
+
+    /// One byte of the banked window `$200000..=$2FFFFF`.
+    #[must_use]
+    pub fn read_banked(self, p: &[u8], address: u32) -> u8 {
+        let offset = self.banked_base(p.len()) + ((address as usize) & (MIB - 1));
+        p.get(offset).copied().unwrap_or(0)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::cast_possible_truncation)] // Fixture bytes are patterns, not values.
+mod tests {
+    use super::*;
+
+    fn p(mibs: usize) -> alloc::vec::Vec<u8> {
+        // Byte value identifies the MiB it lives in.
+        (0..mibs * MIB).map(|i| (i / MIB) as u8 + 1).collect()
+    }
+
+    #[test]
+    fn large_p_shows_bank_zero_at_the_second_mib_after_reset() {
+        let p = p(3);
+        let w = PWindows::new();
+        assert_eq!(PWindows::read_fixed(&p, 0), 1);
+        assert_eq!(w.read_banked(&p, 0x20_0000), 2);
+        assert_eq!(w.banked_base(p.len()), MIB);
+    }
+
+    #[test]
+    fn bank_write_uses_three_bits_and_maps_only_when_below_the_p_size() {
+        let p = p(3);
+        let mut w = PWindows::new();
+        w.write(p.len(), 1);
+        assert_eq!(w.read_banked(&p, 0x20_0000), 3);
+        // Banks 2 to 7 do not fit a 3 MiB P and fall back to bank 0.
+        for value in [2, 3, 7] {
+            w.write(p.len(), 1);
+            w.write(p.len(), value);
+            assert_eq!(w.bank(), 0, "value {value}");
+        }
+        // Only the low three bits count, for a word and for a byte alike.
+        w.write(p.len(), 0xfff9);
+        assert_eq!(w.bank(), 1);
+        assert!(w.valid(p.len()));
+    }
+
+    #[test]
+    fn partly_present_bank_is_mapped_and_reads_zero_past_the_data() {
+        let mut p = p(2);
+        p.extend_from_slice(&alloc::vec![9u8; MIB / 2]);
+        let mut w = PWindows::new();
+        w.write(p.len(), 1);
+        assert_eq!(w.bank(), 1);
+        assert_eq!(w.read_banked(&p, 0x20_0000), 9);
+        assert_eq!(w.read_banked(&p, 0x28_0000), 0);
+    }
+
+    #[test]
+    fn p_of_one_mib_or_less_ignores_the_latch_and_mirrors_the_fixed_window() {
+        let p = p(1);
+        let mut w = PWindows::new();
+        w.write(p.len(), 3);
+        assert_eq!(w.bank(), 0);
+        assert_eq!(w.read_banked(&p, 0x20_0000), PWindows::read_fixed(&p, 0));
+        let half = alloc::vec![5u8; MIB / 2];
+        assert_eq!(PWindows::read_fixed(&half, 0x0f_0000), 0);
+        assert!(PWindows::new().valid(half.len()));
+    }
+
+    #[test]
+    fn a_restored_bank_the_p_cannot_map_is_invalid() {
+        // Bank 3 maps only while 4 MiB is below the P size, so a 5 MiB P keeps it.
+        let mut w = PWindows::new();
+        w.write(5 * MIB, 3);
+        assert_eq!(w.bank(), 3);
+        assert!(w.valid(5 * MIB));
+        assert!(!w.valid(4 * MIB));
+        assert!(!w.valid(2 * MIB));
+        assert!(!w.valid(MIB));
+        // A write the P cannot map never leaves an invalid latch behind.
+        w.write(4 * MIB, 3);
+        assert_eq!(w.bank(), 0);
+        assert!(w.valid(4 * MIB));
+    }
+}

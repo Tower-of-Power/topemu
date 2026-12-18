@@ -9,3 +9,10 @@ description = "Neo Geo AES and MVS cartridge board hardware for TopEmu"
 
 [lints]
 workspace = true
+
+[dependencies]
+top-cart = { path = "../top-cart" }
+top-lspc = { path = "../top-lspc" }
+top-opnb = { path = "../top-opnb" }
+top-state = { path = "../top-state" }
+top-time = { path = "../top-time" }

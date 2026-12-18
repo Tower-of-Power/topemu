@@ -567,6 +567,8 @@ mod domain_tests {
             DomainId::Drive,
             DomainId::Ngcd,
             DomainId::Ngp,
+            DomainId::NgMvs,
+            DomainId::NgAes,
         ]
         .into_iter()
         .enumerate()
@@ -580,7 +582,7 @@ mod domain_tests {
             };
             assert_eq!(restored, time);
         }
-        for tag in 5..=255 {
+        for tag in 7..=255 {
             assert_eq!(domain_from_u8(tag), None);
         }
     }

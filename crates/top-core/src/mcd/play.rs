@@ -898,7 +898,10 @@ impl CdPlayView<'_> {
                     top_time::DomainId::Md => super::MD_EPOCH,
                     top_time::DomainId::Cd => self.config.epoch,
                     top_time::DomainId::Drive => self.config.drive.0,
-                    top_time::DomainId::Ngcd | top_time::DomainId::Ngp => unreachable!(),
+                    top_time::DomainId::Ngcd
+                    | top_time::DomainId::Ngp
+                    | top_time::DomainId::NgMvs
+                    | top_time::DomainId::NgAes => unreachable!(),
                 };
                 (at.edge, epoch, levels)
             }),

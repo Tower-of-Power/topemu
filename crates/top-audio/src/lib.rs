@@ -373,9 +373,11 @@
 pub mod a2600;
 mod fm;
 pub mod md;
+pub mod neogeo;
 mod ngcd;
 pub mod ngp;
 pub mod sms;
+pub use neogeo::NeoGeoMixer;
 pub use ngcd::NgcdMixer;
 mod pcm;
 pub use fm::FmReconstruction;

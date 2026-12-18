@@ -274,12 +274,18 @@ pub trait Composition: 'static {
         crate::md::VDP_FAULT_SOURCE
     }
 
+    /// The grid a machine runs on. A composition with one grid per board
+    /// profile (Neo Geo AES and MVS) answers from its resolved profile.
+    #[doc(hidden)]
+    fn reference_domain(_machine: &Self::Machine) -> DomainId {
+        Self::REFERENCE_DOMAIN
+    }
+
     /// Local reference bounds for a domain-qualified exclusive interval.
     #[doc(hidden)]
-    fn reference_bounds(_machine: &Self::Machine, from: Time, target: Time) -> Option<(u64, u64)> {
-        (from.domain == Self::REFERENCE_DOMAIN
-            && target.domain == Self::REFERENCE_DOMAIN
-            && from.edge <= target.edge)
+    fn reference_bounds(machine: &Self::Machine, from: Time, target: Time) -> Option<(u64, u64)> {
+        let domain = Self::reference_domain(machine);
+        (from.domain == domain && target.domain == domain && from.edge <= target.edge)
             .then_some((from.edge, target.edge))
     }
 
@@ -2391,7 +2397,7 @@ impl<C: Composition> System<C> {
         let mut run = Execution::new_reference(
             exec,
             Time {
-                domain: C::REFERENCE_DOMAIN,
+                domain: C::reference_domain(&self.machine.sys),
                 edge: md_target,
             },
             table,
@@ -2511,8 +2517,11 @@ impl<C: Composition> System<C> {
         recovery: &mut Slot<C::Machine>,
     ) -> Result<(), StateError> {
         use crate::profile::{Hooks, Stage};
-        let _scope = matches!(C::REFERENCE_DOMAIN, DomainId::Ngcd)
-            .then(|| exec.hooks().scope(Stage::Recovery));
+        let _scope = matches!(
+            C::reference_domain(&self.machine.sys),
+            DomainId::Ngcd | DomainId::NgMvs | DomainId::NgAes
+        )
+        .then(|| exec.hooks().scope(Stage::Recovery));
         if C::mark_private_recovery(&mut self.machine.sys) {
             top_state::save(&mut self.machine, recovery)
         } else {
