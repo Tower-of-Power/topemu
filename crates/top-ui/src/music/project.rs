@@ -8,7 +8,7 @@ use std::{
 };
 use top_music::{
     ENGINE, FmInstrument, Id, Instrument, Operator, PsgInstrument, RenderProfile, RhythmInstrument,
-    Row, SCHEMA, Song, Subsong, System, Ym2413Instrument, format,
+    Row, SCHEMA, Song, Subsong, System, TiaInstrument, Ym2413Instrument, format,
 };
 
 pub(super) const AUTOSAVE_INTERVAL: Duration = Duration::from_secs(15);
@@ -88,7 +88,24 @@ pub(super) fn blank_for(
         }],
         ext: std::iter::empty().collect(),
     };
-    if !matches!(target, System::Md | System::Ngcd) {
+    if target == System::A2600 {
+        // Divide by six reaches the middle octaves, polynomial 9 is noise and
+        // waveform 6 (divide by 31) reaches the bass.
+        song.instruments = [(12, 12), (8, 10), (6, 12)]
+            .into_iter()
+            .zip(0..)
+            .map(|((waveform, volume), id)| {
+                (
+                    Id(id),
+                    Instrument::Tia(TiaInstrument {
+                        waveform,
+                        volume,
+                        macros: BTreeMap::new(),
+                    }),
+                )
+            })
+            .collect();
+    } else if !matches!(target, System::Md | System::Ngcd) {
         song.instruments.remove(&Id(0));
         if target.has_opll() {
             song.instruments.insert(

@@ -619,6 +619,41 @@ fn neo_geo_cd_blank_project_validates_auditions_and_imports_wav_as_adpcm_a() {
 }
 
 #[test]
+fn atari_2600_blank_project_validates_and_auditions_on_its_two_channels() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut music = Music::new(dir.path().join("backup"));
+    music.finish_replace(
+        Replace::New(System::A2600, RenderProfile::A2600Ntsc, Expansion::None),
+        Instant::now(),
+    );
+    assert_eq!(music.song().target, System::A2600);
+    assert_eq!(music.song().channel_names().len(), 2);
+    // Only TIA waveforms exist, and the blank project validates and compiles.
+    assert!(
+        music
+            .song()
+            .instruments
+            .values()
+            .all(|instrument| matches!(instrument, Instrument::Tia(_)))
+    );
+    format::validate_song(music.song()).unwrap();
+    compiler::tia::compile(music.song(), 0, compiler::Options::default()).unwrap();
+
+    let _ = music.take_actions();
+    music.instrument = Some(Id(0));
+    music.note(Note::Pitch(48), true, Instant::now());
+    assert_eq!(
+        music.take_actions(),
+        vec![Action::Audition(Note::Pitch(48), 0, Id(0))]
+    );
+    let preview = music.audition(Note::Pitch(48), 0, Id(0)).unwrap();
+    compiler::tia::compile(&preview, 0, compiler::Options::default()).unwrap();
+    // The second channel takes the same waveform, but a third does not exist.
+    assert!(music.audition(Note::Pitch(48), 1, Id(0)).is_some());
+    assert!(music.audition(Note::Pitch(48), 2, Id(0)).is_none());
+}
+
+#[test]
 fn eight_bit_layouts_play_from_their_outer_channels() {
     let dir = tempfile::tempdir().unwrap();
     let mut music = Music::new(dir.path().join("backup"));

@@ -3243,6 +3243,7 @@ mod symbols {
     use super::*;
     use crate::debug::a2600::{RAM, ROM};
     use alloc::string::{String, ToString};
+    use top_core::a2600::Scheme;
     use top_host_api::SourceView;
     use top_probe::a2600::A2600Symbols;
 
@@ -3409,7 +3410,10 @@ mod symbols {
         );
         let row = lines.iter().find(|row| row.line == 13).unwrap();
         assert_eq!(row.text, "\tlda $80");
-        assert!(lines.iter().all(|row| !row.can_break));
+        // A line that produced code can hold a breakpoint, one that did not cannot.
+        let breakable = |line| lines.iter().find(|row| row.line == line).unwrap().can_break;
+        assert!(breakable(12) && breakable(13) && breakable(14));
+        assert!(!breakable(8) && !breakable(10));
         assert!(lines.iter().all(|row| row.listing.is_empty()));
 
         // With the disassembly interleaved, line 12 shows both its instructions.
@@ -3470,5 +3474,172 @@ mod symbols {
             (stop.cut, pc_of(&session), register(&session, "S"))
         };
         assert_eq!(run(None), run(Some(program())));
+    }
+    fn source_line(file: &str, line: u32) -> Rule {
+        Rule {
+            source: CPU,
+            selector: RuleSelector::SourceLine {
+                file: file.into(),
+                line,
+                bound_line: None,
+            },
+        }
+    }
+
+    #[test]
+    fn a_source_line_breakpoint_stops_at_the_addresses_the_line_produced() {
+        let mut session = boot(caller());
+        session.set_symbols(program());
+        // The macro line produced two instructions, and the rule stops at both.
+        let rule = session.set_rule(source_line("test.asm", 12)).unwrap();
+        let stop = go(&mut session);
+        assert_eq!(stop.stops[0].rule_id, rule);
+        assert_eq!(pc_of(&session), 0xf020);
+        go(&mut session);
+        assert_eq!(pc_of(&session), 0xf022);
+        session.clear_rule(rule).unwrap();
+        let rule = session.set_rule(source_line("test.asm", 13)).unwrap();
+        go(&mut session);
+        assert_eq!(pc_of(&session), 0xf024);
+        let (id, listed) = session.rules().into_iter().next().unwrap();
+        assert_eq!(id, rule);
+        assert_eq!(
+            listed.selector,
+            RuleSelector::SourceLine {
+                file: "test.asm".into(),
+                line: 13,
+                bound_line: Some(13),
+            }
+        );
+    }
+
+    #[test]
+    fn a_source_line_with_no_code_binds_to_the_next_line_that_has_some() {
+        let mut session = boot(caller());
+        session.set_symbols(program());
+        // Line 8 is a label alone. The next line with code is the jump on line 9.
+        let rule = session.set_rule(source_line("test.asm", 8)).unwrap();
+        let (_, listed) = session.rules().into_iter().next().unwrap();
+        assert_eq!(
+            listed.selector,
+            RuleSelector::SourceLine {
+                file: "test.asm".into(),
+                line: 8,
+                bound_line: Some(9),
+            }
+        );
+        // The same line asked for twice is the same rule.
+        assert_eq!(session.set_rule(source_line("test.asm", 9)).unwrap(), rule);
+        assert_eq!(session.rules().len(), 1);
+        go(&mut session);
+        assert_eq!(pc_of(&session), 0xf008);
+    }
+
+    #[test]
+    fn a_source_line_breakpoint_needs_a_known_line_of_a_known_file() {
+        let mut session = boot(caller());
+        assert_eq!(
+            session.set_rule(source_line("test.asm", 3)),
+            Err(DebugError::InvalidTarget)
+        );
+        session.set_symbols(program());
+        for (file, line) in [("other.asm", 3), ("test.asm", 0), ("test.asm", 15)] {
+            assert_eq!(
+                session.set_rule(source_line(file, line)),
+                Err(DebugError::InvalidTarget),
+                "{file}:{line}"
+            );
+        }
+        let wrong_cpu = Rule {
+            source: crate::debug::a2600::TIA,
+            ..source_line("test.asm", 3)
+        };
+        assert_eq!(session.set_rule(wrong_cpu), Err(DebugError::InvalidTarget));
+        // New sidecars end the breakpoints bound to the old ones.
+        let rule = session.set_rule(source_line("test.asm", 3)).unwrap();
+        session.set_symbols(program());
+        assert_eq!(session.clear_rule(rule), Err(DebugError::UnknownRule));
+        assert!(session.rules().is_empty());
+        assert!(!session.armed());
+    }
+
+    /// The `$F8` image of the collectors' tests: both banks start with `LDA $1FF9`
+    /// (select bank 1) and `JMP $F010`, and bank 1 has a `NOP` and a jump to itself
+    /// at `$F010`.
+    fn two_banks() -> A2600Session {
+        let mut image = vec![0xea_u8; 8192];
+        for bank in 0..2 {
+            let base = bank * 4096;
+            image[base..base + 6].copy_from_slice(&[0xad, 0xf9, 0x1f, 0x4c, 0x10, 0xf0]);
+            image[base + 0xffc..base + 0xffe].copy_from_slice(&0xf000_u16.to_le_bytes());
+        }
+        image[0x10] = 0x02;
+        image[0x1010..0x1014].copy_from_slice(&[0xea, 0x4c, 0x10, 0xf0]);
+        let config = Config {
+            scheme: Scheme::F8,
+            ..Config::default()
+        };
+        let settings = A2600Settings {
+            config,
+            ..settings()
+        };
+        let mut session = A2600Session::new(settings, image.into(), None, INSTANCE).unwrap();
+        let mut symbols = A2600Symbols::default();
+        symbols
+            .add_dasm(
+                "banks.sym",
+                concat!(
+                    "--- Symbol List (sorted by symbol)\n",
+                    "Entry0                   f000              (R )\n",
+                    "Entry1                   f000              (R )\n",
+                    "Spin                     f010              (R )\n",
+                    "--- End of Symbol List.\n",
+                ),
+                Some(("banks.lst", BANKS_LISTING)),
+            )
+            .unwrap();
+        session.set_symbols(symbols);
+        session
+    }
+
+    /// Two banks of one source file, at one bus address (`$F000`). The first bank is
+    /// at image offset 0 and the second at `$1000`.
+    const BANKS_LISTING: &str = concat!(
+        "------- FILE banks.asm LEVEL 1 PASS 2\n",
+        "      1  1000\t\t\t\t\t      org\t$1000\n",
+        "      2  1000\t\t\t\t   Entry0\n",
+        "      3  1000\t\t       ad f9 1f \t      lda\t$1FF9\n",
+        "      4  1003\t\t       4c 10 f0 \t      jmp\t$F010\n",
+        "      5  2000\t\t\t\t\t      org\t$2000\n",
+        "      6  2000\t\t\t\t   Entry1\n",
+        "      7  2000\t\t       ad f9 1f \t      lda\t$1FF9\n",
+        "      8  2003\t\t       4c 10 f0 \t      jmp\t$F010\n",
+        "      9  2010\t\t\t\t   Spin\n",
+        "     10  2010\t\t       ea\t\t      nop\n",
+    );
+
+    #[test]
+    fn a_source_line_breakpoint_stops_only_in_the_bank_its_code_is_in() {
+        let mut session = two_banks();
+        // Line 4 is the jump of bank 0. Bank 1 is mapped by the time any jump runs,
+        // so a breakpoint on it never stops there.
+        session.set_rule(source_line("banks.asm", 4)).unwrap();
+        let (outcome, _) = go_raw(&mut session, &mut Sink::default());
+        assert!(matches!(outcome, RunOutcome::FrameDone), "{outcome:?}");
+        // Line 8 is the jump of bank 1, at the same bus address.
+        let mut session = two_banks();
+        let bank1 = session.set_rule(source_line("banks.asm", 8)).unwrap();
+        let stop = go(&mut session);
+        assert_eq!(stop.stops[0].rule_id, bank1);
+        assert_eq!(pc_of(&session), 0xf003);
+    }
+
+    #[test]
+    fn a_source_line_breakpoint_follows_the_bank_switch_that_maps_its_code() {
+        let mut session = two_banks();
+        // The `NOP` of line 10 is only in bank 1, which the first instruction maps.
+        session.set_rule(source_line("banks.asm", 10)).unwrap();
+        go(&mut session);
+        assert_eq!(pc_of(&session), 0xf010);
     }
 }
