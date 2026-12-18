@@ -17,7 +17,10 @@ use top_host_api::{
     AccessKind, AccessSpace, AddressSpace, DebugError, ListingLine, Location, MAX_TRACE_BYTES,
     Register, RuleSelector, StepUnit, StopDetail, TraceCpuMask, TraceEntry, TraceRegisters,
 };
-use top_probe::listing::{self, Cpu};
+use top_probe::{
+    listing::{self, Cpu},
+    ngp::Cpu as NameCpu,
+};
 
 use super::{CALL_HISTORY, Nav, NgpDebugSession, NgpObserver, SOUND_Z80, Step, profile};
 
@@ -473,7 +476,7 @@ impl NgpDebugSession {
         Location {
             pc: u32::from(pc),
             bytes,
-            label: None,
+            label: self.name_at(NameCpu::Z80, u32::from(pc)),
             complete,
         }
     }
@@ -490,6 +493,13 @@ impl NgpDebugSession {
         (bytes, text)
     }
 
+    /// The static target of the jump, branch or call at `pc`, when `bytes` hold a whole one.
+    pub(super) fn sound_branch_target(pc: u16, bytes: &[u8]) -> Option<u32> {
+        listing::decode(Cpu::Z80, u32::from(pc), bytes)?
+            .relative_target
+            .map(|target| target & MASK)
+    }
+
     pub(super) fn sound_listing(&self, pc: u32, rows: usize) -> Vec<ListingLine> {
         let mut pc = u16::try_from(pc & MASK).expect("masked to 16 bits");
         (0..rows)
@@ -497,11 +507,11 @@ impl NgpDebugSession {
                 let (bytes, text) = self.sound_decode(pc);
                 let row = ListingLine {
                     pc: u32::from(pc),
+                    label: self.name_at(NameCpu::Z80, u32::from(pc)),
+                    target: Self::sound_branch_target(pc, &bytes)
+                        .and_then(|target| self.name_at(NameCpu::Z80, target)),
                     bytes,
-                    label: None,
                     text,
-                    // The Pocket has no symbols to name a target with.
-                    target: None,
                 };
                 pc = pc.wrapping_add(u16::try_from(row.bytes.len()).unwrap_or(1));
                 row

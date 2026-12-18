@@ -178,6 +178,7 @@ use top_host_api::{
     RuleSelector, RuleStatus, RuleTrigger, SourceId, StepUnit, StopDetail, StopReason, TraceConfig,
     TraceCpuMask, TraceEntry, TraceLogView, TraceRegisters, TranscriptView,
 };
+use top_probe::ngp::{Cpu as NameCpu, NgpSymbols};
 
 use super::ngp_bios::{self as bios, BiosLog};
 use super::ngp_cdl::{self, Cdl};
@@ -263,6 +264,8 @@ pub struct NgpDebugSession {
     cdl_epoch: u64,
     bios_epoch: u64,
     cart_len: usize,
+    /// The program's names, for display. The machine never reads them.
+    symbols: NgpSymbols,
 }
 
 /// An installed conditional rule and what has happened to it.
@@ -309,7 +312,27 @@ impl NgpDebugSession {
             cdl_epoch: 0,
             bios_epoch: 0,
             cart_len,
+            symbols: NgpSymbols::default(),
         }
+    }
+
+    /// The names of the program, for the location, the listings, the trace and the profile.
+    #[must_use]
+    pub fn symbols(&self) -> &NgpSymbols {
+        &self.symbols
+    }
+
+    /// Install the names of the program. They label what the debugger shows and change
+    /// nothing about a run.
+    pub fn set_symbols(&mut self, symbols: NgpSymbols) {
+        self.symbols = symbols;
+    }
+
+    /// The name at or below `pc` in the map of one CPU, and the distance.
+    pub(crate) fn name_at(&self, cpu: NameCpu, pc: u32) -> Option<(String, u32)> {
+        self.symbols
+            .resolve(cpu, pc)
+            .map(|(name, offset)| (name.into(), offset))
     }
 
     #[must_use]
@@ -550,7 +573,7 @@ impl NgpDebugSession {
         Location {
             pc,
             bytes,
-            label: None,
+            label: self.name_at(NameCpu::Tlcs900, pc),
             complete,
         }
     }
@@ -841,6 +864,28 @@ impl Probe for NgpDebugSession {
         ]
     }
 
+    fn symbol_at(&self, master: SourceId, pc: u32, _bank: Option<u16>) -> Option<(String, u32)> {
+        match master {
+            TLCS900H => self.name_at(NameCpu::Tlcs900, pc),
+            SOUND_Z80 => self.name_at(NameCpu::Z80, pc),
+            _ => None,
+        }
+    }
+
+    /// A byte of the logical view, or of a physical region of the logger, is named by the
+    /// main CPU's map at its logical address, and a byte of the Z80's map by the Z80's.
+    fn space_symbol(&self, space: AddressSpace, offset: u64) -> Option<(String, u32)> {
+        if space == z80::SOUND_Z80_SPACE {
+            return self.name_at(NameCpu::Z80, u32::try_from(offset).ok()?);
+        }
+        let address = if space == TLCS900H_SPACE {
+            u32::try_from(offset).ok()?
+        } else {
+            ngp_cdl::logical(space, offset)?
+        };
+        self.name_at(NameCpu::Tlcs900, address)
+    }
+
     fn sources(&self) -> &[(SourceId, &'static str)] {
         &[(TLCS900H, CPU_NAME), (SOUND_Z80, z80::CPU_NAME)]
     }
@@ -965,9 +1010,10 @@ impl Probe for NgpDebugSession {
                 let row = ListingLine {
                     pc,
                     bytes,
-                    label: None,
+                    label: self.name_at(NameCpu::Tlcs900, pc),
+                    target: branch_target(&text)
+                        .and_then(|target| self.name_at(NameCpu::Tlcs900, target)),
                     text,
-                    target: None,
                 };
                 let len = u32::try_from(row.bytes.len()).expect("bounded instruction length");
                 pc = (pc + len) & ADDRESS_MASK;
@@ -1981,6 +2027,22 @@ impl TraceObserver for NgpObserver {
     }
 }
 
+/// The absolute target a TLCS-900/H jump, branch or call shows as its last operand. The
+/// disassembler prints a relative target as the address it reaches, so the text is enough.
+/// An operand that is a register or a memory reference has no static target.
+fn branch_target(text: &str) -> Option<u32> {
+    let (mnemonic, operands) = text.split_once(' ')?;
+    if !matches!(mnemonic, "JP" | "JR" | "JRL" | "CALL" | "CALR" | "DJNZ") {
+        return None;
+    }
+    let digits = operands.rsplit(',').next()?.strip_suffix('h')?;
+    if digits.is_empty() || digits.len() > 6 || !digits.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        return None;
+    }
+    u32::from_str_radix(digits, 16).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2127,6 +2189,120 @@ mod tests {
             ("LD XWA,12345678h", false),
         ] {
             assert_eq!(Class::repeats(text), repeats, "{text}");
+        }
+    }
+
+    fn named() -> NgpDebugSession {
+        let mut session = session();
+        let mut symbols = NgpSymbols::default();
+        symbols
+            .add_map(
+                "game.map",
+                "tlcs900 FF0000 boot\ntlcs900 FF0020 sub\nz80 0000 driver\nz80 0010 tick\n",
+            )
+            .unwrap();
+        session.set_symbols(symbols);
+        session
+    }
+
+    fn name(text: &str, distance: u32) -> (String, u32) {
+        (String::from(text), distance)
+    }
+
+    #[test]
+    fn without_a_map_nothing_is_named() {
+        let session = session();
+        assert_eq!(session.location_at(START).label, None);
+        assert!(
+            session
+                .listing(TLCS900H, START, 4)
+                .unwrap()
+                .iter()
+                .all(|row| row.label.is_none() && row.target.is_none())
+        );
+        assert_eq!(session.symbol_at(TLCS900H, START, None), None);
+    }
+
+    #[test]
+    fn the_location_and_the_listing_name_the_main_cpu() {
+        let session = named();
+        assert_eq!(session.location_at(START).label, Some(name("boot", 0)));
+        let rows = session.listing(TLCS900H, START, 4).unwrap();
+        assert_eq!(rows[0].label, Some(name("boot", 0)));
+        assert_eq!(rows[1].label, Some(name("boot", 5)));
+        assert_eq!(rows[1].target, Some(name("sub", 0)));
+        assert_eq!(rows[3].label, Some(name("boot", 14)));
+        assert_eq!(rows[3].target, Some(name("boot", 14)));
+        // A load names no target.
+        assert_eq!(rows[2].target, None);
+    }
+
+    #[test]
+    fn the_sound_cpu_is_named_from_its_own_map() {
+        let session = named();
+        assert_eq!(session.sound_location(0x0012).label, Some(name("tick", 2)));
+        let before = session.listing(SOUND_Z80, 0x000f, 1).unwrap();
+        assert_eq!(before[0].label, Some(name("driver", 15)));
+        let at = session.listing(SOUND_Z80, 0x0010, 1).unwrap();
+        assert_eq!(at[0].label, Some(name("tick", 0)));
+        // The same address on the main CPU is another map's business.
+        assert_eq!(session.symbol_at(TLCS900H, 0x0012, None), None);
+        let call = NgpDebugSession::sound_branch_target(0, &[0xc3, 0x10, 0x00]);
+        assert_eq!(call, Some(0x10));
+        assert_eq!(session.name_at(NameCpu::Z80, 0x10), Some(name("tick", 0)));
+    }
+
+    #[test]
+    fn trace_and_profile_rows_are_named_by_their_cpu() {
+        let session = named();
+        assert_eq!(
+            session.symbol_at(TLCS900H, 0xff_0021, None),
+            Some(name("sub", 1))
+        );
+        assert_eq!(
+            session.symbol_at(SOUND_Z80, 0x11, None),
+            Some(name("tick", 1))
+        );
+        assert_eq!(session.symbol_at(SourceId(9), 0x11, None), None);
+    }
+
+    #[test]
+    fn logger_rows_are_named_through_their_logical_address() {
+        let session = named();
+        assert_eq!(
+            session.space_symbol(TLCS900H_SPACE, 0xff_0021),
+            Some(name("sub", 1))
+        );
+        assert_eq!(
+            session.space_symbol(ngp_cdl::BIOS, 0x20),
+            Some(name("sub", 0))
+        );
+        assert_eq!(
+            session.space_symbol(z80::SOUND_Z80_SPACE, 0x14),
+            Some(name("tick", 4))
+        );
+        // The cartridge starts below every name.
+        assert_eq!(session.space_symbol(FLASH0, 0), None);
+    }
+
+    #[test]
+    fn a_branch_target_is_the_last_hexadecimal_operand_of_a_branch() {
+        for (text, target) in [
+            ("CALL FF0020h", Some(0xff_0020)),
+            ("CALR FF0100h", Some(0xff_0100)),
+            ("JP T,FF0000h", Some(0xff_0000)),
+            ("JR NZ,FF0010h", Some(0xff_0010)),
+            ("JRL FF0000h", Some(0xff_0000)),
+            ("DJNZ BC,FF0000h", Some(0xff_0000)),
+            ("CALL 2221h", Some(0x2221)),
+            ("CALL (XWA)", None),
+            ("JP T,XWA", None),
+            ("JP T,XIX+8", None),
+            ("RET", None),
+            ("LD XWA,12345678h", None),
+            ("LD A,10h", None),
+        ] {
+            assert_eq!(branch_target(text), target, "{text}");
         }
     }
 }

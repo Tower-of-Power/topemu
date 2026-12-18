@@ -131,3 +131,75 @@ the sidecars gave label the export: only names that are plain identifiers and no
 mnemonic or directive are written, so a local label such as `.again` or a ca65 scope
 (`outer::name`) is left out. When a jump, branch, data operand or vector points at its
 byte, a generated `Code<bank>_<address>` or `Data<bank>_<address>` label stands in.
+
+# Neo Geo Pocket debugger symbols
+
+The Pocket debugger names addresses of both of its CPUs: the TLCS-900/H main CPU and
+the sound Z80. The importer lives in `top_probe::ngp` (`crates/top-probe/src/ngp.rs`).
+Its module header is the specification. The only format is the TopEmu text map:
+
+| Sidecar | Accepted output |
+| --- | --- |
+| `game.map`, `game.sym` | TopEmu text map: `tlcs900 HEX name` or `z80 HEX name` per line |
+
+```text
+# One name per line, the address in hexadecimal. `#` starts a comment.
+tlcs900 200040 Start
+tlcs900 200100 MainLoop
+tlcs900 007000 SoundMailbox   # shared RAM, as the main CPU sees it
+z80     0000   SoundInit      # the same bytes, as the Z80 sees them
+z80     0010   SoundTick
+```
+
+Place the file next to the cartridge with its base name (`game.ngc` is paired with
+`game.map` and `game.sym`, the extensions in `SIDECAR_EXTENSIONS`). The text of a file,
+not its extension, says it is a text map. A file that is no text map, or that fails to
+import, is reported as a symbol message and the others still load
+(`NgpSymbols::import`). An error names the file and the line, and a file imports whole
+or not at all. The debugger session takes the result with `NgpDebugSession::set_symbols`.
+The desktop app does not read the sidecars yet: it has no Pocket launch path, and the
+launch that adds one reads the files and calls `import`.
+
+- A `tlcs900` address has 24 bits (`FFFFFF` at most) and a `z80` address 16 (`FFFF`).
+  The Z80's map puts the 4 KiB shared RAM at `0000..0FFF`, the same bytes as
+  `007000..007FFF` on the main CPU, so a shared RAM byte can have a name under each
+  CPU.
+- A name is unique within a CPU. The same name may be used once under each tag. Several
+  names at one address are allowed: the first in file order is displayed.
+- A name is the nearest symbol at or before an address, and the distance from it. It
+  never reaches 64 KiB or more past its address, so a work-RAM name does not label
+  cartridge code.
+- Names are display data. Loading them changes nothing about a run: the machine never
+  reads them.
+
+## What the debugger shows
+
+| Page | Shows |
+|---|---|
+| CPU location and listing | The name and distance at the program counter of either CPU, and the name at the target of a jump, branch or call with a fixed target. A target held in a register or in memory is not named. |
+| Instruction trace | The name and distance after each row, from the map of the CPU that ran it. |
+| Profiler | The name of each function entry and of each hot address. |
+| Code and data logger | The name at the first byte of each row. A row of the cartridge, the BIOS, the work RAM or the shared RAM is named through its main-CPU address, never through the Z80's map. |
+
+## Formats that are not imported
+
+- **Toshiba linker maps, listings and objects.** The toolchain homebrew authors use is
+  Toshiba's `cc900` driver with its `asm900` assembler and `tulink` linker. A community
+  reference shows the linker's `.map` only as one row (`name`, a hexadecimal address, a
+  section) and does not describe the rest of the file. The linked `.abs` and the objects
+  are IEEE-695 binaries. No format description and no tool to write a fixture from
+  our own source were available, so none of them is read. A `game.map` that is a linker
+  map is reported as "not a TopEmu text map". Convert its names to a text map.
+- **The open community toolchain** (`t900as`, `t900ld`) documents no symbol output.
+- **ELF and DWARF.** No GCC or LLVM backend for the TLCS-900 is in use, so there is no
+  ELF flavour to read.
+- **Source lines.** No format that carries them is imported for either CPU, so the
+  Pocket debugger shows names, not source. Z80 assembler tables (SjASMPlus, z88dk) are
+  not read either: their warnings and the SLD trace rules describe the Mega Drive's
+  Z80 map. Put their names in the text map.
+- **No GDB stub.** GDB has no TLCS-900 architecture, so there is no remote protocol to
+  offer. The debugger is the only front end.
+
+The research for this page is dated 2026-12-18 and cites the NgpCraft developer
+reference's "Build Toolchain" page. A format becomes importable when a real file from
+the tool and a description of its columns are in hand.
