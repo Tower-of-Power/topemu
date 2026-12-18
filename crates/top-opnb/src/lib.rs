@@ -1285,7 +1285,7 @@
 //! (`tools/neogeo_adpcm_b.py`) matches that wave at a correlation of 0.999999 and
 //! MAME's gain of 0.98, and `adpcm_b_tests.rs` pins this implementation to the
 //! model's frames. MAME holds the last level after the end where the contract
-//! returns to zero (§8.4, U-2472). See item 11 of
+//! returns to zero (§8.4, U-2472). See item 12 of
 //! `crates/top-content/tests/neogeo_oracle.rs`.
 //! - ADR (M-NG): the AES and MVS time grids (§8.1) and how the §8.4 divergences are
 //!   shown in accuracy claims.

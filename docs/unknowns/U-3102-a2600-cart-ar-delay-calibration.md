@@ -23,4 +23,4 @@ Run the real loader on our mapper (media-gated) and read $80 at the handoff. Bec
 
 ## Current implementation choice
 
-None yet. Note 20 says to take the constant from the real loader run, to preserve D7–D5 of $80 on a multi-load entry, and to store the delay bits of the final control byte unchanged.
+Settled in issue #1098. The real NTSC loader leaves `$60` in D7–D5 of `$80` on every first load tried, whatever the load, so it is a constant of the board and our write model. `FIRST_LOAD_DELAY` of `top_a2600::cart::fastload` is `$60` and the differential test asserts `$80` whole. A multi-load keeps D7–D5 of `$80` as the guest left them on entry (zero in the test programs) and the real loader does too. Whether the physical board would calibrate the same value stays open: a hardware capture would say, and no title is known to read it.

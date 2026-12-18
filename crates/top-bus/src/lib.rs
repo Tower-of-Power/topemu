@@ -1047,6 +1047,65 @@ pub enum NeoDmaTarget {
     SoundRam,
 }
 
+/// What a Neo Geo CD program DMA does with each of its iterations (T-NGCD-DMA). The
+/// names follow the observable word flow, not the controller's microprogram.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NeoDmaMode {
+    /// One fill word per iteration.
+    Fill,
+    /// One program-RAM word, copied forward.
+    Copy,
+    /// One program-RAM word, stored byte-swapped and then as read.
+    Expand,
+    /// One decoder-buffer word, stored as read.
+    DecoderCopy,
+    /// One decoder-buffer word, stored as its high byte and then as read.
+    DecoderExpand,
+    /// The current destination address, as two words.
+    AddressWords,
+    /// The current destination address, as four byte-spread words.
+    AddressBytes,
+}
+
+impl NeoDmaMode {
+    /// Words stored per iteration.
+    #[must_use]
+    pub const fn stores(self) -> u8 {
+        match self {
+            Self::Fill | Self::Copy | Self::DecoderCopy => 1,
+            Self::Expand | Self::DecoderExpand | Self::AddressWords => 2,
+            Self::AddressBytes => 4,
+        }
+    }
+}
+
+/// Where a Neo Geo CD program DMA reads its words (T-NGCD-DMA).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NeoDmaSource {
+    /// The controller makes the words (a fill operand or the destination address).
+    Generated,
+    /// Program RAM, from the programmed source address `address`.
+    Memory { address: u32 },
+    /// The CD decoder's buffer. `dac` is the buffer address the transfer starts at and
+    /// `dbc` the byte count the decoder had armed, both as the decoder held them.
+    Decoder { dac: u16, dbc: u16 },
+}
+
+/// How a Neo Geo CD program DMA start ended (T-NGCD-DMA).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NeoDmaOutcome {
+    /// The words were stored and the 68000's bus is held until the release edge.
+    Applied,
+    /// A decoder-sourced program started while no decoder transfer was armed. Nothing
+    /// was stored and the board is idle again.
+    Unarmed,
+    /// The first program word or an address did not resolve. Nothing was stored.
+    Unsupported,
+    /// The count was zero. Nothing was stored and the board stays busy.
+    ZeroCount,
+}
+
 /// One opt-in bus and interrupt telemetry fact of a Neo Geo family board (T-NEO-DBG2).
 ///
 /// Emitted only to an observer that compiles in [`Observer::NEO_BUS_TELEMETRY`] and
@@ -1120,6 +1179,32 @@ pub enum NeoBusEvent {
         release: u64,
         at: u64,
     },
+    /// The 68000 started a Neo Geo CD program DMA (T-NGCD-DMA). `programmed` is the count
+    /// the guest wrote and `words` the count the transfer used after the decoder's length
+    /// limit (0 when nothing was stored). `destination` is the address the first store
+    /// goes to, as programmed. The transfer is applied at `at`; the 68000's bus stays held
+    /// until `release` (equal to `at` when nothing was stored). `mode` and `target` are
+    /// `None` when the first program word or the address did not resolve.
+    CdDma {
+        outcome: NeoDmaOutcome,
+        mode: Option<NeoDmaMode>,
+        target: Option<NeoDmaTarget>,
+        source: NeoDmaSource,
+        destination: u32,
+        programmed: u32,
+        words: u32,
+        release: u64,
+        at: u64,
+    },
+    /// The CD decoder published one sector into its buffer (T-NGCD-DMA). `position` is the
+    /// buffer address of the sector's header, where the guest finds it through the decoder's
+    /// pointer register. The 12 bytes before it are the sync pattern. `lba` counts from the
+    /// first program sector for a Mode 1 data sector and is `None` for a CD-DA block.
+    CdSectorBuffered {
+        lba: Option<u32>,
+        position: u16,
+        at: u64,
+    },
     /// The CD decoder took one data sector (`lba` counts from the first program sector)
     /// (T-NEO-DBG4). Neo Geo CD only.
     CdSector { lba: u32, at: u64 },
@@ -1151,6 +1236,8 @@ impl NeoBusEvent {
             | Self::WatchdogKick { at }
             | Self::WatchdogArm { at, .. }
             | Self::Reset { at, .. }
+            | Self::CdDma { at, .. }
+            | Self::CdSectorBuffered { at, .. }
             | Self::LspcWrite { at, .. }
             | Self::PaletteWrite { at, .. }
             | Self::YmWrite { at, .. }
@@ -1174,7 +1261,9 @@ impl NeoBusEvent {
     }
 
     /// Whether the line × dot event viewer shows this fact (T-NEO-DBG4). Waits, the
-    /// sound-bus request, the NMI gate and the watchdog are the bus panel's.
+    /// sound-bus request, the NMI gate and the watchdog are the bus panel's, and so are the
+    /// CD DMA provenance and the decoder's buffer positions (T-NGCD-DMA): the viewer has the
+    /// `Dma` and `CdSector` facts for those.
     #[must_use]
     pub const fn feeds_events(&self) -> bool {
         !matches!(
@@ -1184,6 +1273,8 @@ impl NeoBusEvent {
                 | Self::NmiGate { .. }
                 | Self::WatchdogKick { .. }
                 | Self::WatchdogArm { .. }
+                | Self::CdDma { .. }
+                | Self::CdSectorBuffered { .. }
         )
     }
 }

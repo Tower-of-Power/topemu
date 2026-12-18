@@ -91,7 +91,44 @@ impl Machine {
     }
 }
 
+/// The identity entry of the machine-altering fast tape load (cartridge note
+/// 20). A console without it has no such entry, so its identity is the one it
+/// always had.
+pub(super) const FAST_LOAD_IDENTITY: &[u8] = b"A2600 Supercharger fast tape load v1";
+/// The identity entry of the machine-altering ELF fast Arm (header section 6.1).
+/// A console without it has no such entry, so its identity is the one it always had.
+pub(super) const ELF_FAST_IDENTITY: &[u8] = b"A2600 ELF fast Arm v1";
+/// The identity entry when both machine-altering options are set. The launcher
+/// never sets both (the fast load is for a Supercharger, the fast Arm for an ELF
+/// cartridge), but a hand-built configuration gets a distinct, stable identity.
+pub(super) const FAST_LOAD_AND_ELF_FAST_IDENTITY: &[u8] =
+    b"A2600 Supercharger fast tape load v1 + A2600 ELF fast Arm v1";
+
 fn with_identity<T>(config: Config, medium: file::Medium, f: impl FnOnce(&Identity<'_>) -> T) -> T {
+    let bytes = config_bytes(config);
+    let fields = [
+        IdentityField {
+            name: "composition",
+            bytes: POLICY,
+        },
+        IdentityField {
+            name: "console and cartridge configuration",
+            bytes: &bytes,
+        },
+        IdentityField {
+            name: "machine-altering enhancements",
+            bytes: match (config.fast_tape_load, config.elf_fast) {
+                (true, true) => FAST_LOAD_AND_ELF_FAST_IDENTITY,
+                (false, true) => ELF_FAST_IDENTITY,
+                _ => FAST_LOAD_IDENTITY,
+            },
+        },
+    ];
+    let used = if config.fast_tape_load || config.elf_fast {
+        3
+    } else {
+        2
+    };
     f(&Identity {
         major: 0,
         release: 3,
@@ -99,16 +136,7 @@ fn with_identity<T>(config: Config, medium: file::Medium, f: impl FnOnce(&Identi
             seed: config.seed,
             ..PowerOn::default()
         },
-        fields: &[
-            IdentityField {
-                name: "composition",
-                bytes: POLICY,
-            },
-            IdentityField {
-                name: "console and cartridge configuration",
-                bytes: &config_bytes(config),
-            },
-        ],
+        fields: &fields[..used],
         manifest: &[medium],
     })
 }

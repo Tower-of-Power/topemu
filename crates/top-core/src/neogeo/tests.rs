@@ -574,3 +574,106 @@ fn adpcm_b_plays_the_routed_bus_through_the_board_mix() {
     let (low, high, _) = adpcm_b_extremes(0x00, Some(0x00));
     assert!(low >= 0 && high < 8_000, "{low} {high}");
 }
+
+/// 512 KiB of S in which every tile of bank `n` holds nibble `n + 1`, and a C
+/// image whose tile 1 has plane byte 0 of the left half's first row set.
+fn banked_cartridge() -> Cartridge {
+    let mut s = vec![0u8; 0x8_0000];
+    for (bank, chunk) in s.chunks_exact_mut(0x2_0000).enumerate() {
+        chunk.fill(0x11 * (u8::try_from(bank).unwrap() + 1));
+    }
+    let mut c = vec![0u8; 4 * 128];
+    c[128 + 0x40] = 1;
+    Cartridge {
+        s: s.into_boxed_slice(),
+        c: c.into_boxed_slice(),
+        fix_bank: FixBank::PerTile,
+        ..cartridge(false)
+    }
+}
+
+#[test]
+fn the_viewer_reads_the_fix_source_the_latch_selects() {
+    let mut sys = System::neogeo_boot(
+        Board::Mvs,
+        firmware(Board::Mvs),
+        Some(banked_cartridge()),
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    // The reset latch selects the board SFIX, which is never banked.
+    assert_eq!(
+        sys.neogeo_debug_fix_source(),
+        (NeoGeoFixSource::Board, FixBank::None)
+    );
+    assert_eq!(sys.neogeo_debug_fix_tile(5, 3), [[0; 8]; 8]);
+    assert_eq!(
+        sys.neogeo_debug_memory(NeoGeoDebugMemory::BoardFix).len(),
+        0x2_0000
+    );
+    // A write to $3A001B selects the cartridge S ROM and its recipe type.
+    sys.machine.sys.controls.regs.latch.write(0x3a_001b);
+    assert_eq!(
+        sys.neogeo_debug_fix_source(),
+        (NeoGeoFixSource::Cartridge, FixBank::PerTile)
+    );
+    assert_eq!(sys.neogeo_debug_fix_bank(0, 2), 3, "no markers: bank 3");
+    assert_eq!(sys.neogeo_debug_fix_tile(5, 3), [[4; 8]; 8]);
+    assert_eq!(sys.neogeo_debug_fix_tile(5, 0), [[1; 8]; 8]);
+    assert_eq!(
+        sys.neogeo_debug_memory(NeoGeoDebugMemory::CartridgeFix)
+            .len(),
+        0x8_0000
+    );
+    // C tile 1: left half, row 0, plane 0 bit 0 is pen 1 at pixel 0.
+    let tile = sys.neogeo_debug_sprite_tile(1);
+    assert_eq!((tile[0][0], tile[0][1], tile[1][0]), (1, 0, 0));
+    assert_eq!(
+        sys.neogeo_debug_memory(NeoGeoDebugMemory::Sprites).len(),
+        512
+    );
+    assert_eq!(
+        sys.neogeo_debug_memory(NeoGeoDebugMemory::Vram).len(),
+        0x8800 * 2
+    );
+}
+
+#[test]
+fn an_aes_always_shows_the_cartridge_fix_source() {
+    let sys = System::neogeo_boot(
+        Board::Aes,
+        firmware(Board::Aes),
+        Some(banked_cartridge()),
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    assert_eq!(
+        sys.neogeo_debug_fix_source(),
+        (NeoGeoFixSource::Cartridge, FixBank::PerTile)
+    );
+    assert!(
+        sys.neogeo_debug_memory(NeoGeoDebugMemory::BoardFix)
+            .is_empty()
+    );
+}
+
+#[test]
+fn the_fix_bank_type_is_part_of_the_configuration_identity() {
+    let identity = |banking| {
+        System::neogeo_boot(
+            Board::Mvs,
+            firmware(Board::Mvs),
+            Some(Cartridge {
+                fix_bank: banking,
+                ..banked_cartridge()
+            }),
+            NonZeroU64::MIN,
+        )
+        .unwrap()
+        .neogeo_state_identity()
+        .0
+    };
+    assert_ne!(identity(FixBank::None), identity(FixBank::PerTile));
+    assert_ne!(identity(FixBank::PerLine), identity(FixBank::PerTile));
+    assert_eq!(identity(FixBank::PerLine), identity(FixBank::PerLine));
+}

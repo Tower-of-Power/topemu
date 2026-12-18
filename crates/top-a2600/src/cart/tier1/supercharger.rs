@@ -21,6 +21,7 @@ use top_6502::{AccessKind, Direction, Proposal};
 use top_state::{MemBlock, MemClass, MemId, file::PowerOn};
 
 use super::{BankWindow, Latches, Mapper, MapperError, Scheme, ram_window, rom_window};
+use crate::cart::fastload::{self, Decline, Header, Trigger};
 use crate::cart::tape::{Tape, TapeKey, TapeStatus};
 
 pub(super) const BIOS_LEN: usize = 2048;
@@ -70,6 +71,17 @@ fn stop(latches: &mut Latches, mark: u64, selected: u16) {
     latches.stamp = 0;
     latches.mark = mark;
     latches.seg[0] = selected;
+}
+
+/// What a fast load did to the cartridge, for the console to finish the
+/// handoff with.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FastLoad {
+    pub header: Header,
+    /// Position of the consumed load in file order.
+    pub index: usize,
+    /// The final control byte: what RIOT RAM `$80` and the held byte now hold.
+    pub control: u8,
 }
 
 impl Mapper {
@@ -280,6 +292,94 @@ impl Mapper {
         latches.stamp = kept.stamp;
         latches.mark = kept.mark;
         latches.seg = [kept.seg[0], kept.seg[1], 0, 0];
+    }
+
+    /// What a fast load makes of an opcode fetch at pin address `address` right
+    /// now (note 20): the first fetch at the BIOS reset-vector target is a
+    /// first load, and a fetch at `$1800` or `$180A` is the guest asking the
+    /// loader for another. Both need the BIOS mapped in the upper window and
+    /// powered. A pure function of the latched state, so a cut, a rewind or a
+    /// loaded state reproduces the same answer.
+    pub fn fast_load_trigger(&self, address: u16) -> Option<Trigger> {
+        if self.scheme != Scheme::Ar || !self.ar_bios_powered() || UPPER[self.ar_mode()].is_some() {
+            return None;
+        }
+        let address = address & 0x1fff;
+        let reset = u16::from_le_bytes([self.rom[0x7fc], self.rom[0x7fd]]) & 0x1fff;
+        if address == reset {
+            Some(Trigger::First)
+        } else if address == 0x1800 || address == 0x180a {
+            Some(Trigger::Loader)
+        } else {
+            None
+        }
+    }
+
+    /// Stand in for the loader's work on the cartridge (note 20). Select the
+    /// load `wanted` asks for by scanning the cassette forward from the deck
+    /// position at tick `at`, check it, write its pages to RAM in tape order
+    /// and leave the control, held byte and deck as the loader hands them
+    /// over: the delay bits in the control byte, the full byte held for the
+    /// stub's read of `$1FF8`, no write pending, the BIOS in the upper window
+    /// and the deck at the end of the load. `entry` is RIOT RAM `$80` as the
+    /// guest left it. Nothing changes when the request is declined.
+    ///
+    /// # Errors
+    /// [`Decline`] when the real loader has to run instead.
+    ///
+    /// # Panics
+    /// Panics if the RAM block disagrees with the board's geometry.
+    pub fn fast_load(
+        &mut self,
+        trigger: Trigger,
+        wanted: u8,
+        entry: u8,
+        at: u64,
+        ticks_per_second: u64,
+    ) -> Result<FastLoad, Decline> {
+        let (Some(tape), Some(ram)) = (self.tape.as_ref(), self.ram.as_mut()) else {
+            return Err(Decline::NoLoads);
+        };
+        let latches = &mut self.latches;
+        let playing = latches.flags & PLAYING != 0;
+        let position = if playing {
+            tape.advance(
+                latches.mark,
+                at.saturating_sub(latches.stamp),
+                ticks_per_second,
+            )
+        } else {
+            latches.mark
+        };
+        let want = match trigger {
+            Trigger::First => 0,
+            Trigger::Loader => wanted,
+        };
+        let chosen = fastload::select(tape, position, want)?;
+        let (block, end) = tape
+            .block(chosen.index)
+            .zip(tape.load_end(chosen.index))
+            .ok_or(Decline::NoLoads)?;
+        let control = fastload::final_control(trigger, entry, &chosen.header);
+        // Every page was checked by the selection, so the writes cannot stop halfway.
+        for index in 0..chosen.header.pages {
+            let page = fastload::page(block, index)?;
+            assert!(ram.write(page.offset, page.payload));
+        }
+        latches.rom[0] = control & 0xe0;
+        latches.last_data = control;
+        latches.last_addr = fastload::HANDOFF_ADDRESS;
+        latches.flags &= !(ARMED | COUNT);
+        // The deck keeps its Play or Stop state and moves to the end of the
+        // consumed load. The cue counter stays: the host is not asked for it.
+        latches.seg[0] = u16::try_from(chosen.index).unwrap_or(u16::MAX);
+        latches.mark = end;
+        latches.stamp = if playing { at } else { 0 };
+        Ok(FastLoad {
+            header: chosen.header,
+            index: chosen.index,
+            control,
+        })
     }
 
     /// Whether a deck key with this code and operand is valid on this tape.

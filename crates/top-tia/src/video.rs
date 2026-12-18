@@ -357,6 +357,24 @@ impl Tia {
         false
     }
 
+    /// Write zero to every register from `$2C` down to `$04`, once each in
+    /// descending address order, and let each write take effect at once. A
+    /// board uses it to stand in for a loader that clears the chip before it
+    /// hands over: the picture registers, strobes and collision latches end as
+    /// that sequence leaves them, with the position resets taken at the clock
+    /// now pending. Writes still in flight are superseded. `VSYNC`, `VBLANK`,
+    /// `WSYNC` and `RSYNC` are not written.
+    pub fn zero_registers(&mut self, rev: Revision) {
+        for r in (NUSIZ0..=CXCLR).rev() {
+            let n = self.write(r, 0, rev);
+            if n != 0 && self.retire(r, 0, n, rev) {
+                // A slow capture retires the second half of a graphics write.
+                self.retire(r, 0, 2, rev);
+            }
+        }
+        self.queue = [None, None];
+    }
+
     fn effects(&mut self, write: Option<(u8, u8)>, rev: Revision) {
         let incoming = write.and_then(|(r, d)| {
             let n = self.write(r, d, rev);
