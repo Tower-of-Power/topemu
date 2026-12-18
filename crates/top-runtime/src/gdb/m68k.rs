@@ -11,6 +11,8 @@
 
 use top_host_api::Register;
 
+use super::target::MemoryRegion;
+
 /// The number of registers in the 68000 GDB register list.
 pub const REGISTER_COUNT: usize = 18;
 
@@ -104,7 +106,48 @@ pub fn features_read(packet: &str) -> String {
     let Some(rest) = packet.strip_prefix("qXfer:features:read:target.xml:") else {
         return String::new();
     };
-    let Some((offset, length)) = rest.split_once(',') else {
+    read_chunk(rest, TARGET_XML)
+}
+
+/// The memory-map document for `regions`, in GDB's memory-map format: a
+/// writable window is `ram`, a window every write to which is refused is
+/// `rom`. GDB treats an address outside every region as inaccessible.
+#[must_use]
+pub fn memory_map_xml(regions: &[MemoryRegion]) -> String {
+    use std::fmt::Write as _;
+
+    let mut xml = String::from(concat!(
+        "<?xml version=\"1.0\"?>\n",
+        "<!DOCTYPE memory-map PUBLIC \"+//IDN gnu.org//DTD GDB Memory Map V1.0//EN\" ",
+        "\"http://sourceware.org/gdb/gdb-memory-map.dtd\">\n",
+        "<memory-map>\n",
+    ));
+    for region in regions {
+        let kind = if region.writable { "ram" } else { "rom" };
+        let _ = writeln!(
+            xml,
+            "<memory type=\"{kind}\" start=\"{:#x}\" length=\"{:#x}\"/>",
+            region.start, region.len
+        );
+    }
+    xml.push_str("</memory-map>\n");
+    xml
+}
+
+/// Answer a `qXfer:memory-map:read::offset,length` packet over `regions`
+/// with the same chunking as [`features_read`]. Anything that is not a
+/// memory-map read gets the empty reply; malformed numbers get `E22`.
+#[must_use]
+pub fn memory_map_read(packet: &str, regions: &[MemoryRegion]) -> String {
+    let Some(rest) = packet.strip_prefix("qXfer:memory-map:read::") else {
+        return String::new();
+    };
+    read_chunk(rest, &memory_map_xml(regions))
+}
+
+/// Serve `offset,length` out of `document` as an `m` or `l` chunk.
+fn read_chunk(range: &str, document: &str) -> String {
+    let Some((offset, length)) = range.split_once(',') else {
         return "E22".to_owned();
     };
     let (Ok(offset), Ok(length)) = (
@@ -113,7 +156,7 @@ pub fn features_read(packet: &str) -> String {
     ) else {
         return "E22".to_owned();
     };
-    let xml = TARGET_XML.as_bytes();
+    let xml = document.as_bytes();
     let total = u64::try_from(xml.len()).unwrap_or(u64::MAX);
     if offset >= total || length == 0 {
         return "l".to_owned();
