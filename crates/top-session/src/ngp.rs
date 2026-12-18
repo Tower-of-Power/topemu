@@ -39,7 +39,15 @@
 //!    out-of-band close cannot end it (ADR-0019 "Options and integrity").
 //! 6. **Cheats.** RAM codes write work or shared RAM at the start of each
 //!    field through the admitted debugger write path, a word in little-endian
-//!    order, whole or not at all. ROM codes are refused (#341 owns the codes).
+//!    order, whole or not at all. ROM codes are refused: the cartridge is flash
+//!    and `top_cheats::System::NeoGeoPocket` has no ROM form. A games-index
+//!    entry reaches this hook through `top_cheats::admit_index_entry`, which
+//!    refuses an entry written for a different ROM hash.
+//! 7. **Achievements.** The 16 KiB map of the `RetroAchievements` console table
+//!    (offsets `$0000..=$3FFF` = guest `$4000..=$7FFF`, work then shared RAM)
+//!    reads through [`NgpSession::read_achievement_memory`]; see the
+//!    `achievements` module header. It was the last prerequisite of the
+//!    Hardcore claim (#342).
 //!
 //! # Known unknowns
 //!
@@ -79,6 +87,12 @@ use crate::{
     system::stopped,
 };
 
+mod achievements;
+pub use achievements::{
+    NGP_ACHIEVEMENT_GUEST_BASE, NGP_ACHIEVEMENT_LEN, ngp_achievement_guest, ngp_achievement_offset,
+};
+#[cfg(test)]
+mod achievements_tests;
 mod state;
 #[cfg(test)]
 mod tests;

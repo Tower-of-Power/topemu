@@ -18,7 +18,7 @@ const FIELD: u64 = 204_970;
 
 /// The paired reset stub of the synthetic fixtures, and optionally a BIOS-space
 /// shutdown routine the cartridge jumps to.
-fn bios(shutdown: bool) -> Vec<u8> {
+pub(super) fn bios(shutdown: bool) -> Vec<u8> {
     let mut bios = vec![0xff; BIOS_LEN];
     let reset = [
         6, 7, 0x47, 0, 0x6c, 0, 0, 0x08, 0x3c, 0x20, 0x08, 0x3d, 0xff, 0x08, 0x3e, 0x80, 0x08,
@@ -40,7 +40,7 @@ fn bios(shutdown: bool) -> Vec<u8> {
 }
 
 /// A cartridge whose entry runs `program`.
-fn cart(title: &[u8; 12], program: &[u8]) -> Vec<u8> {
+pub(super) fn cart(title: &[u8; 12], program: &[u8]) -> Vec<u8> {
     let mut cart = vec![0xff; 0x8_0000];
     cart[..64].fill(0);
     cart[..28].copy_from_slice(b" LICENSED BY SNK CORPORATION");
@@ -51,7 +51,7 @@ fn cart(title: &[u8; 12], program: &[u8]) -> Vec<u8> {
     cart
 }
 
-fn cartridge(image: Vec<u8>) -> Cartridge {
+pub(super) fn cartridge(image: Vec<u8>) -> Cartridge {
     Cartridge {
         image: image.into(),
         evidence: Evidence::Auto,
@@ -68,7 +68,7 @@ fn game() -> Cartridge {
     cartridge(cart(b"TOPEMU GAME1", &writes(0, 0xa5)))
 }
 
-fn boot_with(
+pub(super) fn boot_with(
     model: Model,
     firmware: Vec<u8>,
     game: Cartridge,
@@ -165,6 +165,11 @@ fn run(session: &mut NgpSession, phase: ExecutionPhase) -> Field {
 
 fn retained(session: &mut NgpSession) -> Field {
     run(session, ExecutionPhase::Retained)
+}
+
+/// One retained field, for the sibling tests that only need the machine to run.
+pub(super) fn run_retained_field(session: &mut NgpSession) {
+    retained(session);
 }
 
 #[derive(Default)]
@@ -765,6 +770,43 @@ fn rewind_steps_back_exactly_and_detaches_only_a_divergent_timeline() {
     d.rewind(1).unwrap();
     assert!(d.saves_mut().unwrap().detached());
     assert!(d.take_save_notice().is_some());
+}
+
+#[test]
+fn index_cheats_apply_on_every_field_and_a_mismatched_rom_hash_is_refused() {
+    let rom = [0x3c; 20];
+    let codes = ["4030:5a", "7004:1234"];
+    let entry = top_cheats::IndexEntry {
+        served_for: rom,
+        validated: Some(rom),
+        kind: "ram",
+        codes: &codes,
+    };
+    let system = top_cheats::System::NeoGeoPocket;
+    // A different ROM refuses the whole entry: nothing reaches the session.
+    assert_eq!(
+        top_cheats::admit_index_entry(system, &[0x4d; 20], &entry),
+        Err(top_cheats::AdmitError::HashMismatch)
+    );
+    let mut s = session();
+    retained(&mut s);
+    let patches = top_cheats::admit_index_entry(system, &rom, &entry).unwrap();
+    let support = s.set_cheats(top_cheats::Patches::from_patches(patches));
+    assert!(support.ram && !support.rom);
+    assert!(s.apply_cheats_field());
+    assert_eq!(s.system.ngp_memory(NgpMemory::Work)[0x30], 0x5a);
+    let shared = s.system.ngp_memory(NgpMemory::Shared);
+    assert_eq!((shared[4], shared[5]), (0x34, 0x12));
+    // The game overwrites the byte; the next field writes it again.
+    s.system
+        .ngp_debug_write(&[NgpMemoryWrite {
+            space: NgpMemory::Work,
+            offset: 0x30,
+            bytes: vec![0],
+        }])
+        .unwrap();
+    assert!(s.apply_cheats_field());
+    assert_eq!(s.system.ngp_memory(NgpMemory::Work)[0x30], 0x5a);
 }
 
 #[test]
