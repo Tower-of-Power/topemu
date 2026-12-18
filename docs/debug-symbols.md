@@ -114,6 +114,10 @@ that starts there is one instruction.
 - ACME's symbol list leaves out cheap local labels. The 64tass VICE list and the
   ld65 file keep them as `global:local` and `global:@local`.
 - llvm-mos writes its debug information as DWARF in an ELF file. It is not
-  imported yet.
+  imported. The ELF reader of the Mega Drive page takes 68000 and Z80 files, an
+  llvm-mos image is placed by its own linker script (a banked cartridge is several
+  load segments, so the image offset of a byte needs the segment table), and no
+  llvm-mos toolchain was available to write a fixture from our own source. A
+  program built with it can still use `ld65` or the TopEmu text map for names.
 - No importer reads source text: a host loads it from the path the sidecar
   records.
