@@ -732,8 +732,8 @@
 //!    only for ELF cartridges (keys 3 state, 4 data and bss, 5 stack, 6 queue). The framework
 //!    restores blocks before scalars, so `Mapper::restore` decodes the live state from the state
 //!    block; `Runtime::sync` rewrites it after every change. The identity and the bytes of every
-//!    other Atari 2600 savestate are unchanged. Text, rodata and the tables are rebuilt from the
-//!    image. A restored block that fails its checks stops the Arm with `CorruptState`.
+//!    other Atari 2600 savestate are unchanged. Text and rodata are never written and stay as linked; the
+//!    tables are rebuilt from the tick rate. A restored block that fails its checks stops the Arm with `CorruptState`.
 //! 3. **Time.** `core_time`, `offset` and every stamp are `i128` units, saved as 16 bytes. A queue
 //!    entry takes 24 bytes, so the ring block is 384 KiB.
 //! 4. **Regions.** A loaded segment is mapped for its used length rounded up to 4 KiB; the data
