@@ -2,6 +2,7 @@
 //! SYS §§3–4. The board owns the interrupt latches, RAM and bus occupancy.
 //! Keep the M1 data edge separate from the last T-state sample.
 use super::{Exec, Execution, Grid, Machine, Mcu, Resource, SoundEvent, Source, board::Board};
+use crate::profile::{Hooks, Stage};
 use top_bus::observe::{RegisterSample, StackBoundary, Z80Sample};
 use top_bus::{
     Access, Apply, Bus, Class, CycleKind, CycleReq, CycleStatus, Finish, Limit, Master, Received,
@@ -87,13 +88,13 @@ impl Machine {
             _ => 0,
         }
     }
-    fn sound_write(&mut self, r: CycleReq, at: u64) {
+    fn sound_write(&mut self, r: CycleReq, at: u64, hooks: impl Hooks) {
         let v = r.data.to_le_bytes()[0];
         match (r.kind, r.addr) {
             (CycleKind::Write, 0..=0xfff) => {
                 assert!(self.memory.shared.write(r.addr as usize, &[v]));
             }
-            (CycleKind::Write, 0x4000..=0x4001) => self.audio.sound_write(r.addr, v, at),
+            (CycleKind::Write, 0x4000..=0x4001) => self.audio.sound_write(r.addr, v, at, hooks),
             (CycleKind::Write, 0x8000) => self.board.mailbox = v,
             (CycleKind::Write, 0xc000) => self.mcu.pin(Source::Int5, true),
             (CycleKind::IoWrite, port) if port & 255 == 255 => {
@@ -110,12 +111,13 @@ impl Machine {
         pins: Z80Inputs,
         data: u8,
     ) {
+        let hooks = exec.exec.hooks();
         if self.board.sound.pending_effect() == Some(at) {
             let req = *self.board.sound.req();
             if req.kind == CycleKind::Fetch && shared(&req) {
                 self.board.shared_m1_tail = Some(at);
             }
-            self.sound_write(req, at);
+            self.sound_write(req, at, hooks);
             self.board.sound.mark_sample_taken();
             assert!(self.board.sound.apply_effect(data.into(), CycleStatus::Ok));
             exec.apply(
@@ -150,7 +152,9 @@ impl Machine {
                 waiting,
                 shared: self.memory.shared.bytes(),
                 sample: None,
+                retired: 0,
             };
+            let scope = hooks.scope(Stage::Z80);
             let result = self.sound.run(
                 &mut bus,
                 &pins,
@@ -159,6 +163,8 @@ impl Machine {
                     steps: u32::MAX,
                 },
             );
+            drop(scope);
+            hooks.work(Stage::Z80, bus.retired);
             debug_assert_ne!(result, top_bus::Stop::Dormant);
         }
     }
@@ -173,6 +179,8 @@ struct Port<'a, 'e, X: Exec> {
     shared: &'a [u8],
     /// The registers sampled for the instruction that is about to be announced.
     sample: Option<Z80Sample>,
+    /// Instructions the Z80 retired during this run, for the profiler.
+    retired: u64,
 }
 
 pub(super) fn timing(req: &CycleReq, grant: u64) -> (top_bus::Timing, u32) {
@@ -206,6 +214,9 @@ impl<X: Exec> Bus for Port<'_, '_, X> {
     const RULE_REGISTERS: bool = X::NGP_TRACE;
     const STACK_BOUNDARIES: bool = X::NGP_TRACE;
     const INSTRUCTION_BYTES: bool = X::NGP_TRACE;
+    fn instruction_retired(&mut self, _: u64) {
+        self.retired += 1;
+    }
     fn instruction_bytes(&mut self, addr: u32, _: &[u8]) {
         if X::NGP_TRACE
             && let Ok(addr) = u16::try_from(addr)

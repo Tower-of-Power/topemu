@@ -510,7 +510,9 @@ pub use video::Frame;
 mod tests;
 
 use crate::{
-    Composition, Exec, Execution, Resource, ResourceTable, RunFault, SubmitError, System, TableKind,
+    Composition, Exec, Execution, Resource, ResourceTable, RunFault, SubmitError, System,
+    TableKind,
+    profile::{Hooks, Stage},
 };
 use alloc::boxed::Box;
 use audio::{Audio, Capture};
@@ -1321,9 +1323,14 @@ impl Composition for Ngp {
             m.step(exec, at)
                 .map_err(|reason| (Time::ngp(at), RunFault::UnknownHardware(reason)))?;
         }
-        m.mcu.advance_to(exec.target.saturating_sub(1));
+        let hooks = exec.exec.hooks();
+        {
+            let _scope = hooks.scope(Stage::NgpMcu);
+            hooks.work(Stage::NgpMcu, 1);
+            m.mcu.advance_to(exec.target.saturating_sub(1));
+        }
         // `[0, T)` holds exactly `ceil(T / 256)` pairs. A deadline at `T` stays pending.
-        m.audio.advance(exec.target);
+        m.audio.advance(exec.target, hooks);
         Ok(())
     }
 }
@@ -1350,6 +1357,7 @@ impl Machine {
     }
 
     fn step<X: Exec>(&mut self, exec: &mut Execution<'_, X>, at: u64) -> Result<(), &'static str> {
+        let hooks = exec.exec.hooks();
         // Samples use the state strictly before this edge, even if a strobe,
         // host input or timer changes the same register during this tick.
         let prior = self.mcu;
@@ -1380,16 +1388,13 @@ impl Machine {
             }
         }
         if self.board.kge.next == at {
-            let frame = &mut self.frame;
-            self.board.kge.advance(
-                self.config.model.kind(),
-                self.memory.video.bytes(),
-                at,
-                &mut |line, pixels| frame.line(line, pixels),
-            );
-            board::pins(&self.board.kge, &mut self.mcu);
+            self.advance_video(hooks, at);
         }
-        self.mcu.advance_to(at);
+        {
+            let _scope = hooks.scope(Stage::NgpMcu);
+            hooks.work(Stage::NgpMcu, 1);
+            self.mcu.advance_to(at);
+        }
         reset |= self.mcu.take_reset();
         if self.rtc.next == at {
             self.rtc.second();
@@ -1420,6 +1425,8 @@ impl Machine {
             audio: &mut self.audio,
         };
         port.commit_abandoned(at);
+        let cpu_scope = hooks.scope(Stage::Tlcs900);
+        let mut retired = 0_u64;
         loop {
             // Each transition can start at most one beat. Earlier
             // transitions at this tick may have changed instruction origin.
@@ -1430,15 +1437,37 @@ impl Machine {
                 Err(mcu::Fault::ReservedDma(_)) => return Err("TMP95C061 reserved DMA mode"),
                 Err(mcu::Fault::ReservedStandby) => return Err("TMP95C061 reserved standby"),
                 Err(_) => return Err("NGP main slot boundary"),
+                Ok(Stop::Retired) => retired += 1,
                 _ => {}
             }
         }
+        drop(cpu_scope);
+        hooks.work(Stage::Tlcs900, retired);
         self.off
             .observe(self.mcu.stopped(), self.cpu.registers().pc, at);
         self.step_sound(exec, at, pins, zdata);
         self.mcu
             .settle_wake(&mut self.cpu, at)
             .map_err(|_| "NGP wake boundary")
+    }
+
+    /// Apply the raster event at `at`: finish and emit a line, or start the next.
+    fn advance_video(&mut self, hooks: impl Hooks, at: u64) {
+        let frame = &mut self.frame;
+        let mut drawn = 0_u64;
+        let scope = hooks.scope(Stage::K2geRender);
+        self.board.kge.advance(
+            self.config.model.kind(),
+            self.memory.video.bytes(),
+            at,
+            &mut |line, pixels| {
+                drawn += 1;
+                frame.line(line, pixels);
+            },
+        );
+        drop(scope);
+        hooks.work(Stage::K2geRender, drawn);
+        board::pins(&self.board.kge, &mut self.mcu);
     }
 
     fn reset(&mut self, at: u64) {
