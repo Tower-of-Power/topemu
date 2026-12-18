@@ -28,7 +28,8 @@ mod palette;
 pub use debug::neo::{NEO_M68K, NEO_M68K_SPACE, NEO_Z80, NEO_Z80_SPACE};
 pub use debug::ngp::{
     NgpDebugSession, NgpRun, SHARED_RAM as NGP_SHARED_RAM, SOUND_Z80 as NGP_SOUND_Z80,
-    SOUND_Z80_SPACE as NGP_SOUND_Z80_SPACE, TLCS900H, TLCS900H_SPACE, WORK_RAM as NGP_WORK_RAM,
+    SOUND_Z80_PORTS as NGP_SOUND_Z80_PORTS, SOUND_Z80_SPACE as NGP_SOUND_Z80_SPACE, TLCS900H,
+    TLCS900H_SPACE, WORK_RAM as NGP_WORK_RAM,
 };
 pub use debug::{DebugSession, M68K, M68K_SPACE, PaletteEdit, PauseHandle, VDP, Z80, Z80_SPACE};
 mod effects;

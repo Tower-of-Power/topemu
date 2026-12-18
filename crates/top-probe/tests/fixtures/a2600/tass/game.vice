@@ -1,0 +1,8 @@
+al f012 .Bank0Sub
+al f00c .MainLoop
+al f01b .SwitchToBank1
+al f000 .Reset
+al f007 .Reset:_clear
+al f010 .Bank1Table
+al f000 .Bank1Entry
+al f002 .Bank1Entry:_again

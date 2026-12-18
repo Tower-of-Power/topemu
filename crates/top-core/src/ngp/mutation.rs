@@ -2,10 +2,19 @@
 //! Admitted debugger mutation of the Pocket (`docs/debug-mutation.md` §4.3).
 //!
 //! Two kinds of change reach the machine between runs: bytes of the main work RAM and
-//! of the shared RAM, and TLCS-900/H registers at an instruction boundary. Each call
+//! of the shared RAM, and registers of either CPU at an instruction boundary. Each call
 //! validates the whole batch first and applies it second, so a refusal changes nothing.
 //! A changing call bumps the debug epoch once. Nothing here is a bus access: no beat,
 //! strobe or interrupt is produced.
+//!
+//! The sound Z80 takes the register table of the Z80 (`docs/debug-mutation.md` §4.2): its
+//! own admission rules decide where a poke is admitted, and a poke never sets the latches
+//! of the delayed `EI` or the internal temporaries. One more rule is the board's: while the
+//! sound gate holds the CPU off, a poke is `Unavailable`, because the gate rebuilds the CPU
+//! from its power-on image the moment it is written again and would discard the change.
+//! A shared-RAM byte the Z80 is about to fetch needs no queue patch: the Z80 reads its
+//! opcode and operand bytes from storage at the edge of each bus cycle, so a write between
+//! cycles is what the next cycle reads.
 //!
 //! The video aperture, the I/O page, the BIOS and the cartridge are refused. Cartridge
 //! flash writes need admission, integrity and undo rules that no cut has specified yet.
@@ -94,6 +103,18 @@ pub enum NgpMutationError {
     InvalidTarget,
     /// Instruction work is outstanding, so the register or aliased code byte cannot change.
     Unavailable,
+    /// The target is an internal latch of the sound Z80, which no poke may name.
+    Refused,
+}
+
+impl From<top_z80::DebugPokeError> for NgpMutationError {
+    fn from(error: top_z80::DebugPokeError) -> Self {
+        match error {
+            top_z80::DebugPokeError::Unavailable => Self::Unavailable,
+            top_z80::DebugPokeError::Refused => Self::Refused,
+            top_z80::DebugPokeError::InvalidTarget => Self::InvalidTarget,
+        }
+    }
 }
 
 impl From<DebugPokeError> for NgpMutationError {
@@ -273,6 +294,118 @@ impl System<Ngp> {
                 after: cpu.debug_register(register),
             });
         }
+        if !changes.is_empty() {
+            self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        }
+        Ok(changes)
+    }
+}
+
+/// The projected value of one sound Z80 register, `None` for an internal latch.
+fn sound_value(regs: &top_z80::Registers, register: top_z80::DebugRegister) -> Option<u64> {
+    use top_z80::DebugRegister as R;
+    Some(match register {
+        R::A => regs.a.into(),
+        R::F => regs.f.into(),
+        R::Bc => regs.bc.into(),
+        R::De => regs.de.into(),
+        R::Hl => regs.hl.into(),
+        R::AfAlt => regs.af_alt.into(),
+        R::BcAlt => regs.bc_alt.into(),
+        R::DeAlt => regs.de_alt.into(),
+        R::HlAlt => regs.hl_alt.into(),
+        R::Ix => regs.ix.into(),
+        R::Iy => regs.iy.into(),
+        R::Sp => regs.sp.into(),
+        R::Pc => regs.pc.into(),
+        R::I => regs.i.into(),
+        R::R => regs.r.into(),
+        R::Im => regs.im.into(),
+        R::Iff1 => regs.iff1.into(),
+        R::Iff2 => regs.iff2.into(),
+        R::Wz | R::Q | R::Ei | R::P => return None,
+    })
+}
+
+/// The widest value a register takes, or `None` for a latch no poke may name.
+const fn sound_width(register: top_z80::DebugRegister) -> Option<u64> {
+    use top_z80::DebugRegister as R;
+    match register {
+        R::A | R::F | R::I | R::R | R::Im => Some(0xff),
+        R::Iff1 | R::Iff2 => Some(1),
+        R::Bc
+        | R::De
+        | R::Hl
+        | R::AfAlt
+        | R::BcAlt
+        | R::DeAlt
+        | R::HlAlt
+        | R::Ix
+        | R::Iy
+        | R::Sp
+        | R::Pc => Some(0xffff),
+        R::Wz | R::Q | R::Ei | R::P => None,
+    }
+}
+
+impl System<Ngp> {
+    /// The projected value of one sound Z80 register, or `None` for an internal latch
+    /// (`WZ`, `Q`, `EI`, `P`), which the projection does not expose.
+    #[must_use]
+    pub fn ngp_sound_debug_register(&self, register: top_z80::DebugRegister) -> Option<u64> {
+        sound_value(&self.machine.sys.sound.state().regs, register)
+    }
+
+    /// Poke sound Z80 registers. A register named twice takes its last value. Each change
+    /// comes back as the register with its value before and after.
+    ///
+    /// The admission is the Z80's (`docs/debug-mutation.md` §4.2) plus the board's: the
+    /// sound gate must have the CPU running. A PC poke writes the fetch pointer and nothing
+    /// else, and an `IFF1` poke never sets the delayed-`EI` latch.
+    ///
+    /// # Errors
+    /// `Provisional` at a provisional cut, `Unavailable` while the sound gate holds the CPU
+    /// off or unless the Z80 stands between instructions (or halted), `Refused` for an
+    /// internal latch, `InvalidTarget` for a value wider than its register or `IM` above 2.
+    /// Nothing is applied on error.
+    pub fn ngp_sound_debug_poke(
+        &mut self,
+        pokes: &[(top_z80::DebugRegister, u64)],
+    ) -> Result<Vec<(top_z80::DebugRegister, u64, u64)>, NgpMutationError> {
+        if self.machine.canonical().is_err() {
+            return Err(NgpMutationError::Provisional);
+        }
+        let mut plan: Vec<(top_z80::DebugRegister, u64)> = Vec::with_capacity(pokes.len());
+        for &(register, value) in pokes {
+            let Some(width) = sound_width(register) else {
+                return Err(NgpMutationError::Refused);
+            };
+            if value > width {
+                return Err(NgpMutationError::InvalidTarget);
+            }
+            match plan.iter_mut().find(|(r, _)| *r == register) {
+                Some(entry) => entry.1 = value,
+                None => plan.push((register, value)),
+            }
+        }
+        let sys = &mut self.machine.sys;
+        sys.sound.debug_validate_registers(&plan)?;
+        if !sys.board.enabled {
+            return Err(NgpMutationError::Unavailable);
+        }
+        let before: Vec<Option<u64>> = plan
+            .iter()
+            .map(|&(r, _)| sound_value(&sys.sound.state().regs, r))
+            .collect();
+        sys.sound.debug_apply_registers(&plan);
+        let changes: Vec<(top_z80::DebugRegister, u64, u64)> = plan
+            .iter()
+            .zip(before)
+            .filter_map(|(&(register, _), before)| {
+                let after = sound_value(&sys.sound.state().regs, register)?;
+                (before? != after).then_some((register, before?, after))
+            })
+            .collect();
         if !changes.is_empty() {
             self.debug_epoch = self.debug_epoch.wrapping_add(1);
         }

@@ -205,6 +205,14 @@ impl<X: Exec> Bus for Port<'_, '_, X> {
     const OBSERVED: bool = X::OBSERVED;
     const RULE_REGISTERS: bool = X::NGP_TRACE;
     const STACK_BOUNDARIES: bool = X::NGP_TRACE;
+    const INSTRUCTION_BYTES: bool = X::NGP_TRACE;
+    fn instruction_bytes(&mut self, addr: u32, _: &[u8]) {
+        if X::NGP_TRACE
+            && let Ok(addr) = u16::try_from(addr)
+        {
+            self.exec.exec.ngp_sound_event(SoundEvent::Byte { addr });
+        }
+    }
     fn wants_pc_registers(&self, master: u8, _: u32) -> bool {
         X::NGP_TRACE && master == 1
     }

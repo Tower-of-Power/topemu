@@ -14,13 +14,13 @@ use top_core::{
     av::{FieldPrefix, FieldWriter, FrameSink, PixelCode, Span},
 };
 use top_host_api::{
-    A2600Debug, A2600EventsView, A2600ProfilerView, A2600RenderFrame, A2600RenderOptions,
-    AddressSpace, AudioSink, BeamPosition, CdlConfig, CdlFlags, CdlSummary, DebugCpu, DebugError,
-    DeviceFault, Diagnostic, FreezeEntry, LastWriter, ListingLine, Location, MemorySearchPage,
-    MemorySearchRefinement, MemorySearchRequest, MemorySearchRevision, MemorySearchSummary,
-    PcmBatch, Probe, Register, RegisterPoke, Rule, RuleHit, RuleId, RuleStatus, RunControl,
-    RunOutcome, SourceId, StepUnit, StopReason, Time, TraceConfig, TraceCpuMask, TraceLogView,
-    TranscriptView,
+    A2600Debug, A2600EventsView, A2600FaultsView, A2600ProfilerView, A2600RenderFrame,
+    A2600RenderOptions, AddressSpace, AudioSink, BeamPosition, CdlConfig, CdlFlags, CdlSummary,
+    DebugCpu, DebugError, DeviceFault, Diagnostic, FreezeEntry, LastWriter, ListingLine, Location,
+    MemorySearchPage, MemorySearchRefinement, MemorySearchRequest, MemorySearchRevision,
+    MemorySearchSummary, PcmBatch, Probe, Register, RegisterPoke, Rule, RuleHit, RuleId,
+    RuleStatus, RunControl, RunOutcome, SourceId, StepUnit, StopReason, Time, TraceConfig,
+    TraceCpuMask, TraceLogView, TranscriptView,
 };
 use top_probe::mos6502;
 
@@ -486,6 +486,29 @@ impl Probe for A2600Session {
         }
         self.debug.restart_events();
         Ok(())
+    }
+
+    fn a2600_faults_tracking(&self) -> Option<bool> {
+        Some(self.debug.faults_on())
+    }
+
+    fn set_a2600_faults(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.admit()?;
+        // The RAM rule needs the whole life of the RAM, so it starts only at power-on.
+        let at_power_on = self.system.cut().edge == 0;
+        let cart_ram = self.system.a2600_cart_ram().len();
+        self.debug.set_faults(enabled, at_power_on, cart_ram);
+        Ok(())
+    }
+
+    fn a2600_faults_view(&self) -> Result<A2600FaultsView, DebugError> {
+        self.admit()?;
+        self.debug.faults_view()
+    }
+
+    fn clear_a2600_faults(&mut self) -> Result<(), DebugError> {
+        self.admit()?;
+        self.debug.rearm_faults()
     }
 
     fn set_rule(&mut self, rule: Rule) -> Result<RuleId, DebugError> {

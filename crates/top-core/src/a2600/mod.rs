@@ -78,7 +78,7 @@ use core::{convert::Infallible, num::NonZeroU64};
 use sha2::{Digest, Sha256};
 pub use top_6502::Registers;
 use top_6502::{AccessKind, Cpu, Direction, Lines, M6507, Proposal, Timing};
-use top_bus::{CycleBacking, CycleRole, Observer, Size};
+use top_bus::{CycleBacking, CycleFact, CycleRole, Observer, Size};
 use top_state::{MachineIdentity, Pod, Slot, StateError, Synced, file::PowerOn};
 use top_time::DomainId;
 
@@ -1551,6 +1551,19 @@ impl Machine {
         let Some(request) = flight else {
             return;
         };
+        // Facts of the cycle that its bus does not show, decided around the access.
+        let facts = X::OBSERVED
+            && <X::Obs as Observer>::CYCLE_FACTS
+            && exec
+                .exec
+                .observer()
+                .is_some_and(|observer| observer.wants_cycle_facts());
+        let timer_wrap = facts
+            && request.direction == Direction::Read
+            && matches!(Target::decode(request.pin_address), Target::Riot)
+            && request.pin_address & 0x205 == 0x204
+            && self.riot.registers.wrap_cycle();
+        let banks = facts.then(|| self.cart.banks());
         let result = self
             .cpu
             .effect(request.id, at, |cycle| {
@@ -1586,6 +1599,18 @@ impl Machine {
                     role(request.kind),
                     self.backing(request.pin_address, write),
                 );
+            }
+            let switched = banks.is_some_and(|before| before != self.cart.banks());
+            if (timer_wrap || switched)
+                && let Some(observer) = exec.exec.observer()
+                && observer.wants_cycle_facts()
+            {
+                if timer_wrap {
+                    observer.cycle_fact(0, CycleFact::TimerWrap);
+                }
+                if switched {
+                    observer.cycle_fact(0, CycleFact::BankSwitch);
+                }
             }
             exec.event(
                 0,

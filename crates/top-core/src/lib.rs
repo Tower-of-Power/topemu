@@ -78,8 +78,9 @@ pub use md::{
 };
 pub use top_bus::{
     AdapterObservation, Apply, AudioStem, BusIrqEvent, BusWaitCategory, Class as ApplyClass,
-    CycleBacking, CycleKind, CycleRole, CycleStatus, DreqChannel, Event, Flow, IrqSource, MdRam,
-    MdRamWrite, Observer, ProbeEvent, Reservation, SourceId, VdpDmaKind, VdpFifoEvent, VdpSpace,
+    CycleBacking, CycleFact, CycleKind, CycleRole, CycleStatus, DreqChannel, Event, Flow,
+    IrqSource, MdRam, MdRamWrite, Observer, ProbeEvent, Reservation, SourceId, VdpDmaKind,
+    VdpFifoEvent, VdpSpace,
 };
 pub use top_m68000::DebugRegister as M68kDebugRegister;
 pub use top_opn2::EnvelopeStage as Opn2EnvelopeStage;

@@ -267,3 +267,16 @@ mod tests {
         assert_eq!((open.capacity(), open.held()), (None, None));
     }
 }
+
+/// The guest-fault detectors' findings since capture started or was last cleared.
+///
+/// Each detector reports at most once per capture. The same findings reach the
+/// frontend as guest notices with a prompt to copy (`guest`).
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct A2600FaultsView {
+    pub found: Vec<crate::guest::GuestDiagnostic>,
+    /// Whether the RAM read-before-write detector is armed. It needs a power-on
+    /// seen by the detectors, so a capture that starts mid-session waits for the
+    /// next power cycle.
+    pub ram_armed: bool,
+}

@@ -712,6 +712,56 @@ deferred matches, drops the instruction-stop location and the call history gap m
 therefore gone, so the next run may report the stop site at the cut again, as §2.1 states
 for the Mega Drive.
 
+#### 4.3.1 The sound Z80 of the Pocket (F-NGP-DBG1f, #1091)
+
+The Pocket's Z80 is a second source of the same mutation facet. It takes the memory edits of
+§4.3 through its own map, the register table of §4.2, and the same transcript, undo, redo,
+freezes and accounting. Code: `crates/top-core/src/ngp/mutation.rs` (the admitted
+primitives `ngp_sound_debug_poke` and `ngp_sound_debug_register`) and
+`crates/top-session/src/debug/ngp/mutation.rs`.
+
+**Edits through the Z80's map** (`NGP_SOUND_Z80_SPACE`, 16 bits). The shared RAM sits at
+`$0000`–`$0FFF`, so a range inside it is one write of the physical view `SHARED_RAM` at the
+same offset, and the transcript entry names the physical view, as an edit through the main
+CPU's `$7000` window does. The mailbox latch (`$8000`), the sound chips (`$4000`, `$4001`),
+the interrupt latch (`$C000`) and every open address are never byte pokes: one such byte
+refuses the whole range (`Refused`), and a range past `$FFFF` is `InvalidTarget`. A frozen
+logical range is `Refused` for both CPUs, so a freeze is created on the physical view. The
+Z80 has no prefetch queue. It reads an opcode or an operand in the bus cycle that fetches it,
+so a byte edited between two cycles is the byte the next cycle reads, with no refill and no
+timing change, and no edit is refused for aliasing a Z80 fetch. The main CPU's queue rule of
+§4.3 still applies to a byte it is about to fetch from the shared RAM.
+
+**Registers.** The names are the Mega Drive Z80's (`A`, `F`, `BC`, `DE`, `HL`, `AF'`, `BC'`,
+`DE'`, `HL'`, `IX`, `IY`, `SP`, `PC`, `I`, `R`, `IM`, `IFF1`, `IFF2`), poked with the Z80 as
+the source. `WZ`, `Q`, `EI` and `P` name internal latches and are `Refused`. A value wider
+than its register, `IFF` above 1 or `IM` above 2 is `InvalidTarget`. A batch names one CPU,
+so a batch that mixes the Z80 with the main CPU, or any other source, is `InvalidTarget`.
+The core validates the batch and applies it afterwards, so a refusal applies nothing, and a
+register named twice takes its last value.
+
+**Admission.** §4.2's table holds: a poke is admitted at a boundary, halted or in HALT
+sampling, with `PC` refused while halted, and refused anywhere inside an instruction,
+including every cut at an instruction stop (the stop has begun the instruction), where the
+Z80 is held in reset, or while a bus request holds it. The board adds one rule. While the
+sound gate holds the CPU off (before the main CPU writes `$55` to `$B9`, or after it writes
+`$AA`), a poke is `Unavailable`: the gate rebuilds the Z80 from its power-on image whenever
+it is written, so a change made in the meantime would be erased by the next write. The
+Z80 stands between instructions at the edge an instruction starts at, before the next one
+begins: a cut there, taken without running past it, is the admitted cut a debugger meets in
+practice. A poke that changes nothing is admitted without any accounting, so it also tells
+whether a poke would be.
+
+**Undo and redo.** A change records the CPU it belongs to, and undo and redo check and write
+that CPU's register. The stored image must still be the current value, exactly, as for
+memory. A batch of registers is one entry.
+
+**After a changing poke** the facet cancels an armed step, forgets resume keys, drops the
+instruction-stop location of both CPUs, and bumps the core debug epoch once. A poke of
+`PC` writes the fetch pointer and the instruction address and nothing else (§4.2.1), so the
+next instruction starts at the new address. The profiler ends the stack context at that
+instruction (`ngp_profiler`, a start that did not follow the previous one).
+
 ### 4.4 The 6507 (Atari 2600)
 
 Status: design choices for M-A26 DBG-5 (#404). The code is `crates/top-6502/src/cpu.rs`
@@ -1200,8 +1250,12 @@ Implemented by `crates/top-core/src/ngp/tests/mutation.rs`,
 - [x] Search refines over samples and freezes a result with a stale-revision refusal.
 - [x] Last writer names the instruction, never records an edit, and tracking leaves the
   machine's registers and RAM identical to an untracked run.
-- [ ] Not covered: GDB writes (no NGP GDB stub), video RAM edits, flash writes (refused),
-  Z80-side registers (the sound CPU is not yet a facet CPU, #1022).
+- [x] The sound Z80 (§4.3.1, `crates/top-session/tests/ngp_z80_mutation.rs`): register pokes
+  between instructions as one transcript entry with undo, redo and a stale-head refusal; the
+  refusals (inside an instruction, a gated-off CPU, latches, wide values, mixed batches) apply
+  nothing; a `PC` poke runs the new address; edits through the Z80's map land in the shared
+  RAM, refuse a range that leaves it, and the Z80 runs the edited byte.
+- [ ] Not covered: GDB writes (no NGP GDB stub), video RAM edits, flash writes (refused).
 
 ### 7.7 6507 (§4.4)
 

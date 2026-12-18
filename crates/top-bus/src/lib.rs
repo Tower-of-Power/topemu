@@ -1010,6 +1010,16 @@ pub struct CycleBacking {
     pub bank: u16,
 }
 
+/// A fact about a bus cycle that the bus does not show, known to the chip or the board.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CycleFact {
+    /// The cycle reads the Atari 2600 RIOT's INTIM in the cycle where the counter wraps
+    /// from `$00` to `$FF`.
+    TimerWrap,
+    /// The cycle changed which cartridge banks are mapped.
+    BankSwitch,
+}
+
 /// What a bus cycle of a single-CPU board does for its instruction.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CycleRole {
@@ -1112,6 +1122,16 @@ pub trait Observer {
         _backing: Option<CycleBacking>,
     ) {
     }
+    /// Whether this observer wants the facts about a bus cycle that no bus signal shows
+    /// (`cycle_fact`). Default off, so Play and shipping observers pay nothing.
+    const CYCLE_FACTS: bool = false;
+    /// Runtime gate paired with [`Self::CYCLE_FACTS`].
+    fn wants_cycle_facts(&self) -> bool {
+        Self::CYCLE_FACTS
+    }
+    /// A fact about the bus cycle that follows (its `cycle_backing`, then its
+    /// `ProbeEvent::After`).
+    fn cycle_fact(&mut self, _master: MasterId, _fact: CycleFact) {}
     fn event(&mut self, master: MasterId, event: &Event);
     fn apply(&mut self, resource: ResourceId, event: &Apply);
     fn reserve(&mut self, _resource: ResourceId, _reservation: &Reservation) {}

@@ -1670,6 +1670,33 @@ pub trait Probe {
     fn clear_a2600_events(&mut self) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
+    /// Whether this probe supports the Atari 2600 guest-fault detectors and whether
+    /// they are on.
+    fn a2600_faults_tracking(&self) -> Option<bool> {
+        None
+    }
+    /// Turn the opt-in guest-fault detectors on or off. While they are on, runs take
+    /// the observed path, and findings reach the host as guest diagnostics. Turning
+    /// them off forgets what they found.
+    /// # Errors
+    /// Returns `Unsupported` on other probes or `Refused` in integrity mode.
+    fn set_a2600_faults(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// What the detectors found so far.
+    /// # Errors
+    /// Returns `Unsupported` on other probes, `Refused` in integrity mode or
+    /// `Unavailable` when the detectors are off.
+    fn a2600_faults_view(&self) -> Result<A2600FaultsView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// Forget the findings, so that each detector can report again.
+    /// # Errors
+    /// Returns `Unsupported` on other probes, `Refused` in integrity mode or
+    /// `Unavailable` when the detectors are off.
+    fn clear_a2600_faults(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
     /// Whether this probe supports stand-alone MD profiling and whether it is enabled.
     fn md_profiler_enabled(&self) -> Option<bool> {
         None

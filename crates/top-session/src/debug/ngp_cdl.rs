@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Code/Data Logger for the Pocket's TLCS-900/H.
+//! Code/Data Logger for the Pocket's TLCS-900/H and sound Z80.
 //!
 //! Host-only session metadata, never serialized into a savestate. The logger is off
 //! by default. While it is on, every run takes the observed path.
@@ -11,17 +11,27 @@
 //!   mirrors inside the window, and every mirror shares the flags of its byte.
 //! - **Flash 1**: the part of a 4 MiB cartridge beyond the first 2 MiB, at `$800000`.
 //! - **Work RAM**: `$004000`–`$006FFF`.
+//! - **Shared RAM**: the 4 KiB at `$007000`–`$007FFF` of the TLCS-900/H map and at
+//!   `$0000`–`$0FFF` of the Z80's map. It is the only storage the Z80 executes from
+//!   and reads data from, so it is the only region the Z80's flags land in, and the
+//!   one byte shared by both CPUs: a byte the main CPU loaded and the Z80 ran carries
+//!   both CPU flags.
 //!
 //! The chip-select registers can move the flash windows. The logger keeps to the
-//! boot mapping and ignores accesses it cannot place. Video RAM, the shared Z80 RAM
-//! and the I/O area are outside it.
+//! boot mapping and ignores accesses it cannot place. Video RAM and the I/O area, and
+//! the Z80's mailbox latch, sound chips and ports, are outside it.
 //!
 //! Flags follow the Mega Drive convention. The first byte of an instruction sets
-//! `CODE`, the other bytes `OPERAND`, and every flag carries `TLCS900H`. A data read
-//! or write sets `DATA_READ` or `DATA_WRITE` on each byte it covers, including a
-//! micro-DMA beat. A write to work RAM over a byte with `CODE` or `OPERAND` sets
-//! `MODIFIED_CODE` and counts one in `ram_code_writes`. Writes to flash are command
-//! cycles, not storage, so they leave no flag.
+//! `CODE`, the other bytes `OPERAND`, and every flag carries the CPU that made it:
+//! `TLCS900H` or `Z80`. A data read or write sets `DATA_READ` or `DATA_WRITE` on each
+//! byte it covers, including a micro-DMA beat. An opcode or operand byte the Z80 fetches
+//! is code, not a data read, and a Z80 `IN` or `OUT` touches no storage. A write to work
+//! or shared RAM over a byte with `CODE` or `OPERAND` sets `MODIFIED_CODE` and counts one
+//! in `ram_code_writes`. Writes to flash are command cycles, not storage, so they leave
+//! no flag.
+//!
+//! The configuration names the CPUs that are recorded: either one or both. A change of
+//! configuration drops the flags and starts a new epoch, as on the Mega Drive.
 //!
 //! Tables change during a pass that a rewind can still withdraw. Every new flag is
 //! therefore journaled with the byte's previous value, and a mark records the journal
@@ -37,19 +47,23 @@ pub(super) const BIOS: AddressSpace = AddressSpace(1);
 pub(super) const FLASH0: AddressSpace = AddressSpace(2);
 pub(super) const FLASH1: AddressSpace = AddressSpace(3);
 pub(super) const WORK_RAM: AddressSpace = AddressSpace(4);
+pub(super) const SHARED_RAM: AddressSpace = AddressSpace(5);
 /// The logical start of each region, in the order of [`SPACES`].
-const BASES: [u32; 4] = [0xff_0000, 0x20_0000, 0x80_0000, 0x4000];
-pub(super) const SPACES: [(AddressSpace, &str); 4] = [
+const BASES: [u32; 5] = [0xff_0000, 0x20_0000, 0x80_0000, 0x4000, 0x7000];
+pub(super) const SPACES: [(AddressSpace, &str); 5] = [
     (BIOS, "BIOS"),
     (FLASH0, "Cartridge flash 0"),
     (FLASH1, "Cartridge flash 1"),
     (WORK_RAM, "Work RAM"),
+    (SHARED_RAM, "Shared RAM"),
 ];
 const BIOS_LEN: usize = 0x1_0000;
 const FLASH_WINDOW: usize = 0x20_0000;
 const WORK_LEN: usize = 0x3000;
+const SHARED_LEN: usize = 0x1000;
 const ADDRESS_MASK: u32 = 0xff_ffff;
 const WORK: usize = 3;
+const SHARED: usize = 4;
 
 /// Physical length of a region for a cartridge image of `cart_len` bytes.
 #[must_use]
@@ -59,6 +73,7 @@ pub(super) fn region_len(space: AddressSpace, cart_len: usize) -> Option<usize> 
         FLASH0 => Some(cart_len.min(FLASH_WINDOW)),
         FLASH1 => Some(cart_len.saturating_sub(FLASH_WINDOW)),
         WORK_RAM => Some(WORK_LEN),
+        SHARED_RAM => Some(SHARED_LEN),
         _ => None,
     }
 }
@@ -82,7 +97,7 @@ pub(super) struct Mark {
 pub(super) struct Cdl {
     config: CdlConfig,
     epoch: u64,
-    tables: [Vec<CdlFlags>; 4],
+    tables: [Vec<CdlFlags>; 5],
     cart_len: usize,
     ram_code_writes: u64,
     /// Region, offset and previous flags of every byte changed since the last commit.
@@ -95,7 +110,13 @@ impl Cdl {
         Self {
             config,
             epoch,
-            tables: [table(BIOS), table(FLASH0), table(FLASH1), table(WORK_RAM)],
+            tables: [
+                table(BIOS),
+                table(FLASH0),
+                table(FLASH1),
+                table(WORK_RAM),
+                table(SHARED_RAM),
+            ],
             cart_len,
             ram_code_writes: 0,
             journal: Vec::new(),
@@ -110,9 +131,22 @@ impl Cdl {
         self.epoch
     }
 
-    /// Whether `config` selects the one CPU of the Pocket.
+    /// Whether `config` selects the Pocket's CPUs: either, or both, and no other.
     pub(super) fn valid(config: CdlConfig) -> bool {
-        config.cpus == TraceCpuMask::TLCS900H
+        config
+            .cpus
+            .is_valid_for(TraceCpuMask::TLCS900H.union(TraceCpuMask::Z80))
+    }
+
+    /// Record `config` instead. A different one drops the flags and starts the epoch
+    /// `epoch`. Returns whether it did.
+    pub(super) fn reconfigure(&mut self, config: CdlConfig, epoch: u64) -> bool {
+        if self.config == config {
+            return false;
+        }
+        self.config = config;
+        self.clear(epoch);
+        true
     }
 
     /// Drop every flag and start a new epoch.
@@ -151,6 +185,11 @@ impl Cdl {
         self.rewind(Mark::default());
     }
 
+    /// The region and offset of a byte of the Z80's map, if the logger covers it.
+    fn place_z80(address: u16) -> Option<(usize, usize)> {
+        (usize::from(address) < SHARED_LEN).then_some((SHARED, usize::from(address)))
+    }
+
     /// The region and offset of a logical byte, if the logger covers it.
     fn place(&self, address: u32) -> Option<(usize, usize)> {
         let address = address & ADDRESS_MASK;
@@ -162,6 +201,7 @@ impl Cdl {
             }
             0x80_0000..=0x9f_ffff => (2, address as usize & (FLASH_WINDOW - 1)),
             0x4000..=0x6fff => (WORK, address as usize - 0x4000),
+            0x7000..=0x7fff => (SHARED, address as usize - 0x7000),
             _ => return None,
         };
         (offset < self.tables[region].len()).then_some((region, offset))
@@ -174,46 +214,80 @@ impl Cdl {
         if new != old {
             *slot = new;
             self.journal.push((
-                u8::try_from(region).expect("four regions"),
+                u8::try_from(region).expect("five regions"),
                 u32::try_from(offset).expect("region offsets fit in 32 bits"),
                 old,
             ));
         }
     }
 
-    /// One byte of an executed instruction, in decode order.
+    /// One byte of an executed TLCS-900/H instruction, in decode order.
     pub(super) fn instruction_byte(&mut self, address: u32, first: bool) {
+        if !self.config.cpus.contains(TraceCpuMask::TLCS900H) {
+            return;
+        }
         if let Some((region, offset)) = self.place(address) {
-            let kind = if first {
-                CdlFlags::CODE
-            } else {
-                CdlFlags::OPERAND
-            };
-            self.set(region, offset, kind | CdlFlags::TLCS900H);
+            self.code(region, offset, first, CdlFlags::TLCS900H);
         }
     }
 
-    /// A committed data or stack access of `size` bytes.
-    pub(super) fn access(&mut self, address: u32, size: u32, write: bool) {
-        for i in 0..size {
-            let Some((region, offset)) = self.place(address.wrapping_add(i)) else {
-                continue;
-            };
-            let mut flags = CdlFlags::TLCS900H;
-            if write {
-                if region != WORK {
-                    continue;
-                }
-                flags |= CdlFlags::DATA_WRITE;
-                if self.tables[region][offset].intersects(CdlFlags::CODE | CdlFlags::OPERAND) {
-                    flags |= CdlFlags::MODIFIED_CODE;
-                    self.ram_code_writes = self.ram_code_writes.saturating_add(1);
-                }
-            } else {
-                flags |= CdlFlags::DATA_READ;
-            }
-            self.set(region, offset, flags);
+    /// One byte of an executed Z80 instruction, in decode order, at `address` of the Z80's
+    /// map.
+    pub(super) fn z80_instruction_byte(&mut self, address: u16, first: bool) {
+        if !self.config.cpus.contains(TraceCpuMask::Z80) {
+            return;
         }
+        if let Some((region, offset)) = Self::place_z80(address) {
+            self.code(region, offset, first, CdlFlags::Z80);
+        }
+    }
+
+    fn code(&mut self, region: usize, offset: usize, first: bool, cpu: CdlFlags) {
+        let kind = if first {
+            CdlFlags::CODE
+        } else {
+            CdlFlags::OPERAND
+        };
+        self.set(region, offset, kind | cpu);
+    }
+
+    /// A committed data or stack access of `size` bytes of the TLCS-900/H.
+    pub(super) fn access(&mut self, address: u32, size: u32, write: bool) {
+        if !self.config.cpus.contains(TraceCpuMask::TLCS900H) {
+            return;
+        }
+        for i in 0..size {
+            if let Some((region, offset)) = self.place(address.wrapping_add(i)) {
+                self.data(region, offset, write, CdlFlags::TLCS900H);
+            }
+        }
+    }
+
+    /// A committed one-byte data access of the Z80, at `address` of the Z80's map.
+    pub(super) fn z80_access(&mut self, address: u16, write: bool) {
+        if !self.config.cpus.contains(TraceCpuMask::Z80) {
+            return;
+        }
+        if let Some((region, offset)) = Self::place_z80(address) {
+            self.data(region, offset, write, CdlFlags::Z80);
+        }
+    }
+
+    fn data(&mut self, region: usize, offset: usize, write: bool, cpu: CdlFlags) {
+        let mut flags = cpu;
+        if write {
+            if region != WORK && region != SHARED {
+                return;
+            }
+            flags |= CdlFlags::DATA_WRITE;
+            if self.tables[region][offset].intersects(CdlFlags::CODE | CdlFlags::OPERAND) {
+                flags |= CdlFlags::MODIFIED_CODE;
+                self.ram_code_writes = self.ram_code_writes.saturating_add(1);
+            }
+        } else {
+            flags |= CdlFlags::DATA_READ;
+        }
+        self.set(region, offset, flags);
     }
 
     pub(super) fn read(
@@ -277,6 +351,14 @@ mod tests {
         )
     }
 
+    fn cdl_for(cpus: TraceCpuMask, cart_len: usize) -> Cdl {
+        Cdl::new(CdlConfig { cpus }, cart_len, 0)
+    }
+
+    fn both(cart_len: usize) -> Cdl {
+        cdl_for(TraceCpuMask::TLCS900H.union(TraceCpuMask::Z80), cart_len)
+    }
+
     fn flags(cdl: &Cdl, space: AddressSpace, offset: u64) -> CdlFlags {
         cdl.read(space, offset, 1).unwrap()[0]
     }
@@ -284,11 +366,12 @@ mod tests {
     #[test]
     fn regions_follow_the_cartridge_size() {
         let small = cdl(0x8_0000);
-        assert_eq!(small.summary().spaces.len(), 3);
+        assert_eq!(small.summary().spaces.len(), 4);
         let big = cdl(0x40_0000);
         let lens: Vec<_> = big.summary().spaces.iter().map(|s| s.total_bytes).collect();
-        assert_eq!(lens, [0x1_0000, 0x20_0000, 0x20_0000, 0x3000]);
-        assert_eq!(cdl(0).summary().spaces.len(), 2);
+        assert_eq!(lens, [0x1_0000, 0x20_0000, 0x20_0000, 0x3000, 0x1000]);
+        // With no cartridge only the BIOS and the two RAMs remain.
+        assert_eq!(cdl(0).summary().spaces.len(), 3);
     }
 
     #[test]
@@ -381,5 +464,120 @@ mod tests {
         assert!(!Cdl::valid(CdlConfig {
             cpus: TraceCpuMask::BOTH
         }));
+    }
+
+    #[test]
+    fn the_logger_takes_either_pocket_cpu_or_both_and_nothing_else() {
+        for cpus in [
+            TraceCpuMask::TLCS900H,
+            TraceCpuMask::Z80,
+            TraceCpuMask::TLCS900H.union(TraceCpuMask::Z80),
+        ] {
+            assert!(Cdl::valid(CdlConfig { cpus }), "{cpus:?}");
+        }
+        for cpus in [
+            TraceCpuMask::NONE,
+            TraceCpuMask::M68K,
+            TraceCpuMask::M6507,
+            TraceCpuMask::TLCS900H.union(TraceCpuMask::M68K),
+        ] {
+            assert!(!Cdl::valid(CdlConfig { cpus }), "{cpus:?}");
+        }
+    }
+
+    #[test]
+    fn the_shared_ram_carries_the_flags_of_both_cpus() {
+        let mut log = both(0x8_0000);
+        let (tlcs, z80) = (CdlFlags::TLCS900H, CdlFlags::Z80);
+        // The main CPU loads a byte, and the Z80 runs it as a two-byte instruction.
+        log.access(0x7010, 1, true);
+        log.z80_instruction_byte(0x0010, true);
+        log.z80_instruction_byte(0x0011, false);
+        assert_eq!(
+            flags(&log, SHARED_RAM, 0x10),
+            CdlFlags::DATA_WRITE | CdlFlags::CODE | tlcs | z80
+        );
+        assert_eq!(flags(&log, SHARED_RAM, 0x11), CdlFlags::OPERAND | z80);
+        // Z80 data accesses mark storage, and the main CPU reads the same byte.
+        log.z80_access(0x0f00, true);
+        log.z80_access(0x0f00, false);
+        log.access(0x7f00, 1, false);
+        assert_eq!(
+            flags(&log, SHARED_RAM, 0xf00),
+            CdlFlags::DATA_WRITE | CdlFlags::DATA_READ | tlcs | z80
+        );
+        // The mailbox, the devices and every other address of the Z80's map are outside.
+        for address in [0x1000, 0x4000, 0x8000, 0xc000, 0xffff] {
+            log.z80_access(address, true);
+            log.z80_access(address, false);
+            log.z80_instruction_byte(address, true);
+        }
+        let summary = log.summary();
+        let shared = summary
+            .spaces
+            .iter()
+            .find(|s| s.space == SHARED_RAM)
+            .unwrap();
+        assert_eq!(shared.total_bytes, 0x1000);
+        assert_eq!((shared.code_bytes, shared.operand_bytes), (1, 1));
+        assert_eq!(shared.data_write_bytes, 2);
+        assert_eq!(summary.ram_code_writes, 0);
+        // Writing over code the Z80 ran is modified code, whoever writes.
+        log.z80_access(0x0010, true);
+        log.access(0x7011, 1, true);
+        assert!(flags(&log, SHARED_RAM, 0x10).contains(CdlFlags::MODIFIED_CODE));
+        assert!(flags(&log, SHARED_RAM, 0x11).contains(CdlFlags::MODIFIED_CODE));
+        assert_eq!(log.summary().ram_code_writes, 2);
+        // The physical region reads at its logical address of the main CPU's map.
+        assert_eq!(logical(SHARED_RAM, 0x10), Some(0x7010));
+        assert_eq!(region_len(SHARED_RAM, 0), Some(0x1000));
+    }
+
+    #[test]
+    fn a_logger_records_only_the_cpus_it_names() {
+        let mut z80_only = cdl_for(TraceCpuMask::Z80, 0x8_0000);
+        z80_only.instruction_byte(0xff_0000, true);
+        z80_only.access(0x4000, 1, true);
+        z80_only.z80_instruction_byte(0x0000, true);
+        z80_only.z80_access(0x0001, false);
+        assert_eq!(flags(&z80_only, BIOS, 0), CdlFlags::NONE);
+        assert_eq!(flags(&z80_only, WORK_RAM, 0), CdlFlags::NONE);
+        assert_eq!(
+            flags(&z80_only, SHARED_RAM, 0),
+            CdlFlags::CODE | CdlFlags::Z80
+        );
+        assert_eq!(
+            flags(&z80_only, SHARED_RAM, 1),
+            CdlFlags::DATA_READ | CdlFlags::Z80
+        );
+        let mut tlcs_only = cdl(0x8_0000);
+        tlcs_only.z80_instruction_byte(0x0000, true);
+        tlcs_only.z80_access(0x0001, true);
+        tlcs_only.access(0x7000, 1, false);
+        assert_eq!(flags(&tlcs_only, SHARED_RAM, 1), CdlFlags::NONE);
+        assert_eq!(
+            flags(&tlcs_only, SHARED_RAM, 0),
+            CdlFlags::DATA_READ | CdlFlags::TLCS900H
+        );
+    }
+
+    #[test]
+    fn a_new_configuration_drops_the_flags_and_the_same_one_keeps_them() {
+        let mut log = cdl(0x8_0000);
+        log.access(0x4000, 1, true);
+        log.commit();
+        let same = CdlConfig {
+            cpus: TraceCpuMask::TLCS900H,
+        };
+        assert!(!log.reconfigure(same, 9));
+        assert_ne!(flags(&log, WORK_RAM, 0), CdlFlags::NONE);
+        assert_eq!(log.summary().epoch, 0);
+        let both = CdlConfig {
+            cpus: TraceCpuMask::TLCS900H.union(TraceCpuMask::Z80),
+        };
+        assert!(log.reconfigure(both, 9));
+        assert_eq!(flags(&log, WORK_RAM, 0), CdlFlags::NONE);
+        assert_eq!(log.summary().epoch, 9);
+        assert_eq!(log.config(), both);
     }
 }

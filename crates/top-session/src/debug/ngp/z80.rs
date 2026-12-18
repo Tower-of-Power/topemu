@@ -2,9 +2,10 @@
 //! The sound Z80 as a second debuggable source of the Pocket facet.
 //!
 //! Everything Z80-specific lives here: the read views, the observer half that matches
-//! rules and steps against the Z80's probe events, the call history, the trace entries and
-//! the listing. The rule store, the run loop and the conditional-rule bookkeeping are the
-//! TLCS-900/H facet's own and serve both CPUs. See the header of `ngp.rs` for the contract.
+//! rules and steps against the Z80's probe events, the call history, the trace entries, the
+//! listing, and the Z80's feeds to the Code/Data Logger and the profiler. The rule store, the
+//! run loop and the conditional-rule bookkeeping are the TLCS-900/H facet's own and serve
+//! both CPUs. See the header of `ngp.rs` for the contract.
 
 use alloc::{collections::VecDeque, string::String, vec::Vec};
 use top_core::{
@@ -18,14 +19,21 @@ use top_host_api::{
 };
 use top_probe::listing::{self, Cpu};
 
-use super::{CALL_HISTORY, Nav, NgpDebugSession, NgpObserver, SOUND_Z80, Step};
+use super::{CALL_HISTORY, Nav, NgpDebugSession, NgpObserver, SOUND_Z80, Step, profile};
 
 /// The sound Z80's own 16-bit map: the shared RAM at `0000h..=0FFFh` and the mailbox latch
 /// at `8000h`. The other addresses are devices or open. A peek there is
 /// [`DebugError::Unavailable`], so it never strobes a latch that a bus read would.
 pub const SOUND_Z80_SPACE: AddressSpace = AddressSpace(6);
+/// The Z80's I/O port space, for `IN` and `OUT` cycles. A port is the low byte of the
+/// 16-bit address the Z80 drives (`OUT (n),A` and `IN A,(n)` put the accumulator on the
+/// high byte, `(C)` forms put `B`). A rule names the port number and the byte transferred.
+/// Nothing is stored here, so a peek is [`DebugError::InvalidTarget`].
+pub const SOUND_Z80_PORTS: AddressSpace = AddressSpace(7);
 pub(super) const CPU_NAME: &str = "Z80";
 pub(super) const MASK: u32 = 0xffff;
+/// The highest port number.
+pub(super) const PORT_MASK: u32 = 0xff;
 /// The master number of the Z80 in the probe events.
 pub(super) const MASTER: u8 = 1;
 /// The longest instruction the core reports with an instruction start.
@@ -39,6 +47,22 @@ pub(super) struct Current {
     registers: Z80Sample,
 }
 
+/// The instruction the profiler is timing: where it started, how control left it and where
+/// the next instruction must start if nothing but the instruction moved control.
+#[derive(Clone, Copy)]
+struct Measured {
+    pc: u16,
+    at: u64,
+    /// The edge of its retirement, once it retired.
+    retired: Option<u64>,
+    /// The fetch pointer the last boundary left, which is where the next instruction starts
+    /// unless the sound gate or a debugger poke moved the CPU.
+    expect: u32,
+    flow: profile::Flow,
+    /// The handler an interrupt entered after the instruction retired.
+    entered: Option<u32>,
+}
+
 /// What the observer keeps for the sound CPU.
 #[derive(Clone, Default)]
 pub(super) struct SoundState {
@@ -48,6 +72,12 @@ pub(super) struct SoundState {
     returned: Option<u16>,
     /// Trace entries held back while a main-CPU entry is still being filled with bytes.
     pending: Vec<TraceEntry>,
+    /// The instruction the profiler is timing, present only while it is on.
+    measured: Option<Measured>,
+    /// The next byte consumed is the first of its instruction.
+    first_byte: bool,
+    /// The bus cycle that follows fetched an instruction byte, so it is not a data access.
+    instruction_cycle: bool,
 }
 
 /// Whether a decoded instruction opens a call frame. A conditional call that is not taken
@@ -63,6 +93,9 @@ impl SoundState {
         self.current = None;
         self.returned = None;
         self.pending.clear();
+        self.measured = None;
+        self.first_byte = false;
+        self.instruction_cycle = false;
     }
 }
 
@@ -73,10 +106,11 @@ fn spec_matches(rule: &top_host_api::Rule, pc: u32) -> bool {
 impl NgpObserver {
     /// Match the Z80's probe events against its rules, conditional rules and step.
     pub(super) fn probe_sound(
-        &self,
+        &mut self,
         event: &ProbeEvent,
         resumed: bool,
     ) -> Flow<Vec<RuleMatch<StopDetail>>> {
+        self.log_sound_access(event);
         if self.rules.is_empty() && self.conds.is_empty() && self.step.is_none() {
             return Flow::Continue;
         }
@@ -118,21 +152,35 @@ impl NgpObserver {
                 kind,
                 ..
             } => {
-                let kind = match kind {
-                    CycleKind::Read => AccessKind::Read,
-                    CycleKind::Write => AccessKind::Write,
+                // A memory cycle is in the Z80's map. An `IN` or `OUT` cycle is in the port
+                // space, at the port number the low address byte names. The same rules
+                // hold for both: the effect is done and the byte is the value.
+                let (space, kind, first) = match kind {
+                    CycleKind::Read => (SOUND_Z80_SPACE, AccessKind::Read, u64::from(addr)),
+                    CycleKind::Write => (SOUND_Z80_SPACE, AccessKind::Write, u64::from(addr)),
+                    CycleKind::IoRead => (
+                        SOUND_Z80_PORTS,
+                        AccessKind::Read,
+                        u64::from(addr & PORT_MASK),
+                    ),
+                    CycleKind::IoWrite => (
+                        SOUND_Z80_PORTS,
+                        AccessKind::Write,
+                        u64::from(addr & PORT_MASK),
+                    ),
                     _ => return Flow::Continue,
                 };
-                let first = u64::from(addr);
                 let last = first + (size as u64).saturating_sub(1);
                 for (&rule_id, rule) in &self.rules {
                     if rule.source == SOUND_Z80
                         && let RuleSelector::Access {
+                            space: AccessSpace::Architectural(wanted_space),
                             addresses,
                             kind: wanted,
                             value,
                             ..
                         } = &rule.selector
+                        && *wanted_space == space
                         && *wanted == kind
                         && *addresses.start() <= last
                         && first <= *addresses.end()
@@ -141,7 +189,7 @@ impl NgpObserver {
                         matches.push(RuleMatch {
                             rule_id,
                             reason: StopDetail::Access {
-                                space: AccessSpace::Architectural(SOUND_Z80_SPACE),
+                                space: AccessSpace::Architectural(space),
                                 address: first,
                                 kind,
                                 lanes: 1,
@@ -220,9 +268,20 @@ impl NgpObserver {
                 registers,
             } => {
                 self.z80.current = Some(Current { pc, registers });
+                self.z80.first_byte = true;
+                self.z80.instruction_cycle = false;
+                self.profile_sound_start(at, pc);
                 self.trace_sound(at, pc, bytes, &registers);
             }
+            SoundEvent::Byte { addr } => {
+                if let Some(cdl) = &mut self.cdl {
+                    cdl.z80_instruction_byte(addr, self.z80.first_byte);
+                }
+                self.z80.first_byte = false;
+                self.z80.instruction_cycle = true;
+            }
             SoundEvent::Stack(boundary) => {
+                self.profile_sound_boundary(boundary);
                 self.z80.returned = match boundary.flow {
                     StackFlow::Return { popped } => u16::try_from(popped.sp).ok(),
                     _ => None,
@@ -234,6 +293,93 @@ impl NgpObserver {
                     self.z80.calls.push_back(boundary);
                 }
             }
+        }
+    }
+
+    /// Feed a Z80 data access to the Code/Data Logger. The bus cycle that fetched an
+    /// instruction byte is not a data access, and the port cycles are outside the logger.
+    fn log_sound_access(&mut self, event: &ProbeEvent) {
+        let ProbeEvent::After { addr, kind, .. } = *event else {
+            return;
+        };
+        let instruction_cycle = core::mem::take(&mut self.z80.instruction_cycle);
+        if instruction_cycle {
+            return;
+        }
+        if let (Some(cdl), Ok(addr)) = (&mut self.cdl, u16::try_from(addr)) {
+            match kind {
+                CycleKind::Read => cdl.z80_access(addr, false),
+                CycleKind::Write => cdl.z80_access(addr, true),
+                _ => {}
+            }
+        }
+    }
+
+    /// An instruction starts: finish the one before it, and begin timing this one.
+    ///
+    /// The previous instruction costs the edges up to this start, so interrupt entry and
+    /// halted time charge it. When this instruction did not start where the previous one
+    /// left the fetch pointer, something else moved the CPU (the sound gate reset it, or a
+    /// debugger poke), so the previous instruction costs only its own time and the stack
+    /// context goes. One that never retired is dropped for the same reason.
+    fn profile_sound_start(&mut self, at: u64, next: u16) {
+        let Some(stages) = self.stage.as_mut() else {
+            self.z80.measured = None;
+            return;
+        };
+        if let Some(prev) = self.z80.measured.take() {
+            let pc = u32::from(prev.pc);
+            let record = match prev.retired {
+                None => profile::Retired::abandoned(pc),
+                Some(retired) if prev.expect != u32::from(next) => profile::Retired {
+                    pc,
+                    ticks: retired.saturating_sub(prev.at),
+                    flow: profile::Flow::Lost,
+                    entered: None,
+                },
+                Some(_) => {
+                    let (flow, entered) = match (prev.flow, prev.entered) {
+                        (profile::Flow::Plain, Some(handler)) => {
+                            (profile::Flow::Interrupt(handler), None)
+                        }
+                        other => other,
+                    };
+                    profile::Retired {
+                        pc,
+                        ticks: at.saturating_sub(prev.at),
+                        flow,
+                        entered,
+                    }
+                }
+            };
+            stages.z80.push(record);
+        }
+        self.z80.measured = Some(Measured {
+            pc: next,
+            at,
+            retired: None,
+            expect: 0,
+            flow: profile::Flow::Plain,
+            entered: None,
+        });
+    }
+
+    /// A boundary of the instruction being timed: its retirement, and how control left it.
+    fn profile_sound_boundary(&mut self, boundary: StackBoundary) {
+        let Some(measured) = self.z80.measured.as_mut() else {
+            return;
+        };
+        measured.expect = boundary.pc;
+        measured.retired.get_or_insert(boundary.at);
+        match boundary.flow {
+            StackFlow::Call { .. } => measured.flow = profile::Flow::Call(boundary.pc),
+            StackFlow::Return { .. } => measured.flow = profile::Flow::Return,
+            // A handler entry that pushed a return address opens a frame. One that did not
+            // (an IM 0 opcode that is no call) is not a routine.
+            StackFlow::Interrupt if boundary.interrupt_frame.is_some() => {
+                measured.entered = Some(boundary.pc);
+            }
+            StackFlow::Interrupt | StackFlow::Ordinary | StackFlow::Exception { .. } => {}
         }
     }
 

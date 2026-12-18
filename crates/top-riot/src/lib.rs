@@ -397,6 +397,13 @@ impl Registers {
         self.ports[0].outputs()
     }
 
+    /// Whether the cycle just clocked is the one where the counter wrapped from `$00`
+    /// to `$FF` (behaviour 7). An access in that cycle sees the wrap protection.
+    #[must_use]
+    pub const fn wrap_cycle(self) -> bool {
+        self.wrapped
+    }
+
     /// The debugger's copy, with no effect on the chip.
     #[must_use]
     pub const fn view(self) -> RegistersView {

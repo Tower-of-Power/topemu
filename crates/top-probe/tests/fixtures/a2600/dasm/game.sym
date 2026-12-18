@@ -1,0 +1,17 @@
+--- Symbol List (sorted by symbol)
+0.again                  f002              (R )
+Bank0Sub                 f015              (R )
+Bank1Entry               f000              (R )
+Bank1Table               f010              (R )
+ClearLoop                f007              (R )
+COLUBK                   0009              (R )
+FRAME                    0080              (R )
+INCLUDED_FLAG            00fe
+MainLoop                 f00f              (R )
+Reset                    f000              (R )
+SWCHA                    0280
+SwitchToBank1            f01e              (R )
+VBLANK                   0001
+VSYNC                    0000
+WSYNC                    0002              (R )
+--- End of Symbol List.
