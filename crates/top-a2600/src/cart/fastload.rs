@@ -31,7 +31,6 @@ pub const HANDOFF_S: u8 = 0xff;
 /// Delay bits (D7–D5 of RIOT RAM `$80`) a first load leaves. The real loader
 /// calibrates them against the write pulse: the differential test of note 20
 /// read `$60` on every synthesized tape (U-3102).
-
 pub const FIRST_LOAD_DELAY: u8 = 0x60;
 /// The accumulator at the handoff. It is the completion screen's frame counter
 /// and follows the tape's trailing signal. Every tape a fast load can read is

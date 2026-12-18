@@ -393,6 +393,51 @@ fn run_to_handoff(machine: &mut System<A2600>, limit: u64) -> bool {
     false
 }
 
+/// Print what the differential does not assert: the residue and the values
+/// the unknowns U-3100 to U-3103 ask for.
+fn report(name: &str, block: &[u8], real: &Handoff, fast: &Handoff) {
+    let differing = |a: &[u8], b: &[u8]| a.iter().zip(b).filter(|(a, b)| a != b).count();
+    // Per page of the 6 KiB: S supplied, = equal to the seeded bytes the fast
+    // load leaves, otherwise the number of distinct bytes the real loader
+    // left and the first four of them.
+    let supplied: Vec<usize> = (0..usize::from(block[0x2003]))
+        .map(|page| {
+            let map = usize::from(block[0x2010 + page]);
+            (map & 3) * 2048 + ((map >> 2) & 7) * 256
+        })
+        .collect();
+    let pages: Vec<String> = (0..24)
+        .map(|index| {
+            let (bank, page) = (index / 8, index % 8);
+            let at = bank * 2048 + page * 256;
+            let (r, f) = (&real.cart_ram[at..at + 256], &fast.cart_ram[at..at + 256]);
+            let mut distinct = r.to_vec();
+            distinct.sort_unstable();
+            distinct.dedup();
+            if supplied.contains(&at) {
+                format!("{bank}.{page}:S")
+            } else if r == f {
+                format!("{bank}.{page}:=")
+            } else {
+                format!("{bank}.{page}:d{}{:02x?}", distinct.len(), &r[..4])
+            }
+        })
+        .collect();
+    std::eprintln!("{name}: RAM pages {}", pages.join(" "));
+    std::eprintln!(
+        "{name}: delay bits real {:#04x} fast {:#04x}; A real {:#04x} fast {:#04x}; \
+         timer real {:?} fast {:?}; cart RAM bytes differing {}; $9E-$F9 differing {}",
+        real.riot_ram[0] & 0xe0,
+        fast.riot_ram[0] & 0xe0,
+        real.registers.a,
+        fast.registers.a,
+        real.timer,
+        fast.timer,
+        differing(&real.cart_ram, &fast.cart_ram),
+        differing(&real.riot_ram[0x1e..0x7a], &fast.riot_ram[0x1e..0x7a]),
+    );
+}
+
 fn differential_cases() -> Vec<(String, Vec<Vec<u8>>)> {
     let mut cases: Vec<(String, Vec<Vec<u8>>)> = vec![
         // Final loads of 24 pages (every bank and page) and of fewer.
@@ -505,45 +550,6 @@ fn the_real_bios_and_the_fast_load_leave_the_same_state() {
                 "{name}: page {page} at {at:#06x}"
             );
         }
-        let differing = |a: &[u8], b: &[u8]| a.iter().zip(b).filter(|(a, b)| a != b).count();
-        // Per page of the 6 KiB: S supplied, = equal to the seeded bytes the fast
-        // load leaves, otherwise the number of distinct bytes the real loader
-        // left and the first four of them.
-        let supplied: Vec<usize> = (0..usize::from(block[0x2003]))
-            .map(|page| {
-                let map = usize::from(block[0x2010 + page]);
-                (map & 3) * 2048 + ((map >> 2) & 7) * 256
-            })
-            .collect();
-        let pages: Vec<String> = (0..24)
-            .map(|index| {
-                let (bank, page) = (index / 8, index % 8);
-                let at = bank * 2048 + page * 256;
-                let (r, f) = (&real.cart_ram[at..at + 256], &fast.cart_ram[at..at + 256]);
-                let mut distinct = r.to_vec();
-                distinct.sort_unstable();
-                distinct.dedup();
-                if supplied.contains(&at) {
-                    format!("{bank}.{page}:S")
-                } else if r == f {
-                    format!("{bank}.{page}:=")
-                } else {
-                    format!("{bank}.{page}:d{}{:02x?}", distinct.len(), &r[..4])
-                }
-            })
-            .collect();
-        std::eprintln!("{name}: RAM pages {}", pages.join(" "));
-        std::eprintln!(
-            "{name}: delay bits real {:#04x} fast {:#04x}; A real {:#04x} fast {:#04x}; \
-             timer real {:?} fast {:?}; cart RAM bytes differing {}; $9E-$F9 differing {}",
-            real.riot_ram[0] & 0xe0,
-            fast.riot_ram[0] & 0xe0,
-            real.registers.a,
-            fast.registers.a,
-            real.timer,
-            fast.timer,
-            differing(&real.cart_ram, &fast.cart_ram),
-            differing(&real.riot_ram[0x1e..0x7a], &fast.riot_ram[0x1e..0x7a]),
-        );
+        report(&name, block, &real, &fast);
     }
 }
