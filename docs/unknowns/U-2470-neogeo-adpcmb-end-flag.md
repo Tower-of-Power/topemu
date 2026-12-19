@@ -24,3 +24,7 @@ A test ROM that plays a one-block sample with and without repeat, with and witho
 ## Current implementation choice
 
 The Geolith rules.
+
+## Implementation status (I-NG-OPNB2, #879)
+
+Implemented as the contract: no flag at a repeat, a start clears the flag, `$1C` D7 clears and masks it, an end while masked is latched and shows when unmasked (`top-opnb` `AdpcmB`, vectors in `adpcm_b_tests.rs`). The MAME run of the tone fixture (`testroms/neogeo/oracle-adpcm-b.manifest`) does not exercise flags, so this stays open.

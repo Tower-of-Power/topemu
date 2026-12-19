@@ -24,3 +24,7 @@ A test ROM with a sample whose nibbles are all distinct and whose output is capt
 ## Current implementation choice
 
 The Geolith contract: 2M-1 nibbles, start block read at the $10 write.
+
+## Implementation status (I-NG-OPNB2, #879)
+
+Implemented as the contract: both blocks are read at the start write, a block of M bytes decodes 2M - 1 nibbles, and the first nibble comes at the first phase carry. The MAME run decoded the 511 nibbles of the fixture block identically to the model (correlation 0.999999) over the burst, but the tail nibbles are not separable in a mixed wave, so the tail length stays open.

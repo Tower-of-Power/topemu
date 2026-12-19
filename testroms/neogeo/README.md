@@ -134,6 +134,43 @@ and the AES BIOS start the program, which reaches the mailbox with status 1 at
 stage 4. The first 20,000 instructions of the cartridge's own code are pinned
 by hash (`cart-trace` lines).
 
+## The ADPCM-B variant (`synthetic-adpcmb-v1`)
+
+I-NG-OPNB2 (#879) needs an ADPCM-B tone. The base cartridge above is unchanged
+(recipe `synthetic-oracle1-v1`, `expected.manifest`, `oracle.manifest`). A
+second image shares its P, S, V-A and C and differs in two regions:
+
+- M1 is `sound.s` assembled with `ADPCM_B` defined (`sound_b.s`). Command 2
+  programs ADPCM-B in the manual's order (one block at V-B 0, Delta-N `$2000`,
+  level `$FF`, left and right, start) instead of ADPCM-A. Without `ADPCM_B` the
+  base M1 bytes are exactly what they were.
+- V-B starts with a 256-byte tone: a triangle wave of 32 nibbles a period and
+  amplitude 8,000, encoded by `mkregions.py --adpcm-b` with an integer-only
+  ADPCM-B encoder. The rest of V-B is the old pattern.
+
+`make -C testroms/neogeo check` builds both and diffs `expected.manifest` and
+[`expected-adpcmb.manifest`](expected-adpcmb.manifest). The identity pins are the
+two manifests, `crates/top-content/tests/neogeo_oracle.rs` (reads both, and
+`oracle-adpcm-b.manifest`) and `crates/top-opnb/src/adpcm_b_tests.rs`
+(`TONE`). No other test pins a region hash.
+
+[`oracle-adpcm-b.manifest`](oracle-adpcm-b.manifest) records the MAME 0.289 run:
+
+```sh
+SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy \
+  python3 tools/neogeo_oracle.py --adpcm-b --regions <regions-b dir> \
+  --bios-dir <dir with neogeo.zip> --work <fresh dir> --private <dir> \
+  --manifest oracle-adpcm-b.manifest
+```
+
+It boots the MVS board with the run-time BIOS block fill, records MAME's output
+with `-wavwrite` and compares it with `tools/neogeo_adpcm_b.py`, an independent
+model of the OPNB section 8.3. Result: correlation 0.999999 over the burst, gain
+0.9798 (MAME's 0.98), channels equal, two runs identical. After the sample ends
+MAME holds its last level where the contract returns to zero (U-2472). Only
+the manifest is committed. The AES board was not run: its BIOS set was not on
+the machine.
+
 ## References
 
 1. [ngdevkit-toolchain][1], Damien Ciabrini, LGPL-3.0-or-later. Consulted for

@@ -37,7 +37,10 @@ pub const NEXT: &str = "Next instruction";
 pub enum Command {
     BreakAtLabel(String),
     Workspace(top_host_api::WorkspaceCommand),
-    StartGdb { port: u16, allow_writes: bool },
+    StartGdb {
+        port: u16,
+        allow_writes: bool,
+    },
     StopGdb,
     TrackLastWriter(bool),
     SetKDebugConsole(bool),
@@ -48,6 +51,11 @@ pub enum Command {
     Continue,
     Pause,
     Step(StepUnit),
+    /// Save a PNG the LSPC viewer built. The host shows the file dialog.
+    SavePng {
+        name: String,
+        bytes: Vec<u8>,
+    },
 }
 
 /// The shortcuts the workspace takes while it is shown, except in text
@@ -451,7 +459,7 @@ impl Debugger {
             Command::SetRule(rule) => probe.set_rule(rule.clone()).map(|_| None),
             Command::ReplaceRule(id, rule) => probe.replace_rule(*id, rule.clone()).map(|_| None),
             Command::Clear(id) => probe.clear_rule(*id).map(|()| None),
-            Command::Continue => Ok(None),
+            Command::Continue | Command::SavePng { .. } => Ok(None),
             Command::Pause => probe.pause().map(Some),
             Command::Step(unit) => probe.step(*unit).map(|_| None),
         };

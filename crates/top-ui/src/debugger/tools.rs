@@ -15,8 +15,8 @@ use egui::Ui;
 use top_host_api::{
     A2600Debug, A2600EventsView, A2600FaultsView, A2600RenderFrame, A2600RenderOptions,
     AddressSpace, BusIrqView, CdlFlags, CdlSummary, DebugCpu, DebugError, DmaFifoView, FreezeEntry,
-    MdAudioDebug, NeoBusView, NeoEventsView, Probe, TraceLogView, TranscriptView, VdpRasterView,
-    WorkspaceCommand as Action,
+    LspcView, MdAudioDebug, NeoBusView, NeoEventsView, Probe, TraceLogView, TranscriptView,
+    VdpRasterView, WorkspaceCommand as Action,
 };
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,6 +44,8 @@ pub(super) enum Panel {
     NeoBus,
     /// The Neo Geo family line × dot event viewer.
     NeoEvents,
+    /// The Neo Geo family LSPC viewer.
+    Lspc,
     /// The Atari 2600 guest-fault detectors.
     Faults,
     /// The Atari 2600 debug render.
@@ -59,6 +61,9 @@ pub(super) struct Request {
     panel: Panel,
     offset: usize,
     cdl: Option<(AddressSpace, u64)>,
+    lspc_sprite: u32,
+    lspc_fix: u16,
+    lspc_fix_bank: u8,
 }
 
 pub(super) enum Data {
@@ -88,6 +93,11 @@ pub(super) enum Data {
     NeoEvents {
         on: bool,
         view: Option<Box<NeoEventsView>>,
+    },
+    Lspc {
+        view: Option<Box<LspcView>>,
+        sprite: Option<Box<[[u8; 16]; 16]>>,
+        fix: Option<Box<[[u8; 8]; 8]>>,
     },
     A2600Events {
         tracking: bool,
@@ -150,6 +160,9 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
     }
     if probe.neo_events_tracking().is_some() {
         panels.push(Panel::NeoEvents);
+    }
+    if probe.lspc_supported() {
+        panels.push(Panel::Lspc);
     }
     if probe.a2600_faults_tracking().is_some() {
         panels.push(Panel::Faults);
@@ -237,6 +250,24 @@ impl Request {
                     .flatten();
                 Data::NeoEvents { on, view }
             }
+            Panel::Lspc => {
+                let view = probe.lspc();
+                let (sprite, fix) = if view.is_some() {
+                    (
+                        probe.lspc_sprite_tile(self.lspc_sprite).map(Box::new),
+                        probe
+                            .lspc_fix_tile(self.lspc_fix, self.lspc_fix_bank)
+                            .map(Box::new),
+                    )
+                } else {
+                    (None, None)
+                };
+                Data::Lspc {
+                    view: view.map(Box::new),
+                    sprite,
+                    fix,
+                }
+            }
             Panel::Events => {
                 let tracking = probe.a2600_events_tracking()?;
                 // The history is copied only while its panel is open.
@@ -275,6 +306,7 @@ pub(super) struct Tools {
     gdb: Option<std::net::SocketAddr>,
     port: Option<u16>,
     allow_writes: bool,
+    lspc: crate::lspc::Viewer,
 }
 
 impl Debugger {
@@ -295,12 +327,16 @@ impl Debugger {
 
 impl Tools {
     pub(super) fn request(&self) -> Request {
+        let (lspc_sprite, lspc_fix, lspc_fix_bank) = self.lspc.tile_request();
         Request {
             panel: self.panel,
             offset: self.search.offset,
             cdl: (self.panel == Panel::Cdl)
                 .then(|| self.inspection.cdl_request())
                 .flatten(),
+            lspc_sprite,
+            lspc_fix,
+            lspc_fix_bank,
         }
     }
 
@@ -327,6 +363,7 @@ impl Tools {
                 (Panel::Riot, "RIOT"),
                 (Panel::NeoBus, "Bus / IRQ"),
                 (Panel::NeoEvents, "Events"),
+                (Panel::Lspc, "LSPC"),
                 (Panel::Events, "Events"),
                 (Panel::Faults, "Guest faults"),
                 (Panel::Render, "Debug render"),
@@ -352,7 +389,7 @@ impl Tools {
         Some(pc)
     }
 
-    #[allow(clippy::too_many_lines)] // Each panel is one arm of the same dispatch.
+    #[allow(clippy::too_many_lines)] // One arm per debugger panel.
     pub(super) fn show(
         &mut self,
         ui: &mut Ui,
@@ -453,6 +490,15 @@ impl Tools {
             (Panel::NeoEvents, Data::NeoEvents { on, view }) => {
                 self.neo_events.show(ui, *on, view.as_deref())
             }
+            (Panel::Lspc, Data::Lspc { view, sprite, fix }) => {
+                return lspc_page(
+                    ui,
+                    &mut self.lspc,
+                    view.as_deref(),
+                    sprite.as_deref(),
+                    fix.as_deref(),
+                );
+            }
             (Panel::Faults, Data::A2600Faults { on, view }) => {
                 faults::show(ui, *on, view.as_deref())
             }
@@ -518,6 +564,25 @@ impl Tools {
                 allow_writes: self.allow_writes,
             })
     }
+}
+
+fn lspc_page(
+    ui: &mut Ui,
+    viewer: &mut crate::lspc::Viewer,
+    view: Option<&LspcView>,
+    sprite: Option<&[[u8; 16]; 16]>,
+    fix: Option<&[[u8; 8]; 8]>,
+) -> Option<Command> {
+    let Some(view) = view else {
+        ui.label("The LSPC is unavailable at this cut.");
+        return None;
+    };
+    viewer
+        .show(ui, view, sprite, fix)
+        .map(|save| Command::SavePng {
+            name: save.name,
+            bytes: save.png,
+        })
 }
 
 fn tracking(ui: &mut Ui, on: bool, toggle: fn(bool) -> Action, clear: Action) -> Option<Action> {

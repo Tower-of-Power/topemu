@@ -35,7 +35,8 @@ pub use top_neogeo::{
 pub use debugger::{NeoGeoCpu, NeoGeoDebugMemory, NeoGeoFixSource};
 pub use state::NeoGeoScalars;
 pub use top_lspc::{
-    Beam, Fetch, HEIGHT as VIDEO_HEIGHT, Pixel, Signal, Surface, WIDTH as VIDEO_WIDTH,
+    Beam, Controls as LspcControls, Fetch, HEIGHT as VIDEO_HEIGHT, Pixel, Signal, Surface,
+    WIDTH as VIDEO_WIDTH,
 };
 pub use top_time::NeoGeoTimebase;
 
@@ -495,7 +496,7 @@ impl NeoGeoMachine {
         self.audio.silence_chip(at);
         let ym = grid.ym();
         let origin = at.div_ceil(ym).saturating_mul(ym);
-        self.audio.chip = top_opnb::Opnb::power_on_with(board.ym_clock(), origin);
+        self.audio.chip = top_opnb::CartOpnb::power_on_with(board.ym_clock(), origin);
         self.controls.reset(at);
         self.memory.video.reset(at);
         self.memory.video.enable_video(true);
@@ -615,7 +616,7 @@ impl System<NeoGeo> {
         let mut fingerprint = Sha256::new();
         fingerprint.update(b"NeoGeo cartridge board v1, tie policy 1");
         fingerprint.update([board as u8, TIE_REVISION]);
-        fingerprint.update(top_opnb::Opnb::VERSION.to_le_bytes());
+        fingerprint.update(top_opnb::CartOpnb::VERSION.to_le_bytes());
         fingerprint.update(top_audio::NeoGeoMixer::VERSION.to_le_bytes());
         fingerprint.update(u8::from(cartridge.is_some()).to_le_bytes());
         for digest in firmware_digest.iter().chain(&region_digest) {

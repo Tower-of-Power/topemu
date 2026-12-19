@@ -1300,6 +1300,34 @@ pub use raster::{
     Beam, DOTS, Events, FIELD_CUT_LINE, FIRST_VISIBLE_DOT, FIRST_VISIBLE_LINE, LINE_SAMPLE, LINES,
     V_ADVANCE,
 };
+
+/// Latches a debugger may read without strobing a port.
+///
+/// The mode port's read value is [`Controls::mode_read`]. The animation
+/// divider, the substitution disable and the shadow latch are not that read:
+/// they are the state the picture is built from (LSPC §§2.5 and 4).
+#[allow(clippy::struct_excessive_bools)] // Each latch is an independent wire.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Controls {
+    /// The board shadow latch. Set means the darker output.
+    pub shadow: bool,
+    /// The palette bank selected for output. `false` is bank 0.
+    pub palette_bank: bool,
+    pub video_enabled: bool,
+    pub sprites_disabled: bool,
+    pub fix_disabled: bool,
+    /// Animation counter, 0 to 7. This is what a mode-port read returns in bits 2–0.
+    pub animation: u8,
+    /// Countdown until the next animation step. Zero means the next field tick increments.
+    pub animation_divider: u8,
+    /// Programmed reload of the divider (mode bits 15–8).
+    pub animation_speed: u8,
+    /// Mode bit 3: tile-number substitution is off.
+    pub substitution_disabled: bool,
+    /// The value a read of the mode port would return at `at`.
+    pub mode_read: u16,
+    pub beam: Beam,
+}
 use top_state::{MemBlock, MemClass, MemId, StateError, Stateful, pod_struct};
 #[cfg(test)]
 use top_time::NgcdTimebase as Grid;
@@ -1525,6 +1553,26 @@ impl Lspc {
     #[must_use]
     pub fn surface(&self) -> Surface<'_> {
         Surface(self.picture.bytes())
+    }
+
+    /// The latches and the beam at `at`, without moving the address, the modulo
+    /// or a counter. The same read the viewer takes.
+    #[must_use]
+    pub fn controls(&self, at: u64) -> Controls {
+        let raster = self.state.raster;
+        Controls {
+            shadow: self.state.shadow,
+            palette_bank: self.state.bank,
+            video_enabled: self.state.video_enabled,
+            sprites_disabled: self.state.sprite_disabled,
+            fix_disabled: self.state.fix_disabled,
+            animation: raster.animation,
+            animation_divider: raster.animation_divider(),
+            animation_speed: raster.mode.to_be_bytes()[0],
+            substitution_disabled: raster.mode & 8 != 0,
+            mode_read: self.grid.specialized(|grid| raster.mode_read(grid, at)),
+            beam: Beam::on(self.grid, at),
+        }
     }
 
     /// Combines the independent sync/blank flags with the digital output.
