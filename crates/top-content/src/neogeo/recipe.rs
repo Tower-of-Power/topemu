@@ -84,6 +84,16 @@ use super::prepared::{PreparedImage, Region};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::sync::OnceLock;
+use top_cart::neogeo::{LinkProfile, is_linkable_ngh};
+
+/// The four MAME software-list set names of the three linkable Neo Geo titles
+/// (S-NG-MVS quirk 21): Riding Hero (`ridhero`, `ridheroh`), League Bowling
+/// (`lbowling`) and Thrash Rally (`trally`).
+pub const LINKABLE_SETS: [&str; 4] = ["ridhero", "ridheroh", "lbowling", "trally"];
+/// Board profile token for a reviewed linkable cartridge recipe.
+pub const LINKABLE_BOARD: &str = "linkable";
+/// Running-device token for a reviewed linkable cartridge recipe.
+pub const LINK_DEVICE_TOKEN: &str = "link";
 
 /// The largest catalogue text the parser accepts (16 MiB).
 pub const MAX_CATALOGUE_BYTES: usize = 16 * 1024 * 1024;
@@ -366,6 +376,33 @@ impl Recipe {
     #[must_use]
     pub fn region(&self, region: PlanRegion) -> Option<&RegionPlan> {
         self.regions.iter().find(|plan| plan.region == region)
+    }
+
+    /// The multi-play link profile implied by this recipe row (S-NG-MVS
+    /// quirks 21 and 28).
+    ///
+    /// Selects [`LinkProfile::Linkable`] when the row names one of the three
+    /// linkable titles (by set name, parent set, recorded NGH `0x0006` /
+    /// `0x0019` / `0x0038`, board token [`LINKABLE_BOARD`] or device token
+    /// [`LINK_DEVICE_TOKEN`]), and [`LinkProfile::None`] for every other row.
+    #[must_use]
+    pub fn link_profile(&self) -> LinkProfile {
+        let by_set = LINKABLE_SETS.contains(&self.set.as_str())
+            || self
+                .parent
+                .as_deref()
+                .is_some_and(|parent| LINKABLE_SETS.contains(&parent));
+        let by_ngh = self
+            .ngh
+            .and_then(|ngh| u16::try_from(ngh).ok())
+            .is_some_and(is_linkable_ngh);
+        let by_token =
+            self.board == LINKABLE_BOARD || self.devices.iter().any(|dev| dev == LINK_DEVICE_TOKEN);
+        if by_set || by_ngh || by_token {
+            LinkProfile::Linkable
+        } else {
+            LinkProfile::None
+        }
     }
 }
 
@@ -656,6 +693,23 @@ impl Catalogue {
             chain.push(walker);
         }
         chain
+    }
+
+    /// The multi-play link profile of `recipe`, following `alias_of` and its
+    /// parent chain (S-NG-MVS quirks 21 and 28).
+    #[must_use]
+    pub fn link_profile(&self, recipe: &Recipe) -> LinkProfile {
+        let canonical = self.canonical(recipe);
+        if canonical.link_profile().is_linkable()
+            || self
+                .parent_chain(canonical)
+                .into_iter()
+                .any(|ancestor| ancestor.link_profile().is_linkable())
+        {
+            LinkProfile::Linkable
+        } else {
+            LinkProfile::None
+        }
     }
 
     /// Steps 1 to 3 of name resolution: id, set name, alias table.
@@ -1248,5 +1302,57 @@ mod tests {
         let kof98 = catalogue.resolve_name("kof98").unwrap();
         assert_eq!(kof98.recipe.id, "neogeo.kof98.r1");
         assert!(!kof98.recipe.regions.is_empty());
+    }
+
+    #[test]
+    fn link_profile_selects_only_the_three_linkable_titles_in_the_catalogue() {
+        let catalogue = builtin().expect("the embedded recipes parse");
+        for set in LINKABLE_SETS {
+            let recipe = catalogue
+                .by_set(set)
+                .unwrap_or_else(|| panic!("missing catalogue set {set}"));
+            assert_eq!(
+                catalogue.link_profile(recipe),
+                LinkProfile::Linkable,
+                "{set}"
+            );
+        }
+        // Every other catalogued set stays plain.
+        let linkable_count = catalogue
+            .recipes()
+            .iter()
+            .filter(|recipe| catalogue.link_profile(recipe).is_linkable())
+            .count();
+        assert_eq!(linkable_count, LINKABLE_SETS.len());
+
+        // Reviewed recipes can also select Linkable via recorded NGH, board or device token.
+        let text = "\
+R\tneogeo.byngh.r1\tbyngh\t\t\trunnable\tstandard\t0\t56\t\t\t\t\tdraft
+R\tneogeo.byboard.r1\tbyboard\t\t\trunnable\tlinkable\t0\t\t\t\t\t\tdraft
+R\tneogeo.bydev.r1\tbydev\t\t\trunnable\tstandard\t0\t\t\t\tlink\t\tdraft
+R\tneogeo.plain.r1\tplain\t\t\trunnable\tstandard\t0\t578\t\t\t\t\tdraft
+R\tneogeo.clone.r1\tclone\tbyngh\t\trunnable\tstandard\t0\t\t\t\t\t\tdraft
+";
+        let custom = Catalogue::parse(text).unwrap();
+        assert_eq!(
+            custom.link_profile(custom.by_set("byngh").unwrap()),
+            LinkProfile::Linkable
+        );
+        assert_eq!(
+            custom.link_profile(custom.by_set("byboard").unwrap()),
+            LinkProfile::Linkable
+        );
+        assert_eq!(
+            custom.link_profile(custom.by_set("bydev").unwrap()),
+            LinkProfile::Linkable
+        );
+        assert_eq!(
+            custom.link_profile(custom.by_set("clone").unwrap()),
+            LinkProfile::Linkable
+        );
+        assert_eq!(
+            custom.link_profile(custom.by_set("plain").unwrap()),
+            LinkProfile::None
+        );
     }
 }

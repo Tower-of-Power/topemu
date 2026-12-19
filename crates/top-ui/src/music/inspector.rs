@@ -279,7 +279,8 @@ impl Music {
             Instrument::Dac(dac)
             | Instrument::Pcm(dac)
             | Instrument::Pwm(dac)
-            | Instrument::AdpcmA(dac) => {
+            | Instrument::AdpcmA(dac)
+            | Instrument::AdpcmB(dac) => {
                 if ui.add(Button::secondary("Import WAV…").small()).clicked() {
                     self.actions.push(Action::ImportWav(Some(id)));
                 }
@@ -362,7 +363,15 @@ impl Music {
         let replacement = match previous {
             Some(Instrument::Dac(_)) => Instrument::Dac(dac),
             Some(Instrument::AdpcmA(_)) => Instrument::AdpcmA(dac),
+            Some(Instrument::AdpcmB(_)) => Instrument::AdpcmB(dac),
             _ if song.target == System::Ngcd => Instrument::AdpcmA(dac),
+            _ if song.target == System::NeoGeo => {
+                if self.cursor.channel == 13 {
+                    Instrument::AdpcmB(dac)
+                } else {
+                    Instrument::AdpcmA(dac)
+                }
+            }
             _ => match song.expansion {
                 top_music::Expansion::None => Instrument::Dac(dac),
                 top_music::Expansion::MegaCd => Instrument::Pcm(dac),

@@ -77,7 +77,7 @@ pub(super) fn boot_with(
 ) -> NgpSession {
     NgpSession::boot(NgpBoot {
         model,
-        bios: firmware.into(),
+        bios: Some(firmware.into()),
         cartridge: Some(game),
         rtc,
         loaded,
@@ -554,7 +554,7 @@ fn only_confirmed_fields_feed_the_writer_and_a_store_round_trips() {
     // Restore factory profile: a virgin console with the cartridge save kept.
     let reset = NgpSession::boot(NgpBoot {
         model: Model::Ngpc,
-        bios: bios(false).into(),
+        bios: Some(bios(false).into()),
         cartridge: Some(self::game()),
         rtc: RtcChoice::Host {
             now: NOW + 3_601,
@@ -594,7 +594,7 @@ fn a_factory_reset_publishes_a_new_profile_and_leaves_every_cartridge_alone() {
     assert!(loaded_a.profile.is_some());
     let mut reset = NgpSession::boot(NgpBoot {
         model: Model::Ngpc,
-        bios: bios(false).into(),
+        bios: Some(bios(false).into()),
         cartridge: Some(a),
         rtc,
         loaded: Some(&loaded_a),
@@ -1171,7 +1171,7 @@ fn a_store_that_does_not_fit_refuses_the_boot_and_a_member_past_its_head_is_not_
     let boot = |model, loaded: &Loaded| {
         NgpSession::boot(NgpBoot {
             model,
-            bios: bios(false).into(),
+            bios: Some(bios(false).into()),
             cartridge: Some(self::game()),
             rtc: RtcChoice::Fixed(CAL),
             loaded: Some(loaded),
@@ -1202,8 +1202,92 @@ fn the_firmware_classes_come_from_the_catalogue_hashes() {
     let s = session();
     assert_eq!(s.replay_identity().firmware, NgpFirmwareClass::Unrecognized);
     assert_eq!(s.replay_identity().model, Model::Ngpc);
-    assert_eq!(s.replay_identity().behaviour_epoch, 7);
+    assert_eq!(s.replay_identity().behaviour_epoch, 8);
     assert_eq!(NgpFirmwareClass::Stock.as_str(), "stock");
+    assert_eq!(NgpFirmwareClass::Hle.as_str(), "hle");
+}
+
+#[test]
+fn hle_bios_boots_without_dump_reports_enhancement_and_refuses_every_claim() {
+    let mut s = NgpSession::boot(NgpBoot {
+        model: Model::Ngpc,
+        bios: None,
+        cartridge: Some(game()),
+        rtc: RtcChoice::Fixed(CAL),
+        loaded: None,
+        factory: false,
+        instance: NonZeroU64::MIN,
+    })
+    .expect("HLE BIOS boots a cartridge without firmware bytes");
+    assert_eq!(s.replay_identity().firmware, NgpFirmwareClass::Hle);
+    assert_eq!(s.options().value(NGP_HLE_BIOS_KEY), Some("on"));
+    let row = s
+        .options()
+        .schema()
+        .iter()
+        .find(|row| row.key == NGP_HLE_BIOS_KEY)
+        .expect("ngp.hle_bios is in the option schema");
+    assert_eq!(row.default, "off");
+    assert!(row.takes_effect_on_load);
+    assert_eq!(row.enhancement, Some(EnhancementClass::MachineAltering));
+    assert!(!row.allowed_in_integrity_mode());
+
+    // Run report names the enhancement and marks the session MachineAltering.
+    let report = s.integrity();
+    assert!(
+        report
+            .enhancements
+            .contains(&EnhancementClass::MachineAltering)
+    );
+    assert_eq!(
+        report
+            .options
+            .iter()
+            .find(|(k, _)| k == NGP_HLE_BIOS_KEY)
+            .map(|(_, v)| v.as_str()),
+        Some("on")
+    );
+    assert_eq!(
+        report
+            .options
+            .iter()
+            .find(|(k, _)| k == "ngp.firmware_class")
+            .map(|(_, v)| v.as_str()),
+        Some("hle")
+    );
+
+    // Every integrity claim is refused.
+    for claim in [
+        IntegrityClaim::Hardcore,
+        IntegrityClaim::Ranked,
+        IntegrityClaim::Verify,
+    ] {
+        assert!(
+            matches!(
+                s.enter_integrity_claim(claim),
+                Err(DebugError::IntegrityOption(_))
+            ),
+            "{claim:?} must refuse HLE BIOS"
+        );
+    }
+
+    // One retained field runs the cartridge entry and writes $A5 to $4000.
+    retained(&mut s);
+    assert_eq!(s.system.ngp_peek(0x4000), 0xa5);
+
+    // HLE BIOS without a cartridge is refused cleanly.
+    assert!(matches!(
+        NgpSession::boot(NgpBoot {
+            model: Model::Ngpc,
+            bios: None,
+            cartridge: None,
+            rtc: RtcChoice::Fixed(CAL),
+            loaded: None,
+            factory: false,
+            instance: NonZeroU64::MIN,
+        }),
+        Err(NgpBootError::Boot(BootError::Cartridge))
+    ));
 }
 
 fn lcd(session: &mut NgpSession, key: &str, value: &str) {

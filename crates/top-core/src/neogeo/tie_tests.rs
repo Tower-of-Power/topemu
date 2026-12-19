@@ -1194,9 +1194,10 @@ fn a_timing_pulse_strobe_restarts_the_wave_at_its_own_tick() {
 
 #[test]
 fn card_and_slot_rows_belong_to_later_cuts() {
-    // I-NG-CARD1 and SLOTS1 own the memory-card and slot-switch rows. The card
-    // window still reads the prefetch word on both boards, and backup RAM is
-    // mapped on the MVS while staying open bus on the AES.
+    // SLOTS1 owns the slot-switch rows. With I-NG-CARD1 landed, the card window
+    // answers all ones (CycleStatus::Ok) when no card is inserted on both
+    // boards (S-NG-MVS card quirk 8), and backup RAM is mapped on the MVS while
+    // staying open bus on the AES.
     for board in BOARDS {
         let mut sys = boot(board);
         let mut regs = crate::md::initial_main();
@@ -1213,7 +1214,7 @@ fn card_and_slot_rows_belong_to_later_cuts() {
         );
         assert_eq!(
             sys.machine.sys.main_bus(&card, 0),
-            (0xabcd, CycleStatus::OpenBus),
+            (0xffff, CycleStatus::Ok),
             "{board:?} card"
         );
         let backup = req(

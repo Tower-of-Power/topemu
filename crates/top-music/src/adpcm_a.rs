@@ -444,6 +444,154 @@ pub fn pack_sample(sample: &Sample) -> Result<PackedPcm, Error> {
     pack_samples(core::slice::from_ref(sample))
 }
 
+/// Maximum addressable cartridge V-A ROM size on the 24-bit bus (16 MiB).
+pub const CART_MAX_BYTES: usize = 16 * 1024 * 1024;
+
+/// Maximum addressable 256-byte V-A pages on a Neo Geo cartridge (`65_536`).
+pub const CART_MAX_PAGES: usize = CART_MAX_BYTES / PAGE_SIZE;
+
+/// Pages inside one 1 MiB hardware ADPCM-A bank (`4096`). Each sample stays
+/// strictly inside a single 1 MiB bank because the hardware's running cursor
+/// wraps on the low 20 address bits (`top-opnb` section 4.1).
+pub const BANK_PAGES: usize = MAX_PAGES;
+
+/// Number of ADPCM-A nibbles produced by resampling `input_len` samples at
+/// `rate` Hz to the exact ADPCM-A nibble rate `ym_hz / 432` of a cartridge
+/// board (MVS: `8_000_000 / 432`, AES: `8_055_943 / 432`), with a minimum of
+/// one nibble for a non-empty input.
+#[must_use]
+pub fn output_nibbles_for_ym_hz(rate: u32, input_len: usize, ym_hz: u32) -> usize {
+    if input_len == 0 || rate == 0 || ym_hz == 0 {
+        return 0;
+    }
+    let count = u128::try_from(input_len).unwrap_or(u128::MAX) * u128::from(ym_hz)
+        / (u128::from(rate) * 432);
+    usize::try_from(count).unwrap_or(usize::MAX).max(1)
+}
+
+fn resample_with_ym_hz(pcm: &[u8], rate: u32, count: usize, ym_hz: u32) -> Vec<i16> {
+    let input: Vec<i16> = pcm.iter().map(|&sample| u8_to_i12(sample)).collect();
+    let denominator = u128::from(ym_hz);
+    let mut out = Vec::with_capacity(count);
+    for index in 0..count {
+        let position = u128::try_from(index).unwrap_or(u128::MAX) * u128::from(rate) * 432;
+        let base = usize::try_from(position / denominator).unwrap_or(usize::MAX);
+        if base + 1 >= input.len() {
+            out.push(input[input.len() - 1]);
+            continue;
+        }
+        let fraction = position % denominator;
+        let a = i128::from(input[base]);
+        let b = i128::from(input[base + 1]);
+        let value = (a * i128::try_from(denominator - fraction).unwrap_or(0)
+            + b * i128::try_from(fraction).unwrap_or(0))
+            / i128::try_from(denominator).unwrap_or(1);
+        out.push(i16::try_from(value.clamp(-2048, 2047)).unwrap_or(0));
+    }
+    out
+}
+
+/// Incremental 16 MiB cartridge V-A ROM packer for a given YM2610 input clock
+/// (`8_000_000` Hz on MVS, `8_055_943` Hz on AES). Keeps every sample within a
+/// single 1 MiB hardware window (`start_page >> 12 == end_page >> 12`) and at
+/// most 4095 pages long so the 20-bit hardware end compare never wraps early.
+#[derive(Clone, Debug)]
+pub struct CartridgePacker {
+    ym_hz: u32,
+    bytes: Vec<u8>,
+    spans: Vec<AdpcmSpan>,
+}
+
+impl CartridgePacker {
+    #[must_use]
+    pub const fn new(ym_hz: u32) -> Self {
+        Self {
+            ym_hz,
+            bytes: Vec::new(),
+            spans: Vec::new(),
+        }
+    }
+
+    #[must_use]
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    #[must_use]
+    pub fn spans(&self) -> &[AdpcmSpan] {
+        &self.spans
+    }
+
+    /// Append one tracker sample, resampled to the board's exact ADPCM-A rate.
+    ///
+    /// # Errors
+    /// Returns [`Error::EmptySample`], [`Error::InvalidSampleRate`], or
+    /// [`Error::PcmRamFull`] when the sample exceeds 4095 pages or the 16 MiB
+    /// V-A bus; on error the packer is left unchanged.
+    pub fn pack(&mut self, sample: &Sample) -> Result<AdpcmSpan, Error> {
+        if sample.pcm.is_empty() {
+            return Err(Error::EmptySample);
+        }
+        if sample.rate == 0 || self.ym_hz == 0 {
+            return Err(Error::InvalidSampleRate);
+        }
+        let count = output_nibbles_for_ym_hz(sample.rate, sample.pcm.len(), self.ym_hz);
+        let pages = pages_for_nibbles(count);
+        if pages > BANK_PAGES - 1 {
+            return Err(Error::PcmRamFull);
+        }
+        let mut used = self.bytes.len() / PAGE_SIZE;
+        let in_bank = used % BANK_PAGES;
+        // Never cross a 1 MiB hardware boundary: pad to the next bank if needed.
+        let pad_pages = if in_bank != 0 && in_bank + pages > BANK_PAGES {
+            BANK_PAGES - in_bank
+        } else {
+            0
+        };
+        used += pad_pages;
+        if used
+            .checked_add(pages)
+            .is_none_or(|end| end > CART_MAX_PAGES)
+        {
+            return Err(Error::PcmRamFull);
+        }
+        let Ok(start_page) = u16::try_from(used) else {
+            return Err(Error::PcmRamFull);
+        };
+        let Ok(end_page) = u16::try_from(used + pages - 1) else {
+            return Err(Error::PcmRamFull);
+        };
+        let targets = resample_with_ym_hz(&sample.pcm, sample.rate, count, self.ym_hz);
+        if pad_pages != 0 {
+            self.bytes.resize(used * PAGE_SIZE, 0);
+        }
+        let mut encoder = Encoder::new();
+        let mut nibbles = encoder.encode_nibbles(&targets);
+        let padded = pages * 2 * PAGE_SIZE;
+        nibbles.resize(padded, 0);
+        for slot in &mut nibbles[targets.len()..] {
+            *slot = encoder.encode_i12(0);
+        }
+        self.bytes.extend(pack_nibbles(&nibbles));
+        debug_assert_eq!(self.bytes.len() % PAGE_SIZE, 0);
+        let span = AdpcmSpan {
+            start_page,
+            end_page,
+            nibbles: targets.len(),
+        };
+        self.spans.push(span);
+        Ok(span)
+    }
+
+    #[must_use]
+    pub fn finish(self) -> PackedPcm {
+        PackedPcm {
+            bytes: self.bytes,
+            spans: self.spans,
+        }
+    }
+}
+
 /// Encode `targets` followed by silence (target 0) up to a whole number
 /// of 256-byte pages, returning the packed bytes. This is the page
 /// padding [`Packer`] applies after every sample.

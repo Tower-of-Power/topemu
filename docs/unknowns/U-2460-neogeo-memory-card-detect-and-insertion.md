@@ -26,3 +26,5 @@ Scope CD1, CD2 and WP on the AES card connector during slow insertion and remova
 ## Current implementation choice
 
 Both detect bits change together at the input instant; no card reads all three bits as 1; a protected card reports bit 6 = 1 and ignores writes (FBNeo).
+
+Implemented (I-NG-CARD1, #883): `Input::CardInserted` and `Input::CardWriteProtect` apply at step 1 of the tie instant on both AES and MVS; status B (`380000`) bits 6..4 report `0x70` when absent, `0x40` when inserted and write-protected, and `0x00` when inserted and writable; write-protect blocks writes (`single-source (FBNeo)`); ejecting preserves the 2 KiB buffer so reinsertion keeps its bytes; a warm reset preserves presence, switch and bytes.
