@@ -6,7 +6,7 @@ use std::{
 
 use serde::{Deserialize, de::DeserializeOwned};
 use top_ui::game_list::{
-    Compat, Compatibility, DatabaseGame, DatabaseHack, GameCheat, GameMedia, MediaFile,
+    Compat, Compatibility, DatabaseGame, DatabaseHack, GameCheat, GameMedia, GameTrack, MediaFile,
 };
 
 use super::{Cache, INDEX_LIMIT, ROOT, asset_url, hacks, hex, index};
@@ -135,6 +135,49 @@ struct Cheat {
     codes: Vec<String>,
 }
 
+#[derive(Deserialize)]
+struct TrackSet {
+    #[serde(default)]
+    tracks: Vec<TrackWire>,
+}
+
+#[derive(Deserialize)]
+struct TrackWire {
+    command: u8,
+    name: String,
+    #[serde(default)]
+    duration_secs: Option<u32>,
+}
+
+fn clean_tracks(entries: Vec<Entry<TrackSet>>) -> Vec<GameTrack> {
+    let mut out = Vec::new();
+    for track in entries.into_iter().flat_map(|entry| entry.data.tracks) {
+        let name = track.name.trim();
+        if track.command == 0 || name.is_empty() || out.len() >= 255 {
+            continue;
+        }
+        out.push(GameTrack {
+            command: track.command,
+            name: name.to_owned(),
+            duration_secs: track.duration_secs,
+        });
+    }
+    out
+}
+
+/// Read cached track names for a Neo Geo cartridge offline by `M1` SHA-1
+/// from `index/music/neogeo.json` (never performs network I/O).
+pub(crate) fn cached_music_tracks(cache: &Cache, system: &str, sha1_hex: &str) -> Vec<GameTrack> {
+    let Some(key) = sha1_key(sha1_hex) else {
+        return Vec::new();
+    };
+    let offline = cache.clone().offline();
+    get_index::<Vec<Entry<TrackSet>>>(&offline, "index/music", system)
+        .remove(&key)
+        .map(clean_tracks)
+        .unwrap_or_default()
+}
+
 fn get_index<T: DeserializeOwned>(
     cache: &Cache,
     path: &str,
@@ -184,6 +227,12 @@ pub(crate) fn library_records(cache: &Cache, system: &str) -> Records {
                 codes: code.codes,
             })
             .collect();
+    }
+    for (sha1, entries) in get_index::<Vec<Entry<TrackSet>>>(cache, "index/music", system) {
+        let tracks = clean_tracks(entries);
+        if !tracks.is_empty() {
+            records.entry(sha1).or_default().tracks = tracks;
+        }
     }
     let result = cache.get(
         &format!("{ROOT}index/hacks/{system}.json"),
@@ -266,6 +315,16 @@ mod tests {
                     &hash: [{"data":{"cheats":[{"name":"Unlimited lives","type":"ram","codes":["000000:00"],"unused":true}]}}]
                 }),
             ),
+            (
+                "index/music",
+                json!({
+                    &hash: [{"data":{"tracks":[
+                        {"command":0,"name":"Ignored zero"},
+                        {"command":2,"name":"  Stage 1  ","duration_secs":95,"extra":true},
+                        {"command":5,"name":"   "}
+                    ]}}]
+                }),
+            ),
         ] {
             cache_file(
                 dir.path(),
@@ -285,6 +344,15 @@ mod tests {
         assert!(game.hacks.iter().any(|hack| hack.name == "Arcade colors"));
         assert_eq!(game.cheats[0].kind, "ram");
         assert_eq!(game.cheats[0].codes, ["000000:00"]);
+        assert_eq!(
+            game.tracks,
+            [GameTrack {
+                command: 2,
+                name: "Stage 1".into(),
+                duration_secs: Some(95),
+            }]
+        );
+        assert_eq!(cached_music_tracks(&cache, "md", &hash), game.tracks);
         assert!(game.media[0].front.as_ref().unwrap().sha256.is_none());
         assert_eq!(
             game.media[0].title.as_ref().unwrap().sha256,

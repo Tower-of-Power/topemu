@@ -861,6 +861,42 @@ fn load_cartridge(
     }
 }
 
+/// Normalized audio-only cartridge regions for the Music tab (F-NG-MUSIC #956).
+/// Contains `M1`, `V-A` and optional `V-B` only — no BIOS and no 68000 image.
+pub(crate) struct CartridgeAudio {
+    pub set: String,
+    pub aes_only: bool,
+    pub m1: std::sync::Arc<[u8]>,
+    pub va: std::sync::Arc<[u8]>,
+    pub vb: Option<std::sync::Arc<[u8]>>,
+}
+
+/// Extract normalized `M1 + V` audio regions from a Neo Geo cartridge without
+/// loading any BIOS firmware or 68000/video data into the sound player.
+pub(crate) fn load_cartridge_audio(
+    source: &Source,
+    bios_dir: &Path,
+) -> Result<CartridgeAudio, Problem> {
+    let (cartridge, aes_only, _) = load_cartridge(source, bios_dir)?;
+    let set = recipe::builtin()
+        .ok()
+        .and_then(|cat| cat.recipe(cartridge.recipe()).map(|r| r.set.clone()))
+        .or_else(|| {
+            source
+                .path
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+        })
+        .unwrap_or_else(|| "neogeo".into());
+    Ok(CartridgeAudio {
+        set,
+        aes_only,
+        m1: std::sync::Arc::from(cartridge.m1()),
+        va: std::sync::Arc::from(cartridge.va()),
+        vb: cartridge.vb().map(std::sync::Arc::from),
+    })
+}
+
 /// Stage a Neo Geo AES/MVS cartridge for launch (modelled on `ngcd::stage`).
 pub(super) fn stage(
     config: &Config,

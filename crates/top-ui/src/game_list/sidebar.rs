@@ -528,24 +528,39 @@ pub struct AudioTrack {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Soundtrack {
     pub tracks: std::sync::Arc<[AudioTrack]>,
+    /// Optional per-track display names aligned with `tracks` (e.g. from the `games` repository).
+    pub track_names: std::sync::Arc<[Option<String>]>,
+    /// Optional per-track sound command codes aligned with `tracks` (e.g. `$01..=$FF`).
+    pub track_codes: std::sync::Arc<[Option<u8>]>,
+    /// Source label shown beside the selected track (defaults to `"CD audio"`).
+    pub source_label: Option<String>,
     pub selected: usize,
     pub position: u32,
     pub playing: bool,
     pub repeat: bool,
     pub volume: u8,
     pub message: Option<String>,
+    /// True while probing a cartridge or preparing a track in the background.
+    pub loading: bool,
+    /// Whether the seek bar can jump to another position.
+    pub seekable: bool,
 }
 
 impl Default for Soundtrack {
     fn default() -> Self {
         Self {
             tracks: std::sync::Arc::default(),
+            track_names: std::sync::Arc::default(),
+            track_codes: std::sync::Arc::default(),
+            source_label: None,
             selected: 0,
             position: 0,
             playing: false,
             repeat: false,
             volume: 100,
             message: None,
+            loading: false,
+            seekable: true,
         }
     }
 }

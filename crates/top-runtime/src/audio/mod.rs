@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 pub mod editor;
+pub mod neogeo_soundtrack;
 mod resampler;
 mod ring;
 mod volume;

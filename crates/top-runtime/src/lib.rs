@@ -3,6 +3,7 @@
 #![deny(unsafe_code)]
 mod audio;
 pub use audio::editor as editor_audio;
+pub use audio::neogeo_soundtrack;
 mod clock;
 pub mod config;
 pub mod content;
