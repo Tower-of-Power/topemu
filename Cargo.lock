@@ -3156,6 +3156,7 @@ dependencies = [
  "top-cart",
  "top-core",
  "top-mmi-synth",
+ "top-music",
  "zip",
 ]
 
@@ -3364,6 +3365,7 @@ dependencies = [
 name = "top-neogeo"
 version = "0.1.0"
 dependencies = [
+ "top-bus",
  "top-cart",
  "top-lspc",
  "top-opnb",

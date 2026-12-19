@@ -335,6 +335,7 @@ impl Cartridge {
             c: Box::from(self.c()),
             fix_bank: FixBank::None,
             link: self.link_profile(catalogue),
+            ..CoreCartridge::default()
         }
     }
 

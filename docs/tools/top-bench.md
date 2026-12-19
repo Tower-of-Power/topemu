@@ -12,7 +12,28 @@ TOP_BENCH_CORPUS=/path/to/private/cartridges target/release/top-bench "$sha1"
 
 The `ngpc` and `ngp` workloads measure the Neo Geo Pocket Color and Neo Geo Pocket; see [Neo Geo Pocket](#neo-geo-pocket).
 
-## Protocol
+## 32X and Sega CD
+
+Use the release build of `x32-bench` for these systems. The following Bash example runs the project-authored 32X fixture with video, audio and digests. The two newlines acknowledge READY and DONE. The JSON `wall` value covers only the measured fields, in seconds.
+
+```bash
+(
+  set -eu
+  work=$(mktemp -d)
+  trap 'rm -rf "$work"' EXIT
+  export CARGO_TARGET_DIR="$work/target" TOP_X32_REPORT="$work/play.json"
+  unset TOP_X32_EXACT TOP_X32_NO_DIGEST TOP_X32_COUNTERS TOP_X32_VALIDATE TOP_X32_WARMUP
+  cargo build --locked --release -p top-bench --features x32-bench --bin x32-bench
+  printf '\n\n' | "$CARGO_TARGET_DIR/release/x32-bench" hold synthetic 60
+  cat "$TOP_X32_REPORT"
+)
+```
+
+Check `exact` before comparing 32X reports. **Setting `TOP_X32_EXACT=0` still selects Exact** because the benchmark checks for the variable's presence. Leave it unset for normal Play. On cold boot the default cartridge fixture uses the cooperative SH-2 scheduler in Play and the serial scheduler in Exact. Equal field counts and ticks can produce different SH-2 retirement counts and final states across these modes. Compare builds within the same mode, and check `retirements` and `final_hash`. For a separate correctness run, set `TOP_X32_VALIDATE=1` on both builds and compare `field_hashes`, `native_media` and `pcm_sha1`.
+
+For Sega CD, [build the Mode 1 fixtures](../../testroms/mcd/DISC.md#cpu-throughput) and set `TOP_MCD_FIXTURE_DIR`. Replace `synthetic` with `mode1-active` to exercise both 68000s. The `mode1` diagnostic leaves the Sub stopped after boot. These rows bypass the 32X Exact switch.
+
+## top-bench protocol
 
 Linux chooses the first logical CPU in the caller's affinity mask and pins the benchmark's main thread with util-linux `taskset`. Prefix the command with `taskset -c 5` to select CPU 5 explicitly. Run comparison builds on the same host, CPU, compiler and release settings. On each launch the machine powers on with the early NTSC board and untouched controllers. It warms up for 120 fields, saves the start state and measures the next six fields. Change these lengths with `--warmup` and `--fields`. Both must be positive. The normalization uses actual elapsed emulated ticks divided by the session's tick rate, including fields that contain a video-mode change.
 
