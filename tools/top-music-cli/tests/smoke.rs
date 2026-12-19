@@ -1274,3 +1274,92 @@ fn atari_2600_renders_stems_exports_a_cartridge_and_refuses_vgm() {
         assert!(fs::metadata(stems.join(name)).unwrap().len() > 44, "{name}");
     }
 }
+
+#[test]
+fn neo_geo_pocket_checks_renders_exports_image_and_refuses_vgm_and_stems() {
+    let scratch = Scratch::new();
+    let input = scratch.0.join("ngp.topsong");
+    fs::write(
+        &input,
+        include_str!("../../../crates/top-music/tests/fixtures/ngp.topsong"),
+    )
+    .unwrap();
+    let cli = env!("CARGO_BIN_EXE_top-music");
+
+    let checked = Command::new(cli).arg("check").arg(&input).output().unwrap();
+    assert!(
+        checked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&checked.stderr)
+    );
+    assert!(String::from_utf8_lossy(&checked.stdout).contains("peak sound strobes per field"));
+
+    let image = scratch.0.join("song.ngpm");
+    let exported = Command::new(cli)
+        .arg("export")
+        .arg(&input)
+        .arg("--rom")
+        .arg(&image)
+        .output()
+        .unwrap();
+    assert!(
+        exported.status.success(),
+        "{}",
+        String::from_utf8_lossy(&exported.stderr)
+    );
+    let bytes = fs::read(&image).unwrap();
+    assert!(bytes.starts_with(b"NGPM"));
+    let decoded = top_music::rom::ngp::read_fields(&bytes).unwrap();
+    assert!(!decoded.is_empty());
+
+    // --region is unsupported because NGP has one profile.
+    let bad_region = Command::new(cli)
+        .arg("export")
+        .arg(&input)
+        .arg("--rom")
+        .arg(&image)
+        .args(["--region", "pal"])
+        .output()
+        .unwrap();
+    assert!(!bad_region.status.success());
+
+    // VGM export is unsupported.
+    let vgm = scratch.0.join("song.vgm");
+    let refused = Command::new(cli)
+        .arg("export")
+        .arg(&input)
+        .arg("--vgm")
+        .arg(&vgm)
+        .output()
+        .unwrap();
+    assert!(!refused.status.success());
+    assert!(!vgm.exists());
+
+    // Rendering mix WAV succeeds; --stems is refused.
+    let wav = scratch.0.join("mix.wav");
+    let rendered = Command::new(cli)
+        .arg("render")
+        .arg(&input)
+        .arg("-o")
+        .arg(&wav)
+        .output()
+        .unwrap();
+    assert!(
+        rendered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&rendered.stderr)
+    );
+    assert!(fs::metadata(&wav).unwrap().len() > 44);
+
+    let stems = scratch.0.join("stems");
+    let refused_stems = Command::new(cli)
+        .arg("render")
+        .arg(&input)
+        .arg("-o")
+        .arg(&wav)
+        .arg("--stems")
+        .arg(&stems)
+        .output()
+        .unwrap();
+    assert!(!refused_stems.status.success());
+}

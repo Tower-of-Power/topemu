@@ -169,49 +169,121 @@
 //!
 //! ## T1 `CmcC`: NEO-CMC sprite (C) decryption
 //!
-//! 1. **Unit.** C is processed in 4-byte groups. Group `g` is bytes
-//!    `4g..4g+3` of the region. Two passes run in this order: a data pass on
-//!    every encrypted group, then an address pass that moves groups
-//!    \[3]\[31].
-//! 2. **Data pass.** For the encrypted group at index `e` the four bytes form
-//!    two couples: bytes 0 and 3, and bytes 1 and 2. Each couple receives two
-//!    XOR bytes. The two XOR bytes are built from three 256-entry tables: two
-//!    are indexed by bits 8 to 15 of `e`, and the third by bits 0 to 7 of `e`
-//!    XOR-ed with the step-5 address table entry for bits 8 to 15. Bit 0 of the
-//!    first XOR byte and bits 1 to 7 of the second come from that third table.
-//!    The other bits come from the tables indexed by bits 8 to 15. Four data
-//!    tables serve the two couples: the two tables indexed by bits 8 to 15
-//!    swap roles between the couples, and each couple has its own third table.
-//!    The data pass also reads the step-4 and step-5 address tables. The bytes of the
-//!    0-and-3 couple are exchanged before the XOR when bit 8 of `e` is 1. The
-//!    bytes of the 1-and-2 couple are exchanged when bit 16 of `e` XOR bit 0
-//!    of the step-4 address table entry for bits 8 to 15 is 1. The data XOR
-//!    therefore depends on the encrypted position, not on the decrypted one
-//!    \[3]\[31]. Confidence `consensus (MAME, FBNeo)`.
-//! 3. **Address pass.** The decrypted group at index `d` is the data-pass
-//!    group at index `E(d)`. `E` starts from `d`, XORs the title key into bits
-//!    0 to 7, then applies five steps. Each step XORs one byte of the current
-//!    index with a table entry chosen by another byte of the current index:
-//!    (1) bits 8-15 by bits 16-23, (2) bits 8-15 by bits 0-7, (3) bits 16-23 by
-//!    bits 0-7, (4) bits 16-23 by bits 8-15, (5) bits 0-7 by bits 8-15. Each
-//!    step sees the result of the previous step. MAME computes `E` (decrypted
-//!    to encrypted, gather). `FBNeo` computes the inverse with the same tables
-//!    in reverse order (encrypted to decrypted, scatter). The two agree on the
-//!    mapping \[3]\[31]. Confidence `consensus (MAME, FBNeo)`.
-//! 4. **Table sets and keys.** There are two sets of nine tables: one for
-//!    CMC42 and one for CMC50 (`prot_cmc.cpp:98-470`, \[3]). The title key is
-//!    one byte per title (`prot_cmc.h:13-37`, \[3]). Both are hardware facts
-//!    recorded at the cited location. MAME notes that the step-1 table is
-//!    incomplete for lack of data (U-2430).
-//! 5. **Clamp to the C size.** After the five steps `E(d)` is reduced to the
-//!    region. For a power-of-two C size, `E(d)` is masked with the group
-//!    count minus one. For a C of 1.5 times a power of two (48 MiB: `mslug4`,
-//!    `preisle2`), let `Q` be that power of two counted in groups. Groups `d`
-//!    below `Q` mask `E(d)` with `Q - 1`. Groups at or above `Q` map to
-//!    `Q + (E(d) masked with Q/2 - 1)`. MAME
-//!    special-cases the two sizes. `FBNeo` derives the same rule for any size
-//!    \[3]\[31]. Confidence `consensus (MAME, FBNeo)` on the rule. The bytes are
-//!    confirmed by the whole-region hash against the oracle (I-NG-QUAL).
+//! 1. **Unit.** C is processed in 4-byte groups, where `groups` is the C region
+//!    byte length divided by 4 and group `g` is bytes `4g..4g+3` of the region.
+//!    Two passes run in this order: a data pass on every encrypted group `e` in
+//!    `0..groups` into a temporary buffer, then an address pass that gathers
+//!    each decrypted group `d` from the temporary buffer \[3]\[31].
+//! 2. **Data pass.** Let `(in0, in1, in2, in3)` be the four raw bytes at
+//!    `4e..4e+3` for encrypted group index `e` (unclamped, `0..groups`), and
+//!    let `(out0, out1, out2, out3)` be the four data-pass output bytes for
+//!    group `e`. Split the low bytes of `e` as `lo = e & $FF` (bits 0 to 7) and
+//!    `hi = (e >> 8) & $FF` (bits 8 to 15), and let `mixed_lo = lo XOR A5[hi]`
+//!    (where `A5` is the step-5 address table below).
+//!
+//!    The four bytes form two couples: `(0, 3)` and `(1, 2)`. Each chip family
+//!    provides four 256-byte data tables (`D1` to `D4`, listed in source order
+//!    in quirk 4): the **first pair** (`D1`, `D2`) is indexed by `hi` (bits 8
+//!    to 15 of `e`), and the **second pair** (`D3`, `D4`) supplies the
+//!    per-couple third table indexed by `mixed_lo` (`D3` for couple `(0, 3)`,
+//!    `D4` for couple `(1, 2)`). Between the two couples, `D1` and `D2` swap
+//!    roles: for `(0, 3)`, `D1[hi]` supplies bits 7 to 1 of the byte-0 mask and
+//!    `D2[hi]` supplies bit 0 of the byte-3 mask; for `(1, 2)`, `D2[hi]`
+//!    supplies bits 7 to 1 of the byte-1 mask and `D1[hi]` supplies bit 0 of
+//!    the byte-2 mask.
+//!
+//!    Each XOR mask is formed directly from the source table bytes as
+//!    `(upper & $FE) | (low & $01)` with no bit shifts and no bitwise
+//!    inversion: bits 7 to 1 come from bits 7 to 1 (`& $FE`) of the upper-bits
+//!    table byte, and bit 0 comes from bit 0 (`& $01`) of the low-bit table
+//!    byte.
+//!
+//!    ```text
+//!    Couple   Output byte   Mask bits 7..1 (& $FE)   Mask bit 0 (& $01)
+//!    (0, 3)   byte 0        D1[hi]                   D3[mixed_lo]
+//!    (0, 3)   byte 3        D3[mixed_lo]             D2[hi]
+//!    (1, 2)   byte 1        D2[hi]                   D4[mixed_lo]
+//!    (1, 2)   byte 2        D4[mixed_lo]             D1[hi]
+//!    ```
+//!
+//!    Before applying the XOR masks, each couple conditionally exchanges its
+//!    two raw input bytes:
+//!    - Couple `(0, 3)`: swap `in0` and `in3` when bit 8 of `e` (bit 0 of `hi`)
+//!      is 1. Then `out0` receives that position-0 byte XOR-ed with the byte-0
+//!      mask, and `out3` receives the position-3 byte XOR-ed with the byte-3
+//!      mask (so when swapped, `out0 = in3 XOR mask0` and `out3 = in0 XOR
+//!      mask3`; when not swapped, `out0 = in0 XOR mask0` and `out3 = in3 XOR
+//!      mask3`).
+//!    - Couple `(1, 2)`: swap `in1` and `in2` when
+//!      `(bit 16 of e) XOR (bit 0 of A4[hi])` is 1, where `A4` is the step-4
+//!      address table. Then `out1` receives that position-1 byte XOR-ed with
+//!      the byte-1 mask, and `out2` receives the position-2 byte XOR-ed with
+//!      the byte-2 mask (so when swapped, `out1 = in2 XOR mask1` and `out2 =
+//!      in1 XOR mask2`; when not swapped, `out1 = in1 XOR mask1` and `out2 =
+//!      in2 XOR mask2`).
+//!
+//!    The data pass therefore depends on the raw encrypted group index `e`, not
+//!    on the decrypted group index `d` \[3]\[31]. Confidence `consensus (MAME,
+//!    FBNeo)`.
+//! 3. **Address pass.** The decrypted group at index `d` (bytes `4d..4d+3`) is
+//!    copied from the data-pass output group at the clamped index derived from
+//!    `E(d)` (quirk 5). `E` starts from the 24-bit unsigned group index `d`,
+//!    XORs the 8-bit title key into bits 0 to 7, then applies five steps using
+//!    the five 256-byte address tables `A1` to `A5`. Each step XORs one byte of
+//!    the current index with a table entry chosen by another byte of the
+//!    current index:
+//!    (1) bits 8 to 15 XOR-ed with `A1[bits 16 to 23]`,
+//!    (2) bits 8 to 15 XOR-ed with `A2[bits 0 to 7]`,
+//!    (3) bits 16 to 23 XOR-ed with `A3[bits 0 to 7]`,
+//!    (4) bits 16 to 23 XOR-ed with `A4[bits 8 to 15]`,
+//!    (5) bits 0 to 7 XOR-ed with `A5[bits 8 to 15]`.
+//!    Each step sees the result of the previous step. MAME computes `E`
+//!    (decrypted to encrypted, gather). `FBNeo` folds a constant chip-wide byte
+//!    XOR (`$FB` for CMC42, `$5C` for CMC50) into `D3`, `D4`, `A2`, `A3` (index
+//!    XOR), `A5` (value XOR) and its title keys, and computes the inverse in
+//!    reverse order (encrypted to decrypted, scatter). The two agree bit for
+//!    bit on both passes \[3]\[31]. Confidence `consensus (MAME, FBNeo)`.
+//! 4. **Table sets and keys.** There are two sets of nine 256-byte tables: one
+//!    for CMC42 and one for CMC50 (`prot_cmc.cpp:92-470`, \[3]). The title key
+//!    is one byte per title (`prot_cmc.h:13-37`, \[3]). Both are hardware facts
+//!    recorded at those data-only locations. MAME's tables must be paired with
+//!    MAME's title keys (not mixed with `FBNeo`'s re-keyed tables). The nine
+//!    tables appear in each chip's block in this exact order:
+//!
+//!    ```text
+//!    Order  Role   CMC42 lines   CMC50 lines   Use
+//!    1      D1     :92-110       :284-302      data pass, indexed by hi (0/3 upper, 1/2 bit 0)
+//!    2      D2     :113-131      :305-323      data pass, indexed by hi (1/2 upper, 0/3 bit 0)
+//!    3      D3     :134-152      :326-344      data pass, indexed by mixed_lo (couple 0/3)
+//!    4      D4     :155-173      :347-365      data pass, indexed by mixed_lo (couple 1/2)
+//!    5      A1     :178-197      :368-386      address step 1 (bits 8-15 ^= A1[bits 16-23])
+//!    6      A2     :200-218      :389-407      address step 2 (bits 8-15 ^= A2[bits 0-7])
+//!    7      A3     :221-239      :410-428      address step 3 (bits 16-23 ^= A3[bits 0-7])
+//!    8      A4     :242-260      :431-449      address step 4 (bits 16-23 ^= A4[bits 8-15]) and 1/2 swap
+//!    9      A5     :263-281      :452-470      address step 5 (bits 0-7 ^= A5[bits 8-15]) and mixed_lo
+//!    ```
+//!
+//!    MAME notes that the step-1 table (`A1`) is incomplete for lack of data
+//!    (U-2430).
+//! 5. **Clamp to the C size and 48 MiB indexing.** After the five address-pass
+//!    steps, `E(d)` is reduced to the region. For a power-of-two C size, `E(d)`
+//!    is masked with `groups - 1`. For a C of 1.5 times a power of two (48 MiB
+//!    = `$3000000` bytes = `$C00000` groups: `mslug4`, `mslug4h`, `ms4plus`,
+//!    `preisle2`), let `Q` be that power of two counted in groups (`$800000`,
+//!    32 MiB): groups `d` below `Q` mask `E(d)` with `Q - 1`, and groups `d` at
+//!    or above `Q` map to `Q + (E(d) & (Q/2 - 1))`.
+//!
+//!    On 48 MiB C regions, the data pass runs first over every encrypted group
+//!    `e` in `0..groups` (`0..$C00000`) using the **raw**, unclamped group
+//!    index `e` — including bit 16 of `e` for the couple `(1, 2)` byte exchange
+//!    — before the address pass gathers each decrypted group `d` from the
+//!    clamped `E(d)` index into the data-pass output. MAME special-cases the
+//!    48 MiB (and out-of-scope 96 MiB PCB) sizes; `FBNeo` derives the same
+//!    split rule for any size and likewise passes the raw group index
+//!    (chunk base plus offset) to the couple `(1, 2)` swap \[3]\[31].
+//!    Confidence `consensus (MAME, FBNeo)` on both the data-pass indexing and
+//!    the clamp rule. The bytes are confirmed by the whole-region hash against
+//!    the oracle (I-NG-QUAL).
 //! 6. **C keeps its tail.** `CmcS` reads the last bytes of decrypted C. The C
 //!    region is not shortened, so sprite tile codes that reach the tail read
 //!    the S data as sprite data, as in MAME and `FBNeo` \[3]\[31].
@@ -235,24 +307,77 @@
 //!
 //! ## T3 `Cmc50M1`: CMC50 Z80 program decryption
 //!
-//! 10. **Input and output.** The member in region `M1-crypt` is 512 KiB. The
-//!     output M1 region is 512 KiB of plain Z80 program, stored once (layout
-//!     quirk 10). MAME then copies it into its doubled audio image, which is a
-//!     mapping detail that `TopEmu` does not reproduce \[3]\[31].
-//! 11. **Key from the data.** The 16-bit key is the sum, modulo 65,536, of
-//!     the first 64 KiB of bytes of the *encrypted* member. Confidence
-//!     `consensus (MAME's 16-bit sum helper, FBNeo's explicit byte sum)`
-//!     \[3]\[31].
-//! 12. **Address scramble.** Output byte `a` is encrypted byte `S(a)`. `S`
-//!     keeps bits 16 to 18 (the 64 KiB block). It changes the low 16 bits in
-//!     five steps: XOR with a fixed bit permutation of the key, permute the 16
-//!     bits with one of eight permutations chosen by the block, XOR the low
-//!     byte with a table entry chosen by the high byte, XOR the high byte with
-//!     a second table entry chosen by the new low byte, and finally interleave
-//!     the bits of the two bytes in a fixed order. The permutations and the two
-//!     256-entry tables are at `prot_cmc.cpp:623-691` \[3]. `FBNeo` has the same
-//!     tables (`neo_decrypt.cpp:648-727`) \[31]. Confidence `consensus (MAME,
-//!     FBNeo)`.
+//! 10. **Input, zero-fill sizing and output.** The `M1-crypt` region is always
+//!     declared 512 KiB (`$80000`), even when the encrypted ROM member is
+//!     smaller: 128 KiB (`mslug4`, `mslug4h`, `rotd`, `rotdh`, `kof2002`,
+//!     `matrim`, and bootlegs `ms4plus`, `kf2k2pls`, `kf2k2pla`), 256 KiB
+//!     (`kof2000`, `kof2000n`, `kof2001`, `kof2001h`), or 512 KiB (`pnyaa`,
+//!     `pnyaaa`, `mslug5`, `mslug5h`, `svc`, `samsho5*`, `kof2003*`,
+//!     `samsh5sp*`, `jockeygp*`). The member loads at offset 0 of `M1-crypt`
+//!     and any unfilled bytes up to `$7FFFF` are zero-filled (`$00`, layout
+//!     quirk 3) \[1]\[3]\[31]. Both the transform input and the output M1 region
+//!     are 512 KiB; the output is plain Z80 program, stored once (layout quirk
+//!     10). Because
+//!     the address scramble preserves bits 16 to 18 (each 64 KiB block permutes
+//!     within itself), every zero-filled upper 64 KiB block past the loaded
+//!     member stays `$00` in the 512 KiB output M1 region. MAME then copies the
+//!     512 KiB output into its doubled audio image (`slot.cpp:284-292`,
+//!     `prot_cmc.cpp:713-714`), which is a mapping detail that `TopEmu` does
+//!     not reproduce. Confidence `consensus (MAME, FBNeo)` \[1]\[3]\[31].
+//! 11. **Key from the data.** The 16-bit key is the unsigned sum, modulo
+//!     65,536, of the first 64 KiB (`$00000..$0FFFF`) of bytes of the
+//!     *encrypted* `M1-crypt` region (always wholly inside the loaded member,
+//!     whose minimum size is 128 KiB). Confidence `consensus (MAME's 16-bit sum
+//!     helper, FBNeo's explicit byte sum)` \[3]\[31].
+//! 12. **Address scramble.** For every output address `a` in `0..$80000`,
+//!     output byte `a` is `M1-crypt[S(a)]`. `S` keeps bits 16 to 18
+//!     (`block = (a >> 16) & 7`, the 64 KiB block) unchanged and transforms the
+//!     low 16 bits (`w = a & $FFFF`) in five sequential steps:
+//!
+//!     1. **Key XOR:** permute the 16-bit key with the fixed key permutation
+//!        below and XOR it into `w`.
+//!     2. **Per-block permutation:** permute the 16 bits of `w` using row
+//!        `block` (`0..7`) of the per-block permutation table below.
+//!     3. **Low-byte table XOR:** XOR bits 0 to 7 of `w` with entry
+//!        `(w >> 8) & $FF` of the second 256-byte M1 table
+//!        (`prot_cmc.cpp:643-661`).
+//!     4. **High-byte table XOR:** XOR bits 8 to 15 of `w` with entry `w & $FF`
+//!        (using the new low byte from step 3) of the first 256-byte M1 table
+//!        (`prot_cmc.cpp:623-641`).
+//!     5. **Final bit interleave:** permute the 16 bits of `w` with the fixed
+//!        interleave permutation below.
+//!
+//!     Then `S(a) = (block << 16) | w`.
+//!
+//!     **Bit-permutation vectors (hardware facts).** Every 16-entry row below
+//!     lists the **input bit index** (`0` = LSB, `15` = MSB) placed into each
+//!     **output bit** from bit 15 down to bit 0, left to right (so the leftmost
+//!     number selects the input bit moved to output bit 15, and the rightmost
+//!     number selects the input bit moved to output bit 0). Note that in MAME
+//!     and `FBNeo` the per-block matrix is stored LSB-first and reversed when
+//!     indexed into their bit-swap helper; every row here is normalized to the
+//!     same MSB-to-LSB order (`prot_cmc.cpp:666-688` \[3],
+//!     `neo_decrypt.cpp:701-723` \[31]):
+//!
+//!     ```text
+//!     Permutation   Out bit: 15 14 13 12 11 10  9  8  7  6  5  4  3  2  1  0
+//!     Key (step 1)           12  0  2  4  8 15  7 13 10  1  3  6 11  9 14  5
+//!     Block 0 (step 2)        4  5  9  6 13 11 12  0  8  3  2  1  7 10 14 15
+//!     Block 1 (step 2)       12  6  0 10 14  4 13  5  3  2  9 15 11  8  1  7
+//!     Block 2 (step 2)        9 12 11 13  5  2  0  4  1 15  7 10  3 14  6  8
+//!     Block 3 (step 2)        5 14 12  1 10  0  6 13  7 11  4  3  9 15  8  2
+//!     Block 4 (step 2)       11  0  2  5 12  7  4  9 10  8  3 14 15  6 13  1
+//!     Block 5 (step 2)       13 10  5  8  1 12 14  6  2  9  0  7  4  3 15 11
+//!     Block 6 (step 2)        2  4  7 12  0  3  9 11 14  1 15  6  8 13  5 10
+//!     Block 7 (step 2)        6  1 13 15  8  5 10 14 11  4 12  2  0  7  3  9
+//!     Final (step 5)          7 15 14  6  5 13 12  4 11  3 10  2  9  1  8  0
+//!     ```
+//!
+//!     The two 256-entry lookup tables are at data-only lines
+//!     `prot_cmc.cpp:623-661` \[3] (first table `:623-641` for step 4 high-byte
+//!     XOR, second table `:643-661` for step 3 low-byte XOR). `FBNeo` has the
+//!     exact same two tables and bit permutations (`neo_decrypt.cpp:648-684`,
+//!     `:701-723`) \[31]. Confidence `consensus (MAME, FBNeo)`.
 //!
 //! ## T4 `SmaP`: NEO-SMA program decryption
 //!
@@ -653,10 +778,13 @@
 //!    pass-through (`:1222-1243`), V-Liner and Jockey GP configs and inputs
 //!    (`:2857-2873`, `:3008-3054`), set list (`:11959-12233`).
 //! 3. MAME CMC: algorithm notes and tables (`ref:
-//!    MAME@7713cf7:src/devices/bus/neogeo/prot_cmc.cpp:34-96,98-470`), C
+//!    MAME@7713cf7:src/devices/bus/neogeo/prot_cmc.cpp:34-90,92-470`), C
 //!    passes (`:474-551`), table-set choice (`:554-590`), S from C
-//!    (`:603-612`), M1 (`:615-714`), title keys (`prot_cmc.h:13-37`),
-//!    per-title boards and fix types (`cmc.cpp:53-279`, `cmc.h:23-215`).
+//!    (`:603-612`), M1 tables (`:623-661`) and scramble/decrypt (`:664-714`),
+//!    title keys (`prot_cmc.h:13-37`), per-title boards and fix types
+//!    (`cmc.cpp:53-279`, `cmc.h:23-215`), slot audio allocation
+//!    (`slot.cpp:284-292`), region zero-fill (`src/emu/romload.cpp:1428-1431`,
+//!    `:1507-1510`), arcade `audiocrypt` macros (`neogeo.cpp:2328-2350`).
 //! 4. MAME SMA: reset seed (`ref:
 //!    MAME@7713cf7:src/devices/bus/neogeo/prot_sma.cpp:24-27`), bank tables
 //!    and bit lists (`:172-322`), ID (`:326-329`), RNG (`:332-349`), P
@@ -693,14 +821,19 @@
 //!     title `:7592-7626,7939,8043,8287,8388,8576`. Gambling boards
 //!     (`neo_run.cpp:1108-1150,1244-1260`).
 //! 31. `FBNeo` CMC (`ref: FBNeo@c6e0c69:src/burn/drv/neogeo/neo_decrypt.cpp`):
-//!     S from C `:453-505`, C passes `:507-550`, M1 key and scramble
-//!     `:648-741`.
+//!     re-keyed C tables (`:77-447`), S from C (`:453-505`), C passes
+//!     (`:481-549`), chip init and key XOR (`:608-645`), M1 tables (`:648-684`)
+//!     and scramble/decrypt (`:686-741`). Chunked C load (`neogeo.cpp:70-160`),
+//!     512 KiB zero-filled Z80 buffer (`neo_run.cpp:713-722`,
+//!     `src/burn/burn_memory.cpp:31-45`).
 //!
 //! Provenance. MAME, Geolith and `FBNeo` were read at the pinned revisions of
-//! `docs/process/CLEAN-ROOM.md` (Neo Geo AES / MVS cartridge row). No code,
-//! table or key was copied into this page. Tables and keys are cited by
-//! location and taken from there at implementation time as hardware facts.
-//! The set-to-recipe mapping was derived from the software list's `slot`
-//! feature and checked against Geolith's per-title table and `FBNeo`'s init
-//! functions. Where the three differ, the contract is MAME (the cartridge
-//! reference) and the difference is recorded above.
+//! `docs/process/CLEAN-ROOM.md` (Neo Geo AES / MVS cartridge row). No code was
+//! copied into this page. The T3 `Cmc50M1` bit-permutation vectors are recorded
+//! directly in T3 as hardware facts with citations; the 256-entry lookup tables
+//! and title keys are cited by data-only line ranges and taken from there at
+//! implementation time as hardware facts. The set-to-recipe mapping was derived
+//! from the software list's `slot` feature and checked against Geolith's
+//! per-title table and `FBNeo`'s init functions. Where the three differ, the
+//! contract is MAME (the cartridge reference) and the difference is recorded
+//! above.

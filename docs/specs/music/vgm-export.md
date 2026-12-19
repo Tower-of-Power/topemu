@@ -6,6 +6,9 @@
   follow their system cuts.
 - No Atari 2600 export: the TIA has no VGM chip, so the exporter reports
   that and the user exports a cartridge or renders audio.
+- No Neo Geo Pocket export in this cut: the board's direct DACs (`$A2`/`$A3`)
+  and `$B8` source switch have no VGM commands, so the exporter refuses VGM
+  and the user renders audio or exports the shared-RAM image.
 - Authority: [ADR-0018 D5](../../adr/0018-music-editor.md#d5--exactness-boundaries)
 - Format reference: [public VGM 1.71 specification][vgm]
 

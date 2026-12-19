@@ -19,6 +19,7 @@ extern crate alloc;
 pub mod hle;
 pub mod persist;
 pub mod rtc;
+pub mod sound;
 
 /// Scheduler ticks per second on the Pocket grid: one tick is 1/12,288,000 s
 /// (ADR-0019 "One clock grid", SYS §12). This is the only definition of the
