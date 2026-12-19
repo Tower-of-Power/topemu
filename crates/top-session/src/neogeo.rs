@@ -18,6 +18,9 @@
 //!   detaching all keys permanently to session-private working copies.
 //! - One session gate (plan D10, ADR-0005) covering probes, GDB, memory and
 //!   register mutation, cheats, Debug DIPs and the YM2610 sound-command player.
+//! - Side-effect-free `RetroAchievements` memory map over the 64 KiB 68000 work
+//!   RAM (`achievements` module, issue #960); content identification stays
+//!   separate in `top-content::neogeo::achievements`.
 
 use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
 use core::num::{NonZeroU8, NonZeroU64};
@@ -49,10 +52,18 @@ use crate::{
     system::stopped,
 };
 
+mod achievements;
+#[cfg(test)]
+mod achievements_tests;
 mod debug;
 mod state;
 #[cfg(test)]
 mod tests;
+
+pub use achievements::{
+    NEOGEO_ACHIEVEMENT_CONSOLE_ID, NEOGEO_ACHIEVEMENT_GUEST_BASE, NEOGEO_ACHIEVEMENT_LEN,
+    neogeo_achievement_guest, neogeo_achievement_offset,
+};
 
 #[allow(clippy::cast_possible_truncation)] // The board aperture is 320x224.
 const DIMENSIONS: (u32, u32) = (VIDEO_WIDTH as u32, VIDEO_HEIGHT as u32);
