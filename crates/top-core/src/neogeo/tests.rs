@@ -1387,7 +1387,8 @@ fn pro_ct0_shift_register_survives_soft_reset() {
     let board = Board::Mvs;
     let mut probe_code = Code::default();
     probe_code.copy_word(0x20_0000, 0x10_0220); // observe pre-reset value
-    probe_code.write_word(0x25_5552, 0x5555); // load $FF00_FF00 (first byte $FF)
+    // Byte write with LOAD=1 duplicates $55 across both data lanes -> $5555.
+    probe_code.write_byte(0x25_5552, 0x55); // load $FF00_FF00 (first byte $FF)
     let cart = protection_cartridge(
         0x10_0000,
         0x100,

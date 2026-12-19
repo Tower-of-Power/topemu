@@ -47,6 +47,9 @@
 //!    `A4..A19` with the same nibble-interleave pattern. When `LOAD` is 0, each
 //!    of the four bytes of `SR` shifts independently by two bits: left by 2
 //!    with 0 fill when `H` is 1, right by 2 with 0 fill when `H` is 0.
+//!    A 68000 byte write duplicates the byte onto both halves of `D0..D15`
+//!    (matching the board's LSPC byte-write convention; byte-lane details for
+//!    `LOAD = 1` are open under U-2435).
 //!    Confidence: `single-source (MAME)` \[1]\[2].
 //! 2. **`PRO-CT0` read output and window ownership (quirks 41–43).** A read
 //!    anywhere in `$200000..=$2FFFFF` updates `EVEN = A2` and `H = A3` without
@@ -561,7 +564,8 @@ mod tests {
 
     /// S-NG-PROT quirk 42: all six challenge-response acceptance vectors from
     /// Fatal Fury 2 and Super Sidekicks match the pin-level model, including
-    /// `H = 0` / `H = 1` shifts, `EVEN = 1` nibble swaps and upper byte `0`.
+    /// `H = 0` / `H = 1` shifts, `EVEN = 1` nibble swaps and upper byte `0`
+    /// (seven runs because `$242812/$1824` is symmetric across both `H` modes).
     #[test]
     fn pro_ct0_matches_all_six_acceptance_vectors() {
         // (load address, load word, shift/read H=1?, expected 32-bit response)
