@@ -23,4 +23,4 @@ A test ROM that reads each unmapped range after loading a known word and reports
 
 ## Current implementation choice
 
-MAME's rule (last prefetched word, 0xFFFF guard) for unmapped reads; writes to ROM and unmapped ranges are ignored; an empty slot reads 0xFFFF from the P ROM.
+An unmapped 68000 read returns the prefetch word IRC, the last instruction word the CPU has taken. A byte read returns the lane of that word (even address high, odd address low). The composition does not re-read program memory, so there is no recursion guard: before the first prefetch completes, IRC is the power-on value 0, which differs from a guard of 0xFFFF. Writes to ROM and unmapped ranges are ignored. An absent cartridge still reads all ones from P, not the prefetch word.
