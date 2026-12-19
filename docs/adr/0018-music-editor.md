@@ -130,8 +130,9 @@ the note without conflicting with Tone 3.
 DAC columns use a `dac` instrument. Each driver field silences any released
 DAC side first, then interleaves sample bytes for active DAC columns (one
 byte per whole sample period that fits in the field, at least one byte per
-active side), capped by the field's 96-write budget. Bytes past that budget
-continue on later fields. The two sources are exclusive, as on the board: a
+active side). A field whose writes exceed the 96-write budget fails
+compilation with a row budget diagnostic rather than silently truncating
+the sample rate. The two sources are exclusive, as on the board: a
 field with an active DAC column selects `$AA`, and a field with only PSG
 voices selects `$55`. A field that uses both hears the DAC.
 

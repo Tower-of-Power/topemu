@@ -191,7 +191,7 @@ impl State {
             self.emit_tone(song, voice, &mut writes);
         }
         self.emit_noise(song, &mut writes);
-        self.emit_dacs(song, at, &mut writes)?;
+        self.emit_dacs(song, &mut writes);
         for voice in &mut self.voices {
             voice.finish_tick(song);
         }
@@ -256,12 +256,7 @@ impl State {
         emit_atten(writes, 3, code, self.pan[3], &mut self.atten[3]);
     }
 
-    fn emit_dacs(
-        &mut self,
-        song: &Song,
-        at: Location,
-        writes: &mut Vec<NgpWrite>,
-    ) -> Result<(), Error> {
+    fn emit_dacs(&mut self, song: &Song, writes: &mut Vec<NgpWrite>) {
         let ports = [Port::Left, Port::Right];
         // Silence inactive sides first so active streaming cannot starve a release.
         for (side, port) in ports.into_iter().enumerate() {
@@ -271,7 +266,6 @@ impl State {
             }
         }
         let mut active: [Option<(&Sample, usize)>; 2] = [None; 2];
-        let mut active_count = 0usize;
         for (side, slot) in active.iter_mut().enumerate() {
             let channel = 4 + side;
             if self.voices[channel].active() {
@@ -283,27 +277,13 @@ impl State {
                 };
                 let sample = &song.samples[&dac.sample];
                 *slot = Some((sample, bytes_this_field(sample.rate)));
-                active_count += 1;
             }
         }
-        if active_count == 0 {
-            return Ok(());
-        }
-        if MAX_WRITES.saturating_sub(writes.len()) < active_count {
-            return Err(Error::Budget {
-                at,
-                limit: Limit::PlainSlots,
-                required: writes.len() + active_count,
-                available: MAX_WRITES,
-            });
-        }
-        // Interleave active sides round-robin so both DAC channels share the field budget.
+        // Interleave active sides round-robin. Do not truncate at MAX_WRITES:
+        // compile() enforces the field budget with an explicit Limit::PlainSlots error.
         loop {
             let mut progressed = false;
             for side in 0..2 {
-                if writes.len() >= MAX_WRITES {
-                    return Ok(());
-                }
                 let Some((sample, remaining)) = active[side].as_mut() else {
                     continue;
                 };
@@ -325,7 +305,6 @@ impl State {
                 break;
             }
         }
-        Ok(())
     }
 }
 

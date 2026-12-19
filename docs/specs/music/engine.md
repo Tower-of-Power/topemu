@@ -127,8 +127,9 @@ dedicated right-port noise period (selection 4) independently of Tone 3.
 DAC L and DAC R drive the two 8-bit direct DAC holds (`$A3` left, `$A2`
 right) using `dac` instruments and unsigned 8-bit samples. Each field
 silences released DAC sides first, then interleaves active DAC sample
-bytes up to the 96-write field budget, carrying remaining bytes into later
-fields. Board source selection (`$B8`) is exclusive: any active DAC column
+bytes; any field whose writes exceed the 96-write budget fails compilation
+with a `PlainSlots` budget diagnostic. Board source selection (`$B8`) is
+exclusive: any active DAC column
 selects `$AA`, otherwise an active PSG column selects `$55`. Pitch effects
 `0`–`4` apply only on the four PSG columns; arrangement, timing and volume
 slide effects apply on all six columns.

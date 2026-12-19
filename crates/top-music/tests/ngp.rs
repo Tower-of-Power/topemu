@@ -245,9 +245,10 @@ fn compiler_emits_t6w28_stereo_pan_dedicated_rate3_noise_and_exclusive_dac_sourc
 }
 
 #[test]
-fn dual_high_rate_dacs_share_the_field_budget_without_overflow() {
+fn dual_dacs_interleave_within_budget_and_excess_rate_returns_budget_error() {
     let pcm: Vec<u8> = (1..=200u8).collect();
-    let s = song(
+    // 2,400 Hz -> 40 bytes/side/field -> 80 writes <= MAX_WRITES (96).
+    let in_budget = song(
         1,
         [
             vec![Row::default(); 2],
@@ -265,10 +266,10 @@ fn dual_high_rate_dacs_share_the_field_budget_without_overflow() {
         ],
         BTreeMap::from([(
             Id(0),
-            sample(8000, pcm, Some(SampleLoop { start: 0, end: 200 })),
+            sample(2400, pcm, Some(SampleLoop { start: 0, end: 200 })),
         )]),
     );
-    let compiled = ngp::compile(&s, 0, compiler::Options::default()).unwrap();
+    let compiled = ngp::compile(&in_budget, 0, compiler::Options::default()).unwrap();
     assert!(compiled.fields[0].len() <= MAX_WRITES);
     let left = compiled.fields[0]
         .iter()
@@ -294,8 +295,8 @@ fn dual_high_rate_dacs_share_the_field_budget_without_overflow() {
             )
         })
         .count();
-    assert!(left > 0 && right > 0);
-    assert_eq!(left, right);
+    assert_eq!(left, 40);
+    assert_eq!(right, 40);
     // Releasing both DACs clears both holds to zero.
     assert!(compiled.fields[1].contains(&NgpWrite::Dac {
         port: Port::Left,
@@ -305,6 +306,23 @@ fn dual_high_rate_dacs_share_the_field_budget_without_overflow() {
         port: Port::Right,
         code: 0,
     }));
+
+    // 8,000 Hz stereo -> 133 bytes/side/field -> exceeds MAX_WRITES and must report Budget.
+    let mut over_budget = in_budget;
+    over_budget.samples.get_mut(&Id(0)).unwrap().rate = 8000;
+    let err = ngp::compile(&over_budget, 0, compiler::Options::default()).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            compiler::Error::Budget {
+                limit: compiler::Limit::PlainSlots,
+                available: MAX_WRITES,
+                required,
+                ..
+            } if required > MAX_WRITES
+        ),
+        "expected PlainSlots budget error, got {err}"
+    );
 }
 
 #[test]
@@ -375,8 +393,9 @@ fn unsupported_exports_and_capacity_limits_report_typed_errors() {
         Err(top_music::render::Error::Stem)
     ));
 
-    // A stream that needs more than EXPORT_RAM bytes fails with NgpCapacity.
-    let pcm: Vec<u8> = (0..=255u8).cycle().take(4096).collect();
+    // A stream that fits the per-field budget (2,500 Hz = 41 bytes/field) but needs more
+    // than EXPORT_RAM bytes in total fails with NgpCapacity.
+    let pcm: Vec<u8> = (1..=255u8).cycle().take(4096).collect();
     let mut rows = vec![Row::default(); 40];
     rows[0] = row(Note::Pitch(48), Some(1), None, None);
     let huge = song(
@@ -389,7 +408,7 @@ fn unsupported_exports_and_capacity_limits_report_typed_errors() {
             rows,
             vec![Row::default(); 40],
         ],
-        BTreeMap::from([(Id(0), sample(8000, pcm, None))]),
+        BTreeMap::from([(Id(0), sample(2500, pcm, None))]),
     );
     assert!(matches!(
         rom::export(&huge, 0, None),
