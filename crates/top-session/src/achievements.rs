@@ -74,6 +74,9 @@
 //!   byte order remains pending conformance testing.
 //! - `U-0083` — Sega CD Word RAM upper 128 KiB in `rcheevos` `v12.5.0`.
 //! - `U-0084` — 32X CD maps to `RC_CONSOLE_SEGA_CD` (`9`) without 32X SDRAM.
+//! - Neo Geo CD (`$000000..=$00FFFF`) linear big-endian order is verified
+//!   against `neocd_libretro`; live-set conformance remains pending per
+//!   ADR-0022 §4.
 //!
 //! # References
 //!
