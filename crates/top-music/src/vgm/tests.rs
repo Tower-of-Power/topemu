@@ -240,7 +240,7 @@ fn loop_boundary_preserves_order_at_a_sample_tie() {
     ])
     .unwrap();
     let projection = project(&log, song.render_profile, 9_132, Some(3_002)).unwrap();
-    let actual = decode(&encode(&projection, &song, None).unwrap()).projection;
+    let actual = decode(&encode(&projection, &song, None, None).unwrap()).projection;
     assert_eq!(
         actual,
         Projection {
@@ -291,7 +291,7 @@ fn silent_loop_and_split_waits_round_trip() {
         Some(hz * 2),
     )
     .unwrap();
-    let actual = decode(&encode(&projection, &song, None).unwrap()).projection;
+    let actual = decode(&encode(&projection, &song, None, None).unwrap()).projection;
     assert_eq!(actual.total_samples, 176_400);
     assert_eq!(
         actual.loop_point,
