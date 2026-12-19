@@ -84,7 +84,7 @@ use super::prepared::{PreparedImage, Region};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::sync::OnceLock;
-use top_cart::neogeo::{LinkProfile, is_linkable_ngh};
+use top_cart::neogeo::{CART_RAM_8K_BYTES, CartRamProfile, LinkProfile, is_linkable_ngh};
 
 /// The four MAME software-list set names of the three linkable Neo Geo titles
 /// (S-NG-MVS quirk 21): Riding Hero (`ridhero`, `ridheroh`), League Bowling
@@ -94,6 +94,14 @@ pub const LINKABLE_SETS: [&str; 4] = ["ridhero", "ridheroh", "lbowling", "trally
 pub const LINKABLE_BOARD: &str = "linkable";
 /// Running-device token for a reviewed linkable cartridge recipe.
 pub const LINK_DEVICE_TOKEN: &str = "link";
+/// The two `BrezzaSoft` Jockey Grand Prix sets with 8 KiB battery RAM (S-NG-PROT R6).
+pub const JOCKEYGP_SETS: [&str; 2] = ["jockeygp", "jockeygpa"];
+/// The five V-Liner sets with 8 KiB battery RAM and V-Liner I/O (S-NG-PROT R6).
+pub const VLINER_SETS: [&str; 5] = ["vliner", "vliner7e", "vliner6e", "vliner54", "vliner53"];
+/// Running-device token for the 8 KiB `BrezzaSoft` cartridge battery RAM (S-NG-PROT R6).
+pub const CART_RAM_8K_DEVICE_TOKEN: &str = "cart-ram-8k";
+/// Running-device token for the V-Liner `$280000` / `$2C0000` input ports (S-NG-PROT R6).
+pub const VLINER_IO_DEVICE_TOKEN: &str = "vliner-io";
 
 /// The largest catalogue text the parser accepts (16 MiB).
 pub const MAX_CATALOGUE_BYTES: usize = 16 * 1024 * 1024;
@@ -404,6 +412,30 @@ impl Recipe {
             LinkProfile::None
         }
     }
+
+    /// The `BrezzaSoft` cartridge battery RAM and V-Liner I/O profile implied
+    /// by this recipe row (S-NG-PROT R6).
+    #[must_use]
+    pub fn cart_ram_profile(&self) -> CartRamProfile {
+        let is_set = |list: &[&str]| {
+            list.contains(&self.set.as_str())
+                || self
+                    .parent
+                    .as_deref()
+                    .is_some_and(|parent| list.contains(&parent))
+        };
+        let has_dev = |token: &str| self.devices.iter().any(|dev| dev == token);
+        if is_set(&VLINER_SETS) || has_dev(VLINER_IO_DEVICE_TOKEN) {
+            CartRamProfile::Ram8KVlinerIo
+        } else if is_set(&JOCKEYGP_SETS)
+            || has_dev(CART_RAM_8K_DEVICE_TOKEN)
+            || self.cart_ram as usize == CART_RAM_8K_BYTES
+        {
+            CartRamProfile::Ram8K
+        } else {
+            CartRamProfile::None
+        }
+    }
 }
 
 /// A catalogue file (recipes or inventory) that failed a check.
@@ -710,6 +742,25 @@ impl Catalogue {
         } else {
             LinkProfile::None
         }
+    }
+
+    /// The `BrezzaSoft` cartridge battery RAM and V-Liner I/O profile of
+    /// `recipe`, following `alias_of` and its parent chain (S-NG-PROT R6).
+    #[must_use]
+    pub fn cart_ram_profile(&self, recipe: &Recipe) -> CartRamProfile {
+        let canonical = self.canonical(recipe);
+        let mut profile = canonical.cart_ram_profile();
+        if profile == CartRamProfile::Ram8KVlinerIo {
+            return profile;
+        }
+        for ancestor in self.parent_chain(canonical) {
+            match ancestor.cart_ram_profile() {
+                CartRamProfile::Ram8KVlinerIo => return CartRamProfile::Ram8KVlinerIo,
+                CartRamProfile::Ram8K => profile = CartRamProfile::Ram8K,
+                CartRamProfile::None => {}
+            }
+        }
+        profile
     }
 
     /// Steps 1 to 3 of name resolution: id, set name, alias table.

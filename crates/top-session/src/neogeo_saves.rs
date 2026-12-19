@@ -80,6 +80,11 @@ pub enum OpenError {
 }
 
 /// Boot inputs and confirmed writer returned by [`open`].
+///
+/// For cartridges with battery-backed RAM (S-NG-PROT R6), derive `CartRamKey`
+/// from the recipe id and `System::neogeo_region_digests()` after loading the
+/// normalized regions, then pass the same [`Loaded`] snapshot to
+/// [`cart_ram_boot`] and boot via `System::neogeo_boot_with_cart_ram`.
 pub struct NeoGeoStart {
     pub cabinet: CabinetBoot,
     pub card: CardBoot,

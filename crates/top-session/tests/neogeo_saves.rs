@@ -697,33 +697,19 @@ fn open_refuses_cabinet_on_aes_same_new_cabinet_id_and_future_generation() {
     assert_eq!(gen_err, Some(NeoGeoOpenError::Generation));
 }
 
-/// Synthetic `BrezzaSoft` cartridge writing `val0` (byte) at `$200000 + off` and
-/// `val1` (word) at `$201FFE`, then kicking the watchdog.
-#[allow(clippy::cast_possible_truncation)]
-fn cart_ram_cartridge(
-    profile: CartRamProfile,
-    tag: u8,
-    off: u32,
-    val0: u8,
-    val1: u16,
-) -> Cartridge {
+/// Synthetic `BrezzaSoft` cartridge whose P bytes depend only on `(profile, tag)`
+/// so repeated opens derive the exact same `CartRamKey`. On boot it copies the
+/// P1 pad byte (`$300000`) to `$200000` and the P2 pad byte (`$340000`) to
+/// `$201FFE..=$201FFF`, then loops kicking the watchdog.
+fn cart_ram_cartridge(profile: CartRamProfile, tag: u8) -> Cartridge {
     let mut p = vec![0xffu8; 0x20_0000];
     p[..0x1000].fill(0);
     p[0x0ff0] = tag;
-    let addr = 0x0020_0000 + off;
     let code = [
-        0x13fc,
-        u16::from(val0),
-        (addr >> 16) as u16,
-        (addr & 0xffff) as u16,
-        0x33fc,
-        val1,
-        0x0020,
-        0x1ffe,
-        0x13fc,
-        0x0000,
-        0x0030,
-        0x0001, // MOVE.B #0,$300001 (watchdog kick)
+        0x13f9, 0x0030, 0x0000, 0x0020, 0x0000, // MOVE.B $300000.l,$200000.l
+        0x13f9, 0x0034, 0x0000, 0x0020, 0x1ffe, // MOVE.B $340000.l,$201FFE.l
+        0x13f9, 0x0034, 0x0000, 0x0020, 0x1fff, // MOVE.B $340000.l,$201FFF.l
+        0x13fc, 0x0000, 0x0030, 0x0001, // MOVE.B #0,$300001.l (watchdog kick)
         0x60f6, // BRA.S loop
     ];
     words(&mut p, 0x100, &code);
@@ -733,6 +719,29 @@ fn cart_ram_cartridge(
         cart_ram: profile,
         ..Cartridge::default()
     }
+}
+
+/// Drive the bytes that [`cart_ram_cartridge`] writes via active-low pad inputs.
+fn set_cart_ram_inputs(system: &mut System<NeoGeo>, b0: u8, b1: u8) {
+    let at = system.cut();
+    system
+        .submit_neogeo(
+            at,
+            Input::Pad {
+                port: 0,
+                pressed: !b0,
+            },
+        )
+        .unwrap();
+    system
+        .submit_neogeo(
+            at,
+            Input::Pad {
+                port: 1,
+                pressed: !b1,
+            },
+        )
+        .unwrap();
 }
 
 fn open_cart_ram_session(
@@ -794,7 +803,7 @@ fn cart_ram_survives_reopen_via_offer_ack_and_detects_generation_conflict() {
     let (mut first, key) = open_cart_ram_session(
         &mut store,
         "synthetic-jockeygp",
-        cart_ram_cartridge(CartRamProfile::Ram8K, 1, 0, 0x42, 0xbabe),
+        cart_ram_cartridge(CartRamProfile::Ram8K, 1),
         Some(CAB_1),
     );
     assert!(
@@ -805,11 +814,12 @@ fn cart_ram_survives_reopen_via_offer_ack_and_detects_generation_conflict() {
             .iter()
             .all(|&b| b == 0)
     );
+    set_cart_ram_inputs(&mut first.system, 0x42, 0xba);
     run_to(&mut first.system, 100_000);
     assert_eq!(first.system.neogeo_cart_ram().unwrap()[0], 0x42);
     assert_eq!(
         &first.system.neogeo_cart_ram().unwrap()[0x1ffe..0x2000],
-        &[0xba, 0xbe]
+        &[0xba, 0xba]
     );
     assert_eq!(
         first.saves.confirm_cart_ram(&first.system, NOW, key),
@@ -822,33 +832,37 @@ fn cart_ram_survives_reopen_via_offer_ack_and_detects_generation_conflict() {
     assert!(first.saves.acknowledge(job.id, Outcome::of(&res)));
     assert_eq!(first.saves.expected().cart_ram_head(&key), 1);
 
-    // Reopen sees the persisted 8 KiB RAM image.
+    // Reopen with identical P derives the same key and loads the persisted 8 KiB RAM.
     let (reopened, key2) = open_cart_ram_session(
         &mut store,
         "synthetic-jockeygp",
-        cart_ram_cartridge(CartRamProfile::Ram8K, 1, 1, 0x99, 0x1234),
+        cart_ram_cartridge(CartRamProfile::Ram8K, 1),
         Some(CAB_1),
     );
     assert_eq!(key2, key);
     let loaded_ram = reopened.system.neogeo_cart_ram().unwrap();
     assert_eq!(loaded_ram.len(), CART_RAM_8K_BYTES);
     assert_eq!(loaded_ram[0], 0x42);
-    assert_eq!(&loaded_ram[0x1ffe..0x2000], &[0xba, 0xbe]);
+    assert_eq!(&loaded_ram[0x1ffe..0x2000], &[0xba, 0xba]);
 
-    // Two stale concurrent writers on the same cartridge key: first wins,
-    // second hits a generation conflict and detaches permanently.
-    let (mut w1, _) = open_cart_ram_session(
+    // Two stale concurrent writers on the same cartridge key (head 1): first
+    // commits generation 2, second hits a generation conflict and detaches.
+    let (mut w1, w1_key) = open_cart_ram_session(
         &mut store,
         "synthetic-jockeygp",
-        cart_ram_cartridge(CartRamProfile::Ram8K, 1, 2, 0x11, 0xaaaa),
+        cart_ram_cartridge(CartRamProfile::Ram8K, 1),
         Some(CAB_1),
     );
-    let (mut w2, _) = open_cart_ram_session(
+    let (mut w2, w2_key) = open_cart_ram_session(
         &mut store,
         "synthetic-jockeygp",
-        cart_ram_cartridge(CartRamProfile::Ram8K, 1, 3, 0x22, 0xbbbb),
+        cart_ram_cartridge(CartRamProfile::Ram8K, 1),
         Some(CAB_1),
     );
+    assert_eq!(w1_key, key);
+    assert_eq!(w2_key, key);
+    set_cart_ram_inputs(&mut w1.system, 0x11, 0xaa);
+    set_cart_ram_inputs(&mut w2.system, 0x22, 0xbb);
     run_to(&mut w1.system, 100_000);
     run_to(&mut w2.system, 100_000);
     assert_eq!(
@@ -863,6 +877,7 @@ fn cart_ram_survives_reopen_via_offer_ack_and_detects_generation_conflict() {
     let j1 = w1.saves.offer().unwrap().clone();
     let r1 = store.commit(&j1.commit());
     assert!(w1.saves.acknowledge(j1.id, Outcome::of(&r1)));
+    assert_eq!(w1.saves.expected().cart_ram_head(&key), 2);
     let after_w1 = store.files().files.clone();
 
     let j2 = w2.saves.offer().unwrap().clone();
@@ -884,11 +899,12 @@ fn aba_witness_for_cartridge_ram_store_preserves_b_and_independent_keys() {
     let (mut a, key_a) = open_cart_ram_session(
         &mut store,
         "synthetic-jockeygp",
-        cart_ram_cartridge(CartRamProfile::Ram8K, 1, 0, 0xaa, 0x1111),
+        cart_ram_cartridge(CartRamProfile::Ram8K, 1),
         Some(CAB_1),
     );
     let mut old_a = a.system.slot();
     a.system.save(&mut old_a).unwrap();
+    set_cart_ram_inputs(&mut a.system, 0xaa, 0x11);
     run_to(&mut a.system, 100_000);
     assert_eq!(
         a.saves.confirm_cart_ram(&a.system, NOW, key_a),
@@ -902,11 +918,12 @@ fn aba_witness_for_cartridge_ram_store_preserves_b_and_independent_keys() {
     let (mut b, key_b) = open_cart_ram_session(
         &mut store,
         "synthetic-vliner",
-        cart_ram_cartridge(CartRamProfile::Ram8KVlinerIo, 2, 0, 0xbb, 0x2222),
+        cart_ram_cartridge(CartRamProfile::Ram8KVlinerIo, 2),
         Some(CAB_1),
     );
     assert_ne!(key_a, key_b);
     assert!(b.system.neogeo_cart_ram().unwrap().iter().all(|&b| b == 0));
+    set_cart_ram_inputs(&mut b.system, 0xbb, 0x22);
     run_to(&mut b.system, 100_000);
     assert_eq!(
         b.saves.confirm_cart_ram(&b.system, NOW + 10, key_b),
@@ -930,25 +947,28 @@ fn aba_witness_for_cartridge_ram_store_preserves_b_and_independent_keys() {
     assert!(a.saves.offer().is_none());
     assert_eq!(store.files().files, after_b);
 
-    // Reopening A and B sees both persisted cartridge RAM images byte-identical.
-    let (re_a, _) = open_cart_ram_session(
+    // Reopening A and B with identical P bytes derives the same keys and sees
+    // both persisted cartridge RAM images byte-identical.
+    let (re_a, re_key_a) = open_cart_ram_session(
         &mut store,
         "synthetic-jockeygp",
-        cart_ram_cartridge(CartRamProfile::Ram8K, 1, 0, 0x00, 0x0000),
+        cart_ram_cartridge(CartRamProfile::Ram8K, 1),
         Some(CAB_1),
     );
+    assert_eq!(re_key_a, key_a);
     assert_eq!(re_a.system.neogeo_cart_ram().unwrap()[0], 0xaa);
     assert_eq!(
         &re_a.system.neogeo_cart_ram().unwrap()[0x1ffe..0x2000],
         &[0x11, 0x11]
     );
 
-    let (re_b, _) = open_cart_ram_session(
+    let (re_b, re_key_b) = open_cart_ram_session(
         &mut store,
         "synthetic-vliner",
-        cart_ram_cartridge(CartRamProfile::Ram8KVlinerIo, 2, 0, 0x00, 0x0000),
+        cart_ram_cartridge(CartRamProfile::Ram8KVlinerIo, 2),
         Some(CAB_1),
     );
+    assert_eq!(re_key_b, key_b);
     assert_eq!(re_b.system.neogeo_cart_ram().unwrap()[0], 0xbb);
     assert_eq!(
         &re_b.system.neogeo_cart_ram().unwrap()[0x1ffe..0x2000],

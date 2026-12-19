@@ -120,9 +120,10 @@ impl Controls {
     /// A soft reset: in-flight cycles are cancelled, the register file, the
     /// bank latch, the Z80 banks and the cartridge link window return to their
     /// start state. The lockouts engage again (S-NG-MVS quirk 6). The backup
-    /// RAM, the counters, the battery-backed chip, the physical memory card and
-    /// the runtime protection devices keep their state (S-NG-MVS quirks 7, 17,
-    /// card quirk 9, and S-NG-PROT U-2434, U-2435, U-2436); only the card bank
+    /// RAM, the counters, the battery-backed chip, the physical memory card,
+    /// the runtime protection devices and the live V-Liner operator panel
+    /// inputs keep their state (S-NG-MVS quirks 7, 17, card quirk 9, and
+    /// S-NG-PROT U-2434, U-2435, U-2436, R6 quirk 51); only the card bank
     /// output clears.
     pub(super) fn reset(&mut self, at: u64, fit: mvs::Fit) {
         self.records = [Transaction::default(); 2];
