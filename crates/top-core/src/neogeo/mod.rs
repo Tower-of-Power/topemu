@@ -76,6 +76,7 @@ pub use top_neogeo::card::MemoryCard;
 pub use top_neogeo::cart_link::CartLink;
 pub use top_neogeo::cart_ram::VlinerIo;
 pub use top_neogeo::mvs::{Cabinet, Fit};
+pub use top_neogeo::peripherals::{ControllerKind, Peripherals};
 pub use top_neogeo::profile::{Board, Firmware, FirmwareError};
 pub use top_neogeo::protection::{
     Kof98Overlay, Kof98OverlayState, MSLUGX_WORKRAM_HACK, MslugxSerial, ProCt0, ProtectionState,
@@ -88,7 +89,7 @@ pub use top_neogeo::variant::{
     VariantSpec,
 };
 pub use top_neogeo::{
-    board, card, cart_link, cart_ram, fetch, inspect, irq, latch, link, map, mvs, pcm,
+    board, card, cart_link, cart_ram, fetch, inspect, irq, latch, link, map, mvs, pcm, peripherals,
     profile as board_profile, protection, regs, rtc, variant, watchdog,
 };
 
@@ -127,17 +128,19 @@ use top_z80::{Silicon, Z80, Z80Config, Z80Inputs};
 const MAIN: u8 = 0;
 const SOUND: u8 = 1;
 const HOST_CAPACITY: usize = 32;
-/// Behaviour epoch 7 of the cartridge family (ADR-0021 "State identity"): epoch
+/// Behaviour epoch 8 of the cartridge family (ADR-0021 "State identity"): epoch
 /// 1 was the CORE1 board; epoch 2 added the MVS cabinet devices (I-NG-MVS1);
 /// epoch 3 added the 2 KiB JEIDA memory card on both boards (I-NG-CARD1);
 /// epoch 4 added the cartridge multi-play link window (I-NG-LINK1) and runtime
 /// protection devices (I-NG-PROT1) in `NGCR` v2; epoch 5 added `NEO-PVC` runtime
 /// state (`PvcDevice` and volatile 8 KiB RAM block `NCS0` key 1, I-NG-PVC1) in
 /// `NGCR` v3; epoch 6 added `NEO-SMA` runtime state (`SmaDevice`, I-NG-SMA1) in
-/// `NGCR` v4; epoch 7 adds `BrezzaSoft` 8 KiB battery cartridge RAM (durable
+/// `NGCR` v4; epoch 7 added `BrezzaSoft` 8 KiB battery cartridge RAM (durable
 /// block `NCS0` key 2) and V-Liner input ports (I-NG-CARTRAM) in `NGCT` v4 and
-/// `NGCR` v5.
-const BEHAVIOUR_EPOCH: u32 = 7;
+/// `NGCR` v5; epoch 8 adds the `$380001` controller-select mux and special
+/// peripherals (mahjong panel, Irritating Maze trackball, `kizuna4p` `NEO-FTC1B`
+/// splitter, Pop 'n Bounce dial; I-NG-PAD2 #931) in `NGCT` v5.
+const BEHAVIOUR_EPOCH: u32 = 8;
 /// NG tie revision 1 (ADR-0021 "What happens at one tick").
 const TIE_REVISION: u8 = 1;
 
@@ -158,6 +161,7 @@ pub struct NeoGeo;
 pub struct NeoGeoConfig {
     board: Board,
     variant: Option<BoardVariant>,
+    controller: ControllerKind,
     firmware: Firmware,
     cartridge: Option<Cartridge>,
     /// The cabinet wiring and boot inputs (inert on the AES).
@@ -417,6 +421,12 @@ impl NeoGeoConfig {
         self.variant
     }
 
+    /// Configured controller wiring (S-NG-MVS quirks 16–19).
+    #[must_use]
+    pub const fn controller(&self) -> ControllerKind {
+        self.controller
+    }
+
     /// Whether this machine fits a memory-card slot (`card.rs:14-20`).
     /// Unvarianted boots keep the legacy slot enabled for compatibility.
     pub(super) const fn has_card_slot(&self) -> bool {
@@ -432,13 +442,26 @@ impl NeoGeoConfig {
 
     /// Whether the board takes this host change: DIPs exist on the MVS only and a
     /// boot-class DIP bit never changes inside a session (plan D8). V-Liner
-    /// panel updates are accepted only on cartridges with V-Liner I/O.
+    /// panel updates are accepted only on cartridges with V-Liner I/O. Special
+    /// controller events are accepted only when that peripheral is fitted on MVS.
     fn accepts(&self, event: HostChange) -> bool {
         match event.source {
             InputSource::Dips => {
                 self.board == Board::Mvs && mvs::dips_follow_boot(self.cabinet.dips, event.data)
             }
             InputSource::VlinerPanel => self.cart_ram_profile().has_vliner_io(),
+            InputSource::Pad3 | InputSource::Pad4 | InputSource::ExtraStarts => {
+                self.board == Board::Mvs && self.controller == ControllerKind::Kizuna4p
+            }
+            InputSource::MahjongRow0 | InputSource::MahjongRow1 | InputSource::MahjongRow2 => {
+                self.board == Board::Mvs && self.controller == ControllerKind::Mahjong
+            }
+            InputSource::TrackballX | InputSource::TrackballY | InputSource::TrackballButtons => {
+                self.board == Board::Mvs && self.controller == ControllerKind::IrrMaze
+            }
+            InputSource::Dial1 | InputSource::Dial2 => {
+                self.board == Board::Mvs && self.controller == ControllerKind::PopBounceDial
+            }
             _ => true,
         }
     }
@@ -568,6 +591,30 @@ pub enum Input {
     /// pressed; inverted on the bus to active low, S-NG-PROT quirk 51). Valid
     /// only on cartridges with [`CartRamProfile::Ram8KVlinerIo`].
     VlinerPanel(u8),
+    /// Arcade mahjong panel row (`row` 0 = A..G, 1 = H..N, 2 = PON..REACH),
+    /// active high (inverted on read, S-NG-MVS quirk 16). Valid only when
+    /// [`ControllerKind::Mahjong`] is fitted on MVS.
+    MahjongRow {
+        row: u8,
+        pressed: u8,
+    },
+    /// Irritating Maze trackball relative delta (`axis` 0 = X, 1 = Y).
+    /// Reversed direction on the 8-bit wrapping counter (MAME contract, quirk 17, U-2462).
+    TrackballDelta {
+        axis: u8,
+        delta: i8,
+    },
+    /// Irritating Maze trackball buttons (bits 0..3: P1 A, P1 B, P2 A, P2 B),
+    /// active high (quirk 17).
+    TrackballButtons(u8),
+    /// `kizuna4p` player 3 (bit 0) and player 4 (bit 1) start buttons,
+    /// active high (quirk 18).
+    ExtraStarts(u8),
+    /// Pop 'n Bounce dial relative delta (`port` 0 = P1, 1 = P2, quirk 19, U-2464).
+    DialDelta {
+        port: u8,
+        delta: i8,
+    },
 }
 
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
@@ -585,11 +632,26 @@ enum InputSource {
     CardInserted,
     CardWriteProtect,
     VlinerPanel,
+    Pad3,
+    Pad4,
+    ExtraStarts,
+    MahjongRow0,
+    MahjongRow1,
+    MahjongRow2,
+    TrackballX,
+    TrackballY,
+    TrackballButtons,
+    Dial1,
+    Dial2,
 }
 
 pod_enum!(InputSource: u8 {
     Reset = 0, Pad1 = 1, Pad2 = 2, StartSelect = 3, Coins = 4, Service = 5, Test = 6, Dips = 7,
     CardInserted = 8, CardWriteProtect = 9, VlinerPanel = 10,
+    Pad3 = 11, Pad4 = 12, ExtraStarts = 13,
+    MahjongRow0 = 14, MahjongRow1 = 15, MahjongRow2 = 16,
+    TrackballX = 17, TrackballY = 18, TrackballButtons = 19,
+    Dial1 = 20, Dial2 = 21,
 });
 
 #[derive(Clone, Copy, Default)]
@@ -608,9 +670,20 @@ impl HostChange {
                 InputSource::Reset => self.data == 0,
                 InputSource::Pad1
                 | InputSource::Pad2
+                | InputSource::Pad3
+                | InputSource::Pad4
                 | InputSource::Dips
-                | InputSource::VlinerPanel => true,
-                InputSource::StartSelect | InputSource::Coins => self.data < 16,
+                | InputSource::VlinerPanel
+                | InputSource::TrackballX
+                | InputSource::TrackballY
+                | InputSource::Dial1
+                | InputSource::Dial2 => true,
+                InputSource::StartSelect | InputSource::Coins | InputSource::TrackballButtons => {
+                    self.data < 16
+                }
+                InputSource::ExtraStarts => self.data < 4,
+                InputSource::MahjongRow0 | InputSource::MahjongRow1 => self.data < 128,
+                InputSource::MahjongRow2 => self.data < 32,
                 InputSource::Service
                 | InputSource::Test
                 | InputSource::CardInserted
@@ -991,6 +1064,37 @@ impl NeoGeoMachine {
                     self.controls.card.set_write_protected(event.data != 0);
                 }
                 InputSource::VlinerPanel => self.controls.vliner_io.set_panel(event.data),
+                InputSource::Pad3 => self.controls.peripherals.set_extra_pad(0, event.data),
+                InputSource::Pad4 => self.controls.peripherals.set_extra_pad(1, event.data),
+                InputSource::ExtraStarts => self.controls.peripherals.set_extra_starts(event.data),
+                InputSource::MahjongRow0 => {
+                    self.controls.peripherals.set_mahjong_row(0, event.data)
+                }
+                InputSource::MahjongRow1 => {
+                    self.controls.peripherals.set_mahjong_row(1, event.data)
+                }
+                InputSource::MahjongRow2 => {
+                    self.controls.peripherals.set_mahjong_row(2, event.data)
+                }
+                InputSource::TrackballX => self
+                    .controls
+                    .peripherals
+                    .add_irrmaze_delta(i16::from(i8::from_le_bytes([event.data])), 0),
+                InputSource::TrackballY => self
+                    .controls
+                    .peripherals
+                    .add_irrmaze_delta(0, i16::from(i8::from_le_bytes([event.data]))),
+                InputSource::TrackballButtons => {
+                    self.controls.peripherals.set_irrmaze_buttons(event.data);
+                }
+                InputSource::Dial1 => self
+                    .controls
+                    .peripherals
+                    .add_dial_delta(0, i16::from(i8::from_le_bytes([event.data]))),
+                InputSource::Dial2 => self
+                    .controls
+                    .peripherals
+                    .add_dial_delta(1, i16::from(i8::from_le_bytes([event.data]))),
             }
             let mut payload = [0; 16];
             payload[0] = event.data;
@@ -1049,6 +1153,31 @@ impl NeoGeoMachine {
     }
 }
 
+fn controller_fits(
+    board: Board,
+    variant: Option<BoardVariant>,
+    controller: ControllerKind,
+) -> bool {
+    if controller == ControllerKind::Standard {
+        return true;
+    }
+    if board != Board::Mvs {
+        return false;
+    }
+    match variant {
+        None => true,
+        Some(v) => {
+            if controller.requires_8pin_header() && !v.spec().header_8pin() {
+                return false;
+            }
+            if controller.requires_mahjong_port() && v.spec().mahjong_ports == 0 {
+                return false;
+            }
+            true
+        }
+    }
+}
+
 fn next_cpu(now: u64, record: &top_bus::Transaction) -> u64 {
     if record.phase() == RecordPhase::Granted && record.timing().end.is_none() {
         u64::MAX
@@ -1086,6 +1215,9 @@ pub enum BootError {
     VariantUnavailable(BoardVariant),
     /// The supplied cabinet wiring does not match the selected board variant.
     VariantMismatch,
+    /// The requested controller peripheral does not fit this board or variant
+    /// (S-NG-MVS quirks 16–19).
+    Controller,
     State(StateError),
 }
 
@@ -1105,6 +1237,9 @@ impl core::fmt::Display for BootError {
             }
             Self::VariantMismatch => {
                 f.write_str("cabinet connector fit does not match selected board variant")
+            }
+            Self::Controller => {
+                f.write_str("controller wiring does not fit selected board or variant")
             }
             Self::State(err) => write!(f, "state layout error: {err:?}"),
         }
@@ -1211,6 +1346,34 @@ impl System<NeoGeo> {
         card: &CardBoot,
         instance: NonZeroU64,
     ) -> Result<Self, BootError> {
+        Self::neogeo_boot_variant_with_controller(
+            variant,
+            ControllerKind::Standard,
+            firmware,
+            cartridge,
+            cabinet,
+            card,
+            instance,
+        )
+    }
+
+    /// Boot an explicit [`BoardVariant`] row with a specific MVS controller
+    /// wiring (I-NG-PAD2, #931).
+    ///
+    /// # Errors
+    /// Same as [`Self::neogeo_boot_variant`], plus [`BootError::Controller`]
+    /// when the peripheral requires an MVS connector that this board or variant
+    /// does not fit.
+    #[allow(clippy::too_many_arguments)]
+    pub fn neogeo_boot_variant_with_controller(
+        variant: BoardVariant,
+        controller: ControllerKind,
+        firmware: Firmware,
+        cartridge: Option<Cartridge>,
+        cabinet: &CabinetBoot,
+        card: &CardBoot,
+        instance: NonZeroU64,
+    ) -> Result<Self, BootError> {
         if !variant.is_available() {
             return Err(BootError::VariantUnavailable(variant));
         }
@@ -1221,9 +1384,13 @@ impl System<NeoGeo> {
         if !variant.has_card_slot() && (card.inserted || card.image.is_some()) {
             return Err(BootError::Card);
         }
+        if !controller_fits(board, Some(variant), controller) {
+            return Err(BootError::Controller);
+        }
         Self::neogeo_boot_inner(
             Some(variant),
             board,
+            controller,
             firmware,
             cartridge,
             cabinet,
@@ -1250,14 +1417,56 @@ impl System<NeoGeo> {
         instance: NonZeroU64,
     ) -> Result<Self, BootError> {
         Self::neogeo_boot_inner(
-            None, board, firmware, cartridge, cabinet, card, cart_ram, instance,
+            None,
+            board,
+            ControllerKind::Standard,
+            firmware,
+            cartridge,
+            cabinet,
+            card,
+            cart_ram,
+            instance,
         )
     }
 
-    #[allow(clippy::too_many_arguments)] // Combines variant and cart-RAM boot inputs.
+    /// Boot one board with an explicit MVS controller wiring (I-NG-PAD2, #931).
+    /// Unvarianted MVS accepts any special peripheral for hardware mux tests;
+    /// AES accepts only [`ControllerKind::Standard`].
+    ///
+    /// # Errors
+    /// Same as [`Self::neogeo_boot_with_cart_ram`], plus [`BootError::Controller`]
+    /// if a special peripheral is requested on the AES.
+    #[allow(clippy::too_many_arguments)]
+    pub fn neogeo_boot_with_controller(
+        board: Board,
+        controller: ControllerKind,
+        firmware: Firmware,
+        cartridge: Option<Cartridge>,
+        cabinet: &CabinetBoot,
+        card: &CardBoot,
+        instance: NonZeroU64,
+    ) -> Result<Self, BootError> {
+        if !controller_fits(board, None, controller) {
+            return Err(BootError::Controller);
+        }
+        Self::neogeo_boot_inner(
+            None,
+            board,
+            controller,
+            firmware,
+            cartridge,
+            cabinet,
+            card,
+            &CartRamBoot::default(),
+            instance,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)] // Combines variant, controller and cart-RAM boot inputs.
     fn neogeo_boot_inner(
         variant: Option<BoardVariant>,
         board: Board,
+        controller: ControllerKind,
         firmware: Firmware,
         cartridge: Option<Cartridge>,
         cabinet: &CabinetBoot,
@@ -1339,6 +1548,11 @@ impl System<NeoGeo> {
         if let Some(variant) = variant {
             fingerprint.update([b'V', variant as u8]);
         }
+        // Special controller wiring enters identity (ADR-0021 D8). Plain
+        // standard joysticks add nothing, preserving earlier identities.
+        if controller != ControllerKind::Standard {
+            fingerprint.update([b'K', controller as u8]);
+        }
         let fingerprint = {
             let mut out = [0; 16];
             out.copy_from_slice(&fingerprint.finalize()[..16]);
@@ -1347,6 +1561,7 @@ impl System<NeoGeo> {
         let config = NeoGeoConfig {
             board,
             variant,
+            controller,
             firmware,
             cartridge,
             cabinet: cabinet_config,
@@ -1405,6 +1620,29 @@ impl System<NeoGeo> {
     #[must_use]
     pub const fn neogeo_variant(&self) -> Option<BoardVariant> {
         self.machine.sys.config.variant
+    }
+
+    /// Configured controller wiring (S-NG-MVS quirks 16–19).
+    #[must_use]
+    pub const fn neogeo_controller(&self) -> ControllerKind {
+        self.machine.sys.config.controller
+    }
+
+    /// Current `$380001` select register and special-peripheral state.
+    #[must_use]
+    pub const fn neogeo_peripherals(&self) -> Peripherals {
+        self.machine.sys.controls.peripherals
+    }
+
+    /// Latched 16-bit cabinet output word for Irritating Maze (air jets,
+    /// S-NG-MVS quirk 17, U-2462).
+    #[must_use]
+    pub const fn neogeo_irrmaze_outputs(&self) -> Option<u16> {
+        if matches!(self.machine.sys.config.controller, ControllerKind::IrrMaze) {
+            Some(self.machine.sys.controls.peripherals.irrmaze_outputs())
+        } else {
+            None
+        }
     }
 
     /// The resolved fingerprint, behaviour epoch and positional schema.
@@ -1601,7 +1839,27 @@ impl System<NeoGeo> {
             Input::CardInserted(on) => (InputSource::CardInserted, u8::from(on)),
             Input::CardWriteProtect(on) => (InputSource::CardWriteProtect, u8::from(on)),
             Input::VlinerPanel(pressed) => (InputSource::VlinerPanel, pressed),
-            Input::Pad { .. } => return Err(SubmitError::Invalid),
+            Input::Pad { port: 2, pressed } => (InputSource::Pad3, pressed),
+            Input::Pad { port: 3, pressed } => (InputSource::Pad4, pressed),
+            Input::ExtraStarts(starts) => (InputSource::ExtraStarts, starts),
+            Input::MahjongRow { row: 0, pressed } => (InputSource::MahjongRow0, pressed),
+            Input::MahjongRow { row: 1, pressed } => (InputSource::MahjongRow1, pressed),
+            Input::MahjongRow { row: 2, pressed } => (InputSource::MahjongRow2, pressed),
+            Input::TrackballDelta { axis: 0, delta } => {
+                (InputSource::TrackballX, delta.to_le_bytes()[0])
+            }
+            Input::TrackballDelta { axis: 1, delta } => {
+                (InputSource::TrackballY, delta.to_le_bytes()[0])
+            }
+            Input::TrackballButtons(buttons) => (InputSource::TrackballButtons, buttons),
+            Input::DialDelta { port: 0, delta } => (InputSource::Dial1, delta.to_le_bytes()[0]),
+            Input::DialDelta { port: 1, delta } => (InputSource::Dial2, delta.to_le_bytes()[0]),
+            Input::Pad { .. }
+            | Input::MahjongRow { .. }
+            | Input::TrackballDelta { .. }
+            | Input::DialDelta { .. } => {
+                return Err(SubmitError::Invalid);
+            }
         };
         let event = HostChange {
             at: at.edge,
