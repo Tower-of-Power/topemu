@@ -11,9 +11,10 @@
 //!
 //! Each [`BoardVariant`] row records the hardware facts settled by our merged
 //! specifications without guessing missing entries. Rows that lack required
-//! facts in S-NG-SYS / S-NG-MVS, require unimplemented PAL timing (#975), or
-//! require multi-slot switching (#927) stay [`Availability::Unavailable`] with
-//! a clear reason string.
+//! facts in S-NG-SYS / S-NG-MVS or require unimplemented PAL timing (#975)
+//! stay [`Availability::Unavailable`] with a clear reason string. The
+//! multi-slot boards (`MV-2B` through `MV-6F`) became available with
+//! I-NG-SLOTS1 (#927).
 //!
 //! Runtime differences enacted by this cut:
 //! - **Memory card slot absence** (`MV-1F`, `MV-1FZ`, `MV-1A`, `MV-1AX`,
@@ -53,12 +54,12 @@
 //! mv-1c       MV-1C     MVS    NTSC  1      NEO-GRZ       None     Unspecified  no        no       no       yes    no    no       yes
 //! mv-1t       MV-1T     MVS    NTSC  1      Unspecified   Unspec.  Unspecified  unspec.   unspec.  unspec.  unspec. unspec. unspec.  no (U-2440)
 //! mv-1ach     MV-1ACH   MVS    NTSC  1      NEO-MGA+GRC   Unspec.  Unspecified  no        no       no       no     no    no       no (U-2440)
-//! mv-2b       MV-2B     MVS    NTSC  2      LSPC-A0       Header   Unspecified  yes       yes      yes (2)  no     yes   yes      no (#927)
-//! mv-2f       MV-2F     MVS    NTSC  2      LSPC2-A2      BuiltIn  Stereo       yes       yes      yes (2)  no     yes   yes      no (#927)
-//! mv-4        MV-4      MVS    NTSC  4      LSPC-A0       Header   Unspecified  yes       yes      yes (2)  no     yes   yes      no (#927)
-//! mv-4f       MV-4F     MVS    NTSC  4      LSPC2-A2      Header   Stereo       yes       yes      yes (2)  no     yes   yes      no (#927)
-//! mv-6        MV-6      MVS    NTSC  6      LSPC-A0       Header   Unspecified  yes       yes      yes (2)  no     yes   yes      no (#927)
-//! mv-6f       MV-6F     MVS    NTSC  6      LSPC2-A2      Header   Stereo       yes       yes      yes (2)  no     yes   yes      no (#927)
+//! mv-2b       MV-2B     MVS    NTSC  2      LSPC-A0       Header   Unspecified  yes       yes      yes (2)  no     yes   yes      yes
+//! mv-2f       MV-2F     MVS    NTSC  2      LSPC2-A2      BuiltIn  Stereo       yes       yes      yes (2)  no     yes   yes      yes
+//! mv-4        MV-4      MVS    NTSC  4      LSPC-A0       Header   Unspecified  yes       yes      yes (2)  no     yes   yes      yes
+//! mv-4f       MV-4F     MVS    NTSC  4      LSPC2-A2      Header   Stereo       yes       yes      yes (2)  no     yes   yes      yes
+//! mv-6        MV-6      MVS    NTSC  6      LSPC-A0       Header   Unspecified  yes       yes      yes (2)  no     yes   yes      yes
+//! mv-6f       MV-6F     MVS    NTSC  6      LSPC2-A2      Header   Stereo       yes       yes      yes (2)  no     yes   yes      yes
 //! ```
 //!
 //! # Behaviour and quirks
@@ -82,10 +83,11 @@
 //!    `MV-1FZ`, `MV-2F` and `MV-4F` under Generation 2, while `card.rs:18` and
 //!    `slots.rs:17` include `MV-6F` as a Generation 2 sibling; `slots.rs:22-25`
 //!    names `MV-6` rather than `MV-6F` for LED displays (`U-2440`). `MV-6F`
-//!    stays unavailable until multi-slot switching (#927) lands \[1]\[3]\[4].
+//!    became available with I-NG-SLOTS1 (#927), remaining unqualified pending
+//!    hardware/oracle confirmation \[1]\[3]\[4].
 //! 5. **Multi-slot boards.** `MV-2B`, `MV-2F`, `MV-4`, `MV-4F`, `MV-6` and
-//!    `MV-6F` encode their qualified `Fit`, card slot and sense bits here, and
-//!    stay unavailable at boot until I-NG-SLOTS1 (#927) adds slot switching \[4].
+//!    `MV-6F` encode their qualified `Fit`, card slot, LED/marquee flags and
+//!    sense bits here, enabled by I-NG-SLOTS1 (#927) \[4].
 //! 6. **Audio output class.** `top-opnb` §8.6 separates stereo AES/MVS
 //!    boards (the default MAME configuration) from mono `MV-1FZ` (and
 //!    dedicated mono game cabinets). Per-model `Stereo` labels here follow
@@ -242,8 +244,6 @@ const UNAVAIL_MV1T: Availability = Availability::Unavailable(
 const UNAVAIL_MV1ACH: Availability = Availability::Unavailable(
     "MV-1ACH card-slot and connector differences are not documented in S-NG-MVS (U-2440)",
 );
-const UNAVAIL_MULTISLOT: Availability =
-    Availability::Unavailable("multi-slot switching is not implemented yet (I-NG-SLOTS1, #927)");
 
 /// Packed boolean hardware features of a [`BoardVariant`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -308,17 +308,17 @@ pub enum BoardVariant {
     Mv1T = 10,
     /// Single-slot MV-1ACH (unavailable: missing from S-NG-MVS, U-2440).
     Mv1Ach = 11,
-    /// Two-slot MV-2B with LSPC-A0 (unavailable until I-NG-SLOTS1, #927).
+    /// Two-slot MV-2B with LSPC-A0 (I-NG-SLOTS1, #927).
     Mv2B = 12,
-    /// Two-slot MV-2F with LSPC2-A2 and built-in card slot (unavailable until #927).
+    /// Two-slot MV-2F with LSPC2-A2 and built-in card slot (I-NG-SLOTS1, #927).
     Mv2F = 13,
-    /// Four-slot MV-4 with LSPC-A0 (unavailable until #927).
+    /// Four-slot MV-4 with LSPC-A0 (I-NG-SLOTS1, #927).
     Mv4 = 14,
-    /// Four-slot MV-4F with LSPC2-A2 (unavailable until #927).
+    /// Four-slot MV-4F with LSPC2-A2 (I-NG-SLOTS1, #927).
     Mv4F = 15,
-    /// Six-slot MV-6 with LSPC-A0 (unavailable until #927).
+    /// Six-slot MV-6 with LSPC-A0 (I-NG-SLOTS1, #927).
     Mv6 = 16,
-    /// Six-slot MV-6F with LSPC2-A2 (unavailable until #927; see U-2440).
+    /// Six-slot MV-6F with LSPC2-A2 (I-NG-SLOTS1, #927; see U-2440).
     Mv6F = 17,
 }
 
@@ -608,7 +608,7 @@ const VARIANT_SPECS: [VariantSpec; 18] = [
         Fit::MVS_EDGE,
         2,
         MULTI_FLAGS,
-        UNAVAIL_MULTISLOT,
+        Availability::Available,
     ),
     row(
         "mv-2f",
@@ -622,7 +622,7 @@ const VARIANT_SPECS: [VariantSpec; 18] = [
         Fit::MVS_EDGE,
         2,
         MULTI_FLAGS,
-        UNAVAIL_MULTISLOT,
+        Availability::Available,
     ),
     row(
         "mv-4",
@@ -636,7 +636,7 @@ const VARIANT_SPECS: [VariantSpec; 18] = [
         Fit::MVS_EDGE,
         2,
         MULTI_FLAGS,
-        UNAVAIL_MULTISLOT,
+        Availability::Available,
     ),
     row(
         "mv-4f",
@@ -650,7 +650,7 @@ const VARIANT_SPECS: [VariantSpec; 18] = [
         Fit::MVS_EDGE,
         2,
         MULTI_FLAGS,
-        UNAVAIL_MULTISLOT,
+        Availability::Available,
     ),
     row(
         "mv-6",
@@ -664,7 +664,7 @@ const VARIANT_SPECS: [VariantSpec; 18] = [
         Fit::MVS_EDGE,
         2,
         MULTI_FLAGS,
-        UNAVAIL_MULTISLOT,
+        Availability::Available,
     ),
     row(
         "mv-6f",
@@ -678,7 +678,7 @@ const VARIANT_SPECS: [VariantSpec; 18] = [
         Fit::MVS_EDGE,
         2,
         MULTI_FLAGS,
-        UNAVAIL_MULTISLOT,
+        Availability::Available,
     ),
 ];
 
@@ -799,12 +799,12 @@ const _: () = {
     assert!(!BoardVariant::AesPal.is_available());
     assert!(!BoardVariant::Mv1T.is_available());
     assert!(!BoardVariant::Mv1Ach.is_available());
-    assert!(!BoardVariant::Mv2B.is_available());
-    assert!(!BoardVariant::Mv2F.is_available());
-    assert!(!BoardVariant::Mv4.is_available());
-    assert!(!BoardVariant::Mv4F.is_available());
-    assert!(!BoardVariant::Mv6.is_available());
-    assert!(!BoardVariant::Mv6F.is_available());
+    assert!(BoardVariant::Mv2B.is_available());
+    assert!(BoardVariant::Mv2F.is_available());
+    assert!(BoardVariant::Mv4.is_available());
+    assert!(BoardVariant::Mv4F.is_available());
+    assert!(BoardVariant::Mv6.is_available());
+    assert!(BoardVariant::Mv6F.is_available());
 };
 
 #[cfg(test)]
@@ -1039,7 +1039,8 @@ mod tests {
             BoardVariant::Mv6,
             BoardVariant::Mv6F,
         ] {
-            assert!(v.unavailable_reason().unwrap().contains("#927"), "{v}");
+            assert!(v.is_available(), "{v}");
+            assert_eq!(v.unavailable_reason(), None, "{v}");
         }
         assert_eq!(BoardVariant::Mv1.unavailable_reason(), None);
     }

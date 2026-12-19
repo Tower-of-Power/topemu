@@ -638,7 +638,7 @@ fn neogeo_chunk_layouts() {
     // I-NG-LINK1: the cartridge multi-play link window (NGCR v2).
     // TODO(M-NG cleanup pass): replace 0 with the computed layout::<CartLink>() digest.
     assert_eq!(layout::<top_core::neogeo::CartLink>(), 0);
-    // TODO(M-NG cleanup pass): pin layout digests for I-NG-PROT1 / I-NG-PVC1 / I-NG-SMA1 / I-NG-CARTRAM types:
+    // TODO(M-NG cleanup pass): pin layout digests for I-NG-PROT1 / I-NG-PVC1 / I-NG-SMA1 / I-NG-CARTRAM / I-NG-SLOTS1 / I-NG-PAD2 types:
     // layout::<top_core::neogeo::ProCt0>()
     // layout::<top_core::neogeo::Kof98Overlay>()
     // layout::<top_core::neogeo::MslugxSerial>()
@@ -646,6 +646,7 @@ fn neogeo_chunk_layouts() {
     // layout::<top_core::neogeo::SmaDevice>()
     // layout::<top_core::neogeo::ProtectionState>()
     // layout::<top_core::neogeo::VlinerIo>()
+    // layout::<top_core::neogeo::slots::SlotDisplays>()
     // layout::<top_core::neogeo::Peripherals>()
     // I-NG-OPNB2: the cartridge chip is OPNB v2 (it adds the ADPCM-B voice) and
     // the Neo Geo CD chunk is still v1 with its old layout digest.
@@ -668,9 +669,10 @@ fn neogeo_chunk_layouts() {
 }
 
 // TODO(M-NG cleanup pass): fill in the layout digests for ProCt0, Kof98Overlay,
-// MslugxSerial, PvcDevice, SmaDevice, ProtectionState, VlinerIo and Peripherals,
-// append NGCT v5 (`4e474354 5 <digest>`) and NGCR v5 (`4e474352 5 <digest>`) to
-// `schema.lock`, fill GATE #1161 goldens, and remove this `#[ignore]`.
+// MslugxSerial, PvcDevice, SmaDevice, ProtectionState, VlinerIo, SlotDisplays
+// and Peripherals, append NGCT v6 (`4e474354 6 <digest>`), NGMV v2
+// (`4e474d56 2 <digest>`) and NGCR v5 (`4e474352 5 <digest>`) to `schema.lock`,
+// fill GATE #1161 goldens, and remove this `#[ignore]`.
 #[test]
 #[ignore = "M-NG cleanup pass: refill goldens"]
 fn neogeo_cartridge_chunk_and_run_identity() {
@@ -681,7 +683,7 @@ fn neogeo_cartridge_chunk_and_run_identity() {
     for board in [Board::Mvs, Board::Aes] {
         let runs = KINDS.map(|kind| {
             let mut system = neogeo_fixture(board);
-            assert_eq!(system.behaviour_epoch(), 8);
+            assert_eq!(system.behaviour_epoch(), 9);
             let mut trace = Inspect::trace(Trace::default(), kind);
             let at = Time {
                 domain: board.domain(),

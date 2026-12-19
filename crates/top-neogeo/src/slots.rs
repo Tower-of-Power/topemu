@@ -4,8 +4,8 @@
 //! displays and the EL marquee.
 //!
 //! This is the slot part of the S-NG-MVS specification (issue #845, plan M-NG
-//! phase 1). It is a specification only: this module holds the header and
-//! cited constants, no behaviour. What a cartridge region is and how each
+//! phase 1), together with the display and slot-selector state model added by
+//! I-NG-SLOTS1 (#927). What a cartridge region is and how each
 //! one is addressed is S-NG-CART (`top-cart::neogeo`, quirk 9 there defers
 //! "what resets on a slot change" to this header). The slot-count sense bits
 //! and the empty-slot open bus are S-NG-SYS ([`super::board`], quirks 9 and
@@ -209,9 +209,214 @@ pub const NEXT_GAME_BUTTON: u8 = 0x02;
 /// Status B bit of the previous-game button on multi-slot boards (active low). MAME \[1].
 pub const PREVIOUS_GAME_BUTTON: u8 = 0x08;
 
+use top_state::pod_struct;
+
 const _: () = {
     assert!(BOARD_SLOT_COUNTS[BOARD_SLOT_COUNTS.len() - 1] == MAX_SLOTS);
     // Every slot index fits the three lamp bits.
     assert!(MAX_SLOTS as u16 <= (EL_LAMP_MASK as u16 + 1));
-    assert!(STROBE_EL_MARQUEE & STROBE_LED_1 & STROBE_LED_2 == 0);
+    assert!(STROBE_EL_MARQUEE & STROBE_LED_1 == 0);
+    assert!(STROBE_EL_MARQUEE & STROBE_LED_2 == 0);
+    assert!(STROBE_LED_1 & STROBE_LED_2 == 0);
 };
+
+/// Active slot, display data and strobe latches, two 2-digit LED displays and
+/// the EL marquee lamp state (S-NG-MVS slots quirks 1, 2, 8 and 9).
+///
+/// Outputs only: displays and marquee lamps never feed back into the machine.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct SlotDisplays {
+    active_slot: u8,
+    data_latch: u8,
+    strobe_latch: u8,
+    led1: u8,
+    led2: u8,
+    el_marquee: u8,
+}
+
+pod_struct!(SlotDisplays {
+    1 => active_slot: u8 => 0..6,
+    2 => data_latch: u8,
+    3 => strobe_latch: u8,
+    4 => led1: u8,
+    5 => led2: u8,
+    6 => el_marquee: u8 => 0..8,
+});
+
+impl SlotDisplays {
+    /// Power-on state: slot 0 active, latches and displays zero (quirk 9, U-2456).
+    #[must_use]
+    pub const fn power_on() -> Self {
+        Self {
+            active_slot: 0,
+            data_latch: 0,
+            strobe_latch: 0,
+            led1: 0,
+            led2: 0,
+            el_marquee: 0,
+        }
+    }
+
+    /// Currently active cartridge slot index (`0..slot_count`).
+    #[must_use]
+    pub const fn active_slot(self) -> u8 {
+        self.active_slot
+    }
+
+    /// Raw byte last written to `380041` (`DISPLAY_DATA_PORT`).
+    #[must_use]
+    pub const fn data_latch(self) -> u8 {
+        self.data_latch
+    }
+
+    /// Raw byte last written to `380031` (`DISPLAY_STROBE_PORT`).
+    #[must_use]
+    pub const fn strobe_latch(self) -> u8 {
+        self.strobe_latch
+    }
+
+    /// Complemented byte latched into LED display 1 (high nibble left, low right).
+    #[must_use]
+    pub const fn led1(self) -> u8 {
+        self.led1
+    }
+
+    /// Complemented byte latched into LED display 2 (high nibble left, low right).
+    #[must_use]
+    pub const fn led2(self) -> u8 {
+        self.led2
+    }
+
+    /// Complemented 3-bit EL marquee value (`0..=7`; `6` and `7` light no lamp).
+    #[must_use]
+    pub const fn el_marquee(self) -> u8 {
+        self.el_marquee
+    }
+
+    /// Currently lit marquee slot index, or `None` for values `6`, `7` or past `slot_count`.
+    #[must_use]
+    pub const fn marquee_lamp(self, slot_count: u8) -> Option<u8> {
+        if self.el_marquee < slot_count && self.el_marquee < MAX_SLOTS {
+            Some(self.el_marquee)
+        } else {
+            None
+        }
+    }
+
+    /// High and low digit nibbles of one 2-digit LED display byte (quirk 8, U-2456).
+    /// Values `0..=9` are decimal digits, `10..=14` are decoder-specific glyphs,
+    /// and `15` is blank.
+    #[must_use]
+    pub const fn led_nibbles(value: u8) -> [u8; 2] {
+        [value >> 4, value & 0x0f]
+    }
+
+    /// Handle a byte write to `380021` (`SLOT_SELECT_PORT`, quirks 1 and 2).
+    ///
+    /// Returns `true` only when `data < slot_count` and `data != active_slot`,
+    /// signalling that the composition must perform the slot-switch sequence
+    /// (resetting P/Z80 banks, Z80, YM2610 and link, and forcing Z80 M1 override).
+    pub fn select_slot(&mut self, slot_count: u8, data: u8) -> bool {
+        if data >= slot_count || data == self.active_slot || data >= MAX_SLOTS {
+            return false;
+        }
+        self.active_slot = data;
+        true
+    }
+
+    /// Handle a byte write to `380041` (`DISPLAY_DATA_PORT`, quirk 8).
+    pub fn write_data(&mut self, data: u8) {
+        self.data_latch = data;
+    }
+
+    /// Handle a byte write to `380031` (`DISPLAY_STROBE_PORT`, quirk 8).
+    ///
+    /// Only 1→0 transitions relative to the previous strobe write act.
+    /// Boards without LED displays or an EL marquee ignore those outputs.
+    pub fn write_strobe(&mut self, value: u8, has_leds: bool, has_marquee: bool) {
+        let falling = self.strobe_latch & !value;
+        self.strobe_latch = value;
+        if has_leds && (falling & STROBE_LED_1 != 0) {
+            self.led1 = !self.data_latch;
+        }
+        if has_leds && (falling & STROBE_LED_2 != 0) {
+            self.led2 = !self.data_latch;
+        }
+        if has_marquee && (falling & STROBE_EL_MARQUEE != 0) {
+            self.el_marquee = (!self.data_latch) & EL_LAMP_MASK;
+        }
+    }
+
+    /// Validate against the board's slot count and fitted outputs.
+    #[must_use]
+    pub const fn valid(self, slot_count: u8, has_leds: bool, has_marquee: bool) -> bool {
+        let count = if slot_count == 0 { 1 } else { slot_count };
+        self.active_slot < count
+            && self.active_slot < MAX_SLOTS
+            && self.el_marquee <= EL_LAMP_MASK
+            && (has_leds || (self.led1 == 0 && self.led2 == 0))
+            && (has_marquee || self.el_marquee == 0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slot_select_accepts_only_fitted_different_slots() {
+        let mut displays = SlotDisplays::power_on();
+        assert_eq!(displays.active_slot(), 0);
+        // Same slot changes nothing (quirk 2).
+        assert!(!displays.select_slot(4, 0));
+        assert_eq!(displays.active_slot(), 0);
+        // Valid slot switch (quirk 1).
+        assert!(displays.select_slot(4, 3));
+        assert_eq!(displays.active_slot(), 3);
+        // Out-of-range indices are ignored (quirk 1).
+        assert!(!displays.select_slot(4, 4));
+        assert!(!displays.select_slot(4, 255));
+        assert_eq!(displays.active_slot(), 3);
+        // Single-slot boards always stay on slot 0.
+        let mut single = SlotDisplays::power_on();
+        assert!(!single.select_slot(1, 0));
+        assert!(!single.select_slot(1, 1));
+        assert_eq!(single.active_slot(), 0);
+    }
+
+    #[test]
+    fn displays_and_marquee_latch_complemented_data_on_falling_strobe() {
+        let mut d = SlotDisplays::power_on();
+        d.write_data(!0x24);
+        // Rising edge (0 -> 1) does not latch.
+        d.write_strobe(STROBE_LED_1 | STROBE_LED_2 | STROBE_EL_MARQUEE, true, true);
+        assert_eq!((d.led1(), d.led2(), d.el_marquee()), (0, 0, 0));
+        // Falling edge of LED 1 latches !data_latch = 0x24.
+        d.write_strobe(STROBE_LED_2 | STROBE_EL_MARQUEE, true, true);
+        assert_eq!(d.led1(), 0x24);
+        assert_eq!(SlotDisplays::led_nibbles(d.led1()), [2, 4]);
+        assert_eq!(d.led2(), 0);
+        // Change data and drop LED 2 and EL marquee together.
+        d.write_data(!0x53);
+        d.write_strobe(0, true, true);
+        assert_eq!(d.led1(), 0x24);
+        assert_eq!(d.led2(), 0x53);
+        assert_eq!(d.el_marquee(), 3);
+        assert_eq!(d.marquee_lamp(4), Some(3));
+        // Values 6 and 7 light no lamp.
+        d.write_data(!0x06);
+        d.write_strobe(STROBE_EL_MARQUEE, true, true);
+        d.write_strobe(0, true, true);
+        assert_eq!(d.el_marquee(), 6);
+        assert_eq!(d.marquee_lamp(6), None);
+        // Boards without LEDs or marquee ignore those strobes.
+        let mut bare = SlotDisplays::power_on();
+        bare.write_data(!0x12);
+        bare.write_strobe(STROBE_LED_1 | STROBE_EL_MARQUEE, false, false);
+        bare.write_strobe(0, false, false);
+        assert_eq!((bare.led1(), bare.led2(), bare.el_marquee()), (0, 0, 0));
+        assert!(bare.valid(1, false, false));
+        assert!(d.valid(4, true, true));
+        assert!(!d.valid(3, true, true));
+    }
+}

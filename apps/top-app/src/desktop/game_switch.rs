@@ -121,6 +121,16 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.start_mdplus_pairing(staged)
     }
 
+    pub(super) fn open_neogeo_cabinet(
+        &mut self,
+        cabinet: &launch::neogeo::SavedCabinet,
+    ) -> io::Result<()> {
+        self.begin_launch();
+        self.load_trace = crate::load_trace::Trace::start();
+        let staged = launch::neogeo::stage_cabinet(&self.config.settings, &self.folders, cabinet);
+        self.finish_open(staged)
+    }
+
     pub(super) fn link_cartridges(
         &mut self,
         a: &launch::GgInsert,
