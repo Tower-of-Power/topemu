@@ -312,18 +312,53 @@ pub(super) fn definitions() -> Vec<OptionDef> {
 }
 
 /// Whether `content` should be dispatched to the Neo Geo AES/MVS loader.
+///
+/// `.zip` archives are only claimed when a readable path identifies against
+/// the built-in Neo Geo catalogue or inventory (so unrelated zipped content
+/// still falls through to `identify_family`). When `top_neogeo_system` is set
+/// to `neogeo`, `ngcd.rs` routes directly to `load_neogeo` regardless.
 pub(super) fn is_neogeo_content(content: &ngcd::Content<'_>) -> bool {
     let ext = content
         .extension
         .as_deref()
         .or_else(|| content.path.as_deref()?.extension()?.to_str())
         .unwrap_or_default();
-    if ext.eq_ignore_ascii_case("neo") || ext.eq_ignore_ascii_case("zip") {
+    if ext.eq_ignore_ascii_case("neo") {
         return true;
     }
-    matches!(
+    if matches!(
         file_kind(&content.bytes[..content.bytes.len().min(8)]),
         FileKind::Neo | FileKind::Prepared
+    ) {
+        return true;
+    }
+    if ext.eq_ignore_ascii_case("zip")
+        && let Some(path) = content.path.as_deref().filter(|p| p.is_file())
+    {
+        return is_neogeo_zip(path);
+    }
+    false
+}
+
+fn is_neogeo_zip(path: &Path) -> bool {
+    let Ok(cat) = recipe::builtin() else {
+        return false;
+    };
+    let Ok(store) = ZipStore::open(path) else {
+        return false;
+    };
+    let name = path
+        .file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy();
+    let collection = Collection::new(&name, &store);
+    let mut importer = Importer::new(cat);
+    if let Ok(inv) = inventory::builtin() {
+        importer = importer.with_inventory(inv);
+    }
+    !matches!(
+        importer.identify(None, &collection),
+        Err(ng_content::ImportError::NotIdentified)
     )
 }
 
@@ -1082,7 +1117,7 @@ mod tests {
     }
 
     #[test]
-    fn content_classifier_matches_neo_zip_and_prepared_magic() {
+    fn content_classifier_matches_neo_and_prepared_without_hijacking_unknown_zip() {
         let neo = ngcd::Content {
             path: None,
             extension: None,
@@ -1095,12 +1130,12 @@ mod tests {
             bytes: b"TOPNGPI\0",
         };
         assert!(is_neogeo_content(&prepared));
-        let zip = ngcd::Content {
+        let pathless_zip = ngcd::Content {
             path: None,
             extension: Some("ZIP".into()),
             bytes: &[],
         };
-        assert!(is_neogeo_content(&zip));
+        assert!(!is_neogeo_content(&pathless_zip));
         let md = ngcd::Content {
             path: None,
             extension: Some("md".into()),

@@ -30,6 +30,8 @@ disk_control = "false"
 is_experimental = "true"
 
 # Firmware / BIOS
+# firmware1..3 are marked optional because multiple BIOS filenames are valid
+# per board/region (SHA-1 matched), and sm1.sm1/sfix.sfix are MVS-only.
 firmware_count = 4
 firmware0_desc = "000-lo.lo (Neo Geo Y-zoom table, AES & MVS)"
 firmware0_path = "000-lo.lo"

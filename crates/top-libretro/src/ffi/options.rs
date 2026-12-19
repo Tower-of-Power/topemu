@@ -482,8 +482,11 @@ fn register_v2(
     }
     definitions
         .extend(super::ngcd::definitions(profile).map(|option| definition(&mut strings, &option)));
-    definitions
-        .extend(super::neogeo::definitions().map(|option| definition(&mut strings, &option)));
+    definitions.extend(
+        super::neogeo::definitions()
+            .into_iter()
+            .map(|option| definition(&mut strings, &option)),
+    );
     for mut option in PbcLaunch::options() {
         option.description = format!(
             "Applies when Cartridge system is set to {}.",
