@@ -52,6 +52,8 @@ pub enum WorkspaceCommand {
     /// Discard the captured YM2610 VGM write log.
     ClearYm2610VgmCapture,
     /// Update the live-class MVS hard DIP bits (free play and freeze; T-NEO-DBG6).
+    /// Intentionally not in `requires_pause` because live DIPs are timestamped host inputs;
+    /// verify session gating when wiring `NeoGeoSession` (#897).
     NeoSystemLiveDips(u8),
     /// Write the two debugger-only Debug DIP bytes via the session gate (T-NEO-DBG6).
     NeoSystemDebugDips([u8; 2]),

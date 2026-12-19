@@ -365,6 +365,7 @@ impl System<NeoGeo> {
             backup_view,
             card: sys.controls.card,
             card_view,
+            // Single-slot composition today; I-NG-SLOTS1 wires live slot switching.
             active_slot: 0,
             slot_count: 1,
             fix_source,
@@ -379,8 +380,8 @@ impl System<NeoGeo> {
     /// at cartridge header offset `$00010E` (S-NG-SYS, U-2412, T-NEO-DBG6).
     ///
     /// This is a guest-RAM mutation and **must** go through the `top-session`
-    /// debugger gate (ADR-0021). Returns the resolved 24-bit 68000 address on
-    /// success.
+    /// debugger gate (ADR-0021). Returns the validated 32-bit work-RAM pointer
+    /// (`$100000..=$1FFFFF`) on success.
     ///
     /// # Errors
     /// Returns [`DebugWriteMemoryError::Provisional`] if the machine is not at
