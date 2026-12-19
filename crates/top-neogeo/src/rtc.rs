@@ -526,10 +526,57 @@ impl Calendar {
     }
 
     /// `seconds` later, for the frontend's off-time advance of a retained cabinet.
-    /// Linear in `seconds`: a frontend with a very long off time should cap it.
+    ///
+    /// Matches repeated calls to [`Self::tick_second`] (quirk 3, including the
+    /// four-year leap rule and first-carry wrap for an out-of-range day), in
+    /// bounded time for arbitrarily large `seconds`.
     pub fn advance_seconds(&mut self, seconds: u64) {
-        for _ in 0..seconds {
-            self.tick_second();
+        let secs_of_day =
+            u64::from(self.second) + u64::from(self.minute) * 60 + u64::from(self.hour) * 3_600;
+        let extra_days = seconds / 86_400;
+        let rem_secs = secs_of_day + (seconds % 86_400);
+        let mut days = extra_days.saturating_add(rem_secs / 86_400);
+        let rem = rem_secs % 86_400;
+        self.second = small(rem % 60);
+        self.minute = small(rem / 60 % 60);
+        self.hour = small(rem / 3_600);
+        if days == 0 {
+            return;
+        }
+        self.weekday = small((u64::from(self.weekday) + days % 7) % 7);
+        // An invalid day past month_len wraps to 1 on the first day carry (quirk 15).
+        let len = u64::from(Self::month_len(self.month, self.year));
+        if u64::from(self.day) > len {
+            self.day = 1;
+            if self.month < 12 {
+                self.month += 1;
+            } else {
+                self.month = 1;
+                self.year = (self.year + 1) % 100;
+            }
+            days -= 1;
+            if days == 0 {
+                return;
+            }
+        }
+        // 100 years contain 25 leap years (year % 4 == 0) and 75 common years.
+        const DAYS_PER_CENTURY: u64 = 25 * 366 + 75 * 365;
+        days %= DAYS_PER_CENTURY;
+        while days > 0 {
+            let len = u64::from(Self::month_len(self.month, self.year));
+            let left = len - u64::from(self.day);
+            if days <= left {
+                self.day = small(u64::from(self.day) + days);
+                break;
+            }
+            days -= left + 1;
+            self.day = 1;
+            if self.month < 12 {
+                self.month += 1;
+            } else {
+                self.month = 1;
+                self.year = (self.year + 1) % 100;
+            }
         }
     }
 }
@@ -739,6 +786,167 @@ impl Upd4990a {
             interval: 0,
             one_hz: 0,
         }
+    }
+
+    /// Byte length of the durable battery snapshot produced by
+    /// [`Self::to_battery_bytes`] (plan D9, ADR-0021 "Durable storage").
+    pub const BATTERY_LEN: usize = 55;
+
+    /// The divider phase expressed as crystal ticks since the last second
+    /// boundary (`0..RTC_TICKS_PER_SECOND`), matching [`Self::start`].
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation)] // Result is reduced modulo RTC_TICKS_PER_SECOND (32,768).
+    pub const fn phase_ticks(&self) -> u32 {
+        if self.phase == 0 {
+            0
+        } else {
+            (((SECOND - self.phase) / GRID_UNITS_PER_RTC_TICK) % RTC_TICKS_PER_SECOND as u64) as u32
+        }
+    }
+
+    /// Advance the battery calendar by `seconds` of powered-off wall time
+    /// without touching registers, divider phase or a held/test counter
+    /// (ADR-0021 "Durable storage" rule 2, RTC quirk 3).
+    pub fn advance_off_seconds(&mut self, seconds: u64) {
+        if !self.held && !self.test {
+            self.calendar.advance_seconds(seconds);
+        }
+    }
+
+    /// Capture the full battery-backed chip state at grid tick `at` as a
+    /// canonical big-endian byte array (plan D9, RTC quirk 7).
+    ///
+    /// A copy is brought forward to `at` before encoding so the counter is
+    /// current; session-relative anchors (`synced`, `one_hz`, `pulse.anchor`)
+    /// are normalized on reload so the chip satisfies `valid_at(0)`.
+    #[must_use]
+    pub fn to_battery_bytes(&self, at: u64) -> [u8; Self::BATTERY_LEN] {
+        let mut chip = *self;
+        chip.advance(at);
+        let forced_remaining = match chip.pulse.kind {
+            PulseKind::Wave => chip.pulse.forced_until.saturating_sub(chip.synced),
+            PulseKind::Idle | PulseKind::Frozen => 0,
+        };
+        let mut out = [0u8; Self::BATTERY_LEN];
+        out[0] = chip.calendar.year;
+        out[1] = chip.calendar.month;
+        out[2] = chip.calendar.weekday;
+        out[3] = chip.calendar.day;
+        out[4] = chip.calendar.hour;
+        out[5] = chip.calendar.minute;
+        out[6] = chip.calendar.second;
+        out[7] = chip.command;
+        out[8..16].copy_from_slice(&chip.shift.to_be_bytes());
+        out[16] = chip.mode as u8;
+        out[17] = chip.pins;
+        out[18] = u8::from(chip.held);
+        out[19] = u8::from(chip.test);
+        out[20..28].copy_from_slice(&chip.phase.to_be_bytes());
+        out[28..36].copy_from_slice(&chip.test_phase.to_be_bytes());
+        out[36] = chip.pulse.kind as u8;
+        out[37..45].copy_from_slice(&chip.pulse.half.to_be_bytes());
+        out[45] = u8::from(chip.pulse.level);
+        out[46..54].copy_from_slice(&forced_remaining.to_be_bytes());
+        out[54] = chip.interval;
+        out
+    }
+
+    /// Decode and validate a durable battery snapshot into a tick-zero chip
+    /// state that satisfies `valid_at(0)` and `synced() == 0`.
+    ///
+    /// Returns `None` if any field is out of range or internally inconsistent.
+    #[must_use]
+    pub fn from_battery_bytes(bytes: &[u8; Self::BATTERY_LEN]) -> Option<Self> {
+        let u64_at = |start: usize| {
+            let mut raw = [0u8; 8];
+            raw.copy_from_slice(&bytes[start..start + 8]);
+            u64::from_be_bytes(raw)
+        };
+        let bool_at = |idx: usize| match bytes[idx] {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        };
+        let calendar = Calendar {
+            year: bytes[0],
+            month: bytes[1],
+            weekday: bytes[2],
+            day: bytes[3],
+            hour: bytes[4],
+            minute: bytes[5],
+            second: bytes[6],
+        };
+        if calendar.year >= 100
+            || !(1..=12).contains(&calendar.month)
+            || calendar.weekday >= 7
+            || !(1..=31).contains(&calendar.day)
+            || calendar.hour >= 24
+            || calendar.minute >= 60
+            || calendar.second >= 60
+        {
+            return None;
+        }
+        let command = bytes[7];
+        if command >= 16 {
+            return None;
+        }
+        let shift = u64_at(8);
+        if shift >= (1u64 << SHIFT_REGISTER_BITS) {
+            return None;
+        }
+        let mode = match bytes[16] {
+            0 => Mode::Hold,
+            1 => Mode::Shift,
+            2 => Mode::TimeSet,
+            3 => Mode::TimeRead,
+            _ => return None,
+        };
+        let pins = bytes[17];
+        if pins >= 8 {
+            return None;
+        }
+        let held = bool_at(18)?;
+        let test = bool_at(19)?;
+        let phase = u64_at(20);
+        let test_phase = u64_at(28);
+        let pulse_kind = match bytes[36] {
+            0 => PulseKind::Idle,
+            1 => PulseKind::Wave,
+            2 => PulseKind::Frozen,
+            _ => return None,
+        };
+        let pulse_half = u64_at(37);
+        let pulse_level = bool_at(45)?;
+        let forced_remaining = u64_at(46);
+        let interval = bytes[54];
+        if interval >= 5 {
+            return None;
+        }
+        if pulse_kind != PulseKind::Wave && forced_remaining != 0 {
+            return None;
+        }
+        let chip = Self {
+            calendar,
+            command,
+            shift,
+            mode,
+            pins,
+            held,
+            test,
+            phase,
+            test_phase,
+            synced: 0,
+            pulse: Pulse {
+                kind: pulse_kind,
+                half: pulse_half,
+                anchor: 0,
+                level: pulse_level,
+                forced_until: forced_remaining,
+            },
+            interval,
+            one_hz: 0,
+        };
+        chip.valid_at(0).then_some(chip)
     }
 
     /// Whether the state is consistent with a cut at grid tick `cut`.
@@ -971,6 +1179,126 @@ mod tests {
         let step = u64::from(RTC_TICKS_PER_64HZ_STEP) * GRID_UNITS_PER_RTC_TICK;
         assert_eq!(step, 24_000_000);
         assert_eq!(step / GRID_UNITS_PER_MCLK, 375_000);
+    }
+
+    #[test]
+    fn advance_seconds_matches_tick_second_across_boundaries_and_centuries() {
+        let cases = [
+            Calendar {
+                year: 0,
+                month: 2,
+                weekday: 2,
+                day: 28,
+                hour: 23,
+                minute: 59,
+                second: 50,
+            },
+            Calendar {
+                year: 1,
+                month: 2,
+                weekday: 3,
+                day: 28,
+                hour: 23,
+                minute: 59,
+                second: 50,
+            },
+            Calendar {
+                year: 99,
+                month: 12,
+                weekday: 5,
+                day: 31,
+                hour: 23,
+                minute: 59,
+                second: 50,
+            },
+            Calendar {
+                year: 0,
+                month: 2,
+                weekday: 0,
+                day: 31,
+                hour: 23,
+                minute: 59,
+                second: 55,
+            },
+        ];
+        for start in cases {
+            for delta in [0u64, 1, 10, 60, 3_600, 86_400, 86_400 * 3] {
+                let mut fast = start;
+                fast.advance_seconds(delta);
+                let mut slow = start;
+                for _ in 0..delta {
+                    slow.tick_second();
+                }
+                assert_eq!(fast, slow, "start={start:?} delta={delta}");
+            }
+        }
+        // Full 100-year cycle (25 leap + 75 common = 36,525 days): date repeats,
+        // weekday shifts by 36,525 % 7 == 6.
+        let mut century = Calendar::MIN;
+        century.advance_seconds((25 * 366 + 75 * 365) * 86_400);
+        assert_eq!(century.year, 0);
+        assert_eq!(century.month, 1);
+        assert_eq!(century.day, 1);
+        assert_eq!(century.weekday, 6);
+    }
+
+    #[test]
+    fn battery_snapshot_round_trips_and_validates_fields() {
+        let cal = Calendar {
+            year: 26,
+            month: 12,
+            weekday: 5,
+            day: 18,
+            hour: 23,
+            minute: 45,
+            second: 12,
+        };
+        let mut chip = Upd4990a::start(cal, 1_234);
+        assert_eq!(chip.phase_ticks(), 1_234);
+        // Select 4,096 Hz TP wave and advance two seconds.
+        let mut wire = Wire::new(chip, 0);
+        wire.command(CMD_TP_FREQUENCY_FIRST + 3);
+        wire.idle_until(2 * GRID_UNITS_PER_SECOND);
+        chip = wire.chip;
+
+        let raw = chip.to_battery_bytes(2 * GRID_UNITS_PER_SECOND);
+        let restored = Upd4990a::from_battery_bytes(&raw).expect("valid battery snapshot");
+        assert_eq!(restored.synced(), 0);
+        assert!(restored.valid_at(0));
+        assert_eq!(restored.calendar(), chip.calendar());
+        assert_eq!(restored.command(), chip.command());
+        assert_eq!(restored.mode(), chip.mode());
+        assert_eq!(restored.phase_ticks(), chip.phase_ticks());
+
+        // Reject invalid bytes across key fields.
+        for (idx, val) in [
+            (0usize, 100u8),
+            (1, 0),
+            (2, 7),
+            (3, 0),
+            (4, 24),
+            (5, 60),
+            (6, 60),
+            (7, 16),
+            (16, 4),
+            (17, 8),
+            (18, 2),
+            (19, 2),
+            (36, 3),
+            (45, 2),
+            (54, 5),
+        ] {
+            let mut bad = raw;
+            bad[idx] = val;
+            assert_eq!(Upd4990a::from_battery_bytes(&bad), None, "idx={idx}");
+        }
+
+        // advance_off_seconds respects held mode.
+        let mut held = restored;
+        held.held = true;
+        let before = held.calendar();
+        held.advance_off_seconds(3_600);
+        assert_eq!(held.calendar(), before);
     }
 
     /// A driver that plays the serial protocol the way the BIOS does: data,
