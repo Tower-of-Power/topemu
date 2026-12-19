@@ -16,7 +16,7 @@ Which RetroAchievements console id (32X or Sega CD) and which hashing method app
 1. **Console ID:** `RC_CONSOLE_SEGA_CD = 9` (`include/rc_consoles.h:24`). There is **no** separate 32X CD console ID anywhere in `rcheevos` `v12.5.0` (`1433173220a7eaede6a9ed7a18e94117be1821e0`).
 2. **Hashing method:** `rc_hash_sega_cd` (`src/rhash/hash.c:971–975`, `src/rhash/hash_disc.c:1191–1216`):
    - Opens track 1 and reads the first **512 bytes** of sector 0 (volume + ROM header).
-   - Verifies the first 16 bytes match `"SEGADISCSYSTEM  "` (or `"SEGA SEGASATURN "`).
+   - Verifies the first 16 bytes match `"SEGADISCSYSTEM  "` (or `"SEGA SEGASATURN "`, verbatim from `hash_disc.c:1211–1212` because `rc_hash_sega_cd` is shared with `RC_CONSOLE_SATURN` in `hash.c:971–976`).
    - Computes the MD5 hash of those 512 bytes.
    - Multi-disc `.m3u` playlists use `rc_hash_generate_from_playlist`.
    - It does **not** use `RC_CONSOLE_SEGA_32X` (`10`) whole-file MD5 hashing (`hash.c:831–835`).
