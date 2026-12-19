@@ -171,6 +171,19 @@ pub(super) fn run_qualify(args: impl Iterator<Item = OsString>) -> Result<(), St
         }
 
         for bios_sha1 in targets {
+            if opts.gate.is_none()
+                && CATALOG
+                    .iter()
+                    .find(|entry| entry.role == Role::Bios && entry.sha1 == bios_sha1)
+                    .is_some_and(|entry| !entry.accepted_by(row))
+            {
+                eprintln!(
+                    "SKIP  {} {} {bios_sha1} (not accepted by row)",
+                    gate.key(),
+                    row.name()
+                );
+                continue;
+            }
             let resolved = pool.resolve_by_bios_sha1(row, bios_sha1)?;
             let cart = if gate.needs_cartridge() {
                 loaded_cart.clone()

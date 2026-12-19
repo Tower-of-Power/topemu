@@ -83,11 +83,15 @@ private() {
         fi
         got_video=$(cut -f7 "$work/out")
         got_audio=$(cut -f8 "$work/out")
+        got_backup=$(cut -f9 "$work/out")
         if [ "$video_digest" != - ] && [ "$got_video" != "$video_digest" ]; then
             echo "DIFF  $gate $row $bios_sha1 video want=$video_digest got=$got_video"
             status=1
         elif [ "$audio_digest" != - ] && [ "$got_audio" != "$audio_digest" ]; then
             echo "DIFF  $gate $row $bios_sha1 audio want=$audio_digest got=$got_audio"
+            status=1
+        elif [ "$backup_sha256" != - ] && [ "$got_backup" != "$backup_sha256" ]; then
+            echo "DIFF  $gate $row $bios_sha1 backup want=$backup_sha256 got=$got_backup"
             status=1
         else
             echo "OK    $gate $row $bios_sha1"

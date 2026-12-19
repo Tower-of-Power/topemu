@@ -20,7 +20,7 @@
 //!
 //! No BIOS, ROM or cartridge bytes and no private paths belong in this file.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use top_content::firmware::neogeo::{CATALOG, Class, Role, Row};
 use top_content::neogeo::qualify::{
@@ -94,6 +94,7 @@ fn boot_matrix_covers_every_corpus0_bios_row() {
     }
     let rows = parse_matrix(&text).expect("valid neogeo-boot-matrix.tsv");
     let mut seen_bios = BTreeSet::new();
+    let mut seen_pairs: HashSet<(Gate, Row, &'static str)> = HashSet::new();
     for row in &rows {
         let entry = CATALOG
             .iter()
@@ -110,6 +111,13 @@ fn boot_matrix_covers_every_corpus0_bios_row() {
                     "{} is not accepted by {}",
                     entry.name,
                     board_row.name()
+                );
+                assert!(
+                    seen_pairs.insert((row.gate, board_row, entry.sha1)),
+                    "duplicate matrix row for {} {} {}",
+                    row.gate.key(),
+                    board_row.name(),
+                    entry.sha1
                 );
             }
             (None, _) => panic!("adopted entry {} has row '-'", entry.name),
@@ -139,7 +147,29 @@ fn boot_matrix_covers_every_corpus0_bios_row() {
             entry.name,
             entry.sha1
         );
+        for board_row in entry.rows() {
+            let expected_gates: &[Gate] = match board_row {
+                Row::Mvs | Row::MvsGame => &[
+                    Gate::MvsEmptyCrosshatch,
+                    Gate::MvsServiceMenu,
+                    Gate::MvsGameBoot,
+                ],
+                Row::Aes => &[Gate::AesEmpty, Gate::AesCartTitle],
+                Row::AesDev => &[Gate::AesEmpty],
+            };
+            for &gate in expected_gates {
+                assert!(
+                    seen_pairs.contains(&(gate, board_row, entry.sha1)),
+                    "missing matrix row for {} {} {} ({})",
+                    gate.key(),
+                    board_row.name(),
+                    entry.name,
+                    entry.sha1
+                );
+            }
+        }
     }
+    assert_eq!(rows.len(), 127, "expected all 127 CORPUS0 matrix rows");
 }
 
 #[test]
@@ -338,6 +368,20 @@ fn corpus0_firmware_rows_qualify_individually() {
                     entry.bios_sha1,
                     entry.audio_digest
                 ));
+            }
+            if entry.backup_sha256 != "-" {
+                let backup = report.backup_sha256.map_or_else(
+                    || "-".to_owned(),
+                    |d| top_content::neogeo::qualify::hex_lower(&d),
+                );
+                if entry.backup_sha256 != backup {
+                    failed.push(format!(
+                        "{} {} backup digest diff: want {} got {backup}",
+                        entry.gate.key(),
+                        entry.bios_sha1,
+                        entry.backup_sha256
+                    ));
+                }
             }
         }
     }

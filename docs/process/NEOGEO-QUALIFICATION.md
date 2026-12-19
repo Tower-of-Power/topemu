@@ -96,8 +96,10 @@ tools/neogeo-baseline.sh public
 
 Set `TOP_CORPUS_DIR` (and optionally `TOP_NEOGEO_CART` for an unprotected
 cartridge image, `.neo`, or set `.zip`, `TOP_NEOGEO_BIOS_ZIP` for split sets,
-and `TOP_NEOGEO_BIOS_SHA1` to isolate one row). Never commit local paths or
-media bytes.
+and `TOP_NEOGEO_BIOS_SHA1` to isolate one row). Note that `aes-dev`
+(`neodebug.rom`) is classed as `Development`, so `resolve_default` skips it;
+pass `--row aes-dev --bios-sha1 081c49aa8cc7dad5939833dc1b18338321ea0a07`
+explicitly when qualifying it. Never commit local paths or media bytes.
 
 ```sh
 TOP_CORPUS_DIR=/path/to/corpus \
