@@ -107,6 +107,38 @@ takes effect on the first colour clock at or after its tick, and the rig
 shares the board's closure and 48 kHz projection. The song time zero is the
 start of the first field, after the driver's two boot scanlines.
 
+### Neo Geo Pocket
+
+The Neo Geo Pocket uses the 12,288,000 Hz scheduler grid
+(`top_ngp::TICKS_PER_SECOND`) and one profile, `ngp-v1`. One driver field
+is 204,968 scheduler ticks, the largest multiple of one Z80 T-state (4
+ticks) inside the 204,970-tick reset raster. The six columns are Tone 1–3,
+Noise, DAC L and DAC R.
+
+Tone 1–3 and Noise drive the stereo T6W28 (`crates/top-psg/src/t6w28.rs`)
+with `psg` instruments and a 0–15 volume range (`attenuation = 15 − volume`).
+Effect `21xx` sets stereo routing per PSG column at row start (0 mute, 1
+right, 2 left, 3 both, default 3). Tone periods follow the T6W28 rule that
+a stable period `N` toggles every `N + 1` visits at 192 kHz, so
+`frequency = 96_000 / (N + 1)` clamped to `0..=1023`. Effect `20xy` on
+Noise sets rate `x` (0–3) and white noise `y` (0–1); rate 3 programs the
+dedicated right-port noise period (selection 4) independently of Tone 3.
+
+DAC L and DAC R drive the two 8-bit direct DAC holds (`$A3` left, `$A2`
+right) using `dac` instruments and unsigned 8-bit samples. Each field
+silences released DAC sides first, then interleaves active DAC sample
+bytes; any field whose writes exceed the 96-write budget fails compilation
+with a `PlainSlots` budget diagnostic. Board source selection (`$B8`) is
+exclusive: any active DAC column
+selects `$AA`, otherwise an active PSG column selects `$55`. Pitch effects
+`0`–`4` apply only on the four PSG columns; arrangement, timing and volume
+slide effects apply on all six columns.
+
+The rig is [`NgpRig`](../../../crates/top-sound-rig/src/ngp.rs), wrapping
+`top_psg::t6w28::T6w28` and `top_audio::ngp::NgpMixer` for the canonical
+48 kHz headphone stereo projection. Per-voice stems are not part of this
+cut.
+
 ## Desktop playback
 
 A playback generation has an immutable EventLog, a board clock and

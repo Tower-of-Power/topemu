@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
-# Spec — .topsong and .topinst v5
+# Spec — .topsong and .topinst v6
 
 - Authority [ADR-0018 D6](../../adr/0018-music-editor.md#d6--three-versions)
 
@@ -9,10 +9,10 @@ Both formats use UTF-8 TOML. Four root keys are required.
 
 | Key | Value |
 |---|---|
-| `version` | Integer 5, the file schema |
+| `version` | Integer 6, the file schema |
 | `engine` | Integer 1, the playback semantics in [engine.md](engine.md) |
-| `render_profile` | `"md-va3-ntsc-v1"` or `"md-va3-pal-v1"`, selecting YM2612, Sega VDP PSG, VA3, the named clock, power-on chip state and the reference 48 kHz projection, `"ngcd-v1"` for Neo Geo CD, or `"a2600-ntsc-v1"` or `"a2600-pal-v1"` for the Atari 2600 |
-| `target` | `"md"`, `"sms"`, `"gg"`, `"sg1000"`, `"sms-fm"`, `"sms-fm-rhythm"`, `"ngcd"` or `"a2600"` |
+| `render_profile` | `"md-va3-ntsc-v1"` or `"md-va3-pal-v1"`, selecting YM2612, Sega VDP PSG, VA3, the named clock, power-on chip state and the reference 48 kHz projection, `"ngcd-v1"` for Neo Geo CD, `"a2600-ntsc-v1"` or `"a2600-pal-v1"` for the Atari 2600, or `"ngp-v1"` for the Neo Geo Pocket |
+| `target` | `"md"`, `"sms"`, `"gg"`, `"sg1000"`, `"sms-fm"`, `"sms-fm-rhythm"`, `"ngcd"`, `"a2600"` or `"ngp"` |
 
 The 8-bit profiles share the native board audio feed and 48 kHz grid. Use
 `sms-ntsc-v1` or `sms-pal-v1` with `sms`, `gg-ntsc-v1` with `gg`,
@@ -30,6 +30,10 @@ and the `tia` instrument kind: `waveform` is AUDC (0–15), `volume` is AUDV
 `pitch` and `noise` lanes. The `noise` lane replaces AUDC on each tick,
 with values 0–15. The compiler maps a note to the AUDF of the waveform,
 so the pitch depends on the profile clock.
+The Neo Geo Pocket (`target = "ngp"`, `render_profile = "ngp-v1"`) models
+the stereo T6W28 PSG and the board's two 8-bit direct DACs on the
+12,288,000 Hz scheduler grid. It requires schema 6. Tone 1–3 and Noise use
+`psg` instruments; DAC L and DAC R use `dac` instruments.
 
 An ID is a string containing two uppercase hex digits (`00`–`FF`).
 IDs are scoped to their table. Table-like values below may use inline TOML
@@ -66,6 +70,7 @@ Both arrays use the target's channel order.
 | SMS-FM rhythm | PSG1–3, Noise, FM1–FM6, Bass Drum, Snare, Tom, Cymbal, Hi-Hat |
 | Neo Geo CD | FM1–FM4, SSG1–SSG3, ADPCM-A1–ADPCM-A6 |
 | Atari 2600 | AUD0, AUD1 |
+| Neo Geo Pocket | Tone 1, Tone 2, Tone 3, Noise, DAC L, DAC R |
 
 Each order reference must resolve in its channel table. Reusing an ID on
 that channel links the pattern. An order lasts as long as its longest
@@ -189,7 +194,9 @@ schema 3 Mega CD and 32X projects migrate unchanged, while an `ngcd`
 target under schema 3 is rejected. Schema 5 adds the Atari 2600 target
 (`"a2600"`), its two profiles and the `tia` instrument kind. An `a2600`
 target under an older schema is rejected, and older projects migrate
-unchanged. Newer schemas, engine versions and unknown profiles are rejected.
+unchanged. Schema 6 adds the Neo Geo Pocket target (`"ngp"`) and the
+`ngp-v1` profile; an `ngp` target under an older schema is rejected, and
+older projects migrate unchanged. Newer schemas, engine versions and unknown profiles are rejected.
 Saves use the current schema and keep the engine and profile unchanged.
 An engine upgrade is explicit.
 

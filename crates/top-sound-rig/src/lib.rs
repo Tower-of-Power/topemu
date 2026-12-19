@@ -16,6 +16,7 @@ extern crate alloc;
 pub mod a2600;
 pub mod expansion;
 pub mod ngcd;
+pub mod ngp;
 pub mod sms;
 
 use alloc::{boxed::Box, vec::Vec};
@@ -366,11 +367,18 @@ impl Chips {
 }
 
 /// Alternate board feeds with the same half-open replay API.
-pub enum BoardRig<M, S, N = EventLog<ngcd::NgcdWrite>, T = EventLog<a2600::TiaWrite>> {
+pub enum BoardRig<
+    M,
+    S,
+    N = EventLog<ngcd::NgcdWrite>,
+    T = EventLog<a2600::TiaWrite>,
+    P = EventLog<ngp::NgpWrite>,
+> {
     Md(Box<SoundRig<M>>),
     Sms(Box<sms::SmsRig<S>>),
     Ngcd(Box<ngcd::NgcdRig<N>>),
     A2600(Box<a2600::TiaRig<T>>),
+    Ngp(Box<ngp::NgpRig<P>>),
 }
 
 impl<
@@ -378,7 +386,8 @@ impl<
     S: Borrow<EventLog<sms::SmsWrite>>,
     N: Borrow<EventLog<ngcd::NgcdWrite>>,
     T: Borrow<EventLog<a2600::TiaWrite>>,
-> BoardRig<M, S, N, T>
+    P: Borrow<EventLog<ngp::NgpWrite>>,
+> BoardRig<M, S, N, T, P>
 {
     /// Replay a half-open source window on the current board.
     ///
@@ -390,6 +399,7 @@ impl<
             Self::Sms(rig) => rig.replay_window(ticks, emit),
             Self::Ngcd(rig) => rig.replay_window(ticks, emit),
             Self::A2600(rig) => rig.replay_window(ticks, emit),
+            Self::Ngp(rig) => rig.replay_window(ticks, emit),
         }
     }
 
@@ -403,6 +413,7 @@ impl<
             Self::Sms(rig) => rig.render_tail(ticks, emit),
             Self::Ngcd(rig) => rig.render_tail(ticks, emit),
             Self::A2600(rig) => rig.render_tail(ticks, emit),
+            Self::Ngp(rig) => rig.render_tail(ticks, emit),
         }
     }
 }

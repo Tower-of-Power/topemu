@@ -2,6 +2,7 @@
 //! Engine v1 row traversal, effects and scheduling.
 mod expansion;
 pub mod ngcd;
+pub mod ngp;
 pub mod sms;
 pub mod tia;
 mod voice;
