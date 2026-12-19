@@ -32,6 +32,62 @@ pub enum BiosMigrationChoice {
     NewCabinet,
 }
 
+/// One saved multi-slot MVS cabinet definition (up to 6 games, one backup-RAM image).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CabinetDefEntry {
+    pub id: [u8; 16],
+    pub name: String,
+    pub variant_key: String,
+    pub variant_name: String,
+    pub slot_count: u8,
+    pub filled_slots: u8,
+    pub generation: u64,
+}
+
+/// One Neo Geo game available to assign to a multi-slot cabinet slot.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LibraryGameChoice {
+    pub label: String,
+    pub path: String,
+}
+
+/// Draft state for the "Build a cabinet" panel inside [`ManagerWindow`].
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CabinetBuilderDraft {
+    pub name: String,
+    /// Board variant key (`"mv-2b"`, `"mv-2f"`, `"mv-4"`, `"mv-4f"`, `"mv-6"`, `"mv-6f"`).
+    pub variant_key: String,
+    /// Selected game path per slot (`0..6`); empty string means empty slot.
+    pub slots: [String; 6],
+}
+
+impl Default for CabinetBuilderDraft {
+    fn default() -> Self {
+        Self {
+            name: "My 4-slot cabinet".into(),
+            variant_key: "mv-4f".into(),
+            slots: core::array::from_fn(|_| String::new()),
+        }
+    }
+}
+
+/// Supported multi-slot board choices in the cabinet builder: `(key, label, slot_count)`.
+pub const MULTISLOT_BOARDS: [(&str, &str, u8); 6] = [
+    ("mv-2b", "MV-2B (2 slots)", 2),
+    ("mv-2f", "MV-2F (2 slots)", 2),
+    ("mv-4", "MV-4 (4 slots)", 4),
+    ("mv-4f", "MV-4F (4 slots)", 4),
+    ("mv-6", "MV-6 (6 slots)", 6),
+    ("mv-6f", "MV-6F (6 slots)", 6),
+];
+
+fn multislot_board_info(key: &str) -> (&'static str, &'static str, u8) {
+    MULTISLOT_BOARDS
+        .into_iter()
+        .find(|(k, _, _)| *k == key)
+        .unwrap_or(("mv-4f", "MV-4F (4 slots)", 4))
+}
+
 /// Immutable snapshot rendered by [`ManagerWindow`].
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ManagerModel {
@@ -46,6 +102,13 @@ pub struct ManagerModel {
     pub bios_change_notice: Option<String>,
     pub status_note: Option<String>,
     pub cards: Vec<CardEntry>,
+    pub active_slot: u8,
+    pub slot_count: u8,
+    pub led1: u8,
+    pub led2: u8,
+    pub marquee_lamp: Option<u8>,
+    pub saved_cabinets: Vec<CabinetDefEntry>,
+    pub library_games: Vec<LibraryGameChoice>,
 }
 
 /// User action emitted by [`ManagerWindow`].
@@ -58,12 +121,20 @@ pub enum ManagerAction {
     SetWriteProtect(bool),
     ExportCard,
     BiosMigration(BiosMigrationChoice),
+    Coin3,
+    Coin4,
+    NextGame,
+    PrevGame,
+    SaveAndLaunchCabinet(CabinetBuilderDraft),
+    LaunchCabinet([u8; 16]),
+    DeleteCabinet([u8; 16]),
 }
 
 /// Persistent open/close state for the memory-card & cabinet manager window.
 #[derive(Default)]
 pub struct ManagerWindow {
     open: bool,
+    builder: CabinetBuilderDraft,
 }
 
 impl ManagerWindow {
@@ -91,11 +162,13 @@ impl ManagerWindow {
             .id(Id::new("neogeo_manager_window"))
             .open(&mut keep_open)
             .collapsible(false)
-            .resizable(false)
-            .default_size(vec2(460., 380.))
+            .resizable(true)
+            .default_size(vec2(520., 540.))
             .anchor(Align2::CENTER_CENTER, vec2(0., 0.))
             .show(ctx, |ui| {
-                action = draw_contents(ui, model);
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    action = draw_contents(ui, model, &mut self.builder);
+                });
             });
         if !keep_open || action == Some(ManagerAction::Close) {
             self.open = false;
@@ -105,7 +178,11 @@ impl ManagerWindow {
     }
 }
 
-fn draw_contents(ui: &mut Ui, model: &ManagerModel) -> Option<ManagerAction> {
+fn draw_contents(
+    ui: &mut Ui,
+    model: &ManagerModel,
+    builder: &mut CabinetBuilderDraft,
+) -> Option<ManagerAction> {
     let mut action = None;
     ui.horizontal_wrapped(|ui| {
         ui.label(text::heading(&model.board_name));
@@ -237,6 +314,132 @@ fn draw_contents(ui: &mut Ui, model: &ManagerModel) -> Option<ManagerAction> {
                 }
             });
         }
+    }
+
+    if model.slot_count > 1 {
+        ui.add_space(space::MD);
+        ui.label(text::label("Multi-slot cabinet"));
+        ui.horizontal_wrapped(|ui| {
+            Chip::new(
+                format!("Slot {} / {}", model.active_slot + 1, model.slot_count),
+                Tone::Accent,
+            )
+            .small()
+            .show(ui);
+            ui.label(text::help(format!(
+                "LED 1: {:02X}   ·   LED 2: {:02X}",
+                model.led1, model.led2
+            )));
+            for idx in 0..model.slot_count {
+                let lit = model.marquee_lamp == Some(idx);
+                Chip::new(
+                    format!("M{}", idx + 1),
+                    if lit { Tone::Success } else { Tone::Neutral },
+                )
+                .small()
+                .show(ui);
+            }
+        });
+        ui.add_space(space::XS);
+        ui.horizontal_wrapped(|ui| {
+            if ui.add(Button::secondary("Prev game").small()).clicked() {
+                action = Some(ManagerAction::PrevGame);
+            }
+            if ui.add(Button::secondary("Next game").small()).clicked() {
+                action = Some(ManagerAction::NextGame);
+            }
+            if ui.add(Button::secondary("Coin 3").small()).clicked() {
+                action = Some(ManagerAction::Coin3);
+            }
+            if ui.add(Button::secondary("Coin 4").small()).clicked() {
+                action = Some(ManagerAction::Coin4);
+            }
+        });
+    }
+
+    ui.add_space(space::MD);
+    ui.label(text::label("Build a cabinet"));
+    ui.label(text::help(
+        "Group up to 6 Neo Geo games in one MVS cabinet with its own shared 64 KiB backup RAM.",
+    ));
+    ui.horizontal(|ui| {
+        ui.label("Name");
+        ui.add(egui::TextEdit::singleline(&mut builder.name).desired_width(180.));
+        let (_, selected_label, builder_slots) = multislot_board_info(&builder.variant_key);
+        egui::ComboBox::from_id_salt("neogeo_cabinet_board")
+            .selected_text(selected_label)
+            .show_ui(ui, |ui| {
+                for (key, label, _) in MULTISLOT_BOARDS {
+                    ui.selectable_value(&mut builder.variant_key, key.into(), label);
+                }
+            });
+        let _ = builder_slots;
+    });
+    let (_, _, builder_slots) = multislot_board_info(&builder.variant_key);
+    egui::Grid::new("neogeo_cabinet_slots_grid")
+        .num_columns(2)
+        .show(ui, |ui| {
+            for slot in 0..usize::from(builder_slots) {
+                ui.label(format!("Slot {}", slot + 1));
+                let current_label = if builder.slots[slot].is_empty() {
+                    "(Empty)"
+                } else {
+                    model
+                        .library_games
+                        .iter()
+                        .find(|g| g.path == builder.slots[slot])
+                        .map_or("(Selected file)", |g| g.label.as_str())
+                };
+                egui::ComboBox::from_id_salt(("neogeo_cabinet_slot", slot))
+                    .selected_text(current_label)
+                    .width(300.)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut builder.slots[slot], String::new(), "(Empty)");
+                        for game in &model.library_games {
+                            ui.selectable_value(
+                                &mut builder.slots[slot],
+                                game.path.clone(),
+                                &game.label,
+                            );
+                        }
+                    });
+                ui.end_row();
+            }
+        });
+    ui.add_space(space::XS);
+    if ui
+        .add(Button::secondary("Build & launch cabinet").small())
+        .clicked()
+    {
+        action = Some(ManagerAction::SaveAndLaunchCabinet(builder.clone()));
+    }
+
+    if !model.saved_cabinets.is_empty() {
+        ui.add_space(space::SM);
+        ui.label(text::label("Saved cabinets"));
+        egui::Grid::new("neogeo_saved_cabinets_grid")
+            .num_columns(5)
+            .striped(true)
+            .show(ui, |ui| {
+                for cab in &model.saved_cabinets {
+                    ui.label(&cab.name);
+                    ui.label(text::help(&cab.variant_name));
+                    ui.label(text::help(format!(
+                        "{}/{} games",
+                        cab.filled_slots, cab.slot_count
+                    )));
+                    ui.label(text::help(format!("gen {}", cab.generation)));
+                    ui.horizontal(|ui| {
+                        if ui.add(Button::secondary("Launch").small()).clicked() {
+                            action = Some(ManagerAction::LaunchCabinet(cab.id));
+                        }
+                        if ui.add(Button::secondary("Delete").small()).clicked() {
+                            action = Some(ManagerAction::DeleteCabinet(cab.id));
+                        }
+                    });
+                    ui.end_row();
+                }
+            });
     }
 
     ui.add_space(space::LG);

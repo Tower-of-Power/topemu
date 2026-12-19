@@ -1060,6 +1060,8 @@ impl RuntimeSession for top_session::NeoGeoSession {
     }
 
     fn neogeo_status(&self) -> Option<crate::NeoGeoStatus> {
+        let displays = self.slot_displays();
+        let slot_count = self.slot_count();
         Some(crate::NeoGeoStatus {
             is_mvs: self.board() == top_session::NeoGeoBoard::Mvs,
             has_card_slot: self.has_card_slot(),
@@ -1071,6 +1073,15 @@ impl RuntimeSession for top_session::NeoGeoSession {
                 .saves()
                 .and_then(top_session::NeoGeoSaves::active_card)
                 .map(|id| id.0),
+            active_cabinet_id: self
+                .saves()
+                .and_then(top_session::NeoGeoSaves::cabinet_id)
+                .map(|id| id.0),
+            active_slot: displays.active_slot(),
+            slot_count,
+            led1: displays.led1(),
+            led2: displays.led2(),
+            marquee_lamp: displays.marquee_lamp(slot_count),
         })
     }
 
@@ -1098,6 +1109,36 @@ impl RuntimeSession for top_session::NeoGeoSession {
                 self.submit_input(at, NeoGeoInput::Coins(0x02))
                     .map_err(CommandError::Input)?;
                 self.submit_input(release_at, NeoGeoInput::Coins(0x00))
+                    .map_err(CommandError::Input)?;
+                Ok(Reply::Done)
+            }
+            NeoGeoCabinetAction::Coin3 => {
+                self.submit_input(at, NeoGeoInput::Coins(0x04))
+                    .map_err(CommandError::Input)?;
+                self.submit_input(release_at, NeoGeoInput::Coins(0x00))
+                    .map_err(CommandError::Input)?;
+                Ok(Reply::Done)
+            }
+            NeoGeoCabinetAction::Coin4 => {
+                self.submit_input(at, NeoGeoInput::Coins(0x08))
+                    .map_err(CommandError::Input)?;
+                self.submit_input(release_at, NeoGeoInput::Coins(0x00))
+                    .map_err(CommandError::Input)?;
+                Ok(Reply::Done)
+            }
+            NeoGeoCabinetAction::NextGame => {
+                // S-NG-MVS slots: status B bit 1 (0x02) = next game button.
+                self.submit_input(at, NeoGeoInput::StartSelect(0x02))
+                    .map_err(CommandError::Input)?;
+                self.submit_input(release_at, NeoGeoInput::StartSelect(0x00))
+                    .map_err(CommandError::Input)?;
+                Ok(Reply::Done)
+            }
+            NeoGeoCabinetAction::PrevGame => {
+                // S-NG-MVS slots: status B bit 3 (0x08) = previous game button.
+                self.submit_input(at, NeoGeoInput::StartSelect(0x08))
+                    .map_err(CommandError::Input)?;
+                self.submit_input(release_at, NeoGeoInput::StartSelect(0x00))
                     .map_err(CommandError::Input)?;
                 Ok(Reply::Done)
             }

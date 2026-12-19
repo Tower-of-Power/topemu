@@ -720,6 +720,57 @@ impl NeoGeoSession {
         ))
     }
 
+    /// Boot an explicit [`top_core::neogeo::BoardVariant`] with up to 6
+    /// cartridge slots backed by a [`NeoGeoStart`] returned by
+    /// [`crate::neogeo_open_saves`] (I-NG-SLOTS1, #927).
+    ///
+    /// # Errors
+    /// Rejects unavailable variants, slot-count overflows, cabinet/card
+    /// mismatches, invalid firmware, or cartridge regions that exceed their bus.
+    pub fn boot_slots_with_saves(
+        variant: top_core::neogeo::BoardVariant,
+        firmware: Firmware,
+        cartridges: &[Option<Cartridge>],
+        start: NeoGeoStart,
+        cart_rams: &[top_core::neogeo::CartRamBoot],
+        settings: ResolvedNeoGeoSettings,
+    ) -> Result<Self, top_core::neogeo::BootError> {
+        let system = System::neogeo_boot_slots(
+            variant,
+            firmware,
+            cartridges,
+            &start.cabinet,
+            &start.card,
+            cart_rams,
+            NonZeroU64::MIN,
+        )?;
+        Ok(Self::build(
+            system,
+            Some(start.saves),
+            start.bios_change,
+            start.rtc_seed,
+            settings,
+        ))
+    }
+
+    /// Active cartridge slot index (`0..slot_count`).
+    #[must_use]
+    pub const fn active_slot(&self) -> u8 {
+        self.system.neogeo_active_slot()
+    }
+
+    /// Number of cartridge slots on this board (`1`, `2`, `4`, or `6`).
+    #[must_use]
+    pub const fn slot_count(&self) -> u8 {
+        self.system.neogeo_slot_count()
+    }
+
+    /// Current LED displays and EL marquee state (S-NG-MVS slots).
+    #[must_use]
+    pub const fn slot_displays(&self) -> top_core::neogeo::slots::SlotDisplays {
+        self.system.neogeo_slot_displays()
+    }
+
     /// Current active-low MVS hard DIP byte (or `0xFF` on AES).
     #[must_use]
     pub fn current_dips(&self) -> u8 {

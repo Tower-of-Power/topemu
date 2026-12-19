@@ -4687,6 +4687,13 @@ fn neogeo_manager_gallery() {
             write_protected: false,
             active: true,
         }],
+        active_slot: 0,
+        slot_count: 1,
+        led1: 0,
+        led2: 0,
+        marquee_lamp: None,
+        saved_cabinets: Vec::new(),
+        library_games: Vec::new(),
     };
     let mut gallery = gallery();
     let state = gallery.see().page([], |ui| {

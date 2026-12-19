@@ -128,7 +128,7 @@ use top_z80::{Silicon, Z80, Z80Config, Z80Inputs};
 const MAIN: u8 = 0;
 const SOUND: u8 = 1;
 const HOST_CAPACITY: usize = 32;
-/// Behaviour epoch 8 of the cartridge family (ADR-0021 "State identity"): epoch
+/// Behaviour epoch 9 of the cartridge family (ADR-0021 "State identity"): epoch
 /// 1 was the CORE1 board; epoch 2 added the MVS cabinet devices (I-NG-MVS1);
 /// epoch 3 added the 2 KiB JEIDA memory card on both boards (I-NG-CARD1);
 /// epoch 4 added the cartridge multi-play link window (I-NG-LINK1) and runtime
@@ -137,10 +137,13 @@ const HOST_CAPACITY: usize = 32;
 /// `NGCR` v3; epoch 6 added `NEO-SMA` runtime state (`SmaDevice`, I-NG-SMA1) in
 /// `NGCR` v4; epoch 7 added `BrezzaSoft` 8 KiB battery cartridge RAM (durable
 /// block `NCS0` key 2) and V-Liner input ports (I-NG-CARTRAM) in `NGCT` v4 and
-/// `NGCR` v5; epoch 8 adds the `$380001` controller-select mux and special
+/// `NGCR` v5; epoch 8 added the `$380001` controller-select mux and special
 /// peripherals (mahjong panel, Irritating Maze trackball, `kizuna4p` `NEO-FTC1B`
-/// splitter, Pop 'n Bounce dial; I-NG-PAD2 #931) in `NGCT` v5.
-const BEHAVIOUR_EPOCH: u32 = 8;
+/// splitter, Pop 'n Bounce dial; I-NG-PAD2 #931) in `NGCT` v5; epoch 9 adds
+/// multi-slot MVS cabinets, `SlotDisplays` (LEDs and EL marquee),
+/// `z80_m1_override` and per-slot `NCS0..NCS5` state (I-NG-SLOTS1 #927) in
+/// `NGCT` v6 and `NGMV` v2.
+const BEHAVIOUR_EPOCH: u32 = 9;
 /// NG tie revision 1 (ADR-0021 "What happens at one tick").
 const TIE_REVISION: u8 = 1;
 
@@ -157,23 +160,24 @@ static TABLE: ResourceTable =
 pub struct NeoGeo;
 
 /// The immutable configuration of one machine: the board, its firmware, the
-/// cartridge and the digests that identify them.
+/// ordered cartridge slots and the digests that identify them.
 pub struct NeoGeoConfig {
     board: Board,
     variant: Option<BoardVariant>,
     controller: ControllerKind,
     firmware: Firmware,
-    cartridge: Option<Cartridge>,
+    cartridges: [Option<Cartridge>; memory::MAX_SLOTS],
+    slot_count: u8,
     /// The cabinet wiring and boot inputs (inert on the AES).
     cabinet: CabinetConfig,
     /// The memory-card boot inputs (serves both AES and MVS).
     card: CardConfig,
-    /// The cartridge battery RAM boot inputs (inert unless `cart_ram != None`).
-    cart_ram: CartRamConfig,
+    /// Per-slot initial cartridge battery RAM SHA-256 boot seals (ADR-0021 D8).
+    cart_ram_digests: [[u8; 32]; memory::MAX_SLOTS],
     /// SHA-256 of BIOS, SM1, SFIX, L0 in role order; zero for an absent role.
     firmware_digest: [[u8; 32]; 4],
-    /// SHA-256 of P, S, M1, V-A, V-B, C in region order; zero for an absent region.
-    region_digest: [[u8; 32]; 6],
+    /// SHA-256 of P, S, M1, V-A, V-B, C per slot; zero for an absent region or slot.
+    region_digests: [[[u8; 32]; 6]; memory::MAX_SLOTS],
 }
 
 /// The boot inputs of a cabinet (plan D8): everything that must be sealed to
@@ -436,20 +440,53 @@ impl NeoGeoConfig {
         }
     }
 
+    /// Number of physical cartridge slots on this board (`1`, `2`, `4`, or `6`).
+    #[must_use]
+    pub const fn slot_count(&self) -> u8 {
+        self.slot_count
+    }
+
+    /// Whether this board fits the two 2-digit LED credit displays (`slots.rs`).
+    /// Unvarianted MVS boots default to MV-1 behaviour (LEDs fitted).
+    pub(super) const fn has_led_displays(&self) -> bool {
+        match self.variant {
+            Some(v) => v.spec().led_displays(),
+            None => matches!(self.board, Board::Mvs),
+        }
+    }
+
+    /// Whether this board fits the per-slot EL marquee lamps (`slots.rs`).
+    /// Unvarianted boots fit marquee lamps iff configured with more than one slot.
+    pub(super) const fn has_el_marquee(&self) -> bool {
+        match self.variant {
+            Some(v) => v.spec().el_marquee(),
+            None => self.slot_count > 1,
+        }
+    }
+
+    pub(super) fn cartridge_at(&self, slot: usize) -> Option<&Cartridge> {
+        self.cartridges.get(slot).and_then(Option::as_ref)
+    }
+
+    pub(super) fn active_cartridge(&self, active_slot: u8) -> Option<&Cartridge> {
+        self.cartridge_at(usize::from(active_slot))
+    }
+
     fn grid(&self) -> NeoGeoTimebase {
         self.board.grid()
     }
 
     /// Whether the board takes this host change: DIPs exist on the MVS only and a
     /// boot-class DIP bit never changes inside a session (plan D8). V-Liner
-    /// panel updates are accepted only on cartridges with V-Liner I/O. Special
+    /// panel updates are accepted when any fitted slot has V-Liner I/O. Special
     /// controller events are accepted only when that peripheral is fitted on MVS.
     fn accepts(&self, event: HostChange) -> bool {
         match event.source {
             InputSource::Dips => {
                 self.board == Board::Mvs && mvs::dips_follow_boot(self.cabinet.dips, event.data)
             }
-            InputSource::VlinerPanel => self.cart_ram_profile().has_vliner_io(),
+            InputSource::VlinerPanel => (0..usize::from(self.slot_count))
+                .any(|i| self.cart_ram_profile_at(i).has_vliner_io()),
             InputSource::Pad3 | InputSource::Pad4 | InputSource::ExtraStarts => {
                 self.board == Board::Mvs && self.controller == ControllerKind::Kizuna4p
             }
@@ -466,36 +503,32 @@ impl NeoGeoConfig {
         }
     }
 
-    pub(super) fn cart_ram_profile(&self) -> CartRamProfile {
-        self.cartridge
-            .as_ref()
+    pub(super) fn cart_ram_profile_at(&self, slot: usize) -> CartRamProfile {
+        self.cartridge_at(slot)
             .map_or(CartRamProfile::None, |c| c.cart_ram)
     }
 
-    fn p_len(&self) -> usize {
-        self.cartridge.as_ref().map_or(0, |c| c.p.len())
+    pub(super) fn p_len_at(&self, slot: usize) -> usize {
+        self.cartridge_at(slot).map_or(0, |c| c.p.len())
     }
 
-    pub(super) fn protection(&self) -> ProtectionKind {
-        self.cartridge
-            .as_ref()
+    pub(super) fn protection_at(&self, slot: usize) -> ProtectionKind {
+        self.cartridge_at(slot)
             .map_or(ProtectionKind::None, |c| c.protection)
     }
 
-    pub(super) fn mslugx_workram_hack_enabled(&self) -> bool {
-        self.cartridge
-            .as_ref()
+    pub(super) fn mslugx_workram_hack_enabled_at(&self, slot: usize) -> bool {
+        self.cartridge_at(slot)
             .is_none_or(|c| c.mslugx_workram_hack == MslugxWorkRamHack::Enabled)
     }
 
-    fn link_profile(&self) -> LinkProfile {
-        self.cartridge
-            .as_ref()
+    pub(super) fn link_profile_at(&self, slot: usize) -> LinkProfile {
+        self.cartridge_at(slot)
             .map_or(LinkProfile::None, |c| c.link)
     }
 
-    fn cart_link_active(&self) -> bool {
-        self.link_profile().is_linkable()
+    pub(super) fn cart_link_active_at(&self, slot: usize) -> bool {
+        self.link_profile_at(slot).is_linkable()
     }
 
     fn main_cpu(&self) -> Config {
@@ -867,14 +900,16 @@ impl NeoGeoMachine {
         self.audio_service(at, hooks);
 
         // A Z80 fetch already granted sees the ROM source from before this
-        // tick's 68000 effect (ADR-0021 Q5 row). Grants that start afterwards
-        // read the latch as the write left it.
-        let rom_source = self
-            .controls
-            .regs
-            .latch
-            .cartridge_source(board.has_system_pair());
+        // tick's 68000 effect (ADR-0021 Q5 and slot-switch rows). Grants that
+        // start afterwards read the latch and override as the write left them.
+        let rom_source = self.controls.z80_rom_from_cartridge(board);
+        let slot_before = self.controls.displays.active_slot();
         self.effect(exec, MAIN, at);
+        if self.controls.displays.active_slot() != slot_before {
+            // Slot switch reset the Z80, YM2610, link and cancelled any strobe.
+            exec.boundaries[2..4].fill(None);
+            exec.irq_at[1] = None;
+        }
         self.effect_with(exec, SOUND, at, rom_source);
 
         let level = self.controls.regs.irq.level();
@@ -903,8 +938,12 @@ impl NeoGeoMachine {
         {
             at + 1
         } else {
-            // The 68000 may have posted a shared strobe inside this window.
-            main_until.min(self.next_main())
+            // The 68000 may have posted a shared strobe (including `380021`) inside this window.
+            main_until.min(self.next_main()).min(
+                self.controls.records[0]
+                    .pending_effect()
+                    .unwrap_or(u64::MAX),
+            )
         };
         self.run_sound(exec, at, sound_inputs, sound_until);
     }
@@ -1033,7 +1072,8 @@ impl NeoGeoMachine {
     fn audio_service(&mut self, at: u64, hooks: impl Hooks) {
         let board = self.config.board;
         let empty = [];
-        let regions = self.config.cartridge.as_ref().map_or(
+        let active = self.controls.displays.active_slot();
+        let regions = self.config.active_cartridge(active).map_or(
             top_cart::neogeo::pcm_buses::PcmRegions { a: &empty, b: None },
             |c| c.pcm(),
         );
@@ -1063,7 +1103,13 @@ impl NeoGeoMachine {
                 InputSource::CardWriteProtect => {
                     self.controls.card.set_write_protected(event.data != 0);
                 }
-                InputSource::VlinerPanel => self.controls.vliner_io.set_panel(event.data),
+                InputSource::VlinerPanel => {
+                    for i in 0..usize::from(self.config.slot_count) {
+                        if self.config.cart_ram_profile_at(i).has_vliner_io() {
+                            self.controls.slots[i].vliner_io.set_panel(event.data);
+                        }
+                    }
+                }
                 InputSource::Pad3 => self.controls.peripherals.set_extra_pad(0, event.data),
                 InputSource::Pad4 => self.controls.peripherals.set_extra_pad(1, event.data),
                 InputSource::ExtraStarts => self.controls.peripherals.set_extra_starts(event.data),
@@ -1215,6 +1261,8 @@ pub enum BootError {
     VariantUnavailable(BoardVariant),
     /// The supplied cabinet wiring does not match the selected board variant.
     VariantMismatch,
+    /// More cartridges or cartridge-RAM boot inputs were supplied than the board has slots.
+    SlotCount,
     /// The requested controller peripheral does not fit this board or variant
     /// (S-NG-MVS quirks 16–19).
     Controller,
@@ -1238,6 +1286,7 @@ impl core::fmt::Display for BootError {
             Self::VariantMismatch => {
                 f.write_str("cabinet connector fit does not match selected board variant")
             }
+            Self::SlotCount => f.write_str("cartridge count exceeds board slot count"),
             Self::Controller => {
                 f.write_str("controller wiring does not fit selected board or variant")
             }
@@ -1387,15 +1436,76 @@ impl System<NeoGeo> {
         if !controller_fits(board, Some(variant), controller) {
             return Err(BootError::Controller);
         }
+        let mut cartridges: [Option<Cartridge>; memory::MAX_SLOTS] = core::array::from_fn(|_| None);
+        cartridges[0] = cartridge;
+        let cart_rams: [CartRamBoot; memory::MAX_SLOTS] =
+            core::array::from_fn(|_| CartRamBoot::default());
         Self::neogeo_boot_inner(
             Some(variant),
             board,
+            variant.spec().slots,
             controller,
             firmware,
-            cartridge,
+            cartridges,
             cabinet,
             card,
-            &CartRamBoot::default(),
+            &cart_rams,
+            instance,
+        )
+    }
+
+    /// Boot an explicit [`BoardVariant`] with up to 6 cartridge slots
+    /// (I-NG-SLOTS1, #927). Empty slots are `None`. `cart_rams[i]` holds the
+    /// optional battery-RAM boot image for slot `i`.
+    ///
+    /// # Errors
+    /// Returns [`BootError::VariantUnavailable`] for unavailable rows,
+    /// [`BootError::VariantMismatch`] if the cabinet wiring disagrees with the
+    /// variant, [`BootError::SlotCount`] if more cartridges or RAM images are
+    /// supplied than the board has slots, or [`BootError::Card`] if a card is
+    /// supplied for a board without a card slot.
+    pub fn neogeo_boot_slots(
+        variant: BoardVariant,
+        firmware: Firmware,
+        cartridges: &[Option<Cartridge>],
+        cabinet: &CabinetBoot,
+        card: &CardBoot,
+        cart_rams: &[CartRamBoot],
+        instance: NonZeroU64,
+    ) -> Result<Self, BootError> {
+        if !variant.is_available() {
+            return Err(BootError::VariantUnavailable(variant));
+        }
+        let slot_count = variant.spec().slots;
+        if cartridges.len() > usize::from(slot_count) || cart_rams.len() > usize::from(slot_count) {
+            return Err(BootError::SlotCount);
+        }
+        let board = variant.board();
+        if board == Board::Mvs && cabinet.fit != variant.fit() {
+            return Err(BootError::VariantMismatch);
+        }
+        if !variant.has_card_slot() && (card.inserted || card.image.is_some()) {
+            return Err(BootError::Card);
+        }
+        let mut slots: [Option<Cartridge>; memory::MAX_SLOTS] = core::array::from_fn(|_| None);
+        for (dst, src) in slots.iter_mut().zip(cartridges.iter()) {
+            *dst = src.clone();
+        }
+        let mut rams: [CartRamBoot; memory::MAX_SLOTS] =
+            core::array::from_fn(|_| CartRamBoot::default());
+        for (dst, src) in rams.iter_mut().zip(cart_rams.iter()) {
+            *dst = src.clone();
+        }
+        Self::neogeo_boot_inner(
+            Some(variant),
+            board,
+            slot_count,
+            ControllerKind::Standard,
+            firmware,
+            slots,
+            cabinet,
+            card,
+            &rams,
             instance,
         )
     }
@@ -1416,15 +1526,21 @@ impl System<NeoGeo> {
         cart_ram: &CartRamBoot,
         instance: NonZeroU64,
     ) -> Result<Self, BootError> {
+        let mut cartridges: [Option<Cartridge>; memory::MAX_SLOTS] = core::array::from_fn(|_| None);
+        cartridges[0] = cartridge;
+        let mut cart_rams: [CartRamBoot; memory::MAX_SLOTS] =
+            core::array::from_fn(|_| CartRamBoot::default());
+        cart_rams[0] = cart_ram.clone();
         Self::neogeo_boot_inner(
             None,
             board,
+            1,
             ControllerKind::Standard,
             firmware,
-            cartridge,
+            cartridges,
             cabinet,
             card,
-            cart_ram,
+            &cart_rams,
             instance,
         )
     }
@@ -1449,37 +1565,40 @@ impl System<NeoGeo> {
         if !controller_fits(board, None, controller) {
             return Err(BootError::Controller);
         }
+        let mut cartridges: [Option<Cartridge>; memory::MAX_SLOTS] = core::array::from_fn(|_| None);
+        cartridges[0] = cartridge;
+        let cart_rams: [CartRamBoot; memory::MAX_SLOTS] =
+            core::array::from_fn(|_| CartRamBoot::default());
         Self::neogeo_boot_inner(
-            None,
-            board,
-            controller,
-            firmware,
-            cartridge,
-            cabinet,
-            card,
-            &CartRamBoot::default(),
-            instance,
+            None, board, 1, controller, firmware, cartridges, cabinet, card, &cart_rams, instance,
         )
     }
 
-    #[allow(clippy::too_many_arguments)] // Combines variant, controller and cart-RAM boot inputs.
+    #[allow(clippy::too_many_arguments)] // Combines variant, multi-slot, controller and cart-RAM boot inputs.
     fn neogeo_boot_inner(
         variant: Option<BoardVariant>,
         board: Board,
+        slot_count: u8,
         controller: ControllerKind,
         firmware: Firmware,
-        cartridge: Option<Cartridge>,
+        cartridges: [Option<Cartridge>; memory::MAX_SLOTS],
         cabinet: &CabinetBoot,
         card: &CardBoot,
-        cart_ram: &CartRamBoot,
+        cart_rams: &[CartRamBoot; memory::MAX_SLOTS],
         instance: NonZeroU64,
     ) -> Result<Self, BootError> {
         let cabinet_config = CabinetConfig::resolve(board, cabinet)?;
         let card_config = CardConfig::resolve(card)?;
-        let cart_ram_profile = cartridge
-            .as_ref()
-            .map_or(CartRamProfile::None, |c| c.cart_ram);
-        let cart_ram_config = CartRamConfig::resolve(cart_ram_profile, cart_ram)?;
+        let cart_ram_profiles: [CartRamProfile; memory::MAX_SLOTS] = core::array::from_fn(|i| {
+            cartridges[i]
+                .as_ref()
+                .map_or(CartRamProfile::None, |c| c.cart_ram)
+        });
+        let mut cart_ram_digests = [[0u8; 32]; memory::MAX_SLOTS];
+        for i in 0..memory::MAX_SLOTS {
+            cart_ram_digests[i] =
+                CartRamConfig::resolve(cart_ram_profiles[i], &cart_rams[i])?.image_digest;
+        }
         let grid = board.grid();
         let firmware_digest = [
             Some(firmware.bios()),
@@ -1488,43 +1607,43 @@ impl System<NeoGeo> {
             Some(firmware.l0()),
         ]
         .map(|role| role.map_or([0; 32], digest));
-        let region_digest = cartridge.as_ref().map_or([[0; 32]; 6], |c| {
-            [
-                Some(&*c.p),
-                Some(&*c.s),
-                Some(&*c.m1),
-                Some(&*c.va),
-                c.vb.as_deref(),
-                Some(&*c.c),
-            ]
-            .map(|region| region.map_or([0; 32], digest))
+        let region_digests: [[[u8; 32]; 6]; memory::MAX_SLOTS] = core::array::from_fn(|i| {
+            cartridges[i].as_ref().map_or([[0; 32]; 6], |c| {
+                [
+                    Some(&*c.p),
+                    Some(&*c.s),
+                    Some(&*c.m1),
+                    Some(&*c.va),
+                    c.vb.as_deref(),
+                    Some(&*c.c),
+                ]
+                .map(|region| region.map_or([0; 32], digest))
+            })
         });
+        let slot0 = cartridges[0].as_ref();
         let mut fingerprint = Sha256::new();
         fingerprint.update(b"NeoGeo cartridge board v1, tie policy 1");
         fingerprint.update([board as u8, TIE_REVISION]);
         fingerprint.update(top_opnb::CartOpnb::VERSION.to_le_bytes());
         fingerprint.update(top_audio::NeoGeoMixer::VERSION.to_le_bytes());
-        fingerprint.update(u8::from(cartridge.is_some()).to_le_bytes());
+        fingerprint.update(u8::from(slot0.is_some()).to_le_bytes());
         fingerprint.update(cabinet_config.identity());
-        for digest in firmware_digest.iter().chain(&region_digest) {
+        for digest in firmware_digest.iter().chain(&region_digests[0]) {
             fingerprint.update(digest);
         }
         // The recipe's fix bank type changes what the LSPC draws. A plain map
         // adds nothing, so every identity written before the type existed holds.
-        if let Some(c) = cartridge.as_ref().filter(|c| c.fix_bank != FixBank::None) {
+        if let Some(c) = slot0.filter(|c| c.fix_bank != FixBank::None) {
             fingerprint.update([b'F', c.fix_bank as u8]);
         }
         // The cartridge link profile changes whether `$200000`/`$200001` answers
         // as the multi-play link window. Plain cartridges add nothing.
-        if let Some(c) = cartridge.as_ref().filter(|c| c.link != LinkProfile::None) {
+        if let Some(c) = slot0.filter(|c| c.link != LinkProfile::None) {
             fingerprint.update([b'L', c.link as u8]);
         }
         // The recipe's runtime protection device (and HACK-0028 policy for
         // Metal Slug X) changes bus behaviour and state validation.
-        if let Some(c) = cartridge
-            .as_ref()
-            .filter(|c| c.protection != ProtectionKind::None)
-        {
+        if let Some(c) = slot0.filter(|c| c.protection != ProtectionKind::None) {
             fingerprint.update([b'P', c.protection as u8]);
             if c.protection == ProtectionKind::MslugxSerial {
                 fingerprint.update([b'H', c.mslugx_workram_hack as u8]);
@@ -1532,10 +1651,7 @@ impl System<NeoGeo> {
         }
         // Cartridge battery RAM size and V-Liner I/O profile enter identity;
         // initial RAM bytes are a boot input, never identity (ADR-0021 D8).
-        if let Some(c) = cartridge
-            .as_ref()
-            .filter(|c| c.cart_ram != CartRamProfile::None)
-        {
+        if let Some(c) = slot0.filter(|c| c.cart_ram != CartRamProfile::None) {
             fingerprint.update([b'R', c.cart_ram as u8]);
             fingerprint.update(
                 u32::try_from(c.cart_ram.ram_bytes())
@@ -1548,6 +1664,33 @@ impl System<NeoGeo> {
         if let Some(variant) = variant {
             fingerprint.update([b'V', variant as u8]);
         }
+        // Multi-slot manifests seal slot count and slots 1..slot_count so distinct
+        // cabinets cannot cross-load (ADR-0021 D8). Single-slot boots add nothing.
+        if slot_count > 1 {
+            fingerprint.update([b'M', slot_count]);
+            for i in 1..usize::from(slot_count) {
+                fingerprint.update([u8::from(cartridges[i].is_some())]);
+                for digest in &region_digests[i] {
+                    fingerprint.update(digest);
+                }
+                if let Some(c) = cartridges[i].as_ref() {
+                    fingerprint.update([
+                        c.fix_bank as u8,
+                        c.link as u8,
+                        c.protection as u8,
+                        c.mslugx_workram_hack as u8,
+                        c.cart_ram as u8,
+                    ]);
+                    if c.cart_ram != CartRamProfile::None {
+                        fingerprint.update(
+                            u32::try_from(c.cart_ram.ram_bytes())
+                                .unwrap_or(u32::MAX)
+                                .to_le_bytes(),
+                        );
+                    }
+                }
+            }
+        }
         // Special controller wiring enters identity (ADR-0021 D8). Plain
         // standard joysticks add nothing, preserving earlier identities.
         if controller != ControllerKind::Standard {
@@ -1558,27 +1701,32 @@ impl System<NeoGeo> {
             out.copy_from_slice(&fingerprint.finalize()[..16]);
             out
         };
+        let has_pvc: [bool; memory::MAX_SLOTS] = core::array::from_fn(|i| {
+            cartridges[i]
+                .as_ref()
+                .is_some_and(|c| c.protection == ProtectionKind::Pvc)
+        });
+        let cart_ram_images: [Option<&[u8]>; memory::MAX_SLOTS] =
+            core::array::from_fn(|i| cart_rams[i].image.as_deref());
         let config = NeoGeoConfig {
             board,
             variant,
             controller,
             firmware,
-            cartridge,
+            cartridges,
+            slot_count,
             cabinet: cabinet_config,
             card: card_config,
-            cart_ram: cart_ram_config,
+            cart_ram_digests,
             firmware_digest,
-            region_digest,
+            region_digests,
         };
-        let has_pvc = cartridge
-            .as_ref()
-            .is_some_and(|c| c.protection == ProtectionKind::Pvc);
         let mut memory = Memory::new(
             board,
-            cart_ram_profile,
+            cart_ram_profiles,
             cabinet.backup.as_deref(),
             card.image.as_deref(),
-            cart_ram.image.as_deref(),
+            cart_ram_images,
             has_pvc,
         );
         memory.video.enable_video(true);
@@ -1688,14 +1836,40 @@ impl System<NeoGeo> {
         (self.neogeo_board() == Board::Mvs).then_some(self.machine.sys.controls.rtc)
     }
 
-    /// The cartridge multi-play link window when the cartridge profile carries one.
+    /// Currently active cartridge slot index (`0..slot_count`).
+    #[must_use]
+    pub const fn neogeo_active_slot(&self) -> u8 {
+        self.machine.sys.controls.displays.active_slot()
+    }
+
+    /// Number of cartridge slots fitted on this board (`1`, `2`, `4`, or `6`).
+    #[must_use]
+    pub const fn neogeo_slot_count(&self) -> u8 {
+        self.machine.sys.config.slot_count
+    }
+
+    /// Current active slot, LED credit displays and EL marquee state (S-NG-MVS slots).
+    #[must_use]
+    pub const fn neogeo_slot_displays(&self) -> slots::SlotDisplays {
+        self.machine.sys.controls.displays
+    }
+
+    /// Whether the Z80's low 32 KiB is currently forced to the active slot's M1
+    /// between a `380021` slot switch and the next Q5 write (S-NG-MVS quirk 4).
+    #[must_use]
+    pub const fn neogeo_z80_m1_override(&self) -> bool {
+        self.machine.sys.controls.z80_m1_override
+    }
+
+    /// The cartridge multi-play link window of the active slot, when linkable.
     #[must_use]
     pub fn neogeo_cart_link(&self) -> Option<CartLink> {
+        let active = self.machine.sys.controls.active_slot();
         self.machine
             .sys
             .config
-            .cart_link_active()
-            .then_some(self.machine.sys.controls.cart_link)
+            .cart_link_active_at(active)
+            .then_some(self.machine.sys.controls.slots[active].cart_link)
     }
 
     /// The current 64 KiB backup RAM (MVS only). The frontend persists it
@@ -1744,54 +1918,78 @@ impl System<NeoGeo> {
         self.machine.sys.config.firmware_digest
     }
 
-    /// The SHA-256 digests of P, S, M1, V-A, V-B and C in region order (zero
-    /// for an absent region), used to derive cartridge battery RAM keys
+    /// The SHA-256 digests of P, S, M1, V-A, V-B and C in region order for slot
+    /// 0 (zero for an absent region), used to derive cartridge battery RAM keys
     /// (ADR-0021 "Durable storage").
     #[must_use]
     pub const fn neogeo_region_digests(&self) -> [[u8; 32]; 6] {
-        self.machine.sys.config.region_digest
+        self.machine.sys.config.region_digests[0]
     }
 
-    /// The fitted cartridge's battery RAM and V-Liner I/O profile.
+    /// The SHA-256 digests of P, S, M1, V-A, V-B and C for `slot`.
+    #[must_use]
+    pub fn neogeo_region_digests_at(&self, slot: usize) -> Option<[[u8; 32]; 6]> {
+        self.machine.sys.config.region_digests.get(slot).copied()
+    }
+
+    /// The active slot's battery RAM and V-Liner I/O profile.
     #[must_use]
     pub fn neogeo_cart_ram_profile(&self) -> CartRamProfile {
-        self.machine.sys.config.cart_ram_profile()
+        let active = self.machine.sys.controls.active_slot();
+        self.machine.sys.config.cart_ram_profile_at(active)
     }
 
-    /// The sealed boot inputs of cartridge battery RAM, when present.
+    /// Slot `slot`'s battery RAM and V-Liner I/O profile.
+    #[must_use]
+    pub fn neogeo_cart_ram_profile_at(&self, slot: usize) -> CartRamProfile {
+        self.machine.sys.config.cart_ram_profile_at(slot)
+    }
+
+    /// The sealed boot inputs of the active slot's cartridge battery RAM, when present.
     #[must_use]
     pub fn neogeo_cart_ram_seal(&self) -> Option<CartRamSeal> {
+        let active = self.machine.sys.controls.active_slot();
         self.machine
             .sys
             .config
-            .cart_ram_profile()
+            .cart_ram_profile_at(active)
             .has_ram()
             .then_some(CartRamSeal {
-                image_sha256: self.machine.sys.config.cart_ram.image_digest,
+                image_sha256: self.machine.sys.config.cart_ram_digests[active],
             })
     }
 
-    /// The current 8 KiB battery-backed cartridge RAM (`BrezzaSoft`, R6).
-    /// The frontend persists it through `top-session::neogeo_persist`.
+    /// The current 8 KiB battery-backed cartridge RAM of the active slot
+    /// (`BrezzaSoft`, R6). The frontend persists it through
+    /// `top-session::neogeo_persist`.
     #[must_use]
     pub fn neogeo_cart_ram(&self) -> Option<&[u8]> {
+        let active = self.machine.sys.controls.active_slot();
+        self.neogeo_cart_ram_at(active)
+    }
+
+    /// The current 8 KiB battery-backed cartridge RAM of `slot`.
+    #[must_use]
+    pub fn neogeo_cart_ram_at(&self, slot: usize) -> Option<&[u8]> {
         self.machine
             .sys
             .memory
             .cart_ram
-            .as_ref()
+            .get(slot)
+            .and_then(Option::as_ref)
             .map(top_state::MemBlock::bytes)
     }
 
-    /// The current V-Liner input port state when the cartridge profile carries it.
+    /// The current V-Liner input port state of the active slot, when fitted.
     #[must_use]
     pub fn neogeo_vliner_io(&self) -> Option<VlinerIo> {
+        let active = self.machine.sys.controls.active_slot();
         self.machine
             .sys
             .config
-            .cart_ram_profile()
+            .cart_ram_profile_at(active)
             .has_vliner_io()
-            .then_some(self.machine.sys.controls.vliner_io)
+            .then_some(self.machine.sys.controls.slots[active].vliner_io)
     }
 
     /// Replace the live 2 KiB memory-card image and its physical write-protect

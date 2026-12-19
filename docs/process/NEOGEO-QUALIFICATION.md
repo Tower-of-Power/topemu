@@ -108,12 +108,12 @@ stays populated). Unavailable rows are marked
 | `mv-1c` | MV-1C | mvs | NTSC | 1 | NEO-GRZ | None | unspecified | JAMMA (no lockouts) | available (unqualified; U-2410) | `sp-45.sp1` |
 | `mv-1t` | MV-1T | mvs | NTSC | 1 | unspecified | Unspecified | unspecified | unspecified (U-2440) | unavailable (U-2440) | `sp-s2.sp1` |
 | `mv-1ach` | MV-1ACH | mvs | NTSC | 1 | NEO-MGA+NEO-GRC | Unspecified | unspecified | JAMMA (no lockouts) | unavailable (U-2440) | `sp-s2.sp1` |
-| `mv-2b` | MV-2B | mvs | NTSC | 2 | LSPC-A0+PRO-B0+PRO-C0 | Header | unspecified | MVS edge | unavailable (multi-slot #927) | `sp-u2.sp1` |
-| `mv-2f` | MV-2F | mvs | NTSC | 2 | LSPC2-A2+NEO-B1 | BuiltIn | stereo | MVS edge | unavailable (multi-slot #927) | `sp-u2.sp1` |
-| `mv-4` | MV-4 | mvs | NTSC | 4 | LSPC-A0+PRO-B0+PRO-C0 | Header | unspecified | MVS edge | unavailable (multi-slot #927) | `sp-s.sp1` |
-| `mv-4f` | MV-4F | mvs | NTSC | 4 | LSPC2-A2+NEO-B1 | Header | stereo | MVS edge | unavailable (multi-slot #927) | `sp1-u4.bin` |
-| `mv-6` | MV-6 | mvs | NTSC | 6 | LSPC-A0+PRO-B0+PRO-C0 | Header | unspecified | MVS edge | unavailable (multi-slot #927) | `sp-e.sp1` |
-| `mv-6f` | MV-6F | mvs | NTSC | 6 | LSPC2-A2+NEO-B1 | Header | stereo | MVS edge | unavailable (multi-slot #927; U-2440) | `sp1-u3.bin` |
+| `mv-2b` | MV-2B | mvs | NTSC | 2 | LSPC-A0+PRO-B0+PRO-C0 | Header | unspecified | MVS edge | unqualified (I-NG-SLOTS1 #927) | `sp-u2.sp1` |
+| `mv-2f` | MV-2F | mvs | NTSC | 2 | LSPC2-A2+NEO-B1 | BuiltIn | stereo | MVS edge | unqualified (I-NG-SLOTS1 #927) | `sp-u2.sp1` |
+| `mv-4` | MV-4 | mvs | NTSC | 4 | LSPC-A0+PRO-B0+PRO-C0 | Header | unspecified | MVS edge | unqualified (I-NG-SLOTS1 #927) | `sp-s.sp1` |
+| `mv-4f` | MV-4F | mvs | NTSC | 4 | LSPC2-A2+NEO-B1 | Header | stereo | MVS edge | unqualified (I-NG-SLOTS1 #927) | `sp1-u4.bin` |
+| `mv-6` | MV-6 | mvs | NTSC | 6 | LSPC-A0+PRO-B0+PRO-C0 | Header | unspecified | MVS edge | unqualified (I-NG-SLOTS1 #927) | `sp-e.sp1` |
+| `mv-6f` | MV-6F | mvs | NTSC | 6 | LSPC2-A2+NEO-B1 | Header | stereo | MVS edge | unqualified (I-NG-SLOTS1 #927; U-2440) | `sp1-u3.bin` |
 
 ## How to run (cleanup pass)
 

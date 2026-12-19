@@ -1112,7 +1112,11 @@ mod tests {
             BoardVariant::Mv1C
         );
         assert!(resolve_variant(Some("aes-pal"), false).is_err());
-        assert!(resolve_variant(Some("mv-2f"), false).is_err());
+        assert_eq!(
+            resolve_variant(Some("mv-2f"), false).unwrap(),
+            BoardVariant::Mv2F
+        );
+        assert!(resolve_variant(Some("mv-1t"), false).is_err());
         assert!(resolve_variant(Some("bogus"), false).is_err());
     }
 

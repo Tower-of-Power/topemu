@@ -656,14 +656,94 @@ pub(crate) fn store_dir(saves_dir: &Path) -> PathBuf {
     saves_dir.join("neogeo")
 }
 
-/// Staged launch payload for one Neo Geo AES/MVS cartridge session.
+/// File storing desktop-built multi-slot MVS cabinet definitions under `<saves>/neogeo/`.
+const CABINETS_FILE: &str = "cabinets.toml";
+
+/// One user-built multi-slot MVS cabinet definition (I-NG-SLOTS1, #927).
+///
+/// Each cabinet gets its own 16-byte [`CabinetId`], so it owns a single
+/// 64 KiB backup-RAM image in the PR #1218 [`Store`].
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+pub(crate) struct SavedCabinet {
+    pub id: [u8; 16],
+    pub name: String,
+    pub variant: String,
+    /// Ordered game paths for slots `0..slot_count` (`None` = empty slot).
+    pub slots: Vec<Option<String>>,
+}
+
+#[derive(Default, serde::Deserialize, serde::Serialize)]
+struct CabinetsToml {
+    #[serde(default)]
+    cabinets: Vec<SavedCabinet>,
+}
+
+/// Format a 16-byte [`CabinetId`] as lowercase hex.
+pub(crate) fn cabinet_hex(id: &[u8; 16]) -> String {
+    let mut hex = String::with_capacity(32);
+    for byte in id {
+        use std::fmt::Write as _;
+        let _ = write!(hex, "{byte:02x}");
+    }
+    hex
+}
+
+/// Load saved multi-slot cabinet definitions from `<saves>/neogeo/cabinets.toml`.
+pub(crate) fn load_cabinets(store_dir: &Path) -> Vec<SavedCabinet> {
+    let path = store_dir.join(CABINETS_FILE);
+    let Ok(text) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    toml::from_str::<CabinetsToml>(&text)
+        .map(|doc| doc.cabinets)
+        .unwrap_or_default()
+}
+
+/// Atomically persist multi-slot cabinet definitions to `<saves>/neogeo/cabinets.toml`.
+pub(crate) fn save_cabinets(store_dir: &Path, cabinets: &[SavedCabinet]) -> io::Result<()> {
+    fs::create_dir_all(store_dir)?;
+    let doc = CabinetsToml {
+        cabinets: cabinets.to_vec(),
+    };
+    let text = toml::to_string(&doc)
+        .map_err(|e| io::Error::other(format!("Could not serialize cabinets: {e}")))?;
+    let target = store_dir.join(CABINETS_FILE);
+    let temp = store_dir.join(format!("{CABINETS_FILE}.tmp"));
+    {
+        let mut file = fs::File::create(&temp)?;
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+    }
+    fs::rename(&temp, &target)
+}
+
+/// Allocate the next deterministic [`CabinetId`] (never collides with
+/// [`DEFAULT_CABINET_ID`] = 1 or any existing cabinet in the store or config).
+pub(crate) fn next_cabinet_id(store_dir: &Path, existing: &[SavedCabinet]) -> CabinetId {
+    let mut max_id = u128::from_be_bytes(DEFAULT_CABINET_ID.0);
+    for cab in existing {
+        max_id = max_id.max(u128::from_be_bytes(cab.id));
+    }
+    let mut store = Store::new(FsFiles::new(store_dir.to_path_buf()));
+    if let Ok(ids) = store.list_cabinets() {
+        for id in ids {
+            max_id = max_id.max(u128::from_be_bytes(id.0));
+        }
+    }
+    CabinetId(max_id.saturating_add(1).to_be_bytes())
+}
+
+/// Staged launch payload for one Neo Geo AES/MVS cartridge session (single- or multi-slot).
 pub(crate) struct NeoGeoStart {
     pub variant: NeoGeoBoardVariant,
+    pub cabinet_id: CabinetId,
     pub controller: NeoGeoControllerKind,
     pub firmware: NeoGeoFirmware,
     pub bios_entry: Entry,
     pub bios_sha256: [u8; 32],
-    pub cartridge: ng_content::Cartridge,
+    pub cartridge: Option<ng_content::Cartridge>,
+    /// Optional cartridges for slots `1..slot_count` on multi-slot MVS cabinets.
+    pub extra_cartridges: Vec<Option<ng_content::Cartridge>>,
     pub dips: u8,
     pub fixed_clock: bool,
     pub run_ahead: Option<NonZeroU8>,
@@ -682,8 +762,15 @@ impl NeoGeoStart {
         let variant = self.variant;
         let controller = self.controller;
         let board = variant.board();
+        let cab_id = self.cabinet_id;
         let firmware = self.firmware.clone();
-        let core_cart = self.cartridge.to_core_cartridge(recipe::builtin().ok());
+        let cat = recipe::builtin().ok();
+        let core_cart = self.cartridge.as_ref().map(|c| c.to_core_cartridge(cat));
+        let extra_carts: Vec<Option<_>> = self
+            .extra_cartridges
+            .iter()
+            .map(|slot| slot.as_ref().map(|c| c.to_core_cartridge(cat)))
+            .collect();
         let bios_sha256 = self.bios_sha256;
         let dips = self.dips;
         let fixed_clock = self.fixed_clock;
@@ -694,7 +781,7 @@ impl NeoGeoStart {
         let recipe_supported = self.recipe_supported;
         Runtime::spawn_neogeo(clock, options, move || {
             let mut store = Store::new(FsFiles::new(dir));
-            let cabinet_id = (board == NeoGeoBoard::Mvs).then_some(DEFAULT_CABINET_ID);
+            let cabinet_id = (board == NeoGeoBoard::Mvs).then_some(cab_id);
             let card_id = variant.has_card_slot().then_some(DEFAULT_CARD_ID);
             let loaded = store.load(cabinet_id, card_id, &[]).map_err(|e| {
                 io::Error::other(format!("Failed to load Neo Geo save store: {e:?}"))
@@ -730,14 +817,23 @@ impl NeoGeoStart {
                 recipe_supported,
                 enhanced_options: false,
             };
-            let mut session = NeoGeoSession::boot_variant_with_controller_and_saves(
-                variant,
-                controller,
-                firmware,
-                Some(core_cart),
-                start,
-                settings,
-            )
+            let mut session = if variant.spec().slots > 1 || !extra_carts.is_empty() {
+                let mut all_carts = Vec::with_capacity(1 + extra_carts.len());
+                all_carts.push(core_cart);
+                all_carts.extend(extra_carts);
+                NeoGeoSession::boot_slots_with_saves(
+                    variant,
+                    firmware,
+                    &all_carts,
+                    start,
+                    &[],
+                    settings,
+                )
+            } else {
+                NeoGeoSession::boot_variant_with_controller_and_saves(
+                    variant, controller, firmware, core_cart, start, settings,
+                )
+            }
             .map_err(|error| io::Error::other(error.to_string()))?;
             session.set_run_ahead(run_ahead);
             Ok(session)
@@ -1151,17 +1247,225 @@ pub(super) fn stage(
     };
     let start = NeoGeoStart {
         variant,
+        cabinet_id: DEFAULT_CABINET_ID,
         controller,
         firmware: core_fw,
         bios_entry: resolved_fw.bios,
         bios_sha256,
-        cartridge,
+        cartridge: Some(cartridge),
+        extra_cartridges: Vec::new(),
         dips,
         fixed_clock,
         run_ahead,
         store_dir: store,
         region_label,
         recipe_supported,
+        bios_policy: BiosChangePolicy::Keep,
+    };
+    Ok(Staged {
+        trace: crate::load_trace::Trace::default(),
+        discovery: None,
+        mdplus: None,
+        mdplus_off: None,
+        patch_title: None,
+        source,
+        key,
+        files,
+        board: board_status,
+        family: Family::NeoGeo,
+        svp_cartridge_boot: false,
+        disc_targets: Vec::new(),
+        launch: Launch::NeoGeo(Box::new(start)),
+        save_enabled: false,
+        bytes: Vec::new(),
+    })
+}
+
+/// Stage a user-built multi-slot MVS cabinet (up to 6 games, one backup-RAM image per cabinet).
+pub(super) fn stage_cabinet(
+    config: &Config,
+    folders: &Folders,
+    cabinet: &SavedCabinet,
+) -> Result<Staged, Refusal> {
+    let key = format!("cabinet-{}", cabinet_hex(&cabinet.id));
+    let source = cabinet
+        .slots
+        .iter()
+        .find_map(Option::as_deref)
+        .filter(|p| !p.is_empty())
+        .map_or_else(
+            || Source::file(Path::new(&format!("<empty-cabinet:{}>", cabinet.name))),
+            |p| Source::file(Path::new(p)),
+        );
+    let refuse = |problem| Refusal {
+        source: Box::new(source.clone()),
+        key: Some(key.clone()),
+        choose_system: false,
+        disc_choice: None,
+        problem,
+    };
+    let Some(variant) = NeoGeoBoardVariant::from_key(&cabinet.variant) else {
+        return Err(refuse(Problem::new(
+            format!(
+                "Unknown Neo Geo board variant \u{201c}{}\u{201d}.",
+                cabinet.variant
+            ),
+            format!("unrecognized NeoGeoBoardVariant key {:?}", cabinet.variant),
+        )));
+    };
+    if let Some(reason) = variant.unavailable_reason() {
+        return Err(refuse(Problem::new(
+            format!("Board {} is not available yet: {reason}.", variant.name()),
+            format!("variant {} unavailable: {reason}", variant.key()),
+        )));
+    }
+    if variant.board() != NeoGeoBoard::Mvs {
+        return Err(refuse(Problem::new(
+            "Only MVS boards can be used for multi-slot cabinets.",
+            format!("expected MVS variant, got {}", variant.key()),
+        )));
+    }
+    let slot_count = usize::from(variant.spec().slots);
+    if cabinet.slots.len() > slot_count {
+        return Err(refuse(Problem::new(
+            format!(
+                "Cabinet \u{201c}{}\u{201d} lists {} slots, but {} only has {slot_count}.",
+                cabinet.name,
+                cabinet.slots.len(),
+                variant.name()
+            ),
+            "cabinet slot count exceeds board slot count",
+        )));
+    }
+    let bios_dir = folders.path(DataFolder::Bios, config);
+    let mut loaded_slots: Vec<Option<ng_content::Cartridge>> = Vec::with_capacity(slot_count);
+    let mut all_supported = true;
+    for slot_path in &cabinet.slots {
+        match slot_path {
+            None => loaded_slots.push(None),
+            Some(p) if p.is_empty() => loaded_slots.push(None),
+            Some(p) => {
+                let (cart, _, supported) =
+                    load_cartridge(&Source::file(Path::new(p)), &bios_dir).map_err(refuse)?;
+                all_supported &= supported;
+                loaded_slots.push(Some(cart));
+            }
+        }
+    }
+    while loaded_slots.len() < slot_count {
+        loaded_slots.push(None);
+    }
+    let mut iter = loaded_slots.into_iter();
+    let slot0 = iter.next().flatten();
+    let extra_cartridges: Vec<Option<ng_content::Cartridge>> = iter.collect();
+    let bios_pref = option(config, &key, NEOGEO_BIOS_KEY).unwrap_or("auto");
+    let region_pref = option(config, &key, NEOGEO_REGION_KEY).unwrap_or("auto");
+    let inventory = scan_folder(&bios_dir);
+    let bios_path = pick_firmware_path(
+        config,
+        &inventory,
+        Row::Mvs,
+        Role::Bios,
+        region_pref,
+        bios_pref,
+    );
+    let sm1_path = pick_firmware_path(
+        config,
+        &inventory,
+        Row::Mvs,
+        Role::Sm1,
+        region_pref,
+        bios_pref,
+    );
+    let sfix_path = pick_firmware_path(
+        config,
+        &inventory,
+        Row::Mvs,
+        Role::Sfix,
+        region_pref,
+        bios_pref,
+    );
+    let l0_path = pick_firmware_path(
+        config,
+        &inventory,
+        Row::Mvs,
+        Role::L0,
+        region_pref,
+        bios_pref,
+    );
+    let resolved_fw = fw::load(
+        Row::Mvs,
+        Paths {
+            bios: bios_path.as_deref(),
+            sm1: sm1_path.as_deref(),
+            sfix: sfix_path.as_deref(),
+            l0: l0_path.as_deref(),
+        },
+    )
+    .map_err(|diag| {
+        let failing_path = match diag.role {
+            Role::Bios => bios_path.as_deref(),
+            Role::Sm1 => sm1_path.as_deref(),
+            Role::Sfix => sfix_path.as_deref(),
+            Role::L0 => l0_path.as_deref(),
+        };
+        refuse(firmware_problem(&diag, failing_path))
+    })?;
+    let core_fw = to_core_firmware(NeoGeoBoard::Mvs, &resolved_fw)
+        .map_err(|e| refuse(Problem::new(e.to_string(), "firmware conversion")))?;
+    let bios_sha256: [u8; 32] = Sha256::digest(resolved_fw.firmware.bios()).into();
+    let dips = dip_byte(config, &key);
+    let fixed_clock = option(config, &key, NEOGEO_RTC_KEY) == Some("fixed");
+    let run_ahead = option(config, &key, NEOGEO_RUN_AHEAD_KEY)
+        .and_then(|v| v.parse::<u8>().ok())
+        .and_then(NonZeroU8::new)
+        .filter(|d| d.get() <= 2);
+    let saves = folders.path(DataFolder::Saves, config);
+    let store = store_dir(&saves);
+    let region_label = match region_pref {
+        "europe" => "Europe",
+        "usa" => "USA",
+        "japan" => "Japan",
+        "asia" => "Asia",
+        _ => "Auto (World / Europe)",
+    }
+    .to_owned();
+    let state_stem = format!("neogeo-{key}");
+    let files = crate::folders::GameFiles {
+        save: store.clone(),
+        slots: std::array::from_fn(|i| {
+            folders
+                .path(DataFolder::States, config)
+                .join(format!("{state_stem}.slot{}.state", i + 1))
+        }),
+        notice: None,
+    };
+    let board_status = BoardStatus {
+        short: format!("{} · {}", cabinet.name, variant.name()),
+        full: format!(
+            "Neo Geo {} ({slot_count}-slot MVS) · {} · {}.",
+            variant.name(),
+            resolved_fw.bios.name,
+            region_label,
+        ),
+        source: BoardSource::Explicit,
+        sms_profile: None,
+    };
+    let start = NeoGeoStart {
+        variant,
+        cabinet_id: CabinetId(cabinet.id),
+        controller: NeoGeoControllerKind::Standard,
+        firmware: core_fw,
+        bios_entry: resolved_fw.bios,
+        bios_sha256,
+        cartridge: slot0,
+        extra_cartridges,
+        dips,
+        fixed_clock,
+        run_ahead,
+        store_dir: store,
+        region_label,
+        recipe_supported: all_supported,
         bios_policy: BiosChangePolicy::Keep,
     };
     Ok(Staged {
@@ -1240,6 +1544,26 @@ mod tests {
             .or_default()
             .insert(NEOGEO_CROP_304_KEY.into(), "off".into());
         assert!(!crop_304_enabled(&config, Some("game")));
+    }
+
+    #[test]
+    fn saved_cabinets_round_trip_and_allocate_monotonic_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let store_path = dir.path().join("neogeo");
+        assert!(load_cabinets(&store_path).is_empty());
+        let id1 = next_cabinet_id(&store_path, &[]);
+        assert_eq!(u128::from_be_bytes(id1.0), 2);
+        let cab1 = SavedCabinet {
+            id: id1.0,
+            name: "4-slot demo".into(),
+            variant: "mv-4f".into(),
+            slots: vec![Some("/games/a.zip".into()), None, None, None],
+        };
+        save_cabinets(&store_path, std::slice::from_ref(&cab1)).unwrap();
+        let loaded = load_cabinets(&store_path);
+        assert_eq!(loaded, vec![cab1]);
+        let id2 = next_cabinet_id(&store_path, &loaded);
+        assert_eq!(u128::from_be_bytes(id2.0), 3);
     }
 
     #[test]
