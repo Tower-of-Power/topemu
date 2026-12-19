@@ -341,6 +341,10 @@ impl RuntimeSession for MldSession {
         self
     }
 
+    fn achievement_memory(&self) -> Option<&dyn top_host_api::AchievementMemory> {
+        None
+    }
+
     fn mld(&mut self) -> Option<&mut MldSession> {
         Some(self)
     }
@@ -395,6 +399,10 @@ impl RuntimeSession for MldSession {
 
     fn undo_user_load(&mut self) -> Result<(), StateError> {
         self.undo_user_load()
+    }
+
+    fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), top_host_api::DebugError> {
+        top_session::mld::MldSession::set_integrity_mode(self, enabled)
     }
 
     fn debugger_status(&mut self) -> (bool, bool) {

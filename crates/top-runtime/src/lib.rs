@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Native core-thread runtime with timer and vsync pacing and a software-frame mailbox.
 #![deny(unsafe_code)]
+pub mod achievements;
 mod audio;
 pub use audio::editor as editor_audio;
 pub use audio::neogeo_soundtrack;
@@ -33,6 +34,7 @@ pub mod thread_priority;
 mod video;
 pub mod x32cd;
 
+pub use achievements::AchievementHook;
 pub use audio::{
     AudioBand, AudioConfig, AudioDevice, AudioFamily, AudioMonitor, AudioOutput, AudioStatus,
     MasterVolume, NullAudioDevice, StereoFrame,
@@ -49,14 +51,16 @@ pub use observe::{PacketIdentity, SharedObservation};
 pub use pacing::vsync_interval;
 pub use session::{FieldCadence, FixedVsyncField, LinkedGgSession, RuntimeSession};
 pub use top_session::{
-    NEOGEO_BIOS_KEY, NEOGEO_BOARD_KEY, NEOGEO_CROP_304_KEY, NEOGEO_DIP_CHUTES_KEY,
-    NEOGEO_DIP_COMM_ID_KEY, NEOGEO_DIP_CONTROLLER_KEY, NEOGEO_DIP_FREE_PLAY_KEY,
-    NEOGEO_DIP_FREEZE_KEY, NEOGEO_DIP_LINK_KEY, NEOGEO_DIP_SETTING_KEY, NEOGEO_MEMCARD_BYTES,
-    NEOGEO_REGION_KEY, NEOGEO_RTC_KEY, NEOGEO_RUN_AHEAD_KEY, NGCD_PROTECTION_OPTION_KEY,
-    NGCD_SPEED_OPTION_KEY, NeoGeoAvailability, NeoGeoBoard, NeoGeoBoardVariant, NeoGeoBootError,
-    NeoGeoCabinetBoot, NeoGeoCalendar, NeoGeoCardBoot, NeoGeoCardSlot, NeoGeoFirmware,
-    NeoGeoFirmwareClass, NeoGeoFit, NeoGeoInput, NeoGeoMovie, NeoGeoMovieEntry, NeoGeoOpenError,
-    NeoGeoOpenRequest, NeoGeoReplayIdentity, NeoGeoRtcChoice, NeoGeoRtcOrigin, NeoGeoRtcPolicy,
+    NEOGEO_BIOS_KEY, NEOGEO_BOARD_KEY, NEOGEO_CONTROLLER_KEY, NEOGEO_CROP_304_KEY,
+    NEOGEO_DIP_CHUTES_KEY, NEOGEO_DIP_COMM_ID_KEY, NEOGEO_DIP_CONTROLLER_KEY,
+    NEOGEO_DIP_FREE_PLAY_KEY, NEOGEO_DIP_FREEZE_KEY, NEOGEO_DIP_LINK_KEY, NEOGEO_DIP_SETTING_KEY,
+    NEOGEO_IRRMAZE_TRACKBALL, NEOGEO_JOYPAD, NEOGEO_KIZUNA_4P, NEOGEO_MAHJONG,
+    NEOGEO_MEMCARD_BYTES, NEOGEO_POPBOUNCE_DIAL, NEOGEO_REGION_KEY, NEOGEO_RTC_KEY,
+    NEOGEO_RUN_AHEAD_KEY, NGCD_PROTECTION_OPTION_KEY, NGCD_SPEED_OPTION_KEY, NeoGeoAvailability,
+    NeoGeoBoard, NeoGeoBoardVariant, NeoGeoBootError, NeoGeoCabinetBoot, NeoGeoCalendar,
+    NeoGeoCardBoot, NeoGeoCardSlot, NeoGeoControllerKind, NeoGeoFirmware, NeoGeoFirmwareClass,
+    NeoGeoFit, NeoGeoInput, NeoGeoMovie, NeoGeoMovieEntry, NeoGeoOpenError, NeoGeoOpenRequest,
+    NeoGeoPeripherals, NeoGeoReplayIdentity, NeoGeoRtcChoice, NeoGeoRtcOrigin, NeoGeoRtcPolicy,
     NeoGeoRtcSeed, NeoGeoSaves, NeoGeoSession, NeoGeoStart, NeoGeoUpd4990a, NgcdFirmwareClass,
     NgcdReplayIdentity, NgcdSession, ResolvedNeoGeoSettings, ResolvedNgcdSettings,
     neogeo_open_saves, neogeo_option_schema, ngcd_card_filename,
@@ -168,6 +172,10 @@ pub enum CommandError {
     Debug(DebugError),
     Io(io::Error),
     MustBePaused,
+    /// Hardcore pause request denied by the achievement hook's rate limiter.
+    PauseRateLimited {
+        frames_remaining: u32,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -404,6 +412,8 @@ enum Message {
         reply: mpsc::Sender<Result<std::net::SocketAddr, CommandError>>,
     },
     StopGdb(mpsc::Sender<Result<(), CommandError>>),
+    SerializeAchievementProgress(mpsc::Sender<Option<Vec<u8>>>),
+    DeserializeAchievementProgress(Vec<u8>),
     Shutdown,
 }
 
@@ -424,6 +434,9 @@ pub struct RuntimeOptions {
     /// Optional non-blocking callback invoked when a new frame lands in the
     /// mailbox, coalesced until the consumer takes it.
     pub frame_wake: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Optional pure-Rust `RetroAchievements` hook invoked on confirmed frame
+    /// cuts, idle ticks, resets, media swaps, and pause rate-limit queries.
+    pub achievement_hook: Option<Box<dyn AchievementHook>>,
 }
 
 impl Default for RuntimeOptions {
@@ -435,6 +448,7 @@ impl Default for RuntimeOptions {
             playback: PlaybackConfig::default(),
             meganet_server: None,
             frame_wake: None,
+            achievement_hook: None,
         }
     }
 }
@@ -610,6 +624,7 @@ impl Runtime {
             playback,
             meganet_server,
             frame_wake,
+            achievement_hook,
         } = options;
         audio.validate()?;
         let (commands, inbox) = mpsc::channel();
@@ -625,6 +640,7 @@ impl Runtime {
             status: Arc::clone(&status),
             playback,
             meganet_server,
+            achievement_hook,
         };
         let core = thread::Builder::new()
             .name("top-core".into())
@@ -678,7 +694,13 @@ impl Runtime {
                 Command::Pause => pause.request(),
                 // A notice waits for the next command admission instead, so
                 // its reply can tell a running game from a paused one.
-                Command::UserPause => pause.request_field_boundary(),
+                // Under integrity mode, let the core thread check the pause
+                // rate limiter before setting the field-boundary pause flag.
+                Command::UserPause => {
+                    if !self.status().integrity {
+                        pause.request_field_boundary();
+                    }
+                }
                 _ => {}
             }
         }
@@ -883,6 +905,28 @@ impl Runtime {
                 "core thread disconnected",
             ))
         })?
+    }
+
+    /// Captures Softcore achievement progress as opaque sidecar bytes at the
+    /// next core boundary without altering core savestate bytes. Returns
+    /// `None` when integrity/Hardcore mode is active or no hook is attached.
+    ///
+    /// # Errors
+    /// Returns an error if the core thread has exited.
+    pub fn serialize_achievement_progress(&self) -> io::Result<mpsc::Receiver<Option<Vec<u8>>>> {
+        let (sender, receiver) = mpsc::channel();
+        self.send_message(Message::SerializeAchievementProgress(sender))?;
+        Ok(receiver)
+    }
+
+    /// Restores Softcore achievement progress from opaque sidecar bytes at the
+    /// next core boundary. Ignored when integrity/Hardcore mode is active or
+    /// no hook is attached.
+    ///
+    /// # Errors
+    /// Returns an error if the core thread has exited.
+    pub fn deserialize_achievement_progress(&self, bytes: Vec<u8>) -> io::Result<()> {
+        self.send_message(Message::DeserializeAchievementProgress(bytes))
     }
 
     /// Drain on every shell pump, including while paused or skipping drawing.

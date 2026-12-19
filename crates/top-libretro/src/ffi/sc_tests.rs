@@ -92,6 +92,9 @@ fn attach_probe() {
             state_size,
             ext_text: Default::default(),
             sc_keyboard: true,
+            neogeo_store: None,
+            neogeo_crop_304: false,
+            neogeo_crop_buf: Vec::new(),
         });
     });
 }
