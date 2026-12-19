@@ -60,7 +60,9 @@
 //! 6. **Static transforms.** Supported transforms (the NEO-CMC transforms in
 //!    [`super::cmc`] and the NEO-PCM2 `VA` transforms in [`super::pcm2`]) run
 //!    during [`Importer::import_set`] before normalized-region hash
-//!    verification. A recipe that lists an unimplemented transform, needs a
+//!    verification. Every `G`-row `norm_sha256` pin (including `M1-crypt`,
+//!    whose output becomes `Region::M1`) is checked against the post-transform
+//!    normalized bytes. A recipe that lists an unimplemented transform, needs a
 //!    running device the caller does not offer, or has a protection input region
 //!    (`MCU`, `PLD`, or `M1-crypt` without `cmc50-m1`) is [`Unsupported`]. A
 //!    recipe whose support is not `runnable` is refused. A set the inventory
@@ -937,25 +939,37 @@ impl<'c> Importer<'c> {
         for (idx, name) in recipe.transforms.iter().enumerate() {
             match CmcTransform::parse_token(name) {
                 Some(CmcTransform::C { .. }) => {
-                    if first_cmc_c_idx.is_none() {
-                        first_cmc_c_idx = Some(idx);
+                    if first_cmc_c_idx.is_some() {
+                        return Err(bad("recipe lists CmcC more than once"));
                     }
+                    first_cmc_c_idx = Some(idx);
                 }
                 Some(CmcTransform::S { s_size }) => {
                     if cmc_s_size.is_some() {
                         return Err(bad("recipe lists CmcS more than once"));
                     }
+                    if s_size == Some(0) {
+                        return Err(bad("CmcS size must be non-zero"));
+                    }
                     cmc_s_size = Some(s_size);
                     cmc_s_idx = Some(idx);
                 }
-                Some(CmcTransform::M1) => has_cmc50_m1 = true,
+                Some(CmcTransform::M1) => {
+                    if has_cmc50_m1 {
+                        return Err(bad("recipe lists cmc50-m1 more than once"));
+                    }
+                    has_cmc50_m1 = true;
+                }
                 None => {}
             }
         }
-        if let (Some(c_idx), Some(s_idx)) = (first_cmc_c_idx, cmc_s_idx)
-            && s_idx < c_idx
-        {
-            return Err(bad("CmcS must follow CmcC in recipe transform order"));
+        if let Some(s_idx) = cmc_s_idx {
+            let Some(c_idx) = first_cmc_c_idx else {
+                return Err(bad("CmcS requires CmcC in the recipe"));
+            };
+            if s_idx < c_idx {
+                return Err(bad("CmcS must follow CmcC in recipe transform order"));
+            }
         }
         let has_cmc_s = cmc_s_size.is_some();
         let has_cart_m1 = recipe.region(PlanRegion::Cart(Region::M1)).is_some();
@@ -1105,6 +1119,9 @@ impl<'c> Importer<'c> {
                 (None, Some((declared, _))) => declared,
                 (None, None) => return Err(bad("CmcS requires a declared S region size")),
             };
+            if s_size == 0 {
+                return Err(bad("CmcS size must be non-zero"));
+            }
             let Some(c_bytes) = image.region(Region::C) else {
                 return Err(bad("CmcS requires a C region"));
             };
