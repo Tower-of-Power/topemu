@@ -266,6 +266,8 @@ pub struct NgpDebugSession {
     cart_len: usize,
     /// The program's names, for display. The machine never reads them.
     symbols: NgpSymbols,
+    /// Indexed pairs from the passes of the command in progress, published after it returns.
+    pcm_out: Vec<(u64, u32, Vec<[i16; 2]>)>,
 }
 
 /// An installed conditional rule and what has happened to it.
@@ -313,6 +315,7 @@ impl NgpDebugSession {
             bios_epoch: 0,
             cart_len,
             symbols: NgpSymbols::default(),
+            pcm_out: Vec::new(),
         }
     }
 
@@ -326,6 +329,14 @@ impl NgpDebugSession {
     /// nothing about a run.
     pub fn set_symbols(&mut self, symbols: NgpSymbols) {
         self.symbols = symbols;
+    }
+
+    pub(crate) const fn system_ref(&self) -> &System<Ngp> {
+        &self.system
+    }
+
+    pub(crate) fn system_mut(&mut self) -> &mut System<Ngp> {
+        &mut self.system
     }
 
     /// The name at or below `pc` in the map of one CPU, and the distance.
@@ -358,6 +369,28 @@ impl NgpDebugSession {
         self.exec.obs.iterations
     }
 
+    /// A rule, a step, a trace, a logger, a profile, the BIOS-call log or last-writer
+    /// tracking is on, so the next run takes the observed path.
+    pub(crate) fn observing(&self) -> bool {
+        self.armed_rules()
+            || self.exec.obs.cdl.is_some()
+            || self.trace.is_some()
+            || self.profiler.is_some()
+            || self.exec.obs.bios.is_some()
+            || self.exec.obs.writes.is_some()
+    }
+
+    /// A load or a rewind moved the machine. The next observed run starts clean.
+    pub(crate) fn note_timeline_changed(&mut self) {
+        self.observed_until = None;
+        self.stop_pc = None;
+        self.stop_sound_pc = None;
+        self.exec.invalidate_history();
+        if let Some(profiler) = &mut self.profiler {
+            profiler.gap();
+        }
+    }
+
     /// The BIOS routine each system-call slot names, read with the side-effect-free peek.
     fn bios_table(&self) -> [u32; bios::SLOTS] {
         core::array::from_fn(|slot| {
@@ -374,20 +407,67 @@ impl NgpDebugSession {
         !obs.rules.is_empty() || !obs.conds.is_empty() || obs.step.is_some()
     }
 
+    fn capture_into<T>(
+        &mut self,
+        run: impl FnOnce(&mut Self, &mut dyn top_core::av::AudioSink) -> T,
+    ) -> T {
+        let mut taken = Vec::new();
+        let value = {
+            let mut collector = PcmCollector(&mut taken);
+            run(self, &mut collector)
+        };
+        self.pcm_out.append(&mut taken);
+        value
+    }
+
+    fn capture_play(&mut self, target: Time) -> RunOutcome<core::convert::Infallible> {
+        self.capture_into(|session, audio| {
+            session
+                .system
+                .run_ngp_with_audio(&mut Play, target, &mut session.recovery, audio)
+        })
+    }
+
+    fn capture_stoppable(&mut self, target: Time) -> RunOutcome<StopDetail> {
+        self.capture_into(|session, audio| {
+            session.system.run_ngp_stoppable_with_audio(
+                &mut session.exec,
+                target,
+                &mut session.recovery,
+                &mut session.ceiling,
+                audio,
+            )
+        })
+    }
+
+    fn capture_traced(&mut self, target: Time) -> RunOutcome<Vec<top_core::RuleMatch<StopDetail>>> {
+        self.capture_into(|session, audio| {
+            session.system.run_ngp_traced_with_audio(
+                &mut session.exec.obs,
+                target,
+                &mut session.recovery,
+                audio,
+            )
+        })
+    }
+
     /// One run to an exclusive target or to the earliest armed stop before it.
     ///
     /// A conditional rule whose condition is false, or whose action is Mark, does not end
     /// the command: the run resumes at the same target until a stop is worth reporting.
-    fn run_core(&mut self, target: Time) -> NgpRun {
+    fn run_core(&mut self, target: Time, capture: bool) -> NgpRun {
+        // A conditional hit that resumes runs again at the same target. Each pass that is
+        // kept records its pairs; the caller publishes them when the command returns.
         loop {
-            match self.run_pass(target) {
+            match self.run_pass(target, capture) {
                 NgpRun::Stopped(reason) if reason.stops.is_empty() => {}
                 run => return run,
             }
         }
     }
 
-    fn run_pass(&mut self, target: Time) -> NgpRun {
+    #[allow(clippy::too_many_lines)] // The fast, traced and stoppable runs share one pass.
+    fn run_pass(&mut self, target: Time, capture: bool) -> NgpRun {
         let armed = self.armed_rules();
         let logging = self.exec.obs.cdl.is_some();
         self.stop_pc = None;
@@ -400,7 +480,12 @@ impl NgpDebugSession {
             && self.exec.obs.writes.is_none()
         {
             self.observed_until = None;
-            return match self.system.run_until(&mut Play, target, &mut self.recovery) {
+            let outcome = if capture {
+                self.capture_play(target)
+            } else {
+                self.system.run_until(&mut Play, target, &mut self.recovery)
+            };
+            return match outcome {
                 RunOutcome::Reached(cut) => NgpRun::Reached(cut),
                 other => NgpRun::Failed(retype(other)),
             };
@@ -417,21 +502,26 @@ impl NgpDebugSession {
         // The stoppable path also delivers the data accesses the logger needs.
         let outcome = if armed || logging {
             self.exec.stopping = true;
-            let outcome = self.system.run_ngp_stoppable(
-                &mut self.exec,
-                target,
-                &mut self.recovery,
-                &mut self.ceiling,
-            );
+            let outcome = if capture {
+                self.capture_stoppable(target)
+            } else {
+                self.system.run_ngp_stoppable(
+                    &mut self.exec,
+                    target,
+                    &mut self.recovery,
+                    &mut self.ceiling,
+                )
+            };
             self.exec.stopping = false;
             outcome
         } else {
             self.exec.stopping = false;
-            retype_stopped(self.system.run_ngp_traced(
-                &mut self.exec.obs,
-                target,
-                &mut self.recovery,
-            ))
+            retype_stopped(if capture {
+                self.capture_traced(target)
+            } else {
+                self.system
+                    .run_ngp_traced(&mut self.exec.obs, target, &mut self.recovery)
+            })
         };
         let retained = matches!(
             outcome,
@@ -844,6 +934,16 @@ impl NgpDebugSession {
     }
 }
 
+/// Holds indexed pairs until the command that produced them has finished every pass.
+struct PcmCollector<'a>(&'a mut Vec<(u64, u32, Vec<[i16; 2]>)>);
+
+impl top_core::av::AudioSink for PcmCollector<'_> {
+    fn push(&mut self, batch: top_core::av::PcmBatch<'_>) {
+        self.0
+            .push((batch.first, batch.rate, batch.frames.to_vec()));
+    }
+}
+
 impl Probe for NgpDebugSession {
     fn cpus(&self) -> &[DebugCpu] {
         &[
@@ -969,6 +1069,7 @@ impl Probe for NgpDebugSession {
             reg("SR", regs.sr.into(), 16),
             reg("F'", regs.f_alt.into(), 8),
             reg("RFP", regs.bank().into(), 2),
+            reg("GEAR", u64::from(self.system.ngp_mcu_view().gear & 7), 3,),
         ];
         out.extend(
             BANKS
@@ -1248,6 +1349,19 @@ impl Probe for NgpDebugSession {
         Ok(())
     }
 
+    fn ngp_iterations(&self) -> Option<bool> {
+        Some(self.iterations())
+    }
+
+    fn set_ngp_iterations(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.set_iterations(enabled);
+        Ok(())
+    }
+
+    fn steps_fields(&self) -> bool {
+        false
+    }
+
     fn ngp_profiler_enabled(&self) -> Option<bool> {
         Some(self.profiler.is_some())
     }
@@ -1283,6 +1397,10 @@ impl Probe for NgpDebugSession {
             .ok_or(DebugError::Unavailable)?
             .clear();
         Ok(())
+    }
+
+    fn ngp_hardware(&self) -> bool {
+        true
     }
 
     fn ngp_view(&self) -> Result<NgpHardwareView, DebugError> {

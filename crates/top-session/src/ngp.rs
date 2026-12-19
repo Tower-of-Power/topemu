@@ -399,10 +399,52 @@ fn vid2(system: &System<Ngp>, scratch: &mut Vec<u8>) -> u64 {
     top_state::xxh64(VID2_SEED ^ u64::from(system.ngp_model() as u8), scratch)
 }
 
+/// The machine and the debugger that watches it. Method calls fall through to the machine,
+/// so the rest of the session keeps writing `self.system`.
+pub(crate) struct DebugMachine {
+    inner: crate::NgpDebugSession,
+}
+
+impl core::ops::Deref for DebugMachine {
+    type Target = System<Ngp>;
+
+    fn deref(&self) -> &System<Ngp> {
+        self.inner.system_ref()
+    }
+}
+
+impl core::ops::DerefMut for DebugMachine {
+    fn deref_mut(&mut self) -> &mut System<Ngp> {
+        self.inner.system_mut()
+    }
+}
+
+impl DebugMachine {
+    fn new(system: System<Ngp>) -> Self {
+        Self {
+            inner: crate::NgpDebugSession::new(system),
+        }
+    }
+
+    /// The machine's cut. Named apart from [`System::cut`] so a const call does not
+    /// look like it goes through [`core::ops::Deref`].
+    const fn guest_cut(&self) -> Time {
+        self.inner.system_ref().cut()
+    }
+
+    fn debug(&mut self) -> &mut crate::NgpDebugSession {
+        &mut self.inner
+    }
+
+    fn debug_ref(&self) -> &crate::NgpDebugSession {
+        &self.inner
+    }
+}
+
 /// The Neo Geo Pocket session.
 #[allow(clippy::struct_excessive_bools)]
 pub struct NgpSession {
-    pub(crate) system: System<Ngp>,
+    pub(crate) system: DebugMachine,
     pub(crate) states: Box<state::States>,
     recovery: Box<Slot<Machine>>,
     prediction: Option<Box<Prediction>>,
@@ -560,8 +602,14 @@ impl NgpSession {
                 label: "Neo Geo Pocket pad".into(),
             }],
             profiling: None,
-            system,
+            system: DebugMachine::new(system),
         }
+    }
+
+    /// Install names from a `game.map` or `game.sym` sidecar. They label the debugger
+    /// and change nothing the machine does.
+    pub fn set_symbols(&mut self, symbols: top_probe::ngp::NgpSymbols) {
+        self.system.debug().set_symbols(symbols);
     }
 
     /// Install host profiling callbacks outside saved state. Field runs report
@@ -594,7 +642,7 @@ impl NgpSession {
 
     #[must_use]
     pub const fn cut(&self) -> Time {
-        self.system.cut()
+        self.system.guest_cut()
     }
 
     #[must_use]
@@ -917,6 +965,7 @@ impl NgpSession {
         // follow its earlier events.
         self.movie = None;
         self.port_movie = None;
+        self.system.debug().note_timeline_changed();
     }
 
     /// Tell the writer how a restore relates to its timeline.
@@ -942,9 +991,15 @@ impl NgpSession {
             capture: &mut self.pcm,
             sink: ctl.audio.then_some(sink),
         };
-        let outcome = if let Some(hooks) = self.profiling {
+        // Host profiling and an armed debugger do not share one run. A rule, a step,
+        // a trace, a code/data log, the BIOS-call log, the Pocket profiler or a
+        // last-writer watch takes the debugger path, and this field is not profiled.
+        let observing = self.system.debug_ref().observing();
+        let hooks = self.profiling.filter(|_| !observing);
+        let mut at_field_end = None;
+        let outcome = if let Some(hooks) = hooks {
             let _core = hooks.scope(Stage::Scheduler);
-            if let Some(callbacks) = hooks.sampling {
+            let outcome = if let Some(callbacks) = hooks.sampling {
                 let state = SampleState::new(callbacks);
                 let outcome = self.system.run_ngp_with_audio(
                     &mut ProfiledPlay(state.hooks()),
@@ -961,10 +1016,31 @@ impl NgpSession {
                     &mut self.recovery,
                     &mut audio,
                 )
-            }
+            };
+            // An unarmed profiled run has no debugger stops. Drop that type so it
+            // meets the debugger path at the field close below.
+            forget_stops(outcome)
         } else {
-            self.system
-                .run_ngp_with_audio(&mut Play, target, &mut self.recovery, &mut audio)
+            // The debugger's run is the Play run when nothing is armed, and the
+            // stoppable run when a rule, a step or a logger is. Either way the
+            // retained pairs are published.
+            let run = self.system.debug().run_until_with_audio(target, &mut audio);
+            // A stop before the field ends leaves the picture and the field count
+            // alone. A stop on the field's own cut still closes the field, then
+            // reports the stop.
+            match run {
+                crate::NgpRun::Reached(cut) => top_core::RunOutcome::Reached(cut),
+                crate::NgpRun::Stopped(reason) if reason.cut != target => {
+                    return RunOutcome::Stopped(reason);
+                }
+                crate::NgpRun::Stopped(mut reason) => {
+                    reason.field_finalized = true;
+                    let cut = reason.cut;
+                    at_field_end = Some(reason);
+                    top_core::RunOutcome::Reached(cut)
+                }
+                crate::NgpRun::Failed(outcome) => outcome,
+            }
         };
         if let Err(stop) = settle(&self.system, target, outcome) {
             return RunOutcome::Stopped(stop);
@@ -993,11 +1069,16 @@ impl NgpSession {
         if ctl.phase == ExecutionPhase::Retained {
             self.confirm_saves();
         }
-        RunOutcome::FrameDone
+        at_field_end.map_or(RunOutcome::FrameDone, RunOutcome::Stopped)
     }
 
     /// Run `depth` fields ahead on private storage, paint the last one and put
     /// the live machine back. Nothing here reaches the writer.
+    ///
+    /// The caller runs this only when the debugger is not observing. The plain
+    /// `Play` path then matches the field that just finished. A breakpoint, a
+    /// step, a trace, a logger or a profiler skips prediction, and the picture
+    /// is the machine's own.
     fn predict(&mut self, depth: NonZeroU8) -> bool {
         let prediction = self.prediction.get_or_insert_with(|| {
             Box::new(Prediction {
@@ -1150,7 +1231,8 @@ impl CoreSession for NgpSession {
     }
 
     fn probe(&mut self) -> Option<&mut dyn Probe> {
-        None
+        // An integrity claim refuses the debugger, as on Neo Geo CD.
+        self.claim.is_none().then_some(self.system.debug())
     }
 
     fn layers(&mut self) -> Option<&mut dyn LayerTap> {
@@ -1217,6 +1299,7 @@ impl CoreSession for NgpSession {
         let predicted = ctl.video
             && done
             && self.claim.is_none()
+            && !self.system.debug_ref().observing()
             && self.run_ahead.is_some_and(|depth| self.predict(depth));
         if ctl.video && result == RunOutcome::FrameDone {
             // A speculative field is not the picture the player keeps. Blending
@@ -1494,6 +1577,30 @@ const fn event_error(error: SubmitError) -> EventError {
         SubmitError::Past => EventError::Past,
         SubmitError::Full => EventError::Full,
         SubmitError::Invalid => EventError::Unsupported,
+    }
+}
+
+/// Drop a stop type an unarmed run never produces, so the profiled path and the
+/// debugger path close a field the same way.
+fn forget_stops<A, B>(outcome: top_core::RunOutcome<A>) -> top_core::RunOutcome<B> {
+    use top_core::RunOutcome::{
+        AuditError, DeviceStopped, InvalidPolicy, InvalidTarget, MediaFault, Reached, StateError,
+        Stopped, UnknownHardware,
+    };
+    match outcome {
+        Reached(cut) => Reached(cut),
+        Stopped { .. } => unreachable!("an unarmed Pocket run has no debugger stop"),
+        DeviceStopped { cut, errors, .. } => DeviceStopped {
+            cut,
+            errors,
+            stops: alloc::vec::Vec::new(),
+        },
+        UnknownHardware { cut, evidence } => UnknownHardware { cut, evidence },
+        MediaFault { cut, fault } => MediaFault { cut, fault },
+        InvalidTarget => InvalidTarget,
+        InvalidPolicy => InvalidPolicy,
+        AuditError(error) => AuditError(error),
+        StateError(error) => StateError(error),
     }
 }
 

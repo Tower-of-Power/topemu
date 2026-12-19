@@ -335,10 +335,23 @@ impl NgpDebugSession {
     /// tracking, when on, observes every run. Freezes reassert at the end of a run that
     /// reaches its target.
     pub fn run_until(&mut self, target: Time) -> NgpRun {
+        self.drive(target, None)
+    }
+
+    /// [`Self::run_until`] while publishing the indexed pairs of each retained pass.
+    pub(crate) fn run_until_with_audio(
+        &mut self,
+        target: Time,
+        audio: &mut dyn top_core::av::AudioSink,
+    ) -> NgpRun {
+        self.drive(target, Some(audio))
+    }
+
+    fn drive(&mut self, target: Time, audio: Option<&mut dyn top_core::av::AudioSink>) -> NgpRun {
         if let Some(journal) = self.exec.obs.writes.as_mut() {
             journal.records.clear();
         }
-        let run = self.run_core(target);
+        let run = self.run_core(target, audio.is_some());
         // The core keeps a run that ended on unknown hardware at the cut it reached, and the
         // writes up to it stand, so the coverage follows.
         let through = match &run {
@@ -355,6 +368,17 @@ impl NgpDebugSession {
         }
         if matches!(run, NgpRun::Reached(_)) && !self.edit.freezes.is_empty() {
             self.apply_freezes();
+        }
+        if let Some(audio) = audio {
+            for (first, rate, frames) in self.pcm_out.drain(..) {
+                audio.push(top_core::av::PcmBatch {
+                    first,
+                    rate,
+                    frames: &frames,
+                });
+            }
+        } else {
+            self.pcm_out.clear();
         }
         run
     }
