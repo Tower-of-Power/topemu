@@ -412,6 +412,10 @@ impl RuntimeSession for NgpDesktop {
         &mut self.session
     }
 
+    fn achievement_memory(&self) -> Option<&dyn top_host_api::AchievementMemory> {
+        Some(&self.session)
+    }
+
     fn cut(&self) -> Time {
         self.session.cut()
     }

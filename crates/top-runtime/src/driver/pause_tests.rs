@@ -182,6 +182,7 @@ impl<'a> Rig<'a> {
                 status: Arc::clone(&status),
                 playback: PlaybackConfig::default(),
                 meganet_server: None,
+                achievement_hook: None,
             },
             Box::new(device.clone()),
             AudioConfig::default(),
