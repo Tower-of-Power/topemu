@@ -14,6 +14,7 @@ No ROM data, captures, private indexes or local library paths are published.
 | NES / Famicom / Famicom Disk System | [No sweep yet](nes.md) |
 | Atari 2600 | [No sweep yet](atari-2600.md) |
 | Neo Geo Pocket / Pocket Color | [No sweep yet](neo-geo-pocket.md) |
+| Neo Geo (AES / MVS) | [No sweep yet; 0 / 307 supported](neo-geo.md) |
 
 “Runs” means the game ran 2,700 automated fields (~45 s) with a picture and audio.
 It does **not** mean it is fully playable or verified. The sweep uses scripted input;
@@ -87,3 +88,10 @@ for reproduction and report details.
 
 No owner-verified results recorded yet. Future entries should identify the tested
 edition/hash, build, progress reached, input method and observed picture/audio issues.
+
+## Neo Geo per-revision qualification report
+
+The Neo Geo compatibility table ([`neo-geo.md`](neo-geo.md)) and machine-readable
+system labels ([`neo-geo-labels.json`](neo-geo-labels.json)) are generated from
+I-NG-QUAL outputs rather than a compatibility sweep. Regenerate them with
+`python3 -I tools/neogeo_compat.py generate` (or verify freshness with `check`).
