@@ -4,6 +4,7 @@ mod ext;
 mod input;
 mod memory;
 mod message;
+mod neogeo;
 mod ngcd;
 mod options;
 mod state;
@@ -86,6 +87,7 @@ enum Session {
     Md(Box<NativeSession<Md>>),
     Sms(Box<SmsSession>),
     Ngcd(Box<top_session::NgcdSession>),
+    NeoGeo(Box<top_session::NeoGeoSession>),
 }
 
 impl Session {
@@ -93,7 +95,7 @@ impl Session {
         match self {
             Self::Md(s) => Some(s.settings()),
             Self::Mars(s) => Some(s.settings()),
-            Self::Sms(_) | Self::Ngcd(_) => None,
+            Self::Sms(_) | Self::Ngcd(_) | Self::NeoGeo(_) => None,
         }
     }
 
@@ -102,7 +104,7 @@ impl Session {
             Session::Md(session) => Some(session.gun_geometry()),
             Session::Mars(session) => Some(session.gun_geometry()),
             Session::Sms(session) => session.gun_geometry(),
-            Session::Ngcd(_) => return top_gfx::dither::Dither::default(),
+            Session::Ngcd(_) | Session::NeoGeo(_) => return top_gfx::dither::Dither::default(),
         };
         top_gfx::dither::Dither::native(
             options::dither_mode(environment),
@@ -112,12 +114,15 @@ impl Session {
     }
 
     fn execution_phase(&self) -> ExecutionPhase {
-        // For NGCD the frontend owns retention and SAVE_RAM writes.
-        // Leave native card confirmation to the native host.
-        if matches!(self, Self::Ngcd(_)) {
-            ExecutionPhase::Replay
-        } else {
-            ExecutionPhase::Retained
+        match self {
+            // For NGCD the frontend owns retention and SAVE_RAM writes.
+            // Leave native card confirmation to the native host.
+            Self::Ngcd(_) => ExecutionPhase::Replay,
+            // Neo Geo uses Retained only when its durable neogeo_persist store is open.
+            Self::NeoGeo(session) if session.saves().is_none() => ExecutionPhase::Replay,
+            Self::Md(_) | Self::Mars(_) | Self::Sms(_) | Self::NeoGeo(_) => {
+                ExecutionPhase::Retained
+            }
         }
     }
 
@@ -127,6 +132,7 @@ impl Session {
             Self::Mars(session) => session.as_ref(),
             Self::Sms(session) => session.as_ref(),
             Self::Ngcd(session) => session.as_ref(),
+            Self::NeoGeo(session) => session.as_ref(),
         }
     }
 
@@ -136,6 +142,7 @@ impl Session {
             Self::Mars(session) => session.as_mut(),
             Self::Sms(session) => session.as_mut(),
             Self::Ngcd(session) => session.as_mut(),
+            Self::NeoGeo(session) => session.as_mut(),
         }
     }
 }
@@ -153,6 +160,9 @@ struct Loaded {
     state_size: usize,
     mirrors: Mirrors,
     sc_keyboard: bool,
+    neogeo_store: Option<neogeo::PersistStore>,
+    neogeo_crop_304: bool,
+    neogeo_crop_buf: Vec<u8>,
     /// The text each extension table lends last, freed at unload.
     ext_text: [CString; 3],
 }
@@ -350,6 +360,7 @@ impl Core {
             Session::Mars(session) => session.host_state_size(),
             Session::Sms(session) => session.host_state_size(),
             Session::Ngcd(session) => session.host_state_size(),
+            Session::NeoGeo(session) => session.host_state_size(),
         };
         let Ok(state_size) = state_size else {
             return false;
@@ -381,6 +392,9 @@ impl Core {
             state_size,
             mirrors,
             sc_keyboard: true,
+            neogeo_store: None,
+            neogeo_crop_304: false,
+            neogeo_crop_buf: Vec::new(),
             ext_text: Default::default(),
         });
         true
@@ -727,7 +741,7 @@ impl Core {
                         .iter()
                         .any(|entry| entry.id == device)
             }
-            Some(Session::Ngcd(_)) => {
+            Some(Session::Ngcd(_) | Session::NeoGeo(_)) => {
                 matches!(device, abi::RETRO_DEVICE_NONE | abi::RETRO_DEVICE_JOYPAD)
             }
             None => {
@@ -766,6 +780,9 @@ impl Core {
         let mode = if let Session::Sms(session) = &mut loaded.session {
             options::update_sms(self.environment, session);
             Interlace::Single
+        } else if let Session::NeoGeo(session) = &mut loaded.session {
+            loaded.neogeo_crop_304 = neogeo::update_options(self.environment, session);
+            Interlace::Single
         } else if matches!(loaded.session, Session::Ngcd(_)) {
             Interlace::Single
         } else {
@@ -802,6 +819,11 @@ impl Core {
         let dither_settings = loaded.session.dither_settings(self.environment);
         let _ = loaded.session.as_core_mut().run_frame(control, &mut out);
         if let VideoOut::Software(frame) = out.video {
+            let frame = if loaded.neogeo_crop_304 && matches!(loaded.session, Session::NeoGeo(_)) {
+                neogeo::crop_304(frame, &mut loaded.neogeo_crop_buf)
+            } else {
+                frame
+            };
             let frame = loaded
                 .presenter
                 .prepare(&mut loaded.dither, frame, mode, dither_settings);
@@ -847,6 +869,11 @@ impl Core {
             }
         }
         loaded.dropped = loaded.dropped.saturating_add(audio.dropped);
+        if let (Session::NeoGeo(session), Some(store)) =
+            (&mut loaded.session, &mut loaded.neogeo_store)
+        {
+            neogeo::pump_saves(self.environment, session, store);
+        }
         loaded.mirrors.export(&mut loaded.session);
         self.report_guest_diagnostics();
     }
@@ -959,9 +986,13 @@ impl Core {
 
 fn supports_achievements(session: &Session) -> bool {
     // All currently exported systems have RetroAchievements console IDs (ADR-0022 §4):
-    // MD = 1, PBC = 11, 32X = 10, SMS = 11, GG = 15, SG-1000 = 33, NGCD = 56.
+    // MD = 1, PBC = 11, 32X = 10, SMS = 11, GG = 15, SG-1000 = 33, NGCD = 56, Neo Geo = 27.
     match session {
-        Session::Md(_) | Session::Mars(_) | Session::Sms(_) | Session::Ngcd(_) => true,
+        Session::Md(_)
+        | Session::Mars(_)
+        | Session::Sms(_)
+        | Session::Ngcd(_)
+        | Session::NeoGeo(_) => true,
     }
 }
 
@@ -1244,7 +1275,7 @@ exports! {
                 Session::Md(session) => session.is_pal(),
                 Session::Mars(session) => session.is_pal(),
                 Session::Sms(session) => session.board().is_pal(),
-                Session::Ngcd(_) => false,
+                Session::Ngcd(_) | Session::NeoGeo(_) => false,
             };
             if pal {
                 abi::RETRO_REGION_PAL

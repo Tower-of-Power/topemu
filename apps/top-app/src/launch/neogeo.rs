@@ -32,12 +32,13 @@ use top_content::{
     },
 };
 use top_runtime::{
-    Clock, NEOGEO_BIOS_KEY, NEOGEO_BOARD_KEY, NEOGEO_CROP_304_KEY, NEOGEO_DIP_CHUTES_KEY,
-    NEOGEO_DIP_COMM_ID_KEY, NEOGEO_DIP_CONTROLLER_KEY, NEOGEO_DIP_FREE_PLAY_KEY,
-    NEOGEO_DIP_FREEZE_KEY, NEOGEO_DIP_LINK_KEY, NEOGEO_DIP_SETTING_KEY, NEOGEO_REGION_KEY,
-    NEOGEO_RTC_KEY, NEOGEO_RUN_AHEAD_KEY, NeoGeoBoard, NeoGeoBoardVariant, NeoGeoCalendar,
-    NeoGeoFirmware, NeoGeoFirmwareClass, NeoGeoRtcChoice, NeoGeoRtcOrigin, NeoGeoSession,
-    ResolvedNeoGeoSettings, Runtime, RuntimeOptions, config::Config,
+    Clock, NEOGEO_BIOS_KEY, NEOGEO_BOARD_KEY, NEOGEO_CONTROLLER_KEY, NEOGEO_CROP_304_KEY,
+    NEOGEO_DIP_CHUTES_KEY, NEOGEO_DIP_COMM_ID_KEY, NEOGEO_DIP_CONTROLLER_KEY,
+    NEOGEO_DIP_FREE_PLAY_KEY, NEOGEO_DIP_FREEZE_KEY, NEOGEO_DIP_LINK_KEY, NEOGEO_DIP_SETTING_KEY,
+    NEOGEO_REGION_KEY, NEOGEO_RTC_KEY, NEOGEO_RUN_AHEAD_KEY, NeoGeoBoard, NeoGeoBoardVariant,
+    NeoGeoCalendar, NeoGeoControllerKind, NeoGeoFirmware, NeoGeoFirmwareClass, NeoGeoRtcChoice,
+    NeoGeoRtcOrigin, NeoGeoSession, ResolvedNeoGeoSettings, Runtime, RuntimeOptions,
+    config::Config,
 };
 use top_session::neogeo_persist::{BiosChangePolicy, CabinetId, CardId, FileError, Files, Store};
 use top_ui::{
@@ -62,6 +63,29 @@ pub(crate) const DEFAULT_CARD_ID: CardId = CardId([0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 
 /// Fixed calendar used when the user selects "Fixed calendar" (2026-01-01 00:00:00 UTC).
 const FIXED_CALENDAR_UNIX: u64 = 1_767_225_600;
+
+/// BIOS images known to support the `NEO-FTC1B` four-player splitter
+/// (S-NG-MVS quirk 18: `sp-45.sp1` and `japan-j3.bin`).
+const KIZUNA4P_BIOS_SHA1: [&str; 2] = [
+    "cdf1f49e3ff2bac528c21ed28449cf35b7957dc1",
+    "e92910e20092577a4523a6b39d578a71d4de7085",
+];
+
+/// Resolve the configured MVS special-controller wiring.
+pub(crate) fn resolve_controller(
+    config: &Config,
+    game_key: &str,
+) -> Result<NeoGeoControllerKind, Problem> {
+    let raw = option(config, game_key, NEOGEO_CONTROLLER_KEY).unwrap_or("standard");
+    NeoGeoControllerKind::from_key(raw).ok_or_else(|| {
+        Problem::new(
+            format!(
+                "Unknown Neo Geo controller wiring \u{201c}{raw}\u{201d}. Choose Standard or a listed peripheral in Settings."
+            ),
+            format!("unrecognized NeoGeoControllerKind key {raw:?}"),
+        )
+    })
+}
 
 /// Map a Settings → BIOS key to a Neo Geo firmware role.
 pub(crate) fn bios_role(key: &str) -> Option<Role> {
@@ -150,6 +174,17 @@ pub(crate) fn resolve_variant(
     game_key: &str,
     aes_only: bool,
 ) -> Result<(NeoGeoBoardVariant, bool), Problem> {
+    resolve_variant_for_controller(config, game_key, aes_only, NeoGeoControllerKind::Standard)
+}
+
+/// Resolve the board variant, defaulting to MV-1B when an 8-pin header
+/// peripheral (Irritating Maze or `kizuna4p`) is chosen with Auto board.
+pub(crate) fn resolve_variant_for_controller(
+    config: &Config,
+    game_key: &str,
+    aes_only: bool,
+    controller: NeoGeoControllerKind,
+) -> Result<(NeoGeoBoardVariant, bool), Problem> {
     let raw = config
         .game_boards
         .get(game_key)
@@ -157,7 +192,9 @@ pub(crate) fn resolve_variant(
         .or_else(|| option(config, game_key, NEOGEO_BOARD_KEY))
         .unwrap_or("auto");
     if raw == "auto" {
-        let variant = if aes_only {
+        let variant = if controller.requires_8pin_header() {
+            NeoGeoBoardVariant::Mv1B
+        } else if aes_only {
             NeoGeoBoardVariant::Aes
         } else {
             NeoGeoBoardVariant::Mv1
@@ -178,7 +215,56 @@ pub(crate) fn resolve_variant(
             format!("variant {} unavailable: {reason}", variant.key()),
         ));
     }
+    if controller != NeoGeoControllerKind::Standard {
+        if variant.board() != NeoGeoBoard::Mvs {
+            return Err(Problem::new(
+                format!(
+                    "{} requires an MVS board, not {}.",
+                    controller.name(),
+                    variant.name()
+                ),
+                format!(
+                    "controller {} incompatible with AES variant {}",
+                    controller.key(),
+                    variant.key()
+                ),
+            ));
+        }
+        if controller.requires_8pin_header() && !variant.spec().header_8pin() {
+            return Err(Problem::new(
+                format!(
+                    "{} requires an MV-1B or MV-1C board with an 8-pin header, not {}.",
+                    controller.name(),
+                    variant.name()
+                ),
+                format!("controller {} requires 8-pin header", controller.key()),
+            ));
+        }
+        if controller.requires_mahjong_port() && variant.spec().mahjong_ports == 0 {
+            return Err(Problem::new(
+                format!(
+                    "{} requires a board with 15-pin mahjong ports, not {}.",
+                    controller.name(),
+                    variant.name()
+                ),
+                format!("controller {} requires mahjong port", controller.key()),
+            ));
+        }
+    }
     Ok((variant, false))
+}
+
+fn firmware_row_for_controller(
+    board: NeoGeoBoard,
+    bios_pref: &str,
+    controller: NeoGeoControllerKind,
+) -> Row {
+    match (board, bios_pref, controller) {
+        (NeoGeoBoard::Aes, "debug", _) => Row::AesDev,
+        (NeoGeoBoard::Aes, _, _) => Row::Aes,
+        (NeoGeoBoard::Mvs, _, NeoGeoControllerKind::IrrMaze) => Row::MvsGame,
+        (NeoGeoBoard::Mvs, _, _) => Row::Mvs,
+    }
 }
 
 /// Check whether a catalogue recipe declares an AES-only set.
@@ -189,6 +275,16 @@ pub(crate) fn recipe_is_aes_only(board_token: &str) -> bool {
 
 /// Build the active-low MVS hard DIP byte from config (0 = switch ON, 1 = OFF).
 pub(crate) fn dip_byte(config: &Config, game_key: &str) -> u8 {
+    dip_byte_for_controller(config, game_key, NeoGeoControllerKind::Standard)
+}
+
+/// Build the active-low MVS hard DIP byte, defaulting DIP 3 ON for mahjong
+/// panels and DIP 2 ON for `kizuna4p` when those options are not overridden.
+pub(crate) fn dip_byte_for_controller(
+    config: &Config,
+    game_key: &str,
+    controller: NeoGeoControllerKind,
+) -> u8 {
     use top_session::{
         NEOGEO_DIP_CABINET, NEOGEO_DIP_FREE_PLAY, NEOGEO_DIP_FREEZE, NEOGEO_DIP_LINK_ENABLE,
         NEOGEO_DIP_LINK_ID, NEOGEO_DIP_MAHJONG, NEOGEO_DIP_SETTING_MODE,
@@ -198,10 +294,18 @@ pub(crate) fn dip_byte(config: &Config, game_key: &str) -> u8 {
     if on(NEOGEO_DIP_SETTING_KEY) {
         byte &= !NEOGEO_DIP_SETTING_MODE;
     }
-    if on(NEOGEO_DIP_CHUTES_KEY) {
+    let chutes_on = match option(config, game_key, NEOGEO_DIP_CHUTES_KEY) {
+        Some(v) => v == "on",
+        None => controller == NeoGeoControllerKind::Kizuna4p,
+    };
+    if chutes_on {
         byte &= !NEOGEO_DIP_CABINET;
     }
-    if on(NEOGEO_DIP_CONTROLLER_KEY) {
+    let mahjong_on = match option(config, game_key, NEOGEO_DIP_CONTROLLER_KEY) {
+        Some(v) => v == "on",
+        None => controller == NeoGeoControllerKind::Mahjong,
+    };
+    if mahjong_on {
         byte &= !NEOGEO_DIP_MAHJONG;
     }
     let comm_id = option(config, game_key, NEOGEO_DIP_COMM_ID_KEY)
@@ -285,6 +389,7 @@ fn pick_firmware_path(
     role: Role,
     region: &str,
     bios_pref: &str,
+    controller: NeoGeoControllerKind,
 ) -> Option<PathBuf> {
     if let Some(explicit) = crate::bios::path(config, bios_key(role)) {
         return Some(explicit.to_owned());
@@ -293,8 +398,16 @@ fn pick_firmware_path(
     if role == Role::Bios {
         // Walk catalogue preference order so `sp-s2.sp1` wins for MVS Auto
         // and `neo-epo.bin` wins for AES Auto (ADR-0021 / plan D7).
+        // For `kizuna4p`, prefer the two BIOS images documented for NEO-FTC1B
+        // (S-NG-MVS quirk 18).
         for want in &accepted {
             if !bios_matches(*want, bios_pref) || !region_matches(*want, region) {
+                continue;
+            }
+            if controller == NeoGeoControllerKind::Kizuna4p
+                && matches!(bios_pref, "auto" | "stock")
+                && !KIZUNA4P_BIOS_SHA1.contains(&want.sha1)
+            {
                 continue;
             }
             if let Some((_, path)) = inventory
@@ -624,6 +737,7 @@ pub(crate) fn next_cabinet_id(store_dir: &Path, existing: &[SavedCabinet]) -> Ca
 pub(crate) struct NeoGeoStart {
     pub variant: NeoGeoBoardVariant,
     pub cabinet_id: CabinetId,
+    pub controller: NeoGeoControllerKind,
     pub firmware: NeoGeoFirmware,
     pub bios_entry: Entry,
     pub bios_sha256: [u8; 32],
@@ -646,6 +760,7 @@ impl NeoGeoStart {
         options: RuntimeOptions,
     ) -> io::Result<GameRuntime> {
         let variant = self.variant;
+        let controller = self.controller;
         let board = variant.board();
         let cab_id = self.cabinet_id;
         let firmware = self.firmware.clone();
@@ -715,8 +830,8 @@ impl NeoGeoStart {
                     settings,
                 )
             } else {
-                NeoGeoSession::boot_variant_with_saves(
-                    variant, firmware, core_cart, start, settings,
+                NeoGeoSession::boot_variant_with_controller_and_saves(
+                    variant, controller, firmware, core_cart, start, settings,
                 )
             }
             .map_err(|error| io::Error::other(error.to_string()))?;
@@ -976,28 +1091,58 @@ pub(super) fn stage(
     let bios_dir = folders.path(DataFolder::Bios, config);
     let (cartridge, aes_only, recipe_supported) =
         load_cartridge(&source, &bios_dir).map_err(refuse)?;
-    let (variant, is_auto) = resolve_variant(config, &key, aes_only).map_err(refuse)?;
+    let controller = resolve_controller(config, &key).map_err(refuse)?;
+    let (variant, is_auto) =
+        resolve_variant_for_controller(config, &key, aes_only, controller).map_err(refuse)?;
     let board = variant.board();
     let bios_pref = option(config, &key, NEOGEO_BIOS_KEY).unwrap_or("auto");
     let region_pref = option(config, &key, NEOGEO_REGION_KEY).unwrap_or("auto");
-    let row = match (board, bios_pref) {
-        (NeoGeoBoard::Aes, "debug") => Row::AesDev,
-        (NeoGeoBoard::Aes, _) => Row::Aes,
-        (NeoGeoBoard::Mvs, _) => Row::Mvs,
-    };
+    let row = firmware_row_for_controller(board, bios_pref, controller);
     let inventory = scan_folder(&bios_dir);
-    let bios_path = pick_firmware_path(config, &inventory, row, Role::Bios, region_pref, bios_pref);
+    let bios_path = pick_firmware_path(
+        config,
+        &inventory,
+        row,
+        Role::Bios,
+        region_pref,
+        bios_pref,
+        controller,
+    );
     let sm1_path = if board == NeoGeoBoard::Mvs {
-        pick_firmware_path(config, &inventory, row, Role::Sm1, region_pref, bios_pref)
+        pick_firmware_path(
+            config,
+            &inventory,
+            row,
+            Role::Sm1,
+            region_pref,
+            bios_pref,
+            controller,
+        )
     } else {
         None
     };
     let sfix_path = if board == NeoGeoBoard::Mvs {
-        pick_firmware_path(config, &inventory, row, Role::Sfix, region_pref, bios_pref)
+        pick_firmware_path(
+            config,
+            &inventory,
+            row,
+            Role::Sfix,
+            region_pref,
+            bios_pref,
+            controller,
+        )
     } else {
         None
     };
-    let l0_path = pick_firmware_path(config, &inventory, row, Role::L0, region_pref, bios_pref);
+    let l0_path = pick_firmware_path(
+        config,
+        &inventory,
+        row,
+        Role::L0,
+        region_pref,
+        bios_pref,
+        controller,
+    );
     let resolved_fw = fw::load(
         row,
         Paths {
@@ -1019,7 +1164,7 @@ pub(super) fn stage(
     let core_fw = to_core_firmware(board, &resolved_fw)
         .map_err(|e| refuse(Problem::new(e.to_string(), "firmware conversion")))?;
     let bios_sha256: [u8; 32] = Sha256::digest(resolved_fw.firmware.bios()).into();
-    let dips = dip_byte(config, &key);
+    let dips = dip_byte_for_controller(config, &key, controller);
     let fixed_clock = option(config, &key, NEOGEO_RTC_KEY) == Some("fixed");
     let run_ahead = option(config, &key, NEOGEO_RUN_AHEAD_KEY)
         .and_then(|v| v.parse::<u8>().ok())
@@ -1067,6 +1212,7 @@ pub(super) fn stage(
     let start = NeoGeoStart {
         variant,
         cabinet_id: DEFAULT_CABINET_ID,
+        controller,
         firmware: core_fw,
         bios_entry: resolved_fw.bios,
         bios_sha256,
@@ -1272,6 +1418,7 @@ pub(super) fn stage_cabinet(
     let start = NeoGeoStart {
         variant,
         cabinet_id: CabinetId(cabinet.id),
+        controller: NeoGeoControllerKind::Standard,
         firmware: core_fw,
         bios_entry: resolved_fw.bios,
         bios_sha256,
@@ -1381,5 +1528,54 @@ mod tests {
         assert_eq!(loaded, vec![cab1]);
         let id2 = next_cabinet_id(&store_path, &loaded);
         assert_eq!(u128::from_be_bytes(id2.0), 3);
+    }
+
+    #[test]
+    fn special_controllers_resolve_auto_board_firmware_row_and_default_dips() {
+        let mut config = Config::default();
+        assert_eq!(
+            resolve_controller(&config, "g").unwrap(),
+            NeoGeoControllerKind::Standard
+        );
+        config
+            .options
+            .insert(NEOGEO_CONTROLLER_KEY.into(), "irrmaze".into());
+        let irr = resolve_controller(&config, "g").unwrap();
+        assert_eq!(irr, NeoGeoControllerKind::IrrMaze);
+        assert_eq!(
+            resolve_variant_for_controller(&config, "g", false, irr).unwrap(),
+            (NeoGeoBoardVariant::Mv1B, true)
+        );
+        assert_eq!(
+            firmware_row_for_controller(NeoGeoBoard::Mvs, "auto", irr),
+            Row::MvsGame
+        );
+        config.game_boards.insert("g".into(), "mv-1".into());
+        assert!(resolve_variant_for_controller(&config, "g", false, irr).is_err());
+
+        config.game_boards.clear();
+        config
+            .options
+            .insert(NEOGEO_CONTROLLER_KEY.into(), "kizuna4p".into());
+        let kiz = resolve_controller(&config, "g").unwrap();
+        assert_eq!(
+            resolve_variant_for_controller(&config, "g", false, kiz).unwrap(),
+            (NeoGeoBoardVariant::Mv1B, true)
+        );
+        assert_eq!(
+            dip_byte_for_controller(&config, "g", kiz),
+            0xff & !top_session::NEOGEO_DIP_CABINET
+        );
+
+        config
+            .options
+            .insert(NEOGEO_CONTROLLER_KEY.into(), "mahjong".into());
+        let mj = resolve_controller(&config, "g").unwrap();
+        assert_eq!(
+            dip_byte_for_controller(&config, "g", mj),
+            0xff & !top_session::NEOGEO_DIP_MAHJONG
+        );
+        config.game_boards.insert("g".into(), "mv-1fz".into());
+        assert!(resolve_variant_for_controller(&config, "g", false, mj).is_err());
     }
 }

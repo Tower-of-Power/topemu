@@ -690,6 +690,10 @@ impl RuntimeSession for NativeSession<top_core::MdCd> {
         self
     }
 
+    fn achievement_memory(&self) -> Option<&dyn top_host_api::AchievementMemory> {
+        Some(self)
+    }
+
     fn cut(&self) -> top_host_api::Time {
         self.cut()
     }

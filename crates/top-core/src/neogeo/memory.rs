@@ -33,6 +33,7 @@ use top_neogeo::{
     irq::Interrupts,
     map::{self, Region},
     mvs::{self, Cabinet},
+    peripherals::Peripherals,
     profile::Board,
     protection::{MslugxSerial, ProtectionState, PvcDevice, PvcTrigger, SmaDevice},
     regs::{Applied, Registers},
@@ -128,6 +129,9 @@ pub(super) struct Controls {
     pub(super) z80_m1_override: bool,
     /// Per-slot mutable cartridge state (`NGCR` v5, `NCS0..NCS5`).
     pub(super) slots: [SlotState; MAX_SLOTS],
+    /// Controller-select latch (`$380001`) and S-NG-MVS special peripherals
+    /// (`NGCT` v6, I-NG-PAD2 #931).
+    pub(super) peripherals: Peripherals,
 }
 
 pod_struct!(Controls {
@@ -140,6 +144,7 @@ pod_struct!(Controls {
     7 => displays: SlotDisplays,
     8 => z80_m1_override: bool,
     9 => slots: [SlotState; MAX_SLOTS],
+    10 => peripherals: Peripherals,
 });
 
 impl Controls {
@@ -170,6 +175,7 @@ impl Controls {
             displays: SlotDisplays::power_on(),
             z80_m1_override: false,
             slots: [SlotState::power_on(); MAX_SLOTS],
+            peripherals: Peripherals::power_on(),
         }
     }
 
@@ -206,6 +212,7 @@ impl Controls {
         }
         self.cabinet.reset(fit);
         self.card.reset();
+        self.peripherals.reset();
     }
 }
 
@@ -665,7 +672,11 @@ impl NeoGeoMachine {
             }
             Region::Status380 if !word && addr & 1 != 0 => {
                 // Only odd-byte writes act on the output range (SYS quirk 20).
-                if addr == CARD_BANK_PORT {
+                if addr == mvs::CONTROLLER_SELECT_PORT {
+                    self.controls
+                        .peripherals
+                        .write_select(self.config.controller, lo);
+                } else if addr == CARD_BANK_PORT {
                     if self.config.has_card_slot() {
                         self.controls.card.write_bank(lo);
                     }
@@ -1064,6 +1075,16 @@ fn read_main_byte(
                 out | controls.rtc.read_bits(at)
             })
         }
+        Region::Inputs300 if addr & 0x81 == 0 && config.board == Board::Mvs => Some(
+            controls
+                .peripherals
+                .read_p1(config.controller, controls.regs.inputs),
+        ),
+        Region::Inputs340 if addr & 1 == 0 && config.board == Board::Mvs => Some(
+            controls
+                .peripherals
+                .read_p2(config.controller, controls.regs.inputs),
+        ),
         Region::Inputs300 if addr & 0x81 == 0x81 && config.board == Board::Mvs => {
             // Explicit variants drive the slot-count sense on bit 6 (S-NG-SYS quirk 9).
             controls.regs.read(addr).map(|byte| {
@@ -1074,10 +1095,16 @@ fn read_main_byte(
                 }
             })
         }
-        Region::Status380 if addr & 1 == 0 => controls
-            .regs
-            .read(addr)
-            .map(|byte| (byte & !CARD_STATUS_ABSENT) | controls.card.status_bits()),
+        Region::Status380 if addr & 1 == 0 => controls.regs.read(addr).map(|byte| {
+            let mut out = (byte & !CARD_STATUS_ABSENT) | controls.card.status_bits();
+            if config.board == Board::Mvs {
+                out = (out & !0x0f)
+                    | controls
+                        .peripherals
+                        .read_status_b_buttons(config.controller, controls.regs.inputs);
+            }
+            out
+        }),
         Region::Inputs300 | Region::Link320 | Region::Inputs340 | Region::Status380 => {
             controls.regs.read(addr)
         }

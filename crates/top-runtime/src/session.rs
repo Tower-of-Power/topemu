@@ -179,6 +179,12 @@ pub trait RuntimeSession {
     }
 
     fn core(&mut self) -> &mut dyn CoreSession;
+    /// Side-effect-free `RetroAchievements` memory view for this session, or
+    /// `None` when the system has no supported console ID (for example Mega LD
+    /// or Neo Geo AES/MVS deferred to `#960`).
+    fn achievement_memory(&self) -> Option<&dyn top_host_api::AchievementMemory> {
+        None
+    }
     /// Native sessions can hand the presenter a sealed MD field.
     fn presenter_session(&mut self) -> Option<&mut DebugSession> {
         None
@@ -469,6 +475,10 @@ impl RuntimeSession for DebugSession {
         self
     }
 
+    fn achievement_memory(&self) -> Option<&dyn top_host_api::AchievementMemory> {
+        Some(self)
+    }
+
     fn run_field<'frame>(
         &'frame mut self,
         journal: &mut top_session::EffectJournal,
@@ -558,20 +568,13 @@ impl<const PEER: bool> RuntimeSession
     }
 
     fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), top_host_api::DebugError> {
-        if enabled && self.has_accelerator() {
-            return Err(top_host_api::DebugError::IntegrityOption(
-                "Live PRO boards require the Play profile.",
-            ));
-        }
-        let fast_rom = top_core::VideoHacks::STRICT
-            .with(top_core::HackId::X32FastCartridgeRom, true)
-            .bits();
-        if enabled && self.reported_adapter_hacks() & fast_rom != 0 {
-            return Err(top_host_api::DebugError::IntegrityOption(
-                "Fast cartridge ROM access requires a new load with the option off.",
-            ));
-        }
-        Err(top_host_api::DebugError::Unsupported)
+        top_session::NativeSession::<top_core::S32xProfile<false, true, PEER>>::set_integrity_mode(
+            self, enabled,
+        )
+    }
+
+    fn debugger_status(&mut self) -> (bool, bool) {
+        (self.integrity_mode(), self.outside_writes() != 0)
     }
     fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
         self.picture()
@@ -585,6 +588,10 @@ impl<const PEER: bool> RuntimeSession
     }
     fn core(&mut self) -> &mut dyn CoreSession {
         self
+    }
+
+    fn achievement_memory(&self) -> Option<&dyn top_host_api::AchievementMemory> {
+        Some(self)
     }
 
     fn cut(&self) -> top_host_api::Time {
@@ -653,6 +660,10 @@ impl RuntimeSession for top_session::SmsSession {
 
     fn core(&mut self) -> &mut dyn CoreSession {
         self
+    }
+
+    fn achievement_memory(&self) -> Option<&dyn top_host_api::AchievementMemory> {
+        Some(self)
     }
 
     fn fired_hypotheses(&mut self) -> u32 {
@@ -748,6 +759,10 @@ impl RuntimeSession for top_session::A2600Session {
 
     fn core(&mut self) -> &mut dyn CoreSession {
         self
+    }
+
+    fn achievement_memory(&self) -> Option<&dyn top_host_api::AchievementMemory> {
+        Some(self)
     }
 
     fn rewind_session(&mut self) -> Option<&mut dyn RuntimeRewind> {
@@ -878,6 +893,10 @@ impl RuntimeSession for top_session::NgcdSession {
         self
     }
 
+    fn achievement_memory(&self) -> Option<&dyn top_host_api::AchievementMemory> {
+        Some(self)
+    }
+
     fn cut(&self) -> Time {
         self.cut()
     }
@@ -900,6 +919,10 @@ impl RuntimeSession for top_session::NgcdSession {
 
     fn video_accuracy_label(&self) -> Option<&'static str> {
         Some("Neo Geo CD RGB (placeholder)")
+    }
+
+    fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), top_host_api::DebugError> {
+        top_session::NgcdSession::set_integrity_mode(self, enabled)
     }
 
     /// The debugger's D10 gate is the integrity claim. Mutation is not wired,
@@ -998,6 +1021,10 @@ impl RuntimeSession for top_session::NeoGeoSession {
 
     fn video_accuracy_label(&self) -> Option<&'static str> {
         Some("Neo Geo RGB (placeholder)")
+    }
+
+    fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), top_host_api::DebugError> {
+        top_session::NeoGeoSession::set_integrity_mode(self, enabled)
     }
 
     fn debugger_status(&mut self) -> (bool, bool) {
@@ -1216,6 +1243,18 @@ impl RuntimeSession for LinkedGgSession {
 
     fn core(&mut self) -> &mut dyn CoreSession {
         &mut self.pair
+    }
+
+    fn achievement_memory(&self) -> Option<&dyn top_host_api::AchievementMemory> {
+        Some(&self.pair)
+    }
+
+    fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), top_host_api::DebugError> {
+        self.pair.set_integrity_mode(enabled)
+    }
+
+    fn debugger_status(&mut self) -> (bool, bool) {
+        (self.pair.integrity_mode(), self.pair.outside_writes() != 0)
     }
 
     fn cut(&self) -> Time {

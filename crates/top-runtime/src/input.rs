@@ -1148,6 +1148,88 @@ impl Input {
                 })?;
             }
         }
+        if self.layout == Layout::NeoGeo {
+            let mouse = self.provider.mouse();
+            if devices[0] == Some(top_session::NEOGEO_MAHJONG) {
+                let mut rows = [0u8; 3];
+                let map = self.profiles.devices.get(&(0, Profile::NeoGeoMahjong));
+                for &(action, _, usage) in profiles::NEOGEO_MAHJONG_KEYS {
+                    let control = map
+                        .and_then(|m| m.get(&action))
+                        .copied()
+                        .unwrap_or(Some(Control::Key(usage)));
+                    if control.is_some_and(|c| self.pressed.contains(&c)) {
+                        rows[usize::from(action / 8)] |= 1 << (action % 8);
+                    }
+                }
+                push(HostEvent {
+                    at: Some(cut),
+                    kind: HostEventKind::NeoGeoMahjong { rows },
+                })?;
+            }
+            if devices[0] == Some(top_session::NEOGEO_IRRMAZE_TRACKBALL) {
+                push(HostEvent {
+                    at: Some(cut),
+                    kind: HostEventKind::Trackball {
+                        port: 0,
+                        input: TrackballInput {
+                            buttons: self.profiles.pointer(
+                                0,
+                                profiles[0],
+                                mouse.buttons,
+                                &self.pressed,
+                            ),
+                            ..mouse
+                        },
+                    },
+                })?;
+            }
+            if devices[0] == Some(top_session::NEOGEO_KIZUNA_4P) {
+                let map = self.profiles.devices.get(&(0, Profile::NeoGeoKizuna4p));
+                let first_socket = if map.is_some() { 0 } else { 2 };
+                for socket in first_socket..4u8 {
+                    let mut buttons = 0u16;
+                    for button in BUTTONS {
+                        let action = 16 * u16::from(socket) + button as u16;
+                        let control = map
+                            .and_then(|rows| rows.get(&action))
+                            .copied()
+                            .unwrap_or(Some(Control::Gamepad(socket, button)));
+                        if control.is_some_and(|c| self.pressed.contains(&c)) {
+                            buttons |= 1 << (button as u16);
+                        }
+                    }
+                    push(HostEvent {
+                        at: Some(cut),
+                        kind: HostEventKind::TapPad {
+                            ea: false,
+                            port: 0,
+                            socket,
+                            buttons,
+                        },
+                    })?;
+                }
+            }
+            for (port, device) in [0u32, 1].into_iter().zip(devices) {
+                if device == Some(top_session::NEOGEO_POPBOUNCE_DIAL) {
+                    push(HostEvent {
+                        at: Some(cut),
+                        kind: HostEventKind::Trackball {
+                            port,
+                            input: TrackballInput {
+                                buttons: self.profiles.pointer(
+                                    port as usize,
+                                    profiles[port as usize],
+                                    mouse.buttons,
+                                    &self.pressed,
+                                ),
+                                ..mouse
+                            },
+                        },
+                    })?;
+                }
+            }
+        }
         Ok(())
     }
 }

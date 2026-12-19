@@ -265,10 +265,10 @@ pub(super) fn register_content(environment: Environment) -> ContentDelivery {
 }
 
 #[derive(Default)]
-struct Content<'a> {
-    path: Option<PathBuf>,
-    extension: Option<String>,
-    bytes: &'a [u8],
+pub(super) struct Content<'a> {
+    pub(super) path: Option<PathBuf>,
+    pub(super) extension: Option<String>,
+    pub(super) bytes: &'a [u8],
 }
 
 impl<'a> Content<'a> {
@@ -414,7 +414,12 @@ impl Core {
             return false;
         }
         let explicit = options::variable(self.environment, SYSTEM).as_deref() == Some("ngcd");
+        let neogeo_explicit =
+            options::variable(self.environment, super::neogeo::SYSTEM).as_deref() == Some("neogeo");
         let Some(game) = game else {
+            if neogeo_explicit {
+                return self.load_neogeo(None, true);
+            }
             if !explicit {
                 self.diagnostic(
                     abi::LogLevel::Error,
@@ -436,6 +441,9 @@ impl Core {
                 "Choose a Neo Geo CD disc (CUE, CHD or ISO), or set Disc system back to Auto to load cartridges.",
             );
             return false;
+        }
+        if neogeo_explicit || super::neogeo::is_neogeo_content(&content) {
+            return self.load_neogeo(Some(&content), neogeo_explicit);
         }
         let name = FileName {
             base: content
