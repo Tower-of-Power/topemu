@@ -12,7 +12,8 @@ use super::{
     memory::{self, SOUND_RAM, WORK},
 };
 use crate::{
-    Composition, DebugWriteMemoryError, Execution, Inspect, Rewind, RuleMatch, RunOutcome, System,
+    Composition, DebugRegisterChange, DebugRegisterId, DebugRegisterPoke, DebugRegisterPokeError,
+    DebugWriteMemoryError, Execution, Inspect, Rewind, RuleMatch, RunOutcome, System,
     exec::{DebugHistory, Pass, RunMark, flatten, match_announced, site_order, take_ties},
 };
 use alloc::vec::Vec;
@@ -55,6 +56,60 @@ pub enum NeoGeoDebugMemory {
     CartridgeFix,
     /// The board SFIX ROM, empty on the AES.
     BoardFix,
+}
+
+/// The space a cartridge debugger memory write names.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NeoGeoWriteSpace {
+    /// A physical block, addressed by byte offset into its backing storage.
+    Storage(NeoGeoDebugMemory),
+    /// The 68000 map, resolved to 64 KiB work RAM backing only.
+    Main,
+    /// The Z80 map, resolved to 2 KiB Z80 RAM (`$F800..=$FFFF`) only.
+    Sound,
+}
+
+/// One contiguous byte range for [`System::neogeo_debug_write_memory`].
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NeoGeoMemoryWrite {
+    pub space: NeoGeoWriteSpace,
+    pub address: u64,
+    pub bytes: Vec<u8>,
+}
+
+/// One changed range of an admitted edit: the submitted space and address with
+/// the exact stored before and after images.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NeoGeoMemoryChange {
+    pub space: NeoGeoWriteSpace,
+    pub address: u64,
+    pub before: Vec<u8>,
+    pub after: Vec<u8>,
+}
+
+fn z80_value(regs: &top_z80::Registers, reg: top_z80::DebugRegister) -> u64 {
+    use top_z80::DebugRegister as ZReg;
+    match reg {
+        ZReg::A => u64::from(regs.a),
+        ZReg::F => u64::from(regs.f),
+        ZReg::Bc => u64::from(regs.bc),
+        ZReg::De => u64::from(regs.de),
+        ZReg::Hl => u64::from(regs.hl),
+        ZReg::AfAlt => u64::from(regs.af_alt),
+        ZReg::BcAlt => u64::from(regs.bc_alt),
+        ZReg::DeAlt => u64::from(regs.de_alt),
+        ZReg::HlAlt => u64::from(regs.hl_alt),
+        ZReg::Ix => u64::from(regs.ix),
+        ZReg::Iy => u64::from(regs.iy),
+        ZReg::Sp => u64::from(regs.sp),
+        ZReg::Pc => u64::from(regs.pc),
+        ZReg::I => u64::from(regs.i),
+        ZReg::R => u64::from(regs.r),
+        ZReg::Im => u64::from(regs.im),
+        ZReg::Iff1 => u64::from(regs.iff1),
+        ZReg::Iff2 => u64::from(regs.iff2),
+        ZReg::Wz | ZReg::Q | ZReg::Ei | ZReg::P => 0,
+    }
 }
 
 /// Which fix source the system latch selects.
@@ -158,6 +213,380 @@ impl System<NeoGeo> {
     #[must_use]
     pub const fn neogeo_debug_epoch(&self) -> u64 {
         self.debug_epoch
+    }
+
+    /// The raster grid the event viewer places a tick on (T-NEO-DBG4): ticks per
+    /// dot, dots per line, lines per field and the physical line the field cut
+    /// falls on.
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation)] // 384, 264 and 248 fit.
+    pub const fn neogeo_beam_grid(board: Board) -> (u64, u32, u32, u32) {
+        (
+            board.lspc_grid().dot(),
+            top_lspc::DOTS as u32,
+            top_lspc::LINES as u32,
+            top_lspc::FIELD_CUT_LINE as u32,
+        )
+    }
+
+    /// Eligible sprite count per displayed line, on the sprite list at the cut.
+    #[must_use]
+    pub fn neogeo_debug_sprite_lines(&self) -> [u16; top_lspc::HEIGHT] {
+        self.machine.sys.memory.video.eligible_sprites_per_line()
+    }
+
+    /// The work RAM offset behind a 68000 address, when it decodes to work RAM.
+    #[must_use]
+    pub fn neogeo_debug_work_offset(&self, address: u32) -> Option<usize> {
+        let addr = address & 0xff_ffff;
+        matches!(super::map::decode(addr), super::map::Region::WorkRam)
+            .then_some(addr as usize & 0xffff)
+    }
+
+    /// Write bytes into writable cartridge RAM (68000 work RAM and Z80 RAM) at
+    /// this canonical cut, atomically.
+    ///
+    /// # Errors
+    /// The refusal reason. Nothing is applied on error.
+    ///
+    /// # Panics
+    /// Only if a range validated here is inconsistent with its storage.
+    pub fn neogeo_debug_write_memory(
+        &mut self,
+        writes: &[NeoGeoMemoryWrite],
+    ) -> Result<Vec<NeoGeoMemoryChange>, DebugWriteMemoryError> {
+        use alloc::collections::BTreeSet;
+
+        if self.machine.canonical().is_err() {
+            return Err(DebugWriteMemoryError::Provisional);
+        }
+        let mut resolved: Vec<(usize, usize, u8, usize, usize)> = Vec::new();
+        let mut seen = BTreeSet::new();
+        for (index, write) in writes.iter().enumerate() {
+            for (i, &byte) in write.bytes.iter().enumerate() {
+                let address = write
+                    .address
+                    .checked_add(i as u64)
+                    .ok_or(DebugWriteMemoryError::InvalidTarget)?;
+                let (block, offset) = self.resolve_neogeo_write(write.space, address)?;
+                if !seen.insert((block, offset)) {
+                    return Err(DebugWriteMemoryError::InvalidTarget);
+                }
+                resolved.push((block, offset, byte, index, i));
+            }
+        }
+        let memory = &self.machine.sys.memory;
+        let mut changes: Vec<NeoGeoMemoryChange> = Vec::new();
+        let mut moved: Vec<(usize, usize, u8)> = Vec::new();
+        for &(block, offset, after, index, i) in &resolved {
+            let before = memory.ram[block].bytes()[offset];
+            if before == after {
+                continue;
+            }
+            moved.push((block, offset, after));
+            let write = &writes[index];
+            let address = write.address + i as u64;
+            if let Some(last) = changes.last_mut()
+                && last.space == write.space
+                && last.address + last.before.len() as u64 == address
+            {
+                last.before.push(before);
+                last.after.push(after);
+            } else {
+                changes.push(NeoGeoMemoryChange {
+                    space: write.space,
+                    address,
+                    before: alloc::vec![before],
+                    after: alloc::vec![after],
+                });
+            }
+        }
+        let mut refill = None;
+        if let Some(pc) = self.machine.sys.main.debug_boundary_running_pc() {
+            let mut window = [0u8; 4];
+            let mut touched = false;
+            for (i, slot) in (0..4u32).zip(window.iter_mut()) {
+                let address = pc.wrapping_add(i) & 0xff_ffff;
+                let work = self.neogeo_debug_work_offset(address);
+                let edited = work.and_then(|offset| {
+                    moved
+                        .iter()
+                        .find(|&&(b, o, _)| b == WORK && o == offset)
+                        .map(|&(.., after)| after)
+                });
+                touched |= edited.is_some();
+                *slot = match edited {
+                    Some(byte) => byte,
+                    None => self
+                        .neogeo_debug_main_byte(address)
+                        .ok_or(DebugWriteMemoryError::Unavailable)?,
+                };
+            }
+            if touched {
+                refill = Some((
+                    u16::from_be_bytes([window[0], window[1]]),
+                    u16::from_be_bytes([window[2], window[3]]),
+                ));
+            }
+        }
+        for (block, offset, after) in moved {
+            let ok = self.machine.sys.memory.ram[block].write(offset, &[after]);
+            assert!(ok, "a validated debugger write stays inside its block");
+        }
+        if let Some((ir_ird, irc)) = refill {
+            self.machine.sys.main.debug_refill_prefetch(ir_ird, irc);
+        }
+        if !changes.is_empty() {
+            self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        }
+        Ok(changes)
+    }
+
+    fn resolve_neogeo_write(
+        &self,
+        space: NeoGeoWriteSpace,
+        address: u64,
+    ) -> Result<(usize, usize), DebugWriteMemoryError> {
+        let sys = &self.machine.sys;
+        let offset = usize::try_from(address).map_err(|_| DebugWriteMemoryError::InvalidTarget)?;
+        let (block, limit) = match space {
+            NeoGeoWriteSpace::Storage(storage) => {
+                let block = match storage {
+                    NeoGeoDebugMemory::Work => WORK,
+                    NeoGeoDebugMemory::SoundRam => SOUND_RAM,
+                    NeoGeoDebugMemory::Palette
+                    | NeoGeoDebugMemory::Program
+                    | NeoGeoDebugMemory::Bios
+                    | NeoGeoDebugMemory::Backup
+                    | NeoGeoDebugMemory::Card
+                    | NeoGeoDebugMemory::Vram
+                    | NeoGeoDebugMemory::Sprites
+                    | NeoGeoDebugMemory::CartridgeFix
+                    | NeoGeoDebugMemory::BoardFix => return Err(DebugWriteMemoryError::Refused),
+                };
+                (block, sys.memory.ram[block].bytes().len())
+            }
+            NeoGeoWriteSpace::Main => {
+                if address > 0xff_ffff {
+                    return Err(DebugWriteMemoryError::InvalidTarget);
+                }
+                let addr =
+                    u32::try_from(address).map_err(|_| DebugWriteMemoryError::InvalidTarget)?;
+                return self
+                    .neogeo_debug_work_offset(addr)
+                    .map(|off| (WORK, off))
+                    .ok_or(DebugWriteMemoryError::Refused);
+            }
+            NeoGeoWriteSpace::Sound => {
+                if address > 0xffff {
+                    return Err(DebugWriteMemoryError::InvalidTarget);
+                }
+                if address < 0xf800 {
+                    return Err(DebugWriteMemoryError::Refused);
+                }
+                (SOUND_RAM, sys.memory.ram[SOUND_RAM].bytes().len())
+            }
+        };
+        let resolved = if space == NeoGeoWriteSpace::Sound {
+            offset - 0xf800
+        } else {
+            offset
+        };
+        if resolved >= limit {
+            return Err(DebugWriteMemoryError::InvalidTarget);
+        }
+        Ok((block, resolved))
+    }
+
+    /// Poke a batch of architectural registers at this canonical cut,
+    /// atomically. Both CPUs are validated first, so a refusal applies nothing.
+    ///
+    /// # Errors
+    /// The refusal reason. Nothing is applied on error.
+    ///
+    /// # Panics
+    /// Only if a value validated here no longer fits its register.
+    #[allow(clippy::too_many_lines)] // One atomic validate/apply pipeline, matching NGCD.
+    pub fn neogeo_debug_poke_registers(
+        &mut self,
+        pokes: &[DebugRegisterPoke],
+    ) -> Result<Vec<DebugRegisterChange>, DebugRegisterPokeError> {
+        use top_m68000::DebugRegister as MReg;
+        use top_z80::DebugRegister as ZReg;
+
+        if self.machine.canonical().is_err() {
+            return Err(DebugRegisterPokeError::Provisional);
+        }
+        let mut m68k: Vec<(MReg, u64)> = Vec::new();
+        let mut z80: Vec<(ZReg, u64)> = Vec::new();
+        for poke in pokes {
+            match poke.id {
+                DebugRegisterId::M68k(reg) => {
+                    let wide = match reg {
+                        MReg::D(_) | MReg::A(_) | MReg::Usp | MReg::Ssp | MReg::A7 => {
+                            poke.value > 0xffff_ffff
+                        }
+                        MReg::Sr | MReg::Ird | MReg::Irc | MReg::Au => false,
+                        MReg::Pc => poke.value > 0x00ff_ffff || poke.value & 1 != 0,
+                    };
+                    if wide {
+                        return Err(DebugRegisterPokeError::InvalidTarget);
+                    }
+                    m68k.push((reg, poke.value));
+                }
+                DebugRegisterId::Z80(reg) => {
+                    let wide = match reg {
+                        ZReg::A | ZReg::F | ZReg::I | ZReg::R | ZReg::Im => poke.value > 0xff,
+                        ZReg::Iff1 | ZReg::Iff2 => poke.value > 1,
+                        ZReg::Bc
+                        | ZReg::De
+                        | ZReg::Hl
+                        | ZReg::AfAlt
+                        | ZReg::BcAlt
+                        | ZReg::DeAlt
+                        | ZReg::HlAlt
+                        | ZReg::Ix
+                        | ZReg::Iy
+                        | ZReg::Sp
+                        | ZReg::Pc => poke.value > 0xffff,
+                        ZReg::Wz | ZReg::Q | ZReg::Ei | ZReg::P => false,
+                    };
+                    if wide {
+                        return Err(DebugRegisterPokeError::InvalidTarget);
+                    }
+                    z80.push((reg, poke.value));
+                }
+            }
+        }
+        let regs: Vec<MReg> = m68k.iter().map(|&(reg, _)| reg).collect();
+        if !regs.is_empty() {
+            self.machine
+                .sys
+                .main
+                .debug_validate_registers(&regs)
+                .map_err(|error| match error {
+                    top_m68000::DebugPokeError::Unavailable => DebugRegisterPokeError::Unavailable,
+                    top_m68000::DebugPokeError::Refused => DebugRegisterPokeError::Refused,
+                    top_m68000::DebugPokeError::InvalidTarget => {
+                        DebugRegisterPokeError::InvalidTarget
+                    }
+                })?;
+        }
+        if !z80.is_empty() {
+            self.machine
+                .sys
+                .sound
+                .debug_validate_registers(&z80)
+                .map_err(|error| match error {
+                    top_z80::DebugPokeError::Unavailable => DebugRegisterPokeError::Unavailable,
+                    top_z80::DebugPokeError::Refused => DebugRegisterPokeError::Refused,
+                    top_z80::DebugPokeError::InvalidTarget => DebugRegisterPokeError::InvalidTarget,
+                })?;
+        }
+        let refill = m68k
+            .iter()
+            .rev()
+            .find(|&&(reg, _)| reg == MReg::Pc)
+            .map(
+                |&(_, pc)| -> Result<(u32, u16, u16), DebugRegisterPokeError> {
+                    let pc = u32::try_from(pc).expect("a validated PC fits 24 bits");
+                    let mut image = [0u8; 4];
+                    for (i, byte) in (0..4u32).zip(image.iter_mut()) {
+                        *byte = self
+                            .neogeo_debug_main_byte(pc.wrapping_add(i) & 0xff_ffff)
+                            .ok_or(DebugRegisterPokeError::Unavailable)?;
+                    }
+                    Ok((
+                        pc,
+                        u16::from_be_bytes([image[0], image[1]]),
+                        u16::from_be_bytes([image[2], image[3]]),
+                    ))
+                },
+            )
+            .transpose()?;
+
+        let m_before = self.machine.sys.main.registers();
+        let pc_before = u64::from(self.machine.sys.main.debug_pc() & 0xff_ffff);
+        let z_before = self.machine.sys.sound.state().regs;
+        let applied: Vec<(MReg, u32)> = m68k
+            .iter()
+            .map(|&(reg, value)| (reg, u32::try_from(value & 0xffff_ffff).expect("masked")))
+            .collect();
+        self.machine
+            .sys
+            .main
+            .debug_apply_registers(&applied, refill);
+        self.machine.sys.sound.debug_apply_registers(&z80);
+        let m_after = self.machine.sys.main.registers();
+        let pc_after = u64::from(self.machine.sys.main.debug_pc() & 0xff_ffff);
+        let z_after = self.machine.sys.sound.state().regs;
+
+        let mut changes = Vec::new();
+        let mut push = |id: DebugRegisterId, before: u64, after: u64| {
+            if before != after {
+                changes.push(DebugRegisterChange { id, before, after });
+            }
+        };
+        for i in 0..8u8 {
+            push(
+                DebugRegisterId::M68k(MReg::D(i)),
+                u64::from(m_before.d[usize::from(i)]),
+                u64::from(m_after.d[usize::from(i)]),
+            );
+        }
+        for i in 0..7u8 {
+            push(
+                DebugRegisterId::M68k(MReg::A(i)),
+                u64::from(m_before.a[usize::from(i)]),
+                u64::from(m_after.a[usize::from(i)]),
+            );
+        }
+        push(
+            DebugRegisterId::M68k(MReg::Usp),
+            u64::from(m_before.usp),
+            u64::from(m_after.usp),
+        );
+        push(
+            DebugRegisterId::M68k(MReg::Ssp),
+            u64::from(m_before.ssp),
+            u64::from(m_after.ssp),
+        );
+        push(
+            DebugRegisterId::M68k(MReg::Sr),
+            u64::from(m_before.sr),
+            u64::from(m_after.sr),
+        );
+        push(DebugRegisterId::M68k(MReg::Pc), pc_before, pc_after);
+        for reg in [
+            ZReg::A,
+            ZReg::F,
+            ZReg::Bc,
+            ZReg::De,
+            ZReg::Hl,
+            ZReg::AfAlt,
+            ZReg::BcAlt,
+            ZReg::DeAlt,
+            ZReg::HlAlt,
+            ZReg::Ix,
+            ZReg::Iy,
+            ZReg::Sp,
+            ZReg::Pc,
+            ZReg::I,
+            ZReg::R,
+            ZReg::Im,
+            ZReg::Iff1,
+            ZReg::Iff2,
+        ] {
+            push(
+                DebugRegisterId::Z80(reg),
+                z80_value(&z_before, reg),
+                z80_value(&z_after, reg),
+            );
+        }
+        if !changes.is_empty() {
+            self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        }
+        Ok(changes)
     }
 
     /// One byte of the 68000 map with no side effect, or `None` for a port or

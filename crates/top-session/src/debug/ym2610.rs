@@ -380,6 +380,17 @@ pub fn cartridge_ym2610_view(
     mix: Ym2610MixControl,
     recent_commands: Vec<Ym2610CommandLogEntry>,
 ) -> Ym2610Debug {
+    cartridge_ym2610_view_with_vgm(system, mix, recent_commands, None)
+}
+
+/// Build the cartridge board (`System<NeoGeo>`) YM2610 panel snapshot including
+/// live VGM recording status.
+pub(crate) fn cartridge_ym2610_view_with_vgm(
+    system: &System<NeoGeo>,
+    mix: Ym2610MixControl,
+    recent_commands: Vec<Ym2610CommandLogEntry>,
+    vgm: Option<&Ym2610VgmLog>,
+) -> Ym2610Debug {
     let cut = system.cut();
     let board = system.neogeo_board();
     let (name, chip_hz) = match board {
@@ -397,15 +408,18 @@ pub fn cartridge_ym2610_view(
         hold_68000: system.neogeo_debug_hold_68000(),
         recent_commands,
     };
-    let vgm = Ym2610VgmStatus {
-        recording: false,
-        write_count: 0,
-        duration_ticks: 0,
-        tick_hz,
-        chip_hz,
-        has_adpcm_b: true,
-        dropped: 0,
-    };
+    let vgm_status = vgm.map_or(
+        Ym2610VgmStatus {
+            recording: false,
+            write_count: 0,
+            duration_ticks: 0,
+            tick_hz,
+            chip_hz,
+            has_adpcm_b: true,
+            dropped: 0,
+        },
+        |log| log.status(cut.edge),
+    );
     let snap = system.neogeo_ym2610_snapshot();
     project_snapshot(
         cut,
@@ -417,7 +431,30 @@ pub fn cartridge_ym2610_view(
         &snap,
         mix,
         player,
-        vgm,
+        vgm_status,
+    )
+}
+
+/// Build the owned VGM capture payload from the session's live log for a
+/// cartridge `System<NeoGeo>` (including both ADPCM-A `$82` and ADPCM-B `$83`).
+pub(crate) fn cartridge_ym2610_vgm_capture_from_log(
+    system: &System<NeoGeo>,
+    log: &Ym2610VgmLog,
+) -> Ym2610VgmCapture {
+    let board = system.neogeo_board();
+    let (board_name, board_name_ja) = match board {
+        Board::Mvs => ("SNK Neo Geo MVS", "ネオジオMVS"),
+        Board::Aes => ("SNK Neo Geo AES", "ネオジオAES"),
+    };
+    let (va, vb) = system.neogeo_debug_pcm_regions();
+    // OPNB §8.2: a cartridge with a single shared V ROM serves both ADPCM buses.
+    let vb_effective = vb.unwrap_or(va);
+    log.export(
+        system.cut().edge,
+        board_name,
+        board_name_ja,
+        va,
+        vb_effective,
     )
 }
 

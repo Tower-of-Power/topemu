@@ -71,8 +71,8 @@ pub use top_neogeo::{
 };
 
 pub use debugger::{
-    NeoGeoBanksProtectionView, NeoGeoCpu, NeoGeoDebugMemory, NeoGeoFixSource, NeoGeoProtectionView,
-    NeoGeoSystemSnapshot,
+    NeoGeoBanksProtectionView, NeoGeoCpu, NeoGeoDebugMemory, NeoGeoFixSource, NeoGeoMemoryChange,
+    NeoGeoMemoryWrite, NeoGeoProtectionView, NeoGeoSystemSnapshot, NeoGeoWriteSpace,
 };
 pub use sound_player::{SoundPlayer, SoundPlayerBackend};
 pub use state::NeoGeoScalars;

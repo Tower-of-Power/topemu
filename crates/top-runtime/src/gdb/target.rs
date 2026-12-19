@@ -31,7 +31,7 @@
 //! work.
 
 use top_host_api::{Probe, Time};
-use top_session::{DebugSession, NeoMapAccess, NgcdSession};
+use top_session::{DebugSession, NeoGeoSession, NeoMapAccess, NgcdSession};
 
 /// One window of the 68000 map for a GDB client's memory map.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -65,6 +65,23 @@ impl GdbTarget for DebugSession {
 }
 
 impl GdbTarget for NgcdSession {
+    fn cut(&self) -> Time {
+        Self::cut(self)
+    }
+
+    fn memory_map(&self) -> Vec<MemoryRegion> {
+        self.neo_main_map()
+            .iter()
+            .map(|region| MemoryRegion {
+                start: u64::from(region.start),
+                len: u64::from(region.len),
+                writable: region.access == NeoMapAccess::ReadWrite,
+            })
+            .collect()
+    }
+}
+
+impl GdbTarget for NeoGeoSession {
     fn cut(&self) -> Time {
         Self::cut(self)
     }
