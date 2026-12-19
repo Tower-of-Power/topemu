@@ -2827,6 +2827,16 @@ impl System<Md> {
         }
     }
 
+    /// Read-only view of a PBC cartridge's RAM (battery-backed or volatile).
+    /// Returns an empty slice when no PBC cartridge or cart RAM is present.
+    #[must_use]
+    pub fn pbc_cart_ram(&self) -> &[u8] {
+        match &self.machine.sys.chips.cart {
+            Media::Pbc(media) => media.cart.sram().map_or(&[], MemBlock::bytes),
+            Media::Native(_) => &[],
+        }
+    }
+
     /// Accuracy qualifier for the MD/PBC compatibility raster.
     #[must_use]
     pub fn video_accuracy_label(&self) -> Option<&'static str> {
