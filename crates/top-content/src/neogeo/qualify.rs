@@ -49,7 +49,8 @@ use top_core::av::{AudioSink, PcmBatch, audio_digest};
 use top_core::neogeo::board::BACKUP_RAM_BYTES;
 use top_core::neogeo::board_profile::{Board, Firmware as CoreFirmware, ZOOM_BYTES};
 use top_core::neogeo::{
-    CabinetBoot, Cartridge as CoreCartridge, Input, Pixel, Surface, VIDEO_HEIGHT, VIDEO_WIDTH,
+    BoardVariant, CabinetBoot, CardBoot, Cartridge as CoreCartridge, Input, Pixel, Surface,
+    VIDEO_HEIGHT, VIDEO_WIDTH,
 };
 use top_core::{
     Apply, Event, Flow, Inspect, Observer, Play, ProbeEvent, Rewind, RunOutcome, System, TableKind,
@@ -189,6 +190,8 @@ pub struct MatrixRow {
     pub gate: Gate,
     /// `None` only for unadopted firmware entries (`-` in the TSV).
     pub row: Option<Row>,
+    /// Explicit board variant qualifier (`<row>:<variant>` in column 2), if any.
+    pub variant: Option<BoardVariant>,
     pub bios_sha1: String,
     /// Lower-case hex SHA-256 of the cartridge prepared identity, or `-`.
     pub cart_sha256: String,
@@ -201,6 +204,30 @@ pub struct MatrixRow {
     /// Lower-case hex SHA-256 of backup RAM (service menu gate), or `-`.
     pub backup_sha256: String,
     pub detail: String,
+}
+
+/// Parse a `<row>` or `<row>:<variant>` token from column 2 of the matrix TSV.
+#[must_use]
+pub fn parse_row_variant(token: &str) -> Option<(Row, Option<BoardVariant>)> {
+    if let Some((row_part, var_part)) = token.split_once(':') {
+        let row = parse_row(row_part)?;
+        let variant = BoardVariant::from_key(var_part)?;
+        if variant.board() != board_of(row) {
+            return None;
+        }
+        Some((row, Some(variant)))
+    } else {
+        Some((parse_row(token)?, None))
+    }
+}
+
+/// Format a firmware row and optional variant qualifier for the matrix TSV.
+#[must_use]
+pub fn format_row_variant(row: Row, variant: Option<BoardVariant>) -> String {
+    match variant {
+        Some(v) => format!("{}:{}", row_key(row), v.key()),
+        None => row_key(row).to_owned(),
+    }
 }
 
 /// Parse a firmware row token from the matrix TSV or CLI.
@@ -247,13 +274,12 @@ pub fn parse_matrix(text: &str) -> Result<Vec<MatrixRow>, String> {
         }
         let gate = Gate::from_key(cols[0])
             .ok_or_else(|| format!("matrix line {line_no}: unknown gate {:?}", cols[0]))?;
-        let row = if cols[1] == "-" {
-            None
+        let (row, variant) = if cols[1] == "-" {
+            (None, None)
         } else {
-            Some(
-                parse_row(cols[1])
-                    .ok_or_else(|| format!("matrix line {line_no}: unknown row {:?}", cols[1]))?,
-            )
+            let (r, v) = parse_row_variant(cols[1])
+                .ok_or_else(|| format!("matrix line {line_no}: unknown row {:?}", cols[1]))?;
+            (Some(r), v)
         };
         let fields = cols[4]
             .parse::<u64>()
@@ -268,6 +294,7 @@ pub fn parse_matrix(text: &str) -> Result<Vec<MatrixRow>, String> {
         rows.push(MatrixRow {
             gate,
             row,
+            variant,
             bios_sha1: cols[2].to_owned(),
             cart_sha256: cols[3].to_owned(),
             fields,
@@ -778,6 +805,7 @@ impl Rewind for BootObserver {
 pub struct GateReport {
     pub gate: Gate,
     pub row: Row,
+    pub variant: Option<BoardVariant>,
     pub bios_sha1: String,
     pub cart_sha256: Option<[u8; 32]>,
     pub fields_run: u64,
@@ -806,7 +834,7 @@ impl GateReport {
         format!(
             "{}\t{}\t{}\t{cart}\t{}\t{}\t{:016x}\t{:016x}\t{backup}\t{}",
             self.gate.key(),
-            row_key(self.row),
+            format_row_variant(self.row, self.variant),
             self.bios_sha1,
             self.fields_run,
             status.key(),
@@ -814,6 +842,37 @@ impl GateReport {
             self.audio_digest,
             self.detail,
         )
+    }
+}
+
+fn boot_machine(
+    board: Board,
+    variant: Option<BoardVariant>,
+    fw: CoreFirmware,
+    cartridge: Option<CoreCartridge>,
+    dips: Option<u8>,
+) -> Result<System<top_core::neogeo::NeoGeo>, String> {
+    if let Some(v) = variant {
+        let mut cabinet = CabinetBoot::for_variant(v);
+        if let Some(dips) = dips {
+            cabinet.dips = dips;
+        }
+        System::neogeo_boot_variant(
+            v,
+            fw,
+            cartridge,
+            &cabinet,
+            &CardBoot::default(),
+            core::num::NonZeroU64::MIN,
+        )
+        .map_err(|e| format!("{e}"))
+    } else {
+        let mut cabinet = CabinetBoot::default();
+        if let Some(dips) = dips {
+            cabinet.dips = dips;
+        }
+        System::neogeo_boot_cabinet(board, fw, cartridge, &cabinet, core::num::NonZeroU64::MIN)
+            .map_err(|e| format!("{e}"))
     }
 }
 
@@ -829,13 +888,43 @@ pub fn run_gate(
     cartridge: Option<(CoreCartridge, [u8; 32])>,
     max_fields: u64,
 ) -> Result<GateReport, String> {
+    run_gate_variant(gate, row, None, resolved, cartridge, max_fields)
+}
+
+/// Run a single qualification gate for a resolved firmware row and optional
+/// explicit [`BoardVariant`] (I-NG-VARIANTS, #929).
+///
+/// # Errors
+/// Returns an error if the variant mismatches the row or is unavailable, the
+/// firmware does not match the board, a cartridge gate has no cartridge, or the
+/// emulator stops early.
+pub fn run_gate_variant(
+    gate: Gate,
+    row: Row,
+    variant: Option<BoardVariant>,
+    resolved: &ResolvedFirmware,
+    cartridge: Option<(CoreCartridge, [u8; 32])>,
+    max_fields: u64,
+) -> Result<GateReport, String> {
     let board = board_of(row);
+    if let Some(v) = variant {
+        if v.board() != board {
+            return Err(format!(
+                "variant {} does not belong to firmware row {}",
+                v.key(),
+                row.name()
+            ));
+        }
+        if let Some(reason) = v.unavailable_reason() {
+            return Err(format!("board variant {v} is unavailable: {reason}"));
+        }
+    }
     match gate {
         Gate::AesEmpty => {
             if board != Board::Aes {
                 return Err(format!("gate {} requires an AES row", gate.key()));
             }
-            run_aes_empty(row, resolved, max_fields)
+            run_aes_empty(row, variant, resolved, max_fields)
         }
         Gate::AesCartTitle => {
             if board != Board::Aes {
@@ -843,19 +932,19 @@ pub fn run_gate(
             }
             let (cart, id) =
                 cartridge.ok_or_else(|| format!("gate {} requires a cartridge", gate.key()))?;
-            run_cart_boot(gate, row, resolved, cart, id, max_fields)
+            run_cart_boot(gate, row, variant, resolved, cart, id, max_fields)
         }
         Gate::MvsEmptyCrosshatch => {
             if board != Board::Mvs {
                 return Err(format!("gate {} requires an MVS row", gate.key()));
             }
-            run_mvs_empty_crosshatch(row, resolved, max_fields)
+            run_mvs_empty_crosshatch(row, variant, resolved, max_fields)
         }
         Gate::MvsServiceMenu => {
             if board != Board::Mvs {
                 return Err(format!("gate {} requires an MVS row", gate.key()));
             }
-            run_mvs_service_menu(row, resolved, max_fields)
+            run_mvs_service_menu(row, variant, resolved, max_fields)
         }
         Gate::MvsGameBoot => {
             if board != Board::Mvs {
@@ -863,7 +952,7 @@ pub fn run_gate(
             }
             let (cart, id) =
                 cartridge.ok_or_else(|| format!("gate {} requires a cartridge", gate.key()))?;
-            run_cart_boot(gate, row, resolved, cart, id, max_fields)
+            run_cart_boot(gate, row, variant, resolved, cart, id, max_fields)
         }
     }
 }
@@ -877,13 +966,14 @@ fn time_at(board: Board, edge: u64) -> Time {
 
 fn run_aes_empty(
     row: Row,
+    variant: Option<BoardVariant>,
     resolved: &ResolvedFirmware,
     max_fields: u64,
 ) -> Result<GateReport, String> {
     let board = Board::Aes;
     let fw = core_firmware(board, resolved)?;
-    let mut sys = System::neogeo_boot(board, fw, None, core::num::NonZeroU64::MIN)
-        .map_err(|e| format!("AES empty boot failed: {e:?}"))?;
+    let mut sys = boot_machine(board, variant, fw, None, None)
+        .map_err(|e| format!("AES empty boot failed: {e}"))?;
     let field_ticks = board.grid().field();
     let mut slot = sys.slot();
     let mut audio = AudioCapture::default();
@@ -933,6 +1023,7 @@ fn run_aes_empty(
     Ok(GateReport {
         gate: Gate::AesEmpty,
         row,
+        variant,
         bios_sha1: resolved.bios.sha1.to_owned(),
         cart_sha256: None,
         fields_run,
@@ -948,19 +1039,14 @@ fn run_aes_empty(
 
 fn run_mvs_empty_crosshatch(
     row: Row,
+    variant: Option<BoardVariant>,
     resolved: &ResolvedFirmware,
     max_fields: u64,
 ) -> Result<GateReport, String> {
     let board = Board::Mvs;
     let fw = core_firmware(board, resolved)?;
-    let mut sys = System::neogeo_boot_cabinet(
-        board,
-        fw,
-        None,
-        &CabinetBoot::default(),
-        core::num::NonZeroU64::MIN,
-    )
-    .map_err(|e| format!("MVS empty boot failed: {e:?}"))?;
+    let mut sys = boot_machine(board, variant, fw, None, None)
+        .map_err(|e| format!("MVS empty boot failed: {e}"))?;
     let field_ticks = board.grid().field();
     let mut slot = sys.slot();
     let mut audio = AudioCapture::default();
@@ -999,6 +1085,7 @@ fn run_mvs_empty_crosshatch(
     Ok(GateReport {
         gate: Gate::MvsEmptyCrosshatch,
         row,
+        variant,
         bios_sha1: resolved.bios.sha1.to_owned(),
         cart_sha256: None,
         fields_run,
@@ -1066,18 +1153,15 @@ fn service_menu_inputs(start_field: u64) -> [(u64, u64, Input); 6] {
 #[allow(clippy::too_many_lines)]
 fn run_mvs_service_menu(
     row: Row,
+    variant: Option<BoardVariant>,
     resolved: &ResolvedFirmware,
     max_fields: u64,
 ) -> Result<GateReport, String> {
     let board = Board::Mvs;
-    let boot = CabinetBoot {
-        dips: SETTINGS_MODE_DIPS,
-        ..CabinetBoot::default()
-    };
     let zero_backup = vec![0u8; BACKUP_RAM_BYTES];
     let fw = core_firmware(board, resolved)?;
-    let mut sys = System::neogeo_boot_cabinet(board, fw, None, &boot, core::num::NonZeroU64::MIN)
-        .map_err(|e| format!("MVS service menu boot failed: {e:?}"))?;
+    let mut sys = boot_machine(board, variant, fw, None, Some(SETTINGS_MODE_DIPS))
+        .map_err(|e| format!("MVS service menu boot failed: {e}"))?;
     let field_ticks = board.grid().field();
     let mut slot = sys.slot();
     let mut audio = AudioCapture::default();
@@ -1171,19 +1255,39 @@ fn run_mvs_service_menu(
     let mut survived_diff_bytes = 0usize;
     if backup_changed_on_edit {
         let reboot_fw = core_firmware(board, resolved)?;
-        let reboot_boot = CabinetBoot {
-            dips: 0xff,
-            backup: Some(after_edit_backup.clone().into_boxed_slice()),
-            ..CabinetBoot::default()
+        let reboot_boot = if let Some(v) = variant {
+            CabinetBoot {
+                dips: 0xff,
+                backup: Some(after_edit_backup.clone().into_boxed_slice()),
+                ..CabinetBoot::for_variant(v)
+            }
+        } else {
+            CabinetBoot {
+                dips: 0xff,
+                backup: Some(after_edit_backup.clone().into_boxed_slice()),
+                ..CabinetBoot::default()
+            }
         };
-        let mut reboot = System::neogeo_boot_cabinet(
-            board,
-            reboot_fw,
-            None,
-            &reboot_boot,
-            core::num::NonZeroU64::MIN,
-        )
-        .map_err(|e| format!("MVS service reboot failed: {e:?}"))?;
+        let mut reboot = if let Some(v) = variant {
+            System::neogeo_boot_variant(
+                v,
+                reboot_fw,
+                None,
+                &reboot_boot,
+                &CardBoot::default(),
+                core::num::NonZeroU64::MIN,
+            )
+            .map_err(|e| format!("MVS service reboot failed: {e}"))?
+        } else {
+            System::neogeo_boot_cabinet(
+                board,
+                reboot_fw,
+                None,
+                &reboot_boot,
+                core::num::NonZeroU64::MIN,
+            )
+            .map_err(|e| format!("MVS service reboot failed: {e}"))?
+        };
         let mut reboot_slot = reboot.slot();
         let reboot_fields = 240u64.min(max_fields);
         let target = time_at(board, reboot_fields * field_ticks);
@@ -1207,6 +1311,7 @@ fn run_mvs_service_menu(
     Ok(GateReport {
         gate: Gate::MvsServiceMenu,
         row,
+        variant,
         bios_sha1: resolved.bios.sha1.to_owned(),
         cart_sha256: None,
         fields_run,
@@ -1225,6 +1330,7 @@ fn run_mvs_service_menu(
 fn run_cart_boot(
     gate: Gate,
     row: Row,
+    variant: Option<BoardVariant>,
     resolved: &ResolvedFirmware,
     cartridge: CoreCartridge,
     cart_id: [u8; 32],
@@ -1232,14 +1338,8 @@ fn run_cart_boot(
 ) -> Result<GateReport, String> {
     let board = board_of(row);
     let fw = core_firmware(board, resolved)?;
-    let mut sys = System::neogeo_boot_cabinet(
-        board,
-        fw,
-        Some(cartridge),
-        &CabinetBoot::default(),
-        core::num::NonZeroU64::MIN,
-    )
-    .map_err(|e| format!("{} boot failed: {e:?}", gate.key()))?;
+    let mut sys = boot_machine(board, variant, fw, Some(cartridge), None)
+        .map_err(|e| format!("{} boot failed: {e}", gate.key()))?;
     let field_ticks = board.grid().field();
     let mut slot = sys.slot();
     let mut exec = Inspect::trace(BootObserver::new(field_ticks), TableKind::Fast);
@@ -1287,6 +1387,7 @@ fn run_cart_boot(
     Ok(GateReport {
         gate,
         row,
+        variant,
         bios_sha1: resolved.bios.sha1.to_owned(),
         cart_sha256: Some(cart_id),
         fields_run,
@@ -1367,9 +1468,23 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].gate, Gate::MvsEmptyCrosshatch);
         assert_eq!(rows[0].row, Some(Row::Mvs));
+        assert_eq!(rows[0].variant, None);
         assert_eq!(rows[0].status, Status::Unqualified);
         assert_eq!(rows[1].row, None);
+        assert_eq!(rows[1].variant, None);
         assert_eq!(rows[1].status, Status::Unadopted);
+
+        let variant_line = "mvs-empty-crosshatch\tmvs:mv-1fz\t4f5ed7105b7128794654ce82b51723e16e389543\t-\t3600\tunqualified\t-\t-\t-\tTODO:mv-1fz\n";
+        let vrows = parse_matrix(variant_line).unwrap();
+        assert_eq!(vrows[0].row, Some(Row::Mvs));
+        assert_eq!(vrows[0].variant, Some(BoardVariant::Mv1Fz));
+        assert_eq!(
+            format_row_variant(Row::Mvs, Some(BoardVariant::Mv1Fz)),
+            "mvs:mv-1fz"
+        );
+        assert_eq!(parse_row_variant("aes:mv-1fz"), None);
+        assert_eq!(parse_row_variant("mvs:aes-pal"), None);
+        assert_eq!(parse_row_variant("mvs:bogus"), None);
 
         let bad = "mvs-empty-crosshatch\t-\t11f95ee6c73b1bcc11d03d5b3127ba5948920c76\t-\t3600\tunqualified\t-\t-\t-\tbad\n";
         assert!(parse_matrix(bad).is_err());
