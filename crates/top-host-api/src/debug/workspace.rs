@@ -51,6 +51,10 @@ pub enum WorkspaceCommand {
     Ym2610VgmCapture(bool),
     /// Discard the captured YM2610 VGM write log.
     ClearYm2610VgmCapture,
+    /// Update the live-class MVS hard DIP bits (free play and freeze; T-NEO-DBG6).
+    NeoSystemLiveDips(u8),
+    /// Write the two debugger-only Debug DIP bytes via the session gate (T-NEO-DBG6).
+    NeoSystemDebugDips([u8; 2]),
     /// Report each element of a TLCS-900/H block repeat. See [`super::Probe::set_ngp_iterations`].
     NgpIterations(bool),
     /// Pocket BIOS system-call log.
@@ -72,6 +76,7 @@ impl WorkspaceCommand {
                 | Self::FreezeResult(..)
                 | Self::Search(_)
                 | Self::Refine(_)
+                | Self::NeoSystemDebugDips(_)
         )
     }
 
@@ -137,6 +142,8 @@ impl WorkspaceCommand {
             Self::Ym2610ResetSound => probe.ym2610_reset_sound(),
             Self::Ym2610VgmCapture(recording) => probe.set_ym2610_vgm_capture(recording),
             Self::ClearYm2610VgmCapture => probe.clear_ym2610_vgm_capture(),
+            Self::NeoSystemLiveDips(dips) => probe.neogeo_set_live_dips(dips),
+            Self::NeoSystemDebugDips(values) => probe.neogeo_write_debug_dips(values),
         }
     }
 }
