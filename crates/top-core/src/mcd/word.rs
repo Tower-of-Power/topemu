@@ -239,6 +239,28 @@ impl Mode {
         })
     }
 
+    /// Side-effect-free read of the lower 128 KiB Main-CPU Word RAM window
+    /// (`$200000..$21FFFF`) in native guest byte order.
+    ///
+    /// In 2M mode (`!self.split`), reads physical bytes `0..0x20000` regardless
+    /// of whether Main or Sub currently owns 2M RAM (binding RA contract for
+    /// `U-0083`). In 1M mode (`self.split`), reads the active 128 KiB bank
+    /// assigned to Main (`self.main_bank`).
+    pub(super) fn peek_main_window(self, offset: u32, ram: &MemBlock) -> Option<u8> {
+        if offset >= 0x2_0000 {
+            return None;
+        }
+        let offset = offset as usize;
+        let physical = if self.split {
+            let bank = usize::from(self.main_bank);
+            let word = offset & 0x1_fffe;
+            interleave(bank, word) + (offset & 1)
+        } else {
+            offset
+        };
+        ram.bytes().get(physical).copied()
+    }
+
     fn mapping(self, port: Port, address: u32) -> Result<(usize, bool), Unknown> {
         let address = address as usize;
         let offset = address & 0x3fffe;
@@ -382,5 +404,64 @@ impl WordRamProfile {
         bytes[3..5].copy_from_slice(&self.refresh_busy.to_be_bytes());
         bytes[5..7].copy_from_slice(&self.dma_power_word.to_be_bytes());
         bytes
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Mode, Port, interleave};
+    use top_state::{MemBlock, MemClass, MemId};
+
+    #[test]
+    fn peek_main_window_handles_2m_ownership_and_1m_bank_switches() {
+        let mut ram = MemBlock::new(
+            MemId {
+                path: *b"WDT ",
+                key: 1,
+            },
+            MemClass::Volatile,
+            0x4_0000,
+        );
+        // Seed distinct bytes in 2M order across both banks and the 128 KiB boundary.
+        assert!(ram.set(0, 0x11));
+        assert!(ram.set(1, 0x22));
+        assert!(ram.set(2, 0x33));
+        assert!(ram.set(3, 0x44));
+        assert!(ram.set(0x1_fffe, 0x55));
+        assert!(ram.set(0x1_ffff, 0x66));
+        assert!(ram.set(interleave(0, 0x1_fffe), 0x77));
+        assert!(ram.set(interleave(0, 0x1_fffe) + 1, 0x88));
+        assert!(ram.set(interleave(1, 0x1_fffe), 0x99));
+        assert!(ram.set(interleave(1, 0x1_fffe) + 1, 0xaa));
+
+        // 2M mode, Main owns Word RAM.
+        let mut mode = Mode::POWER;
+        assert_eq!(mode.peek_main_window(0, &ram), Some(0x11));
+        assert_eq!(mode.peek_main_window(1, &ram), Some(0x22));
+        assert_eq!(mode.peek_main_window(0x1_ffff, &ram), Some(0x66));
+        assert_eq!(mode.peek_main_window(0x2_0000, &ram), None);
+
+        // 2M mode, Sub owns Word RAM: still reads physical lower 128 KiB per RA contract.
+        mode.command(Port::Main, 0x02);
+        assert_eq!(mode.peek(Port::Main, 0x20_0000, &ram), None);
+        assert_eq!(mode.peek_main_window(0, &ram), Some(0x11));
+        assert_eq!(mode.peek_main_window(1, &ram), Some(0x22));
+        assert_eq!(mode.peek_main_window(0x1_fffe, &ram), Some(0x55));
+        assert_eq!(mode.peek_main_window(0x1_ffff, &ram), Some(0x66));
+
+        // 1M mode, Bank 0 assigned to Main (RET = 0).
+        mode.command(Port::Sub, 0x04);
+        assert_eq!(mode.peek_main_window(0, &ram), Some(0x11));
+        assert_eq!(mode.peek_main_window(1, &ram), Some(0x22));
+        assert_eq!(mode.peek_main_window(0x1_fffe, &ram), Some(0x77));
+        assert_eq!(mode.peek_main_window(0x1_ffff, &ram), Some(0x88));
+
+        // 1M mode, Bank 1 assigned to Main (RET = 1).
+        mode.command(Port::Sub, 0x05);
+        assert_eq!(mode.peek_main_window(0, &ram), Some(0x33));
+        assert_eq!(mode.peek_main_window(1, &ram), Some(0x44));
+        assert_eq!(mode.peek_main_window(0x1_fffe, &ram), Some(0x99));
+        assert_eq!(mode.peek_main_window(0x1_ffff, &ram), Some(0xaa));
+        assert_eq!(mode.peek_main_window(0x2_0000, &ram), None);
     }
 }

@@ -143,7 +143,7 @@ commands! {
     RETRO_ENVIRONMENT_GET_LANGUAGE = 39, Supported, LIVE, Available;
     RETRO_ENVIRONMENT_GET_CURRENT_SOFTWARE_FRAMEBUFFER = experimental(40), Planned, NEVER, Interface;
     RETRO_ENVIRONMENT_GET_HW_RENDER_INTERFACE = experimental(41), Planned, NEVER, Interface;
-    RETRO_ENVIRONMENT_SET_SUPPORT_ACHIEVEMENTS = experimental(42), Planned, NEVER, Available;
+    RETRO_ENVIRONMENT_SET_SUPPORT_ACHIEVEMENTS = experimental(42), Supported, REGISTER | mask(Phase::Init) | mask(Phase::Load), Available;
     RETRO_ENVIRONMENT_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE = experimental(43), Planned, NEVER, Available;
     RETRO_ENVIRONMENT_SET_SERIALIZATION_QUIRKS = 44, Planned, NEVER, Available;
     RETRO_ENVIRONMENT_SET_HW_SHARED_CONTEXT = experimental(44), Planned, NEVER, Capability;

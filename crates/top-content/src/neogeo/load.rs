@@ -56,7 +56,9 @@ use std::fmt;
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
-use top_cart::neogeo::{Cartridge as CoreCartridge, FixBank, LinkProfile};
+use top_cart::neogeo::{
+    CART_RAM_8K_BYTES, CartRamProfile, Cartridge as CoreCartridge, FixBank, LinkProfile,
+};
 
 /// The largest prepared image the loader accepts, in bytes (512 MiB).
 pub const MAX_IMAGE_BYTES: u64 = 512 * 1024 * 1024;
@@ -322,6 +324,30 @@ impl Cartridge {
         LinkProfile::from_program(self.p())
     }
 
+    /// Select the `BrezzaSoft` cartridge battery RAM and V-Liner I/O profile
+    /// for this prepared cartridge (S-NG-PROT R6).
+    ///
+    /// Uses the catalogue row when `catalogue` holds [`Self::recipe`] and it
+    /// selects a non-default profile; otherwise falls back to
+    /// [`CartRamProfile::Ram8K`] when the prepared manifest declares an 8 KiB
+    /// cartridge RAM.
+    #[must_use]
+    pub fn cart_ram_profile(&self, catalogue: Option<&Catalogue>) -> CartRamProfile {
+        if let Some(catalogue) = catalogue
+            && let Some(recipe) = catalogue.recipe(self.recipe())
+        {
+            let profile = catalogue.cart_ram_profile(recipe);
+            if profile != CartRamProfile::None {
+                return profile;
+            }
+        }
+        if self.cart_ram_bytes() as usize == CART_RAM_8K_BYTES {
+            CartRamProfile::Ram8K
+        } else {
+            CartRamProfile::None
+        }
+    }
+
     /// Materialize the normalized regions and selected cartridge profile for
     /// `top-core`.
     #[must_use]
@@ -335,6 +361,8 @@ impl Cartridge {
             c: Box::from(self.c()),
             fix_bank: FixBank::None,
             link: self.link_profile(catalogue),
+            cart_ram: self.cart_ram_profile(catalogue),
+            ..CoreCartridge::default()
         }
     }
 
@@ -620,5 +648,62 @@ mod tests {
         img.set_region(Region::C, vec![0x66; 256]).unwrap();
         let cart = Cartridge::from_image(img).unwrap();
         assert_eq!(cart.link_profile(Some(catalogue)), LinkProfile::None);
+    }
+
+    #[test]
+    fn cart_ram_profile_selects_from_catalogue_row_or_prepared_size() {
+        use super::super::recipe::{Catalogue, builtin};
+
+        let plain = Cartridge::from_image(image()).unwrap();
+        assert_eq!(plain.cart_ram_profile(None), CartRamProfile::None);
+        assert_eq!(plain.to_core_cartridge(None).cart_ram, CartRamProfile::None);
+
+        let with_ram = |recipe_id: &str, bytes: u32| {
+            let mut img = PreparedImage::new(recipe_id, bytes).unwrap();
+            img.set_region(Region::P, vec![0x11; 512]).unwrap();
+            img.set_region(Region::S, vec![0x22; 64]).unwrap();
+            img.set_region(Region::M1, vec![0x33; 100]).unwrap();
+            img.set_region(Region::VA, vec![0x44; 7]).unwrap();
+            img.set_region(Region::C, vec![0x66; 256]).unwrap();
+            Cartridge::from_image(img).unwrap()
+        };
+
+        // Prepared manifest declaring 8 KiB RAM selects Ram8K without a catalogue.
+        let sized = with_ram("synthetic-ram8k", 8192);
+        assert_eq!(sized.cart_ram_profile(None), CartRamProfile::Ram8K);
+        assert_eq!(
+            sized.to_core_cartridge(None).cart_ram,
+            CartRamProfile::Ram8K
+        );
+
+        // Builtin Jockey GP rows select Ram8K via catalogue even when draft cart_ram is 0.
+        let catalogue = builtin().unwrap();
+        for id in ["neogeo.jockeygp.r1", "neogeo.jockeygpa.r1"] {
+            let cart = with_ram(id, 0);
+            assert_eq!(
+                cart.cart_ram_profile(Some(catalogue)),
+                CartRamProfile::Ram8K,
+                "{id}"
+            );
+            assert_eq!(
+                cart.to_core_cartridge(Some(catalogue)).cart_ram,
+                CartRamProfile::Ram8K,
+                "{id}"
+            );
+        }
+
+        // A recipe carrying the vliner-io device token selects Ram8KVlinerIo.
+        let custom_tsv = "\
+R\tneogeo.vliner.r1\tvliner\t\t\tlisted-only\tstandard\t8192\t\t\t\tvliner-io,cart-ram-8k\t\treviewed:test\n";
+        let custom = Catalogue::parse(custom_tsv).unwrap();
+        let vliner = with_ram("neogeo.vliner.r1", 8192);
+        assert_eq!(
+            vliner.cart_ram_profile(Some(&custom)),
+            CartRamProfile::Ram8KVlinerIo
+        );
+        assert_eq!(
+            vliner.to_core_cartridge(Some(&custom)).cart_ram,
+            CartRamProfile::Ram8KVlinerIo
+        );
     }
 }

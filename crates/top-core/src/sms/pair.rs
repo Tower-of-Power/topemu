@@ -600,6 +600,21 @@ impl System<GgPair> {
             .map(|board| board.audio.mixer.index())
     }
 
+    /// Read-only view of one seat's internal work RAM.
+    #[must_use]
+    pub fn gg_wram(&self, seat: GgSeat) -> &[u8] {
+        self.machine.sys.boards[seat as usize].wram.bytes()
+    }
+
+    /// Read-only view of one seat's cartridge RAM (battery-backed or volatile).
+    #[must_use]
+    pub fn gg_cart_ram(&self, seat: GgSeat) -> &[u8] {
+        self.machine.sys.boards[seat as usize]
+            .cartridge
+            .sram()
+            .map_or(&[], MemBlock::bytes)
+    }
+
     /// The cartridge's normal battery identity and the live bytes for this seat.
     #[must_use]
     pub fn gg_battery_save(&self, seat: GgSeat) -> Option<BatterySave<'_>> {

@@ -6,6 +6,7 @@
 extern crate alloc;
 mod a2600;
 mod a2600_input;
+mod achievements;
 pub use a2600::{
     A2600_AMIGA_MOUSE, A2600_ASPECT_KEY, A2600_ATARI_MOUSE, A2600_BOOSTER_GRIP, A2600_COMPUMATE,
     A2600_DRIVING, A2600_ELF_FAST_KEY, A2600_FAST_LOAD_KEY, A2600_FRAME_CUT, A2600_JOYSTICK,
@@ -66,16 +67,18 @@ mod ngp;
 mod ngp_saves;
 pub use mars::S32xView;
 pub use neogeo::{
+    NEOGEO_ACHIEVEMENT_CONSOLE_ID, NEOGEO_ACHIEVEMENT_GUEST_BASE, NEOGEO_ACHIEVEMENT_LEN,
     NEOGEO_BIOS_KEY, NEOGEO_BOARD_KEY, NEOGEO_CROP_304_KEY, NEOGEO_DIP_CHUTES_KEY,
     NEOGEO_DIP_COMM_ID_KEY, NEOGEO_DIP_CONTROLLER_KEY, NEOGEO_DIP_FREE_PLAY_KEY,
     NEOGEO_DIP_FREEZE_KEY, NEOGEO_DIP_LINK_KEY, NEOGEO_DIP_SETTING_KEY, NEOGEO_REGION_KEY,
     NEOGEO_RTC_KEY, NEOGEO_RUN_AHEAD_KEY, NeoGeoFirmwareClass, NeoGeoMovie, NeoGeoMovieEntry,
     NeoGeoReplayIdentity, NeoGeoRtcOrigin, NeoGeoSession, ResolvedNeoGeoSettings,
-    neogeo_option_schema,
+    neogeo_achievement_guest, neogeo_achievement_offset, neogeo_option_schema,
 };
 pub use neogeo_saves::{
     NeoGeoSaves, NeoGeoStart, OpenError as NeoGeoOpenError, OpenRequest as NeoGeoOpenRequest,
-    RtcChoice as NeoGeoRtcChoice, RtcSeed as NeoGeoRtcSeed, open as neogeo_open_saves,
+    RtcChoice as NeoGeoRtcChoice, RtcSeed as NeoGeoRtcSeed, cart_ram_boot as neogeo_cart_ram_boot,
+    open as neogeo_open_saves,
 };
 pub use ngcd::{
     NGCD_FAST_CD_WARNING, NGCD_PROTECTION_OPTION_KEY, NGCD_RUN_AHEAD_KEY, NGCD_SPEED_OPTION_KEY,

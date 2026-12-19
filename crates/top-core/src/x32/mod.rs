@@ -1287,6 +1287,18 @@ pub struct BootFixture {
 }
 
 impl<const LINK: bool, const GRID: bool, const PEER: bool> System<S32xProfile<LINK, GRID, PEER>> {
+    /// Read-only view of the 64 KiB Main 68000 work RAM in native big-endian byte order.
+    #[must_use]
+    pub fn work_ram(&self) -> &[u8] {
+        self.machine.sys.m.board.work_ram()
+    }
+
+    /// Read-only view of the 256 KiB SH-2 SDRAM in native big-endian byte order.
+    #[must_use]
+    pub fn sdram(&self) -> &[u8] {
+        self.machine.sys.x.pair.sdram()
+    }
+
     /// Install the session's enabled cheat patches on the MD
     /// cartridge ROM read path. Session state only.
     pub fn set_cheats(&mut self, patches: &top_cheats::Patches) -> top_cheats::Support {

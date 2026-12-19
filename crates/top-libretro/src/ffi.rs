@@ -360,7 +360,14 @@ impl Core {
             matches!(&session, Session::Md(md) if md.is_xband_pair()),
         );
         input::register_loaded(self.environment, &mut session);
-        let mirrors = Mirrors::new(&session);
+        // Declare RA support per ADR-0022 §4; ignore refusal gracefully so
+        // decline-everything hosts keep loading normally.
+        let mut support_achievements = supports_achievements(&session);
+        self.environment.call(
+            abi::RETRO_ENVIRONMENT_SET_SUPPORT_ACHIEVEMENTS,
+            &mut support_achievements,
+        );
+        let mirrors = Mirrors::new(&mut session);
         mirrors.publish(self.environment, &session);
         self.loaded = Some(Loaded {
             av: video::av(session.as_core().av_info()),
@@ -840,7 +847,7 @@ impl Core {
             }
         }
         loaded.dropped = loaded.dropped.saturating_add(audio.dropped);
-        loaded.mirrors.export(&loaded.session);
+        loaded.mirrors.export(&mut loaded.session);
         self.report_guest_diagnostics();
     }
 
@@ -893,7 +900,7 @@ impl Core {
             loaded.mirrors.import(&mut loaded.session);
             let _ = loaded.session.as_core_mut().reset(ResetKind::Soft);
             loaded.presenter.invalidate();
-            loaded.mirrors.export(&loaded.session);
+            loaded.mirrors.export(&mut loaded.session);
         }
     }
 
@@ -911,7 +918,7 @@ impl Core {
         loaded.mirrors.import(&mut loaded.session);
         // SAFETY: forwarded from the caller.
         let saved = unsafe { state::serialize(&mut loaded.session, context, data, size) };
-        loaded.mirrors.export(&loaded.session);
+        loaded.mirrors.export(&mut loaded.session);
         saved
     }
 
@@ -936,7 +943,7 @@ impl Core {
         input::reconcile(&mut loaded.session, self.devices);
         // Publish the restored bytes before the next run. Weave history
         // belongs to the replaced timeline.
-        loaded.mirrors.export(&loaded.session);
+        loaded.mirrors.export(&mut loaded.session);
         loaded.presenter.invalidate();
         if let Session::Ngcd(session) = &mut loaded.session
             && let Some(Effect {
@@ -947,6 +954,14 @@ impl Core {
             message::notify(self.environment, &notice.text);
         }
         true
+    }
+}
+
+fn supports_achievements(session: &Session) -> bool {
+    // All currently exported systems have RetroAchievements console IDs (ADR-0022 §4):
+    // MD = 1, PBC = 11, 32X = 10, SMS = 11, GG = 15, SG-1000 = 33, NGCD = 56.
+    match session {
+        Session::Md(_) | Session::Mars(_) | Session::Sms(_) | Session::Ngcd(_) => true,
     }
 }
 

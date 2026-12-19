@@ -9,8 +9,8 @@ mod layout;
 use crate::{
     input::{
         Binding, Layout, RowOverride, ScKeyBinding, default_a26_bindings, default_bindings,
-        default_gg_bindings, default_neogeo_bindings, default_ngcd_bindings,
-        default_ngp_bindings, default_sms_bindings,
+        default_gg_bindings, default_neogeo_bindings, default_ngcd_bindings, default_ngp_bindings,
+        default_sms_bindings,
     },
     io_worker::{SaveWorker, worker_gone},
 };

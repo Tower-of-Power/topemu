@@ -836,7 +836,10 @@ fn load_cartridge(
             })?;
         if bytes.len() as u64 > max_bytes {
             return Err(Problem::new(
-                format!("{} is too large to be a Neo Geo cartridge image.", filename(path)),
+                format!(
+                    "{} is too large to be a Neo Geo cartridge image.",
+                    filename(path)
+                ),
                 format!("exceeds maximum image size of {max_bytes} bytes"),
             ));
         }

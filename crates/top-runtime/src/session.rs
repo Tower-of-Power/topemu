@@ -951,6 +951,11 @@ impl RuntimeSession for top_session::NgcdSession {
 }
 
 impl RuntimeSession for top_session::NeoGeoSession {
+    fn set_cheats(&mut self, patches: top_cheats::Patches) -> top_cheats::Support {
+        // `RuntimeSession::set_cheats` is infallible; map gate refusals to `NONE`.
+        top_session::NeoGeoSession::set_cheats(self, patches).unwrap_or(top_cheats::Support::NONE)
+    }
+
     fn gdb_target(&mut self) -> Option<&mut dyn crate::gdb::GdbTarget> {
         Some(self)
     }

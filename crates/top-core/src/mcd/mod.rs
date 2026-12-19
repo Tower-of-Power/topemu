@@ -796,6 +796,14 @@ impl CdIsland {
         self.c.word.bytes().get(offset).copied()
     }
 
+    pub(crate) fn cd_prg_ram(&self) -> &[u8] {
+        self.c.ram.bytes()
+    }
+
+    pub(crate) fn cd_main_word_ram_byte(&self, offset: u32) -> Option<u8> {
+        self.c.gate.word.peek_main_window(offset, &self.c.word)
+    }
+
     pub(crate) fn debug_sub_byte(&self, address: u32) -> Option<u8> {
         if address > 0xff_ffff {
             return None;
@@ -2960,6 +2968,28 @@ impl System<MdCd> {
     #[must_use]
     pub fn sound_ram(&self) -> &[u8] {
         self.machine.sys.md.sound_ram()
+    }
+
+    /// Read-only view of the 512 KiB Sub-CPU PRG RAM in native big-endian byte order.
+    #[must_use]
+    pub fn cd_prg_ram(&self) -> &[u8] {
+        self.machine.sys.c.ram.bytes()
+    }
+
+    /// Side-effect-free read of the lower 128 KiB Main-CPU Word RAM window
+    /// (`$200000..$21FFFF`) in native big-endian byte order.
+    ///
+    /// In 2M mode, returns physical bytes `0..0x20000` regardless of whether
+    /// Main or Sub currently holds 2M ownership; in 1M mode, returns the active
+    /// 128 KiB Main-CPU bank selected by `RET`.
+    #[must_use]
+    pub fn cd_main_word_ram_byte(&self, offset: u32) -> Option<u8> {
+        self.machine
+            .sys
+            .c
+            .gate
+            .word
+            .peek_main_window(offset, &self.machine.sys.c.word)
     }
 
     #[must_use]
