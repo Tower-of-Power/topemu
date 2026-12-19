@@ -332,10 +332,14 @@ fn hardcore_enforces_pause_rate_limit_run_field_load_and_rewind_while_allowing_s
     };
     assert!(!saved_during.is_empty());
 
-    // Load, rewind, and single-frame advance are refused.
+    // Load, undo load, rewind, step, and single-frame advance are refused.
     assert!(matches!(
         driver.command(Command::Load(saved_before)),
         Err(CommandError::Load(GuardError::Load(StateError::Refused)))
+    ));
+    assert!(matches!(
+        driver.command(Command::UndoLoad),
+        Err(CommandError::State(StateError::Refused))
     ));
     assert!(matches!(
         driver.command(Command::RewindHold(true)),
@@ -347,6 +351,12 @@ fn hardcore_enforces_pause_rate_limit_run_field_load_and_rewind_while_allowing_s
     ));
     assert!(matches!(
         driver.command(Command::RunField),
+        Err(CommandError::Debug(DebugError::Refused))
+    ));
+    assert!(matches!(
+        driver.command(Command::Step(top_host_api::StepUnit::Instruction {
+            master: top_session::M68K,
+        })),
         Err(CommandError::Debug(DebugError::Refused))
     ));
 
@@ -379,6 +389,35 @@ fn hardcore_enforces_pause_rate_limit_run_field_load_and_rewind_while_allowing_s
     driver.debug_status();
     assert!(driver.status.integrity);
     assert_eq!(state.lock().unwrap().pause_queries, 2);
+}
+
+#[test]
+fn hook_only_hardcore_propagates_to_status_integrity() {
+    let clock = VirtualClock::default();
+    let state = Arc::new(Mutex::new(HookState {
+        hardcore: true,
+        pause_result: Some(15),
+        ..HookState::default()
+    }));
+    let mut driver = driver_with(
+        &clock,
+        MediaFixture {
+            core: top_test_pattern::TestPatternSession::new(),
+            stop_mid_field: false,
+        },
+        Arc::clone(&state),
+    );
+    assert!(driver.status.integrity);
+    driver.command(Command::Resume).unwrap();
+    assert!(matches!(
+        driver.command(Command::UserPause),
+        Err(CommandError::PauseRateLimited {
+            frames_remaining: 15
+        })
+    ));
+    assert!(!driver.status.paused);
+    driver.debug_status();
+    assert!(driver.status.integrity);
 }
 
 #[test]

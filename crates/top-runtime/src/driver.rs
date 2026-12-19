@@ -768,6 +768,9 @@ impl Driver<'_> {
                 self.capture_rewind();
             }
             Command::UndoLoad => {
+                if self.integrity_active() {
+                    return Err(CommandError::State(StateError::Refused));
+                }
                 self.session.undo_user_load().map_err(CommandError::State)?;
                 self.settle_save();
                 self.status.rewinding = false;
@@ -838,6 +841,9 @@ impl Driver<'_> {
                 }
             }
             Command::Step(unit) => {
+                if self.integrity_active() {
+                    return Err(CommandError::Debug(DebugError::Refused));
+                }
                 let id = self.probe()?.step(unit).map_err(CommandError::Debug)?;
                 self.stepping = Some((id, unit));
                 self.resume();
@@ -1743,13 +1749,18 @@ impl Driver<'_> {
 
     fn debug_status(&mut self) {
         let (integrity, debug_modified) = self.session.debugger_status();
+        let hook_hardcore = self
+            .io
+            .achievement_hook
+            .as_ref()
+            .is_some_and(|hook| hook.is_hardcore());
         let fired_video_hacks = self.session.fired_hypotheses();
         let audio_enhanced = self
             .session
             .presenter_session()
             .is_some_and(|session| session.audio_enhanced());
         self.status.debug_modified = debug_modified;
-        self.status.integrity = integrity;
+        self.status.integrity = integrity || hook_hardcore;
         self.status.audio_enhanced = audio_enhanced;
         self.status.fired_video_hacks = fired_video_hacks;
         self.status.debugger_armed = self

@@ -9,16 +9,20 @@
 
 use top_host_api::AchievementMemory;
 
-/// Runtime lifecycle hook notified strictly on confirmed frame cuts, idle
-/// ticks, resets, media swaps, pause rate-limit queries, and Softcore sidecar
-/// progress save/load (ADR-0022 §§2, 5; ADR-0005 §§9–10).
+/// Runtime lifecycle hook notified strictly on confirmed frame cuts, paused
+/// idle ticks, resets, media swaps, pause rate-limit queries, and Softcore
+/// sidecar progress save/load (ADR-0022 §§2, 5; ADR-0005 §§9–10).
+///
+/// All methods execute on the core thread and must be non-blocking.
 pub trait AchievementHook: Send {
     /// Called once after a **confirmed** frame cut completes — never on
-    /// speculative run-ahead frames.
+    /// speculative run-ahead frames. `memory` is borrowed only for the
+    /// duration of the call and must not be retained.
     fn on_confirmed_frame(&mut self, memory: &dyn AchievementMemory);
 
-    /// Called periodically while the runtime is paused or idle so background
-    /// achievement work (for example `rc_client_idle`) can advance.
+    /// Called periodically while the runtime is paused (`status.paused`) so
+    /// background achievement work (for example `rc_client_idle`) can advance.
+    /// Never called while actively running.
     fn on_idle(&mut self);
 
     /// Called when the guest is reset (`HostEventKind::Reset`).
