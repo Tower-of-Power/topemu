@@ -64,13 +64,14 @@ pub struct SettingsModel<'a> {
     /// The "Library" page of the global settings, if the shell has one.
     pub library: Option<&'a LibraryFolders>,
     pub bios: Option<&'a BiosPage>,
-    /// The "Input" page, global or for the game the window is open for.
+    /// The "Controls" tab, global (per system) or for the game the window is open for.
     pub controls: Option<&'a ControlsPage>,
     /// The "Hotkeys" page of the global settings, one row per action in
     /// [`Hotkey::ALL`](crate::shell::Hotkey::ALL) order.
     pub hotkeys: Option<&'a [HotkeyRow]>,
-    /// The "Cartridge" page of a game's settings, for the game the window
-    /// is open for ([`SettingsWindow::game`]), if the shell knows its file.
+    /// The "Cartridge" section (first in General) of a game's settings, for
+    /// the game the window is open for ([`SettingsWindow::game`]), if the shell
+    /// knows its file.
     pub cartridge: Option<&'a CartridgePage>,
     pub playback: Option<PlaybackPage<'a>>,
     pub master_volume: Option<MasterVolumePage>,
