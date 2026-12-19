@@ -129,8 +129,8 @@ pub const fn z80_player() -> &'static [u8] {
     &Z80_PLAYER
 }
 
-fn port(write: NeoGeoWrite) -> Result<[u8; 2], Error> {
-    Ok(match write {
+fn port(write: NeoGeoWrite) -> [u8; 2] {
+    match write {
         NeoGeoWrite::OpnbAddress {
             bank: OpnbBank::A,
             reg,
@@ -147,8 +147,8 @@ fn port(write: NeoGeoWrite) -> Result<[u8; 2], Error> {
             bank: OpnbBank::B,
             value,
         } => [0x07, value],
-        NeoGeoWrite::SoundReset => return Err(Error::Compile(compiler::Error::Target)),
-    })
+        NeoGeoWrite::SoundReset => unreachable!("compiler::neogeo never emits SoundReset"),
+    }
 }
 
 fn ext_str<'a>(song: &'a Song, table: &str, key: &str) -> Option<&'a str> {
@@ -263,6 +263,7 @@ fn build_m1(fields: &[Vec<NeoGeoWrite>], loop_field: Option<usize>) -> Result<Ve
     m1[M1_HEADER_OFFSET..M1_HEADER_OFFSET + 2].copy_from_slice(&first_ptr.to_le_bytes());
     m1[M1_HEADER_OFFSET + 2] = u8::try_from(first_bank).expect("M1 bank");
 
+    debug_assert!(loop_field.is_none_or(|target| target < places.len()));
     for (index, field) in fields.iter().enumerate() {
         let (b, off) = places[index];
         let base = b * M1_BANK_SIZE + off;
@@ -272,7 +273,7 @@ fn build_m1(fields: &[Vec<NeoGeoWrite>], loop_field: Option<usize>) -> Result<Ve
         })?;
         m1[base..base + 2].copy_from_slice(&count.to_le_bytes());
         for (slot, &write) in field.iter().enumerate() {
-            let pair = port(write)?;
+            let pair = port(write);
             let at = base + 2 + slot * 2;
             m1[at..at + 2].copy_from_slice(&pair);
         }

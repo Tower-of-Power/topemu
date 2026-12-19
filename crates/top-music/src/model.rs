@@ -137,7 +137,7 @@ impl System {
             match channel {
                 0..=3 => 127,
                 7..=12 => 31,
-                13 => 255,
+                13 if matches!(self, Self::NeoGeo) => 255,
                 _ => 15,
             }
         } else if matches!(self, Self::Md) && channel < 6 {

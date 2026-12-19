@@ -94,8 +94,8 @@ impl fmt::Display for Error {
                 "Neo Geo CD has only the ngcd-v1 profile; --region is unsupported",
             ),
             Self::NeoGeoContainer => out.write_str(
-                "Neo Geo cartridge .neo export uses top-content (top_content::neogeo::export_music_neo \
-                 or `neogeo_pack music-neo`) to encode the .neo container from rom::neogeo::build",
+                "Neo Geo cartridge .neo export uses top_content::neogeo::export_music_neo \
+                 or `neogeo_pack music-neo` to encode the .neo container from rom::neogeo::build",
             ),
             Self::NeoGeoProfile => out.write_str(
                 "Neo Geo cartridge export requires the neogeo-mvs-v1 or neogeo-aes-v1 profile",
