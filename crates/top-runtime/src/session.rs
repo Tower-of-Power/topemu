@@ -68,6 +68,10 @@ runtime_rewind!(
     top_session::NgcdSession,
     top_session::NgcdSession::integrity_mode
 );
+runtime_rewind!(
+    top_session::NeoGeoSession,
+    top_session::NeoGeoSession::integrity_mode
+);
 
 impl RuntimeRewind for top_session::mld::MldSession {
     fn integrity_mode(&self) -> bool {
@@ -926,6 +930,84 @@ impl RuntimeSession for top_session::NgcdSession {
 
     fn take_save_notice(&mut self) -> Option<top_host_api::Effect> {
         self.take_card_notice()
+    }
+}
+
+impl RuntimeSession for top_session::NeoGeoSession {
+    fn gdb_target(&mut self) -> Option<&mut dyn crate::gdb::GdbTarget> {
+        Some(self)
+    }
+
+    fn diagnostic_machine(&mut self) -> Option<&mut dyn top_core::DiagnosticMachine> {
+        Some(self)
+    }
+
+    fn diagnostic_epoch(&self) -> Option<u32> {
+        Some(self.replay_identity().behaviour_epoch)
+    }
+
+    fn set_profiling(&mut self, hooks: Option<crate::performance::Callbacks>) {
+        top_session::NeoGeoSession::set_profiling(self, hooks);
+    }
+
+    fn core(&mut self) -> &mut dyn CoreSession {
+        self
+    }
+
+    fn cut(&self) -> Time {
+        self.cut()
+    }
+
+    fn ticks_per_second(&self) -> NonZeroU64 {
+        self.ticks_per_second()
+    }
+
+    fn slot_ready(&self) -> bool {
+        self.slot_ready()
+    }
+
+    fn rewind_session(&mut self) -> Option<&mut dyn RuntimeRewind> {
+        Some(self)
+    }
+
+    fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
+        self.retained_picture()
+    }
+
+    fn video_accuracy_label(&self) -> Option<&'static str> {
+        Some("Neo Geo RGB (placeholder)")
+    }
+
+    fn debugger_status(&mut self) -> (bool, bool) {
+        (self.integrity_mode(), false)
+    }
+
+    fn frame_digests(&mut self) -> Option<top_session::FrameDigests> {
+        self.digests()
+    }
+
+    fn port_one_device(&self) -> Option<u32> {
+        top_host_api::PortSet::device(self, 0)
+    }
+
+    fn port_two_device(&self) -> Option<u32> {
+        top_host_api::PortSet::device(self, 1)
+    }
+
+    fn save_user(&mut self, label: &str) -> Result<Vec<u8>, StateError> {
+        self.save_named_slot(label)
+    }
+
+    fn load_user(&mut self, bytes: &[u8]) -> Result<(), GuardError> {
+        self.load_named_slot(bytes).map_err(GuardError::Load)
+    }
+
+    fn detach_save_card(&mut self) {
+        self.detach_saves();
+    }
+
+    fn take_save_notice(&mut self) -> Option<top_host_api::Effect> {
+        self.take_save_notice()
     }
 }
 

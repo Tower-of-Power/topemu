@@ -566,6 +566,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             return;
         }
         let bios = refusal.problem.firmware;
+        let bios_system = refusal
+            .problem
+            .firmware_system
+            .unwrap_or(top_ui::game_list::System::MegaDrive);
         if let Some(key) = &refusal.key {
             self.known
                 .insert(key.clone(), refusal.source.as_ref().clone());
@@ -578,7 +582,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             .map(|key| (key.clone(), refusal.source.title(), CartridgeChoice::System));
         self.refuse(&refusal.source, refusal.key, refusal.problem);
         if bios && let Some(dialog) = &mut self.dialog {
-            dialog.cartridge_action = Some((String::new(), String::new(), CartridgeChoice::Bios));
+            dialog.cartridge_action = Some((
+                String::new(),
+                String::new(),
+                CartridgeChoice::Bios(bios_system),
+            ));
         }
         if let Some(action) = action
             && let Some(dialog) = &mut self.dialog

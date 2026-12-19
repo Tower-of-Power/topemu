@@ -176,7 +176,7 @@ impl MdMachine {
         adapter: (&crate::x32::map::Map, crate::x32::map::CartridgeSlot),
         expansion: impl FnOnce(crate::x32::decode::MdSelect, u32, &top_bus::CycleReq) -> Option<u8>,
     ) -> Option<u8> {
-        use super::scheduler::Devices;
+        use super::scheduler::{Devices, ExpansionRoute};
         use crate::x32::{decode::MdSelect, map::Select};
         let limit = match master {
             crate::MasterSlot::M68000 => 0xff_ffff,

@@ -88,6 +88,7 @@ impl Cassette {
                     format!("{}: {error}", path.display()),
                 );
                 problem.firmware = true;
+                problem.firmware_system = Some(top_ui::game_list::System::Atari2600);
                 problem
             })?;
         match firmware::resolve(region, read.as_deref()) {
@@ -214,6 +215,7 @@ fn bios_problem(diagnostic: &firmware::Diagnostic) -> Problem {
     );
     let mut problem = Problem::new(summary, detail);
     problem.firmware = true;
+    problem.firmware_system = Some(top_ui::game_list::System::Atari2600);
     problem
 }
 

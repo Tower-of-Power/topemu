@@ -33,9 +33,12 @@ impl NativeSession<Md> {
         page: usize,
         bytes: &[u8],
     ) -> Result<Option<RamImport>, RamImportError> {
+        if self.integrity_gate.check().is_err() {
+            return Err(RamImportError::UnexposedRegion);
+        }
         let import = self.system.import_ram(region, page, bytes)?;
         if import.is_some() {
-            self.integrity_gate.outside_writes = self.integrity_gate.outside_writes.wrapping_add(1);
+            self.integrity_gate.record_outside_write();
         }
         Ok(import)
     }
@@ -45,8 +48,14 @@ impl NativeSession<Md> {
     /// an outside write and is counted as one.
     ///
     /// # Errors
-    /// Refuses an image whose length is not the save device's.
+    /// Refuses integrity mode after the initial load, or an image whose
+    /// length is not the save device's.
     pub fn import_save(&mut self, bytes: &[u8]) -> Result<(), CartError> {
+        if self.integrity_gate.forced
+            && (self.next_index != 0 || (self.system.is_pbc() && self.cut().edge != 0))
+        {
+            return Err(CartError::NoNativeInterface);
+        }
         self.system.import_save(bytes)?;
         if self.system.is_pbc() && self.staging.partial.is_some() {
             self.staging.pbc_save_start.clear();
@@ -55,7 +64,7 @@ impl NativeSession<Md> {
         if self.system.is_pbc() && self.cut().edge == 0 {
             self.staging.saves = crate::persistence::SaveRam::new(bytes);
         } else if self.next_index != 0 || self.system.is_pbc() {
-            self.integrity_gate.outside_writes = self.integrity_gate.outside_writes.wrapping_add(1);
+            self.integrity_gate.record_outside_write();
         }
         Ok(())
     }
@@ -147,11 +156,14 @@ impl crate::SmsSession {
         page: usize,
         bytes: &[u8],
     ) -> Result<(), top_state::PageImportError> {
+        if self.integrity_gate.check().is_err() {
+            return Err(top_state::PageImportError::MissingBlock);
+        }
         if self.volatile_cart_ram().is_none() {
             return Err(top_state::PageImportError::MissingBlock);
         }
         if self.system.sms_import_cart_ram(page, bytes)? {
-            self.integrity_gate.outside_writes = self.integrity_gate.outside_writes.wrapping_add(1);
+            self.integrity_gate.record_outside_write();
         }
         Ok(())
     }
@@ -165,14 +177,17 @@ impl crate::SmsSession {
     /// Import one work RAM page from a host mirror.
     ///
     /// # Errors
-    /// Refuses a provisional cut or an invalid page or page length.
+    /// Refuses integrity mode, a provisional cut, or an invalid page or page length.
     pub fn import_work_page(
         &mut self,
         page: usize,
         bytes: &[u8],
     ) -> Result<(), top_state::PageImportError> {
+        if self.integrity_gate.check().is_err() {
+            return Err(top_state::PageImportError::MissingBlock);
+        }
         if self.system.sms_import_wram(page, bytes)? {
-            self.integrity_gate.outside_writes = self.integrity_gate.outside_writes.wrapping_add(1);
+            self.integrity_gate.record_outside_write();
         }
         Ok(())
     }
@@ -181,14 +196,18 @@ impl crate::SmsSession {
     /// imports at power-on do not count as outside writes.
     ///
     /// # Errors
-    /// Refuses a provisional cut, missing SRAM, or an invalid page or page length.
+    /// Refuses integrity mode after power-on, a provisional cut, missing SRAM,
+    /// or an invalid page or page length.
     pub fn import_save_page(
         &mut self,
         page: usize,
         bytes: &[u8],
     ) -> Result<(), top_state::PageImportError> {
+        if self.integrity_gate.forced && self.cut().edge != 0 {
+            return Err(top_state::PageImportError::MissingBlock);
+        }
         if self.system.sms_import_sram(page, bytes)? && self.cut().edge != 0 {
-            self.integrity_gate.outside_writes = self.integrity_gate.outside_writes.wrapping_add(1);
+            self.integrity_gate.record_outside_write();
         }
         Ok(())
     }

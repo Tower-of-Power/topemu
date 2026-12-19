@@ -1438,6 +1438,15 @@ mod settings {
                         save_diagnostic_logs: None,
                         folders: None,
                         options: &self.schema,
+                        running_options: None,
+                        systems: &[top_ui::game_list::System::MegaDrive],
+                        game_system: Some(top_ui::game_list::System::MegaDrive),
+                        video_renderer: None,
+                        guest_diagnostics: None,
+                        show_enhanced_psg: false,
+                        shared_console_note: None,
+                        shared_controls_note: None,
+                        system_note: None,
                         global: &self.global,
                         per_game: &self.per_game,
                         running_game: Some(if self.running_other {
@@ -1559,10 +1568,7 @@ mod settings {
         );
         assert!(settings.shows("This game uses global settings."));
         assert!(settings.shows("Applies at next start."));
-        assert_eq!(
-            settings.tree.focus,
-            settings.node(Role::Button, "Machine").0
-        );
+        assert_eq!(settings.tree.focus, settings.node(Role::Tab, "General").0);
         let focused = s.frame(key(Key::Tab, Modifiers::NONE));
         assert_eq!(
             focused.tree.focus,
@@ -1616,15 +1622,32 @@ mod settings {
     fn settings_renders_the_schema_and_dispatches_by_class() {
         let mut s = SettingsScript::new();
         let base = s.frame([]);
-        let mut page = s.click(&base, Role::Button, "Global settings");
-        let categories = s.schema.categories.clone();
+        let opened = s.click(&base, Role::Button, "Global settings");
+        let mut page = s.click(&opened, Role::Button, "Mega Drive");
         let options = s.schema.options.clone();
-        for category in &categories {
-            page = s.click(&page, Role::Button, &category.label);
-            for option in options
-                .iter()
-                .filter(|o| o.category.as_deref() == Some(&category.key))
+        for tab in top_ui::settings::SettingsTab::ALL {
+            page = s.click(&page, Role::Tab, tab.label());
+            if tab == top_ui::settings::SettingsTab::General
+                && let Some((id, _)) = page.find(Role::Button, "Accuracy workarounds")
             {
+                page = s.frame([UiEvent::Accessibility(ActionRequest {
+                    action: Action::Click,
+                    target_node: id,
+                    target_tree: TreeId::ROOT,
+                    data: None,
+                })]);
+                page = s.frame([]);
+            }
+            for option in options.iter().filter(|o| match tab {
+                top_ui::settings::SettingsTab::Controls => {
+                    o.category.as_deref() == Some("controls")
+                }
+                top_ui::settings::SettingsTab::Video => o.category.as_deref() == Some("video"),
+                top_ui::settings::SettingsTab::Audio => o.category.as_deref() == Some("audio"),
+                top_ui::settings::SettingsTab::General => {
+                    matches!(o.category.as_deref(), Some("general" | "hacks") | None)
+                }
+            }) {
                 if let Some((parent, required)) = s.schema.visible_when(&option.key)
                     && s.global
                         .get(parent)
@@ -1685,8 +1708,7 @@ mod settings {
                 }
             }
         }
-        assert!(page.shows("No settings on this page."));
-        let general = s.click(&page, Role::Button, "General");
+        let general = s.click(&page, Role::Tab, "General");
         s.click(&general, Role::CheckBox, "Live example");
         assert_eq!(
             s.changes.last().unwrap().apply,
@@ -1712,7 +1734,8 @@ mod settings {
         let mut s = SettingsScript::new();
         let base = s.frame([]);
         let page = s.click(&base, Role::Button, "Global settings");
-        let page = s.click(&page, Role::Button, "Audio");
+        let page = s.click(&page, Role::Button, "Mega Drive");
+        let page = s.click(&page, Role::Tab, "Audio");
         let page = s.select(&page, "Mix profile", "Model 1 VA2 (US)");
         assert!(!page.shows("PSG volume"));
         let page = s.select(&page, "Mix profile", "Custom");
@@ -1742,7 +1765,7 @@ mod settings {
         s.global.insert("md_aperture".into(), "future".into());
         let base = s.frame([]);
         let machine = s.click(&base, Role::Button, "Game settings");
-        s.click(&machine, Role::Button, "Hacks");
+        s.click(&machine, Role::Button, "Accuracy workarounds");
         let hacks = s.picture();
         hacks.image(
             "hacks",
@@ -1787,7 +1810,7 @@ mod settings {
                 .any(|(_, node)| { node.role() == Role::Button && node.label() == Some("B") })
         );
         assert!(s.changes.is_empty());
-        let video = s.click(&locked, Role::Button, "Video");
+        let video = s.click(&locked, Role::Tab, "Video");
         assert!(video.shows("Saved value “future” is not available, so Active area is used."));
         assert_eq!(
             video.node(Role::ComboBox, "DAC profile").1.value(),
@@ -1821,7 +1844,8 @@ mod settings {
         assert_eq!(s.changes.last().unwrap().apply, ApplySetting::Stored);
         let closed = s.click(&pinned, Role::Button, "Done");
         let global = s.click(&closed, Role::Button, "Global settings");
-        let video = s.click(&global, Role::Button, "Video");
+        let md = s.click(&global, Role::Button, "Mega Drive");
+        let video = s.click(&md, Role::Tab, "Video");
         s.select(&video, "Video area", "Full aperture");
         assert_eq!(s.changes.last().unwrap().apply, ApplySetting::Stored);
         assert_eq!(s.global["md_aperture"], "aperture");
@@ -1834,7 +1858,7 @@ mod settings {
         s.running_other = true;
         let base = s.frame([]);
         let game = s.click(&base, Role::Button, "Game settings");
-        let video = s.click(&game, Role::Button, "Video");
+        let video = s.click(&game, Role::Tab, "Video");
         s.select(&video, "Interlace presentation", "Weave");
         assert_eq!(
             s.changes,
@@ -1852,24 +1876,13 @@ mod settings {
         let mut s = SettingsScript::new();
         s.frame([]);
         s.frame(key(Key::F2, Modifiers::NONE));
-        s.frame([]);
-        // The page list is one Tab stop; arrows select a page and keep the
-        // focus on the list.
-        s.frame(key(Key::ArrowDown, Modifiers::NONE));
-        let input = s.frame([]);
-        assert_eq!(input.tree.focus, input.node(Role::Button, "Input").0);
-        assert!(input.shows("Controller 1"));
-        s.frame(key(Key::End, Modifiers::NONE));
-        let general = s.frame([]);
-        assert_eq!(general.tree.focus, general.node(Role::Button, "General").0);
-        s.frame(key(Key::Home, Modifiers::NONE));
-        s.frame([]);
-        s.frame(key(Key::ArrowDown, Modifiers::NONE));
-        s.frame([]);
-        s.frame(key(Key::ArrowUp, Modifiers::NONE));
-        let machine = s.frame([]);
-        assert_eq!(machine.tree.focus, machine.node(Role::Button, "Machine").0);
-        assert!(machine.shows("Video standard"));
+        let opened = s.frame([]);
+        // Game settings open on the General tab with Video standard ready.
+        assert_eq!(opened.tree.focus, opened.node(Role::Tab, "General").0);
+        let controls = s.click(&opened, Role::Tab, "Controls");
+        assert!(controls.shows("Controller 1"));
+        let general = s.click(&controls, Role::Tab, "General");
+        assert!(general.shows("Video standard"));
         let focused = s.frame(key(Key::Tab, Modifiers::NONE));
         assert_eq!(
             focused.tree.focus,
@@ -2016,7 +2029,7 @@ mod settings {
         s.frame(key(Key::F2, Modifiers::NONE));
         let game = s.frame([]);
         assert!(!game.shows("Library"));
-        assert_eq!(game.tree.focus, game.node(Role::Button, "Machine").0);
+        assert_eq!(game.tree.focus, game.node(Role::Tab, "General").0);
     }
 
     /// A folder row's widgets are its folder's, not its position's: when
@@ -2077,10 +2090,11 @@ mod settings {
             true,
         ));
         let base = s.frame([]);
-        // A refusal's button opens the game's settings on this page.
+        // A refusal's button opens the game's settings on General, with Cartridge first.
         s.click(&base, Role::Button, "Choose a cartridge board…");
         let page = s.frame([]);
-        assert_eq!(page.tree.focus, page.node(Role::Button, "Cartridge").0);
+        assert_eq!(page.tree.focus, page.node(Role::Tab, "General").0);
+        assert!(page.shows("Cartridge"));
         assert!(page.shows("Café 117"));
         let menu = page.node(Role::ComboBox, "Cartridge board").1;
         assert_eq!(menu.value(), Some("Auto (from the header)"));
@@ -2110,8 +2124,8 @@ mod settings {
             chosen.tree.focus,
             chosen.node(Role::ComboBox, "Cartridge board").0
         );
-        // The schema's pages are still there, and the page is last.
-        assert!(chosen.shows("Machine"));
+        // The General tab still shows console rows right below Cartridge.
+        assert!(chosen.shows("Console"));
         // Without a file to read, the game's settings have no such page,
         // and the global settings never do.
         s.click(&chosen, Role::Button, "Done");
@@ -2197,7 +2211,9 @@ mod settings {
         page.catalog.choices.push(("Homebrew / adapters", adapter));
         s.controls = Some(page);
         let base = s.frame([]);
-        let input = s.click(&base, Role::Button, "Global settings");
+        let opened = s.click(&base, Role::Button, "Global settings");
+        let md = s.click(&opened, Role::Button, "Mega Drive");
+        let input = s.click(&md, Role::Tab, "Controls");
         let choices = s.click(&input, Role::ComboBox, "Configure device");
         assert!(choices.shows("Homebrew / adapters"));
         s.click(&choices, Role::Button, adapter);
@@ -2261,9 +2277,10 @@ mod settings {
                 },
             );
             let mut page = if game {
-                s.click(&opened, Role::Button, "Input")
+                s.click(&opened, Role::Tab, "Controls")
             } else {
-                opened
+                let md = s.click(&opened, Role::Button, "Mega Drive");
+                s.click(&md, Role::Tab, "Controls")
             };
             for (value, label) in [
                 ("sega-mouse", "Sega Mouse (2 buttons)"),
@@ -2321,7 +2338,9 @@ mod settings {
         }
         s.controls = Some(page);
         let base = s.frame([]);
-        let input = s.click(&base, Role::Button, "Global settings");
+        let opened = s.click(&base, Role::Button, "Global settings");
+        let md = s.click(&opened, Role::Button, "Mega Drive");
+        let input = s.click(&md, Role::Tab, "Controls");
         let page = s.select(&input, "Controller 2", "XBAND keyboard");
         assert_eq!(
             page.node(Role::ComboBox, "Controller 2").1.value(),
@@ -2351,8 +2370,10 @@ mod settings {
         let mut s = SettingsScript::new();
         s.controls = Some(controls(false));
         let base = s.frame([]);
-        let page = s.click(&base, Role::Button, "Global settings");
-        assert_eq!(page.tree.focus, page.node(Role::Button, "Input").0);
+        let opened = s.click(&base, Role::Button, "Global settings");
+        let page = s.click(&opened, Role::Button, "Mega Drive");
+        let page = s.click(&page, Role::Tab, "Controls");
+        assert_eq!(page.tree.focus, page.node(Role::Tab, "Controls").0);
         assert!(page.shows("Space is also the Pause / Resume hotkey."));
         let start = page.node(Role::Button, "Start on port 1").1;
         assert!(start.description().unwrap().starts_with("Keyboard: Space."));
@@ -2448,7 +2469,9 @@ mod settings {
             ports: vec![port("Port 1", "md_pad_1"), port("Port 2", "md_pad_2")],
         });
         let base = s.frame([]);
-        s.click(&base, Role::Button, "Global settings");
+        let opened = s.click(&base, Role::Button, "Global settings");
+        let md = s.click(&opened, Role::Button, "Mega Drive");
+        s.click(&md, Role::Tab, "Controls");
         let visible = |s: &mut SettingsScript, name: &str| {
             // Let the scroll settle, then compare with the footer.
             let mut state = s.frame([]);
@@ -2500,7 +2523,7 @@ mod settings {
         s.frame([]);
         s.frame(key(Key::F2, Modifiers::NONE));
         let opened = s.frame([]);
-        let page = s.click(&opened, Role::Button, "Input");
+        let page = s.click(&opened, Role::Tab, "Controls");
         assert!(
             !page
                 .node(Role::Button, "Reset this game to global")
@@ -2518,7 +2541,7 @@ mod settings {
         s.frame([]);
         s.frame(key(Key::F2, Modifiers::NONE));
         let opened = s.frame([]);
-        let page = s.click(&opened, Role::Button, "Input");
+        let page = s.click(&opened, Role::Tab, "Controls");
         assert!(page.shows("Reset this game to global"));
         let up = page.node(Role::Button, "Up on port 1").1;
         assert!(

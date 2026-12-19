@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::{MdOutput, ticks_per_second};
-use crate::md::{Board, MAIN, MdMachine, MdOptions, decode::Map, scheduler::Devices};
+use crate::md::{
+    Board, MAIN, MdMachine, MdOptions,
+    decode::{MASTERS, Map},
+    scheduler::Devices,
+};
 use alloc::{boxed::Box, vec, vec::Vec};
 use top_audio::{MdAudioMix, grid_tick};
 use top_bus::{CycleKind, CycleReq, Size};
@@ -136,7 +140,7 @@ fn core_frames(log: &EventLog, pal: bool, mix: MdAudioMix, end: u64) -> MdOutput
             request: Time::md(event.tick),
             ..CycleReq::default()
         };
-        chips.apply((), map.route(&req), &req, event.tick);
+        chips.apply((), map.route(&req, MASTERS), &req, event.tick);
     }
     chips.sound_to((), end);
     chips.output.take().unwrap()

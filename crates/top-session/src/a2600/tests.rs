@@ -1181,7 +1181,7 @@ fn the_desktop_schema_names_every_jack_and_the_power_on_rows() {
             .options()
             .schema()
             .iter()
-            .all(|row| row.category.as_deref() == Some("a2600_display"))
+            .all(|row| row.category.as_deref() == Some("video"))
     );
 }
 
@@ -1476,14 +1476,81 @@ fn the_run_ahead_setter_and_the_live_option_agree_under_a_claim() {
     );
     assert_eq!(session.run_ahead(), None);
     session.leave_integrity_claim();
+    assert_eq!(session.active_integrity_claim(), None);
+    assert_eq!(
+        session.enter_integrity_claim(IntegrityClaim::Hardcore),
+        Err(DebugError::IntegrityRequiresColdBoot)
+    );
     session.set_run_ahead(NonZeroU8::new(2));
     assert_eq!(session.run_ahead(), NonZeroU8::new(2));
     // Turning prediction off stays allowed while a claim is held.
-    session
+    let mut fresh = boot(kernel(false));
+    fresh
         .enter_integrity_claim(IntegrityClaim::Hardcore)
         .unwrap();
-    session.set_run_ahead(None);
-    assert_eq!(session.run_ahead(), None);
+    fresh.set_run_ahead(None);
+    assert_eq!(fresh.run_ahead(), None);
+    assert_eq!(
+        fresh.active_integrity_claim(),
+        Some(IntegrityClaim::Hardcore)
+    );
+}
+
+#[test]
+fn gate_p_conformance_a2600() {
+    for claim in [
+        IntegrityClaim::Hardcore,
+        IntegrityClaim::Ranked,
+        IntegrityClaim::Verify,
+    ] {
+        let mut s = boot(kernel(false));
+        assert!(s.configure_rewind(1 << 20, 8));
+        s.set_run_ahead(NonZeroU8::new(1));
+        s.enter_integrity_claim(claim).unwrap();
+        assert_eq!(s.active_integrity_claim(), Some(claim));
+        assert_eq!(s.run_ahead(), None);
+        assert_eq!(s.rewind_storage(), (0, 0, false));
+        let mut saved = crate::state::Buffer(Vec::new());
+        assert_eq!(
+            s.save_state(StateContext::SameBinary, &mut saved),
+            Ok(top_host_api::StateToken::Unmanaged)
+        );
+        assert_eq!(
+            s.load_state(StateContext::SameBinary, StateSource::Bytes(&saved.0)),
+            Err(StateError::Refused)
+        );
+        assert_eq!(s.rewind(1), Err(StateError::Refused));
+        assert!(!s.configure_rewind(1 << 20, 8));
+        assert_eq!(
+            option(&mut s, A2600_RUN_AHEAD_KEY, "1"),
+            Err(EventError::Refused)
+        );
+        assert!(!s.set_cheats(ram_cheat(0x80, 1)).ram);
+        assert_eq!(s.active_integrity_claim(), Some(claim));
+
+        s.leave_integrity_claim();
+        assert_eq!(s.active_integrity_claim(), None);
+        assert_eq!(
+            s.enter_integrity_claim(claim),
+            Err(DebugError::IntegrityRequiresColdBoot)
+        );
+        s.load_state(StateContext::SameBinary, StateSource::Bytes(&saved.0))
+            .unwrap();
+        assert_eq!(s.active_integrity_claim(), None);
+    }
+
+    let mut mode = boot(kernel(false));
+    mode.set_integrity_mode(true).unwrap();
+    assert_eq!(
+        mode.active_integrity_claim(),
+        Some(IntegrityClaim::Hardcore)
+    );
+    mode.set_integrity_mode(false).unwrap();
+    assert_eq!(mode.active_integrity_claim(), None);
+    assert_eq!(
+        mode.enter_integrity_claim(IntegrityClaim::Hardcore),
+        Err(DebugError::IntegrityRequiresColdBoot)
+    );
 }
 
 #[test]

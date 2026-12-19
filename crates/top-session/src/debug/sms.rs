@@ -401,39 +401,72 @@ impl crate::SmsSession {
         Ok(self.staging.debug.pause.clone())
     }
 
+    /// The active ADR-0005 integrity claim, if one is currently held.
+    #[must_use]
+    pub const fn active_integrity_claim(&self) -> Option<crate::IntegrityClaim> {
+        self.integrity_gate.active_claim()
+    }
+
+    /// End the active integrity claim immediately. Re-entering requires a
+    /// fresh cold boot so no claim spans a gap.
+    pub const fn leave_integrity_claim(&mut self) {
+        self.integrity_gate.leave();
+    }
+
+    /// Close or open the integrity gate. Delegates to
+    /// [`Self::enter_integrity_claim`] on a clean cold boot; on a tainted or
+    /// cheat-modified timeline, closes the mutation gate without minting a claim.
+    ///
     /// # Errors
     /// Refuses a machine booted with Enhanced PSG active.
     pub fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), DebugError> {
         if enabled {
             crate::IntegrityGate::check_enhanced_psg(self.settings.enhanced_psg())?;
-            self.staging.debug.loaded();
-            self.staging.debug.exec.obs.rules.clear();
-            self.staging.debug.clear_palette_edits();
-            self.system.sms_discard_debug_edits();
+            if self.integrity_gate.active_claim().is_some() {
+                return Ok(());
+            }
+            if self
+                .enter_integrity_claim(crate::IntegrityClaim::Hardcore)
+                .is_err()
+            {
+                self.clear_cheats_for_integrity();
+                self.staging.debug.loaded();
+                self.staging.debug.exec.obs.rules.clear();
+                self.staging.debug.clear_palette_edits();
+                self.system.sms_discard_debug_edits();
+                self.port_movie = None;
+                self.integrity_gate.force_without_claim();
+            }
+        } else {
+            self.leave_integrity_claim();
         }
-        if !enabled && self.integrity_gate.forced {
-            self.integrity_gate.cold_boot_invalidated = true;
-        }
-        self.integrity_gate.forced = enabled;
         Ok(())
     }
 
     /// Enter one of the clean-boot integrity claims in ADR-0005.
     ///
     /// # Errors
-    /// Refuses Enhanced PSG or a machine without clean cold-boot provenance.
+    /// Refuses Enhanced PSG, active cheats, or a machine without clean
+    /// cold-boot provenance.
     pub fn enter_integrity_claim(
         &mut self,
-        _claim: crate::IntegrityClaim,
+        claim: crate::IntegrityClaim,
     ) -> Result<(), DebugError> {
         crate::IntegrityGate::check_enhanced_psg(self.settings.enhanced_psg())?;
-        if self.cut().edge != 0
-            || self.outside_writes() != 0
-            || self.integrity_gate.cold_boot_invalidated
-        {
-            return Err(DebugError::IntegrityRequiresColdBoot);
+        if !self.cheats.is_empty() {
+            return Err(DebugError::IntegrityOption(
+                "Cheats must be disabled for an integrity claim.",
+            ));
         }
-        self.set_integrity_mode(true)
+        self.integrity_gate.check_entry(self.cut().edge)?;
+        self.clear_cheats_for_integrity();
+        self.staging.debug.loaded();
+        self.staging.debug.exec.obs.rules.clear();
+        self.staging.debug.clear_palette_edits();
+        self.system.sms_discard_debug_edits();
+        self.port_movie = None;
+        self.integrity_gate.enter(claim);
+        Ok(())
     }
 
     /// # Errors
@@ -453,8 +486,7 @@ impl crate::SmsSession {
                 let original = &mut self.staging.debug.originals[usize::from(index)];
                 original.get_or_insert_with(|| palette_word(&self.system, index));
                 self.staging.debug.locks[usize::from(index)] = locked.then_some(word);
-                self.integrity_gate.outside_writes =
-                    self.integrity_gate.outside_writes.wrapping_add(1);
+                self.integrity_gate.record_outside_write();
             }
         }
         Ok(())
@@ -722,7 +754,7 @@ impl Probe for crate::SmsSession {
         self.system
             .submit_input(at, SmsInput::DebugColour { index, word })
             .map_err(submit_error)?;
-        self.integrity_gate.outside_writes = self.integrity_gate.outside_writes.wrapping_add(1);
+        self.integrity_gate.record_outside_write();
         Ok(())
     }
 }

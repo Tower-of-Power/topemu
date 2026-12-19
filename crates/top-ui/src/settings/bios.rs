@@ -42,12 +42,11 @@ pub enum BiosEdit {
     ChooseCandidate(&'static str, PathBuf),
 }
 
-pub(super) fn draw(ui: &mut Ui, model: &BiosPage, edits: &mut Vec<SettingsEdit>) {
+pub(super) fn draw_folder(ui: &mut Ui, model: &BiosPage, edits: &mut Vec<SettingsEdit>) {
     let mut edit = |edit| edits.push(SettingsEdit::Bios(edit));
-    ui.label(crate::design::text::title("BIOS"));
+    ui.label(crate::design::text::label("BIOS"));
+    ui.label(&model.folder);
     ui.horizontal_wrapped(|ui| {
-        ui.strong("BIOS folder");
-        ui.label(&model.folder);
         button(ui, "Browse…", "Choose BIOS folder", true, || {
             edit(BiosEdit::BrowseFolder);
         });
@@ -62,14 +61,31 @@ pub(super) fn draw(ui: &mut Ui, model: &BiosPage, edits: &mut Vec<SettingsEdit>)
             edit(BiosEdit::Rescan);
         });
     });
+    if let Some(note) = &model.note {
+        let response = ui.label(note);
+        ui.ctx()
+            .accesskit_node_builder(response.id, |node| node.set_live(Live::Polite));
+    }
+}
+
+pub(super) fn draw_rows(
+    ui: &mut Ui,
+    model: &BiosPage,
+    focus_first: bool,
+    edits: &mut Vec<SettingsEdit>,
+) {
+    let mut edit = |edit| edits.push(SettingsEdit::Bios(edit));
+    let heading = ui.label(crate::design::text::label("BIOS"));
+    if focus_first {
+        heading.scroll_to_me(Some(Align::TOP));
+    }
     ui.weak("Changes apply at the next start.");
     if let Some(note) = &model.note {
         let response = ui.label(note);
         ui.ctx()
             .accesskit_node_builder(response.id, |node| node.set_live(Live::Polite));
     }
-    for row in &model.rows {
-        ui.separator();
+    for (index, row) in model.rows.iter().enumerate() {
         ui.push_id(row.key, |ui| {
             ui.horizontal_top(|ui| {
                 let text_width = (ui.available_width() - 180.).max(0.);
@@ -98,13 +114,16 @@ pub(super) fn draw(ui: &mut Ui, model: &BiosPage, edits: &mut Vec<SettingsEdit>)
                         row.overridden,
                         || edit(BiosEdit::UseFolder(row.key)),
                     );
-                    button(
+                    let choose = button_response(
                         ui,
                         "Choose file…",
                         &format!("Choose file for {}", row.label),
                         true,
                         || edit(BiosEdit::BrowseFile(row.key)),
                     );
+                    if focus_first && index == 0 {
+                        choose.request_focus();
+                    }
                 });
             });
             if let Some(alternative) = row.alternative_boot {
@@ -127,6 +146,9 @@ pub(super) fn draw(ui: &mut Ui, model: &BiosPage, edits: &mut Vec<SettingsEdit>)
                 focus_ring(ui, &response);
             }
         });
+        if index + 1 < model.rows.len() {
+            ui.separator();
+        }
     }
 }
 
@@ -150,6 +172,16 @@ fn boot_button(ui: &mut Ui, row: &BiosRow, boot: AlternativeBoot, edit: &mut imp
 }
 
 fn button(ui: &mut Ui, text: &str, name: &str, enabled: bool, action: impl FnOnce()) {
+    let _ = button_response(ui, text, name, enabled, action);
+}
+
+fn button_response(
+    ui: &mut Ui,
+    text: &str,
+    name: &str,
+    enabled: bool,
+    action: impl FnOnce(),
+) -> egui::Response {
     let response = ui.add_enabled(enabled, egui::Button::new(text));
     ui.ctx()
         .accesskit_node_builder(response.id, |node| node.set_label(name));
@@ -157,4 +189,5 @@ fn button(ui: &mut Ui, text: &str, name: &str, enabled: bool, action: impl FnOnc
     if response.clicked() {
         action();
     }
+    response
 }

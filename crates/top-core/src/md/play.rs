@@ -11,7 +11,7 @@ use crate::profile::{Hooks, Stage};
 use super::{
     Access, BUSREQ, BoardState, Bus, CycleReq, DeviceResponses, Devices, Exec, Execution, Finish,
     IslandView, Limit, LocalDecode, MAIN, Master, Mode, NEVER, Port, Received, RecordPhase,
-    Runtime, SOUND, Scheduling, Stop, TIMEBASE, effects, rank, settled_interrupt,
+    RouteExt, Runtime, SOUND, Scheduling, Stop, TIMEBASE, effects, rank, settled_interrupt,
 };
 #[cfg(any(test, feature = "calendar-verify"))]
 use super::{FloorAudit, master_id};

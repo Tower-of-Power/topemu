@@ -1,0 +1,1490 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Native Neo Geo AES and MVS cartridge session (ADR-0021, F-NG-SESSION).
+//!
+//! Follows the Neo Geo CD session (`crates/top-session/src/ngcd.rs`) and the
+//! Neo Geo Pocket session (`crates/top-session/src/ngp.rs`):
+//!
+//! - Field delivery on each board's own clock grid (`NgMvs` or `NgAes`), with
+//!   `vid2` and `aud1` digests for every complete aligned field.
+//! - Savestates (`Positional` at any cut, `File` and named slots at field
+//!   cuts, private `Slot` rollbacks) staged before commit so a failed load
+//!   leaves the machine and every durable image intact.
+//! - Delta-ring rewind (`crate::rewind`) and speculative run-ahead in a private
+//!   slot that never confirms durable writes.
+//! - Movies ([`NeoGeoMovie`]) carrying the `File` checkpoint, sealed RTC seed
+//!   (MVS), cabinet/card boot seals, and accepted timestamped [`Input`]s.
+//! - Durable persistence wired directly to [`NeoGeoSaves`] (F-NG-PERSIST):
+//!   confirmed cuts only, with external restores and divergent rewinds
+//!   detaching all keys permanently to session-private working copies.
+//! - One session gate (plan D10, ADR-0005) covering probes, GDB, memory and
+//!   register mutation, cheats, Debug DIPs and the YM2610 sound-command player.
+//! - Side-effect-free `RetroAchievements` memory map over the 64 KiB 68000 work
+//!   RAM (`achievements` module, issue #960); content identification stays
+//!   separate in `top-content::neogeo::achievements`.
+
+use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
+use core::num::{NonZeroU8, NonZeroU64};
+use sha2::{Digest, Sha256};
+use top_core::{
+    DiagnosticMachine as _, Play, ProfiledPlay, Slot, SubmitError, System, av,
+    neogeo::{
+        Board, CabinetBoot, CabinetSeal, CardBoot, CardSeal, Cartridge, Firmware, Input, NeoGeo,
+        NeoGeoMachine, NeoGeoTimebase, StemMask, VIDEO_HEIGHT, VIDEO_WIDTH, board::MEMCARD_BYTES,
+    },
+    profile::{Callbacks, Hooks, SampleState, Stage},
+};
+use top_host_api::{
+    AddressSpace, Aperture, AudioSink, AvInfo, ControlError, CoreInfo, CoreSession, DebugError,
+    DeviceFault, Diagnostic, Effect, EffectKind, EnhancementClass, EventError, ExecutionPhase,
+    FieldInfo, FrameOutputs, FrameRef, HostEvent, HostEventKind, IntegrityReport, LayerTap, Level,
+    MemoryDescriptor, MemoryMap, Message, MessageLevel, MessageTarget, MessageType, OptionCategory,
+    OptionDef, OptionSet, OptionValue, Parity, PcmBatch, PixelFormat, PortDevice, PortSet, Probe,
+    Ratio, ResetKind, RunControl, RunOutcome, SessionCaps, SourceId, StateContext, StateError,
+    StateSink, StateSource, StateToken, StopReason, Time, VideoOut, VideoStandard,
+};
+
+use crate::{
+    FrameDigests, IntegrityClaim, NeoGeoSaves, NeoGeoStart, NgcdPresentation, Pcm,
+    debug::neo::NeoDebugger,
+    neogeo_persist::{BiosChangeNotice, Confirm, Lineage, Notice, Outcome},
+    neogeo_saves::RtcSeed,
+    state::Buffer,
+    system::stopped,
+};
+
+mod achievements;
+#[cfg(test)]
+mod achievements_tests;
+mod debug;
+mod state;
+#[cfg(test)]
+mod tests;
+
+pub use achievements::{
+    NEOGEO_ACHIEVEMENT_CONSOLE_ID, NEOGEO_ACHIEVEMENT_GUEST_BASE, NEOGEO_ACHIEVEMENT_LEN,
+    neogeo_achievement_guest, neogeo_achievement_offset,
+};
+
+#[allow(clippy::cast_possible_truncation)] // The board aperture is 320x224.
+const DIMENSIONS: (u32, u32) = (VIDEO_WIDTH as u32, VIDEO_HEIGHT as u32);
+const WIDTH: u32 = DIMENSIONS.0;
+const HEIGHT: u32 = DIMENSIONS.1;
+const ASPECT: Ratio = ratio(4, 3);
+const PCM_RATE: Ratio = ratio(48_000, 1);
+const JOYPAD: u32 = 1;
+
+/// Stable host option key for Neo Geo cartridge run-ahead depth.
+pub const NEOGEO_RUN_AHEAD_KEY: &str = "neogeo_run_ahead";
+
+const UNIVERSE_CLAIM_REFUSAL: &str = "Universe BIOS is refused under Hardcore, Ranked, and Verify because its guest menu can enable cheats after boot.";
+const DIAGNOSTIC_CLAIM_REFUSAL: &str = "Diagnostic firmware, board overrides, and region overrides are refused under Hardcore, Ranked, and Verify.";
+const UNQUALIFIED_CLAIM_REFUSAL: &str =
+    "Unqualified firmware or cartridge rows are refused under Hardcore, Ranked, and Verify.";
+const ENHANCED_CLAIM_REFUSAL: &str =
+    "Machine-altering enhancements are refused under Hardcore, Ranked, and Verify.";
+const USER_RTC_CLAIM_REFUSAL: &str =
+    "A user-entered RTC seed is refused under Hardcore and Ranked (Verify admits and records it).";
+const CHEAT_CLAIM_REFUSAL: &str =
+    "Active cheats or patches are refused under Hardcore, Ranked, and Verify.";
+
+const fn ratio(numerator: u64, denominator: u64) -> Ratio {
+    Ratio {
+        numerator,
+        denominator: NonZeroU64::new(denominator).unwrap(),
+    }
+}
+
+pub(crate) const fn board_time(board: Board, edge: u64) -> Time {
+    match board {
+        Board::Mvs => Time::ng_mvs(edge),
+        Board::Aes => Time::ng_aes(edge),
+    }
+}
+
+/// Firmware admission class for ADR-0005 / ADR-0021 integrity claims.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NeoGeoFirmwareClass {
+    /// Stock SNK system firmware on a qualified row.
+    Stock,
+    /// Third-party Universe BIOS (all versions refused by integrity claims).
+    Universe,
+    /// Diagnostic BIOS (`neodebug.rom`) or explicit override.
+    DiagnosticOverride,
+    /// Identified-only or unqualified board/BIOS/crystal row.
+    Unqualified,
+}
+
+impl NeoGeoFirmwareClass {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Stock => "stock",
+            Self::Universe => "universe",
+            Self::DiagnosticOverride => "diagnostic",
+            Self::Unqualified => "unqualified",
+        }
+    }
+}
+
+/// Provenance of the MVS uPD4990A RTC seed (ADR-0021 "Integrity and claims").
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum NeoGeoRtcOrigin {
+    /// Host clock or prescribed fixed default: admitted for all claims.
+    #[default]
+    Default,
+    /// User-entered start calendar: refused for Hardcore/Ranked, admitted and
+    /// recorded for Verify.
+    UserEntered,
+}
+
+impl NeoGeoRtcOrigin {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::UserEntered => "user",
+        }
+    }
+}
+
+/// Immutable cold-boot settings resolved for a live Neo Geo cartridge session.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ResolvedNeoGeoSettings {
+    pub board: Board,
+    pub firmware_class: NeoGeoFirmwareClass,
+    pub rtc_origin: NeoGeoRtcOrigin,
+    pub recipe_supported: bool,
+    pub enhanced_options: bool,
+}
+
+impl ResolvedNeoGeoSettings {
+    #[must_use]
+    pub const fn new(
+        board: Board,
+        firmware_class: NeoGeoFirmwareClass,
+        rtc_origin: NeoGeoRtcOrigin,
+    ) -> Self {
+        Self {
+            board,
+            firmware_class,
+            rtc_origin,
+            recipe_supported: true,
+            enhanced_options: false,
+        }
+    }
+
+    /// Check ADR-0005 / ADR-0021 admission for `Hardcore`, `Ranked`, or `Verify`.
+    #[must_use]
+    pub const fn claim_refusal_reason(&self, claim: IntegrityClaim) -> Option<&'static str> {
+        if self.enhanced_options {
+            return Some(ENHANCED_CLAIM_REFUSAL);
+        }
+        if !self.recipe_supported {
+            return Some(UNQUALIFIED_CLAIM_REFUSAL);
+        }
+        match self.firmware_class {
+            NeoGeoFirmwareClass::Stock => {}
+            NeoGeoFirmwareClass::Universe => return Some(UNIVERSE_CLAIM_REFUSAL),
+            NeoGeoFirmwareClass::DiagnosticOverride => return Some(DIAGNOSTIC_CLAIM_REFUSAL),
+            NeoGeoFirmwareClass::Unqualified => return Some(UNQUALIFIED_CLAIM_REFUSAL),
+        }
+        if self.board == Board::Mvs
+            && matches!(self.rtc_origin, NeoGeoRtcOrigin::UserEntered)
+            && !matches!(claim, IntegrityClaim::Verify)
+        {
+            return Some(USER_RTC_CLAIM_REFUSAL);
+        }
+        None
+    }
+
+    #[must_use]
+    pub fn option_schema(&self) -> (Vec<OptionCategory>, Vec<OptionDef>) {
+        let categories = vec![OptionCategory {
+            key: "neogeo".into(),
+            label: "Neo Geo".into(),
+            description: "Neo Geo AES/MVS cartridge presentation and run-ahead settings.".into(),
+        }];
+        let defs = vec![OptionDef {
+            key: NEOGEO_RUN_AHEAD_KEY.into(),
+            label: "Run-ahead".into(),
+            description: "Predict future fields in a private slot to reduce input latency.".into(),
+            category: Some("neogeo".into()),
+            values: [0u8, 1, 2]
+                .into_iter()
+                .map(|d| OptionValue {
+                    key: format!("{d}"),
+                    label: if d == 0 {
+                        "Off".into()
+                    } else {
+                        format!("{d} frame{}", if d == 1 { "" } else { "s" })
+                    },
+                })
+                .collect(),
+            default: "0".into(),
+            takes_effect_on_load: false,
+            enhancement: Some(EnhancementClass::Configuration),
+        }];
+        (categories, defs)
+    }
+}
+
+/// Immutable replay and compatibility identity for a Neo Geo cartridge session
+/// (ADR-0021 D8).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NeoGeoReplayIdentity {
+    pub machine: [u8; 16],
+    pub behaviour_epoch: u32,
+    pub schema: u64,
+    pub board: Board,
+    pub firmware_digests: [[u8; 32]; 4],
+    pub cabinet_seal: Option<CabinetSeal>,
+    pub card_seal: CardSeal,
+    pub rtc_seed: Option<RtcSeed>,
+    pub firmware_class: NeoGeoFirmwareClass,
+    pub rtc_origin: NeoGeoRtcOrigin,
+}
+
+/// One accepted timestamped host input inside a [`NeoGeoMovie`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NeoGeoMovieEntry {
+    /// The cut the session stood at when it accepted the input.
+    pub cut: Time,
+    /// The board-grid tick the input takes effect at.
+    pub at: Time,
+    pub input: Input,
+}
+
+/// An input recording for a Neo Geo cartridge session (ADR-0021 D8/D9).
+///
+/// Carries the starting `File` checkpoint, the sealed MVS RTC seed (when MVS),
+/// the sealed cabinet and card boot inputs, and the accepted inputs in order.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NeoGeoMovie {
+    checkpoint: Vec<u8>,
+    pub board: Board,
+    /// Sealed uPD4990A seed recorded in the movie header (`Some` on MVS, `None` on AES).
+    pub rtc_seed: Option<RtcSeed>,
+    pub cabinet_seal: Option<CabinetSeal>,
+    pub card_seal: CardSeal,
+    /// Provenance metadata recorded for integrity reporting; the sealed
+    /// `rtc_seed` and `cabinet_seal` enforce replay equivalence.
+    pub rtc_origin: NeoGeoRtcOrigin,
+    pub entries: Vec<NeoGeoMovieEntry>,
+}
+
+impl NeoGeoMovie {
+    /// Restore the starting cut into `session`, verifying that the board,
+    /// sealed RTC seed, cabinet seal and card seal all agree before touching
+    /// the machine.
+    ///
+    /// # Errors
+    /// Refuses a mismatched board, RTC seed, cabinet seal, card seal, or an
+    /// incompatible/corrupt checkpoint.
+    pub fn restore_start(&self, session: &mut NeoGeoSession) -> Result<(), StateError> {
+        if self.board != session.board()
+            || self.rtc_seed != session.identity.rtc_seed
+            || self.cabinet_seal != session.identity.cabinet_seal
+            || self.card_seal != session.identity.card_seal
+        {
+            return Err(StateError::Incompatible);
+        }
+        session.load_state(StateContext::File, StateSource::Bytes(&self.checkpoint))
+    }
+
+    /// Feed every input accepted at `session.cut()`, advancing `cursor`.
+    /// Call once before advancing each field.
+    ///
+    /// # Errors
+    /// Reports an input the session refuses, a mismatched sealed header under
+    /// `Verify`, or an entry whose cut the session has already passed.
+    pub fn replay_due(
+        &self,
+        session: &mut NeoGeoSession,
+        cursor: &mut usize,
+    ) -> Result<(), EventError> {
+        if session.integrity_claim == Some(IntegrityClaim::Verify)
+            && (self.board != session.board()
+                || self.rtc_seed != session.identity.rtc_seed
+                || self.cabinet_seal != session.identity.cabinet_seal
+                || self.card_seal != session.identity.card_seal)
+        {
+            return Err(EventError::Refused);
+        }
+        let cut = session.cut();
+        while let Some(entry) = self.entries.get(*cursor) {
+            match entry.cut.edge.cmp(&cut.edge) {
+                core::cmp::Ordering::Less => return Err(EventError::Past),
+                core::cmp::Ordering::Greater => break,
+                core::cmp::Ordering::Equal => {
+                    session.submit_input_inner(entry.at, entry.input, false)?;
+                    *cursor += 1;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+pub struct NeoGeoSession {
+    pub(crate) system: System<NeoGeo>,
+    pub(crate) states: Box<state::States>,
+    recovery: Box<Slot<NeoGeoMachine>>,
+    /// Endpoint check for an armed stoppable run, allocated on the first one.
+    endpoint: Option<Box<Slot<NeoGeoMachine>>>,
+    pub(crate) debug: NeoDebugger,
+    prediction: Option<Box<Prediction>>,
+    run_ahead: Option<NonZeroU8>,
+    picture: Picture,
+    pcm: Pcm,
+    profiling: Option<Callbacks>,
+    digests: Option<FrameDigests>,
+    pub(crate) saves: Option<NeoGeoSaves>,
+    bios_change: Option<BiosChangeNotice>,
+    save_anchor: u64,
+    confirmable: Option<Time>,
+    speculative: bool,
+    movie: Option<NeoGeoMovie>,
+    cheats: top_cheats::Patches,
+    identity: NeoGeoReplayIdentity,
+    settings: ResolvedNeoGeoSettings,
+    option_categories: Vec<OptionCategory>,
+    option_defs: Vec<OptionDef>,
+    pub(crate) integrity_claim: Option<IntegrityClaim>,
+    pub(crate) cold_boot_invalidated: bool,
+    claim_ended_reason: Option<&'static str>,
+    info: CoreInfo,
+    caps: SessionCaps,
+    ports: [PortDevice; 1],
+}
+
+impl top_core::DiagnosticMachine for NeoGeoSession {
+    fn set_diagnostics(&mut self, enabled: bool) {
+        self.system.set_diagnostics(enabled);
+    }
+
+    fn suspend_diagnostics(&mut self, suspended: bool) {
+        self.system.suspend_diagnostics(suspended);
+    }
+
+    fn drain_diagnostics(&mut self, sink: &mut dyn FnMut(top_core::DiagnosticEvent)) -> u64 {
+        self.system.drain_diagnostics(sink)
+    }
+
+    fn diagnostic_drive(&self) -> Option<top_core::DriveStatus> {
+        self.system.diagnostic_drive()
+    }
+}
+
+impl NeoGeoSession {
+    /// Boot a Neo Geo cartridge session without a durable persistence store.
+    ///
+    /// # Errors
+    /// Rejects invalid firmware, cartridge regions, or cabinet/card boot inputs.
+    pub fn boot(
+        board: Board,
+        firmware: Firmware,
+        cartridge: Option<Cartridge>,
+    ) -> Result<Self, top_core::neogeo::BootError> {
+        let system = System::neogeo_boot(board, firmware, cartridge, NonZeroU64::MIN)?;
+        Ok(Self::from_neogeo_system(system))
+    }
+
+    /// Boot a Neo Geo cartridge session with cabinet/card boot inputs and
+    /// explicit resolved settings.
+    ///
+    /// # Errors
+    /// Rejects invalid firmware, cartridge regions, or cabinet/card boot inputs.
+    pub fn boot_with_options(
+        board: Board,
+        firmware: Firmware,
+        cartridge: Option<Cartridge>,
+        cabinet: &CabinetBoot,
+        card: &CardBoot,
+        rtc_seed: Option<RtcSeed>,
+        settings: ResolvedNeoGeoSettings,
+    ) -> Result<Self, top_core::neogeo::BootError> {
+        let system =
+            System::neogeo_boot_with(board, firmware, cartridge, cabinet, card, NonZeroU64::MIN)?;
+        Ok(Self::build(system, None, None, rtc_seed, settings))
+    }
+
+    /// Boot a Neo Geo cartridge session backed by a [`NeoGeoStart`] returned
+    /// by [`crate::neogeo_open_saves`].
+    ///
+    /// # Errors
+    /// Rejects invalid firmware, cartridge regions, or cabinet/card boot inputs.
+    pub fn boot_with_saves(
+        board: Board,
+        firmware: Firmware,
+        cartridge: Option<Cartridge>,
+        start: NeoGeoStart,
+        settings: ResolvedNeoGeoSettings,
+    ) -> Result<Self, top_core::neogeo::BootError> {
+        let system = System::neogeo_boot_with(
+            board,
+            firmware,
+            cartridge,
+            &start.cabinet,
+            &start.card,
+            NonZeroU64::MIN,
+        )?;
+        Ok(Self::build(
+            system,
+            Some(start.saves),
+            start.bios_change,
+            start.rtc_seed,
+            settings,
+        ))
+    }
+
+    /// Construct a session around an already-booted `System<NeoGeo>` with
+    /// default stock settings and no durable store.
+    #[must_use]
+    pub fn from_neogeo_system(system: System<NeoGeo>) -> Self {
+        let board = system.neogeo_board();
+        let settings = ResolvedNeoGeoSettings::new(
+            board,
+            NeoGeoFirmwareClass::Stock,
+            NeoGeoRtcOrigin::Default,
+        );
+        Self::build(system, None, None, None, settings)
+    }
+
+    /// Construct a session around an already-booted `System<NeoGeo>` with
+    /// explicit resolved settings and optional persistence from [`crate::neogeo_open_saves`].
+    #[must_use]
+    pub fn from_neogeo_system_with_saves(
+        system: System<NeoGeo>,
+        saves: Option<NeoGeoSaves>,
+        bios_change: Option<BiosChangeNotice>,
+        rtc_seed: Option<RtcSeed>,
+        settings: ResolvedNeoGeoSettings,
+    ) -> Self {
+        Self::build(system, saves, bios_change, rtc_seed, settings)
+    }
+
+    fn build(
+        system: System<NeoGeo>,
+        saves: Option<NeoGeoSaves>,
+        bios_change: Option<BiosChangeNotice>,
+        rtc_seed: Option<RtcSeed>,
+        settings: ResolvedNeoGeoSettings,
+    ) -> Self {
+        let board = system.neogeo_board();
+        let (machine, behaviour_epoch, schema) = system.neogeo_state_identity();
+        let (option_categories, option_defs) = settings.option_schema();
+        let board_label = match board {
+            Board::Mvs => "Neo Geo MVS",
+            Board::Aes => "Neo Geo AES",
+        };
+        let identity = NeoGeoReplayIdentity {
+            machine,
+            behaviour_epoch,
+            schema,
+            board,
+            firmware_digests: system.neogeo_firmware_digests(),
+            cabinet_seal: system.neogeo_cabinet_seal(),
+            card_seal: system.neogeo_card_seal(),
+            rtc_seed,
+            firmware_class: settings.firmware_class,
+            rtc_origin: settings.rtc_origin,
+        };
+        Self {
+            states: Box::new(state::States::new(&system)),
+            recovery: Box::new(system.slot()),
+            endpoint: None,
+            debug: NeoDebugger::default(),
+            prediction: None,
+            run_ahead: None,
+            picture: Picture::new(),
+            pcm: Pcm {
+                first: 0,
+                frames: Vec::with_capacity(crate::system::PCM),
+                complete: true,
+            },
+            profiling: None,
+            digests: None,
+            saves,
+            bios_change,
+            save_anchor: 0,
+            confirmable: None,
+            speculative: false,
+            movie: None,
+            cheats: top_cheats::Patches::default(),
+            identity,
+            settings,
+            option_categories,
+            option_defs,
+            integrity_claim: None,
+            cold_boot_invalidated: false,
+            claim_ended_reason: None,
+            info: CoreInfo {
+                name: format!("TopEmu · {board_label}"),
+                version: env!("CARGO_PKG_VERSION").into(),
+                build_id: env!("CARGO_PKG_VERSION").into(),
+                systems: vec![board_label.into()],
+                content_types: vec!["cartridge".into()],
+            },
+            caps: SessionCaps {
+                timestamped_input: true,
+                determinism_claim: true,
+                preserves_state_on_load_failure: true,
+                ..SessionCaps::default()
+            },
+            ports: [PortDevice {
+                id: JOYPAD,
+                label: "Neo Geo Pad".into(),
+            }],
+            system,
+        }
+    }
+
+    #[must_use]
+    pub const fn board(&self) -> Board {
+        self.system.neogeo_board()
+    }
+
+    #[must_use]
+    pub fn grid(&self) -> NeoGeoTimebase {
+        self.system.neogeo_grid()
+    }
+
+    #[must_use]
+    pub const fn cut(&self) -> Time {
+        self.system.cut()
+    }
+
+    #[must_use]
+    pub fn ticks_per_second(&self) -> NonZeroU64 {
+        NonZeroU64::new(self.grid().ticks_per_second()).expect("nonzero Neo Geo tick rate")
+    }
+
+    #[must_use]
+    pub const fn resolved_settings(&self) -> &ResolvedNeoGeoSettings {
+        &self.settings
+    }
+
+    #[must_use]
+    pub const fn replay_identity(&self) -> &NeoGeoReplayIdentity {
+        &self.identity
+    }
+
+    #[must_use]
+    pub const fn rtc_seed(&self) -> Option<&RtcSeed> {
+        self.identity.rtc_seed.as_ref()
+    }
+
+    #[must_use]
+    pub const fn bios_change(&self) -> Option<&BiosChangeNotice> {
+        self.bios_change.as_ref()
+    }
+
+    #[must_use]
+    pub const fn saves(&self) -> Option<&NeoGeoSaves> {
+        self.saves.as_ref()
+    }
+
+    pub fn saves_mut(&mut self) -> Option<&mut NeoGeoSaves> {
+        self.saves.as_mut()
+    }
+
+    /// Update the host timestamp anchor passed to [`NeoGeoSaves::confirm`] on
+    /// subsequent retained field completions (never sampled inside `top-core`).
+    pub fn set_save_anchor(&mut self, anchor: u64) {
+        self.save_anchor = anchor;
+    }
+
+    #[must_use]
+    pub const fn saves_detached(&self) -> bool {
+        match &self.saves {
+            Some(saves) => saves.detached(),
+            None => false,
+        }
+    }
+
+    /// Permanently detach every durable key in this session to private working copies.
+    pub fn detach_saves(&mut self) {
+        if let Some(saves) = &mut self.saves {
+            saves.detach();
+        }
+    }
+
+    /// Surface any pending persistence detach/refusal notification as a host effect.
+    pub fn take_save_notice(&mut self) -> Option<Effect> {
+        let notice = self.saves.as_mut()?.take_notice()?;
+        let text = match notice {
+            Notice::Detached => {
+                "Saves are private to this session. Progress is kept in savestates. Reopen the console to resume shared saves."
+            }
+            Notice::Refused => {
+                "The save store was corrupt and left untouched. Saves are private to this session."
+            }
+        };
+        Some(Effect {
+            time: self.cut(),
+            source: SourceId(0),
+            ordinal: 0,
+            kind: EffectKind::Message(Message {
+                text: text.into(),
+                duration_ms: 6_000,
+                priority: 1,
+                level: MessageLevel::Warn,
+                target: MessageTarget::All,
+                kind: MessageType::Notification,
+                progress: -1,
+            }),
+        })
+    }
+
+    /// Confirm the current completed, retained cut into [`NeoGeoSaves`].
+    pub fn confirm_saves(&mut self) -> Option<Confirm> {
+        if self.saves_detached() || self.confirmable != Some(self.cut()) || self.speculative {
+            return None;
+        }
+        let system = &self.system;
+        let anchor = self.save_anchor;
+        let saves = self.saves.as_mut()?;
+        Some(saves.confirm(system, anchor))
+    }
+
+    /// Offer the next confirmed persistence job (or in-flight retry) to the host.
+    pub fn save_write(&mut self) -> Option<&crate::neogeo_persist::Job> {
+        if self.saves_detached() {
+            return None;
+        }
+        self.saves.as_mut()?.offer()
+    }
+
+    /// Acknowledge a persistence job offered by [`Self::save_write`].
+    pub fn acknowledge_save(&mut self, id: u64, outcome: Outcome) -> bool {
+        self.saves
+            .as_mut()
+            .is_some_and(|saves| saves.acknowledge(id, outcome))
+    }
+
+    /// Insert or replace a memory card via [`NeoGeoSaves`] at `at`.
+    ///
+    /// # Errors
+    /// Reports a rejected timestamp or an invalid sealed card member.
+    pub fn insert_card_at(
+        &mut self,
+        at: Time,
+        card_id: crate::neogeo_persist::CardId,
+        loaded_sealed: Option<&[u8]>,
+        expected_head: u64,
+        default_write_protected: bool,
+    ) -> Result<Result<(), crate::NeoGeoOpenError>, SubmitError> {
+        let saves = self.saves.as_mut().ok_or(SubmitError::Invalid)?;
+        saves.insert_card_at(
+            &mut self.system,
+            at,
+            card_id,
+            loaded_sealed,
+            expected_head,
+            default_write_protected,
+        )
+    }
+
+    /// Eject the currently active card via [`NeoGeoSaves`] at `at`.
+    ///
+    /// # Errors
+    /// Reports a rejected timestamp.
+    pub fn eject_card(
+        &mut self,
+        at: Time,
+    ) -> Result<Option<crate::neogeo_persist::CardId>, SubmitError> {
+        let saves = self.saves.as_mut().ok_or(SubmitError::Invalid)?;
+        saves.eject_card(&mut self.system, at)
+    }
+
+    /// Change the active card's physical write-protect switch at `at`.
+    ///
+    /// # Errors
+    /// Reports a rejected timestamp.
+    pub fn set_card_write_protect(
+        &mut self,
+        at: Time,
+        write_protected: bool,
+    ) -> Result<(), SubmitError> {
+        if let Some(saves) = &mut self.saves {
+            saves.set_card_write_protect(&mut self.system, at, write_protected)
+        } else {
+            self.system
+                .submit_neogeo(at, Input::CardWriteProtect(write_protected))
+        }
+    }
+
+    /// Export the live 2,048-byte memory-card image.
+    #[must_use]
+    pub fn export_card(&self) -> [u8; MEMCARD_BYTES] {
+        NeoGeoSaves::export_card(&self.system)
+    }
+
+    #[must_use]
+    pub const fn active_integrity_claim(&self) -> Option<IntegrityClaim> {
+        self.integrity_claim
+    }
+
+    #[must_use]
+    pub const fn integrity_mode(&self) -> bool {
+        self.integrity_claim.is_some()
+    }
+
+    #[must_use]
+    pub const fn claim_ended_reason(&self) -> Option<&'static str> {
+        self.claim_ended_reason
+    }
+
+    /// Single session gate (plan D10, ADR-0005).
+    ///
+    /// # Errors
+    /// Returns [`DebugError::Refused`] while any integrity claim is active.
+    pub(crate) const fn admit_debug(&self) -> Result<(), DebugError> {
+        NeoDebugger::admit(self.integrity_claim.is_some())
+    }
+
+    /// Delegate to [`Self::enter_integrity_claim`] with
+    /// [`IntegrityClaim::Hardcore`] or [`Self::leave_integrity_claim`].
+    ///
+    /// # Errors
+    /// Same as [`Self::enter_integrity_claim`].
+    pub fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), DebugError> {
+        if enabled {
+            if self.integrity_claim.is_some() {
+                return Ok(());
+            }
+            self.enter_integrity_claim(IntegrityClaim::Hardcore)
+        } else {
+            self.leave_integrity_claim();
+            Ok(())
+        }
+    }
+
+    /// Admit an ADR-0005 / ADR-0021 integrity claim (`Hardcore`, `Ranked`, or `Verify`).
+    ///
+    /// # Errors
+    /// Refuses Universe/diagnostic/unqualified firmware, enhanced options, active
+    /// cheats, user-entered RTC seeds (for Hardcore/Ranked), or a non-cold-boot timeline.
+    pub fn enter_integrity_claim(&mut self, claim: IntegrityClaim) -> Result<(), DebugError> {
+        if let Some(reason) = self.settings.claim_refusal_reason(claim) {
+            return Err(DebugError::IntegrityOption(reason));
+        }
+        if !self.cheats.is_empty() {
+            return Err(DebugError::IntegrityOption(CHEAT_CLAIM_REFUSAL));
+        }
+        if self.cold_boot_invalidated || self.cut().edge != 0 {
+            return Err(DebugError::IntegrityRequiresColdBoot);
+        }
+        self.integrity_claim = Some(claim);
+        self.claim_ended_reason = None;
+        self.run_ahead = None;
+        self.prediction = None;
+        self.states.rewind = None;
+        self.system.neogeo_clear_hold_68000();
+        self.system.neogeo_set_ym2610_preview_mix(StemMask::ALL);
+        self.debug.ym2610_mix = top_host_api::Ym2610MixControl::default();
+        self.debug.reset();
+        Ok(())
+    }
+
+    pub fn leave_integrity_claim(&mut self) {
+        if self.integrity_claim.take().is_some() {
+            self.cold_boot_invalidated = true;
+        }
+    }
+
+    /// Session-gated cheat/patch installation (plan D10).
+    ///
+    /// Neo Geo RAM cheat execution lands in `F-NG-CHEATS` (#954); this gate
+    /// enforces claim refusal and cold-boot invalidation now so no caller can
+    /// bypass the session gate.
+    ///
+    /// # Errors
+    /// Returns [`DebugError::Refused`] while any integrity claim is active.
+    pub fn set_cheats(
+        &mut self,
+        patches: top_cheats::Patches,
+    ) -> Result<top_cheats::Support, DebugError> {
+        self.admit_debug()?;
+        if !patches.is_empty() {
+            self.cold_boot_invalidated = true;
+        }
+        self.cheats = patches;
+        Ok(top_cheats::Support::NONE)
+    }
+
+    #[must_use]
+    pub const fn cheats(&self) -> &top_cheats::Patches {
+        &self.cheats
+    }
+
+    /// Queue a native input on this board's grid in acceptance order.
+    ///
+    /// # Errors
+    /// Refuses past or foreign ticks, a full queue, or invalid controls.
+    pub fn submit_input(&mut self, at: Time, input: Input) -> Result<(), EventError> {
+        self.submit_input_inner(at, input, true)
+    }
+
+    fn submit_input_inner(
+        &mut self,
+        at: Time,
+        input: Input,
+        record: bool,
+    ) -> Result<(), EventError> {
+        let cut = self.cut();
+        self.system.submit_neogeo(at, input).map_err(event_error)?;
+        if record && let Some(movie) = &mut self.movie {
+            movie.entries.push(NeoGeoMovieEntry { cut, at, input });
+        }
+        Ok(())
+    }
+
+    /// Begin recording a [`NeoGeoMovie`] carrying the `File` checkpoint and
+    /// sealed boot inputs (including the MVS RTC seed).
+    ///
+    /// # Errors
+    /// Refuses an active integrity claim or a cut that cannot produce a `File` checkpoint.
+    pub fn begin_movie(&mut self) -> Result<(), StateError> {
+        if self.integrity_claim.is_some() {
+            return Err(StateError::Refused);
+        }
+        let mut checkpoint = Buffer(Vec::new());
+        self.save_state(StateContext::File, &mut checkpoint)?;
+        self.movie = Some(NeoGeoMovie {
+            checkpoint: checkpoint.0,
+            board: self.board(),
+            rtc_seed: self.identity.rtc_seed,
+            cabinet_seal: self.identity.cabinet_seal,
+            card_seal: self.identity.card_seal,
+            rtc_origin: self.identity.rtc_origin,
+            entries: Vec::new(),
+        });
+        Ok(())
+    }
+
+    pub fn finish_movie(&mut self) -> Option<NeoGeoMovie> {
+        self.movie.take()
+    }
+
+    #[must_use]
+    pub fn presentation(&self) -> NgcdPresentation<'_> {
+        NgcdPresentation {
+            digital: self.system.neogeo_video(),
+        }
+    }
+
+    #[must_use]
+    pub fn retained_picture(&self) -> Option<FrameRef<'_>> {
+        self.picture.frame()
+    }
+
+    #[must_use]
+    pub const fn digests(&self) -> Option<FrameDigests> {
+        self.digests
+    }
+
+    pub fn set_run_ahead(&mut self, depth: Option<NonZeroU8>) {
+        if self.integrity_claim.is_some() {
+            self.run_ahead = None;
+            self.prediction = None;
+            return;
+        }
+        self.run_ahead = depth;
+        if depth.is_none() {
+            self.prediction = None;
+        }
+    }
+
+    /// The author's names and source lines for both CPUs (T-NEO-DBG8).
+    pub fn symbols(&mut self) -> &mut top_probe::symbols::Symbols {
+        &mut self.debug.symbols
+    }
+
+    /// Install host profiling callbacks outside saved state.
+    pub fn set_profiling(&mut self, hooks: Option<Callbacks>) {
+        self.profiling = hooks;
+    }
+
+    fn advance_field(&mut self, ctl: RunControl, sink: &mut dyn AudioSink) -> RunOutcome {
+        let board = self.board();
+        let grid = self.grid();
+        let field = grid.field();
+        let pair = grid.output_pair();
+        let cut = self.cut();
+        let Some(target) = next_field(board, field, cut) else {
+            return RunOutcome::Stopped(stopped(cut, cut));
+        };
+        let start = target.edge - field;
+        let first = start.div_ceil(pair);
+        if self.pcm.first != first {
+            self.pcm.first = first;
+            self.pcm.frames.clear();
+            self.pcm.complete = cut.edge == start;
+        }
+        self.confirmable = None;
+        self.speculative |= ctl.phase == ExecutionPhase::Speculative;
+        self.digests = None;
+        self.picture.info = None;
+        let has_preview = self.system.neogeo_has_preview_mix();
+        let mut audio = OutputAudio {
+            capture: &mut self.pcm,
+            sink: (ctl.audio && !has_preview).then_some(&mut *sink),
+        };
+        let played = if self.debug.armed() {
+            let endpoint = self
+                .endpoint
+                .get_or_insert_with(|| Box::new(self.system.slot()));
+            debug_play(
+                &mut self.system,
+                &mut self.debug,
+                (&mut self.recovery, endpoint),
+                target,
+                &mut audio,
+            )
+        } else {
+            play(
+                &mut self.system,
+                &mut self.recovery,
+                target,
+                &mut audio,
+                self.profiling,
+            )
+        };
+        if let Some((first, frames)) = self.system.neogeo_take_preview_audio()
+            && ctl.audio
+        {
+            sink.push(PcmBatch {
+                first,
+                frames: &frames,
+                rate: PCM_RATE,
+            });
+        }
+        // A debugger stop on the field's last edge still finishes the field.
+        let mut stop = played.err();
+        if let Some(reason) = &mut stop {
+            if reason.cut != target || reason.stops.is_empty() || !reason.device_errors.is_empty() {
+                return RunOutcome::Stopped(stop.unwrap());
+            }
+            reason.field_finalized = true;
+        }
+        let info = field_info(board, field, target);
+        let digital = self.system.neogeo_video();
+        {
+            let _output = self.profiling.map(|hooks| hooks.scope(Stage::NgcdOutput));
+            self.digests = self.pcm.digest().map(|aud1| FrameDigests {
+                vid2: digital.digest(),
+                aud1,
+            });
+            if ctl.video {
+                self.picture.render(digital, info);
+            }
+        }
+        if !self.speculative {
+            self.confirmable = Some(target);
+        }
+        if ctl.phase == ExecutionPhase::Retained {
+            self.confirm_saves();
+        }
+        if ctl.phase == ExecutionPhase::Retained
+            && self.integrity_claim.is_none()
+            && self.debug.has_freezes()
+        {
+            let cut = self.cut();
+            self.debug.apply_freezes(&mut self.system, cut);
+        }
+        let boundary = self.debug.field_boundary(&self.system, target, info.index);
+        if !boundary.is_empty() {
+            let reason = stop.get_or_insert_with(|| stopped(target, target));
+            reason.stops.extend(boundary);
+            reason.field_finalized = true;
+        }
+        stop.map_or(RunOutcome::FrameDone, |mut reason| {
+            reason.step_pending = self.debug.step_pending();
+            RunOutcome::Stopped(reason)
+        })
+    }
+
+    fn predict(&mut self, depth: NonZeroU8) -> bool {
+        let board = self.board();
+        let field = self.grid().field();
+        let prediction = self.prediction.get_or_insert_with(|| {
+            Box::new(Prediction {
+                slot: self.system.slot(),
+                picture: Picture::new(),
+            })
+        });
+        if self.system.save(&mut prediction.slot).is_err() {
+            return false;
+        }
+        self.system.suspend_diagnostics(true);
+        let complete = (0..depth.get()).all(|_| {
+            next_field(board, field, self.system.cut()).is_some_and(|target| {
+                matches!(
+                    self.system.run_until(&mut Play, target, &mut self.recovery),
+                    top_core::RunOutcome::Reached(cut) if cut == target
+                )
+            })
+        });
+        if complete {
+            prediction.picture.render(
+                self.system.neogeo_video(),
+                field_info(board, field, self.system.cut()),
+            );
+        }
+        self.system
+            .load(&mut prediction.slot)
+            .expect("restore native Neo Geo prediction");
+        self.system.suspend_diagnostics(false);
+        complete
+    }
+
+    pub(crate) fn restored_timeline(&mut self) {
+        let board = self.board();
+        let field = self.grid().field();
+        self.system.neogeo_clear_hold_68000();
+        self.debug.loaded();
+        self.confirmable = None;
+        self.speculative = false;
+        self.digests = None;
+        self.pcm.first = u64::MAX;
+        self.picture.info = None;
+        if self.slot_ready() {
+            self.picture.render(
+                self.system.neogeo_video(),
+                field_info(board, field, self.cut()),
+            );
+        }
+    }
+
+    /// Check whether the current machine's durable images (backup RAM and
+    /// active memory card) match the writer's newest known baseline.
+    pub(crate) fn durable_matches_writer(&mut self) -> bool {
+        let Some(saves) = &mut self.saves else {
+            return true;
+        };
+        let active_card = saves.active_card();
+        let backup = self.system.neogeo_backup().map(<[u8]>::to_vec);
+        let card_bytes = self.system.neogeo_card_bytes().to_vec();
+        let card_wp = self.system.neogeo_card().write_protected();
+        let writer = saves.writer();
+        if let Some(backup) = backup.as_deref()
+            && let Some(held) = writer.newest_cabinet()
+            && held.backup.as_ref() != backup
+        {
+            return false;
+        }
+        if let Some(card_id) = active_card
+            && let Some(held) = writer.newest_card(&card_id)
+            && (held.bytes.as_slice() != card_bytes.as_slice() || held.write_protected != card_wp)
+        {
+            return false;
+        }
+        true
+    }
+}
+
+impl CoreSession for NeoGeoSession {
+    fn info(&self) -> &CoreInfo {
+        &self.info
+    }
+    fn caps(&self) -> &SessionCaps {
+        &self.caps
+    }
+    fn av_info(&self) -> AvInfo {
+        let (num, den) = self.grid().field_rate();
+        AvInfo {
+            width: WIDTH,
+            height: HEIGHT,
+            max_width: WIDTH,
+            max_height: HEIGHT,
+            aspect: ASPECT,
+            fps: ratio(u64::from(num), u64::from(den)),
+            sample_rate: PCM_RATE,
+        }
+    }
+    fn options(&mut self) -> &mut dyn OptionSet {
+        self
+    }
+    fn ports(&mut self) -> &mut dyn PortSet {
+        self
+    }
+    fn media(&mut self) -> Option<&mut dyn top_host_api::MediaControl> {
+        None
+    }
+    fn memory(&self) -> &dyn MemoryMap {
+        self
+    }
+    fn levels(&self) -> Option<&[Level]> {
+        None
+    }
+    fn probe(&mut self) -> Option<&mut dyn Probe> {
+        if self.integrity_mode() {
+            None
+        } else {
+            Some(self)
+        }
+    }
+    fn layers(&mut self) -> Option<&mut dyn LayerTap> {
+        None
+    }
+
+    fn push_event(&mut self, ev: HostEvent) -> Result<(), EventError> {
+        let at = ev.at.unwrap_or_else(|| self.cut());
+        match ev.kind {
+            HostEventKind::Pad { port, buttons } => {
+                let port = u8::try_from(port).map_err(|_| EventError::Unsupported)?;
+                let (pressed, start_select) = pad_bits(buttons);
+                self.submit_input(at, Input::Pad { port, pressed })?;
+                self.submit_input(at, Input::StartSelect(start_select))
+            }
+            HostEventKind::Option { key, value } if key == NEOGEO_RUN_AHEAD_KEY => {
+                let depth = match value.as_str() {
+                    "0" => None,
+                    "1" => NonZeroU8::new(1),
+                    "2" => NonZeroU8::new(2),
+                    _ => return Err(EventError::Unsupported),
+                };
+                if depth.is_some() && self.integrity_claim.is_some() {
+                    return Err(EventError::Refused);
+                }
+                self.set_run_ahead(depth);
+                Ok(())
+            }
+            HostEventKind::Reset(ResetKind::Soft) => self.submit_input(at, Input::Reset),
+            _ => Err(EventError::Unsupported),
+        }
+    }
+
+    fn run_frame<'frame>(
+        &'frame mut self,
+        ctl: RunControl,
+        out: &mut FrameOutputs<'_, 'frame>,
+    ) -> RunOutcome {
+        let result = self.advance_field(ctl, out.audio);
+        let retained = result == RunOutcome::FrameDone && ctl.phase == ExecutionPhase::Retained;
+        if retained && let Some(notice) = self.take_save_notice() {
+            out.effects.stage(notice);
+        }
+        let prediction = ctl.video
+            && retained
+            && self.integrity_claim.is_none()
+            && self.run_ahead.is_some_and(|depth| self.predict(depth));
+        let frame = if prediction {
+            self.prediction
+                .as_ref()
+                .and_then(|prediction| prediction.picture.frame())
+        } else {
+            self.retained_picture()
+        };
+        out.video = frame.map_or(VideoOut::None, VideoOut::Software);
+        result
+    }
+
+    fn save_state(
+        &mut self,
+        ctx: StateContext,
+        sink: &mut dyn StateSink,
+    ) -> Result<StateToken, StateError> {
+        self.save_bytes(ctx, sink)?;
+        Ok(StateToken::Unmanaged)
+    }
+
+    fn load_state(&mut self, ctx: StateContext, src: StateSource<'_>) -> Result<(), StateError> {
+        let StateSource::Bytes(input) = src else {
+            return Err(StateError::Unsupported);
+        };
+        self.load_bytes(ctx, input)
+    }
+
+    fn release_state(&mut self, _: StateToken) {}
+
+    fn reset(&mut self, kind: ResetKind) -> Result<(), EventError> {
+        self.push_event(HostEvent {
+            at: None,
+            kind: HostEventKind::Reset(kind),
+        })
+    }
+
+    fn integrity(&self) -> IntegrityReport {
+        let mut options = vec![
+            (
+                "neogeo_board".into(),
+                match self.board() {
+                    Board::Mvs => "mvs",
+                    Board::Aes => "aes",
+                }
+                .into(),
+            ),
+            (
+                "neogeo_firmware_class".into(),
+                self.settings.firmware_class.as_str().into(),
+            ),
+            (
+                "neogeo_rtc_origin".into(),
+                self.settings.rtc_origin.as_str().into(),
+            ),
+        ];
+        if let Some(seed) = self.identity.rtc_seed {
+            options.push(("neogeo_rtc_policy".into(), format!("{:?}", seed.policy)));
+            options.push((
+                "neogeo_rtc_off_seconds".into(),
+                format!("{}", seed.applied_off_seconds),
+            ));
+        }
+        let mut enhancements = Vec::new();
+        if self.settings.enhanced_options {
+            enhancements.push(EnhancementClass::MachineAltering);
+        }
+        IntegrityReport {
+            options,
+            hacks: Vec::new(),
+            enhancements,
+        }
+    }
+}
+
+impl OptionSet for NeoGeoSession {
+    fn categories(&self) -> &[OptionCategory] {
+        &self.option_categories
+    }
+    fn schema(&self) -> &[OptionDef] {
+        &self.option_defs
+    }
+    fn value(&self, key: &str) -> Option<&str> {
+        match key {
+            NEOGEO_RUN_AHEAD_KEY => Some(match self.run_ahead.map(NonZeroU8::get) {
+                Some(1) => "1",
+                Some(2) => "2",
+                _ => "0",
+            }),
+            _ => None,
+        }
+    }
+}
+
+impl PortSet for NeoGeoSession {
+    fn devices(&self, port: u32) -> &[PortDevice] {
+        if port < 2 { &self.ports } else { &[] }
+    }
+
+    fn device(&self, port: u32) -> Option<u32> {
+        (port < 2).then_some(JOYPAD)
+    }
+
+    fn set_device(&mut self, port: u32, device: u32) -> Result<(), ControlError> {
+        if self.device(port) == Some(device) {
+            Ok(())
+        } else {
+            Err(ControlError::Unsupported)
+        }
+    }
+}
+
+impl MemoryMap for NeoGeoSession {
+    fn descriptors(&self) -> &[MemoryDescriptor] {
+        const CARD: MemoryDescriptor = MemoryDescriptor {
+            space: AddressSpace(u32::from_be_bytes(*b"CARD")),
+            start: 0,
+            len: MEMCARD_BYTES as u64,
+            read_only: true,
+            big_endian: false,
+        };
+        &[CARD]
+    }
+    fn view(&self, region: usize) -> Option<&[u8]> {
+        (region == 0).then(|| self.system.neogeo_card_bytes())
+    }
+}
+
+struct Prediction {
+    slot: Slot<NeoGeoMachine>,
+    picture: Picture,
+}
+
+struct Picture {
+    pixels: Vec<[u8; 4]>,
+    info: Option<FieldInfo>,
+}
+
+impl Picture {
+    fn new() -> Self {
+        Self {
+            pixels: vec![[0; 4]; (WIDTH * HEIGHT) as usize],
+            info: None,
+        }
+    }
+
+    fn render(&mut self, digital: top_core::neogeo::Surface<'_>, info: FieldInfo) {
+        for (dst, pixel) in self
+            .pixels
+            .iter_mut()
+            .zip((NgcdPresentation { digital }).colors())
+        {
+            *dst = pixel.to_ne_bytes();
+        }
+        self.info = Some(info);
+    }
+
+    fn frame(&self) -> Option<FrameRef<'_>> {
+        Some(FrameRef {
+            pixels: self.pixels.as_flattened(),
+            width: WIDTH,
+            height: HEIGHT,
+            pitch: WIDTH * 4,
+            format: PixelFormat::Xrgb8888,
+            aspect: ASPECT,
+            field: Some(self.info.as_ref()?),
+        })
+    }
+}
+
+fn next_field(board: Board, field: u64, cut: Time) -> Option<Time> {
+    (cut.edge / field + 1)
+        .checked_mul(field)
+        .map(|edge| board_time(board, edge))
+}
+
+const fn field_info(board: Board, field: u64, end: Time) -> FieldInfo {
+    FieldInfo {
+        index: end.edge / field - 1,
+        start: board_time(board, end.edge - field),
+        end,
+        parity: Parity::Progressive,
+        aligned: true,
+        start_cut: None,
+        complete: true,
+        standard: VideoStandard::Ntsc,
+        aperture: Aperture::FullRaster,
+    }
+}
+
+fn play(
+    system: &mut System<NeoGeo>,
+    recovery: &mut Slot<NeoGeoMachine>,
+    target: Time,
+    audio: &mut impl av::AudioSink,
+    profiling: Option<Callbacks>,
+) -> Result<(), StopReason> {
+    let outcome = if let Some(hooks) = profiling {
+        let _core = hooks.scope(Stage::Scheduler);
+        if let Some(callbacks) = hooks.sampling {
+            let state = SampleState::new(callbacks);
+            let outcome = system.run_neogeo_with_audio(
+                &mut ProfiledPlay(state.hooks()),
+                target,
+                recovery,
+                audio,
+            );
+            state.finish();
+            outcome
+        } else {
+            system.run_neogeo_with_audio(&mut ProfiledPlay(hooks), target, recovery, audio)
+        }
+    } else {
+        system.run_neogeo_with_audio(&mut Play, target, recovery, audio)
+    };
+    settle(system, target, outcome)
+}
+
+/// Run to `target` on the stoppable path while a rule, step, or observer is armed.
+fn debug_play(
+    system: &mut System<NeoGeo>,
+    debug: &mut NeoDebugger,
+    (recovery, endpoint): (&mut Slot<NeoGeoMachine>, &mut Slot<NeoGeoMachine>),
+    target: Time,
+    audio: &mut impl av::AudioSink,
+) -> Result<(), StopReason> {
+    use top_core::RunOutcome::{DeviceStopped, MediaFault, Reached, Stopped};
+    debug.observe_from(system, system.cut());
+    debug.exec.stopping = true;
+    let outcome =
+        system.run_neogeo_stoppable_with_audio(&mut debug.exec, target, recovery, endpoint, audio);
+    let retained = matches!(
+        outcome,
+        Reached(_) | Stopped { .. } | DeviceStopped { .. } | MediaFault { .. }
+    );
+    debug.finish_run(system, system.cut(), retained);
+    let (mut reason, stops) = match outcome {
+        Stopped { cut, stops } => (stopped(cut, target), stops),
+        DeviceStopped { cut, errors, stops } => {
+            (crate::md::device_stop(cut, target, errors), stops)
+        }
+        other => return settle(system, target, other),
+    };
+    debug.project(system, stops, &mut reason);
+    Err(reason)
+}
+
+fn settle<R>(
+    system: &System<NeoGeo>,
+    target: Time,
+    outcome: top_core::RunOutcome<R>,
+) -> Result<(), StopReason> {
+    use top_core::RunOutcome::{DeviceStopped, MediaFault, Reached, UnknownHardware};
+    let stop = match outcome {
+        Reached(cut) if cut == target => return Ok(()),
+        DeviceStopped { cut, errors, .. } => crate::md::device_stop(cut, target, errors),
+        MediaFault { cut, fault } => StopReason {
+            device_errors: vec![DeviceFault {
+                source: SourceId::MEDIA,
+                code: fault.code,
+                diagnostics: vec![Diagnostic::Media {
+                    frame: fault.frame,
+                    container: fault.container,
+                    path: fault.path,
+                    reason: fault.reason,
+                }],
+            }],
+            ..stopped(cut, target)
+        },
+        UnknownHardware { cut, evidence } => StopReason {
+            device_errors: vec![DeviceFault {
+                source: SourceId(0),
+                code: 0,
+                diagnostics: vec![Diagnostic::Evidence(evidence)],
+            }],
+            ..stopped(cut, target)
+        },
+        _ => stopped(system.cut(), target),
+    };
+    Err(stop)
+}
+
+struct OutputAudio<'a> {
+    capture: &'a mut Pcm,
+    sink: Option<&'a mut dyn AudioSink>,
+}
+
+impl av::AudioSink for OutputAudio<'_> {
+    fn push(&mut self, batch: av::PcmBatch<'_>) {
+        if let Some(sink) = &mut self.sink {
+            sink.push(PcmBatch {
+                first: batch.first,
+                frames: batch.frames,
+                rate: PCM_RATE,
+            });
+        }
+        self.capture.push(batch);
+    }
+}
+
+const fn event_error(error: SubmitError) -> EventError {
+    match error {
+        SubmitError::Past => EventError::Past,
+        SubmitError::Full => EventError::Full,
+        SubmitError::Invalid => EventError::Unsupported,
+    }
+}
+
+fn pad_bits(buttons: u16) -> (u8, u8) {
+    // RETRO_DEVICE_ID_JOYPAD order, mapped by button label (matches NGCD).
+    let mut pressed = 0;
+    for (wire, id) in [4, 5, 6, 7, 8, 0, 1, 9].into_iter().enumerate() {
+        pressed |= (u8::from(buttons & (1 << id) != 0)) << wire;
+    }
+    (
+        pressed,
+        u8::from(buttons & 8 != 0) | (u8::from(buttons & 4 != 0) << 1),
+    )
+}

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::{Desktop, input_profiles_pads as pads};
 use crate::library;
-use top_content::Family;
 use top_platform_sdl::key_label;
 use top_runtime::{
     config::Config,
@@ -146,20 +145,25 @@ fn group(profile: Profile) -> &'static str {
 
 impl<I: InputProvider + Clone + 'static> Desktop<I> {
     pub(super) fn compatible_profiles(&self) -> Vec<Profile> {
+        use top_ui::game_list::System;
         let key = self.settings_window.game();
-        let family = key.and_then(|key| self.game_family(key));
+        let system = self.selected_settings_system();
         let board = self.input_board(key);
         let mut profiles: Vec<_> = Profile::ALL
             .into_iter()
             .filter(|&p| {
-                if key.is_none() {
+                let Some(system) = system else {
                     return true;
-                }
+                };
                 if self.pbc_profile(key) {
                     return matches!(p, Profile::Md3 | Profile::SmsPad);
                 }
-                match family {
-                    Some(Family::MegaDrive | Family::S32x) => matches!(
+                match system {
+                    System::MegaDrive
+                    | System::MegaCd
+                    | System::S32x
+                    | System::X32Cd
+                    | System::MegaLd => matches!(
                         p,
                         Profile::Md3
                             | Profile::TenKey
@@ -174,22 +178,25 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                             | Profile::Ps2Keyboard
                             | Profile::XbandKeyboard
                     ),
-                    Some(Family::MasterSystem) => match p {
-                        Profile::Phaser => board != Some(top_session::SmsBoard::Mark3Ntsc),
-                        Profile::SportsPad => board.is_some_and(top_session::SmsBoard::export_sms),
+                    System::MasterSystem => match p {
+                        Profile::Phaser => {
+                            key.is_none() || board != Some(top_session::SmsBoard::Mark3Ntsc)
+                        }
+                        Profile::SportsPad => {
+                            key.is_none() || board.is_some_and(top_session::SmsBoard::export_sms)
+                        }
                         Profile::Paddle | Profile::SmsPad => true,
                         _ => false,
                     },
-                    Some(Family::GameGear) => p == Profile::GgPad,
-                    Some(Family::Sg1000) => p == Profile::SgPad,
-                    Some(Family::Sc3000) => matches!(p, Profile::SgPad | Profile::ScKeyboard),
-                    Some(
-                        Family::NeoGeoCd
-                        | Family::Atari2600
-                        | Family::NeoGeoPocket
-                        | Family::NeoGeoPocketColor,
-                    )
-                    | None => false,
+                    System::GameGear => p == Profile::GgPad,
+                    System::Sg1000 => p == Profile::SgPad,
+                    System::Sc3000 => matches!(p, Profile::SgPad | Profile::ScKeyboard),
+                    System::NeoGeoCd
+                    | System::Atari2600
+                    | System::NeoGeoPocket
+                    | System::NeoGeoPocketColor
+                    | System::All
+                    | System::Unidentified => false,
                 }
             })
             .collect();

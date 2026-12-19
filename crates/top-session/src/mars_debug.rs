@@ -295,6 +295,9 @@ impl<const PEER: bool> Probe for NativeSession<top_core::S32xProfile<false, true
         self.staging.debugger.replace_rule(id, rule)
     }
     fn clear_rule(&mut self, id: RuleId) -> Result<(), DebugError> {
+        if self.has_accelerator() || self.integrity_mode() {
+            return Err(DebugError::Refused);
+        }
         self.staging.debugger.clear_rule(id)
     }
     fn step(&mut self, unit: StepUnit) -> Result<RuleId, DebugError> {
@@ -308,9 +311,15 @@ impl<const PEER: bool> Probe for NativeSession<top_core::S32xProfile<false, true
         Ok(self.staging.debugger.step(unit))
     }
     fn pause(&mut self) -> Result<Time, DebugError> {
+        if self.has_accelerator() || self.integrity_mode() {
+            return Err(DebugError::Refused);
+        }
         Ok(self.cut())
     }
     fn registers(&self, source: SourceId) -> Result<Vec<Register>, DebugError> {
+        if self.has_accelerator() || self.integrity_mode() {
+            return Err(DebugError::Refused);
+        }
         let chip = usize::from(chip(source)? - 3);
         let view = self.system.inspect_32x();
         let regs = view.sh[chip].regs;
@@ -320,6 +329,9 @@ impl<const PEER: bool> Probe for NativeSession<top_core::S32xProfile<false, true
         ))
     }
     fn peek(&self, space: AddressSpace, address: u64, out: &mut [u8]) -> Result<(), DebugError> {
+        if self.has_accelerator() || self.integrity_mode() {
+            return Err(DebugError::Refused);
+        }
         let master = chip(SourceId(space.0))?;
         let start = u32::try_from(address).map_err(|_| DebugError::Unavailable)?;
         let bytes = (0..out.len())
@@ -333,6 +345,9 @@ impl<const PEER: bool> Probe for NativeSession<top_core::S32xProfile<false, true
         Ok(())
     }
     fn location(&self, source: SourceId) -> Result<Location, DebugError> {
+        if self.has_accelerator() || self.integrity_mode() {
+            return Err(DebugError::Refused);
+        }
         let pc = self.system.inspect_32x().sh[usize::from(chip(source)? - 3)]
             .regs
             .pc;
@@ -354,15 +369,24 @@ impl<const PEER: bool> Probe for NativeSession<top_core::S32xProfile<false, true
         pc: u32,
         rows: usize,
     ) -> Result<Vec<ListingLine>, DebugError> {
+        if self.has_accelerator() || self.integrity_mode() {
+            return Err(DebugError::Refused);
+        }
         let master = chip(source)?;
         Ok(sh_listing(pc, rows, |address| {
             self.system.debug_sh_byte(master, address)
         }))
     }
     fn last_writer(&self, _: AddressSpace, _: u64) -> Result<LastWriter, DebugError> {
+        if self.has_accelerator() || self.integrity_mode() {
+            return Err(DebugError::Refused);
+        }
         Err(DebugError::Unsupported)
     }
     fn write(&mut self, _: AddressSpace, _: u64, _: u8, _: u64, _: Time) -> Result<(), DebugError> {
+        if self.has_accelerator() || self.integrity_mode() {
+            return Err(DebugError::Refused);
+        }
         Err(DebugError::Unsupported)
     }
 }

@@ -45,7 +45,7 @@ fn fast_cartridge_rom_checkbox_persists_only_for_the_selected_32x_game() {
         app.refresh_cartridge_page();
         sms_ui(app, time, vec![], None);
         let tree = sms_ui(app, time, vec![], None);
-        sms_ui(app, time, sms_ui_click(&tree, "Machine"), None);
+        sms_ui(app, time, sms_ui_click(&tree, "General"), None);
         sms_ui(app, time, vec![], None)
     };
     let mut time = 0.;
@@ -77,7 +77,20 @@ fn fast_cartridge_rom_checkbox_persists_only_for_the_selected_32x_game() {
     add_games(&mut app);
     assert_eq!(checked(&game_page(&mut app, &first, &mut time)), Some(Toggled::True));
     assert_eq!(checked(&game_page(&mut app, &second, &mut time)), Some(Toggled::False));
-    assert!(!app.options.for_family(None).schema().iter().any(|def| def.key == KEY));
+    assert!(
+        !app.options
+            .for_system(top_ui::game_list::System::MegaDrive)
+            .schema()
+            .iter()
+            .any(|def| def.key == KEY)
+    );
+    assert!(
+        !app.options
+            .for_system(top_ui::game_list::System::X32Cd)
+            .schema()
+            .iter()
+            .any(|def| def.key == KEY)
+    );
     // A manually added global value cannot turn the option on for another game.
     app.config.settings.options.insert(KEY.into(), "on".into());
     assert_eq!(
@@ -149,10 +162,7 @@ fn bios_page_opens_from_settings_and_labels_each_picker() {
     let tree = frame(&mut app, Vec::new());
     assert!(app.settings_window.is_open());
     for label in [
-        "Choose BIOS folder",
         "Choose file for Mega Drive TMSS boot ROM",
-        "Use BIOS folder for 32X 68000 BIOS",
-        "Choose file for Mega CD BIOS · Japan",
         "Choose file for SVP internal ROM",
     ] {
         assert!(
@@ -168,10 +178,20 @@ fn bios_page_opens_from_settings_and_labels_each_picker() {
             .any(|(_, node)| node.value() == Some("Missing · Virtua Racing can run without it."))
     );
 
+    // BIOS folder controls now live on Folders; Rewind lives on Hotkeys.
+    frame(&mut app, click(&tree, "Folders"));
+    let tree = frame(&mut app, Vec::new());
     assert!(
         tree.nodes
             .iter()
-            .any(|(_, node)| node.label() == Some("Rewind"))
+            .any(|(_, node)| node.label() == Some("Choose BIOS folder"))
+    );
+    frame(&mut app, click(&tree, "Hotkeys"));
+    let tree = frame(&mut app, Vec::new());
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(_, node)| node.value() == Some("Rewind and fast-forward"))
     );
 
     if let Some((dir, mut reference)) = dump {

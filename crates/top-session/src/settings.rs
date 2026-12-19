@@ -431,21 +431,21 @@ impl PbcLaunch {
             option(
                 Self::HOST,
                 "Power Base Converter host",
-                "machine",
+                "general",
                 &[("md1", "Mega Drive Model 1"), ("md2", "Mega Drive Model 2")],
                 0,
             ),
             option(
                 Self::SLOT,
                 "Power Base Converter media slot",
-                "machine",
+                "general",
                 &[("cartridge", "Cartridge"), ("card", "Sega Card")],
                 0,
             ),
             option(
                 Self::PAD,
                 "Power Base Converter controller",
-                "machine",
+                "general",
                 &[
                     ("sms", "Master System controller (2-button)"),
                     ("md3", "Mega Drive controller (3-button)"),
@@ -559,7 +559,7 @@ impl MdSettings {
                 description: "Exact enables the debugger. Changing the profile takes effect when the disc is opened again.".into(),
                 enhancement: None,
                 ..option(
-                    X32CD_PROFILE_KEY, "Execution profile", "machine",
+                    X32CD_PROFILE_KEY, "Execution profile", "general",
                     &[("play", "Play"), ("exact", "Exact")], 0,
                 )
             });
@@ -590,7 +590,7 @@ impl MdSettings {
             let mut def = option(
                 key,
                 label,
-                if fast_rom { "machine" } else { "hacks" },
+                if fast_rom { "general" } else { "hacks" },
                 TOGGLE,
                 usize::from(default),
             );
@@ -634,11 +634,11 @@ impl MdSettings {
 
     fn shared(board: Board, machine: MdOptions, pbc: bool) -> Self {
         let categories = [
-            ("machine", "Machine"),
-            ("input", "Input"),
-            ("audio", "Audio"),
+            ("general", "General"),
+            ("controls", "Controls"),
             ("video", "Video"),
-            ("hacks", "Hacks"),
+            ("audio", "Audio"),
+            ("hacks", "Accuracy workarounds"),
         ]
         .into_iter()
         .map(|(key, label)| OptionCategory {
@@ -667,11 +667,11 @@ impl MdSettings {
             option(
                 "md_region",
                 "Video standard",
-                "machine",
+                "general",
                 &[("ntsc", "NTSC"), ("pal", "PAL")],
                 0,
             ),
-            option("md_board", "Console board", "machine", &profiles, 0),
+            option("md_board", "Console board", "general", &profiles, 0),
             port_option(0),
             port_option(1),
             option("md_strict_video", "Strict video", "hacks", TOGGLE, 0),
@@ -808,7 +808,7 @@ impl MdSettings {
             description: "Shows a predicted picture ahead of the audio. Suspended while the debugger is armed or integrity mode is on.".into(),
             takes_effect_on_load: false,
             enhancement: Some(EnhancementClass::InformedPresentation),
-            ..option(RUN_AHEAD_KEY, "Run-ahead", "video", RUN_AHEAD_VALUES, 0)
+            ..option(RUN_AHEAD_KEY, "Run-ahead", "general", RUN_AHEAD_VALUES, 0)
         });
         self.selected.push(0);
         self.active.push(0);
@@ -1592,7 +1592,7 @@ fn presentation_options() -> [OptionDef; 3] {
     [
         OptionDef {
             description: "Use the selected TMSS firmware or the built-in open boot ROM.".into(),
-            ..option(TMSS_KEY, "TMSS firmware", "machine", TOGGLE, 0)
+            ..option(TMSS_KEY, "TMSS firmware", "general", TOGGLE, 0)
         },
         OptionDef {
             takes_effect_on_load: false,
@@ -1864,7 +1864,7 @@ fn port_option(port: usize) -> OptionDef {
             } else {
                 "Controller 2"
             },
-            "input",
+            "controls",
             if port == 0 { PADS } else { PORT_TWO },
             1,
         )
@@ -1877,7 +1877,13 @@ fn shot_marker_option() -> OptionDef {
             "Briefly mark shots, off-screen reloads and Justifier Start over the game image.".into(),
         takes_effect_on_load: false,
         enhancement: Some(EnhancementClass::FinalPresentation),
-        ..option(GUN_SHOT_MARKER_KEY, "Show shot marker", "input", TOGGLE, 0)
+        ..option(
+            GUN_SHOT_MARKER_KEY,
+            "Show shot marker",
+            "controls",
+            TOGGLE,
+            0,
+        )
     }
 }
 
@@ -1887,7 +1893,13 @@ fn crosshair_option() -> OptionDef {
             "Show a crosshair over the game image. Mouse aiming stays enabled when hidden.".into(),
         takes_effect_on_load: false,
         enhancement: Some(EnhancementClass::FinalPresentation),
-        ..option(GUN_CROSSHAIR_KEY, "Light-gun crosshair", "input", TOGGLE, 1)
+        ..option(
+            GUN_CROSSHAIR_KEY,
+            "Light-gun crosshair",
+            "controls",
+            TOGGLE,
+            1,
+        )
     }
 }
 
@@ -2095,8 +2107,7 @@ impl SmsSettings {
         .into();
         let discrete_hacks = if board.is_discrete_ti() {
             for (_, key, label) in SG_HACKS.into_iter().take(if board.is_sc() { 2 } else { 1 }) {
-                let mut def = option(key, label, "hacks", TOGGLE, 1);
-                def.category = None;
+                let def = option(key, label, "hacks", TOGGLE, 1);
                 schema.push(def);
             }
             VideoHacks::TI_DEFAULT.with(HackId::ScBusRead, board.is_sc())
@@ -2123,7 +2134,7 @@ impl SmsSettings {
             for key in SMS_PORT_KEYS {
                 schema.push(OptionDef {
                     takes_effect_on_load: false,
-                    ..option(key, "Controller", "input", &values, 0)
+                    ..option(key, "Controller", "controls", &values, 0)
                 });
             }
             schema.push(sms_glasses_option());

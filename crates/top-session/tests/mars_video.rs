@@ -206,3 +206,122 @@ fn isolated_mars_pixels_survive_through_bits_and_side_by_side() {
         }
     }
 }
+
+#[test]
+fn gate_p_conformance_s32x() {
+    use top_host_api::{
+        DebugError, EventError, HostEvent, HostEventKind, Probe, Rule, RuleSelector, StateContext,
+        StateError, StateSink, StateSource, StateToken,
+    };
+    use top_session::{IntegrityClaim, S32X_VIDEO_VIEW_KEY, SH_MASTER};
+
+    struct Bytes(Vec<u8>);
+    impl StateSink for Bytes {
+        fn write(&mut self, data: &[u8]) -> Result<(), StateError> {
+            self.0.extend_from_slice(data);
+            Ok(())
+        }
+    }
+
+    let load = || {
+        top_session::MdSettings::default()
+            .load_s32x(
+                &fixture::cartridge(),
+                top_session::Format::Raw,
+                Box::default(),
+                fixture::firmware(),
+                core::num::NonZeroU64::MIN,
+                None,
+            )
+            .unwrap()
+    };
+
+    for claim in [
+        IntegrityClaim::Hardcore,
+        IntegrityClaim::Ranked,
+        IntegrityClaim::Verify,
+    ] {
+        let mut s = load();
+        assert!(s.enable_rewind(16 * 1024 * 1024));
+        s.probe()
+            .unwrap()
+            .set_rule(Rule {
+                source: SH_MASTER,
+                selector: RuleSelector::Instruction { pc: 0x0600_0000 },
+            })
+            .unwrap();
+        s.enter_integrity_claim(claim).unwrap();
+        assert_eq!(s.active_integrity_claim(), Some(claim));
+        assert!(s.integrity_mode());
+        assert!(s.probe().is_none());
+        assert!(s.layers().is_none());
+        assert_eq!(Probe::pause(&mut s), Err(DebugError::Refused));
+        assert_eq!(Probe::registers(&s, SH_MASTER), Err(DebugError::Refused));
+        let mut saved = Bytes(Vec::new());
+        assert_eq!(
+            s.save_state(StateContext::File, &mut saved),
+            Ok(StateToken::Unmanaged)
+        );
+        assert_eq!(
+            s.load_state(StateContext::File, StateSource::Bytes(&saved.0)),
+            Err(StateError::Refused)
+        );
+        assert_eq!(s.rewind(1), Err(StateError::Refused));
+        assert_eq!(
+            s.push_event(HostEvent {
+                at: None,
+                kind: HostEventKind::Option {
+                    key: S32X_VIDEO_VIEW_KEY.into(),
+                    value: S32xView::Mars.key().into(),
+                },
+            }),
+            Err(EventError::Refused)
+        );
+        assert_eq!(
+            s.set_cheats(top_cheats::Patches::from_patches([
+                top_cheats::Patch::RamByte {
+                    address: 0xff_0000,
+                    value: 1,
+                },
+            ])),
+            top_cheats::Support {
+                rom: false,
+                ram: false,
+            }
+        );
+        assert_eq!(s.active_integrity_claim(), Some(claim));
+
+        s.leave_integrity_claim();
+        assert_eq!(s.active_integrity_claim(), None);
+        assert_eq!(
+            s.enter_integrity_claim(claim),
+            Err(DebugError::IntegrityRequiresColdBoot)
+        );
+        s.load_state(StateContext::File, StateSource::Bytes(&saved.0))
+            .unwrap();
+        assert_eq!(s.active_integrity_claim(), None);
+    }
+
+    let mut split = load();
+    split.set_video_view(S32xView::Mars);
+    assert!(matches!(
+        split.enter_integrity_claim(IntegrityClaim::Hardcore),
+        Err(DebugError::IntegrityOption(_))
+    ));
+    split.set_integrity_mode(true).unwrap();
+    assert!(split.integrity_mode());
+    assert_eq!(split.active_integrity_claim(), None);
+
+    let mut mode = load();
+    mode.set_integrity_mode(true).unwrap();
+    assert_eq!(
+        mode.active_integrity_claim(),
+        Some(IntegrityClaim::Hardcore)
+    );
+    mode.set_integrity_mode(false).unwrap();
+    assert_eq!(mode.active_integrity_claim(), None);
+    assert_eq!(
+        mode.enter_integrity_claim(IntegrityClaim::Hardcore),
+        Err(DebugError::IntegrityRequiresColdBoot)
+    );
+}

@@ -16,7 +16,7 @@ use alloc::{boxed::Box, collections::BTreeMap, vec::Vec};
 use top_core::{
     SubmitError, System, Time,
     neogeo::{
-        Board, CabinetBoot, CardBoot, Fit, Input, NeoGeo,
+        Board, CART_RAM_8K_BYTES, CabinetBoot, CardBoot, CartRamBoot, Fit, Input, NeoGeo,
         board::MEMCARD_BYTES,
         rtc::{Calendar, RtcPolicy, Upd4990a},
     },
@@ -24,8 +24,8 @@ use top_core::{
 
 use crate::neogeo_persist::{
     BiosChangeNotice, BiosChangePolicy, CabinetBody, CabinetId, Capture, CardBody, CardId,
-    CartRamBody, Confirm, DurableBaseline, Expected, FormatError, Job, Lineage, Loaded, Notice,
-    Outcome, Warning, Writer,
+    CartRamBody, CartRamKey, Confirm, DurableBaseline, Expected, FormatError, Job, Lineage, Loaded,
+    Notice, Outcome, Warning, Writer,
 };
 
 /// How the MVS uPD4990A calendar resolves at a cold open (ADR-0021 "Durable
@@ -80,6 +80,11 @@ pub enum OpenError {
 }
 
 /// Boot inputs and confirmed writer returned by [`open`].
+///
+/// For cartridges with battery-backed RAM (S-NG-PROT R6), derive `CartRamKey`
+/// from the recipe id and `System::neogeo_region_digests()` after loading the
+/// normalized regions, then pass the same [`Loaded`] snapshot to
+/// [`cart_ram_boot`] and boot via `System::neogeo_boot_with_cart_ram`.
 pub struct NeoGeoStart {
     pub cabinet: CabinetBoot,
     pub card: CardBoot,
@@ -174,6 +179,36 @@ fn decode_card(
         return Err(OpenError::Generation);
     }
     Ok(body)
+}
+
+/// Decode a cartridge battery RAM image from `loaded` into a [`CartRamBoot`]
+/// ready for `System::neogeo_boot_with_cart_ram` (S-NG-PROT R6, plan D9).
+///
+/// Returns [`CartRamBoot::default`] when the store holds no image for `key`.
+///
+/// # Errors
+/// Returns [`OpenError::CartRamFormat`] if the member is corrupt or not
+/// [`CART_RAM_8K_BYTES`] bytes long, [`OpenError::CartRamKeyMismatch`] if the
+/// sealed key differs from `key`, or [`OpenError::Generation`] if the sealed
+/// generation exceeds the manifest head.
+pub fn cart_ram_boot(loaded: &Loaded, key: CartRamKey) -> Result<CartRamBoot, OpenError> {
+    let Some(bytes) = loaded.cart_rams.get(&key) else {
+        return Ok(CartRamBoot::default());
+    };
+    let head = loaded.expected.cart_ram_head(&key);
+    let (ram, generation) = CartRamBody::open(bytes).map_err(OpenError::CartRamFormat)?;
+    if ram.key != key {
+        return Err(OpenError::CartRamKeyMismatch);
+    }
+    if generation > head {
+        return Err(OpenError::Generation);
+    }
+    if ram.bytes.len() != CART_RAM_8K_BYTES {
+        return Err(OpenError::CartRamFormat(FormatError::Length));
+    }
+    Ok(CartRamBoot {
+        image: Some(ram.bytes.into_boxed_slice()),
+    })
 }
 
 /// Turn a store load into boot inputs and a confirmed-only writer.
@@ -385,6 +420,25 @@ impl NeoGeoSaves {
     /// Never call this on a live cursor or during speculative run-ahead.
     pub fn confirm(&mut self, system: &System<NeoGeo>, anchor: u64) -> Confirm {
         self.confirm_with_cart_rams(system, anchor, &[])
+    }
+
+    /// As [`Self::confirm`], also capturing the fitted slot-0 cartridge battery
+    /// RAM under `key` when the machine carries one (S-NG-PROT R6, plan D9).
+    pub fn confirm_cart_ram(
+        &mut self,
+        system: &System<NeoGeo>,
+        anchor: u64,
+        key: CartRamKey,
+    ) -> Confirm {
+        if let Some(bytes) = system.neogeo_cart_ram() {
+            let body = CartRamBody {
+                key,
+                bytes: bytes.to_vec(),
+            };
+            self.confirm_with_cart_rams(system, anchor, &[body])
+        } else {
+            self.confirm(system, anchor)
+        }
     }
 
     /// As [`Self::confirm`], also capturing any battery-backed cartridge RAM

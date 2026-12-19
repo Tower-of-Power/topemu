@@ -7,6 +7,7 @@ use top_runtime::{
 };
 use top_ui::{
     Modifiers,
+    game_list::System,
     settings::{BindingEdit, BindingTarget, ControlsPage, HotkeyRow},
     shell::{Hotkey, KeyboardShortcut},
 };
@@ -127,14 +128,6 @@ fn a26_rows(device: A26Device) -> ([&'static str; 7], [bool; 7]) {
         ),
     }
 }
-
-const SYSTEMS: &[&str] = &[
-    "Mega Drive",
-    "Master System",
-    "Game Gear",
-    "Neo Geo CD",
-    "Atari 2600",
-];
 
 pub(super) fn input_layout_or_default(family: Option<top_content::Family>) -> Layout {
     family.map_or(Layout::MegaDrive, input_layout)
@@ -297,7 +290,38 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             })
     }
 
+    pub(super) fn game_system(&self, key: &str) -> Option<System> {
+        if crate::launch::ngcd::game_key(key) {
+            return Some(System::NeoGeoCd);
+        }
+        if crate::launch::mld::is_game_key(key) {
+            return Some(System::MegaLd);
+        }
+        if crate::launch::x32cd_game_key(key) {
+            return Some(System::X32Cd);
+        }
+        if let Some(game) = self.game.as_ref().filter(|game| game.key == key) {
+            return Some(super::settings_ui::running_system(game));
+        }
+        if self.known.get(key).is_some_and(|source| {
+            source.member.is_none() && crate::launch::disc_launch_path(&source.path)
+        }) {
+            return Some(System::MegaCd);
+        }
+        self.game_family(key).map(crate::shading::system_for_family)
+    }
+
+    pub(super) fn selected_settings_system(&self) -> Option<System> {
+        self.settings_window
+            .game()
+            .and_then(|key| self.game_system(key))
+            .or_else(|| self.settings_window.selected_system())
+    }
+
     pub(super) fn selected_layout(&self) -> Layout {
+        if let Some(system) = self.selected_settings_system() {
+            return self.options.resolve(system).1.layout;
+        }
         self.settings_window
             .game()
             .map_or(self.controls_layout, |key| {
@@ -360,6 +384,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
 
     pub(super) fn controls_page(&self) -> ControlsPage {
         let game = self.settings_window.game();
+        let selected_system = self.selected_settings_system();
         let layout = self.selected_layout();
         let bindings = game.map(|game| self.binding_layer(layout, Some(game)));
         let global = self.config.settings.bindings(layout);
@@ -370,14 +395,16 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let running_board = self.input_board(game);
         let mut page = ControlsPage {
             catalog: self.device_catalog(),
-            layouts: game.is_none().then_some((SYSTEMS, layout as usize)),
+            layouts: None,
             options: if layout == Layout::Atari2600 {
                 top_session::a2600_option_schema(true)
                     .1
                     .into_iter()
                     .filter(|option| top_session::A2600_PORT_KEYS.contains(&option.key.as_str()))
                     .collect()
-            } else if layout == Layout::MasterSystem {
+            } else if layout == Layout::MasterSystem
+                && !matches!(selected_system, Some(System::Sg1000 | System::Sc3000))
+            {
                 use top_host_api::OptionSet;
                 top_session::SmsSettings::new(
                     game.and(running_board)
@@ -385,15 +412,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 )
                 .schema()
                 .iter()
-                .filter(|option| {
-                    matches!(
-                        option.key.as_str(),
-                        top_session::SMS_3D_KEY
-                            | top_session::SMS_GLASSES_KEY
-                            | top_session::SMS_SWAP_EYES_KEY
-                            | top_session::SMS_ANAGLYPH_COLOUR_KEY
-                    ) || top_session::SMS_PORT_KEYS.contains(&option.key.as_str())
-                })
+                .filter(|option| top_session::SMS_PORT_KEYS.contains(&option.key.as_str()))
                 .cloned()
                 .collect()
             } else {
@@ -518,9 +537,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
         if layout == Layout::MasterSystem
             && port < 2
-            && game.and_then(|g| self.game_family(g)).is_some_and(|f| {
-                matches!(f, top_content::Family::Sg1000 | top_content::Family::Sc3000)
-            })
+            && matches!(
+                self.selected_settings_system(),
+                Some(System::Sg1000 | System::Sc3000)
+            )
         {
             return Some(input::Profile::SgPad);
         }

@@ -6,7 +6,7 @@ use top_time::Z80_TICKS;
 use super::{
     MAIN, MAIN_CLOCK, Resource, SOUND,
     chips::DMA,
-    decode::{Map, Route, Target},
+    decode::{MASTERS, Map, Route, RouteExt, Target},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -363,7 +363,7 @@ fn check_route(
     entry_for: &impl Fn(Target, u8, CycleKind, bool) -> Entry,
     visit: &mut impl FnMut(Route, &CycleReq),
 ) -> Result<(), InvalidEntry> {
-    let mut route = map.route(req);
+    let mut route = map.route(req, MASTERS);
     // The CPU mapper may change the target on a main-bus route without
     // changing its reservation. The DMA rewrite can change the bus itself.
     if req.master == DMA

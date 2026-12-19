@@ -21,6 +21,9 @@ pub const S32X_VIDEO_VIEW_KEY: &str = "32x_video_view";
 impl crate::NativeSession<S32xCd> {
     /// Change the presentation of the retained field at the current cut.
     pub fn set_video_view(&mut self, view: crate::S32xView) {
+        if self.integrity_gate.forced && view != crate::S32xView::Composite {
+            return;
+        }
         if self.staging.view != view {
             self.staging.view = view;
             if self.field_info.is_some() {

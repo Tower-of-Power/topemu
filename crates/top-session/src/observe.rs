@@ -1132,6 +1132,9 @@ impl crate::NativeSession<top_core::Md> {
         plan: CapturePlan,
         budget: usize,
     ) -> Result<(), AdmissionError> {
+        if self.integrity_gate.check().is_err() {
+            return Err(AdmissionError::Unsupported);
+        }
         let at = self.cut();
         if let Some(journal) = &mut self.staging.observation {
             if journal.budget != budget {
