@@ -5,8 +5,11 @@
 //! trackball, the NEO-FTC1B four-player splitter, the Pop 'n Bounce dial).
 //!
 //! This is the main part of the S-NG-MVS specification (issue #845, plan M-NG
-//! phase 1). It is a specification only: this module holds the header and
-//! cited constants, no behaviour. The calendar chip is [`super::rtc`], the
+//! phase 1). The header and the cited constants are the specification; the
+//! cabinet outputs, the DIP classes and the backup RAM rules below the
+//! constants implement the part that I-NG-MVS1 (issue #881) owns. The
+//! controller select, the peripherals and the link window are I-NG-PAD2 and
+//! I-NG-LINK1, the slot switch and the displays I-NG-SLOTS1. The calendar chip is [`super::rtc`], the
 //! memory card [`super::card`], slot switching and the LED displays
 //! [`super::slots`]. The 68000 map, the status-register layout, the system
 //! latch, the watchdog and the sense bits are S-NG-SYS ([`super::board`]);
@@ -728,6 +731,188 @@ const _: () = {
     assert!(8 * BACKUP_GAME_BLOCK_BYTES < super::board::BACKUP_RAM_BYTES);
 };
 
+/// What a board fits of the cabinet connectors (the table of the module
+/// header). The stock BIOS needs none of this to boot, but coin 3 and 4 and
+/// the lockouts exist only where the table says (quirks 4 and 6).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Fit {
+    /// The board has coin lockout outputs (MV-1, MV-1F, MV-1FZ and the MVS edge boards).
+    pub lockouts: bool,
+    /// Coins 3 and 4 are wired (the MVS edge boards).
+    pub extra_coins: bool,
+}
+
+impl Fit {
+    /// MVS-edge boards (MV-2B and later): four coins, two lockouts.
+    pub const MVS_EDGE: Self = Self {
+        lockouts: true,
+        extra_coins: true,
+    };
+    /// JAMMA boards with lockouts (MV-1, MV-1F, MV-1FZ): two coins.
+    pub const JAMMA: Self = Self {
+        lockouts: true,
+        extra_coins: false,
+    };
+    /// JAMMA boards without lockouts (MV-1A and later): two coins, outputs ignored.
+    pub const JAMMA_NO_LOCKOUT: Self = Self {
+        lockouts: false,
+        extra_coins: false,
+    };
+
+    /// One byte for the identity of a machine.
+    #[must_use]
+    pub const fn identity_byte(self) -> u8 {
+        self.lockouts as u8 | (self.extra_coins as u8) << 1
+    }
+}
+
+impl Default for Fit {
+    fn default() -> Self {
+        Self::MVS_EDGE
+    }
+}
+
+/// One decoded write to the coin counter and lockout outputs.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CoinOutput {
+    /// Chute 0 or 1.
+    pub chute: u8,
+    /// A lockout (true) or a counter coil (false).
+    pub lockout: bool,
+    /// The level written: the address chooses it, the data byte is ignored.
+    pub level: bool,
+}
+
+const ON: u8 = COIN_OUTPUT_ON_BIT.to_le_bytes()[0];
+
+/// Decode a byte write to `380061..380067` and `3800E1..3800E7` (quirk 5).
+/// Any other address is not a coin output.
+#[must_use]
+pub const fn decode_coin_output(address: u32) -> Option<CoinOutput> {
+    if address & 0xff_ff00 != 0x38_0000 {
+        return None;
+    }
+    let low = address.to_le_bytes()[0];
+    match low & !ON {
+        0x61 | 0x63 | 0x65 | 0x67 => Some(CoinOutput {
+            chute: (low >> 1) & 1,
+            lockout: low & 4 != 0,
+            level: low & ON != 0,
+        }),
+        _ => None,
+    }
+}
+
+/// The cabinet outputs: coin counter coils, their mechanical counts and the
+/// coin lockouts. Outputs only: nothing here feeds back into the machine
+/// (quirk 6).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Cabinet {
+    /// The coil level of counter 1 and 2.
+    coil: [bool; 2],
+    /// Off-to-on pulses seen by each counter since power-on (wrapping).
+    counts: [u32; 2],
+    /// The lockout level of chute 1 and 2 (true blocks the chute).
+    lockout: [bool; 2],
+}
+
+top_state::pod_struct!(Cabinet {
+    1 => coil: [bool; 2], 2 => counts: [u32; 2], 3 => lockout: [bool; 2],
+});
+
+impl Cabinet {
+    /// Power-on: coils off, counts zero, both lockouts engaged where fitted.
+    #[must_use]
+    pub const fn power_on(fit: Fit) -> Self {
+        Self {
+            coil: [false; 2],
+            counts: [0; 2],
+            lockout: [fit.lockouts; 2],
+        }
+    }
+
+    /// A board reset engages both lockouts (MAME, quirk 6). The coils and the
+    /// counts are untouched. [U-2451]
+    pub fn reset(&mut self, fit: Fit) {
+        self.lockout = [fit.lockouts; 2];
+    }
+
+    /// Apply a byte write to the output window. Returns the decoded write when
+    /// the address is a coin output, whether or not the board fits it.
+    pub fn write(&mut self, fit: Fit, address: u32) -> Option<CoinOutput> {
+        let out = decode_coin_output(address)?;
+        let chute = usize::from(out.chute);
+        if out.lockout {
+            if fit.lockouts {
+                self.lockout[chute] = out.level;
+            }
+        } else {
+            if out.level && !self.coil[chute] {
+                self.counts[chute] = self.counts[chute].wrapping_add(1);
+            }
+            self.coil[chute] = out.level;
+        }
+        Some(out)
+    }
+
+    /// The coil level of counter `index` (0 or 1). Panics for any other index.
+    #[must_use]
+    pub const fn coil(&self, index: usize) -> bool {
+        self.coil[index]
+    }
+
+    /// Mechanical counter `index` (0 or 1): off-to-on pulses since power-on. Panics
+    /// for any other index.
+    #[must_use]
+    pub const fn count(&self, index: usize) -> u32 {
+        self.counts[index]
+    }
+
+    /// Whether chute `index` (0 or 1) is locked out. Panics for any other index.
+    #[must_use]
+    pub const fn locked_out(&self, index: usize) -> bool {
+        self.lockout[index]
+    }
+
+    /// Whether the state can exist on a board with this fit.
+    #[must_use]
+    pub const fn valid(&self, fit: Fit) -> bool {
+        fit.lockouts || (!self.lockout[0] && !self.lockout[1])
+    }
+}
+
+/// The coin and service byte a 68000 read of `320001` shows, from the host
+/// levels: coin 3 and 4 read 1 on a board that does not wire them (quirk 4).
+/// Bits 6 and 7 belong to the calendar and bit 5 to the slot sense.
+#[must_use]
+pub const fn coin_status(fit: Fit, byte: u8) -> u8 {
+    if fit.extra_coins {
+        byte
+    } else {
+        byte | COIN_3 | COIN_4
+    }
+}
+
+/// The DIP byte after a live change: the boot-class bits keep their boot
+/// value, the live bits follow `requested` (quirk 2).
+#[must_use]
+pub const fn live_dips(boot: u8, requested: u8) -> u8 {
+    (boot & !DIP_LIVE_MASK) | (requested & DIP_LIVE_MASK)
+}
+
+/// Whether a DIP byte differs from the boot byte only in live bits.
+#[must_use]
+pub const fn dips_follow_boot(boot: u8, dips: u8) -> bool {
+    (boot ^ dips) & !DIP_LIVE_MASK == 0
+}
+
+/// Index into the 64 KiB backup RAM of a 68000 byte address (the range
+/// mirrors every 64 KiB, quirk 7).
+#[must_use]
+pub const fn backup_index(address: u32) -> usize {
+    address as usize & (super::board::BACKUP_RAM_BYTES - 1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -744,5 +929,79 @@ mod tests {
     fn live_dip_class() {
         assert_eq!(DIP_LIVE_MASK.count_ones(), 2);
         assert_eq!(DIP_LIVE_MASK & DIP_SETTING_MODE, 0);
+    }
+
+    #[test]
+    fn the_address_chooses_the_coin_output_and_the_data_is_ignored() {
+        let off = decode_coin_output(COIN_COUNTER_1_OFF).unwrap();
+        assert_eq!((off.chute, off.lockout, off.level), (0, false, false));
+        let on = decode_coin_output(COIN_COUNTER_2_OFF | COIN_OUTPUT_ON_BIT).unwrap();
+        assert_eq!((on.chute, on.lockout, on.level), (1, false, true));
+        let lock = decode_coin_output(COIN_LOCKOUT_1_OFF | COIN_OUTPUT_ON_BIT).unwrap();
+        assert_eq!((lock.chute, lock.lockout, lock.level), (0, true, true));
+        let free = decode_coin_output(COIN_LOCKOUT_2_OFF).unwrap();
+        assert_eq!((free.chute, free.lockout, free.level), (1, true, false));
+        for other in [
+            0x38_0001, 0x38_0051, 0x38_0062, 0x38_00e0, 0x38_0161, 0x30_0061,
+        ] {
+            assert_eq!(decode_coin_output(other), None, "{other:#x}");
+        }
+    }
+
+    #[test]
+    fn counters_advance_once_per_off_to_on_pulse() {
+        let fit = Fit::MVS_EDGE;
+        let mut cabinet = Cabinet::power_on(fit);
+        for write in [0x38_00e1, 0x38_00e1, 0x38_0061, 0x38_00e1, 0x38_00e3] {
+            cabinet.write(fit, write);
+        }
+        assert_eq!((cabinet.count(0), cabinet.count(1)), (2, 1));
+        assert!(cabinet.coil(0) && cabinet.coil(1));
+    }
+
+    #[test]
+    fn lockouts_engage_at_power_on_and_reset_and_follow_the_writes() {
+        let fit = Fit::MVS_EDGE;
+        let mut cabinet = Cabinet::power_on(fit);
+        assert!(cabinet.locked_out(0) && cabinet.locked_out(1));
+        cabinet.write(fit, COIN_LOCKOUT_1_OFF);
+        cabinet.write(fit, COIN_LOCKOUT_2_OFF);
+        assert!(!cabinet.locked_out(0) && !cabinet.locked_out(1));
+        cabinet.write(fit, COIN_LOCKOUT_2_OFF | COIN_OUTPUT_ON_BIT);
+        assert!(cabinet.locked_out(1));
+        cabinet.write(fit, COIN_COUNTER_1_OFF | COIN_OUTPUT_ON_BIT);
+        cabinet.reset(fit);
+        assert!(cabinet.locked_out(0) && cabinet.locked_out(1));
+        assert_eq!(cabinet.count(0), 1, "a reset keeps the counts");
+    }
+
+    #[test]
+    fn a_board_without_lockouts_ignores_them_and_without_coins_3_and_4_reads_them_open() {
+        let fit = Fit::JAMMA_NO_LOCKOUT;
+        let mut cabinet = Cabinet::power_on(fit);
+        assert!(!cabinet.locked_out(0));
+        cabinet.write(fit, COIN_LOCKOUT_1_OFF | COIN_OUTPUT_ON_BIT);
+        assert!(!cabinet.locked_out(0));
+        assert!(cabinet.valid(fit) && !Cabinet::power_on(Fit::MVS_EDGE).valid(fit));
+        assert_eq!(coin_status(fit, 0b1110_0110), 0b1111_1110);
+        assert_eq!(coin_status(Fit::MVS_EDGE, 0b1110_0110), 0b1110_0110);
+    }
+
+    #[test]
+    fn live_dips_change_freeze_and_free_play_only() {
+        let boot = 0b0011_1111;
+        assert_eq!(live_dips(boot, 0xff), 0xff);
+        assert_eq!(live_dips(boot, 0x00), 0x3f);
+        assert_eq!(live_dips(boot, 0b0101_0101), 0b0111_1111);
+        assert!(dips_follow_boot(boot, 0b1111_1111));
+        assert!(!dips_follow_boot(boot, 0b0011_1110));
+    }
+
+    #[test]
+    fn the_backup_ram_mirrors_every_64_kib() {
+        assert_eq!(backup_index(0xd0_0000), 0);
+        assert_eq!(backup_index(0xd0_ffff), 0xffff);
+        assert_eq!(backup_index(0xd1_0003), 3);
+        assert_eq!(backup_index(0xdf_ffff), 0xffff);
     }
 }

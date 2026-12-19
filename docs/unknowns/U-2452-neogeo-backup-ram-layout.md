@@ -26,3 +26,5 @@ Boot each catalogued MVS BIOS on a zeroed image under the oracle, dump the RAM a
 ## Current implementation choice
 
 The core never interprets the RAM. The layout is informational for tooling. A stored image records the BIOS that last ran on it; a BIOS change offers a fresh image or the old one and never edits bytes.
+
+Implemented (I-NG-MVS1, #881): the RAM is the durable block `NCMV` key 1; the initial image is a boot input whose SHA-256 is sealed (`CabinetSeal`); writes follow latch Q6 and act on the addressed lanes; the range mirrors every 64 KiB. The current image is mutable state, never identity.

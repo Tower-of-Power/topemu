@@ -8,7 +8,7 @@ use std::{convert::Infallible, fmt::Debug, num::NonZeroU64};
 
 use top_core::{
     Apply, Board, CD_BIOS_LEN, CdBios, CdBiosStatus, CdModel, CdRegion, CdToc, Composition, Event,
-    Flow, Inspect, Md, MdCd, MdOptions, Mode1Config, Mode2Config, Observer, ProbeEvent,
+    Flow, Inspect, Md, MdCd, MdOptions, Mode1Config, Mode2Config, Observer, Play, ProbeEvent,
     Reservation, Rewind, RunOutcome, S32x, S32xFirmware, System, TableKind, Time, WordRamProfile,
     cartridge::{Format, Image},
 };
@@ -511,6 +511,13 @@ fn ngcd_state_identity_per_profile() {
 }
 
 fn neogeo_fixture(board: top_core::neogeo::Board) -> System<top_core::neogeo::NeoGeo> {
+    let (firmware, cartridge) = neogeo_parts(board);
+    System::neogeo_boot(board, firmware, Some(cartridge), INSTANCE).unwrap()
+}
+
+fn neogeo_parts(
+    board: top_core::neogeo::Board,
+) -> (top_core::neogeo::Firmware, top_core::neogeo::Cartridge) {
     use top_core::neogeo::{Cartridge, Firmware};
     let mut bios = vec![0; 0x2_0000];
     bios[..8].copy_from_slice(&[0x00, 0x10, 0xf3, 0x00, 0x00, 0xc0, 0x01, 0x00]);
@@ -536,7 +543,7 @@ fn neogeo_fixture(board: top_core::neogeo::Board) -> System<top_core::neogeo::Ne
         m1: vec![0x76; 0x1_0000].into_boxed_slice(),
         ..Cartridge::default()
     };
-    System::neogeo_boot(board, firmware, Some(cartridge), INSTANCE).unwrap()
+    (firmware, cartridge)
 }
 
 /// I-NG-CORE1 identity of the cartridge family (ADR-0021). The chunk layouts
@@ -589,6 +596,17 @@ fn neogeo_cartridge_chunk_and_run_identity() {
         ),
         (*b"NCMR", 1, 0x1198_5fe9_6a57_18da)
     );
+    // I-NG-MVS1: the cabinet outputs (NGMV), the calendar chip (NGRT) and its
+    // calendar field group. Append only, like the rows of schema.lock.
+    assert_eq!(
+        layout::<top_core::neogeo::Calendar>(),
+        0x68f3_05f0_8a0f_61af
+    );
+    assert_eq!(layout::<top_core::neogeo::Cabinet>(), 0x548b_3425_30f5_37e0);
+    assert_eq!(
+        layout::<top_core::neogeo::Upd4990a>(),
+        0xf185_1834_50f8_b4fd
+    );
     // I-NG-OPNB2: the cartridge chip is OPNB v2 (it adds the ADPCM-B voice) and
     // the Neo Geo CD chunk is still v1 with its old layout digest.
     assert_eq!(
@@ -610,7 +628,7 @@ fn neogeo_cartridge_chunk_and_run_identity() {
     for board in [Board::Mvs, Board::Aes] {
         let runs = KINDS.map(|kind| {
             let mut system = neogeo_fixture(board);
-            assert_eq!(system.behaviour_epoch(), 1);
+            assert_eq!(system.behaviour_epoch(), 2);
             let mut trace = Inspect::trace(Trace::default(), kind);
             let at = Time {
                 domain: board.domain(),
@@ -639,5 +657,112 @@ fn neogeo_cartridge_chunk_and_run_identity() {
         neogeo_fixture(Board::Aes).neogeo_state_identity(),
     );
     assert_ne!(mvs.0, aes.0);
-    assert_eq!((mvs.1, aes.1), (1, 1));
+    assert_eq!((mvs.1, aes.1), (2, 2));
+}
+
+/// I-NG-MVS1 continuity: a cabinet with non-default boot inputs (boot DIPs, a
+/// sealed RTC seed, an initial backup image) is one identity; its File of a
+/// fixture run restores to a machine that runs on to the same File, and the
+/// same run is equal across Fast, Exact and Audit.
+#[test]
+fn neogeo_cabinet_boot_inputs_are_continuous_across_a_file() {
+    use top_core::neogeo::{Board, Cabinet, CabinetBoot, Calendar, Fit, RtcPolicy, Upd4990a};
+
+    let seed = Upd4990a::start(
+        Calendar {
+            year: 99,
+            month: 12,
+            weekday: 5,
+            day: 31,
+            hour: 23,
+            minute: 59,
+            second: 50,
+        },
+        12_345,
+    );
+    let boot = || CabinetBoot {
+        fit: Fit::JAMMA,
+        dips: 0xbf,
+        rtc_policy: RtcPolicy::Virgin,
+        rtc: seed,
+        backup: Some(vec![0x5a; 0x1_0000].into_boxed_slice()),
+    };
+    let build = |boot: &CabinetBoot| {
+        let (firmware, cartridge) = neogeo_parts(Board::Mvs);
+        System::neogeo_boot_cabinet(Board::Mvs, firmware, Some(cartridge), boot, INSTANCE).unwrap()
+    };
+    let board = Board::Mvs;
+    let end = Time {
+        domain: board.domain(),
+        edge: 40 * 1_536_000_000 / 10,
+    };
+    let runs = KINDS.map(|kind| {
+        let mut system = build(&boot());
+        let mut trace = Inspect::trace(Trace::default(), kind);
+        assert_eq!(
+            system.run_until(&mut trace, end, &mut system.slot()),
+            RunOutcome::Reached(end)
+        );
+        // The chip kept counting from its seed; the cabinet is inert.
+        assert_eq!(system.neogeo_backup().unwrap()[0], 0x5a);
+        assert_eq!(
+            system.neogeo_cabinet().unwrap(),
+            Cabinet::power_on(Fit::JAMMA)
+        );
+        let mut scratch = system.state_scratch();
+        let (size, _) = system.neogeo_file_requirements(&mut scratch).unwrap();
+        let mut file = vec![0; size];
+        let len = system.save_neogeo_file(&mut file, &mut scratch).unwrap();
+        (trace.obs.digest, xxh64(0, &file[..len]))
+    });
+    assert_eq!(runs[0], runs[1]);
+    assert_eq!(runs[1], runs[2]);
+
+    // A File restores into the same cabinet and into no other.
+    let mut system = build(&boot());
+    let mut scratch = system.state_scratch();
+    assert_eq!(
+        system.run_until(&mut Play, end, &mut system.slot()),
+        RunOutcome::Reached(end)
+    );
+    let (size, _) = system.neogeo_file_requirements(&mut scratch).unwrap();
+    let mut file = vec![0; size];
+    let len = system.save_neogeo_file(&mut file, &mut scratch).unwrap();
+    let mut same = build(&boot());
+    same.load_neogeo_file(
+        &file[..len],
+        &mut scratch,
+        &mut top_state::file::Directory::new(64),
+    )
+    .unwrap();
+    assert_eq!(same.neogeo_rtc(), system.neogeo_rtc());
+    let other_dips = CabinetBoot {
+        dips: 0xbe,
+        ..boot()
+    };
+    let mut other = build(&other_dips);
+    assert!(
+        other
+            .load_neogeo_file(
+                &file[..len],
+                &mut scratch,
+                &mut top_state::file::Directory::new(64),
+            )
+            .is_err(),
+        "a boot-class DIP is part of identity"
+    );
+    assert_ne!(
+        build(&boot()).neogeo_state_identity().0,
+        build(&other_dips).neogeo_state_identity().0
+    );
+    // The seed and the initial backup are boot inputs, not identity.
+    let reseeded = CabinetBoot {
+        rtc: Upd4990a::start(Calendar::MIN, 7),
+        backup: None,
+        ..boot()
+    };
+    assert_eq!(
+        build(&boot()).neogeo_state_identity().0,
+        build(&reseeded).neogeo_state_identity().0
+    );
 }

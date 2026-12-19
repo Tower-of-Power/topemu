@@ -176,3 +176,10 @@
 
 # Neo Geo cartridge YM2610: chunk OPNB v2 adds the ADPCM-B voice; Neo Geo CD keeps v1 (ADR-0021 OPNB2)
 4f504e42 2 7053376a256d84cb
+
+# NGCT v2 (ADR-0021 MVS1): the host input source gained Dips; v1 above is the CORE1 layout
+4e474354 2 1dc3a35215d42242
+
+# Neo Geo MVS cabinet outputs (NGMV) and uPD4990A calendar chip (NGRT) (ADR-0021 MVS1)
+4e474d56 1 aa7a109c15beebe3
+4e475254 1 01e5fc1e3305bc5f
