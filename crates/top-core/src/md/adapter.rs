@@ -6,7 +6,7 @@ use super::{
     MAIN, MdExt,
     chips::{Chips, DMA},
     decode::{Route, Target},
-    scheduler::{DeviceEdges, DeviceView, Devices, LocalDecode},
+    scheduler::{DeviceEdges, DeviceView, Devices, ExpansionRoute, LocalDecode},
 };
 use crate::x32::{
     cooperative::MainService,
@@ -1154,6 +1154,7 @@ mod tests {
     use super::*;
     use crate::Resource;
     use crate::mcd::Boot;
+    use crate::md::decode::{MASTERS, RouteExt};
     use crate::md::{Board, MdMachine, MdOptions};
     use alloc::{boxed::Box, vec};
     use top_bus::Size;
@@ -1184,7 +1185,7 @@ mod tests {
             internal_boot: false,
             unlocked: true,
         };
-        let route = host.route(&req);
+        let route = host.route(&req, MASTERS);
         assert_eq!(route.address, address);
         assert_eq!(route.uses(Resource::Sound), sound);
         (req, route)

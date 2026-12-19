@@ -7,7 +7,7 @@
 //! `firmware/md-tmss/` (`boot.s`) implements the ROM sequence below; this
 //! module (`Board`, `BoardState`) implements the overlay, signature and
 //! boot-select latches, the firmware image store and the locked-access rule,
-//! and `crates/top-core/src/md/decode.rs` decodes the addresses. The
+//! and `crates/top-md/src/decode.rs` decodes the addresses. The
 //! differential acceptance test is in `crates/top-core/tests/support/tmss.rs`.
 //!
 //! # Used in
@@ -1443,9 +1443,11 @@ use top_time::Time;
 
 use crate::{Exec, Execution, Storage, exec::SubmitError};
 
+use top_md::decode::Target;
+
 use super::{
     BUSREQ, MAIN, MAIN_CLOCK, RESETS, Resource, SOUND, TIMEBASE,
-    decode::{Map, Route, Target, bus_word, byte_value, lower, upper},
+    decode::{MASTERS, Map, Route, RouteExt, bus_word, byte_value, lower, upper},
     effects::Object,
     scheduler::{Arbiter, GrantClass, Mode, align},
 };
@@ -2204,7 +2206,7 @@ impl<const N: usize> BoardState<N> {
             // pending per-ASIC signature qualification and re-lock traces.
             unlocked: self.vdp_unlocked(),
         }
-        .route(req)
+        .route(req, MASTERS)
     }
 
     pub fn host_reset(&mut self, change: HostChange) {

@@ -620,6 +620,7 @@ fn local_route<const SLOT: usize>(
 #[cfg(test)]
 #[test]
 fn boot_first_local_rom_routes_agree_with_expansion_selects() {
+    use crate::md::scheduler::ExpansionRoute;
     use crate::{
         mcd::Boot,
         x32::{

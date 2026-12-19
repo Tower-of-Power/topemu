@@ -18,7 +18,7 @@ use super::{
     BUSREQ, MAIN, MdExt, MdIsland, RESETS, Resource, ResourceTable, SOUND, TIMEBASE,
     board::{BoardState, HostInput, PinChange, resources},
     chips::DMA,
-    decode::{Route, Target, byte_value},
+    decode::{Route, RouteExt, Target, byte_value},
     effects::{self, Access as AccessRule, Input, Object},
     rank,
 };
@@ -1858,10 +1858,23 @@ impl LocalDecode {
     }
 }
 
-impl Route {
+pub(super) trait ExpansionRoute: Sized {
     /// The VDP source is connected to Main, including at a base decode
     /// that would have used the sound bridge for an ordinary CPU access.
-    pub(super) fn expansion_bus(mut self, req: &CycleReq) -> Self {
+    fn expansion_bus(self, req: &CycleReq) -> Self;
+
+    fn expansion_address(self, req: &CycleReq) -> Option<u32>;
+
+    fn expansion_select(
+        self,
+        req: &CycleReq,
+        cd: Option<crate::mcd::Boot>,
+        adapter: Option<(&crate::x32::map::Map, crate::x32::map::CartridgeSlot)>,
+    ) -> crate::x32::decode::MdSelect;
+}
+
+impl ExpansionRoute for Route {
+    fn expansion_bus(mut self, req: &CycleReq) -> Self {
         if req.master == DMA {
             self.buses = Resource::Main.bit();
         }
@@ -1869,13 +1882,13 @@ impl Route {
     }
 
     #[inline]
-    pub(super) fn expansion_address(self, req: &CycleReq) -> Option<u32> {
+    fn expansion_address(self, req: &CycleReq) -> Option<u32> {
         (self.uses(Resource::Main) && !matches!(req.kind, CycleKind::Pin | CycleKind::Iack))
             .then_some(self.address)
     }
 
     #[inline]
-    pub(super) fn expansion_select(
+    fn expansion_select(
         self,
         req: &CycleReq,
         cd: Option<crate::mcd::Boot>,
