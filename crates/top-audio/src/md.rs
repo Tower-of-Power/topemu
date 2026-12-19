@@ -25,7 +25,7 @@ pub const POWER_ON_PROJECTION: MdProjection = MdProjection::Reference;
 /// One reference tick is a third of an MCLK period (ADR-0002 §2).
 #[must_use]
 pub const fn ticks_per_second(pal: bool) -> u64 {
-    3 * if pal { 53_203_424 } else { 53_693_175 }
+    top_time::md_ticks_per_second(pal)
 }
 
 /// Optional profiling boundaries for a host driving the feed.

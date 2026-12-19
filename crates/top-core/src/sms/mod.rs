@@ -7,7 +7,7 @@
 //!
 //! # Overview
 //!
-//! Detail by submodule: CPU windows, memory-control bits and the per-model port decode in `crates/top-core/src/sms/bus.rs`; pad/control pins, GG $00–$06 and EXT/serial ports and the peripheral interface in `crates/top-core/src/sms/io.rs`; BIOS catalogue and user-BIOS paging in `crates/top-core/src/sms/bios.rs`; PSG/FM sound integration in `crates/top-core/src/sms/audio.rs`; linked GG cable/UART revision 1 in `crates/top-core/src/sms/link.rs`; cartridge identification, the Sega header and mapper boards in `crates/top-cart/src/sms/mod.rs`, `crates/top-cart/src/sms/header.rs` and `crates/top-cart/src/sms/mapper.rs`. The SG-1000/SC-3000 profiles are documented in the SG/SC section at the end of this header. Numbered citations refer to the references at the end of this header.
+//! Detail by submodule: CPU windows, memory-control bits and the per-model port decode in `crates/top-core/src/sms/bus.rs`; pad/control pins, GG $00–$06 and EXT/serial ports and the peripheral interface in `crates/top-core/src/sms/io.rs`; BIOS catalogue and user-BIOS paging in `crates/top-core/src/sms/bios.rs`; PSG/FM sound integration in `crates/top-core/src/sms/audio.rs`; linked GG cable/UART revision 1 in `crates/top-sms/src/link.rs`; cartridge identification, the Sega header and mapper boards in `crates/top-cart/src/sms/mod.rs`, `crates/top-cart/src/sms/header.rs` and `crates/top-cart/src/sms/mapper.rs`. The SG-1000/SC-3000 profiles are documented in the SG/SC section at the end of this header. Numbered citations refer to the references at the end of this header.
 //!
 //! # Register / port map
 //!
@@ -205,12 +205,13 @@ pub use file::{GgPairFileTools, SmsFileTools};
 pub use top_vdp::sms::Revision as SmsVdpRevision;
 mod bios;
 pub(crate) mod io;
-mod link;
 mod pair;
-pub use link::{GG_LINK_DELAY_MD_TICKS, GG_LINK_MODEL_REVISION, GgLinkOptions, GgRxErrorClear};
 pub use pair::{
     GgPair, GgPairBoard, GgPairMachine, GgPairManifest, GgPairSeatIdentity, GgPairSessionIdentity,
     GgSeat,
+};
+pub use top_sms::link::{
+    GG_LINK_DELAY_MD_TICKS, GG_LINK_MODEL_REVISION, GgLinkOptions, GgRxErrorClear,
 };
 #[cfg(test)]
 mod sg_tests;
@@ -258,7 +259,7 @@ pub use top_vdp::sms::{DOT_TICKS, DOTS_PER_LINE, LINES_PER_FIELD, SOURCE_WIDTH, 
 pub const DOT_PERIOD: u16 = DOT_TICKS as u16;
 pub const LINE_TICKS: u16 = DOTS_PER_LINE * DOT_PERIOD;
 pub const FIELD_TICKS: u64 = LINE_TICKS as u64 * LINES_PER_FIELD as u64;
-pub const TICK_RATE: u64 = crate::md::ticks_per_second(false);
+pub use top_sms::TICK_RATE;
 
 const WRAM_SIZE: usize = 0x2000;
 const WRAM_ID: MemId = MemId {

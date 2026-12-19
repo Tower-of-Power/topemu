@@ -11,6 +11,14 @@ pub const M68000_TICKS: u32 = 21;
 pub const SH2_TICKS: u32 = 7;
 pub const Z80_TICKS: u32 = 45;
 
+/// Nominal MD reference ticks per second (ADR-0002 §2): `MCLK_TICKS` (3)
+/// ticks per NTSC (53,693,175 Hz) or PAL (53,203,424 Hz) master clock.
+#[must_use]
+pub const fn md_ticks_per_second(pal: bool) -> u64 {
+    const _: () = assert!(MCLK_TICKS == 3);
+    3 * if pal { 53_203_424 } else { 53_693_175 }
+}
+
 /// Board-local Md grid for PAL SC-3000 (ADR-0015, A-SG).
 pub struct PalScClock;
 
@@ -1175,5 +1183,11 @@ mod ngcd_tests {
         );
         assert!(!DomainTimebase::new(Epoch::NTSC_CD).is_live(Time::ng_mvs(0)));
         assert!(!DomainTimebase::new(Epoch::NTSC_CD).is_live(Time::ng_aes(0)));
+    }
+
+    #[test]
+    fn md_ticks_per_second_matches_ntsc_and_pal_master_clocks() {
+        assert_eq!(md_ticks_per_second(false), 3 * 53_693_175);
+        assert_eq!(md_ticks_per_second(true), 3 * 53_203_424);
     }
 }
