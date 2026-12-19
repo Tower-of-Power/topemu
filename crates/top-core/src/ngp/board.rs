@@ -9,6 +9,7 @@ use top_bus::{
 };
 use top_cart::ngp::{Flash, Profile};
 use top_k2ge::{Kge, Write};
+use top_ngp::link::{PeerIn, UartEndpoint};
 use top_state::{MemBlock, MemClass, MemId, Pod};
 use top_time::Time;
 use top_tlcs900::{Bus, Cpu, Data, Descriptor, Grant, Kind, Offer, Request, period};
@@ -27,22 +28,51 @@ pub(super) struct Memory {
 
 impl Memory {
     pub fn new(profile: &Profile, cart: &[u8]) -> Self {
+        Self::new_with_paths(profile, cart, PATH, FLASH_PATH)
+    }
+
+    pub fn new_with_paths(
+        profile: &Profile,
+        cart: &[u8],
+        board_path: [u8; 4],
+        flash_path: [u8; 4],
+    ) -> Self {
         let images = top_cart::ngp::normalize(profile, cart);
         Self {
             flash: [0, 1].map(|select| {
                 let key = u8::try_from(select).ok()? + 1;
                 let id = MemId {
-                    path: FLASH_PATH,
+                    path: flash_path,
                     key,
                 };
                 Some(MemBlock::media_backed(id, images[select].clone()?))
             }),
-            work: MemBlock::new(MemId { path: PATH, key: 1 }, MemClass::Durable, 0x3000),
-            shared: MemBlock::new(MemId { path: PATH, key: 2 }, MemClass::Durable, 0x1000),
+            work: MemBlock::new(
+                MemId {
+                    path: board_path,
+                    key: 1,
+                },
+                MemClass::Durable,
+                0x3000,
+            ),
+            shared: MemBlock::new(
+                MemId {
+                    path: board_path,
+                    key: 2,
+                },
+                MemClass::Durable,
+                0x1000,
+            ),
             // The raw KxGE aperture. `top-k2ge` classifies every access.
             video: {
-                let mut video =
-                    MemBlock::new(MemId { path: PATH, key: 3 }, MemClass::Volatile, 0x4000);
+                let mut video = MemBlock::new(
+                    MemId {
+                        path: board_path,
+                        key: 3,
+                    },
+                    MemClass::Volatile,
+                    0x4000,
+                );
                 for (offset, value) in top_k2ge::register_defaults() {
                     assert!(video.write(offset, &[value]));
                 }
@@ -274,12 +304,34 @@ impl Board {
         a: u32,
         at: u64,
     ) -> u8 {
+        self.read_with_link(c, m, mcu, rtc, flash, a, at, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn read_with_link(
+        &self,
+        c: &Config,
+        m: &Memory,
+        mcu: &Mcu,
+        rtc: &Rtc,
+        flash: &Flash,
+        a: u32,
+        at: u64,
+        link: Option<(&UartEndpoint, PeerIn)>,
+    ) -> u8 {
         match a {
             0x3c..=0x3f | 0x5c..=0x5f => self.selects.base_mask[Selects::index(a.to_le_bytes()[0])],
+            0x50..=0x53 => match link {
+                Some((ep, _)) => ep.read(a.to_le_bytes()[0]),
+                None => mcu.read(a.to_le_bytes()[0]),
+            },
             0..=0x80 => mcu.read(a.to_le_bytes()[0]),
             0x90..=0x97 => rtc.read(a.to_le_bytes()[0]),
             0xb0 => self.pad,
-            0xb1 => 6 | u8::from(!self.power),
+            0xb1 => {
+                let sense = link.map_or(true, |(_, pins)| pins.sense);
+                2 | (u8::from(sense) << 2) | u8::from(!self.power)
+            }
             0xb2..=0xb7 => self.io[a as usize - 0xb2],
             0xbc => self.mailbox,
             0x81..=0xff => 0,
@@ -310,13 +362,28 @@ impl Board {
         flash: &Flash,
         at: u64,
     ) -> Data {
+        self.sample_main_with_link(c, m, mcu, rtc, flash, at, None)
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn sample_main_with_link(
+        &self,
+        c: &Config,
+        m: &Memory,
+        mcu: &Mcu,
+        rtc: &Rtc,
+        flash: &Flash,
+        at: u64,
+        link: Option<(&UartEndpoint, PeerIn)>,
+    ) -> Data {
         let mut data = Data::default();
         if let Some(Beat { req, .. }) = self.beat.filter(|b| b.end == at && !b.req.write) {
             // The flash sees the bytes of a wide read as successive strobes.
             let mut strobes = *flash;
             for i in 0..req.bytes {
                 let a = (req.address + u32::from(i)) & 0xff_ffff;
-                data.value |= u16::from(self.read(c, m, mcu, rtc, &strobes, a, at)) << (8 * i);
+                data.value |=
+                    u16::from(self.read_with_link(c, m, mcu, rtc, &strobes, a, at, link))
+                        << (8 * i);
                 if let Some(select) = self.flash_select(c, a) {
                     strobes.commit_read(&c.profile, select);
                 }
@@ -324,6 +391,12 @@ impl Board {
         }
         data
     }
+}
+
+/// Attached `SIO0` wire endpoint and delivered peer pins for one tick.
+pub(super) struct LinkPort<'a> {
+    pub endpoint: &'a mut UartEndpoint,
+    pub delivered: PeerIn,
 }
 
 pub(super) struct MainPort<'a, 'e, X: Exec> {
@@ -341,6 +414,7 @@ pub(super) struct MainPort<'a, 'e, X: Exec> {
     pub data: Data,
     pub sound: &'a mut Z80,
     pub audio: &'a mut Audio,
+    pub link: Option<LinkPort<'a>>,
 }
 
 impl<X: Exec> MainPort<'_, '_, X> {
@@ -348,6 +422,14 @@ impl<X: Exec> MainPort<'_, '_, X> {
         let b = &mut *self.board;
         match a {
             0x3c..=0x3f | 0x5c..=0x5f | 0x68..=0x6c => b.selects.write(a.to_le_bytes()[0], v),
+            0x50..=0x53 => {
+                if let Some(port) = &mut self.link {
+                    port.endpoint
+                        .write(a.to_le_bytes()[0], v, port.delivered.cts);
+                } else {
+                    self.mcu.write(a.to_le_bytes()[0], v);
+                }
+            }
             0..=0x80 => self.mcu.write(a.to_le_bytes()[0], v),
             0x90..=0x9b => {
                 self.rtc.write(a.to_le_bytes()[0], v);
@@ -429,7 +511,17 @@ impl<X: Exec> MainPort<'_, '_, X> {
             if r.write {
                 self.write(addr, r.value.to_le_bytes()[usize::from(i)], end);
             } else if let Ok(reg) = u8::try_from(addr) {
-                self.mcu.commit_read(reg);
+                if (0x50..=0x53).contains(&reg) {
+                    if let Some(port) = &mut self.link {
+                        if port.endpoint.commit_read(reg) {
+                            self.mcu.clear(Source::Rx0);
+                        }
+                    } else {
+                        self.mcu.commit_read(reg);
+                    }
+                } else {
+                    self.mcu.commit_read(reg);
+                }
             } else if cart_window(addr) {
                 self.cart_read(addr);
             }

@@ -107,225 +107,269 @@ impl Stateful for Machine {
         self.memory.flash.iter_mut().flatten().for_each(f);
     }
     fn describe_instances<W: Put>(w: &mut W) {
-        w.put(&PATH);
-        w.put(&Self::CHUNK);
-        Self::VERSION.put(w);
-        Board::describe(w);
-        describe_instance::<Mcu, W>(*b"NPMC", w);
-        describe_instance::<Rtc, W>(*b"NPRT", w);
-        describe_instance::<Cpu, W>(*b"NPTL", w);
-        describe_instance::<Z80, W>(*b"NPZ8", w);
-        describe_instance::<T6w28, W>(T6w28::PATH, w);
-        describe_instance::<NgpMixer, W>(NgpMixer::PATH, w);
-        describe_instance::<Flash, W>(FLASH_PATH, w);
-        describe_instance::<Off, W>(OFF_PATH, w);
+        describe_seat_instances(b'N', w);
     }
     fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &Scalars, mut f: F) {
-        f(PATH, Self::CHUNK, scalar_hash(PATH, Self::CHUNK, &s.board));
-        f(
-            *b"NPMC",
-            Mcu::CHUNK,
-            scalar_hash(*b"NPMC", Mcu::CHUNK, &s.mcu),
-        );
-        f(
-            *b"NPRT",
-            Rtc::CHUNK,
-            scalar_hash(*b"NPRT", Rtc::CHUNK, &s.rtc),
-        );
-        f(
-            *b"NPTL",
-            Cpu::CHUNK,
-            scalar_hash(*b"NPTL", Cpu::CHUNK, &s.cpu),
-        );
-        f(
-            *b"NPZ8",
-            Z80::CHUNK,
-            scalar_hash(*b"NPZ8", Z80::CHUNK, &s.sound),
-        );
-        f(
-            T6w28::PATH,
-            T6w28::CHUNK,
-            scalar_hash(T6w28::PATH, T6w28::CHUNK, &s.psg),
-        );
-        f(
-            NgpMixer::PATH,
-            NgpMixer::CHUNK,
-            scalar_hash(NgpMixer::PATH, NgpMixer::CHUNK, &s.mixer),
-        );
-        f(
-            FLASH_PATH,
-            Flash::CHUNK,
-            scalar_hash(FLASH_PATH, Flash::CHUNK, &s.flash),
-        );
-        f(
-            OFF_PATH,
-            Off::CHUNK,
-            scalar_hash(OFF_PATH, Off::CHUNK, &s.off),
-        );
+        seat_scalar_instances(s, b'N', &mut f);
     }
     fn validate(s: &Scalars, c: &Config) -> Result<(), StateError> {
-        Rtc::validate(&s.rtc, &())?;
-        Off::validate(&s.off, &())?;
-        Cpu::validate(&s.cpu, &())?;
-        let mut cpu = Cpu::default();
-        cpu.load_scalars(&s.cpu);
-        s.mcu.validate_cpu(&cpu)?;
-        Z80::validate(&s.sound, &sound::CONFIG)?;
-        T6w28::validate(&s.psg, &())?;
-        NgpMixer::validate(&s.mixer, &())?;
-        s.flash.check(&c.profile, None)?;
-        let b = &s.board;
-        let tx = &b.sound;
-        Z80::validate_transaction(&s.sound, tx, 0)?;
-        if b.pad > 127
-            // Power is active low on the NMI pin, and the alarm line is INT0.
-            || s.mcu.level(Source::Nmi) == b.power
-            || s.mcu.level(Source::Int0) != s.rtc.line()
-            || b.io[0] > 1
-            || b.io[1] & !4 != 0
-            || b.events.iter().flatten().any(|e| !e.valid())
-            || b.events
-                .windows(2)
-                .any(|p| p[1].is_some_and(|e| p[0].is_none_or(|a| a.at > e.at)))
-            || !tx.is_valid()
-            || tx.phase() == RecordPhase::Effected
-            || (tx.phase() == RecordPhase::Posted) != (b.retry != 0)
-            || tx.phase() == RecordPhase::Posted && !sound::shared(tx.req())
-            || !b.enabled && tx.phase() != RecordPhase::Idle && !tx.is_abandoned()
-            || tx.phase() != RecordPhase::Idle
-                && (tx.req().master != 1 || !Grid.is_live(tx.req().request))
-            || tx.phase() == RecordPhase::Granted
-                && (sound::timing(tx.req(), tx.timing().grant) != (tx.timing(), tx.charged())
-                    || sound::shared(tx.req()) && tx.timing().end != Some(b.shared_until))
-            || b.beat.is_some_and(|beat| {
-                !matches!(beat.req.bytes, 1 | 2)
-                    || beat.req.gear > 7
-                    || beat.req.address > 0xff_ffff
-                    || beat.req.states != 2 + u16::from(beat.req.descriptor.waits)
-                    || top_tlcs900::beat(beat.req.address, beat.req.bytes, beat.req.descriptor.wide)
-                        != (beat.req.bytes, beat.req.lanes)
-                    || beat.mode_write
-                        && (c.model != super::Model::Ngpc
-                            || !beat.req.write
-                            || beat.req.address != 0x87e2)
-                    || !beat.req.valid_end(beat.end)
-                    || b.grant(beat.req).checked_add(
-                        top_tlcs900::period(beat.req.gear) * u64::from(beat.req.states),
-                    ) != Some(beat.end)
-            })
-            || b.beat
-                .filter(|beat| !beat.abandoned)
-                .map(|beat| (beat.req, beat.end))
-                != s.mcu.outstanding().or_else(|| cpu.outstanding())
-        {
-            return Err(StateError::InvalidScalar);
-        }
-        Ok(())
+        validate_seat(s, c.model, &c.profile)
     }
     fn validate_cut(s: &Scalars, c: &Config, cut: Time) -> Result<(), StateError> {
-        Self::validate(s, c)?;
-        let b = &s.board;
-        let t = cut.edge;
-        s.flash.check(&c.profile, Some(t))?;
-        let mut cpu = Cpu::default();
-        cpu.load_scalars(&s.cpu);
-        let sound_phase = Z80::validate_transaction(&s.sound, &b.sound, 0)?;
-        let shared_grant = b.sound.phase() == RecordPhase::Granted && sound::shared(b.sound.req());
-        if !Grid.is_live(cut)
-            || !s.mcu.valid_at(t)
-            || s.rtc.next < t
-            || s.rtc.next - t > TICKS_PER_SECOND
-            || !s.off.valid_at(t)
-            || !b.kge.valid_at(t, c.model.kind())
-            || s.mixer.frontier() != t
-            || b.shared_until > t && !shared_grant && b.shared_m1_tail.is_none()
-            || b.shared_m1_tail.is_some_and(|edge| {
-                shared_grant || edge >= t || edge.saturating_add(sound::M1_TAIL) != b.shared_until
-            })
-            || b.retry.saturating_sub(t) >= u64::from(Grid::Z80.get())
-            || b.events[0].is_some_and(|e| e.at < t)
-            || b.beat
-                .is_some_and(|beat| b.grant(beat.req) >= t || beat.end < t)
-            || b.main_deadline(&s.mcu, &cpu).is_some_and(|next| next < t)
-            || b.sound
-                .pending_effect()
-                .is_some_and(|effect| effect < t || b.sound.timing().grant >= t)
-            || b.enabled && sound_phase.max(b.retry) < t
-        {
-            return Err(StateError::InvalidScalar);
-        }
-        Ok(())
+        validate_seat_cut(s, c.model, &c.profile, cut)
     }
+}
+
+pub(super) fn validate_seat(
+    s: &Scalars,
+    model: super::Model,
+    profile: &top_cart::ngp::Profile,
+) -> Result<(), StateError> {
+    Rtc::validate(&s.rtc, &())?;
+    Off::validate(&s.off, &())?;
+    Cpu::validate(&s.cpu, &())?;
+    let mut cpu = Cpu::default();
+    cpu.load_scalars(&s.cpu);
+    s.mcu.validate_cpu(&cpu)?;
+    Z80::validate(&s.sound, &sound::CONFIG)?;
+    T6w28::validate(&s.psg, &())?;
+    NgpMixer::validate(&s.mixer, &())?;
+    s.flash.check(profile, None)?;
+    let b = &s.board;
+    let tx = &b.sound;
+    Z80::validate_transaction(&s.sound, tx, 0)?;
+    if b.pad > 127
+        // Power is active low on the NMI pin, and the alarm line is INT0.
+        || s.mcu.level(Source::Nmi) == b.power
+        || s.mcu.level(Source::Int0) != s.rtc.line()
+        || b.io[0] > 1
+        || b.io[1] & !4 != 0
+        || b.events.iter().flatten().any(|e| !e.valid())
+        || b.events
+            .windows(2)
+            .any(|p| p[1].is_some_and(|e| p[0].is_none_or(|a| a.at > e.at)))
+        || !tx.is_valid()
+        || tx.phase() == RecordPhase::Effected
+        || (tx.phase() == RecordPhase::Posted) != (b.retry != 0)
+        || tx.phase() == RecordPhase::Posted && !sound::shared(tx.req())
+        || !b.enabled && tx.phase() != RecordPhase::Idle && !tx.is_abandoned()
+        || tx.phase() != RecordPhase::Idle
+            && (tx.req().master != 1 || !Grid.is_live(tx.req().request))
+        || tx.phase() == RecordPhase::Granted
+            && (sound::timing(tx.req(), tx.timing().grant) != (tx.timing(), tx.charged())
+                || sound::shared(tx.req()) && tx.timing().end != Some(b.shared_until))
+        || b.beat.is_some_and(|beat| {
+            !matches!(beat.req.bytes, 1 | 2)
+                || beat.req.gear > 7
+                || beat.req.address > 0xff_ffff
+                || beat.req.states != 2 + u16::from(beat.req.descriptor.waits)
+                || top_tlcs900::beat(beat.req.address, beat.req.bytes, beat.req.descriptor.wide)
+                    != (beat.req.bytes, beat.req.lanes)
+                || beat.mode_write
+                    && (model != super::Model::Ngpc
+                        || !beat.req.write
+                        || beat.req.address != 0x87e2)
+                || !beat.req.valid_end(beat.end)
+                || b.grant(beat.req).checked_add(
+                    top_tlcs900::period(beat.req.gear) * u64::from(beat.req.states),
+                ) != Some(beat.end)
+        })
+        || b.beat
+            .filter(|beat| !beat.abandoned)
+            .map(|beat| (beat.req, beat.end))
+            != s.mcu.outstanding().or_else(|| cpu.outstanding())
+    {
+        return Err(StateError::InvalidScalar);
+    }
+    Ok(())
+}
+
+pub(super) fn validate_seat_cut(
+    s: &Scalars,
+    model: super::Model,
+    profile: &top_cart::ngp::Profile,
+    cut: Time,
+) -> Result<(), StateError> {
+    validate_seat(s, model, profile)?;
+    let b = &s.board;
+    let t = cut.edge;
+    s.flash.check(profile, Some(t))?;
+    let mut cpu = Cpu::default();
+    cpu.load_scalars(&s.cpu);
+    let sound_phase = Z80::validate_transaction(&s.sound, &b.sound, 0)?;
+    let shared_grant = b.sound.phase() == RecordPhase::Granted && sound::shared(b.sound.req());
+    if !Grid.is_live(cut)
+        || !s.mcu.valid_at(t)
+        || s.rtc.next < t
+        || s.rtc.next - t > TICKS_PER_SECOND
+        || !s.off.valid_at(t)
+        || !b.kge.valid_at(t, model.kind())
+        || s.mixer.frontier() != t
+        || b.shared_until > t && !shared_grant && b.shared_m1_tail.is_none()
+        || b.shared_m1_tail.is_some_and(|edge| {
+            shared_grant || edge >= t || edge.saturating_add(sound::M1_TAIL) != b.shared_until
+        })
+        || b.retry.saturating_sub(t) >= u64::from(Grid::Z80.get())
+        || b.events[0].is_some_and(|e| e.at < t)
+        || b.beat
+            .is_some_and(|beat| b.grant(beat.req) >= t || beat.end < t)
+        || b.main_deadline(&s.mcu, &cpu).is_some_and(|next| next < t)
+        || b.sound
+            .pending_effect()
+            .is_some_and(|effect| effect < t || b.sound.timing().grant >= t)
+        || b.enabled && sound_phase.max(b.retry) < t
+    {
+        return Err(StateError::InvalidScalar);
+    }
+    Ok(())
 }
 
 impl FileMachine for Machine {
     fn visit<V: Visitor>(s: &mut Scalars, v: &mut V) -> Result<(), Error> {
-        v.instance(
-            PATH,
-            &Schema {
-                tag: Self::CHUNK,
-                version: Self::VERSION,
-                previous: None,
-            },
-            &mut s.board,
-        )?;
-        v.instance(
-            *b"NPMC",
-            &Schema {
-                tag: Mcu::CHUNK,
-                version: Mcu::VERSION,
-                previous: None,
-            },
-            &mut s.mcu,
-        )?;
-        v.instance(
-            *b"NPRT",
-            &Schema {
-                tag: Rtc::CHUNK,
-                version: Rtc::VERSION,
-                previous: None,
-            },
-            &mut s.rtc,
-        )?;
-        s.cpu.visit_file(*b"NPTL", v)?;
-        s.sound.visit_file(*b"NPZ8", v)?;
-        v.instance(
-            T6w28::PATH,
-            &Schema {
-                tag: T6w28::CHUNK,
-                version: T6w28::VERSION,
-                previous: None,
-            },
-            &mut s.psg,
-        )?;
-        v.instance(
-            NgpMixer::PATH,
-            &Schema {
-                tag: NgpMixer::CHUNK,
-                version: NgpMixer::VERSION,
-                previous: None,
-            },
-            &mut s.mixer,
-        )?;
-        v.instance(
-            FLASH_PATH,
-            &Schema {
-                tag: Flash::CHUNK,
-                version: Flash::VERSION,
-                previous: None,
-            },
-            &mut s.flash,
-        )?;
-        v.instance(
-            OFF_PATH,
-            &Schema {
-                tag: Off::CHUNK,
-                version: Off::VERSION,
-                previous: None,
-            },
-            &mut s.off,
-        )
+        visit_seat(s, b'N', v)
     }
+}
+
+/// Build the 4-byte instance path for a seat prefix (`b'N'` standalone, `b'A'`/`b'B'` paired).
+pub(super) const fn seat_path(prefix: u8, base: [u8; 4]) -> [u8; 4] {
+    [prefix, base[1], base[2], base[3]]
+}
+
+pub(super) fn describe_seat_instances<W: Put>(prefix: u8, w: &mut W) {
+    w.put(&seat_path(prefix, PATH));
+    w.put(&Machine::CHUNK);
+    Machine::VERSION.put(w);
+    Board::describe(w);
+    describe_instance::<Mcu, W>(seat_path(prefix, *b"NPMC"), w);
+    describe_instance::<Rtc, W>(seat_path(prefix, *b"NPRT"), w);
+    describe_instance::<Cpu, W>(seat_path(prefix, *b"NPTL"), w);
+    describe_instance::<Z80, W>(seat_path(prefix, *b"NPZ8"), w);
+    describe_instance::<T6w28, W>(seat_path(prefix, T6w28::PATH), w);
+    describe_instance::<NgpMixer, W>(seat_path(prefix, NgpMixer::PATH), w);
+    describe_instance::<Flash, W>(seat_path(prefix, FLASH_PATH), w);
+    describe_instance::<Off, W>(seat_path(prefix, OFF_PATH), w);
+}
+
+pub(super) fn seat_scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(
+    s: &Scalars,
+    prefix: u8,
+    mut f: F,
+) {
+    let p = |base| seat_path(prefix, base);
+    f(
+        p(PATH),
+        Machine::CHUNK,
+        scalar_hash(p(PATH), Machine::CHUNK, &s.board),
+    );
+    f(
+        p(*b"NPMC"),
+        Mcu::CHUNK,
+        scalar_hash(p(*b"NPMC"), Mcu::CHUNK, &s.mcu),
+    );
+    f(
+        p(*b"NPRT"),
+        Rtc::CHUNK,
+        scalar_hash(p(*b"NPRT"), Rtc::CHUNK, &s.rtc),
+    );
+    f(
+        p(*b"NPTL"),
+        Cpu::CHUNK,
+        scalar_hash(p(*b"NPTL"), Cpu::CHUNK, &s.cpu),
+    );
+    f(
+        p(*b"NPZ8"),
+        Z80::CHUNK,
+        scalar_hash(p(*b"NPZ8"), Z80::CHUNK, &s.sound),
+    );
+    f(
+        p(T6w28::PATH),
+        T6w28::CHUNK,
+        scalar_hash(p(T6w28::PATH), T6w28::CHUNK, &s.psg),
+    );
+    f(
+        p(NgpMixer::PATH),
+        NgpMixer::CHUNK,
+        scalar_hash(p(NgpMixer::PATH), NgpMixer::CHUNK, &s.mixer),
+    );
+    f(
+        p(FLASH_PATH),
+        Flash::CHUNK,
+        scalar_hash(p(FLASH_PATH), Flash::CHUNK, &s.flash),
+    );
+    f(
+        p(OFF_PATH),
+        Off::CHUNK,
+        scalar_hash(p(OFF_PATH), Off::CHUNK, &s.off),
+    );
+}
+
+pub(super) fn visit_seat<V: Visitor>(s: &mut Scalars, prefix: u8, v: &mut V) -> Result<(), Error> {
+    let p = |base| seat_path(prefix, base);
+    v.instance(
+        p(PATH),
+        &Schema {
+            tag: Machine::CHUNK,
+            version: Machine::VERSION,
+            previous: None,
+        },
+        &mut s.board,
+    )?;
+    v.instance(
+        p(*b"NPMC"),
+        &Schema {
+            tag: Mcu::CHUNK,
+            version: Mcu::VERSION,
+            previous: None,
+        },
+        &mut s.mcu,
+    )?;
+    v.instance(
+        p(*b"NPRT"),
+        &Schema {
+            tag: Rtc::CHUNK,
+            version: Rtc::VERSION,
+            previous: None,
+        },
+        &mut s.rtc,
+    )?;
+    s.cpu.visit_file(p(*b"NPTL"), v)?;
+    s.sound.visit_file(p(*b"NPZ8"), v)?;
+    v.instance(
+        p(T6w28::PATH),
+        &Schema {
+            tag: T6w28::CHUNK,
+            version: T6w28::VERSION,
+            previous: None,
+        },
+        &mut s.psg,
+    )?;
+    v.instance(
+        p(NgpMixer::PATH),
+        &Schema {
+            tag: NgpMixer::CHUNK,
+            version: NgpMixer::VERSION,
+            previous: None,
+        },
+        &mut s.mixer,
+    )?;
+    v.instance(
+        p(FLASH_PATH),
+        &Schema {
+            tag: Flash::CHUNK,
+            version: Flash::VERSION,
+            previous: None,
+        },
+        &mut s.flash,
+    )?;
+    v.instance(
+        p(OFF_PATH),
+        &Schema {
+            tag: Off::CHUNK,
+            version: Off::VERSION,
+            previous: None,
+        },
+        &mut s.off,
+    )
 }
 
 /// Instance path of the BIOS off path tracker (ADR-0019 Power and shutdown sequence).

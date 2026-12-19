@@ -1,6 +1,55 @@
 // SPDX-License-Identifier: MPL-2.0
-//! MCU §§10–11, 19. Disconnected ports have local TX timing but no peer
-//! edges, received bytes or loopback. Provisionally CTS0 is high (U-1320).
+//! TMP95C061 SIO0 / SIO1 standalone timing and wired link-cable specification.
+//!
+//! # Standalone vs linked operation
+//!
+//! When no peer is attached (`System<Ngp>` standalone), both serial channels
+//! run local TX timing only with no peer edges, received bytes or loopback,
+//! and `CTS0` is provisionally held high (`$B1.2 = 1`, U-1320).
+//!
+//! When a peer is attached — either a second Pocket console over the wired
+//! NEOP-10021 5-pin link cable (`System<NgpPair>`, #310) or a future
+//! black-box serial peer on the same pins (#1194) — `SIO0` (`$50..=$53`),
+//! `RTS` (`$B2.0`), `CTS0` and link sense (`$B1.2`) are driven by
+//! [`top_ngp::link::UartEndpoint`] and [`top_ngp::link::LinkCable`] /
+//! [`top_ngp::link::SerialPeer`]. See the full cable protocol, register map,
+//! link-capable games table, confidence levels and references in
+//! [`top_ngp::link`].
+//!
+//! # Cable protocol summary
+//!
+//! - **Connector & wiring:** 5-pin `Ext.` port carrying `TXD0 ↔ RXD0`,
+//!   `RXD0 ↔ TXD0`, `RTS ($B2.0) ↔ CTS0 (SC0MOD.6)`, `CTS0 ↔ RTS`, and `GND`,
+//!   with link sense `$B1.2` reading `0` when a peer is connected and `1`
+//!   when disconnected (`official` for UART/RTS/CTS via SNK 1998 Serial
+//!   Communication Reference Manual and Toshiba TMP95C061 pp. 124–145;
+//!   `single-source` for `$B1.2` polarity, U-1357).
+//! - **BIOS serial contract:** 19,200 bit/s, 8 data bits, no parity, 1 stop
+//!   bit (`SC0MOD = $49`, `SC0CR = $00`, `BR0CR = $05`, `RXE` set on
+//!   `VECT_COMRECIVESTART`), 64-byte software ring, `VECT_COMONRTS` drives
+//!   `$B2.0 = 0`, `VECT_COMOFFRTS` drives `$B2.0 = 1` (`official`).
+//! - **Deterministic propagation:** revision 1 delivers outgoing `TXD0`/`RTS`
+//!   changes after `LINK_DELAY_TICKS = 1` tick on the 12,288,000 Hz grid so
+//!   simultaneous ticks on seats A and B are order-independent (U-1358).
+//! - **Link-capable games:** SNK's 1999–2000 indices, product pages and retail
+//!   manuals (`docs/research/ngp-dreamcast-link.md`,
+//!   `docs/research/ngp-wireless-adapter.md`) establish wired two-console play
+//!   (`official`) for *King of Fighters R-2*, *Fatal Fury: First Contact*,
+//!   *Samurai Shodown! 2*, *Neo Pocket Pro Baseball*, *Dive Alert* (Barn and
+//!   Rebecca), *SNK vs. Capcom: The Match of the Millennium* (VS mode and
+//!   *Card Fighters' Clash* album link), *SNK vs. Capcom: Card Fighters'
+//!   Clash*, and *SNK vs. Capcom: Card Fighters 2 Expand Edition* (U-1359).
+//!
+//! # Known unknowns
+//!
+//! - U-1320 — Power gating, spare ADC inputs, link sense, Dreamcast cable,
+//!   wireless unit and serial clock gear coupling.
+//! - U-1357 — NEOP-10021 wiring, `$B1.2` vs `CTS0`/`P8.2` relation, `ODE`
+//!   and powered-off/STOP peer behavior.
+//! - U-1358 — SIO0 propagation, `INTTX0`/`INTRX0`/`FERR` tick boundaries,
+//!   overrun/read ties, synchronous mode and gear-coupled baud rates.
+//! - U-1359 — Retail link-game protocols, direct-SIO0 vs BIOS-call titles,
+//!   latency tolerances and NGP monochrome ↔ NGPC cross-model linking.
 use super::{Interrupts, Pod, Source};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]

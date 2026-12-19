@@ -495,6 +495,7 @@ mod board;
 mod debugger;
 mod inspect;
 mod mutation;
+mod pair;
 mod session;
 mod shutdown;
 mod sound;
@@ -503,8 +504,13 @@ mod video;
 pub use inspect::{
     Busy, ChipView, CommandPhase, FlashBlock, FlashChip, RtcView, SoundSnapshot, VideoView,
 };
+pub use pair::{
+    NgpPair, NgpPairFileTools, NgpPairMachine, NgpPairManifest, NgpPairScalars, NgpPairSeatBoot,
+    NgpPairSeatIdentity, NgpPairSessionIdentity, NgpPairState, NgpSeat,
+};
 pub use session::{PAIR_TICKS, VIDEO_HEIGHT, VIDEO_WIDTH};
 pub use shutdown::Shutdown;
+pub use top_ngp::link;
 pub use video::Frame;
 #[cfg(test)]
 mod tests;
@@ -1463,6 +1469,7 @@ impl Machine {
             data,
             sound: &mut self.sound,
             audio: &mut self.audio,
+            link: None,
         };
         port.commit_abandoned(at);
         let cpu_scope = hooks.scope(Stage::Tlcs900);
@@ -1511,6 +1518,14 @@ impl Machine {
     }
 
     fn reset(&mut self, at: u64) {
+        self.reset_with_link(at, None);
+    }
+
+    pub(super) fn reset_with_link(
+        &mut self,
+        at: u64,
+        link: Option<(&mut top_ngp::link::UartEndpoint, top_ngp::link::PeerIn)>,
+    ) {
         let b = &mut self.board;
         let end = b.beat.as_mut().map_or(at, |beat| {
             beat.abandoned = true;
@@ -1521,10 +1536,234 @@ impl Machine {
         self.mcu.power_pin(b.power, false);
         // The battery domain keeps its alarm, so a held line stays high across reset.
         self.mcu.pin(Source::Int0, self.rtc.line());
+        if let Some((endpoint, delivered)) = link {
+            endpoint.reset(delivered.rx);
+        }
         self.off = Off::new();
         b.selects = board::Selects::new();
         b.io = [0; 6];
         assert!(self.memory.video.write(0x7e2, &[0]));
         b.gate(&mut self.mcu, &mut self.sound, 0xaa, at);
+    }
+}
+
+/// Pre-change samples captured strictly before tick `at` for linked stepping.
+pub(super) struct PreStep {
+    prior: Mcu,
+    pins: [top_bus::Received; 2],
+    data: top_tlcs900::Data,
+    zdata: u8,
+}
+
+impl Machine {
+    /// Build a cold machine with seat-specific memory block paths, for
+    /// [`NgpPairMachine`] (#310) or a future single-console black-box peer (#1194).
+    pub(super) fn build_with_paths(
+        config: Config,
+        started: &rtc::Started,
+        profile: Option<&ConsoleProfile>,
+        flash: Option<&FlashSave>,
+        board_path: [u8; 4],
+        flash_path: [u8; 4],
+    ) -> Result<Self, StateError> {
+        let mut memory = Memory::new_with_paths(&config.profile, &config.cart, board_path, flash_path);
+        if let Some(profile) = profile {
+            assert!(memory.work.write(0, &profile.work));
+            assert!(memory.shared.write(0, &profile.shared));
+        }
+        if let Some(save) = flash {
+            for (select, offset, bytes) in save.spans(&config.profile) {
+                let block = memory.flash[select].as_mut().ok_or(StateError::Layout)?;
+                if !block.write(offset, bytes) {
+                    return Err(StateError::Layout);
+                }
+            }
+        }
+        let mut mcu = Mcu::default();
+        mcu.pin(Source::Int0, started.rtc.line());
+        Ok(Self {
+            board: Board::new(),
+            rtc: started.rtc,
+            off: Off::new(),
+            flash: Flash::default(),
+            memory,
+            config,
+            cpu: Cpu::power_on(RESET_HOLD, 4),
+            mcu,
+            sound: sound::fresh(0),
+            audio: Audio::new(),
+            frame: Frame::new(),
+            held: None,
+        })
+    }
+
+    pub(super) fn next_with_link(&self, link: Option<&top_ngp::link::UartEndpoint>) -> u64 {
+        let b = &self.board;
+        let main = b.main_deadline(&self.mcu, &self.cpu);
+        [
+            main,
+            self.mcu.next_deadline_with_link(link),
+            b.events[0].map(|event| event.at),
+            b.beat.map(|beat| beat.end),
+            b.sound.pending_effect(),
+            b.enabled.then(|| self.sound.now().max(b.retry)),
+            Some(b.kge.next),
+            Some(self.rtc.next),
+            self.flash.deadline(),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+        .unwrap_or(u64::MAX)
+    }
+
+    pub(super) fn capture_samples(
+        &self,
+        at: u64,
+        link: Option<(&top_ngp::link::UartEndpoint, top_ngp::link::PeerIn)>,
+    ) -> PreStep {
+        let prior = self.mcu;
+        let pins = self.sound_inputs();
+        let data = self.board.sample_main_with_link(
+            &self.config,
+            &self.memory,
+            &prior,
+            &self.rtc,
+            &self.flash,
+            at,
+            link,
+        );
+        let zdata = self.sample_sound(at);
+        PreStep {
+            prior,
+            pins,
+            data,
+            zdata,
+        }
+    }
+
+    pub(super) fn advance_mcu_with_link(
+        &mut self,
+        at: u64,
+        hooks: impl Hooks,
+        link: Option<(&mut top_ngp::link::UartEndpoint, top_ngp::link::PeerIn)>,
+    ) {
+        let _scope = hooks.scope(Stage::NgpMcu);
+        hooks.work(Stage::NgpMcu, 1);
+        self.mcu.advance_to_with_link(at, link);
+    }
+
+    /// Execute one linked tick `at` after pre-change sampling and cable
+    /// delivery. Used by [`NgpPair`] (#310) and ready for a single-console
+    /// black-box peer (#1194).
+    pub(super) fn step_with_link<X: Exec>(
+        &mut self,
+        exec: &mut Execution<'_, X>,
+        at: u64,
+        pre: PreStep,
+        mut link: Option<(&mut top_ngp::link::UartEndpoint, top_ngp::link::PeerIn)>,
+    ) -> Result<(), &'static str> {
+        let hooks = exec.exec.hooks();
+        let mut reset = false;
+        while let Some(event) = self.board.events[0].filter(|e| e.at == at) {
+            self.board.events.rotate_left(1);
+            self.board.events[CAPACITY - 1] = None;
+            match event.input() {
+                Input::Pad(bits) => self.board.pad = bits,
+                Input::Power(down) => {
+                    self.mcu.power_pin(down, self.board.io[1] & 4 != 0);
+                    self.board.power = down;
+                    if down {
+                        self.off.press(at);
+                    }
+                }
+                Input::Reset => reset = true,
+            }
+        }
+        if self.board.kge.next == at {
+            self.advance_video(hooks, at);
+        }
+        {
+            let _scope = hooks.scope(Stage::NgpMcu);
+            hooks.work(Stage::NgpMcu, 1);
+            self.mcu.advance_to_with_link(
+                at,
+                link.as_mut().map(|(ep, pins)| (&mut **ep, *pins)),
+            );
+        }
+        if !self.mcu.is_gated() {
+            if let Some((ep, pins)) = &mut link {
+                ep.on_pins(*pins);
+            }
+        }
+        reset |= self.mcu.take_reset();
+        if self.rtc.next == at {
+            self.rtc.second();
+            self.mcu.pin(Source::Int0, self.rtc.line());
+        }
+        if self.flash.deadline().is_some_and(|due| due <= at) {
+            self.memory
+                .settle_flash(&mut self.flash, &self.config.profile, at);
+        }
+        if reset {
+            self.reset_with_link(at, link.as_mut().map(|(ep, pins)| (&mut **ep, *pins)));
+        }
+        let mut port = MainPort {
+            exec,
+            model: self.config.model,
+            instruction_address: 0,
+            board: &mut self.board,
+            rtc: &mut self.rtc,
+            off: &mut self.off,
+            flash: &mut self.flash,
+            profile: self.config.profile,
+            memory: &mut self.memory,
+            mcu: &mut self.mcu,
+            prior: pre.prior,
+            data: pre.data,
+            sound: &mut self.sound,
+            audio: &mut self.audio,
+            link: link.map(|(endpoint, delivered)| board::LinkPort {
+                endpoint,
+                delivered,
+            }),
+        };
+        port.commit_abandoned(at);
+        let cpu_scope = hooks.scope(Stage::Tlcs900);
+        let mut retired = 0_u64;
+        loop {
+            port.instruction_address = self.cpu.instruction_address();
+            match mcu::advance(&mut self.cpu, &mut port, at + 1) {
+                Ok(Stop::Pending | Stop::Bound) => break,
+                Ok(Stop::InvalidTiming | Stop::Unspecified) => return Err("NGP main bus timing"),
+                Err(mcu::Fault::ReservedDma(_)) => return Err("TMP95C061 reserved DMA mode"),
+                Err(mcu::Fault::ReservedStandby) => return Err("TMP95C061 reserved standby"),
+                Err(_) => return Err("NGP main slot boundary"),
+                Ok(Stop::Retired) => retired += 1,
+                _ => {}
+            }
+        }
+        drop(cpu_scope);
+        hooks.work(Stage::Tlcs900, retired);
+        self.off
+            .observe(self.mcu.stopped(), self.cpu.registers().pc, at);
+        self.step_sound(exec, at, pre.pins, pre.zdata);
+        self.mcu
+            .settle_wake(&mut self.cpu, at)
+            .map_err(|_| "NGP wake boundary")
+    }
+
+    pub(super) fn finish_cut_with_link(
+        &mut self,
+        target: u64,
+        hooks: impl Hooks,
+        link: Option<(&mut top_ngp::link::UartEndpoint, top_ngp::link::PeerIn)>,
+    ) {
+        self.advance_mcu_with_link(target.saturating_sub(1), hooks, link);
+        self.audio.advance(target, hooks);
+    }
+
+    pub(super) const fn rts(&self) -> bool {
+        self.board.io[0] != 0
     }
 }

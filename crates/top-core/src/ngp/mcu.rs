@@ -503,6 +503,9 @@
 //! - U-1320 — How do Power gating, spare ADC inputs, link sense and serial clocks behave?
 //! - U-1321 — How do $90 high bits, $97 phase, invalid BCD and decade or month rollover behave?
 //! - U-1322 — When does alarm matching assert INT0, which fields qualify it and what releases it?
+//! - U-1357 — NEOP-10021 link-cable wiring, `$B1.2` vs `CTS0`/`P8.2`, `ODE` and powered-off/STOP peers.
+//! - U-1358 — SIO0 propagation, `INTTX0`/`INTRX0`/`FERR` boundaries, synchronous mode and gear coupling.
+//! - U-1359 — Retail link-game protocols, direct-SIO0 vs BIOS-call titles and mono ↔ Color linking.
 //!
 //! # References
 //!
@@ -762,6 +765,11 @@ impl Mcu {
     pub(super) fn stopped(&self) -> bool {
         self.gated && self.wdmod & 0x0c == 4
     }
+    /// The MCU clocks are gated in IDLE or STOP standby.
+    #[must_use]
+    pub(super) const fn is_gated(&self) -> bool {
+        self.gated
+    }
     /// The level of an input pin, `true` for high.
     #[must_use]
     pub(super) fn level(&self, src: Source) -> bool {
@@ -783,25 +791,39 @@ impl Mcu {
         1 << (17 + 2 * (self.wdmod >> 5 & 3))
     }
     fn delta(&self) -> u64 {
+        self.delta_with_link(None)
+    }
+    fn delta_with_link(&self, link: Option<&top_ngp::link::UartEndpoint>) -> u64 {
         let watchdog = if self.watchdog {
             u64::from(self.period() - self.elapsed)
         } else {
             u64::MAX
         };
         let running = self.timers.prescaler();
+        let sio0 = match link {
+            Some(ep) => ep.next(running),
+            None => self.serial[0].next(running),
+        };
         self.timers
             .next()
             .min(watchdog)
             .min(self.adc.next())
-            .min(self.serial[0].next(running))
+            .min(sio0)
             .min(self.serial[1].next(running))
     }
     #[must_use]
     pub fn next_deadline(&self) -> Option<u64> {
+        self.next_deadline_with_link(None)
+    }
+    #[must_use]
+    pub(super) fn next_deadline_with_link(
+        &self,
+        link: Option<&top_ngp::link::UartEndpoint>,
+    ) -> Option<u64> {
         if self.gated {
             return (self.restart != 0).then_some(self.restart);
         }
-        let delta = self.delta();
+        let delta = self.delta_with_link(link);
         if delta == u64::MAX {
             None
         } else {
@@ -811,8 +833,15 @@ impl Mcu {
     /// Process the clocked MCU change phase through tick t inclusive.
     /// For an exclusive cut T, stop at T−1. Never step through a board
     /// interaction (in particular a watchdog reset) without settling it.
-    #[allow(clippy::cast_possible_truncation)] // Enabled watchdog bounds delta to at most 2^23 ticks.
     pub fn advance_to(&mut self, t: u64) {
+        self.advance_to_with_link(t, None);
+    }
+    #[allow(clippy::cast_possible_truncation)] // Enabled watchdog bounds delta to at most 2^23 ticks.
+    pub(super) fn advance_to_with_link(
+        &mut self,
+        t: u64,
+        mut link: Option<(&mut top_ngp::link::UartEndpoint, top_ngp::link::PeerIn)>,
+    ) {
         if self.gated {
             if self.restart == 0 || t < self.restart {
                 self.now = self.now.max(t);
@@ -823,11 +852,25 @@ impl Mcu {
             self.restart = 0;
         }
         while self.now < t {
-            let delta = self.delta().min(t - self.now);
+            let delta = self
+                .delta_with_link(link.as_ref().map(|(ep, _)| &**ep))
+                .min(t - self.now);
             self.now += delta;
             let t2 = self.timers.elapse(&mut self.irq, delta);
-            for (port, tx) in self.serial.iter_mut().zip([Source::Tx0, Source::Tx1]) {
-                port.elapse(&mut self.irq, tx, delta, self.timers.prescaler(), t2);
+            let running = self.timers.prescaler();
+            if let Some((ep, delivered)) = &mut link {
+                let events = ep.elapse(delta, running, t2, *delivered);
+                if events.tx_irq {
+                    self.irq.request(Source::Tx0);
+                }
+                if events.rx_irq {
+                    self.irq.request(Source::Rx0);
+                }
+                self.serial[1].elapse(&mut self.irq, Source::Tx1, delta, running, t2);
+            } else {
+                for (port, tx) in self.serial.iter_mut().zip([Source::Tx0, Source::Tx1]) {
+                    port.elapse(&mut self.irq, tx, delta, running, t2);
+                }
             }
             self.adc.elapse(&mut self.irq, delta);
             if self.watchdog {

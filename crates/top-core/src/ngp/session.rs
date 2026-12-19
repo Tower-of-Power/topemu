@@ -44,14 +44,11 @@ pub const PAIR_TICKS: u64 = top_audio::ngp::PAIR_TICKS;
 /// First line of vertical blank: the line a field ends on entering.
 const VBLANK_LINE: u64 = 152;
 
-impl System<Ngp> {
-    /// The first strictly future tick at which the raster enters line 152, from
-    /// the raster the current cut holds. See the module header.
-    #[must_use]
-    pub fn ngp_field_end(&self) -> Time {
-        let cut = self.cut().edge;
+impl super::Machine {
+    /// The first strictly future tick at which this machine's raster enters line 152.
+    pub(super) fn field_end(&self, cut: u64) -> Time {
         let entry = self.entry_tick();
-        let terminal = u64::from(self.machine.sys.board.kge.raster_view().terminal);
+        let terminal = u64::from(self.board.kge.raster_view().terminal);
         Time::ngp(if entry > cut {
             entry
         } else {
@@ -59,17 +56,14 @@ impl System<Ngp> {
         })
     }
 
-    /// Whether the cut stands exactly before an entry into line 152: the
-    /// start of an aligned field, or the end of one.
-    #[must_use]
-    pub fn ngp_field_aligned(&self) -> bool {
-        self.entry_tick() == self.cut().edge
+    /// Whether `cut` stands immediately before an entry into line 152.
+    pub(super) fn field_aligned(&self, cut: u64) -> bool {
+        self.entry_tick() == cut
     }
 
-    /// The tick of the next entry into line 152 at or after the cut. It equals
-    /// the cut when the entry is pending there.
-    fn entry_tick(&self) -> u64 {
-        let kge = &self.machine.sys.board.kge;
+    /// The tick of the next entry into line 152 at or after `cut`.
+    pub(super) fn entry_tick(&self) -> u64 {
+        let kge = &self.board.kge;
         let view = kge.raster_view();
         let line = u64::from(view.line);
         let terminal = u64::from(view.terminal);
@@ -84,6 +78,31 @@ impl System<Ngp> {
         } else {
             line_end + (terminal.saturating_sub(line) + VBLANK_LINE) * LINE_TICKS
         }
+    }
+
+    /// Convert the last finished frame into `0x00RRGGBB` words for the resolved board.
+    pub(super) fn write_xrgb8888(&self, out: &mut [u32]) {
+        let kind = self.config.model.kind();
+        for (word, &pixel) in out.iter_mut().zip(self.frame.pixels()) {
+            let [r, g, b] = top_k2ge::rgb8(kind, pixel);
+            *word = u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b);
+        }
+    }
+}
+
+impl System<Ngp> {
+    /// The first strictly future tick at which the raster enters line 152, from
+    /// the raster the current cut holds. See the module header.
+    #[must_use]
+    pub fn ngp_field_end(&self) -> Time {
+        self.machine.sys.field_end(self.cut().edge)
+    }
+
+    /// Whether the cut stands exactly before an entry into line 152: the
+    /// start of an aligned field, or the end of one.
+    #[must_use]
+    pub fn ngp_field_aligned(&self) -> bool {
+        self.machine.sys.field_aligned(self.cut().edge)
     }
 
     /// SHA-256 over the normalized cartridge images: the content identity
