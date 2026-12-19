@@ -1194,6 +1194,10 @@ impl System<NeoGeo> {
     /// Replace the live 2 KiB memory-card image and its physical write-protect
     /// switch (for runtime card swaps; presence changes use
     /// [`Input::CardInserted`]). Does not alter the boot seal.
+    ///
+    /// # Panics
+    /// Panics if the internal card block length disagrees with `MEMCARD_BYTES`
+    /// (unreachable for a validly constructed machine).
     pub fn neogeo_replace_card(
         &mut self,
         image: &[u8; board::MEMCARD_BYTES],

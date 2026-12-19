@@ -241,6 +241,8 @@ pub fn open(req: &OpenRequest<'_>) -> Result<NeoGeoStart, OpenError> {
                         BiosChangePolicy::FreshGeneration => {
                             // Keep expected head so the new zeroed image writes
                             // the next generation while the old one stays recoverable.
+                            // With `RtcChoice::Host`, `retained` is `None`, so RTC
+                            // resolves as `RtcPolicy::Virgin` (no retained anchor).
                             (body.id, None, Some((requested_id, expected_head)))
                         }
                         BiosChangePolicy::NewCabinet(new_id) => {
@@ -455,9 +457,12 @@ impl NeoGeoSaves {
         self.writer.detach();
     }
 
-    /// Eject the currently active card at timestamp `at` and stop tracking the
-    /// slot until another card is inserted. Call [`Self::confirm`] before this
-    /// when you want unconfirmed writes on the departing card captured first.
+    /// Eject the currently active card at timestamp `at` and immediately stop
+    /// tracking the slot until another card is inserted. Call [`Self::confirm`]
+    /// before this when unconfirmed writes on the departing card should be
+    /// captured first. For a deferred eject where `at` is after `system.cut()`,
+    /// submit [`Input::CardInserted`] directly and call
+    /// [`Self::clear_active_card`] after confirming the cut at `at`.
     ///
     /// # Errors
     /// Returns [`SubmitError`] if `at` is rejected by the machine input queue.
@@ -470,8 +475,8 @@ impl NeoGeoSaves {
         Ok(self.active_card.take())
     }
 
-    /// Clear the active card pointer after a timestamped eject event has reached
-    /// its confirmed cut.
+    /// Clear the active card pointer after a deferred timestamped eject event
+    /// has reached its confirmed cut (see [`Self::eject_card`]).
     pub fn clear_active_card(&mut self) -> Option<CardId> {
         self.active_card.take()
     }
@@ -489,11 +494,9 @@ impl NeoGeoSaves {
         } else if let Some(ref card) = decoded {
             card.clone()
         } else {
-            CardBody {
-                id: card_id,
-                write_protected: default_write_protected,
-                bytes: [0u8; MEMCARD_BYTES],
-            }
+            let mut blank = CardBody::new_blank(card_id);
+            blank.write_protected = default_write_protected;
+            blank
         };
         self.writer.track_card(card_id, expected_head, decoded);
         system.neogeo_replace_card(&effective.bytes, effective.write_protected);
@@ -577,11 +580,14 @@ impl NeoGeoSaves {
     }
 
     /// Export the live 2,048-byte memory-card image from `system`.
+    ///
+    /// # Panics
+    /// Panics if `system.neogeo_card_bytes().len() != MEMCARD_BYTES`
+    /// (unreachable for a validly constructed machine).
     #[must_use]
     pub fn export_card(system: &System<NeoGeo>) -> [u8; MEMCARD_BYTES] {
         let mut out = [0u8; MEMCARD_BYTES];
-        let src = system.neogeo_card_bytes();
-        out.copy_from_slice(&src[..MEMCARD_BYTES]);
+        out.copy_from_slice(system.neogeo_card_bytes());
         out
     }
 

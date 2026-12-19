@@ -818,7 +818,8 @@ impl Upd4990a {
     ///
     /// A copy is brought forward to `at` before encoding so the counter is
     /// current; session-relative anchors (`synced`, `one_hz`, `pulse.anchor`)
-    /// are normalized on reload so the chip satisfies `valid_at(0)`.
+    /// are normalized to zero on reload so the chip satisfies `valid_at(0)`
+    /// (so TP/1 Hz wave phase resets across cold boots).
     #[must_use]
     pub fn to_battery_bytes(&self, at: u64) -> [u8; Self::BATTERY_LEN] {
         let mut chip = *self;

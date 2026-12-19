@@ -233,6 +233,10 @@ pub fn seal(magic: [u8; 4], version: u16, body: &[u8], generation: u64) -> Vec<u
 /// # Errors
 /// Returns [`FormatError`] on truncation, wrong magic or checksum mismatch.
 /// The caller checks `version`.
+///
+/// # Panics
+/// Never panics: the header/trailer length guard guarantees all fixed-offset
+/// slices are in bounds.
 pub fn unseal(magic: [u8; 4], bytes: &[u8]) -> Result<Unsealed<'_>, FormatError> {
     if bytes.len() < HEADER + TRAILER {
         return Err(FormatError::Truncated);
