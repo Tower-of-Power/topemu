@@ -1056,6 +1056,7 @@ fn a_calendar_edge_at_t_is_visible_to_a_320001_read_at_t() {
     }
 
     // DATA OUT follows the same instant rule at the 1 Hz half-period.
+    // `main_bus` reads `at` directly; `tick(board)` is only a valid placeholder edge.
     let one_hz_half = rtc::GRID_UNITS_PER_SECOND / 2;
     let mut sys = boot(board);
     sys.machine.sys.controls.rtc.write(rtc::RTC_STB, 0);
@@ -1224,6 +1225,7 @@ fn card_and_slot_rows_belong_to_later_cuts() {
             0,
             tick(board),
         );
+        // `boot()` starts MVS backup RAM zero-filled; AES has none (open bus).
         let expected = if board == Board::Mvs {
             (0, CycleStatus::Ok)
         } else {
