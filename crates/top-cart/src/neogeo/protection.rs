@@ -187,15 +187,16 @@
 //!    to 15 of `e`), and the **second pair** (`D3`, `D4`) supplies the
 //!    per-couple third table indexed by `mixed_lo` (`D3` for couple `(0, 3)`,
 //!    `D4` for couple `(1, 2)`). Between the two couples, `D1` and `D2` swap
-//!    roles: for `(0, 3)`, `D1[hi]` supplies bits 1 to 7 of the byte-0 mask and
+//!    roles: for `(0, 3)`, `D1[hi]` supplies bits 7 to 1 of the byte-0 mask and
 //!    `D2[hi]` supplies bit 0 of the byte-3 mask; for `(1, 2)`, `D2[hi]`
-//!    supplies bits 1 to 7 of the byte-1 mask and `D1[hi]` supplies bit 0 of
+//!    supplies bits 7 to 1 of the byte-1 mask and `D1[hi]` supplies bit 0 of
 //!    the byte-2 mask.
 //!
-//!    Each XOR mask is formed directly from the source table bytes with no bit
-//!    shifts and no bitwise inversion: bits 7 to 1 come from bits 7 to 1
-//!    (`& $FE`) of the upper-bits table byte, and bit 0 comes from bit 0
-//!    (`& $01`) of the low-bit table byte.
+//!    Each XOR mask is formed directly from the source table bytes as
+//!    `(upper & $FE) | (low & $01)` with no bit shifts and no bitwise
+//!    inversion: bits 7 to 1 come from bits 7 to 1 (`& $FE`) of the upper-bits
+//!    table byte, and bit 0 comes from bit 0 (`& $01`) of the low-bit table
+//!    byte.
 //!
 //!    ```text
 //!    Couple   Output byte   Mask bits 7..1 (& $FE)   Mask bit 0 (& $01)
@@ -315,7 +316,8 @@
 //!     `samsh5sp*`, `jockeygp*`). The member loads at offset 0 of `M1-crypt`
 //!     and any unfilled bytes up to `$7FFFF` are zero-filled (`$00`, layout
 //!     quirk 3) \[1]\[3]\[31]. Both the transform input and the output M1 region
-//!     are 512 KiB of plain Z80 program, stored once (layout quirk 10). Because
+//!     are 512 KiB; the output is plain Z80 program, stored once (layout quirk
+//!     10). Because
 //!     the address scramble preserves bits 16 to 18 (each 64 KiB block permutes
 //!     within itself), every zero-filled upper 64 KiB block past the loaded
 //!     member stays `$00` in the 512 KiB output M1 region. MAME then copies the
@@ -375,7 +377,7 @@
 //!     `prot_cmc.cpp:623-661` \[3] (first table `:623-641` for step 4 high-byte
 //!     XOR, second table `:643-661` for step 3 low-byte XOR). `FBNeo` has the
 //!     exact same two tables and bit permutations (`neo_decrypt.cpp:648-684`,
-//!     `:696-726`) \[31]. Confidence `consensus (MAME, FBNeo)`.
+//!     `:701-723`) \[31]. Confidence `consensus (MAME, FBNeo)`.
 //!
 //! ## T4 `SmaP`: NEO-SMA program decryption
 //!
