@@ -15,6 +15,7 @@
 //! (two catalogue layers and set layouts) and [`neo_format`] (the `.neo`
 //! container). The runtime mapping is in `top-cart::neogeo`.
 
+pub mod achievements;
 pub mod catalogue;
 pub mod cmc;
 pub mod export;
@@ -26,6 +27,7 @@ pub mod layout;
 pub mod load;
 pub mod music;
 pub mod neo_format;
+pub mod patches;
 pub mod pcm2;
 pub mod prepared;
 pub mod pvc;
@@ -33,6 +35,9 @@ pub mod qualify;
 pub mod recipe;
 pub mod sma;
 
+pub use achievements::{
+    AchievementIdentity, AchievementSource, NEO_HEADER_BYTES, NEO_MAX_HASH_BYTES, RA_CONSOLE_ARCADE,
+};
 pub use cmc::{
     CMC50_M1_KEY_SPAN, CMC50_M1_SIZE, CmcChip, CmcError, CmcTitle, CmcTransform, apply_cmc_c,
     apply_cmc50_m1, derive_cmc_s,
@@ -49,6 +54,10 @@ pub use k2k2::{
 };
 pub use kof98::{Kof98TransformError, descramble_p as descramble_kof98_p};
 pub use neo_format::{NeoError, NeoFile};
+pub use patches::{
+    PatchedImportError, RegionPatch, RegionPatchError, RegionPatchVerification,
+    apply_cartridge_patches, apply_region_patch, apply_region_patches,
+};
 pub use pcm2::{
     PCM2_V2_SPAN, Pcm2Error, Pcm2Transform, Pcm2V1BlockSize, Pcm2V2Variant, apply_pcm2,
     apply_pcm2_v1, apply_pcm2_v2,

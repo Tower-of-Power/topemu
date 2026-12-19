@@ -67,12 +67,15 @@ mod ngp;
 mod ngp_saves;
 pub use mars::S32xView;
 pub use neogeo::{
+    NEOGEO_ACHIEVEMENT_CONSOLE_ID, NEOGEO_ACHIEVEMENT_GUEST_BASE, NEOGEO_ACHIEVEMENT_LEN,
     NEOGEO_RUN_AHEAD_KEY, NeoGeoFirmwareClass, NeoGeoMovie, NeoGeoMovieEntry, NeoGeoReplayIdentity,
-    NeoGeoRtcOrigin, NeoGeoSession, ResolvedNeoGeoSettings,
+    NeoGeoRtcOrigin, NeoGeoSession, ResolvedNeoGeoSettings, neogeo_achievement_guest,
+    neogeo_achievement_offset,
 };
 pub use neogeo_saves::{
     NeoGeoSaves, NeoGeoStart, OpenError as NeoGeoOpenError, OpenRequest as NeoGeoOpenRequest,
-    RtcChoice as NeoGeoRtcChoice, RtcSeed as NeoGeoRtcSeed, open as neogeo_open_saves,
+    RtcChoice as NeoGeoRtcChoice, RtcSeed as NeoGeoRtcSeed, cart_ram_boot as neogeo_cart_ram_boot,
+    open as neogeo_open_saves,
 };
 pub use ngcd::{
     NGCD_FAST_CD_WARNING, NGCD_PROTECTION_OPTION_KEY, NGCD_RUN_AHEAD_KEY, NGCD_SPEED_OPTION_KEY,

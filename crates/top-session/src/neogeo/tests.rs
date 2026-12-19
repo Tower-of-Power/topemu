@@ -18,7 +18,7 @@ use crate::{NeoGeoOpenRequest, NeoGeoRtcChoice, neogeo_open_saves};
 use top_core::neogeo::{Cartridge, Firmware, Fit, Input, rtc::Calendar};
 use top_host_api::{EffectSink, PcmBatch, Ym2610MixControl, Ym2610MixSource};
 
-const BASE_CAL: Calendar = Calendar {
+pub(super) const BASE_CAL: Calendar = Calendar {
     year: 26,
     month: 12,
     weekday: 5,
@@ -39,7 +39,7 @@ const OTHER_CAL: Calendar = Calendar {
 const CAB_1: CabinetId = CabinetId([0x11; 16]);
 const CARD_1: CardId = CardId([0xaa; 16]);
 
-fn words(out: &mut [u8], at: usize, code: &[u16]) {
+pub(super) fn words(out: &mut [u8], at: usize, code: &[u16]) {
     for (i, word) in code.iter().enumerate() {
         out[at + 2 * i..at + 2 * i + 2].copy_from_slice(&word.to_be_bytes());
     }
@@ -97,7 +97,7 @@ fn synthetic_cartridge() -> Cartridge {
     }
 }
 
-fn synthetic_firmware_exec(board: Board) -> Firmware {
+pub(super) fn synthetic_firmware_exec(board: Board) -> Firmware {
     let mut bios = vec![0; 0x2_0000];
     bios[..8].copy_from_slice(&[0x00, 0x10, 0xf3, 0x00, 0x00, 0xc0, 0x01, 0x00]);
     words(
@@ -127,7 +127,10 @@ fn synthetic_firmware_exec(board: Board) -> Firmware {
     .unwrap()
 }
 
-fn boot_mvs_with_saves(calendar: Calendar, rtc_origin: NeoGeoRtcOrigin) -> NeoGeoSession {
+pub(super) fn boot_mvs_with_saves(
+    calendar: Calendar,
+    rtc_origin: NeoGeoRtcOrigin,
+) -> NeoGeoSession {
     let fw = synthetic_firmware_exec(Board::Mvs);
     let bios_sha256: [u8; 32] = Sha256::digest(fw.bios()).into();
     let store = Store::new(MemFiles::new());
@@ -149,7 +152,7 @@ fn boot_mvs_with_saves(calendar: Calendar, rtc_origin: NeoGeoRtcOrigin) -> NeoGe
         .unwrap()
 }
 
-fn boot_aes() -> NeoGeoSession {
+pub(super) fn boot_aes() -> NeoGeoSession {
     NeoGeoSession::boot(
         Board::Aes,
         synthetic_firmware_exec(Board::Aes),
@@ -178,7 +181,7 @@ impl StateSink for BytesSink {
     }
 }
 
-fn run_one_field(session: &mut NeoGeoSession) -> (RunOutcome, Vec<Effect>) {
+pub(super) fn run_one_field(session: &mut NeoGeoSession) -> (RunOutcome, Vec<Effect>) {
     let ctl = RunControl {
         video: true,
         audio: true,
@@ -518,4 +521,155 @@ fn probe_wires_dbg3_dbg5_and_dbg6_panels() {
         Probe::neogeo_set_live_dips(&mut aes, 0xbf),
         Err(DebugError::Unsupported)
     );
+}
+
+#[test]
+fn ram_codes_apply_through_the_session_gate_and_preserve_identity() {
+    let rom = [0x3c; 20];
+    let codes = ["100010:5a", "100020:1234"];
+    let entry = top_cheats::IndexEntry {
+        served_for: rom,
+        validated: Some(rom),
+        kind: "ram",
+        codes: &codes,
+    };
+    // Mismatched ROM hash refuses the whole entry before reaching the session.
+    assert_eq!(
+        top_cheats::admit_index_entry(top_cheats::System::NeoGeo, &[0x4d; 20], &entry),
+        Err(top_cheats::AdmitError::HashMismatch)
+    );
+
+    let mut session = boot_mvs_with_saves(BASE_CAL, NeoGeoRtcOrigin::Default);
+    let identity_before = session.replay_identity().clone();
+    let state_id_before = session.system.neogeo_state_identity();
+
+    let mut admitted =
+        top_cheats::admit_index_entry(top_cheats::System::NeoGeo, &rom, &entry).unwrap();
+    // Mix in a ROM patch to confirm retain_supported drops non-RAM kinds.
+    admitted.push(top_cheats::Patch::RomByte {
+        address: 0x00_0100,
+        value: 0xff,
+        compare: None,
+    });
+    // Later code at the same address overrides earlier code without tripping
+    // neogeo_debug_write_memory's duplicate-target check.
+    admitted.push(top_cheats::Patch::RamByte {
+        address: 0x10_0010,
+        value: 0xa5,
+    });
+    // Out-of-range/mirror/backup addresses must never write even if supplied directly.
+    admitted.push(top_cheats::Patch::RamByte {
+        address: 0x11_0030,
+        value: 0xee,
+    });
+    admitted.push(top_cheats::Patch::RamWord {
+        address: 0x10_ffff,
+        value: 0x7788,
+    });
+    admitted.push(top_cheats::Patch::RamByte {
+        address: 0xd0_0000,
+        value: 0x99,
+    });
+
+    let support = session
+        .set_cheats(top_cheats::Patches::from_patches(admitted))
+        .unwrap();
+    assert_eq!(
+        support,
+        top_cheats::Support {
+            rom: false,
+            ram: true,
+        }
+    );
+    assert!(session.cheats().rom_is_empty());
+
+    assert!(session.apply_cheats_field());
+    {
+        let work = session
+            .system
+            .neogeo_debug_memory(top_core::neogeo::NeoGeoDebugMemory::Work);
+        assert_eq!(work[0x0010], 0xa5);
+        assert_eq!((work[0x0020], work[0x0021]), (0x12, 0x34));
+        assert_eq!(work[0x0030], 0x00);
+        assert_eq!(work[0xffff], 0x00);
+        let backup = session
+            .system
+            .neogeo_debug_memory(top_core::neogeo::NeoGeoDebugMemory::Backup);
+        assert_eq!(backup[0], 0x00);
+    }
+
+    // Overwrite work RAM; the next field reapplies the enabled cheat code.
+    session
+        .system
+        .neogeo_debug_write_memory(&[top_core::neogeo::NeoGeoMemoryWrite {
+            space: top_core::neogeo::NeoGeoWriteSpace::Main,
+            address: 0x10_0010,
+            bytes: vec![0x00],
+        }])
+        .unwrap();
+    assert_eq!(run_one_field(&mut session).0, RunOutcome::FrameDone);
+    let work = session
+        .system
+        .neogeo_debug_memory(top_core::neogeo::NeoGeoDebugMemory::Work);
+    assert_eq!(work[0x0010], 0xa5);
+
+    // RAM codes are session state and never change replay or savestate identity.
+    assert_eq!(session.replay_identity(), &identity_before);
+    assert_eq!(session.system.neogeo_state_identity(), state_id_before);
+
+    // Integrity reports MachineAltering and refuses entering claims.
+    assert!(
+        session
+            .integrity()
+            .enhancements
+            .contains(&EnhancementClass::MachineAltering)
+    );
+    assert!(matches!(
+        session.enter_integrity_claim(IntegrityClaim::Hardcore),
+        Err(DebugError::IntegrityOption(_))
+    ));
+
+    // Patch gate refuses claims and reports patched metadata.
+    let mut patched = boot_mvs_with_saves(BASE_CAL, NeoGeoRtcOrigin::Default);
+    assert!(!patched.cartridge_patched());
+    patched.mark_cartridge_patched().unwrap();
+    assert!(patched.cartridge_patched());
+    let report = patched.integrity();
+    assert!(
+        report
+            .options
+            .iter()
+            .any(|(k, v)| k == "neogeo_patched_rom" && v == "true")
+    );
+    assert!(
+        report
+            .enhancements
+            .contains(&EnhancementClass::MachineAltering)
+    );
+    for claim in [
+        IntegrityClaim::Hardcore,
+        IntegrityClaim::Ranked,
+        IntegrityClaim::Verify,
+    ] {
+        assert!(matches!(
+            patched.enter_integrity_claim(claim),
+            Err(DebugError::IntegrityOption(_))
+        ));
+    }
+
+    // Active claims refuse both set_cheats and mark_cartridge_patched.
+    let mut claimed = boot_mvs_with_saves(BASE_CAL, NeoGeoRtcOrigin::Default);
+    claimed
+        .enter_integrity_claim(IntegrityClaim::Hardcore)
+        .unwrap();
+    assert_eq!(
+        claimed.set_cheats(top_cheats::Patches::from_patches([
+            top_cheats::Patch::RamByte {
+                address: 0x10_0010,
+                value: 0x01,
+            },
+        ])),
+        Err(DebugError::Refused)
+    );
+    assert_eq!(claimed.mark_cartridge_patched(), Err(DebugError::Refused));
 }

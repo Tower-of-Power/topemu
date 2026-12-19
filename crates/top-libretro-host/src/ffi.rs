@@ -175,6 +175,7 @@ struct Callbacks {
     format: PixelFormat,
     can_dupe: bool,
     no_game: bool,
+    support_achievements: Option<bool>,
     shutdown: bool,
     control: Option<RunControl>,
     state: StateContext,
@@ -210,6 +211,7 @@ impl Callbacks {
             format: PixelFormat::Rgb1555,
             can_dupe: false,
             no_game: false,
+            support_achievements: None,
             shutdown: false,
             control: None,
             state: StateContext::File,
@@ -534,6 +536,12 @@ unsafe fn dispatch(ctx: &mut Callbacks, command: u32, data: *mut c_void) -> bool
             // SAFETY: the non-null payload is a readable C boolean. It is
             // read as a byte, so a value other than 0 or 1 is not UB here.
             ctx.no_game = unsafe { data.cast::<u8>().read() } != 0;
+            true
+        }
+        RETRO_ENVIRONMENT_SET_SUPPORT_ACHIEVEMENTS => {
+            // SAFETY: the non-null payload is a readable C boolean. Reading
+            // as a byte avoids UB for out-of-range values from foreign cores.
+            ctx.support_achievements = Some(unsafe { data.cast::<u8>().read() } != 0);
             true
         }
         RETRO_ENVIRONMENT_SET_PIXEL_FORMAT => {
@@ -1074,10 +1082,55 @@ impl LibretroSession {
         self.callbacks.borrow().messages.clone()
     }
 
+    /// The value passed to `RETRO_ENVIRONMENT_SET_SUPPORT_ACHIEVEMENTS`, if called.
+    #[must_use]
+    pub fn support_achievements(&self) -> Option<bool> {
+        self.callbacks.borrow().support_achievements
+    }
+
     /// The `SET_MEMORY_MAPS` listing, if the core set one.
     #[must_use]
     pub fn memory_map(&self) -> Option<Vec<MemoryRegion>> {
         self.callbacks.borrow().memory_map.clone()
+    }
+
+    /// Read-only snapshot of the core's published `SET_MEMORY_MAPS` descriptors
+    /// (empty if the core did not publish a map).
+    #[must_use]
+    pub fn memory_map_snapshot(&self) -> Vec<MemoryRegion> {
+        self.callbacks
+            .borrow()
+            .memory_map
+            .clone()
+            .unwrap_or_default()
+    }
+
+    /// Read-only snapshot of all registered core options and their active
+    /// values (sorted by key, including variable overrides) so frontends can
+    /// cross-check hosted cores against `rc_libretro` disallowed-option tables.
+    #[must_use]
+    pub fn core_options_snapshot(&self) -> Vec<(String, String)> {
+        let mut snapshot: BTreeMap<String, String> = self
+            .registration
+            .options
+            .iter()
+            .map(|option| (option.key.clone(), option.default.clone()))
+            .collect();
+        for (key, value) in &self.selected {
+            snapshot.insert(key.clone(), value.clone());
+        }
+        snapshot.into_iter().collect()
+    }
+
+    /// Check Q19 Hardcore eligibility for this hosted core and `console_id`.
+    /// Frontends must layer `rc_libretro` denylist checks in addition.
+    #[must_use]
+    pub fn is_hardcore_eligible(
+        &self,
+        eligibility: &crate::HostedCoreEligibility,
+        console_id: u32,
+    ) -> bool {
+        eligibility.is_hardcore_eligible(&self.info.name, &self.info.version, console_id)
     }
 
     fn memory_descriptors(&self) -> Vec<MemoryDescriptor> {
