@@ -2,11 +2,15 @@
 //! Two independent CPU buses on one board, with shared effects ordered by the
 //! scheduler (ADR-0021 "What happens at one tick").
 
-use super::{MAIN, SOUND, later, memory::Controls, memory::wait_clocks};
+use super::{
+    MAIN, NeoGeoConfig, SOUND, later,
+    memory::{Controls, Memory, private_main, private_sound, wait_clocks},
+};
+use crate::profile::Hooks;
 use crate::{ArbiterId, Exec, Execution, Resource};
 use top_bus::{
-    Access, Bus, CycleKind, CycleReq, Event, Finish, Observer, ProbeEvent, RecordPhase,
-    Reservation, SampleAt, Timing, Transaction,
+    Access, Bus, Cycle, CycleKind, CycleReq, CycleStatus, Event, Finish, Observer, ProbeEvent,
+    RecordPhase, Reservation, SampleAt, Timing, Transaction,
 };
 use top_time::NeoGeoTimebase;
 
@@ -78,6 +82,8 @@ pub(super) struct Port<'a, 'e, X: Exec> {
     master: u8,
     grid: NeoGeoTimebase,
     controls: &'a mut Controls,
+    memory: &'a mut Memory,
+    config: &'a NeoGeoConfig,
 }
 
 impl<'a, 'e, X: Exec> Port<'a, 'e, X> {
@@ -87,6 +93,8 @@ impl<'a, 'e, X: Exec> Port<'a, 'e, X> {
         master: u8,
         grid: NeoGeoTimebase,
         controls: &'a mut Controls,
+        memory: &'a mut Memory,
+        config: &'a NeoGeoConfig,
     ) -> Self {
         Self {
             exec,
@@ -94,6 +102,21 @@ impl<'a, 'e, X: Exec> Port<'a, 'e, X> {
             master,
             grid,
             controls,
+            memory,
+            config,
+        }
+    }
+
+    fn private_access(&mut self, req: &CycleReq) -> Option<u32> {
+        let _scope = self
+            .exec
+            .exec
+            .hooks()
+            .scope(crate::profile::Stage::BusDecode);
+        if self.master == MAIN {
+            private_main(self.memory, self.controls, self.config, req)
+        } else {
+            private_sound(self.memory, self.controls, self.config, req)
         }
     }
 }
@@ -116,6 +139,24 @@ impl<X: Exec> Bus for Port<'_, '_, X> {
         let index = usize::from(self.master);
         debug_assert_eq!(self.controls.records[index].phase(), RecordPhase::Idle);
         let (timing, clocks) = cycle_timing(self.grid, req);
+        // Keep a receipt for ties and cuts. A private cycle whose effect
+        // lands inside this window completes without one: RAM and ROM cannot
+        // see a later device edge, and the other CPU has not run yet.
+        if super::batched::<X>()
+            && let (Some(effect), Some(end)) = (timing.effect, timing.end)
+            && effect < self.until
+            && (self.master == MAIN || req.kind == CycleKind::Fetch)
+            && let Some(data) = self.private_access(req)
+        {
+            return Access::Done(Cycle {
+                grant: timing.grant,
+                sample: timing.sample,
+                effect,
+                end,
+                data,
+                status: CycleStatus::Ok,
+            });
+        }
         let record = &mut self.controls.records[index];
         *record = Transaction::posted(*req);
         if timing.end.is_none() {
@@ -149,9 +190,23 @@ impl<X: Exec> Bus for Port<'_, '_, X> {
 
     fn finish(&mut self, master: u8, seq: u32) -> Finish {
         let index = usize::from(master);
-        let record = &mut self.controls.records[index];
+        let record = &self.controls.records[index];
         debug_assert!(record.granted(master, seq));
         let req = *record.req();
+        // An earlier device edge can leave a private grant open. Finish it
+        // here only after any earlier sample and strictly before the new
+        // bound. Shared effects return to step_devices.
+        if super::batched::<X>()
+            && record
+                .pending_effect()
+                .is_some_and(|effect| effect < self.until)
+            && let Some(data) = self.private_access(&req)
+        {
+            let record = &mut self.controls.records[index];
+            record.mark_sample_taken();
+            assert!(record.apply_effect(data, CycleStatus::Ok));
+        }
+        let record = &mut self.controls.records[index];
         let Some(cycle) = record.retire() else {
             return Finish::Pending;
         };

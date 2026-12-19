@@ -73,7 +73,8 @@ impl System<NeoGeo> {
         self.debug_epoch
     }
 
-    /// One byte of the 68000 map with no side effect, or `None` for a port.
+    /// One byte of the 68000 map with no side effect, or `None` for a port or
+    /// unmapped address.
     #[must_use]
     pub fn neogeo_debug_main_byte(&self, address: u32) -> Option<u8> {
         self.machine.sys.peek(address & 0xff_ffff)
