@@ -451,16 +451,88 @@ impl NativeSession<S32xCd> {
         self.system.fired_adapter_hacks() | u32::from(self.staging.fired_video_hacks)
     }
 
-    pub fn set_integrity_mode(&mut self, enabled: bool) {
-        if enabled && let Some(debug) = &mut self.staging.debugger {
+    /// The active ADR-0005 integrity claim, if one is currently held.
+    #[must_use]
+    pub const fn active_integrity_claim(&self) -> Option<crate::IntegrityClaim> {
+        self.integrity_gate.active_claim()
+    }
+
+    /// Admit an ADR-0005 integrity claim from a clean cold boot.
+    ///
+    /// # Errors
+    /// Refuses CartFX-HUR boards, fast cartridge ROM hacks, split layer views,
+    /// enhanced audio, active cheats, and any timeline tainted since power-on.
+    pub fn enter_integrity_claim(
+        &mut self,
+        claim: crate::IntegrityClaim,
+    ) -> Result<(), top_host_api::DebugError> {
+        if self.has_graphics_board() {
+            return Err(top_host_api::DebugError::IntegrityOption(
+                "CartFX-HUR requires the Play profile.",
+            ));
+        }
+        if self
+            .system
+            .video_hacks()
+            .used(top_core::HackId::X32FastCartridgeRom)
+        {
+            return Err(top_host_api::DebugError::IntegrityOption(
+                "Fast cartridge ROM access requires a new load with the option off.",
+            ));
+        }
+        if self.staging.view != S32xView::Composite {
+            return Err(top_host_api::DebugError::IntegrityOption(
+                "Split 32X video layer views are unavailable in integrity mode.",
+            ));
+        }
+        if self.settings.enhanced_mix() {
+            return Err(top_host_api::DebugError::IntegrityOption(
+                "Audio enhancements must be off for an integrity claim.",
+            ));
+        }
+        if !self.cheats.is_empty() {
+            return Err(top_host_api::DebugError::IntegrityOption(
+                "Cheats must be disabled for an integrity claim.",
+            ));
+        }
+        self.integrity_gate.check_entry(self.cut().edge)?;
+        self.detach_for_integrity();
+        self.integrity_gate.enter(claim);
+        self.system.set_audio_mix(top_core::MdAudioMix::VA3);
+        Ok(())
+    }
+
+    /// End the active integrity claim immediately. Re-entering requires a
+    /// fresh cold boot so no claim spans a gap.
+    pub fn leave_integrity_claim(&mut self) {
+        self.integrity_gate.leave();
+        self.system.set_audio_mix(self.settings.audio_mix());
+    }
+
+    fn detach_for_integrity(&mut self) {
+        self.clear_cheats_for_integrity();
+        self.palette = None;
+        if let Some(debug) = &mut self.staging.debugger {
             debug.detach();
         }
-        self.integrity_gate.forced = enabled;
-        self.system.set_audio_mix(if enabled {
-            top_core::MdAudioMix::VA3
+        self.staging.prefix = None;
+        self.staging.layers = S32xLayers::default();
+        self.staging.view = S32xView::Composite;
+        self.port_movie = None;
+    }
+
+    pub fn set_integrity_mode(&mut self, enabled: bool) {
+        if enabled {
+            self.detach_for_integrity();
+            let claim = self
+                .integrity_gate
+                .active_claim()
+                .unwrap_or(crate::IntegrityClaim::Hardcore);
+            self.integrity_gate.enter(claim);
+            self.system.set_audio_mix(top_core::MdAudioMix::VA3);
         } else {
-            self.settings.audio_mix()
-        });
+            self.leave_integrity_claim();
+        }
     }
 
     #[must_use]
@@ -939,7 +1011,11 @@ impl CoreSession for NativeSession<S32xCd> {
             }
             HostEventKind::Reset(kind) => self.reset(kind),
             HostEventKind::Option { key, value } if key == S32X_VIDEO_VIEW_KEY => {
-                self.set_video_view(S32xView::parse(&value).ok_or(EventError::Unsupported)?);
+                let view = S32xView::parse(&value).ok_or(EventError::Unsupported)?;
+                if self.integrity_gate.forced && view != S32xView::Composite {
+                    return Err(EventError::Refused);
+                }
+                self.set_video_view(view);
                 Ok(())
             }
             HostEventKind::Option { key, value } => {
@@ -983,7 +1059,7 @@ impl CoreSession for NativeSession<S32xCd> {
         self.apply_cheats_at_cut();
         out.video = VideoOut::None;
         self.field_info = None;
-        if self.staging.debugger.is_some() {
+        if self.integrity_gate.check().is_ok() && self.staging.debugger.is_some() {
             return self.run_exact_frame(ctl, out);
         }
         let Some(interval) = self.system.predict_field() else {
@@ -1074,6 +1150,9 @@ impl CoreSession for NativeSession<S32xCd> {
     }
 
     fn layers(&mut self) -> Option<&mut dyn LayerTap> {
+        if self.integrity_gate.forced {
+            return None;
+        }
         self.field_info.as_ref()?;
         Some(&mut self.staging.layers)
     }
@@ -1751,5 +1830,99 @@ mod tests {
         assert_eq!(session.persisted_cd_bram(), changed);
         assert!(session.cd_bram_write().is_none());
         assert!(audio.0 > 0);
+    }
+
+    #[test]
+    fn gate_p_conformance_x32cd() {
+        use crate::IntegrityClaim;
+        use top_host_api::{DebugError, StateSink, StateToken};
+
+        struct Bytes(Vec<u8>);
+        impl StateSink for Bytes {
+            fn write(&mut self, data: &[u8]) -> Result<(), HostStateError> {
+                self.0.extend_from_slice(data);
+                Ok(())
+            }
+        }
+
+        for claim in [
+            IntegrityClaim::Hardcore,
+            IntegrityClaim::Ranked,
+            IntegrityClaim::Verify,
+        ] {
+            let mut s = session();
+            s.enter_integrity_claim(claim).unwrap();
+            assert_eq!(s.active_integrity_claim(), Some(claim));
+            assert!(s.integrity_mode());
+            assert!(s.layers().is_none());
+            let mut saved = Bytes(Vec::new());
+            assert_eq!(
+                s.save_state(StateContext::File, &mut saved),
+                Ok(StateToken::Unmanaged)
+            );
+            assert_eq!(
+                s.load_state(StateContext::File, StateSource::Bytes(&saved.0)),
+                Err(HostStateError::Refused)
+            );
+            assert_eq!(s.load_slot(&saved.0), Err(HostStateError::Refused));
+            assert_eq!(s.undo_load(), Err(HostStateError::Refused));
+            assert!(matches!(
+                s.import_cd_bram(&[7; top_core::CD_BRAM_LEN]),
+                Err(DebugError::Refused)
+            ));
+            assert_eq!(
+                s.push_event(HostEvent {
+                    at: None,
+                    kind: HostEventKind::Option {
+                        key: S32X_VIDEO_VIEW_KEY.into(),
+                        value: S32xView::Mars.key().into(),
+                    },
+                }),
+                Err(EventError::Refused)
+            );
+            assert_eq!(
+                s.set_cheats(top_cheats::Patches::from_patches([
+                    top_cheats::Patch::RamByte {
+                        address: 0xff_0000,
+                        value: 1,
+                    },
+                ])),
+                top_cheats::Support {
+                    rom: false,
+                    ram: false,
+                }
+            );
+            assert_eq!(s.active_integrity_claim(), Some(claim));
+
+            s.leave_integrity_claim();
+            assert_eq!(s.active_integrity_claim(), None);
+            assert_eq!(
+                s.enter_integrity_claim(claim),
+                Err(DebugError::IntegrityRequiresColdBoot)
+            );
+            s.load_state(StateContext::File, StateSource::Bytes(&saved.0))
+                .unwrap();
+            assert_eq!(s.active_integrity_claim(), None);
+        }
+
+        let mut split = session();
+        split.set_video_view(S32xView::Mars);
+        assert!(matches!(
+            split.enter_integrity_claim(IntegrityClaim::Hardcore),
+            Err(DebugError::IntegrityOption(_))
+        ));
+
+        let mut mode = session();
+        mode.set_integrity_mode(true);
+        assert_eq!(
+            mode.active_integrity_claim(),
+            Some(IntegrityClaim::Hardcore)
+        );
+        mode.set_integrity_mode(false);
+        assert_eq!(mode.active_integrity_claim(), None);
+        assert_eq!(
+            mode.enter_integrity_claim(IntegrityClaim::Hardcore),
+            Err(DebugError::IntegrityRequiresColdBoot)
+        );
     }
 }

@@ -235,7 +235,7 @@ impl NativeSession<MdCd> {
         self.system
             .import_cd_bram(bytes)
             .map_err(|_| top_host_api::DebugError::InvalidTarget)?;
-        self.integrity_gate.outside_writes = self.integrity_gate.outside_writes.wrapping_add(1);
+        self.integrity_gate.record_outside_write();
         self.staging
             .bram
             .import(bytes, self.system.cd_bram_generation());
@@ -257,11 +257,15 @@ impl NativeSession<MdCd> {
 
     /// Replace the cartridge's persistent image, whole.
     /// # Errors
-    /// Refuses an image whose length is not the save device's.
+    /// Refuses integrity mode after the initial load, or an image whose
+    /// length is not the save device's.
     pub fn import_save(&mut self, bytes: &[u8]) -> Result<(), top_core::cartridge::CartError> {
+        if self.integrity_gate.forced && self.next_index != 0 {
+            return Err(top_core::cartridge::CartError::NoNativeInterface);
+        }
         self.system.import_save(bytes)?;
         if self.next_index != 0 {
-            self.integrity_gate.outside_writes = self.integrity_gate.outside_writes.wrapping_add(1);
+            self.integrity_gate.record_outside_write();
         }
         Ok(())
     }
@@ -270,6 +274,57 @@ impl NativeSession<MdCd> {
         self.integrity_gate
             .check()
             .map_err(|_| top_host_api::DebugError::Refused)
+    }
+
+    /// The active ADR-0005 integrity claim, if one is currently held.
+    #[must_use]
+    pub const fn active_integrity_claim(&self) -> Option<crate::IntegrityClaim> {
+        self.integrity_gate.active_claim()
+    }
+
+    /// Admit an ADR-0005 integrity claim from a clean cold boot.
+    ///
+    /// # Errors
+    /// Refuses machine-altering or informed-presentation options, active
+    /// cheats, and any timeline tainted since power-on.
+    pub fn enter_integrity_claim(
+        &mut self,
+        claim: crate::IntegrityClaim,
+    ) -> Result<(), top_host_api::DebugError> {
+        if self
+            .system
+            .video_hacks()
+            .used(top_core::HackId::SvpClockMultiplier)
+        {
+            return Err(top_host_api::DebugError::IntegrityOption(
+                "SVP clock multiplier requires a new load at 1× (hardware).",
+            ));
+        }
+        if self.settings.enhanced_mix() {
+            return Err(top_host_api::DebugError::IntegrityOption(
+                "Audio enhancements must be off for an integrity claim.",
+            ));
+        }
+        if !self.cheats.is_empty() {
+            return Err(top_host_api::DebugError::IntegrityOption(
+                "Cheats must be disabled for an integrity claim.",
+            ));
+        }
+        self.integrity_gate.check_entry(self.cut().edge)?;
+        self.clear_cheats_for_integrity();
+        self.palette = None;
+        self.staging.swap_movie = None;
+        self.port_movie = None;
+        self.integrity_gate.enter(claim);
+        self.system.set_audio_mix(top_core::MdAudioMix::VA3);
+        Ok(())
+    }
+
+    /// End the active integrity claim immediately. Re-entering requires a
+    /// fresh cold boot so no claim spans a gap.
+    pub fn leave_integrity_claim(&mut self) {
+        self.integrity_gate.leave();
+        self.system.set_audio_mix(self.settings.audio_mix());
     }
 
     /// # Errors
@@ -285,12 +340,20 @@ impl NativeSession<MdCd> {
                 "SVP clock multiplier requires a new load at 1× (hardware).",
             ));
         }
-        self.integrity_gate.forced = enabled;
-        self.system.set_audio_mix(if enabled {
-            top_core::MdAudioMix::VA3
+        if enabled {
+            self.clear_cheats_for_integrity();
+            self.palette = None;
+            self.staging.swap_movie = None;
+            self.port_movie = None;
+            let claim = self
+                .integrity_gate
+                .active_claim()
+                .unwrap_or(crate::IntegrityClaim::Hardcore);
+            self.integrity_gate.enter(claim);
+            self.system.set_audio_mix(top_core::MdAudioMix::VA3);
         } else {
-            self.settings.audio_mix()
-        });
+            self.leave_integrity_claim();
+        }
         Ok(())
     }
 
@@ -449,7 +512,7 @@ impl NativeSession<top_core::S32xCd> {
         self.system
             .import_cd_bram(bytes)
             .map_err(|_| top_host_api::DebugError::InvalidTarget)?;
-        self.integrity_gate.outside_writes = self.integrity_gate.outside_writes.wrapping_add(1);
+        self.integrity_gate.record_outside_write();
         self.staging
             .bram
             .import(bytes, self.system.cd_bram_generation());
@@ -490,9 +553,12 @@ impl NativeSession<Md> {
         &mut self,
         bytes: &[u8],
     ) -> Result<(), top_core::cartridge::CartError> {
+        if self.integrity_gate.forced && self.next_index != 0 {
+            return Err(top_core::cartridge::CartError::NoNativeInterface);
+        }
         self.system.import_xband_game_save(bytes)?;
         if self.next_index != 0 {
-            self.integrity_gate.outside_writes = self.integrity_gate.outside_writes.wrapping_add(1);
+            self.integrity_gate.record_outside_write();
         }
         Ok(())
     }
@@ -733,11 +799,15 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
 
     /// Replace the cartridge's persistent image, whole.
     /// # Errors
-    /// Refuses an image whose length is not the save device's.
+    /// Refuses integrity mode after the initial load, or an image whose
+    /// length is not the save device's.
     pub fn import_save(&mut self, bytes: &[u8]) -> Result<(), top_core::cartridge::CartError> {
+        if self.integrity_gate.forced && self.next_index != 0 {
+            return Err(top_core::cartridge::CartError::NoNativeInterface);
+        }
         self.system.import_save(bytes)?;
         if self.next_index != 0 {
-            self.integrity_gate.outside_writes = self.integrity_gate.outside_writes.wrapping_add(1);
+            self.integrity_gate.record_outside_write();
         }
         Ok(())
     }

@@ -6,14 +6,14 @@ pub use top_host_api::S32xView;
 
 use top_core::{InputEvent, PortId, System};
 use top_host_api::{
-    AvInfo, CoreInfo, CoreSession, EventError, Field, FrameOutputs, HostEvent, HostEventKind,
-    IntegrityReport, LayerTap, Level, MediaControl, MemoryMap, OptionSet, PcmBatch, PortSet, Probe,
-    Ratio, ResetKind, RunControl, RunOutcome, SessionCaps, StateContext, StateError, StateSink,
-    StateSource, StateToken, Time, VideoOut,
+    AvInfo, CoreInfo, CoreSession, DebugError, EventError, Field, FrameOutputs, HostEvent,
+    HostEventKind, IntegrityReport, LayerTap, Level, MediaControl, MemoryMap, OptionSet, PcmBatch,
+    PortSet, Probe, Ratio, ResetKind, RunControl, RunOutcome, SessionCaps, StateContext,
+    StateError, StateSink, StateSource, StateToken, Time, VideoOut,
 };
 
 use crate::{
-    Capture, FrameDigests, MdSettings, NativeSession, SessionSystem, Surface,
+    Capture, FrameDigests, IntegrityClaim, MdSettings, NativeSession, SessionSystem, Surface,
     md::{ASPECT, NoMemory, PCM_RATE, RASTER_ROWS, event_error, md_buttons, md_port},
     project,
     settings::{APERTURE_KEY, DAC_PROFILE_KEY},
@@ -209,7 +209,111 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
         self.system.reported_adapter_hacks()
     }
 
+    /// The active ADR-0005 integrity claim, if one is currently held.
+    #[must_use]
+    pub const fn active_integrity_claim(&self) -> Option<IntegrityClaim> {
+        self.integrity_gate.active_claim()
+    }
+
+    /// Admit an ADR-0005 integrity claim from a clean cold boot.
+    ///
+    /// # Errors
+    /// Refuses live PRO boards, fast cartridge ROM hacks, split layer views,
+    /// enhanced audio, active cheats, and any timeline tainted since power-on.
+    pub fn enter_integrity_claim(&mut self, claim: IntegrityClaim) -> Result<(), DebugError> {
+        if self.has_accelerator() {
+            return Err(DebugError::IntegrityOption(
+                "Live PRO boards require the Play profile.",
+            ));
+        }
+        if self
+            .system
+            .video_hacks()
+            .used(top_core::HackId::X32FastCartridgeRom)
+        {
+            return Err(DebugError::IntegrityOption(
+                "Fast cartridge ROM access requires a new load with the option off.",
+            ));
+        }
+        if self.staging.view != S32xView::Composite {
+            return Err(DebugError::IntegrityOption(
+                "Split 32X video layer views are unavailable in integrity mode.",
+            ));
+        }
+        if self.settings.enhanced_mix() {
+            return Err(DebugError::IntegrityOption(
+                "Audio enhancements must be off for an integrity claim.",
+            ));
+        }
+        if !self.cheats.is_empty() {
+            return Err(DebugError::IntegrityOption(
+                "Cheats must be disabled for an integrity claim.",
+            ));
+        }
+        self.integrity_gate.check_entry(self.cut().edge)?;
+        self.detach_for_integrity();
+        self.integrity_gate.enter(claim);
+        self.system.set_audio_mix(top_core::MdAudioMix::VA3);
+        Ok(())
+    }
+
+    /// End the active integrity claim immediately. Re-entering requires a
+    /// fresh cold boot so no claim spans a gap.
+    pub fn leave_integrity_claim(&mut self) {
+        self.integrity_gate.leave();
+        self.system.set_audio_mix(self.settings.audio_mix());
+    }
+
+    fn detach_for_integrity(&mut self) {
+        self.clear_cheats_for_integrity();
+        self.palette = None;
+        self.staging.debugger.detach();
+        self.staging.prefix = None;
+        self.staging.layers = None;
+        self.staging.view = S32xView::Composite;
+        self.disable_rewind();
+        self.port_movie = None;
+    }
+
+    /// Enter or leave integrity mode, detaching probes, layers, cheats and
+    /// rewind on entry.
+    ///
+    /// # Errors
+    /// Refuses live PRO boards or fast cartridge ROM hacks.
+    pub fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), DebugError> {
+        if enabled && self.has_accelerator() {
+            return Err(DebugError::IntegrityOption(
+                "Live PRO boards require the Play profile.",
+            ));
+        }
+        if enabled
+            && self
+                .system
+                .video_hacks()
+                .used(top_core::HackId::X32FastCartridgeRom)
+        {
+            return Err(DebugError::IntegrityOption(
+                "Fast cartridge ROM access requires a new load with the option off.",
+            ));
+        }
+        if enabled {
+            self.detach_for_integrity();
+            let claim = self
+                .integrity_gate
+                .active_claim()
+                .unwrap_or(IntegrityClaim::Hardcore);
+            self.integrity_gate.enter(claim);
+            self.system.set_audio_mix(top_core::MdAudioMix::VA3);
+        } else {
+            self.leave_integrity_claim();
+        }
+        Ok(())
+    }
+
     pub fn set_video_view(&mut self, view: S32xView) {
+        if self.integrity_gate.forced && view != S32xView::Composite {
+            return;
+        }
         self.staging.view = view;
         if view == S32xView::Composite {
             self.staging.layers = None;
@@ -312,7 +416,11 @@ impl<const PEER: bool> CoreSession for NativeSession<top_core::S32xProfile<false
             HostEventKind::Option { key, value }
                 if key == crate::S32X_VIDEO_VIEW_KEY && at == cut =>
             {
-                self.set_video_view(S32xView::parse(&value).ok_or(EventError::Unsupported)?);
+                let view = S32xView::parse(&value).ok_or(EventError::Unsupported)?;
+                if self.integrity_gate.forced && view != S32xView::Composite {
+                    return Err(EventError::Refused);
+                }
+                self.set_video_view(view);
                 Ok(())
             }
             HostEventKind::Pad { port, buttons } if at == cut => self.sample_pad(port, buttons),
@@ -429,7 +537,7 @@ impl<const PEER: bool> CoreSession for NativeSession<top_core::S32xProfile<false
         }
         let layers = (ctl.video && self.staging.view != S32xView::Composite)
             .then(|| self.staging.layers.get_or_insert_with(Default::default));
-        let complete = if self.staging.debugger.armed() {
+        let complete = if self.integrity_gate.check().is_ok() && self.staging.debugger.armed() {
             let (outcome, complete) = crate::x32_video::debug_field(
                 &mut self.system,
                 &mut self.staging.debugger,
@@ -622,6 +730,9 @@ impl<const PEER: bool> CoreSession for NativeSession<top_core::S32xProfile<false
         Some(self)
     }
     fn layers(&mut self) -> Option<&mut dyn LayerTap> {
+        if self.integrity_gate.forced {
+            return None;
+        }
         self.staging
             .layers
             .as_mut()

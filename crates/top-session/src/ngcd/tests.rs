@@ -515,7 +515,64 @@ fn integrity_claim_gates_refuse_speed_protection_universe_diagnostic_and_missing
         assert!(diag.enter_integrity_claim(claim).is_err());
     }
 
-    // 5) Eligible Stock + Native + Protection On admits all 3 claims and records resolved options.
+    // 5) Eligible Stock + Native + Protection On admits all 3 claims, refuses
+    // forbidden operations without dropping the claim, and taints on leave.
+    for claim in claims {
+        let mut eligible = mk(
+            NgcdOptions {
+                speed: CdSpeed::Native,
+                protection: ProtectionMode::On,
+                rules: ProtectionRules::empty(),
+            },
+            NgcdFirmwareClass::Stock,
+            false,
+        );
+        eligible.enter_integrity_claim(claim).unwrap();
+        assert_eq!(eligible.active_integrity_claim(), Some(claim));
+        assert!(eligible.integrity_mode());
+        assert!(!eligible.configure_rewind(4 * eligible.positional_len(), 8));
+        assert_eq!(eligible.rewind(1), Err(StateError::Refused));
+        let mut slot = eligible.new_slot();
+        eligible.save_slot(&mut slot).unwrap();
+        assert_eq!(eligible.load_slot(&mut slot), Err(StateError::Refused));
+        assert_eq!(
+            eligible.push_event(HostEvent {
+                at: None,
+                kind: HostEventKind::Option {
+                    key: NGCD_RUN_AHEAD_KEY.into(),
+                    value: "1".into(),
+                },
+            }),
+            Err(EventError::Refused)
+        );
+        let mut bytes = Vec::new();
+        struct Sink<'a>(&'a mut Vec<u8>);
+        impl StateSink for Sink<'_> {
+            fn write(&mut self, data: &[u8]) -> Result<(), StateError> {
+                self.0.extend_from_slice(data);
+                Ok(())
+            }
+        }
+        eligible
+            .save_state(StateContext::File, &mut Sink(&mut bytes))
+            .unwrap();
+        assert_eq!(
+            eligible.load_state(StateContext::File, StateSource::Bytes(&bytes)),
+            Err(StateError::Refused)
+        );
+        assert_eq!(eligible.active_integrity_claim(), Some(claim));
+        eligible.leave_integrity_claim();
+        assert!(!eligible.integrity_mode());
+        assert_eq!(eligible.active_integrity_claim(), None);
+        assert_eq!(
+            eligible.enter_integrity_claim(claim),
+            Err(top_host_api::DebugError::IntegrityRequiresColdBoot)
+        );
+        eligible
+            .load_state(StateContext::File, StateSource::Bytes(&bytes))
+            .unwrap();
+        assert_eq!(eligible.active_integrity_claim(), None);
+    }
     let mut eligible = mk(
         NgcdOptions {
             speed: CdSpeed::Native,
@@ -525,12 +582,13 @@ fn integrity_claim_gates_refuse_speed_protection_universe_diagnostic_and_missing
         NgcdFirmwareClass::Stock,
         false,
     );
-    for claim in claims {
-        eligible.enter_integrity_claim(claim).unwrap();
-        assert!(eligible.integrity_mode());
-        eligible.leave_integrity_claim();
-        assert!(!eligible.integrity_mode());
-    }
+    eligible.set_integrity_mode(true).unwrap();
+    assert_eq!(
+        eligible.active_integrity_claim(),
+        Some(IntegrityClaim::Hardcore)
+    );
+    eligible.set_integrity_mode(false).unwrap();
+    assert_eq!(eligible.active_integrity_claim(), None);
     let replay = eligible.replay_identity();
     assert_eq!(replay.speed, CdSpeed::Native);
     assert_eq!(replay.protection, ProtectionMode::On);

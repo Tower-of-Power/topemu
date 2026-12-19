@@ -553,6 +553,9 @@ impl MldSession {
                 if key == crate::settings::RUN_AHEAD_KEY =>
             {
                 let depth = value.parse().ok();
+                if depth.is_some() && self.claim.is_some() {
+                    return Err(EventError::Refused);
+                }
                 self.cd.push_event(event)?;
                 self.set_run_ahead_depth(depth)
                     .map_err(|_| EventError::Refused)

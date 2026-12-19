@@ -244,3 +244,74 @@ fn paused_state_restore_offers_a_backup_after_an_older_acknowledgement() {
     s.acknowledge_save_store(store, restored.id(), WriteAck::Incomplete);
     assert!(s.save_store_write(store).unwrap().backup_before_write());
 }
+
+#[test]
+fn gate_p_conformance_mdcd() {
+    use crate::IntegrityClaim;
+    use top_host_api::{DebugError, EventError, HostEvent, HostEventKind, StateToken};
+
+    for claim in [
+        IntegrityClaim::Hardcore,
+        IntegrityClaim::Ranked,
+        IntegrityClaim::Verify,
+    ] {
+        let mut s = session();
+        s.enter_integrity_claim(claim).unwrap();
+        assert_eq!(s.active_integrity_claim(), Some(claim));
+        assert!(s.integrity_mode());
+        let mut saved = Bytes::default();
+        assert_eq!(
+            s.save_state(StateContext::File, &mut saved),
+            Ok(StateToken::Unmanaged)
+        );
+        assert_eq!(
+            s.load_state(StateContext::File, StateSource::Bytes(&saved.0)),
+            Err(StateError::Refused)
+        );
+        assert_eq!(s.rewind(1), Err(StateError::Unsupported));
+        assert!(matches!(
+            s.import_cd_bram(&[7; top_core::CD_BRAM_LEN]),
+            Err(DebugError::IntegrityOption(_))
+        ));
+        assert_eq!(
+            s.set_cheats(top_cheats::Patches::from_patches([
+                top_cheats::Patch::RamByte {
+                    address: 0xff_0000,
+                    value: 1,
+                },
+            ])),
+            top_cheats::Support {
+                rom: false,
+                ram: false,
+            }
+        );
+        assert_eq!(
+            s.push_event(HostEvent {
+                at: None,
+                kind: HostEventKind::Option {
+                    key: "md_strict_video".into(),
+                    value: "on".into(),
+                },
+            }),
+            Err(EventError::Refused)
+        );
+        assert_eq!(s.active_integrity_claim(), Some(claim));
+
+        s.leave_integrity_claim();
+        assert_eq!(s.active_integrity_claim(), None);
+        assert_eq!(
+            s.enter_integrity_claim(claim),
+            Err(DebugError::IntegrityRequiresColdBoot)
+        );
+        s.load_state(StateContext::File, StateSource::Bytes(&saved.0))
+            .unwrap();
+        assert_eq!(s.active_integrity_claim(), None);
+    }
+
+    let mut late = session();
+    field(&mut late, ExecutionPhase::Retained);
+    assert_eq!(
+        late.enter_integrity_claim(IntegrityClaim::Hardcore),
+        Err(DebugError::IntegrityRequiresColdBoot)
+    );
+}

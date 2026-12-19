@@ -2202,3 +2202,123 @@ fn a5_dense_marks_retain_order_across_batches() {
         assert!(line.iter().map(|hit| hit.rule_id).eq(ids.iter().copied()));
     }
 }
+
+#[test]
+fn gate_p_conformance_md() {
+    use crate::{IntegrityClaim, PaletteEdit};
+    use top_host_api::DebugError;
+
+    for claim in [
+        IntegrityClaim::Hardcore,
+        IntegrityClaim::Ranked,
+        IntegrityClaim::Verify,
+    ] {
+        let mut s = native();
+        assert!(s.enable_rewind(8 * 1024 * 1024));
+        s.set_rule(Rule {
+            source: crate::M68K,
+            selector: RuleSelector::Instruction { pc: 0x200 },
+        })
+        .unwrap();
+        let _pause = s.pause_handle().unwrap();
+        s.capture_palette_pixels(true).unwrap();
+        s.attach_observation(1).unwrap();
+        s.enter_integrity_claim(claim).unwrap();
+        assert_eq!(s.active_integrity_claim(), Some(claim));
+        assert!(s.integrity_mode());
+        assert!(!s.armed());
+        assert!(s.rules().is_empty());
+        assert!(s.probe().is_none());
+        assert_eq!(s.pause_handle().err(), Some(DebugError::Refused));
+        assert!(s.attach_observation(2).is_err());
+        assert_eq!(s.capture_palette_pixels(true), Err(DebugError::Refused));
+        assert_eq!(
+            s.edit_palette(PaletteEdit::Set {
+                index: 1,
+                word: 0x222,
+                locked: false,
+            }),
+            Err(DebugError::Refused)
+        );
+        let saved = save(&mut s, StateContext::File);
+        assert_eq!(
+            s.load_state(StateContext::File, StateSource::Bytes(&saved)),
+            Err(StateError::Refused)
+        );
+        assert_eq!(s.rewind(1), Err(StateError::Refused));
+        assert_eq!(
+            s.import_ram(top_core::MdMemoryRegion::WorkRam, 0, &[0; top_state::PAGE]),
+            Err(top_core::RamImportError::UnexposedRegion)
+        );
+        assert_eq!(
+            s.set_cheats(top_cheats::Patches::from_patches([
+                top_cheats::Patch::RamByte {
+                    address: 0xff_0000,
+                    value: 1,
+                },
+            ])),
+            top_cheats::Support {
+                rom: false,
+                ram: false,
+            }
+        );
+        assert_eq!(
+            s.push_event(HostEvent {
+                at: None,
+                kind: HostEventKind::Option {
+                    key: "md_strict_video".into(),
+                    value: "on".into(),
+                },
+            }),
+            Err(EventError::Refused)
+        );
+        // Refused operations never drop the active claim.
+        assert_eq!(s.active_integrity_claim(), Some(claim));
+
+        s.leave_integrity_claim();
+        assert_eq!(s.active_integrity_claim(), None);
+        assert!(!s.integrity_mode());
+        assert_eq!(
+            s.enter_integrity_claim(claim),
+            Err(DebugError::IntegrityRequiresColdBoot)
+        );
+        s.load_state(StateContext::File, StateSource::Bytes(&saved))
+            .unwrap();
+        assert_eq!(s.active_integrity_claim(), None);
+    }
+
+    // `set_integrity_mode` delegates cleanly and leaving taints cold-boot entry.
+    let mut mode = native();
+    mode.set_integrity_mode(true).unwrap();
+    assert_eq!(
+        mode.active_integrity_claim(),
+        Some(IntegrityClaim::Hardcore)
+    );
+    mode.set_integrity_mode(false).unwrap();
+    assert_eq!(mode.active_integrity_claim(), None);
+    assert_eq!(
+        mode.enter_integrity_claim(IntegrityClaim::Hardcore),
+        Err(DebugError::IntegrityRequiresColdBoot)
+    );
+
+    // Entry after advancing past cut 0 or tainting via import/cheat fails.
+    let mut advanced = native();
+    step(&mut advanced, RUN.phase);
+    assert_eq!(
+        advanced.enter_integrity_claim(IntegrityClaim::Hardcore),
+        Err(DebugError::IntegrityRequiresColdBoot)
+    );
+
+    let mut cheated = native();
+    let support = cheated.set_cheats(top_cheats::Patches::from_patches([
+        top_cheats::Patch::RamByte {
+            address: 0xff_0000,
+            value: 1,
+        },
+    ]));
+    assert!(support.ram);
+    assert!(matches!(
+        cheated.enter_integrity_claim(IntegrityClaim::Hardcore),
+        Err(DebugError::IntegrityOption(_))
+    ));
+}
