@@ -26,3 +26,5 @@ Trace the BIOS card-size probe (oracle) with images of each size; read the card 
 ## Current implementation choice
 
 Only the 2 KiB 8-bit card is in the contract.
+
+Implemented (I-NG-CARD1, #883): fixed 2 KiB 8-bit JEIDA card (`MEMCARD_BYTES`, mirrored every 4 KiB through `800000..=BFFFFF`). `CardBoot` refuses any other image length with `BootError::Card`.

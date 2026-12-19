@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! State chunks of the cartridge family (ADR-0021 "State identity and compatibility").
 //!
-//! Tags, behaviour epoch 2, tie revision 1, Positional schema revision 1 (`NGCT`
-//! File chunk version 2, the others version 1):
+//! Tags, behaviour epoch 3, tie revision 1, Positional schema revision 1 (`NGCT`
+//! File chunk version 3, `OPNB` version 2, the others version 1):
 //!
 //! | File instance | Tag | Contents |
 //! |---|---|---|
@@ -19,16 +19,23 @@
 //! | `NCMV` | `NGMV` | cabinet outputs: coin counter coils, counts and lockouts |
 //! | `NCRT` | `NGRT` | the uPD4990A: counter, registers, pins, modes and phases |
 //!
-//! and the 64 KiB battery RAM as the durable block `NCMV` key 1. `NGMC`
-//! (card) arrives with I-NG-CARD1. Work RAM, Z80 RAM, palette and VRAM are
-//! blocks. ROM regions stay outside state and enter identity through their
-//! digests. The cabinet wiring, the boot-class DIPs and the RTC policy enter
-//! identity; the sealed seed and the initial backup hash are boot inputs.
+//! and the 64 KiB battery RAM as the durable block `NCMV` key 1.
+//! Behaviour epoch 3 (I-NG-CARD1) adds, on both AES and MVS:
+//!
+//! | File instance | Tag | Contents |
+//! |---|---|---|
+//! | `NCMC` | `NGMC` | 2 KiB JEIDA memory-card slot: presence, write-protect, bank |
+//!
+//! and the 2 KiB card image as the durable block `NCMC` key 1. Work RAM, Z80
+//! RAM, palette and VRAM are blocks. ROM regions stay outside state and enter
+//! identity through their digests. The cabinet wiring, the boot-class DIPs and
+//! the RTC policy enter identity; the sealed seed, the initial backup hash and
+//! the initial card inputs are boot inputs.
 
 use super::{
     HOST_CAPACITY, HostChange, NeoGeo, NeoGeoConfig, NeoGeoMachine, System, TIE_REVISION,
     bus::cycle_timing,
-    memory::{CABINET_PATH, Controls},
+    memory::{CABINET_PATH, CARD_PATH, Controls},
 };
 use crate::{Scratch, StateError};
 use alloc::vec::Vec;
@@ -37,6 +44,7 @@ use top_bus::{RecordPhase, SampleAt, Size, Transaction};
 use top_cart::neogeo::{PWindows, z80_banking::Z80Banks};
 use top_m68000::M68000;
 use top_neogeo::{
+    card::MemoryCard,
     mvs::{self, Cabinet, Fit},
     profile::Board,
     regs::Registers,
@@ -78,7 +86,7 @@ pod_struct!(BoardScalars {
     4 => host: [Option<HostChange>; HOST_CAPACITY], 5 => mixer: NeoGeoMixer,
 });
 
-/// `NGCT` v2: the board of the File form (v1 was the CORE1 layout).
+/// `NGCT` v3: the board of the File form (v1 was CORE1, v2 was MVS1).
 #[derive(Clone, Copy)]
 struct BoardFile {
     regs: Registers,
@@ -118,6 +126,14 @@ struct RtcFile {
 
 pod_struct!(RtcFile { 1 => chip: Upd4990a });
 
+/// `NGMC` v1: the 2 KiB JEIDA memory-card slot of AES and MVS.
+#[derive(Clone, Copy)]
+struct CardFile {
+    card: MemoryCard,
+}
+
+pod_struct!(CardFile { 1 => card: MemoryCard });
+
 const CABINET_FILE: Schema<CabinetFile> = Schema {
     tag: *b"NGMV",
     version: 1,
@@ -128,14 +144,20 @@ const RTC_FILE: Schema<RtcFile> = Schema {
     version: 1,
     previous: None,
 };
+const CARD_FILE: Schema<CardFile> = Schema {
+    tag: *b"NGMC",
+    version: 1,
+    previous: None,
+};
 const RTC_PATH: [u8; 4] = *b"NCRT";
 
-/// Version 2 (behaviour epoch 2): the host queue's input source gained `Dips`, which
-/// changes the layout of `NGCT`. A version 1 chunk belongs to epoch 1 and is not
-/// read (no migration: the epoch bump already refuses an epoch 1 File).
+/// Version 3 (behaviour epoch 3): the host queue's input source gained
+/// `CardInserted` and `CardWriteProtect`, which changes the layout of `NGCT`.
+/// Earlier versions belong to earlier epochs and are not read (no migration:
+/// the epoch bump already refuses epoch 1 and 2 Files).
 const BOARD_FILE: Schema<BoardFile> = Schema {
     tag: *b"NGCT",
-    version: 2,
+    version: 3,
     previous: None,
 };
 const SLOT_FILE: Schema<SlotFile> = Schema {
@@ -181,6 +203,8 @@ impl FileMachine for NeoGeoMachine {
         v.instance(CABINET_PATH, &CABINET_FILE, &mut cabinet)?;
         let mut rtc = RtcFile { chip: c.rtc };
         v.instance(RTC_PATH, &RTC_FILE, &mut rtc)?;
+        let mut card = CardFile { card: c.card };
+        v.instance(CARD_PATH, &CARD_FILE, &mut card)?;
         s.board.controls = Controls {
             records: board.records,
             regs: board.regs,
@@ -189,6 +213,7 @@ impl FileMachine for NeoGeoMachine {
             banks: slot.banks,
             cabinet: cabinet.cabinet,
             rtc: rtc.chip,
+            card: card.card,
         };
         s.board.host = board.host;
         s.board.mixer = board.mixer;
@@ -297,6 +322,7 @@ impl Stateful for NeoGeoMachine {
         if c.regs.board != board
             || !c.pwin.valid(config.p_len())
             || !c.banks.valid()
+            || !c.card.valid()
             || c.ipl.level != c.regs.irq.level()
             || c.ipl.changed_at.domain != board.domain()
             || !c.ipl.direct_valid(&super::ipl_receiver(board), 7)
@@ -353,13 +379,15 @@ impl Stateful for NeoGeoMachine {
     fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
         self.memory.video.blocks(&mut f);
         self.memory.ram.iter().for_each(&mut f);
-        self.memory.backup.iter().for_each(f);
+        self.memory.backup.iter().for_each(&mut f);
+        f(&self.memory.card);
     }
 
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
         self.memory.video.blocks_mut(&mut f);
         self.memory.ram.iter_mut().for_each(&mut f);
-        self.memory.backup.iter_mut().for_each(f);
+        self.memory.backup.iter_mut().for_each(&mut f);
+        f(&mut self.memory.card);
     }
 }
 
@@ -611,10 +639,11 @@ mod layout_tests {
     fn neogeo_chunk_layouts_are_locked() {
         let lock = include_str!("../../../../schema.lock");
         for (tag, version, layout) in [
-            (*b"NGCT", 2u16, file::layout::<BoardFile>()),
+            (*b"NGCT", 3u16, file::layout::<BoardFile>()),
             (*b"NGCR", 1, file::layout::<SlotFile>()),
             (*b"NGMV", 1, file::layout::<CabinetFile>()),
             (*b"NGRT", 1, file::layout::<RtcFile>()),
+            (*b"NGMC", 1, file::layout::<CardFile>()),
             (
                 CartOpnb::CHUNK,
                 CartOpnb::VERSION,
