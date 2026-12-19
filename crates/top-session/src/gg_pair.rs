@@ -192,11 +192,29 @@ impl GgPairSession {
         self.focus = seat;
     }
 
+    /// The active ADR-0005 integrity claim, if one is currently held.
+    #[must_use]
+    pub const fn active_integrity_claim(&self) -> Option<IntegrityClaim> {
+        self.gate.active_claim()
+    }
+
+    /// Whether the pair's integrity gate is currently closed.
+    #[must_use]
+    pub const fn integrity_mode(&self) -> bool {
+        self.gate.forced
+    }
+
+    /// External writes recorded since power-on.
+    #[must_use]
+    pub const fn outside_writes(&self) -> u64 {
+        self.gate.outside_writes
+    }
+
     /// Admit the common cold-boot epoch after checking both seats.
     ///
     /// # Errors
     /// Refuses machine-altering options on either seat or invalidated provenance.
-    pub fn enter_integrity_claim(&mut self, _claim: IntegrityClaim) -> Result<(), DebugError> {
+    pub fn enter_integrity_claim(&mut self, claim: IntegrityClaim) -> Result<(), DebugError> {
         IntegrityGate::check_enhanced_psg(
             self.session_identity()
                 .manifest
@@ -204,12 +222,35 @@ impl GgPairSession {
                 .iter()
                 .any(|seat| seat.enhanced_psg.is_some()),
         )?;
-        if self.cut().edge != 0 || self.gate.cold_boot_invalidated {
-            return Err(DebugError::IntegrityRequiresColdBoot);
-        }
-        self.gate.forced = true;
+        self.gate.check_entry(self.cut().edge)?;
+        self.gate.enter(claim);
+        self.prediction = None;
         self.clear_rewind();
+        self.states.rewind = None;
         Ok(())
+    }
+
+    /// End the active integrity claim immediately. Re-entering requires a
+    /// fresh cold boot so no claim spans a gap.
+    pub const fn leave_integrity_claim(&mut self) {
+        self.gate.leave();
+    }
+
+    /// Delegate to [`Self::enter_integrity_claim`] with
+    /// [`IntegrityClaim::Hardcore`] or [`Self::leave_integrity_claim`].
+    ///
+    /// # Errors
+    /// Same as [`Self::enter_integrity_claim`].
+    pub fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), DebugError> {
+        if enabled {
+            if self.gate.active_claim().is_some() {
+                return Ok(());
+            }
+            self.enter_integrity_claim(IntegrityClaim::Hardcore)
+        } else {
+            self.leave_integrity_claim();
+            Ok(())
+        }
     }
 
     pub(crate) fn advance_field(

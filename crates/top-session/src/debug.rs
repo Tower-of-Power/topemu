@@ -1796,7 +1796,80 @@ impl DebugSession {
         Ok(())
     }
 
+    /// The active ADR-0005 integrity claim, if one is currently held.
+    #[must_use]
+    pub const fn active_integrity_claim(&self) -> Option<crate::IntegrityClaim> {
+        self.integrity_gate.active_claim()
+    }
+
+    /// Admit an ADR-0005 integrity claim from a clean cold boot.
+    ///
+    /// # Errors
+    /// Refuses machine-altering or informed-presentation options, active
+    /// cheats or run-ahead, and any timeline tainted since power-on.
+    pub fn enter_integrity_claim(
+        &mut self,
+        claim: crate::IntegrityClaim,
+    ) -> Result<(), DebugError> {
+        if self
+            .system
+            .video_hacks()
+            .used(top_core::HackId::SvpClockMultiplier)
+        {
+            return Err(DebugError::IntegrityOption(
+                "SVP clock multiplier requires a new load at 1× (hardware).",
+            ));
+        }
+        if self.settings.enhanced_mix() {
+            return Err(DebugError::IntegrityOption(
+                "Audio enhancements must be off for an integrity claim.",
+            ));
+        }
+        if self.run_ahead_depth().is_some() {
+            return Err(DebugError::IntegrityOption(
+                "Run-ahead must be disabled for an integrity claim.",
+            ));
+        }
+        if !self.cheats.is_empty() {
+            return Err(DebugError::IntegrityOption(
+                "Cheats must be disabled for an integrity claim.",
+            ));
+        }
+        self.integrity_gate.check_entry(self.cut().edge)?;
+        self.detach_for_integrity();
+        self.integrity_gate.enter(claim);
+        self.system.set_audio_mix(top_core::MdAudioMix::VA3);
+        Ok(())
+    }
+
+    /// End the active integrity claim immediately. Re-entering requires a
+    /// fresh cold boot so no claim spans a gap.
+    pub fn leave_integrity_claim(&mut self) {
+        self.integrity_gate.leave();
+        self.system.set_audio_mix(self.settings.audio_mix());
+    }
+
+    fn detach_for_integrity(&mut self) {
+        self.clear_cheats_for_integrity();
+        self.palette = None;
+        self.staging.output.capture_palette(false);
+        self.detach_observation();
+        self.staging.debug.detach();
+        self.rebuild_reset_mirror();
+        self.staging.debug.palette_locks.fill(None);
+        self.staging.debug.palette_pending.fill(None);
+        self.staging.debug.freezes.clear();
+        self.disable_rewind();
+        self.staging.run_ahead = None;
+        self.port_movie = None;
+    }
+
     /// Detach before closing the gate so no refused rule can hold the machine stopped.
+    ///
+    /// Delegates to [`Self::enter_integrity_claim`] when the timeline is a clean
+    /// cold boot. On a tainted or otherwise ineligible timeline, closes the
+    /// mutation gate without minting an [`crate::IntegrityClaim`].
+    ///
     /// # Errors
     /// An SVP clock enhancement requires a new load at hardware speed.
     pub fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), DebugError> {
@@ -1811,21 +1884,20 @@ impl DebugSession {
             ));
         }
         if enabled {
-            self.palette = None;
-            self.staging.output.capture_palette(false);
-            self.detach_observation();
-            self.staging.debug.detach();
-            self.rebuild_reset_mirror();
-            self.staging.debug.palette_locks.fill(None);
-            self.staging.debug.palette_pending.fill(None);
-            self.staging.debug.freezes.clear();
-        }
-        self.integrity_gate.forced = enabled;
-        self.system.set_audio_mix(if enabled {
-            top_core::MdAudioMix::VA3
+            if self.integrity_gate.active_claim().is_some() {
+                return Ok(());
+            }
+            if self
+                .enter_integrity_claim(crate::IntegrityClaim::Hardcore)
+                .is_err()
+            {
+                self.detach_for_integrity();
+                self.integrity_gate.force_without_claim();
+                self.system.set_audio_mix(top_core::MdAudioMix::VA3);
+            }
         } else {
-            self.settings.audio_mix()
-        });
+            self.leave_integrity_claim();
+        }
         Ok(())
     }
 

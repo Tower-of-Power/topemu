@@ -789,16 +789,24 @@ impl A2600Session {
         if self.render.is_some() {
             return Err(DebugError::IntegrityOption(CLAIM_RENDER));
         }
-        if self.cold_boot_invalidated || self.cut().edge != 0 {
+        if self.cold_boot_invalidated || self.cut().edge != 0 || self.outside_writes() != 0 {
             return Err(DebugError::IntegrityRequiresColdBoot);
         }
         self.claim = Some(claim);
         self.prediction = None;
+        self.run_ahead = None;
+        self.states.rewind = None;
+        self.debug.clear();
+        self.partial = None;
+        self.movie = None;
+        self.port_movie = None;
         Ok(())
     }
 
     pub const fn leave_integrity_claim(&mut self) {
-        self.claim = None;
+        if self.claim.take().is_some() {
+            self.cold_boot_invalidated = true;
+        }
     }
 
     /// Start recording accepted inputs from this cut.

@@ -2342,4 +2342,85 @@ mod enhanced_psg_tests {
     fn enhanced_psg_blocks_verified_replay() {
         check_integrity_claim(IntegrityClaim::Verify);
     }
+
+    #[test]
+    fn gate_p_conformance_sms() {
+        use crate::PaletteEdit;
+        use top_host_api::{
+            CoreSession, StateContext, StateError, StateSink, StateSource, StateToken,
+        };
+
+        struct Bytes(alloc::vec::Vec<u8>);
+        impl StateSink for Bytes {
+            fn write(&mut self, data: &[u8]) -> Result<(), StateError> {
+                self.0.extend_from_slice(data);
+                Ok(())
+            }
+        }
+
+        for claim in [
+            IntegrityClaim::Hardcore,
+            IntegrityClaim::Ranked,
+            IntegrityClaim::Verify,
+        ] {
+            let mut s = boot(false);
+            s.enter_integrity_claim(claim).unwrap();
+            assert_eq!(s.active_integrity_claim(), Some(claim));
+            assert!(s.probe().is_none());
+            let mut saved = Bytes(alloc::vec::Vec::new());
+            assert_eq!(
+                s.save_state(StateContext::File, &mut saved),
+                Ok(StateToken::Unmanaged)
+            );
+            assert_eq!(
+                s.load_state(StateContext::File, StateSource::Bytes(&saved.0)),
+                Err(StateError::Refused)
+            );
+            assert_eq!(
+                s.import_work_page(0, &[1; top_state::PAGE]),
+                Err(top_state::PageImportError::MissingBlock)
+            );
+            assert_eq!(
+                s.edit_palette(PaletteEdit::Set {
+                    index: 0,
+                    word: 0,
+                    locked: false,
+                }),
+                Err(DebugError::Refused)
+            );
+            assert_eq!(
+                s.set_cheats(top_cheats::Patches::from_patches([
+                    top_cheats::Patch::RamByte {
+                        address: 0xc000,
+                        value: 1,
+                    },
+                ])),
+                top_cheats::Support {
+                    rom: false,
+                    ram: false,
+                }
+            );
+            assert_eq!(s.active_integrity_claim(), Some(claim));
+
+            s.leave_integrity_claim();
+            assert_eq!(s.active_integrity_claim(), None);
+            assert_eq!(
+                s.enter_integrity_claim(claim),
+                Err(DebugError::IntegrityRequiresColdBoot)
+            );
+            s.load_state(StateContext::File, StateSource::Bytes(&saved.0))
+                .unwrap();
+            assert_eq!(s.active_integrity_claim(), None);
+        }
+
+        let mut tainted = boot(false);
+        tainted.import_work_page(0, &[1; top_state::PAGE]).unwrap();
+        assert_eq!(
+            tainted.enter_integrity_claim(IntegrityClaim::Hardcore),
+            Err(DebugError::IntegrityRequiresColdBoot)
+        );
+        tainted.set_integrity_mode(true).unwrap();
+        assert!(tainted.integrity_mode());
+        assert_eq!(tainted.active_integrity_claim(), None);
+    }
 }

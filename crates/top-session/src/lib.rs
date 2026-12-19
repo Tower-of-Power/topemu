@@ -265,8 +265,16 @@ where
     /// installed on the cartridge read path now; the RAM part applies
     /// at the start of the next field. Reports which patch kinds this
     /// composition can apply; an unsupported kind never applies, and
-    /// the caller can say so in the panel.
+    /// the caller can say so in the panel. While an integrity claim or
+    /// integrity mode is active, cheats are refused without dropping
+    /// the active claim.
     pub fn set_cheats(&mut self, mut patches: top_cheats::Patches) -> top_cheats::Support {
+        if self.integrity_gate.forced {
+            return top_cheats::Support {
+                rom: false,
+                ram: false,
+            };
+        }
         let supported = self.system.install_cheats(&patches);
         patches.retain_supported(supported);
         // Any patch that will actually apply, ROM-only included,
@@ -274,7 +282,7 @@ where
         // install time, so the integrity report can never claim
         // stock behaviour for a session that ran with cheats.
         if !patches.is_empty() {
-            self.integrity_gate.outside_writes = self.integrity_gate.outside_writes.wrapping_add(1);
+            self.integrity_gate.record_outside_write();
         }
         self.cheats = patches;
         supported
@@ -286,16 +294,25 @@ where
         &self.cheats
     }
 
+    /// Uninstall any active cheat patches when entering integrity mode.
+    pub(crate) fn clear_cheats_for_integrity(&mut self) {
+        if !self.cheats.is_empty() {
+            let empty = top_cheats::Patches::new();
+            let _ = self.system.install_cheats(&empty);
+            self.cheats = empty;
+        }
+    }
+
     /// Apply this field's cheat RAM writes at the current cut. Called
-    /// at the start of every field run; a no-op when cheats are off.
-    /// A write that changes RAM counts as an outside write, so a
-    /// cheated run never claims stock integrity.
+    /// at the start of every field run; a no-op when cheats are off or
+    /// integrity mode is active. A write that changes RAM counts as an
+    /// outside write, so a cheated run never claims stock integrity.
     pub(crate) fn apply_cheats_at_cut(&mut self) {
-        if self.cheats.ram_is_empty() {
+        if self.integrity_gate.forced || self.cheats.ram_is_empty() {
             return;
         }
         if self.system.apply_cheats_field(&self.cheats) {
-            self.integrity_gate.outside_writes = self.integrity_gate.outside_writes.wrapping_add(1);
+            self.integrity_gate.record_outside_write();
         }
     }
 }
@@ -456,6 +473,7 @@ pub enum IntegrityClaim {
 #[derive(Default)]
 struct IntegrityGate {
     forced: bool,
+    claim: Option<IntegrityClaim>,
     cold_boot_invalidated: bool,
     /// External writes, including debug palette edits (ADR-0006 §1.6).
     outside_writes: u64,
@@ -472,12 +490,64 @@ impl IntegrityGate {
         }
     }
 
-    fn check(&self) -> Result<(), top_host_api::EventError> {
+    const fn check(&self) -> Result<(), top_host_api::EventError> {
         if self.forced {
             Err(top_host_api::EventError::Refused)
         } else {
             Ok(())
         }
+    }
+
+    const fn active_claim(&self) -> Option<IntegrityClaim> {
+        self.claim
+    }
+
+    const fn is_tainted(&self, cut_edge: u64) -> bool {
+        cut_edge != 0 || self.cold_boot_invalidated || self.outside_writes != 0
+    }
+
+    const fn check_entry(&self, cut_edge: u64) -> Result<(), top_host_api::DebugError> {
+        if self.is_tainted(cut_edge) {
+            Err(top_host_api::DebugError::IntegrityRequiresColdBoot)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn record_outside_write(&mut self) {
+        self.outside_writes = self.outside_writes.wrapping_add(1);
+        self.cold_boot_invalidated = true;
+    }
+
+    const fn invalidate_cold_boot(&mut self) {
+        self.cold_boot_invalidated = true;
+    }
+
+    fn record_load_report(&mut self, report: &top_state::file::LoadReport) {
+        self.cold_boot_invalidated = true;
+        if report.compatibility == top_state::file::Compatibility::Migrated || report.tainted {
+            self.outside_writes = self.outside_writes.wrapping_add(1);
+        }
+    }
+
+    const fn enter(&mut self, claim: IntegrityClaim) {
+        self.forced = true;
+        self.claim = Some(claim);
+    }
+
+    /// Close the mutation gate without minting an [`IntegrityClaim`], for
+    /// legacy `set_integrity_mode(true)` calls on a tainted or ineligible timeline.
+    const fn force_without_claim(&mut self) {
+        self.forced = true;
+        self.cold_boot_invalidated = true;
+    }
+
+    const fn leave(&mut self) {
+        if self.forced || self.claim.is_some() {
+            self.cold_boot_invalidated = true;
+        }
+        self.forced = false;
+        self.claim = None;
     }
 }
 

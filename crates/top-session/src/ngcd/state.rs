@@ -76,9 +76,14 @@ impl NgcdSession {
     /// Restore a private rollback checkpoint.
     ///
     /// # Errors
-    /// Refuses an invalid or incompatible slot before changing the timeline.
+    /// Refuses an active integrity claim or an invalid or incompatible slot
+    /// before changing the timeline.
     pub fn load_slot(&mut self, slot: &mut Slot<NgcdMachine>) -> Result<(), StateError> {
+        if self.integrity_claim.is_some() {
+            return Err(StateError::Refused);
+        }
         self.system.load(slot).map_err(positional_error)?;
+        self.cold_boot_invalidated = true;
         self.clear_rewind();
         self.restored_timeline();
         Ok(())
