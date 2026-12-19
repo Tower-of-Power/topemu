@@ -59,6 +59,7 @@ pub(crate) const fn system_for_family(family: top_content::Family) -> System {
         Family::GameGear => System::GameGear,
         Family::Sg1000 => System::Sg1000,
         Family::Sc3000 => System::Sc3000,
+        Family::NeoGeo => System::NeoGeo,
         Family::NeoGeoCd => System::NeoGeoCd,
         Family::Atari2600 => System::Atari2600,
         Family::NeoGeoPocket => System::NeoGeoPocket,
@@ -80,6 +81,7 @@ pub(crate) struct DesktopOptions {
     sc3000: VideoOptions,
     a2600: VideoOptions,
     ngp: VideoOptions,
+    neogeo: VideoOptions,
     guest_diagnostics: OptionDef,
 }
 
@@ -157,6 +159,7 @@ impl Default for DesktopOptions {
         let sc3000 = eight_bit(top_session::SmsBoard::Sc3000Ntsc);
         let a2600 = a2600_options(&shader);
         let ngp = ngp_options(&shader);
+        let neogeo = neogeo_options(&shader);
         let mut mars = MdSettings::default();
         mars.add_s32x_hacks();
         let mut mars_schema = mars.schema().to_vec();
@@ -193,6 +196,7 @@ impl Default for DesktopOptions {
             ngcd,
             a2600,
             ngp,
+            neogeo,
             guest_diagnostics,
         }
     }
@@ -228,6 +232,14 @@ fn ngp_options(shader: &OptionDef) -> VideoOptions {
     "A preset drawn over the screen, never over the menus. It needs OpenGL; without it the picture is drawn plain. LCD ghosting and the pixel grid are separate options on this page."
         .clone_into(&mut shader.description);
     rows.push(shader);
+    VideoOptions { rows, categories }
+}
+
+/// Neo Geo AES/MVS cartridge settings: region, BIOS, clock, DIPs by class,
+/// run-ahead, presentation-only 304-px crop (ADR-0005), and shader preset.
+fn neogeo_options(shader: &OptionDef) -> VideoOptions {
+    let (categories, mut rows) = top_session::neogeo_option_schema();
+    rows.push(shader.clone());
     VideoOptions { rows, categories }
 }
 
@@ -332,6 +344,7 @@ impl DesktopOptions {
                 Some(SMS_SHARED_CONTROLS),
                 false,
             ),
+            System::NeoGeo => (&self.neogeo, Layout::NeoGeo, None, None, false),
             System::NeoGeoCd => (&self.ngcd, Layout::NeoGeoCd, None, None, false),
             System::NeoGeoPocket | System::NeoGeoPocketColor => (
                 &self.ngp,

@@ -20,6 +20,7 @@ pub fn system_mark(system: &str) -> (Color32, &'static str) {
         "Mega Drive" | "Genesis" => System::MegaDrive,
         "Mega LD" => System::MegaLd,
         "Atari 2600" => System::Atari2600,
+        "Neo Geo" => System::NeoGeo,
         "Neo Geo CD" => System::NeoGeoCd,
         "Neo Geo Pocket" | "Pocket" => System::NeoGeoPocket,
         "Neo Geo Pocket Color" | "Pocket Color" => System::NeoGeoPocketColor,

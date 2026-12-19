@@ -416,6 +416,31 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let mut page = launch_page(config, &key, launch_options);
         let mut family = None;
         self.cartridge_sms_board = None;
+        if path.member.is_none() && key.starts_with("neogeo-") {
+            page.neogeo_board = true;
+            page.choices = launch::neogeo::board_choices();
+            page.selected = config
+                .game_boards
+                .get(&key)
+                .map_or_else(|| AUTO_BOARD.to_owned(), Clone::clone);
+            let aes_only = launch::neogeo::scan_file(&path.path).is_some_and(|info| info.aes_only);
+            match launch::neogeo::resolve_variant(config, &key, aes_only) {
+                Ok((variant, auto)) => {
+                    page.in_use = if auto {
+                        format!("{} (Auto)", variant.name())
+                    } else {
+                        variant.name().to_owned()
+                    };
+                    page.problem = false;
+                }
+                Err(problem) => {
+                    page.in_use = problem.summary;
+                    page.problem = true;
+                }
+            }
+            self.cartridge_page = Some((key, revision, page, Some(Family::NeoGeo)));
+            return;
+        }
         if path.member.is_none() && launch::disc_launch_path(&path.path) {
             let x32cd = launch::x32cd_game_key(&key);
             page.in_use = if x32cd { "32X CD" } else { "Mega CD" }.into();
@@ -604,6 +629,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 | crate::shading::DITHER_GG
         );
         let ngcd_run_ahead = change.key == top_session::NGCD_RUN_AHEAD_KEY;
+        let neogeo_crop = change.key == top_session::NEOGEO_CROP_304_KEY;
+        let neogeo_dip_bit = match change.key.as_str() {
+            top_session::NEOGEO_DIP_FREE_PLAY_KEY => Some(6u8),
+            top_session::NEOGEO_DIP_FREEZE_KEY => Some(7u8),
+            _ => None,
+        };
         let desktop_only = change.key == super::guest::GUEST_DIAGNOSTICS_KEY;
         let turns_off = desktop_only && change.value.as_deref() == Some("off");
         let sms_aperture = change.key == top_session::SMS_APERTURE_KEY;
@@ -633,6 +664,25 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if shader {
             // The desktop draws it; the session has no such option.
             self.refresh_shader();
+            return Ok(());
+        }
+        if neogeo_crop {
+            // Presentation-only 304-px crop (ADR-0005): never touches core state.
+            let game_key = self.game.as_ref().map(|g| g.key.as_str());
+            self.presenter.neogeo_crop_304 =
+                launch::neogeo::crop_304_enabled(&self.config.settings, game_key);
+            return Ok(());
+        }
+        if let Some(bit) = neogeo_dip_bit {
+            if let Some(game) = &mut self.game
+                && game.family == Family::NeoGeo
+            {
+                let on = launch::neogeo::option(&self.config.settings, &game.key, &changed_key)
+                    == Some("on");
+                game.core.send(Command::NeoGeoCabinet(
+                    top_runtime::NeoGeoCabinetAction::SetLiveDip { bit, on },
+                ))?;
+            }
             return Ok(());
         }
         if desktop_only {

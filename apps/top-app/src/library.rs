@@ -399,6 +399,21 @@ fn classify(
     choices: &Overrides,
     systems: &Overrides,
 ) -> io::Result<Option<Classified>> {
+    if let Some(info) = crate::launch::neogeo::scan_file(path) {
+        let size = fs::metadata(path).map_or(0, |m| m.len());
+        let mut game = listed(Source::file(path), size, Some(Family::NeoGeo), None);
+        game.details.header_name = Some(info.title);
+        game.details.file = path.file_name().map(|n| n.to_string_lossy().into_owned());
+        game.details.year = info.year;
+        game.details.publisher = info.publisher;
+        game.details.neogeo = Some(top_ui::game_list::NeoGeoEntry {
+            set: info.set,
+            parent: info.parent,
+            support: info.support,
+            aes_only: info.aes_only,
+        });
+        return Ok(Some(Classified::Game(Box::new(game), false)));
+    }
     if let Some(format) = ArchiveFormat::from_extension(path) {
         return Ok(Some(Classified::Archive(format)));
     }
@@ -741,6 +756,7 @@ pub(crate) fn binding_section(
         Layout::MasterSystem => &SMS_ROWS[..6],
         Layout::GameGear => GG_ROWS.as_slice(),
         Layout::NeoGeoCd => NGCD_ROWS.as_slice(),
+        Layout::NeoGeo => NGCD_ROWS.as_slice(),
         Layout::Atari2600 => A26_ROWS.as_slice(),
         Layout::NeoGeoPocket => NGP_ROWS.as_slice(),
     };
@@ -792,8 +808,8 @@ fn port_title(layout: Layout, port: Port) -> &'static str {
         (Layout::MasterSystem, Port::Two) => "Pad 2",
         (Layout::GameGear, _) => "Game Gear pad",
         (Layout::NeoGeoPocket, _) => "Pocket pad",
-        (Layout::NeoGeoCd, Port::One) => "Player 1",
-        (Layout::NeoGeoCd, Port::Two) => "Player 2",
+        (Layout::NeoGeoCd, Port::One) | (Layout::NeoGeo, Port::One) => "Player 1",
+        (Layout::NeoGeoCd, Port::Two) | (Layout::NeoGeo, Port::Two) => "Player 2",
         (Layout::Atari2600, Port::One) => "Left jack",
         (Layout::Atari2600, Port::Two) => "Right jack",
     }
@@ -934,7 +950,7 @@ where
                 Layout::Atari2600 => top_session::A2600_PORT_KEYS
                     .get(index)
                     .map(|key| (*key).into()),
-                Layout::GameGear | Layout::NeoGeoCd | Layout::NeoGeoPocket => None,
+                Layout::GameGear | Layout::NeoGeoCd | Layout::NeoGeo | Layout::NeoGeoPocket => None,
             };
             let mark_six =
                 layout == Layout::MegaDrive && pbc_md_pad.is_none() && !six_button[index];

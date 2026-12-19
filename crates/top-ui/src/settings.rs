@@ -116,6 +116,8 @@ pub struct CartridgePage {
     pub sms_family: bool,
     /// An Atari 2600 cartridge: the choice is a bank-switching scheme.
     pub a2600_scheme: bool,
+    /// A Neo Geo AES/MVS cartridge: the choice is a board variant row (I-NG-VARIANTS).
+    pub neogeo_board: bool,
     pub coprocessor: Option<CartridgeCoprocessor>,
     pub supports_enhanced_psg: bool,
     pub system: Option<CartridgeSystemPage>,
@@ -1895,7 +1897,10 @@ fn cartridge_page(
         ui.separator();
     }
     ui.label(
-        RichText::new(if page.a2600_scheme {
+        RichText::new(if page.neogeo_board {
+            "Auto uses the MVS MV-1 world BIOS (or AES for AES-only sets). \
+             Unavailable board variants explain why they cannot boot yet."
+        } else if page.a2600_scheme {
             "Auto reads the scheme from the cartridge catalogue, then the file name and the \
              image itself. Choose a scheme when the game does not start or its picture breaks."
         } else if page.sms_family {
@@ -1941,7 +1946,9 @@ fn cartridge_page(
     let current = choice(&option, Some(&page.selected)).or_else(|| option.values.first());
     ui.horizontal(|ui| {
         let label = ui.label(
-            RichText::new(if page.a2600_scheme {
+            RichText::new(if page.neogeo_board {
+                "Board"
+            } else if page.a2600_scheme {
                 "Cartridge scheme"
             } else {
                 "Cartridge board"

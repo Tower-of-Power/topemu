@@ -99,6 +99,13 @@ pub(super) struct SidebarPicture {
     pub image: Option<media::Asset>,
 }
 
+pub(super) struct VersionChoice {
+    pub id: super::GameId,
+    pub label: String,
+    pub support: String,
+    pub is_parent: bool,
+}
+
 pub(super) struct Model<'a> {
     pub game: &'a Game,
     pub state: Option<Compat>,
@@ -111,6 +118,7 @@ pub(super) struct Model<'a> {
     pub viewer_picture: Option<(usize, media::Asset)>,
     pub viewer_unavailable: Option<usize>,
     pub hosted_cover: bool,
+    pub versions: &'a [VersionChoice],
 }
 
 #[derive(Default)]
@@ -118,6 +126,7 @@ pub(super) struct Output {
     pub fold: bool,
     pub command: Option<GameListCommand>,
     pub collection: bool,
+    pub select_version: Option<super::GameId>,
 }
 
 #[derive(Clone, Copy)]

@@ -89,6 +89,20 @@ impl ShellStatus<'_> {
         self.board.is_some_and(|board| board.pocket)
     }
 
+    /// A Neo Geo AES or MVS cartridge game is running.
+    #[must_use]
+    pub fn neogeo(&self) -> bool {
+        self.board.is_some_and(|board| board.neogeo.is_some())
+    }
+
+    /// A Neo Geo MVS arcade cabinet game is running.
+    #[must_use]
+    pub fn neogeo_mvs(&self) -> bool {
+        self.board
+            .and_then(|board| board.neogeo)
+            .is_some_and(|ng| ng.is_mvs)
+    }
+
     /// The running Supercharger's cassette deck.
     #[must_use]
     pub fn tape(&self) -> Option<top_host_api::TapeStatus> {
@@ -135,6 +149,13 @@ pub struct DiscReading {
     pub detail: String,
 }
 
+/// Neo Geo cartridge board metadata carried in [`BoardReading`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NeoGeoBoardReading {
+    pub is_mvs: bool,
+    pub has_card_slot: bool,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct BoardReading<'a> {
     /// A few words for the chip: "SRAM", "SSF + EEPROM".
@@ -150,6 +171,8 @@ pub struct BoardReading<'a> {
     /// A Neo Geo Pocket or Pocket Color game is running: its Power switch is
     /// offered. It sits here for the same reason as the console switches.
     pub pocket: bool,
+    /// A Neo Geo AES or MVS cartridge game is running.
+    pub neogeo: Option<NeoGeoBoardReading>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -63,8 +63,9 @@ impl Panel<'_> {
         self.pictures(ui, model);
         let tab = self.tabs(ui);
         ui.add_space(space::SM);
+        let mut select_version = None;
         match tab {
-            Tab::Details => self.details(ui, model),
+            Tab::Details => select_version = self.details(ui, model),
             Tab::Music => self.soundtrack(ui, model.game),
             Tab::Hacks => command = command.or_else(|| self.hacks(ui, model)),
             Tab::Cheats => cheats(ui, model),
@@ -76,6 +77,7 @@ impl Panel<'_> {
             command,
             fold: fold.clicked(),
             collection: false,
+            select_version,
         }
     }
 
@@ -358,8 +360,49 @@ impl Panel<'_> {
         self.state.tab
     }
 
-    fn details(&mut self, ui: &mut Ui, model: &Model<'_>) {
+    fn details(&mut self, ui: &mut Ui, model: &Model<'_>) -> Option<crate::game_list::GameId> {
         let game = model.game;
+        let mut select_version = None;
+        if let Some(meta) = &game.details.neogeo {
+            let tone = match meta.support.as_str() {
+                "Runnable" | "Supported" => Tone::Success,
+                "Listed only" | "Identified" => Tone::Warning,
+                "Refused" => Tone::Danger,
+                _ => Tone::Neutral,
+            };
+            ui.horizontal_wrapped(|ui| {
+                ui.label(text::help("Support"));
+                Chip::new(&meta.support, tone).small().show(ui);
+                if meta.aes_only {
+                    Chip::new("AES only", Tone::Neutral).small().show(ui);
+                }
+            });
+            if model.versions.len() > 1 {
+                let current_label = model
+                    .versions
+                    .iter()
+                    .find(|v| v.id == game.id)
+                    .map_or(meta.set.as_str(), |v| v.label.as_str());
+                ui.horizontal(|ui| {
+                    ui.label(text::help("Version"));
+                    egui::ComboBox::from_id_salt(self.id.with("neogeo_version"))
+                        .selected_text(current_label)
+                        .show_ui(ui, |ui| {
+                            for version in model.versions {
+                                let prefix = if version.is_parent { "Parent" } else { "Clone" };
+                                let label =
+                                    format!("{} ({prefix} · {})", version.label, version.support);
+                                if ui.selectable_label(version.id == game.id, label).clicked()
+                                    && version.id != game.id
+                                {
+                                    select_version = Some(version.id);
+                                }
+                            }
+                        });
+                });
+            }
+            ui.add_space(space::XS);
+        }
         let size = game.size_bytes.map(format_size);
         let crc = model.hashes.map(|hashes| format!("{:08X}", hashes.crc32));
         let sha = game.sha1.map(|hash| hex(&hash));
@@ -399,6 +442,7 @@ impl Panel<'_> {
         {
             ui.ctx().copy_text(hash_text(hashes));
         }
+        select_version
     }
 
     fn hacks(&mut self, ui: &mut Ui, model: &Model<'_>) -> Option<GameListCommand> {
@@ -673,6 +717,7 @@ fn report_system(system: System) -> (&'static str, &'static str) {
         System::MegaDrive => ("GEN", "sys:gen"),
         System::MegaLd => ("LD", "sys:mld"),
         System::Atari2600 => ("2600", ""),
+        System::NeoGeo => ("NEO", ""),
         System::NeoGeoCd => ("NGCD", "sys:ngcd"),
         System::NeoGeoPocket => ("NGP", "sys:ngp"),
         System::NeoGeoPocketColor => ("NGPC", "sys:ngpc"),

@@ -549,6 +549,8 @@ struct Desktop<I = SdlInput> {
     vdp_viewers: top_ui::vdp::Viewers,
     events: top_ui::events::Viewer,
     settings_window: SettingsWindow,
+    neogeo_manager: top_ui::neogeo_manager::ManagerWindow,
+    neogeo_manager_note: Option<String>,
     controls_layout: input::Layout,
     input_profile: Option<input::Profile>,
     input_profile_port: usize,
@@ -715,6 +717,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             vdp_viewers: top_ui::vdp::Viewers::default(),
             events: top_ui::events::Viewer::default(),
             settings_window: SettingsWindow::default(),
+            neogeo_manager: top_ui::neogeo_manager::ManagerWindow::default(),
+            neogeo_manager_note: None,
             soundtrack: soundtrack::Player::default(),
             music: music::DesktopMusic::new(
                 folders

@@ -12,6 +12,7 @@ mod line_map;
 mod list_focus;
 pub mod lspc;
 pub mod music;
+pub mod neogeo_manager;
 pub mod notice;
 pub mod settings;
 pub mod theme;

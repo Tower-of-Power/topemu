@@ -217,6 +217,7 @@ pub(super) mod family {
             Family::Atari2600,
             Family::NeoGeoPocket,
             Family::NeoGeoPocketColor,
+            Family::NeoGeo,
         ]
         .into_iter()
         .find(|&family| top_runtime::content::family_key(family) == key)
@@ -239,6 +240,34 @@ pub(super) struct Details {
     code: Option<String>,
     publisher: Option<String>,
     year: Option<u16>,
+    #[serde(default, with = "neogeo")]
+    neogeo: Option<top_ui::game_list::NeoGeoEntry>,
+}
+
+mod neogeo {
+    use super::{Deserialize, Deserializer, Serialize, Serializer};
+    use top_ui::game_list::NeoGeoEntry;
+    #[allow(clippy::ref_option)] // Serde passes a reference to the field.
+    pub(super) fn serialize<S: Serializer>(
+        entry: &Option<NeoGeoEntry>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        entry
+            .as_ref()
+            .map(|e| (&e.set, &e.parent, &e.support, e.aes_only))
+            .serialize(serializer)
+    }
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<NeoGeoEntry>, D::Error> {
+        let data = Option::<(String, Option<String>, String, bool)>::deserialize(deserializer)?;
+        Ok(data.map(|(set, parent, support, aes_only)| NeoGeoEntry {
+            set,
+            parent,
+            support,
+            aes_only,
+        }))
+    }
 }
 
 mod badge {

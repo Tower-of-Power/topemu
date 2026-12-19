@@ -27,6 +27,7 @@ const BOARD: BoardReading<'_> = BoardReading {
     console: None,
     tape: None,
     pocket: false,
+    neogeo: None,
 };
 
 fn running<'a>(slots: &'a [Option<SavedSlot<'a>>; SLOT_COUNT]) -> ShellModel<'a> {

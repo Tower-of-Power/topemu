@@ -141,6 +141,7 @@ const fn input_layout(family: top_content::Family) -> Layout {
         | top_content::Family::Sc3000 => Layout::MasterSystem,
         top_content::Family::GameGear => Layout::GameGear,
         top_content::Family::NeoGeoCd => Layout::NeoGeoCd,
+        top_content::Family::NeoGeo => Layout::NeoGeo,
         top_content::Family::Atari2600 => Layout::Atari2600,
         top_content::Family::NeoGeoPocket | top_content::Family::NeoGeoPocketColor => {
             Layout::NeoGeoPocket
@@ -291,6 +292,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     }
 
     pub(super) fn game_system(&self, key: &str) -> Option<System> {
+        if key.starts_with("neogeo-") {
+            return Some(System::NeoGeo);
+        }
         if crate::launch::ngcd::game_key(key) {
             return Some(System::NeoGeoCd);
         }
