@@ -426,7 +426,7 @@ fn a_breakpoint_splits_restores_and_reaches_the_same_digest_on_both_cpus() {
     }
 }
 
-// TODO(M-NG cleanup pass): remove `#[ignore]` once `4e474352 2 <digest>` is
+// TODO(M-NG cleanup pass): remove `#[ignore]` once `4e474352 3 <digest>` is
 // appended to `schema.lock`.
 #[test]
 #[ignore = "M-NG cleanup pass: refill goldens"]
@@ -968,7 +968,7 @@ fn the_calendar_pins_reach_the_68000_on_bits_6_and_7_of_the_coin_byte() {
     assert_eq!(work[0x401] & 0x3f, 0x3f);
 }
 
-// TODO(M-NG cleanup pass): remove `#[ignore]` once `4e474352 2 <digest>` is
+// TODO(M-NG cleanup pass): remove `#[ignore]` once `4e474352 3 <digest>` is
 // appended to `schema.lock`.
 #[test]
 #[ignore = "M-NG cleanup pass: refill goldens"]
@@ -1789,6 +1789,8 @@ fn sma_id_rng_banks_plain_latch_reset_and_restore_over_the_bus() {
         }
     }
     let mid_view = sys.neogeo_debug_banks_protection();
+    // Or-pattern: the cut can fall before ($468A) or after ($8D14) the second
+    // RNG read instruction fetches from $2FFFFA before storing to $100206.
     assert!(matches!(
         mid_view.protection,
         NeoGeoProtectionView::Sma {
@@ -2264,7 +2266,7 @@ fn card_rw_program() -> Vec<u16> {
     code.0
 }
 
-// TODO(M-NG cleanup pass): remove this `#[ignore]` once `4e474352 2 <digest>`
+// TODO(M-NG cleanup pass): remove this `#[ignore]` once `4e474352 3 <digest>`
 // is appended to `schema.lock`.
 #[test]
 #[ignore = "M-NG cleanup pass: refill goldens"]
@@ -2359,7 +2361,7 @@ fn restore_with_a_card_operation_in_flight_reproduces_the_same_future() {
     }
 }
 
-// TODO(M-NG cleanup pass): remove this `#[ignore]` once `4e474352 2 <digest>`
+// TODO(M-NG cleanup pass): remove this `#[ignore]` once `4e474352 3 <digest>`
 // is appended to `schema.lock`.
 #[test]
 #[ignore = "M-NG cleanup pass: refill goldens"]
@@ -2666,7 +2668,7 @@ fn link_window_is_absent_for_non_linkable_cartridges() {
 /// bit 3 is latched high), round-trips both Positional and File states, and
 /// confirms the resumed poll sequence continues with `0x00` then `0x08` to an
 /// identical final state hash.
-// TODO(M-NG cleanup pass): remove this `#[ignore]` once `4e474352 2 <digest>`
+// TODO(M-NG cleanup pass): remove this `#[ignore]` once `4e474352 3 <digest>`
 // is appended to `schema.lock`.
 #[test]
 #[ignore = "M-NG cleanup pass: refill goldens"]

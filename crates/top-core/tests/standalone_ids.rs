@@ -847,7 +847,7 @@ fn neogeo_cabinet_boot_inputs_are_continuous_across_a_file() {
 /// AES or MVS, so a File saved with a card restores into a machine booted
 /// without one and runs identically across Fast, Exact and Audit.
 ///
-/// TODO(M-NG cleanup pass): unignore once `NGCR` v2 is appended to `schema.lock`.
+/// TODO(M-NG cleanup pass): unignore once `NGCR` v3 is appended to `schema.lock`.
 #[test]
 #[ignore = "M-NG cleanup pass: refill goldens"]
 fn neogeo_card_boot_inputs_are_continuous_across_a_file() {

@@ -31,7 +31,7 @@
 //! and Thrash Rally, selected by program header NGH or catalogue row) expose
 //! [`CartLink`] at `$200000`/`$200001` on both AES and MVS (S-NG-MVS quirks
 //! 26 and 28). Its one-byte status register is part of slot chunk `NGCR` v2
-//! (behaviour epoch 4).
+//! (behaviour epoch 4; now `NGCR` v3 in epoch 5 with `SmaDevice`).
 //!
 //! # The memory card (I-NG-CARD1, #883)
 //!
