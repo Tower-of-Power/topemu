@@ -208,6 +208,8 @@ pub enum ShellCommand {
     OpenLibraryGameSettings(GameId),
     /// Open the global settings on the Controls page.
     OpenControls,
+    /// Open the RetroAchievements drawer.
+    OpenAchievements,
     ScKeyboardCapture(bool),
     MouseCapture(bool),
     OpenBios,
@@ -731,7 +733,7 @@ impl Shell {
         Panel::bottom("shell status")
             .frame(frame)
             .exact_size(height)
-            .show(ui, |ui| status::show(ui, lines));
+            .show(ui, |ui| output.commands.extend(status::show(ui, lines)));
         if model.game.is_some() {
             self.console_bar(ui, model, &mut output.commands);
             Self::tape_bar(ui, model, &mut output.commands);
@@ -1307,6 +1309,45 @@ impl Shell {
                 }
                 self.picker.restore_focus(ui, system.response.id);
                 menu_title(ui, &system);
+                let game_menu = bar_menu(ui, "Game", |ui| {
+                    let (label, enabled, reason) = match model.status.achievements {
+                        None => (
+                            "Achievements (Unavailable)",
+                            false,
+                            Some("RetroAchievements is not available in this session."),
+                        ),
+                        Some(pill)
+                            if pill.state == crate::achievements::AchievementsState::SignedOut =>
+                        {
+                            (
+                                "Achievements (Signed out)",
+                                true,
+                                Some("Sign in under Settings → RetroAchievements."),
+                            )
+                        }
+                        Some(_) => ("Achievements", true, None),
+                    };
+                    let mut response = ui.add_enabled(enabled, Button::new(label));
+                    if let Some(reason) = reason {
+                        response = if enabled {
+                            response.on_hover_text(reason)
+                        } else {
+                            response.on_disabled_hover_text(reason)
+                        };
+                    }
+                    menu_role(ui, &response, Role::MenuItem);
+                    if let Some(reason) = reason {
+                        ui.ctx().accesskit_node_builder(response.id, |node| {
+                            node.set_description(reason);
+                        });
+                    }
+                    item_focus(ui, &response);
+                    if response.clicked() {
+                        out.push(ShellCommand::OpenAchievements);
+                        ui.close();
+                    }
+                });
+                menu_title(ui, &game_menu);
                 self.console_menu(ui, model, out);
 
                 let menu = bar_menu(ui, "Settings", |ui| {

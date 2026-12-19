@@ -8,7 +8,7 @@
 //! read, and the Z80 bank-select ports never move a bank.
 use super::{
     Board, Cabinet, Fetch, Fit, FixBank, Kof98OverlayState, MemoryCard, NeoGeo, NeoGeoMachine,
-    ProtectionKind, PvcDevice, RtcPolicy, TABLE, Upd4990a, inspect, latch,
+    ProtectionKind, PvcDevice, RtcPolicy, SmaVariant, TABLE, Upd4990a, inspect, latch,
     memory::{self, SOUND_RAM, WORK},
 };
 use crate::{
@@ -100,6 +100,14 @@ pub enum NeoGeoProtectionView {
         pack_dr: u16,
         pack_output: u16,
         bank_regs: [u8; 4],
+    },
+    /// `NEO-SMA` ID, LFSR RNG and banked P window state (S-NG-PROT R1).
+    Sma {
+        variant: SmaVariant,
+        rng: u16,
+        bank_index: u8,
+        bank_base: usize,
+        plain_latch_active: bool,
     },
 }
 
@@ -322,9 +330,32 @@ impl System<NeoGeo> {
                     ],
                 }
             }
+            kind => {
+                if let Some(variant) = kind.sma_variant() {
+                    let plain_latch_active = c.protection.sma.plain_latch_active();
+                    let bank_base = if plain_latch_active {
+                        c.pwin.banked_base(sys.config.p_len())
+                    } else {
+                        c.protection.sma.banked_base(variant)
+                    };
+                    NeoGeoProtectionView::Sma {
+                        variant,
+                        rng: c.protection.sma.rng(),
+                        bank_index: c.protection.sma.bank_index(),
+                        bank_base,
+                        plain_latch_active,
+                    }
+                } else {
+                    NeoGeoProtectionView::None
+                }
+            }
         };
         let p_bank_base = if sys.config.protection() == ProtectionKind::Pvc {
             c.protection.pvc.bank_base() as usize
+        } else if let Some(variant) = sys.config.protection().sma_variant()
+            && !c.protection.sma.plain_latch_active()
+        {
+            c.protection.sma.banked_base(variant)
         } else {
             c.pwin.banked_base(sys.config.p_len())
         };

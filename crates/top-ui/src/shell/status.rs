@@ -72,6 +72,8 @@ pub struct ShellStatus<'a> {
     /// Why the chosen shader preset was turned off, if it was. View has
     /// the command that turns it back on (Q88).
     pub shader_off: Option<&'a str>,
+    /// Compact RetroAchievements status bar pill reading, if configured.
+    pub achievements: Option<crate::achievements::StatusPill<'a>>,
 }
 
 impl ShellStatus<'_> {
@@ -309,8 +311,28 @@ pub(super) fn chips(
         if let Some(board) = status.board.filter(|_| model.game.is_some()) {
             out.push(board_chip(board));
         }
+        if let Some(pill) = status.achievements {
+            out.push(achievements_chip(pill));
+        }
     }
     out
+}
+
+fn achievements_chip(pill: crate::achievements::StatusPill<'_>) -> Chip {
+    let label = pill.pill_text();
+    let short = (label != pill.state.pill_label()).then(|| pill.state.pill_label().to_owned());
+    Chip {
+        label,
+        short,
+        description: pill.tooltip_text(),
+        tone: match pill.state.tone() {
+            design::Tone::Neutral => Tone::Quiet,
+            design::Tone::Accent | design::Tone::Success => Tone::Primary,
+            design::Tone::Warning => Tone::Warning,
+            design::Tone::Danger => Tone::Error,
+        },
+        command: Some(super::ShellCommand::OpenAchievements),
+    }
 }
 
 fn video(out: &mut Vec<Chip>, status: &ShellStatus<'_>) {
@@ -328,6 +350,7 @@ fn video(out: &mut Vec<Chip>, status: &ShellStatus<'_>) {
                 short: Some(backend.to_owned()),
                 description: format!("Drawing with {backend}."),
                 tone: Tone::Quiet,
+                command: None,
             });
         }
     }
@@ -343,6 +366,7 @@ fn launching_chip(launching: &super::Launching) -> Chip {
             launching.title
         ),
         tone: Tone::Primary,
+        command: None,
     }
 }
 
@@ -371,6 +395,7 @@ fn board_chip(board: &BoardReading<'_>) -> Chip {
             )
         },
         tone,
+        command: None,
     }
 }
 
@@ -514,6 +539,7 @@ pub(super) struct Chip {
     short: Option<String>,
     description: String,
     tone: Tone,
+    command: Option<super::ShellCommand>,
 }
 
 impl Chip {
@@ -572,6 +598,7 @@ fn scan_chip(scan: &str) -> Chip {
         short: None,
         description: scan.into(),
         tone: Tone::Primary,
+        command: None,
     }
 }
 
@@ -581,6 +608,7 @@ fn chip(out: &mut Vec<Chip>, label: impl Into<String>, description: impl Into<St
         short: None,
         description: description.into(),
         tone,
+        command: None,
     });
 }
 
@@ -658,20 +686,31 @@ pub(super) struct Placed {
     laid: design::LaidChip,
 }
 
-pub(super) fn show(ui: &mut Ui, lines: Vec<Vec<Placed>>) {
+pub(super) fn show(ui: &mut Ui, lines: Vec<Vec<Placed>>) -> Vec<super::ShellCommand> {
+    let mut commands = Vec::new();
     for line in lines {
         ui.horizontal(|ui| {
             for Placed { chip, laid } in line {
-                let mut label = laid.show(ui, &chip.label);
+                let mut label = if chip.command.is_some() {
+                    laid.show_button(ui, &chip.label)
+                } else {
+                    laid.show(ui, &chip.label)
+                };
                 if let Some(text) = chip.hover_text() {
                     label = label.on_hover_text(text);
                 }
                 ui.ctx().accesskit_node_builder(label.id, |node| {
                     node.set_description(chip.description);
                 });
+                if label.clicked()
+                    && let Some(command) = chip.command
+                {
+                    commands.push(command);
+                }
             }
         });
     }
+    commands
 }
 
 #[cfg(test)]
@@ -769,7 +808,7 @@ mod hover_tests {
             },
             |ui| {
                 let (lines, _) = lines(ui, vec![hacks_chip()], 800., egui::Margin::ZERO);
-                show(ui, lines);
+                let _ = show(ui, lines);
             },
         );
         output.textures_delta.clear();
@@ -809,5 +848,106 @@ mod hover_tests {
             tree = pass(&ctx, f64::from(frame) * 0.1, Vec::new());
         }
         assert!(says(&tree), "hovering shows the description as a tooltip");
+    }
+}
+
+#[cfg(test)]
+mod achievements_status_tests {
+    use super::*;
+    use crate::achievements::{AchievementsState, StatusPill};
+    use egui::{Context, Event, PointerButton, Pos2, RawInput, Rect};
+
+    #[test]
+    fn achievements_pill_covers_all_states_and_emits_open_command() {
+        let states = [
+            (AchievementsState::SignedOut, "RA: Signed out"),
+            (AchievementsState::Connecting, "RA: Connecting"),
+            (AchievementsState::Softcore, "RA: Softcore"),
+            (AchievementsState::Hardcore, "RA: Hardcore"),
+            (AchievementsState::Ineligible, "RA: Ineligible"),
+            (AchievementsState::Offline, "RA: Offline"),
+        ];
+        for (state, expected) in states {
+            let model = ShellModel {
+                status: ShellStatus {
+                    achievements: Some(StatusPill {
+                        state,
+                        rich_presence: None,
+                        detail: None,
+                    }),
+                    ..ShellStatus::default()
+                },
+                ..ShellModel::default()
+            };
+            let found = chips(model, SlotNumber::default(), None, None);
+            let pill = found
+                .iter()
+                .find(|chip| chip.command == Some(super::super::ShellCommand::OpenAchievements))
+                .expect("achievements pill present");
+            assert_eq!(pill.label, expected);
+        }
+
+        let ctx = Context::default();
+        crate::install_fonts(&ctx);
+        ctx.enable_accesskit();
+
+        let pill = achievements_chip(StatusPill {
+            state: AchievementsState::Hardcore,
+            rich_presence: Some("Zone 1"),
+            detail: None,
+        });
+        let run = |events: Vec<Event>| {
+            let mut emitted = Vec::new();
+            let mut output = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(800., 200.))),
+                    focused: true,
+                    events,
+                    ..RawInput::default()
+                },
+                |ui| {
+                    let chip_copy = Chip {
+                        label: pill.label.clone(),
+                        short: pill.short.clone(),
+                        description: pill.description.clone(),
+                        tone: pill.tone,
+                        command: pill.command,
+                    };
+                    let (laid, _) = lines(ui, vec![chip_copy], 800., egui::Margin::ZERO);
+                    emitted = show(ui, laid);
+                },
+            );
+            output.textures_delta.clear();
+            (emitted, output.platform_output.accesskit_update.unwrap())
+        };
+
+        let (_, first) = run(Vec::new());
+        let (_, node) = first
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("RA: Hardcore · Zone 1"))
+            .expect("achievements pill button in tree");
+        let r = node.bounds().unwrap();
+        #[allow(clippy::cast_possible_truncation)]
+        let centre = Pos2::new(
+            f64::midpoint(r.x0, r.x1) as f32,
+            f64::midpoint(r.y0, r.y1) as f32,
+        );
+        let (commands, _) = run(vec![
+            Event::PointerMoved(centre),
+            Event::PointerButton {
+                pos: centre,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            Event::PointerButton {
+                pos: centre,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]);
+        assert_eq!(commands, vec![super::super::ShellCommand::OpenAchievements]);
     }
 }

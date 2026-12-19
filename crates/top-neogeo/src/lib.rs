@@ -17,7 +17,10 @@
 //! (#883) adds the 2 KiB JEIDA memory-card slot model to [`card`]. I-NG-LINK1
 //! (#1063) adds the cartridge multi-play link window stub to [`cart_link`].
 //! I-NG-PROT1 (#910) adds the small cartridge protection devices (`PRO-CT0`,
-//! KOF98 header overlay and Metal Slug X serial) to [`protection`]. The
+//! KOF98 header overlay and Metal Slug X serial) to [`protection`].
+//! I-NG-VARIANTS (#929) adds the explicit board-variant table (`MV-1` through
+//! `MV-6F`, early `LSPC-A0` and unavailable `PAL`/`MV-1T`/`MV-1ACH`/multi-slot
+//! rows) to [`variant`]. The
 //! composition lives in `top_core::neogeo`, which re-exports this crate. The
 //! cartridge side of the connector is `top_cart::neogeo`.
 
@@ -43,4 +46,5 @@ pub mod protection;
 pub mod regs;
 pub mod rtc;
 pub mod slots;
+pub mod variant;
 pub mod watchdog;

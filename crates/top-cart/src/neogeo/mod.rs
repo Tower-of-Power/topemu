@@ -231,6 +231,84 @@ pub enum FixBank {
     PerTile = 2,
 }
 
+/// NEO-SMA chip variant shared by the load-time `SmaP` transform (S-NG-PROT T4)
+/// and the runtime `SmaDevice` (S-NG-PROT R1).
+///
+/// The discriminants match the S-NG-PROT variant order (`0..=5`) and are stable.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[repr(u8)]
+pub enum SmaVariant {
+    /// `kof99`, `kof99h`, `kof99e`, `kof99k`.
+    Kof99 = 0,
+    /// `garou`, `garouha`.
+    Garou = 1,
+    /// `garouh`.
+    Garouh = 2,
+    /// `mslug3`.
+    Mslug3 = 3,
+    /// `mslug3a`.
+    Mslug3a = 4,
+    /// `kof2000`.
+    Kof2000 = 5,
+}
+
+impl SmaVariant {
+    /// All six NEO-SMA variants in S-NG-PROT order.
+    pub const ALL: [Self; 6] = [
+        Self::Kof99,
+        Self::Garou,
+        Self::Garouh,
+        Self::Mslug3,
+        Self::Mslug3a,
+        Self::Kof2000,
+    ];
+
+    /// Zero-based variant index (`0..6`).
+    #[must_use]
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+
+    /// Canonical proposed `SmaP` transform recipe token (S-NG-PROT T4).
+    #[must_use]
+    pub const fn p_transform_token(self) -> &'static str {
+        match self {
+            Self::Kof99 => "sma-p-kof99",
+            Self::Garou => "sma-p-garou",
+            Self::Garouh => "sma-p-garouh",
+            Self::Mslug3 => "sma-p-mslug3",
+            Self::Mslug3a => "sma-p-mslug3a",
+            Self::Kof2000 => "sma-p-kof2000",
+        }
+    }
+
+    /// Canonical proposed `SmaDevice` recipe token (S-NG-PROT R1).
+    #[must_use]
+    pub const fn device_token(self) -> &'static str {
+        match self {
+            Self::Kof99 => "sma-kof99",
+            Self::Garou => "sma-garou",
+            Self::Garouh => "sma-garouh",
+            Self::Mslug3 => "sma-mslug3",
+            Self::Mslug3a => "sma-mslug3a",
+            Self::Kof2000 => "sma-kof2000",
+        }
+    }
+
+    /// Corresponding [`ProtectionKind`] variant for this SMA chip.
+    #[must_use]
+    pub const fn protection_kind(self) -> ProtectionKind {
+        match self {
+            Self::Kof99 => ProtectionKind::SmaKof99,
+            Self::Garou => ProtectionKind::SmaGarou,
+            Self::Garouh => ProtectionKind::SmaGarouh,
+            Self::Mslug3 => ProtectionKind::SmaMslug3,
+            Self::Mslug3a => ProtectionKind::SmaMslug3a,
+            Self::Kof2000 => ProtectionKind::SmaKof2000,
+        }
+    }
+}
+
 /// Which runtime protection device the cartridge carries (S-NG-PROT R1–R6).
 ///
 /// The discriminants feed the configuration fingerprint, so they never change.
@@ -248,6 +326,40 @@ pub enum ProtectionKind {
     MslugxSerial = 3,
     /// `NEO-PVC` cartridge RAM, colour conversion and banking (`mslug5`, `svc`, `kof2003`, R2).
     Pvc = 4,
+    /// NEO-SMA protection (`kof99`, `kof99h`, `kof99e`, `kof99k`, R1).
+    SmaKof99 = 5,
+    /// NEO-SMA protection (`garou`, `garouha`, R1).
+    SmaGarou = 6,
+    /// NEO-SMA protection (`garouh`, R1).
+    SmaGarouh = 7,
+    /// NEO-SMA protection (`mslug3`, R1).
+    SmaMslug3 = 8,
+    /// NEO-SMA protection (`mslug3a`, R1).
+    SmaMslug3a = 9,
+    /// NEO-SMA protection (`kof2000`, R1).
+    SmaKof2000 = 10,
+}
+
+impl ProtectionKind {
+    /// Return the [`SmaVariant`] when this cartridge carries a NEO-SMA device.
+    #[must_use]
+    pub const fn sma_variant(self) -> Option<SmaVariant> {
+        match self {
+            Self::SmaKof99 => Some(SmaVariant::Kof99),
+            Self::SmaGarou => Some(SmaVariant::Garou),
+            Self::SmaGarouh => Some(SmaVariant::Garouh),
+            Self::SmaMslug3 => Some(SmaVariant::Mslug3),
+            Self::SmaMslug3a => Some(SmaVariant::Mslug3a),
+            Self::SmaKof2000 => Some(SmaVariant::Kof2000),
+            Self::None | Self::ProCt0 | Self::Kof98Overlay | Self::MslugxSerial | Self::Pvc => None,
+        }
+    }
+
+    /// Whether this cartridge carries any NEO-SMA protection variant.
+    #[must_use]
+    pub const fn is_sma(self) -> bool {
+        self.sma_variant().is_some()
+    }
 }
 
 pod_enum!(ProtectionKind: u8 {
@@ -256,6 +368,12 @@ pod_enum!(ProtectionKind: u8 {
     Kof98Overlay = 2,
     MslugxSerial = 3,
     Pvc = 4,
+    SmaKof99 = 5,
+    SmaGarou = 6,
+    SmaGarouh = 7,
+    SmaMslug3 = 8,
+    SmaMslug3a = 9,
+    SmaKof2000 = 10,
 });
 
 /// Whether `HACK-0028` (Metal Slug X `$0FFF` work-RAM read shortcut) is enabled.
