@@ -2301,13 +2301,17 @@ fn gate_p_conformance_md() {
         Err(DebugError::IntegrityRequiresColdBoot)
     );
 
-    // Entry after advancing past cut 0 or tainting via import/cheat fails.
+    // Entry after advancing past cut 0 or tainting via import/cheat fails,
+    // and `set_integrity_mode(true)` closes the gate without minting a claim.
     let mut advanced = native();
     step(&mut advanced, RUN.phase);
     assert_eq!(
         advanced.enter_integrity_claim(IntegrityClaim::Hardcore),
         Err(DebugError::IntegrityRequiresColdBoot)
     );
+    advanced.set_integrity_mode(true).unwrap();
+    assert!(advanced.integrity_mode());
+    assert_eq!(advanced.active_integrity_claim(), None);
 
     let mut cheated = native();
     let support = cheated.set_cheats(top_cheats::Patches::from_patches([

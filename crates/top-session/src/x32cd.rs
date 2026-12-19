@@ -521,15 +521,23 @@ impl NativeSession<S32xCd> {
         self.port_movie = None;
     }
 
+    /// Close or open the integrity gate. Delegates to
+    /// [`Self::enter_integrity_claim`] on a clean cold boot; on a tainted or
+    /// ineligible timeline (including CartFX-HUR or fast cartridge ROM), closes
+    /// the mutation gate without minting a claim.
     pub fn set_integrity_mode(&mut self, enabled: bool) {
         if enabled {
-            self.detach_for_integrity();
-            let claim = self
-                .integrity_gate
-                .active_claim()
-                .unwrap_or(crate::IntegrityClaim::Hardcore);
-            self.integrity_gate.enter(claim);
-            self.system.set_audio_mix(top_core::MdAudioMix::VA3);
+            if self.integrity_gate.active_claim().is_some() {
+                return;
+            }
+            if self
+                .enter_integrity_claim(crate::IntegrityClaim::Hardcore)
+                .is_err()
+            {
+                self.detach_for_integrity();
+                self.integrity_gate.force_without_claim();
+                self.system.set_audio_mix(top_core::MdAudioMix::VA3);
+            }
         } else {
             self.leave_integrity_claim();
         }
@@ -1911,6 +1919,9 @@ mod tests {
             split.enter_integrity_claim(IntegrityClaim::Hardcore),
             Err(DebugError::IntegrityOption(_))
         ));
+        split.set_integrity_mode(true);
+        assert!(split.integrity_mode());
+        assert_eq!(split.active_integrity_claim(), None);
 
         let mut mode = session();
         mode.set_integrity_mode(true);

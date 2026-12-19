@@ -413,22 +413,30 @@ impl crate::SmsSession {
         self.integrity_gate.leave();
     }
 
+    /// Close or open the integrity gate. Delegates to
+    /// [`Self::enter_integrity_claim`] on a clean cold boot; on a tainted or
+    /// cheat-modified timeline, closes the mutation gate without minting a claim.
+    ///
     /// # Errors
     /// Refuses a machine booted with Enhanced PSG active.
     pub fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), DebugError> {
         if enabled {
             crate::IntegrityGate::check_enhanced_psg(self.settings.enhanced_psg())?;
-            self.clear_cheats_for_integrity();
-            self.staging.debug.loaded();
-            self.staging.debug.exec.obs.rules.clear();
-            self.staging.debug.clear_palette_edits();
-            self.system.sms_discard_debug_edits();
-            self.port_movie = None;
-            let claim = self
-                .integrity_gate
-                .active_claim()
-                .unwrap_or(crate::IntegrityClaim::Hardcore);
-            self.integrity_gate.enter(claim);
+            if self.integrity_gate.active_claim().is_some() {
+                return Ok(());
+            }
+            if self
+                .enter_integrity_claim(crate::IntegrityClaim::Hardcore)
+                .is_err()
+            {
+                self.clear_cheats_for_integrity();
+                self.staging.debug.loaded();
+                self.staging.debug.exec.obs.rules.clear();
+                self.staging.debug.clear_palette_edits();
+                self.system.sms_discard_debug_edits();
+                self.port_movie = None;
+                self.integrity_gate.force_without_claim();
+            }
         } else {
             self.leave_integrity_claim();
         }

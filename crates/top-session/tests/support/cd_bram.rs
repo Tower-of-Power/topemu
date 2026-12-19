@@ -314,4 +314,7 @@ fn gate_p_conformance_mdcd() {
         late.enter_integrity_claim(IntegrityClaim::Hardcore),
         Err(DebugError::IntegrityRequiresColdBoot)
     );
+    late.set_integrity_mode(true).unwrap();
+    assert!(late.integrity_mode());
+    assert_eq!(late.active_integrity_claim(), None);
 }

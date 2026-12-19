@@ -2419,5 +2419,8 @@ mod enhanced_psg_tests {
             tainted.enter_integrity_claim(IntegrityClaim::Hardcore),
             Err(DebugError::IntegrityRequiresColdBoot)
         );
+        tainted.set_integrity_mode(true).unwrap();
+        assert!(tainted.integrity_mode());
+        assert_eq!(tainted.active_integrity_claim(), None);
     }
 }

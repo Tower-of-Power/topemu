@@ -1865,6 +1865,11 @@ impl DebugSession {
     }
 
     /// Detach before closing the gate so no refused rule can hold the machine stopped.
+    ///
+    /// Delegates to [`Self::enter_integrity_claim`] when the timeline is a clean
+    /// cold boot. On a tainted or otherwise ineligible timeline, closes the
+    /// mutation gate without minting an [`crate::IntegrityClaim`].
+    ///
     /// # Errors
     /// An SVP clock enhancement requires a new load at hardware speed.
     pub fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), DebugError> {
@@ -1879,13 +1884,17 @@ impl DebugSession {
             ));
         }
         if enabled {
-            self.detach_for_integrity();
-            let claim = self
-                .integrity_gate
-                .active_claim()
-                .unwrap_or(crate::IntegrityClaim::Hardcore);
-            self.integrity_gate.enter(claim);
-            self.system.set_audio_mix(top_core::MdAudioMix::VA3);
+            if self.integrity_gate.active_claim().is_some() {
+                return Ok(());
+            }
+            if self
+                .enter_integrity_claim(crate::IntegrityClaim::Hardcore)
+                .is_err()
+            {
+                self.detach_for_integrity();
+                self.integrity_gate.force_without_claim();
+                self.system.set_audio_mix(top_core::MdAudioMix::VA3);
+            }
         } else {
             self.leave_integrity_claim();
         }

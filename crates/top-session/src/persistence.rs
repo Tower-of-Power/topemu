@@ -327,6 +327,10 @@ impl NativeSession<MdCd> {
         self.system.set_audio_mix(self.settings.audio_mix());
     }
 
+    /// Close or open the integrity gate. Delegates to
+    /// [`Self::enter_integrity_claim`] on a clean cold boot; on a tainted or
+    /// ineligible timeline, closes the mutation gate without minting a claim.
+    ///
     /// # Errors
     /// Refuses integrity mode with an accelerated SVP clock.
     pub fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), top_host_api::DebugError> {
@@ -341,16 +345,20 @@ impl NativeSession<MdCd> {
             ));
         }
         if enabled {
-            self.clear_cheats_for_integrity();
-            self.palette = None;
-            self.staging.swap_movie = None;
-            self.port_movie = None;
-            let claim = self
-                .integrity_gate
-                .active_claim()
-                .unwrap_or(crate::IntegrityClaim::Hardcore);
-            self.integrity_gate.enter(claim);
-            self.system.set_audio_mix(top_core::MdAudioMix::VA3);
+            if self.integrity_gate.active_claim().is_some() {
+                return Ok(());
+            }
+            if self
+                .enter_integrity_claim(crate::IntegrityClaim::Hardcore)
+                .is_err()
+            {
+                self.clear_cheats_for_integrity();
+                self.palette = None;
+                self.staging.swap_movie = None;
+                self.port_movie = None;
+                self.integrity_gate.force_without_claim();
+                self.system.set_audio_mix(top_core::MdAudioMix::VA3);
+            }
         } else {
             self.leave_integrity_claim();
         }

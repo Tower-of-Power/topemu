@@ -580,6 +580,7 @@ impl NgcdSession {
     }
 
     /// Apply a frontend-owned `SAVE_RAM` image without confirming a durable write.
+    /// Ignored while an integrity claim is active.
     pub fn import_libretro_card(&mut self, bytes: &[u8; CARD_LEN]) {
         if self.integrity_claim.is_some() {
             return;
@@ -706,6 +707,9 @@ impl NgcdSession {
         self.system.ngcd_fired_hacks().bits()
     }
 
+    /// Select a run-ahead depth, or `None` to disable prediction. Non-zero
+    /// depths are ignored while an integrity claim is active; the
+    /// `NGCD_RUN_AHEAD_KEY` host event returns `Err(EventError::Refused)`.
     pub fn set_run_ahead(&mut self, depth: Option<NonZeroU8>) {
         if depth.is_some() && self.integrity_claim.is_some() {
             return;

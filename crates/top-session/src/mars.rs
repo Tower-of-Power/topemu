@@ -276,7 +276,9 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
     }
 
     /// Enter or leave integrity mode, detaching probes, layers, cheats and
-    /// rewind on entry.
+    /// rewind on entry. Delegates to [`Self::enter_integrity_claim`] on a
+    /// clean cold boot; on a tainted or otherwise ineligible timeline, closes
+    /// the mutation gate without minting an [`IntegrityClaim`].
     ///
     /// # Errors
     /// Refuses live PRO boards or fast cartridge ROM hacks.
@@ -297,13 +299,17 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
             ));
         }
         if enabled {
-            self.detach_for_integrity();
-            let claim = self
-                .integrity_gate
-                .active_claim()
-                .unwrap_or(IntegrityClaim::Hardcore);
-            self.integrity_gate.enter(claim);
-            self.system.set_audio_mix(top_core::MdAudioMix::VA3);
+            if self.integrity_gate.active_claim().is_some() {
+                return Ok(());
+            }
+            if self
+                .enter_integrity_claim(IntegrityClaim::Hardcore)
+                .is_err()
+            {
+                self.detach_for_integrity();
+                self.integrity_gate.force_without_claim();
+                self.system.set_audio_mix(top_core::MdAudioMix::VA3);
+            }
         } else {
             self.leave_integrity_claim();
         }

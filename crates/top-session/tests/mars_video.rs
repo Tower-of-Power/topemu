@@ -308,6 +308,9 @@ fn gate_p_conformance_s32x() {
         split.enter_integrity_claim(IntegrityClaim::Hardcore),
         Err(DebugError::IntegrityOption(_))
     ));
+    split.set_integrity_mode(true).unwrap();
+    assert!(split.integrity_mode());
+    assert_eq!(split.active_integrity_claim(), None);
 
     let mut mode = load();
     mode.set_integrity_mode(true).unwrap();

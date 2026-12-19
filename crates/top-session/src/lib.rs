@@ -535,6 +535,13 @@ impl IntegrityGate {
         self.claim = Some(claim);
     }
 
+    /// Close the mutation gate without minting an [`IntegrityClaim`], for
+    /// legacy `set_integrity_mode(true)` calls on a tainted or ineligible timeline.
+    const fn force_without_claim(&mut self) {
+        self.forced = true;
+        self.cold_boot_invalidated = true;
+    }
+
     const fn leave(&mut self) {
         if self.forced || self.claim.is_some() {
             self.cold_boot_invalidated = true;
