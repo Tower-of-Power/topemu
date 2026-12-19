@@ -28,6 +28,7 @@ use crate::{
 const RETRY_DELAY: Duration = Duration::from_secs(1);
 const PCB_AUTOSAVE_INTERVAL: Duration = Duration::from_secs(3);
 const GDB_POLL_INTERVAL: Duration = Duration::from_millis(5);
+const ACHIEVEMENT_IDLE_INTERVAL: Duration = Duration::from_millis(250);
 
 pub(crate) struct Endpoints {
     pub(crate) input: Option<crate::input::Input>,
@@ -38,6 +39,7 @@ pub(crate) struct Endpoints {
     pub(crate) playback: PlaybackConfig,
     /// Configured Mega Net server; see [`crate::meganet::server_address`].
     pub(crate) meganet_server: Option<String>,
+    pub(crate) achievement_hook: Option<Box<dyn crate::AchievementHook>>,
 }
 
 #[derive(Clone, Copy)]
@@ -239,6 +241,7 @@ fn setup<S: RuntimeSession + 'static>(
         meganet,
         live_gdb: None,
         gdb_paused: false,
+        achievement_idle_due: None,
     };
     if let Some(input) = &driver.io.input {
         input.set_suspended(true);
@@ -283,6 +286,8 @@ struct Driver<'a> {
     live_gdb: Option<crate::gdb::LiveGdb>,
     /// True when the current pause was initiated by `live_gdb` (attach, break, Ctrl-C).
     gdb_paused: bool,
+    /// Next virtual-clock deadline to call `AchievementHook::on_idle` while paused.
+    achievement_idle_due: Option<Duration>,
 }
 
 impl Drop for Driver<'_> {
@@ -346,8 +351,12 @@ impl Driver<'_> {
             }
             let due = wait.or(retry.filter(|_| parked));
             let diagnostic_due = self.diagnostics.as_ref().map(|capture| capture.deadline());
+            let achievement_due = self.poll_achievements_idle(now);
             let due = if parked || due.is_some() {
-                due.into_iter().chain(diagnostic_due).min()
+                due.into_iter()
+                    .chain(diagnostic_due)
+                    .chain(achievement_due)
+                    .min()
             } else {
                 None
             };
@@ -556,6 +565,12 @@ impl Driver<'_> {
                     self.publish_status();
                     let _ = reply.send(Ok(()));
                 }
+                Ok(Message::SerializeAchievementProgress(reply)) => {
+                    let _ = reply.send(self.serialize_achievement_progress());
+                }
+                Ok(Message::DeserializeAchievementProgress(bytes)) => {
+                    self.deserialize_achievement_progress(&bytes);
+                }
                 Ok(Message::Shutdown) | Err(mpsc::TryRecvError::Disconnected) => return true,
                 Err(mpsc::TryRecvError::Empty) => return false,
             }
@@ -585,6 +600,55 @@ impl Driver<'_> {
             .ok_or(CommandError::Debug(DebugError::Unsupported))?
             .capture_palette_pixels(enable)
             .map_err(CommandError::Debug)
+    }
+
+    fn integrity_active(&mut self) -> bool {
+        self.session.debugger_status().0
+            || self
+                .io
+                .achievement_hook
+                .as_ref()
+                .is_some_and(|hook| hook.is_hardcore())
+    }
+
+    fn poll_achievements_idle(&mut self, now: Duration) -> Option<Duration> {
+        let hook = self.io.achievement_hook.as_mut()?;
+        if !self.status.paused {
+            self.achievement_idle_due = None;
+            return None;
+        }
+        let due = self
+            .achievement_idle_due
+            .get_or_insert_with(|| now.saturating_add(ACHIEVEMENT_IDLE_INTERVAL));
+        if now >= *due {
+            hook.on_idle();
+            *due = now.saturating_add(ACHIEVEMENT_IDLE_INTERVAL);
+        }
+        Some(*due)
+    }
+
+    /// Captures Softcore achievement progress as opaque sidecar bytes without
+    /// altering core savestate bytes. Returns `None` while integrity/Hardcore
+    /// mode is active or no hook is attached.
+    pub(crate) fn serialize_achievement_progress(&mut self) -> Option<Vec<u8>> {
+        if self.integrity_active() {
+            return None;
+        }
+        self.io
+            .achievement_hook
+            .as_mut()
+            .and_then(|hook| hook.serialize_progress())
+    }
+
+    /// Restores Softcore achievement progress from opaque sidecar bytes.
+    /// Ignored while integrity/Hardcore mode is active or no hook is attached.
+    pub(crate) fn deserialize_achievement_progress(&mut self, bytes: &[u8]) {
+        if self.integrity_active() {
+            return;
+        }
+        if let Some(hook) = self.io.achievement_hook.as_mut() {
+            hook.deserialize_progress(bytes);
+        }
     }
 
     fn set_integrity(&mut self, enabled: bool) -> Result<(), CommandError> {
@@ -694,6 +758,9 @@ impl Driver<'_> {
                     .map_err(CommandError::State);
             }
             Command::Load(bytes) => {
+                if self.integrity_active() {
+                    return Err(CommandError::Load(GuardError::Load(StateError::Refused)));
+                }
                 self.session.load_user(&bytes).map_err(CommandError::Load)?;
                 self.settle_save();
                 self.status.rewinding = false;
@@ -708,11 +775,17 @@ impl Driver<'_> {
                 self.capture_rewind();
             }
             Command::Rewind { fields } => {
+                if self.integrity_active() {
+                    return Err(CommandError::State(StateError::Refused));
+                }
                 self.restore_rewind(fields).map_err(CommandError::State)?;
                 self.settle_save();
                 self.anchor(Discontinuity::Rewind);
             }
             Command::RunField => {
+                if self.integrity_active() {
+                    return Err(CommandError::Debug(DebugError::Refused));
+                }
                 if !self.status.paused || self.status.rewinding {
                     return Err(CommandError::MustBePaused);
                 }
@@ -909,6 +982,10 @@ impl Driver<'_> {
                 || top_session::A2600_PORT_KEYS.contains(&key.as_str()));
         let reset = matches!(event.kind, HostEventKind::Reset(_))
             && event.at.is_none_or(|at| at == self.session.cut());
+        let disc_index = match event.kind {
+            HostEventKind::DiscIndex(index) => Some(index),
+            _ => None,
+        };
         let buttons = self
             .diagnostics
             .as_ref()
@@ -946,6 +1023,14 @@ impl Driver<'_> {
             }
             self.set_rewinding(false);
             self.rewind_status();
+            if let Some(hook) = self.io.achievement_hook.as_mut() {
+                hook.on_reset();
+            }
+        }
+        if let Some(index) = disc_index
+            && let Some(hook) = self.io.achievement_hook.as_mut()
+        {
+            hook.on_media_changed(index);
         }
         Ok(())
     }
@@ -979,6 +1064,13 @@ impl Driver<'_> {
     }
 
     fn pause_command(&mut self, user: bool) -> Result<Reply, CommandError> {
+        if user
+            && self.integrity_active()
+            && let Some(hook) = self.io.achievement_hook.as_mut()
+            && let Err(frames_remaining) = hook.can_pause()
+        {
+            return Err(CommandError::PauseRateLimited { frames_remaining });
+        }
         // A boundary without a picture (load/undo) must not advance.
         // A resumed partial debugger field still needs to finish for UserPause.
         if user
@@ -1394,6 +1486,14 @@ impl Driver<'_> {
                 self.emit(Event::MegaNetDialFailed(reason));
             }
         }
+        if finished
+            && let (Some(hook), Some(memory)) = (
+                self.io.achievement_hook.as_mut(),
+                self.session.achievement_memory(),
+            )
+        {
+            hook.on_confirmed_frame(memory);
+        }
         (outcome, packet)
     }
 
@@ -1456,11 +1556,12 @@ impl Driver<'_> {
 
     fn rewind_hold(&mut self, enabled: bool) -> Result<(), CommandError> {
         if enabled {
-            let native = self
+            let native_integrity = self
                 .session
                 .rewind_session()
-                .ok_or(CommandError::State(StateError::Unsupported))?;
-            if native.integrity_mode() {
+                .ok_or(CommandError::State(StateError::Unsupported))?
+                .integrity_mode();
+            if native_integrity || self.integrity_active() {
                 return Err(CommandError::State(StateError::Refused));
             }
             if !self.io.playback.rewind_enabled {
@@ -2112,6 +2213,7 @@ mod tests {
                     status: Arc::default(),
                     playback: PlaybackConfig::default(),
                     meganet_server: None,
+                    achievement_hook: None,
                 },
                 Box::<crate::NullAudioDevice>::default(),
                 AudioConfig::default(),
@@ -2183,6 +2285,7 @@ mod tests {
                 status: Arc::default(),
                 playback: PlaybackConfig::default(),
                 meganet_server: None,
+                achievement_hook: None,
             },
             Box::<crate::NullAudioDevice>::default(),
             AudioConfig::default(),
@@ -2288,6 +2391,7 @@ mod tests {
                 status: Arc::default(),
                 playback: PlaybackConfig::default(),
                 meganet_server: None,
+                achievement_hook: None,
             },
             Box::<crate::NullAudioDevice>::default(),
             AudioConfig::default(),
@@ -2344,6 +2448,7 @@ mod tests {
                 status: Arc::default(),
                 playback: PlaybackConfig::default(),
                 meganet_server: None,
+                achievement_hook: None,
             },
             Box::<crate::NullAudioDevice>::default(),
             AudioConfig::default(),
@@ -2420,6 +2525,7 @@ mod tests {
                 status: Arc::clone(&status),
                 playback: PlaybackConfig::default(),
                 meganet_server: None,
+                achievement_hook: None,
             },
             Box::<crate::NullAudioDevice>::default(),
             AudioConfig::default(),
@@ -2546,5 +2652,7 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod achievement_tests;
 #[cfg(test)]
 mod pause_tests;

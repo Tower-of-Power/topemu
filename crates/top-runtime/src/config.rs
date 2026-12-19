@@ -20,6 +20,90 @@ const fn current_version() -> u64 {
     1
 }
 
+const fn default_true() -> bool {
+    true
+}
+
+/// Persistent `RetroAchievements` settings stored under `[retroachievements]`.
+///
+/// Only `username` and the session API `token` are stored (ADR-0022 §3.2).
+/// Plaintext passwords are never persisted in config.
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Clone, PartialEq, Deserialize, Serialize)]
+pub struct RetroAchievementsConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_true")]
+    pub hardcore: bool,
+    #[serde(default)]
+    pub username: String,
+    #[serde(default)]
+    pub token: String,
+    #[serde(default)]
+    pub unofficial: bool,
+    #[serde(default)]
+    pub encore: bool,
+    #[serde(default)]
+    pub spectator: bool,
+    #[serde(default = "default_true")]
+    pub notifications: bool,
+    #[serde(default = "default_true")]
+    pub challenge_indicators: bool,
+    #[serde(default = "default_true")]
+    pub progress_indicators: bool,
+    #[serde(default = "default_true")]
+    pub leaderboard_trackers: bool,
+    #[serde(default = "default_true")]
+    pub rich_presence: bool,
+    #[serde(flatten)]
+    pub extra: toml::Table,
+}
+
+impl Default for RetroAchievementsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            hardcore: true,
+            username: String::new(),
+            token: String::new(),
+            unofficial: false,
+            encore: false,
+            spectator: false,
+            notifications: true,
+            challenge_indicators: true,
+            progress_indicators: true,
+            leaderboard_trackers: true,
+            rich_presence: true,
+            extra: toml::Table::new(),
+        }
+    }
+}
+
+impl std::fmt::Debug for RetroAchievementsConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let token = if self.token.is_empty() {
+            ""
+        } else {
+            "[REDACTED]"
+        };
+        f.debug_struct("RetroAchievementsConfig")
+            .field("enabled", &self.enabled)
+            .field("hardcore", &self.hardcore)
+            .field("username", &self.username)
+            .field("token", &token)
+            .field("unofficial", &self.unofficial)
+            .field("encore", &self.encore)
+            .field("spectator", &self.spectator)
+            .field("notifications", &self.notifications)
+            .field("challenge_indicators", &self.challenge_indicators)
+            .field("progress_indicators", &self.progress_indicators)
+            .field("leaderboard_trackers", &self.leaderboard_trackers)
+            .field("rich_presence", &self.rich_presence)
+            .field("extra", &self.extra)
+            .finish()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct Config {
     #[serde(default = "current_version")]
@@ -76,6 +160,9 @@ pub struct Config {
     /// Desktop presentation preferences. Preserve values unknown to this shell.
     #[serde(default, skip_serializing_if = "toml::Table::is_empty")]
     pub library_view: toml::Table,
+    /// `RetroAchievements` settings (token-only; never stores a password).
+    #[serde(default)]
+    pub retroachievements: RetroAchievementsConfig,
     #[serde(flatten)]
     pub extra: toml::Table,
 }
@@ -106,6 +193,7 @@ impl Default for Config {
             game_gg_bindings: BTreeMap::new(),
             hotkeys: BTreeMap::new(),
             library_view: toml::Table::new(),
+            retroachievements: RetroAchievementsConfig::default(),
             extra: toml::Table::new(),
         }
     }
@@ -545,6 +633,13 @@ impl ConfigFile {
             {
                 fields.remove(key);
             }
+        }
+        // Older configs inherit default RetroAchievements settings without
+        // writing a new section during an unrelated edit.
+        if !self.document.contains_key("retroachievements")
+            && self.settings.retroachievements == RetroAchievementsConfig::default()
+        {
+            fields.remove("retroachievements");
         }
         // An omitted entry already inherits its default. Keep it omitted
         // when an edit elsewhere leaves that inherited value alone.
