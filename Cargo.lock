@@ -3178,6 +3178,7 @@ dependencies = [
  "top-lspc",
  "top-m68000",
  "top-m92",
+ "top-md",
  "top-mmi-synth",
  "top-music",
  "top-neogeo",
@@ -3324,6 +3325,14 @@ dependencies = [
 [[package]]
 name = "top-m92"
 version = "0.1.0"
+
+[[package]]
+name = "top-md"
+version = "0.1.0"
+dependencies = [
+ "top-bus",
+ "top-state",
+]
 
 [[package]]
 name = "top-mmi-synth"
