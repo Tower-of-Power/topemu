@@ -152,7 +152,7 @@ UNSAFE_ALLOWLIST = {
     # Two audited macOS-only FFI sites (thread_priority.rs, macos_activity.rs).
     "top-runtime",
 }
-DEVICE_CRATES = {"top-gfx-sdl", "top-gfx-gl", "top-shader", "top-platform-sdl", "top-app", "top-rcheevos"}
+DEVICE_CRATES = {"top-gfx-sdl", "top-gfx-gl", "top-shader", "top-platform-sdl", "top-app", "top-rcheevos", "top-achievements"}
 SDL_PACKAGES = {"sdl3", "sdl3-sys"}
 # Bindings without Cargo's package.links declaration.
 SYSTEM_BINDINGS = SDL_PACKAGES | {
@@ -260,6 +260,7 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     "top-libretro-abi": set(),
     "top-libretro-host": {"top-libretro-abi", "top-host-api"},
     "top-rcheevos": set(),
+    "top-achievements": {"top-rcheevos", "top-host-api", "top-content"},
     "top-gfx": {"top-host-api"},
     "top-gfx-sdl": {"top-gfx"},
     "top-gfx-gl": {"top-gfx", "top-shader"},
@@ -272,7 +273,8 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     "top-mmi-synth": set(),
     # Desktop Music mode wiring (ADR-0018 D1) sits in the app shell.
     "top-app": {"top-content", "top-host-api", "top-session", "top-runtime", "top-ui",
-                "top-gfx", "top-gfx-sdl", "top-gfx-gl", "top-platform-sdl", "top-cheats", "top-music"},
+                "top-gfx", "top-gfx-sdl", "top-gfx-gl", "top-platform-sdl", "top-cheats", "top-music",
+                "top-achievements"},
     # Presentation-only enhancements: never a mutable system (no top-core).
     "top-enhance": FOUNDATION | {"top-probe"},
     # Runtime and above. The runtime driver imports media through
