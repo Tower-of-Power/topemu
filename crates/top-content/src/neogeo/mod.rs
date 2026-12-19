@@ -21,6 +21,7 @@ pub mod import;
 pub mod inventory;
 pub mod layout;
 pub mod load;
+pub mod music;
 pub mod neo_format;
 pub mod pcm2;
 pub mod prepared;
@@ -40,6 +41,10 @@ pub use pcm2::{
 pub use recipe::{Catalogue, CatalogueError, NameError, Recipe, Resolved, Support, Via, name_key};
 
 pub use load::{Cartridge, LoadError, MAX_IMAGE_BYTES, REQUIRED_REGIONS};
+pub use music::{
+    MusicExportError, cartridge_from_music, export_music_cartridge, export_music_neo,
+    music_cartridge,
+};
 pub use prepared::{
     FORMAT_VERSION, MAGIC, Manifest, ManifestEntry, PreparedError, PreparedImage, RECIPE_MAX,
     Region,

@@ -264,7 +264,7 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     # The disc importer produces the core's normalized media types
     # (ADR-0016: a typed media interface carries the normalized frame to
     # the board; the core never depends on top-content).
-    "top-content": {"top-cart", "top-core"},
+    "top-content": {"top-cart", "top-core", "top-music"},
     "top-mmi-synth": set(),
     # Desktop Music mode wiring (ADR-0018 D1) sits in the app shell.
     "top-app": {"top-content", "top-host-api", "top-session", "top-runtime", "top-ui",
