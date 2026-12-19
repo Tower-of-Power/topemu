@@ -51,7 +51,7 @@
 //! mv-1ax      MV-1AX    MVS    NTSC  1      NEO-MGA+GRC   None     Unspecified  no        no       no       no     no    no       yes
 //! mv-1b       MV-1B     MVS    NTSC  1      NEO-GRC2      None     Unspecified  no        no       no       yes    no    no       yes
 //! mv-1c       MV-1C     MVS    NTSC  1      NEO-GRZ       None     Unspecified  no        no       no       yes    no    no       yes
-//! mv-1t       MV-1T     MVS    NTSC  1      Unspecified   Unspec.  Unspecified  no        no       no       no     no    no       no (U-2440)
+//! mv-1t       MV-1T     MVS    NTSC  1      Unspecified   Unspec.  Unspecified  unspec.   unspec.  unspec.  unspec. unspec. unspec.  no (U-2440)
 //! mv-1ach     MV-1ACH   MVS    NTSC  1      NEO-MGA+GRC   Unspec.  Unspecified  no        no       no       no     no    no       no (U-2440)
 //! mv-2b       MV-2B     MVS    NTSC  2      LSPC-A0       Header   Unspecified  yes       yes      yes (2)  no     yes   yes      no (#927)
 //! mv-2f       MV-2F     MVS    NTSC  2      LSPC2-A2      BuiltIn  Stereo       yes       yes      yes (2)  no     yes   yes      no (#927)
@@ -72,21 +72,26 @@
 //!    stock SM1 pair and maps the first 128 KiB of the 512 KiB BIOS dumps
 //!    (U-2410). Both rows carry flags documenting those facts without changing
 //!    firmware loading until U-2410 is settled \[1].
-//! 3. **MV-1T and MV-1ACH.** `MV-1T` is absent from all merged specifications.
+//! 3. **MV-1T and MV-1ACH.** `MV-1T` is absent from all merged specifications
+//!    (its `Fit::JAMMA_NO_LOCKOUT` field in `VARIANT_SPECS` is an unobservable
+//!    placeholder because availability is checked before boot).
 //!    `MV-1ACH` appears only in S-NG-SYS's Generation 3 line (`board.rs:507`)
 //!    and is omitted from `mvs.rs` and `card.rs`. Both stay unavailable under
 //!    `U-2440` \[1]\[2]\[3].
-//! 4. **MV-6F chipset note.** `board.rs:506` lists `MV-1F`, `MV-1FZ`, `MV-2F`
-//!    and `MV-4F` under Generation 2, while `card.rs:18` and `slots.rs:17`
-//!    include `MV-6F` as a Generation 2 sibling (`U-2440`). `MV-6F` stays
-//!    unavailable until multi-slot switching (#927) lands \[1]\[3]\[4].
+//! 4. **MV-6F chipset and LED display note.** `board.rs:506` lists `MV-1F`,
+//!    `MV-1FZ`, `MV-2F` and `MV-4F` under Generation 2, while `card.rs:18` and
+//!    `slots.rs:17` include `MV-6F` as a Generation 2 sibling; `slots.rs:22-25`
+//!    names `MV-6` rather than `MV-6F` for LED displays (`U-2440`). `MV-6F`
+//!    stays unavailable until multi-slot switching (#927) lands \[1]\[3]\[4].
 //! 5. **Multi-slot boards.** `MV-2B`, `MV-2F`, `MV-4`, `MV-4F`, `MV-6` and
 //!    `MV-6F` encode their qualified `Fit`, card slot and sense bits here, and
 //!    stay unavailable at boot until I-NG-SLOTS1 (#927) adds slot switching \[4].
-//! 6. **Audio output class.** `top-opnb` §8.6 explicitly separates stereo
-//!    AES/MVS boards from mono `MV-1FZ` (and dedicated mono game cabinets).
-//!    Boards not explicitly classified there stay [`AudioOutput::Unspecified`]
-//!    (`U-2477`); all boards share the same unit-weight digital sum \[6].
+//! 6. **Audio output class.** `top-opnb` §8.6 separates stereo AES/MVS
+//!    boards (the default MAME configuration) from mono `MV-1FZ` (and
+//!    dedicated mono game cabinets). Per-model `Stereo` labels here follow
+//!    that default rather than individual board measurements; boards not
+//!    covered by it stay [`AudioOutput::Unspecified`] (`U-2477`). All boards
+//!    share the same unit-weight digital sum \[6].
 //!
 //! # Known unknowns
 //!

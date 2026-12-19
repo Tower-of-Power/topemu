@@ -89,7 +89,8 @@ media.
 Hardware variant definitions live in `crates/top-neogeo/src/variant.rs`.
 In [`neogeo-boot-matrix.tsv`](neogeo-boot-matrix.tsv), column 2 accepts
 `<row>:<variant>` (for example `mvs:mv-1fz` or `aes:aes-early`). Every new row
-starts `unqualified` with `-` digests; unavailable rows are marked
+starts `unqualified` with `-` cart/video/audio/backup digests (BIOS SHA-1
+stays populated). Unavailable rows are marked
 `TODO:unavailable:...` and refused at boot with a clear message. PAL timing is
 **not** implemented here (tracked by #975, U-2469).
 
@@ -105,7 +106,7 @@ starts `unqualified` with `-` digests; unavailable rows are marked
 | `mv-1ax` | MV-1AX | mvs | NTSC | 1 | NEO-MGA+NEO-GRC | None | unspecified | JAMMA (no lockouts) | available (unqualified) | `sp-s2.sp1` |
 | `mv-1b` | MV-1B | mvs | NTSC | 1 | NEO-GRC2 | None | unspecified | JAMMA (no lockouts) | available (unqualified; U-2410) | `sp-s3.sp1` |
 | `mv-1c` | MV-1C | mvs | NTSC | 1 | NEO-GRZ | None | unspecified | JAMMA (no lockouts) | available (unqualified; U-2410) | `sp-45.sp1` |
-| `mv-1t` | MV-1T | mvs | NTSC | 1 | unspecified | Unspecified | unspecified | JAMMA (no lockouts) | unavailable (U-2440) | `sp-s2.sp1` |
+| `mv-1t` | MV-1T | mvs | NTSC | 1 | unspecified | Unspecified | unspecified | unspecified (U-2440) | unavailable (U-2440) | `sp-s2.sp1` |
 | `mv-1ach` | MV-1ACH | mvs | NTSC | 1 | NEO-MGA+NEO-GRC | Unspecified | unspecified | JAMMA (no lockouts) | unavailable (U-2440) | `sp-s2.sp1` |
 | `mv-2b` | MV-2B | mvs | NTSC | 2 | LSPC-A0+PRO-B0+PRO-C0 | Header | unspecified | MVS edge | unavailable (multi-slot #927) | `sp-u2.sp1` |
 | `mv-2f` | MV-2F | mvs | NTSC | 2 | LSPC2-A2+NEO-B1 | BuiltIn | stereo | MVS edge | unavailable (multi-slot #927) | `sp-u2.sp1` |

@@ -17,7 +17,7 @@ I-NG-VARIANTS (#929) registers explicit board-variant rows from our merged speci
 
 - **MV-1T:** Not documented in any merged specification (`board.rs`, `mvs.rs`, `card.rs`, `slots.rs`, `top-lspc`, `top-opnb`).
 - **MV-1ACH:** Named only once in S-NG-SYS (`crates/top-neogeo/src/board.rs:507`) under Generation 3 (`NEO-MGA + NEO-GRC`, "drops coin lockouts and mahjong inputs"), and absent from the S-NG-MVS connector table (`crates/top-neogeo/src/mvs.rs:24-33`), `card.rs:14-18` and `slots.rs:22-25`.
-- **MV-6F:** S-NG-SYS (`board.rs:505-506`) lists `MV-6` under Generation 1 (`LSPC-A0 + PRO-B0 + PRO-C0`) and lists only `MV-1F, MV-1FZ, MV-2F, MV-4F` under Generation 2 (`LSPC2-A2 + NEO-B1`), whereas `card.rs:18` and `slots.rs:17` reference `MV-6F` alongside `MV-2F` and `MV-4F`.
+- **MV-6F:** S-NG-SYS (`board.rs:505-506`) lists `MV-6` under Generation 1 (`LSPC-A0 + PRO-B0 + PRO-C0`) and lists only `MV-1F, MV-1FZ, MV-2F, MV-4F` under Generation 2 (`LSPC2-A2 + NEO-B1`), whereas `card.rs:18` and `slots.rs:17` reference `MV-6F` alongside `MV-2F` and `MV-4F`; `slots.rs:22-25` lists `MV-6` rather than `MV-6F` for the LED displays.
 - **Audio output (MV-1A, MV-1AX, MV-1B, MV-1C, MV-2B, MV-4, MV-6):** S-NG-AV (`crates/top-opnb/src/lib.rs` §8.6) explicitly distinguishes only stereo AES/MVS boards and mono MV-1FZ (plus the dedicated mono game drivers). Those other variants remain `Unspecified` under U-2477.
 
 ## How it could be settled
