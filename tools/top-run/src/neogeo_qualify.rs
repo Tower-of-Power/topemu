@@ -11,12 +11,205 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use top_content::firmware::neogeo::{CATALOG, Role, Row};
 use top_content::neogeo::qualify::{
-    DEFAULT_MAX_FIELDS, FirmwarePool, Gate, board_of, load_cartridge, parse_row, run_gate_variant,
+    DEFAULT_MAX_FIELDS, FirmwarePool, Gate, OracleRegionHashes, QualEvalInput, QualRow, board_of,
+    evaluate_qual_row, load_cartridge, load_cartridge_prepared, parse_row, qual_rows_to_json,
+    run_gate_variant, source_rev_from_provenance,
 };
 use top_content::neogeo::{inventory, recipe};
 use top_core::neogeo::BoardVariant;
 
-pub(super) const USAGE: &str = "top-run --neogeo-qualify --gate all|aes-empty|aes-cart-title|mvs-empty-crosshatch|mvs-service-menu|mvs-game-boot --bios-dir DIR [--bios-sha1 SHA1] [--row mvs|mvs-game|aes|aes-dev] [--variant KEY] [--cart PATH] [--bios-zip PATH] [--fields N] [--print]";
+pub(super) const USAGE: &str = "top-run --neogeo-qualify --gate all|aes-empty|aes-cart-title|mvs-empty-crosshatch|mvs-service-menu|mvs-game-boot --bios-dir DIR [--bios-sha1 SHA1] [--row mvs|mvs-game|aes|aes-dev] [--variant KEY] [--cart PATH] [--bios-zip PATH] [--fields N] [--print]\n       top-run --neogeo-qualify --qual-rows [--devices-only] [--set NAME] [--sets-dir DIR] [--bios-dir DIR] [--bios-zip PATH] [--oracle-manifest FILE] [--oracle-rev REV] [--row mvs|mvs-game|aes|aes-dev] [--fields N] [--format tsv|json]";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum OutputFormat {
+    Tsv,
+    Json,
+}
+
+struct QualRowsOptions {
+    devices_only: bool,
+    set: Option<String>,
+    sets_dir: Option<PathBuf>,
+    bios_dir: Option<PathBuf>,
+    bios_zip: Option<PathBuf>,
+    oracle_manifest: Option<PathBuf>,
+    oracle_rev: Option<String>,
+    row: Row,
+    fields: u64,
+    format: OutputFormat,
+}
+
+impl QualRowsOptions {
+    fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Self, String> {
+        let mut devices_only = false;
+        let mut set = None;
+        let mut sets_dir = None;
+        let mut bios_dir = None;
+        let mut bios_zip = None;
+        let mut oracle_manifest = None;
+        let mut oracle_rev = None;
+        let mut row = Row::Mvs;
+        let mut fields = DEFAULT_MAX_FIELDS;
+        let mut format = OutputFormat::Tsv;
+
+        while let Some(arg) = args.next() {
+            match arg.to_str() {
+                Some("--qual-rows") => {}
+                Some("--devices-only") => devices_only = true,
+                Some("--set") => {
+                    let value = args.next().ok_or(USAGE)?;
+                    set = Some(value.to_str().ok_or(USAGE)?.to_ascii_lowercase());
+                }
+                Some("--sets-dir") => {
+                    sets_dir = Some(PathBuf::from(args.next().ok_or(USAGE)?));
+                }
+                Some("--bios-dir") => {
+                    bios_dir = Some(PathBuf::from(args.next().ok_or(USAGE)?));
+                }
+                Some("--bios-zip") => {
+                    bios_zip = Some(PathBuf::from(args.next().ok_or(USAGE)?));
+                }
+                Some("--oracle-manifest") => {
+                    oracle_manifest = Some(PathBuf::from(args.next().ok_or(USAGE)?));
+                }
+                Some("--oracle-rev") => {
+                    let value = args.next().ok_or(USAGE)?;
+                    oracle_rev = Some(value.to_str().ok_or(USAGE)?.to_owned());
+                }
+                Some("--row") => {
+                    let value = args.next().ok_or(USAGE)?;
+                    let value = value.to_str().ok_or(USAGE)?;
+                    row = parse_row(value)
+                        .ok_or_else(|| format!("unknown --row {value:?}\n{USAGE}"))?;
+                }
+                Some("--fields") => {
+                    let value = args.next().ok_or(USAGE)?;
+                    fields = value
+                        .to_str()
+                        .and_then(|s| s.parse::<u64>().ok())
+                        .filter(|&n| n > 0)
+                        .ok_or(USAGE)?;
+                }
+                Some("--format") => match args.next().ok_or(USAGE)?.to_str() {
+                    Some("tsv") => format = OutputFormat::Tsv,
+                    Some("json") => format = OutputFormat::Json,
+                    other => return Err(format!("unknown --format {other:?}\n{USAGE}")),
+                },
+                _ => {
+                    return Err(format!(
+                        "unknown argument: {}\n{USAGE}",
+                        arg.to_string_lossy()
+                    ));
+                }
+            }
+        }
+        if !devices_only && bios_dir.is_none() {
+            return Err(format!(
+                "missing --bios-dir (or pass --devices-only)\n{USAGE}"
+            ));
+        }
+        Ok(Self {
+            devices_only,
+            set,
+            sets_dir,
+            bios_dir,
+            bios_zip,
+            oracle_manifest,
+            oracle_rev,
+            row,
+            fields,
+            format,
+        })
+    }
+}
+
+fn find_set_archive(sets_dir: &std::path::Path, set_name: &str) -> Option<PathBuf> {
+    let zip_path = sets_dir.join(format!("{set_name}.zip"));
+    if zip_path.is_file() {
+        return Some(zip_path);
+    }
+    let neo_path = sets_dir.join(format!("{set_name}.neo"));
+    if neo_path.is_file() {
+        return Some(neo_path);
+    }
+    None
+}
+
+fn run_qual_rows(args: impl Iterator<Item = OsString>) -> Result<(), String> {
+    let opts = QualRowsOptions::parse(args)?;
+    let catalogue = recipe::builtin().map_err(|e| e.to_string())?;
+    let inv = inventory::builtin().ok();
+    let pool = if opts.devices_only {
+        None
+    } else {
+        let dir = opts.bios_dir.as_deref().ok_or(USAGE)?;
+        Some(FirmwarePool::scan(dir).map_err(|e| format!("firmware scan {}: {e}", dir.display()))?)
+    };
+    let oracle = opts
+        .oracle_manifest
+        .as_deref()
+        .map(|path| {
+            let text = std::fs::read_to_string(path)
+                .map_err(|e| format!("oracle manifest {}: {e}", path.display()))?;
+            OracleRegionHashes::parse(&text)
+        })
+        .transpose()?;
+
+    let mut out_rows: Vec<QualRow> = Vec::new();
+    for rec in catalogue.recipes() {
+        if let Some(target) = &opts.set
+            && rec.set != *target
+        {
+            continue;
+        }
+        let source_rev = source_rev_from_provenance(&rec.provenance)
+            .unwrap_or("0000000000000000000000000000000000000000");
+        let cart = if opts.devices_only {
+            None
+        } else if let Some(sets_dir) = &opts.sets_dir {
+            find_set_archive(sets_dir, &rec.set)
+                .map(|path| {
+                    load_cartridge_prepared(&path, catalogue, inv, opts.bios_zip.as_deref())
+                })
+                .transpose()?
+        } else {
+            None
+        };
+        let row_oracle = if opts.set.is_some() {
+            oracle.as_ref()
+        } else {
+            None
+        };
+        let result = evaluate_qual_row(QualEvalInput {
+            recipe: rec,
+            source_rev,
+            oracle: row_oracle,
+            oracle_rev_override: opts.oracle_rev.as_deref(),
+            cart,
+            firmware_pool: pool.as_ref(),
+            board_row: opts.row,
+            max_fields: opts.fields,
+        })?;
+        out_rows.push(result);
+    }
+
+    if opts.set.is_some() && out_rows.is_empty() {
+        return Err(format!("set {:?} not found in catalogue", opts.set));
+    }
+
+    match opts.format {
+        OutputFormat::Tsv => {
+            for row in &out_rows {
+                println!("{}", row.to_tsv_line());
+            }
+        }
+        OutputFormat::Json => {
+            let json = qual_rows_to_json(&out_rows)?;
+            println!("{json}");
+        }
+    }
+    Ok(())
+}
 
 struct Options {
     gate: Option<Gate>,
@@ -125,7 +318,11 @@ impl Options {
 }
 
 pub(super) fn run_qualify(args: impl Iterator<Item = OsString>) -> Result<(), String> {
-    let opts = Options::parse(args)?;
+    let collected: Vec<OsString> = args.collect();
+    if collected.iter().any(|a| a == "--qual-rows") {
+        return run_qual_rows(collected.into_iter());
+    }
+    let opts = Options::parse(collected.into_iter())?;
     let pool = FirmwarePool::scan(&opts.bios_dir)
         .map_err(|e| format!("firmware scan {}: {e}", opts.bios_dir.display()))?;
     if pool.is_empty() {
@@ -284,6 +481,30 @@ mod tests {
         .unwrap();
         assert_eq!(all.gate, None);
         assert_eq!(all.fields, DEFAULT_MAX_FIELDS);
+    }
+
+    #[test]
+    fn parses_qual_rows_flags() {
+        let opts = super::QualRowsOptions::parse(
+            [
+                "--qual-rows",
+                "--devices-only",
+                "--set",
+                "KOF98",
+                "--format",
+                "json",
+            ]
+            .map(OsString::from)
+            .into_iter(),
+        )
+        .unwrap();
+        assert!(opts.devices_only);
+        assert_eq!(opts.set.as_deref(), Some("kof98"));
+        assert_eq!(opts.format, super::OutputFormat::Json);
+
+        assert!(
+            super::QualRowsOptions::parse(["--qual-rows"].map(OsString::from).into_iter()).is_err()
+        );
     }
 
     #[test]

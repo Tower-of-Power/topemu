@@ -32,6 +32,7 @@ pub mod pcm2;
 pub mod prepared;
 pub mod pvc;
 pub mod qualify;
+pub mod qualify_rows;
 pub mod recipe;
 pub mod sma;
 
@@ -64,8 +65,8 @@ pub use pcm2::{
 };
 pub use pvc::{PVC_P_8M_BYTES, PVC_P_9M_BYTES, PvcError, PvcTransform, apply_pvc_p};
 pub use recipe::{
-    Catalogue, CatalogueError, LINK_DEVICE_TOKEN, LINKABLE_BOARD, LINKABLE_SETS, NameError, Recipe,
-    Resolved, Support, Via, name_key,
+    Catalogue, CatalogueError, LINK_DEVICE_TOKEN, LINKABLE_BOARD, LINKABLE_SETS, NameError,
+    QualStatus, Recipe, Resolved, Support, Via, name_key,
 };
 pub use sma::{
     P_BYTES as SMA_P_BYTES, SmaTransformError, SmaVariant, descramble_p as descramble_sma_p,

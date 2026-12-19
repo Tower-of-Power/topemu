@@ -28,7 +28,78 @@ public() {
     cd "$root"
     "$cargo" test -p top-content --lib neogeo::qualify
     "$cargo" test -p top-content --test neogeo_boot
+    "$cargo" test -p top-content --test neogeo_qual
     "$cargo" test -p top-run neogeo_qualify
+}
+
+qual_public() {
+    cd "$root"
+    "$cargo" test -p top-content --test neogeo_qual
+    "$cargo" test -p top-run neogeo_qualify
+}
+
+qual_private() {
+    mode=${1:-check}
+    run=${TOP_RUN:-$root/target/release/top-run}
+    bios_dir=${TOP_NEOGEO_BIOS_DIR:-${TOP_CORPUS_DIR:-}}
+    sets_dir=${TOP_NEOGEO_SETS_DIR:-}
+    oracle_dir=${TOP_NEOGEO_ORACLE_DIR:-}
+    qual_matrix=${TOP_NEOGEO_QUAL_MATRIX:-$root/docs/process/neogeo-qual-matrix.tsv}
+    [ -x "$run" ] || { echo "top-run not found: set TOP_RUN to a release build" >&2; exit 2; }
+    [ -n "$bios_dir" ] && [ -d "$bios_dir" ] || {
+        echo "set TOP_CORPUS_DIR or TOP_NEOGEO_BIOS_DIR to a directory holding firmware" >&2
+        exit 2
+    }
+    [ -n "$sets_dir" ] && [ -d "$sets_dir" ] || {
+        echo "set TOP_NEOGEO_SETS_DIR to a directory holding cartridge set archives" >&2
+        exit 2
+    }
+    work=$(mktemp -d "${TMPDIR:-.}/neogeo-qual.XXXXXX")
+    trap 'rm -rf "$work"' EXIT
+    grep -v '^#' "$qual_matrix" | grep -v '^$' >"$work/rows"
+    tab=$(printf '\t')
+    status=0
+    while IFS="$tab" read -r recipe_id set_name source_rev oracle_rev content_check boot_check device_check row_status evidence_sha256 region_hashes detail; do
+        set -- --neogeo-qualify --qual-rows --set "$set_name" --sets-dir "$sets_dir" --bios-dir "$bios_dir"
+        if [ -n "${TOP_NEOGEO_BIOS_ZIP:-}" ]; then
+            set -- "$@" --bios-zip "$TOP_NEOGEO_BIOS_ZIP"
+        fi
+        if [ -n "$oracle_dir" ] && [ -f "$oracle_dir/$set_name.manifest" ]; then
+            set -- "$@" --oracle-manifest "$oracle_dir/$set_name.manifest"
+        fi
+        if [ -n "${TOP_NEOGEO_ORACLE_REV:-}" ]; then
+            set -- "$@" --oracle-rev "$TOP_NEOGEO_ORACLE_REV"
+        fi
+        if ! "$run" "$@" >"$work/out" 2>"$work/err"; then
+            if [ "$row_status" = supported ]; then
+                echo "FAIL  $recipe_id $set_name ($(tr '\n' ' ' <"$work/err"))" >&2
+                status=1
+            else
+                echo "SKIP  $recipe_id $set_name ($(tr '\n' ' ' <"$work/err"))" >&2
+            fi
+            continue
+        fi
+        if [ "$mode" = --print ]; then
+            cat "$work/out"
+            continue
+        fi
+        if [ "$row_status" != supported ]; then
+            echo "SKIP  $recipe_id $set_name (matrix status: $row_status)" >&2
+            continue
+        fi
+        got_status=$(cut -f8 "$work/out")
+        got_evidence=$(cut -f9 "$work/out")
+        if [ "$got_status" != supported ]; then
+            echo "DIFF  $recipe_id $set_name status want=supported got=$got_status"
+            status=1
+        elif [ "$evidence_sha256" != - ] && [ "$got_evidence" != "$evidence_sha256" ]; then
+            echo "DIFF  $recipe_id $set_name evidence want=$evidence_sha256 got=$got_evidence"
+            status=1
+        else
+            echo "OK    $recipe_id $set_name"
+        fi
+    done <"$work/rows"
+    exit $status
 }
 
 private() {
@@ -103,5 +174,7 @@ private() {
 case "${1:-}" in
 public) public ;;
 private) shift; private "${1:-check}" ;;
-*) echo "usage: $0 public | private [--print]" >&2; exit 2 ;;
+qual-public) qual_public ;;
+qual-private) shift; qual_private "${1:-check}" ;;
+*) echo "usage: $0 public | private [--print] | qual-public | qual-private [--print]" >&2; exit 2 ;;
 esac

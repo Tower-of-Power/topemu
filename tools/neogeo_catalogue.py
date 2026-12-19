@@ -34,7 +34,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 INVENTORY_VERSION = 1
-RECIPES_VERSION = 1
+RECIPES_VERSION = 2
 
 # Region names of layer 1 (catalogue.rs, "Layer 1: inventory row").
 REGION_ORDER = ["P", "S", "M1", "M1-crypt", "VA", "VB", "C", "MCU", "PLD",
@@ -65,6 +65,7 @@ LOADFLAG_OPS = {
     "load32_word_swap": "WordLane4",
 }
 SUPPORT_LEVELS = ("runnable", "listed-only", "refused")
+QUAL_STATUSES = ("identified-by-catalogue", "supported")
 RECIPE_ID = re.compile(r"^[a-z0-9._-]{1,64}$")
 TOKEN = re.compile(r"^[a-z0-9._-]{1,48}$")
 HEX_SHA1 = re.compile(r"^[0-9a-f]{40}$")
@@ -360,6 +361,7 @@ class Review:
         self.transforms = {}  # set -> list
         self.devices = {}
         self.alias_of = {}
+        self.qual = {}        # set -> (status, evidence_sha256)
 
     @staticmethod
     def parse(path):
@@ -400,6 +402,14 @@ class Review:
                 target.setdefault(args[0], []).append(args[1])
             elif kind == "alias_of" and len(args) == 2:
                 review.alias_of[args[0]] = args[1]
+            elif kind == "qual" and len(args) == 3:
+                if args[1] not in QUAL_STATUSES:
+                    raise CatalogueError(f"{where}: unknown qual status {args[1]!r}")
+                if args[2] != "-" and not HEX_SHA256.match(args[2]):
+                    raise CatalogueError(f"{where}: qual evidence must be '-' or a SHA-256")
+                if args[1] == "supported" and args[2] == "-":
+                    raise CatalogueError(f"{where}: supported row requires an evidence SHA-256")
+                review.qual[args[0]] = (args[1], args[2])
             else:
                 raise CatalogueError(f"{where}: cannot read this line")
         return review
@@ -422,7 +432,7 @@ def build_recipes(softlist_sets, review):
                          (review.bios, "bios"),
                          (review.ngh, "ngh"), (review.cart_ram, "cartram"),
                          (review.transforms, "transform"), (review.devices, "device"),
-                         (review.alias_of, "alias_of")):
+                         (review.alias_of, "alias_of"), (review.qual, "qual")):
         for key in table:
             if key not in names:
                 raise CatalogueError(f"review: {label} names unknown set {key!r}")
@@ -440,6 +450,9 @@ def build_recipes(softlist_sets, review):
         if row.parent and row.parent not in names:
             raise CatalogueError(f"{row.name}: parent {row.parent!r} is not in the list")
         level, reviewer, date = review.support.get(row.name, ("listed-only", "", ""))
+        qual_status, qual_evidence = review.qual.get(row.name, ("identified-by-catalogue", "-"))
+        if qual_status == "supported" and level != "runnable":
+            raise CatalogueError(f"review: qual {row.name!r} cannot be supported while support is {level!r}")
         notes = []
         regions = {}
         for m in row.members:
@@ -465,6 +478,8 @@ def build_recipes(softlist_sets, review):
             "notes": notes,
             "provenance": (f"reviewed:{reviewer}:{date}" if reviewer else "draft")
                           + f";{row.source}@{row.rev}",
+            "qual_status": qual_status,
+            "qual_evidence": qual_evidence,
             "regions": regions,
             "declared": row.declared,
             "members": row.members,
@@ -486,7 +501,7 @@ def recipes_text(inputs, recipes, softlist_sets, review):
     for source, rev, digest, note in inputs:
         if source == "mame-softlist":
             lines.append(f"# input\t{source}\t{rev}\tsha1:{digest}\t{note}")
-    lines.append("# R: id, set, parent, bios, support, board, cart_ram, ngh, alias_of, transforms, devices, notes, provenance")
+    lines.append("# R: id, set, parent, bios, support, board, cart_ram, ngh, alias_of, transforms, devices, notes, provenance, qual_status, qual_evidence_sha256")
     lines.append("# G: region, declared size, normalized SHA-256")
     lines.append("# L: sha1, size, crc32, name, flags, op")
     lines.append("# A: alias, set")
@@ -497,7 +512,8 @@ def recipes_text(inputs, recipes, softlist_sets, review):
         lines.append("\t".join([
             "R", r["id"], r["set"], r["parent"], r["bios"], r["support"], r["board"],
             str(r["cart_ram"]), ngh, r["alias_of"], ",".join(r["transforms"]),
-            ",".join(r["devices"]), ",".join(r["notes"]), r["provenance"]]))
+            ",".join(r["devices"]), ",".join(r["notes"]), r["provenance"],
+            r["qual_status"], r["qual_evidence"]]))
         for region in REGION_ORDER:
             members = r["regions"].get(region)
             if members is None:

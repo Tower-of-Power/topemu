@@ -34,6 +34,12 @@
 use super::import::{Collection, FileKind, Importer, MemberStore, ZipStore, file_kind};
 use super::inventory::Inventory;
 use super::load::Cartridge as PreparedCartridge;
+pub use super::qualify_rows::{
+    CheckResult, DeviceCheckReport, OracleRegionHashes, QUAL_MATRIX_HEADER, QualEvalInput, QualRow,
+    QualRowJson, check_content_hashes, compute_evidence_sha256, evaluate_device_checks,
+    evaluate_qual_row, format_region_hashes, is_sha256_hex, parse_qual_matrix, qual_rows_to_json,
+    source_rev_from_provenance,
+};
 use super::recipe::Catalogue;
 use crate::firmware::neogeo::{
     CATALOG, Inputs as FirmwareInputs, Resolved as ResolvedFirmware, Role, Row, inspect_bytes,
@@ -543,17 +549,18 @@ fn read_file_bounded(path: &Path, max_bytes: u64) -> io::Result<Vec<u8>> {
 }
 
 /// Load a cartridge from a prepared image, `.neo` container, or `.zip` set
-/// archive, returning the core cartridge and its compatibility identity digest.
+/// archive, returning the verified prepared cartridge, the core cartridge and
+/// its compatibility identity digest.
 ///
 /// # Errors
 /// Returns a descriptive error if the file cannot be read, identified or
 /// normalized.
-pub fn load_cartridge(
+pub fn load_cartridge_prepared(
     path: &Path,
     catalogue: &Catalogue,
     inventory: Option<&Inventory>,
     bios_zip: Option<&Path>,
-) -> Result<(CoreCartridge, [u8; 32]), String> {
+) -> Result<(PreparedCartridge, CoreCartridge, [u8; 32]), String> {
     let mut head = [0u8; MAGIC_PEEK_BYTES];
     let n = File::open(path)
         .and_then(|mut f| f.read(&mut head))
@@ -562,14 +569,16 @@ pub fn load_cartridge(
         FileKind::Prepared => {
             let cart = PreparedCartridge::from_path(path).map_err(|e| e.to_string())?;
             let id = cart.identity();
-            Ok((cart.to_core_cartridge(Some(catalogue)), id))
+            let core = cart.to_core_cartridge(Some(catalogue));
+            Ok((cart, core, id))
         }
         FileKind::Neo => {
             let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
             let importer = Importer::new(catalogue);
             let imported = importer.import_neo(&bytes).map_err(|e| e.to_string())?;
             let id = imported.cartridge.identity();
-            Ok((imported.cartridge.to_core_cartridge(Some(catalogue)), id))
+            let core = imported.cartridge.to_core_cartridge(Some(catalogue));
+            Ok((imported.cartridge, core, id))
         }
         FileKind::Other => {
             let set_store = ZipStore::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -597,9 +606,26 @@ pub fn load_cartridge(
                 .import_set(None, &collection)
                 .map_err(|e| e.to_string())?;
             let id = imported.cartridge.identity();
-            Ok((imported.cartridge.to_core_cartridge(Some(catalogue)), id))
+            let core = imported.cartridge.to_core_cartridge(Some(catalogue));
+            Ok((imported.cartridge, core, id))
         }
     }
+}
+
+/// Load a cartridge from a prepared image, `.neo` container, or `.zip` set
+/// archive, returning the core cartridge and its compatibility identity digest.
+///
+/// # Errors
+/// Returns a descriptive error if the file cannot be read, identified or
+/// normalized.
+pub fn load_cartridge(
+    path: &Path,
+    catalogue: &Catalogue,
+    inventory: Option<&Inventory>,
+    bios_zip: Option<&Path>,
+) -> Result<(CoreCartridge, [u8; 32]), String> {
+    let (_, core, id) = load_cartridge_prepared(path, catalogue, inventory, bios_zip)?;
+    Ok((core, id))
 }
 
 /// Metrics produced by [`detect_crosshatch`] over one 320x224 digital frame.
