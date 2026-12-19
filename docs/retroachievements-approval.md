@@ -12,7 +12,7 @@ This document is TopEmu's formal RetroAchievements Emulator Support and Hardcore
 | Field | Value | Source |
 |---|---|---|
 | Emulator name | `TopEmu` | `crates/top-achievements/src/lib.rs:97`, `crates/top-libretro/src/ffi.rs:1203` |
-| Repository URL | `https://github.com/Tower-of-Power/topemu` | `README.md:29,75` |
+| Repository URL | `https://github.com/Tower-of-Power/topemu` | `README.md:29,75` (releases/issues URLs) |
 | License | `MPL-2.0` | `Cargo.toml:87`, `LICENSE` |
 | Workspace version (at authoring commit) | `0.0.32-dev` | `Cargo.toml:85`, `apps/top-app/Cargo.toml:4` |
 | Vendored `rcheevos` version | `v12.5.0` (MIT) | `crates/top-rcheevos/src/lib.rs:6-9`, `crates/top-rcheevos/vendor/rcheevos/src/rc_version.h:10-12`, `NOTICE:774,7057-7060` |
