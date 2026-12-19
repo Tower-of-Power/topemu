@@ -3156,6 +3156,7 @@ dependencies = [
  "top-cart",
  "top-core",
  "top-mmi-synth",
+ "top-music",
  "zip",
 ]
 
@@ -3188,6 +3189,7 @@ dependencies = [
  "top-psg",
  "top-riot",
  "top-sh7604",
+ "top-sms",
  "top-sound-rig",
  "top-state",
  "top-svp",
@@ -3364,6 +3366,7 @@ dependencies = [
 name = "top-neogeo"
 version = "0.1.0"
 dependencies = [
+ "top-bus",
  "top-cart",
  "top-lspc",
  "top-opnb",
@@ -3557,6 +3560,15 @@ dependencies = [
 [[package]]
 name = "top-sm83"
 version = "0.1.0"
+
+[[package]]
+name = "top-sms"
+version = "0.1.0"
+dependencies = [
+ "top-bus",
+ "top-state",
+ "top-time",
+]
 
 [[package]]
 name = "top-sound-rig"
