@@ -1064,7 +1064,12 @@ impl AchievementsService {
                     .borrow_mut()
                     .push(AchievementEvent::IneligibleFallback { reason: msg });
             }
-            EligibilityDecision::HardcoreAllowed => {}
+            EligibilityDecision::HardcoreAllowed => {
+                // Intentionally do not auto-enable Hardcore after a prior
+                // SoftcoreOnly fallback; the frontend re-enables it explicitly
+                // via `set_hardcore(true)` so `RC_CLIENT_EVENT_RESET` and a
+                // cold boot occur per ADR-0022 §5.
+            }
         }
         self.eligibility = decision;
         Ok(console)

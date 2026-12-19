@@ -79,8 +79,8 @@ pub enum BadgeFetchStatus {
 /// Validates that `key` is a safe single-component cache filename.
 ///
 /// Permits only ASCII alphanumeric characters, `-`, `_`, and `.` with no
-/// leading dot, no `..` sequence, no path separators, and length within
-/// `1..=MAX_BADGE_KEY_LEN`.
+/// leading or trailing dot, no `..` sequence, no path separators, and length
+/// within `1..=MAX_BADGE_KEY_LEN`.
 ///
 /// # Errors
 ///
@@ -91,9 +91,9 @@ pub fn validate_badge_key(key: &str) -> Result<(), AchievementsError> {
             "badge key must be between 1 and 128 bytes".to_owned(),
         ));
     }
-    if key.starts_with('.') || key.contains("..") {
+    if key.starts_with('.') || key.ends_with('.') || key.contains("..") {
         return Err(AchievementsError::BadgeCache(
-            "badge key must not start with '.' or contain '..'".to_owned(),
+            "badge key must not start or end with '.' or contain '..'".to_owned(),
         ));
     }
     if !key
@@ -107,24 +107,35 @@ pub fn validate_badge_key(key: &str) -> Result<(), AchievementsError> {
     Ok(())
 }
 
-/// Validates that `url` uses an allowed scheme for badge downloads.
+/// Validates that `url` uses an allowed scheme and contains a non-empty host
+/// for badge downloads.
 ///
 /// # Errors
 ///
-/// Returns [`AchievementsError::BadgeCache`] if the URL scheme is disallowed.
+/// Returns [`AchievementsError::BadgeCache`] if the URL scheme is disallowed
+/// or the host is missing/malformed.
 pub fn validate_badge_url(url: &str, allow_insecure_http: bool) -> Result<(), AchievementsError> {
-    let ok = if allow_insecure_http {
-        url.starts_with("https://") || url.starts_with("http://")
+    let rest = if let Some(stripped) = url.strip_prefix("https://") {
+        stripped
+    } else if allow_insecure_http {
+        let Some(stripped) = url.strip_prefix("http://") else {
+            return Err(AchievementsError::BadgeCache(
+                "badge URL must use HTTPS (or HTTP when explicitly allowed in tests)".to_owned(),
+            ));
+        };
+        stripped
     } else {
-        url.starts_with("https://")
-    };
-    if ok && !url.contains('\0') {
-        Ok(())
-    } else {
-        Err(AchievementsError::BadgeCache(
+        return Err(AchievementsError::BadgeCache(
             "badge URL must use HTTPS (or HTTP when explicitly allowed in tests)".to_owned(),
-        ))
+        ));
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || url.contains('\0') || authority.chars().any(char::is_whitespace) {
+        return Err(AchievementsError::BadgeCache(
+            "badge URL must contain a non-empty host".to_owned(),
+        ));
     }
+    Ok(())
 }
 
 /// Bounded disk cache with in-flight deduplication for badge images.
@@ -314,6 +325,12 @@ impl BadgeCache {
             if fs::remove_file(&entry.path).is_ok() {
                 total = total.saturating_sub(entry.len);
             }
+        }
+        if total.saturating_add(incoming_size) > self.config.max_total_bytes {
+            return Err(AchievementsError::BadgeCache(format!(
+                "unable to free enough space in cache for '{incoming_key}' ({incoming_size} bytes; cap {} bytes)",
+                self.config.max_total_bytes
+            )));
         }
         Ok(())
     }

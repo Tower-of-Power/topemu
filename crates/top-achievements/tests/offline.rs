@@ -574,8 +574,11 @@ fn badge_cache_validation_dedup_bounds_and_worker_download() {
     assert!(validate_badge_key("../evil.png").is_err());
     assert!(validate_badge_key("sub/dir.png").is_err());
     assert!(validate_badge_key(".hidden").is_err());
+    assert!(validate_badge_key("trailing.").is_err());
     assert!(validate_badge_key("").is_err());
     assert!(validate_badge_url("https://example.invalid/a.png", false).is_ok());
+    assert!(validate_badge_url("https://", false).is_err());
+    assert!(validate_badge_url("https:///path", false).is_err());
     assert!(validate_badge_url("http://example.invalid/a.png", false).is_err());
 
     let dir = TempDir::new("badge-cache");
