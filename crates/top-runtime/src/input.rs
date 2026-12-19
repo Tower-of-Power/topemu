@@ -110,8 +110,11 @@ impl Layout {
         if self == Self::MegaDrive {
             return default_bindings();
         }
-        if matches!(self, Self::NeoGeoCd | Self::NeoGeo) {
+        if self == Self::NeoGeoCd {
             return default_ngcd_bindings();
+        }
+        if self == Self::NeoGeo {
+            return default_neogeo_bindings();
         }
         if self == Self::Atari2600 {
             return default_a26_bindings();
@@ -184,6 +187,10 @@ pub(crate) fn default_sms_bindings() -> Vec<Binding> {
 
 pub(crate) fn default_gg_bindings() -> Vec<Binding> {
     Layout::GameGear.defaults()
+}
+
+pub(crate) fn default_neogeo_bindings() -> Vec<Binding> {
+    default_ngcd_bindings()
 }
 
 pub(crate) fn default_ngcd_bindings() -> Vec<Binding> {

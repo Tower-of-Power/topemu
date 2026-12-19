@@ -67,6 +67,7 @@ fn gg_view(mut frame: FrameRef<'_>, view: top_ui::shell::GgView) -> FrameRef<'_>
 
 /// Presentation-only 304-px horizontal crop for Neo Geo AES/MVS frames
 /// (ADR-0005: trims 8 px per side without touching the core raster or timing).
+/// `aspect` is preserved at 4:3 (arcade CRT display aspect ratio).
 fn neogeo_view(mut frame: FrameRef<'_>, crop_304: bool) -> FrameRef<'_> {
     if !crop_304
         || [frame.width, frame.height] != [320, 224]

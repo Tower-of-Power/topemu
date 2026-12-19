@@ -9,7 +9,8 @@ mod layout;
 use crate::{
     input::{
         Binding, Layout, RowOverride, ScKeyBinding, default_a26_bindings, default_bindings,
-        default_gg_bindings, default_ngcd_bindings, default_ngp_bindings, default_sms_bindings,
+        default_gg_bindings, default_neogeo_bindings, default_ngcd_bindings,
+        default_ngp_bindings, default_sms_bindings,
     },
     io_worker::{SaveWorker, worker_gone},
 };
@@ -40,7 +41,7 @@ pub struct Config {
     pub a26_bindings: Vec<Binding>,
     #[serde(default = "default_ngp_bindings")]
     pub ngp_bindings: Vec<Binding>,
-    #[serde(default = "default_ngcd_bindings")]
+    #[serde(default = "default_neogeo_bindings")]
     pub neogeo_bindings: Vec<Binding>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sc_key_bindings: Vec<ScKeyBinding>,
@@ -95,7 +96,7 @@ impl Default for Config {
             ngcd_bindings: default_ngcd_bindings(),
             a26_bindings: default_a26_bindings(),
             ngp_bindings: default_ngp_bindings(),
-            neogeo_bindings: default_ngcd_bindings(),
+            neogeo_bindings: default_neogeo_bindings(),
             gg_bindings: default_gg_bindings(),
             sc_key_bindings: Vec::new(),
             content_paths: Vec::new(),

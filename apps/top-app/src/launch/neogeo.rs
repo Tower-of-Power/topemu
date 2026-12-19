@@ -727,9 +727,20 @@ pub(crate) fn scan_file(path: &Path) -> Option<ScanInfo> {
             })
         }
         Err(_) => {
-            // Check inventory for known-but-unsupported sets by stem name.
+            // Only fall back to the inventory row when at least one archive entry
+            // matches a catalogued member's size+CRC32 (avoids misclassifying
+            // unrelated zips that happen to share a set stem name).
             let stem = path.file_stem()?.to_string_lossy().to_ascii_lowercase();
             let inv_row = inv?.sets().iter().find(|s| s.set == stem)?;
+            let entries = ng_content::MemberStore::entries(&store);
+            let matches_member = inv_row.members.iter().any(|member| {
+                entries
+                    .iter()
+                    .any(|entry| entry.size == member.size && member.crc32 == Some(entry.crc32))
+            });
+            if !matches_member {
+                return None;
+            }
             Some(ScanInfo {
                 set: inv_row.set.clone(),
                 parent: inv_row.parent.clone(),
@@ -807,12 +818,28 @@ fn load_cartridge(
                 });
         Ok((imported.cartridge, aes_only, supported))
     } else {
-        let bytes = fs::read(path).map_err(|e| {
+        let max_bytes = ng_content::MAX_IMAGE_BYTES + ng_content::neo_format::HEADER_BYTES as u64;
+        let file = fs::File::open(path).map_err(|e| {
             Problem::new(
                 format!("Could not read {}: {e}", filename(path)),
                 e.to_string(),
             )
         })?;
+        let mut bytes = Vec::new();
+        file.take(max_bytes + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| {
+                Problem::new(
+                    format!("Could not read {}: {e}", filename(path)),
+                    e.to_string(),
+                )
+            })?;
+        if bytes.len() as u64 > max_bytes {
+            return Err(Problem::new(
+                format!("{} is too large to be a Neo Geo cartridge image.", filename(path)),
+                format!("exceeds maximum image size of {max_bytes} bytes"),
+            ));
+        }
         let imported = importer.import_file(&bytes).map_err(|e| {
             Problem::new(
                 format!("Could not import {}: {e}", filename(path)),

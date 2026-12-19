@@ -679,9 +679,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             {
                 let on = launch::neogeo::option(&self.config.settings, &game.key, &changed_key)
                     == Some("on");
-                let _ = game.core.send(Command::NeoGeoCabinet(
+                game.core.send(Command::NeoGeoCabinet(
                     top_runtime::NeoGeoCabinetAction::SetLiveDip { bit, on },
-                ));
+                ))?;
             }
             return Ok(());
         }
