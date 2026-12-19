@@ -18,7 +18,7 @@ use crate::{NeoGeoOpenRequest, NeoGeoRtcChoice, neogeo_open_saves};
 use top_core::neogeo::{Cartridge, Firmware, Fit, Input, rtc::Calendar};
 use top_host_api::{EffectSink, PcmBatch, Ym2610MixControl, Ym2610MixSource};
 
-const BASE_CAL: Calendar = Calendar {
+pub(super) const BASE_CAL: Calendar = Calendar {
     year: 26,
     month: 12,
     weekday: 5,
@@ -39,7 +39,7 @@ const OTHER_CAL: Calendar = Calendar {
 const CAB_1: CabinetId = CabinetId([0x11; 16]);
 const CARD_1: CardId = CardId([0xaa; 16]);
 
-fn words(out: &mut [u8], at: usize, code: &[u16]) {
+pub(super) fn words(out: &mut [u8], at: usize, code: &[u16]) {
     for (i, word) in code.iter().enumerate() {
         out[at + 2 * i..at + 2 * i + 2].copy_from_slice(&word.to_be_bytes());
     }
@@ -97,7 +97,7 @@ fn synthetic_cartridge() -> Cartridge {
     }
 }
 
-fn synthetic_firmware_exec(board: Board) -> Firmware {
+pub(super) fn synthetic_firmware_exec(board: Board) -> Firmware {
     let mut bios = vec![0; 0x2_0000];
     bios[..8].copy_from_slice(&[0x00, 0x10, 0xf3, 0x00, 0x00, 0xc0, 0x01, 0x00]);
     words(
@@ -127,7 +127,10 @@ fn synthetic_firmware_exec(board: Board) -> Firmware {
     .unwrap()
 }
 
-fn boot_mvs_with_saves(calendar: Calendar, rtc_origin: NeoGeoRtcOrigin) -> NeoGeoSession {
+pub(super) fn boot_mvs_with_saves(
+    calendar: Calendar,
+    rtc_origin: NeoGeoRtcOrigin,
+) -> NeoGeoSession {
     let fw = synthetic_firmware_exec(Board::Mvs);
     let bios_sha256: [u8; 32] = Sha256::digest(fw.bios()).into();
     let store = Store::new(MemFiles::new());
@@ -149,7 +152,7 @@ fn boot_mvs_with_saves(calendar: Calendar, rtc_origin: NeoGeoRtcOrigin) -> NeoGe
         .unwrap()
 }
 
-fn boot_aes() -> NeoGeoSession {
+pub(super) fn boot_aes() -> NeoGeoSession {
     NeoGeoSession::boot(
         Board::Aes,
         synthetic_firmware_exec(Board::Aes),
@@ -178,7 +181,7 @@ impl StateSink for BytesSink {
     }
 }
 
-fn run_one_field(session: &mut NeoGeoSession) -> (RunOutcome, Vec<Effect>) {
+pub(super) fn run_one_field(session: &mut NeoGeoSession) -> (RunOutcome, Vec<Effect>) {
     let ctl = RunControl {
         video: true,
         audio: true,

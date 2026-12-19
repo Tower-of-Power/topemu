@@ -437,6 +437,12 @@ impl<'a> Collection<'a> {
         self.bios = Some(Source::new(name, store));
         self
     }
+
+    /// The set archive file name or directory name supplied at construction.
+    #[must_use]
+    pub fn archive_name(&self) -> &str {
+        &self.archive_name
+    }
 }
 
 /// An archive a recipe may read from, or the reason it cannot.
