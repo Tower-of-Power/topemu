@@ -57,16 +57,17 @@
 //! 5. **Bad and missing dumps.** A bad-dump member is accepted because the
 //!    recipe lists that exact SHA-1. A no-dump member leaves its range zero, as
 //!    the recipe says (catalogue quirk 10).
-//! 6. **Static transforms.** Supported transforms (the NEO-CMC transforms in
-//!    [`super::cmc`] and the NEO-PCM2 `VA` transforms in [`super::pcm2`]) run
-//!    during [`Importer::import_set`] before normalized-region hash
-//!    verification. Every `G`-row `norm_sha256` pin (including `M1-crypt`,
-//!    whose output becomes `Region::M1`) is checked against the post-transform
-//!    normalized bytes. A recipe that lists an unimplemented transform, needs a
-//!    running device the caller does not offer, or has a protection input region
-//!    (`MCU`, `PLD`, or `M1-crypt` without `cmc50-m1`) is [`Unsupported`]. A
-//!    recipe whose support is not `runnable` is refused. A set the inventory
-//!    knows and the catalogue has no recipe for is `Unsupported::NoRecipe`.
+//! 6. **Static transforms.** Supported transforms (`kof98-p` in [`super::kof98`],
+//!    the NEO-CMC transforms in [`super::cmc`] and the NEO-PCM2 `VA` transforms
+//!    in [`super::pcm2`]) run during [`Importer::import_set`] before
+//!    normalized-region hash verification. Every `G`-row `norm_sha256` pin
+//!    (including `M1-crypt`, whose output becomes `Region::M1`) is checked
+//!    against the post-transform normalized bytes. A recipe that lists an
+//!    unimplemented transform, needs a running device the caller does not offer,
+//!    or has a protection input region (`MCU`, `PLD`, or `M1-crypt` without
+//!    `cmc50-m1`) is [`Unsupported`]. A recipe whose support is not `runnable`
+//!    is refused. A set the inventory knows and the catalogue has no recipe for
+//!    is `Unsupported::NoRecipe`.
 //! 7. **`.neo` needs identification.** A `.neo` is identified by the SHA-256 of
 //!    its normalized regions against the hashes a recipe pins
 //!    ([`Via::NormalizedHash`]). A file whose NGH some recipe carries but whose
@@ -899,7 +900,9 @@ impl<'c> Importer<'c> {
             Support::Refused => return Err(unsupported(Unsupported::Refused)),
         }
         if let Some(name) = recipe.transforms.iter().find(|name| {
-            Pcm2Transform::parse_token(name).is_none() && CmcTransform::parse_token(name).is_none()
+            *name != super::kof98::TRANSFORM_TOKEN
+                && Pcm2Transform::parse_token(name).is_none()
+                && CmcTransform::parse_token(name).is_none()
         }) {
             return Err(unsupported(Unsupported::Transform(name.clone())));
         }
@@ -1000,6 +1003,14 @@ impl<'c> Importer<'c> {
         let mut m1_crypt: Option<(Vec<u8>, Option<[u8; 32]>)> = None;
         let mut m1_norm_pin: Option<[u8; 32]> = None;
         let mut s_plan: Option<(usize, Option<[u8; 32]>)> = None;
+        if recipe
+            .transforms
+            .iter()
+            .any(|name| name == super::kof98::TRANSFORM_TOKEN)
+            && recipe.region(PlanRegion::Cart(Region::P)).is_none()
+        {
+            return Err(bad("kof98-p transform needs a P region"));
+        }
         for plan in &recipe.regions {
             if plan.region == PlanRegion::M1Crypt && has_cmc50_m1 {
                 let len = usize::try_from(plan.declared).map_err(|_| bad("region size"))?;
@@ -1036,6 +1047,19 @@ impl<'c> Importer<'c> {
             let mut bytes = vec![0_u8; len];
             for step in &plan.steps {
                 self.apply_step(recipe, step, &slots, &mut bytes)?;
+            }
+            if region == Region::P {
+                for name in &recipe.transforms {
+                    if name == super::kof98::TRANSFORM_TOKEN {
+                        super::kof98::descramble_p(&mut bytes).map_err(|error| {
+                            ImportError::SizeMismatch {
+                                member: Region::P.name().to_owned(),
+                                expected: u64::try_from(error.expected).unwrap_or(u64::MAX),
+                                actual: u64::try_from(error.actual).unwrap_or(u64::MAX),
+                            }
+                        })?;
+                    }
+                }
             }
             if region == Region::VA {
                 for transform in recipe
@@ -1388,7 +1412,6 @@ impl<'c> Importer<'c> {
     }
 }
 
-/// The last path component in ASCII lowercase, to compare names.
 fn map_cmc_err(recipe: &str, err: CmcError) -> ImportError {
     let reason = match err {
         CmcError::UnalignedCLength { .. } => "C length is not a multiple of 4 bytes for CMC",

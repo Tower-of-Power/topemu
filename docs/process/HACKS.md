@@ -83,3 +83,14 @@ cartridge binds the policy into its state identity.
 per game and off by default. Global Exact and integrity-mode entry refuse
 the enhanced machine. The active option is visible in the status bar and
 bound to state and replay identity.
+
+## Metal Slug X serial protection work-RAM shortcut
+
+[HACK-0028](../hacks/HACK-0028-neogeo-mslugx-serial-workram.md) registers
+the emulator shortcut shared by MAME, Geolith and `FBNeo` for Metal Slug X
+protection command `$0FFF`: reading the 16-bit index word `s` from 68000 work
+RAM at `$10F00A` to index the P ROM bit stream at `$0DEDD2` (S-NG-PROT
+quirk 47, [U-2436](../unknowns/U-2436-neogeo-mslugx-serial-mechanism.md)).
+It is enabled by default for Metal Slug X cartridges, disable-able via
+`MslugxWorkRamHack::Disabled`, reported in the protection device state and
+debugger model when it fires, and bound to machine and File identity.

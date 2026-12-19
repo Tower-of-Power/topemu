@@ -638,6 +638,11 @@ fn neogeo_chunk_layouts() {
     // I-NG-LINK1: the cartridge multi-play link window (NGCR v2).
     // TODO(M-NG cleanup pass): replace 0 with the computed layout::<CartLink>() digest.
     assert_eq!(layout::<top_core::neogeo::CartLink>(), 0);
+    // TODO(M-NG cleanup pass): pin layout digests for I-NG-PROT1 types:
+    // layout::<top_core::neogeo::ProCt0>()
+    // layout::<top_core::neogeo::Kof98Overlay>()
+    // layout::<top_core::neogeo::MslugxSerial>()
+    // layout::<top_core::neogeo::ProtectionState>()
     // I-NG-OPNB2: the cartridge chip is OPNB v2 (it adds the ADPCM-B voice) and
     // the Neo Geo CD chunk is still v1 with its old layout digest.
     assert_eq!(
@@ -658,6 +663,9 @@ fn neogeo_chunk_layouts() {
     );
 }
 
+// TODO(M-NG cleanup pass): fill in the layout digests for ProCt0, Kof98Overlay,
+// MslugxSerial and ProtectionState, append NGCR v2 (`4e474352 2 <digest>`) to
+// `schema.lock`, fill GATE #1161 goldens, and remove this `#[ignore]`.
 #[test]
 #[ignore = "M-NG cleanup pass: refill goldens"]
 fn neogeo_cartridge_chunk_and_run_identity() {

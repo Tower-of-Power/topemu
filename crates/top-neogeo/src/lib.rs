@@ -15,7 +15,9 @@
 //! adds the cabinet devices to [`mvs`] (coin counters, lockouts, DIP classes,
 //! backup RAM indexing) and the uPD4990A chip model to [`rtc`]. I-NG-CARD1
 //! (#883) adds the 2 KiB JEIDA memory-card slot model to [`card`]. I-NG-LINK1
-//! (#1063) adds the cartridge multi-play link window stub to [`cart_link`]. The
+//! (#1063) adds the cartridge multi-play link window stub to [`cart_link`].
+//! I-NG-PROT1 (#910) adds the small cartridge protection devices (`PRO-CT0`,
+//! KOF98 header overlay and Metal Slug X serial) to [`protection`]. The
 //! composition lives in `top_core::neogeo`, which re-exports this crate. The
 //! cartridge side of the connector is `top_cart::neogeo`.
 
@@ -36,6 +38,7 @@ pub mod map;
 pub mod mvs;
 pub mod pcm;
 pub mod profile;
+pub mod protection;
 pub mod regs;
 pub mod rtc;
 pub mod slots;

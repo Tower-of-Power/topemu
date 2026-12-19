@@ -230,3 +230,11 @@ status = "active"
 component = "top-core"
 issue = 794
 default = false
+
+[[hacks]]
+id = "HACK-0028"
+title = "Metal Slug X serial protection work-RAM shortcut"
+status = "active"
+component = "top-neogeo"
+issue = 910
+default = true
