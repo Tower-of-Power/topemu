@@ -401,6 +401,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         status.as_ref(),
                         controller.as_deref(),
                     )),
+                    achievements: None,
                 },
             );
             if let Some(import) = &self.import

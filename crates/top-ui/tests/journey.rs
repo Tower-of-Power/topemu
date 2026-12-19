@@ -1433,6 +1433,7 @@ mod settings {
                     ui,
                     &SettingsModel {
                         enhanced_psg_running: None,
+                        achievements: None,
                         master_volume: self.master_volume.clone(),
                         save_diagnostic_logs: None,
                         folders: None,

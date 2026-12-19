@@ -4,12 +4,16 @@
 //! hotkeys, in the global settings; the controller bindings, in both; and a
 //! game's cartridge board, in its own. They appear when the shell supplies
 //! them.
+mod achievements;
 mod bios;
 mod controls;
 mod library;
 
 use std::collections::BTreeMap;
 
+pub use achievements::{
+    AchievementsAuthStatus, AchievementsSettingsEdit, AchievementsSettingsPage,
+};
 pub use bios::{AlternativeBoot, BiosEdit, BiosPage, BiosRow};
 pub use controls::{
     BindingEdit, BindingRow, BindingTarget, ControlsPage, DeviceCatalog, HotkeyRow,
@@ -77,6 +81,8 @@ pub struct SettingsModel<'a> {
     pub master_volume: Option<MasterVolumePage>,
     pub save_diagnostic_logs: Option<bool>,
     pub enhanced_psg_running: Option<bool>,
+    /// The "RetroAchievements" page of the global settings, if configured.
+    pub achievements: Option<&'a AchievementsSettingsPage>,
 }
 
 /// Global host output controls shown on the Audio page.
@@ -196,6 +202,7 @@ impl DataFolder {
 pub enum SettingsEdit {
     Folder(FolderEdit),
     Bios(BiosEdit),
+    Achievements(AchievementsSettingsEdit),
     BrowseLocation(DataFolder),
     ResetLocation(DataFolder),
     Binding(BindingEdit),
@@ -294,7 +301,7 @@ enum Page {
     Hotkeys,
     Audio,
     Video,
-    // Reserved slot for RetroAchievements (#159); no empty page ships yet.
+    Achievements,
     System(System),
     CartridgeOnly,
 }
@@ -315,6 +322,7 @@ struct OpenSettings {
     cartridge_only: bool,
     library: library::State,
     controls: controls::State,
+    achievements: achievements::State,
 }
 
 /// A modal in the shell's egui surface. Draw it after the screen that opened it.
@@ -406,6 +414,15 @@ impl SettingsWindow {
         }
     }
 
+    /// Open the global settings on the RetroAchievements page.
+    pub fn open_achievements(&mut self, opener: &Response) {
+        self.open(opener, None);
+        if let Some(open) = &mut self.open {
+            open.page = Page::Achievements;
+            open.pinned = true;
+        }
+    }
+
     /// The binding row waiting for a key or controller button, in the
     /// game of [`Self::game`] or the global layer. The shell answers with
     /// [`Self::finish_capture`] when one is pressed.
@@ -472,6 +489,7 @@ impl SettingsWindow {
             cartridge_only: false,
             library: library::State::default(),
             controls: controls::State::default(),
+            achievements: achievements::State::default(),
         });
     }
 
@@ -695,7 +713,9 @@ impl OpenSettings {
         if model.video_renderer.is_some() {
             pages.push((Page::Video, "Video"));
         }
-        // RetroAchievements slot reserved for epic #159 (no empty page yet).
+        if model.achievements.is_some() {
+            pages.push((Page::Achievements, "RetroAchievements"));
+        }
         pages
     }
 
@@ -906,6 +926,9 @@ impl OpenSettings {
         {
             self.controls.leave();
         }
+        if self.page != Page::Achievements {
+            self.achievements.clear_password();
+        }
         match (self.page, model.library) {
             (Page::Library, Some(folders)) => self.library.draw(ui, folders, edits),
             (Page::Folders, _) => self.draw_folders(ui, model, edits, changes),
@@ -927,6 +950,11 @@ impl OpenSettings {
                 ui.label(text::help(
                     "The desktop picks the renderer automatically based on whether a shader preset is active. Renderer and VSync controls will appear here when multiple choices are available.",
                 ));
+            }
+            (Page::Achievements, _) => {
+                if let Some(page) = model.achievements {
+                    self.achievements.draw(ui, page, edits);
+                }
             }
             (Page::System(system), _) => {
                 ui.label(text::title(system.info().short));

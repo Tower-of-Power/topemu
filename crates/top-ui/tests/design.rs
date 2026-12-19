@@ -445,6 +445,7 @@ fn settings_window_opens_from_the_toolbar() {
         master_volume: Some(volume),
         save_diagnostic_logs: None,
         enhanced_psg_running: None,
+        achievements: None,
     };
     let mut draw = |gallery: &mut Gallery, events: Vec<UiEvent>| {
         gallery.frame(ShellModel::default(), events, |ui, output| {
@@ -1220,6 +1221,7 @@ fn svp_clock_row_is_per_game_svp_only_and_integrity_locked() {
             master_volume: None,
             save_diagnostic_logs: None,
             enhanced_psg_running: None,
+            achievements: None,
         };
         let mut changes = Vec::new();
         let mut draw = |gallery: &mut Gallery, events: Vec<UiEvent>| {
@@ -2856,6 +2858,7 @@ fn atari_2600_cartridge_page_offers_schemes_and_says_which_one_runs() {
         master_volume: None,
         save_diagnostic_logs: None,
         enhanced_psg_running: None,
+        achievements: None,
     };
     let mut draw = |gallery: &mut Gallery| {
         gallery.see().page([], |ui| {
@@ -2908,6 +2911,7 @@ fn atari_2600_settings_page_lists_the_console_rows() {
         master_volume: None,
         save_diagnostic_logs: None,
         enhanced_psg_running: None,
+        achievements: None,
     };
     let mut draw = |gallery: &mut Gallery, events: Vec<UiEvent>| {
         gallery.see().page(events, |ui| {
@@ -3004,6 +3008,7 @@ fn atari_2600_controllers_page_offers_the_pointing_devices_and_the_keyboard() {
         master_volume: None,
         save_diagnostic_logs: None,
         enhanced_psg_running: None,
+        achievements: None,
     };
     let mut draw = |gallery: &mut Gallery, events: Vec<UiEvent>| {
         gallery.see().page(events, |ui| {
@@ -3149,6 +3154,7 @@ fn the_pocket_bios_settings_controls_and_refusal_screens() {
         master_volume: None,
         save_diagnostic_logs: None,
         enhanced_psg_running: None,
+        achievements: None,
     };
     for (scene, open) in [
         ("pocket-bios", 0),
@@ -3414,6 +3420,7 @@ fn the_pocket_lcd_settings_are_on_the_console_page() {
         master_volume: None,
         save_diagnostic_logs: None,
         enhanced_psg_running: None,
+        achievements: None,
     };
     let mut gallery = gallery();
     for (scene, integrity) in [("pocket-lcd-settings", false), ("pocket-lcd-strict", true)] {
@@ -4072,6 +4079,7 @@ fn the_pocket_hle_bios_setting_states_its_limits_and_locks_under_integrity() {
         master_volume: None,
         save_diagnostic_logs: None,
         enhanced_psg_running: None,
+        achievements: None,
     };
     let mut gallery = gallery();
     for (scene, integrity) in [("pocket-hle-settings", false), ("pocket-hle-strict", true)] {

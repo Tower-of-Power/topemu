@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Mesh-only egui integration. The presenter owns one painter per backend.
+pub mod achievements;
 mod bridge;
 pub mod debugger;
 pub mod design;
