@@ -1954,6 +1954,14 @@ impl Staged {
         matches!(self.launch, Launch::Pbc(_))
     }
 
+    /// Pocket sidecar names, and why a file beside the image was not loaded.
+    pub fn ngp_symbols(&self) -> Option<(&top_session::ngp_symbols::NgpSymbols, &[String])> {
+        match &self.launch {
+            Launch::Ngp(start) => Some((start.symbols(), start.symbol_diagnostics())),
+            _ => None,
+        }
+    }
+
     /// Why an Atari 2600 program's symbol sidecars were not all loaded, and nothing
     /// for another system.
     pub fn a2600_symbol_diagnostics(&self) -> Option<&[String]> {
