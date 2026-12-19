@@ -391,6 +391,22 @@ const fn ngcd_descriptors() -> [abi::InputDescriptor; 21] {
     descriptors
 }
 static NGCD_INPUTS: Descriptors<21> = Descriptors(ngcd_descriptors());
+const fn neogeo_mvs_descriptors() -> [abi::InputDescriptor; 25] {
+    let mut descriptors = [END; 25];
+    let mut row = 0;
+    while row < 20 {
+        let (id, label) = NGCD_BUTTONS[row % NGCD_BUTTONS.len()];
+        let port = if row < NGCD_BUTTONS.len() { 0 } else { 1 };
+        descriptors[row] = pad_descriptor(port, id, label);
+        row += 1;
+    }
+    descriptors[20] = pad_descriptor(0, abi::RETRO_DEVICE_ID_JOYPAD_L, c"Coin 1");
+    descriptors[21] = pad_descriptor(1, abi::RETRO_DEVICE_ID_JOYPAD_L, c"Coin 2");
+    descriptors[22] = pad_descriptor(0, abi::RETRO_DEVICE_ID_JOYPAD_R, c"Service");
+    descriptors[23] = pad_descriptor(1, abi::RETRO_DEVICE_ID_JOYPAD_R, c"Test");
+    descriptors
+}
+static NEOGEO_MVS_INPUTS: Descriptors<25> = Descriptors(neogeo_mvs_descriptors());
 
 pub fn register_loaded(environment: Environment, session: &mut Session) {
     let first = match session {
@@ -435,6 +451,29 @@ pub fn register_loaded(environment: Environment, session: &mut Session) {
             let mut ports = [pad, pad, abi::ControllerInfo::default()];
             environment.call(abi::RETRO_ENVIRONMENT_SET_CONTROLLER_INFO, &mut ports[0]);
             &NGCD_INPUTS.0[0]
+        }
+        Session::NeoGeo(session) => {
+            let devices = [
+                abi::ControllerDescription {
+                    desc: c"Unplugged".as_ptr(),
+                    id: abi::RETRO_DEVICE_NONE,
+                },
+                abi::ControllerDescription {
+                    desc: c"Neo Geo Pad".as_ptr(),
+                    id: abi::RETRO_DEVICE_JOYPAD,
+                },
+            ];
+            let pad = abi::ControllerInfo {
+                types: devices.as_ptr(),
+                num_types: 2,
+            };
+            let mut ports = [pad, pad, abi::ControllerInfo::default()];
+            environment.call(abi::RETRO_ENVIRONMENT_SET_CONTROLLER_INFO, &mut ports[0]);
+            if session.board() == top_core::neogeo::Board::Mvs {
+                &NEOGEO_MVS_INPUTS.0[0]
+            } else {
+                &NGCD_INPUTS.0[0]
+            }
         }
         Session::Mars(session) => {
             register_devices(environment, session.settings().port_devices());
@@ -525,7 +564,7 @@ pub fn reconcile(session: &mut Session, devices: [u32; PORTS.len()]) {
         // A full restored queue defers attachment; advance the machine and retry.
         match session {
             Session::Md(session) if session.is_pbc() => {}
-            Session::Ngcd(_) => {}
+            Session::Ngcd(_) | Session::NeoGeo(_) => {}
             Session::Md(_) | Session::Mars(_) => {
                 let _ = session.as_core_mut().ports().set_device(port, device);
             }
@@ -565,6 +604,10 @@ pub fn sample(
     devices: [u32; PORTS.len()],
     bitmask: bool,
 ) {
+    let mut mvs_coins = 0u8;
+    let mut mvs_service = false;
+    let mut mvs_test = false;
+    let mut mvs_active = false;
     for (port, device) in PORTS.into_iter().zip(devices) {
         match session {
             Session::Md(session) if session.is_pbc() => {
@@ -580,7 +623,7 @@ pub fn sample(
                     let geometry = match session {
                         Session::Md(s) => s.gun_geometry(),
                         Session::Mars(s) => s.gun_geometry(),
-                        Session::Sms(_) | Session::Ngcd(_) => unreachable!(),
+                        Session::Sms(_) | Session::Ngcd(_) | Session::NeoGeo(_) => unreachable!(),
                     };
                     for index in 0..if device == 772 { 2 } else { 1 } {
                         let aim = read_gun(
@@ -654,8 +697,54 @@ pub fn sample(
                     kind: HostEventKind::Pad { port, buttons },
                 });
             }
+            Session::NeoGeo(session) => {
+                let is_pad = device & 255 == abi::RETRO_DEVICE_JOYPAD;
+                let buttons = if is_pad {
+                    read(input, port, bitmask, &NGCD_BUTTONS)
+                } else {
+                    0
+                };
+                let _ = session.push_event(HostEvent {
+                    at: None,
+                    kind: HostEventKind::Pad { port, buttons },
+                });
+                if session.board() == top_core::neogeo::Board::Mvs && is_pad {
+                    mvs_active = true;
+                    // SAFETY: installed frontend callback, sampled after input_poll.
+                    let l_down = unsafe {
+                        input(
+                            port,
+                            abi::RETRO_DEVICE_JOYPAD,
+                            0,
+                            abi::RETRO_DEVICE_ID_JOYPAD_L,
+                        ) != 0
+                    };
+                    // SAFETY: installed frontend callback, sampled after input_poll.
+                    let r_down = unsafe {
+                        input(
+                            port,
+                            abi::RETRO_DEVICE_JOYPAD,
+                            0,
+                            abi::RETRO_DEVICE_ID_JOYPAD_R,
+                        ) != 0
+                    };
+                    if port == 0 {
+                        mvs_coins |= u8::from(l_down);
+                        mvs_service = r_down;
+                    } else if port == 1 {
+                        mvs_coins |= u8::from(l_down) << 1;
+                        mvs_test = r_down;
+                    }
+                }
+            }
             Session::Sms(session) => sample_sms(session, input, port, device, bitmask),
         }
+    }
+    if mvs_active && let Session::NeoGeo(session) = session {
+        let at = session.cut();
+        let _ = session.submit_input(at, top_core::neogeo::Input::Coins(mvs_coins));
+        let _ = session.submit_input(at, top_core::neogeo::Input::Service(mvs_service));
+        let _ = session.submit_input(at, top_core::neogeo::Input::Test(mvs_test));
     }
 }
 
