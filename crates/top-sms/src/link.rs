@@ -217,7 +217,7 @@ pod_enum!(Arm: u8 {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(clippy::struct_excessive_bools)] // Independent status, request and reporting latches.
-pub(super) struct Endpoint {
+pub struct Endpoint {
     parallel: u8,
     direction: u8,
     tx_data: u8,
@@ -233,7 +233,7 @@ pub(super) struct Endpoint {
     parallel_request: bool,
     serial_request: bool,
     // Received uses logical assertion (1 for physical /NMI low).
-    pub(super) nmi: Received,
+    pub nmi: Received,
     used_model: bool,
     used_error_clear: bool,
 }
@@ -301,7 +301,10 @@ impl Endpoint {
         self.inputs() | self.outputs()
     }
 
-    pub(super) fn peek(&self, port: u8, delivered: u8) -> u8 {
+    /// # Panics
+    /// Panics if `port` is not in `1..=5`.
+    #[must_use]
+    pub fn peek(&self, port: u8, delivered: u8) -> u8 {
         match port {
             1 => self.pins(delivered),
             2 => self.direction,
@@ -317,7 +320,8 @@ impl Endpoint {
         }
     }
 
-    pub(super) fn pad(&self, odd: bool, local: u8, delivered: u8) -> u8 {
+    #[must_use]
+    pub fn pad(&self, odd: bool, local: u8, delivered: u8) -> u8 {
         let pins = self.pins(delivered);
         if odd {
             0x70 | (pins & PC6) << 1 | (pins & 0x3c) >> 2
@@ -326,11 +330,12 @@ impl Endpoint {
         }
     }
 
-    pub(super) fn error(&self) -> bool {
+    #[must_use]
+    pub fn error(&self) -> bool {
         self.error
     }
 
-    pub(super) fn consume_rx(&mut self, policy: GgRxErrorClear) -> bool {
+    pub fn consume_rx(&mut self, policy: GgRxErrorClear) -> bool {
         self.ready = false;
         self.serial_request = false;
         let fires = self.error && policy == GgRxErrorClear::Clear;
@@ -341,11 +346,12 @@ impl Endpoint {
         fires
     }
 
-    pub(super) fn activate_model(&mut self) -> bool {
+    pub fn activate_model(&mut self) -> bool {
         !core::mem::replace(&mut self.used_model, true)
     }
 
-    pub(super) fn hack_used(&self, id: HackId) -> bool {
+    #[must_use]
+    pub fn hack_used(&self, id: HackId) -> bool {
         match id {
             HackId::GgLinkModel => self.used_model,
             HackId::GgRxErrorClear => self.used_error_clear,
@@ -353,7 +359,7 @@ impl Endpoint {
         }
     }
 
-    pub(super) fn write(&mut self, port: u8, value: u8) {
+    pub fn write(&mut self, port: u8, value: u8) {
         match port {
             1 => self.parallel = value & PINS,
             2 => {
@@ -386,7 +392,7 @@ impl Endpoint {
         }
     }
 
-    pub(super) fn instruction_retired(&mut self, at: u64) {
+    pub fn instruction_retired(&mut self, at: u64) {
         match self.arm {
             Arm::EnablingInstruction => self.arm = Arm::FollowingInstruction,
             // Some Z80 instructions commit before the boundary they announce.
@@ -515,9 +521,9 @@ const _: () = assert!(GG_LINK_DELAY_MD_TICKS == 1);
 /// A single pending batch suffices with the one-tick propagation of v1.
 /// Both cable level masks use seat A's wire numbering.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Cable {
-    pub(super) endpoints: [Endpoint; 2],
-    pub(super) options: GgLinkOptions,
+pub struct Cable {
+    pub endpoints: [Endpoint; 2],
+    pub options: GgLinkOptions,
     resolved: u8,
     delivered: u8,
     delivery_at: Option<u64>,
@@ -528,7 +534,8 @@ pod_struct!(Cable {
 });
 
 impl Cable {
-    pub(super) const fn new(options: GgLinkOptions) -> Self {
+    #[must_use]
+    pub const fn new(options: GgLinkOptions) -> Self {
         Self {
             endpoints: [Endpoint::new(); 2],
             options,
@@ -538,18 +545,20 @@ impl Cable {
         }
     }
 
-    pub(super) fn deadline(&self) -> u64 {
+    #[must_use]
+    pub fn deadline(&self) -> u64 {
         self.delivery_at
             .unwrap_or(u64::MAX)
             .min(self.endpoints[0].deadline())
             .min(self.endpoints[1].deadline())
     }
 
-    pub(super) fn levels(&self) -> [u8; 2] {
+    #[must_use]
+    pub fn levels(&self) -> [u8; 2] {
         [self.delivered, cross(self.delivered)]
     }
 
-    pub(super) fn deliver(&mut self, at: u64) -> [bool; 2] {
+    pub fn deliver(&mut self, at: u64) -> [bool; 2] {
         if self.delivery_at != Some(at) {
             return [false; 2];
         }
@@ -562,7 +571,7 @@ impl Cable {
         ]
     }
 
-    pub(super) fn finish_tick(&mut self, at: u64, levels: [u8; 2], pc6_fell: [bool; 2]) {
+    pub fn finish_tick(&mut self, at: u64, levels: [u8; 2], pc6_fell: [bool; 2]) {
         for ((endpoint, delivered), fell) in self.endpoints.iter_mut().zip(levels).zip(pc6_fell) {
             endpoint.finish_tick(at, delivered, fell);
         }
@@ -578,7 +587,8 @@ impl Cable {
         self.endpoints[0].released_or_high() & cross(self.endpoints[1].released_or_high())
     }
 
-    pub(super) fn valid(&self, options: GgLinkOptions, origin: u64) -> bool {
+    #[must_use]
+    pub fn valid(&self, options: GgLinkOptions, origin: u64) -> bool {
         self.options == options
             && self
                 .endpoints
@@ -589,7 +599,8 @@ impl Cable {
             && self.delivery_at.is_none_or(|at| at > origin)
     }
 
-    pub(super) fn valid_at_cut(&self, cut: u64) -> bool {
+    #[must_use]
+    pub fn valid_at_cut(&self, cut: u64) -> bool {
         self.deadline() >= cut
             // A transition from a processed tick can only be one tick ahead.
             && self.delivery_at.is_none_or(|at| at == cut)

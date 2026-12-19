@@ -1,30 +1,38 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Neo Geo cartridge runtime protection devices: `PRO-CT0`, KOF98 header
-//! overlay, and Metal Slug X serial protection (S-NG-PROT R3–R5, I-NG-PROT1).
+//! overlay, Metal Slug X serial protection, and `NEO-PVC` (S-NG-PROT R2–R5,
+//! I-NG-PROT1, I-NG-PVC1 #921).
 //!
 //! # Used in
 //!
-//! Neo Geo AES and MVS cartridges that carry one of the three small runtime
-//! protection devices:
+//! Neo Geo AES and MVS cartridges that carry runtime protection devices:
 //!
+//! - `mslug5`, `mslug5h`, `svc`, `kof2003`, `kof2003h`: `NEO-PVC` \[7]
 //! - `fatfury2`, `ssideki`: `PRO-CT0` / `ALPHA-8921` / `SNK-9201` on `PROG-G2` \[1]\[2]
 //! - `kof98`, `kof98a`, `kof98k`, `kof98ka`: `PROGSF1` header overlay \[3]
 //! - `mslugx`: `PROGEOP` serial protection \[4]
 //!
-//! The static load-time P descramble for KOF98 (`Kof98P`, S-NG-PROT T9) lives
-//! in `top-content::neogeo::kof98`, outside the core.
+//! The static load-time P descrambles live in `top-content::neogeo::{kof98, pvc}`,
+//! outside the core.
 //!
 //! # Overview
 //!
 //! Each device claims its documented 68000 addresses in the cartridge windows
 //! (`top_neogeo::map`). Addresses not claimed by the fitted device keep plain
-//! cartridge behaviour (`top_cart::neogeo::PWindows`). All three devices live
-//! in [`ProtectionState`], stored in the cartridge slot state chunk (`NGCR` v2).
+//! cartridge behaviour (`top_cart::neogeo::PWindows`). Device scalar state lives
+//! in [`ProtectionState`], stored in the cartridge slot state chunk (`NGCR` v3);
+//! `NEO-PVC`'s 8 KiB volatile cartridge RAM is stored as `NCS0` memory block
+//! key 1 in `top-core`.
 //!
 //! # Register / port map (68000 side)
 //!
 //! ```text
 //! Device        Address             Access        Function
+//! PvcDevice     $200000..=$2FDFFF   read          banked P window: P[bank_base + (addr - $200000)] ($00 past end)
+//! PvcDevice     $2FE000..=$2FFFFF   read/write    8 KiB volatile big-endian RAM (reads have no side effects)
+//! PvcDevice     $2FFFE0..=$2FFFE1   write (any)   RAM-first, then unpack Neo Geo palette word -> $2FFFE2..=$2FFFE5
+//! PvcDevice     $2FFFE8..=$2FFFEB   write (any)   RAM-first, then pack G/B/dark/R -> $2FFFEC..=$2FFFED
+//! PvcDevice     $2FFFF0..=$2FFFFF   write (any)   RAM-first, then bank switch from $2FFFF0/$2FFFF2/$2FFFF3
 //! ProCt0        $200000..=$2FFFFF   write (any)   LOAD=A1, EVEN=A2, H=A3; parallel load or 2-bit shift
 //! ProCt0        $200000..=$2FFFFF   read (any)    EVEN=A2, H=A3 (no clock); D0..D7 response, D8..D15=0
 //! Kof98Overlay  $20AAAA             write (word)  $0090 -> Challenge, $00F0 -> Header, others ignored
@@ -81,12 +89,35 @@
 //!    Confidence: `consensus (MAME, Geolith)` for `$2FFFEA` clearing both
 //!    registers and full-window decode; `consensus (MAME, FBNeo, Geolith)` for
 //!    the bit stream and `$0FFF` shortcut \[4]\[5]\[6].
-//! 5. **Soft reset.** Under the MAME contract all three devices keep their
+//! 5. **Soft reset.** Under the MAME contract all four devices keep their
 //!    state across a soft reset (host reset or watchdog expiry) and start
-//!    zeroed / `Default` at power-on (U-2434, U-2435, U-2436) \[1]\[3]\[4].
+//!    zeroed / `Default` / `bank_base = $100000` at power-on (U-2433, U-2434,
+//!    U-2435, U-2436) \[1]\[3]\[4]\[7].
+//! 6. **`NEO-PVC` RAM-first writes, colour conversion and banking (S-NG-PROT
+//!    quirks 30–35).** A write in `$2FE000..=$2FFFFF` always updates the 8 KiB
+//!    big-endian RAM first (respecting byte lanes), then executes any side
+//!    effect on the updated RAM:
+//!    - `$2FFFE0..=$2FFFE1` (word or either byte lane): unpack the big-endian
+//!      Neo Geo palette word at `$2FFFE0` into 5-bit G (`$2FFFE2`), 5-bit B
+//!      (`$2FFFE3`), 1-bit dark (`$2FFFE4`), and 5-bit R (`$2FFFE5`), clearing
+//!      upper bits.
+//!    - `$2FFFE8..=$2FFFEB` (word or either byte lane): pack G (`$2FFFE8 & $1F`),
+//!      B (`$2FFFE9 & $1F`), dark (`$2FFFEA & 1`), and R (`$2FFFEB & $1F`) into
+//!      the big-endian palette word at `$2FFFEC..=$2FFFED`.
+//!    - `$2FFFF0..=$2FFFFF` (word or either byte lane; MAME contract, `FBNeo`/
+//!      Geolith decode `$2FFFF0..=$2FFFF3`): read `ram[$1FF0]`, `ram[$1FF2]`,
+//!      `ram[$1FF3]` **before** modification, set
+//!      `bank_base = $100000 + (hi << 16 | mid << 8 | lo)` with no extra mask,
+//!      then set `ram[$1FF1] = $A0`, `ram[$1FF0] &= $FE`, and `ram[$1FF2] &= $7F`.
+//!    Reads in `$2FE000..=$2FFFFF` return RAM bytes with no side effects. Reads
+//!    in `$200000..=$2FDFFF` map to `P[bank_base + (addr - $200000)]`, returning
+//!    `$00` past the end of P. Confidence: `consensus (MAME, FBNeo, Geolith)`
+//!    for RAM-first ordering, colour conversion and bank formula; MAME contract
+//!    for trigger ranges and unmasked base \[5]\[6]\[7].
 //!
 //! # Known unknowns
 //!
+//! - U-2433: `NEO-PVC` trigger ranges, RAM at power-on and reset, bases past P.
 //! - U-2434: KOF98 overlay across reset, byte writes and other trigger values.
 //! - U-2435: `PRO-CT0` register at reset, upper data byte, window decode and
 //!   whether reads clock the shift register.
@@ -101,6 +132,7 @@
 //! 4. MAME Metal Slug X protection (`ref: MAME@7713cf7:src/devices/bus/neogeo/prot_mslugx.cpp:8-87`).
 //! 5. Geolith board handlers (`ref: Geolith@b165a0d:src/geo_m68k.c:247-334,492-528,555-617`).
 //! 6. `FBNeo` driver (`ref: FBNeo@c6e0c69:src/burn/drv/neogeo/d_neogeo.cpp:4624-4760,7070-7146,7404-7516`).
+//! 7. MAME `NEO-PVC` (`ref: MAME@7713cf7:src/devices/bus/neogeo/prot_pvc.cpp:33-94`).
 
 use top_bus::HackId;
 use top_cart::neogeo::ProtectionKind;
@@ -487,23 +519,271 @@ impl MslugxSerial {
     }
 }
 
-/// Mutable state of the cartridge runtime protection devices in slot 0
-/// (`NGCR` v2, S-NG-PROT R3–R5).
+/// Side effect to apply after a RAM-first write in `$2FE000..=$2FFFFF`
+/// (S-NG-PROT R2, quirks 30–34).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PvcTrigger {
+    /// Ordinary RAM write; no side effect.
+    None,
+    /// Write to `$2FFFE0..=$2FFFE1`: unpack palette word to `$2FFFE2..=$2FFFE5`.
+    Unpack,
+    /// Write to `$2FFFE8..=$2FFFEB`: pack G/B/dark/R into `$2FFFEC..=$2FFFED`.
+    Pack,
+    /// Write to `$2FFFF0..=$2FFFFF`: update `bank_base` and mask `$2FFFF0..=$2FFFF2`.
+    BankSwitch,
+}
+
+/// `NEO-PVC` runtime device state (`bank_base`; 8 KiB volatile RAM lives in
+/// the cartridge slot's memory block `NCS0` key 1) (S-NG-PROT R2, quirks 30–35,
+/// U-2433).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PvcDevice {
+    bank_base: u32,
+}
+
+impl Default for PvcDevice {
+    fn default() -> Self {
+        Self::power_on()
+    }
+}
+
+pod_struct!(PvcDevice {
+    1 => bank_base: u32 => 0x10_0000..0x110_0000,
+});
+
+impl PvcDevice {
+    /// First byte of the banked P window served by `NEO-PVC`.
+    pub const BANK_WINDOW_START: u32 = 0x20_0000;
+    /// Last byte of the banked P window served by `NEO-PVC`.
+    pub const BANK_WINDOW_END: u32 = 0x2f_dfff;
+    /// First byte of the 8 KiB cartridge RAM window.
+    pub const RAM_START: u32 = 0x2f_e000;
+    /// Last byte of the 8 KiB cartridge RAM window.
+    pub const RAM_END: u32 = 0x2f_ffff;
+    /// Size of the volatile cartridge RAM in bytes (8 KiB).
+    pub const RAM_BYTES: usize = 0x2000;
+    /// Power-on `bank_base` byte offset (`$100000`, quirk 35).
+    pub const RESET_BANK_BASE: u32 = 0x10_0000;
+    /// Maximum `bank_base` reachable without an additional mask (`$10FFFFF`, quirk 33).
+    pub const MAX_BANK_BASE: u32 = 0x10f_ffff;
+
+    /// First address triggering colour unpack (`$2FFFE0`).
+    pub const UNPACK_START: u32 = 0x2f_ffe0;
+    /// Last address triggering colour unpack (`$2FFFE1`).
+    pub const UNPACK_END: u32 = 0x2f_ffe1;
+    /// RAM offset of the big-endian Neo Geo palette word input (`$2FFFE0`).
+    pub const UNPACK_IN_OFFSET: usize = 0x1fe0;
+    /// RAM offset of the 4-byte unpack output `[G, B, dark, R]` (`$2FFFE2..=$2FFFE5`).
+    pub const UNPACK_GB_OFFSET: usize = 0x1fe2;
+
+    /// First address triggering colour pack (`$2FFFE8`).
+    pub const PACK_START: u32 = 0x2f_ffe8;
+    /// Last address triggering colour pack (`$2FFFEB`).
+    pub const PACK_END: u32 = 0x2f_ffeb;
+    /// RAM offset of the 4-byte pack input `[G, B, dark, R]` (`$2FFFE8..=$2FFFEB`).
+    pub const PACK_IN_OFFSET: usize = 0x1fe8;
+    /// RAM offset of the big-endian packed palette word output (`$2FFFEC..=$2FFFED`).
+    pub const PACK_OUT_OFFSET: usize = 0x1fec;
+
+    /// First address triggering bank switch (`$2FFFF0`, MAME contract).
+    pub const BANK_START: u32 = 0x2f_fff0;
+    /// Last address triggering bank switch (`$2FFFFF`, MAME contract).
+    pub const BANK_END: u32 = 0x2f_ffff;
+    /// RAM offset of bank register low byte (`$2FFFF0`).
+    pub const BANK_LO_OFFSET: usize = 0x1ff0;
+    /// RAM offset of bank marker byte (`$2FFFF1`, set to `$A0`).
+    pub const BANK_MARKER_OFFSET: usize = 0x1ff1;
+    /// RAM offset of bank register high byte (`$2FFFF2`).
+    pub const BANK_HI_OFFSET: usize = 0x1ff2;
+    /// RAM offset of bank register middle byte (`$2FFFF3`).
+    pub const BANK_MID_OFFSET: usize = 0x1ff3;
+    /// Value written to `$2FFFF1` after a bank switch (quirk 33).
+    pub const BANK_MARKER_VALUE: u8 = 0xa0;
+
+    /// Power-on state: `bank_base = $100000` (quirk 35).
+    #[must_use]
+    pub const fn power_on() -> Self {
+        Self {
+            bank_base: Self::RESET_BANK_BASE,
+        }
+    }
+
+    /// Whether `bank_base` is still at its power-on value.
+    #[must_use]
+    pub const fn is_power_on(self) -> bool {
+        self.bank_base == Self::RESET_BANK_BASE
+    }
+
+    /// Whether `bank_base` is within the valid unmasked range `$100000..=$10FFFFF`.
+    #[must_use]
+    pub const fn valid(self) -> bool {
+        self.bank_base >= Self::RESET_BANK_BASE && self.bank_base <= Self::MAX_BANK_BASE
+    }
+
+    /// Current banked P window base byte offset (`$100000..=$10FFFFF`).
+    #[must_use]
+    pub const fn bank_base(self) -> u32 {
+        self.bank_base
+    }
+
+    /// Classify the side effect triggered by a write at `addr` (quirks 33–34).
+    #[must_use]
+    pub const fn trigger(addr: u32) -> PvcTrigger {
+        match addr & 0xff_ffff {
+            Self::UNPACK_START..=Self::UNPACK_END => PvcTrigger::Unpack,
+            Self::PACK_START..=Self::PACK_END => PvcTrigger::Pack,
+            Self::BANK_START..=Self::BANK_END => PvcTrigger::BankSwitch,
+            _ => PvcTrigger::None,
+        }
+    }
+
+    /// Unpack a big-endian Neo Geo palette word into `[G, B, dark, R]`
+    /// (5-bit colours, 1-bit dark; upper bits 0) (quirk 31).
+    #[must_use]
+    pub const fn unpack_word(word: u16) -> [u8; 4] {
+        let b = (((word & 0x000f) << 1) | ((word >> 12) & 1)).to_le_bytes()[0];
+        let g = ((((word >> 4) & 0x000f) << 1) | ((word >> 13) & 1)).to_le_bytes()[0];
+        let r = ((((word >> 8) & 0x000f) << 1) | ((word >> 14) & 1)).to_le_bytes()[0];
+        let dark = ((word >> 15) & 1).to_le_bytes()[0];
+        [g, b, dark, r]
+    }
+
+    /// Pack `[G, B, dark, R]` into a big-endian Neo Geo palette word, ignoring
+    /// upper bits of every source byte (quirk 32).
+    #[must_use]
+    pub const fn pack_word(g: u8, b: u8, dark: u8, r: u8) -> u16 {
+        let g = u16::from_le_bytes([g & 0x1f, 0]);
+        let b = u16::from_le_bytes([b & 0x1f, 0]);
+        let r = u16::from_le_bytes([r & 0x1f, 0]);
+        let dark = u16::from_le_bytes([dark & 0x01, 0]);
+        (dark << 15)
+            | ((r & 1) << 14)
+            | ((g & 1) << 13)
+            | ((b & 1) << 12)
+            | ((r >> 1) << 8)
+            | ((g >> 1) << 4)
+            | (b >> 1)
+    }
+
+    /// Compute the new `bank_base` from the pre-modification bytes
+    /// `lo = ram[$1FF0]`, `hi = ram[$1FF2]`, `mid = ram[$1FF3]`, and return the
+    /// post-switch RAM bytes `[new_lo, $A0, new_hi]` for `$1FF0..=$1FF2`
+    /// (quirk 33).
+    pub fn apply_bank_switch(&mut self, lo: u8, hi: u8, mid: u8) -> [u8; 3] {
+        self.bank_base =
+            Self::RESET_BANK_BASE + ((u32::from(hi) << 16) | (u32::from(mid) << 8) | u32::from(lo));
+        [lo & 0xfe, Self::BANK_MARKER_VALUE, hi & 0x7f]
+    }
+
+    /// Read one byte from `$200000..=$2FFFFF` with no side effects (quirk 30).
+    ///
+    /// `$2FE000..=$2FFFFF` reads `ram`; `$200000..=$2FDFFF` reads
+    /// `p[bank_base + (addr - $200000)]`, returning `$00` past the end of `p`.
+    #[must_use]
+    pub fn read_byte(self, p: &[u8], ram: &[u8], addr: u32) -> u8 {
+        let masked = addr & 0xff_ffff;
+        if (Self::RAM_START..=Self::RAM_END).contains(&masked) {
+            let offset = (masked - Self::RAM_START) as usize;
+            return ram.get(offset).copied().unwrap_or(0);
+        }
+        if (Self::BANK_WINDOW_START..=Self::BANK_WINDOW_END).contains(&masked) {
+            let rel = (masked - Self::BANK_WINDOW_START) as usize;
+            return (self.bank_base as usize)
+                .checked_add(rel)
+                .and_then(|offset| p.get(offset))
+                .copied()
+                .unwrap_or(0);
+        }
+        0
+    }
+
+    /// Side-effect-free byte peek of `$200000..=$2FFFFF` (identical to
+    /// [`Self::read_byte`] because reads never mutate state).
+    #[must_use]
+    pub fn peek_byte(self, p: &[u8], ram: &[u8], addr: u32) -> u8 {
+        self.read_byte(p, ram, addr)
+    }
+
+    /// Read one big-endian word from `$200000..=$2FFFFF` with no side effects.
+    #[must_use]
+    pub fn read_word(self, p: &[u8], ram: &[u8], addr: u32) -> u16 {
+        u16::from_be_bytes([
+            self.read_byte(p, ram, addr & !1),
+            self.read_byte(p, ram, addr | 1),
+        ])
+    }
+
+    /// Perform a RAM-first write into `ram` (`ram.len() >= RAM_BYTES`) and run
+    /// any triggered side effect (quirks 30–34).
+    ///
+    /// For a word write, `hi` is the even/high byte and `lo` is the odd/low
+    /// byte. For a byte write, `lo` is written at `addr`.
+    pub fn write(&mut self, ram: &mut [u8], addr: u32, word: bool, hi: u8, lo: u8) {
+        assert!(ram.len() >= Self::RAM_BYTES, "PVC RAM must be 8 KiB");
+        let masked = addr & 0xff_ffff;
+        if !(Self::RAM_START..=Self::RAM_END).contains(&masked) {
+            return;
+        }
+        if word {
+            let base = ((masked & !1) - Self::RAM_START) as usize;
+            ram[base] = hi;
+            ram[base | 1] = lo;
+        } else {
+            let off = (masked - Self::RAM_START) as usize;
+            ram[off] = lo;
+        }
+        let trigger_addr = if word { masked & !1 } else { masked };
+        match Self::trigger(trigger_addr) {
+            PvcTrigger::None => {}
+            PvcTrigger::Unpack => {
+                let in_word = u16::from_be_bytes([
+                    ram[Self::UNPACK_IN_OFFSET],
+                    ram[Self::UNPACK_IN_OFFSET + 1],
+                ]);
+                let unpacked = Self::unpack_word(in_word);
+                ram[Self::UNPACK_GB_OFFSET..Self::UNPACK_GB_OFFSET + 4].copy_from_slice(&unpacked);
+            }
+            PvcTrigger::Pack => {
+                let packed = Self::pack_word(
+                    ram[Self::PACK_IN_OFFSET],
+                    ram[Self::PACK_IN_OFFSET + 1],
+                    ram[Self::PACK_IN_OFFSET + 2],
+                    ram[Self::PACK_IN_OFFSET + 3],
+                );
+                ram[Self::PACK_OUT_OFFSET..Self::PACK_OUT_OFFSET + 2]
+                    .copy_from_slice(&packed.to_be_bytes());
+            }
+            PvcTrigger::BankSwitch => {
+                let lo_byte = ram[Self::BANK_LO_OFFSET];
+                let hi_byte = ram[Self::BANK_HI_OFFSET];
+                let mid_byte = ram[Self::BANK_MID_OFFSET];
+                let post = self.apply_bank_switch(lo_byte, hi_byte, mid_byte);
+                ram[Self::BANK_LO_OFFSET..Self::BANK_LO_OFFSET + 3].copy_from_slice(&post);
+            }
+        }
+    }
+}
+
+/// Mutable scalar state of the cartridge runtime protection devices in slot 0
+/// (`NGCR` v3, S-NG-PROT R2–R5).
 ///
 /// Only the device named by the cartridge's [`ProtectionKind`] mutates at run
 /// time; inactive devices remain at their power-on state and [`Self::valid_for`]
-/// enforces that invariant on state restore.
+/// enforces that invariant on state restore. `NEO-PVC`'s 8 KiB volatile RAM
+/// lives in the slot's `NCS0` memory block key 1 in `top-core`.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct ProtectionState {
     pub pro_ct0: ProCt0,
     pub kof98: Kof98Overlay,
     pub mslugx: MslugxSerial,
+    pub pvc: PvcDevice,
 }
 
 pod_struct!(ProtectionState {
     1 => pro_ct0: ProCt0,
     2 => kof98: Kof98Overlay,
     3 => mslugx: MslugxSerial,
+    4 => pvc: PvcDevice,
 });
 
 impl ProtectionState {
@@ -514,6 +794,7 @@ impl ProtectionState {
             pro_ct0: ProCt0::power_on(),
             kof98: Kof98Overlay::power_on(),
             mslugx: MslugxSerial::power_on(),
+            pvc: PvcDevice::power_on(),
         }
     }
 
@@ -523,14 +804,28 @@ impl ProtectionState {
     pub const fn valid_for(self, kind: ProtectionKind, workram_hack_enabled: bool) -> bool {
         match kind {
             ProtectionKind::None => {
-                self.pro_ct0.is_power_on() && self.kof98.is_power_on() && self.mslugx.is_power_on()
+                self.pro_ct0.is_power_on()
+                    && self.kof98.is_power_on()
+                    && self.mslugx.is_power_on()
+                    && self.pvc.is_power_on()
             }
-            ProtectionKind::ProCt0 => self.kof98.is_power_on() && self.mslugx.is_power_on(),
-            ProtectionKind::Kof98Overlay => self.pro_ct0.is_power_on() && self.mslugx.is_power_on(),
+            ProtectionKind::ProCt0 => {
+                self.kof98.is_power_on() && self.mslugx.is_power_on() && self.pvc.is_power_on()
+            }
+            ProtectionKind::Kof98Overlay => {
+                self.pro_ct0.is_power_on() && self.mslugx.is_power_on() && self.pvc.is_power_on()
+            }
             ProtectionKind::MslugxSerial => {
                 self.pro_ct0.is_power_on()
                     && self.kof98.is_power_on()
+                    && self.pvc.is_power_on()
                     && (workram_hack_enabled || !self.mslugx.workram_hack_fired())
+            }
+            ProtectionKind::Pvc => {
+                self.pro_ct0.is_power_on()
+                    && self.kof98.is_power_on()
+                    && self.mslugx.is_power_on()
+                    && self.pvc.valid()
             }
         }
     }
@@ -743,6 +1038,105 @@ mod tests {
     }
 
     #[test]
+    fn pvc_unpack_pack_colour_conversion_and_byte_lane_triggers() {
+        let mut pvc = PvcDevice::power_on();
+        let mut ram = vec![0u8; PvcDevice::RAM_BYTES];
+
+        // Word write to $2FFFE0 stores RAM first and unpacks $FABC -> G=$17, B=$19, dark=1, R=$15.
+        pvc.write(&mut ram, 0x2f_ffe0, true, 0xfa, 0xbc);
+        assert_eq!(&ram[0x1fe0..0x1fe6], &[0xfa, 0xbc, 0x17, 0x19, 0x01, 0x15]);
+        assert_eq!(pvc.read_word(&[], &ram, 0x2f_ffe2), 0x1719);
+        assert_eq!(pvc.read_word(&[], &ram, 0x2f_ffe4), 0x0115);
+
+        // Byte write to even lane $2FFFE0 updates word to $00BC -> G=$16, B=$18, dark=0, R=$00.
+        pvc.write(&mut ram, 0x2f_ffe0, false, 0, 0x00);
+        assert_eq!(&ram[0x1fe2..0x1fe6], &[0x16, 0x18, 0x00, 0x00]);
+        // Byte write to odd lane $2FFFE1 triggers unpack using the updated word ($0001 -> B=$02).
+        pvc.write(&mut ram, 0x2f_ffe1, false, 0, 0x01);
+        assert_eq!(&ram[0x1fe2..0x1fe6], &[0x00, 0x02, 0x00, 0x00]);
+
+        // Writing $2FFFE2 does not trigger unpack (MAME contract; Geolith diverges).
+        ram[0x1fe0..0x1fe2].copy_from_slice(&[0xff, 0xff]);
+        pvc.write(&mut ram, 0x2f_ffe2, true, 0x12, 0x34);
+        assert_eq!(&ram[0x1fe2..0x1fe6], &[0x12, 0x34, 0x00, 0x00]);
+
+        // Pack round-trip across representative Neo Geo palette words, ignoring upper bits.
+        for word in [
+            0x0000_u16, 0x0001, 0x1000, 0x2000, 0x4000, 0x8000, 0x7fff, 0xfabc, 0xffff,
+        ] {
+            let [g, b, dark, r] = PvcDevice::unpack_word(word);
+            // Set ignored high bits to prove pack masks G/B/R to 5 bits and dark to 1 bit.
+            ram[0x1fe8..0x1fec].copy_from_slice(&[g | 0xe0, b | 0xe0, dark | 0xfe, r | 0xe0]);
+            pvc.write(&mut ram, 0x2f_ffeb, false, 0, r | 0xe0);
+            assert_eq!(pvc.read_word(&[], &ram, 0x2f_ffec), word);
+        }
+
+        // Byte writes to every address in $2FFFE8..=$2FFFEB trigger pack.
+        for addr in 0x2f_ffe8..=0x2f_ffeb {
+            ram[0x1fec..0x1fee].copy_from_slice(&[0, 0]);
+            let [g, b, dark, r] = PvcDevice::unpack_word(0xfabc);
+            ram[0x1fe8..0x1fec].copy_from_slice(&[g, b, dark, r]);
+            let off = (addr - PvcDevice::RAM_START) as usize;
+            pvc.write(&mut ram, addr, false, 0, ram[off]);
+            assert_eq!(pvc.read_word(&[], &ram, 0x2f_ffec), 0xfabc, "{addr:#x}");
+        }
+    }
+
+    #[test]
+    fn pvc_bank_switch_reads_pre_modification_ram_and_handles_out_of_bounds_reads() {
+        let mut p = vec![0u8; 0x30_0000];
+        p[0x10_0000] = 0xaa;
+        p[0x12_3455] = 0x55;
+        p[0x12_3456] = 0x66;
+        p[0x12_3454] = 0x44;
+        p[0x2f_dfff] = 0x77;
+
+        let mut pvc = PvcDevice::power_on();
+        let mut ram = vec![0u8; PvcDevice::RAM_BYTES];
+        assert_eq!(pvc.bank_base(), 0x10_0000);
+        assert_eq!(pvc.read_byte(&p, &ram, 0x20_0000), 0xaa);
+
+        // Program offset $023455 with bit 7 of $2FFFF2 set ($82) and bit 0 of $2FFFF0 set ($55).
+        // Writing $2FFFF0 triggers the switch: bank_base must read the unmodified bytes first.
+        pvc.write(&mut ram, 0x2f_fff2, true, 0x82, 0x34);
+        assert_eq!(pvc.bank_base(), 0x10_0000 + 0x82_3400);
+        assert_eq!(ram[0x1ff1], 0xa0);
+        assert_eq!(ram[0x1ff2], 0x02);
+
+        // Re-arm $2FFFF2 with bit 7 set via RAM, then trigger via byte write at $2FFFF0 = $55.
+        ram[0x1ff2] = 0x82;
+        ram[0x1ff3] = 0x34;
+        pvc.write(&mut ram, 0x2f_fff0, false, 0, 0x55);
+        assert_eq!(pvc.bank_base(), 0x10_0000 + 0x82_3455);
+        assert_eq!(ram[0x1ff0], 0x54);
+        assert_eq!(ram[0x1ff1], 0xa0);
+        assert_eq!(ram[0x1ff2], 0x02);
+        assert_eq!(ram[0x1ff3], 0x34);
+        // Past end of P reads $00 with no side effects.
+        assert_eq!(pvc.read_byte(&p, &ram, 0x20_0000), 0x00);
+
+        // Mid-operation Pod round-trip preserves bank_base.
+        pvc = round_trip(pvc);
+        assert_eq!(pvc.bank_base(), 0x10_0000 + 0x82_3455);
+
+        // Triggering again at $2FFFFF uses the masked RAM values ($02, $34, $54).
+        pvc.write(&mut ram, 0x2f_ffff, false, 0, 0xee);
+        assert_eq!(pvc.bank_base(), 0x12_3454);
+        assert_eq!(ram[0x1fff], 0xee);
+        assert_eq!(pvc.read_byte(&p, &ram, 0x20_0000), 0x44);
+        assert_eq!(pvc.read_byte(&p, &ram, 0x20_0001), 0x55);
+        assert_eq!(pvc.read_byte(&p, &ram, 0x20_0002), 0x66);
+        assert_eq!(pvc.peek_byte(&p, &ram, 0x20_0002), 0x66);
+        assert_eq!(pvc.read_byte(&p, &ram, 0x2f_e000), ram[0]);
+
+        // Out-of-range bank_base is rejected by Pod::get.
+        let bad = 0x000f_ffff_u32.to_be_bytes();
+        let mut slice = bad.as_slice();
+        let mut decoded = PvcDevice::power_on();
+        assert_eq!(decoded.get(&mut slice), Err(StateError::InvalidScalar));
+    }
+
+    #[test]
     fn protection_state_validation_rejects_inactive_devices_and_disabled_hack_firing() {
         let clean = ProtectionState::power_on();
         for kind in [
@@ -750,6 +1144,7 @@ mod tests {
             ProtectionKind::ProCt0,
             ProtectionKind::Kof98Overlay,
             ProtectionKind::MslugxSerial,
+            ProtectionKind::Pvc,
         ] {
             assert!(clean.valid_for(kind, true));
             assert!(clean.valid_for(kind, false));
@@ -761,6 +1156,15 @@ mod tests {
         assert!(!with_ct0.valid_for(ProtectionKind::None, true));
         assert!(!with_ct0.valid_for(ProtectionKind::Kof98Overlay, true));
         assert!(!with_ct0.valid_for(ProtectionKind::MslugxSerial, true));
+        assert!(!with_ct0.valid_for(ProtectionKind::Pvc, true));
+
+        let mut with_pvc = ProtectionState::power_on();
+        let _ = with_pvc.pvc.apply_bank_switch(0x10, 0x02, 0x34);
+        assert!(with_pvc.valid_for(ProtectionKind::Pvc, true));
+        assert!(!with_pvc.valid_for(ProtectionKind::None, true));
+        assert!(!with_pvc.valid_for(ProtectionKind::ProCt0, true));
+        assert!(!with_pvc.valid_for(ProtectionKind::Kof98Overlay, true));
+        assert!(!with_pvc.valid_for(ProtectionKind::MslugxSerial, true));
 
         let mut with_mslugx = ProtectionState::power_on();
         with_mslugx.mslugx.write(0x2f_ffe2, true, 0x0fff);

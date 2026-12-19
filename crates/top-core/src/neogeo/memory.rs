@@ -32,7 +32,7 @@ use top_neogeo::{
     map::{self, Region},
     mvs::{self, Cabinet},
     profile::Board,
-    protection::{MslugxSerial, ProtectionState},
+    protection::{MslugxSerial, ProtectionState, PvcDevice, PvcTrigger},
     regs::{Applied, Registers},
     rtc::{RTC_WRITE_PORT, Upd4990a},
 };
@@ -48,6 +48,8 @@ const PATH: [u8; 4] = *b"NCBD";
 pub(super) const CABINET_PATH: [u8; 4] = *b"NCMV";
 /// The memory-card instance path (`NGMC`): the durable 2 KiB card block key 1.
 pub(super) const CARD_PATH: [u8; 4] = *b"NCMC";
+/// The cartridge slot 0 instance path (`NGCR`): volatile `NEO-PVC` RAM block key 1.
+pub(super) const SLOT_PATH: [u8; 4] = *b"NCS0";
 const BLOCKS: [usize; 2] = [0x1_0000, 0x800];
 
 /// Everything of the board that changes at run time and is not a block.
@@ -64,9 +66,9 @@ pub(super) struct Controls {
     pub(super) rtc: Upd4990a,
     /// The 2 KiB JEIDA memory-card slot (`NGMC`). Serves both AES and MVS.
     pub(super) card: MemoryCard,
-    /// Cartridge multi-play link window (`NGCR` v2). Inert unless `LinkProfile::Linkable`.
+    /// Cartridge multi-play link window (`NGCR` v3). Inert unless `LinkProfile::Linkable`.
     pub(super) cart_link: CartLink,
-    /// Cartridge runtime protection devices (`NGCR` v2, S-NG-PROT R3–R5).
+    /// Cartridge runtime protection devices (`NGCR` v3, S-NG-PROT R2–R5).
     pub(super) protection: ProtectionState,
 }
 
@@ -113,8 +115,8 @@ impl Controls {
     /// start state. The lockouts engage again (S-NG-MVS quirk 6). The backup
     /// RAM, the counters, the battery-backed chip, the physical memory card and
     /// the runtime protection devices keep their state (S-NG-MVS quirks 7, 17,
-    /// card quirk 9, and S-NG-PROT U-2434, U-2435, U-2436); only the card bank
-    /// output clears.
+    /// card quirk 9, and S-NG-PROT U-2433, U-2434, U-2435, U-2436); only the
+    /// card bank output clears.
     pub(super) fn reset(&mut self, at: u64, fit: mvs::Fit) {
         self.records = [Transaction::default(); 2];
         self.regs.reset(at);
@@ -133,10 +135,17 @@ pub(super) struct Memory {
     pub(super) backup: Option<MemBlock>,
     /// The 2 KiB JEIDA memory card, durable key 1 of the card instance.
     pub(super) card: MemBlock,
+    /// The 8 KiB volatile `NEO-PVC` cartridge RAM, key 1 of slot 0 (`NCS0`).
+    pub(super) pvc_ram: Option<MemBlock>,
 }
 
 impl Memory {
-    pub(super) fn new(board: Board, backup: Option<&[u8]>, card_image: Option<&[u8]>) -> Self {
+    pub(super) fn new(
+        board: Board,
+        backup: Option<&[u8]>,
+        card_image: Option<&[u8]>,
+        has_pvc: bool,
+    ) -> Self {
         let ram = core::array::from_fn(|i| {
             MemBlock::new(
                 MemId {
@@ -174,11 +183,22 @@ impl Memory {
         if let Some(image) = card_image {
             assert!(card.write(0, image));
         }
+        let pvc_ram = has_pvc.then(|| {
+            MemBlock::new(
+                MemId {
+                    path: SLOT_PATH,
+                    key: 1,
+                },
+                MemClass::Volatile,
+                PvcDevice::RAM_BYTES,
+            )
+        });
         Self {
             ram,
             video,
             backup,
             card,
+            pvc_ram,
         }
     }
 }
@@ -400,6 +420,10 @@ impl NeoGeoMachine {
                 } else if MslugxSerial::claims(addr) {
                     self.controls.protection.mslugx.write(addr, word, value);
                 }
+            }
+            ProtectionKind::Pvc => {
+                let ram = self.memory.pvc_ram.as_mut().expect("NEO-PVC RAM");
+                write_pvc(&mut self.controls.protection.pvc, ram, addr, word, hi, lo);
             }
             ProtectionKind::None => {
                 if region == Region::PBankSelect {
@@ -657,6 +681,53 @@ impl NeoGeoMachine {
     }
 }
 
+fn write_pvc(pvc: &mut PvcDevice, ram: &mut MemBlock, addr: u32, word: bool, hi: u8, lo: u8) {
+    let masked = addr & 0xff_ffff;
+    if !(PvcDevice::RAM_START..=PvcDevice::RAM_END).contains(&masked) {
+        return;
+    }
+    // RAM-first write (S-NG-PROT quirk 30): update big-endian bytes before side effects.
+    if word {
+        let base = ((masked & !1) - PvcDevice::RAM_START) as usize;
+        assert!(ram.set(base, hi));
+        assert!(ram.set(base | 1, lo));
+    } else {
+        let off = (masked - PvcDevice::RAM_START) as usize;
+        assert!(ram.set(off, lo));
+    }
+    let trigger_addr = if word { masked & !1 } else { masked };
+    match PvcDevice::trigger(trigger_addr) {
+        PvcTrigger::None => {}
+        PvcTrigger::Unpack => {
+            let bytes = ram.bytes();
+            let in_word = u16::from_be_bytes([
+                bytes[PvcDevice::UNPACK_IN_OFFSET],
+                bytes[PvcDevice::UNPACK_IN_OFFSET + 1],
+            ]);
+            let unpacked = PvcDevice::unpack_word(in_word);
+            assert!(ram.write(PvcDevice::UNPACK_GB_OFFSET, &unpacked));
+        }
+        PvcTrigger::Pack => {
+            let bytes = ram.bytes();
+            let packed = PvcDevice::pack_word(
+                bytes[PvcDevice::PACK_IN_OFFSET],
+                bytes[PvcDevice::PACK_IN_OFFSET + 1],
+                bytes[PvcDevice::PACK_IN_OFFSET + 2],
+                bytes[PvcDevice::PACK_IN_OFFSET + 3],
+            );
+            assert!(ram.set16(PvcDevice::PACK_OUT_OFFSET, packed));
+        }
+        PvcTrigger::BankSwitch => {
+            let bytes = ram.bytes();
+            let lo_byte = bytes[PvcDevice::BANK_LO_OFFSET];
+            let hi_byte = bytes[PvcDevice::BANK_HI_OFFSET];
+            let mid_byte = bytes[PvcDevice::BANK_MID_OFFSET];
+            let post = pvc.apply_bank_switch(lo_byte, hi_byte, mid_byte);
+            assert!(ram.write(PvcDevice::BANK_LO_OFFSET, &post));
+        }
+    }
+}
+
 fn write_work(memory: &mut Memory, addr: u32, word: bool, data: u32) {
     // `b0` is the first little-endian byte of the bus word, `b1` the next.
     let [b0, b1, ..] = data.to_le_bytes();
@@ -704,6 +775,10 @@ fn read_main_byte(
                     // Metal Slug X serial reads advance the counter, so a peek
                     // answers nothing (ADR-0021).
                     ProtectionKind::MslugxSerial if MslugxSerial::claims(addr) => None,
+                    ProtectionKind::Pvc => {
+                        let ram = memory.pvc_ram.as_ref().map_or(&[][..], MemBlock::bytes);
+                        Some(controls.protection.pvc.read_byte(&cart.p, ram, addr))
+                    }
                     _ => Some(controls.pwin.read_banked(&cart.p, addr)),
                 },
             }

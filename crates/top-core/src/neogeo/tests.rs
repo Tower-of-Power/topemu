@@ -1752,12 +1752,121 @@ fn protection_device_choice_is_part_of_configuration_identity() {
     let ct0 = id(ProtectionKind::ProCt0);
     let kof = id(ProtectionKind::Kof98Overlay);
     let msx = id(ProtectionKind::MslugxSerial);
+    let pvc = id(ProtectionKind::Pvc);
     assert_ne!(none, ct0);
     assert_ne!(none, kof);
     assert_ne!(none, msx);
+    assert_ne!(none, pvc);
     assert_ne!(ct0, kof);
     assert_ne!(ct0, msx);
+    assert_ne!(ct0, pvc);
     assert_ne!(kof, msx);
+    assert_ne!(kof, pvc);
+    assert_ne!(msx, pvc);
+}
+
+#[test]
+fn pvc_ram_colour_conversion_banking_and_restore_mid_operation() {
+    let board = Board::Mvs;
+    let mut code = Code::default();
+    // Unpack Neo Geo palette word $FABC -> G=$17, B=$19, dark=1, R=$15.
+    code.write_word(0x2f_ffe0, 0xfabc);
+    code.copy_word(0x2f_ffe2, 0x10_0200); // $1719
+    code.copy_word(0x2f_ffe4, 0x10_0202); // $0115
+    // Copy unpacked fields to pack inputs (with ignored high bits) and trigger pack.
+    code.write_byte(0x2f_ffe8, 0x17 | 0xe0);
+    code.write_byte(0x2f_ffe9, 0x19 | 0xe0);
+    code.write_byte(0x2f_ffea, 0x01 | 0xfe);
+    code.write_byte(0x2f_ffeb, 0x15 | 0xe0);
+    code.copy_word(0x2f_ffec, 0x10_0204); // $FABC
+    // Trigger on $2FFFF0 (clearing bit 0), then write $8200 to $2FFFF2 (reading
+    // pre-modification hi=$82 -> bank_base=$920000 out of bounds, then clearing bit 7).
+    code.write_byte(0x2f_fff0, 0x01);
+    code.write_word(0x2f_fff2, 0x8200);
+    code.copy_byte(0x2f_fff0, 0x10_0206); // $00 (bit 0 cleared)
+    code.copy_byte(0x2f_fff1, 0x10_0207); // $A0
+    code.copy_byte(0x2f_fff2, 0x10_0208); // $02 (bit 7 cleared)
+    code.copy_byte(0x20_0000, 0x10_0209); // out of bounds ($920000 >= 2 MiB) -> $00
+    // Re-trigger via $2FFFFF using masked RAM values ($02, $00, $00 -> $120000).
+    code.write_byte(0x2f_ffff, 0x00);
+    code.copy_word(0x20_0000, 0x10_020a); // $BEEF from P[$120000]
+
+    let make = || {
+        let mut cart = protection_cartridge(
+            0x20_0000,
+            0x100,
+            &code.0,
+            ProtectionKind::Pvc,
+            MslugxWorkRamHack::Enabled,
+        );
+        cart.p[0x12_0000..0x12_0002].copy_from_slice(&[0xbe, 0xef]);
+        System::neogeo_boot(board, firmware(board), Some(cart), NonZeroU64::MIN).unwrap()
+    };
+
+    let mut sys = make();
+    assert_eq!(
+        sys.neogeo_debug_memory(NeoGeoDebugMemory::PvcRam).len(),
+        PvcDevice::RAM_BYTES
+    );
+    assert_eq!(
+        boot(Board::Aes)
+            .neogeo_debug_memory(NeoGeoDebugMemory::PvcRam)
+            .len(),
+        0
+    );
+
+    let end = board.grid().field();
+    let mut cut = 0;
+    loop {
+        cut += 1_000;
+        assert!(cut < end, "PVC sequence never reached midpoint");
+        run(&mut sys, cut);
+        if work_word(&sys, 0x204) == 0xfabc && work_word(&sys, 0x20a) == 0 {
+            break;
+        }
+    }
+    let mid_view = sys.neogeo_debug_banks_protection();
+    assert!(matches!(
+        mid_view.protection,
+        NeoGeoProtectionView::Pvc {
+            pack_output: 0xfabc,
+            ..
+        }
+    ));
+
+    let mut scratch = sys.state_scratch();
+    let mut image = vec![0; sys.neogeo_positional_size()];
+    sys.save_neogeo_positional(&mut image, &mut scratch)
+        .unwrap();
+    run(&mut sys, end);
+    assert_eq!(work_word(&sys, 0x200), 0x1719);
+    assert_eq!(work_word(&sys, 0x202), 0x0115);
+    assert_eq!(work_word(&sys, 0x204), 0xfabc);
+    let work = sys.neogeo_debug_memory(NeoGeoDebugMemory::Work);
+    assert_eq!(&work[0x206..0x20a], &[0x00, 0xa0, 0x02, 0x00]);
+    assert_eq!(work_word(&sys, 0x20a), 0xbeef);
+    let final_view = sys.neogeo_debug_banks_protection();
+    assert_eq!(final_view.p_bank_base, 0x12_0000);
+    assert!(matches!(
+        final_view.protection,
+        NeoGeoProtectionView::Pvc {
+            bank_base: 0x12_0000,
+            bank_regs: [0x00, 0xa0, 0x02, 0x00],
+            ..
+        }
+    ));
+
+    let mut restored = make();
+    restored
+        .load_neogeo_positional(&image, &mut scratch)
+        .unwrap();
+    run(&mut restored, end);
+    assert_eq!(hash(&mut restored), hash(&mut sys));
+    assert_eq!(work_word(&restored, 0x20a), 0xbeef);
+    assert_eq!(
+        restored.neogeo_debug_memory(NeoGeoDebugMemory::PvcRam),
+        sys.neogeo_debug_memory(NeoGeoDebugMemory::PvcRam)
+    );
 }
 
 // I-NG-CARD1: the 2 KiB JEIDA memory card on both AES and MVS.

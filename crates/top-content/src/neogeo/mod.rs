@@ -20,6 +20,7 @@ pub mod cmc;
 pub mod export;
 pub mod import;
 pub mod inventory;
+pub mod k2k2;
 pub mod kof98;
 pub mod layout;
 pub mod load;
@@ -27,6 +28,7 @@ pub mod music;
 pub mod neo_format;
 pub mod pcm2;
 pub mod prepared;
+pub mod pvc;
 pub mod qualify;
 pub mod recipe;
 
@@ -40,12 +42,17 @@ pub use import::{
     MemberStore, MemoryStore, UNIDENTIFIED_RECIPE, Unsupported, ZipStore, file_kind,
 };
 pub use inventory::Inventory;
+pub use k2k2::{
+    K2K2_BLOCK_BYTES, K2K2_ORDER_A_BASE, K2K2_ORDER_A_SPAN, K2K2_ORDER_BC_SPAN, K2k2Error,
+    K2k2Order, apply_k2k2_p,
+};
 pub use kof98::{Kof98TransformError, descramble_p as descramble_kof98_p};
 pub use neo_format::{NeoError, NeoFile};
 pub use pcm2::{
     PCM2_V2_SPAN, Pcm2Error, Pcm2Transform, Pcm2V1BlockSize, Pcm2V2Variant, apply_pcm2,
     apply_pcm2_v1, apply_pcm2_v2,
 };
+pub use pvc::{PVC_P_8M_BYTES, PVC_P_9M_BYTES, PvcError, PvcTransform, apply_pvc_p};
 pub use recipe::{
     Catalogue, CatalogueError, LINK_DEVICE_TOKEN, LINKABLE_BOARD, LINKABLE_SETS, NameError, Recipe,
     Resolved, Support, Via, name_key,

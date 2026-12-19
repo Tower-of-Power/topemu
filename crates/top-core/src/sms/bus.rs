@@ -73,9 +73,9 @@ use top_time::Time;
 use top_vdp::ti::{self, PortAccess};
 use top_z80::{Z80, Z80Inputs};
 
-use super::link::{Endpoint, GgRxErrorClear};
 use super::{BoardVideo, BusState, CPU, ScIo, SmsBios, SmsBoard, TIMEBASE};
 use crate::{ArbiterId, Exec, Execution, exec::Boundary};
+use top_sms::link::{Endpoint, GgRxErrorClear};
 use top_state::MemBlock;
 
 const BUS_RESOURCE: u16 = 0;
