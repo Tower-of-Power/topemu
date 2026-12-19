@@ -9,7 +9,9 @@ use top_cart::{
     identify::{Family, FamilyChoice, PBC_KEY, PBC_LABEL},
     sms::{BoardChoice, System},
 };
-use top_host_api::{CoreSession, HostEvent, HostEventKind, OptionDef, OptionSet, OptionValue};
+use top_host_api::{
+    CoreSession, EnhancementClass, HostEvent, HostEventKind, OptionDef, OptionSet, OptionValue,
+};
 use top_libretro_abi as abi;
 use top_session::{MdSettings, PbcLaunch, SmsBoard};
 
@@ -71,7 +73,7 @@ fn family_definition() -> OptionDef {
             .collect(),
         default: "auto".into(),
         takes_effect_on_load: true,
-        enhancement: None,
+        enhancement: Some(EnhancementClass::Configuration),
     }
 }
 
@@ -117,7 +119,7 @@ fn sms_bios_definition() -> OptionDef {
             .collect(),
         default: "auto".into(),
         takes_effect_on_load: true,
-        enhancement: None,
+        enhancement: Some(EnhancementClass::Configuration),
     }
 }
 
@@ -153,7 +155,7 @@ fn sg_board_definition() -> OptionDef {
             .collect(),
         default: "saved".into(),
         takes_effect_on_load: true,
-        enhancement: None,
+        enhancement: Some(EnhancementClass::Configuration),
     }
 }
 
@@ -177,7 +179,7 @@ fn sms_board_definition() -> OptionDef {
             .collect(),
         default: "auto".into(),
         takes_effect_on_load: true,
-        enhancement: None,
+        enhancement: Some(EnhancementClass::Configuration),
     }
 }
 
@@ -913,6 +915,107 @@ mod svp_clock_tests {
                 assert_eq!(
                     settings.value(top_session::SVP_CLOCK_KEY),
                     Some(value.to_str().unwrap())
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod enhancement_audit_tests {
+    use super::*;
+
+    #[test]
+    fn all_exported_options_carry_expected_enhancement_class() {
+        let mut settings = MdSettings::portable();
+        settings.add_s32x_hacks();
+        settings.add_xband_hack();
+        for option in settings.schema().iter().filter(|option| exported(option)) {
+            match option.key.as_str() {
+                top_session::SVP_CLOCK_KEY | top_session::X32_FAST_CARTRIDGE_ROM_KEY => {
+                    assert_eq!(
+                        option.enhancement,
+                        Some(EnhancementClass::MachineAltering),
+                        "{}",
+                        option.key
+                    );
+                }
+                "md_mix_profile" | "md_fm_volume" | "md_psg_volume" | "md_fm_1" | "md_fm_2"
+                | "md_fm_3" | "md_fm_4" | "md_fm_5" | "md_fm_6" | "md_dac" | "md_psg_tone_0"
+                | "md_psg_tone_1" | "md_psg_tone_2" | "md_psg_noise" | "run_ahead" => {
+                    assert_eq!(
+                        option.enhancement,
+                        Some(EnhancementClass::InformedPresentation),
+                        "{}",
+                        option.key
+                    );
+                }
+                _ if option.category.as_deref() == Some("hacks") => {
+                    assert_eq!(option.enhancement, None, "{}", option.key);
+                }
+                _ => {
+                    assert!(
+                        option.allowed_in_integrity_mode(),
+                        "unexpected class {:?} for {}",
+                        option.enhancement,
+                        option.key
+                    );
+                }
+            }
+        }
+
+        for option in [
+            family_definition(),
+            sms_board_definition(),
+            sg_board_definition(),
+            sms_bios_definition(),
+        ]
+        .into_iter()
+        .chain(PbcLaunch::options())
+        {
+            assert_eq!(
+                option.enhancement,
+                Some(EnhancementClass::Configuration),
+                "{}",
+                option.key
+            );
+        }
+
+        for option in [
+            top_gfx::dither::option(top_gfx::dither::KEY),
+            top_session::sms_3d_option(),
+            top_session::sms_swap_eyes_option(),
+            top_session::sms_glasses_option(),
+            top_session::sms_anaglyph_colour_option(),
+        ] {
+            assert_eq!(
+                option.enhancement,
+                Some(EnhancementClass::FinalPresentation),
+                "{}",
+                option.key
+            );
+        }
+
+        for global in [true, false] {
+            let option = enhanced_psg_definition(global);
+            assert_eq!(
+                option.enhancement,
+                Some(EnhancementClass::MachineAltering),
+                "{}",
+                option.key
+            );
+        }
+
+        for option in super::super::ngcd::definitions(&super::super::ngcd::MenuProfile::EMPTY) {
+            if option.key == "top_ngcd_bios" {
+                // Non-stock BIOS choices (Universe/diagnostic) are refused under Hardcore.
+                assert_eq!(option.enhancement, None, "{}", option.key);
+            } else {
+                assert_eq!(
+                    option.enhancement,
+                    Some(EnhancementClass::Configuration),
+                    "{}",
+                    option.key
                 );
             }
         }
