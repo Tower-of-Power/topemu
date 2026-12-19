@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! ADR-0019. Keep board receipts and CPU continuations in separate instances.
 use super::{
-    Config, Cpu, EPOCH, Grid, Machine, Mcu, Ngp, Off, OffState, Source, System, Time, Z80,
+    Config, Cpu, EPOCH, Grid, Hle, HleState, Machine, Mcu, Ngp, Off, OffState, Source, System,
+    Time, Z80,
     board::{Board, FLASH_PATH, PATH},
     sound,
 };
@@ -40,6 +41,8 @@ pub struct Scalars {
     flash: Flash,
     #[id(9)]
     off: OffState,
+    #[id(10)]
+    pub(super) hle: HleState,
 }
 
 impl Machine {
@@ -54,6 +57,7 @@ impl Machine {
             mixer: self.audio.mixer,
             flash: self.flash,
             off: self.off.state(),
+            hle: self.hle.state,
         };
         self.save_scalars(&mut s);
         s
@@ -77,6 +81,7 @@ impl Stateful for Machine {
         self.audio.mixer.save_scalars(&mut s.mixer);
         s.flash = self.flash;
         self.off.save_scalars(&mut s.off);
+        self.hle.save_scalars(&mut s.hle);
     }
     fn load_scalars(&mut self, s: &Scalars) {
         self.board = s.board;
@@ -88,6 +93,7 @@ impl Stateful for Machine {
         self.audio.mixer.load_scalars(&s.mixer);
         self.flash = s.flash;
         self.off.load_scalars(&s.off);
+        self.hle.load_scalars(&s.hle);
         // A retained run replays from its recovery image. Pairs captured by the
         // withdrawn attempt must not be published twice.
         if let Some(capture) = &mut self.audio.output {
@@ -119,6 +125,7 @@ impl Stateful for Machine {
         describe_instance::<NgpMixer, W>(NgpMixer::PATH, w);
         describe_instance::<Flash, W>(FLASH_PATH, w);
         describe_instance::<Off, W>(OFF_PATH, w);
+        describe_instance::<Hle, W>(Hle::PATH, w);
     }
     fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &Scalars, mut f: F) {
         f(PATH, Self::CHUNK, scalar_hash(PATH, Self::CHUNK, &s.board));
@@ -162,10 +169,19 @@ impl Stateful for Machine {
             Off::CHUNK,
             scalar_hash(OFF_PATH, Off::CHUNK, &s.off),
         );
+        f(
+            Hle::PATH,
+            Hle::CHUNK,
+            scalar_hash(Hle::PATH, Hle::CHUNK, &s.hle),
+        );
     }
     fn validate(s: &Scalars, c: &Config) -> Result<(), StateError> {
         Rtc::validate(&s.rtc, &())?;
         Off::validate(&s.off, &())?;
+        Hle::validate(&s.hle, &())?;
+        if !c.hle && s.hle != HleState::NEW {
+            return Err(StateError::InvalidScalar);
+        }
         Cpu::validate(&s.cpu, &())?;
         let mut cpu = Cpu::default();
         cpu.load_scalars(&s.cpu);
@@ -324,6 +340,15 @@ impl FileMachine for Machine {
                 previous: None,
             },
             &mut s.off,
+        )?;
+        v.instance(
+            Hle::PATH,
+            &Schema {
+                tag: Hle::CHUNK,
+                version: Hle::VERSION,
+                previous: None,
+            },
+            &mut s.hle,
         )
     }
 }
@@ -343,7 +368,7 @@ impl Media {
     fn new(c: &Config) -> Self {
         Self {
             boot: c.boot.bytes(),
-            board: [c.model as u8, u8::from(c.synthetic)],
+            board: [c.model as u8, if c.hle { 2 } else { u8::from(c.synthetic) }],
             bios: sha1::Sha1::digest(&c.bios).into(),
             profile: c.profile.identity(),
             normalized: c.images,

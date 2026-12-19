@@ -401,6 +401,10 @@ impl<X: Exec> MainPort<'_, '_, X> {
         if off == 0x7e2 && !self.board.beat.is_some_and(|beat| beat.mode_write) {
             return;
         }
+        self.hle_video_write(off, v, at);
+    }
+    /// Privileged BIOS video write (bypasses the game-PC check on MODE `$87E2`).
+    pub(super) fn hle_video_write(&mut self, off: usize, v: u8, at: u64) {
         let kind = self.model.kind();
         match self
             .board
@@ -416,6 +420,29 @@ impl<X: Exec> MainPort<'_, '_, X> {
                 }
                 pins(&self.board.kge, self.mcu);
             }
+        }
+    }
+    /// Side-effect-free bus read for HLE BIOS routines (e.g. `VECT_FLASHWRITE`,
+    /// `VECT_COMCREATEBUFDATA`).
+    pub(super) fn hle_read_byte(&self, config: &Config, a: u32, at: u64) -> u8 {
+        self.board.read(
+            config,
+            self.memory,
+            self.mcu,
+            self.rtc,
+            self.flash,
+            a & 0xff_ffff,
+            at,
+        )
+    }
+    /// Bus write for HLE BIOS routines writing into guest memory (e.g.
+    /// `VECT_RTCGET`, `VECT_COMGETBUFDATA`).
+    pub(super) fn hle_write_byte(&mut self, a: u32, v: u8, at: u64) {
+        match a & 0xff_ffff {
+            0x4000..=0x6fff => assert!(self.memory.work.write(a as usize - 0x4000, &[v])),
+            0x7000..=0x7fff => assert!(self.memory.shared.write(a as usize - 0x7000, &[v])),
+            0x8000..=0xbfff => self.hle_video_write(a as usize - 0x8000, v, at),
+            _ => {}
         }
     }
     pub fn commit_abandoned(&mut self, at: u64) {
