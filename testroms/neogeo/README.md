@@ -171,6 +171,14 @@ MAME holds its last level where the contract returns to zero (U-2472). Only
 the manifest is committed. The AES board was not run: its BIOS set was not on
 the machine.
 
+## The link-window variant (`synthetic-link1-v1`)
+
+I-NG-LINK1 (#1063) adds `cart_link.s`, an authored 68000 self-test whose header
+carries NGH `0x0006` (`LinkProfile::Linkable`) and polls `$200000`/`$200001`
+plus plain banked P at `$200002`, writing the observed bytes to `MB_SCRATCH`
+(`$100020..$100029`) and verifying the no-partner stub (`single-source (FBNeo)`,
+U-2428). Build with `make -C testroms/neogeo link`.
+
 ## References
 
 1. [ngdevkit-toolchain][1], Damien Ciabrini, LGPL-3.0-or-later. Consulted for

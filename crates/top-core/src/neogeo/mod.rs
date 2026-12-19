@@ -24,6 +24,14 @@
 //! plan D8: DIPs, the sealed RTC seed and the initial backup image. The chip
 //! is a lazy model, so it schedules nothing and a save at any cut restores to
 //! the same future. The AES has none of it.
+//!
+//! # Cartridge multi-play link window (I-NG-LINK1, #1063)
+//!
+//! Linkable cartridges ([`LinkProfile::Linkable`]: Riding Hero, League Bowling
+//! and Thrash Rally, selected by program header NGH or catalogue row) expose
+//! [`CartLink`] at `$200000`/`$200001` on both AES and MVS (S-NG-MVS quirks
+//! 26 and 28). Its one-byte status register is part of slot chunk `NGCR` v2
+//! (behaviour epoch 3).
 
 mod audio;
 mod bus;
@@ -34,13 +42,14 @@ mod state;
 #[cfg(test)]
 mod tests;
 
-pub use top_cart::neogeo::{Cartridge, FixBank};
+pub use top_cart::neogeo::{Cartridge, FixBank, LinkProfile};
+pub use top_neogeo::cart_link::CartLink;
 pub use top_neogeo::mvs::{Cabinet, Fit};
 pub use top_neogeo::profile::{Board, Firmware, FirmwareError};
 pub use top_neogeo::rtc::{Calendar, RtcPolicy, Upd4990a};
 pub use top_neogeo::{
-    board, card, fetch, irq, latch, link, map, mvs, pcm, profile as board_profile, regs, rtc,
-    slots, watchdog,
+    board, card, cart_link, fetch, irq, latch, link, map, mvs, pcm, profile as board_profile, regs,
+    rtc, slots, watchdog,
 };
 
 pub use debugger::{NeoGeoCpu, NeoGeoDebugMemory, NeoGeoFixSource};
@@ -73,9 +82,10 @@ use top_z80::{Silicon, Z80, Z80Config, Z80Inputs};
 const MAIN: u8 = 0;
 const SOUND: u8 = 1;
 const HOST_CAPACITY: usize = 32;
-/// Behaviour epoch 2 of the cartridge family (ADR-0021 "State identity"): epoch
-/// 1 was the CORE1 board; epoch 2 adds the MVS cabinet devices (I-NG-MVS1).
-const BEHAVIOUR_EPOCH: u32 = 2;
+/// Behaviour epoch 3 of the cartridge family (ADR-0021 "State identity"): epoch
+/// 1 was the CORE1 board; epoch 2 added the MVS cabinet devices (I-NG-MVS1);
+/// epoch 3 adds the cartridge multi-play link window (I-NG-LINK1).
+const BEHAVIOUR_EPOCH: u32 = 3;
 /// NG tie revision 1 (ADR-0021 "What happens at one tick").
 const TIE_REVISION: u8 = 1;
 
@@ -235,6 +245,16 @@ impl NeoGeoConfig {
 
     fn p_len(&self) -> usize {
         self.cartridge.as_ref().map_or(0, |c| c.p.len())
+    }
+
+    fn link_profile(&self) -> LinkProfile {
+        self.cartridge
+            .as_ref()
+            .map_or(LinkProfile::None, |c| c.link)
+    }
+
+    fn cart_link_active(&self) -> bool {
+        self.link_profile().is_linkable()
     }
 
     fn main_cpu(&self) -> Config {
@@ -782,6 +802,11 @@ impl System<NeoGeo> {
         if let Some(c) = cartridge.as_ref().filter(|c| c.fix_bank != FixBank::None) {
             fingerprint.update([b'F', c.fix_bank as u8]);
         }
+        // The cartridge link profile changes whether `$200000`/`$200001` answers
+        // as the multi-play link window. Plain cartridges add nothing.
+        if let Some(c) = cartridge.as_ref().filter(|c| c.link != LinkProfile::None) {
+            fingerprint.update([b'L', c.link as u8]);
+        }
         let fingerprint = {
             let mut out = [0; 16];
             out.copy_from_slice(&fingerprint.finalize()[..16]);
@@ -871,6 +896,16 @@ impl System<NeoGeo> {
     #[must_use]
     pub fn neogeo_rtc(&self) -> Option<Upd4990a> {
         (self.neogeo_board() == Board::Mvs).then_some(self.machine.sys.controls.rtc)
+    }
+
+    /// The cartridge multi-play link window when the cartridge profile carries one.
+    #[must_use]
+    pub fn neogeo_cart_link(&self) -> Option<CartLink> {
+        self.machine
+            .sys
+            .config
+            .cart_link_active()
+            .then_some(self.machine.sys.controls.cart_link)
     }
 
     /// The current 64 KiB backup RAM (MVS only). The frontend persists it

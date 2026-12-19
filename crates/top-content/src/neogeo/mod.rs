@@ -32,7 +32,11 @@ pub use import::{
 };
 pub use inventory::Inventory;
 pub use neo_format::{NeoError, NeoFile};
-pub use recipe::{Catalogue, CatalogueError, NameError, Recipe, Resolved, Support, Via, name_key};
+pub use recipe::{
+    Catalogue, CatalogueError, LINK_DEVICE_TOKEN, LINKABLE_BOARD, LINKABLE_SETS, NameError, Recipe,
+    Resolved, Support, Via, name_key,
+};
+pub use top_cart::neogeo::LinkProfile;
 
 pub use load::{Cartridge, LoadError, MAX_IMAGE_BYTES, REQUIRED_REGIONS};
 pub use prepared::{

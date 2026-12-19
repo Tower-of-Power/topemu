@@ -11,6 +11,9 @@ RECIPE := synthetic-oracle1-v1
 # The ADPCM-B variant: same P, S, V-A and C, an M1 whose command 2 plays one
 # ADPCM-B block, and a V-B whose first block is a tone (I-NG-OPNB2, #879).
 RECIPE_B := synthetic-adpcmb-v1
+# The link-window variant: P ROM with NGH 0x0006 that polls $200000/$200001
+# (I-NG-LINK1, #1063).
+RECIPE_LINK := synthetic-link1-v1
 
 M68K := $(TOOLCHAIN)/bin/m68k-neogeo-elf-
 SDAS := $(TOOLCHAIN)/bin/z80-neogeo-ihx-sdasz80
@@ -19,8 +22,9 @@ PACK = $(CARGO) run -q -p top-content --example neogeo_pack --
 REGIONS := P S M1 VA VB C
 
 .DELETE_ON_ERROR:
-.PHONY: all check check-b toolchain
+.PHONY: all check check-b link toolchain
 all: $(OUT)/synthetic.tpi $(OUT)/synthetic-adpcmb.tpi
+link: $(OUT)/synthetic-link.tpi
 
 # The image and its manifest are the identity of the fixture. `check` fails
 # when a rebuild differs from the committed manifest.
@@ -81,3 +85,20 @@ $(REGIONS:%=$(OUT)/regions-b/%.bin) &: $(OUT)/p.raw $(OUT)/m1_b.raw mkregions.py
 $(OUT)/synthetic-adpcmb.tpi: $(REGIONS:%=$(OUT)/regions-b/%.bin)
 	$(PACK) pack "$@" $(RECIPE_B) 0 $(foreach r,$(REGIONS),$(r)="$(OUT)/regions-b/$(r).bin")
 	$(PACK) manifest "$@" > "$(OUT)/synthetic-adpcmb.manifest"
+
+# The link-window variant (I-NG-LINK1, #1063): polls $200000/$200001 with NGH 0x0006.
+$(OUT)/cart_link.o: cart_link.s mailbox.inc | toolchain $(OUT)
+	"$(M68K)as" -m68000 --register-prefix-optional -I . -o "$@" "$<"
+
+$(OUT)/cart_link.elf: $(OUT)/cart_link.o
+	"$(M68K)ld" -Ttext=0 -e start -o "$@" "$<"
+
+$(OUT)/p_link.raw: $(OUT)/cart_link.elf
+	"$(M68K)objcopy" -O binary -j .text "$<" "$@"
+
+$(REGIONS:%=$(OUT)/regions-link/%.bin) &: $(OUT)/p_link.raw $(OUT)/m1.raw mkregions.py
+	$(PYTHON) mkregions.py "$(OUT)/p_link.raw" "$(OUT)/m1.raw" "$(OUT)/regions-link"
+
+$(OUT)/synthetic-link.tpi: $(REGIONS:%=$(OUT)/regions-link/%.bin)
+	$(PACK) pack "$@" $(RECIPE_LINK) 0 $(foreach r,$(REGIONS),$(r)="$(OUT)/regions-link/$(r).bin")
+	$(PACK) manifest "$@" > "$(OUT)/synthetic-link.manifest"

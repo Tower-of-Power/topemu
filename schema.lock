@@ -183,3 +183,5 @@
 # Neo Geo MVS cabinet outputs (NGMV) and uPD4990A calendar chip (NGRT) (ADR-0021 MVS1)
 4e474d56 1 aa7a109c15beebe3
 4e475254 1 01e5fc1e3305bc5f
+
+# TODO(M-NG cleanup pass): append NGCR v2 (4e474352 2 <layout>) once compiled (ADR-0021 LINK1: SlotFile gained CartLink; v1 above is CORE1/MVS1)
