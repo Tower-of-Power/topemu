@@ -342,6 +342,7 @@ impl Stateful for NeoGeoMachine {
             || !c.pwin.valid(config.p_len())
             || !c.banks.valid()
             || !c.card.valid()
+            || (!config.has_card_slot() && c.card.inserted())
             || !c.cart_link.valid(config.link_profile())
             || c.ipl.level != c.regs.irq.level()
             || c.ipl.changed_at.domain != board.domain()
@@ -499,7 +500,7 @@ fn terminal_wait(tx: &Transaction) -> bool {
 /// cartridge regions by their SHA-256 (ADR-0021 `IDEN` v1). Owned, so a load
 /// can borrow the machine mutably while the identity is in use.
 struct FileConfig {
-    ids: [u8; 2],
+    ids: Vec<u8>,
     cabinet: Vec<u8>,
     link: [u8; 1],
     firmware: Vec<u8>,
@@ -529,8 +530,12 @@ impl FileConfig {
             })
             .collect()
         });
+        let mut ids = alloc::vec![config.board as u8, TIE_REVISION];
+        if let Some(variant) = config.variant {
+            ids.push(variant as u8);
+        }
         Self {
-            ids: [config.board as u8, TIE_REVISION],
+            ids,
             cabinet: if config.board == Board::Mvs {
                 config.cabinet.identity().to_vec()
             } else {

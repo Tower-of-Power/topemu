@@ -11,17 +11,19 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use top_content::firmware::neogeo::{CATALOG, Role, Row};
 use top_content::neogeo::qualify::{
-    DEFAULT_MAX_FIELDS, FirmwarePool, Gate, board_of, load_cartridge, parse_row, run_gate,
+    DEFAULT_MAX_FIELDS, FirmwarePool, Gate, board_of, load_cartridge, parse_row, run_gate_variant,
 };
 use top_content::neogeo::{inventory, recipe};
+use top_core::neogeo::BoardVariant;
 
-pub(super) const USAGE: &str = "top-run --neogeo-qualify --gate all|aes-empty|aes-cart-title|mvs-empty-crosshatch|mvs-service-menu|mvs-game-boot --bios-dir DIR [--bios-sha1 SHA1] [--row mvs|mvs-game|aes|aes-dev] [--cart PATH] [--bios-zip PATH] [--fields N] [--print]";
+pub(super) const USAGE: &str = "top-run --neogeo-qualify --gate all|aes-empty|aes-cart-title|mvs-empty-crosshatch|mvs-service-menu|mvs-game-boot --bios-dir DIR [--bios-sha1 SHA1] [--row mvs|mvs-game|aes|aes-dev] [--variant KEY] [--cart PATH] [--bios-zip PATH] [--fields N] [--print]";
 
 struct Options {
     gate: Option<Gate>,
     bios_dir: PathBuf,
     bios_sha1: Option<String>,
     row: Option<Row>,
+    variant: Option<BoardVariant>,
     cart: Option<PathBuf>,
     bios_zip: Option<PathBuf>,
     fields: u64,
@@ -35,6 +37,7 @@ impl Options {
         let mut bios_dir = None;
         let mut bios_sha1 = None;
         let mut row = None;
+        let mut variant = None;
         let mut cart = None;
         let mut bios_zip = None;
         let mut fields = DEFAULT_MAX_FIELDS;
@@ -71,6 +74,14 @@ impl Options {
                             .ok_or_else(|| format!("unknown --row {value:?}\n{USAGE}"))?,
                     );
                 }
+                Some("--variant") => {
+                    let value = args.next().ok_or(USAGE)?;
+                    let value = value.to_str().ok_or(USAGE)?;
+                    variant = Some(
+                        BoardVariant::from_key(value)
+                            .ok_or_else(|| format!("unknown --variant {value:?}\n{USAGE}"))?,
+                    );
+                }
                 Some("--cart") => {
                     cart = Some(PathBuf::from(args.next().ok_or(USAGE)?));
                 }
@@ -104,6 +115,7 @@ impl Options {
             bios_dir,
             bios_sha1,
             row,
+            variant,
             cart,
             bios_zip,
             fields,
@@ -190,7 +202,7 @@ pub(super) fn run_qualify(args: impl Iterator<Item = OsString>) -> Result<(), St
             } else {
                 None
             };
-            let report = run_gate(gate, row, &resolved, cart, opts.fields)?;
+            let report = run_gate_variant(gate, row, opts.variant, &resolved, cart, opts.fields)?;
             if opts.print {
                 println!("{}", report.to_tsv_line());
             } else {
@@ -243,6 +255,8 @@ mod tests {
                 "4F5ED7105B7128794654CE82B51723E16E389543",
                 "--row",
                 "mvs",
+                "--variant",
+                "mv-1fz",
                 "--fields",
                 "1200",
                 "--print",
@@ -258,6 +272,7 @@ mod tests {
             Some("4f5ed7105b7128794654ce82b51723e16e389543")
         );
         assert_eq!(opts.row, Some(Row::Mvs));
+        assert_eq!(opts.variant, Some(top_core::neogeo::BoardVariant::Mv1Fz));
         assert_eq!(opts.fields, 1200);
         assert!(opts.print);
 
