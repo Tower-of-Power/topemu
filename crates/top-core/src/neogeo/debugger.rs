@@ -7,7 +7,7 @@
 //! port answers nothing rather than a value that would differ from the bus
 //! read, and the Z80 bank-select ports never move a bank.
 use super::{
-    Fetch, FixBank, NeoGeo, NeoGeoMachine, TABLE,
+    Fetch, FixBank, Kof98OverlayState, NeoGeo, NeoGeoMachine, ProtectionKind, TABLE,
     memory::{self, SOUND_RAM, WORK},
 };
 use crate::{
@@ -61,6 +61,49 @@ pub enum NeoGeoFixSource {
     Cartridge,
     /// The board SFIX ROM.
     Board,
+}
+
+/// Live state of the fitted cartridge runtime protection device, for the
+/// debugger banks/protection panel model (T-NEO-DBG6, I-NG-PROT1).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NeoGeoProtectionView {
+    /// Plain cartridge (no runtime protection device).
+    None,
+    /// `PRO-CT0` / `ALPHA-8921` challenge-response serializer (S-NG-PROT R4).
+    ProCt0 {
+        shift_register: u32,
+        load: bool,
+        even: bool,
+        h: bool,
+    },
+    /// KOF98 `$000100..=$000103` header overlay (S-NG-PROT R3).
+    Kof98Overlay { state: Kof98OverlayState },
+    /// Metal Slug X serial protection state (S-NG-PROT R5).
+    MslugxSerial {
+        command: u16,
+        counter: u16,
+        workram_hack_enabled: bool,
+        workram_hack_fired: bool,
+    },
+}
+
+/// Side-effect-free snapshot of the cartridge bank latches and runtime
+/// protection state at the current cut, for the debugger banks/protection
+/// panel model (T-NEO-DBG6, I-NG-PROT1).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NeoGeoBanksProtectionView {
+    /// Whether a cartridge is fitted in slot 0.
+    pub cartridge_present: bool,
+    /// Active P bank latch (`0..=7`).
+    pub p_bank: u8,
+    /// P byte offset mapped to `$200000` (plain banked window).
+    pub p_bank_base: usize,
+    /// NEO-ZMC Z80 bank numbers for windows `$F000`, `$E000`, `$C000`, `$8000`.
+    pub z80_banks: [u8; 4],
+    /// The recipe's fix bank type.
+    pub fix_bank: FixBank,
+    /// Active runtime protection device and its live chip state.
+    pub protection: NeoGeoProtectionView,
 }
 
 impl System<NeoGeo> {
@@ -164,6 +207,44 @@ impl System<NeoGeo> {
     #[must_use]
     pub fn neogeo_lspc_controls(&self) -> super::LspcControls {
         self.machine.sys.memory.video.controls(self.cut().edge)
+    }
+
+    /// Side-effect-free snapshot of the cartridge bank latches and runtime
+    /// protection device state at this cut (banks/protection panel model).
+    #[must_use]
+    pub fn neogeo_debug_banks_protection(&self) -> NeoGeoBanksProtectionView {
+        let sys = &self.machine.sys;
+        let c = &sys.controls;
+        let protection = match sys.config.protection() {
+            ProtectionKind::None => NeoGeoProtectionView::None,
+            ProtectionKind::ProCt0 => NeoGeoProtectionView::ProCt0 {
+                shift_register: c.protection.pro_ct0.shift_register(),
+                load: c.protection.pro_ct0.load_pin(),
+                even: c.protection.pro_ct0.even_pin(),
+                h: c.protection.pro_ct0.h_pin(),
+            },
+            ProtectionKind::Kof98Overlay => NeoGeoProtectionView::Kof98Overlay {
+                state: c.protection.kof98.state(),
+            },
+            ProtectionKind::MslugxSerial => NeoGeoProtectionView::MslugxSerial {
+                command: c.protection.mslugx.command(),
+                counter: c.protection.mslugx.counter(),
+                workram_hack_enabled: sys.config.mslugx_workram_hack_enabled(),
+                workram_hack_fired: c.protection.mslugx.workram_hack_fired(),
+            },
+        };
+        NeoGeoBanksProtectionView {
+            cartridge_present: sys.config.cartridge.is_some(),
+            p_bank: c.pwin.bank(),
+            p_bank_base: c.pwin.banked_base(sys.config.p_len()),
+            z80_banks: c.banks.banks(),
+            fix_bank: sys
+                .config
+                .cartridge
+                .as_ref()
+                .map_or(FixBank::None, |cart| cart.fix_bank),
+            protection,
+        }
     }
 
     /// The bank the renderer gives the fix map cell at `column` and `row` in the

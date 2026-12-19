@@ -890,7 +890,11 @@ impl<'c> Importer<'c> {
             Support::ListedOnly => return Err(unsupported(Unsupported::ListedOnly)),
             Support::Refused => return Err(unsupported(Unsupported::Refused)),
         }
-        if let Some(name) = recipe.transforms.first() {
+        if let Some(name) = recipe
+            .transforms
+            .iter()
+            .find(|name| !is_supported_transform(name))
+        {
             return Err(unsupported(Unsupported::Transform(name.clone())));
         }
         if let Some(name) = recipe.devices.iter().find(|d| !self.devices.contains(d)) {
@@ -927,6 +931,7 @@ impl<'c> Importer<'c> {
         let slots = slots_for(self.catalogue, recipe, collection);
         let mut image =
             PreparedImage::new(&recipe.id, recipe.cart_ram).map_err(ImportError::Prepared)?;
+        let mut built: BTreeMap<Region, Vec<u8>> = BTreeMap::new();
         for plan in &recipe.regions {
             let Some(region) = plan.region.cart() else {
                 continue;
@@ -936,6 +941,16 @@ impl<'c> Importer<'c> {
             for step in &plan.steps {
                 self.apply_step(recipe, step, &slots, &mut bytes)?;
             }
+            built.insert(region, bytes);
+        }
+        for transform in &recipe.transforms {
+            apply_transform(recipe, transform, &mut built)?;
+        }
+        for plan in &recipe.regions {
+            let Some(region) = plan.region.cart() else {
+                continue;
+            };
+            let bytes = built.remove(&region).ok_or_else(|| bad("missing region"))?;
             if let Some(expected) = plan.norm_sha256 {
                 let actual: [u8; 32] = Sha256::digest(&bytes).into();
                 if actual != expected {
@@ -1195,6 +1210,38 @@ impl<'c> Importer<'c> {
             FileKind::Other => Err(ImportError::NotIdentified),
         }
     }
+}
+
+/// Whether the importer can run this static load-time transform token.
+fn is_supported_transform(token: &str) -> bool {
+    token == super::kof98::TRANSFORM_TOKEN
+}
+
+/// Apply one static load-time transform in recipe order before normalized-region
+/// verification (S-NG-PROT T1–T9).
+fn apply_transform(
+    recipe: &Recipe,
+    transform: &str,
+    regions: &mut BTreeMap<Region, Vec<u8>>,
+) -> Result<(), ImportError> {
+    if transform == super::kof98::TRANSFORM_TOKEN {
+        let p = regions
+            .get_mut(&Region::P)
+            .ok_or_else(|| ImportError::BadRecipe {
+                recipe: recipe.id.clone(),
+                reason: "kof98-p transform needs a P region",
+            })?;
+        super::kof98::descramble_p(p).map_err(|error| ImportError::SizeMismatch {
+            member: Region::P.name().to_owned(),
+            expected: u64::try_from(error.expected).unwrap_or(u64::MAX),
+            actual: u64::try_from(error.actual).unwrap_or(u64::MAX),
+        })?;
+        return Ok(());
+    }
+    Err(ImportError::RecipeUnsupported {
+        recipe: recipe.id.clone(),
+        reason: Unsupported::Transform(transform.to_owned()),
+    })
 }
 
 /// The last path component in ASCII lowercase, to compare names.

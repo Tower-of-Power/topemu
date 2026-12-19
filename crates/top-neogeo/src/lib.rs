@@ -13,7 +13,9 @@
 //! [`fetch`] and [`pcm`] (the LSPC and OPNB adapters of a cartridge) and
 //! [`profile`] (the AES and MVS profiles and their firmware). I-NG-MVS1 (#881)
 //! adds the cabinet devices to [`mvs`] (coin counters, lockouts, DIP classes,
-//! backup RAM indexing) and the uPD4990A chip model to [`rtc`]. The composition
+//! backup RAM indexing) and the uPD4990A chip model to [`rtc`]. I-NG-PROT1
+//! (#910) adds the small cartridge protection devices (`PRO-CT0`, KOF98 header
+//! overlay and Metal Slug X serial) to [`protection`]. The composition
 //! lives in `top_core::neogeo`, which re-exports this crate. The cartridge
 //! side of the connector is `top_cart::neogeo`.
 
@@ -33,6 +35,7 @@ pub mod map;
 pub mod mvs;
 pub mod pcm;
 pub mod profile;
+pub mod protection;
 pub mod regs;
 pub mod rtc;
 pub mod slots;

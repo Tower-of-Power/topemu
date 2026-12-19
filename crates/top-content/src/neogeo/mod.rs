@@ -19,6 +19,7 @@ pub mod catalogue;
 pub mod export;
 pub mod import;
 pub mod inventory;
+pub mod kof98;
 pub mod layout;
 pub mod load;
 pub mod neo_format;
@@ -31,6 +32,7 @@ pub use import::{
     MemberStore, MemoryStore, UNIDENTIFIED_RECIPE, Unsupported, ZipStore, file_kind,
 };
 pub use inventory::Inventory;
+pub use kof98::{Kof98TransformError, descramble_p as descramble_kof98_p};
 pub use neo_format::{NeoError, NeoFile};
 pub use recipe::{Catalogue, CatalogueError, NameError, Recipe, Resolved, Support, Via, name_key};
 

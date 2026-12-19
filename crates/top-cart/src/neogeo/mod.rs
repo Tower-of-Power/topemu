@@ -134,7 +134,7 @@ pub mod protection;
 pub mod z80_banking;
 
 use alloc::boxed::Box;
-use top_state::pod_struct;
+use top_state::{pod_enum, pod_struct};
 
 /// Bytes in one P window and in one bank step.
 pub const MIB: usize = 0x10_0000;
@@ -158,6 +158,50 @@ pub enum FixBank {
     PerTile = 2,
 }
 
+/// Which runtime protection device the cartridge carries (S-NG-PROT R1–R6).
+///
+/// The discriminants feed the configuration fingerprint, so they never change.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[repr(u8)]
+pub enum ProtectionKind {
+    /// Plain cartridge: only the standard P bank latch (`$2FFFF0..=$2FFFFF`).
+    #[default]
+    None = 0,
+    /// `PRO-CT0` / `ALPHA-8921` challenge-response serializer (`fatfury2`, `ssideki`, R4).
+    ProCt0 = 1,
+    /// KOF98 `$000100..=$000103` header overlay (`kof98`, R3).
+    Kof98Overlay = 2,
+    /// Metal Slug X serial protection (`mslugx`, R5).
+    MslugxSerial = 3,
+}
+
+pod_enum!(ProtectionKind: u8 {
+    None = 0,
+    ProCt0 = 1,
+    Kof98Overlay = 2,
+    MslugxSerial = 3,
+});
+
+/// Whether `HACK-0028` (Metal Slug X `$0FFF` work-RAM read shortcut) is enabled.
+///
+/// Matches `docs/hacks/REGISTRY.toml` (`default = true`). Disabling it lets a
+/// strict run reproduce the unmodelled failure (S-NG-PROT quirk 47, U-2436).
+/// Ignored unless [`Cartridge::protection`] is [`ProtectionKind::MslugxSerial`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum MslugxWorkRamHack {
+    /// Strict mode: `$0FFF` returns `0` without reading 68000 work RAM.
+    Disabled = 0,
+    /// Registry default: `$0FFF` reads 68000 work RAM at `$10F00A` (`HACK-0028`).
+    Enabled = 1,
+}
+
+impl Default for MslugxWorkRamHack {
+    fn default() -> Self {
+        Self::Enabled
+    }
+}
+
 /// The six normalized regions of one cartridge, in guest order (S-NG-CART
 /// layout part 1). The core never pads a region to a power of two. A region
 /// the recipe did not declare is empty. The regions are media: they stay
@@ -178,6 +222,10 @@ pub struct Cartridge {
     pub c: Box<[u8]>,
     /// The recipe's fix bank type, which the LSPC adapter receives.
     pub fix_bank: FixBank,
+    /// The recipe's runtime protection device, if any.
+    pub protection: ProtectionKind,
+    /// Policy for `HACK-0028` when [`Self::protection`] is [`ProtectionKind::MslugxSerial`].
+    pub mslugx_workram_hack: MslugxWorkRamHack,
 }
 
 impl Cartridge {
