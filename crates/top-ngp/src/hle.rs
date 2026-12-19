@@ -111,8 +111,9 @@ pub const CALL_STUB_BASE: u32 = 0x00ff_0100;
 pub const CALL_STUB_STRIDE: u32 = 4;
 
 /// Start of the 18-slot game interrupt-hook table in work RAM (`$6FB8–$6FFF`).
+/// Slot 14 (`$6FEC`) is reserved/unwired and retains `DEFAULT_RETI` (see U-1331).
 pub const RAM_HOOK_BASE: u32 = 0x0000_6fb8;
-/// Number of 4-byte entries in `$6FB8–$6FFF`.
+/// Number of 4-byte entries in `$6FB8–$6FFF` (17 wired hooks plus reserved `$6FEC`).
 pub const RAM_HOOK_SLOTS: usize = 18;
 /// Game RTC alarm hook (`INT0`, S-NGP-SYS §8).
 pub const RAM_HOOK_ALARM: u32 = 0x0000_6fc8;

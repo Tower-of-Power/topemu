@@ -436,7 +436,10 @@ impl<X: Exec> MainPort<'_, '_, X> {
         )
     }
     /// Bus write for HLE BIOS routines writing into guest memory (e.g.
-    /// `VECT_RTCGET`, `VECT_COMGETBUFDATA`).
+    /// `VECT_RTCGET`, `VECT_COMGETBUFDATA`). Writes outside work RAM
+    /// (`$4000–$6FFF`), shared RAM (`$7000–$7FFF`), and KxGE video
+    /// (`$8000–$BFFF`) — such as ROM or unmapped guest pointers — are
+    /// deliberately ignored.
     pub(super) fn hle_write_byte(&mut self, a: u32, v: u8, at: u64) {
         match a & 0xff_ffff {
             0x4000..=0x6fff => assert!(self.memory.work.write(a as usize - 0x4000, &[v])),
