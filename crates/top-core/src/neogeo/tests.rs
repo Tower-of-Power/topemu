@@ -3743,9 +3743,12 @@ fn multislot_guest_driven_switch_and_displays_and_per_cart_state() {
         assert_eq!(s.neogeo_slot_count(), variant.spec().slots);
         assert_eq!(variant.slot_sense_300081(), sense_81);
         assert_eq!(variant.slot_sense_320001(), sense_01);
-        // Empty slot reads open bus (all ones) for P and M1.
+        // Empty slot reads open bus (all ones) for P and M1; C, S and V are absent.
         assert_eq!(s.neogeo_debug_main_byte(0x00_0100), Some(map::OPEN_BUS));
         assert_eq!(s.machine.sys.z80_peek(0x8000), map::OPEN_BUS);
+        assert!(s.neogeo_debug_memory(NeoGeoDebugMemory::Sprites).is_empty());
+        assert!(s.neogeo_debug_memory(NeoGeoDebugMemory::CartridgeFix).is_empty());
+        assert!(s.neogeo_debug_pcm_regions().0.is_empty());
     }
 }
 

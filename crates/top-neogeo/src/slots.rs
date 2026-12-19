@@ -215,7 +215,9 @@ const _: () = {
     assert!(BOARD_SLOT_COUNTS[BOARD_SLOT_COUNTS.len() - 1] == MAX_SLOTS);
     // Every slot index fits the three lamp bits.
     assert!(MAX_SLOTS as u16 <= (EL_LAMP_MASK as u16 + 1));
-    assert!(STROBE_EL_MARQUEE & STROBE_LED_1 & STROBE_LED_2 == 0);
+    assert!(STROBE_EL_MARQUEE & STROBE_LED_1 == 0);
+    assert!(STROBE_EL_MARQUEE & STROBE_LED_2 == 0);
+    assert!(STROBE_LED_1 & STROBE_LED_2 == 0);
 };
 
 /// Active slot, display data and strobe latches, two 2-digit LED displays and

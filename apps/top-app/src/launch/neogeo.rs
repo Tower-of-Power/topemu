@@ -1106,10 +1106,15 @@ pub(super) fn stage_cabinet(
     cabinet: &SavedCabinet,
 ) -> Result<Staged, Refusal> {
     let key = format!("cabinet-{}", cabinet_hex(&cabinet.id));
-    let source = cabinet.slots.iter().find_map(Option::as_deref).map_or_else(
-        || Source::file(Path::new(&cabinet.name)),
-        |p| Source::file(Path::new(p)),
-    );
+    let source = cabinet
+        .slots
+        .iter()
+        .find_map(Option::as_deref)
+        .filter(|p| !p.is_empty())
+        .map_or_else(
+            || Source::file(Path::new(&format!("<empty-cabinet:{}>", cabinet.name))),
+            |p| Source::file(Path::new(p)),
+        );
     let refuse = |problem| Refusal {
         source: Box::new(source.clone()),
         key: Some(key.clone()),
@@ -1356,5 +1361,25 @@ mod tests {
             .or_default()
             .insert(NEOGEO_CROP_304_KEY.into(), "off".into());
         assert!(!crop_304_enabled(&config, Some("game")));
+    }
+
+    #[test]
+    fn saved_cabinets_round_trip_and_allocate_monotonic_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let store_path = dir.path().join("neogeo");
+        assert!(load_cabinets(&store_path).is_empty());
+        let id1 = next_cabinet_id(&store_path, &[]);
+        assert_eq!(u128::from_be_bytes(id1.0), 2);
+        let cab1 = SavedCabinet {
+            id: id1.0,
+            name: "4-slot demo".into(),
+            variant: "mv-4f".into(),
+            slots: vec![Some("/games/a.zip".into()), None, None, None],
+        };
+        save_cabinets(&store_path, std::slice::from_ref(&cab1)).unwrap();
+        let loaded = load_cabinets(&store_path);
+        assert_eq!(loaded, vec![cab1]);
+        let id2 = next_cabinet_id(&store_path, &loaded);
+        assert_eq!(u128::from_be_bytes(id2.0), 3);
     }
 }

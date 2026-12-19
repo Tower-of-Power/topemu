@@ -436,6 +436,7 @@ impl NeoGeoConfig {
     }
 
     /// Whether this board fits the two 2-digit LED credit displays (`slots.rs`).
+    /// Unvarianted MVS boots default to MV-1 behaviour (LEDs fitted).
     pub(super) const fn has_led_displays(&self) -> bool {
         match self.variant {
             Some(v) => v.spec().led_displays(),
@@ -444,6 +445,7 @@ impl NeoGeoConfig {
     }
 
     /// Whether this board fits the per-slot EL marquee lamps (`slots.rs`).
+    /// Unvarianted boots fit marquee lamps iff configured with more than one slot.
     pub(super) const fn has_el_marquee(&self) -> bool {
         match self.variant {
             Some(v) => v.spec().el_marquee(),
