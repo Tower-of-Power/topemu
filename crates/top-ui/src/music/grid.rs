@@ -76,6 +76,8 @@ impl Music {
                 ("Game Gear", System::Gg, RenderProfile::GgNtsc),
                 ("SG-1000", System::Sg1000, RenderProfile::SgNtsc),
                 ("Neo Geo CD", System::Ngcd, RenderProfile::NgcdV1),
+                ("Neo Geo (MVS)", System::NeoGeo, RenderProfile::NeoGeoMvs),
+                ("Neo Geo (AES)", System::NeoGeo, RenderProfile::NeoGeoAes),
                 ("Neo Geo Pocket", System::Ngp, RenderProfile::NgpV1),
                 ("Atari 2600 NTSC", System::A2600, RenderProfile::A2600Ntsc),
                 ("Atari 2600 PAL", System::A2600, RenderProfile::A2600Pal),
@@ -264,10 +266,13 @@ impl Music {
                     .chain([TreeRow::Instruments])
                     .chain(song.instruments.keys().copied().map(TreeRow::Instrument))
                     .chain(
-                        matches!(song.target, System::Md | System::Ngcd | System::Ngp)
-                            .then_some([TreeRow::Samples, TreeRow::ImportWav])
-                            .into_iter()
-                            .flatten(),
+                        matches!(
+                            song.target,
+                            System::Md | System::Ngcd | System::NeoGeo | System::Ngp
+                        )
+                        .then_some([TreeRow::Samples, TreeRow::ImportWav])
+                        .into_iter()
+                        .flatten(),
                     )
                     .chain(song.samples.keys().copied().map(TreeRow::Sample))
                     .collect();
@@ -948,6 +953,7 @@ fn tree_label(row: &TreeRow, song: &top_music::Song) -> String {
                 Instrument::Psg(_) => "PSG",
                 Instrument::Dac(_) => "DAC",
                 Instrument::AdpcmA(_) => "ADPCM-A",
+                Instrument::AdpcmB(_) => "ADPCM-B",
                 Instrument::Pcm(_) => "RF5C164",
                 Instrument::Pwm(_) => "PWM",
                 Instrument::Ym2413(_) => "YM2413",

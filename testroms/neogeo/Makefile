@@ -24,6 +24,8 @@ REGIONS := P S M1 VA VB C
 .DELETE_ON_ERROR:
 .PHONY: all check check-b link toolchain
 all: $(OUT)/synthetic.tpi $(OUT)/synthetic-adpcmb.tpi
+# Manual-only until the M-NG cleanup pass builds synthetic-link.tpi and commits
+# expected-link.manifest for `check`.
 link: $(OUT)/synthetic-link.tpi
 
 # The image and its manifest are the identity of the fixture. `check` fails

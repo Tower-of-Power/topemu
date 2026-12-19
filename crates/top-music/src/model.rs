@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub const CHANNELS: usize = 10;
-pub const SCHEMA: u32 = 6;
+pub const SCHEMA: u32 = 7;
 pub const ENGINE: u32 = 1;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -21,6 +21,9 @@ pub enum System {
     SmsFmRhythm,
     #[serde(rename = "ngcd")]
     Ngcd,
+    /// Neo Geo AES / MVS cartridge: YM2610 with FM, SSG, ADPCM-A and ADPCM-B.
+    #[serde(rename = "neogeo")]
+    NeoGeo,
     /// Atari 2600: the two TIA audio channels.
     #[serde(rename = "a2600")]
     A2600,
@@ -87,6 +90,11 @@ pub const NGCD_NAMES: &[&str] = &[
     "FM1", "FM2", "FM3", "FM4", "SSG1", "SSG2", "SSG3", "ADPCM-A1", "ADPCM-A2", "ADPCM-A3",
     "ADPCM-A4", "ADPCM-A5", "ADPCM-A6",
 ];
+/// The fourteen YM2610 channels on a Neo Geo AES / MVS cartridge.
+pub const NEOGEO_NAMES: &[&str] = &[
+    "FM1", "FM2", "FM3", "FM4", "SSG1", "SSG2", "SSG3", "ADPCM-A1", "ADPCM-A2", "ADPCM-A3",
+    "ADPCM-A4", "ADPCM-A5", "ADPCM-A6", "ADPCM-B",
+];
 /// The two TIA audio channels, named for their registers.
 pub const A2600_NAMES: &[&str] = &["AUD0", "AUD1"];
 /// T6W28 voices, then the two direct DACs. Tone numbers are the chip's, from 1.
@@ -118,6 +126,7 @@ impl System {
             Self::SmsFm => OPLL_NAMES,
             Self::SmsFmRhythm => RHYTHM_NAMES,
             Self::Ngcd => NGCD_NAMES,
+            Self::NeoGeo => NEOGEO_NAMES,
             Self::A2600 => A2600_NAMES,
             Self::Ngp => NGP_NAMES,
         }
@@ -130,10 +139,11 @@ impl System {
 
     #[must_use]
     pub const fn volume_max(self, channel: usize) -> u8 {
-        if matches!(self, Self::Ngcd) {
+        if matches!(self, Self::Ngcd | Self::NeoGeo) {
             match channel {
                 0..=3 => 127,
                 7..=12 => 31,
+                13 if matches!(self, Self::NeoGeo) => 255,
                 _ => 15,
             }
         } else if matches!(self, Self::Md) && channel < 6 {
@@ -151,12 +161,12 @@ impl System {
         match instrument {
             Instrument::Fm(_) => {
                 (matches!(self, Self::Md) && channel < 6)
-                    || (matches!(self, Self::Ngcd) && channel < 4)
+                    || (matches!(self, Self::Ngcd | Self::NeoGeo) && channel < 4)
             }
             Instrument::Psg(_) => {
                 if matches!(self, Self::Md) {
                     channel >= 6
-                } else if matches!(self, Self::Ngcd) {
+                } else if matches!(self, Self::Ngcd | Self::NeoGeo) {
                     matches!(channel, 4..7)
                 } else if matches!(self, Self::Ngp) {
                     channel < 4
@@ -165,7 +175,10 @@ impl System {
                 }
             }
             Instrument::Tia(_) => matches!(self, Self::A2600),
-            Instrument::AdpcmA(_) => matches!(self, Self::Ngcd) && matches!(channel, 7..13),
+            Instrument::AdpcmA(_) => {
+                matches!(self, Self::Ngcd | Self::NeoGeo) && matches!(channel, 7..13)
+            }
+            Instrument::AdpcmB(_) => matches!(self, Self::NeoGeo) && channel == 13,
             Instrument::Dac(_) => {
                 (matches!(self, Self::Md) && channel == 5)
                     || (matches!(self, Self::Ngp) && matches!(channel, 4..=5))
@@ -199,6 +212,10 @@ pub enum RenderProfile {
     SmsFmNtsc,
     #[serde(rename = "ngcd-v1")]
     NgcdV1,
+    #[serde(rename = "neogeo-mvs-v1")]
+    NeoGeoMvs,
+    #[serde(rename = "neogeo-aes-v1")]
+    NeoGeoAes,
     #[serde(rename = "a2600-ntsc-v1")]
     A2600Ntsc,
     #[serde(rename = "a2600-pal-v1")]
@@ -223,6 +240,8 @@ impl RenderProfile {
             Self::SgNtsc => "sg1000-ntsc-v1",
             Self::SmsFmNtsc => "sms-fm-ntsc-v1",
             Self::NgcdV1 => "ngcd-v1",
+            Self::NeoGeoMvs => "neogeo-mvs-v1",
+            Self::NeoGeoAes => "neogeo-aes-v1",
             Self::A2600Ntsc => "a2600-ntsc-v1",
             Self::A2600Pal => "a2600-pal-v1",
             Self::NgpV1 => "ngp-v1",
@@ -234,6 +253,20 @@ impl RenderProfile {
         matches!(self, Self::A2600Ntsc | Self::A2600Pal)
     }
 
+    #[must_use]
+    pub const fn is_neogeo(self) -> bool {
+        matches!(self, Self::NeoGeoMvs | Self::NeoGeoAes)
+    }
+
+    #[must_use]
+    pub const fn neogeo_board(self) -> Option<top_sound_rig::neogeo::Board> {
+        match self {
+            Self::NeoGeoMvs => Some(top_sound_rig::neogeo::Board::Mvs),
+            Self::NeoGeoAes => Some(top_sound_rig::neogeo::Board::Aes),
+            _ => None,
+        }
+    }
+
     /// The single Neo Geo Pocket profile.
     #[must_use]
     pub const fn is_ngp(self) -> bool {
@@ -241,7 +274,7 @@ impl RenderProfile {
     }
 
     const fn is_sega_clock(self) -> bool {
-        !matches!(self, Self::NgcdV1 | Self::NgpV1) && !self.is_a2600()
+        !matches!(self, Self::NgcdV1 | Self::NgpV1) && !self.is_neogeo() && !self.is_a2600()
     }
 
     /// Master clocks per field for MD and 8-bit Sega boards. Use
@@ -270,6 +303,7 @@ impl RenderProfile {
                 | (Self::SgNtsc, System::Sg1000)
                 | (Self::SmsFmNtsc, System::SmsFm | System::SmsFmRhythm)
                 | (Self::NgcdV1, System::Ngcd)
+                | (Self::NeoGeoMvs | Self::NeoGeoAes, System::NeoGeo)
                 | (Self::A2600Ntsc | Self::A2600Pal, System::A2600)
                 | (Self::NgpV1, System::Ngp)
         )
@@ -282,6 +316,8 @@ impl RenderProfile {
             Self::Ntsc
             | Self::Pal
             | Self::NgcdV1
+            | Self::NeoGeoMvs
+            | Self::NeoGeoAes
             | Self::A2600Ntsc
             | Self::A2600Pal
             | Self::NgpV1 => None,
@@ -297,6 +333,8 @@ impl RenderProfile {
     pub const fn field_ticks(self) -> u64 {
         match self {
             Self::NgcdV1 => top_sound_rig::ngcd::FIELD_TICKS,
+            Self::NeoGeoMvs => top_sound_rig::neogeo::Board::Mvs.field_ticks(),
+            Self::NeoGeoAes => top_sound_rig::neogeo::Board::Aes.field_ticks(),
             Self::A2600Ntsc => A2600_NTSC_LINES * top_sound_rig::a2600::LINE_TICKS,
             Self::A2600Pal => A2600_PAL_LINES * top_sound_rig::a2600::LINE_TICKS,
             Self::NgpV1 => top_sound_rig::ngp::FIELD_TICKS,
@@ -308,6 +346,8 @@ impl RenderProfile {
     pub const fn tick_hz(self) -> u64 {
         match self {
             Self::NgcdV1 => top_sound_rig::ngcd::TICKS_PER_SECOND,
+            Self::NeoGeoMvs => top_sound_rig::neogeo::Board::Mvs.ticks_per_second(),
+            Self::NeoGeoAes => top_sound_rig::neogeo::Board::Aes.ticks_per_second(),
             Self::A2600Ntsc | Self::A2600Pal => {
                 top_sound_rig::a2600::ticks_per_second(matches!(self, Self::A2600Pal))
             }
@@ -498,6 +538,8 @@ pub enum Instrument {
     Pwm(DacInstrument),
     #[serde(rename = "adpcm-a")]
     AdpcmA(DacInstrument),
+    #[serde(rename = "adpcm-b")]
+    AdpcmB(DacInstrument),
     Ym2413(Ym2413Instrument),
     Rhythm(RhythmInstrument),
     Tia(TiaInstrument),
@@ -584,9 +626,11 @@ impl Instrument {
     #[must_use]
     pub const fn sample_patch(&self) -> Option<DacInstrument> {
         match self {
-            Self::Dac(patch) | Self::Pcm(patch) | Self::Pwm(patch) | Self::AdpcmA(patch) => {
-                Some(*patch)
-            }
+            Self::Dac(patch)
+            | Self::Pcm(patch)
+            | Self::Pwm(patch)
+            | Self::AdpcmA(patch)
+            | Self::AdpcmB(patch) => Some(*patch),
             _ => None,
         }
     }

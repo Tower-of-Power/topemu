@@ -177,7 +177,9 @@ I-NG-LINK1 (#1063) adds `cart_link.s`, an authored 68000 self-test whose header
 carries NGH `0x0006` (`LinkProfile::Linkable`) and polls `$200000`/`$200001`
 plus plain banked P at `$200002`, writing the observed bytes to `MB_SCRATCH`
 (`$100020..$100029`) and verifying the no-partner stub (`single-source (FBNeo)`,
-U-2428). Build with `make -C testroms/neogeo link`.
+U-2428). Build with `make -C testroms/neogeo link`. It stays outside `make check`
+with no committed `expected-link.manifest` until the M-NG cleanup pass assembles
+and pins it.
 
 ## References
 

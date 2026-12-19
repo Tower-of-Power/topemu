@@ -633,7 +633,9 @@ pub(super) fn private_main(
     let word = req.size == Size::Word;
     let region = map::decode(addr);
     // A linkable cartridge's `$200000`/`$200001` window mutates device state on
-    // reads and routes writes through the device, so it stays on the scheduler.
+    // reads and routes writes through the device (and LINK2 #1065 will mutate
+    // state on command writes too), so both reads and writes stay on the
+    // scheduler by returning before the write/ROM fast paths below.
     if config.cart_link_active() && CartLink::claims(addr) {
         return None;
     }

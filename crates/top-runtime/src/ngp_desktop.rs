@@ -69,8 +69,9 @@ pub enum ConsoleOff {
 /// What a Pocket start needs besides the store.
 pub struct NgpLaunch {
     pub model: Model,
-    /// The validated 64 KiB firmware image.
-    pub bios: Box<[u8]>,
+    /// The validated 64 KiB firmware image, or `None` to boot with the
+    /// optional HLE BIOS enhancement.
+    pub bios: Option<Box<[u8]>>,
     pub cartridge: Option<Cartridge>,
     pub rtc: NgpRtcChoice,
     /// Boot a virgin console profile and keep the cartridge's save.

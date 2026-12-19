@@ -511,13 +511,14 @@ fn identity_rows_and_the_epoch_4_file() {
         ),
         (*b"NPMX", *b"NPAM", 1)
     );
-    assert_eq!((Machine::CHUNK, Machine::VERSION, EPOCH), (*b"NGP ", 5, 7));
+    assert_eq!((Machine::CHUNK, Machine::VERSION, EPOCH), (*b"NGP ", 5, 8));
 
     // Older files keep their bytes but have no reader. Each is refused whole.
-    let olds: [&[u8]; 3] = [
+    let olds: [&[u8]; 4] = [
         include_bytes!("../../../tests/fixtures/ngp-hello-epoch-4.topstate"),
         include_bytes!("../../../tests/fixtures/ngp-hello-epoch-5.topstate"),
         include_bytes!("../../../tests/fixtures/ngp-hello-epoch-6.topstate"),
+        include_bytes!("../../../tests/fixtures/ngp-hello-epoch-7.topstate"),
     ];
     for old in olds {
         let mut s = hello(Model::Ngpc);
