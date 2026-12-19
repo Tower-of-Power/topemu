@@ -13,9 +13,10 @@
 //! [`fetch`] and [`pcm`] (the LSPC and OPNB adapters of a cartridge) and
 //! [`profile`] (the AES and MVS profiles and their firmware). I-NG-MVS1 (#881)
 //! adds the cabinet devices to [`mvs`] (coin counters, lockouts, DIP classes,
-//! backup RAM indexing) and the uPD4990A chip model to [`rtc`]. The composition
-//! lives in `top_core::neogeo`, which re-exports this crate. The cartridge
-//! side of the connector is `top_cart::neogeo`.
+//! backup RAM indexing) and the uPD4990A chip model to [`rtc`]. I-NG-CARD1
+//! (#883) adds the 2 KiB JEIDA memory-card slot model to [`card`]. The
+//! composition lives in `top_core::neogeo`, which re-exports this crate. The
+//! cartridge side of the connector is `top_cart::neogeo`.
 
 #![no_std]
 #![forbid(unsafe_code)]
