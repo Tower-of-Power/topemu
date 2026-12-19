@@ -3645,6 +3645,321 @@ fn ym2610_ngcd_panel_shows_mute_solo_and_vgm_recording() {
     state.dump("ym2610-ngcd");
 }
 
+#[allow(clippy::too_many_lines)] // One synthetic fixture covering all system panel sections.
+fn neogeo_system_sample(is_mvs: bool) -> top_host_api::NeoSystemDebug {
+    use top_host_api::{
+        NeoBackupDebug, NeoBackupSlotDebug, NeoBanksDebug, NeoCabinetDebug, NeoCardDebug,
+        NeoCardNghGroup, NeoCardSaveEntry, NeoDebugDipsDebug, NeoDipClass, NeoDipSwitch,
+        NeoDipsDebug, NeoLatchIrqDebug, NeoProtectionDebug, NeoProtectionField,
+        NeoProtectionFieldKind, NeoRtcDebug, NeoRtcPolicy, NeoSystemDebug, Time,
+    };
+    let switches = [
+        NeoDipSwitch {
+            bit: 0,
+            switch_num: 1,
+            name: "Setting mode",
+            class: NeoDipClass::Boot,
+            on: false,
+            boot_on: false,
+        },
+        NeoDipSwitch {
+            bit: 1,
+            switch_num: 2,
+            name: "Cabinet / coin chutes",
+            class: NeoDipClass::Boot,
+            on: false,
+            boot_on: false,
+        },
+        NeoDipSwitch {
+            bit: 2,
+            switch_num: 3,
+            name: "Mahjong panel",
+            class: NeoDipClass::Boot,
+            on: false,
+            boot_on: false,
+        },
+        NeoDipSwitch {
+            bit: 3,
+            switch_num: 4,
+            name: "Link ID bit 0",
+            class: NeoDipClass::Boot,
+            on: false,
+            boot_on: false,
+        },
+        NeoDipSwitch {
+            bit: 4,
+            switch_num: 5,
+            name: "Link ID bit 1",
+            class: NeoDipClass::Boot,
+            on: false,
+            boot_on: false,
+        },
+        NeoDipSwitch {
+            bit: 5,
+            switch_num: 6,
+            name: "Link enable",
+            class: NeoDipClass::Boot,
+            on: false,
+            boot_on: false,
+        },
+        NeoDipSwitch {
+            bit: 6,
+            switch_num: 7,
+            name: "Free play",
+            class: NeoDipClass::Live,
+            on: true,
+            boot_on: false,
+        },
+        NeoDipSwitch {
+            bit: 7,
+            switch_num: 8,
+            name: "Freeze",
+            class: NeoDipClass::Live,
+            on: false,
+            boot_on: false,
+        },
+    ];
+    let slots = (0u8..8)
+        .map(|slot| NeoBackupSlotDebug {
+            slot,
+            ngh: if slot == 0 { 0x0250 } else { 0x0000 },
+            block: u16::from(slot == 0),
+            start_date: if slot == 0 {
+                [0x26, 0x12, 0x18, 0x05]
+            } else {
+                [0; 4]
+            },
+            soft_dips: if slot == 0 {
+                [
+                    0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00,
+                    0x00, 0x00, 0x00,
+                ]
+            } else {
+                [0; 16]
+            },
+            game_name: if slot == 0 {
+                String::from("SYNTHETIC GAME")
+            } else {
+                String::new()
+            },
+        })
+        .collect();
+    NeoSystemDebug {
+        cut: if is_mvs {
+            Time::ng_mvs(25_952_256)
+        } else {
+            Time::ng_aes(6_488_064_000)
+        },
+        board_name: if is_mvs { "Neo Geo MVS" } else { "Neo Geo AES" },
+        is_mvs,
+        tick_hz: if is_mvs {
+            1_536_000_000
+        } else {
+            386_685_264_000
+        },
+        latch_irq: NeoLatchIrqDebug {
+            latch_bits: if is_mvs { 0xfa } else { 0xba },
+            shadow: false,
+            cartridge_vectors: true,
+            cartridge_source: true,
+            sram_writable: is_mvs,
+            palette_bank: false,
+            irq_flops: 0x04,
+            irq_level: 1,
+            watchdog_due: 207_617_920,
+        },
+        dips: is_mvs.then_some(NeoDipsDebug {
+            raw: 0xbf,
+            boot_raw: 0xff,
+            switches,
+        }),
+        cabinet: is_mvs.then_some(NeoCabinetDebug {
+            fit_lockouts: true,
+            fit_extra_coins: true,
+            coil: [false, false],
+            counts: [12, 3],
+            lockout: [false, false],
+            coins: 0,
+            service: false,
+            test: false,
+        }),
+        backup: is_mvs.then_some(NeoBackupDebug {
+            signature_present: true,
+            signature: *b"BACKUP RAM OK\0\0\0",
+            credits_bcd: [0x02, 0x01],
+            cabinet_settings: [0; 13],
+            date_bytes: [0x26, 0x12, 0x19, 0x06],
+            selected_slot: 0,
+            marquee_state: 1,
+            slots,
+            bookkeeping_nonzero: true,
+            bookkeeping_prefix: [
+                0x10, 0x20, 0x30, 0x40, 0x00, 0x00, 0x00, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            ],
+        }),
+        rtc: is_mvs.then_some(NeoRtcDebug {
+            policy: NeoRtcPolicy::Retained,
+            year: 26,
+            month: 12,
+            day: 19,
+            weekday: 6,
+            hour: 1,
+            minute: 23,
+            second: 45,
+            command: 0x3,
+            shift_register: 0x0026_1219_2345,
+            mode: "Time read",
+            pulse_kind: "Wave",
+            interval: 0,
+            held: false,
+            test_mode: false,
+            pins: 0,
+            tp_high: true,
+            data_out_high: false,
+            synced: 25_952_256,
+        }),
+        card: NeoCardDebug {
+            inserted: true,
+            write_protected: !is_mvs,
+            bank: 0,
+            lock1_q2: false,
+            lock2_q3: true,
+            writable: is_mvs,
+            normal_space_q4: true,
+            size_word: 0x1000,
+            fat_checksums: [0xaa, 0x55],
+            user_name_flag: 1,
+            user_name: String::from("PLAYER 1"),
+            magic: [0; 16],
+            region: 2,
+            saves_by_ngh: vec![
+                NeoCardNghGroup {
+                    ngh: 0x0055,
+                    saves: vec![NeoCardSaveEntry {
+                        save_number: 0,
+                        ngh: 0x0055,
+                        first_block: 0x04,
+                    }],
+                },
+                NeoCardNghGroup {
+                    ngh: 0x0242,
+                    saves: vec![
+                        NeoCardSaveEntry {
+                            save_number: 1,
+                            ngh: 0x0242,
+                            first_block: 0x06,
+                        },
+                        NeoCardSaveEntry {
+                            save_number: 2,
+                            ngh: 0x0242,
+                            first_block: 0x09,
+                        },
+                    ],
+                },
+            ],
+            free_entries: 13,
+        },
+        banks: NeoBanksDebug {
+            cartridge_present: true,
+            active_slot: 0,
+            slot_count: 1,
+            p_bank: 2,
+            p_bank_base: 0x30_0000,
+            z80_banks: [30, 14, 6, 2],
+            fix_source_cartridge: true,
+            fix_bank: "Per line",
+            link_status: is_mvs.then_some(0x08),
+        },
+        protection: if is_mvs {
+            NeoProtectionDebug {
+                chip: String::from("Metal Slug X serial"),
+                summary: Some(String::from("HACK-0028 enabled")),
+                fields: vec![
+                    NeoProtectionField {
+                        label: String::from("Command"),
+                        value: String::from("$0FFF"),
+                        kind: NeoProtectionFieldKind::Hex,
+                    },
+                    NeoProtectionField {
+                        label: String::from("Counter"),
+                        value: String::from("42"),
+                        kind: NeoProtectionFieldKind::Decimal,
+                    },
+                    NeoProtectionField {
+                        label: String::from("HACK-0028 enabled"),
+                        value: String::from("High / Yes"),
+                        kind: NeoProtectionFieldKind::Bool,
+                    },
+                ],
+            }
+        } else {
+            NeoProtectionDebug {
+                chip: String::from("KOF98 overlay"),
+                summary: Some(String::from("Header (NEO-)")),
+                fields: vec![NeoProtectionField {
+                    label: String::from("Overlay mode"),
+                    value: String::from("Header (NEO-)"),
+                    kind: NeoProtectionFieldKind::Text,
+                }],
+            }
+        },
+        debug_dips: NeoDebugDipsDebug {
+            pointer: is_mvs.then_some(0x0010_fd80),
+            values: is_mvs.then_some([0x12, 0x34]),
+            session_gated: true,
+        },
+    }
+}
+
+fn neogeo_system_page(is_mvs: bool) -> State {
+    let view = neogeo_system_sample(is_mvs);
+    let mut panel = top_ui::debugger::NeoSystemPanel::new();
+    let mut gallery = gallery();
+    gallery.page([], |ui| {
+        let _ = panel.show(ui, &view);
+    });
+    gallery.see().page([], |ui| {
+        let _ = panel.show(ui, &view);
+    })
+}
+
+#[test]
+fn neogeo_system_mvs_panel_shows_dips_backup_rtc_card_protection_and_debug_dips() {
+    // GOLDEN: not stored in the repo. The orchestrator captures
+    // `design-neogeo-system-mvs.png` with TOP_UI_DUMP=<dir>.
+    let state = neogeo_system_page(true);
+    state.node(Role::Label, "Neo Geo system");
+    state.node(Role::Label, "Hard DIP switches");
+    state.node(Role::CheckBox, "SW7 ON");
+    state.node(Role::CheckBox, "SW8 OFF");
+    state.node(Role::Label, "Debug DIPs ($00010E)");
+    state.node(Role::Button, "Write debug DIPs");
+    state.node(Role::Label, "Cabinet & backup RAM");
+    state.node(Role::Label, "RTC (uPD4990A)");
+    state.node(Role::Label, "Memory card (2 KiB JEIDA)");
+    state.node(Role::Label, "Banks, active slot & protection");
+    state.dump("neogeo-system-mvs");
+}
+
+#[test]
+fn neogeo_system_aes_panel_shows_card_banks_and_generic_protection() {
+    // GOLDEN: not stored in the repo. The orchestrator captures
+    // `design-neogeo-system-aes.png` with TOP_UI_DUMP=<dir>.
+    let state = neogeo_system_page(false);
+    state.node(Role::Label, "Neo Geo system");
+    state.node(Role::Label, "AES has no hard DIP switches.");
+    state.node(Role::Label, "AES has no cabinet outputs or backup RAM.");
+    state.node(Role::Label, "AES has no uPD4990A calendar chip.");
+    state.node(
+        Role::Label,
+        "No valid work-RAM pointer at cartridge header $00010E.",
+    );
+    state.node(Role::Label, "Memory card (2 KiB JEIDA)");
+    state.node(Role::Label, "Banks, active slot & protection");
+    state.dump("neogeo-system-aes");
+}
+
 /// The optional HLE BIOS row states its known limits (setup screens, shutdown
 /// and resume, BIOS-dependent internals) and locks when integrity mode is on.
 #[test]
@@ -3775,4 +4090,373 @@ fn pocket_music_gallery() {
         "DAC L row 0x02 note C-4, instrument 01, volume .., effects ....",
     );
     populated.dump("pocket-music-fixture");
+}
+
+fn k2ge_put_word(buf: &mut [u8], at: usize, value: u16) {
+    buf[at..at + 2].copy_from_slice(&value.to_le_bytes());
+}
+
+fn k2ge_fill_palettes(a: &mut [u8]) {
+    // Native RGB444 palettes (16 palettes × 4 words per layer).
+    const LAYER_SWATCHES: [[u16; 4]; 3] = [
+        [0x000, 0x04f, 0x0af, 0xfff], // Sprites (warm orange/gold/white)
+        [0x000, 0x482, 0x8c4, 0xdf9], // Plane 1 (greens/teal)
+        [0x000, 0x934, 0xd68, 0xfbc], // Plane 2 (blues/cyan)
+    ];
+    // Compatibility RGB444 banks ($8380, $83A0, $83C0): warm bank 0, cool bank 1.
+    const WARM: [u16; 8] = [0xefd, 0xcda, 0xa97, 0x875, 0x654, 0x433, 0x222, 0x101];
+    const COOL: [u16; 8] = [0xffe, 0xeda, 0xcb7, 0x995, 0x764, 0x543, 0x322, 0x111];
+    // Background ($83E0) and Window ($83F0) palettes.
+    const BG_WORDS: [u16; 8] = [0x112, 0x235, 0x343, 0x523, 0x245, 0x435, 0x542, 0x000];
+    const WIN_WORDS: [u16; 8] = [0x000, 0x222, 0x314, 0x134, 0x421, 0x241, 0x444, 0x888];
+
+    // Shade LUTs for all three layers (LUT 0 and LUT 1).
+    for layer in 0..3 {
+        let base = 0x100 + 8 * layer;
+        a[base + 1] = 2;
+        a[base + 2] = 5;
+        a[base + 3] = 7;
+        a[base + 5] = 1;
+        a[base + 6] = 4;
+        a[base + 7] = 6;
+    }
+
+    for (layer, base_words) in LAYER_SWATCHES.into_iter().enumerate() {
+        for pal in 0..16_usize {
+            let tint = u16::try_from(pal & 7).unwrap_or(0);
+            for (code, word) in base_words.into_iter().enumerate() {
+                let shifted = if code == 0 {
+                    word
+                } else {
+                    let r = ((word & 15) + tint) & 15;
+                    let g = (((word >> 4) & 15) + (tint >> 1)) & 15;
+                    let b = (((word >> 8) & 15) + (7 - tint)) & 15;
+                    r | (g << 4) | (b << 8)
+                };
+                k2ge_put_word(a, 0x200 + 0x80 * layer + 2 * (4 * pal + code), shifted);
+            }
+        }
+    }
+
+    for layer in 0..3 {
+        let base = 0x200 + 0x180 + 0x20 * layer;
+        for shade in 0..8 {
+            k2ge_put_word(a, base + 2 * shade, WARM[shade]);
+            k2ge_put_word(a, base + 2 * (8 + shade), COOL[shade]);
+        }
+    }
+
+    for index in 0..8 {
+        k2ge_put_word(a, 0x200 + 0x1e0 + 2 * index, BG_WORDS[index]);
+        k2ge_put_word(a, 0x200 + 0x1f0 + 2 * index, WIN_WORDS[index]);
+    }
+}
+
+fn k2ge_fill_patterns_and_maps(a: &mut [u8]) {
+    let put_tile = |buf: &mut [u8], index: usize, rows: [u16; 8]| {
+        for (y, word) in rows.into_iter().enumerate() {
+            k2ge_put_word(buf, 0x2000 + index * 16 + y * 2, word);
+        }
+    };
+    // Synthetic 8×8 2bpp patterns (each row word has leftmost pixel in bits 15:14).
+    put_tile(
+        a,
+        1,
+        [
+            0x5555, 0x6006, 0x5805, 0x53c5, 0x53c5, 0x5085, 0x6006, 0x5555,
+        ],
+    );
+    put_tile(
+        a,
+        2,
+        [
+            0x9999, 0x6666, 0x9999, 0x6666, 0x9999, 0x6666, 0x9999, 0x6666,
+        ],
+    );
+    put_tile(
+        a,
+        3,
+        [
+            0x5555, 0xaaaa, 0xffff, 0x0000, 0x5555, 0xaaaa, 0xffff, 0x0000,
+        ],
+    );
+    put_tile(
+        a,
+        4,
+        [
+            0x03c0, 0x0ff0, 0x3ff3, 0x3cf3, 0x3cf3, 0x3ff3, 0x0ff0, 0x03c0,
+        ],
+    );
+    put_tile(
+        a,
+        5,
+        [
+            0xffff, 0xc003, 0xc3c3, 0xcff3, 0xcff3, 0xc3c3, 0xc003, 0xffff,
+        ],
+    );
+    for extra in 6..32_usize {
+        let pattern = u16::try_from((extra * 0x1357) & 0xffff).unwrap_or(0);
+        put_tile(
+            a,
+            extra,
+            [
+                pattern,
+                pattern.rotate_left(2),
+                pattern.rotate_left(4),
+                pattern.rotate_left(6),
+                pattern.rotate_right(6),
+                pattern.rotate_right(4),
+                pattern.rotate_right(2),
+                pattern,
+            ],
+        );
+    }
+
+    // Plane 1 map ($9000): deterministic 4-tile cycle across all 32×32 cells.
+    for row in 0..32_usize {
+        for col in 0..32_usize {
+            let cell = row * 32 + col;
+            let tile = u16::try_from((row + col) % 4 + 1).unwrap_or(1);
+            let pal = u16::try_from((row + col) % 4 + 1).unwrap_or(1);
+            let shade = if (row / 4 + col / 4) % 2 == 1 {
+                0x2000
+            } else {
+                0
+            };
+            k2ge_put_word(a, 0x1000 + 2 * cell, tile | (pal << 9) | shade);
+        }
+    }
+
+    // Plane 2 map ($9800): 2-tile checkerboard using tiles 3 and 5.
+    for row in 0..32_usize {
+        for col in 0..32_usize {
+            let cell = row * 32 + col;
+            let tile = if (row + col).is_multiple_of(2) {
+                3_u16
+            } else {
+                5_u16
+            };
+            let flip = if cell == 0 { 0x8000 } else { 0 };
+            k2ge_put_word(a, 0x1800 + 2 * cell, tile | (2 << 9) | flip);
+        }
+    }
+}
+
+/// Synthetic K1GE/K2GE snapshot for the Pocket graphics viewer gallery:
+/// geometric tiles, scrolled Plane 1 and wrapped Plane 2 maps with a clipped
+/// window, multi-sprite chains (including a hidden chain head and a wrapped
+/// edge sprite), native palettes, compatibility palettes, and shade LUTs.
+/// Goldens are not stored in the repo; capture with `TOP_UI_DUMP=<dir>`.
+fn k2ge_sample(chip: top_host_api::NgpChip, compatibility: bool) -> top_host_api::NgpVideoView {
+    use top_host_api::{NGP_APERTURE_LEN, NgpLatched, NgpRaster, NgpVideoView};
+
+    let mut a = vec![0_u8; NGP_APERTURE_LEN];
+    // Window 8,12 – 152,140, outside index 2, global sprite offset (4,2), Plane 2 in front.
+    a[0x02] = 8;
+    a[0x03] = 12;
+    a[0x04] = 144;
+    a[0x05] = 128;
+    a[0x12] = 2;
+    a[0x20] = 4;
+    a[0x21] = 2;
+    a[0x30] = 0x80;
+    // Plane 1 scroll (24,16); Plane 2 scroll (200,180) wraps both map seams.
+    a[0x32] = 24;
+    a[0x33] = 16;
+    a[0x34] = 200;
+    a[0x35] = 180;
+    // Background enabled (control 10), index 1.
+    a[0x118] = 0x81;
+    if compatibility {
+        a[0x7e2] = 0x80;
+    }
+
+    k2ge_fill_palettes(&mut a);
+    k2ge_fill_patterns_and_maps(&mut a);
+
+    // Sprite records ($8800) and native selectors ($8C00):
+    // 0..=2 form a 3-sprite HV chain; 3 (hidden) + 4 form a 2-sprite chain; 5 wraps X=252.
+    let sprite_records: [(usize, u16, u8, u8, u8); 6] = [
+        (0, 4 | (3 << 11), 20, 24, 0),
+        (1, 5 | 0x400 | (3 << 11), 8, 24, 1),
+        (2, 4 | 0x600 | (3 << 11), 0, 8, 2),
+        (3, 1, 80, 60, 0),
+        (4, 4 | 0x400 | (2 << 11), 8, 60, 3),
+        (5, 5 | (1 << 11), 248, 40, 4),
+    ];
+    for (idx, attr, x, y, pal) in sprite_records {
+        k2ge_put_word(&mut a, 0x800 + 4 * idx, attr);
+        a[0x800 + 4 * idx + 2] = x;
+        a[0x800 + 4 * idx + 3] = y;
+        a[0xc00 + idx] = pal;
+    }
+
+    let raster = NgpRaster {
+        line: 40,
+        terminal: 198,
+        control: 0xc0,
+        h_counter: 0x30,
+        status: 0,
+        hblank_pin: false,
+        drawing: true,
+        rendered: 64,
+        latched: NgpLatched {
+            window_origin: [8, 12],
+            window_size: [144, 128],
+            scroll: [24, 16, 200, 180],
+            sprite_offset: [4, 2],
+            plane2_front: true,
+            background: 0x81,
+            outside: 2,
+        },
+    };
+    NgpVideoView::decode(chip, &a, raster).unwrap()
+}
+
+fn k2ge_page(
+    chip: top_host_api::NgpChip,
+    compatibility: bool,
+    page: top_ui::k2ge::Page,
+    configure: impl FnOnce(&mut top_ui::k2ge::Viewer),
+) -> State {
+    let view = k2ge_sample(chip, compatibility);
+    let mut viewer = top_ui::k2ge::Viewer::showing(page);
+    configure(&mut viewer);
+    let mut gallery = gallery();
+    gallery.page([], |ui| {
+        let _ = viewer.show(ui, &view);
+    });
+    gallery.see().page([], |ui| {
+        let _ = viewer.show(ui, &view);
+    })
+}
+
+#[test]
+fn k2ge_tile_sheet_gallery() {
+    // GOLDEN: `design-k2ge-tiles.png` via TOP_UI_DUMP. Not stored in the repo.
+    let state = k2ge_page(
+        top_host_api::NgpChip::K2ge,
+        false,
+        top_ui::k2ge::Page::Tiles,
+        |viewer| viewer.tile = 1,
+    );
+    state.node(Role::Label, "K2GE graphics");
+    state.node(Role::Label, "Palettes native colour");
+    state.node(
+        Role::Label,
+        "512 shared 8×8 tiles ($A000–$BFFF) · 2bpp, pixel 0 is transparent.",
+    );
+    state.node(
+        Role::Label,
+        "Tile $001 (1) · VRAM $A010 · Plane 1: 256 · Plane 2: 0 · Sprites: 0",
+    );
+    state.node(Role::Button, "Save PNG…");
+    state.dump("k2ge-tiles");
+}
+
+#[test]
+fn k2ge_planes_gallery() {
+    // GOLDEN: `design-k2ge-plane1.png` and `design-k2ge-plane2.png` via TOP_UI_DUMP.
+    let plane1 = k2ge_page(
+        top_host_api::NgpChip::K2ge,
+        false,
+        top_ui::k2ge::Page::Planes,
+        |viewer| viewer.plane = 0,
+    );
+    plane1.node(Role::Label, "Plane 1 · scroll 24, 16 · rear");
+    plane1.node(
+        Role::Label,
+        "Plane 1 cell (0,0) · VRAM $9000 · tile $001 · palette 1 · flip none",
+    );
+    plane1.node(Role::Button, "Save PNG…");
+    plane1.dump("k2ge-plane1");
+
+    let plane2 = k2ge_page(
+        top_host_api::NgpChip::K2ge,
+        false,
+        top_ui::k2ge::Page::Planes,
+        |viewer| viewer.plane = 1,
+    );
+    plane2.node(Role::Label, "Plane 2 · scroll 200, 180 · front");
+    plane2.node(
+        Role::Label,
+        "Plane 2 cell (0,0) · VRAM $9800 · tile $003 · palette 2 · flip H",
+    );
+    plane2.node(Role::Button, "Save PNG…");
+    plane2.dump("k2ge-plane2");
+}
+
+#[test]
+fn k2ge_sprites_gallery() {
+    // GOLDEN: `design-k2ge-sprites.png` via TOP_UI_DUMP. Not stored in the repo.
+    let state = k2ge_page(
+        top_host_api::NgpChip::K2ge,
+        false,
+        top_ui::k2ge::Page::Sprites,
+        |viewer| viewer.sprite = 1,
+    );
+    state.node(
+        Role::Label,
+        "64 sprite records · 5 shown · 5 on screen · 2 chains · global offset 4, 2",
+    );
+    state.node(
+        Role::Label,
+        "Sprite #1 · chain H from #0 (3 sprites) · tile $005 · pos (32,26) · raw (+8,24) · depth 3 · palette 1 · flip none",
+    );
+    state.node(Role::Button, "Save PNG…");
+    state.dump("k2ge-sprites");
+}
+
+#[test]
+fn k2ge_palettes_native_gallery() {
+    // GOLDEN: `design-k2ge-palettes.png` via TOP_UI_DUMP. Not stored in the repo.
+    let state = k2ge_page(
+        top_host_api::NgpChip::K2ge,
+        false,
+        top_ui::k2ge::Page::Palettes,
+        |_| {},
+    );
+    state.node(Role::Label, "Palettes native colour");
+    state.node(Role::Label, "Native colour palettes ($8200–$837F)");
+    state.node(Role::Label, "Background ($83E0)");
+    state.node(Role::Label, "Window ($83F0)");
+    state.node(Role::Button, "Save PNG…");
+    state.dump("k2ge-palettes");
+}
+
+#[test]
+fn k2ge_palettes_compatible_gallery() {
+    // GOLDEN: `design-k2ge-palettes-compat.png` via TOP_UI_DUMP. Not stored in the repo.
+    let state = k2ge_page(
+        top_host_api::NgpChip::K2ge,
+        true,
+        top_ui::k2ge::Page::Palettes,
+        |_| {},
+    );
+    state.node(Role::Label, "Palettes K1GE compatible");
+    state.node(Role::Label, "K1GE compatibility palettes ($8380–$83DF)");
+    state.node(Role::Label, "Sprites ($8380)");
+    state.node(Role::Label, "Plane 1 ($83A0)");
+    state.node(Role::Label, "Plane 2 ($83C0)");
+    state.node(Role::Label, "Background ($83E0)");
+    state.node(Role::Label, "Window ($83F0)");
+    state.node(Role::Button, "Save PNG…");
+    state.dump("k2ge-palettes-compat");
+}
+
+#[test]
+fn k1ge_palettes_mono_gallery() {
+    // GOLDEN: `design-k1ge-palettes.png` via TOP_UI_DUMP. Not stored in the repo.
+    let state = k2ge_page(
+        top_host_api::NgpChip::K1ge,
+        false,
+        top_ui::k2ge::Page::Palettes,
+        |_| {},
+    );
+    state.node(Role::Label, "K1GE graphics");
+    state.node(Role::Label, "Monochrome 8-shade");
+    state.node(Role::Label, "K1GE monochrome shades (0 white to 7 black)");
+    state.node(Role::Label, "Shade LUTs ($8100–$8117)");
+    state.node(Role::Button, "Save PNG…");
+    state.dump("k1ge-palettes");
 }

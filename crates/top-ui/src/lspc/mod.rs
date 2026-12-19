@@ -7,4 +7,5 @@
 mod decode;
 mod view;
 
+pub(crate) use view::Picture;
 pub use view::{Page, Save, Viewer};

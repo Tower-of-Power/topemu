@@ -56,18 +56,24 @@ mod tests;
 #[cfg(test)]
 mod tie_tests;
 
-pub use top_cart::neogeo::{Cartridge, FixBank, LinkProfile};
+pub use top_cart::neogeo::{Cartridge, FixBank, LinkProfile, MslugxWorkRamHack, ProtectionKind};
 pub use top_neogeo::card::MemoryCard;
 pub use top_neogeo::cart_link::CartLink;
 pub use top_neogeo::mvs::{Cabinet, Fit};
 pub use top_neogeo::profile::{Board, Firmware, FirmwareError};
+pub use top_neogeo::protection::{
+    Kof98Overlay, Kof98OverlayState, MSLUGX_WORKRAM_HACK, MslugxSerial, ProCt0, ProtectionState,
+};
 pub use top_neogeo::rtc::{Calendar, RtcPolicy, Upd4990a};
 pub use top_neogeo::{
-    board, card, cart_link, fetch, irq, latch, link, map, mvs, pcm, profile as board_profile, regs,
-    rtc, slots, watchdog,
+    board, card, cart_link, fetch, inspect, irq, latch, link, map, mvs, pcm,
+    profile as board_profile, protection, regs, rtc, slots, watchdog,
 };
 
-pub use debugger::{NeoGeoCpu, NeoGeoDebugMemory, NeoGeoFixSource};
+pub use debugger::{
+    NeoGeoBanksProtectionView, NeoGeoCpu, NeoGeoDebugMemory, NeoGeoFixSource, NeoGeoProtectionView,
+    NeoGeoSystemSnapshot,
+};
 pub use sound_player::{SoundPlayer, SoundPlayerBackend};
 pub use state::NeoGeoScalars;
 pub use top_lspc::{
@@ -102,7 +108,8 @@ const HOST_CAPACITY: usize = 32;
 /// Behaviour epoch 4 of the cartridge family (ADR-0021 "State identity"): epoch
 /// 1 was the CORE1 board; epoch 2 added the MVS cabinet devices (I-NG-MVS1);
 /// epoch 3 added the 2 KiB JEIDA memory card on both boards (I-NG-CARD1);
-/// epoch 4 adds the cartridge multi-play link window (I-NG-LINK1).
+/// epoch 4 adds the cartridge multi-play link window (I-NG-LINK1) and runtime
+/// protection devices (I-NG-PROT1) in `NGCR` v2.
 const BEHAVIOUR_EPOCH: u32 = 4;
 /// NG tie revision 1 (ADR-0021 "What happens at one tick").
 const TIE_REVISION: u8 = 1;
@@ -318,6 +325,18 @@ impl NeoGeoConfig {
 
     fn p_len(&self) -> usize {
         self.cartridge.as_ref().map_or(0, |c| c.p.len())
+    }
+
+    pub(super) fn protection(&self) -> ProtectionKind {
+        self.cartridge
+            .as_ref()
+            .map_or(ProtectionKind::None, |c| c.protection)
+    }
+
+    pub(super) fn mslugx_workram_hack_enabled(&self) -> bool {
+        self.cartridge
+            .as_ref()
+            .is_none_or(|c| c.mslugx_workram_hack == MslugxWorkRamHack::Enabled)
     }
 
     fn link_profile(&self) -> LinkProfile {
@@ -1041,6 +1060,17 @@ impl System<NeoGeo> {
         // as the multi-play link window. Plain cartridges add nothing.
         if let Some(c) = cartridge.as_ref().filter(|c| c.link != LinkProfile::None) {
             fingerprint.update([b'L', c.link as u8]);
+        }
+        // The recipe's runtime protection device (and HACK-0028 policy for
+        // Metal Slug X) changes bus behaviour and state validation.
+        if let Some(c) = cartridge
+            .as_ref()
+            .filter(|c| c.protection != ProtectionKind::None)
+        {
+            fingerprint.update([b'P', c.protection as u8]);
+            if c.protection == ProtectionKind::MslugxSerial {
+                fingerprint.update([b'H', c.mslugx_workram_hack as u8]);
+            }
         }
         let fingerprint = {
             let mut out = [0; 16];
