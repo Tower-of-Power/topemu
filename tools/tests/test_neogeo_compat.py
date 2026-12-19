@@ -79,8 +79,7 @@ class NeoGeoCompatTest(unittest.TestCase):
             self.assertIsNone(row["evidence_sha256"])
 
         md = (ROOT / "docs/compatibility/neo-geo.md").read_text(encoding="utf-8")
-        self.assertIn("`neogeo.bbb2_dm1.r1`", md)
-        self.assertNotIn("&#95;", md)
+        self.assertIn("| `neogeo.bbb2_dm1.r1` | `bbb2_dm1` |", md)
         self.assertIn("**0 / 307 supported** (307 identified by catalogue)", md)
         self.assertIn("`sys:neogeo`", md)
 
@@ -191,6 +190,13 @@ class NeoGeoCompatTest(unittest.TestCase):
         )
         with self.assertRaisesRegex(COMPAT.CompatError, "status mismatch"):
             COMPAT.merge_rows(recipes, mismatched, {})
+
+        # Missing mame-softlist revision pin in recipe provenance
+        unpinned, _ = COMPAT.parse_recipes(
+            sample_recipes().replace(f"draft;mame-softlist@{SOURCE_REV}", "draft")
+        )
+        with self.assertRaisesRegex(COMPAT.CompatError, "missing pinned mame-softlist revision"):
+            COMPAT.merge_rows(unpinned, COMPAT.parse_qual_matrix_tsv(sample_matrix()), {})
 
         # Supported without runnable support level in recipes.tsv
         with self.assertRaisesRegex(COMPAT.CompatError, "cannot be supported while support is"):

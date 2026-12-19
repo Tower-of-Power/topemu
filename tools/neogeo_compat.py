@@ -344,7 +344,9 @@ def merge_rows(recipes, qual_rows, metadata):
             raise CompatError(
                 f"{rid}: evidence_sha256 mismatch between recipes ({r['qual_evidence_sha256']!r}) and qual ({q['evidence_sha256']!r})"
             )
-        if r["source_rev"] and r["source_rev"] != q["source_rev"]:
+        if not r["source_rev"]:
+            raise CompatError(f"{rid}: recipe provenance is missing pinned mame-softlist revision")
+        if r["source_rev"] != q["source_rev"]:
             raise CompatError(
                 f"{rid}: source_rev mismatch between recipes ({r['source_rev']!r}) and qual ({q['source_rev']!r})"
             )
@@ -509,9 +511,9 @@ def render_markdown(rows, summary):
         "",
         "## BIOS",
         "",
-        "Stock firmware is matched strictly by SHA-1 (`crates/top-content/src/firmware/neogeo.rs`).",
+        "Stock firmware is matched strictly by SHA-1 ([`crates/top-content/src/firmware/neogeo.rs`](../../crates/top-content/src/firmware/neogeo.rs)).",
         "MVS loads `BIOS`, `SM1`, `SFIX` and `L0`. AES loads `BIOS` and `L0` only (never `SM1`",
-        "or `SFIX`). Qualification status for all 37 firmware images and board variants lives in",
+        "or `SFIX`). Qualification status for all catalogued firmware images and board variants lives in",
         "[`docs/process/NEOGEO-QUALIFICATION.md`](../process/NEOGEO-QUALIFICATION.md) and",
         "[`docs/process/neogeo-boot-matrix.tsv`](../process/neogeo-boot-matrix.tsv).",
         "",

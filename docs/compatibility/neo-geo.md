@@ -34,9 +34,9 @@ pinned oracle with a recorded evidence SHA-256, every row remains
 
 ## BIOS
 
-Stock firmware is matched strictly by SHA-1 (`crates/top-content/src/firmware/neogeo.rs`).
+Stock firmware is matched strictly by SHA-1 ([`crates/top-content/src/firmware/neogeo.rs`](../../crates/top-content/src/firmware/neogeo.rs)).
 MVS loads `BIOS`, `SM1`, `SFIX` and `L0`. AES loads `BIOS` and `L0` only (never `SM1`
-or `SFIX`). Qualification status for all 37 firmware images and board variants lives in
+or `SFIX`). Qualification status for all catalogued firmware images and board variants lives in
 [`docs/process/NEOGEO-QUALIFICATION.md`](../process/NEOGEO-QUALIFICATION.md) and
 [`docs/process/neogeo-boot-matrix.tsv`](../process/neogeo-boot-matrix.tsv).
 
