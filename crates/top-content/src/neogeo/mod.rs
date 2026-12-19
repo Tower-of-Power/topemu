@@ -16,6 +16,7 @@
 //! container). The runtime mapping is in `top-cart::neogeo`.
 
 pub mod catalogue;
+pub mod cmc;
 pub mod export;
 pub mod import;
 pub mod inventory;
@@ -26,6 +27,10 @@ pub mod pcm2;
 pub mod prepared;
 pub mod recipe;
 
+pub use cmc::{
+    CMC50_M1_KEY_SPAN, CMC50_M1_SIZE, CmcChip, CmcError, CmcTitle, CmcTransform, apply_cmc_c,
+    apply_cmc50_m1, derive_cmc_s,
+};
 pub use export::{ExportError, Exporter, Needs, NeoMetadata, RegionFault};
 pub use import::{
     Collection, Conflict, DirStore, EntryInfo, FileKind, ImportError, Imported, Importer,
