@@ -174,6 +174,7 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
 }
 
 impl Request {
+    #[allow(clippy::too_many_lines)] // One arm per debugger panel.
     pub(super) fn capture(self, probe: &dyn Probe) -> Option<Data> {
         if self.panel == Panel::Render
             && let Some(options) = probe.a2600_render()
