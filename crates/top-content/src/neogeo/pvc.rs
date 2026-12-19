@@ -70,12 +70,9 @@
 //!
 //! # References
 //!
-//! 1. S-NG-PROT specification (`crates/top-cart/src/neogeo/protection.rs:589-715`).
-//! 2. MAME PVC P transforms (`ref: MAME@7713cf7:src/devices/bus/neogeo/prot_pvc.cpp:99-293`),
-//!    cited by S-NG-PROT as hardware facts for keys and permutations.
-//! 3. `FBNeo` PVC reference noted in S-NG-PROT (`ref:
-//!    FBNeo@c6e0c69:src/burn/drv/neogeo/d_neogeo.cpp:9882-9926,10122-10158,11010-11049,11110-11149`,
-//!    not re-read here).
+//! 1. S-NG-PROT specification, `T8 PvcP` (`crates/top-cart/src/neogeo/protection.rs:589-715`),
+//!    which records the hardware keys, permutations and provenance citations
+//!    (MAME `prot_pvc.cpp:99-293`, `FBNeo` `d_neogeo.cpp`).
 
 use std::fmt;
 
@@ -149,7 +146,7 @@ impl PvcTransform {
         matches!(self, Self::Kof2003 | Self::Kof2003h)
     }
 
-    /// Hardware parameter set for this variant (S-NG-PROT T8) \[1]\[2].
+    /// Hardware parameter set for this variant (S-NG-PROT T8) \[1].
     const fn params(self) -> PvcParams {
         match self {
             Self::Mslug5 => PvcParams {
@@ -213,7 +210,7 @@ impl fmt::Display for PvcError {
 
 impl std::error::Error for PvcError {}
 
-/// Per-variant hardware keys and bit permutations (S-NG-PROT T8) \[1]\[2].
+/// Per-variant hardware keys and bit permutations (S-NG-PROT T8) \[1].
 struct PvcParams {
     k1: &'static [u8; 32],
     k2: &'static [u8; 32],
@@ -227,37 +224,37 @@ struct PvcParams {
     p4: [u8; 8],
 }
 
-/// Shared `K1` key for `mslug5`, `mslug5h`, and `kof2003h` (S-NG-PROT T8) \[1]\[2].
+/// Shared `K1` key for `mslug5`, `mslug5h`, and `kof2003h` (S-NG-PROT T8) \[1].
 const K1_MSLUG5_KOF2003H: [u8; 32] = [
     0xc2, 0x4b, 0x74, 0xfd, 0x0b, 0x34, 0xeb, 0xd7, 0x10, 0x6d, 0xf9, 0xce, 0x5d, 0xd5, 0x61, 0x29,
     0xf5, 0xbe, 0x0d, 0x82, 0x72, 0x45, 0x0f, 0x24, 0xb3, 0x34, 0x1b, 0x99, 0xea, 0x09, 0xf3, 0x03,
 ];
 
-/// Shared `K1` key for `svc` and `kof2003` (S-NG-PROT T8) \[1]\[2].
+/// Shared `K1` key for `svc` and `kof2003` (S-NG-PROT T8) \[1].
 const K1_SVC_KOF2003: [u8; 32] = [
     0x3b, 0x6a, 0xf7, 0xb7, 0xe8, 0xa9, 0x20, 0x99, 0x9f, 0x39, 0x34, 0x0c, 0xc3, 0x9a, 0xa5, 0xc8,
     0xb8, 0x18, 0xce, 0x56, 0x94, 0x44, 0xe3, 0x7a, 0xf7, 0xdd, 0x42, 0xf0, 0x18, 0x60, 0x92, 0x9f,
 ];
 
-/// `K2` key for `mslug5` and `mslug5h` (S-NG-PROT T8) \[1]\[2].
+/// `K2` key for `mslug5` and `mslug5h` (S-NG-PROT T8) \[1].
 const K2_MSLUG5: [u8; 32] = [
     0x36, 0x09, 0xb0, 0x64, 0x95, 0x0f, 0x90, 0x42, 0x6e, 0x0f, 0x30, 0xf6, 0xe5, 0x08, 0x30, 0x64,
     0x08, 0x04, 0x00, 0x2f, 0x72, 0x09, 0xa0, 0x13, 0xc9, 0x0b, 0xa0, 0x3e, 0xc2, 0x00, 0x40, 0x2b,
 ];
 
-/// `K2` key for `svc` (S-NG-PROT T8) \[1]\[2].
+/// `K2` key for `svc` (S-NG-PROT T8) \[1].
 const K2_SVC: [u8; 32] = [
     0x69, 0x0b, 0x60, 0xd6, 0x4f, 0x01, 0x40, 0x1a, 0x9f, 0x0b, 0xf0, 0x75, 0x58, 0x0e, 0x60, 0xb4,
     0x14, 0x04, 0x20, 0xe4, 0xb9, 0x0d, 0x10, 0x89, 0xeb, 0x07, 0x30, 0x90, 0x50, 0x0e, 0x20, 0x26,
 ];
 
-/// `K2` key for `kof2003` (S-NG-PROT T8) \[1]\[2].
+/// `K2` key for `kof2003` (S-NG-PROT T8) \[1].
 const K2_KOF2003: [u8; 32] = [
     0x2f, 0x02, 0x60, 0xbb, 0x77, 0x01, 0x30, 0x08, 0xd8, 0x01, 0xa0, 0xdf, 0x37, 0x0a, 0xf0, 0x65,
     0x28, 0x03, 0xd0, 0x23, 0xd3, 0x03, 0x70, 0x42, 0xbb, 0x06, 0xf0, 0x28, 0xba, 0x0f, 0xf0, 0x7a,
 ];
 
-/// `K2` key for `kof2003h` (S-NG-PROT T8) \[1]\[2].
+/// `K2` key for `kof2003h` (S-NG-PROT T8) \[1].
 const K2_KOF2003H: [u8; 32] = [
     0x2b, 0x09, 0xd0, 0x7f, 0x51, 0x0b, 0x10, 0x4c, 0x5b, 0x07, 0x70, 0x9d, 0x3e, 0x0b, 0xb0, 0xb6,
     0x54, 0x09, 0xe0, 0xcc, 0x3d, 0x0d, 0x80, 0x99, 0x87, 0x03, 0x90, 0x82, 0xfe, 0x04, 0x20, 0x18,
@@ -310,7 +307,7 @@ pub const fn step4_source_offset(offset: usize, variant: PvcTransform) -> usize 
     (offset & 0x00f0_0000) | (pf << 12) | (mid_nibble << 8)
 }
 
-/// Apply the NEO-PVC P ROM transform (`PvcP`) in place (S-NG-PROT T8, quirk 18) \[1]\[2].
+/// Apply the NEO-PVC P ROM transform (`PvcP`) in place (S-NG-PROT T8, quirk 18) \[1].
 ///
 /// Executes steps (0) through (5) strictly in order on a normalized big-endian
 /// `P` buffer of exact size [`PvcTransform::expected_len`].
@@ -516,9 +513,9 @@ mod tests {
 
     #[test]
     fn full_pipeline_exact_step_ordering_for_8m_and_9m_variants() {
-        // Verify mslug5 (8 MiB, no step 0) and kof2003 (9 MiB, with step 0)
-        // match independent forward formulas at critical boundary offsets.
-        for variant in [PvcTransform::Mslug5, PvcTransform::Kof2003] {
+        // Verify all four variants match independent forward formulas at critical
+        // boundary offsets (8 MiB without step 0, 9 MiB with step 0).
+        for variant in PvcTransform::ALL {
             let len = variant.expected_len();
             let raw = make_synth(len);
             let mut out = raw.clone();
