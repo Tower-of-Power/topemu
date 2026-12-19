@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Engine v1 row traversal, effects and scheduling.
 mod expansion;
+pub mod neogeo;
 pub mod ngcd;
+pub mod ngp;
 pub mod sms;
 pub mod tia;
 mod voice;
@@ -53,6 +55,7 @@ pub enum Limit {
     Strobes,
     WaveRam,
     PcmRam,
+    AdpcmBRom,
 }
 
 #[derive(Debug)]

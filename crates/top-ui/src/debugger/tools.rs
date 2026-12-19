@@ -6,6 +6,7 @@ mod faults;
 mod inspection;
 mod neo_bus;
 mod neo_events;
+mod ngp;
 mod profile;
 mod render;
 mod search;
@@ -52,6 +53,10 @@ pub(super) enum Panel {
     Faults,
     /// The Atari 2600 debug render.
     Render,
+    /// The Neo Geo Pocket graphics chip, peripherals, sound and flash.
+    Hardware,
+    /// The Neo Geo Pocket BIOS system-call log.
+    Bios,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -76,6 +81,12 @@ pub(super) enum Data {
     Raster(Option<VdpRasterView>),
     Profile(Option<Box<top_host_api::MdProfilerView>>),
     A2600Profile(Option<Box<top_host_api::A2600ProfilerView>>),
+    NgpProfile(Option<Box<top_host_api::NgpProfilerView>>),
+    NgpHardware(Result<Box<top_host_api::NgpHardwareView>, DebugError>),
+    NgpBios {
+        on: bool,
+        view: Option<Box<top_host_api::NgpBiosLogView>>,
+    },
     Audio(Option<Box<MdAudioDebug>>),
     Gdb,
     A2600(Result<Box<A2600Debug>, DebugError>),
@@ -137,8 +148,14 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
     if probe.cdl_summary().is_ok() {
         panels.push(Panel::Cdl);
     }
-    if probe.a2600_profiler_enabled().is_some() {
+    if probe.a2600_profiler_enabled().is_some() || probe.ngp_profiler_enabled().is_some() {
         panels.push(Panel::Profile);
+    }
+    if probe.ngp_hardware() {
+        panels.push(Panel::Hardware);
+    }
+    if probe.ngp_bios_log_tracking().is_some() {
+        panels.push(Panel::Bios);
     }
     if !matches!(probe.a2600_view(), Err(DebugError::Unsupported)) {
         panels.extend([Panel::Objects, Panel::Collisions, Panel::Sound, Panel::Riot]);
@@ -168,6 +185,7 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
 }
 
 impl Request {
+    #[allow(clippy::too_many_lines)] // One arm per debugger panel.
     pub(super) fn capture(self, probe: &dyn Probe) -> Option<Data> {
         if self.panel == Panel::Render
             && let Some(options) = probe.a2600_render()
@@ -211,10 +229,21 @@ impl Request {
             Panel::Dma => Data::Dma(probe.dma_fifo_view().ok()),
             Panel::Bus => Data::Bus(probe.bus_irq_view().ok().map(Box::new)),
             Panel::Raster => Data::Raster(probe.vdp_raster_view().ok()),
+            Panel::Profile if probe.ngp_profiler_enabled().is_some() => {
+                Data::NgpProfile(probe.ngp_profiler_view().ok().map(Box::new))
+            }
             Panel::Profile if probe.a2600_profiler_enabled().is_some() => {
                 Data::A2600Profile(probe.a2600_profiler_view().ok().map(Box::new))
             }
             Panel::Profile => Data::Profile(probe.md_profiler_view().ok().map(Box::new)),
+            Panel::Hardware => Data::NgpHardware(probe.ngp_view().map(Box::new)),
+            Panel::Bios => {
+                let on = probe.ngp_bios_log_tracking()?;
+                let view = on
+                    .then(|| probe.ngp_bios_log_view().ok().map(Box::new))
+                    .flatten();
+                Data::NgpBios { on, view }
+            }
             Panel::Audio => Data::Audio(probe.md_audio_view().ok().map(Box::new)),
             Panel::Gdb => Data::Gdb,
             Panel::NeoBus => {
@@ -290,6 +319,8 @@ pub(super) struct Tools {
     neo_events: neo_events::NeoEvents,
     render: render::Render,
     hot_pcs: bool,
+    hardware_page: ngp::Page,
+    mix: top_host_api::NgpMixControl,
     search: search::Search,
     inspection: inspection::Inspection,
     gdb: Option<std::net::SocketAddr>,
@@ -361,6 +392,8 @@ impl Tools {
                 (Panel::Render, "Debug render"),
                 (Panel::Audio, "Audio"),
                 (Panel::Profile, "Profiler"),
+                (Panel::Hardware, "Hardware"),
+                (Panel::Bios, "BIOS calls"),
                 (Panel::Gdb, "GDB"),
             ] {
                 if self.panels.contains(&panel) {
@@ -428,6 +461,31 @@ impl Tools {
                 let cmd = tracking(ui, view.is_some(), Action::Profiler, Action::ClearProfile);
                 if let Some(view) = view {
                     profile::show_a2600(ui, probe, cpu, view, &mut self.hot_pcs);
+                }
+                cmd
+            }
+            (Panel::Profile, Data::NgpProfile(view)) => {
+                let cmd = tracking(ui, view.is_some(), Action::Profiler, Action::ClearProfile);
+                if let Some(view) = view {
+                    profile::show_ngp(ui, probe, cpu, view, &mut self.hot_pcs);
+                }
+                cmd
+            }
+            (Panel::Hardware, Data::NgpHardware(view)) => {
+                match view {
+                    Ok(view) => ngp::hardware(ui, view, &mut self.hardware_page, &mut self.mix),
+                    Err(_) => {
+                        ui.label("The hardware viewers are unavailable at this cut.");
+                    }
+                }
+                None
+            }
+            (Panel::Bios, Data::NgpBios { on, view }) => {
+                let cmd = tracking(ui, *on, Action::NgpBios, Action::ClearNgpBios);
+                if let Some(view) = view {
+                    ngp::bios(ui, view);
+                } else if *on {
+                    ui.label("Reading session…");
                 }
                 cmd
             }

@@ -47,7 +47,7 @@ fn cart(value: u8) -> Vec<u8> {
 fn launch(image: Vec<u8>) -> NgpLaunch {
     NgpLaunch {
         model: top_content::firmware::ngp::Role::Ngpc,
-        bios: bios().into(),
+        bios: Some(bios().into()),
         cartridge: Some(cartridge(image)),
         rtc: NgpRtcChoice::Fixed(FIXED_CALENDAR),
         factory: false,

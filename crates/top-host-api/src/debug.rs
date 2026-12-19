@@ -1942,6 +1942,31 @@ pub trait Probe {
     fn a2600_render_frame(&self) -> Result<A2600RenderFrame, DebugError> {
         Err(DebugError::Unsupported)
     }
+    /// Whether this probe can treat each element of a TLCS-900/H block repeat as its own
+    /// instruction event, and whether that switch is on.
+    ///
+    /// `None` on every machine except the Neo Geo Pocket. The switch is off in a new
+    /// session: a block repeat is one instruction, one trace entry and one step. Turning
+    /// it on reports each element that continues, and discards the retained stop history
+    /// because the same run would stop at different places. The shared surface is this
+    /// probe, which is what a desktop workspace calls; [`DebugCpu`] only names the CPU.
+    fn ngp_iterations(&self) -> Option<bool> {
+        None
+    }
+
+    /// Turn the Pocket block-repeat switch on or off.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes.
+    fn set_ngp_iterations(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Whether Step field is a real command on this probe. The Pocket steps by instruction.
+    fn steps_fields(&self) -> bool {
+        true
+    }
+
     /// Whether this probe supports Pocket profiling and whether it is enabled.
     fn ngp_profiler_enabled(&self) -> Option<bool> {
         None
@@ -1963,6 +1988,12 @@ pub trait Probe {
     /// Returns `Unsupported` on other probes or `Unavailable` when profiling is disabled.
     fn clear_ngp_profiler(&mut self) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
+    }
+    /// Whether this probe has the Pocket hardware viewers.
+    ///
+    /// This is the cheap check the panel list uses. [`Self::ngp_view`] copies the chips.
+    fn ngp_hardware(&self) -> bool {
+        false
     }
     /// The Neo Geo Pocket hardware viewers at the current cut: the graphics chip, the
     /// TMP95C061 peripherals, the sound chip and the cartridge flash. A view reads nothing

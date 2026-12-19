@@ -493,6 +493,7 @@ pub mod mcu;
 mod audio;
 mod board;
 mod debugger;
+mod hle;
 mod inspect;
 mod mutation;
 mod session;
@@ -535,6 +536,7 @@ use top_cart::ngp::{
 };
 pub use top_k2ge::Access as NgpVideoAccess;
 use top_ngp::TICKS_PER_SECOND;
+use top_ngp::hle::{Hle, HleState};
 pub use top_ngp::persist;
 use top_ngp::persist::{Capture as SaveCapture, CartBody, ProfileBody};
 use top_ngp::rtc;
@@ -551,7 +553,7 @@ pub use top_time::NgpTimebase;
 
 pub const BIOS_LEN: usize = 0x1_0000;
 const CAPACITY: usize = 32;
-const EPOCH: u32 = 7;
+const EPOCH: u32 = 8;
 const RESET_HOLD: u64 = 10 * top_tlcs900::period(4);
 static TABLE: ResourceTable =
     ResourceTable::exact::<2, { Resource::Global as usize + 1 }>(|seed| {
@@ -600,6 +602,8 @@ pub struct Machine {
     rtc: Rtc,
     /// The BIOS off path (ADR-0019 Power and shutdown sequence).
     off: Off,
+    /// Optional HLE BIOS runtime state (zeroed for stock and synthetic boots).
+    hle: Hle,
     flash: Flash,
     memory: Memory,
     audio: Audio,
@@ -615,6 +619,7 @@ pub struct Config {
     bios: Box<[u8]>,
     cart: Box<[u8]>,
     synthetic: bool,
+    hle: bool,
     /// The applied RTC inputs and the initial profile (ADR-0019 IDEN).
     boot: Boot,
     /// Resolved flash geometry and timing (ADR-0019 IDEN).
@@ -793,6 +798,7 @@ impl Config {
         cart: Box<[u8]>,
         profile: Profile,
         synthetic: bool,
+        hle: bool,
         boot: Boot,
     ) -> Self {
         let mut digest = Sha256::new();
@@ -807,6 +813,7 @@ impl Config {
             bios,
             cart,
             synthetic,
+            hle,
             boot,
             profile,
             images,
@@ -866,7 +873,12 @@ impl Config {
     fn fingerprint(&self) -> [u8; 16] {
         let mut hash = Sha256::new();
         hash.update(b"NGP ");
-        hash.update([self.model as u8, u8::from(self.synthetic), 1, 1, 1, 1]); // tie, cut, input and audio policies
+        let boot_kind = if self.hle {
+            2
+        } else {
+            u8::from(self.synthetic)
+        };
+        hash.update([self.model as u8, boot_kind, 1, 1, 1, 1]); // tie, cut, input and audio policies
         hash.update(self.boot.bytes());
         hash.update(TICKS_PER_SECOND.to_be_bytes());
         hash.update(TABLE.fingerprint().to_be_bytes());
@@ -923,7 +935,7 @@ impl System<Ngp> {
             .profile;
         let (boot, started) = Boot::resolve(&Start::FIXED).map_err(|_| StateError::Layout)?;
         Self::power_on_ngp(
-            Config::new(model, bios, cart, profile, true, boot),
+            Config::new(model, bios, cart, profile, true, false, boot),
             &started,
             None,
             None,
@@ -1030,7 +1042,60 @@ impl System<Ngp> {
         if let Some(save) = flash {
             boot.flash = Sha256::digest(save.to_body()).into();
         }
-        let config = Config::new(model, bios, cart, profile, false, boot);
+        let config = Config::new(model, bios, cart, profile, false, false, boot);
+        if flash.is_some_and(|save| save.identity != config.flash || cart_absent(&config)) {
+            return Err(BootError::Flash);
+        }
+        Ok(Self::power_on_ngp(
+            config,
+            &started,
+            start.profile.as_ref(),
+            flash,
+            instance,
+        )?)
+    }
+
+    /// Boot a cartridge with the optional HLE BIOS enhancement (no stock SNK
+    /// firmware dump, ADR-0005 `MachineAltering`). Refused under Hardcore,
+    /// Ranked and Verify.
+    /// # Errors
+    /// Rejects a cartridge that fits no flash profile, an invalid RTC seed,
+    /// elapsed time without a retained profile, a malformed profile or an
+    /// invalid state layout.
+    pub fn ngp_boot_hle(
+        model: Model,
+        cartridge: Cartridge,
+        start: &Start,
+        instance: NonZeroU64,
+    ) -> Result<Self, BootError> {
+        Self::ngp_boot_hle_saved(model, cartridge, start, None, instance)
+    }
+
+    /// As [`Self::ngp_boot_hle`], starting the cartridge from a durable flash
+    /// save (ADR-0019 "Flash save v1") instead of the pristine base.
+    /// # Errors
+    /// As [`Self::ngp_boot_hle`], and a save that does not belong to the cartridge.
+    pub fn ngp_boot_hle_saved(
+        model: Model,
+        cartridge: Cartridge,
+        start: &Start,
+        flash: Option<&FlashSave>,
+        instance: NonZeroU64,
+    ) -> Result<Self, BootError> {
+        let (mut boot, started) = Boot::resolve(start)?;
+        let Cartridge {
+            image,
+            evidence,
+            timing,
+        } = cartridge;
+        let profile = resolve(&image, evidence, timing)
+            .map_err(|_| BootError::Cartridge)?
+            .profile;
+        if let Some(save) = flash {
+            boot.flash = Sha256::digest(save.to_body()).into();
+        }
+        let bios = top_ngp::hle::rom();
+        let config = Config::new(model, bios, image, profile, false, true, boot);
         if flash.is_some_and(|save| save.identity != config.flash || cart_absent(&config)) {
             return Err(BootError::Flash);
         }
@@ -1083,6 +1148,7 @@ impl System<Ngp> {
             board: Board::new(),
             rtc: started.rtc,
             off: Off::new(),
+            hle: Hle::new(),
             flash: Flash::default(),
             memory,
             config,
@@ -1220,7 +1286,7 @@ impl System<Ngp> {
         exec: &mut X,
         target: Time,
         recovery: &mut top_state::Slot<Machine>,
-        audio: &mut impl top_bus::av::AudioSink,
+        audio: &mut dyn top_bus::av::AudioSink,
     ) -> crate::RunOutcome<<X::Obs as top_bus::Observer>::Reason>
     where
         X::Obs: crate::Rewind,
@@ -1231,22 +1297,62 @@ impl System<Ngp> {
             frames: alloc::vec::Vec::new(),
         });
         let outcome = self.run_until(exec, target, recovery);
-        if let Some(capture) = self.machine.sys.audio.output.take()
-            && matches!(
-                outcome,
-                crate::RunOutcome::Reached(_)
-                    | crate::RunOutcome::DeviceStopped { .. }
-                    | crate::RunOutcome::MediaFault { .. }
-            )
-            && !capture.frames.is_empty()
-        {
+        let keep = matches!(
+            outcome,
+            crate::RunOutcome::Reached(_)
+                | crate::RunOutcome::DeviceStopped { .. }
+                | crate::RunOutcome::MediaFault { .. }
+        );
+        self.ngp_pcm_finish(keep, audio);
+        outcome
+    }
+
+    /// Start collecting indexed pairs into a side buffer. The machine itself is unchanged.
+    pub(crate) fn ngp_pcm_arm(&mut self) {
+        let first = self.machine.sys.audio.mixer.index();
+        self.machine.sys.audio.output = Some(audio::Capture {
+            first,
+            frames: alloc::vec::Vec::new(),
+        });
+    }
+
+    /// Drop pairs collected since [`Self::ngp_pcm_arm`].
+    pub(crate) fn ngp_pcm_discard(&mut self) {
+        self.machine.sys.audio.output = None;
+    }
+
+    /// Take the collected pairs out of the machine so a later probe cannot append to them.
+    pub(crate) fn ngp_pcm_steal(&mut self) -> (u64, alloc::vec::Vec<[i16; 2]>) {
+        self.machine
+            .sys
+            .audio
+            .output
+            .take()
+            .map_or((0, alloc::vec::Vec::new()), |capture| {
+                (capture.first, capture.frames)
+            })
+    }
+
+    /// Publish stolen pairs. An empty capture publishes nothing.
+    pub(crate) fn ngp_pcm_restore(
+        first: u64,
+        frames: &[[i16; 2]],
+        audio: &mut dyn top_bus::av::AudioSink,
+    ) {
+        if !frames.is_empty() {
             audio.push(top_bus::av::PcmBatch {
-                first: capture.first,
+                first,
                 rate: top_audio::RATE,
-                frames: &capture.frames,
+                frames,
             });
         }
-        outcome
+    }
+
+    fn ngp_pcm_finish(&mut self, keep: bool, audio: &mut dyn top_bus::av::AudioSink) {
+        let (first, frames) = self.ngp_pcm_steal();
+        if keep {
+            Self::ngp_pcm_restore(first, &frames, audio);
+        }
     }
 
     /// Side-effect-free view for the headless harness.
@@ -1437,8 +1543,13 @@ impl Machine {
                 Err(mcu::Fault::ReservedDma(_)) => return Err("TMP95C061 reserved DMA mode"),
                 Err(mcu::Fault::ReservedStandby) => return Err("TMP95C061 reserved standby"),
                 Err(_) => return Err("NGP main slot boundary"),
-                Ok(Stop::Retired) => retired += 1,
-                _ => {}
+                Ok(Stop::Retired) => {
+                    retired += 1;
+                    hle::dispatch(&mut self.cpu, &mut self.hle, &mut port, &self.config, at);
+                }
+                Ok(_) => {
+                    hle::dispatch(&mut self.cpu, &mut self.hle, &mut port, &self.config, at);
+                }
             }
         }
         drop(cpu_scope);
@@ -1482,6 +1593,7 @@ impl Machine {
         // The battery domain keeps its alarm, so a held line stays high across reset.
         self.mcu.pin(Source::Int0, self.rtc.line());
         self.off = Off::new();
+        self.hle = Hle::new();
         b.selects = board::Selects::new();
         b.io = [0; 6];
         assert!(self.memory.video.write(0x7e2, &[0]));

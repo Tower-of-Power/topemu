@@ -33,8 +33,14 @@ pub fn export(
         }
         return super::ngcd::files(song, subsong, options);
     }
+    if song.target == System::NeoGeo {
+        return super::neogeo::files(song, subsong, region, options);
+    }
     if song.target == System::A2600 {
         return Err(Error::A2600Package);
+    }
+    if song.target == System::Ngp {
+        return Err(Error::NgpPackage);
     }
     if song.expansion == Expansion::MegaCd {
         return Err(Error::Expansion);

@@ -105,7 +105,7 @@ pub(super) fn blank_for(
                 )
             })
             .collect();
-    } else if !matches!(target, System::Md | System::Ngcd) {
+    } else if !matches!(target, System::Md | System::Ngcd | System::NeoGeo) {
         song.instruments.remove(&Id(0));
         if target.has_opll() {
             song.instruments.insert(

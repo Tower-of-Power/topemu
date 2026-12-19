@@ -26,3 +26,5 @@ A CPU trace of each MVS BIOS (oracle, I-NG-MVS1) logging reads of 300001 at boot
 ## Current implementation choice
 
 All eight switches are one timestamped level input in the core. Freeze (bit 7) and free play (bit 6) are live; the others are boot inputs, changed by the frontend only with a reset.
+
+Implemented (I-NG-MVS1, #881): `Input::Dips` changes only bits 7 and 6 live; a boot-class bit that differs from the boot byte is refused at submit and in a restored queue. The boot-class bits and the board wiring are part of the machine identity; the full boot byte is a boot input sealed with the movie header.

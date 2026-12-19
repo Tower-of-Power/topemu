@@ -259,6 +259,7 @@ Only the DMA timing item is triaged here so far. The other Neo Geo CD unknowns
 - [U-1346 — PSG port latch](U-1346-t6w28-port-latch.md), [U-1347 — oscillator timing and reset](U-1347-t6w28-oscillator-timing.md) and [U-1348 — sound bus gates](U-1348-ngp-sound-bus-gates.md). Use one synthetic cartridge to drive both CPU ports and capture gate transitions and native waveforms on NGP and NGPC.
 - [U-1349 — PSG attenuation](U-1349-t6w28-attenuation-transfer.md), [U-1350 — direct DAC transfer](U-1350-ngp-direct-dacs.md) and [U-1351 — board mix](U-1351-ngp-analog-mix.md). Sweep isolated source levels and measure connector routing, side assignment and gain under known loads.
 - [U-1356 — stock BIOS boot audio](U-1356-ngp-stock-bios-boot-audio.md). Record the headphone output of both models from a virgin and a configured profile and align it to the power-on and key-press times.
+- [U-1320 — Dreamcast link cable](U-1320-ngp-inputs.md). Open one NEOP-22020 and record both pinouts and whether the mid-cable drivers invert. Log link sense, TX, RX, RTS and CTS with the cable absent, the Dreamcast off and the Dreamcast waiting, on a Color unit and a monochrome unit, and measure the TX bit width against the gear byte during one transfer.
 
 ## All compositions
 

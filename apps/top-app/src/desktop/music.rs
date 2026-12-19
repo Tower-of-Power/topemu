@@ -82,12 +82,36 @@ impl Schedule {
                 field_ticks,
                 rows: compiled.rows,
             })
+        } else if song.target == System::NeoGeo {
+            let compiled = compiler::neogeo::compile(song, subsong, options)?;
+            let vb = (!compiled.vb.is_empty()).then(|| Arc::from(compiled.vb));
+            Ok(Self {
+                end: compiled.end_time(),
+                loop_tick: compiled.loop_time(),
+                events: EditorEvents::NeoGeo(
+                    Arc::new(compiled.events),
+                    compiled.board,
+                    Arc::from(compiled.va),
+                    vb,
+                ),
+                field_ticks,
+                rows: compiled.rows,
+            })
         } else if song.target == System::A2600 {
             let compiled = compiler::tia::compile(song, subsong, options)?;
             Ok(Self {
                 end: compiled.end_time(),
                 loop_tick: compiled.loop_time(),
                 events: EditorEvents::Tia(Arc::new(compiled.events), profile.is_pal()),
+                field_ticks,
+                rows: compiled.rows,
+            })
+        } else if song.target == System::Ngp {
+            let compiled = compiler::ngp::compile(song, subsong, options)?;
+            Ok(Self {
+                end: compiled.end_time(),
+                loop_tick: compiled.loop_time(),
+                events: EditorEvents::Ngp(Arc::new(compiled.events)),
                 field_ticks,
                 rows: compiled.rows,
             })
@@ -799,6 +823,21 @@ mod tests {
         assert_eq!(cursor.loop_tick, Some(loop_tick));
         assert!(cursor.start > song_cut.start);
     }
+
+    #[test]
+    fn neogeo_schedule_runs_on_mvs_clock_with_adpcm_b() {
+        let song = top_music::format::read_song(include_str!(
+            "../../../../crates/top-music/tests/fixtures/neogeo.topsong"
+        ))
+        .unwrap();
+        let schedule = Schedule::new(&song, 0).unwrap();
+        assert!(matches!(
+            &schedule.events,
+            EditorEvents::NeoGeo(_, _, _, Some(_))
+        ));
+        assert_eq!(schedule.events.tick_hz(), song.render_profile.tick_hz());
+        assert_eq!(song.render_profile.tick_hz(), 1_536_000_000);
+    }
     #[test]
     fn a2600_schedule_runs_on_the_console_clock_and_loops() {
         let note = Row {
@@ -846,6 +885,56 @@ mod tests {
         let schedule = Schedule::new(&song, 0).unwrap();
         assert!(matches!(&schedule.events, EditorEvents::Tia(_, true)));
         assert_eq!(schedule.events.tick_hz(), 159_610_272);
+        assert!(schedule.loop_tick.is_some());
+    }
+
+    #[test]
+    fn ngp_schedule_runs_on_the_pocket_clock_and_loops() {
+        let note = Row {
+            note: Note::Pitch(57),
+            instrument: Some(Id(0)),
+            volume: None,
+            effects: vec![None],
+        };
+        let jump = Row {
+            note: Note::Off,
+            instrument: None,
+            volume: None,
+            effects: vec![Some(Effect {
+                command: 0xb,
+                value: 0,
+            })],
+        };
+        let mut patterns: Vec<BTreeMap<Id, Vec<Row>>> = (0..6)
+            .map(|_| BTreeMap::from([(Id(0), vec![Row::default(); 2])]))
+            .collect();
+        patterns[0].insert(Id(0), vec![note, jump]);
+        let song = Song {
+            version: top_music::SCHEMA,
+            engine: top_music::ENGINE,
+            render_profile: RenderProfile::NgpV1,
+            target: System::Ngp,
+            expansion: Expansion::None,
+            pwm_rate: None,
+            instruments: BTreeMap::from([(
+                Id(0),
+                Instrument::Psg(PsgInstrument {
+                    volume: 14,
+                    macros: BTreeMap::new(),
+                }),
+            )]),
+            samples: BTreeMap::new(),
+            subsongs: vec![Subsong {
+                speed: 2,
+                grooves: BTreeMap::new(),
+                orders: vec![vec![Id(0); 6]],
+                patterns,
+            }],
+            ext: BTreeMap::new().into_iter().collect(),
+        };
+        let schedule = Schedule::new(&song, 0).unwrap();
+        assert!(matches!(&schedule.events, EditorEvents::Ngp(_)));
+        assert_eq!(schedule.events.tick_hz(), 12_288_000);
         assert!(schedule.loop_tick.is_some());
     }
 }

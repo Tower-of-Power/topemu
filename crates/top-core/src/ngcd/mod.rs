@@ -8,7 +8,6 @@ mod decoder;
 mod dma;
 mod drive;
 mod firmware;
-mod irq;
 mod options;
 mod protection_catalogue;
 mod state;
@@ -57,6 +56,7 @@ pub use top_lspc::{
     Beam, Controls as LspcControls, HEIGHT as VIDEO_HEIGHT, Pixel, Signal, Surface,
     WIDTH as VIDEO_WIDTH,
 };
+pub use top_ngcd::irq;
 pub use top_opnb::{OpnbSnapshot, StemMask};
 
 pub use top_time::NgcdTimebase;

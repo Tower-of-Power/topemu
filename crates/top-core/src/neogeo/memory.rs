@@ -1,9 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The 68000 and Z80 maps of the cartridge boards, applied to the devices.
 //!
-//! Decode is `top_neogeo::map`. Reads here never change state, so the debugger
-//! peek and the bus read agree. A write returns to the register file, the
-//! LSPC, the palette, work RAM and the cartridge latch.
+//! Decode is `top_neogeo::map`. Storage reads never change state, so the
+//! debugger peek and the bus read agree at mapped addresses (the calendar bits
+//! of `320001` are a function of time, and peeking `$200000` on a linkable
+//! cartridge returns its latched status without flipping bit 3), while unmapped
+//! ranges and the LSPC window answer `None` on a peek and return the prefetch
+//! word on a bus read (quirk 19). 68000 bus reads go through `bus_read_byte` so
+//! a read of `$200000` on a linkable cartridge toggles bit 3 once. A write
+//! returns to the register file, the cabinet, the calendar, the backup RAM, the
+//! LSPC, the palette, work RAM, the cartridge link window and the cartridge latch.
 
 use super::{MAIN, NeoGeoConfig, NeoGeoMachine};
 use crate::{
@@ -11,17 +17,21 @@ use crate::{
     profile::{Hooks, Stage},
 };
 use top_bus::{
-    Apply, Class, CycleKind, CycleReq, CycleStatus, Filter, ProbeEvent, Receiving, Size, SourceId,
-    Transaction,
+    Apply, Class, CycleKind, CycleReq, CycleStatus, Filter, Master, ProbeEvent, Receiving, Size,
+    SourceId, Transaction,
 };
 use top_cart::neogeo::{FixBank, PWindows, z80_banking::Z80Banks};
 use top_lspc::{Lanes, Lspc, PALETTE_BANK_BYTES};
 use top_neogeo::{
+    card::{CARD_BANK_PORT, CARD_OPEN_BYTE, CARD_STATUS_ABSENT, MemoryCard},
+    cart_link::CartLink,
     fetch::CartridgeFetch,
     irq::Interrupts,
     map::{self, Region},
+    mvs::{self, Cabinet},
     profile::Board,
     regs::{Applied, Registers},
+    rtc::{RTC_WRITE_PORT, Upd4990a},
 };
 use top_state::{MemBlock, MemClass, MemId, pod_struct};
 use top_time::Time;
@@ -31,6 +41,10 @@ pub(super) const WORK: usize = 0;
 /// Z80 RAM, 2 KiB at `$F800`.
 pub(super) const SOUND_RAM: usize = 1;
 const PATH: [u8; 4] = *b"NCBD";
+/// The cabinet instance path (`NGMV`): the durable backup RAM block key 1.
+pub(super) const CABINET_PATH: [u8; 4] = *b"NCMV";
+/// The memory-card instance path (`NGMC`): the durable 2 KiB card block key 1.
+pub(super) const CARD_PATH: [u8; 4] = *b"NCMC";
 const BLOCKS: [usize; 2] = [0x1_0000, 0x800];
 
 /// Everything of the board that changes at run time and is not a block.
@@ -41,16 +55,33 @@ pub(super) struct Controls {
     pub(super) ipl: Receiving<0>,
     pub(super) pwin: PWindows,
     pub(super) banks: Z80Banks,
+    /// Coin counters and lockouts (`NGMV`). Inert on the AES.
+    pub(super) cabinet: Cabinet,
+    /// The uPD4990A (`NGRT`). Inert on the AES.
+    pub(super) rtc: Upd4990a,
+    /// The 2 KiB JEIDA memory-card slot (`NGMC`). Serves both AES and MVS.
+    pub(super) card: MemoryCard,
+    /// Cartridge multi-play link window (`NGCR`). Inert unless `LinkProfile::Linkable`.
+    pub(super) cart_link: CartLink,
 }
 
 pod_struct!(Controls {
     1 => records: [Transaction; 2], 2 => regs: Registers, 3 => ipl: Receiving<0>,
-    4 => pwin: PWindows, 5 => banks: Z80Banks,
+    4 => pwin: PWindows, 5 => banks: Z80Banks, 6 => cabinet: Cabinet, 7 => rtc: Upd4990a,
+    8 => card: MemoryCard, 9 => cart_link: CartLink,
 });
 
 impl Controls {
-    pub(super) fn new(board: Board, at: u64) -> Self {
-        let regs = Registers::power_on(board, at);
+    pub(super) fn new(
+        board: Board,
+        at: u64,
+        cabinet: &super::CabinetConfig,
+        card: &super::CardConfig,
+    ) -> Self {
+        let mut regs = Registers::power_on(board, at);
+        if board == Board::Mvs {
+            regs.inputs.dips = cabinet.dips;
+        }
         Self {
             records: [Transaction::default(); 2],
             ipl: Receiving::new(
@@ -64,26 +95,41 @@ impl Controls {
             regs,
             pwin: PWindows::new(),
             banks: Z80Banks::linear(),
+            cabinet: Cabinet::power_on(cabinet.fit),
+            rtc: cabinet.seed,
+            card: MemoryCard::power_on(card.inserted, card.write_protected),
+            cart_link: CartLink::power_on(),
         }
     }
 
     /// A soft reset: in-flight cycles are cancelled, the register file, the
-    /// bank latch and the Z80 banks return to their start state.
-    pub(super) fn reset(&mut self, at: u64) {
+    /// bank latch, the Z80 banks and the cartridge link window return to their
+    /// start state. The lockouts engage again (S-NG-MVS quirk 6). The backup
+    /// RAM, the counters, the battery-backed chip and the physical memory card
+    /// keep their state (quirks 7, 17 and card quirk 9); only the card bank
+    /// output clears.
+    pub(super) fn reset(&mut self, at: u64, fit: mvs::Fit) {
         self.records = [Transaction::default(); 2];
         self.regs.reset(at);
         self.pwin = PWindows::new();
         self.banks = Z80Banks::linear();
+        self.cabinet.reset(fit);
+        self.card.reset();
+        self.cart_link.reset();
     }
 }
 
 pub(super) struct Memory {
     pub(super) ram: [MemBlock; BLOCKS.len()],
     pub(super) video: Lspc,
+    /// The MVS battery RAM, 64 KiB, durable key 1 of the cabinet instance.
+    pub(super) backup: Option<MemBlock>,
+    /// The 2 KiB JEIDA memory card, durable key 1 of the card instance.
+    pub(super) card: MemBlock,
 }
 
 impl Memory {
-    pub(super) fn new(board: Board) -> Self {
+    pub(super) fn new(board: Board, backup: Option<&[u8]>, card_image: Option<&[u8]>) -> Self {
         let ram = core::array::from_fn(|i| {
             MemBlock::new(
                 MemId {
@@ -96,7 +142,37 @@ impl Memory {
         });
         let mut video = Lspc::with_grid(board.lspc_grid());
         video.enable_video(true);
-        Self { ram, video }
+        let backup = (board == Board::Mvs).then(|| {
+            let mut block = MemBlock::new(
+                MemId {
+                    path: CABINET_PATH,
+                    key: 1,
+                },
+                MemClass::Durable,
+                top_neogeo::board::BACKUP_RAM_BYTES,
+            );
+            if let Some(image) = backup {
+                assert!(block.write(0, image));
+            }
+            block
+        });
+        let mut card = MemBlock::new(
+            MemId {
+                path: CARD_PATH,
+                key: 1,
+            },
+            MemClass::Durable,
+            top_neogeo::board::MEMCARD_BYTES,
+        );
+        if let Some(image) = card_image {
+            assert!(card.write(0, image));
+        }
+        Self {
+            ram,
+            video,
+            backup,
+            card,
+        }
     }
 }
 
@@ -136,47 +212,64 @@ fn palette_index(bank: bool, addr: u32) -> usize {
 }
 
 impl NeoGeoMachine {
-    /// One byte of a 68000 read, `None` for open bus. No side effects.
-    pub(super) fn read_byte(&self, addr: u32) -> Option<u8> {
-        let c = &self.controls;
-        let cart = self.config.cartridge.as_ref();
+    /// One byte of a 68000 read at tick `at`, `None` for open bus. No side
+    /// effects: the calendar outputs are a function of the instant.
+    pub(super) fn read_byte(&self, addr: u32, at: u64) -> Option<u8> {
+        read_main_byte(&self.memory, &self.controls, &self.config, addr, at)
+    }
+
+    fn bus_read_byte(&mut self, addr: u32, at: u64) -> Option<u8> {
+        if self.config.cart_link_active()
+            && let Some(byte) = self.controls.cart_link.read(addr)
+        {
+            return Some(byte);
+        }
+        self.read_byte(addr, at)
+    }
+
+    fn bus_read_word(&mut self, addr: u32, at: u64) -> Option<u16> {
         match map::decode(addr) {
-            Region::Vectors if c.regs.latch.cartridge_vectors() && cart.is_some() => {
-                cart.map(|cart| PWindows::read_fixed(&cart.p, addr))
+            Region::Lspc => {
+                return (addr & 1 == 0)
+                    .then(|| self.memory.video.port_read(addr as usize & 15, at));
             }
-            Region::Vectors | Region::Bios => Some(self.config.firmware.bios_byte(addr)),
-            Region::PFixed => Some(cart.map_or(0xff, |cart| PWindows::read_fixed(&cart.p, addr))),
-            Region::PBanked | Region::PBankSelect => {
-                Some(cart.map_or(0xff, |cart| c.pwin.read_banked(&cart.p, addr)))
+            Region::Card => {
+                return Some(self.controls.card.read_word(
+                    self.memory.card.bytes(),
+                    addr,
+                    self.controls.regs.latch.card_normal_space(),
+                ));
             }
-            Region::WorkRam => Some(self.memory.ram[WORK].bytes()[addr as usize & 0xffff]),
-            Region::Inputs300 | Region::Link320 | Region::Inputs340 | Region::Status380 => {
-                c.regs.read(addr)
-            }
-            Region::Palette => self
-                .memory
-                .video
-                .palette_bytes()
-                .get(palette_index(self.memory.video.bank(), addr))
-                .copied(),
-            // The LSPC window answers words only (quirk 8): a peek shows nothing.
-            Region::Lspc | Region::Latch | Region::Card | Region::Backup | Region::Open => None,
+            _ => {}
         }
+        let hi = self.bus_read_byte(addr & !1, at);
+        let lo = self.bus_read_byte(addr | 1, at);
+        if hi.is_none() && lo.is_none() {
+            return None;
+        }
+        let [hi_lane, lo_lane] = self.prefetch_word().to_be_bytes();
+        Some(u16::from_be_bytes([
+            hi.unwrap_or(hi_lane),
+            lo.unwrap_or(lo_lane),
+        ]))
     }
 
-    fn read_word(&self, addr: u32, at: u64) -> Option<u16> {
-        if map::decode(addr) == Region::Lspc {
-            return (addr & 1 == 0).then(|| self.memory.video.port_read(addr as usize & 15, at));
-        }
-        let (hi, lo) = (self.read_byte(addr & !1), self.read_byte(addr | 1));
-        (hi.is_some() || lo.is_some())
-            .then(|| u16::from_be_bytes([hi.unwrap_or(map::OPEN_BUS), lo.unwrap_or(map::OPEN_BUS)]))
+    /// The last instruction word the 68000 has taken (S-NG-SYS quirk 19).
+    fn prefetch_word(&self) -> u16 {
+        self.main.registers().irc
     }
 
-    /// A side-effect-free byte of the 68000 map for the debugger. The LSPC
-    /// window answers nothing, so a peek never differs from the bus read.
+    fn open_lane(&self, addr: u32) -> u8 {
+        let [hi, lo] = self.prefetch_word().to_be_bytes();
+        if addr & 1 == 0 { hi } else { lo }
+    }
+
+    /// A side-effect-free byte of the 68000 map for the debugger. Ports and
+    /// unmapped ranges answer `None` so a peek never invents a prefetch word,
+    /// and a linkable cartridge's `$200000` returns its latched status without
+    /// flipping bit 3.
     pub(super) fn peek(&self, addr: u32) -> Option<u8> {
-        self.read_byte(addr)
+        self.read_byte(addr, self.main.now())
     }
 
     pub(super) fn main_bus(&mut self, req: &CycleReq, at: u64) -> (u32, CycleStatus) {
@@ -195,15 +288,22 @@ impl NeoGeoMachine {
             return (req.data, CycleStatus::Ok);
         }
         let value = if word {
-            self.read_word(addr, at)
+            self.bus_read_word(addr, at)
         } else if map::decode(addr) == Region::Lspc {
             // The even byte of the status word.
             (addr & 1 == 0).then(|| self.memory.video.port_read(addr as usize & 15, at) >> 8)
         } else {
-            self.read_byte(addr).map(u16::from)
+            self.bus_read_byte(addr, at).map(u16::from)
         };
-        value.map_or(
-            (if word { 0xffff } else { 0xff }, CycleStatus::OpenBus),
+        value.map_or_else(
+            || {
+                let data = if word {
+                    u32::from(self.prefetch_word())
+                } else {
+                    u32::from(self.open_lane(addr))
+                };
+                (data, CycleStatus::OpenBus)
+            },
             |value| (u32::from(value), CycleStatus::Ok),
         )
     }
@@ -216,21 +316,53 @@ impl NeoGeoMachine {
             u16::from(lo)
         };
         match map::decode(addr) {
-            Region::WorkRam => {
-                let index = addr as usize & 0xffff;
-                let ram = &mut self.memory.ram[WORK];
+            Region::WorkRam => write_work(&mut self.memory, addr, word, data),
+            Region::PBanked if self.config.cart_link_active() => {
                 if word {
-                    assert!(ram.set(index, hi));
-                    assert!(ram.set(index | 1, lo));
+                    self.controls.cart_link.write(addr & !1, hi);
+                    self.controls.cart_link.write(addr | 1, lo);
                 } else {
-                    assert!(ram.set(index, lo));
+                    self.controls.cart_link.write(addr, lo);
                 }
             }
             Region::PBankSelect => {
                 let p_len = self.config.p_len();
                 self.controls.pwin.write(p_len, value);
             }
-            Region::Inputs300 | Region::Link320 | Region::Inputs340 | Region::Status380 => {
+            Region::Status380 if !word && addr & 1 != 0 => {
+                // Only odd-byte writes act on the output range (SYS quirk 20).
+                if addr == CARD_BANK_PORT {
+                    self.controls.card.write_bank(lo);
+                } else if self.config.board == Board::Mvs && addr == RTC_WRITE_PORT {
+                    self.controls.rtc.write(lo, at);
+                } else if self.config.board == Board::Mvs {
+                    self.controls.cabinet.write(self.config.cabinet.fit, addr);
+                }
+            }
+            Region::Card => {
+                if let Some(index) = self.controls.card.write_index(
+                    addr,
+                    word,
+                    self.controls.regs.latch.card_writable(),
+                ) {
+                    assert!(self.memory.card.set(index, lo));
+                }
+            }
+            Region::Backup if self.config.board == Board::Mvs => {
+                // The battery RAM follows latch Q6 (SYS quirk 2); an ignored write is
+                // an attempt, not a change.
+                if self.controls.regs.latch.sram_writable() {
+                    let index = mvs::backup_index(addr);
+                    let ram = self.memory.backup.as_mut().expect("MVS backup RAM");
+                    if word {
+                        assert!(ram.set(index, hi));
+                        assert!(ram.set(index | 1, lo));
+                    } else {
+                        assert!(ram.set(index, lo));
+                    }
+                }
+            }
+            Region::Inputs300 | Region::Link320 | Region::Inputs340 => {
                 self.controls.regs.write(addr, word, value, at);
             }
             Region::Latch => {
@@ -263,23 +395,28 @@ impl NeoGeoMachine {
                     self.memory.video.palette_write(offset, value, Lanes::LOW);
                 }
             }
-            // The card, backup RAM, the cartridge ROM windows and open bus
-            // ignore writes (the card and backup RAM arrive with their cuts).
+            // The cartridge ROM windows and open bus ignore writes.
             _ => {}
         }
     }
 
     pub(super) fn z80_peek(&self, addr: u16) -> u8 {
-        self.z80_read(addr)
+        self.z80_read(addr, self.rom_source())
     }
 
-    fn z80_read(&self, addr: u16) -> u8 {
+    fn rom_source(&self) -> bool {
+        self.controls
+            .regs
+            .latch
+            .cartridge_source(self.config.board.has_system_pair())
+    }
+
+    fn z80_read(&self, addr: u16, rom_from_cartridge: bool) -> u8 {
         let c = &self.controls;
         if addr >= 0xf800 {
             return self.memory.ram[SOUND_RAM].bytes()[usize::from(addr - 0xf800)];
         }
-        let board = self.config.board;
-        if addr < 0x8000 && !c.regs.latch.cartridge_source(board.has_system_pair()) {
+        if addr < 0x8000 && !rom_from_cartridge {
             return self
                 .config
                 .firmware
@@ -292,12 +429,17 @@ impl NeoGeoMachine {
             .map_or(0, |cart| c.banks.read_m1(&cart.m1, addr))
     }
 
-    pub(super) fn sound_bus(&mut self, req: &CycleReq, at: u64) -> (u32, CycleStatus) {
+    pub(super) fn sound_bus(
+        &mut self,
+        req: &CycleReq,
+        at: u64,
+        rom_from_cartridge: bool,
+    ) -> (u32, CycleStatus) {
         let [lo, hi, ..] = req.addr.to_le_bytes();
         let addr = u16::from_le_bytes([lo, hi]);
         let data = req.data.to_le_bytes()[0];
         let sampled = match req.kind {
-            CycleKind::Fetch | CycleKind::Read => self.z80_read(addr),
+            CycleKind::Fetch | CycleKind::Read => self.z80_read(addr, rom_from_cartridge),
             CycleKind::Write => {
                 if addr >= 0xf800 {
                     assert!(self.memory.ram[SOUND_RAM].set(usize::from(addr - 0xf800), data));
@@ -339,6 +481,18 @@ impl NeoGeoMachine {
         master: u8,
         at: u64,
     ) -> Option<CycleReq> {
+        self.effect_with(exec, master, at, self.rom_source())
+    }
+
+    /// As [`Self::effect`], with the Z80 ROM source captured before a
+    /// coincident 68000 latch write.
+    pub(super) fn effect_with<X: Exec>(
+        &mut self,
+        exec: &mut Execution<'_, X>,
+        master: u8,
+        at: u64,
+        rom_from_cartridge: bool,
+    ) -> Option<CycleReq> {
         let index = usize::from(master);
         let record = &self.controls.records[index];
         if record.pending_effect() != Some(at) {
@@ -357,7 +511,7 @@ impl NeoGeoMachine {
                 (CycleKind::IoRead | CycleKind::IoWrite, 4..=7) => Stage::Ym2610,
                 _ => Stage::BusDecode,
             });
-            let result = self.sound_bus(&req, at);
+            let result = self.sound_bus(&req, at, rom_from_cartridge);
             if exec.wants_neo_bus() && req.kind == CycleKind::IoWrite {
                 let port = req.addr.to_le_bytes()[0];
                 if (4..=7).contains(&port) {
@@ -403,6 +557,175 @@ impl NeoGeoMachine {
         }
         Some(req)
     }
+}
+
+fn write_work(memory: &mut Memory, addr: u32, word: bool, data: u32) {
+    // `b0` is the first little-endian byte of the bus word, `b1` the next.
+    let [b0, b1, ..] = data.to_le_bytes();
+    let index = addr as usize & 0xffff;
+    let ram = &mut memory.ram[WORK];
+    if word {
+        assert!(ram.set(index, b1));
+        assert!(ram.set(index | 1, b0));
+    } else {
+        assert!(ram.set(index, b0));
+    }
+}
+
+fn read_main_byte(
+    memory: &Memory,
+    controls: &Controls,
+    config: &NeoGeoConfig,
+    addr: u32,
+    at: u64,
+) -> Option<u8> {
+    let cart = config.cartridge.as_ref();
+    match map::decode(addr) {
+        Region::Vectors if controls.regs.latch.cartridge_vectors() && cart.is_some() => {
+            cart.map(|cart| PWindows::read_fixed(&cart.p, addr))
+        }
+        Region::Vectors | Region::Bios => Some(config.firmware.bios_byte(addr)),
+        Region::PFixed => {
+            Some(cart.map_or(map::OPEN_BUS, |cart| PWindows::read_fixed(&cart.p, addr)))
+        }
+        Region::PBanked | Region::PBankSelect => {
+            if config.cart_link_active()
+                && let Some(byte) = controls.cart_link.peek(addr)
+            {
+                return Some(byte);
+            }
+            Some(cart.map_or(map::OPEN_BUS, |cart| {
+                controls.pwin.read_banked(&cart.p, addr)
+            }))
+        }
+        Region::WorkRam => Some(memory.ram[WORK].bytes()[addr as usize & 0xffff]),
+        Region::Link320 if addr & 1 != 0 && config.board == Board::Mvs => {
+            // The coin byte with the cabinet's wiring and the calendar's TP and
+            // DATA OUT on bits 6 and 7 (S-NG-MVS quirk 4, S-NG-RTC map).
+            controls.regs.read(addr).map(|byte| {
+                (mvs::coin_status(config.cabinet.fit, byte) & 0x3f) | controls.rtc.read_bits(at)
+            })
+        }
+        Region::Status380 if addr & 1 == 0 => controls
+            .regs
+            .read(addr)
+            .map(|byte| (byte & !CARD_STATUS_ABSENT) | controls.card.status_bits()),
+        Region::Inputs300 | Region::Link320 | Region::Inputs340 | Region::Status380 => {
+            controls.regs.read(addr)
+        }
+        Region::Card => Some(CARD_OPEN_BYTE),
+        Region::Backup => memory
+            .backup
+            .as_ref()
+            .map(|ram| ram.bytes()[mvs::backup_index(addr)]),
+        Region::Palette => memory
+            .video
+            .palette_bytes()
+            .get(palette_index(memory.video.bank(), addr))
+            .copied(),
+        Region::Lspc | Region::Latch | Region::Open => None,
+    }
+}
+
+/// A 68000 cycle that only touches RAM or ROM. Shared registers, the LSPC,
+/// the palette, the latch and an open-bus read stay on the scheduler: the
+/// open-bus value is the prefetch word, which is known when the effect
+/// commits and not while the CPU is inside `run`.
+pub(super) fn private_main(
+    memory: &mut Memory,
+    controls: &Controls,
+    config: &NeoGeoConfig,
+    req: &CycleReq,
+) -> Option<u32> {
+    if matches!(req.kind, CycleKind::Pin | CycleKind::Iack) {
+        return None;
+    }
+    let addr = req.addr & 0xff_ffff;
+    let word = req.size == Size::Word;
+    let region = map::decode(addr);
+    // A linkable cartridge's `$200000`/`$200001` window mutates device state on
+    // reads and routes writes through the device (and LINK2 #1065 will mutate
+    // state on command writes too), so both reads and writes stay on the
+    // scheduler by returning before the write/ROM fast paths below.
+    if config.cart_link_active() && CartLink::claims(addr) {
+        return None;
+    }
+    let rom = matches!(
+        region,
+        Region::Vectors | Region::Bios | Region::PFixed | Region::PBanked | Region::PBankSelect
+    );
+    if req.kind.is_write() {
+        if region != Region::WorkRam {
+            return None;
+        }
+        write_work(memory, addr, word, req.data);
+        return Some(req.data);
+    }
+    // Registers, the palette and the LSPC can change at a deadline that this
+    // cycle has not reached yet. Only RAM and ROM are stable for the window.
+    if region != Region::WorkRam && !rom {
+        return None;
+    }
+    if word {
+        let hi = read_main_byte(memory, controls, config, addr & !1, 0)?;
+        let lo = read_main_byte(memory, controls, config, addr | 1, 0)?;
+        Some(u32::from(u16::from_be_bytes([hi, lo])))
+    } else {
+        read_main_byte(memory, controls, config, addr, 0).map(u32::from)
+    }
+}
+
+fn read_sound(
+    memory: &Memory,
+    controls: &Controls,
+    config: &NeoGeoConfig,
+    addr: u16,
+    rom_from_cartridge: bool,
+) -> u8 {
+    if addr >= 0xf800 {
+        return memory.ram[SOUND_RAM].bytes()[usize::from(addr - 0xf800)];
+    }
+    if addr < 0x8000 && !rom_from_cartridge {
+        return config
+            .firmware
+            .sm1()
+            .map_or(0, |sm1| sm1[usize::from(addr) & (sm1.len() - 1)]);
+    }
+    config
+        .cartridge
+        .as_ref()
+        .map_or(0, |cart| controls.banks.read_m1(&cart.m1, addr))
+}
+
+/// A Z80 memory cycle. Port I/O stays on the scheduler.
+pub(super) fn private_sound(
+    memory: &mut Memory,
+    controls: &Controls,
+    config: &NeoGeoConfig,
+    req: &CycleReq,
+) -> Option<u32> {
+    if !matches!(
+        req.kind,
+        CycleKind::Fetch | CycleKind::Read | CycleKind::Write
+    ) {
+        return None;
+    }
+    let [lo, hi, ..] = req.addr.to_le_bytes();
+    let addr = u16::from_le_bytes([lo, hi]);
+    let source = controls
+        .regs
+        .latch
+        .cartridge_source(config.board.has_system_pair());
+    if req.kind == CycleKind::Write {
+        let data = req.data.to_le_bytes()[0];
+        if addr >= 0xf800 {
+            assert!(memory.ram[SOUND_RAM].set(usize::from(addr - 0xf800), data));
+        }
+        return Some(u32::from(data));
+    }
+    Some(u32::from(read_sound(
+        memory, controls, config, addr, source,
+    )))
 }
 
 /// The extra 68000 clocks of one cycle: the board's wait states (quirk 18).

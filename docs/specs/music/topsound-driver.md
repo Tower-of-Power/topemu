@@ -345,6 +345,26 @@ records. Physical timing and real cartridge boards remain
 [U-3131](../../unknowns/U-3131-tia-driver-boot-alignment.md) and
 [U-3132](../../unknowns/U-3132-tia-driver-hardware.md).
 
+## Neo Geo Pocket shared-RAM image
+
+`top-music export song.topsong --rom out.ngpm` for an `ngp` song writes a
+shared-RAM image container: a 16-byte `NGPM` v1 header, the 0BSD licence
+notice, and the Z80 image (the 96-byte [authored Z80 player](../../../firmware/ngp-sound/player.s)
+followed by the compressed field stream). The Z80 image fits in
+`top_ngp::sound::EXPORT_RAM` (`$0FE0` bytes), leaving `$0FE0`/`$0FE1` for
+the main-CPU service handoff and `$0FE2`–`$0FFF` for the Z80 stack.
+
+The player writes T6W28 ports directly at `$4000` (right) and `$4001`
+(left). For direct DAC writes (`$A2` right, `$A3` left) and source
+selection (`$B8`), which are not on the Z80 bus, the player stores the
+service tag at `$0FE0` and value at `$0FE1`, then writes `$C000` to raise
+INT5 for the main CPU. `rom::ngp::read_stream` and `rom::ngp::read_fields`
+verify the header, 0BSD notice, patched stream-base immediates and stream
+records, and the round-trip test checks 48 kHz stereo PCM parity through
+`NgpRig`. The player's wait loop is a pad between records and is not
+cycle-locked to the 204,968-tick driver field; board qualification is
+deferred.
+
 ## Boot and delivery matrix
 
 | Target | Delivery and qualification |
@@ -356,6 +376,7 @@ records. Physical timing and real cartridge boards remain
 | 32X, M14-13 | Homebrew package. Standalone stock-cart boot depends on [U-0052](../../unknowns/U-0052-x32-cartridge-header-mars-check.md). |
 | Neo Geo CD, M14-14 | Package with a Z80 player and a 68k loader for program and PCM RAM. Standalone disc acceptance is tracked in [U-0922](../../unknowns/U-0922-ngcd-music-disc-boot.md). |
 | Atari 2600, M-A26 phase 7 | Standalone 4–32 KiB cartridge (F8, F6 or F4) with an authored 6502 player that owns the picture. The single-bank cartridge is qualified headless on the standalone core; banked layouts are not yet ([U-3131](../../unknowns/U-3131-tia-driver-boot-alignment.md), [U-3132](../../unknowns/U-3132-tia-driver-hardware.md)). |
+| Neo Geo Pocket, M-NGP (#313) | Shared-RAM image (`NGPM` v1 container) with an authored 0BSD Z80 player driving T6W28 `$4000`/`$4001` and main-CPU INT5 handoff for `$A2`/`$A3`/`$B8`. Qualified by stream round-trip and `NgpRig` PCM parity; board timing qualification is deferred. |
 
 ## L2 acceptance
 

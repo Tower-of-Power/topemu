@@ -306,7 +306,7 @@
 //!     autovector acknowledge, `FBNeo` `VBlank` 1 / scanline 2). The 68000
 //!     autovector addresses are level n → vector 24 + n, byte address
 //!     (24 + n) × 4: `$64`, `$68`, `$6C`. **Contrast with the Neo Geo CD**
-//!     (`crates/top-core/src/ngcd/irq.rs`): on the CD the LSPC timer is
+//!     (`crates/top-ngcd/src/irq.rs`): on the CD the LSPC timer is
 //!     level 3 with vector number `$19` (address `$64`), `VBlank` is level 1
 //!     with vector number `$1A` (address `$68`) and two more sources share
 //!     level 2 (decoder `$15`, drive `$16`); it uses vectors from its own
@@ -405,8 +405,12 @@
 //!     explicitly "open bus → all ones". An empty MVS slot or AES slot reads
 //!     0xFFFF from the P ROM in MAME (the region is filled with 0xFF), so the
 //!     BIOS finds no header and shows its "no cartridge" screen. Adopted:
-//!     MAME's rule for unmapped addresses (plan D1, board reference),
-//!     all-ones for an absent cartridge. Recorded as a divergence: [U-2401].
+//!     the last instruction word the 68000 has taken (prefetch register IRC)
+//!     for an unmapped address (plan D1, board reference), and all-ones for
+//!     an absent cartridge. The composition does not re-read program memory,
+//!     so a recursion guard of 0xFFFF does not apply; before the first
+//!     prefetch, IRC is the power-on value 0. That difference from a re-read
+//!     of the program counter is recorded in [U-2401].
 //!     \[1]\[6]\[11]
 //! 20. **Latch and register write widths.** The latch and output ranges decode
 //!     the odd byte. An even-byte write or a read of a write-only register has
@@ -586,7 +590,7 @@
 //!     1708–1822, command send 1901–1909, byte and word handlers 2035–2310,
 //!     system and latch writes 2122–2306, timer control 2389–2490, reset
 //!     3764–3861, levels 4045–4051, debug DIPs 4885–4896, watchdog 4944–4953.
-//! 12. Neo Geo CD IRQ routing — `crates/top-core/src/ngcd/irq.rs` and
+//! 12. Neo Geo CD IRQ routing — `crates/top-ngcd/src/irq.rs` and
 //!     `docs/adr/0016-neo-geo-cd-family.md` (contrast only).
 //! 13. M-NG plan r2, decisions D1 (references), D3 (time units) and phase 1:
 //!     <https://plans.paulo.dev/p/m-ng-neo-geo-aes-mvs-b5b38b21>.

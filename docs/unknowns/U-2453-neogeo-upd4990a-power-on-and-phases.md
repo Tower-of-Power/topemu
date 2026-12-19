@@ -27,3 +27,5 @@ Logic-analyser capture of TP and DATA OUT on an MVS around TP and hold commands,
 ## Current implementation choice
 
 MAME (board reference): outputs restart at the strobe. The whole chip state is part of the sealed RTC seed; default seed = MAME's start (registers zero, TP idle, divider phase 0) with the time from the frontend's seal.
+
+Implemented (I-NG-MVS1, #881): restarted waves (TP, the interval wave and the 1 Hz output) are high for their first half-period, a calendar edge at tick `t` is visible to an access at `t`, the divider phase of the seed is in crystal ticks and places the counter seconds on the MVS grid, and a warm reset leaves the chip, its three input pin levels and its command register untouched. The seed is the whole chip state.

@@ -51,6 +51,11 @@ pub enum WorkspaceCommand {
     Ym2610VgmCapture(bool),
     /// Discard the captured YM2610 VGM write log.
     ClearYm2610VgmCapture,
+    /// Report each element of a TLCS-900/H block repeat. See [`super::Probe::set_ngp_iterations`].
+    NgpIterations(bool),
+    /// Pocket BIOS system-call log.
+    NgpBios(bool),
+    ClearNgpBios,
 }
 
 impl WorkspaceCommand {
@@ -81,6 +86,12 @@ impl WorkspaceCommand {
             Self::Bus(on) => probe.set_bus_irq_telemetry(on),
             Self::ClearBus => probe.clear_bus_irq_history(),
             Self::Raster(on) => probe.set_vdp_raster_tracking(on),
+            Self::Profiler(on) if probe.ngp_profiler_enabled().is_some() => {
+                probe.set_ngp_profiler(on)
+            }
+            Self::ClearProfile if probe.ngp_profiler_enabled().is_some() => {
+                probe.clear_ngp_profiler()
+            }
             Self::Profiler(on) if probe.a2600_profiler_enabled().is_some() => {
                 probe.set_a2600_profiler(on)
             }
@@ -89,6 +100,9 @@ impl WorkspaceCommand {
             }
             Self::Profiler(on) => probe.set_md_profiler(on),
             Self::ClearProfile => probe.clear_md_profiler(),
+            Self::NgpIterations(on) => probe.set_ngp_iterations(on),
+            Self::NgpBios(on) => probe.set_ngp_bios_log(on),
+            Self::ClearNgpBios => probe.clear_ngp_bios_log(),
             Self::ClearRaster => probe.clear_vdp_raster_history(),
             Self::NeoBus(on) => probe.set_neo_bus(on),
             Self::ClearNeoBus => probe.clear_neo_bus(),

@@ -24,8 +24,11 @@ use std::{
 
 pub use top_sound_rig::a2600::TiaWrite;
 use top_sound_rig::a2600::{BOOT_LINES, TiaRig};
+use top_sound_rig::neogeo::NeoGeoRig;
+pub use top_sound_rig::neogeo::{Board as NeoGeoAudioBoard, NeoGeoWrite};
 use top_sound_rig::ngcd::NgcdRig;
 pub use top_sound_rig::ngcd::NgcdWrite;
+use top_sound_rig::ngp::{NgpRig, NgpWrite};
 pub use top_sound_rig::sms::{Board as SmsAudioBoard, SmsWrite};
 use top_sound_rig::{BoardRig, SoundRig, sms::SmsRig};
 pub use top_sound_rig::{EventLog, SAMPLE_RATE};
@@ -49,8 +52,16 @@ pub enum EditorEvents {
     Md(Arc<EventLog>, bool, top_sound_rig::MdExpansion),
     Sms(Arc<EventLog<SmsWrite>>, SmsAudioBoard),
     Ngcd(Arc<EventLog<NgcdWrite>>, Arc<[u8]>),
+    NeoGeo(
+        Arc<EventLog<NeoGeoWrite>>,
+        NeoGeoAudioBoard,
+        Arc<[u8]>,
+        Option<Arc<[u8]>>,
+    ),
     /// Atari 2600 TIA writes and whether the console is PAL.
     Tia(Arc<EventLog<TiaWrite>>, bool),
+    /// Neo Geo Pocket T6W28 and DAC writes.
+    Ngp(Arc<EventLog<NgpWrite>>),
 }
 
 impl EditorEvents {
@@ -60,7 +71,9 @@ impl EditorEvents {
             Self::Md(_, pal, _) => ticks_per_second(*pal),
             Self::Sms(_, board) => board.ticks_per_second(),
             Self::Ngcd(_, _) => top_sound_rig::ngcd::TICKS_PER_SECOND,
+            Self::NeoGeo(_, board, _, _) => board.ticks_per_second(),
             Self::Tia(_, pal) => top_sound_rig::a2600::ticks_per_second(*pal),
+            Self::Ngp(_) => top_sound_rig::ngp::TICKS_PER_SECOND,
         }
     }
 
@@ -73,9 +86,16 @@ impl EditorEvents {
             ))),
             Self::Sms(log, board) => BoardRig::Sms(Box::new(SmsRig::new(log.clone(), *board))),
             Self::Ngcd(log, pcm) => BoardRig::Ngcd(Box::new(NgcdRig::new(log.clone(), pcm))),
+            Self::NeoGeo(log, board, va, vb) => BoardRig::NeoGeo(Box::new(NeoGeoRig::new(
+                log.clone(),
+                *board,
+                va,
+                vb.as_deref(),
+            ))),
             Self::Tia(log, pal) => {
                 BoardRig::A2600(Box::new(TiaRig::with_boot(log.clone(), *pal, BOOT_LINES)))
             }
+            Self::Ngp(log) => BoardRig::Ngp(Box::new(NgpRig::new(log.clone()))),
         }
     }
 }
@@ -85,6 +105,8 @@ type EditorRig = BoardRig<
     Arc<EventLog<SmsWrite>>,
     Arc<EventLog<NgcdWrite>>,
     Arc<EventLog<TiaWrite>>,
+    Arc<EventLog<NgpWrite>>,
+    Arc<EventLog<NeoGeoWrite>>,
 >;
 
 /// An immutable playback generation and its exclusive end on the sample grid.

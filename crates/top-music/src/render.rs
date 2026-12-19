@@ -10,12 +10,15 @@ use crate::{Expansion, RenderProfile, Song, System, compiler};
 use std::fmt;
 use std::num::NonZeroU32;
 pub use top_sound_rig::a2600::TiaChannel;
+pub use top_sound_rig::neogeo::NeoGeoChannel;
 pub use top_sound_rig::ngcd::NgcdChannel;
 pub use top_sound_rig::sms::{OutputSource, SmsChannel};
 use top_sound_rig::{
     BoardRig, EventLog, SoundRig,
     a2600::{BOOT_LINES, TiaRig, TiaWrite},
+    neogeo::{Board as NeoGeoBoard, NeoGeoRig, NeoGeoWrite},
     ngcd::{NgcdRig, NgcdWrite},
+    ngp::{NgpRig, NgpWrite},
     sms::{SmsRig, SmsWrite},
 };
 pub use top_sound_rig::{ExpansionChannel, MdChannel, RATE};
@@ -80,7 +83,9 @@ enum Events {
     Md(EventLog),
     Sms(EventLog<SmsWrite>),
     Ngcd(EventLog<NgcdWrite>, Vec<u8>),
+    NeoGeo(EventLog<NeoGeoWrite>, NeoGeoBoard, Vec<u8>, Option<Vec<u8>>),
     Tia(EventLog<TiaWrite>),
+    Ngp(EventLog<NgpWrite>),
 }
 
 /// Source of one stem on the selected board.
@@ -90,6 +95,7 @@ pub enum Channel {
     Sms(SmsChannel),
     Expansion(ExpansionChannel),
     Ngcd(NgcdChannel),
+    NeoGeo(NeoGeoChannel),
     Tia(TiaChannel),
 }
 
@@ -114,10 +120,24 @@ impl Renderer {
             let compiled = compiler::ngcd::compile(song, subsong, opts).map_err(Error::Compile)?;
             let (end, start) = (compiled.end_time(), compiled.loop_time());
             (Events::Ngcd(compiled.events, compiled.pcm), end, start)
+        } else if song.target == System::NeoGeo {
+            let compiled =
+                compiler::neogeo::compile(song, subsong, opts).map_err(Error::Compile)?;
+            let (end, start) = (compiled.end_time(), compiled.loop_time());
+            let vb = (!compiled.vb.is_empty()).then_some(compiled.vb);
+            (
+                Events::NeoGeo(compiled.events, compiled.board, compiled.va, vb),
+                end,
+                start,
+            )
         } else if song.target == System::A2600 {
             let compiled = compiler::tia::compile(song, subsong, opts).map_err(Error::Compile)?;
             let (end, start) = (compiled.end_time(), compiled.loop_time());
             (Events::Tia(compiled.events), end, start)
+        } else if song.target == System::Ngp {
+            let compiled = compiler::ngp::compile(song, subsong, opts).map_err(Error::Compile)?;
+            let (end, start) = (compiled.end_time(), compiled.loop_time());
+            (Events::Ngp(compiled.events), end, start)
         } else {
             let compiled = compiler::sms::compile(song, subsong, opts).map_err(Error::Compile)?;
             let (end, start) = (compiled.end_time(), compiled.loop_time());
@@ -203,6 +223,15 @@ impl Renderer {
                 });
                 BoardRig::Ngcd(Box::new(rig))
             }
+            Events::NeoGeo(events, board, va, vb) => {
+                let mut rig = NeoGeoRig::new(events, *board, va, vb.as_deref());
+                rig.solo(match channel {
+                    Some(Channel::NeoGeo(source)) => Some(source),
+                    Some(_) => return Err(Error::Stem),
+                    None => None,
+                });
+                BoardRig::NeoGeo(Box::new(rig))
+            }
             Events::Tia(events) => {
                 let mut rig = TiaRig::with_boot(events, self.profile.is_pal(), BOOT_LINES);
                 rig.solo(match channel {
@@ -211,6 +240,12 @@ impl Renderer {
                     None => None,
                 });
                 BoardRig::A2600(Box::new(rig))
+            }
+            Events::Ngp(events) => {
+                if channel.is_some() {
+                    return Err(Error::Stem);
+                }
+                BoardRig::Ngp(Box::new(NgpRig::new(events)))
             }
         };
         let mut frames = Vec::new();

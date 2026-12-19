@@ -15,7 +15,7 @@ A handler that does not clear its request is re-entered; a lost or duplicated le
 
 ## What the references say
 
-MAME holds a pending bit per level and clears it only on the 3C000C write, and sets the level-3 bit at machine start and not at reset (`mame@7713cf71:src/mame/snk/neogeo.cpp:797-815,1555-1559,1659-1671`). Geolith clears a request only on the same write on cartridge systems and raises level 3 only on a hard reset (`Geolith@b165a0df:src/geo_m68k.c:1123-1134,1339-1367`; `Geolith@b165a0df:src/geo.c:482-497`). FBNeo keeps an acknowledge mask, all-acknowledged at reset, and models no level-3 request (`FBNeo@c6e0c699:src/burn/drv/neogeo/neo_run.cpp:1846-1866,3853`). The Neo Geo CD contract differs (`crates/top-core/src/ngcd/irq.rs`). `consensus` on levels, vectors and the clear-by-write rule; `single-source` per emulator on the level-3 request.
+MAME holds a pending bit per level and clears it only on the 3C000C write, and sets the level-3 bit at machine start and not at reset (`mame@7713cf71:src/mame/snk/neogeo.cpp:797-815,1555-1559,1659-1671`). Geolith clears a request only on the same write on cartridge systems and raises level 3 only on a hard reset (`Geolith@b165a0df:src/geo_m68k.c:1123-1134,1339-1367`; `Geolith@b165a0df:src/geo.c:482-497`). FBNeo keeps an acknowledge mask, all-acknowledged at reset, and models no level-3 request (`FBNeo@c6e0c699:src/burn/drv/neogeo/neo_run.cpp:1846-1866,3853`). The Neo Geo CD contract differs (`crates/top-ngcd/src/irq.rs`). `consensus` on levels, vectors and the clear-by-write rule; `single-source` per emulator on the level-3 request.
 
 ## How it could be settled
 

@@ -146,6 +146,11 @@ impl Voice {
     pub(super) const fn active(&self) -> bool {
         self.active
     }
+
+    /// True on the tick that started the current note.
+    pub(super) const fn triggered(&self) -> bool {
+        self.key_on
+    }
     pub(super) const fn pitch(&self) -> i32 {
         self.pitch_now
     }
@@ -181,6 +186,7 @@ impl Voice {
             | Instrument::Pcm(_)
             | Instrument::Pwm(_)
             | Instrument::AdpcmA(_)
+            | Instrument::AdpcmB(_)
             | Instrument::Ym2413(_)
             | Instrument::Rhythm(_) => None,
         }

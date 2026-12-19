@@ -69,8 +69,9 @@ pub enum ConsoleOff {
 /// What a Pocket start needs besides the store.
 pub struct NgpLaunch {
     pub model: Model,
-    /// The validated 64 KiB firmware image.
-    pub bios: Box<[u8]>,
+    /// The validated 64 KiB firmware image, or `None` to boot with the
+    /// optional HLE BIOS enhancement.
+    pub bios: Option<Box<[u8]>>,
     pub cartridge: Option<Cartridge>,
     pub rtc: NgpRtcChoice,
     /// Boot a virgin console profile and keep the cartridge's save.
@@ -217,6 +218,11 @@ impl NgpDesktop {
     #[must_use]
     pub const fn session(&self) -> &NgpSession {
         &self.session
+    }
+
+    /// Labels from a sidecar. They change what the debugger shows, not the machine.
+    pub fn set_symbols(&mut self, symbols: top_session::ngp_symbols::NgpSymbols) {
+        self.session.set_symbols(symbols);
     }
 
     /// Select a run-ahead depth, or `None` for none. A claim admits none.

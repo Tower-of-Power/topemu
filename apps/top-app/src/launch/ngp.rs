@@ -31,8 +31,8 @@ use top_runtime::{
     ngp_store::ngp_store_dir,
 };
 use top_session::{
-    NGP_LCD_GHOSTING_KEY, NGP_LCD_GRID_KEY, NGP_MODEL_KEY, NGP_RTC_KEY, NGP_RUN_AHEAD_KEY,
-    NgpRtcChoice,
+    NGP_HLE_BIOS_KEY, NGP_LCD_GHOSTING_KEY, NGP_LCD_GRID_KEY, NGP_MODEL_KEY, NGP_RTC_KEY,
+    NGP_RUN_AHEAD_KEY, NgpRtcChoice,
 };
 use top_ui::settings::{BiosRow, DataFolder};
 
@@ -260,9 +260,9 @@ fn bios_problem(diagnostic: &firmware::Diagnostic) -> Problem {
     let summary = match &diagnostic.cause {
         Cause::Missing => {
             let tail = if diagnostic.role == Role::Ngpc {
-                ", or, if you only have the monochrome BIOS, set this game's console to Neo Geo Pocket in its settings."
+                ", or, if you only have the monochrome BIOS, set this game's console to Neo Geo Pocket in its settings. You can also turn on the optional HLE BIOS in the game's settings to boot without a dump (no setup screens, limited shutdown/resume, refused under Hardcore/Ranked/Verify)."
             } else {
-                "."
+                ", or turn on the optional HLE BIOS in this game's settings to boot without a dump (no setup screens, limited shutdown/resume, refused under Hardcore/Ranked/Verify)."
             };
             format!(
                 "This game needs the {role} BIOS, which was not found. Add it in Settings → BIOS{tail}"
@@ -357,7 +357,8 @@ fn cartridge_problem(problem: NgpCartridgeProblem) -> Problem {
 #[allow(clippy::struct_excessive_bools)] // Independent boot and presentation switches.
 pub(super) struct NgpStart {
     role: Role,
-    bios: Box<[u8]>,
+    /// Verified stock BIOS bytes, or `None` when the optional HLE BIOS is on.
+    bios: Option<Box<[u8]>>,
     store: PathBuf,
     /// A virgin console profile at this boot, asked for in the settings.
     factory: bool,
@@ -365,6 +366,8 @@ pub(super) struct NgpStart {
     /// Fields of run-ahead the player stored. It is a live option, so it is
     /// applied after power-on rather than carried in the machine's identity.
     run_ahead: Option<NonZeroU8>,
+    symbols: top_session::ngp_symbols::NgpSymbols,
+    symbol_diagnostics: Vec<String>,
     /// LCD grid and ghosting, applied after power-on. Off shows the raw panel.
     lcd_grid: bool,
     lcd_ghosting: bool,
@@ -428,6 +431,14 @@ fn host_rtc() -> io::Result<NgpRtcChoice> {
 }
 
 impl NgpStart {
+    pub(super) fn symbols(&self) -> &top_session::ngp_symbols::NgpSymbols {
+        &self.symbols
+    }
+
+    pub(super) fn symbol_diagnostics(&self) -> &[String] {
+        &self.symbol_diagnostics
+    }
+
     fn rtc(&self) -> io::Result<NgpRtcChoice> {
         if self.fixed_clock {
             Ok(NgpRtcChoice::Fixed(
@@ -464,6 +475,7 @@ impl NgpStart {
             };
             let mut desktop = NgpDesktop::open(&start.store, launch)?;
             desktop.set_run_ahead(start.run_ahead);
+            desktop.set_symbols(start.symbols);
             desktop.set_lcd(start.lcd_grid, start.lcd_ghosting);
             Ok(desktop)
         })
@@ -500,7 +512,12 @@ pub(super) fn stage(
         )
     })?;
     let role = model(config, &key);
-    let bios = load_bios(config, folders, role).map_err(|problem| refuse(false, problem))?;
+    let hle = stored_on(config, &key, NGP_HLE_BIOS_KEY);
+    let bios = if hle {
+        None
+    } else {
+        Some(load_bios(config, folders, role).map_err(|problem| refuse(false, problem))?)
+    };
     let mut board = system_status(resolution);
     board.short = match role {
         Role::Ngp => "NGP",
@@ -508,6 +525,11 @@ pub(super) fn stage(
     }
     .into();
     board.full = format!("Runs on the {}. {}", console(role), board.full);
+    if hle {
+        board.full.push_str(
+            " Using the optional HLE BIOS (no setup screens, limited shutdown and resume, BIOS-dependent titles may differ; refused under Hardcore, Ranked and Verify).",
+        );
+    }
     if let Some(reason) = facts.read_only {
         let _ = write!(board.full, " Saving is off. {reason}");
     }
@@ -531,6 +553,7 @@ pub(super) fn stage(
     folders
         .game(config, &key, Some(&source.title()))
         .map_err(|error| refuse(false, load_error::from_start(&error, &source.path)))?;
+    let (symbols, symbol_diagnostics) = symbol_sidecars(&source.path);
     let start = NgpStart {
         role,
         bios,
@@ -538,6 +561,8 @@ pub(super) fn stage(
         factory: option(config, &key, FACTORY_KEY) == Some(FACTORY_RESTORE),
         fixed_clock: option(config, &key, NGP_RTC_KEY) == Some("fixed"),
         run_ahead: stored_run_ahead(config, &key),
+        symbols,
+        symbol_diagnostics,
         lcd_grid: stored_on(config, &key, NGP_LCD_GRID_KEY),
         lcd_ghosting: stored_on(config, &key, NGP_LCD_GHOSTING_KEY),
     };
@@ -577,9 +602,15 @@ pub(crate) fn headless(
     top_runtime::ngp_inspect_cartridge(&image, explicit)
         .map_err(|problem| io::Error::other(cartridge_problem(problem).summary))?;
     let role = model(config, key);
-    let folder = crate::bios::path(config, crate::bios::FOLDER).unwrap_or(Path::new(""));
-    let bios = load_bios_from(config, folder, role)
-        .map_err(|problem| io::Error::other(problem.summary))?;
+    let bios = if stored_on(config, key, NGP_HLE_BIOS_KEY) {
+        None
+    } else {
+        let folder = crate::bios::path(config, crate::bios::FOLDER).unwrap_or(Path::new(""));
+        Some(
+            load_bios_from(config, folder, role)
+                .map_err(|problem| io::Error::other(problem.summary))?,
+        )
+    };
     let rtc = if option(config, key, NGP_RTC_KEY) == Some("host") {
         host_rtc()?
     } else {
@@ -630,6 +661,40 @@ pub(crate) fn consume_factory(config: &mut Config, key: &str) -> bool {
         }
     }
     changed
+}
+
+/// `game.map` and `game.sym` beside the image. A missing file is nothing. A file
+/// that is not a `TopEmu` text map is one message and does not stop the other.
+fn symbol_sidecars(image: &Path) -> (top_session::ngp_symbols::NgpSymbols, Vec<String>) {
+    use top_session::ngp_symbols::{MAX_BYTES, NgpSymbols};
+    let mut texts = Vec::new();
+    let mut diagnostics = Vec::new();
+    for extension in ["map", "sym"] {
+        let path = image.with_extension(extension);
+        if !path.is_file() {
+            continue;
+        }
+        let name = path.file_name().map_or_else(
+            || extension.to_owned(),
+            |name| name.to_string_lossy().into_owned(),
+        );
+        match super::read_sidecar(&path, MAX_BYTES) {
+            Ok(bytes) => match String::from_utf8(bytes) {
+                Ok(text) => texts.push((name, text)),
+                Err(_) => diagnostics.push(format!("symbols not loaded: {name}: invalid UTF-8")),
+            },
+            Err(error) => diagnostics.push(format!("symbols not loaded: {name}: {error}")),
+        }
+    }
+    let mut symbols = NgpSymbols::default();
+    diagnostics.extend(
+        symbols.import(
+            texts
+                .iter()
+                .map(|(name, text)| (name.as_str(), text.as_str())),
+        ),
+    );
+    (symbols, diagnostics)
 }
 
 #[cfg(test)]
@@ -732,10 +797,29 @@ mod tests {
         assert!(problem.firmware);
         assert!(problem.summary.contains("Settings → BIOS"));
         assert!(problem.summary.contains("Neo Geo Pocket in its settings"));
+        assert!(problem.summary.contains("HLE BIOS"));
         let diagnostic = firmware::resolve(Role::Ngp, None, Some(&[1, 2, 3])).unwrap_err();
         let problem = bios_problem(&diagnostic);
         assert!(problem.summary.contains("3 bytes"));
         assert!(problem.summary.contains("65536"));
+    }
+
+    #[test]
+    fn hle_bios_boots_headless_without_a_firmware_file() {
+        let mut config = Config::default();
+        config.options.insert(NGP_HLE_BIOS_KEY.into(), "on".into());
+        let mut image = vec![0xff; 0x8_0000];
+        image[..64].fill(0);
+        image[..28].copy_from_slice(b" LICENSED BY SNK CORPORATION");
+        image[28..32].copy_from_slice(&0x20_0040u32.to_le_bytes());
+        image[35] = 0x10;
+        image[36..48].copy_from_slice(b"HLE HEADLESS");
+        image[64..71].copy_from_slice(&[0xf1, 0, 0x40, 0, 0xa5, 0x68, 0xfe]);
+        let desktop = headless(&config, "game", image, false).expect("HLE headless boots");
+        assert_eq!(
+            desktop.session().replay_identity().firmware,
+            top_session::NgpFirmwareClass::Hle
+        );
     }
 
     #[test]
@@ -750,5 +834,27 @@ mod tests {
             assert!(row.status.contains("SHA-1"));
             assert!(!row.overridden);
         }
+    }
+
+    #[test]
+    fn map_and_sym_sidecars_are_imported_beside_the_image() {
+        use top_session::ngp_symbols::Cpu;
+        let dir = tempfile::tempdir().unwrap();
+        let image = dir.path().join("game.ngp");
+        std::fs::write(&image, []).unwrap();
+        std::fs::write(dir.path().join("game.map"), "tlcs900 002000 Reset\n").unwrap();
+        std::fs::write(dir.path().join("game.sym"), "name: EQU 0x0010\n").unwrap();
+        let (symbols, diagnostics) = symbol_sidecars(&image);
+        assert_eq!(
+            symbols.lookup(Cpu::Tlcs900, "Reset"),
+            Some(0x2000),
+            "{diagnostics:?}"
+        );
+        assert!(
+            diagnostics
+                .iter()
+                .any(|message| message.contains("game.sym")),
+            "{diagnostics:?}"
+        );
     }
 }

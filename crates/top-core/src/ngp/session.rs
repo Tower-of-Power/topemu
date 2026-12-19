@@ -106,6 +106,12 @@ impl System<Ngp> {
         self.machine.sys.config.synthetic
     }
 
+    /// Whether this machine boots with the optional HLE BIOS enhancement.
+    #[must_use]
+    pub fn ngp_hle(&self) -> bool {
+        self.machine.sys.config.hle
+    }
+
     /// SHA-1 of the firmware image the machine runs.
     #[must_use]
     pub fn ngp_bios_sha1(&self) -> [u8; 20] {

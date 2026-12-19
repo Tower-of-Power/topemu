@@ -3,7 +3,8 @@ use super::{LISTING_ROWS, memory, memory_bounds, parse_address};
 use std::collections::HashMap;
 use top_host_api::{
     AddressSpace, DebugCpu, DebugError, FieldInfo, LastWriter, ListingLine, Location, Probe,
-    Register, Rule, RuleId, RuleSelector, SourceId, SourceView, StepUnit, Time, WriterOrigin,
+    Register, Rule, RuleId, RuleSelector, SourceId, SourceView, StepUnit, Time, TraceCpuMask,
+    WriterOrigin,
 };
 
 /// An owned request for the debugger's visible data. Capture it on the core
@@ -147,6 +148,9 @@ impl ViewRequest {
                 .field()
                 .map(|field| field.info)
                 .or_else(|| probe.field_info()),
+            iterations: probe.ngp_iterations(),
+            steps_fields: probe.steps_fields(),
+            trace_cpus: probe.trace_cpus(),
         }
     }
 }
@@ -243,6 +247,12 @@ pub struct View {
     rule_hits: Vec<top_host_api::RuleHit>,
     armed: bool,
     field: Option<FieldInfo>,
+    /// `Some` when the session can report each element of a block repeat, and whether that is on.
+    iterations: Option<bool>,
+    /// Whether Step field is a real command. Captured with the view the desktop paints.
+    steps_fields: bool,
+    /// CPUs the trace and coverage panels may record. The desktop paints this snapshot.
+    trace_cpus: TraceCpuMask,
 }
 
 impl View {
@@ -415,6 +425,15 @@ impl Probe for View {
     }
     fn last_writer_tracking(&self) -> Option<bool> {
         self.writer_tracking
+    }
+    fn ngp_iterations(&self) -> Option<bool> {
+        self.iterations
+    }
+    fn steps_fields(&self) -> bool {
+        self.steps_fields
+    }
+    fn trace_cpus(&self) -> TraceCpuMask {
+        self.trace_cpus
     }
 
     fn kdebug_console(&self) -> Option<top_host_api::ConsoleView> {

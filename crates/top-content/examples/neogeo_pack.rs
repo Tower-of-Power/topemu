@@ -4,6 +4,7 @@
 //! ```text
 //! neogeo_pack pack OUT RECIPE CART_RAM_BYTES [P=file] [S=file] [M1=file] [VA=file] [VB=file] [C=file]
 //! neogeo_pack manifest IMAGE
+//! neogeo_pack music-neo OUT SONG.topsong [SUBSONG]
 //! ```
 //!
 //! `manifest` decodes and verifies the image, then prints the canonical text
@@ -36,7 +37,19 @@ fn run(args: &[String]) -> Result<(), String> {
             print!("{}", image.manifest().to_text());
             Ok(())
         }
-        _ => Err("usage: neogeo_pack pack OUT RECIPE CART_RAM_BYTES [REGION=file ...] | neogeo_pack manifest IMAGE".into()),
+        [cmd, out, song_path] | [cmd, out, song_path, _] if cmd == "music-neo" => {
+            let subsong: usize = args
+                .get(3)
+                .map(|s| s.parse().map_err(|e| format!("SUBSONG: {e}")))
+                .transpose()?
+                .unwrap_or(0);
+            let song = top_music::format::load_song(std::path::Path::new(song_path))
+                .map_err(|e| format!("{song_path}: {e}"))?;
+            let neo = top_content::neogeo::export_music_neo(&song, subsong, None)
+                .map_err(|e| e.to_string())?;
+            std::fs::write(out, neo).map_err(|e| format!("{out}: {e}"))
+        }
+        _ => Err("usage: neogeo_pack pack OUT RECIPE CART_RAM_BYTES [REGION=file ...] | neogeo_pack manifest IMAGE | neogeo_pack music-neo OUT SONG.topsong [SUBSONG]".into()),
     }
 }
 

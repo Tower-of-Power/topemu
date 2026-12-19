@@ -57,6 +57,11 @@
 //!    scaling uses the square-pixel aspect [`ASPECT`], the same way the Game
 //!    Gear's 160×144 window uses 10:9, so a whole number of lines is a whole
 //!    number of panel pixels.
+//! 9. **HLE BIOS.** The optional HLE BIOS (`ngp.hle_bios`) is a boot-time
+//!    `MachineAltering` enhancement, off by default. It boots cartridges
+//!    without an SNK BIOS dump by handling the S-NGP-SYS system-call table in
+//!    `TopEmu`, reports `ngp.hle_bios = on` and `MachineAltering` in the run
+//!    report, and is refused under `Hardcore`, `Ranked` and `Verify`.
 //!
 //! # Known unknowns
 //!
@@ -118,6 +123,10 @@ pub const NGP_RUN_AHEAD_KEY: &str = "ngp.run_ahead";
 pub const NGP_LCD_GRID_KEY: &str = "ngp.lcd.grid";
 /// LCD ghosting. Live final presentation, off while a claim is held.
 pub const NGP_LCD_GHOSTING_KEY: &str = "ngp.lcd.ghosting";
+/// Optional HLE BIOS for users without a stock SNK dump. Machine-altering
+/// enhancement, off by default, read at boot, refused under Hardcore, Ranked
+/// and Verify.
+pub const NGP_HLE_BIOS_KEY: &str = "ngp.hle_bios";
 /// An event, not a setting: the frontend presses Power. It fences publication
 /// and presses the switch for a fixed span, as a close does ([`NgpSession::request_close`]).
 pub const NGP_POWER_KEY: &str = "ngp.power";
@@ -150,6 +159,7 @@ const fn ratio(numerator: u64, denominator: u64) -> Ratio {
 
 const CLAIM_SYNTHETIC: &str =
     "A synthetic test boot is refused under Hardcore, Ranked, and Verify.";
+const CLAIM_HLE: &str = "The HLE BIOS enhancement is refused under Hardcore, Ranked, and Verify. Supply a stock SNK BIOS dump to enter an integrity claim.";
 const CLAIM_FIRMWARE: &str = "Only the stock production firmware is admitted under Hardcore, Ranked, and Verify. Diagnostic and unrecognized firmware are refused.";
 const CLAIM_GEOMETRY: &str =
     "A cartridge with unqualified flash geometry is refused under Hardcore, Ranked, and Verify.";
@@ -166,12 +176,17 @@ pub enum NgpFirmwareClass {
     Diagnostic,
     /// The paired synthetic fixture. Never a production path.
     Synthetic,
+    /// `TopEmu`'s optional HLE BIOS enhancement (no stock SNK dump).
+    Hle,
     /// Any other image.
     Unrecognized,
 }
 
 impl NgpFirmwareClass {
     fn of(system: &System<Ngp>) -> Self {
+        if system.ngp_hle() {
+            return Self::Hle;
+        }
         if system.ngp_synthetic() {
             return Self::Synthetic;
         }
@@ -196,6 +211,7 @@ impl NgpFirmwareClass {
             Self::Stock => "stock",
             Self::Diagnostic => "diagnostic",
             Self::Synthetic => "synthetic",
+            Self::Hle => "hle",
             Self::Unrecognized => "unrecognized",
         }
     }
@@ -248,8 +264,9 @@ pub enum NgpBootError {
 /// The inputs of a boot.
 pub struct NgpBoot<'a> {
     pub model: Model,
-    /// The validated 64 KiB firmware image.
-    pub bios: Box<[u8]>,
+    /// The validated 64 KiB firmware image, or `None` to boot with the
+    /// optional HLE BIOS enhancement (requires a cartridge).
+    pub bios: Option<Box<[u8]>>,
     pub cartridge: Option<Cartridge>,
     pub rtc: RtcChoice,
     /// What the store holds, or `None` for a session with no durable saves.
@@ -399,10 +416,52 @@ fn vid2(system: &System<Ngp>, scratch: &mut Vec<u8>) -> u64 {
     top_state::xxh64(VID2_SEED ^ u64::from(system.ngp_model() as u8), scratch)
 }
 
+/// The machine and the debugger that watches it. Method calls fall through to the machine,
+/// so the rest of the session keeps writing `self.system`.
+pub(crate) struct DebugMachine {
+    inner: crate::NgpDebugSession,
+}
+
+impl core::ops::Deref for DebugMachine {
+    type Target = System<Ngp>;
+
+    fn deref(&self) -> &System<Ngp> {
+        self.inner.system_ref()
+    }
+}
+
+impl core::ops::DerefMut for DebugMachine {
+    fn deref_mut(&mut self) -> &mut System<Ngp> {
+        self.inner.system_mut()
+    }
+}
+
+impl DebugMachine {
+    fn new(system: System<Ngp>) -> Self {
+        Self {
+            inner: crate::NgpDebugSession::new(system),
+        }
+    }
+
+    /// The machine's cut. Named apart from [`System::cut`] so a const call does not
+    /// look like it goes through [`core::ops::Deref`].
+    const fn guest_cut(&self) -> Time {
+        self.inner.system_ref().cut()
+    }
+
+    fn debug(&mut self) -> &mut crate::NgpDebugSession {
+        &mut self.inner
+    }
+
+    fn debug_ref(&self) -> &crate::NgpDebugSession {
+        &self.inner
+    }
+}
+
 /// The Neo Geo Pocket session.
 #[allow(clippy::struct_excessive_bools)]
 pub struct NgpSession {
-    pub(crate) system: System<Ngp>,
+    pub(crate) system: DebugMachine,
     pub(crate) states: Box<state::States>,
     recovery: Box<Slot<Machine>>,
     prediction: Option<Box<Prediction>>,
@@ -470,9 +529,13 @@ impl NgpSession {
                 saves,
                 warnings,
             } = opened;
-            let system =
+            let system = if let Some(bios) = bios {
                 System::ngp_boot_saved(model, bios, cartridge, &start, flash.as_ref(), instance)
-                    .map_err(NgpBootError::Boot)?;
+            } else {
+                let cartridge = cartridge.ok_or(NgpBootError::Boot(BootError::Cartridge))?;
+                System::ngp_boot_hle_saved(model, cartridge, &start, flash.as_ref(), instance)
+            }
+            .map_err(NgpBootError::Boot)?;
             (system, Some(saves), warnings)
         } else {
             let inputs = match rtc {
@@ -483,8 +546,13 @@ impl NgpSession {
                 rtc: inputs,
                 profile: None,
             };
-            let system = System::ngp_boot(model, bios, cartridge, &start, instance)
-                .map_err(NgpBootError::Boot)?;
+            let system = if let Some(bios) = bios {
+                System::ngp_boot(model, bios, cartridge, &start, instance)
+            } else {
+                let cartridge = cartridge.ok_or(NgpBootError::Boot(BootError::Cartridge))?;
+                System::ngp_boot_hle(model, cartridge, &start, instance)
+            }
+            .map_err(NgpBootError::Boot)?;
             (system, None, Vec::new())
         };
         let mut session = Self::from_system(system);
@@ -560,8 +628,14 @@ impl NgpSession {
                 label: "Neo Geo Pocket pad".into(),
             }],
             profiling: None,
-            system,
+            system: DebugMachine::new(system),
         }
+    }
+
+    /// Install names from a `game.map` or `game.sym` sidecar. They label the debugger
+    /// and change nothing the machine does.
+    pub fn set_symbols(&mut self, symbols: top_probe::ngp::NgpSymbols) {
+        self.system.debug().set_symbols(symbols);
     }
 
     /// Install host profiling callbacks outside saved state. Field runs report
@@ -594,7 +668,7 @@ impl NgpSession {
 
     #[must_use]
     pub const fn cut(&self) -> Time {
-        self.system.cut()
+        self.system.guest_cut()
     }
 
     #[must_use]
@@ -767,6 +841,9 @@ impl NgpSession {
             NgpFirmwareClass::Synthetic => {
                 return Err(DebugError::IntegrityOption(CLAIM_SYNTHETIC));
             }
+            NgpFirmwareClass::Hle => {
+                return Err(DebugError::IntegrityOption(CLAIM_HLE));
+            }
             NgpFirmwareClass::Diagnostic | NgpFirmwareClass::Unrecognized => {
                 return Err(DebugError::IntegrityOption(CLAIM_FIRMWARE));
             }
@@ -917,6 +994,7 @@ impl NgpSession {
         // follow its earlier events.
         self.movie = None;
         self.port_movie = None;
+        self.system.debug().note_timeline_changed();
     }
 
     /// Tell the writer how a restore relates to its timeline.
@@ -942,9 +1020,15 @@ impl NgpSession {
             capture: &mut self.pcm,
             sink: ctl.audio.then_some(sink),
         };
-        let outcome = if let Some(hooks) = self.profiling {
+        // Host profiling and an armed debugger do not share one run. A rule, a step,
+        // a trace, a code/data log, the BIOS-call log, the Pocket profiler or a
+        // last-writer watch takes the debugger path, and this field is not profiled.
+        let observing = self.system.debug_ref().observing();
+        let hooks = self.profiling.filter(|_| !observing);
+        let mut at_field_end = None;
+        let outcome = if let Some(hooks) = hooks {
             let _core = hooks.scope(Stage::Scheduler);
-            if let Some(callbacks) = hooks.sampling {
+            let outcome = if let Some(callbacks) = hooks.sampling {
                 let state = SampleState::new(callbacks);
                 let outcome = self.system.run_ngp_with_audio(
                     &mut ProfiledPlay(state.hooks()),
@@ -961,10 +1045,31 @@ impl NgpSession {
                     &mut self.recovery,
                     &mut audio,
                 )
-            }
+            };
+            // An unarmed profiled run has no debugger stops. Drop that type so it
+            // meets the debugger path at the field close below.
+            forget_stops(outcome)
         } else {
-            self.system
-                .run_ngp_with_audio(&mut Play, target, &mut self.recovery, &mut audio)
+            // The debugger's run is the Play run when nothing is armed, and the
+            // stoppable run when a rule, a step or a logger is. Either way the
+            // retained pairs are published.
+            let run = self.system.debug().run_until_with_audio(target, &mut audio);
+            // A stop before the field ends leaves the picture and the field count
+            // alone. A stop on the field's own cut still closes the field, then
+            // reports the stop.
+            match run {
+                crate::NgpRun::Reached(cut) => top_core::RunOutcome::Reached(cut),
+                crate::NgpRun::Stopped(reason) if reason.cut != target => {
+                    return RunOutcome::Stopped(reason);
+                }
+                crate::NgpRun::Stopped(mut reason) => {
+                    reason.field_finalized = true;
+                    let cut = reason.cut;
+                    at_field_end = Some(reason);
+                    top_core::RunOutcome::Reached(cut)
+                }
+                crate::NgpRun::Failed(outcome) => outcome,
+            }
         };
         if let Err(stop) = settle(&self.system, target, outcome) {
             return RunOutcome::Stopped(stop);
@@ -993,11 +1098,16 @@ impl NgpSession {
         if ctl.phase == ExecutionPhase::Retained {
             self.confirm_saves();
         }
-        RunOutcome::FrameDone
+        at_field_end.map_or(RunOutcome::FrameDone, RunOutcome::Stopped)
     }
 
     /// Run `depth` fields ahead on private storage, paint the last one and put
     /// the live machine back. Nothing here reaches the writer.
+    ///
+    /// The caller runs this only when the debugger is not observing. The plain
+    /// `Play` path then matches the field that just finished. A breakpoint, a
+    /// step, a trace, a logger or a profiler skips prediction, and the picture
+    /// is the machine's own.
     fn predict(&mut self, depth: NonZeroU8) -> bool {
         let prediction = self.prediction.get_or_insert_with(|| {
             Box::new(Prediction {
@@ -1150,7 +1260,8 @@ impl CoreSession for NgpSession {
     }
 
     fn probe(&mut self) -> Option<&mut dyn Probe> {
-        None
+        // An integrity claim refuses the debugger, as on Neo Geo CD.
+        self.claim.is_none().then_some(self.system.debug())
     }
 
     fn layers(&mut self) -> Option<&mut dyn LayerTap> {
@@ -1217,6 +1328,7 @@ impl CoreSession for NgpSession {
         let predicted = ctl.video
             && done
             && self.claim.is_none()
+            && !self.system.debug_ref().observing()
             && self.run_ahead.is_some_and(|depth| self.predict(depth));
         if ctl.video && result == RunOutcome::FrameDone {
             // A speculative field is not the picture the player keeps. Blending
@@ -1278,13 +1390,15 @@ impl CoreSession for NgpSession {
         if self.system.ngp_flash_read_only() {
             options.push(("ngp.flash_geometry".into(), "unqualified".into()));
         }
+        let hle = self.identity.firmware == NgpFirmwareClass::Hle;
+        options.push((NGP_HLE_BIOS_KEY.into(), on_off(hle).into()));
         options.push((NGP_LCD_GRID_KEY.into(), on_off(self.lcd_grid).into()));
         options.push((
             NGP_LCD_GHOSTING_KEY.into(),
             on_off(self.lcd_ghosting).into(),
         ));
         let mut enhancements = Vec::new();
-        if self.cheats_active {
+        if self.cheats_active || hle {
             enhancements.push(EnhancementClass::MachineAltering);
         }
         if self.claim.is_none() && (self.lcd_grid || self.lcd_ghosting) {
@@ -1318,6 +1432,7 @@ impl OptionSet for NgpSession {
             }),
             NGP_LCD_GRID_KEY => Some(on_off(self.lcd_grid)),
             NGP_LCD_GHOSTING_KEY => Some(on_off(self.lcd_ghosting)),
+            NGP_HLE_BIOS_KEY => Some(on_off(self.identity.firmware == NgpFirmwareClass::Hle)),
             _ => None,
         }
     }
@@ -1446,7 +1561,16 @@ pub fn ngp_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
         "LCD ghosting",
         "Keep a quarter of the previous picture, so the panel holds its last image. Integrity mode shows the raw 160×152 picture.",
     );
-    (categories, vec![model, rtc, grid, ghosting, run_ahead])
+    let mut hle = def(
+        NGP_HLE_BIOS_KEY,
+        "HLE BIOS",
+        "Boot cartridges without an SNK BIOS dump by handling the system-call table in TopEmu. Off by default. Known limits: no BIOS setup screens, limited shutdown and resume behaviour, and titles that rely on BIOS-specific internals may not work as on the stock firmware. Refused under Hardcore, Ranked and Verify.",
+        &[("off", "Off"), ("on", "On")],
+        "off",
+    );
+    hle.takes_effect_on_load = true;
+    hle.enhancement = Some(EnhancementClass::MachineAltering);
+    (categories, vec![model, rtc, hle, grid, ghosting, run_ahead])
 }
 
 const fn on_off(enabled: bool) -> &'static str {
@@ -1494,6 +1618,30 @@ const fn event_error(error: SubmitError) -> EventError {
         SubmitError::Past => EventError::Past,
         SubmitError::Full => EventError::Full,
         SubmitError::Invalid => EventError::Unsupported,
+    }
+}
+
+/// Drop a stop type an unarmed run never produces, so the profiled path and the
+/// debugger path close a field the same way.
+fn forget_stops<A, B>(outcome: top_core::RunOutcome<A>) -> top_core::RunOutcome<B> {
+    use top_core::RunOutcome::{
+        AuditError, DeviceStopped, InvalidPolicy, InvalidTarget, MediaFault, Reached, StateError,
+        Stopped, UnknownHardware,
+    };
+    match outcome {
+        Reached(cut) => Reached(cut),
+        Stopped { .. } => unreachable!("an unarmed Pocket run has no debugger stop"),
+        DeviceStopped { cut, errors, .. } => DeviceStopped {
+            cut,
+            errors,
+            stops: alloc::vec::Vec::new(),
+        },
+        UnknownHardware { cut, evidence } => UnknownHardware { cut, evidence },
+        MediaFault { cut, fault } => MediaFault { cut, fault },
+        InvalidTarget => InvalidTarget,
+        InvalidPolicy => InvalidPolicy,
+        AuditError(error) => AuditError(error),
+        StateError(error) => StateError(error),
     }
 }
 

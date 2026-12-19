@@ -798,6 +798,123 @@ impl Flash {
         self.chips.as_slice().get(select).map_or(0, |c| c.locks)
     }
 
+    /// Program `data` at chip-relative `offset` for the optional HLE BIOS
+    /// (`VECT_FLASHWRITE`, spec §6). Respects `writable` and block locks,
+    /// clears bits only (`old & new`), and leaves the chip in array mode.
+    pub fn hle_program(
+        &mut self,
+        profile: &Profile,
+        select: usize,
+        array: &mut MemBlock,
+        offset: u32,
+        data: &[u8],
+    ) -> bool {
+        let Some(chip) = profile.chip(select) else {
+            return false;
+        };
+        if !chip.writable || self.chips[select].op != 0 {
+            return false;
+        }
+        let Ok(len) = u32::try_from(data.len()) else {
+            return false;
+        };
+        let Some(end) = offset.checked_add(len) else {
+            return false;
+        };
+        if end > chip.density.bytes() {
+            return false;
+        }
+        let locks = self.chips[select].locks;
+        for i in 0..len {
+            let Some(block) = chip.density.block_of(offset + i) else {
+                return false;
+            };
+            if locks >> block & 1 != 0 {
+                return false;
+            }
+        }
+        self.chips[select].reset();
+        for (i, &byte) in data.iter().enumerate() {
+            let at = offset as usize + i;
+            let old = array.bytes()[at];
+            let _ = array.set(at, old & byte);
+        }
+        true
+    }
+
+    /// Erase one unprotected block for the optional HLE BIOS (`VECT_FLASHERS`).
+    pub fn hle_erase_block(
+        &mut self,
+        profile: &Profile,
+        select: usize,
+        array: &mut MemBlock,
+        block: u8,
+    ) -> bool {
+        let Some(chip) = profile.chip(select) else {
+            return false;
+        };
+        if !chip.writable || self.chips[select].op != 0 {
+            return false;
+        }
+        let Some((start, len)) = chip.density.block(block) else {
+            return false;
+        };
+        if self.chips[select].locks >> block & 1 != 0 {
+            return false;
+        }
+        self.chips[select].reset();
+        let _ = array.fill(start as usize, len as usize, 0xff);
+        true
+    }
+
+    /// Erase every unprotected block on `select` for the optional HLE BIOS
+    /// (`VECT_FLASHALLERS`).
+    pub fn hle_erase_all(
+        &mut self,
+        profile: &Profile,
+        select: usize,
+        array: &mut MemBlock,
+    ) -> bool {
+        let Some(chip) = profile.chip(select) else {
+            return false;
+        };
+        if !chip.writable || self.chips[select].op != 0 {
+            return false;
+        }
+        self.chips[select].reset();
+        let mask = all(chip) & !self.chips[select].locks;
+        Effect::Erase { blocks: mask }.apply(chip, array);
+        true
+    }
+
+    /// Lock `count` consecutive blocks starting at `first_block` on `select`
+    /// for the optional HLE BIOS (`VECT_FLASHPROTECT`).
+    pub fn hle_protect(
+        &mut self,
+        profile: &Profile,
+        select: usize,
+        first_block: u8,
+        count: u8,
+    ) -> bool {
+        let Some(chip) = profile.chip(select) else {
+            return false;
+        };
+        if !chip.writable || self.chips[select].op != 0 || count == 0 {
+            return false;
+        }
+        let Some(end) = first_block.checked_add(count) else {
+            return false;
+        };
+        if end > chip.density.blocks() {
+            return false;
+        }
+        self.chips[select].reset();
+        for block in first_block..end {
+            self.chips[select].locks |= 1 << block;
+        }
+        true
+    }
+
     /// Check the scalars against the profile that will execute them.
     ///
     /// # Errors

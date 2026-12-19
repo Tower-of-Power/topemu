@@ -25,3 +25,5 @@ Read and write the window with Q4 clear on hardware with a NEO-IC8 card and with
 ## Current implementation choice
 
 MAME: register mode reads all ones and writes still land when unlocked; the bank has no visible effect on the 2 KiB card.
+
+Implemented (I-NG-CARD1, #883): latch Q4 (`SystemLatch::card_normal_space`) gates word reads (clear returns `0xFFFF`, set reads card data) and does not block writes; odd-byte writes to `380011` latch the 3-bit bank in `MemoryCard` (cleared on reset) without affecting the 11-bit 2 KiB index.
