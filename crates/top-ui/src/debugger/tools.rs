@@ -301,6 +301,7 @@ pub(super) struct Tools {
     render: render::Render,
     hot_pcs: bool,
     hardware_page: ngp::Page,
+    k2ge: crate::k2ge::Viewer,
     mix: top_host_api::NgpMixControl,
     search: search::Search,
     inspection: inspection::Inspection,
@@ -450,13 +451,21 @@ impl Tools {
                 cmd
             }
             (Panel::Hardware, Data::NgpHardware(view)) => {
-                match view {
-                    Ok(view) => ngp::hardware(ui, view, &mut self.hardware_page, &mut self.mix),
-                    Err(_) => {
-                        ui.label("The hardware viewers are unavailable at this cut.");
-                    }
+                if let Ok(view) = view {
+                    return ngp::hardware(
+                        ui,
+                        view,
+                        &mut self.hardware_page,
+                        &mut self.k2ge,
+                        &mut self.mix,
+                    )
+                    .map(|save| Command::SavePng {
+                        name: save.name,
+                        bytes: save.png,
+                    });
                 }
-                None
+                ui.label("The hardware viewers are unavailable at this cut.");
+                return None;
             }
             (Panel::Bios, Data::NgpBios { on, view }) => {
                 let cmd = tracking(ui, *on, Action::NgpBios, Action::ClearNgpBios);

@@ -689,14 +689,14 @@ fn encode(name: &str, image: &ColorImage) -> Save {
     }
 }
 
-struct Picture {
+pub(crate) struct Picture {
     title: &'static str,
     image: Option<Arc<ColorImage>>,
     texture: Option<TextureHandle>,
 }
 
 impl Picture {
-    fn new(title: &'static str) -> Self {
+    pub(crate) fn new(title: &'static str) -> Self {
         Self {
             title,
             image: None,
@@ -704,7 +704,7 @@ impl Picture {
         }
     }
 
-    fn show(&mut self, ui: &mut Ui, image: &ColorImage, zoom: f32) -> Response {
+    pub(crate) fn show(&mut self, ui: &mut Ui, image: &ColorImage, zoom: f32) -> Response {
         let fresh = Arc::new(image.clone());
         if self
             .image
@@ -725,7 +725,7 @@ impl Picture {
         }
         let size = Vec2::new(image.size[0] as f32, image.size[1] as f32) * zoom;
         ui.add(
-            egui::Image::new((self.texture.as_ref().expect("lspc texture").id(), size))
+            egui::Image::new((self.texture.as_ref().expect("viewer texture").id(), size))
                 .sense(Sense::click())
                 .alt_text(self.title),
         )

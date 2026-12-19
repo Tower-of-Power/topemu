@@ -1203,7 +1203,7 @@ impl Viewers {
         });
     }
 }
-fn palette_swatch(ui: &mut Ui, index: usize, locked: bool, fill: Color32) -> Response {
+pub(crate) fn palette_swatch(ui: &mut Ui, index: usize, locked: bool, fill: Color32) -> Response {
     let label = format!("{index:X}{}", if locked { "*" } else { "" });
     let ink = if crate::theme::contrast(Color32::WHITE, fill) >= 4.5 {
         Color32::WHITE
@@ -1294,7 +1294,7 @@ fn table_length(v: VdpDebug<'_>, table: usize) -> usize {
         },
     }
 }
-fn hover_pixel(response: &Response, zoom: f32) -> Option<[usize; 2]> {
+pub(crate) fn hover_pixel(response: &Response, zoom: f32) -> Option<[usize; 2]> {
     response
         .hover_pos()
         .and_then(|pos| image_pixel(response.rect, pos, zoom))
@@ -1307,7 +1307,7 @@ fn image_pixel(rect: Rect, pos: egui::Pos2, zoom: f32) -> Option<[usize; 2]> {
     let p = (pos - rect.min) / zoom;
     Some([p.x as usize, p.y as usize])
 }
-fn outline(
+pub(crate) fn outline(
     ui: &Ui,
     response: &Response,
     origin: [f32; 2],
@@ -1326,7 +1326,7 @@ fn outline(
         .with_clip_rect(response.rect.intersect(ui.clip_rect()))
         .rect_stroke(rect, 0., Stroke::new(1., color), egui::StrokeKind::Inside);
 }
-fn wrapped_outline(
+pub(crate) fn wrapped_outline(
     ui: &Ui,
     response: &Response,
     plane: [usize; 2],
@@ -1352,7 +1352,13 @@ fn wrapped_outline(
         }
     }
 }
-fn draw_grid(ui: &Ui, response: &Response, size: [usize; 2], cell: [usize; 2], zoom: f32) {
+pub(crate) fn draw_grid(
+    ui: &Ui,
+    response: &Response,
+    size: [usize; 2],
+    cell: [usize; 2],
+    zoom: f32,
+) {
     let painter = ui
         .painter()
         .with_clip_rect(response.rect.intersect(ui.clip_rect()));

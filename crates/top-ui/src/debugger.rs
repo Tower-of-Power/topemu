@@ -51,7 +51,7 @@ pub enum Command {
     Continue,
     Pause,
     Step(StepUnit),
-    /// Save a PNG the LSPC viewer built. The host shows the file dialog.
+    /// Save a PNG a hardware viewer built. The host shows the file dialog.
     SavePng {
         name: String,
         bytes: Vec<u8>,
