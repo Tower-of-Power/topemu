@@ -17,7 +17,9 @@
 //! (#883) adds the 2 KiB JEIDA memory-card slot model to [`card`]. I-NG-LINK1
 //! (#1063) adds the cartridge multi-play link window stub to [`cart_link`].
 //! I-NG-PROT1 (#910) adds the small cartridge protection devices (`PRO-CT0`,
-//! KOF98 header overlay and Metal Slug X serial) to [`protection`]. The
+//! KOF98 header overlay and Metal Slug X serial) to [`protection`].
+//! I-NG-CARTRAM (#923) adds the `BrezzaSoft` 8 KiB battery RAM address map and
+//! V-Liner input ports to [`cart_ram`]. The
 //! composition lives in `top_core::neogeo`, which re-exports this crate. The
 //! cartridge side of the connector is `top_cart::neogeo`.
 
@@ -30,6 +32,7 @@ extern crate alloc;
 pub mod board;
 pub mod card;
 pub mod cart_link;
+pub mod cart_ram;
 pub mod fetch;
 pub mod inspect;
 pub mod irq;

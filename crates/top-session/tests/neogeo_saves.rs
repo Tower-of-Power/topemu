@@ -14,16 +14,16 @@ use core::num::NonZeroU64;
 use top_core::{
     Play, RunOutcome, System, Time,
     neogeo::{
-        Board, Cartridge, Firmware, Fit, Input, NeoGeo,
+        Board, CART_RAM_8K_BYTES, CartRamProfile, Cartridge, Firmware, Fit, Input, NeoGeo,
         board::MEMCARD_BYTES,
         rtc::{Calendar, RtcPolicy},
     },
 };
 use top_session::{
-    NeoGeoOpenRequest, NeoGeoRtcChoice, NeoGeoSaves, neogeo_open_saves,
+    NeoGeoOpenRequest, NeoGeoRtcChoice, NeoGeoSaves, neogeo_cart_ram_boot, neogeo_open_saves,
     neogeo_persist::{
-        BiosChangePolicy, CabinetId, CardBody, CardId, Confirm, Lineage, MemFiles, Notice, Outcome,
-        Pumped, Skipped, Store,
+        BiosChangePolicy, CabinetId, CardBody, CardId, CartRamKey, Confirm, Lineage, MemFiles,
+        Notice, Outcome, Pumped, Skipped, Store,
     },
 };
 
@@ -695,4 +695,263 @@ fn open_refuses_cabinet_on_aes_same_new_cabinet_id_and_future_generation() {
     })
     .err();
     assert_eq!(gen_err, Some(NeoGeoOpenError::Generation));
+}
+
+/// Synthetic `BrezzaSoft` cartridge writing `val0` (byte) at `$200000 + off` and
+/// `val1` (word) at `$201FFE`, then kicking the watchdog.
+#[allow(clippy::cast_possible_truncation)]
+fn cart_ram_cartridge(
+    profile: CartRamProfile,
+    tag: u8,
+    off: u32,
+    val0: u8,
+    val1: u16,
+) -> Cartridge {
+    let mut p = vec![0xffu8; 0x20_0000];
+    p[..0x1000].fill(0);
+    p[0x0ff0] = tag;
+    let addr = 0x0020_0000 + off;
+    let code = [
+        0x13fc,
+        u16::from(val0),
+        (addr >> 16) as u16,
+        (addr & 0xffff) as u16,
+        0x33fc,
+        val1,
+        0x0020,
+        0x1ffe,
+        0x13fc,
+        0x0000,
+        0x0030,
+        0x0001, // MOVE.B #0,$300001 (watchdog kick)
+        0x60f6, // BRA.S loop
+    ];
+    words(&mut p, 0x100, &code);
+    Cartridge {
+        p: p.into_boxed_slice(),
+        m1: vec![0x76u8; 0x1_0000].into_boxed_slice(),
+        cart_ram: profile,
+        ..Cartridge::default()
+    }
+}
+
+fn open_cart_ram_session(
+    store: &mut Store<MemFiles>,
+    recipe_id: &str,
+    cartridge: Cartridge,
+    cabinet_id: Option<CabinetId>,
+) -> (Harness, CartRamKey) {
+    let board = if cabinet_id.is_some() {
+        Board::Mvs
+    } else {
+        Board::Aes
+    };
+    let fw = firmware(board, 1);
+    let probe =
+        System::neogeo_boot(board, fw.clone(), Some(cartridge.clone()), NonZeroU64::MIN).unwrap();
+    let bios_sha256 = probe.neogeo_bios_sha256();
+    let key = CartRamKey::derive(recipe_id, &probe.neogeo_region_digests());
+    let loaded = store.load(cabinet_id, None, &[key]).unwrap();
+    let cart_ram_boot = neogeo_cart_ram_boot(&loaded, key).unwrap();
+    let opened = neogeo_open_saves(&NeoGeoOpenRequest {
+        board,
+        bios_sha256,
+        cabinet_id,
+        card_id: None,
+        loaded: &loaded,
+        rtc: NeoGeoRtcChoice::Fixed(BASE_CAL),
+        bios_policy: BiosChangePolicy::Keep,
+        fit: Fit::default(),
+        dips: 0xff,
+    })
+    .unwrap();
+    let system = System::neogeo_boot_with_cart_ram(
+        board,
+        fw,
+        Some(cartridge),
+        &opened.cabinet,
+        &opened.card,
+        &cart_ram_boot,
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    (
+        Harness {
+            system,
+            saves: opened.saves,
+            bios_change: opened.bios_change,
+            rtc_seed: opened.rtc_seed,
+        },
+        key,
+    )
+}
+
+#[test]
+fn cart_ram_survives_reopen_via_offer_ack_and_detects_generation_conflict() {
+    let mut store = Store::new(MemFiles::default());
+
+    // First launch starts zeroed, writes bytes, confirms, offers and acks.
+    let (mut first, key) = open_cart_ram_session(
+        &mut store,
+        "synthetic-jockeygp",
+        cart_ram_cartridge(CartRamProfile::Ram8K, 1, 0, 0x42, 0xbabe),
+        Some(CAB_1),
+    );
+    assert!(
+        first
+            .system
+            .neogeo_cart_ram()
+            .unwrap()
+            .iter()
+            .all(|&b| b == 0)
+    );
+    run_to(&mut first.system, 100_000);
+    assert_eq!(first.system.neogeo_cart_ram().unwrap()[0], 0x42);
+    assert_eq!(
+        &first.system.neogeo_cart_ram().unwrap()[0x1ffe..0x2000],
+        &[0xba, 0xbe]
+    );
+    assert_eq!(
+        first.saves.confirm_cart_ram(&first.system, NOW, key),
+        Confirm::Queued
+    );
+    let job = first.saves.offer().unwrap().clone();
+    assert_eq!(job.cart_rams.len(), 1);
+    assert_eq!(job.cart_rams[0].key, key);
+    let res = store.commit(&job.commit());
+    assert!(first.saves.acknowledge(job.id, Outcome::of(&res)));
+    assert_eq!(first.saves.expected().cart_ram_head(&key), 1);
+
+    // Reopen sees the persisted 8 KiB RAM image.
+    let (reopened, key2) = open_cart_ram_session(
+        &mut store,
+        "synthetic-jockeygp",
+        cart_ram_cartridge(CartRamProfile::Ram8K, 1, 1, 0x99, 0x1234),
+        Some(CAB_1),
+    );
+    assert_eq!(key2, key);
+    let loaded_ram = reopened.system.neogeo_cart_ram().unwrap();
+    assert_eq!(loaded_ram.len(), CART_RAM_8K_BYTES);
+    assert_eq!(loaded_ram[0], 0x42);
+    assert_eq!(&loaded_ram[0x1ffe..0x2000], &[0xba, 0xbe]);
+
+    // Two stale concurrent writers on the same cartridge key: first wins,
+    // second hits a generation conflict and detaches permanently.
+    let (mut w1, _) = open_cart_ram_session(
+        &mut store,
+        "synthetic-jockeygp",
+        cart_ram_cartridge(CartRamProfile::Ram8K, 1, 2, 0x11, 0xaaaa),
+        Some(CAB_1),
+    );
+    let (mut w2, _) = open_cart_ram_session(
+        &mut store,
+        "synthetic-jockeygp",
+        cart_ram_cartridge(CartRamProfile::Ram8K, 1, 3, 0x22, 0xbbbb),
+        Some(CAB_1),
+    );
+    run_to(&mut w1.system, 100_000);
+    run_to(&mut w2.system, 100_000);
+    assert_eq!(
+        w1.saves.confirm_cart_ram(&w1.system, NOW + 1, key),
+        Confirm::Queued
+    );
+    assert_eq!(
+        w2.saves.confirm_cart_ram(&w2.system, NOW + 1, key),
+        Confirm::Queued
+    );
+
+    let j1 = w1.saves.offer().unwrap().clone();
+    let r1 = store.commit(&j1.commit());
+    assert!(w1.saves.acknowledge(j1.id, Outcome::of(&r1)));
+    let after_w1 = store.files().files.clone();
+
+    let j2 = w2.saves.offer().unwrap().clone();
+    let r2 = store.commit(&j2.commit());
+    let out2 = Outcome::of(&r2);
+    assert_eq!(out2, Outcome::Conflict);
+    assert!(w2.saves.acknowledge(j2.id, out2));
+    assert!(w2.saves.detached());
+    assert_eq!(w2.saves.take_notice(), Some(Notice::Detached));
+    assert_eq!(w2.saves.offer(), None);
+    assert_eq!(store.files().files, after_w1);
+}
+
+#[test]
+fn aba_witness_for_cartridge_ram_store_preserves_b_and_independent_keys() {
+    let mut store = Store::new(MemFiles::default());
+
+    // Cartridge A saves generation 1 to key_a (and shared cabinet CAB_1).
+    let (mut a, key_a) = open_cart_ram_session(
+        &mut store,
+        "synthetic-jockeygp",
+        cart_ram_cartridge(CartRamProfile::Ram8K, 1, 0, 0xaa, 0x1111),
+        Some(CAB_1),
+    );
+    let mut old_a = a.system.slot();
+    a.system.save(&mut old_a).unwrap();
+    run_to(&mut a.system, 100_000);
+    assert_eq!(
+        a.saves.confirm_cart_ram(&a.system, NOW, key_a),
+        Confirm::Queued
+    );
+    let job_a = a.saves.offer().unwrap().clone();
+    let res_a = store.commit(&job_a.commit());
+    assert!(a.saves.acknowledge(job_a.id, Outcome::of(&res_a)));
+
+    // Cartridge B (different key) opens the same store and saves to key_b.
+    let (mut b, key_b) = open_cart_ram_session(
+        &mut store,
+        "synthetic-vliner",
+        cart_ram_cartridge(CartRamProfile::Ram8KVlinerIo, 2, 0, 0xbb, 0x2222),
+        Some(CAB_1),
+    );
+    assert_ne!(key_a, key_b);
+    assert!(b.system.neogeo_cart_ram().unwrap().iter().all(|&b| b == 0));
+    run_to(&mut b.system, 100_000);
+    assert_eq!(
+        b.saves.confirm_cart_ram(&b.system, NOW + 10, key_b),
+        Confirm::Queued
+    );
+    let job_b = b.saves.offer().unwrap().clone();
+    let res_b = store.commit(&job_b.commit());
+    assert!(b.saves.acknowledge(job_b.id, Outcome::of(&res_b)));
+    let after_b = store.files().files.clone();
+
+    // Restore old savestate of A (foreign lineage), keep playing and unload.
+    a.system.load(&mut old_a).unwrap();
+    a.saves.restore(Lineage::Foreign);
+    assert!(a.saves.detached());
+    assert_eq!(a.saves.take_notice(), Some(Notice::Detached));
+    run_to(&mut a.system, 120_000);
+    assert_eq!(
+        a.saves.confirm_cart_ram(&a.system, NOW + 20, key_a),
+        Confirm::Skipped(Skipped::Detached)
+    );
+    assert!(a.saves.offer().is_none());
+    assert_eq!(store.files().files, after_b);
+
+    // Reopening A and B sees both persisted cartridge RAM images byte-identical.
+    let (re_a, _) = open_cart_ram_session(
+        &mut store,
+        "synthetic-jockeygp",
+        cart_ram_cartridge(CartRamProfile::Ram8K, 1, 0, 0x00, 0x0000),
+        Some(CAB_1),
+    );
+    assert_eq!(re_a.system.neogeo_cart_ram().unwrap()[0], 0xaa);
+    assert_eq!(
+        &re_a.system.neogeo_cart_ram().unwrap()[0x1ffe..0x2000],
+        &[0x11, 0x11]
+    );
+
+    let (re_b, _) = open_cart_ram_session(
+        &mut store,
+        "synthetic-vliner",
+        cart_ram_cartridge(CartRamProfile::Ram8KVlinerIo, 2, 0, 0x00, 0x0000),
+        Some(CAB_1),
+    );
+    assert_eq!(re_b.system.neogeo_cart_ram().unwrap()[0], 0xbb);
+    assert_eq!(
+        &re_b.system.neogeo_cart_ram().unwrap()[0x1ffe..0x2000],
+        &[0x22, 0x22]
+    );
 }

@@ -138,6 +138,9 @@ use top_state::{pod_enum, pod_struct};
 
 /// Bytes in one P window and in one bank step.
 pub const MIB: usize = 0x10_0000;
+/// Size in bytes of the battery-backed cartridge RAM on `BrezzaSoft`
+/// cartridges (`jockeygp`, `vliner`; S-NG-PROT R6, quirk 49).
+pub const CART_RAM_8K_BYTES: usize = 0x2000;
 /// Cartridge region count of the prepared image that this module reads.
 pub const REGIONS: usize = 6;
 /// Byte offset of the `"NEO-GEO"` signature in normalized big-endian P ROM.
@@ -275,6 +278,53 @@ impl Default for MslugxWorkRamHack {
     }
 }
 
+/// Battery-backed cartridge RAM and auxiliary I/O profile for `BrezzaSoft`
+/// cartridges (S-NG-PROT R6, quirks 49–52, U-2437).
+///
+/// Orthogonal to [`ProtectionKind`] and [`LinkProfile`]. The discriminants
+/// feed the configuration fingerprint, so they never change.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[repr(u8)]
+pub enum CartRamProfile {
+    /// Plain cartridge: no cartridge-side battery RAM or V-Liner I/O.
+    #[default]
+    None = 0,
+    /// 8 KiB battery-backed RAM at `$200000..=$201FFF` (`jockeygp`, `jockeygpa`).
+    Ram8K = 1,
+    /// 8 KiB battery-backed RAM at `$200000..=$201FFF` plus V-Liner operator
+    /// panel and auxiliary input ports at `$280000` and `$2C0000` (`vliner*`).
+    Ram8KVlinerIo = 2,
+}
+
+pod_enum!(CartRamProfile: u8 {
+    None = 0,
+    Ram8K = 1,
+    Ram8KVlinerIo = 2,
+});
+
+impl CartRamProfile {
+    /// Byte length of the cartridge battery RAM (`8192` when present, `0` otherwise).
+    #[must_use]
+    pub const fn ram_bytes(self) -> usize {
+        match self {
+            Self::None => 0,
+            Self::Ram8K | Self::Ram8KVlinerIo => CART_RAM_8K_BYTES,
+        }
+    }
+
+    /// Whether the cartridge carries the 8 KiB battery-backed RAM window.
+    #[must_use]
+    pub const fn has_ram(self) -> bool {
+        !matches!(self, Self::None)
+    }
+
+    /// Whether the cartridge carries the V-Liner `$280000` / `$2C0000` input ports.
+    #[must_use]
+    pub const fn has_vliner_io(self) -> bool {
+        matches!(self, Self::Ram8KVlinerIo)
+    }
+}
+
 /// The six normalized regions of one cartridge, in guest order (S-NG-CART
 /// layout part 1). The core never pads a region to a power of two. A region
 /// the recipe did not declare is empty. The regions are media: they stay
@@ -301,6 +351,8 @@ pub struct Cartridge {
     pub mslugx_workram_hack: MslugxWorkRamHack,
     /// Multi-play link-cable hardware profile of the cartridge PROG board.
     pub link: LinkProfile,
+    /// Battery-backed cartridge RAM and V-Liner I/O profile (`BrezzaSoft`, R6).
+    pub cart_ram: CartRamProfile,
 }
 
 impl Cartridge {

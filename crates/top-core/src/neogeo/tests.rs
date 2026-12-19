@@ -2764,3 +2764,304 @@ fn debug_system_snapshot_is_side_effect_free_and_writes_debug_dips() {
         Err(crate::DebugWriteMemoryError::Unavailable)
     );
 }
+
+// I-NG-CARTRAM (#923): BrezzaSoft 8 KiB battery RAM and V-Liner input ports
+// (S-NG-PROT R6, quirks 49–52, U-2437).
+
+fn brezza_cartridge(
+    p_len: usize,
+    fill_upper: u8,
+    code: &[u16],
+    cart_ram: CartRamProfile,
+) -> Cartridge {
+    let mut p = vec![fill_upper; p_len];
+    p[..0x1000].fill(0);
+    for vector in [0x64, 0x68, 0x6c] {
+        p[vector..vector + 4].copy_from_slice(&0x0000_0200u32.to_be_bytes());
+    }
+    words(&mut p, 0x100, code);
+    words(&mut p, 0x100 + 2 * code.len(), &[0x60fe]);
+    // Sentinel bytes in fixed P window to verify MAME's mirror for <=1 MiB P.
+    if p_len > 0x2002 {
+        p[0x2000] = 0x5a;
+        p[0x2001] = 0xa5;
+    }
+    Cartridge {
+        p: p.into_boxed_slice(),
+        m1: z80_program().into_boxed_slice(),
+        cart_ram,
+        ..Cartridge::default()
+    }
+}
+
+#[test]
+fn jockeygp_cart_ram_8k_rw_unclaimed_reads_reset_and_state_round_trip() {
+    let board = Board::Mvs;
+    let mut code = Code::default();
+    // Byte and word writes across the 8 KiB window ($200000..=$201FFF).
+    code.copy_byte(0x20_0000, 0x10_0200); // read initial boot byte
+    code.write_byte(0x20_0001, 0x3c);
+    code.write_word(0x20_0002, 0x1234);
+    code.write_word(0x20_1ffe, 0xcafe);
+    // Read back both RAM and unclaimed banked window ($202000 -> $FF fill).
+    code.copy_byte(0x20_0001, 0x10_0201);
+    code.copy_word(0x20_0002, 0x10_0202);
+    code.copy_word(0x20_1ffe, 0x10_0204);
+    code.copy_word(0x20_2000, 0x10_0206);
+    code.copy_word(0x28_0000, 0x10_0208); // no V-Liner I/O on Jockey GP
+    code.copy_word(0x2c_0000, 0x10_020a);
+    // Writes outside $200000..=$201FFF are ignored (except plain latch).
+    code.write_word(0x20_2000, 0x0000);
+    code.copy_word(0x20_2000, 0x10_020c);
+
+    let mut initial = vec![0u8; CART_RAM_8K_BYTES];
+    initial[0] = 0x7e;
+    let boot_ram = CartRamBoot {
+        image: Some(initial.clone().into_boxed_slice()),
+    };
+    let make = |ram_boot: &CartRamBoot| {
+        let cart = brezza_cartridge(0x20_0000, 0xff, &code.0, CartRamProfile::Ram8K);
+        System::neogeo_boot_with_cart_ram(
+            board,
+            firmware(board),
+            Some(cart),
+            &CabinetBoot::default(),
+            &CardBoot::default(),
+            ram_boot,
+            NonZeroU64::MIN,
+        )
+        .unwrap()
+    };
+
+    let mut sys = make(&boot_ram);
+    assert_eq!(sys.neogeo_cart_ram_profile(), CartRamProfile::Ram8K);
+    assert_eq!(sys.neogeo_vliner_io(), None);
+    assert_eq!(
+        sys.neogeo_cart_ram_seal(),
+        Some(CartRamSeal {
+            image_sha256: digest(&initial),
+        })
+    );
+    assert_eq!(sys.neogeo_cart_ram().unwrap()[0], 0x7e);
+
+    // Initial RAM bytes are boot inputs, not compatibility identity.
+    let zero_sys = make(&CartRamBoot::default());
+    assert_eq!(
+        sys.neogeo_state_identity().0,
+        zero_sys.neogeo_state_identity().0
+    );
+
+    let end = board.grid().field();
+    run(&mut sys, end);
+    let work = sys.neogeo_debug_memory(NeoGeoDebugMemory::Work);
+    assert_eq!(work[0x200], 0x7e);
+    assert_eq!(work[0x201], 0x3c);
+    assert_eq!(work_word(&sys, 0x202), 0x1234);
+    assert_eq!(work_word(&sys, 0x204), 0xcafe);
+    assert_eq!(work_word(&sys, 0x206), 0xffff, "MAME contract: $FF fill");
+    assert_eq!(work_word(&sys, 0x208), 0xffff);
+    assert_eq!(work_word(&sys, 0x20a), 0xffff);
+    assert_eq!(work_word(&sys, 0x20c), 0xffff);
+
+    let ram = sys.neogeo_cart_ram().unwrap();
+    assert_eq!(sys.neogeo_debug_memory(NeoGeoDebugMemory::CartRam), ram);
+    assert_eq!(&ram[..4], &[0x7e, 0x3c, 0x12, 0x34]);
+    assert_eq!(&ram[0x1ffe..0x2000], &[0xca, 0xfe]);
+    assert_eq!(
+        sys.neogeo_debug_banks_protection().protection,
+        NeoGeoProtectionView::CartRam8K {
+            bytes: CART_RAM_8K_BYTES,
+            nonzero_bytes: 6,
+        }
+    );
+
+    // Play vs Observed parity.
+    let mut observed = make(&boot_ram);
+    let mut slot = observed.slot();
+    let mut trace = Inspect::trace(Trace::default(), TableKind::Exact);
+    assert_eq!(
+        observed.run_until(&mut trace, at(board, end), &mut slot),
+        RunOutcome::Reached(at(board, end))
+    );
+    assert_eq!(hash(&mut observed), hash(&mut sys));
+
+    // Positional and File savestates preserve durable cartridge RAM block.
+    let mut scratch = sys.state_scratch();
+    let mut pos = vec![0; sys.neogeo_positional_size()];
+    sys.save_neogeo_positional(&mut pos, &mut scratch).unwrap();
+    let (size, _) = sys.neogeo_file_requirements(&mut scratch).unwrap();
+    let mut file = vec![0; size];
+    let len = sys.save_neogeo_file(&mut file, &mut scratch).unwrap();
+
+    let mut from_pos = make(&CartRamBoot::default());
+    from_pos.load_neogeo_positional(&pos, &mut scratch).unwrap();
+    assert_eq!(from_pos.neogeo_cart_ram(), sys.neogeo_cart_ram());
+
+    let mut from_file = make(&CartRamBoot::default());
+    from_file
+        .load_neogeo_file(
+            &file[..len],
+            &mut scratch,
+            &mut top_state::file::Directory::new(64),
+        )
+        .unwrap();
+    assert_eq!(from_file.neogeo_cart_ram(), sys.neogeo_cart_ram());
+
+    // Soft reset preserves battery cartridge RAM contents (quirk 49).
+    sys.submit_neogeo(at(board, end + 1_000), Input::Reset)
+        .unwrap();
+    run(&mut sys, 2 * end);
+    let after_reset = sys.neogeo_cart_ram().unwrap();
+    assert_eq!(&after_reset[..4], &[0x7e, 0x3c, 0x12, 0x34]);
+    assert_eq!(&after_reset[0x1ffe..0x2000], &[0xca, 0xfe]);
+}
+
+#[test]
+fn vliner_ram_and_ports_follow_mame_contract_and_survive_reset_and_restore() {
+    let board = Board::Mvs;
+    let mut code = Code::default();
+    code.write_word(0x20_0000, 0xabcd);
+    code.copy_word(0x20_0000, 0x10_0200);
+    // Unclaimed $202000 mirrors fixed P window for <=1 MiB P (MAME contract, U-2437).
+    code.copy_word(0x20_2000, 0x10_0202);
+    // V-Liner ports $280000 and $2C0000 (word and byte reads).
+    code.copy_word(cart_ram::VLINER_PANEL_ADDR, 0x10_0204);
+    code.copy_word(cart_ram::VLINER_AUX_ADDR, 0x10_0206);
+    code.copy_byte(0x28_0001, 0x10_0208);
+    code.copy_byte(0x2c_0001, 0x10_0209);
+    // Writes to input ports are ignored.
+    code.write_word(cart_ram::VLINER_PANEL_ADDR, 0x0000);
+    code.write_word(cart_ram::VLINER_AUX_ADDR, 0xffff);
+    code.copy_word(cart_ram::VLINER_PANEL_ADDR, 0x10_020a);
+    code.copy_word(cart_ram::VLINER_AUX_ADDR, 0x10_020c);
+
+    let make = || {
+        let cart = brezza_cartridge(0x10_0000, 0x00, &code.0, CartRamProfile::Ram8KVlinerIo);
+        System::neogeo_boot(board, firmware(board), Some(cart), NonZeroU64::MIN).unwrap()
+    };
+
+    let mut sys = make();
+    assert_eq!(sys.neogeo_cart_ram_profile(), CartRamProfile::Ram8KVlinerIo);
+    assert_eq!(sys.neogeo_vliner_io(), Some(VlinerIo::power_on()));
+    let end = board.grid().field();
+    run(&mut sys, end);
+
+    assert_eq!(work_word(&sys, 0x200), 0xabcd);
+    assert_eq!(work_word(&sys, 0x202), 0x5aa5, "fixed P mirror on 1 MiB P");
+    assert_eq!(work_word(&sys, 0x204), 0xffff, "idle panel");
+    assert_eq!(work_word(&sys, 0x206), 0x0003, "idle aux (MAME contract)");
+    assert_eq!(
+        sys.neogeo_debug_memory(NeoGeoDebugMemory::Work)[0x208],
+        0xff
+    );
+    assert_eq!(
+        sys.neogeo_debug_memory(NeoGeoDebugMemory::Work)[0x209],
+        0x03
+    );
+    assert_eq!(work_word(&sys, 0x20a), 0xffff);
+    assert_eq!(work_word(&sys, 0x20c), 0x0003);
+
+    // Submit timestamped V-Liner panel press (coin 1 + operator menu).
+    let pressed = cart_ram::VLINER_COIN1 | cart_ram::VLINER_OPERATOR;
+    sys.submit_neogeo(at(board, end + 1_000), Input::VlinerPanel(pressed))
+        .unwrap();
+    // Foreign grid rejected.
+    assert_eq!(
+        sys.submit_neogeo(at(Board::Aes, end + 1_000), Input::VlinerPanel(0)),
+        Err(SubmitError::Invalid)
+    );
+    // Soft reset preserves both RAM and live panel levels.
+    sys.submit_neogeo(at(board, end + 2_000), Input::Reset)
+        .unwrap();
+    run(&mut sys, 2 * end);
+    let expected_panel = 0xff00 | u16::from(!pressed);
+    assert_eq!(work_word(&sys, 0x204), expected_panel);
+    assert_eq!(
+        sys.neogeo_debug_banks_protection().protection,
+        NeoGeoProtectionView::VlinerIo {
+            cart_ram_bytes: CART_RAM_8K_BYTES,
+            nonzero_bytes: 2,
+            panel: expected_panel,
+            aux: cart_ram::VLINER_AUX_IDLE,
+        }
+    );
+
+    // Savestate round-trip preserves panel level and RAM.
+    let mut scratch = sys.state_scratch();
+    let (size, _) = sys.neogeo_file_requirements(&mut scratch).unwrap();
+    let mut file = vec![0; size];
+    let len = sys.save_neogeo_file(&mut file, &mut scratch).unwrap();
+    let mut restored = make();
+    restored
+        .load_neogeo_file(
+            &file[..len],
+            &mut scratch,
+            &mut top_state::file::Directory::new(64),
+        )
+        .unwrap();
+    assert_eq!(restored.neogeo_vliner_io(), sys.neogeo_vliner_io());
+    assert_eq!(restored.neogeo_cart_ram(), sys.neogeo_cart_ram());
+}
+
+#[test]
+fn cart_ram_profile_enters_identity_and_rejects_bad_boot_inputs() {
+    let make = |cart_ram, boot: &CartRamBoot| {
+        let cart = Cartridge {
+            p: vec![0; 0x10_0000].into_boxed_slice(),
+            m1: z80_program().into_boxed_slice(),
+            cart_ram,
+            ..Cartridge::default()
+        };
+        System::neogeo_boot_with_cart_ram(
+            Board::Mvs,
+            firmware(Board::Mvs),
+            Some(cart),
+            &CabinetBoot::default(),
+            &CardBoot::default(),
+            boot,
+            NonZeroU64::MIN,
+        )
+    };
+    let none = make(CartRamProfile::None, &CartRamBoot::default())
+        .unwrap()
+        .neogeo_state_identity()
+        .0;
+    let ram = make(CartRamProfile::Ram8K, &CartRamBoot::default())
+        .unwrap()
+        .neogeo_state_identity()
+        .0;
+    let vliner = make(CartRamProfile::Ram8KVlinerIo, &CartRamBoot::default())
+        .unwrap()
+        .neogeo_state_identity()
+        .0;
+    assert_ne!(none, ram);
+    assert_ne!(none, vliner);
+    assert_ne!(ram, vliner);
+
+    // Non-empty boot image rejected on plain cartridge and wrong size rejected on 8K.
+    assert_eq!(
+        make(
+            CartRamProfile::None,
+            &CartRamBoot {
+                image: Some(vec![0; CART_RAM_8K_BYTES].into_boxed_slice()),
+            },
+        )
+        .err(),
+        Some(BootError::CartRam)
+    );
+    assert_eq!(
+        make(
+            CartRamProfile::Ram8K,
+            &CartRamBoot {
+                image: Some(vec![0; 64].into_boxed_slice()),
+            },
+        )
+        .err(),
+        Some(BootError::CartRam)
+    );
+    let mut plain = make(CartRamProfile::None, &CartRamBoot::default()).unwrap();
+    assert_eq!(
+        plain.submit_neogeo(at(Board::Mvs, 1_000), Input::VlinerPanel(1)),
+        Err(SubmitError::Invalid)
+    );
+}

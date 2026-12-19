@@ -7,8 +7,8 @@
 //! port answers nothing rather than a value that would differ from the bus
 //! read, and the Z80 bank-select ports never move a bank.
 use super::{
-    Board, Cabinet, Fetch, Fit, FixBank, Kof98OverlayState, MemoryCard, NeoGeo, NeoGeoMachine,
-    ProtectionKind, RtcPolicy, TABLE, Upd4990a, inspect, latch,
+    Board, Cabinet, CartRamProfile, Fetch, Fit, FixBank, Kof98OverlayState, MemoryCard, NeoGeo,
+    NeoGeoMachine, ProtectionKind, RtcPolicy, TABLE, Upd4990a, inspect, latch,
     memory::{self, SOUND_RAM, WORK},
 };
 use crate::{
@@ -19,6 +19,15 @@ use alloc::vec::Vec;
 use top_bus::Observer;
 use top_state::Slot;
 use top_time::Time;
+
+/// Byte size and non-zero byte count of the optional 8 KiB cartridge RAM block.
+fn cart_ram_stats(block: Option<&top_state::MemBlock>) -> (usize, usize) {
+    block.map_or((0, 0), |ram| {
+        let bytes = ram.bytes();
+        let nonzero = bytes.iter().filter(|&&b| b != 0).count();
+        (bytes.len(), nonzero)
+    })
+}
 
 /// A Neo Geo processor, in the order of its bus masters.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -55,6 +64,8 @@ pub enum NeoGeoDebugMemory {
     CartridgeFix,
     /// The board SFIX ROM, empty on the AES.
     BoardFix,
+    /// Optional 8 KiB `BrezzaSoft` battery-backed cartridge RAM (`$200000..=$201FFF`).
+    CartRam,
 }
 
 /// Which fix source the system latch selects.
@@ -87,6 +98,16 @@ pub enum NeoGeoProtectionView {
         counter: u16,
         workram_hack_enabled: bool,
         workram_hack_fired: bool,
+    },
+    /// `BrezzaSoft` 8 KiB battery-backed cartridge RAM (`jockeygp`, S-NG-PROT R6).
+    CartRam8K { bytes: usize, nonzero_bytes: usize },
+    /// `BrezzaSoft` 8 KiB battery-backed cartridge RAM plus V-Liner I/O ports
+    /// (`vliner*`, S-NG-PROT R6).
+    VlinerIo {
+        cart_ram_bytes: usize,
+        nonzero_bytes: usize,
+        panel: u16,
+        aux: u16,
     },
 }
 
@@ -190,6 +211,9 @@ impl System<NeoGeo> {
             NeoGeoDebugMemory::Sprites => sys.config.cartridge.as_ref().map_or(&[], |c| &c.c),
             NeoGeoDebugMemory::CartridgeFix => sys.config.cartridge.as_ref().map_or(&[], |c| &c.s),
             NeoGeoDebugMemory::BoardFix => sys.config.firmware.sfix().unwrap_or(&[]),
+            NeoGeoDebugMemory::CartRam => {
+                sys.memory.cart_ram.as_ref().map_or(&[], |ram| ram.bytes())
+            }
         }
     }
 
@@ -264,7 +288,26 @@ impl System<NeoGeo> {
         let sys = &self.machine.sys;
         let c = &sys.controls;
         let protection = match sys.config.protection() {
-            ProtectionKind::None => NeoGeoProtectionView::None,
+            ProtectionKind::None => match sys.config.cart_ram_profile() {
+                CartRamProfile::None => NeoGeoProtectionView::None,
+                CartRamProfile::Ram8K => {
+                    let (bytes, nonzero_bytes) = cart_ram_stats(sys.memory.cart_ram.as_ref());
+                    NeoGeoProtectionView::CartRam8K {
+                        bytes,
+                        nonzero_bytes,
+                    }
+                }
+                CartRamProfile::Ram8KVlinerIo => {
+                    let (cart_ram_bytes, nonzero_bytes) =
+                        cart_ram_stats(sys.memory.cart_ram.as_ref());
+                    NeoGeoProtectionView::VlinerIo {
+                        cart_ram_bytes,
+                        nonzero_bytes,
+                        panel: c.vliner_io.panel(),
+                        aux: c.vliner_io.aux(),
+                    }
+                }
+            },
             ProtectionKind::ProCt0 => NeoGeoProtectionView::ProCt0 {
                 shift_register: c.protection.pro_ct0.shift_register(),
                 load: c.protection.pro_ct0.load_pin(),
