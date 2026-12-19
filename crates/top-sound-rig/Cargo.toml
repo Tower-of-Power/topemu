@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 top-audio = { path = "../top-audio" }
+top-ngp = { path = "../top-ngp" }
 top-opn2 = { path = "../top-opn2" }
 top-opnb = { path = "../top-opnb" }
 top-psg = { path = "../top-psg" }

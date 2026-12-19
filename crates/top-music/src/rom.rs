@@ -7,6 +7,7 @@ use std::{borrow::Cow, fmt};
 pub mod a2600;
 mod mode1;
 mod ngcd;
+pub mod ngp;
 pub mod package;
 mod sms;
 mod x32;
@@ -48,6 +49,9 @@ pub enum Error {
     Capacity { required: usize, available: usize },
     A2600Capacity { field: usize },
     A2600Package,
+    NgpRegion,
+    NgpCapacity { bytes: usize },
+    NgpPackage,
 }
 
 impl fmt::Display for Error {
@@ -100,6 +104,17 @@ impl fmt::Display for Error {
             Self::A2600Package => out.write_str(
                 "Atari 2600 export is a standalone cartridge, so there is no separate package",
             ),
+            Self::NgpRegion => out.write_str(
+                "Neo Geo Pocket has only the ngp-v1 profile; --region is unsupported",
+            ),
+            Self::NgpCapacity { bytes } => write!(
+                out,
+                "Neo Geo Pocket player and stream need {bytes} bytes of shared RAM. The image can use {} bytes",
+                top_ngp::sound::EXPORT_RAM
+            ),
+            Self::NgpPackage => out.write_str(
+                "Neo Geo Pocket export is a shared-RAM image, so there is no separate package",
+            ),
         }
     }
 }
@@ -124,6 +139,9 @@ pub fn export(
     }
     if song.target == crate::System::A2600 {
         return a2600::export(song, subsong, region);
+    }
+    if song.target == crate::System::Ngp {
+        return ngp::export(song, subsong, region);
     }
     if song.target != crate::System::Md {
         return sms::export(song, subsong, region);
