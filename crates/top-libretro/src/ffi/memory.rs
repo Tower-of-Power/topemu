@@ -198,6 +198,7 @@ pub struct Mirrors {
 }
 
 impl Mirrors {
+    #[allow(clippy::too_many_lines)] // Mirrors each session family's RAM layout into owned buffers.
     pub fn new(session: &mut Session) -> Self {
         match session {
             Session::NeoGeo(session) => {
@@ -324,6 +325,7 @@ impl Mirrors {
     /// bytes are the save file's, which for most boards are not laid out
     /// at a 68000 address, so they get their own address space, `SRAM`,
     /// from 0 (U-0082 records the choice). The host keeps its own copy.
+    #[allow(clippy::too_many_lines)] // Emits per-family libretro memory descriptors (U-0082).
     pub fn publish(&self, environment: Environment, session: &Session) {
         let mut descriptors = Vec::new();
         let cart_ram = match session {

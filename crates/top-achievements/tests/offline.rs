@@ -57,8 +57,6 @@ impl Drop for TempDir {
 
 #[derive(Clone, Debug)]
 struct RecordedRequest {
-    url: String,
-    method: HttpMethod,
     user_agent: String,
     debug_text: String,
     saw_login_password: bool,
@@ -92,8 +90,6 @@ impl HttpTransport for MockTransport {
             .unwrap_or("");
         let debug_text = format!("{request:?}");
         let rec = RecordedRequest {
-            url: request.url.clone(),
-            method: request.method,
             user_agent: request.user_agent.clone(),
             debug_text,
             saw_login_password: body_text.contains("p=super-secret-pw"),
@@ -171,9 +167,32 @@ where
     service.drain_events().into_iter().find(predicate)
 }
 
+fn wait_for_event_with_memory<F>(
+    service: &mut AchievementsService,
+    memory: &dyn AchievementMemory,
+    predicate: F,
+) -> Option<AchievementEvent>
+where
+    F: Fn(&AchievementEvent) -> bool,
+{
+    for _ in 0..16 {
+        let events = service.drain_events();
+        if let Some(found) = events.into_iter().find(|ev| predicate(ev)) {
+            return Some(found);
+        }
+        if !service.poll_blocking_once(Duration::from_secs(2)) {
+            break;
+        }
+        // `allow_background_memory_reads` is disabled, so `rcheevos` finishes
+        // game activation during `do_frame` using live memory.
+        service.do_frame(memory);
+    }
+    service.drain_events().into_iter().find(predicate)
+}
+
 fn test_config(build_id: &str, release_approved: bool) -> ServiceConfig {
     let mut cfg = ServiceConfig::new("0.1.0");
-    cfg.os_label = "Linux".to_owned();
+    "Linux".clone_into(&mut cfg.os_label);
     cfg.api_host = Some("https://ra.example.invalid".to_owned());
     cfg.policy = EligibilityPolicy::new()
         .with_native_build(build_id)
@@ -190,15 +209,17 @@ fn canonical_user_agent_format() {
     let mock = MockTransport::new();
     let cfg = test_config("native-1", true);
     let service = AchievementsService::with_transport(cfg, mock).expect("create service");
-    assert_eq!(service.user_agent(), "TopEmu/0.1.0 (Linux) rcheevos/12.5.0");
+    assert_eq!(service.user_agent(), "TopEmu/0.1.0 (Linux) rcheevos/12.5");
 }
 
 #[test]
 fn password_login_token_login_and_logout_redact_secrets() {
     let mock = MockTransport::new();
-    let mut service =
-        AchievementsService::with_transport(test_config("native-1", true), Arc::clone(&mock))
-            .expect("create service");
+    let mut service = AchievementsService::with_transport(
+        test_config("native-1", true),
+        Arc::clone(&mock) as Arc<dyn HttpTransport>,
+    )
+    .expect("create service");
 
     service
         .login_with_password("TestPlayer", "super-secret-pw")
@@ -225,10 +246,7 @@ fn password_login_token_login_and_logout_redact_secrets() {
     assert!(!recorded.is_empty());
     assert!(recorded[0].saw_login_password);
     assert!(!recorded[0].debug_text.contains("super-secret-pw"));
-    assert_eq!(
-        recorded[0].user_agent,
-        "TopEmu/0.1.0 (Linux) rcheevos/12.5.0"
-    );
+    assert_eq!(recorded[0].user_agent, "TopEmu/0.1.0 (Linux) rcheevos/12.5");
 
     service.logout();
     assert!(service.current_user().is_none());
@@ -366,6 +384,7 @@ fn achievement_trigger_reset_event_pause_gate_and_softcore_progress() {
 
     // Start in Softcore mode to test progress serialization round-trip and
     // RC_CLIENT_EVENT_RESET when switching to Hardcore mid-game.
+    let mut mem = MockMemory::new(Some(AchievementConsole::MegaDrive), 0x20000);
     service.set_hardcore_preference(false);
     let _hash = service
         .load_cartridge(
@@ -377,13 +396,12 @@ fn achievement_trigger_reset_event_pause_gate_and_softcore_progress() {
             },
         )
         .expect("load cartridge");
-    wait_for_event(&mut service, |ev| {
+    wait_for_event_with_memory(&mut service, &mem, |ev| {
         matches!(ev, AchievementEvent::GameLoaded { .. })
     })
     .expect("game loaded");
 
     // Softcore pause is never throttled.
-    let mut mem = MockMemory::new(Some(AchievementConsole::MegaDrive), 0x20000);
     assert_eq!(service.can_pause(), Ok(()));
     service.do_frame(&mem);
     assert_eq!(service.can_pause(), Ok(()));
@@ -444,6 +462,7 @@ fn achievement_trigger_reset_event_pause_gate_and_softcore_progress() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // Covers native, integrity, and Q19 hosted-core rules together.
 fn eligibility_policy_enforces_integrity_and_q19_hosted_allowlist() {
     let rom = b"abc";
     let content = ContentIdentity::from_resolved_bytes("test.md", rom, false);

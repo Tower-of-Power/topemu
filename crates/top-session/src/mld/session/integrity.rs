@@ -161,7 +161,6 @@ impl MldSession {
         self.depth = None;
         self.cd.clear_cheats_for_integrity();
         self.cd.palette = None;
-        self.cd.port_movie = None;
         self.cd.staging.swap_movie = None;
         self.cd.integrity_gate.enter(kind);
         self.cd.system.set_audio_mix(top_core::MdAudioMix::VA3);
@@ -597,16 +596,21 @@ mod tests {
 
         s.leave_integrity_claim();
         assert_eq!(s.active_integrity_claim(), None);
-        let initial = s.state_hash().unwrap();
+        assert!(s.cd.integrity_gate.is_tainted(s.cut().edge));
         assert_eq!(
+            s.cd.integrity_gate.check_entry(s.cut().edge),
+            Err(top_host_api::DebugError::IntegrityRequiresColdBoot)
+        );
+        let initial = s.state_hash().unwrap();
+        assert!(matches!(
             s.enter_integrity_claim(
                 IntegrityClaim::Verify,
                 s.replay_identity(),
                 initial,
                 s.initial_backup_digest(),
             ),
-            Err(ClaimError::RequiresColdBoot)
-        );
+            Err(ClaimError::Unsupported(_))
+        ));
         s.load_state(StateContext::File, StateSource::Bytes(&saved.0))
             .unwrap();
         assert_eq!(s.active_integrity_claim(), None);

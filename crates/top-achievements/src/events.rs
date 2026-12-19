@@ -196,6 +196,7 @@ pub enum AchievementEvent {
 }
 
 impl fmt::Debug for AchievementEvent {
+    #[allow(clippy::too_many_lines)] // Flat exhaustive match redacting `LoggedIn::token`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::LoggedIn {
@@ -312,6 +313,7 @@ impl fmt::Debug for AchievementEvent {
 /// Thread-safe snapshot of the current `RetroAchievements` session state for
 /// UI rendering and diagnostics. Contains zero passwords or API tokens.
 #[derive(Clone, Debug, PartialEq)]
+#[allow(clippy::struct_excessive_bools)] // Four independent `rcheevos` mode toggles.
 pub struct AchievementsSnapshot {
     /// Current connection state.
     pub connection: ConnectionState,

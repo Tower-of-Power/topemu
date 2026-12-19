@@ -8,7 +8,7 @@
 //! `crates/top-rcheevos/vendor/rcheevos/`, compiles it statically through `cc`
 //! in `build.rs`, and exposes safe Rust modules for:
 //!
-//! - [`console`]: console identifiers, display names, and RetroAchievements
+//! - [`console`]: console identifiers, display names, and `RetroAchievements`
 //!   memory-region maps.
 //! - [`hash`]: content MD5 hashing from memory buffers, file paths, or custom
 //!   panic-safe [`hash::FileReader`] / [`hash::CdReader`] callbacks.
@@ -37,7 +37,7 @@
 //!    `RC_HASH_NO_ENCRYPTED` and omits `src/rhash/hash_encrypted.c` and
 //!    `src/rhash/aes.c`; consequently `rc_hash_callbacks_t` omits the
 //!    `encryption` struct field `[1]`.
-//! 2. **External client and RAIntegration DLL bridges are omitted.**
+//! 2. **External client and `RAIntegration` DLL bridges are omitted.**
 //!    `build.rs` does not define `RC_CLIENT_SUPPORTS_EXTERNAL` or
 //!    `RC_CLIENT_SUPPORTS_RAINTEGRATION` and excludes
 //!    `src/rc_client_external.c` and `src/rc_client_raintegration.c` `[2]`.
@@ -49,7 +49,7 @@
 //!    `required_unpaused_frames * 3` `[3]`.
 //! 4. **Empty core names look "allowed" in `rc_libretro`.**
 //!    `rc_libretro_is_system_allowed` returns allowed for null/empty library
-//!    names; per ADR-0006 §1.6, the denylist supplements TopEmu's allowlist
+//!    names; per ADR-0006 §1.6, the denylist supplements `TopEmu`'s allowlist
 //!    and never replaces it `[4]`.
 //! 5. **Custom `FileReader::open` has no userdata parameter.** `rcheevos`'s
 //!    `rc_hash_filereader_open_file_handler` takes only `path_utf8`, and
@@ -71,7 +71,7 @@
 //! - Why Sega CD Word RAM is exposed as 128 KiB (`0x090000..=0x0AFFFF`) when
 //!   Word RAM is 256 KiB, and how it maps across Word RAM mode switches
 //!   (ADR-0006 §7).
-//! - Which RetroAchievements console ID applies to 32X CD titles (ADR-0006 §7).
+//! - Which `RetroAchievements` console ID applies to 32X CD titles (ADR-0006 §7).
 //!
 //! # References
 //!

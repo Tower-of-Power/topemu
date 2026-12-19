@@ -2206,7 +2206,7 @@ fn a5_dense_marks_retain_order_across_batches() {
 #[test]
 fn gate_p_conformance_md() {
     use crate::{IntegrityClaim, PaletteEdit};
-    use top_host_api::DebugError;
+    use top_host_api::{DebugError, Rule, RuleSelector};
 
     for claim in [
         IntegrityClaim::Hardcore,

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! RetroAchievements console identifiers, names, and memory-region maps.
+//! `RetroAchievements` console identifiers, names, and memory-region maps.
 
 use crate::ffi;
 
@@ -93,7 +93,7 @@ pub mod ids {
     pub const STANDALONE: u32 = 102;
 }
 
-/// Classification of a RetroAchievements memory region (`RC_MEMORY_TYPE_*`).
+/// Classification of a `RetroAchievements` memory region (`RC_MEMORY_TYPE_*`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MemoryType {
     SystemRam,
@@ -121,12 +121,12 @@ impl From<u8> for MemoryType {
     }
 }
 
-/// One contiguous RetroAchievements memory region for a console.
+/// One contiguous `RetroAchievements` memory region for a console.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MemoryRegion {
-    /// First address of the block as queried by RetroAchievements.
+    /// First address of the block as queried by `RetroAchievements`.
     pub start_address: u32,
-    /// Last address (inclusive) of the block as queried by RetroAchievements.
+    /// Last address (inclusive) of the block as queried by `RetroAchievements`.
     pub end_address: u32,
     /// Real hardware address corresponding to `start_address`.
     pub real_address: u32,
@@ -136,13 +136,13 @@ pub struct MemoryRegion {
     pub description: &'static str,
 }
 
-/// Returns the RetroAchievements display name for `console_id`.
+/// Returns the `RetroAchievements` display name for `console_id`.
 #[must_use]
 pub fn console_name(console_id: u32) -> &'static str {
     ffi::get_console_name(console_id)
 }
 
-/// Returns the RetroAchievements memory-region map defined for `console_id`.
+/// Returns the `RetroAchievements` memory-region map defined for `console_id`.
 #[must_use]
 pub fn console_memory_regions(console_id: u32) -> Vec<MemoryRegion> {
     ffi::get_console_memory_regions(console_id)

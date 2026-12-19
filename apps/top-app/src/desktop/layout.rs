@@ -185,8 +185,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let ra_pill_data = self
             .achievements
             .status_pill(&self.config.settings.retroachievements);
-        status_model.achievements =
+        let ra_pill =
             super::achievements::DesktopAchievements::as_status_pill(ra_pill_data.as_ref());
+        status_model.achievements = ra_pill.as_ref();
         if let Some(two) = screen_two {
             status_model.rewind_fields = two.rewind_fields;
             status_model.rewinding = two.rewinding;
@@ -261,6 +262,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let mut mdplus_answer = None;
         let mut mdplus_failure_answer = None;
         let mut ra_reset_answer = None;
+        let gl_active = self.gl_active();
         let mut frame = self.bridge.run(input, events, |ui| {
             if status_model.recording_seconds.is_some() {
                 ui.request_repaint_after(Duration::from_secs(1));
@@ -370,7 +372,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 .settings_window
                 .selected_system()
                 .map(|system| crate::bios::scoped_page(&self.bios.page, system));
-            let video_renderer = if self.gl_active() {
+            let video_renderer = if gl_active {
                 "OpenGL (shader preset active)"
             } else {
                 "SDL; OpenGL while a shader is on"

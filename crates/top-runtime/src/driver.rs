@@ -141,6 +141,7 @@ fn setup_meganet(
         })
 }
 
+#[allow(clippy::too_many_lines)] // Session/save/audio/hook initialization sequence.
 fn setup<S: RuntimeSession + 'static>(
     clock: &dyn Clock,
     save: io::Result<Option<(SaveWorker, Option<Vec<u8>>)>>,
@@ -466,6 +467,7 @@ impl Driver<'_> {
         result
     }
 
+    #[allow(clippy::too_many_lines)] // Command dispatch and pause/diagnostic publication.
     fn admit_commands(&mut self) -> bool {
         loop {
             match self.io.inbox.try_recv() {

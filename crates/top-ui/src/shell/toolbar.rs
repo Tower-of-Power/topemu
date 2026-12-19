@@ -55,7 +55,7 @@ impl Icon {
 }
 
 /// The reason a disabled Game Settings button gives.
-fn game_settings_hint(model: ShellModel<'_>, command: ShellCommand) -> Option<&'static str> {
+fn game_settings_hint(model: &ShellModel<'_>, command: ShellCommand) -> Option<&'static str> {
     matches!(
         command,
         ShellCommand::OpenGameSettings | ShellCommand::OpenLibraryGameSettings(_)
@@ -85,7 +85,12 @@ fn pause_button(game: Option<RunningGame<'_>>) -> (&'static str, Icon, bool, She
 }
 
 impl Shell {
-    pub(super) fn toolbar(&mut self, ui: &mut Ui, model: ShellModel<'_>, output: &mut ShellOutput) {
+    pub(super) fn toolbar(
+        &mut self,
+        ui: &mut Ui,
+        model: &ShellModel<'_>,
+        output: &mut ShellOutput,
+    ) {
         use ShellCommand as Cmd;
         let tools = self.toolbar_tools(model);
         top_bar(ui, model.fullscreen, "shell toolbar", |ui| {
@@ -182,7 +187,7 @@ impl Shell {
 
     fn toolbar_tools(
         &self,
-        model: ShellModel<'_>,
+        model: &ShellModel<'_>,
     ) -> [(&'static str, Icon, bool, ShellCommand); 12] {
         use ShellCommand as Cmd;
         let enabled = |key: Hotkey| key.enabled(model, self.slot);
@@ -250,7 +255,7 @@ impl Shell {
     /// Settings → Game settings… menu item chooses.
     fn game_settings_button(
         &self,
-        model: ShellModel<'_>,
+        model: &ShellModel<'_>,
     ) -> (&'static str, Icon, bool, ShellCommand) {
         // A running game decides: the library selection is not looked up.
         let selected = model
@@ -393,7 +398,7 @@ mod tests {
                         fullscreen,
                         ..Default::default()
                     };
-                    for (title, icon, _, command) in shell.toolbar_tools(model) {
+                    for (title, icon, _, command) in shell.toolbar_tools(&model) {
                         if matches!(
                             command,
                             ShellCommand::TogglePause

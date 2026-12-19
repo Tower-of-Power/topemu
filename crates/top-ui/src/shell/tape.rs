@@ -42,7 +42,7 @@ fn waiting(tape: &TapeStatus) -> Option<String> {
 
 impl Shell {
     /// The deck under the picture, while a Supercharger is running.
-    pub(super) fn tape_bar(ui: &mut Ui, model: ShellModel<'_>, out: &mut Vec<ShellCommand>) {
+    pub(super) fn tape_bar(ui: &mut Ui, model: &ShellModel<'_>, out: &mut Vec<ShellCommand>) {
         let Some(tape) = model.status.tape() else {
             return;
         };

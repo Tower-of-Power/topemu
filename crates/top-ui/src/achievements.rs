@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Pure-Rust RetroAchievements HUD overlays, status pill model, and drawer.
+//! Pure-Rust `RetroAchievements` HUD overlays, status pill model, and drawer.
 //!
 //! Zero dependency on `top-rcheevos` or `top-achievements`. All HUD overlays
 //! automatically suppress themselves when `Game only (OBS)` mode is active.
@@ -23,7 +23,7 @@ pub const SOFTCORE_SILVER_SUBTLE: Color32 = Color32::from_rgb(0x28, 0x2e, 0x38);
 
 const RICH_PRESENCE_PILL_MAX_CHARS: usize = 36;
 
-/// High-level RetroAchievements session state for the status bar pill and menu.
+/// High-level `RetroAchievements` session state for the status bar pill and menu.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum AchievementsState {
     #[default]
@@ -144,7 +144,7 @@ pub fn pause_lock_message(remaining_frames: u32, fps: f64) -> String {
     }
 }
 
-/// Kind of in-game RetroAchievements toast notification.
+/// Kind of in-game `RetroAchievements` toast notification.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum ToastKind {
     #[default]
@@ -243,7 +243,7 @@ pub struct LeaderboardTracker {
     pub value: String,
 }
 
-/// View model for all non-blocking RetroAchievements viewport overlays.
+/// View model for all non-blocking `RetroAchievements` viewport overlays.
 #[derive(Clone, Debug, Default)]
 pub struct HudModel<'a> {
     /// When `true` (`Game only (OBS)` mode), all overlays are suppressed.
@@ -254,7 +254,7 @@ pub struct HudModel<'a> {
     pub leaderboards: &'a [LeaderboardTracker],
 }
 
-/// Draws the non-blocking RetroAchievements overlays inside `area`.
+/// Draws the non-blocking `RetroAchievements` overlays inside `area`.
 ///
 /// Does nothing when [`HudModel::game_only`] is `true`.
 pub fn show_hud(ui: &mut Ui, area: Rect, model: &HudModel<'_>) {
@@ -666,7 +666,7 @@ pub fn mastery_fraction(header: &GameHeader) -> f32 {
     (header.unlocked_count as f32 / header.total_count as f32).clamp(0.0, 1.0)
 }
 
-/// Persistent UI state for the RetroAchievements drawer window.
+/// Persistent UI state for the `RetroAchievements` drawer window.
 #[derive(Clone, Debug, Default)]
 pub struct AchievementsDrawer {
     pub open: bool,

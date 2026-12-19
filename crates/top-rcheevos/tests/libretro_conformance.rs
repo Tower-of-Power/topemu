@@ -261,7 +261,7 @@ fn sega_32x_full_and_top_libretro_maps() {
     let guest_wram = asymmetric_pattern(0x1_0000, 19, 0x22);
     let mirror_wram = word_swapped(&guest_wram);
     let sdram = asymmetric_pattern(0x4_0000, 41, 0x33);
-    let sram = asymmetric_pattern(0x1_0000, 47, 0x44);
+    let save_ram = asymmetric_pattern(0x1_0000, 47, 0x44);
 
     let full_descs = [
         MemoryDescriptor {
@@ -286,12 +286,12 @@ fn sega_32x_full_and_top_libretro_maps() {
         },
         MemoryDescriptor {
             flags: RETRO_MEMDESC_SAVE_RAM,
-            data: &sram,
+            data: &save_ram,
             offset: 0,
             start: 0,
             select: 0,
             disconnect: 0,
-            len: sram.len(),
+            len: save_ram.len(),
             addrspace: Some("SRAM"),
         },
     ];
@@ -304,7 +304,7 @@ fn sega_32x_full_and_top_libretro_maps() {
     );
     assert_eq!(
         read_slice(&regions, 0x04_fffe, 4),
-        vec![sdram[0x3_fffe], sdram[0x3_ffff], sram[0], sram[1]]
+        vec![sdram[0x3_fffe], sdram[0x3_ffff], save_ram[0], save_ram[1]]
     );
 
     // Current `top-libretro` export (SH-2 SDRAM + Cart SRAM; MD 68K RAM pending `top-session`).
@@ -314,7 +314,7 @@ fn sega_32x_full_and_top_libretro_maps() {
     assert_eq!(partial_regions.total_size(), 0x06_0000);
     assert!(partial_regions.find(0x00_0000).is_none());
     assert_eq!(read_byte(&partial_regions, 0x01_0000), sdram[0]);
-    assert_eq!(read_byte(&partial_regions, 0x05_0000), sram[0]);
+    assert_eq!(read_byte(&partial_regions, 0x05_0000), save_ram[0]);
 }
 
 #[test]

@@ -214,7 +214,7 @@ pub enum ShellCommand {
     OpenLibraryGameSettings(GameId),
     /// Open the global settings on the Controls page.
     OpenControls,
-    /// Open the RetroAchievements drawer.
+    /// Open the `RetroAchievements` drawer.
     OpenAchievements,
     ScKeyboardCapture(bool),
     MouseCapture(bool),
@@ -432,7 +432,7 @@ impl Hotkey {
     }
 
     /// The menu item's text, which names the state it acts on.
-    fn menu_label(self, model: ShellModel<'_>, slot: SlotNumber) -> String {
+    fn menu_label(self, model: &ShellModel<'_>, slot: SlotNumber) -> String {
         match self {
             Self::TogglePause if model.game.is_some_and(|game| game.paused) => "Resume".into(),
             Self::TogglePause => "Pause".into(),
@@ -443,7 +443,7 @@ impl Hotkey {
         }
     }
 
-    fn enabled(self, model: ShellModel<'_>, slot: SlotNumber) -> bool {
+    fn enabled(self, model: &ShellModel<'_>, slot: SlotNumber) -> bool {
         let Some(game) = model.game else { return false };
         match self {
             Self::CycleMarsView => model.status.mars_view.is_some(),
@@ -714,7 +714,7 @@ impl Shell {
             && !egui::Popup::is_any_open(ui.ctx())
             && !ui.ctx().text_edit_focused()
             && ui.memory(|memory| memory.is_above_modal_layer(ui.layer_id()));
-        if shortcuts_available && self.refresh_pressed(ui, model) {
+        if shortcuts_available && self.refresh_pressed(ui, &model) {
             output.commands.push(ShellCommand::RefreshLibrary);
         }
         if model.game.is_some() && shortcuts_available {
@@ -722,7 +722,7 @@ impl Shell {
                 match action {
                     Hotkey::RewindHold => self.rewind_key = model.status.rewind_supported(),
                     Hotkey::FastForwardHold => self.fast_forward_key = true,
-                    _ => self.dispatch(ui, model, action, &mut output.commands),
+                    _ => self.dispatch(ui, &model, action, &mut output.commands),
                 }
             }
             self.rewind_key &= self.hotkey_down(ui, Hotkey::RewindHold);
@@ -733,11 +733,11 @@ impl Shell {
         }
         output.rewind_held = self.rewind_key;
         output.fast_forward_held = self.fast_forward_key;
-        if self.game_only && self.capture_view(ui, model, &mut output) {
+        if self.game_only && self.capture_view(ui, &model, &mut output) {
             return output;
         }
         if model.fullscreen {
-            self.fullscreen(ui, model, workspace.is_some(), &mut output);
+            self.fullscreen(ui, &model, workspace.is_some(), &mut output);
             return output;
         }
         if self.fullscreen_cursor_until.take().is_some() {
@@ -752,12 +752,12 @@ impl Shell {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(250));
         }
-        self.menu(ui, model, workspace.is_some(), &mut output);
+        self.menu(ui, &model, workspace.is_some(), &mut output);
         if self.library.view.toolbar {
-            self.toolbar(ui, model, &mut output);
+            self.toolbar(ui, &model, &mut output);
         }
         let chips = status::chips(
-            model,
+            &model,
             self.slot,
             self.library.scan_progress(),
             self.launching.as_ref(),
@@ -769,8 +769,8 @@ impl Shell {
             .exact_size(height)
             .show(ui, |ui| output.commands.extend(status::show(ui, lines)));
         if model.game.is_some() {
-            self.console_bar(ui, model, &mut output.commands);
-            Self::tape_bar(ui, model, &mut output.commands);
+            self.console_bar(ui, &model, &mut output.commands);
+            Self::tape_bar(ui, &model, &mut output.commands);
         }
 
         let Some(game) = model.game else {
@@ -826,7 +826,7 @@ impl Shell {
                 self.guest_modal(ui, &mut output.commands);
             });
         self.picker
-            .show(ui, game.slots, &mut self.slot, model, &mut output.commands);
+            .show(ui, game.slots, &mut self.slot, &model, &mut output.commands);
         output
     }
 
@@ -835,7 +835,7 @@ impl Shell {
     fn capture_view(
         &mut self,
         ui: &mut Ui,
-        model: ShellModel<'_>,
+        model: &ShellModel<'_>,
         output: &mut ShellOutput,
     ) -> bool {
         let exit = ui.input_mut(|input| {
@@ -864,7 +864,7 @@ impl Shell {
     fn fullscreen(
         &mut self,
         ui: &mut Ui,
-        model: ShellModel<'_>,
+        model: &ShellModel<'_>,
         debugger_open: bool,
         output: &mut ShellOutput,
     ) {
@@ -1001,7 +1001,7 @@ impl Shell {
         }
     }
 
-    fn refresh_shortcuts(&self, model: ShellModel<'_>) -> impl Iterator<Item = KeyboardShortcut> {
+    fn refresh_shortcuts(&self, model: &ShellModel<'_>) -> impl Iterator<Item = KeyboardShortcut> {
         use egui::{Key, Modifiers};
 
         let command = crate::host_modifiers(
@@ -1029,7 +1029,7 @@ impl Shell {
         .flatten()
     }
 
-    fn refresh_pressed(&self, ui: &Ui, model: ShellModel<'_>) -> bool {
+    fn refresh_pressed(&self, ui: &Ui, model: &ShellModel<'_>) -> bool {
         ui.input_mut(|input| {
             let mut pressed = false;
             if input.focused {
@@ -1161,7 +1161,7 @@ impl Shell {
     fn dispatch(
         &mut self,
         ui: &Ui,
-        model: ShellModel<'_>,
+        model: &ShellModel<'_>,
         action: Hotkey,
         out: &mut Vec<ShellCommand>,
     ) {
@@ -1210,7 +1210,7 @@ impl Shell {
     fn menu(
         &mut self,
         ui: &mut Ui,
-        model: ShellModel<'_>,
+        model: &ShellModel<'_>,
         debugger_open: bool,
         output: &mut ShellOutput,
     ) {
@@ -1545,7 +1545,7 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
         }
     }
 
-    fn gg_system_menu(&self, ui: &mut Ui, model: ShellModel<'_>, out: &mut Vec<ShellCommand>) {
+    fn gg_system_menu(&self, ui: &mut Ui, model: &ShellModel<'_>, out: &mut Vec<ShellCommand>) {
         let selected = self
             .library
             .selected_game_gear()
@@ -1593,7 +1593,7 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
         }
     }
 
-    fn view_menu(&mut self, ui: &mut Ui, model: ShellModel<'_>, out: &mut Vec<ShellCommand>) {
+    fn view_menu(&mut self, ui: &mut Ui, model: &ShellModel<'_>, out: &mut Vec<ShellCommand>) {
         let menu = bar_menu(ui, "View", |ui| {
             let shortcut = self
                 .refresh_shortcuts(model)
@@ -1686,7 +1686,7 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
     fn debug_menu(
         &mut self,
         ui: &mut Ui,
-        model: ShellModel<'_>,
+        model: &ShellModel<'_>,
         debugger_open: bool,
         out: &mut Vec<ShellCommand>,
     ) {
@@ -1751,7 +1751,7 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
         menu_title(ui, &menu);
     }
 
-    fn debug_viewers(&self, ui: &mut Ui, model: ShellModel<'_>, out: &mut Vec<ShellCommand>) {
+    fn debug_viewers(&self, ui: &mut Ui, model: &ShellModel<'_>, out: &mut Vec<ShellCommand>) {
         let converter = model
             .status
             .board
@@ -1805,7 +1805,7 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
     fn hotkey_item(
         &mut self,
         ui: &mut Ui,
-        model: ShellModel<'_>,
+        model: &ShellModel<'_>,
         action: Hotkey,
         out: &mut Vec<ShellCommand>,
     ) {
@@ -2082,7 +2082,7 @@ impl Shell {
 
 /// View → 32X video view: one radio per view, and the composite pane's
 /// check box while two panes are shown.
-fn mars_view_menu(ui: &mut Ui, model: ShellModel<'_>, out: &mut Vec<ShellCommand>) {
+fn mars_view_menu(ui: &mut Ui, model: &ShellModel<'_>, out: &mut Vec<ShellCommand>) {
     ui.add_enabled_ui(model.status.mars_view.is_some(), |ui| {
         ui.menu_button("32X video view", |ui| {
             for view in top_host_api::S32xView::ALL {

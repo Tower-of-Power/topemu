@@ -2168,15 +2168,15 @@ mod tests {
 
     #[test]
     fn badge_png_decodes_valid_image_and_rejects_oversized() {
-        let mut encoded = Vec::new();
+        let mut valid_png = Vec::new();
         {
-            let mut encoder = png::Encoder::new(&mut encoded, 1, 1);
+            let mut encoder = png::Encoder::new(&mut valid_png, 1, 1);
             encoder.set_color(png::ColorType::Rgba);
             encoder.set_depth(png::BitDepth::Eight);
             let mut writer = encoder.write_header().unwrap();
             writer.write_image_data(&[0xF5, 0xC4, 0x51, 0xFF]).unwrap();
         }
-        let img = decode_badge_png(&encoded).expect("valid 1x1 badge decodes");
+        let img = decode_badge_png(&valid_png).expect("valid 1x1 badge decodes");
         assert_eq!(img.size, [1, 1]);
 
         let mut huge = Vec::new();
@@ -2217,12 +2217,13 @@ mod tests {
             time: 0.0,
             focused: true,
         };
-        let frame = bridge.run(input, Vec::new(), |ui| {
+        let mut frame = bridge.run(input, Vec::new(), |ui| {
             ra.draw_overlays(ui, None, &config.settings.retroachievements, true);
         });
         assert!(
             frame.meshes.is_empty(),
             "OBS Game-only mode must emit zero RA overlay meshes"
         );
+        frame.textures.clear();
     }
 }

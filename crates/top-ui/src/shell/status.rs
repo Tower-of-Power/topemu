@@ -72,8 +72,8 @@ pub struct ShellStatus<'a> {
     /// Why the chosen shader preset was turned off, if it was. View has
     /// the command that turns it back on (Q88).
     pub shader_off: Option<&'a str>,
-    /// Compact RetroAchievements status bar pill reading, if configured.
-    pub achievements: Option<crate::achievements::StatusPill<'a>>,
+    /// Compact `RetroAchievements` status bar pill reading, if configured.
+    pub achievements: Option<&'a crate::achievements::StatusPill<'a>>,
 }
 
 impl ShellStatus<'_> {
@@ -260,7 +260,7 @@ impl Tone {
 
 /// The chips, in section 6's order, each a function of the model alone.
 pub(super) fn chips(
-    model: ShellModel<'_>,
+    model: &ShellModel<'_>,
     slot: SlotNumber,
     scan: Option<&str>,
     launching: Option<&super::Launching>,
@@ -341,7 +341,7 @@ pub(super) fn chips(
     out
 }
 
-fn achievements_chip(pill: crate::achievements::StatusPill<'_>) -> Chip {
+fn achievements_chip(pill: &crate::achievements::StatusPill<'_>) -> Chip {
     let label = pill.pill_text();
     let short = (label != pill.state.pill_label()).then(|| pill.state.pill_label().to_owned());
     Chip {
@@ -422,7 +422,7 @@ fn board_chip(board: &BoardReading<'_>) -> Chip {
     }
 }
 
-fn debug_status(out: &mut Vec<Chip>, model: ShellModel<'_>) {
+fn debug_status(out: &mut Vec<Chip>, model: &ShellModel<'_>) {
     if model.debug_modified {
         chip(
             out,
@@ -441,7 +441,7 @@ fn debug_status(out: &mut Vec<Chip>, model: ShellModel<'_>) {
     }
 }
 
-fn playback(out: &mut Vec<Chip>, model: ShellModel<'_>) {
+fn playback(out: &mut Vec<Chip>, model: &ShellModel<'_>) {
     let status = model.status;
     if let Some(seconds) = status.rewind_seconds {
         let verb = if status.rewinding {
@@ -504,7 +504,7 @@ fn hacks(out: &mut Vec<Chip>, fired: &[(&str, &str)]) {
     );
 }
 
-fn speed(out: &mut Vec<Chip>, model: ShellModel<'_>) {
+fn speed(out: &mut Vec<Chip>, model: &ShellModel<'_>) {
     match (model.game, model.status.speed) {
         (None, _) => chip(out, "Ready", "No game is running.", Tone::Quiet),
         (Some(game), _) if game.paused => {
@@ -778,7 +778,7 @@ mod mdplus_tests {
                 },
                 ..ShellModel::default()
             };
-            let chip = chips(model, SlotNumber::default(), None, None).remove(0);
+            let chip = chips(&model, SlotNumber::default(), None, None).remove(0);
             assert_eq!(chip.label, reading.short);
             assert_eq!(chip.description, reading.detail);
             assert_eq!(matches!(chip.tone, Tone::Warning), warning);
@@ -891,18 +891,19 @@ mod achievements_status_tests {
             (AchievementsState::Offline, "RA: Offline"),
         ];
         for (state, expected) in states {
+            let pill_reading = StatusPill {
+                state,
+                rich_presence: None,
+                detail: None,
+            };
             let model = ShellModel {
                 status: ShellStatus {
-                    achievements: Some(StatusPill {
-                        state,
-                        rich_presence: None,
-                        detail: None,
-                    }),
+                    achievements: Some(&pill_reading),
                     ..ShellStatus::default()
                 },
                 ..ShellModel::default()
             };
-            let found = chips(model, SlotNumber::default(), None, None);
+            let found = chips(&model, SlotNumber::default(), None, None);
             let pill = found
                 .iter()
                 .find(|chip| chip.command == Some(super::super::ShellCommand::OpenAchievements))
@@ -914,7 +915,7 @@ mod achievements_status_tests {
         crate::install_fonts(&ctx);
         ctx.enable_accesskit();
 
-        let pill = achievements_chip(StatusPill {
+        let pill = achievements_chip(&StatusPill {
             state: AchievementsState::Hardcore,
             rich_presence: Some("Zone 1"),
             detail: None,

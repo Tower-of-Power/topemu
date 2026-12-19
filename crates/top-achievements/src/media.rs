@@ -236,6 +236,8 @@ impl CdReader for DiscCdReader<'_> {
         }
         let mut written = 0usize;
         let mut current_sector = sector;
+        // Type-inferred normalized frame avoids adding a `top-core` dependency.
+        #[allow(clippy::default_trait_access)]
         let mut frame = Default::default();
         while written < buf.len() {
             let Some(abs_frame) = self.disc_origin.checked_add(current_sector) else {
@@ -286,8 +288,8 @@ fn sector_payload(raw: &[u8; 2352], is_data: bool) -> &[u8] {
     }
     if raw[..12] == CD_SYNC_HEADER {
         match raw[15] {
-            0x01 => &raw[16..16 + 2048],
             0x02 => &raw[24..24 + 2048],
+            // Mode 1 (0x01) and fallback both carry user data at byte offset 16.
             _ => &raw[16..16 + 2048],
         }
     } else {

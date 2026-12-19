@@ -98,7 +98,8 @@ impl FileReader for PanickingFileReader {
 #[test]
 fn version_matches_vendored_release() {
     assert_eq!(version(), 12_005_000);
-    assert_eq!(version_string(), "12.5.0");
+    // `rc_version.h` omits the `.0` patch suffix when `RCHEEVOS_VERSION_PATCH == 0`.
+    assert_eq!(version_string(), "12.5");
 }
 
 #[test]
@@ -204,7 +205,7 @@ fn md5_buffer_and_custom_file_reader_hashing() {
 #[test]
 fn user_agent_clause_and_mode_flags() {
     let mut client = RcClient::new(|_, _| 0, |_, _| {}).expect("rc_client_create should succeed");
-    assert!(client.user_agent_clause().contains("rcheevos/12.5.0"));
+    assert!(client.user_agent_clause().contains("rcheevos/12.5"));
     assert!(client.get_hardcore_enabled());
     assert!(!client.get_unofficial_enabled());
     assert!(!client.get_encore_mode_enabled());
@@ -356,7 +357,7 @@ fn synthetic_achievement_trigger_with_mock_server() {
             } else {
                 r#"{"Success":true}"#
             };
-            handle.complete(&ServerResponse::ok(body));
+            let _ = handle.complete(&ServerResponse::ok(body));
         },
     )
     .expect("rc_client_create should succeed");

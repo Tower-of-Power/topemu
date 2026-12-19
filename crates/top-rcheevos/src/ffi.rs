@@ -47,6 +47,11 @@ type c_time_t = i64;
 #[cfg(all(not(target_os = "windows"), target_pointer_width = "32"))]
 type c_time_t = i32;
 
+#[allow(clippy::useless_conversion)] // `c_time_t` is `i32` on 32-bit targets and `i64` on 64-bit targets.
+fn time_to_i64(t: c_time_t) -> i64 {
+    i64::from(t)
+}
+
 // ---------------------------------------------------------------------------
 // Opaque C handles
 // ---------------------------------------------------------------------------
@@ -760,6 +765,7 @@ pub(crate) fn get_console_memory_regions(console_id: u32) -> Vec<MemoryRegion> {
 // Hashing + scoped panic-safe custom reader bridges
 // ---------------------------------------------------------------------------
 
+#[derive(Clone, Copy)]
 struct RawFileReaderVtable {
     data: *mut c_void,
     open: fn(*mut c_void, &str) -> Option<FileHandle>,
@@ -769,6 +775,7 @@ struct RawFileReaderVtable {
     close: fn(*mut c_void, FileHandle),
 }
 
+#[derive(Clone, Copy)]
 struct RawCdReaderVtable {
     data: *mut c_void,
     open_track: fn(*mut c_void, &str, u32) -> Option<TrackHandle>,
@@ -782,20 +789,7 @@ thread_local! {
     static ACTIVE_CD_READER: Cell<Option<RawCdReaderVtable>> = const { Cell::new(None) };
 }
 
-// RawFileReaderVtable / RawCdReaderVtable must be Copy for Cell::replace/get.
-impl Clone for RawFileReaderVtable {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-impl Copy for RawFileReaderVtable {}
-
-impl Clone for RawCdReaderVtable {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-impl Copy for RawCdReaderVtable {}
+// RawFileReaderVtable / RawCdReaderVtable derive Copy for Cell::replace/get.
 
 fn make_file_vtable() -> RawFileReaderVtable {
     fn open_impl(data: *mut c_void, path: &str) -> Option<FileHandle> {
@@ -1025,7 +1019,7 @@ struct HashIteratorGuard(rc_hash_iterator_t);
 
 impl Drop for HashIteratorGuard {
     fn drop(&mut self) {
-        unsafe { rc_hash_destroy_iterator(&mut self.0) };
+        unsafe { rc_hash_destroy_iterator(&raw mut self.0) };
     }
 }
 
@@ -1100,13 +1094,13 @@ pub(crate) fn hash_with_readers(
     };
 
     unsafe {
-        rc_hash_initialize_iterator(&mut iter.0, path.as_ptr(), buf_ptr, buf_len);
+        rc_hash_initialize_iterator(&raw mut iter.0, path.as_ptr(), buf_ptr, buf_len);
     }
 
     // Store fat pointers on this stack frame so the vtables stay valid for the
     // entire synchronous `rc_hash_generate` call without any lifetime transmute.
-    let mut file_fat_storage: Option<*mut dyn FileReader> = file_reader.map(|r| r as *mut _);
-    let mut cd_fat_storage: Option<*mut dyn CdReader> = cd_reader.map(|r| r as *mut _);
+    let mut file_fat_storage: Option<*mut dyn FileReader> = file_reader.map(ptr::from_mut);
+    let mut cd_fat_storage: Option<*mut dyn CdReader> = cd_reader.map(ptr::from_mut);
 
     let prev_file = ACTIVE_FILE_READER.with(|slot| slot.replace(None));
     let prev_cd = ACTIVE_CD_READER.with(|slot| slot.replace(None));
@@ -1137,13 +1131,19 @@ pub(crate) fn hash_with_readers(
             open_track_iterator: Some(cd_open_track_iterator_trampoline),
         };
     } else {
-        unsafe { rc_hash_get_default_cdreader(&mut iter.0.callbacks.cdreader) };
+        unsafe { rc_hash_get_default_cdreader(&raw mut iter.0.callbacks.cdreader) };
     }
 
     let mut hash = [0u8; 33];
-    let ok = unsafe { rc_hash_generate(hash.as_mut_ptr().cast::<c_char>(), console_id, &iter.0) };
+    let ok = unsafe {
+        rc_hash_generate(
+            hash.as_mut_ptr().cast::<c_char>(),
+            console_id,
+            &raw const iter.0,
+        )
+    };
     // Keep fat-pointer storage slots live across the entire synchronous C call.
-    let _keep_alive = (&file_fat_storage, &cd_fat_storage);
+    let _ = (file_fat_storage, cd_fat_storage);
     if ok == 0 {
         return Err(HashError::GenerationFailed);
     }
@@ -1212,7 +1212,7 @@ impl ServerCallHandle {
             body_length: response.body.len(),
             http_status_code: response.http_status_code,
         };
-        unsafe { callback(&c_resp, self.callback_data) };
+        unsafe { callback(&raw const c_resp, self.callback_data) };
         true
     }
 }
@@ -1247,7 +1247,7 @@ unsafe fn convert_achievement(ptr: *const rc_client_achievement_t) -> Option<Ach
         measured_progress: c_array_to_owned(&ach.measured_progress),
         measured_percent: ach.measured_percent,
         points: ach.points,
-        unlock_time: i64::from(ach.unlock_time),
+        unlock_time: time_to_i64(ach.unlock_time),
         state: AchievementState::from(ach.state),
         category: ach.category,
         bucket: AchievementBucketType::from(ach.bucket),
@@ -1709,7 +1709,7 @@ impl RcClientHandle {
             score_softcore: user.score_softcore,
             num_unread_messages: user.num_unread_messages,
             avatar_url: unsafe { c_ptr_to_opt_owned(user.avatar_url) },
-            avatar_last_updated: i64::from(user.avatar_last_updated),
+            avatar_last_updated: time_to_i64(user.avatar_last_updated),
         })
     }
 
@@ -1724,7 +1724,7 @@ impl RcClientHandle {
             beaten_time: 0,
             completed_time: 0,
         };
-        unsafe { rc_client_get_user_game_summary(self.client, &mut raw) };
+        unsafe { rc_client_get_user_game_summary(self.client, &raw mut raw) };
         UserGameSummary {
             num_core_achievements: raw.num_core_achievements,
             num_unofficial_achievements: raw.num_unofficial_achievements,
@@ -1732,8 +1732,8 @@ impl RcClientHandle {
             num_unsupported_achievements: raw.num_unsupported_achievements,
             points_core: raw.points_core,
             points_unlocked: raw.points_unlocked,
-            beaten_time: i64::from(raw.beaten_time),
-            completed_time: i64::from(raw.completed_time),
+            beaten_time: time_to_i64(raw.beaten_time),
+            completed_time: time_to_i64(raw.completed_time),
         }
     }
 
@@ -1883,7 +1883,7 @@ impl RcClientHandle {
 
     pub(crate) fn can_pause(&mut self) -> Result<(), u32> {
         let mut frames_remaining: u32 = 0;
-        let allowed = unsafe { rc_client_can_pause(self.client, &mut frames_remaining) };
+        let allowed = unsafe { rc_client_can_pause(self.client, &raw mut frames_remaining) };
         if allowed != 0 {
             Ok(())
         } else {
@@ -2028,7 +2028,7 @@ impl RcClientHandle {
             beaten_time: 0,
             completed_time: 0,
         };
-        unsafe { rc_client_get_user_subset_summary(self.client, subset_id, &mut raw) };
+        unsafe { rc_client_get_user_subset_summary(self.client, subset_id, &raw mut raw) };
         UserGameSummary {
             num_core_achievements: raw.num_core_achievements,
             num_unofficial_achievements: raw.num_unofficial_achievements,
@@ -2036,8 +2036,8 @@ impl RcClientHandle {
             num_unsupported_achievements: raw.num_unsupported_achievements,
             points_core: raw.points_core,
             points_unlocked: raw.points_unlocked,
-            beaten_time: i64::from(raw.beaten_time),
-            completed_time: i64::from(raw.completed_time),
+            beaten_time: time_to_i64(raw.beaten_time),
+            completed_time: time_to_i64(raw.completed_time),
         }
     }
 
@@ -2123,7 +2123,8 @@ impl LibretroMemoryRegions {
 
     pub(crate) fn find(&self, address: u32) -> Option<&[u8]> {
         let mut avail: u32 = 0;
-        let ptr = unsafe { rc_libretro_memory_find_avail(&self.raw, address, &mut avail) };
+        let ptr =
+            unsafe { rc_libretro_memory_find_avail(&raw const self.raw, address, &raw mut avail) };
         if ptr.is_null() {
             return None;
         }
@@ -2133,16 +2134,25 @@ impl LibretroMemoryRegions {
     pub(crate) fn read(&self, address: u32, out: &mut [u8]) -> u32 {
         let Ok(len) = u32::try_from(out.len()) else {
             return unsafe {
-                rc_libretro_memory_read(&self.raw, address, out.as_mut_ptr(), u32::MAX)
+                rc_libretro_memory_read(&raw const self.raw, address, out.as_mut_ptr(), u32::MAX)
             };
         };
-        unsafe { rc_libretro_memory_read(&self.raw, address, out.as_mut_ptr(), len) }
+        unsafe { rc_libretro_memory_read(&raw const self.raw, address, out.as_mut_ptr(), len) }
     }
 }
 
 impl Drop for LibretroMemoryRegions {
     fn drop(&mut self) {
-        unsafe { rc_libretro_memory_destroy(&mut self.raw) };
+        unsafe { rc_libretro_memory_destroy(&raw mut self.raw) };
+    }
+}
+
+unsafe extern "C" fn null_core_memory_info(_id: c_uint, info: *mut rc_libretro_core_memory_info_t) {
+    if !info.is_null() {
+        unsafe {
+            (*info).data = ptr::null_mut();
+            (*info).size = 0;
+        }
     }
 }
 
@@ -2182,7 +2192,14 @@ pub(crate) fn libretro_memory_init_from_map(
     };
 
     let mut raw = rc_libretro_memory_regions_t::default();
-    let ok = unsafe { rc_libretro_memory_init(&mut raw, &mmap, None, console_id) };
+    let ok = unsafe {
+        rc_libretro_memory_init(
+            &raw mut raw,
+            &raw const mmap,
+            Some(null_core_memory_info),
+            console_id,
+        )
+    };
     if ok == 0 {
         return None;
     }
@@ -2258,7 +2275,7 @@ where
     let mut raw = rc_libretro_memory_regions_t::default();
     let ok = unsafe {
         rc_libretro_memory_init(
-            &mut raw,
+            &raw mut raw,
             ptr::null(),
             Some(core_memory_info_trampoline),
             console_id,
@@ -2321,10 +2338,25 @@ pub(crate) fn libretro_is_setting_allowed(
     setting: &CStr,
     value: &CStr,
 ) -> bool {
-    let table =
-        unsafe { rc_libretro_get_disallowed_settings_for_system(library_name.as_ptr(), system_id) };
-    if table.is_null() {
-        return true;
+    let core_wide = unsafe { rc_libretro_get_disallowed_settings(library_name.as_ptr()) };
+    if !core_wide.is_null()
+        && unsafe {
+            rc_libretro_is_setting_allowed(core_wide, setting.as_ptr(), value.as_ptr()) == 0
+        }
+    {
+        return false;
     }
-    unsafe { rc_libretro_is_setting_allowed(table, setting.as_ptr(), value.as_ptr()) != 0 }
+    if system_id != 0 {
+        let per_system = unsafe {
+            rc_libretro_get_disallowed_settings_for_system(library_name.as_ptr(), system_id)
+        };
+        if !per_system.is_null()
+            && unsafe {
+                rc_libretro_is_setting_allowed(per_system, setting.as_ptr(), value.as_ptr()) == 0
+            }
+        {
+            return false;
+        }
+    }
+    true
 }

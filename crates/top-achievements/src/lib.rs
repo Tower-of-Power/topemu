@@ -45,8 +45,8 @@
 //!
 //! # Known unknowns
 //!
-//! - `U-3200`: RetroAchievements Hardcore turbo/remap policy.
-//! - `U-3201`: RetroAchievements Hardcore run-ahead / preemptive-frames policy.
+//! - `U-3200`: `RetroAchievements` Hardcore turbo/remap policy.
+//! - `U-3201`: `RetroAchievements` Hardcore run-ahead / preemptive-frames policy.
 //!
 //! # References
 //!

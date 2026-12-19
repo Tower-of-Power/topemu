@@ -217,11 +217,15 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     super::achievements::EditOutcome::SaveConfig => self.save_config(),
                     super::achievements::EditOutcome::LeaveHardcore => {
                         self.save_config();
-                        if let Some(game) = &mut self.game {
-                            if let Err(error) = game.core.send(Command::SetIntegrityMode(false)) {
-                                self.report(error);
-                            }
+                        let send_err = if let Some(game) = &mut self.game {
+                            let err = game.core.send(Command::SetIntegrityMode(false)).err();
                             game.refresh = true;
+                            err
+                        } else {
+                            None
+                        };
+                        if let Some(error) = send_err {
+                            self.report(error);
                         }
                     }
                     super::achievements::EditOutcome::RequestHardcore => {

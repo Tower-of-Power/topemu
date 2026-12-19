@@ -706,10 +706,8 @@ impl Runtime {
                 // its reply can tell a running game from a paused one.
                 // Under integrity mode, let the core thread check the pause
                 // rate limiter before setting the field-boundary pause flag.
-                Command::UserPause => {
-                    if !self.status().integrity {
-                        pause.request_field_boundary();
-                    }
+                Command::UserPause if !self.status().integrity => {
+                    pause.request_field_boundary();
                 }
                 _ => {}
             }
