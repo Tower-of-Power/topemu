@@ -1660,6 +1660,7 @@ impl RcClientHandle {
             )
         };
         if raw.is_null() {
+            let _ = self.state().take_async(token);
             None
         } else {
             Some(AsyncHandle { raw, token })
@@ -1683,6 +1684,7 @@ impl RcClientHandle {
             )
         };
         if raw.is_null() {
+            let _ = self.state().take_async(token);
             None
         } else {
             Some(AsyncHandle { raw, token })
@@ -1757,6 +1759,7 @@ impl RcClientHandle {
             )
         };
         if raw.is_null() {
+            let _ = self.state().take_async(token);
             None
         } else {
             Some(AsyncHandle { raw, token })
@@ -1778,6 +1781,7 @@ impl RcClientHandle {
             )
         };
         if raw.is_null() {
+            let _ = self.state().take_async(token);
             None
         } else {
             Some(AsyncHandle { raw, token })
@@ -1832,6 +1836,7 @@ impl RcClientHandle {
             )
         };
         if raw.is_null() {
+            let _ = self.state().take_async(token);
             None
         } else {
             Some(AsyncHandle { raw, token })
@@ -1853,6 +1858,7 @@ impl RcClientHandle {
             )
         };
         if raw.is_null() {
+            let _ = self.state().take_async(token);
             None
         } else {
             Some(AsyncHandle { raw, token })
@@ -2070,6 +2076,8 @@ impl RcClientHandle {
             )
         };
         if needed >= buf.len() {
+            // Retry once with the reported required size; a concurrent
+            // message growth beyond that still truncates cleanly at NUL.
             buf.resize(needed.saturating_add(1), 0);
             let _ = unsafe {
                 rc_client_get_rich_presence_message(
@@ -2277,7 +2285,12 @@ unsafe fn collect_disallowed_settings(
         }
         out.push(DisallowedSetting {
             setting: unsafe { c_ptr_to_owned(entry.setting) },
-            value: unsafe { c_ptr_to_owned(entry.value) },
+            // A NULL pattern in rc_libretro means the setting is disallowed for any value.
+            value: if entry.value.is_null() {
+                None
+            } else {
+                Some(unsafe { c_ptr_to_owned(entry.value) })
+            },
         });
         cur = unsafe { cur.add(1) };
     }

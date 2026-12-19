@@ -2,8 +2,9 @@
  *
  * Minimal clean-room libretro memory-map definitions for compiling vendored
  * rcheevos `src/rc_libretro.c` without pulling in an external libretro header.
- * Field order, types and constants match the published libretro API and
- * `crates/top-libretro-abi/src/lib.rs`.
+ * Field order, types and constants match the published libretro API (with
+ * `retro_memory_descriptor`, `retro_memory_map`, `RETRO_MEMORY_SAVE_RAM`, and
+ * `RETRO_MEMORY_SYSTEM_RAM` also declared in `crates/top-libretro-abi/src/lib.rs`).
  */
 #ifndef TOP_RCHEEVOS_LIBRETRO_SHIM_H
 #define TOP_RCHEEVOS_LIBRETRO_SHIM_H

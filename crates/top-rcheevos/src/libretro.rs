@@ -104,10 +104,13 @@ impl<'a> LibretroMemoryRegions<'a> {
 
 /// One `(setting, value_pattern)` entry from `rcheevos`'s disallowed-settings
 /// table.
+///
+/// `value` is `None` when `rcheevos` marks the setting as disallowed for any
+/// value (`NULL` in `rc_disallowed_setting_t`).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DisallowedSetting {
     pub setting: String,
-    pub value: String,
+    pub value: Option<String>,
 }
 
 /// Looks up the disallowed core-option table for `library_name` across all
