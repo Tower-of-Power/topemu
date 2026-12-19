@@ -268,7 +268,7 @@ fn is_percussion_channel(target: System, channel: usize) -> bool {
         System::Md => channel == 9,
         System::Sms | System::Gg | System::Sg1000 | System::SmsFm => channel == 3,
         System::SmsFmRhythm => channel == 3 || channel >= 10,
-        System::Ngcd => channel >= 7,
+        System::Ngcd | System::NeoGeo => channel >= 7,
         System::A2600 => false,
     }
 }
@@ -341,7 +341,8 @@ fn instrument_default_volume(instrument: &Instrument, vol_max: u8) -> u8 {
         | Instrument::Dac(_)
         | Instrument::Pcm(_)
         | Instrument::Pwm(_)
-        | Instrument::AdpcmA(_) => vol_max,
+        | Instrument::AdpcmA(_)
+        | Instrument::AdpcmB(_) => vol_max,
         Instrument::Psg(psg) => psg.volume.min(vol_max),
         Instrument::Ym2413(opll) => opll.volume.min(vol_max),
         Instrument::Rhythm(rhythm) => rhythm.volume.min(vol_max),
@@ -821,7 +822,7 @@ pub fn import_smf(bytes: &[u8], options: ImportOptions) -> Result<ImportResult, 
     // Neo Geo CD import allocates every note to the seven melodic
     // FM/SSG channels; the ADPCM-A channels stay unused so no dummy
     // sample instrument is needed to pass validation.
-    let percussion = if target == System::Ngcd {
+    let percussion = if matches!(target, System::Ngcd | System::NeoGeo) {
         Vec::new()
     } else {
         percussion_channels(target)
@@ -1116,7 +1117,7 @@ fn default_instrument(target: System, channel: usize) -> (u8, Instrument) {
                 )
             }
         }
-        System::Ngcd => {
+        System::Ngcd | System::NeoGeo => {
             if channel < 4 {
                 (0, Instrument::Fm(default_fm()))
             } else {

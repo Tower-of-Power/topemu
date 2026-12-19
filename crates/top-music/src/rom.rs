@@ -6,6 +6,7 @@ use std::{borrow::Cow, fmt};
 
 pub mod a2600;
 mod mode1;
+pub mod neogeo;
 mod ngcd;
 pub mod package;
 mod sms;
@@ -45,6 +46,9 @@ pub enum Error {
     CartridgeCapacity { tick: usize },
     NgcdDisc,
     NgcdRegion,
+    NeoGeoContainer,
+    NeoGeoProfile,
+    NeoGeoM1Capacity { required: usize, available: usize },
     Capacity { required: usize, available: usize },
     A2600Capacity { field: usize },
     A2600Package,
@@ -89,6 +93,20 @@ impl fmt::Display for Error {
             Self::NgcdRegion => out.write_str(
                 "Neo Geo CD has only the ngcd-v1 profile; --region is unsupported",
             ),
+            Self::NeoGeoContainer => out.write_str(
+                "Neo Geo cartridge .neo export uses top-content (top_content::neogeo::export_music_neo \
+                 or `neogeo_pack music-neo`) to encode the .neo container from rom::neogeo::build",
+            ),
+            Self::NeoGeoProfile => out.write_str(
+                "Neo Geo cartridge export requires the neogeo-mvs-v1 or neogeo-aes-v1 profile",
+            ),
+            Self::NeoGeoM1Capacity {
+                required,
+                available,
+            } => write!(
+                out,
+                "Neo Geo cartridge M1 stream requires {required} bytes. The 16 KiB banked space holds {available} bytes"
+            ),
             Self::Capacity { required, available } => write!(
                 out,
                 "Neo Geo CD Z80 stream requires {required} bytes. The player has {available} bytes"
@@ -121,6 +139,9 @@ pub fn export(
         // Standalone disc boot remains gated on U-0922; only the
         // host-loaded package export is available.
         return Err(Error::NgcdDisc);
+    }
+    if song.target == crate::System::NeoGeo {
+        return Err(Error::NeoGeoContainer);
     }
     if song.target == crate::System::A2600 {
         return a2600::export(song, subsong, region);

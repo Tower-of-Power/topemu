@@ -82,6 +82,21 @@ impl Schedule {
                 field_ticks,
                 rows: compiled.rows,
             })
+        } else if song.target == System::NeoGeo {
+            let compiled = compiler::neogeo::compile(song, subsong, options)?;
+            let vb = (!compiled.vb.is_empty()).then(|| Arc::from(compiled.vb));
+            Ok(Self {
+                end: compiled.end_time(),
+                loop_tick: compiled.loop_time(),
+                events: EditorEvents::NeoGeo(
+                    Arc::new(compiled.events),
+                    compiled.board,
+                    Arc::from(compiled.va),
+                    vb,
+                ),
+                field_ticks,
+                rows: compiled.rows,
+            })
         } else if song.target == System::A2600 {
             let compiled = compiler::tia::compile(song, subsong, options)?;
             Ok(Self {
@@ -798,6 +813,21 @@ mod tests {
         let cursor = schedule.cut(Play::Cursor, at).unwrap();
         assert_eq!(cursor.loop_tick, Some(loop_tick));
         assert!(cursor.start > song_cut.start);
+    }
+
+    #[test]
+    fn neogeo_schedule_runs_on_mvs_clock_with_adpcm_b() {
+        let song = top_music::format::read_song(include_str!(
+            "../../../../crates/top-music/tests/fixtures/neogeo.topsong"
+        ))
+        .unwrap();
+        let schedule = Schedule::new(&song, 0).unwrap();
+        assert!(matches!(
+            &schedule.events,
+            EditorEvents::NeoGeo(_, _, _, Some(_))
+        ));
+        assert_eq!(schedule.events.tick_hz(), song.render_profile.tick_hz());
+        assert_eq!(song.render_profile.tick_hz(), 1_536_000_000);
     }
     #[test]
     fn a2600_schedule_runs_on_the_console_clock_and_loops() {

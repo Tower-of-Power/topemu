@@ -181,6 +181,7 @@ impl Voice {
             | Instrument::Pcm(_)
             | Instrument::Pwm(_)
             | Instrument::AdpcmA(_)
+            | Instrument::AdpcmB(_)
             | Instrument::Ym2413(_)
             | Instrument::Rhythm(_) => None,
         }

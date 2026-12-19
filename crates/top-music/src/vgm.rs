@@ -8,6 +8,7 @@ use flate2::{Compression, write::GzEncoder};
 use top_sound_rig::{EventLog, MdWrite, OPN2_SLOT_TICKS, Opn2Part, TimedWrite, ticks_per_second};
 
 use top_sound_rig::expansion::{PcmWrite, PwmPort};
+use top_sound_rig::neogeo::NeoGeoWrite;
 use top_sound_rig::ngcd::{NgcdWrite, OpnbBank};
 
 use crate::{Expansion, RenderProfile, Song, compiler};
@@ -458,6 +459,99 @@ pub fn project_ngcd(
     })
 }
 
+/// Project a Neo Geo cartridge log (YM2610 with ADPCM-B) onto VGM operations.
+///
+/// # Errors
+/// Returns diagnostics for unsupported traces, invalid loops or sample overflow.
+pub fn project_neogeo(
+    log: &EventLog<NeoGeoWrite>,
+    profile: RenderProfile,
+    end_tick: u64,
+    loop_tick: Option<u64>,
+) -> Result<Projection, Error> {
+    if !profile.is_neogeo() {
+        return Err(Error::Compile(compiler::Error::Target));
+    }
+    let hz = profile.tick_hz();
+    let total_samples = sample(end_tick, hz)?;
+    let loop_sample = if let Some(tick) = loop_tick {
+        let start = sample(tick, hz)?;
+        if tick >= end_tick || start == total_samples {
+            return Err(Error::Loop);
+        }
+        Some(start)
+    } else {
+        None
+    };
+    let mut operations = Vec::new();
+    let mut loop_index = 0usize;
+    let mut selected: Option<(OpnbBank, u8)> = None;
+    let mut first_loop: Option<&TimedWrite<NeoGeoWrite>> = None;
+    let mut first_loop_input: Option<(OpnbBank, u8)> = None;
+    for event in log.as_slice() {
+        if event.tick >= end_tick {
+            return Err(unsupported(event, "strobe at or after the song end"));
+        }
+        let in_loop = loop_tick.is_some_and(|start| event.tick >= start);
+        let operation = match event.write {
+            NeoGeoWrite::OpnbAddress { bank, reg } => {
+                if in_loop && first_loop.is_none() {
+                    first_loop = Some(event);
+                }
+                selected = Some((bank, reg));
+                None
+            }
+            NeoGeoWrite::OpnbData { bank, value } => {
+                let Some((sel_bank, reg)) = selected else {
+                    return Err(unsupported(
+                        event,
+                        "YM2610 data without an address selection",
+                    ));
+                };
+                if sel_bank != bank {
+                    return Err(unsupported(
+                        event,
+                        "YM2610 data bank does not match its address",
+                    ));
+                }
+                if in_loop && first_loop.is_none() {
+                    first_loop = Some(event);
+                    first_loop_input = selected;
+                }
+                Some(Operation::Ym2610 { bank, reg, value })
+            }
+            NeoGeoWrite::SoundReset => {
+                return Err(unsupported(event, "write has no VGM YM2610 representation"));
+            }
+        };
+        if let Some(operation) = operation {
+            operations.push(TimedOperation {
+                sample: sample(event.tick, hz)?,
+                operation,
+            });
+            if !in_loop {
+                loop_index = operations.len();
+            }
+        }
+    }
+    if let (Some(first), Some(input)) = (first_loop, first_loop_input)
+        && selected != Some(input)
+    {
+        return Err(unsupported(
+            first,
+            "loop begins with data whose YM2610 selection changes on replay",
+        ));
+    }
+    Ok(Projection {
+        operations,
+        total_samples,
+        loop_point: loop_sample.map(|sample| LoopPoint {
+            operation_index: loop_index,
+            sample,
+        }),
+    })
+}
+
 /// Compile a zero-based subsong and return VGM bytes or their gzip representation.
 ///
 /// # Errors
@@ -468,7 +562,7 @@ pub fn export(song: &Song, subsong: usize, format: Format) -> Result<Vec<u8>, Er
     }
     let profile = song.render_profile;
     let opts = compiler::Options::default();
-    let (projection, adpcm_a_rom) = if song.target == crate::System::Md {
+    let (projection, adpcm_a_rom, adpcm_b_rom) = if song.target == crate::System::Md {
         let compiled = compiler::compile(song, subsong, opts).map_err(Error::Compile)?;
         let loop_tick = compiled
             .driver
@@ -482,6 +576,7 @@ pub fn export(song: &Song, subsong: usize, format: Format) -> Result<Vec<u8>, Er
                 loop_tick,
             )?,
             None,
+            None,
         )
     } else if song.target == crate::System::Ngcd {
         let compiled = compiler::ngcd::compile(song, subsong, opts).map_err(Error::Compile)?;
@@ -491,7 +586,16 @@ pub fn export(song: &Song, subsong: usize, format: Format) -> Result<Vec<u8>, Er
             compiled.end_time(),
             compiled.loop_time(),
         )?;
-        (projection, Some(compiled.pcm))
+        (projection, Some(compiled.pcm), None)
+    } else if song.target == crate::System::NeoGeo {
+        let compiled = compiler::neogeo::compile(song, subsong, opts).map_err(Error::Compile)?;
+        let projection = project_neogeo(
+            &compiled.events,
+            profile,
+            compiled.end_time(),
+            compiled.loop_time(),
+        )?;
+        (projection, Some(compiled.va), Some(compiled.vb))
     } else {
         let compiled = compiler::sms::compile(song, subsong, opts).map_err(Error::Compile)?;
         (
@@ -502,9 +606,15 @@ pub fn export(song: &Song, subsong: usize, format: Format) -> Result<Vec<u8>, Er
                 compiled.loop_time(),
             )?,
             None,
+            None,
         )
     };
-    let vgm = encode(&projection, song, adpcm_a_rom.as_deref())?;
+    let vgm = encode(
+        &projection,
+        song,
+        adpcm_a_rom.as_deref(),
+        adpcm_b_rom.as_deref(),
+    )?;
     match format {
         Format::Vgm => Ok(vgm),
         Format::Vgz => {
@@ -515,10 +625,10 @@ pub fn export(song: &Song, subsong: usize, format: Format) -> Result<Vec<u8>, Er
     }
 }
 
-fn push_adpcm_a_block(bytes: &mut Vec<u8>, pcm: &[u8]) -> Result<(), Error> {
+fn push_rom_block(bytes: &mut Vec<u8>, kind: u8, pcm: &[u8]) -> Result<(), Error> {
     let len = u32::try_from(pcm.len()).map_err(|_| Error::Length)?;
     let payload = len.checked_add(8).ok_or(Error::Length)?;
-    bytes.extend([0x67, 0x66, 0x82]);
+    bytes.extend([0x67, 0x66, kind]);
     bytes.extend(payload.to_le_bytes());
     bytes.extend(len.to_le_bytes());
     bytes.extend(0u32.to_le_bytes());
@@ -530,8 +640,10 @@ fn encode(
     projection: &Projection,
     song: &Song,
     adpcm_a_rom: Option<&[u8]>,
+    adpcm_b_rom: Option<&[u8]>,
 ) -> Result<Vec<u8>, Error> {
-    let size = if song.target == crate::System::Ngcd {
+    let is_ym2610 = matches!(song.target, crate::System::Ngcd | crate::System::NeoGeo);
+    let size = if is_ym2610 {
         0x50
     } else {
         match song.expansion {
@@ -541,10 +653,13 @@ fn encode(
         }
     };
     let mut bytes = vec![0; size];
-    if song.target == crate::System::Ngcd
-        && let Some(pcm) = adpcm_a_rom.filter(|pcm| !pcm.is_empty())
+    if is_ym2610 && let Some(pcm) = adpcm_a_rom.filter(|pcm| !pcm.is_empty()) {
+        push_rom_block(&mut bytes, 0x82, pcm)?;
+    }
+    if song.target == crate::System::NeoGeo
+        && let Some(pcm) = adpcm_b_rom.filter(|pcm| !pcm.is_empty())
     {
-        push_adpcm_a_block(&mut bytes, pcm)?;
+        push_rom_block(&mut bytes, 0x83, pcm)?;
     }
     let mut position = 0;
     let mut index = 0;
@@ -597,6 +712,11 @@ fn encode(
         // Non-B YM2610 clock at $4C (bit 31 clear); the PSG and YM2612
         // clock fields stay zero.
         put(&mut bytes, 0x4c, 8_056_000);
+    } else if song.target == crate::System::NeoGeo {
+        let clock = profile
+            .neogeo_board()
+            .map_or(8_000_000, top_sound_rig::neogeo::Board::ym_hz);
+        put(&mut bytes, 0x4c, clock);
     } else {
         let clock = u32::try_from(profile.chip_hz()).map_err(|_| Error::Length)?;
         put(&mut bytes, 0x0c, clock);
@@ -738,6 +858,7 @@ fn gd3(bytes: &mut Vec<u8>, song: &Song) -> Result<(), Error> {
         crate::System::Gg => ("Sega Game Gear", ""),
         crate::System::Sg1000 => ("Sega SG-1000", ""),
         crate::System::Ngcd => ("SNK Neo Geo CD", "ネオジオCD"),
+        crate::System::NeoGeo => ("SNK Neo Geo", "ネオジオ"),
         crate::System::A2600 => ("Atari 2600", ""),
     };
     let fields = [
