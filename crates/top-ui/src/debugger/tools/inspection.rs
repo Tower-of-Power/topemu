@@ -409,12 +409,7 @@ impl Inspection {
         }
         ui.horizontal_wrapped(|ui| {
             ui.add_enabled_ui(summary.config.is_none(), |ui| {
-                let supported = if probe.trace_cpus() == TraceCpuMask::M6507 {
-                    TraceCpuMask::M6507
-                } else {
-                    TraceCpuMask::BOTH
-                };
-                cpus(ui, &mut self.cdl.cpus, supported);
+                cpus(ui, &mut self.cdl.cpus, probe.trace_cpus());
             });
             if summary.config.is_some() {
                 if ui.button("Stop and discard").clicked() {

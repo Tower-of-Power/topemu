@@ -2,8 +2,8 @@
 //! Per-CPU emulated time, independent of host performance counters.
 use egui::{ScrollArea, TextStyle, Ui};
 use top_host_api::{
-    A2600ProfilerView, DebugCpu, MdProfilerView, Probe, ProfileAddress, ProfileCpu, ProfileLoss,
-    SourceId,
+    A2600ProfilerView, DebugCpu, MdProfilerView, NgpProfileCpu, NgpProfilerView, Probe,
+    ProfileAddress, ProfileCpu, ProfileLoss, SourceId,
 };
 
 fn location(address: ProfileAddress) -> String {
@@ -64,6 +64,42 @@ pub(super) fn show_a2600(
     let name = |address: ProfileAddress| {
         probe
             .symbol_at(cpu.source, address.pc, address.bank)
+            .map(|(name, offset)| {
+                if offset == 0 {
+                    name
+                } else {
+                    format!("{name}+${offset:X}")
+                }
+            })
+    };
+    table(ui, cpu, data, hot, &name);
+}
+
+/// The Pocket's two CPUs. The workspace's CPU tab chooses which rows are shown.
+pub(super) fn show_ngp(
+    ui: &mut Ui,
+    probe: &dyn Probe,
+    cpu: &DebugCpu,
+    view: &NgpProfilerView,
+    hot: &mut bool,
+) {
+    let data = view.cpu(if cpu.source.0 == 2 {
+        NgpProfileCpu::Z80
+    } else {
+        NgpProfileCpu::Tlcs900h
+    });
+    ui.heading(format!("{} profile", cpu.name));
+    ui.label(format!(
+        "{} instructions · {} ticks · {} gaps",
+        data.total.executions, data.total.ticks, view.gaps
+    ));
+    ui.weak(
+        "Ticks run to the next instruction of the same CPU, so waits and halted time charge the instruction before them. The two CPUs overlap.",
+    );
+    let source = cpu.source;
+    let name = move |address: ProfileAddress| {
+        probe
+            .symbol_at(source, address.pc, None)
             .map(|(name, offset)| {
                 if offset == 0 {
                     name
