@@ -3182,6 +3182,7 @@ dependencies = [
  "top-mmi-synth",
  "top-music",
  "top-neogeo",
+ "top-ngcd",
  "top-ngp",
  "top-opn2",
  "top-opnb",
@@ -3377,6 +3378,14 @@ dependencies = [
  "top-opnb",
  "top-state",
  "top-time",
+]
+
+[[package]]
+name = "top-ngcd"
+version = "0.1.0"
+dependencies = [
+ "top-bus",
+ "top-state",
 ]
 
 [[package]]

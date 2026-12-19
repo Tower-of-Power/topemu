@@ -188,7 +188,7 @@ fn importer_applies_pcm2_v2_during_set_import() {
 #[test]
 fn importer_still_rejects_unimplemented_transforms_alongside_pcm2() {
     let raw_va = vec![0_u8; 16];
-    let (text, store, ..) = build_recipe("combo", "cmc50-m1,pcm2-v1-8", &raw_va, "", false);
+    let (text, store, ..) = build_recipe("combo", "sma-kof99,pcm2-v1-8", &raw_va, "", false);
     let catalogue = Catalogue::parse(&text).unwrap();
     let importer = Importer::new(&catalogue);
     let collection = Collection::new("combo.zip", &store);
@@ -199,7 +199,7 @@ fn importer_still_rejects_unimplemented_transforms_alongside_pcm2() {
         ImportError::RecipeUnsupported {
             reason: Unsupported::Transform(ref name),
             ..
-        } if name == "cmc50-m1"
+        } if name == "sma-kof99"
     ));
 }
 

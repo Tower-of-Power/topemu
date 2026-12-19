@@ -137,7 +137,7 @@ CHIP_CRATES = {
 }
 
 # Crates at or below top-core: no_std, no unsafe, no std-only dependencies.
-CORE_LAYER = FOUNDATION | CHIP_CRATES | {"top-neogeo", "top-ngp", "top-md", "top-a2600", "top-audio", "top-core", "top-sound-rig"}
+CORE_LAYER = FOUNDATION | CHIP_CRATES | {"top-neogeo", "top-ngcd", "top-ngp", "top-md", "top-a2600", "top-audio", "top-core", "top-sound-rig"}
 
 # Frontend plan §1.4. The resolved package/licence gate of §2.6 is F7.
 PURE_FRONTEND = {"top-host-api", "top-probe", "top-session", "top-test-pattern"}
@@ -212,10 +212,11 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     "top-music": {"top-ngp", "top-sound-rig"},
     "top-music-cli": {"top-music"},
     "top-neogeo": FOUNDATION | {"top-cart", "top-lspc", "top-opnb"},
+    "top-ngcd": FOUNDATION,
     "top-ngp": FOUNDATION,
     "top-md": {"top-bus", "top-state"},
     "top-a2600": FOUNDATION | {"top-6502", "top-arm", "top-cart", "top-cortexm"},
-    "top-core": FOUNDATION | CHIP_CRATES | {"top-audio", "top-neogeo", "top-ngp", "top-md", "top-a2600"},
+    "top-core": FOUNDATION | CHIP_CRATES | {"top-audio", "top-neogeo", "top-ngcd", "top-ngp", "top-md", "top-a2600"},
     # Proc-macro crate (ADR-0003 section 12): build-time only, no
     # workspace dependencies, outside CORE_LAYER.
     DERIVE_CRATE: set(),
@@ -265,7 +266,7 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     # The disc importer produces the core's normalized media types
     # (ADR-0016: a typed media interface carries the normalized frame to
     # the board; the core never depends on top-content).
-    "top-content": {"top-cart", "top-core"},
+    "top-content": {"top-cart", "top-core", "top-music"},
     "top-mmi-synth": set(),
     # Desktop Music mode wiring (ADR-0018 D1) sits in the app shell.
     "top-app": {"top-content", "top-host-api", "top-session", "top-runtime", "top-ui",

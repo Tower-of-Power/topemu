@@ -140,6 +140,79 @@ use top_state::pod_struct;
 pub const MIB: usize = 0x10_0000;
 /// Cartridge region count of the prepared image that this module reads.
 pub const REGIONS: usize = 6;
+/// Byte offset of the `"NEO-GEO"` signature in normalized big-endian P ROM.
+pub const HEADER_MAGIC_OFFSET: usize = 0x100;
+/// Seven-byte `"NEO-GEO"` header signature at [`HEADER_MAGIC_OFFSET`].
+pub const HEADER_MAGIC: [u8; 7] = *b"NEO-GEO";
+/// Byte offset of the 16-bit big-endian BCD NGH number in normalized P ROM.
+pub const HEADER_NGH_OFFSET: usize = 0x108;
+/// The three linkable NGH numbers in 68000 BCD form (S-NG-MVS quirk 21):
+/// Riding Hero (`006`), League Bowling (`019`) and Thrash Rally (`038`).
+pub const LINKABLE_NGH: [u16; 3] = [0x0006, 0x0019, 0x0038];
+
+/// The multi-play link-cable hardware profile of a cartridge PROG board
+/// (S-NG-MVS quirks 21, 22, 26 and 28).
+///
+/// Only Riding Hero (NGH 006), League Bowling (NGH 019) and Thrash Rally
+/// (NGH 038) carry the communications MCU window at `$200000`/`$200001`.
+/// The discriminants feed the configuration fingerprint, so they never change.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[repr(u8)]
+pub enum LinkProfile {
+    /// Plain cartridge: `$200000`/`$200001` belongs to the banked P window.
+    #[default]
+    None = 0,
+    /// Linkable PROG board (PROG-HERO / PROG42G-COM): `$200000`/`$200001`
+    /// answers as the link window on both AES and MVS.
+    Linkable = 1,
+}
+
+impl LinkProfile {
+    /// Select the link profile from a 16-bit BCD NGH number (`0x0006`, `0x0019`
+    /// or `0x0038`; S-NG-MVS quirk 21).
+    #[must_use]
+    pub const fn from_ngh(ngh: u16) -> Self {
+        if is_linkable_ngh(ngh) {
+            Self::Linkable
+        } else {
+            Self::None
+        }
+    }
+
+    /// Select the link profile from the `"NEO-GEO"` header of a normalized
+    /// big-endian P region (S-NG-MVS quirks 21 and 28).
+    #[must_use]
+    pub fn from_program(p: &[u8]) -> Self {
+        program_ngh(p).map_or(Self::None, Self::from_ngh)
+    }
+
+    /// Whether this cartridge carries the link window.
+    #[must_use]
+    pub const fn is_linkable(self) -> bool {
+        matches!(self, Self::Linkable)
+    }
+}
+
+/// Whether `ngh` (16-bit BCD) is one of the three linkable titles (S-NG-MVS
+/// quirk 21): Riding Hero (`0x0006`), League Bowling (`0x0019`) or Thrash
+/// Rally (`0x0038`).
+#[must_use]
+pub const fn is_linkable_ngh(ngh: u16) -> bool {
+    matches!(ngh, 0x0006 | 0x0019 | 0x0038)
+}
+
+/// Read the 16-bit big-endian BCD NGH number at `$0108` of a normalized P
+/// region, when `$0100..$0107` holds `"NEO-GEO"`.
+#[must_use]
+pub fn program_ngh(p: &[u8]) -> Option<u16> {
+    if p.get(HEADER_MAGIC_OFFSET..HEADER_MAGIC_OFFSET + HEADER_MAGIC.len())
+        != Some(HEADER_MAGIC.as_slice())
+    {
+        return None;
+    }
+    let bytes = p.get(HEADER_NGH_OFFSET..HEADER_NGH_OFFSET + 2)?;
+    Some(u16::from_be_bytes([bytes[0], bytes[1]]))
+}
 
 /// The fix bank type of a recipe (S-NG-AV LSPC §9.4, S-NG-PROT recipe table).
 ///
@@ -178,6 +251,8 @@ pub struct Cartridge {
     pub c: Box<[u8]>,
     /// The recipe's fix bank type, which the LSPC adapter receives.
     pub fix_bank: FixBank,
+    /// Multi-play link-cable hardware profile of the cartridge PROG board.
+    pub link: LinkProfile,
 }
 
 impl Cartridge {
@@ -348,5 +423,53 @@ mod tests {
         w.write(4 * MIB, 3);
         assert_eq!(w.bank(), 0);
         assert!(w.valid(4 * MIB));
+    }
+
+    fn headered_p(ngh: u16) -> alloc::vec::Vec<u8> {
+        let mut rom = alloc::vec![0u8; 0x200];
+        rom[HEADER_MAGIC_OFFSET..HEADER_MAGIC_OFFSET + HEADER_MAGIC.len()]
+            .copy_from_slice(&HEADER_MAGIC);
+        rom[HEADER_NGH_OFFSET..HEADER_NGH_OFFSET + 2].copy_from_slice(&ngh.to_be_bytes());
+        rom
+    }
+
+    #[test]
+    fn program_ngh_reads_the_big_endian_bcd_word_behind_the_header_magic() {
+        assert_eq!(program_ngh(&[]), None);
+        assert_eq!(program_ngh(&alloc::vec![0u8; 0x200]), None);
+        assert_eq!(program_ngh(&headered_p(0x0006)), Some(0x0006));
+        assert_eq!(program_ngh(&headered_p(0x0019)), Some(0x0019));
+        assert_eq!(program_ngh(&headered_p(0x0038)), Some(0x0038));
+        assert_eq!(program_ngh(&headered_p(0x0242)), Some(0x0242));
+        // Truncated before the NGH word returns None even when magic matches.
+        let truncated = &headered_p(0x0006)[..HEADER_NGH_OFFSET + 1];
+        assert_eq!(program_ngh(truncated), None);
+    }
+
+    #[test]
+    fn link_profile_selects_only_the_three_linkable_bcd_ngh_numbers() {
+        for ngh in LINKABLE_NGH {
+            assert!(is_linkable_ngh(ngh), "{ngh:#06x}");
+            assert_eq!(LinkProfile::from_ngh(ngh), LinkProfile::Linkable);
+            assert!(LinkProfile::from_ngh(ngh).is_linkable());
+            assert_eq!(
+                LinkProfile::from_program(&headered_p(ngh)),
+                LinkProfile::Linkable
+            );
+        }
+        // Decimal 19 (0x0013) and 38 (0x0026) are not BCD NGH 019 / 038.
+        for other in [0x0000, 0x0001, 19, 38, 0x0242, 0xffff] {
+            assert!(!is_linkable_ngh(other), "{other:#06x}");
+            assert_eq!(LinkProfile::from_ngh(other), LinkProfile::None);
+            assert!(!LinkProfile::from_ngh(other).is_linkable());
+            assert_eq!(
+                LinkProfile::from_program(&headered_p(other)),
+                LinkProfile::None
+            );
+        }
+        // Without the "NEO-GEO" header signature, bytes at $108 never trigger a profile.
+        let mut raw = alloc::vec![0u8; 0x200];
+        raw[HEADER_NGH_OFFSET..HEADER_NGH_OFFSET + 2].copy_from_slice(&0x0006u16.to_be_bytes());
+        assert_eq!(LinkProfile::from_program(&raw), LinkProfile::None);
     }
 }

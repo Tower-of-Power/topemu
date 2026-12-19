@@ -8,7 +8,7 @@
 //! TOP-SP1-2/TOP-SP1-3) and CDZ (NEO-CDC1-1, TOP-SPD). The drive and sector
 //! decoder are documented in `crates/top-core/src/ngcd/drive.rs` and
 //! `crates/top-core/src/ngcd/decoder.rs`; interrupts in
-//! `crates/top-core/src/ngcd/irq.rs`; DMA programs in
+//! `crates/top-ngcd/src/irq.rs`; DMA programs in
 //! `crates/top-core/src/ngcd/dma.rs`; the firmware catalogue in
 //! `crates/top-content/src/firmware/ngcd.rs`.
 //!
@@ -979,13 +979,13 @@ use super::{
     decoder::{DECODER_LEN, Decoder, DecoderTransfer, V2Decoder},
     dma::Dma,
     drive::{Drive, Link, V2Drive},
-    irq::Irq,
     later,
     options::{CdSpeed, ProtectionStatus},
 };
 use crate::profile::{Hooks, Stage};
 use top_bus::{CycleKind, CycleReq, CycleStatus, Received, Receiving, Size, Transaction};
 use top_lspc::{Graphics, Lanes, Lspc, PALETTE_BANK_BYTES};
+use top_ngcd::irq::Irq;
 use top_state::{MemBlock, MemClass, MemId, pod_struct};
 use top_time::Time;
 

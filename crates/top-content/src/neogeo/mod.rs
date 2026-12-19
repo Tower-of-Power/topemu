@@ -16,16 +16,22 @@
 //! container). The runtime mapping is in `top-cart::neogeo`.
 
 pub mod catalogue;
+pub mod cmc;
 pub mod export;
 pub mod import;
 pub mod inventory;
 pub mod layout;
 pub mod load;
+pub mod music;
 pub mod neo_format;
 pub mod pcm2;
 pub mod prepared;
 pub mod recipe;
 
+pub use cmc::{
+    CMC50_M1_KEY_SPAN, CMC50_M1_SIZE, CmcChip, CmcError, CmcTitle, CmcTransform, apply_cmc_c,
+    apply_cmc50_m1, derive_cmc_s,
+};
 pub use export::{ExportError, Exporter, Needs, NeoMetadata, RegionFault};
 pub use import::{
     Collection, Conflict, DirStore, EntryInfo, FileKind, ImportError, Imported, Importer,
@@ -37,9 +43,17 @@ pub use pcm2::{
     PCM2_V2_SPAN, Pcm2Error, Pcm2Transform, Pcm2V1BlockSize, Pcm2V2Variant, apply_pcm2,
     apply_pcm2_v1, apply_pcm2_v2,
 };
-pub use recipe::{Catalogue, CatalogueError, NameError, Recipe, Resolved, Support, Via, name_key};
+pub use recipe::{
+    Catalogue, CatalogueError, LINK_DEVICE_TOKEN, LINKABLE_BOARD, LINKABLE_SETS, NameError, Recipe,
+    Resolved, Support, Via, name_key,
+};
+pub use top_cart::neogeo::LinkProfile;
 
 pub use load::{Cartridge, LoadError, MAX_IMAGE_BYTES, REQUIRED_REGIONS};
+pub use music::{
+    MusicExportError, cartridge_from_music, export_music_cartridge, export_music_neo,
+    music_cartridge,
+};
 pub use prepared::{
     FORMAT_VERSION, MAGIC, Manifest, ManifestEntry, PreparedError, PreparedImage, RECIPE_MAX,
     Region,

@@ -51,10 +51,12 @@
 //! project design.
 
 use super::prepared::{PreparedError, PreparedImage, Region};
+use super::recipe::Catalogue;
 use std::fmt;
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
+use top_cart::neogeo::{Cartridge as CoreCartridge, FixBank, LinkProfile};
 
 /// The largest prepared image the loader accepts, in bytes (512 MiB).
 pub const MAX_IMAGE_BYTES: u64 = 512 * 1024 * 1024;
@@ -302,6 +304,40 @@ impl Cartridge {
         self.image
     }
 
+    /// Select the multi-play link profile for this prepared cartridge
+    /// (S-NG-MVS quirks 21 and 28).
+    ///
+    /// Uses the catalogue row when `catalogue` holds [`Self::recipe`] and that
+    /// row selects [`LinkProfile::Linkable`]; otherwise inspects the `"NEO-GEO"`
+    /// program header NGH word at `$0108` (`0x0006`, `0x0019`, `0x0038`). Every
+    /// other cartridge gets [`LinkProfile::None`].
+    #[must_use]
+    pub fn link_profile(&self, catalogue: Option<&Catalogue>) -> LinkProfile {
+        if let Some(catalogue) = catalogue
+            && let Some(recipe) = catalogue.recipe(self.recipe())
+            && catalogue.link_profile(recipe).is_linkable()
+        {
+            return LinkProfile::Linkable;
+        }
+        LinkProfile::from_program(self.p())
+    }
+
+    /// Materialize the normalized regions and selected cartridge profile for
+    /// `top-core`.
+    #[must_use]
+    pub fn to_core_cartridge(&self, catalogue: Option<&Catalogue>) -> CoreCartridge {
+        CoreCartridge {
+            p: Box::from(self.p()),
+            s: Box::from(self.s()),
+            m1: Box::from(self.m1()),
+            va: Box::from(self.va()),
+            vb: self.vb().map(Box::from),
+            c: Box::from(self.c()),
+            fix_bank: FixBank::None,
+            link: self.link_profile(catalogue),
+        }
+    }
+
     fn required(&self, region: Region) -> &[u8] {
         self.image
             .region(region)
@@ -524,5 +560,65 @@ mod tests {
         let error = LoadError::from(PreparedError::BadMagic);
         assert!(error.source().is_some());
         assert!(LoadError::EmptyRegion(Region::S).source().is_none());
+    }
+
+    #[test]
+    fn link_profile_selects_from_the_program_header_or_the_catalogue_row() {
+        use super::super::recipe::builtin;
+        use top_cart::neogeo::{HEADER_MAGIC, HEADER_MAGIC_OFFSET, HEADER_NGH_OFFSET};
+
+        // Plain synthetic image without a NEO-GEO header is not linkable.
+        let plain = Cartridge::from_image(image()).unwrap();
+        assert_eq!(plain.link_profile(None), LinkProfile::None);
+        assert_eq!(plain.to_core_cartridge(None).link, LinkProfile::None);
+
+        // Header NGH 0x0006 / 0x0019 / 0x0038 selects Linkable even without a catalogue.
+        for ngh in [0x0006u16, 0x0019, 0x0038] {
+            let mut img = image();
+            let mut p = vec![0u8; 512];
+            p[HEADER_MAGIC_OFFSET..HEADER_MAGIC_OFFSET + HEADER_MAGIC.len()]
+                .copy_from_slice(&HEADER_MAGIC);
+            p[HEADER_NGH_OFFSET..HEADER_NGH_OFFSET + 2].copy_from_slice(&ngh.to_be_bytes());
+            img.set_region(Region::P, p).unwrap();
+            let cart = Cartridge::from_image(img).unwrap();
+            assert_eq!(cart.link_profile(None), LinkProfile::Linkable, "{ngh:#06x}");
+            assert_eq!(
+                cart.to_core_cartridge(None).link,
+                LinkProfile::Linkable,
+                "{ngh:#06x}"
+            );
+        }
+
+        // A catalogue row for ridhero / lbowling / trally selects Linkable even if P has no header.
+        let catalogue = builtin().unwrap();
+        for recipe_id in [
+            "neogeo.ridhero.r1",
+            "neogeo.lbowling.r1",
+            "neogeo.trally.r1",
+        ] {
+            let mut img = PreparedImage::new(recipe_id, 0).unwrap();
+            img.set_region(Region::P, vec![0x11; 512]).unwrap();
+            img.set_region(Region::S, vec![0x22; 64]).unwrap();
+            img.set_region(Region::M1, vec![0x33; 100]).unwrap();
+            img.set_region(Region::VA, vec![0x44; 7]).unwrap();
+            img.set_region(Region::C, vec![0x66; 256]).unwrap();
+            let cart = Cartridge::from_image(img).unwrap();
+            assert_eq!(cart.link_profile(None), LinkProfile::None);
+            assert_eq!(
+                cart.link_profile(Some(catalogue)),
+                LinkProfile::Linkable,
+                "{recipe_id}"
+            );
+        }
+
+        // A non-linkable catalogue row stays None.
+        let mut img = PreparedImage::new("neogeo.kof98.r1", 0).unwrap();
+        img.set_region(Region::P, vec![0x11; 512]).unwrap();
+        img.set_region(Region::S, vec![0x22; 64]).unwrap();
+        img.set_region(Region::M1, vec![0x33; 100]).unwrap();
+        img.set_region(Region::VA, vec![0x44; 7]).unwrap();
+        img.set_region(Region::C, vec![0x66; 256]).unwrap();
+        let cart = Cartridge::from_image(img).unwrap();
+        assert_eq!(cart.link_profile(Some(catalogue)), LinkProfile::None);
     }
 }

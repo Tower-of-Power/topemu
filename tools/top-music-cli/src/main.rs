@@ -15,8 +15,8 @@ use top_music::{
     midi::{ExportOptions as MidiExportOptions, ImportOptions},
     patch::{PatchFormat, Y12Metadata},
     render::{
-        Channel, MdChannel, NgcdChannel, Options, OutputSource, RATE, Renderer, SmsChannel,
-        TiaChannel, resample_44100, wav,
+        Channel, MdChannel, NeoGeoChannel, NgcdChannel, Options, OutputSource, RATE, Renderer,
+        SmsChannel, TiaChannel, resample_44100, wav,
     },
     rom, vgm, xgm,
 };
@@ -34,8 +34,8 @@ const USAGE: &str = "Usage:
   top-music export <song.topsong> --echo DIR [--subsong N] [--echo-pcm-rate HZ]
                    (DIR must not exist)
   top-music import-midi <in.mid> -o out.topsong
-                   [--target md|sms|gg|sg1000|sms-fm|sms-fm-rhythm|ngcd|a2600|ngp]
-                   [--profile ntsc|pal|sms-ntsc|sms-pal|sms-fm-ntsc|gg-ntsc|sg-ntsc|ngcd-v1|a2600-ntsc|a2600-pal|ngp-v1]
+                   [--target md|sms|gg|sg1000|sms-fm|sms-fm-rhythm|ngcd|neogeo|a2600|ngp]
+                   [--profile ntsc|pal|sms-ntsc|sms-pal|sms-fm-ntsc|gg-ntsc|sg-ntsc|ngcd-v1|neogeo-mvs-v1|neogeo-aes-v1|a2600-ntsc|a2600-pal|ngp-v1]
                    [--speed N] [--rows N]
   top-music patch export <song.topsong> --instrument ID -o out.(tfi|vgi|eif|y12)
                    [--name S] [--dumper S] [--game S]
@@ -109,6 +109,24 @@ fn stems_for(song: &Song) -> Vec<(&'static str, Channel)> {
             ("adpcm-a4", Channel::Ngcd(NgcdChannel::AdpcmA(3))),
             ("adpcm-a5", Channel::Ngcd(NgcdChannel::AdpcmA(4))),
             ("adpcm-a6", Channel::Ngcd(NgcdChannel::AdpcmA(5))),
+        ];
+    }
+    if target == System::NeoGeo {
+        return vec![
+            ("fm1", Channel::NeoGeo(NeoGeoChannel::Fm(0))),
+            ("fm2", Channel::NeoGeo(NeoGeoChannel::Fm(1))),
+            ("fm3", Channel::NeoGeo(NeoGeoChannel::Fm(2))),
+            ("fm4", Channel::NeoGeo(NeoGeoChannel::Fm(3))),
+            ("ssg1", Channel::NeoGeo(NeoGeoChannel::Ssg(0))),
+            ("ssg2", Channel::NeoGeo(NeoGeoChannel::Ssg(1))),
+            ("ssg3", Channel::NeoGeo(NeoGeoChannel::Ssg(2))),
+            ("adpcm-a1", Channel::NeoGeo(NeoGeoChannel::AdpcmA(0))),
+            ("adpcm-a2", Channel::NeoGeo(NeoGeoChannel::AdpcmA(1))),
+            ("adpcm-a3", Channel::NeoGeo(NeoGeoChannel::AdpcmA(2))),
+            ("adpcm-a4", Channel::NeoGeo(NeoGeoChannel::AdpcmA(3))),
+            ("adpcm-a5", Channel::NeoGeo(NeoGeoChannel::AdpcmA(4))),
+            ("adpcm-a6", Channel::NeoGeo(NeoGeoChannel::AdpcmA(5))),
+            ("adpcm-b", Channel::NeoGeo(NeoGeoChannel::AdpcmB)),
         ];
     }
     if target == System::A2600 {
@@ -444,13 +462,15 @@ fn parse_system(value: &OsStr) -> Result<System, String> {
         Ok(System::SmsFmRhythm)
     } else if value == "ngcd" {
         Ok(System::Ngcd)
+    } else if value == "neogeo" {
+        Ok(System::NeoGeo)
     } else if value == "a2600" {
         Ok(System::A2600)
     } else if value == "ngp" {
         Ok(System::Ngp)
     } else {
         Err(format!(
-            "invalid --target value: {} (expected md|sms|gg|sg1000|sms-fm|sms-fm-rhythm|ngcd|a2600|ngp)",
+            "invalid --target value: {} (expected md|sms|gg|sg1000|sms-fm|sms-fm-rhythm|ngcd|neogeo|a2600|ngp)",
             value.to_string_lossy()
         ))
     }
@@ -473,6 +493,10 @@ fn parse_profile(value: &OsStr) -> Result<RenderProfile, String> {
         Ok(RenderProfile::SmsFmNtsc)
     } else if value == "ngcd-v1" {
         Ok(RenderProfile::NgcdV1)
+    } else if value == "neogeo-mvs-v1" {
+        Ok(RenderProfile::NeoGeoMvs)
+    } else if value == "neogeo-aes-v1" {
+        Ok(RenderProfile::NeoGeoAes)
     } else if value == "a2600-ntsc" {
         Ok(RenderProfile::A2600Ntsc)
     } else if value == "a2600-pal" {
@@ -482,7 +506,7 @@ fn parse_profile(value: &OsStr) -> Result<RenderProfile, String> {
     } else {
         Err(format!(
             "invalid --profile value: {} (expected \
-             ntsc|pal|sms-ntsc|sms-pal|sms-fm-ntsc|gg-ntsc|sg-ntsc|ngcd-v1|a2600-ntsc|a2600-pal|ngp-v1)",
+             ntsc|pal|sms-ntsc|sms-pal|sms-fm-ntsc|gg-ntsc|sg-ntsc|ngcd-v1|neogeo-mvs-v1|neogeo-aes-v1|a2600-ntsc|a2600-pal|ngp-v1)",
             value.to_string_lossy()
         ))
     }
@@ -496,6 +520,7 @@ fn default_profile(target: System) -> RenderProfile {
         System::Sg1000 => RenderProfile::SgNtsc,
         System::SmsFm | System::SmsFmRhythm => RenderProfile::SmsFmNtsc,
         System::Ngcd => RenderProfile::NgcdV1,
+        System::NeoGeo => RenderProfile::NeoGeoMvs,
         System::A2600 => RenderProfile::A2600Ntsc,
         System::Ngp => RenderProfile::NgpV1,
     }
@@ -684,9 +709,9 @@ fn patch_import(args: impl Iterator<Item = OsString>) -> Result<ExitCode, Box<dy
     let imported = top_music::patch::import_patch(format, &bytes)?;
     let mut song =
         load_song(&song_input).map_err(|error| format!("{}: {error}", song_input.display()))?;
-    if !matches!(song.target, System::Md | System::Ngcd) {
+    if !matches!(song.target, System::Md | System::Ngcd | System::NeoGeo) {
         return Err(format!(
-            "patch import requires an MD or Neo Geo CD song, {} is not MD or NGCD",
+            "patch import requires an MD, Neo Geo CD or Neo Geo cartridge song, {} is not MD, NGCD or Neo Geo",
             song_input.display()
         )
         .into());
@@ -754,6 +779,26 @@ fn check(song: &Song) -> ExitCode {
                 Ok(compiled) => {
                     let peak = compiled.fields.iter().map(Vec::len).max().unwrap_or(0);
                     let capacity = compiler::ngcd::capacity(compiled.profile);
+                    println!("subsong {index}");
+                    println!("  budget: {peak}/{capacity} peak sound strobes per field");
+                    println!("  conflicts: none");
+                    match compiled.loop_field {
+                        Some(field) => println!("  loop point: field {field}"),
+                        None => println!("  loop point: none"),
+                    }
+                }
+                Err(error) => {
+                    eprintln!("subsong {index}: {error}");
+                    status = ExitCode::FAILURE;
+                }
+            }
+            continue;
+        }
+        if song.target == System::NeoGeo {
+            match compiler::neogeo::compile(song, index, compiler::Options::default()) {
+                Ok(compiled) => {
+                    let peak = compiled.fields.iter().map(Vec::len).max().unwrap_or(0);
+                    let capacity = compiler::neogeo::capacity(compiled.profile);
                     println!("subsong {index}");
                     println!("  budget: {peak}/{capacity} peak sound strobes per field");
                     println!("  conflicts: none");
