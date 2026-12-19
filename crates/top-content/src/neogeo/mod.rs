@@ -43,7 +43,11 @@ pub use pcm2::{
     PCM2_V2_SPAN, Pcm2Error, Pcm2Transform, Pcm2V1BlockSize, Pcm2V2Variant, apply_pcm2,
     apply_pcm2_v1, apply_pcm2_v2,
 };
-pub use recipe::{Catalogue, CatalogueError, NameError, Recipe, Resolved, Support, Via, name_key};
+pub use recipe::{
+    Catalogue, CatalogueError, LINK_DEVICE_TOKEN, LINKABLE_BOARD, LINKABLE_SETS, NameError, Recipe,
+    Resolved, Support, Via, name_key,
+};
+pub use top_cart::neogeo::LinkProfile;
 
 pub use load::{Cartridge, LoadError, MAX_IMAGE_BYTES, REQUIRED_REGIONS};
 pub use music::{

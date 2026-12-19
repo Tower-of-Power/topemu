@@ -1876,3 +1876,381 @@ fn card_boot_validation_seal_and_foreign_grid_rejection() {
         }
     }
 }
+
+// I-NG-LINK1 (#1063): cartridge multi-play link window no-partner stub.
+// Contract: `single-source (FBNeo)` (S-NG-MVS quirks 26 and 28, U-2428).
+
+fn firmware_entry(board: Board, entry: u32, z80: &[u8]) -> Firmware {
+    let mut bios = vec![0; 0x2_0000];
+    bios[..8].copy_from_slice(&[0x00, 0x10, 0xf3, 0x00, 0x00, 0xc0, 0x01, 0x00]);
+    let [hi, lo] = halves(entry);
+    words(
+        &mut bios,
+        0x100,
+        &[
+            0x5279, 0x0010, 0x0004, // ADDQ.W #1,$100004.l
+            0x13fc, 0x0000, 0x003a, 0x0013, // MOVE.B #0,$3A0013.l (cartridge vectors)
+            0x4ef9, hi, lo, // JMP entry.l
+        ],
+    );
+    let (sm1, sfix) = if board.has_system_pair() {
+        (
+            Some(z80.to_vec().into_boxed_slice()),
+            Some(vec![0; 0x2_0000].into_boxed_slice()),
+        )
+    } else {
+        (None, None)
+    };
+    Firmware::new(
+        board,
+        bios.into_boxed_slice(),
+        sm1,
+        sfix,
+        vec![0; 0x1_0000].into_boxed_slice(),
+    )
+    .unwrap()
+}
+
+/// A synthetic 2 MiB P cartridge with optional `"NEO-GEO"` + NGH header at
+/// `$100..$10A`, program at `$200`, and sentinel bank-0 bytes `[0xA5, 0x5A,
+/// 0x12, 0x34]` at P offset `$100000` (`$200000..$200003` in the 68000 map).
+fn link_cartridge(ngh: Option<u16>, code: &[u16], z80: &[u8]) -> Cartridge {
+    let mut p = vec![0; 0x20_0000];
+    if let Some(ngh) = ngh {
+        p[0x100..0x107].copy_from_slice(b"NEO-GEO");
+        p[0x108..0x10a].copy_from_slice(&ngh.to_be_bytes());
+    }
+    words(&mut p, 0x200, code);
+    words(&mut p, 0x200 + 2 * code.len(), &[0x60fe]);
+    p[0x10_0000..0x10_0004].copy_from_slice(&[0xa5, 0x5a, 0x12, 0x34]);
+    let link = LinkProfile::from_program(&p);
+    Cartridge {
+        p: p.into_boxed_slice(),
+        m1: z80.to_vec().into_boxed_slice(),
+        link,
+        ..Cartridge::default()
+    }
+}
+
+fn link_poll_program() -> Vec<u16> {
+    let mut code = Code::default();
+    code.copy_byte(mvs::LINK_STATUS_PORT, 0x10_0500);
+    code.copy_byte(mvs::LINK_DATA_PORT, 0x10_0501);
+    code.write_byte(mvs::LINK_DATA_PORT, 0x20);
+    code.write_byte(mvs::LINK_STATUS_PORT, 0xff);
+    code.write_word(mvs::LINK_STATUS_PORT, 0x1234);
+    code.copy_byte(mvs::LINK_STATUS_PORT, 0x10_0502);
+    code.copy_byte(mvs::LINK_DATA_PORT, 0x10_0503);
+    code.copy_word(mvs::LINK_STATUS_PORT, 0x10_0504);
+    code.copy_word(0x20_0002, 0x10_0506);
+    code.copy_byte(mvs::LINK_STATUS_PORT, 0x10_0508);
+    code.copy_byte(mvs::DIP_PORT, 0x10_0509);
+    code.0
+}
+
+/// Contract: `single-source (FBNeo)` (S-NG-MVS quirks 26 and 28, U-2428).
+///
+/// Exercises all three linkable NGH numbers (`0x0006`, `0x0019`, `0x0038`) on
+/// AES and on MVS with `DIP_LINK_ENABLE` both on (`0`) and off (`1`), as
+/// amended by R-NG-LINK (#1064 / quirk 28), and verifies Play-vs-Observed
+/// parity across the batched Play window.
+#[test]
+fn link_window_stub_answers_linkable_cartridges_on_both_boards_single_source_fbneo() {
+    let z80 = z80_program();
+    let code = link_poll_program();
+    let cases = [
+        // AES has no DIPs (reading $300001 is open bus).
+        (Board::Aes, CabinetBoot::default(), None),
+        // MVS with DIP_LINK_ENABLE (bit 5) off (1): stub still answers (quirk 28).
+        (Board::Mvs, CabinetBoot::default(), Some(0xffu8)),
+        // MVS with DIP_LINK_ENABLE (bit 5) on (0): stub answers and DIP reads 0xdf.
+        (
+            Board::Mvs,
+            CabinetBoot {
+                dips: !mvs::DIP_LINK_ENABLE,
+                ..CabinetBoot::default()
+            },
+            Some(!mvs::DIP_LINK_ENABLE),
+        ),
+    ];
+    for ngh in top_cart::neogeo::LINKABLE_NGH {
+        for (board, cabinet, expected_dip) in &cases {
+            let boot_case = || {
+                System::neogeo_boot_cabinet(
+                    *board,
+                    firmware_entry(*board, 0x200, &z80),
+                    Some(link_cartridge(Some(ngh), &code, &z80)),
+                    cabinet,
+                    NonZeroU64::MIN,
+                )
+                .unwrap()
+            };
+            let mut sys = boot_case();
+            assert_eq!(sys.neogeo_cart_link(), Some(CartLink::power_on()));
+            // Debugger peek at power-on reads 0 without flipping bit 3.
+            assert_eq!(sys.neogeo_debug_main_byte(mvs::LINK_STATUS_PORT), Some(0));
+            assert_eq!(sys.neogeo_debug_main_byte(mvs::LINK_STATUS_PORT), Some(0));
+            assert_eq!(sys.neogeo_debug_main_byte(mvs::LINK_DATA_PORT), Some(0));
+            assert_eq!(sys.neogeo_debug_main_byte(0x20_0002), Some(0x12));
+
+            let end = board.grid().field();
+            run(&mut sys, end);
+            let work = sys.neogeo_debug_memory(NeoGeoDebugMemory::Work);
+            assert_eq!(
+                &work[0x500..0x509],
+                &[
+                    mvs::LINK_STATUS_FLIP_BIT, // 1st read of 200000 -> 0x08
+                    0x00,                      // read of 200001 -> 0x00
+                    0x00,                      // 2nd read of 200000 after ignored writes -> 0x00
+                    0x00,                      // read of 200001 -> 0x00
+                    mvs::LINK_STATUS_FLIP_BIT, // word read high byte (3rd read of 200000) -> 0x08
+                    0x00,                      // word read low byte (200001) -> 0x00
+                    0x12,                      // plain banked P at 200002
+                    0x34,                      // plain banked P at 200003
+                    0x00,                      // 4th read of 200000 -> 0x00
+                ],
+                "{board:?} NGH {ngh:#06x} dips {expected_dip:?}"
+            );
+            if let Some(dip) = expected_dip {
+                assert_eq!(work[0x509], *dip, "{board:?} NGH {ngh:#06x}");
+            }
+            assert_eq!(sys.neogeo_cart_link().unwrap().status(), 0);
+            // Repeated debugger peeks never alter status.
+            assert_eq!(sys.neogeo_debug_main_byte(mvs::LINK_STATUS_PORT), Some(0));
+            assert_eq!(sys.neogeo_cart_link().unwrap().status(), 0);
+
+            // Batched Play and Observed runs agree on every link-window access.
+            let mut observed = boot_case();
+            let mut slot = observed.slot();
+            let mut trace = Inspect::trace(Trace::default(), TableKind::Exact);
+            assert_eq!(
+                observed.run_until(&mut trace, at(*board, end), &mut slot),
+                RunOutcome::Reached(at(*board, end))
+            );
+            assert_eq!(hash(&mut observed), hash(&mut sys), "{board:?} {ngh:#06x}");
+        }
+    }
+}
+
+#[test]
+fn link_window_is_absent_for_non_linkable_cartridges() {
+    let z80 = z80_program();
+    let code = link_poll_program();
+    for ngh in [None, Some(0x0001u16), Some(0x0242)] {
+        for board in BOARDS {
+            let mut sys = System::neogeo_boot(
+                board,
+                firmware_entry(board, 0x200, &z80),
+                Some(link_cartridge(ngh, &code, &z80)),
+                NonZeroU64::MIN,
+            )
+            .unwrap();
+            assert_eq!(sys.neogeo_cart_link(), None);
+            assert_eq!(
+                sys.neogeo_debug_main_byte(mvs::LINK_STATUS_PORT),
+                Some(0xa5)
+            );
+            assert_eq!(sys.neogeo_debug_main_byte(mvs::LINK_DATA_PORT), Some(0x5a));
+            run(&mut sys, board.grid().field());
+            let work = sys.neogeo_debug_memory(NeoGeoDebugMemory::Work);
+            assert_eq!(
+                &work[0x500..0x509],
+                &[0xa5, 0x5a, 0xa5, 0x5a, 0xa5, 0x5a, 0x12, 0x34, 0xa5],
+                "{board:?} {ngh:?}: plain banked P bytes"
+            );
+        }
+    }
+}
+
+/// Contract: `single-source (FBNeo)` (S-NG-MVS quirk 26, U-2428).
+///
+/// Splits a linkable cartridge run right after the first `$200000` read (while
+/// bit 3 is latched high), round-trips both Positional and File states, and
+/// confirms the resumed poll sequence continues with `0x00` then `0x08` to an
+/// identical final state hash.
+#[test]
+fn link_window_savestate_round_trip_in_the_middle_of_a_poll_sequence() {
+    let z80 = z80_program();
+    let mut code = Code::default();
+    code.write_word(0x10_0500, 0xffff);
+    code.write_word(0x10_0502, 0xffff);
+    code.copy_byte(mvs::LINK_STATUS_PORT, 0x10_0500);
+    code.copy_byte(mvs::LINK_DATA_PORT, 0x10_0501);
+    let mid_pc = 0x200 + 2 * u32::try_from(code.0.len()).unwrap();
+    code.write_byte(mvs::LINK_DATA_PORT, 0x20);
+    code.copy_byte(mvs::LINK_STATUS_PORT, 0x10_0502);
+    code.copy_byte(mvs::LINK_STATUS_PORT, 0x10_0503);
+
+    for board in BOARDS {
+        verify_mid_poll_round_trip(board, &code.0, &z80, mid_pc);
+    }
+}
+
+fn verify_mid_poll_round_trip(board: Board, code: &[u16], z80: &[u8], mid_pc: u32) {
+    let make = || {
+        System::neogeo_boot(
+            board,
+            firmware_entry(board, 0x200, z80),
+            Some(link_cartridge(Some(0x0006), code, z80)),
+            NonZeroU64::MIN,
+        )
+        .unwrap()
+    };
+    let mut sys = make();
+    let (mut recovery, mut endpoint) = (sys.slot(), sys.slot());
+    let mut inspect = Inspect::trace(
+        Trace {
+            stop: Some((MAIN, mid_pc)),
+            ..Trace::default()
+        },
+        TableKind::Exact,
+    );
+    inspect.stopping = true;
+    let outcome = sys.run_neogeo_stoppable(
+        &mut inspect,
+        at(board, board.grid().field()),
+        &mut recovery,
+        &mut endpoint,
+    );
+    let RunOutcome::Stopped { cut, stops } = outcome else {
+        panic!("{board:?}: expected mid-poll stop, got {outcome:?}");
+    };
+    assert_eq!(
+        sys.neogeo_cart_link().unwrap().status(),
+        mvs::LINK_STATUS_FLIP_BIT
+    );
+    assert_eq!(
+        &sys.neogeo_debug_memory(NeoGeoDebugMemory::Work)[0x500..0x504],
+        &[mvs::LINK_STATUS_FLIP_BIT, 0x00, 0xff, 0xff],
+        "{board:?}: poll 1 done, polls 2 and 3 still pending"
+    );
+    assert_eq!(
+        sys.neogeo_debug_main_byte(mvs::LINK_STATUS_PORT),
+        Some(mvs::LINK_STATUS_FLIP_BIT)
+    );
+
+    let mut scratch = sys.state_scratch();
+    let mut pos_bytes = vec![0; sys.neogeo_positional_size()];
+    sys.save_neogeo_positional(&mut pos_bytes, &mut scratch)
+        .unwrap();
+    let (size, _) = sys.neogeo_file_requirements(&mut scratch).unwrap();
+    let mut file_bytes = vec![0; size];
+    let len = sys.save_neogeo_file(&mut file_bytes, &mut scratch).unwrap();
+    file_bytes.truncate(len);
+
+    let end = cut.edge + board.grid().field();
+    inspect.resume.replace(&stops);
+    let (mut recovery, mut endpoint) = (sys.slot(), sys.slot());
+    assert_eq!(
+        sys.run_neogeo_stoppable(&mut inspect, at(board, end), &mut recovery, &mut endpoint),
+        RunOutcome::Reached(at(board, end)),
+        "{board:?}"
+    );
+    let expected = [
+        mvs::LINK_STATUS_FLIP_BIT,
+        0x00,
+        0x00,
+        mvs::LINK_STATUS_FLIP_BIT,
+    ];
+    assert_eq!(
+        &sys.neogeo_debug_memory(NeoGeoDebugMemory::Work)[0x500..0x504],
+        &expected,
+        "{board:?}"
+    );
+    let expected_hash = hash(&mut sys);
+
+    let mut from_pos = make();
+    from_pos
+        .load_neogeo_positional(&pos_bytes, &mut scratch)
+        .unwrap();
+    let mut from_file = make();
+    from_file
+        .load_neogeo_file(
+            &file_bytes,
+            &mut scratch,
+            &mut top_state::file::Directory::new(64),
+        )
+        .unwrap();
+    for restored in [&mut from_pos, &mut from_file] {
+        assert_eq!(restored.cut(), cut);
+        assert_eq!(
+            restored.neogeo_cart_link().unwrap().status(),
+            mvs::LINK_STATUS_FLIP_BIT
+        );
+        run(restored, end);
+        assert_eq!(
+            &restored.neogeo_debug_memory(NeoGeoDebugMemory::Work)[0x500..0x504],
+            &expected
+        );
+        assert_eq!(hash(restored), expected_hash, "{board:?}");
+    }
+}
+
+#[test]
+fn link_profile_enters_identity_and_reset_clears_the_stub_status() {
+    let z80 = z80_program();
+    let mut code = Code::default();
+    code.copy_byte(mvs::LINK_STATUS_PORT, 0x10_0500);
+
+    // Same P bytes with different LinkProfile have distinct identities.
+    let base = link_cartridge(Some(0x0006), &code.0, &z80);
+    let plain = Cartridge {
+        link: LinkProfile::None,
+        ..base.clone()
+    };
+    let mut linkable_sys = System::neogeo_boot(
+        Board::Mvs,
+        firmware_entry(Board::Mvs, 0x200, &z80),
+        Some(base),
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    let mut plain_sys = System::neogeo_boot(
+        Board::Mvs,
+        firmware_entry(Board::Mvs, 0x200, &z80),
+        Some(plain),
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    assert_ne!(
+        linkable_sys.neogeo_state_identity().0,
+        plain_sys.neogeo_state_identity().0
+    );
+
+    // A state from a linkable cartridge is rejected by a non-linkable one.
+    let field = Board::Mvs.grid().field();
+    run(&mut linkable_sys, field);
+    assert_eq!(
+        linkable_sys.neogeo_cart_link().unwrap().status(),
+        mvs::LINK_STATUS_FLIP_BIT
+    );
+    let mut scratch = linkable_sys.state_scratch();
+    let mut pos = vec![0; linkable_sys.neogeo_positional_size()];
+    linkable_sys
+        .save_neogeo_positional(&mut pos, &mut scratch)
+        .unwrap();
+    assert!(
+        plain_sys
+            .load_neogeo_positional(&pos, &mut scratch)
+            .is_err()
+    );
+
+    // A host reset restores status to 0, so the first read after reset returns 0x08 again.
+    linkable_sys
+        .submit_neogeo(at(Board::Mvs, field + 1_000), Input::Reset)
+        .unwrap();
+    run(&mut linkable_sys, 2 * field);
+    assert_eq!(
+        work_word(&linkable_sys, 4),
+        2,
+        "the BIOS ran again after reset"
+    );
+    assert_eq!(
+        linkable_sys.neogeo_debug_memory(NeoGeoDebugMemory::Work)[0x500],
+        mvs::LINK_STATUS_FLIP_BIT
+    );
+    assert_eq!(
+        linkable_sys.neogeo_cart_link().unwrap().status(),
+        mvs::LINK_STATUS_FLIP_BIT
+    );
+}

@@ -192,3 +192,5 @@
 
 # Neo Geo Pocket optional HLE BIOS state (NHLE v1, epoch 8, issue #309)
 4e484c45 1 3ab18893eaeae787
+
+# TODO(M-NG cleanup pass): append NGCR v2 (4e474352 2 <layout>) once compiled (ADR-0021 LINK1: SlotFile gained CartLink; v1 above is CORE1/MVS1/CARD1)
