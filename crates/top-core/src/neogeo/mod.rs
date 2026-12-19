@@ -63,6 +63,7 @@ pub use top_neogeo::mvs::{Cabinet, Fit};
 pub use top_neogeo::profile::{Board, Firmware, FirmwareError};
 pub use top_neogeo::protection::{
     Kof98Overlay, Kof98OverlayState, MSLUGX_WORKRAM_HACK, MslugxSerial, ProCt0, ProtectionState,
+    PvcDevice, PvcTrigger,
 };
 pub use top_neogeo::rtc::{Calendar, RtcPolicy, Upd4990a};
 pub use top_neogeo::{
@@ -105,12 +106,14 @@ use top_z80::{Silicon, Z80, Z80Config, Z80Inputs};
 const MAIN: u8 = 0;
 const SOUND: u8 = 1;
 const HOST_CAPACITY: usize = 32;
-/// Behaviour epoch 4 of the cartridge family (ADR-0021 "State identity"): epoch
+/// Behaviour epoch 5 of the cartridge family (ADR-0021 "State identity"): epoch
 /// 1 was the CORE1 board; epoch 2 added the MVS cabinet devices (I-NG-MVS1);
 /// epoch 3 added the 2 KiB JEIDA memory card on both boards (I-NG-CARD1);
-/// epoch 4 adds the cartridge multi-play link window (I-NG-LINK1) and runtime
-/// protection devices (I-NG-PROT1) in `NGCR` v2.
-const BEHAVIOUR_EPOCH: u32 = 4;
+/// epoch 4 added the cartridge multi-play link window (I-NG-LINK1) and runtime
+/// protection devices (I-NG-PROT1) in `NGCR` v2; epoch 5 adds `NEO-PVC` runtime
+/// state (`PvcDevice` and volatile 8 KiB RAM block `NCS0` key 1, I-NG-PVC1) in
+/// `NGCR` v3.
+const BEHAVIOUR_EPOCH: u32 = 5;
 /// NG tie revision 1 (ADR-0021 "What happens at one tick").
 const TIE_REVISION: u8 = 1;
 
@@ -1086,7 +1089,15 @@ impl System<NeoGeo> {
             firmware_digest,
             region_digest,
         };
-        let mut memory = Memory::new(board, cabinet.backup.as_deref(), card.image.as_deref());
+        let has_pvc = cartridge
+            .as_ref()
+            .is_some_and(|c| c.protection == ProtectionKind::Pvc);
+        let mut memory = Memory::new(
+            board,
+            cabinet.backup.as_deref(),
+            card.image.as_deref(),
+            has_pvc,
+        );
         memory.video.enable_video(true);
         let controls = Controls::new(board, 0, &cabinet_config, &card_config);
         let mut machine = Synced::new(

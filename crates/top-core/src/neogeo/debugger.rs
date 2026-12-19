@@ -8,7 +8,7 @@
 //! read, and the Z80 bank-select ports never move a bank.
 use super::{
     Board, Cabinet, Fetch, Fit, FixBank, Kof98OverlayState, MemoryCard, NeoGeo, NeoGeoMachine,
-    ProtectionKind, RtcPolicy, TABLE, Upd4990a, inspect, latch,
+    ProtectionKind, PvcDevice, RtcPolicy, TABLE, Upd4990a, inspect, latch,
     memory::{self, SOUND_RAM, WORK},
 };
 use crate::{
@@ -55,6 +55,8 @@ pub enum NeoGeoDebugMemory {
     CartridgeFix,
     /// The board SFIX ROM, empty on the AES.
     BoardFix,
+    /// The 8 KiB volatile `NEO-PVC` cartridge RAM at `$2FE000..=$2FFFFF` (empty unless PVC).
+    PvcRam,
 }
 
 /// Which fix source the system latch selects.
@@ -87,6 +89,17 @@ pub enum NeoGeoProtectionView {
         counter: u16,
         workram_hack_enabled: bool,
         workram_hack_fired: bool,
+    },
+    /// `NEO-PVC` cartridge RAM, colour conversion and banking (S-NG-PROT R2).
+    Pvc {
+        bank_base: u32,
+        unpack_input: u16,
+        unpack_gb: u16,
+        unpack_dr: u16,
+        pack_gb: u16,
+        pack_dr: u16,
+        pack_output: u16,
+        bank_regs: [u8; 4],
     },
 }
 
@@ -190,6 +203,11 @@ impl System<NeoGeo> {
             NeoGeoDebugMemory::Sprites => sys.config.cartridge.as_ref().map_or(&[], |c| &c.c),
             NeoGeoDebugMemory::CartridgeFix => sys.config.cartridge.as_ref().map_or(&[], |c| &c.s),
             NeoGeoDebugMemory::BoardFix => sys.config.firmware.sfix().unwrap_or(&[]),
+            NeoGeoDebugMemory::PvcRam => sys
+                .memory
+                .pvc_ram
+                .as_ref()
+                .map_or(&[], top_state::MemBlock::bytes),
         }
     }
 
@@ -280,11 +298,40 @@ impl System<NeoGeo> {
                 workram_hack_enabled: sys.config.mslugx_workram_hack_enabled(),
                 workram_hack_fired: c.protection.mslugx.workram_hack_fired(),
             },
+            ProtectionKind::Pvc => {
+                let ram = sys
+                    .memory
+                    .pvc_ram
+                    .as_ref()
+                    .map_or(&[][..], top_state::MemBlock::bytes);
+                let byte = |off: usize| ram.get(off).copied().unwrap_or(0);
+                let word = |off: usize| u16::from_be_bytes([byte(off), byte(off + 1)]);
+                NeoGeoProtectionView::Pvc {
+                    bank_base: c.protection.pvc.bank_base(),
+                    unpack_input: word(PvcDevice::UNPACK_IN_OFFSET),
+                    unpack_gb: word(PvcDevice::UNPACK_GB_OFFSET),
+                    unpack_dr: word(PvcDevice::UNPACK_GB_OFFSET + 2),
+                    pack_gb: word(PvcDevice::PACK_IN_OFFSET),
+                    pack_dr: word(PvcDevice::PACK_IN_OFFSET + 2),
+                    pack_output: word(PvcDevice::PACK_OUT_OFFSET),
+                    bank_regs: [
+                        byte(PvcDevice::BANK_LO_OFFSET),
+                        byte(PvcDevice::BANK_MARKER_OFFSET),
+                        byte(PvcDevice::BANK_HI_OFFSET),
+                        byte(PvcDevice::BANK_MID_OFFSET),
+                    ],
+                }
+            }
+        };
+        let p_bank_base = if sys.config.protection() == ProtectionKind::Pvc {
+            c.protection.pvc.bank_base() as usize
+        } else {
+            c.pwin.banked_base(sys.config.p_len())
         };
         NeoGeoBanksProtectionView {
             cartridge_present: sys.config.cartridge.is_some(),
             p_bank: c.pwin.bank(),
-            p_bank_base: c.pwin.banked_base(sys.config.p_len()),
+            p_bank_base,
             z80_banks: c.banks.banks(),
             fix_bank: sys
                 .config
