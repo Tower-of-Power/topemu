@@ -187,7 +187,7 @@ use top_host_api::{
     MemorySearchRevision, MemorySearchRow, MemorySearchSummary, MutationChange, MutationOrigin,
     NeoBusProfile, NeoBusView, NeoEventsProfile, NeoEventsView, Register, RegisterPoke, Rule,
     RuleAction, RuleId, RuleSelector, SourceId, StepUnit, StopDetail, StopReason, Time,
-    TranscriptEntry, TranscriptView, WriterOrigin,
+    TranscriptEntry, TranscriptView, WriterOrigin, Ym2610CommandLogEntry, Ym2610MixControl,
 };
 use top_probe::listing::{self, Cpu};
 use top_probe::{Mux, stack::Goal, symbols::Symbols};
@@ -202,7 +202,9 @@ use super::{
     neo_analysis::{Analysis, NeoFaultProfile, Stage, StageMark},
     neo_bus::NeoBusLog,
     neo_events::NeoEventsLog,
-    source, z80_registers,
+    source,
+    ym2610::Ym2610VgmLog,
+    z80_registers,
 };
 
 /// The 68000 main CPU. Same number as on the Mega Drive.
@@ -500,6 +502,8 @@ pub(crate) struct NeoObserver {
     bus_on: bool,
     /// Whether the event viewer is on. Either panel keeps the pass's facts.
     events_on: bool,
+    /// Whether YM2610 VGM capture is recording `NeoBusEvent::YmWrite` facts.
+    vgm_on: bool,
     bus_events: Vec<NeoBusEvent>,
     /// What the trace, the logger, the profiler and the detectors stage (T-NEO-DBG7).
     stage: Stage,
@@ -553,11 +557,14 @@ impl Observer for NeoObserver {
     }
 
     fn wants_neo_bus(&self) -> bool {
-        self.bus_on || self.events_on
+        self.bus_on || self.events_on || self.vgm_on
     }
 
     fn neo_bus(&mut self, event: NeoBusEvent) {
-        if (self.bus_on && event.feeds_bus()) || (self.events_on && event.feeds_events()) {
+        if (self.bus_on && event.feeds_bus())
+            || (self.events_on && event.feeds_events())
+            || (self.vgm_on && matches!(event, NeoBusEvent::YmWrite { .. }))
+        {
             self.bus_events.push(event);
         }
     }
@@ -806,6 +813,12 @@ pub(crate) struct NeoDebugger {
     pub(crate) symbols: Symbols,
     events: Option<NeoEventsLog>,
     events_epoch: u64,
+    /// Host-only YM2610 presentation mute/solo selection (T-NEO-DBG5).
+    pub(crate) ym2610_mix: Ym2610MixControl,
+    /// Bounded log of recent sound commands sent through the player.
+    pub(crate) sound_commands: VecDeque<Ym2610CommandLogEntry>,
+    /// Opt-in YM2610 VGM capture log.
+    pub(crate) vgm: Option<Ym2610VgmLog>,
 }
 
 impl Default for NeoDebugger {
@@ -826,6 +839,9 @@ impl Default for NeoDebugger {
             symbols: Symbols::neo_geo(),
             events: None,
             events_epoch: 0,
+            ym2610_mix: Ym2610MixControl::default(),
+            sound_commands: VecDeque::new(),
+            vgm: None,
         }
     }
 }
@@ -854,6 +870,7 @@ impl NeoDebugger {
             || self.bus.is_some()
             || self.analysis.active()
             || self.events.is_some()
+            || self.exec.obs.vgm_on
     }
 
     /// Whether a step is still armed after a stop.
@@ -943,6 +960,8 @@ impl NeoDebugger {
             self.events_epoch = self.events_epoch.wrapping_add(1);
             log.discontinuity(self.events_epoch);
         }
+        self.exec.obs.vgm_on = false;
+        self.vgm = None;
     }
 
     /// Drop every rule and step, for an integrity claim.
@@ -961,6 +980,52 @@ impl NeoDebugger {
         self.exec.obs.stage.clear();
         self.set_bus_off();
         self.set_events_off();
+        self.exec.obs.vgm_on = false;
+        self.vgm = None;
+        self.sound_commands.clear();
+    }
+
+    pub(crate) fn record_sound_command(&mut self, at: Time, command: u8, reply_before: u8) {
+        const MAX_COMMANDS: usize = 32;
+        if self.sound_commands.len() >= MAX_COMMANDS {
+            self.sound_commands.pop_front();
+        }
+        self.sound_commands.push_back(Ym2610CommandLogEntry {
+            at,
+            command,
+            reply_before,
+        });
+    }
+
+    pub(crate) fn set_vgm_capture(
+        &mut self,
+        recording: bool,
+        tick_hz: u64,
+        chip_hz: u32,
+        has_adpcm_b: bool,
+        cut: u64,
+        selected: (u8, u8),
+    ) {
+        if recording {
+            self.vgm = Some(Ym2610VgmLog::start(
+                tick_hz,
+                chip_hz,
+                has_adpcm_b,
+                cut,
+                selected,
+            ));
+            self.exec.obs.vgm_on = true;
+        } else {
+            if let Some(log) = &mut self.vgm {
+                log.stop(cut);
+            }
+            self.exec.obs.vgm_on = false;
+        }
+    }
+
+    pub(crate) fn clear_vgm_capture(&mut self) {
+        self.exec.obs.vgm_on = false;
+        self.vgm = None;
     }
 
     fn allocate(&mut self) -> Result<RuleId, DebugError> {
@@ -1285,6 +1350,9 @@ impl NeoDebugger {
         self.analysis
             .finish(&mut self.exec.obs.stage, board, cut, true, &facts);
         if let Some(log) = &mut self.events {
+            log.fold(&facts, cut.edge);
+        }
+        if let Some(log) = &mut self.vgm {
             log.fold(&facts, cut.edge);
         }
         let Some(writers) = &mut self.writers else {

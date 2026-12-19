@@ -31,6 +31,7 @@ mod profiler;
 mod source;
 mod trace;
 mod vdp_raster;
+pub(crate) mod ym2610;
 
 use alloc::{boxed::Box, collections::BTreeMap, sync::Arc, vec::Vec};
 use core::sync::atomic::{AtomicU8, Ordering};

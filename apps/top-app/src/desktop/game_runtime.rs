@@ -622,7 +622,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             debugger::Command::Continue => Command::Resume,
             debugger::Command::Pause => Command::Pause,
             debugger::Command::Step(unit) => Command::Step(*unit),
-            debugger::Command::SavePng { .. } => return Ok(()),
+            debugger::Command::SavePng { .. } | debugger::Command::SaveVgm { .. } => return Ok(()),
         };
         let tag = match &action {
             // The core resumes when it admits a step and pauses again at its

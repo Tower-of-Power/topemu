@@ -32,9 +32,15 @@ impl NgcdMixer {
 
     #[must_use]
     pub const fn power_on() -> Self {
+        Self::silent_at(0, 0)
+    }
+
+    /// A silent mixer synced to `(at, index)` for host-only stem preview mixing.
+    #[must_use]
+    pub const fn silent_at(at: u64, index: u64) -> Self {
         Self {
-            at: 0,
-            index: 0,
+            at,
+            index,
             dac: [0; 2],
             cdda: [0; 2],
             ssg: 0,
