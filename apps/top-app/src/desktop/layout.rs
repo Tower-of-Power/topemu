@@ -131,6 +131,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     console.difficulty_a,
                 )
             });
+        self.presenter.neogeo_crop_304 = self
+            .game
+            .as_ref()
+            .filter(|game| game.family == top_content::Family::NeoGeo)
+            .is_some_and(|game| {
+                crate::launch::neogeo::crop_304_enabled(&self.config.settings, Some(&game.key))
+            });
         let board = self.game.as_ref().map(|game| BoardReading {
             short: &game.board.short,
             full: &game.board.full,
@@ -141,6 +148,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 .and_then(|status| status.tape)
                 .filter(|_| game.family == top_content::Family::Atari2600),
             pocket: game.family.is_pocket(),
+            neogeo: (game.family == top_content::Family::NeoGeo).then(|| {
+                let ng = status.as_ref().and_then(|s| s.neogeo);
+                top_ui::shell::NeoGeoBoardReading {
+                    is_mvs: ng.is_some_and(|s| s.is_mvs),
+                    has_card_slot: ng.is_none_or(|s| s.has_card_slot),
+                }
+            }),
         });
         status_model.mars_view = self
             .game
@@ -232,6 +246,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             .rewind_controller
             .map(|control| library::control_label(control, &key_label));
         let mut pointer_down = false;
+        let mut neogeo_action = None;
+        let neogeo_model = self
+            .neogeo_manager
+            .is_open()
+            .then(|| self.neogeo_manager_model(status.as_ref()));
         let mut disc_answer = None;
         let mut mega_cd_retry = None;
         let mut mdplus_answer = None;
@@ -283,6 +302,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     && self.mdplus_import.is_none(),
             );
             self.vdp_viewers.show(ui);
+            if let Some(model) = &neogeo_model {
+                neogeo_action = self.neogeo_manager.show(ui.ctx(), model);
+            }
             if !fullscreen
                 && !status_model.integrity
                 && let Some(game) = &self.game
@@ -512,6 +534,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if let Some(source) = mega_cd_retry {
             self.request_mega_cd_retry(source);
         }
+        if let Some(action) = neogeo_action {
+            self.handle_neogeo_manager(action);
+        }
         if let Some(answer) = disc_answer {
             let prompt = self.disc_prompt.take();
             if let Some(((source, choice, _), family)) = prompt.zip(answer) {
@@ -588,6 +613,161 @@ fn status_bar<'a>(
     });
     model.shader_off = shader_off;
     model
+}
+
+impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
+    fn neogeo_store_dir(&self) -> std::path::PathBuf {
+        let saves = self.folders.path(DataFolder::Saves, &self.config.settings);
+        crate::launch::neogeo::store_dir(&saves)
+    }
+
+    fn neogeo_manager_model(
+        &self,
+        status: Option<&top_runtime::Status>,
+    ) -> top_ui::neogeo_manager::ManagerModel {
+        use top_session::neogeo_persist::{CardBody, Store};
+        use top_ui::neogeo_manager::{CardEntry, ManagerModel};
+
+        let ng = status.and_then(|s| s.neogeo);
+        let dir = self.neogeo_store_dir();
+        let mut store = Store::new(crate::launch::neogeo::FsFiles::new(dir));
+        let mut cards = Vec::new();
+        let active_id = ng.and_then(|s| s.active_card_id);
+        if let Ok(ids) = store.list_cards() {
+            for (index, id) in ids.into_iter().enumerate() {
+                let (sealed, head) = store
+                    .load_card(id)
+                    .map_or((None, 0), |(bytes, head, _)| (bytes, head));
+                let wp = sealed
+                    .as_deref()
+                    .and_then(|bytes| CardBody::open(bytes).ok())
+                    .is_some_and(|(body, _)| body.write_protected);
+                cards.push(CardEntry {
+                    id: id.0,
+                    label: format!("Card {}", index + 1),
+                    generation: head,
+                    write_protected: wp,
+                    active: active_id == Some(id.0),
+                });
+            }
+        }
+        let cab_id = ng
+            .filter(|s| s.is_mvs)
+            .map(|_| crate::launch::neogeo::DEFAULT_CABINET_ID);
+        let cab_gen = cab_id
+            .and_then(|id| store.load(Some(id), None, &[]).ok())
+            .and_then(|loaded| loaded.expected.cabinet.map(|(_, head)| head))
+            .unwrap_or(0);
+        ManagerModel {
+            board_name: self
+                .game
+                .as_ref()
+                .map_or_else(|| "Neo Geo".into(), |g| g.board.short.clone()),
+            is_mvs: ng.is_some_and(|s| s.is_mvs),
+            has_card_slot: ng.is_none_or(|s| s.has_card_slot),
+            card_inserted: ng.is_some_and(|s| s.card_inserted),
+            card_write_protected: ng.is_some_and(|s| s.card_write_protected),
+            saves_detached: ng.is_some_and(|s| s.saves_detached),
+            cabinet_id: cab_id.map(|id| {
+                let mut hex = String::with_capacity(32);
+                for byte in id.0 {
+                    use std::fmt::Write as _;
+                    let _ = write!(hex, "{byte:02x}");
+                }
+                hex
+            }),
+            cabinet_generation: cab_gen,
+            bios_change_notice: None,
+            status_note: self.neogeo_manager_note.clone(),
+            cards,
+        }
+    }
+
+    fn handle_neogeo_manager(&mut self, action: top_ui::neogeo_manager::ManagerAction) {
+        use top_runtime::{Command, NeoGeoCabinetAction};
+        use top_session::neogeo_persist::{CardId, Store};
+        use top_ui::neogeo_manager::ManagerAction;
+
+        let Some(game) = &mut self.game else {
+            return;
+        };
+        if game.family != top_content::Family::NeoGeo {
+            return;
+        }
+        let dir = self.neogeo_store_dir();
+        match action {
+            ManagerAction::Close => {
+                self.neogeo_manager_note = None;
+            }
+            ManagerAction::NewCard => {
+                let mut store = Store::new(crate::launch::neogeo::FsFiles::new(dir));
+                let next_num = store.list_cards().map_or(1u128, |ids| {
+                    ids.into_iter()
+                        .map(|id| u128::from_be_bytes(id.0))
+                        .max()
+                        .unwrap_or(0)
+                        .saturating_add(1)
+                });
+                let id = next_num.to_be_bytes();
+                let _ = game
+                    .core
+                    .send(Command::NeoGeoCabinet(NeoGeoCabinetAction::InsertCard {
+                        id,
+                        sealed: None,
+                        expected_head: 0,
+                        write_protected: false,
+                    }));
+                self.neogeo_manager_note =
+                    Some("Created and inserted a new blank memory card.".into());
+            }
+            ManagerAction::InsertCard(id) => {
+                let mut store = Store::new(crate::launch::neogeo::FsFiles::new(dir));
+                let (sealed, expected_head) = store
+                    .load_card(CardId(id))
+                    .map_or((None, 0), |(bytes, head, _)| (bytes, head));
+                let wp = sealed
+                    .as_deref()
+                    .and_then(|bytes| top_session::neogeo_persist::CardBody::open(bytes).ok())
+                    .is_some_and(|(body, _)| body.write_protected);
+                let _ = game
+                    .core
+                    .send(Command::NeoGeoCabinet(NeoGeoCabinetAction::InsertCard {
+                        id,
+                        sealed,
+                        expected_head,
+                        write_protected: wp,
+                    }));
+                self.neogeo_manager_note = Some("Inserted memory card.".into());
+            }
+            ManagerAction::EjectCard => {
+                let _ = game
+                    .core
+                    .send(Command::NeoGeoCabinet(NeoGeoCabinetAction::EjectCard));
+                self.neogeo_manager_note = Some("Ejected memory card.".into());
+            }
+            ManagerAction::SetWriteProtect(wp) => {
+                let _ = game.core.send(Command::NeoGeoCabinet(
+                    NeoGeoCabinetAction::SetCardWriteProtect(wp),
+                ));
+                self.neogeo_manager_note = Some(if wp {
+                    "Memory card write-protect enabled.".into()
+                } else {
+                    "Memory card write-protect disabled.".into()
+                });
+            }
+            ManagerAction::ExportCard => {
+                let _ = game
+                    .core
+                    .send(Command::NeoGeoCabinet(NeoGeoCabinetAction::ExportCard));
+                self.neogeo_manager_note =
+                    Some("Requested memory card export (2,048 bytes).".into());
+            }
+            ManagerAction::BiosMigration(_) => {
+                self.neogeo_manager_note =
+                    Some("BIOS-change policy will apply the next time the cabinet starts.".into());
+            }
+        }
+    }
 }
 
 /// The waiting dialog can open settings or retry a refused disc.

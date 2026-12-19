@@ -748,6 +748,7 @@ impl Driver<'_> {
             Command::RewindHold(enabled) => self.rewind_hold(enabled)?,
             Command::Input(event) => self.input(event)?,
             Command::Console(action) => self.update_input(|input| input.console_action(action)),
+            Command::NeoGeoCabinet(action) => return self.session.neogeo_cabinet(action),
             Command::ExportCdBram => return self.cd_bram(None),
             Command::ImportCdBram(bytes) => return self.cd_bram(Some(&bytes)),
             Command::Save { label } => {
@@ -1788,6 +1789,7 @@ impl Driver<'_> {
             tape: self.session.tape(),
             slot_ready: self.session.slot_ready(),
             gg_audio_focus: self.session.gg_audio_focus(),
+            neogeo: self.session.neogeo_status(),
             ..self.status
         };
         *self

@@ -65,6 +65,21 @@ fn gg_view(mut frame: FrameRef<'_>, view: top_ui::shell::GgView) -> FrameRef<'_>
     frame
 }
 
+/// Presentation-only 304-px horizontal crop for Neo Geo AES/MVS frames
+/// (ADR-0005: trims 8 px per side without touching the core raster or timing).
+/// `aspect` is preserved at 4:3 (arcade CRT display aspect ratio).
+fn neogeo_view(mut frame: FrameRef<'_>, crop_304: bool) -> FrameRef<'_> {
+    if !crop_304
+        || [frame.width, frame.height] != [320, 224]
+        || frame.format != top_host_api::PixelFormat::Xrgb8888
+    {
+        return frame;
+    }
+    frame.pixels = &frame.pixels[(8 * 4)..];
+    frame.width = 304;
+    frame
+}
+
 /// Keep a mailbox packet's picture in `picture`, recycling the one it
 /// replaces. Returns whether the picture changed, and the packet's ticket.
 fn keep_packet(
@@ -109,6 +124,7 @@ pub(crate) struct Presenter<B> {
     pub dither: top_gfx::dither::Mode,
     pub mars_view: top_host_api::S32xView,
     pub gg_view: top_ui::shell::GgView,
+    pub neogeo_crop_304: bool,
     /// Presentation-only palette preview. Capture paths always redraw `picture`.
     pub preview: Option<OwnedFrame>,
     pub external_preview: bool,
@@ -144,6 +160,7 @@ impl<B: GfxBackend> Presenter<B> {
             dither: top_gfx::dither::Mode::Off,
             mars_view: top_host_api::S32xView::default(),
             gg_view: top_ui::shell::GgView::default(),
+            neogeo_crop_304: false,
             preview: None,
             external_preview: false,
             crosshair: None,
@@ -182,7 +199,11 @@ impl<B: GfxBackend> Presenter<B> {
 
     pub fn game_video(&self) -> Option<GameVideo> {
         self.picture.as_ref().map(|picture| GameVideo {
-            aspect: gg_view(picture.as_frame(), self.gg_view).aspect,
+            aspect: neogeo_view(
+                gg_view(picture.as_frame(), self.gg_view),
+                self.neogeo_crop_304,
+            )
+            .aspect,
             native_height: picture.integer_lines(),
         })
     }
@@ -259,7 +280,7 @@ impl<B: GfxBackend> Presenter<B> {
                 } else {
                     "preview_texture_upload_and_draw"
                 });
-            let source = gg_view(source, self.gg_view);
+            let source = neogeo_view(gg_view(source, self.gg_view), self.neogeo_crop_304);
             let dither = self.dither_settings(source);
             // Compare draws both pictures plain: the same path on both sides,
             // and a preset's history belongs to one source (issue #291).

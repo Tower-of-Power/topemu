@@ -201,6 +201,12 @@ pub enum ShellCommand {
     /// Press the Neo Geo Pocket's Power switch. The BIOS shuts the console
     /// down and the game ends once its save is durable.
     PocketPower,
+    /// MVS Coin 1 / Coin 2 / Test / Service pulse or Memory Card & Cabinet manager.
+    NeoGeoCoin1,
+    NeoGeoCoin2,
+    NeoGeoTest,
+    NeoGeoService,
+    OpenNeoGeoManager,
     ToggleFullscreen,
     Quit,
     OpenSettings,
@@ -312,11 +318,19 @@ pub enum Hotkey {
     /// The Neo Geo Pocket's Power switch: the console shuts down and the
     /// game ends. It has no default key, so no stray press ends a game.
     PocketPower,
+    /// Neo Geo MVS Coin 1 switch (no default key).
+    NeoGeoCoin1,
+    /// Neo Geo MVS Coin 2 switch (no default key).
+    NeoGeoCoin2,
+    /// Neo Geo MVS Test switch (no default key).
+    NeoGeoTest,
+    /// Neo Geo MVS Service button (no default key).
+    NeoGeoService,
 }
 
 impl Hotkey {
     /// Every action, in the order menus and the Hotkeys page list them.
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 28] = [
         Self::Reset,
         Self::TogglePause,
         Self::AdvanceFrame,
@@ -341,6 +355,10 @@ impl Hotkey {
         Self::LeftDifficulty,
         Self::RightDifficulty,
         Self::PocketPower,
+        Self::NeoGeoCoin1,
+        Self::NeoGeoCoin2,
+        Self::NeoGeoTest,
+        Self::NeoGeoService,
     ];
 
     /// A stable name for the config file.
@@ -356,6 +374,10 @@ impl Hotkey {
             Self::LeftDifficulty => "console_left_difficulty",
             Self::RightDifficulty => "console_right_difficulty",
             Self::PocketPower => "ngp_power",
+            Self::NeoGeoCoin1 => "neogeo_coin1",
+            Self::NeoGeoCoin2 => "neogeo_coin2",
+            Self::NeoGeoTest => "neogeo_test",
+            Self::NeoGeoService => "neogeo_service",
             Self::VolumeDown => "volume_down",
             Self::Reset => "reset",
             Self::TogglePause => "toggle_pause",
@@ -387,6 +409,10 @@ impl Hotkey {
             Self::LeftDifficulty => "Atari 2600 left difficulty (A / B)",
             Self::RightDifficulty => "Atari 2600 right difficulty (A / B)",
             Self::PocketPower => "Neo Geo Pocket Power",
+            Self::NeoGeoCoin1 => "Neo Geo Coin 1",
+            Self::NeoGeoCoin2 => "Neo Geo Coin 2",
+            Self::NeoGeoTest => "Neo Geo Test switch",
+            Self::NeoGeoService => "Neo Geo Service button",
             Self::VolumeDown => "Volume down",
             Self::Reset => "Reset",
             Self::TogglePause => "Pause / Resume",
@@ -422,6 +448,9 @@ impl Hotkey {
         match self {
             Self::CycleMarsView => model.status.mars_view.is_some(),
             Self::PocketPower => model.status.pocket(),
+            Self::NeoGeoCoin1 | Self::NeoGeoCoin2 | Self::NeoGeoTest | Self::NeoGeoService => {
+                model.status.neogeo_mvs()
+            }
             Self::ConsoleColour => model
                 .status
                 .console()
@@ -484,7 +513,12 @@ impl Default for Hotkeys {
                 Hotkey::Screenshot => Key::F12,
                 Hotkey::RewindHold => Key::Backspace,
                 Hotkey::FastForwardHold => Key::Space,
-                Hotkey::FastForwardToggle | Hotkey::PocketPower => return None,
+                Hotkey::FastForwardToggle
+                | Hotkey::PocketPower
+                | Hotkey::NeoGeoCoin1
+                | Hotkey::NeoGeoCoin2
+                | Hotkey::NeoGeoTest
+                | Hotkey::NeoGeoService => return None,
             };
             Some(KeyboardShortcut::new(egui::Modifiers::NONE, key))
         }))
@@ -1148,6 +1182,10 @@ impl Shell {
             Hotkey::LeftDifficulty => ShellCommand::Console(ConsoleSwitch::LeftDifficulty),
             Hotkey::RightDifficulty => ShellCommand::Console(ConsoleSwitch::RightDifficulty),
             Hotkey::PocketPower => ShellCommand::PocketPower,
+            Hotkey::NeoGeoCoin1 => ShellCommand::NeoGeoCoin1,
+            Hotkey::NeoGeoCoin2 => ShellCommand::NeoGeoCoin2,
+            Hotkey::NeoGeoTest => ShellCommand::NeoGeoTest,
+            Hotkey::NeoGeoService => ShellCommand::NeoGeoService,
             Hotkey::Reset => ShellCommand::Reset,
             Hotkey::TogglePause => ShellCommand::TogglePause,
             Hotkey::AdvanceFrame => ShellCommand::AdvanceFrame,
@@ -1262,6 +1300,21 @@ impl Shell {
                     self.hotkey_item(ui, model, Hotkey::Reset, out);
                     if model.status.pocket() {
                         self.hotkey_item(ui, model, Hotkey::PocketPower, out);
+                    }
+                    if model.status.neogeo_mvs() {
+                        self.hotkey_item(ui, model, Hotkey::NeoGeoCoin1, out);
+                        self.hotkey_item(ui, model, Hotkey::NeoGeoCoin2, out);
+                        self.hotkey_item(ui, model, Hotkey::NeoGeoTest, out);
+                        self.hotkey_item(ui, model, Hotkey::NeoGeoService, out);
+                    }
+                    if model.status.neogeo() {
+                        menu_item(
+                            ui,
+                            "Memory card & cabinet…",
+                            true,
+                            ShellCommand::OpenNeoGeoManager,
+                            out,
+                        );
                     }
                     self.hotkey_item(ui, model, Hotkey::TogglePause, out);
                     self.hotkey_item(ui, model, Hotkey::AdvanceFrame, out);

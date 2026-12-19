@@ -311,6 +311,7 @@ fn system_name(running: &Running) -> &'static str {
         Family::GameGear => "Game Gear",
         Family::Sg1000 => "SG-1000",
         Family::Sc3000 => "SC-3000",
+        Family::NeoGeo => "Neo Geo",
         Family::NeoGeoCd => "Neo Geo CD",
         Family::Atari2600 => "Atari 2600",
         Family::NeoGeoPocket => "Neo Geo Pocket",

@@ -191,7 +191,8 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                     System::GameGear => p == Profile::GgPad,
                     System::Sg1000 => p == Profile::SgPad,
                     System::Sc3000 => matches!(p, Profile::SgPad | Profile::ScKeyboard),
-                    System::NeoGeoCd
+                    System::NeoGeo
+                    | System::NeoGeoCd
                     | System::Atari2600
                     | System::NeoGeoPocket
                     | System::NeoGeoPocketColor
