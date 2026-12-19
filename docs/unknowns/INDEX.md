@@ -24,7 +24,7 @@ U-0920 through U-0924 cover the [M14 music editor](../adr/0018-music-editor.md).
 
 U-1100..U-1199 are reserved for M-NES.
 
-U-1300..U-1359 are reserved for M-NGP (Neo Geo Pocket / Pocket Color, epic 350, 2026-12-17): TLCS-900/H CPU U-1300..1311, TMP95C061 peripherals U-1312..1323, system U-1324..1335, K1GE/K2GE U-1336..1345, sound U-1346..1351, cartridge flash U-1352..1355, link cable U-1356..1359.
+U-1300..U-1359 are reserved for M-NGP (Neo Geo Pocket / Pocket Color, epic 350, 2026-12-17): TLCS-900/H CPU U-1300..1311, TMP95C061 peripherals U-1312..1323, system U-1324..1335, K1GE/K2GE U-1336..1345, sound U-1346..1351, cartridge flash U-1352..1355, link cable U-1356..1359. U-1356 was filed for stock BIOS boot audio. U-1357..U-1359 have no files and stay reserved. The Dreamcast cable (#311, 2026-12-18) and the wireless-unit questions (#312) extend U-1320 and do not take new numbers. Some numbers inside the reservation, including U-1308..U-1311 and U-1323, also have no files.
 
 U-1400..U-1459 are reserved for M-A26, the Atari 2600 (epic #317): 6502/6507 U-1400..U-1409, TIA U-1410..U-1429, RIOT U-1430..U-1434, cartridges U-1435..U-1449 and U-1459, controllers and TV standards U-1450..U-1458.
 
@@ -455,7 +455,7 @@ U-2450 through U-2464 were filed from the Neo Geo MVS specification ([`mvs.rs`](
 | [U-1317](U-1317-ngp-port-reset.md) | ngp | Port reset and spare I/O | Which port latches, unmapped reads and power-control bits differ on the integrated part? | medium — startup and power sequencing |
 | [U-1318](U-1318-ngp-blank-edges.md) | ngp | Blanking polarity and capture | Which blank transitions reach TI0 and INT4, including at wrap, and do shared pins latch captures? | high — scanline effects and frame IRQ |
 | [U-1319](U-1319-ngp-z80-ack.md) | ngp | Z80 signal acknowledgement | Which OUT addresses release IRQ and INT5 and can a repeated $C000 write retrigger without OUT? | high — audio handshakes |
-| [U-1320](U-1320-ngp-inputs.md) | ngp | Power, serial and analog inputs | How are Power edges sampled across gating, what drives AN1–3 and what is the disconnected link level? | medium — power and no-peer detection |
+| [U-1320](U-1320-ngp-inputs.md) | ngp | Power, serial and analog inputs | How are Power edges sampled across gating, what drives AN1–3, what is the disconnected link level, what does the Dreamcast cable do to SIO0 levels, baud and sense, and what bytes and radio framing does the NEOP21020 wireless unit use? | medium — power, no-peer detection, the Dreamcast lead and the wireless unit |
 | [U-1321](U-1321-ngp-rtc-calendar.md) | ngp | Calendar rollover and phase | How do $90 high bits, $97 phase, invalid BCD and decade or month rollover behave? | medium — clock drift and save restoration |
 | [U-1322](U-1322-ngp-rtc-alarm.md) | ngp | Alarm comparator and release | When does alarm matching assert INT0, which fields qualify it and what releases it? | high — scheduled wake |
 | [U-1324](U-1324-ngp-bus-width-and-boundaries.md) | ngp | Bus transfers | How do TLCS accesses split at board decode boundaries and when does internal I/O add a state? | medium — homebrew boundary probes and cycle traces |

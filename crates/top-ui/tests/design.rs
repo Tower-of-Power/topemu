@@ -3112,6 +3112,162 @@ fn the_pocket_bios_settings_controls_and_refusal_screens() {
     shown.dump("pocket-bios-refusal");
 }
 
+/// A small LSPC snapshot: a 97-sprite chain on the first 16 lines, one banked
+/// fix cell, a dark pen and the shadow latch. Goldens are not in the repo.
+/// Capture them with `TOP_UI_DUMP=<dir>` (see each test).
+fn lspc_sample() -> top_host_api::LspcView {
+    use top_host_api::{
+        LSPC_FIX_COLUMNS, LSPC_FIX_ROWS, LspcFixBanking, LspcFixSource, LspcSpriteStore, LspcView,
+    };
+    let mut vram = vec![0_u8; 0x8800 * 2];
+    let put = |vram: &mut [u8], index: usize, value: u16| {
+        let at = index * 2;
+        vram[at..at + 2].copy_from_slice(&value.to_be_bytes());
+    };
+    for index in 1..=97 {
+        let control = if index == 1 { (0x1f0 << 7) | 1 } else { 0x40 };
+        put(&mut vram, 0x8200 + index, control);
+        let shrink = if index == 2 { 7 << 8 } else { 15 << 8 };
+        put(&mut vram, 0x8000 + index, shrink);
+        if index == 1 {
+            put(&mut vram, 0x8400 + index, 32 << 7);
+            put(&mut vram, index * 64, 0x0010);
+            put(&mut vram, index * 64 + 1, 0x0108);
+        }
+    }
+    put(&mut vram, 0x7000, (5 << 12) | 0x0123);
+    let mut fix_banks = vec![0_u8; LSPC_FIX_ROWS * LSPC_FIX_COLUMNS];
+    fix_banks[0] = 2;
+    let mut palette = vec![0_u8; 0x4000];
+    palette[0..2].copy_from_slice(&0x4f00_u16.to_be_bytes());
+    palette[2..4].copy_from_slice(&0x8f00_u16.to_be_bytes());
+    palette[0x2000..0x2002].copy_from_slice(&0x20f0_u16.to_be_bytes());
+    LspcView {
+        vram,
+        palette,
+        shadow: true,
+        palette_bank: false,
+        video_enabled: true,
+        sprites_disabled: false,
+        fix_disabled: false,
+        animation: 3,
+        animation_divider: 1,
+        animation_speed: 7,
+        substitution_disabled: false,
+        mode_read: 0x1403,
+        beam_line: 40,
+        beam_dot: 100,
+        hsync: false,
+        vsync: false,
+        vblank: false,
+        fix_source: LspcFixSource::Cartridge,
+        fix_banking: LspcFixBanking::PerTile,
+        fix_banks,
+        sprite_store: LspcSpriteStore::Cartridge,
+        sprite_tiles: 32,
+        fix_tiles: 4096,
+    }
+}
+
+fn lspc_sprite() -> [[u8; 16]; 16] {
+    let mut tile = [[0_u8; 16]; 16];
+    tile[0] = [1; 16];
+    tile[15] = [1; 16];
+    for (index, row) in tile.iter_mut().enumerate() {
+        row[0] = 1;
+        row[15] = 1;
+        row[index] = 2;
+    }
+    tile
+}
+
+fn lspc_fix_tile() -> [[u8; 8]; 8] {
+    let mut tile = [[0_u8; 8]; 8];
+    tile[3] = [3; 8];
+    for row in &mut tile {
+        row[3] = 3;
+    }
+    tile
+}
+
+fn lspc_page(page: top_ui::lspc::Page, sprite_index: u16) -> State {
+    let view = lspc_sample();
+    let sprite = lspc_sprite();
+    let fix = lspc_fix_tile();
+    let mut viewer = top_ui::lspc::Viewer::showing(page);
+    viewer.sprite = sprite_index;
+    let mut gallery = gallery();
+    gallery.page([], |ui| {
+        let _ = viewer.show(ui, &view, Some(&sprite), Some(&fix));
+    });
+    gallery.see().page([], |ui| {
+        let _ = viewer.show(ui, &view, Some(&sprite), Some(&fix));
+    })
+}
+
+#[test]
+fn lspc_sprites_page_shows_the_chain_and_the_line_limit() {
+    // GOLDEN: not stored in the repo. The orchestrator captures
+    // `design-lspc-sprites.png` with TOP_UI_DUMP=<dir>.
+    let state = lspc_page(top_ui::lspc::Page::Sprites, 2);
+    state.node(Role::Label, "381 sprite control blocks");
+    state.node(Role::Label, "Line 0: 97 sprites, past the 96 limit");
+    state.node(
+        Role::Label,
+        "Sprite 2 sticky from 1  X 48  Y 16  height 1  H-shrink 7 (8 px)  V-shrink 0",
+    );
+    state.node(Role::Button, "Save PNG…");
+    state.dump("lspc-sprites");
+}
+
+#[test]
+fn lspc_fix_page_names_the_source_and_the_bank() {
+    // GOLDEN: `design-lspc-fix.png` via TOP_UI_DUMP. Not stored in the repo.
+    let state = lspc_page(top_ui::lspc::Page::Fix, 1);
+    state.node(Role::Label, "Fix source: cartridge S ROM");
+    state.node(Role::Label, "Fix banking: per tile");
+    state.node(Role::Label, "Column 0 row 0 tile $0123 palette 5 bank 2");
+    state.node(Role::Button, "Save PNG…");
+    state.dump("lspc-fix");
+}
+
+#[test]
+fn lspc_palette_page_shows_both_banks_with_dark_and_shadow() {
+    // GOLDEN: `design-lspc-palettes.png` via TOP_UI_DUMP. Not stored in the repo.
+    let state = lspc_page(top_ui::lspc::Page::Palettes, 1);
+    state.node(Role::Label, "Shadow latch on");
+    state.node(Role::Label, "Palette bank 0");
+    state.node(Role::Label, "Palette bank 1");
+    state.node(Role::Label, "Bank 0 palette 0 pen 1 $8F00 dark, shadow");
+    state.node(Role::Button, "Save PNG…");
+    state.dump("lspc-palettes");
+}
+
+#[test]
+fn lspc_tile_page_shows_cartridge_c_rom_and_s_rom() {
+    // GOLDEN: `design-lspc-tiles.png` via TOP_UI_DUMP. Not stored in the repo.
+    let state = lspc_page(top_ui::lspc::Page::Tiles, 1);
+    state.node(Role::Label, "Sprite store: cartridge C ROM");
+    state.node(Role::Label, "Fix store: cartridge S ROM");
+    state.node(Role::Label, "Sprite tile 0");
+    state.node(Role::Label, "Fix tile $0123 bank 2");
+    state.node(Role::Button, "Save PNG…");
+    state.dump("lspc-tiles");
+}
+
+#[test]
+fn lspc_raster_page_shows_the_beam_and_auto_animation() {
+    // GOLDEN: `design-lspc-raster.png` via TOP_UI_DUMP. Not stored in the repo.
+    let state = lspc_page(top_ui::lspc::Page::Raster, 1);
+    state.node(Role::Label, "Beam line 40");
+    state.node(Role::Label, "Beam dot 100");
+    state.node(Role::Label, "Animation counter 3");
+    state.node(Role::Label, "Animation speed 7");
+    state.node(Role::Label, "Auto-animation on");
+    state.node(Role::Label, "Raster read $1403");
+    state.dump("lspc-raster");
+}
+
 /// The LCD grid and ghosting rows, and the same page while integrity mode
 /// is on. Both stay available: a claim shows the raw picture itself.
 #[test]

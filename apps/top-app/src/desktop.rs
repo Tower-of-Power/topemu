@@ -637,6 +637,15 @@ struct Desktop<I = SdlInput> {
     /// Optional live GDB stub launch parameters (`--gdb [ADDR] [--gdb-read-only]`).
     gdb: Option<crate::GdbLaunch>,
 }
+fn save_lspc_png(window: &Window, name: &str, bytes: Vec<u8>) -> io::Result<()> {
+    let suggested = format!("{name}.png");
+    top_platform_sdl::choose_export(window, &suggested, "png", move |path| {
+        if let Ok(Some(path)) = path {
+            let _ = top_runtime::atomic_replace(&path, &bytes);
+        }
+    })
+}
+
 impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     #[allow(clippy::too_many_lines)] // Assemble the desktop shell and its host-owned services.
     fn new(
@@ -941,10 +950,19 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         {
             self.report(error);
         }
-        if let Some(command) = output.debug_command
-            && let Err(error) = self.debug(command)
-        {
-            self.report(error);
+        if let Some(command) = output.debug_command {
+            match command {
+                top_ui::debugger::Command::SavePng { name, bytes } => {
+                    if let Err(error) = save_lspc_png(window, &name, bytes) {
+                        self.report(error);
+                    }
+                }
+                other => {
+                    if let Err(error) = self.debug(other) {
+                        self.report(error);
+                    }
+                }
+            }
         }
         if !settings.is_empty() {
             for change in settings {

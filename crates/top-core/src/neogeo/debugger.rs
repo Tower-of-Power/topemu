@@ -41,6 +41,8 @@ pub enum NeoGeoDebugMemory {
     Program,
     /// The BIOS image.
     Bios,
+    /// The 64 KiB MVS battery RAM (empty on the AES).
+    Backup,
     /// The LSPC's VRAM as big-endian words: the fix map at word `$7000`, the
     /// bank marker words at `$7500` and the sprite control blocks from `$8000`.
     Vram,
@@ -92,6 +94,7 @@ impl System<NeoGeo> {
             NeoGeoDebugMemory::Palette => sys.memory.video.palette_bytes(),
             NeoGeoDebugMemory::Program => sys.config.cartridge.as_ref().map_or(&[], |c| &c.p),
             NeoGeoDebugMemory::Bios => sys.config.firmware.bios(),
+            NeoGeoDebugMemory::Backup => sys.memory.backup.as_ref().map_or(&[], |ram| ram.bytes()),
             NeoGeoDebugMemory::Vram => sys.memory.video.vram_bytes(),
             NeoGeoDebugMemory::Sprites => sys.config.cartridge.as_ref().map_or(&[], |c| &c.c),
             NeoGeoDebugMemory::CartridgeFix => sys.config.cartridge.as_ref().map_or(&[], |c| &c.s),
@@ -138,6 +141,29 @@ impl System<NeoGeo> {
         core::array::from_fn(|row| {
             core::array::from_fn(|col| fetch.fix_pen(tile, bank, row, col).to_le_bytes()[0] & 15)
         })
+    }
+
+    /// The bank of every fix map cell, row then column, from the same adapter
+    /// the renderer asks. `out` is filled up to 40 by 32 cells. A peek.
+    pub fn neogeo_debug_fix_banks(&self, out: &mut [u8]) {
+        let sys = &self.machine.sys;
+        let fetch = memory::fetch(&sys.config, &sys.controls);
+        let vram = sys.memory.video.vram_bytes();
+        let word = |index: usize| {
+            vram.get(index * 2..index * 2 + 2)
+                .map_or(0xffff, |pair| u16::from_be_bytes([pair[0], pair[1]]))
+        };
+        for (index, slot) in out.iter_mut().enumerate().take(40 * 32) {
+            let row = index / 40;
+            let column = index % 40;
+            *slot = fetch.fix_bank(&word, column, row);
+        }
+    }
+
+    /// Latches and the beam at this cut, without strobing a port.
+    #[must_use]
+    pub fn neogeo_lspc_controls(&self) -> super::LspcControls {
+        self.machine.sys.memory.video.controls(self.cut().edge)
     }
 
     /// The bank the renderer gives the fix map cell at `column` and `row` in the

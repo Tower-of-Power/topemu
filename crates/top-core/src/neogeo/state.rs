@@ -1,22 +1,34 @@
 // SPDX-License-Identifier: MPL-2.0
 //! State chunks of the cartridge family (ADR-0021 "State identity and compatibility").
 //!
-//! Tags, behaviour epoch 1, tie revision 1, Positional schema revision 1:
+//! Tags, behaviour epoch 2, tie revision 1, Positional schema revision 1 (`NGCT`
+//! File chunk version 2, the others version 1):
 //!
 //! | File instance | Tag | Contents |
 //! |---|---|---|
 //! | `NCBD` | `NGCT` | register file, bus receipts, IPL line, host queue, board mix |
 //! | `NCS0` | `NGCR` | cartridge slot 0: P bank latch and Z80 bank numbers |
 //! | `NC68`, `NCZ8` | `M68K`, `Z80 ` | the CPUs, existing codecs |
-//! | `LSPC`, `OPNB` | `LSPC`, `OPNB` | the chips, existing codecs |
+//! | `LSPC` | `LSPC` | the video chip, existing codec |
+//! | `OPNB` | `OPNB` v2 | the YM2610 and its ADPCM-B voice (Neo Geo CD keeps v1) |
 //!
-//! `NGMV`, `NGRT` and `NGMC` (cabinet, calendar, card) arrive with I-NG-MVS1
-//! and I-NG-CARD1. Work RAM, Z80 RAM, palette and VRAM are blocks. ROM regions
-//! stay outside state and enter identity through their digests.
+//! Behaviour epoch 2 (I-NG-MVS1) adds, on the MVS:
+//!
+//! | File instance | Tag | Contents |
+//! |---|---|---|
+//! | `NCMV` | `NGMV` | cabinet outputs: coin counter coils, counts and lockouts |
+//! | `NCRT` | `NGRT` | the uPD4990A: counter, registers, pins, modes and phases |
+//!
+//! and the 64 KiB battery RAM as the durable block `NCMV` key 1. `NGMC`
+//! (card) arrives with I-NG-CARD1. Work RAM, Z80 RAM, palette and VRAM are
+//! blocks. ROM regions stay outside state and enter identity through their
+//! digests. The cabinet wiring, the boot-class DIPs and the RTC policy enter
+//! identity; the sealed seed and the initial backup hash are boot inputs.
 
 use super::{
     HOST_CAPACITY, HostChange, NeoGeo, NeoGeoConfig, NeoGeoMachine, System, TIE_REVISION,
-    bus::cycle_timing, memory::Controls,
+    bus::cycle_timing,
+    memory::{CABINET_PATH, Controls},
 };
 use crate::{Scratch, StateError};
 use alloc::vec::Vec;
@@ -24,8 +36,13 @@ use top_audio::NeoGeoMixer;
 use top_bus::{RecordPhase, SampleAt, Size, Transaction};
 use top_cart::neogeo::{PWindows, z80_banking::Z80Banks};
 use top_m68000::M68000;
-use top_neogeo::regs::Registers;
-use top_opnb::Opnb;
+use top_neogeo::{
+    mvs::{self, Cabinet, Fit},
+    profile::Board,
+    regs::Registers,
+    rtc::Upd4990a,
+};
+use top_opnb::CartOpnb;
 use top_state::{
     Form, MemBlock, Pod, Put, Stateful,
     file::{
@@ -42,10 +59,10 @@ use top_z80::Z80;
 pub struct NeoGeoScalars {
     board: BoardScalars,
     video: top_lspc::Scalars,
-    chip: Opnb,
+    chip: CartOpnb,
 }
 
-pod_struct!(NeoGeoScalars { 1 => board: BoardScalars, 2 => video: top_lspc::Scalars, 3 => chip: Opnb });
+pod_struct!(NeoGeoScalars { 1 => board: BoardScalars, 2 => video: top_lspc::Scalars, 3 => chip: CartOpnb });
 
 #[derive(Clone, Copy)]
 struct BoardScalars {
@@ -61,7 +78,7 @@ pod_struct!(BoardScalars {
     4 => host: [Option<HostChange>; HOST_CAPACITY], 5 => mixer: NeoGeoMixer,
 });
 
-/// `NGCT` v1: the board of the File form.
+/// `NGCT` v2: the board of the File form (v1 was the CORE1 layout).
 #[derive(Clone, Copy)]
 struct BoardFile {
     regs: Registers,
@@ -85,9 +102,40 @@ struct SlotFile {
 
 pod_struct!(SlotFile { 1 => pwin: PWindows, 2 => banks: Z80Banks });
 
+/// `NGMV` v1: the cabinet outputs of the MVS.
+#[derive(Clone, Copy)]
+struct CabinetFile {
+    cabinet: Cabinet,
+}
+
+pod_struct!(CabinetFile { 1 => cabinet: Cabinet });
+
+/// `NGRT` v1: the calendar chip of the MVS.
+#[derive(Clone, Copy)]
+struct RtcFile {
+    chip: Upd4990a,
+}
+
+pod_struct!(RtcFile { 1 => chip: Upd4990a });
+
+const CABINET_FILE: Schema<CabinetFile> = Schema {
+    tag: *b"NGMV",
+    version: 1,
+    previous: None,
+};
+const RTC_FILE: Schema<RtcFile> = Schema {
+    tag: *b"NGRT",
+    version: 1,
+    previous: None,
+};
+const RTC_PATH: [u8; 4] = *b"NCRT";
+
+/// Version 2 (behaviour epoch 2): the host queue's input source gained `Dips`, which
+/// changes the layout of `NGCT`. A version 1 chunk belongs to epoch 1 and is not
+/// read (no migration: the epoch bump already refuses an epoch 1 File).
 const BOARD_FILE: Schema<BoardFile> = Schema {
     tag: *b"NGCT",
-    version: 1,
+    version: 2,
     previous: None,
 };
 const SLOT_FILE: Schema<SlotFile> = Schema {
@@ -100,9 +148,9 @@ const VIDEO_FILE: Schema<top_lspc::Scalars> = Schema {
     version: top_lspc::Lspc::VERSION,
     previous: None,
 };
-const CHIP_FILE: Schema<Opnb> = Schema {
-    tag: Opnb::CHUNK,
-    version: Opnb::VERSION,
+const CHIP_FILE: Schema<CartOpnb> = Schema {
+    tag: CartOpnb::CHUNK,
+    version: CartOpnb::VERSION,
     previous: None,
 };
 
@@ -114,7 +162,7 @@ impl FileMachine for NeoGeoMachine {
         s.board.main.visit_file(*b"NC68", v)?;
         s.board.sound.visit_file(*b"NCZ8", v)?;
         v.instance(top_lspc::PATH, &VIDEO_FILE, &mut s.video)?;
-        v.instance(Opnb::PATH, &CHIP_FILE, &mut s.chip)?;
+        v.instance(CartOpnb::PATH, &CHIP_FILE, &mut s.chip)?;
         let c = s.board.controls;
         let mut board = BoardFile {
             regs: c.regs,
@@ -129,12 +177,18 @@ impl FileMachine for NeoGeoMachine {
             banks: c.banks,
         };
         v.instance(SLOT_PATH, &SLOT_FILE, &mut slot)?;
+        let mut cabinet = CabinetFile { cabinet: c.cabinet };
+        v.instance(CABINET_PATH, &CABINET_FILE, &mut cabinet)?;
+        let mut rtc = RtcFile { chip: c.rtc };
+        v.instance(RTC_PATH, &RTC_FILE, &mut rtc)?;
         s.board.controls = Controls {
             records: board.records,
             regs: board.regs,
             ipl: board.ipl,
             pwin: slot.pwin,
             banks: slot.banks,
+            cabinet: cabinet.cabinet,
+            rtc: rtc.chip,
         };
         s.board.host = board.host;
         s.board.mixer = board.mixer;
@@ -208,10 +262,10 @@ impl Stateful for NeoGeoMachine {
         w.put(&Self::CHUNK);
         Self::VERSION.put(w);
         BoardScalars::describe(w);
-        w.put(&Opnb::PATH);
-        w.put(&Opnb::CHUNK);
-        Opnb::VERSION.put(w);
-        Opnb::describe(w);
+        w.put(&CartOpnb::PATH);
+        w.put(&CartOpnb::CHUNK);
+        CartOpnb::VERSION.put(w);
+        CartOpnb::describe(w);
     }
 
     fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &NeoGeoScalars, mut f: F) {
@@ -226,9 +280,9 @@ impl Stateful for NeoGeoMachine {
             top_state::scalar_hash(BOARD_PATH, Self::CHUNK, &s.board),
         );
         f(
-            Opnb::PATH,
-            Opnb::CHUNK,
-            top_state::scalar_hash(Opnb::PATH, Opnb::CHUNK, &s.chip),
+            CartOpnb::PATH,
+            CartOpnb::CHUNK,
+            top_state::scalar_hash(CartOpnb::PATH, CartOpnb::CHUNK, &s.chip),
         );
     }
 
@@ -254,12 +308,25 @@ impl Stateful for NeoGeoMachine {
         {
             return Err(StateError::InvalidScalar);
         }
+        let wiring = config.cabinet;
+        let cabinet_fits = if board == Board::Mvs {
+            c.cabinet.valid(wiring.fit)
+                && mvs::dips_follow_boot(wiring.dips, c.regs.inputs.dips)
+                && c.rtc.valid_at(u64::MAX)
+        } else {
+            c.cabinet == Cabinet::power_on(Fit::JAMMA_NO_LOCKOUT) && c.rtc == Upd4990a::inert()
+        };
+        if !cabinet_fits {
+            return Err(StateError::InvalidScalar);
+        }
         M68000::validate_transaction(&s.board.main, main_cpu, &c.records[0], 0)?;
         Z80::validate_transaction(&s.board.sound, &c.records[1], 0)?;
         let mut previous = Some(0);
         for event in s.board.host {
             if let Some(event) = event
-                && (!event.valid() || previous.is_none_or(|at| event.at < at))
+                && (!event.valid()
+                    || !config.accepts(event)
+                    || previous.is_none_or(|at| event.at < at))
             {
                 return Err(StateError::InvalidScalar);
             }
@@ -285,12 +352,14 @@ impl Stateful for NeoGeoMachine {
 
     fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
         self.memory.video.blocks(&mut f);
-        self.memory.ram.iter().for_each(f);
+        self.memory.ram.iter().for_each(&mut f);
+        self.memory.backup.iter().for_each(f);
     }
 
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
         self.memory.video.blocks_mut(&mut f);
-        self.memory.ram.iter_mut().for_each(f);
+        self.memory.ram.iter_mut().for_each(&mut f);
+        self.memory.backup.iter_mut().for_each(f);
     }
 }
 
@@ -337,6 +406,7 @@ fn validate_cut(s: &NeoGeoScalars, config: &NeoGeoConfig, cut: Time) -> Result<(
     if cut.domain != grid.domain()
         || !c.regs.watchdog.valid_at(grid, cut.edge)
         || !c.regs.link.valid_at(cut.edge)
+        || !c.rtc.valid_at(cut.edge)
         || !s.video.valid_on(board.lspc_grid(), cut.edge)
         || !s.chip.valid_at_with(board.ym_clock(), cut.edge)
         || !s.board.mixer.valid_at(grid.output_pair(), cut.edge)
@@ -371,6 +441,7 @@ fn terminal_wait(tx: &Transaction) -> bool {
 /// can borrow the machine mutably while the identity is in use.
 struct FileConfig {
     ids: [u8; 2],
+    cabinet: Vec<u8>,
     firmware: Vec<u8>,
     regions: Vec<u8>,
     manifest: Vec<file::Medium>,
@@ -399,6 +470,11 @@ impl FileConfig {
         });
         Self {
             ids: [config.board as u8, TIE_REVISION],
+            cabinet: if config.board == Board::Mvs {
+                config.cabinet.identity().to_vec()
+            } else {
+                Vec::new()
+            },
             firmware: config.firmware_digest.iter().flatten().copied().collect(),
             regions: config.region_digest.iter().flatten().copied().collect(),
             manifest,
@@ -421,6 +497,10 @@ impl FileConfig {
                 IdentityField {
                     name: "neogeo board and tie revision",
                     bytes: &self.ids,
+                },
+                IdentityField {
+                    name: "neogeo cabinet wiring, boot dips and rtc policy",
+                    bytes: &self.cabinet,
                 },
                 IdentityField {
                     name: "neogeo firmware roles",
@@ -531,8 +611,15 @@ mod layout_tests {
     fn neogeo_chunk_layouts_are_locked() {
         let lock = include_str!("../../../../schema.lock");
         for (tag, version, layout) in [
-            (*b"NGCT", 1u16, file::layout::<BoardFile>()),
+            (*b"NGCT", 2u16, file::layout::<BoardFile>()),
             (*b"NGCR", 1, file::layout::<SlotFile>()),
+            (*b"NGMV", 1, file::layout::<CabinetFile>()),
+            (*b"NGRT", 1, file::layout::<RtcFile>()),
+            (
+                CartOpnb::CHUNK,
+                CartOpnb::VERSION,
+                file::layout::<CartOpnb>(),
+            ),
         ] {
             let row = alloc::format!("{:08x} {version} {layout:016x}", u32::from_be_bytes(tag));
             assert!(
