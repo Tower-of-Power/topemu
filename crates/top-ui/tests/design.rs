@@ -3173,3 +3173,65 @@ fn the_pocket_lcd_settings_are_on_the_console_page() {
         state.dump(scene);
     }
 }
+
+#[test]
+fn pocket_music_gallery() {
+    use std::path::Path;
+    use std::time::Instant;
+    use top_ui::music::Music;
+
+    let dir = tempfile::tempdir().unwrap();
+    let now = Instant::now();
+    let mut gallery = Gallery {
+        scale: Some(1.),
+        ..Gallery::default()
+    };
+    let mut music = Music::new(dir.path().join("backup"));
+    let mut draw = |ui: &mut egui::Ui| {
+        music.show(ui, now, 0, false);
+    };
+    gallery.page([], &mut draw);
+    let initial = gallery.page([], &mut draw);
+    gallery.page([initial.click(Role::Button, "New")], &mut draw);
+    let menu = gallery.see().page([], &mut draw);
+    menu.node(Role::Button, "Neo Geo Pocket");
+    menu.dump("pocket-music-target-menu");
+
+    gallery.page([menu.click(Role::Button, "Neo Geo Pocket")], &mut draw);
+    let workspace = gallery.see().page([], &mut draw);
+    workspace.node(
+        Role::GridCell,
+        "Tone 1 row 0x00 note ..., instrument .., volume .., effects ....",
+    );
+    workspace.node(
+        Role::GridCell,
+        "DAC R row 0x00 note ..., instrument .., volume .., effects ....",
+    );
+    let samples = workspace.node(Role::Button, "Samples").1.bounds().unwrap();
+    let import = workspace
+        .node(Role::Button, "Import WAV…")
+        .1
+        .bounds()
+        .unwrap();
+    assert!(import.y0 >= samples.y1);
+    workspace.dump("pocket-music-workspace");
+
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../top-music/tests/fixtures/ngp.topsong");
+    let mut loaded = Music::new(dir.path().join("backup-fixture"));
+    loaded.open(fixture, now);
+    let mut draw_loaded = |ui: &mut egui::Ui| {
+        loaded.show(ui, now, 0, false);
+    };
+    gallery.page([], &mut draw_loaded);
+    let populated = gallery.see().page([], &mut draw_loaded);
+    populated.node(
+        Role::GridCell,
+        "Tone 1 row 0x00 note A-4, instrument 00, volume .., effects 2102",
+    );
+    populated.node(
+        Role::GridCell,
+        "DAC L row 0x02 note C-4, instrument 01, volume .., effects ....",
+    );
+    populated.dump("pocket-music-fixture");
+}

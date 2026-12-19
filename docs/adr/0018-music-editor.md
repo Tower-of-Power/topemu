@@ -113,6 +113,43 @@ hand model of the player until a banked L2 run exists
 ([U-3132](../unknowns/U-3132-tia-driver-hardware.md)). The target adds no
 TIA-specific code to `top-core`.
 
+### D11 — Neo Geo Pocket target
+
+As of 2026-12-18 the editor offers the Neo Geo Pocket family (issue #313).
+One profile, `ngp-v1`, uses the 12,288,000 Hz scheduler grid. The tracker
+has six columns: Tone 1–3, Noise, DAC L and DAC R. Tone and noise columns
+use a `psg` instrument. Volume 15 is loudest and becomes attenuation
+`15 − volume` on each enabled side (effect `21xx` selects mute, right,
+left or both, defaulting to both). A note's pitch picks the 10-bit period
+with the T6W28 rule that a stable period `N` toggles every `N + 1` visits
+at 192 kHz, so the tone frequency is `96_000 / (N + 1)`. Noise uses the
+existing `20xy` effect: the low bit selects white noise and the high nibble
+selects the rate. Rate 3 writes the dedicated right-port noise period from
+the note without conflicting with Tone 3.
+
+DAC columns use a `dac` instrument. Each driver field silences any released
+DAC side first, then interleaves sample bytes for active DAC columns (one
+byte per whole sample period that fits in the field, at least one byte per
+active side), capped by the field's 96-write budget. Bytes past that budget
+continue on later fields. The two sources are exclusive, as on the board: a
+field with an active DAC column selects `$AA`, and a field with only PSG
+voices selects `$55`. A field that uses both hears the DAC.
+
+The sound Z80 writes the T6W28 at `$4000` and `$4001`. The Z80 map has no
+DAC port, so a DAC or source byte is stored at shared `$0FE0`/`$0FE1` and
+a write to `$C000` raises INT5 for the main CPU to apply `$A2`, `$A3` or
+`$B8`. The export is a shared-RAM image: a 16-byte header, the 0BSD notice,
+the 0BSD Z80 player, then the stream, with the Z80 image ending at or before
+`$0FE0`. The round trip reads that stream back and checks 48 kHz stereo PCM
+parity through `NgpRig`. There is no VGM export in this cut because the
+direct DACs and `$B8` source switch have no VGM commands. The rig plays the
+same writes through `top-psg::t6w28` and `top-audio::ngp`. A driver field
+is 204,968 scheduler ticks, the largest multiple of one Z80 T-state (4
+ticks) inside the 204,970-tick reset raster. The player's wait loop is a
+pad between records. It is not cycle-locked to those ticks, and this cut
+does not qualify the image on the board. Per-voice stems are not part of
+this cut. The target adds no Pocket-specific code to `top-core`. Schema 6.
+
 ## Rejected alternatives
 
 - A separate desktop binary would duplicate packaging across five platforms
