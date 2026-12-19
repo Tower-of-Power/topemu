@@ -355,6 +355,12 @@ pub struct NeoGeoStatus {
     pub saves_detached: bool,
     pub dips: u8,
     pub active_card_id: Option<[u8; 16]>,
+    pub active_cabinet_id: Option<[u8; 16]>,
+    pub active_slot: u8,
+    pub slot_count: u8,
+    pub led1: u8,
+    pub led2: u8,
+    pub marquee_lamp: Option<u8>,
 }
 
 /// Host command for Neo Geo MVS cabinet switches and memory-card management.
@@ -362,6 +368,10 @@ pub struct NeoGeoStatus {
 pub enum NeoGeoCabinetAction {
     Coin1,
     Coin2,
+    Coin3,
+    Coin4,
+    NextGame,
+    PrevGame,
     Test,
     Service,
     SetLiveDip {

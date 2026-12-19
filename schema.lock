@@ -197,3 +197,4 @@
 # TODO(M-NG cleanup pass): append NGCR v3 (4e474352 3 <layout>) once compiled (ADR-0021 PVC1: ProtectionState gained PvcDevice)
 # TODO(M-NG cleanup pass): append NGCR v4 (4e474352 4 <layout>) once compiled (ADR-0021 SMA1: ProtectionState gained SmaDevice)
 # TODO(M-NG cleanup pass): append NGCT v4 (4e474354 4 <layout>) and NGCR v5 (4e474352 5 <layout>) once compiled (ADR-0021 CARTRAM: InputSource gained VlinerPanel; SlotFile gained VlinerIo)
+# TODO(M-NG cleanup pass): append NGCT v5 (4e474354 5 <layout>) and NGMV v2 (4e474d56 2 <layout>) once compiled (ADR-0021 SLOTS1: BoardFile gained z80_m1_override; CabinetFile gained SlotDisplays)

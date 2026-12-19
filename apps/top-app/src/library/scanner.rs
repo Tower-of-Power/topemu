@@ -426,6 +426,19 @@ impl Scanner {
         self.game_of(id).map(|game| &game.source)
     }
 
+    /// Neo Geo cartridge games currently in the library, sorted by display title.
+    pub(crate) fn neogeo_sources(&self) -> Vec<(String, PathBuf)> {
+        let mut items: Vec<(String, PathBuf)> = self
+            .files
+            .values()
+            .flat_map(|file| &file.games)
+            .filter(|game| game.family == Some(Family::NeoGeo))
+            .map(|game| (game.title(), game.source.path.clone()))
+            .collect();
+        items.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        items
+    }
+
     pub(crate) fn game_of(&self, id: GameId) -> Option<&Listed> {
         self.files
             .values()

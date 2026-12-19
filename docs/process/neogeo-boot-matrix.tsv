@@ -136,7 +136,8 @@ mvs-game-boot	mvs	3b4c0cd26c176fc6b26c3a2f95143dd478f6abf9	-	3600	unqualified	-	
 mvs-empty-crosshatch	-	11f95ee6c73b1bcc11d03d5b3127ba5948920c76	-	3600	unadopted	-	-	-	TODO:unadopted(neopen.sp1)
 # I-NG-VARIANTS (#929) board variant rows: column 2 uses <row>:<variant> (top_neogeo::variant::BoardVariant).
 # Available single-slot MVS variants and early LSPC-A0 AES start unqualified with TODO digests.
-# Unavailable rows (PAL #975, MV-1T/MV-1ACH U-2440, multi-slot #927) carry TODO:unavailable:<reason> in detail.
+# Unavailable rows (PAL #975, MV-1T/MV-1ACH U-2440) carry TODO:unavailable:<reason> in detail.
+# Multi-slot rows (MV-2B..MV-6F) are available as of I-NG-SLOTS1 (#927) and stay unqualified with TODO digests.
 mvs-empty-crosshatch	mvs:mv-1	4f5ed7105b7128794654ce82b51723e16e389543	-	3600	unqualified	-	-	-	TODO:mv-1:sp-s2.sp1
 mvs-service-menu	mvs:mv-1	4f5ed7105b7128794654ce82b51723e16e389543	-	3600	unqualified	-	-	-	TODO:mv-1:sp-s2.sp1
 mvs-game-boot	mvs:mv-1	4f5ed7105b7128794654ce82b51723e16e389543	-	3600	unqualified	-	-	-	TODO:mv-1:sp-s2.sp1
@@ -160,12 +161,12 @@ mvs-service-menu	mvs:mv-1c	cdf1f49e3ff2bac528c21ed28449cf35b7957dc1	-	3600	unqua
 mvs-game-boot	mvs:mv-1c	cdf1f49e3ff2bac528c21ed28449cf35b7957dc1	-	3600	unqualified	-	-	-	TODO:mv-1c:sp-45.sp1(U-2410)
 mvs-empty-crosshatch	mvs:mv-1t	4f5ed7105b7128794654ce82b51723e16e389543	-	3600	unqualified	-	-	-	TODO:unavailable:mv-1t(U-2440)
 mvs-empty-crosshatch	mvs:mv-1ach	4f5ed7105b7128794654ce82b51723e16e389543	-	3600	unqualified	-	-	-	TODO:unavailable:mv-1ach(U-2440)
-mvs-empty-crosshatch	mvs:mv-2b	5c6bba07d2ec8ac95776aa3511109f5e1e2e92eb	-	3600	unqualified	-	-	-	TODO:unavailable:mv-2b(multislot-#927)
-mvs-empty-crosshatch	mvs:mv-2f	5c6bba07d2ec8ac95776aa3511109f5e1e2e92eb	-	3600	unqualified	-	-	-	TODO:unavailable:mv-2f(multislot-#927)
-mvs-empty-crosshatch	mvs:mv-4	09576ff20b4d6b365e78e6a5698ea450262697cd	-	3600	unqualified	-	-	-	TODO:unavailable:mv-4(multislot-#927)
-mvs-empty-crosshatch	mvs:mv-4f	866817f47aa84d903d0b819d61f6ef356893d16a	-	3600	unqualified	-	-	-	TODO:unavailable:mv-4f(multislot-#927)
-mvs-empty-crosshatch	mvs:mv-6	5dbff7531cf04886cde3ef022fb5ca687573dcb8	-	3600	unqualified	-	-	-	TODO:unavailable:mv-6(multislot-#927)
-mvs-empty-crosshatch	mvs:mv-6f	73d774746196f377111cd7aa051cc8bb5dd948b3	-	3600	unqualified	-	-	-	TODO:unavailable:mv-6f(multislot-#927,U-2440)
+mvs-empty-crosshatch	mvs:mv-2b	5c6bba07d2ec8ac95776aa3511109f5e1e2e92eb	-	3600	unqualified	-	-	-	TODO:mv-2b(multislot-#927)
+mvs-empty-crosshatch	mvs:mv-2f	5c6bba07d2ec8ac95776aa3511109f5e1e2e92eb	-	3600	unqualified	-	-	-	TODO:mv-2f(multislot-#927)
+mvs-empty-crosshatch	mvs:mv-4	09576ff20b4d6b365e78e6a5698ea450262697cd	-	3600	unqualified	-	-	-	TODO:mv-4(multislot-#927)
+mvs-empty-crosshatch	mvs:mv-4f	866817f47aa84d903d0b819d61f6ef356893d16a	-	3600	unqualified	-	-	-	TODO:mv-4f(multislot-#927)
+mvs-empty-crosshatch	mvs:mv-6	5dbff7531cf04886cde3ef022fb5ca687573dcb8	-	3600	unqualified	-	-	-	TODO:mv-6(multislot-#927)
+mvs-empty-crosshatch	mvs:mv-6f	73d774746196f377111cd7aa051cc8bb5dd948b3	-	3600	unqualified	-	-	-	TODO:mv-6f(multislot-#927,U-2440)
 aes-empty	aes:aes-early	4e4a440cae46f3889d20234aebd7f8d5f522e22c	-	3600	unqualified	-	-	-	TODO:aes-early:neo-po.bin(LSPC-A0)
 aes-cart-title	aes:aes-early	4e4a440cae46f3889d20234aebd7f8d5f522e22c	-	3600	unqualified	-	-	-	TODO:aes-early:neo-po.bin(LSPC-A0)
 aes-empty	aes:aes-pal	1b3b22092f30c4d1b2c15f04d1670eb1e9fbea07	-	3600	unqualified	-	-	-	TODO:unavailable:aes-pal(pal-timing-#975)

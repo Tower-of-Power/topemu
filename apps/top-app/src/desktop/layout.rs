@@ -625,11 +625,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         &self,
         status: Option<&top_runtime::Status>,
     ) -> top_ui::neogeo_manager::ManagerModel {
-        use top_session::neogeo_persist::{CardBody, Store};
-        use top_ui::neogeo_manager::{CardEntry, ManagerModel};
+        use top_session::neogeo_persist::{CabinetId, CardBody, Store};
+        use top_ui::neogeo_manager::{CabinetDefEntry, CardEntry, LibraryGameChoice, ManagerModel};
 
         let ng = status.and_then(|s| s.neogeo);
         let dir = self.neogeo_store_dir();
+        let saved_defs = crate::launch::neogeo::load_cabinets(&dir);
         let mut store = Store::new(crate::launch::neogeo::FsFiles::new(dir));
         let mut cards = Vec::new();
         let active_id = ng.and_then(|s| s.active_card_id);
@@ -651,13 +652,54 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 });
             }
         }
-        let cab_id = ng
-            .filter(|s| s.is_mvs)
-            .map(|_| crate::launch::neogeo::DEFAULT_CABINET_ID);
+        let cab_id = ng.filter(|s| s.is_mvs).and_then(|s| {
+            s.active_cabinet_id
+                .map(CabinetId)
+                .or(Some(crate::launch::neogeo::DEFAULT_CABINET_ID))
+        });
         let cab_gen = cab_id
             .and_then(|id| store.load(Some(id), None, &[]).ok())
             .and_then(|loaded| loaded.expected.cabinet.map(|(_, head)| head))
             .unwrap_or(0);
+        let saved_cabinets = saved_defs
+            .into_iter()
+            .map(|def| {
+                let variant = top_runtime::NeoGeoBoardVariant::from_key(&def.variant);
+                let slot_count = variant.map_or(u8::try_from(def.slots.len()).unwrap_or(0), |v| {
+                    v.spec().slots
+                });
+                let filled_slots = u8::try_from(
+                    def.slots
+                        .iter()
+                        .filter(|s| s.as_deref().is_some_and(|p| !p.is_empty()))
+                        .count(),
+                )
+                .unwrap_or(0);
+                let generation = store
+                    .load(Some(CabinetId(def.id)), None, &[])
+                    .ok()
+                    .and_then(|loaded| loaded.expected.cabinet.map(|(_, head)| head))
+                    .unwrap_or(0);
+                CabinetDefEntry {
+                    id: def.id,
+                    name: def.name,
+                    variant_name: variant.map_or_else(|| def.variant.clone(), |v| v.name().into()),
+                    variant_key: def.variant,
+                    slot_count,
+                    filled_slots,
+                    generation,
+                }
+            })
+            .collect();
+        let library_games = self
+            .library
+            .neogeo_sources()
+            .into_iter()
+            .map(|(label, path)| LibraryGameChoice {
+                label,
+                path: path.to_string_lossy().into_owned(),
+            })
+            .collect();
         ManagerModel {
             board_name: self
                 .game
@@ -668,18 +710,18 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             card_inserted: ng.is_some_and(|s| s.card_inserted),
             card_write_protected: ng.is_some_and(|s| s.card_write_protected),
             saves_detached: ng.is_some_and(|s| s.saves_detached),
-            cabinet_id: cab_id.map(|id| {
-                let mut hex = String::with_capacity(32);
-                for byte in id.0 {
-                    use std::fmt::Write as _;
-                    let _ = write!(hex, "{byte:02x}");
-                }
-                hex
-            }),
+            cabinet_id: cab_id.map(|id| crate::launch::neogeo::cabinet_hex(&id.0)),
             cabinet_generation: cab_gen,
             bios_change_notice: None,
             status_note: self.neogeo_manager_note.clone(),
             cards,
+            active_slot: ng.map_or(0, |s| s.active_slot),
+            slot_count: ng.map_or(1, |s| s.slot_count),
+            led1: ng.map_or(0, |s| s.led1),
+            led2: ng.map_or(0, |s| s.led2),
+            marquee_lamp: ng.and_then(|s| s.marquee_lamp),
+            saved_cabinets,
+            library_games,
         }
     }
 
@@ -688,13 +730,80 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         use top_session::neogeo_persist::{CardId, Store};
         use top_ui::neogeo_manager::ManagerAction;
 
+        let dir = self.neogeo_store_dir();
+        match action {
+            ManagerAction::SaveAndLaunchCabinet(draft) => {
+                let Some(variant) = top_runtime::NeoGeoBoardVariant::from_key(&draft.variant_key)
+                else {
+                    self.neogeo_manager_note =
+                        Some(format!("Unknown board variant: {}", draft.variant_key));
+                    return;
+                };
+                let slot_count = usize::from(variant.spec().slots);
+                let mut cabinets = crate::launch::neogeo::load_cabinets(&dir);
+                let id = crate::launch::neogeo::next_cabinet_id(&dir, &cabinets).0;
+                let name = if draft.name.trim().is_empty() {
+                    format!("{} cabinet", variant.name())
+                } else {
+                    draft.name.trim().to_owned()
+                };
+                let slots = draft
+                    .slots
+                    .iter()
+                    .take(slot_count)
+                    .map(|p| (!p.is_empty()).then(|| p.clone()))
+                    .collect();
+                let cab = crate::launch::neogeo::SavedCabinet {
+                    id,
+                    name,
+                    variant: variant.key().into(),
+                    slots,
+                };
+                cabinets.push(cab.clone());
+                if let Err(err) = crate::launch::neogeo::save_cabinets(&dir, &cabinets) {
+                    self.neogeo_manager_note = Some(format!("Could not save cabinet: {err}"));
+                    return;
+                }
+                self.neogeo_manager.close();
+                if let Err(err) = self.open_neogeo_cabinet(&cab) {
+                    self.neogeo_manager_note = Some(format!("Could not launch cabinet: {err}"));
+                }
+                return;
+            }
+            ManagerAction::LaunchCabinet(id) => {
+                let cabinets = crate::launch::neogeo::load_cabinets(&dir);
+                let Some(cab) = cabinets.into_iter().find(|c| c.id == id) else {
+                    self.neogeo_manager_note = Some("Cabinet definition not found.".into());
+                    return;
+                };
+                self.neogeo_manager.close();
+                if let Err(err) = self.open_neogeo_cabinet(&cab) {
+                    self.neogeo_manager_note = Some(format!("Could not launch cabinet: {err}"));
+                }
+                return;
+            }
+            ManagerAction::DeleteCabinet(id) => {
+                let mut cabinets = crate::launch::neogeo::load_cabinets(&dir);
+                cabinets.retain(|c| c.id != id);
+                if let Err(err) = crate::launch::neogeo::save_cabinets(&dir, &cabinets) {
+                    self.neogeo_manager_note = Some(format!("Could not delete cabinet: {err}"));
+                } else {
+                    self.neogeo_manager_note = Some(
+                        "Removed cabinet definition (its backup RAM stays in the save store)."
+                            .into(),
+                    );
+                }
+                return;
+            }
+            _ => {}
+        }
+
         let Some(game) = &mut self.game else {
             return;
         };
         if game.family != top_content::Family::NeoGeo {
             return;
         }
-        let dir = self.neogeo_store_dir();
         match action {
             ManagerAction::Close => {
                 self.neogeo_manager_note = None;
@@ -766,6 +875,29 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 self.neogeo_manager_note =
                     Some("BIOS-change policy will apply the next time the cabinet starts.".into());
             }
+            ManagerAction::Coin3 => {
+                let _ = game
+                    .core
+                    .send(Command::NeoGeoCabinet(NeoGeoCabinetAction::Coin3));
+            }
+            ManagerAction::Coin4 => {
+                let _ = game
+                    .core
+                    .send(Command::NeoGeoCabinet(NeoGeoCabinetAction::Coin4));
+            }
+            ManagerAction::NextGame => {
+                let _ = game
+                    .core
+                    .send(Command::NeoGeoCabinet(NeoGeoCabinetAction::NextGame));
+            }
+            ManagerAction::PrevGame => {
+                let _ = game
+                    .core
+                    .send(Command::NeoGeoCabinet(NeoGeoCabinetAction::PrevGame));
+            }
+            ManagerAction::SaveAndLaunchCabinet(_)
+            | ManagerAction::LaunchCabinet(_)
+            | ManagerAction::DeleteCabinet(_) => {}
         }
     }
 }
