@@ -27,6 +27,7 @@ pub mod music;
 pub mod neo_format;
 pub mod pcm2;
 pub mod prepared;
+pub mod qualify;
 pub mod recipe;
 
 pub use cmc::{
