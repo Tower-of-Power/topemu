@@ -381,114 +381,391 @@
 //!
 //! ## T4 `SmaP`: NEO-SMA program decryption
 //!
-//! 13. **Region shape.** The P region is declared 9 MiB. The encrypted program
-//!     members fill `$100000..$8FFFFF`. The SMA chip's own 256 KiB (a member
-//!     the software list loads at `$0C0000`) fills `$0C0000..$0FFFFF` and is
-//!     not transformed. `$000000..$0BFFFF` is empty before the transform and is
-//!     built by step (c) below \[1]\[4].
-//! 14. **Three steps.** (a) *Data lines*: every 16-bit word of
-//!     `$100000..$8FFFFF` has its 16 bits permuted with a per-variant
-//!     permutation. (b) *Banked address lines*: the area is cut into blocks of
-//!     a per-variant size. Inside each block the word index is permuted with a
-//!     per-variant permutation of its bits. (c) *Fixed part*: word `k` of
-//!     `$000000..$0BFFFF` (384 Ki words) is copied from word
-//!     `base + 2 * p(k)` of the region, where `p` permutes the low 18 bits of
-//!     a 19-bit index and keeps bit 18. Permutations: `prot_sma.cpp:353-498`
-//!     \[4].
+//! Proposed recipe tokens (not yet wired in `top-content`): `sma-p-kof99`,
+//! `sma-p-garou`, `sma-p-garouh`, `sma-p-mslug3`, `sma-p-mslug3a`,
+//! `sma-p-kof2000`.
+//!
+//! 13. **Region shape and sizing.** The P region must be exactly 9 MiB
+//!     (`$900000` bytes); any other length must be rejected without mutating
+//!     the buffer. The encrypted program members fill `$100000..$8FFFFF`
+//!     (8 MiB). The SMA chip's own 256 KiB (a member the software list loads at
+//!     `$0C0000`) fills `$0C0000..$0FFFFF` and is never transformed by any step.
+//!     `$000000..$0BFFFF` (768 KiB = 384 Ki 16-bit words) is empty before the
+//!     transform and is populated by step (c) below \[1]\[4].
+//! 14. **Three steps and conventions.** All words are big-endian 16-bit words
+//!     in normalized P byte order (`word i` occupies bytes `2i` high, `2i+1`
+//!     low). Both MAME and `FBNeo` agree bit for bit on all three steps and all
+//!     six variants (`FBNeo` swaps endianness around its `BITSWAP16` calls,
+//!     confirming that every step acts on big-endian 16-bit words) \[4]\[30].
+//!     Every permutation row below lists the **input bit index** (`0` = LSB,
+//!     MSB on the left) placed into each **output bit** from MSB down to LSB,
+//!     left to right (same convention as T3 `Cmc50M1`).
+//!
+//!     - **(a) Data lines (pure bit permutation, no XOR or inversion).** For
+//!       every 16-bit word in `$100000..$8FFFFF` (`$400000` words), permute its
+//!       16 data bits according to the variant's 16-bit vector below. Bytes in
+//!       `$000000..$0FFFFF` (including `$0C0000..$0FFFFF`) are untouched.
+//!     - **(b) Banked address lines (gather, non-aliasing).** Partition the
+//!       variant's step (b) byte area (starting at `$100000`) into contiguous
+//!       blocks of size `B` (`2 KiB` = 1,024 words / 10-bit word index,
+//!       `32 KiB` = 16,384 words / 14-bit word index, or `64 KiB` = 32,768
+//!       words / 15-bit word index). For each block, copy the block into a
+//!       temporary buffer (no aliasing) and **gather** word `j` from
+//!       `buffer[p_b(j)]`, writing the big-endian 16-bit word back to word `j`
+//!       of the block.
+//!     - **(c) Fixed part (gather, byte offset `base + 2 * p_c(k)`).** For
+//!       every word index `k` in `0..$60000` (`393,216` words = `$0C0000`
+//!       bytes), compute the 19-bit index `p_c(k)` by keeping bit 18 (`$40000`)
+//!       unchanged and bijectively permuting bits 17..0 (`0..$3FFFF`). Read the
+//!       big-endian 16-bit word at **byte offset** `base + 2 * p_c(k)` of the
+//!       9 MiB region and write it to **byte offset** `2 * k`
+//!       (`$000000..$0BFFFF`). Because `p_c` permutes bits 17..0 bijectively
+//!       over `0..$3FFFF`, indices `k` in `$40000..$5FFFF` can map to any
+//!       `p_c(k)` in `$40000..$7FFFF`; the maximum source byte offset stays
+//!       strictly inside `$900000` for every variant (table below).
 //!
 //!     ```text
-//!     Variant   (b) blocks               (b) area              (c) base   Step order
-//!     kof99     2 KiB (10-bit index)     $100000..$6FFFFF      $700000    a, b, c
-//!     garou     32 KiB (14-bit index)    $100000..$8FFFFF      $710000    a, c, b
-//!     garouh    32 KiB (14-bit index)    $100000..$8FFFFF      $7F8000    a, c, b
-//!     mslug3    64 KiB (15-bit index)    $100000..$8FFFFF      $5D0000    a, c, b
-//!     mslug3a   64 KiB (15-bit index)    $100000..$8FFFFF      $5D0000    a, c, b
-//!     kof2000   2 KiB (10-bit index)     $100000..$739FFF      $73A000    a, b, c
+//!     Variant   (b) block / bits    (b) area            (c) base   Step order   Max (c) src byte
+//!     kof99     2 KiB (10-bit)      $100000..$6FFFFF    $700000    a, b, c      $7F7FFE
+//!     garou     32 KiB (14-bit)     $100000..$8FFFFF    $710000    a, c, b      $80FBFE
+//!     garouh    32 KiB (14-bit)     $100000..$8FFFFF    $7F8000    a, c, b      $8F6FFE
+//!     mslug3    64 KiB (15-bit)     $100000..$8FFFFF    $5D0000    a, c, b      $6CFFEE
+//!     mslug3a   64 KiB (15-bit)     $100000..$8FFFFF    $5D0000    a, c, b      $6CBFFE
+//!     kof2000   2 KiB (10-bit)      $100000..$739FFF    $73A000    a, b, c      $839DFE
 //!     ```
 //!
-//!     The order matters where the step (c) source lies inside the step (b)
-//!     area (garou, garouh, mslug3, mslug3a): there (c) reads the bytes before
-//!     (b) moves them. For kof99 and kof2000 the source lies outside the area,
-//!     and `FBNeo`'s order a, c, b gives the same bytes as MAME's a, b, c.
-//!     Confidence `consensus (MAME, FBNeo)` \[4]\[30].
+//!     Where the step (c) source lies inside the step (b) area (`garou`,
+//!     `garouh`, `mslug3`, `mslug3a`), step (c) MUST read the post-(a), pre-(b)
+//!     words (order `a, c, b`). For `kof99` and `kof2000` the step (c) source
+//!     lies completely outside the step (b) area, so `a, b, c` and `a, c, b`
+//!     produce identical bytes. All six variants have pairwise distinct
+//!     permutations in steps (a), (b) and (c) (no pair shares any vector; even
+//!     `garou`/`garouh` and `mslug3`/`mslug3a` differ in all three).
+//!
+//!     **Step (a) data-line permutations (hardware facts, out bit 15 down to 0):**
+//!
+//!     ```text
+//!     Variant   Out bit: 15 14 13 12 11 10  9  8  7  6  5  4  3  2  1  0
+//!     kof99              13  7  3  0  9  4  5  6  1 12  8 14 10 11  2 15
+//!     garou              13 12 14 10  8  2  3  1  5  9 11  4 15  0  6  7
+//!     garouh             14  5  1 11  7  4 10 15  3 12  8 13  0  2  9  6
+//!     mslug3              4 11 14  3  1 13  0  7  2  8 12 15 10  9  5  6
+//!     mslug3a             2 11 12 14  9  3  1  4 13  7  6  8 10 15  0  5
+//!     kof2000            12  8 11  3 15 14  7  0 10 13  6  5  9  2  1  4
+//!     ```
+//!
+//!     **Step (b) banked address-line permutations (hardware facts, right-aligned):**
+//!     Rows are right-aligned to the `Out bit` columns: 10-bit rows (`kof99`,
+//!     `kof2000`) list output bits 9 down to 0; 14-bit rows (`garou`,
+//!     `garouh`) list output bits 13 down to 0; 15-bit rows (`mslug3`,
+//!     `mslug3a`) list output bits 14 down to 0. Each entry is the input word-
+//!     index bit placed into that column's output bit.
+//!
+//!     ```text
+//!     Variant   Width   Out bit: 14 13 12 11 10  9  8  7  6  5  4  3  2  1  0
+//!     kof99     10-bit                          6  2  4  9  8  3  1  7  0  5
+//!     garou     14-bit               9  4  8  3 13  6  2  7  0 12  1 11 10  5
+//!     garouh    14-bit              12  8  1  7 11  3 13 10  6  9  5  4  0  2
+//!     mslug3    15-bit           2 11  0 14  6  4 13  8  9  3 10  7  5 12  1
+//!     mslug3a   15-bit          12  0 11  3  4 13  6  8 14  7  5  2 10  9  1
+//!     kof2000   10-bit                          4  1  3  8  6  2  7  0  9  5
+//!     ```
+//!
+//!     **Step (c) fixed-part permutations (hardware facts, out bit 18 down to 0):**
+//!
+//!     ```text
+//!     Variant   Out bit: 18 17 16 15 14 13 12 11 10  9  8  7  6  5  4  3  2  1  0
+//!     kof99              18 11  6 14 17 16  5  8 10 12  0  4  3  2  7  9 15 13  1
+//!     garou              18  4  5 16 14  7  9  6 13 17 15  3  1  2 12 11  8 10  0
+//!     garouh             18  5 16 11  2  6  7 17  3 12  8 14  4  0  9  1 10 15 13
+//!     mslug3             18 15  2  1 13  3  0  9  6 16  4 11  5  7 12 17 14 10  8
+//!     mslug3a            18  1 16 14  7 17  5  8  4 15  6  3  2  0 13 10 12  9 11
+//!     kof2000            18  8  4 15 13  3 14 16  2  6 17  7 12 10  0  5 11  1  9
+//!     ```
+//!
+//!     Provenance: `prot_sma.cpp:353-498` \[4], `d_neogeo.cpp:7573-8540` \[30].
+//!     Confidence `consensus (MAME, FBNeo)`.
 //!
 //! ## T5 `Pcm2V1`: NEO-PCM2 sample decryption, first variant (SNK, 1999)
 //!
 //! 15. **Half swap.** V-A is cut into blocks of `B` bytes (`B` = 4, 8 or 16 per
-//!     recipe). In each block the first and second halves are exchanged: byte
-//!     `x` of a block goes to `x XOR B/2`. MAME processes every block. `FBNeo`
-//!     stops one block before the end and leaves the last block unchanged
-//!     \[5]\[30]. Contract MAME, `single-source (MAME)` for the last block and
-//!     `consensus` for the rest. V-B is absent on every PCM2 recipe, so the
-//!     ADPCM-B bus reads the normalized V-A (`pcm_buses` quirk 2).
+//!     recipe). Non-`B`-aligned lengths are rejected without mutating the
+//!     buffer. In each block the first and second halves are exchanged: byte
+//!     `x` of a block goes to `x XOR (B / 2)`. Because `B / 2` is even (2, 4 or
+//!     8), byte order and 16-bit word order produce the exact same result. MAME
+//!     processes every block. `FBNeo` stops one block before the end and leaves
+//!     the last block unchanged \[5]\[30]. Contract MAME, `single-source
+//!     (MAME)` for the last block and `consensus (MAME, FBNeo)` for the rest.
+//!     V-B is absent on every PCM2 recipe, so the ADPCM-B bus reads the
+//!     normalized V-A (`pcm_buses` quirk 2).
 //!
 //! ## T6 `Pcm2V2`: NEO-PCM2 sample decryption, second variant (Playmore, 2002)
 //!
-//! 16. **Address and data.** Applies to the first 16 MiB of V-A. For every
-//!     index `i` below 16 MiB: the destination is `i` with bits 0 and 16
-//!     exchanged, XOR a per-variant 24-bit constant. The value is the source
-//!     byte at `(i + per-variant offset) mod 16 MiB`, XOR-ed with byte
-//!     `(destination mod 8)` of a per-variant 8-byte key. The source is the
-//!     whole region as loaded (all reads happen before any write). Seven
-//!     constant sets exist (variants 0 to 6, `prot_pcm2.cpp:61-76`). Variants
-//!     2 and 3 share one 8-byte key, and so do variants 5 and 6. Confidence `consensus (MAME, FBNeo)`
-//!     \[5]\[30].
+//! 16. **Address and data.** Applies to the first 16 MiB (`$1000000` bytes) of
+//!     V-A; slices shorter than 16 MiB are rejected without mutating the
+//!     buffer, and bytes at or above 16 MiB are left untouched. All reads come
+//!     from the unmodified input snapshot before any write. For every byte
+//!     index `i` in `0..$1000000`:
+//!     - `dest = (i with bits 0 and 16 exchanged) XOR addr_xor`
+//!     - `src = (i + src_offset) mod $1000000`
+//!     - `out[dest] = in[src] XOR data_xor[dest & 7]`
+//!
+//!     **Per-variant constant sets (hardware facts):**
+//!
+//!     ```text
+//!     Var  Sets         src_offset  addr_xor  data_xor[0..7]
+//!     0    kof2002*     $000000     $0A5000   F9 E0 5D F3 EA 92 BE EF
+//!     1    matrim       $FFCE20     $001000   C4 83 A8 5F 21 27 64 AF
+//!     2    mslug5*      $FE2CF6     $04E001   C3 FD 81 AC 6D E7 BF 9E
+//!     3    svc          $FFAC28     $0C2000   C3 FD 81 AC 6D E7 BF 9E
+//!     4    samsho5*     $FEB2C0     $00A000   CB 29 7D 43 D2 3A C2 B4
+//!     5    kof2003*     $FF14EA     $0A7001   4B A4 63 46 F0 91 EA 62
+//!     6    samsh5sp*    $FFB440     $002000   4B A4 63 46 F0 91 EA 62
+//!     ```
+//!
+//!     Variants 2 and 3 share one 8-byte key, and variants 5 and 6 share one
+//!     8-byte key. Note that `FBNeo` names its two address struct fields in the
+//!     opposite order (`nAddressOffset` holds `addr_xor` and `nAddressXor`
+//!     holds `src_offset`), with identical constant values. Provenance:
+//!     `prot_pcm2.cpp:61-76` \[5], `d_neogeo.cpp:2232-2249` and per-title
+//!     callbacks \[30]. Confidence `consensus (MAME, FBNeo)`.
 //!
 //! ## T7 `K2k2P`: KOF2002-family program block order
 //!
-//! 17. **Block permutation.** The program is cut into 512 KiB blocks and the
-//!     blocks are reordered. Output block `j` is input block `s(j)`. Order A
-//!     (`kof2002`, `kf2k2pls`, `matrim`): the eight blocks of `$100000..$4FFFFF`
-//!     are permuted and the first MiB is unchanged. Order B (`samsho5`) and order
-//!     C (`samsh5sp`): the sixteen blocks of `$000000..$7FFFFF` are permuted.
-//!     The orders are at `prot_kof2k2.cpp:25-70`. MAME keeps a separate
-//!     function for `matrim` with the same order as `kof2002` \[6]. `FBNeo`
-//!     computes order A with a formula and gives B and C as tables
-//!     \[30]. Confidence `consensus (MAME, FBNeo)`. No device follows: the
+//! Proposed recipe tokens (not yet wired in `top-content`): `k2k2-p-a`,
+//! `k2k2-p-b`, `k2k2-p-c`.
+//!
+//! 17. **Block permutation (gather, pure reorder).** Operates on the big-endian
+//!     normalized P region (after `WordSwap` load steps), cutting it into
+//!     512 KiB (`$80000`-byte) blocks. No data XOR, bit swap, or extra pass is
+//!     performed, and there is no ordering constraint with `Cmc50M1`, `CmcC`,
+//!     `CmcS`, or `Pcm2V2` (quirk 21). Every order is a **gather** from a
+//!     non-aliasing snapshot: `output_block[j] = input_block[s[j]]`.
+//!
+//!     - **Order A (`kof2002`, `kf2k2pls`, `kf2k2pla`, `matrim`).** Expected P
+//!       size is 5 MiB (`$500000`). The first MiB (`$000000..$0FFFFF`, blocks
+//!       0 and 1) is unchanged. The eight 512 KiB blocks of `$100000..$4FFFFF`
+//!       are reordered with **0-based indices relative to `$100000`** (so index
+//!       `k` means byte offset `$100000 + k * $80000`):
+//!
+//!       ```text
+//!       Output block j (rel. $100000):  0  1  2  3  4  5  6  7
+//!       Input  block s[j]:              2  5  6  3  0  7  4  1
+//!       ```
+//!
+//!     - **Order B (`samsho5`, `samsho5a`, `samsho5h`).** Expected P size is
+//!       8 MiB (`$800000`). All sixteen 512 KiB blocks of `$000000..$7FFFFF`
+//!       are reordered with **0-based indices relative to `$000000`**:
+//!
+//!       ```text
+//!       Output block j:  0  1  2  3  4  5  6  7  8  9 10 11 12 13 14 15
+//!       Input  block:    0  1 14 13 10  3  4  9  6 15 12  5  2 11  8  7
+//!       ```
+//!
+//!     - **Order C (`samsh5sp`, `samsh5sph`, `samsh5spho`).** Expected P size
+//!       is 8 MiB (`$800000`). All sixteen 512 KiB blocks of `$000000..$7FFFFF`
+//!       are reordered with **0-based indices relative to `$000000`**:
+//!
+//!       ```text
+//!       Output block j:  0  1  2  3  4  5  6  7  8  9 10 11 12 13 14 15
+//!       Input  block:    0  1 10  9 12 11 14  5  2 13  8 15  4  7  6  3
+//!       ```
+//!
+//!     **Sizing rules.** Lengths shorter than the permuted span (`$500000` for
+//!     Order A, `$800000` for Orders B and C) or not aligned to 512 KiB
+//!     (`$80000`) must be rejected without mutating the buffer. Unlike T4
+//!     `SmaP` and T8 `PvcP` (which require exact region sizes because they read
+//!     high fixed offsets or rotate the entire upper region), lengths larger
+//!     than the permuted span in T7 leave trailing bytes past the span
+//!     untouched.
+//!     `matrim` uses the same table as `kof2002` in MAME; `FBNeo` computes
+//!     Order A via formula (verified identical to the table above) and gives
+//!     Orders B and C as identical tables. Provenance: `prot_kof2k2.cpp:25-70`
+//!     \[6], `d_neogeo.cpp:2203-2219,10627-10631,11503-11507` \[30].
+//!     Confidence `consensus (MAME, FBNeo)`. No runtime device follows: the
 //!     KOF2002-family PROG board uses the plain bank latch of the [`super`]
 //!     header.
 //!
 //! ## T8 `PvcP`: NEO-PVC program decryption
 //!
-//! 18. **Steps.** For the 9 MiB variants (`kof2003`, `kof2003h`) a step (0)
-//!     comes first: each byte `x` of the last MiB (`$800000 + x`) is XOR-ed with
-//!     the byte at `$100000 + (x OR 2)`. Then for every variant: (1) every byte
-//!     of the first MiB is XOR-ed with byte `(offset mod 32)` of a 32-byte key K1,
-//!     and every byte of `$100000..$7FFFFF` with byte `(offset mod 32)` of a key
-//!     K2. (2) In each 4-byte group from `$100000` to `$7FFFFF`, bytes 1 and 2
-//!     form a 16-bit value (byte 1 low, byte 2 high). Bits 0-3 and 12-15 of
-//!     that value stay and bits 4-11 are permuted. (3) In the first MiB the
-//!     sixteen 64 KiB blocks are reordered by a permutation of the low four bits
-//!     of the block number. (4) Above the first MiB, 256-byte blocks are moved:
-//!     the block at offset `o` comes from `o` with bits 8-11 XOR-ed with a
-//!     per-variant constant and bits 12-19 permuted. Bits 0-7 and 20-23 do not
-//!     change, so blocks stay inside their MiB. (5) Relocation: the last MiB of
-//!     the data (`$700000` for 8 MiB, `$800000` for 9 MiB) moves to `$100000`,
-//!     and the data that was at `$100000` moves up by 1 MiB. Keys, permutations
-//!     and constants per variant: `prot_pvc.cpp:99-293` \[7]. `FBNeo` has the
-//!     same structure in its PVC callbacks \[30]. Confidence `consensus (MAME,
-//!     FBNeo)` on the structure. The bytes are confirmed by the whole-region
-//!     hash against the oracle.
+//! Proposed recipe tokens (not yet wired in `top-content`): `pvc-p-mslug5`,
+//! `pvc-p-svc`, `pvc-p-kof2003`, `pvc-p-kof2003h` (device: `pvc`).
+//!
+//! 18. **Region sizes and endianness.** Expected normalized big-endian P byte
+//!     lengths are 8 MiB (`$800000`) for `mslug5`, `mslug5h`, and `svc`, and
+//!     9 MiB (`$900000`) for `kof2003` and `kof2003h`; reject shorter or
+//!     non-matching lengths without mutating the buffer. All offsets below are
+//!     byte offsets in **normalized big-endian P order**. (MAME stores 16-bit
+//!     big-endian words in little-endian host order, so `rom[i]` corresponds to
+//!     normalized byte `P[i ^ 1]` and `BYTE_XOR_LE(i)` equals the normalized
+//!     byte offset directly.)
+//!
+//!     **Steps (strictly in order (0), (1), (2), (3), (4), (5)):**
+//!
+//!     - **(0) Last-MiB pre-XOR (9 MiB variants only: `kof2003`, `kof2003h`).**
+//!       For every byte offset `x` in `0..$100000` (the entire 1 MiB), XOR
+//!       normalized byte `$800000 + x` with raw normalized byte
+//!       `$100000 + (x | 2)` before step (1). Because reads come solely from
+//!       `$100000..$1FFFFF` and writes go solely to `$800000..$8FFFFF`, this
+//!       step never aliases itself. (Algebraically identical to MAME's
+//!       host-order indexing because `((x ^ 1) | 2) ^ 1 == x | 2`.)
+//!     - **(1) Repeating 32-byte XOR keys `K1` and `K2`.** Using the
+//!       pre-relocation byte offset `b`:
+//!       - For `b` in `$000000..$0FFFFF`, `P[b] ^= K1[b mod 32]`.
+//!       - For `b` in `$100000..$7FFFFF`, `P[b] ^= K2[b mod 32]`.
+//!       Bytes in `$800000..$8FFFFF` (9 MiB variants) are **not** XOR-ed with
+//!       `K2`. (`FBNeo` derives `K1` and `K2` from the last 32 bytes of the
+//!       first MiB `$0FFFE0..$0FFFFF` and eighth MiB `$7FFFE0..$7FFFFF`,
+//!       bitwise-inverted for `K2` and for `svc`/`kof2003`/`kof2003h` `K1`,
+//!       uninverted for `mslug5` `K1`; MAME records the keys explicitly below.)
+//!     - **(2) Bit permutation of bits 11..4 (`$100000..$7FFFFF`).** For every
+//!       4-byte group `(b0, b1, b2, b3)` starting at `$100000` through
+//!       `$7FFFFC` inclusive (exclusive end `$800000`; never
+//!       `$800000..$8FFFFF`), form the 16-bit value
+//!       `v = b1 | (b2 << 8)` directly from normalized big-endian bytes with
+//!       **no prior 16-bit byte swap** (confirmed in both MAME and `FBNeo`).
+//!       Bits 15..12 and 3..0 are unchanged; bits 11..4 are permuted using the
+//!       variant's row below (absolute 16-bit word bit indices, MSB-to-LSB
+//!       output bit order). Write `v & $FF` back to `b1` and `v >> 8` back to
+//!       `b2`. (`FBNeo` stops early at `$5FFFFF` for `svc` and `$6FFFFF` for
+//!       `mslug5` because it keeps those tails as scratch; contract MAME: full
+//!       `$100000..$7FFFFF`.)
+//!     - **(3) 64 KiB block reorder in `$000000..$0FFFFF` (gather).** Using a
+//!       non-aliasing snapshot of the first MiB, output 64 KiB block `j`
+//!       (`0` through `15` inclusive; 16 blocks total) comes from input 64 KiB
+//!       block `p3(j)` given by the 4-bit permutation / 16-entry table below.
+//!     - **(4) 256-byte block reorder above `$0FFFFF` (gather).** Using a
+//!       non-aliasing snapshot, for every 256-byte block at offset `o` in
+//!       **`$100000..$7FFFFF` (8 MiB variants)** or **`$100000..$8FFFFF`
+//!       (9 MiB variants, including `$800000..$8FFFFF`)**, output block `o`
+//!       comes from input block `src` where:
+//!       - bits 23..20 and 7..0 of `src` equal those of `o` (blocks stay inside
+//!         their MiB);
+//!       - bits 11..8 of `src` equal `(bits 11..8 of o) XOR xor4`;
+//!       - let `f = (o >> 12) & $FF` (the 8-bit field where field bit `0` is
+//!         address bit 12 and field bit `7` is address bit 19). Permute `f`
+//!         using the variant's 8-bit permutation `p4` below (field-relative bit
+//!         indices `0..7`, MSB-to-LSB output bit order), and place the 8-bit
+//!         result back into bits 19..12 of `src`.
+//!       - Worked example (`mslug5`, `xor4 = $7`, `p4 = 5 4 7 6 1 0 3 2`):
+//!         for `o = $120000`, `f = $20` (only field bit 5 = address bit 17 is
+//!         set). Because `5` sits in the leftmost column (output field bit 7),
+//!         `p4(f) = $80` (address bit 19), and `(0 XOR $7) << 8 = $0700`, so
+//!         `src = $180700`.
+//!     - **(5) 1 MiB rotate-up relocation (strictly after steps (0)–(4)).**
+//!       This is a full **rotate/shift** of all MiB from `$100000` upward, NOT
+//!       a two-MiB swap:
+//!       - **8 MiB (`mslug5`, `svc`):** `$000000..$0FFFFF` stays; old
+//!         `$700000..$7FFFFF` moves to `$100000..$1FFFFF`; old
+//!         `$100000..$6FFFFF` moves to `$200000..$7FFFFF`.
+//!       - **9 MiB (`kof2003`, `kof2003h`):** `$000000..$0FFFFF` stays; old
+//!         `$800000..$8FFFFF` moves to `$100000..$1FFFFF`; old
+//!         `$100000..$7FFFFF` moves to `$200000..$8FFFFF`.
+//!
+//!     Every step (2), (3) and (4) permutation across all four variants is an
+//!     involution (self-inverse), so gather and scatter produce identical
+//!     results; the specification still uses gather throughout. Beyond the
+//!     parameters below (and step (0)/range/relocation size between 8 MiB and
+//!     9 MiB), the four variants do not differ.
+//!
+//!     **Per-variant permutations and constants (hardware facts):**
+//!     Every permutation column below lists the **input bit index** placed into
+//!     each **output bit** from MSB down to LSB, left to right (same convention
+//!     as T3 and T4):
+//!     - Step (2) columns are **absolute** 16-bit word bit indices (`11` down
+//!       to `4`; bits `15..12` and `3..0` stay unchanged).
+//!     - Step (3) columns are **absolute** 4-bit block-index bit indices (`3`
+//!       down to `0`).
+//!     - Step (4) columns are **field-relative** bit indices of `f = (o >> 12)
+//!       & $FF` (output field bit `7` = addr bit 19 down to output field bit
+//!       `0` = addr bit 12).
+//!
+//!     ```text
+//!     Variant   Size   Step (2) bits 11..4     Step (3) bits 3..0   Step (4) xor4   Step (4) f bits 7..0 (addr 19..12)   Step (4) end (excl.)
+//!     mslug5    8 MiB  10 11  8  9  6  7  4  5   1  0  3  2         $7              5  4  7  6  1  0  3  2               $800000
+//!     svc       8 MiB  10 11  8  9  6  7  4  5   2  3  0  1         $A              4  5  6  7  1  0  3  2               $800000
+//!     kof2003   9 MiB   5  4  7  6  9  8 11 10   0  1  2  3         $8              4  5  6  7  1  0  3  2               $900000
+//!     kof2003h  9 MiB  10 11  8  9  6  7  4  5   1  0  3  2         $4              6  7  4  5  0  1  2  3               $900000
+//!     ```
+//!
+//!     Expanded step (3) 16-entry block tables (`output_64k[j] = input_64k[t[j]]`):
+//!     - `mslug5`, `kof2003h`: `0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15`
+//!     - `svc`: `0, 2, 1, 3, 8, 10, 9, 11, 4, 6, 5, 7, 12, 14, 13, 15`
+//!     - `kof2003`: `0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15`
+//!
+//!     **Per-variant 32-byte XOR keys (hardware facts, index `0..31`):**
+//!     (`mslug5` and `kof2003h` share `K1`; `svc` and `kof2003` share `K1`; all
+//!     four `K2` keys are distinct.)
+//!
+//!     ```text
+//!     Key                 Bytes 0..15                                       Bytes 16..31
+//!     K1 mslug5/kof2003h  C2 4B 74 FD 0B 34 EB D7 10 6D F9 CE 5D D5 61 29   F5 BE 0D 82 72 45 0F 24 B3 34 1B 99 EA 09 F3 03
+//!     K1 svc/kof2003      3B 6A F7 B7 E8 A9 20 99 9F 39 34 0C C3 9A A5 C8   B8 18 CE 56 94 44 E3 7A F7 DD 42 F0 18 60 92 9F
+//!     K2 mslug5           36 09 B0 64 95 0F 90 42 6E 0F 30 F6 E5 08 30 64   08 04 00 2F 72 09 A0 13 C9 0B A0 3E C2 00 40 2B
+//!     K2 svc              69 0B 60 D6 4F 01 40 1A 9F 0B F0 75 58 0E 60 B4   14 04 20 E4 B9 0D 10 89 EB 07 30 90 50 0E 20 26
+//!     K2 kof2003          2F 02 60 BB 77 01 30 08 D8 01 A0 DF 37 0A F0 65   28 03 D0 23 D3 03 70 42 BB 06 F0 28 BA 0F F0 7A
+//!     K2 kof2003h         2B 09 D0 7F 51 0B 10 4C 5B 07 70 9D 3E 0B B0 B6   54 09 E0 CC 3D 0D 80 99 87 03 90 82 FE 04 20 18
+//!     ```
+//!
+//!     Provenance: `prot_pvc.cpp:99-293` \[7], `d_neogeo.cpp:9882-9926`,
+//!     `:10122-10158`, `:11010-11049`, `:11110-11149` \[30]. Confidence
+//!     `consensus (MAME, FBNeo)` on algorithm, keys/permutations and structure;
+//!     contract MAME for the full step (2) and step (4) ranges. The bytes are
+//!     confirmed by whole-region SHA-256 against the oracle.
 //!
 //! ## T9 `Kof98P`: KOF98 program descramble
 //!
-//! 19. **Shape.** The P members fill `$000000..$5FFFFF` (6 MiB declared). The
-//!     first 2 MiB hold an encrypted 1 MiB: the scrambled words of the first
-//!     MiB are spread over both MiB. The last 4 MiB are plain.
-//! 20. **Steps.** (a) The first MiB is rebuilt word by word from the first two
-//!     MiB in groups of 512 bytes. The first 2 KiB (`$000000..$0007FF`) are
-//!     never changed. Inside each group, words of the lower and upper 256 bytes
-//!     are taken from positions that alternate between the two MiB. The
-//!     selection has three variants by address range (below `$080000`,
-//!     `$080000..$0BFFFF`, `$0C0000` and above), and four fixed word copies are
-//!     made per group. The mapping is data (`prot_kof98.cpp:28-74`) \[8].
-//!     `FBNeo` expresses the same descramble as eight address XOR rules
-//!     (`d_neogeo.cpp:7037-7069`) \[30]. (b) The 4 MiB at `$200000` move to
-//!     `$100000`. The MiB at `$500000..$5FFFFF` keeps its bytes from before the
-//!     move, which duplicate `$400000..$4FFFFF`. Confidence `consensus (MAME,
-//!     FBNeo)` on the region structure. The two formulations of (a) were not
-//!     compared bit by bit. The whole-region hash against the oracle settles
-//!     them.
+//! Recipe token: `kof98-p`.
+//!
+//! 19. **Shape and sizing.** The P region must be exactly 6 MiB (`$600000`
+//!     bytes); any other length must be rejected without mutating the buffer.
+//!     The first 2 MiB (`$000000..$1FFFFF`) hold an encrypted 1 MiB spread
+//!     across both MiB; the last 4 MiB (`$200000..$5FFFFF`) are plain.
+//! 20. **Steps (big-endian normalized P bytes).**
+//!     - **(a) First-MiB word gather (`$000800..$0FFFFF`).** Bytes
+//!       `$000000..$0007FF` (the first 2 KiB) are never changed. From a
+//!       non-aliasing snapshot `src` of `$000000..$1FFFFF`, process every
+//!       512-byte group `g` (`$000800`, `$000A00`, ..., `$0FFE00`):
+//!       1. Within each 16-byte stripe `s` (`0, $10, ..., $F0`) inside the
+//!          lower 256 bytes, gather each 16-bit word at lane `L` (`$0, $2, $4,
+//!          $6, $8, $A, $C, $E`) from the table below: destination word
+//!          `g + s + L` comes from `src[g + s + mib + src_lane + $100]` and
+//!          destination word `g + s + L + $100` comes from
+//!          `src[g + s + mib + src_lane]`.
+//!       2. Address-range override for the four MiB-0 lanes (`$0, $4, $A, $E`):
+//!          - For `g < $080000`: keep the swapped halves from sub-step 1.
+//!          - For `$080000 <= g < $0C0000`: unswap those four lanes so
+//!            `g + s + lane` reads `src[g + s + lane]` and `g + s + lane + $100`
+//!            reads `src[g + s + lane + $100]`.
+//!          - For `g >= $0C0000`: swap those four lanes relative to the unswapped
+//!            positions (`g + s + lane` reads `src[g + s + lane + $100]` and
+//!            `g + s + lane + $100` reads `src[g + s + lane]`).
+//!       3. Finally, overwrite the four group-header words (taking precedence
+//!          over sub-steps 1 and 2): `g + $000` <- `src[g + $000000]`,
+//!          `g + $002` <- `src[g + $100000]`, `g + $100` <- `src[g + $000100]`,
+//!          `g + $102` <- `src[g + $100100]`.
+//!
+//!       ```text
+//!       Dest lane L   Source MiB (mib)   Source lane (src_lane)
+//!       $0            $000000            $0
+//!       $2            $100000            $0
+//!       $4            $000000            $4
+//!       $6            $100000            $4
+//!       $8            $100000            $A
+//!       $A            $000000            $A
+//!       $C            $100000            $E
+//!       $E            $000000            $E
+//!       ```
+//!
+//!     - **(b) Plain bank relocation.** Copy the 4 MiB at `$200000..$5FFFFF`
+//!       down to `$100000..$4FFFFF` (non-aliasing / memmove). Bytes
+//!       `$500000..$5FFFFF` keep their pre-move values (duplicating
+//!       `$400000..$4FFFFF`).
+//!
+//!     MAME's table formulation (`prot_kof98.cpp:28-74` \[8]) and `FBNeo`'s
+//!     eight address XOR rules (`d_neogeo.cpp:7037-7069` \[30]) were verified
+//!     mathematically to match across all 1,046,528 bytes in `$000800..$0FFFFF`
+//!     (0 differences). Confidence `consensus (MAME, FBNeo)`.
 //!
 //! ## Cross-cutting transform rules
 //!
@@ -514,6 +791,9 @@
 //!
 //! ## R1 `SmaDevice`: NEO-SMA ID, random numbers and banks
 //!
+//! Proposed device tokens (not yet wired in `top-content`): `sma-kof99`,
+//! `sma-garou`, `sma-garouh`, `sma-mslug3`, `sma-mslug3a`, `sma-kof2000`.
+//!
 //! ```text
 //! Variant   Bank register   RNG read addresses      ID
 //! kof99     $2FFFF0         $2FFFF8, $2FFFFA        $2FE446
@@ -524,37 +804,166 @@
 //! kof2000   $2FFFEC         $2FFFD8, $2FFFDA        $2FE446
 //! ```
 //!
-//! Sources: `neogeo.cpp:1442-1476` \[2], `geo_sma.h:36-126` \[21],
-//! `d_neogeo.cpp:7626,7939,8043,8287,8388,8576` \[30].
+//! Sources: `neogeo.cpp:1442-1476` \[2], `prot_sma.cpp:172-322` \[4],
+//! `geo_sma.h:36-126` \[21], `d_neogeo.cpp:7592-8576` \[30].
 //!
 //! 24. **ID register.** A word read at `$2FE446` returns `$9A37`. Byte reads
 //!     return `$9A` at `$2FE446` and `$37` at `$2FE447`. Confidence `consensus
 //!     (MAME, FBNeo)`. Geolith returns the two bytes the other way round on byte
 //!     reads \[2]\[20]\[30]. Contract MAME.
-//! 25. **Random numbers.** A 16-bit linear feedback shift register. A read at
-//!     either RNG address returns the current value and then advances it once:
-//!     shift left by one and insert, as the new bit 0, the XOR of bits 2, 3, 5,
-//!     6, 7, 11, 12 and 15 of the old value. At reset the value is `$2345`.
-//!     Confidence `consensus (MAME, FBNeo, Geolith)` for the polynomial and the
-//!     seed \[4]\[20]\[30]. Geolith returns the value *after* advancing, so its
-//!     sequence is one step ahead. Contract MAME (value before advancing),
-//!     `consensus (MAME, FBNeo)`. A byte read at either address of a pair
-//!     advances the generator in `FBNeo` and returns the matching half. MAME
-//!     installs word handlers only. Geolith advances on byte reads. MAME says
-//!     the generator was confirmed for kof99 only. Geolith also gives `mslug3`
-//!     and `mslug3a` RNG addresses (`$2FFFF8`, `$2FFFFA`), MAME and `FBNeo` give
-//!     none. Contract MAME. Open questions are U-2431.
-//! 26. **Bank register.** A word write to the variant's bank register selects
-//!     the banked window. Six data bits, chosen by a per-variant bit list, form
-//!     a 6-bit index into a 64-entry offset table. The window then shows P from
-//!     `$100000 + offset`. Offsets are not multiples of 1 MiB. The bit lists
-//!     and tables are at `prot_sma.cpp:172-322` \[4]. `FBNeo` has the same
-//!     tables with `$100000` already added \[30], and Geolith has them in
-//!     `geo_sma.h` \[21]. Confidence `consensus (MAME, FBNeo, Geolith)`. Indices
-//!     beyond the listed entries read offset 0 in MAME (its tables are padded
-//!     with zero). U-2432.
-//! 27. **Reset.** The banked window shows `$100000` (bank 0 of the plain rule)
-//!     and the RNG is `$2345`. The ID has no state.
+//! 25. **Random numbers.** A 16-bit linear feedback shift register. A word read
+//!     at either RNG address returns the current 16-bit value and then advances
+//!     it once: shift left by one and insert, as the new bit 0, the XOR of bits
+//!     2, 3, 5, 6, 7, 11, 12 and 15 of the old value (masked to 16 bits; note
+//!     `FBNeo` masks with `$0FFFFF`, which leaves the 16-bit read result
+//!     unchanged). At reset the value is `$2345`. Confidence `consensus (MAME,
+//!     FBNeo, Geolith)` for the polynomial and the seed \[4]\[20]\[30].
+//!     Geolith returns the value *after* advancing, so its sequence is one step
+//!     ahead. Contract MAME (value before advancing), `consensus (MAME,
+//!     FBNeo)`. On byte reads at either lane of an RNG address (on variants
+//!     that have RNG addresses), both MAME (via its 16-bit `read16sm_delegate`
+//!     bus dispatch) and `FBNeo` advance the LFSR once and return the matching
+//!     big-endian byte (upper byte at even address, lower byte at odd address);
+//!     Geolith advances once and always returns the low byte. Contract MAME /
+//!     `FBNeo` for byte reads. MAME states the generator was confirmed for
+//!     `kof99` only. Geolith also gives `mslug3` and `mslug3a` RNG addresses
+//!     (`$2FFFF8`, `$2FFFFA`); MAME and `FBNeo` give none. Contract MAME. Open
+//!     hardware questions are U-2431.
+//! 26. **Bank register.** A **word** write to the variant's bank register
+//!     selects the banked window (`$200000..$2FFFFF`). Byte writes to the bank
+//!     register are ignored (matching `FBNeo` and Geolith; MAME installs a
+//!     `write16smo_delegate` without `mem_mask`, tracked in U-2432). Six bits
+//!     of the written 16-bit word, selected by the variant's bit list below
+//!     (listed from index bit 5 MSB down to index bit 0 LSB), form a 6-bit
+//!     index into the variant's 64-entry byte-offset table. The banked window
+//!     then reads normalized P from byte offset `$100000 + table[index]`. Every
+//!     entry in all six tables is a byte offset relative to `$100000`, `table[0]`
+//!     is `$000000` for every variant, and the highest reachable window end
+//!     (`$100000 + max(table) + $100000 = $8E8000` for `garouh`) stays strictly
+//!     within the 9 MiB (`$900000`) P region.
+//!
+//!     Unlisted entries beyond each variant's populated prefix are `$000000`
+//!     in MAME and Geolith (so they select `$100000`). Note that `FBNeo`
+//!     stores tables with `$100000` pre-added and leaves trailing static
+//!     entries zero-initialized (`$000000` instead of `$100000`). Contract
+//!     MAME (`$000000` relative offset = `$100000`). All six selector lists
+//!     and populated offset tables match identically across MAME, `FBNeo` and
+//!     Geolith (`consensus (MAME, FBNeo, Geolith)` \[4]\[21]\[30]):
+//!
+//!     **`kof99`** — selector bits (index bit 5..0, MSB to LSB): `5, 12, 10, 8, 6, 14`
+//!     (33 populated entries; indices 33..63 are `$000000`):
+//!
+//!     ```text
+//!     00..03: $000000 $100000 $200000 $300000
+//!     04..07: $3CC000 $4CC000 $3F2000 $4F2000
+//!     08..11: $407800 $507800 $40D000 $50D000
+//!     12..15: $417800 $517800 $420800 $520800
+//!     16..19: $424800 $524800 $429000 $529000
+//!     20..23: $42E800 $52E800 $431800 $531800
+//!     24..27: $54D000 $551000 $567000 $592800
+//!     28..31: $588800 $581800 $599800 $594800
+//!     32..32: $598000
+//!     ```
+//!
+//!     **`garou`** — selector bits (index bit 5..0, MSB to LSB): `12, 14, 6, 7, 9, 5`
+//!     (55 populated entries; indices 55..63 are `$000000`):
+//!
+//!     ```text
+//!     00..03: $000000 $100000 $200000 $300000
+//!     04..07: $280000 $380000 $2D0000 $3D0000
+//!     08..11: $2F0000 $3F0000 $400000 $500000
+//!     12..15: $420000 $520000 $440000 $540000
+//!     16..19: $498000 $598000 $4A0000 $5A0000
+//!     20..23: $4A8000 $5A8000 $4B0000 $5B0000
+//!     24..27: $4B8000 $5B8000 $4C0000 $5C0000
+//!     28..31: $4C8000 $5C8000 $4D0000 $5D0000
+//!     32..35: $458000 $558000 $460000 $560000
+//!     36..39: $468000 $568000 $470000 $570000
+//!     40..43: $478000 $578000 $480000 $580000
+//!     44..47: $488000 $588000 $490000 $590000
+//!     48..51: $5D0000 $5D8000 $5E0000 $5E8000
+//!     52..54: $5F0000 $5F8000 $600000
+//!     ```
+//!
+//!     **`garouh`** — selector bits (index bit 5..0, MSB to LSB): `13, 11, 2, 14, 8, 4`
+//!     (55 non-zero entries; indices 55..63 are explicitly `$000000`):
+//!
+//!     ```text
+//!     00..03: $000000 $100000 $200000 $300000
+//!     04..07: $280000 $380000 $2D0000 $3D0000
+//!     08..11: $2C8000 $3C8000 $400000 $500000
+//!     12..15: $420000 $520000 $440000 $540000
+//!     16..19: $598000 $698000 $5A0000 $6A0000
+//!     20..23: $5A8000 $6A8000 $5B0000 $6B0000
+//!     24..27: $5B8000 $6B8000 $5C0000 $6C0000
+//!     28..31: $5C8000 $6C8000 $5D0000 $6D0000
+//!     32..35: $458000 $558000 $460000 $560000
+//!     36..39: $468000 $568000 $470000 $570000
+//!     40..43: $478000 $578000 $480000 $580000
+//!     44..47: $488000 $588000 $490000 $590000
+//!     48..51: $5D8000 $6D8000 $5E0000 $6E0000
+//!     52..55: $5E8000 $6E8000 $6E8000 $000000
+//!     56..59: $000000 $000000 $000000 $000000
+//!     60..63: $000000 $000000 $000000 $000000
+//!     ```
+//!
+//!     **`mslug3`** — selector bits (index bit 5..0, MSB to LSB): `9, 3, 6, 15, 12, 14`
+//!     (49 populated entries; indices 49..63 are `$000000`):
+//!
+//!     ```text
+//!     00..03: $000000 $020000 $040000 $060000
+//!     04..07: $070000 $090000 $0B0000 $0D0000
+//!     08..11: $0E0000 $0F0000 $120000 $130000
+//!     12..15: $140000 $150000 $180000 $190000
+//!     16..19: $1A0000 $1B0000 $1E0000 $1F0000
+//!     20..23: $200000 $210000 $240000 $250000
+//!     24..27: $260000 $270000 $2A0000 $2B0000
+//!     28..31: $2C0000 $2D0000 $300000 $310000
+//!     32..35: $320000 $330000 $360000 $370000
+//!     36..39: $380000 $390000 $3C0000 $3D0000
+//!     40..43: $400000 $410000 $440000 $450000
+//!     44..47: $460000 $470000 $4A0000 $4B0000
+//!     48..48: $4C0000
+//!     ```
+//!
+//!     **`mslug3a`** — selector bits (index bit 5..0, MSB to LSB): `11, 12, 6, 1, 3, 15`
+//!     (49 populated entries; indices 49..63 are `$000000`):
+//!
+//!     ```text
+//!     00..03: $000000 $030000 $040000 $070000
+//!     04..07: $080000 $0A0000 $0C0000 $0E0000
+//!     08..11: $0F0000 $100000 $130000 $140000
+//!     12..15: $150000 $160000 $190000 $1A0000
+//!     16..19: $1B0000 $1C0000 $1F0000 $200000
+//!     20..23: $210000 $220000 $250000 $260000
+//!     24..27: $270000 $280000 $2B0000 $2C0000
+//!     28..31: $2D0000 $2E0000 $310000 $320000
+//!     32..35: $330000 $340000 $370000 $380000
+//!     36..39: $390000 $3A0000 $3D0000 $3E0000
+//!     40..43: $400000 $410000 $440000 $450000
+//!     44..47: $460000 $470000 $4A0000 $4B0000
+//!     48..48: $4C0000
+//!     ```
+//!
+//!     **`kof2000`** — selector bits (index bit 5..0, MSB to LSB): `5, 10, 3, 7, 14, 15`
+//!     (36 populated entries; indices 36..63 are `$000000`):
+//!
+//!     ```text
+//!     00..03: $000000 $100000 $200000 $300000
+//!     04..07: $3F7800 $4F7800 $3FF800 $4FF800
+//!     08..11: $407800 $507800 $40F800 $50F800
+//!     12..15: $416800 $516800 $41D800 $51D800
+//!     16..19: $424000 $524000 $523800 $623800
+//!     20..23: $526000 $626000 $528000 $628000
+//!     24..27: $52A000 $62A000 $52B800 $62B800
+//!     28..31: $52D000 $62D000 $52E800 $62E800
+//!     32..35: $618000 $619000 $61A000 $61A800
+//!     ```
+//!
+//!     Open hardware questions are U-2432.
+//! 27. **Reset.** The banked window offset resets directly to `0` (showing
+//!     normalized P from `$100000`, which also equals `table[0]` for all six
+//!     variants) and the RNG resets to `$2345`. The ID has no state.
 //! 28. **The plain latch on SMA boards.** MAME installs the SMA register as one
 //!     word and leaves the plain bank latch (`$2FFFF0..$2FFFFF`, [`super`]
 //!     quirk 2) active on the other addresses of that range. On garou boards
@@ -562,76 +971,91 @@
 //!     handler, which ignores every address except its register. MAME marks
 //!     its arrangement as temporary. Contract MAME, recorded as divergence.
 //!     Games are not known to write there (U-2432).
-//! 29. **No RNG window collision.** On garou boards `$2FFFF0` is an RNG read
-//!     address. Reads there never select a bank.
+//! 29. **No RNG window collision.** On `garou` and `garouh` boards `$2FFFF0`
+//!     is an RNG read address only. Reads there return the LFSR value and never
+//!     select a bank.
 //!
 //! ## R2 `PvcDevice`: NEO-PVC RAM, colour conversion and banks
 //!
 //! ```text
 //! Address            Access       Function
-//! $200000..$2FDFFF   read         banked P window (base set below)
-//! $2FE000..$2FFFFF   read/write   8 KiB cartridge RAM (word and byte access)
-//! $2FFFE0            write        side effect: unpack the colour word at $2FFFE0
+//! $200000..$2FDFFF   read         banked P window: P[bank_base + (addr - $200000)] ($00 past end)
+//! $2FE000..$2FFFFF   read/write   8 KiB cartridge RAM (word and byte access; reads have no side effects)
+//! $2FFFE0..$2FFFE1   write        side effect: unpack the colour word at $2FFFE0
 //! $2FFFE2 (result)   read         unpacked G in the high byte, B in the low byte (5 bits each)
 //! $2FFFE4 (result)   read         unpacked dark bit in the high byte, R in the low byte
-//! $2FFFE8, $2FFFEA   write        side effect: pack G/B ($2FFFE8) and dark/R ($2FFFEA) into $2FFFEC
-//! $2FFFF0..$2FFFF3   write        side effect: bank switch (MAME: any word $2FFFF0..$2FFFFE, quirk 33)
+//! $2FFFE8..$2FFFEB   write        side effect: pack G/B ($2FFFE8) and dark/R ($2FFFEA) into $2FFFEC
+//! $2FFFF0..$2FFFFF   write        side effect: bank switch (MAME contract; FBNeo/Geolith: $2FFFF0..$2FFFF3, quirk 33)
 //! ```
 //!
-//! 30. **RAM first.** A write always stores its data in the RAM first (with
-//!     its byte lanes). The side effect then reads the RAM. Confidence
+//! 30. **RAM first and reads.** A write always stores its data in the 8 KiB
+//!     big-endian RAM first (respecting byte lanes). The side effect then reads
+//!     the updated RAM. Reads in `$2FE000..$2FFFFF` return the RAM bytes
+//!     directly with no side effects. Reads in `$200000..$2FDFFF` map to
+//!     normalized P byte offset `bank_base + (addr - $200000)`, returning `$00`
+//!     when that offset is at or past the end of P (U-2433). Confidence
 //!     `consensus (MAME, FBNeo, Geolith)` \[7]\[20]\[30].
-//! 31. **Unpack.** The word at `$2FFFE0` is a palette word in the Neo Geo
-//!     format: bits 0-3, 4-7 and 8-11 hold the upper four bits of B, G and R;
-//!     bits 12, 13 and 14 hold the lowest bit of B, G and R; bit 15 is the
-//!     dark bit. The unpack writes each colour as a 5-bit value (upper four
+//! 31. **Unpack.** The big-endian word at `$2FFFE0` is a palette word in the
+//!     Neo Geo format: bits 0-3, 4-7 and 8-11 hold the upper four bits of B, G
+//!     and R; bits 12, 13 and 14 hold the lowest bit of B, G and R; bit 15 is
+//!     the dark bit. The unpack writes each colour as a 5-bit value (upper four
 //!     bits shifted up by one, low bit in bit 0) to `$2FFFE3` (B), `$2FFFE2`
 //!     (G), `$2FFFE5` (R) and the dark bit as bit 0 of `$2FFFE4`. The other
 //!     bits of those bytes become 0. Confidence `consensus (MAME, FBNeo,
 //!     Geolith)`.
 //! 32. **Pack.** The inverse: B from bits 0-4 of `$2FFFE9`, G from bits 0-4 of
 //!     `$2FFFE8`, R from bits 0-4 of `$2FFFEB`, dark from bit 0 of `$2FFFEA`.
-//!     The palette word is written to `$2FFFEC`. Higher bits of the source bytes
-//!     are ignored. Confidence `consensus (MAME, FBNeo, Geolith)`.
-//! 33. **Bank switch.** The new base is
-//!     `$100000 + (byte $2FFFF2 << 16 | byte $2FFFF3 << 8 | byte $2FFFF0)`.
-//!     Then the RAM is changed: byte `$2FFFF1` becomes `$A0`, bit 0 of byte
-//!     `$2FFFF0` is cleared and bit 7 of byte `$2FFFF2` is cleared. A later
-//!     read of these bytes shows the changed values. Confidence `consensus
-//!     (MAME, FBNeo, Geolith)` for the formula and the side effects, relative
-//!     to each reference's P layout. `FBNeo` omits the `$100000` because its
-//!     P layout differs, and adds a `kof2003` adjustment from a header byte.
-//!     In MAME a write to any word `$2FFFF0..$2FFFFE` triggers the switch.
-//!     `FBNeo` and Geolith trigger only on `$2FFFF0..$2FFFF3`. Contract MAME
-//!     (U-2433). The base is a byte offset, not a 1 MiB bank.
-//! 34. **Unpack and pack triggers.** MAME unpacks on a write to the word at
-//!     `$2FFFE0` (either byte). It packs on a write to the words at `$2FFFE8`
-//!     or `$2FFFEA`. `FBNeo` agrees. Geolith also unpacks on writes to
-//!     `$2FFFE2..$2FFFE3`, which are its own result bytes. Contract MAME,
-//!     `consensus (MAME, FBNeo)`.
-//! 35. **Reset and power-on.** The RAM is zero at power-on (`FBNeo` clears it,
-//!     MAME's array starts zeroed). MAME's reset does not touch it.
-//!     The banked window shows `$100000` after reset. U-2433.
+//!     The packed big-endian palette word is written to `$2FFFEC..$2FFFED`.
+//!     Higher bits of the source bytes are ignored. Confidence `consensus
+//!     (MAME, FBNeo, Geolith)`.
+//! 33. **Bank switch.** First, using the RAM bytes **before** any modification:
+//!     `bank_base = $100000 + (ram[$1FF2] << 16 | ram[$1FF3] << 8 | ram[$1FF0])`,
+//!     with no additional mask applied in MAME (`prot_pvc.cpp:71-77` \[7]).
+//!     Then update the RAM: byte `$2FFFF1` (`ram[$1FF1]`) becomes `$A0`, bit 0
+//!     of byte `$2FFFF0` (`ram[$1FF0]`) is cleared (`&= $FE`), and bit 7 of
+//!     byte `$2FFFF2` (`ram[$1FF2]`) is cleared (`&= $7F`). Later reads of
+//!     these bytes show the modified values. Under the MAME contract this
+//!     formula is **identical** for all four variants (`mslug5`, `svc`,
+//!     `kof2003`, `kof2003h`). Confidence `consensus (MAME, FBNeo, Geolith)`
+//!     for the formula ordering and RAM side effects relative to each
+//!     reference's P layout. `FBNeo` omits the `$100000` because its P layout
+//!     differs, and adds a `kof2003` adjustment from header byte `$108` bit 4
+//!     for the same reason. In MAME a write (word or either byte lane) to any
+//!     address in `$2FFFF0..$2FFFFF` triggers the switch. `FBNeo` and Geolith
+//!     trigger only on `$2FFFF0..$2FFFF3`. Contract MAME (U-2433). The base is
+//!     a byte offset, not a 1 MiB bank.
+//! 34. **Unpack and pack triggers.** In MAME and `FBNeo`, a word write or a
+//!     byte write to **either** lane of `$2FFFE0..$2FFFE1` triggers unpack, and
+//!     a word write or a byte write to **either** lane of `$2FFFE8..$2FFFEB`
+//!     triggers pack (`prot_pvc.cpp:84-94` \[7], `d_neogeo.cpp:2313-2327`
+//!     \[30]). Geolith also unpacks on writes to `$2FFFE2..$2FFFE3`, which are
+//!     its own result bytes. Contract MAME, `consensus (MAME, FBNeo)`.
+//! 35. **Reset and power-on.** The RAM is zero and `bank_base` is `$100000` at
+//!     power-on (`FBNeo` clears RAM; MAME's array starts zeroed). MAME's soft
+//!     reset is empty, so both RAM and `bank_base` remain unchanged across a
+//!     soft reset. U-2433.
 //!
 //! ## R3 `Kof98Overlay`: KOF98 header overlay
 //!
 //! 36. **Three states.** A word write of `$0090` to `$20AAAA` selects the
 //!     *challenge* state. `$00F0` selects the *header* state. Any other value
-//!     leaves the state unchanged. In the challenge state, word reads of
-//!     `$000100` and `$000102` return `$00C2` and `$00FD`. In the header state
-//!     they return `$4E45` and `$4F2D` (the text `NEO-`). In the initial
-//!     *default* state they return the normalized P words at those addresses.
+//!     leaves the state unchanged. In the challenge state, reads of
+//!     `$000100..$000103` return big-endian bytes `$00, $C2, $00, $FD` (words
+//!     `$00C2` and `$00FD`). In the header state they return `$4E, $45, $4F,
+//!     $2D` (words `$4E45` and `$4F2D`, the ASCII text `NEO-`). In the initial
+//!     *default* state they return the normalized P bytes at those addresses.
 //!     Confidence `consensus (MAME, FBNeo, Geolith)` for the values and the
 //!     trigger \[8]\[20]\[30]. MAME documents that the `$0090` answer was
 //!     worked out on real hardware.
 //! 37. **Who sees it.** MAME installs a read handler, so data reads and
 //!     instruction fetches both see the overlay. `FBNeo` and Geolith change the
 //!     P bytes, with the same effect. `FBNeo` also accepts byte writes at
-//!     `$20AAAA` and `$20AAAB` and builds the 16-bit value from them. MAME
-//!     takes the word only. Geolith ignores a write of `$0055` to `$205554`,
-//!     MAME logs `$00AA`. Contract MAME. Reset behaviour: MAME keeps the state
-//!     (its reset is empty) and starts in the default state at power-on.
-//!     U-2434.
+//!     `$20AAAA` and `$20AAAB` (with a missing `break;` fallthrough in its
+//!     `$20AAAA` branch that also stores the upper byte as the lower byte).
+//!     MAME takes the word only. Geolith ignores a write of `$0055` to
+//!     `$205554`; MAME logs `$00AA`. Contract MAME (word writes only). Reset
+//!     behaviour: MAME keeps the state across soft reset (its reset is empty)
+//!     and starts in the default state at power-on. U-2434.
 //! 38. **Other addresses.** The plain bank latch at `$2FFFF0..$2FFFFF` works
 //!     as usual (P is 6 MiB). The overlay is above the BIOS vector overlay
 //!     (`$000000..$00007F`) and never overlaps it.
@@ -655,62 +1079,85 @@
 //!     each of the four bytes of `SR` shifts by two bits on its own. When H is
 //!     1 the six low bits of every byte move up two places and the two low
 //!     bits become 0. When H is 0 the six high bits move down two places and
-//!     the two high bits become 0. Confidence `single-source (MAME)`, which
+//!     the two high bits become 0. On an 8-bit write, the byte is duplicated
+//!     onto both halves of `D0..D15` (byte-lane hardware details for `LOAD = 1`
+//!     remain open under U-2435). Confidence `single-source (MAME)`, which
 //!     cites the hardware notes of the chip \[9]\[10].
 //! 41. **Read.** A read anywhere in `$200000..$2FFFFF` sets EVEN and H from A2
-//!     and A3 (no clock) and returns one byte in `D0..D7`, upper byte 0. Two
-//!     4-bit outputs `GA` and `GB` are taken from `SR`. When H is 1, `GA` is
+//!     and A3 (no clock) and returns one byte in `D0..D7`, upper byte 0 (so a
+//!     byte read returns `0` on an even address and `D0..D7` on an odd
+//!     address). Two 4-bit outputs `GA` and `GB` are taken from `SR`. When H is 1, `GA` is
 //!     bits 31, 23, 15, 7 (bit 3 to bit 0) and `GB` is bits 30, 22, 14, 6. When
 //!     H is 0, `GA` is bits 24, 16, 8, 0 and `GB` is bits 25, 17, 9, 1. When EVEN
 //!     is 1, `GA` and `GB` are exchanged. The data bus carries `D0..D7` =
 //!     `GA2, GA3, GA0, GA1, GB2, GB3, GB0, GB1`. Confidence `single-source
 //!     (MAME)`.
 //! 42. **Acceptance vectors.** Geolith and `FBNeo` list six challenge writes
-//!     (address and data) with the 32-bit answer each expects, plus the read
-//!     addresses where the answer's top byte (or its nibble swap) is returned
-//!     and the byte writes that shift the answer by 8 bits
-//!     (`geo_m68k.c:247-334`, `d_neogeo.cpp:4624-4760`) \[20]\[30]. These two
-//!     sources agree. I-NG-PROT1 uses them as test vectors for the pin-level
-//!     model, which is the contract. Where those two sources return ROM or 0
-//!     for other addresses in the window, the contract is quirk 41. Open
-//!     questions: U-2435.
+//!     (address and data) with the 32-bit response each expects (returned top
+//!     byte first, shifted once per byte by writing any value to a non-LOAD
+//!     address such as `$255551` for `H = 0` or `$236009` for `H = 1`;
+//!     `EVEN = 1` swaps the two nibbles of the read byte). Verified
+//!     mathematically against the pin-level model above
+//!     (`geo_m68k.c:247-334`, `d_neogeo.cpp:4624-4760`) \[20]\[30]:
+//!
+//!     ```text
+//!     Write addr   Data     Shift H (addr)       Read addr (EVEN=0 / 1)   Expected 32-bit
+//!     $211112      $1111    0 ($255551)          $200000 / $236004        $FF000000
+//!     $233332      $3333    1 ($236009)          $236008 / $23600C        $0000FFFF
+//!     $244442      $4444    1 ($236009)          $236008 / $23600C        $00FF0000
+//!     $255552      $5555    0 ($255551)          $200000 / $236004        $FF00FF00
+//!     $256782      $1234    0 ($255551)          $200000 / $236004        $F05A3601
+//!     $242812      $1824    0 or 1               $236008 / $23600C        $81422418
+//!     ```
+//!
+//!     (In Geolith/`FBNeo`, reads at `$255550`, `$2FF000`, `$2FFFF0`, `$236000`
+//!     return the unswapped top byte and `$236004`, `$23600C` return the
+//!     nibble-swapped byte; byte writes to `$236001/$236005/$236009/$23600D/
+//!     $255551/$2FF001/$2FFFF1` shift left by 8 bits.) I-NG-PROT1 uses these as
+//!     test vectors for the pin-level model, which is the contract. Where
+//!     Geolith and `FBNeo` return ROM or 0 for other addresses in the window,
+//!     the contract is quirk 41. Open questions: U-2435.
 //! 43. **No P banking.** The P of both sets is 1 MiB, and the device replaces
 //!     the whole banked window, the plain latch included \[2].
 //!
 //! ## R5 `MslugxSerial`: Metal Slug X serial protection
 //!
 //! 44. **State.** A 16-bit command and a 16-bit counter, both 0 at power-on
-//!     (MAME constructor) \[11].
+//!     (MAME constructor; soft reset leaves both unchanged) \[11].
 //! 45. **Writes** (word, `$2FFFE0..$2FFFEF`): `$2FFFE0` clears the command.
 //!     `$2FFFE2` and `$2FFFE4` OR their data into the command. `$2FFFE6` has no
 //!     effect. `$2FFFEA` clears the counter and the command. Other addresses in
 //!     the range have no effect. Confidence `consensus (MAME, Geolith)`.
-//!     `FBNeo` clears only the counter at `$2FFFEA`. Contract MAME \[11]\[20]\[30].
+//!     `FBNeo` clears only the counter at `$2FFFEA` and ignores byte writes in
+//!     `$2FFFE0..$2FFFEF`. Contract MAME \[11]\[20]\[30].
 //! 46. **Reads** (word, any address `$2FFFE0..$2FFFEF`). With command `$0001`:
-//!     the result is one bit of a bit stream stored in P from `$0DEDD2`, most
-//!     significant bit first. Bit `counter mod 8`, counted from bit 7 down, of
-//!     the byte at `$0DEDD2 + ((counter >> 3) & $FFF)`. The counter then
-//!     increments. With command `$0FFF`: the same bit for index `s - 1`,
-//!     where `s` is the word in 68000 work RAM at `$10F00A`, and the counter
-//!     does not change. Any other command: 0. Confidence `consensus (MAME,
-//!     FBNeo, Geolith)` for the results \[11]\[20]\[30]. `FBNeo` decodes only
-//!     `$2FFFE8`, MAME and Geolith the whole range (contract MAME).
+//!     the result is one bit of a bit stream stored in normalized big-endian P
+//!     from byte offset `$0DEDD2`, most significant bit first: bit
+//!     `7 - (counter & 7)` of byte `P[$0DEDD2 + ((counter >> 3) & $FFF)]`,
+//!     placed in bit 0 (`D0`) with bits 15..1 zero. The counter then increments
+//!     (wrapping at 16 bits). With command `$0FFF`: the same bit for index
+//!     `s - 1` (wrapping), where `s` is the big-endian word in 68000 work RAM
+//!     at `$10F00A`, and the counter does not change. Any other command: 0.
+//!     Confidence `consensus (MAME, FBNeo, Geolith)` for the results
+//!     \[11]\[20]\[30]. `FBNeo` decodes only `$2FFFE8` for word reads (and
+//!     returns P ROM on byte reads); MAME and Geolith decode the whole range
+//!     (contract MAME).
 //! 47. **Hack flag.** A cartridge chip cannot read 68000 work RAM, so the
 //!     `$0FFF` command is an emulator shortcut that all three references
 //!     share ("how should this be calculated?" in MAME). The implementation
 //!     must register it in `docs/process/HACKS.md` before it lands
-//!     (I-NG-PROT1). The real mechanism is U-2436.
+//!     (I-NG-PROT1; registered as `HACK-0028`). The real mechanism is U-2436.
 //! 48. **Banks.** `$2FFFF0..$2FFFFF` keeps the plain bank latch (P is 5 MiB).
 //!
 //! ## R6 `CartRam8K` and `VlinerIo`: `BrezzaSoft` cartridges
 //!
-//! 49. **RAM.** 8 KiB of battery-backed RAM at `$200000..$201FFF`, word and
-//!     byte access. It is zero the first time a cartridge instance is created
-//!     and keeps its contents across power cycles (durable storage per plan
-//!     D9, I-NG-CARTRAM). Confidence `consensus (MAME, FBNeo, Geolith)` for
-//!     the window and size \[2]\[12]\[20]\[30]. Geolith notes that if the RAM
-//!     still holds unused credits the game starts directly at the betting
-//!     screen. That is expected behaviour, not a fault.
+//! 49. **RAM.** 8 KiB of battery-backed big-endian RAM at `$200000..$201FFF`,
+//!     word and byte access. It is zero the first time a cartridge instance is
+//!     created and keeps its contents across power cycles and resets (durable
+//!     storage per plan D9, I-NG-CARTRAM). Confidence `consensus (MAME, FBNeo,
+//!     Geolith)` for the window and size \[2]\[12]\[20]\[30]. Geolith notes
+//!     that if the RAM still holds unused credits the game starts directly at
+//!     the betting screen. That is expected behaviour, not a fault.
 //! 50. **Rest of the banked window.** `FBNeo` and Geolith return `$FFFF` for
 //!     every other read in `$202000..$2FFFFF` (except the V-Liner ports) and
 //!     ignore writes. Geolith states that the game shows no title screen
@@ -720,14 +1167,17 @@
 //!     fixed P data again ([`super`] quirk 5). Contract MAME, recorded as
 //!     divergence (U-2437).
 //! 51. **V-Liner inputs.** A word read at `$280000` returns the operator panel
-//!     (active low: coin 1 and 2 in bits 0 and 1, operator menu bit 4, clear
-//!     credit bit 5, hopper out bit 7, other bits unknown). A word read at
-//!     `$2C0000` returns an input whose meaning is unknown: `$0003` when idle
-//!     in MAME and `FBNeo`, `$FFC0` in Geolith (contract MAME). V-Liner has no
-//!     controller ports. The P1 byte of `$300000` carries the panel joystick and
-//!     four buttons. That is the input profile of S-NG-MVS (#845), stated here
-//!     only so the recipe can name it \[2]\[20]\[30]. `FBNeo` also changes the
-//!     reply read at `$320000` for V-Liner only. MAME does not, contract MAME.
+//!     (active low, idle `$FFFF`: coin 1 and 2 in bits 0 and 1, operator menu
+//!     bit 4, clear credit bit 5, hopper out bit 7, bits 2-3, 6 and 8-15
+//!     unknown active low). A word read at `$2C0000` returns an input whose
+//!     meaning is unknown: `$0003` when idle in MAME and `FBNeo` (bits 0-1
+//!     active low, bits 6-15 active high), `$FFC0` in Geolith (contract MAME).
+//!     V-Liner has no controller ports. The P1 byte of `$300000` carries the
+//!     panel joystick and four buttons (active low). That is the input profile
+//!     of S-NG-MVS (#845), stated here only so the recipe can name it
+//!     \[2]\[20]\[30]. `FBNeo` also overrides `$320000` for V-Liner only to
+//!     clear bit 7 of the sound reply when sound is pending (`nSoundStatus & 1
+//!     == 0`). MAME does not; contract MAME.
 //! 52. **Jockey GP.** CMC50 recipe plus the RAM. No extra ports. MAME notes
 //!     that two system input bits freeze the game when asserted. That is again
 //!     an S-NG-MVS input-profile fact \[2].
@@ -829,11 +1279,13 @@
 //!
 //! Provenance. MAME, Geolith and `FBNeo` were read at the pinned revisions of
 //! `docs/process/CLEAN-ROOM.md` (Neo Geo AES / MVS cartridge row). No code was
-//! copied into this page. The T3 `Cmc50M1` bit-permutation vectors are recorded
-//! directly in T3 as hardware facts with citations; the 256-entry lookup tables
-//! and title keys are cited by data-only line ranges and taken from there at
-//! implementation time as hardware facts. The set-to-recipe mapping was derived
-//! from the software list's `slot` feature and checked against Geolith's
-//! per-title table and `FBNeo`'s init functions. Where the three differ, the
-//! contract is MAME (the cartridge reference) and the difference is recorded
-//! above.
+//! copied into this page. Hardware-fact bit permutations, block tables, keys,
+//! constant sets, bank selector lists, bank offset tables, and acceptance
+//! vectors are recorded directly in T3 (`Cmc50M1`), T4 (`SmaP`), T6 (`Pcm2V2`),
+//! T7 (`K2k2P`), T8 (`PvcP`), T9 (`Kof98P`), R1 (`SmaDevice`), and R4 (`ProCt0`)
+//! with provenance citations; the large CMC 256-entry lookup tables and title
+//! keys remain cited by data-only line ranges in T1/T3. The set-to-recipe
+//! mapping was derived from the software list's `slot` feature and checked
+//! against Geolith's per-title table and `FBNeo`'s init functions. Where the
+//! three differ, the contract is MAME (the cartridge reference) and the
+//! difference is recorded above.

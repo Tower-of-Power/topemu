@@ -4,10 +4,10 @@
 //! Every number is copied at the cut. The raster page shows the line in progress and the
 //! values that line latched; earlier lines are not retained. Mute only changes the preview
 //! on this page.
-use crate::design::text;
-use egui::{Grid, Ui};
+use crate::{design::text, k2ge};
+use egui::Ui;
 use top_host_api::{
-    NgpBiosCall, NgpBiosForm, NgpBiosLogView, NgpChip, NgpFlashBusy, NgpFlashChip, NgpFlashPhase,
+    NgpBiosCall, NgpBiosForm, NgpBiosLogView, NgpFlashBusy, NgpFlashChip, NgpFlashPhase,
     NgpHaltMode, NgpHardwareView, NgpMixControl, NgpMixSource, NgpVoice, ngp_bios_signature,
 };
 
@@ -25,8 +25,9 @@ pub(super) fn hardware(
     ui: &mut Ui,
     view: &NgpHardwareView,
     page: &mut Page,
+    k2ge_viewer: &mut k2ge::Viewer,
     mix: &mut NgpMixControl,
-) {
+) -> Option<k2ge::Save> {
     ui.horizontal_wrapped(|ui| {
         for (next, name) in [
             (Page::Raster, "Raster"),
@@ -40,11 +41,23 @@ pub(super) fn hardware(
     });
     ui.separator();
     match *page {
-        Page::Raster => raster(ui, view),
-        Page::Graphics => graphics(ui, view),
-        Page::Peripherals => peripherals(ui, view),
-        Page::Sound => sound(ui, view, mix),
-        Page::Flash => flash(ui, view),
+        Page::Raster => {
+            raster(ui, view);
+            None
+        }
+        Page::Graphics => k2ge_viewer.show(ui, &view.video),
+        Page::Peripherals => {
+            peripherals(ui, view);
+            None
+        }
+        Page::Sound => {
+            sound(ui, view, mix);
+            None
+        }
+        Page::Flash => {
+            flash(ui, view);
+            None
+        }
     }
 }
 
@@ -108,82 +121,6 @@ fn raster(ui: &mut Ui, view: &NgpHardwareView) {
         }
     ));
     ui.weak("This line only. Earlier lines are not kept.");
-}
-
-fn graphics(ui: &mut Ui, view: &NgpHardwareView) {
-    let video = &view.video;
-    let chip = match video.chip {
-        NgpChip::K1ge => "K1GE",
-        NgpChip::K2ge => "K2GE",
-    };
-    ui.label(text::title(format!("{chip} graphics")));
-    if video.chip == NgpChip::K2ge {
-        ui.label(format!(
-            "Palettes {}",
-            if video.compatibility {
-                "K1GE compatible"
-            } else {
-                "native colour"
-            }
-        ));
-    }
-    let window = video.window.rect();
-    ui.label(match window {
-        Some(rect) => format!(
-            "Window {},{} – {},{}",
-            rect.left, rect.top, rect.right, rect.bottom
-        ),
-        None => "Window clips the whole picture".into(),
-    });
-    ui.label(format!(
-        "Outside index {} · negative {} · background {} index {}",
-        video.outside.index,
-        on(video.outside.negative),
-        if video.background.enabled {
-            "on"
-        } else {
-            "off"
-        },
-        video.background.index
-    ));
-    for (index, plane) in video.planes.iter().enumerate() {
-        ui.monospace(format!(
-            "Plane {} scroll {:3},{:3} · {} map entries",
-            index + 1,
-            plane.scroll[0],
-            plane.scroll[1],
-            plane.map.len()
-        ));
-    }
-    let shown = video
-        .sprites
-        .iter()
-        .filter(|sprite| sprite.on_screen())
-        .count();
-    ui.label(format!(
-        "{} sprites on screen of {}",
-        shown,
-        video.sprites.len()
-    ));
-    Grid::new("ngp sprites").striped(true).show(ui, |ui| {
-        for label in ["#", "Tile", "X", "Y", "Depth"] {
-            ui.label(text::label(label));
-        }
-        ui.end_row();
-        for sprite in video
-            .sprites
-            .iter()
-            .filter(|sprite| sprite.on_screen())
-            .take(16)
-        {
-            ui.monospace(sprite.index.to_string());
-            ui.monospace(format!("${:03X}", sprite.tile));
-            ui.monospace(sprite.position[0].to_string());
-            ui.monospace(sprite.position[1].to_string());
-            ui.monospace(sprite.depth.to_string());
-            ui.end_row();
-        }
-    });
 }
 
 fn peripherals(ui: &mut Ui, view: &NgpHardwareView) {

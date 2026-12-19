@@ -803,6 +803,18 @@ impl Upd4990a {
         self.pins
     }
 
+    /// The timing-pulse output mode (idle, wave or frozen).
+    #[must_use]
+    pub const fn pulse_kind(&self) -> PulseKind {
+        self.pulse.kind
+    }
+
+    /// Selected interval index (`0` when none, else `1..=4` for codes 8 to 11).
+    #[must_use]
+    pub const fn interval(&self) -> u8 {
+        self.interval
+    }
+
     /// Bring the counter forward to `at` (a no-op for an earlier instant).
     pub fn advance(&mut self, at: u64) {
         if at <= self.synced {

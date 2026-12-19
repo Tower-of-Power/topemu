@@ -20,6 +20,7 @@ pub mod cmc;
 pub mod export;
 pub mod import;
 pub mod inventory;
+pub mod kof98;
 pub mod layout;
 pub mod load;
 pub mod music;
@@ -39,6 +40,7 @@ pub use import::{
     MemberStore, MemoryStore, UNIDENTIFIED_RECIPE, Unsupported, ZipStore, file_kind,
 };
 pub use inventory::Inventory;
+pub use kof98::{Kof98TransformError, descramble_p as descramble_kof98_p};
 pub use neo_format::{NeoError, NeoFile};
 pub use pcm2::{
     PCM2_V2_SPAN, Pcm2Error, Pcm2Transform, Pcm2V1BlockSize, Pcm2V2Variant, apply_pcm2,

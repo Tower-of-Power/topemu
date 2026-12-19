@@ -20,7 +20,9 @@ use top_bus::{
     Apply, Class, CycleKind, CycleReq, CycleStatus, Filter, Master, ProbeEvent, Receiving, Size,
     SourceId, Transaction,
 };
-use top_cart::neogeo::{FixBank, PWindows, z80_banking::Z80Banks};
+use top_cart::neogeo::{
+    FixBank, MslugxWorkRamHack, PWindows, ProtectionKind, z80_banking::Z80Banks,
+};
 use top_lspc::{Lanes, Lspc, PALETTE_BANK_BYTES};
 use top_neogeo::{
     card::{CARD_BANK_PORT, CARD_OPEN_BYTE, CARD_STATUS_ABSENT, MemoryCard},
@@ -30,6 +32,7 @@ use top_neogeo::{
     map::{self, Region},
     mvs::{self, Cabinet},
     profile::Board,
+    protection::{MslugxSerial, ProtectionState},
     regs::{Applied, Registers},
     rtc::{RTC_WRITE_PORT, Upd4990a},
 };
@@ -61,14 +64,16 @@ pub(super) struct Controls {
     pub(super) rtc: Upd4990a,
     /// The 2 KiB JEIDA memory-card slot (`NGMC`). Serves both AES and MVS.
     pub(super) card: MemoryCard,
-    /// Cartridge multi-play link window (`NGCR`). Inert unless `LinkProfile::Linkable`.
+    /// Cartridge multi-play link window (`NGCR` v2). Inert unless `LinkProfile::Linkable`.
     pub(super) cart_link: CartLink,
+    /// Cartridge runtime protection devices (`NGCR` v2, S-NG-PROT R3–R5).
+    pub(super) protection: ProtectionState,
 }
 
 pod_struct!(Controls {
     1 => records: [Transaction; 2], 2 => regs: Registers, 3 => ipl: Receiving<0>,
     4 => pwin: PWindows, 5 => banks: Z80Banks, 6 => cabinet: Cabinet, 7 => rtc: Upd4990a,
-    8 => card: MemoryCard, 9 => cart_link: CartLink,
+    8 => card: MemoryCard, 9 => cart_link: CartLink, 10 => protection: ProtectionState,
 });
 
 impl Controls {
@@ -99,14 +104,16 @@ impl Controls {
             rtc: cabinet.seed,
             card: MemoryCard::power_on(card.inserted, card.write_protected),
             cart_link: CartLink::power_on(),
+            protection: ProtectionState::power_on(),
         }
     }
 
     /// A soft reset: in-flight cycles are cancelled, the register file, the
     /// bank latch, the Z80 banks and the cartridge link window return to their
     /// start state. The lockouts engage again (S-NG-MVS quirk 6). The backup
-    /// RAM, the counters, the battery-backed chip and the physical memory card
-    /// keep their state (quirks 7, 17 and card quirk 9); only the card bank
+    /// RAM, the counters, the battery-backed chip, the physical memory card and
+    /// the runtime protection devices keep their state (S-NG-MVS quirks 7, 17,
+    /// card quirk 9, and S-NG-PROT U-2434, U-2435, U-2436); only the card bank
     /// output clears.
     pub(super) fn reset(&mut self, at: u64, fit: mvs::Fit) {
         self.records = [Transaction::default(); 2];
@@ -219,10 +226,22 @@ impl NeoGeoMachine {
     }
 
     fn bus_read_byte(&mut self, addr: u32, at: u64) -> Option<u8> {
-        if self.config.cart_link_active()
-            && let Some(byte) = self.controls.cart_link.read(addr)
-        {
-            return Some(byte);
+        if matches!(map::decode(addr), Region::PBanked | Region::PBankSelect) {
+            if self.config.cart_link_active()
+                && let Some(byte) = self.controls.cart_link.read(addr)
+            {
+                return Some(byte);
+            }
+            match self.config.protection() {
+                ProtectionKind::ProCt0 => {
+                    return Some(self.controls.protection.pro_ct0.read_byte(addr));
+                }
+                ProtectionKind::MslugxSerial if MslugxSerial::claims(addr) => {
+                    let [hi, lo] = self.read_mslugx_serial().to_be_bytes();
+                    return Some(if addr & 1 == 0 { hi } else { lo });
+                }
+                _ => {}
+            }
         }
         self.read_byte(addr, at)
     }
@@ -240,6 +259,15 @@ impl NeoGeoMachine {
                     self.controls.regs.latch.card_normal_space(),
                 ));
             }
+            Region::PBanked | Region::PBankSelect => match self.config.protection() {
+                ProtectionKind::ProCt0 => {
+                    return Some(self.controls.protection.pro_ct0.read_word(addr));
+                }
+                ProtectionKind::MslugxSerial if MslugxSerial::claims(addr) => {
+                    return Some(self.read_mslugx_serial());
+                }
+                _ => {}
+            },
             _ => {}
         }
         let hi = self.bus_read_byte(addr & !1, at);
@@ -308,6 +336,77 @@ impl NeoGeoMachine {
         )
     }
 
+    fn read_mslugx_serial(&mut self) -> u16 {
+        let work = self.memory.ram[WORK].bytes();
+        let index = u16::from_be_bytes([
+            work[MslugxSerial::WORK_RAM_INDEX_ADDR],
+            work[MslugxSerial::WORK_RAM_INDEX_ADDR + 1],
+        ]);
+        let (p, hack_enabled) = self
+            .config
+            .cartridge
+            .as_ref()
+            .map_or((&[][..], false), |c| {
+                (&c.p, c.mslugx_workram_hack == MslugxWorkRamHack::Enabled)
+            });
+        self.controls
+            .protection
+            .mslugx
+            .read_word(p, index, hack_enabled)
+    }
+
+    fn write_cartridge_banked(
+        &mut self,
+        region: Region,
+        addr: u32,
+        word: bool,
+        hi: u8,
+        lo: u8,
+        value: u16,
+    ) {
+        if region == Region::PBanked && self.config.cart_link_active() {
+            if word {
+                self.controls.cart_link.write(addr & !1, hi);
+                self.controls.cart_link.write(addr | 1, lo);
+            } else {
+                self.controls.cart_link.write(addr, lo);
+            }
+            return;
+        }
+        match self.config.protection() {
+            ProtectionKind::ProCt0 => {
+                let bus_data = if word {
+                    value
+                } else {
+                    u16::from_be_bytes([lo, lo])
+                };
+                self.controls.protection.pro_ct0.write(addr, bus_data);
+            }
+            ProtectionKind::Kof98Overlay => {
+                if region == Region::PBankSelect {
+                    let p_len = self.config.p_len();
+                    self.controls.pwin.write(p_len, value);
+                } else {
+                    self.controls.protection.kof98.write(addr, word, value);
+                }
+            }
+            ProtectionKind::MslugxSerial => {
+                if region == Region::PBankSelect {
+                    let p_len = self.config.p_len();
+                    self.controls.pwin.write(p_len, value);
+                } else if MslugxSerial::claims(addr) {
+                    self.controls.protection.mslugx.write(addr, word, value);
+                }
+            }
+            ProtectionKind::None => {
+                if region == Region::PBankSelect {
+                    let p_len = self.config.p_len();
+                    self.controls.pwin.write(p_len, value);
+                }
+            }
+        }
+    }
+
     fn main_write(&mut self, addr: u32, word: bool, data: u32, at: u64) {
         let [lo, hi, ..] = data.to_le_bytes();
         let value = if word {
@@ -315,19 +414,11 @@ impl NeoGeoMachine {
         } else {
             u16::from(lo)
         };
-        match map::decode(addr) {
+        let region = map::decode(addr);
+        match region {
             Region::WorkRam => write_work(&mut self.memory, addr, word, data),
-            Region::PBanked if self.config.cart_link_active() => {
-                if word {
-                    self.controls.cart_link.write(addr & !1, hi);
-                    self.controls.cart_link.write(addr | 1, lo);
-                } else {
-                    self.controls.cart_link.write(addr, lo);
-                }
-            }
-            Region::PBankSelect => {
-                let p_len = self.config.p_len();
-                self.controls.pwin.write(p_len, value);
+            Region::PBanked | Region::PBankSelect => {
+                self.write_cartridge_banked(region, addr, word, hi, lo, value);
             }
             Region::Status380 if !word && addr & 1 != 0 => {
                 // Only odd-byte writes act on the output range (SYS quirk 20).
@@ -585,18 +676,30 @@ fn read_main_byte(
             cart.map(|cart| PWindows::read_fixed(&cart.p, addr))
         }
         Region::Vectors | Region::Bios => Some(config.firmware.bios_byte(addr)),
-        Region::PFixed => {
-            Some(cart.map_or(map::OPEN_BUS, |cart| PWindows::read_fixed(&cart.p, addr)))
-        }
+        Region::PFixed => Some(cart.map_or(map::OPEN_BUS, |cart| {
+            let overlaid = if cart.protection == ProtectionKind::Kof98Overlay {
+                controls.protection.kof98.read_byte(addr)
+            } else {
+                None
+            };
+            overlaid.unwrap_or_else(|| PWindows::read_fixed(&cart.p, addr))
+        })),
         Region::PBanked | Region::PBankSelect => {
             if config.cart_link_active()
                 && let Some(byte) = controls.cart_link.peek(addr)
             {
                 return Some(byte);
             }
-            Some(cart.map_or(map::OPEN_BUS, |cart| {
-                controls.pwin.read_banked(&cart.p, addr)
-            }))
+            match cart {
+                None => Some(map::OPEN_BUS),
+                Some(cart) => match cart.protection {
+                    ProtectionKind::ProCt0 => Some(controls.protection.pro_ct0.peek_byte(addr)),
+                    // Metal Slug X serial reads advance the counter, so a peek
+                    // answers nothing (ADR-0021).
+                    ProtectionKind::MslugxSerial if MslugxSerial::claims(addr) => None,
+                    _ => Some(controls.pwin.read_banked(&cart.p, addr)),
+                },
+            }
         }
         Region::WorkRam => Some(memory.ram[WORK].bytes()[addr as usize & 0xffff]),
         Region::Link320 if addr & 1 != 0 && config.board == Board::Mvs => {
@@ -665,6 +768,15 @@ pub(super) fn private_main(
     // cycle has not reached yet. Only RAM and ROM are stable for the window.
     if region != Region::WorkRam && !rom {
         return None;
+    }
+    // Runtime protection reads that mutate chip pins or counters stay on the
+    // scheduler (`main_bus`) so Play and Observed runs stay identical.
+    if matches!(region, Region::PBanked | Region::PBankSelect) {
+        match config.protection() {
+            ProtectionKind::ProCt0 => return None,
+            ProtectionKind::MslugxSerial if MslugxSerial::claims(addr) => return None,
+            _ => {}
+        }
     }
     if word {
         let hi = read_main_byte(memory, controls, config, addr & !1, 0)?;
