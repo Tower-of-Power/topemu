@@ -58,9 +58,9 @@
 //!    recipe lists that exact SHA-1. A no-dump member leaves its range zero, as
 //!    the recipe says (catalogue quirk 10).
 //! 6. **Static transforms.** Supported transforms (`kof98-p` in [`super::kof98`],
-//!    the NEO-CMC transforms in [`super::cmc`] and the NEO-PCM2 `VA` transforms
-//!    in [`super::pcm2`]) run during [`Importer::import_set`] before
-//!    normalized-region hash verification. Every `G`-row `norm_sha256` pin
+//!    `k2k2-p-*` in [`super::k2k2`], the NEO-CMC transforms in [`super::cmc`]
+//!    and the NEO-PCM2 `VA` transforms in [`super::pcm2`]) run during
+//!    [`Importer::import_set`] before normalized-region hash verification. Every `G`-row `norm_sha256` pin
 //!    (including `M1-crypt`, whose output becomes `Region::M1`) is checked
 //!    against the post-transform normalized bytes. A recipe that lists an
 //!    unimplemented transform, needs a running device the caller does not offer,
@@ -102,6 +102,7 @@ use super::cmc::{
     CMC50_M1_SIZE, CmcError, CmcTransform, apply_cmc_c, apply_cmc50_m1, derive_cmc_s,
 };
 use super::inventory::Inventory;
+use super::k2k2::{K2k2Error, K2k2Order, apply_k2k2_p};
 use super::load::{Cartridge, LoadError, MAX_IMAGE_BYTES};
 use super::neo_format::{self, NeoError, NeoFile};
 use super::pcm2::{Pcm2Error, Pcm2Transform, apply_pcm2};
@@ -903,6 +904,7 @@ impl<'c> Importer<'c> {
             *name != super::kof98::TRANSFORM_TOKEN
                 && Pcm2Transform::parse_token(name).is_none()
                 && CmcTransform::parse_token(name).is_none()
+                && K2k2Order::parse_token(name).is_none()
         }) {
             return Err(unsupported(Unsupported::Transform(name.clone())));
         }
@@ -1011,6 +1013,17 @@ impl<'c> Importer<'c> {
         {
             return Err(bad("kof98-p transform needs a P region"));
         }
+        let k2k2_count = recipe
+            .transforms
+            .iter()
+            .filter(|name| K2k2Order::parse_token(name).is_some())
+            .count();
+        if k2k2_count > 1 {
+            return Err(bad("recipe lists K2k2P more than once"));
+        }
+        if k2k2_count > 0 && recipe.region(PlanRegion::Cart(Region::P)).is_none() {
+            return Err(bad("k2k2-p transform needs a P region"));
+        }
         for plan in &recipe.regions {
             if plan.region == PlanRegion::M1Crypt && has_cmc50_m1 {
                 let len = usize::try_from(plan.declared).map_err(|_| bad("region size"))?;
@@ -1058,6 +1071,9 @@ impl<'c> Importer<'c> {
                                 actual: u64::try_from(error.actual).unwrap_or(u64::MAX),
                             }
                         })?;
+                    } else if let Some(order) = K2k2Order::parse_token(name) {
+                        apply_k2k2_p(&mut bytes, order)
+                            .map_err(|err| map_k2k2_err(&recipe.id, err))?;
                     }
                 }
             }
@@ -1421,6 +1437,19 @@ fn map_cmc_err(recipe: &str, err: CmcError) -> ImportError {
         CmcError::UnalignedSLength { .. } => "S size is not a multiple of 32 bytes for CmcS",
         CmcError::CShortForS { .. } => "C region is shorter than the requested CmcS size",
         CmcError::InvalidM1CryptLength { .. } => "M1-crypt length is invalid for CMC50",
+    };
+    ImportError::BadRecipe {
+        recipe: recipe.to_owned(),
+        reason,
+    }
+}
+
+fn map_k2k2_err(recipe: &str, err: K2k2Error) -> ImportError {
+    let reason = match err {
+        K2k2Error::RegionTooShort { .. } => "P region is shorter than the K2k2P permuted span",
+        K2k2Error::UnalignedLength { .. } => {
+            "P length is not a multiple of the 512 KiB K2k2P block size"
+        }
     };
     ImportError::BadRecipe {
         recipe: recipe.to_owned(),
