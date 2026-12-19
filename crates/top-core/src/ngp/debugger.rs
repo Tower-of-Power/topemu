@@ -134,6 +134,17 @@ impl System<Ngp> {
     ) -> RunOutcome<O::Reason> {
         self.run_until(&mut TraceExec(observer), target, recovery)
     }
+
+    /// [`Self::run_ngp_traced`] while publishing the indexed pairs of a retained interval.
+    pub fn run_ngp_traced_with_audio<O: TraceObserver>(
+        &mut self,
+        observer: &mut O,
+        target: Time,
+        recovery: &mut Slot<Machine>,
+        audio: &mut dyn top_bus::av::AudioSink,
+    ) -> RunOutcome<O::Reason> {
+        self.run_ngp_with_audio(&mut TraceExec(observer), target, recovery, audio)
+    }
 }
 
 struct TraceExec<'a, O>(&'a mut O);
@@ -199,7 +210,31 @@ impl System<Ngp> {
     where
         O: TraceObserver<Reason = Vec<RuleMatch<R>>>,
     {
-        self.ngp_stop(&mut NgpInspect(exec), target, recovery, ceiling)
+        self.ngp_stop(&mut NgpInspect(exec), target, recovery, ceiling, None)
+    }
+
+    /// [`Self::run_ngp_stoppable`] while publishing the indexed pairs of the retained interval.
+    ///
+    /// A provisional pass is discarded and replayed. Only the pass that stays is published,
+    /// and the one-tick tie probe at the cut is not.
+    pub fn run_ngp_stoppable_with_audio<O, R>(
+        &mut self,
+        exec: &mut Inspect<O>,
+        target: Time,
+        recovery: &mut Slot<Machine>,
+        ceiling: &mut Slot<Machine>,
+        audio: &mut dyn top_bus::av::AudioSink,
+    ) -> RunOutcome<R>
+    where
+        O: TraceObserver<Reason = Vec<RuleMatch<R>>>,
+    {
+        self.ngp_stop(
+            &mut NgpInspect(exec),
+            target,
+            recovery,
+            ceiling,
+            Some(audio),
+        )
     }
 
     #[allow(clippy::too_many_lines)] // Keep the anchor, replay and journal commit in one transaction.
@@ -209,6 +244,7 @@ impl System<Ngp> {
         target: Time,
         recovery: &mut Slot<Machine>,
         ceiling: &mut Slot<Machine>,
+        mut audio: Option<&mut dyn top_bus::av::AudioSink>,
     ) -> RunOutcome<R>
     where
         O: TraceObserver<Reason = Vec<RuleMatch<R>>>,
@@ -242,6 +278,9 @@ impl System<Ngp> {
             }
         }
         let entry = RunMark::take(exec);
+        if audio.is_some() {
+            self.ngp_pcm_arm();
+        }
         self.machine.begin_provisional();
         let mut run = Execution::new_reference(exec, target, &TABLE);
         run.pass = Pass::Armed;
@@ -255,14 +294,28 @@ impl System<Ngp> {
         drop(run);
         if result.is_err() {
             // A fault before any stop: let the ordinary runner retain the
-            // faulting prefix, with the same observer stream.
+            // faulting prefix, with the same observer stream. The provisional
+            // pairs are not that interval.
+            if audio.is_some() {
+                self.ngp_pcm_discard();
+            }
             entry.restore(exec);
             if let Err(error) = top_state::load(&mut self.machine, recovery) {
                 return RunOutcome::StateError(error);
             }
             exec.0.stopping = false;
+            if audio.is_some() {
+                self.ngp_pcm_arm();
+            }
             let outcome = self.run_until(exec, target, recovery);
             exec.0.stopping = true;
+            let keep = matches!(outcome, RunOutcome::MediaFault { .. });
+            if let Some(audio) = audio.as_mut() {
+                let (first, frames) = self.ngp_pcm_steal();
+                if keep {
+                    Self::ngp_pcm_restore(first, &frames, *audio);
+                }
+            }
             return match outcome {
                 RunOutcome::Reached(_) => RunOutcome::StateError(StateError::Layout),
                 RunOutcome::Stopped { .. } | RunOutcome::DeviceStopped { .. } => {
@@ -280,11 +333,19 @@ impl System<Ngp> {
         }
         let cut = Time::ngp(stop_at);
         if through.is_some_and(|edge| edge >= cut.edge) {
+            // The armed pass may have run past the stop. Replay the retained prefix
+            // and publish only that prefix.
+            if audio.is_some() {
+                self.ngp_pcm_discard();
+            }
             entry.restore(exec);
             if let Err(error) = top_state::load(&mut self.machine, recovery) {
                 return RunOutcome::StateError(error);
             }
             self.machine.begin_provisional();
+            if audio.is_some() {
+                self.ngp_pcm_arm();
+            }
             let mut retained = Execution::new_reference(exec, cut, &TABLE);
             retained.pass = Pass::Retain;
             retained.from = from.edge;
@@ -293,16 +354,25 @@ impl System<Ngp> {
             take_ties(&mut retained.requests, cut.edge, &mut ties);
             drop(retained);
             if replay.is_err() {
+                if audio.is_some() {
+                    self.ngp_pcm_discard();
+                }
                 return RunOutcome::StateError(StateError::Layout);
             }
         }
         self.machine.set_cut(cut);
+        // The tie probe runs one tick past the cut and then reloads. Its pairs are not
+        // part of the retained interval.
+        let stolen = audio.is_some().then(|| self.ngp_pcm_steal());
         if let Err(error) = self.ngp_equal_cut(exec, ceiling, cut, &mut ties) {
             entry.restore(exec);
             return match top_state::load(&mut self.machine, recovery) {
                 Ok(()) => RunOutcome::StateError(error),
                 Err(error) => RunOutcome::StateError(error),
             };
+        }
+        if let (Some(audio), Some((first, frames))) = (audio.as_mut(), stolen) {
+            Self::ngp_pcm_restore(first, &frames, *audio);
         }
         exec.0.history = Some(DebugHistory {
             instance: self.machine.instance(),

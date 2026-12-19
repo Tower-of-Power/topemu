@@ -39,6 +39,9 @@ pub fn export(
     if song.target == System::A2600 {
         return Err(Error::A2600Package);
     }
+    if song.target == System::Ngp {
+        return Err(Error::NgpPackage);
+    }
     if song.expansion == Expansion::MegaCd {
         return Err(Error::Expansion);
     }

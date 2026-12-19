@@ -67,11 +67,11 @@ fn schema_v6_round_trip_and_profile_checks() {
     assert!(text.contains("target = \"neogeo\""), "{text}");
     assert!(text.contains("kind = \"adpcm-b\""), "{text}");
 
-    let downgraded = text.replace(&format!("version = {SCHEMA}"), "version = 5");
+    let downgraded = text.replace(&format!("version = {SCHEMA}"), "version = 6");
     let err = format::read_song(&downgraded).unwrap_err();
     assert!(
         err.to_string()
-            .contains("Neo Geo cartridge requires schema 6"),
+            .contains("Neo Geo cartridge requires schema 7"),
         "{err}"
     );
 }

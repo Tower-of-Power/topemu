@@ -26,3 +26,5 @@ Trace the BIOS coin routine (oracle) to find its sampling instant and debounce; 
 ## Current implementation choice
 
 Coins are levels in the core; the frontend coin action holds the line active for two fields. Lockouts engaged at reset (MAME); counters off. Lockout state is an output only.
+
+Implemented (I-NG-MVS1, #881): counter coils count off-to-on pulses (a wrapping `u32` per counter), lockouts engage at power-on and at every reset on boards that fit them (`Fit`), an unfitted board ignores lockout writes, and the outputs are decoded from odd-byte writes at `380061..380067` and `3800E1..3800E7` only. Coins 3 and 4 read 1 on a board that does not wire them.

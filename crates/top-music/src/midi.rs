@@ -269,7 +269,7 @@ fn is_percussion_channel(target: System, channel: usize) -> bool {
         System::Sms | System::Gg | System::Sg1000 | System::SmsFm => channel == 3,
         System::SmsFmRhythm => channel == 3 || channel >= 10,
         System::Ngcd | System::NeoGeo => channel >= 7,
-        System::A2600 => false,
+        System::A2600 | System::Ngp => false,
     }
 }
 
@@ -818,14 +818,20 @@ pub fn import_smf(bytes: &[u8], options: ImportOptions) -> Result<ImportResult, 
     let rows_per_pattern = u64::from(options.rows_per_pattern);
     let target = options.target;
     let channels = target.channel_names().len();
-    let melodic = melodic_channels(target);
     // Neo Geo CD import allocates every note to the seven melodic
     // FM/SSG channels; the ADPCM-A channels stay unused so no dummy
-    // sample instrument is needed to pass validation.
-    let percussion = if matches!(target, System::Ngcd | System::NeoGeo) {
+    // sample instrument is needed to pass validation. Pocket import
+    // uses the four PSG columns for the same reason: a DAC column needs
+    // a sample.
+    let percussion = if matches!(target, System::Ngcd | System::NeoGeo | System::Ngp) {
         Vec::new()
     } else {
         percussion_channels(target)
+    };
+    let melodic = if target == System::Ngp {
+        (0..4).collect()
+    } else {
+        melodic_channels(target)
     };
 
     // Convert ticks through the tempo map into VBlank fields.
@@ -1090,7 +1096,7 @@ fn default_instrument(target: System, channel: usize) -> (u8, Instrument) {
                 )
             }
         }
-        System::Sms | System::Gg | System::Sg1000 => (
+        System::Sms | System::Gg | System::Sg1000 | System::Ngp => (
             1,
             Instrument::Psg(PsgInstrument {
                 volume: 15,

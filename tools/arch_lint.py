@@ -208,8 +208,8 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     # MD mixer feed extraction (ADR-0018 D4) plus the SMS FM chip, beside
     # the OPN2/PSG chips whose pins the mixer likewise accumulates.
     "top-audio": FOUNDATION | {"top-opn2", "top-psg", "top-ym2413"},
-    "top-sound-rig": {"top-audio", "top-opn2", "top-opnb", "top-psg", "top-state", "top-tia", "top-time"},
-    "top-music": {"top-sound-rig"},
+    "top-sound-rig": {"top-audio", "top-ngp", "top-opn2", "top-opnb", "top-psg", "top-state", "top-tia", "top-time"},
+    "top-music": {"top-ngp", "top-sound-rig"},
     "top-music-cli": {"top-music"},
     "top-neogeo": FOUNDATION | {"top-cart", "top-lspc", "top-opnb"},
     "top-ngp": FOUNDATION,

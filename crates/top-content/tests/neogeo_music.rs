@@ -18,7 +18,7 @@ use top_music::{Id, Row, Song, compiler, format, rom};
 /// and ADPCM-B (V-B) so every region hash and the prepared manifest digest are
 /// pinned.
 const PINNED_SONG_TOML: &str = r#"
-version = 6
+version = 7
 engine = 1
 render_profile = "neogeo-mvs-v1"
 target = "neogeo"

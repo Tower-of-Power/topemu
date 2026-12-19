@@ -689,6 +689,49 @@ fn atari_2600_blank_project_validates_and_auditions_on_its_two_channels() {
 }
 
 #[test]
+fn neo_geo_pocket_blank_project_validates_auditions_and_imports_wav_as_dac() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut music = Music::new(dir.path().join("backup"));
+    music.finish_replace(
+        Replace::New(System::Ngp, RenderProfile::NgpV1, Expansion::None),
+        Instant::now(),
+    );
+    assert_eq!(music.song().target, System::Ngp);
+    assert_eq!(music.song().channel_names().len(), 6);
+    assert!(matches!(
+        music.song().instruments.get(&Id(1)),
+        Some(Instrument::Psg(_))
+    ));
+    format::validate_song(music.song()).unwrap();
+    compiler::ngp::compile(music.song(), 0, compiler::Options::default()).unwrap();
+
+    // Auditions land on compatible Pocket channels (Tone 1 for PSG).
+    let _ = music.take_actions();
+    music.instrument = Some(Id(1));
+    music.note(Note::Pitch(57), true, Instant::now());
+    assert_eq!(
+        music.take_actions(),
+        vec![Action::Audition(Note::Pitch(57), 0, Id(1))]
+    );
+    let preview = music.audition(Note::Pitch(57), 0, Id(1)).unwrap();
+    compiler::ngp::compile(&preview, 0, compiler::Options::default()).unwrap();
+
+    // WAV import creates a DAC instrument compatible with DAC L and DAC R.
+    let wav = dir.path().join("sample.wav");
+    std::fs::write(&wav, b"RIFF\x28\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x40\x1f\0\0\x01\0\x08\0data\x04\0\0\0\0\x80\xff\x80").unwrap();
+    music.import_wav(&wav, None, Instant::now()).unwrap();
+    let id = music.instrument.unwrap();
+    assert!(
+        matches!(music.song().instruments[&id], Instrument::Dac(_)),
+        "NGP WAV import must create a DAC instrument"
+    );
+    assert!(music.audition(Note::Pitch(48), 4, id).is_some());
+    assert!(music.audition(Note::Pitch(48), 5, id).is_some());
+    format::validate_song(music.song()).unwrap();
+    compiler::ngp::compile(music.song(), 0, compiler::Options::default()).unwrap();
+}
+
+#[test]
 fn eight_bit_layouts_play_from_their_outer_channels() {
     let dir = tempfile::tempdir().unwrap();
     let mut music = Music::new(dir.path().join("backup"));

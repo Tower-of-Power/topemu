@@ -3,6 +3,7 @@
 mod expansion;
 pub mod neogeo;
 pub mod ngcd;
+pub mod ngp;
 pub mod sms;
 pub mod tia;
 mod voice;

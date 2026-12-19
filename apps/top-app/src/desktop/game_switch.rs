@@ -381,6 +381,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.debugger
                 .symbol_diagnostics
                 .clone_from(&neo.diagnostics);
+        } else if let Some((symbols, diagnostics)) = staged.ngp_symbols() {
+            self.debugger.set_ngp_symbols(symbols);
+            self.debugger.symbol_diagnostics = diagnostics.to_vec();
         } else if !has_disc && let Some(md) = staged.md() {
             self.debugger.set_symbols(md.symbols.symbols());
             self.debugger

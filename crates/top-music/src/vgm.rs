@@ -70,6 +70,8 @@ pub enum Error {
     Compression(io::Error),
     /// The target has no VGM chip.
     NoChip,
+    /// Neo Geo Pocket direct DACs and `$B8` source switch have no VGM export.
+    NgpUnsupported,
 }
 
 impl fmt::Display for Error {
@@ -90,6 +92,9 @@ impl fmt::Display for Error {
             Self::Compression(error) => write!(out, "VGZ compression: {error}"),
             Self::NoChip => out.write_str(
                 "the Atari 2600 TIA has no VGM chip. Render audio or export a cartridge instead",
+            ),
+            Self::NgpUnsupported => out.write_str(
+                "Neo Geo Pocket export has no VGM support (direct DACs and the $B8 source switch have no VGM commands). Render audio or export the shared-RAM image instead",
             ),
         }
     }
@@ -560,6 +565,9 @@ pub fn export(song: &Song, subsong: usize, format: Format) -> Result<Vec<u8>, Er
     if song.target == crate::System::A2600 {
         return Err(Error::NoChip);
     }
+    if song.target == crate::System::Ngp {
+        return Err(Error::NgpUnsupported);
+    }
     let profile = song.render_profile;
     let opts = compiler::Options::default();
     let (projection, adpcm_a_rom, adpcm_b_rom) = if song.target == crate::System::Md {
@@ -860,6 +868,7 @@ fn gd3(bytes: &mut Vec<u8>, song: &Song) -> Result<(), Error> {
         crate::System::Ngcd => ("SNK Neo Geo CD", "ネオジオCD"),
         crate::System::NeoGeo => ("SNK Neo Geo", "ネオジオ"),
         crate::System::A2600 => ("Atari 2600", ""),
+        crate::System::Ngp => ("SNK Neo Geo Pocket", ""),
     };
     let fields = [
         field("title")?,

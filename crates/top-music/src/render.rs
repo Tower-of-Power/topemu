@@ -18,6 +18,7 @@ use top_sound_rig::{
     a2600::{BOOT_LINES, TiaRig, TiaWrite},
     neogeo::{Board as NeoGeoBoard, NeoGeoRig, NeoGeoWrite},
     ngcd::{NgcdRig, NgcdWrite},
+    ngp::{NgpRig, NgpWrite},
     sms::{SmsRig, SmsWrite},
 };
 pub use top_sound_rig::{ExpansionChannel, MdChannel, RATE};
@@ -84,6 +85,7 @@ enum Events {
     Ngcd(EventLog<NgcdWrite>, Vec<u8>),
     NeoGeo(EventLog<NeoGeoWrite>, NeoGeoBoard, Vec<u8>, Option<Vec<u8>>),
     Tia(EventLog<TiaWrite>),
+    Ngp(EventLog<NgpWrite>),
 }
 
 /// Source of one stem on the selected board.
@@ -132,6 +134,10 @@ impl Renderer {
             let compiled = compiler::tia::compile(song, subsong, opts).map_err(Error::Compile)?;
             let (end, start) = (compiled.end_time(), compiled.loop_time());
             (Events::Tia(compiled.events), end, start)
+        } else if song.target == System::Ngp {
+            let compiled = compiler::ngp::compile(song, subsong, opts).map_err(Error::Compile)?;
+            let (end, start) = (compiled.end_time(), compiled.loop_time());
+            (Events::Ngp(compiled.events), end, start)
         } else {
             let compiled = compiler::sms::compile(song, subsong, opts).map_err(Error::Compile)?;
             let (end, start) = (compiled.end_time(), compiled.loop_time());
@@ -234,6 +240,12 @@ impl Renderer {
                     None => None,
                 });
                 BoardRig::A2600(Box::new(rig))
+            }
+            Events::Ngp(events) => {
+                if channel.is_some() {
+                    return Err(Error::Stem);
+                }
+                BoardRig::Ngp(Box::new(NgpRig::new(events)))
             }
         };
         let mut frames = Vec::new();

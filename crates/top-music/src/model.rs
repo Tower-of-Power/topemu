@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub const CHANNELS: usize = 10;
-pub const SCHEMA: u32 = 6;
+pub const SCHEMA: u32 = 7;
 pub const ENGINE: u32 = 1;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -27,6 +27,9 @@ pub enum System {
     /// Atari 2600: the two TIA audio channels.
     #[serde(rename = "a2600")]
     A2600,
+    /// Neo Geo Pocket and Pocket Color: T6W28 and two direct DACs.
+    #[serde(rename = "ngp")]
+    Ngp,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -94,6 +97,8 @@ pub const NEOGEO_NAMES: &[&str] = &[
 ];
 /// The two TIA audio channels, named for their registers.
 pub const A2600_NAMES: &[&str] = &["AUD0", "AUD1"];
+/// T6W28 voices, then the two direct DACs. Tone numbers are the chip's, from 1.
+pub const NGP_NAMES: &[&str] = &["Tone 1", "Tone 2", "Tone 3", "Noise", "DAC L", "DAC R"];
 const RHYTHM_NAMES: &[&str] = &[
     "PSG1",
     "PSG2",
@@ -123,6 +128,7 @@ impl System {
             Self::Ngcd => NGCD_NAMES,
             Self::NeoGeo => NEOGEO_NAMES,
             Self::A2600 => A2600_NAMES,
+            Self::Ngp => NGP_NAMES,
         }
     }
 
@@ -162,6 +168,8 @@ impl System {
                     channel >= 6
                 } else if matches!(self, Self::Ngcd | Self::NeoGeo) {
                     matches!(channel, 4..7)
+                } else if matches!(self, Self::Ngp) {
+                    channel < 4
                 } else {
                     !matches!(self, Self::A2600) && channel < 4
                 }
@@ -171,7 +179,10 @@ impl System {
                 matches!(self, Self::Ngcd | Self::NeoGeo) && matches!(channel, 7..13)
             }
             Instrument::AdpcmB(_) => matches!(self, Self::NeoGeo) && channel == 13,
-            Instrument::Dac(_) => matches!(self, Self::Md) && channel == 5,
+            Instrument::Dac(_) => {
+                (matches!(self, Self::Md) && channel == 5)
+                    || (matches!(self, Self::Ngp) && matches!(channel, 4..=5))
+            }
             Instrument::Pcm(_) | Instrument::Pwm(_) => false,
             Instrument::Ym2413(_) => {
                 self.has_opll()
@@ -209,6 +220,8 @@ pub enum RenderProfile {
     A2600Ntsc,
     #[serde(rename = "a2600-pal-v1")]
     A2600Pal,
+    #[serde(rename = "ngp-v1")]
+    NgpV1,
 }
 
 /// Scanlines in one driver field of the Atari 2600 export, by region.
@@ -231,6 +244,7 @@ impl RenderProfile {
             Self::NeoGeoAes => "neogeo-aes-v1",
             Self::A2600Ntsc => "a2600-ntsc-v1",
             Self::A2600Pal => "a2600-pal-v1",
+            Self::NgpV1 => "ngp-v1",
         }
     }
 
@@ -253,12 +267,22 @@ impl RenderProfile {
         }
     }
 
+    /// The single Neo Geo Pocket profile.
+    #[must_use]
+    pub const fn is_ngp(self) -> bool {
+        matches!(self, Self::NgpV1)
+    }
+
+    const fn is_sega_clock(self) -> bool {
+        !matches!(self, Self::NgcdV1 | Self::NgpV1) && !self.is_neogeo() && !self.is_a2600()
+    }
+
     /// Master clocks per field for MD and 8-bit Sega boards. Use
     /// [`Self::field_ticks`] for board-independent timing.
     #[must_use]
     pub const fn field_mclk(self) -> u64 {
         debug_assert!(
-            !matches!(self, Self::NgcdV1) && !self.is_neogeo() && !self.is_a2600(),
+            self.is_sega_clock(),
             "MD/SMS clock helper called for another board"
         );
         if self.is_pal() { 1_070_460 } else { 896_040 }
@@ -281,6 +305,7 @@ impl RenderProfile {
                 | (Self::NgcdV1, System::Ngcd)
                 | (Self::NeoGeoMvs | Self::NeoGeoAes, System::NeoGeo)
                 | (Self::A2600Ntsc | Self::A2600Pal, System::A2600)
+                | (Self::NgpV1, System::Ngp)
         )
     }
 
@@ -294,7 +319,8 @@ impl RenderProfile {
             | Self::NeoGeoMvs
             | Self::NeoGeoAes
             | Self::A2600Ntsc
-            | Self::A2600Pal => None,
+            | Self::A2600Pal
+            | Self::NgpV1 => None,
             Self::SmsNtsc => Some(Board::SmsNtsc),
             Self::SmsPal => Some(Board::SmsPal),
             Self::GgNtsc => Some(Board::GameGear),
@@ -311,6 +337,7 @@ impl RenderProfile {
             Self::NeoGeoAes => top_sound_rig::neogeo::Board::Aes.field_ticks(),
             Self::A2600Ntsc => A2600_NTSC_LINES * top_sound_rig::a2600::LINE_TICKS,
             Self::A2600Pal => A2600_PAL_LINES * top_sound_rig::a2600::LINE_TICKS,
+            Self::NgpV1 => top_sound_rig::ngp::FIELD_TICKS,
             _ => self.field_mclk() * 3,
         }
     }
@@ -324,6 +351,7 @@ impl RenderProfile {
             Self::A2600Ntsc | Self::A2600Pal => {
                 top_sound_rig::a2600::ticks_per_second(matches!(self, Self::A2600Pal))
             }
+            Self::NgpV1 => top_sound_rig::ngp::TICKS_PER_SECOND,
             _ => match self.sms_board() {
                 Some(board) => board.ticks_per_second(),
                 None => top_sound_rig::ticks_per_second(self.is_pal()),
@@ -336,7 +364,7 @@ impl RenderProfile {
     #[must_use]
     pub const fn chip_hz(self) -> u64 {
         debug_assert!(
-            !matches!(self, Self::NgcdV1) && !self.is_neogeo() && !self.is_a2600(),
+            self.is_sega_clock(),
             "MD/SMS clock helper called for another board"
         );
         (self.tick_hz() + 22) / 45
@@ -344,7 +372,7 @@ impl RenderProfile {
 
     pub(crate) const fn mclk_hz(self) -> u64 {
         debug_assert!(
-            !matches!(self, Self::NgcdV1) && !self.is_neogeo() && !self.is_a2600(),
+            self.is_sega_clock(),
             "MD/SMS clock helper called for another board"
         );
         self.tick_hz() / 3

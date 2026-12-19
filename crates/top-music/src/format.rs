@@ -316,9 +316,16 @@ fn migrate(version: i64, value: &mut toml::Value) -> Result<i64, Error> {
     }
     if version < 6 {
         require(
+            value.get("target").and_then(toml::Value::as_str) != Some("ngp"),
+            "target",
+            "Neo Geo Pocket requires schema 6",
+        )?;
+    }
+    if version < 7 {
+        require(
             value.get("target").and_then(toml::Value::as_str) != Some("neogeo"),
             "target",
-            "Neo Geo cartridge requires schema 6",
+            "Neo Geo cartridge requires schema 7",
         )?;
     }
     value["version"] = toml::Value::Integer(version + 1);
@@ -748,6 +755,18 @@ fn valid_effect(effect: Effect, sub: &Subsong, target: System, channel: usize) -
             0xB => usize::from(value) < sub.orders.len(),
             0xA | 0xD | 0xEC | 0xED | 0..=4 => true,
             0xF => value != 0,
+            _ => false,
+        };
+    }
+    if target == System::Ngp {
+        return match command {
+            9 => sub.grooves.contains_key(&Id(value)),
+            0xB => usize::from(value) < sub.orders.len(),
+            0xA | 0xD | 0xEC | 0xED => true,
+            0..=4 => channel < 4,
+            0xF => value != 0,
+            0x20 => channel == 3 && value >> 4 <= 3 && value & 15 <= 1,
+            0x21 => channel < 4 && value <= 3,
             _ => false,
         };
     }

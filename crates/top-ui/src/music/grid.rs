@@ -78,6 +78,7 @@ impl Music {
                 ("Neo Geo CD", System::Ngcd, RenderProfile::NgcdV1),
                 ("Neo Geo (MVS)", System::NeoGeo, RenderProfile::NeoGeoMvs),
                 ("Neo Geo (AES)", System::NeoGeo, RenderProfile::NeoGeoAes),
+                ("Neo Geo Pocket", System::Ngp, RenderProfile::NgpV1),
                 ("Atari 2600 NTSC", System::A2600, RenderProfile::A2600Ntsc),
                 ("Atari 2600 PAL", System::A2600, RenderProfile::A2600Pal),
             ] {
@@ -265,10 +266,13 @@ impl Music {
                     .chain([TreeRow::Instruments])
                     .chain(song.instruments.keys().copied().map(TreeRow::Instrument))
                     .chain(
-                        matches!(song.target, System::Md | System::Ngcd | System::NeoGeo)
-                            .then_some([TreeRow::Samples, TreeRow::ImportWav])
-                            .into_iter()
-                            .flatten(),
+                        matches!(
+                            song.target,
+                            System::Md | System::Ngcd | System::NeoGeo | System::Ngp
+                        )
+                        .then_some([TreeRow::Samples, TreeRow::ImportWav])
+                        .into_iter()
+                        .flatten(),
                     )
                     .chain(song.samples.keys().copied().map(TreeRow::Sample))
                     .collect();

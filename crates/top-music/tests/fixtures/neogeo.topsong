@@ -1,4 +1,4 @@
-version = 6
+version = 7
 engine = 1
 render_profile = "neogeo-mvs-v1"
 target = "neogeo"
