@@ -722,7 +722,7 @@ impl System<Ngcd> {
         let sys = &mut self.machine.sys;
         sys.audio.silence_chip(cut);
         sys.audio.chip.reset_sound();
-        sys.controls.sound.released = true;
+        sys.controls.sound.reset_released();
         sys.controls.records[1] = top_bus::Transaction::default();
         sys.sound = top_z80::Z80::new(
             super::SOUND_CPU,

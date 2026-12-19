@@ -960,12 +960,8 @@ impl NeoDebugger {
             self.events_epoch = self.events_epoch.wrapping_add(1);
             log.discontinuity(self.events_epoch);
         }
-        if let Some(log) = &mut self.vgm
-            && log.recording()
-        {
-            log.stop(0);
-            self.exec.obs.vgm_on = false;
-        }
+        self.exec.obs.vgm_on = false;
+        self.vgm = None;
     }
 
     /// Drop every rule and step, for an integrity claim.

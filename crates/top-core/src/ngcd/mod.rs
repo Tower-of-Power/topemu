@@ -580,6 +580,7 @@ impl NgcdMachine {
     }
 
     fn reset<X: Exec>(&mut self, exec: &mut Execution<'_, X>, at: u64) {
+        self.hold_68000 = false;
         self.audio.silence_chip(at);
         self.audio.set_cdda(at, [0; 2]);
         self.audio.muted_read = false;

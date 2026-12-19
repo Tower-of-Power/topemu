@@ -1061,6 +1061,15 @@ impl Sound {
             self.nmi_id += 1;
         }
     }
+
+    /// Clear the command/reply latches and NMI state while leaving the Z80
+    /// released, matching cartridge `Link::reset` semantics (T-NEO-DBG5).
+    pub(super) fn reset_released(&mut self) {
+        *self = Self {
+            released: true,
+            ..Self::default()
+        };
+    }
 }
 
 #[derive(Clone, Copy)]

@@ -517,6 +517,7 @@ impl NeoGeoMachine {
 
     /// A host reset or a watchdog expiry (ADR-0021 tie step 1, SYS 13 and 14).
     fn reset<X: Exec>(&mut self, exec: &mut Execution<'_, X>, at: u64) {
+        self.hold_68000 = false;
         let board = self.config.board;
         let grid = board.grid();
         self.audio.silence_chip(at);

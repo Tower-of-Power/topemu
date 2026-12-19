@@ -288,11 +288,7 @@ impl Ym2610Panel {
             {
                 action = Some(Action::Ym2610SendCommand(byte));
             }
-            for (label, byte) in [
-                ("$01 Init", 0x01u8),
-                ("$02 Jingle", 0x02),
-                ("$03 Silence", 0x03),
-            ] {
+            for (label, byte) in [("$01", 0x01u8), ("$02", 0x02), ("$03", 0x03)] {
                 if ui.button(label).clicked() {
                     self.command_hex = format!("{byte:02X}");
                     action = Some(Action::Ym2610SendCommand(byte));

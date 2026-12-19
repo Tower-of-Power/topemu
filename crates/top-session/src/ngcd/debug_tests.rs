@@ -2032,6 +2032,15 @@ fn ym2610_sound_command_player_runs_z80_without_68000_and_respects_session_gate(
     // Using the sound-command player taints cold boot against integrity claims.
     assert!(s.cold_boot_invalidated);
 
+    // Resetting the sound side clears the command/reply latches and NMI gate while
+    // leaving the Z80 released to restart cleanly from $0000.
+    s.probe().unwrap().ym2610_reset_sound().unwrap();
+    let reset_view = s.probe().unwrap().ym2610_view().unwrap();
+    assert_eq!(reset_view.player.command, 0);
+    assert_eq!(reset_view.player.reply, 0);
+    assert!(!reset_view.player.nmi_enabled);
+    assert!(reset_view.player.z80_released);
+
     // Under an active integrity claim the session gate refuses every sound-command control.
     let mut claimed = session();
     claimed.integrity_claim = Some(IntegrityClaim::Verify);

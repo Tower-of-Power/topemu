@@ -65,10 +65,6 @@ impl Ym2610VgmLog {
         }
     }
 
-    pub(crate) const fn recording(&self) -> bool {
-        self.recording
-    }
-
     pub(crate) fn stop(&mut self, cut: u64) {
         self.recording = false;
         self.end_tick = self.end_tick.max(cut);
