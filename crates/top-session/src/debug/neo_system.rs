@@ -30,6 +30,7 @@ use top_host_api::{
 ///
 /// New runtime protection devices (such as SMA and PVC) add one arm here and
 /// keep UI and `top-host-api` contracts unchanged.
+#[allow(clippy::too_many_lines)] // Projects all current protection devices additively.
 #[must_use]
 pub fn cartridge_protection_view(protection: NeoGeoProtectionView) -> NeoProtectionDebug {
     match protection {
@@ -94,6 +95,64 @@ pub fn cartridge_protection_view(protection: NeoGeoProtectionView) -> NeoProtect
                 ),
                 bool_field("HACK-0028 enabled", workram_hack_enabled),
                 bool_field("HACK-0028 fired", workram_hack_fired),
+            ],
+        },
+        NeoGeoProtectionView::Pvc {
+            bank_base,
+            unpack_input,
+            unpack_gb,
+            unpack_dr,
+            pack_gb,
+            pack_dr,
+            pack_output,
+            bank_regs,
+        } => NeoProtectionDebug {
+            chip: String::from("NEO-PVC"),
+            summary: Some(format!("bank_base ${bank_base:06X}")),
+            fields: vec![
+                field(
+                    "Bank base",
+                    format!("${bank_base:06X}"),
+                    NeoProtectionFieldKind::Hex,
+                ),
+                field(
+                    "Unpack in ($2FFFE0)",
+                    format!("${unpack_input:04X}"),
+                    NeoProtectionFieldKind::Hex,
+                ),
+                field(
+                    "Unpack G/B ($2FFFE2)",
+                    format!("${unpack_gb:04X}"),
+                    NeoProtectionFieldKind::Hex,
+                ),
+                field(
+                    "Unpack dark/R ($2FFFE4)",
+                    format!("${unpack_dr:04X}"),
+                    NeoProtectionFieldKind::Hex,
+                ),
+                field(
+                    "Pack G/B ($2FFFE8)",
+                    format!("${pack_gb:04X}"),
+                    NeoProtectionFieldKind::Hex,
+                ),
+                field(
+                    "Pack dark/R ($2FFFEA)",
+                    format!("${pack_dr:04X}"),
+                    NeoProtectionFieldKind::Hex,
+                ),
+                field(
+                    "Pack out ($2FFFEC)",
+                    format!("${pack_output:04X}"),
+                    NeoProtectionFieldKind::Hex,
+                ),
+                field(
+                    "Bank regs ($2FFFF0..3)",
+                    format!(
+                        "${:02X} ${:02X} ${:02X} ${:02X}",
+                        bank_regs[0], bank_regs[1], bank_regs[2], bank_regs[3]
+                    ),
+                    NeoProtectionFieldKind::Hex,
+                ),
             ],
         },
     }
@@ -363,5 +422,22 @@ mod tests {
         assert_eq!(mslugx.fields.len(), 4);
         assert_eq!(mslugx.fields[0].value, "$0FFF");
         assert_eq!(mslugx.fields[1].value, "42");
+
+        let pvc = cartridge_protection_view(NeoGeoProtectionView::Pvc {
+            bank_base: 0x12_3454,
+            unpack_input: 0xfabc,
+            unpack_gb: 0x1719,
+            unpack_dr: 0x0115,
+            pack_gb: 0x1719,
+            pack_dr: 0x0115,
+            pack_output: 0xfabc,
+            bank_regs: [0x54, 0xa0, 0x02, 0x34],
+        });
+        assert_eq!(pvc.chip, "NEO-PVC");
+        assert_eq!(pvc.summary.as_deref(), Some("bank_base $123454"));
+        assert_eq!(pvc.fields.len(), 8);
+        assert_eq!(pvc.fields[0].value, "$123454");
+        assert_eq!(pvc.fields[6].value, "$FABC");
+        assert_eq!(pvc.fields[7].value, "$54 $A0 $02 $34");
     }
 }
