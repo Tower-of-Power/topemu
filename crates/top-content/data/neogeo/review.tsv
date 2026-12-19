@@ -11,5 +11,7 @@
 #   transform <set> <token>        static transform the recipe needs (S-NG-PROT)
 #   device <set> <token>           running device the recipe needs (S-NG-PROT)
 #   alias_of <set> <other set>     same cartridge identity as <other set> (quirk 7)
+#   qual <set> <identified-by-catalogue|supported> <-|sha256>   qualification status (I-NG-QUAL)
 # A set with no `support` line stays listed-only: known, not supported (quirk 9).
+# A set with no `qual` line stays identified-by-catalogue with `-` evidence hash.
 # Support rises only through I-NG-QUAL, one line at a time.
