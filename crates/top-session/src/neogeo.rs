@@ -255,6 +255,8 @@ pub struct NeoGeoMovie {
     pub rtc_seed: Option<RtcSeed>,
     pub cabinet_seal: Option<CabinetSeal>,
     pub card_seal: CardSeal,
+    /// Provenance metadata recorded for integrity reporting; the sealed
+    /// `rtc_seed` and `cabinet_seal` enforce replay equivalence.
     pub rtc_origin: NeoGeoRtcOrigin,
     pub entries: Vec<NeoGeoMovieEntry>,
 }
@@ -483,7 +485,7 @@ impl NeoGeoSession {
             debug: NeoDebugger::default(),
             prediction: None,
             run_ahead: None,
-            picture: Picture::new(board),
+            picture: Picture::new(),
             pcm: Pcm {
                 first: 0,
                 frames: Vec::with_capacity(crate::system::PCM),
@@ -978,7 +980,7 @@ impl NeoGeoSession {
         let prediction = self.prediction.get_or_insert_with(|| {
             Box::new(Prediction {
                 slot: self.system.slot(),
-                picture: Picture::new(board),
+                picture: Picture::new(),
             })
         });
         if self.system.save(&mut prediction.slot).is_err() {
@@ -1267,22 +1269,19 @@ struct Prediction {
 }
 
 struct Picture {
-    board: Board,
     pixels: Vec<[u8; 4]>,
     info: Option<FieldInfo>,
 }
 
 impl Picture {
-    fn new(board: Board) -> Self {
+    fn new() -> Self {
         Self {
-            board,
             pixels: vec![[0; 4]; (WIDTH * HEIGHT) as usize],
             info: None,
         }
     }
 
     fn render(&mut self, digital: top_core::neogeo::Surface<'_>, info: FieldInfo) {
-        let _ = self.board;
         for (dst, pixel) in self
             .pixels
             .iter_mut()
