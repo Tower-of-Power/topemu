@@ -646,6 +646,7 @@ fn neogeo_chunk_layouts() {
     // layout::<top_core::neogeo::SmaDevice>()
     // layout::<top_core::neogeo::ProtectionState>()
     // layout::<top_core::neogeo::VlinerIo>()
+    // layout::<top_core::neogeo::Peripherals>()
     // I-NG-OPNB2: the cartridge chip is OPNB v2 (it adds the ADPCM-B voice) and
     // the Neo Geo CD chunk is still v1 with its old layout digest.
     assert_eq!(
@@ -667,8 +668,8 @@ fn neogeo_chunk_layouts() {
 }
 
 // TODO(M-NG cleanup pass): fill in the layout digests for ProCt0, Kof98Overlay,
-// MslugxSerial, PvcDevice, SmaDevice, ProtectionState and VlinerIo, append
-// NGCT v4 (`4e474354 4 <digest>`) and NGCR v5 (`4e474352 5 <digest>`) to
+// MslugxSerial, PvcDevice, SmaDevice, ProtectionState, VlinerIo and Peripherals,
+// append NGCT v5 (`4e474354 5 <digest>`) and NGCR v5 (`4e474352 5 <digest>`) to
 // `schema.lock`, fill GATE #1161 goldens, and remove this `#[ignore]`.
 #[test]
 #[ignore = "M-NG cleanup pass: refill goldens"]
@@ -680,7 +681,7 @@ fn neogeo_cartridge_chunk_and_run_identity() {
     for board in [Board::Mvs, Board::Aes] {
         let runs = KINDS.map(|kind| {
             let mut system = neogeo_fixture(board);
-            assert_eq!(system.behaviour_epoch(), 7);
+            assert_eq!(system.behaviour_epoch(), 8);
             let mut trace = Inspect::trace(Trace::default(), kind);
             let at = Time {
                 domain: board.domain(),
@@ -718,7 +719,7 @@ fn neogeo_cartridge_chunk_and_run_identity() {
         neogeo_fixture(Board::Aes).neogeo_state_identity(),
     );
     assert_ne!(mvs.0, aes.0);
-    assert_eq!((mvs.1, aes.1), (7, 7));
+    assert_eq!((mvs.1, aes.1), (8, 8));
     let boot_files = [Board::Mvs, Board::Aes].map(neogeo_boot_file);
     eprintln!(
         "GATE #1161 schema MVS={:#x} AES={:#x} boot-file={boot_files:?}",

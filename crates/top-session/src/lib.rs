@@ -68,12 +68,14 @@ mod ngp_saves;
 pub use mars::S32xView;
 pub use neogeo::{
     NEOGEO_ACHIEVEMENT_CONSOLE_ID, NEOGEO_ACHIEVEMENT_GUEST_BASE, NEOGEO_ACHIEVEMENT_LEN,
-    NEOGEO_BIOS_KEY, NEOGEO_BOARD_KEY, NEOGEO_CROP_304_KEY, NEOGEO_DIP_CHUTES_KEY,
-    NEOGEO_DIP_COMM_ID_KEY, NEOGEO_DIP_CONTROLLER_KEY, NEOGEO_DIP_FREE_PLAY_KEY,
-    NEOGEO_DIP_FREEZE_KEY, NEOGEO_DIP_LINK_KEY, NEOGEO_DIP_SETTING_KEY, NEOGEO_REGION_KEY,
-    NEOGEO_RTC_KEY, NEOGEO_RUN_AHEAD_KEY, NeoGeoFirmwareClass, NeoGeoMovie, NeoGeoMovieEntry,
-    NeoGeoReplayIdentity, NeoGeoRtcOrigin, NeoGeoSession, ResolvedNeoGeoSettings,
-    neogeo_achievement_guest, neogeo_achievement_offset, neogeo_option_schema,
+    NEOGEO_BIOS_KEY, NEOGEO_BOARD_KEY, NEOGEO_CONTROLLER_KEY, NEOGEO_CROP_304_KEY,
+    NEOGEO_DIP_CHUTES_KEY, NEOGEO_DIP_COMM_ID_KEY, NEOGEO_DIP_CONTROLLER_KEY,
+    NEOGEO_DIP_FREE_PLAY_KEY, NEOGEO_DIP_FREEZE_KEY, NEOGEO_DIP_LINK_KEY, NEOGEO_DIP_SETTING_KEY,
+    NEOGEO_IRRMAZE_TRACKBALL, NEOGEO_JOYPAD, NEOGEO_KIZUNA_4P, NEOGEO_MAHJONG,
+    NEOGEO_POPBOUNCE_DIAL, NEOGEO_REGION_KEY, NEOGEO_RTC_KEY, NEOGEO_RUN_AHEAD_KEY,
+    NeoGeoFirmwareClass, NeoGeoMovie, NeoGeoMovieEntry, NeoGeoReplayIdentity, NeoGeoRtcOrigin,
+    NeoGeoSession, ResolvedNeoGeoSettings, neogeo_achievement_guest, neogeo_achievement_offset,
+    neogeo_option_schema,
 };
 pub use neogeo_saves::{
     NeoGeoSaves, NeoGeoStart, OpenError as NeoGeoOpenError, OpenRequest as NeoGeoOpenRequest,
@@ -100,7 +102,8 @@ pub use ngp_saves::{
 pub use top_core::neogeo::{
     Availability as NeoGeoAvailability, Board as NeoGeoBoard, BoardVariant as NeoGeoBoardVariant,
     BootError as NeoGeoBootError, CabinetBoot as NeoGeoCabinetBoot, CardBoot as NeoGeoCardBoot,
-    CardSlot as NeoGeoCardSlot, Firmware as NeoGeoFirmware, Fit as NeoGeoFit, Input as NeoGeoInput,
+    CardSlot as NeoGeoCardSlot, ControllerKind as NeoGeoControllerKind, Firmware as NeoGeoFirmware,
+    Fit as NeoGeoFit, Input as NeoGeoInput, Peripherals as NeoGeoPeripherals,
     board::MEMCARD_BYTES as NEOGEO_MEMCARD_BYTES,
     mvs::{
         DIP_CABINET as NEOGEO_DIP_CABINET, DIP_FREE_PLAY as NEOGEO_DIP_FREE_PLAY,

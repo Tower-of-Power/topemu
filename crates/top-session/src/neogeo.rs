@@ -31,9 +31,9 @@ use sha2::{Digest, Sha256};
 use top_core::{
     DiagnosticMachine as _, Play, ProfiledPlay, Slot, SubmitError, System, av,
     neogeo::{
-        Board, CabinetBoot, CabinetSeal, CardBoot, CardSeal, Cartridge, Firmware, Input, NeoGeo,
-        NeoGeoMachine, NeoGeoMemoryWrite, NeoGeoTimebase, NeoGeoWriteSpace, StemMask, VIDEO_HEIGHT,
-        VIDEO_WIDTH, board::MEMCARD_BYTES,
+        Board, CabinetBoot, CabinetSeal, CardBoot, CardSeal, Cartridge, ControllerKind, Firmware,
+        Input, NeoGeo, NeoGeoMachine, NeoGeoMemoryWrite, NeoGeoTimebase, NeoGeoWriteSpace,
+        StemMask, VIDEO_HEIGHT, VIDEO_WIDTH, board::MEMCARD_BYTES,
     },
     profile::{Callbacks, Hooks, SampleState, Stage},
 };
@@ -76,6 +76,21 @@ const HEIGHT: u32 = DIMENSIONS.1;
 const ASPECT: Ratio = ratio(4, 3);
 const PCM_RATE: Ratio = ratio(48_000, 1);
 const JOYPAD: u32 = 1;
+
+/// Standard Neo Geo two-player joystick device ID (`PortSet`).
+pub const NEOGEO_JOYPAD: u32 = JOYPAD;
+/// Arcade mahjong panel device ID on port 0 (S-NG-MVS quirk 16, U-2463).
+pub const NEOGEO_MAHJONG: u32 = 259;
+/// Irritating Maze trackball device ID on port 0 (mouse binding, quirk 17, U-2462).
+pub const NEOGEO_IRRMAZE_TRACKBALL: u32 = 2;
+/// `kizuna4p` `NEO-FTC1B` four-player splitter device ID (quirk 18, U-2461).
+pub const NEOGEO_KIZUNA_4P: u32 = 257;
+/// Pop 'n Bounce dial device ID (quirk 19, U-2464).
+pub const NEOGEO_POPBOUNCE_DIAL: u32 = 5;
+
+/// Special controller wiring (`"standard"`, `"mahjong"`, `"irrmaze"`,
+/// `"kizuna4p"`, `"popbounce-dial"`). Takes effect on load.
+pub const NEOGEO_CONTROLLER_KEY: &str = "neogeo_controller";
 
 /// Stable host option key for Neo Geo cartridge run-ahead depth.
 pub const NEOGEO_RUN_AHEAD_KEY: &str = "neogeo_run_ahead";
@@ -393,6 +408,22 @@ pub fn neogeo_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
             EnhancementClass::Configuration,
         ),
         opt(
+            NEOGEO_CONTROLLER_KEY,
+            "Controller wiring",
+            "MVS special controller peripheral: standard joysticks, mahjong panel (port 1), Irritating Maze trackball, kizuna4p NEO-FTC1B splitter, or Pop 'n Bounce dial.",
+            "general",
+            vec![
+                val("standard", "Standard joysticks"),
+                val("mahjong", "Mahjong panel (port 1)"),
+                val("irrmaze", "Irritating Maze trackball"),
+                val("kizuna4p", "Kizuna 4P adapter (NEO-FTC1B)"),
+                val("popbounce-dial", "Pop 'n Bounce dial"),
+            ],
+            "standard",
+            true,
+            EnhancementClass::Configuration,
+        ),
+        opt(
             NEOGEO_RUN_AHEAD_KEY,
             "Run-ahead",
             "Predict future fields in a private slot to reduce input latency.",
@@ -544,7 +575,12 @@ pub struct NeoGeoSession {
     claim_ended_reason: Option<&'static str>,
     info: CoreInfo,
     caps: SessionCaps,
-    ports: [PortDevice; 1],
+    ports: [[PortDevice; 1]; 2],
+    start_select: u8,
+    extra_starts: u8,
+    pad_pressed: [u8; 4],
+    mahjong_rows: [u8; 3],
+    dial_prev: [Option<u8>; 2],
 }
 
 impl top_core::DiagnosticMachine for NeoGeoSession {
@@ -640,8 +676,35 @@ impl NeoGeoSession {
         start: NeoGeoStart,
         settings: ResolvedNeoGeoSettings,
     ) -> Result<Self, top_core::neogeo::BootError> {
-        let system = System::neogeo_boot_variant(
+        Self::boot_variant_with_controller_and_saves(
             variant,
+            ControllerKind::Standard,
+            firmware,
+            cartridge,
+            start,
+            settings,
+        )
+    }
+
+    /// Boot an explicit [`top_core::neogeo::BoardVariant`] row with an MVS
+    /// special controller wiring backed by a [`NeoGeoStart`] returned by
+    /// [`crate::neogeo_open_saves`] (I-NG-PAD2 #931).
+    ///
+    /// # Errors
+    /// Same as [`Self::boot_variant_with_saves`], plus
+    /// [`top_core::neogeo::BootError::Controller`] if the peripheral does not
+    /// fit the selected board or variant.
+    pub fn boot_variant_with_controller_and_saves(
+        variant: top_core::neogeo::BoardVariant,
+        controller: ControllerKind,
+        firmware: Firmware,
+        cartridge: Option<Cartridge>,
+        start: NeoGeoStart,
+        settings: ResolvedNeoGeoSettings,
+    ) -> Result<Self, top_core::neogeo::BootError> {
+        let system = System::neogeo_boot_variant_with_controller(
+            variant,
+            controller,
             firmware,
             cartridge,
             &start.cabinet,
@@ -800,10 +863,12 @@ impl NeoGeoSession {
                 preserves_state_on_load_failure: true,
                 ..SessionCaps::default()
             },
-            ports: [PortDevice {
-                id: JOYPAD,
-                label: "Neo Geo Pad".into(),
-            }],
+            ports: controller_ports(system.neogeo_controller()),
+            start_select: 0,
+            extra_starts: 0,
+            pad_pressed: [0; 4],
+            mahjong_rows: [0; 3],
+            dial_prev: [None; 2],
             system,
         }
     }
@@ -811,6 +876,11 @@ impl NeoGeoSession {
     #[must_use]
     pub const fn board(&self) -> Board {
         self.system.neogeo_board()
+    }
+
+    #[must_use]
+    pub const fn controller(&self) -> ControllerKind {
+        self.system.neogeo_controller()
     }
 
     #[must_use]
@@ -1398,6 +1468,13 @@ impl NeoGeoSession {
         self.digests = None;
         self.pcm.first = u64::MAX;
         self.picture.info = None;
+        // Clear session-side diff/delta caches after restore; live guest state
+        // in the core reconverges on the next host event.
+        self.start_select = 0;
+        self.extra_starts = 0;
+        self.pad_pressed = [0; 4];
+        self.mahjong_rows = [0; 3];
+        self.dial_prev = [None; 2];
         if self.slot_ready() {
             self.picture.render(
                 self.system.neogeo_video(),
@@ -1481,11 +1558,109 @@ impl CoreSession for NeoGeoSession {
     fn push_event(&mut self, ev: HostEvent) -> Result<(), EventError> {
         let at = ev.at.unwrap_or_else(|| self.cut());
         match ev.kind {
-            HostEventKind::Pad { port, buttons } => {
-                let port = u8::try_from(port).map_err(|_| EventError::Unsupported)?;
-                let (pressed, start_select) = pad_bits(buttons);
-                self.submit_input(at, Input::Pad { port, pressed })?;
-                self.submit_input(at, Input::StartSelect(start_select))
+            HostEventKind::Pad { port, buttons } => self.push_player_pad(at, port, buttons),
+            HostEventKind::TapPad {
+                socket, buttons, ..
+            } => {
+                if self.controller() != ControllerKind::Kizuna4p || socket >= 4 {
+                    return Err(EventError::Unsupported);
+                }
+                self.push_player_pad(at, u32::from(socket), buttons)
+            }
+            HostEventKind::NeoGeoMahjong { rows } => {
+                if self.controller() != ControllerKind::Mahjong {
+                    return Err(EventError::Unsupported);
+                }
+                for (row, raw) in rows.into_iter().enumerate() {
+                    let mask = if row == 2 { 0x1f } else { 0x7f };
+                    let next = raw & mask;
+                    if next != self.mahjong_rows[row] {
+                        self.mahjong_rows[row] = next;
+                        self.submit_input(
+                            at,
+                            Input::MahjongRow {
+                                row: u8::try_from(row).expect("row < 3"),
+                                pressed: next,
+                            },
+                        )?;
+                    }
+                }
+                Ok(())
+            }
+            HostEventKind::Trackball { port, input } => match self.controller() {
+                ControllerKind::IrrMaze if port == 0 => {
+                    let dx = wrap_delta_i8(i32::from(input.delta[0]));
+                    let dy = wrap_delta_i8(i32::from(input.delta[1]));
+                    if dx != 0 {
+                        self.submit_input(at, Input::TrackballDelta { axis: 0, delta: dx })?;
+                    }
+                    if dy != 0 {
+                        self.submit_input(at, Input::TrackballDelta { axis: 1, delta: dy })?;
+                    }
+                    self.submit_input(at, Input::TrackballButtons(input.buttons & 0x0f))
+                }
+                ControllerKind::PopBounceDial if port < 2 => {
+                    let p = u8::try_from(port).expect("port < 2");
+                    let delta = wrap_delta_i8(i32::from(input.delta[0]));
+                    if delta != 0 {
+                        self.submit_input(at, Input::DialDelta { port: p, delta })?;
+                    }
+                    let pressed = (self.pad_pressed[usize::from(p)] & !0x10)
+                        | if input.buttons & 1 != 0 { 0x10 } else { 0 };
+                    if pressed != self.pad_pressed[usize::from(p)] {
+                        self.pad_pressed[usize::from(p)] = pressed;
+                        self.submit_input(at, Input::Pad { port: p, pressed })?;
+                    }
+                    Ok(())
+                }
+                _ => Err(EventError::Unsupported),
+            },
+            HostEventKind::Mouse {
+                port,
+                dx,
+                dy,
+                buttons,
+            } if self.controller() == ControllerKind::IrrMaze && port == 0 => {
+                // `HostEventKind::Mouse` uses +Y up; convert back to screen-down delta.
+                let dx = wrap_delta_i8(dx);
+                let dy = wrap_delta_i8(dy.wrapping_neg());
+                if dx != 0 {
+                    self.submit_input(at, Input::TrackballDelta { axis: 0, delta: dx })?;
+                }
+                if dy != 0 {
+                    self.submit_input(at, Input::TrackballDelta { axis: 1, delta: dy })?;
+                }
+                self.submit_input(at, Input::TrackballButtons(buttons & 0x0f))
+            }
+            HostEventKind::Paddle {
+                port,
+                position,
+                fire,
+            } if self.controller() == ControllerKind::PopBounceDial && port < 2 => {
+                let idx = usize::from(u8::try_from(port).expect("port < 2"));
+                let prev = self.dial_prev[idx].replace(position).unwrap_or(position);
+                let delta = i8::from_le_bytes([position.wrapping_sub(prev)]);
+                if delta != 0 {
+                    self.submit_input(
+                        at,
+                        Input::DialDelta {
+                            port: u8::try_from(idx).expect("idx < 2"),
+                            delta,
+                        },
+                    )?;
+                }
+                let pressed = (self.pad_pressed[idx] & !0x10) | if fire { 0x10 } else { 0 };
+                if pressed != self.pad_pressed[idx] {
+                    self.pad_pressed[idx] = pressed;
+                    self.submit_input(
+                        at,
+                        Input::Pad {
+                            port: u8::try_from(idx).expect("idx < 2"),
+                            pressed,
+                        },
+                    )?;
+                }
+                Ok(())
             }
             HostEventKind::Option { key, value } if key == NEOGEO_RUN_AHEAD_KEY => {
                 let depth = match value.as_str() {
@@ -1580,6 +1755,7 @@ impl CoreSession for NeoGeoSession {
                 "neogeo_rtc_origin".into(),
                 self.settings.rtc_origin.as_str().into(),
             ),
+            (NEOGEO_CONTROLLER_KEY.into(), self.controller().key().into()),
         ];
         if let Some(seed) = self.identity.rtc_seed {
             options.push(("neogeo_rtc_policy".into(), format!("{:?}", seed.policy)));
@@ -1624,11 +1800,19 @@ impl OptionSet for NeoGeoSession {
 
 impl PortSet for NeoGeoSession {
     fn devices(&self, port: u32) -> &[PortDevice] {
-        if port < 2 { &self.ports } else { &[] }
+        match port {
+            0 => &self.ports[0],
+            1 => &self.ports[1],
+            _ => &[],
+        }
     }
 
     fn device(&self, port: u32) -> Option<u32> {
-        (port < 2).then_some(JOYPAD)
+        match port {
+            0 => Some(self.ports[0][0].id),
+            1 => Some(self.ports[1][0].id),
+            _ => None,
+        }
     }
 
     fn set_device(&mut self, port: u32, device: u32) -> Result<(), ControlError> {
@@ -1870,6 +2054,79 @@ fn apply_cheats(system: &mut System<NeoGeo>, patches: &top_cheats::Patches) -> b
         }
     }
     changed
+}
+
+impl NeoGeoSession {
+    fn push_player_pad(&mut self, at: Time, port: u32, buttons: u16) -> Result<(), EventError> {
+        let port = u8::try_from(port).map_err(|_| EventError::Unsupported)?;
+        let (pressed, ss) = pad_bits(buttons);
+        match port {
+            0 | 1 => {
+                self.pad_pressed[usize::from(port)] = pressed;
+                let shift = port * 2;
+                let mask = 0x03u8 << shift;
+                self.start_select = (self.start_select & !mask) | ((ss & 0x03) << shift);
+                self.submit_input(at, Input::Pad { port, pressed })?;
+                self.submit_input(at, Input::StartSelect(self.start_select))
+            }
+            2 | 3 if self.controller() == ControllerKind::Kizuna4p => {
+                self.pad_pressed[usize::from(port)] = pressed;
+                let bit = 1u8 << (port - 2);
+                self.extra_starts = (self.extra_starts & !bit) | if ss & 1 != 0 { bit } else { 0 };
+                self.submit_input(at, Input::Pad { port, pressed })?;
+                self.submit_input(at, Input::ExtraStarts(self.extra_starts))
+            }
+            _ => Err(EventError::Unsupported),
+        }
+    }
+}
+
+fn controller_ports(kind: ControllerKind) -> [[PortDevice; 1]; 2] {
+    let joy = PortDevice {
+        id: NEOGEO_JOYPAD,
+        label: "Neo Geo Pad".into(),
+    };
+    match kind {
+        ControllerKind::Standard => [[joy.clone()], [joy]],
+        ControllerKind::Mahjong => [
+            [PortDevice {
+                id: NEOGEO_MAHJONG,
+                label: "Mahjong panel".into(),
+            }],
+            [joy],
+        ],
+        ControllerKind::IrrMaze => [
+            [PortDevice {
+                id: NEOGEO_IRRMAZE_TRACKBALL,
+                label: "Irritating Maze trackball".into(),
+            }],
+            [joy],
+        ],
+        ControllerKind::Kizuna4p => [
+            [PortDevice {
+                id: NEOGEO_KIZUNA_4P,
+                label: "Kizuna 4P adapter".into(),
+            }],
+            [PortDevice {
+                id: NEOGEO_KIZUNA_4P,
+                label: "Kizuna 4P adapter".into(),
+            }],
+        ],
+        ControllerKind::PopBounceDial => [
+            [PortDevice {
+                id: NEOGEO_POPBOUNCE_DIAL,
+                label: "Pop 'n Bounce dial".into(),
+            }],
+            [PortDevice {
+                id: NEOGEO_POPBOUNCE_DIAL,
+                label: "Pop 'n Bounce dial".into(),
+            }],
+        ],
+    }
+}
+
+const fn wrap_delta_i8(delta: i32) -> i8 {
+    i8::from_le_bytes([delta.to_le_bytes()[0]])
 }
 
 fn pad_bits(buttons: u16) -> (u8, u8) {

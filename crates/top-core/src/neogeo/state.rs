@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 //! State chunks of the cartridge family (ADR-0021 "State identity and compatibility").
 //!
-//! Tags, behaviour epoch 7, tie revision 1, Positional schema revision 1 (`NGCT`
-//! File chunk version 4, `NGCR` version 5, `OPNB` version 2, the others version 1):
+//! Tags, behaviour epoch 8, tie revision 1, Positional schema revision 1 (`NGCT`
+//! File chunk version 5, `NGCR` version 5, `OPNB` version 2, the others version 1):
 //!
 //! | File instance | Tag | Contents |
 //! |---|---|---|
-//! | `NCBD` | `NGCT` v4 | register file, bus receipts, IPL line, host queue, board mix |
+//! | `NCBD` | `NGCT` v5 | register file, bus receipts, IPL line, host queue, board mix, controller-select/peripherals |
 //! | `NCS0` | `NGCR` v5 | cartridge slot 0: P bank latch, Z80 bank numbers, cartridge link window, protection devices and V-Liner I/O (plus volatile `NCS0` key 1 RAM when `NEO-PVC` is fitted, and durable `NCS0` key 2 RAM when `BrezzaSoft` 8 KiB cart RAM is fitted) |
 //! | `NC68`, `NCZ8` | `M68K`, `Z80 ` | the CPUs, existing codecs |
 //! | `LSPC` | `LSPC` | the video chip, existing codec |
@@ -48,6 +48,7 @@ use top_neogeo::{
     cart_link::CartLink,
     cart_ram::VlinerIo,
     mvs::{self, Cabinet, Fit},
+    peripherals::Peripherals,
     profile::Board,
     protection::ProtectionState,
     regs::Registers,
@@ -89,7 +90,9 @@ pod_struct!(BoardScalars {
     4 => host: [Option<HostChange>; HOST_CAPACITY], 5 => mixer: NeoGeoMixer,
 });
 
-/// `NGCT` v4: the board of the File form (v1 was CORE1, v2 was MVS1, v3 was CARD1).
+/// `NGCT` v5: the board of the File form (v1 was CORE1, v2 was MVS1, v3 was
+/// CARD1, v4 was CARTRAM, v5 adds `Peripherals` and special-controller host
+/// sources for I-NG-PAD2 #931).
 #[derive(Clone, Copy)]
 struct BoardFile {
     regs: Registers,
@@ -97,11 +100,13 @@ struct BoardFile {
     ipl: top_bus::Receiving<0>,
     host: [Option<HostChange>; HOST_CAPACITY],
     mixer: NeoGeoMixer,
+    peripherals: Peripherals,
 }
 
 pod_struct!(BoardFile {
     1 => regs: Registers, 2 => records: [Transaction; 2], 3 => ipl: top_bus::Receiving<0>,
     4 => host: [Option<HostChange>; HOST_CAPACITY], 5 => mixer: NeoGeoMixer,
+    6 => peripherals: Peripherals,
 });
 
 /// `NGCR` v5: the mutable scalar state of one cartridge slot (v1 held P bank
@@ -166,13 +171,13 @@ const CARD_FILE: Schema<CardFile> = Schema {
 };
 const RTC_PATH: [u8; 4] = *b"NCRT";
 
-/// Version 4 (behaviour epoch 7): the host queue's input source gained
-/// `VlinerPanel`, which changes the layout of `NGCT`. Earlier versions belong
-/// to earlier epochs and are not read (no migration: the epoch bump already
-/// refuses earlier Files).
+/// Version 5 (behaviour epoch 8): adds the `$380001` controller-select mux and
+/// special peripherals (`Peripherals`) plus special-controller `InputSource`
+/// variants (I-NG-PAD2 #931). Earlier versions belong to earlier epochs and are
+/// not read (no migration: the epoch bump already refuses earlier Files).
 const BOARD_FILE: Schema<BoardFile> = Schema {
     tag: *b"NGCT",
-    version: 4,
+    version: 5,
     previous: None,
 };
 /// Version 5 (behaviour epoch 7): adds V-Liner input port levels (`VlinerIo`,
@@ -211,6 +216,7 @@ impl FileMachine for NeoGeoMachine {
             ipl: c.ipl,
             host: s.board.host,
             mixer: s.board.mixer,
+            peripherals: c.peripherals,
         };
         v.instance(BOARD_PATH, &BOARD_FILE, &mut board)?;
         let mut slot = SlotFile {
@@ -239,6 +245,7 @@ impl FileMachine for NeoGeoMachine {
             cart_link: slot.cart_link,
             protection: slot.protection,
             vliner_io: slot.vliner_io,
+            peripherals: board.peripherals,
         };
         s.board.host = board.host;
         s.board.mixer = board.mixer;
@@ -351,6 +358,7 @@ impl Stateful for NeoGeoMachine {
             || (!config.has_card_slot() && c.card.inserted())
             || !c.cart_link.valid(config.link_profile())
             || !c.vliner_io.valid(config.cart_ram_profile())
+            || !c.peripherals.valid(config.controller)
             || c.ipl.level != c.regs.irq.level()
             || c.ipl.changed_at.domain != board.domain()
             || !c.ipl.direct_valid(&super::ipl_receiver(board), 7)
@@ -733,7 +741,7 @@ mod layout_tests {
 
     /// The schema.lock rows of the cartridge chunks (append only).
     ///
-    /// TODO(M-NG cleanup pass): append the `NGCT` v4 (`4e474354 4 <layout>`)
+    /// TODO(M-NG cleanup pass): append the `NGCT` v5 (`4e474354 5 <layout>`)
     /// and `NGCR` v5 (`4e474352 5 <layout>`) rows to `schema.lock` once compiled
     /// and remove `#[ignore]`.
     #[test]
@@ -741,7 +749,7 @@ mod layout_tests {
     fn neogeo_chunk_layouts_are_locked() {
         let lock = include_str!("../../../../schema.lock");
         for (tag, version, layout) in [
-            (*b"NGCT", 4u16, file::layout::<BoardFile>()),
+            (*b"NGCT", 5u16, file::layout::<BoardFile>()),
             (*b"NGCR", 5, file::layout::<SlotFile>()),
             (*b"NGMV", 1, file::layout::<CabinetFile>()),
             (*b"NGRT", 1, file::layout::<RtcFile>()),
