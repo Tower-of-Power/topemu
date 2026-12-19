@@ -246,6 +246,8 @@ pub enum ProtectionKind {
     Kof98Overlay = 2,
     /// Metal Slug X serial protection (`mslugx`, R5).
     MslugxSerial = 3,
+    /// `NEO-PVC` cartridge RAM, colour conversion and banking (`mslug5`, `svc`, `kof2003`, R2).
+    Pvc = 4,
 }
 
 pod_enum!(ProtectionKind: u8 {
@@ -253,6 +255,7 @@ pod_enum!(ProtectionKind: u8 {
     ProCt0 = 1,
     Kof98Overlay = 2,
     MslugxSerial = 3,
+    Pvc = 4,
 });
 
 /// Whether `HACK-0028` (Metal Slug X `$0FFF` work-RAM read shortcut) is enabled.

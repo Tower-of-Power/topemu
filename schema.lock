@@ -194,3 +194,4 @@
 4e484c45 1 3ab18893eaeae787
 
 # TODO(M-NG cleanup pass): append NGCR v2 (4e474352 2 <layout>) once compiled (ADR-0021 LINK1: SlotFile gained CartLink; v1 above is CORE1/MVS1/CARD1)
+# TODO(M-NG cleanup pass): append NGCR v3 (4e474352 3 <layout>) once compiled (ADR-0021 PVC1: ProtectionState gained PvcDevice)

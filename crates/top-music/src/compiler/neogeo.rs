@@ -860,11 +860,11 @@ impl State {
         self.adpcm_b_pitch.update_pitch(song);
         let b_active = self.adpcm_b_pitch.active();
         let b_pitch = self.adpcm_b_pitch.pitch();
-        let b_patch = match self.adpcm_b_pitch.instrument(song) {
+        let b_dac = match self.adpcm_b_pitch.instrument(song) {
             Some(Instrument::AdpcmB(dac)) => Some(*dac),
             _ => None,
         };
-        if b_trigger && let Some(dac) = b_patch {
+        if b_trigger && let Some(dac) = b_dac {
             let span = spans_b.get(&dac.sample).copied().ok_or(Error::Voice {
                 at,
                 channel: 13,
@@ -899,7 +899,7 @@ impl State {
         } else if b_ec || (!b_active && b_was_active) {
             push_reg(&mut writes, OpnbBank::A, 0x10, 0x01);
             self.adpcm_b.last_delta = None;
-        } else if b_active && let Some(dac) = b_patch {
+        } else if b_active && let Some(dac) = b_dac {
             if let Some(span) = spans_b.get(&dac.sample).copied() {
                 let delta =
                     adpcm_b_delta_n(span.rate, b_pitch - i32::from(dac.root_note) * 256, ym_hz);
