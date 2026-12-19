@@ -2,11 +2,12 @@
 //! Neo Geo memory card: the 2 KiB JEIDA SRAM card of the AES and the MVS.
 //!
 //! This is the memory-card part of the S-NG-MVS specification (issue #845,
-//! plan M-NG phase 1). It is a specification only: this module holds the
-//! header and cited constants, no behaviour. The system latch bits that lock
-//! and select the card (Q2, Q3, Q4) and the card wait states are S-NG-SYS
-//! ([`super::board`], latch table and quirk 18); this header refers to them
-//! and does not repeat them.
+//! plan M-NG phase 1). The header and the cited constants are the
+//! specification; [`MemoryCard`] and its helpers below implement the 2 KiB
+//! JEIDA card slot that I-NG-CARD1 (issue #883) owns. The system latch bits
+//! that lock and select the card (Q2, Q3, Q4) and the card wait states are
+//! S-NG-SYS ([`super::board`], latch table and quirk 18); this header refers
+//! to them and does not repeat them.
 //!
 //! # Used in
 //!
@@ -211,6 +212,168 @@ pub const CARD_STATUS_ABSENT: u8 = CARD_DETECT_1 | CARD_DETECT_2 | CARD_WRITE_PR
 /// Size of the BIOS card format's block, bytes (informational). Single-source (wiki) \[9].
 pub const CARD_FORMAT_BLOCK_BYTES: usize = 64;
 
+/// Byte value returned by any 68000 byte read in the card window: the card's
+/// data lines sit on the low byte (D7–D0) while /UDS enables it, so an
+/// even-address read samples the unattached high lane (`FF`) and an
+/// odd-address read does not enable the card (`FF`) (quirk 2, U-2457).
+pub const CARD_OPEN_BYTE: u8 = 0xff;
+/// Word value returned by a 68000 word read when no card is inserted or when
+/// latch Q4 selects attribute/register space (quirks 5 and 8).
+pub const CARD_OPEN_WORD: u16 = 0xffff;
+
+/// Byte index into the 2 KiB card image for a 68000 address in
+/// `800000..=BFFFFF`.
+///
+/// One card byte sits in the low byte of each 68000 word and the 2 KiB card
+/// decodes only the low 11 word-offset bits, so the image mirrors every 4 KiB
+/// (`CARD_ADDRESS_SPAN`) and the 3-bit bank register (`380011`, bits 23..21)
+/// has no visible effect on a 2 KiB card (quirks 6 and 10).
+#[must_use]
+pub const fn card_index(address: u32) -> usize {
+    (address >> 1) as usize & (super::board::MEMCARD_BYTES - 1)
+}
+
+/// State of the 2 KiB JEIDA memory-card slot shared by AES and MVS boards
+/// (quirks 1–11).
+///
+/// Tracks card presence, the card's physical write-protect switch and the
+/// 3-bit bank register (`380011`). The 2,048 card bytes live in the machine's
+/// durable card memory block (`NCMC` key 1) and are passed into
+/// [`Self::read_word`] or updated at the index returned by
+/// [`Self::write_index`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MemoryCard {
+    inserted: bool,
+    write_protected: bool,
+    bank: u8,
+}
+
+top_state::pod_struct!(MemoryCard {
+    1 => inserted: bool,
+    2 => write_protected: bool,
+    3 => bank: u8 => 0..8,
+});
+
+impl MemoryCard {
+    /// Power-on state with the boot-input presence and write-protect switch
+    /// (bank register zero).
+    #[must_use]
+    pub const fn power_on(inserted: bool, write_protected: bool) -> Self {
+        Self {
+            inserted,
+            write_protected,
+            bank: 0,
+        }
+    }
+
+    /// Power-on state with no card inserted.
+    #[must_use]
+    pub const fn absent() -> Self {
+        Self::power_on(false, false)
+    }
+
+    /// A board reset clears the 3-bit card bank output latch (`380011`) and
+    /// preserves the physical card presence and write-protect switch (quirk 9).
+    pub fn reset(&mut self) {
+        self.bank = 0;
+    }
+
+    /// Whether a card is currently inserted in the slot.
+    #[must_use]
+    pub const fn inserted(self) -> bool {
+        self.inserted
+    }
+
+    /// Whether the card's physical write-protect switch is on.
+    #[must_use]
+    pub const fn write_protected(self) -> bool {
+        self.write_protected
+    }
+
+    /// The 3-bit bank register written at `380011` (quirk 6, U-2458).
+    #[must_use]
+    pub const fn bank(self) -> u8 {
+        self.bank
+    }
+
+    /// Insert (`true`) or eject (`false`) the card at a host input instant
+    /// (quirk 9, U-2460).
+    pub fn set_inserted(&mut self, inserted: bool) {
+        self.inserted = inserted;
+    }
+
+    /// Set the card's write-protect switch at a host input instant (quirks 7
+    /// and 9, U-2460).
+    pub fn set_write_protected(&mut self, write_protected: bool) {
+        self.write_protected = write_protected;
+    }
+
+    /// Apply an odd-byte write to the card bank register `380011` (quirk 6,
+    /// U-2458): latches bits 2..0.
+    pub fn write_bank(&mut self, data: u8) {
+        self.bank = data & CARD_BANK_MASK;
+    }
+
+    /// Status B (`380000`) card bits 6..4: CD1 (bit 4), CD2 (bit 5) and WP
+    /// (bit 6) (quirk 7, U-2460).
+    ///
+    /// With no card inserted all three bits read 1 (`0x70`). With a card
+    /// inserted CD1 and CD2 read 0 and bit 6 reflects the write-protect switch.
+    #[must_use]
+    pub const fn status_bits(self) -> u8 {
+        match (self.inserted, self.write_protected) {
+            (false, _) => CARD_STATUS_ABSENT,
+            (true, true) => CARD_WRITE_PROTECT,
+            (true, false) => 0,
+        }
+    }
+
+    /// 68000 word read from the card window (quirks 1, 5 and 8).
+    ///
+    /// Returns `0xFF00 | byte` when a card is inserted and latch Q4 selects
+    /// normal space (`normal_space == true`); returns `0xFFFF` when no card is
+    /// inserted or when Q4 selects attribute/register space (U-2458).
+    ///
+    /// # Panics
+    /// Panics if `bytes.len() < MEMCARD_BYTES` when a card is inserted in
+    /// normal space.
+    #[must_use]
+    pub fn read_word(self, bytes: &[u8], address: u32, normal_space: bool) -> u16 {
+        if !self.inserted || !normal_space {
+            return CARD_OPEN_WORD;
+        }
+        0xff00 | u16::from(bytes[card_index(address)])
+    }
+
+    /// Target byte index in the 2 KiB card image for a 68000 write, or `None`
+    /// when the write is ignored (quirks 3–5, 7 and 8).
+    ///
+    /// A write lands only when /UDS is asserted (a word write or an even-byte
+    /// write; odd-byte writes are ignored, U-2457), a card is inserted, the
+    /// card's write-protect switch is off (`single-source (FBNeo)`, U-2460),
+    /// and both latch locks are released (Q2 clear and Q3 set). Latch Q4
+    /// (attribute/register select) does not block writes (U-2458).
+    #[must_use]
+    pub const fn write_index(
+        self,
+        address: u32,
+        word: bool,
+        latch_writable: bool,
+    ) -> Option<usize> {
+        if (!word && address & 1 != 0) || !self.inserted || self.write_protected || !latch_writable
+        {
+            return None;
+        }
+        Some(card_index(address))
+    }
+
+    /// Whether the scalar state is within the valid hardware range.
+    #[must_use]
+    pub const fn valid(self) -> bool {
+        self.bank <= CARD_BANK_MASK
+    }
+}
+
 const _: () = {
     // The card byte count is S-NG-SYS's constant; one card byte per 68000 word.
     assert!(CARD_ADDRESS_SPAN as usize == 2 * super::board::MEMCARD_BYTES);
@@ -241,5 +404,95 @@ mod tests {
             super::super::board::MEMCARD_BYTES / CARD_FORMAT_BLOCK_BYTES,
             32
         );
+    }
+
+    #[test]
+    fn status_bits_report_absence_and_write_protect() {
+        // Absent: CD1, CD2 and WP all read 1 regardless of the switch setting (quirk 7).
+        assert_eq!(MemoryCard::absent().status_bits(), CARD_STATUS_ABSENT);
+        assert_eq!(
+            MemoryCard::power_on(false, true).status_bits(),
+            CARD_STATUS_ABSENT
+        );
+        // Present and writable: all three bits read 0.
+        assert_eq!(MemoryCard::power_on(true, false).status_bits(), 0);
+        // Present and write-protected: CD1=0, CD2=0, WP=1 (single-source FBNeo, U-2460).
+        assert_eq!(
+            MemoryCard::power_on(true, true).status_bits(),
+            CARD_WRITE_PROTECT
+        );
+    }
+
+    #[test]
+    fn word_reads_return_ff_in_high_byte_and_mirror_every_4_kib() {
+        let mut bytes = [0u8; super::super::board::MEMCARD_BYTES];
+        bytes[0] = 0x12;
+        bytes[0x7ff] = 0xab;
+        let card = MemoryCard::power_on(true, false);
+        assert_eq!(card.read_word(&bytes, CARD_WINDOW_BASE, true), 0xff12);
+        assert_eq!(
+            card.read_word(&bytes, CARD_WINDOW_BASE + 0x0ffe, true),
+            0xffab
+        );
+        // First 4 KiB mirror and last word of the 4 MiB window.
+        assert_eq!(
+            card.read_word(&bytes, CARD_WINDOW_BASE + CARD_ADDRESS_SPAN, true),
+            0xff12
+        );
+        assert_eq!(card.read_word(&bytes, CARD_WINDOW_LAST - 1, true), 0xffab);
+        // Attribute/register space (Q4 clear) reads all ones (quirk 5, U-2458).
+        assert_eq!(card.read_word(&bytes, CARD_WINDOW_BASE, false), 0xffff);
+        // Absent card reads all ones (quirk 8).
+        assert_eq!(
+            MemoryCard::absent().read_word(&bytes, CARD_WINDOW_BASE, true),
+            0xffff
+        );
+    }
+
+    #[test]
+    fn card_index_mirrors_every_4_kib_across_the_window() {
+        assert_eq!(card_index(CARD_WINDOW_BASE), 0);
+        assert_eq!(card_index(CARD_WINDOW_BASE + 1), 0);
+        assert_eq!(card_index(CARD_WINDOW_BASE + 0x0ffe), 0x7ff);
+        assert_eq!(card_index(CARD_WINDOW_BASE + CARD_ADDRESS_SPAN), 0);
+        assert_eq!(card_index(CARD_WINDOW_LAST - 1), 0x7ff);
+        assert_eq!(CARD_OPEN_BYTE, 0xff);
+    }
+
+    /// Covers word/even-byte writes, ignored odd-byte writes (U-2457), latch
+    /// lock gating (quirk 4), and write-protect blocking (`single-source
+    /// (FBNeo)`, U-2460).
+    #[test]
+    fn writes_require_uds_presence_unlocked_latch_and_no_write_protect() {
+        let writable = MemoryCard::power_on(true, false);
+        // Word write and even-byte write assert /UDS and target the same card byte.
+        assert_eq!(writable.write_index(0x80_0004, true, true), Some(2));
+        assert_eq!(writable.write_index(0x80_0004, false, true), Some(2));
+        assert_eq!(writable.write_index(0x80_1004, false, true), Some(2));
+        // Odd-byte write does not assert /UDS and is ignored (U-2457).
+        assert_eq!(writable.write_index(0x80_0005, false, true), None);
+        // Latch locks engaged (Q2 set or Q3 clear) block writes (quirk 4).
+        assert_eq!(writable.write_index(0x80_0004, true, false), None);
+        assert_eq!(writable.write_index(0x80_0004, false, false), None);
+        // Write-protect switch blocks writes (single-source FBNeo, U-2460).
+        let protected = MemoryCard::power_on(true, true);
+        assert_eq!(protected.write_index(0x80_0004, true, true), None);
+        assert_eq!(protected.write_index(0x80_0004, false, true), None);
+        // Absent card ignores writes (quirk 8).
+        let absent = MemoryCard::absent();
+        assert_eq!(absent.write_index(0x80_0004, true, true), None);
+    }
+
+    #[test]
+    fn bank_register_masks_three_bits_clears_on_reset_and_keeps_2_kib_index() {
+        let mut card = MemoryCard::power_on(true, true);
+        assert_eq!(card.bank(), 0);
+        card.write_bank(0xfd);
+        assert_eq!(card.bank(), 5);
+        assert!(card.valid());
+        assert_eq!(card_index(0x80_0006), 3);
+        card.reset();
+        assert_eq!(card.bank(), 0);
+        assert!(card.inserted() && card.write_protected());
     }
 }
