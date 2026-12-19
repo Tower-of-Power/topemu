@@ -717,7 +717,7 @@ fn report_system(system: System) -> (&'static str, &'static str) {
         System::MegaDrive => ("GEN", "sys:gen"),
         System::MegaLd => ("LD", "sys:mld"),
         System::Atari2600 => ("2600", ""),
-        System::NeoGeo => ("NEO", ""),
+        System::NeoGeo => ("NEO", "sys:neogeo"),
         System::NeoGeoCd => ("NGCD", "sys:ngcd"),
         System::NeoGeoPocket => ("NGP", "sys:ngp"),
         System::NeoGeoPocketColor => ("NGPC", "sys:ngpc"),
@@ -946,6 +946,11 @@ mod tests {
             report_system(System::NeoGeoPocketColor),
             ("NGPC", "sys:ngpc")
         );
+    }
+
+    #[test]
+    fn neogeo_reports_use_the_games_repository_label() {
+        assert_eq!(report_system(System::NeoGeo), ("NEO", "sys:neogeo"));
     }
 
     #[test]
