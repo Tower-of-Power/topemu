@@ -628,7 +628,7 @@ fn neogeo_cartridge_chunk_and_run_identity() {
     for board in [Board::Mvs, Board::Aes] {
         let runs = KINDS.map(|kind| {
             let mut system = neogeo_fixture(board);
-            assert_eq!(system.behaviour_epoch(), 2);
+            assert_eq!(system.behaviour_epoch(), 3);
             let mut trace = Inspect::trace(Trace::default(), kind);
             let at = Time {
                 domain: board.domain(),
@@ -657,7 +657,7 @@ fn neogeo_cartridge_chunk_and_run_identity() {
         neogeo_fixture(Board::Aes).neogeo_state_identity(),
     );
     assert_ne!(mvs.0, aes.0);
-    assert_eq!((mvs.1, aes.1), (2, 2));
+    assert_eq!((mvs.1, aes.1), (3, 3));
 }
 
 /// I-NG-MVS1 continuity: a cabinet with non-default boot inputs (boot DIPs, a
@@ -765,4 +765,96 @@ fn neogeo_cabinet_boot_inputs_are_continuous_across_a_file() {
         build(&boot()).neogeo_state_identity().0,
         build(&reseeded).neogeo_state_identity().0
     );
+}
+
+/// I-NG-CARD1 continuity: a memory card's boot inputs (presence, write-protect
+/// switch and initial 2 KiB image) are not part of machine identity on either
+/// AES or MVS, so a File saved with a card restores into a machine booted
+/// without one and runs identically across Fast, Exact and Audit.
+#[test]
+fn neogeo_card_boot_inputs_are_continuous_across_a_file() {
+    use top_core::neogeo::{Board, CabinetBoot, CardBoot, MemoryCard};
+
+    assert_eq!(
+        top_state::file::layout::<MemoryCard>(),
+        0x1d0b_ff9b_9e44_3c5e
+    );
+
+    for board in [Board::Mvs, Board::Aes] {
+        let mut image = vec![0u8; top_core::neogeo::board::MEMCARD_BYTES];
+        image[0] = 0x42;
+        image[0x7ff] = 0x99;
+        let with_card = CardBoot {
+            inserted: true,
+            write_protected: true,
+            image: Some(image.into_boxed_slice()),
+        };
+        let build = |card: &CardBoot| {
+            let (firmware, cartridge) = neogeo_parts(board);
+            System::neogeo_boot_with(
+                board,
+                firmware,
+                Some(cartridge),
+                &CabinetBoot::default(),
+                card,
+                INSTANCE,
+            )
+            .unwrap()
+        };
+        // Card boot inputs never change the machine compatibility identity.
+        assert_eq!(
+            build(&CardBoot::default()).neogeo_state_identity().0,
+            build(&with_card).neogeo_state_identity().0,
+            "{board:?}"
+        );
+        let end = Time {
+            domain: board.domain(),
+            edge: board.grid().field(),
+        };
+        let runs = KINDS.map(|kind| {
+            let mut system = build(&with_card);
+            let mut trace = Inspect::trace(Trace::default(), kind);
+            assert_eq!(
+                system.run_until(&mut trace, end, &mut system.slot()),
+                RunOutcome::Reached(end)
+            );
+            assert!(system.neogeo_card().inserted());
+            assert!(system.neogeo_card().write_protected());
+            assert_eq!(system.neogeo_card_bytes()[0], 0x42);
+            assert_eq!(system.neogeo_card_bytes()[0x7ff], 0x99);
+            let mut scratch = system.state_scratch();
+            let (size, _) = system.neogeo_file_requirements(&mut scratch).unwrap();
+            let mut file = vec![0; size];
+            let len = system.save_neogeo_file(&mut file, &mut scratch).unwrap();
+            (trace.obs.digest, xxh64(0, &file[..len]))
+        });
+        assert_eq!(runs[0], runs[1], "{board:?}");
+        assert_eq!(runs[1], runs[2], "{board:?}");
+
+        // A File saved with a card restores into a machine booted without one.
+        let mut saved = build(&with_card);
+        let mut scratch = saved.state_scratch();
+        assert_eq!(
+            saved.run_until(&mut Play, end, &mut saved.slot()),
+            RunOutcome::Reached(end)
+        );
+        let (size, _) = saved.neogeo_file_requirements(&mut scratch).unwrap();
+        let mut file = vec![0; size];
+        let len = saved.save_neogeo_file(&mut file, &mut scratch).unwrap();
+        let mut empty = build(&CardBoot::default());
+        assert!(!empty.neogeo_card().inserted());
+        empty
+            .load_neogeo_file(
+                &file[..len],
+                &mut scratch,
+                &mut top_state::file::Directory::new(64),
+            )
+            .unwrap();
+        assert_eq!(empty.neogeo_card(), saved.neogeo_card(), "{board:?}");
+        assert_eq!(
+            empty.neogeo_card_bytes(),
+            saved.neogeo_card_bytes(),
+            "{board:?}"
+        );
+    }
 }

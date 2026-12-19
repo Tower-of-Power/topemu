@@ -25,6 +25,17 @@
 //! is a lazy model, so it schedules nothing and a save at any cut restores to
 //! the same future. The AES has none of it.
 
+//! # The memory card (I-NG-CARD1, #883)
+//!
+//! Both AES and MVS carry the 2 KiB JEIDA memory-card window at
+//! `$800000..=$BFFFFF` (mirrored every 4 KiB, two wait states per 68000 cycle),
+//! gated by latch locks Q2 and Q3, attribute select Q4, the card's physical
+//! write-protect switch and the card bank register at `$380011`. The initial
+//! card presence, switch and 2 KiB image are boot inputs ([`CardBoot`], plan
+//! D8); runtime insertion, ejection and write-protect changes arrive as
+//! timestamped [`Input`] events. The card bytes live in the durable block
+//! `NCMC` key 1; durable host storage belongs to F-NG-PERSIST (#893).
+
 mod audio;
 mod bus;
 mod debugger;
@@ -35,6 +46,7 @@ mod state;
 mod tests;
 
 pub use top_cart::neogeo::{Cartridge, FixBank};
+pub use top_neogeo::card::MemoryCard;
 pub use top_neogeo::mvs::{Cabinet, Fit};
 pub use top_neogeo::profile::{Board, Firmware, FirmwareError};
 pub use top_neogeo::rtc::{Calendar, RtcPolicy, Upd4990a};
@@ -73,9 +85,10 @@ use top_z80::{Silicon, Z80, Z80Config, Z80Inputs};
 const MAIN: u8 = 0;
 const SOUND: u8 = 1;
 const HOST_CAPACITY: usize = 32;
-/// Behaviour epoch 2 of the cartridge family (ADR-0021 "State identity"): epoch
-/// 1 was the CORE1 board; epoch 2 adds the MVS cabinet devices (I-NG-MVS1).
-const BEHAVIOUR_EPOCH: u32 = 2;
+/// Behaviour epoch 3 of the cartridge family (ADR-0021 "State identity"): epoch
+/// 1 was the CORE1 board; epoch 2 added the MVS cabinet devices (I-NG-MVS1);
+/// epoch 3 adds the 2 KiB JEIDA memory card on both boards (I-NG-CARD1).
+const BEHAVIOUR_EPOCH: u32 = 3;
 /// NG tie revision 1 (ADR-0021 "What happens at one tick").
 const TIE_REVISION: u8 = 1;
 
@@ -99,6 +112,8 @@ pub struct NeoGeoConfig {
     cartridge: Option<Cartridge>,
     /// The cabinet wiring and boot inputs (inert on the AES).
     cabinet: CabinetConfig,
+    /// The memory-card boot inputs (serves both AES and MVS).
+    card: CardConfig,
     /// SHA-256 of BIOS, SM1, SFIX, L0 in role order; zero for an absent role.
     firmware_digest: [[u8; 32]; 4],
     /// SHA-256 of P, S, M1, V-A, V-B, C in region order; zero for an absent region.
@@ -143,6 +158,59 @@ pub struct CabinetSeal {
     pub rtc: Upd4990a,
     /// SHA-256 of the initial backup image.
     pub backup_sha256: [u8; 32],
+}
+
+/// The boot inputs of the 2 KiB JEIDA memory card (plan D8): whether a card
+/// starts inserted, its physical write-protect switch and its initial 2 KiB
+/// image. Present on both AES and MVS. The current card presence, switch and
+/// bytes are mutable state, not identity.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct CardBoot {
+    /// Whether a card starts inserted at tick zero.
+    pub inserted: bool,
+    /// Whether the card's write-protect switch is engaged at tick zero.
+    pub write_protected: bool,
+    /// Initial 2 KiB card image; zero-filled when absent (S-NG-MVS card quirk 11).
+    pub image: Option<Box<[u8]>>,
+}
+
+/// The sealed boot inputs of the memory card, as a movie or replay header
+/// carries them (plan D8).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CardSeal {
+    pub inserted: bool,
+    pub write_protected: bool,
+    /// SHA-256 of the initial 2 KiB card image (zeros when absent at boot).
+    pub image_sha256: [u8; 32],
+}
+
+/// The immutable boot-input seal of the memory card in a machine.
+#[derive(Clone, Copy, Debug)]
+struct CardConfig {
+    inserted: bool,
+    write_protected: bool,
+    image_digest: [u8; 32],
+}
+
+impl CardConfig {
+    fn resolve(boot: &CardBoot) -> Result<Self, BootError> {
+        if boot
+            .image
+            .as_ref()
+            .is_some_and(|image| image.len() != board::MEMCARD_BYTES)
+        {
+            return Err(BootError::Card);
+        }
+        let image_digest = boot
+            .image
+            .as_deref()
+            .map_or_else(|| digest(&[0; board::MEMCARD_BYTES]), digest);
+        Ok(Self {
+            inserted: boot.inserted,
+            write_protected: boot.write_protected,
+            image_digest,
+        })
+    }
 }
 
 /// The immutable part of a cabinet in a machine.
@@ -316,6 +384,13 @@ pub enum Input {
     /// The DIP byte, active low. Only freeze and free play (bits 7 and 6) may
     /// differ from the boot byte; a boot-class change needs a new boot.
     Dips(u8),
+    /// Memory-card presence: `true` inserts the card, `false` ejects it
+    /// (S-NG-MVS card quirk 9). Valid on both AES and MVS.
+    CardInserted(bool),
+    /// Memory-card physical write-protect switch: `true` blocks writes and sets
+    /// status B bit 6, `false` allows unlocked writes (S-NG-MVS card quirks 7
+    /// and 9). Valid on both AES and MVS.
+    CardWriteProtect(bool),
 }
 
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
@@ -330,10 +405,13 @@ enum InputSource {
     Service,
     Test,
     Dips,
+    CardInserted,
+    CardWriteProtect,
 }
 
 pod_enum!(InputSource: u8 {
     Reset = 0, Pad1 = 1, Pad2 = 2, StartSelect = 3, Coins = 4, Service = 5, Test = 6, Dips = 7,
+    CardInserted = 8, CardWriteProtect = 9,
 });
 
 #[derive(Clone, Copy, Default)]
@@ -352,7 +430,10 @@ impl HostChange {
                 InputSource::Reset => self.data == 0,
                 InputSource::Pad1 | InputSource::Pad2 | InputSource::Dips => true,
                 InputSource::StartSelect | InputSource::Coins => self.data < 16,
-                InputSource::Service | InputSource::Test => self.data <= 1,
+                InputSource::Service
+                | InputSource::Test
+                | InputSource::CardInserted
+                | InputSource::CardWriteProtect => self.data <= 1,
             }
     }
 }
@@ -611,6 +692,10 @@ impl NeoGeoMachine {
                 InputSource::Service => inputs.service = event.data != 0,
                 InputSource::Test => inputs.test = event.data != 0,
                 InputSource::Dips => inputs.dips = event.data,
+                InputSource::CardInserted => self.controls.card.set_inserted(event.data != 0),
+                InputSource::CardWriteProtect => {
+                    self.controls.card.set_write_protected(event.data != 0);
+                }
             }
             let mut payload = [0; 16];
             payload[0] = event.data;
@@ -695,6 +780,8 @@ pub enum BootError {
     /// The cabinet boot inputs do not fit the board: a backup image that is
     /// not 64 KiB, a chip state that is not valid at tick zero, or any input on the AES.
     Cabinet,
+    /// The memory-card boot image is not 2 KiB (`board::MEMCARD_BYTES`).
+    Card,
     State(StateError),
 }
 
@@ -747,7 +834,33 @@ impl System<NeoGeo> {
         cabinet: &CabinetBoot,
         instance: NonZeroU64,
     ) -> Result<Self, BootError> {
+        Self::neogeo_boot_with(
+            board,
+            firmware,
+            cartridge,
+            cabinet,
+            &CardBoot::default(),
+            instance,
+        )
+    }
+
+    /// Boot one board with cabinet and memory-card boot inputs (plan D8). The
+    /// memory card serves both AES and MVS; the AES accepts only
+    /// [`CabinetBoot::default`] for the cabinet.
+    ///
+    /// # Errors
+    /// [`BootError`] when a region is too large for its bus, the cabinet or
+    /// card boot inputs do not fit the board, or the state layout fails.
+    pub fn neogeo_boot_with(
+        board: Board,
+        firmware: Firmware,
+        cartridge: Option<Cartridge>,
+        cabinet: &CabinetBoot,
+        card: &CardBoot,
+        instance: NonZeroU64,
+    ) -> Result<Self, BootError> {
         let cabinet_config = CabinetConfig::resolve(board, cabinet)?;
+        let card_config = CardConfig::resolve(card)?;
         let grid = board.grid();
         let firmware_digest = [
             Some(firmware.bios()),
@@ -792,12 +905,13 @@ impl System<NeoGeo> {
             firmware,
             cartridge,
             cabinet: cabinet_config,
+            card: card_config,
             firmware_digest,
             region_digest,
         };
-        let mut memory = Memory::new(board, cabinet.backup.as_deref());
+        let mut memory = Memory::new(board, cabinet.backup.as_deref(), card.image.as_deref());
         memory.video.enable_video(true);
-        let controls = Controls::new(board, 0, &cabinet_config);
+        let controls = Controls::new(board, 0, &cabinet_config, &card_config);
         let mut machine = Synced::new(
             NeoGeoMachine {
                 main: M68000::power_on(main_cpu(board), crate::md::initial_main(), 0),
@@ -885,6 +999,32 @@ impl System<NeoGeo> {
             .map(top_state::MemBlock::bytes)
     }
 
+    /// The sealed boot inputs of the memory card (AES and MVS): what a movie or
+    /// replay header carries to reproduce this start.
+    #[must_use]
+    pub const fn neogeo_card_seal(&self) -> CardSeal {
+        let card = self.machine.sys.config.card;
+        CardSeal {
+            inserted: card.inserted,
+            write_protected: card.write_protected,
+            image_sha256: card.image_digest,
+        }
+    }
+
+    /// The current memory-card slot state (presence, write-protect switch and
+    /// bank register), on both AES and MVS.
+    #[must_use]
+    pub const fn neogeo_card(&self) -> MemoryCard {
+        self.machine.sys.controls.card
+    }
+
+    /// The current 2 KiB memory-card image (AES and MVS). The frontend persists
+    /// it through the confirmed writer (F-NG-PERSIST); the core only exposes it.
+    #[must_use]
+    pub fn neogeo_card_bytes(&self) -> &[u8] {
+        self.machine.sys.memory.card.bytes()
+    }
+
     /// Admit a host input at a tick of this board's grid.
     ///
     /// # Errors
@@ -900,6 +1040,8 @@ impl System<NeoGeo> {
             Input::Service(on) => (InputSource::Service, u8::from(on)),
             Input::Test(on) => (InputSource::Test, u8::from(on)),
             Input::Dips(dips) => (InputSource::Dips, dips),
+            Input::CardInserted(on) => (InputSource::CardInserted, u8::from(on)),
+            Input::CardWriteProtect(on) => (InputSource::CardWriteProtect, u8::from(on)),
             Input::Pad { .. } => return Err(SubmitError::Invalid),
         };
         let event = HostChange {
