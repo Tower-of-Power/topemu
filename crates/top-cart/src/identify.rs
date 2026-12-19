@@ -220,6 +220,8 @@ pub enum Family {
     NeoGeoPocket,
     /// The Neo Geo Pocket Color, colour software.
     NeoGeoPocketColor,
+    /// Neo Geo AES / MVS cartridge family.
+    NeoGeo,
 }
 
 impl From<sms::System> for Family {
@@ -256,6 +258,7 @@ impl Family {
             Self::Atari2600 => "Atari 2600",
             Self::NeoGeoPocket => "Neo Geo Pocket",
             Self::NeoGeoPocketColor => "Neo Geo Pocket Color",
+            Self::NeoGeo => "Neo Geo",
         }
     }
 
@@ -263,6 +266,12 @@ impl Family {
     #[must_use]
     pub const fn is_pocket(self) -> bool {
         matches!(self, Self::NeoGeoPocket | Self::NeoGeoPocketColor)
+    }
+
+    /// Neo Geo AES / MVS cartridge family.
+    #[must_use]
+    pub const fn is_neogeo(self) -> bool {
+        matches!(self, Self::NeoGeo)
     }
 }
 
@@ -430,6 +439,7 @@ impl FamilyCandidates {
                                 | Family::Atari2600
                                 | Family::NeoGeoPocket
                                 | Family::NeoGeoPocketColor
+                                | Family::NeoGeo
                         )
                     })
                     .map(Family::label)

@@ -36,6 +36,7 @@ pub(crate) mod a2600;
 pub(crate) mod mld;
 pub(crate) mod mode1;
 mod neo_symbols;
+pub(crate) mod neogeo;
 pub(crate) mod ngcd;
 pub(crate) mod ngp;
 mod source;
@@ -286,6 +287,7 @@ enum Launch {
     Sms(SmsLaunch),
     A2600(Box<a2600::A2600Launch>),
     Ngp(Box<ngp::NgpStart>),
+    NeoGeo(Box<neogeo::NeoGeoStart>),
     Linked(Box<LinkedLaunch>),
     Pbc(Box<PbcStart>),
 }
@@ -636,7 +638,8 @@ pub(crate) fn sms_settings(
         | Family::NeoGeoCd
         | Family::Atari2600
         | Family::NeoGeoPocket
-        | Family::NeoGeoPocketColor => {
+        | Family::NeoGeoPocketColor
+        | Family::NeoGeo => {
             return Err(top_session::UnsupportedCartridgeFamily(family.label()));
         }
     };
@@ -778,6 +781,19 @@ pub(crate) fn stage_game_traced(
     }
     if !paired && source.member.is_none() && disc_launch_path(source.game_path()) {
         return stage_disc(config, folders, source, trace, false);
+    }
+    if !paired
+        && source.member.is_none()
+        && let Some(scan) = neogeo::scan_file(&source.path)
+    {
+        let key = format!("neogeo-{}", scan.set);
+        let resolution = top_content::FamilyResolution {
+            family: Family::NeoGeo,
+            provenance: top_content::FamilyProvenance::Header,
+        };
+        let mut staged = neogeo::stage(config, folders, source.clone(), key, resolution)?;
+        staged.trace = trace.clone();
+        return Ok(staged);
     }
     let read_span = trace.step("file_read_unpack");
     let (bytes, source) = read(source).map_err(|error| Refusal {
@@ -1800,6 +1816,7 @@ impl Staged {
             Launch::Mld(media) => return media.diagnostic_media(),
             Launch::A2600(a2600) => info.region = Some(a2600.region()),
             Launch::Ngp(ngp) => info.region = Some(ngp.console().into()),
+            Launch::NeoGeo(ng) => return ng.diagnostic_media(),
             Launch::Sms(sms) => {
                 info.region = Some(sms.settings.board().label().into());
                 info.firmware
@@ -1981,6 +1998,7 @@ impl Staged {
             | Launch::Sms(_)
             | Launch::A2600(_)
             | Launch::Ngp(_)
+            | Launch::NeoGeo(_)
             | Launch::Pbc(_)
             | Launch::Linked(_) => None,
         }
@@ -2001,6 +2019,7 @@ impl Staged {
             | Launch::Md(_)
             | Launch::A2600(_)
             | Launch::Ngp(_)
+            | Launch::NeoGeo(_)
             | Launch::Pbc(_)
             | Launch::Linked(_) => None,
             Launch::Sms(sms) => {
@@ -2078,6 +2097,16 @@ impl Staged {
             return ngp
                 .spawn(clock, options, bytes)
                 .map(GameRuntime::new)
+                .map_err(|error| self.refusal(&error));
+        }
+        if let Launch::NeoGeo(neogeo) = &self.launch {
+            if media.is_some() {
+                return Err(self.refusal(&io::Error::other(
+                    "A Neo Geo cartridge cannot start with a companion disc.",
+                )));
+            }
+            return neogeo
+                .spawn(clock, options)
                 .map_err(|error| self.refusal(&error));
         }
         if let Launch::Sms(sms) = &self.launch {

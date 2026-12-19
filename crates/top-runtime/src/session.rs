@@ -341,6 +341,23 @@ pub trait RuntimeSession {
         None
     }
 
+    fn neogeo_status(&self) -> Option<crate::NeoGeoStatus> {
+        None
+    }
+
+    /// Perform a Neo Geo cabinet switch or memory-card action.
+    ///
+    /// # Errors
+    /// Returns [`crate::CommandError`] for unsupported systems or invalid state.
+    fn neogeo_cabinet(
+        &mut self,
+        _action: crate::NeoGeoCabinetAction,
+    ) -> Result<crate::Reply, crate::CommandError> {
+        Err(crate::CommandError::Input(
+            top_host_api::EventError::Unsupported,
+        ))
+    }
+
     /// Hand a console profile's queued writes to its store and take the
     /// answers back. Called every pass of the core loop; it never blocks.
     fn poll_durable(&mut self) {}
@@ -1008,6 +1025,117 @@ impl RuntimeSession for top_session::NeoGeoSession {
 
     fn take_save_notice(&mut self) -> Option<top_host_api::Effect> {
         self.take_save_notice()
+    }
+
+    fn neogeo_status(&self) -> Option<crate::NeoGeoStatus> {
+        Some(crate::NeoGeoStatus {
+            is_mvs: self.board() == top_session::NeoGeoBoard::Mvs,
+            has_card_slot: self.has_card_slot(),
+            card_inserted: self.card_inserted(),
+            card_write_protected: self.card_write_protected(),
+            saves_detached: self.saves_detached(),
+            dips: self.current_dips(),
+            active_card_id: self
+                .saves()
+                .and_then(top_session::NeoGeoSaves::active_card)
+                .map(|id| id.0),
+        })
+    }
+
+    fn neogeo_cabinet(
+        &mut self,
+        action: crate::NeoGeoCabinetAction,
+    ) -> Result<crate::Reply, crate::CommandError> {
+        use crate::{CommandError, NeoGeoCabinetAction, Reply};
+        use top_session::NeoGeoInput;
+        let at = self.cut();
+        let grid = self.grid();
+        let release_at = top_host_api::Time {
+            domain: at.domain,
+            edge: at.edge.saturating_add(grid.field().saturating_mul(2)),
+        };
+        match action {
+            NeoGeoCabinetAction::Coin1 => {
+                self.submit_input(at, NeoGeoInput::Coins(0x01))
+                    .map_err(CommandError::Input)?;
+                self.submit_input(release_at, NeoGeoInput::Coins(0x00))
+                    .map_err(CommandError::Input)?;
+                Ok(Reply::Done)
+            }
+            NeoGeoCabinetAction::Coin2 => {
+                self.submit_input(at, NeoGeoInput::Coins(0x02))
+                    .map_err(CommandError::Input)?;
+                self.submit_input(release_at, NeoGeoInput::Coins(0x00))
+                    .map_err(CommandError::Input)?;
+                Ok(Reply::Done)
+            }
+            NeoGeoCabinetAction::Test => {
+                self.submit_input(at, NeoGeoInput::Test(true))
+                    .map_err(CommandError::Input)?;
+                self.submit_input(release_at, NeoGeoInput::Test(false))
+                    .map_err(CommandError::Input)?;
+                Ok(Reply::Done)
+            }
+            NeoGeoCabinetAction::Service => {
+                self.submit_input(at, NeoGeoInput::Service(true))
+                    .map_err(CommandError::Input)?;
+                self.submit_input(release_at, NeoGeoInput::Service(false))
+                    .map_err(CommandError::Input)?;
+                Ok(Reply::Done)
+            }
+            NeoGeoCabinetAction::SetLiveDip { bit, on } => {
+                self.set_live_dip_bit(bit, on)
+                    .map_err(CommandError::Input)?;
+                Ok(Reply::Done)
+            }
+            NeoGeoCabinetAction::InsertCard {
+                id,
+                sealed,
+                expected_head,
+                write_protected,
+            } => {
+                if !self.has_card_slot() {
+                    return Err(CommandError::Input(top_host_api::EventError::Unsupported));
+                }
+                let card_id = top_session::neogeo_persist::CardId(id);
+                let result = self
+                    .insert_card_at(
+                        at,
+                        card_id,
+                        sealed.as_deref(),
+                        expected_head,
+                        write_protected,
+                    )
+                    .map_err(|_| CommandError::Input(top_host_api::EventError::Unsupported))?;
+                result.map_err(|error| {
+                    CommandError::Io(io::Error::other(format!(
+                        "Could not insert card: {error:?}"
+                    )))
+                })?;
+                Ok(Reply::Done)
+            }
+            NeoGeoCabinetAction::EjectCard => {
+                if self.saves().is_some() {
+                    let _ = self
+                        .eject_card(at)
+                        .map_err(|_| CommandError::Input(top_host_api::EventError::Unsupported))?;
+                } else {
+                    self.submit_input(at, NeoGeoInput::CardInserted(false))
+                        .map_err(CommandError::Input)?;
+                }
+                Ok(Reply::Done)
+            }
+            NeoGeoCabinetAction::SetCardWriteProtect(wp) => {
+                self.set_card_write_protect(at, wp)
+                    .map_err(|_| CommandError::Input(top_host_api::EventError::Unsupported))?;
+                Ok(Reply::Done)
+            }
+            NeoGeoCabinetAction::ExportCard => Ok(Reply::State(self.export_card().to_vec())),
+            NeoGeoCabinetAction::DetachSaves => {
+                self.detach_saves();
+                Ok(Reply::Done)
+            }
+        }
     }
 }
 

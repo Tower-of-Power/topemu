@@ -329,6 +329,7 @@ const BOARD: BoardReading<'_> = BoardReading {
     console: None,
     tape: None,
     pocket: false,
+    neogeo: None,
 };
 
 fn running<'a>(slots: &'a [Option<SavedSlot<'a>>; SLOT_COUNT]) -> ShellModel<'a> {
@@ -2026,6 +2027,7 @@ fn mega_ld_library_and_open_tray_gallery() {
         console: None,
         tape: None,
         pocket: false,
+        neogeo: None,
     };
     model.status.board = Some(&board);
     let bar = gallery.settled(model);
@@ -2411,6 +2413,7 @@ const ATARI_BOARD: BoardReading<'_> = BoardReading {
     console: Some(ConsoleReading::new(false, false, true, true, [true, false])),
     tape: None,
     pocket: false,
+    neogeo: None,
 };
 
 /// A SECAM console: the TV type switch is not wired to anything.
@@ -2421,6 +2424,7 @@ const SECAM_BOARD: BoardReading<'_> = BoardReading {
     console: Some(ConsoleReading::new(false, false, true, false, [true, true])),
     tape: None,
     pocket: false,
+    neogeo: None,
 };
 
 fn atari<'a>(
@@ -2511,6 +2515,7 @@ const POCKET_BOARD: BoardReading<'_> = BoardReading {
     console: None,
     tape: None,
     pocket: true,
+    neogeo: None,
 };
 
 /// Open the System menu of a running game and return its settled frame.
@@ -2653,6 +2658,7 @@ const fn supercharger_board(tape: top_host_api::TapeStatus) -> BoardReading<'sta
         console: Some(ConsoleReading::new(false, false, true, true, [true, false])),
         tape: Some(tape),
         pocket: false,
+        neogeo: None,
     }
 }
 
@@ -4556,4 +4562,137 @@ fn k1ge_palettes_mono_gallery() {
     state.node(Role::Label, "Shade LUTs ($8100–$8117)");
     state.node(Role::Button, "Save PNG…");
     state.dump("k1ge-palettes");
+}
+
+#[test]
+fn neogeo_library_and_version_picker_gallery() {
+    use top_ui::game_list::{CartridgeDetails, Game, GameId, GameList, NeoGeoEntry, System};
+
+    let info = System::NeoGeo.info();
+    assert_eq!(info.key, "snk.neogeo");
+    assert_eq!(info.label, "SNK - Neo Geo");
+    assert_eq!(info.mark, "NEO");
+
+    let mut list = GameList::default();
+    list.view.details_open = true;
+    list.set_games([
+        Game {
+            id: GameId(300),
+            title: "Synthetic Slug".into(),
+            details: CartridgeDetails {
+                file: Some("syn_slug.zip".into()),
+                neogeo: Some(NeoGeoEntry {
+                    set: "syn_slug".into(),
+                    parent: None,
+                    support: "Runnable".into(),
+                    aes_only: false,
+                }),
+                ..Default::default()
+            },
+            sha1: None,
+            system: Some("Neo Geo".into()),
+            catalogue_system: System::NeoGeo,
+            region: None,
+            size_bytes: Some(4 * 1024 * 1024),
+            last_played: None,
+        },
+        Game {
+            id: GameId(301),
+            title: "Synthetic Slug (Alt)".into(),
+            details: CartridgeDetails {
+                file: Some("syn_sluga.zip".into()),
+                neogeo: Some(NeoGeoEntry {
+                    set: "syn_sluga".into(),
+                    parent: Some("syn_slug".into()),
+                    support: "Listed only".into(),
+                    aes_only: true,
+                }),
+                ..Default::default()
+            },
+            sha1: None,
+            system: Some("Neo Geo".into()),
+            catalogue_system: System::NeoGeo,
+            region: None,
+            size_bytes: Some(4 * 1024 * 1024),
+            last_played: None,
+        },
+    ]);
+    let mut gallery = gallery();
+    let state = gallery.see().page([], |ui| {
+        list.show(ui);
+    });
+    state.node(Role::Label, "SNK - Neo Geo");
+    state.node(Role::Label, "Runnable");
+    state.dump("neogeo-library");
+}
+
+#[test]
+fn neogeo_system_menu_gallery() {
+    use top_ui::shell::NeoGeoBoardReading;
+
+    const NEOGEO_BOARD: BoardReading<'_> = BoardReading {
+        short: "MV-1",
+        full: "Neo Geo MVS (MV-1, Europe).",
+        source: BoardSource::Explicit,
+        console: None,
+        tape: None,
+        pocket: false,
+        neogeo: Some(NeoGeoBoardReading {
+            is_mvs: true,
+            has_card_slot: true,
+        }),
+    };
+    let mut gallery = gallery();
+    let coin = system_menu(
+        &mut gallery,
+        atari(&EMPTY, &NEOGEO_BOARD),
+        "Neo Geo Coin 1",
+        "neogeo-system-menu",
+    );
+    assert_eq!(coin.len(), 1, "one Coin 1 item on MVS");
+    assert!(!coin[0].1, "Coin 1 is enabled while MVS runs");
+    let mut mgr_gallery = self::gallery();
+    let manager = system_menu(
+        &mut mgr_gallery,
+        atari(&EMPTY, &NEOGEO_BOARD),
+        "Memory card & cabinet…",
+        "neogeo-system-menu-manager",
+    );
+    assert_eq!(manager.len(), 1, "one Memory card & cabinet item");
+}
+
+#[test]
+fn neogeo_manager_gallery() {
+    use top_ui::neogeo_manager::{CardEntry, ManagerModel, ManagerWindow};
+
+    let mut manager = ManagerWindow::default();
+    manager.open();
+    let model = ManagerModel {
+        board_name: "MV-1 (MVS)".into(),
+        is_mvs: true,
+        has_card_slot: true,
+        card_inserted: true,
+        card_write_protected: false,
+        saves_detached: false,
+        cabinet_id: Some("00000000000000000000000000000001".into()),
+        cabinet_generation: 2,
+        bios_change_notice: Some(
+            "This cabinet was last used with a different BIOS. Choose how to proceed.".into(),
+        ),
+        status_note: None,
+        cards: vec![CardEntry {
+            id: [1; 16],
+            label: "Card 1".into(),
+            generation: 3,
+            write_protected: false,
+            active: true,
+        }],
+    };
+    let mut gallery = gallery();
+    let state = gallery.see().page([], |ui| {
+        manager.show(ui.ctx(), &model);
+    });
+    state.node(Role::Label, "Memory card (2 KiB JEIDA)");
+    state.node(Role::Label, "Cabinet & backup RAM");
+    state.dump("neogeo-manager");
 }

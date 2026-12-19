@@ -72,6 +72,23 @@ pub enum DiscChoice {
 
 pub const REMOVE_MEGA_CD_PAIRING: &str = "Remove Mega CD pairing";
 
+/// Neo Geo cartridge set metadata for clone grouping, version picker, and support status.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct NeoGeoEntry {
+    pub set: String,
+    pub parent: Option<String>,
+    pub support: String,
+    pub aes_only: bool,
+}
+
+impl NeoGeoEntry {
+    /// Group key for clone collapsing: parent set name when a clone, else this set's name.
+    #[must_use]
+    pub fn group_key(&self) -> &str {
+        self.parent.as_deref().unwrap_or(&self.set)
+    }
+}
+
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct CartridgeDetails {
     pub xband: bool,
@@ -84,6 +101,7 @@ pub struct CartridgeDetails {
     pub code: Option<String>,
     pub publisher: Option<String>,
     pub year: Option<u16>,
+    pub neogeo: Option<NeoGeoEntry>,
 }
 
 #[derive(Clone, Debug)]
@@ -333,6 +351,7 @@ pub struct GameList {
     regions: BTreeSet<String>,
     visible_games: Vec<GameId>,
     focus: ListFocus<GameId>,
+    version_selection: BTreeMap<String, GameId>,
     changed: bool,
     status: LibraryStatus,
     scan_progress: Option<String>,
@@ -910,6 +929,7 @@ impl GameList {
                 viewer_unavailable = self.pictures.unavailable(&key).then_some(index);
             }
         }
+        let versions = self.version_choices(selected);
         let model = sidebar::Model {
             report_log: self.report_logs.get(&selected).map(String::as_str),
             game: &entry.game,
@@ -928,6 +948,7 @@ impl GameList {
             viewer_picture,
             viewer_unavailable,
             hosted_cover: entry.cover(&self.database, 0).is_some(),
+            versions: &versions,
         };
         let output = self.details.draw(
             ui,
@@ -936,6 +957,19 @@ impl GameList {
             &mut self.view,
             &model,
         );
+        if let Some(next_id) = output.select_version
+            && let Some(group) = self
+                .entries
+                .get(&next_id)
+                .and_then(|entry| entry.game.details.neogeo.as_ref())
+                .map(|meta| meta.group_key().to_owned())
+        {
+            self.version_selection.insert(group, next_id);
+            self.focus.request(next_id);
+            self.details_game = Some(next_id);
+            self.changed = true;
+            ui.ctx().request_repaint();
+        }
         if ((!narrow && self.view.details_open) || self.details.sheet)
             && !entry.game.details.missing
         {
@@ -949,6 +983,34 @@ impl GameList {
             ui.ctx().request_repaint();
         }
         output.command
+    }
+
+    fn version_choices(&self, selected: GameId) -> Vec<sidebar::VersionChoice> {
+        let Some(group) = self
+            .entries
+            .get(&selected)
+            .and_then(|entry| entry.game.details.neogeo.as_ref())
+            .map(NeoGeoEntry::group_key)
+        else {
+            return Vec::new();
+        };
+        let mut versions: Vec<_> = self
+            .entries
+            .iter()
+            .filter_map(|(&id, entry)| {
+                let meta = entry.game.details.neogeo.as_ref()?;
+                (meta.group_key() == group).then(|| sidebar::VersionChoice {
+                    id,
+                    label: meta.set.clone(),
+                    support: meta.support.clone(),
+                    is_parent: meta.parent.is_none(),
+                })
+            })
+            .collect();
+        versions.sort_by(|a, b| {
+            (!a.is_parent, a.label.as_str(), a.id).cmp(&(!b.is_parent, b.label.as_str(), b.id))
+        });
+        versions
     }
 
     fn navigate_collection(&mut self, ui: &Ui, sidebar_id: egui::Id, has_focus: bool) {
@@ -1752,12 +1814,49 @@ impl GameList {
         self.filter.system = selected;
         let query = self.filter.text.to_lowercase();
         self.rows.clear();
-        self.rows
-            .extend(self.entries.iter().filter_map(|(&id, entry)| {
-                ((selected == System::All || selected == entry.game.catalogue_system)
-                    && matches_filters(entry, &query))
-                .then_some(id)
-            }));
+        let mut grouped: BTreeMap<String, Vec<GameId>> = BTreeMap::new();
+        let mut ungrouped = Vec::new();
+        for (&id, entry) in &self.entries {
+            if !((selected == System::All || selected == entry.game.catalogue_system)
+                && matches_filters(entry, &query))
+            {
+                continue;
+            }
+            if let Some(meta) = &entry.game.details.neogeo {
+                grouped
+                    .entry(meta.group_key().to_owned())
+                    .or_default()
+                    .push(id);
+            } else {
+                ungrouped.push(id);
+            }
+        }
+        self.rows.extend(ungrouped);
+        for (group, mut ids) in grouped {
+            ids.sort_by_key(|id| {
+                let entry = &self.entries[id];
+                let is_clone = entry
+                    .game
+                    .details
+                    .neogeo
+                    .as_ref()
+                    .is_some_and(|meta| meta.parent.is_some());
+                let set = entry
+                    .game
+                    .details
+                    .neogeo
+                    .as_ref()
+                    .map_or("", |meta| meta.set.as_str());
+                (is_clone, set, *id)
+            });
+            let chosen = self
+                .version_selection
+                .get(&group)
+                .copied()
+                .filter(|id| ids.contains(id))
+                .unwrap_or(ids[0]);
+            self.rows.push(chosen);
+        }
         let sort = self.sort();
         self.rows.sort_unstable_by(|a, b| {
             sort.compare(&self.entries[a], &self.entries[b], &self.database)

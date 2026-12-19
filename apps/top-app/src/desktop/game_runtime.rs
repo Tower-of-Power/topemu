@@ -544,6 +544,26 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     None,
                 )
             }
+            ShellCommand::NeoGeoCoin1 => (
+                Command::NeoGeoCabinet(top_runtime::NeoGeoCabinetAction::Coin1),
+                None,
+            ),
+            ShellCommand::NeoGeoCoin2 => (
+                Command::NeoGeoCabinet(top_runtime::NeoGeoCabinetAction::Coin2),
+                None,
+            ),
+            ShellCommand::NeoGeoTest => (
+                Command::NeoGeoCabinet(top_runtime::NeoGeoCabinetAction::Test),
+                None,
+            ),
+            ShellCommand::NeoGeoService => (
+                Command::NeoGeoCabinet(top_runtime::NeoGeoCabinetAction::Service),
+                None,
+            ),
+            ShellCommand::OpenNeoGeoManager => {
+                self.neogeo_manager.open();
+                return Ok(());
+            }
             ShellCommand::RewindField => (Command::Rewind { fields: 1 }, None),
             ShellCommand::ToggleFastForward => {
                 return game.playback.update(

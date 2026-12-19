@@ -26,6 +26,7 @@ pub enum System {
     MegaLd,
     Sc3000,
     Sg1000,
+    NeoGeo,
     NeoGeoCd,
     Unidentified,
     Atari2600,
@@ -58,7 +59,7 @@ const fn info(
 }
 
 impl System {
-    pub const ROWS: [Self; 15] = [
+    pub const ROWS: [Self; 16] = [
         Self::All,
         Self::Atari2600,
         Self::S32x,
@@ -70,6 +71,7 @@ impl System {
         Self::MegaLd,
         Self::Sc3000,
         Self::Sg1000,
+        Self::NeoGeo,
         Self::NeoGeoCd,
         Self::NeoGeoPocket,
         Self::NeoGeoPocketColor,
@@ -121,6 +123,13 @@ impl System {
             ),
             Self::Sc3000 => info("sega.sc3000", "Sega - SC-3000", "SC-3000", sg, "SC"),
             Self::Sg1000 => info("sega.sg1000", "Sega - SG-1000", "SG-1000", sg, "SG"),
+            Self::NeoGeo => info(
+                "snk.neogeo",
+                "SNK - Neo Geo",
+                "Neo Geo",
+                Color32::from_rgb(204, 152, 92),
+                "NEO",
+            ),
             Self::NeoGeoCd => info(
                 "snk.ngcd",
                 "SNK - Neo Geo CD",
@@ -146,7 +155,7 @@ impl System {
         }
     }
 
-    pub const CATALOG: [Self; 13] = [
+    pub const CATALOG: [Self; 14] = [
         Self::Atari2600,
         Self::S32x,
         Self::X32Cd,
@@ -157,6 +166,7 @@ impl System {
         Self::MegaLd,
         Self::Sc3000,
         Self::Sg1000,
+        Self::NeoGeo,
         Self::NeoGeoCd,
         Self::NeoGeoPocket,
         Self::NeoGeoPocketColor,

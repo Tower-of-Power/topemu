@@ -64,6 +64,30 @@ const JOYPAD: u32 = 1;
 
 /// Stable host option key for Neo Geo cartridge run-ahead depth.
 pub const NEOGEO_RUN_AHEAD_KEY: &str = "neogeo_run_ahead";
+/// Board variant choice (`"auto"` or a `BoardVariant::key()` slug).
+pub const NEOGEO_BOARD_KEY: &str = "neogeo_board";
+/// BIOS region preference (`"auto"`, `"europe"`, `"usa"`, `"japan"`, `"asia"`).
+pub const NEOGEO_REGION_KEY: &str = "neogeo_region";
+/// BIOS selection (`"auto"`, `"stock"`, `"universe"`, `"debug"`).
+pub const NEOGEO_BIOS_KEY: &str = "neogeo_bios";
+/// MVS uPD4990A RTC clock policy (`"host"` or `"fixed"`).
+pub const NEOGEO_RTC_KEY: &str = "neogeo_rtc";
+/// Boot-class MVS DIP SW1 (bit 0): setting mode at boot.
+pub const NEOGEO_DIP_SETTING_KEY: &str = "neogeo_dip_setting";
+/// Boot-class MVS DIP SW2 (bit 1): coin chutes / VS cabinet.
+pub const NEOGEO_DIP_CHUTES_KEY: &str = "neogeo_dip_chutes";
+/// Boot-class MVS DIP SW3 (bit 2): joystick / mahjong panel.
+pub const NEOGEO_DIP_CONTROLLER_KEY: &str = "neogeo_dip_controller";
+/// Boot-class MVS DIP SW4–5 (bits 3–4): link cabinet ID (`"0"`..=`"3"`).
+pub const NEOGEO_DIP_COMM_ID_KEY: &str = "neogeo_dip_comm_id";
+/// Boot-class MVS DIP SW6 (bit 5): multi-play link enable.
+pub const NEOGEO_DIP_LINK_KEY: &str = "neogeo_dip_link";
+/// Live-class MVS DIP SW7 (bit 6): free play.
+pub const NEOGEO_DIP_FREE_PLAY_KEY: &str = "neogeo_dip_free_play";
+/// Live-class MVS DIP SW8 (bit 7): freeze (software stop mode).
+pub const NEOGEO_DIP_FREEZE_KEY: &str = "neogeo_dip_freeze";
+/// Presentation-only 304-px horizontal crop (trims 8 px per side, ADR-0005).
+pub const NEOGEO_CROP_304_KEY: &str = "neogeo_crop_304";
 
 const UNIVERSE_CLAIM_REFUSAL: &str = "Universe BIOS is refused under Hardcore, Ranked, and Verify because its guest menu can enable cheats after boot.";
 const DIAGNOSTIC_CLAIM_REFUSAL: &str = "Diagnostic firmware, board overrides, and region overrides are refused under Hardcore, Ranked, and Verify.";
@@ -188,33 +212,193 @@ impl ResolvedNeoGeoSettings {
 
     #[must_use]
     pub fn option_schema(&self) -> (Vec<OptionCategory>, Vec<OptionDef>) {
-        let categories = vec![OptionCategory {
-            key: "neogeo".into(),
-            label: "Neo Geo".into(),
-            description: "Neo Geo AES/MVS cartridge presentation and run-ahead settings.".into(),
-        }];
-        let defs = vec![OptionDef {
-            key: NEOGEO_RUN_AHEAD_KEY.into(),
-            label: "Run-ahead".into(),
-            description: "Predict future fields in a private slot to reduce input latency.".into(),
-            category: Some("neogeo".into()),
-            values: [0u8, 1, 2]
-                .into_iter()
-                .map(|d| OptionValue {
-                    key: format!("{d}"),
-                    label: if d == 0 {
-                        "Off".into()
-                    } else {
-                        format!("{d} frame{}", if d == 1 { "" } else { "s" })
-                    },
-                })
-                .collect(),
-            default: "0".into(),
-            takes_effect_on_load: false,
-            enhancement: Some(EnhancementClass::Configuration),
-        }];
-        (categories, defs)
+        neogeo_option_schema()
     }
+}
+
+/// Build the per-system Settings schema for Neo Geo AES/MVS cartridges.
+///
+/// Options use PR #1244's `general` and `video` tabs. Boot-class MVS DIPs
+/// (SW1–SW6) take effect on load; live-class DIPs (SW7 Free play, SW8 Freeze)
+/// and the 304-px presentation crop apply immediately without restart.
+#[must_use]
+pub fn neogeo_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
+    let val = |key: &str, label: &str| OptionValue {
+        key: key.into(),
+        label: label.into(),
+    };
+    let on_off = || vec![val("off", "Off"), val("on", "On")];
+    let opt = |key: &str,
+               label: &str,
+               description: &str,
+               category: &str,
+               values: Vec<OptionValue>,
+               default: &str,
+               cold: bool,
+               enhancement: EnhancementClass| OptionDef {
+        key: key.into(),
+        label: label.into(),
+        description: description.into(),
+        category: Some(category.into()),
+        values,
+        default: default.into(),
+        takes_effect_on_load: cold,
+        enhancement: Some(enhancement),
+    };
+    let categories = vec![
+        OptionCategory {
+            key: "general".into(),
+            label: "General".into(),
+            description: "Board, BIOS, region, clock, DIP switches, and run-ahead. Add firmware files in the BIOS section above.".into(),
+        },
+        OptionCategory {
+            key: "video".into(),
+            label: "Video".into(),
+            description: "Presentation settings for the Neo Geo picture (ADR-0005).".into(),
+        },
+    ];
+    let defs = vec![
+        opt(
+            NEOGEO_REGION_KEY,
+            "Region",
+            "Preferred BIOS region. Auto uses the world/Europe BIOS (sp-s2.sp1 on MVS, neo-epo.bin on AES).",
+            "general",
+            vec![
+                val("auto", "Auto (World / Europe)"),
+                val("europe", "Europe"),
+                val("usa", "USA"),
+                val("japan", "Japan"),
+                val("asia", "Asia"),
+            ],
+            "auto",
+            true,
+            EnhancementClass::Configuration,
+        ),
+        opt(
+            NEOGEO_BIOS_KEY,
+            "BIOS",
+            "Stock SNK firmware, Universe BIOS (refused by integrity claims), or the AES development ROM.",
+            "general",
+            vec![
+                val("auto", "Auto (stock preferred)"),
+                val("stock", "Stock SNK BIOS"),
+                val("universe", "Universe BIOS"),
+                val("debug", "Development BIOS (AES only)"),
+            ],
+            "auto",
+            true,
+            EnhancementClass::Configuration,
+        ),
+        opt(
+            NEOGEO_RTC_KEY,
+            "Clock",
+            "MVS uPD4990A battery calendar seed at cold boot. Ignored on AES (no calendar chip).",
+            "general",
+            vec![val("host", "Host clock"), val("fixed", "Fixed calendar")],
+            "host",
+            true,
+            EnhancementClass::Configuration,
+        ),
+        opt(
+            NEOGEO_DIP_FREE_PLAY_KEY,
+            "Free play (DIP SW7 · Live)",
+            "MVS live-class switch. Applies immediately without restarting.",
+            "general",
+            on_off(),
+            "off",
+            false,
+            EnhancementClass::Configuration,
+        ),
+        opt(
+            NEOGEO_DIP_FREEZE_KEY,
+            "Freeze (DIP SW8 · Live)",
+            "MVS live-class software stop mode. Applies immediately without restarting.",
+            "general",
+            on_off(),
+            "off",
+            false,
+            EnhancementClass::Configuration,
+        ),
+        opt(
+            NEOGEO_DIP_SETTING_KEY,
+            "Service menu at boot (DIP SW1 · Boot)",
+            "MVS boot-class switch. Enters the BIOS settings menu on the next boot.",
+            "general",
+            on_off(),
+            "off",
+            true,
+            EnhancementClass::Configuration,
+        ),
+        opt(
+            NEOGEO_DIP_CHUTES_KEY,
+            "Coin chutes / VS cabinet (DIP SW2 · Boot)",
+            "MVS boot-class switch. Applies on the next boot.",
+            "general",
+            vec![
+                val("off", "Normal (1/2 chutes)"),
+                val("on", "VS / 2/4 chutes"),
+            ],
+            "off",
+            true,
+            EnhancementClass::Configuration,
+        ),
+        opt(
+            NEOGEO_DIP_CONTROLLER_KEY,
+            "Controller panel (DIP SW3 · Boot)",
+            "MVS boot-class switch. Applies on the next boot.",
+            "general",
+            vec![val("off", "Joystick"), val("on", "Mahjong panel")],
+            "off",
+            true,
+            EnhancementClass::Configuration,
+        ),
+        opt(
+            NEOGEO_DIP_COMM_ID_KEY,
+            "Link cabinet ID (DIP SW4–5 · Boot)",
+            "MVS boot-class switch for multi-play cabinets. Applies on the next boot.",
+            "general",
+            vec![
+                val("0", "Cabinet 1"),
+                val("1", "Cabinet 2"),
+                val("2", "Cabinet 3"),
+                val("3", "Cabinet 4"),
+            ],
+            "0",
+            true,
+            EnhancementClass::Configuration,
+        ),
+        opt(
+            NEOGEO_DIP_LINK_KEY,
+            "Link enable (DIP SW6 · Boot)",
+            "MVS boot-class switch enabling multi-play link. Applies on the next boot.",
+            "general",
+            on_off(),
+            "off",
+            true,
+            EnhancementClass::Configuration,
+        ),
+        opt(
+            NEOGEO_RUN_AHEAD_KEY,
+            "Run-ahead",
+            "Predict future fields in a private slot to reduce input latency.",
+            "general",
+            vec![val("0", "Off"), val("1", "1 frame"), val("2", "2 frames")],
+            "0",
+            false,
+            EnhancementClass::Configuration,
+        ),
+        opt(
+            NEOGEO_CROP_304_KEY,
+            "304 px crop",
+            "Crop 8 pixels from each side for the 304×224 arcade viewport. Presentation only (ADR-0005); core raster and timing stay unchanged.",
+            "video",
+            on_off(),
+            "off",
+            false,
+            EnhancementClass::FinalPresentation,
+        ),
+    ];
+    (categories, defs)
 }
 
 /// Immutable replay and compatibility identity for a Neo Geo cartridge session
@@ -426,6 +610,83 @@ impl NeoGeoSession {
         ))
     }
 
+    /// Boot an explicit [`top_core::neogeo::BoardVariant`] row backed by a
+    /// [`NeoGeoStart`] returned by [`crate::neogeo_open_saves`].
+    ///
+    /// # Errors
+    /// Rejects unavailable variants, cabinet/card mismatches, invalid firmware,
+    /// or cartridge regions that exceed their bus.
+    pub fn boot_variant_with_saves(
+        variant: top_core::neogeo::BoardVariant,
+        firmware: Firmware,
+        cartridge: Option<Cartridge>,
+        start: NeoGeoStart,
+        settings: ResolvedNeoGeoSettings,
+    ) -> Result<Self, top_core::neogeo::BootError> {
+        let system = System::neogeo_boot_variant(
+            variant,
+            firmware,
+            cartridge,
+            &start.cabinet,
+            &start.card,
+            NonZeroU64::MIN,
+        )?;
+        Ok(Self::build(
+            system,
+            Some(start.saves),
+            start.bios_change,
+            start.rtc_seed,
+            settings,
+        ))
+    }
+
+    /// Current active-low MVS hard DIP byte (or `0xFF` on AES).
+    #[must_use]
+    pub fn current_dips(&self) -> u8 {
+        self.system.neogeo_debug_system().dips
+    }
+
+    /// Toggle one live-class MVS hard DIP bit (SW7 Free play = bit 6,
+    /// SW8 Freeze = bit 7). Active low: `on = true` clears the bit.
+    ///
+    /// # Errors
+    /// Rejects AES boards, boot-class bits, or full input queues.
+    pub fn set_live_dip_bit(&mut self, bit: u8, on: bool) -> Result<(), EventError> {
+        if self.board() != Board::Mvs {
+            return Err(EventError::Unsupported);
+        }
+        let mask = match bit {
+            6 => top_core::neogeo::mvs::DIP_FREE_PLAY,
+            7 => top_core::neogeo::mvs::DIP_FREEZE,
+            _ => return Err(EventError::Unsupported),
+        };
+        let current = self.current_dips();
+        let next = if on { current & !mask } else { current | mask };
+        let at = self.cut();
+        self.submit_input(at, Input::Dips(next))
+    }
+
+    /// Whether a memory card is currently inserted in the slot.
+    #[must_use]
+    pub const fn card_inserted(&self) -> bool {
+        self.system.neogeo_card().inserted()
+    }
+
+    /// Whether the memory card's physical write-protect switch is engaged.
+    #[must_use]
+    pub const fn card_write_protected(&self) -> bool {
+        self.system.neogeo_card().write_protected()
+    }
+
+    /// Whether this session's board fits a physical memory-card slot.
+    #[must_use]
+    pub const fn has_card_slot(&self) -> bool {
+        match self.system.neogeo_variant() {
+            Some(variant) => variant.has_card_slot(),
+            None => true,
+        }
+    }
+
     /// Construct a session around an already-booted `System<NeoGeo>` with
     /// default stock settings and no durable store.
     #[must_use]
@@ -437,6 +698,83 @@ impl NeoGeoSession {
             NeoGeoRtcOrigin::Default,
         );
         Self::build(system, None, None, None, settings)
+    }
+
+    /// Boot an explicit [`top_core::neogeo::BoardVariant`] row backed by a
+    /// [`NeoGeoStart`] returned by [`crate::neogeo_open_saves`].
+    ///
+    /// # Errors
+    /// Rejects unavailable variants, cabinet/card mismatches, invalid firmware,
+    /// or cartridge regions that exceed their bus.
+    pub fn boot_variant_with_saves(
+        variant: top_core::neogeo::BoardVariant,
+        firmware: Firmware,
+        cartridge: Option<Cartridge>,
+        start: NeoGeoStart,
+        settings: ResolvedNeoGeoSettings,
+    ) -> Result<Self, top_core::neogeo::BootError> {
+        let system = System::neogeo_boot_variant(
+            variant,
+            firmware,
+            cartridge,
+            &start.cabinet,
+            &start.card,
+            NonZeroU64::MIN,
+        )?;
+        Ok(Self::build(
+            system,
+            Some(start.saves),
+            start.bios_change,
+            start.rtc_seed,
+            settings,
+        ))
+    }
+
+    /// Current active-low MVS hard DIP byte (or `0xFF` on AES).
+    #[must_use]
+    pub fn current_dips(&self) -> u8 {
+        self.system.neogeo_debug_system().dips
+    }
+
+    /// Toggle one live-class MVS hard DIP bit (SW7 Free play = bit 6,
+    /// SW8 Freeze = bit 7). Active low: `on = true` clears the bit.
+    ///
+    /// # Errors
+    /// Rejects AES boards, boot-class bits, or full input queues.
+    pub fn set_live_dip_bit(&mut self, bit: u8, on: bool) -> Result<(), EventError> {
+        if self.board() != Board::Mvs {
+            return Err(EventError::Unsupported);
+        }
+        let mask = match bit {
+            6 => top_core::neogeo::mvs::DIP_FREE_PLAY,
+            7 => top_core::neogeo::mvs::DIP_FREEZE,
+            _ => return Err(EventError::Unsupported),
+        };
+        let current = self.current_dips();
+        let next = if on { current & !mask } else { current | mask };
+        let at = self.cut();
+        self.submit_input(at, Input::Dips(next))
+    }
+
+    /// Whether a memory card is currently inserted in the slot.
+    #[must_use]
+    pub const fn card_inserted(&self) -> bool {
+        self.system.neogeo_card().inserted()
+    }
+
+    /// Whether the memory card's physical write-protect switch is engaged.
+    #[must_use]
+    pub const fn card_write_protected(&self) -> bool {
+        self.system.neogeo_card().write_protected()
+    }
+
+    /// Whether this session's board fits a physical memory-card slot.
+    #[must_use]
+    pub const fn has_card_slot(&self) -> bool {
+        match self.system.neogeo_variant() {
+            Some(variant) => variant.has_card_slot(),
+            None => true,
+        }
     }
 
     /// Construct a session around an already-booted `System<NeoGeo>` with
@@ -1140,6 +1478,13 @@ impl CoreSession for NeoGeoSession {
                 self.set_run_ahead(depth);
                 Ok(())
             }
+            HostEventKind::Option { key, value } if key == NEOGEO_DIP_FREE_PLAY_KEY => {
+                self.set_live_dip_bit(6, value == "on")
+            }
+            HostEventKind::Option { key, value } if key == NEOGEO_DIP_FREEZE_KEY => {
+                self.set_live_dip_bit(7, value == "on")
+            }
+            HostEventKind::Option { key, .. } if key == NEOGEO_CROP_304_KEY => Ok(()),
             HostEventKind::Reset(ResetKind::Soft) => self.submit_input(at, Input::Reset),
             _ => Err(EventError::Unsupported),
         }

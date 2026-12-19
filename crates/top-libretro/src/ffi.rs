@@ -265,8 +265,11 @@ impl Core {
             Session::Md(Box::new(session))
         } else {
             match payload.family {
-                // The Pocket's libretro core is its own plan item (#314).
-                Family::Atari2600 | Family::NeoGeoPocket | Family::NeoGeoPocketColor => {
+                // The Pocket and Neo Geo cartridge libretro cores are separate plan items (#314, #968).
+                Family::Atari2600
+                | Family::NeoGeoPocket
+                | Family::NeoGeoPocketColor
+                | Family::NeoGeo => {
                     let error = top_session::UnsupportedCartridgeFamily(payload.family.label());
                     self.diagnostic(abi::LogLevel::Error, &error.to_string());
                     return false;

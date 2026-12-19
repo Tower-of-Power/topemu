@@ -70,16 +70,19 @@ pub enum Layout {
     Atari2600,
     /// The Neo Geo Pocket and Pocket Color: one stick, A, B and Option.
     NeoGeoPocket,
+    /// Neo Geo AES / MVS cartridges: stick, A, B, C, D, Start and Select.
+    NeoGeo,
 }
 
 impl Layout {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::MegaDrive,
         Self::MasterSystem,
         Self::GameGear,
         Self::NeoGeoCd,
         Self::Atari2600,
         Self::NeoGeoPocket,
+        Self::NeoGeo,
     ];
 
     #[must_use]
@@ -98,6 +101,7 @@ impl Layout {
             Self::NeoGeoCd => ("ngcd_bindings", "game_ngcd_bindings"),
             Self::Atari2600 => ("a26_bindings", "game_a26_bindings"),
             Self::NeoGeoPocket => ("ngp_bindings", "game_ngp_bindings"),
+            Self::NeoGeo => ("neogeo_bindings", "game_neogeo_bindings"),
         }
     }
 
@@ -106,7 +110,7 @@ impl Layout {
         if self == Self::MegaDrive {
             return default_bindings();
         }
-        if self == Self::NeoGeoCd {
+        if matches!(self, Self::NeoGeoCd | Self::NeoGeo) {
             return default_ngcd_bindings();
         }
         if self == Self::Atari2600 {

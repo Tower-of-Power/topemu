@@ -40,6 +40,8 @@ pub struct Config {
     pub a26_bindings: Vec<Binding>,
     #[serde(default = "default_ngp_bindings")]
     pub ngp_bindings: Vec<Binding>,
+    #[serde(default = "default_ngcd_bindings")]
+    pub neogeo_bindings: Vec<Binding>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sc_key_bindings: Vec<ScKeyBinding>,
     #[serde(default)]
@@ -68,6 +70,8 @@ pub struct Config {
     pub game_a26_bindings: BTreeMap<String, Vec<RowOverride>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub game_ngp_bindings: BTreeMap<String, Vec<RowOverride>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub game_neogeo_bindings: BTreeMap<String, Vec<RowOverride>>,
     /// Hotkeys that differ from the shell's defaults, or that must be
     /// stored for a reload to give the session's table: action id to a
     /// shortcut such as "Space" or "Ctrl+F5", or "" for none (Q96).
@@ -91,6 +95,7 @@ impl Default for Config {
             ngcd_bindings: default_ngcd_bindings(),
             a26_bindings: default_a26_bindings(),
             ngp_bindings: default_ngp_bindings(),
+            neogeo_bindings: default_ngcd_bindings(),
             gg_bindings: default_gg_bindings(),
             sc_key_bindings: Vec::new(),
             content_paths: Vec::new(),
@@ -103,6 +108,7 @@ impl Default for Config {
             game_ngcd_bindings: BTreeMap::new(),
             game_a26_bindings: BTreeMap::new(),
             game_ngp_bindings: BTreeMap::new(),
+            game_neogeo_bindings: BTreeMap::new(),
             game_gg_bindings: BTreeMap::new(),
             hotkeys: BTreeMap::new(),
             library_view: toml::Table::new(),
@@ -121,6 +127,7 @@ impl Config {
             Layout::NeoGeoCd => &self.ngcd_bindings,
             Layout::Atari2600 => &self.a26_bindings,
             Layout::NeoGeoPocket => &self.ngp_bindings,
+            Layout::NeoGeo => &self.neogeo_bindings,
         }
     }
 
@@ -132,6 +139,7 @@ impl Config {
             Layout::NeoGeoCd => &mut self.ngcd_bindings,
             Layout::Atari2600 => &mut self.a26_bindings,
             Layout::NeoGeoPocket => &mut self.ngp_bindings,
+            Layout::NeoGeo => &mut self.neogeo_bindings,
         }
     }
 
@@ -144,6 +152,7 @@ impl Config {
             Layout::NeoGeoCd => &self.game_ngcd_bindings,
             Layout::Atari2600 => &self.game_a26_bindings,
             Layout::NeoGeoPocket => &self.game_ngp_bindings,
+            Layout::NeoGeo => &self.game_neogeo_bindings,
         }
     }
 
@@ -155,6 +164,7 @@ impl Config {
             Layout::NeoGeoCd => &mut self.game_ngcd_bindings,
             Layout::Atari2600 => &mut self.game_a26_bindings,
             Layout::NeoGeoPocket => &mut self.game_ngp_bindings,
+            Layout::NeoGeo => &mut self.game_neogeo_bindings,
         }
     }
 
@@ -538,6 +548,7 @@ impl ConfigFile {
             Layout::NeoGeoCd,
             Layout::Atari2600,
             Layout::NeoGeoPocket,
+            Layout::NeoGeo,
         ] {
             let (key, _) = layout.config_keys();
             if !self.document.contains_key(key)

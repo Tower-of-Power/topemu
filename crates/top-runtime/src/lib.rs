@@ -48,10 +48,17 @@ pub use observe::{PacketIdentity, SharedObservation};
 pub use pacing::vsync_interval;
 pub use session::{FieldCadence, FixedVsyncField, LinkedGgSession, RuntimeSession};
 pub use top_session::{
-    NEOGEO_RUN_AHEAD_KEY, NGCD_PROTECTION_OPTION_KEY, NGCD_SPEED_OPTION_KEY, NeoGeoFirmwareClass,
-    NeoGeoMovie, NeoGeoMovieEntry, NeoGeoReplayIdentity, NeoGeoRtcOrigin, NeoGeoSession,
-    NgcdFirmwareClass, NgcdReplayIdentity, NgcdSession, ResolvedNeoGeoSettings,
-    ResolvedNgcdSettings, ngcd_card_filename,
+    NEOGEO_BIOS_KEY, NEOGEO_BOARD_KEY, NEOGEO_CROP_304_KEY, NEOGEO_DIP_CHUTES_KEY,
+    NEOGEO_DIP_COMM_ID_KEY, NEOGEO_DIP_CONTROLLER_KEY, NEOGEO_DIP_FREE_PLAY_KEY,
+    NEOGEO_DIP_FREEZE_KEY, NEOGEO_DIP_LINK_KEY, NEOGEO_DIP_SETTING_KEY, NEOGEO_MEMCARD_BYTES,
+    NEOGEO_REGION_KEY, NEOGEO_RTC_KEY, NEOGEO_RUN_AHEAD_KEY, NGCD_PROTECTION_OPTION_KEY,
+    NGCD_SPEED_OPTION_KEY, NeoGeoAvailability, NeoGeoBoard, NeoGeoBoardVariant, NeoGeoBootError,
+    NeoGeoCabinetBoot, NeoGeoCalendar, NeoGeoCardBoot, NeoGeoCardSlot, NeoGeoFirmware,
+    NeoGeoFirmwareClass, NeoGeoFit, NeoGeoInput, NeoGeoMovie, NeoGeoMovieEntry, NeoGeoOpenError,
+    NeoGeoOpenRequest, NeoGeoReplayIdentity, NeoGeoRtcChoice, NeoGeoRtcOrigin, NeoGeoRtcPolicy,
+    NeoGeoRtcSeed, NeoGeoSaves, NeoGeoSession, NeoGeoStart, NeoGeoUpd4990a, NgcdFirmwareClass,
+    NgcdReplayIdentity, NgcdSession, ResolvedNeoGeoSettings, ResolvedNgcdSettings,
+    neogeo_open_saves, neogeo_option_schema, ngcd_card_filename,
 };
 pub use video::FrameReceiver;
 
@@ -96,6 +103,8 @@ pub enum Command {
     Input(HostEvent),
     /// Press or flip an Atari 2600 console switch from the next field cut.
     Console(input::ConsoleAction),
+    /// Perform an MVS cabinet or memory-card action on a running Neo Geo cartridge session.
+    NeoGeoCabinet(NeoGeoCabinetAction),
     Save {
         label: String,
     },
@@ -332,6 +341,43 @@ pub struct Status {
     pub save_failures: u64,
     /// Bound loopback address when a live GDB stub listener is active.
     pub gdb_addr: Option<std::net::SocketAddr>,
+    /// Live Neo Geo cartridge cabinet and memory-card state.
+    pub neogeo: Option<NeoGeoStatus>,
+}
+
+/// Live Neo Geo cabinet and memory-card snapshot published in [`Status`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NeoGeoStatus {
+    pub is_mvs: bool,
+    pub has_card_slot: bool,
+    pub card_inserted: bool,
+    pub card_write_protected: bool,
+    pub saves_detached: bool,
+    pub dips: u8,
+    pub active_card_id: Option<[u8; 16]>,
+}
+
+/// Host command for Neo Geo MVS cabinet switches and memory-card management.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum NeoGeoCabinetAction {
+    Coin1,
+    Coin2,
+    Test,
+    Service,
+    SetLiveDip {
+        bit: u8,
+        on: bool,
+    },
+    InsertCard {
+        id: [u8; 16],
+        sealed: Option<Vec<u8>>,
+        expected_head: u64,
+        write_protected: bool,
+    },
+    EjectCard,
+    SetCardWriteProtect(bool),
+    ExportCard,
+    DetachSaves,
 }
 
 type MldOperation = Box<dyn FnOnce(Option<&mut top_session::mld::MldSession>) + Send>;
