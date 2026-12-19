@@ -426,7 +426,7 @@ fn a_breakpoint_splits_restores_and_reaches_the_same_digest_on_both_cpus() {
     }
 }
 
-// TODO(M-NG cleanup pass): remove `#[ignore]` once `4e474352 2 <digest>` is
+// TODO(M-NG cleanup pass): remove `#[ignore]` once `4e474352 4 <digest>` is
 // appended to `schema.lock`.
 #[test]
 #[ignore = "M-NG cleanup pass: refill goldens"]
@@ -968,7 +968,7 @@ fn the_calendar_pins_reach_the_68000_on_bits_6_and_7_of_the_coin_byte() {
     assert_eq!(work[0x401] & 0x3f, 0x3f);
 }
 
-// TODO(M-NG cleanup pass): remove `#[ignore]` once `4e474352 2 <digest>` is
+// TODO(M-NG cleanup pass): remove `#[ignore]` once `4e474352 4 <digest>` is
 // appended to `schema.lock`.
 #[test]
 #[ignore = "M-NG cleanup pass: refill goldens"]
@@ -1730,6 +1730,150 @@ fn mslugx_serial_state_survives_soft_reset() {
 }
 
 #[test]
+fn sma_id_rng_banks_plain_latch_reset_and_restore_over_the_bus() {
+    let board = Board::Mvs;
+    let mut code = Code::default();
+    // ID register word and byte reads ($2FE446 / $2FE447 -> $9A37, $9A, $37).
+    code.copy_word(0x2f_e446, 0x10_0200);
+    code.copy_byte(0x2f_e446, 0x10_0202);
+    code.copy_byte(0x2f_e447, 0x10_0203);
+    // RNG word reads from reset seed $2345 -> $2345, then $468A; byte reads advance once each.
+    code.copy_word(0x2f_fff8, 0x10_0204);
+    code.copy_word(0x2f_fffa, 0x10_0206);
+    code.copy_byte(0x2f_fff8, 0x10_0208); // high byte of $8D14 -> new $1A29
+    code.copy_byte(0x2f_fffb, 0x10_0209); // low byte of $1A29 -> new $3452
+    // Byte write to kof99 bank register ($2FFFF0) is ignored (quirk 26).
+    code.write_byte(0x2f_fff1, 0xff);
+    code.copy_byte(0x20_0000, 0x10_020a); // still bank 0 ($100000 marker = 0x10)
+    // Word write selecting kof99 bank index 1 (bit 14 -> $200000 marker = 0x20).
+    code.write_word(0x2f_fff0, 1 << 14);
+    code.copy_byte(0x20_0000, 0x10_020b);
+    // Plain latch write at $2FFFF4 selects plain bank 2 ($300000 marker = 0x30, quirk 28).
+    code.write_word(0x2f_fff4, 0x0002);
+    code.copy_byte(0x20_0000, 0x10_020c);
+    // Word write to SMA bank register clears plain-latch override and picks index 32 ($698000 marker = 0x69).
+    code.write_word(0x2f_fff0, 1 << 5);
+    code.copy_byte(0x20_0000, 0x10_020d);
+
+    let make = || {
+        let mut cart = protection_cartridge(
+            0x90_0000,
+            0x100,
+            &code.0,
+            ProtectionKind::SmaKof99,
+            MslugxWorkRamHack::Enabled,
+        );
+        let p = &mut cart.p;
+        p[0x10_0000] = 0x10;
+        p[0x20_0000] = 0x20;
+        p[0x30_0000] = 0x30;
+        p[0x69_8000] = 0x69;
+        System::neogeo_boot(board, firmware(board), Some(cart), NonZeroU64::MIN).unwrap()
+    };
+
+    let mut sys = make();
+    // Side-effect-free peeks: ID returns $9A/$37, RNG returns None.
+    assert_eq!(sys.neogeo_debug_main_byte(0x2f_e446), Some(0x9a));
+    assert_eq!(sys.neogeo_debug_main_byte(0x2f_e447), Some(0x37));
+    assert_eq!(sys.neogeo_debug_main_byte(0x2f_fff8), None);
+    assert_eq!(sys.neogeo_debug_main_byte(0x2f_fffa), None);
+
+    let end = board.grid().field();
+    let mut cut = 0;
+    loop {
+        cut += 1_000;
+        assert!(cut < end, "SMA sequence never reached midpoint");
+        run(&mut sys, cut);
+        if work_word(&sys, 0x204) == 0x2345 && work_word(&sys, 0x206) == 0 {
+            break;
+        }
+    }
+    let mid_view = sys.neogeo_debug_banks_protection();
+    // Or-pattern: the cut can fall before ($468A) or after ($8D14) the second
+    // RNG read instruction fetches from $2FFFFA before storing to $100206.
+    assert!(matches!(
+        mid_view.protection,
+        NeoGeoProtectionView::Sma {
+            variant: SmaVariant::Kof99,
+            rng: 0x468a | 0x8d14,
+            bank_index: 0,
+            bank_base: 0x10_0000,
+            plain_latch_active: false,
+        }
+    ));
+
+    let mut scratch = sys.state_scratch();
+    let mut image = vec![0; sys.neogeo_positional_size()];
+    sys.save_neogeo_positional(&mut image, &mut scratch)
+        .unwrap();
+    run(&mut sys, end);
+    assert_eq!(work_word(&sys, 0x200), 0x9a37);
+    assert_eq!(work_word(&sys, 0x202), 0x9a37);
+    assert_eq!(work_word(&sys, 0x204), 0x2345);
+    assert_eq!(work_word(&sys, 0x206), 0x468a);
+    assert_eq!(work_word(&sys, 0x208), 0x8d29);
+    assert_eq!(work_word(&sys, 0x20a), 0x1020);
+    assert_eq!(work_word(&sys, 0x20c), 0x3069);
+
+    let mut restored = make();
+    restored
+        .load_neogeo_positional(&image, &mut scratch)
+        .unwrap();
+    assert_eq!(restored.neogeo_debug_banks_protection(), mid_view);
+    run(&mut restored, end);
+    assert_eq!(hash(&mut restored), hash(&mut sys));
+
+    // Soft reset restores RNG to $2345, bank index to 0, and clears plain latch (quirk 27).
+    restored
+        .submit_neogeo(at(board, end + 1_000), Input::Reset)
+        .unwrap();
+    run(&mut restored, 2 * end);
+    assert_eq!(work_word(&restored, 0x204), 0x2345);
+    assert_eq!(work_word(&restored, 0x20a), 0x1020);
+    assert_eq!(work_word(&restored, 0x20c), 0x3069);
+}
+
+#[test]
+fn sma_garou_rng_at_2ffff0_and_mslug3_no_rng() {
+    let board = Board::Mvs;
+    // Garou: read at $2FFFF0 returns RNG ($2345) and never changes the bank (quirk 29).
+    let mut garou_code = Code::default();
+    garou_code.write_word(0x2f_ffc0, 1 << 5); // garou index 1 -> $200000 marker
+    garou_code.copy_word(0x2f_fff0, 0x10_0200); // RNG read at $2FFFF0
+    garou_code.copy_byte(0x20_0000, 0x10_0202); // bank still index 1 ($200000)
+    let mut garou_cart = protection_cartridge(
+        0x90_0000,
+        0x100,
+        &garou_code.0,
+        ProtectionKind::SmaGarou,
+        MslugxWorkRamHack::Enabled,
+    );
+    garou_cart.p[0x20_0000] = 0x22;
+    let mut garou_sys =
+        System::neogeo_boot(board, firmware(board), Some(garou_cart), NonZeroU64::MIN).unwrap();
+    run(&mut garou_sys, board.grid().field());
+    assert_eq!(work_word(&garou_sys, 0x200), 0x2345);
+    assert_eq!(work_word(&garou_sys, 0x202) >> 8, 0x22);
+
+    // Metal Slug 3: no RNG addresses, so reads at $2FFFF8/$2FFFFA return banked P ROM.
+    let mut ms3_code = Code::default();
+    ms3_code.copy_word(0x2f_fff8, 0x10_0200);
+    let mut ms3_cart = protection_cartridge(
+        0x90_0000,
+        0x100,
+        &ms3_code.0,
+        ProtectionKind::SmaMslug3,
+        MslugxWorkRamHack::Enabled,
+    );
+    ms3_cart.p[0x1f_fff8..0x1f_fffa].copy_from_slice(&0xcafe_u16.to_be_bytes());
+    let mut ms3_sys =
+        System::neogeo_boot(board, firmware(board), Some(ms3_cart), NonZeroU64::MIN).unwrap();
+    assert_eq!(ms3_sys.neogeo_debug_main_byte(0x2f_fff8), Some(0xca));
+    run(&mut ms3_sys, board.grid().field());
+    assert_eq!(work_word(&ms3_sys, 0x200), 0xcafe);
+}
+
+#[test]
 fn protection_device_choice_is_part_of_configuration_identity() {
     let id = |protection| {
         let cart = Cartridge {
@@ -1748,21 +1892,24 @@ fn protection_device_choice_is_part_of_configuration_identity() {
         .neogeo_state_identity()
         .0
     };
-    let none = id(ProtectionKind::None);
-    let ct0 = id(ProtectionKind::ProCt0);
-    let kof = id(ProtectionKind::Kof98Overlay);
-    let msx = id(ProtectionKind::MslugxSerial);
-    let pvc = id(ProtectionKind::Pvc);
-    assert_ne!(none, ct0);
-    assert_ne!(none, kof);
-    assert_ne!(none, msx);
-    assert_ne!(none, pvc);
-    assert_ne!(ct0, kof);
-    assert_ne!(ct0, msx);
-    assert_ne!(ct0, pvc);
-    assert_ne!(kof, msx);
-    assert_ne!(kof, pvc);
-    assert_ne!(msx, pvc);
+    let all = [
+        id(ProtectionKind::None),
+        id(ProtectionKind::ProCt0),
+        id(ProtectionKind::Kof98Overlay),
+        id(ProtectionKind::MslugxSerial),
+        id(ProtectionKind::Pvc),
+        id(ProtectionKind::SmaKof99),
+        id(ProtectionKind::SmaGarou),
+        id(ProtectionKind::SmaGarouh),
+        id(ProtectionKind::SmaMslug3),
+        id(ProtectionKind::SmaMslug3a),
+        id(ProtectionKind::SmaKof2000),
+    ];
+    for i in 0..all.len() {
+        for j in (i + 1)..all.len() {
+            assert_ne!(all[i], all[j], "identity collision at ({i}, {j})");
+        }
+    }
 }
 
 #[test]
@@ -2224,7 +2371,7 @@ fn card_rw_program() -> Vec<u16> {
     code.0
 }
 
-// TODO(M-NG cleanup pass): remove this `#[ignore]` once `4e474352 2 <digest>`
+// TODO(M-NG cleanup pass): remove this `#[ignore]` once `4e474352 4 <digest>`
 // is appended to `schema.lock`.
 #[test]
 #[ignore = "M-NG cleanup pass: refill goldens"]
@@ -2319,7 +2466,7 @@ fn restore_with_a_card_operation_in_flight_reproduces_the_same_future() {
     }
 }
 
-// TODO(M-NG cleanup pass): remove this `#[ignore]` once `4e474352 2 <digest>`
+// TODO(M-NG cleanup pass): remove this `#[ignore]` once `4e474352 4 <digest>`
 // is appended to `schema.lock`.
 #[test]
 #[ignore = "M-NG cleanup pass: refill goldens"]
@@ -2626,7 +2773,7 @@ fn link_window_is_absent_for_non_linkable_cartridges() {
 /// bit 3 is latched high), round-trips both Positional and File states, and
 /// confirms the resumed poll sequence continues with `0x00` then `0x08` to an
 /// identical final state hash.
-// TODO(M-NG cleanup pass): remove this `#[ignore]` once `4e474352 2 <digest>`
+// TODO(M-NG cleanup pass): remove this `#[ignore]` once `4e474352 4 <digest>`
 // is appended to `schema.lock`.
 #[test]
 #[ignore = "M-NG cleanup pass: refill goldens"]

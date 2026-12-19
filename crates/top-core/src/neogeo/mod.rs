@@ -31,7 +31,7 @@
 //! and Thrash Rally, selected by program header NGH or catalogue row) expose
 //! [`CartLink`] at `$200000`/`$200001` on both AES and MVS (S-NG-MVS quirks
 //! 26 and 28). Its one-byte status register is part of slot chunk `NGCR` v2
-//! (behaviour epoch 4).
+//! (behaviour epoch 4; now `NGCR` v4 in epoch 6 with `PvcDevice` and `SmaDevice`).
 //!
 //! # The memory card (I-NG-CARD1, #883)
 //!
@@ -56,14 +56,16 @@ mod tests;
 #[cfg(test)]
 mod tie_tests;
 
-pub use top_cart::neogeo::{Cartridge, FixBank, LinkProfile, MslugxWorkRamHack, ProtectionKind};
+pub use top_cart::neogeo::{
+    Cartridge, FixBank, LinkProfile, MslugxWorkRamHack, ProtectionKind, SmaVariant,
+};
 pub use top_neogeo::card::MemoryCard;
 pub use top_neogeo::cart_link::CartLink;
 pub use top_neogeo::mvs::{Cabinet, Fit};
 pub use top_neogeo::profile::{Board, Firmware, FirmwareError};
 pub use top_neogeo::protection::{
     Kof98Overlay, Kof98OverlayState, MSLUGX_WORKRAM_HACK, MslugxSerial, ProCt0, ProtectionState,
-    PvcDevice, PvcTrigger,
+    PvcDevice, PvcTrigger, SmaDevice,
 };
 pub use top_neogeo::rtc::{Calendar, RtcPolicy, Upd4990a};
 pub use top_neogeo::{
@@ -106,14 +108,15 @@ use top_z80::{Silicon, Z80, Z80Config, Z80Inputs};
 const MAIN: u8 = 0;
 const SOUND: u8 = 1;
 const HOST_CAPACITY: usize = 32;
-/// Behaviour epoch 5 of the cartridge family (ADR-0021 "State identity"): epoch
+/// Behaviour epoch 6 of the cartridge family (ADR-0021 "State identity"): epoch
 /// 1 was the CORE1 board; epoch 2 added the MVS cabinet devices (I-NG-MVS1);
 /// epoch 3 added the 2 KiB JEIDA memory card on both boards (I-NG-CARD1);
 /// epoch 4 added the cartridge multi-play link window (I-NG-LINK1) and runtime
-/// protection devices (I-NG-PROT1) in `NGCR` v2; epoch 5 adds `NEO-PVC` runtime
+/// protection devices (I-NG-PROT1) in `NGCR` v2; epoch 5 added `NEO-PVC` runtime
 /// state (`PvcDevice` and volatile 8 KiB RAM block `NCS0` key 1, I-NG-PVC1) in
-/// `NGCR` v3.
-const BEHAVIOUR_EPOCH: u32 = 5;
+/// `NGCR` v3; epoch 6 adds `NEO-SMA` runtime state (`SmaDevice`, I-NG-SMA1) in
+/// `NGCR` v4.
+const BEHAVIOUR_EPOCH: u32 = 6;
 /// NG tie revision 1 (ADR-0021 "What happens at one tick").
 const TIE_REVISION: u8 = 1;
 
