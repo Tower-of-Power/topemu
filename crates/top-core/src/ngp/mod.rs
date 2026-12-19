@@ -1220,7 +1220,7 @@ impl System<Ngp> {
         exec: &mut X,
         target: Time,
         recovery: &mut top_state::Slot<Machine>,
-        audio: &mut impl top_bus::av::AudioSink,
+        audio: &mut dyn top_bus::av::AudioSink,
     ) -> crate::RunOutcome<<X::Obs as top_bus::Observer>::Reason>
     where
         X::Obs: crate::Rewind,
@@ -1231,22 +1231,62 @@ impl System<Ngp> {
             frames: alloc::vec::Vec::new(),
         });
         let outcome = self.run_until(exec, target, recovery);
-        if let Some(capture) = self.machine.sys.audio.output.take()
-            && matches!(
-                outcome,
-                crate::RunOutcome::Reached(_)
-                    | crate::RunOutcome::DeviceStopped { .. }
-                    | crate::RunOutcome::MediaFault { .. }
-            )
-            && !capture.frames.is_empty()
-        {
+        let keep = matches!(
+            outcome,
+            crate::RunOutcome::Reached(_)
+                | crate::RunOutcome::DeviceStopped { .. }
+                | crate::RunOutcome::MediaFault { .. }
+        );
+        self.ngp_pcm_finish(keep, audio);
+        outcome
+    }
+
+    /// Start collecting indexed pairs into a side buffer. The machine itself is unchanged.
+    pub(crate) fn ngp_pcm_arm(&mut self) {
+        let first = self.machine.sys.audio.mixer.index();
+        self.machine.sys.audio.output = Some(audio::Capture {
+            first,
+            frames: alloc::vec::Vec::new(),
+        });
+    }
+
+    /// Drop pairs collected since [`Self::ngp_pcm_arm`].
+    pub(crate) fn ngp_pcm_discard(&mut self) {
+        self.machine.sys.audio.output = None;
+    }
+
+    /// Take the collected pairs out of the machine so a later probe cannot append to them.
+    pub(crate) fn ngp_pcm_steal(&mut self) -> (u64, alloc::vec::Vec<[i16; 2]>) {
+        self.machine
+            .sys
+            .audio
+            .output
+            .take()
+            .map_or((0, alloc::vec::Vec::new()), |capture| {
+                (capture.first, capture.frames)
+            })
+    }
+
+    /// Publish stolen pairs. An empty capture publishes nothing.
+    pub(crate) fn ngp_pcm_restore(
+        first: u64,
+        frames: &[[i16; 2]],
+        audio: &mut dyn top_bus::av::AudioSink,
+    ) {
+        if !frames.is_empty() {
             audio.push(top_bus::av::PcmBatch {
-                first: capture.first,
+                first,
                 rate: top_audio::RATE,
-                frames: &capture.frames,
+                frames,
             });
         }
-        outcome
+    }
+
+    fn ngp_pcm_finish(&mut self, keep: bool, audio: &mut dyn top_bus::av::AudioSink) {
+        let (first, frames) = self.ngp_pcm_steal();
+        if keep {
+            Self::ngp_pcm_restore(first, &frames, audio);
+        }
     }
 
     /// Side-effect-free view for the headless harness.
