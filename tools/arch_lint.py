@@ -137,7 +137,7 @@ CHIP_CRATES = {
 }
 
 # Crates at or below top-core: no_std, no unsafe, no std-only dependencies.
-CORE_LAYER = FOUNDATION | CHIP_CRATES | {"top-neogeo", "top-ngcd", "top-ngp", "top-a2600", "top-sms", "top-audio", "top-core", "top-sound-rig"}
+CORE_LAYER = FOUNDATION | CHIP_CRATES | {"top-neogeo", "top-ngcd", "top-ngp", "top-md", "top-a2600", "top-sms", "top-audio", "top-core", "top-sound-rig"}
 
 # Frontend plan §1.4. The resolved package/licence gate of §2.6 is F7.
 PURE_FRONTEND = {"top-host-api", "top-probe", "top-session", "top-test-pattern"}
@@ -148,11 +148,11 @@ PURE_FRONTEND_EXTERNAL_ALLOWLIST = {
     "typenum", "cfg-if", "cpufeatures", "libc",
 }
 UNSAFE_ALLOWLIST = {
-    "top-libretro", "top-libretro-host", "top-gfx-sdl", "top-gfx-gl", "top-platform-sdl",
+    "top-libretro", "top-libretro-host", "top-rcheevos", "top-gfx-sdl", "top-gfx-gl", "top-platform-sdl",
     # Two audited macOS-only FFI sites (thread_priority.rs, macos_activity.rs).
     "top-runtime",
 }
-DEVICE_CRATES = {"top-gfx-sdl", "top-gfx-gl", "top-shader", "top-platform-sdl", "top-app"}
+DEVICE_CRATES = {"top-gfx-sdl", "top-gfx-gl", "top-shader", "top-platform-sdl", "top-app", "top-rcheevos"}
 SDL_PACKAGES = {"sdl3", "sdl3-sys"}
 # Bindings without Cargo's package.links declaration.
 SYSTEM_BINDINGS = SDL_PACKAGES | {
@@ -214,9 +214,10 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     "top-neogeo": FOUNDATION | {"top-cart", "top-lspc", "top-opnb"},
     "top-ngcd": FOUNDATION,
     "top-ngp": FOUNDATION,
+    "top-md": {"top-bus", "top-state"},
     "top-a2600": FOUNDATION | {"top-6502", "top-arm", "top-cart", "top-cortexm"},
     "top-sms": {"top-bus", "top-state", "top-time"},
-    "top-core": FOUNDATION | CHIP_CRATES | {"top-audio", "top-neogeo", "top-ngcd", "top-ngp", "top-a2600", "top-sms"},
+    "top-core": FOUNDATION | CHIP_CRATES | {"top-audio", "top-neogeo", "top-ngcd", "top-ngp", "top-md", "top-a2600", "top-sms"},
     # Proc-macro crate (ADR-0003 section 12): build-time only, no
     # workspace dependencies, outside CORE_LAYER.
     DERIVE_CRATE: set(),
@@ -258,6 +259,7 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     "top-session": FOUNDATION | {"top-core", "top-media", "top-probe", "top-host-api"},
     "top-libretro-abi": set(),
     "top-libretro-host": {"top-libretro-abi", "top-host-api"},
+    "top-rcheevos": set(),
     "top-gfx": {"top-host-api"},
     "top-gfx-sdl": {"top-gfx"},
     "top-gfx-gl": {"top-gfx", "top-shader"},

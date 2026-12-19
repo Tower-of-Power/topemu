@@ -483,6 +483,7 @@ impl NativeSession<Md> {
         }
         ring.fork();
         states.undo = None;
+        self.integrity_gate.invalidate_cold_boot();
         self.restored_rewind_timeline();
         self.note_user_rewind(self.cut());
         self.staging.deferred.published = picture.is_some();
@@ -498,7 +499,8 @@ impl crate::NgcdSession {
     }
 
     pub fn configure_rewind(&mut self, byte_limit: usize, field_limit: usize) -> bool {
-        if field_limit == 0
+        if self.integrity_claim.is_some()
+            || field_limit == 0
             || self.positional_len() + core::mem::size_of::<Entry<crate::SealedField>>()
                 > byte_limit
         {
@@ -571,6 +573,9 @@ impl crate::NgcdSession {
     /// # Errors
     /// Refuses an unavailable cut or an invalid image.
     pub fn rewind(&mut self, fields: usize) -> Result<(), StateError> {
+        if self.integrity_claim.is_some() {
+            return Err(StateError::Refused);
+        }
         if fields == 0 || fields > self.rewind_available() {
             return Err(StateError::Invalid);
         }
@@ -586,6 +591,7 @@ impl crate::NgcdSession {
             ring.bytes -= entry.len();
         }
         ring.fork();
+        self.cold_boot_invalidated = true;
         self.restored_timeline();
         Ok(())
     }
@@ -1047,6 +1053,7 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
         }
         ring.fork();
         states.undo = None;
+        self.integrity_gate.invalidate_cold_boot();
         self.restored_timeline();
         if let Some(picture) = picture {
             self.staging.native.restore(&picture);

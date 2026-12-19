@@ -4,7 +4,7 @@ use super::{
     MdExt, MdMachine,
     chips::{Chips, DMA},
     decode::{Route, Target},
-    scheduler::{DeviceEdges, DeviceView, Devices, LocalDecode},
+    scheduler::{DeviceEdges, DeviceView, Devices, ExpansionRoute, LocalDecode},
 };
 use crate::mcd::{Boot, CD_BIOS_LEN, CdPlayView, Window};
 use crate::x32::decode::{MdSelect, cd_select};

@@ -365,7 +365,7 @@ impl DebugSession {
             changes,
         };
         self.staging.debug.mutations.append(entry, kind);
-        self.integrity_gate.outside_writes = self.integrity_gate.outside_writes.wrapping_add(1);
+        self.integrity_gate.record_outside_write();
         self.staging.debug.cancel_step();
         self.staging.debug.exec.resume.clear();
         self.staging.run_ahead = None;

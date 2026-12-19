@@ -829,6 +829,23 @@ impl NgpSession {
         self.claim.is_some()
     }
 
+    /// Delegate to [`Self::enter_integrity_claim`] with
+    /// [`IntegrityClaim::Hardcore`] or [`Self::leave_integrity_claim`].
+    ///
+    /// # Errors
+    /// Same as [`Self::enter_integrity_claim`].
+    pub fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), DebugError> {
+        if enabled {
+            if self.claim.is_some() {
+                return Ok(());
+            }
+            self.enter_integrity_claim(IntegrityClaim::Hardcore)
+        } else {
+            self.leave_integrity_claim();
+            Ok(())
+        }
+    }
+
     /// Admit an ADR-0005 integrity claim (`Hardcore`, `Ranked` or `Verify`).
     ///
     /// # Errors
@@ -871,7 +888,9 @@ impl NgpSession {
     }
 
     pub const fn leave_integrity_claim(&mut self) {
-        self.claim = None;
+        if self.claim.take().is_some() {
+            self.cold_boot_invalidated = true;
+        }
         self.display.invalidate();
     }
 

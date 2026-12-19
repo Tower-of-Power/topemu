@@ -732,6 +732,23 @@ impl NeoGeoSession {
         NeoDebugger::admit(self.integrity_claim.is_some())
     }
 
+    /// Delegate to [`Self::enter_integrity_claim`] with
+    /// [`IntegrityClaim::Hardcore`] or [`Self::leave_integrity_claim`].
+    ///
+    /// # Errors
+    /// Same as [`Self::enter_integrity_claim`].
+    pub fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), DebugError> {
+        if enabled {
+            if self.integrity_claim.is_some() {
+                return Ok(());
+            }
+            self.enter_integrity_claim(IntegrityClaim::Hardcore)
+        } else {
+            self.leave_integrity_claim();
+            Ok(())
+        }
+    }
+
     /// Admit an ADR-0005 / ADR-0021 integrity claim (`Hardcore`, `Ranked`, or `Verify`).
     ///
     /// # Errors
@@ -751,6 +768,7 @@ impl NeoGeoSession {
         self.claim_ended_reason = None;
         self.run_ahead = None;
         self.prediction = None;
+        self.states.rewind = None;
         self.system.neogeo_clear_hold_68000();
         self.system.neogeo_set_ym2610_preview_mix(StemMask::ALL);
         self.debug.ym2610_mix = top_host_api::Ym2610MixControl::default();
@@ -759,7 +777,9 @@ impl NeoGeoSession {
     }
 
     pub fn leave_integrity_claim(&mut self) {
-        self.integrity_claim = None;
+        if self.integrity_claim.take().is_some() {
+            self.cold_boot_invalidated = true;
+        }
     }
 
     /// Session-gated cheat/patch installation (plan D10).
@@ -1114,6 +1134,9 @@ impl CoreSession for NeoGeoSession {
                     "2" => NonZeroU8::new(2),
                     _ => return Err(EventError::Unsupported),
                 };
+                if depth.is_some() && self.integrity_claim.is_some() {
+                    return Err(EventError::Refused);
+                }
                 self.set_run_ahead(depth);
                 Ok(())
             }

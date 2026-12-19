@@ -793,6 +793,7 @@ impl MdScalars {
     }
 
     pub(crate) fn pending_cd_crossing(&self, i: usize, boot: crate::mcd::Boot) -> bool {
+        use super::scheduler::ExpansionRoute;
         let board = &self.island.board;
         let route = board.route(i);
         let record = &board.transactions[i];

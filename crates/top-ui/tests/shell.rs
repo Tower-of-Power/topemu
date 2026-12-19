@@ -3307,3 +3307,47 @@ fn game_music_tab_controls_the_selected_disc_only() {
     script.frame(model, [tab(&player, "Details")]);
     assert_eq!(script.shell.library.soundtrack_request(), (None, None));
 }
+
+#[test]
+fn game_menu_achievements_states_and_command() {
+    use top_ui::achievements::{AchievementsState, StatusPill};
+
+    let mut script = UiScript::default();
+    let unavailable = ShellModel::default();
+    let first = script.frame(unavailable, []);
+    script.frame(unavailable, [first.click("Game")]);
+    let menu = script.frame(unavailable, []);
+    let (_, item) = menu.node(Role::MenuItem, "Achievements (Unavailable)");
+    assert!(item.is_disabled());
+    assert!(item.description().is_some());
+    script.press(unavailable, Key::Escape);
+    script.frame(unavailable, []);
+
+    let mut signed_out = ShellModel::default();
+    signed_out.status.achievements = Some(StatusPill {
+        state: AchievementsState::SignedOut,
+        rich_presence: None,
+        detail: None,
+    });
+    let shown = script.frame(signed_out, []);
+    script.frame(signed_out, [shown.click("Game")]);
+    let menu = script.frame(signed_out, []);
+    let (_, item) = menu.node(Role::MenuItem, "Achievements (Signed out)");
+    assert!(!item.is_disabled());
+    let clicked = script.frame(signed_out, [menu.click("Achievements (Signed out)")]);
+    assert_eq!(clicked.output.commands, [ShellCommand::OpenAchievements]);
+
+    let mut hardcore = ShellModel::default();
+    hardcore.status.achievements = Some(StatusPill {
+        state: AchievementsState::Hardcore,
+        rich_presence: Some("Level 1"),
+        detail: None,
+    });
+    let shown = script.frame(hardcore, []);
+    script.frame(hardcore, [shown.click("Game")]);
+    let menu = script.frame(hardcore, []);
+    let (_, item) = menu.node(Role::MenuItem, "Achievements");
+    assert!(!item.is_disabled());
+    let clicked = script.frame(hardcore, [menu.click("Achievements")]);
+    assert_eq!(clicked.output.commands, [ShellCommand::OpenAchievements]);
+}

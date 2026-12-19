@@ -139,10 +139,7 @@ impl MldSession {
     ) -> Result<(), ClaimError> {
         let refusal = if let Some(reason) = self.claim_refusal_reason(kind) {
             ClaimError::Unsupported(reason)
-        } else if self.claim.is_some()
-            || self.cut() != Time::md(0)
-            || self.cd.integrity_gate.cold_boot_invalidated
-        {
+        } else if self.claim.is_some() || self.cd.integrity_gate.is_tainted(self.cut().edge) {
             ClaimError::RequiresColdBoot
         } else if identity != self.replay_identity() {
             ClaimError::Identity
@@ -161,8 +158,13 @@ impl MldSession {
     fn start_claim(&mut self, kind: IntegrityClaim) {
         self.rewind = None;
         self.prediction = None;
+        self.depth = None;
+        self.cd.clear_cheats_for_integrity();
+        self.cd.palette = None;
+        self.cd.port_movie = None;
         self.cd.staging.swap_movie = None;
-        self.cd.integrity_gate.forced = true;
+        self.cd.integrity_gate.enter(kind);
+        self.cd.system.set_audio_mix(top_core::MdAudioMix::VA3);
         self.claim = Some(Claim {
             kind,
             expected: None,
@@ -207,9 +209,29 @@ impl MldSession {
 
     pub fn leave_integrity_claim(&mut self) {
         if self.claim.take().is_some() {
-            self.cd.integrity_gate.forced = false;
-            self.cd.integrity_gate.cold_boot_invalidated = true;
+            self.cd.integrity_gate.leave();
+            self.cd.system.set_audio_mix(self.cd.settings.audio_mix());
             self.journal.discard();
+        }
+    }
+
+    /// Delegate integrity mode changes to the claim gate. Entering requires
+    /// [`Self::enter_integrity_claim`] with replay identity and initial state.
+    ///
+    /// # Errors
+    /// Refuses entering Hardcore or starting a claim without its identity.
+    pub fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), top_host_api::DebugError> {
+        if enabled {
+            if self.claim.is_some() {
+                return Ok(());
+            }
+            Err(top_host_api::DebugError::IntegrityOption(
+                self.claim_refusal_reason(IntegrityClaim::Hardcore)
+                    .unwrap_or("No Mega LD build/content profile is approved for Hardcore"),
+            ))
+        } else {
+            self.leave_integrity_claim();
+            Ok(())
         }
     }
 
@@ -540,5 +562,53 @@ mod tests {
             assert_eq!(mismatch.expected, missing);
             assert_eq!(mismatch.actual_evidence, record.evidence());
         }
+    }
+
+    #[test]
+    fn gate_p_conformance_mld() {
+        let mut s = session(NonZeroU64::MIN);
+        assert!(matches!(
+            s.set_integrity_mode(true),
+            Err(top_host_api::DebugError::IntegrityOption(_))
+        ));
+        s.start_claim(IntegrityClaim::Verify);
+        assert_eq!(s.active_integrity_claim(), Some(IntegrityClaim::Verify));
+        assert_eq!(
+            s.push_event(HostEvent {
+                at: None,
+                kind: HostEventKind::Option {
+                    key: crate::settings::RUN_AHEAD_KEY.into(),
+                    value: "1".into(),
+                },
+            }),
+            Err(EventError::Refused)
+        );
+        let mut saved = crate::state::Buffer(Vec::new());
+        assert_eq!(
+            s.save_state(StateContext::File, &mut saved),
+            Ok(top_host_api::StateToken::Unmanaged)
+        );
+        assert_eq!(
+            s.load_state(StateContext::File, StateSource::Bytes(&saved.0)),
+            Err(StateError::Refused)
+        );
+        assert_eq!(s.rewind(1), Err(StateError::Refused));
+        assert_eq!(s.active_integrity_claim(), Some(IntegrityClaim::Verify));
+
+        s.leave_integrity_claim();
+        assert_eq!(s.active_integrity_claim(), None);
+        let initial = s.state_hash().unwrap();
+        assert_eq!(
+            s.enter_integrity_claim(
+                IntegrityClaim::Verify,
+                s.replay_identity(),
+                initial,
+                s.initial_backup_digest(),
+            ),
+            Err(ClaimError::RequiresColdBoot)
+        );
+        s.load_state(StateContext::File, StateSource::Bytes(&saved.0))
+            .unwrap();
+        assert_eq!(s.active_integrity_claim(), None);
     }
 }

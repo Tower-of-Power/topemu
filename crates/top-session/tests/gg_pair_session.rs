@@ -777,3 +777,52 @@ fn external_mid_field_load_marks_the_suffix_incomplete() {
     );
     assert_eq!(restored.digests(), straight.digests());
 }
+
+#[test]
+fn gate_p_conformance_gg_pair() {
+    use top_host_api::DebugError;
+    use top_session::IntegrityClaim;
+
+    for claim in [
+        IntegrityClaim::Hardcore,
+        IntegrityClaim::Ranked,
+        IntegrityClaim::Verify,
+    ] {
+        let mut pair = boot([3, 5], false, 1);
+        pair.enter_integrity_claim(claim).unwrap();
+        assert_eq!(pair.active_integrity_claim(), Some(claim));
+        assert!(pair.integrity_mode());
+        let saved = save(&mut pair, StateContext::File);
+        assert_eq!(
+            pair.load_state(StateContext::File, StateSource::Bytes(&saved.0)),
+            Err(StateError::Refused)
+        );
+        assert_eq!(pair.rewind(1), Err(StateError::Refused));
+        assert!(!pair.enable_rewind(10 * pair.positional_len()));
+        assert_eq!(pair.active_integrity_claim(), Some(claim));
+
+        pair.leave_integrity_claim();
+        assert_eq!(pair.active_integrity_claim(), None);
+        assert!(!pair.integrity_mode());
+        assert_eq!(
+            pair.enter_integrity_claim(claim),
+            Err(DebugError::IntegrityRequiresColdBoot)
+        );
+        pair.load_state(StateContext::File, StateSource::Bytes(&saved.0))
+            .unwrap();
+        assert_eq!(pair.active_integrity_claim(), None);
+    }
+
+    let mut mode = boot([3, 5], false, 2);
+    mode.set_integrity_mode(true).unwrap();
+    assert_eq!(
+        mode.active_integrity_claim(),
+        Some(IntegrityClaim::Hardcore)
+    );
+    mode.set_integrity_mode(false).unwrap();
+    assert_eq!(mode.active_integrity_claim(), None);
+    assert_eq!(
+        mode.enter_integrity_claim(IntegrityClaim::Hardcore),
+        Err(DebugError::IntegrityRequiresColdBoot)
+    );
+}

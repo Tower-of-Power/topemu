@@ -491,6 +491,23 @@ impl NgcdSession {
         self.claim_ended_reason
     }
 
+    /// Delegate to [`Self::enter_integrity_claim`] with
+    /// [`IntegrityClaim::Hardcore`] or [`Self::leave_integrity_claim`].
+    ///
+    /// # Errors
+    /// Same as [`Self::enter_integrity_claim`].
+    pub fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), DebugError> {
+        if enabled {
+            if self.integrity_claim.is_some() {
+                return Ok(());
+            }
+            self.enter_integrity_claim(IntegrityClaim::Hardcore)
+        } else {
+            self.leave_integrity_claim();
+            Ok(())
+        }
+    }
+
     /// Admit an ADR-0005 integrity claim (`Hardcore`, `Ranked`, or `Verify`).
     ///
     /// # Errors
@@ -515,6 +532,9 @@ impl NgcdSession {
         }
         self.integrity_claim = Some(claim);
         self.claim_ended_reason = None;
+        self.run_ahead = None;
+        self.prediction = None;
+        self.states.rewind = None;
         self.system.ngcd_clear_hold_68000();
         self.system
             .ngcd_set_ym2610_preview_mix(top_core::ngcd::StemMask::ALL, false);
@@ -524,7 +544,9 @@ impl NgcdSession {
     }
 
     pub fn leave_integrity_claim(&mut self) {
-        self.integrity_claim = None;
+        if self.integrity_claim.take().is_some() {
+            self.cold_boot_invalidated = true;
+        }
     }
 
     #[must_use]
@@ -558,9 +580,16 @@ impl NgcdSession {
     }
 
     /// Apply a frontend-owned `SAVE_RAM` image without confirming a durable write.
+    /// Ignored while an integrity claim is active.
     pub fn import_libretro_card(&mut self, bytes: &[u8; CARD_LEN]) {
+        if self.integrity_claim.is_some() {
+            return;
+        }
         if !self.card_detached && self.card() != bytes {
             self.system.import_ngcd_card(bytes);
+            if self.cut().edge != 0 {
+                self.cold_boot_invalidated = true;
+            }
         }
     }
 
@@ -678,7 +707,13 @@ impl NgcdSession {
         self.system.ngcd_fired_hacks().bits()
     }
 
+    /// Select a run-ahead depth, or `None` to disable prediction. Non-zero
+    /// depths are ignored while an integrity claim is active; the
+    /// `NGCD_RUN_AHEAD_KEY` host event returns `Err(EventError::Refused)`.
     pub fn set_run_ahead(&mut self, depth: Option<NonZeroU8>) {
+        if depth.is_some() && self.integrity_claim.is_some() {
+            return;
+        }
         self.run_ahead = depth;
         if depth.is_none() {
             self.prediction = None;
@@ -761,6 +796,7 @@ impl NgcdSession {
                 .any_evidence_unavailable()
         {
             self.integrity_claim = None;
+            self.cold_boot_invalidated = true;
             self.claim_ended_reason = Some(EVIDENCE_UNAVAILABLE_CLAIM_REFUSAL);
         }
         let info = field_info(target);
@@ -907,6 +943,9 @@ impl CoreSession for NgcdSession {
                     "2" => NonZeroU8::new(2),
                     _ => return Err(EventError::Unsupported),
                 };
+                if depth.is_some() && self.integrity_claim.is_some() {
+                    return Err(EventError::Refused);
+                }
                 self.set_run_ahead(depth);
                 Ok(())
             }
@@ -930,8 +969,10 @@ impl CoreSession for NgcdSession {
         if retained && let Some(notice) = self.take_card_notice() {
             out.effects.stage(notice);
         }
-        let prediction =
-            ctl.video && retained && self.run_ahead.is_some_and(|depth| self.predict(depth));
+        let prediction = ctl.video
+            && retained
+            && self.integrity_claim.is_none()
+            && self.run_ahead.is_some_and(|depth| self.predict(depth));
         let frame = if prediction {
             self.prediction
                 .as_ref()

@@ -210,9 +210,11 @@ impl NativeSession<S32xCd> {
         let next = info.field.wrapping_add(1);
         let mut before = self.system.slot();
         self.system.save(&mut before).map_err(positional_error)?;
-        self.system
+        let report = self
+            .system
             .load_x32cd_file(bytes, tools)
             .map_err(file_error)?;
+        self.integrity_gate.record_load_report(&report);
         self.staging.states.undo = Some((before, self.next_index));
         self.next_index = next;
         self.restore_x32cd_timeline();
@@ -233,6 +235,7 @@ impl NativeSession<S32xCd> {
             .as_mut()
             .ok_or(StateError::Invalid)?;
         self.system.load(slot).map_err(positional_error)?;
+        self.integrity_gate.invalidate_cold_boot();
         self.next_index = *index;
         self.staging.states.undo = None;
         self.restore_x32cd_timeline();
@@ -267,9 +270,11 @@ impl NativeSession<S32xCd> {
         };
         self.stage_live_pcb_battery();
         let tools = self.staging.states.tools(&self.system)?;
-        self.system
+        let report = self
+            .system
             .load_x32cd_file(bytes, tools)
             .map_err(file_error)?;
+        self.integrity_gate.record_load_report(&report);
         self.staging.states.undo = None;
         self.restore_x32cd_timeline();
         Ok(())
@@ -406,6 +411,7 @@ impl NativeSession<Md> {
             .map_err(file_error)?;
         self.staging.states.undo = Some((before, self.next_index));
         self.next_index = next;
+        self.integrity_gate.record_load_report(&report);
         self.clear_rewind();
         self.restored_timeline(false);
         self.note_user_load();
@@ -424,6 +430,7 @@ impl NativeSession<Md> {
             .as_mut()
             .ok_or(StateError::Invalid)?;
         self.system.load(slot).map_err(positional_error)?;
+        self.integrity_gate.invalidate_cold_boot();
         self.next_index = *index;
         self.staging.states.undo = None;
         self.clear_rewind();
@@ -536,7 +543,8 @@ impl NativeSession<Md> {
         match ctx {
             StateContext::File => {
                 let tools = states.tools(&self.system)?;
-                self.system.load_file(input, tools).map_err(file_error)?;
+                let report = self.system.load_file(input, tools).map_err(file_error)?;
+                self.integrity_gate.record_load_report(&report);
             }
             StateContext::SameInstanceManaged => return Err(StateError::Unsupported),
             _ => {
@@ -546,6 +554,7 @@ impl NativeSession<Md> {
                 self.system
                     .decode(input, &mut states.scratch)
                     .map_err(positional_error)?;
+                self.integrity_gate.invalidate_cold_boot();
             }
         }
         // The undo names the state before the last slot load. Any later
@@ -657,6 +666,7 @@ impl NativeSession<MdCd> {
             .map_err(file_error)?;
         self.staging.states.undo = Some((before, self.next_index));
         self.next_index = next;
+        self.integrity_gate.record_load_report(&report);
         self.restored_timeline(false);
         Ok(report)
     }
@@ -672,6 +682,7 @@ impl NativeSession<MdCd> {
             .as_mut()
             .ok_or(StateError::Invalid)?;
         self.system.load(slot).map_err(positional_error)?;
+        self.integrity_gate.invalidate_cold_boot();
         self.next_index = *index;
         self.staging.states.undo = None;
         self.restored_timeline(true);
@@ -761,7 +772,8 @@ impl NativeSession<MdCd> {
         match ctx {
             StateContext::File => {
                 let tools = self.staging.states.tools(&self.system)?;
-                self.system.load_cd_file(input, tools).map_err(file_error)?;
+                let report = self.system.load_cd_file(input, tools).map_err(file_error)?;
+                self.integrity_gate.record_load_report(&report);
             }
             StateContext::SameInstanceManaged => return Err(StateError::Unsupported),
             _ => {
@@ -771,6 +783,7 @@ impl NativeSession<MdCd> {
                 self.system
                     .decode_cd(input, &mut self.staging.states.scratch)
                     .map_err(positional_error)?;
+                self.integrity_gate.invalidate_cold_boot();
             }
         }
         Ok(())
@@ -1017,23 +1030,25 @@ impl crate::SmsSession {
         match ctx {
             StateContext::File => {
                 let tools = states.tools(&self.system)?;
-                self.system
-                    .sms_load_file(input, tools)
-                    .map_err(|error| match error {
-                        file::Error::Identity("Enhanced PSG") => {
-                            StateError::IncompatibleOption("Enhanced PSG")
-                        }
-                        _ => file_error(error),
-                    })?;
+                let report =
+                    self.system
+                        .sms_load_file(input, tools)
+                        .map_err(|error| match error {
+                            file::Error::Identity("Enhanced PSG") => {
+                                StateError::IncompatibleOption("Enhanced PSG")
+                            }
+                            _ => file_error(error),
+                        })?;
+                self.integrity_gate.record_load_report(&report);
             }
             StateContext::SameInstance | StateContext::SameBinary | StateContext::Netplay => {
                 self.system
                     .sms_decode(input, &mut states.scratch)
                     .map_err(positional_error)?;
+                self.integrity_gate.invalidate_cold_boot();
             }
             StateContext::SameInstanceManaged => return Err(StateError::Unsupported),
         }
-        self.integrity_gate.cold_boot_invalidated = true;
         self.staging.debug.clear_palette_edits();
         if !keep_eyes {
             self.port_movie = None;
@@ -1183,18 +1198,20 @@ impl crate::GgPairSession {
         match ctx {
             StateContext::File => {
                 let tools = self.states.tools(&self.system)?;
-                self.system
+                let report = self
+                    .system
                     .gg_pair_load_file(input, tools)
                     .map_err(file_error)?;
+                self.gate.record_load_report(&report);
             }
             StateContext::SameInstance | StateContext::SameBinary | StateContext::Netplay => {
                 self.system
                     .gg_pair_decode(input, &mut self.states.scratch)
                     .map_err(positional_error)?;
+                self.gate.invalidate_cold_boot();
             }
             StateContext::SameInstanceManaged => return Err(StateError::Unsupported),
         }
-        self.gate.cold_boot_invalidated = true;
         self.clear_rewind();
         self.discard_pair_output();
         Ok(())
@@ -1298,6 +1315,7 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
             .map_err(file_error)?;
         self.staging.states.undo = Some((before, self.next_index));
         self.next_index = next;
+        self.integrity_gate.record_load_report(&report);
         self.clear_rewind();
         self.restored_timeline();
         Ok(report)
@@ -1314,6 +1332,7 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
             .as_mut()
             .ok_or(StateError::Invalid)?;
         self.system.load(slot).map_err(positional_error)?;
+        self.integrity_gate.invalidate_cold_boot();
         self.next_index = *index;
         self.staging.states.undo = None;
         self.clear_rewind();
@@ -1387,7 +1406,8 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
         match ctx {
             StateContext::File => {
                 let tools = self.staging.states.tools(&self.system)?;
-                self.system.load_file(input, tools).map_err(file_error)?;
+                let report = self.system.load_file(input, tools).map_err(file_error)?;
+                self.integrity_gate.record_load_report(&report);
             }
             StateContext::SameInstanceManaged => return Err(StateError::Unsupported),
             _ => {
@@ -1397,6 +1417,7 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
                 self.system
                     .decode(input, &mut self.staging.states.scratch)
                     .map_err(positional_error)?;
+                self.integrity_gate.invalidate_cold_boot();
             }
         }
         self.staging.states.undo = None;
