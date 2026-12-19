@@ -387,6 +387,14 @@ fn ngp_board_identity() {
         ),
         (*b"NFLA", 1, 0x65de_a99d_5c8c_27cf)
     );
+    assert_eq!(
+        (
+            top_ngp::hle::Hle::CHUNK,
+            top_ngp::hle::Hle::VERSION,
+            top_state::file::layout::<top_ngp::hle::HleState>()
+        ),
+        (*b"NHLE", 1, 0x3ab1_8893_eaea_e787)
+    );
     let mut cart = vec![0; 0x80000].into_boxed_slice();
     cart[..28].copy_from_slice(b" LICENSED BY SNK CORPORATION");
     cart[28..32].copy_from_slice(&0x20_0040_u32.to_le_bytes());
@@ -397,7 +405,7 @@ fn ngp_board_identity() {
         INSTANCE,
     )
     .unwrap();
-    assert_eq!(system.ngp_state_identity().1, 7);
+    assert_eq!(system.ngp_state_identity().1, 8);
     assert_eq!(Ngp::REFERENCE_DOMAIN, top_time::DomainId::Ngp);
     for kind in KINDS {
         assert_eq!(Ngp::table(kind).fingerprint(), 0x6a0c_15a5_9d00_97da);

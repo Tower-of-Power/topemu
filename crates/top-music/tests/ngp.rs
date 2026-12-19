@@ -424,14 +424,15 @@ fn schema_six_round_trips_rejects_older_ngp_and_validates_effects() {
     format::save_song(&path, &fixture).unwrap();
     assert_eq!(format::load_song(&path).unwrap(), fixture);
     let text = std::fs::read_to_string(&path).unwrap();
+    let version_line = format!("version = {SCHEMA}");
     for needle in [
-        "version = 6",
+        version_line.as_str(),
         "target = \"ngp\"",
         "render_profile = \"ngp-v1\"",
     ] {
         assert!(text.contains(needle), "{needle}\n{text}");
     }
-    let error = format::read_song(&text.replace("version = 6", "version = 5")).unwrap_err();
+    let error = format::read_song(&text.replace(&version_line, "version = 5")).unwrap_err();
     assert!(
         error
             .to_string()

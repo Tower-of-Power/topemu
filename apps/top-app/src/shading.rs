@@ -457,14 +457,19 @@ mod tests {
                     .find(|option| option.key == key)
                     .unwrap_or_else(|| panic!("{key} is on the Pocket page"))
             };
-            // The console and its clock are read at boot, as is the profile reset.
+            // The console, clock, HLE BIOS and profile reset are read at boot.
             for key in [
                 top_session::NGP_MODEL_KEY,
                 top_session::NGP_RTC_KEY,
+                top_session::NGP_HLE_BIOS_KEY,
                 crate::launch::ngp::FACTORY_KEY,
             ] {
                 assert!(row(key).takes_effect_on_load, "{key}");
             }
+            let hle = row(top_session::NGP_HLE_BIOS_KEY);
+            assert_eq!(hle.default, "off");
+            assert_eq!(hle.enhancement, Some(EnhancementClass::MachineAltering));
+            assert!(!hle.allowed_in_integrity_mode());
             // Run-ahead, the LCD and the picture apply at once.
             assert!(!row(top_session::NGP_RUN_AHEAD_KEY).takes_effect_on_load);
             for key in [
@@ -506,6 +511,7 @@ mod tests {
         for key in [
             top_session::NGP_MODEL_KEY,
             top_session::NGP_RTC_KEY,
+            top_session::NGP_HLE_BIOS_KEY,
             crate::launch::ngp::FACTORY_KEY,
             top_session::NGP_RUN_AHEAD_KEY,
         ] {
@@ -556,15 +562,15 @@ mod tests {
             .iter()
             .filter(|option| option.category.as_deref() != Some("input"))
             .count();
-        // The Pocket adds its console, clock, profile, LCD grid, ghosting and
-        // run-ahead rows. Its shader row is the one already on the page.
+        // The Pocket adds its console, clock, HLE BIOS, profile, LCD grid,
+        // ghosting and run-ahead rows. Its shader row is the one already on the page.
         let pocket = desktop
             .for_family(Some(top_content::Family::NeoGeoPocket))
             .schema()
             .iter()
             .filter(|option| option.key != SHADER_KEY)
             .count();
-        assert_eq!(pocket, 6);
+        assert_eq!(pocket, 7);
         assert_eq!(
             options.schema().len(),
             top_session::MdSettings::default().schema().len()

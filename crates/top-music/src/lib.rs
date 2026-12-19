@@ -4,6 +4,7 @@
 #![deny(clippy::float_arithmetic)]
 
 pub mod adpcm_a;
+pub mod adpcm_b;
 pub mod compiler;
 pub mod driver;
 pub mod echo;

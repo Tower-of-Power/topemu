@@ -12,6 +12,7 @@ fn layout() {
         ),
         alloc::format!("4e525443 2 {:016x}", top_state::file::layout::<Rtc>()),
         alloc::format!("4e53444e 1 {:016x}", top_state::file::layout::<OffState>()),
+        alloc::format!("4e484c45 1 {:016x}", top_state::file::layout::<HleState>()),
         alloc::format!(
             "54365738 1 {:016x}",
             top_state::file::layout::<top_psg::t6w28::T6w28State>()
@@ -29,6 +30,7 @@ extern crate std;
 mod audio_wiring;
 mod edits;
 mod flash;
+mod hle;
 mod mutation;
 mod persistence;
 mod rtc_profile;
@@ -1095,10 +1097,10 @@ fn rejects_future_shared_hold_without_a_grant() {
     assert_eq!(hash(&mut live), before);
 }
 
-/// The checked-in File of the epoch-7 `hello` fixture, when it is present.
-fn epoch_7_fixture() -> Option<Vec<u8>> {
+/// The checked-in File of the epoch-8 `hello` fixture, when it is present.
+fn epoch_8_fixture() -> Option<Vec<u8>> {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/ngp-hello-epoch-7.topstate");
+        .join("tests/fixtures/ngp-hello-epoch-8.topstate");
     std::fs::read(path).ok()
 }
 
@@ -1151,13 +1153,13 @@ fn hello_file_continues_from_tick_16384() {
     assert_hello_file_continues(&hello_file());
 }
 
-// The checked-in epoch-7 fixture proves later builds still read this File.
+// The checked-in epoch-8 fixture proves later builds still read this File.
 // Regenerate with `NGP_WRITE_FIXTURE=1` on the `hello_file_fixture_writer`
 // test, then commit the bytes.
 #[test]
-fn hello_file_epoch_7_fixture_continues() {
-    let Some(bytes) = epoch_7_fixture() else {
-        std::println!("SKIPPED hello_file_epoch_7_fixture_continues: fixture not generated yet");
+fn hello_file_epoch_8_fixture_continues() {
+    let Some(bytes) = epoch_8_fixture() else {
+        std::println!("SKIPPED hello_file_epoch_8_fixture_continues: fixture not generated yet");
         return;
     };
     assert_hello_file_continues(&bytes);
@@ -1170,8 +1172,116 @@ fn hello_file_fixture_writer() {
         return;
     }
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/ngp-hello-epoch-7.topstate");
+        .join("tests/fixtures/ngp-hello-epoch-8.topstate");
     std::fs::write(path, hello_file()).unwrap();
+}
+
+// Media-gated commercial game boot check for the optional HLE BIOS (#309).
+// Set `NGP_HLE_GAME=<path to raw .ngp/.ngc>` and optionally `NGP_HLE_MODEL=ngp|ngpc`
+// (default `ngpc`). Prints the ROM SHA-1, HLE layout digest, rendered frame
+// diversity, audio activity and savestate round-trip verification.
+#[test]
+fn hle_boot_games() {
+    struct AudioCount(usize, i32);
+    impl top_bus::av::AudioSink for AudioCount {
+        fn push(&mut self, batch: top_bus::av::PcmBatch<'_>) {
+            self.0 += batch.frames.len();
+            for &[l, r] in batch.frames {
+                self.1 = self.1.max(i32::from(l).abs()).max(i32::from(r).abs());
+            }
+        }
+    }
+
+    let Some(path) = std::env::var_os("NGP_HLE_GAME") else {
+        std::println!("SKIPPED hle_boot_games: NGP_HLE_GAME is not set");
+        return;
+    };
+    let model = match std::env::var("NGP_HLE_MODEL").as_deref() {
+        Ok("ngp") => Model::Ngp,
+        _ => Model::Ngpc,
+    };
+    let bytes = std::fs::read(&path).expect("read NGP_HLE_GAME");
+    let sha1 = sha1::Sha1::digest(&bytes);
+    let mut sha1_hex = alloc::string::String::with_capacity(40);
+    for b in sha1 {
+        let _ = core::fmt::Write::write_fmt(&mut sha1_hex, format_args!("{b:02x}"));
+    }
+    let cart = Cartridge {
+        image: bytes.into_boxed_slice(),
+        evidence: Evidence::Auto,
+        timing: Timing::MEASURED_16M,
+    };
+    let mut s = System::ngp_boot_hle(model, cart, &Start::FIXED, NonZeroU64::MIN)
+        .expect("HLE BIOS boots game");
+
+    let mut recovery = s.slot();
+    let mut audio = AudioCount(0, 0);
+    let fields = std::env::var("NGP_HLE_FIELDS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(180);
+    for f in 0..fields {
+        // Press A briefly around field 90 so games advance past title/splash if waiting.
+        if f == 90 {
+            let cut = s.cut();
+            let _ = s.submit_ngp(cut, Input::Pad(0x10));
+        } else if f == 96 {
+            let cut = s.cut();
+            let _ = s.submit_ngp(cut, Input::Pad(0x00));
+        }
+        let target = s.ngp_field_end();
+        assert_eq!(
+            s.run_ngp_with_audio(&mut Play, target, &mut recovery, &mut audio),
+            RunOutcome::Reached(target)
+        );
+    }
+
+    let pixels = s.ngp_frame().pixels();
+    let first = pixels[0];
+    let distinct_from_first = pixels.iter().filter(|&&p| p != first).count();
+    let non_zero = pixels.iter().filter(|&&p| p != 0).count();
+    let layout_nhle = top_state::file::layout::<HleState>();
+
+    // Verify Positional savestate round-trip and continuation match.
+    let snap = snapshot(&s);
+    let mut restored = System::ngp_boot_hle(
+        model,
+        Cartridge {
+            image: std::fs::read(&path).expect("re-read").into_boxed_slice(),
+            evidence: Evidence::Auto,
+            timing: Timing::MEASURED_16M,
+        },
+        &Start::FIXED,
+        NonZeroU64::MIN,
+    )
+    .expect("HLE re-boot");
+    restored
+        .load_ngp_positional(&snap, &mut restored.state_scratch())
+        .expect("load positional");
+    assert_eq!(hash(&mut restored), hash(&mut s));
+    let next = s.ngp_field_end();
+    assert_eq!(
+        s.run_until(&mut Play, next, &mut recovery),
+        RunOutcome::Reached(next)
+    );
+    let mut r_rec = restored.slot();
+    assert_eq!(
+        restored.run_until(&mut Play, next, &mut r_rec),
+        RunOutcome::Reached(next)
+    );
+    assert_eq!(hash(&mut restored), hash(&mut s));
+
+    std::println!(
+        "HLE_BOOT model={model:?} sha1={sha1_hex} fields={fields} pc={:06x} non_zero={non_zero} distinct={distinct_from_first} frame={:016x} audio_frames={} audio_peak={} nhle_layout={layout_nhle:016x}",
+        s.ngp_registers().pc,
+        frame_hash(&s),
+        audio.0,
+        audio.1,
+    );
+    assert!(
+        distinct_from_first > 0,
+        "expected non-uniform rendered picture for {sha1_hex}"
+    );
 }
 
 // Boot audio of both stock World BIOSes (U-1356). Same Power hold as

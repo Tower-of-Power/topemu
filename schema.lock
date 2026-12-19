@@ -189,3 +189,6 @@
 
 # Neo Geo 2 KiB JEIDA memory-card slot (NGMC) (ADR-0021 CARD1)
 4e474d43 1 79ea8c33497a3837
+
+# Neo Geo Pocket optional HLE BIOS state (NHLE v1, epoch 8, issue #309)
+4e484c45 1 3ab18893eaeae787

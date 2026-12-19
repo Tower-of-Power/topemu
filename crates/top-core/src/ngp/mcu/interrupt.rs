@@ -97,6 +97,13 @@ impl Interrupts {
             }
         }
     }
+    /// Update one maskable source's priority without touching its pending latch
+    /// or its INTE nibble partner (`VECT_INTLVSET`, S-NGP-SYS §8).
+    pub fn set_priority(&mut self, source: Source, level: u8) {
+        if let Some(slot) = self.priority.get_mut(source as usize) {
+            *slot = level & 7;
+        }
+    }
     pub fn pin(&mut self, src: Source, high: bool, falling: bool) {
         let mask = 1 << src as u8;
         if (self.pins & mask != 0) == high {
