@@ -899,6 +899,28 @@ impl<'c> Importer<'c> {
         self.build(resolved, collection)
     }
 
+    /// Identify a collection, run all static protection transforms and base
+    /// normalized-hash checks, then apply per-region IPS/BPS/UPS patches before
+    /// computing the resulting [`Cartridge::identity`].
+    ///
+    /// # Errors
+    /// Returns [`super::patches::PatchedImportError::Import`] for any base
+    /// import failure or [`super::patches::PatchedImportError::Patch`] when a
+    /// patch fails after the transforms complete.
+    pub fn import_set_patched(
+        &self,
+        selection: Option<&str>,
+        collection: &Collection<'_>,
+        patches: &[super::patches::RegionPatch<'_>],
+    ) -> Result<Imported, super::patches::PatchedImportError> {
+        let mut imported = self.import_set(selection, collection)?;
+        if !patches.is_empty() {
+            imported.cartridge =
+                super::patches::apply_cartridge_patches(&imported.cartridge, patches)?;
+        }
+        Ok(imported)
+    }
+
     fn check_supported(&self, recipe: &Recipe) -> Result<(), ImportError> {
         let unsupported = |reason| ImportError::RecipeUnsupported {
             recipe: recipe.id.clone(),
@@ -1468,6 +1490,42 @@ impl<'c> Importer<'c> {
             FileKind::Neo => self.import_neo(bytes),
             FileKind::Other => Err(ImportError::NotIdentified),
         }
+    }
+
+    /// Import a `.neo` file and apply per-region IPS/BPS/UPS patches to its
+    /// normalized regions after recipe identification.
+    ///
+    /// # Errors
+    /// Same as [`Importer::import_neo`] and [`super::patches::apply_cartridge_patches`].
+    pub fn import_neo_patched(
+        &self,
+        bytes: &[u8],
+        patches: &[super::patches::RegionPatch<'_>],
+    ) -> Result<Imported, super::patches::PatchedImportError> {
+        let mut imported = self.import_neo(bytes)?;
+        if !patches.is_empty() {
+            imported.cartridge =
+                super::patches::apply_cartridge_patches(&imported.cartridge, patches)?;
+        }
+        Ok(imported)
+    }
+
+    /// Import a prepared image or `.neo` file and apply per-region IPS/BPS/UPS
+    /// patches to its normalized regions before returning the cartridge identity.
+    ///
+    /// # Errors
+    /// Same as [`Importer::import_file`] and [`super::patches::apply_cartridge_patches`].
+    pub fn import_file_patched(
+        &self,
+        bytes: &[u8],
+        patches: &[super::patches::RegionPatch<'_>],
+    ) -> Result<Imported, super::patches::PatchedImportError> {
+        let mut imported = self.import_file(bytes)?;
+        if !patches.is_empty() {
+            imported.cartridge =
+                super::patches::apply_cartridge_patches(&imported.cartridge, patches)?;
+        }
+        Ok(imported)
     }
 }
 

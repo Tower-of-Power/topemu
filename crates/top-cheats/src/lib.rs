@@ -8,7 +8,8 @@
 //! "compare" byte). A Pro Action Replay (PAR) writes chosen RAM bytes again
 //! on every field, so a game cannot overwrite them for long. This crate
 //! decodes the public code formats for the Mega Drive family, the
-//! Master System family, the Atari 2600 and the Neo Geo Pocket family into
+//! Master System family, the Atari 2600, the Neo Geo Pocket family and the
+//! Neo Geo AES/MVS cartridge family into
 //! plain patches, and applies those patches at
 //! two fixed points chosen by the session layer:
 //!
@@ -72,6 +73,17 @@
 //!   whole inside one of the two views. The cartridge is flash and the
 //!   console has no code device, so ROM, Game Genie and PAR forms are
 //!   refused.
+//! * Neo Geo AES/MVS cartridges: a RAM code (`Kind::Ram`, key `ram`) is
+//!   `ADDRESS:VALUE` (an `=` separator is also accepted) with a 68000 logical
+//!   address of at most six hex digits and a one- or two-digit byte, or a
+//!   four-digit word written big-endian (the 68000's byte order). Only
+//!   canonical 64 KiB work RAM `$100000..=$10FFFF` is addressable; mirrors
+//!   (`$110000..=$1FFFFF`), MVS backup RAM, cartridge RAM and the separate
+//!   Z80 address space (`$F800..=$FFFF`) are refused. A word must lie whole
+//!   inside `$100000..=$10FFFF`. The console has no Game Genie or PAR device,
+//!   so those forms and `Kind::Rom` are refused; static ROM hacks use
+//!   IPS/BPS/UPS region patches in `top-content::neogeo::patches`, and hacks
+//!   distributed as full romsets are catalogue rows.
 //! * Mega Drive PAR and raw codes on any system: `ADDRESS:VALUE` in hex
 //!   (an `=` separator is also accepted). A two-digit value writes one
 //!   RAM byte; a four-digit value writes one RAM word (big-endian on the
@@ -152,6 +164,12 @@
 //!   start of each field through the admitted debugger write path, words
 //!   little-endian and whole, no ROM patches, none under a claim) and the
 //!   work/shared RAM extents (high: this project's own specs).
+//! * ADR-0021 "Content, catalogue and transforms" / "Integrity and claims"
+//!   and the module header of `top-session::neogeo`: the Neo Geo AES/MVS
+//!   cheat cut (big-endian work RAM writes at the start of each field
+//!   through `neogeo_debug_write_memory`, canonical `$100000..=$10FFFF`,
+//!   no Game Genie/PAR/ROM code forms, refused under any integrity claim)
+//!   (high: this project's own specs).
 //! * Tower-of-Power/games, `cheats/README.md` and
 //!   `schema/cheats-v1.schema.json`: the index code kinds
 //!   (`game-genie`, `par`, `ram`) and the `ADDRESS:VALUE` raw example
@@ -177,6 +195,12 @@ pub enum System {
     /// one `bank * size + offset` image address. The console has no code
     /// device and no compare byte, so no Game Genie or PAR form exists.
     Atari2600,
+    /// Neo Geo AES and MVS cartridges. RAM codes are `ADDRESS:VALUE` in the
+    /// 68000 map; only canonical 64 KiB work RAM (`$100000..=$10FFFF`) is
+    /// writable, and a word is big-endian. Game Genie, PAR and ROM code
+    /// forms are refused (ROM hacks use IPS/BPS/UPS region patches in
+    /// `top-content::neogeo::patches`, and full romsets are catalogue rows).
+    NeoGeo,
     /// Neo Geo Pocket and Pocket Color. RAM codes are `ADDRESS:VALUE` over
     /// the CPU's logical addresses; only work RAM (`$4000..=$6FFF`) and the
     /// RAM shared with the sound CPU (`$7000..=$7FFF`) are writable, and a
@@ -326,7 +350,10 @@ pub fn decode(system: System, kind: Kind, code: &str) -> Result<Patch, DecodeErr
             _ => Err(DecodeError::ValueTooWide),
         },
         (System::Atari2600, Kind::Rom) => decode_atari_rom(code),
-        (System::Atari2600 | System::NeoGeoPocket, Kind::GameGenie | Kind::Par)
+        (
+            System::Atari2600 | System::NeoGeo | System::NeoGeoPocket,
+            Kind::GameGenie | Kind::Par,
+        )
         | (_, Kind::Rom) => Err(DecodeError::OutOfRange("the codes this system uses")),
         (System::MegaDrive, Kind::GameGenie) => decode_md_game_genie(code),
         (System::MasterSystem, Kind::GameGenie) => decode_sms_game_genie(code),
@@ -352,6 +379,9 @@ pub fn validate(system: System, patch: Patch) -> Result<(), DecodeError> {
             }
             System::MasterSystem => (0xC000..=last).contains(&address) && last <= 0xFFFF,
             System::Atari2600 => (0x80..=last).contains(&address) && last <= 0xFF,
+            // Canonical 68000 work RAM (64 KiB). Mirrors at $110000..=$1FFFFF,
+            // MVS backup RAM, cartridge RAM and the separate Z80 space are refused.
+            System::NeoGeo => (0x10_0000..=last).contains(&address) && last <= 0x10_FFFF,
             // Work RAM and the shared RAM are separate views: a word may
             // not straddle them.
             System::NeoGeoPocket => {
@@ -588,7 +618,7 @@ fn decode_raw(system: System, code: &str) -> Result<Patch, DecodeError> {
     // not silently alias into the 16-bit map. A Mega Drive address
     // is at most six.
     let address_ok = match system {
-        System::MegaDrive | System::NeoGeoPocket => {
+        System::MegaDrive | System::NeoGeo | System::NeoGeoPocket => {
             !address_text.is_empty() && address_text.len() <= 6
         }
         System::MasterSystem => address_text.len() == 4,
@@ -749,7 +779,7 @@ pub fn apply_ram(system: System, patches: &Patches, memory: &mut impl Memory) {
             Patch::RamByte { address, value } => memory.write_byte(address, value),
             Patch::RamWord { address, value } => {
                 let bytes = match system {
-                    System::MegaDrive => value.to_be_bytes(),
+                    System::MegaDrive | System::NeoGeo => value.to_be_bytes(),
                     System::MasterSystem | System::Atari2600 | System::NeoGeoPocket => {
                         value.to_le_bytes()
                     }
