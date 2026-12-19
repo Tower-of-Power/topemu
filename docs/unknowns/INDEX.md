@@ -24,7 +24,7 @@ U-0920 through U-0924 cover the [M14 music editor](../adr/0018-music-editor.md).
 
 U-1100..U-1199 are reserved for M-NES.
 
-U-1300..U-1359 are reserved for M-NGP (Neo Geo Pocket / Pocket Color, epic 350, 2026-12-17): TLCS-900/H CPU U-1300..1311, TMP95C061 peripherals U-1312..1323, system U-1324..1335, K1GE/K2GE U-1336..1345, sound U-1346..1351, cartridge flash U-1352..1355, link cable U-1356..1359.
+U-1300..U-1359 are reserved for M-NGP (Neo Geo Pocket / Pocket Color, epic 350, 2026-12-17): TLCS-900/H CPU U-1300..1311, TMP95C061 peripherals U-1312..1323, system U-1324..1335, K1GE/K2GE U-1336..1345, sound U-1346..1351, cartridge flash U-1352..1355, link cable U-1356..1359. U-1356 was filed for stock BIOS boot audio. U-1357..U-1359 have no files and stay reserved. The Dreamcast cable (#311, 2026-12-18) and the wireless-unit questions (#312) extend U-1320 and do not take new numbers. Some numbers inside the reservation, including U-1308..U-1311 and U-1323, also have no files.
 
 U-1400..U-1459 are reserved for M-A26, the Atari 2600 (epic #317): 6502/6507 U-1400..U-1409, TIA U-1410..U-1429, RIOT U-1430..U-1434, cartridges U-1435..U-1449 and U-1459, controllers and TV standards U-1450..U-1458.
 
@@ -32,7 +32,7 @@ U-1460..U-1499 are reserved for M-A26 phase 6, the ARM-assisted cartridges (R-AR
 
 U-3100..U-3139 are reserved for M-A26 phase 7, the optional Atari 2600 work (epic #317, 2026-12-18): Supercharger fast load U-3100..3109 (#1098), ELF cartridges and the Cortex-M core U-3110..3129 (#425), TIA as a music editor target U-3130..3135 (#428), spare U-3136..3139.
 
-U-3100 through U-3105 were filed from the Supercharger finished-load contract ([`top-a2600` cartridge specification](../../crates/top-a2600/src/cart/mod.rs), note 20, issue #1145) on 2026-12-18.
+U-3100 through U-3105 were filed from the Supercharger finished-load contract ([`top-a2600` cartridge specification](../../crates/top-a2600/src/cart/mod.rs), note 20, issue #1145) on 2026-12-18. U-3106 was filed by the fast-load implementation (issue #1098) the same day.
 
 U-3110 through U-3124 were filed from the ELF cartridge and Cortex-M core specifications ([`elf.rs`](../../crates/top-a2600/src/cart/elf.rs), [`top-cortexm`](../../crates/top-cortexm/src/lib.rs), issue #1146) on 2026-12-18. U-3125 was filed by the ELF cartridge implementation (issue #425).
 
@@ -49,6 +49,10 @@ U-2400 through U-2414 were filed from the [Neo Geo cartridge system spec](../../
 U-2426 through U-2429 were filed from the link-cable section of the [Neo Geo MVS specification](../../crates/top-neogeo/src/mvs.rs) (issue #974) on 2026-12-17; they use the free numbers of the cartridge sub-range because the MVS sub-range is full and the link hardware sits on the cartridge.
 
 U-2430 through U-2437 were filed from the [Neo Geo protection spec](../../crates/top-cart/src/neogeo/protection.rs) (issue #843) on 2026-12-17.
+
+U-2438 and U-2439 were filed from the Neo Geo guest-fault detectors ([`neo_analysis.rs`](../../crates/top-session/src/debug/neo_analysis.rs), issue #946) on 2026-12-18; they use free numbers of the protection sub-range because the system sub-range is full.
+
+U-2443 was filed from the SDCC debug-file importer ([`sdcc.rs`](../../crates/top-probe/src/symbols/sdcc.rs), issue #948) on 2026-12-18; it uses a free number of the protection sub-range.
 
 U-2447 was filed from the Darksoft and MiSTer content-format evaluation ([catalogue.rs](../../crates/top-content/src/neogeo/catalogue.rs), issue #970) on 2026-12-18; it uses a free number of the protection sub-range because the cartridge sub-range is full.
 
@@ -451,7 +455,7 @@ U-2450 through U-2464 were filed from the Neo Geo MVS specification ([`mvs.rs`](
 | [U-1317](U-1317-ngp-port-reset.md) | ngp | Port reset and spare I/O | Which port latches, unmapped reads and power-control bits differ on the integrated part? | medium — startup and power sequencing |
 | [U-1318](U-1318-ngp-blank-edges.md) | ngp | Blanking polarity and capture | Which blank transitions reach TI0 and INT4, including at wrap, and do shared pins latch captures? | high — scanline effects and frame IRQ |
 | [U-1319](U-1319-ngp-z80-ack.md) | ngp | Z80 signal acknowledgement | Which OUT addresses release IRQ and INT5 and can a repeated $C000 write retrigger without OUT? | high — audio handshakes |
-| [U-1320](U-1320-ngp-inputs.md) | ngp | Power, serial and analog inputs | How are Power edges sampled across gating, what drives AN1–3 and what is the disconnected link level? | medium — power and no-peer detection |
+| [U-1320](U-1320-ngp-inputs.md) | ngp | Power, serial and analog inputs | How are Power edges sampled across gating, what drives AN1–3, what is the disconnected link level, what does the Dreamcast cable do to SIO0 levels, baud and sense, and what bytes and radio framing does the NEOP21020 wireless unit use? | medium — power, no-peer detection, the Dreamcast lead and the wireless unit |
 | [U-1321](U-1321-ngp-rtc-calendar.md) | ngp | Calendar rollover and phase | How do $90 high bits, $97 phase, invalid BCD and decade or month rollover behave? | medium — clock drift and save restoration |
 | [U-1322](U-1322-ngp-rtc-alarm.md) | ngp | Alarm comparator and release | When does alarm matching assert INT0, which fields qualify it and what releases it? | high — scheduled wake |
 | [U-1324](U-1324-ngp-bus-width-and-boundaries.md) | ngp | Bus transfers | How do TLCS accesses split at board decode boundaries and when does internal I/O add a state? | medium — homebrew boundary probes and cycle traces |
@@ -612,6 +616,9 @@ U-2450 through U-2464 were filed from the Neo Geo MVS specification ([`mvs.rs`](
 | [U-2435](U-2435-neogeo-pro-ct0-security-mode.md) | neogeo | PRO-CT0 security mode details | What does the PRO-CT0 shift register hold at reset, what is on the upper data byte, does it decode the whole window, and does a read clock it? | low — Fatal Fury 2 and Super Sidekicks; MAME pin model |
 | [U-2436](U-2436-neogeo-mslugx-serial-mechanism.md) | neogeo | Metal Slug X serial protection mechanism | How does the Metal Slug X PROG board compute the answer that all references serve by reading 68000 work RAM, and what do byte reads and a reset do? | medium — Metal Slug X; MAME plus a registered hack |
 | [U-2437](U-2437-neogeo-brezzasoft-io.md) | neogeo | BrezzaSoft unclaimed reads and inputs | What do unclaimed reads of the banked window return on the BrezzaSoft cartridges, what is the input at `$2C0000`, and what does a new battery RAM hold? | low — Jockey GP and V-Liner; MAME window, `$2C0000` idle `$0003` |
+| [U-2438](U-2438-neogeo-vram-access-interval-measurement.md) | neogeo | VRAM access interval measurement | From which edge of the first access to which edge of the second are SNK's 12 and 16 cycle VRAM intervals counted, do they apply to the Neo Geo CD's LSPC with the same values, and what does an access inside the interval lose? | low — guest-fault detector only; completion to completion of equal word cycles, the larger reading |
+| [U-2439](U-2439-neogeo-z80-nmi-gate-after-reset.md) | neogeo | Z80 NMI gate after a reset | Is the Z80 command NMI disabled after a hardware, watchdog and soft reset of each board, and does the Neo Geo CD reset the gate as the cartridge boards do? | low — guest-fault detector only; the gate is unknown from capture start and after a reset |
+| [U-2443](U-2443-neogeo-sdcc-c-line-records.md) | neogeo | SDCC C line records | What exactly does `sdld -y` write for a line of C source in a `.cdb` file, and is the shape the importer reads (`L:C$file$line$block$level:ADDRESS`) the real one? | low — Z80 programs written in C; assembly lines are observed |
 | [U-2447](U-2447-neogeo-darksoft-decrypted-chip-files.md) | neogeo | Darksoft decrypted chip files | For a title whose cartridge chips are encrypted, are the chip files of a Darksoft pack byte for byte the normalized regions of this project, and how are chips of one role that the pack merges or splits named and ordered? | low — packs of encrypted titles only; they import as `.neo` meanwhile |
 | [U-2449](U-2449-neogeo-bios-cartridge-acceptance.md) | neogeo | BIOS cartridge acceptance | Which header bytes and checks make the MVS and AES BIOS call the cartridge entry points, given that the synthetic cartridge with a `NEO-GEO` tag and entry jumps is never started? | low — settled for the fixture: the BIOS compares a 122-byte vendor block at the `$182` pointer; the harness fills it at run time and it stays out of the repository |
 | [U-2450](U-2450-neogeo-hard-dip-classes.md) | neogeo | Hard DIP classes and BIOS sampling | Which of the eight MVS DIP switches does each BIOS sample only at boot and which does it read while a game runs, what exactly does the freeze switch do, and doe... | medium — frontend DIP changes and movie validity on MVS |
@@ -650,6 +657,7 @@ U-2450 through U-2464 were filed from the Neo Geo MVS specification ([`mvs.rs`](
 | [U-3103](U-3103-a2600-cart-ar-handoff-registers.md) | a2600 | cartridge | What accumulator value and which D and I flags does a game see after a real load, and do they depend on the tape? | low — A seeds random numbers in some titles; a host-dependent value would break determinism. |
 | [U-3104](U-3104-a2600-cart-ar-pal-handoff.md) | a2600 | cartridge | Does the PAL BIOS leave the same finished-load state as the NTSC BIOS? | medium — Note 20 rests on a static reading of the NTSC image only. |
 | [U-3105](U-3105-a2600-cart-ar-tape-after-fast-load.md) | a2600 | cartridge | Where do the tape cursor and deck stand after a fast load stands in for a real one? | low — A wrong choice makes the next request pick the wrong load and splits rewind or movie replay from the original run. |
+| [U-3106](U-3106-a2600-cart-ar-handoff-address.md) | a2600 | cartridge | What physical address and write-count state does the Supercharger board hold at the first fetch of $00FA after a real load? | low — The history enters the state hash but cannot change what a program reads. |
 | [U-3110](U-3110-elf-isa-tier.md) | a2600 | ELF programs: instruction set | Which instruction set do released ELF programs actually execute: only Armv6-M Thumb, or also Armv7-M, the DSP extension and the single-precision FPU? | medium — whether the core needs Thumb-2, DSP and an FPU. |
 | [U-3111](U-3111-elf-arm-clock.md) | a2600 | ELF Arm clock | What Arm clock does a program see and what clock should the emulation run, given that the hardware runs at 168 MHz, Stella at an abstract 300 MIPS and Gopher2600 at 70 MHz? | medium — the clock word and the deadline margin of every program. |
 | [U-3112](U-3112-elf-arm-cycle-model.md) | a2600 | ELF Arm cycle costs | What are the real Arm cycle costs of an instruction on the STM32F407 including flash wait states, the prefetch accelerator and bus contention, and what does a vcsLib call cost the program beyond its own instructions? | medium — when queued bytes are due. |

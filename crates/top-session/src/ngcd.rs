@@ -681,6 +681,12 @@ impl NgcdSession {
         }
     }
 
+    /// The author's names and source lines for both CPUs, shown by the debugger
+    /// (T-NEO-DBG8). Display data: the machine never reads them.
+    pub fn symbols(&mut self) -> &mut top_probe::symbols::Symbols {
+        &mut self.debug.symbols
+    }
+
     /// Install host profiling callbacks outside saved state.
     pub fn set_profiling(&mut self, hooks: Option<Callbacks>) {
         self.profiling = hooks;
@@ -768,7 +774,7 @@ impl NgcdSession {
             let cut = self.cut();
             self.debug.apply_freezes(&mut self.system, cut);
         }
-        let boundary = self.debug.field_boundary(target, info.index);
+        let boundary = self.debug.field_boundary(&self.system, target, info.index);
         if !boundary.is_empty() {
             let reason = stop.get_or_insert_with(|| stopped(target, target));
             reason.stops.extend(boundary);

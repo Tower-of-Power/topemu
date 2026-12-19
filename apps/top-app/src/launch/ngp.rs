@@ -11,7 +11,8 @@
 //!
 //! The settings follow the live-first rule: the console model and the clock
 //! policy apply at the next boot because a boot reads them, everything else
-//! (run-ahead, the shader) applies at once. "Restore factory profile" is a
+//! (run-ahead, LCD ghosting, the LCD grid, the shader) applies at once.
+//! "Restore factory profile" is a
 //! one-shot choice that the next boot consumes.
 use std::{
     fmt::Write as _,
@@ -29,7 +30,10 @@ use top_runtime::{
     Clock, NgpCartridgeProblem, NgpDesktop, Runtime, RuntimeOptions, config::Config,
     ngp_store::ngp_store_dir,
 };
-use top_session::{NGP_MODEL_KEY, NGP_RTC_KEY, NGP_RUN_AHEAD_KEY, NgpRtcChoice};
+use top_session::{
+    NGP_LCD_GHOSTING_KEY, NGP_LCD_GRID_KEY, NGP_MODEL_KEY, NGP_RTC_KEY, NGP_RUN_AHEAD_KEY,
+    NgpRtcChoice,
+};
 use top_ui::settings::{BiosRow, DataFolder};
 
 use super::{Launch, Refusal, Staged, system_status};
@@ -350,6 +354,7 @@ fn cartridge_problem(problem: NgpCartridgeProblem) -> Problem {
 
 /// What a staged Pocket start needs besides the cartridge bytes.
 #[derive(Clone)]
+#[allow(clippy::struct_excessive_bools)] // Independent boot and presentation switches.
 pub(super) struct NgpStart {
     role: Role,
     bios: Box<[u8]>,
@@ -360,6 +365,11 @@ pub(super) struct NgpStart {
     /// Fields of run-ahead the player stored. It is a live option, so it is
     /// applied after power-on rather than carried in the machine's identity.
     run_ahead: Option<NonZeroU8>,
+    symbols: top_session::ngp_symbols::NgpSymbols,
+    symbol_diagnostics: Vec<String>,
+    /// LCD grid and ghosting, applied after power-on. Off shows the raw panel.
+    lcd_grid: bool,
+    lcd_ghosting: bool,
 }
 
 /// The run-ahead the player stored for this game, else for every game.
@@ -420,6 +430,14 @@ fn host_rtc() -> io::Result<NgpRtcChoice> {
 }
 
 impl NgpStart {
+    pub(super) fn symbols(&self) -> &top_session::ngp_symbols::NgpSymbols {
+        &self.symbols
+    }
+
+    pub(super) fn symbol_diagnostics(&self) -> &[String] {
+        &self.symbol_diagnostics
+    }
+
     fn rtc(&self) -> io::Result<NgpRtcChoice> {
         if self.fixed_clock {
             Ok(NgpRtcChoice::Fixed(
@@ -456,6 +474,8 @@ impl NgpStart {
             };
             let mut desktop = NgpDesktop::open(&start.store, launch)?;
             desktop.set_run_ahead(start.run_ahead);
+            desktop.set_symbols(start.symbols);
+            desktop.set_lcd(start.lcd_grid, start.lcd_ghosting);
             Ok(desktop)
         })
     }
@@ -522,6 +542,7 @@ pub(super) fn stage(
     folders
         .game(config, &key, Some(&source.title()))
         .map_err(|error| refuse(false, load_error::from_start(&error, &source.path)))?;
+    let (symbols, symbol_diagnostics) = symbol_sidecars(&source.path);
     let start = NgpStart {
         role,
         bios,
@@ -529,6 +550,10 @@ pub(super) fn stage(
         factory: option(config, &key, FACTORY_KEY) == Some(FACTORY_RESTORE),
         fixed_clock: option(config, &key, NGP_RTC_KEY) == Some("fixed"),
         run_ahead: stored_run_ahead(config, &key),
+        symbols,
+        symbol_diagnostics,
+        lcd_grid: stored_on(config, &key, NGP_LCD_GRID_KEY),
+        lcd_ghosting: stored_on(config, &key, NGP_LCD_GHOSTING_KEY),
     };
     Ok(Staged {
         trace: crate::load_trace::Trace::default(),
@@ -588,7 +613,16 @@ pub(crate) fn headless(
     })?;
     let mut desktop = NgpDesktop::new(session, None);
     desktop.set_run_ahead(stored_run_ahead(config, key));
+    desktop.set_lcd(
+        stored_on(config, key, NGP_LCD_GRID_KEY),
+        stored_on(config, key, NGP_LCD_GHOSTING_KEY),
+    );
     Ok(desktop)
+}
+
+/// A stored on/off LCD option. Anything other than `on` stays off.
+fn stored_on(config: &Config, key: &str, name: &str) -> bool {
+    option(config, key, name) == Some("on")
 }
 
 /// Take the one-shot "restore factory profile" choice out of the settings,
@@ -610,6 +644,40 @@ pub(crate) fn consume_factory(config: &mut Config, key: &str) -> bool {
         }
     }
     changed
+}
+
+/// `game.map` and `game.sym` beside the image. A missing file is nothing. A file
+/// that is not a `TopEmu` text map is one message and does not stop the other.
+fn symbol_sidecars(image: &Path) -> (top_session::ngp_symbols::NgpSymbols, Vec<String>) {
+    use top_session::ngp_symbols::{MAX_BYTES, NgpSymbols};
+    let mut texts = Vec::new();
+    let mut diagnostics = Vec::new();
+    for extension in ["map", "sym"] {
+        let path = image.with_extension(extension);
+        if !path.is_file() {
+            continue;
+        }
+        let name = path.file_name().map_or_else(
+            || extension.to_owned(),
+            |name| name.to_string_lossy().into_owned(),
+        );
+        match super::read_sidecar(&path, MAX_BYTES) {
+            Ok(bytes) => match String::from_utf8(bytes) {
+                Ok(text) => texts.push((name, text)),
+                Err(_) => diagnostics.push(format!("symbols not loaded: {name}: invalid UTF-8")),
+            },
+            Err(error) => diagnostics.push(format!("symbols not loaded: {name}: {error}")),
+        }
+    }
+    let mut symbols = NgpSymbols::default();
+    diagnostics.extend(
+        symbols.import(
+            texts
+                .iter()
+                .map(|(name, text)| (name.as_str(), text.as_str())),
+        ),
+    );
+    (symbols, diagnostics)
 }
 
 #[cfg(test)]
@@ -666,6 +734,29 @@ mod tests {
     }
 
     #[test]
+    fn lcd_options_are_on_only_when_stored_as_on() {
+        let mut config = Config::default();
+        assert!(!stored_on(&config, "game", NGP_LCD_GRID_KEY));
+        config
+            .options
+            .insert(NGP_LCD_GHOSTING_KEY.into(), "on".into());
+        assert!(stored_on(&config, "game", NGP_LCD_GHOSTING_KEY));
+        config
+            .game_options
+            .entry("game".into())
+            .or_default()
+            .insert(NGP_LCD_GHOSTING_KEY.into(), "off".into());
+        assert!(
+            !stored_on(&config, "game", NGP_LCD_GHOSTING_KEY),
+            "the game's own value wins"
+        );
+        config
+            .options
+            .insert(NGP_LCD_GRID_KEY.into(), "mesh".into());
+        assert!(!stored_on(&config, "game", NGP_LCD_GRID_KEY));
+    }
+
+    #[test]
     fn the_factory_choice_is_taken_once_from_either_scope() {
         let mut config = Config::default();
         config
@@ -707,5 +798,27 @@ mod tests {
             assert!(row.status.contains("SHA-1"));
             assert!(!row.overridden);
         }
+    }
+
+    #[test]
+    fn map_and_sym_sidecars_are_imported_beside_the_image() {
+        use top_session::ngp_symbols::Cpu;
+        let dir = tempfile::tempdir().unwrap();
+        let image = dir.path().join("game.ngp");
+        std::fs::write(&image, []).unwrap();
+        std::fs::write(dir.path().join("game.map"), "tlcs900 002000 Reset\n").unwrap();
+        std::fs::write(dir.path().join("game.sym"), "name: EQU 0x0010\n").unwrap();
+        let (symbols, diagnostics) = symbol_sidecars(&image);
+        assert_eq!(
+            symbols.lookup(Cpu::Tlcs900, "Reset"),
+            Some(0x2000),
+            "{diagnostics:?}"
+        );
+        assert!(
+            diagnostics
+                .iter()
+                .any(|message| message.contains("game.sym")),
+            "{diagnostics:?}"
+        );
     }
 }

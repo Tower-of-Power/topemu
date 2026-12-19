@@ -35,6 +35,7 @@ use crate::{
 pub(crate) mod a2600;
 pub(crate) mod mld;
 pub(crate) mod mode1;
+mod neo_symbols;
 pub(crate) mod ngcd;
 pub(crate) mod ngp;
 mod source;
@@ -1826,6 +1827,16 @@ impl Staged {
         info
     }
 
+    /// The names and source lines found beside a Neo Geo image, and nothing for
+    /// another system.
+    pub fn neo_symbols(&self) -> Option<&neo_symbols::NeoSidecars> {
+        if let Launch::Ngcd(media) = &self.launch {
+            Some(&media.symbols)
+        } else {
+            None
+        }
+    }
+
     /// This start asked for a virgin Pocket console profile, which a boot
     /// consumes: the one-shot setting must be cleared once it did.
     pub(crate) fn pocket_factory(&self) -> bool {
@@ -1941,6 +1952,14 @@ impl Staged {
 
     pub fn is_pbc(&self) -> bool {
         matches!(self.launch, Launch::Pbc(_))
+    }
+
+    /// Pocket sidecar names, and why a file beside the image was not loaded.
+    pub fn ngp_symbols(&self) -> Option<(&top_session::ngp_symbols::NgpSymbols, &[String])> {
+        match &self.launch {
+            Launch::Ngp(start) => Some((start.symbols(), start.symbol_diagnostics())),
+            _ => None,
+        }
     }
 
     /// Why an Atari 2600 program's symbol sidecars were not all loaded, and nothing

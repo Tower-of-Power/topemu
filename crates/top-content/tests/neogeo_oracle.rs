@@ -137,8 +137,40 @@
 //!     the end state. Confidence: two boards, one BIOS version per board; the
 //!     block compare was seen on every BIOS image of the maintainer's pool.
 //!
+//! 11. **Graphics fetch comparison (I-NG-LSPC2, #877).** The oracle pins the
+//!     SHA-256 of the S and C regions it held. A test rebuilds both from the
+//!     fixture's own formulas (`testroms/neogeo/mkregions.py`), requires the two
+//!     hashes to equal the oracle's, and then reads every tile through the
+//!     cartridge fetch adapter. The expected pens come from a decode written
+//!     from the specification tables (LSPC §3 and §9.3) in the test, never from
+//!     the adapter. The oracle records no pixels, so what the comparison proves is
+//!     that the adapter reads the bytes MAME held, in the documented order and
+//!     with the documented mirror. Confidence: one fixture, bytes and order only.
+//!
+//! # ADPCM-B tone (I-NG-OPNB2)
+//!
+//! 12. **The YM2610 ADPCM-B voice.** The variant `synthetic-adpcmb-v1`
+//!     (`testroms/neogeo/expected-adpcmb.manifest`: the same P, S, V-A and C, an
+//!     M1 whose command 2 plays one ADPCM-B block, and a V-B whose first block is
+//!     a triangle tone) boots on the MVS board like the base fixture (stage 4,
+//!     status 1). MAME's `-wavwrite` records its mixed output, also with
+//!     `-sound none` (SDL needs its dummy drivers on a machine without a display).
+//!     `tools/neogeo_adpcm_b.py` is an independent model of the OPNB header section
+//!     8.3. Slid over the wave of the burst, the resampled model correlates at
+//!     0.999999 and MAME's gain on it is 0.9798, which is MAME's 0.98 for the YM2610
+//!     (OPNB 8.6). So the nibble decode, the step law, the phase carry, the
+//!     interpolation and the level scale agree with MAME for this block. They differ
+//!     as the OPNB 8.4 table predicts at the end: MAME holds the last level
+//!     (here -1,999) where the contract returns to zero. The `oracle-adpcm-b.manifest`
+//!     also pins the model's frames by SHA-256, and `top-opnb` pins the same
+//!     frames by XXH64 (`adpcm_b_tests.rs`). The AES board was not run for it (the maintainer's
+//!     pool on the oracle machine has no `aes.zip`). Confidence: one block, one
+//!     board, one MAME build.
+//!
 //! # Known unknowns
 //!
+//! - U-2470 to U-2474: which end, flag and latch rules ADPCM-B follows on a real
+//!   board; the oracle fixes the shared decode and not those (12).
 //! - U-2415: fixture register assumptions; narrowed, the palette and LSPC writes
 //!   of stage 3 are not read back (10).
 //! - U-2418: P past the loaded data, which the oracle shows only with a full
@@ -508,5 +540,187 @@ fn private_dumps_match_the_manifest_when_present() {
             "{}",
             path.display()
         );
+    }
+}
+
+fn adpcm_manifest() -> Vec<Line> {
+    parse(&std::fs::read_to_string(repo_file("testroms/neogeo/oracle-adpcm-b.manifest")).unwrap())
+}
+
+/// I-NG-OPNB2: the ADPCM-B variant of the fixture and what MAME rendered for it.
+#[test]
+fn the_adpcm_b_tone_run_matches_the_model_and_the_variant_fixture() {
+    let lines = adpcm_manifest();
+    let find = |kind: &str| {
+        lines
+            .iter()
+            .find(|l| l.kind == kind)
+            .unwrap_or_else(|| panic!("no {kind} line"))
+    };
+    // The run used exactly the committed variant.
+    let text =
+        std::fs::read_to_string(repo_file("testroms/neogeo/expected-adpcmb.manifest")).unwrap();
+    let mut variant = BTreeMap::new();
+    for line in text.lines() {
+        let mut p = line.split_whitespace();
+        if let (Some(name), Some(_), Some(hash), None) = (p.next(), p.next(), p.next(), p.next())
+            && REGIONS.contains(&name)
+        {
+            variant.insert(name.to_string(), hash.to_string());
+        }
+    }
+    assert_eq!(variant.len(), 6);
+    assert_eq!(find("fixture").fields["recipe"], "synthetic-adpcmb-v1");
+    for (name, hash) in &variant {
+        assert_eq!(find("fixture").fields[name], *hash, "{name}");
+    }
+    // The base fixture keeps its identity: only M1 and V-B differ.
+    let base = fixture();
+    for name in ["P", "S", "VA", "C"] {
+        assert_eq!(
+            base[name].1, variant[name],
+            "{name} is shared with the base"
+        );
+    }
+    for name in ["M1", "VB"] {
+        assert_ne!(base[name].1, variant[name], "{name} is the variant's own");
+    }
+    let boot = find("boot");
+    assert_eq!(boot.fields["result"], "reached");
+    assert_eq!(boot.fields["mailbox-status"], "1");
+    assert_eq!(boot.fields["stage"], "4");
+    let fit = find("fit");
+    let correlation: f64 = fit.fields["correlation"].parse().unwrap();
+    let gain: f64 = fit.fields["gain"].parse().unwrap();
+    assert!(correlation >= 0.9999, "{correlation}");
+    assert!((0.97..=0.99).contains(&gain), "{gain}");
+    assert_eq!(find("repeat").fields["identical"], "yes");
+    let wave = lines
+        .iter()
+        .find(|l| l.kind == "wave" && l.fields.contains_key("silent-before"))
+        .unwrap();
+    assert_eq!(wave.fields["silent-before"], "yes");
+    // The tail is the documented divergence: MAME holds a level, the contract is zero.
+    assert_eq!(find("tail").fields["model-after-end"], "0");
+    assert!(
+        find("tail").fields["wave-holds-level"]
+            .parse::<i32>()
+            .unwrap()
+            != 0
+    );
+    // The model's frames, the ones `top-opnb` pins by XXH64.
+    assert_eq!(
+        find("model").fields["sha256"],
+        "1f646545d264a91d0a458a2d35946a63dc25de0e1349f8af6f4d7dda7ea9d479"
+    );
+}
+
+/// The S region of the synthetic cartridge: tile 0 blank, tile 1 solid pen 1,
+/// the rest a position-dependent pattern. The formula is the one in
+/// `testroms/neogeo/mkregions.py`.
+fn synthetic_s() -> Vec<u8> {
+    let mut rom = vec![0u8; 32 * 1024];
+    for tile in 1..rom.len() / 32 {
+        for i in 0..32 {
+            rom[tile * 32 + i] = if tile == 1 {
+                0x11
+            } else {
+                u8::try_from((tile * 5 + i * 3) & 0xff).unwrap()
+            };
+        }
+    }
+    rom
+}
+
+/// The C region of the synthetic cartridge, the layout-agnostic pattern.
+fn synthetic_c() -> Vec<u8> {
+    (0..128 * 1024usize)
+        .map(|i| u8::try_from((i * 11 + 3) & 0xff).unwrap())
+        .collect()
+}
+
+/// A fix pen decoded from LSPC §3: the four pairs of a tile row come from
+/// offsets `$10+r`, `$18+r`, `$00+r` and `$08+r`, low nibble first.
+fn reference_fix_pen(s: &[u8], tile: usize, row: usize, col: usize) -> u16 {
+    let base = [0x10, 0x18, 0x00, 0x08][col / 2];
+    let byte = s[(tile * 32 + base + row) % s.len()];
+    u16::from(if col.is_multiple_of(2) {
+        byte & 15
+    } else {
+        byte >> 4
+    })
+}
+
+/// A sprite pen decoded from the §9.3 table: the right half (pixels 8 to 15)
+/// is the first 64 bytes of the tile and the left half the second 64, four
+/// bytes per row feed pen bits 0, 2, 1 and 3 in that order, bit 0 of a byte is
+/// the left-most pixel of its half.
+fn reference_sprite_pen(c: &[u8], tile: usize, row: usize, col: usize) -> u16 {
+    let half = if col >= 8 { 0 } else { 0x40 };
+    let at = (tile * 128 + half + row * 4) % c.len();
+    let pen_bit_of_byte = [0, 2, 1, 3];
+    let mut pen = 0;
+    for (k, &bit) in pen_bit_of_byte.iter().enumerate() {
+        pen |= u16::from((c[at + k] >> (col % 8)) & 1) << bit;
+    }
+    pen
+}
+
+#[test]
+fn the_fetch_adapter_reads_the_regions_the_oracle_held() {
+    use top_core::neogeo::{Fetch, FixBank, fetch::CartridgeFetch};
+    let (s, c) = (synthetic_s(), synthetic_c());
+    // The bytes below are the bytes MAME held, on every synthetic run.
+    let lines = manifest();
+    let runs = runs_with_regions(&lines);
+    for run in runs.iter().filter(|r| r.starts_with("synthetic-")) {
+        for (name, bytes) in [("S", &s), ("C", &c)] {
+            let line = lines
+                .iter()
+                .find(|l| l.kind == "region" && l.words[0] == *run && l.words[1] == name)
+                .unwrap();
+            assert_eq!(line.fields["sha256"], sha256_hex(bytes), "{run} {name}");
+            assert_eq!(
+                line.fields["length"],
+                bytes.len().to_string(),
+                "{run} {name}"
+            );
+        }
+    }
+    let fetch = CartridgeFetch {
+        sprites: &c,
+        fix: &s,
+        zoom: &[],
+        banking: FixBank::None,
+    };
+    // Every fix tile, and the mirror of the 32 KiB source past 1,024 tiles.
+    for tile in 0..2048usize {
+        for row in 0..8 {
+            for col in 0..8 {
+                assert_eq!(
+                    fetch.fix_pen(u16::try_from(tile).unwrap(), 0, row, col),
+                    reference_fix_pen(&s, tile, row, col),
+                    "fix tile {tile} row {row} col {col}"
+                );
+            }
+        }
+    }
+    // Every sprite tile of the 1,024 the region holds, and the mirror of the
+    // 20-bit number past it (a power-of-two image repeats).
+    for tile in (0..1024usize).chain([1024, 1025, 0x1_0000, 0xf_ffff]) {
+        for row in 0..16 {
+            for col in 0..16 {
+                assert_eq!(
+                    fetch.sprite_pen(u32::try_from(tile).unwrap(), row, col),
+                    reference_sprite_pen(&c, tile % 1024, row, col),
+                    "sprite tile {tile} row {row} col {col}"
+                );
+            }
+        }
+    }
+    // The fixture's own description of S: tile 0 blank, tile 1 solid pen 1.
+    for (row, col) in (0..8).flat_map(|row| (0..8).map(move |col| (row, col))) {
+        assert_eq!(fetch.fix_pen(0, 0, row, col), 0);
+        assert_eq!(fetch.fix_pen(1, 0, row, col), 1);
     }
 }

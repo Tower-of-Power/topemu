@@ -510,7 +510,9 @@ pub use video::Frame;
 mod tests;
 
 use crate::{
-    Composition, Exec, Execution, Resource, ResourceTable, RunFault, SubmitError, System, TableKind,
+    Composition, Exec, Execution, Resource, ResourceTable, RunFault, SubmitError, System,
+    TableKind,
+    profile::{Hooks, Stage},
 };
 use alloc::boxed::Box;
 use audio::{Audio, Capture};
@@ -1218,7 +1220,7 @@ impl System<Ngp> {
         exec: &mut X,
         target: Time,
         recovery: &mut top_state::Slot<Machine>,
-        audio: &mut impl top_bus::av::AudioSink,
+        audio: &mut dyn top_bus::av::AudioSink,
     ) -> crate::RunOutcome<<X::Obs as top_bus::Observer>::Reason>
     where
         X::Obs: crate::Rewind,
@@ -1229,22 +1231,62 @@ impl System<Ngp> {
             frames: alloc::vec::Vec::new(),
         });
         let outcome = self.run_until(exec, target, recovery);
-        if let Some(capture) = self.machine.sys.audio.output.take()
-            && matches!(
-                outcome,
-                crate::RunOutcome::Reached(_)
-                    | crate::RunOutcome::DeviceStopped { .. }
-                    | crate::RunOutcome::MediaFault { .. }
-            )
-            && !capture.frames.is_empty()
-        {
+        let keep = matches!(
+            outcome,
+            crate::RunOutcome::Reached(_)
+                | crate::RunOutcome::DeviceStopped { .. }
+                | crate::RunOutcome::MediaFault { .. }
+        );
+        self.ngp_pcm_finish(keep, audio);
+        outcome
+    }
+
+    /// Start collecting indexed pairs into a side buffer. The machine itself is unchanged.
+    pub(crate) fn ngp_pcm_arm(&mut self) {
+        let first = self.machine.sys.audio.mixer.index();
+        self.machine.sys.audio.output = Some(audio::Capture {
+            first,
+            frames: alloc::vec::Vec::new(),
+        });
+    }
+
+    /// Drop pairs collected since [`Self::ngp_pcm_arm`].
+    pub(crate) fn ngp_pcm_discard(&mut self) {
+        self.machine.sys.audio.output = None;
+    }
+
+    /// Take the collected pairs out of the machine so a later probe cannot append to them.
+    pub(crate) fn ngp_pcm_steal(&mut self) -> (u64, alloc::vec::Vec<[i16; 2]>) {
+        self.machine
+            .sys
+            .audio
+            .output
+            .take()
+            .map_or((0, alloc::vec::Vec::new()), |capture| {
+                (capture.first, capture.frames)
+            })
+    }
+
+    /// Publish stolen pairs. An empty capture publishes nothing.
+    pub(crate) fn ngp_pcm_restore(
+        first: u64,
+        frames: &[[i16; 2]],
+        audio: &mut dyn top_bus::av::AudioSink,
+    ) {
+        if !frames.is_empty() {
             audio.push(top_bus::av::PcmBatch {
-                first: capture.first,
+                first,
                 rate: top_audio::RATE,
-                frames: &capture.frames,
+                frames,
             });
         }
-        outcome
+    }
+
+    fn ngp_pcm_finish(&mut self, keep: bool, audio: &mut dyn top_bus::av::AudioSink) {
+        let (first, frames) = self.ngp_pcm_steal();
+        if keep {
+            Self::ngp_pcm_restore(first, &frames, audio);
+        }
     }
 
     /// Side-effect-free view for the headless harness.
@@ -1321,9 +1363,14 @@ impl Composition for Ngp {
             m.step(exec, at)
                 .map_err(|reason| (Time::ngp(at), RunFault::UnknownHardware(reason)))?;
         }
-        m.mcu.advance_to(exec.target.saturating_sub(1));
+        let hooks = exec.exec.hooks();
+        {
+            let _scope = hooks.scope(Stage::NgpMcu);
+            hooks.work(Stage::NgpMcu, 1);
+            m.mcu.advance_to(exec.target.saturating_sub(1));
+        }
         // `[0, T)` holds exactly `ceil(T / 256)` pairs. A deadline at `T` stays pending.
-        m.audio.advance(exec.target);
+        m.audio.advance(exec.target, hooks);
         Ok(())
     }
 }
@@ -1350,6 +1397,7 @@ impl Machine {
     }
 
     fn step<X: Exec>(&mut self, exec: &mut Execution<'_, X>, at: u64) -> Result<(), &'static str> {
+        let hooks = exec.exec.hooks();
         // Samples use the state strictly before this edge, even if a strobe,
         // host input or timer changes the same register during this tick.
         let prior = self.mcu;
@@ -1380,16 +1428,13 @@ impl Machine {
             }
         }
         if self.board.kge.next == at {
-            let frame = &mut self.frame;
-            self.board.kge.advance(
-                self.config.model.kind(),
-                self.memory.video.bytes(),
-                at,
-                &mut |line, pixels| frame.line(line, pixels),
-            );
-            board::pins(&self.board.kge, &mut self.mcu);
+            self.advance_video(hooks, at);
         }
-        self.mcu.advance_to(at);
+        {
+            let _scope = hooks.scope(Stage::NgpMcu);
+            hooks.work(Stage::NgpMcu, 1);
+            self.mcu.advance_to(at);
+        }
         reset |= self.mcu.take_reset();
         if self.rtc.next == at {
             self.rtc.second();
@@ -1420,6 +1465,8 @@ impl Machine {
             audio: &mut self.audio,
         };
         port.commit_abandoned(at);
+        let cpu_scope = hooks.scope(Stage::Tlcs900);
+        let mut retired = 0_u64;
         loop {
             // Each transition can start at most one beat. Earlier
             // transitions at this tick may have changed instruction origin.
@@ -1430,15 +1477,37 @@ impl Machine {
                 Err(mcu::Fault::ReservedDma(_)) => return Err("TMP95C061 reserved DMA mode"),
                 Err(mcu::Fault::ReservedStandby) => return Err("TMP95C061 reserved standby"),
                 Err(_) => return Err("NGP main slot boundary"),
+                Ok(Stop::Retired) => retired += 1,
                 _ => {}
             }
         }
+        drop(cpu_scope);
+        hooks.work(Stage::Tlcs900, retired);
         self.off
             .observe(self.mcu.stopped(), self.cpu.registers().pc, at);
         self.step_sound(exec, at, pins, zdata);
         self.mcu
             .settle_wake(&mut self.cpu, at)
             .map_err(|_| "NGP wake boundary")
+    }
+
+    /// Apply the raster event at `at`: finish and emit a line, or start the next.
+    fn advance_video(&mut self, hooks: impl Hooks, at: u64) {
+        let frame = &mut self.frame;
+        let mut drawn = 0_u64;
+        let scope = hooks.scope(Stage::K2geRender);
+        self.board.kge.advance(
+            self.config.model.kind(),
+            self.memory.video.bytes(),
+            at,
+            &mut |line, pixels| {
+                drawn += 1;
+                frame.line(line, pixels);
+            },
+        );
+        drop(scope);
+        hooks.work(Stage::K2geRender, drawn);
+        board::pins(&self.board.kge, &mut self.mcu);
     }
 
     fn reset(&mut self, at: u64) {

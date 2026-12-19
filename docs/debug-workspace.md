@@ -41,10 +41,10 @@ before drawing conclusions from missing records.
 
 | Panel | What to look for |
 | --- | --- |
-| Trace | Select the CPUs, ring size and optional registers before starting. Instructions appear newest first. |
-| Code / data | Select a storage row and enter a hex offset to see executed bytes, operands, reads, writes and modified code. A byte can have several classifications. |
+| Trace | Select the CPUs, ring size and optional registers before starting. Instructions appear newest first. The Neo Geo family offers no register capture. |
+| Code / data | Select a storage row and enter a hex offset to see executed bytes, operands, reads, writes and modified code. A byte can have several classifications. On the Neo Geo CD the rows are program RAM, system ROM and Z80 RAM, keyed by physical offset, and the export lists each run of classified bytes with its disassembly. |
 | DMA / FIFO | Inspect transfer destinations, completion and FIFO stalls. Enable **Track last writer** for attribution in the memory viewer. |
-| Bus / IRQ | Compare waits by CPU and inspect interrupt masking and latency. On the Neo Geo family it shows the waits of each master, the 68000's interrupt latency, the 68000 to Z80 mailbox with its NMI and reply, and the watchdog, with gap and drop counters. It is read-only and opt-in. |
+| Bus / IRQ | Compare waits by CPU and inspect interrupt masking and latency. On the Neo Geo family it shows the waits of each master, the 68000's interrupt latency, the 68000 to Z80 mailbox with its NMI and reply, and the watchdog, with gap and drop counters. On the Neo Geo CD it also shows each program DMA with its mode, source (program RAM address, or the decoder buffer address and the CD sector it holds), destination and length, who owns the main bus while the DMA runs and how many ticks the 68000 lost to it. It is read-only and opt-in. |
 | Events | On the Neo Geo family, a line × dot map of one field with the same events as a list: LSPC and palette writes, interrupt levels and acknowledges, the 68000 to Z80 mailbox, YM2610 writes and, on the Neo Geo CD, data sectors and program DMA. Pick the field, hide groups, and click a mark to select it. A position is derived from the event's tick, not sampled from the chip. It is read-only and opt-in, and shares one observer with Bus / IRQ. The map is the one the Mega Drive event viewer uses. |
 | Raster | Compare sprite evaluation, fetches and scroll or window latches. The target sprite line can differ from the current beam line. Only Mode 5 is covered. |
 | Audio | Inspect live YM2612 channels, operators, DAC and timers alongside PSG tones and noise. No capture is required. |
@@ -57,6 +57,17 @@ when capture starts inside a function. Unmarked tail calls and mapper
 generations cannot be distinguished. Z80 IM0 interrupt instructions can
 lose attribution, reflected in the loss counters. Load
 [symbols](debug-symbols.md) to identify function entries.
+
+### Neo Geo guest-fault detectors
+
+On the Neo Geo family the probe also offers passive guest-fault detectors
+(`Probe::set_neo_faults`, `neo_faults_view`). They report where a program leans
+on behaviour the hardware does not promise: VRAM accesses closer than the SNK
+minimum, a watchdog left unkicked for most of its period, more than 96 sprites
+on a line, and a Z80 command posted with the NMI disabled. Each finding names
+the spec statement behind it, and the 7/8 watchdog threshold is the debugger's
+own policy. They are opt-in and read-only, and the desktop has no panel for
+them yet.
 
 ## Connect a local debugger
 

@@ -12,18 +12,22 @@ mod a2600;
 mod a2600_events;
 mod a2600_render;
 mod audio;
+mod lspc;
 mod memory_search;
 mod neo_bus;
 mod neo_events;
+mod neo_faults;
 mod ngp;
 mod profiler;
 pub use a2600::*;
 pub use a2600_events::*;
 pub use a2600_render::*;
 pub use audio::*;
+pub use lspc::*;
 pub use memory_search::*;
 pub use neo_bus::*;
 pub use neo_events::*;
+pub use neo_faults::*;
 pub use ngp::*;
 pub use profiler::*;
 
@@ -1703,6 +1707,32 @@ pub trait Probe {
     fn clear_neo_bus(&mut self) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
+    /// Whether this probe supports the Neo Geo family guest-fault detectors
+    /// (T-NEO-DBG7) and whether they are on.
+    fn neo_faults_tracking(&self) -> Option<bool> {
+        None
+    }
+    /// Turn the opt-in Neo family guest-fault detectors on or off. While they are on,
+    /// runs take the observed path. Turning them off forgets what they found.
+    /// # Errors
+    /// Returns `Unsupported` on other probes or `Refused` in integrity mode.
+    fn set_neo_faults(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// What the detectors found so far.
+    /// # Errors
+    /// Returns `Unsupported` on other probes, `Refused` in integrity mode or
+    /// `Unavailable` when the detectors are off.
+    fn neo_faults_view(&self) -> Result<NeoFaultsView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// Forget the findings, so that each detector can report again.
+    /// # Errors
+    /// Returns `Unsupported` on other probes, `Refused` in integrity mode or
+    /// `Unavailable` when the detectors are off.
+    fn clear_neo_faults(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
     /// Whether this probe supports the Neo Geo family line × dot event viewer
     /// (T-NEO-DBG4) and whether it is enabled.
     fn neo_events_tracking(&self) -> Option<bool> {
@@ -1728,6 +1758,25 @@ pub trait Probe {
     /// `Unavailable` when the capture is disabled.
     fn clear_neo_events(&mut self) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
+    }
+    /// Whether this probe has an LSPC the viewer can read. This does not copy VRAM.
+    fn lspc_supported(&self) -> bool {
+        false
+    }
+    /// Owned LSPC snapshot. `None` when the probe has no LSPC or debugger
+    /// access is refused. The copy is taken only while the viewer is open.
+    fn lspc(&self) -> Option<LspcView> {
+        None
+    }
+    /// One sprite tile, `[row][column]` of 4-bit pens, through the board's fetch
+    /// adapter. `None` when the tile is outside the store or the probe has no LSPC.
+    fn lspc_sprite_tile(&self, _tile: u32) -> Option<[[u8; 16]; 16]> {
+        None
+    }
+    /// One fix tile, `[row][column]` of 4-bit pens, through the board's fetch
+    /// adapter. `bank` is the cell's bank; a board without banking ignores it.
+    fn lspc_fix_tile(&self, _tile: u16, _bank: u8) -> Option<[[u8; 8]; 8]> {
+        None
     }
     /// Whether this probe supports the Atari 2600 event viewer and whether
     /// capture is enabled.
@@ -1782,7 +1831,8 @@ pub trait Probe {
     fn clear_a2600_faults(&mut self) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
-    /// Whether this probe supports stand-alone MD profiling and whether it is enabled.
+    /// Whether this probe supports the two-CPU (68000 and Z80) profiler and whether it is
+    /// enabled. Stand-alone MD and the Neo Geo family (T-NEO-DBG7) share this view.
     fn md_profiler_enabled(&self) -> Option<bool> {
         None
     }
@@ -1818,6 +1868,31 @@ pub trait Probe {
     fn a2600_render_frame(&self) -> Result<A2600RenderFrame, DebugError> {
         Err(DebugError::Unsupported)
     }
+    /// Whether this probe can treat each element of a TLCS-900/H block repeat as its own
+    /// instruction event, and whether that switch is on.
+    ///
+    /// `None` on every machine except the Neo Geo Pocket. The switch is off in a new
+    /// session: a block repeat is one instruction, one trace entry and one step. Turning
+    /// it on reports each element that continues, and discards the retained stop history
+    /// because the same run would stop at different places. The shared surface is this
+    /// probe, which is what a desktop workspace calls; [`DebugCpu`] only names the CPU.
+    fn ngp_iterations(&self) -> Option<bool> {
+        None
+    }
+
+    /// Turn the Pocket block-repeat switch on or off.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes.
+    fn set_ngp_iterations(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Whether Step field is a real command on this probe. The Pocket steps by instruction.
+    fn steps_fields(&self) -> bool {
+        true
+    }
+
     /// Whether this probe supports Pocket profiling and whether it is enabled.
     fn ngp_profiler_enabled(&self) -> Option<bool> {
         None
@@ -1839,6 +1914,12 @@ pub trait Probe {
     /// Returns `Unsupported` on other probes or `Unavailable` when profiling is disabled.
     fn clear_ngp_profiler(&mut self) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
+    }
+    /// Whether this probe has the Pocket hardware viewers.
+    ///
+    /// This is the cheap check the panel list uses. [`Self::ngp_view`] copies the chips.
+    fn ngp_hardware(&self) -> bool {
+        false
     }
     /// The Neo Geo Pocket hardware viewers at the current cut: the graphics chip, the
     /// TMP95C061 peripherals, the sound chip and the cartridge flash. A view reads nothing

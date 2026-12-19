@@ -566,6 +566,7 @@ mod tests;
 mod timers;
 pub mod view;
 
+use crate::profile::{Hooks, Stage};
 use dma::Unit;
 use interrupt::Interrupts;
 pub use interrupt::Source;
@@ -579,6 +580,9 @@ use top_tlcs900::{Bus, Cpu, Offer, Stop};
 /// and present pre-change state for samples (ADR-0019).
 pub trait MainBus: Bus {
     fn mcu(&mut self) -> &mut Mcu;
+    /// Host profiling hooks for the micro-DMA transitions of [`advance`]. A
+    /// bus with none brackets nothing.
+    fn dma_hooks(&self) -> impl Hooks + use<Self> {}
 }
 
 /// Every fault the NGP board maps (`ngp/mod.rs`) is terminal for the run:
@@ -885,6 +889,10 @@ impl Mcu {
 /// Reports reserved modes, inconsistent ownership or overflow.
 pub fn advance(cpu: &mut Cpu, bus: &mut impl MainBus, limit: u64) -> Result<Stop, Fault> {
     if bus.mcu().unit.active() {
+        // The unit is the MCU's, not the CPU's: its time is the peripherals' time.
+        let hooks = bus.dma_hooks();
+        hooks.work(Stage::NgpMcu, 1);
+        let _scope = hooks.scope(Stage::NgpMcu);
         return dma::step(cpu, bus, limit);
     }
     // A board-side strobe at a previous bound must precede issue. A

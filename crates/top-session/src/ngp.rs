@@ -48,6 +48,15 @@
 //!    reads through [`NgpSession::read_achievement_memory`]; see the
 //!    `achievements` module header. It was the last prerequisite of the
 //!    Hardcore claim (#342).
+//! 8. **LCD presentation.** Ghosting (`ngp.lcd.ghosting`) and the pixel grid
+//!    (`ngp.lcd.grid`) are final-presentation enhancements. They paint the
+//!    resolved XRGB surface after VID2, in [`present`], and never touch the
+//!    machine. History is dropped on an unaligned field, a restore, or when
+//!    ghosting turns off. A claim shows the raw 160×152 picture. The blend
+//!    and the seam are a product choice, not a panel measurement. Integer
+//!    scaling uses the square-pixel aspect [`ASPECT`], the same way the Game
+//!    Gear's 160×144 window uses 10:9, so a whole number of lines is a whole
+//!    number of panel pixels.
 //!
 //! # Known unknowns
 //!
@@ -63,12 +72,13 @@
 use alloc::{boxed::Box, vec, vec::Vec};
 use core::num::{NonZeroU8, NonZeroU64};
 use top_core::{
-    Play, Slot, SubmitError, System, av,
+    Play, ProfiledPlay, Slot, SubmitError, System, av,
     ngp::{
         BootError, Cartridge, Input, Inputs, Machine, Model, Ngp, NgpMemory, NgpMemoryWrite,
         Policy, Start, VIDEO_HEIGHT, VIDEO_WIDTH,
         persist::{self, Lineage, Loaded, Notice, Warning},
     },
+    profile::{Callbacks, Hooks, SampleState, Stage},
 };
 use top_host_api::{
     AddressSpace, Aperture, AudioSink, AvInfo, ControlError, CoreInfo, CoreSession, DebugError,
@@ -88,6 +98,7 @@ use crate::{
 };
 
 mod achievements;
+mod present;
 pub use achievements::{
     NGP_ACHIEVEMENT_GUEST_BASE, NGP_ACHIEVEMENT_LEN, ngp_achievement_guest, ngp_achievement_offset,
 };
@@ -103,6 +114,10 @@ pub const NGP_MODEL_KEY: &str = "ngp.model";
 pub const NGP_RTC_KEY: &str = "ngp.rtc";
 /// Run-ahead depth in fields. Live.
 pub const NGP_RUN_AHEAD_KEY: &str = "ngp.run_ahead";
+/// LCD pixel grid. Live final presentation, off while a claim is held.
+pub const NGP_LCD_GRID_KEY: &str = "ngp.lcd.grid";
+/// LCD ghosting. Live final presentation, off while a claim is held.
+pub const NGP_LCD_GHOSTING_KEY: &str = "ngp.lcd.ghosting";
 /// An event, not a setting: the frontend presses Power. It fences publication
 /// and presses the switch for a fixed span, as a close does ([`NgpSession::request_close`]).
 pub const NGP_POWER_KEY: &str = "ngp.power";
@@ -384,15 +399,60 @@ fn vid2(system: &System<Ngp>, scratch: &mut Vec<u8>) -> u64 {
     top_state::xxh64(VID2_SEED ^ u64::from(system.ngp_model() as u8), scratch)
 }
 
+/// The machine and the debugger that watches it. Method calls fall through to the machine,
+/// so the rest of the session keeps writing `self.system`.
+pub(crate) struct DebugMachine {
+    inner: crate::NgpDebugSession,
+}
+
+impl core::ops::Deref for DebugMachine {
+    type Target = System<Ngp>;
+
+    fn deref(&self) -> &System<Ngp> {
+        self.inner.system_ref()
+    }
+}
+
+impl core::ops::DerefMut for DebugMachine {
+    fn deref_mut(&mut self) -> &mut System<Ngp> {
+        self.inner.system_mut()
+    }
+}
+
+impl DebugMachine {
+    fn new(system: System<Ngp>) -> Self {
+        Self {
+            inner: crate::NgpDebugSession::new(system),
+        }
+    }
+
+    /// The machine's cut. Named apart from [`System::cut`] so a const call does not
+    /// look like it goes through [`core::ops::Deref`].
+    const fn guest_cut(&self) -> Time {
+        self.inner.system_ref().cut()
+    }
+
+    fn debug(&mut self) -> &mut crate::NgpDebugSession {
+        &mut self.inner
+    }
+
+    fn debug_ref(&self) -> &crate::NgpDebugSession {
+        &self.inner
+    }
+}
+
 /// The Neo Geo Pocket session.
 #[allow(clippy::struct_excessive_bools)]
 pub struct NgpSession {
-    pub(crate) system: System<Ngp>,
+    pub(crate) system: DebugMachine,
     pub(crate) states: Box<state::States>,
     recovery: Box<Slot<Machine>>,
     prediction: Option<Box<Prediction>>,
     run_ahead: Option<NonZeroU8>,
+    lcd_grid: bool,
+    lcd_ghosting: bool,
     picture: Picture,
+    display: present::Display,
     scratch: Vec<u8>,
     pcm: Pcm,
     digests: Option<FrameDigests>,
@@ -415,6 +475,8 @@ pub struct NgpSession {
     info: CoreInfo,
     caps: SessionCaps,
     ports: [PortDevice; 1],
+    /// Host profiling callbacks, outside the saved state.
+    profiling: Option<Callbacks>,
 }
 
 impl NgpSession {
@@ -495,7 +557,10 @@ impl NgpSession {
             recovery: Box::new(system.slot()),
             prediction: None,
             run_ahead: None,
+            lcd_grid: false,
+            lcd_ghosting: false,
             picture: Picture::new(),
+            display: present::Display::new(),
             scratch: Vec::with_capacity(PIXELS * 2),
             pcm: Pcm {
                 first: 0,
@@ -536,8 +601,22 @@ impl NgpSession {
                 id: JOYPAD,
                 label: "Neo Geo Pocket pad".into(),
             }],
-            system,
+            profiling: None,
+            system: DebugMachine::new(system),
         }
+    }
+
+    /// Install names from a `game.map` or `game.sym` sidecar. They label the debugger
+    /// and change nothing the machine does.
+    pub fn set_symbols(&mut self, symbols: top_probe::ngp::NgpSymbols) {
+        self.system.debug().set_symbols(symbols);
+    }
+
+    /// Install host profiling callbacks outside saved state. Field runs report
+    /// the stages of [`Stage`] while they are set; run-ahead predictions are not
+    /// profiled.
+    pub const fn set_profiling(&mut self, hooks: Option<Callbacks>) {
+        self.profiling = hooks;
     }
 
     /// Attach a durable writer to a session built with [`Self::from_system`].
@@ -563,7 +642,7 @@ impl NgpSession {
 
     #[must_use]
     pub const fn cut(&self) -> Time {
-        self.system.cut()
+        self.system.guest_cut()
     }
 
     #[must_use]
@@ -610,6 +689,24 @@ impl NgpSession {
         self.run_ahead = depth;
         if depth.is_none() {
             self.prediction = None;
+        }
+    }
+
+    /// Select the LCD grid and ghosting. Both are final presentation. A claim
+    /// keeps the choice and still shows the raw picture until it ends.
+    pub fn set_lcd(&mut self, grid: bool, ghosting: bool) {
+        if ghosting != self.lcd_ghosting {
+            self.display.invalidate();
+        }
+        self.lcd_grid = grid;
+        self.lcd_ghosting = ghosting;
+    }
+
+    fn presented_size(&self) -> (u32, u32) {
+        if self.lcd_grid && self.claim.is_none() {
+            (WIDTH * present::CELL, HEIGHT * present::CELL)
+        } else {
+            (WIDTH, HEIGHT)
         }
     }
 
@@ -735,6 +832,7 @@ impl NgpSession {
             return Err(DebugError::IntegrityRequiresColdBoot);
         }
         self.claim = Some(claim);
+        self.display.clear();
         self.run_ahead = None;
         self.prediction = None;
         self.states.rewind = None;
@@ -745,6 +843,7 @@ impl NgpSession {
 
     pub const fn leave_integrity_claim(&mut self) {
         self.claim = None;
+        self.display.invalidate();
     }
 
     /// The fixed policy with a calendar other than the prescribed default.
@@ -859,12 +958,14 @@ impl NgpSession {
         self.speculative = false;
         self.prediction = None;
         self.picture.info = None;
+        self.display.clear();
         self.pcm.first = u64::MAX;
         self.next_index = self.system.cut().edge / NOMINAL_FIELD;
         // A recording cannot span a load or a rewind: its later cuts no longer
         // follow its earlier events.
         self.movie = None;
         self.port_movie = None;
+        self.system.debug().note_timeline_changed();
     }
 
     /// Tell the writer how a restore relates to its timeline.
@@ -890,9 +991,57 @@ impl NgpSession {
             capture: &mut self.pcm,
             sink: ctl.audio.then_some(sink),
         };
-        let outcome =
-            self.system
-                .run_ngp_with_audio(&mut Play, target, &mut self.recovery, &mut audio);
+        // Host profiling and an armed debugger do not share one run. A rule, a step,
+        // a trace, a code/data log, the BIOS-call log, the Pocket profiler or a
+        // last-writer watch takes the debugger path, and this field is not profiled.
+        let observing = self.system.debug_ref().observing();
+        let hooks = self.profiling.filter(|_| !observing);
+        let mut at_field_end = None;
+        let outcome = if let Some(hooks) = hooks {
+            let _core = hooks.scope(Stage::Scheduler);
+            let outcome = if let Some(callbacks) = hooks.sampling {
+                let state = SampleState::new(callbacks);
+                let outcome = self.system.run_ngp_with_audio(
+                    &mut ProfiledPlay(state.hooks()),
+                    target,
+                    &mut self.recovery,
+                    &mut audio,
+                );
+                state.finish();
+                outcome
+            } else {
+                self.system.run_ngp_with_audio(
+                    &mut ProfiledPlay(hooks),
+                    target,
+                    &mut self.recovery,
+                    &mut audio,
+                )
+            };
+            // An unarmed profiled run has no debugger stops. Drop that type so it
+            // meets the debugger path at the field close below.
+            forget_stops(outcome)
+        } else {
+            // The debugger's run is the Play run when nothing is armed, and the
+            // stoppable run when a rule, a step or a logger is. Either way the
+            // retained pairs are published.
+            let run = self.system.debug().run_until_with_audio(target, &mut audio);
+            // A stop before the field ends leaves the picture and the field count
+            // alone. A stop on the field's own cut still closes the field, then
+            // reports the stop.
+            match run {
+                crate::NgpRun::Reached(cut) => top_core::RunOutcome::Reached(cut),
+                crate::NgpRun::Stopped(reason) if reason.cut != target => {
+                    return RunOutcome::Stopped(reason);
+                }
+                crate::NgpRun::Stopped(mut reason) => {
+                    reason.field_finalized = true;
+                    let cut = reason.cut;
+                    at_field_end = Some(reason);
+                    top_core::RunOutcome::Reached(cut)
+                }
+                crate::NgpRun::Failed(outcome) => outcome,
+            }
+        };
         if let Err(stop) = settle(&self.system, target, outcome) {
             return RunOutcome::Stopped(stop);
         }
@@ -920,11 +1069,16 @@ impl NgpSession {
         if ctl.phase == ExecutionPhase::Retained {
             self.confirm_saves();
         }
-        RunOutcome::FrameDone
+        at_field_end.map_or(RunOutcome::FrameDone, RunOutcome::Stopped)
     }
 
     /// Run `depth` fields ahead on private storage, paint the last one and put
     /// the live machine back. Nothing here reaches the writer.
+    ///
+    /// The caller runs this only when the debugger is not observing. The plain
+    /// `Play` path then matches the field that just finished. A breakpoint, a
+    /// step, a trace, a logger or a profiler skips prediction, and the picture
+    /// is the machine's own.
     fn predict(&mut self, depth: NonZeroU8) -> bool {
         let prediction = self.prediction.get_or_insert_with(|| {
             Box::new(Prediction {
@@ -1004,6 +1158,36 @@ fn apply_cheats(system: &mut System<Ngp>, patches: &top_cheats::Patches) -> bool
     changed
 }
 
+impl NgpSession {
+    /// Paint the host picture from the field just produced. Prediction, when
+    /// it completed, is what the player sees; the digest already used the
+    /// machine's own pixels.
+    fn compose(&mut self, predicted: bool, ghost: bool) {
+        let strict = self.claim.is_some();
+        let ghost = ghost && !strict;
+        let grid = self.lcd_grid && !strict;
+        let NgpSession {
+            prediction,
+            picture,
+            display,
+            ..
+        } = self;
+        let source = if predicted {
+            prediction.as_ref().and_then(|prediction| {
+                prediction
+                    .picture
+                    .info
+                    .map(|info| (prediction.picture.pixels.as_slice(), info))
+            })
+        } else {
+            picture.info.map(|info| (picture.pixels.as_slice(), info))
+        };
+        if let Some((pixels, info)) = source {
+            display.compose(pixels, info, ghost, grid);
+        }
+    }
+}
+
 impl CoreSession for NgpSession {
     fn info(&self) -> &CoreInfo {
         &self.info
@@ -1014,11 +1198,12 @@ impl CoreSession for NgpSession {
     }
 
     fn av_info(&self) -> AvInfo {
+        let (width, height) = self.presented_size();
         AvInfo {
-            width: WIDTH,
-            height: HEIGHT,
-            max_width: WIDTH,
-            max_height: HEIGHT,
+            width,
+            height,
+            max_width: WIDTH * present::CELL,
+            max_height: HEIGHT * present::CELL,
             aspect: ASPECT,
             fps: FPS,
             sample_rate: PCM_RATE,
@@ -1046,7 +1231,8 @@ impl CoreSession for NgpSession {
     }
 
     fn probe(&mut self) -> Option<&mut dyn Probe> {
-        None
+        // An integrity claim refuses the debugger, as on Neo Geo CD.
+        self.claim.is_none().then_some(self.system.debug())
     }
 
     fn layers(&mut self) -> Option<&mut dyn LayerTap> {
@@ -1070,6 +1256,21 @@ impl CoreSession for NgpSession {
                     _ => return Err(EventError::Unsupported),
                 };
                 self.set_run_ahead(depth);
+                Ok(())
+            }
+            HostEventKind::Option { key, value }
+                if key == NGP_LCD_GRID_KEY || key == NGP_LCD_GHOSTING_KEY =>
+            {
+                let on = match value.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    _ => return Err(EventError::Unsupported),
+                };
+                if key == NGP_LCD_GRID_KEY {
+                    self.set_lcd(on, self.lcd_ghosting);
+                } else {
+                    self.set_lcd(self.lcd_grid, on);
+                }
                 Ok(())
             }
             HostEventKind::Option { key, .. } if key == NGP_POWER_KEY => self.request_close(),
@@ -1098,16 +1299,22 @@ impl CoreSession for NgpSession {
         let predicted = ctl.video
             && done
             && self.claim.is_none()
+            && !self.system.debug_ref().observing()
             && self.run_ahead.is_some_and(|depth| self.predict(depth));
+        if ctl.video && result == RunOutcome::FrameDone {
+            // A speculative field is not the picture the player keeps. Blending
+            // it in, or remembering it, would ghost across a frame that rewind
+            // or run-ahead is about to discard.
+            let ghost = self.lcd_ghosting && ctl.phase != ExecutionPhase::Speculative;
+            self.compose(predicted, ghost);
+        }
         let this: &'frame Self = self;
         out.video = if !ctl.video || result != RunOutcome::FrameDone {
             VideoOut::None
         } else {
-            let picture = match (&this.prediction, predicted) {
-                (Some(prediction), true) => &prediction.picture,
-                _ => &this.picture,
-            };
-            picture.frame().map_or(VideoOut::None, VideoOut::Software)
+            this.display
+                .frame()
+                .map_or(VideoOut::None, VideoOut::Software)
         };
         result
     }
@@ -1154,9 +1361,17 @@ impl CoreSession for NgpSession {
         if self.system.ngp_flash_read_only() {
             options.push(("ngp.flash_geometry".into(), "unqualified".into()));
         }
+        options.push((NGP_LCD_GRID_KEY.into(), on_off(self.lcd_grid).into()));
+        options.push((
+            NGP_LCD_GHOSTING_KEY.into(),
+            on_off(self.lcd_ghosting).into(),
+        ));
         let mut enhancements = Vec::new();
         if self.cheats_active {
             enhancements.push(EnhancementClass::MachineAltering);
+        }
+        if self.claim.is_none() && (self.lcd_grid || self.lcd_ghosting) {
+            enhancements.push(EnhancementClass::FinalPresentation);
         }
         IntegrityReport {
             options,
@@ -1184,6 +1399,8 @@ impl OptionSet for NgpSession {
                 Some(1) => "1",
                 Some(_) => "2",
             }),
+            NGP_LCD_GRID_KEY => Some(on_off(self.lcd_grid)),
+            NGP_LCD_GHOSTING_KEY => Some(on_off(self.lcd_ghosting)),
             _ => None,
         }
     }
@@ -1242,7 +1459,8 @@ pub fn ngp_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
     let categories = vec![OptionCategory {
         key: "ngp".into(),
         label: "Neo Geo Pocket".into(),
-        description: "Board, clock and latency options of the Pocket and Pocket Color.".into(),
+        description: "Board, clock, latency and the LCD picture of the Pocket and Pocket Color."
+            .into(),
     }];
     let def =
         |key: &str, label: &str, description: &str, values: &[(&str, &str)], default: &str| {
@@ -1290,7 +1508,32 @@ pub fn ngp_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
         &[("0", "Off"), ("1", "1 field"), ("2", "2 fields")],
         "0",
     );
-    (categories, vec![model, rtc, run_ahead])
+    let lcd = |key: &str, label: &str, description: &str| {
+        let mut row = def(
+            key,
+            label,
+            description,
+            &[("off", "Off"), ("on", "On")],
+            "off",
+        );
+        row.enhancement = Some(EnhancementClass::FinalPresentation);
+        row
+    };
+    let grid = lcd(
+        NGP_LCD_GRID_KEY,
+        "LCD grid",
+        "Draw a dark seam between the panel's pixels. Integer scaling keeps each cell whole. Integrity mode shows the raw 160×152 picture.",
+    );
+    let ghosting = lcd(
+        NGP_LCD_GHOSTING_KEY,
+        "LCD ghosting",
+        "Keep a quarter of the previous picture, so the panel holds its last image. Integrity mode shows the raw 160×152 picture.",
+    );
+    (categories, vec![model, rtc, grid, ghosting, run_ahead])
+}
+
+const fn on_off(enabled: bool) -> &'static str {
+    if enabled { "on" } else { "off" }
 }
 
 const fn model_key(model: Model) -> &'static str {
@@ -1334,6 +1577,30 @@ const fn event_error(error: SubmitError) -> EventError {
         SubmitError::Past => EventError::Past,
         SubmitError::Full => EventError::Full,
         SubmitError::Invalid => EventError::Unsupported,
+    }
+}
+
+/// Drop a stop type an unarmed run never produces, so the profiled path and the
+/// debugger path close a field the same way.
+fn forget_stops<A, B>(outcome: top_core::RunOutcome<A>) -> top_core::RunOutcome<B> {
+    use top_core::RunOutcome::{
+        AuditError, DeviceStopped, InvalidPolicy, InvalidTarget, MediaFault, Reached, StateError,
+        Stopped, UnknownHardware,
+    };
+    match outcome {
+        Reached(cut) => Reached(cut),
+        Stopped { .. } => unreachable!("an unarmed Pocket run has no debugger stop"),
+        DeviceStopped { cut, errors, .. } => DeviceStopped {
+            cut,
+            errors,
+            stops: alloc::vec::Vec::new(),
+        },
+        UnknownHardware { cut, evidence } => UnknownHardware { cut, evidence },
+        MediaFault { cut, fault } => MediaFault { cut, fault },
+        InvalidTarget => InvalidTarget,
+        InvalidPolicy => InvalidPolicy,
+        AuditError(error) => AuditError(error),
+        StateError(error) => StateError(error),
     }
 }
 

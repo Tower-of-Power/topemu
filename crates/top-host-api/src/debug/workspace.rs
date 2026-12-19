@@ -13,6 +13,8 @@ pub enum WorkspaceCommand {
     ClearRaster,
     NeoBus(bool),
     ClearNeoBus,
+    NeoFaults(bool),
+    ClearNeoFaults,
     NeoEvents(bool),
     ClearNeoEvents,
     A2600Events(bool),
@@ -37,6 +39,11 @@ pub enum WorkspaceCommand {
     FreezeResult(super::MemorySearchRevision, u64),
     /// Atari 2600 debug render options.
     A2600Render(super::A2600RenderOptions),
+    /// Report each element of a TLCS-900/H block repeat. See [`super::Probe::set_ngp_iterations`].
+    NgpIterations(bool),
+    /// Pocket BIOS system-call log.
+    NgpBios(bool),
+    ClearNgpBios,
 }
 
 impl WorkspaceCommand {
@@ -67,6 +74,12 @@ impl WorkspaceCommand {
             Self::Bus(on) => probe.set_bus_irq_telemetry(on),
             Self::ClearBus => probe.clear_bus_irq_history(),
             Self::Raster(on) => probe.set_vdp_raster_tracking(on),
+            Self::Profiler(on) if probe.ngp_profiler_enabled().is_some() => {
+                probe.set_ngp_profiler(on)
+            }
+            Self::ClearProfile if probe.ngp_profiler_enabled().is_some() => {
+                probe.clear_ngp_profiler()
+            }
             Self::Profiler(on) if probe.a2600_profiler_enabled().is_some() => {
                 probe.set_a2600_profiler(on)
             }
@@ -75,9 +88,14 @@ impl WorkspaceCommand {
             }
             Self::Profiler(on) => probe.set_md_profiler(on),
             Self::ClearProfile => probe.clear_md_profiler(),
+            Self::NgpIterations(on) => probe.set_ngp_iterations(on),
+            Self::NgpBios(on) => probe.set_ngp_bios_log(on),
+            Self::ClearNgpBios => probe.clear_ngp_bios_log(),
             Self::ClearRaster => probe.clear_vdp_raster_history(),
             Self::NeoBus(on) => probe.set_neo_bus(on),
             Self::ClearNeoBus => probe.clear_neo_bus(),
+            Self::NeoFaults(on) => probe.set_neo_faults(on),
+            Self::ClearNeoFaults => probe.clear_neo_faults(),
             Self::NeoEvents(on) => probe.set_neo_events(on),
             Self::ClearNeoEvents => probe.clear_neo_events(),
             Self::A2600Events(on) => probe.set_a2600_events(on),

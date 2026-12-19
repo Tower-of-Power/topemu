@@ -24,3 +24,7 @@ A recording of the YM3016 or a digital capture of the OP0 serial output after a 
 ## Current implementation choice
 
 The Geolith behaviour: zero at the end, held after a stop write.
+
+## Oracle observation (I-NG-OPNB2, #879)
+
+MAME 0.289 on the synthetic ADPCM-B fixture holds a non-zero level on both channels after the sample ends (-1,999 in its 48 kHz wave, to the end of the nine-second run). That is the ymfm row above and not the contract, which returns to zero. The implementation keeps the contract (zero at the end, held after a stop write).

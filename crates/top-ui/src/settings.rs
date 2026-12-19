@@ -423,7 +423,7 @@ impl OpenSettings {
         let width = (surface.x - 56.).clamp(0., 700.);
         let max_height = match &self.page {
             Page::Bios => 575.,
-            Page::Schema(Some(key)) if key == "ngcd" => 600.,
+            Page::Schema(Some(key)) if key == "ngcd" || key == "ngp" => 640.,
             _ => 490.,
         };
         let height = (surface.y - 56.).clamp(0., max_height);

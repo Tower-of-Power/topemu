@@ -219,9 +219,20 @@ impl NgpDesktop {
         &self.session
     }
 
+    /// Labels from a sidecar. They change what the debugger shows, not the machine.
+    pub fn set_symbols(&mut self, symbols: top_session::ngp_symbols::NgpSymbols) {
+        self.session.set_symbols(symbols);
+    }
+
     /// Select a run-ahead depth, or `None` for none. A claim admits none.
     pub fn set_run_ahead(&mut self, depth: Option<std::num::NonZeroU8>) {
         self.session.set_run_ahead(depth);
+    }
+
+    /// The LCD grid and ghosting stored for this launch. A claim still shows
+    /// the raw picture until it ends.
+    pub fn set_lcd(&mut self, grid: bool, ghosting: bool) {
+        self.session.set_lcd(grid, ghosting);
     }
 
     fn now_seconds() -> u64 {
@@ -426,6 +437,10 @@ impl RuntimeSession for NgpDesktop {
 
     fn set_cheats(&mut self, patches: top_cheats::Patches) -> top_cheats::Support {
         self.session.set_cheats(patches)
+    }
+
+    fn set_profiling(&mut self, hooks: Option<crate::performance::Callbacks>) {
+        self.session.set_profiling(hooks);
     }
 
     fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), top_host_api::DebugError> {

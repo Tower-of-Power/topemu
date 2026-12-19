@@ -828,11 +828,20 @@
 //! and column inside the 8 by 8 tile, and `lookup` takes the shrink table and
 //! the row. `Graphics` is the CD adapter and keeps the 15-bit mask, the CD
 //! plane order and the 128 KiB fix store inside itself. The banked fix input
-//! (§9.4) widens `fix_pen` in I-NG-LSPC2. Palette word storage is `PaletteRam`:
+//! (§9.4) widens `fix_pen` (I-NG-LSPC2, below). Palette word storage is `PaletteRam`:
 //! it takes a bank-qualified offset, a word and the `Lanes` to replace. The
 //! byte-lane choice is not in the chip. The CD board picks the lane by A1
 //! (`crates/top-core/src/ngcd/board.rs`), and a cartridge board picks its own
 //! (U-2476).
+//!
+//! **Implemented (I-NG-LSPC2, #877).** `fix_pen` takes the bank of the cell as a
+//! new input, and `Fetch::fix_bank` asks the board for it once per cell per line.
+//! The chip hands the adapter a read-only view of its VRAM words and never
+//! branches on a bank type: the default answers bank 0 without reading VRAM, so
+//! the CD adapter is unchanged. The cartridge adapter is
+//! `top_neogeo::fetch::CartridgeFetch`, which holds the 20-bit mask, the plane
+//! order, the S and SFIX masks and the two bank types, with the recipe's type
+//! as its parameter. `Lspc::vram_bytes` is a peek for the debugger viewers.
 //!
 //! ### 9.3 Cartridge sprite tile addressing
 //!
@@ -1107,7 +1116,10 @@
 //!   `PaletteRam`, with fixtures in `board_tests.rs` written in raw ticks.
 //! - I-NG-LSPC2 (#877): the cartridge sprite adapter (§9.3), the S and SFIX
 //!   adapter with the three bank types (§9.4) and fixtures of §9.9. Banking
-//!   parameters come from the recipe, never from the chip.
+//!   parameters come from the recipe, never from the chip. Done in
+//!   `top_neogeo::fetch`, with the fixtures of §9.9 written from this section
+//!   and one comparison against the pinned oracle manifest of the synthetic
+//!   cartridge (`crates/top-content/tests/neogeo_oracle.rs`).
 //! - ADR (M-NG): the MVS and AES time grids (§9.1), how the divergences of §9.3 and
 //!   §9.4 are shown in accuracy claims, and whether the DAC profile of §9.8 is an
 //!   integrity-relevant setting.
@@ -1270,6 +1282,7 @@
 
 mod fetch;
 mod grid;
+mod inspect;
 mod palette;
 mod raster;
 mod render;
@@ -1287,6 +1300,34 @@ pub use raster::{
     Beam, DOTS, Events, FIELD_CUT_LINE, FIRST_VISIBLE_DOT, FIRST_VISIBLE_LINE, LINE_SAMPLE, LINES,
     V_ADVANCE,
 };
+
+/// Latches a debugger may read without strobing a port.
+///
+/// The mode port's read value is [`Controls::mode_read`]. The animation
+/// divider, the substitution disable and the shadow latch are not that read:
+/// they are the state the picture is built from (LSPC §§2.5 and 4).
+#[allow(clippy::struct_excessive_bools)] // Each latch is an independent wire.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Controls {
+    /// The board shadow latch. Set means the darker output.
+    pub shadow: bool,
+    /// The palette bank selected for output. `false` is bank 0.
+    pub palette_bank: bool,
+    pub video_enabled: bool,
+    pub sprites_disabled: bool,
+    pub fix_disabled: bool,
+    /// Animation counter, 0 to 7. This is what a mode-port read returns in bits 2–0.
+    pub animation: u8,
+    /// Countdown until the next animation step. Zero means the next field tick increments.
+    pub animation_divider: u8,
+    /// Programmed reload of the divider (mode bits 15–8).
+    pub animation_speed: u8,
+    /// Mode bit 3: tile-number substitution is off.
+    pub substitution_disabled: bool,
+    /// The value a read of the mode port would return at `at`.
+    pub mode_read: u16,
+    pub beam: Beam,
+}
 use top_state::{MemBlock, MemClass, MemId, StateError, Stateful, pod_struct};
 #[cfg(test)]
 use top_time::NgcdTimebase as Grid;
@@ -1330,7 +1371,8 @@ impl Fetch for Graphics<'_> {
         plane(1) | (plane(0) << 1) | (plane(3) << 2) | (plane(2) << 3)
     }
 
-    fn fix_pen(&self, tile: u16, row: usize, col: usize) -> u16 {
+    fn fix_pen(&self, tile: u16, _bank: u8, row: usize, col: usize) -> u16 {
+        // CD has one 128 KiB fix store and no banking.
         let offset = usize::from(tile & 0x0fff) * 32 + FIX_PAIRS[col / 2 % 4] + row;
         u16::from((self.fix[offset] >> (4 * (col % 2))) & 15)
     }
@@ -1513,6 +1555,26 @@ impl Lspc {
         Surface(self.picture.bytes())
     }
 
+    /// The latches and the beam at `at`, without moving the address, the modulo
+    /// or a counter. The same read the viewer takes.
+    #[must_use]
+    pub fn controls(&self, at: u64) -> Controls {
+        let raster = self.state.raster;
+        Controls {
+            shadow: self.state.shadow,
+            palette_bank: self.state.bank,
+            video_enabled: self.state.video_enabled,
+            sprites_disabled: self.state.sprite_disabled,
+            fix_disabled: self.state.fix_disabled,
+            animation: raster.animation,
+            animation_divider: raster.animation_divider(),
+            animation_speed: raster.mode.to_be_bytes()[0],
+            substitution_disabled: raster.mode & 8 != 0,
+            mode_read: self.grid.specialized(|grid| raster.mode_read(grid, at)),
+            beam: Beam::on(self.grid, at),
+        }
+    }
+
     /// Combines the independent sync/blank flags with the digital output.
     /// The aperture is line-sampled, so active positions refer to the
     /// retained picture. The horizontal reference uses the current palette.
@@ -1567,6 +1629,13 @@ impl Lspc {
     #[must_use]
     pub fn palette_bytes(&self) -> &[u8] {
         self.palette.bytes()
+    }
+
+    /// The chip's VRAM as big-endian words, for a debugger viewer. A peek: it
+    /// never moves the address register or the read-ahead.
+    #[must_use]
+    pub fn vram_bytes(&self) -> &[u8] {
+        self.vram.bytes()
     }
 
     /// Replace the selected lanes of one word through the selected CPU

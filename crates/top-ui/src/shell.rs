@@ -1626,17 +1626,16 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
                 },
                 model.game.is_some()
                     && !model.status.integrity
-                    && model
-                        .status
-                        .cd
-                        .is_none_or(|disc| matches!(disc.kind, DiscKind::X32Cd { .. }))
+                    && model.status.cd.is_none_or(|disc| {
+                        matches!(disc.kind, DiscKind::X32Cd { .. } | DiscKind::NeoGeoCd)
+                    })
                     && model.status.linked_gg.is_none(),
                 ShellCommand::OpenDebugger,
                 out,
             );
             self.debug_viewers(ui, model, out);
-            if let Some(disc) = model.status.cd {
-                design::menu_indent(ui, |ui| ui.weak(disc.kind.debugger_notice()));
+            if let Some(notice) = model.status.cd.and_then(|disc| disc.kind.debugger_notice()) {
+                design::menu_indent(ui, |ui| ui.weak(notice));
             }
             let text = if model.status.integrity {
                 "Disable integrity mode"
