@@ -1059,6 +1059,35 @@ impl NeoGeoSession {
         NeoGeoSaves::export_card(&self.system)
     }
 
+    /// Read-only view of the 64 KiB MVS battery-backed RAM (`None` on AES).
+    #[must_use]
+    pub fn backup_ram(&self) -> Option<&[u8]> {
+        self.system.neogeo_backup()
+    }
+
+    /// Read-only view of the live 2,048-byte JEIDA memory card image.
+    #[must_use]
+    pub fn card_bytes(&self) -> &[u8] {
+        self.system.neogeo_card_bytes()
+    }
+
+    /// Replace the live memory-card bytes from a libretro `SAVE_RAM` mirror
+    /// (matching `NgcdSession::import_libretro_card`). Ignored while an
+    /// integrity claim is active, on boards without a card slot, or after a
+    /// foreign restore or store conflict detached persistence.
+    pub fn import_libretro_card(&mut self, bytes: &[u8; MEMCARD_BYTES]) {
+        if self.integrity_claim.is_some() || !self.has_card_slot() {
+            return;
+        }
+        if !self.saves_detached() && self.system.neogeo_card_bytes() != bytes {
+            let write_protected = self.system.neogeo_card().write_protected();
+            self.system.neogeo_replace_card(bytes, write_protected);
+            if self.cut().edge != 0 {
+                self.cold_boot_invalidated = true;
+            }
+        }
+    }
+
     #[must_use]
     pub const fn active_integrity_claim(&self) -> Option<IntegrityClaim> {
         self.integrity_claim

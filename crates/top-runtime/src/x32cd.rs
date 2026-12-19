@@ -362,6 +362,10 @@ impl RuntimeSession for NativeSession<S32xCd> {
         self
     }
 
+    fn achievement_memory(&self) -> Option<&dyn top_host_api::AchievementMemory> {
+        Some(self)
+    }
+
     fn cut(&self) -> Time {
         self.cut()
     }

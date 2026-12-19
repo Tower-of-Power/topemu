@@ -193,12 +193,30 @@ pub struct Mirrors {
     work: Mirror,
     sdram: Option<Mirror>,
     save: Mirror,
+    backup: Option<Mirror>,
     xband_game_save: Option<Mirror>,
 }
 
 impl Mirrors {
     pub fn new(session: &mut Session) -> Self {
         match session {
+            Session::NeoGeo(session) => {
+                let mut work = Mirror::zeroed(super::neogeo::WORK_RAM_LEN);
+                let _ = work.fill_from(|dst| session.read_achievement_memory(0, dst).is_some());
+                let save = if session.has_card_slot() {
+                    Mirror::new(session.card_bytes())
+                } else {
+                    Mirror::new(&[])
+                };
+                let backup = session.backup_ram().map(Mirror::new);
+                Self {
+                    work,
+                    sdram: None,
+                    save,
+                    backup,
+                    xband_game_save: None,
+                }
+            }
             Session::Ngcd(session) => {
                 // Export-only mirror: `CoreSession::probe()` is `None` under integrity
                 // mode (latent today since `top-libretro` never claims integrity).
@@ -223,6 +241,7 @@ impl Mirrors {
                     work,
                     sdram: None,
                     save: Mirror::new(session.card()),
+                    backup: None,
                     xband_game_save: None,
                 }
             }
@@ -247,6 +266,7 @@ impl Mirrors {
                     work: Mirror::new(&[]),
                     sdram,
                     save: Mirror::new(session.save_ram()),
+                    backup: None,
                     xband_game_save: None,
                 }
             }
@@ -270,6 +290,7 @@ impl Mirrors {
                             .memory_region(MdMemoryRegion::SaveRam)
                             .unwrap_or_default(),
                     ),
+                    backup: None,
                 }
             }
             Session::Sms(session) => {
@@ -281,6 +302,7 @@ impl Mirrors {
                     work: Mirror::new(&[wram, cart].concat()),
                     sdram: None,
                     save: Mirror::new(session.battery_ram().map_or(&[][..], |save| save.bytes)),
+                    backup: None,
                     xband_game_save: None,
                 }
             }
@@ -306,7 +328,7 @@ impl Mirrors {
         let mut descriptors = Vec::new();
         let cart_ram = match session {
             Session::Sms(session) => session.volatile_cart_ram(),
-            Session::Md(_) | Session::Mars(_) | Session::Ngcd(_) => None,
+            Session::Md(_) | Session::Mars(_) | Session::Ngcd(_) | Session::NeoGeo(_) => None,
         };
         let work_len = self.work.len - cart_ram.map_or(0, |(_, _, bytes)| bytes.len());
         let work_desc = |offset, start, select, disconnect, len, flags| abi::MemoryDescriptor {
@@ -331,6 +353,16 @@ impl Mirrors {
                 Session::Ngcd(_) => work_desc(
                     0,
                     NGCD_WORK_RAM_START,
+                    0,
+                    0,
+                    work_len,
+                    abi::RETRO_MEMDESC_BIGENDIAN | abi::RETRO_MEMDESC_CONST,
+                ),
+                // Neo Geo AES/MVS 68000 Work RAM ($100000..$10FFFF, 64 KiB).
+                // Byte order stays raw guest big-endian (top-session/src/neogeo/achievements.rs).
+                Session::NeoGeo(_) => work_desc(
+                    0,
+                    super::neogeo::WORK_RAM_START,
                     0,
                     0,
                     work_len,
@@ -376,19 +408,25 @@ impl Mirrors {
         let save_start = match session {
             Session::Sms(_) => SMS_SAVE_RAM_START,
             Session::Md(session) if session.is_pbc() => SMS_SAVE_RAM_START,
-            Session::Md(_) | Session::Mars(_) | Session::Ngcd(_) => 0,
+            Session::Md(_) | Session::Mars(_) | Session::Ngcd(_) | Session::NeoGeo(_) => 0,
         };
         let batteries = [
-            (c"SRAM", Some(&self.save), save_start),
-            (c"XBAND_GAME_SRAM", self.xband_game_save.as_ref(), 0),
+            (c"SRAM", Some(&self.save), save_start, 0),
+            (
+                c"BACKUP",
+                self.backup.as_ref(),
+                super::neogeo::BACKUP_RAM_START,
+                abi::RETRO_MEMDESC_CONST,
+            ),
+            (c"XBAND_GAME_SRAM", self.xband_game_save.as_ref(), 0, 0),
         ];
-        for (addrspace, save, start) in batteries {
+        for (addrspace, save, start, extra_flags) in batteries {
             let Some(save) = save.filter(|save| save.len != 0) else {
                 continue;
             };
             let len = save.len;
             descriptors.push(abi::MemoryDescriptor {
-                flags: abi::RETRO_MEMDESC_SAVE_RAM,
+                flags: abi::RETRO_MEMDESC_SAVE_RAM | extra_flags,
                 ptr: save.pointer(),
                 offset: 0,
                 start,
@@ -422,6 +460,13 @@ impl Mirrors {
         // the machine's bytes again.
         match session {
             Session::Ngcd(session) => session.import_libretro_card(self.ngcd_card()),
+            Session::NeoGeo(session) => {
+                if session.has_card_slot()
+                    && let Ok(card) = self.save.get().try_into()
+                {
+                    session.import_libretro_card(card);
+                }
+            }
             Session::Mars(session) => {
                 if session.save_ram() != self.save.get() {
                     let _ = session.import_save(self.save.get());
@@ -474,6 +519,19 @@ impl Mirrors {
 
     pub fn export(&mut self, session: &mut Session) {
         match session {
+            Session::NeoGeo(session) => {
+                if self.work.len != 0 {
+                    let _ = self
+                        .work
+                        .fill_from(|dst| session.read_achievement_memory(0, dst).is_some());
+                }
+                if session.has_card_slot() && !session.saves_detached() {
+                    self.save.set(session.card_bytes());
+                }
+                if let (Some(backup), Some(bytes)) = (&mut self.backup, session.backup_ram()) {
+                    backup.set(bytes);
+                }
+            }
             Session::Ngcd(session) => {
                 // Host writes to NGCD Work RAM are intentionally not imported
                 // (export-only mirror). On peek failure the last-known bytes stay.
@@ -548,6 +606,7 @@ impl Mirrors {
         match id {
             abi::RETRO_MEMORY_SYSTEM_RAM => Some(&self.work),
             abi::RETRO_MEMORY_SAVE_RAM => Some(&self.save),
+            super::neogeo::BACKUP_RAM_ID => self.backup.as_ref(),
             super::xband::GAME_SAVE_ID => self.xband_game_save.as_ref(),
             _ => None,
         }
