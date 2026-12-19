@@ -17,6 +17,7 @@ mod memory_search;
 mod neo_bus;
 mod neo_events;
 mod neo_faults;
+mod neo_system;
 mod ngp;
 mod profiler;
 mod ym2610;
@@ -29,6 +30,7 @@ pub use memory_search::*;
 pub use neo_bus::*;
 pub use neo_events::*;
 pub use neo_faults::*;
+pub use neo_system::*;
 pub use ngp::*;
 pub use profiler::*;
 pub use ym2610::*;
@@ -1850,6 +1852,37 @@ pub trait Probe {
     /// Returns `Unsupported` on other probes, `Refused` in integrity mode or
     /// `Unavailable` when no capture has been started.
     fn ym2610_vgm_capture_take(&self) -> Result<Ym2610VgmCapture, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// Whether this probe has a Neo Geo cartridge system panel (T-NEO-DBG6).
+    fn neogeo_system_supported(&self) -> bool {
+        false
+    }
+    /// Read-only snapshot for the Neo Geo cartridge system panel (DIPs, backup
+    /// RAM, RTC, memory card, banks, generic protection state and Debug DIPs).
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes or `Refused` in integrity mode.
+    fn neogeo_system_view(&self) -> Result<NeoSystemDebug, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// Update only the live-class hard DIP bits (bits 6 and 7: free play and
+    /// freeze) via a timestamped host input (S-NG-MVS quirk 2, U-2450).
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on non-MVS probes, `Refused` in integrity mode or
+    /// `InvalidTarget` when the request tries to alter boot-class bits.
+    fn neogeo_set_live_dips(&mut self, _dips: u8) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// Write the two "Debug DIP" bytes in 68000 work RAM at cartridge header
+    /// pointer `$00010E` through the session gate (S-NG-SYS, U-2412).
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes, `Refused` in integrity mode or
+    /// `Unavailable` when the machine is not at a canonical cut or lacks a
+    /// valid work-RAM pointer.
+    fn neogeo_write_debug_dips(&mut self, _values: [u8; 2]) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
     /// Whether this probe supports the Atari 2600 event viewer and whether

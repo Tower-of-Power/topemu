@@ -6,6 +6,7 @@ mod faults;
 mod inspection;
 mod neo_bus;
 mod neo_events;
+pub(super) mod neo_system;
 mod ngp;
 mod profile;
 mod render;
@@ -16,8 +17,8 @@ use egui::Ui;
 use top_host_api::{
     A2600Debug, A2600EventsView, A2600FaultsView, A2600RenderFrame, A2600RenderOptions,
     AddressSpace, BusIrqView, CdlFlags, CdlSummary, DebugCpu, DebugError, DmaFifoView, FreezeEntry,
-    LspcView, MdAudioDebug, NeoBusView, NeoEventsView, Probe, TraceLogView, TranscriptView,
-    VdpRasterView, WorkspaceCommand as Action, Ym2610Debug, Ym2610VgmCapture,
+    LspcView, MdAudioDebug, NeoBusView, NeoEventsView, NeoSystemDebug, Probe, TraceLogView,
+    TranscriptView, VdpRasterView, WorkspaceCommand as Action, Ym2610Debug, Ym2610VgmCapture,
 };
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,6 +50,8 @@ pub(super) enum Panel {
     Lspc,
     /// The Neo Geo family YM2610 audio panel, sound-command player and VGM capture.
     Ym2610,
+    /// The Neo Geo cartridge system panel (DIPs, backup RAM, RTC, card, banks/protection, debug DIPs).
+    NeoSystem,
     /// The Atari 2600 guest-fault detectors.
     Faults,
     /// The Atari 2600 debug render.
@@ -107,6 +110,7 @@ pub(super) enum Data {
         view: Option<Box<Ym2610Debug>>,
         vgm: Option<Box<Ym2610VgmCapture>>,
     },
+    NeoSystem(Option<Box<NeoSystemDebug>>),
     A2600Events {
         tracking: bool,
         view: Option<Box<A2600EventsView>>,
@@ -174,6 +178,9 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
     }
     if probe.ym2610_supported() {
         panels.push(Panel::Ym2610);
+    }
+    if probe.neogeo_system_supported() {
+        panels.push(Panel::NeoSystem);
     }
     if probe.a2600_faults_tracking().is_some() {
         panels.push(Panel::Faults);
@@ -288,6 +295,7 @@ impl Request {
                     .flatten();
                 Data::Ym2610 { view, vgm }
             }
+            Panel::NeoSystem => Data::NeoSystem(probe.neogeo_system_view().ok().map(Box::new)),
             Panel::Events => {
                 let tracking = probe.a2600_events_tracking()?;
                 // The history is copied only while its panel is open.
@@ -329,6 +337,7 @@ pub(super) struct Tools {
     allow_writes: bool,
     lspc: crate::lspc::Viewer,
     ym2610: ym2610::Ym2610Panel,
+    neo_system: neo_system::NeoSystemPanel,
 }
 
 impl Debugger {
@@ -388,6 +397,7 @@ impl Tools {
                 (Panel::NeoEvents, "Events"),
                 (Panel::Lspc, "LSPC"),
                 (Panel::Ym2610, "YM2610"),
+                (Panel::NeoSystem, "System"),
                 (Panel::Events, "Events"),
                 (Panel::Faults, "Guest faults"),
                 (Panel::Render, "Debug render"),
@@ -537,6 +547,13 @@ impl Tools {
                     return None;
                 };
                 return self.ym2610.show(ui, view, vgm.as_deref());
+            }
+            (Panel::NeoSystem, Data::NeoSystem(view)) => {
+                let Some(view) = view else {
+                    ui.label("System panel is unavailable at this cut.");
+                    return None;
+                };
+                return self.neo_system.show(ui, view);
             }
             (Panel::Faults, Data::A2600Faults { on, view }) => {
                 faults::show(ui, *on, view.as_deref())

@@ -2706,3 +2706,61 @@ fn link_profile_enters_identity_and_reset_clears_the_stub_status() {
         mvs::LINK_STATUS_FLIP_BIT
     );
 }
+
+#[test]
+fn debug_system_snapshot_is_side_effect_free_and_writes_debug_dips() {
+    let mut cart = cartridge(true);
+    let mut p = cart.p.to_vec();
+    p[0x100..0x107].copy_from_slice(b"NEO-GEO");
+    p[inspect::DEBUG_DIP_PTR_OFFSET..inspect::DEBUG_DIP_PTR_OFFSET + 4]
+        .copy_from_slice(&0x0010_fd80u32.to_be_bytes());
+    cart.p = p.into_boxed_slice();
+    cart.link = LinkProfile::Linkable;
+
+    let mut sys = System::neogeo_boot(
+        Board::Mvs,
+        firmware(Board::Mvs),
+        Some(cart),
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    let before_rtc = sys.neogeo_rtc();
+    let before_link = sys.neogeo_cart_link().map(CartLink::status);
+    let before_epoch = sys.neogeo_debug_epoch();
+
+    let snap = sys.neogeo_debug_system();
+    assert_eq!(snap.board, Board::Mvs);
+    assert_eq!(snap.active_slot, 0);
+    assert_eq!(snap.slot_count, 1);
+    assert_eq!(snap.debug_dip_ptr, Some(0x0010_fd80));
+    assert_eq!(snap.debug_dips, Some([0x00, 0x00]));
+    assert!(snap.cabinet.is_some());
+    assert!(snap.rtc.is_some());
+    assert!(snap.backup_view.is_some());
+    assert_eq!(sys.neogeo_rtc(), before_rtc);
+    assert_eq!(sys.neogeo_cart_link().map(CartLink::status), before_link);
+
+    // Writing Debug DIPs updates work RAM at $00010E pointer and bumps debug_epoch.
+    assert_eq!(
+        sys.neogeo_debug_write_debug_dips([0x12, 0x34]),
+        Ok(0x0010_fd80)
+    );
+    assert_eq!(sys.neogeo_debug_epoch(), before_epoch.wrapping_add(1));
+    let work = sys.neogeo_debug_memory(NeoGeoDebugMemory::Work);
+    assert_eq!([work[0xfd80], work[0xfd81]], [0x12, 0x34]);
+    assert_eq!(sys.neogeo_debug_system().debug_dips, Some([0x12, 0x34]));
+
+    // AES has no cabinet, RTC or backup RAM, and a cartridge without a valid
+    // $00010E pointer refuses Debug DIP writes cleanly.
+    let mut aes_sys = boot(Board::Aes);
+    let aes_snap = aes_sys.neogeo_debug_system();
+    assert_eq!(aes_snap.board, Board::Aes);
+    assert!(aes_snap.cabinet.is_none());
+    assert!(aes_snap.rtc.is_none());
+    assert!(aes_snap.backup_view.is_none());
+    assert_eq!(aes_snap.debug_dip_ptr, None);
+    assert_eq!(
+        aes_sys.neogeo_debug_write_debug_dips([0xaa, 0x55]),
+        Err(crate::DebugWriteMemoryError::Unavailable)
+    );
+}

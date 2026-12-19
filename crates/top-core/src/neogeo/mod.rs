@@ -66,12 +66,13 @@ pub use top_neogeo::protection::{
 };
 pub use top_neogeo::rtc::{Calendar, RtcPolicy, Upd4990a};
 pub use top_neogeo::{
-    board, card, cart_link, fetch, irq, latch, link, map, mvs, pcm, profile as board_profile,
-    protection, regs, rtc, slots, watchdog,
+    board, card, cart_link, fetch, inspect, irq, latch, link, map, mvs, pcm,
+    profile as board_profile, protection, regs, rtc, slots, watchdog,
 };
 
 pub use debugger::{
     NeoGeoBanksProtectionView, NeoGeoCpu, NeoGeoDebugMemory, NeoGeoFixSource, NeoGeoProtectionView,
+    NeoGeoSystemSnapshot,
 };
 pub use sound_player::{SoundPlayer, SoundPlayerBackend};
 pub use state::NeoGeoScalars;

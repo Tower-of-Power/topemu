@@ -3645,6 +3645,321 @@ fn ym2610_ngcd_panel_shows_mute_solo_and_vgm_recording() {
     state.dump("ym2610-ngcd");
 }
 
+#[allow(clippy::too_many_lines)] // One synthetic fixture covering all system panel sections.
+fn neogeo_system_sample(is_mvs: bool) -> top_host_api::NeoSystemDebug {
+    use top_host_api::{
+        NeoBackupDebug, NeoBackupSlotDebug, NeoBanksDebug, NeoCabinetDebug, NeoCardDebug,
+        NeoCardNghGroup, NeoCardSaveEntry, NeoDebugDipsDebug, NeoDipClass, NeoDipSwitch,
+        NeoDipsDebug, NeoLatchIrqDebug, NeoProtectionDebug, NeoProtectionField,
+        NeoProtectionFieldKind, NeoRtcDebug, NeoRtcPolicy, NeoSystemDebug, Time,
+    };
+    let switches = [
+        NeoDipSwitch {
+            bit: 0,
+            switch_num: 1,
+            name: "Setting mode",
+            class: NeoDipClass::Boot,
+            on: false,
+            boot_on: false,
+        },
+        NeoDipSwitch {
+            bit: 1,
+            switch_num: 2,
+            name: "Cabinet / coin chutes",
+            class: NeoDipClass::Boot,
+            on: false,
+            boot_on: false,
+        },
+        NeoDipSwitch {
+            bit: 2,
+            switch_num: 3,
+            name: "Mahjong panel",
+            class: NeoDipClass::Boot,
+            on: false,
+            boot_on: false,
+        },
+        NeoDipSwitch {
+            bit: 3,
+            switch_num: 4,
+            name: "Link ID bit 0",
+            class: NeoDipClass::Boot,
+            on: false,
+            boot_on: false,
+        },
+        NeoDipSwitch {
+            bit: 4,
+            switch_num: 5,
+            name: "Link ID bit 1",
+            class: NeoDipClass::Boot,
+            on: false,
+            boot_on: false,
+        },
+        NeoDipSwitch {
+            bit: 5,
+            switch_num: 6,
+            name: "Link enable",
+            class: NeoDipClass::Boot,
+            on: false,
+            boot_on: false,
+        },
+        NeoDipSwitch {
+            bit: 6,
+            switch_num: 7,
+            name: "Free play",
+            class: NeoDipClass::Live,
+            on: true,
+            boot_on: false,
+        },
+        NeoDipSwitch {
+            bit: 7,
+            switch_num: 8,
+            name: "Freeze",
+            class: NeoDipClass::Live,
+            on: false,
+            boot_on: false,
+        },
+    ];
+    let slots = (0u8..8)
+        .map(|slot| NeoBackupSlotDebug {
+            slot,
+            ngh: if slot == 0 { 0x0250 } else { 0x0000 },
+            block: u16::from(slot == 0),
+            start_date: if slot == 0 {
+                [0x26, 0x12, 0x18, 0x05]
+            } else {
+                [0; 4]
+            },
+            soft_dips: if slot == 0 {
+                [
+                    0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00,
+                    0x00, 0x00, 0x00,
+                ]
+            } else {
+                [0; 16]
+            },
+            game_name: if slot == 0 {
+                String::from("SYNTHETIC GAME")
+            } else {
+                String::new()
+            },
+        })
+        .collect();
+    NeoSystemDebug {
+        cut: if is_mvs {
+            Time::ng_mvs(25_952_256)
+        } else {
+            Time::ng_aes(6_488_064_000)
+        },
+        board_name: if is_mvs { "Neo Geo MVS" } else { "Neo Geo AES" },
+        is_mvs,
+        tick_hz: if is_mvs {
+            1_536_000_000
+        } else {
+            386_685_264_000
+        },
+        latch_irq: NeoLatchIrqDebug {
+            latch_bits: if is_mvs { 0xfa } else { 0xba },
+            shadow: false,
+            cartridge_vectors: true,
+            cartridge_source: true,
+            sram_writable: is_mvs,
+            palette_bank: false,
+            irq_flops: 0x04,
+            irq_level: 1,
+            watchdog_due: 207_617_920,
+        },
+        dips: is_mvs.then_some(NeoDipsDebug {
+            raw: 0xbf,
+            boot_raw: 0xff,
+            switches,
+        }),
+        cabinet: is_mvs.then_some(NeoCabinetDebug {
+            fit_lockouts: true,
+            fit_extra_coins: true,
+            coil: [false, false],
+            counts: [12, 3],
+            lockout: [false, false],
+            coins: 0,
+            service: false,
+            test: false,
+        }),
+        backup: is_mvs.then_some(NeoBackupDebug {
+            signature_present: true,
+            signature: *b"BACKUP RAM OK\0\0\0",
+            credits_bcd: [0x02, 0x01],
+            cabinet_settings: [0; 13],
+            date_bytes: [0x26, 0x12, 0x19, 0x06],
+            selected_slot: 0,
+            marquee_state: 1,
+            slots,
+            bookkeeping_nonzero: true,
+            bookkeeping_prefix: [
+                0x10, 0x20, 0x30, 0x40, 0x00, 0x00, 0x00, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            ],
+        }),
+        rtc: is_mvs.then_some(NeoRtcDebug {
+            policy: NeoRtcPolicy::Retained,
+            year: 26,
+            month: 12,
+            day: 19,
+            weekday: 6,
+            hour: 1,
+            minute: 23,
+            second: 45,
+            command: 0x3,
+            shift_register: 0x0026_1219_2345,
+            mode: "Time read",
+            pulse_kind: "Wave",
+            interval: 0,
+            held: false,
+            test_mode: false,
+            pins: 0,
+            tp_high: true,
+            data_out_high: false,
+            synced: 25_952_256,
+        }),
+        card: NeoCardDebug {
+            inserted: true,
+            write_protected: !is_mvs,
+            bank: 0,
+            lock1_q2: false,
+            lock2_q3: true,
+            writable: is_mvs,
+            normal_space_q4: true,
+            size_word: 0x1000,
+            fat_checksums: [0xaa, 0x55],
+            user_name_flag: 1,
+            user_name: String::from("PLAYER 1"),
+            magic: [0; 16],
+            region: 2,
+            saves_by_ngh: vec![
+                NeoCardNghGroup {
+                    ngh: 0x0055,
+                    saves: vec![NeoCardSaveEntry {
+                        save_number: 0,
+                        ngh: 0x0055,
+                        first_block: 0x04,
+                    }],
+                },
+                NeoCardNghGroup {
+                    ngh: 0x0242,
+                    saves: vec![
+                        NeoCardSaveEntry {
+                            save_number: 1,
+                            ngh: 0x0242,
+                            first_block: 0x06,
+                        },
+                        NeoCardSaveEntry {
+                            save_number: 2,
+                            ngh: 0x0242,
+                            first_block: 0x09,
+                        },
+                    ],
+                },
+            ],
+            free_entries: 13,
+        },
+        banks: NeoBanksDebug {
+            cartridge_present: true,
+            active_slot: 0,
+            slot_count: 1,
+            p_bank: 2,
+            p_bank_base: 0x30_0000,
+            z80_banks: [30, 14, 6, 2],
+            fix_source_cartridge: true,
+            fix_bank: "Per line",
+            link_status: is_mvs.then_some(0x08),
+        },
+        protection: if is_mvs {
+            NeoProtectionDebug {
+                chip: String::from("Metal Slug X serial"),
+                summary: Some(String::from("HACK-0028 enabled")),
+                fields: vec![
+                    NeoProtectionField {
+                        label: String::from("Command"),
+                        value: String::from("$0FFF"),
+                        kind: NeoProtectionFieldKind::Hex,
+                    },
+                    NeoProtectionField {
+                        label: String::from("Counter"),
+                        value: String::from("42"),
+                        kind: NeoProtectionFieldKind::Decimal,
+                    },
+                    NeoProtectionField {
+                        label: String::from("HACK-0028 enabled"),
+                        value: String::from("High / Yes"),
+                        kind: NeoProtectionFieldKind::Bool,
+                    },
+                ],
+            }
+        } else {
+            NeoProtectionDebug {
+                chip: String::from("KOF98 overlay"),
+                summary: Some(String::from("Header (NEO-)")),
+                fields: vec![NeoProtectionField {
+                    label: String::from("Overlay mode"),
+                    value: String::from("Header (NEO-)"),
+                    kind: NeoProtectionFieldKind::Text,
+                }],
+            }
+        },
+        debug_dips: NeoDebugDipsDebug {
+            pointer: is_mvs.then_some(0x0010_fd80),
+            values: is_mvs.then_some([0x12, 0x34]),
+            session_gated: true,
+        },
+    }
+}
+
+fn neogeo_system_page(is_mvs: bool) -> State {
+    let view = neogeo_system_sample(is_mvs);
+    let mut panel = top_ui::debugger::NeoSystemPanel::new();
+    let mut gallery = gallery();
+    gallery.page([], |ui| {
+        let _ = panel.show(ui, &view);
+    });
+    gallery.see().page([], |ui| {
+        let _ = panel.show(ui, &view);
+    })
+}
+
+#[test]
+fn neogeo_system_mvs_panel_shows_dips_backup_rtc_card_protection_and_debug_dips() {
+    // GOLDEN: not stored in the repo. The orchestrator captures
+    // `design-neogeo-system-mvs.png` with TOP_UI_DUMP=<dir>.
+    let state = neogeo_system_page(true);
+    state.node(Role::Label, "Neo Geo system");
+    state.node(Role::Label, "Hard DIP switches");
+    state.node(Role::CheckBox, "SW7 ON");
+    state.node(Role::CheckBox, "SW8 OFF");
+    state.node(Role::Label, "Debug DIPs ($00010E)");
+    state.node(Role::Button, "Write debug DIPs");
+    state.node(Role::Label, "Cabinet & backup RAM");
+    state.node(Role::Label, "RTC (uPD4990A)");
+    state.node(Role::Label, "Memory card (2 KiB JEIDA)");
+    state.node(Role::Label, "Banks, active slot & protection");
+    state.dump("neogeo-system-mvs");
+}
+
+#[test]
+fn neogeo_system_aes_panel_shows_card_banks_and_generic_protection() {
+    // GOLDEN: not stored in the repo. The orchestrator captures
+    // `design-neogeo-system-aes.png` with TOP_UI_DUMP=<dir>.
+    let state = neogeo_system_page(false);
+    state.node(Role::Label, "Neo Geo system");
+    state.node(Role::Label, "AES has no hard DIP switches.");
+    state.node(Role::Label, "AES has no cabinet outputs or backup RAM.");
+    state.node(Role::Label, "AES has no uPD4990A calendar chip.");
+    state.node(
+        Role::Label,
+        "No valid work-RAM pointer at cartridge header $00010E.",
+    );
+    state.node(Role::Label, "Memory card (2 KiB JEIDA)");
+    state.node(Role::Label, "Banks, active slot & protection");
+    state.dump("neogeo-system-aes");
+}
+
 /// The optional HLE BIOS row states its known limits (setup screens, shutdown
 /// and resume, BIOS-dependent internals) and locks when integrity mode is on.
 #[test]

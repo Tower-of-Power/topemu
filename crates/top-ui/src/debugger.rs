@@ -12,6 +12,7 @@ mod source;
 mod symbols;
 mod tools;
 mod view;
+pub use tools::neo_system::NeoSystemPanel;
 pub use tools::ym2610::Ym2610Panel;
 pub use view::{View, ViewRequest};
 

@@ -31,6 +31,7 @@ pub mod board;
 pub mod card;
 pub mod cart_link;
 pub mod fetch;
+pub mod inspect;
 pub mod irq;
 pub mod latch;
 pub mod link;
