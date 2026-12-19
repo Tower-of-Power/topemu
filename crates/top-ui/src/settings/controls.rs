@@ -264,32 +264,6 @@ impl State {
         }
     }
 
-    pub(super) fn choose_layout(
-        &mut self,
-        ui: &mut Ui,
-        page: &ControlsPage,
-        edits: &mut Vec<SettingsEdit>,
-    ) {
-        if let Some((layouts, selected)) = page.layouts {
-            ui.horizontal(|ui| {
-                let label = ui.label("System");
-                let response = egui::ComboBox::from_id_salt("controls system")
-                    .selected_text(layouts[selected])
-                    .show_ui(ui, |ui| {
-                        for (index, &name) in layouts.iter().enumerate() {
-                            if ui.selectable_label(index == selected, name).clicked() {
-                                self.leave();
-                                edits.push(SettingsEdit::Binding(BindingEdit::SelectLayout(index)));
-                            }
-                        }
-                    })
-                    .response
-                    .labelled_by(label.id);
-                focus_ring(ui, &response);
-            });
-        }
-    }
-
     /// One port's table, under its device row. `game` is true in a game's
     /// settings, where each row inherits or overrides the global one.
     pub(super) fn port(

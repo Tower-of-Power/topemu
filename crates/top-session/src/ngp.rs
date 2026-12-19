@@ -1488,32 +1488,43 @@ impl MemoryMap for NgpSession {
 /// run-ahead (live), for the desktop's settings pages and the session itself.
 #[must_use]
 pub fn ngp_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
-    let categories = vec![OptionCategory {
-        key: "ngp".into(),
-        label: "Neo Geo Pocket".into(),
-        description: "Board, clock, latency and the LCD picture of the Pocket and Pocket Color."
-            .into(),
-    }];
-    let def =
-        |key: &str, label: &str, description: &str, values: &[(&str, &str)], default: &str| {
-            OptionDef {
-                key: key.into(),
-                label: label.into(),
-                description: description.into(),
-                category: Some("ngp".into()),
-                values: values
-                    .iter()
-                    .map(|&(key, label)| OptionValue {
-                        key: key.into(),
-                        label: label.into(),
-                    })
-                    .collect(),
-                default: default.into(),
-                takes_effect_on_load: false,
-                enhancement: Some(EnhancementClass::Configuration),
-            }
-        };
+    let categories = vec![
+        OptionCategory {
+            key: "general".into(),
+            label: "General".into(),
+            description: "Board, clock, BIOS and latency of the Pocket and Pocket Color.".into(),
+        },
+        OptionCategory {
+            key: "video".into(),
+            label: "Video".into(),
+            description: "LCD picture and presentation.".into(),
+        },
+    ];
+    let def = |category: &str,
+               key: &str,
+               label: &str,
+               description: &str,
+               values: &[(&str, &str)],
+               default: &str| {
+        OptionDef {
+            key: key.into(),
+            label: label.into(),
+            description: description.into(),
+            category: Some(category.into()),
+            values: values
+                .iter()
+                .map(|&(key, label)| OptionValue {
+                    key: key.into(),
+                    label: label.into(),
+                })
+                .collect(),
+            default: default.into(),
+            takes_effect_on_load: false,
+            enhancement: Some(EnhancementClass::Configuration),
+        }
+    };
     let mut model = def(
+        "general",
         NGP_MODEL_KEY,
         "Console",
         "Auto runs every cartridge on the Pocket Color, with the compatibility palette for monochrome games.",
@@ -1526,6 +1537,7 @@ pub fn ngp_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
     );
     model.takes_effect_on_load = true;
     let mut rtc = def(
+        "general",
         NGP_RTC_KEY,
         "Clock",
         "Host time seeds a new console from today's date and then keeps its own clock. Fixed time applies the same calendar at every boot.",
@@ -1534,6 +1546,7 @@ pub fn ngp_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
     );
     rtc.takes_effect_on_load = true;
     let run_ahead = def(
+        "general",
         NGP_RUN_AHEAD_KEY,
         "Run-ahead",
         "Show the picture a field or two ahead of the controls, to hide input delay. It costs the same processing time again for each field. Refused under Hardcore, Ranked and Verify.",
@@ -1542,6 +1555,7 @@ pub fn ngp_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
     );
     let lcd = |key: &str, label: &str, description: &str| {
         let mut row = def(
+            "video",
             key,
             label,
             description,
@@ -1562,6 +1576,7 @@ pub fn ngp_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
         "Keep a quarter of the previous picture, so the panel holds its last image. Integrity mode shows the raw 160×152 picture.",
     );
     let mut hle = def(
+        "general",
         NGP_HLE_BIOS_KEY,
         "HLE BIOS",
         "Boot cartridges without an SNK BIOS dump by handling the system-call table in TopEmu. Off by default. Known limits: no BIOS setup screens, limited shutdown and resume behaviour, and titles that rely on BIOS-specific internals may not work as on the stock firmware. Refused under Hardcore, Ranked and Verify.",

@@ -344,7 +344,12 @@ fn restart_from_settings(
             commands: vec![ShellCommand::OpenGameSettings],
             ..Default::default()
         };
-        settings_ui::open_settings(&mut app.settings_window, &output, app.game.as_ref());
+        settings_ui::open_settings(
+            &mut app.settings_window,
+            &output,
+            app.game.as_ref(),
+            app.shell.library.view.system,
+        );
     });
     opener_frame.textures.clear();
     app.refresh_cartridge_page();

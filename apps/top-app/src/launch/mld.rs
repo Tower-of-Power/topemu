@@ -173,6 +173,7 @@ fn stage_with(
             error.to_string(),
         );
         problem.firmware = true;
+        problem.firmware_system = Some(top_ui::game_list::System::MegaLd);
         Refusal::new(source, Some(key.clone()), problem)
     })?;
     let media = info

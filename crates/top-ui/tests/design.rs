@@ -413,6 +413,15 @@ fn settings_window_opens_from_the_toolbar() {
     };
     let model = SettingsModel {
         options: &options,
+        running_options: None,
+        systems: &top_ui::game_list::System::CATALOG,
+        game_system: None,
+        video_renderer: Some("SDL; OpenGL while a shader is on"),
+        guest_diagnostics: None,
+        show_enhanced_psg: false,
+        shared_console_note: None,
+        shared_controls_note: None,
+        system_note: None,
         global: &global,
         per_game: &per_game,
         running_game: None,
@@ -1188,6 +1197,15 @@ fn svp_clock_row_is_per_game_svp_only_and_integrity_locked() {
         };
         let model = SettingsModel {
             options: &options,
+            running_options: None,
+            systems: &[top_ui::game_list::System::MegaDrive],
+            game_system: Some(top_ui::game_list::System::MegaDrive),
+            video_renderer: None,
+            guest_diagnostics: None,
+            show_enhanced_psg: false,
+            shared_console_note: None,
+            shared_controls_note: None,
+            system_note: None,
             global: &global,
             per_game: &per_game,
             running_game: Some("vr"),
@@ -1219,6 +1237,20 @@ fn svp_clock_row_is_per_game_svp_only_and_integrity_locked() {
         };
         draw(&mut gallery, vec![]);
         let state = draw(&mut gallery, vec![]);
+        let state = if let Some((id, _)) = state.find(Role::Button, "Accuracy workarounds") {
+            draw(
+                &mut gallery,
+                vec![UiEvent::Accessibility(ActionRequest {
+                    action: Action::Click,
+                    target_node: id,
+                    target_tree: TreeId::ROOT,
+                    data: None,
+                })],
+            );
+            draw(&mut gallery, vec![])
+        } else {
+            state
+        };
         let control = state.find(Role::ComboBox, "SVP clock multiplier");
         if !game || !svp {
             assert!(control.is_none());
@@ -2801,6 +2833,15 @@ fn atari_2600_cartridge_page_offers_schemes_and_says_which_one_runs() {
     };
     let model = SettingsModel {
         options: &options,
+        running_options: None,
+        systems: &[top_ui::game_list::System::Atari2600],
+        game_system: Some(top_ui::game_list::System::Atari2600),
+        video_renderer: None,
+        guest_diagnostics: None,
+        show_enhanced_psg: false,
+        shared_console_note: None,
+        shared_controls_note: None,
+        system_note: None,
         global: &global,
         per_game: &per_game,
         running_game: None,
@@ -2844,6 +2885,15 @@ fn atari_2600_settings_page_lists_the_console_rows() {
     let mut window = SettingsWindow::default();
     let model = SettingsModel {
         options: &options,
+        running_options: None,
+        systems: &[top_ui::game_list::System::Atari2600],
+        game_system: Some(top_ui::game_list::System::Atari2600),
+        video_renderer: None,
+        guest_diagnostics: None,
+        show_enhanced_psg: false,
+        shared_console_note: None,
+        shared_controls_note: None,
+        system_note: None,
         global: &global,
         per_game: &per_game,
         running_game: None,
@@ -2870,9 +2920,9 @@ fn atari_2600_settings_page_lists_the_console_rows() {
     };
     draw(&mut gallery, vec![]);
     let state = draw(&mut gallery, vec![]);
-    // The console page is the first page that has rows of its own.
-    let page = state.find(Role::Button, "Console").map(|(id, _)| id);
-    let page = page.expect("the Atari 2600 Console page");
+    // General is the first tab and holds the Atari 2600 console rows.
+    let page = state.find(Role::Tab, "General").map(|(id, _)| id);
+    let page = page.expect("the Atari 2600 General tab");
     let click = UiEvent::Accessibility(ActionRequest {
         action: Action::Click,
         target_node: page,
@@ -2931,6 +2981,15 @@ fn atari_2600_controllers_page_offers_the_pointing_devices_and_the_keyboard() {
     let mut window = SettingsWindow::default();
     let model = SettingsModel {
         options: &options,
+        running_options: None,
+        systems: &[top_ui::game_list::System::Atari2600],
+        game_system: Some(top_ui::game_list::System::Atari2600),
+        video_renderer: None,
+        guest_diagnostics: None,
+        show_enhanced_psg: false,
+        shared_console_note: None,
+        shared_controls_note: None,
+        system_note: None,
         global: &global,
         per_game: &per_game,
         running_game: None,
@@ -2958,9 +3017,9 @@ fn atari_2600_controllers_page_offers_the_pointing_devices_and_the_keyboard() {
     draw(&mut gallery, vec![]);
     let state = draw(&mut gallery, vec![]);
     let page = state
-        .find(Role::Button, "Controllers")
+        .find(Role::Tab, "Controls")
         .map(|(id, _)| id)
-        .expect("the Atari 2600 Controllers page");
+        .expect("the Atari 2600 Controls tab");
     let click = UiEvent::Accessibility(ActionRequest {
         action: Action::Click,
         target_node: page,
@@ -3067,6 +3126,15 @@ fn the_pocket_bios_settings_controls_and_refusal_screens() {
     let mut gallery = gallery();
     let model = SettingsModel {
         options: &options,
+        running_options: None,
+        systems: &[top_ui::game_list::System::NeoGeoPocket],
+        game_system: Some(top_ui::game_list::System::NeoGeoPocket),
+        video_renderer: None,
+        guest_diagnostics: None,
+        show_enhanced_psg: false,
+        shared_console_note: None,
+        shared_controls_note: None,
+        system_note: None,
         global: &global,
         per_game: &per_game,
         running_game: None,
@@ -3093,8 +3161,9 @@ fn the_pocket_bios_settings_controls_and_refusal_screens() {
                 let opener = ui.button("Open");
                 if !window.is_open() {
                     match open {
-                        0 => window.open_bios(&opener),
-                        1 => window.open_controls(&opener),
+                        0 => window.open_bios_for(&opener, top_ui::game_list::System::NeoGeoPocket),
+                        1 => window
+                            .open_controls_for(&opener, top_ui::game_list::System::NeoGeoPocket),
                         _ => window.open_game(&opener, "pocket".into(), "Synthetic Pocket".into()),
                     }
                 }
@@ -3322,6 +3391,15 @@ fn the_pocket_lcd_settings_are_on_the_console_page() {
     let (global, per_game) = (BTreeMap::new(), BTreeMap::new());
     let model = |integrity_mode| SettingsModel {
         options: &options,
+        running_options: None,
+        systems: &[top_ui::game_list::System::NeoGeoPocket],
+        game_system: Some(top_ui::game_list::System::NeoGeoPocket),
+        video_renderer: None,
+        guest_diagnostics: None,
+        show_enhanced_psg: false,
+        shared_console_note: None,
+        shared_controls_note: None,
+        system_note: None,
         global: &global,
         per_game: &per_game,
         running_game: None,
@@ -3350,6 +3428,8 @@ fn the_pocket_lcd_settings_are_on_the_console_page() {
             })
         };
         draw(&mut gallery, vec![]);
+        let state = draw(&mut gallery, vec![]);
+        draw(&mut gallery, vec![state.click(Role::Tab, "Video")]);
         let state = draw(&mut gallery, vec![]);
         for label in ["LCD grid", "LCD ghosting", "raw 160\u{00d7}152 picture"] {
             assert!(
@@ -3969,6 +4049,15 @@ fn the_pocket_hle_bios_setting_states_its_limits_and_locks_under_integrity() {
     let (global, per_game) = (BTreeMap::new(), BTreeMap::new());
     let model = |integrity_mode| SettingsModel {
         options: &options,
+        running_options: None,
+        systems: &[top_ui::game_list::System::NeoGeoPocket],
+        game_system: Some(top_ui::game_list::System::NeoGeoPocket),
+        video_renderer: None,
+        guest_diagnostics: None,
+        show_enhanced_psg: false,
+        shared_console_note: None,
+        shared_controls_note: None,
+        system_note: None,
         global: &global,
         per_game: &per_game,
         running_game: None,

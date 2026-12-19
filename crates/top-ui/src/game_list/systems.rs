@@ -13,7 +13,7 @@ pub(super) const RAIL_WIDTH: f32 = 48.;
 // Leave 480 points for the collection and honor the common rail breakpoint.
 pub(super) const OPEN_AT: f32 = 760.;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum System {
     #[default]
     All,
@@ -144,6 +144,31 @@ impl System {
             ),
             Self::Unidentified => info("unidentified", "Unidentified", "Unidentified", sg, "?"),
         }
+    }
+
+    pub const CATALOG: [Self; 13] = [
+        Self::Atari2600,
+        Self::S32x,
+        Self::X32Cd,
+        Self::GameGear,
+        Self::MasterSystem,
+        Self::MegaCd,
+        Self::MegaDrive,
+        Self::MegaLd,
+        Self::Sc3000,
+        Self::Sg1000,
+        Self::NeoGeoCd,
+        Self::NeoGeoPocket,
+        Self::NeoGeoPocketColor,
+    ];
+
+    /// Maker group prefix from the library label (for example `"Sega"`).
+    #[must_use]
+    pub fn maker(self) -> &'static str {
+        self.info()
+            .label
+            .split_once(" - ")
+            .map_or("", |(vendor, _)| vendor)
     }
 
     #[must_use]
@@ -644,5 +669,10 @@ mod tests {
         for system in System::ROWS {
             assert_eq!(System::from_key(system.info().key), Some(system));
         }
+        let expected_catalog: Vec<_> = System::ROWS
+            .into_iter()
+            .filter(|&s| s != System::All && s != System::Unidentified)
+            .collect();
+        assert_eq!(System::CATALOG.as_slice(), expected_catalog.as_slice());
     }
 }

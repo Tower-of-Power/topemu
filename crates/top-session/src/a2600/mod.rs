@@ -110,7 +110,7 @@ pub const A2600_ELF_FAST_KEY: &str = "a2600_elf_fast";
 pub const A2600_FRAME_CUT: u8 = 2;
 
 const PCM_RATE: Ratio = ratio(48_000, 1);
-const CONSOLE_AREA: &str = "a2600_display";
+const CONSOLE_AREA: &str = "video";
 /// Stereo pairs a field can produce: `ceil(6,925,500 × 48,000 / 159,610,272)`
 /// at the slowest scheduled rate, with room for the retained and provisional
 /// halves of a split field (ADR-0020, "Storage").
@@ -1298,7 +1298,7 @@ pub fn a2600_option_schema(host: bool) -> (Vec<OptionCategory>, Vec<OptionDef>) 
         };
     let mut categories = vec![OptionCategory {
         key: CONSOLE_AREA.into(),
-        label: "Display".into(),
+        label: "Video".into(),
         description:
             "Atari 2600 palette, visible window, phosphor and aspect. None of them changes the machine.".into(),
     }];
@@ -1352,13 +1352,13 @@ pub fn a2600_option_schema(host: bool) -> (Vec<OptionCategory>, Vec<OptionDef>) 
             .map(|&(_, key, label)| (key, label))
             .collect();
         categories.push(OptionCategory {
-            key: "input".into(),
-            label: "Controllers".into(),
+            key: "controls".into(),
+            label: "Controls".into(),
             description: "What is plugged into each jack.".into(),
         });
         for (port, key) in A2600_PORT_KEYS.into_iter().enumerate() {
             let mut row = def(
-                "input",
+                "controls",
                 key,
                 if port == 0 { "Left jack" } else { "Right jack" },
                 "Choose what is plugged into this jack. The change applies at once.",
@@ -1371,13 +1371,13 @@ pub fn a2600_option_schema(host: bool) -> (Vec<OptionCategory>, Vec<OptionDef>) 
     }
     if host {
         categories.push(OptionCategory {
-            key: "a2600_console".into(),
-            label: "Console".into(),
+            key: "general".into(),
+            label: "General".into(),
             description: "Atari 2600: how the console runs and how it powers on. A power-on choice applies the next time the game starts."
                 .into(),
         });
         let mut run_ahead = def(
-            "a2600_console",
+            "general",
             A2600_RUN_AHEAD_KEY,
             "Run-ahead",
             "Show the picture a field or two ahead of the controls, to hide input delay. It costs the same processing time again for each field. Refused under Hardcore, Ranked and Verify.",
@@ -1390,7 +1390,7 @@ pub fn a2600_option_schema(host: bool) -> (Vec<OptionCategory>, Vec<OptionDef>) 
     if host {
         let launch_row =
             |key: &str, label: &str, description: &str, list: &[(&str, &str)], default: &str| {
-                let mut row = def("a2600_console", key, label, description, list, default);
+                let mut row = def("general", key, label, description, list, default);
                 row.takes_effect_on_load = true;
                 row.enhancement = Some(EnhancementClass::Configuration);
                 row
