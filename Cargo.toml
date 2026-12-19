@@ -31,6 +31,7 @@ members = [
     "crates/top-libretro-abi",
     "crates/top-libretro",
     "crates/top-libretro-host",
+    "crates/top-rcheevos",
     "crates/top-mmi-synth",
     "crates/top-test-pattern",
     "crates/top-io",

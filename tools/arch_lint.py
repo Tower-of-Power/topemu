@@ -148,11 +148,11 @@ PURE_FRONTEND_EXTERNAL_ALLOWLIST = {
     "typenum", "cfg-if", "cpufeatures", "libc",
 }
 UNSAFE_ALLOWLIST = {
-    "top-libretro", "top-libretro-host", "top-gfx-sdl", "top-gfx-gl", "top-platform-sdl",
+    "top-libretro", "top-libretro-host", "top-rcheevos", "top-gfx-sdl", "top-gfx-gl", "top-platform-sdl",
     # Two audited macOS-only FFI sites (thread_priority.rs, macos_activity.rs).
     "top-runtime",
 }
-DEVICE_CRATES = {"top-gfx-sdl", "top-gfx-gl", "top-shader", "top-platform-sdl", "top-app"}
+DEVICE_CRATES = {"top-gfx-sdl", "top-gfx-gl", "top-shader", "top-platform-sdl", "top-app", "top-rcheevos"}
 SDL_PACKAGES = {"sdl3", "sdl3-sys"}
 # Bindings without Cargo's package.links declaration.
 SYSTEM_BINDINGS = SDL_PACKAGES | {
@@ -258,6 +258,7 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     "top-session": FOUNDATION | {"top-core", "top-media", "top-probe", "top-host-api"},
     "top-libretro-abi": set(),
     "top-libretro-host": {"top-libretro-abi", "top-host-api"},
+    "top-rcheevos": set(),
     "top-gfx": {"top-host-api"},
     "top-gfx-sdl": {"top-gfx"},
     "top-gfx-gl": {"top-gfx", "top-shader"},
