@@ -387,8 +387,9 @@ fn register_legacy(environment: Environment) {
             value: strings.put(&format!("{}; {}", option.label, values.join("|"))),
         });
     }
-    for option in
-        super::ngcd::definitions(&super::ngcd::MenuProfile::EMPTY).chain(PbcLaunch::options())
+    for option in super::ngcd::definitions(&super::ngcd::MenuProfile::EMPTY)
+        .chain(super::neogeo::definitions())
+        .chain(PbcLaunch::options())
     {
         let values = option
             .values
@@ -481,6 +482,11 @@ fn register_v2(
     }
     definitions
         .extend(super::ngcd::definitions(profile).map(|option| definition(&mut strings, &option)));
+    definitions.extend(
+        super::neogeo::definitions()
+            .into_iter()
+            .map(|option| definition(&mut strings, &option)),
+    );
     for mut option in PbcLaunch::options() {
         option.description = format!(
             "Applies when Cartridge system is set to {}.",
@@ -1017,6 +1023,31 @@ mod enhancement_audit_tests {
                     "{}",
                     option.key
                 );
+            }
+        }
+
+        for option in super::super::neogeo::definitions() {
+            match option.key.as_str() {
+                top_session::NEOGEO_BIOS_KEY => {
+                    // Non-stock BIOS choices (Universe/debug) are refused under Hardcore.
+                    assert_eq!(option.enhancement, None, "{}", option.key);
+                }
+                top_session::NEOGEO_CROP_304_KEY => {
+                    assert_eq!(
+                        option.enhancement,
+                        Some(EnhancementClass::FinalPresentation),
+                        "{}",
+                        option.key
+                    );
+                }
+                _ => {
+                    assert_eq!(
+                        option.enhancement,
+                        Some(EnhancementClass::Configuration),
+                        "{}",
+                        option.key
+                    );
+                }
             }
         }
     }

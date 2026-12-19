@@ -140,6 +140,7 @@ unsafe extern "C" fn integrity_mode(value: *mut u64) -> i32 {
                 Session::Mars(session) => session.integrity_mode(),
                 Session::Sms(session) => session.integrity_mode(),
                 Session::Ngcd(_) => false,
+                Session::NeoGeo(session) => session.integrity_mode(),
             })
         })
     }
@@ -157,7 +158,7 @@ unsafe extern "C" fn outside_writes(value: *mut u64) -> i32 {
             Session::Md(session) => session.outside_writes(),
             Session::Mars(session) => session.outside_writes(),
             Session::Sms(session) => session.outside_writes(),
-            Session::Ngcd(_) => 0,
+            Session::Ngcd(_) | Session::NeoGeo(_) => 0,
         })
     }
 }
