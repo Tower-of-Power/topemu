@@ -6,6 +6,7 @@
 - Decider: project owner (fast-mode E10.1 authorization)
 - Scope: [#1230](https://github.com/Tower-of-Power/topemu/issues/1230) in epic [#159](https://github.com/Tower-of-Power/topemu/issues/159) (E10.1 RetroAchievements)
 - Related ADRs: [ADR-0005](0005-presentation-enhancement-integrity.md) (§9–§10, §15), [ADR-0006](0006-frontend-core-contract-and-video-backends.md) (§1.5–§1.7, Q19), [ADR-0014](0014-frontend-toolkit.md), [ADR-0015](0015-sms-gg-family.md), [ADR-0016](0016-neo-geo-cd-family.md), [ADR-0017](0017-mega-ld-composition.md), [ADR-0019](0019-neo-geo-pocket-family.md), [ADR-0020](0020-atari-2600-family.md), [ADR-0021](0021-neo-geo-cartridge-family.md)
+- Approval submission package: [docs/retroachievements-approval.md](../retroachievements-approval.md)
 - Settled/filed unknowns: [U-0082](../unknowns/U-0082-ra-md-achievement-byte-order.md), [U-0083](../unknowns/U-0083-ra-mcd-word-ram-region-size.md), [U-0084](../unknowns/U-0084-ra-32xcd-console-id.md), [U-3200](../unknowns/U-3200-ra-hardcore-turbo-and-remap-policy.md), [U-3201](../unknowns/U-3201-ra-hardcore-run-ahead-policy.md) (block `U-3200..U-3219` reserved in [INDEX.md](../unknowns/INDEX.md))
 - External pinned sources:
   - `RetroAchievements/rcheevos` tag `v12.5.0`, commit `1433173220a7eaede6a9ed7a18e94117be1821e0` (MIT license)
@@ -166,7 +167,7 @@ In accordance with ADR-0005 §10 and `RetroAchievements/docs` (`hardcore-complia
 
 ### 6.2 Approval package deliverables
 
-The future approval submission document (`docs/retroachievements-approval.md`, created once E10.1 implementation is complete) must assemble every requirement from `RetroAchievements/docs` (`hardcore-compliance-requirements.md` §§A–H, commit `37801365`):
+The approval submission document ([`docs/retroachievements-approval.md`](../retroachievements-approval.md)) assembles every requirement from `RetroAchievements/docs` (`hardcore-compliance-requirements.md` §§A–H, commit `37801365`):
 
 1. Exact `User-Agent` string, minimum Hardcore-compliant version, and disclosure of zero prior spoofed `User-Agent` history.
 2. Evidence of ≥ 6 months of public availability from first public release (excluding private/closed betas).

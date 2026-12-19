@@ -60,6 +60,16 @@ Moving the pointer to the top edge leaves the picture alone. Press **Esc** in
 TopEmu to restore the controls and see pending messages. Closing the game
 also restores the interface.
 
+## RetroAchievements
+
+TopEmu integrates the official MIT-licensed `rcheevos` `v12.5.0` library for
+RetroAchievements support (see [ADR-0022](docs/adr/0022-retroachievements.md)).
+Hardcore submissions remain gated off in public builds until RetroAchievements
+RAdmin approval is complete. See the
+[RetroAchievements approval compliance package](docs/retroachievements-approval.md)
+for console maps, Hardcore Gate P citations, the upstream `rc_libretro.c`
+disallowed-options draft, and the pre-submission test checklist.
+
 ## Reporting problems
 
 Use [this repository's issue tracker](https://github.com/Tower-of-Power/topemu/issues)
