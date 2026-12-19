@@ -84,7 +84,7 @@
 //! 3. `crates/top-rcheevos/vendor/rcheevos/src/rhash/rc_hash_internal.h:26`
 //!    (`MAX_BUFFER_SIZE = 64 * 1024 * 1024`).
 //! 4. `crates/top-content/src/neogeo/neo_format.rs:157-159` (`HEADER_BYTES`,
-//!    `MAGIC`) and `crates/top-content/src/neogeo/import.rs:746-765,887,1390,1455`
+//!    `MAGIC`) and `crates/top-content/src/neogeo/import.rs:752-771,893,1396,1461`
 //!    (`file_kind`, `import_set`, `import_neo`, `import_file`).
 
 use super::import::{Collection, FileKind, file_kind};
@@ -178,6 +178,12 @@ impl AchievementIdentity {
     /// Descriptor for TopEmu's prepared image format (`TOPNGPI\0`).
     #[must_use]
     pub const fn for_prepared() -> Self {
+        Self::for_unsupported()
+    }
+
+    /// Descriptor for an input with no `rcheevos` identification path.
+    #[must_use]
+    pub const fn for_unsupported() -> Self {
         Self {
             console_id: None,
             source: AchievementSource::Unsupported,
@@ -189,7 +195,8 @@ impl AchievementIdentity {
     pub fn for_file(head: &[u8]) -> Self {
         match file_kind(head) {
             FileKind::Neo => Self::for_neo(),
-            FileKind::Prepared | FileKind::Other => Self::for_prepared(),
+            FileKind::Prepared => Self::for_prepared(),
+            FileKind::Other => Self::for_unsupported(),
         }
     }
 
