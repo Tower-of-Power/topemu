@@ -701,6 +701,7 @@ impl Viewer {
     }
 
     fn palettes_k2ge_native(&mut self, ui: &mut Ui, view: &NgpVideoView, active: bool) {
+        let neg = view.outside.negative;
         ui.label(text::label(if active {
             "Native colour palettes ($8200–$837F)"
         } else {
@@ -727,7 +728,7 @@ impl Viewer {
                                     ui.monospace(format!("{pal:X}"));
                                     for entry in 0..4_usize {
                                         let word = view.palettes.native[idx][pal][entry];
-                                        let fill = decode::rgb_color(word);
+                                        let fill = decode::present_rgb(word, neg);
                                         let sel = PaletteSelection::Native {
                                             layer,
                                             palette: u8::try_from(pal).unwrap_or(0),
@@ -746,6 +747,7 @@ impl Viewer {
     }
 
     fn palettes_k2ge_compatible(&mut self, ui: &mut Ui, view: &NgpVideoView, active: bool) {
+        let neg = view.outside.negative;
         ui.label(text::label(if active {
             "K1GE compatibility palettes ($8380–$83DF)"
         } else {
@@ -768,7 +770,7 @@ impl Viewer {
                         ui.monospace(format!("Bank {bank}"));
                         for shade in 0..8_usize {
                             let word = view.palettes.compatible[idx][bank][shade];
-                            let fill = decode::rgb_color(word);
+                            let fill = decode::present_rgb(word, neg);
                             let sel = PaletteSelection::Compatible {
                                 layer,
                                 bank: u8::try_from(bank).unwrap_or(0),
@@ -780,7 +782,7 @@ impl Viewer {
                         for pixel in 1..=3_u8 {
                             let shade = view.shades.shade(layer, bank != 0, pixel).unwrap_or(0) & 7;
                             let word = view.palettes.compatible[idx][bank][usize::from(shade)];
-                            let fill = decode::rgb_color(word);
+                            let fill = decode::present_rgb(word, neg);
                             let sel = PaletteSelection::ShadeLut {
                                 layer,
                                 bank: u8::try_from(bank).unwrap_or(0),
@@ -795,6 +797,7 @@ impl Viewer {
     }
 
     fn palettes_k2ge_bg_window(&mut self, ui: &mut Ui, view: &NgpVideoView) {
+        let neg = view.outside.negative;
         let bg_state = if view.background.enabled {
             format!("enabled · index {}", view.background.index)
         } else {
@@ -810,7 +813,7 @@ impl Viewer {
                         let active =
                             view.background.enabled && usize::from(view.background.index) == index;
                         let sel = PaletteSelection::Background(u8::try_from(index).unwrap_or(0));
-                        self.swatch(ui, index, decode::rgb_color(word), view, sel, active);
+                        self.swatch(ui, index, decode::present_rgb(word, neg), view, sel, active);
                     }
                 });
             });
@@ -823,7 +826,7 @@ impl Viewer {
                         let word = view.palettes.window[index];
                         let active = usize::from(view.outside.index) == index;
                         let sel = PaletteSelection::Window(u8::try_from(index).unwrap_or(0));
-                        self.swatch(ui, index, decode::rgb_color(word), view, sel, active);
+                        self.swatch(ui, index, decode::present_rgb(word, neg), view, sel, active);
                     }
                 });
             });
@@ -831,6 +834,7 @@ impl Viewer {
     }
 
     fn palettes_k1ge(&mut self, ui: &mut Ui, view: &NgpVideoView) {
+        let neg = view.outside.negative;
         ui.label(text::label("K1GE monochrome shades (0 white to 7 black)"));
         ui.horizontal(|ui| {
             for shade in 0..8_u8 {
@@ -838,7 +842,7 @@ impl Viewer {
                 self.swatch(
                     ui,
                     usize::from(shade),
-                    decode::grey_color(shade),
+                    decode::present_grey(shade, neg),
                     view,
                     sel,
                     false,
@@ -860,7 +864,7 @@ impl Viewer {
                             self.swatch(
                                 ui,
                                 usize::from(shade),
-                                decode::grey_color(shade),
+                                decode::present_grey(shade, neg),
                                 view,
                                 sel,
                                 false,
@@ -936,13 +940,7 @@ fn pointer_pixel(response: &Response, zoom: f32) -> Option<[usize; 2]> {
     let pos = response
         .interact_pointer_pos()
         .or_else(|| response.hover_pos())?;
-    let rect = response.rect;
-    if pos.x < rect.left() || pos.y < rect.top() || pos.x >= rect.right() || pos.y >= rect.bottom()
-    {
-        return None;
-    }
-    let p = (pos - rect.min) / zoom;
-    Some([p.x as usize, p.y as usize])
+    vdp::image_pixel(response.rect, pos, zoom)
 }
 
 fn save_button(ui: &mut Ui, name: &str, image: &ColorImage) -> Option<Save> {

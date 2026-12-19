@@ -1299,7 +1299,7 @@ pub(crate) fn hover_pixel(response: &Response, zoom: f32) -> Option<[usize; 2]> 
         .hover_pos()
         .and_then(|pos| image_pixel(response.rect, pos, zoom))
 }
-fn image_pixel(rect: Rect, pos: egui::Pos2, zoom: f32) -> Option<[usize; 2]> {
+pub(crate) fn image_pixel(rect: Rect, pos: egui::Pos2, zoom: f32) -> Option<[usize; 2]> {
     if pos.x < rect.left() || pos.y < rect.top() || pos.x >= rect.right() || pos.y >= rect.bottom()
     {
         return None;

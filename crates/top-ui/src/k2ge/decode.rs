@@ -55,9 +55,25 @@ pub fn grey_color(shade: u8) -> Color32 {
     Color32::from_gray(ngp_grey(shade))
 }
 
+/// Apply the K2GE NEG bit (`$8012` bit 7, quirk 6): complement all three RGB
+/// nibbles when `negative` is set.
+#[must_use]
+pub fn present_rgb(word: u16, negative: bool) -> Color32 {
+    let word = word & 0x0fff;
+    rgb_color(if negative { word ^ 0x0fff } else { word })
+}
+
+/// Apply the K1GE NEG bit (`$8012` bit 7, quirk 6): complement the three shade
+/// bits when `negative` is set.
+#[must_use]
+pub fn present_grey(shade: u8, negative: bool) -> Color32 {
+    let shade = shade & 7;
+    grey_color(if negative { shade ^ 7 } else { shade })
+}
+
 /// Resolve a 2-bit pattern pixel code (`0..=3`) for `layer` using the active
-/// chip and mode. Code `0` is always transparent (`crates/top-k2ge/src/lib.rs`,
-/// quirk 3).
+/// chip, mode, and NEG bit. Code `0` is always transparent
+/// (`crates/top-k2ge/src/lib.rs`, quirks 3, 5, 6).
 #[must_use]
 pub fn pixel_color(
     view: &NgpVideoView,
@@ -69,48 +85,57 @@ pub fn pixel_color(
     if code == 0 {
         return Color32::TRANSPARENT;
     }
+    let neg = view.outside.negative;
     match view.chip {
         NgpChip::K1ge => {
             let shade = view.shades.shade(layer, shade_select, code).unwrap_or(0);
-            grey_color(shade)
+            present_grey(shade, neg)
         }
         NgpChip::K2ge if view.compatibility => {
             let shade = view.shades.shade(layer, shade_select, code).unwrap_or(0) & 7;
             let word = view.palettes.compatible[layer_index(layer)][usize::from(shade_select)]
                 [usize::from(shade)];
-            rgb_color(word)
+            present_rgb(word, neg)
         }
         NgpChip::K2ge => {
             let word = view.palettes.native[layer_index(layer)][usize::from(palette & 15)]
                 [usize::from(code & 3)];
-            rgb_color(word)
+            present_rgb(word, neg)
         }
     }
 }
 
-/// Background fill colour beneath transparent layers (`$8118`, quirk 6).
+/// Background fill colour beneath transparent layers (`$8118`, quirk 6),
+/// including the NEG output inversion (`$8012` bit 7).
 #[must_use]
 pub fn background_color(view: &NgpVideoView) -> Color32 {
+    let neg = view.outside.negative;
     if !view.background.enabled {
         return match view.chip {
-            NgpChip::K1ge => grey_color(0),
-            NgpChip::K2ge => Color32::BLACK,
+            NgpChip::K1ge => present_grey(0, neg),
+            NgpChip::K2ge => present_rgb(0, neg),
         };
     }
     match view.chip {
-        NgpChip::K1ge => grey_color(view.background.index),
-        NgpChip::K2ge => {
-            rgb_color(view.palettes.background[usize::from(view.background.index & 7)])
-        }
+        NgpChip::K1ge => present_grey(view.background.index, neg),
+        NgpChip::K2ge => present_rgb(
+            view.palettes.background[usize::from(view.background.index & 7)],
+            neg,
+        ),
     }
 }
 
-/// Outside-window fill colour (`$8012`, quirk 6).
+/// Outside-window fill colour (`$8012`, quirk 6), including the NEG output
+/// inversion (`$8012` bit 7).
 #[must_use]
 pub fn outside_color(view: &NgpVideoView) -> Color32 {
+    let neg = view.outside.negative;
     match view.chip {
-        NgpChip::K1ge => grey_color(view.outside.index),
-        NgpChip::K2ge => rgb_color(view.palettes.window[usize::from(view.outside.index & 7)]),
+        NgpChip::K1ge => present_grey(view.outside.index, neg),
+        NgpChip::K2ge => present_rgb(
+            view.palettes.window[usize::from(view.outside.index & 7)],
+            neg,
+        ),
     }
 }
 
@@ -316,20 +341,18 @@ pub fn sprite_chains(sprites: &[NgpSprite]) -> Vec<SpriteChainInfo> {
     let mut infos = Vec::with_capacity(sprites.len());
     let mut head = 0_u8;
     let mut offset = 0_u8;
-    let mut from_origin = false;
     for (i, sprite) in sprites.iter().enumerate() {
         let index = u8::try_from(i).unwrap_or(u8::MAX);
         let chained = sprite.h_chain || sprite.v_chain;
+        let from_origin = i == 0 && chained;
         if i == 0 {
             head = 0;
             offset = 0;
-            from_origin = chained;
         } else if chained {
             offset = offset.saturating_add(1);
         } else {
             head = index;
             offset = 0;
-            from_origin = false;
         }
         infos.push(SpriteChainInfo {
             index,
@@ -568,9 +591,13 @@ pub enum PaletteSelection {
 }
 
 /// Human-readable description with VRAM address, 12-bit word (or shade), and
-/// 8-bit RGB for the selected palette swatch.
+/// displayed 8-bit RGB (after NEG if active) for the selected palette swatch.
 #[must_use]
 pub fn describe_palette_selection(view: &NgpVideoView, selection: PaletteSelection) -> String {
+    let neg = view.outside.negative;
+    let neg_note = if neg { " (negative)" } else { "" };
+    let shown_rgb = |word: u16| ngp_rgb(if neg { (word & 0x0fff) ^ 0x0fff } else { word });
+    let shown_grey = |shade: u8| ngp_grey(if neg { (shade & 7) ^ 7 } else { shade & 7 });
     match selection {
         PaletteSelection::Native {
             layer,
@@ -582,10 +609,10 @@ pub fn describe_palette_selection(view: &NgpVideoView, selection: PaletteSelecti
             let e = usize::from(entry & 3);
             let addr = 0x8200 + 0x80 * idx + 2 * (4 * p + e);
             let word = view.palettes.native[idx][p][e];
-            let rgb = ngp_rgb(word);
+            let rgb = shown_rgb(word);
             let note = if e == 0 { " (transparent)" } else { "" };
             format!(
-                "{} · native palette {p} entry {e}{note} · ${addr:04X} · ${word:03X} · RGB {rgb:?}",
+                "{} · native palette {p} entry {e}{note} · ${addr:04X} · ${word:03X} · RGB {rgb:?}{neg_note}",
                 layer_name(layer)
             )
         }
@@ -595,9 +622,9 @@ pub fn describe_palette_selection(view: &NgpVideoView, selection: PaletteSelecti
             let s = usize::from(shade & 7);
             let addr = 0x8380 + 0x20 * idx + 2 * (8 * b + s);
             let word = view.palettes.compatible[idx][b][s];
-            let rgb = ngp_rgb(word);
+            let rgb = shown_rgb(word);
             format!(
-                "{} · compat bank {b} shade {s} · ${addr:04X} · ${word:03X} · RGB {rgb:?}",
+                "{} · compat bank {b} shade {s} · ${addr:04X} · ${word:03X} · RGB {rgb:?}{neg_note}",
                 layer_name(layer)
             )
         }
@@ -609,34 +636,34 @@ pub fn describe_palette_selection(view: &NgpVideoView, selection: PaletteSelecti
             let shade = view.shades.shade(layer, b != 0, code).unwrap_or(0) & 7;
             if view.chip == NgpChip::K2ge {
                 let word = view.palettes.compatible[idx][b][usize::from(shade)];
-                let rgb = ngp_rgb(word);
+                let rgb = shown_rgb(word);
                 format!(
-                    "{} · LUT {b} pixel {code} → shade {shade} · ${addr:04X} · ${word:03X} · RGB {rgb:?}",
+                    "{} · LUT {b} pixel {code} → shade {shade} · ${addr:04X} · ${word:03X} · RGB {rgb:?}{neg_note}",
                     layer_name(layer)
                 )
             } else {
-                let grey = ngp_grey(shade);
+                let grey = shown_grey(shade);
                 format!(
-                    "{} · LUT {b} pixel {code} → shade {shade} · ${addr:04X} · grey {grey}",
+                    "{} · LUT {b} pixel {code} → shade {shade} · ${addr:04X} · grey {grey}{neg_note}",
                     layer_name(layer)
                 )
             }
         }
         PaletteSelection::HardwareShade(shade) => {
             let s = shade & 7;
-            let grey = ngp_grey(s);
-            format!("K1GE hardware shade {s} · grey {grey}")
+            let grey = shown_grey(s);
+            format!("K1GE hardware shade {s} · grey {grey}{neg_note}")
         }
         PaletteSelection::Background(index) => {
             let i = usize::from(index & 7);
             if view.chip == NgpChip::K2ge {
                 let addr = 0x83e0 + 2 * i;
                 let word = view.palettes.background[i];
-                let rgb = ngp_rgb(word);
-                format!("Background index {i} · ${addr:04X} · ${word:03X} · RGB {rgb:?}")
+                let rgb = shown_rgb(word);
+                format!("Background index {i} · ${addr:04X} · ${word:03X} · RGB {rgb:?}{neg_note}")
             } else {
-                let grey = ngp_grey(index & 7);
-                format!("Background shade {i} · $8118 · grey {grey}")
+                let grey = shown_grey(index & 7);
+                format!("Background shade {i} · $8118 · grey {grey}{neg_note}")
             }
         }
         PaletteSelection::Window(index) => {
@@ -644,11 +671,11 @@ pub fn describe_palette_selection(view: &NgpVideoView, selection: PaletteSelecti
             if view.chip == NgpChip::K2ge {
                 let addr = 0x83f0 + 2 * i;
                 let word = view.palettes.window[i];
-                let rgb = ngp_rgb(word);
-                format!("Window index {i} · ${addr:04X} · ${word:03X} · RGB {rgb:?}")
+                let rgb = shown_rgb(word);
+                format!("Window index {i} · ${addr:04X} · ${word:03X} · RGB {rgb:?}{neg_note}")
             } else {
-                let grey = ngp_grey(index & 7);
-                format!("Outside window shade {i} · $8012 · grey {grey}")
+                let grey = shown_grey(index & 7);
+                format!("Outside window shade {i} · $8012 · grey {grey}{neg_note}")
             }
         }
     }
@@ -666,6 +693,7 @@ pub fn palette_export_image(view: &NgpVideoView) -> ColorImage {
 
 fn export_native_palettes(view: &NgpVideoView) -> ColorImage {
     // 3 layers × 16 rows × 4 entries side-by-side (12 cols), plus 2 rows for BG/Window.
+    let neg = view.outside.negative;
     let mut image = ColorImage::filled(
         [12 * EXPORT_SWATCH, 18 * EXPORT_SWATCH],
         Color32::from_rgb(16, 16, 20),
@@ -677,7 +705,7 @@ fn export_native_palettes(view: &NgpVideoView) -> ColorImage {
                     &mut image,
                     (layer * 4 + entry) * EXPORT_SWATCH,
                     pal * EXPORT_SWATCH,
-                    rgb_color(word),
+                    present_rgb(word, neg),
                 );
             }
         }
@@ -688,6 +716,7 @@ fn export_native_palettes(view: &NgpVideoView) -> ColorImage {
 
 fn export_compatible_palettes(view: &NgpVideoView) -> ColorImage {
     // 3 layers × 2 banks × 8 shades (6 rows) + BG (1 row) + Window (1 row) = 8×8 swatches.
+    let neg = view.outside.negative;
     let mut image = ColorImage::filled(
         [8 * EXPORT_SWATCH, 8 * EXPORT_SWATCH],
         Color32::from_rgb(16, 16, 20),
@@ -700,7 +729,7 @@ fn export_compatible_palettes(view: &NgpVideoView) -> ColorImage {
                     &mut image,
                     shade * EXPORT_SWATCH,
                     row * EXPORT_SWATCH,
-                    rgb_color(word),
+                    present_rgb(word, neg),
                 );
             }
         }
@@ -711,6 +740,7 @@ fn export_compatible_palettes(view: &NgpVideoView) -> ColorImage {
 
 fn export_k1ge_palettes(view: &NgpVideoView) -> ColorImage {
     // Row 0: 8 hardware shades; rows 1..=6: 3 layers × 2 LUTs (3 codes each); row 7: BG & outside.
+    let neg = view.outside.negative;
     let mut image = ColorImage::filled(
         [8 * EXPORT_SWATCH, 8 * EXPORT_SWATCH],
         Color32::from_rgb(16, 16, 20),
@@ -720,7 +750,7 @@ fn export_k1ge_palettes(view: &NgpVideoView) -> ColorImage {
             &mut image,
             usize::from(shade) * EXPORT_SWATCH,
             0,
-            grey_color(shade),
+            present_grey(shade, neg),
         );
     }
     for (layer, banks) in view.shades.luts.iter().enumerate() {
@@ -731,7 +761,7 @@ fn export_k1ge_palettes(view: &NgpVideoView) -> ColorImage {
                     &mut image,
                     slot * EXPORT_SWATCH,
                     row * EXPORT_SWATCH,
-                    grey_color(shade),
+                    present_grey(shade, neg),
                 );
             }
         }
@@ -747,18 +777,19 @@ fn export_k1ge_palettes(view: &NgpVideoView) -> ColorImage {
 }
 
 fn fill_k2ge_bg_window(image: &mut ColorImage, view: &NgpVideoView, bg_row: usize) {
+    let neg = view.outside.negative;
     for i in 0..8 {
         fill_swatch(
             image,
             i * EXPORT_SWATCH,
             bg_row * EXPORT_SWATCH,
-            rgb_color(view.palettes.background[i]),
+            present_rgb(view.palettes.background[i], neg),
         );
         fill_swatch(
             image,
             i * EXPORT_SWATCH,
             (bg_row + 1) * EXPORT_SWATCH,
-            rgb_color(view.palettes.window[i]),
+            present_rgb(view.palettes.window[i], neg),
         );
     }
 }
@@ -945,5 +976,76 @@ mod tests {
         let bg = describe_palette_selection(&view, PaletteSelection::Background(2));
         assert!(bg.contains("$83E4"), "{bg}");
         assert!(bg.contains("$123"), "{bg}");
+    }
+
+    #[test]
+    fn negative_display_inverts_pixels_fills_and_disabled_background() {
+        let mut a = blank_aperture();
+        // Plane 1 native palette 0, code 1 = red ($00F); disabled BG control 01; outside index 2.
+        put_word(&mut a, 0x200 + 0x80 + 2, 0x000f);
+        // Plane 1 shade LUT 0, code 1 -> shade 2; compat bank 0 shade 2 = $0F0.
+        a[0x100 + 8 + 1] = 2;
+        put_word(&mut a, 0x200 + 0x180 + 0x20 + 4, 0x00f0);
+        put_word(&mut a, 0x200 + 0x1f0 + 4, 0x0f00); // window index 2 = blue
+        a[0x118] = 0x40; // background disabled (control 01)
+        a[0x12] = 0x82; // NEG on, outside index 2
+
+        let native = NgpVideoView::decode(NgpChip::K2ge, &a, RASTER).unwrap();
+        assert_eq!(
+            pixel_color(&native, NgpLayer::Plane1, 0, false, 0),
+            Color32::TRANSPARENT
+        );
+        // $00F ^ $FFF = $FF0 (cyan: R=0, G=255, B=255).
+        assert_eq!(
+            pixel_color(&native, NgpLayer::Plane1, 0, false, 1),
+            Color32::from_rgb(0, 255, 255)
+        );
+        // Disabled K2GE background is RGB 0, inverted under NEG to white.
+        assert_eq!(background_color(&native), Color32::WHITE);
+        // Window index 2 is $F00 (blue), inverted to $0FF (yellow).
+        assert_eq!(outside_color(&native), Color32::from_rgb(255, 255, 0));
+
+        a[0x7e2] = 0x80; // compatibility mode on K2GE
+        let compat = NgpVideoView::decode(NgpChip::K2ge, &a, RASTER).unwrap();
+        // $0F0 ^ $FFF = $F0F (magenta: R=255, G=0, B=255).
+        assert_eq!(
+            pixel_color(&compat, NgpLayer::Plane1, 0, false, 1),
+            Color32::from_rgb(255, 0, 255)
+        );
+
+        let mono = NgpVideoView::decode(NgpChip::K1ge, &a, RASTER).unwrap();
+        // Shade 2 ^ 7 = 5; disabled K1GE background shade 0 ^ 7 = 7 (black); outside 2 ^ 7 = 5.
+        assert_eq!(
+            pixel_color(&mono, NgpLayer::Plane1, 0, false, 1),
+            Color32::from_gray(ngp_grey(5))
+        );
+        assert_eq!(background_color(&mono), Color32::BLACK);
+        assert_eq!(outside_color(&mono), Color32::from_gray(ngp_grey(5)));
+    }
+
+    #[test]
+    fn sprite_zero_chaining_from_origin_flags_only_sprite_zero() {
+        let mut a = blank_aperture();
+        // Sprite 0: H+V chained from origin (0,0), raw (12, 16), depth 2.
+        put_word(&mut a, 0x800, 1 | 0x600 | (2 << 11));
+        a[0x802] = 12;
+        a[0x803] = 16;
+        // Sprite 1: H chained from sprite 0, raw (+8, 16), depth 2.
+        put_word(&mut a, 0x804, 2 | 0x400 | (2 << 11));
+        a[0x806] = 8;
+        a[0x807] = 16;
+
+        let view = NgpVideoView::decode(NgpChip::K2ge, &a, RASTER).unwrap();
+        let chains = sprite_chains(&view.sprites);
+        assert!(chains[0].chained_from_origin);
+        assert!(!chains[1].chained_from_origin);
+        assert_eq!((chains[0].head, chains[0].chain_len), (0, 2));
+        assert_eq!((chains[1].head, chains[1].member_offset), (0, 1));
+        assert_eq!(chain_badge(&view.sprites[0], chains[0]), "HV ← 0,0");
+        assert_eq!(chain_badge(&view.sprites[1], chains[1]), "H ← #0");
+        assert!(
+            describe_sprite(&view, &view.sprites[0], chains[0])
+                .contains("chain HV from origin (2 sprites)")
+        );
     }
 }
