@@ -354,3 +354,259 @@ fn receive_uses_the_committed_nmi_enable_and_disabling_it_keeps_a_held_request()
         }
     }
 }
+
+struct Buf<const N: usize> {
+    bytes: [u8; N],
+    len: usize,
+}
+
+impl<const N: usize> Buf<N> {
+    const fn new() -> Self {
+        Self {
+            bytes: [0; N],
+            len: 0,
+        }
+    }
+}
+
+impl<const N: usize> top_state::Put for Buf<N> {
+    fn put(&mut self, bytes: &[u8]) {
+        let end = self.len + bytes.len();
+        assert!(end <= N);
+        self.bytes[self.len..end].copy_from_slice(bytes);
+        self.len = end;
+    }
+}
+
+fn round_trip_cable(cable: &Cable, cut: u64) -> (Cable, Cable) {
+    use top_state::Pod;
+
+    assert!(cable.valid(GgLinkOptions::DEFAULT, 0));
+    assert!(cable.valid_at_cut(cut));
+
+    let mut wire = Buf::<{ Cable::WIRE_LEN }>::new();
+    cable.put(&mut wire);
+    assert_eq!(wire.len, Cable::WIRE_LEN);
+    let mut wire_in = &wire.bytes[..wire.len];
+    let mut pos_restored = Cable::new(GgLinkOptions::STRICT);
+    pos_restored.get(&mut wire_in).unwrap();
+    assert!(wire_in.is_empty());
+    assert_eq!(pos_restored, *cable);
+    assert!(pos_restored.valid(GgLinkOptions::DEFAULT, 0));
+    assert!(pos_restored.valid_at_cut(cut));
+
+    let mut file = Buf::<{ Cable::FILE_LEN }>::new();
+    cable.put_file(&mut file);
+    assert_eq!(file.len, Cable::FILE_LEN);
+    let mut file_in = &file.bytes[..file.len];
+    let mut file_restored = Cable::new(GgLinkOptions::STRICT);
+    file_restored.get_file(&mut file_in).unwrap();
+    assert!(file_in.is_empty());
+    assert_eq!(file_restored, *cable);
+    assert!(file_restored.valid(GgLinkOptions::DEFAULT, 0));
+    assert!(file_restored.valid_at_cut(cut));
+
+    (pos_restored, file_restored)
+}
+
+fn assert_matches_to_completion(
+    original: &Cable,
+    pos_restored: &mut Cable,
+    file_restored: &mut Cable,
+    done: u64,
+    control: u8,
+) {
+    let mut live = *original;
+    for cable in [&mut live, pos_restored, file_restored] {
+        before(cable, done);
+        assert_eq!(cable.deadline(), u64::MAX);
+        assert_eq!(cable.endpoints.map(|e| e.peek(4, PINS)), [0xf1, 0x3c]);
+        assert_eq!(cable.endpoints.map(|e| e.peek(5, PINS)), [control | 2; 2]);
+        assert!(cable.endpoints.iter().all(|e| {
+            e.nmi.level == 1
+                && e.nmi.edge_id == 1
+                && e.tx.is_none()
+                && e.rx.is_none()
+                && e.holding.is_none()
+        }));
+    }
+    assert_eq!(*pos_restored, live);
+    assert_eq!(*file_restored, live);
+}
+
+#[test]
+fn mid_byte_pod_restore_matches_uninterrupted_transfer_and_validates_cuts() {
+    let start = 25;
+    for (selector, baud) in [4800, 2400, 1200, 300].into_iter().enumerate() {
+        let control = (u8::try_from(selector).unwrap() << 6) | RX | TX | SERIAL_NMI;
+        let done = phase(start, 40, baud) + 1;
+        let mut cable = Cable::new(GgLinkOptions::DEFAULT);
+        tick(&mut cable, start, |c, _| {
+            for (endpoint, byte) in c.endpoints.iter_mut().zip([0x55, 0x96]) {
+                endpoint.write(5, control);
+                endpoint.write(3, byte);
+            }
+        });
+
+        // Cut A: during the pending 1-tick delivery delay of byte 1's start bit.
+        let cut_a = start + 1;
+        assert_eq!(cable.delivery_at, Some(cut_a));
+        let (mut pos_a, mut file_a) = round_trip_cable(&cable, cut_a);
+
+        // Queue byte 2 on both seats so `holding` is occupied during byte 1.
+        for c in [&mut cable, &mut pos_a, &mut file_a] {
+            tick(c, cut_a, |c, _| {
+                c.endpoints[0].write(3, 0x3c);
+                c.endpoints[1].write(3, 0xf1);
+            });
+        }
+        let delivery_snap = cable;
+
+        // Cut B: mid-byte during active TX/RX data bits with holding occupied.
+        let cut_b = phase(start, 9, baud);
+        before(&mut cable, cut_b);
+        assert!(
+            cable
+                .endpoints
+                .iter()
+                .all(|e| e.tx.is_some() && e.rx.is_some() && e.holding.is_some())
+        );
+        let (mut pos_b, mut file_b) = round_trip_cable(&cable, cut_b);
+        let mid_byte_snap = cable;
+
+        // Cut C: after byte 1 completes with serial NMI held and byte 2 shifted into TX.
+        let cut_c = phase(start, 20, baud) + 1;
+        assert!(phase(start + 1, 19, baud) < phase(start, 20, baud));
+        before(&mut cable, cut_c);
+        assert_eq!(cable.delivery_at, Some(cut_c));
+        assert!(cable.endpoints.iter().all(|e| e.nmi.level == 1
+            && e.nmi.edge_id == 1
+            && e.tx.is_some()
+            && e.holding.is_none()));
+        let (mut pos_c, mut file_c) = round_trip_cable(&cable, cut_c);
+        let post_byte_snap = cable;
+
+        assert_matches_to_completion(&delivery_snap, &mut pos_a, &mut file_a, done, control);
+        assert_matches_to_completion(&mid_byte_snap, &mut pos_b, &mut file_b, done, control);
+        assert_matches_to_completion(&post_byte_snap, &mut pos_c, &mut file_c, done, control);
+
+        if selector == 0 {
+            assert_negative_cut_validations(cut_a, &mid_byte_snap, cut_c, &post_byte_snap, done);
+        }
+    }
+}
+
+fn assert_negative_cut_validations(
+    cut_a: u64,
+    mid_byte_snap: &Cable,
+    cut_c: u64,
+    post_byte_snap: &Cable,
+    done: u64,
+) {
+    assert!(!mid_byte_snap.valid(GgLinkOptions::STRICT, 0));
+
+    let mut bad_delivery = *post_byte_snap;
+    bad_delivery.delivery_at = None;
+    assert!(!bad_delivery.valid(GgLinkOptions::DEFAULT, 0));
+
+    let mut bad_cut_delivery = *post_byte_snap;
+    bad_cut_delivery.delivery_at = Some(cut_c + 1);
+    assert!(!bad_cut_delivery.valid_at_cut(cut_c));
+    assert!(!bad_cut_delivery.valid_at_cut(cut_a));
+
+    let mut bad_nmi_cut = *post_byte_snap;
+    bad_nmi_cut.endpoints[0].nmi.since = cut_c;
+    assert!(!bad_nmi_cut.valid_at_cut(cut_c));
+
+    let mut bad_holding = *mid_byte_snap;
+    bad_holding.endpoints[0].tx = None;
+    assert!(!bad_holding.valid(GgLinkOptions::DEFAULT, 0));
+
+    let mut bad_tx_floor = *mid_byte_snap;
+    bad_tx_floor.endpoints[0].rx = None;
+    bad_tx_floor.endpoints[1].rx = None;
+    let tx_floor = bad_tx_floor.endpoints[0].tx.unwrap().floor;
+    assert!(!bad_tx_floor.valid(GgLinkOptions::DEFAULT, tx_floor + 1));
+
+    let mut bad_receive_origin = *mid_byte_snap;
+    for endpoint in &mut bad_receive_origin.endpoints {
+        endpoint.tx = None;
+        endpoint.holding = None;
+    }
+    let rx_origin = bad_receive_origin.endpoints[0].rx.unwrap().origin;
+    assert!(!bad_receive_origin.valid(GgLinkOptions::DEFAULT, rx_origin + 1));
+
+    let mut completed = *post_byte_snap;
+    before(&mut completed, done);
+    assert!(completed.valid(GgLinkOptions::DEFAULT, 0));
+    let nmi_since = completed.endpoints[0].nmi.since;
+    assert!(!completed.valid(GgLinkOptions::DEFAULT, nmi_since + 1));
+}
+
+#[test]
+fn pad_aliases_hack_reporting_strict_error_clear_and_tick_rate() {
+    use top_state::Pod;
+
+    assert_eq!(TICK_RATE, top_time::md_ticks_per_second(false));
+    assert_eq!(TICK_RATE, 3 * 53_693_175);
+
+    let mut endpoint = Endpoint::new();
+    assert_eq!(endpoint.pad(false, 0x6b, 0x5a), 0xab);
+    assert_eq!(endpoint.pad(true, 0x6b, 0x5a), 0xf6);
+    endpoint.write(2, 0xfe);
+    endpoint.write(1, 0x01);
+    assert_eq!(endpoint.pad(false, 0x15, 0x1a), 0xd5);
+    assert_eq!(endpoint.pad(true, 0x00, 0x1a), 0x76);
+    assert_eq!(endpoint.pad(true, 0xff, 0x1a), 0x76);
+
+    assert!(!endpoint.hack_used(HackId::GgLinkModel));
+    assert!(!endpoint.hack_used(HackId::GgRxErrorClear));
+    assert!(!endpoint.hack_used(HackId::ScBusRead));
+    assert!(endpoint.activate_model());
+    assert!(!endpoint.activate_model());
+    assert!(endpoint.hack_used(HackId::GgLinkModel));
+    assert!(!endpoint.hack_used(HackId::GgRxErrorClear));
+    assert!(!endpoint.hack_used(HackId::ScBusRead));
+
+    let completion = phase(1, 19, 4800) + 1;
+    let mut strict_cable = Cable::new(GgLinkOptions::DEFAULT);
+    tick(&mut strict_cable, 0, |c, _| {
+        c.endpoints[0].write(1, !TX);
+        c.endpoints[0].write(2, !TX);
+        c.endpoints[1].write(5, RX | SERIAL_NMI);
+    });
+    before(&mut strict_cable, completion);
+    let mut clear_cable = strict_cable;
+
+    let strict_rx = &mut strict_cable.endpoints[1];
+    assert!(strict_rx.error() && strict_rx.ready && strict_rx.serial_request);
+    assert!(!strict_rx.consume_rx(GgRxErrorClear::Strict));
+    assert!(strict_rx.error() && !strict_rx.ready && !strict_rx.serial_request);
+    assert!(!strict_rx.hack_used(HackId::GgRxErrorClear));
+
+    let clear_rx = &mut clear_cable.endpoints[1];
+    assert!(clear_rx.consume_rx(GgRxErrorClear::Clear));
+    assert!(!clear_rx.error() && !clear_rx.ready && !clear_rx.serial_request);
+    assert!(clear_rx.hack_used(HackId::GgRxErrorClear));
+
+    const { assert!(Cable::WIRE_LEN > 0) };
+    const { assert!(Cable::FILE_LEN > Cable::WIRE_LEN) };
+    const { assert!(Endpoint::WIRE_LEN > 0) };
+    const { assert!(Endpoint::FILE_LEN > Endpoint::WIRE_LEN) };
+    let cable_layout = top_state::file::layout::<Cable>();
+    let cable_layout_again = top_state::file::layout::<Cable>();
+    let endpoint_layout = top_state::file::layout::<Endpoint>();
+    let options_layout = top_state::file::layout::<GgLinkOptions>();
+    let policy_layout = top_state::file::layout::<GgRxErrorClear>();
+    assert_eq!(cable_layout, cable_layout_again);
+    assert_ne!(cable_layout, 0);
+    assert_ne!(endpoint_layout, 0);
+    assert_ne!(options_layout, 0);
+    assert_ne!(policy_layout, 0);
+    assert_ne!(cable_layout, endpoint_layout);
+    assert_ne!(cable_layout, options_layout);
+    assert_ne!(cable_layout, policy_layout);
+    assert_ne!(endpoint_layout, options_layout);
+    assert_ne!(endpoint_layout, policy_layout);
+    assert_ne!(options_layout, policy_layout);
+}
