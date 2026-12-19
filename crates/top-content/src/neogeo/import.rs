@@ -58,7 +58,8 @@
 //!    recipe lists that exact SHA-1. A no-dump member leaves its range zero, as
 //!    the recipe says (catalogue quirk 10).
 //! 6. **Static transforms.** Supported transforms (`kof98-p` in [`super::kof98`],
-//!    `k2k2-p-*` in [`super::k2k2`], `pvc-p-*` in [`super::pvc`], the NEO-CMC
+//!    `sma-p-*` in [`super::sma`], `k2k2-p-*` in [`super::k2k2`], `pvc-p-*` in
+//!    [`super::pvc`], the NEO-CMC
 //!    transforms in [`super::cmc`] and the NEO-PCM2 `VA` transforms in
 //!    [`super::pcm2`]) run during [`Importer::import_set`] before
 //!    normalized-region hash verification. Every `G`-row `norm_sha256` pin
@@ -904,6 +905,7 @@ impl<'c> Importer<'c> {
         }
         if let Some(name) = recipe.transforms.iter().find(|name| {
             *name != super::kof98::TRANSFORM_TOKEN
+                && super::sma::parse_token(name).is_none()
                 && PvcTransform::parse_token(name).is_none()
                 && Pcm2Transform::parse_token(name).is_none()
                 && CmcTransform::parse_token(name).is_none()
@@ -1019,6 +1021,14 @@ impl<'c> Importer<'c> {
         if recipe
             .transforms
             .iter()
+            .any(|name| super::sma::parse_token(name).is_some())
+            && recipe.region(PlanRegion::Cart(Region::P)).is_none()
+        {
+            return Err(bad("sma-p transform needs a P region"));
+        }
+        if recipe
+            .transforms
+            .iter()
             .any(|name| PvcTransform::parse_token(name).is_some())
             && recipe.region(PlanRegion::Cart(Region::P)).is_none()
         {
@@ -1076,6 +1086,14 @@ impl<'c> Importer<'c> {
                 for name in &recipe.transforms {
                     if name == super::kof98::TRANSFORM_TOKEN {
                         super::kof98::descramble_p(&mut bytes).map_err(|error| {
+                            ImportError::SizeMismatch {
+                                member: Region::P.name().to_owned(),
+                                expected: u64::try_from(error.expected).unwrap_or(u64::MAX),
+                                actual: u64::try_from(error.actual).unwrap_or(u64::MAX),
+                            }
+                        })?;
+                    } else if let Some(variant) = super::sma::parse_token(name) {
+                        super::sma::descramble_p(&mut bytes, variant).map_err(|error| {
                             ImportError::SizeMismatch {
                                 member: Region::P.name().to_owned(),
                                 expected: u64::try_from(error.expected).unwrap_or(u64::MAX),
