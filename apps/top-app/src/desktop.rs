@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+mod achievements;
 mod audio;
 mod bram;
 mod cheats;
@@ -446,6 +447,7 @@ struct Running {
     load_trace: crate::load_trace::Trace,
     load_wait: Option<crate::load_trace::Span>,
     slots: [Option<slots::Slot>; SLOT_COUNT],
+    pending_ra_save: HashMap<SlotNumber, Receiver<Option<Vec<u8>>>>,
     pending: HashMap<u64, Pending>,
     /// The tag of the newest Pause, Resume or step still on its way to the
     /// core, and whether the game is paused once the core takes it. The
@@ -532,6 +534,7 @@ struct Desktop<I = SdlInput> {
     /// Every session's controller gate (`compare`).
     gates: compare::Gates,
     cheats: cheats::State,
+    achievements: achievements::DesktopAchievements,
     performance: Option<performance::History>,
     recording: Option<top_runtime::performance::recording::Recorder>,
     last_present: Option<Instant>,
@@ -684,6 +687,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             .get(playback::REWIND_CONTROLLER)
             .and_then(|value| serde_json::from_str(value).ok())
             .filter(|control| matches!(control, Control::Gamepad(..)));
+        let ra_cache_dir = folders
+            .path(DataFolder::Root, &config.settings)
+            .join("ra_badges");
+        let achievements = achievements::DesktopAchievements::new(
+            &config.settings.retroachievements,
+            ra_cache_dir,
+        );
         let mut app = Self {
             database_online: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
                 config
@@ -699,6 +709,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             compare_picker: None,
             gates: compare::Gates::default(),
             cheats: cheats::State::default(),
+            achievements,
             launch_id: 0,
             performance: None,
             recording: None,
@@ -890,6 +901,16 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.report(error);
         }
         changed |= self.poll_library_settings();
+        let ra_poll = self
+            .achievements
+            .poll(&mut self.config, self.clock.now().as_secs_f64());
+        changed |= ra_poll.changed;
+        if ra_poll.save_config {
+            self.save_config();
+        }
+        for line in self.achievements.drain_logs() {
+            self.diagnostic(format_args!("{line}"));
+        }
         changed
     }
     fn apply_frame(
@@ -1151,6 +1172,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             ShellCommand::CloseGame => {
                 let left = self.leave_compare();
                 self.close()?;
+                self.achievements.unload_game();
                 left?;
             }
             ShellCommand::MouseCapture(captured) => {
@@ -1158,6 +1180,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }
             ShellCommand::ScKeyboardCapture(enabled) => {
                 self.set_sc_capture(enabled);
+            }
+            ShellCommand::OpenAchievements => {
+                self.achievements.drawer.open = !self.achievements.drawer.open;
             }
             ShellCommand::OpenEvents => self.events.open = !self.events.open,
             ShellCommand::OpenMemoryWindow => {

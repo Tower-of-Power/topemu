@@ -203,6 +203,32 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     self.report(error);
                 }
             }
+            SettingsEdit::Achievements(edit) => {
+                let outcome = self.achievements.apply_settings_edit(
+                    edit,
+                    &mut self.config,
+                    self.game.is_some(),
+                );
+                for line in self.achievements.drain_logs() {
+                    self.diagnostic(format_args!("{line}"));
+                }
+                match outcome {
+                    super::achievements::EditOutcome::None => {}
+                    super::achievements::EditOutcome::SaveConfig => self.save_config(),
+                    super::achievements::EditOutcome::LeaveHardcore => {
+                        self.save_config();
+                        if let Some(game) = &mut self.game {
+                            if let Err(error) = game.core.send(Command::SetIntegrityMode(false)) {
+                                self.report(error);
+                            }
+                            game.refresh = true;
+                        }
+                    }
+                    super::achievements::EditOutcome::RequestHardcore => {
+                        self.save_config();
+                    }
+                }
+            }
             SettingsEdit::Binding(edit) => {
                 self.diagnostic(format_args!("Controller bindings changed"));
                 self.binding_edit(edit);
@@ -816,6 +842,9 @@ pub(super) fn open_settings(
     let Some(opener) = output.settings_opener.as_ref() else {
         return;
     };
+    if output.commands.contains(&ShellCommand::OpenAchievements) {
+        return;
+    }
     if output.commands.contains(&ShellCommand::OpenControls) {
         let system = game.map(running_system).unwrap_or_else(|| {
             if matches!(library_system, System::All | System::Unidentified) {

@@ -32,6 +32,7 @@ top-gfx-sdl = { path = "../../crates/top-gfx-sdl" }
 top-host-api = { path = "../../crates/top-host-api" }
 top-platform-sdl = { path = "../../crates/top-platform-sdl" }
 top-cheats = { path = "../../crates/top-cheats" }
+top-achievements = { path = "../../crates/top-achievements" }
 top-runtime = { path = "../../crates/top-runtime", features = ["meganet-gateway"] }
 top-session = { path = "../../crates/top-session" }
 top-ui = { path = "../../crates/top-ui" }

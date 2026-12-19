@@ -25,6 +25,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 Err(error) => error.to_string(),
                 Ok(()) => "The emulation core stopped.".into(),
             };
+            self.achievements.unload_game();
             say(&reason);
             self.dialog = Some(Dialog::plain("The game stopped", vec![reason]));
             return (true, None);
@@ -188,6 +189,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             // The save could not be finished: say so, never that it is stored.
             Err(error) => self.report(error),
         }
+        self.achievements.unload_game();
     }
 
     #[allow(clippy::too_many_lines)] // One dispatch keeps tagged session replies and host UI updates together.
@@ -210,6 +212,41 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         if let Err(error) = game.core.send(Command::StopGdb) {
                             self.report(error);
                         }
+                    }
+                    (
+                        Some(Pending::EnableIntegrity),
+                        Err(CommandError::Debug(DebugError::IntegrityRequiresColdBoot)),
+                    ) => {
+                        self.achievements.request_cold_boot_prompt(
+                            "Enabling Hardcore mode requires a clean cold reboot/reset (ADR-0022 §5)."
+                                .to_owned(),
+                        );
+                        for line in self.achievements.drain_logs() {
+                            self.diagnostic(format_args!("{line}"));
+                        }
+                        game.refresh = true;
+                    }
+                    (_, Err(CommandError::PauseRateLimited { frames_remaining })) => {
+                        #[allow(clippy::cast_precision_loss)]
+                        let fps = game
+                            .core
+                            .runtime
+                            .status()
+                            .content_rate
+                            .map_or(60.0, |rate| {
+                                rate.numerator as f64 / rate.denominator.get() as f64
+                            });
+                        let message = self.achievements.handle_pause_rate_limited(
+                            frames_remaining,
+                            fps,
+                            self.config.settings.retroachievements.notifications,
+                            self.clock.now().as_secs_f64(),
+                        );
+                        if matches!(pending, Some(Pending::Debug(_))) {
+                            self.debugger.command_failed(message.clone());
+                            game.refresh = true;
+                        }
+                        self.notify(message, 3.0);
                     }
                     (Some(Pending::Events), Err(error)) => {
                         game.event_feed = None;
@@ -272,18 +309,56 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     }
                     (Some(Pending::Save(slot)), Ok(Reply::State(bytes))) => {
                         let path = game.slot_path(slot);
+                        let ra_rx = game.pending_ra_save.remove(&slot);
+                        let integrity = game.core.runtime.status().integrity;
                         match fs::create_dir_all(path.parent().expect("slot has a folder"))
                             .and_then(|()| atomic_replace(&path, &bytes))
                             .and_then(|()| slots::Slot::read(&path))
                         {
                             Ok(image) => {
+                                let sidecar = super::achievements::ra_sidecar_path(&path);
+                                let mut sidecar_err = None;
+                                if !integrity && !self.achievements.is_hardcore_active() {
+                                    if let Some(rx) = ra_rx
+                                        && let Ok(Some(progress)) =
+                                            rx.recv_timeout(std::time::Duration::from_millis(100))
+                                    {
+                                        if let Err(err) = atomic_replace(&sidecar, &progress) {
+                                            sidecar_err = Some(format!(
+                                                "Could not save achievement progress sidecar: {err}"
+                                            ));
+                                        }
+                                    } else {
+                                        let _ = fs::remove_file(&sidecar);
+                                    }
+                                } else {
+                                    let _ = fs::remove_file(&sidecar);
+                                }
                                 game.slots[slot.index()] = image;
+                                if let Some(err) = sidecar_err {
+                                    self.report(err);
+                                }
                                 self.notify(format!("Saved slot {}", slot.get()), 2.);
                             }
                             Err(error) => self.report(error),
                         }
                     }
                     (Some(Pending::Load(slot)), Ok(_)) => {
+                        if !game.core.runtime.status().integrity
+                            && !self.achievements.is_hardcore_active()
+                        {
+                            let sidecar =
+                                super::achievements::ra_sidecar_path(&game.slot_path(slot));
+                            if let Ok(progress) = fs::read(&sidecar)
+                                && !progress.is_empty()
+                                && let Err(err) =
+                                    game.core.runtime.deserialize_achievement_progress(progress)
+                            {
+                                self.report(format!(
+                                    "Could not restore achievement progress sidecar: {err}"
+                                ));
+                            }
+                        }
                         self.notify(format!("Loaded slot {}", slot.get()), 2.);
                     }
                     (
@@ -444,12 +519,20 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 let master = self.debugger.selected_cpu(&game.view).unwrap_or(default);
                 return self.debug(debugger::Command::Step(StepUnit::Instruction { master }));
             }
-            ShellCommand::SaveSlot(slot) => (
-                Command::Save {
-                    label: format!("Slot {}", slot.get()),
-                },
-                Some(Pending::Save(slot)),
-            ),
+            ShellCommand::SaveSlot(slot) => {
+                if !game.core.runtime.status().integrity
+                    && !self.achievements.is_hardcore_active()
+                    && let Ok(rx) = game.core.runtime.serialize_achievement_progress()
+                {
+                    game.pending_ra_save.insert(slot, rx);
+                }
+                (
+                    Command::Save {
+                        label: format!("Slot {}", slot.get()),
+                    },
+                    Some(Pending::Save(slot)),
+                )
+            }
             ShellCommand::LoadSlot(slot) => (
                 Command::Load(fs::read(game.slot_path(slot))?),
                 Some(Pending::Load(slot)),
