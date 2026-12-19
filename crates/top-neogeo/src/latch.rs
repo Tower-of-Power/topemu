@@ -136,6 +136,13 @@ impl SystemLatch {
     pub const fn card_writable(self) -> bool {
         !self.get(Q_CARD_LOCK_1) && self.get(Q_CARD_LOCK_2)
     }
+
+    /// Whether latch Q4 selects the card's normal data space (set) rather than
+    /// its attribute/register space (clear) (S-NG-MVS card quirk 5).
+    #[must_use]
+    pub const fn card_normal_space(self) -> bool {
+        self.get(Q_CARD_REGISTER)
+    }
 }
 
 #[cfg(test)]
@@ -221,6 +228,18 @@ mod tests {
         assert!(latch.card_writable());
         latch.write(0x3a_0015); // Q2 set: locked.
         assert!(!latch.card_writable());
+    }
+
+    #[test]
+    fn card_register_select_starts_in_attribute_space_and_tracks_q4() {
+        let mut latch = SystemLatch::power_on();
+        assert!(!latch.card_normal_space());
+        latch.write(0x3a_0019); // Q4 set: normal space.
+        assert!(latch.card_normal_space());
+        latch.reset();
+        assert!(latch.card_normal_space(), "reset keeps Q4 (U-2413)");
+        latch.write(0x3a_0009); // Q4 clear: attribute/register space.
+        assert!(!latch.card_normal_space());
     }
 
     #[test]

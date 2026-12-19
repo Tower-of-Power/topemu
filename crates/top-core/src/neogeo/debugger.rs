@@ -43,6 +43,8 @@ pub enum NeoGeoDebugMemory {
     Bios,
     /// The 64 KiB MVS battery RAM (empty on the AES).
     Backup,
+    /// The 2 KiB JEIDA memory card (AES and MVS).
+    Card,
     /// The LSPC's VRAM as big-endian words: the fix map at word `$7000`, the
     /// bank marker words at `$7500` and the sprite control blocks from `$8000`.
     Vram,
@@ -71,7 +73,8 @@ impl System<NeoGeo> {
         self.debug_epoch
     }
 
-    /// One byte of the 68000 map with no side effect, or `None` for a port.
+    /// One byte of the 68000 map with no side effect, or `None` for a port or
+    /// unmapped address.
     #[must_use]
     pub fn neogeo_debug_main_byte(&self, address: u32) -> Option<u8> {
         self.machine.sys.peek(address & 0xff_ffff)
@@ -95,6 +98,7 @@ impl System<NeoGeo> {
             NeoGeoDebugMemory::Program => sys.config.cartridge.as_ref().map_or(&[], |c| &c.p),
             NeoGeoDebugMemory::Bios => sys.config.firmware.bios(),
             NeoGeoDebugMemory::Backup => sys.memory.backup.as_ref().map_or(&[], |ram| ram.bytes()),
+            NeoGeoDebugMemory::Card => sys.memory.card.bytes(),
             NeoGeoDebugMemory::Vram => sys.memory.video.vram_bytes(),
             NeoGeoDebugMemory::Sprites => sys.config.cartridge.as_ref().map_or(&[], |c| &c.c),
             NeoGeoDebugMemory::CartridgeFix => sys.config.cartridge.as_ref().map_or(&[], |c| &c.s),

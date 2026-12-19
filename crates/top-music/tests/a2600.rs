@@ -389,14 +389,14 @@ fn projects_round_trip_and_require_schema_five() {
     assert_eq!(format::load_song(&path).unwrap(), song);
     let text = std::fs::read_to_string(&path).unwrap();
     for needle in [
-        "version = 5",
+        "version = 6",
         "target = \"a2600\"",
         "render_profile = \"a2600-pal-v1\"",
         "kind = \"tia\"",
     ] {
         assert!(text.contains(needle), "{needle}\n{text}");
     }
-    let error = format::read_song(&text.replace("version = 5", "version = 4")).unwrap_err();
+    let error = format::read_song(&text.replace("version = 6", "version = 4")).unwrap_err();
     assert!(
         error.to_string().contains("Atari 2600 requires schema 5"),
         "{error}"

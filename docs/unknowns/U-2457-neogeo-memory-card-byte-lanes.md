@@ -26,3 +26,5 @@ A test ROM that writes a pattern with word writes, reads it back with byte reads
 ## Current implementation choice
 
 MAME: byte reads return FF; even-address byte writes and word writes store; odd-address byte writes are ignored.
+
+Implemented (I-NG-CARD1, #883): `MemoryCard::read_word` returns `0xFF00 | byte`, `NeoGeoMachine::read_byte` always returns `CARD_OPEN_BYTE` (`0xFF`, even and odd addresses), and `MemoryCard::write_index` accepts word writes and even-byte writes while ignoring odd-byte writes.

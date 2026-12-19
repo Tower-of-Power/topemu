@@ -405,8 +405,12 @@
 //!     explicitly "open bus → all ones". An empty MVS slot or AES slot reads
 //!     0xFFFF from the P ROM in MAME (the region is filled with 0xFF), so the
 //!     BIOS finds no header and shows its "no cartridge" screen. Adopted:
-//!     MAME's rule for unmapped addresses (plan D1, board reference),
-//!     all-ones for an absent cartridge. Recorded as a divergence: [U-2401].
+//!     the last instruction word the 68000 has taken (prefetch register IRC)
+//!     for an unmapped address (plan D1, board reference), and all-ones for
+//!     an absent cartridge. The composition does not re-read program memory,
+//!     so a recursion guard of 0xFFFF does not apply; before the first
+//!     prefetch, IRC is the power-on value 0. That difference from a re-read
+//!     of the program counter is recorded in [U-2401].
 //!     \[1]\[6]\[11]
 //! 20. **Latch and register write widths.** The latch and output ranges decode
 //!     the odd byte. An even-byte write or a read of a write-only register has
