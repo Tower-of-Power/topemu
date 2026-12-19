@@ -7,7 +7,7 @@ extern crate alloc;
 
 use alloc::{string::String, vec::Vec};
 
-mod achievements;
+pub mod achievements;
 mod av;
 mod debug;
 pub mod guest;

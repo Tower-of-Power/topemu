@@ -35,7 +35,7 @@ use top_content::ResidentDisc;
 use top_host_api::achievements::{AchievementConsole, AchievementMemory};
 use top_rcheevos::client::{
     AchievementGrouping, AchievementInfo, ClientEvent, LeaderboardGrouping, LeaderboardTrackerInfo,
-    RcClient, ServerCallHandle, ServerRequest, ServerResponse, achievement_category,
+    LoadGameState, RcClient, ServerCallHandle, ServerRequest, ServerResponse, achievement_category,
 };
 use top_rcheevos::console::console_memory_regions;
 
@@ -66,7 +66,7 @@ pub struct ServiceConfig {
     /// Optional custom API host (for mock servers or proxies). `None` uses
     /// `rcheevos`'s built-in `https://retroachievements.org`.
     pub api_host: Option<String>,
-    /// Numeric TopEmu version string placed in `User-Agent` (ADR-0022 §3.1).
+    /// Numeric `TopEmu` version string placed in `User-Agent` (ADR-0022 §3.1).
     pub app_version: String,
     /// OS label placed inside parentheses in `User-Agent` (ADR-0022 §3.1).
     pub os_label: String,
@@ -118,6 +118,11 @@ impl MemorySnapshot {
             console_id: None,
             regions: Vec::new(),
         }
+    }
+
+    fn clear(&mut self) {
+        self.console_id = None;
+        self.regions.clear();
     }
 
     fn capture(&mut self, memory: &dyn AchievementMemory) {
@@ -799,6 +804,7 @@ impl AchievementsService {
     /// Unloads the active game and clears active overlays.
     pub fn unload_game(&mut self) {
         self.client.unload_game();
+        self.memory_snapshot.borrow_mut().clear();
         self.current_game_id.set(0);
         self.event_state
             .borrow_mut()
@@ -826,7 +832,11 @@ impl AchievementsService {
     /// Drives background `rcheevos` queues while emulation is paused.
     pub fn idle(&mut self) {
         self.poll_worker();
-        self.client.idle();
+        if self.memory_snapshot.borrow().console_id.is_some()
+            || self.client.get_load_game_state() == LoadGameState::None
+        {
+            self.client.idle();
+        }
         self.process_outcomes();
         self.refresh_snapshot();
     }
@@ -837,14 +847,9 @@ impl AchievementsService {
     /// Returns the number of replies processed.
     pub fn poll_worker(&mut self) -> usize {
         let mut count = 0usize;
-        loop {
-            match self.worker.try_recv() {
-                Ok(reply) => {
-                    self.handle_worker_reply(reply);
-                    count += 1;
-                }
-                Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
-            }
+        while let Ok(reply) = self.worker.try_recv() {
+            self.handle_worker_reply(reply);
+            count += 1;
         }
         if count > 0 {
             self.process_outcomes();
@@ -1167,7 +1172,7 @@ impl AchievementsService {
                     state.connection = ConnectionState::Offline;
                     state.push(AchievementEvent::LoginFailed { message });
                 }
-                PendingOutcome::LoadGame(Ok(())) => {
+                PendingOutcome::LoadGame(Ok(())) | PendingOutcome::ChangeMedia(Ok(())) => {
                     if let Some(game) = self.client.get_game_info() {
                         self.current_game_id.set(game.id);
                         self.event_state
@@ -1175,20 +1180,8 @@ impl AchievementsService {
                             .push(AchievementEvent::GameLoaded { game });
                     }
                 }
-                PendingOutcome::LoadGame(Err(message)) => {
-                    self.event_state
-                        .borrow_mut()
-                        .push(AchievementEvent::GameLoadFailed { message });
-                }
-                PendingOutcome::ChangeMedia(Ok(())) => {
-                    if let Some(game) = self.client.get_game_info() {
-                        self.current_game_id.set(game.id);
-                        self.event_state
-                            .borrow_mut()
-                            .push(AchievementEvent::GameLoaded { game });
-                    }
-                }
-                PendingOutcome::ChangeMedia(Err(message)) => {
+                PendingOutcome::LoadGame(Err(message))
+                | PendingOutcome::ChangeMedia(Err(message)) => {
                     self.event_state
                         .borrow_mut()
                         .push(AchievementEvent::GameLoadFailed { message });
@@ -1263,14 +1256,22 @@ fn map_client_event(
     current_game_id: u32,
 ) -> Option<AchievementEvent> {
     match event {
-        ClientEvent::None | ClientEvent::Unknown(_) => None,
+        ClientEvent::None
+        | ClientEvent::Unknown(_)
+        | ClientEvent::AchievementTriggered(None)
+        | ClientEvent::AchievementChallengeIndicatorShow(None)
+        | ClientEvent::AchievementChallengeIndicatorHide(None)
+        | ClientEvent::AchievementProgressIndicatorShow(None)
+        | ClientEvent::AchievementProgressIndicatorUpdate(None)
+        | ClientEvent::LeaderboardTrackerShow(None)
+        | ClientEvent::LeaderboardTrackerHide(None)
+        | ClientEvent::LeaderboardTrackerUpdate(None) => None,
         ClientEvent::AchievementTriggered(Some(achievement)) => {
             Some(AchievementEvent::AchievementUnlocked {
                 achievement,
                 hardcore,
             })
         }
-        ClientEvent::AchievementTriggered(None) => None,
         ClientEvent::LeaderboardStarted(leaderboard) => {
             Some(AchievementEvent::LeaderboardStarted { leaderboard })
         }
@@ -1283,36 +1284,29 @@ fn map_client_event(
         ClientEvent::AchievementChallengeIndicatorShow(Some(achievement)) => {
             Some(AchievementEvent::ChallengeIndicatorShow { achievement })
         }
-        ClientEvent::AchievementChallengeIndicatorShow(None) => None,
         ClientEvent::AchievementChallengeIndicatorHide(Some(achievement)) => {
             Some(AchievementEvent::ChallengeIndicatorHide {
                 achievement_id: achievement.id,
             })
         }
-        ClientEvent::AchievementChallengeIndicatorHide(None) => None,
         ClientEvent::AchievementProgressIndicatorShow(Some(achievement)) => {
             Some(AchievementEvent::ProgressIndicatorShow { achievement })
         }
-        ClientEvent::AchievementProgressIndicatorShow(None) => None,
         ClientEvent::AchievementProgressIndicatorHide => {
             Some(AchievementEvent::ProgressIndicatorHide)
         }
         ClientEvent::AchievementProgressIndicatorUpdate(Some(achievement)) => {
             Some(AchievementEvent::ProgressIndicatorUpdate { achievement })
         }
-        ClientEvent::AchievementProgressIndicatorUpdate(None) => None,
         ClientEvent::LeaderboardTrackerShow(Some(tracker)) => {
             Some(AchievementEvent::TrackerShow { tracker })
         }
-        ClientEvent::LeaderboardTrackerShow(None) => None,
         ClientEvent::LeaderboardTrackerHide(Some(tracker)) => Some(AchievementEvent::TrackerHide {
             tracker_id: tracker.id,
         }),
-        ClientEvent::LeaderboardTrackerHide(None) => None,
         ClientEvent::LeaderboardTrackerUpdate(Some(tracker)) => {
             Some(AchievementEvent::TrackerUpdate { tracker })
         }
-        ClientEvent::LeaderboardTrackerUpdate(None) => None,
         ClientEvent::LeaderboardScoreboard(scoreboard) => {
             Some(AchievementEvent::LeaderboardScoreboard { scoreboard })
         }

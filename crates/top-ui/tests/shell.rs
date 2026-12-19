@@ -3373,12 +3373,13 @@ fn game_menu_achievements_states_and_command() {
     script.press(unavailable, Key::Escape);
     script.frame(unavailable, []);
 
-    let mut signed_out = ShellModel::default();
-    signed_out.status.achievements = Some(StatusPill {
+    let signed_out_pill = StatusPill {
         state: AchievementsState::SignedOut,
         rich_presence: None,
         detail: None,
-    });
+    };
+    let mut signed_out = ShellModel::default();
+    signed_out.status.achievements = Some(&signed_out_pill);
     let shown = script.frame(signed_out, []);
     script.frame(signed_out, [shown.click("Game")]);
     let menu = script.frame(signed_out, []);
@@ -3387,12 +3388,13 @@ fn game_menu_achievements_states_and_command() {
     let clicked = script.frame(signed_out, [menu.click("Achievements (Signed out)")]);
     assert_eq!(clicked.output.commands, [ShellCommand::OpenAchievements]);
 
-    let mut hardcore = ShellModel::default();
-    hardcore.status.achievements = Some(StatusPill {
+    let hardcore_pill = StatusPill {
         state: AchievementsState::Hardcore,
         rich_presence: Some("Level 1"),
         detail: None,
-    });
+    };
+    let mut hardcore = ShellModel::default();
+    hardcore.status.achievements = Some(&hardcore_pill);
     let shown = script.frame(hardcore, []);
     script.frame(hardcore, [shown.click("Game")]);
     let menu = script.frame(hardcore, []);

@@ -1861,7 +1861,6 @@ impl DebugSession {
         self.staging.debug.freezes.clear();
         self.disable_rewind();
         self.staging.run_ahead = None;
-        self.port_movie = None;
     }
 
     /// Detach before closing the gate so no refused rule can hold the machine stopped.

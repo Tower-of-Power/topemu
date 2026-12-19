@@ -189,16 +189,13 @@ impl HttpTransport for UreqTransport {
         };
 
         let status_code = i32::from(response.status().as_u16());
-        let body = match response
+        let Ok(body) = response
             .body_mut()
             .with_config()
             .limit(request.max_response_bytes)
             .read_to_vec()
-        {
-            Ok(bytes) => bytes,
-            Err(_) => {
-                return HttpResponse::with_status(HttpResponse::RETRYABLE_CLIENT_ERROR, Vec::new());
-            }
+        else {
+            return HttpResponse::with_status(HttpResponse::RETRYABLE_CLIENT_ERROR, Vec::new());
         };
 
         // Ensure `request` (and any POST credential body) is dropped/wiped

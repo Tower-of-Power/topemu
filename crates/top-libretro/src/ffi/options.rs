@@ -932,6 +932,7 @@ mod enhancement_audit_tests {
     use super::*;
 
     #[test]
+    #[allow(clippy::too_many_lines)] // Audits every exported Core Options v2 key explicitly.
     fn all_exported_options_carry_expected_enhancement_class() {
         let mut settings = MdSettings::portable();
         settings.add_s32x_hacks();

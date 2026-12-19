@@ -518,7 +518,6 @@ impl NativeSession<S32xCd> {
         self.staging.prefix = None;
         self.staging.layers = S32xLayers::default();
         self.staging.view = S32xView::Composite;
-        self.port_movie = None;
     }
 
     /// Close or open the integrity gate. Delegates to

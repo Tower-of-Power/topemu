@@ -75,7 +75,7 @@ pub trait CdReader {
     fn first_track_sector(&mut self, handle: TrackHandle) -> u32;
 }
 
-/// Computes the RetroAchievements MD5 hash of an in-memory ROM buffer.
+/// Computes the `RetroAchievements` MD5 hash of an in-memory ROM buffer.
 ///
 /// # Errors
 ///
@@ -85,7 +85,7 @@ pub fn hash_from_buffer(console_id: u32, data: &[u8]) -> Result<String, HashErro
     ffi::hash_from_buffer(console_id, data)
 }
 
-/// Computes the RetroAchievements MD5 hash of a file on disk using the default
+/// Computes the `RetroAchievements` MD5 hash of a file on disk using the default
 /// stdio file reader (and default CD reader for disc consoles).
 ///
 /// # Errors
@@ -97,7 +97,7 @@ pub fn hash_from_file(console_id: u32, path: &str) -> Result<String, HashError> 
     ffi::hash_from_file(console_id, &c_path)
 }
 
-/// Computes the RetroAchievements MD5 hash using custom panic-safe
+/// Computes the `RetroAchievements` MD5 hash using custom panic-safe
 /// [`FileReader`] and optional [`CdReader`] callbacks.
 ///
 /// `rcheevos`'s `rc_hash_filereader_open_file_handler` carries no userdata
@@ -118,7 +118,7 @@ pub fn hash_from_file_with_readers(
     ffi::hash_with_readers(console_id, &c_path, None, file_reader, cd_reader)
 }
 
-/// Computes the RetroAchievements MD5 hash of a buffer associated with a
+/// Computes the `RetroAchievements` MD5 hash of a buffer associated with a
 /// virtual filename (e.g., an archive member), optionally using custom readers.
 ///
 /// # Errors

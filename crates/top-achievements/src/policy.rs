@@ -44,7 +44,7 @@ pub struct EligibilityRequest<'a> {
     /// Build identifier for the active native core (or frontend bundle).
     pub build_id: &'a str,
     /// `RetroAchievements` console ID, or `None` for unsupported systems such
-    /// as Mega LD / LaserActive.
+    /// as Mega LD / `LaserActive`.
     pub console: Option<AchievementConsole>,
     /// Resolved content identity metadata (ADR-0005 §10.5).
     pub content: &'a ContentIdentity,
@@ -99,19 +99,19 @@ impl EligibilityDecision {
 /// Softcore-only, or disabled achievements.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct EligibilityPolicy {
-    /// Approved native TopEmu core build identifiers.
+    /// Approved native `TopEmu` core build identifiers.
     pub approved_native_builds: Vec<String>,
     /// Approved third-party hosted libretro cores (starts empty per ADR-0006
     /// Q19).
     pub approved_hosted_cores: Vec<HostedCoreAllowlistEntry>,
-    /// Whether Hardcore mode may run on builds pending RAdmin approval
+    /// Whether Hardcore mode may run on builds pending `RAdmin` approval
     /// (ADR-0022 §5; defaults to `false`).
     pub allow_hardcore_in_unapproved_release: bool,
 }
 
 impl EligibilityPolicy {
     /// Creates a policy with an empty hosted-core allowlist (ADR-0006 Q19) and
-    /// Hardcore gated off pending RAdmin approval (ADR-0022 §5).
+    /// Hardcore gated off pending `RAdmin` approval (ADR-0022 §5).
     #[must_use]
     pub fn new() -> Self {
         Self::default()

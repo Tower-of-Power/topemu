@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Safe wrappers around `vendor/rcheevos/src/rc_libretro.h`.
 //!
-//! These helpers translate libretro memory maps into RetroAchievements address
+//! These helpers translate libretro memory maps into `RetroAchievements` address
 //! space and query `rcheevos`'s built-in disallowed core/setting tables. Per
-//! ADR-0006 §1.6 and Q19, those denylist tables supplement TopEmu's own
+//! ADR-0006 §1.6 and Q19, those denylist tables supplement `TopEmu`'s own
 //! allowlist and never replace it: `rc_libretro_is_system_allowed` treats a
 //! null or empty library name as allowed.
 
@@ -45,7 +45,7 @@ pub struct LibretroMemoryRegions<'a> {
 }
 
 impl<'a> LibretroMemoryRegions<'a> {
-    /// Initializes RetroAchievements memory regions from libretro memory-map
+    /// Initializes `RetroAchievements` memory regions from libretro memory-map
     /// descriptors.
     ///
     /// Returns `Some(regions)` if `rcheevos` mapped at least one valid region,
@@ -59,7 +59,7 @@ impl<'a> LibretroMemoryRegions<'a> {
         })
     }
 
-    /// Initializes RetroAchievements memory regions from an unmapped core
+    /// Initializes `RetroAchievements` memory regions from an unmapped core
     /// memory callback (e.g., `retro_get_memory_data`/`size`).
     ///
     /// `get_memory` is invoked synchronously with `memory_type::*` IDs and
@@ -88,14 +88,14 @@ impl<'a> LibretroMemoryRegions<'a> {
         self.raw.total_size()
     }
 
-    /// Finds the mapped byte slice starting at RetroAchievements `address`,
+    /// Finds the mapped byte slice starting at `RetroAchievements` `address`,
     /// returning the remaining contiguous bytes in that region.
     #[must_use]
     pub fn find(&self, address: u32) -> Option<&[u8]> {
         self.raw.find(address)
     }
 
-    /// Reads up to `out.len()` bytes starting at RetroAchievements `address`
+    /// Reads up to `out.len()` bytes starting at `RetroAchievements` `address`
     /// across contiguous mapped regions, returning the number of bytes copied.
     pub fn read(&self, address: u32, out: &mut [u8]) -> u32 {
         self.raw.read(address, out)
@@ -142,7 +142,7 @@ pub fn disallowed_settings_for_system(
 /// Returns `true` if `rcheevos` allows `system_id` on `library_name`.
 ///
 /// Note: per ADR-0006 §1.6, `rcheevos` returns `true` for empty or unknown
-/// core names. Always gate hardcore eligibility with TopEmu's allowlist first.
+/// core names. Always gate hardcore eligibility with `TopEmu`'s allowlist first.
 ///
 /// # Errors
 ///

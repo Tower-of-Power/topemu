@@ -3043,6 +3043,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-achievements"
+version = "0.1.0"
+dependencies = [
+ "sha2 0.10.9",
+ "top-content",
+ "top-host-api",
+ "top-rcheevos",
+ "ureq",
+]
+
+[[package]]
 name = "top-app"
 version = "0.0.32-dev"
 dependencies = [
@@ -3059,6 +3070,7 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "toml 0.9.12+spec-1.1.0",
+ "top-achievements",
  "top-cheats",
  "top-content",
  "top-core",
@@ -3460,6 +3472,13 @@ dependencies = [
  "top-bus",
  "top-state",
  "top-time",
+]
+
+[[package]]
+name = "top-rcheevos"
+version = "0.1.0"
+dependencies = [
+ "cc",
 ]
 
 [[package]]

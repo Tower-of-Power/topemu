@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! The global settings' RetroAchievements page.
+//! The global settings' `RetroAchievements` page.
 //!
 //! Pure view model and edits only: no dependency on `top-rcheevos` or
 //! `top-achievements`. Passwords are masked in the field, cleared immediately
@@ -12,7 +12,7 @@ use egui::{Key, Modifiers, RichText, TextEdit, Ui, accesskit::Live};
 use super::{SettingsEdit, focus_ring};
 use crate::design::{self, DARK, Tone, space, text};
 
-/// Account authentication status shown on the RetroAchievements settings page.
+/// Account authentication status shown on the `RetroAchievements` settings page.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum AchievementsAuthStatus {
     #[default]
@@ -22,7 +22,7 @@ pub enum AchievementsAuthStatus {
     Error,
 }
 
-/// View model for the RetroAchievements settings page.
+/// View model for the `RetroAchievements` settings page.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 #[allow(clippy::struct_excessive_bools)] // Independent account and HUD overlay preferences.
 pub struct AchievementsSettingsPage {
@@ -45,7 +45,7 @@ pub struct AchievementsSettingsPage {
     pub game_running: bool,
 }
 
-/// Edits emitted by the RetroAchievements settings page.
+/// Edits emitted by the `RetroAchievements` settings page.
 #[derive(Clone, Eq, PartialEq)]
 pub enum AchievementsSettingsEdit {
     SignIn { username: String, password: String },
@@ -308,6 +308,14 @@ fn draw_signed_in(ui: &mut Ui, model: &AchievementsSettingsPage, edits: &mut Vec
         AchievementsSettingsEdit::SetSpectator,
     );
 
+    draw_hud_overlay_toggles(ui, model, edits);
+}
+
+fn draw_hud_overlay_toggles(
+    ui: &mut Ui,
+    model: &AchievementsSettingsPage,
+    edits: &mut Vec<SettingsEdit>,
+) {
     design::divider(ui, space::SM);
     ui.label(text::label("HUD overlays"));
     ui.label(text::help(

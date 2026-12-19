@@ -50,7 +50,7 @@
 //!    unmapped reads on frames where the Sub CPU holds 2M RAM). In 1M mode,
 //!    reads the active 128 KiB Main-CPU bank selected by `RET`.
 //! 3. **32X SH-2 SDRAM caveat (`*`).** Uses `offset ^ 1` per the binding
-//!    `rcheevos#302` / PicoDrive 2-byte swizzle decision for MD/CD/32X.
+//!    `rcheevos#302` / `PicoDrive` 2-byte swizzle decision for MD/CD/32X.
 //!    `U-0082` notes that live verification against a published 32X set reading
 //!    `$06000000` remains pending in conformance testing.
 //! 4. **Neo Geo CD byte order.** Exposed linearly from guest
@@ -515,18 +515,22 @@ mod tests {
         prg[1] = 0x40;
         prg[0x7_fffe] = 0x50;
         prg[0x7_ffff] = 0x60;
-        let mut word = vec![0u8; MCD_WORD_RAM_LEN as usize];
-        word[0] = 0x70;
-        word[1] = 0x80;
-        word[0x1_fffe] = 0x90;
-        word[0x1_ffff] = 0xa0;
+        let mut word_ram = vec![0u8; MCD_WORD_RAM_LEN as usize];
+        word_ram[0] = 0x70;
+        word_ram[1] = 0x80;
+        word_ram[0x1_fffe] = 0x90;
+        word_ram[0x1_ffff] = 0xa0;
 
         let read = |addr: u32, out: &mut [u8]| {
             read_with(addr, out, |cur| {
                 read_sega_cd_byte(
                     &work,
                     &prg,
-                    |off| usize::try_from(off).ok().and_then(|i| word.get(i).copied()),
+                    |off| {
+                        usize::try_from(off)
+                            .ok()
+                            .and_then(|i| word_ram.get(i).copied())
+                    },
                     cur,
                 )
             })
@@ -625,19 +629,19 @@ mod tests {
         );
 
         // SC-3000 (2 KiB WRAM) with Castle Cart RAM at $8000 -> RA $004000.
-        let mut sc_wram = vec![0u8; 0x800];
-        sc_wram[0x7ff] = 0x34;
+        let mut sc3000_wram = vec![0u8; 0x800];
+        sc3000_wram[0x7ff] = 0x34;
         let cart = [0x56u8, 0x78];
         assert_eq!(
             read_with(0x7ff, &mut buf, |cur| {
-                read_sg1000_byte(&sc_wram, 0x8000, &cart, cur)
+                read_sg1000_byte(&sc3000_wram, 0x8000, &cart, cur)
             }),
             1
         );
         assert_eq!(buf[0], 0x34);
         assert_eq!(
             read_with(0x4000, &mut buf, |cur| {
-                read_sg1000_byte(&sc_wram, 0x8000, &cart, cur)
+                read_sg1000_byte(&sc3000_wram, 0x8000, &cart, cur)
             }),
             2
         );

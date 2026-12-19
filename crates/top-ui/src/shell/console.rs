@@ -162,7 +162,7 @@ impl Shell {
     pub(super) fn console_bar(
         &mut self,
         ui: &mut Ui,
-        model: ShellModel<'_>,
+        model: &ShellModel<'_>,
         out: &mut Vec<ShellCommand>,
     ) {
         let Some(console) = model.status.console() else {
@@ -275,7 +275,7 @@ impl Shell {
     pub(super) fn console_menu(
         &mut self,
         ui: &mut Ui,
-        model: ShellModel<'_>,
+        model: &ShellModel<'_>,
         out: &mut Vec<ShellCommand>,
     ) {
         let Some(console) = model.status.console() else {

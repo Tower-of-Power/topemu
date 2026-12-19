@@ -136,7 +136,7 @@ impl SlotPicker {
         ui: &Ui,
         slots: &[Option<SavedSlot<'_>>; SLOT_COUNT],
         selected: &mut SlotNumber,
-        model: ShellModel<'_>,
+        model: &ShellModel<'_>,
         commands: &mut Vec<ShellCommand>,
     ) {
         if !self.open {
@@ -239,7 +239,7 @@ impl SlotPicker {
         ui: &mut Ui,
         selected: SlotNumber,
         saved: bool,
-        model: ShellModel<'_>,
+        model: &ShellModel<'_>,
         commands: &mut Vec<ShellCommand>,
     ) {
         ui.horizontal(|ui| {

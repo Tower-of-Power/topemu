@@ -272,7 +272,6 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
         self.staging.layers = None;
         self.staging.view = S32xView::Composite;
         self.disable_rewind();
-        self.port_movie = None;
     }
 
     /// Enter or leave integrity mode, detaching probes, layers, cheats and

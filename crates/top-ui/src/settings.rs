@@ -81,7 +81,7 @@ pub struct SettingsModel<'a> {
     pub master_volume: Option<MasterVolumePage>,
     pub save_diagnostic_logs: Option<bool>,
     pub enhanced_psg_running: Option<bool>,
-    /// The "RetroAchievements" page of the global settings, if configured.
+    /// The "`RetroAchievements`" page of the global settings, if configured.
     pub achievements: Option<&'a AchievementsSettingsPage>,
 }
 
@@ -416,7 +416,7 @@ impl SettingsWindow {
         }
     }
 
-    /// Open the global settings on the RetroAchievements page.
+    /// Open the global settings on the `RetroAchievements` page.
     pub fn open_achievements(&mut self, opener: &Response) {
         self.open(opener, None);
         if let Some(open) = &mut self.open {

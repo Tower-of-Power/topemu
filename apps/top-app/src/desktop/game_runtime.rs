@@ -221,12 +221,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                             "Enabling Hardcore mode requires a clean cold reboot/reset (ADR-0022 §5)."
                                 .to_owned(),
                         );
+                        game.refresh = true;
                         for line in self.achievements.drain_logs() {
                             self.diagnostic(format_args!("{line}"));
                         }
-                        game.refresh = true;
                     }
-                    (_, Err(CommandError::PauseRateLimited { frames_remaining })) => {
+                    (pending, Err(CommandError::PauseRateLimited { frames_remaining })) => {
                         #[allow(clippy::cast_precision_loss)]
                         let fps = game
                             .core

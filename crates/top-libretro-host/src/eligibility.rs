@@ -10,7 +10,7 @@
 use std::borrow::Cow;
 
 /// One explicitly approved `(core_name, core_version, console_id)` tuple for
-/// Hardcore RetroAchievements on a hosted third-party libretro core.
+/// Hardcore `RetroAchievements` on a hosted third-party libretro core.
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct HostedCoreAllowlistEntry {
     pub core_name: Cow<'static, str>,

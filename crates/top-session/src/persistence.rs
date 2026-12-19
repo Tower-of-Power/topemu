@@ -314,7 +314,6 @@ impl NativeSession<MdCd> {
         self.clear_cheats_for_integrity();
         self.palette = None;
         self.staging.swap_movie = None;
-        self.port_movie = None;
         self.integrity_gate.enter(claim);
         self.system.set_audio_mix(top_core::MdAudioMix::VA3);
         Ok(())
@@ -355,7 +354,6 @@ impl NativeSession<MdCd> {
                 self.clear_cheats_for_integrity();
                 self.palette = None;
                 self.staging.swap_movie = None;
-                self.port_movie = None;
                 self.integrity_gate.force_without_claim();
                 self.system.set_audio_mix(top_core::MdAudioMix::VA3);
             }

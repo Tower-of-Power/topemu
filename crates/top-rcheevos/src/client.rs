@@ -447,11 +447,15 @@ impl ServerResponse {
 /// safe no-op.
 pub struct ServerCallHandle(pub(crate) ffi::ServerCallHandle);
 
+/// Callback invoked for `rcheevos` diagnostic log messages.
+pub type LogCallback = Box<dyn Fn(&str) + 'static>;
+
 impl ServerCallHandle {
     /// Delivers `response` back to `rcheevos`.
     ///
     /// Returns `true` if the owning [`RcClient`] was still alive and the
     /// response callback was invoked.
+    #[must_use]
     pub fn complete(self, response: &ServerResponse) -> bool {
         self.0.complete(response)
     }
@@ -593,7 +597,7 @@ impl RcClient {
         self.inner.get_spectator_mode_enabled()
     }
 
-    /// Configures the RetroAchievements API hostname (e.g. for mock servers or
+    /// Configures the `RetroAchievements` API hostname (e.g. for mock servers or
     /// custom endpoints).
     ///
     /// # Errors
@@ -618,11 +622,7 @@ impl RcClient {
     ///
     /// Callers must never persist or emit plaintext passwords or session
     /// tokens received inside verbose logs.
-    pub fn enable_logging(
-        &mut self,
-        level: LogLevel,
-        handler: Option<Box<dyn Fn(&str) + 'static>>,
-    ) {
+    pub fn enable_logging(&mut self, level: LogLevel, handler: Option<LogCallback>) {
         self.inner.enable_logging(level as i32, handler);
     }
 
@@ -844,7 +844,7 @@ impl RcClient {
         self.inner.reset();
     }
 
-    /// Checks whether pausing is currently permitted by RetroAchievements
+    /// Checks whether pausing is currently permitted by `RetroAchievements`
     /// hardcore rate limiting.
     ///
     /// Call only when the user actually requests a pause.
