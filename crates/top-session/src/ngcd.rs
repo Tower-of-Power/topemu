@@ -152,8 +152,8 @@ impl ResolvedNgcdSettings {
     #[must_use]
     pub fn option_schema(&self) -> (Vec<OptionCategory>, Vec<OptionDef>) {
         let categories = vec![OptionCategory {
-            key: "ngcd_drive".into(),
-            label: "Neo Geo CD Drive".into(),
+            key: "general".into(),
+            label: "General".into(),
             description:
                 "Emulated CD drive data rate and copy-protection handling (changes require reboot)."
                     .into(),
@@ -217,7 +217,7 @@ pub fn ngcd_speed_option(
         key: NGCD_SPEED_OPTION_KEY.into(),
         label: "CD speed".into(),
         description,
-        category: Some("ngcd_drive".into()),
+        category: Some("general".into()),
         values,
         default: CdSpeed::Native.key().into(),
         takes_effect_on_load: true,
@@ -233,7 +233,7 @@ pub fn ngcd_protection_option() -> OptionDef {
         description: format!(
             "Off helps copies and homebrew boot. On enforces the console's copy-protection checks. {HARDCORE_PROTECTION_NOTICE} Ranked and Verify also require Protection On."
         ),
-        category: Some("ngcd_drive".into()),
+        category: Some("general".into()),
         values: [
             (ProtectionMode::Off, "Off (default)"),
             (ProtectionMode::On, "On"),

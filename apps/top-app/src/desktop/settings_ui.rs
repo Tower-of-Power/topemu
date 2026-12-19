@@ -9,6 +9,7 @@ use top_runtime::{
 };
 use top_session::{AUTO_BOARD, BOARD_CHOICES, Format, describe_board};
 use top_ui::{
+    game_list::System,
     settings::{
         ApplySetting, CartridgeCoprocessor, CartridgePage, CartridgeSystemPage, SettingsChange,
         SettingsEdit, SettingsWindow,
@@ -617,6 +618,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 | top_session::SMS_SWAP_EYES_KEY
                 | top_session::SMS_ANAGLYPH_COLOUR_KEY
         );
+        let changed_key = change.key.clone();
         if let Some(value) = change.value {
             options.insert(change.key, value);
         } else {
@@ -643,6 +645,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
         if let ApplySetting::Live(event) | ApplySetting::FinalPresentation(event) = change.apply
             && let Some(game) = &mut self.game
+            && self
+                .options
+                .for_system(running_system(game))
+                .schema()
+                .iter()
+                .any(|def| def.key == changed_key)
             && (a2600_key == (game.family == Family::Atari2600))
             && (ngp_key == game.family.is_pocket())
             && (!ngcd_run_ahead || game.ngcd)
@@ -733,18 +741,49 @@ fn cartridge_launch_options(
         .collect()
 }
 
+pub(super) fn running_system(game: &Running) -> System {
+    if game.ngcd {
+        System::NeoGeoCd
+    } else if game.cd.as_ref().is_some_and(|cd| cd.x32cd) {
+        System::X32Cd
+    } else if launch::mld::is_game_key(&game.key) {
+        System::MegaLd
+    } else if game.cd.is_some() {
+        System::MegaCd
+    } else if game.is_pbc() {
+        System::MegaDrive
+    } else {
+        crate::shading::system_for_family(game.family)
+    }
+}
+
 pub(super) fn open_settings(
     settings: &mut SettingsWindow,
     output: &top_ui::shell::ShellOutput,
     game: Option<&Running>,
+    library_system: System,
 ) {
     let Some(opener) = output.settings_opener.as_ref() else {
         return;
     };
     if output.commands.contains(&ShellCommand::OpenControls) {
-        settings.open_controls(opener);
+        let system = game.map(running_system).unwrap_or_else(|| {
+            if matches!(library_system, System::All | System::Unidentified) {
+                System::MegaDrive
+            } else {
+                library_system
+            }
+        });
+        settings.open_controls_for(opener, system);
     } else if output.commands.contains(&ShellCommand::OpenBios) {
-        settings.open_bios(opener);
+        let system = game.map(running_system).unwrap_or_else(|| {
+            if matches!(library_system, System::All | System::Unidentified) {
+                System::MegaDrive
+            } else {
+                library_system
+            }
+        });
+        settings.open_bios_for(opener, system);
     } else if output.commands.contains(&ShellCommand::OpenGameSettings) {
         if let Some(game) = game.filter(|game| !game.no_disc) {
             if game.xband.is_some() {

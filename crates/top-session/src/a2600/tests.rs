@@ -1181,7 +1181,7 @@ fn the_desktop_schema_names_every_jack_and_the_power_on_rows() {
             .options()
             .schema()
             .iter()
-            .all(|row| row.category.as_deref() == Some("a2600_display"))
+            .all(|row| row.category.as_deref() == Some("video"))
     );
 }
 
