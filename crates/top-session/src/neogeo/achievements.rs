@@ -78,7 +78,7 @@
 //! 3. `top-neogeo` board constants and 68000 map:
 //!    `crates/top-neogeo/src/board.rs:667-668` (`WORK_RAM_BYTES = 0x1_0000`),
 //!    `crates/top-neogeo/src/map.rs:17-18,53` (`Region::WorkRam`), and
-//!    `crates/top-core/src/neogeo/debugger.rs:630-633` (`NeoGeoDebugMemory::Work`).
+//!    `crates/top-core/src/neogeo/debugger.rs:653-656` (`NeoGeoDebugMemory::Work`).
 //! 4. `docs/unknowns/U-0082-ra-md-achievement-byte-order.md:1-62` (background on
 //!    `rcheevos` `memref.c` raw byte reads and `rc_libretro.c` ignoring
 //!    `RETRO_MEMDESC_BIGENDIAN`).
