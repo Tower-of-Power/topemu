@@ -1439,6 +1439,8 @@ impl NeoGeoSession {
         self.digests = None;
         self.pcm.first = u64::MAX;
         self.picture.info = None;
+        // Clear session-side diff/delta caches after restore; live guest state
+        // in the core reconverges on the next host event.
         self.start_select = 0;
         self.extra_starts = 0;
         self.pad_pressed = [0; 4];

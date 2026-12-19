@@ -52,7 +52,9 @@
 //!    returns the 8-bit wrapping X counter when select bit 0 is 0 and Y when
 //!    select bit 0 is 1 (`consensus` MAME/Geolith on select). Both axes are
 //!    reversed (MAME contract, U-2462). `$340000` returns active-low buttons
-//!    P1 A/B and P2 A/B on bits 4..7 with bits 0..3 high. Status B reports P1
+//!    P1 A/B and P2 A/B on bits 4..7 with bits 0..3 high, ORing active-high
+//!    trackball button bits with edge pad A/B bits so both bindings work.
+//!    Status B reports P1
 //!    start on bit 0 only (bits 1..3 high). On the 8-pin header, a rising edge
 //!    of select bit 2 shifts select bit 1 into a 16-bit serial register, and
 //!    a rising edge of select bit 3 while select bit 1 is set latches that
