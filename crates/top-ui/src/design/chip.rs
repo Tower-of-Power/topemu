@@ -108,4 +108,23 @@ impl LaidChip {
         }
         response
     }
+
+    /// Draws the chip as a clickable `Role::Button` that says `label`.
+    pub fn show_button(&self, ui: &mut Ui, label: &str) -> Response {
+        let (rect, response) = ui.allocate_exact_size(self.size, Sense::click());
+        response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), label));
+        if ui.is_rect_visible(rect) {
+            self.paint(ui.painter(), rect.left_center());
+            if response.hovered() {
+                ui.painter().rect_stroke(
+                    rect,
+                    radius::FULL,
+                    egui::Stroke::new(super::stroke::HAIRLINE, DARK.border_strong),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            super::focus_ring_at_if(ui, &response, rect, radius::FULL);
+        }
+        response
+    }
 }

@@ -4,12 +4,16 @@
 //! hotkeys, in the global settings; the controller bindings, in both; and a
 //! game's cartridge board, in its own. They appear when the shell supplies
 //! them.
+mod achievements;
 mod bios;
 mod controls;
 mod library;
 
 use std::collections::BTreeMap;
 
+pub use achievements::{
+    AchievementsAuthStatus, AchievementsSettingsEdit, AchievementsSettingsPage,
+};
 pub use bios::{AlternativeBoot, BiosEdit, BiosPage, BiosRow};
 pub use controls::{
     BindingEdit, BindingRow, BindingTarget, ControlsPage, DeviceCatalog, HotkeyRow,
@@ -55,6 +59,8 @@ pub struct SettingsModel<'a> {
     pub master_volume: Option<MasterVolumePage>,
     pub save_diagnostic_logs: Option<bool>,
     pub enhanced_psg_running: Option<bool>,
+    /// The "RetroAchievements" page of the global settings, if configured.
+    pub achievements: Option<&'a AchievementsSettingsPage>,
 }
 
 /// Global host output controls shown on the Audio page.
@@ -174,6 +180,7 @@ impl DataFolder {
 pub enum SettingsEdit {
     Folder(FolderEdit),
     Bios(BiosEdit),
+    Achievements(AchievementsSettingsEdit),
     BrowseLocation(DataFolder),
     ResetLocation(DataFolder),
     Binding(BindingEdit),
@@ -248,6 +255,7 @@ enum Page {
     Controls,
     Hotkeys,
     Bios,
+    Achievements,
     Playback,
     Cartridge,
     /// A schema category by key, or `None` for options in no category.
@@ -266,6 +274,7 @@ struct OpenSettings {
     cartridge_only: bool,
     library: library::State,
     controls: controls::State,
+    achievements: achievements::State,
 }
 
 /// A modal in the shell's egui surface. Draw it after the screen that opened it.
@@ -304,6 +313,15 @@ impl SettingsWindow {
         self.open(opener, None);
         if let Some(open) = &mut self.open {
             open.page = Page::Bios;
+            open.pinned = true;
+        }
+    }
+
+    /// Open the global settings on the RetroAchievements page.
+    pub fn open_achievements(&mut self, opener: &Response) {
+        self.open(opener, None);
+        if let Some(open) = &mut self.open {
+            open.page = Page::Achievements;
             open.pinned = true;
         }
     }
@@ -372,6 +390,7 @@ impl SettingsWindow {
             cartridge_only: false,
             library: library::State::default(),
             controls: controls::State::default(),
+            achievements: achievements::State::default(),
         });
     }
 
@@ -422,7 +441,7 @@ impl OpenSettings {
         let surface = ui.ctx().content_rect().size();
         let width = (surface.x - 56.).clamp(0., 700.);
         let max_height = match &self.page {
-            Page::Bios => 575.,
+            Page::Bios | Page::Achievements => 575.,
             Page::Schema(Some(key)) if key == "ngcd" || key == "ngp" => 640.,
             _ => 490.,
         };
@@ -516,6 +535,9 @@ impl OpenSettings {
         }
         if model.bios.is_some() {
             pages.push((Page::Bios, "BIOS"));
+        }
+        if model.achievements.is_some() {
+            pages.push((Page::Achievements, "RetroAchievements"));
         }
         if model.playback.is_some() {
             pages.push((Page::Playback, "Rewind"));
@@ -698,6 +720,9 @@ impl OpenSettings {
         if !matches!(self.page, Page::Controls | Page::Hotkeys) {
             self.controls.leave();
         }
+        if self.page != Page::Achievements {
+            self.achievements.clear_password();
+        }
         match (&self.page, model.library, model.cartridge, &self.game) {
             (Page::Folders, ..) => {
                 ui.label(text::title("Folders"));
@@ -741,6 +766,11 @@ impl OpenSettings {
             (Page::Bios, ..) => {
                 if let Some(page) = model.bios {
                     bios::draw(ui, page, edits);
+                }
+            }
+            (Page::Achievements, ..) => {
+                if let Some(page) = model.achievements {
+                    self.achievements.draw(ui, page, edits);
                 }
             }
             (Page::Cartridge, _, Some(page), Some((game, _))) => {
