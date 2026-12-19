@@ -164,7 +164,9 @@ impl State {
         let password_id = ui.make_persistent_id("ra password");
         let field_width = (ui.available_width() - space::MD).clamp(160., 340.);
 
-        let submit_key = !connecting
+        let can_submit =
+            !connecting && !self.username.trim().is_empty() && !self.password.is_empty();
+        let submit_key = can_submit
             && ui.memory(|memory| memory.has_focus(username_id) || memory.has_focus(password_id))
             && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter));
 
@@ -197,8 +199,6 @@ impl State {
 
             ui.add_space(space::SM);
 
-            let can_submit =
-                !connecting && !self.username.trim().is_empty() && !self.password.is_empty();
             let button_label = if connecting {
                 "Connecting…"
             } else {
