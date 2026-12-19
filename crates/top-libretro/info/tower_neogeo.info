@@ -1,0 +1,49 @@
+# Software Information
+display_name = "SNK - Neo Geo AES / MVS (TopEmu · tower_neogeo)"
+authors = "Tower of Power"
+supported_extensions = "zip|neo"
+corename = "TopEmu"
+categories = "Emulator"
+license = "MPL-2.0"
+permissions = ""
+display_version = "0.0.32-dev"
+database = "SNK - Neo Geo"
+
+# Hardware Information
+manufacturer = "SNK"
+systemname = "Neo Geo AES / MVS"
+systemid = "neo_geo"
+
+# Libretro Features
+savestate = "true"
+savestate_features = "deterministic"
+cheats = "false"
+input_descriptors = "true"
+memory_descriptors = "true"
+libretro_saves = "true"
+core_options = "true"
+core_options_version = "2.0"
+supports_no_game = "true"
+hw_render = "false"
+needs_fullpath = "false"
+disk_control = "false"
+is_experimental = "true"
+
+# Firmware / BIOS
+# firmware1..3 are marked optional because multiple BIOS filenames are valid
+# per board/region (SHA-1 matched), and sm1.sm1/sfix.sfix are MVS-only.
+firmware_count = 4
+firmware0_desc = "000-lo.lo (Neo Geo Y-zoom table, AES & MVS)"
+firmware0_path = "000-lo.lo"
+firmware0_opt = "false"
+firmware1_desc = "sp-s2.sp1 (Neo Geo MVS Europe BIOS; or neo-epo.bin for AES)"
+firmware1_path = "sp-s2.sp1"
+firmware1_opt = "true"
+firmware2_desc = "sm1.sm1 (Neo Geo MVS Z80 system ROM, MVS only)"
+firmware2_path = "sm1.sm1"
+firmware2_opt = "true"
+firmware3_desc = "sfix.sfix (Neo Geo MVS fix-layer ROM, MVS only)"
+firmware3_path = "sfix.sfix"
+firmware3_opt = "true"
+
+notes = "(!) Currently built inside the shared top-libretro binary (no separate tower_neogeo cdylib until the per-system core split). AES rows require BIOS + 000-lo.lo only; MVS rows require BIOS + sm1.sm1 + sfix.sfix + 000-lo.lo (SHA-1 verified, or inside neogeo.zip). Supports .zip arcade sets (with parent/BIOS archives), .neo containers, and TopEmu prepared images (TOPNGPI). 2 KiB JEIDA memory cards use RETRO_MEMORY_SAVE_RAM; MVS backup RAM, uPD4990A RTC, cards, and cartridge battery RAM persist via neogeo_persist under <save_dir>/neogeo/."

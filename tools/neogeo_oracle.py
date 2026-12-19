@@ -349,14 +349,67 @@ def adpcm_b_main(a) -> None:
     print("wrote", a.manifest)
 
 
+def eval_set_main(a) -> None:
+    """Dump post-transform per-region SHA-256 hashes for one catalogue set.
+
+    Reuses `run_mame(..., mode="regions")` so I-NG-QUAL (#925) compares every
+    normalized region against the pinned MAME build without forking the oracle
+    script. Writes hashes and lengths only — never ROM bytes.
+    """
+    work = a.work
+    if work.exists():
+        sys.exit(f"{work} exists; give a fresh scratch directory")
+    work.mkdir(parents=True)
+    set_name = a.eval_set.strip().lower()
+    mame_bin = shutil.which("mame")
+    if not mame_bin:
+        sys.exit("mame not found on PATH")
+    mame_version = subprocess.run([mame_bin, "-version"], capture_output=True, text=True, check=True).stdout.strip()
+    lines = [
+        "topemu-neogeo-oracle-eval-set 1",
+        f"oracle mame {mame_version}",
+        f"mame-binary-sha256 {sha256(Path(mame_bin).read_bytes())}",
+        f"script neogeo_oracle.lua sha256={sha256(LUA.read_bytes())}",
+        f"set {set_name}",
+    ]
+    out = work / f"eval-{set_name}"
+    meta = run_mame(out, work, set_name, [], [a.set_dir, a.bios_dir], "regions")
+    for region, tag in CART_TAGS.items():
+        full = f"{PREFIX}:{tag}"
+        if full not in meta["regions"]:
+            lines.append(f"region {set_name} {region} tag={full} absent=yes")
+            continue
+        info = meta["regions"][full]
+        name_on_disk = full.lstrip(":").replace(":", "_") + ".bin"
+        data = (out / "regions.start" / name_on_disk).read_bytes()
+        lines.append(
+            f"region {set_name} {region} tag={full} length={len(data)} "
+            f"width={info['width']} order={info['endian']}-endian sha256={sha256(data)}"
+        )
+    shutil.rmtree(out)
+    a.manifest.write_text("\n".join(lines) + "\n")
+    print("wrote", a.manifest)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     for a in ("regions", "bios-dir", "aes-dir", "work", "private", "manifest"):
         ap.add_argument(f"--{a}", type=Path)
     ap.add_argument("--control-dir", type=Path)
+    ap.add_argument("--eval-set", type=str,
+                    help="dump post-transform region hashes for one catalogue set (I-NG-QUAL)")
+    ap.add_argument("--set-dir", type=Path,
+                    help="directory holding the catalogue set archive(s) for --eval-set")
     ap.add_argument("--adpcm-b", action="store_true",
                     help="only the ADPCM-B tone run on the MVS board (needs --regions of the synthetic-adpcmb-v1 variant)")
     a = ap.parse_args()
+    if a.eval_set:
+        needed = ["set_dir", "bios_dir", "work", "manifest"]
+        missing = [n for n in needed if getattr(a, n) is None]
+        if missing:
+            ap.error("missing --" + ", --".join(n.replace("_", "-") for n in missing))
+        eval_set_main(a)
+        return
     needed = ["regions", "bios_dir", "work", "private", "manifest"] + ([] if a.adpcm_b else ["aes_dir"])
     missing = [n for n in needed if getattr(a, n) is None]
     if missing:
@@ -372,8 +425,10 @@ def main() -> None:
     fixture = {r: sha256((a.regions / f"{r}.bin").read_bytes()) for r in REGION_FILES}
     fixture_p = (a.regions / "P.bin").read_bytes()
 
-    mame_version = subprocess.run(["mame", "-version"], capture_output=True, text=True, check=True).stdout.strip()
     mame_bin = shutil.which("mame")
+    if not mame_bin:
+        sys.exit("mame not found on PATH")
+    mame_version = subprocess.run([mame_bin, "-version"], capture_output=True, text=True, check=True).stdout.strip()
     lines = [
         "topemu-neogeo-oracle 1",
         f"oracle mame {mame_version}",

@@ -428,6 +428,12 @@ pub enum HostEventKind {
         port: u32,
         device: u8,
     },
+    /// Arcade Neo Geo mahjong panel key matrix (S-NG-MVS quirk 16).
+    /// Row 0: A..G (bits 0..=6). Row 1: H..N (bits 0..=6).
+    /// Row 2: PON, CHI, KAN, RON, REACH (bits 0..=4). One means pressed.
+    NeoGeoMahjong {
+        rows: [u8; 3],
+    },
     /// Reload the complete `MindLink` sensor word at the event tick.
     AtariMindLink {
         port: u32,

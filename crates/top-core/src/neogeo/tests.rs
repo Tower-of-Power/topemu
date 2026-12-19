@@ -3478,12 +3478,6 @@ fn unavailable_variants_fail_boot_with_clear_message_and_fit_mismatch_is_rejecte
         (BoardVariant::AesPal, "#975"),
         (BoardVariant::Mv1T, "U-2440"),
         (BoardVariant::Mv1Ach, "U-2440"),
-        (BoardVariant::Mv2B, "#927"),
-        (BoardVariant::Mv2F, "#927"),
-        (BoardVariant::Mv4, "#927"),
-        (BoardVariant::Mv4F, "#927"),
-        (BoardVariant::Mv6, "#927"),
-        (BoardVariant::Mv6F, "#927"),
     ] {
         let err = boot_variant_program(variant, &CardBoot::default(), &[])
             .err()
@@ -3526,4 +3520,673 @@ fn early_lspc_a0_aes_and_mv1_boot_cleanly_with_distinct_identities() {
         aes_early.neogeo_state_identity().0
     );
     assert_eq!(unvarianted.neogeo_variant(), None);
+}
+
+// I-NG-SLOTS1 (#927): multi-slot MVS composition and state tests.
+
+fn bios_with_code(code: &[u16], sm1_marker: u8) -> Firmware {
+    let mut bios = vec![0u8; 0x2_0000];
+    bios[..8].copy_from_slice(&[0x00, 0x10, 0xf3, 0x00, 0x00, 0xc0, 0x01, 0x00]);
+    words(&mut bios, 0x100, code);
+    // Infinite self-loop after the test sequence so the BIOS stays in ROM.
+    let end = 0x100 + code.len() * 2;
+    words(&mut bios, end, &[0x60fe]);
+    let mut sm1 = vec![0u8; 0x2_0000];
+    sm1[0x0002] = sm1_marker;
+    let sfix = vec![0u8; 0x2_0000];
+    Firmware::new(
+        Board::Mvs,
+        bios.into_boxed_slice(),
+        Some(sm1.into_boxed_slice()),
+        Some(sfix.into_boxed_slice()),
+        vec![0u8; 0x1_0000].into_boxed_slice(),
+    )
+    .unwrap()
+}
+
+fn slot_cart(tag: u8, m1_marker: u8, s_marker: u8, va_marker: u8, c_marker: u8) -> Cartridge {
+    let mut p = vec![0u8; 0x30_0000];
+    p[..0x80].fill(tag);
+    p[0x80..0x10_0000].fill(tag.wrapping_add(0x10));
+    p[0x10_0000..0x20_0000].fill(tag.wrapping_add(0x20));
+    p[0x20_0000..0x30_0000].fill(tag.wrapping_add(0x30));
+    let mut m1 = vec![0u8; 0x1_0000];
+    m1[0x0002] = m1_marker;
+    let s = vec![s_marker; 0x2_0000];
+    let va = vec![va_marker; 0x100];
+    let c = vec![c_marker; 0x100];
+    Cartridge {
+        p: p.into_boxed_slice(),
+        s: s.into_boxed_slice(),
+        m1: m1.into_boxed_slice(),
+        va: va.into_boxed_slice(),
+        vb: None,
+        c: c.into_boxed_slice(),
+        ..Cartridge::default()
+    }
+}
+
+#[test]
+fn multislot_guest_driven_switch_and_displays_and_per_cart_state() {
+    let mut code = Code::default();
+    // Enable cartridge vectors (Q1 = 1) and cartridge source (Q5 = 1).
+    code.write_byte(0x3a_0013, 0);
+    code.write_byte(0x3a_001b, 0);
+    // Select P bank 1 on slot 0.
+    code.write_word(0x2f_fff0, 1);
+    // Read slot 0 vector ($000004), fixed ($000100), banked ($200100) into $100000..
+    code.copy_byte(0x00_0004, 0x10_0000);
+    code.copy_byte(0x00_0100, 0x10_0001);
+    code.copy_byte(0x20_0100, 0x10_0002);
+    // Latch LED display 1 = 0x24, LED display 2 = 0x53, EL marquee = 1.
+    code.write_byte(slots::DISPLAY_DATA_PORT, !0x24);
+    code.write_byte(slots::DISPLAY_STROBE_PORT, slots::STROBE_LED_1);
+    code.write_byte(slots::DISPLAY_STROBE_PORT, 0);
+    code.write_byte(slots::DISPLAY_DATA_PORT, !0x53);
+    code.write_byte(slots::DISPLAY_STROBE_PORT, slots::STROBE_LED_2);
+    code.write_byte(slots::DISPLAY_STROBE_PORT, 0);
+    code.write_byte(slots::DISPLAY_DATA_PORT, !0x01);
+    code.write_byte(slots::DISPLAY_STROBE_PORT, slots::STROBE_EL_MARQUEE);
+    code.write_byte(slots::DISPLAY_STROBE_PORT, 0);
+    // Read 4-slot sense bits ($300081 bit 6 = 1, $320001 bit 5 = 0) and status B ($380000).
+    code.copy_byte(mvs::TEST_PORT, 0x10_0006);
+    code.copy_byte(mvs::COIN_PORT, 0x10_0007);
+    code.copy_byte(0x38_0000, 0x10_0008);
+    // Switch to slot 1 via $380021 (also try out-of-range slot 4, which must be ignored).
+    code.write_byte(slots::SLOT_SELECT_PORT, 1);
+    code.write_byte(slots::SLOT_SELECT_PORT, 4);
+    // Read slot 1 vector ($000004), fixed ($000100), banked ($200100) — bank must have reset to 0.
+    code.copy_byte(0x00_0004, 0x10_0003);
+    code.copy_byte(0x00_0100, 0x10_0004);
+    code.copy_byte(0x20_0100, 0x10_0005);
+
+    let carts = [
+        Some(slot_cart(0x01, 0xa1, 0xb1, 0xc1, 0xd1)),
+        Some(slot_cart(0x02, 0xa2, 0xb2, 0xc2, 0xd2)),
+        None,
+        None,
+    ];
+    let mut sys = System::neogeo_boot_slots(
+        BoardVariant::Mv4F,
+        bios_with_code(&code.0, 0xee),
+        &carts,
+        &CabinetBoot::for_variant(BoardVariant::Mv4F),
+        &CardBoot::default(),
+        &[],
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    assert_eq!(sys.neogeo_slot_count(), 4);
+    assert_eq!(sys.neogeo_active_slot(), 0);
+    // Submit coin 3/4 and next-game button before running so status bytes reflect them.
+    sys.submit_neogeo(at(Board::Mvs, 0), Input::Coins(0b1100))
+        .unwrap();
+    sys.submit_neogeo(
+        at(Board::Mvs, 0),
+        Input::StartSelect(slots::NEXT_GAME_BUTTON),
+    )
+    .unwrap();
+    run(&mut sys, Board::Mvs.grid().field());
+
+    assert_eq!(sys.neogeo_active_slot(), 1);
+    assert!(sys.neogeo_z80_m1_override());
+    let work = sys.neogeo_debug_memory(NeoGeoDebugMemory::Work);
+    // Slot 0: vector 0x01, fixed 0x11, bank 1 = 0x31.
+    assert_eq!(&work[0..3], &[0x01, 0x11, 0x31]);
+    // Slot 1: vector 0x02, fixed 0x12, bank reset to 0 = 0x22.
+    assert_eq!(&work[3..6], &[0x02, 0x12, 0x22]);
+    // MV-4F sense bits: $300081 bit 6 set, $320001 bit 5 clear, coins 3 and 4 low.
+    assert_eq!(work[6] & 0x40, 0x40);
+    assert_eq!(work[7] & 0x20, 0);
+    assert_eq!(work[7] & (mvs::COIN_3 | mvs::COIN_4), 0);
+    // Next-game button active low on status B bit 1.
+    assert_eq!(work[8] & slots::NEXT_GAME_BUTTON, 0);
+    // C, S, M1 and V sources now come from slot 1.
+    assert_eq!(sys.machine.sys.z80_peek(0x0002), 0xa2);
+    assert_eq!(
+        sys.neogeo_debug_memory(NeoGeoDebugMemory::CartridgeFix)[0],
+        0xb2
+    );
+    assert_eq!(sys.neogeo_debug_pcm_regions().0[0], 0xc2);
+    assert_eq!(sys.neogeo_debug_memory(NeoGeoDebugMemory::Sprites)[0], 0xd2);
+    // LED displays and EL marquee latched.
+    let displays = sys.neogeo_slot_displays();
+    assert_eq!(displays.led1(), 0x24);
+    assert_eq!(displays.led2(), 0x53);
+    assert_eq!(displays.marquee_lamp(4), Some(1));
+    // Snapshot exposes live active slot and slot count.
+    let snap = sys.neogeo_debug_system();
+    assert_eq!(snap.active_slot, 1);
+    assert_eq!(snap.slot_count, 4);
+    // Per-cartridge state: slot 0 kept P bank 1 when switching to slot 1, while
+    // slot 1 reset to bank 0 (S-NG-MVS slots quirk 3).
+    assert_eq!(sys.machine.sys.controls.slots[0].pwin.bank(), 1);
+    assert_eq!(sys.machine.sys.controls.slots[1].pwin.bank(), 0);
+    // Switching away and back preserves a linkable cartridge's device state.
+    let mut link0 = slot_cart(0x01, 0xa1, 0xb1, 0xc1, 0xd1);
+    link0.link = LinkProfile::Linkable;
+    let link_carts = [
+        Some(link0),
+        Some(slot_cart(0x02, 0xa2, 0xb2, 0xc2, 0xd2)),
+        None,
+        None,
+    ];
+    let mut link_sys = System::neogeo_boot_slots(
+        BoardVariant::Mv4F,
+        bios_with_code(&[], 0xee),
+        &link_carts,
+        &CabinetBoot::for_variant(BoardVariant::Mv4F),
+        &CardBoot::default(),
+        &[],
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    let initial_status = link_sys.machine.sys.controls.slots[0].cart_link.status();
+    let _ = link_sys.machine.sys.controls.slots[0]
+        .cart_link
+        .read(0x20_0000);
+    let flipped_status = link_sys.machine.sys.controls.slots[0].cart_link.status();
+    assert_ne!(initial_status, flipped_status);
+    for target in [1u32, 0] {
+        let req = top_bus::CycleReq {
+            master: MAIN,
+            seq: 1,
+            kind: top_bus::CycleKind::Write,
+            addr: slots::SLOT_SELECT_PORT,
+            size: top_bus::Size::Byte,
+            data: target,
+            request: at(Board::Mvs, 0),
+            fc: 5,
+            refresh: None,
+            extra_clocks: 0,
+        };
+        link_sys.machine.sys.main_bus(&req, 0);
+    }
+    assert_eq!(
+        link_sys.machine.sys.controls.slots[0].cart_link.status(),
+        flipped_status
+    );
+    // Passing more cartridges than slots is rejected.
+    let too_many: Vec<Option<Cartridge>> = (0..5).map(|_| None).collect();
+    assert_eq!(
+        System::neogeo_boot_slots(
+            BoardVariant::Mv4F,
+            bios_with_code(&[], 0xee),
+            &too_many,
+            &CabinetBoot::for_variant(BoardVariant::Mv4F),
+            &CardBoot::default(),
+            &[],
+            NonZeroU64::MIN,
+        )
+        .err(),
+        Some(BootError::SlotCount)
+    );
+    // All six multi-slot board variants are now available and boot cleanly.
+    for (variant, sense_81, sense_01) in [
+        (BoardVariant::Mv2B, false, false),
+        (BoardVariant::Mv2F, false, false),
+        (BoardVariant::Mv4, true, false),
+        (BoardVariant::Mv4F, true, false),
+        (BoardVariant::Mv6, true, true),
+        (BoardVariant::Mv6F, true, true),
+    ] {
+        let s = System::neogeo_boot_slots(
+            variant,
+            bios_with_code(&[], 0xee),
+            &[],
+            &CabinetBoot::for_variant(variant),
+            &CardBoot::default(),
+            &[],
+            NonZeroU64::MIN,
+        )
+        .unwrap();
+        assert_eq!(s.neogeo_slot_count(), variant.spec().slots);
+        assert_eq!(variant.slot_sense_300081(), sense_81);
+        assert_eq!(variant.slot_sense_320001(), sense_01);
+        // Empty slot reads open bus (all ones) for P and M1; C, S and V are absent.
+        assert_eq!(s.neogeo_debug_main_byte(0x00_0100), Some(map::OPEN_BUS));
+        assert_eq!(s.machine.sys.z80_peek(0x8000), map::OPEN_BUS);
+        assert!(s.neogeo_debug_memory(NeoGeoDebugMemory::Sprites).is_empty());
+        assert!(
+            s.neogeo_debug_memory(NeoGeoDebugMemory::CartridgeFix)
+                .is_empty()
+        );
+        assert!(s.neogeo_debug_pcm_regions().0.is_empty());
+    }
+}
+
+#[test]
+fn multislot_restore_mid_switch_preserves_mixed_state() {
+    let mut code = Code::default();
+    // Keep Q5 = 0 (board SFIX/SM1), then switch to slot 1 via $380021.
+    // Between this write and the BIOS's next Q5 write, quirk 4 puts the machine
+    // in a mixed state: active_slot = 1, Q5 = 0 (fix = board), z80_m1_override = true (Z80 = cart 1).
+    code.write_byte(0x3a_000b, 0);
+    code.write_byte(slots::SLOT_SELECT_PORT, 1);
+
+    let carts = [
+        Some(slot_cart(0x01, 0xa1, 0xb1, 0xc1, 0xd1)),
+        Some(slot_cart(0x02, 0xa2, 0xb2, 0xc2, 0xd2)),
+        None,
+        None,
+    ];
+    let make = || {
+        System::neogeo_boot_slots(
+            BoardVariant::Mv4F,
+            bios_with_code(&code.0, 0xee),
+            &carts,
+            &CabinetBoot::for_variant(BoardVariant::Mv4F),
+            &CardBoot::default(),
+            &[],
+            NonZeroU64::MIN,
+        )
+        .unwrap()
+    };
+
+    let mut sys = make();
+    let mid = Board::Mvs.grid().field();
+    run(&mut sys, mid);
+    // Verify the mixed state at the cut right after the switch, before any Q5 write.
+    assert_eq!(sys.neogeo_active_slot(), 1);
+    assert!(sys.neogeo_z80_m1_override());
+    assert_eq!(sys.neogeo_debug_fix_source().0, NeoGeoFixSource::Board);
+    assert_eq!(sys.machine.sys.z80_peek(0x0002), 0xa2);
+
+    // Save both Positional and File states in the middle of the switch sequence.
+    let mut scratch = sys.state_scratch();
+    let mut pos = vec![0u8; sys.neogeo_positional_size()];
+    sys.save_neogeo_positional(&mut pos, &mut scratch).unwrap();
+    let (file_size, _) = sys.neogeo_file_requirements(&mut scratch).unwrap();
+    let mut file = vec![0u8; file_size];
+    let file_len = sys.save_neogeo_file(&mut file, &mut scratch).unwrap();
+
+    // Restore into two fresh machines and confirm the exact mixed state survives.
+    let mut from_pos = make();
+    from_pos.load_neogeo_positional(&pos, &mut scratch).unwrap();
+    assert_eq!(from_pos.neogeo_active_slot(), 1);
+    assert!(from_pos.neogeo_z80_m1_override());
+    assert_eq!(from_pos.neogeo_debug_fix_source().0, NeoGeoFixSource::Board);
+    assert_eq!(from_pos.machine.sys.z80_peek(0x0002), 0xa2);
+
+    let mut from_file = make();
+    from_file
+        .load_neogeo_file(
+            &file[..file_len],
+            &mut scratch,
+            &mut top_state::file::Directory::new(64),
+        )
+        .unwrap();
+    assert_eq!(from_file.neogeo_active_slot(), 1);
+    assert!(from_file.neogeo_z80_m1_override());
+    assert_eq!(
+        from_file.neogeo_debug_fix_source().0,
+        NeoGeoFixSource::Board
+    );
+    assert_eq!(from_file.machine.sys.z80_peek(0x0002), 0xa2);
+
+    // Writing Q5 later clears the override so both fix and Z80 follow Q5 again.
+    let q5_clear = top_bus::CycleReq {
+        master: MAIN,
+        seq: 1,
+        kind: top_bus::CycleKind::Write,
+        addr: 0x3a_000b,
+        size: top_bus::Size::Byte,
+        data: 0,
+        request: at(Board::Mvs, mid),
+        fc: 5,
+        refresh: None,
+        extra_clocks: 0,
+    };
+    from_file.machine.sys.main_bus(&q5_clear, mid);
+    assert!(!from_file.neogeo_z80_m1_override());
+    assert_eq!(from_file.machine.sys.z80_peek(0x0002), 0xee);
+}
+
+// I-NG-PAD2 (#931): hardware mux/readback tests executed through the 68000 bus.
+
+fn boot_controller_program(
+    variant: BoardVariant,
+    controller: ControllerKind,
+    dips: u8,
+    code: &[u16],
+) -> Result<System<NeoGeo>, BootError> {
+    let z80 = z80_program();
+    let board = variant.board();
+    let cabinet = if board == Board::Mvs {
+        CabinetBoot {
+            fit: variant.fit(),
+            dips,
+            ..CabinetBoot::default()
+        }
+    } else {
+        CabinetBoot::default()
+    };
+    System::neogeo_boot_variant_with_controller(
+        variant,
+        controller,
+        firmware_z80(board, &z80),
+        Some(program_cartridge(code, &z80)),
+        &cabinet,
+        &CardBoot::default(),
+        NonZeroU64::MIN,
+    )
+}
+
+fn work_byte(sys: &System<NeoGeo>, offset: usize) -> u8 {
+    sys.neogeo_debug_memory(NeoGeoDebugMemory::Work)[offset]
+}
+
+fn emit_select(out: &mut Vec<u16>, sel: u8) {
+    // MOVE.B #sel, $00380001.l
+    out.extend_from_slice(&[0x13fc, u16::from(sel), 0x0038, 0x0001]);
+}
+
+fn emit_read_to_work(out: &mut Vec<u16>, addr: u32, work_offset: u16) {
+    // MOVE.B addr.l, ($00100000 + work_offset).l
+    let [b0, b1, b2, b3] = addr.to_be_bytes();
+    let (ahi, alo) = (u16::from_be_bytes([b0, b1]), u16::from_be_bytes([b2, b3]));
+    out.extend_from_slice(&[0x13f9, ahi, alo, 0x0010, work_offset]);
+}
+
+#[test]
+fn special_controller_boot_compatibility_identity_and_input_gating() {
+    // AES rejects all arcade special peripherals.
+    for kind in [
+        ControllerKind::Mahjong,
+        ControllerKind::IrrMaze,
+        ControllerKind::Kizuna4p,
+        ControllerKind::PopBounceDial,
+    ] {
+        assert_eq!(
+            boot_controller_program(BoardVariant::Aes, kind, 0xff, &[0x60fe]).err(),
+            Some(BootError::Controller),
+            "{kind:?} must fail on AES"
+        );
+    }
+    // Mahjong requires a board with 15-pin mahjong ports (MV-1FZ has none).
+    assert_eq!(
+        boot_controller_program(
+            BoardVariant::Mv1Fz,
+            ControllerKind::Mahjong,
+            0xff,
+            &[0x60fe]
+        )
+        .err(),
+        Some(BootError::Controller)
+    );
+    // Irritating Maze and kizuna4p require the MV-1B/MV-1C 8-pin header.
+    for kind in [ControllerKind::IrrMaze, ControllerKind::Kizuna4p] {
+        assert_eq!(
+            boot_controller_program(BoardVariant::Mv1, kind, 0xff, &[0x60fe]).err(),
+            Some(BootError::Controller),
+            "{kind:?} must fail on MV-1 without 8-pin header"
+        );
+    }
+    // Distinct controller kinds produce distinct machine identities.
+    let std_id = boot_controller_program(BoardVariant::Mv1B, ControllerKind::Standard, 0xff, &[])
+        .unwrap()
+        .neogeo_state_identity()
+        .0;
+    let irr_id = boot_controller_program(BoardVariant::Mv1B, ControllerKind::IrrMaze, 0xff, &[])
+        .unwrap()
+        .neogeo_state_identity()
+        .0;
+    let kiz_id = boot_controller_program(BoardVariant::Mv1B, ControllerKind::Kizuna4p, 0xff, &[])
+        .unwrap()
+        .neogeo_state_identity()
+        .0;
+    assert_ne!(std_id, irr_id);
+    assert_ne!(std_id, kiz_id);
+    assert_ne!(irr_id, kiz_id);
+
+    // Mismatched host events are rejected before queuing.
+    let mut std_sys =
+        boot_controller_program(BoardVariant::Mv1, ControllerKind::Standard, 0xff, &[0x60fe])
+            .unwrap();
+    let t = at(Board::Mvs, 1_000);
+    for input in [
+        Input::MahjongRow { row: 0, pressed: 1 },
+        Input::TrackballDelta { axis: 0, delta: 1 },
+        Input::TrackballButtons(1),
+        Input::Pad {
+            port: 2,
+            pressed: 1,
+        },
+        Input::ExtraStarts(1),
+        Input::DialDelta { port: 0, delta: 1 },
+    ] {
+        assert_eq!(
+            std_sys.submit_neogeo(t, input),
+            Err(SubmitError::Invalid),
+            "{input:?}"
+        );
+    }
+}
+
+#[test]
+fn mahjong_bus_mux_scans_selected_rows_and_reports_dip3() {
+    let mut code = Vec::new();
+    emit_read_to_work(&mut code, 0x30_0001, 0x00); // DIP byte (bit 2 = 0)
+    emit_select(&mut code, 0x00);
+    emit_read_to_work(&mut code, 0x30_0000, 0x01); // no row selected -> 0xff
+    emit_select(&mut code, 0x01);
+    emit_read_to_work(&mut code, 0x30_0000, 0x02); // row 0
+    emit_select(&mut code, 0x02);
+    emit_read_to_work(&mut code, 0x30_0000, 0x03); // row 1
+    emit_select(&mut code, 0x04);
+    emit_read_to_work(&mut code, 0x30_0000, 0x04); // row 2
+    emit_select(&mut code, 0x07);
+    emit_read_to_work(&mut code, 0x30_0000, 0x05); // all 3 rows ANDed with edge P1
+    code.extend_from_slice(&[0x13c0, 0x0030, 0x0001, 0x60fe]); // kick watchdog; BRA.S self
+
+    let dips = 0xff & !mvs::DIP_MAHJONG;
+    let mut sys =
+        boot_controller_program(BoardVariant::Mv1, ControllerKind::Mahjong, dips, &code).unwrap();
+    let t = at(Board::Mvs, 0);
+    sys.submit_neogeo(
+        t,
+        Input::MahjongRow {
+            row: 0,
+            pressed: 0b000_0001,
+        },
+    )
+    .unwrap(); // A
+    sys.submit_neogeo(
+        t,
+        Input::MahjongRow {
+            row: 1,
+            pressed: 0b000_0010,
+        },
+    )
+    .unwrap(); // I
+    sys.submit_neogeo(
+        t,
+        Input::MahjongRow {
+            row: 2,
+            pressed: 0b001_0000,
+        },
+    )
+    .unwrap(); // REACH
+    sys.submit_neogeo(
+        t,
+        Input::Pad {
+            port: 0,
+            pressed: 0x08,
+        },
+    )
+    .unwrap(); // edge P1 Right
+    run(&mut sys, Board::Mvs.grid().field());
+
+    assert_eq!(work_byte(&sys, 0x00), dips);
+    assert_eq!(work_byte(&sys, 0x01), !0x08);
+    assert_eq!(work_byte(&sys, 0x02), !(0x08 | 0b000_0001));
+    assert_eq!(work_byte(&sys, 0x03), !(0x08 | 0b000_0010));
+    assert_eq!(work_byte(&sys, 0x04), !(0x08 | 0b001_0000));
+    assert_eq!(work_byte(&sys, 0x05), !(0x08 | 0b001_0011));
+}
+
+#[test]
+fn irrmaze_bus_mux_reads_xy_buttons_start_and_latches_serial_outputs() {
+    let pattern: u16 = 0xa53c;
+    let mut code = Vec::new();
+    emit_select(&mut code, 0x00);
+    emit_read_to_work(&mut code, 0x30_0000, 0x00); // X
+    emit_select(&mut code, 0x01);
+    emit_read_to_work(&mut code, 0x30_0000, 0x01); // Y
+    emit_read_to_work(&mut code, 0x34_0000, 0x02); // buttons b4..b7
+    emit_read_to_work(&mut code, 0x38_0000, 0x03); // status B (P1 start only)
+    for bit_index in (0..16).rev() {
+        let data = if (pattern >> bit_index) & 1 != 0 {
+            peripherals::SELECT_BIT1
+        } else {
+            0
+        };
+        emit_select(&mut code, data);
+        emit_select(&mut code, data | peripherals::SELECT_BIT2);
+    }
+    emit_select(&mut code, peripherals::SELECT_BIT1);
+    emit_select(
+        &mut code,
+        peripherals::SELECT_BIT1 | peripherals::SELECT_BIT3,
+    );
+    code.extend_from_slice(&[0x13c0, 0x0030, 0x0001, 0x60fe]);
+
+    let mut sys =
+        boot_controller_program(BoardVariant::Mv1B, ControllerKind::IrrMaze, 0xff, &code).unwrap();
+    let t = at(Board::Mvs, 0);
+    sys.submit_neogeo(t, Input::TrackballDelta { axis: 0, delta: 12 })
+        .unwrap(); // X = -12 = 244
+    sys.submit_neogeo(t, Input::TrackballDelta { axis: 1, delta: -7 })
+        .unwrap(); // Y = +7
+    sys.submit_neogeo(t, Input::TrackballButtons(0b0101))
+        .unwrap(); // P1 A, P2 A
+    sys.submit_neogeo(t, Input::StartSelect(0x0f)).unwrap();
+    run(&mut sys, Board::Mvs.grid().field());
+
+    assert_eq!(work_byte(&sys, 0x00), 244);
+    assert_eq!(work_byte(&sys, 0x01), 7);
+    assert_eq!(work_byte(&sys, 0x02), 0x0f | !(0b0101u8 << 4));
+    assert_eq!(work_byte(&sys, 0x03) & 0x0f, 0x0e);
+    assert_eq!(sys.neogeo_irrmaze_outputs(), Some(pattern));
+}
+
+#[test]
+fn kizuna4p_bus_mux_selects_pairs_starts_and_presence_test() {
+    let mut code = Vec::new();
+    emit_select(&mut code, 0x00);
+    emit_read_to_work(&mut code, 0x30_0000, 0x00); // P1
+    emit_read_to_work(&mut code, 0x34_0000, 0x01); // P2
+    emit_read_to_work(&mut code, 0x38_0000, 0x02); // P1/P2 starts, sel=1
+    emit_select(&mut code, 0x01);
+    emit_read_to_work(&mut code, 0x30_0000, 0x03); // P3
+    emit_read_to_work(&mut code, 0x34_0000, 0x04); // P4
+    emit_read_to_work(&mut code, 0x38_0000, 0x05); // P3/P4 starts, sel=1
+    emit_select(&mut code, 0x04);
+    emit_read_to_work(&mut code, 0x30_0000, 0x06); // P1 with button A forced
+    emit_read_to_work(&mut code, 0x34_0000, 0x07); // P2 with button A forced
+    emit_select(&mut code, 0x05);
+    emit_read_to_work(&mut code, 0x30_0000, 0x08); // P3 with button B forced
+    emit_read_to_work(&mut code, 0x34_0000, 0x09); // P4 with button B forced
+    code.extend_from_slice(&[0x13c0, 0x0030, 0x0001, 0x60fe]);
+
+    let dips = 0xff & !mvs::DIP_CABINET;
+    let mut sys =
+        boot_controller_program(BoardVariant::Mv1C, ControllerKind::Kizuna4p, dips, &code).unwrap();
+    let t = at(Board::Mvs, 0);
+    sys.submit_neogeo(
+        t,
+        Input::Pad {
+            port: 0,
+            pressed: 0x01,
+        },
+    )
+    .unwrap();
+    sys.submit_neogeo(
+        t,
+        Input::Pad {
+            port: 1,
+            pressed: 0x02,
+        },
+    )
+    .unwrap();
+    sys.submit_neogeo(
+        t,
+        Input::Pad {
+            port: 2,
+            pressed: 0x04,
+        },
+    )
+    .unwrap();
+    sys.submit_neogeo(
+        t,
+        Input::Pad {
+            port: 3,
+            pressed: 0x08,
+        },
+    )
+    .unwrap();
+    sys.submit_neogeo(t, Input::StartSelect(0x0f)).unwrap();
+    sys.submit_neogeo(t, Input::ExtraStarts(0x02)).unwrap(); // P4 start only
+    run(&mut sys, Board::Mvs.grid().field());
+
+    assert_eq!(work_byte(&sys, 0x00), !0x01);
+    assert_eq!(work_byte(&sys, 0x01), !0x02);
+    assert_eq!(work_byte(&sys, 0x02) & 0x0f, 0b1010);
+    assert_eq!(work_byte(&sys, 0x03), !0x04);
+    assert_eq!(work_byte(&sys, 0x04), !0x08);
+    assert_eq!(work_byte(&sys, 0x05) & 0x0f, 0b1011);
+    assert_eq!(work_byte(&sys, 0x06), (!0x01) & !peripherals::BUTTON_A);
+    assert_eq!(work_byte(&sys, 0x07), (!0x02) & !peripherals::BUTTON_A);
+    assert_eq!(work_byte(&sys, 0x08), (!0x04) & !peripherals::BUTTON_B);
+    assert_eq!(work_byte(&sys, 0x09), (!0x08) & !peripherals::BUTTON_B);
+}
+
+#[test]
+fn pop_n_bounce_dial_bus_mux_switches_dial_and_joystick_with_mirrored_button1() {
+    let mut code = Vec::new();
+    emit_select(&mut code, 0x00);
+    emit_read_to_work(&mut code, 0x30_0000, 0x00); // dial 1
+    emit_read_to_work(&mut code, 0x34_0000, 0x01); // dial 2
+    emit_select(&mut code, 0x01);
+    emit_read_to_work(&mut code, 0x30_0000, 0x02); // joy 1 (btn 1 pressed -> bits 4 & 7 low)
+    emit_read_to_work(&mut code, 0x34_0000, 0x03); // joy 2 (btn 1 released -> bits 4 & 7 high)
+    code.extend_from_slice(&[0x13c0, 0x0030, 0x0001, 0x60fe]);
+
+    let mut sys = boot_controller_program(
+        BoardVariant::Mv1,
+        ControllerKind::PopBounceDial,
+        0xff,
+        &code,
+    )
+    .unwrap();
+    let t = at(Board::Mvs, 0);
+    sys.submit_neogeo(t, Input::DialDelta { port: 0, delta: 42 })
+        .unwrap();
+    sys.submit_neogeo(t, Input::DialDelta { port: 1, delta: -9 })
+        .unwrap();
+    sys.submit_neogeo(
+        t,
+        Input::Pad {
+            port: 0,
+            pressed: peripherals::BUTTON_A,
+        },
+    )
+    .unwrap();
+    sys.submit_neogeo(
+        t,
+        Input::Pad {
+            port: 1,
+            pressed: 0x01 | peripherals::BUTTON_D,
+        },
+    )
+    .unwrap();
+    run(&mut sys, Board::Mvs.grid().field());
+
+    assert_eq!(work_byte(&sys, 0x00), 42);
+    assert_eq!(work_byte(&sys, 0x01), 247);
+    assert_eq!(
+        work_byte(&sys, 0x02),
+        !(peripherals::BUTTON_A | peripherals::BUTTON_D)
+    );
+    assert_eq!(work_byte(&sys, 0x03), !0x01);
 }

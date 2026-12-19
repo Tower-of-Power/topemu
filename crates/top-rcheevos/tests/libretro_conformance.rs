@@ -5,7 +5,7 @@
 //! unknowns U-0082, U-0083, and U-0084.
 
 use top_rcheevos::console::ids::{
-    GAME_GEAR, MASTER_SYSTEM, MEGA_DRIVE, NEO_GEO_CD, SEGA_32X, SEGA_CD, SG1000,
+    ARCADE, GAME_GEAR, MASTER_SYSTEM, MEGA_DRIVE, NEO_GEO_CD, SEGA_32X, SEGA_CD, SG1000,
 };
 use top_rcheevos::libretro::{LibretroMemoryRegions, MemoryDescriptor, is_system_allowed};
 
@@ -445,6 +445,51 @@ fn ngcd_work_ram_and_card_non_collision() {
     assert_eq!(read_slice(&regions, 0x00_0000, 4), wram[..4]);
     assert_eq!(read_slice(&regions, 0x00_f2fe, 4), wram[0xf2fe..0xf302]);
     assert_eq!(read_slice(&regions, 0x00_fffc, 4), wram[0xfffc..0x1_0000]);
+}
+
+#[test]
+fn neogeo_work_ram_card_and_backup_descriptors() {
+    // Exact descriptors published by `top-libretro/src/ffi/memory.rs` for Neo Geo AES/MVS.
+    // `rcheevos` v12.5.0 defines no memory region table for `RC_CONSOLE_ARCADE` (27),
+    // so `from_memory_map` returns `None` until published arcade Neo Geo mappings are
+    // confirmed (crates/top-rcheevos/tests/neogeo.rs, top-session/src/neogeo/achievements.rs).
+    let wram = asymmetric_pattern(0x1_0000, 43, 0x17);
+    let card = asymmetric_pattern(0x0800, 19, 0x55);
+    let backup = asymmetric_pattern(0x1_0000, 29, 0x99);
+
+    let descs = [
+        MemoryDescriptor {
+            flags: RETRO_MEMDESC_SYSTEM_RAM | RETRO_MEMDESC_BIGENDIAN | RETRO_MEMDESC_CONST,
+            data: &wram,
+            offset: 0,
+            start: 0x10_0000,
+            select: 0,
+            disconnect: 0,
+            len: wram.len(),
+            addrspace: None,
+        },
+        MemoryDescriptor {
+            flags: RETRO_MEMDESC_SAVE_RAM,
+            data: &card,
+            offset: 0,
+            start: 0,
+            select: 0,
+            disconnect: 0,
+            len: card.len(),
+            addrspace: Some("SRAM"),
+        },
+        MemoryDescriptor {
+            flags: RETRO_MEMDESC_SAVE_RAM | RETRO_MEMDESC_CONST,
+            data: &backup,
+            offset: 0,
+            start: 0xd0_0000,
+            select: 0,
+            disconnect: 0,
+            len: backup.len(),
+            addrspace: Some("BACKUP"),
+        },
+    ];
+    assert!(LibretroMemoryRegions::from_memory_map(ARCADE, &descs).is_none());
 }
 
 #[test]

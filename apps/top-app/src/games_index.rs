@@ -2,7 +2,7 @@
 //! Published game database. All filesystem and HTTPS operations run on a desktop worker.
 mod compat;
 mod library;
-pub(crate) use library::library_records;
+pub(crate) use library::{cached_music_tracks, library_records};
 
 use serde::{Deserialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};

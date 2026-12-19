@@ -28,12 +28,17 @@
 //! ```text
 //! A  alias, set                       an extra name for the recipe of <set>
 //! R  id, set, parent, bios, support, board, cart_ram, ngh, alias_of,
-//!    transforms, devices, notes, provenance
+//!    transforms, devices, notes, provenance, qual_status, qual_evidence_sha256
 //! G  region, declared size, normalized SHA-256     starts a region of the last R
 //! L  sha1, size, crc32, name, flags, op            one step of the last G
 //! ```
 //!
-//! `support` is `runnable`, `listed-only` or `refused`. `transforms`, `devices`
+//! `support` is `runnable`, `listed-only` or `refused`. `qual_status` is
+//! `identified-by-catalogue` or `supported` (I-NG-QUAL, plan D13);
+//! `qual_evidence_sha256` is `-` or the 64-digit lowercase hex SHA-256 of the
+//! qualification evidence record. Minimal synthetic test lines may omit the
+//! trailing two columns (14 fields), defaulting to `identified-by-catalogue`
+//! and `-`. `transforms`, `devices`
 //! and `notes` are comma-separated tokens. `op` is a comma-separated list of
 //! chunks: `Copy|WordSwap|Lane2|Lane4|WordLane4:offset:length` starts a member
 //! and picks its interleave, `Continue:offset:length` takes the next bytes of
@@ -193,6 +198,43 @@ impl Support {
             Self::Runnable => "runnable",
             Self::ListedOnly => "listed-only",
             Self::Refused => "refused",
+        }
+    }
+}
+
+/// Per-revision qualification status recorded in the catalogue (I-NG-QUAL,
+/// plan D13).
+///
+/// Every row starts as [`Self::IdentifiedByCatalogue`]. A row rises to
+/// [`Self::Supported`] only after passing its content, boot and device checks
+/// with a recorded evidence SHA-256.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum QualStatus {
+    /// Known to the catalogue; not yet promoted by qualification runs.
+    #[default]
+    IdentifiedByCatalogue,
+    /// Passed content, boot and applicable device checks with pinned evidence.
+    Supported,
+}
+
+impl QualStatus {
+    /// Parse the catalogue/matrix qualification status string.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "identified-by-catalogue" => Some(Self::IdentifiedByCatalogue),
+            "supported" => Some(Self::Supported),
+            _ => None,
+        }
+    }
+
+    /// Stable machine-readable key used in `recipes.tsv` and
+    /// `docs/process/neogeo-qual-matrix.tsv`.
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::IdentifiedByCatalogue => "identified-by-catalogue",
+            Self::Supported => "supported",
         }
     }
 }
@@ -375,6 +417,10 @@ pub struct Recipe {
     pub notes: Vec<String>,
     /// Where the recipe comes from and whether it was reviewed.
     pub provenance: String,
+    /// Per-revision qualification status (I-NG-QUAL, plan D13).
+    pub qual_status: QualStatus,
+    /// SHA-256 of the canonical qualification evidence record, when recorded.
+    pub qual_evidence_sha256: Option<[u8; 32]>,
     /// Regions in file order.
     pub regions: Vec<RegionPlan>,
 }
@@ -869,8 +915,8 @@ fn optional(text: &str) -> Option<String> {
 }
 
 fn parse_recipe(fields: &[&str], line: usize) -> Result<Recipe, CatalogueError> {
-    if fields.len() != 14 {
-        return fail(line, "a recipe line has 13 fields");
+    if fields.len() != 14 && fields.len() != 16 {
+        return fail(line, "a recipe line has 13 or 15 fields");
     }
     let id = fields[1];
     if PreparedImage::new(id, 0).is_err() {
@@ -894,6 +940,27 @@ fn parse_recipe(fields: &[&str], line: usize) -> Result<Recipe, CatalogueError> 
                 .or_else(|_| fail(line, "ngh is too large"))?,
         )
     };
+    let (qual_status, qual_evidence_sha256) = if fields.len() == 16 {
+        let qs = QualStatus::parse(fields[14])
+            .map_or_else(|| fail(line, "unknown qualification status"), Ok)?;
+        let evidence = if fields[15] == "-" {
+            None
+        } else {
+            Some(hex::<32>(fields[15], line, "qualification evidence")?)
+        };
+        if qs == QualStatus::Supported && evidence.is_none() {
+            return fail(
+                line,
+                "supported row requires a qualification evidence SHA-256",
+            );
+        }
+        if qs == QualStatus::Supported && support != Support::Runnable {
+            return fail(line, "supported row must have support level runnable");
+        }
+        (qs, evidence)
+    } else {
+        (QualStatus::IdentifiedByCatalogue, None)
+    };
     Ok(Recipe {
         id: id.to_owned(),
         set: fields[2].to_owned(),
@@ -908,6 +975,8 @@ fn parse_recipe(fields: &[&str], line: usize) -> Result<Recipe, CatalogueError> 
         devices: list(fields[11], line, "devices")?,
         notes: list(fields[12], line, "notes")?,
         provenance: fields[13].to_owned(),
+        qual_status,
+        qual_evidence_sha256,
         regions: Vec::new(),
     })
 }
@@ -1353,6 +1422,40 @@ mod tests {
         let kof98 = catalogue.resolve_name("kof98").unwrap();
         assert_eq!(kof98.recipe.id, "neogeo.kof98.r1");
         assert!(!kof98.recipe.regions.is_empty());
+        assert!(
+            catalogue
+                .recipes()
+                .iter()
+                .all(|r| r.qual_status == QualStatus::IdentifiedByCatalogue
+                    && r.qual_evidence_sha256.is_none())
+        );
+    }
+
+    #[test]
+    fn qual_status_columns_parse_and_enforce_invariants() {
+        let ev = "ab".repeat(32);
+        let ok_supported = format!(
+            "R\tneogeo.s.r1\ts\t\t\trunnable\tstandard\t0\t\t\t\t\t\treviewed:t:2026-12-19\tsupported\t{ev}"
+        );
+        let cat = Catalogue::parse(&ok_supported).unwrap();
+        let r = cat.by_set("s").unwrap();
+        assert_eq!(r.qual_status, QualStatus::Supported);
+        assert_eq!(r.qual_evidence_sha256, Some([0xab; 32]));
+
+        let no_ev = "R\tneogeo.s.r1\ts\t\t\trunnable\tstandard\t0\t\t\t\t\t\treviewed:t:2026-12-19\tsupported\t-";
+        assert!(Catalogue::parse(no_ev).is_err());
+
+        let not_runnable = format!(
+            "R\tneogeo.s.r1\ts\t\t\tlisted-only\tstandard\t0\t\t\t\t\t\tdraft\tsupported\t{ev}"
+        );
+        assert!(Catalogue::parse(&not_runnable).is_err());
+
+        let bad_status =
+            "R\tneogeo.s.r1\ts\t\t\tlisted-only\tstandard\t0\t\t\t\t\t\tdraft\tunknown\t-";
+        assert!(Catalogue::parse(bad_status).is_err());
+
+        let bad_count = "R\tneogeo.s.r1\ts\t\t\tlisted-only\tstandard\t0\t\t\t\t\t\tdraft\tidentified-by-catalogue";
+        assert!(Catalogue::parse(bad_count).is_err());
     }
 
     #[test]

@@ -24,10 +24,14 @@ pub enum Profile {
     SportsPad,
     Phaser,
     ScKeyboard,
+    NeoGeoMahjong,
+    NeoGeoIrrMaze,
+    NeoGeoKizuna4p,
+    NeoGeoDial,
 }
 
 impl Profile {
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 23] = [
         Self::Md3,
         Self::Md6,
         Self::TeamPlayer,
@@ -47,6 +51,10 @@ impl Profile {
         Self::SportsPad,
         Self::Phaser,
         Self::ScKeyboard,
+        Self::NeoGeoMahjong,
+        Self::NeoGeoIrrMaze,
+        Self::NeoGeoKizuna4p,
+        Self::NeoGeoDial,
     ];
 
     #[must_use]
@@ -71,6 +79,10 @@ impl Profile {
             Self::SportsPad => "Sports Pad",
             Self::Phaser => "Light Phaser",
             Self::ScKeyboard => "SC-3000 keyboard",
+            Self::NeoGeoMahjong => "Neo Geo mahjong panel",
+            Self::NeoGeoIrrMaze => "Irritating Maze trackball",
+            Self::NeoGeoKizuna4p => "Kizuna 4P adapter (NEO-FTC1B)",
+            Self::NeoGeoDial => "Pop 'n Bounce dial",
         }
     }
 
@@ -96,6 +108,10 @@ impl Profile {
             Self::SportsPad => "sports-pad",
             Self::Phaser => "light-phaser",
             Self::ScKeyboard => "sc-keyboard",
+            Self::NeoGeoMahjong => "neogeo-mahjong",
+            Self::NeoGeoIrrMaze => "neogeo-irrmaze",
+            Self::NeoGeoKizuna4p => "neogeo-kizuna4p",
+            Self::NeoGeoDial => "neogeo-dial",
         }
     }
 
@@ -124,6 +140,12 @@ impl Profile {
             (Layout::MasterSystem, Some(top_session::SMS_PADDLE)) => Some(Self::Paddle),
             (Layout::MasterSystem, Some(top_session::SMS_SPORTS_PAD)) => Some(Self::SportsPad),
             (Layout::GameGear, _) => Some(Self::GgPad),
+            (Layout::NeoGeo, Some(top_session::NEOGEO_MAHJONG)) => Some(Self::NeoGeoMahjong),
+            (Layout::NeoGeo, Some(top_session::NEOGEO_IRRMAZE_TRACKBALL)) => {
+                Some(Self::NeoGeoIrrMaze)
+            }
+            (Layout::NeoGeo, Some(top_session::NEOGEO_KIZUNA_4P)) => Some(Self::NeoGeoKizuna4p),
+            (Layout::NeoGeo, Some(top_session::NEOGEO_POPBOUNCE_DIAL)) => Some(Self::NeoGeoDial),
             _ => None,
         }
     }
@@ -152,13 +174,17 @@ impl Profile {
                 .iter()
                 .map(|&(bit, name, usage, _)| (bit, name, Some(usage)))
                 .collect(),
-            Self::TeamPlayer | Self::EaTap => (0..4)
+            Self::TeamPlayer | Self::EaTap | Self::NeoGeoKizuna4p => (0..4)
                 .flat_map(|socket| {
                     Self::Md6
                         .actions()
                         .into_iter()
                         .map(move |(action, name, usage)| (16 * socket + action, name, usage))
                 })
+                .collect(),
+            Self::NeoGeoMahjong => NEOGEO_MAHJONG_KEYS
+                .iter()
+                .map(|&(action, name, usage)| (action, name, Some(usage)))
                 .collect(),
             Self::Md3 | Self::Md6 => {
                 rows.extend([
@@ -208,6 +234,8 @@ impl Profile {
                     Self::Justifier => &["Trigger", "Start"],
                     Self::SportsPad => &["Button 1", "Button 2"],
                     Self::Phaser => &["Trigger"],
+                    Self::NeoGeoIrrMaze => &["P1 A", "P1 B", "P2 A", "P2 B"],
+                    Self::NeoGeoDial => &["Button 1"],
                     _ => &["Fire"],
                 };
                 (0..)
@@ -223,6 +251,30 @@ impl Profile {
         format!("input.{}.{port}.{action}", self.key())
     }
 }
+
+/// Arcade Neo Geo mahjong panel key actions: `(action_id, label, default_usb_usage)`.
+/// `action_id = row * 8 + bit` (S-NG-MVS quirk 16).
+pub(super) const NEOGEO_MAHJONG_KEYS: &[(u16, &str, u16)] = &[
+    (0, "A", 0x04),
+    (1, "B", 0x05),
+    (2, "C", 0x06),
+    (3, "D", 0x07),
+    (4, "E", 0x08),
+    (5, "F", 0x09),
+    (6, "G", 0x0a),
+    (8, "H", 0x0b),
+    (9, "I", 0x0c),
+    (10, "J", 0x0d),
+    (11, "K", 0x0e),
+    (12, "L", 0x0f),
+    (13, "M", 0x10),
+    (14, "N", 0x11),
+    (16, "PON", 0x12),
+    (17, "CHI", 0x13),
+    (18, "KAN", 0x14),
+    (19, "RON", 0x15),
+    (20, "REACH", 0x16),
+];
 
 #[derive(Clone, Debug, Default)]
 pub struct ProfileBindings {

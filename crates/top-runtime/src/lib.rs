@@ -4,6 +4,7 @@
 pub mod achievements;
 mod audio;
 pub use audio::editor as editor_audio;
+pub use audio::neogeo_soundtrack;
 mod clock;
 pub mod config;
 pub mod content;
@@ -50,14 +51,16 @@ pub use observe::{PacketIdentity, SharedObservation};
 pub use pacing::vsync_interval;
 pub use session::{FieldCadence, FixedVsyncField, LinkedGgSession, RuntimeSession};
 pub use top_session::{
-    NEOGEO_BIOS_KEY, NEOGEO_BOARD_KEY, NEOGEO_CROP_304_KEY, NEOGEO_DIP_CHUTES_KEY,
-    NEOGEO_DIP_COMM_ID_KEY, NEOGEO_DIP_CONTROLLER_KEY, NEOGEO_DIP_FREE_PLAY_KEY,
-    NEOGEO_DIP_FREEZE_KEY, NEOGEO_DIP_LINK_KEY, NEOGEO_DIP_SETTING_KEY, NEOGEO_MEMCARD_BYTES,
-    NEOGEO_REGION_KEY, NEOGEO_RTC_KEY, NEOGEO_RUN_AHEAD_KEY, NGCD_PROTECTION_OPTION_KEY,
-    NGCD_SPEED_OPTION_KEY, NeoGeoAvailability, NeoGeoBoard, NeoGeoBoardVariant, NeoGeoBootError,
-    NeoGeoCabinetBoot, NeoGeoCalendar, NeoGeoCardBoot, NeoGeoCardSlot, NeoGeoFirmware,
-    NeoGeoFirmwareClass, NeoGeoFit, NeoGeoInput, NeoGeoMovie, NeoGeoMovieEntry, NeoGeoOpenError,
-    NeoGeoOpenRequest, NeoGeoReplayIdentity, NeoGeoRtcChoice, NeoGeoRtcOrigin, NeoGeoRtcPolicy,
+    NEOGEO_BIOS_KEY, NEOGEO_BOARD_KEY, NEOGEO_CONTROLLER_KEY, NEOGEO_CROP_304_KEY,
+    NEOGEO_DIP_CHUTES_KEY, NEOGEO_DIP_COMM_ID_KEY, NEOGEO_DIP_CONTROLLER_KEY,
+    NEOGEO_DIP_FREE_PLAY_KEY, NEOGEO_DIP_FREEZE_KEY, NEOGEO_DIP_LINK_KEY, NEOGEO_DIP_SETTING_KEY,
+    NEOGEO_IRRMAZE_TRACKBALL, NEOGEO_JOYPAD, NEOGEO_KIZUNA_4P, NEOGEO_MAHJONG,
+    NEOGEO_MEMCARD_BYTES, NEOGEO_POPBOUNCE_DIAL, NEOGEO_REGION_KEY, NEOGEO_RTC_KEY,
+    NEOGEO_RUN_AHEAD_KEY, NGCD_PROTECTION_OPTION_KEY, NGCD_SPEED_OPTION_KEY, NeoGeoAvailability,
+    NeoGeoBoard, NeoGeoBoardVariant, NeoGeoBootError, NeoGeoCabinetBoot, NeoGeoCalendar,
+    NeoGeoCardBoot, NeoGeoCardSlot, NeoGeoControllerKind, NeoGeoFirmware, NeoGeoFirmwareClass,
+    NeoGeoFit, NeoGeoInput, NeoGeoMovie, NeoGeoMovieEntry, NeoGeoOpenError, NeoGeoOpenRequest,
+    NeoGeoPeripherals, NeoGeoReplayIdentity, NeoGeoRtcChoice, NeoGeoRtcOrigin, NeoGeoRtcPolicy,
     NeoGeoRtcSeed, NeoGeoSaves, NeoGeoSession, NeoGeoStart, NeoGeoUpd4990a, NgcdFirmwareClass,
     NgcdReplayIdentity, NgcdSession, ResolvedNeoGeoSettings, ResolvedNgcdSettings,
     neogeo_open_saves, neogeo_option_schema, ngcd_card_filename,
@@ -361,6 +364,12 @@ pub struct NeoGeoStatus {
     pub saves_detached: bool,
     pub dips: u8,
     pub active_card_id: Option<[u8; 16]>,
+    pub active_cabinet_id: Option<[u8; 16]>,
+    pub active_slot: u8,
+    pub slot_count: u8,
+    pub led1: u8,
+    pub led2: u8,
+    pub marquee_lamp: Option<u8>,
 }
 
 /// Host command for Neo Geo MVS cabinet switches and memory-card management.
@@ -368,6 +377,10 @@ pub struct NeoGeoStatus {
 pub enum NeoGeoCabinetAction {
     Coin1,
     Coin2,
+    Coin3,
+    Coin4,
+    NextGame,
+    PrevGame,
     Test,
     Service,
     SetLiveDip {

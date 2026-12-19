@@ -673,3 +673,159 @@ fn ram_codes_apply_through_the_session_gate_and_preserve_identity() {
     );
     assert_eq!(claimed.mark_cartridge_patched(), Err(DebugError::Refused));
 }
+
+fn boot_mvs_variant_controller(
+    variant: top_core::neogeo::BoardVariant,
+    controller: ControllerKind,
+) -> NeoGeoSession {
+    let cabinet = CabinetBoot {
+        fit: variant.fit(),
+        ..CabinetBoot::default()
+    };
+    let system = System::neogeo_boot_variant_with_controller(
+        variant,
+        controller,
+        synthetic_firmware_exec(Board::Mvs),
+        Some(synthetic_cartridge()),
+        &cabinet,
+        &CardBoot::default(),
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    NeoGeoSession::from_neogeo_system(system)
+}
+
+#[test]
+fn special_controller_ports_and_push_events_route_to_core_mux() {
+    use top_core::neogeo::BoardVariant;
+
+    // Mahjong panel: port 0 advertises NEOGEO_MAHJONG, port 1 stays NEOGEO_JOYPAD.
+    let mut mahjong = boot_mvs_variant_controller(BoardVariant::Mv1, ControllerKind::Mahjong);
+    assert_eq!(mahjong.device(0), Some(NEOGEO_MAHJONG));
+    assert_eq!(mahjong.device(1), Some(NEOGEO_JOYPAD));
+    mahjong
+        .push_event(HostEvent {
+            at: None,
+            kind: HostEventKind::NeoGeoMahjong {
+                rows: [0x05, 0x02, 0x10],
+            },
+        })
+        .unwrap();
+    assert_eq!(
+        mahjong
+            .integrity()
+            .options
+            .iter()
+            .find(|(k, _)| k == NEOGEO_CONTROLLER_KEY),
+        Some(&(NEOGEO_CONTROLLER_KEY.into(), "mahjong".into()))
+    );
+
+    // Irritating Maze: port 0 advertises NEOGEO_IRRMAZE_TRACKBALL; mouse/trackball accepted.
+    let mut irrmaze = boot_mvs_variant_controller(BoardVariant::Mv1B, ControllerKind::IrrMaze);
+    assert_eq!(irrmaze.device(0), Some(NEOGEO_IRRMAZE_TRACKBALL));
+    irrmaze
+        .push_event(HostEvent {
+            at: None,
+            kind: HostEventKind::Trackball {
+                port: 0,
+                input: top_host_api::TrackballInput {
+                    delta: [5, -3],
+                    buttons: 0x03,
+                },
+            },
+        })
+        .unwrap();
+    irrmaze
+        .push_event(HostEvent {
+            at: None,
+            kind: HostEventKind::Mouse {
+                port: 0,
+                dx: 2,
+                dy: 4,
+                buttons: 0x01,
+            },
+        })
+        .unwrap();
+    assert_eq!(
+        irrmaze.push_event(HostEvent {
+            at: None,
+            kind: HostEventKind::NeoGeoMahjong { rows: [1, 0, 0] },
+        }),
+        Err(EventError::Unsupported)
+    );
+
+    // kizuna4p: accepts TapPad sockets 0..4 and keeps P1/P2 start/select independent.
+    let mut kizuna = boot_mvs_variant_controller(BoardVariant::Mv1C, ControllerKind::Kizuna4p);
+    assert_eq!(kizuna.device(0), Some(NEOGEO_KIZUNA_4P));
+    assert_eq!(kizuna.device(1), Some(NEOGEO_KIZUNA_4P));
+    kizuna
+        .push_event(HostEvent {
+            at: None,
+            kind: HostEventKind::TapPad {
+                ea: false,
+                port: 0,
+                socket: 0,
+                buttons: 1 << 3, // P1 Start
+            },
+        })
+        .unwrap();
+    kizuna
+        .push_event(HostEvent {
+            at: None,
+            kind: HostEventKind::TapPad {
+                ea: false,
+                port: 0,
+                socket: 1,
+                buttons: 1 << 4, // P2 Up (does not clobber P1 Start)
+            },
+        })
+        .unwrap();
+    kizuna
+        .push_event(HostEvent {
+            at: None,
+            kind: HostEventKind::TapPad {
+                ea: false,
+                port: 0,
+                socket: 3,
+                buttons: (1 << 3) | (1 << 7), // P4 Start + Right
+            },
+        })
+        .unwrap();
+    assert_eq!(kizuna.start_select, 0x01);
+    assert_eq!(kizuna.extra_starts, 0x02);
+
+    // Pop 'n Bounce dial: accepts both Trackball and Paddle events on ports 0 and 1.
+    let mut dial = boot_mvs_variant_controller(BoardVariant::Mv1, ControllerKind::PopBounceDial);
+    assert_eq!(dial.device(0), Some(NEOGEO_POPBOUNCE_DIAL));
+    assert_eq!(dial.device(1), Some(NEOGEO_POPBOUNCE_DIAL));
+    dial.push_event(HostEvent {
+        at: None,
+        kind: HostEventKind::Trackball {
+            port: 0,
+            input: top_host_api::TrackballInput {
+                delta: [10, 0],
+                buttons: 1,
+            },
+        },
+    })
+    .unwrap();
+    dial.push_event(HostEvent {
+        at: None,
+        kind: HostEventKind::Paddle {
+            port: 1,
+            position: 40,
+            fire: false,
+        },
+    })
+    .unwrap();
+    dial.push_event(HostEvent {
+        at: None,
+        kind: HostEventKind::Paddle {
+            port: 1,
+            position: 52,
+            fire: true,
+        },
+    })
+    .unwrap();
+    assert_eq!(dial.dial_prev, [None, Some(52)]);
+}

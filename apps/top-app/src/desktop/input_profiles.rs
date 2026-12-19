@@ -27,7 +27,10 @@ pub(super) fn migrate(config: &mut Config) {
 fn ports(profile: Profile) -> &'static [usize] {
     match profile {
         Profile::Menacer | Profile::Justifier | Profile::EaTap | Profile::XbandKeyboard => &[1],
-        Profile::ScKeyboard => &[0],
+        Profile::ScKeyboard
+        | Profile::NeoGeoMahjong
+        | Profile::NeoGeoIrrMaze
+        | Profile::NeoGeoKizuna4p => &[0],
         _ => &[0, 1],
     }
 }
@@ -139,6 +142,10 @@ fn group(profile: Profile) -> &'static str {
         | Profile::XbandKeyboard => "Mega Drive / 32X / Mega CD",
         Profile::GgPad => "Game Gear",
         Profile::SgPad | Profile::ScKeyboard => "SG-1000 / SC-3000",
+        Profile::NeoGeoMahjong
+        | Profile::NeoGeoIrrMaze
+        | Profile::NeoGeoKizuna4p
+        | Profile::NeoGeoDial => "Neo Geo",
         _ => "Master System",
     }
 }
@@ -191,8 +198,14 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                     System::GameGear => p == Profile::GgPad,
                     System::Sg1000 => p == Profile::SgPad,
                     System::Sc3000 => matches!(p, Profile::SgPad | Profile::ScKeyboard),
-                    System::NeoGeo
-                    | System::NeoGeoCd
+                    System::NeoGeo => matches!(
+                        p,
+                        Profile::NeoGeoMahjong
+                            | Profile::NeoGeoIrrMaze
+                            | Profile::NeoGeoKizuna4p
+                            | Profile::NeoGeoDial
+                    ),
+                    System::NeoGeoCd
                     | System::Atari2600
                     | System::NeoGeoPocket
                     | System::NeoGeoPocketColor
@@ -334,7 +347,10 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 BindingRow {
                     action: if matches!(
                         profile,
-                        Profile::TeamPlayer | Profile::TenKey | Profile::EaTap
+                        Profile::TeamPlayer
+                            | Profile::TenKey
+                            | Profile::EaTap
+                            | Profile::NeoGeoKizuna4p
                     ) {
                         format!("Pad {} {name}", action / 16 + 1)
                     } else if name.is_empty() {
@@ -511,6 +527,22 @@ mod tests {
         assert_eq!(Profile::XbandKeyboard.name(), "XBAND keyboard");
         assert_eq!(group(Profile::XbandKeyboard), "Mega Drive / 32X / Mega CD");
         assert_eq!(ports(Profile::XbandKeyboard), &[1]);
+    }
+
+    #[test]
+    fn neogeo_special_profiles_register_expected_groups_and_ports() {
+        for p in [
+            Profile::NeoGeoMahjong,
+            Profile::NeoGeoIrrMaze,
+            Profile::NeoGeoKizuna4p,
+            Profile::NeoGeoDial,
+        ] {
+            assert_eq!(group(p), "Neo Geo", "{p:?}");
+        }
+        assert_eq!(ports(Profile::NeoGeoMahjong), &[0]);
+        assert_eq!(ports(Profile::NeoGeoIrrMaze), &[0]);
+        assert_eq!(ports(Profile::NeoGeoKizuna4p), &[0]);
+        assert_eq!(ports(Profile::NeoGeoDial), &[0, 1]);
     }
 
     #[test]

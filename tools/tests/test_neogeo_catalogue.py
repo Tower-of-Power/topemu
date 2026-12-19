@@ -164,9 +164,11 @@ class RecipeTests(unittest.TestCase):
         rows = {l.split("\t")[2]: l.split("\t") for l in text.splitlines() if l.startswith("R\t")}
         self.assertEqual(rows["alpha"][5], "runnable")
         self.assertTrue(rows["alpha"][13].startswith("reviewed:tester:2026-12-01;"))
+        self.assertEqual(rows["alpha"][14:], ["identified-by-catalogue", "-"])
         for name in ("alphab", "crypt", "zeta"):
             self.assertEqual(rows[name][5], "listed-only", name)
             self.assertTrue(rows[name][13].startswith("draft;"), name)
+            self.assertEqual(rows[name][14:], ["identified-by-catalogue", "-"], name)
 
     def test_review_decisions_land_in_the_recipe(self):
         rows = {l.split("\t")[2]: l.split("\t") for l in generate()["recipes.tsv"].splitlines()
@@ -289,6 +291,13 @@ class InputErrorTests(unittest.TestCase):
         self.assert_refused("defined twice", review_text="alias a alpha\nalias a zeta\n")
         self.assert_refused("names unknown set", review_text="alias a nowhere\n")
         self.assert_refused("norm needs", review_text="norm alpha Q abc\n")
+        self.assert_refused("unknown qual status", review_text="qual alpha maybe -\n")
+        self.assert_refused("supported row requires", review_text="qual alpha supported -\n")
+        self.assert_refused(
+            "cannot be supported while support is",
+            review_text=f"qual alpha supported {'ab' * 32}\n",
+        )
+        self.assert_refused("unknown set", review_text="qual nowhere identified-by-catalogue -\n")
 
 
 class FbneoTests(unittest.TestCase):
@@ -359,6 +368,9 @@ class CommittedDataTests(unittest.TestCase):
                 fields = line.split("\t")
                 level = review.support.get(fields[2], ("listed-only", "", ""))[0]
                 self.assertEqual(fields[5], level, fields[2])
+                qual_status, qual_ev = review.qual.get(fields[2], ("identified-by-catalogue", "-"))
+                self.assertEqual(fields[14], qual_status, fields[2])
+                self.assertEqual(fields[15], qual_ev, fields[2])
 
     def test_every_line_matches_the_grammar_the_crate_parses(self):
         token = re.compile(r"^[a-z0-9._-]{1,48}$")
@@ -370,9 +382,11 @@ class CommittedDataTests(unittest.TestCase):
             fields = line.split("\t")
             where = f"recipes.tsv:{number}"
             if fields[0] == "R":
-                self.assertEqual(len(fields), 14, where)
+                self.assertEqual(len(fields), 16, where)
                 self.assertRegex(fields[1], r"^[a-z0-9._-]{1,64}$", where)
                 self.assertRegex(fields[2], token, where)
+                self.assertIn(fields[14], ("identified-by-catalogue", "supported"), where)
+                self.assertTrue(fields[15] == "-" or re.match(r"^[0-9a-f]{64}$", fields[15]), where)
             elif fields[0] == "G":
                 self.assertEqual(len(fields), 4, where)
             elif fields[0] == "L":

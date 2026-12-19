@@ -189,11 +189,24 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         })
     }
 
-    /// Whether the mouse drives a jack: a Mega Drive mouse, or an Atari 2600
-    /// paddle, driving controller, pointing device or `MindLink`.
+    /// Whether the mouse drives a jack: a Mega Drive mouse, a Neo Geo trackball
+    /// or dial, or an Atari 2600 paddle, driving controller, pointing device or
+    /// `MindLink`.
     pub(super) fn md_mouse(&self) -> bool {
         self.game.as_ref().is_some_and(|game| {
             let status = game.core.runtime.status();
+            if game.family == top_content::Family::NeoGeo {
+                return [status.port_one_device, status.port_two_device]
+                    .into_iter()
+                    .flatten()
+                    .any(|device| {
+                        matches!(
+                            device,
+                            top_session::NEOGEO_IRRMAZE_TRACKBALL
+                                | top_session::NEOGEO_POPBOUNCE_DIAL
+                        )
+                    });
+            }
             if game.family == top_content::Family::Atari2600 {
                 return [status.port_one_device, status.port_two_device]
                     .into_iter()

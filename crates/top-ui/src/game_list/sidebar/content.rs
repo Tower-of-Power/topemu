@@ -800,7 +800,21 @@ impl Panel<'_> {
         let Some(track) = player.tracks.get(player.selected) else {
             return;
         };
-        ui.strong(format!("Track {:02}   ·   CD audio", track.number));
+        let source = player.source_label.as_deref().unwrap_or("CD audio");
+        let selected_name = player
+            .track_names
+            .get(player.selected)
+            .and_then(Option::as_deref);
+        let selected_code = player.track_codes.get(player.selected).copied().flatten();
+        let heading = match (selected_name, selected_code) {
+            (Some(name), Some(code)) => format!("{name}   ·   ${code:02X} · {source}"),
+            (Some(name), None) => format!("{name}   ·   {source}"),
+            (None, Some(code)) => {
+                format!("Track {:02} (${code:02X})   ·   {source}", track.number)
+            }
+            (None, None) => format!("Track {:02}   ·   {source}", track.number),
+        };
+        ui.strong(heading);
         ui.horizontal(|ui| {
             ui.monospace(track_time(player.position));
             let scrub = self.id.with(("seek", game.id, player.selected));
@@ -808,7 +822,9 @@ impl Panel<'_> {
                 .data(|d| d.get_temp::<u32>(scrub))
                 .unwrap_or(player.position);
             ui.spacing_mut().slider_width = (ui.available_width() - 58.).max(60.);
-            let seek = ui.add(
+            let can_seek = player.seekable && !player.loading && track.sectors > 0;
+            let seek = ui.add_enabled(
+                can_seek,
                 egui::Slider::new(&mut pos, 0..=track.sectors.saturating_sub(1)).show_value(false),
             );
             self.register(ui, &seek, false);
@@ -837,7 +853,16 @@ impl Panel<'_> {
         });
         ui.separator();
         for (index, item) in player.tracks.iter().enumerate() {
-            let label = format!("Track {:02}     {}", item.number, track_time(item.sectors));
+            let name = player.track_names.get(index).and_then(Option::as_deref);
+            let code = player.track_codes.get(index).copied().flatten();
+            let duration = track_time(item.sectors);
+            let label = match (name, code) {
+                (Some(name), _) => format!("{:02}. {name}     {duration}", item.number),
+                (None, Some(code)) => {
+                    format!("Track {:02} (${code:02X})     {duration}", item.number)
+                }
+                (None, None) => format!("Track {:02}     {duration}", item.number),
+            };
             let button = if index == player.selected {
                 Button::secondary(&label)
             } else {

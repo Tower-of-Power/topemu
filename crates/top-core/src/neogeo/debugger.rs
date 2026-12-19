@@ -652,26 +652,25 @@ impl System<NeoGeo> {
     #[must_use]
     pub fn neogeo_debug_memory(&self, memory: NeoGeoDebugMemory) -> &[u8] {
         let sys = &self.machine.sys;
+        let active = sys.controls.active_slot();
         match memory {
             NeoGeoDebugMemory::Work => sys.memory.ram[WORK].bytes(),
             NeoGeoDebugMemory::SoundRam => sys.memory.ram[SOUND_RAM].bytes(),
             NeoGeoDebugMemory::Palette => sys.memory.video.palette_bytes(),
-            NeoGeoDebugMemory::Program => sys.config.cartridge.as_ref().map_or(&[], |c| &c.p),
+            NeoGeoDebugMemory::Program => sys.config.cartridge_at(active).map_or(&[], |c| &c.p),
             NeoGeoDebugMemory::Bios => sys.config.firmware.bios(),
             NeoGeoDebugMemory::Backup => sys.memory.backup.as_ref().map_or(&[], |ram| ram.bytes()),
             NeoGeoDebugMemory::Card => sys.memory.card.bytes(),
             NeoGeoDebugMemory::Vram => sys.memory.video.vram_bytes(),
-            NeoGeoDebugMemory::Sprites => sys.config.cartridge.as_ref().map_or(&[], |c| &c.c),
-            NeoGeoDebugMemory::CartridgeFix => sys.config.cartridge.as_ref().map_or(&[], |c| &c.s),
+            NeoGeoDebugMemory::Sprites => sys.config.cartridge_at(active).map_or(&[], |c| &c.c),
+            NeoGeoDebugMemory::CartridgeFix => {
+                sys.config.cartridge_at(active).map_or(&[], |c| &c.s)
+            }
             NeoGeoDebugMemory::BoardFix => sys.config.firmware.sfix().unwrap_or(&[]),
-            NeoGeoDebugMemory::CartRam => sys
-                .memory
-                .cart_ram
+            NeoGeoDebugMemory::CartRam => sys.memory.cart_ram[active]
                 .as_ref()
                 .map_or(&[], top_state::MemBlock::bytes),
-            NeoGeoDebugMemory::PvcRam => sys
-                .memory
-                .pvc_ram
+            NeoGeoDebugMemory::PvcRam => sys.memory.pvc_ram[active]
                 .as_ref()
                 .map_or(&[], top_state::MemBlock::bytes),
         }
@@ -746,12 +745,15 @@ impl System<NeoGeo> {
     #[must_use]
     pub fn neogeo_debug_banks_protection(&self) -> NeoGeoBanksProtectionView {
         let sys = &self.machine.sys;
-        let c = &sys.controls;
-        let protection = match sys.config.protection() {
-            ProtectionKind::None => match sys.config.cart_ram_profile() {
+        let active = sys.controls.active_slot();
+        let c = &sys.controls.slots[active];
+        let cart = sys.config.cartridge_at(active);
+        let protection = match sys.config.protection_at(active) {
+            ProtectionKind::None => match sys.config.cart_ram_profile_at(active) {
                 CartRamProfile::None => NeoGeoProtectionView::None,
                 CartRamProfile::Ram8K => {
-                    let (bytes, nonzero_bytes) = cart_ram_stats(sys.memory.cart_ram.as_ref());
+                    let (bytes, nonzero_bytes) =
+                        cart_ram_stats(sys.memory.cart_ram[active].as_ref());
                     NeoGeoProtectionView::CartRam8K {
                         bytes,
                         nonzero_bytes,
@@ -759,7 +761,7 @@ impl System<NeoGeo> {
                 }
                 CartRamProfile::Ram8KVlinerIo => {
                     let (cart_ram_bytes, nonzero_bytes) =
-                        cart_ram_stats(sys.memory.cart_ram.as_ref());
+                        cart_ram_stats(sys.memory.cart_ram[active].as_ref());
                     NeoGeoProtectionView::VlinerIo {
                         cart_ram_bytes,
                         nonzero_bytes,
@@ -780,13 +782,11 @@ impl System<NeoGeo> {
             ProtectionKind::MslugxSerial => NeoGeoProtectionView::MslugxSerial {
                 command: c.protection.mslugx.command(),
                 counter: c.protection.mslugx.counter(),
-                workram_hack_enabled: sys.config.mslugx_workram_hack_enabled(),
+                workram_hack_enabled: sys.config.mslugx_workram_hack_enabled_at(active),
                 workram_hack_fired: c.protection.mslugx.workram_hack_fired(),
             },
             ProtectionKind::Pvc => {
-                let ram = sys
-                    .memory
-                    .pvc_ram
+                let ram = sys.memory.pvc_ram[active]
                     .as_ref()
                     .map_or(&[][..], top_state::MemBlock::bytes);
                 let byte = |off: usize| ram.get(off).copied().unwrap_or(0);
@@ -811,7 +811,7 @@ impl System<NeoGeo> {
                 if let Some(variant) = kind.sma_variant() {
                     let plain_latch_active = c.protection.sma.plain_latch_active();
                     let bank_base = if plain_latch_active {
-                        c.pwin.banked_base(sys.config.p_len())
+                        c.pwin.banked_base(sys.config.p_len_at(active))
                     } else {
                         c.protection.sma.banked_base(variant)
                     };
@@ -827,25 +827,21 @@ impl System<NeoGeo> {
                 }
             }
         };
-        let p_bank_base = if sys.config.protection() == ProtectionKind::Pvc {
+        let p_bank_base = if sys.config.protection_at(active) == ProtectionKind::Pvc {
             c.protection.pvc.bank_base() as usize
-        } else if let Some(variant) = sys.config.protection().sma_variant()
+        } else if let Some(variant) = sys.config.protection_at(active).sma_variant()
             && !c.protection.sma.plain_latch_active()
         {
             c.protection.sma.banked_base(variant)
         } else {
-            c.pwin.banked_base(sys.config.p_len())
+            c.pwin.banked_base(sys.config.p_len_at(active))
         };
         NeoGeoBanksProtectionView {
-            cartridge_present: sys.config.cartridge.is_some(),
+            cartridge_present: cart.is_some(),
             p_bank: c.pwin.bank(),
             p_bank_base,
             z80_banks: c.banks.banks(),
-            fix_bank: sys
-                .config
-                .cartridge
-                .as_ref()
-                .map_or(FixBank::None, |cart| cart.fix_bank),
+            fix_bank: cart.map_or(FixBank::None, |cart| cart.fix_bank),
             protection,
         }
     }
@@ -879,10 +875,10 @@ impl System<NeoGeo> {
             .map(|block| inspect::parse_backup_ram(block.bytes()));
         let card_view = inspect::parse_card_format(sys.memory.card.bytes());
         let (fix_source, _) = self.neogeo_debug_fix_source();
+        let active = sys.controls.active_slot();
         let debug_dip_ptr = sys
             .config
-            .cartridge
-            .as_ref()
+            .cartridge_at(active)
             .and_then(|cart| inspect::resolve_debug_dip_pointer(&cart.p));
         let debug_dips = debug_dip_ptr.and_then(|ptr| {
             let work = sys.memory.ram[WORK].bytes();
@@ -920,9 +916,8 @@ impl System<NeoGeo> {
             backup_view,
             card: sys.controls.card,
             card_view,
-            // Single-slot composition today; I-NG-SLOTS1 wires live slot switching.
-            active_slot: 0,
-            slot_count: 1,
+            active_slot: sys.controls.displays.active_slot(),
+            slot_count: sys.config.slot_count,
             fix_source,
             banks_protection: self.neogeo_debug_banks_protection(),
             cart_link_status: self.neogeo_cart_link().map(super::CartLink::status),
@@ -949,12 +944,12 @@ impl System<NeoGeo> {
         if self.machine.canonical().is_err() {
             return Err(DebugWriteMemoryError::Provisional);
         }
+        let active = self.machine.sys.controls.active_slot();
         let Some(ptr) = self
             .machine
             .sys
             .config
-            .cartridge
-            .as_ref()
+            .cartridge_at(active)
             .and_then(|cart| inspect::resolve_debug_dip_pointer(&cart.p))
         else {
             return Err(DebugWriteMemoryError::Unavailable);
@@ -1042,11 +1037,11 @@ impl System<NeoGeo> {
     /// for VGM capture data blocks. Empty slices when no cartridge is fitted.
     #[must_use]
     pub fn neogeo_debug_pcm_regions(&self) -> (&[u8], Option<&[u8]>) {
+        let active = self.machine.sys.controls.active_slot();
         self.machine
             .sys
             .config
-            .cartridge
-            .as_ref()
+            .cartridge_at(active)
             .map_or((&[], None), |c| (&c.va, c.vb.as_deref()))
     }
 
@@ -1140,7 +1135,8 @@ impl System<NeoGeo> {
         sys.audio.silence_chip(cut);
         sys.audio.chip.reset_sound();
         sys.controls.regs.link.reset();
-        sys.controls.banks = top_cart::neogeo::z80_banking::Z80Banks::linear();
+        let active = sys.controls.active_slot();
+        sys.controls.slots[active].banks = top_cart::neogeo::z80_banking::Z80Banks::linear();
         sys.controls.records[1] = top_bus::Transaction::default();
         sys.sound = top_z80::Z80::new(
             sys.config.sound_cpu(),

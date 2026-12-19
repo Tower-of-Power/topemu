@@ -108,12 +108,12 @@ stays populated). Unavailable rows are marked
 | `mv-1c` | MV-1C | mvs | NTSC | 1 | NEO-GRZ | None | unspecified | JAMMA (no lockouts) | available (unqualified; U-2410) | `sp-45.sp1` |
 | `mv-1t` | MV-1T | mvs | NTSC | 1 | unspecified | Unspecified | unspecified | unspecified (U-2440) | unavailable (U-2440) | `sp-s2.sp1` |
 | `mv-1ach` | MV-1ACH | mvs | NTSC | 1 | NEO-MGA+NEO-GRC | Unspecified | unspecified | JAMMA (no lockouts) | unavailable (U-2440) | `sp-s2.sp1` |
-| `mv-2b` | MV-2B | mvs | NTSC | 2 | LSPC-A0+PRO-B0+PRO-C0 | Header | unspecified | MVS edge | unavailable (multi-slot #927) | `sp-u2.sp1` |
-| `mv-2f` | MV-2F | mvs | NTSC | 2 | LSPC2-A2+NEO-B1 | BuiltIn | stereo | MVS edge | unavailable (multi-slot #927) | `sp-u2.sp1` |
-| `mv-4` | MV-4 | mvs | NTSC | 4 | LSPC-A0+PRO-B0+PRO-C0 | Header | unspecified | MVS edge | unavailable (multi-slot #927) | `sp-s.sp1` |
-| `mv-4f` | MV-4F | mvs | NTSC | 4 | LSPC2-A2+NEO-B1 | Header | stereo | MVS edge | unavailable (multi-slot #927) | `sp1-u4.bin` |
-| `mv-6` | MV-6 | mvs | NTSC | 6 | LSPC-A0+PRO-B0+PRO-C0 | Header | unspecified | MVS edge | unavailable (multi-slot #927) | `sp-e.sp1` |
-| `mv-6f` | MV-6F | mvs | NTSC | 6 | LSPC2-A2+NEO-B1 | Header | stereo | MVS edge | unavailable (multi-slot #927; U-2440) | `sp1-u3.bin` |
+| `mv-2b` | MV-2B | mvs | NTSC | 2 | LSPC-A0+PRO-B0+PRO-C0 | Header | unspecified | MVS edge | unqualified (I-NG-SLOTS1 #927) | `sp-u2.sp1` |
+| `mv-2f` | MV-2F | mvs | NTSC | 2 | LSPC2-A2+NEO-B1 | BuiltIn | stereo | MVS edge | unqualified (I-NG-SLOTS1 #927) | `sp-u2.sp1` |
+| `mv-4` | MV-4 | mvs | NTSC | 4 | LSPC-A0+PRO-B0+PRO-C0 | Header | unspecified | MVS edge | unqualified (I-NG-SLOTS1 #927) | `sp-s.sp1` |
+| `mv-4f` | MV-4F | mvs | NTSC | 4 | LSPC2-A2+NEO-B1 | Header | stereo | MVS edge | unqualified (I-NG-SLOTS1 #927) | `sp1-u4.bin` |
+| `mv-6` | MV-6 | mvs | NTSC | 6 | LSPC-A0+PRO-B0+PRO-C0 | Header | unspecified | MVS edge | unqualified (I-NG-SLOTS1 #927) | `sp-e.sp1` |
+| `mv-6f` | MV-6F | mvs | NTSC | 6 | LSPC2-A2+NEO-B1 | Header | stereo | MVS edge | unqualified (I-NG-SLOTS1 #927; U-2440) | `sp1-u3.bin` |
 
 ## How to run (cleanup pass)
 
@@ -167,6 +167,88 @@ Re-run without `--print` to check against pinned values.
   BIOS output during the cleanup pass.
 - MV-1B SM1 absence and the upper quarters of the 512 KiB MV-1C BIOS dumps
   remain tracked under U-2410.
+
+## Per-revision cartridge qualification (I-NG-QUAL, #925)
+
+Support labels are earned per exact software-list revision (plan D13), never per
+family. This pipeline reuses BOOT1 (`top-content::neogeo::qualify`), ORACLE0/1
+(`tools/neogeo_oracle.py`), the static transform modules (`cmc`, `pcm2`, `sma`,
+`k2k2`, `pvc`, `kof98`), and the runtime protection devices (`PROT1`, `SMA1`,
+`PVC1`, `CARTRAM`).
+
+> **Status (fast mode):** All 307 recipe rows in
+> [`crates/top-content/data/neogeo/recipes.tsv`](../../crates/top-content/data/neogeo/recipes.tsv)
+> and [`neogeo-qual-matrix.tsv`](neogeo-qual-matrix.tsv) remain
+> `identified-by-catalogue` with `unrun` checks and `-` hashes. No row may be
+> marked `supported` without running the pipeline against the pinned oracle.
+
+### Three checks per catalogue row
+
+1. **Content check:** hashes every post-transform normalized region (`P`, `S`,
+   `M1`, `VA`, optional `VB`, `C`) by SHA-256 and compares against the pinned
+   oracle manifest from `tools/neogeo_oracle.py --eval-set`.
+2. **Boot check:** reuses BOOT1 `run_gate` (`mvs-game-boot` or
+   `aes-cart-title`).
+3. **Device checks:** runs synthetic bus-visible protection vectors plus
+   reset/restore invariants for every device or profile token on the recipe
+   (`pro-ct0`, `kof98-overlay`, `mslugx-serial`, `sma-kof99`, `sma-garou`,
+   `sma-garouh`, `sma-mslug3`, `sma-mslug3a`, `sma-kof2000`, `pvc`,
+   `cart-ram-8k`, `vliner-io`, `link`). Recipes without devices report `n/a`.
+
+A row may become `supported` only when `content_check == pass`,
+`boot_check == pass`, `device_check` is `pass` or `n/a`, `oracle_rev` is
+pinned, and `evidence_sha256` records the canonical evidence digest.
+
+### Machine-readable outputs (for F-NG-COMPAT, #962)
+
+- **Catalogue status columns** (`crates/top-content/data/neogeo/recipes.tsv`,
+  format version 2): `R` records end with `qual_status`
+  (`identified-by-catalogue` | `supported`) and `qual_evidence_sha256`
+  (`-` or 64-hex SHA-256), driven by `qual` lines in `review.tsv`.
+- **Per-row qualification matrix** ([`neogeo-qual-matrix.tsv`](neogeo-qual-matrix.tsv)):
+  11 tab-separated columns (`recipe_id`, `set`, `source_rev`, `oracle_rev`,
+  `content_check`, `boot_check`, `device_check`, `status`, `evidence_sha256`,
+  `region_hashes`, `detail`).
+- **JSON export:** `top-run --neogeo-qualify --qual-rows --format json`
+  (via `top_content::neogeo::qualify::qual_rows_to_json`).
+
+### How to run (cleanup pass)
+
+```sh
+# 1. Synthetic tests (no private media)
+tools/neogeo-baseline.sh qual-public
+
+# 2. Generate pinned oracle manifest for one exact set revision
+python3 tools/neogeo_oracle.py \
+  --eval-set <set> --set-dir /path/to/sets --bios-dir /path/to/bios \
+  --work ~/.cache/topemu-scratch/oracle-<set> \
+  --manifest /path/to/oracle/<set>.manifest
+
+# 3. Evaluate rows and print machine-readable TSV or JSON
+TOP_RUN=target/release/top-run \
+TOP_CORPUS_DIR=/path/to/bios \
+TOP_NEOGEO_SETS_DIR=/path/to/sets \
+TOP_NEOGEO_ORACLE_DIR=/path/to/oracle \
+  tools/neogeo-baseline.sh qual-private --print
+
+# 4. Corpus-gated integration test
+TOP_CORPUS_DIR=/path/to/bios \
+TOP_NEOGEO_SETS_DIR=/path/to/sets \
+TOP_NEOGEO_ORACLE_DIR=/path/to/oracle \
+  cargo test -p top-content --test neogeo_qual -- --ignored
+```
+
+### Open notes for the final check
+
+- **M-NG-2 demo (unverified):** one exact revision per protection recipe
+  reaches gameplay — deferred to the owner's final general check.
+- `Cartridge::to_core_cartridge` in `crates/top-content/src/neogeo/load.rs`
+  currently leaves `protection` and `fix_bank` at their defaults; wire the
+  recipe device/fix-bank mapping before qualifying protected titles in runtime
+  boot gates.
+- Full `System<NeoGeo>` save/restore (`save_neogeo_positional` /
+  `load_neogeo_positional`) vectors for each protection device remain covered by
+  `top-neogeo`'s `Pod` round-trip tests and `top-core::neogeo` tests.
 
 ## Clean room and NGCD baselines
 
