@@ -80,6 +80,16 @@ pub(super) fn file_for(config_dir: &std::path::Path, sha1: &str) -> PathBuf {
     config_dir.join("cheats").join(format!("{sha1}.toml"))
 }
 
+pub(super) fn has_enabled_user_cheats(config_dir: &std::path::Path, sha1: &str) -> bool {
+    if sha1.is_empty() {
+        return false;
+    }
+    read_user_file(&file_for(config_dir, sha1))
+        .ok()
+        .flatten()
+        .is_some_and(|file| file.cheats.iter().any(|cheat| cheat.enabled))
+}
+
 fn read_user_file(path: &std::path::Path) -> io::Result<Option<UserFile>> {
     match fs::read_to_string(path) {
         Ok(text) => toml::from_str(&text)
