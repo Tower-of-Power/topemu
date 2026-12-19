@@ -57,6 +57,7 @@ mod md;
 mod mdcd;
 pub mod mld;
 pub use mld::MldSession;
+mod neogeo;
 pub mod neogeo_persist;
 mod neogeo_saves;
 mod ngcd;
@@ -64,6 +65,10 @@ mod ngcd_video;
 mod ngp;
 mod ngp_saves;
 pub use mars::S32xView;
+pub use neogeo::{
+    NEOGEO_RUN_AHEAD_KEY, NeoGeoFirmwareClass, NeoGeoMovie, NeoGeoMovieEntry, NeoGeoReplayIdentity,
+    NeoGeoRtcOrigin, NeoGeoSession, ResolvedNeoGeoSettings,
+};
 pub use neogeo_saves::{
     NeoGeoSaves, NeoGeoStart, OpenError as NeoGeoOpenError, OpenRequest as NeoGeoOpenRequest,
     RtcChoice as NeoGeoRtcChoice, RtcSeed as NeoGeoRtcSeed, open as neogeo_open_saves,
