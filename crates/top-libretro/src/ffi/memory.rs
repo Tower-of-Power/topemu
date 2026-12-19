@@ -1,13 +1,21 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Host mirrors of the named regions (frontend plan 3.1, 3.1.2).
+//! Host mirrors of the named regions (frontend plan 3.1, 3.1.2, ADR-0022 §4).
 //!
 //! A libretro host writes through the pointers `retro_get_memory_data` and
 //! `SET_MEMORY_MAPS` hand out, at any time between calls. Those pointers
 //! never point into a `MemBlock` (ADR-0003 §2.5): they point at a mirror
-//! the adapter owns. The mirror is imported at the entry of `retro_run`,
-//! `retro_serialize` and `retro_reset`, one page at a time and only for a
-//! page that differs, and exported at their exit and at the exit of a
-//! successful `retro_unserialize`.
+//! the adapter owns. Read-write mirrors are imported at the entry of
+//! `retro_run`, `retro_serialize` and `retro_reset`, one page at a time and
+//! only for a page that differs, and exported at their exit and at the exit
+//! of a successful `retro_unserialize`.
+//!
+//! Per U-0082, `rcheevos` ignores `RETRO_MEMDESC_BIGENDIAN` and `addrspace`,
+//! so Mega Drive 68000 Work RAM (`$FF0000..$FFFFFF`) is stored 16-bit
+//! word-swapped (`offset ^ 1`) in its mirror while Cartridge SRAM remains
+//! linear. SMS/GG/PBC Cartridge SRAM publishes `start: 0x01_0000` to match
+//! `rcheevos`'s `consoleinfo.c`. Neo Geo CD 68000 Work RAM (`$100000`) and
+//! 32X SH-2 SDRAM (`$06000000`) are currently export-only read-only mirrors
+//! populated through `CoreSession::probe()`.
 
 use std::{
     ffi::{c_uint, c_void},
@@ -192,6 +200,8 @@ impl Mirrors {
     pub fn new(session: &mut Session) -> Self {
         match session {
             Session::Ngcd(session) => {
+                // Export-only mirror: `CoreSession::probe()` is `None` under integrity
+                // mode (latent today since `top-libretro` never claims integrity).
                 let work = session
                     .probe()
                     .and_then(|probe| {
@@ -217,6 +227,8 @@ impl Mirrors {
                 }
             }
             Session::Mars(session) => {
+                // Export-only mirror: `CoreSession::probe()` is `None` under integrity
+                // mode or with a Mars accelerator (latent today in `top-libretro`).
                 let sdram = session.probe().and_then(|probe| {
                     let mut mirror = Mirror::zeroed(MARS_SDRAM_LEN);
                     mirror
@@ -463,6 +475,8 @@ impl Mirrors {
     pub fn export(&mut self, session: &mut Session) {
         match session {
             Session::Ngcd(session) => {
+                // Host writes to NGCD Work RAM are intentionally not imported
+                // (export-only mirror). On peek failure the last-known bytes stay.
                 if self.work.len != 0
                     && let Some(probe) = session.probe()
                 {
@@ -483,6 +497,8 @@ impl Mirrors {
                 });
             }
             Session::Mars(session) => {
+                // Host writes to 32X SH-2 SDRAM are intentionally not imported
+                // (export-only mirror). On peek failure the last-known bytes stay.
                 if let Some(sdram) = &mut self.sdram
                     && let Some(probe) = session.probe()
                 {
