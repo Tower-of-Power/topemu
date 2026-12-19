@@ -446,6 +446,9 @@ impl AchievementHook for DesktopAchievementHook {
         let _ = self.cmd_tx.send(ServiceCommand::MediaChanged(disc_index));
     }
 
+    /// Queries `rc_client_can_pause` on the non-network owner thread with a
+    /// bounded `QUERY_TIMEOUT` wait so FIFO frame counts stay exact.
+    /// Invoked only on rare player pause commands, never on the hot frame path.
     fn can_pause(&mut self) -> Result<(), u32> {
         if !self.is_hardcore() {
             return Ok(());
@@ -465,6 +468,9 @@ impl AchievementHook for DesktopAchievementHook {
         self.hardcore.load(Ordering::Acquire)
     }
 
+    /// Captures Softcore progress from the non-network owner thread with a
+    /// bounded `QUERY_TIMEOUT` wait so FIFO state matches preceding cuts.
+    /// Invoked only on explicit slot saves, never on the hot frame path.
     fn serialize_progress(&mut self) -> Option<Vec<u8>> {
         if self.is_hardcore() {
             return None;
@@ -1017,6 +1023,7 @@ impl DesktopAchievements {
         let ra = &config.retroachievements;
         if !ra.enabled {
             self.game_active = false;
+            self.hardcore_active.store(false, Ordering::Release);
             return LaunchPrep {
                 hook: None,
                 enter_integrity: false,
@@ -1025,6 +1032,7 @@ impl DesktopAchievements {
 
         let Some(media) = media else {
             self.game_active = false;
+            self.hardcore_active.store(false, Ordering::Release);
             self.push_log("RA skipped: unsupported or deferred system".to_owned());
             self.send(ServiceCommand::UnloadGame);
             return LaunchPrep {
@@ -1039,6 +1047,8 @@ impl DesktopAchievements {
             run_ahead,
             rewind_enabled,
             debugger_open,
+            // No desktop launch-time informed-presentation pack exists yet;
+            // the session's IntegrityReport and EligibilityPolicy stay authoritative.
             false,
         );
         let mut integrity = IntegrityReport::default();
@@ -1153,6 +1163,7 @@ impl DesktopAchievements {
     /// Unloads the active game from the RA service.
     pub(super) fn unload_game(&mut self) {
         self.game_active = false;
+        self.hardcore_active.store(false, Ordering::Release);
         self.reset_prompt = None;
         self.last_ineligible_reason = None;
         self.toasts.clear();
@@ -1447,22 +1458,24 @@ impl DesktopAchievements {
             }
             AchievementEvent::IneligibleFallback { reason } => {
                 let safe = redact_ra_credentials(&reason, &[]);
-                self.last_ineligible_reason = Some(safe.clone());
                 self.hardcore_active.store(false, Ordering::Release);
                 self.push_log(format!("RA Hardcore fallback to Softcore: {safe}"));
-                if notifications {
-                    self.push_toast(
-                        Toast {
-                            kind: ToastKind::Warning,
-                            hardcore: false,
-                            title: "Hardcore unavailable".to_owned(),
-                            description: safe,
-                            points: None,
-                            badge: None,
-                        },
-                        None,
-                        now,
-                    );
+                if config.settings.retroachievements.hardcore {
+                    self.last_ineligible_reason = Some(safe.clone());
+                    if notifications {
+                        self.push_toast(
+                            Toast {
+                                kind: ToastKind::Warning,
+                                hardcore: false,
+                                title: "Hardcore unavailable".to_owned(),
+                                description: safe,
+                                points: None,
+                                badge: None,
+                            },
+                            None,
+                            now,
+                        );
+                    }
                 }
             }
             AchievementEvent::BadgeReady { key, path } => {
@@ -2101,6 +2114,56 @@ mod tests {
             ra_sidecar_path(Path::new("/tmp/game.slot1.state")),
             PathBuf::from("/tmp/game.slot1.state.ra")
         );
+    }
+
+    #[test]
+    fn ineligible_fallback_stays_quiet_when_user_chose_softcore() {
+        let (_dir, mut config) = temp_config();
+        config.settings.retroachievements.hardcore = false;
+        config.settings.retroachievements.notifications = true;
+        let mut ra = DesktopAchievements::offline_for_test();
+        ra.hardcore_active.store(true, Ordering::Release);
+
+        let _ = ra.handle_event(
+            AchievementEvent::IneligibleFallback {
+                reason: "pre-approval gate".to_owned(),
+            },
+            &mut config,
+            1.0,
+        );
+        assert!(!ra.is_hardcore_active());
+        assert!(
+            ra.last_ineligible_reason.is_none(),
+            "explicit Softcore must not show Ineligible status"
+        );
+        assert!(
+            ra.toasts.is_empty(),
+            "explicit Softcore must not show a Hardcore unavailable warning toast"
+        );
+    }
+
+    #[test]
+    fn unload_and_disabled_launch_clear_hardcore_active() {
+        let (_dir, mut config) = temp_config();
+        let mut ra = DesktopAchievements::offline_for_test();
+
+        ra.hardcore_active.store(true, Ordering::Release);
+        ra.unload_game();
+        assert!(!ra.is_hardcore_active());
+
+        ra.hardcore_active.store(true, Ordering::Release);
+        config.settings.retroachievements.enabled = false;
+        let prep = ra.prepare_launch(&config.settings, "game", false, false, false, None);
+        assert!(prep.hook.is_none());
+        assert!(!prep.enter_integrity);
+        assert!(!ra.is_hardcore_active());
+
+        ra.hardcore_active.store(true, Ordering::Release);
+        config.settings.retroachievements.enabled = true;
+        let prep = ra.prepare_launch(&config.settings, "mld", false, false, false, None);
+        assert!(prep.hook.is_none());
+        assert!(!prep.enter_integrity);
+        assert!(!ra.is_hardcore_active());
     }
 
     #[test]
