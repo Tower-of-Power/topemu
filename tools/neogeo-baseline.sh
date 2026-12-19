@@ -87,8 +87,8 @@ qual_private() {
             echo "SKIP  $recipe_id $set_name (matrix status: $row_status)" >&2
             continue
         fi
-        got_status=$(cut -f8 "$work/out")
-        got_evidence=$(cut -f9 "$work/out")
+        got_status=$(tail -n 1 "$work/out" | cut -f8)
+        got_evidence=$(tail -n 1 "$work/out" | cut -f9)
         if [ "$got_status" != supported ]; then
             echo "DIFF  $recipe_id $set_name status want=supported got=$got_status"
             status=1

@@ -361,8 +361,10 @@ def eval_set_main(a) -> None:
         sys.exit(f"{work} exists; give a fresh scratch directory")
     work.mkdir(parents=True)
     set_name = a.eval_set.strip().lower()
-    mame_version = subprocess.run(["mame", "-version"], capture_output=True, text=True, check=True).stdout.strip()
     mame_bin = shutil.which("mame")
+    if not mame_bin:
+        sys.exit("mame not found on PATH")
+    mame_version = subprocess.run([mame_bin, "-version"], capture_output=True, text=True, check=True).stdout.strip()
     lines = [
         "topemu-neogeo-oracle-eval-set 1",
         f"oracle mame {mame_version}",
@@ -423,8 +425,10 @@ def main() -> None:
     fixture = {r: sha256((a.regions / f"{r}.bin").read_bytes()) for r in REGION_FILES}
     fixture_p = (a.regions / "P.bin").read_bytes()
 
-    mame_version = subprocess.run(["mame", "-version"], capture_output=True, text=True, check=True).stdout.strip()
     mame_bin = shutil.which("mame")
+    if not mame_bin:
+        sys.exit("mame not found on PATH")
+    mame_version = subprocess.run([mame_bin, "-version"], capture_output=True, text=True, check=True).stdout.strip()
     lines = [
         "topemu-neogeo-oracle 1",
         f"oracle mame {mame_version}",
