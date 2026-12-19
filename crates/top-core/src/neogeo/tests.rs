@@ -1272,7 +1272,7 @@ fn card_unlock_byte_lanes_and_register_select() {
     code.write_word(0x80_0000, 0x1234); // word write -> stores low byte $34
     code.write_byte(0x80_0002, 0x56); // even-byte write -> /UDS asserted, stores $56
     code.write_byte(0x80_0003, 0x78); // odd-byte write -> ignored (U-2457)
-    // Engage lock 1 (Q2=1), then release Q2 and engage Q3: writes blocked.
+    // Engage lock 1 (Q2=1), then clear Q2 (lock 1 released) and clear Q3 (lock 2 engaged): writes blocked.
     code.write_byte(0x3a_0015, 0);
     code.write_word(0x80_0004, 0x00aa);
     code.write_byte(0x3a_0005, 0);
