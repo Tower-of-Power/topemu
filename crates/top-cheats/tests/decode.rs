@@ -615,3 +615,147 @@ fn index_entries_are_admitted_whole_or_not_at_all() {
         Err(AdmitError::Code(_))
     ));
 }
+
+struct NeoGeoWorkRam([u8; 0x1_0000]);
+
+impl Memory for NeoGeoWorkRam {
+    fn write_byte(&mut self, address: u32, value: u8) {
+        if let Some(offset) = address.checked_sub(0x10_0000)
+            && let Some(cell) = self.0.get_mut(offset as usize)
+        {
+            *cell = value;
+        }
+    }
+
+    fn write_word(&mut self, address: u32, bytes: [u8; 2]) {
+        if let Some(offset) = address.checked_sub(0x10_0000)
+            && let Some(slice) = self.0.get_mut(offset as usize..offset as usize + 2)
+        {
+            slice.copy_from_slice(&bytes);
+        }
+    }
+}
+
+#[test]
+fn neo_geo_ram_codes_are_bytes_and_big_endian_words() {
+    let byte = decode(System::NeoGeo, Kind::Ram, "100020:11").unwrap();
+    assert_eq!(
+        byte,
+        Patch::RamByte {
+            address: 0x10_0020,
+            value: 0x11
+        }
+    );
+    assert_eq!(validate(System::NeoGeo, byte), Ok(()));
+    let word = decode(System::NeoGeo, Kind::Ram, "0x10fffe=3344").unwrap();
+    assert_eq!(
+        word,
+        Patch::RamWord {
+            address: 0x10_fffe,
+            value: 0x3344
+        }
+    );
+    assert_eq!(validate(System::NeoGeo, word), Ok(()));
+    // Words are written big-endian, the 68000's byte order.
+    let mut guest = NeoGeoWorkRam([0; 0x1_0000]);
+    let patches = Patches::from_patches([word, byte]);
+    apply_ram(System::NeoGeo, &patches, &mut guest);
+    assert_eq!(
+        (guest.0[0x0020], guest.0[0xfffe], guest.0[0xffff]),
+        (0x11, 0x33, 0x44)
+    );
+}
+
+#[test]
+fn neo_geo_refuses_everything_outside_canonical_work_ram() {
+    for address in [
+        0x00_0000, 0x00_0100, 0x0f_ffff, 0x11_0000, 0x1f_ffff, 0x00_f800, 0xd0_0000, 0xff_ffff,
+    ] {
+        let patch = Patch::RamByte { address, value: 0 };
+        assert!(validate(System::NeoGeo, patch).is_err(), "{address:#x}");
+    }
+    // Word straddling the end of canonical work RAM is refused whole.
+    assert!(
+        validate(
+            System::NeoGeo,
+            Patch::RamWord {
+                address: 0x10_ffff,
+                value: 0
+            }
+        )
+        .is_err()
+    );
+    for address in [0x10_0000, 0x10_ffff] {
+        assert_eq!(
+            validate(System::NeoGeo, Patch::RamByte { address, value: 0 }),
+            Ok(()),
+            "{address:#x}"
+        );
+    }
+    // Only raw RAM codes exist; ROM hacks use IPS/BPS/UPS region patches.
+    for kind in [Kind::GameGenie, Kind::Par, Kind::Rom] {
+        assert!(decode(System::NeoGeo, kind, "100000:00").is_err());
+    }
+    assert!(
+        validate(
+            System::NeoGeo,
+            Patch::RomByte {
+                address: 0,
+                value: 0,
+                compare: None
+            }
+        )
+        .is_err()
+    );
+    assert_eq!(
+        decode(System::NeoGeo, Kind::Ram, "100000"),
+        Err(DecodeError::MissingSeparator)
+    );
+    assert_eq!(
+        decode(System::NeoGeo, Kind::Ram, "1234567:00"),
+        Err(DecodeError::AddressTooWide)
+    );
+    assert_eq!(
+        decode(System::NeoGeo, Kind::Ram, "100000:123"),
+        Err(DecodeError::ValueTooWide)
+    );
+}
+
+#[test]
+fn neo_geo_index_entries_admit_matching_hash_and_refuse_mismatch_or_bad_code() {
+    let rom = [0x42; 20];
+    let other = [0x24; 20];
+    let codes = ["100020:5a", "100030:1234"];
+    let entry = IndexEntry {
+        served_for: rom,
+        validated: Some(rom),
+        kind: "ram",
+        codes: &codes,
+    };
+    assert_eq!(
+        admit_index_entry(System::NeoGeo, &rom, &entry),
+        Ok(vec![
+            Patch::RamByte {
+                address: 0x10_0020,
+                value: 0x5a
+            },
+            Patch::RamWord {
+                address: 0x10_0030,
+                value: 0x1234
+            },
+        ])
+    );
+    assert_eq!(
+        admit_index_entry(System::NeoGeo, &other, &entry),
+        Err(AdmitError::HashMismatch)
+    );
+    let mirror = ["100020:5a", "110000:01"];
+    let bad_entry = IndexEntry {
+        codes: &mirror,
+        ..entry
+    };
+    assert_eq!(
+        admit_index_entry(System::NeoGeo, &rom, &bad_entry),
+        Err(AdmitError::Code(DecodeError::OutOfRange("RAM")))
+    );
+}

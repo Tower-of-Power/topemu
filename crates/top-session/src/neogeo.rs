@@ -17,7 +17,10 @@
 //!   confirmed cuts only, with external restores and divergent rewinds
 //!   detaching all keys permanently to session-private working copies.
 //! - One session gate (plan D10, ADR-0005) covering probes, GDB, memory and
-//!   register mutation, cheats, Debug DIPs and the YM2610 sound-command player.
+//!   register mutation, cheats, region-patched cartridges, Debug DIPs and the
+//!   YM2610 sound-command player. RAM codes (`top_cheats::System::NeoGeo`)
+//!   apply per field into canonical 68000 work RAM (`$100000..=$10FFFF`,
+//!   big-endian words) through [`System::neogeo_debug_write_memory`].
 
 use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
 use core::num::{NonZeroU8, NonZeroU64};
@@ -26,7 +29,8 @@ use top_core::{
     DiagnosticMachine as _, Play, ProfiledPlay, Slot, SubmitError, System, av,
     neogeo::{
         Board, CabinetBoot, CabinetSeal, CardBoot, CardSeal, Cartridge, Firmware, Input, NeoGeo,
-        NeoGeoMachine, NeoGeoTimebase, StemMask, VIDEO_HEIGHT, VIDEO_WIDTH, board::MEMCARD_BYTES,
+        NeoGeoMachine, NeoGeoMemoryWrite, NeoGeoTimebase, NeoGeoWriteSpace, StemMask, VIDEO_HEIGHT,
+        VIDEO_WIDTH, board::MEMCARD_BYTES,
     },
     profile::{Callbacks, Hooks, SampleState, Stage},
 };
@@ -334,6 +338,8 @@ pub struct NeoGeoSession {
     speculative: bool,
     movie: Option<NeoGeoMovie>,
     cheats: top_cheats::Patches,
+    cheats_active: bool,
+    patched_rom: bool,
     identity: NeoGeoReplayIdentity,
     settings: ResolvedNeoGeoSettings,
     option_categories: Vec<OptionCategory>,
@@ -500,6 +506,8 @@ impl NeoGeoSession {
             speculative: false,
             movie: None,
             cheats: top_cheats::Patches::default(),
+            cheats_active: false,
+            patched_rom: false,
             identity,
             settings,
             option_categories,
@@ -758,7 +766,7 @@ impl NeoGeoSession {
         if let Some(reason) = self.settings.claim_refusal_reason(claim) {
             return Err(DebugError::IntegrityOption(reason));
         }
-        if !self.cheats.is_empty() {
+        if self.patched_rom || self.cheats_active || !self.cheats.is_empty() {
             return Err(DebugError::IntegrityOption(CHEAT_CLAIM_REFUSAL));
         }
         if self.cold_boot_invalidated || self.cut().edge != 0 {
@@ -782,24 +790,67 @@ impl NeoGeoSession {
         }
     }
 
-    /// Session-gated cheat/patch installation (plan D10).
+    /// Record through the single session gate that this session booted with
+    /// normalized-region IPS/BPS/UPS patches applied (`top-content::neogeo::patches`).
     ///
-    /// Neo Geo RAM cheat execution lands in `F-NG-CHEATS` (#954); this gate
-    /// enforces claim refusal and cold-boot invalidation now so no caller can
-    /// bypass the session gate.
+    /// A patched launch cannot enter an integrity claim and reports
+    /// [`EnhancementClass::MachineAltering`] in [`CoreSession::integrity`].
+    ///
+    /// # Errors
+    /// Returns [`DebugError::Refused`] while any integrity claim is active.
+    pub fn mark_cartridge_patched(&mut self) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        self.patched_rom = true;
+        self.cheats_active = true;
+        self.cold_boot_invalidated = true;
+        Ok(())
+    }
+
+    /// Whether this session was marked as running a region-patched cartridge.
+    #[must_use]
+    pub const fn cartridge_patched(&self) -> bool {
+        self.patched_rom
+    }
+
+    /// Session-gated RAM cheat installation (plan D10, ADR-0021, F-NG-CHEATS).
+    ///
+    /// Only RAM codes targeting canonical 68000 work RAM (`$100000..=$10FFFF`,
+    /// big-endian words) apply. ROM, Game Genie and PAR forms are discarded by
+    /// [`top_cheats::Patches::retain_supported`] (static ROM hacks use
+    /// IPS/BPS/UPS region patches in `top-content::neogeo::patches`). Enabled
+    /// codes are session state only and never change cartridge or savestate
+    /// identity; they apply at the start of every field through
+    /// [`System::neogeo_debug_write_memory`].
     ///
     /// # Errors
     /// Returns [`DebugError::Refused`] while any integrity claim is active.
     pub fn set_cheats(
         &mut self,
-        patches: top_cheats::Patches,
+        mut patches: top_cheats::Patches,
     ) -> Result<top_cheats::Support, DebugError> {
         self.admit_debug()?;
+        let support = top_cheats::Support {
+            rom: false,
+            ram: true,
+        };
+        patches.retain_supported(support);
         if !patches.is_empty() {
             self.cold_boot_invalidated = true;
+            self.cheats_active = true;
         }
         self.cheats = patches;
-        Ok(top_cheats::Support::NONE)
+        Ok(support)
+    }
+
+    /// Apply this field's enabled RAM cheat codes at the current cut through
+    /// the admitted debugger write path. Returns `true` when guest RAM changed.
+    ///
+    /// No-op while an integrity claim is active or when no RAM codes are set.
+    pub fn apply_cheats_field(&mut self) -> bool {
+        if self.integrity_claim.is_some() {
+            return false;
+        }
+        apply_cheats(&mut self.system, &self.cheats)
     }
 
     #[must_use]
@@ -915,6 +966,9 @@ impl NeoGeoSession {
         self.speculative |= ctl.phase == ExecutionPhase::Speculative;
         self.digests = None;
         self.picture.info = None;
+        if self.integrity_claim.is_none() {
+            apply_cheats(&mut self.system, &self.cheats);
+        }
         let has_preview = self.system.neogeo_has_preview_mix();
         let mut audio = OutputAudio {
             capture: &mut self.pcm,
@@ -1009,6 +1063,9 @@ impl NeoGeoSession {
         self.system.suspend_diagnostics(true);
         let complete = (0..depth.get()).all(|_| {
             next_field(board, field, self.system.cut()).is_some_and(|target| {
+                if self.integrity_claim.is_none() {
+                    apply_cheats(&mut self.system, &self.cheats);
+                }
                 matches!(
                     self.system.run_until(&mut Play, target, &mut self.recovery),
                     top_core::RunOutcome::Reached(cut) if cut == target
@@ -1221,8 +1278,11 @@ impl CoreSession for NeoGeoSession {
                 format!("{}", seed.applied_off_seconds),
             ));
         }
+        if self.patched_rom {
+            options.push(("neogeo_patched_rom".into(), "true".into()));
+        }
         let mut enhancements = Vec::new();
-        if self.settings.enhanced_options {
+        if self.settings.enhanced_options || self.cheats_active || !self.cheats.is_empty() {
             enhancements.push(EnhancementClass::MachineAltering);
         }
         IntegrityReport {
@@ -1464,6 +1524,39 @@ const fn event_error(error: SubmitError) -> EventError {
         SubmitError::Full => EventError::Full,
         SubmitError::Invalid => EventError::Unsupported,
     }
+}
+
+/// Write one field of RAM cheat codes into canonical 68000 work RAM
+/// (`$100000..=$10FFFF`, big-endian words) through the admitted debugger write
+/// path. Each patch is submitted separately so a later code at the same
+/// address overrides an earlier one instead of tripping duplicate-target
+/// validation.
+fn apply_cheats(system: &mut System<NeoGeo>, patches: &top_cheats::Patches) -> bool {
+    if patches.ram_is_empty() {
+        return false;
+    }
+    let mut changed = false;
+    for patch in patches.ram_writes() {
+        if top_cheats::validate(top_cheats::System::NeoGeo, *patch).is_err() {
+            continue;
+        }
+        let (address, bytes) = match *patch {
+            top_cheats::Patch::RamByte { address, value } => (address, vec![value]),
+            top_cheats::Patch::RamWord { address, value } => {
+                (address, value.to_be_bytes().to_vec())
+            }
+            top_cheats::Patch::RomWord { .. } | top_cheats::Patch::RomByte { .. } => continue,
+        };
+        let write = NeoGeoMemoryWrite {
+            space: NeoGeoWriteSpace::Main,
+            address: u64::from(address),
+            bytes,
+        };
+        if let Ok(changes) = system.neogeo_debug_write_memory(&[write]) {
+            changed |= !changes.is_empty();
+        }
+    }
+    changed
 }
 
 fn pad_bits(buttons: u16) -> (u8, u8) {
