@@ -1417,5 +1417,57 @@ fn timer_low_write_on_expiry_replaces_the_repeat_count_after_irq() {
     });
 }
 
+#[test]
+fn irq_reset_clears_all_latches_on_all_four_profiles() {
+    for board in [Board::Front, Board::EarlyTop, Board::LateTop, Board::Cdz] {
+        let mut sys = System::ngcd_boot(
+            Profile {
+                board,
+                region: Region::Japan,
+            },
+            firmware(&[0x60fe]),
+            None,
+            NonZeroU64::MIN,
+        )
+        .unwrap();
+
+        let irq = &sys.machine.sys.controls.irq;
+        assert_eq!(irq.level(), 0);
+        assert_eq!(irq.pending(), 0);
+        assert_eq!(irq.status, 0);
+        assert_eq!(irq.cd_mask, 0);
+        assert_eq!(irq.vblank_mask(), 0);
+        assert!(!irq.comm_enabled);
+        assert!(irq.valid());
+
+        let irq = &mut sys.machine.sys.controls.irq;
+        irq.vblank();
+        irq.cd_mask = 0x0550;
+        irq.comm_enabled = true;
+        irq.decoder();
+        irq.communication();
+        irq.timer();
+        assert_eq!(irq.level(), 3);
+        assert_eq!(irq.status, 0x30);
+        assert!(irq.valid());
+
+        sys.machine.sys.controls.reset(Grid::FIELD, board);
+
+        let irq = &mut sys.machine.sys.controls.irq;
+        assert_eq!(irq.level(), 0);
+        assert_eq!(irq.pending(), 0);
+        assert_eq!(irq.status, 0);
+        assert_eq!(irq.cd_mask, 0);
+        assert_eq!(irq.vblank_mask(), 0);
+        assert!(!irq.comm_enabled);
+        assert!(irq.valid());
+
+        irq.set_vblank_mask(0x0030);
+        assert_eq!(irq.level(), 0);
+        assert_eq!(irq.pending(), 0);
+        assert!(irq.valid());
+    }
+}
+
 #[path = "audio_tests.rs"]
 mod audio_tests;
