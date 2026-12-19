@@ -2,6 +2,8 @@
 //! Neo Geo cartridge soundtrack probing, caching, and `top-sound-rig` capture
 //! (F-NG-MUSIC, #956).
 //!
+//! # Overview
+//!
 //! Runs the cartridge Z80 sound driver and YM2610 directly with `M1 + V-A`
 //! (and optional `V-B`) only — **no BIOS and no 68000** — by driving
 //! [`top_core::neogeo::SoundPlayer`] (T-NEO-DBG5, PR #1203) and recording its
@@ -9,9 +11,39 @@
 //! playback through [`top_sound_rig::neogeo::NeoGeoRig`] (via
 //! [`EditorEvents::NeoGeo`] and [`EditorGeneration`]).
 //!
-//! Track discovery probes sound command bytes with a bounded per-command
-//! window and early exit, caching results per set on disk so each cartridge
-//! is probed at most once.
+//! # Behaviour and quirks
+//!
+//! 1. **No BIOS, no 68000.** Only normalized `M1`, `V-A`, and optional `V-B`
+//!    ROMs enter [`SoundPlayer::new_cartridge`].
+//! 2. **Port mapping.** `SoundPlayer` reports YM2610 writes on Z80 ports
+//!    `$04..=$07` as offsets `0..=3`, mapped to bank A/B address and data
+//!    events in [`ym_port_write`].
+//! 3. **Warmup writes preserved.** [`capture_track`] records writes from tick
+//!    `0` (driver boot/warmup included) and sets `command_sample` so
+//!    [`EditorGeneration::with_restart`] replays init register state silently
+//!    before audio starts and on loop wrap.
+//! 4. **Bounded probe and early exit.** [`probe_tracks`] reuses one
+//!    [`SoundPlayer`] allocation via [`SoundPlayer::reset`] and caches results
+//!    per set on disk under `<Cache>/neogeo-music/<set>-<audio_sha1[..16]>.json`
+//!    ([`CACHE_VERSION`]). If NMI is not enabled during warmup, four
+//!    [`SENTINEL_CODES`] are tested before returning [`ProbeError::NoDriver`].
+//! 5. **Slow-driver tradeoff.** A driver that enables NMI after
+//!    `warmup_max_samples` and ignores all sentinel codes is reported as
+//!    [`ProbeError::NoDriver`].
+//!
+//! # Known unknowns
+//!
+//! None introduced by this host-side module; YM2610 and cartridge Z80 banking
+//! follow their respective crate headers (`U-2415..U-2429`, `U-2465..U-2479`).
+//!
+//! # References
+//!
+//! 1. `crates/top-core/src/neogeo/sound_player.rs:74` — `SoundPlayer::new_cartridge`.
+//! 2. `crates/top-core/src/neogeo/sound_player.rs:213` — `SoundPlayer::reset`.
+//! 3. `crates/top-core/src/neogeo/sound_player.rs:316` — `SoundPlayer::advance`.
+//! 4. `crates/top-sound-rig/src/neogeo.rs:75` — `NeoGeoWrite` and `NeoGeoRig`.
+//! 5. `crates/top-runtime/src/audio/editor.rs:55` — `EditorEvents::NeoGeo`.
+//! 6. `crates/top-runtime/src/audio/editor.rs:177` — `EditorGeneration::with_restart`.
 
 use std::{
     collections::BTreeSet,
@@ -594,7 +626,7 @@ pub fn capture_track(
                 }
             },
         );
-        post_samples = post_samples.saturating_add(emitted.max(count));
+        post_samples = post_samples.saturating_add(emitted.max(1));
         if heard_audio && silent_run >= config.silence_stop_samples {
             ended_silent = true;
             break;

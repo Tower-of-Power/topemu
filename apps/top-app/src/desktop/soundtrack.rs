@@ -60,7 +60,7 @@ fn build_neogeo_track_lists(
             .clamp(1, MAX_TRACK_SECS);
         tracks.push(AudioTrack {
             number: u8::try_from(idx + 1).unwrap_or(u8::MAX),
-            sectors: secs.saturating_mul(75),
+            sectors: secs.saturating_mul(u32::try_from(SECTORS_PER_SECOND).unwrap_or(75)),
         });
         track_names.push(meta.map(|entry| entry.name.clone()));
         track_codes.push(Some(item.code));
