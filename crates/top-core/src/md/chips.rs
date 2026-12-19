@@ -30,7 +30,7 @@ use super::{
     Board, MAIN, MAIN_CLOCK, MdExt, RESETS, Receiver, Resource, SOUND, SOUND_CLOCK, TIMEBASE,
     board::{BoardState, HostInput},
     clock,
-    decode::{Route, Target, bus_word, byte_value},
+    decode::{Route, RouteExt, Target, bus_word, byte_value},
     machine::VideoHackFirings,
     pbc::{Media, Pbc},
     scheduler::{DeviceEdges, DeviceView, Devices, InterruptLine, align},

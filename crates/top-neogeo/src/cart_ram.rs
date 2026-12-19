@@ -14,7 +14,7 @@
 //!
 //! Both cartridge families map 8 KiB of battery-backed big-endian RAM into the
 //! start of the banked P window (`$200000..=$201FFF`). The RAM bytes themselves
-//! live in a durable `MemBlock` (`NCS0` key 1) in `top-core::neogeo::memory`
+//! live in a durable `MemBlock` (`NCS0` key 2) in `top-core::neogeo::memory`
 //! and persist through the host's confirmed offer/ack store
 //! (`top-session::neogeo_persist`, plan D9).
 //!

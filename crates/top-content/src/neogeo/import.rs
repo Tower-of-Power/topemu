@@ -58,10 +58,11 @@
 //!    recipe lists that exact SHA-1. A no-dump member leaves its range zero, as
 //!    the recipe says (catalogue quirk 10).
 //! 6. **Static transforms.** Supported transforms (`kof98-p` in [`super::kof98`],
-//!    `k2k2-p-*` in [`super::k2k2`], the NEO-CMC transforms in [`super::cmc`]
-//!    and the NEO-PCM2 `VA` transforms in [`super::pcm2`]) run during
-//!    [`Importer::import_set`] before normalized-region hash verification. Every
-//!    `G`-row `norm_sha256` pin
+//!    `sma-p-*` in [`super::sma`], `k2k2-p-*` in [`super::k2k2`], `pvc-p-*` in
+//!    [`super::pvc`], the NEO-CMC
+//!    transforms in [`super::cmc`] and the NEO-PCM2 `VA` transforms in
+//!    [`super::pcm2`]) run during [`Importer::import_set`] before
+//!    normalized-region hash verification. Every `G`-row `norm_sha256` pin
 //!    (including `M1-crypt`, whose output becomes `Region::M1`) is checked
 //!    against the post-transform normalized bytes. A recipe that lists an
 //!    unimplemented transform, needs a running device the caller does not offer,
@@ -108,6 +109,7 @@ use super::load::{Cartridge, LoadError, MAX_IMAGE_BYTES};
 use super::neo_format::{self, NeoError, NeoFile};
 use super::pcm2::{Pcm2Error, Pcm2Transform, apply_pcm2};
 use super::prepared::{self, PreparedError, PreparedImage, Region};
+use super::pvc::PvcTransform;
 use super::recipe::{
     Catalogue, Chunk, Kind, NameError, PlanRegion, Recipe, Resolved, Step, Support, Via, name_key,
 };
@@ -903,6 +905,8 @@ impl<'c> Importer<'c> {
         }
         if let Some(name) = recipe.transforms.iter().find(|name| {
             *name != super::kof98::TRANSFORM_TOKEN
+                && super::sma::parse_token(name).is_none()
+                && PvcTransform::parse_token(name).is_none()
                 && Pcm2Transform::parse_token(name).is_none()
                 && CmcTransform::parse_token(name).is_none()
                 && K2k2Order::parse_token(name).is_none()
@@ -1014,6 +1018,22 @@ impl<'c> Importer<'c> {
         {
             return Err(bad("kof98-p transform needs a P region"));
         }
+        if recipe
+            .transforms
+            .iter()
+            .any(|name| super::sma::parse_token(name).is_some())
+            && recipe.region(PlanRegion::Cart(Region::P)).is_none()
+        {
+            return Err(bad("sma-p transform needs a P region"));
+        }
+        if recipe
+            .transforms
+            .iter()
+            .any(|name| PvcTransform::parse_token(name).is_some())
+            && recipe.region(PlanRegion::Cart(Region::P)).is_none()
+        {
+            return Err(bad("pvc-p transform needs a P region"));
+        }
         let k2k2_count = recipe
             .transforms
             .iter()
@@ -1066,6 +1086,22 @@ impl<'c> Importer<'c> {
                 for name in &recipe.transforms {
                     if name == super::kof98::TRANSFORM_TOKEN {
                         super::kof98::descramble_p(&mut bytes).map_err(|error| {
+                            ImportError::SizeMismatch {
+                                member: Region::P.name().to_owned(),
+                                expected: u64::try_from(error.expected).unwrap_or(u64::MAX),
+                                actual: u64::try_from(error.actual).unwrap_or(u64::MAX),
+                            }
+                        })?;
+                    } else if let Some(variant) = super::sma::parse_token(name) {
+                        super::sma::descramble_p(&mut bytes, variant).map_err(|error| {
+                            ImportError::SizeMismatch {
+                                member: Region::P.name().to_owned(),
+                                expected: u64::try_from(error.expected).unwrap_or(u64::MAX),
+                                actual: u64::try_from(error.actual).unwrap_or(u64::MAX),
+                            }
+                        })?;
+                    } else if let Some(variant) = PvcTransform::parse_token(name) {
+                        super::pvc::apply_pvc_p(&mut bytes, variant).map_err(|error| {
                             ImportError::SizeMismatch {
                                 member: Region::P.name().to_owned(),
                                 expected: u64::try_from(error.expected).unwrap_or(u64::MAX),

@@ -426,7 +426,7 @@ fn a_breakpoint_splits_restores_and_reaches_the_same_digest_on_both_cpus() {
     }
 }
 
-// TODO(M-NG cleanup pass): remove `#[ignore]` once `4e474352 2 <digest>` is
+// TODO(M-NG cleanup pass): remove `#[ignore]` once `4e474352 4 <digest>` is
 // appended to `schema.lock`.
 #[test]
 #[ignore = "M-NG cleanup pass: refill goldens"]
@@ -968,7 +968,7 @@ fn the_calendar_pins_reach_the_68000_on_bits_6_and_7_of_the_coin_byte() {
     assert_eq!(work[0x401] & 0x3f, 0x3f);
 }
 
-// TODO(M-NG cleanup pass): remove `#[ignore]` once `4e474352 2 <digest>` is
+// TODO(M-NG cleanup pass): remove `#[ignore]` once `4e474352 4 <digest>` is
 // appended to `schema.lock`.
 #[test]
 #[ignore = "M-NG cleanup pass: refill goldens"]
@@ -1730,6 +1730,150 @@ fn mslugx_serial_state_survives_soft_reset() {
 }
 
 #[test]
+fn sma_id_rng_banks_plain_latch_reset_and_restore_over_the_bus() {
+    let board = Board::Mvs;
+    let mut code = Code::default();
+    // ID register word and byte reads ($2FE446 / $2FE447 -> $9A37, $9A, $37).
+    code.copy_word(0x2f_e446, 0x10_0200);
+    code.copy_byte(0x2f_e446, 0x10_0202);
+    code.copy_byte(0x2f_e447, 0x10_0203);
+    // RNG word reads from reset seed $2345 -> $2345, then $468A; byte reads advance once each.
+    code.copy_word(0x2f_fff8, 0x10_0204);
+    code.copy_word(0x2f_fffa, 0x10_0206);
+    code.copy_byte(0x2f_fff8, 0x10_0208); // high byte of $8D14 -> new $1A29
+    code.copy_byte(0x2f_fffb, 0x10_0209); // low byte of $1A29 -> new $3452
+    // Byte write to kof99 bank register ($2FFFF0) is ignored (quirk 26).
+    code.write_byte(0x2f_fff1, 0xff);
+    code.copy_byte(0x20_0000, 0x10_020a); // still bank 0 ($100000 marker = 0x10)
+    // Word write selecting kof99 bank index 1 (bit 14 -> $200000 marker = 0x20).
+    code.write_word(0x2f_fff0, 1 << 14);
+    code.copy_byte(0x20_0000, 0x10_020b);
+    // Plain latch write at $2FFFF4 selects plain bank 2 ($300000 marker = 0x30, quirk 28).
+    code.write_word(0x2f_fff4, 0x0002);
+    code.copy_byte(0x20_0000, 0x10_020c);
+    // Word write to SMA bank register clears plain-latch override and picks index 32 ($698000 marker = 0x69).
+    code.write_word(0x2f_fff0, 1 << 5);
+    code.copy_byte(0x20_0000, 0x10_020d);
+
+    let make = || {
+        let mut cart = protection_cartridge(
+            0x90_0000,
+            0x100,
+            &code.0,
+            ProtectionKind::SmaKof99,
+            MslugxWorkRamHack::Enabled,
+        );
+        let p = &mut cart.p;
+        p[0x10_0000] = 0x10;
+        p[0x20_0000] = 0x20;
+        p[0x30_0000] = 0x30;
+        p[0x69_8000] = 0x69;
+        System::neogeo_boot(board, firmware(board), Some(cart), NonZeroU64::MIN).unwrap()
+    };
+
+    let mut sys = make();
+    // Side-effect-free peeks: ID returns $9A/$37, RNG returns None.
+    assert_eq!(sys.neogeo_debug_main_byte(0x2f_e446), Some(0x9a));
+    assert_eq!(sys.neogeo_debug_main_byte(0x2f_e447), Some(0x37));
+    assert_eq!(sys.neogeo_debug_main_byte(0x2f_fff8), None);
+    assert_eq!(sys.neogeo_debug_main_byte(0x2f_fffa), None);
+
+    let end = board.grid().field();
+    let mut cut = 0;
+    loop {
+        cut += 1_000;
+        assert!(cut < end, "SMA sequence never reached midpoint");
+        run(&mut sys, cut);
+        if work_word(&sys, 0x204) == 0x2345 && work_word(&sys, 0x206) == 0 {
+            break;
+        }
+    }
+    let mid_view = sys.neogeo_debug_banks_protection();
+    // Or-pattern: the cut can fall before ($468A) or after ($8D14) the second
+    // RNG read instruction fetches from $2FFFFA before storing to $100206.
+    assert!(matches!(
+        mid_view.protection,
+        NeoGeoProtectionView::Sma {
+            variant: SmaVariant::Kof99,
+            rng: 0x468a | 0x8d14,
+            bank_index: 0,
+            bank_base: 0x10_0000,
+            plain_latch_active: false,
+        }
+    ));
+
+    let mut scratch = sys.state_scratch();
+    let mut image = vec![0; sys.neogeo_positional_size()];
+    sys.save_neogeo_positional(&mut image, &mut scratch)
+        .unwrap();
+    run(&mut sys, end);
+    assert_eq!(work_word(&sys, 0x200), 0x9a37);
+    assert_eq!(work_word(&sys, 0x202), 0x9a37);
+    assert_eq!(work_word(&sys, 0x204), 0x2345);
+    assert_eq!(work_word(&sys, 0x206), 0x468a);
+    assert_eq!(work_word(&sys, 0x208), 0x8d29);
+    assert_eq!(work_word(&sys, 0x20a), 0x1020);
+    assert_eq!(work_word(&sys, 0x20c), 0x3069);
+
+    let mut restored = make();
+    restored
+        .load_neogeo_positional(&image, &mut scratch)
+        .unwrap();
+    assert_eq!(restored.neogeo_debug_banks_protection(), mid_view);
+    run(&mut restored, end);
+    assert_eq!(hash(&mut restored), hash(&mut sys));
+
+    // Soft reset restores RNG to $2345, bank index to 0, and clears plain latch (quirk 27).
+    restored
+        .submit_neogeo(at(board, end + 1_000), Input::Reset)
+        .unwrap();
+    run(&mut restored, 2 * end);
+    assert_eq!(work_word(&restored, 0x204), 0x2345);
+    assert_eq!(work_word(&restored, 0x20a), 0x1020);
+    assert_eq!(work_word(&restored, 0x20c), 0x3069);
+}
+
+#[test]
+fn sma_garou_rng_at_2ffff0_and_mslug3_no_rng() {
+    let board = Board::Mvs;
+    // Garou: read at $2FFFF0 returns RNG ($2345) and never changes the bank (quirk 29).
+    let mut garou_code = Code::default();
+    garou_code.write_word(0x2f_ffc0, 1 << 5); // garou index 1 -> $200000 marker
+    garou_code.copy_word(0x2f_fff0, 0x10_0200); // RNG read at $2FFFF0
+    garou_code.copy_byte(0x20_0000, 0x10_0202); // bank still index 1 ($200000)
+    let mut garou_cart = protection_cartridge(
+        0x90_0000,
+        0x100,
+        &garou_code.0,
+        ProtectionKind::SmaGarou,
+        MslugxWorkRamHack::Enabled,
+    );
+    garou_cart.p[0x20_0000] = 0x22;
+    let mut garou_sys =
+        System::neogeo_boot(board, firmware(board), Some(garou_cart), NonZeroU64::MIN).unwrap();
+    run(&mut garou_sys, board.grid().field());
+    assert_eq!(work_word(&garou_sys, 0x200), 0x2345);
+    assert_eq!(work_word(&garou_sys, 0x202) >> 8, 0x22);
+
+    // Metal Slug 3: no RNG addresses, so reads at $2FFFF8/$2FFFFA return banked P ROM.
+    let mut ms3_code = Code::default();
+    ms3_code.copy_word(0x2f_fff8, 0x10_0200);
+    let mut ms3_cart = protection_cartridge(
+        0x90_0000,
+        0x100,
+        &ms3_code.0,
+        ProtectionKind::SmaMslug3,
+        MslugxWorkRamHack::Enabled,
+    );
+    ms3_cart.p[0x1f_fff8..0x1f_fffa].copy_from_slice(&0xcafe_u16.to_be_bytes());
+    let mut ms3_sys =
+        System::neogeo_boot(board, firmware(board), Some(ms3_cart), NonZeroU64::MIN).unwrap();
+    assert_eq!(ms3_sys.neogeo_debug_main_byte(0x2f_fff8), Some(0xca));
+    run(&mut ms3_sys, board.grid().field());
+    assert_eq!(work_word(&ms3_sys, 0x200), 0xcafe);
+}
+
+#[test]
 fn protection_device_choice_is_part_of_configuration_identity() {
     let id = |protection| {
         let cart = Cartridge {
@@ -1748,16 +1892,128 @@ fn protection_device_choice_is_part_of_configuration_identity() {
         .neogeo_state_identity()
         .0
     };
-    let none = id(ProtectionKind::None);
-    let ct0 = id(ProtectionKind::ProCt0);
-    let kof = id(ProtectionKind::Kof98Overlay);
-    let msx = id(ProtectionKind::MslugxSerial);
-    assert_ne!(none, ct0);
-    assert_ne!(none, kof);
-    assert_ne!(none, msx);
-    assert_ne!(ct0, kof);
-    assert_ne!(ct0, msx);
-    assert_ne!(kof, msx);
+    let all = [
+        id(ProtectionKind::None),
+        id(ProtectionKind::ProCt0),
+        id(ProtectionKind::Kof98Overlay),
+        id(ProtectionKind::MslugxSerial),
+        id(ProtectionKind::Pvc),
+        id(ProtectionKind::SmaKof99),
+        id(ProtectionKind::SmaGarou),
+        id(ProtectionKind::SmaGarouh),
+        id(ProtectionKind::SmaMslug3),
+        id(ProtectionKind::SmaMslug3a),
+        id(ProtectionKind::SmaKof2000),
+    ];
+    for i in 0..all.len() {
+        for j in (i + 1)..all.len() {
+            assert_ne!(all[i], all[j], "identity collision at ({i}, {j})");
+        }
+    }
+}
+
+#[test]
+fn pvc_ram_colour_conversion_banking_and_restore_mid_operation() {
+    let board = Board::Mvs;
+    let mut code = Code::default();
+    // Unpack Neo Geo palette word $FABC -> G=$17, B=$19, dark=1, R=$15.
+    code.write_word(0x2f_ffe0, 0xfabc);
+    code.copy_word(0x2f_ffe2, 0x10_0200); // $1719
+    code.copy_word(0x2f_ffe4, 0x10_0202); // $0115
+    // Copy unpacked fields to pack inputs (with ignored high bits) and trigger pack.
+    code.write_byte(0x2f_ffe8, 0x17 | 0xe0);
+    code.write_byte(0x2f_ffe9, 0x19 | 0xe0);
+    code.write_byte(0x2f_ffea, 0x01 | 0xfe);
+    code.write_byte(0x2f_ffeb, 0x15 | 0xe0);
+    code.copy_word(0x2f_ffec, 0x10_0204); // $FABC
+    // Trigger on $2FFFF0 (clearing bit 0), then write $8200 to $2FFFF2 (reading
+    // pre-modification hi=$82 -> bank_base=$920000 out of bounds, then clearing bit 7).
+    code.write_byte(0x2f_fff0, 0x01);
+    code.write_word(0x2f_fff2, 0x8200);
+    code.copy_byte(0x2f_fff0, 0x10_0206); // $00 (bit 0 cleared)
+    code.copy_byte(0x2f_fff1, 0x10_0207); // $A0
+    code.copy_byte(0x2f_fff2, 0x10_0208); // $02 (bit 7 cleared)
+    code.copy_byte(0x20_0000, 0x10_0209); // out of bounds ($920000 >= 2 MiB) -> $00
+    // Re-trigger via $2FFFFF using masked RAM values ($02, $00, $00 -> $120000).
+    code.write_byte(0x2f_ffff, 0x00);
+    code.copy_word(0x20_0000, 0x10_020a); // $BEEF from P[$120000]
+
+    let make = || {
+        let mut cart = protection_cartridge(
+            0x20_0000,
+            0x100,
+            &code.0,
+            ProtectionKind::Pvc,
+            MslugxWorkRamHack::Enabled,
+        );
+        cart.p[0x12_0000..0x12_0002].copy_from_slice(&[0xbe, 0xef]);
+        System::neogeo_boot(board, firmware(board), Some(cart), NonZeroU64::MIN).unwrap()
+    };
+
+    let mut sys = make();
+    assert_eq!(
+        sys.neogeo_debug_memory(NeoGeoDebugMemory::PvcRam).len(),
+        PvcDevice::RAM_BYTES
+    );
+    assert_eq!(
+        boot(Board::Aes)
+            .neogeo_debug_memory(NeoGeoDebugMemory::PvcRam)
+            .len(),
+        0
+    );
+
+    let end = board.grid().field();
+    let mut cut = 0;
+    loop {
+        cut += 1_000;
+        assert!(cut < end, "PVC sequence never reached midpoint");
+        run(&mut sys, cut);
+        if work_word(&sys, 0x204) == 0xfabc && work_word(&sys, 0x20a) == 0 {
+            break;
+        }
+    }
+    let mid_view = sys.neogeo_debug_banks_protection();
+    assert!(matches!(
+        mid_view.protection,
+        NeoGeoProtectionView::Pvc {
+            pack_output: 0xfabc,
+            ..
+        }
+    ));
+
+    let mut scratch = sys.state_scratch();
+    let mut image = vec![0; sys.neogeo_positional_size()];
+    sys.save_neogeo_positional(&mut image, &mut scratch)
+        .unwrap();
+    run(&mut sys, end);
+    assert_eq!(work_word(&sys, 0x200), 0x1719);
+    assert_eq!(work_word(&sys, 0x202), 0x0115);
+    assert_eq!(work_word(&sys, 0x204), 0xfabc);
+    let work = sys.neogeo_debug_memory(NeoGeoDebugMemory::Work);
+    assert_eq!(&work[0x206..0x20a], &[0x00, 0xa0, 0x02, 0x00]);
+    assert_eq!(work_word(&sys, 0x20a), 0xbeef);
+    let final_view = sys.neogeo_debug_banks_protection();
+    assert_eq!(final_view.p_bank_base, 0x12_0000);
+    assert!(matches!(
+        final_view.protection,
+        NeoGeoProtectionView::Pvc {
+            bank_base: 0x12_0000,
+            bank_regs: [0x00, 0xa0, 0x02, 0x00],
+            ..
+        }
+    ));
+
+    let mut restored = make();
+    restored
+        .load_neogeo_positional(&image, &mut scratch)
+        .unwrap();
+    run(&mut restored, end);
+    assert_eq!(hash(&mut restored), hash(&mut sys));
+    assert_eq!(work_word(&restored, 0x20a), 0xbeef);
+    assert_eq!(
+        restored.neogeo_debug_memory(NeoGeoDebugMemory::PvcRam),
+        sys.neogeo_debug_memory(NeoGeoDebugMemory::PvcRam)
+    );
 }
 
 // I-NG-CARD1: the 2 KiB JEIDA memory card on both AES and MVS.
@@ -2115,7 +2371,7 @@ fn card_rw_program() -> Vec<u16> {
     code.0
 }
 
-// TODO(M-NG cleanup pass): remove this `#[ignore]` once `4e474352 2 <digest>`
+// TODO(M-NG cleanup pass): remove this `#[ignore]` once `4e474352 4 <digest>`
 // is appended to `schema.lock`.
 #[test]
 #[ignore = "M-NG cleanup pass: refill goldens"]
@@ -2210,7 +2466,7 @@ fn restore_with_a_card_operation_in_flight_reproduces_the_same_future() {
     }
 }
 
-// TODO(M-NG cleanup pass): remove this `#[ignore]` once `4e474352 2 <digest>`
+// TODO(M-NG cleanup pass): remove this `#[ignore]` once `4e474352 4 <digest>`
 // is appended to `schema.lock`.
 #[test]
 #[ignore = "M-NG cleanup pass: refill goldens"]
@@ -2517,7 +2773,7 @@ fn link_window_is_absent_for_non_linkable_cartridges() {
 /// bit 3 is latched high), round-trips both Positional and File states, and
 /// confirms the resumed poll sequence continues with `0x00` then `0x08` to an
 /// identical final state hash.
-// TODO(M-NG cleanup pass): remove this `#[ignore]` once `4e474352 2 <digest>`
+// TODO(M-NG cleanup pass): remove this `#[ignore]` once `4e474352 4 <digest>`
 // is appended to `schema.lock`.
 #[test]
 #[ignore = "M-NG cleanup pass: refill goldens"]
@@ -3064,4 +3320,210 @@ fn cart_ram_profile_enters_identity_and_rejects_bad_boot_inputs() {
         plain.submit_neogeo(at(Board::Mvs, 1_000), Input::VlinerPanel(1)),
         Err(SubmitError::Invalid)
     );
+}
+
+// I-NG-VARIANTS (#929): composition-level synthetic witnesses.
+
+fn boot_variant_program(
+    variant: BoardVariant,
+    card: &CardBoot,
+    code: &[u16],
+) -> Result<System<NeoGeo>, BootError> {
+    let z80 = z80_program();
+    let board = variant.board();
+    System::neogeo_boot_variant(
+        variant,
+        firmware_z80(board, &z80),
+        Some(program_cartridge(code, &z80)),
+        &CabinetBoot::for_variant(variant),
+        card,
+        NonZeroU64::MIN,
+    )
+}
+
+#[test]
+fn variant_without_card_slot_reads_open_bus_and_rejects_card_insert() {
+    let mut code = Code::default();
+    // Write to the card bank register ($380011) and read a word from the card window.
+    code.write_byte(card::CARD_BANK_PORT, 0x05);
+    code.copy_word(card::CARD_WINDOW_BASE, 0x10_0000);
+
+    for cardless in [
+        BoardVariant::Mv1F,
+        BoardVariant::Mv1Fz,
+        BoardVariant::Mv1A,
+        BoardVariant::Mv1Ax,
+        BoardVariant::Mv1B,
+        BoardVariant::Mv1C,
+    ] {
+        // Inserting a card at boot is rejected on cardless variants.
+        let inserted = CardBoot {
+            inserted: true,
+            write_protected: false,
+            image: None,
+        };
+        assert_eq!(
+            boot_variant_program(cardless, &inserted, &code.0).err(),
+            Some(BootError::Card),
+            "{cardless}"
+        );
+
+        let mut sys = boot_variant_program(cardless, &CardBoot::default(), &code.0).unwrap();
+        assert_eq!(sys.neogeo_variant(), Some(cardless));
+        // Runtime card insertion is rejected with Invalid.
+        assert_eq!(
+            sys.submit_neogeo(at(cardless.board(), 100), Input::CardInserted(true)),
+            Err(SubmitError::Invalid),
+            "{cardless}"
+        );
+        // Debugger peek reports open bus (None) on cardless variants (card quirk 8, U-2401).
+        assert_eq!(
+            sys.neogeo_debug_main_byte(card::CARD_WINDOW_BASE),
+            None,
+            "{cardless}"
+        );
+        // Status B keeps card detect + WP bits absent (0x70).
+        assert_eq!(
+            sys.neogeo_debug_main_byte(card::CARD_STATUS_PORT).unwrap() & card::CARD_STATUS_ABSENT,
+            card::CARD_STATUS_ABSENT,
+            "{cardless}"
+        );
+        run(&mut sys, cardless.board().grid().field());
+        // Bank write to $380011 was ignored and word read did not return CARD_OPEN_WORD (0xffff).
+        assert_eq!(sys.neogeo_card().bank(), 0, "{cardless}");
+        assert_ne!(work_word(&sys, 0), card::CARD_OPEN_WORD, "{cardless}");
+    }
+
+    // Contrast: MV-1 fits a card header, answers the window, and latches $380011.
+    let mut mv1 = boot_variant_program(BoardVariant::Mv1, &CardBoot::default(), &code.0).unwrap();
+    assert_eq!(
+        mv1.neogeo_debug_main_byte(card::CARD_WINDOW_BASE),
+        Some(card::CARD_OPEN_BYTE)
+    );
+    run(&mut mv1, Board::Mvs.grid().field());
+    assert_eq!(mv1.neogeo_card().bank(), 5);
+    assert_eq!(work_word(&mv1, 0), card::CARD_OPEN_WORD);
+}
+
+#[test]
+fn variant_lockouts_sense_bits_and_identity_are_distinct() {
+    let mut code = Code::default();
+    // Try to engage lockout 1 ($3800E5) and read $300081 / $320001.
+    code.write_byte(mvs::COIN_LOCKOUT_1_OFF | mvs::COIN_OUTPUT_ON_BIT, 0);
+    code.copy_byte(mvs::TEST_PORT, 0x10_0000);
+    code.copy_byte(mvs::COIN_PORT, 0x10_0001);
+
+    let mut mv1 = boot_variant_program(BoardVariant::Mv1, &CardBoot::default(), &code.0).unwrap();
+    let mut mv1a = boot_variant_program(BoardVariant::Mv1A, &CardBoot::default(), &code.0).unwrap();
+    run(&mut mv1, Board::Mvs.grid().field());
+    run(&mut mv1a, Board::Mvs.grid().field());
+
+    // MV-1 fits lockouts; MV-1A drops them.
+    assert!(mv1.neogeo_cabinet().unwrap().locked_out(0));
+    assert!(!mv1a.neogeo_cabinet().unwrap().locked_out(0));
+
+    // Single-slot variants clear $300081 bit 6 and $320001 bit 5 (S-NG-SYS quirk 9, U-2408).
+    let work = mv1.neogeo_debug_memory(NeoGeoDebugMemory::Work);
+    assert_eq!(work[0] & 0x40, 0);
+    assert_eq!(work[1] & 0x20, 0);
+    // JAMMA single-slot boards read coins 3 and 4 open (bits 3 and 4 high).
+    assert_eq!(
+        work[1] & (mvs::COIN_3 | mvs::COIN_4),
+        mvs::COIN_3 | mvs::COIN_4
+    );
+
+    // Every available variant has a unique identity fingerprint and refuses cross-load.
+    let available = [
+        BoardVariant::Mv1,
+        BoardVariant::Mv1F,
+        BoardVariant::Mv1Fz,
+        BoardVariant::Mv1A,
+        BoardVariant::Mv1Ax,
+        BoardVariant::Mv1B,
+        BoardVariant::Mv1C,
+    ];
+    let ids: Vec<[u8; 16]> = available
+        .iter()
+        .map(|&v| {
+            boot_variant_program(v, &CardBoot::default(), &[])
+                .unwrap()
+                .neogeo_state_identity()
+                .0
+        })
+        .collect();
+    for (i, id) in ids.iter().enumerate() {
+        for other in &ids[i + 1..] {
+            assert_ne!(id, other);
+        }
+    }
+    let mut scratch = mv1.state_scratch();
+    let (size, _) = mv1.neogeo_file_requirements(&mut scratch).unwrap();
+    let mut file = vec![0; size];
+    let len = mv1.save_neogeo_file(&mut file, &mut scratch).unwrap();
+    let mut other = boot_variant_program(BoardVariant::Mv1F, &CardBoot::default(), &[]).unwrap();
+    assert!(
+        other
+            .load_neogeo_file(
+                &file[..len],
+                &mut scratch,
+                &mut top_state::file::Directory::new(64),
+            )
+            .is_err()
+    );
+}
+
+#[test]
+fn unavailable_variants_fail_boot_with_clear_message_and_fit_mismatch_is_rejected() {
+    for (variant, expected_tag) in [
+        (BoardVariant::AesPal, "#975"),
+        (BoardVariant::Mv1T, "U-2440"),
+        (BoardVariant::Mv1Ach, "U-2440"),
+        (BoardVariant::Mv2B, "#927"),
+        (BoardVariant::Mv2F, "#927"),
+        (BoardVariant::Mv4, "#927"),
+        (BoardVariant::Mv4F, "#927"),
+        (BoardVariant::Mv6, "#927"),
+        (BoardVariant::Mv6F, "#927"),
+    ] {
+        let err = boot_variant_program(variant, &CardBoot::default(), &[])
+            .err()
+            .expect("unavailable variant must fail boot");
+        assert_eq!(err, BootError::VariantUnavailable(variant));
+        let msg = std::format!("{err}");
+        assert!(msg.contains(variant.name()), "{msg}");
+        assert!(msg.contains(expected_tag), "{msg}");
+    }
+
+    // Supplying Fit::MVS_EDGE (CabinetBoot::default) for MV-1A (Fit::JAMMA_NO_LOCKOUT) fails.
+    let z80 = z80_program();
+    let err = System::neogeo_boot_variant(
+        BoardVariant::Mv1A,
+        firmware_z80(Board::Mvs, &z80),
+        None,
+        &CabinetBoot::default(),
+        &CardBoot::default(),
+        NonZeroU64::MIN,
+    )
+    .err()
+    .expect("mismatched fit must fail boot");
+    assert_eq!(err, BootError::VariantMismatch);
+}
+
+#[test]
+fn early_lspc_a0_aes_and_mv1_boot_cleanly_with_distinct_identities() {
+    let aes_std = boot_variant_program(BoardVariant::Aes, &CardBoot::default(), &[]).unwrap();
+    let aes_early =
+        boot_variant_program(BoardVariant::AesEarly, &CardBoot::default(), &[]).unwrap();
+    let unvarianted = boot(Board::Aes);
+    assert_eq!(aes_early.neogeo_board(), Board::Aes);
+    assert_eq!(aes_early.neogeo_variant(), Some(BoardVariant::AesEarly));
+    assert_ne!(
+        aes_std.neogeo_state_identity().0,
+        aes_early.neogeo_state_identity().0
+    );
+    assert_ne!(
+        unvarianted.neogeo_state_identity().0,
+        aes_early.neogeo_state_identity().0
+    );
+    assert_eq!(unvarianted.neogeo_variant(), None);
 }

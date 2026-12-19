@@ -95,15 +95,34 @@ impl LaidChip {
     /// own label, it can take the focus while a screen reader is on, and
     /// only then.
     pub fn show(&self, ui: &mut Ui, label: &str) -> Response {
-        let sense = if ui.memory(|memory| memory.options.screen_reader) {
-            Sense::focusable_noninteractive()
+        self.draw(ui, label, false)
+    }
+
+    /// Draws the chip as a clickable `Role::Button` that says `label`.
+    pub fn show_button(&self, ui: &mut Ui, label: &str) -> Response {
+        self.draw(ui, label, true)
+    }
+
+    fn draw(&self, ui: &mut Ui, label: &str, clickable: bool) -> Response {
+        let (sense, role) = if clickable {
+            (Sense::click(), Role::Button)
+        } else if ui.memory(|memory| memory.options.screen_reader) {
+            (Sense::focusable_noninteractive(), Role::Label)
         } else {
-            Sense::hover()
+            (Sense::hover(), Role::Label)
         };
         let (rect, response) = ui.allocate_exact_size(self.size, sense);
-        response.widget_info(|| WidgetInfo::labeled(Role::Label, true, label));
+        response.widget_info(|| WidgetInfo::labeled(role, !clickable || ui.is_enabled(), label));
         if ui.is_rect_visible(rect) {
             self.paint(ui.painter(), rect.left_center());
+            if clickable && response.hovered() {
+                ui.painter().rect_stroke(
+                    rect,
+                    radius::FULL,
+                    egui::Stroke::new(super::stroke::HAIRLINE, DARK.border_strong),
+                    egui::StrokeKind::Inside,
+                );
+            }
             super::focus_ring_at_if(ui, &response, rect, radius::FULL);
         }
         response

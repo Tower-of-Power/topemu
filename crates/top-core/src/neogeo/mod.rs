@@ -31,7 +31,7 @@
 //! and Thrash Rally, selected by program header NGH or catalogue row) expose
 //! [`CartLink`] at `$200000`/`$200001` on both AES and MVS (S-NG-MVS quirks
 //! 26 and 28). Its one-byte status register is part of slot chunk `NGCR` v2
-//! (behaviour epoch 4).
+//! (behaviour epoch 4; now `NGCR` v4 in epoch 6 with `PvcDevice` and `SmaDevice`).
 //!
 //! # The memory card (I-NG-CARD1, #883)
 //!
@@ -48,7 +48,7 @@
 //!
 //! Cartridges with [`CartRamProfile::Ram8K`] (`jockeygp*`) or
 //! [`CartRamProfile::Ram8KVlinerIo`] (`vliner*`) map 8 KiB of battery-backed
-//! big-endian RAM at `$200000..=$201FFF` (durable block `NCS0` key 1). The
+//! big-endian RAM at `$200000..=$201FFF` (durable block `NCS0` key 2). The
 //! initial image is a boot input ([`CartRamBoot`], plan D8), zero-filled when
 //! absent. V-Liner additionally serves the active-low operator panel at
 //! `$280000` (updated via [`Input::VlinerPanel`]) and the auxiliary input at
@@ -70,7 +70,7 @@ mod tie_tests;
 
 pub use top_cart::neogeo::{
     CART_RAM_8K_BYTES, CartRamProfile, Cartridge, FixBank, LinkProfile, MslugxWorkRamHack,
-    ProtectionKind,
+    ProtectionKind, SmaVariant,
 };
 pub use top_neogeo::card::MemoryCard;
 pub use top_neogeo::cart_link::CartLink;
@@ -79,11 +79,17 @@ pub use top_neogeo::mvs::{Cabinet, Fit};
 pub use top_neogeo::profile::{Board, Firmware, FirmwareError};
 pub use top_neogeo::protection::{
     Kof98Overlay, Kof98OverlayState, MSLUGX_WORKRAM_HACK, MslugxSerial, ProCt0, ProtectionState,
+    PvcDevice, PvcTrigger, SmaDevice,
 };
 pub use top_neogeo::rtc::{Calendar, RtcPolicy, Upd4990a};
+pub use top_neogeo::slots;
+pub use top_neogeo::variant::{
+    AudioOutput, Availability, BoardVariant, CardSlot, Chipset, TvStandard, VariantFlags,
+    VariantSpec,
+};
 pub use top_neogeo::{
     board, card, cart_link, cart_ram, fetch, inspect, irq, latch, link, map, mvs, pcm,
-    profile as board_profile, protection, regs, rtc, slots, watchdog,
+    profile as board_profile, protection, regs, rtc, variant, watchdog,
 };
 
 pub use debugger::{
@@ -121,14 +127,17 @@ use top_z80::{Silicon, Z80, Z80Config, Z80Inputs};
 const MAIN: u8 = 0;
 const SOUND: u8 = 1;
 const HOST_CAPACITY: usize = 32;
-/// Behaviour epoch 5 of the cartridge family (ADR-0021 "State identity"): epoch
+/// Behaviour epoch 7 of the cartridge family (ADR-0021 "State identity"): epoch
 /// 1 was the CORE1 board; epoch 2 added the MVS cabinet devices (I-NG-MVS1);
 /// epoch 3 added the 2 KiB JEIDA memory card on both boards (I-NG-CARD1);
 /// epoch 4 added the cartridge multi-play link window (I-NG-LINK1) and runtime
-/// protection devices (I-NG-PROT1) in `NGCR` v2; epoch 5 adds `BrezzaSoft` 8 KiB
-/// battery cartridge RAM and V-Liner input ports (I-NG-CARTRAM) in `NGCT` v4
-/// and `NGCR` v3.
-const BEHAVIOUR_EPOCH: u32 = 5;
+/// protection devices (I-NG-PROT1) in `NGCR` v2; epoch 5 added `NEO-PVC` runtime
+/// state (`PvcDevice` and volatile 8 KiB RAM block `NCS0` key 1, I-NG-PVC1) in
+/// `NGCR` v3; epoch 6 added `NEO-SMA` runtime state (`SmaDevice`, I-NG-SMA1) in
+/// `NGCR` v4; epoch 7 adds `BrezzaSoft` 8 KiB battery cartridge RAM (durable
+/// block `NCS0` key 2) and V-Liner input ports (I-NG-CARTRAM) in `NGCT` v4 and
+/// `NGCR` v5.
+const BEHAVIOUR_EPOCH: u32 = 7;
 /// NG tie revision 1 (ADR-0021 "What happens at one tick").
 const TIE_REVISION: u8 = 1;
 
@@ -148,6 +157,7 @@ pub struct NeoGeo;
 /// cartridge and the digests that identify them.
 pub struct NeoGeoConfig {
     board: Board,
+    variant: Option<BoardVariant>,
     firmware: Firmware,
     cartridge: Option<Cartridge>,
     /// The cabinet wiring and boot inputs (inert on the AES).
@@ -187,6 +197,24 @@ impl Default for CabinetBoot {
             rtc_policy: RtcPolicy::Fixed,
             rtc: Upd4990a::inert(),
             backup: None,
+        }
+    }
+}
+
+impl CabinetBoot {
+    /// Default cabinet boot inputs matching `variant`'s connector wiring.
+    ///
+    /// For AES variants, returns [`Self::default`] because the AES has no
+    /// cabinet and accepts only the default boot inputs.
+    #[must_use]
+    pub fn for_variant(variant: BoardVariant) -> Self {
+        if variant.board() == Board::Aes {
+            Self::default()
+        } else {
+            Self {
+                fit: variant.fit(),
+                ..Self::default()
+            }
         }
     }
 }
@@ -381,6 +409,21 @@ impl NeoGeoConfig {
     #[must_use]
     pub const fn board(&self) -> Board {
         self.board
+    }
+
+    /// Explicit board variant when booted through [`System::neogeo_boot_variant`].
+    #[must_use]
+    pub const fn variant(&self) -> Option<BoardVariant> {
+        self.variant
+    }
+
+    /// Whether this machine fits a memory-card slot (`card.rs:14-20`).
+    /// Unvarianted boots keep the legacy slot enabled for compatibility.
+    pub(super) const fn has_card_slot(&self) -> bool {
+        match self.variant {
+            Some(v) => v.has_card_slot(),
+            None => true,
+        }
     }
 
     fn grid(&self) -> NeoGeoTimebase {
@@ -1033,12 +1076,39 @@ pub enum BootError {
     /// The cabinet boot inputs do not fit the board: a backup image that is
     /// not 64 KiB, a chip state that is not valid at tick zero, or any input on the AES.
     Cabinet,
-    /// The memory-card boot image is not 2 KiB (`board::MEMCARD_BYTES`).
+    /// The memory-card boot image is not 2 KiB (`board::MEMCARD_BYTES`), or a
+    /// card was supplied for a board variant without a card slot.
     Card,
     /// The cartridge battery RAM boot image does not fit the cartridge profile
     /// (present without `CartRamProfile`, or wrong byte length).
     CartRam,
+    /// The requested board variant is not available yet (PAL, missing spec, or multi-slot).
+    VariantUnavailable(BoardVariant),
+    /// The supplied cabinet wiring does not match the selected board variant.
+    VariantMismatch,
     State(StateError),
+}
+
+impl core::fmt::Display for BootError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Firmware(err) => write!(f, "firmware incompatible with board: {err:?}"),
+            Self::Cartridge => f.write_str("cartridge region size exceeds board map"),
+            Self::Cabinet => f.write_str("cabinet boot inputs do not fit board"),
+            Self::Card => f.write_str("memory card invalid or board has no card slot"),
+            Self::CartRam => f.write_str("cartridge battery RAM boot input does not fit profile"),
+            Self::VariantUnavailable(variant) => {
+                let reason = variant
+                    .unavailable_reason()
+                    .unwrap_or("variant unavailable");
+                write!(f, "board variant {variant} is unavailable: {reason}")
+            }
+            Self::VariantMismatch => {
+                f.write_str("cabinet connector fit does not match selected board variant")
+            }
+            Self::State(err) => write!(f, "state layout error: {err:?}"),
+        }
+    }
 }
 
 impl From<StateError> for BootError {
@@ -1126,6 +1196,43 @@ impl System<NeoGeo> {
         )
     }
 
+    /// Boot an explicit [`BoardVariant`] row (I-NG-VARIANTS, #929).
+    ///
+    /// # Errors
+    /// Returns [`BootError::VariantUnavailable`] for rows that are not yet
+    /// qualified or implemented, [`BootError::VariantMismatch`] if the cabinet
+    /// wiring disagrees with the variant, or [`BootError::Card`] if a card is
+    /// supplied for a board without a card slot.
+    pub fn neogeo_boot_variant(
+        variant: BoardVariant,
+        firmware: Firmware,
+        cartridge: Option<Cartridge>,
+        cabinet: &CabinetBoot,
+        card: &CardBoot,
+        instance: NonZeroU64,
+    ) -> Result<Self, BootError> {
+        if !variant.is_available() {
+            return Err(BootError::VariantUnavailable(variant));
+        }
+        let board = variant.board();
+        if board == Board::Mvs && cabinet.fit != variant.fit() {
+            return Err(BootError::VariantMismatch);
+        }
+        if !variant.has_card_slot() && (card.inserted || card.image.is_some()) {
+            return Err(BootError::Card);
+        }
+        Self::neogeo_boot_inner(
+            Some(variant),
+            board,
+            firmware,
+            cartridge,
+            cabinet,
+            card,
+            &CartRamBoot::default(),
+            instance,
+        )
+    }
+
     /// Boot one board with cabinet, memory-card and cartridge battery RAM boot
     /// inputs (plan D8, S-NG-PROT R6). Plain cartridges accept only
     /// [`CartRamBoot::default`].
@@ -1134,6 +1241,22 @@ impl System<NeoGeo> {
     /// [`BootError`] when a region is too large for its bus, any boot input
     /// does not fit the board or cartridge profile, or the state layout fails.
     pub fn neogeo_boot_with_cart_ram(
+        board: Board,
+        firmware: Firmware,
+        cartridge: Option<Cartridge>,
+        cabinet: &CabinetBoot,
+        card: &CardBoot,
+        cart_ram: &CartRamBoot,
+        instance: NonZeroU64,
+    ) -> Result<Self, BootError> {
+        Self::neogeo_boot_inner(
+            None, board, firmware, cartridge, cabinet, card, cart_ram, instance,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)] // Combines variant and cart-RAM boot inputs.
+    fn neogeo_boot_inner(
+        variant: Option<BoardVariant>,
         board: Board,
         firmware: Firmware,
         cartridge: Option<Cartridge>,
@@ -1211,6 +1334,11 @@ impl System<NeoGeo> {
                     .to_le_bytes(),
             );
         }
+        // Explicit board variants enter identity so distinct rows cannot cross-load.
+        // Unvarianted boots add nothing, preserving earlier identities.
+        if let Some(variant) = variant {
+            fingerprint.update([b'V', variant as u8]);
+        }
         let fingerprint = {
             let mut out = [0; 16];
             out.copy_from_slice(&fingerprint.finalize()[..16]);
@@ -1218,6 +1346,7 @@ impl System<NeoGeo> {
         };
         let config = NeoGeoConfig {
             board,
+            variant,
             firmware,
             cartridge,
             cabinet: cabinet_config,
@@ -1226,12 +1355,16 @@ impl System<NeoGeo> {
             firmware_digest,
             region_digest,
         };
+        let has_pvc = cartridge
+            .as_ref()
+            .is_some_and(|c| c.protection == ProtectionKind::Pvc);
         let mut memory = Memory::new(
             board,
             cart_ram_profile,
             cabinet.backup.as_deref(),
             card.image.as_deref(),
             cart_ram.image.as_deref(),
+            has_pvc,
         );
         memory.video.enable_video(true);
         let controls = Controls::new(board, 0, &cabinet_config, &card_config);
@@ -1266,6 +1399,12 @@ impl System<NeoGeo> {
     #[must_use]
     pub const fn neogeo_board(&self) -> Board {
         self.machine.sys.config.board
+    }
+
+    /// Explicit board variant when booted through [`Self::neogeo_boot_variant`].
+    #[must_use]
+    pub const fn neogeo_variant(&self) -> Option<BoardVariant> {
+        self.machine.sys.config.variant
     }
 
     /// The resolved fingerprint, behaviour epoch and positional schema.
@@ -1472,6 +1611,8 @@ impl System<NeoGeo> {
         if at.domain != self.machine.sys.config.board.domain()
             || !event.valid()
             || !self.machine.sys.config.accepts(event)
+            || (!self.machine.sys.config.has_card_slot()
+                && matches!(input, Input::CardInserted(true)))
         {
             return Err(SubmitError::Invalid);
         }

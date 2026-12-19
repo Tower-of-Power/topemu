@@ -34,7 +34,7 @@ use top_neogeo::{
     map::{self, Region},
     mvs::{self, Cabinet},
     profile::Board,
-    protection::{MslugxSerial, ProtectionState},
+    protection::{MslugxSerial, ProtectionState, PvcDevice, PvcTrigger, SmaDevice},
     regs::{Applied, Registers},
     rtc::{RTC_WRITE_PORT, Upd4990a},
 };
@@ -50,7 +50,8 @@ const PATH: [u8; 4] = *b"NCBD";
 pub(super) const CABINET_PATH: [u8; 4] = *b"NCMV";
 /// The memory-card instance path (`NGMC`): the durable 2 KiB card block key 1.
 pub(super) const CARD_PATH: [u8; 4] = *b"NCMC";
-/// The cartridge slot 0 instance path (`NGCR`): durable cartridge RAM block key 1.
+/// The cartridge slot 0 instance path (`NGCR`): volatile `NEO-PVC` RAM block
+/// key 1 and durable `BrezzaSoft` cartridge RAM block key 2.
 pub(super) const SLOT_PATH: [u8; 4] = *b"NCS0";
 const BLOCKS: [usize; 2] = [0x1_0000, 0x800];
 
@@ -68,11 +69,11 @@ pub(super) struct Controls {
     pub(super) rtc: Upd4990a,
     /// The 2 KiB JEIDA memory-card slot (`NGMC`). Serves both AES and MVS.
     pub(super) card: MemoryCard,
-    /// Cartridge multi-play link window (`NGCR` v2). Inert unless `LinkProfile::Linkable`.
+    /// Cartridge multi-play link window (`NGCR` v5). Inert unless `LinkProfile::Linkable`.
     pub(super) cart_link: CartLink,
-    /// Cartridge runtime protection devices (`NGCR` v3, S-NG-PROT R3–R5).
+    /// Cartridge runtime protection devices (`NGCR` v5, S-NG-PROT R1–R5).
     pub(super) protection: ProtectionState,
-    /// V-Liner cartridge input ports (`NGCR` v3, S-NG-PROT R6). Inert unless
+    /// V-Liner cartridge input ports (`NGCR` v5, S-NG-PROT R6). Inert unless
     /// `CartRamProfile::Ram8KVlinerIo`.
     pub(super) vliner_io: VlinerIo,
 }
@@ -118,13 +119,14 @@ impl Controls {
     }
 
     /// A soft reset: in-flight cycles are cancelled, the register file, the
-    /// bank latch, the Z80 banks and the cartridge link window return to their
+    /// bank latch, the Z80 banks, the cartridge link window and `NEO-SMA`
+    /// (RNG `$2345`, bank offset `0`, S-NG-PROT quirk 27) return to their
     /// start state. The lockouts engage again (S-NG-MVS quirk 6). The backup
     /// RAM, the counters, the battery-backed chip, the physical memory card,
-    /// the runtime protection devices and the live V-Liner operator panel
-    /// inputs keep their state (S-NG-MVS quirks 7, 17, card quirk 9, and
-    /// S-NG-PROT U-2434, U-2435, U-2436, R6 quirk 51); only the card bank
-    /// output clears.
+    /// the PRO-CT0 / KOF98 / Metal Slug X / NEO-PVC devices and the live
+    /// V-Liner operator panel inputs keep their state (S-NG-MVS quirks 7, 17,
+    /// card quirk 9, and S-NG-PROT U-2433, U-2434, U-2435, U-2436, R6 quirk
+    /// 51); only the card bank output clears.
     pub(super) fn reset(&mut self, at: u64, fit: mvs::Fit) {
         self.records = [Transaction::default(); 2];
         self.regs.reset(at);
@@ -133,6 +135,7 @@ impl Controls {
         self.cabinet.reset(fit);
         self.card.reset();
         self.cart_link.reset();
+        self.protection.sma.reset();
     }
 }
 
@@ -143,7 +146,9 @@ pub(super) struct Memory {
     pub(super) backup: Option<MemBlock>,
     /// The 2 KiB JEIDA memory card, durable key 1 of the card instance.
     pub(super) card: MemBlock,
-    /// Optional 8 KiB `BrezzaSoft` battery RAM, durable key 1 of slot 0 (`NCS0`).
+    /// The 8 KiB volatile `NEO-PVC` cartridge RAM, key 1 of slot 0 (`NCS0`).
+    pub(super) pvc_ram: Option<MemBlock>,
+    /// Optional 8 KiB `BrezzaSoft` battery RAM, durable key 2 of slot 0 (`NCS0`).
     pub(super) cart_ram: Option<MemBlock>,
 }
 
@@ -154,6 +159,7 @@ impl Memory {
         backup: Option<&[u8]>,
         card_image: Option<&[u8]>,
         cart_ram_image: Option<&[u8]>,
+        has_pvc: bool,
     ) -> Self {
         let ram = core::array::from_fn(|i| {
             MemBlock::new(
@@ -192,11 +198,21 @@ impl Memory {
         if let Some(image) = card_image {
             assert!(card.write(0, image));
         }
+        let pvc_ram = has_pvc.then(|| {
+            MemBlock::new(
+                MemId {
+                    path: SLOT_PATH,
+                    key: 1,
+                },
+                MemClass::Volatile,
+                PvcDevice::RAM_BYTES,
+            )
+        });
         let cart_ram = cart_ram_profile.has_ram().then(|| {
             let mut block = MemBlock::new(
                 MemId {
                     path: SLOT_PATH,
-                    key: 1,
+                    key: 2,
                 },
                 MemClass::Durable,
                 CART_RAM_8K_BYTES,
@@ -211,6 +227,7 @@ impl Memory {
             video,
             backup,
             card,
+            pvc_ram,
             cart_ram,
         }
     }
@@ -277,7 +294,13 @@ impl NeoGeoMachine {
                         let [hi, lo] = self.read_mslugx_serial().to_be_bytes();
                         return Some(if addr & 1 == 0 { hi } else { lo });
                     }
-                    _ => {}
+                    kind => {
+                        if let Some(variant) = kind.sma_variant()
+                            && SmaDevice::claims_rng(variant, addr)
+                        {
+                            return Some(self.controls.protection.sma.read_rng_byte(addr));
+                        }
+                    }
                 }
             }
         }
@@ -291,6 +314,9 @@ impl NeoGeoMachine {
                     .then(|| self.memory.video.port_read(addr as usize & 15, at));
             }
             Region::Card => {
+                if !self.config.has_card_slot() {
+                    return None;
+                }
                 return Some(self.controls.card.read_word(
                     self.memory.card.bytes(),
                     addr,
@@ -309,7 +335,16 @@ impl NeoGeoMachine {
                         ProtectionKind::MslugxSerial if MslugxSerial::claims(addr) => {
                             return Some(self.read_mslugx_serial());
                         }
-                        _ => {}
+                        kind => {
+                            if let Some(variant) = kind.sma_variant() {
+                                if (addr & 0xff_ffff) == SmaDevice::ID_ADDR {
+                                    return Some(SmaDevice::ID_VALUE);
+                                }
+                                if SmaDevice::claims_rng(variant, addr) {
+                                    return Some(self.controls.protection.sma.read_rng_word());
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -456,10 +491,31 @@ impl NeoGeoMachine {
                     self.controls.protection.mslugx.write(addr, word, value);
                 }
             }
+            ProtectionKind::Pvc => {
+                let ram = self.memory.pvc_ram.as_mut().expect("NEO-PVC RAM");
+                write_pvc(&mut self.controls.protection.pvc, ram, addr, word, hi, lo);
+            }
             ProtectionKind::None => {
                 if region == Region::PBankSelect {
                     let p_len = self.config.p_len();
                     self.controls.pwin.write(p_len, value);
+                }
+            }
+            kind => {
+                if let Some(variant) = kind.sma_variant() {
+                    if SmaDevice::claims_bank_reg(variant, addr) {
+                        // Word writes select the SMA bank; byte writes are ignored (quirk 26).
+                        self.controls
+                            .protection
+                            .sma
+                            .write_bank(variant, word, value);
+                    } else if region == Region::PBankSelect {
+                        // MAME contract (quirk 28): other addresses in $2FFFF0..=$2FFFFF
+                        // keep the plain P bank latch active.
+                        let p_len = self.config.p_len();
+                        self.controls.pwin.write(p_len, value);
+                        self.controls.protection.sma.set_plain_latch(true);
+                    }
                 }
             }
         }
@@ -481,7 +537,9 @@ impl NeoGeoMachine {
             Region::Status380 if !word && addr & 1 != 0 => {
                 // Only odd-byte writes act on the output range (SYS quirk 20).
                 if addr == CARD_BANK_PORT {
-                    self.controls.card.write_bank(lo);
+                    if self.config.has_card_slot() {
+                        self.controls.card.write_bank(lo);
+                    }
                 } else if self.config.board == Board::Mvs && addr == RTC_WRITE_PORT {
                     self.controls.rtc.write(lo, at);
                 } else if self.config.board == Board::Mvs {
@@ -489,11 +547,13 @@ impl NeoGeoMachine {
                 }
             }
             Region::Card => {
-                if let Some(index) = self.controls.card.write_index(
-                    addr,
-                    word,
-                    self.controls.regs.latch.card_writable(),
-                ) {
+                if self.config.has_card_slot()
+                    && let Some(index) = self.controls.card.write_index(
+                        addr,
+                        word,
+                        self.controls.regs.latch.card_writable(),
+                    )
+                {
                     assert!(self.memory.card.set(index, lo));
                 }
             }
@@ -708,6 +768,53 @@ impl NeoGeoMachine {
     }
 }
 
+fn write_pvc(pvc: &mut PvcDevice, ram: &mut MemBlock, addr: u32, word: bool, hi: u8, lo: u8) {
+    let masked = addr & 0xff_ffff;
+    if !(PvcDevice::RAM_START..=PvcDevice::RAM_END).contains(&masked) {
+        return;
+    }
+    // RAM-first write (S-NG-PROT quirk 30): update big-endian bytes before side effects.
+    if word {
+        let base = ((masked & !1) - PvcDevice::RAM_START) as usize;
+        assert!(ram.set(base, hi));
+        assert!(ram.set(base | 1, lo));
+    } else {
+        let off = (masked - PvcDevice::RAM_START) as usize;
+        assert!(ram.set(off, lo));
+    }
+    let trigger_addr = if word { masked & !1 } else { masked };
+    match PvcDevice::trigger(trigger_addr) {
+        PvcTrigger::None => {}
+        PvcTrigger::Unpack => {
+            let bytes = ram.bytes();
+            let in_word = u16::from_be_bytes([
+                bytes[PvcDevice::UNPACK_IN_OFFSET],
+                bytes[PvcDevice::UNPACK_IN_OFFSET + 1],
+            ]);
+            let unpacked = PvcDevice::unpack_word(in_word);
+            assert!(ram.write(PvcDevice::UNPACK_GB_OFFSET, &unpacked));
+        }
+        PvcTrigger::Pack => {
+            let bytes = ram.bytes();
+            let packed = PvcDevice::pack_word(
+                bytes[PvcDevice::PACK_IN_OFFSET],
+                bytes[PvcDevice::PACK_IN_OFFSET + 1],
+                bytes[PvcDevice::PACK_IN_OFFSET + 2],
+                bytes[PvcDevice::PACK_IN_OFFSET + 3],
+            );
+            assert!(ram.set16(PvcDevice::PACK_OUT_OFFSET, packed));
+        }
+        PvcTrigger::BankSwitch => {
+            let bytes = ram.bytes();
+            let lo_byte = bytes[PvcDevice::BANK_LO_OFFSET];
+            let hi_byte = bytes[PvcDevice::BANK_HI_OFFSET];
+            let mid_byte = bytes[PvcDevice::BANK_MID_OFFSET];
+            let post = pvc.apply_bank_switch(lo_byte, hi_byte, mid_byte);
+            assert!(ram.write(PvcDevice::BANK_LO_OFFSET, &post));
+        }
+    }
+}
+
 fn write_work(memory: &mut Memory, addr: u32, word: bool, data: u32) {
     // `b0` is the first little-endian byte of the bus word, `b1` the next.
     let [b0, b1, ..] = data.to_le_bytes();
@@ -767,7 +874,27 @@ fn read_main_byte(
                         // Metal Slug X serial reads advance the counter, so a peek
                         // answers nothing (ADR-0021).
                         ProtectionKind::MslugxSerial if MslugxSerial::claims(addr) => None,
-                        _ => Some(controls.pwin.read_banked(&cart.p, addr)),
+                        ProtectionKind::Pvc => {
+                            let ram = memory.pvc_ram.as_ref().map_or(&[][..], MemBlock::bytes);
+                            Some(controls.protection.pvc.read_byte(&cart.p, ram, addr))
+                        }
+                        kind => match kind.sma_variant() {
+                            Some(variant) => {
+                                if let Some(byte) = SmaDevice::id_byte(addr) {
+                                    Some(byte)
+                                } else if SmaDevice::claims_rng(variant, addr) {
+                                    // RNG reads advance the LFSR, so a peek answers nothing (ADR-0021).
+                                    None
+                                } else if controls.protection.sma.plain_latch_active() {
+                                    Some(controls.pwin.read_banked(&cart.p, addr))
+                                } else {
+                                    Some(
+                                        controls.protection.sma.read_banked(variant, &cart.p, addr),
+                                    )
+                                }
+                            }
+                            None => Some(controls.pwin.read_banked(&cart.p, addr)),
+                        },
                     }
                 }
             }
@@ -776,8 +903,23 @@ fn read_main_byte(
         Region::Link320 if addr & 1 != 0 && config.board == Board::Mvs => {
             // The coin byte with the cabinet's wiring and the calendar's TP and
             // DATA OUT on bits 6 and 7 (S-NG-MVS quirk 4, S-NG-RTC map).
+            // Explicit variants also drive the six-slot sense on bit 5 (S-NG-SYS quirk 9).
             controls.regs.read(addr).map(|byte| {
-                (mvs::coin_status(config.cabinet.fit, byte) & 0x3f) | controls.rtc.read_bits(at)
+                let mut out = mvs::coin_status(config.cabinet.fit, byte) & 0x3f;
+                if let Some(variant) = config.variant {
+                    out = (out & !0x20) | (u8::from(variant.slot_sense_320001()) << 5);
+                }
+                out | controls.rtc.read_bits(at)
+            })
+        }
+        Region::Inputs300 if addr & 0x81 == 0x81 && config.board == Board::Mvs => {
+            // Explicit variants drive the slot-count sense on bit 6 (S-NG-SYS quirk 9).
+            controls.regs.read(addr).map(|byte| {
+                if let Some(variant) = config.variant {
+                    (byte & !0x40) | (u8::from(variant.slot_sense_300081()) << 6)
+                } else {
+                    byte
+                }
             })
         }
         Region::Status380 if addr & 1 == 0 => controls
@@ -787,7 +929,7 @@ fn read_main_byte(
         Region::Inputs300 | Region::Link320 | Region::Inputs340 | Region::Status380 => {
             controls.regs.read(addr)
         }
-        Region::Card => Some(CARD_OPEN_BYTE),
+        Region::Card => config.has_card_slot().then_some(CARD_OPEN_BYTE),
         Region::Backup => memory
             .backup
             .as_ref()
@@ -856,7 +998,13 @@ pub(super) fn private_main(
         match config.protection() {
             ProtectionKind::ProCt0 => return None,
             ProtectionKind::MslugxSerial if MslugxSerial::claims(addr) => return None,
-            _ => {}
+            kind => {
+                if let Some(variant) = kind.sma_variant()
+                    && SmaDevice::claims_rng(variant, addr)
+                {
+                    return None;
+                }
+            }
         }
     }
     if word {
