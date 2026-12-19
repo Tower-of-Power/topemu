@@ -8,7 +8,8 @@ use flate2::{Compression, write::GzEncoder};
 use top_sound_rig::{EventLog, MdWrite, OPN2_SLOT_TICKS, Opn2Part, TimedWrite, ticks_per_second};
 
 use top_sound_rig::expansion::{PcmWrite, PwmPort};
-use top_sound_rig::ngcd::{NgcdWrite, OpnbBank};
+use top_sound_rig::ngcd::NgcdWrite;
+pub use top_sound_rig::ngcd::OpnbBank;
 
 use crate::{Expansion, RenderProfile, Song, compiler};
 
@@ -505,6 +506,10 @@ pub fn export(song: &Song, subsong: usize, format: Format) -> Result<Vec<u8>, Er
         )
     };
     let vgm = encode(&projection, song, adpcm_a_rom.as_deref())?;
+    finish_format(vgm, format)
+}
+
+fn finish_format(vgm: Vec<u8>, format: Format) -> Result<Vec<u8>, Error> {
     match format {
         Format::Vgm => Ok(vgm),
         Format::Vgz => {
@@ -515,15 +520,133 @@ pub fn export(song: &Song, subsong: usize, format: Format) -> Result<Vec<u8>, Er
     }
 }
 
-fn push_adpcm_a_block(bytes: &mut Vec<u8>, pcm: &[u8]) -> Result<(), Error> {
+/// One resolved YM2610 register write captured from a live Neo Geo session or
+/// sound-command player, timestamped relative to the capture start (T-NEO-DBG5).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Ym2610CaptureWrite {
+    pub tick: u64,
+    pub bank: OpnbBank,
+    pub reg: u8,
+    pub value: u8,
+}
+
+/// Live YM2610 capture payload encoded into VGM 1.71 / VGZ using the shared
+/// VGM writer (T-NEO-DBG5).
+#[derive(Clone, Copy, Debug)]
+pub struct Ym2610Capture<'a> {
+    pub tick_hz: u64,
+    pub chip_hz: u32,
+    pub duration_ticks: u64,
+    pub writes: &'a [Ym2610CaptureWrite],
+    /// ADPCM-A ROM / PCM RAM image (`67 66 82`), omitted when empty.
+    pub adpcm_a: &'a [u8],
+    /// ADPCM-B (Delta-T) ROM image (`67 66 83`), omitted when empty (always empty on NGCD).
+    pub adpcm_b: &'a [u8],
+    pub system: &'a str,
+    pub system_ja: &'a str,
+    pub title: &'a str,
+    pub notes: &'a str,
+}
+
+/// Encode a captured YM2610 write log and its ADPCM-A / ADPCM-B ROM blocks into
+/// VGM 1.71 or VGZ bytes, reusing the shared header, wait, data-block and GD3
+/// writer.
+///
+/// # Errors
+/// Returns diagnostics for zero tick rates, out-of-order timestamps, sample or
+/// block length overflows, NUL bytes in GD3 strings, or gzip compression errors.
+pub fn encode_ym2610_capture(
+    capture: &Ym2610Capture<'_>,
+    format: Format,
+) -> Result<Vec<u8>, Error> {
+    if capture.tick_hz == 0 {
+        return Err(Error::Length);
+    }
+    let total_samples = sample(capture.duration_ticks, capture.tick_hz)?;
+    let size = 0x50;
+    let mut bytes = vec![0; size];
+    if !capture.adpcm_a.is_empty() {
+        push_rom_block(&mut bytes, 0x82, capture.adpcm_a)?;
+    }
+    if !capture.adpcm_b.is_empty() {
+        push_rom_block(&mut bytes, 0x83, capture.adpcm_b)?;
+    }
+    let mut position = 0u32;
+    let mut last_tick = 0u64;
+    for (seq, write) in capture.writes.iter().enumerate() {
+        if write.tick < last_tick || write.tick > capture.duration_ticks {
+            return Err(Error::Unsupported {
+                tick: write.tick,
+                seq: u64::try_from(seq).unwrap_or(u64::MAX),
+                reason: "YM2610 capture write timestamp is out of order or past end",
+            });
+        }
+        last_tick = write.tick;
+        let at = sample(write.tick, capture.tick_hz)?;
+        wait(&mut bytes, at.saturating_sub(position));
+        position = at;
+        let opcode = match write.bank {
+            OpnbBank::A => 0x58,
+            OpnbBank::B => 0x59,
+        };
+        bytes.extend([opcode, write.reg, write.value]);
+    }
+    wait(&mut bytes, total_samples.saturating_sub(position));
+    bytes.push(0x66);
+    offset(&mut bytes, 0x14)?;
+    for (key, value) in [
+        ("title", capture.title),
+        ("system", capture.system),
+        ("system_ja", capture.system_ja),
+        ("notes", capture.notes),
+    ] {
+        if value.contains('\0') {
+            return Err(Error::Metadata(key));
+        }
+    }
+    write_gd3_fields(
+        &mut bytes,
+        [
+            capture.title,
+            "",
+            "",
+            "",
+            capture.system,
+            capture.system_ja,
+            "",
+            "",
+            "",
+            "TopEmu",
+            capture.notes,
+        ],
+    )?;
+    offset(&mut bytes, 0x04)?;
+    bytes[..4].copy_from_slice(b"Vgm ");
+    put(&mut bytes, 0x08, VERSION);
+    put(&mut bytes, 0x18, total_samples);
+    // Non-B YM2610 clock at $4C (bit 31 clear); PSG and YM2612 fields stay zero.
+    put(&mut bytes, 0x4c, capture.chip_hz & 0x7fff_ffff);
+    put(
+        &mut bytes,
+        0x34,
+        u32::try_from(size - 0x34).map_err(|_| Error::Length)?,
+    );
+    finish_format(bytes, format)
+}
+
+fn push_rom_block(bytes: &mut Vec<u8>, block_type: u8, pcm: &[u8]) -> Result<(), Error> {
     let len = u32::try_from(pcm.len()).map_err(|_| Error::Length)?;
     let payload = len.checked_add(8).ok_or(Error::Length)?;
-    bytes.extend([0x67, 0x66, 0x82]);
+    bytes.extend([0x67, 0x66, block_type]);
     bytes.extend(payload.to_le_bytes());
     bytes.extend(len.to_le_bytes());
     bytes.extend(0u32.to_le_bytes());
     bytes.extend_from_slice(pcm);
     Ok(())
+}
+
+fn push_adpcm_a_block(bytes: &mut Vec<u8>, pcm: &[u8]) -> Result<(), Error> {
+    push_rom_block(bytes, 0x82, pcm)
 }
 
 fn encode(
@@ -753,6 +876,10 @@ fn gd3(bytes: &mut Vec<u8>, song: &Song) -> Result<(), Error> {
         field("creator")?,
         &notes,
     ];
+    write_gd3_fields(bytes, fields)
+}
+
+fn write_gd3_fields(bytes: &mut Vec<u8>, fields: [&str; 11]) -> Result<(), Error> {
     bytes.extend(b"Gd3 ");
     bytes.extend(0x100_u32.to_le_bytes());
     let length_at = bytes.len();

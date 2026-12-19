@@ -1433,6 +1433,7 @@ mod adpcm_b;
 mod arithmetic;
 mod cart;
 mod fm;
+mod inspect;
 mod ssg;
 mod tables;
 
@@ -1440,6 +1441,11 @@ use adpcm::Adpcm;
 pub use adpcm_b::AdpcmB;
 pub use cart::CartOpnb;
 use fm::Fm;
+pub use inspect::{
+    AdpcmASnapshot, AdpcmAVoiceSnapshot, AdpcmBSnapshot, FmChannelSnapshot, FmEnvelopeStage,
+    FmOperatorSnapshot, FmPitchSnapshot, LfoSnapshot, OpnbSnapshot, SsgChannelSnapshot,
+    SsgSnapshot, TimerSnapshot,
+};
 use ssg::Ssg;
 use top_state::pod_struct;
 use top_time::{DomainId, ForeignDomain, NgcdTimebase as Grid, Time};
@@ -1647,6 +1653,101 @@ pub enum Stem {
     AdpcmB,
 }
 
+/// Bitmask of audible YM2610 stems for host-only presentation mute/solo (T-NEO-DBG5).
+///
+/// Bits `0..=3` select FM channels 1–4, bits `4..=6` select SSG channels A–C,
+/// bits `7..=12` select ADPCM-A voices 1–6, and bit `13` selects ADPCM-B.
+/// Never serialized into chip savestate; canonical PCM always runs with every
+/// stem enabled.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct StemMask(u16);
+
+impl StemMask {
+    /// Every YM2610 stem enabled.
+    pub const ALL: Self = Self(0x3fff);
+    /// Every YM2610 stem muted.
+    pub const NONE: Self = Self(0);
+
+    #[must_use]
+    pub const fn from_bits(bits: u16) -> Self {
+        Self(bits & 0x3fff)
+    }
+
+    #[must_use]
+    pub const fn bits(self) -> u16 {
+        self.0
+    }
+
+    #[must_use]
+    pub const fn is_all(self) -> bool {
+        self.0 == 0x3fff
+    }
+
+    #[must_use]
+    pub const fn from_stem(stem: Stem) -> Self {
+        match stem {
+            Stem::Fm(ch) if ch < 4 => Self(1 << ch),
+            Stem::Ssg(ch) if ch < 3 => Self(1 << (4 + ch)),
+            Stem::AdpcmA(voice) if voice < 6 => Self(1 << (7 + voice)),
+            Stem::AdpcmB => Self(1 << 13),
+            _ => Self::NONE,
+        }
+    }
+
+    #[must_use]
+    pub const fn fm(self, ch: u8) -> bool {
+        ch < 4 && (self.0 & (1 << ch)) != 0
+    }
+
+    #[must_use]
+    pub const fn ssg(self, ch: u8) -> bool {
+        ch < 3 && (self.0 & (1 << (4 + ch))) != 0
+    }
+
+    #[must_use]
+    pub const fn adpcm_a(self, voice: u8) -> bool {
+        voice < 6 && (self.0 & (1 << (7 + voice))) != 0
+    }
+
+    #[must_use]
+    pub const fn adpcm_b(self) -> bool {
+        (self.0 & (1 << 13)) != 0
+    }
+
+    #[must_use]
+    pub const fn with_fm(self, ch: u8, enabled: bool) -> Self {
+        if ch >= 4 {
+            return self;
+        }
+        let bit = 1u16 << ch;
+        Self(if enabled { self.0 | bit } else { self.0 & !bit })
+    }
+
+    #[must_use]
+    pub const fn with_ssg(self, ch: u8, enabled: bool) -> Self {
+        if ch >= 3 {
+            return self;
+        }
+        let bit = 1u16 << (4 + ch);
+        Self(if enabled { self.0 | bit } else { self.0 & !bit })
+    }
+
+    #[must_use]
+    pub const fn with_adpcm_a(self, voice: u8, enabled: bool) -> Self {
+        if voice >= 6 {
+            return self;
+        }
+        let bit = 1u16 << (7 + voice);
+        Self(if enabled { self.0 | bit } else { self.0 & !bit })
+    }
+
+    #[must_use]
+    pub const fn with_adpcm_b(self, enabled: bool) -> Self {
+        let bit = 1u16 << 13;
+        Self(if enabled { self.0 | bit } else { self.0 & !bit })
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 pub struct Stems {
     pub dac: Option<[i16; 2]>,
@@ -1796,6 +1897,109 @@ impl Opnb {
         solo: Option<Stem>,
     ) -> Stems {
         self.service_inner(clock, at, pcm, solo, None)
+    }
+
+    /// Service the chip once, returning both the full canonical [`Stems`] and
+    /// a presentation-filtered [`Stems`] masked by `preview`. Chip state and
+    /// the canonical output are bit-identical to [`Opnb::service_with`].
+    pub fn service_with_preview<P: PcmBus + ?Sized>(
+        &mut self,
+        clock: YmClock,
+        at: u64,
+        pcm: &P,
+        preview: StemMask,
+    ) -> (Stems, Stems) {
+        self.service_preview_inner(clock, at, pcm, preview, None)
+    }
+
+    /// Read-only inspection snapshot of the Neo Geo CD chip (no ADPCM-B).
+    #[must_use]
+    pub fn inspect(&self) -> OpnbSnapshot {
+        self.inspect_with(None)
+    }
+
+    pub(crate) fn inspect_with(&self, adpcm_b: Option<&AdpcmB>) -> OpnbSnapshot {
+        let [selected_reg, selected_bank] = self.select.to_le_bytes();
+        let (fm, ch2_split_pitches, lfo) = self.fm.inspect(self.timers.control >> 6);
+        OpnbSnapshot {
+            selected_bank,
+            selected_reg,
+            busy: self.busy != 0,
+            busy_clocks: self.busy,
+            irq: self.irq(),
+            timer_control: self.timers.control,
+            timer_a: TimerSnapshot {
+                preload: self.timers.a_load,
+                counter: self.timers.a_left,
+                running: self.timers.control & 1 != 0,
+                flag_enable: self.timers.control & 4 != 0,
+                overflow: self.timers.flags & 1 != 0,
+            },
+            timer_b: TimerSnapshot {
+                preload: u16::from(self.timers.b_load),
+                counter: self.timers.b_left,
+                running: self.timers.control & 2 != 0,
+                flag_enable: self.timers.control & 8 != 0,
+                overflow: self.timers.flags & 2 != 0,
+            },
+            lfo,
+            fm,
+            ch2_split_pitches,
+            ssg: self.ssg.inspect(),
+            adpcm_a: self.adpcm.inspect(),
+            adpcm_b: adpcm_b.map(AdpcmB::inspect),
+        }
+    }
+
+    pub(crate) fn service_preview_inner<P: PcmBus + ?Sized>(
+        &mut self,
+        clock: YmClock,
+        at: u64,
+        pcm: &P,
+        preview: StemMask,
+        b: Option<&mut AdpcmB>,
+    ) -> (Stems, Stems) {
+        debug_assert!(at <= self.next());
+        let mut canonical = Stems::default();
+        let mut filtered = Stems::default();
+        let fm_due = at == self.next_fm;
+        let csm = fm_due && self.timers.clock();
+        if at == self.next_ssg {
+            self.next_ssg = at.saturating_add(clock.ssg_period());
+            let raw = self.ssg.clock();
+            canonical.ssg = Some(raw);
+            filtered.ssg = Some(core::array::from_fn(|i| {
+                if preview.ssg(u8::try_from(i).unwrap_or(u8::MAX)) {
+                    raw[i]
+                } else {
+                    0
+                }
+            }));
+        }
+        if at == self.next_adpcm {
+            self.next_adpcm = at.saturating_add(clock.adpcm_period());
+            self.adpcm.clock(pcm);
+        }
+        if fm_due {
+            self.next_fm = at.saturating_add(clock.fm_period());
+            self.busy = self.busy.saturating_sub(144);
+            let (mut canon_stereo, mut filt_stereo) =
+                self.fm
+                    .clock_with_preview(self.timers.control >> 6, csm, preview);
+            self.adpcm.mix(&mut canon_stereo);
+            self.adpcm.mix_masked(&mut filt_stereo, preview);
+            if let Some(b) = b {
+                b.clock(pcm);
+                b.mix(&mut canon_stereo, true);
+                b.mix(&mut filt_stereo, preview.adpcm_b());
+            }
+            let clamp = |stereo: [i32; 2]| {
+                stereo.map(|x| i16::try_from(x).unwrap_or(if x < 0 { i16::MIN } else { i16::MAX }))
+            };
+            canonical.dac = Some(clamp(canon_stereo));
+            filtered.dac = Some(clamp(filt_stereo));
+        }
+        (canonical, filtered)
     }
 
     fn service_inner<P: PcmBus + ?Sized>(
@@ -2132,5 +2336,94 @@ mod solo_tests {
             assert!(run.dac.iter().all(|&frame| frame == [0; 2]), "{solo:?}");
             assert!(run.ssg.iter().all(|&frame| frame == [0; 3]), "{solo:?}");
         }
+    }
+
+    #[test]
+    fn service_with_preview_keeps_canonical_and_state_bit_identical() {
+        let pcm = solo_pcm();
+        let full = run_full(&programmed_chip(), &pcm, 64);
+        let mask = StemMask::NONE
+            .with_fm(0, true)
+            .with_ssg(1, true)
+            .with_adpcm_a(2, true);
+        let mut chip = programmed_chip();
+        let mut canon_dac = Vec::new();
+        let mut canon_ssg = Vec::new();
+        let mut prev_dac = Vec::new();
+        let mut prev_ssg = Vec::new();
+        while canon_dac.len() < 64 {
+            let at = chip.next();
+            let (canon, prev) = chip.service_with_preview(YmClock::NGCD, at, &pcm, mask);
+            if let Some(dac) = canon.dac {
+                canon_dac.push(dac);
+            }
+            if let Some(ssg) = canon.ssg {
+                canon_ssg.push(ssg);
+            }
+            if let Some(dac) = prev.dac {
+                prev_dac.push(dac);
+            }
+            if let Some(ssg) = prev.ssg {
+                prev_ssg.push(ssg);
+            }
+        }
+        assert_eq!(canon_dac, full.dac);
+        assert_eq!(canon_ssg, full.ssg);
+        assert_eq!(chip.next(), full.chip.next());
+        assert_eq!(chip.irq(), full.chip.irq());
+        assert_ne!(prev_dac, full.dac);
+        assert!(prev_dac.iter().any(|&f| f != [0; 2]));
+        assert!(prev_ssg.iter().all(|&f| f[0] == 0 && f[2] == 0));
+        assert!(prev_ssg.iter().any(|&f| f[1] != 0));
+    }
+
+    #[test]
+    fn inspect_projects_fm_ssg_adpcm_a_and_cart_adpcm_b() {
+        let mut chip = programmed_chip();
+        let pcm = solo_pcm();
+        for _ in 0..8 {
+            let at = chip.next();
+            let _ = chip.service(at, &pcm);
+        }
+        let snap = chip.inspect();
+        assert!(snap.adpcm_b.is_none());
+        assert!(snap.lfo.enabled);
+        assert_eq!(snap.lfo.rate, 6);
+        assert_eq!(snap.fm[0].algorithm, 7);
+        assert_eq!(snap.fm[0].pan, [true, true]);
+        assert!(snap.fm[0].operators.iter().all(|op| op.manual_key));
+        assert_eq!(snap.ssg.channels[0].period, 2);
+        assert_eq!(snap.ssg.channels[0].volume, 15);
+        assert_eq!(snap.adpcm_a.master_level, 0x3f);
+        assert!(snap.adpcm_a.voices[0].active);
+        assert_eq!(snap.adpcm_a.voices[1].start_addr, 0x0100);
+        assert_eq!(snap.adpcm_a.voices[1].end_addr, 0x01ff);
+
+        let clock = YmClock::new(top_time::DomainId::NgMvs, 192);
+        let mut cart = CartOpnb::power_on_with(clock, 0);
+        cart.write(4, 0x11);
+        cart.write(5, 0xc0);
+        cart.write(4, 0x12);
+        cart.write(5, 0x02);
+        cart.write(4, 0x14);
+        cart.write(5, 0x05);
+        cart.write(4, 0x19);
+        cart.write(5, 0x00);
+        cart.write(4, 0x1a);
+        cart.write(5, 0x40);
+        cart.write(4, 0x1b);
+        cart.write(5, 0x80);
+        cart.write(4, 0x10);
+        cart.write(5, 0x90);
+        let cart_snap = cart.inspect();
+        let b = cart_snap.adpcm_b.expect("CartOpnb exposes ADPCM-B");
+        assert!(b.active);
+        assert!(b.repeat);
+        assert_eq!(b.pan, [true, true]);
+        assert_eq!(b.level, 0x80);
+        assert_eq!(b.delta_n, 0x4000);
+        assert_eq!(b.start_addr, 0x0200);
+        assert_eq!(b.end_addr, 0x05ff);
+        assert_eq!(b.current_addr, 0x0200);
     }
 }

@@ -20,6 +20,7 @@ mod audio;
 mod bus;
 mod debugger;
 mod memory;
+mod sound_player;
 mod state;
 
 #[cfg(test)]
@@ -33,11 +34,13 @@ pub use top_neogeo::{
 };
 
 pub use debugger::{NeoGeoCpu, NeoGeoDebugMemory, NeoGeoFixSource};
+pub use sound_player::{SoundPlayer, SoundPlayerBackend};
 pub use state::NeoGeoScalars;
 pub use top_lspc::{
     Beam, Controls as LspcControls, Fetch, HEIGHT as VIDEO_HEIGHT, Pixel, Signal, Surface,
     WIDTH as VIDEO_WIDTH,
 };
+pub use top_opnb::{OpnbSnapshot, StemMask};
 pub use top_time::NeoGeoTimebase;
 
 use crate::{
@@ -162,6 +165,9 @@ pub struct NeoGeoMachine {
     controls: Controls,
     audio: Audio,
     host: [Option<HostChange>; HOST_CAPACITY],
+    /// Debugger sound-test hold: parks the 68000 so Z80 sound commands run alone.
+    /// Non-serialized; cleared on external savestate load or integrity claims.
+    hold_68000: bool,
 }
 
 /// A host input. Times are ticks of the board's own grid.
@@ -265,7 +271,7 @@ impl Composition for NeoGeo {
         let cut = exec.stop_at.min(exec.target);
         if m.audio.mixer.at() <= cut {
             let _scope = exec.exec.hooks().scope(Stage::NgcdMix);
-            m.audio.mixer.advance(cut);
+            m.audio.advance_to(cut);
         }
         Ok(())
     }
@@ -343,7 +349,11 @@ impl NeoGeoMachine {
         self.apply_host(exec, at);
         // An expiry wins over a coincident kick: the kick is a 68000 effect, later.
         if self.controls.regs.watchdog.expires(at) {
-            self.reset(exec, at);
+            if self.hold_68000 {
+                self.controls.regs.watchdog.kick(board.grid(), at);
+            } else {
+                self.reset(exec, at);
+            }
         }
         let hooks = exec.exec.hooks();
         self.video_events(at, hooks);
@@ -373,6 +383,22 @@ impl NeoGeoMachine {
     }
 
     fn run_main<X: Exec>(&mut self, exec: &mut Execution<'_, X>, at: u64, inputs: Inputs) {
+        if self.hold_68000
+            && self.controls.records[0].phase() == RecordPhase::Idle
+            && self.main.now() == self.main.skipped_now(self.main.now())
+        {
+            let target = (at + 1).min(exec.target);
+            let period = u64::from(self.config.board.grid().m68000().get());
+            if self.main.now() < target {
+                let mut clocks = (target - self.main.now()).div_ceil(period);
+                while clocks != 0 {
+                    let chunk = u32::try_from(clocks).unwrap_or(u32::MAX);
+                    self.main.delay_execution(chunk);
+                    clocks -= u64::from(chunk);
+                }
+            }
+            return;
+        }
         let until = at + 1;
         while at < exec.target && (at..until).contains(&self.next_main()) {
             let _scope = exec.exec.hooks().scope(Stage::M68000);
@@ -650,6 +676,7 @@ impl System<NeoGeo> {
                 controls,
                 audio: Audio::new(board),
                 host: [None; HOST_CAPACITY],
+                hold_68000: false,
                 config,
             },
             instance,
@@ -752,12 +779,10 @@ impl System<NeoGeo> {
         X::Obs: Rewind,
     {
         let first = self.machine.sys.audio.mixer.index();
-        self.machine.sys.audio.output = Some(audio::Capture {
-            first,
-            frames: alloc::vec::Vec::new(),
-        });
+        self.machine.sys.audio.begin_capture(first);
         let outcome = self.run_until(exec, target, recovery);
-        if let Some(capture) = self.machine.sys.audio.output.take()
+        let retained = self.machine.sys.audio.mixer.index().saturating_sub(first);
+        if let Some(capture) = self.machine.sys.audio.finish_capture(retained)
             && matches!(
                 outcome,
                 RunOutcome::Reached(_)

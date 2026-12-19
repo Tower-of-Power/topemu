@@ -89,6 +89,12 @@ fn boot(profile: Profile, media: bool) -> NgcdSession {
 #[derive(Default, Debug, Eq, PartialEq)]
 pub(super) struct Audio(Vec<[i16; 2]>, Option<u64>);
 
+impl Audio {
+    pub(super) fn frames(&self) -> &[[i16; 2]] {
+        &self.0
+    }
+}
+
 impl AudioSink for Audio {
     fn push(&mut self, batch: PcmBatch<'_>) {
         let first = *self.1.get_or_insert(batch.first);

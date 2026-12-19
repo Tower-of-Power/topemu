@@ -357,7 +357,18 @@ impl NeoGeoMachine {
                 (CycleKind::IoRead | CycleKind::IoWrite, 4..=7) => Stage::Ym2610,
                 _ => Stage::BusDecode,
             });
-            self.sound_bus(&req, at)
+            let result = self.sound_bus(&req, at);
+            if exec.wants_neo_bus() && req.kind == CycleKind::IoWrite {
+                let port = req.addr.to_le_bytes()[0];
+                if (4..=7).contains(&port) {
+                    exec.neo_bus(top_bus::NeoBusEvent::YmWrite {
+                        port: port - 4,
+                        value: req.data.to_le_bytes()[0],
+                        at,
+                    });
+                }
+            }
+            result
         };
         let record = &mut self.controls.records[index];
         record.mark_sample_taken();

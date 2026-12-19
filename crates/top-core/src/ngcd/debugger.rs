@@ -5,7 +5,7 @@
 //! decode the 68000 map without strobing a device: a peek at a port answers
 //! nothing rather than a value that would differ from the bus read. The audio
 //! of a stoppable run is published once, for the retained prefix only.
-use super::{HYPOTHESIS_SOURCE, MAIN, Ngcd, NgcdMachine, SOUND, TABLE, audio::Capture, board};
+use super::{HYPOTHESIS_SOURCE, MAIN, Ngcd, NgcdMachine, SOUND, TABLE, board};
 use crate::{
     Composition, DebugRegisterChange, DebugRegisterId, DebugRegisterPoke, DebugRegisterPokeError,
     DebugWriteMemoryError, Execution, Inspect, Rewind, RuleMatch, RunOutcome, System,
@@ -611,6 +611,130 @@ impl System<Ngcd> {
         }
     }
 
+    /// Read-only snapshot of the YM2610 (FM, SSG, ADPCM-A, timers, LFO).
+    #[must_use]
+    pub fn ngcd_ym2610_snapshot(&self) -> top_opnb::OpnbSnapshot {
+        self.machine.sys.audio.chip.inspect()
+    }
+
+    /// Read-only snapshot of the 68000–Z80 sound mailbox:
+    /// `(command, reply, nmi_enabled, z80_released, sound_bus_held)`.
+    #[must_use]
+    pub const fn ngcd_sound_mailbox(&self) -> (u8, u8, bool, bool, bool) {
+        let c = &self.machine.sys.controls;
+        (
+            c.sound.command(),
+            c.sound.result(),
+            c.sound.nmi_enabled(),
+            c.sound.released,
+            c.sound_requested(),
+        )
+    }
+
+    /// Set the host-only YM2610 presentation mute/solo mask (T-NEO-DBG5).
+    /// Canonical chip state, mixer state, savestate and PCM stay bit-identical.
+    pub fn ngcd_set_ym2610_preview_mix(&mut self, mask: top_opnb::StemMask, solo_active: bool) {
+        self.machine.sys.audio.set_preview_mix(mask, solo_active);
+    }
+
+    /// Whether a host-only YM2610 preview mix is active.
+    #[must_use]
+    pub const fn ngcd_has_preview_mix(&self) -> bool {
+        self.machine.sys.audio.preview.is_some()
+    }
+
+    /// Take the host-only preview frames produced by the most recent run, if
+    /// preview mixing is active. Returns `(first_index, frames)`.
+    pub fn ngcd_take_preview_audio(&mut self) -> Option<(u64, Vec<[i16; 2]>)> {
+        let preview = self.machine.sys.audio.preview.as_mut()?;
+        if preview.frames.is_empty() {
+            return None;
+        }
+        let frames = core::mem::take(&mut preview.frames);
+        Some((preview.first, frames))
+    }
+
+    /// Whether the 68000 is parked for Z80-only sound-command testing.
+    #[must_use]
+    pub const fn ngcd_debug_hold_68000(&self) -> bool {
+        self.machine.sys.hold_68000
+    }
+
+    /// Park or release the 68000 at a canonical cut so the Z80 sound driver can
+    /// run without the 68000 (T-NEO-DBG5). Must be gated by `top-session`.
+    ///
+    /// # Errors
+    /// Returns [`DebugWriteMemoryError::Provisional`] if the machine is not at
+    /// a canonical cut.
+    pub fn ngcd_debug_set_hold_68000(&mut self, held: bool) -> Result<(), DebugWriteMemoryError> {
+        if self.machine.canonical().is_err() {
+            return Err(DebugWriteMemoryError::Provisional);
+        }
+        if self.machine.sys.hold_68000 != held {
+            self.machine.sys.hold_68000 = held;
+            self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        }
+        Ok(())
+    }
+
+    /// Clear 68000 sound-test hold on an external savestate load or integrity claim.
+    pub fn ngcd_clear_hold_68000(&mut self) {
+        self.machine.sys.hold_68000 = false;
+    }
+
+    /// Post a sound command byte directly to the Z80 command latch at the
+    /// canonical cut, asserting Z80 NMI when enabled (T-NEO-DBG5). Must be
+    /// gated by `top-session`.
+    ///
+    /// # Errors
+    /// Returns [`DebugWriteMemoryError::Provisional`] if the machine is not at
+    /// a canonical cut.
+    pub fn ngcd_debug_send_sound_command(
+        &mut self,
+        command: u8,
+    ) -> Result<(), DebugWriteMemoryError> {
+        if self.machine.canonical().is_err() {
+            return Err(DebugWriteMemoryError::Provisional);
+        }
+        let cut = self.cut().edge;
+        // Place the NMI edge strictly before the next Z80 sample at `cut` so
+        // the Z80 observes it immediately upon resuming, matching a write that
+        // committed before the cut.
+        let at = cut.saturating_sub(1);
+        self.machine.sys.controls.sound.post(command, at);
+        self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        Ok(())
+    }
+
+    /// Reset the Z80 and YM2610 at the canonical cut while preserving Z80 RAM
+    /// and PCM RAM (T-NEO-DBG5). Releases the Z80 so the loaded sound driver
+    /// restarts from `$0000`. Must be gated by `top-session`.
+    ///
+    /// # Errors
+    /// Returns [`DebugWriteMemoryError::Provisional`] if the machine is not at
+    /// a canonical cut.
+    pub fn ngcd_debug_reset_sound(&mut self) -> Result<(), DebugWriteMemoryError> {
+        use top_time::Timebase as _;
+        if self.machine.canonical().is_err() {
+            return Err(DebugWriteMemoryError::Provisional);
+        }
+        let cut = self.cut().edge;
+        let sys = &mut self.machine.sys;
+        sys.audio.silence_chip(cut);
+        sys.audio.chip.reset_sound();
+        sys.controls.sound.released = true;
+        sys.controls.records[1] = top_bus::Transaction::default();
+        sys.sound = top_z80::Z80::new(
+            super::SOUND_CPU,
+            top_z80::Registers::power_on(),
+            super::Grid.align_up(&super::SOUND_CLOCK, Time::ngcd(cut)),
+        );
+        self.receipts.boundaries[2..4].fill(None);
+        self.receipts.irq_at[1] = None;
+        self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        Ok(())
+    }
+
     /// [`Self::run_ngcd_stoppable`] that publishes the retained PCM once.
     ///
     /// A replay or a rejected tie pass rewinds the capture with the mixer, so
@@ -627,12 +751,10 @@ impl System<Ngcd> {
         O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
     {
         let first = self.machine.sys.audio.mixer.index();
-        self.machine.sys.audio.output = Some(Capture {
-            first,
-            frames: Vec::new(),
-        });
+        self.machine.sys.audio.begin_capture(first);
         let outcome = self.run_ngcd_stoppable(inspect, target, recovery, endpoint);
-        if let Some(mut capture) = self.machine.sys.audio.output.take()
+        let retained = self.machine.sys.audio.mixer.index().saturating_sub(first);
+        if let Some(capture) = self.machine.sys.audio.finish_capture(retained)
             && matches!(
                 outcome,
                 RunOutcome::Reached(_)
@@ -640,18 +762,13 @@ impl System<Ngcd> {
                     | RunOutcome::DeviceStopped { .. }
                     | RunOutcome::MediaFault { .. }
             )
+            && !capture.frames.is_empty()
         {
-            let retained = self.machine.sys.audio.mixer.index().saturating_sub(first);
-            capture
-                .frames
-                .truncate(usize::try_from(retained).unwrap_or(usize::MAX));
-            if !capture.frames.is_empty() {
-                audio.push(top_bus::av::PcmBatch {
-                    first,
-                    rate: top_audio::RATE,
-                    frames: &capture.frames,
-                });
-            }
+            audio.push(top_bus::av::PcmBatch {
+                first,
+                rate: top_audio::RATE,
+                frames: &capture.frames,
+            });
         }
         outcome
     }

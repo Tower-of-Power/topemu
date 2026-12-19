@@ -23,7 +23,7 @@ use crate::{
     profile::{Hooks, Stage},
 };
 use alloc::boxed::Box;
-use audio::{Audio, Capture};
+use audio::Audio;
 use board::{CARD, Controls, Memory, PCM};
 use core::num::NonZeroU64;
 use sha2::{Digest, Sha256};
@@ -57,6 +57,7 @@ pub use top_lspc::{
     Beam, Controls as LspcControls, HEIGHT as VIDEO_HEIGHT, Pixel, Signal, Surface,
     WIDTH as VIDEO_WIDTH,
 };
+pub use top_opnb::{OpnbSnapshot, StemMask};
 
 pub use top_time::NgcdTimebase;
 
@@ -128,6 +129,9 @@ pub struct NgcdMachine {
     audio_sector: Option<(u8, u32, Frame)>,
     hypotheses: crate::VideoHacks,
     host: [Option<HostChange>; HOST_CAPACITY],
+    /// Debugger sound-test hold: parks the 68000 so Z80 sound commands run alone.
+    /// Non-serialized; cleared on external savestate load or integrity claims.
+    hold_68000: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -271,7 +275,7 @@ impl Composition for Ngcd {
         let cut = exec.stop_at.min(exec.target);
         if exec.device_stop.is_none() && m.audio.mixer.at() <= cut {
             let _scope = exec.exec.hooks().scope(Stage::NgcdMix);
-            m.audio.mixer.advance(cut);
+            m.audio.advance_to(cut);
         }
         Ok(())
     }
@@ -378,8 +382,12 @@ impl NgcdMachine {
         if board_due {
             self.apply_host(exec, at);
             if self.controls.watchdog == Some(at) {
-                Self::telemetry_reset(exec, top_bus::NeoResetCause::Watchdog, at);
-                self.reset(exec, at);
+                if self.hold_68000 {
+                    self.controls.kick(at);
+                } else {
+                    Self::telemetry_reset(exec, top_bus::NeoResetCause::Watchdog, at);
+                    self.reset(exec, at);
+                }
             }
         }
         let c = &mut self.controls;
@@ -631,7 +639,31 @@ impl NgcdMachine {
         inputs: Inputs,
         until: u64,
     ) {
-        let steps = if until == at + 1 { 1 } else { exec.steps() };
+        if self.hold_68000 {
+            if self.controls.records[0].phase() == RecordPhase::Posted {
+                return;
+            }
+            if self.controls.records[0].phase() == RecordPhase::Idle
+                && self.main.now() == self.main.skipped_now(self.main.now())
+            {
+                let target = until.min(exec.target);
+                let period = u64::from(Grid::M68000.get());
+                if self.main.now() < target {
+                    let mut clocks = (target - self.main.now()).div_ceil(period);
+                    while clocks != 0 {
+                        let chunk = u32::try_from(clocks).unwrap_or(u32::MAX);
+                        self.main.delay_execution(chunk);
+                        clocks -= u64::from(chunk);
+                    }
+                }
+                return;
+            }
+        }
+        let steps = if until == at + 1 || self.hold_68000 {
+            1
+        } else {
+            exec.steps()
+        };
         while at < exec.target && (at..until).contains(&self.next_main()) {
             // A later first phase may reuse the input image only while it is stable.
             debug_assert!(
@@ -925,6 +957,7 @@ impl System<Ngcd> {
                 audio_sector: None,
                 hypotheses,
                 host: [None; HOST_CAPACITY],
+                hold_68000: false,
             },
             instance,
             &MachineIdentity {
@@ -1168,12 +1201,10 @@ impl System<Ngcd> {
         X::Obs: Rewind,
     {
         let first = self.machine.sys.audio.mixer.index();
-        self.machine.sys.audio.output = Some(Capture {
-            first,
-            frames: alloc::vec::Vec::new(),
-        });
+        self.machine.sys.audio.begin_capture(first);
         let outcome = self.run_until(exec, target, recovery);
-        if let Some(capture) = self.machine.sys.audio.output.take()
+        let retained = self.machine.sys.audio.mixer.index().saturating_sub(first);
+        if let Some(capture) = self.machine.sys.audio.finish_capture(retained)
             && matches!(
                 outcome,
                 RunOutcome::Reached(_)

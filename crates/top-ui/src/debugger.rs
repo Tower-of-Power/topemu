@@ -12,6 +12,7 @@ mod source;
 mod symbols;
 mod tools;
 mod view;
+pub use tools::ym2610::Ym2610Panel;
 pub use view::{View, ViewRequest};
 
 use crate::ListFocus;
@@ -55,6 +56,12 @@ pub enum Command {
     SavePng {
         name: String,
         bytes: Vec<u8>,
+    },
+    /// Save a VGM or VGZ capture the YM2610 panel built. The host shows the file dialog.
+    SaveVgm {
+        name: String,
+        bytes: Vec<u8>,
+        compressed: bool,
     },
 }
 
@@ -459,7 +466,7 @@ impl Debugger {
             Command::SetRule(rule) => probe.set_rule(rule.clone()).map(|_| None),
             Command::ReplaceRule(id, rule) => probe.replace_rule(*id, rule.clone()).map(|_| None),
             Command::Clear(id) => probe.clear_rule(*id).map(|()| None),
-            Command::Continue | Command::SavePng { .. } => Ok(None),
+            Command::Continue | Command::SavePng { .. } | Command::SaveVgm { .. } => Ok(None),
             Command::Pause => probe.pause().map(Some),
             Command::Step(unit) => probe.step(*unit).map(|_| None),
         };

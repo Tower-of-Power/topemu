@@ -89,6 +89,53 @@ impl Ssg {
             && self.env_count < u16::MAX
             && (self.regs[13] & 9 == 8 || self.env_position <= 32)
     }
+
+    pub(super) fn inspect(&self) -> crate::inspect::SsgSnapshot {
+        let shape = self.regs[13] & 15;
+        let env_level = envelope_level(shape, self.env_position);
+        let noise_out = self.noise & 1 != 0;
+        let channels = core::array::from_fn(|i| {
+            let amplitude = self.regs[8 + i];
+            let tone_enabled = self.regs[7] & (1 << i) == 0;
+            let noise_enabled = self.regs[7] & (8 << i) == 0;
+            let tone = self.tone_high[i] || !tone_enabled;
+            let noise = noise_out || !noise_enabled;
+            let envelope_mode = amplitude & 16 != 0;
+            let volume = amplitude & 15;
+            let level = if !tone || !noise {
+                0
+            } else if envelope_mode {
+                env_level
+            } else if volume == 0 {
+                0
+            } else {
+                2 * volume + 1
+            };
+            crate::inspect::SsgChannelSnapshot {
+                period: u16::from_le_bytes([self.regs[2 * i], self.regs[2 * i + 1] & 15]),
+                counter: self.tone_count[i],
+                tone_enabled,
+                noise_enabled,
+                envelope_mode,
+                volume,
+                polarity: self.tone_high[i],
+                output: LEVEL[usize::from(level)],
+            }
+        });
+        crate::inspect::SsgSnapshot {
+            channels,
+            mixer_reg: self.regs[7],
+            noise_period: self.regs[6] & 31,
+            noise_counter: self.noise_count,
+            noise_lfsr: self.noise,
+            noise_output: noise_out,
+            env_period: u16::from_le_bytes([self.regs[11], self.regs[12]]),
+            env_counter: self.env_count,
+            env_shape: shape,
+            env_position: self.env_position,
+            env_level,
+        }
+    }
 }
 
 fn tick(counter: &mut u16, period: u16) -> bool {

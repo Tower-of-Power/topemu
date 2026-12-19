@@ -3329,3 +3329,273 @@ fn the_pocket_lcd_settings_are_on_the_console_page() {
         state.dump(scene);
     }
 }
+
+fn ym2610_sample(cartridge: bool) -> top_host_api::Ym2610Debug {
+    use top_host_api::{
+        MdFmChannel, MdFmEnvelopeStage, MdFmOperator, MdFmPitch, MdFmTimer, Time,
+        Ym2610AdpcmADebug, Ym2610AdpcmAVoice, Ym2610AdpcmBDebug, Ym2610CommandLogEntry,
+        Ym2610Debug, Ym2610MixControl, Ym2610MixSource, Ym2610SoundPlayerStatus, Ym2610SsgChannel,
+        Ym2610SsgDebug, Ym2610VgmStatus,
+    };
+    let op = MdFmOperator {
+        phase: 0x12345,
+        phase_increment: 0x00420,
+        output: 512,
+        manual_key: true,
+        key: true,
+        envelope_stage: MdFmEnvelopeStage::Decay,
+        envelope_level: 120,
+        effective_attenuation: 184,
+        registers: [0x31, 0x08, 0x1f, 0x0c, 0x04, 0x2f, 0x00],
+    };
+    let fm_channel = |f_number, block, algorithm, output| MdFmChannel {
+        pitch: MdFmPitch { f_number, block },
+        algorithm,
+        feedback: 5,
+        pan: [true, true],
+        am_sensitivity: 1,
+        pm_sensitivity: 2,
+        output,
+        operators: [op; 4],
+    };
+    let mut voices = [Ym2610AdpcmAVoice {
+        active: false,
+        level: 0x1f,
+        pan: [true, true],
+        start_addr: 0,
+        end_addr: 0x00_00ff,
+        current_addr: 0,
+        predictor: 0,
+        step_index: 0,
+        end_flag: false,
+        masked: false,
+    }; 6];
+    voices[0] = Ym2610AdpcmAVoice {
+        active: true,
+        level: 28,
+        pan: [true, true],
+        start_addr: 0x01_0000,
+        end_addr: 0x01_3fff,
+        current_addr: 0x01_1420,
+        predictor: 640,
+        step_index: 12,
+        end_flag: false,
+        masked: false,
+    };
+    voices[1].end_flag = true;
+    let (board_name, tick_hz, chip_hz, adpcm_b, mix, vgm) = if cartridge {
+        (
+            "Neo Geo MVS",
+            1_536_000_000,
+            8_000_000,
+            Some(Ym2610AdpcmBDebug {
+                active: true,
+                repeat: true,
+                pan: [true, true],
+                level: 224,
+                delta_n: 0x4800,
+                start_addr: 0x04_0000,
+                end_addr: 0x05_7fff,
+                play_start_addr: 0x04_0000,
+                play_end_addr: 0x05_7fff,
+                current_addr: 0x04_8200,
+                output: 1200,
+                step: 254,
+                end_flag: false,
+                masked: false,
+            }),
+            Ym2610MixControl::default(),
+            Ym2610VgmStatus {
+                recording: false,
+                write_count: 148,
+                duration_ticks: 1_536_000_000 * 3 / 2,
+                tick_hz: 1_536_000_000,
+                chip_hz: 8_000_000,
+                has_adpcm_b: true,
+                dropped: 0,
+            },
+        )
+    } else {
+        (
+            "Neo Geo CD",
+            top_core::ngcd::NgcdTimebase::TICKS_PER_SECOND,
+            8_056_000,
+            None,
+            Ym2610MixControl::default()
+                .with_muted(Ym2610MixSource::Ssg(0), true)
+                .with_solo(Ym2610MixSource::Fm(0), true),
+            Ym2610VgmStatus {
+                recording: true,
+                write_count: 42,
+                duration_ticks: top_core::ngcd::NgcdTimebase::TICKS_PER_SECOND / 2,
+                tick_hz: top_core::ngcd::NgcdTimebase::TICKS_PER_SECOND,
+                chip_hz: 8_056_000,
+                has_adpcm_b: false,
+                dropped: 0,
+            },
+        )
+    };
+    Ym2610Debug {
+        cut: Time::ngcd(25_952_256),
+        board_name,
+        tick_hz,
+        chip_hz,
+        selected_bank: 0,
+        selected_reg: 0x28,
+        busy: false,
+        busy_clocks: 0,
+        irq: true,
+        timer_control: 0x0f,
+        timer_a: MdFmTimer {
+            preload: 0x380,
+            counter: 0x040,
+            running: true,
+            overflow: true,
+        },
+        timer_b: MdFmTimer {
+            preload: 0xc0,
+            counter: 0x200,
+            running: true,
+            overflow: false,
+        },
+        lfo_enabled: true,
+        lfo_rate: 4,
+        lfo_phase: 32,
+        fm_channels: [
+            fm_channel(0x28a, 4, 4, 420),
+            fm_channel(0x310, 3, 2, -180),
+            fm_channel(0x220, 5, 7, 96),
+            fm_channel(0x1f0, 2, 0, 0),
+        ],
+        ch2_split_pitches: [
+            MdFmPitch {
+                f_number: 0x200,
+                block: 3,
+            },
+            MdFmPitch {
+                f_number: 0x240,
+                block: 3,
+            },
+            MdFmPitch {
+                f_number: 0x280,
+                block: 3,
+            },
+        ],
+        ssg: Ym2610SsgDebug {
+            channels: [
+                Ym2610SsgChannel {
+                    period: 0x120,
+                    counter: 0x040,
+                    tone_enabled: true,
+                    noise_enabled: false,
+                    envelope_mode: false,
+                    volume: 14,
+                    polarity: true,
+                    output: 11_976,
+                },
+                Ym2610SsgChannel {
+                    period: 0x090,
+                    counter: 0x010,
+                    tone_enabled: true,
+                    noise_enabled: true,
+                    envelope_mode: true,
+                    volume: 0,
+                    polarity: false,
+                    output: 0,
+                },
+                Ym2610SsgChannel {
+                    period: 0,
+                    counter: 0,
+                    tone_enabled: false,
+                    noise_enabled: false,
+                    envelope_mode: false,
+                    volume: 0,
+                    polarity: false,
+                    output: 0,
+                },
+            ],
+            mixer_reg: 0x2c,
+            noise_period: 12,
+            noise_counter: 4,
+            noise_lfsr: 0x1a2b3,
+            noise_output: true,
+            env_period: 0x0400,
+            env_counter: 0x0100,
+            env_shape: 0x0c,
+            env_position: 10,
+            env_level: 10,
+        },
+        adpcm_a: Ym2610AdpcmADebug {
+            master_level: 63,
+            end_flags: 0x02,
+            end_mask: 0x00,
+            voices,
+        },
+        adpcm_b,
+        mix,
+        player: Ym2610SoundPlayerStatus {
+            command: 0x24,
+            reply: 0xa4,
+            nmi_enabled: true,
+            z80_released: true,
+            sound_bus_held: false,
+            hold_68000: cartridge,
+            recent_commands: vec![
+                Ym2610CommandLogEntry {
+                    at: Time::ngcd(1_000),
+                    command: 0x02,
+                    reply_before: 0x00,
+                },
+                Ym2610CommandLogEntry {
+                    at: Time::ngcd(20_000),
+                    command: 0x24,
+                    reply_before: 0x82,
+                },
+            ],
+        },
+        vgm,
+    }
+}
+
+fn ym2610_page(cartridge: bool) -> State {
+    let view = ym2610_sample(cartridge);
+    let mut panel = top_ui::debugger::Ym2610Panel::new();
+    let mut gallery = gallery();
+    gallery.page([], |ui| {
+        let _ = panel.show(ui, &view, None);
+    });
+    gallery.see().page([], |ui| {
+        let _ = panel.show(ui, &view, None);
+    })
+}
+
+#[test]
+fn ym2610_cartridge_panel_shows_fm_ssg_adpcm_a_adpcm_b_and_player() {
+    // GOLDEN: not stored in the repo. The orchestrator captures
+    // `design-ym2610-cartridge.png` with TOP_UI_DUMP=<dir>.
+    let state = ym2610_page(true);
+    state.node(Role::Label, "YM2610 (OPNB)");
+    state.node(Role::Label, "FM (4 channels)");
+    state.node(Role::Label, "SSG (3 channels)");
+    state.node(Role::Label, "ADPCM-A (6 voices)");
+    state.node(Role::Label, "ADPCM-B");
+    state.node(Role::Label, "Sound-command player");
+    state.node(Role::CheckBox, "Hold 68000 (sound test)");
+    state.node(Role::Button, "Send command");
+    state.node(Role::Label, "VGM capture");
+    state.node(Role::Button, "Save VGM…");
+    state.node(Role::Button, "Save VGZ…");
+    state.dump("ym2610-cartridge");
+}
+
+#[test]
+fn ym2610_ngcd_panel_shows_mute_solo_and_vgm_recording() {
+    // GOLDEN: not stored in the repo. The orchestrator captures
+    // `design-ym2610-ngcd.png` with TOP_UI_DUMP=<dir>.
+    let state = ym2610_page(false);
+    state.node(Role::Label, "YM2610 (OPNB)");
+    state.node(Role::Button, "Reset mute / solo");
+    state.node(Role::Label, "ADPCM-B is not wired on Neo Geo CD.");
+    state.node(Role::Button, "Stop VGM capture");
+    state.dump("ym2610-ngcd");
+}

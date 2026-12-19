@@ -1883,3 +1883,223 @@ fn a_command_posted_with_the_nmi_gate_closed_is_found() {
     assert!(found.count > 0);
     assert!(found.kind.evidence().contains("quirk 10"));
 }
+
+/// Z80 program for T-NEO-DBG5 tests: enables NMI (`OUT ($08), A`), starts SSG tone A
+/// and ADPCM-A voice 0 (block 0..0), and in the NMI handler at `$0066` reads port `$00`,
+/// writes `cmd ^ 0x55` to reply port `$0C`, and updates SSG tone A volume to `$0F`.
+fn ym2610_test_z80() -> Vec<u8> {
+    let mut code = vec![0u8; 0x90];
+    let init: &[u8] = &[
+        0x31, 0xfe, 0xff, // LD SP, $FFFE
+        0xd3, 0x08, // OUT ($08), A (enable NMI)
+        // SSG channel A: period = 4, mixer = $3E (tone A on), vol = 15.
+        0x3e, 0x00, 0xd3, 0x04, 0x3e, 0x04, 0xd3, 0x05, // A:$00 = 4
+        0x3e, 0x07, 0xd3, 0x04, 0x3e, 0x3e, 0xd3, 0x05, // A:$07 = $3E
+        0x3e, 0x08, 0xd3, 0x04, 0x3e, 0x0f, 0xd3, 0x05, // A:$08 = $0F
+        // ADPCM-A master = $3F, voice 0 pan/level = $DF, start = 0, end = 0, key on.
+        0x3e, 0x01, 0xd3, 0x06, 0x3e, 0x3f, 0xd3, 0x07, // B:$01 = $3F
+        0x3e, 0x08, 0xd3, 0x06, 0x3e, 0xdf, 0xd3, 0x07, // B:$08 = $DF
+        0x3e, 0x10, 0xd3, 0x06, 0x3e, 0x00, 0xd3, 0x07, // B:$10 = 0
+        0x3e, 0x18, 0xd3, 0x06, 0x3e, 0x00, 0xd3, 0x07, // B:$18 = 0
+        0x3e, 0x20, 0xd3, 0x06, 0x3e, 0x00, 0xd3, 0x07, // B:$20 = 0
+        0x3e, 0x28, 0xd3, 0x06, 0x3e, 0x00, 0xd3, 0x07, // B:$28 = 0
+        0x3e, 0x00, 0xd3, 0x06, 0x3e, 0x01, 0xd3, 0x07, // B:$00 = $01
+        0x18, 0xfe, // JR -2
+    ];
+    code[..init.len()].copy_from_slice(init);
+    let nmi: &[u8] = &[
+        0xdb, 0x00, // IN A, ($00)
+        0xee, 0x55, // XOR $55
+        0xd3, 0x0c, // OUT ($0C), A
+        0xed, 0x45, // RETN
+    ];
+    code[0x66..0x66 + nmi.len()].copy_from_slice(nmi);
+    code
+}
+
+#[test]
+fn ym2610_panel_mute_and_solo_leave_canonical_pcm_and_digests_unchanged() {
+    use top_host_api::{Ym2610MixControl, Ym2610MixSource};
+
+    const PCM_RAM: AddressSpace = AddressSpace(6);
+    let make = || {
+        let mut s = session_with(firmware(), &ym2610_test_z80());
+        let pcm_bytes = [0x35u8; 256];
+        s.probe()
+            .unwrap()
+            .edit_memory(PCM_RAM, 0, &pcm_bytes)
+            .unwrap();
+        s
+    };
+
+    let mut plain = make();
+    let mut muted = make();
+    let mut soloed = make();
+
+    // Mute both active stems (SSG A + ADPCM-A voice 0) in `muted`, solo SSG A in `soloed`.
+    muted
+        .probe()
+        .unwrap()
+        .set_ym2610_mix(
+            Ym2610MixControl::default()
+                .with_muted(Ym2610MixSource::Ssg(0), true)
+                .with_muted(Ym2610MixSource::AdpcmA(0), true),
+        )
+        .unwrap();
+    soloed
+        .probe()
+        .unwrap()
+        .set_ym2610_mix(Ym2610MixControl::default().with_solo(Ym2610MixSource::Ssg(0), true))
+        .unwrap();
+
+    let (mut plain_pcm, mut muted_pcm, mut solo_pcm) =
+        (Audio::default(), Audio::default(), Audio::default());
+    for _ in 0..3 {
+        assert_eq!(
+            debug_field(&mut plain, &mut plain_pcm),
+            RunOutcome::FrameDone
+        );
+        assert_eq!(
+            debug_field(&mut muted, &mut muted_pcm),
+            RunOutcome::FrameDone
+        );
+        assert_eq!(
+            debug_field(&mut soloed, &mut solo_pcm),
+            RunOutcome::FrameDone
+        );
+    }
+
+    // Canonical digests and savestates are bit-identical across all three runs.
+    assert_eq!(plain.digests(), muted.digests());
+    assert_eq!(plain.digests(), soloed.digests());
+    assert_eq!(
+        save(&mut plain, StateContext::SameBinary),
+        save(&mut muted, StateContext::SameBinary)
+    );
+    assert_eq!(
+        save(&mut plain, StateContext::SameBinary),
+        save(&mut soloed, StateContext::SameBinary)
+    );
+
+    // Host speakers hear audio in plain/soloed and silence when both active stems are muted.
+    assert!(plain_pcm.frames().iter().any(|&f| f != [0; 2]));
+    assert!(muted_pcm.frames().iter().all(|&f| f == [0; 2]));
+    assert!(solo_pcm.frames().iter().any(|&f| f != [0; 2]));
+    assert_ne!(solo_pcm.frames(), plain_pcm.frames());
+
+    // YM2610 view projects live SSG and ADPCM-A state and omits ADPCM-B on NGCD.
+    let view = plain.probe().unwrap().ym2610_view().unwrap();
+    assert!(view.adpcm_b.is_none());
+    assert_eq!(view.ssg.channels[0].period, 4);
+    assert_eq!(view.ssg.channels[0].volume, 15);
+    assert_eq!(view.adpcm_a.master_level, 0x3f);
+    assert_eq!(view.adpcm_a.voices[0].start_addr, 0);
+    assert_eq!(view.adpcm_a.voices[0].end_addr, 0xff);
+}
+
+#[test]
+fn ym2610_sound_command_player_runs_z80_without_68000_and_respects_session_gate() {
+    let mut s = session_with(firmware(), &ym2610_test_z80());
+    let mut pcm = Audio::default();
+    // Run 1 field so the 68000 leaves reset and enters its normal loop.
+    assert_eq!(debug_field(&mut s, &mut pcm), RunOutcome::FrameDone);
+    {
+        let probe = s.probe().unwrap();
+        assert!(probe.ym2610_supported());
+        probe.ym2610_set_hold_68000(true).unwrap();
+        probe.ym2610_reset_sound().unwrap();
+    }
+    // Run 1 field with 68000 parked: Z80 restarts and enables NMIs while 68000 parks.
+    assert_eq!(debug_field(&mut s, &mut pcm), RunOutcome::FrameDone);
+    let pc_parked = pc_of(&mut s, NEO_M68K);
+    let d0_parked = register(&mut s, NEO_M68K, "D0");
+    let view = s.probe().unwrap().ym2610_view().unwrap();
+    assert!(view.player.hold_68000);
+    assert!(view.player.z80_released);
+    assert!(view.player.nmi_enabled);
+
+    // Send a sound command directly through the session gate and run another field.
+    s.probe().unwrap().ym2610_send_sound_command(0x2a).unwrap();
+    assert_eq!(debug_field(&mut s, &mut pcm), RunOutcome::FrameDone);
+    assert_eq!(pc_of(&mut s, NEO_M68K), pc_parked);
+    assert_eq!(register(&mut s, NEO_M68K, "D0"), d0_parked);
+    let view = s.probe().unwrap().ym2610_view().unwrap();
+    assert_eq!(view.player.command, 0x2a);
+    assert_eq!(view.player.reply, 0x2a ^ 0x55);
+    assert_eq!(view.player.recent_commands.len(), 1);
+    assert_eq!(view.player.recent_commands[0].command, 0x2a);
+    assert!(pcm.frames().iter().any(|&f| f != [0; 2]));
+    // Using the sound-command player taints cold boot against integrity claims.
+    assert!(s.cold_boot_invalidated);
+
+    // Under an active integrity claim the session gate refuses every sound-command control.
+    let mut claimed = session();
+    claimed.integrity_claim = Some(IntegrityClaim::Verify);
+    assert!(claimed.probe().is_none());
+    assert_eq!(
+        Probe::ym2610_send_sound_command(&mut claimed, 0x02),
+        Err(DebugError::Refused)
+    );
+    assert_eq!(
+        Probe::ym2610_set_hold_68000(&mut claimed, true),
+        Err(DebugError::Refused)
+    );
+    assert_eq!(
+        Probe::ym2610_reset_sound(&mut claimed),
+        Err(DebugError::Refused)
+    );
+    assert_eq!(
+        Probe::set_ym2610_vgm_capture(&mut claimed, true),
+        Err(DebugError::Refused)
+    );
+}
+
+#[test]
+fn ym2610_vgm_capture_records_writes_and_adpcm_a_block() {
+    const PCM_RAM: AddressSpace = AddressSpace(6);
+    let mut s = session_with(firmware(), &ym2610_test_z80());
+    {
+        let probe = s.probe().unwrap();
+        probe.edit_memory(PCM_RAM, 0, &[0x42u8; 64]).unwrap();
+        assert_eq!(
+            probe.ym2610_vgm_capture_take(),
+            Err(DebugError::Unavailable)
+        );
+        probe.set_ym2610_vgm_capture(true).unwrap();
+        assert!(probe.armed());
+    }
+    let mut pcm = Audio::default();
+    assert_eq!(debug_field(&mut s, &mut pcm), RunOutcome::FrameDone);
+
+    let capture = {
+        let probe = s.probe().unwrap();
+        probe.set_ym2610_vgm_capture(false).unwrap();
+        assert!(!probe.armed());
+        probe.ym2610_vgm_capture_take().unwrap()
+    };
+    assert_eq!(capture.chip_hz, 8_056_000);
+    assert!(capture.duration_ticks > 0);
+    assert!(capture.adpcm_b.is_empty());
+    // Trimmed to one 256-byte ADPCM block covering the 64 non-zero bytes.
+    assert_eq!(capture.adpcm_a.len(), 256);
+    assert_eq!(&capture.adpcm_a[..64], &[0x42u8; 64]);
+    // Contains both Bank A SSG writes and Bank B ADPCM-A writes.
+    assert!(
+        capture
+            .writes
+            .iter()
+            .any(|w| w.bank == 0 && w.reg == 0x08 && w.value == 0x0f)
+    );
+    assert!(
+        capture
+            .writes
+            .iter()
+            .any(|w| w.bank == 1 && w.reg == 0x00 && w.value == 0x01)
+    );
+
+    s.probe().unwrap().clear_ym2610_vgm_capture().unwrap();
+    assert_eq!(
+        s.probe().unwrap().ym2610_vgm_capture_take(),
+        Err(DebugError::Unavailable)
+    );
+}
