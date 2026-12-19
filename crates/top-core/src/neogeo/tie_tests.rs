@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-//! ADR-0021 "What happens at one tick", one witness per row the first cut can
-//! reach. Card, calendar and slot-switch rows belong to later cuts; this file
+//! ADR-0021 "What happens at one tick", one witness per row the integrated
+//! board can reach. Card and slot-switch rows belong to later cuts; this file
 //! records that instead of inventing those devices.
 //!
 //! A row's sample is fixed and the other event moves across t−1, t and t+1.
@@ -9,8 +9,7 @@
 
 use super::tests::{BOARDS, at, boot, boot_with, firmware, run};
 use super::{
-    Board, Cartridge, Firmware, Input, MAIN, NeoGeo, NeoGeoDebugMemory, SOUND, System, bus,
-    ipl_receiver, main_cpu,
+    Board, Cartridge, Firmware, Input, MAIN, NeoGeo, SOUND, System, bus, ipl_receiver, main_cpu,
 };
 use crate::Resource;
 use alloc::vec;
@@ -29,7 +28,8 @@ fn tick(board: Board) -> u64 {
 fn arm(sys: &mut System<NeoGeo>) {
     // Park both CPUs past the window. Deadlines and planted effects still run.
     sys.machine.sys.main.delay_execution(u32::MAX);
-    let far = 1_u64 << 62;
+    let z80 = u64::from(sys.neogeo_board().grid().z80().get());
+    let far = ((1_u64 << 60) / z80) * z80;
     sys.machine.sys.sound.resume_suspended(far);
 }
 
@@ -171,7 +171,9 @@ fn an_unmapped_read_returns_the_prefetch_word() {
             (0xef, CycleStatus::OpenBus),
             "{board:?}: odd LSPC byte"
         );
-        assert_eq!(sys.neogeo_debug_main_byte(0x36_0000), Some(0xbe));
+        // Debugger peeks do not invent a prefetch word for open bus or LSPC.
+        assert_eq!(sys.neogeo_debug_main_byte(0x36_0000), None);
+        assert_eq!(sys.neogeo_debug_main_byte(0x3c_0001), None);
         // An absent cartridge is filled with ones. It is not the prefetch word.
         let mut empty = System::neogeo_boot(board, firmware(board), None, NonZeroU64::MIN).unwrap();
         empty.machine.sys.main = M68000::from_registers(
@@ -396,30 +398,37 @@ fn a_watchdog_expiry_wins_over_a_kick_on_the_same_tick() {
 fn a_host_reset_at_t_drops_the_68000_effect_at_t() {
     for board in BOARDS {
         let t = tick(board);
-        let mut dropped = boot(board);
-        assert!(dropped.machine.sys.memory.ram[super::memory::WORK].set(0, 0x11));
-        dropped.submit_neogeo(at(board, t), Input::Reset).unwrap();
-        plant(
-            &mut dropped,
-            req(
-                board,
-                MAIN,
-                CycleKind::Write,
-                0x10_0002,
-                Size::Byte,
-                0x22,
-                t,
-            ),
-        );
-        arm(&mut dropped);
-        go(&mut dropped, t + 1);
-        assert_eq!(
-            dropped.machine.sys.memory.ram[super::memory::WORK].bytes()[2],
-            0x11,
-            "{board:?}: the write at t was cancelled"
-        );
+        // Reset at t−1 and at t: the in-flight write due at t is cancelled.
+        for when in [t - 1, t] {
+            let mut dropped = boot(board);
+            assert!(dropped.machine.sys.memory.ram[super::memory::WORK].set(2, 0x11));
+            dropped
+                .submit_neogeo(at(board, when), Input::Reset)
+                .unwrap();
+            plant(
+                &mut dropped,
+                req(
+                    board,
+                    MAIN,
+                    CycleKind::Write,
+                    0x10_0002,
+                    Size::Byte,
+                    0x22,
+                    t,
+                ),
+            );
+            arm(&mut dropped);
+            go(&mut dropped, t + 1);
+            assert_eq!(
+                dropped.machine.sys.memory.ram[super::memory::WORK].bytes()[2],
+                0x11,
+                "{board:?}: the write at t was cancelled by reset at {when}"
+            );
+        }
 
+        // Reset at t+1: the write at t lands first, then the warm reset runs.
         let mut applied = boot(board);
+        set_vectors(&mut applied);
         applied
             .submit_neogeo(at(board, t + 1), Input::Reset)
             .unwrap();
@@ -436,13 +445,99 @@ fn a_host_reset_at_t_drops_the_68000_effect_at_t() {
             ),
         );
         arm(&mut applied);
-        go(&mut applied, t + 1);
+        go(&mut applied, t + 2);
         assert_eq!(
             applied.machine.sys.memory.ram[super::memory::WORK].bytes()[2],
             0x22,
             "{board:?}: the write at t lands before a reset at t+1"
         );
+        assert!(
+            !applied.machine.sys.controls.regs.latch.cartridge_vectors(),
+            "{board:?}: the reset at t+1 then ran"
+        );
     }
+}
+
+#[test]
+fn a_host_reset_at_t_drops_an_mvs_backup_write_at_t() {
+    // MVS backup RAM follows the same tie rule: cancelled at t, kept after t+1.
+    let board = Board::Mvs;
+    let t = tick(board);
+    let mut dropped = boot(board);
+    assert!(
+        dropped
+            .machine
+            .sys
+            .controls
+            .regs
+            .latch
+            .write(0x3a_001d)
+            .is_some()
+    );
+    assert!(
+        dropped
+            .machine
+            .sys
+            .memory
+            .backup
+            .as_mut()
+            .unwrap()
+            .set(2, 0x11)
+    );
+    dropped.submit_neogeo(at(board, t), Input::Reset).unwrap();
+    plant(
+        &mut dropped,
+        req(
+            board,
+            MAIN,
+            CycleKind::Write,
+            0xd0_0002,
+            Size::Byte,
+            0x22,
+            t,
+        ),
+    );
+    arm(&mut dropped);
+    go(&mut dropped, t + 1);
+    assert_eq!(
+        dropped.neogeo_backup().unwrap()[2],
+        0x11,
+        "MVS backup write at t was cancelled"
+    );
+
+    let mut applied = boot(board);
+    assert!(
+        applied
+            .machine
+            .sys
+            .controls
+            .regs
+            .latch
+            .write(0x3a_001d)
+            .is_some()
+    );
+    applied
+        .submit_neogeo(at(board, t + 1), Input::Reset)
+        .unwrap();
+    plant(
+        &mut applied,
+        req(
+            board,
+            MAIN,
+            CycleKind::Write,
+            0xd0_0002,
+            Size::Byte,
+            0x22,
+            t,
+        ),
+    );
+    arm(&mut applied);
+    go(&mut applied, t + 2);
+    assert_eq!(
+        applied.neogeo_backup().unwrap()[2],
+        0x22,
+        "MVS backup write at t lands and survives reset at t+1"
+    );
 }
 
 #[test]
@@ -565,20 +660,31 @@ fn a_vector_or_bank_write_at_t_is_visible_to_a_read_that_starts_at_t() {
 fn a_p_bank_write_at_t_changes_the_window_for_the_next_read() {
     for board in BOARDS {
         let t = tick(board);
-        let mut p = vec![0; 2 * top_cart::neogeo::MIB];
-        p[0x10_0000] = 0x11;
-        p[0x20_0000] = 0x22;
-        let mut sys = System::neogeo_boot(
-            board,
-            firmware(board),
-            Some(Cartridge {
-                p: p.into_boxed_slice(),
-                m1: vec![0x76; 0x100].into_boxed_slice(),
-                ..Cartridge::default()
-            }),
-            NonZeroU64::MIN,
-        )
-        .unwrap();
+        let period = u64::from(board.grid().m68000().get());
+        // Fixed window is 0..1 MiB, bank 0 is 1..2 MiB, bank 1 is 2..3 MiB
+        // (S-NG-CART quirks 1 and 4: bank 1 maps only when 2 MiB < p_len).
+        let make = || {
+            let mut p = vec![0; 3 * top_cart::neogeo::MIB];
+            p[0x10_0000] = 0x11;
+            p[0x20_0000] = 0x22;
+            System::neogeo_boot(
+                board,
+                firmware(board),
+                Some(Cartridge {
+                    p: p.into_boxed_slice(),
+                    m1: vec![0x76; 0x100].into_boxed_slice(),
+                    ..Cartridge::default()
+                }),
+                NonZeroU64::MIN,
+            )
+            .unwrap()
+        };
+        let mut sys = make();
+        assert_eq!(
+            sys.neogeo_debug_main_byte(0x20_0000),
+            Some(0x11),
+            "{board:?}: reset shows bank 0"
+        );
         plant(
             &mut sys,
             req(board, MAIN, CycleKind::Write, 0x2f_fff0, Size::Word, 1, t),
@@ -590,6 +696,27 @@ fn a_p_bank_write_at_t_changes_the_window_for_the_next_read() {
             Some(0x22),
             "{board:?}"
         );
+
+        let mut later = make();
+        plant(
+            &mut later,
+            req(
+                board,
+                MAIN,
+                CycleKind::Write,
+                0x2f_fff0,
+                Size::Word,
+                1,
+                t + period,
+            ),
+        );
+        arm(&mut later);
+        go(&mut later, t + 1);
+        assert_eq!(
+            later.neogeo_debug_main_byte(0x20_0000),
+            Some(0x11),
+            "{board:?}: a write after t leaves the window on bank 0 at t"
+        );
     }
 }
 
@@ -597,36 +724,43 @@ fn a_p_bank_write_at_t_changes_the_window_for_the_next_read() {
 fn a_z80_fetch_at_t_keeps_the_rom_source_from_before_the_latch_write() {
     for board in BOARDS {
         let t = tick(board);
-        let mut sm1 = None;
-        let mut sfix = None;
-        if board.has_system_pair() {
-            sm1 = Some(vec![0x11; 0x2_0000].into_boxed_slice());
-            sfix = Some(vec![0; 0x2_0000].into_boxed_slice());
-        }
-        let base = firmware(board);
-        let bios = base.bios().to_vec();
-        let image = Firmware::new(
-            board,
-            bios.into_boxed_slice(),
-            sm1,
-            sfix,
-            vec![0; 0x1_0000].into_boxed_slice(),
-        )
-        .unwrap();
-        let mut sys = System::neogeo_boot(
-            board,
-            image,
-            Some(Cartridge {
-                m1: vec![0x22; 0x1_0000].into_boxed_slice(),
-                ..Cartridge::default()
-            }),
-            NonZeroU64::MIN,
-        )
-        .unwrap();
-        // Q5 set selects the cartridge. On the AES the source is already the cartridge.
+        let period = u64::from(board.grid().m68000().get());
+        let make = || {
+            let mut sm1 = None;
+            let mut sfix = None;
+            if board.has_system_pair() {
+                sm1 = Some(vec![0x11; 0x2_0000].into_boxed_slice());
+                sfix = Some(vec![0; 0x2_0000].into_boxed_slice());
+            }
+            let base = firmware(board);
+            let bios = base.bios().to_vec();
+            let image = Firmware::new(
+                board,
+                bios.into_boxed_slice(),
+                sm1,
+                sfix,
+                vec![0; 0x1_0000].into_boxed_slice(),
+            )
+            .unwrap();
+            System::neogeo_boot(
+                board,
+                image,
+                Some(Cartridge {
+                    m1: vec![0x22; 0x1_0000].into_boxed_slice(),
+                    ..Cartridge::default()
+                }),
+                NonZeroU64::MIN,
+            )
+            .unwrap()
+        };
+
+        // Q5 set ($3A001B) selects the cartridge. On the AES the source is
+        // already the cartridge. A coincident write at t takes effect after
+        // the Z80 fetch at t.
+        let mut sys = make();
         plant(
             &mut sys,
-            req(board, MAIN, CycleKind::Write, 0x3a_001d, Size::Byte, 0, t),
+            req(board, MAIN, CycleKind::Write, 0x3a_001b, Size::Byte, 0, t),
         );
         plant(
             &mut sys,
@@ -642,13 +776,83 @@ fn a_z80_fetch_at_t_keeps_the_rom_source_from_before_the_latch_write() {
             0x22,
             "{board:?}: a fetch granted after t sees the new source"
         );
+
+        // A Q5 write on the previous 68000 edge is visible to the fetch at t.
+        let mut before = make();
+        plant(
+            &mut before,
+            req(
+                board,
+                MAIN,
+                CycleKind::Write,
+                0x3a_001b,
+                Size::Byte,
+                0,
+                t - period,
+            ),
+        );
+        plant(
+            &mut before,
+            req(board, SOUND, CycleKind::Fetch, 0, Size::Byte, 0, t),
+        );
+        arm(&mut before);
+        go(&mut before, t + 1);
+        assert_eq!(
+            u8::try_from(retire(&mut before, SOUND)).unwrap(),
+            0x22,
+            "{board:?}: a Q5 write before t switches the fetch at t"
+        );
+    }
+}
+
+#[test]
+fn a_command_at_t_is_pending_for_a_later_nmi_sample() {
+    for board in BOARDS {
+        let t = tick(board);
+        let period = u64::from(board.grid().m68000().get());
+        let run_write = |when: u64| {
+            let mut sys = boot(board);
+            sys.machine.sys.controls.regs.link.enable_nmi(0);
+            plant(
+                &mut sys,
+                req(
+                    board,
+                    MAIN,
+                    CycleKind::Write,
+                    0x32_0000,
+                    Size::Byte,
+                    0x5a,
+                    when,
+                ),
+            );
+            arm(&mut sys);
+            go(&mut sys, t + 1);
+            sys.machine.sys.controls.regs.link
+        };
+        let before = run_write(t - period);
+        assert!(
+            before.nmi(t).level,
+            "{board:?}: command before t is eligible at t"
+        );
+        let same = run_write(t);
+        assert!(
+            !same.nmi(t).level && same.nmi(t + 1).level,
+            "{board:?}: command at t is pending for a later sample"
+        );
+        let after = run_write(t + period);
+        assert!(
+            !after.nmi(t + 1).level,
+            "{board:?}: command after t is not yet asserted"
+        );
     }
 }
 
 #[test]
 fn a_palette_bank_write_at_the_sample_is_for_the_next_pixel() {
     for board in BOARDS {
-        let t = board.lspc_grid().line_sample();
+        let lspc = board.lspc_grid();
+        // Physical line 24 (`FIRST_VISIBLE_LINE`), slot 573: first line published to the surface.
+        let t = lspc.first_render() + 18 * lspc.line();
         let mut sys = boot(board);
         assert!(!sys.machine.sys.memory.video.bank());
         // Clear Q7: Geolith polarity selects palette bank 1.
@@ -677,11 +881,36 @@ fn a_palette_bank_write_at_the_sample_is_for_the_next_pixel() {
 #[test]
 fn a_palette_write_at_the_line_sample_lands_after_the_sampler() {
     for board in BOARDS {
-        let t = board.lspc_grid().line_sample();
+        let lspc = board.lspc_grid();
+        let period = u64::from(board.grid().m68000().get());
+        // Physical line 24 (`FIRST_VISIBLE_LINE`), slot 573: first published line; $401FFE is the backdrop.
+        let t = lspc.first_render() + 18 * lspc.line();
         let mut plain = boot(board);
         arm(&mut plain);
         go(&mut plain, t + 1);
         let picture = plain.neogeo_video().digest();
+
+        let mut before = boot(board);
+        plant(
+            &mut before,
+            req(
+                board,
+                MAIN,
+                CycleKind::Write,
+                0x40_1ffe,
+                Size::Word,
+                0x0fff,
+                t - period,
+            ),
+        );
+        arm(&mut before);
+        go(&mut before, t + 1);
+        assert_ne!(
+            before.neogeo_video().digest(),
+            picture,
+            "{board:?}: a backdrop write before t is seen by the sampler at t"
+        );
+
         let mut written = boot(board);
         plant(
             &mut written,
@@ -689,7 +918,7 @@ fn a_palette_write_at_the_line_sample_lands_after_the_sampler() {
                 board,
                 MAIN,
                 CycleKind::Write,
-                0x40_0000,
+                0x40_1ffe,
                 Size::Word,
                 0x0fff,
                 t,
@@ -702,9 +931,12 @@ fn a_palette_write_at_the_line_sample_lands_after_the_sampler() {
             picture,
             "{board:?}: the sampler at t used the palette from before the write"
         );
+        // The next line's sampler sees the written backdrop.
+        go(&mut written, t + lspc.line() + 1);
         assert_ne!(
-            written.neogeo_debug_memory(NeoGeoDebugMemory::Palette)[..2],
-            [0, 0]
+            written.neogeo_video().digest(),
+            picture,
+            "{board:?}: the next line draws the new backdrop"
         );
     }
 }
@@ -771,32 +1003,236 @@ fn an_output_deadline_at_the_cut_stays_pending() {
     }
 }
 
+fn rtc_clock_command(chip: &mut top_neogeo::rtc::Upd4990a, code: u8, start: u64) {
+    let mut at = start;
+    for bit in 0..top_neogeo::rtc::COMMAND_BITS {
+        let data = u8::from((code >> bit) & 1 != 0);
+        chip.write(data, at);
+        chip.write(data | top_neogeo::rtc::RTC_CLK, at + 1);
+        chip.write(data, at + 2);
+        at += 3;
+    }
+    chip.write(0, at);
+}
+
 #[test]
-fn card_calendar_and_slot_rows_belong_to_later_cuts() {
-    // I-NG-CARD1, I-NG-MVS1 and SLOTS1 own the card, uPD4990A and slot-switch
-    // rows. This cut has none of those devices: the windows read the prefetch
-    // word, which is the open-bus rule, not a stand-in for the missing chip.
+fn a_calendar_edge_at_t_is_visible_to_a_320001_read_at_t() {
+    use top_neogeo::rtc;
+
+    let board = Board::Mvs;
+    // 4,096 Hz TP half-period is 187,500 grid units. Pick a legal 68000 edge
+    // past it so the strobe anchor stays positive for edge at t−1..=t+1.
+    let half = rtc::GRID_UNITS_PER_SECOND / (2 * 4_096);
+    let period = u64::from(board.grid().m68000().get());
+    let t = (half / period + 5) * period;
+
+    for (edge, expected_tp, label) in [
+        (t - 1, 0, "TP edge at t-1 shows new level"),
+        (t, 0, "TP edge at t shows new level"),
+        (t + 1, rtc::RTC_TP, "TP edge at t+1 still shows old level"),
+    ] {
+        let mut sys = boot(board);
+        let anchor = edge - half;
+        let chip = &mut sys.machine.sys.controls.rtc;
+        rtc_clock_command(chip, rtc::CMD_TP_FREQUENCY_FIRST + 3, 0);
+        chip.write(rtc::RTC_STB, anchor);
+        chip.write(0, anchor + 1);
+        plant(
+            &mut sys,
+            req(
+                board,
+                MAIN,
+                CycleKind::Read,
+                rtc::RTC_READ_PORT,
+                Size::Byte,
+                0,
+                t,
+            ),
+        );
+        arm(&mut sys);
+        go(&mut sys, t + 1);
+        let byte = u8::try_from(retire(&mut sys, MAIN)).unwrap();
+        assert_eq!(byte & rtc::RTC_TP, expected_tp, "{label}");
+    }
+
+    // DATA OUT follows the same instant rule at the 1 Hz half-period.
+    let one_hz_half = rtc::GRID_UNITS_PER_SECOND / 2;
+    let mut sys = boot(board);
+    sys.machine.sys.controls.rtc.write(rtc::RTC_STB, 0);
+    let read_data_out = |sys: &mut System<NeoGeo>, at: u64| {
+        let cycle = req(
+            board,
+            MAIN,
+            CycleKind::Read,
+            rtc::RTC_READ_PORT,
+            Size::Byte,
+            0,
+            tick(board),
+        );
+        let (data, status) = sys.machine.sys.main_bus(&cycle, at);
+        assert_eq!(status, CycleStatus::Ok);
+        u8::try_from(data).unwrap() & rtc::RTC_DATA_OUT
+    };
+    assert_eq!(read_data_out(&mut sys, one_hz_half - 1), rtc::RTC_DATA_OUT);
+    assert_eq!(read_data_out(&mut sys, one_hz_half), 0);
+    assert_eq!(read_data_out(&mut sys, one_hz_half + 1), 0);
+
+    // The AES has no calendar: $320001 reads the fixed console status byte.
+    let mut aes = boot(Board::Aes);
+    let t_aes = tick(Board::Aes);
+    plant(
+        &mut aes,
+        req(
+            Board::Aes,
+            MAIN,
+            CycleKind::Read,
+            rtc::RTC_READ_PORT,
+            Size::Byte,
+            0,
+            t_aes,
+        ),
+    );
+    arm(&mut aes);
+    go(&mut aes, t_aes + 1);
+    assert_eq!(u8::try_from(retire(&mut aes, MAIN)).unwrap(), 0xe7);
+}
+
+#[test]
+fn a_timing_pulse_strobe_restarts_the_wave_at_its_own_tick() {
+    use top_neogeo::rtc;
+
+    let board = Board::Mvs;
+    let half_old = rtc::GRID_UNITS_PER_SECOND / (2 * 4_096);
+    let half_new = rtc::GRID_UNITS_PER_SECOND / (2 * 64);
+    let period = u64::from(board.grid().m68000().get());
+    let strobe = (half_old / period + 5) * period;
+
+    let setup = |old_edge: u64, next_cmd: u8| {
+        let mut sys = boot(board);
+        let anchor = old_edge - half_old;
+        let chip = &mut sys.machine.sys.controls.rtc;
+        rtc_clock_command(chip, rtc::CMD_TP_FREQUENCY_FIRST + 3, 0);
+        chip.write(rtc::RTC_STB, anchor);
+        chip.write(0, anchor + 1);
+        rtc_clock_command(chip, next_cmd, anchor + 2);
+        plant(
+            &mut sys,
+            req(
+                board,
+                MAIN,
+                CycleKind::Write,
+                rtc::RTC_WRITE_PORT,
+                Size::Byte,
+                u32::from(rtc::RTC_STB),
+                strobe,
+            ),
+        );
+        arm(&mut sys);
+        sys
+    };
+
+    // CMD_INTERVAL_STOP freezes TP at the old wave's level at the strobe
+    // instant, witnessing whether the old edge at `old_edge` happened first.
+    for (old_edge, expected_tp, label) in [
+        (
+            strobe + 1,
+            rtc::RTC_TP,
+            "strobe at edge-1 drops the old edge",
+        ),
+        (strobe, 0, "strobe at edge sees the old edge first"),
+        (strobe - 1, 0, "strobe at edge+1 follows the old edge"),
+    ] {
+        let mut sys = setup(old_edge, rtc::CMD_INTERVAL_STOP);
+        go(&mut sys, strobe + 1);
+        let chip = sys.neogeo_rtc().unwrap();
+        assert_eq!(
+            chip.read_bits(strobe + 1) & rtc::RTC_TP,
+            expected_tp,
+            "{label}"
+        );
+    }
+
+    // A TP frequency strobe restarts from `strobe` with its first new edge one
+    // whole half-period later.
+    let mut dropped = setup(strobe + 1, rtc::CMD_TP_FREQUENCY_FIRST);
+    go(&mut dropped, strobe + 1);
+    let chip = dropped.neogeo_rtc().unwrap();
+    assert_eq!(chip.read_bits(strobe + 1) & rtc::RTC_TP, rtc::RTC_TP);
+    assert_eq!(
+        chip.read_bits(strobe + half_new - 1) & rtc::RTC_TP,
+        rtc::RTC_TP
+    );
+    assert_eq!(chip.read_bits(strobe + half_new) & rtc::RTC_TP, 0);
+
+    let mut coincident = setup(strobe, rtc::CMD_TP_FREQUENCY_FIRST);
+    go(&mut coincident, strobe + 1);
+    let chip = coincident.neogeo_rtc().unwrap();
+    assert_eq!(chip.read_bits(strobe) & rtc::RTC_TP, rtc::RTC_TP);
+    assert_eq!(
+        chip.read_bits(strobe + half_new - 1) & rtc::RTC_TP,
+        rtc::RTC_TP
+    );
+    assert_eq!(chip.read_bits(strobe + half_new) & rtc::RTC_TP, 0);
+
+    let mut after = setup(strobe - 1, rtc::CMD_TP_FREQUENCY_FIRST);
+    go(&mut after, strobe);
+    assert_eq!(
+        after.neogeo_rtc().unwrap().read_bits(strobe - 1) & rtc::RTC_TP,
+        0,
+        "old edge fell before the strobe at edge+1"
+    );
+    go(&mut after, strobe + 1);
+    let chip = after.neogeo_rtc().unwrap();
+    assert_eq!(chip.read_bits(strobe) & rtc::RTC_TP, rtc::RTC_TP);
+    assert_eq!(
+        chip.read_bits(strobe + half_new - 1) & rtc::RTC_TP,
+        rtc::RTC_TP
+    );
+    assert_eq!(chip.read_bits(strobe + half_new) & rtc::RTC_TP, 0);
+}
+
+#[test]
+fn card_and_slot_rows_belong_to_later_cuts() {
+    // I-NG-CARD1 and SLOTS1 own the memory-card and slot-switch rows. The card
+    // window still reads the prefetch word on both boards, and backup RAM is
+    // mapped on the MVS while staying open bus on the AES.
     for board in BOARDS {
         let mut sys = boot(board);
         let mut regs = crate::md::initial_main();
         regs.irc = 0xabcd;
         sys.machine.sys.main = M68000::from_registers(main_cpu(board), regs, 0);
-        for addr in [0x80_0000, 0xd0_0000] {
-            let cycle = req(
-                board,
-                MAIN,
-                CycleKind::Read,
-                addr,
-                Size::Word,
-                0,
-                tick(board),
-            );
-            let (data, status) = sys.machine.sys.main_bus(&cycle, 0);
-            assert_eq!(
-                (data, status),
-                (0xabcd, CycleStatus::OpenBus),
-                "{board:?} {addr:#x}"
-            );
-        }
+        let card = req(
+            board,
+            MAIN,
+            CycleKind::Read,
+            0x80_0000,
+            Size::Word,
+            0,
+            tick(board),
+        );
+        assert_eq!(
+            sys.machine.sys.main_bus(&card, 0),
+            (0xabcd, CycleStatus::OpenBus),
+            "{board:?} card"
+        );
+        let backup = req(
+            board,
+            MAIN,
+            CycleKind::Read,
+            0xd0_0000,
+            Size::Word,
+            0,
+            tick(board),
+        );
+        let expected = if board == Board::Mvs {
+            (0, CycleStatus::Ok)
+        } else {
+            (0xabcd, CycleStatus::OpenBus)
+        };
+        assert_eq!(
+            sys.machine.sys.main_bus(&backup, 0),
+            expected,
+            "{board:?} backup"
+        );
     }
 }

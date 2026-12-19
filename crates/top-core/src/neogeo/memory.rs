@@ -2,11 +2,11 @@
 //! The 68000 and Z80 maps of the cartridge boards, applied to the devices.
 //!
 //! Decode is `top_neogeo::map`. A storage read never changes state, so the
-//! debugger peek and the bus read agree at the same instant (the calendar bits
-//! of `320001` are a function of time), except the LSPC window: a peek does not
-//! invent a prefetch word, and the bus read of an odd byte does (quirk 19). A
-//! write returns to the register file, the cabinet, the calendar, the backup
-//! RAM, the LSPC, the palette, work RAM and the cartridge latch.
+//! debugger peek and the bus read agree at mapped addresses (the calendar bits
+//! of `320001` are a function of time), while unmapped ranges and the LSPC
+//! window answer `None` on a peek and return the prefetch word on a bus read
+//! (quirk 19). A write returns to the register file, the cabinet, the calendar,
+//! the backup RAM, the LSPC, the palette, work RAM and the cartridge latch.
 
 use super::{MAIN, NeoGeoConfig, NeoGeoMachine};
 use crate::{
@@ -202,16 +202,10 @@ impl NeoGeoMachine {
         if addr & 1 == 0 { hi } else { lo }
     }
 
-    /// A side-effect-free byte of the 68000 map for the debugger. The LSPC
-    /// window answers nothing: a peek must not look like a port read.
+    /// A side-effect-free byte of the 68000 map for the debugger. Ports and
+    /// unmapped ranges answer `None` so a peek never invents a prefetch word.
     pub(super) fn peek(&self, addr: u32) -> Option<u8> {
-        if map::decode(addr) == Region::Lspc {
-            return None;
-        }
-        Some(
-            self.read_byte(addr, self.main.now())
-                .unwrap_or_else(|| self.open_lane(addr)),
-        )
+        self.read_byte(addr, self.main.now())
     }
 
     pub(super) fn main_bus(&mut self, req: &CycleReq, at: u64) -> (u32, CycleStatus) {
