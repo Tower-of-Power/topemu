@@ -515,6 +515,10 @@ impl NgcdSession {
         }
         self.integrity_claim = Some(claim);
         self.claim_ended_reason = None;
+        self.system.ngcd_clear_hold_68000();
+        self.system
+            .ngcd_set_ym2610_preview_mix(top_core::ngcd::StemMask::ALL, false);
+        self.debug.ym2610_mix = top_host_api::Ym2610MixControl::default();
         self.debug.reset();
         Ok(())
     }
@@ -708,9 +712,10 @@ impl NgcdSession {
         self.speculative |= ctl.phase == ExecutionPhase::Speculative;
         self.digests = None;
         self.picture.info = None;
+        let has_preview = self.system.ngcd_has_preview_mix();
         let mut audio = OutputAudio {
             capture: &mut self.pcm,
-            sink: ctl.audio.then_some(sink),
+            sink: (ctl.audio && !has_preview).then_some(&mut *sink),
         };
         let played = if self.debug.armed() {
             let endpoint = self
@@ -732,6 +737,15 @@ impl NgcdSession {
                 self.profiling,
             )
         };
+        if let Some((first, frames)) = self.system.ngcd_take_preview_audio()
+            && ctl.audio
+        {
+            sink.push(PcmBatch {
+                first,
+                frames: &frames,
+                rate: PCM_RATE,
+            });
+        }
         // A debugger stop on the field's last edge still finishes the field.
         let mut stop = played.err();
         if let Some(reason) = &mut stop {
@@ -818,6 +832,7 @@ impl NgcdSession {
     }
 
     pub(crate) fn restored_timeline(&mut self) {
+        self.system.ngcd_clear_hold_68000();
         self.debug.loaded();
         self.confirmable = None;
         self.speculative = false;

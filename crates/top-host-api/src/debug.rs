@@ -19,6 +19,7 @@ mod neo_events;
 mod neo_faults;
 mod ngp;
 mod profiler;
+mod ym2610;
 pub use a2600::*;
 pub use a2600_events::*;
 pub use a2600_render::*;
@@ -30,6 +31,7 @@ pub use neo_events::*;
 pub use neo_faults::*;
 pub use ngp::*;
 pub use profiler::*;
+pub use ym2610::*;
 
 pub type RuleId = u64;
 
@@ -1777,6 +1779,78 @@ pub trait Probe {
     /// adapter. `bank` is the cell's bank; a board without banking ignores it.
     fn lspc_fix_tile(&self, _tile: u16, _bank: u8) -> Option<[[u8; 8]; 8]> {
         None
+    }
+    /// Whether this probe has a YM2610 audio panel, sound-command player and
+    /// VGM capture (T-NEO-DBG5).
+    fn ym2610_supported(&self) -> bool {
+        false
+    }
+    /// Read-only snapshot of the YM2610, mix selection, sound-command player
+    /// and VGM capture status.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes or `Refused` in integrity mode.
+    fn ym2610_view(&self) -> Result<Ym2610Debug, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// Set host-only presentation mute/solo for the YM2610. Never alters
+    /// canonical PCM, chip state or savestate.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes or `Refused` in integrity mode.
+    fn set_ym2610_mix(&mut self, _mix: Ym2610MixControl) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// Send a sound command byte directly to the Z80 command latch through the
+    /// session gate (T-NEO-DBG5). Refused under any integrity claim.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes, `Refused` in integrity mode or
+    /// `Unavailable` when the machine is not at a canonical cut.
+    fn ym2610_send_sound_command(&mut self, _command: u8) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// Park or release the 68000 so Z80 sound commands can be auditioned
+    /// without running the 68000, through the session gate (T-NEO-DBG5).
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes, `Refused` in integrity mode or
+    /// `Unavailable` when the machine is not at a canonical cut.
+    fn ym2610_set_hold_68000(&mut self, _held: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// Reset the Z80 and YM2610 without resetting the 68000, through the
+    /// session gate (T-NEO-DBG5).
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes, `Refused` in integrity mode or
+    /// `Unavailable` when the machine is not at a canonical cut.
+    fn ym2610_reset_sound(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// Start or stop opt-in YM2610 VGM register capture (T-NEO-DBG5). Starting
+    /// clears any previous capture; stopping retains it for export.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes or `Refused` in integrity mode.
+    fn set_ym2610_vgm_capture(&mut self, _recording: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// Discard the captured YM2610 VGM write log.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes or `Refused` in integrity mode.
+    fn clear_ym2610_vgm_capture(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// Take an owned snapshot of the captured YM2610 writes and ADPCM data
+    /// blocks for VGM/VGZ encoding.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes, `Refused` in integrity mode or
+    /// `Unavailable` when no capture has been started.
+    fn ym2610_vgm_capture_take(&self) -> Result<Ym2610VgmCapture, DebugError> {
+        Err(DebugError::Unsupported)
     }
     /// Whether this probe supports the Atari 2600 event viewer and whether
     /// capture is enabled.

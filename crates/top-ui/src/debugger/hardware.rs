@@ -110,7 +110,7 @@ fn choose<T: Copy + PartialEq>(
         });
 }
 
-fn table_header(ui: &mut Ui, labels: &[&str]) {
+pub(crate) fn table_header(ui: &mut Ui, labels: &[&str]) {
     for label in labels {
         ui.label(text::label(*label));
     }
@@ -1243,13 +1243,7 @@ impl Hardware {
                 ui.monospace(format!("${:03X}", channel.pitch.f_number));
                 ui.monospace(channel.pitch.block.to_string());
                 ui.monospace(format!("{} / {}", channel.algorithm, channel.feedback));
-                let pan = match channel.pan {
-                    [false, false] => "Off",
-                    [true, false] => "L",
-                    [false, true] => "R",
-                    [true, true] => "L+R",
-                };
-                ui.monospace(pan);
+                ui.monospace(pan_label(channel.pan));
                 ui.monospace(format!(
                     "{} / {}",
                     channel.am_sensitivity, channel.pm_sensitivity
@@ -1261,12 +1255,21 @@ impl Hardware {
     }
 }
 
-fn on_off(enabled: bool) -> &'static str {
+pub(crate) fn on_off(enabled: bool) -> &'static str {
     if enabled { "on" } else { "off" }
 }
 
-fn bit(value: bool) -> u8 {
+pub(crate) fn bit(value: bool) -> u8 {
     u8::from(value)
+}
+
+pub(crate) fn pan_label(pan: [bool; 2]) -> &'static str {
+    match pan {
+        [false, false] => "Off",
+        [true, false] => "L",
+        [false, true] => "R",
+        [true, true] => "L+R",
+    }
 }
 
 fn stage_name(stage: MdFmEnvelopeStage) -> &'static str {
@@ -1283,60 +1286,74 @@ fn pitch_text(pitch: MdFmPitch) -> String {
 }
 
 fn fm_operators(ui: &mut Ui, fm: &MdOpn2Debug, selected: usize) {
-    ui.label(text::label(format!("CH{} operators", selected + 1)));
     let channel = &fm.channels[selected];
-    let split = selected == 2 && fm.timer_control >> 6 != 0;
-    Grid::new("FM operators").striped(true).show(ui, |ui| {
-        table_header(ui, &["", "OP1", "OP2", "OP3", "OP4"]);
-        if split {
-            ui.label("F-number / block");
-            for pitch in fm.ch3_split_pitches.into_iter().chain([channel.pitch]) {
-                ui.monospace(pitch_text(pitch));
-            }
-            ui.end_row();
-        }
-        operator_row(ui, channel, "Key request / effective", |op| {
-            format!("{} / {}", on_off(op.manual_key), on_off(op.key))
-        });
-        operator_row(ui, channel, "Envelope stage", |op| {
-            stage_name(op.envelope_stage).into()
-        });
-        operator_row(ui, channel, "Raw attenuation", |op| {
-            op.envelope_level.to_string()
-        });
-        operator_row(ui, channel, "Effective attenuation", |op| {
-            op.effective_attenuation.to_string()
-        });
-        operator_row(ui, channel, "Phase", |op| format!("${:05X}", op.phase));
-        operator_row(ui, channel, "Phase increment", |op| {
-            format!("${:05X}", op.phase_increment)
-        });
-        operator_row(ui, channel, "Output", |op| format!("{:+}", op.output));
-    });
-    ui.weak("Raw envelope attenuation runs from 0 (loudest) to 1023.");
-    egui::CollapsingHeader::new("Committed operator registers").show(ui, |ui| {
-        Grid::new("FM operator registers")
-            .striped(true)
-            .show(ui, |ui| {
-                table_header(ui, &["Register row", "OP1", "OP2", "OP3", "OP4"]);
-                for (row, label) in [
-                    "$30 DT/MUL",
-                    "$40 TL",
-                    "$50 KS/AR",
-                    "$60 AM/DR",
-                    "$70 SR",
-                    "$80 SL/RR",
-                    "$90 SSG-EG",
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    operator_row(ui, channel, label, |op| {
-                        format!("${:02X}", op.registers[row])
-                    });
+    let split = (selected == 2 && fm.timer_control >> 6 != 0).then_some(fm.ch3_split_pitches);
+    fm_operators_table(ui, channel, &format!("CH{}", selected + 1), split);
+}
+
+/// Shared FM operator and committed-register table used by both YM2612 and YM2610 panels.
+pub(crate) fn fm_operators_table(
+    ui: &mut Ui,
+    channel: &MdFmChannel,
+    channel_name: &str,
+    split_pitches: Option<[MdFmPitch; 3]>,
+) {
+    ui.label(text::label(format!("{channel_name} operators")));
+    Grid::new(("FM operators", channel_name))
+        .striped(true)
+        .show(ui, |ui| {
+            table_header(ui, &["", "OP1", "OP2", "OP3", "OP4"]);
+            if let Some(split) = split_pitches {
+                ui.label("F-number / block");
+                for pitch in split.into_iter().chain([channel.pitch]) {
+                    ui.monospace(pitch_text(pitch));
                 }
+                ui.end_row();
+            }
+            operator_row(ui, channel, "Key request / effective", |op| {
+                format!("{} / {}", on_off(op.manual_key), on_off(op.key))
             });
-    });
+            operator_row(ui, channel, "Envelope stage", |op| {
+                stage_name(op.envelope_stage).into()
+            });
+            operator_row(ui, channel, "Raw attenuation", |op| {
+                op.envelope_level.to_string()
+            });
+            operator_row(ui, channel, "Effective attenuation", |op| {
+                op.effective_attenuation.to_string()
+            });
+            operator_row(ui, channel, "Phase", |op| format!("${:05X}", op.phase));
+            operator_row(ui, channel, "Phase increment", |op| {
+                format!("${:05X}", op.phase_increment)
+            });
+            operator_row(ui, channel, "Output", |op| format!("{:+}", op.output));
+        });
+    ui.weak("Raw envelope attenuation runs from 0 (loudest) to 1023.");
+    egui::CollapsingHeader::new("Committed operator registers")
+        .id_salt(("FM operator registers", channel_name))
+        .show(ui, |ui| {
+            Grid::new(("FM operator registers grid", channel_name))
+                .striped(true)
+                .show(ui, |ui| {
+                    table_header(ui, &["Register row", "OP1", "OP2", "OP3", "OP4"]);
+                    for (row, label) in [
+                        "$30 DT/MUL",
+                        "$40 TL",
+                        "$50 KS/AR",
+                        "$60 AM/DR",
+                        "$70 SR",
+                        "$80 SL/RR",
+                        "$90 SSG-EG",
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        operator_row(ui, channel, label, |op| {
+                            format!("${:02X}", op.registers[row])
+                        });
+                    }
+                });
+        });
 }
 
 fn operator_row(
@@ -1365,38 +1382,50 @@ fn fm_dac_timers(ui: &mut Ui, fm: &MdOpn2Debug) {
     if fm.dac.enabled || fm.dac.test_override {
         ui.weak("FM out shows the internal FM result before DAC substitution.");
     }
+    fm_timers_table(ui, fm.timer_control, fm.timer_a, fm.timer_b, "CH3");
+}
+
+/// Shared FM timer table used by both YM2612 (CH3 split) and YM2610 (CH2 split).
+pub(crate) fn fm_timers_table(
+    ui: &mut Ui,
+    control: u8,
+    timer_a: top_host_api::MdFmTimer,
+    timer_b: top_host_api::MdFmTimer,
+    split_channel_name: &str,
+) {
     ui.label(text::label("Timers"));
-    let control = fm.timer_control;
     ui.monospace(format!(
-        "$27 = ${control:02X} · CH3 mode bits {}{} · Split pitch {}",
+        "$27 = ${control:02X} · {split_channel_name} mode bits {}{} · Split pitch {}",
         bit(control & 0x80 != 0),
         bit(control & 0x40 != 0),
         on_off(control >> 6 != 0),
     ));
-    Grid::new("FM timers").striped(true).show(ui, |ui| {
-        table_header(
-            ui,
-            &[
-                "Timer",
-                "Preload",
-                "Counter",
-                "Load bit",
-                "Running",
-                "Flag enable",
-                "Overflow",
-            ],
-        );
-        for (name, timer, bits) in [("A", fm.timer_a, control), ("B", fm.timer_b, control >> 1)] {
-            ui.label(name);
-            ui.monospace(format!("${:03X}", timer.preload));
-            ui.monospace(format!("${:03X}", timer.counter));
-            ui.monospace(on_off(bits & 1 != 0));
-            ui.monospace(on_off(timer.running));
-            ui.monospace(on_off(bits & 4 != 0));
-            ui.monospace(if timer.overflow { "Set" } else { "Clear" });
-            ui.end_row();
-        }
-    });
+    Grid::new(("FM timers", split_channel_name))
+        .striped(true)
+        .show(ui, |ui| {
+            table_header(
+                ui,
+                &[
+                    "Timer",
+                    "Preload",
+                    "Counter",
+                    "Load bit",
+                    "Running",
+                    "Flag enable",
+                    "Overflow",
+                ],
+            );
+            for (name, timer, bits) in [("A", timer_a, control), ("B", timer_b, control >> 1)] {
+                ui.label(name);
+                ui.monospace(format!("${:03X}", timer.preload));
+                ui.monospace(format!("${:03X}", timer.counter));
+                ui.monospace(on_off(bits & 1 != 0));
+                ui.monospace(on_off(timer.running));
+                ui.monospace(on_off(bits & 4 != 0));
+                ui.monospace(if timer.overflow { "Set" } else { "Clear" });
+                ui.end_row();
+            }
+        });
 }
 
 fn psg(ui: &mut Ui, psg: &MdPsgDebug) {

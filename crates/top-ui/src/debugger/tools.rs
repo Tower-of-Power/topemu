@@ -10,13 +10,14 @@ mod ngp;
 mod profile;
 mod render;
 mod search;
+pub(super) mod ym2610;
 use super::{Command, Debugger, View, hardware::Hardware};
 use egui::Ui;
 use top_host_api::{
     A2600Debug, A2600EventsView, A2600FaultsView, A2600RenderFrame, A2600RenderOptions,
     AddressSpace, BusIrqView, CdlFlags, CdlSummary, DebugCpu, DebugError, DmaFifoView, FreezeEntry,
     LspcView, MdAudioDebug, NeoBusView, NeoEventsView, Probe, TraceLogView, TranscriptView,
-    VdpRasterView, WorkspaceCommand as Action,
+    VdpRasterView, WorkspaceCommand as Action, Ym2610Debug, Ym2610VgmCapture,
 };
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,6 +47,8 @@ pub(super) enum Panel {
     NeoEvents,
     /// The Neo Geo family LSPC viewer.
     Lspc,
+    /// The Neo Geo family YM2610 audio panel, sound-command player and VGM capture.
+    Ym2610,
     /// The Atari 2600 guest-fault detectors.
     Faults,
     /// The Atari 2600 debug render.
@@ -64,6 +67,7 @@ pub(super) struct Request {
     lspc_sprite: u32,
     lspc_fix: u16,
     lspc_fix_bank: u8,
+    ym2610_export_vgm: bool,
 }
 
 pub(super) enum Data {
@@ -98,6 +102,10 @@ pub(super) enum Data {
         view: Option<Box<LspcView>>,
         sprite: Option<Box<[[u8; 16]; 16]>>,
         fix: Option<Box<[[u8; 8]; 8]>>,
+    },
+    Ym2610 {
+        view: Option<Box<Ym2610Debug>>,
+        vgm: Option<Box<Ym2610VgmCapture>>,
     },
     A2600Events {
         tracking: bool,
@@ -163,6 +171,9 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
     }
     if probe.lspc_supported() {
         panels.push(Panel::Lspc);
+    }
+    if probe.ym2610_supported() {
+        panels.push(Panel::Ym2610);
     }
     if probe.a2600_faults_tracking().is_some() {
         panels.push(Panel::Faults);
@@ -269,6 +280,14 @@ impl Request {
                     fix,
                 }
             }
+            Panel::Ym2610 => {
+                let view = probe.ym2610_view().ok().map(Box::new);
+                let vgm = self
+                    .ym2610_export_vgm
+                    .then(|| probe.ym2610_vgm_capture_take().ok().map(Box::new))
+                    .flatten();
+                Data::Ym2610 { view, vgm }
+            }
             Panel::Events => {
                 let tracking = probe.a2600_events_tracking()?;
                 // The history is copied only while its panel is open.
@@ -308,6 +327,7 @@ pub(super) struct Tools {
     port: Option<u16>,
     allow_writes: bool,
     lspc: crate::lspc::Viewer,
+    ym2610: ym2610::Ym2610Panel,
 }
 
 impl Debugger {
@@ -338,6 +358,7 @@ impl Tools {
             lspc_sprite,
             lspc_fix,
             lspc_fix_bank,
+            ym2610_export_vgm: self.panel == Panel::Ym2610 && self.ym2610.wants_vgm_export(),
         }
     }
 
@@ -365,6 +386,7 @@ impl Tools {
                 (Panel::NeoBus, "Bus / IRQ"),
                 (Panel::NeoEvents, "Events"),
                 (Panel::Lspc, "LSPC"),
+                (Panel::Ym2610, "YM2610"),
                 (Panel::Events, "Events"),
                 (Panel::Faults, "Guest faults"),
                 (Panel::Render, "Debug render"),
@@ -499,6 +521,13 @@ impl Tools {
                     sprite.as_deref(),
                     fix.as_deref(),
                 );
+            }
+            (Panel::Ym2610, Data::Ym2610 { view, vgm }) => {
+                let Some(view) = view else {
+                    ui.label("YM2610 is unavailable at this cut.");
+                    return None;
+                };
+                return self.ym2610.show(ui, view, vgm.as_deref());
             }
             (Panel::Faults, Data::A2600Faults { on, view }) => {
                 faults::show(ui, *on, view.as_deref())

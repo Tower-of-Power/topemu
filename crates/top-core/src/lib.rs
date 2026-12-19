@@ -85,6 +85,7 @@ pub use top_bus::{
 };
 pub use top_m68000::DebugRegister as M68kDebugRegister;
 pub use top_opn2::EnvelopeStage as Opn2EnvelopeStage;
+pub use top_opnb::FmEnvelopeStage as OpnbFmEnvelopeStage;
 pub use top_sh7604::{decode as sh2_decode, isa::Registers as Sh2Registers};
 pub use top_state::{
     Cursor, DeltaSink, HashCache, MemClass, MemId, PAGE, Pending, Scratch, Slot, StateError,

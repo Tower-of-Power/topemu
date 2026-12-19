@@ -11,7 +11,7 @@ use super::{
     memory::{self, SOUND_RAM, WORK},
 };
 use crate::{
-    Composition, Execution, Inspect, Rewind, RuleMatch, RunOutcome, System,
+    Composition, DebugWriteMemoryError, Execution, Inspect, Rewind, RuleMatch, RunOutcome, System,
     exec::{DebugHistory, Pass, RunMark, flatten, match_announced, site_order, take_ties},
 };
 use alloc::vec::Vec;
@@ -216,6 +216,140 @@ impl System<NeoGeo> {
         }
     }
 
+    /// Read-only snapshot of the cartridge YM2610 (FM, SSG, ADPCM-A, ADPCM-B, timers, LFO).
+    #[must_use]
+    pub fn neogeo_ym2610_snapshot(&self) -> top_opnb::OpnbSnapshot {
+        self.machine.sys.audio.chip.inspect()
+    }
+
+    /// Read-only snapshot of the 68000–Z80 sound link:
+    /// `(command, reply, nmi_enabled, command_pending)`.
+    #[must_use]
+    pub const fn neogeo_sound_mailbox(&self) -> (u8, u8, bool, bool) {
+        let link = self.machine.sys.controls.regs.link;
+        (
+            link.command_byte(),
+            link.reply_byte(),
+            link.nmi_enabled(),
+            link.pending(),
+        )
+    }
+
+    /// Read-only view of the cartridge ADPCM ROM regions `(V-A, optional V-B)`
+    /// for VGM capture data blocks. Empty slices when no cartridge is fitted.
+    #[must_use]
+    pub fn neogeo_debug_pcm_regions(&self) -> (&[u8], Option<&[u8]>) {
+        self.machine
+            .sys
+            .config
+            .cartridge
+            .as_ref()
+            .map_or((&[], None), |c| (&c.va, c.vb.as_deref()))
+    }
+
+    /// Set the host-only YM2610 presentation mute/solo mask (T-NEO-DBG5).
+    /// Canonical chip state, mixer state, savestate and PCM stay bit-identical.
+    pub fn neogeo_set_ym2610_preview_mix(&mut self, mask: top_opnb::StemMask) {
+        self.machine.sys.audio.set_preview_mix(mask);
+    }
+
+    /// Whether a host-only YM2610 preview mix is active.
+    #[must_use]
+    pub const fn neogeo_has_preview_mix(&self) -> bool {
+        self.machine.sys.audio.preview.is_some()
+    }
+
+    /// Take the host-only preview frames produced by the most recent run, if
+    /// preview mixing is active. Returns `(first_index, frames)`.
+    pub fn neogeo_take_preview_audio(&mut self) -> Option<(u64, Vec<[i16; 2]>)> {
+        let preview = self.machine.sys.audio.preview.as_mut()?;
+        if preview.frames.is_empty() {
+            return None;
+        }
+        let frames = core::mem::take(&mut preview.frames);
+        Some((preview.first, frames))
+    }
+
+    /// Whether the 68000 is parked for Z80-only sound-command testing.
+    #[must_use]
+    pub const fn neogeo_debug_hold_68000(&self) -> bool {
+        self.machine.sys.hold_68000
+    }
+
+    /// Park or release the 68000 at a canonical cut so the Z80 sound driver can
+    /// run without the 68000 (T-NEO-DBG5). Must be gated by `top-session`.
+    ///
+    /// # Errors
+    /// Returns [`DebugWriteMemoryError::Provisional`] if the machine is not at
+    /// a canonical cut.
+    pub fn neogeo_debug_set_hold_68000(&mut self, held: bool) -> Result<(), DebugWriteMemoryError> {
+        if self.machine.canonical().is_err() {
+            return Err(DebugWriteMemoryError::Provisional);
+        }
+        if self.machine.sys.hold_68000 != held {
+            self.machine.sys.hold_68000 = held;
+            self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        }
+        Ok(())
+    }
+
+    /// Clear 68000 sound-test hold on an external savestate load or integrity claim.
+    pub fn neogeo_clear_hold_68000(&mut self) {
+        self.machine.sys.hold_68000 = false;
+    }
+
+    /// Post a sound command byte directly to the Z80 command latch at the
+    /// canonical cut, asserting Z80 NMI when enabled (T-NEO-DBG5). Must be
+    /// gated by `top-session`.
+    ///
+    /// # Errors
+    /// Returns [`DebugWriteMemoryError::Provisional`] if the machine is not at
+    /// a canonical cut.
+    pub fn neogeo_debug_send_sound_command(
+        &mut self,
+        command: u8,
+    ) -> Result<(), DebugWriteMemoryError> {
+        if self.machine.canonical().is_err() {
+            return Err(DebugWriteMemoryError::Provisional);
+        }
+        let cut = self.cut().edge;
+        let at = cut.saturating_sub(1);
+        self.machine.sys.controls.regs.link.post(command, at);
+        self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        Ok(())
+    }
+
+    /// Reset the Z80, YM2610, sound link and NEO-ZMC banks at the canonical cut
+    /// without resetting the 68000 (T-NEO-DBG5). Must be gated by `top-session`.
+    ///
+    /// # Errors
+    /// Returns [`DebugWriteMemoryError::Provisional`] if the machine is not at
+    /// a canonical cut.
+    pub fn neogeo_debug_reset_sound(&mut self) -> Result<(), DebugWriteMemoryError> {
+        use top_time::Timebase as _;
+        if self.machine.canonical().is_err() {
+            return Err(DebugWriteMemoryError::Provisional);
+        }
+        let cut = self.cut().edge;
+        let sys = &mut self.machine.sys;
+        let board = sys.config.board();
+        let grid = board.grid();
+        sys.audio.silence_chip(cut);
+        sys.audio.chip.reset_sound();
+        sys.controls.regs.link.reset();
+        sys.controls.banks = top_cart::neogeo::z80_banking::Z80Banks::linear();
+        sys.controls.records[1] = top_bus::Transaction::default();
+        sys.sound = top_z80::Z80::new(
+            sys.config.sound_cpu(),
+            top_z80::Registers::power_on(),
+            grid.align_up(&super::sound_clock(board), sys.time(cut)),
+        );
+        self.receipts.boundaries[2..4].fill(None);
+        self.receipts.irq_at[1] = None;
+        self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        Ok(())
+    }
+
     /// [`Self::run_neogeo_stoppable`] that publishes the retained PCM once.
     ///
     /// A replay or a rejected tie pass rewinds the capture with the mixer, so
@@ -232,12 +366,10 @@ impl System<NeoGeo> {
         O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
     {
         let first = self.machine.sys.audio.mixer.index();
-        self.machine.sys.audio.output = Some(super::audio::Capture {
-            first,
-            frames: Vec::new(),
-        });
+        self.machine.sys.audio.begin_capture(first);
         let outcome = self.run_neogeo_stoppable(inspect, target, recovery, endpoint);
-        if let Some(mut capture) = self.machine.sys.audio.output.take()
+        let retained = self.machine.sys.audio.mixer.index().saturating_sub(first);
+        if let Some(capture) = self.machine.sys.audio.finish_capture(retained)
             && matches!(
                 outcome,
                 RunOutcome::Reached(_)
@@ -245,18 +377,13 @@ impl System<NeoGeo> {
                     | RunOutcome::DeviceStopped { .. }
                     | RunOutcome::MediaFault { .. }
             )
+            && !capture.frames.is_empty()
         {
-            let retained = self.machine.sys.audio.mixer.index().saturating_sub(first);
-            capture
-                .frames
-                .truncate(usize::try_from(retained).unwrap_or(usize::MAX));
-            if !capture.frames.is_empty() {
-                audio.push(top_bus::av::PcmBatch {
-                    first,
-                    rate: top_audio::RATE,
-                    frames: &capture.frames,
-                });
-            }
+            audio.push(top_bus::av::PcmBatch {
+                first,
+                rate: top_audio::RATE,
+                frames: &capture.frames,
+            });
         }
         outcome
     }

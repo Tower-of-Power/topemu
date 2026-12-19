@@ -50,6 +50,7 @@ use top_host_api::{
     MutationChange, MutationOrigin, NeoBeamGrid, NeoBusProfile, NeoBusView, NeoEventsProfile,
     NeoEventsView, NeoFaultsView, Probe, Register, RegisterPoke, Rule, RuleId, SourceId,
     SourceView, StepUnit, Time, TraceConfig, TraceCpuMask, TraceLogView, TranscriptView,
+    Ym2610Debug, Ym2610MixControl, Ym2610VgmCapture,
 };
 
 use super::NgcdSession;
@@ -620,6 +621,87 @@ impl Probe for NgcdSession {
     fn lspc_fix_tile(&self, tile: u16, bank: u8) -> Option<[[u8; 8]; 8]> {
         self.admit_debug().ok()?;
         self.system.ngcd_debug_fix_tile(tile, bank)
+    }
+
+    fn ym2610_supported(&self) -> bool {
+        self.admit_debug().is_ok()
+    }
+
+    fn ym2610_view(&self) -> Result<Ym2610Debug, DebugError> {
+        self.admit_debug()?;
+        Ok(crate::debug::ym2610::ngcd_ym2610_view(
+            &self.system,
+            self.debug.ym2610_mix,
+            self.debug.sound_commands.iter().copied().collect(),
+            self.debug.vgm.as_ref(),
+        ))
+    }
+
+    fn set_ym2610_mix(&mut self, mix: Ym2610MixControl) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        self.debug.ym2610_mix = mix;
+        let (mask, solo_active) = crate::debug::ym2610::mix_to_stem_mask(mix);
+        self.system.ngcd_set_ym2610_preview_mix(mask, solo_active);
+        Ok(())
+    }
+
+    fn ym2610_send_sound_command(&mut self, command: u8) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        let reply_before = self.system.ngcd_sound_mailbox().1;
+        self.system
+            .ngcd_debug_send_sound_command(command)
+            .map_err(write_error)?;
+        self.cold_boot_invalidated = true;
+        self.debug
+            .record_sound_command(self.cut(), command, reply_before);
+        Ok(())
+    }
+
+    fn ym2610_set_hold_68000(&mut self, held: bool) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        self.system
+            .ngcd_debug_set_hold_68000(held)
+            .map_err(write_error)?;
+        if held {
+            self.cold_boot_invalidated = true;
+        }
+        Ok(())
+    }
+
+    fn ym2610_reset_sound(&mut self) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        self.system.ngcd_debug_reset_sound().map_err(write_error)?;
+        self.cold_boot_invalidated = true;
+        Ok(())
+    }
+
+    fn set_ym2610_vgm_capture(&mut self, recording: bool) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        let snap = self.system.ngcd_ym2610_snapshot();
+        self.debug.set_vgm_capture(
+            recording,
+            top_core::ngcd::NgcdTimebase::TICKS_PER_SECOND,
+            crate::debug::ym2610::NGCD_YM2610_HZ,
+            false,
+            self.cut().edge,
+            (snap.selected_bank, snap.selected_reg),
+        );
+        Ok(())
+    }
+
+    fn clear_ym2610_vgm_capture(&mut self) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        self.debug.clear_vgm_capture();
+        Ok(())
+    }
+
+    fn ym2610_vgm_capture_take(&self) -> Result<Ym2610VgmCapture, DebugError> {
+        self.admit_debug()?;
+        let log = self.debug.vgm.as_ref().ok_or(DebugError::Unavailable)?;
+        Ok(crate::debug::ym2610::ngcd_ym2610_vgm_capture(
+            &self.system,
+            log,
+        ))
     }
 
     fn last_writer_tracking(&self) -> Option<bool> {

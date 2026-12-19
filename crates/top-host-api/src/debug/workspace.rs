@@ -39,6 +39,18 @@ pub enum WorkspaceCommand {
     FreezeResult(super::MemorySearchRevision, u64),
     /// Atari 2600 debug render options.
     A2600Render(super::A2600RenderOptions),
+    /// Host-only YM2610 presentation mute/solo selection (T-NEO-DBG5).
+    Ym2610Mix(super::Ym2610MixControl),
+    /// Send a sound command byte directly to the Z80 driver through the session gate.
+    Ym2610SendCommand(u8),
+    /// Park or release the 68000 for Z80-only sound-command auditioning.
+    Ym2610Hold68000(bool),
+    /// Reset the Z80 and YM2610 without resetting the 68000.
+    Ym2610ResetSound,
+    /// Start or stop YM2610 VGM capture.
+    Ym2610VgmCapture(bool),
+    /// Discard the captured YM2610 VGM write log.
+    ClearYm2610VgmCapture,
     /// Report each element of a TLCS-900/H block repeat. See [`super::Probe::set_ngp_iterations`].
     NgpIterations(bool),
     /// Pocket BIOS system-call log.
@@ -119,6 +131,12 @@ impl WorkspaceCommand {
                 .map(drop),
             Self::RemoveFreeze(id) => probe.remove_freeze(id),
             Self::A2600Render(options) => probe.set_a2600_render(options),
+            Self::Ym2610Mix(mix) => probe.set_ym2610_mix(mix),
+            Self::Ym2610SendCommand(cmd) => probe.ym2610_send_sound_command(cmd),
+            Self::Ym2610Hold68000(held) => probe.ym2610_set_hold_68000(held),
+            Self::Ym2610ResetSound => probe.ym2610_reset_sound(),
+            Self::Ym2610VgmCapture(recording) => probe.set_ym2610_vgm_capture(recording),
+            Self::ClearYm2610VgmCapture => probe.clear_ym2610_vgm_capture(),
         }
     }
 }
