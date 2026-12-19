@@ -66,8 +66,10 @@ mod ngp;
 mod ngp_saves;
 pub use mars::S32xView;
 pub use neogeo::{
+    NEOGEO_ACHIEVEMENT_CONSOLE_ID, NEOGEO_ACHIEVEMENT_GUEST_BASE, NEOGEO_ACHIEVEMENT_LEN,
     NEOGEO_RUN_AHEAD_KEY, NeoGeoFirmwareClass, NeoGeoMovie, NeoGeoMovieEntry, NeoGeoReplayIdentity,
-    NeoGeoRtcOrigin, NeoGeoSession, ResolvedNeoGeoSettings,
+    NeoGeoRtcOrigin, NeoGeoSession, ResolvedNeoGeoSettings, neogeo_achievement_guest,
+    neogeo_achievement_offset,
 };
 pub use neogeo_saves::{
     NeoGeoSaves, NeoGeoStart, OpenError as NeoGeoOpenError, OpenRequest as NeoGeoOpenRequest,
