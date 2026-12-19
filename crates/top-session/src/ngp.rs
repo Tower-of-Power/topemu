@@ -57,6 +57,11 @@
 //!    scaling uses the square-pixel aspect [`ASPECT`], the same way the Game
 //!    Gear's 160×144 window uses 10:9, so a whole number of lines is a whole
 //!    number of panel pixels.
+//! 9. **HLE BIOS.** The optional HLE BIOS (`ngp.hle_bios`) is a boot-time
+//!    `MachineAltering` enhancement, off by default. It boots cartridges
+//!    without an SNK BIOS dump by handling the S-NGP-SYS system-call table in
+//!    `TopEmu`, reports `ngp.hle_bios = on` and `MachineAltering` in the run
+//!    report, and is refused under `Hardcore`, `Ranked` and `Verify`.
 //!
 //! # Known unknowns
 //!
@@ -118,6 +123,10 @@ pub const NGP_RUN_AHEAD_KEY: &str = "ngp.run_ahead";
 pub const NGP_LCD_GRID_KEY: &str = "ngp.lcd.grid";
 /// LCD ghosting. Live final presentation, off while a claim is held.
 pub const NGP_LCD_GHOSTING_KEY: &str = "ngp.lcd.ghosting";
+/// Optional HLE BIOS for users without a stock SNK dump. Machine-altering
+/// enhancement, off by default, read at boot, refused under Hardcore, Ranked
+/// and Verify.
+pub const NGP_HLE_BIOS_KEY: &str = "ngp.hle_bios";
 /// An event, not a setting: the frontend presses Power. It fences publication
 /// and presses the switch for a fixed span, as a close does ([`NgpSession::request_close`]).
 pub const NGP_POWER_KEY: &str = "ngp.power";
@@ -150,6 +159,7 @@ const fn ratio(numerator: u64, denominator: u64) -> Ratio {
 
 const CLAIM_SYNTHETIC: &str =
     "A synthetic test boot is refused under Hardcore, Ranked, and Verify.";
+const CLAIM_HLE: &str = "The HLE BIOS enhancement is refused under Hardcore, Ranked, and Verify. Supply a stock SNK BIOS dump to enter an integrity claim.";
 const CLAIM_FIRMWARE: &str = "Only the stock production firmware is admitted under Hardcore, Ranked, and Verify. Diagnostic and unrecognized firmware are refused.";
 const CLAIM_GEOMETRY: &str =
     "A cartridge with unqualified flash geometry is refused under Hardcore, Ranked, and Verify.";
@@ -166,12 +176,17 @@ pub enum NgpFirmwareClass {
     Diagnostic,
     /// The paired synthetic fixture. Never a production path.
     Synthetic,
+    /// `TopEmu`'s optional HLE BIOS enhancement (no stock SNK dump).
+    Hle,
     /// Any other image.
     Unrecognized,
 }
 
 impl NgpFirmwareClass {
     fn of(system: &System<Ngp>) -> Self {
+        if system.ngp_hle() {
+            return Self::Hle;
+        }
         if system.ngp_synthetic() {
             return Self::Synthetic;
         }
@@ -196,6 +211,7 @@ impl NgpFirmwareClass {
             Self::Stock => "stock",
             Self::Diagnostic => "diagnostic",
             Self::Synthetic => "synthetic",
+            Self::Hle => "hle",
             Self::Unrecognized => "unrecognized",
         }
     }
@@ -248,8 +264,9 @@ pub enum NgpBootError {
 /// The inputs of a boot.
 pub struct NgpBoot<'a> {
     pub model: Model,
-    /// The validated 64 KiB firmware image.
-    pub bios: Box<[u8]>,
+    /// The validated 64 KiB firmware image, or `None` to boot with the
+    /// optional HLE BIOS enhancement (requires a cartridge).
+    pub bios: Option<Box<[u8]>>,
     pub cartridge: Option<Cartridge>,
     pub rtc: RtcChoice,
     /// What the store holds, or `None` for a session with no durable saves.
@@ -512,9 +529,13 @@ impl NgpSession {
                 saves,
                 warnings,
             } = opened;
-            let system =
+            let system = if let Some(bios) = bios {
                 System::ngp_boot_saved(model, bios, cartridge, &start, flash.as_ref(), instance)
-                    .map_err(NgpBootError::Boot)?;
+            } else {
+                let cartridge = cartridge.ok_or(NgpBootError::Boot(BootError::Cartridge))?;
+                System::ngp_boot_hle_saved(model, cartridge, &start, flash.as_ref(), instance)
+            }
+            .map_err(NgpBootError::Boot)?;
             (system, Some(saves), warnings)
         } else {
             let inputs = match rtc {
@@ -525,8 +546,13 @@ impl NgpSession {
                 rtc: inputs,
                 profile: None,
             };
-            let system = System::ngp_boot(model, bios, cartridge, &start, instance)
-                .map_err(NgpBootError::Boot)?;
+            let system = if let Some(bios) = bios {
+                System::ngp_boot(model, bios, cartridge, &start, instance)
+            } else {
+                let cartridge = cartridge.ok_or(NgpBootError::Boot(BootError::Cartridge))?;
+                System::ngp_boot_hle(model, cartridge, &start, instance)
+            }
+            .map_err(NgpBootError::Boot)?;
             (system, None, Vec::new())
         };
         let mut session = Self::from_system(system);
@@ -814,6 +840,9 @@ impl NgpSession {
             NgpFirmwareClass::Stock => {}
             NgpFirmwareClass::Synthetic => {
                 return Err(DebugError::IntegrityOption(CLAIM_SYNTHETIC));
+            }
+            NgpFirmwareClass::Hle => {
+                return Err(DebugError::IntegrityOption(CLAIM_HLE));
             }
             NgpFirmwareClass::Diagnostic | NgpFirmwareClass::Unrecognized => {
                 return Err(DebugError::IntegrityOption(CLAIM_FIRMWARE));
@@ -1361,13 +1390,15 @@ impl CoreSession for NgpSession {
         if self.system.ngp_flash_read_only() {
             options.push(("ngp.flash_geometry".into(), "unqualified".into()));
         }
+        let hle = self.identity.firmware == NgpFirmwareClass::Hle;
+        options.push((NGP_HLE_BIOS_KEY.into(), on_off(hle).into()));
         options.push((NGP_LCD_GRID_KEY.into(), on_off(self.lcd_grid).into()));
         options.push((
             NGP_LCD_GHOSTING_KEY.into(),
             on_off(self.lcd_ghosting).into(),
         ));
         let mut enhancements = Vec::new();
-        if self.cheats_active {
+        if self.cheats_active || hle {
             enhancements.push(EnhancementClass::MachineAltering);
         }
         if self.claim.is_none() && (self.lcd_grid || self.lcd_ghosting) {
@@ -1401,6 +1432,7 @@ impl OptionSet for NgpSession {
             }),
             NGP_LCD_GRID_KEY => Some(on_off(self.lcd_grid)),
             NGP_LCD_GHOSTING_KEY => Some(on_off(self.lcd_ghosting)),
+            NGP_HLE_BIOS_KEY => Some(on_off(self.identity.firmware == NgpFirmwareClass::Hle)),
             _ => None,
         }
     }
@@ -1529,7 +1561,16 @@ pub fn ngp_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
         "LCD ghosting",
         "Keep a quarter of the previous picture, so the panel holds its last image. Integrity mode shows the raw 160×152 picture.",
     );
-    (categories, vec![model, rtc, grid, ghosting, run_ahead])
+    let mut hle = def(
+        NGP_HLE_BIOS_KEY,
+        "HLE BIOS",
+        "Boot cartridges without an SNK BIOS dump by handling the system-call table in TopEmu. Off by default. Known limits: no BIOS setup screens, limited shutdown and resume behaviour, and titles that rely on BIOS-specific internals may not work as on the stock firmware. Refused under Hardcore, Ranked and Verify.",
+        &[("off", "Off"), ("on", "On")],
+        "off",
+    );
+    hle.takes_effect_on_load = true;
+    hle.enhancement = Some(EnhancementClass::MachineAltering);
+    (categories, vec![model, rtc, hle, grid, ghosting, run_ahead])
 }
 
 const fn on_off(enabled: bool) -> &'static str {

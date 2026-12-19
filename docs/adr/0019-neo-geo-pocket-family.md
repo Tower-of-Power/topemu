@@ -227,6 +227,7 @@ Bind `IDEN` v1 to the resolved board, chip and boot revisions, BIOS role and SHA
 | `NMCU` / `NPMC` | 1 | Registers, ports, priorities, pending/accepted IDs, timer phases, captures, ADC, serial, watchdog, standby, wake and DMA unit, including read data, offsets and outstanding beat. |
 | `NRTC` / `NPRT` | 1 | Live calendar, run/control, oscillator and divider phase, selection, alarm bytes, arm and line. MCU pending remains in NPMC. |
 | `NSDN` / `NPSD` | 1 | BIOS off path: powered-on flag, request, `$50` marker and STOP-halt ticks and the halt PC (RTC1 #336, behaviour epoch 7). The board owns it beside NPBD so the NPBD layout stays at version 5. |
+| `NHLE` / `NPHL` | 1 | Optional HLE BIOS runtime state: clock-gear auto-restore flag, alarm mode and 64-byte serial TX/RX rings (issue #309, behaviour epoch 8). Zeroed for stock and synthetic boots; kept beside NPBD so NPBD stays at version 5. |
 | `KXGE` / `NPGE` | 1 | Variant registers, MODE, raster and pin phases, line snapshot, fetch state and pending pixel. Volatile keys 1 patterns, 2 maps, 3 sprite records, 4 palette selectors, 5 RGB RAM when fitted. |
 | `T6W8` / `NPSG` | 1 | Common latch, periods, counters, gates, LFSR, stereo attenuations and visit phase. |
 | `NPAM` / `NPMX` | 1 | Selector, DAC holds, projection history, partial interval and next PCM index. |

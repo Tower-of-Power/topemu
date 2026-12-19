@@ -3330,6 +3330,76 @@ fn the_pocket_lcd_settings_are_on_the_console_page() {
     }
 }
 
+/// The optional HLE BIOS row states its known limits (setup screens, shutdown
+/// and resume, BIOS-dependent internals) and locks when integrity mode is on.
+#[test]
+fn the_pocket_hle_bios_setting_states_its_limits_and_locks_under_integrity() {
+    let (categories, rows) = top_session::ngp_option_schema();
+    let options = A2600Rows(categories, rows);
+    let (global, per_game) = (BTreeMap::new(), BTreeMap::new());
+    let model = |integrity_mode| SettingsModel {
+        options: &options,
+        global: &global,
+        per_game: &per_game,
+        running_game: None,
+        integrity_mode,
+        cartridge: None,
+        folders: None,
+        library: None,
+        bios: None,
+        controls: None,
+        hotkeys: None,
+        playback: None,
+        master_volume: None,
+        save_diagnostic_logs: None,
+        enhanced_psg_running: None,
+    };
+    let mut gallery = gallery();
+    for (scene, integrity) in [("pocket-hle-settings", false), ("pocket-hle-strict", true)] {
+        let mut window = SettingsWindow::default();
+        let mut draw = |gallery: &mut Gallery, events: Vec<UiEvent>| {
+            gallery.see().page(events, |ui| {
+                let opener = ui.button("Open");
+                if !window.is_open() {
+                    window.open_game(&opener, "pocket".into(), "Synthetic Pocket".into());
+                }
+                window.show(ui, &model(integrity));
+            })
+        };
+        draw(&mut gallery, vec![]);
+        let state = draw(&mut gallery, vec![]);
+        for label in [
+            "HLE BIOS",
+            "no BIOS setup screens",
+            "shutdown and resume",
+            "BIOS-specific internals",
+            "Hardcore, Ranked and Verify",
+        ] {
+            assert!(
+                state.tree.nodes.iter().any(|(_, node)| {
+                    node.label().is_some_and(|text| text.contains(label))
+                        || node.value().is_some_and(|text| text.contains(label))
+                        || node.description().is_some_and(|text| text.contains(label))
+                }),
+                "{scene} shows {label}"
+            );
+        }
+        let hle_box = state.node(Role::CheckBox, "HLE BIOS").1;
+        if integrity {
+            assert!(
+                hle_box.is_disabled(),
+                "HLE BIOS must be disabled in integrity mode"
+            );
+        } else {
+            assert!(
+                !hle_box.is_disabled(),
+                "HLE BIOS stays editable outside integrity mode"
+            );
+        }
+        state.dump(scene);
+    }
+}
+
 #[test]
 fn pocket_music_gallery() {
     use std::path::Path;
