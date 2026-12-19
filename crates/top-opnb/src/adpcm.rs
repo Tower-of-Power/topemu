@@ -184,6 +184,40 @@ impl Adpcm {
             }
         }
     }
+
+    /// Add only the voices selected by `mask` into `stereo` without clocking them.
+    pub(super) fn mix_masked(&self, stereo: &mut [i32; 2], mask: crate::StemMask) {
+        for (i, voice) in self.voices.iter().enumerate() {
+            if mask.adpcm_a(u8::try_from(i).unwrap_or(u8::MAX)) {
+                voice.mix(self.master, stereo);
+            }
+        }
+    }
+
+    pub(super) fn inspect(&self) -> crate::inspect::AdpcmASnapshot {
+        let voices = core::array::from_fn(|i| {
+            let voice = &self.voices[i];
+            let bit = 1u8 << i;
+            crate::inspect::AdpcmAVoiceSnapshot {
+                active: voice.active,
+                level: voice.level_pan & 31,
+                pan: [voice.level_pan & 0x80 != 0, voice.level_pan & 0x40 != 0],
+                start_addr: u32::from(voice.start) << 8,
+                end_addr: (u32::from(voice.end) << 8) | 0xff,
+                current_addr: voice.address,
+                predictor: voice.predictor,
+                step_index: voice.step.to_ne_bytes()[0],
+                end_flag: self.flags & bit != 0,
+                masked: self.mask & bit != 0,
+            }
+        });
+        crate::inspect::AdpcmASnapshot {
+            master_level: self.master,
+            end_flags: self.flags,
+            end_mask: self.mask,
+            voices,
+        }
+    }
 }
 
 #[cfg(test)]

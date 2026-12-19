@@ -1032,6 +1032,16 @@ impl Sound {
         self.command
     }
 
+    /// The reply latch written by the Z80 at port `$0C`.
+    pub(super) const fn result(self) -> u8 {
+        self.result
+    }
+
+    /// Whether the Z80 has enabled command NMIs (port `$08`–`$0B`).
+    pub(super) const fn nmi_enabled(self) -> bool {
+        self.nmi_enabled
+    }
+
     /// Z80 NMI edges raised since the sound bus was last released.
     pub(super) const fn nmi_id(self) -> u64 {
         self.nmi_id
@@ -1044,12 +1054,21 @@ impl Sound {
         }
     }
 
-    fn post(&mut self, data: u8, at: u64) {
+    pub(super) fn post(&mut self, data: u8, at: u64) {
         self.command = data;
         if self.released && self.nmi_enabled {
             self.nmi_at = at;
             self.nmi_id += 1;
         }
+    }
+
+    /// Clear the command/reply latches and NMI state while leaving the Z80
+    /// released, matching cartridge `Link::reset` semantics (T-NEO-DBG5).
+    pub(super) fn reset_released(&mut self) {
+        *self = Self {
+            released: true,
+            ..Self::default()
+        };
     }
 }
 
@@ -1390,7 +1409,7 @@ impl Controls {
             && self.dma.release.is_none_or(|at| at >= cut)
     }
 
-    fn kick(&mut self, at: u64) {
+    pub(super) fn kick(&mut self, at: u64) {
         if self.watchdog.is_some() {
             self.watchdog = Some(later(at, WATCHDOG_TICKS));
         }

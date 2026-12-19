@@ -646,6 +646,21 @@ fn save_lspc_png(window: &Window, name: &str, bytes: Vec<u8>) -> io::Result<()> 
     })
 }
 
+fn save_ym2610_vgm(
+    window: &Window,
+    name: &str,
+    bytes: Vec<u8>,
+    compressed: bool,
+) -> io::Result<()> {
+    let ext = if compressed { "vgz" } else { "vgm" };
+    let suggested = format!("{name}.{ext}");
+    top_platform_sdl::choose_export(window, &suggested, ext, move |path| {
+        if let Ok(Some(path)) = path {
+            let _ = top_runtime::atomic_replace(&path, &bytes);
+        }
+    })
+}
+
 impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     #[allow(clippy::too_many_lines)] // Assemble the desktop shell and its host-owned services.
     fn new(
@@ -954,6 +969,15 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             match command {
                 top_ui::debugger::Command::SavePng { name, bytes } => {
                     if let Err(error) = save_lspc_png(window, &name, bytes) {
+                        self.report(error);
+                    }
+                }
+                top_ui::debugger::Command::SaveVgm {
+                    name,
+                    bytes,
+                    compressed,
+                } => {
+                    if let Err(error) = save_ym2610_vgm(window, &name, bytes, compressed) {
                         self.report(error);
                     }
                 }

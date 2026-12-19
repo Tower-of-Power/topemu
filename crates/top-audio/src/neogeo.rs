@@ -37,10 +37,16 @@ impl NeoGeoMixer {
     /// A silent mixer for a board whose output pair lasts `period` ticks.
     #[must_use]
     pub const fn power_on(period: u64) -> Self {
+        Self::silent_at(period, 0, 0)
+    }
+
+    /// A silent mixer synced to `(at, index)` for host-only stem preview mixing.
+    #[must_use]
+    pub const fn silent_at(period: u64, at: u64, index: u64) -> Self {
         Self {
             period,
-            at: 0,
-            index: 0,
+            at,
+            index,
             dac: [0; 2],
             ssg: 0,
             dac_area: [0; 2],

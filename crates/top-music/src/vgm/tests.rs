@@ -368,3 +368,85 @@ fn psg_note_and_release_export_the_expected_operations() {
     assert_eq!(actual.total_samples, 1472);
     assert_eq!(actual.loop_point, None);
 }
+
+#[test]
+fn ym2610_capture_encodes_adpcm_a_and_adpcm_b_data_blocks_and_vgz() {
+    let adpcm_a = [0x12u8, 0x34, 0x56, 0x78];
+    let adpcm_b = [0x9au8, 0xbc, 0xde, 0xf0, 0x11];
+    let writes = [
+        Ym2610CaptureWrite {
+            tick: 0,
+            bank: OpnbBank::A,
+            reg: 0x11,
+            value: 0xc0,
+        },
+        Ym2610CaptureWrite {
+            tick: 1_536_000_000 / 60,
+            bank: OpnbBank::B,
+            reg: 0x00,
+            value: 0x01,
+        },
+        Ym2610CaptureWrite {
+            tick: 1_536_000_000 / 30,
+            bank: OpnbBank::A,
+            reg: 0x10,
+            value: 0x80,
+        },
+    ];
+    let capture = Ym2610Capture {
+        tick_hz: 1_536_000_000,
+        chip_hz: 8_000_000,
+        duration_ticks: 1_536_000_000 / 20,
+        writes: &writes,
+        adpcm_a: &adpcm_a,
+        adpcm_b: &adpcm_b,
+        system: "SNK Neo Geo MVS",
+        system_ja: "",
+        title: "Sound test",
+        notes: "captured",
+    };
+    let vgm = encode_ym2610_capture(&capture, Format::Vgm).unwrap();
+    check_header(&vgm);
+    assert_eq!(read_u32(&vgm, 0x4c), 8_000_000);
+    assert_eq!(read_u32(&vgm, 0x18), 2_205); // 44100 / 20
+    assert_eq!(read_u32(&vgm, 0x34), 0x50 - 0x34);
+
+    let a_len = u32::try_from(adpcm_a.len()).unwrap();
+    let b_len = u32::try_from(adpcm_b.len()).unwrap();
+
+    // Data stream starts at $50 with ADPCM-A ($82) then ADPCM-B ($83).
+    let mut cursor = 0x50;
+    assert_eq!(&vgm[cursor..cursor + 3], &[0x67, 0x66, 0x82]);
+    assert_eq!(read_u32(&vgm, cursor + 3), 8 + a_len);
+    assert_eq!(read_u32(&vgm, cursor + 7), a_len);
+    assert_eq!(read_u32(&vgm, cursor + 11), 0);
+    assert_eq!(&vgm[cursor + 15..cursor + 15 + adpcm_a.len()], &adpcm_a);
+    cursor += 15 + adpcm_a.len();
+
+    assert_eq!(&vgm[cursor..cursor + 3], &[0x67, 0x66, 0x83]);
+    assert_eq!(read_u32(&vgm, cursor + 3), 8 + b_len);
+    assert_eq!(read_u32(&vgm, cursor + 7), b_len);
+    assert_eq!(read_u32(&vgm, cursor + 11), 0);
+    assert_eq!(&vgm[cursor + 15..cursor + 15 + adpcm_b.len()], &adpcm_b);
+    cursor += 15 + adpcm_b.len();
+
+    // First write at sample 0: Bank A $11 = $C0 (opcode $58).
+    assert_eq!(&vgm[cursor..cursor + 3], &[0x58, 0x11, 0xc0]);
+    cursor += 3;
+    // Wait 735 samples (1/60s -> opcode $62), then Bank B $00 = $01 (opcode $59).
+    assert_eq!(vgm[cursor], 0x62);
+    cursor += 1;
+    assert_eq!(&vgm[cursor..cursor + 3], &[0x59, 0x00, 0x01]);
+    cursor += 3;
+    // Wait 735 samples -> Bank A $10 = $80 (ADPCM-B start).
+    assert_eq!(vgm[cursor], 0x62);
+    cursor += 1;
+    assert_eq!(&vgm[cursor..cursor + 3], &[0x58, 0x10, 0x80]);
+
+    // VGZ round-trips cleanly back to the exact VGM payload.
+    let vgz = encode_ym2610_capture(&capture, Format::Vgz).unwrap();
+    assert!(vgz.starts_with(&[0x1f, 0x8b]));
+    let mut inflated = Vec::new();
+    GzDecoder::new(&vgz[..]).read_to_end(&mut inflated).unwrap();
+    assert_eq!(inflated, vgm);
+}

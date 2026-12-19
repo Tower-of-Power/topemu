@@ -221,4 +221,25 @@ impl AdpcmB {
             stereo[1] += scaled;
         }
     }
+
+    /// Read-only inspection snapshot of the ADPCM-B voice.
+    #[must_use]
+    pub fn inspect(&self) -> crate::inspect::AdpcmBSnapshot {
+        crate::inspect::AdpcmBSnapshot {
+            active: self.active,
+            repeat: self.repeat,
+            pan: [self.pan & 0x80 != 0, self.pan & 0x40 != 0],
+            level: self.level,
+            delta_n: self.delta,
+            start_addr: u32::from(self.start) << 8,
+            end_addr: (u32::from(self.end) << 8) | 0xff,
+            play_start_addr: u32::from(self.play_start) << 8,
+            play_end_addr: (u32::from(self.play_end) << 8) | 0xff,
+            current_addr: self.address,
+            output: self.output,
+            step: self.step,
+            end_flag: self.flag,
+            masked: self.masked,
+        }
+    }
 }

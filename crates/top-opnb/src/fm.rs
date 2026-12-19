@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Four-channel, sample-level FM (OPNB spec §2).
 use crate::{
+    StemMask,
     adpcm::pan_add,
     arithmetic::{PHASE_MASK, key_code, operator_sample, phase_increment},
+    inspect::{
+        FmChannelSnapshot, FmEnvelopeStage, FmOperatorSnapshot, FmPitchSnapshot, LfoSnapshot,
+    },
 };
 use top_state::{pod_enum, pod_struct};
 
@@ -374,6 +378,145 @@ impl Fm {
             }
         }
         stereo
+    }
+
+    /// Clock every channel identically to [`Self::clock_solo`], returning both
+    /// the full canonical stereo mix and the stem-masked preview stereo mix.
+    pub(super) fn clock_with_preview(
+        &mut self,
+        mode: u8,
+        csm: bool,
+        preview: StemMask,
+    ) -> ([i32; 2], [i32; 2]) {
+        if self.lfo & 8 != 0 {
+            let period = [108, 77, 71, 67, 62, 44, 8, 5][usize::from(self.lfo & 7)];
+            self.lfo_count += 1;
+            if self.lfo_count >= period {
+                self.lfo_count = 0;
+                self.lfo_phase = (self.lfo_phase + 1) & 127;
+            }
+        }
+        let phase = self.lfo_phase;
+        let am = 2 * if phase < 64 { 63 - phase } else { phase - 64 };
+        let pm = phase >> 2;
+        self.eg_phase = (self.eg_phase + 1) % 3;
+        let mut eg = None;
+        if self.eg_phase == 0 {
+            self.eg_steps = self.eg_steps.wrapping_add(1);
+            eg = Some(self.eg_steps);
+        }
+        let mut canonical = [0; 2];
+        let mut filtered = [0; 2];
+        for (i, ch) in self.channels.iter_mut().enumerate() {
+            let pitches = if i == 1 && mode != 0 {
+                let [o3, o1, o2] = self.split_pitch;
+                [o1, o2, o3, ch.pitch]
+            } else {
+                [ch.pitch; 4]
+            };
+            let keys = if i == 1 && csm { 15 } else { ch.manual };
+            let output = ch.clock(pitches, keys, eg, am, pm);
+            pan_add(ch.pan_depth, output, &mut canonical);
+            if preview.fm(u8::try_from(i).unwrap_or(u8::MAX)) {
+                pan_add(ch.pan_depth, output, &mut filtered);
+            }
+        }
+        (canonical, filtered)
+    }
+
+    /// Read-only inspection snapshot of the four FM channels, split pitches and LFO.
+    pub(super) fn inspect(
+        &self,
+        mode: u8,
+    ) -> ([FmChannelSnapshot; 4], [FmPitchSnapshot; 3], LfoSnapshot) {
+        let phase = self.lfo_phase;
+        let am_base = 2 * if phase < 64 { 63 - phase } else { phase - 64 };
+        let pm = phase >> 2;
+        let [o3, o1, o2] = self.split_pitch;
+        let split_pitches = [
+            FmPitchSnapshot::from_word(o1),
+            FmPitchSnapshot::from_word(o2),
+            FmPitchSnapshot::from_word(o3),
+        ];
+        let channels = core::array::from_fn(|i| {
+            let ch = &self.channels[i];
+            let pitches = if i == 1 && mode != 0 {
+                [o1, o2, o3, ch.pitch]
+            } else {
+                [ch.pitch; 4]
+            };
+            let am = am_base >> [7, 3, 1, 0][usize::from((ch.pan_depth >> 4) & 3)];
+            let feedback = (ch.algorithm_feedback >> 3) & 7;
+            let modulation = if feedback == 0 {
+                0
+            } else {
+                (ch.history[0] + ch.history[1]) >> (10 - feedback)
+            };
+            let mut results = [0i16; 4];
+            results[0] = ch.operators[0].output(modulation, am);
+            let algorithm = usize::from(ch.algorithm_feedback & 7);
+            for (slot, sources) in MODULATION[algorithm].into_iter().enumerate() {
+                let input: i16 = results[..=slot]
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(j, &sample)| (sources & (1 << j) != 0).then_some(sample))
+                    .sum();
+                results[slot + 1] = ch.operators[slot + 1].output(input >> 1, am);
+            }
+            let sum: i32 = results
+                .iter()
+                .enumerate()
+                .filter_map(|(slot, &sample)| {
+                    (CARRIERS[algorithm] & (1 << slot) != 0).then_some(i32::from(sample >> 1))
+                })
+                .sum();
+            let output =
+                i16::try_from(sum.clamp(i32::from(i16::MIN), i32::from(i16::MAX))).unwrap_or(0);
+            let operators = core::array::from_fn(|slot| {
+                let op = &ch.operators[slot];
+                let op_am = if op.rate[3] & 0x80 == 0 { 0 } else { am };
+                let effective =
+                    (op.envelope_level() + 8 * u16::from(op.rate[1] & 127) + u16::from(op_am))
+                        .min(1023);
+                FmOperatorSnapshot {
+                    phase: op.phase,
+                    phase_increment: phase_increment(
+                        pitches[slot],
+                        pm,
+                        ch.pan_depth & 7,
+                        op.rate[0],
+                    ),
+                    output: results[slot],
+                    manual_key: ch.manual & (1 << slot) != 0,
+                    key: op.key,
+                    envelope_stage: match op.stage {
+                        Stage::Attack => FmEnvelopeStage::Attack,
+                        Stage::Decay => FmEnvelopeStage::Decay,
+                        Stage::Sustain => FmEnvelopeStage::Sustain,
+                        Stage::Release => FmEnvelopeStage::Release,
+                    },
+                    envelope_level: op.level,
+                    effective_attenuation: effective,
+                    registers: op.rate,
+                }
+            });
+            FmChannelSnapshot {
+                pitch: FmPitchSnapshot::from_word(ch.pitch),
+                algorithm: ch.algorithm_feedback & 7,
+                feedback,
+                pan: [ch.pan_depth & 0x80 != 0, ch.pan_depth & 0x40 != 0],
+                am_sensitivity: (ch.pan_depth >> 4) & 3,
+                pm_sensitivity: ch.pan_depth & 7,
+                output,
+                operators,
+            }
+        });
+        let lfo = LfoSnapshot {
+            enabled: self.lfo & 8 != 0,
+            rate: self.lfo & 7,
+            phase: self.lfo_phase,
+        };
+        (channels, split_pitches, lfo)
     }
 }
 
