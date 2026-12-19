@@ -97,6 +97,58 @@ pub fn cartridge_protection_view(protection: NeoGeoProtectionView) -> NeoProtect
                 bool_field("HACK-0028 fired", workram_hack_fired),
             ],
         },
+        NeoGeoProtectionView::CartRam8K {
+            bytes,
+            nonzero_bytes,
+        } => NeoProtectionDebug {
+            chip: String::from("BrezzaSoft 8K RAM"),
+            summary: Some(format!("{bytes} bytes battery-backed ($200000-$201FFF)")),
+            fields: vec![
+                field(
+                    "RAM size",
+                    format!("{bytes}"),
+                    NeoProtectionFieldKind::Decimal,
+                ),
+                field(
+                    "Non-zero bytes",
+                    format!("{nonzero_bytes}"),
+                    NeoProtectionFieldKind::Decimal,
+                ),
+            ],
+        },
+        NeoGeoProtectionView::VlinerIo {
+            cart_ram_bytes,
+            nonzero_bytes,
+            panel,
+            aux,
+        } => NeoProtectionDebug {
+            chip: String::from("BrezzaSoft 8K RAM + V-Liner I/O"),
+            summary: Some(String::from(
+                "Battery RAM ($200000-$201FFF) + ports ($280000, $2C0000)",
+            )),
+            fields: vec![
+                field(
+                    "RAM size",
+                    format!("{cart_ram_bytes}"),
+                    NeoProtectionFieldKind::Decimal,
+                ),
+                field(
+                    "Non-zero bytes",
+                    format!("{nonzero_bytes}"),
+                    NeoProtectionFieldKind::Decimal,
+                ),
+                field(
+                    "Panel ($280000)",
+                    format!("${panel:04X}"),
+                    NeoProtectionFieldKind::Hex,
+                ),
+                field(
+                    "Aux ($2C0000)",
+                    format!("${aux:04X}"),
+                    NeoProtectionFieldKind::Hex,
+                ),
+            ],
+        },
         NeoGeoProtectionView::Sma {
             variant,
             rng,
@@ -455,6 +507,26 @@ mod tests {
         assert_eq!(mslugx.fields.len(), 4);
         assert_eq!(mslugx.fields[0].value, "$0FFF");
         assert_eq!(mslugx.fields[1].value, "42");
+
+        let jockey = cartridge_protection_view(NeoGeoProtectionView::CartRam8K {
+            bytes: 8192,
+            nonzero_bytes: 17,
+        });
+        assert_eq!(jockey.chip, "BrezzaSoft 8K RAM");
+        assert_eq!(jockey.fields.len(), 2);
+        assert_eq!(jockey.fields[0].value, "8192");
+        assert_eq!(jockey.fields[1].value, "17");
+
+        let vliner = cartridge_protection_view(NeoGeoProtectionView::VlinerIo {
+            cart_ram_bytes: 8192,
+            nonzero_bytes: 3,
+            panel: 0xfffe,
+            aux: 0x0003,
+        });
+        assert_eq!(vliner.chip, "BrezzaSoft 8K RAM + V-Liner I/O");
+        assert_eq!(vliner.fields.len(), 4);
+        assert_eq!(vliner.fields[2].value, "$FFFE");
+        assert_eq!(vliner.fields[3].value, "$0003");
 
         let sma = cartridge_protection_view(NeoGeoProtectionView::Sma {
             variant: top_core::neogeo::SmaVariant::Kof99,

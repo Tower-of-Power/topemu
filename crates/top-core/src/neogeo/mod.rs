@@ -43,6 +43,18 @@
 //! D8); runtime insertion, ejection and write-protect changes arrive as
 //! timestamped [`Input`] events. The card bytes live in the durable block
 //! `NCMC` key 1; durable host storage belongs to F-NG-PERSIST (#893).
+//!
+//! # `BrezzaSoft` cartridge RAM and V-Liner I/O (I-NG-CARTRAM, #923)
+//!
+//! Cartridges with [`CartRamProfile::Ram8K`] (`jockeygp*`) or
+//! [`CartRamProfile::Ram8KVlinerIo`] (`vliner*`) map 8 KiB of battery-backed
+//! big-endian RAM at `$200000..=$201FFF` (durable block `NCS0` key 2). The
+//! initial image is a boot input ([`CartRamBoot`], plan D8), zero-filled when
+//! absent. V-Liner additionally serves the active-low operator panel at
+//! `$280000` (updated via [`Input::VlinerPanel`]) and the auxiliary input at
+//! `$2C0000` (idle `$0003`, MAME contract). All other addresses in
+//! `$202000..=$2FFFFF` fall through to the plain banked P window (S-NG-PROT
+//! R6, quirk 50, U-2437).
 
 mod audio;
 mod bus;
@@ -57,10 +69,12 @@ mod tests;
 mod tie_tests;
 
 pub use top_cart::neogeo::{
-    Cartridge, FixBank, LinkProfile, MslugxWorkRamHack, ProtectionKind, SmaVariant,
+    CART_RAM_8K_BYTES, CartRamProfile, Cartridge, FixBank, LinkProfile, MslugxWorkRamHack,
+    ProtectionKind, SmaVariant,
 };
 pub use top_neogeo::card::MemoryCard;
 pub use top_neogeo::cart_link::CartLink;
+pub use top_neogeo::cart_ram::VlinerIo;
 pub use top_neogeo::mvs::{Cabinet, Fit};
 pub use top_neogeo::profile::{Board, Firmware, FirmwareError};
 pub use top_neogeo::protection::{
@@ -74,7 +88,7 @@ pub use top_neogeo::variant::{
     VariantSpec,
 };
 pub use top_neogeo::{
-    board, card, cart_link, fetch, inspect, irq, latch, link, map, mvs, pcm,
+    board, card, cart_link, cart_ram, fetch, inspect, irq, latch, link, map, mvs, pcm,
     profile as board_profile, protection, regs, rtc, variant, watchdog,
 };
 
@@ -113,15 +127,17 @@ use top_z80::{Silicon, Z80, Z80Config, Z80Inputs};
 const MAIN: u8 = 0;
 const SOUND: u8 = 1;
 const HOST_CAPACITY: usize = 32;
-/// Behaviour epoch 6 of the cartridge family (ADR-0021 "State identity"): epoch
+/// Behaviour epoch 7 of the cartridge family (ADR-0021 "State identity"): epoch
 /// 1 was the CORE1 board; epoch 2 added the MVS cabinet devices (I-NG-MVS1);
 /// epoch 3 added the 2 KiB JEIDA memory card on both boards (I-NG-CARD1);
 /// epoch 4 added the cartridge multi-play link window (I-NG-LINK1) and runtime
 /// protection devices (I-NG-PROT1) in `NGCR` v2; epoch 5 added `NEO-PVC` runtime
 /// state (`PvcDevice` and volatile 8 KiB RAM block `NCS0` key 1, I-NG-PVC1) in
-/// `NGCR` v3; epoch 6 adds `NEO-SMA` runtime state (`SmaDevice`, I-NG-SMA1) in
-/// `NGCR` v4.
-const BEHAVIOUR_EPOCH: u32 = 6;
+/// `NGCR` v3; epoch 6 added `NEO-SMA` runtime state (`SmaDevice`, I-NG-SMA1) in
+/// `NGCR` v4; epoch 7 adds `BrezzaSoft` 8 KiB battery cartridge RAM (durable
+/// block `NCS0` key 2) and V-Liner input ports (I-NG-CARTRAM) in `NGCT` v4 and
+/// `NGCR` v5.
+const BEHAVIOUR_EPOCH: u32 = 7;
 /// NG tie revision 1 (ADR-0021 "What happens at one tick").
 const TIE_REVISION: u8 = 1;
 
@@ -148,6 +164,8 @@ pub struct NeoGeoConfig {
     cabinet: CabinetConfig,
     /// The memory-card boot inputs (serves both AES and MVS).
     card: CardConfig,
+    /// The cartridge battery RAM boot inputs (inert unless `cart_ram != None`).
+    cart_ram: CartRamConfig,
     /// SHA-256 of BIOS, SM1, SFIX, L0 in role order; zero for an absent role.
     firmware_digest: [[u8; 32]; 4],
     /// SHA-256 of P, S, M1, V-A, V-B, C in region order; zero for an absent region.
@@ -242,6 +260,57 @@ struct CardConfig {
     inserted: bool,
     write_protected: bool,
     image_digest: [u8; 32],
+}
+
+/// The boot inputs of battery-backed cartridge RAM (plan D8, S-NG-PROT R6):
+/// the initial 8 KiB image. Present only on cartridges with
+/// [`CartRamProfile::Ram8K`] or [`CartRamProfile::Ram8KVlinerIo`]. The current
+/// contents are mutable state, not identity.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct CartRamBoot {
+    /// Initial 8 KiB cartridge RAM image; zero-filled when absent (quirk 49).
+    pub image: Option<Box<[u8]>>,
+}
+
+/// The sealed boot inputs of cartridge battery RAM, as a movie or replay
+/// header carries them (plan D8).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CartRamSeal {
+    /// SHA-256 of the initial 8 KiB cartridge RAM image (zeros when absent at boot).
+    pub image_sha256: [u8; 32],
+}
+
+/// The immutable boot-input seal of cartridge battery RAM in a machine.
+#[derive(Clone, Copy, Debug)]
+struct CartRamConfig {
+    image_digest: [u8; 32],
+}
+
+impl CartRamConfig {
+    fn resolve(profile: CartRamProfile, boot: &CartRamBoot) -> Result<Self, BootError> {
+        if !profile.has_ram() {
+            return if boot.image.is_none() {
+                Ok(Self {
+                    image_digest: [0; 32],
+                })
+            } else {
+                Err(BootError::CartRam)
+            };
+        }
+        let expected_len = profile.ram_bytes();
+        if boot
+            .image
+            .as_ref()
+            .is_some_and(|image| image.len() != expected_len)
+        {
+            return Err(BootError::CartRam);
+        }
+        let image_digest = boot
+            .image
+            .as_deref()
+            .map_or_else(|| digest(&alloc::vec![0; expected_len]), digest);
+        Ok(Self { image_digest })
+    }
 }
 
 impl CardConfig {
@@ -362,10 +431,22 @@ impl NeoGeoConfig {
     }
 
     /// Whether the board takes this host change: DIPs exist on the MVS only and a
-    /// boot-class DIP bit never changes inside a session (plan D8).
+    /// boot-class DIP bit never changes inside a session (plan D8). V-Liner
+    /// panel updates are accepted only on cartridges with V-Liner I/O.
     fn accepts(&self, event: HostChange) -> bool {
-        event.source != InputSource::Dips
-            || (self.board == Board::Mvs && mvs::dips_follow_boot(self.cabinet.dips, event.data))
+        match event.source {
+            InputSource::Dips => {
+                self.board == Board::Mvs && mvs::dips_follow_boot(self.cabinet.dips, event.data)
+            }
+            InputSource::VlinerPanel => self.cart_ram_profile().has_vliner_io(),
+            _ => true,
+        }
+    }
+
+    pub(super) fn cart_ram_profile(&self) -> CartRamProfile {
+        self.cartridge
+            .as_ref()
+            .map_or(CartRamProfile::None, |c| c.cart_ram)
     }
 
     fn p_len(&self) -> usize {
@@ -483,6 +564,10 @@ pub enum Input {
     /// status B bit 6, `false` allows unlocked writes (S-NG-MVS card quirks 7
     /// and 9). Valid on both AES and MVS.
     CardWriteProtect(bool),
+    /// V-Liner operator panel low byte (`$280001`), active high (one means
+    /// pressed; inverted on the bus to active low, S-NG-PROT quirk 51). Valid
+    /// only on cartridges with [`CartRamProfile::Ram8KVlinerIo`].
+    VlinerPanel(u8),
 }
 
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
@@ -499,11 +584,12 @@ enum InputSource {
     Dips,
     CardInserted,
     CardWriteProtect,
+    VlinerPanel,
 }
 
 pod_enum!(InputSource: u8 {
     Reset = 0, Pad1 = 1, Pad2 = 2, StartSelect = 3, Coins = 4, Service = 5, Test = 6, Dips = 7,
-    CardInserted = 8, CardWriteProtect = 9,
+    CardInserted = 8, CardWriteProtect = 9, VlinerPanel = 10,
 });
 
 #[derive(Clone, Copy, Default)]
@@ -520,7 +606,10 @@ impl HostChange {
         self.at != u64::MAX
             && match self.source {
                 InputSource::Reset => self.data == 0,
-                InputSource::Pad1 | InputSource::Pad2 | InputSource::Dips => true,
+                InputSource::Pad1
+                | InputSource::Pad2
+                | InputSource::Dips
+                | InputSource::VlinerPanel => true,
                 InputSource::StartSelect | InputSource::Coins => self.data < 16,
                 InputSource::Service
                 | InputSource::Test
@@ -901,6 +990,7 @@ impl NeoGeoMachine {
                 InputSource::CardWriteProtect => {
                     self.controls.card.set_write_protected(event.data != 0);
                 }
+                InputSource::VlinerPanel => self.controls.vliner_io.set_panel(event.data),
             }
             let mut payload = [0; 16];
             payload[0] = event.data;
@@ -989,6 +1079,9 @@ pub enum BootError {
     /// The memory-card boot image is not 2 KiB (`board::MEMCARD_BYTES`), or a
     /// card was supplied for a board variant without a card slot.
     Card,
+    /// The cartridge battery RAM boot image does not fit the cartridge profile
+    /// (present without `CartRamProfile`, or wrong byte length).
+    CartRam,
     /// The requested board variant is not available yet (PAL, missing spec, or multi-slot).
     VariantUnavailable(BoardVariant),
     /// The supplied cabinet wiring does not match the selected board variant.
@@ -1003,6 +1096,7 @@ impl core::fmt::Display for BootError {
             Self::Cartridge => f.write_str("cartridge region size exceeds board map"),
             Self::Cabinet => f.write_str("cabinet boot inputs do not fit board"),
             Self::Card => f.write_str("memory card invalid or board has no card slot"),
+            Self::CartRam => f.write_str("cartridge battery RAM boot input does not fit profile"),
             Self::VariantUnavailable(variant) => {
                 let reason = variant
                     .unavailable_reason()
@@ -1091,7 +1185,15 @@ impl System<NeoGeo> {
         card: &CardBoot,
         instance: NonZeroU64,
     ) -> Result<Self, BootError> {
-        Self::neogeo_boot_inner(None, board, firmware, cartridge, cabinet, card, instance)
+        Self::neogeo_boot_with_cart_ram(
+            board,
+            firmware,
+            cartridge,
+            cabinet,
+            card,
+            &CartRamBoot::default(),
+            instance,
+        )
     }
 
     /// Boot an explicit [`BoardVariant`] row (I-NG-VARIANTS, #929).
@@ -1126,10 +1228,33 @@ impl System<NeoGeo> {
             cartridge,
             cabinet,
             card,
+            &CartRamBoot::default(),
             instance,
         )
     }
 
+    /// Boot one board with cabinet, memory-card and cartridge battery RAM boot
+    /// inputs (plan D8, S-NG-PROT R6). Plain cartridges accept only
+    /// [`CartRamBoot::default`].
+    ///
+    /// # Errors
+    /// [`BootError`] when a region is too large for its bus, any boot input
+    /// does not fit the board or cartridge profile, or the state layout fails.
+    pub fn neogeo_boot_with_cart_ram(
+        board: Board,
+        firmware: Firmware,
+        cartridge: Option<Cartridge>,
+        cabinet: &CabinetBoot,
+        card: &CardBoot,
+        cart_ram: &CartRamBoot,
+        instance: NonZeroU64,
+    ) -> Result<Self, BootError> {
+        Self::neogeo_boot_inner(
+            None, board, firmware, cartridge, cabinet, card, cart_ram, instance,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)] // Combines variant and cart-RAM boot inputs.
     fn neogeo_boot_inner(
         variant: Option<BoardVariant>,
         board: Board,
@@ -1137,10 +1262,15 @@ impl System<NeoGeo> {
         cartridge: Option<Cartridge>,
         cabinet: &CabinetBoot,
         card: &CardBoot,
+        cart_ram: &CartRamBoot,
         instance: NonZeroU64,
     ) -> Result<Self, BootError> {
         let cabinet_config = CabinetConfig::resolve(board, cabinet)?;
         let card_config = CardConfig::resolve(card)?;
+        let cart_ram_profile = cartridge
+            .as_ref()
+            .map_or(CartRamProfile::None, |c| c.cart_ram);
+        let cart_ram_config = CartRamConfig::resolve(cart_ram_profile, cart_ram)?;
         let grid = board.grid();
         let firmware_digest = [
             Some(firmware.bios()),
@@ -1191,6 +1321,19 @@ impl System<NeoGeo> {
                 fingerprint.update([b'H', c.mslugx_workram_hack as u8]);
             }
         }
+        // Cartridge battery RAM size and V-Liner I/O profile enter identity;
+        // initial RAM bytes are a boot input, never identity (ADR-0021 D8).
+        if let Some(c) = cartridge
+            .as_ref()
+            .filter(|c| c.cart_ram != CartRamProfile::None)
+        {
+            fingerprint.update([b'R', c.cart_ram as u8]);
+            fingerprint.update(
+                u32::try_from(c.cart_ram.ram_bytes())
+                    .unwrap_or(u32::MAX)
+                    .to_le_bytes(),
+            );
+        }
         // Explicit board variants enter identity so distinct rows cannot cross-load.
         // Unvarianted boots add nothing, preserving earlier identities.
         if let Some(variant) = variant {
@@ -1208,6 +1351,7 @@ impl System<NeoGeo> {
             cartridge,
             cabinet: cabinet_config,
             card: card_config,
+            cart_ram: cart_ram_config,
             firmware_digest,
             region_digest,
         };
@@ -1216,8 +1360,10 @@ impl System<NeoGeo> {
             .is_some_and(|c| c.protection == ProtectionKind::Pvc);
         let mut memory = Memory::new(
             board,
+            cart_ram_profile,
             cabinet.backup.as_deref(),
             card.image.as_deref(),
+            cart_ram.image.as_deref(),
             has_pvc,
         );
         memory.video.enable_video(true);
@@ -1360,6 +1506,56 @@ impl System<NeoGeo> {
         self.machine.sys.config.firmware_digest
     }
 
+    /// The SHA-256 digests of P, S, M1, V-A, V-B and C in region order (zero
+    /// for an absent region), used to derive cartridge battery RAM keys
+    /// (ADR-0021 "Durable storage").
+    #[must_use]
+    pub const fn neogeo_region_digests(&self) -> [[u8; 32]; 6] {
+        self.machine.sys.config.region_digest
+    }
+
+    /// The fitted cartridge's battery RAM and V-Liner I/O profile.
+    #[must_use]
+    pub fn neogeo_cart_ram_profile(&self) -> CartRamProfile {
+        self.machine.sys.config.cart_ram_profile()
+    }
+
+    /// The sealed boot inputs of cartridge battery RAM, when present.
+    #[must_use]
+    pub fn neogeo_cart_ram_seal(&self) -> Option<CartRamSeal> {
+        self.machine
+            .sys
+            .config
+            .cart_ram_profile()
+            .has_ram()
+            .then_some(CartRamSeal {
+                image_sha256: self.machine.sys.config.cart_ram.image_digest,
+            })
+    }
+
+    /// The current 8 KiB battery-backed cartridge RAM (`BrezzaSoft`, R6).
+    /// The frontend persists it through `top-session::neogeo_persist`.
+    #[must_use]
+    pub fn neogeo_cart_ram(&self) -> Option<&[u8]> {
+        self.machine
+            .sys
+            .memory
+            .cart_ram
+            .as_ref()
+            .map(top_state::MemBlock::bytes)
+    }
+
+    /// The current V-Liner input port state when the cartridge profile carries it.
+    #[must_use]
+    pub fn neogeo_vliner_io(&self) -> Option<VlinerIo> {
+        self.machine
+            .sys
+            .config
+            .cart_ram_profile()
+            .has_vliner_io()
+            .then_some(self.machine.sys.controls.vliner_io)
+    }
+
     /// Replace the live 2 KiB memory-card image and its physical write-protect
     /// switch (for runtime card swaps; presence changes use
     /// [`Input::CardInserted`]). Does not alter the boot seal.
@@ -1404,6 +1600,7 @@ impl System<NeoGeo> {
             Input::Dips(dips) => (InputSource::Dips, dips),
             Input::CardInserted(on) => (InputSource::CardInserted, u8::from(on)),
             Input::CardWriteProtect(on) => (InputSource::CardWriteProtect, u8::from(on)),
+            Input::VlinerPanel(pressed) => (InputSource::VlinerPanel, pressed),
             Input::Pad { .. } => return Err(SubmitError::Invalid),
         };
         let event = HostChange {
