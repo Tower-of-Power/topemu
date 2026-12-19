@@ -10,10 +10,10 @@
 //! # Scope of the first cut (I-NG-CORE1, #874)
 //!
 //! One cartridge slot, no memory card or slot switching (I-NG-CARD1 and
-//! SLOTS1), no running protection devices (I-NG-PROT) and the plain fix layer (banked
-//! fix is I-NG-LSPC2). Every tick is single-stepped: the batched Play window
-//! of the NGCD composition is a performance follow-up, so Play and the
-//! observed runs share one schedule and equal digests by construction.
+//! SLOTS1), no running protection devices (I-NG-PROT). Play batches
+//! private-memory cycles up to the next device or pin deadline, the same shape
+//! as the NGCD window. An observed, counted or single-stepped run still visits
+//! every tick, and its digest matches Play.
 //!
 //! # The MVS cabinet (I-NG-MVS1, #881)
 //!
@@ -25,6 +25,17 @@
 //! is a lazy model, so it schedules nothing and a save at any cut restores to
 //! the same future. The AES has none of it.
 
+//! # The memory card (I-NG-CARD1, #883)
+//!
+//! Both AES and MVS carry the 2 KiB JEIDA memory-card window at
+//! `$800000..=$BFFFFF` (mirrored every 4 KiB, two wait states per 68000 cycle),
+//! gated by latch locks Q2 and Q3, attribute select Q4, the card's physical
+//! write-protect switch and the card bank register at `$380011`. The initial
+//! card presence, switch and 2 KiB image are boot inputs ([`CardBoot`], plan
+//! D8); runtime insertion, ejection and write-protect changes arrive as
+//! timestamped [`Input`] events. The card bytes live in the durable block
+//! `NCMC` key 1; durable host storage belongs to F-NG-PERSIST (#893).
+
 mod audio;
 mod bus;
 mod debugger;
@@ -33,8 +44,11 @@ mod state;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tie_tests;
 
 pub use top_cart::neogeo::{Cartridge, FixBank, MslugxWorkRamHack, ProtectionKind};
+pub use top_neogeo::card::MemoryCard;
 pub use top_neogeo::mvs::{Cabinet, Fit};
 pub use top_neogeo::profile::{Board, Firmware, FirmwareError};
 pub use top_neogeo::protection::{
@@ -78,11 +92,12 @@ use top_z80::{Silicon, Z80, Z80Config, Z80Inputs};
 const MAIN: u8 = 0;
 const SOUND: u8 = 1;
 const HOST_CAPACITY: usize = 32;
-/// Behaviour epoch 3 of the cartridge family (ADR-0021 "State identity"): epoch
-/// 1 was the CORE1 board, epoch 2 added the MVS cabinet devices (I-NG-MVS1),
-/// and epoch 3 adds the cartridge runtime protection devices in `NGCR` v2
+/// Behaviour epoch 4 of the cartridge family (ADR-0021 "State identity"): epoch
+/// 1 was the CORE1 board; epoch 2 added the MVS cabinet devices (I-NG-MVS1);
+/// epoch 3 added the 2 KiB JEIDA memory card on both boards (I-NG-CARD1);
+/// epoch 4 adds the cartridge runtime protection devices in `NGCR` v2
 /// (I-NG-PROT1).
-const BEHAVIOUR_EPOCH: u32 = 3;
+const BEHAVIOUR_EPOCH: u32 = 4;
 /// NG tie revision 1 (ADR-0021 "What happens at one tick").
 const TIE_REVISION: u8 = 1;
 
@@ -106,6 +121,8 @@ pub struct NeoGeoConfig {
     cartridge: Option<Cartridge>,
     /// The cabinet wiring and boot inputs (inert on the AES).
     cabinet: CabinetConfig,
+    /// The memory-card boot inputs (serves both AES and MVS).
+    card: CardConfig,
     /// SHA-256 of BIOS, SM1, SFIX, L0 in role order; zero for an absent role.
     firmware_digest: [[u8; 32]; 4],
     /// SHA-256 of P, S, M1, V-A, V-B, C in region order; zero for an absent region.
@@ -150,6 +167,59 @@ pub struct CabinetSeal {
     pub rtc: Upd4990a,
     /// SHA-256 of the initial backup image.
     pub backup_sha256: [u8; 32],
+}
+
+/// The boot inputs of the 2 KiB JEIDA memory card (plan D8): whether a card
+/// starts inserted, its physical write-protect switch and its initial 2 KiB
+/// image. Present on both AES and MVS. The current card presence, switch and
+/// bytes are mutable state, not identity.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct CardBoot {
+    /// Whether a card starts inserted at tick zero.
+    pub inserted: bool,
+    /// Whether the card's write-protect switch is engaged at tick zero.
+    pub write_protected: bool,
+    /// Initial 2 KiB card image; zero-filled when absent (S-NG-MVS card quirk 11).
+    pub image: Option<Box<[u8]>>,
+}
+
+/// The sealed boot inputs of the memory card, as a movie or replay header
+/// carries them (plan D8).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CardSeal {
+    pub inserted: bool,
+    pub write_protected: bool,
+    /// SHA-256 of the initial 2 KiB card image (zeros when absent at boot).
+    pub image_sha256: [u8; 32],
+}
+
+/// The immutable boot-input seal of the memory card in a machine.
+#[derive(Clone, Copy, Debug)]
+struct CardConfig {
+    inserted: bool,
+    write_protected: bool,
+    image_digest: [u8; 32],
+}
+
+impl CardConfig {
+    fn resolve(boot: &CardBoot) -> Result<Self, BootError> {
+        if boot
+            .image
+            .as_ref()
+            .is_some_and(|image| image.len() != board::MEMCARD_BYTES)
+        {
+            return Err(BootError::Card);
+        }
+        let image_digest = boot
+            .image
+            .as_deref()
+            .map_or_else(|| digest(&[0; board::MEMCARD_BYTES]), digest);
+        Ok(Self {
+            inserted: boot.inserted,
+            write_protected: boot.write_protected,
+            image_digest,
+        })
+    }
 }
 
 /// The immutable part of a cabinet in a machine.
@@ -335,6 +405,13 @@ pub enum Input {
     /// The DIP byte, active low. Only freeze and free play (bits 7 and 6) may
     /// differ from the boot byte; a boot-class change needs a new boot.
     Dips(u8),
+    /// Memory-card presence: `true` inserts the card, `false` ejects it
+    /// (S-NG-MVS card quirk 9). Valid on both AES and MVS.
+    CardInserted(bool),
+    /// Memory-card physical write-protect switch: `true` blocks writes and sets
+    /// status B bit 6, `false` allows unlocked writes (S-NG-MVS card quirks 7
+    /// and 9). Valid on both AES and MVS.
+    CardWriteProtect(bool),
 }
 
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
@@ -349,10 +426,13 @@ enum InputSource {
     Service,
     Test,
     Dips,
+    CardInserted,
+    CardWriteProtect,
 }
 
 pod_enum!(InputSource: u8 {
     Reset = 0, Pad1 = 1, Pad2 = 2, StartSelect = 3, Coins = 4, Service = 5, Test = 6, Dips = 7,
+    CardInserted = 8, CardWriteProtect = 9,
 });
 
 #[derive(Clone, Copy, Default)]
@@ -371,9 +451,33 @@ impl HostChange {
                 InputSource::Reset => self.data == 0,
                 InputSource::Pad1 | InputSource::Pad2 | InputSource::Dips => true,
                 InputSource::StartSelect | InputSource::Coins => self.data < 16,
-                InputSource::Service | InputSource::Test => self.data <= 1,
+                InputSource::Service
+                | InputSource::Test
+                | InputSource::CardInserted
+                | InputSource::CardWriteProtect => self.data <= 1,
             }
     }
+}
+
+// Interval-local only. A restore, replay or new input submission always
+// starts from the deadlines of the retained machine.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Deadlines {
+    board: u64,
+    video: u64,
+    audio: u64,
+}
+
+impl Deadlines {
+    fn next(self) -> u64 {
+        self.board.min(self.video).min(self.audio)
+    }
+}
+
+/// Play batches. Observation, counters and a one-tick step keep the schedule
+/// a reader can follow edge by edge.
+pub(super) const fn batched<X: Exec>() -> bool {
+    !X::OBSERVED && !X::COUNTED && !X::STEPPED
 }
 
 impl Composition for NeoGeo {
@@ -406,14 +510,17 @@ impl Composition for NeoGeo {
         mut from: u64,
         _target: Time,
     ) -> Result<(), (Time, RunFault)> {
+        let mut deadlines = m.deadlines(from);
         while from < exec.target {
-            let at = m.next(from);
+            debug_assert_eq!(deadlines, m.deadlines(from));
+            let at = m.next_with(deadlines);
             exec.check_frontier(at);
             if at >= exec.target {
                 break;
             }
             exec.verify_cut(at);
             m.step_devices(exec, at);
+            deadlines = m.deadlines(at + 1);
             from = at + 1;
         }
         // A provisional debugger pass may have executed the stop tick; its
@@ -440,22 +547,39 @@ impl NeoGeoMachine {
     }
 
     fn next(&self, from: u64) -> u64 {
-        self.next_main()
-            .min(self.next_sound())
-            .min(self.next_event(from))
+        self.next_with(self.deadlines(from))
     }
 
-    fn next_event(&self, from: u64) -> u64 {
+    fn next_with(&self, deadlines: Deadlines) -> u64 {
+        self.next_main()
+            .min(self.next_sound())
+            .min(self.next_event(deadlines))
+    }
+
+    fn next_event(&self, deadlines: Deadlines) -> u64 {
+        // A grant posted inside a batch is read live, not from the cache.
         let [main, sound] = &self.controls.records;
-        self.controls
+        deadlines
+            .next()
+            .min(main.pending_effect().unwrap_or(u64::MAX))
+            .min(sound.pending_effect().unwrap_or(u64::MAX))
+    }
+
+    fn deadlines(&self, from: u64) -> Deadlines {
+        let [main, sound] = &self.controls.records;
+        let board = self
+            .controls
             .regs
             .watchdog
             .due()
-            .min(self.memory.video.next(from))
-            .min(self.audio.next())
             .min(self.host[0].map_or(u64::MAX, |event| event.at))
             .min(main.pending_effect().unwrap_or(u64::MAX))
-            .min(sound.pending_effect().unwrap_or(u64::MAX))
+            .min(sound.pending_effect().unwrap_or(u64::MAX));
+        Deadlines {
+            board,
+            video: self.memory.video.next(from),
+            audio: self.audio.next(),
+        }
     }
 
     fn next_main(&self) -> u64 {
@@ -505,8 +629,16 @@ impl NeoGeoMachine {
         self.video_events(at, hooks);
         self.audio_service(at, hooks);
 
+        // A Z80 fetch already granted sees the ROM source from before this
+        // tick's 68000 effect (ADR-0021 Q5 row). Grants that start afterwards
+        // read the latch as the write left it.
+        let rom_source = self
+            .controls
+            .regs
+            .latch
+            .cartridge_source(board.has_system_pair());
         self.effect(exec, MAIN, at);
-        self.effect(exec, SOUND, at);
+        self.effect_with(exec, SOUND, at, rom_source);
 
         let level = self.controls.regs.irq.level();
         if level != self.controls.ipl.level {
@@ -514,64 +646,104 @@ impl NeoGeoMachine {
                 .ipl
                 .drive(&self.grid(), &ipl_receiver(board), level, self.time(at));
         }
-        self.run_cpus(exec, at, main_inputs, sound_inputs);
+        // Deadlines after this tick. The one being serviced has moved on,
+        // so the CPU window is the open interval up to the next one.
+        let until = if batched::<X>() {
+            self.deadlines(at + 1).next().min(exec.target)
+        } else {
+            at + 1
+        };
+        let main_until = if main_inputs.ipl.level == self.controls.ipl.level {
+            until
+        } else {
+            at + 1
+        };
+        self.run_main(exec, at, main_inputs, main_until);
+        let sound_now = self.sound_inputs(at + 1);
+        let sound_until = if !batched::<X>()
+            || sound_inputs.nmi != sound_now.nmi
+            || sound_inputs.int.level != sound_now.int.level
+        {
+            at + 1
+        } else {
+            // The 68000 may have posted a shared strobe inside this window.
+            main_until.min(self.next_main())
+        };
+        self.run_sound(exec, at, sound_inputs, sound_until);
     }
 
-    fn run_cpus<X: Exec>(
+    fn run_main<X: Exec>(
         &mut self,
         exec: &mut Execution<'_, X>,
         at: u64,
-        main_inputs: Inputs,
-        sound_inputs: Z80Inputs,
+        inputs: Inputs,
+        until: u64,
     ) {
-        self.run_main(exec, at, main_inputs);
-        self.run_sound(exec, at, sound_inputs);
-    }
-
-    fn run_main<X: Exec>(&mut self, exec: &mut Execution<'_, X>, at: u64, inputs: Inputs) {
-        let until = at + 1;
+        let grid = self.config.board.grid();
+        let steps = if until == at + 1 { 1 } else { exec.steps() };
         while at < exec.target && (at..until).contains(&self.next_main()) {
+            // A later phase reuses the input image only while the pin is stable.
+            debug_assert!(
+                self.main.now() == at
+                    || inputs.ipl
+                        == self.controls.ipl.sample(
+                            &grid,
+                            &ipl_receiver(self.config.board),
+                            self.main.now(),
+                        )
+            );
             let _scope = exec.exec.hooks().scope(Stage::M68000);
             let mut bus = bus::Port::new(
                 exec,
                 until,
                 MAIN,
-                self.config.board.grid(),
+                grid,
                 &mut self.controls,
+                &mut self.memory,
+                &self.config,
             );
-            let stop = self.main.run(&mut bus, &inputs, Limit { until, steps: 1 });
+            let stop = self.main.run(&mut bus, &inputs, Limit { until, steps });
             if stop == Stop::Dormant {
-                self.main.skip_to(later(
-                    self.main.now(),
-                    u64::from(self.config.board.grid().m68000().get()),
-                ));
+                self.main
+                    .skip_to(later(self.main.now(), u64::from(grid.m68000().get())));
             }
-            if stop != Stop::Bound {
+            // One `run` owns the whole window. `steps` is 1 only for a
+            // single tick; a batch asks the CPU to walk up to `until` itself.
+            if stop != Stop::Bound || steps != 1 {
                 break;
             }
         }
     }
 
-    fn run_sound<X: Exec>(&mut self, exec: &mut Execution<'_, X>, at: u64, inputs: Z80Inputs) {
-        let until = at + 1;
+    fn run_sound<X: Exec>(
+        &mut self,
+        exec: &mut Execution<'_, X>,
+        at: u64,
+        inputs: Z80Inputs,
+        until: u64,
+    ) {
+        let grid = self.config.board.grid();
+        let steps = if until == at + 1 { 1 } else { exec.steps() };
         while at < exec.target && (at..until).contains(&self.next_sound()) {
+            debug_assert!(self.sound.now() == at || inputs == self.sound_inputs(self.sound.now()));
             let _scope = exec.exec.hooks().scope(Stage::Z80);
             let mut bus = bus::Port::new(
                 exec,
                 until,
                 SOUND,
-                self.config.board.grid(),
+                grid,
                 &mut self.controls,
+                &mut self.memory,
+                &self.config,
             );
-            let stop = self.sound.run(&mut bus, &inputs, Limit { until, steps: 1 });
+            let stop = self.sound.run(&mut bus, &inputs, Limit { until, steps });
             if stop == Stop::Dormant && self.sound.now() == at {
                 let t_states = if self.sound.busack() { 1 } else { 4 };
-                self.sound.skip_to(later(
-                    at,
-                    t_states * u64::from(self.config.board.grid().z80().get()),
-                ));
+                self.sound
+                    .skip_to(later(at, t_states * u64::from(grid.z80().get())));
             }
-            if stop != Stop::Bound {
+            // One `run` owns the whole window, as on the 68000.
+            if stop != Stop::Bound || steps != 1 {
                 break;
             }
         }
@@ -630,6 +802,10 @@ impl NeoGeoMachine {
                 InputSource::Service => inputs.service = event.data != 0,
                 InputSource::Test => inputs.test = event.data != 0,
                 InputSource::Dips => inputs.dips = event.data,
+                InputSource::CardInserted => self.controls.card.set_inserted(event.data != 0),
+                InputSource::CardWriteProtect => {
+                    self.controls.card.set_write_protected(event.data != 0);
+                }
             }
             let mut payload = [0; 16];
             payload[0] = event.data;
@@ -714,6 +890,8 @@ pub enum BootError {
     /// The cabinet boot inputs do not fit the board: a backup image that is
     /// not 64 KiB, a chip state that is not valid at tick zero, or any input on the AES.
     Cabinet,
+    /// The memory-card boot image is not 2 KiB (`board::MEMCARD_BYTES`).
+    Card,
     State(StateError),
 }
 
@@ -766,7 +944,33 @@ impl System<NeoGeo> {
         cabinet: &CabinetBoot,
         instance: NonZeroU64,
     ) -> Result<Self, BootError> {
+        Self::neogeo_boot_with(
+            board,
+            firmware,
+            cartridge,
+            cabinet,
+            &CardBoot::default(),
+            instance,
+        )
+    }
+
+    /// Boot one board with cabinet and memory-card boot inputs (plan D8). The
+    /// memory card serves both AES and MVS; the AES accepts only
+    /// [`CabinetBoot::default`] for the cabinet.
+    ///
+    /// # Errors
+    /// [`BootError`] when a region is too large for its bus, the cabinet or
+    /// card boot inputs do not fit the board, or the state layout fails.
+    pub fn neogeo_boot_with(
+        board: Board,
+        firmware: Firmware,
+        cartridge: Option<Cartridge>,
+        cabinet: &CabinetBoot,
+        card: &CardBoot,
+        instance: NonZeroU64,
+    ) -> Result<Self, BootError> {
         let cabinet_config = CabinetConfig::resolve(board, cabinet)?;
+        let card_config = CardConfig::resolve(card)?;
         let grid = board.grid();
         let firmware_digest = [
             Some(firmware.bios()),
@@ -822,12 +1026,13 @@ impl System<NeoGeo> {
             firmware,
             cartridge,
             cabinet: cabinet_config,
+            card: card_config,
             firmware_digest,
             region_digest,
         };
-        let mut memory = Memory::new(board, cabinet.backup.as_deref());
+        let mut memory = Memory::new(board, cabinet.backup.as_deref(), card.image.as_deref());
         memory.video.enable_video(true);
-        let controls = Controls::new(board, 0, &cabinet_config);
+        let controls = Controls::new(board, 0, &cabinet_config, &card_config);
         let mut machine = Synced::new(
             NeoGeoMachine {
                 main: M68000::power_on(main_cpu(board), crate::md::initial_main(), 0),
@@ -915,6 +1120,32 @@ impl System<NeoGeo> {
             .map(top_state::MemBlock::bytes)
     }
 
+    /// The sealed boot inputs of the memory card (AES and MVS): what a movie or
+    /// replay header carries to reproduce this start.
+    #[must_use]
+    pub const fn neogeo_card_seal(&self) -> CardSeal {
+        let card = self.machine.sys.config.card;
+        CardSeal {
+            inserted: card.inserted,
+            write_protected: card.write_protected,
+            image_sha256: card.image_digest,
+        }
+    }
+
+    /// The current memory-card slot state (presence, write-protect switch and
+    /// bank register), on both AES and MVS.
+    #[must_use]
+    pub const fn neogeo_card(&self) -> MemoryCard {
+        self.machine.sys.controls.card
+    }
+
+    /// The current 2 KiB memory-card image (AES and MVS). The frontend persists
+    /// it through the confirmed writer (F-NG-PERSIST); the core only exposes it.
+    #[must_use]
+    pub fn neogeo_card_bytes(&self) -> &[u8] {
+        self.machine.sys.memory.card.bytes()
+    }
+
     /// Admit a host input at a tick of this board's grid.
     ///
     /// # Errors
@@ -930,6 +1161,8 @@ impl System<NeoGeo> {
             Input::Service(on) => (InputSource::Service, u8::from(on)),
             Input::Test(on) => (InputSource::Test, u8::from(on)),
             Input::Dips(dips) => (InputSource::Dips, dips),
+            Input::CardInserted(on) => (InputSource::CardInserted, u8::from(on)),
+            Input::CardWriteProtect(on) => (InputSource::CardWriteProtect, u8::from(on)),
             Input::Pad { .. } => return Err(SubmitError::Invalid),
         };
         let event = HostChange {

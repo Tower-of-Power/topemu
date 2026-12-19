@@ -745,6 +745,16 @@ impl Mcu {
     pub fn clear(&mut self, src: Source) {
         self.irq.clear(src);
     }
+    /// Change one maskable interrupt's priority while preserving its pending
+    /// request and nibble partner (`VECT_INTLVSET`).
+    pub(super) fn set_priority(&mut self, src: Source, level: u8) {
+        self.irq.set_priority(src, level);
+    }
+    /// Current IIMC interrupt mode control byte (`$7B`).
+    #[must_use]
+    pub(super) fn iimc(&self) -> u8 {
+        self.irq.iimc
+    }
     #[must_use]
     pub fn pending(&self, src: Source) -> bool {
         self.irq.pending(src)

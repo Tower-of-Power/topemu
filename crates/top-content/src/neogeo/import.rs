@@ -57,12 +57,14 @@
 //! 5. **Bad and missing dumps.** A bad-dump member is accepted because the
 //!    recipe lists that exact SHA-1. A no-dump member leaves its range zero, as
 //!    the recipe says (catalogue quirk 10).
-//! 6. **No transform runs in this cut.** A recipe that lists a transform, needs
-//!    a running device the caller does not offer, or has a protection input
-//!    region (`M1-crypt`, `MCU`, `PLD`) is [`Unsupported`]. The CMC, SMA, PVC and
-//!    PCM2 transforms (S-NG-PROT T1 to T9) are later cuts. A recipe whose
-//!    support is not `runnable` is refused. A set the inventory knows and the
-//!    catalogue has no recipe for is `Unsupported::NoRecipe`.
+//! 6. **Static transforms.** Supported transforms (currently `kof98-p` in
+//!    [`super::kof98`] and the NEO-PCM2 `VA` transforms in [`super::pcm2`]) run
+//!    during [`Importer::import_set`] before normalized-region hash verification. A recipe that lists an
+//!    unimplemented transform, needs a running device the caller does not
+//!    offer, or has a protection input region (`M1-crypt`, `MCU`, `PLD`) is
+//!    [`Unsupported`]. A recipe whose support is not `runnable` is refused. A
+//!    set the inventory knows and the catalogue has no recipe for is
+//!    `Unsupported::NoRecipe`.
 //! 7. **`.neo` needs identification.** A `.neo` is identified by the SHA-256 of
 //!    its normalized regions against the hashes a recipe pins
 //!    ([`Via::NormalizedHash`]). A file whose NGH some recipe carries but whose
@@ -96,6 +98,7 @@
 use super::inventory::Inventory;
 use super::load::{Cartridge, LoadError, MAX_IMAGE_BYTES};
 use super::neo_format::{self, NeoError, NeoFile};
+use super::pcm2::{Pcm2Error, Pcm2Transform, apply_pcm2};
 use super::prepared::{self, PreparedError, PreparedImage, Region};
 use super::recipe::{
     Catalogue, Chunk, Kind, NameError, Recipe, Resolved, Step, Support, Via, name_key,
@@ -492,7 +495,7 @@ pub enum Unsupported {
     ListedOnly,
     /// The recipe is `refused`.
     Refused,
-    /// The recipe needs a static transform, none of which exists yet.
+    /// The recipe needs a static transform that is not yet implemented.
     Transform(String),
     /// The recipe needs a running device the caller did not offer.
     Device(String),
@@ -1214,7 +1217,7 @@ impl<'c> Importer<'c> {
 
 /// Whether the importer can run this static load-time transform token.
 fn is_supported_transform(token: &str) -> bool {
-    token == super::kof98::TRANSFORM_TOKEN
+    token == super::kof98::TRANSFORM_TOKEN || Pcm2Transform::parse_token(token).is_some()
 }
 
 /// Apply one static load-time transform in recipe order before normalized-region
@@ -1235,6 +1238,26 @@ fn apply_transform(
             member: Region::P.name().to_owned(),
             expected: u64::try_from(error.expected).unwrap_or(u64::MAX),
             actual: u64::try_from(error.actual).unwrap_or(u64::MAX),
+        })?;
+        return Ok(());
+    }
+    if let Some(pcm2) = Pcm2Transform::parse_token(transform) {
+        let va = regions
+            .get_mut(&Region::VA)
+            .ok_or_else(|| ImportError::BadRecipe {
+                recipe: recipe.id.clone(),
+                reason: "PCM2 transform needs a VA region",
+            })?;
+        apply_pcm2(va, pcm2).map_err(|err| ImportError::BadRecipe {
+            recipe: recipe.id.clone(),
+            reason: match err {
+                Pcm2Error::UnalignedLength { .. } => {
+                    "VA length is not a multiple of the PCM2 block size"
+                }
+                Pcm2Error::RegionTooShort { .. } => {
+                    "VA region is shorter than the 16 MiB PCM2 V2 span"
+                }
+            },
         })?;
         return Ok(());
     }

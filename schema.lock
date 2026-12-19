@@ -183,3 +183,12 @@
 # Neo Geo MVS cabinet outputs (NGMV) and uPD4990A calendar chip (NGRT) (ADR-0021 MVS1)
 4e474d56 1 aa7a109c15beebe3
 4e475254 1 01e5fc1e3305bc5f
+
+# NGCT v3 (ADR-0021 CARD1): the host input source gained CardInserted and CardWriteProtect; v2 above is the MVS1 layout
+4e474354 3 259f679ba30d7ca0
+
+# Neo Geo 2 KiB JEIDA memory-card slot (NGMC) (ADR-0021 CARD1)
+4e474d43 1 79ea8c33497a3837
+
+# Neo Geo Pocket optional HLE BIOS state (NHLE v1, epoch 8, issue #309)
+4e484c45 1 3ab18893eaeae787

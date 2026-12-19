@@ -3329,3 +3329,135 @@ fn the_pocket_lcd_settings_are_on_the_console_page() {
         state.dump(scene);
     }
 }
+
+/// The optional HLE BIOS row states its known limits (setup screens, shutdown
+/// and resume, BIOS-dependent internals) and locks when integrity mode is on.
+#[test]
+fn the_pocket_hle_bios_setting_states_its_limits_and_locks_under_integrity() {
+    let (categories, rows) = top_session::ngp_option_schema();
+    let options = A2600Rows(categories, rows);
+    let (global, per_game) = (BTreeMap::new(), BTreeMap::new());
+    let model = |integrity_mode| SettingsModel {
+        options: &options,
+        global: &global,
+        per_game: &per_game,
+        running_game: None,
+        integrity_mode,
+        cartridge: None,
+        folders: None,
+        library: None,
+        bios: None,
+        controls: None,
+        hotkeys: None,
+        playback: None,
+        master_volume: None,
+        save_diagnostic_logs: None,
+        enhanced_psg_running: None,
+    };
+    let mut gallery = gallery();
+    for (scene, integrity) in [("pocket-hle-settings", false), ("pocket-hle-strict", true)] {
+        let mut window = SettingsWindow::default();
+        let mut draw = |gallery: &mut Gallery, events: Vec<UiEvent>| {
+            gallery.see().page(events, |ui| {
+                let opener = ui.button("Open");
+                if !window.is_open() {
+                    window.open_game(&opener, "pocket".into(), "Synthetic Pocket".into());
+                }
+                window.show(ui, &model(integrity));
+            })
+        };
+        draw(&mut gallery, vec![]);
+        let state = draw(&mut gallery, vec![]);
+        for label in [
+            "HLE BIOS",
+            "no BIOS setup screens",
+            "shutdown and resume",
+            "BIOS-specific internals",
+            "Hardcore, Ranked and Verify",
+        ] {
+            assert!(
+                state.tree.nodes.iter().any(|(_, node)| {
+                    node.label().is_some_and(|text| text.contains(label))
+                        || node.value().is_some_and(|text| text.contains(label))
+                        || node.description().is_some_and(|text| text.contains(label))
+                }),
+                "{scene} shows {label}"
+            );
+        }
+        let hle_box = state.node(Role::CheckBox, "HLE BIOS").1;
+        if integrity {
+            assert!(
+                hle_box.is_disabled(),
+                "HLE BIOS must be disabled in integrity mode"
+            );
+        } else {
+            assert!(
+                !hle_box.is_disabled(),
+                "HLE BIOS stays editable outside integrity mode"
+            );
+        }
+        state.dump(scene);
+    }
+}
+
+#[test]
+fn pocket_music_gallery() {
+    use std::path::Path;
+    use std::time::Instant;
+    use top_ui::music::Music;
+
+    let dir = tempfile::tempdir().unwrap();
+    let now = Instant::now();
+    let mut gallery = Gallery {
+        scale: Some(1.),
+        ..Gallery::default()
+    };
+    let mut music = Music::new(dir.path().join("backup"));
+    let mut draw = |ui: &mut egui::Ui| {
+        music.show(ui, now, 0, false);
+    };
+    gallery.page([], &mut draw);
+    let initial = gallery.page([], &mut draw);
+    gallery.page([initial.click(Role::Button, "New")], &mut draw);
+    let menu = gallery.see().page([], &mut draw);
+    menu.node(Role::Button, "Neo Geo Pocket");
+    menu.dump("pocket-music-target-menu");
+
+    gallery.page([menu.click(Role::Button, "Neo Geo Pocket")], &mut draw);
+    let workspace = gallery.see().page([], &mut draw);
+    workspace.node(
+        Role::GridCell,
+        "Tone 1 row 0x00 note ..., instrument .., volume .., effects ....",
+    );
+    workspace.node(
+        Role::GridCell,
+        "DAC R row 0x00 note ..., instrument .., volume .., effects ....",
+    );
+    let samples = workspace.node(Role::Button, "Samples").1.bounds().unwrap();
+    let import = workspace
+        .node(Role::Button, "Import WAV…")
+        .1
+        .bounds()
+        .unwrap();
+    assert!(import.y0 >= samples.y1);
+    workspace.dump("pocket-music-workspace");
+
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../top-music/tests/fixtures/ngp.topsong");
+    let mut loaded = Music::new(dir.path().join("backup-fixture"));
+    loaded.open(fixture, now);
+    let mut draw_loaded = |ui: &mut egui::Ui| {
+        loaded.show(ui, now, 0, false);
+    };
+    gallery.page([], &mut draw_loaded);
+    let populated = gallery.see().page([], &mut draw_loaded);
+    populated.node(
+        Role::GridCell,
+        "Tone 1 row 0x00 note A-4, instrument 00, volume .., effects 2102",
+    );
+    populated.node(
+        Role::GridCell,
+        "DAC L row 0x02 note C-4, instrument 01, volume .., effects ....",
+    );
+    populated.dump("pocket-music-fixture");
+}

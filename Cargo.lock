@@ -3347,6 +3347,7 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "toml 0.9.12+spec-1.1.0",
+ "top-ngp",
  "top-sound-rig",
 ]
 
@@ -3553,6 +3554,7 @@ name = "top-sound-rig"
 version = "0.1.0"
 dependencies = [
  "top-audio",
+ "top-ngp",
  "top-opn2",
  "top-opnb",
  "top-psg",

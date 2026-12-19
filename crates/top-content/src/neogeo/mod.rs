@@ -23,6 +23,7 @@ pub mod kof98;
 pub mod layout;
 pub mod load;
 pub mod neo_format;
+pub mod pcm2;
 pub mod prepared;
 pub mod recipe;
 
@@ -34,6 +35,10 @@ pub use import::{
 pub use inventory::Inventory;
 pub use kof98::{Kof98TransformError, descramble_p as descramble_kof98_p};
 pub use neo_format::{NeoError, NeoFile};
+pub use pcm2::{
+    PCM2_V2_SPAN, Pcm2Error, Pcm2Transform, Pcm2V1BlockSize, Pcm2V2Variant, apply_pcm2,
+    apply_pcm2_v1, apply_pcm2_v2,
+};
 pub use recipe::{Catalogue, CatalogueError, NameError, Recipe, Resolved, Support, Via, name_key};
 
 pub use load::{Cartridge, LoadError, MAX_IMAGE_BYTES, REQUIRED_REGIONS};
