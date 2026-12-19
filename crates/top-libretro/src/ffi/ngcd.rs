@@ -12,7 +12,7 @@ use top_core::ngcd::{
     Board, CdSpeed, Firmware, Input, NgcdOptions, Profile, ProtectionMode, Region, SPEED_ALLOWLIST,
     is_speed_available, is_speed_qualified, native_only_reason, qualified_speeds,
 };
-use top_host_api::{MediaControl, OptionDef, OptionValue};
+use top_host_api::{EnhancementClass, MediaControl, OptionDef, OptionValue};
 use top_session::{
     NGCD_PROTECTION_OPTION_KEY, NGCD_SPEED_OPTION_KEY, NgcdSession, ngcd_card_filename,
     ngcd_protection_option, ngcd_speed_option,
@@ -162,7 +162,9 @@ pub(super) fn definitions(menu: &MenuProfile) -> impl Iterator<Item = OptionDef>
             })
             .collect(),
         takes_effect_on_load: true,
-        enhancement: None,
+        // Keep BIOS conservative (None) because non-stock choices (Universe,
+        // diagnostic overrides) are refused under Hardcore (ADR-0022 §4).
+        enhancement: (key != BIOS).then_some(EnhancementClass::Configuration),
     })
     .chain(menu.drive_options())
 }

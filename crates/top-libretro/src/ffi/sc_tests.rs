@@ -82,7 +82,7 @@ fn attach_probe() {
         core.loaded = Some(Loaded {
             av: video::av(session.as_core().av_info()),
             format: PixelFormat::Xrgb8888,
-            mirrors: Mirrors::new(&session),
+            mirrors: Mirrors::new(&mut session),
             session,
             presenter: Presenter::default(),
             dither: top_gfx::dither::Filter::default(),

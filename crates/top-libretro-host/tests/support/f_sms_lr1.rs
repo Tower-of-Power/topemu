@@ -1052,7 +1052,7 @@ fn lr1_memory() {
             assert_eq!((sram.ptr.cast(), sram.len), save);
             assert_eq!(wram.flags, abi::RETRO_MEMDESC_SYSTEM_RAM);
             assert_eq!(sram.flags, abi::RETRO_MEMDESC_SAVE_RAM);
-            assert_eq!((wram.start, sram.start), (0xc000, 0));
+            assert_eq!((wram.start, sram.start), (0xc000, 0x1_0000));
 
             // Match the mirror address and remove its disconnected address bit.
             let address = 0xe104;

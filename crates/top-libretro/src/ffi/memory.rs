@@ -1,13 +1,21 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Host mirrors of the named regions (frontend plan 3.1, 3.1.2).
+//! Host mirrors of the named regions (frontend plan 3.1, 3.1.2, ADR-0022 §4).
 //!
 //! A libretro host writes through the pointers `retro_get_memory_data` and
 //! `SET_MEMORY_MAPS` hand out, at any time between calls. Those pointers
 //! never point into a `MemBlock` (ADR-0003 §2.5): they point at a mirror
-//! the adapter owns. The mirror is imported at the entry of `retro_run`,
-//! `retro_serialize` and `retro_reset`, one page at a time and only for a
-//! page that differs, and exported at their exit and at the exit of a
-//! successful `retro_unserialize`.
+//! the adapter owns. Read-write mirrors are imported at the entry of
+//! `retro_run`, `retro_serialize` and `retro_reset`, one page at a time and
+//! only for a page that differs, and exported at their exit and at the exit
+//! of a successful `retro_unserialize`.
+//!
+//! Per U-0082, `rcheevos` ignores `RETRO_MEMDESC_BIGENDIAN` and `addrspace`,
+//! so Mega Drive 68000 Work RAM (`$FF0000..$FFFFFF`) is stored 16-bit
+//! word-swapped (`offset ^ 1`) in its mirror while Cartridge SRAM remains
+//! linear. SMS/GG/PBC Cartridge SRAM publishes `start: 0x01_0000` to match
+//! `rcheevos`'s `consoleinfo.c`. Neo Geo CD 68000 Work RAM (`$100000`) and
+//! 32X SH-2 SDRAM (`$06000000`) are currently export-only read-only mirrors
+//! populated through `CoreSession::probe()`.
 
 use std::{
     ffi::{c_uint, c_void},
@@ -16,6 +24,7 @@ use std::{
 };
 
 use top_core::{MdMemoryRegion, PAGE};
+use top_host_api::{AddressSpace, CoreSession as _};
 use top_libretro_abi as abi;
 
 use super::{Environment, Session};
@@ -23,6 +32,48 @@ use super::{Environment, Session};
 /// Where the 68000 sees its work RAM: offset 0 of `WorkRam` is the byte at
 /// `$FF0000` (F2, frontend plan 8.1 Q35).
 const WORK_RAM_START: usize = 0xff_0000;
+/// Virtual real address for SMS/GG/PBC Cartridge RAM in `rcheevos` `consoleinfo.c`.
+const SMS_SAVE_RAM_START: usize = 0x01_0000;
+/// 32X SH-2 shared SDRAM base (`$06000000`, 256 KiB) and its cache-through alias.
+const MARS_SDRAM_START: usize = 0x0600_0000;
+const MARS_SDRAM_CACHE_THROUGH: u64 = 0x2600_0000;
+const MARS_SDRAM_LEN: usize = 0x04_0000;
+const MARS_SH_MASTER_SPACE: u32 = 3;
+/// Neo Geo CD 68000 Work RAM base (`$100000..$10FFFF`, 64 KiB) in Program RAM.
+const NGCD_WORK_RAM_START: usize = 0x10_0000;
+const NGCD_WORK_RAM_START_U64: u64 = 0x10_0000;
+const NGCD_WORK_RAM_LEN: usize = 0x01_0000;
+const NGCD_PROGRAM_SPACE: u32 = 2;
+
+/// Copy bytes with 16-bit word-swap (`offset ^ 1`). Because `^ 1` is an
+/// involution, the same helper converts both guest->RA mirror and RA mirror->guest
+/// (U-0082). An odd trailing byte, if any, is copied unchanged.
+fn copy_word_swapped(dst: &mut [u8], src: &[u8]) {
+    debug_assert_eq!(dst.len(), src.len());
+    let pairs = src.len() & !1;
+    let mut i = 0;
+    while i < pairs {
+        dst[i] = src[i + 1];
+        dst[i + 1] = src[i];
+        i += 2;
+    }
+    if pairs < src.len() {
+        dst[pairs] = src[pairs];
+    }
+}
+
+fn page_differs_swapped(mirror: &[u8], machine: &[u8]) -> bool {
+    debug_assert_eq!(mirror.len(), machine.len());
+    let pairs = mirror.len() & !1;
+    let mut i = 0;
+    while i < pairs {
+        if mirror[i] != machine[i + 1] || mirror[i + 1] != machine[i] {
+            return true;
+        }
+        i += 2;
+    }
+    pairs < mirror.len() && mirror[pairs] != machine[pairs]
+}
 
 /// One heap buffer a host may write through a raw pointer. It is never
 /// reallocated, and Rust never holds a reference to it across a call
@@ -44,6 +95,21 @@ impl Mirror {
         Self { bytes, len }
     }
 
+    fn new_swapped(initial: &[u8]) -> Self {
+        let mut swapped = vec![0u8; initial.len()];
+        copy_word_swapped(&mut swapped, initial);
+        let boxed: Box<[u8]> = swapped.into_boxed_slice();
+        let len = boxed.len();
+        let bytes = NonNull::new(Box::into_raw(boxed).cast::<u8>()).expect("a box is not null");
+        Self { bytes, len }
+    }
+
+    fn zeroed(len: usize) -> Self {
+        let boxed: Box<[u8]> = vec![0u8; len].into_boxed_slice();
+        let bytes = NonNull::new(Box::into_raw(boxed).cast::<u8>()).expect("a box is not null");
+        Self { bytes, len }
+    }
+
     fn get(&self) -> &[u8] {
         // SAFETY: the allocation is live and initialised. The host writes
         // only between calls into the core, never while this borrow lives.
@@ -52,6 +118,18 @@ impl Mirror {
 
     fn set(&mut self, bytes: &[u8]) {
         self.set_range(0, bytes);
+    }
+
+    fn set_swapped(&mut self, bytes: &[u8]) {
+        // SAFETY: as in `get`; the allocation includes the region at offset 0.
+        let mirror = unsafe { slice::from_raw_parts_mut(self.bytes.as_ptr(), self.len) };
+        copy_word_swapped(&mut mirror[..bytes.len()], bytes);
+    }
+
+    fn fill_from(&mut self, f: impl FnOnce(&mut [u8]) -> bool) -> bool {
+        // SAFETY: as in `get`; the host writes only between calls into the core.
+        let mirror = unsafe { slice::from_raw_parts_mut(self.bytes.as_ptr(), self.len) };
+        f(mirror)
     }
 
     fn set_range(&mut self, offset: usize, bytes: &[u8]) {
@@ -66,6 +144,23 @@ impl Mirror {
             .zip(machine.chunks(PAGE))
             .enumerate()
             .filter_map(|(page, (mirror, machine))| (mirror != machine).then_some((page, mirror)))
+            .collect()
+    }
+
+    fn changed_pages_swapped(&self, offset: usize, machine: &[u8]) -> Vec<(usize, Vec<u8>)> {
+        debug_assert_eq!(PAGE % 2, 0);
+        self.get()[offset..offset + machine.len()]
+            .chunks(PAGE)
+            .zip(machine.chunks(PAGE))
+            .enumerate()
+            .filter_map(|(page, (mirror, machine))| {
+                if !page_differs_swapped(mirror, machine) {
+                    return None;
+                }
+                let mut guest = vec![0u8; mirror.len()];
+                copy_word_swapped(&mut guest, mirror);
+                Some((page, guest))
+            })
             .collect()
     }
 
@@ -96,36 +191,87 @@ impl Drop for Mirror {
 /// session, as the header requires of a memory descriptor.
 pub struct Mirrors {
     work: Mirror,
+    sdram: Option<Mirror>,
     save: Mirror,
     xband_game_save: Option<Mirror>,
 }
 
 impl Mirrors {
-    pub fn new(session: &Session) -> Self {
+    pub fn new(session: &mut Session) -> Self {
         match session {
-            Session::Ngcd(session) => Self {
-                work: Mirror::new(&[]),
-                save: Mirror::new(session.card()),
-                xband_game_save: None,
-            },
-            Session::Mars(session) => Self {
-                work: Mirror::new(&[]),
-                save: Mirror::new(session.save_ram()),
-                xband_game_save: None,
-            },
-            Session::Md(session) => Self {
-                xband_game_save: session.xband_game_save().map(Mirror::new),
-                work: Mirror::new(
-                    session
-                        .memory_region(MdMemoryRegion::WorkRam)
-                        .unwrap_or_default(),
-                ),
-                save: Mirror::new(
-                    session
-                        .memory_region(MdMemoryRegion::SaveRam)
-                        .unwrap_or_default(),
-                ),
-            },
+            Session::Ngcd(session) => {
+                // Export-only mirror: `CoreSession::probe()` is `None` under integrity
+                // mode (latent today since `top-libretro` never claims integrity).
+                let work = session
+                    .probe()
+                    .and_then(|probe| {
+                        let mut mirror = Mirror::zeroed(NGCD_WORK_RAM_LEN);
+                        mirror
+                            .fill_from(|dst| {
+                                probe
+                                    .peek(
+                                        AddressSpace(NGCD_PROGRAM_SPACE),
+                                        NGCD_WORK_RAM_START_U64,
+                                        dst,
+                                    )
+                                    .is_ok()
+                            })
+                            .then_some(mirror)
+                    })
+                    .unwrap_or_else(|| Mirror::new(&[]));
+                Self {
+                    work,
+                    sdram: None,
+                    save: Mirror::new(session.card()),
+                    xband_game_save: None,
+                }
+            }
+            Session::Mars(session) => {
+                // Export-only mirror: `CoreSession::probe()` is `None` under integrity
+                // mode or with a Mars accelerator (latent today in `top-libretro`).
+                let sdram = session.probe().and_then(|probe| {
+                    let mut mirror = Mirror::zeroed(MARS_SDRAM_LEN);
+                    mirror
+                        .fill_from(|dst| {
+                            probe
+                                .peek(
+                                    AddressSpace(MARS_SH_MASTER_SPACE),
+                                    MARS_SDRAM_CACHE_THROUGH,
+                                    dst,
+                                )
+                                .is_ok()
+                        })
+                        .then_some(mirror)
+                });
+                Self {
+                    work: Mirror::new(&[]),
+                    sdram,
+                    save: Mirror::new(session.save_ram()),
+                    xband_game_save: None,
+                }
+            }
+            Session::Md(session) => {
+                let work_bytes = session
+                    .memory_region(MdMemoryRegion::WorkRam)
+                    .unwrap_or_default();
+                let work = if session.is_pbc() {
+                    Mirror::new(work_bytes)
+                } else {
+                    // Per U-0082, rcheevos ignores RETRO_MEMDESC_BIGENDIAN; MD 68000
+                    // Work RAM is 16-bit word-swapped (`offset ^ 1`) in the mirror.
+                    Mirror::new_swapped(work_bytes)
+                };
+                Self {
+                    xband_game_save: session.xband_game_save().map(Mirror::new),
+                    work,
+                    sdram: None,
+                    save: Mirror::new(
+                        session
+                            .memory_region(MdMemoryRegion::SaveRam)
+                            .unwrap_or_default(),
+                    ),
+                }
+            }
             Session::Sms(session) => {
                 let wram = session.work_ram();
                 let cart = session
@@ -133,6 +279,7 @@ impl Mirrors {
                     .map_or(&[][..], |(_, _, bytes)| bytes);
                 Self {
                     work: Mirror::new(&[wram, cart].concat()),
+                    sdram: None,
                     save: Mirror::new(session.battery_ram().map_or(&[][..], |save| save.bytes)),
                     xband_game_save: None,
                 }
@@ -174,19 +321,44 @@ impl Mirrors {
         };
         if work_len != 0 {
             descriptors.push(match session {
-                Session::Md(session) if !session.is_pbc() => work_desc(
+                // Per U-0082, rcheevos ignores RETRO_MEMDESC_BIGENDIAN; MD 68000
+                // Work RAM is already 16-bit word-swapped (`offset ^ 1`) in `self.work`.
+                Session::Md(session) if !session.is_pbc() => {
+                    work_desc(0, WORK_RAM_START, 0, 0, work_len, 0)
+                }
+                // Neo Geo CD 68000 Work RAM ($100000..$10FFFF, 64 KiB). Byte order
+                // stays raw guest big-endian pending E10.1-2 verification (ADR-0022 §4).
+                Session::Ngcd(_) => work_desc(
                     0,
-                    WORK_RAM_START,
+                    NGCD_WORK_RAM_START,
                     0,
                     0,
                     work_len,
-                    abi::RETRO_MEMDESC_BIGENDIAN,
+                    abi::RETRO_MEMDESC_BIGENDIAN | abi::RETRO_MEMDESC_CONST,
                 ),
                 // The physical WRAM repeats across $C000–FFFF.
-                Session::Ngcd(_) => unreachable!("NGCD only publishes card RAM"),
-                Session::Md(_) | Session::Mars(_) | Session::Sms(_) => {
+                Session::Md(_) | Session::Sms(_) => {
                     work_desc(0, 0xc000, 0xc000, 0x4000 - work_len, work_len, 0)
                 }
+                Session::Mars(_) => {
+                    unreachable!("32X 68K RAM is not yet exposed by top-session")
+                }
+            });
+        }
+        if let Some(sdram) = &self.sdram {
+            // 32X SH-2 SDRAM ($06000000..$0603FFFF, 256 KiB). Byte order stays
+            // raw guest big-endian pending live 32X set verification (U-0082).
+            descriptors.push(abi::MemoryDescriptor {
+                flags: abi::RETRO_MEMDESC_SYSTEM_RAM
+                    | abi::RETRO_MEMDESC_BIGENDIAN
+                    | abi::RETRO_MEMDESC_CONST,
+                ptr: sdram.pointer(),
+                offset: 0,
+                start: MARS_SDRAM_START,
+                select: 0,
+                disconnect: 0,
+                len: sdram.len,
+                addrspace: ptr::null(),
             });
         }
         if let Some((start, aperture, bytes)) = cart_ram {
@@ -199,11 +371,18 @@ impl Mirrors {
                 0,
             ));
         }
+        // Per rcheevos consoleinfo.c, SMS/GG/PBC Cartridge RAM sits at virtual
+        // real address $010000 while MD/32X Cartridge RAM sits at $000000 (U-0082).
+        let save_start = match session {
+            Session::Sms(_) => SMS_SAVE_RAM_START,
+            Session::Md(session) if session.is_pbc() => SMS_SAVE_RAM_START,
+            Session::Md(_) | Session::Mars(_) | Session::Ngcd(_) => 0,
+        };
         let batteries = [
-            (c"SRAM", Some(&self.save)),
-            (c"XBAND_GAME_SRAM", self.xband_game_save.as_ref()),
+            (c"SRAM", Some(&self.save), save_start),
+            (c"XBAND_GAME_SRAM", self.xband_game_save.as_ref(), 0),
         ];
-        for (addrspace, save) in batteries {
+        for (addrspace, save, start) in batteries {
             let Some(save) = save.filter(|save| save.len != 0) else {
                 continue;
             };
@@ -212,7 +391,7 @@ impl Mirrors {
                 flags: abi::RETRO_MEMDESC_SAVE_RAM,
                 ptr: save.pointer(),
                 offset: 0,
-                start: 0,
+                start,
                 // A zero select requires a power-of-two length; otherwise
                 // every bit above the rounded size selects.
                 select: if len.is_power_of_two() {
@@ -250,8 +429,14 @@ impl Mirrors {
             }
             Session::Md(session) => {
                 if let Some(machine) = session.memory_region(MdMemoryRegion::WorkRam) {
-                    for (page, bytes) in self.work.changed_pages(0, machine) {
-                        let _ = session.import_ram(MdMemoryRegion::WorkRam, page, bytes);
+                    if session.is_pbc() {
+                        for (page, bytes) in self.work.changed_pages(0, machine) {
+                            let _ = session.import_ram(MdMemoryRegion::WorkRam, page, bytes);
+                        }
+                    } else {
+                        for (page, bytes) in self.work.changed_pages_swapped(0, machine) {
+                            let _ = session.import_ram(MdMemoryRegion::WorkRam, page, &bytes);
+                        }
                     }
                 }
                 if session
@@ -287,17 +472,55 @@ impl Mirrors {
         }
     }
 
-    pub fn export(&mut self, session: &Session) {
+    pub fn export(&mut self, session: &mut Session) {
         match session {
-            Session::Ngcd(session) => self.save.set(if session.card_detached() {
-                session.primary_card()
-            } else {
-                session.card()
-            }),
-            Session::Mars(session) => self.save.set(session.save_ram()),
+            Session::Ngcd(session) => {
+                // Host writes to NGCD Work RAM are intentionally not imported
+                // (export-only mirror). On peek failure the last-known bytes stay.
+                if self.work.len != 0
+                    && let Some(probe) = session.probe()
+                {
+                    let _ = self.work.fill_from(|dst| {
+                        probe
+                            .peek(
+                                AddressSpace(NGCD_PROGRAM_SPACE),
+                                NGCD_WORK_RAM_START_U64,
+                                dst,
+                            )
+                            .is_ok()
+                    });
+                }
+                self.save.set(if session.card_detached() {
+                    session.primary_card()
+                } else {
+                    session.card()
+                });
+            }
+            Session::Mars(session) => {
+                // Host writes to 32X SH-2 SDRAM are intentionally not imported
+                // (export-only mirror). On peek failure the last-known bytes stay.
+                if let Some(sdram) = &mut self.sdram
+                    && let Some(probe) = session.probe()
+                {
+                    let _ = sdram.fill_from(|dst| {
+                        probe
+                            .peek(
+                                AddressSpace(MARS_SH_MASTER_SPACE),
+                                MARS_SDRAM_CACHE_THROUGH,
+                                dst,
+                            )
+                            .is_ok()
+                    });
+                }
+                self.save.set(session.save_ram());
+            }
             Session::Md(session) => {
                 if let Some(bytes) = session.memory_region(MdMemoryRegion::WorkRam) {
-                    self.work.set(bytes);
+                    if session.is_pbc() {
+                        self.work.set(bytes);
+                    } else {
+                        self.work.set_swapped(bytes);
+                    }
                 }
                 if let Some(bytes) = session.memory_region(MdMemoryRegion::SaveRam) {
                     self.save.set(bytes);
@@ -337,5 +560,45 @@ impl Mirrors {
 
     pub fn size(&self, id: c_uint) -> usize {
         self.by_id(id).map_or(0, |mirror| mirror.len)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn word_swap_is_an_involution_and_handles_odd_tail() {
+        let input = [0x12, 0x34, 0x56, 0x78, 0x9a];
+        let mut swapped = [0u8; 5];
+        copy_word_swapped(&mut swapped, &input);
+        assert_eq!(swapped, [0x34, 0x12, 0x78, 0x56, 0x9a]);
+        let mut back = [0u8; 5];
+        copy_word_swapped(&mut back, &swapped);
+        assert_eq!(back, input);
+    }
+
+    #[test]
+    fn mirror_swapped_tracks_only_changed_pages() {
+        let mut guest = vec![0u8; PAGE * 2];
+        for (i, byte) in guest.iter_mut().enumerate() {
+            #[allow(clippy::cast_possible_truncation)]
+            {
+                *byte = (i.wrapping_mul(37).wrapping_add(11)) as u8;
+            }
+        }
+        let mut mirror = Mirror::new_swapped(&guest);
+        assert_eq!(mirror.get()[0], guest[1]);
+        assert_eq!(mirror.get()[1], guest[0]);
+        assert!(mirror.changed_pages_swapped(0, &guest).is_empty());
+
+        let mut modified = guest.clone();
+        modified[PAGE + 0x12] ^= 0xff;
+        mirror.set_swapped(&modified);
+        let changed = mirror.changed_pages_swapped(0, &guest);
+        assert_eq!(changed.len(), 1);
+        assert_eq!(changed[0].0, 1);
+        assert_eq!(changed[0].1[0x12], modified[PAGE + 0x12]);
+        assert_eq!(changed[0].1[0x13], guest[PAGE + 0x13]);
     }
 }

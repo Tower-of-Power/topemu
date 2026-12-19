@@ -760,14 +760,7 @@ fn memory() {
             work.offset,
             work.addrspace.as_str()
         ),
-        (
-            abi::RETRO_MEMDESC_SYSTEM_RAM | abi::RETRO_MEMDESC_BIGENDIAN,
-            WORK_RAM,
-            0x1_0000,
-            0,
-            0,
-            ""
-        )
+        (abi::RETRO_MEMDESC_SYSTEM_RAM, WORK_RAM, 0x1_0000, 0, 0, "")
     );
     let save = &map[1];
     assert_eq!(
@@ -777,7 +770,7 @@ fn memory() {
     assert_eq!(map.len(), 2);
     let descriptors = core.memory().descriptors().to_vec();
     assert_eq!(descriptors.len(), 2);
-    assert!(descriptors[0].big_endian && !descriptors[1].big_endian);
+    assert!(!descriptors[0].big_endian && !descriptors[1].big_endian);
     assert_ne!(descriptors[0].space, descriptors[1].space);
     let (work_ptr, save_ptr) = (work.ptr, save.ptr);
     assert_eq!(
@@ -807,8 +800,10 @@ fn memory() {
         .unwrap()
         .copy_from_slice(&file);
     let mapped = |address: usize, region: &MemoryRegion| address & !region.disconnect;
+    // Write the pattern 16-bit word-swapped (`offset ^ 1`) per U-0082 so the
+    // guest observes `pattern` in native 68000 big-endian order.
     for (offset, &byte) in pattern.iter().enumerate() {
-        let address = WORK_RAM + offset;
+        let address = WORK_RAM + (offset ^ 1);
         let host = work.ptr + work.offset + mapped(address, work) - work.start;
         // SAFETY: the core lends its mirror for the session; between runs.
         unsafe { (host as *mut u8).write(byte) };
@@ -831,7 +826,7 @@ fn memory() {
         #[allow(clippy::cast_possible_truncation)]
         let index = i as u8;
         assert_eq!(
-            view[0x3000 + i],
+            view[(0x3000 + i) ^ 1],
             pattern[0x2000 + i] ^ index,
             "work RAM byte {i}"
         );
@@ -840,7 +835,7 @@ fn memory() {
         #[allow(clippy::cast_possible_truncation)]
         let index = i as u8;
         assert_eq!(
-            view[0x4000 + i],
+            view[(0x4000 + i) ^ 1],
             file[i] ^ index,
             "save byte {i} as the game read it"
         );
@@ -851,12 +846,14 @@ fn memory() {
         Some(save_out.as_slice()),
         reference.memory_region(top_core::MdMemoryRegion::SaveRam)
     );
-    assert_eq!(
-        view,
-        reference
-            .memory_region(top_core::MdMemoryRegion::WorkRam)
-            .unwrap()
-    );
+    let expected_work = reference
+        .memory_region(top_core::MdMemoryRegion::WorkRam)
+        .unwrap();
+    let mut swapped_expected = vec![0u8; expected_work.len()];
+    for (i, &byte) in expected_work.iter().enumerate() {
+        swapped_expected[i ^ 1] = byte;
+    }
+    assert_eq!(view, swapped_expected);
     let pages = (0x1_0000 / PAGE) as u64;
     assert_eq!(
         Ext::count(ext.integrity().outside_writes),
@@ -874,7 +871,8 @@ fn memory() {
     step(&mut core, PLAY);
     step(&mut core, PLAY);
     let view = core.memory().view(0).unwrap().to_vec();
-    assert_eq!(view[0x3005], !pattern[0x2005] ^ 5);
+    // Mirror offset 0x2005 maps to guest offset 0x2004 (`offset ^ 1`, U-0082).
+    assert_eq!(view[0x3005], !pattern[0x2004] ^ 4);
     assert_eq!(view[0x4003], !file[3] ^ 3);
     assert_eq!(Ext::count(ext.integrity().outside_writes), pages + 2);
 
