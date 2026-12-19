@@ -2132,6 +2132,51 @@ fn music_gallery() {
     }
 }
 
+#[test]
+fn music_neogeo_gallery() {
+    use std::{path::Path, time::Instant};
+    use top_ui::music::Music;
+
+    let dir = tempfile::tempdir().unwrap();
+    let now = Instant::now();
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../top-music/tests/fixtures/neogeo.topsong");
+    let mut gallery = Gallery {
+        scale: Some(1.),
+        ..Gallery::default()
+    };
+    let mut music = Music::new(dir.path().join("backup"));
+    music.open(fixture, now);
+    let mut draw = |ui: &mut egui::Ui| {
+        music.show(ui, now, 0, false);
+    };
+    gallery.page([], &mut draw);
+    let state = gallery.see().page([], &mut draw);
+    state.node(
+        Role::GridCell,
+        "FM1 row 0x00 note C-4, instrument 00, volume 64, effects 2103",
+    );
+    state.node(Role::Button, "    02  ADPCM-A");
+    state.node(Role::Button, "    03  ADPCM-B");
+    let samples = state.node(Role::Button, "Samples").1.bounds().unwrap();
+    let import = state.node(Role::Button, "Import WAV…").1.bounds().unwrap();
+    assert!(import.y0 >= samples.y1);
+    state.dump("music-neogeo");
+
+    // Select the ADPCM-B instrument in the tree to exercise its inspector panel.
+    gallery.page([state.click(Role::Button, "    03  ADPCM-B")], &mut draw);
+    let inspected = gallery.see().page([], &mut draw);
+    inspected.node(Role::Button, "Hide Inspector");
+    assert_eq!(
+        inspected
+            .node(Role::SpinButton, "Sample rate")
+            .1
+            .numeric_value(),
+        Some(6944.)
+    );
+    inspected.dump("music-neogeo-adpcm-b-inspector");
+}
+
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn has_warning_pixel(state: &State, bounds: top_ui::accesskit::Rect) -> bool {
     let width = usize::try_from(state.size[0]).unwrap();

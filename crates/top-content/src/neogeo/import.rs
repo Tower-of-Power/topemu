@@ -57,14 +57,17 @@
 //! 5. **Bad and missing dumps.** A bad-dump member is accepted because the
 //!    recipe lists that exact SHA-1. A no-dump member leaves its range zero, as
 //!    the recipe says (catalogue quirk 10).
-//! 6. **Static transforms.** Supported transforms (currently `kof98-p` in
-//!    [`super::kof98`] and the NEO-PCM2 `VA` transforms in [`super::pcm2`]) run
-//!    during [`Importer::import_set`] before normalized-region hash verification. A recipe that lists an
-//!    unimplemented transform, needs a running device the caller does not
-//!    offer, or has a protection input region (`M1-crypt`, `MCU`, `PLD`) is
-//!    [`Unsupported`]. A recipe whose support is not `runnable` is refused. A
-//!    set the inventory knows and the catalogue has no recipe for is
-//!    `Unsupported::NoRecipe`.
+//! 6. **Static transforms.** Supported transforms (`kof98-p` in [`super::kof98`],
+//!    the NEO-CMC transforms in [`super::cmc`] and the NEO-PCM2 `VA` transforms
+//!    in [`super::pcm2`]) run during [`Importer::import_set`] before
+//!    normalized-region hash verification. Every `G`-row `norm_sha256` pin
+//!    (including `M1-crypt`, whose output becomes `Region::M1`) is checked
+//!    against the post-transform normalized bytes. A recipe that lists an
+//!    unimplemented transform, needs a running device the caller does not offer,
+//!    or has a protection input region (`MCU`, `PLD`, or `M1-crypt` without
+//!    `cmc50-m1`) is [`Unsupported`]. A recipe whose support is not `runnable`
+//!    is refused. A set the inventory knows and the catalogue has no recipe for
+//!    is `Unsupported::NoRecipe`.
 //! 7. **`.neo` needs identification.** A `.neo` is identified by the SHA-256 of
 //!    its normalized regions against the hashes a recipe pins
 //!    ([`Via::NormalizedHash`]). A file whose NGH some recipe carries but whose
@@ -95,13 +98,16 @@
 //! [`super::neo_format`] and ADR-0021. No other emulator source was consulted.
 //! Confidence: project design.
 
+use super::cmc::{
+    CMC50_M1_SIZE, CmcError, CmcTransform, apply_cmc_c, apply_cmc50_m1, derive_cmc_s,
+};
 use super::inventory::Inventory;
 use super::load::{Cartridge, LoadError, MAX_IMAGE_BYTES};
 use super::neo_format::{self, NeoError, NeoFile};
 use super::pcm2::{Pcm2Error, Pcm2Transform, apply_pcm2};
 use super::prepared::{self, PreparedError, PreparedImage, Region};
 use super::recipe::{
-    Catalogue, Chunk, Kind, NameError, Recipe, Resolved, Step, Support, Via, name_key,
+    Catalogue, Chunk, Kind, NameError, PlanRegion, Recipe, Resolved, Step, Support, Via, name_key,
 };
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
@@ -893,18 +899,25 @@ impl<'c> Importer<'c> {
             Support::ListedOnly => return Err(unsupported(Unsupported::ListedOnly)),
             Support::Refused => return Err(unsupported(Unsupported::Refused)),
         }
-        if let Some(name) = recipe
-            .transforms
-            .iter()
-            .find(|name| !is_supported_transform(name))
-        {
+        if let Some(name) = recipe.transforms.iter().find(|name| {
+            *name != super::kof98::TRANSFORM_TOKEN
+                && Pcm2Transform::parse_token(name).is_none()
+                && CmcTransform::parse_token(name).is_none()
+        }) {
             return Err(unsupported(Unsupported::Transform(name.clone())));
         }
         if let Some(name) = recipe.devices.iter().find(|d| !self.devices.contains(d)) {
             return Err(unsupported(Unsupported::Device(name.clone())));
         }
+        let has_cmc50_m1 = recipe
+            .transforms
+            .iter()
+            .any(|name| matches!(CmcTransform::parse_token(name), Some(CmcTransform::M1)));
         for plan in &recipe.regions {
             if plan.region.cart().is_none() && !plan.steps.is_empty() {
+                if plan.region == PlanRegion::M1Crypt && has_cmc50_m1 {
+                    continue;
+                }
                 return Err(unsupported(Unsupported::ExtraRegion(plan.region.name())));
             }
         }
@@ -918,42 +931,164 @@ impl<'c> Importer<'c> {
     ) -> Result<Imported, ImportError> {
         let recipe = resolved.recipe;
         self.check_supported(recipe)?;
-        let total: u64 = recipe
+        let bad = |reason| ImportError::BadRecipe {
+            recipe: recipe.id.clone(),
+            reason,
+        };
+        let mut has_cmc50_m1 = false;
+        let mut cmc_s_size: Option<Option<usize>> = None;
+        let mut first_cmc_c_idx: Option<usize> = None;
+        let mut cmc_s_idx: Option<usize> = None;
+        for (idx, name) in recipe.transforms.iter().enumerate() {
+            match CmcTransform::parse_token(name) {
+                Some(CmcTransform::C { .. }) => {
+                    if first_cmc_c_idx.is_some() {
+                        return Err(bad("recipe lists CmcC more than once"));
+                    }
+                    first_cmc_c_idx = Some(idx);
+                }
+                Some(CmcTransform::S { s_size }) => {
+                    if cmc_s_size.is_some() {
+                        return Err(bad("recipe lists CmcS more than once"));
+                    }
+                    if s_size == Some(0) {
+                        return Err(bad("CmcS size must be non-zero"));
+                    }
+                    cmc_s_size = Some(s_size);
+                    cmc_s_idx = Some(idx);
+                }
+                Some(CmcTransform::M1) => {
+                    if has_cmc50_m1 {
+                        return Err(bad("recipe lists cmc50-m1 more than once"));
+                    }
+                    has_cmc50_m1 = true;
+                }
+                None => {}
+            }
+        }
+        if let Some(s_idx) = cmc_s_idx {
+            let Some(c_idx) = first_cmc_c_idx else {
+                return Err(bad("CmcS requires CmcC in the recipe"));
+            };
+            if s_idx < c_idx {
+                return Err(bad("CmcS must follow CmcC in recipe transform order"));
+            }
+        }
+        let has_cmc_s = cmc_s_size.is_some();
+        let has_cart_m1 = recipe.region(PlanRegion::Cart(Region::M1)).is_some();
+        let has_cart_s = recipe.region(PlanRegion::Cart(Region::S)).is_some();
+        let mut total: u64 = recipe
             .regions
             .iter()
             .filter(|plan| plan.region.cart().is_some())
             .map(|plan| plan.declared)
             .sum();
+        if has_cmc50_m1
+            && !has_cart_m1
+            && let Some(plan) = recipe.region(PlanRegion::M1Crypt)
+        {
+            total = total.saturating_add(plan.declared);
+        }
+        if let Some(Some(explicit_s)) = cmc_s_size
+            && !has_cart_s
+        {
+            total = total.saturating_add(explicit_s as u64);
+        }
         if total > MAX_IMAGE_BYTES {
             return Err(ImportError::TooLarge { bytes: total });
         }
-        let bad = |reason| ImportError::BadRecipe {
-            recipe: recipe.id.clone(),
-            reason,
-        };
         let slots = slots_for(self.catalogue, recipe, collection);
         let mut image =
             PreparedImage::new(&recipe.id, recipe.cart_ram).map_err(ImportError::Prepared)?;
-        let mut built: BTreeMap<Region, Vec<u8>> = BTreeMap::new();
+        let mut m1_crypt: Option<(Vec<u8>, Option<[u8; 32]>)> = None;
+        let mut m1_norm_pin: Option<[u8; 32]> = None;
+        let mut s_plan: Option<(usize, Option<[u8; 32]>)> = None;
+        if recipe
+            .transforms
+            .iter()
+            .any(|name| name == super::kof98::TRANSFORM_TOKEN)
+            && recipe.region(PlanRegion::Cart(Region::P)).is_none()
+        {
+            return Err(bad("kof98-p transform needs a P region"));
+        }
         for plan in &recipe.regions {
+            if plan.region == PlanRegion::M1Crypt && has_cmc50_m1 {
+                let len = usize::try_from(plan.declared).map_err(|_| bad("region size"))?;
+                if len != CMC50_M1_SIZE {
+                    return Err(bad("M1-crypt region must be 512 KiB"));
+                }
+                let mut bytes = vec![0_u8; len];
+                for step in &plan.steps {
+                    self.apply_step(recipe, step, &slots, &mut bytes)?;
+                }
+                m1_crypt = Some((bytes, plan.norm_sha256));
+                continue;
+            }
             let Some(region) = plan.region.cart() else {
                 continue;
             };
             let len = usize::try_from(plan.declared).map_err(|_| bad("region size"))?;
+            if region == Region::M1 && has_cmc50_m1 {
+                if !plan.steps.is_empty() {
+                    return Err(bad(
+                        "M1 region cannot have raw steps when cmc50-m1 is active",
+                    ));
+                }
+                m1_norm_pin = plan.norm_sha256;
+                continue;
+            }
+            if region == Region::S && has_cmc_s {
+                if plan.steps.iter().any(|step| !step.is_fill()) {
+                    return Err(bad("CmcS region S cannot have non-fill members"));
+                }
+                s_plan = Some((len, plan.norm_sha256));
+                continue;
+            }
             let mut bytes = vec![0_u8; len];
             for step in &plan.steps {
                 self.apply_step(recipe, step, &slots, &mut bytes)?;
             }
-            built.insert(region, bytes);
-        }
-        for transform in &recipe.transforms {
-            apply_transform(recipe, transform, &mut built)?;
-        }
-        for plan in &recipe.regions {
-            let Some(region) = plan.region.cart() else {
-                continue;
-            };
-            let bytes = built.remove(&region).ok_or_else(|| bad("missing region"))?;
+            if region == Region::P {
+                for name in &recipe.transforms {
+                    if name == super::kof98::TRANSFORM_TOKEN {
+                        super::kof98::descramble_p(&mut bytes).map_err(|error| {
+                            ImportError::SizeMismatch {
+                                member: Region::P.name().to_owned(),
+                                expected: u64::try_from(error.expected).unwrap_or(u64::MAX),
+                                actual: u64::try_from(error.actual).unwrap_or(u64::MAX),
+                            }
+                        })?;
+                    }
+                }
+            }
+            if region == Region::VA {
+                for transform in recipe
+                    .transforms
+                    .iter()
+                    .filter_map(|name| Pcm2Transform::parse_token(name))
+                {
+                    apply_pcm2(&mut bytes, transform).map_err(|err| match err {
+                        Pcm2Error::UnalignedLength { .. } => {
+                            bad("VA length is not a multiple of the PCM2 block size")
+                        }
+                        Pcm2Error::RegionTooShort { .. } => {
+                            bad("VA region is shorter than the 16 MiB PCM2 V2 span")
+                        }
+                    })?;
+                }
+            }
+            if region == Region::C {
+                for transform in recipe
+                    .transforms
+                    .iter()
+                    .filter_map(|name| CmcTransform::parse_token(name))
+                {
+                    if let CmcTransform::C { chip, key } = transform {
+                        apply_cmc_c(&mut bytes, chip, key)
+                            .map_err(|err| map_cmc_err(&recipe.id, err))?;
+                    }
+                }
+            }
             if let Some(expected) = plan.norm_sha256 {
                 let actual: [u8; 32] = Sha256::digest(&bytes).into();
                 if actual != expected {
@@ -967,6 +1102,68 @@ impl<'c> Importer<'c> {
             }
             image
                 .set_region(region, bytes)
+                .map_err(ImportError::Prepared)?;
+        }
+        if has_cmc50_m1 {
+            let Some((raw_m1, m1_crypt_pin)) = m1_crypt else {
+                return Err(bad("cmc50-m1 requires an M1-crypt region"));
+            };
+            let m1_bytes = apply_cmc50_m1(&raw_m1).map_err(|err| map_cmc_err(&recipe.id, err))?;
+            let actual: [u8; 32] = Sha256::digest(&m1_bytes).into();
+            if let Some(expected) = m1_crypt_pin
+                && actual != expected
+            {
+                return Err(ImportError::NormalizedMismatch {
+                    recipe: recipe.id.clone(),
+                    region: PlanRegion::M1Crypt.name(),
+                    expected,
+                    actual,
+                });
+            }
+            if let Some(expected) = m1_norm_pin
+                && actual != expected
+            {
+                return Err(ImportError::NormalizedMismatch {
+                    recipe: recipe.id.clone(),
+                    region: Region::M1.name(),
+                    expected,
+                    actual,
+                });
+            }
+            image
+                .set_region(Region::M1, m1_bytes)
+                .map_err(ImportError::Prepared)?;
+        }
+        if let Some(explicit_s) = cmc_s_size {
+            let s_size = match (explicit_s, s_plan) {
+                (Some(explicit), Some((declared, _))) if explicit != declared => {
+                    return Err(bad("CmcS size does not match declared S region size"));
+                }
+                (Some(explicit), _) => explicit,
+                (None, Some((declared, _))) => declared,
+                (None, None) => return Err(bad("CmcS requires a declared S region size")),
+            };
+            if s_size == 0 {
+                return Err(bad("CmcS size must be non-zero"));
+            }
+            let Some(c_bytes) = image.region(Region::C) else {
+                return Err(bad("CmcS requires a C region"));
+            };
+            let s_bytes =
+                derive_cmc_s(c_bytes, s_size).map_err(|err| map_cmc_err(&recipe.id, err))?;
+            if let Some((_, Some(expected))) = s_plan {
+                let actual: [u8; 32] = Sha256::digest(&s_bytes).into();
+                if actual != expected {
+                    return Err(ImportError::NormalizedMismatch {
+                        recipe: recipe.id.clone(),
+                        region: Region::S.name(),
+                        expected,
+                        actual,
+                    });
+                }
+            }
+            image
+                .set_region(Region::S, s_bytes)
                 .map_err(ImportError::Prepared)?;
         }
         let cartridge = Cartridge::from_image(image).map_err(ImportError::Image)?;
@@ -1215,59 +1412,22 @@ impl<'c> Importer<'c> {
     }
 }
 
-/// Whether the importer can run this static load-time transform token.
-fn is_supported_transform(token: &str) -> bool {
-    token == super::kof98::TRANSFORM_TOKEN || Pcm2Transform::parse_token(token).is_some()
+fn map_cmc_err(recipe: &str, err: CmcError) -> ImportError {
+    let reason = match err {
+        CmcError::UnalignedCLength { .. } => "C length is not a multiple of 4 bytes for CMC",
+        CmcError::UnsupportedCSize { .. } => {
+            "C size is not a power of two or 1.5x power of two groups for CMC"
+        }
+        CmcError::UnalignedSLength { .. } => "S size is not a multiple of 32 bytes for CmcS",
+        CmcError::CShortForS { .. } => "C region is shorter than the requested CmcS size",
+        CmcError::InvalidM1CryptLength { .. } => "M1-crypt length is invalid for CMC50",
+    };
+    ImportError::BadRecipe {
+        recipe: recipe.to_owned(),
+        reason,
+    }
 }
 
-/// Apply one static load-time transform in recipe order before normalized-region
-/// verification (S-NG-PROT T1–T9).
-fn apply_transform(
-    recipe: &Recipe,
-    transform: &str,
-    regions: &mut BTreeMap<Region, Vec<u8>>,
-) -> Result<(), ImportError> {
-    if transform == super::kof98::TRANSFORM_TOKEN {
-        let p = regions
-            .get_mut(&Region::P)
-            .ok_or_else(|| ImportError::BadRecipe {
-                recipe: recipe.id.clone(),
-                reason: "kof98-p transform needs a P region",
-            })?;
-        super::kof98::descramble_p(p).map_err(|error| ImportError::SizeMismatch {
-            member: Region::P.name().to_owned(),
-            expected: u64::try_from(error.expected).unwrap_or(u64::MAX),
-            actual: u64::try_from(error.actual).unwrap_or(u64::MAX),
-        })?;
-        return Ok(());
-    }
-    if let Some(pcm2) = Pcm2Transform::parse_token(transform) {
-        let va = regions
-            .get_mut(&Region::VA)
-            .ok_or_else(|| ImportError::BadRecipe {
-                recipe: recipe.id.clone(),
-                reason: "PCM2 transform needs a VA region",
-            })?;
-        apply_pcm2(va, pcm2).map_err(|err| ImportError::BadRecipe {
-            recipe: recipe.id.clone(),
-            reason: match err {
-                Pcm2Error::UnalignedLength { .. } => {
-                    "VA length is not a multiple of the PCM2 block size"
-                }
-                Pcm2Error::RegionTooShort { .. } => {
-                    "VA region is shorter than the 16 MiB PCM2 V2 span"
-                }
-            },
-        })?;
-        return Ok(());
-    }
-    Err(ImportError::RecipeUnsupported {
-        recipe: recipe.id.clone(),
-        reason: Unsupported::Transform(transform.to_owned()),
-    })
-}
-
-/// The last path component in ASCII lowercase, to compare names.
 fn base_name(name: &str) -> String {
     name.rsplit(['/', '\\'])
         .next()

@@ -2,12 +2,12 @@
 //! State chunks of the cartridge family (ADR-0021 "State identity and compatibility").
 //!
 //! Tags, behaviour epoch 4, tie revision 1, Positional schema revision 1 (`NGCT`
-//! File chunk version 3, `NGCR` version 2, `OPNB` version 2, the others version 1):
+//! File chunk version 3, `NGCR` and `OPNB` version 2, the others version 1):
 //!
 //! | File instance | Tag | Contents |
 //! |---|---|---|
-//! | `NCBD` | `NGCT` | register file, bus receipts, IPL line, host queue, board mix |
-//! | `NCS0` | `NGCR` v2 | cartridge slot 0: P bank latch, Z80 bank numbers and protection devices |
+//! | `NCBD` | `NGCT` v3 | register file, bus receipts, IPL line, host queue, board mix |
+//! | `NCS0` | `NGCR` v2 | cartridge slot 0: P bank latch, Z80 bank numbers, cartridge link window and protection devices |
 //! | `NC68`, `NCZ8` | `M68K`, `Z80 ` | the CPUs, existing codecs |
 //! | `LSPC` | `LSPC` | the video chip, existing codec |
 //! | `OPNB` | `OPNB` v2 | the YM2610 and its ADPCM-B voice (Neo Geo CD keeps v1) |
@@ -45,6 +45,7 @@ use top_cart::neogeo::{PWindows, ProtectionKind, z80_banking::Z80Banks};
 use top_m68000::M68000;
 use top_neogeo::{
     card::MemoryCard,
+    cart_link::CartLink,
     mvs::{self, Cabinet, Fit},
     profile::Board,
     protection::ProtectionState,
@@ -102,19 +103,22 @@ pod_struct!(BoardFile {
     4 => host: [Option<HostChange>; HOST_CAPACITY], 5 => mixer: NeoGeoMixer,
 });
 
-/// `NGCR` v2: the mutable state of one cartridge slot (v1 was the CORE1 layout
-/// without runtime protection devices).
+/// `NGCR` v2: the mutable state of one cartridge slot (v1 held P bank and Z80
+/// banks; v2 adds the cartridge multi-play link window for I-NG-LINK1 and
+/// runtime protection devices for I-NG-PROT1).
 #[derive(Clone, Copy)]
 struct SlotFile {
     pwin: PWindows,
     banks: Z80Banks,
+    cart_link: CartLink,
     protection: ProtectionState,
 }
 
 pod_struct!(SlotFile {
     1 => pwin: PWindows,
     2 => banks: Z80Banks,
-    3 => protection: ProtectionState,
+    3 => cart_link: CartLink,
+    4 => protection: ProtectionState,
 });
 
 /// `NGMV` v1: the cabinet outputs of the MVS.
@@ -167,9 +171,11 @@ const BOARD_FILE: Schema<BoardFile> = Schema {
     version: 3,
     previous: None,
 };
-/// Version 2 (behaviour epoch 4): adds cartridge runtime protection state
-/// (`PRO-CT0`, KOF98 overlay, Metal Slug X serial; I-NG-PROT1). Version 1
-/// belongs to epochs 1–3 and is refused by the epoch bump.
+/// Version 2 (behaviour epoch 4): adds the cartridge multi-play link window
+/// (`CartLink`, I-NG-LINK1) and runtime protection state (`PRO-CT0`, KOF98
+/// overlay, Metal Slug X serial; I-NG-PROT1) to the slot chunk. Version 1
+/// belonged to epochs 1–3 and is not read (the epoch bump already refuses
+/// earlier Files).
 const SLOT_FILE: Schema<SlotFile> = Schema {
     tag: *b"NGCR",
     version: 2,
@@ -207,6 +213,7 @@ impl FileMachine for NeoGeoMachine {
         let mut slot = SlotFile {
             pwin: c.pwin,
             banks: c.banks,
+            cart_link: c.cart_link,
             protection: c.protection,
         };
         v.instance(SLOT_PATH, &SLOT_FILE, &mut slot)?;
@@ -225,6 +232,7 @@ impl FileMachine for NeoGeoMachine {
             cabinet: cabinet.cabinet,
             rtc: rtc.chip,
             card: card.card,
+            cart_link: slot.cart_link,
             protection: slot.protection,
         };
         s.board.host = board.host;
@@ -335,6 +343,7 @@ impl Stateful for NeoGeoMachine {
             || !c.pwin.valid(config.p_len())
             || !c.banks.valid()
             || !c.card.valid()
+            || !c.cart_link.valid(config.link_profile())
             || c.ipl.level != c.regs.irq.level()
             || c.ipl.changed_at.domain != board.domain()
             || !c.ipl.direct_valid(&super::ipl_receiver(board), 7)
@@ -490,6 +499,7 @@ fn terminal_wait(tx: &Transaction) -> bool {
 struct FileConfig {
     ids: [u8; 2],
     cabinet: Vec<u8>,
+    link: [u8; 1],
     firmware: Vec<u8>,
     regions: Vec<u8>,
     protection: [u8; 2],
@@ -524,6 +534,7 @@ impl FileConfig {
             } else {
                 Vec::new()
             },
+            link: [config.link_profile() as u8],
             firmware: config.firmware_digest.iter().flatten().copied().collect(),
             regions: config.region_digest.iter().flatten().copied().collect(),
             protection: [
@@ -557,6 +568,10 @@ impl FileConfig {
                 IdentityField {
                     name: "neogeo cabinet wiring, boot dips and rtc policy",
                     bytes: &self.cabinet,
+                },
+                IdentityField {
+                    name: "neogeo cartridge link profile",
+                    bytes: &self.link,
                 },
                 IdentityField {
                     name: "neogeo firmware roles",
@@ -667,8 +682,9 @@ mod layout_tests {
     use super::*;
 
     /// The schema.lock rows of the cartridge chunks (append only).
-    // TODO(M-NG cleanup pass): compute `file::layout::<SlotFile>()` for NGCR v2,
-    // append `4e474352 2 <digest>` to `schema.lock`, and remove this `#[ignore]`.
+    ///
+    /// TODO(M-NG cleanup pass): append the `NGCR` v2 (`4e474352 2 <layout>`)
+    /// row to `schema.lock` once compiled and remove `#[ignore]`.
     #[test]
     #[ignore = "M-NG cleanup pass: refill goldens"]
     fn neogeo_chunk_layouts_are_locked() {

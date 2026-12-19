@@ -8,8 +8,9 @@
 //! phase 1). The header and the cited constants are the specification; the
 //! cabinet outputs, the DIP classes and the backup RAM rules below the
 //! constants implement the part that I-NG-MVS1 (issue #881) owns. The
-//! controller select, the peripherals and the link window are I-NG-PAD2 and
-//! I-NG-LINK1, the slot switch and the displays I-NG-SLOTS1. The calendar chip is [`super::rtc`], the
+//! no-partner link window stub is [`super::cart_link`] (I-NG-LINK1, #1063). The
+//! controller select and the peripherals are I-NG-PAD2, the slot switch and the
+//! displays I-NG-SLOTS1. The calendar chip is [`super::rtc`], the
 //! memory card [`super::card`], slot switching and the LED displays
 //! [`super::slots`]. The 68000 map, the status-register layout, the system
 //! latch, the watchdog and the sense bits are S-NG-SYS ([`super::board`]);

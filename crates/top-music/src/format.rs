@@ -321,6 +321,13 @@ fn migrate(version: i64, value: &mut toml::Value) -> Result<i64, Error> {
             "Neo Geo Pocket requires schema 6",
         )?;
     }
+    if version < 7 {
+        require(
+            value.get("target").and_then(toml::Value::as_str) != Some("neogeo"),
+            "target",
+            "Neo Geo cartridge requires schema 7",
+        )?;
+    }
     value["version"] = toml::Value::Integer(version + 1);
     Ok(version + 1)
 }
@@ -485,7 +492,8 @@ fn validate_instrument(
         Instrument::Dac(dac)
         | Instrument::Pcm(dac)
         | Instrument::Pwm(dac)
-        | Instrument::AdpcmA(dac) => {
+        | Instrument::AdpcmA(dac)
+        | Instrument::AdpcmB(dac) => {
             return require(
                 dac.root_note <= 119 && samples.contains_key(&dac.sample),
                 path,
@@ -725,13 +733,13 @@ fn validate_row(
 
 fn valid_effect(effect: Effect, sub: &Subsong, target: System, channel: usize) -> bool {
     let Effect { command, value } = effect;
-    if target == System::Ngcd {
+    if matches!(target, System::Ngcd | System::NeoGeo) {
         return match command {
             9 => sub.grooves.contains_key(&Id(value)),
             0xB => usize::from(value) < sub.orders.len(),
             0xA | 0xD | 0xEC | 0xED => true,
             0xF => value != 0,
-            0..=4 => channel < 7,
+            0..=4 => channel < 7 || (target == System::NeoGeo && channel == 13),
             0x10 => channel < 4 && value >> 4 <= 1 && value & 15 <= 7,
             0x11 | 0x61 => channel < 4 && value <= 7,
             0x12..=0x15 => channel < 4 && value <= 127,

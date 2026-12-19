@@ -635,6 +635,9 @@ fn neogeo_chunk_layouts() {
         layout::<top_core::neogeo::Upd4990a>(),
         0xf185_1834_50f8_b4fd
     );
+    // I-NG-LINK1: the cartridge multi-play link window (NGCR v2).
+    // TODO(M-NG cleanup pass): replace 0 with the computed layout::<CartLink>() digest.
+    assert_eq!(layout::<top_core::neogeo::CartLink>(), 0);
     // TODO(M-NG cleanup pass): pin layout digests for I-NG-PROT1 types:
     // layout::<top_core::neogeo::ProCt0>()
     // layout::<top_core::neogeo::Kof98Overlay>()
@@ -732,8 +735,8 @@ fn neogeo_cartridge_chunk_and_run_identity() {
 /// sealed RTC seed, an initial backup image) is one identity; its File of a
 /// fixture run restores to a machine that runs on to the same File, and the
 /// same run is equal across Fast, Exact and Audit.
-// TODO(M-NG cleanup pass): remove this `#[ignore]` once `4e474352 2 <digest>`
-// is appended to `schema.lock`.
+///
+/// TODO(M-NG cleanup pass): unignore once `NGCR` v2 is appended to `schema.lock`.
 #[test]
 #[ignore = "M-NG cleanup pass: refill goldens"]
 fn neogeo_cabinet_boot_inputs_are_continuous_across_a_file() {
@@ -842,8 +845,8 @@ fn neogeo_cabinet_boot_inputs_are_continuous_across_a_file() {
 /// switch and initial 2 KiB image) are not part of machine identity on either
 /// AES or MVS, so a File saved with a card restores into a machine booted
 /// without one and runs identically across Fast, Exact and Audit.
-// TODO(M-NG cleanup pass): remove this `#[ignore]` once `4e474352 2 <digest>`
-// is appended to `schema.lock`.
+///
+/// TODO(M-NG cleanup pass): unignore once `NGCR` v2 is appended to `schema.lock`.
 #[test]
 #[ignore = "M-NG cleanup pass: refill goldens"]
 fn neogeo_card_boot_inputs_are_continuous_across_a_file() {
