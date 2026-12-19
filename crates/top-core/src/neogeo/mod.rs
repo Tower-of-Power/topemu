@@ -56,18 +56,25 @@ mod tests;
 #[cfg(test)]
 mod tie_tests;
 
-pub use top_cart::neogeo::{Cartridge, FixBank, LinkProfile};
+pub use top_cart::neogeo::{Cartridge, FixBank, LinkProfile, MslugxWorkRamHack, ProtectionKind};
 pub use top_neogeo::card::MemoryCard;
 pub use top_neogeo::cart_link::CartLink;
 pub use top_neogeo::mvs::{Cabinet, Fit};
 pub use top_neogeo::profile::{Board, Firmware, FirmwareError};
+pub use top_neogeo::protection::{
+    Kof98Overlay, Kof98OverlayState, MSLUGX_WORKRAM_HACK, MslugxSerial, ProCt0, ProtectionState,
+    PvcDevice, PvcTrigger,
+};
 pub use top_neogeo::rtc::{Calendar, RtcPolicy, Upd4990a};
 pub use top_neogeo::{
-    board, card, cart_link, fetch, irq, latch, link, map, mvs, pcm, profile as board_profile, regs,
-    rtc, slots, watchdog,
+    board, card, cart_link, fetch, inspect, irq, latch, link, map, mvs, pcm,
+    profile as board_profile, protection, regs, rtc, slots, watchdog,
 };
 
-pub use debugger::{NeoGeoCpu, NeoGeoDebugMemory, NeoGeoFixSource};
+pub use debugger::{
+    NeoGeoBanksProtectionView, NeoGeoCpu, NeoGeoDebugMemory, NeoGeoFixSource, NeoGeoProtectionView,
+    NeoGeoSystemSnapshot,
+};
 pub use sound_player::{SoundPlayer, SoundPlayerBackend};
 pub use state::NeoGeoScalars;
 pub use top_lspc::{
@@ -99,11 +106,14 @@ use top_z80::{Silicon, Z80, Z80Config, Z80Inputs};
 const MAIN: u8 = 0;
 const SOUND: u8 = 1;
 const HOST_CAPACITY: usize = 32;
-/// Behaviour epoch 4 of the cartridge family (ADR-0021 "State identity"): epoch
+/// Behaviour epoch 5 of the cartridge family (ADR-0021 "State identity"): epoch
 /// 1 was the CORE1 board; epoch 2 added the MVS cabinet devices (I-NG-MVS1);
 /// epoch 3 added the 2 KiB JEIDA memory card on both boards (I-NG-CARD1);
-/// epoch 4 adds the cartridge multi-play link window (I-NG-LINK1).
-const BEHAVIOUR_EPOCH: u32 = 4;
+/// epoch 4 added the cartridge multi-play link window (I-NG-LINK1) and runtime
+/// protection devices (I-NG-PROT1) in `NGCR` v2; epoch 5 adds `NEO-PVC` runtime
+/// state (`PvcDevice` and volatile 8 KiB RAM block `NCS0` key 1, I-NG-PVC1) in
+/// `NGCR` v3.
+const BEHAVIOUR_EPOCH: u32 = 5;
 /// NG tie revision 1 (ADR-0021 "What happens at one tick").
 const TIE_REVISION: u8 = 1;
 
@@ -318,6 +328,18 @@ impl NeoGeoConfig {
 
     fn p_len(&self) -> usize {
         self.cartridge.as_ref().map_or(0, |c| c.p.len())
+    }
+
+    pub(super) fn protection(&self) -> ProtectionKind {
+        self.cartridge
+            .as_ref()
+            .map_or(ProtectionKind::None, |c| c.protection)
+    }
+
+    pub(super) fn mslugx_workram_hack_enabled(&self) -> bool {
+        self.cartridge
+            .as_ref()
+            .is_none_or(|c| c.mslugx_workram_hack == MslugxWorkRamHack::Enabled)
     }
 
     fn link_profile(&self) -> LinkProfile {
@@ -1042,6 +1064,17 @@ impl System<NeoGeo> {
         if let Some(c) = cartridge.as_ref().filter(|c| c.link != LinkProfile::None) {
             fingerprint.update([b'L', c.link as u8]);
         }
+        // The recipe's runtime protection device (and HACK-0028 policy for
+        // Metal Slug X) changes bus behaviour and state validation.
+        if let Some(c) = cartridge
+            .as_ref()
+            .filter(|c| c.protection != ProtectionKind::None)
+        {
+            fingerprint.update([b'P', c.protection as u8]);
+            if c.protection == ProtectionKind::MslugxSerial {
+                fingerprint.update([b'H', c.mslugx_workram_hack as u8]);
+            }
+        }
         let fingerprint = {
             let mut out = [0; 16];
             out.copy_from_slice(&fingerprint.finalize()[..16]);
@@ -1056,7 +1089,15 @@ impl System<NeoGeo> {
             firmware_digest,
             region_digest,
         };
-        let mut memory = Memory::new(board, cabinet.backup.as_deref(), card.image.as_deref());
+        let has_pvc = cartridge
+            .as_ref()
+            .is_some_and(|c| c.protection == ProtectionKind::Pvc);
+        let mut memory = Memory::new(
+            board,
+            cabinet.backup.as_deref(),
+            card.image.as_deref(),
+            has_pvc,
+        );
         memory.video.enable_video(true);
         let controls = Controls::new(board, 0, &cabinet_config, &card_config);
         let mut machine = Synced::new(
@@ -1174,6 +1215,41 @@ impl System<NeoGeo> {
     #[must_use]
     pub const fn neogeo_card(&self) -> MemoryCard {
         self.machine.sys.controls.card
+    }
+
+    /// The SHA-256 of the guest-order BIOS image running on this board
+    /// (`firmware_digest[0]`), used by host persistence for MVS cabinet
+    /// BIOS-change detection (ADR-0021 "Durable storage" rule 1).
+    #[must_use]
+    pub const fn neogeo_bios_sha256(&self) -> [u8; 32] {
+        self.machine.sys.config.firmware_digest[0]
+    }
+
+    /// The SHA-256 digests of BIOS, SM1, SFIX and L0 in role order (zero for an
+    /// absent role).
+    #[must_use]
+    pub const fn neogeo_firmware_digests(&self) -> [[u8; 32]; 4] {
+        self.machine.sys.config.firmware_digest
+    }
+
+    /// Replace the live 2 KiB memory-card image and its physical write-protect
+    /// switch (for runtime card swaps; presence changes use
+    /// [`Input::CardInserted`]). Does not alter the boot seal.
+    ///
+    /// # Panics
+    /// Panics if the internal card block length disagrees with `MEMCARD_BYTES`
+    /// (unreachable for a validly constructed machine).
+    pub fn neogeo_replace_card(
+        &mut self,
+        image: &[u8; board::MEMCARD_BYTES],
+        write_protected: bool,
+    ) {
+        assert!(self.machine.sys.memory.card.write(0, image));
+        self.machine
+            .sys
+            .controls
+            .card
+            .set_write_protected(write_protected);
     }
 
     /// The current 2 KiB memory-card image (AES and MVS). The frontend persists

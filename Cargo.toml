@@ -18,6 +18,7 @@ members = [
     "crates/top-ngp",
     "crates/top-md",
     "crates/top-a2600",
+    "crates/top-sms",
     "crates/top-probe",
     "crates/top-host-api",
     "crates/top-session",

@@ -638,6 +638,12 @@ fn neogeo_chunk_layouts() {
     // I-NG-LINK1: the cartridge multi-play link window (NGCR v2).
     // TODO(M-NG cleanup pass): replace 0 with the computed layout::<CartLink>() digest.
     assert_eq!(layout::<top_core::neogeo::CartLink>(), 0);
+    // TODO(M-NG cleanup pass): pin layout digests for I-NG-PROT1 / I-NG-PVC1 types:
+    // layout::<top_core::neogeo::ProCt0>()
+    // layout::<top_core::neogeo::Kof98Overlay>()
+    // layout::<top_core::neogeo::MslugxSerial>()
+    // layout::<top_core::neogeo::PvcDevice>()
+    // layout::<top_core::neogeo::ProtectionState>()
     // I-NG-OPNB2: the cartridge chip is OPNB v2 (it adds the ADPCM-B voice) and
     // the Neo Geo CD chunk is still v1 with its old layout digest.
     assert_eq!(
@@ -658,6 +664,10 @@ fn neogeo_chunk_layouts() {
     );
 }
 
+// TODO(M-NG cleanup pass): fill in the layout digests for ProCt0, Kof98Overlay,
+// MslugxSerial, PvcDevice and ProtectionState, append NGCR v3
+// (`4e474352 3 <digest>`) to `schema.lock`, fill GATE #1161 goldens, and remove
+// this `#[ignore]`.
 #[test]
 #[ignore = "M-NG cleanup pass: refill goldens"]
 fn neogeo_cartridge_chunk_and_run_identity() {
@@ -668,7 +678,7 @@ fn neogeo_cartridge_chunk_and_run_identity() {
     for board in [Board::Mvs, Board::Aes] {
         let runs = KINDS.map(|kind| {
             let mut system = neogeo_fixture(board);
-            assert_eq!(system.behaviour_epoch(), 4);
+            assert_eq!(system.behaviour_epoch(), 5);
             let mut trace = Inspect::trace(Trace::default(), kind);
             let at = Time {
                 domain: board.domain(),
@@ -706,7 +716,7 @@ fn neogeo_cartridge_chunk_and_run_identity() {
         neogeo_fixture(Board::Aes).neogeo_state_identity(),
     );
     assert_ne!(mvs.0, aes.0);
-    assert_eq!((mvs.1, aes.1), (4, 4));
+    assert_eq!((mvs.1, aes.1), (5, 5));
     let boot_files = [Board::Mvs, Board::Aes].map(neogeo_boot_file);
     eprintln!(
         "GATE #1161 schema MVS={:#x} AES={:#x} boot-file={boot_files:?}",

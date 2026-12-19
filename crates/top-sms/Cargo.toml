@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: MPL-2.0
+[package]
+name = "top-sms"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Master System, Game Gear, SG-1000 and SC-3000 family hardware for TopEmu"
+
+[lints]
+workspace = true
+
+[dependencies]
+top-bus = { path = "../top-bus" }
+top-state = { path = "../top-state" }
+top-time = { path = "../top-time" }

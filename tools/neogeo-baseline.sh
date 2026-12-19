@@ -1,0 +1,107 @@
+#!/bin/sh
+# SPDX-License-Identifier: MPL-2.0
+# I-NG-BOOT1: run Neo Geo AES/MVS stock firmware qualification (docs/process/NEOGEO-QUALIFICATION.md).
+#
+#   tools/neogeo-baseline.sh public
+#       Synthetic checks only: no firmware, cartridge or game data. Set CARGO to
+#       a wrapper (for example `top-cargo`) to share a target directory.
+#
+#   tools/neogeo-baseline.sh private [--print]
+#       Runs `top-run --neogeo-qualify` across docs/process/neogeo-boot-matrix.tsv.
+#       With --print it emits fresh TSV rows instead of comparing against pinned
+#       digests. Files are matched strictly by SHA-1. Environment:
+#         TOP_RUN              path to a release top-run (default: target/release/top-run)
+#         TOP_CORPUS_DIR       root directory holding Neo Geo firmware sets or loose files
+#         TOP_NEOGEO_BIOS_DIR  optional override for firmware directory
+#         TOP_NEOGEO_CART      optional path to an unprotected cartridge (.zip/.neo/prepared)
+#         TOP_NEOGEO_BIOS_ZIP  optional BIOS zip for split cartridge archives
+#         TOP_NEOGEO_MATRIX    matrix TSV path override
+#
+# Nothing is copied or committed; private media is read in place only.
+set -eu
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+matrix=${TOP_NEOGEO_MATRIX:-$root/docs/process/neogeo-boot-matrix.tsv}
+cargo=${CARGO:-cargo}
+
+public() {
+    cd "$root"
+    "$cargo" test -p top-content --lib neogeo::qualify
+    "$cargo" test -p top-content --test neogeo_boot
+    "$cargo" test -p top-run neogeo_qualify
+}
+
+private() {
+    mode=${1:-check}
+    run=${TOP_RUN:-$root/target/release/top-run}
+    bios_dir=${TOP_NEOGEO_BIOS_DIR:-${TOP_CORPUS_DIR:-}}
+    [ -x "$run" ] || { echo "top-run not found: set TOP_RUN to a release build" >&2; exit 2; }
+    [ -n "$bios_dir" ] && [ -d "$bios_dir" ] || {
+        echo "set TOP_CORPUS_DIR or TOP_NEOGEO_BIOS_DIR to a directory holding firmware" >&2
+        exit 2
+    }
+    work=$(mktemp -d "${TMPDIR:-.}/neogeo-baseline.XXXXXX")
+    trap 'rm -rf "$work"' EXIT
+    grep -v '^#' "$matrix" | grep -v '^$' >"$work/rows"
+    tab=$(printf '\t')
+    status=0
+    while IFS="$tab" read -r gate row bios_sha1 cart_sha256 fields row_status video_digest audio_digest backup_sha256 detail; do
+        if [ "$row" = - ] || [ "$row_status" = unadopted ]; then
+            echo "SKIP  $gate - $bios_sha1 (unadopted)" >&2
+            continue
+        fi
+        set -- --neogeo-qualify --gate "$gate" --row "$row" --bios-dir "$bios_dir" --bios-sha1 "$bios_sha1" --fields "$fields" --print
+        case "$gate" in
+            aes-cart-title|mvs-game-boot)
+                if [ -z "${TOP_NEOGEO_CART:-}" ]; then
+                    echo "SKIP  $gate $row $bios_sha1 (TOP_NEOGEO_CART not set)" >&2
+                    continue
+                fi
+                set -- "$@" --cart "$TOP_NEOGEO_CART"
+                if [ -n "${TOP_NEOGEO_BIOS_ZIP:-}" ]; then
+                    set -- "$@" --bios-zip "$TOP_NEOGEO_BIOS_ZIP"
+                fi
+                ;;
+        esac
+        if ! "$run" "$@" >"$work/out" 2>"$work/err"; then
+            if [ "$mode" = --print ] && [ -s "$work/out" ]; then
+                cat "$work/out"
+            else
+                echo "UNQUALIFIED  $gate $row $bios_sha1" >&2
+                cat "$work/err" >&2
+                status=1
+            fi
+            continue
+        fi
+        if [ "$mode" = --print ]; then
+            cat "$work/out"
+            continue
+        fi
+        if [ "$row_status" != qualified ]; then
+            echo "SKIP  $gate $row $bios_sha1 (matrix status: $row_status)" >&2
+            continue
+        fi
+        got_video=$(cut -f7 "$work/out")
+        got_audio=$(cut -f8 "$work/out")
+        got_backup=$(cut -f9 "$work/out")
+        if [ "$video_digest" != - ] && [ "$got_video" != "$video_digest" ]; then
+            echo "DIFF  $gate $row $bios_sha1 video want=$video_digest got=$got_video"
+            status=1
+        elif [ "$audio_digest" != - ] && [ "$got_audio" != "$audio_digest" ]; then
+            echo "DIFF  $gate $row $bios_sha1 audio want=$audio_digest got=$got_audio"
+            status=1
+        elif [ "$backup_sha256" != - ] && [ "$got_backup" != "$backup_sha256" ]; then
+            echo "DIFF  $gate $row $bios_sha1 backup want=$backup_sha256 got=$got_backup"
+            status=1
+        else
+            echo "OK    $gate $row $bios_sha1"
+        fi
+    done <"$work/rows"
+    exit $status
+}
+
+case "${1:-}" in
+public) public ;;
+private) shift; private "${1:-check}" ;;
+*) echo "usage: $0 public | private [--print]" >&2; exit 2 ;;
+esac

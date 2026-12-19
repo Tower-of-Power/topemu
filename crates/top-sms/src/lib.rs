@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Master System, Game Gear, SG-1000 and SC-3000 family hardware (ADR-0015).
+//!
+//! [`link`] owns the connected Game Gear EXT cable, crossed-pin wiring,
+//! 8N1 UART TX/RX framing, `/NMI` latches, and link option types (SMS system
+//! §5.3). `System<Sms>`, `System<GgPair>`, pair scheduling, two-machine state,
+//! SIO routing, and debugger integration stay in `top-core::sms`, which
+//! re-exports the public link items so existing paths keep working. This crate
+//! must not depend on `top-core`, `top-session`, `top-runtime`, or
+//! `top-content`.
+
+#![no_std]
+#![forbid(unsafe_code)]
+#![deny(clippy::float_arithmetic)]
+
+pub mod link;
+
+/// NTSC Master System and Game Gear reference ticks per second (ADR-0015):
+/// three ticks per 53,693,175 Hz master clock, sourced from
+/// [`top_time::md_ticks_per_second`].
+pub const TICK_RATE: u64 = top_time::md_ticks_per_second(false);

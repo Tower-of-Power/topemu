@@ -18,6 +18,8 @@ This record decides software boundaries and reproducible demo policy. The linked
 
 Use **`System<Sms>`**. `Sms` is the static `Composition` marker in `top-core::sms`. Its `SmsMachine` contains one `top-z80` bus master, WRAM, the selected cartridge, board I/O, passive video and sound devices, the mixer and the accepted-event queue. Resolve an immutable board profile at load. It selects the CPU wiring, clock ratios, VDP revision, pins, PSG variant and routing, FM presence and boot preset. The system that a host reports is **Master System** or **Game Gear**. They share the implementation, with distinct identities.
 
+The [`top-sms`](../../crates/top-sms/src/lib.rs) family crate (`#![no_std]`, `#![forbid(unsafe_code)]`) owns the connected Game Gear EXT cable, crossed-pin wiring, 8N1 UART TX/RX framing, `/NMI` latches, and link option types ([`link.rs`](../../crates/top-sms/src/link.rs)), with independent local tests (`cargo test -p top-sms --lib`). It sources `TICK_RATE` from `top_time::md_ticks_per_second(false)` and must remain independent of `top-core`, `top-session`, `top-runtime`, `top-content`, and sibling family crates. `top-core::sms` keeps `System<Sms>`, `System<GgPair>`, pair scheduling, two-machine state, SIO routing, and debugger integration, and re-exports the public link items and `TICK_RATE`.
+
 | D1 demo profile | Parts and boot | Observable result |
 |---|---|---|
 | SMS2 export NTSC | 315-5237 I/O and 315-5246 VDP, linear or Sega cart, direct boot | First fetch at cartridge $0000. Two-button ports, console Pause, mono PSG, FM absent. |
@@ -375,7 +377,7 @@ these three crates. [Session](../../crates/top-session/src/sms.rs),
 
 ### Cable, registers and simultaneous effects
 
-Implement the connected cable from `system §5.3` (`crates/top-core/src/sms/link.rs`).
+Implement the connected cable from `system §5.3` (`crates/top-sms/src/link.rs`).
 The pair owns UARTs, request latches, resolved and delivered levels and
 pending transitions in its scalars, outside serialized `Io`. Route linked
 $01–$05 accesses and $DC/$DD pin aliases through the pair bus. Feed each

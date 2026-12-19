@@ -32,6 +32,9 @@ pub use debug::lspc::cartridge_lspc_view;
 pub use debug::neo::{
     NEO_M68K, NEO_M68K_SPACE, NEO_Z80, NEO_Z80_SPACE, NeoMapAccess, NeoMapRegion,
 };
+pub use debug::neo_system::{
+    cartridge_protection_view, cartridge_system_view, debug_dips_write_error,
+};
 pub use debug::ngp::{
     FLASH0 as NGP_FLASH0, FLASH1 as NGP_FLASH1, NgpDebugSession, NgpRun,
     SHARED_RAM as NGP_SHARED_RAM, SOUND_Z80 as NGP_SOUND_Z80,
@@ -54,11 +57,17 @@ mod md;
 mod mdcd;
 pub mod mld;
 pub use mld::MldSession;
+pub mod neogeo_persist;
+mod neogeo_saves;
 mod ngcd;
 mod ngcd_video;
 mod ngp;
 mod ngp_saves;
 pub use mars::S32xView;
+pub use neogeo_saves::{
+    NeoGeoSaves, NeoGeoStart, OpenError as NeoGeoOpenError, OpenRequest as NeoGeoOpenRequest,
+    RtcChoice as NeoGeoRtcChoice, RtcSeed as NeoGeoRtcSeed, open as neogeo_open_saves,
+};
 pub use ngcd::{
     NGCD_FAST_CD_WARNING, NGCD_PROTECTION_OPTION_KEY, NGCD_RUN_AHEAD_KEY, NGCD_SPEED_OPTION_KEY,
     NgcdFirmwareClass, NgcdReplayIdentity, NgcdSession, ResolvedNgcdSettings, ngcd_card_filename,

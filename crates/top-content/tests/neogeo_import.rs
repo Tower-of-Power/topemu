@@ -1168,3 +1168,146 @@ fn the_same_inputs_give_the_same_image_every_time() {
         second.cartridge.image().encode()
     );
 }
+
+#[test]
+fn kof98_p_transform_runs_before_normalized_hash_check() {
+    use top_content::neogeo::kof98;
+
+    let parts = Parts::new();
+    let raw_p = pattern(9, kof98::P_BYTES);
+    let mut expected_p = raw_p.clone();
+    kof98::descramble_p(&mut expected_p).unwrap();
+    let p_len = kof98::P_BYTES;
+    let lines = vec![
+        header(&Recipe {
+            set: "kof98syn",
+            transforms: kof98::TRANSFORM_TOKEN,
+            devices: "kof98-overlay",
+            ..Recipe::default()
+        }),
+        format!("G\tP\t{p_len}\t{}", sha256_hex(&expected_p)),
+        step("kof98-p.p1", &raw_p, &format!("Copy:0:{p_len}"), ""),
+        "G\tS\t32\t".to_owned(),
+        step("s1.s1", &parts.s1, "Copy:0:32", ""),
+        "G\tM1\t4\t".to_owned(),
+        step("m1.m1", &parts.m1, "Copy:0:4", ""),
+        "G\tVA\t8\t".to_owned(),
+        step("v1.v1", &parts.v1, "Copy:0:8", ""),
+        "G\tC\t256\t".to_owned(),
+        step("c1.c1", &parts.c1, "Lane2:0:128", ""),
+        step("c2.c2", &parts.c2, "Lane2:1:128", ""),
+    ];
+    let catalogue = Catalogue::parse(&lines.join("\n")).unwrap();
+    let archive = parts.shared(MemoryStore::new().with("kof98-p.p1", &raw_p));
+    let collection = Collection::new("kof98syn.zip", &archive);
+
+    // Without offering the runtime overlay device, the set is refused by device.
+    let err = Importer::new(&catalogue)
+        .import_set(None, &collection)
+        .unwrap_err();
+    assert_eq!(
+        unsupported(err),
+        Unsupported::Device("kof98-overlay".to_owned())
+    );
+
+    // With the device offered, kof98-p runs and satisfies the pinned normalized SHA-256.
+    let got = Importer::new(&catalogue)
+        .with_devices(&["kof98-overlay"])
+        .import_set(None, &collection)
+        .unwrap();
+    assert_eq!(got.cartridge.p(), expected_p.as_slice());
+
+    // A kof98-p recipe whose P region is not 6 MiB fails with a typed SizeMismatch.
+    let bad_lines = parts.recipe(
+        &Recipe {
+            set: "badkof98",
+            transforms: kof98::TRANSFORM_TOKEN,
+            ..Recipe::default()
+        },
+        "a-p1.p1",
+        &parts.a_p1,
+    );
+    let bad_cat = Catalogue::parse(&bad_lines.join("\n")).unwrap();
+    let bad_archive = parts.alpha_archive();
+    let err = Importer::new(&bad_cat)
+        .import_set(None, &Collection::new("badkof98.zip", &bad_archive))
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        ImportError::SizeMismatch {
+            expected,
+            actual: 8,
+            ..
+        } if expected == u64::try_from(kof98::P_BYTES).unwrap()
+    ));
+}
+
+#[test]
+fn pvc_p_transform_runs_before_normalized_hash_check() {
+    use top_content::neogeo::pvc;
+
+    let parts = Parts::new();
+    let p_len = pvc::PVC_P_8M_BYTES;
+    let raw_p = pattern(11, p_len);
+    let mut expected_p = raw_p.clone();
+    pvc::apply_pvc_p(&mut expected_p, pvc::PvcTransform::Mslug5).unwrap();
+    let lines = vec![
+        header(&Recipe {
+            set: "pvcsyn",
+            transforms: pvc::PvcTransform::Mslug5.token(),
+            devices: "pvc",
+            ..Recipe::default()
+        }),
+        format!("G\tP\t{p_len}\t{}", sha256_hex(&expected_p)),
+        step("pvc-p.p1", &raw_p, &format!("Copy:0:{p_len}"), ""),
+        "G\tS\t32\t".to_owned(),
+        step("s1.s1", &parts.s1, "Copy:0:32", ""),
+        "G\tM1\t4\t".to_owned(),
+        step("m1.m1", &parts.m1, "Copy:0:4", ""),
+        "G\tVA\t8\t".to_owned(),
+        step("v1.v1", &parts.v1, "Copy:0:8", ""),
+        "G\tC\t256\t".to_owned(),
+        step("c1.c1", &parts.c1, "Lane2:0:128", ""),
+        step("c2.c2", &parts.c2, "Lane2:1:128", ""),
+    ];
+    let catalogue = Catalogue::parse(&lines.join("\n")).unwrap();
+    let archive = parts.shared(MemoryStore::new().with("pvc-p.p1", &raw_p));
+    let collection = Collection::new("pvcsyn.zip", &archive);
+
+    // Without offering the runtime PVC device, the set is refused by device.
+    let err = Importer::new(&catalogue)
+        .import_set(None, &collection)
+        .unwrap_err();
+    assert_eq!(unsupported(err), Unsupported::Device("pvc".to_owned()));
+
+    // With the device offered, pvc-p-mslug5 runs and satisfies the pinned normalized SHA-256.
+    let got = Importer::new(&catalogue)
+        .with_devices(&["pvc"])
+        .import_set(None, &collection)
+        .unwrap();
+    assert_eq!(got.cartridge.p(), expected_p.as_slice());
+
+    // A pvc-p recipe whose P region has the wrong size fails with a typed SizeMismatch.
+    let bad_lines = parts.recipe(
+        &Recipe {
+            set: "badpvc",
+            transforms: pvc::PvcTransform::Kof2003.token(),
+            ..Recipe::default()
+        },
+        "a-p1.p1",
+        &parts.a_p1,
+    );
+    let bad_cat = Catalogue::parse(&bad_lines.join("\n")).unwrap();
+    let bad_archive = parts.alpha_archive();
+    let err = Importer::new(&bad_cat)
+        .import_set(None, &Collection::new("badpvc.zip", &bad_archive))
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        ImportError::SizeMismatch {
+            expected,
+            actual: 8,
+            ..
+        } if expected == u64::try_from(pvc::PVC_P_9M_BYTES).unwrap()
+    ));
+}

@@ -7,7 +7,8 @@
 //! port answers nothing rather than a value that would differ from the bus
 //! read, and the Z80 bank-select ports never move a bank.
 use super::{
-    Fetch, FixBank, NeoGeo, NeoGeoMachine, TABLE,
+    Board, Cabinet, Fetch, Fit, FixBank, Kof98OverlayState, MemoryCard, NeoGeo, NeoGeoMachine,
+    ProtectionKind, PvcDevice, RtcPolicy, TABLE, Upd4990a, inspect, latch,
     memory::{self, SOUND_RAM, WORK},
 };
 use crate::{
@@ -54,6 +55,8 @@ pub enum NeoGeoDebugMemory {
     CartridgeFix,
     /// The board SFIX ROM, empty on the AES.
     BoardFix,
+    /// The 8 KiB volatile `NEO-PVC` cartridge RAM at `$2FE000..=$2FFFFF` (empty unless PVC).
+    PvcRam,
 }
 
 /// Which fix source the system latch selects.
@@ -63,6 +66,103 @@ pub enum NeoGeoFixSource {
     Cartridge,
     /// The board SFIX ROM.
     Board,
+}
+
+/// Live state of the fitted cartridge runtime protection device, for the
+/// debugger banks/protection panel model (T-NEO-DBG6, I-NG-PROT1).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NeoGeoProtectionView {
+    /// Plain cartridge (no runtime protection device).
+    None,
+    /// `PRO-CT0` / `ALPHA-8921` challenge-response serializer (S-NG-PROT R4).
+    ProCt0 {
+        shift_register: u32,
+        load: bool,
+        even: bool,
+        h: bool,
+    },
+    /// KOF98 `$000100..=$000103` header overlay (S-NG-PROT R3).
+    Kof98Overlay { state: Kof98OverlayState },
+    /// Metal Slug X serial protection state (S-NG-PROT R5).
+    MslugxSerial {
+        command: u16,
+        counter: u16,
+        workram_hack_enabled: bool,
+        workram_hack_fired: bool,
+    },
+    /// `NEO-PVC` cartridge RAM, colour conversion and banking (S-NG-PROT R2).
+    Pvc {
+        bank_base: u32,
+        unpack_input: u16,
+        unpack_gb: u16,
+        unpack_dr: u16,
+        pack_gb: u16,
+        pack_dr: u16,
+        pack_output: u16,
+        bank_regs: [u8; 4],
+    },
+}
+
+/// Side-effect-free snapshot of the cartridge bank latches and runtime
+/// protection state at the current cut, for the debugger banks/protection
+/// panel model (T-NEO-DBG6, I-NG-PROT1).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NeoGeoBanksProtectionView {
+    /// Whether a cartridge is fitted in slot 0.
+    pub cartridge_present: bool,
+    /// Active P bank latch (`0..=7`).
+    pub p_bank: u8,
+    /// P byte offset mapped to `$200000` (plain banked window).
+    pub p_bank_base: usize,
+    /// NEO-ZMC Z80 bank numbers for windows `$F000`, `$E000`, `$C000`, `$8000`.
+    pub z80_banks: [u8; 4],
+    /// The recipe's fix bank type.
+    pub fix_bank: FixBank,
+    /// Active runtime protection device and its live chip state.
+    pub protection: NeoGeoProtectionView,
+}
+
+/// Side-effect-free snapshot of the Neo Geo cartridge system state at a cut,
+/// for the debugger system panel (T-NEO-DBG6, #944).
+#[allow(clippy::struct_excessive_bools)] // Independent hardware latch and level flags.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NeoGeoSystemSnapshot {
+    pub board: Board,
+    pub cut: Time,
+    pub tick_hz: u64,
+    pub latch_bits: u8,
+    pub shadow: bool,
+    pub cartridge_vectors: bool,
+    pub cartridge_source: bool,
+    pub sram_writable: bool,
+    pub palette_bank: bool,
+    pub card_lock1_q2: bool,
+    pub card_lock2_q3: bool,
+    pub card_writable: bool,
+    pub card_normal_space: bool,
+    pub irq_flops: u8,
+    pub irq_level: u8,
+    pub watchdog_due: u64,
+    pub dips: u8,
+    pub boot_dips: u8,
+    pub coins: u8,
+    pub service: bool,
+    pub test: bool,
+    pub fit: Fit,
+    pub cabinet: Option<Cabinet>,
+    pub rtc_policy: RtcPolicy,
+    pub rtc: Option<Upd4990a>,
+    pub rtc_bits: u8,
+    pub backup_view: Option<inspect::BackupRamView>,
+    pub card: MemoryCard,
+    pub card_view: inspect::CardFormatView,
+    pub active_slot: u8,
+    pub slot_count: u8,
+    pub fix_source: NeoGeoFixSource,
+    pub banks_protection: NeoGeoBanksProtectionView,
+    pub cart_link_status: Option<u8>,
+    pub debug_dip_ptr: Option<u32>,
+    pub debug_dips: Option<[u8; 2]>,
 }
 
 impl System<NeoGeo> {
@@ -103,6 +203,11 @@ impl System<NeoGeo> {
             NeoGeoDebugMemory::Sprites => sys.config.cartridge.as_ref().map_or(&[], |c| &c.c),
             NeoGeoDebugMemory::CartridgeFix => sys.config.cartridge.as_ref().map_or(&[], |c| &c.s),
             NeoGeoDebugMemory::BoardFix => sys.config.firmware.sfix().unwrap_or(&[]),
+            NeoGeoDebugMemory::PvcRam => sys
+                .memory
+                .pvc_ram
+                .as_ref()
+                .map_or(&[], top_state::MemBlock::bytes),
         }
     }
 
@@ -168,6 +273,196 @@ impl System<NeoGeo> {
     #[must_use]
     pub fn neogeo_lspc_controls(&self) -> super::LspcControls {
         self.machine.sys.memory.video.controls(self.cut().edge)
+    }
+
+    /// Side-effect-free snapshot of the cartridge bank latches and runtime
+    /// protection device state at this cut (banks/protection panel model).
+    #[must_use]
+    pub fn neogeo_debug_banks_protection(&self) -> NeoGeoBanksProtectionView {
+        let sys = &self.machine.sys;
+        let c = &sys.controls;
+        let protection = match sys.config.protection() {
+            ProtectionKind::None => NeoGeoProtectionView::None,
+            ProtectionKind::ProCt0 => NeoGeoProtectionView::ProCt0 {
+                shift_register: c.protection.pro_ct0.shift_register(),
+                load: c.protection.pro_ct0.load_pin(),
+                even: c.protection.pro_ct0.even_pin(),
+                h: c.protection.pro_ct0.h_pin(),
+            },
+            ProtectionKind::Kof98Overlay => NeoGeoProtectionView::Kof98Overlay {
+                state: c.protection.kof98.state(),
+            },
+            ProtectionKind::MslugxSerial => NeoGeoProtectionView::MslugxSerial {
+                command: c.protection.mslugx.command(),
+                counter: c.protection.mslugx.counter(),
+                workram_hack_enabled: sys.config.mslugx_workram_hack_enabled(),
+                workram_hack_fired: c.protection.mslugx.workram_hack_fired(),
+            },
+            ProtectionKind::Pvc => {
+                let ram = sys
+                    .memory
+                    .pvc_ram
+                    .as_ref()
+                    .map_or(&[][..], top_state::MemBlock::bytes);
+                let byte = |off: usize| ram.get(off).copied().unwrap_or(0);
+                let word = |off: usize| u16::from_be_bytes([byte(off), byte(off + 1)]);
+                NeoGeoProtectionView::Pvc {
+                    bank_base: c.protection.pvc.bank_base(),
+                    unpack_input: word(PvcDevice::UNPACK_IN_OFFSET),
+                    unpack_gb: word(PvcDevice::UNPACK_GB_OFFSET),
+                    unpack_dr: word(PvcDevice::UNPACK_GB_OFFSET + 2),
+                    pack_gb: word(PvcDevice::PACK_IN_OFFSET),
+                    pack_dr: word(PvcDevice::PACK_IN_OFFSET + 2),
+                    pack_output: word(PvcDevice::PACK_OUT_OFFSET),
+                    bank_regs: [
+                        byte(PvcDevice::BANK_LO_OFFSET),
+                        byte(PvcDevice::BANK_MARKER_OFFSET),
+                        byte(PvcDevice::BANK_HI_OFFSET),
+                        byte(PvcDevice::BANK_MID_OFFSET),
+                    ],
+                }
+            }
+        };
+        let p_bank_base = if sys.config.protection() == ProtectionKind::Pvc {
+            c.protection.pvc.bank_base() as usize
+        } else {
+            c.pwin.banked_base(sys.config.p_len())
+        };
+        NeoGeoBanksProtectionView {
+            cartridge_present: sys.config.cartridge.is_some(),
+            p_bank: c.pwin.bank(),
+            p_bank_base,
+            z80_banks: c.banks.banks(),
+            fix_bank: sys
+                .config
+                .cartridge
+                .as_ref()
+                .map_or(FixBank::None, |cart| cart.fix_bank),
+            protection,
+        }
+    }
+
+    /// Side-effect-free snapshot of the Neo Geo cartridge system panel state at
+    /// this cut (T-NEO-DBG6, #944).
+    ///
+    /// Copies the uPD4990A before advancing it to the cut so the live chip
+    /// state is never mutated, and reads backup RAM, memory card, link status,
+    /// protection state and Debug DIPs without side effects.
+    #[must_use]
+    pub fn neogeo_debug_system(&self) -> NeoGeoSystemSnapshot {
+        let cut = self.cut();
+        let sys = &self.machine.sys;
+        let board = sys.config.board;
+        let has_pair = board.has_system_pair();
+        let l = sys.controls.regs.latch;
+        let is_mvs = board == Board::Mvs;
+        let (rtc, rtc_bits) = if is_mvs {
+            let mut copy = sys.controls.rtc;
+            copy.advance(cut.edge);
+            let bits = copy.read_bits(cut.edge);
+            (Some(copy), bits)
+        } else {
+            (None, 0)
+        };
+        let backup_view = sys
+            .memory
+            .backup
+            .as_ref()
+            .map(|block| inspect::parse_backup_ram(block.bytes()));
+        let card_view = inspect::parse_card_format(sys.memory.card.bytes());
+        let (fix_source, _) = self.neogeo_debug_fix_source();
+        let debug_dip_ptr = sys
+            .config
+            .cartridge
+            .as_ref()
+            .and_then(|cart| inspect::resolve_debug_dip_pointer(&cart.p));
+        let debug_dips = debug_dip_ptr.and_then(|ptr| {
+            let work = sys.memory.ram[WORK].bytes();
+            let off0 = inspect::work_ram_offset(ptr)?;
+            let off1 = inspect::work_ram_offset(ptr.checked_add(1)?)?;
+            Some([*work.get(off0)?, *work.get(off1)?])
+        });
+        NeoGeoSystemSnapshot {
+            board,
+            cut,
+            tick_hz: board.grid().ticks_per_second(),
+            latch_bits: l.bits(),
+            shadow: l.shadow(),
+            cartridge_vectors: l.cartridge_vectors(),
+            cartridge_source: l.cartridge_source(has_pair),
+            sram_writable: l.sram_writable(),
+            palette_bank: l.palette_bank(),
+            card_lock1_q2: l.get(latch::Q_CARD_LOCK_1),
+            card_lock2_q3: l.get(latch::Q_CARD_LOCK_2),
+            card_writable: l.card_writable(),
+            card_normal_space: l.card_normal_space(),
+            irq_flops: sys.controls.regs.irq.flops(),
+            irq_level: sys.controls.regs.irq.level(),
+            watchdog_due: sys.controls.regs.watchdog.due(),
+            dips: sys.controls.regs.inputs.dips,
+            boot_dips: sys.config.cabinet.dips,
+            coins: sys.controls.regs.inputs.coins,
+            service: sys.controls.regs.inputs.service,
+            test: sys.controls.regs.inputs.test,
+            fit: sys.config.cabinet.fit,
+            cabinet: is_mvs.then_some(sys.controls.cabinet),
+            rtc_policy: sys.config.cabinet.policy,
+            rtc,
+            rtc_bits,
+            backup_view,
+            card: sys.controls.card,
+            card_view,
+            // Single-slot composition today; I-NG-SLOTS1 wires live slot switching.
+            active_slot: 0,
+            slot_count: 1,
+            fix_source,
+            banks_protection: self.neogeo_debug_banks_protection(),
+            cart_link_status: self.neogeo_cart_link().map(super::CartLink::status),
+            debug_dip_ptr,
+            debug_dips,
+        }
+    }
+
+    /// Write the two "Debug DIP" bytes in 68000 work RAM at the pointer stored
+    /// at cartridge header offset `$00010E` (S-NG-SYS, U-2412, T-NEO-DBG6).
+    ///
+    /// This is a guest-RAM mutation and **must** go through the `top-session`
+    /// debugger gate (ADR-0021). Returns the validated 32-bit work-RAM pointer
+    /// (`$100000..=$1FFFFF`) on success.
+    ///
+    /// # Errors
+    /// Returns [`DebugWriteMemoryError::Provisional`] if the machine is not at
+    /// a canonical cut, or [`DebugWriteMemoryError::Unavailable`] if no valid
+    /// work-RAM pointer exists at `$00010E`.
+    pub fn neogeo_debug_write_debug_dips(
+        &mut self,
+        values: [u8; 2],
+    ) -> Result<u32, DebugWriteMemoryError> {
+        if self.machine.canonical().is_err() {
+            return Err(DebugWriteMemoryError::Provisional);
+        }
+        let Some(ptr) = self
+            .machine
+            .sys
+            .config
+            .cartridge
+            .as_ref()
+            .and_then(|cart| inspect::resolve_debug_dip_pointer(&cart.p))
+        else {
+            return Err(DebugWriteMemoryError::Unavailable);
+        };
+        let (Some(off0), Some(off1)) = (
+            inspect::work_ram_offset(ptr),
+            ptr.checked_add(1).and_then(inspect::work_ram_offset),
+        ) else {
+            return Err(DebugWriteMemoryError::Unavailable);
+        };
+        let work = &mut self.machine.sys.memory.ram[WORK];
+        if !work.set(off0, values[0]) || !work.set(off1, values[1]) {
+            return Err(DebugWriteMemoryError::InvalidTarget);
+        }
+        self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        Ok(ptr)
     }
 
     /// The bank the renderer gives the fix map cell at `column` and `row` in the

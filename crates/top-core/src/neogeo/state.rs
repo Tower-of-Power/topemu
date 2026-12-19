@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 //! State chunks of the cartridge family (ADR-0021 "State identity and compatibility").
 //!
-//! Tags, behaviour epoch 4, tie revision 1, Positional schema revision 1 (`NGCT`
-//! File chunk version 3, `NGCR` and `OPNB` version 2, the others version 1):
+//! Tags, behaviour epoch 5, tie revision 1, Positional schema revision 1 (`NGCT`
+//! File chunk version 3, `NGCR` version 3, `OPNB` version 2, the others version 1):
 //!
 //! | File instance | Tag | Contents |
 //! |---|---|---|
 //! | `NCBD` | `NGCT` v3 | register file, bus receipts, IPL line, host queue, board mix |
-//! | `NCS0` | `NGCR` v2 | cartridge slot 0: P bank latch, Z80 bank numbers, cartridge link window |
+//! | `NCS0` | `NGCR` v3 | cartridge slot 0: P bank latch, Z80 bank numbers, cartridge link window and protection devices (plus volatile `NCS0` key 1 RAM when `NEO-PVC` is fitted) |
 //! | `NC68`, `NCZ8` | `M68K`, `Z80 ` | the CPUs, existing codecs |
 //! | `LSPC` | `LSPC` | the video chip, existing codec |
 //! | `OPNB` | `OPNB` v2 | the YM2610 and its ADPCM-B voice (Neo Geo CD keeps v1) |
@@ -35,19 +35,20 @@
 use super::{
     HOST_CAPACITY, HostChange, NeoGeo, NeoGeoConfig, NeoGeoMachine, System, TIE_REVISION,
     bus::cycle_timing,
-    memory::{CABINET_PATH, CARD_PATH, Controls},
+    memory::{CABINET_PATH, CARD_PATH, Controls, SLOT_PATH},
 };
 use crate::{Scratch, StateError};
 use alloc::vec::Vec;
 use top_audio::NeoGeoMixer;
 use top_bus::{RecordPhase, SampleAt, Size, Transaction};
-use top_cart::neogeo::{PWindows, z80_banking::Z80Banks};
+use top_cart::neogeo::{PWindows, ProtectionKind, z80_banking::Z80Banks};
 use top_m68000::M68000;
 use top_neogeo::{
     card::MemoryCard,
     cart_link::CartLink,
     mvs::{self, Cabinet, Fit},
     profile::Board,
+    protection::ProtectionState,
     regs::Registers,
     rtc::Upd4990a,
 };
@@ -102,17 +103,22 @@ pod_struct!(BoardFile {
     4 => host: [Option<HostChange>; HOST_CAPACITY], 5 => mixer: NeoGeoMixer,
 });
 
-/// `NGCR` v2: the mutable state of one cartridge slot (v1 held P bank and Z80
-/// banks; v2 adds the cartridge multi-play link window for I-NG-LINK1).
+/// `NGCR` v3: the mutable scalar state of one cartridge slot (v1 held P bank
+/// and Z80 banks; v2 added `CartLink` and I-NG-PROT1 protection devices; v3
+/// adds `NEO-PVC` `bank_base` for I-NG-PVC1).
 #[derive(Clone, Copy)]
 struct SlotFile {
     pwin: PWindows,
     banks: Z80Banks,
     cart_link: CartLink,
+    protection: ProtectionState,
 }
 
 pod_struct!(SlotFile {
-    1 => pwin: PWindows, 2 => banks: Z80Banks, 3 => cart_link: CartLink,
+    1 => pwin: PWindows,
+    2 => banks: Z80Banks,
+    3 => cart_link: CartLink,
+    4 => protection: ProtectionState,
 });
 
 /// `NGMV` v1: the cabinet outputs of the MVS.
@@ -165,12 +171,12 @@ const BOARD_FILE: Schema<BoardFile> = Schema {
     version: 3,
     previous: None,
 };
-/// Version 2 (behaviour epoch 4): adds the cartridge multi-play link window
-/// (`CartLink`) to the slot chunk (I-NG-LINK1). Version 1 belonged to epochs
-/// 1–3 and is not read (the epoch bump already refuses earlier Files).
+/// Version 3 (behaviour epoch 5): adds `NEO-PVC` runtime state (`PvcDevice`,
+/// I-NG-PVC1) to the slot chunk. Versions 1 and 2 belonged to earlier epochs
+/// and are not read (the epoch bump already refuses earlier Files).
 const SLOT_FILE: Schema<SlotFile> = Schema {
     tag: *b"NGCR",
-    version: 2,
+    version: 3,
     previous: None,
 };
 const VIDEO_FILE: Schema<top_lspc::Scalars> = Schema {
@@ -185,7 +191,6 @@ const CHIP_FILE: Schema<CartOpnb> = Schema {
 };
 
 const BOARD_PATH: [u8; 4] = *b"NCBD";
-const SLOT_PATH: [u8; 4] = *b"NCS0";
 
 impl FileMachine for NeoGeoMachine {
     fn visit<V: Visitor>(s: &mut NeoGeoScalars, v: &mut V) -> Result<(), Error> {
@@ -206,6 +211,7 @@ impl FileMachine for NeoGeoMachine {
             pwin: c.pwin,
             banks: c.banks,
             cart_link: c.cart_link,
+            protection: c.protection,
         };
         v.instance(SLOT_PATH, &SLOT_FILE, &mut slot)?;
         let mut cabinet = CabinetFile { cabinet: c.cabinet };
@@ -224,6 +230,7 @@ impl FileMachine for NeoGeoMachine {
             rtc: rtc.chip,
             card: card.card,
             cart_link: slot.cart_link,
+            protection: slot.protection,
         };
         s.board.host = board.host;
         s.board.mixer = board.mixer;
@@ -345,6 +352,15 @@ impl Stateful for NeoGeoMachine {
         {
             return Err(StateError::InvalidScalar);
         }
+        let protection = config.protection();
+        if !c
+            .protection
+            .valid_for(protection, config.mslugx_workram_hack_enabled())
+            || (matches!(protection, ProtectionKind::ProCt0 | ProtectionKind::Pvc)
+                && c.pwin.bank() != 0)
+        {
+            return Err(StateError::InvalidScalar);
+        }
         let wiring = config.cabinet;
         let cabinet_fits = if board == Board::Mvs {
             c.cabinet.valid(wiring.fit)
@@ -392,6 +408,7 @@ impl Stateful for NeoGeoMachine {
         self.memory.ram.iter().for_each(&mut f);
         self.memory.backup.iter().for_each(&mut f);
         f(&self.memory.card);
+        self.memory.pvc_ram.iter().for_each(&mut f);
     }
 
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
@@ -399,6 +416,7 @@ impl Stateful for NeoGeoMachine {
         self.memory.ram.iter_mut().for_each(&mut f);
         self.memory.backup.iter_mut().for_each(&mut f);
         f(&mut self.memory.card);
+        self.memory.pvc_ram.iter_mut().for_each(&mut f);
     }
 }
 
@@ -484,6 +502,7 @@ struct FileConfig {
     link: [u8; 1],
     firmware: Vec<u8>,
     regions: Vec<u8>,
+    protection: [u8; 2],
     manifest: Vec<file::Medium>,
 }
 
@@ -518,6 +537,13 @@ impl FileConfig {
             link: [config.link_profile() as u8],
             firmware: config.firmware_digest.iter().flatten().copied().collect(),
             regions: config.region_digest.iter().flatten().copied().collect(),
+            protection: [
+                config.protection() as u8,
+                u8::from(
+                    config.protection() == ProtectionKind::MslugxSerial
+                        && config.mslugx_workram_hack_enabled(),
+                ),
+            ],
             manifest,
         }
     }
@@ -554,6 +580,10 @@ impl FileConfig {
                 IdentityField {
                     name: "neogeo cartridge regions",
                     bytes: &self.regions,
+                },
+                IdentityField {
+                    name: "neogeo cartridge protection and hack policy",
+                    bytes: &self.protection,
                 },
             ],
             manifest: &self.manifest,
@@ -653,7 +683,7 @@ mod layout_tests {
 
     /// The schema.lock rows of the cartridge chunks (append only).
     ///
-    /// TODO(M-NG cleanup pass): append the `NGCR` v2 (`4e474352 2 <layout>`)
+    /// TODO(M-NG cleanup pass): append the `NGCR` v3 (`4e474352 3 <layout>`)
     /// row to `schema.lock` once compiled and remove `#[ignore]`.
     #[test]
     #[ignore = "M-NG cleanup pass: refill goldens"]
@@ -661,7 +691,7 @@ mod layout_tests {
         let lock = include_str!("../../../../schema.lock");
         for (tag, version, layout) in [
             (*b"NGCT", 3u16, file::layout::<BoardFile>()),
-            (*b"NGCR", 2, file::layout::<SlotFile>()),
+            (*b"NGCR", 3, file::layout::<SlotFile>()),
             (*b"NGMV", 1, file::layout::<CabinetFile>()),
             (*b"NGRT", 1, file::layout::<RtcFile>()),
             (*b"NGMC", 1, file::layout::<CardFile>()),
