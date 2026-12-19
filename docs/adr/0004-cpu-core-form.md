@@ -847,6 +847,14 @@ pub struct Inspect<O: Observer>  // observer, step limit honoured, table chosen 
   the island extension. Region, board revision, chip variant (YM2612 or
   YM3438, VDP revision) and mapper are identity data or an enum matched in
   decode.
+- **Family crate (`top-md`).** Following the `#1113`/`#1120`/`#1121` family
+  extraction pattern, `crates/top-md` owns Mega Drive / Genesis address
+  decode (`decode`: target mapping, lane helpers, frozen `Pod` wire tags for
+  `Target`, and PBC host decode) so its tests run directly via
+  `cargo test -p top-md --lib`. `top-core::md` forwards those items and
+  retains `MdIsland`, `BoardState`, `System<Md>`, `Composition`, effects,
+  and scheduler grants. `top-md` depends only on `top-bus` and `top-state`,
+  never on `top-core`, `top-session`, `top-runtime`, or `top-content`.
 - **Two shipped copies of the hot code per composition.** `Inspect<O>` is
   one specialisation per concrete `O`. So a shipped binary instantiates
   `Inspect` with exactly one observer type: `Mux`, in `top-probe`, a

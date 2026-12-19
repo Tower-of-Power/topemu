@@ -14,7 +14,7 @@ use alloc::{format, string::String, vec, vec::Vec};
 
 use top_core::neogeo::{
     Board, FixBank, Kof98OverlayState, NeoGeo, NeoGeoFixSource, NeoGeoProtectionView, RtcPolicy,
-    inspect,
+    SmaDevice, inspect,
     rtc::{Mode as RtcMode, PulseKind, RTC_DATA_OUT, RTC_TP},
 };
 use top_core::{DebugWriteMemoryError, System};
@@ -95,6 +95,39 @@ pub fn cartridge_protection_view(protection: NeoGeoProtectionView) -> NeoProtect
                 ),
                 bool_field("HACK-0028 enabled", workram_hack_enabled),
                 bool_field("HACK-0028 fired", workram_hack_fired),
+            ],
+        },
+        NeoGeoProtectionView::Sma {
+            variant,
+            rng,
+            bank_index,
+            bank_base,
+            plain_latch_active,
+        } => NeoProtectionDebug {
+            chip: String::from("NEO-SMA"),
+            summary: Some(String::from(variant.device_token())),
+            fields: vec![
+                field(
+                    "ID",
+                    format!("${:04X}", SmaDevice::ID_VALUE),
+                    NeoProtectionFieldKind::Hex,
+                ),
+                field(
+                    "RNG LFSR",
+                    format!("${rng:04X}"),
+                    NeoProtectionFieldKind::Hex,
+                ),
+                field(
+                    "Bank index",
+                    format!("{bank_index}"),
+                    NeoProtectionFieldKind::Decimal,
+                ),
+                field(
+                    "Bank base",
+                    format!("${bank_base:06X}"),
+                    NeoProtectionFieldKind::Hex,
+                ),
+                bool_field("Plain latch active", plain_latch_active),
             ],
         },
         NeoGeoProtectionView::Pvc {
@@ -422,6 +455,21 @@ mod tests {
         assert_eq!(mslugx.fields.len(), 4);
         assert_eq!(mslugx.fields[0].value, "$0FFF");
         assert_eq!(mslugx.fields[1].value, "42");
+
+        let sma = cartridge_protection_view(NeoGeoProtectionView::Sma {
+            variant: top_core::neogeo::SmaVariant::Kof99,
+            rng: 0x2345,
+            bank_index: 32,
+            bank_base: 0x69_8000,
+            plain_latch_active: false,
+        });
+        assert_eq!(sma.chip, "NEO-SMA");
+        assert_eq!(sma.summary.as_deref(), Some("sma-kof99"));
+        assert_eq!(sma.fields.len(), 5);
+        assert_eq!(sma.fields[0].value, "$9A37");
+        assert_eq!(sma.fields[1].value, "$2345");
+        assert_eq!(sma.fields[2].value, "32");
+        assert_eq!(sma.fields[3].value, "$698000");
 
         let pvc = cartridge_protection_view(NeoGeoProtectionView::Pvc {
             bank_base: 0x12_3454,

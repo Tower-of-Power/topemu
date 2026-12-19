@@ -436,7 +436,7 @@ On main's decoder: a Z80 address below `$8000` outside `$7F00–$7F1F`
 depends on no map bit. A 68000 address in work RAM depends on none. A
 68000 address in `$000000–$3FFFFF` depends on the boot select. A 68000
 address in `$A00000–$A0FFFF` depends on the bit that says the sound
-bus is accessible (`Map::route` and `Map::main` in `decode.rs`).
+bus is accessible (`Map::route` and `Map::main` in `crates/top-md/src/decode.rs`).
 
 **Closed response.** An entry has a closed response when its
 `respond` is computed by a timing routine whose inputs are the

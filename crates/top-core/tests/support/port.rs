@@ -64,7 +64,7 @@ fn compare_local_paths<C: crate::Composition>(make: impl Fn(u64) -> crate::Syste
 
 #[test]
 fn decode_is_addressed_again_after_map_changes() {
-    use super::super::decode::Map;
+    use super::super::decode::{MASTERS, Map};
     use top_bus::Size;
     let decode = LocalDecode {
         aperture: None,
@@ -93,7 +93,7 @@ fn decode_is_addressed_again_after_map_changes() {
                     addr,
                     ..CycleReq::default()
                 };
-                assert_eq!(map.route(&read).target, Target::Float);
+                assert_eq!(map.route(&read, MASTERS).target, Target::Float);
             }
         }
         for master in [MAIN, SOUND, 2] {
@@ -122,7 +122,7 @@ fn decode_is_addressed_again_after_map_changes() {
                             size,
                             ..CycleReq::default()
                         };
-                        let reference = map.route(&req);
+                        let reference = map.route(&req, MASTERS);
                         let eligible = match (master, reference.target) {
                             (MAIN, Target::WorkRam) => true,
                             (MAIN, Target::Cartridge) => {
