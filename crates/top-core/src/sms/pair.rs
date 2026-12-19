@@ -6,9 +6,7 @@ use super::{
     SmsBoard, SmsInput, SmsMachine, SmsOutput, SmsScalars, StateError, Stateful, Time,
     VideoAperture,
     bus::{self, LinkPort},
-    cart, enhanced_psg,
-    link::{Cable, GG_LINK_MODEL_REVISION, GgLinkOptions, GgRxErrorClear},
-    pod_struct, publish_sms_pcm, z80_continuation_digest,
+    cart, enhanced_psg, pod_struct, publish_sms_pcm, z80_continuation_digest,
 };
 use crate::{
     Composition, Exec, Execution, Play, Resource, ResourceTable, RunOutcome, Slot, SubmitError,
@@ -19,6 +17,7 @@ use alloc::boxed::Box;
 use core::num::NonZeroU64;
 use top_bus::{Apply, Class, CycleKind, CycleStatus, Event, HackId, SourceId};
 use top_cart::sms::PayloadIdentity;
+use top_sms::link::{Cable, GG_LINK_MODEL_REVISION, GgLinkOptions, GgRxErrorClear};
 use top_state::{MachineIdentity, Synced};
 use top_time::DomainId;
 

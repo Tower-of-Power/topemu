@@ -562,6 +562,7 @@ pub fn project_neogeo(
 ///
 /// # Errors
 /// Returns compiler, projection, metadata or compression diagnostics.
+#[allow(clippy::similar_names)] // ADPCM-A and ADPCM-B are the YM2610 channel names.
 pub fn export(song: &Song, subsong: usize, format: Format) -> Result<Vec<u8>, Error> {
     if song.target == crate::System::A2600 {
         return Err(Error::NoChip);
@@ -763,6 +764,7 @@ fn push_rom_block(bytes: &mut Vec<u8>, kind: u8, pcm: &[u8]) -> Result<(), Error
     Ok(())
 }
 
+#[allow(clippy::similar_names, clippy::too_many_lines)] // One pass over every chip command.
 fn encode(
     projection: &Projection,
     song: &Song,

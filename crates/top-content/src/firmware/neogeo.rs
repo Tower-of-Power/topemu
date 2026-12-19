@@ -1119,11 +1119,24 @@ pub fn inspect(path: &Path) -> std::io::Result<Option<Entry>> {
         return Ok(None);
     }
     let bytes = read_image(file, len)?;
-    let sha1 = digest(&bytes);
-    Ok(CATALOG
+    Ok(inspect_bytes(&bytes))
+}
+
+/// Identify in-memory bytes by size and SHA-1 for the firmware inventory.
+#[must_use]
+pub fn inspect_bytes(bytes: &[u8]) -> Option<Entry> {
+    let len = bytes.len();
+    if !Role::ALL
+        .iter()
+        .any(|role| role.stored_lengths().iter().any(|l| *l as u64 == len))
+    {
+        return None;
+    }
+    let sha1 = digest(bytes);
+    CATALOG
         .iter()
         .copied()
-        .find(|entry| entry.sha1 == sha1 && entry.len == bytes.len()))
+        .find(|entry| entry.sha1 == sha1 && entry.len == len)
 }
 
 /// Read bounded firmware files from host paths and resolve them by hash.

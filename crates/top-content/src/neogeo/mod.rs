@@ -20,6 +20,7 @@ pub mod cmc;
 pub mod export;
 pub mod import;
 pub mod inventory;
+pub mod k2k2;
 pub mod kof98;
 pub mod layout;
 pub mod load;
@@ -28,6 +29,7 @@ pub mod neo_format;
 pub mod pcm2;
 pub mod prepared;
 pub mod pvc;
+pub mod qualify;
 pub mod recipe;
 
 pub use cmc::{
@@ -40,6 +42,10 @@ pub use import::{
     MemberStore, MemoryStore, UNIDENTIFIED_RECIPE, Unsupported, ZipStore, file_kind,
 };
 pub use inventory::Inventory;
+pub use k2k2::{
+    K2K2_BLOCK_BYTES, K2K2_ORDER_A_BASE, K2K2_ORDER_A_SPAN, K2K2_ORDER_BC_SPAN, K2k2Error,
+    K2k2Order, apply_k2k2_p,
+};
 pub use kof98::{Kof98TransformError, descramble_p as descramble_kof98_p};
 pub use neo_format::{NeoError, NeoFile};
 pub use pcm2::{

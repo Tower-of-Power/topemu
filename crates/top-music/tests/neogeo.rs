@@ -88,10 +88,10 @@ fn adpcm_b_encoder_matches_decoder_and_packs_blocks() {
             }
         })
         .collect();
-    let mut packer = adpcm_b::Packer::new();
-    let span = packer.pack_i16(&targets, 6944, false).unwrap();
+    let mut encoder = adpcm_b::Packer::new();
+    let span = encoder.pack_i16(&targets, 6944, false).unwrap();
     assert_eq!((span.start_page, span.end_page, span.nibbles), (0, 0, 64));
-    let packed = packer.finish();
+    let packed = encoder.finish();
     assert_eq!(packed.bytes.len(), adpcm_b::PAGE_SIZE);
     let decoded = adpcm_b::decode(&packed.bytes);
     assert_eq!(decoded.len(), adpcm_b::PAGE_SIZE * 2);

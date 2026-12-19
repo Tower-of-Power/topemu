@@ -1217,6 +1217,41 @@ impl System<NeoGeo> {
         self.machine.sys.controls.card
     }
 
+    /// The SHA-256 of the guest-order BIOS image running on this board
+    /// (`firmware_digest[0]`), used by host persistence for MVS cabinet
+    /// BIOS-change detection (ADR-0021 "Durable storage" rule 1).
+    #[must_use]
+    pub const fn neogeo_bios_sha256(&self) -> [u8; 32] {
+        self.machine.sys.config.firmware_digest[0]
+    }
+
+    /// The SHA-256 digests of BIOS, SM1, SFIX and L0 in role order (zero for an
+    /// absent role).
+    #[must_use]
+    pub const fn neogeo_firmware_digests(&self) -> [[u8; 32]; 4] {
+        self.machine.sys.config.firmware_digest
+    }
+
+    /// Replace the live 2 KiB memory-card image and its physical write-protect
+    /// switch (for runtime card swaps; presence changes use
+    /// [`Input::CardInserted`]). Does not alter the boot seal.
+    ///
+    /// # Panics
+    /// Panics if the internal card block length disagrees with `MEMCARD_BYTES`
+    /// (unreachable for a validly constructed machine).
+    pub fn neogeo_replace_card(
+        &mut self,
+        image: &[u8; board::MEMCARD_BYTES],
+        write_protected: bool,
+    ) {
+        assert!(self.machine.sys.memory.card.write(0, image));
+        self.machine
+            .sys
+            .controls
+            .card
+            .set_write_protected(write_protected);
+    }
+
     /// The current 2 KiB memory-card image (AES and MVS). The frontend persists
     /// it through the confirmed writer (F-NG-PERSIST); the core only exposes it.
     #[must_use]
