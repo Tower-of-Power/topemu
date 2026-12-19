@@ -16,7 +16,7 @@ use top_runtime::{
 use top_session::{MdSettings, SmsBios, SmsBoard, TMSS_KEY};
 use top_ui::settings::{AlternativeBoot, BiosEdit, BiosPage, BiosRow};
 
-use crate::launch::{a2600, ngcd, ngp};
+use crate::launch::{a2600, neogeo, ngcd, ngp};
 
 pub(crate) const FOLDER: &str = "folder";
 const OPEN_BOOT: &str = "Built-in open boot ROM";
@@ -204,6 +204,7 @@ enum Picker {
     Pac(PacSlot),
     Supercharger,
     Pocket(top_content::firmware::ngp::Role),
+    NeoGeo(top_content::firmware::neogeo::Role),
 }
 
 type Choice = (Picker, io::Result<Option<PathBuf>>);
@@ -286,7 +287,8 @@ impl Settings {
                     .or_else(|| ngcd::Slot::from_key(key).map(Picker::Ngcd))
                     .or_else(|| PacSlot::from_key(key).map(Picker::Pac))
                     .or_else(|| (key == a2600::BIOS_KEY).then_some(Picker::Supercharger))
-                    .or_else(|| ngp::bios_role(key).map(Picker::Pocket));
+                    .or_else(|| ngp::bios_role(key).map(Picker::Pocket))
+                    .or_else(|| neogeo::bios_role(key).map(Picker::NeoGeo));
             }
             BiosEdit::DirectBoot(key) => self.store(config, key, Some(false.into()))?,
             BiosEdit::UseFolder(key) => self.store(config, key, None)?,
@@ -316,7 +318,8 @@ impl Settings {
             | Picker::Ngcd(_)
             | Picker::Pac(_)
             | Picker::Supercharger
-            | Picker::Pocket(_) => {
+            | Picker::Pocket(_)
+            | Picker::NeoGeo(_) => {
                 choose_firmware(window, finished)?;
             }
         }
@@ -342,6 +345,7 @@ impl Settings {
             Picker::Pac(slot) => slot.key(),
             Picker::Supercharger => a2600::BIOS_KEY,
             Picker::Pocket(role) => ngp::bios_key(role),
+            Picker::NeoGeo(role) => neogeo::bios_key(role),
         };
         let result = match picker {
             Picker::Folder => fs::read_dir(path).map(|_| ()),
@@ -353,6 +357,7 @@ impl Settings {
             Picker::Pac(slot) => top_runtime::firmware::sega_pac_bios(path, slot.0).map(|_| ()),
             Picker::Supercharger => a2600::inspect_bios(path),
             Picker::Pocket(role) => ngp::inspect_bios(role, path),
+            Picker::NeoGeo(role) => neogeo::inspect_bios(role, path),
         };
         let value = result.and_then(|()| {
             path.to_str()
@@ -385,6 +390,7 @@ impl Settings {
         } else if key == FOLDER
             || key == a2600::BIOS_KEY
             || ngp::bios_role(key).is_some()
+            || neogeo::bios_role(key).is_some()
             || ngcd::Slot::from_key(key).is_some()
         {
             self.ngcd_status = None;
@@ -529,6 +535,7 @@ pub(crate) fn bios_row_belongs_to(system: top_ui::game_list::System, key: &str) 
         .any(|board| board.bios_filename() == Some(key)),
         System::GameGear => SmsBoard::GameGear3155378Ntsc.bios_filename() == Some(key),
         System::Sc3000 | System::Sg1000 => false,
+        System::NeoGeo => neogeo::bios_role(key).is_some(),
         System::NeoGeoCd => ngcd::Slot::from_key(key).is_some(),
         System::Atari2600 => key == a2600::BIOS_KEY,
         System::NeoGeoPocket => ngp::bios_role(key) == Some(top_content::firmware::ngp::Role::Ngp),
@@ -613,6 +620,7 @@ fn snapshot(config: &Config, default_folder: &Path) -> BiosPage {
         .extend(ngcd::Inventory::scan(directory).rows(config));
     page.rows.push(a2600::bios_row(config, directory));
     page.rows.extend(ngp::bios_rows(config, directory));
+    page.rows.extend(neogeo::bios_rows(config, directory));
     page
 }
 

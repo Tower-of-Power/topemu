@@ -1,0 +1,1061 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Neo Geo AES / MVS cartridge desktop profile, firmware resolution, persistence
+//! adapter, and launch path (ADR-0021, F-NG-DESK #906).
+//!
+//! Modelled on `apps/top-app/src/launch/ngcd.rs` and `apps/top-app/src/launch/ngp.rs`.
+//!
+//! - Board Auto resolves to `MV-1` (world/Europe BIOS `sp-s2.sp1` first), or
+//!   `AES` when the cartridge recipe declares an AES-only set (plan D7).
+//! - Explicit board selection uses the 18 [`NeoGeoBoardVariant`] rows from
+//!   I-NG-VARIANTS (PR #1229); unavailable rows refuse launch with their exact
+//!   spec reason.
+//! - Firmware is resolved per role (`BIOS`, `SM1`, `SFIX`, `L0`). AES rows
+//!   never load or require `SM1`/`SFIX`.
+//! - Durable storage (64 KiB MVS backup RAM, uPD4990A battery snapshot, 2 KiB
+//!   JEIDA memory cards) uses `top_session::neogeo_persist` (PR #1218) under
+//!   `<saves>/neogeo/`.
+
+use std::{
+    fs,
+    io::{self, Read, Write},
+    num::NonZeroU8,
+    path::{Path, PathBuf},
+};
+
+use sha2::{Digest, Sha256};
+use top_content::{
+    Family, FamilyResolution, Source,
+    firmware::neogeo::{self as fw, Cause, Class, Diagnostic, Entry, Paths, Role, Row},
+    neogeo::{
+        self as ng_content, Collection, DirStore, FileKind, Importer, ZipStore, file_kind,
+        inventory, recipe,
+    },
+};
+use top_runtime::{
+    Clock, NEOGEO_BIOS_KEY, NEOGEO_BOARD_KEY, NEOGEO_CROP_304_KEY, NEOGEO_DIP_CHUTES_KEY,
+    NEOGEO_DIP_COMM_ID_KEY, NEOGEO_DIP_CONTROLLER_KEY, NEOGEO_DIP_FREE_PLAY_KEY,
+    NEOGEO_DIP_FREEZE_KEY, NEOGEO_DIP_LINK_KEY, NEOGEO_DIP_SETTING_KEY, NEOGEO_REGION_KEY,
+    NEOGEO_RTC_KEY, NEOGEO_RUN_AHEAD_KEY, NeoGeoBoard, NeoGeoBoardVariant, NeoGeoCalendar,
+    NeoGeoFirmware, NeoGeoFirmwareClass, NeoGeoRtcChoice, NeoGeoRtcOrigin, NeoGeoSession,
+    ResolvedNeoGeoSettings, Runtime, RuntimeOptions, config::Config,
+};
+use top_session::neogeo_persist::{BiosChangePolicy, CabinetId, CardId, FileError, Files, Store};
+use top_ui::{
+    settings::{BiosRow, DataFolder},
+    shell::BoardSource,
+};
+
+use super::{BoardStatus, Launch, Refusal, Staged};
+use crate::{GameRuntime, folders::Folders, load_error::Problem};
+
+pub(crate) const NAME: &str = "Neo Geo";
+pub(crate) const BIOS_KEY: &str = "neogeo-bios";
+pub(crate) const SM1_KEY: &str = "neogeo-sm1";
+pub(crate) const SFIX_KEY: &str = "neogeo-sfix";
+pub(crate) const L0_KEY: &str = "neogeo-lo";
+
+/// Default host-assigned MVS cabinet instance ID (`cabinet-000...001`).
+pub(crate) const DEFAULT_CABINET_ID: CabinetId =
+    CabinetId([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
+/// Default memory card user object ID (`card-000...001`).
+pub(crate) const DEFAULT_CARD_ID: CardId = CardId([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
+
+/// Fixed calendar used when the user selects "Fixed calendar" (2026-01-01 00:00:00 UTC).
+const FIXED_CALENDAR_UNIX: u64 = 1_767_225_600;
+
+/// Map a Settings → BIOS key to a Neo Geo firmware role.
+pub(crate) fn bios_role(key: &str) -> Option<Role> {
+    match key {
+        BIOS_KEY => Some(Role::Bios),
+        SM1_KEY => Some(Role::Sm1),
+        SFIX_KEY => Some(Role::Sfix),
+        L0_KEY => Some(Role::L0),
+        _ => None,
+    }
+}
+
+pub(crate) const fn bios_key(role: Role) -> &'static str {
+    match role {
+        Role::Bios => BIOS_KEY,
+        Role::Sm1 => SM1_KEY,
+        Role::Sfix => SFIX_KEY,
+        Role::L0 => L0_KEY,
+    }
+}
+
+const fn role_label(role: Role) -> &'static str {
+    match role {
+        Role::Bios => "Neo Geo · System BIOS",
+        Role::Sm1 => "Neo Geo · Z80 System ROM (SM1)",
+        Role::Sfix => "Neo Geo · Fix ROM (SFIX)",
+        Role::L0 => "Neo Geo · Zoom ROM (L0)",
+    }
+}
+
+const fn role_files(role: Role) -> &'static str {
+    match role {
+        Role::Bios => {
+            "128 KiB (or 512 KiB MV-1C) BIOS — e.g. sp-s2.sp1 (MVS), neo-epo.bin (AES), or uni-bios_4_0.rom. Identified by SHA-1."
+        }
+        Role::Sm1 => "sm1.sm1 (128 KiB). Required for MVS only; AES does not use it.",
+        Role::Sfix => "sfix.sfix (128 KiB). Required for MVS only; AES does not use it.",
+        Role::L0 => "000-lo.lo (128 KiB). Required for both MVS and AES.",
+    }
+}
+
+/// A game's value of one Neo Geo option: per-game override, else global default.
+pub(crate) fn option<'a>(config: &'a Config, key: &str, name: &str) -> Option<&'a str> {
+    config
+        .game_options
+        .get(key)
+        .and_then(|options| options.get(name))
+        .or_else(|| config.options.get(name))
+        .map(String::as_str)
+}
+
+/// Whether the presentation-only 304-px horizontal crop is enabled (ADR-0005).
+pub(crate) fn crop_304_enabled(config: &Config, game: Option<&str>) -> bool {
+    game.and_then(|key| option(config, key, NEOGEO_CROP_304_KEY))
+        .or_else(|| config.options.get(NEOGEO_CROP_304_KEY).map(String::as_str))
+        == Some("on")
+}
+
+/// Board picker entries for Settings → Cartridge / Game Details (I-NG-VARIANTS).
+pub(crate) fn board_choices() -> Vec<(String, String)> {
+    let mut out = Vec::with_capacity(NeoGeoBoardVariant::ALL.len() + 1);
+    out.push((
+        "auto".into(),
+        "Auto (MV-1, or AES for AES-only sets)".into(),
+    ));
+    for variant in NeoGeoBoardVariant::ALL {
+        let label = match variant.unavailable_reason() {
+            Some(_) => format!("{} (Unavailable)", variant.name()),
+            None => format!(
+                "{} ({})",
+                variant.name(),
+                match variant.board() {
+                    NeoGeoBoard::Mvs => "MVS",
+                    NeoGeoBoard::Aes => "AES",
+                }
+            ),
+        };
+        out.push((variant.key().into(), label));
+    }
+    out
+}
+
+/// Resolve the board variant from config + recipe AES-only flag (plan D7).
+pub(crate) fn resolve_variant(
+    config: &Config,
+    game_key: &str,
+    aes_only: bool,
+) -> Result<(NeoGeoBoardVariant, bool), Problem> {
+    let raw = config
+        .game_boards
+        .get(game_key)
+        .map(String::as_str)
+        .or_else(|| option(config, game_key, NEOGEO_BOARD_KEY))
+        .unwrap_or("auto");
+    if raw == "auto" {
+        let variant = if aes_only {
+            NeoGeoBoardVariant::Aes
+        } else {
+            NeoGeoBoardVariant::Mv1
+        };
+        return Ok((variant, true));
+    }
+    let Some(variant) = NeoGeoBoardVariant::from_key(raw) else {
+        return Err(Problem::new(
+            format!(
+                "Unknown Neo Geo board variant \u{201c}{raw}\u{201d}. Choose Auto or a listed board in Settings."
+            ),
+            format!("unrecognized NeoGeoBoardVariant key {raw:?}"),
+        ));
+    };
+    if let Some(reason) = variant.unavailable_reason() {
+        return Err(Problem::new(
+            format!("Board {} is not available yet: {reason}.", variant.name()),
+            format!("variant {} unavailable: {reason}", variant.key()),
+        ));
+    }
+    Ok((variant, false))
+}
+
+/// Check whether a catalogue recipe declares an AES-only set.
+pub(crate) fn recipe_is_aes_only(board_token: &str) -> bool {
+    let lower = board_token.to_ascii_lowercase();
+    lower.contains("aes-only") || lower == "aes"
+}
+
+/// Build the active-low MVS hard DIP byte from config (0 = switch ON, 1 = OFF).
+pub(crate) fn dip_byte(config: &Config, game_key: &str) -> u8 {
+    use top_session::{
+        NEOGEO_DIP_CABINET, NEOGEO_DIP_FREE_PLAY, NEOGEO_DIP_FREEZE, NEOGEO_DIP_LINK_ENABLE,
+        NEOGEO_DIP_LINK_ID, NEOGEO_DIP_MAHJONG, NEOGEO_DIP_SETTING_MODE,
+    };
+    let mut byte = 0xFFu8;
+    let on = |name| option(config, game_key, name) == Some("on");
+    if on(NEOGEO_DIP_SETTING_KEY) {
+        byte &= !NEOGEO_DIP_SETTING_MODE;
+    }
+    if on(NEOGEO_DIP_CHUTES_KEY) {
+        byte &= !NEOGEO_DIP_CABINET;
+    }
+    if on(NEOGEO_DIP_CONTROLLER_KEY) {
+        byte &= !NEOGEO_DIP_MAHJONG;
+    }
+    let comm_id = option(config, game_key, NEOGEO_DIP_COMM_ID_KEY)
+        .and_then(|s| s.parse::<u8>().ok())
+        .unwrap_or(0)
+        & 0x03;
+    // Active-low 2-bit ID in bits 3..=4.
+    let inv_id = (!comm_id & 0x03) << 3;
+    byte = (byte & !NEOGEO_DIP_LINK_ID) | inv_id;
+    if on(NEOGEO_DIP_LINK_KEY) {
+        byte &= !NEOGEO_DIP_LINK_ENABLE;
+    }
+    if on(NEOGEO_DIP_FREE_PLAY_KEY) {
+        byte &= !NEOGEO_DIP_FREE_PLAY;
+    }
+    if on(NEOGEO_DIP_FREEZE_KEY) {
+        byte &= !NEOGEO_DIP_FREEZE;
+    }
+    byte
+}
+
+fn filename(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// Scan regular files in `folder` for catalogued Neo Geo firmware images.
+fn scan_folder(folder: &Path) -> Vec<(Entry, PathBuf)> {
+    let mut found: Vec<(Entry, PathBuf)> = fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let kind = entry.file_type().ok()?;
+            if !(kind.is_file() || kind.is_symlink()) {
+                return None;
+            }
+            let path = entry.path();
+            Some((fw::inspect(&path).ok()??, path))
+        })
+        .collect();
+    found.sort_by(|(_, ap), (_, bp)| ap.cmp(bp));
+    found
+}
+
+fn region_matches(entry: Entry, region: &str) -> bool {
+    let name = entry.name;
+    match region {
+        "auto" | "" => true,
+        "europe" => name.contains("sp-s") || name == "neo-epo.bin" || name.starts_with("uni-bios"),
+        "usa" => name.contains("sp-u") || name.contains("sp-e") || name.contains("sp1-u"),
+        "japan" => {
+            name.contains("sp-j")
+                || name.contains("japan")
+                || name.contains("jipan")
+                || name.contains("sp1-j")
+                || name == "neo-po.bin"
+                || name.starts_with("vs-bios")
+        }
+        "asia" => name == "sp-45.sp1" || name == "sp-s3.sp1" || name == "neo-epo.bin",
+        _ => true,
+    }
+}
+
+fn bios_matches(entry: Entry, bios_pref: &str) -> bool {
+    match bios_pref {
+        "auto" => entry.class != Class::Unadopted,
+        "stock" => matches!(entry.class, Class::Stock | Class::GameCarried),
+        "universe" => entry.class == Class::Universe,
+        "debug" => entry.class == Class::Development,
+        _ => true,
+    }
+}
+
+fn pick_firmware_path(
+    config: &Config,
+    inventory: &[(Entry, PathBuf)],
+    row: Row,
+    role: Role,
+    region: &str,
+    bios_pref: &str,
+) -> Option<PathBuf> {
+    if let Some(explicit) = crate::bios::path(config, bios_key(role)) {
+        return Some(explicit.to_owned());
+    }
+    let accepted = fw::accepted(row, role);
+    if role == Role::Bios {
+        // Walk catalogue preference order so `sp-s2.sp1` wins for MVS Auto
+        // and `neo-epo.bin` wins for AES Auto (ADR-0021 / plan D7).
+        for want in &accepted {
+            if !bios_matches(*want, bios_pref) || !region_matches(*want, region) {
+                continue;
+            }
+            if let Some((_, path)) = inventory
+                .iter()
+                .find(|(entry, _)| entry.sha1 == want.sha1 && entry.role == role)
+            {
+                return Some(path.clone());
+            }
+        }
+        None
+    } else {
+        for want in &accepted {
+            if let Some((_, path)) = inventory
+                .iter()
+                .find(|(entry, _)| entry.sha1 == want.sha1 && entry.role == role)
+            {
+                return Some(path.clone());
+            }
+        }
+        None
+    }
+}
+
+/// Settings → BIOS rows for all four Neo Geo firmware roles.
+pub(crate) fn bios_rows(config: &Config, folder: &Path) -> [BiosRow; 4] {
+    let found = scan_folder(folder);
+    Role::ALL.map(|role| {
+        let key = bios_key(role);
+        let explicit = crate::bios::path(config, key);
+        let picked = explicit.map(Path::to_owned).or_else(|| {
+            found
+                .iter()
+                .find(|(entry, _)| entry.role == role && entry.class != Class::Unadopted)
+                .map(|(_, path)| path.clone())
+        });
+        let (status, warning) = match picked.as_deref().map(|path| (path, fw::inspect(path))) {
+            Some((path, Ok(Some(entry)))) if entry.role == role => {
+                let note = match entry.class {
+                    Class::Stock => "Verified stock",
+                    Class::GameCarried => "Game-carried BIOS",
+                    Class::Universe => "Universe BIOS (refused by integrity claims)",
+                    Class::Development => "Development BIOS (diagnostic)",
+                    Class::Unadopted => "Unadopted image",
+                };
+                (
+                    format!("{} · {note} ({})", filename(path), entry.name),
+                    !entry.class.vendor_claims(),
+                )
+            }
+            Some((path, Ok(Some(entry)))) => (
+                format!(
+                    "{} is a {} image, not {}.",
+                    filename(path),
+                    entry.role.name(),
+                    role.name()
+                ),
+                true,
+            ),
+            Some((path, Ok(None))) => (
+                format!(
+                    "{} · Not a recognized Neo Geo {} image.",
+                    filename(path),
+                    role.name()
+                ),
+                true,
+            ),
+            Some((path, Err(error))) => (format!("{} · {error}", filename(path)), true),
+            None => (format!("Missing · {}", role_files(role)), true),
+        };
+        BiosRow {
+            key,
+            label: role_label(role),
+            status,
+            detail: role_files(role).into(),
+            overridden: explicit.is_some(),
+            warning,
+            alternative_boot: None,
+            candidates: Vec::new(),
+        }
+    })
+}
+
+/// Validate a file selected in Settings → BIOS for one Neo Geo role.
+pub(crate) fn inspect_bios(role: Role, path: &Path) -> io::Result<()> {
+    match fw::inspect(path)? {
+        Some(entry) if entry.role == role => Ok(()),
+        Some(entry) => Err(io::Error::other(format!(
+            "This file is a Neo Geo {} image ({}), not {}.",
+            entry.role.name(),
+            entry.name,
+            role.name()
+        ))),
+        None => Err(io::Error::other(format!(
+            "This file does not match any catalogued Neo Geo {} image. {}",
+            role.name(),
+            role_files(role)
+        ))),
+    }
+}
+
+fn firmware_problem(diagnostic: &Diagnostic, path: Option<&Path>) -> Problem {
+    let cause = match &diagnostic.cause {
+        Cause::Missing => format!(
+            "Missing {} image for {}.",
+            diagnostic.role.name(),
+            diagnostic.row.name()
+        ),
+        Cause::WrongLength { observed_len } => format!(
+            "The file is {observed_len} bytes, which is not a valid {} size.",
+            diagnostic.role.name()
+        ),
+        Cause::UnknownHash { observed_sha1, .. } => {
+            format!(
+                "Unrecognized SHA-1 {observed_sha1} for {}.",
+                diagnostic.role.name()
+            )
+        }
+        Cause::WrongRole { observed } => format!(
+            "This file is {} ({}), not {}.",
+            observed.role.name(),
+            observed.name,
+            diagnostic.role.name()
+        ),
+        Cause::IncompatibleBoard { observed } => format!(
+            "{} ({}) cannot be used on {}.",
+            observed.name,
+            observed.role.name(),
+            diagnostic.row.name()
+        ),
+        Cause::Io(error) => error.to_string(),
+    };
+    let accepted = diagnostic
+        .accepted
+        .iter()
+        .take(4)
+        .map(|entry| format!("{} ({})", entry.name, entry.sha1))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let path_note = path.map_or_else(String::new, |p| format!("\nFile: {}", p.display()));
+    let mut problem = Problem::new(
+        format!(
+            "Choose a Neo Geo {} image in Settings → BIOS ({}).",
+            diagnostic.role.name(),
+            diagnostic.row.name()
+        ),
+        format!(
+            "{cause}{path_note}\nAccepted examples: {accepted}\n{}",
+            role_files(diagnostic.role)
+        ),
+    );
+    problem.firmware = true;
+    problem.firmware_system = Some(top_ui::game_list::System::NeoGeo);
+    problem
+}
+
+/// Convert `top_content::firmware::neogeo::Firmware` to `top_core::neogeo::Firmware`.
+fn to_core_firmware(board: NeoGeoBoard, resolved: &fw::Firmware) -> io::Result<NeoGeoFirmware> {
+    NeoGeoFirmware::new(
+        board,
+        Box::from(resolved.bios()),
+        resolved.sm1().map(Box::from),
+        resolved.sfix().map(Box::from),
+        Box::from(resolved.l0()),
+    )
+    .map_err(|error| io::Error::other(format!("Invalid Neo Geo firmware set: {error:?}")))
+}
+
+fn firmware_class(entry: Entry) -> NeoGeoFirmwareClass {
+    match entry.class {
+        Class::Stock | Class::GameCarried => NeoGeoFirmwareClass::Stock,
+        Class::Universe => NeoGeoFirmwareClass::Universe,
+        Class::Development => NeoGeoFirmwareClass::DiagnosticOverride,
+        Class::Unadopted => NeoGeoFirmwareClass::Unqualified,
+    }
+}
+
+/// Host filesystem adapter implementing `top_session::neogeo_persist::Files`.
+pub(crate) struct FsFiles {
+    dir: PathBuf,
+}
+
+impl FsFiles {
+    pub(crate) fn new(dir: PathBuf) -> Self {
+        Self { dir }
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.join(name)
+    }
+}
+
+impl Files for FsFiles {
+    fn lock(&mut self) -> Result<(), FileError> {
+        fs::create_dir_all(&self.dir).map_err(|e| FileError::new(e.to_string()))
+    }
+
+    fn unlock(&mut self) {}
+
+    fn read(&mut self, name: &str) -> Result<Option<Vec<u8>>, FileError> {
+        match fs::read(self.path(name)) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(FileError::new(error.to_string())),
+        }
+    }
+
+    fn replace(&mut self, name: &str, bytes: &[u8]) -> Result<(), FileError> {
+        fs::create_dir_all(&self.dir).map_err(|e| FileError::new(e.to_string()))?;
+        let target = self.path(name);
+        let temp = self.dir.join(format!("{name}.tmp"));
+        {
+            let mut file = fs::File::create(&temp).map_err(|e| FileError::new(e.to_string()))?;
+            file.write_all(bytes)
+                .map_err(|e| FileError::new(e.to_string()))?;
+            file.sync_all().map_err(|e| FileError::new(e.to_string()))?;
+        }
+        fs::rename(&temp, &target).map_err(|e| FileError::new(e.to_string()))?;
+        Ok(())
+    }
+
+    fn remove(&mut self, name: &str) -> Result<(), FileError> {
+        match fs::remove_file(self.path(name)) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(FileError::new(error.to_string())),
+        }
+    }
+
+    fn list(&mut self) -> Result<Vec<String>, FileError> {
+        let mut names = Vec::new();
+        let Ok(entries) = fs::read_dir(&self.dir) else {
+            return Ok(names);
+        };
+        for entry in entries.flatten() {
+            if let Ok(name) = entry.file_name().into_string() {
+                names.push(name);
+            }
+        }
+        names.sort();
+        Ok(names)
+    }
+}
+
+/// Directory storing Neo Geo cabinet, card, and cartridge RAM envelopes.
+pub(crate) fn store_dir(saves_dir: &Path) -> PathBuf {
+    saves_dir.join("neogeo")
+}
+
+/// Staged launch payload for one Neo Geo AES/MVS cartridge session.
+pub(crate) struct NeoGeoStart {
+    pub variant: NeoGeoBoardVariant,
+    pub firmware: NeoGeoFirmware,
+    pub bios_entry: Entry,
+    pub bios_sha256: [u8; 32],
+    pub cartridge: ng_content::Cartridge,
+    pub dips: u8,
+    pub fixed_clock: bool,
+    pub run_ahead: Option<NonZeroU8>,
+    pub store_dir: PathBuf,
+    pub region_label: String,
+    pub recipe_supported: bool,
+    pub bios_policy: BiosChangePolicy,
+}
+
+impl NeoGeoStart {
+    pub(crate) fn spawn(
+        &self,
+        clock: impl Clock + Send + 'static,
+        options: RuntimeOptions,
+    ) -> io::Result<GameRuntime> {
+        let variant = self.variant;
+        let board = variant.board();
+        let firmware = self.firmware.clone();
+        let core_cart = self.cartridge.to_core_cartridge(recipe::builtin().ok());
+        let bios_sha256 = self.bios_sha256;
+        let dips = self.dips;
+        let fixed_clock = self.fixed_clock;
+        let run_ahead = self.run_ahead;
+        let dir = self.store_dir.clone();
+        let bios_policy = self.bios_policy;
+        let fw_class = firmware_class(self.bios_entry);
+        let recipe_supported = self.recipe_supported;
+        Runtime::spawn_neogeo(clock, options, move || {
+            let mut store = Store::new(FsFiles::new(dir));
+            let cabinet_id = (board == NeoGeoBoard::Mvs).then_some(DEFAULT_CABINET_ID);
+            let card_id = variant.has_card_slot().then_some(DEFAULT_CARD_ID);
+            let loaded = store.load(cabinet_id, card_id, &[]).map_err(|e| {
+                io::Error::other(format!("Failed to load Neo Geo save store: {e:?}"))
+            })?;
+            let now_secs = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(FIXED_CALENDAR_UNIX, |d| d.as_secs());
+            let rtc = if fixed_clock {
+                NeoGeoRtcChoice::Fixed(NeoGeoCalendar::from_unix(FIXED_CALENDAR_UNIX))
+            } else {
+                NeoGeoRtcChoice::Host {
+                    now: now_secs,
+                    calendar: NeoGeoCalendar::from_unix(now_secs),
+                }
+            };
+            let request = top_runtime::NeoGeoOpenRequest {
+                board,
+                bios_sha256,
+                cabinet_id,
+                card_id,
+                loaded: &loaded,
+                rtc,
+                bios_policy,
+                fit: variant.fit(),
+                dips,
+            };
+            let start = top_runtime::neogeo_open_saves(&request)
+                .map_err(|e| io::Error::other(format!("Failed to open Neo Geo saves: {e:?}")))?;
+            let settings = ResolvedNeoGeoSettings {
+                board,
+                firmware_class: fw_class,
+                rtc_origin: NeoGeoRtcOrigin::Default,
+                recipe_supported,
+                enhanced_options: false,
+            };
+            let mut session = NeoGeoSession::boot_variant_with_saves(
+                variant,
+                firmware,
+                Some(core_cart),
+                start,
+                settings,
+            )
+            .map_err(|error| io::Error::other(error.to_string()))?;
+            session.set_run_ahead(run_ahead);
+            Ok(session)
+        })
+        .map(GameRuntime::new)
+    }
+
+    pub(crate) fn diagnostic_media(&self) -> crate::diagnostic_log::Media {
+        use crate::diagnostic_log::{Firmware, Media};
+        Media {
+            system: NAME,
+            region: Some(self.region_label.clone()),
+            firmware: vec![Firmware::Known(
+                format!("Neo Geo BIOS ({})", self.bios_entry.name),
+                format!("SHA-1 {}", self.bios_entry.sha1),
+            )],
+            ..Media::default()
+        }
+    }
+}
+
+/// Pure bounded library probe for `.neo`, prepared images (`TOPNGPI\0`), or `.zip` archives.
+pub(crate) struct ScanInfo {
+    pub set: String,
+    pub parent: Option<String>,
+    pub support: String,
+    pub aes_only: bool,
+    pub title: String,
+    pub year: Option<u16>,
+    pub publisher: Option<String>,
+}
+
+/// Identify a Neo Geo cartridge file for the library scanner without reading member ROM bytes.
+pub(crate) fn scan_file(path: &Path) -> Option<ScanInfo> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)?;
+    if ext == "neo" {
+        let mut head = [0u8; 4096];
+        let mut file = fs::File::open(path).ok()?;
+        let n = file.read(&mut head).ok()?;
+        if file_kind(&head[..n]) != FileKind::Neo {
+            return None;
+        }
+        let stem = path.file_stem()?.to_string_lossy().into_owned();
+        return Some(ScanInfo {
+            set: stem.clone(),
+            parent: None,
+            support: "Identified".into(),
+            aes_only: false,
+            title: stem,
+            year: None,
+            publisher: None,
+        });
+    }
+    if ext != "zip" {
+        let mut head = [0u8; 8];
+        let mut file = fs::File::open(path).ok()?;
+        let n = file.read(&mut head).ok()?;
+        if file_kind(&head[..n]) != FileKind::Prepared {
+            return None;
+        }
+        let stem = path.file_stem()?.to_string_lossy().into_owned();
+        return Some(ScanInfo {
+            set: stem.clone(),
+            parent: None,
+            support: "Runnable".into(),
+            aes_only: false,
+            title: stem,
+            year: None,
+            publisher: None,
+        });
+    }
+    let cat = recipe::builtin().ok()?;
+    let inv = inventory::builtin().ok();
+    let store = ZipStore::open(path).ok()?;
+    let name = path.file_name()?.to_string_lossy();
+    let collection = Collection::new(&name, &store);
+    let mut importer = Importer::new(cat);
+    if let Some(inv) = inv {
+        importer = importer.with_inventory(inv);
+    }
+    match importer.identify(None, &collection) {
+        Ok(resolved) => {
+            let r = resolved.recipe;
+            let inv_row = inv.and_then(|inv| inv.sets().iter().find(|s| s.set == r.set));
+            let support = match r.support {
+                recipe::Support::Runnable => "Runnable",
+                recipe::Support::ListedOnly => "Listed only",
+                recipe::Support::Refused => "Refused",
+            };
+            Some(ScanInfo {
+                set: r.set.clone(),
+                parent: r.parent.clone(),
+                support: support.into(),
+                aes_only: recipe_is_aes_only(&r.board),
+                title: inv_row.map_or_else(|| r.set.clone(), |s| s.title.clone()),
+                year: inv_row.and_then(|s| s.year.parse::<u16>().ok()),
+                publisher: inv_row
+                    .filter(|s| !s.manufacturer.is_empty())
+                    .map(|s| s.manufacturer.clone()),
+            })
+        }
+        Err(_) => {
+            // Only fall back to the inventory row when at least one archive entry
+            // matches a catalogued member's size+CRC32 (avoids misclassifying
+            // unrelated zips that happen to share a set stem name).
+            let stem = path.file_stem()?.to_string_lossy().to_ascii_lowercase();
+            let inv_row = inv?.sets().iter().find(|s| s.set == stem)?;
+            let entries = ng_content::MemberStore::entries(&store);
+            let matches_member = inv_row.members.iter().any(|member| {
+                entries
+                    .iter()
+                    .any(|entry| entry.size == member.size && member.crc32 == Some(entry.crc32))
+            });
+            if !matches_member {
+                return None;
+            }
+            Some(ScanInfo {
+                set: inv_row.set.clone(),
+                parent: inv_row.parent.clone(),
+                support: "Listed only".into(),
+                aes_only: false,
+                title: inv_row.title.clone(),
+                year: inv_row.year.parse::<u16>().ok(),
+                publisher: (!inv_row.manufacturer.is_empty()).then(|| inv_row.manufacturer.clone()),
+            })
+        }
+    }
+}
+
+/// Load a Neo Geo cartridge from a prepared image, `.neo`, or `.zip` archive.
+fn load_cartridge(
+    source: &Source,
+    bios_dir: &Path,
+) -> Result<(ng_content::Cartridge, bool, bool), Problem> {
+    let path = &source.path;
+    let cat = recipe::builtin().map_err(|e| {
+        Problem::new(
+            "Built-in Neo Geo recipe catalogue failed to load.",
+            e.to_string(),
+        )
+    })?;
+    let inv = inventory::builtin().ok();
+    let mut importer = Importer::new(cat);
+    if let Some(inv) = inv {
+        importer = importer.with_inventory(inv);
+    }
+
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    if ext == "zip" {
+        let store = ZipStore::open(path).map_err(|e| {
+            Problem::new(
+                format!("Could not open {}: {e}", filename(path)),
+                e.to_string(),
+            )
+        })?;
+        let name = filename(path);
+        let mut collection = Collection::new(&name, &store);
+        let bios_zip = bios_dir.join("neogeo.zip");
+        let bios_store = if bios_zip.is_file() {
+            ZipStore::open(&bios_zip).ok()
+        } else {
+            None
+        };
+        let bios_dir_store = if bios_store.is_none() && bios_dir.is_dir() {
+            DirStore::open(bios_dir).ok()
+        } else {
+            None
+        };
+        if let Some(ref zip) = bios_store {
+            collection = collection.with_bios("neogeo.zip", zip);
+        } else if let Some(ref dir) = bios_dir_store {
+            collection = collection.with_bios("bios", dir);
+        }
+        let imported = importer.import_set(None, &collection).map_err(|e| {
+            Problem::new(
+                format!("Could not import {}: {e}", filename(path)),
+                format!("{e:?}"),
+            )
+        })?;
+        let (aes_only, supported) =
+            cat.recipe(imported.cartridge.recipe())
+                .map_or((false, false), |r| {
+                    (
+                        recipe_is_aes_only(&r.board),
+                        r.support == recipe::Support::Runnable,
+                    )
+                });
+        Ok((imported.cartridge, aes_only, supported))
+    } else {
+        let max_bytes = ng_content::MAX_IMAGE_BYTES + ng_content::neo_format::HEADER_BYTES as u64;
+        let file = fs::File::open(path).map_err(|e| {
+            Problem::new(
+                format!("Could not read {}: {e}", filename(path)),
+                e.to_string(),
+            )
+        })?;
+        let mut bytes = Vec::new();
+        file.take(max_bytes + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| {
+                Problem::new(
+                    format!("Could not read {}: {e}", filename(path)),
+                    e.to_string(),
+                )
+            })?;
+        if bytes.len() as u64 > max_bytes {
+            return Err(Problem::new(
+                format!(
+                    "{} is too large to be a Neo Geo cartridge image.",
+                    filename(path)
+                ),
+                format!("exceeds maximum image size of {max_bytes} bytes"),
+            ));
+        }
+        let imported = importer.import_file(&bytes).map_err(|e| {
+            Problem::new(
+                format!("Could not import {}: {e}", filename(path)),
+                format!("{e:?}"),
+            )
+        })?;
+        let (aes_only, supported) =
+            cat.recipe(imported.cartridge.recipe())
+                .map_or((false, true), |r| {
+                    (
+                        recipe_is_aes_only(&r.board),
+                        r.support == recipe::Support::Runnable,
+                    )
+                });
+        Ok((imported.cartridge, aes_only, supported))
+    }
+}
+
+/// Stage a Neo Geo AES/MVS cartridge for launch (modelled on `ngcd::stage`).
+pub(super) fn stage(
+    config: &Config,
+    folders: &Folders,
+    source: Source,
+    key: String,
+    _resolution: FamilyResolution,
+) -> Result<Staged, Refusal> {
+    let refuse = |problem| Refusal {
+        source: Box::new(source.clone()),
+        key: Some(key.clone()),
+        choose_system: false,
+        disc_choice: None,
+        problem,
+    };
+    let bios_dir = folders.path(DataFolder::Bios, config);
+    let (cartridge, aes_only, recipe_supported) =
+        load_cartridge(&source, &bios_dir).map_err(refuse)?;
+    let (variant, is_auto) = resolve_variant(config, &key, aes_only).map_err(refuse)?;
+    let board = variant.board();
+    let bios_pref = option(config, &key, NEOGEO_BIOS_KEY).unwrap_or("auto");
+    let region_pref = option(config, &key, NEOGEO_REGION_KEY).unwrap_or("auto");
+    let row = match (board, bios_pref) {
+        (NeoGeoBoard::Aes, "debug") => Row::AesDev,
+        (NeoGeoBoard::Aes, _) => Row::Aes,
+        (NeoGeoBoard::Mvs, _) => Row::Mvs,
+    };
+    let inventory = scan_folder(&bios_dir);
+    let bios_path = pick_firmware_path(config, &inventory, row, Role::Bios, region_pref, bios_pref);
+    let sm1_path = if board == NeoGeoBoard::Mvs {
+        pick_firmware_path(config, &inventory, row, Role::Sm1, region_pref, bios_pref)
+    } else {
+        None
+    };
+    let sfix_path = if board == NeoGeoBoard::Mvs {
+        pick_firmware_path(config, &inventory, row, Role::Sfix, region_pref, bios_pref)
+    } else {
+        None
+    };
+    let l0_path = pick_firmware_path(config, &inventory, row, Role::L0, region_pref, bios_pref);
+    let resolved_fw = fw::load(
+        row,
+        Paths {
+            bios: bios_path.as_deref(),
+            sm1: sm1_path.as_deref(),
+            sfix: sfix_path.as_deref(),
+            l0: l0_path.as_deref(),
+        },
+    )
+    .map_err(|diag| {
+        let failing_path = match diag.role {
+            Role::Bios => bios_path.as_deref(),
+            Role::Sm1 => sm1_path.as_deref(),
+            Role::Sfix => sfix_path.as_deref(),
+            Role::L0 => l0_path.as_deref(),
+        };
+        refuse(firmware_problem(&diag, failing_path))
+    })?;
+    let core_fw = to_core_firmware(board, &resolved_fw)
+        .map_err(|e| refuse(Problem::new(e.to_string(), "firmware conversion")))?;
+    let bios_sha256: [u8; 32] = Sha256::digest(resolved_fw.firmware.bios()).into();
+    let dips = dip_byte(config, &key);
+    let fixed_clock = option(config, &key, NEOGEO_RTC_KEY) == Some("fixed");
+    let run_ahead = option(config, &key, NEOGEO_RUN_AHEAD_KEY)
+        .and_then(|v| v.parse::<u8>().ok())
+        .and_then(NonZeroU8::new)
+        .filter(|d| d.get() <= 2);
+    let saves = folders.path(DataFolder::Saves, config);
+    let store = store_dir(&saves);
+    let region_label = match region_pref {
+        "europe" => "Europe",
+        "usa" => "USA",
+        "japan" => "Japan",
+        "asia" => "Asia",
+        _ => "Auto (World / Europe)",
+    }
+    .to_owned();
+    let state_stem = format!("neogeo-{key}");
+    let files = crate::folders::GameFiles {
+        save: store.clone(),
+        slots: std::array::from_fn(|i| {
+            folders
+                .path(DataFolder::States, config)
+                .join(format!("{state_stem}.slot{}.state", i + 1))
+        }),
+        notice: None,
+    };
+    let board_status = BoardStatus {
+        short: variant.name().into(),
+        full: format!(
+            "Neo Geo {} ({}) · {} · {}.",
+            variant.name(),
+            match board {
+                NeoGeoBoard::Mvs => "MVS",
+                NeoGeoBoard::Aes => "AES",
+            },
+            resolved_fw.bios.name,
+            region_label,
+        ),
+        source: if is_auto {
+            BoardSource::Catalogue
+        } else {
+            BoardSource::Explicit
+        },
+        sms_profile: None,
+    };
+    let start = NeoGeoStart {
+        variant,
+        firmware: core_fw,
+        bios_entry: resolved_fw.bios,
+        bios_sha256,
+        cartridge,
+        dips,
+        fixed_clock,
+        run_ahead,
+        store_dir: store,
+        region_label,
+        recipe_supported,
+        bios_policy: BiosChangePolicy::Keep,
+    };
+    Ok(Staged {
+        trace: crate::load_trace::Trace::default(),
+        discovery: None,
+        mdplus: None,
+        mdplus_off: None,
+        patch_title: None,
+        source,
+        key,
+        files,
+        board: board_status,
+        family: Family::NeoGeo,
+        svp_cartridge_boot: false,
+        disc_targets: Vec::new(),
+        launch: Launch::NeoGeo(Box::new(start)),
+        save_enabled: false,
+        bytes: Vec::new(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn board_auto_selects_mv1_or_aes_for_aes_only_and_refuses_unavailable() {
+        let mut config = Config::default();
+        assert_eq!(
+            resolve_variant(&config, "game", false).unwrap(),
+            (NeoGeoBoardVariant::Mv1, true)
+        );
+        assert_eq!(
+            resolve_variant(&config, "game", true).unwrap(),
+            (NeoGeoBoardVariant::Aes, true)
+        );
+        config.game_boards.insert("game".into(), "aes-pal".into());
+        let problem = resolve_variant(&config, "game", false).unwrap_err();
+        assert!(problem.summary.contains("AES-PAL"));
+        assert!(problem.summary.contains("not available"));
+    }
+
+    #[test]
+    fn dip_byte_encodes_active_low_switches() {
+        let mut config = Config::default();
+        assert_eq!(dip_byte(&config, "game"), 0xFF);
+        config
+            .options
+            .insert(NEOGEO_DIP_FREE_PLAY_KEY.into(), "on".into());
+        assert_eq!(dip_byte(&config, "game"), 0xFF & !0x40);
+        config
+            .options
+            .insert(NEOGEO_DIP_SETTING_KEY.into(), "on".into());
+        assert_eq!(dip_byte(&config, "game"), 0xFF & !0x41);
+    }
+
+    #[test]
+    fn bios_keys_round_trip_all_four_roles() {
+        for role in Role::ALL {
+            assert_eq!(bios_role(bios_key(role)), Some(role));
+        }
+        assert_eq!(bios_role("unknown"), None);
+    }
+
+    #[test]
+    fn crop_304_defaults_off_and_honors_per_game_override() {
+        let mut config = Config::default();
+        assert!(!crop_304_enabled(&config, Some("game")));
+        config
+            .options
+            .insert(NEOGEO_CROP_304_KEY.into(), "on".into());
+        assert!(crop_304_enabled(&config, Some("game")));
+        config
+            .game_options
+            .entry("game".into())
+            .or_default()
+            .insert(NEOGEO_CROP_304_KEY.into(), "off".into());
+        assert!(!crop_304_enabled(&config, Some("game")));
+    }
+}

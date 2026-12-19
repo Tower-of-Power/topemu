@@ -37,6 +37,7 @@ fn system_label(disc: Option<ListedDisc>, game: &Listed, paired: bool) -> Option
         _ if paired && game.family == Some(top_content::Family::S32x) => MODE1_BADGE,
         _ if game.pbc => top_content::PBC_LABEL,
         // The full names do not fit the list's chip; the sidebar keeps them.
+        _ if game.family == Some(top_content::Family::NeoGeo) => "Neo Geo",
         _ if game.family == Some(top_content::Family::NeoGeoPocket) => "Pocket",
         _ if game.family == Some(top_content::Family::NeoGeoPocketColor) => "Pocket Color",
         _ => top_runtime::content::family_label(game.family?),
@@ -206,6 +207,7 @@ fn catalogue_system(family: Option<top_content::Family>, pbc: bool) -> System {
         (Some(Family::Sg1000), false) => System::Sg1000,
         (Some(Family::Sc3000), false) => System::Sc3000,
         (Some(Family::Atari2600), false) => System::Atari2600,
+        (Some(Family::NeoGeo), false) => System::NeoGeo,
         (Some(Family::NeoGeoCd), false) => System::NeoGeoCd,
         (Some(Family::NeoGeoPocket), false) => System::NeoGeoPocket,
         (Some(Family::NeoGeoPocketColor), false) => System::NeoGeoPocketColor,

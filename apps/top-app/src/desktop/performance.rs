@@ -22,6 +22,7 @@ enum System {
     Mld,
     Atari2600,
     Pocket,
+    NeoGeo,
 }
 
 impl System {
@@ -43,6 +44,7 @@ impl System {
                 Family::S32x => Self::Mars,
                 Family::Atari2600 => Self::Atari2600,
                 Family::NeoGeoCd => Self::Ngcd,
+                Family::NeoGeo => Self::NeoGeo,
                 Family::NeoGeoPocket | Family::NeoGeoPocketColor => Self::Pocket,
                 Family::MasterSystem | Family::GameGear | Family::Sg1000 | Family::Sc3000 => {
                     Self::Sega8
@@ -63,9 +65,12 @@ impl System {
             Z80 => !matches!(self, Self::Atari2600),
             M68000 => matches!(
                 self,
-                Self::MegaDrive | Self::MegaCd | Self::Mars | Self::Ngcd
+                Self::MegaDrive | Self::MegaCd | Self::Mars | Self::Ngcd | Self::NeoGeo
             ),
-            Video | Vdp | Psg | Mix => !matches!(self, Self::Ngcd | Self::Atari2600 | Self::Pocket),
+            Video | Vdp | Psg | Mix => !matches!(
+                self,
+                Self::Ngcd | Self::NeoGeo | Self::Atari2600 | Self::Pocket
+            ),
             Fm | Svp => matches!(self, Self::MegaDrive | Self::MegaCd | Self::Mars),
             MdContext | MdTail | MdMaterialize => {
                 matches!(
@@ -77,7 +82,14 @@ impl System {
             CdDrive => matches!(self, Self::MegaCd | Self::Ngcd),
             Sub68000 | CdStamp => matches!(self, Self::MegaCd),
             LspcRender | LspcTiming | Ym2610 | NgcdDma | NgcdMix | Recovery | NgcdOutput
-            | BusDecode => matches!(self, Self::Ngcd),
+            | BusDecode => {
+                matches!(self, Self::Ngcd)
+                    || (matches!(self, Self::NeoGeo)
+                        && matches!(
+                            stage,
+                            LspcRender | LspcTiming | Ym2610 | Recovery | NgcdOutput
+                        ))
+            }
             Tlcs900 | NgpMcu | K2geRender | T6w28 | NgpMix => matches!(self, Self::Pocket),
             Ui | Panel | ShMaster | ShSlave => false,
         }
@@ -86,7 +98,7 @@ impl System {
     fn label(self, stage: Stage) -> &'static str {
         match stage {
             Stage::Presentation => "Frame overhead",
-            Stage::Scheduler if matches!(self, Self::Ngcd) => "Scheduler loop",
+            Stage::Scheduler if matches!(self, Self::Ngcd | Self::NeoGeo) => "Scheduler loop",
             Stage::Scheduler if matches!(self, Self::Atari2600) => "Console (6507, TIA, RIOT)",
             Stage::Scheduler if matches!(self, Self::Pocket) => "Console (scheduler, RTC, flash)",
             _ => stage.label(),
@@ -408,6 +420,7 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
                 (Family::NeoGeoCd, _) => "ngcd",
                 (Family::NeoGeoPocket, _) => "ngp",
                 (Family::NeoGeoPocketColor, _) => "ngpc",
+                (Family::NeoGeo, _) => "neogeo",
             }
         };
         let stamp = std::time::SystemTime::now()

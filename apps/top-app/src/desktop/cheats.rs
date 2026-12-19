@@ -28,10 +28,12 @@ fn cheat_system(family: Family) -> Option<System> {
         Family::MasterSystem | Family::GameGear | Family::Sg1000 | Family::Sc3000 => {
             Some(System::MasterSystem)
         }
-        // The Pocket's RAM codes arrive with its cheat engine (#341).
-        Family::NeoGeoCd | Family::Atari2600 | Family::NeoGeoPocket | Family::NeoGeoPocketColor => {
-            None
-        }
+        // Neo Geo cartridge cheats arrive with F-NG-CHEATS (#954); Pocket with #341.
+        Family::NeoGeo
+        | Family::NeoGeoCd
+        | Family::Atari2600
+        | Family::NeoGeoPocket
+        | Family::NeoGeoPocketColor => None,
     }
 }
 

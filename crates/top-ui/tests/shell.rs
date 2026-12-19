@@ -1647,6 +1647,7 @@ fn the_board_chip_says_who_chose_the_board() {
             console: None,
             tape: None,
             pocket: false,
+            neogeo: None,
         };
         model.status.board = Some(&board);
         let name = format!("Board SSF · {label}");
@@ -3127,6 +3128,7 @@ fn scaled_sram_game_keeps_controls_and_status_on_single_rows() {
         console: None,
         tape: None,
         pocket: false,
+        neogeo: None,
     };
     let mut model = running(&EMPTY);
     model.status.board = Some(&board);
