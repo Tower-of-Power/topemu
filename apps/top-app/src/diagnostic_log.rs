@@ -118,8 +118,75 @@ impl Redactor {
         if let Some(account) = &self.account {
             redact_account(&mut text, account);
         }
-        text
+        redact_ra_credentials(&text, &[])
     }
+}
+
+/// Redacts `RetroAchievements` passwords, API tokens, and auth headers from
+/// diagnostic log text (ADR-0022 §3.2).
+pub(crate) fn redact_ra_credentials(text: &str, known_secrets: &[&str]) -> String {
+    let mut out = text.to_owned();
+    for secret in known_secrets {
+        if !secret.is_empty() {
+            out = out.replace(secret, "<redacted>");
+        }
+    }
+    const KEY_MARKERS: [&str; 10] = [
+        "password=",
+        "\"password\":\"",
+        "\"password\": \"",
+        "token=",
+        "\"token\":\"",
+        "\"token\": \"",
+        "authorization:",
+        "&p=",
+        "&t=",
+        "&y=",
+    ];
+    let mut cursor = 0;
+    while cursor < out.len() {
+        let lower = out[cursor..].to_ascii_lowercase();
+        let next = KEY_MARKERS
+            .iter()
+            .filter_map(|marker| lower.find(marker).map(|offset| (offset, marker.len())))
+            .min_by_key(|&(offset, _)| offset);
+        let Some((offset, marker_len)) = next else {
+            break;
+        };
+        let val_start = cursor + offset + marker_len;
+        if val_start >= out.len() {
+            break;
+        }
+        // Skip leading horizontal whitespace for `Authorization: Bearer ...`.
+        let skip = out[val_start..]
+            .bytes()
+            .take_while(|b| matches!(b, b' ' | b'\t'))
+            .count();
+        let val_start = val_start + skip;
+        let val_len = out[val_start..]
+            .find(|c: char| {
+                matches!(c, '&' | '"' | '\'' | ',' | '}' | ')' | '\r' | '\n' | ';')
+                    || (c.is_whitespace()
+                        && !out[..val_start]
+                            .to_ascii_lowercase()
+                            .ends_with("authorization:")
+                        && !out[..val_start]
+                            .to_ascii_lowercase()
+                            .ends_with("authorization: "))
+            })
+            .unwrap_or(out.len() - val_start);
+        if val_len > 0 {
+            let placeholder = "<redacted>";
+            out.replace_range(val_start..val_start + val_len, placeholder);
+            cursor = val_start + placeholder.len();
+        } else {
+            cursor = out[val_start..]
+                .chars()
+                .next()
+                .map_or(out.len(), |c| val_start + c.len_utf8());
+        }
+    }
+    out
 }
 
 fn redact_account(text: &mut String, account: &str) {

@@ -256,6 +256,21 @@ fn stage_disc_boot(
     Ok(staged)
 }
 
+/// Resolved media descriptor used to identify a staged session for
+/// `RetroAchievements` (ADR-0022 §4, ADR-0005 §10.5).
+pub(crate) enum AchievementMedia<'a> {
+    Cartridge {
+        console: top_host_api::achievements::AchievementConsole,
+        bytes: &'a [u8],
+        path_hint: Option<&'a str>,
+        is_patched: bool,
+    },
+    DiscPath {
+        console: top_host_api::achievements::AchievementConsole,
+        path: &'a Path,
+    },
+}
+
 /// A file checked and ready to start.
 pub(crate) struct Staged {
     pub trace: crate::load_trace::Trace,
@@ -1941,6 +1956,89 @@ impl Staged {
             _ => self.bytes.as_slice(),
         };
         crate::games_index::rom_sha1(bytes)
+    }
+
+    /// Returns the resolved media and `RetroAchievements` console ID for this
+    /// staged launch, or `None` when unsupported (for example Mega LD) or
+    /// deferred (`Neo Geo` cartridges per ADR-0022 §4 / `#960`).
+    ///
+    /// Must be called before [`Self::take_patch_bytes`], which moves `self.bytes`.
+    pub(crate) fn achievement_media(&self) -> Option<AchievementMedia<'_>> {
+        use top_host_api::achievements::AchievementConsole;
+        let path_hint = self.source.game_path().file_name().and_then(|n| n.to_str());
+        let is_patched = self.patch_title.is_some() || self.is_xband();
+        match &self.launch {
+            Launch::MegaCd(media) => media.has_discs().then_some(AchievementMedia::DiscPath {
+                console: AchievementConsole::SegaCd,
+                path: &self.source.path,
+            }),
+            // 32X CD maps to RC_CONSOLE_SEGA_CD = 9 (U-0084, ADR-0022 §4).
+            Launch::X32Cd(_) => Some(AchievementMedia::DiscPath {
+                console: AchievementConsole::SegaCd,
+                path: &self.source.path,
+            }),
+            Launch::Ngcd(media) => {
+                (!media.titles.is_empty()).then_some(AchievementMedia::DiscPath {
+                    console: AchievementConsole::NeoGeoCd,
+                    path: &self.source.path,
+                })
+            }
+            // Excluded: no RA console ID (ADR-0022 §4).
+            Launch::Mld(_) => None,
+            // Deferred to #960 (F-NG-RA, ADR-0022 §4).
+            Launch::NeoGeo(_) => None,
+            Launch::Md(_) => Some(AchievementMedia::Cartridge {
+                console: if self.family == Family::S32x {
+                    AchievementConsole::Sega32x
+                } else {
+                    AchievementConsole::MegaDrive
+                },
+                bytes: &self.bytes,
+                path_hint,
+                is_patched,
+            }),
+            // Power Base Converter runs SMS software on MD hardware (ADR-0022 §4).
+            Launch::Pbc(_) => Some(AchievementMedia::Cartridge {
+                console: AchievementConsole::MasterSystem,
+                bytes: &self.bytes,
+                path_hint,
+                is_patched,
+            }),
+            Launch::Sms(sms) => {
+                let board = sms.settings.board();
+                let console = if board.is_discrete_ti() {
+                    AchievementConsole::Sg1000
+                } else if board.is_gg() {
+                    AchievementConsole::GameGear
+                } else {
+                    AchievementConsole::MasterSystem
+                };
+                Some(AchievementMedia::Cartridge {
+                    console,
+                    bytes: &self.bytes,
+                    path_hint,
+                    is_patched,
+                })
+            }
+            Launch::Linked(linked) => Some(AchievementMedia::Cartridge {
+                console: AchievementConsole::GameGear,
+                bytes: &linked.seats[0].payload,
+                path_hint,
+                is_patched,
+            }),
+            Launch::A2600(_) => Some(AchievementMedia::Cartridge {
+                console: AchievementConsole::Atari2600,
+                bytes: &self.bytes,
+                path_hint,
+                is_patched,
+            }),
+            Launch::Ngp(_) => Some(AchievementMedia::Cartridge {
+                console: AchievementConsole::NeoGeoPocket,
+                bytes: &self.bytes,
+                path_hint,
+                is_patched,
+            }),
+        }
     }
 
     /// Keep a patched cartridge available to Tools while the session is running.

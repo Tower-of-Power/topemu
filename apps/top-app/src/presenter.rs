@@ -653,6 +653,7 @@ pub(crate) fn shell_status<'a>(
             .map(top_runtime::FastForwardSpeed::multiplier),
         debugger_armed: status.debugger_armed,
         fired_hacks,
+        achievements: None,
         board: None,
         shader_off: None,
     }

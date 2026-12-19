@@ -182,6 +182,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         == Some(top_session::GgSeat::B),
                 });
         status_model.board = board.as_ref();
+        let ra_pill_data = self
+            .achievements
+            .status_pill(&self.config.settings.retroachievements);
+        status_model.achievements =
+            super::achievements::DesktopAchievements::as_status_pill(ra_pill_data.as_ref());
         if let Some(two) = screen_two {
             status_model.rewind_fields = two.rewind_fields;
             status_model.rewinding = two.rewinding;
@@ -255,6 +260,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let mut mega_cd_retry = None;
         let mut mdplus_answer = None;
         let mut mdplus_failure_answer = None;
+        let mut ra_reset_answer = None;
         let mut frame = self.bridge.run(input, events, |ui| {
             if status_model.recording_seconds.is_some() {
                 ui.request_repaint_after(Duration::from_secs(1));
@@ -388,6 +394,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             .then_some(
                 "32X CD Play requires Strict video (shared with Mega Drive) to be off. Select Exact or turn off Strict video.",
             );
+            let ra_settings = self
+                .achievements
+                .settings_page(&config.retroachievements, self.game.is_some());
             changes = self.settings_window.show(
                 ui,
                 &SettingsModel {
@@ -423,7 +432,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         status.as_ref(),
                         controller.as_deref(),
                     )),
-                    achievements: None,
+                    achievements: Some(&ra_settings),
                 },
             );
             if let Some(import) = &self.import
@@ -496,6 +505,34 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     Answer::Secondary(_) => Some(notice::MdPlusAnswer::Choose),
                 };
             }
+            if let Some(prompt) = &self.achievements.reset_prompt {
+                let lines = [
+                    prompt.reason.clone(),
+                    "Unsaved progress in the current session will be lost if you reboot."
+                        .to_owned(),
+                ];
+                ra_reset_answer = match notice::ask(
+                    ui,
+                    &Message {
+                        title: "Cold reboot required for Hardcore mode",
+                        lines: &lines,
+                        detail: None,
+                        action: Some("Cold reboot into Hardcore"),
+                        secondary: Some("Stay in Softcore"),
+                        dismiss: None,
+                    },
+                ) {
+                    Answer::Open => None,
+                    Answer::Done | Answer::Secondary(_) => Some(false),
+                    Answer::Action(_) => Some(true),
+                };
+            }
+            self.achievements.draw_overlays(
+                ui,
+                output.video_rect,
+                &config.retroachievements,
+                output.game_only,
+            );
             gun.sample(
                 ui,
                 output.video_rect,
@@ -547,6 +584,25 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             && let Err(error) = self.answer_mdplus_failure(answer)
         {
             self.report(error);
+        }
+        if let Some(reboot) = ra_reset_answer {
+            if reboot {
+                self.achievements.reset_prompt = None;
+                if let Some(source) = self.game.as_ref().map(|g| g.source.clone()) {
+                    self.config.settings.retroachievements.hardcore = true;
+                    self.save_config();
+                    if let Err(error) = self.open_source(&source) {
+                        self.report(error);
+                    }
+                }
+            } else {
+                self.achievements.stay_in_softcore();
+                self.config.settings.retroachievements.hardcore = false;
+                self.save_config();
+                for line in self.achievements.drain_logs() {
+                    self.diagnostic(format_args!("{line}"));
+                }
+            }
         }
         self.presenter.shot_marker = gun.marker;
         self.cheat_actions(std::mem::take(&mut cheat_actions));

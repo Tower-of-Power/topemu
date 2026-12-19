@@ -185,7 +185,27 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
         let focus = self.compare_focus(top_ui::shell::Screen::One);
         let ((core, launch_resume), audio, gate) = loop {
-            let (options, audio, gate) = self.start_options(&staged, focus);
+            let (mut options, audio, gate) = self.start_options(&staged, focus);
+            let cheats_enabled = super::cheats::has_enabled_user_cheats(
+                &self
+                    .folders
+                    .path(top_ui::settings::DataFolder::Config, &self.config.settings),
+                &staged.rom_sha1(),
+            );
+            let rewind_enabled = playback::config(&self.config.settings).rewind_enabled;
+            let ra_prep = self.achievements.prepare_launch(
+                &self.config.settings,
+                &staged.key,
+                cheats_enabled,
+                rewind_enabled,
+                self.show_debugger,
+                staged.achievement_media(),
+            );
+            for line in self.achievements.drain_logs() {
+                self.diagnostic(format_args!("{line}"));
+            }
+            options.achievement_hook = ra_prep.hook;
+            let enter_integrity = ra_prep.enter_integrity;
             let startup_span = staged.trace.step("runtime_startup");
             let result = if let Some(cd) = &attachment {
                 staged.spawn_with_media(self.clock.clone(), options, Some(cd.media.clone()))
@@ -198,6 +218,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             let result = result.and_then(|mut core| {
                 if self.shell.library.view.performance {
                     core.send(Command::Performance(true))
+                        .map_err(|e| staged.refusal(&e))?;
+                }
+                if enter_integrity {
+                    core.send(Command::SetIntegrityMode(true))
                         .map_err(|e| staged.refusal(&e))?;
                 }
                 let resume = core.send(Command::Resume).map_err(|e| staged.refusal(&e))?;
@@ -218,6 +242,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     } else {
                         self.release(resume);
                         self.refused(refusal);
+                    }
+                    if self.game.is_none() {
+                        self.achievements.unload_game();
                     }
                     return Ok(());
                 }
@@ -334,6 +361,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             load_trace: staged.trace.clone(),
             load_wait: staged.trace.step("first_frame_wait"),
             slots: std::array::from_fn(|_| None),
+            pending_ra_save: HashMap::new(),
             pending: HashMap::new(),
             pause_intent: None,
             stop: None,
