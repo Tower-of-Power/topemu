@@ -36,6 +36,8 @@ U-3100 through U-3105 were filed from the Supercharger finished-load contract ([
 
 U-3110 through U-3124 were filed from the ELF cartridge and Cortex-M core specifications ([`elf.rs`](../../crates/top-a2600/src/cart/elf.rs), [`top-cortexm`](../../crates/top-cortexm/src/lib.rs), issue #1146) on 2026-12-18. U-3125 was filed by the ELF cartridge implementation (issue #425).
 
+U-3200..U-3219 are reserved for E10.1 RetroAchievements (epic #159, 2026-12-18). U-3200 and U-3201 were filed by E10.1-R1 (#1230, [ADR-0022](../adr/0022-retroachievements.md)) per [ADR-0005](../adr/0005-presentation-enhancement-integrity.md) §15. U-3202..U-3219 have no files and stay reserved.
+
 U-1460 through U-1462, U-1469, U-1470 through U-1475, U-1480 through U-1483 and U-1486 through U-1494 were filed from the ARM specification ([`top-arm`](../../crates/top-arm/src/lib.rs), issue #416) on 2026-12-17. U-1463 through U-1467 were filed by the ARM core implementation (issue #418) the same day. U-1496 through U-1498 were filed by the ARM cartridge implementation (issue #420).
 
 U-2000..U-2079 are reserved for M-GB (Game Boy / Game Boy Color, epic #742, 2026-12-17): SM83 CPU U-2000..2009, PPU U-2010..2029, APU U-2030..2039, system U-2040..2049, cartridges U-2050..2064, peripherals and link U-2065..2071, Super Game Boy U-2072..2075, tools U-2076..2079.
@@ -152,9 +154,9 @@ U-2450 through U-2464 were filed from the Neo Geo MVS specification ([`mvs.rs`](
 | [U-0079](U-0079-unclassified-x32-045.md) | 32x | Unclassified (known-bugs 32X-045) | What hardware behaviour (if any) explains this symptom, and in which subsystem does the divergence live? Symptom: PicoDrive: intermittent freeze/ba... | low — single title, no subsystem hypothesis yet |
 | [U-0080](U-0080-unclassified-x32-057.md) | 32x | Unclassified (known-bugs 32X-057) | What hardware behaviour (if any) explains this symptom, and in which subsystem does the divergence live? Symptom: Gameplay runs too quickly in MAME... | low — single title, no subsystem hypothesis yet |
 | [U-0081](U-0081-unclassified-x32cd-009.md) | 32xcd | Unclassified (known-bugs 32XCD-009) | What hardware behaviour (if any) explains this symptom, and in which subsystem does the divergence live? Symptom: Opening audio glitches, drops out... | low — single title, no subsystem hypothesis yet |
-| [U-0082](U-0082-ra-md-achievement-byte-order.md) | all | achievements / memory map | RetroAchievements: byte order of Mega Drive memory in existing achievement sets | medium — wrong order silently breaks every existing set for MD/32X/MCD |
-| [U-0083](U-0083-ra-mcd-word-ram-region-size.md) | mcd | achievements / memory map | RetroAchievements: Sega CD Word RAM region size and mode switches | low — affects only sets that read Word RAM |
-| [U-0084](U-0084-ra-32xcd-console-id.md) | 32xcd | achievements | RetroAchievements: console id for 32X CD titles | low — needed for correct hashing/identification |
+| [U-0082](U-0082-ra-md-achievement-byte-order.md) | all | achievements / memory map | Settled (2026-12-18, #1230): 68000 RAM, CD PRG RAM, and CD Word RAM are `offset ^ 1` word-swapped; Cart SRAM is linear; `rc_libretro.c` ignores `RETRO_MEMDESC_BIGENDIAN`. 32X SDRAM swizzle caveat pending live-set check. | medium — wrong order silently breaks every existing set for MD/32X/MCD |
+| [U-0083](U-0083-ra-mcd-word-ram-region-size.md) | mcd | achievements / memory map | Settled for `rcheevos` `v12.5.0` (2026-12-18, #1230): maps 128 KiB at `$090000..$0AFFFF` (PR #418 rationale unstated); expose live Main-CPU `$200000..$21FFFF` window across 2M/1M switches (`offset ^ 1`). | low — affects only sets that read Word RAM |
+| [U-0084](U-0084-ra-32xcd-console-id.md) | 32xcd | achievements | Settled (2026-12-18, #1230): uses `RC_CONSOLE_SEGA_CD` (`9`), 512-byte track-1 sector-0 MD5 hash, and Sega CD memory map (no 32X SDRAM in console 9). | low — needed for correct hashing/identification |
 | [U-0085](U-0085-md-68k-vpa-iack-eclock-bounds.md) | md | MC68000 E-clock / IACK | Does an autovectored /VPA IACK take 9–18 CPU clocks or 10–19? | high — H-int and V-int raster handlers are timed from this cycle |
 | [U-0086](U-0086-md-68k-reset-instruction-peripherals.md) | md | MC68000 RESET / board reset tree | Which chips does the 68000 RESET instruction reset on MD1 discrete boards? | medium — homebrew or rare software that executes RESET |
 | [U-0087](U-0087-md-68k-as-during-address-error.md) | md | MC68000 address error / bus pins | Is /AS briefly asserted during an address-error cycle, or kept negated? | low — software-visible writes already suppress /UDS and /LDS |
@@ -681,6 +683,8 @@ U-2450 through U-2464 were filed from the Neo Geo MVS specification ([`mvs.rs`](
 | [U-3131](U-3131-tia-driver-boot-alignment.md) | a2600 | TopSound player boot | How many scanlines pass between power-on and the player's first field? | low — shift-register phase at song start |
 | [U-3132](U-3132-tia-driver-hardware.md) | a2600 | TopSound cartridge hardware | Do exports play on real consoles and flash carts for F8, F6, F4 and PAL? | medium — gates a hardware claim |
 | [U-3133](U-3133-tia-secam-music-profile.md) | a2600 | TIA music profiles | Should the editor offer SECAM and PAL-60 profiles? | low — editor profiles |
+| [U-3200](U-3200-ra-hardcore-turbo-and-remap-policy.md) | all | achievements / integrity policy | Partially settled (2026-12-18, #1230): single-button turbo explicitly allowed in Hardcore; 1-to-1 remap unstated in RA docs — confirm with RAdmin during approval. | low — governs Hardcore input rules |
+| [U-3201](U-3201-ra-hardcore-run-ahead-policy.md) | all | achievements / integrity policy | Does RetroAchievements permit run-ahead or preemptive frames in Hardcore mode? Kept OFF under Hardcore until written RAdmin confirmation. | medium — gates latency-reduction drivers in Hardcore |
 
 ## Reading notes
 
