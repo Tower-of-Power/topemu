@@ -454,7 +454,12 @@
 //!     kof2000            12  8 11  3 15 14  7  0 10 13  6  5  9  2  1  4
 //!     ```
 //!
-//!     **Step (b) banked address-line permutations (hardware facts, MSB down to 0):**
+//!     **Step (b) banked address-line permutations (hardware facts, right-aligned):**
+//!     Rows are right-aligned to the `Out bit` columns: 10-bit rows (`kof99`,
+//!     `kof2000`) list output bits 9 down to 0; 14-bit rows (`garou`,
+//!     `garouh`) list output bits 13 down to 0; 15-bit rows (`mslug3`,
+//!     `mslug3a`) list output bits 14 down to 0. Each entry is the input word-
+//!     index bit placed into that column's output bit.
 //!
 //!     ```text
 //!     Variant   Width   Out bit: 14 13 12 11 10  9  8  7  6  5  4  3  2  1  0
@@ -568,8 +573,11 @@
 //!
 //!     **Sizing rules.** Lengths shorter than the permuted span (`$500000` for
 //!     Order A, `$800000` for Orders B and C) or not aligned to 512 KiB
-//!     (`$80000`) must be rejected without mutating the buffer. Lengths larger
-//!     than the permuted span leave trailing bytes past the span untouched.
+//!     (`$80000`) must be rejected without mutating the buffer. Unlike T4
+//!     `SmaP` and T8 `PvcP` (which require exact region sizes because they read
+//!     high fixed offsets or rotate the entire upper region), lengths larger
+//!     than the permuted span in T7 leave trailing bytes past the span
+//!     untouched.
 //!     `matrim` uses the same table as `kof2002` in MAME; `FBNeo` computes
 //!     Order A via formula (verified identical to the table above) and gives
 //!     Orders B and C as identical tables. Provenance: `prot_kof2k2.cpp:25-70`
@@ -597,8 +605,10 @@
 //!     - **(0) Last-MiB pre-XOR (9 MiB variants only: `kof2003`, `kof2003h`).**
 //!       For every byte offset `x` in `0..$100000` (the entire 1 MiB), XOR
 //!       normalized byte `$800000 + x` with raw normalized byte
-//!       `$100000 + (x | 2)` before step (1). (Algebraically identical to
-//!       MAME's host-order indexing because `((x ^ 1) | 2) ^ 1 == x | 2`.)
+//!       `$100000 + (x | 2)` before step (1). Because reads come solely from
+//!       `$100000..$1FFFFF` and writes go solely to `$800000..$8FFFFF`, this
+//!       step never aliases itself. (Algebraically identical to MAME's
+//!       host-order indexing because `((x ^ 1) | 2) ^ 1 == x | 2`.)
 //!     - **(1) Repeating 32-byte XOR keys `K1` and `K2`.** Using the
 //!       pre-relocation byte offset `b`:
 //!       - For `b` in `$000000..$0FFFFF`, `P[b] ^= K1[b mod 32]`.
@@ -609,19 +619,21 @@
 //!       bitwise-inverted for `K2` and for `svc`/`kof2003`/`kof2003h` `K1`,
 //!       uninverted for `mslug5` `K1`; MAME records the keys explicitly below.)
 //!     - **(2) Bit permutation of bits 11..4 (`$100000..$7FFFFF`).** For every
-//!       4-byte group `(b0, b1, b2, b3)` starting at `$100000` up to `$7FFFFC`
-//!       (never `$800000..$8FFFFF`), form the 16-bit value
+//!       4-byte group `(b0, b1, b2, b3)` starting at `$100000` through
+//!       `$7FFFFC` inclusive (exclusive end `$800000`; never
+//!       `$800000..$8FFFFF`), form the 16-bit value
 //!       `v = b1 | (b2 << 8)` directly from normalized big-endian bytes with
 //!       **no prior 16-bit byte swap** (confirmed in both MAME and `FBNeo`).
 //!       Bits 15..12 and 3..0 are unchanged; bits 11..4 are permuted using the
-//!       variant's row below (MSB-to-LSB output bit order). Write `v & $FF`
-//!       back to `b1` and `v >> 8` back to `b2`. (`FBNeo` stops early at
-//!       `$5FFFFF` for `svc` and `$6FFFFF` for `mslug5` because it keeps those
-//!       tails as scratch; contract MAME: full `$100000..$7FFFFF`.)
+//!       variant's row below (absolute 16-bit word bit indices, MSB-to-LSB
+//!       output bit order). Write `v & $FF` back to `b1` and `v >> 8` back to
+//!       `b2`. (`FBNeo` stops early at `$5FFFFF` for `svc` and `$6FFFFF` for
+//!       `mslug5` because it keeps those tails as scratch; contract MAME: full
+//!       `$100000..$7FFFFF`.)
 //!     - **(3) 64 KiB block reorder in `$000000..$0FFFFF` (gather).** Using a
 //!       non-aliasing snapshot of the first MiB, output 64 KiB block `j`
-//!       (`0..16`) comes from input 64 KiB block `p3(j)` given by the 4-bit
-//!       permutation / 16-entry table below.
+//!       (`0` through `15` inclusive; 16 blocks total) comes from input 64 KiB
+//!       block `p3(j)` given by the 4-bit permutation / 16-entry table below.
 //!     - **(4) 256-byte block reorder above `$0FFFFF` (gather).** Using a
 //!       non-aliasing snapshot, for every 256-byte block at offset `o` in
 //!       **`$100000..$7FFFFF` (8 MiB variants)** or **`$100000..$8FFFFF`
@@ -630,9 +642,16 @@
 //!       - bits 23..20 and 7..0 of `src` equal those of `o` (blocks stay inside
 //!         their MiB);
 //!       - bits 11..8 of `src` equal `(bits 11..8 of o) XOR xor4`;
-//!       - bits 19..12 of `src` are obtained by permuting bits 19..12 of `o`
-//!         with the variant's 8-bit permutation `p4` below (MSB-to-LSB output
-//!         bit order, bit 7 = address bit 19 down to bit 0 = address bit 12).
+//!       - let `f = (o >> 12) & $FF` (the 8-bit field where field bit `0` is
+//!         address bit 12 and field bit `7` is address bit 19). Permute `f`
+//!         using the variant's 8-bit permutation `p4` below (field-relative bit
+//!         indices `0..7`, MSB-to-LSB output bit order), and place the 8-bit
+//!         result back into bits 19..12 of `src`.
+//!       - Worked example (`mslug5`, `xor4 = $7`, `p4 = 5 4 7 6 1 0 3 2`):
+//!         for `o = $120000`, `f = $20` (only field bit 5 = address bit 17 is
+//!         set). Because `5` sits in the leftmost column (output field bit 7),
+//!         `p4(f) = $80` (address bit 19), and `(0 XOR $7) << 8 = $0700`, so
+//!         `src = $180700`.
 //!     - **(5) 1 MiB rotate-up relocation (strictly after steps (0)–(4)).**
 //!       This is a full **rotate/shift** of all MiB from `$100000` upward, NOT
 //!       a two-MiB swap:
@@ -649,14 +668,24 @@
 //!     parameters below (and step (0)/range/relocation size between 8 MiB and
 //!     9 MiB), the four variants do not differ.
 //!
-//!     **Per-variant permutations and constants (hardware facts, MSB down to LSB):**
+//!     **Per-variant permutations and constants (hardware facts):**
+//!     Every permutation column below lists the **input bit index** placed into
+//!     each **output bit** from MSB down to LSB, left to right (same convention
+//!     as T3 and T4):
+//!     - Step (2) columns are **absolute** 16-bit word bit indices (`11` down
+//!       to `4`; bits `15..12` and `3..0` stay unchanged).
+//!     - Step (3) columns are **absolute** 4-bit block-index bit indices (`3`
+//!       down to `0`).
+//!     - Step (4) columns are **field-relative** bit indices of `f = (o >> 12)
+//!       & $FF` (output field bit `7` = addr bit 19 down to output field bit
+//!       `0` = addr bit 12).
 //!
 //!     ```text
-//!     Variant   Size   Step (2) bits 11..4     Step (3) bits 3..0   Step (4) xor4   Step (4) bits 7..0 (addr 19..12)   Step (4) end
-//!     mslug5    8 MiB  10 11  8  9  6  7  4  5   1  0  3  2         $7              5  4  7  6  1  0  3  2             $800000
-//!     svc       8 MiB  10 11  8  9  6  7  4  5   2  3  0  1         $A              4  5  6  7  1  0  3  2             $800000
-//!     kof2003   9 MiB   5  4  7  6  9  8 11 10   0  1  2  3         $8              4  5  6  7  1  0  3  2             $900000
-//!     kof2003h  9 MiB  10 11  8  9  6  7  4  5   1  0  3  2         $4              6  7  4  5  0  1  2  3             $900000
+//!     Variant   Size   Step (2) bits 11..4     Step (3) bits 3..0   Step (4) xor4   Step (4) f bits 7..0 (addr 19..12)   Step (4) end (excl.)
+//!     mslug5    8 MiB  10 11  8  9  6  7  4  5   1  0  3  2         $7              5  4  7  6  1  0  3  2               $800000
+//!     svc       8 MiB  10 11  8  9  6  7  4  5   2  3  0  1         $A              4  5  6  7  1  0  3  2               $800000
+//!     kof2003   9 MiB   5  4  7  6  9  8 11 10   0  1  2  3         $8              4  5  6  7  1  0  3  2               $900000
+//!     kof2003h  9 MiB  10 11  8  9  6  7  4  5   1  0  3  2         $4              6  7  4  5  0  1  2  3               $900000
 //!     ```
 //!
 //!     Expanded step (3) 16-entry block tables (`output_64k[j] = input_64k[t[j]]`):
@@ -956,7 +985,7 @@
 //! $2FFFE2 (result)   read         unpacked G in the high byte, B in the low byte (5 bits each)
 //! $2FFFE4 (result)   read         unpacked dark bit in the high byte, R in the low byte
 //! $2FFFE8..$2FFFEB   write        side effect: pack G/B ($2FFFE8) and dark/R ($2FFFEA) into $2FFFEC
-//! $2FFFF0..$2FFFF3   write        side effect: bank switch (MAME: any word $2FFFF0..$2FFFFE, quirk 33)
+//! $2FFFF0..$2FFFFF   write        side effect: bank switch (MAME contract; FBNeo/Geolith: $2FFFF0..$2FFFF3, quirk 33)
 //! ```
 //!
 //! 30. **RAM first and reads.** A write always stores its data in the 8 KiB
