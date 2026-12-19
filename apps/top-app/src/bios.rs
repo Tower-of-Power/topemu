@@ -496,6 +496,72 @@ fn slot(key: &str) -> Option<Slot> {
     Slot::ALL.into_iter().find(|slot| slot.key() == key)
 }
 
+pub(crate) fn bios_row_belongs_to(system: top_ui::game_list::System, key: &str) -> bool {
+    use top_ui::game_list::System;
+    match system {
+        System::MegaDrive => matches!(slot(key), Some(Slot::Tmss | Slot::Svp)),
+        System::MegaCd => matches!(
+            slot(key),
+            Some(Slot::CdUsa | Slot::CdEurope | Slot::CdJapan)
+        ),
+        System::S32x => matches!(
+            slot(key),
+            Some(Slot::Mars68k | Slot::MarsMaster | Slot::MarsSlave)
+        ),
+        System::X32Cd => matches!(
+            slot(key),
+            Some(
+                Slot::Mars68k
+                    | Slot::MarsMaster
+                    | Slot::MarsSlave
+                    | Slot::CdUsa
+                    | Slot::CdEurope
+                    | Slot::CdJapan
+            )
+        ),
+        System::MegaLd => PacSlot::from_key(key).is_some(),
+        System::MasterSystem => [
+            SmsBoard::Sms1ExportNtsc,
+            SmsBoard::Sms2ExportNtsc,
+            SmsBoard::SmsJapanNtsc,
+        ]
+        .iter()
+        .any(|board| board.bios_filename() == Some(key)),
+        System::GameGear => SmsBoard::GameGear3155378Ntsc.bios_filename() == Some(key),
+        System::Sc3000 | System::Sg1000 => false,
+        System::NeoGeoCd => ngcd::Slot::from_key(key).is_some(),
+        System::Atari2600 => key == a2600::BIOS_KEY,
+        System::NeoGeoPocket => ngp::bios_role(key) == Some(top_content::firmware::ngp::Role::Ngp),
+        System::NeoGeoPocketColor => {
+            ngp::bios_role(key) == Some(top_content::firmware::ngp::Role::Ngpc)
+        }
+        System::All | System::Unidentified => false,
+    }
+}
+
+pub(crate) fn scoped_page(full: &BiosPage, system: top_ui::game_list::System) -> BiosPage {
+    BiosPage {
+        folder: full.folder.clone(),
+        folder_overridden: full.folder_overridden,
+        note: full.note.clone(),
+        rows: full
+            .rows
+            .iter()
+            .filter(|row| bios_row_belongs_to(system, row.key))
+            .map(|row| BiosRow {
+                key: row.key,
+                label: row.label,
+                status: row.status.clone(),
+                detail: row.detail.clone(),
+                overridden: row.overridden,
+                warning: row.warning,
+                alternative_boot: row.alternative_boot,
+                candidates: row.candidates.clone(),
+            })
+            .collect(),
+    }
+}
+
 pub(crate) fn slot_label(slot: Slot) -> (&'static str, &'static str) {
     match slot {
         Slot::Tmss => (

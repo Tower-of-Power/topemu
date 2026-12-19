@@ -36,7 +36,7 @@ use crate::{
 
 pub(crate) const NAME: &str = "Neo Geo CD";
 pub(crate) const PLAYER: &str = "Neo Geo CD (no disc)";
-const PAGE: &str = "ngcd";
+const PAGE: &str = "general";
 const MODEL: &str = "ngcd_model";
 const BIOS: &str = "ngcd_bios";
 const REGION: &str = "ngcd_region";
@@ -49,8 +49,9 @@ pub(crate) fn game_key(key: &str) -> bool {
 pub(crate) fn category() -> OptionCategory {
     OptionCategory {
         key: PAGE.into(),
-        label: NAME.into(),
-        description: "Choose the console profile. Add firmware files in Settings → BIOS.".into(),
+        label: "General".into(),
+        description: "Choose the console profile. Add firmware files in the BIOS section above."
+            .into(),
     }
 }
 
@@ -498,6 +499,7 @@ fn firmware_problem(error: &Diagnostic, bios: Slot, path: Option<&Path>) -> Prob
         ),
     );
     problem.firmware = true;
+    problem.firmware_system = Some(top_ui::game_list::System::NeoGeoCd);
     problem
 }
 

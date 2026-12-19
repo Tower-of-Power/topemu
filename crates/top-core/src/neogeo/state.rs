@@ -686,6 +686,21 @@ impl System<NeoGeo> {
             .with_identity(|identity| file::encode(&self.machine, identity, out, scratch))
     }
 
+    /// Save a portable Neo Geo cartridge File with frontend slot metadata.
+    ///
+    /// # Errors
+    /// Reports an invalid cut, a schema mismatch or a short output buffer.
+    pub fn save_neogeo_file_with_session(
+        &self,
+        out: &mut [u8],
+        scratch: &mut Scratch<NeoGeoMachine>,
+        chunks: &[file::SessionChunk<'_>],
+    ) -> Result<usize, Error> {
+        FileConfig::new(&self.machine.sys.config).with_identity(|identity| {
+            file::encode_with_session(&self.machine, identity, out, scratch, chunks)
+        })
+    }
+
     /// Restore a compatible portable File.
     ///
     /// # Errors

@@ -476,7 +476,7 @@ fn sms_gg_desktop_bindings_deliver_pad_pause_and_held_start() {
         if matches!(device, "phaser" | "paddle" | "sports-pad") {
             sms_ui(&mut app, &mut time, vec![], None);
             let settings = sms_ui(&mut app, &mut time, vec![], None);
-            let controls = sms_ui_click(&settings, "Input");
+            let controls = sms_ui_click(&settings, "Controls");
             sms_ui(&mut app, &mut time, controls, None);
             let page = sms_ui(&mut app, &mut time, vec![], None);
             let pause = sms_ui_click(&page, "Pause on console");

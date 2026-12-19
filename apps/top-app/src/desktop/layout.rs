@@ -3,13 +3,16 @@ use std::time::Duration;
 use top_platform_sdl::key_label;
 use top_runtime::{AudioConfig, Clock as _, input};
 use top_ui::{
+    game_list::System,
     notice::{self, Answer, Message},
     settings::{DataFolder, SettingsChange, SettingsModel, SettingsWindow},
     shell::{BoardReading, Notice, RunningGame, SLOT_COUNT, ShellCommand, ShellModel},
 };
 
 use super::{
-    CartridgeChoice, Desktop, Dialog, Running, playback, settings_ui::open_settings, slots,
+    CartridgeChoice, Desktop, Dialog, Running, playback,
+    settings_ui::{open_settings, running_system},
+    slots,
 };
 use crate::{library, presenter::shell_status};
 
@@ -29,16 +32,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.shell.set_sc_capture(self.sc_capture());
         self.shell.set_md_keyboard(self.md_keyboard());
         self.refresh_cartridge_page();
-        let settings_family = self
+        let game_system = self
             .settings_window
             .game()
-            .and_then(|key| self.game_family(key));
-        if self.settings_window.is_open()
-            && self
-                .settings_window
-                .game()
-                .is_none_or(crate::launch::ngcd::game_key)
-        {
+            .and_then(|key| self.game_system(key));
+        let active_system = game_system
+            .or_else(|| self.settings_window.selected_system())
+            .unwrap_or(System::MegaDrive);
+        if self.settings_window.is_open() && active_system == System::NeoGeoCd {
             self.options.set_ngcd_status(self.bios.ngcd_status(
                 &self.config.settings,
                 self.settings_window.game().unwrap_or_default(),
@@ -326,7 +327,45 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     output.debug_command = Some(top_ui::debugger::Command::SetRule(rule));
                 }
             }
-            open_settings(&mut self.settings_window, &output, self.game.as_ref());
+            open_settings(
+                &mut self.settings_window,
+                &output,
+                self.game.as_ref(),
+                self.shell.library.view.system,
+            );
+            let (active_options, active_meta) = self.options.resolve(active_system);
+            let running_options = self
+                .game
+                .as_ref()
+                .map(|game| self.options.for_system(running_system(game)));
+            let scoped_bios = self
+                .settings_window
+                .selected_system()
+                .map(|system| crate::bios::scoped_page(&self.bios.page, system));
+            let video_renderer = if self.gl_active() {
+                "OpenGL (shader preset active)"
+            } else {
+                "SDL; OpenGL while a shader is on"
+            };
+            let show_enhanced_psg = if self.settings_window.game().is_some() {
+                self.cartridge_page
+                    .as_ref()
+                    .is_some_and(|(_, _, page, _)| page.supports_enhanced_psg)
+            } else {
+                active_meta.supports_enhanced_psg
+            };
+            let system_note = (active_system == System::X32Cd
+                && self
+                    .settings_window
+                    .game()
+                    .and_then(|key| config.game_options.get(key))
+                    .and_then(|opts| opts.get("md_strict_video"))
+                    .or_else(|| config.options.get("md_strict_video"))
+                    .map(String::as_str)
+                    == Some("on"))
+            .then_some(
+                "32X CD Play requires Strict video (shared with Mega Drive) to be off. Select Exact or turn off Strict video.",
+            );
             changes = self.settings_window.show(
                 ui,
                 &SettingsModel {
@@ -337,24 +376,22 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         muted: config.master_volume.muted,
                         readout: config.master_volume.readout(),
                     }),
-                    options: match self.settings_window.game() {
-                        Some(key) if crate::launch::ngcd::game_key(key) => self.options.for_ngcd(),
-                        Some(key)
-                            if crate::launch::x32cd_game_key(key)
-                                || self.game.as_ref().is_some_and(|game| {
-                                    game.key == key && game.cd.as_ref().is_some_and(|cd| cd.x32cd)
-                                }) =>
-                        {
-                            self.options.for_x32cd()
-                        }
-                        _ => self.options.for_family(settings_family),
-                    },
+                    options: active_options,
+                    running_options,
+                    systems: &System::CATALOG,
+                    game_system,
+                    video_renderer: Some(video_renderer),
+                    guest_diagnostics: Some(self.options.guest_diagnostics()),
+                    show_enhanced_psg,
+                    shared_console_note: active_meta.shared_console,
+                    shared_controls_note: active_meta.shared_controls,
+                    system_note,
                     global: &config.options,
                     per_game: &config.game_options,
                     running_game: self.game.as_ref().map(|game| game.key.as_str()),
                     integrity_mode: status.is_some_and(|status| status.integrity),
                     library: Some(&folders),
-                    bios: Some(&self.bios.page),
+                    bios: Some(scoped_bios.as_ref().unwrap_or(&self.bios.page)),
                     folders: Some(&locations),
                     controls: Some(&controls),
                     hotkeys: Some(&hotkeys),
@@ -364,6 +401,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         status.as_ref(),
                         controller.as_deref(),
                     )),
+                    achievements: None,
                 },
             );
             if let Some(import) = &self.import
@@ -588,7 +626,7 @@ fn show_dialog(
                 match choice {
                     CartridgeChoice::Board => settings.open_cartridge(&opener, key, title),
                     CartridgeChoice::System => settings.open_cartridge_system(&opener, key, title),
-                    CartridgeChoice::Bios => settings.open_bios(&opener),
+                    CartridgeChoice::Bios(system) => settings.open_bios_for(&opener, system),
                 }
             } else {
                 return dialog.mega_cd_retry;

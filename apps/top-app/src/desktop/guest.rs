@@ -162,7 +162,7 @@ pub(crate) fn option() -> OptionDef {
         description: "Show potential hardware compatibility problems in a game, with a prompt \
                       you can copy for an AI assistant."
             .into(),
-        category: Some("machine".into()),
+        category: Some("general".into()),
         values: vec![value("off", "Off"), value("on", "On")],
         default: "on".into(),
         takes_effect_on_load: false,

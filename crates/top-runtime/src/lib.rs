@@ -48,8 +48,10 @@ pub use observe::{PacketIdentity, SharedObservation};
 pub use pacing::vsync_interval;
 pub use session::{FieldCadence, FixedVsyncField, LinkedGgSession, RuntimeSession};
 pub use top_session::{
-    NGCD_PROTECTION_OPTION_KEY, NGCD_SPEED_OPTION_KEY, NgcdFirmwareClass, NgcdReplayIdentity,
-    NgcdSession, ResolvedNgcdSettings, ngcd_card_filename,
+    NEOGEO_RUN_AHEAD_KEY, NGCD_PROTECTION_OPTION_KEY, NGCD_SPEED_OPTION_KEY, NeoGeoFirmwareClass,
+    NeoGeoMovie, NeoGeoMovieEntry, NeoGeoReplayIdentity, NeoGeoRtcOrigin, NeoGeoSession,
+    NgcdFirmwareClass, NgcdReplayIdentity, NgcdSession, ResolvedNeoGeoSettings,
+    ResolvedNgcdSettings, ngcd_card_filename,
 };
 pub use video::FrameReceiver;
 
@@ -527,6 +529,24 @@ impl Runtime {
                 Ok(session)
             },
         )
+    }
+
+    /// Start a native Neo Geo AES/MVS cartridge session.
+    ///
+    /// Persistence uses the multi-key sealed stores of
+    /// `top_session::neogeo_persist` (`NPCB`, `NPMD`, `NPBR`, `NPGM`), managed
+    /// through [`NeoGeoSession::save_write`] and
+    /// [`NeoGeoSession::acknowledge_save`], so the single-file legacy worker is
+    /// disabled here.
+    ///
+    /// # Errors
+    /// Reports audio validation errors or any error returned by `create`.
+    pub fn spawn_neogeo(
+        clock: impl Clock + Send + 'static,
+        options: RuntimeOptions,
+        create: impl FnOnce() -> io::Result<top_session::NeoGeoSession> + Send + 'static,
+    ) -> io::Result<(Self, FrameReceiver)> {
+        Self::spawn_with_auxiliary(clock, None, None, options, move |_, _| create())
     }
 
     fn spawn_with_auxiliary<S: RuntimeSession + 'static>(

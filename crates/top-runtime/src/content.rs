@@ -383,3 +383,25 @@ fn is_media(path: &Path) -> bool {
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| EXTENSIONS.iter().any(|e| ext.eq_ignore_ascii_case(e)))
 }
+
+/// Returns `true` when `path` starts with the Neo Geo prepared-image magic
+/// (`TOPNGPI\0`).
+#[must_use]
+pub fn is_neogeo_prepared(path: &Path) -> bool {
+    let mut head = [0u8; top_content::neogeo::MAGIC.len()];
+    let Ok(mut file) = fs::File::open(path) else {
+        return false;
+    };
+    io::Read::read_exact(&mut file, &mut head).is_ok() && head == top_content::neogeo::MAGIC
+}
+
+/// Load and verify a prepared Neo Geo cartridge image from `path`.
+///
+/// # Errors
+/// Returns [`top_content::neogeo::LoadError`] if the file cannot be read,
+/// exceeds size bounds, or fails manifest/hash validation.
+pub fn load_neogeo_prepared(
+    path: &Path,
+) -> Result<top_content::neogeo::Cartridge, top_content::neogeo::LoadError> {
+    top_content::neogeo::Cartridge::from_path(path)
+}

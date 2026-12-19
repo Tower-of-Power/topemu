@@ -90,7 +90,7 @@ pub(crate) fn factory_option() -> top_host_api::OptionDef {
         key: FACTORY_KEY.into(),
         label: "Console profile".into(),
         description: "The console keeps its own clock and setup between games, apart from each cartridge's save. Restore factory profile starts the next boot from a virgin console and keeps every cartridge's save. The choice is used once.".into(),
-        category: Some("ngp".into()),
+        category: Some("general".into()),
         values: vec![
             value("keep", "Keep the saved profile"),
             value(FACTORY_RESTORE, "Restore factory profile"),
@@ -290,6 +290,10 @@ fn bios_problem(diagnostic: &firmware::Diagnostic) -> Problem {
     );
     let mut problem = Problem::new(summary, detail);
     problem.firmware = true;
+    problem.firmware_system = Some(match role {
+        Role::Ngp => top_ui::game_list::System::NeoGeoPocket,
+        Role::Ngpc => top_ui::game_list::System::NeoGeoPocketColor,
+    });
     problem
 }
 
@@ -312,6 +316,10 @@ fn load_bios_from(config: &Config, folder: &Path, role: Role) -> Result<Box<[u8]
                 format!("{}: {error}", path.display()),
             );
             problem.firmware = true;
+            problem.firmware_system = Some(match role {
+                Role::Ngp => top_ui::game_list::System::NeoGeoPocket,
+                Role::Ngpc => top_ui::game_list::System::NeoGeoPocketColor,
+            });
             problem
         })?;
     match firmware::resolve(role, None, read.as_deref()) {

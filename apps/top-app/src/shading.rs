@@ -16,8 +16,9 @@ use std::collections::BTreeMap;
 use std::{collections::VecDeque, time::Duration};
 
 use top_host_api::{EnhancementClass, OptionCategory, OptionDef, OptionSet, OptionValue};
-use top_runtime::config::Config;
+use top_runtime::{config::Config, input::Layout};
 use top_session::MdSettings;
+use top_ui::game_list::System;
 
 pub(crate) const DITHER_MD: &str = "md_dither_blending";
 pub(crate) const DITHER_SMS: &str = "sms_dither_blending";
@@ -34,18 +35,52 @@ const PRESETS: [(&str, &str); 4] = [
     ("scale4x", "Scale4x"),
 ];
 
-/// The settings window's schema: the session's options and the desktop's
-/// own video rows. A row the session does not know never reaches it.
+/// Resolved settings metadata for one library system id.
+/// Used by the global settings list, library games, and the running game.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct SettingsSystem {
+    pub id: System,
+    pub layout: Layout,
+    pub shader_key: &'static str,
+    pub shared_console: Option<&'static str>,
+    pub shared_controls: Option<&'static str>,
+    pub supports_enhanced_psg: bool,
+}
+
+/// Map a cartridge/content family to its default library system id.
+/// Disc systems (`MegaCd`, `X32Cd`, `MegaLd`, `NeoGeoCd`) are resolved
+/// explicitly at the call site where disc identity is known.
+pub(crate) const fn system_for_family(family: top_content::Family) -> System {
+    use top_content::Family;
+    match family {
+        Family::MegaDrive => System::MegaDrive,
+        Family::S32x => System::S32x,
+        Family::MasterSystem => System::MasterSystem,
+        Family::GameGear => System::GameGear,
+        Family::Sg1000 => System::Sg1000,
+        Family::Sc3000 => System::Sc3000,
+        Family::NeoGeoCd => System::NeoGeoCd,
+        Family::Atari2600 => System::Atari2600,
+        Family::NeoGeoPocket => System::NeoGeoPocket,
+        Family::NeoGeoPocketColor => System::NeoGeoPocketColor,
+    }
+}
+
+/// The settings window's per-system schemas: each system's launcher-matched
+/// options plus the desktop's own video rows. A row the session does not know
+/// never reaches it.
 pub(crate) struct DesktopOptions {
-    global: MdDesktopOptions,
     ngcd: VideoOptions,
     md: MdDesktopOptions,
     mars: MdDesktopOptions,
     x32cd: MdDesktopOptions,
     sms: VideoOptions,
     gg: VideoOptions,
+    sg1000: VideoOptions,
+    sc3000: VideoOptions,
     a2600: VideoOptions,
     ngp: VideoOptions,
+    guest_diagnostics: OptionDef,
 }
 
 impl Default for DesktopOptions {
@@ -56,82 +91,91 @@ impl Default for DesktopOptions {
             .iter()
             .rposition(|option| option.category.as_deref() == Some("video"))
             .map_or(schema.len(), |last| last + 1);
-        schema.insert(
-            at,
-            OptionDef {
-                key: SHADER_KEY.into(),
-                label: "Shader".into(),
-                description: "A preset drawn over the game picture, never over the menus. It needs OpenGL; without it the picture is drawn plain.".into(),
-                category: Some("video".into()),
-                values: PRESETS
-                    .iter()
-                    .map(|&(key, label)| OptionValue {
-                        key: key.into(),
-                        label: label.into(),
-                    })
-                    .collect(),
-                default: PRESETS[0].0.into(),
-                takes_effect_on_load: false,
-                // ADR-0005: a shader is final presentation, allowed in
-                // integrity mode.
-                enhancement: Some(EnhancementClass::FinalPresentation),
-            },
-        );
-        let eight_bit = |board| {
+        let shader = OptionDef {
+            key: SHADER_KEY.into(),
+            label: "Shader".into(),
+            description: "A preset drawn over the game picture, never over the menus. It needs OpenGL; without it the picture is drawn plain.".into(),
+            category: Some("video".into()),
+            values: PRESETS
+                .iter()
+                .map(|&(key, label)| OptionValue {
+                    key: key.into(),
+                    label: label.into(),
+                })
+                .collect(),
+            default: PRESETS[0].0.into(),
+            takes_effect_on_load: false,
+            // ADR-0005: a shader is final presentation, allowed in
+            // integrity mode.
+            enhancement: Some(EnhancementClass::FinalPresentation),
+        };
+        schema.insert(at, shader.clone());
+        let video_category = md
+            .categories()
+            .iter()
+            .find(|category| category.key == "video")
+            .cloned()
+            .expect("Mega Drive has a video category");
+        let eight_bit = |board: top_session::SmsBoard| {
             let settings = top_session::SmsSettings::new(board);
             let mut rows: Vec<_> = settings
                 .schema()
                 .iter()
                 .filter(|option| {
-                    option.category.as_deref() == Some("video") && option.values.len() > 1
+                    matches!(
+                        option.category.as_deref(),
+                        Some("video" | "hacks" | "controls")
+                    ) && option.values.len() > 1
                 })
                 .cloned()
                 .collect();
-            if !board.is_gg() {
-                let mut tv = md
+            if board == top_session::SmsBoard::Sms2ExportNtsc {
+                let tv = md
                     .schema()
                     .iter()
                     .find(|option| option.key == "md_region")
                     .expect("Mega Drive has a video standard option")
                     .clone();
-                tv.category = Some("video".into());
                 rows.push(tv);
             }
-            rows.push(schema[at].clone());
-            rows.push(top_gfx::dither::option(if board.is_gg() {
-                DITHER_GG
-            } else {
-                DITHER_SMS
-            }));
+            rows.push(shader.clone());
+            if !board.is_discrete_ti() {
+                rows.push(top_gfx::dither::option(if board.is_gg() {
+                    DITHER_GG
+                } else {
+                    DITHER_SMS
+                }));
+            }
             VideoOptions {
                 rows,
-                categories: md
-                    .categories()
-                    .iter()
-                    .filter(|category| category.key == "video")
-                    .cloned()
-                    .collect(),
+                categories: md.categories().to_vec(),
             }
         };
         let sms = eight_bit(top_session::SmsBoard::Sms2ExportNtsc);
         let gg = eight_bit(top_session::SmsBoard::GameGear3155378Ntsc);
-        let a2600 = a2600_options(&schema[at]);
-        let ngp = ngp_options(&schema[at]);
+        let sg1000 = eight_bit(top_session::SmsBoard::Sg1000Ntsc);
+        let sc3000 = eight_bit(top_session::SmsBoard::Sc3000Ntsc);
+        let a2600 = a2600_options(&shader);
+        let ngp = ngp_options(&shader);
         let mut mars = MdSettings::default();
         mars.add_s32x_hacks();
         let mut mars_schema = mars.schema().to_vec();
-        mars_schema.insert(at, schema[at].clone());
+        mars_schema.insert(at, shader.clone());
         mars_schema.insert(at + 1, top_gfx::dither::option(DITHER_32X));
         schema.insert(at + 1, top_gfx::dither::option(DITHER_MD));
-        mars_schema.push(crate::desktop::guest_option());
-        schema.push(crate::desktop::guest_option());
+        let guest_diagnostics = crate::desktop::guest_option();
+        mars_schema.push(guest_diagnostics.clone());
+        schema.push(guest_diagnostics.clone());
+        // Neo Geo CD keeps the legacy shader editable on its Video tab until #1223.
+        let mut ngcd_rows = crate::launch::ngcd::options().to_vec();
+        ngcd_rows.push(shader.clone());
         let ngcd = VideoOptions {
-            rows: crate::launch::ngcd::options().to_vec(),
-            categories: vec![crate::launch::ngcd::category()],
+            rows: ngcd_rows,
+            // `set_ngcd_status` updates `categories[0]`, so General stays first.
+            categories: vec![crate::launch::ngcd::category(), video_category],
         };
         Self {
-            global: global_options(&md, &schema, at, [&ngcd, &a2600, &ngp]),
-            x32cd: x32cd_options(&schema[at]),
+            x32cd: x32cd_options(&shader),
             md: MdDesktopOptions {
                 categories: md.categories().to_vec(),
                 md,
@@ -144,22 +188,25 @@ impl Default for DesktopOptions {
             },
             sms,
             gg,
+            sg1000,
+            sc3000,
             ngcd,
             a2600,
             ngp,
+            guest_diagnostics,
         }
     }
 }
 
-/// The Atari 2600 rows of the settings window: the display, the console and
-/// the jacks, with the desktop's shader beside the picture rows.
+/// The Atari 2600 rows of the settings window: video, console and jacks,
+/// with the desktop's shader beside the picture rows.
 fn a2600_options(shader: &OptionDef) -> VideoOptions {
     let (categories, mut rows) = top_session::a2600_option_schema(true);
     let mut shader = shader.clone();
-    shader.category = Some("a2600_display".into());
+    shader.category = Some("video".into());
     let at = rows
         .iter()
-        .rposition(|row| row.category.as_deref() == Some("a2600_display"))
+        .rposition(|row| row.category.as_deref() == Some("video"))
         .map_or(rows.len(), |last| last + 1);
     rows.insert(at, shader);
     VideoOptions { rows, categories }
@@ -176,7 +223,7 @@ fn ngp_options(shader: &OptionDef) -> VideoOptions {
         .unwrap_or(rows.len());
     rows.insert(at, crate::launch::ngp::factory_option());
     let mut shader = shader.clone();
-    shader.category = Some("ngp".into());
+    shader.category = Some("video".into());
     "LCD presentation".clone_into(&mut shader.label);
     "A preset drawn over the screen, never over the menus. It needs OpenGL; without it the picture is drawn plain. LCD ghosting and the pixel grid are separate options on this page."
         .clone_into(&mut shader.description);
@@ -187,15 +234,12 @@ fn ngp_options(shader: &OptionDef) -> VideoOptions {
 fn x32cd_options(shader: &OptionDef) -> MdDesktopOptions {
     let mut md = MdSettings::default();
     md.add_x32cd_options();
+    // Keep shared `md_strict_video` visible so 32X CD always has a route to both
+    // Exact and the shared Strict video setting that can refuse Play mode.
     let mut schema: Vec<_> = md
         .schema()
         .iter()
-        .filter(|option| {
-            !matches!(
-                option.key.as_str(),
-                "md_tmss" | "md_strict_video" | "run_ahead"
-            )
-        })
+        .filter(|option| !matches!(option.key.as_str(), "md_tmss" | "run_ahead"))
         .cloned()
         .collect();
     let video = schema
@@ -211,106 +255,104 @@ fn x32cd_options(shader: &OptionDef) -> MdDesktopOptions {
     }
 }
 
-fn global_options(
-    md: &MdSettings,
-    schema: &[OptionDef],
-    at: usize,
-    [ngcd, a2600, ngp]: [&VideoOptions; 3],
-) -> MdDesktopOptions {
-    let mut schema = global_video_schema(schema, at);
-    schema.extend(ngcd.rows.iter().cloned());
-    // The Pocket's presentation row is the one global shader row already.
-    schema.extend(ngp.rows.iter().filter(|row| row.key != SHADER_KEY).cloned());
-    // The jacks live on the Controls page, which every layout shares.
-    let console = |category: Option<&String>| category.is_none_or(|key| key != "input");
-    schema.extend(
-        a2600
-            .rows
-            .iter()
-            .filter(|row| console(row.category.as_ref()))
-            .cloned(),
-    );
-    let categories = md
-        .categories()
-        .iter()
-        .cloned()
-        .chain(ngcd.categories.iter().cloned())
-        .chain(ngp.categories.iter().cloned())
-        .chain(
-            a2600
-                .categories
-                .iter()
-                .filter(|category| category.key != "input")
-                .cloned(),
-        )
-        .collect();
-    MdDesktopOptions {
-        md: md.clone(),
-        schema,
-        categories,
-    }
-}
-
-fn global_video_schema(schema: &[OptionDef], at: usize) -> Vec<OptionDef> {
-    let mut global_schema = schema.to_vec();
-    for (offset, (key, system)) in [
-        (DITHER_SMS, "Master System"),
-        (DITHER_32X, "32X"),
-        (DITHER_GG, "Game Gear"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let mut row = top_gfx::dither::option(key);
-        row.label = format!("Dither blending ({system})");
-        global_schema.insert(at + 2 + offset, row);
-    }
-    global_schema[at + 1].label = "Dither blending (Mega Drive)".into();
-    global_schema
-}
-
 impl DesktopOptions {
+    pub fn guest_diagnostics(&self) -> &OptionDef {
+        &self.guest_diagnostics
+    }
+
     pub fn set_ngcd_status(&mut self, status: &crate::launch::ngcd::ProfileStatus) {
         let game = &mut self.ngcd.categories[0];
         if game.description != status.text {
             game.description.clone_from(&status.text);
-            if let Some(global) = self
-                .global
-                .categories
-                .iter_mut()
-                .find(|row| row.key == game.key)
-            {
-                global.description.clone_from(&status.text);
-            }
         }
-        for row in self.ngcd.rows.iter_mut().chain(&mut self.global.schema) {
+        for row in &mut self.ngcd.rows {
             if row.key == status.speed.key && *row != status.speed {
                 row.clone_from(&status.speed);
             }
         }
     }
 
-    pub fn for_ngcd(&self) -> &dyn OptionSet {
-        &self.ngcd
+    pub fn for_system(&self, system: System) -> &dyn OptionSet {
+        self.resolve(system).0
     }
 
-    pub fn for_x32cd(&self) -> &dyn OptionSet {
-        &self.x32cd
-    }
+    pub fn resolve(&self, system: System) -> (&dyn OptionSet, SettingsSystem) {
+        const MD_SHARED: &str = "Shared with Mega Drive, Mega CD, 32X, 32X CD and Mega LD.";
+        const SMS_SHARED_CONTROLS: &str = "Shared with Master System, SG-1000 and SC-3000.";
+        const NGP_SHARED: &str = "Shared with Neo Geo Pocket and Pocket Color.";
 
-    pub fn for_family(&self, family: Option<top_content::Family>) -> &dyn OptionSet {
-        match family {
-            Some(top_content::Family::NeoGeoCd) => &self.ngcd,
-            Some(top_content::Family::MasterSystem) => &self.sms,
-            Some(top_content::Family::GameGear) => &self.gg,
-            Some(top_content::Family::S32x) => &self.mars,
-            Some(top_content::Family::Atari2600) => &self.a2600,
-            Some(top_content::Family::NeoGeoPocket | top_content::Family::NeoGeoPocketColor) => {
-                &self.ngp
-            }
-            None => &self.global,
-            _ => &self.md,
-        }
+        let (options, layout, shared_console, shared_controls, supports_enhanced_psg): (
+            &dyn OptionSet,
+            Layout,
+            Option<&'static str>,
+            Option<&'static str>,
+            bool,
+        ) = match system {
+            System::Atari2600 => (&self.a2600, Layout::Atari2600, None, None, false),
+            System::S32x => (
+                &self.mars,
+                Layout::MegaDrive,
+                Some(MD_SHARED),
+                Some(MD_SHARED),
+                false,
+            ),
+            System::X32Cd => (
+                &self.x32cd,
+                Layout::MegaDrive,
+                Some(MD_SHARED),
+                Some(MD_SHARED),
+                false,
+            ),
+            System::GameGear => (&self.gg, Layout::GameGear, None, None, true),
+            System::MasterSystem => (
+                &self.sms,
+                Layout::MasterSystem,
+                None,
+                Some(SMS_SHARED_CONTROLS),
+                true,
+            ),
+            System::MegaCd | System::MegaDrive | System::MegaLd => (
+                &self.md,
+                Layout::MegaDrive,
+                Some(MD_SHARED),
+                Some(MD_SHARED),
+                false,
+            ),
+            System::Sc3000 => (
+                &self.sc3000,
+                Layout::MasterSystem,
+                None,
+                Some(SMS_SHARED_CONTROLS),
+                false,
+            ),
+            System::Sg1000 => (
+                &self.sg1000,
+                Layout::MasterSystem,
+                None,
+                Some(SMS_SHARED_CONTROLS),
+                false,
+            ),
+            System::NeoGeoCd => (&self.ngcd, Layout::NeoGeoCd, None, None, false),
+            System::NeoGeoPocket | System::NeoGeoPocketColor => (
+                &self.ngp,
+                Layout::NeoGeoPocket,
+                Some(NGP_SHARED),
+                Some(NGP_SHARED),
+                false,
+            ),
+            System::All | System::Unidentified => (&self.md, Layout::MegaDrive, None, None, false),
+        };
+        (
+            options,
+            SettingsSystem {
+                id: system,
+                layout,
+                shader_key: SHADER_KEY,
+                shared_console,
+                shared_controls,
+                supports_enhanced_psg,
+            },
+        )
     }
 }
 
@@ -439,17 +481,79 @@ impl Watchdog {
 
 #[cfg(test)]
 mod tests {
-    use super::{DesktopOptions, PRESETS, SHADER_KEY, Watchdog, chosen};
+    use super::{
+        DITHER_32X, DITHER_GG, DITHER_MD, DITHER_SMS, DesktopOptions, PRESETS, SHADER_KEY,
+        Watchdog, chosen,
+    };
     use std::time::Duration;
     use top_host_api::{EnhancementClass, OptionSet};
     use top_runtime::config::Config;
+    use top_ui::game_list::System;
+
+    #[test]
+    fn explicit_resolver_covers_all_catalog_systems_and_disc_and_sg_paths() {
+        let desktop = DesktopOptions::default();
+        for system in System::CATALOG {
+            let (options, meta) = desktop.resolve(system);
+            assert_eq!(meta.id, system);
+            assert_eq!(meta.shader_key, SHADER_KEY);
+            // Every system keeps the legacy shader editable until #1223.
+            assert!(
+                options.schema().iter().any(|row| row.key == SHADER_KEY),
+                "{system:?} keeps shader row"
+            );
+            // No "(System)" suffixes remain on dither rows.
+            for row in options.schema() {
+                if matches!(
+                    row.key.as_str(),
+                    DITHER_MD | DITHER_SMS | DITHER_32X | DITHER_GG
+                ) {
+                    assert_eq!(row.label, "Dither blending", "{system:?} {}", row.key);
+                }
+            }
+        }
+        // SG-1000 and SC-3000 resolve to SmsSettings-backed schemas, not MD.
+        for system in [System::Sg1000, System::Sc3000] {
+            let options = desktop.for_system(system);
+            assert!(
+                options
+                    .schema()
+                    .iter()
+                    .any(|row| row.key == top_session::SMS_APERTURE_KEY),
+                "{system:?}"
+            );
+            assert!(
+                options.schema().iter().all(|row| row.key != "md_region"
+                    && row.key != "md_dac_profile"
+                    && row.key != top_host_api::ENHANCED_PSG_KEY),
+                "{system:?}"
+            );
+        }
+        // 32X CD keeps its execution profile, MARS defaults and shared Strict video.
+        let x32cd = desktop.for_system(System::X32Cd);
+        for key in [top_session::X32CD_PROFILE_KEY, "md_strict_video"] {
+            assert!(
+                x32cd.schema().iter().any(|row| row.key == key),
+                "32X CD keeps {key}"
+            );
+        }
+        // Neo Geo CD keeps scoped firmware description on categories[0] ("general")
+        // and legacy shader on "video".
+        let ngcd = desktop.for_system(System::NeoGeoCd);
+        assert_eq!(ngcd.categories()[0].key, "general");
+        let ngcd_shader = ngcd
+            .schema()
+            .iter()
+            .find(|row| row.key == SHADER_KEY)
+            .unwrap();
+        assert_eq!(ngcd_shader.category.as_deref(), Some("video"));
+    }
 
     #[test]
     fn both_pocket_rows_share_one_settings_page_with_boot_and_live_rows() {
-        use top_content::Family;
         let desktop = DesktopOptions::default();
-        for family in [Family::NeoGeoPocket, Family::NeoGeoPocketColor] {
-            let options = desktop.for_family(Some(family));
+        for system in [System::NeoGeoPocket, System::NeoGeoPocketColor] {
+            let options = desktop.for_system(system);
             let row = |key: &str| {
                 options
                     .schema()
@@ -457,7 +561,7 @@ mod tests {
                     .find(|option| option.key == key)
                     .unwrap_or_else(|| panic!("{key} is on the Pocket page"))
             };
-            // The console, clock, HLE BIOS and profile reset are read at boot.
+            // The console, clock, HLE BIOS and profile reset are read at boot and live on General.
             for key in [
                 top_session::NGP_MODEL_KEY,
                 top_session::NGP_RTC_KEY,
@@ -465,24 +569,31 @@ mod tests {
                 crate::launch::ngp::FACTORY_KEY,
             ] {
                 assert!(row(key).takes_effect_on_load, "{key}");
+                assert_eq!(row(key).category.as_deref(), Some("general"), "{key}");
             }
             let hle = row(top_session::NGP_HLE_BIOS_KEY);
             assert_eq!(hle.default, "off");
             assert_eq!(hle.enhancement, Some(EnhancementClass::MachineAltering));
             assert!(!hle.allowed_in_integrity_mode());
-            // Run-ahead, the LCD and the picture apply at once.
+            // Run-ahead is live on General; LCD and presentation are live on Video.
             assert!(!row(top_session::NGP_RUN_AHEAD_KEY).takes_effect_on_load);
+            assert_eq!(
+                row(top_session::NGP_RUN_AHEAD_KEY).category.as_deref(),
+                Some("general")
+            );
             for key in [
                 top_session::NGP_LCD_GRID_KEY,
                 top_session::NGP_LCD_GHOSTING_KEY,
             ] {
                 let lcd = row(key);
                 assert!(!lcd.takes_effect_on_load, "{key}");
+                assert_eq!(lcd.category.as_deref(), Some("video"), "{key}");
                 assert_eq!(lcd.default, "off");
                 assert_eq!(lcd.enhancement, Some(EnhancementClass::FinalPresentation));
             }
             let picture = row(SHADER_KEY);
             assert_eq!(picture.label, "LCD presentation");
+            assert_eq!(picture.category.as_deref(), Some("video"));
             assert_eq!(
                 picture.enhancement,
                 Some(EnhancementClass::FinalPresentation)
@@ -503,40 +614,21 @@ mod tests {
                 options
                     .categories()
                     .iter()
-                    .any(|category| category.key == "ngp")
+                    .any(|category| category.key == "general")
+            );
+            assert!(
+                options
+                    .categories()
+                    .iter()
+                    .any(|category| category.key == "video")
             );
         }
-        // The global page lists the same rows once, with the other systems'.
-        let global = desktop.for_family(None);
-        for key in [
-            top_session::NGP_MODEL_KEY,
-            top_session::NGP_RTC_KEY,
-            top_session::NGP_HLE_BIOS_KEY,
-            crate::launch::ngp::FACTORY_KEY,
-            top_session::NGP_RUN_AHEAD_KEY,
-        ] {
-            assert_eq!(
-                global.schema().iter().filter(|row| row.key == key).count(),
-                1,
-                "{key}"
-            );
-        }
-        // The Atari 2600's rows already carry a second shader row; the Pocket
-        // adds none.
-        assert_eq!(
-            global
-                .schema()
-                .iter()
-                .filter(|row| row.key == SHADER_KEY)
-                .count(),
-            2
-        );
     }
 
     #[test]
     fn the_video_page_lists_the_presets_with_a_per_game_choice() {
         let desktop = DesktopOptions::default();
-        let options = desktop.for_family(None);
+        let options = desktop.for_system(System::MegaDrive);
         let row = options
             .schema()
             .iter()
@@ -553,31 +645,15 @@ mod tests {
             options.value(crate::desktop::GUEST_DIAGNOSTICS_KEY),
             Some("on")
         );
-        // The session's rows are all still there, and so are the Atari 2600's
-        // Display and Console rows, each in a category of its own. Its jacks
-        // live on the Controls page and are not in this set.
-        let a2600 = desktop
-            .for_family(Some(top_content::Family::Atari2600))
-            .schema()
-            .iter()
-            .filter(|option| option.category.as_deref() != Some("input"))
-            .count();
-        // The Pocket adds its console, clock, HLE BIOS, profile, LCD grid,
-        // ghosting and run-ahead rows. Its shader row is the one already on the page.
-        let pocket = desktop
-            .for_family(Some(top_content::Family::NeoGeoPocket))
-            .schema()
-            .iter()
-            .filter(|option| option.key != SHADER_KEY)
-            .count();
-        assert_eq!(pocket, 7);
+        // Atari 2600 keeps its display/shader in video, jacks in controls, console in general.
+        let a2600 = desktop.for_system(System::Atari2600);
+        for key in top_session::A2600_PORT_KEYS {
+            let row = a2600.schema().iter().find(|r| r.key == key).unwrap();
+            assert_eq!(row.category.as_deref(), Some("controls"));
+        }
         assert_eq!(
             options.schema().len(),
-            top_session::MdSettings::default().schema().len()
-                + 6
-                + desktop.for_ngcd().schema().len()
-                + a2600
-                + pocket
+            top_session::MdSettings::default().schema().len() + 3
         );
         assert!(
             options
@@ -585,7 +661,7 @@ mod tests {
                 .iter()
                 .filter(|option| option.category.as_deref() == Some("video"))
                 .all(|option| !option.key.starts_with("a2600_")),
-            "the Atari 2600 rows stay out of the shared Video category"
+            "the Atari 2600 rows stay out of the Mega Drive Video tab"
         );
 
         let mut config = Config::default();
@@ -607,22 +683,23 @@ mod tests {
 
     #[test]
     fn sms_game_settings_offer_the_same_video_standard_as_md() {
-        use top_content::Family;
-
         let options = DesktopOptions::default();
-        let find_tv = |family| {
+        let find_tv = |system| {
             options
-                .for_family(Some(family))
+                .for_system(system)
                 .schema()
                 .iter()
                 .find(|option| option.key == "md_region")
         };
-        let sms = find_tv(Family::MasterSystem).unwrap();
-        let md = find_tv(Family::MegaDrive).unwrap();
+        let sms = find_tv(System::MasterSystem).unwrap();
+        let md = find_tv(System::MegaDrive).unwrap();
         assert_eq!(sms.values, md.values);
         assert_eq!(sms.default, md.default);
+        assert_eq!(sms.category.as_deref(), Some("general"));
         assert!(sms.takes_effect_on_load);
-        assert!(find_tv(Family::GameGear).is_none());
+        assert!(find_tv(System::GameGear).is_none());
+        assert!(find_tv(System::Sg1000).is_none());
+        assert!(find_tv(System::Sc3000).is_none());
     }
 
     const FIELD: Duration = Duration::from_micros(16_683);

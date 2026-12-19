@@ -146,7 +146,7 @@ impl NativeSession<Md> {
         }
         let taken = self.system.meganet_exchange(rx, carrier, tx)?;
         if taken != 0 {
-            self.integrity_gate.outside_writes = self.integrity_gate.outside_writes.wrapping_add(1);
+            self.integrity_gate.record_outside_write();
         }
         Some(taken)
     }
@@ -682,7 +682,7 @@ impl NativeSession<Md> {
                 .debug
                 .apply_boundary_locks(&mut self.system, true)
         {
-            self.integrity_gate.outside_writes = self.integrity_gate.outside_writes.wrapping_add(1);
+            self.integrity_gate.record_outside_write();
         }
         let Some(interval) = partial
             .map(|(interval, _)| interval)
@@ -758,7 +758,7 @@ impl NativeSession<Md> {
                 .debug
                 .apply_boundary_locks(&mut self.system, false)
         {
-            self.integrity_gate.outside_writes = self.integrity_gate.outside_writes.wrapping_add(1);
+            self.integrity_gate.record_outside_write();
         }
         let mut info = project(&field, projected);
         info.complete &= pcm.complete;

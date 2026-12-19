@@ -1418,3 +1418,89 @@ fn lcd_effects_are_presentation_and_a_claim_shows_the_raw_panel() {
     fancy.restored_timeline();
     assert!(!fancy.display.history_valid());
 }
+
+#[test]
+fn gate_p_conformance_ngp() {
+    for claim in [
+        IntegrityClaim::Hardcore,
+        IntegrityClaim::Ranked,
+        IntegrityClaim::Verify,
+    ] {
+        let mut s = boot_with(
+            Model::Ngpc,
+            bios(false),
+            game(),
+            RtcChoice::Fixed(Inputs::FIXED.seed),
+            None,
+        );
+        s.identity.firmware = NgpFirmwareClass::Stock;
+        s.enter_integrity_claim(claim).unwrap();
+        assert_eq!(s.active_integrity_claim(), Some(claim));
+        assert!(s.integrity_mode());
+        let mut saved = Buffer(Vec::new());
+        assert_eq!(
+            s.save_state(StateContext::SameBinary, &mut saved),
+            Ok(StateToken::Unmanaged)
+        );
+        assert_eq!(
+            s.load_state(StateContext::SameBinary, StateSource::Bytes(&saved.0)),
+            Err(StateError::Refused)
+        );
+        let mut slot = s.new_slot();
+        s.save_slot(&mut slot).unwrap();
+        assert_eq!(s.load_slot(&mut slot), Err(StateError::Refused));
+        assert_eq!(s.rewind(1), Err(StateError::Refused));
+        assert!(!s.configure_rewind(1 << 20, 8));
+        assert_eq!(
+            s.push_event(HostEvent {
+                at: None,
+                kind: HostEventKind::Option {
+                    key: NGP_RUN_AHEAD_KEY.into(),
+                    value: "1".into(),
+                },
+            }),
+            Err(EventError::Refused)
+        );
+        assert!(
+            !s.set_cheats(top_cheats::Patches::from_patches([
+                top_cheats::Patch::RamByte {
+                    address: 0x4010,
+                    value: 1,
+                },
+            ]))
+            .ram
+        );
+        assert_eq!(s.active_integrity_claim(), Some(claim));
+
+        s.leave_integrity_claim();
+        assert_eq!(s.active_integrity_claim(), None);
+        assert!(!s.integrity_mode());
+        assert_eq!(
+            s.enter_integrity_claim(claim),
+            Err(DebugError::IntegrityRequiresColdBoot)
+        );
+        s.load_state(StateContext::SameBinary, StateSource::Bytes(&saved.0))
+            .unwrap();
+        assert_eq!(s.active_integrity_claim(), None);
+    }
+
+    let mut mode = boot_with(
+        Model::Ngpc,
+        bios(false),
+        game(),
+        RtcChoice::Fixed(Inputs::FIXED.seed),
+        None,
+    );
+    mode.identity.firmware = NgpFirmwareClass::Stock;
+    mode.set_integrity_mode(true).unwrap();
+    assert_eq!(
+        mode.active_integrity_claim(),
+        Some(IntegrityClaim::Hardcore)
+    );
+    mode.set_integrity_mode(false).unwrap();
+    assert_eq!(mode.active_integrity_claim(), None);
+    assert_eq!(
+        mode.enter_integrity_claim(IntegrityClaim::Hardcore),
+        Err(DebugError::IntegrityRequiresColdBoot)
+    );
+}

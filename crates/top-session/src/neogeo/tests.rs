@@ -1,0 +1,521 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Session tests for [`NeoGeoSession`] (F-NG-SESSION, #897):
+//!
+//! - Continuity loopback and savestate round trips (`Positional`, `File`, named
+//!   slots, private `Slot`) on a synthetic cartridge for both MVS and AES.
+//! - Rewind ring capture/restore, claim refusal and durable lineage check.
+//! - Speculative run-ahead leaving retained state and digests identical.
+//! - Identical movie replay with sealed MVS RTC seed verification.
+//! - Single session gate (plan D10) across probes, mutation, cheats,
+//!   Debug DIPs and YM2610 sound-command injection.
+//! - DBG3 (LSPC), DBG5 (YM2610 + VGM capture + sound player) and DBG6
+//!   (system panel, live DIPs, Debug DIPs) wired through `Probe`.
+//! - External restore detaching `NeoGeoSaves` and surfacing a notice.
+
+use super::*;
+use crate::neogeo_persist::{BiosChangePolicy, CabinetId, CardId, MemFiles, Store};
+use crate::{NeoGeoOpenRequest, NeoGeoRtcChoice, neogeo_open_saves};
+use top_core::neogeo::{Cartridge, Firmware, Fit, Input, rtc::Calendar};
+use top_host_api::{EffectSink, PcmBatch, Ym2610MixControl, Ym2610MixSource};
+
+const BASE_CAL: Calendar = Calendar {
+    year: 26,
+    month: 12,
+    weekday: 5,
+    day: 18,
+    hour: 12,
+    minute: 0,
+    second: 0,
+};
+const OTHER_CAL: Calendar = Calendar {
+    year: 27,
+    month: 1,
+    weekday: 1,
+    day: 4,
+    hour: 6,
+    minute: 30,
+    second: 0,
+};
+const CAB_1: CabinetId = CabinetId([0x11; 16]);
+const CARD_1: CardId = CardId([0xaa; 16]);
+
+fn words(out: &mut [u8], at: usize, code: &[u16]) {
+    for (i, word) in code.iter().enumerate() {
+        out[at + 2 * i..at + 2 * i + 2].copy_from_slice(&word.to_be_bytes());
+    }
+}
+
+fn synthetic_z80() -> Vec<u8> {
+    let mut m = vec![0; 0x1_0000];
+    // LD A,0; OUT (08),A (NMI enable); HALT; JR -3
+    m[..7].copy_from_slice(&[0x3e, 0x00, 0xd3, 0x08, 0x76, 0x18, 0xfd]);
+    // NMI handler: IN A,(00); OUT (0C),A; RETN
+    m[0x66..0x6c].copy_from_slice(&[0xdb, 0x00, 0xd3, 0x0c, 0xed, 0x45]);
+    m
+}
+
+fn synthetic_cartridge() -> Cartridge {
+    let mut p = vec![0; 0x10_0000];
+    // Keep the NEO-GEO header at $0100..=$0112 clean; BIOS jumps to $0120.
+    p[0x100..0x107].copy_from_slice(b"NEO-GEO");
+    // Debug DIP pointer at $00010E -> work RAM $100200.
+    p[0x10e..0x112].copy_from_slice(&0x0010_0200u32.to_be_bytes());
+    for vector in [0x64, 0x68, 0x6c] {
+        p[vector..vector + 4].copy_from_slice(&0x0000_0200u32.to_be_bytes());
+    }
+    let nop = 0x4e71;
+    words(&mut p, 0x120, &[0x46fc, 0x2000, 0x7000]); // MOVE #$2000,SR; MOVEQ #0,D0
+    words(&mut p, 0x126, &[nop; 9]);
+    words(&mut p, 0x138, &[0x13fc, 0x005a, 0x0032, 0x0000]); // MOVE.B #$5A,$320000.l
+    words(
+        &mut p,
+        0x140,
+        &[
+            0x5240, // ADDQ.W #1,D0
+            0x33c0, 0x0010, 0x0000, // MOVE.W D0,$100000.l
+            0x13c0, 0x0030, 0x0001, // MOVE.B D0,$300001.l (kick watchdog)
+            0x60f0, // BRA.S loop
+        ],
+    );
+    words(
+        &mut p,
+        0x200,
+        &[
+            0x5279, 0x0010, 0x0002, // ADDQ.W #1,$100002.l
+            0x33fc, 0x0007, 0x003c, 0x000c, // MOVE.W #7,$3C000C.l
+            0x4e73, // RTE
+        ],
+    );
+    Cartridge {
+        p: p.into_boxed_slice(),
+        s: vec![0; 0x2_0000].into_boxed_slice(),
+        m1: synthetic_z80().into_boxed_slice(),
+        va: vec![0; 0x100].into_boxed_slice(),
+        vb: Some(vec![0; 0x100].into_boxed_slice()),
+        c: vec![0; 0x100].into_boxed_slice(),
+        ..Cartridge::default()
+    }
+}
+
+fn synthetic_firmware_exec(board: Board) -> Firmware {
+    let mut bios = vec![0; 0x2_0000];
+    bios[..8].copy_from_slice(&[0x00, 0x10, 0xf3, 0x00, 0x00, 0xc0, 0x01, 0x00]);
+    words(
+        &mut bios,
+        0x100,
+        &[
+            0x5279, 0x0010, 0x0004, // ADDQ.W #1,$100004.l
+            0x13fc, 0x0000, 0x003a, 0x0013, // MOVE.B #0,$3A0013.l (cartridge vectors)
+            0x4ef9, 0x0000, 0x0120, // JMP $000120.l
+        ],
+    );
+    let (sm1, sfix) = if board.has_system_pair() {
+        (
+            Some(synthetic_z80().into_boxed_slice()),
+            Some(vec![0; 0x2_0000].into_boxed_slice()),
+        )
+    } else {
+        (None, None)
+    };
+    Firmware::new(
+        board,
+        bios.into_boxed_slice(),
+        sm1,
+        sfix,
+        vec![0; 0x1_0000].into_boxed_slice(),
+    )
+    .unwrap()
+}
+
+fn boot_mvs_with_saves(calendar: Calendar, rtc_origin: NeoGeoRtcOrigin) -> NeoGeoSession {
+    let fw = synthetic_firmware_exec(Board::Mvs);
+    let bios_sha256: [u8; 32] = Sha256::digest(fw.bios()).into();
+    let store = Store::new(MemFiles::new());
+    let loaded = store.load(Some(CAB_1), Some(CARD_1), &[]);
+    let start = neogeo_open_saves(&NeoGeoOpenRequest {
+        board: Board::Mvs,
+        bios_sha256,
+        cabinet_id: Some(CAB_1),
+        card_id: Some(CARD_1),
+        loaded: &loaded,
+        rtc: NeoGeoRtcChoice::Fixed(calendar),
+        bios_policy: BiosChangePolicy::Keep,
+        fit: Fit::JAMMA_NO_LOCKOUT,
+        dips: 0xff,
+    })
+    .unwrap();
+    let settings = ResolvedNeoGeoSettings::new(Board::Mvs, NeoGeoFirmwareClass::Stock, rtc_origin);
+    NeoGeoSession::boot_with_saves(Board::Mvs, fw, Some(synthetic_cartridge()), start, settings)
+        .unwrap()
+}
+
+fn boot_aes() -> NeoGeoSession {
+    NeoGeoSession::boot(
+        Board::Aes,
+        synthetic_firmware_exec(Board::Aes),
+        Some(synthetic_cartridge()),
+    )
+    .unwrap()
+}
+
+struct Silent;
+impl AudioSink for Silent {
+    fn push(&mut self, _: PcmBatch<'_>) {}
+}
+
+struct CaptureEffects(Vec<Effect>);
+impl EffectSink for CaptureEffects {
+    fn stage(&mut self, effect: Effect) {
+        self.0.push(effect);
+    }
+}
+
+struct BytesSink(Vec<u8>);
+impl StateSink for BytesSink {
+    fn write(&mut self, bytes: &[u8]) -> Result<(), StateError> {
+        self.0.extend_from_slice(bytes);
+        Ok(())
+    }
+}
+
+fn run_one_field(session: &mut NeoGeoSession) -> (RunOutcome, Vec<Effect>) {
+    let ctl = RunControl {
+        video: true,
+        audio: true,
+        audio_never_needed: false,
+        phase: ExecutionPhase::Retained,
+    };
+    let mut audio = Silent;
+    let mut effects = CaptureEffects(Vec::new());
+    let outcome = {
+        let mut out = FrameOutputs {
+            video: VideoOut::None,
+            audio: &mut audio,
+            effects: &mut effects,
+        };
+        session.run_frame(ctl, &mut out)
+    };
+    (outcome, effects.0)
+}
+
+#[test]
+fn continuity_loopback_and_savestate_round_trip_on_both_boards() {
+    for board in [Board::Mvs, Board::Aes] {
+        let mut straight = if board == Board::Mvs {
+            boot_mvs_with_saves(BASE_CAL, NeoGeoRtcOrigin::Default)
+        } else {
+            boot_aes()
+        };
+        let mut split = if board == Board::Mvs {
+            boot_mvs_with_saves(BASE_CAL, NeoGeoRtcOrigin::Default)
+        } else {
+            boot_aes()
+        };
+
+        for _ in 0..2 {
+            assert_eq!(run_one_field(&mut straight).0, RunOutcome::FrameDone);
+            assert_eq!(run_one_field(&mut split).0, RunOutcome::FrameDone);
+        }
+        assert!(split.slot_ready());
+
+        // File round trip.
+        let mut file_bytes = BytesSink(Vec::new());
+        split
+            .save_state(StateContext::File, &mut file_bytes)
+            .unwrap();
+        split
+            .load_state(StateContext::File, StateSource::Bytes(&file_bytes.0))
+            .unwrap();
+        // External File restore detaches durable saves on MVS.
+        if board == Board::Mvs {
+            assert!(split.saves_detached());
+            assert!(split.take_save_notice().is_some());
+        }
+
+        // Positional round trip.
+        let mut pos_bytes = BytesSink(Vec::new());
+        split
+            .save_state(StateContext::SameInstance, &mut pos_bytes)
+            .unwrap();
+        split
+            .load_state(StateContext::SameInstance, StateSource::Bytes(&pos_bytes.0))
+            .unwrap();
+
+        // Named slot round trip.
+        let named = split.save_named_slot("loopback").unwrap();
+        split.load_named_slot(&named).unwrap();
+
+        // Run two more fields and compare straight vs split.
+        for _ in 0..2 {
+            assert_eq!(run_one_field(&mut straight).0, RunOutcome::FrameDone);
+            assert_eq!(run_one_field(&mut split).0, RunOutcome::FrameDone);
+        }
+        assert_eq!(straight.digests(), split.digests());
+        assert_eq!(straight.state_hash().unwrap(), split.state_hash().unwrap());
+
+        // Corrupt state fails without altering live state.
+        let before = split.state_hash().unwrap();
+        let mut corrupt = file_bytes.0.clone();
+        if let Some(last) = corrupt.last_mut() {
+            *last ^= 0xff;
+        }
+        assert!(
+            split
+                .load_state(StateContext::File, StateSource::Bytes(&corrupt))
+                .is_err()
+        );
+        assert_eq!(split.state_hash().unwrap(), before);
+    }
+}
+
+#[test]
+fn rewind_restores_exact_state_and_refuses_under_integrity_claim() {
+    let mut session = boot_mvs_with_saves(BASE_CAL, NeoGeoRtcOrigin::Default);
+    let budget = session.positional_len() * 8;
+    assert!(session.configure_rewind(budget, 8));
+
+    assert_eq!(run_one_field(&mut session).0, RunOutcome::FrameDone);
+    let hash_after_1 = session.state_hash().unwrap();
+    let _ = session.capture_rewind().unwrap();
+
+    assert_eq!(run_one_field(&mut session).0, RunOutcome::FrameDone);
+    let _ = session.capture_rewind().unwrap();
+    assert_eq!(run_one_field(&mut session).0, RunOutcome::FrameDone);
+    assert!(session.rewind_available() >= 2);
+
+    session.rewind(2).unwrap();
+    assert_eq!(session.state_hash().unwrap(), hash_after_1);
+
+    // Private slot rollback retains confirmation on a clean session.
+    let mut fresh = boot_mvs_with_saves(BASE_CAL, NeoGeoRtcOrigin::Default);
+    let mut slot = fresh.new_slot();
+    assert_eq!(run_one_field(&mut fresh).0, RunOutcome::FrameDone);
+    fresh.save_slot(&mut slot).unwrap();
+    assert_eq!(run_one_field(&mut fresh).0, RunOutcome::FrameDone);
+    fresh.load_slot(&mut slot).unwrap();
+    assert!(!fresh.saves_detached());
+
+    // Integrity claim refuses rewind and reconfiguration.
+    let mut claimed = boot_mvs_with_saves(BASE_CAL, NeoGeoRtcOrigin::Default);
+    assert!(claimed.configure_rewind(budget, 8));
+    claimed
+        .enter_integrity_claim(IntegrityClaim::Hardcore)
+        .unwrap();
+    assert!(!claimed.configure_rewind(budget, 8));
+    assert_eq!(claimed.rewind(1), Err(StateError::Refused));
+}
+
+#[test]
+fn run_ahead_preserves_retained_state_and_digests() {
+    let mut base = boot_mvs_with_saves(BASE_CAL, NeoGeoRtcOrigin::Default);
+    let mut ahead = boot_mvs_with_saves(BASE_CAL, NeoGeoRtcOrigin::Default);
+    ahead.set_run_ahead(NonZeroU8::new(2));
+
+    for _ in 0..3 {
+        assert_eq!(run_one_field(&mut base).0, RunOutcome::FrameDone);
+        assert_eq!(run_one_field(&mut ahead).0, RunOutcome::FrameDone);
+        assert_eq!(base.digests(), ahead.digests());
+        assert_eq!(base.state_hash().unwrap(), ahead.state_hash().unwrap());
+    }
+}
+
+#[test]
+fn movie_replay_with_sealed_rtc_seed_is_identical_and_rejects_mismatch() {
+    let mut recorder = boot_mvs_with_saves(BASE_CAL, NeoGeoRtcOrigin::Default);
+    assert_eq!(run_one_field(&mut recorder).0, RunOutcome::FrameDone);
+    recorder.begin_movie().unwrap();
+
+    for field in 0..3u64 {
+        let cut = recorder.cut();
+        recorder
+            .submit_input(
+                cut,
+                Input::Pad {
+                    port: 0,
+                    pressed: u8::try_from(field + 1).unwrap(),
+                },
+            )
+            .unwrap();
+        if field == 1 {
+            recorder.submit_input(cut, Input::Dips(0xbf)).unwrap(); // live bit 6
+            recorder
+                .submit_input(cut, Input::CardWriteProtect(true))
+                .unwrap();
+        }
+        assert_eq!(run_one_field(&mut recorder).0, RunOutcome::FrameDone);
+    }
+    let expected_digests = recorder.digests();
+    let expected_hash = recorder.state_hash().unwrap();
+    let movie = recorder.finish_movie().unwrap();
+    assert!(movie.rtc_seed.is_some());
+
+    // Replay on a fresh session with matching RTC seed.
+    let mut replay = boot_mvs_with_saves(BASE_CAL, NeoGeoRtcOrigin::Default);
+    movie.restore_start(&mut replay).unwrap();
+    let mut cursor = 0;
+    for _ in 0..3 {
+        movie.replay_due(&mut replay, &mut cursor).unwrap();
+        assert_eq!(run_one_field(&mut replay).0, RunOutcome::FrameDone);
+    }
+    assert_eq!(cursor, movie.entries.len());
+    assert_eq!(replay.digests(), expected_digests);
+    assert_eq!(replay.state_hash().unwrap(), expected_hash);
+
+    // Mismatched RTC seed is refused before loading checkpoint.
+    let mut wrong_rtc = boot_mvs_with_saves(OTHER_CAL, NeoGeoRtcOrigin::Default);
+    assert_eq!(
+        movie.restore_start(&mut wrong_rtc),
+        Err(StateError::Incompatible)
+    );
+}
+
+#[test]
+fn session_gate_refuses_probes_mutation_cheats_debug_dips_and_sound_commands() {
+    let mut session = boot_mvs_with_saves(BASE_CAL, NeoGeoRtcOrigin::Default);
+
+    // With probe open before claim, set hold_68000 and preview mix.
+    {
+        let probe = session.probe().expect("probe open before claim");
+        probe.ym2610_set_hold_68000(true).unwrap();
+        probe
+            .set_ym2610_mix(Ym2610MixControl::default().with_muted(Ym2610MixSource::Fm(0), true))
+            .unwrap();
+    }
+
+    // Fresh cold session admits Hardcore and clears hold_68000 + preview mix.
+    let mut claimed = boot_mvs_with_saves(BASE_CAL, NeoGeoRtcOrigin::Default);
+    claimed
+        .enter_integrity_claim(IntegrityClaim::Hardcore)
+        .unwrap();
+    assert!(claimed.probe().is_none());
+    assert_eq!(claimed.admit_debug(), Err(DebugError::Refused));
+    assert_eq!(
+        Probe::ym2610_send_sound_command(&mut claimed, 0x01),
+        Err(DebugError::Refused)
+    );
+    assert_eq!(
+        Probe::ym2610_set_hold_68000(&mut claimed, true),
+        Err(DebugError::Refused)
+    );
+    assert_eq!(
+        Probe::ym2610_reset_sound(&mut claimed),
+        Err(DebugError::Refused)
+    );
+    assert_eq!(
+        Probe::neogeo_write_debug_dips(&mut claimed, [0x01, 0x02]),
+        Err(DebugError::Refused)
+    );
+    assert_eq!(
+        claimed.set_cheats(top_cheats::Patches::default()),
+        Err(DebugError::Refused)
+    );
+    assert_eq!(claimed.begin_movie(), Err(StateError::Refused));
+    assert_eq!(
+        claimed.load_state(StateContext::File, StateSource::Bytes(&[])),
+        Err(StateError::Refused)
+    );
+
+    // Non-cold-boot session (after sound command) refuses entering a claim.
+    assert!(
+        session
+            .enter_integrity_claim(IntegrityClaim::Hardcore)
+            .is_err()
+    );
+
+    // User-entered RTC seed refused by Hardcore/Ranked, admitted by Verify.
+    let mut user_rtc = boot_mvs_with_saves(BASE_CAL, NeoGeoRtcOrigin::UserEntered);
+    assert!(matches!(
+        user_rtc.enter_integrity_claim(IntegrityClaim::Hardcore),
+        Err(DebugError::IntegrityOption(_))
+    ));
+    assert!(matches!(
+        user_rtc.enter_integrity_claim(IntegrityClaim::Ranked),
+        Err(DebugError::IntegrityOption(_))
+    ));
+    assert!(
+        user_rtc
+            .enter_integrity_claim(IntegrityClaim::Verify)
+            .is_ok()
+    );
+
+    // Universe/diagnostic/unqualified firmware refused by all claims.
+    for class in [
+        NeoGeoFirmwareClass::Universe,
+        NeoGeoFirmwareClass::DiagnosticOverride,
+        NeoGeoFirmwareClass::Unqualified,
+    ] {
+        let settings = ResolvedNeoGeoSettings::new(Board::Aes, class, NeoGeoRtcOrigin::Default);
+        let mut s = NeoGeoSession::boot_with_options(
+            Board::Aes,
+            synthetic_firmware_exec(Board::Aes),
+            Some(synthetic_cartridge()),
+            &CabinetBoot::default(),
+            &CardBoot::default(),
+            None,
+            settings,
+        )
+        .unwrap();
+        for claim in [
+            IntegrityClaim::Hardcore,
+            IntegrityClaim::Ranked,
+            IntegrityClaim::Verify,
+        ] {
+            assert!(matches!(
+                s.enter_integrity_claim(claim),
+                Err(DebugError::IntegrityOption(_))
+            ));
+        }
+    }
+}
+
+#[test]
+fn probe_wires_dbg3_dbg5_and_dbg6_panels() {
+    let mut mvs = boot_mvs_with_saves(BASE_CAL, NeoGeoRtcOrigin::Default);
+    assert_eq!(run_one_field(&mut mvs).0, RunOutcome::FrameDone);
+
+    // DBG3: LSPC viewer.
+    assert!(Probe::lspc_supported(&mvs));
+    assert!(Probe::lspc(&mvs).is_some());
+    assert!(Probe::lspc_sprite_tile(&mvs, 0).is_some());
+    assert!(Probe::lspc_fix_tile(&mvs, 0, 0).is_some());
+
+    // DBG5: YM2610 panel, sound-command player, VGM capture.
+    assert!(Probe::ym2610_supported(&mvs));
+    assert!(Probe::ym2610_view(&mvs).is_ok());
+    Probe::set_ym2610_vgm_capture(&mut mvs, true).unwrap();
+    assert!(Probe::ym2610_view(&mvs).unwrap().vgm.recording);
+    let capture = Probe::ym2610_vgm_capture_take(&mvs).unwrap();
+    assert_eq!(capture.chip_hz, crate::debug::ym2610::MVS_YM2610_HZ);
+    Probe::clear_ym2610_vgm_capture(&mut mvs).unwrap();
+    Probe::ym2610_send_sound_command(&mut mvs, 0x33).unwrap();
+    assert_eq!(Probe::ym2610_view(&mvs).unwrap().player.command, 0x33);
+    Probe::ym2610_reset_sound(&mut mvs).unwrap();
+
+    // DBG6: System panel, live DIPs and Debug DIPs.
+    assert!(Probe::neogeo_system_supported(&mvs));
+    let sys_view = Probe::neogeo_system_view(&mvs).unwrap();
+    assert!(sys_view.is_mvs);
+    assert!(sys_view.dips.is_some());
+    assert_eq!(sys_view.debug_dips.pointer, Some(0x0010_0200));
+
+    // Reject boot-class DIP bit change; accept live-class bits 6 and 7.
+    assert_eq!(
+        Probe::neogeo_set_live_dips(&mut mvs, 0xfe),
+        Err(DebugError::InvalidTarget)
+    );
+    Probe::neogeo_set_live_dips(&mut mvs, 0x3f).unwrap();
+
+    // Write Debug DIPs through the session gate.
+    Probe::neogeo_write_debug_dips(&mut mvs, [0x12, 0x34]).unwrap();
+    assert_eq!(
+        Probe::neogeo_system_view(&mvs).unwrap().debug_dips.values,
+        Some([0x12, 0x34])
+    );
+
+    // AES rejects live DIPs.
+    let mut aes = boot_aes();
+    assert_eq!(
+        Probe::neogeo_set_live_dips(&mut aes, 0xbf),
+        Err(DebugError::Unsupported)
+    );
+}

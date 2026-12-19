@@ -594,7 +594,7 @@ fn registration(host: &mut LibretroSession) {
     let expected: Vec<_> = settings
         .schema()
         .iter()
-        .filter(|row| row.category.as_deref() != Some("input"))
+        .filter(|row| row.category.as_deref() != Some("controls"))
         .collect();
     let md_count = expected.len();
     // The global option list includes NGCD so frontends can select a console before boot.

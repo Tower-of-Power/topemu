@@ -247,7 +247,7 @@ pub(super) fn enhanced_psg_game(environment: Environment) -> Option<bool> {
 }
 
 fn exported(option: &OptionDef) -> bool {
-    option.category.as_deref() != Some("input")
+    option.category.as_deref() != Some("controls")
 }
 
 #[derive(Default)]
@@ -442,7 +442,7 @@ fn register_v2(
     let mut categories: Vec<_> = settings
         .categories()
         .iter()
-        .filter(|category| category.key != "input")
+        .filter(|category| category.key != "controls")
         .map(|category| abi::CoreOptionV2Category {
             key: strings.put(&category.key),
             desc: strings.put(&category.label),

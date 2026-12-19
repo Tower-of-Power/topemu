@@ -104,7 +104,7 @@ struct Dialog {
 enum CartridgeChoice {
     Board,
     System,
-    Bios,
+    Bios(top_ui::game_list::System),
 }
 
 impl CartridgeChoice {
@@ -112,7 +112,7 @@ impl CartridgeChoice {
         match self {
             Self::Board => "Choose a cartridge board…",
             Self::System => "Choose a cartridge system…",
-            Self::Bios => "Open BIOS settings",
+            Self::Bios(_) => "Open BIOS settings",
         }
     }
 }

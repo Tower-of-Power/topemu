@@ -56,7 +56,8 @@ pub(crate) struct Problem {
     /// Choosing a cartridge board in the game's settings can resolve it:
     /// the dialog offers a button that opens that page.
     pub choose_board: bool,
-    pub firmware: bool,
+    pub(crate) firmware: bool,
+    pub(crate) firmware_system: Option<top_ui::game_list::System>,
     pub mega_cd_retry: bool,
 }
 
@@ -68,6 +69,7 @@ impl Problem {
             detail: detail.into(),
             choose_board: false,
             firmware: false,
+            firmware_system: None,
             mega_cd_retry: false,
         }
     }
@@ -113,6 +115,7 @@ impl Problem {
         Self {
             kind: ProblemKind::X32CdFirmware(kind),
             firmware,
+            firmware_system: firmware.then_some(top_ui::game_list::System::X32Cd),
             ..Self::new(summary, detail)
         }
     }
