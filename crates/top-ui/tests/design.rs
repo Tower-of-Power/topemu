@@ -4696,3 +4696,97 @@ fn neogeo_manager_gallery() {
     state.node(Role::Label, "Cabinet & backup RAM");
     state.dump("neogeo-manager");
 }
+
+#[test]
+fn neogeo_music_tab_gallery() {
+    use top_ui::game_list::{
+        AudioTrack, CartridgeDetails, Game, GameId, GameList, NeoGeoEntry, Soundtrack, System,
+    };
+
+    let make_list = |soundtrack: Soundtrack| {
+        let mut list = GameList::default();
+        list.view.details_open = true;
+        list.set_games([Game {
+            id: GameId(400),
+            title: "Synthetic Slug".into(),
+            details: CartridgeDetails {
+                file: Some("syn_slug.zip".into()),
+                neogeo: Some(NeoGeoEntry {
+                    set: "syn_slug".into(),
+                    parent: None,
+                    support: "Runnable".into(),
+                    aes_only: false,
+                }),
+                ..Default::default()
+            },
+            sha1: None,
+            system: Some("Neo Geo".into()),
+            catalogue_system: System::NeoGeo,
+            region: None,
+            size_bytes: Some(4 * 1024 * 1024),
+            last_played: None,
+        }]);
+        list.set_soundtrack(Some((GameId(400), soundtrack)));
+        list
+    };
+
+    let mut probing_list = make_list(Soundtrack {
+        message: Some("Probing sound commands…".into()),
+        loading: true,
+        seekable: false,
+        source_label: Some("YM2610".into()),
+        ..Soundtrack::default()
+    });
+    let mut probing_gallery = gallery();
+    let initial = probing_gallery.see().page([], |ui| {
+        probing_list.show(ui);
+    });
+    let probing = probing_gallery
+        .see()
+        .page([initial.click(Role::Tab, "Music")], |ui| {
+            probing_list.show(ui);
+        });
+    probing.node(Role::Label, "Probing sound commands…");
+    probing.dump("neogeo-music-probing");
+
+    let mut list = make_list(Soundtrack {
+        tracks: [
+            AudioTrack {
+                number: 1,
+                sectors: 90 * 75,
+            },
+            AudioTrack {
+                number: 2,
+                sectors: 60 * 75,
+            },
+            AudioTrack {
+                number: 3,
+                sectors: 120 * 75,
+            },
+        ]
+        .into(),
+        track_names: [Some("Title Theme".into()), None, Some("Stage 1".into())].into(),
+        track_codes: [Some(0x02), Some(0x05), Some(0x08)].into(),
+        source_label: Some("YM2610".into()),
+        selected: 0,
+        position: 18 * 75,
+        playing: true,
+        repeat: true,
+        volume: 85,
+        message: None,
+        loading: false,
+        seekable: true,
+    });
+    let mut gallery = gallery();
+    let first = gallery.see().page([], |ui| {
+        list.show(ui);
+    });
+    let state = gallery.see().page([first.click(Role::Tab, "Music")], |ui| {
+        list.show(ui);
+    });
+    state.node(Role::Label, "Title Theme   ·   $02 · YM2610");
+    state.node(Role::Button, "01. Title Theme     1:30");
+    state.node(Role::Button, "Track 02 ($05)     1:00");
+    state.node(Role::Button, "03. Stage 1     2:00");
+    state.dump("neogeo-music-tab");
+}

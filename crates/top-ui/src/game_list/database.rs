@@ -16,6 +16,7 @@ pub struct DatabaseGame {
     pub media: Vec<GameMedia>,
     pub hacks: Vec<DatabaseHack>,
     pub cheats: Vec<GameCheat>,
+    pub tracks: Vec<GameTrack>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -67,4 +68,15 @@ pub struct GameCheat {
     /// The code strings from the index entry, in order. A cheat may
     /// need several codes at once; they are enabled as one unit.
     pub codes: Vec<String>,
+}
+
+/// Optional track metadata from the `games` repository (`index/music/<system>.json`).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GameTrack {
+    /// Sound command byte (for example `0x01..=0xFF` on Neo Geo).
+    pub command: u8,
+    /// Human-readable track title.
+    pub name: String,
+    /// Optional track duration in seconds.
+    pub duration_secs: Option<u32>,
 }

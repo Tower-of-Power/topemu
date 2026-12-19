@@ -3311,6 +3311,54 @@ fn game_music_tab_controls_the_selected_disc_only() {
 }
 
 #[test]
+fn game_music_tab_shows_neogeo_track_names_and_commands() {
+    use top_ui::game_list::{AudioTrack, Soundtrack};
+    let mut script = UiScript {
+        surface: Some(([1152, 820], 1.)),
+        ..UiScript::default()
+    };
+    populate_library(&mut script.shell.library);
+    let model = ShellModel::default();
+    let first = script.frame(model, []);
+    let music_tab = UiEvent::Accessibility(ActionRequest {
+        action: Action::Click,
+        target_node: first.node(Role::Tab, "Music").0,
+        target_tree: TreeId::ROOT,
+        data: None,
+    });
+    script.frame(model, [music_tab]);
+    let game = script.shell.library.soundtrack_request().0.unwrap();
+    script.shell.library.set_soundtrack(Some((
+        game,
+        Soundtrack {
+            tracks: [
+                AudioTrack {
+                    number: 1,
+                    sectors: 4500,
+                },
+                AudioTrack {
+                    number: 2,
+                    sectors: 4500,
+                },
+            ]
+            .into(),
+            track_names: [Some("Title Theme".into()), None].into(),
+            track_codes: [Some(0x02), Some(0x05)].into(),
+            source_label: Some("YM2610".into()),
+            loading: true,
+            seekable: false,
+            message: Some("Preparing track…".into()),
+            ..Soundtrack::default()
+        },
+    )));
+    let shown = script.frame(model, []);
+    shown.node(Role::Label, "Preparing track…");
+    shown.node(Role::Label, "Title Theme   ·   $02 · YM2610");
+    shown.node(Role::Button, "01. Title Theme     1:00");
+    shown.node(Role::Button, "Track 02 ($05)     1:00");
+}
+
+#[test]
 fn game_menu_achievements_states_and_command() {
     use top_ui::achievements::{AchievementsState, StatusPill};
 

@@ -12,7 +12,8 @@ mod systems;
 mod view;
 pub use compat::Compat;
 pub use database::{
-    CartridgeHashes, Compatibility, DatabaseGame, DatabaseHack, GameCheat, GameMedia, MediaFile,
+    CartridgeHashes, Compatibility, DatabaseGame, DatabaseHack, GameCheat, GameMedia, GameTrack,
+    MediaFile,
 };
 pub use media::{MediaGame, MediaKey, MediaPlan, MediaRequest, MediaSlot};
 pub use sidebar::{AudioTrack, SidebarData, SidebarFacts, SidebarSlot, Soundtrack, Transport};
