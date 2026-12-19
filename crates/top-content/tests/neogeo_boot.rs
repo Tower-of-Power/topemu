@@ -25,8 +25,10 @@ use std::path::{Path, PathBuf};
 use top_content::firmware::neogeo::{CATALOG, Class, Role, Row};
 use top_content::neogeo::qualify::{
     DEFAULT_MAX_FIELDS, FirmwarePool, Gate, Status, load_cartridge, parse_matrix, run_gate,
+    run_gate_variant,
 };
 use top_content::neogeo::{inventory, recipe};
+use top_core::neogeo::BoardVariant;
 
 fn repo_file(relative: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -95,6 +97,7 @@ fn boot_matrix_covers_every_corpus0_bios_row() {
     let rows = parse_matrix(&text).expect("valid neogeo-boot-matrix.tsv");
     let mut seen_bios = BTreeSet::new();
     let mut seen_pairs: HashSet<(Gate, Row, &'static str)> = HashSet::new();
+    let mut seen_variant_pairs: HashSet<(Gate, Row, BoardVariant, &'static str)> = HashSet::new();
     for row in &rows {
         let entry = CATALOG
             .iter()
@@ -112,13 +115,24 @@ fn boot_matrix_covers_every_corpus0_bios_row() {
                     entry.name,
                     board_row.name()
                 );
-                assert!(
-                    seen_pairs.insert((row.gate, board_row, entry.sha1)),
-                    "duplicate matrix row for {} {} {}",
-                    row.gate.key(),
-                    board_row.name(),
-                    entry.sha1
-                );
+                if let Some(variant) = row.variant {
+                    assert!(
+                        seen_variant_pairs.insert((row.gate, board_row, variant, entry.sha1)),
+                        "duplicate variant matrix row for {} {}:{} {}",
+                        row.gate.key(),
+                        board_row.name(),
+                        variant.key(),
+                        entry.sha1
+                    );
+                } else {
+                    assert!(
+                        seen_pairs.insert((row.gate, board_row, entry.sha1)),
+                        "duplicate matrix row for {} {} {}",
+                        row.gate.key(),
+                        board_row.name(),
+                        entry.sha1
+                    );
+                }
             }
             (None, _) => panic!("adopted entry {} has row '-'", entry.name),
         }
@@ -169,7 +183,50 @@ fn boot_matrix_covers_every_corpus0_bios_row() {
             }
         }
     }
-    assert_eq!(rows.len(), 127, "expected all 127 CORPUS0 matrix rows");
+    assert_eq!(
+        rows.len(),
+        159,
+        "expected 127 CORPUS0 rows + 32 I-NG-VARIANTS rows"
+    );
+}
+
+#[test]
+fn boot_matrix_covers_every_board_variant() {
+    let rows = parse_matrix(&matrix_text()).expect("valid neogeo-boot-matrix.tsv");
+    let doc = std::fs::read_to_string(repo_file("docs/process/NEOGEO-QUALIFICATION.md"))
+        .expect("read docs/process/NEOGEO-QUALIFICATION.md");
+    for variant in BoardVariant::ALL {
+        assert!(
+            doc.contains(variant.key()),
+            "variant {} missing from NEOGEO-QUALIFICATION.md",
+            variant.key()
+        );
+        if variant == BoardVariant::Aes {
+            // Base AES is covered by the unvarianted `aes` rows.
+            assert!(
+                rows.iter()
+                    .any(|r| r.row == Some(Row::Aes) && r.variant.is_none())
+            );
+            continue;
+        }
+        let matching: Vec<_> = rows.iter().filter(|r| r.variant == Some(variant)).collect();
+        assert!(
+            !matching.is_empty(),
+            "variant {} missing from neogeo-boot-matrix.tsv",
+            variant.key()
+        );
+        if !variant.is_available() {
+            for r in matching {
+                assert_eq!(r.status, Status::Unqualified);
+                assert!(
+                    r.detail.starts_with("TODO:unavailable:"),
+                    "unavailable variant {} row missing TODO:unavailable: marker: {}",
+                    variant.key(),
+                    r.detail
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -311,6 +368,18 @@ fn corpus0_firmware_rows_qualify_individually() {
             );
             continue;
         };
+        if let Some(variant) = entry.variant
+            && let Some(reason) = variant.unavailable_reason()
+        {
+            eprintln!(
+                "SKIP  {} {}:{} {} (unavailable: {reason})",
+                entry.gate.key(),
+                board_row.name(),
+                variant.key(),
+                entry.bios_sha1
+            );
+            continue;
+        }
         if !pool.contains(&entry.bios_sha1) {
             eprintln!(
                 "SKIP  {} {} {} (BIOS absent from corpus)",
@@ -337,8 +406,15 @@ fn corpus0_firmware_rows_qualify_individually() {
         } else {
             None
         };
-        let report = run_gate(entry.gate, board_row, &resolved, cart_arg, entry.fields)
-            .expect("execute qualification gate");
+        let report = run_gate_variant(
+            entry.gate,
+            board_row,
+            entry.variant,
+            &resolved,
+            cart_arg,
+            entry.fields,
+        )
+        .expect("execute qualification gate");
         eprintln!("{}", report.to_tsv_line());
         if !report.qualified {
             failed.push(format!(

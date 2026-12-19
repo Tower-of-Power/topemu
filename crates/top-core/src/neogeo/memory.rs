@@ -253,6 +253,9 @@ impl NeoGeoMachine {
                     .then(|| self.memory.video.port_read(addr as usize & 15, at));
             }
             Region::Card => {
+                if !self.config.has_card_slot() {
+                    return None;
+                }
                 return Some(self.controls.card.read_word(
                     self.memory.card.bytes(),
                     addr,
@@ -423,7 +426,9 @@ impl NeoGeoMachine {
             Region::Status380 if !word && addr & 1 != 0 => {
                 // Only odd-byte writes act on the output range (SYS quirk 20).
                 if addr == CARD_BANK_PORT {
-                    self.controls.card.write_bank(lo);
+                    if self.config.has_card_slot() {
+                        self.controls.card.write_bank(lo);
+                    }
                 } else if self.config.board == Board::Mvs && addr == RTC_WRITE_PORT {
                     self.controls.rtc.write(lo, at);
                 } else if self.config.board == Board::Mvs {
@@ -431,11 +436,13 @@ impl NeoGeoMachine {
                 }
             }
             Region::Card => {
-                if let Some(index) = self.controls.card.write_index(
-                    addr,
-                    word,
-                    self.controls.regs.latch.card_writable(),
-                ) {
+                if self.config.has_card_slot()
+                    && let Some(index) = self.controls.card.write_index(
+                        addr,
+                        word,
+                        self.controls.regs.latch.card_writable(),
+                    )
+                {
                     assert!(self.memory.card.set(index, lo));
                 }
             }
@@ -705,8 +712,23 @@ fn read_main_byte(
         Region::Link320 if addr & 1 != 0 && config.board == Board::Mvs => {
             // The coin byte with the cabinet's wiring and the calendar's TP and
             // DATA OUT on bits 6 and 7 (S-NG-MVS quirk 4, S-NG-RTC map).
+            // Explicit variants also drive the six-slot sense on bit 5 (S-NG-SYS quirk 9).
             controls.regs.read(addr).map(|byte| {
-                (mvs::coin_status(config.cabinet.fit, byte) & 0x3f) | controls.rtc.read_bits(at)
+                let mut out = mvs::coin_status(config.cabinet.fit, byte) & 0x3f;
+                if let Some(variant) = config.variant {
+                    out = (out & !0x20) | (u8::from(variant.slot_sense_320001()) << 5);
+                }
+                out | controls.rtc.read_bits(at)
+            })
+        }
+        Region::Inputs300 if addr & 0x81 == 0x81 && config.board == Board::Mvs => {
+            // Explicit variants drive the slot-count sense on bit 6 (S-NG-SYS quirk 9).
+            controls.regs.read(addr).map(|byte| {
+                if let Some(variant) = config.variant {
+                    (byte & !0x40) | (u8::from(variant.slot_sense_300081()) << 6)
+                } else {
+                    byte
+                }
             })
         }
         Region::Status380 if addr & 1 == 0 => controls
@@ -716,7 +738,7 @@ fn read_main_byte(
         Region::Inputs300 | Region::Link320 | Region::Inputs340 | Region::Status380 => {
             controls.regs.read(addr)
         }
-        Region::Card => Some(CARD_OPEN_BYTE),
+        Region::Card => config.has_card_slot().then_some(CARD_OPEN_BYTE),
         Region::Backup => memory
             .backup
             .as_ref()

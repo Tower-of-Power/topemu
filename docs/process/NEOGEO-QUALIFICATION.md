@@ -84,6 +84,36 @@ media.
 | `uni-bios_1_0.rom` | `3b4c0cd26c176fc6b26c3a2f95143dd478f6abf9` | 131072 | Universe | mvs | n/a | n/a | unqualified | unqualified | unqualified | TODO |
 | `neopen.sp1` | `11f95ee6c73b1bcc11d03d5b3127ba5948920c76` | 131072 | Unadopted | none | n/a | n/a | unadopted | n/a | n/a | TODO |
 
+## Board variant rows (I-NG-VARIANTS, #929)
+
+Hardware variant definitions live in `crates/top-neogeo/src/variant.rs`.
+In [`neogeo-boot-matrix.tsv`](neogeo-boot-matrix.tsv), column 2 accepts
+`<row>:<variant>` (for example `mvs:mv-1fz` or `aes:aes-early`). Every new row
+starts `unqualified` with `-` digests; unavailable rows are marked
+`TODO:unavailable:...` and refused at boot with a clear message. PAL timing is
+**not** implemented here (tracked by #975, U-2469).
+
+| Variant key | Name | Family | TV | Slots | Chipset | Card slot | Audio (`top-opnb` §8.6) | Fit | Status / Reason | Representative BIOS |
+|---|---|---|---|---:|---|---|---|---|---|---|
+| `aes` | AES | aes | NTSC | 1 | LSPC2-A2+NEO-B1 | BuiltIn | stereo | n/a | available (unqualified) | `neo-epo.bin` |
+| `aes-early` | AES-early | aes | NTSC | 1 | LSPC-A0+PRO-B0+PRO-C0 | BuiltIn | stereo | n/a | available (unqualified) | `neo-po.bin` |
+| `aes-pal` | AES-PAL | aes | PAL | 1 | LSPC2-A2+NEO-B1 | BuiltIn | stereo | n/a | unavailable (PAL timing, #975) | `neo-epo.bin` |
+| `mv-1` | MV-1 | mvs | NTSC | 1 | LSPC-A0+PRO-B0+PRO-C0 | Header | stereo | JAMMA | available (unqualified) | `sp-s2.sp1` |
+| `mv-1f` | MV-1F | mvs | NTSC | 1 | LSPC2-A2+NEO-B1 | None | stereo | JAMMA | available (unqualified) | `sp-s2.sp1` |
+| `mv-1fz` | MV-1FZ | mvs | NTSC | 1 | LSPC2-A2+NEO-B1 | None | mono | JAMMA | available (unqualified) | `sp-s2.sp1` |
+| `mv-1a` | MV-1A | mvs | NTSC | 1 | NEO-MGA+NEO-GRC | None | unspecified | JAMMA (no lockouts) | available (unqualified) | `sp-s2.sp1` |
+| `mv-1ax` | MV-1AX | mvs | NTSC | 1 | NEO-MGA+NEO-GRC | None | unspecified | JAMMA (no lockouts) | available (unqualified) | `sp-s2.sp1` |
+| `mv-1b` | MV-1B | mvs | NTSC | 1 | NEO-GRC2 | None | unspecified | JAMMA (no lockouts) | available (unqualified; U-2410) | `sp-s3.sp1` |
+| `mv-1c` | MV-1C | mvs | NTSC | 1 | NEO-GRZ | None | unspecified | JAMMA (no lockouts) | available (unqualified; U-2410) | `sp-45.sp1` |
+| `mv-1t` | MV-1T | mvs | NTSC | 1 | unspecified | Unspecified | unspecified | JAMMA (no lockouts) | unavailable (U-2440) | `sp-s2.sp1` |
+| `mv-1ach` | MV-1ACH | mvs | NTSC | 1 | NEO-MGA+NEO-GRC | Unspecified | unspecified | JAMMA (no lockouts) | unavailable (U-2440) | `sp-s2.sp1` |
+| `mv-2b` | MV-2B | mvs | NTSC | 2 | LSPC-A0+PRO-B0+PRO-C0 | Header | unspecified | MVS edge | unavailable (multi-slot #927) | `sp-u2.sp1` |
+| `mv-2f` | MV-2F | mvs | NTSC | 2 | LSPC2-A2+NEO-B1 | BuiltIn | stereo | MVS edge | unavailable (multi-slot #927) | `sp-u2.sp1` |
+| `mv-4` | MV-4 | mvs | NTSC | 4 | LSPC-A0+PRO-B0+PRO-C0 | Header | unspecified | MVS edge | unavailable (multi-slot #927) | `sp-s.sp1` |
+| `mv-4f` | MV-4F | mvs | NTSC | 4 | LSPC2-A2+NEO-B1 | Header | stereo | MVS edge | unavailable (multi-slot #927) | `sp1-u4.bin` |
+| `mv-6` | MV-6 | mvs | NTSC | 6 | LSPC-A0+PRO-B0+PRO-C0 | Header | unspecified | MVS edge | unavailable (multi-slot #927) | `sp-e.sp1` |
+| `mv-6f` | MV-6F | mvs | NTSC | 6 | LSPC2-A2+NEO-B1 | Header | stereo | MVS edge | unavailable (multi-slot #927; U-2440) | `sp1-u3.bin` |
+
 ## How to run (cleanup pass)
 
 ### Synthetic checks (no private media)
@@ -99,7 +129,8 @@ cartridge image, `.neo`, or set `.zip`, `TOP_NEOGEO_BIOS_ZIP` for split sets,
 and `TOP_NEOGEO_BIOS_SHA1` to isolate one row). Note that `aes-dev`
 (`neodebug.rom`) is classed as `Development`, so `resolve_default` skips it;
 pass `--row aes-dev --bios-sha1 081c49aa8cc7dad5939833dc1b18338321ea0a07`
-explicitly when qualifying it. Never commit local paths or media bytes.
+explicitly when qualifying it. Pass `--variant <key>` (for example
+`--variant mv-1fz`) to qualify an explicit board variant row. Never commit local paths or media bytes.
 
 ```sh
 TOP_CORPUS_DIR=/path/to/corpus \

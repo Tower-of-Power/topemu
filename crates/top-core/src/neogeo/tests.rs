@@ -2764,3 +2764,209 @@ fn debug_system_snapshot_is_side_effect_free_and_writes_debug_dips() {
         Err(crate::DebugWriteMemoryError::Unavailable)
     );
 }
+
+// I-NG-VARIANTS (#929): composition-level synthetic witnesses.
+
+fn boot_variant_program(
+    variant: BoardVariant,
+    card: &CardBoot,
+    code: &[u16],
+) -> Result<System<NeoGeo>, BootError> {
+    let z80 = z80_program();
+    let board = variant.board();
+    System::neogeo_boot_variant(
+        variant,
+        firmware_z80(board, &z80),
+        Some(program_cartridge(code, &z80)),
+        &CabinetBoot::for_variant(variant),
+        card,
+        NonZeroU64::MIN,
+    )
+}
+
+#[test]
+fn variant_without_card_slot_reads_open_bus_and_rejects_card_insert() {
+    let mut code = Code::default();
+    // Write to the card bank register ($380011) and read a word from the card window.
+    code.write_byte(card::CARD_BANK_PORT, 0x05);
+    code.copy_word(card::CARD_WINDOW_BASE, 0x10_0000);
+
+    for cardless in [
+        BoardVariant::Mv1F,
+        BoardVariant::Mv1Fz,
+        BoardVariant::Mv1A,
+        BoardVariant::Mv1Ax,
+        BoardVariant::Mv1B,
+        BoardVariant::Mv1C,
+    ] {
+        // Inserting a card at boot is rejected on cardless variants.
+        let inserted = CardBoot {
+            inserted: true,
+            write_protected: false,
+            image: None,
+        };
+        assert_eq!(
+            boot_variant_program(cardless, &inserted, &code.0).err(),
+            Some(BootError::Card),
+            "{cardless}"
+        );
+
+        let mut sys = boot_variant_program(cardless, &CardBoot::default(), &code.0).unwrap();
+        assert_eq!(sys.neogeo_variant(), Some(cardless));
+        // Runtime card insertion is rejected with Invalid.
+        assert_eq!(
+            sys.submit_neogeo(at(cardless.board(), 100), Input::CardInserted(true)),
+            Err(SubmitError::Invalid),
+            "{cardless}"
+        );
+        // Debugger peek reports open bus (None) on cardless variants (card quirk 8, U-2401).
+        assert_eq!(
+            sys.neogeo_debug_main_byte(card::CARD_WINDOW_BASE),
+            None,
+            "{cardless}"
+        );
+        // Status B keeps card detect + WP bits absent (0x70).
+        assert_eq!(
+            sys.neogeo_debug_main_byte(card::CARD_STATUS_PORT).unwrap() & card::CARD_STATUS_ABSENT,
+            card::CARD_STATUS_ABSENT,
+            "{cardless}"
+        );
+        run(&mut sys, cardless.board().grid().field());
+        // Bank write to $380011 was ignored and word read did not return CARD_OPEN_WORD (0xffff).
+        assert_eq!(sys.neogeo_card().bank(), 0, "{cardless}");
+        assert_ne!(work_word(&sys, 0), card::CARD_OPEN_WORD, "{cardless}");
+    }
+
+    // Contrast: MV-1 fits a card header, answers the window, and latches $380011.
+    let mut mv1 = boot_variant_program(BoardVariant::Mv1, &CardBoot::default(), &code.0).unwrap();
+    assert_eq!(
+        mv1.neogeo_debug_main_byte(card::CARD_WINDOW_BASE),
+        Some(card::CARD_OPEN_BYTE)
+    );
+    run(&mut mv1, Board::Mvs.grid().field());
+    assert_eq!(mv1.neogeo_card().bank(), 5);
+    assert_eq!(work_word(&mv1, 0), card::CARD_OPEN_WORD);
+}
+
+#[test]
+fn variant_lockouts_sense_bits_and_identity_are_distinct() {
+    let mut code = Code::default();
+    // Try to engage lockout 1 ($3800E5) and read $300081 / $320001.
+    code.write_byte(mvs::COIN_LOCKOUT_1_OFF | mvs::COIN_OUTPUT_ON_BIT, 0);
+    code.copy_byte(mvs::TEST_PORT, 0x10_0000);
+    code.copy_byte(mvs::COIN_PORT, 0x10_0001);
+
+    let mut mv1 = boot_variant_program(BoardVariant::Mv1, &CardBoot::default(), &code.0).unwrap();
+    let mut mv1a = boot_variant_program(BoardVariant::Mv1A, &CardBoot::default(), &code.0).unwrap();
+    run(&mut mv1, Board::Mvs.grid().field());
+    run(&mut mv1a, Board::Mvs.grid().field());
+
+    // MV-1 fits lockouts; MV-1A drops them.
+    assert!(mv1.neogeo_cabinet().unwrap().locked_out(0));
+    assert!(!mv1a.neogeo_cabinet().unwrap().locked_out(0));
+
+    // Single-slot variants clear $300081 bit 6 and $320001 bit 5 (S-NG-SYS quirk 9, U-2408).
+    let work = mv1.neogeo_debug_memory(NeoGeoDebugMemory::Work);
+    assert_eq!(work[0] & 0x40, 0);
+    assert_eq!(work[1] & 0x20, 0);
+    // JAMMA single-slot boards read coins 3 and 4 open (bits 3 and 4 high).
+    assert_eq!(
+        work[1] & (mvs::COIN_3 | mvs::COIN_4),
+        mvs::COIN_3 | mvs::COIN_4
+    );
+
+    // Every available variant has a unique identity fingerprint and refuses cross-load.
+    let available = [
+        BoardVariant::Mv1,
+        BoardVariant::Mv1F,
+        BoardVariant::Mv1Fz,
+        BoardVariant::Mv1A,
+        BoardVariant::Mv1Ax,
+        BoardVariant::Mv1B,
+        BoardVariant::Mv1C,
+    ];
+    let ids: Vec<[u8; 16]> = available
+        .iter()
+        .map(|&v| {
+            boot_variant_program(v, &CardBoot::default(), &[])
+                .unwrap()
+                .neogeo_state_identity()
+                .0
+        })
+        .collect();
+    for (i, id) in ids.iter().enumerate() {
+        for other in &ids[i + 1..] {
+            assert_ne!(id, other);
+        }
+    }
+    let mut scratch = mv1.state_scratch();
+    let (size, _) = mv1.neogeo_file_requirements(&mut scratch).unwrap();
+    let mut file = vec![0; size];
+    let len = mv1.save_neogeo_file(&mut file, &mut scratch).unwrap();
+    let mut other = boot_variant_program(BoardVariant::Mv1F, &CardBoot::default(), &[]).unwrap();
+    assert!(
+        other
+            .load_neogeo_file(
+                &file[..len],
+                &mut scratch,
+                &mut top_state::file::Directory::new(64),
+            )
+            .is_err()
+    );
+}
+
+#[test]
+fn unavailable_variants_fail_boot_with_clear_message_and_fit_mismatch_is_rejected() {
+    for (variant, expected_tag) in [
+        (BoardVariant::AesPal, "#975"),
+        (BoardVariant::Mv1T, "U-2440"),
+        (BoardVariant::Mv1Ach, "U-2440"),
+        (BoardVariant::Mv2B, "#927"),
+        (BoardVariant::Mv2F, "#927"),
+        (BoardVariant::Mv4, "#927"),
+        (BoardVariant::Mv4F, "#927"),
+        (BoardVariant::Mv6, "#927"),
+        (BoardVariant::Mv6F, "#927"),
+    ] {
+        let err = boot_variant_program(variant, &CardBoot::default(), &[])
+            .err()
+            .expect("unavailable variant must fail boot");
+        assert_eq!(err, BootError::VariantUnavailable(variant));
+        let msg = std::format!("{err}");
+        assert!(msg.contains(variant.name()), "{msg}");
+        assert!(msg.contains(expected_tag), "{msg}");
+    }
+
+    // Supplying Fit::MVS_EDGE (CabinetBoot::default) for MV-1A (Fit::JAMMA_NO_LOCKOUT) fails.
+    let z80 = z80_program();
+    let err = System::neogeo_boot_variant(
+        BoardVariant::Mv1A,
+        firmware_z80(Board::Mvs, &z80),
+        None,
+        &CabinetBoot::default(),
+        &CardBoot::default(),
+        NonZeroU64::MIN,
+    )
+    .err()
+    .expect("mismatched fit must fail boot");
+    assert_eq!(err, BootError::VariantMismatch);
+}
+
+#[test]
+fn early_lspc_a0_aes_and_mv1_boot_cleanly_with_distinct_identities() {
+    let aes_std = boot_variant_program(BoardVariant::Aes, &CardBoot::default(), &[]).unwrap();
+    let aes_early =
+        boot_variant_program(BoardVariant::AesEarly, &CardBoot::default(), &[]).unwrap();
+    let unvarianted = boot(Board::Aes);
+    assert_eq!(aes_early.neogeo_board(), Board::Aes);
+    assert_eq!(aes_early.neogeo_variant(), Some(BoardVariant::AesEarly));
+    assert_ne!(
+        aes_std.neogeo_state_identity().0,
+        aes_early.neogeo_state_identity().0
+    );
+    assert_ne!(
+        unvarianted.neogeo_state_identity().0,
+        aes_early.neogeo_state_identity().0
+    );
+    assert_eq!(unvarianted.neogeo_variant(), None);
+}
