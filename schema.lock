@@ -173,6 +173,10 @@
 # Neo Geo AES and MVS cartridge family: board (NGCT) and cartridge slot (NGCR) (ADR-0021 CORE1)
 4e474354 1 85915108a8f45218
 4e474352 1 2e409573ba568f0d
+
+# Neo Geo cartridge YM2610: chunk OPNB v2 adds the ADPCM-B voice; Neo Geo CD keeps v1 (ADR-0021 OPNB2)
+4f504e42 2 7053376a256d84cb
+
 # NGCT v2 (ADR-0021 MVS1): the host input source gained Dips; v1 above is the CORE1 layout
 4e474354 2 1dc3a35215d42242
 

@@ -522,3 +522,39 @@ fn restored_timer_deadline_must_be_on_the_dot_grid() {
     state.raster.expiry = u64::MAX;
     assert!(state.valid_at(3 * Grid::DOT));
 }
+
+#[test]
+fn controls_peek_leaves_the_vram_address_where_the_port_put_it() {
+    let mut chip = Lspc::new();
+    chip.port_write(0, 0x0010, 0);
+    chip.port_write(6, 0x0508, 10);
+    chip.set_shadow(true);
+    chip.select_bank(true);
+    let peek = chip.controls(10);
+    assert!(peek.shadow && peek.palette_bank && peek.substitution_disabled);
+    assert_eq!(
+        (peek.animation, peek.animation_speed, peek.animation_divider),
+        (0, 5, 0)
+    );
+    assert_eq!(peek.mode_read, chip.port_read(6, 10));
+    chip.port_write(2, 0xABCD, 100);
+    assert_eq!(&chip.vram_bytes()[0x20..0x22], &0xABCDu16.to_be_bytes());
+}
+
+#[test]
+fn eligible_sprite_counts_follow_height_and_sticky_inheritance() {
+    let mut r = Rig::new();
+    // Sprite 1 covers display lines 0..32 and sprite 2 inherits that position.
+    r.strip(1, 0, 16, 2, 0x0fff);
+    r.strip(2, 0, 0, 0x40, 0x0000);
+    // Sprite 3 covers lines 16..32.
+    r.strip(3, 0, 32, 1, 0x0fff);
+    r.advance(SIX_FIELDS);
+    let counts = r.chip.eligible_sprites_per_line();
+    assert_eq!(counts[0], 2);
+    assert_eq!(counts[15], 2);
+    assert_eq!(counts[16], 3);
+    assert_eq!(counts[31], 3);
+    assert_eq!(counts[32], 0);
+    assert_eq!(counts[223], 0);
+}

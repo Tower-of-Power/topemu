@@ -5,10 +5,10 @@ use super::Board;
 use crate::profile::{Hooks, Stage};
 use alloc::vec::Vec;
 use top_audio::NeoGeoMixer;
-use top_opnb::{Opnb, PcmBus, YmClock};
+use top_opnb::{CartOpnb, PcmBus, YmClock};
 
 pub(super) struct Audio {
-    pub chip: Opnb,
+    pub chip: CartOpnb,
     pub mixer: NeoGeoMixer,
     pub output: Option<Capture>,
 }
@@ -21,7 +21,7 @@ pub(super) struct Capture {
 impl Audio {
     pub(super) const fn new(board: Board) -> Self {
         Self {
-            chip: Opnb::power_on_with(board.ym_clock(), 0),
+            chip: CartOpnb::power_on_with(board.ym_clock(), 0),
             mixer: NeoGeoMixer::power_on(board.grid().output_pair()),
             output: None,
         }
@@ -68,7 +68,7 @@ impl Audio {
         self.mixer.set_ssg([0; 3]);
     }
 
-    pub(super) fn restore(&mut self, chip: &Opnb, mixer: NeoGeoMixer) {
+    pub(super) fn restore(&mut self, chip: &CartOpnb, mixer: NeoGeoMixer) {
         self.chip = *chip;
         self.mixer = mixer;
         // An executor replay replaces the provisional PCM suffix.

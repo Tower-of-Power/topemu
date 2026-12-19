@@ -13,6 +13,7 @@ use crate::{
 };
 use alloc::vec::Vec;
 use top_bus::Observer;
+use top_lspc::Fetch;
 use top_state::Slot;
 use top_time::Time;
 
@@ -481,6 +482,59 @@ impl System<Ngcd> {
         Ok(changes)
     }
 
+    /// The LSPC's VRAM as big-endian words. A peek: the address register stays put.
+    #[must_use]
+    pub fn ngcd_debug_vram(&self) -> &[u8] {
+        self.machine.sys.memory.video.vram_bytes()
+    }
+
+    /// Latches and the beam at this cut, without strobing a port.
+    #[must_use]
+    pub fn ngcd_lspc_controls(&self) -> super::LspcControls {
+        self.machine.sys.memory.video.controls(self.cut().edge)
+    }
+
+    /// One sprite tile through the CD fetch adapter: `[row][column]` of 4-bit pens.
+    /// `None` when the tile is outside the 4 MiB sprite RAM.
+    #[must_use]
+    pub fn ngcd_debug_sprite_tile(&self, tile: u32) -> Option<[[u8; 16]; 16]> {
+        let graphics = self.ngcd_graphics()?;
+        let tiles = top_lspc::SPRITE_BYTES / 128;
+        if usize::try_from(tile).ok()? >= tiles {
+            return None;
+        }
+        Some(core::array::from_fn(|row| {
+            core::array::from_fn(|col| {
+                u8::try_from(graphics.sprite_pen(tile, row, col) & 15).unwrap_or(0)
+            })
+        }))
+    }
+
+    /// One fix tile through the CD fetch adapter. The CD store has no banks;
+    /// `bank` is ignored. `None` above the 4,096 tiles of the 128 KiB RAM.
+    #[must_use]
+    pub fn ngcd_debug_fix_tile(&self, tile: u16, bank: u8) -> Option<[[u8; 8]; 8]> {
+        let _ = bank;
+        if tile >= 4096 {
+            return None;
+        }
+        let graphics = self.ngcd_graphics()?;
+        Some(core::array::from_fn(|row| {
+            core::array::from_fn(|col| {
+                u8::try_from(graphics.fix_pen(tile, 0, row, col) & 15).unwrap_or(0)
+            })
+        }))
+    }
+
+    fn ngcd_graphics(&self) -> Option<top_lspc::Graphics<'_>> {
+        let memory = &self.machine.sys.memory;
+        Some(top_lspc::Graphics {
+            sprites: memory.ram[board::SPRITE].bytes().try_into().ok()?,
+            fix: memory.ram[board::FIX].bytes().try_into().ok()?,
+            zoom: memory.firmware.zoom.first_chunk()?,
+        })
+    }
+
     /// Borrow one physical storage block at this cut.
     #[must_use]
     pub fn ngcd_debug_memory(&self, storage: NgcdDebugMemory) -> &[u8] {
@@ -496,6 +550,19 @@ impl System<Ngcd> {
             NgcdDebugMemory::Card => memory.ram[board::CARD].bytes(),
             NgcdDebugMemory::Backup => memory.debug_backup(),
         }
+    }
+
+    /// How many sprites are vertically eligible on each displayed line, counted
+    /// on the sprite list at this cut and with no limit (T-NEO-DBG7). Read only.
+    #[must_use]
+    pub fn ngcd_debug_sprite_lines(&self) -> [u16; top_lspc::HEIGHT] {
+        self.machine.sys.memory.video.eligible_sprites_per_line()
+    }
+
+    /// Ticks of one 68000 clock on the NGCD grid, for the guest-fault detectors.
+    #[must_use]
+    pub const fn ngcd_main_cycle_ticks() -> u64 {
+        2 * top_time::NgcdTimebase::MASTER
     }
 
     /// One byte of the 68000 map with no side effect, or `None` for a port.

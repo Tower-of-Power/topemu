@@ -504,6 +504,81 @@ fn the_bios_vectors_are_visible_until_the_latch_switches_them() {
     }
 }
 
+/// A Z80 program that plays one ADPCM-B block through the YM2610 ports: the
+/// manual's order (mask, start and end blocks, Delta-N `$8000`, level `$FF`,
+/// both channels), then the start write, then a spin.
+fn adpcm_b_program() -> Vec<u8> {
+    let mut m = vec![0; 0x1_0000];
+    let mut code = Vec::new();
+    for (register, data) in [
+        (0x1c, 0x00),
+        (0x12, 0x00),
+        (0x13, 0x00),
+        (0x14, 0x00),
+        (0x15, 0x00),
+        (0x19, 0x00),
+        (0x1a, 0x80),
+        (0x1b, 0xff),
+        (0x11, 0xc0),
+        (0x10, 0x80),
+    ] {
+        // LD A,register; OUT (04),A; LD A,data; OUT (05),A
+        code.extend_from_slice(&[0x3e, register, 0xd3, 0x04, 0x3e, data, 0xd3, 0x05]);
+    }
+    code.extend_from_slice(&[0x18, 0xfe]); // JR to itself
+    m[..code.len()].copy_from_slice(&code);
+    m
+}
+
+/// The lowest and highest frame the board mixes in two fields, and whether
+/// every frame has equal channels.
+fn adpcm_b_extremes(va: u8, vb: Option<u8>) -> (i16, i16, bool) {
+    struct Extremes(i16, i16, bool);
+    impl top_bus::av::AudioSink for Extremes {
+        fn push(&mut self, batch: top_bus::av::PcmBatch<'_>) {
+            for [left, right] in batch.frames {
+                self.0 = self.0.min(*left).min(*right);
+                self.1 = self.1.max(*left).max(*right);
+                self.2 &= left == right;
+            }
+        }
+    }
+    let board = Board::Aes;
+    let cartridge = Cartridge {
+        m1: adpcm_b_program().into_boxed_slice(),
+        va: vec![va; 256].into_boxed_slice(),
+        vb: vb.map(|byte| vec![byte; 256].into_boxed_slice()),
+        ..cartridge(true)
+    };
+    let mut sys =
+        System::neogeo_boot(board, firmware(board), Some(cartridge), NonZeroU64::MIN).unwrap();
+    let mut slot = sys.slot();
+    let mut out = Extremes(0, 0, true);
+    let end = 2 * board.grid().field();
+    assert_eq!(
+        sys.run_neogeo_with_audio(&mut Play, at(board, end), &mut slot, &mut out),
+        RunOutcome::Reached(at(board, end))
+    );
+    (out.0, out.1, out.2)
+}
+
+/// I-NG-OPNB2: the Z80 reaches the ADPCM-B registers through the YM2610 ports,
+/// the voice reads the B bus, and the frames carry it. A separate V-B region
+/// plays its own bytes (positive `7` nibbles), a cartridge without one plays
+/// the V-A bytes at the same addresses (negative `F` nibbles), and with neither
+/// block present the board is silent.
+#[test]
+fn adpcm_b_plays_the_routed_bus_through_the_board_mix() {
+    let (low, high, equal) = adpcm_b_extremes(0xff, Some(0x77));
+    assert!(high > 10_000 && low >= 0 && equal, "{low} {high} {equal}");
+    let (low, high, equal) = adpcm_b_extremes(0xff, None);
+    assert!(low < -10_000 && high <= 0 && equal, "{low} {high} {equal}");
+    // A bus that reads zero everywhere keeps the voice almost silent: the zero
+    // nibble adds 15 at step 127 and the block is 511 nibbles, below 8,000.
+    let (low, high, _) = adpcm_b_extremes(0x00, Some(0x00));
+    assert!(low >= 0 && high < 8_000, "{low} {high}");
+}
+
 /// 512 KiB of S in which every tile of bank `n` holds nibble `n + 1`, and a C
 /// image whose tile 1 has plane byte 0 of the left half's first row set.
 fn banked_cartridge() -> Cartridge {

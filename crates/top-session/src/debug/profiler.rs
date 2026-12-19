@@ -16,6 +16,21 @@ use top_host_api::{
 };
 use top_probe::{listing::Cpu, symbols::Symbols};
 
+/// How a board qualifies a program address with a bank.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) enum Banking {
+    /// The Mega Drive: the Z80 window `$8000`-`$FFFF` carries its bank register, and
+    /// symbols resolve through the translated 68000 address.
+    #[default]
+    Md,
+    /// A board with no banked code (the Neo Geo CD). An address is its CPU's alone.
+    None,
+    /// The board reports the bank with each instruction and each stack boundary (the
+    /// Neo Geo cartridge's P bank and NEO-ZMC windows). Symbols resolve on the CPU's
+    /// own address.
+    Reported,
+}
+
 #[derive(Clone, Copy)]
 enum Sample {
     Start(InstructionStart),
@@ -42,9 +57,45 @@ struct Stream {
 }
 
 #[derive(Default)]
-pub(super) struct Pass([Stream; 2]);
+pub(crate) struct Pass([Stream; 2]);
+
+/// A pass's position, to return to when the scheduler withdraws what followed.
+pub(super) type PassMark = [(usize, u64); 2];
 
 impl Pass {
+    /// An instruction started on `master`.
+    pub(super) fn start(&mut self, master: u8, start: InstructionStart) {
+        self.record(master, Sample::Start(start));
+    }
+
+    /// A stack boundary was committed on `master`.
+    pub(super) fn boundary(&mut self, master: u8, boundary: StackBoundary, bank: u16) {
+        self.record(master, Sample::Boundary(boundary, bank));
+    }
+
+    /// `master` accepted a reset or halted.
+    pub(super) fn accept(&mut self, master: u8, kind: InputKind, at: u64) {
+        let sample = match kind {
+            InputKind::Reset => Some(Sample::Reset(at)),
+            InputKind::Halted => Some(Sample::Halted(at)),
+            _ => None,
+        };
+        if let Some(sample) = sample {
+            self.record(master, sample);
+        }
+    }
+
+    pub(super) fn mark(&self) -> PassMark {
+        core::array::from_fn(|cpu| (self.0[cpu].events.len(), self.0[cpu].dropped))
+    }
+
+    pub(super) fn rewind(&mut self, mark: &PassMark) {
+        for (stream, &(len, dropped)) in self.0.iter_mut().zip(mark) {
+            stream.events.truncate(len);
+            stream.dropped = dropped;
+        }
+    }
+
     fn record(&mut self, master: u8, sample: Sample) {
         if let Some(stream) = self.0.get_mut(usize::from(master)) {
             if stream.events.len() < MAX_PROFILE_PASS_EVENTS {
@@ -75,6 +126,7 @@ struct FunctionCost {
 
 #[derive(Default)]
 struct CpuLog {
+    banking: Banking,
     pcs: BTreeMap<ProfileAddress, ProfileCost>,
     functions: BTreeMap<ProfileAddress, FunctionCost>,
     total: ProfileCost,
@@ -86,16 +138,25 @@ struct CpuLog {
     future: [Option<Sample>; MAX_PROFILE_PENDING_EVENTS],
 }
 
-fn address(cpu: Cpu, pc: u32, bank: u16) -> ProfileAddress {
+fn address(banking: Banking, cpu: Cpu, pc: u32, bank: Option<u16>) -> ProfileAddress {
     let pc = pc & cpu.mask();
     ProfileAddress {
         pc,
-        bank: (cpu == Cpu::Z80 && pc >= 0x8000).then_some(bank),
+        bank: match banking {
+            Banking::Md => (cpu == Cpu::Z80 && pc >= 0x8000).then_some(bank.unwrap_or(0)),
+            Banking::None => None,
+            Banking::Reported => bank,
+        },
     }
 }
 
-fn resolve(symbols: &Symbols, cpu: Cpu, address: ProfileAddress) -> Option<(&str, u32)> {
-    let (owner, pc, first) = if let Some(bank) = address.bank {
+fn resolve(
+    banking: Banking,
+    symbols: &Symbols,
+    cpu: Cpu,
+    address: ProfileAddress,
+) -> Option<(&str, u32)> {
+    let (owner, pc, first) = if let (Banking::Md, Some(bank)) = (banking, address.bank) {
         let first = u32::from(bank) << 15;
         (Cpu::M68k, first | (address.pc & 0x7fff), first)
     } else {
@@ -195,7 +256,7 @@ impl CpuLog {
             self.lose_stack();
             return;
         };
-        let pc = address(cpu, start.pc, start.bank.unwrap_or(0));
+        let pc = address(self.banking, cpu, start.pc, start.bank);
         add(&mut self.total, ticks);
         if let Some(cost) = bounded_entry(&mut self.pcs, pc, MAX_PROFILE_PCS) {
             add(cost, ticks);
@@ -209,7 +270,7 @@ impl CpuLog {
             self.lose_stack();
         }
         if self.stack.is_empty() {
-            let entry = if let Some((_, offset)) = resolve(symbols, cpu, pc) {
+            let entry = if let Some((_, offset)) = resolve(self.banking, symbols, cpu, pc) {
                 ProfileAddress {
                     pc: pc.pc - offset,
                     ..pc
@@ -244,7 +305,7 @@ impl CpuLog {
             increment(&mut self.loss.unpaired_boundaries);
         }
 
-        let pc = address(cpu, boundary.pc, bank);
+        let pc = address(self.banking, cpu, boundary.pc, Some(bank));
         match (boundary.flow, boundary.interrupt_frame) {
             (
                 Call { return_pc, caller }
@@ -267,7 +328,7 @@ impl CpuLog {
                 self.stack.push(Frame {
                     entry: pc,
                     level: boundary.level,
-                    return_to: address(cpu, return_pc, return_bank),
+                    return_to: address(self.banking, cpu, return_pc, Some(return_bank)),
                     caller,
                 });
             }
@@ -357,7 +418,7 @@ impl CpuLog {
             .iter()
             .map(|(&entry, cost)| ProfileFunction {
                 entry,
-                symbol: resolve(symbols, cpu, entry)
+                symbol: resolve(self.banking, symbols, cpu, entry)
                     .and_then(|(name, offset)| (offset == 0).then(|| bounded_name(name).into())),
                 entries: cost.entries,
                 self_cost: cost.own,
@@ -394,14 +455,26 @@ pub(super) struct Log {
 
 impl Log {
     pub(super) fn new(epoch: u64) -> Self {
+        Self::with_banking(epoch, Banking::Md)
+    }
+
+    /// A log for a board whose addresses are qualified by `banking`.
+    pub(super) fn with_banking(epoch: u64, banking: Banking) -> Self {
         Self {
-            cpus: Default::default(),
+            cpus: core::array::from_fn(|_| CpuLog {
+                banking,
+                ..CpuLog::default()
+            }),
             scratch: Pass::default(),
             epoch,
             through: None,
             next: None,
             gaps: 0,
         }
+    }
+
+    pub(super) fn banking(&self) -> Banking {
+        self.cpus[0].banking
     }
 
     pub(super) fn sync(&mut self, cut: Time, machine_epoch: u64) {
@@ -429,17 +502,25 @@ impl Log {
 
     pub(super) fn finish<R>(
         &mut self,
-        mut pass: Pass,
+        pass: Pass,
         outcome: &top_core::RunOutcome<R>,
         symbols: &Symbols,
     ) {
         use top_core::RunOutcome;
-        if let RunOutcome::Reached(cut)
-        | RunOutcome::Stopped { cut, .. }
-        | RunOutcome::DeviceStopped { cut, .. }
-        | RunOutcome::UnknownHardware { cut, .. }
-        | RunOutcome::MediaFault { cut, .. } = *outcome
-        {
+        let cut = match *outcome {
+            RunOutcome::Reached(cut)
+            | RunOutcome::Stopped { cut, .. }
+            | RunOutcome::DeviceStopped { cut, .. }
+            | RunOutcome::UnknownHardware { cut, .. }
+            | RunOutcome::MediaFault { cut, .. } => Some(cut),
+            _ => None,
+        };
+        self.finish_at(pass, cut, symbols);
+    }
+
+    /// Fold a pass up to `cut`, or discard it when the run left no retained prefix.
+    pub(super) fn finish_at(&mut self, mut pass: Pass, cut: Option<Time>, symbols: &Symbols) {
+        if let Some(cut) = cut {
             for ((log, stream), cpu) in self
                 .cpus
                 .iter_mut()

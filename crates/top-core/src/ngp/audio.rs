@@ -14,8 +14,9 @@
 //! Every run cut ends in `advance(cut)`. A pair deadline at the cut stays pending
 //! and `[0, T)` holds `ceil(T / 256)` pairs. Pairs reach the host through
 //! `System::run_ngp_with_audio`.
+use crate::profile::{Hooks, Stage};
 use alloc::vec::Vec;
-use top_audio::ngp::NgpMixer;
+use top_audio::ngp::{Brackets, NgpMixer};
 use top_psg::t6w28::{Port, T6w28};
 
 /// Indexed pairs captured for one retained run.
@@ -38,6 +39,22 @@ fn sink(output: &mut Option<Capture>) -> impl FnMut(u64, [i16; 2]) + '_ {
     }
 }
 
+/// Profiling stages of the mixer: each native visit is the T6W28 and DAC
+/// work, each emitted pair the mix. Plain Play brackets nothing.
+struct Taps<H>(H);
+
+impl<H: Hooks> Brackets for Taps<H> {
+    type Guard = H::Guard;
+    fn visit(&mut self) -> H::Guard {
+        self.0.work(Stage::T6w28, 1);
+        self.0.scope(Stage::T6w28)
+    }
+    fn emit(&mut self) -> H::Guard {
+        self.0.work(Stage::NgpMix, 1);
+        self.0.scope(Stage::NgpMix)
+    }
+}
+
 const ORDERED: &str = "NGP audio effect ticks never move backwards";
 
 impl Audio {
@@ -50,28 +67,31 @@ impl Audio {
     }
 
     /// Complete all work in `[frontier, until)`.
-    pub(super) fn advance(&mut self, until: u64) {
+    pub(super) fn advance(&mut self, until: u64, hooks: impl Hooks) {
         let Self { psg, mixer, output } = self;
-        mixer.advance_to(psg, until, sink(output)).expect(ORDERED);
+        mixer
+            .advance_to_with(psg, until, sink(output), &mut Taps(hooks))
+            .expect(ORDERED);
     }
 
     /// Route a main-bus write in `$A0..=$A3` or `$B8` at its effect tick.
-    pub(super) fn main_write(&mut self, address: u32, byte: u8, at: u64) {
+    pub(super) fn main_write(&mut self, address: u32, byte: u8, at: u64, hooks: impl Hooks) {
         let Self { psg, mixer, output } = self;
         let out = sink(output);
+        let taps = &mut Taps(hooks);
         let result = match address {
-            0xa0 => mixer.write_psg(psg, at, Port::Right, byte, out),
-            0xa1 => mixer.write_psg(psg, at, Port::Left, byte, out),
-            0xa2 => mixer.write_dac(psg, at, Port::Right, byte, out),
-            0xa3 => mixer.write_dac(psg, at, Port::Left, byte, out),
-            0xb8 => mixer.write_source(psg, at, byte, out),
+            0xa0 => mixer.write_psg_with(psg, at, Port::Right, byte, out, taps),
+            0xa1 => mixer.write_psg_with(psg, at, Port::Left, byte, out, taps),
+            0xa2 => mixer.write_dac_with(psg, at, Port::Right, byte, out, taps),
+            0xa3 => mixer.write_dac_with(psg, at, Port::Left, byte, out, taps),
+            0xb8 => mixer.write_source_with(psg, at, byte, out, taps),
             _ => return,
         };
         result.expect(ORDERED);
     }
 
     /// Route a sound-CPU memory write in `$4000..=$4001` at its effect tick.
-    pub(super) fn sound_write(&mut self, address: u32, byte: u8, at: u64) {
+    pub(super) fn sound_write(&mut self, address: u32, byte: u8, at: u64, hooks: impl Hooks) {
         let Self { psg, mixer, output } = self;
         let port = match address {
             0x4000 => Port::Right,
@@ -79,7 +99,7 @@ impl Audio {
             _ => return,
         };
         mixer
-            .write_psg(psg, at, port, byte, sink(output))
+            .write_psg_with(psg, at, port, byte, sink(output), &mut Taps(hooks))
             .expect(ORDERED);
     }
 }

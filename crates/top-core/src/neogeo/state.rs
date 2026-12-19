@@ -9,7 +9,8 @@
 //! | `NCBD` | `NGCT` | register file, bus receipts, IPL line, host queue, board mix |
 //! | `NCS0` | `NGCR` | cartridge slot 0: P bank latch and Z80 bank numbers |
 //! | `NC68`, `NCZ8` | `M68K`, `Z80 ` | the CPUs, existing codecs |
-//! | `LSPC`, `OPNB` | `LSPC`, `OPNB` | the chips, existing codecs |
+//! | `LSPC` | `LSPC` | the video chip, existing codec |
+//! | `OPNB` | `OPNB` v2 | the YM2610 and its ADPCM-B voice (Neo Geo CD keeps v1) |
 //!
 //! Behaviour epoch 2 (I-NG-MVS1) adds, on the MVS:
 //!
@@ -41,7 +42,7 @@ use top_neogeo::{
     regs::Registers,
     rtc::Upd4990a,
 };
-use top_opnb::Opnb;
+use top_opnb::CartOpnb;
 use top_state::{
     Form, MemBlock, Pod, Put, Stateful,
     file::{
@@ -58,10 +59,10 @@ use top_z80::Z80;
 pub struct NeoGeoScalars {
     board: BoardScalars,
     video: top_lspc::Scalars,
-    chip: Opnb,
+    chip: CartOpnb,
 }
 
-pod_struct!(NeoGeoScalars { 1 => board: BoardScalars, 2 => video: top_lspc::Scalars, 3 => chip: Opnb });
+pod_struct!(NeoGeoScalars { 1 => board: BoardScalars, 2 => video: top_lspc::Scalars, 3 => chip: CartOpnb });
 
 #[derive(Clone, Copy)]
 struct BoardScalars {
@@ -147,9 +148,9 @@ const VIDEO_FILE: Schema<top_lspc::Scalars> = Schema {
     version: top_lspc::Lspc::VERSION,
     previous: None,
 };
-const CHIP_FILE: Schema<Opnb> = Schema {
-    tag: Opnb::CHUNK,
-    version: Opnb::VERSION,
+const CHIP_FILE: Schema<CartOpnb> = Schema {
+    tag: CartOpnb::CHUNK,
+    version: CartOpnb::VERSION,
     previous: None,
 };
 
@@ -161,7 +162,7 @@ impl FileMachine for NeoGeoMachine {
         s.board.main.visit_file(*b"NC68", v)?;
         s.board.sound.visit_file(*b"NCZ8", v)?;
         v.instance(top_lspc::PATH, &VIDEO_FILE, &mut s.video)?;
-        v.instance(Opnb::PATH, &CHIP_FILE, &mut s.chip)?;
+        v.instance(CartOpnb::PATH, &CHIP_FILE, &mut s.chip)?;
         let c = s.board.controls;
         let mut board = BoardFile {
             regs: c.regs,
@@ -261,10 +262,10 @@ impl Stateful for NeoGeoMachine {
         w.put(&Self::CHUNK);
         Self::VERSION.put(w);
         BoardScalars::describe(w);
-        w.put(&Opnb::PATH);
-        w.put(&Opnb::CHUNK);
-        Opnb::VERSION.put(w);
-        Opnb::describe(w);
+        w.put(&CartOpnb::PATH);
+        w.put(&CartOpnb::CHUNK);
+        CartOpnb::VERSION.put(w);
+        CartOpnb::describe(w);
     }
 
     fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &NeoGeoScalars, mut f: F) {
@@ -279,9 +280,9 @@ impl Stateful for NeoGeoMachine {
             top_state::scalar_hash(BOARD_PATH, Self::CHUNK, &s.board),
         );
         f(
-            Opnb::PATH,
-            Opnb::CHUNK,
-            top_state::scalar_hash(Opnb::PATH, Opnb::CHUNK, &s.chip),
+            CartOpnb::PATH,
+            CartOpnb::CHUNK,
+            top_state::scalar_hash(CartOpnb::PATH, CartOpnb::CHUNK, &s.chip),
         );
     }
 
@@ -614,6 +615,11 @@ mod layout_tests {
             (*b"NGCR", 1, file::layout::<SlotFile>()),
             (*b"NGMV", 1, file::layout::<CabinetFile>()),
             (*b"NGRT", 1, file::layout::<RtcFile>()),
+            (
+                CartOpnb::CHUNK,
+                CartOpnb::VERSION,
+                file::layout::<CartOpnb>(),
+            ),
         ] {
             let row = alloc::format!("{:08x} {version} {layout:016x}", u32::from_be_bytes(tag));
             assert!(
