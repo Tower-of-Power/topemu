@@ -60,7 +60,8 @@
 //! 6. **Static transforms.** Supported transforms (`kof98-p` in [`super::kof98`],
 //!    `k2k2-p-*` in [`super::k2k2`], the NEO-CMC transforms in [`super::cmc`]
 //!    and the NEO-PCM2 `VA` transforms in [`super::pcm2`]) run during
-//!    [`Importer::import_set`] before normalized-region hash verification. Every `G`-row `norm_sha256` pin
+//!    [`Importer::import_set`] before normalized-region hash verification. Every
+//!    `G`-row `norm_sha256` pin
 //!    (including `M1-crypt`, whose output becomes `Region::M1`) is checked
 //!    against the post-transform normalized bytes. A recipe that lists an
 //!    unimplemented transform, needs a running device the caller does not offer,

@@ -34,8 +34,8 @@
 //!    `WordSwap` load steps) into 512 KiB ([`K2K2_BLOCK_BYTES`]) blocks and
 //!    gathers each output block from a non-aliasing snapshot:
 //!    `output_block[j] = input_block[s[j]]`. No XOR, bit swap, or extra pass
-//!    is performed. None of the three orders is an involution, so the snapshot
-//!    is mandatory.
+//!    is performed. None of the three orders is an involution (verified by the
+//!    double-apply unit test), so the snapshot is mandatory.
 //! 2. **No cross-region ordering constraint.** `K2k2P` acts solely on `P` and
 //!    has no ordering constraint with `Cmc50M1`, `CmcC`, `CmcS`, or `Pcm2V2`.
 //! 3. **Block tables (hardware facts, S-NG-PROT T7) \[1]\[2]\[3].**
