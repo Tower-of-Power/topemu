@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 //! State chunks of the cartridge family (ADR-0021 "State identity and compatibility").
 //!
-//! Tags, behaviour epoch 5, tie revision 1, Positional schema revision 1 (`NGCT`
-//! File chunk version 3, `NGCR` version 3, `OPNB` version 2, the others version 1):
+//! Tags, behaviour epoch 6, tie revision 1, Positional schema revision 1 (`NGCT`
+//! File chunk version 3, `NGCR` version 4, `OPNB` version 2, the others version 1):
 //!
 //! | File instance | Tag | Contents |
 //! |---|---|---|
 //! | `NCBD` | `NGCT` v3 | register file, bus receipts, IPL line, host queue, board mix |
-//! | `NCS0` | `NGCR` v3 | cartridge slot 0: P bank latch, Z80 bank numbers, cartridge link window and protection devices |
+//! | `NCS0` | `NGCR` v4 | cartridge slot 0: P bank latch, Z80 bank numbers, cartridge link window and protection devices (plus volatile `NCS0` key 1 RAM when `NEO-PVC` is fitted) |
 //! | `NC68`, `NCZ8` | `M68K`, `Z80 ` | the CPUs, existing codecs |
 //! | `LSPC` | `LSPC` | the video chip, existing codec |
 //! | `OPNB` | `OPNB` v2 | the YM2610 and its ADPCM-B voice (Neo Geo CD keeps v1) |
@@ -35,7 +35,7 @@
 use super::{
     HOST_CAPACITY, HostChange, NeoGeo, NeoGeoConfig, NeoGeoMachine, System, TIE_REVISION,
     bus::cycle_timing,
-    memory::{CABINET_PATH, CARD_PATH, Controls},
+    memory::{CABINET_PATH, CARD_PATH, Controls, SLOT_PATH},
 };
 use crate::{Scratch, StateError};
 use alloc::vec::Vec;
@@ -103,9 +103,9 @@ pod_struct!(BoardFile {
     4 => host: [Option<HostChange>; HOST_CAPACITY], 5 => mixer: NeoGeoMixer,
 });
 
-/// `NGCR` v3: the mutable state of one cartridge slot (v1 held P bank and Z80
-/// banks; v2 added the cartridge multi-play link window for I-NG-LINK1 and
-/// runtime protection devices for I-NG-PROT1; v3 adds `NEO-SMA` state for
+/// `NGCR` v4: the mutable scalar state of one cartridge slot (v1 held P bank
+/// and Z80 banks; v2 added `CartLink` and I-NG-PROT1 protection devices; v3
+/// added `NEO-PVC` `bank_base` for I-NG-PVC1; v4 adds `NEO-SMA` state for
 /// I-NG-SMA1).
 #[derive(Clone, Copy)]
 struct SlotFile {
@@ -172,13 +172,13 @@ const BOARD_FILE: Schema<BoardFile> = Schema {
     version: 3,
     previous: None,
 };
-/// Version 3 (behaviour epoch 5): adds `NEO-SMA` runtime state (`SmaDevice`,
-/// I-NG-SMA1) to `ProtectionState` inside the slot chunk. Earlier versions
-/// belonged to epochs 1–4 and are not read (the epoch bump already refuses
-/// earlier Files).
+/// Version 4 (behaviour epoch 6): adds `NEO-SMA` runtime state (`SmaDevice`,
+/// I-NG-SMA1) on top of v3 (`NEO-PVC` runtime state `PvcDevice`, I-NG-PVC1).
+/// Versions 1–3 belonged to earlier epochs and are not read (the epoch bump
+/// already refuses earlier Files).
 const SLOT_FILE: Schema<SlotFile> = Schema {
     tag: *b"NGCR",
-    version: 3,
+    version: 4,
     previous: None,
 };
 const VIDEO_FILE: Schema<top_lspc::Scalars> = Schema {
@@ -193,7 +193,6 @@ const CHIP_FILE: Schema<CartOpnb> = Schema {
 };
 
 const BOARD_PATH: [u8; 4] = *b"NCBD";
-const SLOT_PATH: [u8; 4] = *b"NCS0";
 
 impl FileMachine for NeoGeoMachine {
     fn visit<V: Visitor>(s: &mut NeoGeoScalars, v: &mut V) -> Result<(), Error> {
@@ -359,7 +358,8 @@ impl Stateful for NeoGeoMachine {
         if !c
             .protection
             .valid_for(protection, config.mslugx_workram_hack_enabled())
-            || (protection == ProtectionKind::ProCt0 && c.pwin.bank() != 0)
+            || (matches!(protection, ProtectionKind::ProCt0 | ProtectionKind::Pvc)
+                && c.pwin.bank() != 0)
         {
             return Err(StateError::InvalidScalar);
         }
@@ -410,6 +410,7 @@ impl Stateful for NeoGeoMachine {
         self.memory.ram.iter().for_each(&mut f);
         self.memory.backup.iter().for_each(&mut f);
         f(&self.memory.card);
+        self.memory.pvc_ram.iter().for_each(&mut f);
     }
 
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
@@ -417,6 +418,7 @@ impl Stateful for NeoGeoMachine {
         self.memory.ram.iter_mut().for_each(&mut f);
         self.memory.backup.iter_mut().for_each(&mut f);
         f(&mut self.memory.card);
+        self.memory.pvc_ram.iter_mut().for_each(&mut f);
     }
 }
 
@@ -683,7 +685,7 @@ mod layout_tests {
 
     /// The schema.lock rows of the cartridge chunks (append only).
     ///
-    /// TODO(M-NG cleanup pass): append the `NGCR` v3 (`4e474352 3 <layout>`)
+    /// TODO(M-NG cleanup pass): append the `NGCR` v4 (`4e474352 4 <layout>`)
     /// row to `schema.lock` once compiled and remove `#[ignore]`.
     #[test]
     #[ignore = "M-NG cleanup pass: refill goldens"]
@@ -691,7 +693,7 @@ mod layout_tests {
         let lock = include_str!("../../../../schema.lock");
         for (tag, version, layout) in [
             (*b"NGCT", 3u16, file::layout::<BoardFile>()),
-            (*b"NGCR", 3, file::layout::<SlotFile>()),
+            (*b"NGCR", 4, file::layout::<SlotFile>()),
             (*b"NGMV", 1, file::layout::<CabinetFile>()),
             (*b"NGRT", 1, file::layout::<RtcFile>()),
             (*b"NGMC", 1, file::layout::<CardFile>()),

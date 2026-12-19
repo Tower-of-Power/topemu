@@ -426,7 +426,7 @@ fn a_breakpoint_splits_restores_and_reaches_the_same_digest_on_both_cpus() {
     }
 }
 
-// TODO(M-NG cleanup pass): remove `#[ignore]` once `4e474352 3 <digest>` is
+// TODO(M-NG cleanup pass): remove `#[ignore]` once `4e474352 4 <digest>` is
 // appended to `schema.lock`.
 #[test]
 #[ignore = "M-NG cleanup pass: refill goldens"]
@@ -968,7 +968,7 @@ fn the_calendar_pins_reach_the_68000_on_bits_6_and_7_of_the_coin_byte() {
     assert_eq!(work[0x401] & 0x3f, 0x3f);
 }
 
-// TODO(M-NG cleanup pass): remove `#[ignore]` once `4e474352 3 <digest>` is
+// TODO(M-NG cleanup pass): remove `#[ignore]` once `4e474352 4 <digest>` is
 // appended to `schema.lock`.
 #[test]
 #[ignore = "M-NG cleanup pass: refill goldens"]
@@ -1897,6 +1897,7 @@ fn protection_device_choice_is_part_of_configuration_identity() {
         id(ProtectionKind::ProCt0),
         id(ProtectionKind::Kof98Overlay),
         id(ProtectionKind::MslugxSerial),
+        id(ProtectionKind::Pvc),
         id(ProtectionKind::SmaKof99),
         id(ProtectionKind::SmaGarou),
         id(ProtectionKind::SmaGarouh),
@@ -1909,6 +1910,110 @@ fn protection_device_choice_is_part_of_configuration_identity() {
             assert_ne!(all[i], all[j], "identity collision at ({i}, {j})");
         }
     }
+}
+
+#[test]
+fn pvc_ram_colour_conversion_banking_and_restore_mid_operation() {
+    let board = Board::Mvs;
+    let mut code = Code::default();
+    // Unpack Neo Geo palette word $FABC -> G=$17, B=$19, dark=1, R=$15.
+    code.write_word(0x2f_ffe0, 0xfabc);
+    code.copy_word(0x2f_ffe2, 0x10_0200); // $1719
+    code.copy_word(0x2f_ffe4, 0x10_0202); // $0115
+    // Copy unpacked fields to pack inputs (with ignored high bits) and trigger pack.
+    code.write_byte(0x2f_ffe8, 0x17 | 0xe0);
+    code.write_byte(0x2f_ffe9, 0x19 | 0xe0);
+    code.write_byte(0x2f_ffea, 0x01 | 0xfe);
+    code.write_byte(0x2f_ffeb, 0x15 | 0xe0);
+    code.copy_word(0x2f_ffec, 0x10_0204); // $FABC
+    // Trigger on $2FFFF0 (clearing bit 0), then write $8200 to $2FFFF2 (reading
+    // pre-modification hi=$82 -> bank_base=$920000 out of bounds, then clearing bit 7).
+    code.write_byte(0x2f_fff0, 0x01);
+    code.write_word(0x2f_fff2, 0x8200);
+    code.copy_byte(0x2f_fff0, 0x10_0206); // $00 (bit 0 cleared)
+    code.copy_byte(0x2f_fff1, 0x10_0207); // $A0
+    code.copy_byte(0x2f_fff2, 0x10_0208); // $02 (bit 7 cleared)
+    code.copy_byte(0x20_0000, 0x10_0209); // out of bounds ($920000 >= 2 MiB) -> $00
+    // Re-trigger via $2FFFFF using masked RAM values ($02, $00, $00 -> $120000).
+    code.write_byte(0x2f_ffff, 0x00);
+    code.copy_word(0x20_0000, 0x10_020a); // $BEEF from P[$120000]
+
+    let make = || {
+        let mut cart = protection_cartridge(
+            0x20_0000,
+            0x100,
+            &code.0,
+            ProtectionKind::Pvc,
+            MslugxWorkRamHack::Enabled,
+        );
+        cart.p[0x12_0000..0x12_0002].copy_from_slice(&[0xbe, 0xef]);
+        System::neogeo_boot(board, firmware(board), Some(cart), NonZeroU64::MIN).unwrap()
+    };
+
+    let mut sys = make();
+    assert_eq!(
+        sys.neogeo_debug_memory(NeoGeoDebugMemory::PvcRam).len(),
+        PvcDevice::RAM_BYTES
+    );
+    assert_eq!(
+        boot(Board::Aes)
+            .neogeo_debug_memory(NeoGeoDebugMemory::PvcRam)
+            .len(),
+        0
+    );
+
+    let end = board.grid().field();
+    let mut cut = 0;
+    loop {
+        cut += 1_000;
+        assert!(cut < end, "PVC sequence never reached midpoint");
+        run(&mut sys, cut);
+        if work_word(&sys, 0x204) == 0xfabc && work_word(&sys, 0x20a) == 0 {
+            break;
+        }
+    }
+    let mid_view = sys.neogeo_debug_banks_protection();
+    assert!(matches!(
+        mid_view.protection,
+        NeoGeoProtectionView::Pvc {
+            pack_output: 0xfabc,
+            ..
+        }
+    ));
+
+    let mut scratch = sys.state_scratch();
+    let mut image = vec![0; sys.neogeo_positional_size()];
+    sys.save_neogeo_positional(&mut image, &mut scratch)
+        .unwrap();
+    run(&mut sys, end);
+    assert_eq!(work_word(&sys, 0x200), 0x1719);
+    assert_eq!(work_word(&sys, 0x202), 0x0115);
+    assert_eq!(work_word(&sys, 0x204), 0xfabc);
+    let work = sys.neogeo_debug_memory(NeoGeoDebugMemory::Work);
+    assert_eq!(&work[0x206..0x20a], &[0x00, 0xa0, 0x02, 0x00]);
+    assert_eq!(work_word(&sys, 0x20a), 0xbeef);
+    let final_view = sys.neogeo_debug_banks_protection();
+    assert_eq!(final_view.p_bank_base, 0x12_0000);
+    assert!(matches!(
+        final_view.protection,
+        NeoGeoProtectionView::Pvc {
+            bank_base: 0x12_0000,
+            bank_regs: [0x00, 0xa0, 0x02, 0x00],
+            ..
+        }
+    ));
+
+    let mut restored = make();
+    restored
+        .load_neogeo_positional(&image, &mut scratch)
+        .unwrap();
+    run(&mut restored, end);
+    assert_eq!(hash(&mut restored), hash(&mut sys));
+    assert_eq!(work_word(&restored, 0x20a), 0xbeef);
+    assert_eq!(
+        restored.neogeo_debug_memory(NeoGeoDebugMemory::PvcRam),
+        sys.neogeo_debug_memory(NeoGeoDebugMemory::PvcRam)
+    );
 }
 
 // I-NG-CARD1: the 2 KiB JEIDA memory card on both AES and MVS.
@@ -2266,7 +2371,7 @@ fn card_rw_program() -> Vec<u16> {
     code.0
 }
 
-// TODO(M-NG cleanup pass): remove this `#[ignore]` once `4e474352 3 <digest>`
+// TODO(M-NG cleanup pass): remove this `#[ignore]` once `4e474352 4 <digest>`
 // is appended to `schema.lock`.
 #[test]
 #[ignore = "M-NG cleanup pass: refill goldens"]
@@ -2361,7 +2466,7 @@ fn restore_with_a_card_operation_in_flight_reproduces_the_same_future() {
     }
 }
 
-// TODO(M-NG cleanup pass): remove this `#[ignore]` once `4e474352 3 <digest>`
+// TODO(M-NG cleanup pass): remove this `#[ignore]` once `4e474352 4 <digest>`
 // is appended to `schema.lock`.
 #[test]
 #[ignore = "M-NG cleanup pass: refill goldens"]
@@ -2668,7 +2773,7 @@ fn link_window_is_absent_for_non_linkable_cartridges() {
 /// bit 3 is latched high), round-trips both Positional and File states, and
 /// confirms the resumed poll sequence continues with `0x00` then `0x08` to an
 /// identical final state hash.
-// TODO(M-NG cleanup pass): remove this `#[ignore]` once `4e474352 3 <digest>`
+// TODO(M-NG cleanup pass): remove this `#[ignore]` once `4e474352 4 <digest>`
 // is appended to `schema.lock`.
 #[test]
 #[ignore = "M-NG cleanup pass: refill goldens"]

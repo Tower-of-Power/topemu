@@ -28,6 +28,7 @@ pub mod music;
 pub mod neo_format;
 pub mod pcm2;
 pub mod prepared;
+pub mod pvc;
 pub mod qualify;
 pub mod recipe;
 pub mod sma;
@@ -52,6 +53,7 @@ pub use pcm2::{
     PCM2_V2_SPAN, Pcm2Error, Pcm2Transform, Pcm2V1BlockSize, Pcm2V2Variant, apply_pcm2,
     apply_pcm2_v1, apply_pcm2_v2,
 };
+pub use pvc::{PVC_P_8M_BYTES, PVC_P_9M_BYTES, PvcError, PvcTransform, apply_pvc_p};
 pub use recipe::{
     Catalogue, CatalogueError, LINK_DEVICE_TOKEN, LINKABLE_BOARD, LINKABLE_SETS, NameError, Recipe,
     Resolved, Support, Via, name_key,

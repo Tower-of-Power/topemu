@@ -324,18 +324,20 @@ pub enum ProtectionKind {
     Kof98Overlay = 2,
     /// Metal Slug X serial protection (`mslugx`, R5).
     MslugxSerial = 3,
+    /// `NEO-PVC` cartridge RAM, colour conversion and banking (`mslug5`, `svc`, `kof2003`, R2).
+    Pvc = 4,
     /// NEO-SMA protection (`kof99`, `kof99h`, `kof99e`, `kof99k`, R1).
-    SmaKof99 = 4,
+    SmaKof99 = 5,
     /// NEO-SMA protection (`garou`, `garouha`, R1).
-    SmaGarou = 5,
+    SmaGarou = 6,
     /// NEO-SMA protection (`garouh`, R1).
-    SmaGarouh = 6,
+    SmaGarouh = 7,
     /// NEO-SMA protection (`mslug3`, R1).
-    SmaMslug3 = 7,
+    SmaMslug3 = 8,
     /// NEO-SMA protection (`mslug3a`, R1).
-    SmaMslug3a = 8,
+    SmaMslug3a = 9,
     /// NEO-SMA protection (`kof2000`, R1).
-    SmaKof2000 = 9,
+    SmaKof2000 = 10,
 }
 
 impl ProtectionKind {
@@ -349,7 +351,7 @@ impl ProtectionKind {
             Self::SmaMslug3 => Some(SmaVariant::Mslug3),
             Self::SmaMslug3a => Some(SmaVariant::Mslug3a),
             Self::SmaKof2000 => Some(SmaVariant::Kof2000),
-            Self::None | Self::ProCt0 | Self::Kof98Overlay | Self::MslugxSerial => None,
+            Self::None | Self::ProCt0 | Self::Kof98Overlay | Self::MslugxSerial | Self::Pvc => None,
         }
     }
 
@@ -365,12 +367,13 @@ pod_enum!(ProtectionKind: u8 {
     ProCt0 = 1,
     Kof98Overlay = 2,
     MslugxSerial = 3,
-    SmaKof99 = 4,
-    SmaGarou = 5,
-    SmaGarouh = 6,
-    SmaMslug3 = 7,
-    SmaMslug3a = 8,
-    SmaKof2000 = 9,
+    Pvc = 4,
+    SmaKof99 = 5,
+    SmaGarou = 6,
+    SmaGarouh = 7,
+    SmaMslug3 = 8,
+    SmaMslug3a = 9,
+    SmaKof2000 = 10,
 });
 
 /// Whether `HACK-0028` (Metal Slug X `$0FFF` work-RAM read shortcut) is enabled.

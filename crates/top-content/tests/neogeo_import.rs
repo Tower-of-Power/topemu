@@ -1241,3 +1241,73 @@ fn kof98_p_transform_runs_before_normalized_hash_check() {
         } if expected == u64::try_from(kof98::P_BYTES).unwrap()
     ));
 }
+
+#[test]
+fn pvc_p_transform_runs_before_normalized_hash_check() {
+    use top_content::neogeo::pvc;
+
+    let parts = Parts::new();
+    let p_len = pvc::PVC_P_8M_BYTES;
+    let raw_p = pattern(11, p_len);
+    let mut expected_p = raw_p.clone();
+    pvc::apply_pvc_p(&mut expected_p, pvc::PvcTransform::Mslug5).unwrap();
+    let lines = vec![
+        header(&Recipe {
+            set: "pvcsyn",
+            transforms: pvc::PvcTransform::Mslug5.token(),
+            devices: "pvc",
+            ..Recipe::default()
+        }),
+        format!("G\tP\t{p_len}\t{}", sha256_hex(&expected_p)),
+        step("pvc-p.p1", &raw_p, &format!("Copy:0:{p_len}"), ""),
+        "G\tS\t32\t".to_owned(),
+        step("s1.s1", &parts.s1, "Copy:0:32", ""),
+        "G\tM1\t4\t".to_owned(),
+        step("m1.m1", &parts.m1, "Copy:0:4", ""),
+        "G\tVA\t8\t".to_owned(),
+        step("v1.v1", &parts.v1, "Copy:0:8", ""),
+        "G\tC\t256\t".to_owned(),
+        step("c1.c1", &parts.c1, "Lane2:0:128", ""),
+        step("c2.c2", &parts.c2, "Lane2:1:128", ""),
+    ];
+    let catalogue = Catalogue::parse(&lines.join("\n")).unwrap();
+    let archive = parts.shared(MemoryStore::new().with("pvc-p.p1", &raw_p));
+    let collection = Collection::new("pvcsyn.zip", &archive);
+
+    // Without offering the runtime PVC device, the set is refused by device.
+    let err = Importer::new(&catalogue)
+        .import_set(None, &collection)
+        .unwrap_err();
+    assert_eq!(unsupported(err), Unsupported::Device("pvc".to_owned()));
+
+    // With the device offered, pvc-p-mslug5 runs and satisfies the pinned normalized SHA-256.
+    let got = Importer::new(&catalogue)
+        .with_devices(&["pvc"])
+        .import_set(None, &collection)
+        .unwrap();
+    assert_eq!(got.cartridge.p(), expected_p.as_slice());
+
+    // A pvc-p recipe whose P region has the wrong size fails with a typed SizeMismatch.
+    let bad_lines = parts.recipe(
+        &Recipe {
+            set: "badpvc",
+            transforms: pvc::PvcTransform::Kof2003.token(),
+            ..Recipe::default()
+        },
+        "a-p1.p1",
+        &parts.a_p1,
+    );
+    let bad_cat = Catalogue::parse(&bad_lines.join("\n")).unwrap();
+    let bad_archive = parts.alpha_archive();
+    let err = Importer::new(&bad_cat)
+        .import_set(None, &Collection::new("badpvc.zip", &bad_archive))
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        ImportError::SizeMismatch {
+            expected,
+            actual: 8,
+            ..
+        } if expected == u64::try_from(pvc::PVC_P_9M_BYTES).unwrap()
+    ));
+}
