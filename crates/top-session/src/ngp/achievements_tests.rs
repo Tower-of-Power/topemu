@@ -174,3 +174,47 @@ fn hardcore_is_admitted_with_the_map_and_the_map_stays_readable_under_it() {
     assert!(session.read_achievement_byte(0x3fff).is_some());
     assert_eq!(session.read_achievement_byte(NGP_ACHIEVEMENT_LEN), None);
 }
+
+#[test]
+fn trait_impl_reports_console_clamps_end_and_preserves_claim() {
+    use top_host_api::{AchievementConsole, AchievementMemory};
+
+    let marked_session = marked(RtcChoice::Fixed(Inputs::FIXED.seed));
+    assert_eq!(
+        marked_session.achievement_console(),
+        Some(AchievementConsole::NeoGeoPocket)
+    );
+    let mut tail = [0x5au8; 4];
+    assert_eq!(
+        AchievementMemory::read_achievement_memory(&marked_session, 0x3ffe, &mut tail),
+        2
+    );
+    assert_eq!(tail, [0x17, 0x28, 0x5a, 0x5a]);
+    assert_eq!(
+        AchievementMemory::read_achievement_memory(&marked_session, NGP_ACHIEVEMENT_LEN, &mut tail),
+        0
+    );
+    assert_eq!(
+        AchievementMemory::read_achievement_byte(&marked_session, 0x3fff),
+        Some(0x28)
+    );
+
+    // Hardcore entry requires a fresh cold boot (cut.edge == 0).
+    let mut cold = boot_with(
+        Model::Ngpc,
+        bios(false),
+        cartridge(cart(b"TOPEMU GAME1", &[0x68, 0xfe])),
+        RtcChoice::Fixed(Inputs::FIXED.seed),
+        None,
+    );
+    cold.identity.firmware = NgpFirmwareClass::Stock;
+    cold.enter_integrity_claim(IntegrityClaim::Hardcore)
+        .unwrap();
+    let before = cold.cut();
+    assert!(AchievementMemory::read_achievement_byte(&cold, 0).is_some());
+    assert_eq!(cold.cut(), before);
+    assert_eq!(
+        cold.active_integrity_claim(),
+        Some(IntegrityClaim::Hardcore)
+    );
+}

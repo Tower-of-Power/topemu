@@ -7,12 +7,14 @@ extern crate alloc;
 
 use alloc::{string::String, vec::Vec};
 
+mod achievements;
 mod av;
 mod debug;
 pub mod guest;
 pub mod keyboard;
 pub mod observe;
 
+pub use achievements::{AchievementConsole, AchievementMemory};
 pub use av::*;
 pub use debug::*;
 pub use top_bus::av::{Level, RumbleMotor};

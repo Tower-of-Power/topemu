@@ -1438,6 +1438,29 @@ impl System<S32xCd> {
         )
     }
 
+    /// Read-only view of the 64 KiB Main 68000 work RAM in native big-endian byte order.
+    #[must_use]
+    pub fn work_ram(&self) -> &[u8] {
+        self.machine.sys.md.work_ram()
+    }
+
+    /// Read-only view of the 512 KiB Sub-CPU PRG RAM in native big-endian byte order.
+    #[must_use]
+    pub fn cd_prg_ram(&self) -> &[u8] {
+        self.machine.sys.cd.cd_prg_ram()
+    }
+
+    /// Side-effect-free read of the lower 128 KiB Main-CPU Word RAM window
+    /// (`$200000..$21FFFF`) in native big-endian byte order.
+    ///
+    /// In 2M mode, returns physical bytes `0..0x20000` regardless of whether
+    /// Main or Sub currently holds 2M ownership; in 1M mode, returns the active
+    /// 128 KiB Main-CPU bank selected by `RET`.
+    #[must_use]
+    pub fn cd_main_word_ram_byte(&self, offset: u32) -> Option<u8> {
+        self.machine.sys.cd.cd_main_word_ram_byte(offset)
+    }
+
     /// Native cartridge SRAM, EEPROM or flash save image. Disc boot returns
     /// an empty slice. A mounted PCB uses `x32cd_pcb_battery`.
     #[must_use]

@@ -3496,6 +3496,10 @@ fn record_cycle<X: Exec>(
 mod tests;
 
 impl Sh2Pair {
+    pub(super) fn sdram(&self) -> &[u8] {
+        self.sdram.bytes()
+    }
+
     pub(super) fn cached_byte(&self, chip: usize, address: u32) -> Option<u8> {
         self.cpu.get(chip)?.debug_cached_byte(address)
     }
