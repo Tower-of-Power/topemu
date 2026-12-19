@@ -1,30 +1,37 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Neo Geo cartridge runtime protection devices: `PRO-CT0`, KOF98 header
-//! overlay, and Metal Slug X serial protection (S-NG-PROT R3–R5, I-NG-PROT1).
+//! Neo Geo cartridge runtime protection devices: `NEO-SMA`, `PRO-CT0`, KOF98
+//! header overlay, and Metal Slug X serial protection (S-NG-PROT R1, R3–R5;
+//! I-NG-PROT1, I-NG-SMA1).
 //!
 //! # Used in
 //!
-//! Neo Geo AES and MVS cartridges that carry one of the three small runtime
-//! protection devices:
+//! Neo Geo AES and MVS cartridges that carry one of the runtime protection
+//! devices:
 //!
+//! - `kof99*`, `garou*`, `mslug3*`, `kof2000`: `NEO-SMA` \[7]\[8]
 //! - `fatfury2`, `ssideki`: `PRO-CT0` / `ALPHA-8921` / `SNK-9201` on `PROG-G2` \[1]\[2]
 //! - `kof98`, `kof98a`, `kof98k`, `kof98ka`: `PROGSF1` header overlay \[3]
 //! - `mslugx`: `PROGEOP` serial protection \[4]
 //!
 //! The static load-time P descramble for KOF98 (`Kof98P`, S-NG-PROT T9) lives
-//! in `top-content::neogeo::kof98`, outside the core.
+//! in `top-content::neogeo::kof98`, outside the core. The static load-time P
+//! decryption for `NEO-SMA` (`SmaP`, S-NG-PROT T4) lives in
+//! `top-content::neogeo::sma`.
 //!
 //! # Overview
 //!
 //! Each device claims its documented 68000 addresses in the cartridge windows
 //! (`top_neogeo::map`). Addresses not claimed by the fitted device keep plain
-//! cartridge behaviour (`top_cart::neogeo::PWindows`). All three devices live
-//! in [`ProtectionState`], stored in the cartridge slot state chunk (`NGCR` v2).
+//! cartridge behaviour (`top_cart::neogeo::PWindows`). All four devices live
+//! in [`ProtectionState`], stored in the cartridge slot state chunk (`NGCR` v3).
 //!
 //! # Register / port map (68000 side)
 //!
 //! ```text
 //! Device        Address             Access        Function
+//! SmaDevice     $2FE446..=$2FE447   read (w/b)    ID register: $9A37 ($9A even, $37 odd)
+//! SmaDevice     per-variant RNG     read (w/b)    16-bit LFSR (value before step, advances once)
+//! SmaDevice     per-variant bank    write (word)  6-bit selector index into 64-entry P offset table
 //! ProCt0        $200000..=$2FFFFF   write (any)   LOAD=A1, EVEN=A2, H=A3; parallel load or 2-bit shift
 //! ProCt0        $200000..=$2FFFFF   read (any)    EVEN=A2, H=A3 (no clock); D0..D7 response, D8..D15=0
 //! Kof98Overlay  $20AAAA             write (word)  $0090 -> Challenge, $00F0 -> Header, others ignored
@@ -37,6 +44,32 @@
 //! ```
 //!
 //! # Behaviour and quirks
+//!
+//! 0. **`NEO-SMA` ID, RNG, banks and reset (S-NG-PROT R1, quirks 24–29).**
+//!    - **ID register.** Word read at `$2FE446` returns `$9A37`; byte reads
+//!      return `$9A` at `$2FE446` and `$37` at `$2FE447`. Confidence:
+//!      `consensus (MAME, FBNeo)` \[7]\[8].
+//!    - **RNG.** 16-bit LFSR reset to `$2345`. Reads at either variant RNG
+//!      address (`kof99`: `$2FFFF8`/`$2FFFFA`; `garou`/`garouh`:
+//!      `$2FFFCC`/`$2FFFF0`; `kof2000`: `$2FFFD8`/`$2FFFDA`; `mslug3`/`mslug3a`:
+//!      none) return the pre-step value (matching big-endian byte lane on byte
+//!      reads) and then advance once: shift left by 1 with bit 0 set to the XOR
+//!      of old bits 2, 3, 5, 6, 7, 11, 12 and 15. Confidence: `consensus (MAME,
+//!      FBNeo, Geolith)` for seed and polynomial; MAME/`FBNeo` contract for
+//!      pre-step return, byte reads and `mslug3` having no RNG \[5]\[6]\[7]\[8].
+//!    - **Bank register.** Only word writes to the variant register (`kof99`:
+//!      `$2FFFF0`; `garou`/`garouh`: `$2FFFC0`; `mslug3`/`mslug3a`: `$2FFFE4`;
+//!      `kof2000`: `$2FFFEC`) update the bank index; byte writes are ignored.
+//!      Six selected bits (MSB to LSB) index a 64-entry byte-offset table
+//!      relative to `$100000` (unlisted trailing entries are `$000000`, so they
+//!      map `$100000`). Confidence: `consensus (MAME, FBNeo, Geolith)` for
+//!      selector bits and populated tables; MAME contract for trailing entries
+//!      and leaving the plain latch active on other `$2FFFF0..=$2FFFFF`
+//!      addresses (quirk 28) \[5]\[6]\[7]\[8].
+//!    - **Reset.** Resets RNG to `$2345`, bank index to `0` (`$100000`), and
+//!      clears plain-latch override (quirk 27).
+//!    - **No RNG window collision.** On `garou`/`garouh`, reads of `$2FFFF0`
+//!      return the LFSR and never select a bank (quirk 29).
 //!
 //! 1. **`PRO-CT0` parallel input and shift (S-NG-PROT quirks 39–40).** State is
 //!    a 32-bit shift register `SR` plus input pins `LOAD`, `EVEN` and `H`, all
@@ -87,6 +120,10 @@
 //!
 //! # Known unknowns
 //!
+//! - U-2431: `NEO-SMA` random numbers (per-title sequence, byte reads, value
+//!   before/after step, `mslug3` addresses, seed on soft reset).
+//! - U-2432: `NEO-SMA` register decode (bank register width/lanes, unlisted
+//!   indices, whether plain latch stays live, ID mirrors).
 //! - U-2434: KOF98 overlay across reset, byte writes and other trigger values.
 //! - U-2435: `PRO-CT0` register at reset, upper data byte, window decode and
 //!   whether reads clock the shift register.
@@ -99,11 +136,13 @@
 //! 2. MAME `ALPHA-8921` pin model (`ref: MAME@7713cf7:src/devices/machine/alpha_8921.cpp:92-192`).
 //! 3. MAME KOF98 overlay (`ref: MAME@7713cf7:src/devices/bus/neogeo/prot_kof98.cpp:76-128`).
 //! 4. MAME Metal Slug X protection (`ref: MAME@7713cf7:src/devices/bus/neogeo/prot_mslugx.cpp:8-87`).
-//! 5. Geolith board handlers (`ref: Geolith@b165a0d:src/geo_m68k.c:247-334,492-528,555-617`).
-//! 6. `FBNeo` driver (`ref: FBNeo@c6e0c69:src/burn/drv/neogeo/d_neogeo.cpp:4624-4760,7070-7146,7404-7516`).
+//! 5. Geolith board handlers (`ref: Geolith@b165a0d:src/geo_m68k.c:57,89-121,247-389,492-528,555-617,1287`; `src/geo_sma.h:36-126`).
+//! 6. `FBNeo` driver (`ref: FBNeo@c6e0c69:src/burn/drv/neogeo/d_neogeo.cpp:2035-2200,4624-4760,7070-7146,7404-7516,7592-8576`).
+//! 7. MAME SMA (`ref: MAME@7713cf7:src/devices/bus/neogeo/prot_sma.cpp:24-27,172-349`; `src/mame/snk/neogeo.cpp:1442-1476`).
+//! 8. S-NG-PROT specification (`crates/top-cart/src/neogeo/protection.rs:792-976`).
 
 use top_bus::HackId;
-use top_cart::neogeo::ProtectionKind;
+use top_cart::neogeo::{MIB, ProtectionKind, SmaVariant};
 use top_state::{pod_enum, pod_struct};
 
 /// Registered hack ID gating the Metal Slug X `$0FFF` work-RAM read shortcut
@@ -487,8 +526,359 @@ impl MslugxSerial {
     }
 }
 
+/// Per-variant `NEO-SMA` register addresses, selector bit list and 64-entry
+/// banked P offset table (S-NG-PROT R1, quirks 24–26) \[7]\[8].
+struct SmaParams {
+    /// Word-aligned bank register address in `$200000..=$2FFFFF`.
+    bank_reg: u32,
+    /// Optional pair of word-aligned RNG read addresses.
+    rng_addrs: Option<(u32, u32)>,
+    /// Six bit positions extracted from the bank word (index bit 5 MSB to bit 0 LSB).
+    selector_bits: [u8; 6],
+    /// 64-entry byte-offset table relative to `$100000` (trailing entries are `0`).
+    bank_offsets: [u32; 64],
+}
+
+/// Hardware-fact `NEO-SMA` tables indexed by [`SmaVariant::index`] \[5]\[6]\[7]\[8].
+const SMA_TABLE: [SmaParams; 6] = [
+    // kof99: 33 populated entries; indices 33..63 are $000000.
+    SmaParams {
+        bank_reg: 0x2f_fff0,
+        rng_addrs: Some((0x2f_fff8, 0x2f_fffa)),
+        selector_bits: [5, 12, 10, 8, 6, 14],
+        bank_offsets: [
+            0x00_0000, 0x10_0000, 0x20_0000, 0x30_0000, // 00..03
+            0x3c_c000, 0x4c_c000, 0x3f_2000, 0x4f_2000, // 04..07
+            0x40_7800, 0x50_7800, 0x40_d000, 0x50_d000, // 08..11
+            0x41_7800, 0x51_7800, 0x42_0800, 0x52_0800, // 12..15
+            0x42_4800, 0x52_4800, 0x42_9000, 0x52_9000, // 16..19
+            0x42_e800, 0x52_e800, 0x43_1800, 0x53_1800, // 20..23
+            0x54_d000, 0x55_1000, 0x56_7000, 0x59_2800, // 24..27
+            0x58_8800, 0x58_1800, 0x59_9800, 0x59_4800, // 28..31
+            0x59_8000, 0x00_0000, 0x00_0000, 0x00_0000, // 32..35
+            0x00_0000, 0x00_0000, 0x00_0000, 0x00_0000, // 36..39
+            0x00_0000, 0x00_0000, 0x00_0000, 0x00_0000, // 40..43
+            0x00_0000, 0x00_0000, 0x00_0000, 0x00_0000, // 44..47
+            0x00_0000, 0x00_0000, 0x00_0000, 0x00_0000, // 48..51
+            0x00_0000, 0x00_0000, 0x00_0000, 0x00_0000, // 52..55
+            0x00_0000, 0x00_0000, 0x00_0000, 0x00_0000, // 56..59
+            0x00_0000, 0x00_0000, 0x00_0000, 0x00_0000, // 60..63
+        ],
+    },
+    // garou: 55 populated entries; indices 55..63 are $000000.
+    SmaParams {
+        bank_reg: 0x2f_ffc0,
+        rng_addrs: Some((0x2f_ffcc, 0x2f_fff0)),
+        selector_bits: [12, 14, 6, 7, 9, 5],
+        bank_offsets: [
+            0x00_0000, 0x10_0000, 0x20_0000, 0x30_0000, // 00..03
+            0x28_0000, 0x38_0000, 0x2d_0000, 0x3d_0000, // 04..07
+            0x2f_0000, 0x3f_0000, 0x40_0000, 0x50_0000, // 08..11
+            0x42_0000, 0x52_0000, 0x44_0000, 0x54_0000, // 12..15
+            0x49_8000, 0x59_8000, 0x4a_0000, 0x5a_0000, // 16..19
+            0x4a_8000, 0x5a_8000, 0x4b_0000, 0x5b_0000, // 20..23
+            0x4b_8000, 0x5b_8000, 0x4c_0000, 0x5c_0000, // 24..27
+            0x4c_8000, 0x5c_8000, 0x4d_0000, 0x5d_0000, // 28..31
+            0x45_8000, 0x55_8000, 0x46_0000, 0x56_0000, // 32..35
+            0x46_8000, 0x56_8000, 0x47_0000, 0x57_0000, // 36..39
+            0x47_8000, 0x57_8000, 0x48_0000, 0x58_0000, // 40..43
+            0x48_8000, 0x58_8000, 0x49_0000, 0x59_0000, // 44..47
+            0x5d_0000, 0x5d_8000, 0x5e_0000, 0x5e_8000, // 48..51
+            0x5f_0000, 0x5f_8000, 0x60_0000, 0x00_0000, // 52..55
+            0x00_0000, 0x00_0000, 0x00_0000, 0x00_0000, // 56..59
+            0x00_0000, 0x00_0000, 0x00_0000, 0x00_0000, // 60..63
+        ],
+    },
+    // garouh: 55 non-zero entries; indices 55..63 are $000000.
+    SmaParams {
+        bank_reg: 0x2f_ffc0,
+        rng_addrs: Some((0x2f_ffcc, 0x2f_fff0)),
+        selector_bits: [13, 11, 2, 14, 8, 4],
+        bank_offsets: [
+            0x00_0000, 0x10_0000, 0x20_0000, 0x30_0000, // 00..03
+            0x28_0000, 0x38_0000, 0x2d_0000, 0x3d_0000, // 04..07
+            0x2c_8000, 0x3c_8000, 0x40_0000, 0x50_0000, // 08..11
+            0x42_0000, 0x52_0000, 0x44_0000, 0x54_0000, // 12..15
+            0x59_8000, 0x69_8000, 0x5a_0000, 0x6a_0000, // 16..19
+            0x5a_8000, 0x6a_8000, 0x5b_0000, 0x6b_0000, // 20..23
+            0x5b_8000, 0x6b_8000, 0x5c_0000, 0x6c_0000, // 24..27
+            0x5c_8000, 0x6c_8000, 0x5d_0000, 0x6d_0000, // 28..31
+            0x45_8000, 0x55_8000, 0x46_0000, 0x56_0000, // 32..35
+            0x46_8000, 0x56_8000, 0x47_0000, 0x57_0000, // 36..39
+            0x47_8000, 0x57_8000, 0x48_0000, 0x58_0000, // 40..43
+            0x48_8000, 0x58_8000, 0x49_0000, 0x59_0000, // 44..47
+            0x5d_8000, 0x6d_8000, 0x5e_0000, 0x6e_0000, // 48..51
+            0x5e_8000, 0x6e_8000, 0x6e_8000, 0x00_0000, // 52..55
+            0x00_0000, 0x00_0000, 0x00_0000, 0x00_0000, // 56..59
+            0x00_0000, 0x00_0000, 0x00_0000, 0x00_0000, // 60..63
+        ],
+    },
+    // mslug3: 49 populated entries; indices 49..63 are $000000; no RNG addresses.
+    SmaParams {
+        bank_reg: 0x2f_ffe4,
+        rng_addrs: None,
+        selector_bits: [9, 3, 6, 15, 12, 14],
+        bank_offsets: [
+            0x00_0000, 0x02_0000, 0x04_0000, 0x06_0000, // 00..03
+            0x07_0000, 0x09_0000, 0x0b_0000, 0x0d_0000, // 04..07
+            0x0e_0000, 0x0f_0000, 0x12_0000, 0x13_0000, // 08..11
+            0x14_0000, 0x15_0000, 0x18_0000, 0x19_0000, // 12..15
+            0x1a_0000, 0x1b_0000, 0x1e_0000, 0x1f_0000, // 16..19
+            0x20_0000, 0x21_0000, 0x24_0000, 0x25_0000, // 20..23
+            0x26_0000, 0x27_0000, 0x2a_0000, 0x2b_0000, // 24..27
+            0x2c_0000, 0x2d_0000, 0x30_0000, 0x31_0000, // 28..31
+            0x32_0000, 0x33_0000, 0x36_0000, 0x37_0000, // 32..35
+            0x38_0000, 0x39_0000, 0x3c_0000, 0x3d_0000, // 36..39
+            0x40_0000, 0x41_0000, 0x44_0000, 0x45_0000, // 40..43
+            0x46_0000, 0x47_0000, 0x4a_0000, 0x4b_0000, // 44..47
+            0x4c_0000, 0x00_0000, 0x00_0000, 0x00_0000, // 48..51
+            0x00_0000, 0x00_0000, 0x00_0000, 0x00_0000, // 52..55
+            0x00_0000, 0x00_0000, 0x00_0000, 0x00_0000, // 56..59
+            0x00_0000, 0x00_0000, 0x00_0000, 0x00_0000, // 60..63
+        ],
+    },
+    // mslug3a: 49 populated entries; indices 49..63 are $000000; no RNG addresses.
+    SmaParams {
+        bank_reg: 0x2f_ffe4,
+        rng_addrs: None,
+        selector_bits: [11, 12, 6, 1, 3, 15],
+        bank_offsets: [
+            0x00_0000, 0x03_0000, 0x04_0000, 0x07_0000, // 00..03
+            0x08_0000, 0x0a_0000, 0x0c_0000, 0x0e_0000, // 04..07
+            0x0f_0000, 0x10_0000, 0x13_0000, 0x14_0000, // 08..11
+            0x15_0000, 0x16_0000, 0x19_0000, 0x1a_0000, // 12..15
+            0x1b_0000, 0x1c_0000, 0x1f_0000, 0x20_0000, // 16..19
+            0x21_0000, 0x22_0000, 0x25_0000, 0x26_0000, // 20..23
+            0x27_0000, 0x28_0000, 0x2b_0000, 0x2c_0000, // 24..27
+            0x2d_0000, 0x2e_0000, 0x31_0000, 0x32_0000, // 28..31
+            0x33_0000, 0x34_0000, 0x37_0000, 0x38_0000, // 32..35
+            0x39_0000, 0x3a_0000, 0x3d_0000, 0x3e_0000, // 36..39
+            0x40_0000, 0x41_0000, 0x44_0000, 0x45_0000, // 40..43
+            0x46_0000, 0x47_0000, 0x4a_0000, 0x4b_0000, // 44..47
+            0x4c_0000, 0x00_0000, 0x00_0000, 0x00_0000, // 48..51
+            0x00_0000, 0x00_0000, 0x00_0000, 0x00_0000, // 52..55
+            0x00_0000, 0x00_0000, 0x00_0000, 0x00_0000, // 56..59
+            0x00_0000, 0x00_0000, 0x00_0000, 0x00_0000, // 60..63
+        ],
+    },
+    // kof2000: 36 populated entries; indices 36..63 are $000000.
+    SmaParams {
+        bank_reg: 0x2f_ffec,
+        rng_addrs: Some((0x2f_ffd8, 0x2f_ffda)),
+        selector_bits: [5, 10, 3, 7, 14, 15],
+        bank_offsets: [
+            0x00_0000, 0x10_0000, 0x20_0000, 0x30_0000, // 00..03
+            0x3f_7800, 0x4f_7800, 0x3f_f800, 0x4f_f800, // 04..07
+            0x40_7800, 0x50_7800, 0x40_f800, 0x50_f800, // 08..11
+            0x41_6800, 0x51_6800, 0x41_d800, 0x51_d800, // 12..15
+            0x42_4000, 0x52_4000, 0x52_3800, 0x62_3800, // 16..19
+            0x52_6000, 0x62_6000, 0x52_8000, 0x62_8000, // 20..23
+            0x52_a000, 0x62_a000, 0x52_b800, 0x62_b800, // 24..27
+            0x52_d000, 0x62_d000, 0x52_e800, 0x62_e800, // 28..31
+            0x61_8000, 0x61_9000, 0x61_a000, 0x61_a800, // 32..35
+            0x00_0000, 0x00_0000, 0x00_0000, 0x00_0000, // 36..39
+            0x00_0000, 0x00_0000, 0x00_0000, 0x00_0000, // 40..43
+            0x00_0000, 0x00_0000, 0x00_0000, 0x00_0000, // 44..47
+            0x00_0000, 0x00_0000, 0x00_0000, 0x00_0000, // 48..51
+            0x00_0000, 0x00_0000, 0x00_0000, 0x00_0000, // 52..55
+            0x00_0000, 0x00_0000, 0x00_0000, 0x00_0000, // 56..59
+            0x00_0000, 0x00_0000, 0x00_0000, 0x00_0000, // 60..63
+        ],
+    },
+];
+
+/// `NEO-SMA` runtime protection device: ID register, 16-bit LFSR RNG and
+/// banked P window (S-NG-PROT R1, quirks 24–29, U-2431, U-2432).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SmaDevice {
+    rng: u16,
+    bank_index: u8,
+    plain_latch_active: bool,
+}
+
+impl Default for SmaDevice {
+    fn default() -> Self {
+        Self::power_on()
+    }
+}
+
+pod_struct!(SmaDevice {
+    1 => rng: u16,
+    2 => bank_index: u8 => 0..64,
+    3 => plain_latch_active: bool,
+});
+
+impl SmaDevice {
+    /// Fixed 68000 word address of the `NEO-SMA` ID register (quirk 24).
+    pub const ID_ADDR: u32 = 0x2f_e446;
+    /// Fixed 16-bit ID returned at [`Self::ID_ADDR`] (big-endian `$9A`, `$37`).
+    pub const ID_VALUE: u16 = 0x9a37;
+    /// Reset seed of the 16-bit LFSR random number generator (quirks 25, 27).
+    pub const RESET_RNG: u16 = 0x2345;
+
+    /// Power-on and reset state: LFSR at `$2345`, bank index `0` (`$100000`),
+    /// plain latch inactive (quirk 27).
+    #[must_use]
+    pub const fn power_on() -> Self {
+        Self {
+            rng: Self::RESET_RNG,
+            bank_index: 0,
+            plain_latch_active: false,
+        }
+    }
+
+    /// Restore reset state (quirk 27).
+    pub fn reset(&mut self) {
+        *self = Self::power_on();
+    }
+
+    /// Whether the device is at its power-on / reset state.
+    #[must_use]
+    pub const fn is_power_on(self) -> bool {
+        self.rng == Self::RESET_RNG && self.bank_index == 0 && !self.plain_latch_active
+    }
+
+    /// Current 16-bit LFSR state without advancing it.
+    #[must_use]
+    pub const fn rng(self) -> u16 {
+        self.rng
+    }
+
+    /// Current 6-bit bank table index (`0..64`).
+    #[must_use]
+    pub const fn bank_index(self) -> u8 {
+        self.bank_index
+    }
+
+    /// Whether a write to another address in `$2FFFF0..=$2FFFFF` selected the
+    /// plain P bank latch (S-NG-PROT quirk 28, MAME contract).
+    #[must_use]
+    pub const fn plain_latch_active(self) -> bool {
+        self.plain_latch_active
+    }
+
+    /// Record whether the plain P bank latch overrides the SMA bank offset
+    /// (S-NG-PROT quirk 28).
+    pub fn set_plain_latch(&mut self, active: bool) {
+        self.plain_latch_active = active;
+    }
+
+    /// Whether `addr` (masked to 24 bits) hits either byte of `$2FE446..=$2FE447`.
+    #[must_use]
+    pub const fn claims_id(addr: u32) -> bool {
+        let masked = addr & 0xff_ffff;
+        masked == Self::ID_ADDR || masked == (Self::ID_ADDR | 1)
+    }
+
+    /// Read one side-effect-free byte of the ID register, if `addr` hits it.
+    #[must_use]
+    pub const fn id_byte(addr: u32) -> Option<u8> {
+        let masked = addr & 0xff_ffff;
+        let [hi, lo] = Self::ID_VALUE.to_be_bytes();
+        if masked == Self::ID_ADDR {
+            Some(hi)
+        } else if masked == (Self::ID_ADDR | 1) {
+            Some(lo)
+        } else {
+            None
+        }
+    }
+
+    /// Whether `addr` (masked to 24 bits) hits either byte of a variant's RNG
+    /// read addresses (always `false` for `mslug3` and `mslug3a`).
+    #[must_use]
+    pub const fn claims_rng(variant: SmaVariant, addr: u32) -> bool {
+        let masked = addr & 0xff_fffe;
+        match SMA_TABLE[variant.index()].rng_addrs {
+            Some((a, b)) => masked == a || masked == b,
+            None => false,
+        }
+    }
+
+    /// Whether `addr` (masked to 24 bits) hits either byte of a variant's bank
+    /// register word.
+    #[must_use]
+    pub const fn claims_bank_reg(variant: SmaVariant, addr: u32) -> bool {
+        (addr & 0xff_fffe) == SMA_TABLE[variant.index()].bank_reg
+    }
+
+    /// Bank register word address for `variant`.
+    #[must_use]
+    pub const fn bank_reg_addr(variant: SmaVariant) -> u32 {
+        SMA_TABLE[variant.index()].bank_reg
+    }
+
+    /// Extract the 6-bit bank table index from a written 16-bit bank word
+    /// (MSB-to-LSB bit selector list, quirk 26).
+    #[must_use]
+    pub const fn extract_bank_index(variant: SmaVariant, value: u16) -> u8 {
+        let bits = SMA_TABLE[variant.index()].selector_bits;
+        let mut index = 0_u8;
+        let mut i = 0_usize;
+        while i < 6 {
+            let bit = (value >> bits[i]) & 1;
+            index = (index << 1) | (bit.to_le_bytes()[0]);
+            i += 1;
+        }
+        index
+    }
+
+    /// Byte offset relative to `$100000` for the current bank index (quirk 26).
+    #[must_use]
+    pub const fn bank_offset(self, variant: SmaVariant) -> usize {
+        SMA_TABLE[variant.index()].bank_offsets[self.bank_index as usize] as usize
+    }
+
+    /// Absolute normalized P byte offset mapped to `$200000` by the SMA bank
+    /// register (`$100000 + table[index]`, quirk 26).
+    #[must_use]
+    pub const fn banked_base(self, variant: SmaVariant) -> usize {
+        MIB + self.bank_offset(variant)
+    }
+
+    /// Read the 16-bit LFSR RNG value (pre-step) and advance it once (quirk 25).
+    pub fn read_rng_word(&mut self) -> u16 {
+        let current = self.rng;
+        let feedback = ((current >> 2)
+            ^ (current >> 3)
+            ^ (current >> 5)
+            ^ (current >> 6)
+            ^ (current >> 7)
+            ^ (current >> 11)
+            ^ (current >> 12)
+            ^ (current >> 15))
+            & 1;
+        self.rng = (current << 1) | feedback;
+        current
+    }
+
+    /// Read either byte lane of an RNG word address, advancing the LFSR once
+    /// and returning the matching big-endian byte (quirk 25).
+    pub fn read_rng_byte(&mut self, addr: u32) -> u8 {
+        let [hi, lo] = self.read_rng_word().to_be_bytes();
+        if addr & 1 == 0 { hi } else { lo }
+    }
+
+    /// Apply a write to the variant's bank register. Byte writes are ignored;
+    /// word writes extract the 6-bit index and deactivate plain-latch override
+    /// (quirks 26, 28).
+    pub fn write_bank(&mut self, variant: SmaVariant, word: bool, value: u16) {
+        if word {
+            self.bank_index = Self::extract_bank_index(variant, value);
+            self.plain_latch_active = false;
+        }
+    }
+
+    /// Read one byte from the SMA-banked window `$200000..=$2FFFFF` (quirk 26).
+    #[must_use]
+    pub fn read_banked(self, variant: SmaVariant, p: &[u8], addr: u32) -> u8 {
+        let offset = self.banked_base(variant) + ((addr as usize) & (MIB - 1));
+        p.get(offset).copied().unwrap_or(0)
+    }
+}
+
 /// Mutable state of the cartridge runtime protection devices in slot 0
-/// (`NGCR` v2, S-NG-PROT R3–R5).
+/// (`NGCR` v3, S-NG-PROT R1, R3–R5).
 ///
 /// Only the device named by the cartridge's [`ProtectionKind`] mutates at run
 /// time; inactive devices remain at their power-on state and [`Self::valid_for`]
@@ -498,12 +888,14 @@ pub struct ProtectionState {
     pub pro_ct0: ProCt0,
     pub kof98: Kof98Overlay,
     pub mslugx: MslugxSerial,
+    pub sma: SmaDevice,
 }
 
 pod_struct!(ProtectionState {
     1 => pro_ct0: ProCt0,
     2 => kof98: Kof98Overlay,
     3 => mslugx: MslugxSerial,
+    4 => sma: SmaDevice,
 });
 
 impl ProtectionState {
@@ -514,6 +906,7 @@ impl ProtectionState {
             pro_ct0: ProCt0::power_on(),
             kof98: Kof98Overlay::power_on(),
             mslugx: MslugxSerial::power_on(),
+            sma: SmaDevice::power_on(),
         }
     }
 
@@ -523,14 +916,30 @@ impl ProtectionState {
     pub const fn valid_for(self, kind: ProtectionKind, workram_hack_enabled: bool) -> bool {
         match kind {
             ProtectionKind::None => {
-                self.pro_ct0.is_power_on() && self.kof98.is_power_on() && self.mslugx.is_power_on()
+                self.pro_ct0.is_power_on()
+                    && self.kof98.is_power_on()
+                    && self.mslugx.is_power_on()
+                    && self.sma.is_power_on()
             }
-            ProtectionKind::ProCt0 => self.kof98.is_power_on() && self.mslugx.is_power_on(),
-            ProtectionKind::Kof98Overlay => self.pro_ct0.is_power_on() && self.mslugx.is_power_on(),
+            ProtectionKind::ProCt0 => {
+                self.kof98.is_power_on() && self.mslugx.is_power_on() && self.sma.is_power_on()
+            }
+            ProtectionKind::Kof98Overlay => {
+                self.pro_ct0.is_power_on() && self.mslugx.is_power_on() && self.sma.is_power_on()
+            }
             ProtectionKind::MslugxSerial => {
                 self.pro_ct0.is_power_on()
                     && self.kof98.is_power_on()
+                    && self.sma.is_power_on()
                     && (workram_hack_enabled || !self.mslugx.workram_hack_fired())
+            }
+            ProtectionKind::SmaKof99
+            | ProtectionKind::SmaGarou
+            | ProtectionKind::SmaGarouh
+            | ProtectionKind::SmaMslug3
+            | ProtectionKind::SmaMslug3a
+            | ProtectionKind::SmaKof2000 => {
+                self.pro_ct0.is_power_on() && self.kof98.is_power_on() && self.mslugx.is_power_on()
             }
         }
     }
@@ -743,6 +1152,119 @@ mod tests {
     }
 
     #[test]
+    fn sma_id_rng_mid_sequence_restore_and_bank_tables() {
+        // ID register (quirk 24): $9A37, big-endian byte reads $9A / $37.
+        assert!(SmaDevice::claims_id(0x2f_e446));
+        assert!(SmaDevice::claims_id(0x2f_e447));
+        assert!(!SmaDevice::claims_id(0x2f_e448));
+        assert_eq!(SmaDevice::id_byte(0x2f_e446), Some(0x9a));
+        assert_eq!(SmaDevice::id_byte(0x2f_e447), Some(0x37));
+        assert_eq!(SmaDevice::id_byte(0x2f_e448), None);
+
+        // RNG LFSR sequence from reset seed $2345 (quirk 25, pre-step return).
+        let mut dev = SmaDevice::power_on();
+        assert!(dev.is_power_on());
+        assert_eq!(dev.rng(), 0x2345);
+        assert_eq!(dev.read_rng_word(), 0x2345);
+        assert_eq!(dev.read_rng_word(), 0x468a);
+        // Save and restore mid-sequence preserves exact continuation.
+        let mut dev = round_trip(dev);
+        assert_eq!(dev.rng(), 0x8d14);
+        // Byte reads advance once and return matching big-endian lane.
+        assert_eq!(dev.read_rng_byte(0x2f_fff8), 0x8d); // old $8D14 -> new $1A29
+        assert_eq!(dev.read_rng_byte(0x2f_fffb), 0x29); // old $1A29 -> new $3452
+        assert_eq!(dev.read_rng_word(), 0x3452);
+
+        // Reset restores RNG to $2345, bank_index to 0, plain_latch_active to false.
+        dev.write_bank(SmaVariant::Kof99, true, 1 << 14); // bit 0 of index -> 1
+        assert_eq!(dev.bank_index(), 1);
+        dev.set_plain_latch(true);
+        dev.reset();
+        assert!(dev.is_power_on());
+        assert_eq!(dev.rng(), 0x2345);
+        assert_eq!(dev.bank_index(), 0);
+        assert!(!dev.plain_latch_active());
+
+        // Address decode per variant, including garou $2FFFF0 RNG and mslug3 no RNG.
+        assert!(SmaDevice::claims_rng(SmaVariant::Kof99, 0x2f_fff8));
+        assert!(SmaDevice::claims_rng(SmaVariant::Kof99, 0x2f_fffb));
+        assert!(SmaDevice::claims_rng(SmaVariant::Garou, 0x2f_ffcc));
+        assert!(SmaDevice::claims_rng(SmaVariant::Garou, 0x2f_fff0));
+        assert!(SmaDevice::claims_rng(SmaVariant::Garouh, 0x2f_fff1));
+        assert!(!SmaDevice::claims_rng(SmaVariant::Mslug3, 0x2f_fff8));
+        assert!(!SmaDevice::claims_rng(SmaVariant::Mslug3a, 0x2f_fffa));
+        assert!(SmaDevice::claims_rng(SmaVariant::Kof2000, 0x2f_ffd8));
+        assert!(SmaDevice::claims_rng(SmaVariant::Kof2000, 0x2f_ffdb));
+
+        // Bank writes are word-only; byte writes are ignored (quirk 26).
+        let mut bank_dev = SmaDevice::power_on();
+        bank_dev.write_bank(SmaVariant::Kof99, false, 0xffff);
+        assert_eq!(bank_dev.bank_index(), 0);
+        // kof99 selector bits MSB..LSB: 5, 12, 10, 8, 6, 14.
+        // Build index 0b10_0001 = 33 (first trailing $000000 entry) -> maps $100000.
+        let word_33 = (1_u16 << 5) | (1_u16 << 14);
+        bank_dev.write_bank(SmaVariant::Kof99, true, word_33);
+        assert_eq!(bank_dev.bank_index(), 33);
+        assert_eq!(bank_dev.bank_offset(SmaVariant::Kof99), 0);
+        assert_eq!(bank_dev.banked_base(SmaVariant::Kof99), MIB);
+        // Build index 0b10_0000 = 32 -> $598000 (last populated kof99 entry).
+        bank_dev.write_bank(SmaVariant::Kof99, true, 1_u16 << 5);
+        assert_eq!(bank_dev.bank_index(), 32);
+        assert_eq!(bank_dev.bank_offset(SmaVariant::Kof99), 0x59_8000);
+        assert_eq!(bank_dev.banked_base(SmaVariant::Kof99), 0x69_8000);
+
+        // Verify table[0] == 0 and all banked windows stay strictly inside 9 MiB.
+        for &variant in &SmaVariant::ALL {
+            assert_eq!(
+                SMA_TABLE[variant.index()].bank_offsets[0],
+                0,
+                "{variant:?} table[0]"
+            );
+            for (idx, &offset) in SMA_TABLE[variant.index()].bank_offsets.iter().enumerate() {
+                assert!(
+                    MIB + (offset as usize) + MIB <= 9 * MIB,
+                    "{variant:?} entry {idx} exceeds 9 MiB"
+                );
+            }
+        }
+        // garouh max offset is $6E8000 -> window end $8E8000 < $900000.
+        assert_eq!(
+            SMA_TABLE[SmaVariant::Garouh.index()].bank_offsets[54],
+            0x6e_8000
+        );
+        assert_eq!(SMA_TABLE[SmaVariant::Garouh.index()].bank_offsets[55], 0);
+        assert_eq!(
+            SMA_TABLE[SmaVariant::Garou.index()].bank_offsets[54],
+            0x60_0000
+        );
+        assert_eq!(SMA_TABLE[SmaVariant::Garou.index()].bank_offsets[55], 0);
+        assert_eq!(
+            SMA_TABLE[SmaVariant::Mslug3.index()].bank_offsets[48],
+            0x4c_0000
+        );
+        assert_eq!(SMA_TABLE[SmaVariant::Mslug3.index()].bank_offsets[49], 0);
+        assert_eq!(
+            SMA_TABLE[SmaVariant::Mslug3a.index()].bank_offsets[48],
+            0x4c_0000
+        );
+        assert_eq!(SMA_TABLE[SmaVariant::Mslug3a.index()].bank_offsets[49], 0);
+        assert_eq!(
+            SMA_TABLE[SmaVariant::Kof2000.index()].bank_offsets[35],
+            0x61_a800
+        );
+        assert_eq!(SMA_TABLE[SmaVariant::Kof2000.index()].bank_offsets[36], 0);
+    }
+
+    #[test]
+    fn sma_device_rejects_out_of_range_bank_index_on_decode() {
+        // Wire layout: rng (u16 BE: 2 bytes) + bank_index (u8: 1 byte) + plain_latch (u8: 1 byte).
+        let bad = [0x23, 0x45, 64, 0];
+        let mut slice = bad.as_slice();
+        let mut dev = SmaDevice::power_on();
+        assert_eq!(dev.get(&mut slice), Err(StateError::InvalidScalar));
+    }
+
+    #[test]
     fn protection_state_validation_rejects_inactive_devices_and_disabled_hack_firing() {
         let clean = ProtectionState::power_on();
         for kind in [
@@ -750,6 +1272,12 @@ mod tests {
             ProtectionKind::ProCt0,
             ProtectionKind::Kof98Overlay,
             ProtectionKind::MslugxSerial,
+            ProtectionKind::SmaKof99,
+            ProtectionKind::SmaGarou,
+            ProtectionKind::SmaGarouh,
+            ProtectionKind::SmaMslug3,
+            ProtectionKind::SmaMslug3a,
+            ProtectionKind::SmaKof2000,
         ] {
             assert!(clean.valid_for(kind, true));
             assert!(clean.valid_for(kind, false));
@@ -761,6 +1289,7 @@ mod tests {
         assert!(!with_ct0.valid_for(ProtectionKind::None, true));
         assert!(!with_ct0.valid_for(ProtectionKind::Kof98Overlay, true));
         assert!(!with_ct0.valid_for(ProtectionKind::MslugxSerial, true));
+        assert!(!with_ct0.valid_for(ProtectionKind::SmaKof99, true));
 
         let mut with_mslugx = ProtectionState::power_on();
         with_mslugx.mslugx.write(0x2f_ffe2, true, 0x0fff);
@@ -769,5 +1298,15 @@ mod tests {
         assert!(with_mslugx.valid_for(ProtectionKind::MslugxSerial, true));
         assert!(!with_mslugx.valid_for(ProtectionKind::MslugxSerial, false));
         assert!(!with_mslugx.valid_for(ProtectionKind::None, true));
+        assert!(!with_mslugx.valid_for(ProtectionKind::SmaGarou, true));
+
+        let mut with_sma = ProtectionState::power_on();
+        let _ = with_sma.sma.read_rng_word();
+        assert!(with_sma.valid_for(ProtectionKind::SmaKof99, true));
+        assert!(with_sma.valid_for(ProtectionKind::SmaGarou, false));
+        assert!(!with_sma.valid_for(ProtectionKind::None, true));
+        assert!(!with_sma.valid_for(ProtectionKind::ProCt0, true));
+        assert!(!with_sma.valid_for(ProtectionKind::Kof98Overlay, true));
+        assert!(!with_sma.valid_for(ProtectionKind::MslugxSerial, true));
     }
 }

@@ -32,7 +32,7 @@ use top_neogeo::{
     map::{self, Region},
     mvs::{self, Cabinet},
     profile::Board,
-    protection::{MslugxSerial, ProtectionState},
+    protection::{MslugxSerial, ProtectionState, SmaDevice},
     regs::{Applied, Registers},
     rtc::{RTC_WRITE_PORT, Upd4990a},
 };
@@ -66,7 +66,7 @@ pub(super) struct Controls {
     pub(super) card: MemoryCard,
     /// Cartridge multi-play link window (`NGCR` v2). Inert unless `LinkProfile::Linkable`.
     pub(super) cart_link: CartLink,
-    /// Cartridge runtime protection devices (`NGCR` v2, S-NG-PROT R3–R5).
+    /// Cartridge runtime protection devices (`NGCR` v3, S-NG-PROT R1, R3–R5).
     pub(super) protection: ProtectionState,
 }
 
@@ -109,12 +109,13 @@ impl Controls {
     }
 
     /// A soft reset: in-flight cycles are cancelled, the register file, the
-    /// bank latch, the Z80 banks and the cartridge link window return to their
+    /// bank latch, the Z80 banks, the cartridge link window and `NEO-SMA`
+    /// (RNG `$2345`, bank offset `0`, S-NG-PROT quirk 27) return to their
     /// start state. The lockouts engage again (S-NG-MVS quirk 6). The backup
     /// RAM, the counters, the battery-backed chip, the physical memory card and
-    /// the runtime protection devices keep their state (S-NG-MVS quirks 7, 17,
-    /// card quirk 9, and S-NG-PROT U-2434, U-2435, U-2436); only the card bank
-    /// output clears.
+    /// the PRO-CT0 / KOF98 / Metal Slug X devices keep their state (S-NG-MVS
+    /// quirks 7, 17, card quirk 9, and S-NG-PROT U-2434, U-2435, U-2436); only
+    /// the card bank output clears.
     pub(super) fn reset(&mut self, at: u64, fit: mvs::Fit) {
         self.records = [Transaction::default(); 2];
         self.regs.reset(at);
@@ -123,6 +124,7 @@ impl Controls {
         self.cabinet.reset(fit);
         self.card.reset();
         self.cart_link.reset();
+        self.protection.sma.reset();
     }
 }
 
@@ -240,7 +242,13 @@ impl NeoGeoMachine {
                     let [hi, lo] = self.read_mslugx_serial().to_be_bytes();
                     return Some(if addr & 1 == 0 { hi } else { lo });
                 }
-                _ => {}
+                kind => {
+                    if let Some(variant) = kind.sma_variant()
+                        && SmaDevice::claims_rng(variant, addr)
+                    {
+                        return Some(self.controls.protection.sma.read_rng_byte(addr));
+                    }
+                }
             }
         }
         self.read_byte(addr, at)
@@ -266,7 +274,16 @@ impl NeoGeoMachine {
                 ProtectionKind::MslugxSerial if MslugxSerial::claims(addr) => {
                     return Some(self.read_mslugx_serial());
                 }
-                _ => {}
+                kind => {
+                    if let Some(variant) = kind.sma_variant() {
+                        if (addr & 0xff_ffff) == SmaDevice::ID_ADDR {
+                            return Some(SmaDevice::ID_VALUE);
+                        }
+                        if SmaDevice::claims_rng(variant, addr) {
+                            return Some(self.controls.protection.sma.read_rng_word());
+                        }
+                    }
+                }
             },
             _ => {}
         }
@@ -402,6 +419,23 @@ impl NeoGeoMachine {
                 if region == Region::PBankSelect {
                     let p_len = self.config.p_len();
                     self.controls.pwin.write(p_len, value);
+                }
+            }
+            kind => {
+                if let Some(variant) = kind.sma_variant() {
+                    if SmaDevice::claims_bank_reg(variant, addr) {
+                        // Word writes select the SMA bank; byte writes are ignored (quirk 26).
+                        self.controls
+                            .protection
+                            .sma
+                            .write_bank(variant, word, value);
+                    } else if region == Region::PBankSelect {
+                        // MAME contract (quirk 28): other addresses in $2FFFF0..=$2FFFFF
+                        // keep the plain P bank latch active.
+                        let p_len = self.config.p_len();
+                        self.controls.pwin.write(p_len, value);
+                        self.controls.protection.sma.set_plain_latch(true);
+                    }
                 }
             }
         }
@@ -697,7 +731,21 @@ fn read_main_byte(
                     // Metal Slug X serial reads advance the counter, so a peek
                     // answers nothing (ADR-0021).
                     ProtectionKind::MslugxSerial if MslugxSerial::claims(addr) => None,
-                    _ => Some(controls.pwin.read_banked(&cart.p, addr)),
+                    kind => match kind.sma_variant() {
+                        Some(variant) => {
+                            if let Some(byte) = SmaDevice::id_byte(addr) {
+                                Some(byte)
+                            } else if SmaDevice::claims_rng(variant, addr) {
+                                // RNG reads advance the LFSR, so a peek answers nothing (ADR-0021).
+                                None
+                            } else if controls.protection.sma.plain_latch_active() {
+                                Some(controls.pwin.read_banked(&cart.p, addr))
+                            } else {
+                                Some(controls.protection.sma.read_banked(variant, &cart.p, addr))
+                            }
+                        }
+                        None => Some(controls.pwin.read_banked(&cart.p, addr)),
+                    },
                 },
             }
         }
@@ -775,7 +823,13 @@ pub(super) fn private_main(
         match config.protection() {
             ProtectionKind::ProCt0 => return None,
             ProtectionKind::MslugxSerial if MslugxSerial::claims(addr) => return None,
-            _ => {}
+            kind => {
+                if let Some(variant) = kind.sma_variant()
+                    && SmaDevice::claims_rng(variant, addr)
+                {
+                    return None;
+                }
+            }
         }
     }
     if word {

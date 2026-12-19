@@ -28,6 +28,7 @@ pub mod neo_format;
 pub mod pcm2;
 pub mod prepared;
 pub mod recipe;
+pub mod sma;
 
 pub use cmc::{
     CMC50_M1_KEY_SPAN, CMC50_M1_SIZE, CmcChip, CmcError, CmcTitle, CmcTransform, apply_cmc_c,
@@ -48,6 +49,10 @@ pub use pcm2::{
 pub use recipe::{
     Catalogue, CatalogueError, LINK_DEVICE_TOKEN, LINKABLE_BOARD, LINKABLE_SETS, NameError, Recipe,
     Resolved, Support, Via, name_key,
+};
+pub use sma::{
+    P_BYTES as SMA_P_BYTES, SmaTransformError, SmaVariant, descramble_p as descramble_sma_p,
+    parse_token as parse_sma_p_token,
 };
 pub use top_cart::neogeo::LinkProfile;
 

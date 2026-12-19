@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 //! State chunks of the cartridge family (ADR-0021 "State identity and compatibility").
 //!
-//! Tags, behaviour epoch 4, tie revision 1, Positional schema revision 1 (`NGCT`
-//! File chunk version 3, `NGCR` and `OPNB` version 2, the others version 1):
+//! Tags, behaviour epoch 5, tie revision 1, Positional schema revision 1 (`NGCT`
+//! File chunk version 3, `NGCR` version 3, `OPNB` version 2, the others version 1):
 //!
 //! | File instance | Tag | Contents |
 //! |---|---|---|
 //! | `NCBD` | `NGCT` v3 | register file, bus receipts, IPL line, host queue, board mix |
-//! | `NCS0` | `NGCR` v2 | cartridge slot 0: P bank latch, Z80 bank numbers, cartridge link window and protection devices |
+//! | `NCS0` | `NGCR` v3 | cartridge slot 0: P bank latch, Z80 bank numbers, cartridge link window and protection devices |
 //! | `NC68`, `NCZ8` | `M68K`, `Z80 ` | the CPUs, existing codecs |
 //! | `LSPC` | `LSPC` | the video chip, existing codec |
 //! | `OPNB` | `OPNB` v2 | the YM2610 and its ADPCM-B voice (Neo Geo CD keeps v1) |
@@ -103,9 +103,10 @@ pod_struct!(BoardFile {
     4 => host: [Option<HostChange>; HOST_CAPACITY], 5 => mixer: NeoGeoMixer,
 });
 
-/// `NGCR` v2: the mutable state of one cartridge slot (v1 held P bank and Z80
-/// banks; v2 adds the cartridge multi-play link window for I-NG-LINK1 and
-/// runtime protection devices for I-NG-PROT1).
+/// `NGCR` v3: the mutable state of one cartridge slot (v1 held P bank and Z80
+/// banks; v2 added the cartridge multi-play link window for I-NG-LINK1 and
+/// runtime protection devices for I-NG-PROT1; v3 adds `NEO-SMA` state for
+/// I-NG-SMA1).
 #[derive(Clone, Copy)]
 struct SlotFile {
     pwin: PWindows,
@@ -171,14 +172,13 @@ const BOARD_FILE: Schema<BoardFile> = Schema {
     version: 3,
     previous: None,
 };
-/// Version 2 (behaviour epoch 4): adds the cartridge multi-play link window
-/// (`CartLink`, I-NG-LINK1) and runtime protection state (`PRO-CT0`, KOF98
-/// overlay, Metal Slug X serial; I-NG-PROT1) to the slot chunk. Version 1
-/// belonged to epochs 1–3 and is not read (the epoch bump already refuses
+/// Version 3 (behaviour epoch 5): adds `NEO-SMA` runtime state (`SmaDevice`,
+/// I-NG-SMA1) to `ProtectionState` inside the slot chunk. Earlier versions
+/// belonged to epochs 1–4 and are not read (the epoch bump already refuses
 /// earlier Files).
 const SLOT_FILE: Schema<SlotFile> = Schema {
     tag: *b"NGCR",
-    version: 2,
+    version: 3,
     previous: None,
 };
 const VIDEO_FILE: Schema<top_lspc::Scalars> = Schema {
@@ -683,7 +683,7 @@ mod layout_tests {
 
     /// The schema.lock rows of the cartridge chunks (append only).
     ///
-    /// TODO(M-NG cleanup pass): append the `NGCR` v2 (`4e474352 2 <layout>`)
+    /// TODO(M-NG cleanup pass): append the `NGCR` v3 (`4e474352 3 <layout>`)
     /// row to `schema.lock` once compiled and remove `#[ignore]`.
     #[test]
     #[ignore = "M-NG cleanup pass: refill goldens"]
@@ -691,7 +691,7 @@ mod layout_tests {
         let lock = include_str!("../../../../schema.lock");
         for (tag, version, layout) in [
             (*b"NGCT", 3u16, file::layout::<BoardFile>()),
-            (*b"NGCR", 2, file::layout::<SlotFile>()),
+            (*b"NGCR", 3, file::layout::<SlotFile>()),
             (*b"NGMV", 1, file::layout::<CabinetFile>()),
             (*b"NGRT", 1, file::layout::<RtcFile>()),
             (*b"NGMC", 1, file::layout::<CardFile>()),
