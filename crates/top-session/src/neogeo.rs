@@ -836,6 +836,8 @@ impl NeoGeoSession {
         patches.retain_supported(support);
         if !patches.is_empty() {
             self.cold_boot_invalidated = true;
+            // Sticky taint: clearing cheats cannot undo prior outside writes
+            // or restore claim eligibility until cold boot (ADR-0005/ADR-0021).
             self.cheats_active = true;
         }
         self.cheats = patches;
@@ -1545,7 +1547,10 @@ fn apply_cheats(system: &mut System<NeoGeo>, patches: &top_cheats::Patches) -> b
             top_cheats::Patch::RamWord { address, value } => {
                 (address, value.to_be_bytes().to_vec())
             }
-            top_cheats::Patch::RomWord { .. } | top_cheats::Patch::RomByte { .. } => continue,
+            top_cheats::Patch::RomWord { .. } | top_cheats::Patch::RomByte { .. } => {
+                // Unreachable via `ram_writes()`, kept as defence against future kinds.
+                continue;
+            }
         };
         let write = NeoGeoMemoryWrite {
             space: NeoGeoWriteSpace::Main,
