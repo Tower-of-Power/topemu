@@ -317,6 +317,7 @@ impl Default for DesktopOptions {
             VideoOptions {
                 rows,
                 categories: md.categories().to_vec(),
+                shader_context: None,
             }
         };
         let sms = eight_bit(top_session::SmsBoard::Sms2ExportNtsc);
@@ -343,6 +344,7 @@ impl Default for DesktopOptions {
             rows: ngcd_rows,
             // `set_ngcd_status` updates `categories[0]`, so General stays first.
             categories: vec![crate::launch::ngcd::category(), video_category],
+            shader_context: None,
         };
         Self {
             x32cd: x32cd_options(&shader),
@@ -380,7 +382,11 @@ fn a2600_options(shader: &OptionDef) -> VideoOptions {
         .rposition(|row| row.category.as_deref() == Some("video"))
         .map_or(rows.len(), |last| last + 1);
     rows.insert(at, shader);
-    VideoOptions { rows, categories }
+    VideoOptions {
+        rows,
+        categories,
+        shader_context: None,
+    }
 }
 
 /// The Pocket's rows of the settings window: the console, its clock and
@@ -399,7 +405,12 @@ fn ngp_options(shader: &OptionDef) -> VideoOptions {
     "A preset drawn over the screen, never over the menus. It needs OpenGL; without it the picture is drawn plain. LCD ghosting and the pixel grid are separate options on this page."
         .clone_into(&mut shader.description);
     rows.push(shader);
-    VideoOptions { rows, categories }
+    // The row keeps the `shader` key but reads "LCD presentation" here.
+    VideoOptions {
+        rows,
+        categories,
+        shader_context: Some(NGP_SHADER_CONTEXT),
+    }
 }
 
 /// Neo Geo AES/MVS cartridge settings: region, BIOS, clock, DIPs by class,
@@ -407,7 +418,11 @@ fn ngp_options(shader: &OptionDef) -> VideoOptions {
 fn neogeo_options(shader: &OptionDef) -> VideoOptions {
     let (categories, mut rows) = top_session::neogeo_option_schema();
     rows.push(shader.clone());
-    VideoOptions { rows, categories }
+    VideoOptions {
+        rows,
+        categories,
+        shader_context: None,
+    }
 }
 
 fn x32cd_options(shader: &OptionDef) -> MdDesktopOptions {
@@ -539,9 +554,20 @@ impl DesktopOptions {
 struct VideoOptions {
     rows: Vec<OptionDef>,
     categories: Vec<OptionCategory>,
+    /// The label context of this page's `shader` row, when its English
+    /// label is not the shared "Shader" (UX-B3).
+    shader_context: Option<&'static str>,
 }
 
+/// The label context of the Pocket's `shader` row, "LCD presentation".
+pub(crate) const NGP_SHADER_CONTEXT: &str = "ngp";
+
 impl OptionSet for VideoOptions {
+    fn label_context(&self, key: &str, value: Option<&str>) -> Option<&str> {
+        self.shader_context
+            .filter(|_| key == SHADER_KEY && value.is_none())
+    }
+
     fn categories(&self) -> &[OptionCategory] {
         &self.categories
     }
@@ -570,6 +596,9 @@ impl OptionSet for MdDesktopOptions {
     }
     fn dependent_edits(&self, key: &str, from: &str, to: &str) -> Vec<(&str, String)> {
         self.md.dependent_edits(key, from, to)
+    }
+    fn label_context(&self, key: &str, value: Option<&str>) -> Option<&str> {
+        self.md.label_context(key, value)
     }
     fn categories(&self) -> &[OptionCategory] {
         &self.categories

@@ -1576,6 +1576,15 @@ impl OptionSet for MdSettings {
     ) -> Vec<(&str, alloc::string::String)> {
         audio::dependent_edits(key, from, to)
     }
+    /// The supplied board is named by the console it came from: "export"
+    /// or "japan", as its English label says.
+    fn label_context(&self, key: &str, value: Option<&str>) -> Option<&str> {
+        (key == "md_board" && value == Some("supplied")).then_some(if self.board.overseas {
+            "export"
+        } else {
+            "japan"
+        })
+    }
     fn categories(&self) -> &[OptionCategory] {
         &self.categories
     }
@@ -2537,6 +2546,42 @@ impl PortSet for SmsSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// UX-B3: the supplied board's label names the console it came from;
+    /// the context lets a host translate the two wordings apart.
+    #[test]
+    fn supplied_board_label_context_names_its_console() {
+        let japan = Board {
+            overseas: false,
+            ..Board::EARLY_NTSC
+        };
+        for (board, context, label) in [
+            (japan, "japan", "Supplied board (Japan)"),
+            (
+                Board {
+                    boot_tmss: true,
+                    ..Board::EARLY_NTSC
+                },
+                "export",
+                "Supplied board (Export)",
+            ),
+        ] {
+            let settings = MdSettings::new(board, MdOptions::default());
+            let supplied = settings
+                .schema()
+                .iter()
+                .find(|option| option.key == "md_board")
+                .and_then(|option| option.values.iter().find(|v| v.key == "supplied"))
+                .expect("a custom board offers the supplied choice");
+            assert_eq!(supplied.label, label);
+            assert_eq!(
+                settings.label_context("md_board", Some("supplied")),
+                Some(context)
+            );
+            assert_eq!(settings.label_context("md_board", Some("early")), None);
+            assert_eq!(settings.label_context("md_board", None), None);
+        }
+    }
 
     #[test]
     fn l8_cd_region_selects_board_straps_and_preserves_other_choices() {

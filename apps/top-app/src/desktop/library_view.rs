@@ -683,14 +683,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 problem.summary,
                 problem.detail
             ));
-            self.dialog = Some(super::Dialog {
-                title: "The game did not start".into(),
-                lines: vec![problem.summary],
-                detail: Some(problem.detail),
-                cartridge_action: None,
-                mega_cd_retry: None,
-                missing_file: None,
-            });
+            self.dialog = Some(super::Dialog::launch_failure(super::LaunchFailure {
+                game: None,
+                problem,
+                mega_cd_note: false,
+            }));
             return;
         };
         if self.recent_xband.contains_key(&id) && !source.path.is_file() {

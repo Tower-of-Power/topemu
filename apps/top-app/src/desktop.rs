@@ -96,15 +96,47 @@ type FolderChoice = io::Result<Vec<PathBuf>>;
 
 /// A dialog that waits for the player: warnings, or why a game did not start.
 struct Dialog {
+    /// The title and lines in `en-US`, as made. A launch failure is worded
+    /// again on every pass from [`Dialog::failure`] instead ([`Dialog::text`]).
     title: String,
     lines: Vec<String>,
+    /// The technical detail, verbatim in every language: Copy and the log
+    /// carry it as the program reported it.
     detail: Option<String>,
+    /// Why a game did not start, kept typed (UX-B3).
+    failure: Option<LaunchFailure>,
     /// The refused game and the choice that can help it start.
     cartridge_action: Option<(String, String, CartridgeChoice)>,
     mega_cd_retry: Option<top_content::Source>,
     /// A file that is gone (UX-A5): the dialog offers Locate file… and,
     /// for an entry the library lists, Remove from library.
     missing_file: Option<MissingFile>,
+}
+
+/// Why a game did not start, as the launch-failure dialog words it in the
+/// interface language on every pass, so a language switch reaches it.
+struct LaunchFailure {
+    /// The game's title, or `None` when the library entry names none.
+    game: Option<String>,
+    problem: crate::load_error::Problem,
+    /// The dialog offers to start the disc as Mega CD.
+    mega_cd_note: bool,
+}
+
+impl LaunchFailure {
+    /// The dialog's title and lines in the interface language bound for
+    /// this pass.
+    fn text(&self) -> (String, Vec<String>) {
+        let title = match &self.game {
+            Some(game) => top_i18n::t!("error-launch-title", game = game.as_str()),
+            None => top_i18n::t!("error-launch-title-unknown"),
+        };
+        let mut lines = vec![self.problem.message()];
+        if self.mega_cd_note {
+            lines.push(top_i18n::t!("error-mega-cd-retry-note"));
+        }
+        (title, lines)
+    }
 }
 
 /// The missing file of a launch-failure dialog.
@@ -132,11 +164,12 @@ enum CartridgeChoice {
 }
 
 impl CartridgeChoice {
-    const fn label(self) -> &'static str {
+    /// The dialog button, in the interface language.
+    fn label(self) -> String {
         match self {
-            Self::Board => "Choose a cartridge board…",
-            Self::System => "Choose a cartridge system…",
-            Self::Bios(_) => "Open BIOS settings",
+            Self::Board => top_i18n::t!("error-action-choose-board"),
+            Self::System => top_i18n::t!("error-action-choose-system"),
+            Self::Bios(_) => top_i18n::t!("error-action-open-bios"),
         }
     }
 }
@@ -147,9 +180,41 @@ impl Dialog {
             title: title.into(),
             lines,
             detail: None,
+            failure: None,
             cartridge_action: None,
             mega_cd_retry: None,
             missing_file: None,
+        }
+    }
+
+    /// A launch failure: the `en-US` title and lines for tests and logs,
+    /// and the typed failure the dialog words on every pass.
+    fn launch_failure(failure: LaunchFailure) -> Self {
+        let (title, lines) =
+            top_i18n::with_locale(&top_i18n::LocaleSnapshot::source(), || failure.text());
+        Self {
+            title,
+            lines,
+            detail: Some(failure.problem.detail.clone()),
+            failure: Some(failure),
+            cartridge_action: None,
+            mega_cd_retry: None,
+            missing_file: None,
+        }
+    }
+
+    /// The title and lines to draw this pass: a launch failure in the
+    /// interface language, any other dialog as it was made. Lines added
+    /// after a failure's own (configuration warnings) follow as they are.
+    fn text(&self) -> (String, Vec<String>) {
+        match &self.failure {
+            Some(failure) => {
+                let (title, mut lines) = failure.text();
+                let own = lines.len();
+                lines.extend(self.lines.iter().skip(own).cloned());
+                (title, lines)
+            }
+            None => (self.title.clone(), self.lines.clone()),
         }
     }
 }

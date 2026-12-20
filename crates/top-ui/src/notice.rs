@@ -54,7 +54,8 @@ pub fn ask(ui: &Ui, message: &Message<'_>) -> Answer {
     let id = Id::unique("application notice");
     let detail = message
         .detail
-        .map(|detail| format!("Technical detail: {detail}"));
+        // The detail itself stays as the program reported it (UX-B3).
+        .map(|detail| top_i18n::t!("dialog-technical-detail", detail = detail));
     let mut dialog = Dialog::new(id, message.title).tone(Tone::Warning);
     if let Some(detail) = &detail {
         dialog = dialog.description(detail);
@@ -93,7 +94,8 @@ pub fn ask(ui: &Ui, message: &Message<'_>) -> Answer {
             {
                 return Answer::Secondary(secondary);
             }
-            let label = message.dismiss.unwrap_or("Done");
+            let done = top_i18n::t!("dialog-done");
+            let label = message.dismiss.unwrap_or(done.as_str());
             let dismiss = if message.action.is_some() {
                 Button::secondary(label)
             } else {
