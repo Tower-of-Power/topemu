@@ -90,3 +90,352 @@
 //!    `src/gb/io.c:392–420`.
 //! 4. TopEmu, `crates/top-sm83/src/lib.rs:455–514,563–604` at
 //!    `c6937599426ce93e17dc3c64116220601f5ec503`.
+
+use top_state::{MemBlock, Pod, StateError, Stateful};
+
+/// Overflow reload pipeline state for `TIMA` (`$FF05`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+#[repr(u8)]
+pub enum ReloadPhase {
+    /// Normal counting.
+    Idle = 0,
+    /// `TIMA` wrapped `$FF -> $00`; reads `$00` for four CPU T-cycles before
+    /// loading `TMA` and raising `IF.2`. A `TIMA` write cancels both.
+    Pending = 1,
+    /// Reload aperture M-cycle (four CPU T-cycles). A `TIMA` write is ignored;
+    /// a `TMA` write updates both `TMA` and `TIMA`.
+    Reloading = 2,
+}
+
+/// Divider falling-edge outputs emitted on one CPU T-cycle or reset.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent divider tap edge outputs"
+)]
+pub struct DividerEdges {
+    /// Mature `TIMA` reload raised `IF.2`.
+    pub tima_irq: bool,
+    /// Falling edge on the `DIV-APU` frame-sequencer tap (bit 12 normal, bit 13 double).
+    pub div_apu_fall: bool,
+    /// Falling edge on the slow serial divider tap (bit 7).
+    pub serial_slow_fall: bool,
+    /// Falling edge on the CGB fast serial divider tap (bit 2).
+    pub serial_fast_fall: bool,
+}
+
+impl DividerEdges {
+    pub const NONE: Self = Self {
+        tima_irq: false,
+        div_apu_fall: false,
+        serial_slow_fall: false,
+        serial_fast_fall: false,
+    };
+}
+
+/// Deterministic state of the Game Boy 16-bit system counter and `TIMA` timer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+pub struct GbTimerState {
+    #[id(1)]
+    pub div_counter: u16,
+    #[id(2)]
+    pub tima: u8,
+    #[id(3)]
+    pub tma: u8,
+    #[id(4)]
+    pub tac: u8,
+    #[id(5)]
+    pub reload_phase: ReloadPhase,
+    #[id(6)]
+    pub reload_ticks: u8,
+    #[id(7)]
+    pub stopped: bool,
+    #[id(8)]
+    pub div_hold_ticks: u8,
+    #[id(9)]
+    pub pending_div_reset: bool,
+    #[id(10)]
+    pub pending_tac_write: Option<u8>,
+}
+
+impl GbTimerState {
+    /// Cold power-on timer state (PC `$0000`, boot ROM entry).
+    #[must_use]
+    pub const fn cold() -> Self {
+        Self {
+            div_counter: 0,
+            tima: 0,
+            tma: 0,
+            tac: 0,
+            reload_phase: ReloadPhase::Idle,
+            reload_ticks: 0,
+            stopped: false,
+            div_hold_ticks: 0,
+            pending_div_reset: false,
+            pending_tac_write: None,
+        }
+    }
+
+    /// Deterministic post-boot handover timer state with the given 16-bit divider phase.
+    #[must_use]
+    pub const fn handover(div_counter: u16) -> Self {
+        Self {
+            div_counter,
+            tima: 0,
+            tma: 0,
+            tac: 0,
+            reload_phase: ReloadPhase::Idle,
+            reload_ticks: 0,
+            stopped: false,
+            div_hold_ticks: 0,
+            pending_div_reset: false,
+            pending_tac_write: None,
+        }
+    }
+
+    /// Divider tap bit index in CPU T-cycle units for `TAC[1:0]`.
+    #[must_use]
+    pub const fn tap_bit(tac: u8) -> u8 {
+        match tac & 0x03 {
+            0 => 9,
+            1 => 3,
+            2 => 5,
+            _ => 7,
+        }
+    }
+
+    /// Instantaneous `AND(TAC.2, DIV[tap])` input to the `TIMA` falling-edge detector.
+    #[must_use]
+    pub const fn timer_signal(div_counter: u16, tac: u8) -> bool {
+        (tac & 0x04) != 0 && ((div_counter >> Self::tap_bit(tac)) & 1) != 0
+    }
+
+    /// Visible `DIV` register (`$FF04`, bits 15:8 of the internal counter).
+    #[must_use]
+    pub const fn read_div(&self) -> u8 {
+        self.div_counter.to_be_bytes()[0]
+    }
+
+    /// Visible `TIMA` register (`$FF05`). Reads `$00` during the four-T-cycle pending window.
+    #[must_use]
+    pub const fn read_tima(&self) -> u8 {
+        if matches!(self.reload_phase, ReloadPhase::Pending) {
+            0
+        } else {
+            self.tima
+        }
+    }
+
+    /// Visible `TMA` register (`$FF06`).
+    #[must_use]
+    pub const fn read_tma(&self) -> u8 {
+        self.tma
+    }
+
+    /// Visible `TAC` register (`$FF07`, upper five bits forced high).
+    #[must_use]
+    pub const fn read_tac(&self) -> u8 {
+        0xf8 | (self.tac & 0x07)
+    }
+
+    /// Stage a `$FF04` (`DIV`) write from step 2; applied in step 4 of the same tick.
+    pub const fn stage_div_reset(&mut self) {
+        self.pending_div_reset = true;
+    }
+
+    /// Stage a `$FF07` (`TAC`) write from step 2; evaluated on the pre-advance divider in step 4.
+    pub const fn stage_tac_write(&mut self, value: u8) {
+        self.pending_tac_write = Some(value & 0x07);
+    }
+
+    /// Apply a CPU write to `$FF05` (`TIMA`).
+    ///
+    /// - During `Pending`, stores `value` and cancels both the reload and `IF.2`.
+    /// - During `Reloading`, the reload wins and the write is ignored.
+    /// - During `Idle`, stores `value` without triggering overflow.
+    pub const fn write_tima(&mut self, value: u8) {
+        match self.reload_phase {
+            ReloadPhase::Idle => self.tima = value,
+            ReloadPhase::Pending => {
+                self.tima = value;
+                self.reload_phase = ReloadPhase::Idle;
+                self.reload_ticks = 0;
+            }
+            ReloadPhase::Reloading => {}
+        }
+    }
+
+    /// Apply a CPU write to `$FF06` (`TMA`).
+    ///
+    /// During `Reloading`, also updates `TIMA` with the new reload byte.
+    pub const fn write_tma(&mut self, value: u8) {
+        self.tma = value;
+        if matches!(self.reload_phase, ReloadPhase::Reloading) {
+            self.tima = value;
+        }
+    }
+
+    /// Reset and freeze `DIV` on `STOP` entry (`Completion::StopEnter`).
+    pub fn enter_stop(&mut self, double_speed: bool) -> DividerEdges {
+        let edges = self.reset_divider_now(double_speed);
+        self.stopped = true;
+        self.div_hold_ticks = 0;
+        self.pending_div_reset = false;
+        edges
+    }
+
+    /// Release `STOP` freeze (`Completion::StopLeave`). When `IME` is clear,
+    /// hold reset for four additional CPU T-cycles per the `SameBoy` wake path.
+    pub const fn leave_stop(&mut self, ime: bool) {
+        self.stopped = false;
+        self.div_hold_ticks = if ime { 0 } else { 4 };
+    }
+
+    /// Reset `DIV` for a CGB speed switch (`Completion::SpeedSwitch`).
+    pub fn reset_for_speed_switch(&mut self, double_speed: bool) -> DividerEdges {
+        self.pending_div_reset = false;
+        self.reset_divider_now(double_speed)
+    }
+
+    /// Advance the divider and timer by one CPU T-cycle (ADR-0025 §3.2 step 4).
+    ///
+    /// Evaluates any staged `TAC` write on the pre-advance divider phase, advances
+    /// the mature reload pipeline, then applies the natural divider increment or
+    /// staged `DIV` reset and any resulting falling-edge `TIMA` increment.
+    pub fn tick_t_cycle(&mut self, double_speed: bool) -> DividerEdges {
+        // 1. Advance an already-open reload phase by one T-cycle.
+        let mut tima_irq = false;
+        let mut matured_now = false;
+        match self.reload_phase {
+            ReloadPhase::Idle => {}
+            ReloadPhase::Pending => {
+                self.reload_ticks -= 1;
+                if self.reload_ticks == 0 {
+                    self.tima = self.tma;
+                    self.reload_phase = ReloadPhase::Reloading;
+                    self.reload_ticks = 4;
+                    tima_irq = true;
+                    matured_now = true;
+                }
+            }
+            ReloadPhase::Reloading => {
+                self.reload_ticks -= 1;
+                if self.reload_ticks == 0 {
+                    self.reload_phase = ReloadPhase::Idle;
+                }
+            }
+        }
+
+        // 2. Evaluate a staged TAC write against the pre-advance divider phase.
+        let mut tima_edge = false;
+        if let Some(new_tac) = self.pending_tac_write.take() {
+            let old_sig = Self::timer_signal(self.div_counter, self.tac);
+            let new_sig = Self::timer_signal(self.div_counter, new_tac);
+            self.tac = new_tac;
+            if old_sig && !new_sig {
+                tima_edge = true;
+            }
+        }
+
+        // 3. Advance the divider (or apply staged DIV reset) and detect falling edges.
+        let old_div = self.div_counter;
+        let new_div = if self.pending_div_reset {
+            self.pending_div_reset = false;
+            0
+        } else if self.stopped {
+            0
+        } else if self.div_hold_ticks > 0 {
+            self.div_hold_ticks -= 1;
+            0
+        } else {
+            old_div.wrapping_add(1)
+        };
+        let old_sig = Self::timer_signal(old_div, self.tac);
+        let new_sig = Self::timer_signal(new_div, self.tac);
+        self.div_counter = new_div;
+
+        if old_sig && !new_sig {
+            tima_edge = true;
+        }
+
+        // Suppress a coincident TIMA increment into a reload that just committed.
+        if tima_edge && !matured_now {
+            self.clock_tima();
+        }
+
+        let div_apu_bit = if double_speed { 13 } else { 12 };
+        DividerEdges {
+            tima_irq,
+            div_apu_fall: bit_fell(old_div, new_div, div_apu_bit),
+            serial_slow_fall: bit_fell(old_div, new_div, 7),
+            serial_fast_fall: bit_fell(old_div, new_div, 2),
+        }
+    }
+
+    fn reset_divider_now(&mut self, double_speed: bool) -> DividerEdges {
+        let old_div = self.div_counter;
+        let old_sig = Self::timer_signal(old_div, self.tac);
+        self.div_counter = 0;
+        if old_sig {
+            self.clock_tima();
+        }
+        let div_apu_bit = if double_speed { 13 } else { 12 };
+        DividerEdges {
+            tima_irq: false,
+            div_apu_fall: bit_fell(old_div, 0, div_apu_bit),
+            serial_slow_fall: bit_fell(old_div, 0, 7),
+            serial_fast_fall: bit_fell(old_div, 0, 2),
+        }
+    }
+
+    fn clock_tima(&mut self) {
+        let (next, overflow) = self.tima.overflowing_add(1);
+        self.tima = next;
+        if overflow {
+            self.reload_phase = ReloadPhase::Pending;
+            self.reload_ticks = 4;
+        }
+    }
+}
+
+const fn bit_fell(old: u16, new: u16, bit: u8) -> bool {
+    ((old >> bit) & 1) == 1 && ((new >> bit) & 1) == 0
+}
+
+impl Stateful for GbTimerState {
+    type Scalars = GbTimerState;
+    type Config = ();
+    const CHUNK: [u8; 4] = *b"GBTM";
+    const VERSION: u16 = 1;
+
+    fn config(&self) -> &() {
+        &()
+    }
+
+    fn save_scalars(&self, out: &mut Self) {
+        *out = *self;
+    }
+
+    fn load_scalars(&mut self, src: &Self) {
+        *self = *src;
+    }
+
+    fn blocks<F: FnMut(&MemBlock)>(&self, _f: F) {}
+    fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, _f: F) {}
+
+    fn validate(s: &Self, (): &()) -> Result<(), StateError> {
+        let phase_ticks_ok = match s.reload_phase {
+            ReloadPhase::Idle => s.reload_ticks == 0,
+            ReloadPhase::Pending | ReloadPhase::Reloading => (1..=4).contains(&s.reload_ticks),
+        };
+        if s.tac > 7
+            || !phase_ticks_ok
+            || s.div_hold_ticks > 4
+            || (s.stopped && s.div_counter != 0)
+            || s.pending_tac_write.is_some_and(|v| v > 7)
+        {
+            return Err(StateError::InvalidScalar);
+        }
+        Ok(())
+    }
+}
