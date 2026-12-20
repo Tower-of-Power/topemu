@@ -4,8 +4,7 @@
 use crate::Madam;
 use crate::audio_dma::AUDIO_DMA_IDLE;
 use crate::state::{
-    ABORT_MASK, DMA_PBUS_LEN_INDEX, DMA_VDL_HEAD_INDEX, HCNT_MASK, MATRIX_CTRL_MASK,
-    MATRIX_STATUS_MASK, STATUS_MASK,
+    ABORT_MASK, DMA_PBUS_LEN_INDEX, DMA_VDL_HEAD_INDEX, HCNT_MASK, MATRIX_CTRL_MASK, STATUS_MASK,
 };
 
 /// MADAM `ABORT` (`0x0020`) cause bit masks (spec register map).
@@ -181,14 +180,15 @@ impl Madam {
                 self.state.dma_stack[((offset - 0x0400) / 4) as usize] = value;
             }
             0x0600..=0x069C => self.state.matrix_stack[((offset - 0x0600) / 4) as usize] = value,
-            0x07F0 => self.state.matrix_ctrl |= value & MATRIX_CTRL_MASK,
-            0x07F4 => self.state.matrix_ctrl &= !(value & MATRIX_CTRL_MASK),
-            0x07FC => {
-                // CORE1 stub (full matrix math lands in #654): record op nibble
-                // with busy bits [1:0] clear so status polling completes.
-                let op = (value & 0x0F) << 4;
-                self.state.matrix_status = op & MATRIX_STATUS_MASK;
+            0x07F0 => {
+                self.state.matrix_ctrl |= value & MATRIX_CTRL_MASK;
+                self.sync_matrix_early_busy();
             }
+            0x07F4 => {
+                self.state.matrix_ctrl &= !(value & MATRIX_CTRL_MASK);
+                self.sync_matrix_early_busy();
+            }
+            0x07FC => self.trigger_matrix_sync(value),
             _ => {}
         }
     }
@@ -334,6 +334,7 @@ impl Madam {
     /// fences, DMA descriptors and other registers (`board.rs` note 8).
     pub fn soft_reset(&mut self) {
         self.reset_cel_for_soft_reset();
+        self.reset_matrix_for_soft_reset();
         self.state.mctl &= !mctl::PBUS_DMA;
         self.state.pbus_effect = None;
         self.state.audio_channel = AUDIO_DMA_IDLE;

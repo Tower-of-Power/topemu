@@ -5,6 +5,7 @@ use top_state::{Pod, StateError};
 
 use crate::audio_dma::AUDIO_DMA_IDLE;
 use crate::cel::{CelPacketMode, CelPhase, CelRmwState};
+use crate::matrix::MatrixPhase;
 
 /// Cold retail `MSYSBits` value: 1 MiB VRAM (`[2:0] = 1`), 1 MiB DRAM set 0
 /// (`[4:3] = 1`), and 1 MiB DRAM set 1 (`[6:5] = 1`).
@@ -104,8 +105,8 @@ impl MadamRevision {
     }
 }
 
-/// Scalar block for the `MADA` chunk (`v7`, adding PBUS DMA, SPORT, VDL DMA, audio DMA,
-/// and resumable CEL1/CEL2/CEL3 coded, packed, and PIXC RMW engine state).
+/// Scalar block for the `MADA` chunk (`v8`, adding PBUS DMA, SPORT, VDL DMA, audio DMA,
+/// resumable CEL1/CEL2/CEL3/CEL4 geometry/winding state, and the resumable MADAM matrix engine).
 /// Decode into a copy, then validate before replacing the running state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct MadamState {
@@ -247,6 +248,26 @@ pub struct MadamState {
     pub(crate) cel_pkt_sample: u16,
     #[id(69)]
     pub(crate) cel_rmw_state: CelRmwState,
+    #[id(70)]
+    pub(crate) cel_rendered_any: bool,
+    #[id(71)]
+    pub(crate) matrix_phase: MatrixPhase,
+    #[id(72)]
+    pub(crate) matrix_early_at: u64,
+    #[id(73)]
+    pub(crate) matrix_ready_at: u64,
+    #[id(74)]
+    pub(crate) matrix_pending_bank: u8,
+    #[id(75)]
+    pub(crate) matrix_pending_status: u32,
+    #[id(76)]
+    pub(crate) matrix_pending_out_mask: u8,
+    #[id(77)]
+    pub(crate) matrix_pending_ext_mask: u8,
+    #[id(78)]
+    pub(crate) matrix_pending_out: [u32; 4],
+    #[id(79)]
+    pub(crate) matrix_pending_ext: [u32; 4],
 }
 
 impl MadamState {
@@ -325,6 +346,16 @@ impl MadamState {
             cel_pkt_skip_rem: 0,
             cel_pkt_sample: 0,
             cel_rmw_state: CelRmwState::None,
+            cel_rendered_any: false,
+            matrix_phase: MatrixPhase::Idle,
+            matrix_early_at: 0,
+            matrix_ready_at: 0,
+            matrix_pending_bank: 0,
+            matrix_pending_status: 0,
+            matrix_pending_out_mask: 0,
+            matrix_pending_ext_mask: 0,
+            matrix_pending_out: [0; 4],
+            matrix_pending_ext: [0; 4],
         }
     }
 
@@ -351,6 +382,7 @@ impl MadamState {
             || self.vdl_row_pixels > 1024
             || !self.valid_audio_dma()
             || !self.valid_cel()
+            || !self.valid_matrix()
         {
             return Err(StateError::InvalidScalar);
         }

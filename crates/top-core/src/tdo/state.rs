@@ -6,7 +6,10 @@ use sha2::{Digest as _, Sha256};
 use top_arm::armv3::{Arm60, Arm60State};
 use top_clio::{self, ClioState};
 use top_dspp::{self, DsppState};
-use top_madam::{self, AUDIO_INTER_BURST_B_TICKS, MAX_CEL_DELAY_B_TICKS, MadamState};
+use top_madam::{
+    self, AUDIO_INTER_BURST_B_TICKS, MAX_CEL_DELAY_B_TICKS, MAX_MATRIX_DELAY_B_TICKS, MadamState,
+    MatrixPhase,
+};
 use top_state::{
     Form, Pod, Put, Scratch, StateError, Stateful,
     file::{
@@ -314,6 +317,22 @@ impl Stateful for TdoMachine {
             .saturating_mul(u64::from(bus_period));
         let gap_duration = AUDIO_INTER_BURST_B_TICKS.saturating_mul(u64::from(bus_period));
         let cel_delay_bound = MAX_CEL_DELAY_B_TICKS.saturating_mul(u64::from(bus_period));
+        let matrix_delay_bound = MAX_MATRIX_DELAY_B_TICKS.saturating_mul(u64::from(bus_period));
+        let matrix_phase = s.madam.matrix_phase();
+        let bad_matrix_cut = match matrix_phase {
+            MatrixPhase::Idle => false,
+            MatrixPhase::Running => {
+                s.madam.matrix_early_at() < cut.edge
+                    || s.madam.matrix_ready_at() < cut.edge
+                    || s.madam.matrix_early_at() > cut.edge.saturating_add(matrix_delay_bound)
+                    || s.madam.matrix_ready_at() > cut.edge.saturating_add(matrix_delay_bound)
+            }
+            MatrixPhase::Finishing => {
+                s.madam.matrix_early_at() > cut.edge
+                    || s.madam.matrix_ready_at() < cut.edge
+                    || s.madam.matrix_ready_at() > cut.edge.saturating_add(matrix_delay_bound)
+            }
+        };
         if s.madam.active_dma_effect().is_some_and(|effect| {
             effect < cut.edge
                 || effect - cut.edge > dma_duration
@@ -322,6 +341,7 @@ impl Stateful for TdoMachine {
                     .is_none_or(|grant| grant < s.board.in_flight_end)
         }) || s.madam.audio_gap_until() > cut.edge.saturating_add(gap_duration)
             || s.madam.cel_ready_at() > cut.edge.saturating_add(cel_delay_bound)
+            || bad_matrix_cut
             || s.board.in_flight_end
                 > cut
                     .edge
