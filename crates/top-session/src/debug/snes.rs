@@ -26,13 +26,15 @@ use top_host_api::{
     AccessKind, AccessPhase, AccessSpace, AddressSpace, BeamPosition, CallHistory, CdlConfig,
     CdlFlags, CdlSummary, CpuActivity, DebugCpu, DebugError, DebugStop, LastWriter, ListingLine,
     Location, MutationOrigin, Probe, Register, RegisterPoke, Rule, RuleAction, RuleId,
-    RuleSelector, SourceId, StepUnit, StopDetail, StopReason, TraceCpuMask, TranscriptView,
+    RuleSelector, SourceId, SourceView, StepUnit, StopDetail, StopReason, TraceCpuMask,
+    TranscriptView,
     snes::{ARAM, CPU, CPU_MASK, DSP, LOGICAL, ROM, SMP, SMP_LOGICAL, SMP_MASK, SRAM, WRAM},
 };
 use top_probe::snes::{
     BusObserver, Decoded, decode_spc, decode_with_flags, matches_access, matches_execute,
     matches_spc_access,
 };
+use top_probe::snes_symbols::SnesSymbols;
 
 use super::access_observer::SharedObserver;
 use super::mutation::EntryKind;
@@ -101,6 +103,7 @@ pub struct SnesDebugSession {
     smp_stack: SnesCallStack,
     cdl: Option<SnesCdl>,
     cdl_epoch: u64,
+    pub(super) symbols: SnesSymbols,
     pub(super) mutations: SnesMutations,
     cpu_pending_fetch: Option<CpuFetch>,
     cpu_pending_hw_irq: Option<(u32, u16)>,
@@ -121,6 +124,7 @@ impl SnesDebugSession {
             smp_stack: SnesCallStack::new(false),
             cdl: None,
             cdl_epoch: 0,
+            symbols: SnesSymbols::default(),
             mutations: SnesMutations::default(),
             cpu_pending_fetch: None,
             cpu_pending_hw_irq: None,
@@ -1064,7 +1068,7 @@ impl Probe for SnesDebugSession {
             pc,
             bytes: row.bytes,
             complete: true,
-            label: None,
+            label: self.resolve_symbol(master, pc),
         })
     }
 
@@ -1086,9 +1090,11 @@ impl Probe for SnesDebugSession {
                 Ok(ListingLine {
                     pc: row.pc,
                     bytes: row.bytes,
-                    label: None,
+                    label: self.resolve_symbol(master, row.pc),
                     text: row.text,
-                    target: None,
+                    target: row
+                        .target
+                        .and_then(|target| self.resolve_symbol(master, target)),
                 })
             })
             .collect()
@@ -1106,6 +1112,27 @@ impl Probe for SnesDebugSession {
                 .map(|(_, text)| text),
             _ => None,
         }
+    }
+
+    fn symbol_at(&self, master: SourceId, pc: u32, _bank: Option<u16>) -> Option<(String, u32)> {
+        self.resolve_symbol(master, pc)
+    }
+
+    fn space_symbol(&self, space: AddressSpace, offset: u64) -> Option<(String, u32)> {
+        self.resolve_space_symbol(space, offset)
+    }
+
+    fn source_view(
+        &self,
+        master: SourceId,
+        pc: Option<u32>,
+        interleaved: bool,
+    ) -> Option<SourceView> {
+        self.snes_source_view(master, pc, interleaved)
+    }
+
+    fn break_at_label(&mut self, name: &str) -> Result<RuleId, DebugError> {
+        self.snes_break_at_label(name)
     }
 
     fn registers(&self, master: SourceId) -> Result<Vec<Register>, DebugError> {
