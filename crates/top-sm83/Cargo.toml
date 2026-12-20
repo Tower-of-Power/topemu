@@ -7,5 +7,8 @@ license.workspace = true
 rust-version.workspace = true
 description = "Sharp SM83 CPU core (Game Boy family) for TopEmu"
 
+[dependencies]
+top-state = { path = "../top-state" }
+
 [lints]
 workspace = true

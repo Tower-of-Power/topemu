@@ -3700,6 +3700,9 @@ dependencies = [
 [[package]]
 name = "top-sm83"
 version = "0.1.0"
+dependencies = [
+ "top-state",
+]
 
 [[package]]
 name = "top-sms"
@@ -3824,6 +3827,7 @@ dependencies = [
  "top-m68000",
  "top-opn2",
  "top-psg",
+ "top-sm83",
  "top-state",
  "top-time",
  "top-tlcs900",
