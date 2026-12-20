@@ -9,9 +9,19 @@
 
 What are the measured gain, AC coupling, clipping and mute behaviour from the SGB cartridge edge to multi-out on each board revision?
 
-## Evidence and settlement
+## Why it matters
 
-Fullsnes gives the stereo cartridge pins and the mixer mute path. Mesen2 gates the GB contribution with the SPC-side mute. Emulator output scales describe their own mixing conventions. Run separate synthetic GB DAC and S-DSP tones of known amplitude, measure at the cartridge edge and multi-out by side and revision, and capture the responses to APU mute and GB reset.
+Accuracy of Game Boy cartridge audio level, analog filtering, and reset or mute transients mixed into SNES multi-out depends on measured board gain and coupling.
+
+## What the references say
+
+- **Fullsnes** (single-source): documents the stereo cartridge pins and the mixer mute path.
+- **Mesen2** (single-source): gates the GB contribution with the SPC-side mute.
+- **Gain and coupling** (unknown): emulator output scales describe only their own mixing conventions.
+
+## How it could be settled
+
+Run separate synthetic GB DAC and S-DSP tones of known amplitude, measure at the cartridge edge and multi-out by side and revision, and capture the responses to APU mute and GB reset.
 
 ## Current implementation choice
 

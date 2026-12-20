@@ -9,9 +9,20 @@
 
 Can the S-CPU see partly overwritten packet bytes while ready from a previous packet remains set? Which latch result wins when acknowledgement and a new stop pulse are close together? What happens on physical ICD2 when $6003 D5..4 is 2?
 
-## Evidence and settlement
+## Why it matters
 
-Mesen2 and ares expose a single receive store and clear ready on byte-zero reads. bsnes v115 consumes a software queue on status reads. Pan Docs lists command values 0, 1 and 3 for one, two and four pads. Mesen2 models field 2 as four pads at the register level. Sweep the timing of SNES read strobes relative to known alternating packet bytes and stop pulses, and independently drive each pad mode from an S-CPU fixture while logging GB JOYP IDs.
+Packet overrun handling and unofficial `$6003` multiplayer register modes depend on how concurrent stop pulses, read acknowledgements, and reserved mode values behave.
+
+## What the references say
+
+- **Mesen2 and ares** (consensus): expose a single receive store and clear ready on byte-zero (`$7000`) reads.
+- **bsnes v115** (single-source, diverging): consumes a software queue on status reads.
+- **Pan Docs** (single-source): lists command values 0, 1 and 3 for one, two and four pads.
+- **Mesen2** (single-source): models `$6003` D5..4 value 2 as four pads at the register level.
+
+## How it could be settled
+
+Sweep the timing of SNES read strobes relative to known alternating packet bytes and stop pulses, and independently drive each pad mode from an S-CPU fixture while logging GB `JOYP` IDs.
 
 ## Current implementation choice
 

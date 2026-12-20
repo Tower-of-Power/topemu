@@ -9,9 +9,19 @@
 
 Which ICD2 registers, row bytes and controller latches survive GB-only reset and console reset? What is the oscillator output phase across a $6003 write, including a write during the prescaler period and release of GB reset?
 
-## Evidence and settlement
+## Why it matters
 
-Mesen2 and ares agree on the divider values and start the GB on run-bit assertion. They initialize the bridge's row buffer differently and reset different state on GB release. Existing emulators establish no silicon-level phase for a live divider transition. Monitor the ICD2-to-GB clock and reset pins while a synthetic SNES program strobes divider and run-bit transitions. Prime the pad, packet and video ports with known patterns and inspect them on both resets.
+First-frame readiness and deterministic timing around GB-only reset, console reset, and live clock-divider changes depend on exact retention and prescaler phase.
+
+## What the references say
+
+- **Mesen2 and ares** (consensus): agree on the divider values and start the GB on run-bit assertion.
+- **Row buffer and reset retention** (diverging references): they initialize the bridge's row buffer differently and reset different state on GB release.
+- **Live divider transition phase** (unknown): existing emulators establish no silicon-level phase for a live divider transition.
+
+## How it could be settled
+
+Monitor the ICD2-to-GB clock and reset pins while a synthetic SNES program strobes divider and run-bit transitions. Prime the pad, packet and video ports with known patterns and inspect them on both resets.
 
 ## Current implementation choice
 

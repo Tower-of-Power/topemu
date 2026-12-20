@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Super Game Boy / Super Game Boy 2 — ICD2-N / ICD2-R, SGB-CPU 01 / CPU SGB2.
 //! X9-SNES-SGB. Part of #953. Part of #651.
 //!
@@ -389,6 +390,16 @@
 //!   covers packet overwrite/acknowledgement races and reserved pad mode.
 //! - [U-3074](../../../../../docs/unknowns/U-3074-snes-sgb-audio-pins.md)
 //!   covers cartridge audio gain, coupling and mute response.
+//!
+//! Sibling GB-side ICD2 unknowns:
+//! - [U-2072](../../../../../docs/unknowns/U-2072-gb-sgb-icd2-register-decode-and-revisions.md)
+//!   covers ICD2 partial address decode, `$600F` revisions and `$6000`/`$7000` edges.
+//! - [U-2073](../../../../../docs/unknowns/U-2073-gb-sgb-icd2-clock-divider-and-reset-phase.md)
+//!   covers ICD2 clock-divider live switching and reset phase on the GB side.
+//! - [U-2074](../../../../../docs/unknowns/U-2074-gb-sgb-icd2-row-buffer-and-lcd-edge-timing.md)
+//!   covers ICD2 LCD pin sync edges and row-buffer boundaries.
+//! - [U-2075](../../../../../docs/unknowns/U-2075-gb-sgb-packet-mlt-edge-cases-and-analog-audio.md)
+//!   covers malformed `JOYP` packet edge cases, `MLT_REQ` code 2 and analog audio.
 //!
 //! # References
 //!

@@ -9,9 +9,19 @@
 
 When do the row status and write bank change relative to the last pixel, HBlank and VBlank? What does a read return during a write to the same bank? Which state changes when LCDC disables and re-enables capture mid-row?
 
-## Evidence and settlement
+## Why it matters
 
-Mesen2 advances at the last pixel and resets its row counter at VBlank entry. ares advances at its horizontal reset and resets the row counter at the next frame. Fullsnes warns against active-bank reads and reports the last visible row value in VBlank. Capture ICD2/LCD pins and time S-CPU polls and burst reads around numbered strip boundaries, including LCD off/on and GB-only reset.
+Row status and bank visibility determine which character row the SNES BIOS can safely DMA without tearing or stale reads.
+
+## What the references say
+
+- **Mesen2** (single-source): advances at the last pixel and resets its row counter at VBlank entry.
+- **ares** (single-source, diverging from Mesen2): advances at its horizontal reset and resets the row counter at the next frame.
+- **Fullsnes** (single-source): warns against active-bank reads and reports the last visible row value in VBlank.
+
+## How it could be settled
+
+Capture ICD2/LCD pins and time S-CPU polls and burst reads around numbered strip boundaries, including LCD off/on and GB-only reset.
 
 ## Current implementation choice
 
