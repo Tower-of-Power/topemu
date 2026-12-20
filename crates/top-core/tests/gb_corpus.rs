@@ -383,10 +383,13 @@ impl Observer for SerialSniffer {
 #[ignore = "requires $TOP_CORPUS_DIR/testroms/gb/game-boy-test-roms-v7.0"]
 fn mooneye_dmg_mgb_core1_acceptance_suite() {
     for case in MOONEYE_CASES {
-        let rom = load_verified_rom(case.path, case.sha1);
+        let path = case.path;
+        let profile = case.profile;
+        let expected = case.expected;
+        let rom = load_verified_rom(path, case.sha1);
         let mut sys = System::<Gb>::gb_power_on(
             GbConfig {
-                profile: case.profile,
+                profile,
                 seed: 0x546f_7765_724f_6650,
                 boot: BootSource::DeterministicHandover,
             },
@@ -394,7 +397,7 @@ fn mooneye_dmg_mgb_core1_acceptance_suite() {
             None,
             INSTANCE,
         )
-        .unwrap_or_else(|e| panic!("{}: power_on failed: {e}", case.path));
+        .unwrap_or_else(|e| panic!("{path}: power_on failed: {e}"));
 
         let mut slot = sys.slot();
         let deadline = case.timeout_secs * TICKS_PER_SEC;
@@ -423,12 +426,8 @@ fn mooneye_dmg_mgb_core1_acceptance_suite() {
 
         assert_eq!(
             outcome,
-            Some(case.expected),
-            "{} on {:?}: expected {:?}, got {:?}",
-            case.path,
-            case.profile,
-            case.expected,
-            outcome
+            Some(expected),
+            "{path} on {profile:?}: expected {expected:?}, got {outcome:?}",
         );
     }
 }
@@ -437,7 +436,9 @@ fn mooneye_dmg_mgb_core1_acceptance_suite() {
 #[ignore = "requires $TOP_CORPUS_DIR/testroms/gb/game-boy-test-roms-v7.0"]
 fn blargg_cpu_and_timing_serial_suite() {
     for case in BLARGG_CASES {
-        let rom = load_verified_rom(case.path, case.sha1);
+        let path = case.path;
+        let timeout_secs = case.timeout_secs;
+        let rom = load_verified_rom(path, case.sha1);
         let mut sys = System::<Gb>::gb_power_on(
             GbConfig {
                 profile: case.profile,
@@ -448,11 +449,11 @@ fn blargg_cpu_and_timing_serial_suite() {
             None,
             INSTANCE,
         )
-        .unwrap_or_else(|e| panic!("{}: power_on failed: {e}", case.path));
+        .unwrap_or_else(|e| panic!("{path}: power_on failed: {e}"));
 
         let mut exec = Inspect::trace(SerialSniffer::default(), TableKind::Fast);
         let mut slot = sys.slot();
-        let deadline = case.timeout_secs * TICKS_PER_SEC;
+        let deadline = timeout_secs * TICKS_PER_SEC;
         let mut now = 0u64;
         let mut passed = false;
 
@@ -469,16 +470,14 @@ fn blargg_cpu_and_timing_serial_suite() {
             }
             assert!(
                 !text.contains("Failed"),
-                "{} failed with serial output:\n{text}",
-                case.path
+                "{path} failed with serial output:\n{text}",
             );
         }
 
         let text = String::from_utf8_lossy(&exec.obs.bytes);
         assert!(
             passed,
-            "{} timed out after {}s; serial output:\n{text}",
-            case.path, case.timeout_secs
+            "{path} timed out after {timeout_secs}s; serial output:\n{text}",
         );
     }
 }

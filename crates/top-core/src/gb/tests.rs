@@ -10,7 +10,7 @@ use top_bus::{
 };
 use top_sm83::{BusEvent, Idu, Kind};
 use top_state::StateError;
-use top_time::{DomainId, GbTimebase, Time};
+use top_time::{GbTimebase, Time};
 
 use super::*;
 use crate::{
@@ -322,17 +322,28 @@ fn gb_cut_repeated_lcdc() {
 fn gb_cut_deadline_ties() {
     // 1. Real beats Ceiling: after a RealVBlank cut, the next physical VBlank lands
     //    at exact `F + 280_896 == D`. Priority rule 1 requires RealVBlank to win over Ceiling.
-    let spin: &[u8] = &[0x18, 0xfe];
-    let mut sys = boot_dmg(spin);
+    //    Clear boot IF.0 first so we can also assert VBlank IF.0 stays pending across the cut.
+    let clear_and_spin: &[u8] = &[0xaf, 0xe0, 0x0f, 0x18, 0xfe];
+    let mut sys = boot_dmg(clear_and_spin);
     let (r0, _, _) = run_frame_with_video(&mut sys, FIELD * 2);
     let b0 = r0.boundary.unwrap();
     assert_eq!(b0.reason, GbCutReason::RealVBlank);
+    assert_eq!(
+        sys.gb_board().if_reg & 0x01,
+        0,
+        "VBlank IF.0 must remain pending before the exclusive line-144 cut"
+    );
 
     let (r1, _, _) = run_frame_with_video(&mut sys, b0.at + FIELD * 2);
     let b1 = r1.boundary.unwrap();
     assert_eq!(b1.at, b0.at + FIELD);
     assert_eq!(b1.reason, GbCutReason::RealVBlank);
     assert!(b1.aligned);
+    assert_ne!(
+        sys.gb_board().if_reg & 0x01,
+        0,
+        "VBlank IF.0 must be raised once execution enters line 144"
+    );
 
     // Queue a host button press stamped AT the exact next real VBlank cut `b1.at + FIELD`.
     let tie_at = Time::gb(b1.at + FIELD);
@@ -344,11 +355,12 @@ fn gb_cut_deadline_ties() {
     // Input stamped AT `tie_at` must STILL be pending (not applied before the exclusive cut)!
     assert_eq!(sys.gb_joypad().pressed, 0x00);
 
-    // Advancing 16 ticks past `tie_at` applies the pending input and raises VBlank IF.0.
+    // Advancing 16 ticks past `tie_at` applies the pending host input.
     run_to(&mut sys, tie_at.edge + M_CYCLE);
     assert_eq!(sys.gb_joypad().pressed, gb_buttons::A);
 
     // 2. Synthetic beats Ceiling: on cold boot with LCD off at `t = 0`, `off_at + FIELD == D`.
+    let spin: &[u8] = &[0x18, 0xfe];
     let mut cold = System::gb_power_on(
         GbConfig {
             profile: GbProfile::DmgB,
@@ -410,6 +422,15 @@ fn gb_cut_split_prefix() {
     run_to(&mut unbroken, cut + 1);
     run_to(&mut split, cut + 1);
     assert_eq!(hash_state(&mut unbroken), hash_state(&mut split));
+}
+
+#[test]
+fn gb_cut_split_prefix_debugger_stop() {
+    let spin: &[u8] = &[0x18, 0xfe];
+    let mut unbroken = boot_dmg(spin);
+    let (r_ref, d_ref, _) = run_frame_with_video(&mut unbroken, FIELD * 2);
+    let cut = r_ref.boundary.unwrap().at;
+    let h_ref = hash_state(&mut unbroken);
 
     // Debugger stop mid-frame followed by frame step (`StopSite::FieldEnd`).
     let mut dbg = boot_dmg(spin);
@@ -989,11 +1010,8 @@ fn oam_dma_start_restart_timing_and_mono_e000_mirror() {
     assert_eq!(dma.byte_index, 0);
 }
 
-#[test]
-fn pure_bus_ownership_predicates_dmg_and_cgb() {
-    // DMG shared Main bus: OAM DMA from $C000 conflicts with both cart ROM and WRAM,
-    // while HRAM ($FF80) stays Grant and OAM reads return $FF.
-    let dmg_strobe = ArbitrationStrobe {
+const fn sample_dmg_dma_strobe() -> ArbitrationStrobe {
+    ArbitrationStrobe {
         profile: GbProfile::DmgB,
         double_speed: false,
         ppu_mode: 0,
@@ -1010,7 +1028,14 @@ fn pure_bus_ownership_predicates_dmg_and_cgb() {
         vram_dma_source_addr: 0,
         ppu_fetching_vram: false,
         ppu_fetching_oam: false,
-    };
+    }
+}
+
+#[test]
+fn pure_bus_ownership_predicates_dmg() {
+    // DMG shared Main bus: OAM DMA from $C000 conflicts with both cart ROM and WRAM,
+    // while HRAM ($FF80) stays Grant and OAM reads return $FF.
+    let dmg_strobe = sample_dmg_dma_strobe();
     assert_eq!(bus_of(GbProfile::DmgB, 0x0150), Bus::Main);
     assert_eq!(bus_of(GbProfile::DmgB, 0xc500), Bus::Main);
     assert_eq!(owner(&dmg_strobe, Bus::Main), BusOwner::OamDma);
@@ -1040,13 +1065,17 @@ fn pure_bus_ownership_predicates_dmg_and_cgb() {
             also_write_at: None,
         }
     );
+}
 
-    // CGB split buses: WRAM DMA leaves cartridge open; cartridge DMA redirects WRAM to alias.
+#[test]
+fn pure_bus_ownership_predicates_cgb_and_oam_corruption() {
+    let base = sample_dmg_dma_strobe();
+    // CGB split buses: cartridge DMA redirects WRAM to alias; VRAM DMA holds CPU globally.
     let cgb_cart_dma = ArbitrationStrobe {
         profile: GbProfile::CgbE,
         oam_dma_source_bus_addr: 0x3010,
         oam_dma_next_source: 0x3011,
-        ..dmg_strobe
+        ..base
     };
     assert_eq!(bus_of(GbProfile::CgbE, 0x0150), Bus::Cartridge);
     assert_eq!(bus_of(GbProfile::CgbE, 0xc123), Bus::Wram);
@@ -1055,7 +1084,6 @@ fn pure_bus_ownership_predicates_dmg_and_cgb() {
         CpuAccessDecision::ReadAt(0xd123) // C000 | ((3011-1) & 1000) | 0123 = D123
     );
 
-    // VRAM DMA hold blocks all CPU accesses globally.
     let hdma_strobe = ArbitrationStrobe {
         vram_dma_holding_cpu: true,
         ..cgb_cart_dma
@@ -1073,7 +1101,7 @@ fn pure_bus_ownership_predicates_dmg_and_cgb() {
         ppu_oam_read_open: false,
         ppu_oam_write_open: false,
         ppu_oam_row: Some(5),
-        ..dmg_strobe
+        ..base
     };
     assert_eq!(
         oam_corruption(
@@ -1097,6 +1125,48 @@ fn pure_bus_ownership_predicates_dmg_and_cgb() {
         ),
         OamCorruptionEvent::Read(5)
     );
+}
+
+#[test]
+fn device_if_edge_at_m_cycle_end_visible_in_same_commit() {
+    // ADR-0025 §3.2 step 7: a device IF edge maturing at an exact M-cycle end
+    // (VBlank line 144, dot 0 at `262_864 = 16_429 * 16` after DMG handover) must be
+    // sampled by that same M-cycle's `Sm83::complete()` rather than delayed 1 M-cycle.
+    let setup: &[u8] = &[
+        0x3e, 0x01, 0xe0, 0xff, // ld a, $01; ldh [$ffff], a (IE = VBlank)
+        0xaf, 0xe0, 0x0f, // xor a; ldh [$ff0f], a (clear boot IF.0)
+        0xfb, // ei
+        0x00, // nop (IME becomes true; remaining ROM bytes are $00 NOP sled)
+    ];
+    let mut rom = make_rom(setup, 0x00, 0x00, 0x01);
+    // VBlank handler at $0040: `ld a, $42; jr -2`.
+    rom[0x0040..0x0044].copy_from_slice(&[0x3e, 0x42, 0x18, 0xfe]);
+
+    let mut sys = System::gb_power_on(GbConfig::dmg_handover(), rom, None, INSTANCE).unwrap();
+    // DMG handover starts at (line 153, dot 404); line 144 dot 0 lands at
+    // (52 + 144 * 456) * 4 = 262_864 ticks = exact 16_429 * M_CYCLE.
+    let vblank_at: u64 = (52 + 144 * 456) * 4;
+    assert_eq!(vblank_at % M_CYCLE, 0);
+
+    // Stop at the exclusive cut `vblank_at`: IF.0 is still 0, and the NOP fetched
+    // during `[vblank_at - 16, vblank_at)` is awaiting its step-7 commit at `vblank_at`.
+    run_to(&mut sys, vblank_at);
+    assert_eq!(sys.gb_board().if_reg & 0x01, 0);
+    assert!(sys.gb_ime());
+    let pc_before_commit = sys.gb_registers().pc;
+    let expected_return_pc = pc_before_commit.wrapping_add(1);
+
+    // Interrupt dispatch takes exactly 5 M-cycles (`DISPATCH[0..5]`). If step 7 sampled
+    // IF.0 at `vblank_at`, dispatch starts immediately at `vblank_at` and finishes at
+    // `vblank_at + 5 * M_CYCLE`, entering $0040 with `expected_return_pc` pushed on SP.
+    // A 1-M-cycle delay would still be mid-dispatch and push `expected_return_pc + 1`.
+    run_to(&mut sys, vblank_at + 5 * M_CYCLE + 1);
+    let r = sys.gb_registers();
+    assert_eq!(r.pc, 0x0040);
+    assert!(!sys.gb_ime());
+    assert_eq!(sys.gb_board().if_reg & 0x01, 0);
+    let pushed_pc = u16::from_le_bytes([sys.gb_peek(r.sp), sys.gb_peek(r.sp.wrapping_add(1))]);
+    assert_eq!(pushed_pc, expected_return_pc);
 }
 
 // ===========================================================================

@@ -8,8 +8,11 @@
 //!
 //! Designed behind a clean board-facing boundary so `#786` (I-GB-PPU1) swaps in
 //! the full `top-gb-ppu` pixel-FIFO raster without churning `board.rs` or the
-//! ADR-0025 §4 frame-cut detector. Launch still refuses `GameBoy`/`GameBoyColor`
-//! until SESSION/DESK (`#798`/`#817`), so no `HackId` entry is registered here.
+//! ADR-0025 §4 frame-cut detector. Fine `LY` exposure/report delays (`+2`/`+3`/`+4`
+//! dots), VBlank `IF.0` assertion at line `144 + 5` dots, and line-153 dots `0–1`
+//! reporting `152` are intentionally deferred to `#786` PPU1. Launch still refuses
+//! `GameBoy`/`GameBoyColor` until SESSION/DESK (`#798`/`#817`), so no `HackId`
+//! entry is registered here.
 
 use top_bus::av::{FrameSink, PixelCode, SourceId, Span};
 use top_state::{MemBlock, Pod, StateError, Stateful};

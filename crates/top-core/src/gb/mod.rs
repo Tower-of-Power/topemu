@@ -158,6 +158,20 @@ pub struct GbFrameRun<R> {
     pub boundary: Option<GbFrameBoundary>,
 }
 
+impl<R> GbFrameRun<R> {
+    /// Execution outcome for this bounded frame run.
+    #[must_use]
+    pub const fn outcome(&self) -> &RunOutcome<R> {
+        &self.outcome
+    }
+
+    /// Recognized logical frame boundary if the run ended on a frame cut.
+    #[must_use]
+    pub const fn boundary(&self) -> Option<GbFrameBoundary> {
+        self.boundary
+    }
+}
+
 /// Reusable recovery and equality slots for bounded Game Boy frame runs.
 pub struct GbFrameWorkspace<'a> {
     pub recovery: &'a mut Slot<Machine>,
@@ -194,6 +208,36 @@ pub struct GbVideoStart {
 }
 
 impl GbVideoStart {
+    /// Accepted start tick `F` captured when opening this logical frame.
+    #[must_use]
+    pub const fn start_edge(self) -> u64 {
+        self.at
+    }
+
+    /// Tick offset into the opening scanline (`0` when aligned to line start or LCD off).
+    #[must_use]
+    pub const fn line_offset(self) -> u32 {
+        self.offset
+    }
+
+    /// Opening visible raster index (`0..=143`).
+    #[must_use]
+    pub const fn raster(self) -> u16 {
+        self.raster
+    }
+
+    /// Frame sequence index before this logical frame completes.
+    #[must_use]
+    pub const fn sequence(self) -> u64 {
+        self.sequence
+    }
+
+    /// Whether this opening cut begins a complete logical frame.
+    #[must_use]
+    pub const fn is_complete(self) -> bool {
+        self.complete
+    }
+
     /// Finalize the `FieldWriter` after reaching a logical frame boundary.
     #[must_use]
     pub fn finish<'a>(self, system: &System<Gb>, writer: FieldWriter<'a>) -> Field<'a> {
@@ -828,6 +872,7 @@ fn init_subsystems(
     GbSerialState,
     GbDmaState,
 ) {
+    // R-SYS §5: DMG/MGB power on with OBP0/OBP1 floating high ($FF); CGB initializes them to $00.
     let obp = if profile.is_monochrome() { 0xff } else { 0x00 };
     if boot.has_rom() {
         (
@@ -841,6 +886,8 @@ fn init_subsystems(
         )
     } else {
         let h = boot::handover_state(profile, cart_cfg.header_checksum);
+        let mut dma = GbDmaState::cold(profile);
+        dma.reg_ff46 = h.dma_latch;
         (
             Sm83::new(profile.sm83_model(), h.registers),
             GbBoardState::handover(seed, profile, h.if_reg, h.ie_reg, h.apu_regs),
@@ -848,7 +895,7 @@ fn init_subsystems(
             GbTimerState::handover(h.div_counter),
             GbJoypadState::handover(),
             GbSerialState::handover(h.serial_clock_phase),
-            GbDmaState::cold(profile),
+            dma,
         )
     }
 }
@@ -933,6 +980,9 @@ impl Machine {
             } else {
                 GbCutReason::RealVBlank
             };
+            // Boot-field exception: the opening field from `t = 0` has no prior boundary,
+            // so treat it as raster-aligned when it finishes on a real VBlank cut; every
+            // later field requires its previous boundary to also have been a real VBlank cut.
             let prev_real = self
                 .board
                 .last_boundary
@@ -1039,10 +1089,7 @@ impl Machine {
             // Step 0c: Wake a stopped CPU if host input pulled a selected joypad line low.
             self.check_stop_wake(at);
 
-            // Step 0d: Complete an M-cycle ending at `at`, release DMA slots, and grant next M-cycle.
-            self.cpu_boundary_and_grant(exec, at);
-
-            // Step 1: Physical gates, OAM DMA byte transfer, PPU dot, joypad settling.
+            // Step 1: Physical gates, PPU dot, joypad settling.
             self.step_devices_phase1(at, output);
 
             // Step 2: Granted CPU strobe if due at `at`.
@@ -1064,13 +1111,10 @@ impl Machine {
                 self.board.next_div_tick_at = at.saturating_add(self.board.cpu_t_ticks());
             }
 
-            // Step 7: Mid-cycle HALT sample on DMG/MGB if due at `at`.
-            if matches!(self.cpu.dormant(), Some(Dormant::Halted))
-                && self.board.halt_sample_at == at
-            {
-                let _ = self.cpu.sample_dormant(self.cpu_inputs());
-                self.board.halt_sample_at = u64::MAX;
-            }
+            // Step 7: CPU boundary — sample IRQ & commit M-cycle after device steps 1–6
+            // (ADR-0025 §3.2 step 7), release ended DMA slot, handle mid-cycle HALT sample,
+            // and grant the next M-cycle (initiating its DMA byte copy if active).
+            self.step_cpu_boundary_and_grant(exec, at);
         }
     }
 
@@ -1176,8 +1220,14 @@ impl Machine {
         }
     }
 
-    fn cpu_boundary_and_grant<X: Exec>(&mut self, exec: &mut Execution<'_, X>, at: u64) {
-        // Complete an in-flight M-cycle ending at `at`.
+    fn step_cpu_boundary_and_grant<X: Exec>(&mut self, exec: &mut Execution<'_, X>, at: u64) {
+        // Mid-cycle HALT sample on DMG/MGB after device steps 1–6 (ADR-0025 §3.2 step 7).
+        if matches!(self.cpu.dormant(), Some(Dormant::Halted)) && self.board.halt_sample_at == at {
+            let _ = self.cpu.sample_dormant(self.cpu_inputs());
+            self.board.halt_sample_at = u64::MAX;
+        }
+
+        // Complete an in-flight M-cycle ending at `at`, sampling IRQ lines updated by steps 0–6.
         let mut completed_at = None;
         if let Some((timing, _)) = self.cpu.granted() {
             if timing.end != at {
@@ -1188,7 +1238,7 @@ impl Machine {
                 .cpu
                 .complete(seq, at, self.cpu_inputs())
                 .expect("complete granted SM83 M-cycle");
-            self.apply_cpu_completion(completion);
+            self.apply_cpu_completion(completion, at);
             completed_at = Some(at);
             let is_dormant = self.cpu.dormant().is_some();
             self.dma.end_m_cycle(is_dormant);
@@ -1226,6 +1276,16 @@ impl Machine {
         let Some(proposal) = self.cpu.proposal() else {
             return;
         };
+        self.grant_cpu_cycle(exec, proposal, at, completed_at);
+    }
+
+    fn grant_cpu_cycle<X: Exec>(
+        &mut self,
+        exec: &mut Execution<'_, X>,
+        proposal: Proposal,
+        at: u64,
+        completed_at: Option<u64>,
+    ) {
         let t_ticks = self.board.cpu_t_ticks();
         let end = at.saturating_add(t_ticks * 4);
         let effect = (proposal.kind != Kind::Internal).then_some(at.saturating_add(t_ticks * 3));
@@ -1240,6 +1300,9 @@ impl Machine {
             )
             .expect("grant SM83 M-cycle");
         self.board.cpu_next_at = end;
+        // OAM DMA copies one byte at the opening of each active transfer M-cycle
+        // (paused while CPU is Halted/Stopped).
+        self.step_dma_slot_copy(at);
 
         if X::OBSERVED {
             let addr = u32::from(proposal.addr);
@@ -1274,7 +1337,7 @@ impl Machine {
         exec.count(|c| c.masters[0].cycles += 1);
     }
 
-    fn apply_cpu_completion(&mut self, completion: Completion) {
+    fn apply_cpu_completion(&mut self, completion: Completion, at: u64) {
         match completion {
             Completion::None | Completion::StopLeave => {}
             Completion::Acknowledge(bit) => {
@@ -1293,8 +1356,20 @@ impl Machine {
                     self.apply_divider_edges(edges);
                     self.board.double_speed = !self.board.double_speed;
                     self.board.key1_arm = false;
+                    self.board.next_div_tick_at = at.saturating_add(self.board.cpu_t_ticks());
                 }
             }
+        }
+    }
+
+    fn step_dma_slot_copy(&mut self, at: u64) {
+        if let Some((eff_src, oam_idx)) = self.dma.begin_slot_copy(self.profile()) {
+            let byte = match eff_src {
+                Some(src_addr) => self.read_dma_source(src_addr, at),
+                None => 0xff,
+            };
+            let written = self.oam.set(usize::from(oam_idx), byte);
+            debug_assert!(written, "OAM DMA index < 160");
         }
     }
 
@@ -1302,19 +1377,6 @@ impl Machine {
         // Emit canonical blank marker once at the start of an LCD-off frame.
         if !self.ppu.lcd_enabled() && self.ppu.blank_span_pending() {
             self.ppu.emit_pending_blank_span(at, output);
-        }
-
-        // OAM DMA copies one byte at the start of an active transfer M-cycle
-        // (paused while CPU is Halted/Stopped).
-        if self.cpu.dormant().is_none() {
-            if let Some((eff_src, oam_idx)) = self.dma.begin_slot_copy(self.profile()) {
-                let byte = match eff_src {
-                    Some(src_addr) => self.read_dma_source(src_addr, at),
-                    None => 0xff,
-                };
-                let written = self.oam.set(usize::from(oam_idx), byte);
-                debug_assert!(written, "OAM DMA index < 160");
-            }
         }
 
         // Advance provisional PPU shell dot if due at `at`.
@@ -1465,7 +1527,7 @@ impl Machine {
     }
 
     fn read_raw(&mut self, addr: u16, at: u64) -> u8 {
-        let value = match addr {
+        match addr {
             0x0000..=0x7fff => {
                 if self.board.boot_overlay {
                     if let Some(byte) = self.boot.read(self.profile(), addr) {
@@ -1494,8 +1556,7 @@ impl Machine {
             0xff00..=0xff7f => self.read_io(addr),
             0xff80..=0xfffe => self.hram.get(usize::from(addr - 0xff80)).unwrap_or(0xff),
             0xffff => self.board.ie_reg,
-        };
-        value
+        }
     }
 
     fn write_raw(&mut self, addr: u16, value: u8, at: u64, output: &mut impl FrameSink) {
