@@ -521,6 +521,7 @@
 //! to an independent Stage 2 implementer using the spec and tests.
 
 mod apu_stub;
+mod board;
 mod joy;
 mod machine;
 mod nrom;
@@ -530,9 +531,14 @@ mod scheduler;
 mod state;
 
 #[cfg(test)]
+mod seam_tests;
+#[cfg(test)]
 mod tests;
 
+pub use top_cart::nes::board::{AudioStrobe, CpuBusOp, CpuReadResult, NesBoardTrait};
+
 pub use apu_stub::ApuFrameState;
+pub use board::NesBoard;
 pub use joy::{JoyButton, JoyPortsState};
 pub use machine::{NesMachine, NesPowerOnError, NesRasterPosition, RicohCpu};
 pub use nrom::{Mirroring, NromCart, NromLoadError, NromPrgRamPolicy};

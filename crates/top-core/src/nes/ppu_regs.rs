@@ -11,7 +11,9 @@
 use top_state::{MemBlock, MemClass, MemId, Pod, StateError};
 use top_time::{NesTimebase, NesTimingProfile};
 
-use super::nrom::{Mirroring, NromCart};
+#[cfg(test)]
+use super::NromCart;
+use super::{Mirroring, NesBoard, NesBoardTrait};
 
 pub(crate) const PPU_MEM_PATH: [u8; 4] = [2, 0, 0, 0];
 pub(crate) const PPU_CIRAM_KEY: u8 = 1;
@@ -396,8 +398,57 @@ impl PpuRegs {
         }
     }
 
+    /// Advance the PPU and publish the address change from the delayed PPUADDR transfer.
+    pub(crate) fn tick_dot_on_bus(
+        &mut self,
+        timing: NesTimingProfile,
+        board: &mut NesBoard,
+        m2_cycle: u64,
+    ) -> DotEvent {
+        let v = self.state.v & 0x3fff;
+        let event = self.tick_dot(timing);
+        let next_addr = self.state.v & 0x3fff;
+        if next_addr != v {
+            board.observe_ppu_addr(next_addr, m2_cycle);
+        }
+        event
+    }
+
     /// CPU read of a PPU register `$2000–$3FFF` (mirrored every 8 bytes).
-    pub fn read_reg(&mut self, addr: u16, timing: NesTimingProfile, cart: &NromCart) -> u8 {
+    pub(crate) fn read_reg_on_bus(
+        &mut self,
+        addr: u16,
+        timing: NesTimingProfile,
+        board: &mut NesBoard,
+        m2_cycle: u64,
+    ) -> u8 {
+        let v = self.state.v & 0x3fff;
+        let value = self.read_reg_with(addr, timing, |ppu, addr14| {
+            board.observe_ppu_addr(addr14, m2_cycle);
+            let external = external_read_addr(addr14);
+            board.read_ppu(external, ppu.ciram_window(external), m2_cycle)
+        });
+        let next_addr = self.state.v & 0x3fff;
+        if next_addr != v {
+            board.observe_ppu_addr(next_addr, m2_cycle);
+        }
+        value
+    }
+
+    #[cfg(test)]
+    pub(crate) fn read_reg(&mut self, addr: u16, timing: NesTimingProfile, cart: &NromCart) -> u8 {
+        self.read_reg_with(addr, timing, |ppu, addr14| {
+            let external = external_read_addr(addr14);
+            cart.peek_ppu(external, ppu.ciram_window(external))
+        })
+    }
+
+    fn read_reg_with(
+        &mut self,
+        addr: u16,
+        timing: NesTimingProfile,
+        read_external: impl FnOnce(&Self, u16) -> u8,
+    ) -> u8 {
         let latch = self.state.decay_io_latch();
         match addr & 0x0007 {
             0x0002 => {
@@ -445,7 +496,7 @@ impl PpuRegs {
                 }
                 self.state.ppudata_read_cooldown = 6;
                 let vaddr = self.state.v & 0x3fff;
-                let external = self.read_vram_external(vaddr, cart);
+                let external = read_external(self, vaddr);
                 let result = if vaddr >= 0x3f00 {
                     let pal_idx = palette_index(vaddr);
                     let raw_pal = self.palette.get(pal_idx).unwrap_or(0) & 0x3f;
@@ -475,12 +526,13 @@ impl PpuRegs {
     }
 
     /// CPU write to a PPU register `$2000–$3FFF` (mirrored every 8 bytes).
-    pub fn write_reg(
+    pub(crate) fn write_reg_on_bus(
         &mut self,
         addr: u16,
         value: u8,
         timing: NesTimingProfile,
-        cart: &mut NromCart,
+        board: &mut impl NesBoardTrait,
+        m2_cycle: u64,
     ) {
         // Every PPU port write refreshes all 8 bits of the I/O latch, including
         // $2002 and warm-up-inhibited writes (S-NES-PPU §§3, 4).
@@ -500,7 +552,11 @@ impl PpuRegs {
                 if self.state.in_warm_up() {
                     return;
                 }
+                let was_rendering = self.state.rendering_enabled();
                 self.state.mask = value;
+                if was_rendering && !self.state.rendering_enabled() {
+                    board.observe_ppu_addr(self.state.v & 0x3fff, m2_cycle);
+                }
             }
             0x0002 => {
                 // Read-only; latch already refreshed.
@@ -551,26 +607,38 @@ impl PpuRegs {
             }
             0x0007 => {
                 let vaddr = self.state.v & 0x3fff;
+                board.observe_ppu_addr(vaddr, m2_cycle);
                 if vaddr >= 0x3f00 {
                     let pal_idx = palette_index(vaddr);
                     let written = self.palette.set(pal_idx, value & 0x3f);
                     debug_assert!(written);
-                } else if vaddr < 0x2000 {
-                    cart.write_chr(vaddr, value);
                 } else {
-                    let ci = self.ciram_index(vaddr, cart.mirroring());
-                    let written = self.ciram.set(ci, value);
-                    debug_assert!(written);
+                    self.write_vram_external(vaddr, value, board, m2_cycle);
                 }
                 self.state.increment_v(timing);
+                let next_addr = self.state.v & 0x3fff;
+                if next_addr != vaddr {
+                    board.observe_ppu_addr(next_addr, m2_cycle);
+                }
             }
             _ => unreachable!("addr & 7 is in 0..=7"),
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn write_reg(
+        &mut self,
+        addr: u16,
+        value: u8,
+        timing: NesTimingProfile,
+        board: &mut impl NesBoardTrait,
+    ) {
+        self.write_reg_on_bus(addr, value, timing, board, 0);
+    }
+
     /// Side-effect-free peek of a PPU CPU-facing register (`$2000–$3FFF`).
     #[must_use]
-    pub fn peek_reg(&self, addr: u16, cart: &NromCart) -> u8 {
+    pub fn peek_reg(&self, addr: u16) -> u8 {
         let latch = self.state.peek_io_latch();
         match addr & 0x0007 {
             0x0002 => {
@@ -599,7 +667,6 @@ impl PpuRegs {
                     };
                     (masked & 0x3f) | (latch & 0xc0)
                 } else {
-                    let _ = cart;
                     self.state.read_buffer
                 }
             }
@@ -609,13 +676,10 @@ impl PpuRegs {
 
     /// Side-effect-free peek of 14-bit PPU address space (`$0000–$3FFF`).
     #[must_use]
-    pub fn peek_ppu(&self, addr14: u16, cart: &NromCart) -> u8 {
+    pub fn peek_ppu(&self, addr14: u16, board: &NesBoard) -> u8 {
         let addr = addr14 & 0x3fff;
-        if addr < 0x2000 {
-            cart.peek_chr(addr)
-        } else if addr < 0x3f00 {
-            let ci = self.ciram_index(addr, cart.mirroring());
-            self.ciram.get(ci).unwrap_or(0)
+        if addr < 0x3f00 {
+            board.peek_ppu(addr, self.ciram_window(addr))
         } else {
             let pal_idx = palette_index(addr);
             self.palette.get(pal_idx).unwrap_or(0) & 0x3f
@@ -676,23 +740,46 @@ impl PpuRegs {
         }
     }
 
-    fn read_vram_external(&self, addr14: u16, cart: &NromCart) -> u8 {
-        if addr14 < 0x2000 {
-            cart.peek_chr(addr14)
+    fn ciram_window_start(&self, addr14: u16) -> usize {
+        // Preserve the single 4 KiB Core1 block for legacy four-screen images.
+        if self.ciram.len() == CIRAM_4K {
+            usize::from(addr14 & 0x0800)
         } else {
-            let ci = self.ciram_index(addr14, cart.mirroring());
-            self.ciram.get(ci).unwrap_or(0)
+            0
         }
     }
 
-    fn ciram_index(&self, addr14: u16, mirroring: Mirroring) -> usize {
-        let offset = addr14 & 0x0fff;
-        let idx = match mirroring {
-            Mirroring::Horizontal => usize::from(((offset & 0x0800) >> 1) | (offset & 0x03ff)),
-            Mirroring::Vertical => usize::from(offset & 0x07ff),
-            Mirroring::FourScreen => usize::from(offset),
-        };
-        idx % self.ciram.len()
+    fn ciram_window(&self, addr14: u16) -> &[u8; CIRAM_2K] {
+        let start = self.ciram_window_start(addr14);
+        self.ciram.bytes()[start..start + CIRAM_2K]
+            .try_into()
+            .expect("fixed Core1 nametable RAM window")
+    }
+
+    fn write_vram_external(
+        &mut self,
+        addr14: u16,
+        value: u8,
+        board: &mut impl NesBoardTrait,
+        m2_cycle: u64,
+    ) {
+        // Commit changes through MemBlock's checkpoint write barrier.
+        let original = self.ciram_window(addr14);
+        let mut ciram = *original;
+        board.write_ppu(addr14, value, &mut ciram, m2_cycle);
+        if &ciram != original {
+            let written = self.ciram.write(self.ciram_window_start(addr14), &ciram);
+            debug_assert!(written);
+        }
+    }
+}
+
+const fn external_read_addr(addr14: u16) -> u16 {
+    // Palette reads refill the PPUDATA buffer from the nametable underneath.
+    if addr14 >= 0x3f00 {
+        addr14 & !0x1000
+    } else {
+        addr14
     }
 }
 
