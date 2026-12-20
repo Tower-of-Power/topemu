@@ -277,7 +277,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         // progress; an error here is its thread failing, and the new game
         // starts regardless.
         let close_span = staged.trace.step("close_previous_runtime_and_stream");
-        self.shell.background_game = false;
         let closed = self.close();
         drop(close_span);
         if let Some(message) = staged.files.notice.clone() {
@@ -659,6 +658,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             game.load_trace.finish("closed");
         }
         self.loading = None;
+        // The quick menu, the background session and the pause they hold
+        // end with the game (UX-A4).
+        self.session.reset();
         self.disc_prompt = None;
         self.import = None;
         self.mdplus_failure = None;

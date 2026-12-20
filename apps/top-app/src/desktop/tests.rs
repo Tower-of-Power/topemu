@@ -33,6 +33,7 @@ mod mld;
 #[path = "ngcd_tests.rs"]
 mod ngcd;
 include!("guest_tests.rs");
+include!("session_flow_tests.rs");
 
 #[test]
 fn palette_notice_is_once_per_session_and_preserves_pending_confirmations() {
