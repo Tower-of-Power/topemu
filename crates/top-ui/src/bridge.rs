@@ -250,6 +250,8 @@ pub struct UiBridge {
     focused: bool,
     /// The field that had text input on the last frame.
     editing: Option<egui::Id>,
+    /// The interface language bound for every pass (ADR-0023).
+    locale: top_i18n::LocaleSnapshot,
 }
 
 impl Default for UiBridge {
@@ -265,11 +267,28 @@ impl Default for UiBridge {
             ran: false,
             focused: true,
             editing: None,
+            locale: top_i18n::LocaleSnapshot::source(),
         }
     }
 }
 
 impl UiBridge {
+    /// Draw every following pass in `locale`. Switching takes effect on the
+    /// next pass with no restart; widget state survives because no widget
+    /// id depends on its text (ADR-0023 §8).
+    pub fn set_locale(&mut self, locale: top_i18n::LocaleSnapshot) {
+        if !self.locale.same(&locale) {
+            self.locale = locale;
+            self.ctx.request_repaint();
+        }
+    }
+
+    /// The interface language of the next pass.
+    #[must_use]
+    pub fn locale(&self) -> &top_i18n::LocaleSnapshot {
+        &self.locale
+    }
+
     /// Append desktop-provided fonts after Plex in both text families.
     pub fn set_font_fallbacks(&self, faces: impl IntoIterator<Item = (Vec<u8>, u32)>) {
         let mut defs = super::fonts();
@@ -411,7 +430,9 @@ impl UiBridge {
             data.insert_temp(source, pad);
             data.remove::<TypeAhead>(TypeAhead::key());
         });
-        let output = self.ctx.run_ui(raw, draw);
+        // Every `t!` in the pass sees the same language.
+        let ctx = &self.ctx;
+        let output = top_i18n::with_locale(&self.locale, || ctx.run_ui(raw, draw));
         let platform = output.platform_output;
         let ppp = output.pixels_per_point;
         let pixels = |r: egui::Rect| {

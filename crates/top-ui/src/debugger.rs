@@ -373,67 +373,69 @@ impl RuleEditor {
             (KIND_Z80_BUS_GRANT, "Z80 bus grant"),
         ];
         let mut command = None;
-        ui.collapsing("Conditional rule", |ui| {
-            let label = EVENTS.iter().find(|(k, _)| *k == self.kind).unwrap().1;
-            egui::ComboBox::from_label("Trigger")
-                .selected_text(label)
-                .show_ui(ui, |ui| {
-                    for (id, name) in EVENTS {
-                        ui.selectable_value(&mut self.kind, id, name);
+        egui::CollapsingHeader::new("Conditional rule")
+            .id_salt("conditional rule")
+            .show(ui, |ui| {
+                let label = EVENTS.iter().find(|(k, _)| *k == self.kind).unwrap().1;
+                egui::ComboBox::new("rule trigger", "Trigger")
+                    .selected_text(label)
+                    .show_ui(ui, |ui| {
+                        for (id, name) in EVENTS {
+                            ui.selectable_value(&mut self.kind, id, name);
+                        }
+                    });
+                let trigger = if self.kind == 0 {
+                    ui.horizontal(|ui| {
+                        let label = ui.label(format!("{} address", cpu.name));
+                        ui.text_edit_singleline(&mut self.pc).labelled_by(label.id);
+                    });
+                    parse_address(&self.pc)
+                        .and_then(|v| u32::try_from(v).ok())
+                        .map(RuleTrigger::Pc)
+                } else {
+                    Some(RuleTrigger::Event {
+                        kind: self.kind,
+                        claim: None,
+                    })
+                };
+                ui.horizontal(|ui| {
+                    let label = ui.label("Condition");
+                    ui.add(TextEdit::singleline(&mut self.condition).hint_text("Optional"))
+                        .labelled_by(label.id);
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.selectable_value(&mut self.action, RuleAction::Stop, "Stop");
+                    ui.selectable_value(&mut self.action, RuleAction::Mark, "Mark");
+                    let label = ui.label("Every Nth match");
+                    self.every = self.every.max(1);
+                    ui.add(egui::DragValue::new(&mut self.every).range(1..=u32::MAX))
+                        .labelled_by(label.id);
+                    ui.checkbox(&mut self.once, "Once");
+                    if ui
+                        .add_enabled(trigger.is_some(), Button::new("Add rule"))
+                        .clicked()
+                        && let Some(trigger) = trigger
+                    {
+                        let condition = self.condition.trim();
+                        command = Some(Command::SetRule(Rule {
+                            source: if self.kind == 0 {
+                                cpu.source
+                            } else {
+                                ANY_EVENT_SOURCE
+                            },
+                            selector: RuleSelector::Conditional {
+                                trigger,
+                                options: RuleOptions {
+                                    condition: (!condition.is_empty()).then(|| condition.into()),
+                                    action: self.action,
+                                    every: std::num::NonZeroU32::new(self.every),
+                                    once: self.once,
+                                },
+                            },
+                        }));
                     }
                 });
-            let trigger = if self.kind == 0 {
-                ui.horizontal(|ui| {
-                    let label = ui.label(format!("{} address", cpu.name));
-                    ui.text_edit_singleline(&mut self.pc).labelled_by(label.id);
-                });
-                parse_address(&self.pc)
-                    .and_then(|v| u32::try_from(v).ok())
-                    .map(RuleTrigger::Pc)
-            } else {
-                Some(RuleTrigger::Event {
-                    kind: self.kind,
-                    claim: None,
-                })
-            };
-            ui.horizontal(|ui| {
-                let label = ui.label("Condition");
-                ui.add(TextEdit::singleline(&mut self.condition).hint_text("Optional"))
-                    .labelled_by(label.id);
             });
-            ui.horizontal_wrapped(|ui| {
-                ui.selectable_value(&mut self.action, RuleAction::Stop, "Stop");
-                ui.selectable_value(&mut self.action, RuleAction::Mark, "Mark");
-                let label = ui.label("Every Nth match");
-                self.every = self.every.max(1);
-                ui.add(egui::DragValue::new(&mut self.every).range(1..=u32::MAX))
-                    .labelled_by(label.id);
-                ui.checkbox(&mut self.once, "Once");
-                if ui
-                    .add_enabled(trigger.is_some(), Button::new("Add rule"))
-                    .clicked()
-                    && let Some(trigger) = trigger
-                {
-                    let condition = self.condition.trim();
-                    command = Some(Command::SetRule(Rule {
-                        source: if self.kind == 0 {
-                            cpu.source
-                        } else {
-                            ANY_EVENT_SOURCE
-                        },
-                        selector: RuleSelector::Conditional {
-                            trigger,
-                            options: RuleOptions {
-                                condition: (!condition.is_empty()).then(|| condition.into()),
-                                action: self.action,
-                                every: std::num::NonZeroU32::new(self.every),
-                                once: self.once,
-                            },
-                        },
-                    }));
-                }
-            });
-        });
         command
     }
 }
@@ -1511,22 +1513,24 @@ impl Debugger {
 fn show_rule_hits(ui: &mut Ui, probe: &dyn Probe) {
     let hits = probe.rule_hits();
     if !hits.is_empty() {
-        ui.collapsing("Rule hits", |ui| {
-            for hit in hits.iter().rev() {
-                let result = match hit.category {
-                    top_host_api::RuleHitCategory::Unavailable { offset, reason } => {
-                        format!("Unavailable at byte {offset} ({reason})")
-                    }
-                    top_host_api::RuleHitCategory::Mark => "Mark".into(),
-                    top_host_api::RuleHitCategory::Stop => "Stop".into(),
-                };
-                let name = source_name(probe, SourceId(u32::from(hit.source)));
-                ui.label(format!(
-                    "Tick {}  {name}  #{}  {result}",
-                    hit.at.edge, hit.rule_id
-                ));
-            }
-        });
+        egui::CollapsingHeader::new("Rule hits")
+            .id_salt("rule hits")
+            .show(ui, |ui| {
+                for hit in hits.iter().rev() {
+                    let result = match hit.category {
+                        top_host_api::RuleHitCategory::Unavailable { offset, reason } => {
+                            format!("Unavailable at byte {offset} ({reason})")
+                        }
+                        top_host_api::RuleHitCategory::Mark => "Mark".into(),
+                        top_host_api::RuleHitCategory::Stop => "Stop".into(),
+                    };
+                    let name = source_name(probe, SourceId(u32::from(hit.source)));
+                    ui.label(format!(
+                        "Tick {}  {name}  #{}  {result}",
+                        hit.at.edge, hit.rule_id
+                    ));
+                }
+            });
     }
 }
 

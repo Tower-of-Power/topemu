@@ -617,6 +617,8 @@ impl EditorWindow {
                 _ => None,
             })
             .fold(0_i8, i8::saturating_add);
+        // The editor window speaks the main window's language.
+        self.bridge.set_locale(app.bridge.locale().clone());
         let mut frame = self
             .bridge
             .run(input, events.ui, |ui| app.music.show(ui, octave));

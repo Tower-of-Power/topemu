@@ -30,5 +30,6 @@ Follow [CONTRIBUTING.md](CONTRIBUTING.md). In addition:
   `cargo clippy --workspace --all-targets -- -D warnings`, and the focused tests
   for what you touched.
 - Keep build output and scratch files out of the repository tree.
-- Write everything in English. If you find nothing, say so and list what you
-  inspected.
+- Write everything in English. The single exception is `locales/<lang>/`,
+  which holds product text in that language (ADR-0023); everything else stays
+  English. If you find nothing, say so and list what you inspected.

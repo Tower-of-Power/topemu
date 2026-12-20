@@ -36,6 +36,8 @@ top-achievements = { path = "../../crates/top-achievements" }
 top-runtime = { path = "../../crates/top-runtime", features = ["meganet-gateway"] }
 top-session = { path = "../../crates/top-session" }
 top-ui = { path = "../../crates/top-ui" }
+# Interface translation (ADR-0023).
+top-i18n = { path = "../../crates/top-i18n" }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 top-gfx-gl = { path = "../../crates/top-gfx-gl" }

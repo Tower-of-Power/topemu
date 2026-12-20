@@ -34,6 +34,7 @@ use crate::{
     ListFocus,
     design::{self, Chip, DARK, Tone, radius, size, space, text},
 };
+use top_i18n::t;
 
 /// A shell-assigned identity, stable across catalog refreshes. The shell resolves
 /// it to a launch target. Two files with the same hash can have distinct IDs.
@@ -155,6 +156,8 @@ pub enum GameListCommand {
     DiscTarget(GameId, DiscTargetChoice),
     /// The first-run prompt's button: show the folder picker.
     AddFolder,
+    /// The first-run prompt's Language picker (ADR-0023).
+    Language(top_i18n::LanguageSetting),
     /// The library controls' Refresh button: rescan every folder.
     Refresh,
 }
@@ -2061,7 +2064,7 @@ fn draw_first_run(
 ) -> Option<GameListCommand> {
     ui.ctx().accesskit_node_builder(ui.unique_id(), |n| {
         n.set_role(Role::List);
-        n.set_label("Game collection");
+        n.set_label(t!("library-collection"));
         n.set_size_of_set(0);
     });
     ui.add_space(space::XL);
@@ -2069,19 +2072,23 @@ fn draw_first_run(
     ui.horizontal(|ui| {
         ui.add_space(space::SM);
         ui.vertical(|ui| {
-            ui.label(text::heading("Add a folder with your games"));
-            ui.label(text::help(
-                "The library lists the games in it and in its subfolders. \
-                 You can add more folders, or remove them, in Settings.",
-            ));
+            ui.label(text::heading(t!("library-first-run-heading")));
+            ui.label(text::help(t!("library-first-run-help")));
             ui.add_space(space::MD);
-            let button = ui.add(design::Button::primary("Add folder…"));
+            let label = t!("library-first-run-add-folder");
+            let button = ui.add(design::Button::primary(&label));
             *widget = Some(button.id);
             if focus.take_focus_request() {
                 button.request_focus();
             }
             if button.clicked() {
                 command = Some(GameListCommand::AddFolder);
+            }
+            // The player may not read English: the language comes first
+            // thing, before any folder (ADR-0023).
+            ui.add_space(space::LG);
+            if let Some(language) = crate::i18n::language_picker(ui, "first run") {
+                command = Some(GameListCommand::Language(language));
             }
         });
     });

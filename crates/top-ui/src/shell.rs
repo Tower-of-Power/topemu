@@ -194,6 +194,8 @@ pub enum ShellCommand {
     DiscTarget(GameId, crate::game_list::DiscTargetChoice),
     /// Show the folder picker and add the folders to the library.
     AddLibraryFolder,
+    /// Save the interface language and switch to it (ADR-0023).
+    SetLanguage(top_i18n::LanguageSetting),
     RefreshLibrary,
     OpenGame,
     CloseGame,
@@ -266,6 +268,7 @@ fn library_command(command: GameListCommand) -> ShellCommand {
         GameListCommand::DiscTarget(id, target) => ShellCommand::DiscTarget(id, target),
         GameListCommand::AddFolder => ShellCommand::AddLibraryFolder,
         GameListCommand::Refresh => ShellCommand::RefreshLibrary,
+        GameListCommand::Language(language) => ShellCommand::SetLanguage(language),
     }
 }
 

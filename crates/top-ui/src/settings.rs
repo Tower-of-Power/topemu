@@ -243,6 +243,9 @@ pub enum SettingsEdit {
         game: String,
         action: String,
     },
+    /// The interface language from the footer's picker (ADR-0023). The
+    /// shell saves it and gives the bridge a new locale snapshot.
+    Language(top_i18n::LanguageSetting),
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -672,15 +675,19 @@ impl OpenSettings {
         design::divider(ui, space::SM);
         let done = ui
             .horizontal(|ui| {
-                // Reserved footer slots for Language (B0) and Audience (A1).
+                // Footer slots for Language (B0) and Audience (A1).
                 // Interface preferences live here, keeping the owner's page list intact.
+                if let Some(language) = crate::i18n::language_picker(ui, "settings footer") {
+                    edits.push(SettingsEdit::Language(language));
+                }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if self.first_pass && !ui.is_sizing_pass() {
                         let id = ui.next_auto_id();
                         ui.memory_mut(|m| m.request_focus(id));
                         self.first_pass = false;
                     }
-                    let done = ui.add(design::Button::primary("Done"));
+                    let label = top_i18n::t!("settings-done");
+                    let done = ui.add(design::Button::primary(&label));
                     focus_ring(ui, &done);
                     done.clicked()
                 })
@@ -2330,7 +2337,7 @@ fn playback_controls(
     ui.add_space(12.);
     let mut speed = page.fast_forward_speed;
     ui.horizontal(|ui| {
-        let choice = ComboBox::from_label("Fast-forward speed")
+        let choice = ComboBox::new("fast-forward speed", "Fast-forward speed")
             .selected_text(speed.map_or_else(|| "Unlimited".into(), |cap| format!("{cap}×")))
             .show_ui(ui, |ui| {
                 for cap in [2, 3, 4, 8] {
