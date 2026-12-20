@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
-//! MOS Technology MCS6502 / MCS6507 and Ricoh RP2A03 / RP2A07 — NMOS CPU.
+//! MOS Technology MCS6502 / MCS6507, Ricoh RP2A03 / RP2A07 and Mikey 65SC02 — NMOS and CMOS CPU profiles.
 //!
 //! # Used in
 //!
-//! Atari VCS / 2600 (6507), Famicom and NTSC NES (2A03), PAL NES (2A07).
-//! The plain NMOS profile is the full-pin reference. Reserve Lynx CMOS
-//! and Atari 5200/7800 Sally below. \[1]\[3]\[6]\[9]\[16]\[19]
+//! Atari VCS / 2600 (6507), Famicom and NTSC NES (2A03), PAL NES (2A07),
+//! and Atari Lynx I / II (Mikey 65SC02). The plain NMOS profile is the
+//! full-pin reference. Atari 5200/7800 Sally is reserved below. \[1]\[3]\[6]\[9]\[16]\[19]
 //! (official pinouts, consensus high for boards).
 //!
 //! # Overview
@@ -50,7 +50,7 @@
 //! Atari 6507       A0–12    yes      none               reads
 //! Ricoh 2A03/2A07  A0–15    no       IRQ NMI, no SO     reads (internal RDY)
 //! 6502C Sally      A0–15    yes      IRQ NMI, SO TBD    any cycle boundary (HALT), pending #447
-//! Lynx 65SC02      pending  pending  pending            any boundary
+//! Lynx I / II      A0–15    yes      IRQ                any cycle boundary
 //! ```
 //!
 //! On Ricoh 2A03/2A07, a DMA attempt on a write waits for the next eligible
@@ -71,13 +71,297 @@
 //!
 //! ### 65SC02 variant (M-LYNX)
 //!
-//! Reserved for M-LYNX. See §2 for revision selection.
-//! Allow a later Lynx II sub-profile with Rockwell RMB/SMB/BBR/BBS if
-//! confirmed. Each reserved byte needs explicit length, cycles, accesses
-//! and effects. Leave CMOS decode, RMW dummy reads in place of NMOS dummy
-//! writes, D clearing on entry and interrupt timing to that section. Do
-//! not inherit NMOS illegal opcodes by default. \[4]\[5]\[16] (interface
-//! requirement, no claim of fitted silicon).
+//! Mikey integrates a CMOS 65C02-family CPU with a full 16-bit address bus,
+//! the shared programmer's registers above and a 16 MHz board clock. Four
+//! board ticks give the nominal 4 MHz rate. A normal memory cycle takes five
+//! ticks. Retail boards deliver maskable IRQ and reset. The period manual's
+//! external NMI path is for diagnostic hardware. Keep logical SYNC for the
+//! board and debugger, exposed as an internal signal in the retail profile. \[21]\[26]\[28] (official for the integrated core and clock
+//! model, single-source (Gearlynx) for the retail interrupt model).
+//!
+//! | CPU profile | Board selection | Low nibbles $7 and $F | $CB / $DB |
+//! |---|---|---|---|
+//! | 65SC02 | Lynx I | One-byte reserved NOPs | One-byte reserved NOPs |
+//! | 65SC02 with bit instructions | Lynx II | RMB/SMB and BBR/BBS | One-byte reserved NOPs |
+//!
+//! **1. Identify the fitted CPU.** The pinned reference chooses by explicit
+//! board model. Use two CPU identities under §2. The documented evidence
+//! supports the Lynx II bit-op profile as the reference default. The
+//! production cutoff and coverage across Mikey revisions remain U-2200.
+//! To identify a unit, run the four probes in `cpu.lnx` test 7. At zero-page
+//! $EA, apply $07 to $FF and $87 to $00. Then test $0F with $FE and $8F with
+//! $01, allowing the operand bytes to execute safely on the base profile.
+//! Expect the four diagnostics `FF 00 02 02` for the base profile and
+//! `FE 01 01 01` for the bit-op profile. Record board and Mikey markings
+//! together with the result. Felix and Holani implement the bit operations
+//! in a single CPU profile, so they do not establish which boards have them.
+//! \[21]–\[24]\[30] (single-source (Gearlynx) for model selection).
+//!
+//! On the bit-op profile, $07–$77 ending in $7 clear bits 0–7. $87–$F7
+//! ending in $7 set bits 0–7. Both use a two-byte, five-cycle zero-page RMW.
+//! $0F–$7F ending in $F branch if bits 0–7 are clear. $8F–$FF ending in $F
+//! branch if bits 0–7 are set. Bit branches consume three bytes and take
+//! five cycles untaken, six taken, and seven taken across a 256-byte CPU
+//! page. Neither family changes P. For the branch use F,O,R(z),D(z),O,
+//! then D(U) if taken, and another D(U) if taken across a page. U is PC
+//! after the displacement byte and the target is U plus signed displacement.
+//! The first zero-page read determines the condition. The dummy address
+//! and its placement use the WDC trace pending U-2204. Felix uses a second
+//! zero-page read after the displacement and charges five cycles irrespective
+//! of the outcome. \[21]–\[25]\[27] (consensus for bit effects, single-source
+//! (Gearlynx) for branch cycle totals as a Lynx contract).
+//!
+//! **2. Decode and reserved bytes.** Use the CMOS opcode matrix \[25] with
+//! the model overrides above and the complete NOP list below. The CMOS
+//! additions shared by both boards include BRA, (zp) addressing, STZ, TSB,
+//! TRB, BIT #/zp,X/abs,X, JMP (abs,X), PHX/PHY/PLX/PLY and INC/DEC A. BIT #
+//! affects only Z. Apply §4 notation to this table. Here Q is the opcode
+//! address, z is the byte read at Q+1, and all address additions wrap at
+//! their stated width. D reads discard the byte. All listed bus cycles
+//! are reads and the NOPs change only PC and elapsed time.
+//!
+//! | Bytes (hex) | Profile | Length / cycles | Bus sequence | Can accept IRQ after retirement |
+//! |---|---|---|---|---|
+//! | EA | Both | 1 / 2 | F, D(Q+1) | Yes |
+//! | x3, xB (x = 0–F) | Both | 1 / 1 | F | No |
+//! | x7, xF (x = 0–F) | Lynx I | 1 / 1 | F | No |
+//! | 02 22 42 62 82 C2 E2 | Both | 2 / 2 | F, D(Q+1) | Yes |
+//! | 44 | Both | 2 / 3 | F, D(Q+1), D(z) | Yes |
+//! | 54 D4 F4 | Both | 2 / 4 | F, D(Q+1), D(z), D((z+X) & $FF) | Yes |
+//! | DC FC | Both | 3 / 4 | F, D(Q+1), D(Q+2), D(Q+2) | Yes |
+//! | 5C | Both | 3 / 8 | F, D(Q+1), D(Q+2), D($FF00+z), four D($FFFF) | Yes |
+//!
+//! $CB and $DB belong to xB. Both retire immediately. The next byte is available for normal execution. Holani and Felix
+//! agree on this decode. Mednafen uses WAI/STP and WDC defines two distinct
+//! instructions there. \[21]\[23]–\[25]\[28] (consensus for the Lynx reference
+//! models, silicon confirmation U-2201). Gearlynx charges the multibyte
+//! cycles without explicitly reading the skipped bytes. The table fills
+//! those slots using WDC vector addresses, except $5C uses Felix's eight-cycle
+//! bus pattern to match the reference length and cost. Holani also charges
+//! eight cycles for $5C, with a different address sequence, while the actual
+//! pinned WDC vectors have four. Treat the skipped-byte reads as dummy cycles
+//! for page timing. U-2202 covers the provisional addresses and real strobes.
+//! \[21]\[23]–\[25]\[27]\[30] (consensus for NOP lengths and charged cycles in
+//! the reference models, single-source (Felix) for the $5C addresses).
+//!
+//! **3. Decimal and memory operations.** ADC/SBC with D set take one extra
+//! cycle after the operand read. Compute N and Z from the adjusted result.
+//! ADC adds the carry input to the low-digit sum. A low sum above 9 gets
+//! a +6 correction, with one carry into the upper digit. Take V from the
+//! signed overflow of the sum after applying that carry and before upper
+//! correction. An upper sum above 9 gets a +6 correction in its own digit.
+//! C reports carry out of the corrected byte. SBC starts with the binary
+//! difference including input borrow, sets V from that subtraction and
+//! sets C when the full difference is nonnegative. Subtract $06 for a
+//! low-digit borrow and $60 for a full-byte borrow, retaining the low
+//! eight bits. Use these rules for invalid digits as well. Decimal immediate
+//! ADC and SBC use D($007F) and D($0000), respectively, for the added cycle.
+//! Memory forms repeat the effective-address read and discard its value.
+//! These concrete extra-cycle addresses come from WDC, with no Lynx trace
+//! of the strobe (U-2203). \[21]\[25]\[27]\[30] (consensus
+//! for valid BCD and the extra cycle with Felix \[23], single-source
+//! (SingleStepTests) for the extra-cycle addresses).
+//!
+//! Memory RMW ends in R(E), D(E), W(E,new), using the first read as the
+//! input. This applies to shifts, rotates, INC, DEC, TSB, TRB and enabled
+//! RMB/SMB. TSB/TRB set Z from the old value AND A, then set/clear the bits
+//! selected by A. There is only one output write. Gearlynx accounts for
+//! the extra modify slot without an explicit read. Felix corroborates the
+//! CMOS read/read/write sequence. \[21]\[23]\[25]\[27] (consensus for one
+//! write, single-source (Felix) for a Lynx-targeted dummy read, U-2203).
+//!
+//! Use the WDC vector bus templates for compatible opcodes, including the
+//! last-operand dummy on indexed stores and on absolute-indexed INC/DEC.
+//! Gearlynx charges a fixed base for indexed reads and absolute-indexed
+//! shifts/rotates. Remove the WDC crossing-only dummy in the exact cases
+//! below. The arithmetic result, effective address and page-wrap rules
+//! still apply. In particular (zp) and (zp),Y read pointer high from
+//! (z+1) & $FF. Indexed zero-page operands wrap within zero page. The
+//! cross-page rule for ordinary relative branches still adds a cycle.
+//! \[21]\[25]\[27] (single-source (Gearlynx) for no indexed crossing
+//! penalty, U-2204).
+//!
+//! JMP ($6C) is F,O,O,R(p),D((p & $FF00) | ((p+1) & $FF)),R(p+1).
+//! The last read supplies the high byte, even when p = $xxFF. At that
+//! boundary the discard can read $xx00 and the final read uses the next
+//! page. JMP (abs,X) is F,O,O,D(Q+1),R(p+X),R(p+X+1). Both take six cycles
+//! in Gearlynx. Holani uses five for $6C and reads the corrected address.
+//! The six-cycle discard slots use the WDC vectors (U-2204).
+//! \[21]\[24]\[25]\[27]\[30] (consensus for the corrected target,
+//! single-source (Gearlynx) for the Lynx cycle total).
+//!
+//! **4. IRQ, BRK and reset.** Provisionally select the level IRQ at the
+//! completed opcode fetch using I as it stood before executing the opcode.
+//! If selected, enter after the instruction retires, except after the
+//! one-cycle reserved NOPs. While executing such NOPs reconsider the level
+//! on each fetch and suppress entry on each retirement. With a held IRQ,
+//! CLI followed by INC completes INC before entry. SEI and PLP use their
+//! old I at selection. RTI can also select an asserted level with the
+//! restored I at its completion. A pulse between the samples can be lost.
+//! Gearlynx supplies this instruction-level ordering. The actual sample
+//! tick, including after a bus hold, remains U-2205. \[21]\[24]\[30]
+//! (single-source (Gearlynx) for the sample policy, consensus for common
+//! x3/xB suppression).
+//!
+//! IRQ entry is seven cycles. At the resume PC U use F!, D(U), push PCH,
+//! PCL and old P with B=0 and bit 5 set, then read $FFFE low on cycle 6
+//! and $FFFF high on cycle 7. Clear live D and set live I after the P push,
+//! before the vector reads. BRK uses F, D+ for the signature at Q+1, then
+//! the same pushes and vector reads with return PC Q+2 and B=1. RTI
+//! restores D from the saved P. The dummy reads refine Gearlynx's charged
+//! cycles using Holani and the BRK vectors. \[21]\[24]\[25]\[27]\[30]
+//! (consensus for the entry state and vector order, U-2205 for phase).
+//! If IRQ selection coincides with the BRK fetch, the reference completes
+//! BRK, then enters the selected IRQ with the BRK target as its saved PC
+//! and the post-BRK I/D values. An IRQ first asserted after that selection
+//! point waits while I is set. Holani can instead replace BRK with IRQ
+//! when it selects at that opcode boundary. Test this race separately
+//! from the single-instruction BRK vectors (U-2205). \[21]\[24]\[25]
+//! (single-source (Gearlynx) for the Lynx collision).
+//!
+//! Reset clears D, sets I and reads $FFFC/$FFFD low then high. Gearlynx
+//! directly initializes the vector and register state. Use the §9
+//! seven-cycle reset boundary provisionally, with discarded reads and
+//! no stack writes, using deterministic session-seeded initial values
+//! for unspecified registers and flags (U-2206). \[21]\[24]–\[26]
+//! (consensus for the vector and CMOS flags).
+//!
+//! **5. Board register and bus timing contract.**
+//!
+//! | Address | Register | CPU-facing behavior |
+//! |---|---|---|
+//! | $FFF9 | MAPCTL | Set bit 0, 1, 2 or 3 to select DRAM in place of Suzy ($FC00–$FCFF), Mikey ($FD00–$FDFF), boot ROM ($FE00–$FFF7) or vectors ($FFFA–$FFFF), respectively. Bit 7 clear enables sequential timing. Lynx I reads the stored byte. Lynx II forces bits 4–6 high and inverts bit 7 on read. |
+//! | $FC90 | SUZYBUSEN | Write bit 0 to permit Suzy to use the bus when granted. |
+//! | $FC91 | SPRGO | Write bit 0 set to start sprite work. |
+//! | $FD90 | SDONEACK | Any write clears the latched Suzy completion. |
+//! | $FD91 | CPUSLEEP | Write zero to request the CPU-to-Suzy handoff. |
+//!
+//! \[22]\[26]\[29]\[30] (official register roles, hw-measured MAPCTL
+//! readback as reported in the page-mode guide, single-source (Gearlynx)
+//! for assigning the observed sleep gates to a zero write).
+//!
+//! - **Four vs. five ticks.** With sequential mode enabled, shorten
+//!   opcode and encoded operand fetches to four ticks if the fetch stream
+//!   and its memory row are available and the address low nibble is
+//!   nonzero. Charge five ticks for the first fetch and every $xxx0 fetch,
+//!   leaving the next byte eligible. Keep the stream across retirement,
+//!   including untaken or zero-displacement branches. A taken relative
+//!   branch to a different address closes it. Gearlynx keeps the logical
+//!   stream open through a direct absolute JMP. Apply the same rule to
+//!   its target provisionally (U-2207). Data, stack, vector, pointer and
+//!   RMW accesses take the normal cycle and close the stream. Dummy
+//!   cycles take five ticks and have the stream effect of their instruction
+//!   in the reference timing, so branch penalties and implied-instruction
+//!   dummies do not by themselves close it. Skipped NOP bytes have no
+//!   fetch discounts. I/O waits are board-owned and can stretch the
+//!   cycle with DTACK. Always-available registers and Suzy writes use
+//!   five ticks. Period ranges for Suzy reads and Mikey audio RAM are
+//!   9–15 and 5–20 ticks respectively. Use the device's access schedule
+//!   to resolve the receipt before the transfer effect. The period MAPCTL
+//!   reset value is $00. Gearlynx starts with the discount disabled until
+//!   MAPCTL changes. Use that pre-write timing provisionally (U-2207).
+//!   \[21]\[22]\[26]\[29] (hw-measured for the Lynx II basic fetch pattern
+//!   and data interruption, official register cycle ranges, single-source
+//!   (Gearlynx) for extrapolation to the other paths).
+//! - **Competing masters.** Protect each granted transfer. At the next
+//!   eligible boundary withhold grant for display DMA or refresh. Clear
+//!   physical row availability when either master takes DRAM. The next
+//!   CPU fetch needs a full cycle even if its address is sequential.
+//!   Gearlynx's LCD schedule uses eight bytes per burst, ten bursts per
+//!   active line with 192 ticks between opportunities and 28 ticks charged
+//!   per burst. Its separate refresh budget is four ticks per 256 elapsed
+//!   ticks, reset at horizontal blank and coalesced with LCD DMA on active
+//!   lines. The reference accounts for elapsed time in instruction batches.
+//!   Throttle the CPU with board holds at cycle boundaries, using the
+//!   published schedule and provisional grant ordering in U-2208.
+//!   \[22]–\[24]\[26]\[29] (official for CPU suspension, hw-measured for
+//!   observed DMA cadence, single-source (Gearlynx) for the stall budget).
+//! - **Sleep and wake.** Complete the CPUSLEEP write before withholding
+//!   subsequent CPU grants. Enter sleep only with pending sprite work,
+//!   SUZYBUSEN bit 0 set, the Suzy completion latch clear, and no asserted
+//!   Mikey IRQ. CPU I does not gate sleep prevention or wake. Suzy gets
+//!   the bus while the CPU sleeps, subject to display/refresh arbitration.
+//!   Mikey takes the bus back for display or refresh at a Suzy grant point.
+//!   The period upper bound from request to Suzy release is 40 ticks.
+//!   Completion latches Suzy-done and permits CPU execution to resume.
+//!   An asserted Mikey IRQ permits CPU execution to resume and requests
+//!   normal IRQ acceptance, with I still masking vectoring. Under the
+//!   reference Mikey wake path the resumed instruction gets the ordinary
+//!   opcode-time IRQ check. The wake alone does not latch Suzy-done, so
+//!   software may return the bus to the still-busy Suzy with CPUSLEEP.
+//!   \[23]\[26]\[29]\[30] (consensus for the IRQ and completion gates,
+//!   single-source (Gearlynx) for the provisional wake sequence, U-2209).
+//! - **Frozen interface.** The board uses opcode/operand kind and its
+//!   own fetch and row state to set cost, effect and line-sample ticks.
+//!   Hold either reads or writes before grant, preserve the proposal and
+//!   charge no CPU cycles during the hold. Apply the transfer and capture
+//!   line levels through the §2 receipt once. Save board ownership, sleep,
+//!   row state, grant, due edges and latched IRQ decision for replay.
+//!   Current proposals describe a read or a write. If a capture shows an
+//!   elapsed CPU cycle without a strobe or preemption after an irreversible
+//!   transfer edge, the interface has no direct representation for that
+//!   cycle or grant revocation. U-2202/U-2203/U-2208 track those cases.
+//!   Board wait before grant and an open timed receipt cover the currently
+//!   specified holds and stretches. \[17]\[22]\[26] (interface contract).
+//!
+//! **6. CPU1 vector set and exceptions.** Use SingleStepTests `65x02`
+//! `wdc65c02/v1` at \[27] under the §11 flat-memory contract. Pin the 256
+//! files in a separate `corpus/singlestep/m65sc02.sha256`. Treat the
+//! zero-byte `cb.json` and `db.json` as absent test coverage, with zero
+//! cases. The Lynx fixtures below supply both tests.
+//!
+//! Generate `m65sc02.exceptions.tsv` from the exact list below. Each row
+//! uses `<profile>/wdc65c02/v1/<opcode>.json:<ordinal><TAB><reason>`, where
+//! profile is `lynx-i` or `lynx-ii` and ordinal is the one-based index in
+//! the pinned JSON array. Names can repeat, so ordinals identify individual
+//! vectors. Each selector hits once. Pin per-file counts as below. Apply
+//! each row as an expected-trace replacement and check the whole resulting
+//! case, including unaffected bytes, registers, memory and transfers.
+//!
+//! | Profiles | Opcode files | Selector and replacement | Reason |
+//! |---|---|---|---|
+//! | I | Every x7 and xF, x = 0–F | All 10,000 per file. Replace trace by F; final state equals the initial state with PC+1. | Base profile lacks bit instructions (U-2200, \[21]\[30]). |
+//! | I, II | 5c | All 10,000. Replace the WDC four reads with the eight-cycle NOP row above. | Lynx reference charges eight cycles (U-2202, \[21]\[23]\[24]). |
+//! | I, II | 11 31 51 71 b1 d1 f1 | Select crossing (zp),Y cases. Delete cycle 5, the repeated operand read. | Fixed Lynx reference base timing (U-2204, \[21]). |
+//! | I, II | 1d 3c 3d 5d 7d bc bd dd fd 19 39 59 79 b9 be d9 f9 | Select crossing absolute-indexed reads. Delete cycle 4, the repeated high-operand read. | Fixed Lynx reference base timing (U-2204, \[21]). |
+//! | I, II | 1e 3e 5e 7e | Select crossing absolute,X shifts and rotates. Delete cycle 4. | Six-cycle Lynx reference base timing (U-2204, \[21]). |
+//!
+//! Crossing means base low byte plus the unsigned index exceeds $FF. For
+//! indirect,Y use the low byte of the fetched pointer. For absolute use
+//! the low encoded operand. Use Y for indirect,Y and $19/$39/$59/$79/
+//! $B9/$BE/$D9/$F9, X for the remaining rows. Decimal's tail cycle stays.
+//! Counts per profile and opcode, in table order for the last three rows:
+//!
+//! ```text
+//! 5023 5011 4969 4920 4885 5022 4942
+//! 4965 5003 5005 4961 5060 4999 4941 4998 4933 4905 4907 4965 4941 4929 4960 4933 4921
+//! 4966 5006 4912 4968
+//! ```
+//!
+//! The $5C replacement fixture must seed the additional read addresses,
+//! even when absent from the source vector's RAM list. Before stepping,
+//! initialize any missing read bytes at the replacement addresses to $00;
+//! preserve original values at aliases and assert the resulting read data.
+//! All other cases require exact WDC agreement under §11. IRQ arrival,
+//! holds, enable bits and board timing require separate fixtures.
+//!
+//! **7. Fixtures and expected observations.** Fetch the external binaries
+//! by SHA-1 in `corpus/testroms/lynx.sha1`. See `testroms/lynx/README.md`
+//! for their layout and the source-only mailbox build. For Stage 1 oracle
+//! recordings use `ConsoleType=1` or `2`, `LegacySpriteRendering=false`,
+//! `RunAhead=0`, `SoftPatching=false` and the stock boot ROM from
+//! `docs/tools/LYNX-ORACLE.md`. \[21]\[22]\[29]\[30]
+//!
+//! | Input | Expected observations | Evidence |
+//! |---|---|---|
+//! | Project `mailbox.lnx` and `mailbox.o` | At $0200 after cart boot or $0400 after RAM load, watch the final write at $0080 and read `54 4F 50 01 42` through $0084. | Project fixture, no hardware capture. |
+//! | `cpu.lnx`, run on both models | Diagnostic bytes `00 00 52 06 01 02 80 02 30 BB 03 00`, then the four model bytes above and `00 00`. Timer 6 IRQ waits through the one-cycle reserved NOP block and enters inside the EA control block. The test emits the BRK flag byte $30 as a constant and uses $EA as the signature. Verify the actual stacked P and PC in a synthetic trace. | \[30], author's expectations, no verified capture for this ROM hash. |
+//! | `page-mode.lnx`, Timer 6 counts with MAPCTL bit 7 toggled | 200 $03 NOPs yield `35/41`, 200 immediate LDX yield `69/81`, 100 absolute LDA yield `74 or 75/81` (enabled/disabled). Check the first and boundary fetches separately. | \[22]\[29]\[30], Lynx II DSLogic corroborates the fetch pattern without a recorded ROM hash. |
+//! | `refresh-rate.lnx` at default 158/41/104, then fixed CPU stream with DMA off/on | Capture RAS/CAS and the first CPU fetch after a display burst or refresh, with a five-tick row reopen. Check DMA's ten bursts of eight bytes and phase against Timer 0. | \[22]\[29]\[30], published Lynx II timing capture, exact CPU grant phase pending U-2208. |
+//! | `sdoneack.lnx` | Ten diagnostic pairs in display order `0100 0100 0100 0700 0100 0101 0100 0000 0100 0100`. Exercise early IRQ/resleep, pending IRQ with I set, idle sleep, and disabling/re-enabling the Suzy bus. | \[30], author's expectations, no verified capture for this ROM hash. |
+//! | AtariLynx `tutorial-interrupts.lnx` | Observe repeated IRQ-driven palette changes. | Manifest-listed integration probe, no captured cycle baseline. |
+//! | Synthetic flat RAM, both CPU profiles | Test each NOP class with sentinel bytes and one read-side-effect counter per address. Run $CB/$DB with IRQ clear, masked and held, and require fall-through then ordinary IRQ recognition. Sweep IRQ through CLI/SEI/PLP/RTI and BRK; compare stacked PC/P, first handler fetch and no extra stack writes outside the specified race. | \[21]\[23]–\[25]\[27], provisional traces as above. |
+//! | Synthetic cycle and board traces | Cover decimal with and without D, invalid digits, changing data on the RMW dummy, JMP ($xxFF), both bit-branch outcomes and a crossing. Sweep page offsets and schedule DMA or refresh immediately before an opcode, operand or write. Retry after hold and restore before/after grant, sample, and effect. | \[17]\[21]–\[27]\[29], CPU and board fixtures with distinct evidence boundaries. |
 //!
 //! ## 2. Core bus interface contract
 //!
@@ -552,7 +836,7 @@
 //! `# Commit` (pinned SHA) and `# Licence MIT` comments as in `m68000.sha256`
 //! \[8]\[17]. Use SHA-256, two spaces and the relative path per file,
 //! `6502/v1/00.json` through `ff.json` and likewise `nes6502/v1`. Verify
-//! digests before running, reserve another path prefix for CMOS.
+//! digests before running. The Lynx variant above defines the CMOS manifest.
 //!
 //! - Use `6502` for full NMOS and the 6507 execution profile, `nes6502` for
 //!   both Ricoh profiles. Supply flat 64 KiB sparse RAM on **logical**
@@ -569,7 +853,7 @@
 //!   Supplement with §§4–5 and §§8–10 traces.
 //! - Require `m6502.exceptions.tsv`, `m6507.exceptions.tsv` and
 //!   `rp2a03.exceptions.tsv` (both Ricoh profiles) beside the manifest.
-//!   Reserve `m65sc02.exceptions.tsv` for Lynx. Follow the 68000/Z80
+//!   See the Lynx variant above for `m65sc02.exceptions.tsv`. Follow the 68000/Z80
 //!   precedent \[17]. Each empty file must exist with just the SPDX
 //!   comment and `# selector<TAB>reason` header as written.
 //!   Future rows separate selector and cited reason by one literal tab.
@@ -601,6 +885,17 @@
 //! - U-1402 — Ricoh SHA/TAS variation and DMA overlap. Use §8.
 //! - U-1403 — held-read strobes and pending edges. Use §10.
 //! - U-1404 — pre-entry reset bus activity. Use the §9 boundary.
+//!
+//! - U-2200 — Lynx CPU bit-op fitting and revision boundary.
+//! - U-2201 — $CB/$DB decode and wake behavior by revision.
+//! - U-2202 — Reserved NOP strobe addresses and timing.
+//! - U-2203 — Decimal and RMW extra-cycle strobes.
+//! - U-2204 — Indexed timing, indirect JMP and bit-branch strobes.
+//! - U-2205 — IRQ phase and BRK collision.
+//! - U-2206 — Reset entry and pre-vector bus activity.
+//! - U-2207 — Page-stream exceptions and DTACK phase.
+//! - U-2208 — DMA/refresh ownership and row reopen phase.
+//! - U-2209 — Suzy sleep/wake handoff and wake races.
 //!
 //! # References
 //!
@@ -676,6 +971,53 @@
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
+//! 21. Ignacio Sanchez, [Gearlynx CPU](https://github.com/drhelius/Gearlynx/tree/29d44b8045c45575d1b587188a3d3d2b8dc56ea9/src),
+//!     `m6502_functors.cpp:23–34,308–350`, `m6502_timing.h:25–105`,
+//!     `m6502.cpp:147–190`, `m6502_inline.h:32–109,125–157,178–241,287–383`,
+//!     `m6502_opcodes.cpp:35–45,113–117,270–276,416–426,447–451,495–499,543–547,567–571,591–595,764–768,904–908,1264–1268,1360–1370,1450–1459,1559–1587`,
+//!     and `m6502_opcodes_inline.h:27–69,90–118,120–169,254–258,312–364,384–405`.
+//! 22. Ignacio Sanchez, [lynx-tests research pin](https://github.com/drhelius/lynx-tests/tree/a920f01164d37edff94939993fbc0551e5b7000b),
+//!     `lynx-page-mode.md:7–99,119–182,205–242`,
+//!     `lynx-video-timing.md:65–80,184–219`, and `README.md:52–64,123–137`.
+//!     The guide's reported hardware observations carry their own evidence.
+//!     Agreement between its test source and Gearlynx has one author.
+//! 23. [laoo/Felix](https://github.com/laoo/Felix/tree/f5a9cda3d056ac5484fc0a3600dae4d574c62dc9/libFelix),
+//!     `CPU.cpp:411–424,441–509,1770–1780,1960–1995,2077–2128`,
+//!     `CPUState.cpp:51–112`, `Opcodes.hpp:216–231,263–295`,
+//!     `Core.cpp:167–178,219–226,365–424,491–506,559–577`,
+//!     and `Mikey.cpp:354–363`.
+//! 24. [LLeny/holani](https://github.com/LLeny/holani/tree/7871f5cc6a26cf458f1adaaf54c4ccbd3ab3e338/src)
+//!     (Stage 1 only), `mikey/cpu.rs:21–110,114–138,288–368,529–614,638–647,1191–1195,1285–1291,1843–1844,1940–1944,2124–2125`,
+//!     `mikey/mod.rs:268–339,365–395,671–683` and `consts.rs:40–46,59`.
+//! 25. Western Design Center, [W65C02S datasheet, 16 February 2024](https://www.wdc65xx.com/wdc/documentation/w65c02s.pdf),
+//!     §§3.4–3.6, 3.10–3.11, 3.15–3.16, 5 and 7, especially tables
+//!     5-2 and 7-1. Official WDC evidence for the comparison CPU.
+//! 26. Epyx/Atari, Handy Hardware Specification, [§4 CPU/ROM](https://www.monlynx.de/lynx/lynx4.html)
+//!     (CPU cycle timing, ROM and CPU sleep) and [Appendix 2 Hardware Addresses](https://www.monlynx.de/lynx/hardware.html)
+//!     (MAPCTL, SUZYBUSEN, SPRGO, SDONEACK and CPUSLEEP).
+//! 27. [SingleStepTests 65x02 WDC set](https://github.com/SingleStepTests/65x02/tree/2f6980a2d95757486c7bee24355c360e40e2a224/wdc65c02),
+//!     `README.md:1–41`; `v1/00.json` through `v1/ff.json` (array ordinal
+//!     for identity, with `cb.json` and `db.json` empty at this pin).
+//!     Example traces in `v1/{04,07,0f,1e,44,54,5c,69,6c,7c,dc,e9,ea,fc}.json`.
+//! 28. Legacy comparison, [MAME](https://github.com/mamedev/mame/tree/043dda967f580d5d926124c2f866b9e5ce46f663),
+//!     `src/mame/atari/lynx.cpp:78–83`, `src/devices/cpu/m6502/g65sc02.cpp:18–31`;
+//!     [Mednafen 1.32.1](https://mednafen.github.io/releases/#1.32.1),
+//!     `src/lynx/c65c02.cpp:427–431,799–803,862–866`.
+//! 29. Ignacio Sanchez, [Gearlynx board model](https://github.com/drhelius/Gearlynx/tree/29d44b8045c45575d1b587188a3d3d2b8dc56ea9/src),
+//!     `gearlynx_core_inline.h:31–53`, `bus.h:48–56`,
+//!     `memory.cpp:87–102,265–290`, `memory_inline.h:46–79,125–206`,
+//!     `mikey.h:285–286`, `mikey.cpp:831–838`,
+//!     `mikey_inline.h:457–476,1641–1655,2033–2045`,
+//!     `lcd_screen.h:99–101`, `lcd_screen_inline.h:40–49,147–177`,
+//!     `suzy_inline.h:85–143,719–730,1592–1621`.
+//!     Published DSLogic captures at the same pin.
+//!     [Lynx II page mode](https://github.com/drhelius/Gearlynx/blob/29d44b8045c45575d1b587188a3d3d2b8dc56ea9/tests/logic-analyzer/lynx2-mikey-page_mode.dsl)
+//!     and [Lynx II display 158/41/104](https://github.com/drhelius/Gearlynx/blob/29d44b8045c45575d1b587188a3d3d2b8dc56ea9/tests/logic-analyzer/lynx2-mikey-refresh_rate-158_041_104.dsl).
+//! 30. Ignacio Sanchez, [lynx-tests 1.4.9 source](https://github.com/drhelius/lynx-tests/tree/b583dc43d532d3c41563a6fa35420614fbcead89)
+//!     and [release](https://github.com/drhelius/lynx-tests/releases/tag/1.4.9),
+//!     `cpu/main.c:19–72`, `cpu/tests.s:58–82,144–926`,
+//!     `page-mode/main.c:18–26`, `page-mode/tests.s:69–317`,
+//!     `sdoneack/main.c:18–44`, `sdoneack/tests.s:458–569`.
 
 mod alu;
 mod bus;

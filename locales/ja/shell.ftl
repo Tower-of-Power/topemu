@@ -65,8 +65,12 @@ shell-menu-rom-hacks = ROM ハック…
 
 # Context: Status line chip shown when one emulator approximation (HACK-00xx) was used. Not fan ROM hacks. Room: ~24 characters.
 shell-chip-accuracy-workaround = 近似処理
+# Context: Compact status line label for one emulator approximation when the bar is narrow. Room: ~14 characters.
+shell-chip-accuracy-workaround-short = 近似
 # Context: Status line chip shown when several emulator approximations (HACK-00xx) were used. Not fan ROM hacks. Room: ~24 characters.
 shell-chip-accuracy-workarounds = 近似処理（複数）
+# Context: Compact status line label for several emulator approximations when the bar is narrow. Room: ~14 characters.
+shell-chip-accuracy-workarounds-short = 近似（複数）
 
 ## Quiet play (UX-A3).
 

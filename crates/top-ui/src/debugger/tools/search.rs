@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Bounded physical memory search. A displayed row belongs to one sample.
-use super::super::parse_address;
+use super::super::{parse_address, space_digits};
 use egui::{Button, ComboBox, TextEdit, Ui};
 use top_host_api::{
     AddressSpace, MAX_MEMORY_SEARCH_BYTES, MemorySearchComparison as Compare,
@@ -13,7 +13,7 @@ pub(super) const PAGE: usize = 32;
 
 pub(super) struct Search {
     pub(super) offset: usize,
-    space: AddressSpace,
+    space: Option<AddressSpace>,
     start: String,
     len: String,
     format: MemorySearchFormat,
@@ -25,7 +25,7 @@ impl Default for Search {
     fn default() -> Self {
         Self {
             offset: 0,
-            space: AddressSpace(3),
+            space: None,
             start: "0".into(),
             len: String::new(),
             format: MemorySearchFormat {
@@ -69,9 +69,9 @@ fn comparison(c: Compare) -> &'static str {
 }
 
 impl Search {
-    fn range(&self, probe: &dyn Probe) -> Option<(u64, usize)> {
+    fn range(&self, probe: &dyn Probe, space: AddressSpace) -> Option<(u64, usize)> {
         let start = parse_address(&self.start)?;
-        let remaining = usize::try_from(probe.memory_len(self.space)?.checked_sub(start)?).ok()?;
+        let remaining = usize::try_from(probe.memory_len(space)?.checked_sub(start)?).ok()?;
         let len = if self.len.trim().is_empty() {
             remaining.min(MAX_MEMORY_SEARCH_BYTES)
         } else {
@@ -84,18 +84,23 @@ impl Search {
 
     fn setup(&mut self, ui: &mut Ui, probe: &dyn Probe) -> Option<Action> {
         let editable = probe.editable_spaces();
-        if !editable.contains(&self.space) {
-            self.space = *editable.first()?;
+        let first = *editable.first()?;
+        let mut selected = self.space.filter(|s| editable.contains(s)).unwrap_or(first);
+        if self.space != Some(selected) {
+            self.space = Some(selected);
+            self.start = "0".into();
+            self.len.clear();
         }
         ui.horizontal_wrapped(|ui| {
             ComboBox::new("search storage", "Storage")
-                .selected_text(storage(probe, self.space))
+                .selected_text(storage(probe, selected))
                 .show_ui(ui, |ui| {
                     for id in editable {
                         if ui
-                            .selectable_value(&mut self.space, id, storage(probe, id))
+                            .selectable_value(&mut selected, id, storage(probe, id))
                             .changed()
                         {
+                            self.space = Some(selected);
                             self.start = "0".into();
                             self.len.clear();
                         }
@@ -119,7 +124,7 @@ impl Search {
             ui.selectable_value(&mut self.format.endian, Endian::Big, "Big endian");
             ui.selectable_value(&mut self.format.endian, Endian::Little, "Little endian");
         });
-        let Some((address, len)) = self.range(probe) else {
+        let Some((address, len)) = self.range(probe, selected) else {
             ui.label("Use a range inside storage, up to 256 KiB.");
             return None;
         };
@@ -142,7 +147,7 @@ impl Search {
             .inner?;
         self.offset = 0;
         Some(Action::Search(MemorySearchRequest {
-            space: self.space,
+            space: selected,
             address,
             len,
             format: self.format,
@@ -251,11 +256,12 @@ impl Search {
             .striped(true)
             .show(ui, |ui| {
                 for row in &page.rows {
-                    ui.monospace(format!("${:06X}", row.address));
+                    let digits = space_digits(probe, summary.space, row.address);
+                    ui.monospace(format!("${:0digits$X}", row.address));
                     ui.monospace(row.value.to_string());
                     let freeze = ui.add_enabled(!running, Button::new("Freeze"));
                     ui.ctx().accesskit_node_builder(freeze.id, |node| {
-                        node.set_label(format!("Freeze ${:06X}", row.address));
+                        node.set_label(format!("Freeze ${:0digits$X}", row.address));
                     });
                     if freeze.clicked() {
                         action = Some(Action::FreezeResult(summary.revision.clone(), row.address));

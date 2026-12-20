@@ -287,10 +287,16 @@ pub(super) fn paint_fill(
     let shape = slot.width() / slot.height();
     let uv = if picture > shape {
         let width = shape / picture;
-        Rect::from_min_max(pos2((1. - width) / 2., 0.), pos2((1. + width) / 2., 1.))
+        Rect::from_min_max(
+            pos2((1. - width) / 2., 0.),
+            pos2(f32::midpoint(1., width), 1.),
+        )
     } else {
         let height = picture / shape;
-        Rect::from_min_max(pos2(0., (1. - height) / 2.), pos2(1., (1. + height) / 2.))
+        Rect::from_min_max(
+            pos2(0., (1. - height) / 2.),
+            pos2(1., f32::midpoint(1., height)),
+        )
     };
     painter.image(texture, slot, uv, tint);
 }

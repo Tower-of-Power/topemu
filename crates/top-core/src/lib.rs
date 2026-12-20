@@ -34,6 +34,7 @@ pub mod ngcd;
 pub mod ngp;
 pub mod profile;
 pub mod sms;
+pub mod tdo;
 pub use cdrom::{
     EvidenceHasher, IndexEvidence, MainChannelEvidence, SectorEvidence, SectorEvidenceSource,
     SubcodeEvidence, q_position_index,

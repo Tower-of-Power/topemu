@@ -280,6 +280,7 @@ fn recent_save_thumbnails_take_the_newest_readable_slot_in_request_order() {
 fn paused_without_a_picture(app: &mut Desktop, scratch: &Scratch) -> PathBuf {
     let rom = write(&scratch.0, "game.bin", &counter(b'Q'));
     app.open(&rom).unwrap();
+    pump(app);
     let (snapshot, _) = settle(app);
     let first = SlotNumber::new(1).unwrap();
     fs::write(game(app).slot_path(first), &snapshot).unwrap();
@@ -362,8 +363,12 @@ fn a_queued_save_is_dropped_on_close_and_on_load() {
 fn a_developer_stop_inside_a_field_still_asks_for_advance_frame() {
     let scratch = Scratch::new("desktop-debug-stop-save");
     let mut app = desktop(&scratch.0.join("config"));
-    let rom = write(&scratch.0, "game.bin", &counter(b'D'));
+    let mut looping = counter(b'D');
+    // Replace `stop #$2700` with `bra.s *; nop` so an instruction step executes immediately.
+    looping[0x20e..0x212].copy_from_slice(&[0x60, 0xfe, 0x4e, 0x71]);
+    let rom = write(&scratch.0, "game.bin", &looping);
     app.open(&rom).unwrap();
+    pump(&mut app);
     app.audience = Audience::Developer;
     settle(&mut app);
     command(
@@ -372,6 +377,9 @@ fn a_developer_stop_inside_a_field_still_asks_for_advance_frame() {
             master: top_session::M68K,
         }),
     );
+    wait_for("instruction stop", || {
+        game(&mut app).core.runtime.status().paused
+    });
     barrier(&mut app);
     let status = game(&mut app).core.runtime.status();
     assert!(status.paused);

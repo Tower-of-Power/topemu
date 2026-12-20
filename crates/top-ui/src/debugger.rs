@@ -261,6 +261,7 @@ impl WatchEditor {
         cpu: &DebugCpu,
         ram: &std::ops::RangeInclusive<u64>,
         lanes: u8,
+        is_md: bool,
     ) -> Option<Command> {
         use top_host_api::{AccessKind, RuleAction};
         ui.horizontal_wrapped(|ui| {
@@ -277,11 +278,15 @@ impl WatchEditor {
         if self.kind == AccessKind::Execute {
             ui.weak("Match the PC at instruction start.");
         } else if self.port {
-            ui.weak(if lanes == 3 {
-                "VDP $C00000–$C0001F, I/O $A10000–$A1001F, BUSREQ $A11100, RESET $A11200."
+            if is_md {
+                ui.weak(if lanes == 3 {
+                    "VDP $C00000–$C0001F, I/O $A10000–$A1001F, BUSREQ $A11100, RESET $A11200."
+                } else {
+                    "YM2612 $4000–$4003, PSG $7F11, bank $6000."
+                });
             } else {
-                "YM2612 $4000–$4003, PSG $7F11, bank $6000."
-            });
+                ui.weak(format!("{} port range (hex, inclusive).", cpu.name));
+            }
             ui.weak("Add one rule per mirror.");
         } else {
             ui.weak(format!(
@@ -331,8 +336,7 @@ impl WatchEditor {
                     unreachable!("watch editor produces an access rule");
                 };
                 if *kind == AccessKind::Execute {
-                    !addresses.is_empty()
-                        && *addresses.end() <= if lanes == 3 { 0xff_ffff } else { 0xffff }
+                    !addresses.is_empty() && *addresses.end() <= last_address(cpu)
                 } else if self.port {
                     // The session validates the port window, including mirrors.
                     !addresses.is_empty() && !ram.contains(addresses.start())
@@ -369,7 +373,7 @@ impl WatchEditor {
             ui.selectable_value(&mut self.phase, AccessPhase::Pre, "Before");
             ui.selectable_value(&mut self.phase, AccessPhase::Post, "After");
             let address = parse_address(&self.address)
-                .filter(|&addr| addr <= if self.port { 0xff } else { 0xffff });
+                .filter(|&addr| addr <= if self.port { 0xff } else { last_address(cpu) });
             if ui
                 .add_enabled(address.is_some(), Button::new("Add watchpoint"))
                 .clicked()
@@ -410,7 +414,7 @@ struct RuleEditor {
     once: bool,
 }
 impl RuleEditor {
-    fn show(&mut self, ui: &mut Ui, cpu: &DebugCpu) -> Option<Command> {
+    fn show(&mut self, ui: &mut Ui, cpu: &DebugCpu, md_events: bool) -> Option<Command> {
         use top_host_api::{
             ANY_EVENT_SOURCE, RuleAction, RuleOptions, RuleTrigger,
             observe::{
@@ -435,18 +439,27 @@ impl RuleEditor {
             (KIND_Z80_BUS_REQUEST, "Z80 bus request"),
             (KIND_Z80_BUS_GRANT, "Z80 bus grant"),
         ];
+        let available = if md_events { &EVENTS[..] } else { &EVENTS[..1] };
+        if !available.iter().any(|(k, _)| *k == self.kind) {
+            self.kind = 0;
+        }
         let mut command = None;
         egui::CollapsingHeader::new("Conditional rule")
             .id_salt("conditional rule")
             .show(ui, |ui| {
-                let label = EVENTS.iter().find(|(k, _)| *k == self.kind).unwrap().1;
-                egui::ComboBox::new("rule trigger", "Trigger")
-                    .selected_text(label)
-                    .show_ui(ui, |ui| {
-                        for (id, name) in EVENTS {
-                            ui.selectable_value(&mut self.kind, id, name);
-                        }
-                    });
+                let label = available
+                    .iter()
+                    .find(|(k, _)| *k == self.kind)
+                    .map_or("Instruction PC", |(_, name)| *name);
+                if available.len() > 1 {
+                    egui::ComboBox::new("rule trigger", "Trigger")
+                        .selected_text(label)
+                        .show_ui(ui, |ui| {
+                            for &(id, name) in available {
+                                ui.selectable_value(&mut self.kind, id, name);
+                            }
+                        });
+                }
                 let trigger = if self.kind == 0 {
                     ui.horizontal(|ui| {
                         let label = ui.label(format!("{} address", cpu.name));
@@ -1220,9 +1233,18 @@ impl Debugger {
         let choices: Vec<_> = probe
             .address_spaces()
             .iter()
-            .filter(|&&(id, _)| probe.memory_len(id).is_some_and(|len| len != 0))
+            .filter(|&&(id, _)| {
+                !probe.cpus().iter().any(|c| c.space == id)
+                    && probe.memory_len(id).is_some_and(|len| len != 0)
+            })
             .copied()
             .collect();
+        if self
+            .storage
+            .is_some_and(|space| !choices.iter().any(|&(id, _)| id == space))
+        {
+            self.storage = None;
+        }
         if !choices.is_empty() {
             let previous = self.storage;
             let logical = format!("{} memory", cpu.name);
@@ -1488,7 +1510,8 @@ impl Debugger {
                 let target = self.breakpoint.trim();
                 let hex = target
                     .strip_prefix('$')
-                    .or_else(|| target.strip_prefix("0x"));
+                    .or_else(|| target.strip_prefix("0x"))
+                    .or_else(|| target.strip_prefix("0X"));
                 self.entered = true;
                 match hex.map(|hex| u32::from_str_radix(hex, 16)) {
                     Some(Ok(pc)) => {
@@ -1530,10 +1553,11 @@ impl Debugger {
                 ui.weak("Enter a hexadecimal address or choose a row in the listing.");
             }
         } else {
+            let is_md = probe.dma_fifo_tracking().is_some();
             if let Some((ram, lanes)) = probe.ram_write_watch(cpu.source) {
-                cmd = self.watch.show_md(ui, cpu, &ram, lanes).or(cmd);
+                cmd = self.watch.show_md(ui, cpu, &ram, lanes, is_md).or(cmd);
             }
-            if let Some(add) = self.conditional.show(ui, cpu) {
+            if let Some(add) = self.conditional.show(ui, cpu, is_md) {
                 cmd = Some(add);
             }
             if rules.is_empty() {
@@ -1799,18 +1823,44 @@ fn access_name(probe: &dyn Probe, space: top_host_api::AccessSpace) -> &'static 
     }
 }
 
-fn last_address(cpu: &DebugCpu) -> u64 {
-    let bits = cpu.address_digits.min(16) * 4;
-    if bits == 64 {
-        u64::MAX
+const fn last_address(cpu: &DebugCpu) -> u64 {
+    cpu.address_mask()
+}
+
+fn space_digits(probe: &dyn Probe, space: AddressSpace, address: u64) -> usize {
+    let end = probe
+        .memory_len(space)
+        .and_then(|len| len.checked_sub(1))
+        .or_else(|| {
+            probe
+                .cpus()
+                .iter()
+                .find(|cpu| cpu.space == space)
+                .map(last_address)
+        })
+        .unwrap_or(0)
+        .max(address);
+    let min_digits = probe
+        .cpus()
+        .iter()
+        .find(|cpu| cpu.space == space)
+        .map_or(6, |cpu| cpu.address_digits.max(6));
+    let digits = if end == 0 {
+        1
     } else {
-        (1u64 << bits) - 1
-    }
+        (u64::BITS - end.leading_zeros()).div_ceil(4) as usize
+    };
+    digits.max(min_digits)
 }
 
 fn parse_address(text: &str) -> Option<u64> {
     let text = text.trim();
-    u64::from_str_radix(text.strip_prefix('$').unwrap_or(text), 16).ok()
+    let hex = text
+        .strip_prefix('$')
+        .or_else(|| text.strip_prefix("0x"))
+        .or_else(|| text.strip_prefix("0X"))
+        .unwrap_or(text);
+    u64::from_str_radix(hex, 16).ok()
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -2044,7 +2094,9 @@ fn explain(cmd: &Command, error: DebugError) -> String {
             "This action is blocked by the current mode or storage policy.".into()
         }
         (Command::BreakAtLabel(name), DebugError::InvalidTarget) => {
-            format!("No label \"{name}\". If both CPUs have one, write m68k:{name} or z80:{name}.")
+            format!(
+                "No label \"{name}\". Prefix with the CPU name if more than one CPU defines it."
+            )
         }
         (
             Command::SetRule(Rule {

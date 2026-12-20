@@ -112,7 +112,7 @@ pub(crate) enum SetupStep {
     MegaCdPairing,
     /// Attach the disc described by this file.
     AttachDisc(PathBuf),
-    /// Read the game's MegaSD firmware setting.
+    /// Read the game's `MegaSD` firmware setting.
     MegaSdFirmware,
     /// Save the MD+ pack choice.
     MdPlusPack,

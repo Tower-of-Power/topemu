@@ -211,6 +211,7 @@ fn pause_button(game: Option<RunningGame<'_>>) -> Tool {
 }
 
 impl Shell {
+    #[allow(clippy::too_many_lines)] // Fixed button order with separators and tooltips.
     pub(super) fn toolbar(
         &mut self,
         ui: &mut Ui,

@@ -3,7 +3,7 @@
 //! opens over any living-room screen.
 //!
 //! Answers, in order: Return to game (only while a game runs in the
-//! background), Switch to desktop, Settings and Quit TopEmu. Each answer
+//! background), Switch to desktop, Settings and Quit `TopEmu`. Each answer
 //! closes the menu. Settings then opens the living room's own Settings
 //! screen (UX-D4); the others leave as a [`ShellCommand`] the desktop can
 //! express too (`ReturnToGame`, `SwitchToDesktop`, `Quit`), so the host

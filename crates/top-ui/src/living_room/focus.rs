@@ -44,7 +44,7 @@ pub enum Screen {
     /// (UX-D3). It sits over whatever screen launched the game.
     Quick(QuickPanel),
     /// The Home menu that Start opens (UX-D5): Return to game, Switch to
-    /// desktop and Quit TopEmu.
+    /// desktop and Quit `TopEmu`.
     Menu,
     /// Settings: the pages beside the rows of the chosen one (UX-D4).
     Settings,
@@ -197,42 +197,41 @@ impl FocusEntry {
 
     /// The first item `shelf` shows on this screen.
     #[must_use]
-    pub fn start(&self, shelf: ShelfKey) -> usize {
+    pub fn start(&self, key: ShelfKey) -> usize {
         self.starts
             .iter()
-            .find(|(key, _)| *key == shelf)
+            .find(|(existing, _)| *existing == key)
             .map_or(0, |(_, start)| *start)
     }
 
-    fn set_start(&mut self, shelf: ShelfKey, start: usize) {
-        if let Some(entry) = self.starts.iter_mut().find(|(key, _)| *key == shelf) {
+    fn set_start(&mut self, key: ShelfKey, start: usize) {
+        if let Some(entry) = self
+            .starts
+            .iter_mut()
+            .find(|(existing, _)| *existing == key)
+        {
             entry.1 = start;
         } else {
-            self.starts.push((shelf, start));
+            self.starts.push((key, start));
         }
     }
 
     /// Focuses item `item` of shelf `at` and scrolls it into view.
     fn place(&mut self, shelves: &[Shelf], at: usize, item: usize) {
-        let Some(shelf) = shelves.get(at) else {
+        let Some(row) = shelves.get(at) else {
             return;
         };
-        let Some(&key) = shelf.items.get(item) else {
+        let Some(&key) = row.items.get(item) else {
             return;
         };
         self.target = Some(Target {
-            shelf: shelf.key,
+            shelf: row.key,
             item: key,
         });
         self.shelf_index = at;
         self.item_index = item;
-        let start = scroll_into_view(
-            self.start(shelf.key),
-            item,
-            shelf.items.len(),
-            shelf.visible,
-        );
-        self.set_start(shelf.key, start);
+        let start = scroll_into_view(self.start(row.key), item, row.items.len(), row.visible);
+        self.set_start(row.key, start);
     }
 
     /// The on-screen column of the focus now.
@@ -390,8 +389,8 @@ impl TvFocus {
 
     /// The first item `shelf` shows on the front screen.
     #[must_use]
-    pub fn start(&self, shelf: ShelfKey) -> usize {
-        self.entry().start(shelf)
+    pub fn start(&self, key: ShelfKey) -> usize {
+        self.entry().start(key)
     }
 
     /// Keeps the focus on an item that exists (rules 4 to 6), updates where
@@ -409,9 +408,9 @@ impl TvFocus {
             )
         });
         match at {
-            Some((shelf, item)) => {
+            Some((row_index, item)) => {
                 let moved = found.is_none();
-                entry.place(shelves, shelf, item);
+                entry.place(shelves, row_index, item);
                 if moved {
                     entry.column_hint = entry.column(shelves);
                 }
@@ -422,11 +421,11 @@ impl TvFocus {
 
     /// Focuses `target` if it exists among `shelves`.
     pub fn set_target(&mut self, target: Target, shelves: &[Shelf]) -> bool {
-        let Some((shelf, item)) = locate(shelves, target) else {
+        let Some((row_index, item)) = locate(shelves, target) else {
             return false;
         };
         let entry = self.entry_mut();
-        entry.place(shelves, shelf, item);
+        entry.place(shelves, row_index, item);
         entry.column_hint = entry.column(shelves);
         true
     }
@@ -439,10 +438,10 @@ impl TvFocus {
             return false;
         }
         let (at, item) = (entry.shelf_index, entry.item_index);
-        let Some(shelf) = shelves.get(at) else {
+        let Some(current) = shelves.get(at) else {
             return false;
         };
-        let along = if shelf.vertical {
+        let along = if current.vertical {
             matches!(direction, Direction::Up | Direction::Down)
         } else {
             matches!(direction, Direction::Left | Direction::Right)
@@ -456,7 +455,7 @@ impl TvFocus {
             } else {
                 return false;
             };
-            if next >= shelf.items.len() {
+            if next >= current.items.len() {
                 return false;
             }
             entry.place(shelves, at, next);
@@ -499,17 +498,17 @@ impl TvFocus {
     /// view.
     pub fn scroll(&mut self, shelves: &[Shelf], steps: isize) {
         let entry = self.entry_mut();
-        let Some(shelf) = shelves.get(entry.shelf_index) else {
+        let Some(row) = shelves.get(entry.shelf_index) else {
             return;
         };
-        let last_start = shelf.items.len().saturating_sub(shelf.visible.max(1));
-        let start = entry.start(shelf.key);
+        let last_start = row.items.len().saturating_sub(row.visible.max(1));
+        let start = entry.start(row.key);
         let moved = if steps < 0 {
             start.saturating_sub(steps.unsigned_abs())
         } else {
             start.saturating_add(steps.unsigned_abs())
         };
-        entry.set_start(shelf.key, moved.min(last_start));
+        entry.set_start(row.key, moved.min(last_start));
     }
 }
 
@@ -554,11 +553,11 @@ mod tests {
         ]
     }
 
-    fn at(shelf: ShelfKey, id: u64) -> Option<Target> {
-        Some(Target {
+    fn at(shelf: ShelfKey, id: u64) -> Target {
+        Target {
             shelf,
             item: ItemKey::Game(GameId(id)),
-        })
+        }
     }
 
     #[test]
@@ -566,13 +565,13 @@ mod tests {
         let shelves = home();
         let mut focus = TvFocus::default();
         focus.validate(&shelves);
-        assert_eq!(focus.target(), at(ShelfKey::Continue, 0));
+        assert_eq!(focus.target(), Some(at(ShelfKey::Continue, 0)));
         assert!(!focus.step(Direction::Left, &shelves));
         assert!(!focus.step(Direction::Up, &shelves));
         assert!(focus.step(Direction::Right, &shelves));
         assert!(focus.step(Direction::Right, &shelves));
         assert!(!focus.step(Direction::Right, &shelves));
-        assert_eq!(focus.target(), at(ShelfKey::Continue, 2));
+        assert_eq!(focus.target(), Some(at(ShelfKey::Continue, 2)));
     }
 
     #[test]
@@ -583,16 +582,19 @@ mod tests {
         focus.step(Direction::Right, &shelves);
         focus.step(Direction::Right, &shelves);
         assert!(focus.step(Direction::Down, &shelves));
-        assert_eq!(focus.target(), at(ShelfKey::System(System::MegaDrive), 12));
+        assert_eq!(
+            focus.target(),
+            Some(at(ShelfKey::System(System::MegaDrive), 12))
+        );
         // Two items only: the nearest column is the last one.
         assert!(focus.step(Direction::Down, &shelves));
         assert_eq!(
             focus.target(),
-            at(ShelfKey::System(System::MasterSystem), 31)
+            Some(at(ShelfKey::System(System::MasterSystem), 31))
         );
         // The hint survives the short shelf.
         assert!(focus.step(Direction::Down, &shelves));
-        assert_eq!(focus.target(), at(ShelfKey::RecentlyAdded, 42));
+        assert_eq!(focus.target(), Some(at(ShelfKey::RecentlyAdded, 42)));
     }
 
     #[test]
@@ -615,7 +617,7 @@ mod tests {
             focus.step(Direction::Right, &shelves);
         }
         let shelf = ShelfKey::System(System::MegaDrive);
-        assert_eq!(focus.target(), at(shelf, 16));
+        assert_eq!(focus.target(), Some(at(shelf, 16)));
         assert_eq!(focus.start(shelf), 3);
         assert_eq!(focus.entry().column_hint, 3);
     }
@@ -624,27 +626,27 @@ mod tests {
     fn a_removed_item_gives_the_focus_to_its_index_then_the_shelf_below() {
         let mut shelves = home();
         let mut focus = TvFocus::default();
-        focus.set_target(at(ShelfKey::RecentlyAdded, 45).unwrap(), &shelves);
+        focus.set_target(at(ShelfKey::RecentlyAdded, 45), &shelves);
         shelves[3]
             .items
             .retain(|item| *item != ItemKey::Game(GameId(45)));
         focus.validate(&shelves);
-        assert_eq!(focus.target(), at(ShelfKey::RecentlyAdded, 46));
+        assert_eq!(focus.target(), Some(at(ShelfKey::RecentlyAdded, 46)));
         shelves[3].items.truncate(2);
         focus.validate(&shelves);
-        assert_eq!(focus.target(), at(ShelfKey::RecentlyAdded, 41));
+        assert_eq!(focus.target(), Some(at(ShelfKey::RecentlyAdded, 41)));
         // The Master System shelf goes: the shelf below it takes the focus.
-        focus.set_target(
-            at(ShelfKey::System(System::MasterSystem), 31).unwrap(),
-            &shelves,
-        );
+        focus.set_target(at(ShelfKey::System(System::MasterSystem), 31), &shelves);
         shelves.remove(2);
         focus.validate(&shelves);
-        assert_eq!(focus.target(), at(ShelfKey::RecentlyAdded, 40));
+        assert_eq!(focus.target(), Some(at(ShelfKey::RecentlyAdded, 40)));
         // The last shelf goes: the one above it.
         shelves.remove(2);
         focus.validate(&shelves);
-        assert_eq!(focus.target(), at(ShelfKey::System(System::MegaDrive), 10));
+        assert_eq!(
+            focus.target(),
+            Some(at(ShelfKey::System(System::MegaDrive), 10))
+        );
         focus.validate(&[]);
         assert_eq!(focus.target(), None);
     }
@@ -653,10 +655,7 @@ mod tests {
     fn closing_a_screen_returns_to_the_tile_that_opened_it() {
         let shelves = home();
         let mut focus = TvFocus::default();
-        focus.set_target(
-            at(ShelfKey::System(System::MegaDrive), 17).unwrap(),
-            &shelves,
-        );
+        focus.set_target(at(ShelfKey::System(System::MegaDrive), 17), &shelves);
         let start = focus.start(ShelfKey::System(System::MegaDrive));
         focus.push(Screen::Game(GameId(17)));
         assert_eq!(focus.screen(), Screen::Game(GameId(17)));
@@ -664,7 +663,10 @@ mod tests {
         assert_eq!(focus.pop(), Some(Screen::Game(GameId(17))));
         assert_eq!(focus.pop(), None);
         focus.validate(&shelves);
-        assert_eq!(focus.target(), at(ShelfKey::System(System::MegaDrive), 17));
+        assert_eq!(
+            focus.target(),
+            Some(at(ShelfKey::System(System::MegaDrive), 17))
+        );
         assert_eq!(focus.start(ShelfKey::System(System::MegaDrive)), start);
     }
 
@@ -674,11 +676,14 @@ mod tests {
         let mut focus = TvFocus::default();
         focus.validate(&shelves);
         assert!(focus.jump(true, &shelves, ShelfKey::is_system));
-        assert_eq!(focus.target(), at(ShelfKey::System(System::MegaDrive), 10));
+        assert_eq!(
+            focus.target(),
+            Some(at(ShelfKey::System(System::MegaDrive), 10))
+        );
         assert!(focus.jump(true, &shelves, ShelfKey::is_system));
         assert_eq!(
             focus.target(),
-            at(ShelfKey::System(System::MasterSystem), 30)
+            Some(at(ShelfKey::System(System::MasterSystem), 30))
         );
         assert!(!focus.jump(true, &shelves, ShelfKey::is_system));
         assert!(focus.jump(false, &shelves, ShelfKey::is_system));
@@ -694,7 +699,7 @@ mod tests {
         focus.scroll(&shelves, 4);
         let shelf = ShelfKey::System(System::MegaDrive);
         assert_eq!(focus.start(shelf), 4);
-        assert_eq!(focus.target(), at(shelf, 10));
+        assert_eq!(focus.target(), Some(at(shelf, 10)));
         focus.scroll(&shelves, 99);
         assert_eq!(focus.start(shelf), 15);
         focus.scroll(&shelves, -99);
