@@ -658,7 +658,7 @@ mod tests {
         assert_eq!(program_ngh(&headered_p(0x0038)), Some(0x0038));
         assert_eq!(program_ngh(&headered_p(0x0242)), Some(0x0242));
         // Truncated before the NGH word returns None even when magic matches.
-        let truncated = &headered_p(0x0006)[..HEADER_NGH_OFFSET + 1];
+        let truncated = &headered_p(0x0006)[..=HEADER_NGH_OFFSET];
         assert_eq!(program_ngh(truncated), None);
     }
 

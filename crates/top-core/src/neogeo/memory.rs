@@ -183,10 +183,6 @@ impl Controls {
         self.displays.active_slot() as usize
     }
 
-    pub(super) const fn active_slot_state(&self) -> &SlotState {
-        &self.slots[self.active_slot()]
-    }
-
     /// Whether the Z80's low 32 KiB reads the active cartridge's M1 right now.
     /// Differs from latch Q5 between a `380021` slot switch and the BIOS's next
     /// Q5 write (S-NG-MVS slots quirk 4, U-2455).
@@ -366,8 +362,8 @@ impl NeoGeoMachine {
                 return Some(byte);
             }
             let cart_ram_profile = self.config.cart_ram_profile_at(active);
-            if !(cart_ram_profile.has_ram() && cart_ram::claims_ram(addr))
-                && !(cart_ram_profile.has_vliner_io() && cart_ram::claims_vliner_io(addr))
+            if !(cart_ram_profile.has_ram() && cart_ram::claims_ram(addr)
+                || cart_ram_profile.has_vliner_io() && cart_ram::claims_vliner_io(addr))
             {
                 match self.config.protection_at(active) {
                     ProtectionKind::ProCt0 => {
@@ -419,8 +415,8 @@ impl NeoGeoMachine {
             }
             Region::PBanked | Region::PBankSelect => {
                 let cart_ram_profile = self.config.cart_ram_profile_at(active);
-                if !(cart_ram_profile.has_ram() && cart_ram::claims_ram(addr))
-                    && !(cart_ram_profile.has_vliner_io() && cart_ram::claims_vliner_io(addr))
+                if !(cart_ram_profile.has_ram() && cart_ram::claims_ram(addr)
+                    || cart_ram_profile.has_vliner_io() && cart_ram::claims_vliner_io(addr))
                 {
                     match self.config.protection_at(active) {
                         ProtectionKind::ProCt0 => {
@@ -657,6 +653,7 @@ impl NeoGeoMachine {
         );
     }
 
+    #[allow(clippy::too_many_lines)] // Keep the address decode with its write effects.
     fn main_write(&mut self, addr: u32, word: bool, data: u32, at: u64) {
         let [lo, hi, ..] = data.to_le_bytes();
         let value = if word {
@@ -990,6 +987,7 @@ fn write_work(memory: &mut Memory, addr: u32, word: bool, data: u32) {
     }
 }
 
+#[allow(clippy::too_many_lines)] // Keep read precedence and address decode together.
 fn read_main_byte(
     memory: &Memory,
     controls: &Controls,

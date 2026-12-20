@@ -1601,7 +1601,8 @@ mod tests {
             let [g, b, dark, r] = PvcDevice::unpack_word(0xfabc);
             ram[0x1fe8..0x1fec].copy_from_slice(&[g, b, dark, r]);
             let off = (addr - PvcDevice::RAM_START) as usize;
-            pvc.write(&mut ram, addr, false, 0, ram[off]);
+            let byte = ram[off];
+            pvc.write(&mut ram, addr, false, 0, byte);
             assert_eq!(pvc.read_word(&[], &ram, 0x2f_ffec), 0xfabc, "{addr:#x}");
         }
     }

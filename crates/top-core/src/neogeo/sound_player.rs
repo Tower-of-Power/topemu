@@ -38,6 +38,7 @@ pub enum SoundPlayerBackend {
     Ngcd,
 }
 
+#[allow(clippy::large_enum_variant)] // Keep the sound engines and their existing RAM storage inline.
 enum Engine {
     Cartridge {
         board: Board,
