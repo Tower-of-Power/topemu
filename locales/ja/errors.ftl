@@ -167,3 +167,10 @@ error-gb-firmware-unknown = { $role }に選ばれたファイルは既知の SHA
 error-gb-firmware-wrong-role = このファイルは{ $found }であり、{ $role }ではありません。設定 → BIOS で対応するイメージを選んでください。
 error-gb-firmware-open-not-official = { $role }に選ばれたファイルはオープンブート ROM ですが、公式モードが有効です。設定 → BIOS で公式イメージを選ぶか、自動に切り替えてください。
 error-gb-firmware-unreadable = { -product-name }は{ $role }を読み込めませんでした。設定 → BIOS のファイルを確認してください。{ $detail }
+
+## Atari Lynx boot ROM firmware.
+
+error-lynx-firmware-missing = { $slot } が見つかりませんでした。設定 → BIOS で検証済み 512 バイトイメージを選択してください。
+error-lynx-firmware-wrong-length = { $slot } に選択されたファイルは { $found } バイトですが、{ $expected } バイトが必要です。設定 → BIOS で正しいイメージを選択してください。
+error-lynx-firmware-unknown = { $slot } に選択されたファイルは既知の SHA-1 ダイジェストと一致しません。設定 → BIOS で検証済みイメージを選択してください。
+error-lynx-firmware-unreadable = { -product-name } は { $slot } を読み込めませんでした。設定 → BIOS でファイルを確認してください。{ $detail }

@@ -93,7 +93,7 @@ fn system_of(system: &str) -> System {
         "Atari 2600" => System::Atari2600,
         "Game Boy" | "GB" => System::GameBoy,
         "Game Boy Color" | "GBC" => System::GameBoyColor,
-        "Atari - Lynx" | "Atari Lynx" => System::Lynx,
+        "Atari - Lynx" | "Atari Lynx" | "LYNX" => System::Lynx,
         "Neo Geo" => System::NeoGeo,
         "Neo Geo CD" => System::NeoGeoCd,
         "Neo Geo Pocket" | "Pocket" => System::NeoGeoPocket,
@@ -580,5 +580,16 @@ mod tests {
             assert!(clip.contains_rect(text.visual_bounding_rect()));
             assert!(text.galley.rows.len() <= 1);
         }
+    }
+
+    #[test]
+    fn lynx_cover_uses_lynx_mark_and_standard_aspect() {
+        for label in ["Atari - Lynx", "Atari Lynx", "LYNX"] {
+            assert_eq!(system_of(label), System::Lynx, "{label}");
+            let (color, mark) = system_mark(label);
+            assert_eq!(color, System::Lynx.info().color);
+            assert_eq!(mark, "LYNX");
+        }
+        assert_eq!(BoxAspect::of(System::Lynx), BoxAspect::Standard);
     }
 }

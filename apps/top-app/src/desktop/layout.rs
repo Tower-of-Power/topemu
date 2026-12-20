@@ -333,6 +333,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             .is_open()
             .then(|| self.neogeo_manager_model(status.as_ref()));
         let mut disc_answer = None;
+        let mut lynx_geometry_answer = None;
         let mut dialog_outcome = None;
         let mut mdplus_answer = None;
         let mut mdplus_failure_answer = None;
@@ -395,6 +396,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 input.focused
                     && !self.settings_window.is_open()
                     && self.dialog.is_none()
+                    && self.lynx_geometry_prompt.is_none()
                     && self.xband_prompt.is_none()
                     && self.mdplus_prompt.is_none()
                     && self.mdplus_import.is_none(),
@@ -624,6 +626,27 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     Answer::Secondary(_) => Some(Some(secondary)),
                 };
             }
+            if let Some((source, choice, problem)) = &self.lynx_geometry_prompt {
+                let title =
+                    top_i18n::t!("dialog-lynx-geometry-title", title = source.title());
+                let body = top_i18n::t!(
+                    "dialog-lynx-geometry-body",
+                    bytes = choice.file_len.to_string()
+                );
+                let choices: Vec<String> = choice
+                    .candidates
+                    .iter()
+                    .copied()
+                    .map(top_runtime::launch::lynx::describe_geometry)
+                    .collect();
+                lynx_geometry_answer = notice::choose_lynx_geometry(
+                    ui,
+                    &title,
+                    &body,
+                    (!problem.detail.is_empty()).then_some(problem.detail.as_str()),
+                    &choices,
+                );
+            }
             if let Some(outcome) = show_dialog(ui, &mut self.dialog, &mut self.settings_window) {
                 dialog_outcome = Some(outcome);
             }
@@ -709,6 +732,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 &self.input,
                 !self.settings_window.is_open()
                     && self.dialog.is_none()
+                    && self.lynx_geometry_prompt.is_none()
                     && self.xband_prompt.is_none()
                     && self.mdplus_prompt.is_none()
                     && self.mdplus_import.is_none(),
@@ -754,6 +778,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             let prompt = self.disc_prompt.take();
             if let Some(((source, choice, _), family)) = prompt.zip(answer) {
                 self.request_ngcd(Some((source, choice, family)));
+            }
+        }
+        if let Some(answer) = lynx_geometry_answer {
+            let prompt = self.lynx_geometry_prompt.take();
+            if let Some(((source, choice, _), index)) = prompt.zip(answer)
+                && let Some(&geometry) = choice.candidates.get(index)
+            {
+                self.apply_lynx_geometry_choice(&source, &choice.key, geometry);
             }
         }
         if let Some(answer) = mdplus_failure_answer

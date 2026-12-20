@@ -54,3 +54,6 @@ dialog-mdplus-no = Ohne spielen
 dialog-mdplus-choose = Anderes Paket wählen…
 # Context: Title of the dialog asking which console a disc belongs to; $title is the disc's title. Room: one line.
 dialog-choose-system-title = System für { $title } wählen
+
+dialog-lynx-geometry-title = Modulgeometrie für { $title } wählen
+dialog-lynx-geometry-body = Dieses { $bytes } Byte große rohe .lyx-Abbild passt zu mehr als einem Modullayout. Wählen Sie sein Layout zum Starten.

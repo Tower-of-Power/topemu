@@ -272,6 +272,7 @@ pub(crate) struct DesktopOptions {
     sc3000: VideoOptions,
     a2600: VideoOptions,
     gb: VideoOptions,
+    lynx: VideoOptions,
     ngp: VideoOptions,
     neogeo: VideoOptions,
     guest_diagnostics: OptionDef,
@@ -353,6 +354,7 @@ impl Default for DesktopOptions {
         let sc_computer = eight_bit(top_session::SmsBoard::Sc3000Ntsc);
         let a2600 = a2600_options(&shader);
         let gb = gb_options(&shader);
+        let lynx = lynx_options(&shader);
         let ngp = ngp_options(&shader);
         let neogeo = neogeo_options(&shader);
         let mut mars = MdSettings::default();
@@ -393,6 +395,7 @@ impl Default for DesktopOptions {
             ngcd,
             a2600,
             gb,
+            lynx,
             ngp,
             neogeo,
             guest_diagnostics,
@@ -433,6 +436,24 @@ fn gb_options(shader: &OptionDef) -> VideoOptions {
         rows,
         categories,
         shader_context: Some(GB_SHADER_CONTEXT),
+    }
+}
+
+/// Atari Lynx settings: hardware model, BLL direct-load toggle (`HACK-0029`),
+/// display rotation, integer LCD ghosting, DAC profile, Follow the flip,
+/// Lynx II backlight, and LCD presentation shader preset.
+fn lynx_options(shader: &OptionDef) -> VideoOptions {
+    let (categories, mut rows) = top_runtime::launch::lynx::lynx_option_schema();
+    let mut shader = shader.clone();
+    shader.category = Some("video".into());
+    "LCD presentation".clone_into(&mut shader.label);
+    "A preset drawn over the screen, never over the menus. It needs OpenGL; without it the picture is drawn plain. Rotation, ghosting and Follow the flip are separate options on this page."
+        .clone_into(&mut shader.description);
+    rows.push(shader);
+    VideoOptions {
+        rows,
+        categories,
+        shader_context: Some(LYNX_SHADER_CONTEXT),
     }
 }
 
@@ -590,9 +611,8 @@ impl DesktopOptions {
                 Some(GB_SHARED),
                 false,
             ),
-            System::Lynx | System::All | System::Unidentified => {
-                (&self.md, Layout::MegaDrive, None, None, false)
-            }
+            System::Lynx => (&self.lynx, Layout::Lynx, None, None, false),
+            System::All | System::Unidentified => (&self.md, Layout::MegaDrive, None, None, false),
         };
         (
             options,
@@ -620,6 +640,7 @@ struct VideoOptions {
 pub(crate) const NGP_SHADER_CONTEXT: &str = "ngp";
 /// The label context of the Game Boy's `shader` row, "LCD presentation".
 pub(crate) const GB_SHADER_CONTEXT: &str = "gb";
+const LYNX_SHADER_CONTEXT: &str = "lynx";
 
 impl OptionSet for VideoOptions {
     fn label_context(&self, key: &str, value: Option<&str>) -> Option<&str> {
@@ -1270,6 +1291,29 @@ mod tests {
         assert!(find_tv(System::GameGear).is_none());
         assert!(find_tv(System::Sg1000).is_none());
         assert!(find_tv(System::Sc3000).is_none());
+    }
+
+    #[test]
+    fn lynx_desktop_options_expose_model_presentation_and_bll_controls() {
+        let options = DesktopOptions::default();
+        let (set, meta) = options.resolve(System::Lynx);
+        assert_eq!(meta.id, System::Lynx);
+        assert_eq!(meta.layout, Layout::Lynx);
+        assert_eq!(meta.shader_key, "shader.atari.lynx");
+        let keys: Vec<&str> = set.schema().iter().map(|opt| opt.key.as_str()).collect();
+        assert_eq!(
+            keys,
+            [
+                top_runtime::launch::lynx::LYNX_MODEL_KEY,
+                top_runtime::launch::lynx::LYNX_BLL_DIRECT_LOAD_KEY,
+                top_runtime::launch::lynx::LYNX_ROTATION_KEY,
+                top_runtime::launch::lynx::LYNX_GHOSTING_KEY,
+                top_runtime::launch::lynx::LYNX_DAC_PROFILE_KEY,
+                top_runtime::launch::lynx::LYNX_FOLLOW_FLIP_KEY,
+                top_runtime::launch::lynx::LYNX_BACKLIGHT_KEY,
+                SHADER_KEY,
+            ]
+        );
     }
 
     const FIELD: Duration = Duration::from_micros(16_683);

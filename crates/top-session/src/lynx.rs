@@ -97,6 +97,7 @@ pub struct LynxSession {
     incomplete: bool,
     picture: present::Picture,
     presentation: LynxPresentation,
+    default_rotation: Rotation,
     info: CoreInfo,
     gate: IntegrityGate,
     verified_cart: bool,
@@ -181,6 +182,7 @@ impl LynxSession {
                 rotation: resolved.rotation(),
                 ..LynxPresentation::default()
             },
+            default_rotation: resolved.rotation(),
             info: CoreInfo {
                 name: "TopEmu Atari Lynx".into(),
                 version: env!("CARGO_PKG_VERSION").into(),
@@ -626,11 +628,20 @@ impl CoreSession for LynxSession {
                 let mut options = self.presentation;
                 match key.as_str() {
                     "lynx.rotation" => {
-                        options.rotation = parse_rotation(&value).ok_or(EventError::Unsupported)?
+                        options.rotation = if value == "auto" {
+                            self.default_rotation
+                        } else {
+                            parse_rotation(&value).ok_or(EventError::Unsupported)?
+                        };
                     }
                     "lynx.lcd.ghosting" => options.ghosting = parse_toggle(&value)?,
                     "lynx.lcd.follow_flip" => options.follow_flip = parse_toggle(&value)?,
                     "lynx.lcd.backlight" => options.backlight = parse_toggle(&value)?,
+                    "lynx.lcd.dac_profile" => {
+                        if value != "linear" {
+                            return Err(EventError::Unsupported);
+                        }
+                    }
                     _ => return Err(EventError::Unsupported),
                 }
                 self.set_presentation(options);

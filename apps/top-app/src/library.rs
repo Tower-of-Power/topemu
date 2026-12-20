@@ -495,7 +495,35 @@ fn cartridge(source: Source, head: &[u8], size: u64, system: Option<&str>) -> Op
             }
         }
     }
+    if family == Some(Family::Lynx) && !refine_lynx_entry(&mut game, system) {
+        return None;
+    }
     Some(game)
+}
+
+/// Validate a Lynx library candidate (loose file or archive member) through
+/// the single shared `top_content::lynx::resolve` resolver (ADR-0027 §6.2).
+/// Keeps valid cartridges, ambiguous raw `.lyx` images (handled by the
+/// explicit-geometry dialog on open), and unsupported-SD images; filters out
+/// foreign/firmware/malformed files unless explicitly forced to `lynx`.
+fn refine_lynx_entry(game: &mut Listed, system: Option<&str>) -> bool {
+    use top_content::lynx::{ResolveError, ResolveOptions, resolve};
+
+    let Ok((bytes, _)) = game.source.read_library_payload_bounded() else {
+        return system == Some("lynx");
+    };
+    match resolve(&bytes, ResolveOptions::default()) {
+        Ok(resolved) => {
+            if game.details.header_name.is_none()
+                && let Some(entry) = resolved.catalogue()
+            {
+                game.details.header_name = Some(entry.title.to_owned());
+            }
+            true
+        }
+        Err(ResolveError::AmbiguousRawGeometry(_) | ResolveError::UnsupportedHardware(_)) => true,
+        Err(ResolveError::Foreign(_) | ResolveError::InvalidImage(_)) => system == Some("lynx"),
+    }
 }
 
 fn scan_archive(
@@ -539,6 +567,9 @@ fn scan_archive(
         game.details.xband = member
             .family
             .is_some_and(top_content::FamilyCandidates::is_xband);
+        if game.family == Some(Family::Lynx) && !refine_lynx_entry(&mut game, choice) {
+            continue;
+        }
         games.push(game);
     }
     Ok(games)
@@ -774,6 +805,19 @@ const A26_ROWS: [(Button, &str); 7] = [
 const A26_CONSOLE: [(Button, &str); 2] =
     [(Button::Start, "Game Reset"), (Button::Select, "Select")];
 
+/// Atari Lynx controls: D-pad, B, A, Option 1, Option 2 and Pause.
+const LYNX_ROWS: [(Button, &str); 9] = [
+    SMS_ROWS[0],
+    SMS_ROWS[1],
+    SMS_ROWS[2],
+    SMS_ROWS[3],
+    (Button::B, "B"),
+    (Button::A, "A"),
+    (Button::L, "Option 1"),
+    (Button::R, "Option 2"),
+    (Button::Start, "Pause"),
+];
+
 type ButtonRows = &'static [(Button, &'static str)];
 
 pub(crate) fn binding_section(
@@ -795,6 +839,7 @@ pub(crate) fn binding_section(
         Layout::Atari2600 => A26_ROWS.as_slice(),
         Layout::NeoGeoPocket => NGP_ROWS.as_slice(),
         Layout::GameBoy => GB_ROWS.as_slice(),
+        Layout::Lynx => LYNX_ROWS.as_slice(),
     };
     Some((port, port_title(layout, port), rows))
 }
@@ -845,6 +890,7 @@ fn port_title(layout: Layout, port: Port) -> &'static str {
         (Layout::GameGear, _) => "Game Gear pad",
         (Layout::NeoGeoPocket, _) => "Pocket pad",
         (Layout::GameBoy, _) => "Game Boy pad",
+        (Layout::Lynx, _) => "Atari Lynx controls",
         (Layout::NeoGeoCd | Layout::NeoGeo, Port::One) => "Player 1",
         (Layout::NeoGeoCd | Layout::NeoGeo, Port::Two) => "Player 2",
         (Layout::Atari2600, Port::One) => "Left jack",
@@ -991,7 +1037,8 @@ where
                 | Layout::NeoGeoCd
                 | Layout::NeoGeo
                 | Layout::NeoGeoPocket
-                | Layout::GameBoy => None,
+                | Layout::GameBoy
+                | Layout::Lynx => None,
             };
             let mark_six =
                 layout == Layout::MegaDrive && pbc_md_pad.is_none() && !six_button[index];
@@ -1288,6 +1335,84 @@ pub(crate) mod tests {
                 "{name} has a default binding"
             );
         }
+    }
+
+    #[test]
+    fn the_lynx_controls_list_every_direction_and_button_in_order() {
+        let (_, title, rows) = binding_section(Layout::Lynx, 0).expect("the Atari Lynx controls");
+        assert_eq!(title, "Atari Lynx controls");
+        let names: Vec<_> = rows.iter().map(|(_, name)| *name).collect();
+        assert_eq!(
+            names,
+            [
+                "Up", "Down", "Left", "Right", "B", "A", "Option 1", "Option 2", "Pause"
+            ]
+        );
+        assert!(binding_section(Layout::Lynx, 1).is_none());
+        let defaults = Layout::Lynx.defaults();
+        for (button, name) in rows {
+            assert!(
+                defaults.iter().any(|binding| binding.button == *button),
+                "{name} has a default binding"
+            );
+        }
+    }
+
+    #[test]
+    fn lynx_library_scan_and_archive_use_shared_resolver() {
+        let scratch = crate::launch::tests::Scratch::new("lynx-scan");
+        let mut lnx = vec![0u8; 64 + 64 * 1024];
+        lnx[0..4].copy_from_slice(b"LYNX");
+        lnx[4..6].copy_from_slice(&256u16.to_le_bytes());
+        lnx[8..10].copy_from_slice(&1u16.to_le_bytes());
+        fs::write(scratch.0.join("loose.lnx"), &lnx).unwrap();
+
+        // Ambiguous unlisted 512 KiB raw .lyx stays visible so opening it prompts for geometry.
+        fs::write(scratch.0.join("ambiguous.lyx"), vec![0x42u8; 512 * 1024]).unwrap();
+
+        // Corrupt .lnx header (bad version) is filtered out by the shared resolver.
+        let mut corrupt = lnx.clone();
+        corrupt[8..10].copy_from_slice(&99u16.to_le_bytes());
+        fs::write(scratch.0.join("corrupt.lnx"), &corrupt).unwrap();
+
+        // Valid .lnx inside a ZIP archive is resolved via the same shared resolver.
+        let archive = scratch.0.join("packed.zip");
+        let mut writer = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
+        writer
+            .start_file("archived.lnx", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        std::io::Write::write_all(&mut writer, &lnx).unwrap();
+        writer
+            .start_file("bad.lnx", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        std::io::Write::write_all(&mut writer, &corrupt).unwrap();
+        writer.finish().unwrap();
+
+        let scanned = scan(std::slice::from_ref(&scratch.0), &AtomicBool::new(false)).unwrap();
+        let mut names: Vec<_> = scanned
+            .games
+            .iter()
+            .map(|game| {
+                (
+                    game.source
+                        .game_path()
+                        .file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .into_owned(),
+                    game.family,
+                )
+            })
+            .collect();
+        names.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            names,
+            [
+                ("ambiguous.lyx".into(), Some(Family::Lynx)),
+                ("archived.lnx".into(), Some(Family::Lynx)),
+                ("loose.lnx".into(), Some(Family::Lynx)),
+            ]
+        );
     }
 
     #[test]

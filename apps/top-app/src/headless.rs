@@ -470,10 +470,8 @@ impl<B: GfxBackend> Runner<'_, B> {
             io::Error::other(crate::load_error::family_problem(error).summary)
         })?;
         if resolution.payload.family == top_content::Family::Lynx {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                top_session::UnsupportedCartridgeFamily(resolution.payload.family.label()),
-            ));
+            let config = config.unwrap_or(&defaults);
+            return self.open_lynx(config, &key, &rom);
         }
         if (adapter.is_some() || m92.is_some())
             && resolution.payload.family != top_content::Family::S32x
@@ -604,6 +602,24 @@ impl<B: GfxBackend> Runner<'_, B> {
             None,
             RuntimeOptions::default(),
             move |_| Ok(desktop),
+        )?));
+        self.field_step_only = true;
+        Ok(())
+    }
+
+    fn open_lynx(
+        &mut self,
+        config: &top_runtime::config::Config,
+        key: &str,
+        rom: &[u8],
+    ) -> io::Result<()> {
+        let session = crate::launch::lynx::headless(config, key, rom)?;
+        self.game = Some(GameRuntime::new(Runtime::spawn_lynx(
+            MonotonicClock::default(),
+            None,
+            None,
+            RuntimeOptions::default(),
+            move |_| Ok(session),
         )?));
         self.field_step_only = true;
         Ok(())
