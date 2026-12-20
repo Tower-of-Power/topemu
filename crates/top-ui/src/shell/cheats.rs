@@ -9,6 +9,7 @@
 
 use egui::{Layout, RichText, Ui};
 use top_cheats::{Kind, Support, System, decode, validate};
+use top_i18n::t;
 
 use crate::design::{self, space, text};
 
@@ -52,10 +53,11 @@ pub enum Action {
     Remove(usize),
 }
 
+/// The code formats, each with its name's message id.
 const KINDS: [(Kind, &str); 3] = [
-    (Kind::GameGenie, "Game Genie"),
-    (Kind::Par, "Pro Action Replay"),
-    (Kind::Ram, "RAM code"),
+    (Kind::GameGenie, "shell-cheats-kind-game-genie"),
+    (Kind::Par, "shell-cheats-kind-par"),
+    (Kind::Ram, "shell-cheats-kind-ram"),
 ];
 
 /// Panel state kept by the host between frames. `entries` and
@@ -97,41 +99,37 @@ impl Panel {
         let mut actions = Vec::new();
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.add_space(space::SM);
-            ui.label(text::heading("Cheats"));
+            ui.label(text::heading(t!("shell-cheats-title")));
             ui.add_space(space::XS);
             if self.support.is_none() {
-                ui.label(text::help(
-                    "Cheats are not available for this system yet.",
-                ));
+                ui.label(text::help(t!("shell-cheats-unsupported")));
                 ui.add_space(space::SM);
             } else if !self.support.rom {
-                ui.label(text::help(
-                    "ROM codes are not available for this session (no cartridge). RAM codes still apply.",
-                ));
+                ui.label(text::help(t!("shell-cheats-no-rom")));
                 ui.add_space(space::SM);
             }
             self.show_entries(ui, &mut actions);
             ui.separator();
             ui.add_space(space::XS);
-            ui.label(text::title("Add code"));
+            ui.label(text::title(t!("shell-cheats-add-title")));
             ui.add_enabled(
                 !self.support.is_none(),
                 egui::TextEdit::singleline(&mut self.name)
-                    .hint_text("Name, for example Infinite rings")
+                    .hint_text(t!("shell-cheats-name-hint"))
                     .desired_width(f32::INFINITY),
             );
             ui.add_enabled(
                 !self.support.is_none(),
                 egui::TextEdit::singleline(&mut self.code)
-                    .hint_text("Code, for example SCRA-BJX0")
+                    .hint_text(t!("shell-cheats-code-hint"))
                     .desired_width(f32::INFINITY)
                     .font(egui::TextStyle::Monospace),
             );
             egui::ComboBox::from_id_salt("cheat kind")
-                .selected_text(KINDS[self.kind].1)
+                .selected_text(t!(KINDS[self.kind].1))
                 .show_ui(ui, |ui| {
                     for (index, (_, label)) in KINDS.iter().enumerate() {
-                        ui.selectable_value(&mut self.kind, index, *label);
+                        ui.selectable_value(&mut self.kind, index, t!(*label));
                     }
                 });
             for error in [&self.error, &self.persistence_error].into_iter().flatten() {
@@ -142,7 +140,10 @@ impl Panel {
                 );
             }
             if ui
-                .add_enabled(!self.support.is_none(), egui::Button::new("Add code"))
+                .add_enabled(
+                    !self.support.is_none(),
+                    egui::Button::new(t!("shell-cheats-add")),
+                )
                 .clicked()
             {
                 match self.validate() {
@@ -156,19 +157,15 @@ impl Panel {
                 }
             }
             ui.add_space(space::SM);
-            ui.label(text::help(
-                "Enabled cheats apply from the next field. Your codes are saved with this game, by its ROM SHA-1.",
-            ));
+            ui.label(text::help(t!("shell-cheats-footer")));
         });
         actions
     }
 
     fn show_entries(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
         if self.entries.is_empty() {
-            ui.label(text::help("No cheats are known for this game yet."));
-            ui.label(text::help(
-                "Codes from the game database appear here. You can also add your own below.",
-            ));
+            ui.label(text::help(t!("shell-cheats-empty")));
+            ui.label(text::help(t!("shell-cheats-empty-help")));
         }
         for (index, entry) in self.entries.iter_mut().enumerate() {
             ui.push_id(index, |ui| {
@@ -196,8 +193,11 @@ impl Panel {
                     if entry.user {
                         ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui
-                                .add_enabled(!self.support.is_none(), egui::Button::new("Remove"))
-                                .on_hover_text("Delete this code for this game")
+                                .add_enabled(
+                                    !self.support.is_none(),
+                                    egui::Button::new(t!("shell-cheats-remove")),
+                                )
+                                .on_hover_text(t!("shell-cheats-remove-hint"))
                                 .clicked()
                             {
                                 actions.push(Action::Remove(index));
@@ -213,17 +213,17 @@ impl Panel {
     fn validate(&self) -> Result<Action, String> {
         let name = self.name.trim();
         if name.is_empty() {
-            return Err("Give the code a name.".into());
+            return Err(t!("shell-cheats-error-no-name"));
         }
         let kind = KINDS[self.kind].0;
         let patch = decode(self.system, kind, &self.code).map_err(|error| error.to_string())?;
         validate(self.system, patch).map_err(|error| error.to_string())?;
         match kind {
             Kind::GameGenie if !self.support.rom => {
-                return Err("ROM codes are not available for this session.".into());
+                return Err(t!("shell-cheats-error-no-rom"));
             }
             Kind::Par | Kind::Ram if !self.support.ram => {
-                return Err("RAM codes are not available for this session.".into());
+                return Err(t!("shell-cheats-error-no-ram"));
             }
             _ => {}
         }

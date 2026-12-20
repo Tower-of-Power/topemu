@@ -521,15 +521,17 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }
             if let Some((source, _, problem)) = &self.disc_prompt {
                 let lines = [problem.message()];
+                let title = top_i18n::t!("dialog-choose-system-title", title = source.title());
+                let cancel = top_i18n::t!("dialog-cancel");
                 disc_answer = match notice::ask(
                     ui,
                     &Message {
-                        title: &format!("Choose a system for {}", source.title()),
+                        title: &title,
                         lines: &lines,
                         detail: (!problem.detail.is_empty()).then_some(problem.detail.as_str()),
                         action: Some("Neo Geo CD"),
                         secondary: Some("Mega CD"),
-                        dismiss: Some("Cancel"),
+                        dismiss: Some(&cancel),
                     },
                 ) {
                     Answer::Open => None,
@@ -542,7 +544,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 dialog_outcome = Some(outcome);
             }
             if self.mdplus_import.as_ref().is_some_and(|import| {
-                notice::preparing(ui, "Preparing MD+ music", &import.cue.display().to_string())
+                notice::preparing(
+                    ui,
+                    &top_i18n::t!("dialog-preparing-mdplus"),
+                    &import.cue.display().to_string(),
+                )
             }) {
                 self.mdplus_import = None;
             }

@@ -78,6 +78,33 @@ impl AchievementsState {
         }
     }
 
+    /// The status line pill's text in the interface language (UX-B1).
+    /// [`Self::pill_label`] stays the stable English text.
+    #[must_use]
+    pub fn pill_name(self) -> String {
+        top_i18n::t!(match self {
+            Self::SignedOut => "shell-ra-pill-signed-out",
+            Self::Connecting => "shell-ra-pill-connecting",
+            Self::Softcore => "shell-ra-pill-softcore",
+            Self::Hardcore => "shell-ra-pill-hardcore",
+            Self::Ineligible => "shell-ra-pill-ineligible",
+            Self::Offline => "shell-ra-pill-offline",
+        })
+    }
+
+    /// The pill's tooltip in the interface language (UX-B1).
+    #[must_use]
+    pub fn pill_description(self) -> String {
+        top_i18n::t!(match self {
+            Self::SignedOut => "shell-ra-signed-out-description",
+            Self::Connecting => "shell-ra-connecting-description",
+            Self::Softcore => "shell-ra-softcore-description",
+            Self::Hardcore => "shell-ra-hardcore-description",
+            Self::Ineligible => "shell-ra-ineligible-description",
+            Self::Offline => "shell-ra-offline-description",
+        })
+    }
+
     #[must_use]
     pub const fn tone(self) -> Tone {
         match self {
@@ -102,27 +129,27 @@ impl StatusPill<'_> {
     /// Presence snippet when present.
     #[must_use]
     pub fn pill_text(&self) -> String {
-        let base = self.state.pill_label();
+        let base = self.state.pill_name();
         let Some(rp) = self
             .rich_presence
             .map(str::trim)
             .filter(|text| !text.is_empty())
         else {
-            return base.to_owned();
+            return base;
         };
         let snippet = truncate_chars(rp, RICH_PRESENCE_PILL_MAX_CHARS);
-        format!("{base} · {snippet}")
+        top_i18n::t!("shell-ra-pill-presence", pill = base, presence = snippet)
     }
 
     /// Hover tooltip text with full details and Rich Presence.
     #[must_use]
     pub fn tooltip_text(&self) -> String {
-        let mut parts = vec![self.state.description().to_owned()];
+        let mut parts = vec![self.state.pill_description()];
         if let Some(detail) = self.detail.map(str::trim).filter(|s| !s.is_empty()) {
             parts.push(detail.to_owned());
         }
         if let Some(rp) = self.rich_presence.map(str::trim).filter(|s| !s.is_empty()) {
-            parts.push(format!("Rich Presence: {rp}"));
+            parts.push(top_i18n::t!("shell-ra-rich-presence", presence = rp));
         }
         parts.join("\n")
     }

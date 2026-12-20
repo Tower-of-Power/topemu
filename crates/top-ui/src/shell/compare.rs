@@ -14,6 +14,8 @@ use egui::{
     UiBuilder, WidgetInfo, accesskit::Toggled, pos2, vec2,
 };
 
+use top_i18n::t;
+
 use super::{Audience, GameVideo, Shell, ShellCommand, ShellOutput, draw_game, physical_rect};
 use crate::design::{self, DARK, ToolButton, size, space};
 
@@ -119,7 +121,8 @@ impl Icon {
                 painter.galley(origin, galley, color);
             }
             Self::Number(number) => {
-                painter.text(
+                crate::i18n::paint_text(
+                    painter,
                     center,
                     Align2::CENTER_CENTER,
                     number,
@@ -185,7 +188,7 @@ struct Tool {
     command: CompareCommand,
     /// The Rewind buttons: hold to rewind, Enter for one field.
     hold: Option<Screen>,
-    hint: Option<&'static str>,
+    hint: Option<String>,
 }
 
 impl Tool {
@@ -212,7 +215,7 @@ impl Tool {
     }
 
     /// Why the button is disabled, when it is.
-    const fn hint(mut self, hint: Option<&'static str>) -> Self {
+    fn hint(mut self, hint: Option<String>) -> Self {
         self.hint = hint;
         self
     }
@@ -287,70 +290,61 @@ impl Shell {
         for screen in Screen::BOTH {
             let side = &model.sides[screen.index()];
             let n = screen.number();
+            // The screen's number as the messages take it: 1 or 2.
+            let number = screen.index() + 1;
             let active = model.active == screen;
-            let detail = if active {
-                "takes the controllers and audio"
+            let name = if active {
+                t!("shell-compare-activate-active", screen = number)
             } else {
-                "give it the controllers and audio"
+                t!("shell-compare-activate", screen = number)
             };
-            tools.push(
-                Tool::new(
-                    format!("Screen {n}: {detail}"),
-                    Icon::Number(n),
-                    C::Activate(screen),
-                )
-                .selected(active),
-            );
+            tools.push(Tool::new(name, Icon::Number(n), C::Activate(screen)).selected(active));
             tools.push(Tool::new(
-                format!("Screen {n}: Load state from slot {slot}"),
+                t!("shell-compare-load", screen = number, slot = slot),
                 Icon::Glyph('\u{f1bc}'),
                 C::LoadState(screen),
             ));
             tools.push(
                 Tool::new(
-                    format!("Screen {n}: Save state to slot {slot}"),
+                    t!("shell-compare-save", screen = number, slot = slot),
                     Icon::Glyph('\u{f1c6}'),
                     C::SaveState(screen),
                 )
                 .enabled(side.slot_ready)
-                .hint((side.video.is_some()).then_some(super::SAVE_NEEDS_PICTURE)),
+                .hint(side.video.is_some().then(|| t!("shell-save-needs-picture"))),
             );
             if audience.is_developer() {
                 let mut rewind = Tool::new(
-                    format!("Screen {n}: Rewind (hold)"),
+                    t!("shell-compare-rewind", screen = number),
                     Icon::Rewind,
                     C::RewindField(screen),
                 )
                 .enabled(side.can_rewind || side.rewinding)
                 .selected(side.rewinding)
-                .hint(Some("This session has no rewind history yet."));
+                .hint(Some(t!("shell-compare-no-rewind")));
                 rewind.hold = Some(screen);
                 tools.push(rewind);
                 tools.push(Tool::new(
-                    format!("Screen {n}: Step ahead one frame"),
+                    t!("shell-compare-step", screen = number),
                     Icon::Step,
                     C::StepAhead(screen),
                 ));
             }
             let (pause, glyph) = if side.paused {
-                ("Resume", '\u{f4f5}')
+                (t!("shell-compare-resume", screen = number), '\u{f4f5}')
             } else {
-                ("Pause", '\u{f4c4}')
+                (t!("shell-compare-pause", screen = number), '\u{f4c4}')
             };
-            tools.push(Tool::new(
-                format!("Screen {n}: {pause}"),
-                Icon::Glyph(glyph),
-                C::TogglePause(screen),
-            ));
+            tools.push(Tool::new(pause, Icon::Glyph(glyph), C::TogglePause(screen)));
             if screen == Screen::One {
-                let who = if model.sync_controllers {
-                    "both screens take the controllers"
+                let name = if model.sync_controllers {
+                    t!("shell-compare-sync-on")
                 } else {
-                    "only the selected screen takes the controllers"
+                    t!("shell-compare-sync-off")
                 };
                 tools.push(
                     Tool::new(
-                        format!("Sync controllers: {who}"),
+                        name,
                         Icon::Sync,
                         C::SyncControllers(!model.sync_controllers),
                     )
@@ -359,15 +353,11 @@ impl Shell {
             }
         }
         tools.push(Tool::new(
-            "Choose another game for screen 2…".into(),
+            t!("shell-compare-change-game"),
             Icon::Glyph('\u{f3d8}'),
             C::ChangeGame,
         ));
-        tools.push(Tool::new(
-            "Leave compare: close screen 2".into(),
-            Icon::Leave,
-            C::Leave,
-        ));
+        tools.push(Tool::new(t!("shell-compare-leave"), Icon::Leave, C::Leave));
         tools
     }
 
@@ -384,7 +374,7 @@ impl Shell {
             .show(ui, |ui| {
                 ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
                     node.set_role(Role::Toolbar);
-                    node.set_label("Compare commands");
+                    node.set_label(t!("shell-compare-region"));
                 });
                 ui.spacing_mut().item_spacing = vec2(space::XXS, space::XXS);
                 ui.add_space(space::SM);
@@ -400,12 +390,12 @@ impl Shell {
                     }
                     let response =
                         ui.add_enabled(tool.enabled, |ui: &mut Ui| compare_button(ui, &tool));
-                    let response = match tool.hint {
+                    let response = match &tool.hint {
                         Some(hint) if !tool.enabled => {
                             ui.ctx().accesskit_node_builder(response.id, |node| {
-                                node.set_description(hint);
+                                node.set_description(hint.as_str());
                             });
-                            response.on_disabled_hover_text(hint)
+                            response.on_disabled_hover_text(hint.as_str())
                         }
                         _ => response
                             .on_hover_text(&tool.name)
@@ -514,7 +504,7 @@ fn compare_button(ui: &mut Ui, tool: &Tool) -> egui::Response {
                 Toggled::False
             });
             if tool.hold.is_some() {
-                node.set_description("Hold to rewind. Activate with Enter to go back one field.");
+                node.set_description(t!("shell-rewind-hold-description"));
             }
         });
     }

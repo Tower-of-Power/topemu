@@ -509,14 +509,9 @@ impl Shell {
             ShellCommand::OpenEvents,
         );
         for viewer in crate::vdp::Viewer::ALL {
-            let title = if model.status.sms_vdp {
-                viewer.sms_title()
-            } else {
-                viewer.title()
-            };
             list.developer(
                 Debug,
-                title.to_owned(),
+                super::viewer_title(viewer, model.status.sms_vdp),
                 model.vdp_available(viewer),
                 ShellCommand::OpenVdpViewer(viewer),
             );

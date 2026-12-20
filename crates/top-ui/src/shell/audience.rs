@@ -41,20 +41,20 @@ impl Audience {
 
     /// The view's name, as the settings footer lists it.
     #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Player => "Player",
-            Self::Developer => "Developer",
-        }
+    pub fn label(self) -> String {
+        top_i18n::t!(match self {
+            Self::Player => "shell-audience-player",
+            Self::Developer => "shell-audience-developer",
+        })
     }
 
     /// The first-run screen's answer to "How will you use `TopEmu`?".
     #[must_use]
-    pub const fn first_run_label(self) -> &'static str {
-        match self {
-            Self::Player => "Play games",
-            Self::Developer => "Make or debug games",
-        }
+    pub fn first_run_label(self) -> String {
+        top_i18n::t!(match self {
+            Self::Player => "shell-audience-play-games",
+            Self::Developer => "shell-audience-make-games",
+        })
     }
 
     /// Whether the developer commands are shown and answer their keys.

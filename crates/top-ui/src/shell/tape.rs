@@ -7,6 +7,7 @@
 //! step. Opening another recording starts a new session from the Game menu.
 use egui::{Panel, Role, Ui, accesskit::Toggled};
 use top_host_api::{TapeKey, TapeStatus};
+use top_i18n::t;
 
 use super::{Shell, ShellCommand, ShellModel};
 use crate::design::{self, Button, space, text};
@@ -19,10 +20,10 @@ fn clock(samples: u64, rate: u32) -> String {
 
 /// Where the head is, in words for the status line and a screen reader.
 fn progress(tape: &TapeStatus) -> String {
-    format!(
-        "{} of {}",
-        clock(tape.position, tape.rate),
-        clock(tape.length, tape.rate)
+    t!(
+        "shell-tape-progress",
+        position = clock(tape.position, tape.rate),
+        length = clock(tape.length, tape.rate)
     )
 }
 
@@ -30,12 +31,9 @@ fn progress(tape: &TapeStatus) -> String {
 fn waiting(tape: &TapeStatus) -> Option<String> {
     (!tape.playing && tape.cues != 0).then(|| {
         if tape.requested_id == 0 {
-            "The game is waiting for a load. Choose one, then press Play.".to_owned()
+            t!("shell-tape-waiting")
         } else {
-            format!(
-                "The game asked for the load with ID {}. Choose it, then press Play.",
-                tape.requested_id
-            )
+            t!("shell-tape-waiting-id", id = tape.requested_id.to_string())
         }
     })
 }
@@ -50,44 +48,52 @@ impl Shell {
         Panel::bottom("tape deck").frame(frame).show(ui, |ui| {
             ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
                 node.set_role(Role::Toolbar);
-                node.set_label("Tape deck");
+                node.set_label(t!("shell-tape-region"));
             });
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(space::SM, space::XS);
-                ui.label(text::label("Tape"));
-                for (label, key, down, hint) in [
+                ui.label(text::label(t!("shell-tape-label")));
+                for (label, name, key, down, hint) in [
                     (
-                        "Play",
+                        "shell-tape-play",
+                        "shell-tape-play-name",
                         TapeKey::Play,
                         tape.playing,
-                        "Start reading the tape.",
+                        "shell-tape-play-hint",
                     ),
-                    ("Stop", TapeKey::Stop, false, "Stop the tape where it is."),
                     (
-                        "Rewind",
+                        "shell-tape-stop",
+                        "shell-tape-stop-name",
+                        TapeKey::Stop,
+                        false,
+                        "shell-tape-stop-hint",
+                    ),
+                    (
+                        "shell-tape-rewind",
+                        "shell-tape-rewind-name",
                         TapeKey::Rewind,
                         false,
-                        "Stop and go back to the start of the tape.",
+                        "shell-tape-rewind-hint",
                     ),
                 ] {
+                    let label = t!(label);
                     let button = if down {
-                        Button::primary(label)
+                        Button::primary(&label)
                     } else {
-                        Button::secondary(label)
+                        Button::secondary(&label)
                     };
                     let response = ui.add(button.small());
                     // The toolbar has its own Stop and Rewind: name these apart.
-                    let name = format!("{label} tape");
                     ui.ctx().accesskit_node_builder(response.id, |node| {
-                        node.set_label(name.clone());
+                        node.set_label(t!(name));
                     });
-                    if response.on_hover_text(hint).clicked() {
+                    if response.on_hover_text(t!(hint)).clicked() {
                         out.push(ShellCommand::Tape(key));
                     }
                 }
                 if tape.loads > 1 {
                     ui.separator();
-                    ui.label(text::help("Load"));
+                    ui.label(text::help(t!("shell-tape-load-label")));
                     for index in 0..tape.loads {
                         let chosen = index == tape.selected;
                         let label = (index + 1).to_string();
@@ -97,16 +103,16 @@ impl Shell {
                             Button::secondary(&label)
                         };
                         let response = ui.add(button.small().min_width(space::XXXL));
-                        let name = format!("Load {label} of {}", tape.loads);
+                        let name = t!("shell-tape-load-name", load = index + 1, loads = tape.loads);
                         ui.ctx().accesskit_node_builder(response.id, |node| {
-                            node.set_label(name.clone());
+                            node.set_label(name);
                             node.set_toggled(if chosen {
                                 Toggled::True
                             } else {
                                 Toggled::False
                             });
                         });
-                        let hint = format!("{name}. Go to the start of this load.");
+                        let hint = t!("shell-tape-load-hint", load = index + 1, loads = tape.loads);
                         if response.on_hover_text(hint).clicked() && !chosen {
                             out.push(ShellCommand::Tape(TapeKey::Cue(index)));
                         }
@@ -125,19 +131,19 @@ impl Shell {
     /// The Tape submenu of the Console menu. It lists the same controls as
     /// the bar, so a keyboard player finds them.
     pub(super) fn tape_menu_items(ui: &mut Ui, tape: &TapeStatus, out: &mut Vec<ShellCommand>) {
-        ui.menu_button("Tape", |ui| {
+        ui.menu_button(t!("shell-menu-tape"), |ui| {
             for (label, key) in [
-                ("Play", TapeKey::Play),
-                ("Stop", TapeKey::Stop),
-                ("Rewind", TapeKey::Rewind),
+                ("shell-tape-play", TapeKey::Play),
+                ("shell-tape-stop", TapeKey::Stop),
+                ("shell-tape-rewind", TapeKey::Rewind),
             ] {
-                super::menu_item(ui, label, true, ShellCommand::Tape(key), out);
+                super::menu_item(ui, &t!(label), true, ShellCommand::Tape(key), out);
             }
             if tape.loads > 1 {
                 ui.separator();
                 for index in 0..tape.loads {
                     let chosen = index == tape.selected;
-                    let label = format!("Load {}", index + 1);
+                    let label = t!("shell-menu-tape-load", load = index + 1);
                     if design::menu_indent(ui, |ui| ui.radio(chosen, label)).clicked() {
                         if !chosen {
                             out.push(ShellCommand::Tape(TapeKey::Cue(index)));

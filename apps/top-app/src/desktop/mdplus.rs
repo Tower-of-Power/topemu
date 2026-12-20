@@ -292,7 +292,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             staged.source.path.display()
         ));
         self.mdplus_failure = Some(Failure {
-            title: format!("“{}” did not start", staged.source.title()),
+            title: top_i18n::t!("error-launch-title", game = staged.source.title()),
             staged,
             lines: vec![sentence],
             detail,

@@ -1158,12 +1158,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     fn about(&mut self) {
         let mut lines = vec![
             env!("TOP_APP_VERSION").to_owned(),
-            "TopEmu stands for Tower of Power Emulator, named after the “Tower of Power” nickname for a Mega Drive, Mega CD and 32X stacked together.".into(),
+            top_i18n::t!("dialog-about-name"),
         ];
         if let Some(cd) = self.game.as_ref().and_then(|game| game.cd.as_ref()) {
             lines.extend([cd.reading.detail.clone(), disc::UNAVAILABLE.into()]);
         }
-        self.dialog = Some(Dialog::plain("About TopEmu", lines));
+        self.dialog = Some(Dialog::plain(&top_i18n::t!("dialog-about-title"), lines));
     }
 
     fn notify(&mut self, message: String, seconds: f64) {
