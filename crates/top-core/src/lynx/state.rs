@@ -3,7 +3,7 @@ use sha2::{Digest, Sha256};
 
 use top_6502::{Cpu, Lines, M65sc02, M65sc02BitOps, Profile, Registers, Snapshot, Timing};
 use top_cart::lynx::{Eeprom, Resolved};
-use top_mikey::{Mikey, MikeyState, UART_CHUNK, UART_VERSION, Uart};
+use top_mikey::{Audio, Mikey, MikeyState, UART_CHUNK, UART_VERSION, Uart};
 use top_state::{
     Form, MemBlock, Pod, Put, Scratch, StateError, Stateful,
     file::{
@@ -16,6 +16,7 @@ use top_time::{DomainId, Time};
 
 use super::{
     Lynx, LynxBoot, LynxConfig, LynxModel, Machine,
+    audio::{self, LynxMixer},
     board::{LynxBoard, MAX_CYCLE, MainCpu, POLICY},
     cart::{self, Counter},
 };
@@ -28,7 +29,9 @@ const CPU_PATH: [u8; 4] = [1, 0, 0, 0];
 const MIKEY_PATH: [u8; 4] = [2, 0, 0, 0];
 const SUZY_PATH: [u8; 4] = [3, 0, 0, 0];
 const CART_PATH: [u8; 4] = [4, 0, 0, 0];
-// Paths 5–7 are available for the display and audio chunks in this wave.
+// Path 5 is reserved for the display chunk (LXLC, #394).
+const AUDIO_PATH: [u8; 4] = [6, 0, 0, 0];
+const MIXER_PATH: [u8; 4] = [7, 0, 0, 0];
 const UART_PATH: [u8; 4] = [8, 0, 0, 0];
 
 pub struct Parameters {
@@ -122,6 +125,10 @@ pub struct Scalars {
     suzy: top_suzy::Suzy,
     #[id(5)]
     cart: Counter,
+    #[id(7)]
+    audio: top_mikey::Audio,
+    #[id(8)]
+    mixer: LynxMixer,
     #[id(9)]
     uart: Uart,
 }
@@ -138,6 +145,8 @@ impl Machine {
             mikey,
             suzy: self.bus.suzy,
             cart: self.bus.cart.counter,
+            audio: self.bus.audio,
+            mixer: self.bus.mixer,
             uart,
         }
     }
@@ -166,6 +175,9 @@ impl Stateful for Machine {
         self.bus.mikey = Mikey::from_scalars(s.mikey, s.uart);
         self.bus.suzy = s.suzy;
         self.bus.cart.counter = s.cart;
+        self.bus.audio = s.audio;
+        self.bus.mixer = s.mixer;
+        self.bus.pcm.sync_edge(&s.mixer);
     }
 
     fn describe_instances<W: Put>(w: &mut W) {
@@ -174,6 +186,13 @@ impl Stateful for Machine {
         describe::<MikeyState>(w, MIKEY_PATH, top_mikey::CHUNK, top_mikey::VERSION);
         describe::<Suzy>(w, SUZY_PATH, top_suzy::CHUNK, top_suzy::VERSION);
         describe::<Counter>(w, CART_PATH, cart::CHUNK, cart::VERSION);
+        describe::<Audio>(
+            w,
+            AUDIO_PATH,
+            top_mikey::AUDIO_CHUNK,
+            top_mikey::AUDIO_VERSION,
+        );
+        describe::<LynxMixer>(w, MIXER_PATH, audio::MIXER_CHUNK, audio::MIXER_VERSION);
         describe::<Uart>(w, UART_PATH, UART_CHUNK, UART_VERSION);
     }
 
@@ -183,6 +202,8 @@ impl Stateful for Machine {
         hash(&mut f, MIKEY_PATH, top_mikey::CHUNK, &s.mikey);
         hash(&mut f, SUZY_PATH, top_suzy::CHUNK, &s.suzy);
         hash(&mut f, CART_PATH, cart::CHUNK, &s.cart);
+        hash(&mut f, AUDIO_PATH, top_mikey::AUDIO_CHUNK, &s.audio);
+        hash(&mut f, MIXER_PATH, audio::MIXER_CHUNK, &s.mixer);
         hash(&mut f, UART_PATH, UART_CHUNK, &s.uart);
     }
 
@@ -191,8 +212,11 @@ impl Stateful for Machine {
             LynxModel::LynxI => Cpu::<M65sc02>::validate(&s.cpu, &())?,
             LynxModel::LynxII => Cpu::<M65sc02BitOps>::validate(&s.cpu, &())?,
         }
+        let lynx_ii = parameters.config.model.lynx_ii();
         let mikey = Mikey::from_scalars(s.mikey, s.uart);
-        if !mikey.valid(parameters.config.model.lynx_ii())
+        if !mikey.valid(lynx_ii)
+            || !s.audio.valid(lynx_ii, mikey.timer7_period())
+            || !s.mixer.valid(s.audio.stems(), s.audio.active_weights())
             || !s.suzy.valid()
             || !s.cart.valid(mikey.cart_pins())
             || (mikey.sleeping() && (!s.suzy.eligible() || mikey.done_pending()))
@@ -206,7 +230,7 @@ impl Stateful for Machine {
 
     fn validate_cut(s: &Scalars, parameters: &Parameters, cut: Time) -> Result<(), StateError> {
         Self::validate(s, parameters)?;
-        if cut.domain != DomainId::Lynx || cut.edge == u64::MAX {
+        if cut.domain != DomainId::Lynx || cut.edge == u64::MAX || !s.mixer.valid_cut(cut.edge) {
             return Err(StateError::InvalidScalar);
         }
         let mut last = Some(cut.edge);
@@ -299,6 +323,20 @@ impl FileMachine for Machine {
             &mut s.suzy,
         )?;
         visit(v, CART_PATH, cart::CHUNK, cart::VERSION, &mut s.cart)?;
+        visit(
+            v,
+            AUDIO_PATH,
+            top_mikey::AUDIO_CHUNK,
+            top_mikey::AUDIO_VERSION,
+            &mut s.audio,
+        )?;
+        visit(
+            v,
+            MIXER_PATH,
+            audio::MIXER_CHUNK,
+            audio::MIXER_VERSION,
+            &mut s.mixer,
+        )?;
         visit(v, UART_PATH, UART_CHUNK, UART_VERSION, &mut s.uart)
     }
 }
