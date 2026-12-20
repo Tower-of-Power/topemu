@@ -71,6 +71,7 @@ pub use mld::MldSession;
 mod neogeo;
 pub mod neogeo_persist;
 mod neogeo_saves;
+pub mod nes_video;
 mod ngcd;
 mod ngcd_video;
 mod ngp;
@@ -91,6 +92,14 @@ pub use neogeo_saves::{
     NeoGeoSaves, NeoGeoStart, OpenError as NeoGeoOpenError, OpenRequest as NeoGeoOpenRequest,
     RtcChoice as NeoGeoRtcChoice, RtcSeed as NeoGeoRtcSeed, cart_ram_boot as neogeo_cart_ram_boot,
     open as neogeo_open_saves,
+};
+pub use nes_video::{
+    NES_ACTIVE_HEIGHT, NES_ACTIVE_WIDTH, NES_DEFAULT_CROP_NTSC, NES_FULL_APERTURE, NES_PAR_NTSC,
+    NES_PAR_PAL, NES_PAR_PAL_APPROX, NES_PAR_SQUARE, NTSC_V1_SHA256, NesAspectMode,
+    NesCustomPalette, NesOverscanCrop, NesPalError, NesPalette, NesPaletteStandard,
+    NesPaletteVersion, NesPresentationSettings, NesPresentedFrame, NesPresenter, NtscFilter,
+    PAL_BASE_BYTES, PAL_BASE_ENTRIES, PAL_EXPANDED_BYTES, PAL_EXPANDED_ENTRIES, PAL_V1_SHA256,
+    display_aspect_ratio as nes_display_aspect_ratio, pixel_aspect_ratio as nes_pixel_aspect_ratio,
 };
 pub use ngcd::{
     NGCD_FAST_CD_WARNING, NGCD_PROTECTION_OPTION_KEY, NGCD_RUN_AHEAD_KEY, NGCD_SPEED_OPTION_KEY,
