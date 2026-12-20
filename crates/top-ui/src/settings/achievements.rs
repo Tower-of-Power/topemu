@@ -9,6 +9,8 @@ use std::fmt;
 
 use egui::{Key, Modifiers, RichText, TextEdit, Ui, accesskit::Live};
 
+use top_i18n::t;
+
 use super::{SettingsEdit, focus_ring};
 use crate::design::{self, DARK, Tone, space, text};
 
@@ -110,16 +112,12 @@ impl State {
         model: &AchievementsSettingsPage,
         edits: &mut Vec<SettingsEdit>,
     ) {
-        ui.label(text::title("RetroAchievements"));
-        ui.label(text::help(
-            "Track achievements, leaderboards, and Rich Presence across supported games.",
-        ));
+        ui.label(text::title(t!("settings-page-achievements")));
+        ui.label(text::help(t!("settings-ra-intro")));
 
         let mut enabled = model.enabled;
-        let enabled_toggle = ui.add(design::Toggle::new(
-            &mut enabled,
-            "Enable RetroAchievements",
-        ));
+        let enable = t!("settings-ra-enable");
+        let enabled_toggle = ui.add(design::Toggle::new(&mut enabled, &enable));
         focus_ring(ui, &enabled_toggle);
         if enabled_toggle.changed() {
             edits.push(SettingsEdit::Achievements(
@@ -171,28 +169,28 @@ impl State {
             && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter));
 
         design::card().show(ui, |ui| {
-            ui.label(text::label("Sign in"));
+            ui.label(text::label(t!("settings-ra-sign-in-heading")));
             ui.add_space(space::XS);
 
-            let user_label = ui.label("Username");
+            let user_label = ui.label(t!("settings-ra-username"));
             let mut user_field = TextEdit::singleline(&mut self.username)
                 .id(username_id)
                 .desired_width(field_width);
             if !ui.memory(|memory| memory.has_focus(username_id)) {
-                user_field = user_field.hint_text("RetroAchievements username");
+                user_field = user_field.hint_text(t!("settings-ra-username-hint"));
             }
             let user_response = ui.add(user_field).labelled_by(user_label.id);
             focus_ring(ui, &user_response);
 
             ui.add_space(space::XS);
 
-            let pass_label = ui.label("Password");
+            let pass_label = ui.label(t!("settings-ra-password"));
             let mut pass_field = TextEdit::singleline(&mut self.password)
                 .id(password_id)
                 .password(true)
                 .desired_width(field_width);
             if !ui.memory(|memory| memory.has_focus(password_id)) {
-                pass_field = pass_field.hint_text("Password (never stored)");
+                pass_field = pass_field.hint_text(t!("settings-ra-password-hint"));
             }
             let pass_response = ui.add(pass_field).labelled_by(pass_label.id);
             focus_ring(ui, &pass_response);
@@ -200,11 +198,11 @@ impl State {
             ui.add_space(space::SM);
 
             let button_label = if connecting {
-                "Connecting…"
+                t!("settings-ra-connecting")
             } else {
-                "Sign in"
+                t!("settings-ra-sign-in")
             };
-            let submit = ui.add_enabled(can_submit, design::Button::primary(button_label));
+            let submit = ui.add_enabled(can_submit, design::Button::primary(&button_label));
             focus_ring(ui, &submit);
 
             if (submit.clicked() || submit_key) && can_submit {
@@ -216,9 +214,7 @@ impl State {
             }
 
             ui.add_space(space::XS);
-            ui.label(text::help(
-                "Your password is cleared immediately when you sign in and is never saved.",
-            ));
+            ui.label(text::help(t!("settings-ra-password-help")));
         });
     }
 }
@@ -227,28 +223,29 @@ fn draw_signed_in(ui: &mut Ui, model: &AchievementsSettingsPage, edits: &mut Vec
     design::card().show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.label(text::label(&model.username));
-            let _ = design::Chip::new("Signed in", Tone::Success).show(ui);
+            let _ = design::Chip::new(&t!("settings-ra-signed-in"), Tone::Success).show(ui);
         });
         ui.add_space(space::XS);
         ui.horizontal_wrapped(|ui| {
             ui.label(
-                RichText::new(format!(
-                    "Hardcore: {} pts",
-                    format_points(model.hardcore_score)
+                RichText::new(t!(
+                    "settings-ra-hardcore-points",
+                    points = format_points(model.hardcore_score)
                 ))
                 .color(crate::achievements::HARDCORE_GOLD),
             );
             ui.label(text::help("·"));
             ui.label(
-                RichText::new(format!(
-                    "Softcore: {} pts",
-                    format_points(model.softcore_score)
+                RichText::new(t!(
+                    "settings-ra-softcore-points",
+                    points = format_points(model.softcore_score)
                 ))
                 .color(crate::achievements::SOFTCORE_SILVER),
             );
         });
         ui.add_space(space::SM);
-        let sign_out = ui.add(design::Button::secondary("Sign out"));
+        let sign_out_label = t!("settings-ra-sign-out");
+        let sign_out = ui.add(design::Button::secondary(&sign_out_label));
         focus_ring(ui, &sign_out);
         if sign_out.clicked() {
             edits.push(SettingsEdit::Achievements(
@@ -258,52 +255,46 @@ fn draw_signed_in(ui: &mut Ui, model: &AchievementsSettingsPage, edits: &mut Vec
     });
 
     design::divider(ui, space::SM);
-    ui.label(text::label("Mode"));
+    ui.label(text::label(t!("settings-ra-mode")));
 
     toggle_row(
         ui,
         model.hardcore,
-        "Hardcore mode",
-        Some("Disables savestate loading, rewind, cheats, and debugger features."),
+        "settings-ra-hardcore",
+        Some("settings-ra-hardcore-help"),
         edits,
         AchievementsSettingsEdit::SetHardcore,
     );
     if model.game_running && !model.hardcore {
-        let warning = ui.label(
-            RichText::new(
-                "Enabling Hardcore mode while a game is running requires a cold reboot/reset.",
-            )
-            .color(DARK.warning_text),
-        );
+        let warning =
+            ui.label(RichText::new(t!("settings-ra-hardcore-running")).color(DARK.warning_text));
         ui.ctx()
             .accesskit_node_builder(warning.id, |node| node.set_live(Live::Polite));
     } else if model.game_running && model.hardcore {
-        ui.label(text::help(
-            "Re-enabling Hardcore mode after turning it off mid-game requires a cold reboot/reset.",
-        ));
+        ui.label(text::help(t!("settings-ra-hardcore-reenable")));
     }
 
     toggle_row(
         ui,
         model.unofficial,
-        "Unofficial achievements",
-        Some("Include unofficial sets for testing and development."),
+        "settings-ra-unofficial",
+        Some("settings-ra-unofficial-help"),
         edits,
         AchievementsSettingsEdit::SetUnofficial,
     );
     toggle_row(
         ui,
         model.encore,
-        "Encore mode",
-        Some("Allow previously unlocked achievements to trigger again locally."),
+        "settings-ra-encore",
+        Some("settings-ra-encore-help"),
         edits,
         AchievementsSettingsEdit::SetEncore,
     );
     toggle_row(
         ui,
         model.spectator,
-        "Spectator mode",
-        Some("Evaluate achievements without submitting unlocks or scores."),
+        "settings-ra-spectator",
+        Some("settings-ra-spectator-help"),
         edits,
         AchievementsSettingsEdit::SetSpectator,
     );
@@ -317,15 +308,13 @@ fn draw_hud_overlay_toggles(
     edits: &mut Vec<SettingsEdit>,
 ) {
     design::divider(ui, space::SM);
-    ui.label(text::label("HUD overlays"));
-    ui.label(text::help(
-        "Overlays are automatically hidden while the interface is hidden for capture.",
-    ));
+    ui.label(text::label(t!("settings-ra-hud")));
+    ui.label(text::help(t!("settings-ra-hud-help")));
 
     toggle_row(
         ui,
         model.notifications,
-        "Unlock notifications",
+        "settings-ra-notifications",
         None,
         edits,
         AchievementsSettingsEdit::SetNotifications,
@@ -333,7 +322,7 @@ fn draw_hud_overlay_toggles(
     toggle_row(
         ui,
         model.challenge_indicators,
-        "Challenge indicators",
+        "settings-ra-challenge-indicators",
         None,
         edits,
         AchievementsSettingsEdit::SetChallengeIndicators,
@@ -341,7 +330,7 @@ fn draw_hud_overlay_toggles(
     toggle_row(
         ui,
         model.progress_indicators,
-        "Progress indicators",
+        "settings-ra-progress-indicators",
         None,
         edits,
         AchievementsSettingsEdit::SetProgressIndicators,
@@ -349,7 +338,7 @@ fn draw_hud_overlay_toggles(
     toggle_row(
         ui,
         model.leaderboard_trackers,
-        "Leaderboard trackers",
+        "settings-ra-leaderboard-trackers",
         None,
         edits,
         AchievementsSettingsEdit::SetLeaderboardTrackers,
@@ -357,29 +346,31 @@ fn draw_hud_overlay_toggles(
     toggle_row(
         ui,
         model.rich_presence,
-        "Rich Presence",
+        "settings-ra-rich-presence",
         None,
         edits,
         AchievementsSettingsEdit::SetRichPresence,
     );
 }
 
+/// A switch and its help, both by catalogue message id.
 fn toggle_row(
     ui: &mut Ui,
     current: bool,
-    caption: &str,
-    help: Option<&str>,
+    caption_id: &str,
+    help_id: Option<&str>,
     edits: &mut Vec<SettingsEdit>,
     make_edit: fn(bool) -> AchievementsSettingsEdit,
 ) {
     let mut value = current;
-    let response = ui.add(design::Toggle::new(&mut value, caption));
+    let caption = t!(caption_id);
+    let response = ui.add(design::Toggle::new(&mut value, &caption));
     focus_ring(ui, &response);
     if response.changed() {
         edits.push(SettingsEdit::Achievements(make_edit(value)));
     }
-    if let Some(help) = help {
-        ui.label(text::help(help));
+    if let Some(help_id) = help_id {
+        ui.label(text::help(t!(help_id)));
     }
 }
 

@@ -1384,10 +1384,10 @@ impl GameList {
                 sidebar::Sidebar::hints(
                     ui,
                     hints,
-                    if self.view.details_open {
-                        "Fold"
+                    &if self.view.details_open {
+                        t!("library-hint-fold")
                     } else {
-                        "Open"
+                        t!("library-hint-open")
                     },
                 );
             } else if collection_has_focus && !has_systems && self.selected_game().is_some() {
@@ -1395,10 +1395,13 @@ impl GameList {
                     ui,
                     hints,
                     &[
-                        ("A", "Play"),
-                        ("X", "Details"),
-                        ("LB RB", "Areas"),
-                        ("Left", "Systems"),
+                        ("A", t!("library-hint-play").as_str()),
+                        ("X", t!("library-hint-details").as_str()),
+                        ("LB RB", t!("library-hint-areas").as_str()),
+                        (
+                            t!("library-hint-key-left").as_str(),
+                            t!("library-hint-systems").as_str(),
+                        ),
                     ],
                 );
             } else {
@@ -1438,7 +1441,7 @@ impl GameList {
                 ui.set_min_size(vec2(w, area.height()));
                 ui.set_max_size(vec2(w, area.height()));
                 ui.ctx().accesskit_node_builder(drawer_id, |node| {
-                    node.set_label("Systems");
+                    node.set_label(t!("library-systems"));
                     node.set_modal();
                 });
                 self.sidebar.draw(
@@ -1599,7 +1602,7 @@ impl GameList {
             empty,
             Sense::focusable_noninteractive(),
         );
-        response.widget_info(|| WidgetInfo::labeled(Role::List, true, "Game collection"));
+        response.widget_info(|| WidgetInfo::labeled(Role::List, true, t!("library-collection")));
         ui.ctx()
             .accesskit_node_builder(empty, |node| node.set_size_of_set(0));
         if self.focus.take_focus_request() {
@@ -1609,6 +1612,7 @@ impl GameList {
         self.draw_empty(ui)
     }
 
+    #[allow(clippy::too_many_lines)] // Keep the table layout, rows and keyboard focus in one pass.
     fn draw_rows(
         &mut self,
         ui: &mut Ui,
@@ -1697,7 +1701,9 @@ impl GameList {
                     command = Some(GameListCommand::FindHacks(*id));
                     ui.close();
                 }
-                if game.supports_game_gear_link() && ui.button("Link two Game Gears").clicked() {
+                if game.supports_game_gear_link()
+                    && ui.button(t!("library-link-game-gears")).clicked()
+                {
                     command = Some(GameListCommand::LinkGameGears(*id));
                     ui.close();
                 }
@@ -1899,7 +1905,7 @@ impl GameList {
                 .allocate_ui_with_layout(
                     vec2(0., size::CONTROL),
                     Layout::left_to_right(Align::Center),
-                    |ui| ui.label("Filter"),
+                    |ui| ui.label(t!("library-filter")),
                 )
                 .inner;
             // Leave the original events for TextEdit, including IME preedit.
@@ -1915,7 +1921,7 @@ impl GameList {
             // egui picks the hint before it applies this pass's input, so a
             // focused field would show the hint instead of the first typed text.
             if show_hint {
-                field = field.hint_text("Title, system or region");
+                field = field.hint_text(t!("library-filter-hint"));
             }
             let response = ui.add(field).labelled_by(label.id);
             // Registered only while the list waits (see `draw`): a sidebar
@@ -1989,18 +1995,16 @@ impl GameList {
     fn game_count_label(&self) -> String {
         let shown = self.rows.len();
         let total = self.counts.present[System::All as usize];
-        let noun = if total == 1 { "game" } else { "games" };
         if shown == total {
-            format!("{total} {noun}")
+            t!("library-game-count", total = total)
         } else {
-            format!("{shown} of {total} {noun}")
+            t!("library-game-count-shown", shown = shown, total = total)
         }
     }
 
     fn max_game_count_label(&self) -> String {
         let total = self.counts.present[System::All as usize];
-        let noun = if total == 1 { "game" } else { "games" };
-        format!("{total} of {total} {noun}")
+        t!("library-game-count-shown", shown = total, total = total)
     }
 
     /// Keep the library controls on one line down to ~1000 pt windows by
@@ -2025,7 +2029,7 @@ impl GameList {
         let filter_label = ui
             .painter()
             .layout_no_wrap(
-                "Filter".into(),
+                t!("library-filter"),
                 text::regular(text::BASE),
                 Color32::PLACEHOLDER,
             )
@@ -2097,9 +2101,9 @@ impl GameList {
     fn refresh_button(&self, ui: &mut Ui) -> Option<GameListCommand> {
         let scanning = self.status.scanning;
         let reason = if scanning {
-            Some("Scanning library folders.")
+            Some(t!("library-refresh-scanning"))
         } else if self.status.folders == 0 {
-            Some("Add a library folder first.")
+            Some(t!("library-refresh-no-folders"))
         } else {
             None
         };
@@ -2110,9 +2114,9 @@ impl GameList {
         let enabled = ui.is_enabled() && reason.is_none();
         let name = t!("library-refresh-library");
         response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, name.as_str()));
-        if let Some(reason) = reason {
+        if let Some(reason) = &reason {
             ui.ctx().accesskit_node_builder(response.id, |node| {
-                node.set_description(reason);
+                node.set_description(reason.as_str());
             });
         }
         paint_refresh_icon(
@@ -2131,36 +2135,27 @@ impl GameList {
     fn draw_empty(&self, ui: &mut Ui) -> Option<GameListCommand> {
         let (message, hint) = if !self.filter.text.trim().is_empty() {
             (
-                format!(
-                    "No games match \u{201c}{}\u{201d}.",
-                    self.filter.text.trim()
-                ),
+                t!("library-empty-search", query = self.filter.text.trim()),
                 if self.filter.recently_played {
-                    "Only games played before are searched here."
+                    t!("library-empty-search-recent-help")
                 } else {
-                    "Titles, systems and regions are searched."
+                    t!("library-empty-search-help")
                 },
             )
         } else if self.filter.system != System::All || self.filter.facets.active() {
             (
-                "No games match the filters.".to_owned(),
-                "Change a filter or choose another system.",
+                t!("library-empty-filters"),
+                t!("library-empty-filters-help"),
             )
         } else if self.filter.recently_played {
-            (
-                "Nothing played yet.".to_owned(),
-                "Games you launch appear here, most recent first.",
-            )
+            (t!("library-empty-recent"), t!("library-empty-recent-help"))
         } else if self.status.scanning {
             (
-                "Scanning your folders…".to_owned(),
-                "Games appear here as they are identified.",
+                t!("library-empty-scanning"),
+                t!("library-empty-scanning-help"),
             )
         } else {
-            (
-                "No games in the library.".to_owned(),
-                "Use Refresh to look for games in your folders.",
-            )
+            (t!("library-empty"), t!("library-empty-help"))
         };
         ui.add_space(space::LG);
         ui.horizontal(|ui| {
@@ -2317,7 +2312,7 @@ impl GameList {
                     let marker = if sort.descending { "↓" } else { "↑" };
                     format!("{label} {marker}")
                 } else {
-                    label.to_owned()
+                    label
                 };
                 // A header is quieter than the rows; the sorted one is not.
                 let text = RichText::new(text)
@@ -2494,19 +2489,20 @@ fn first_run_audience(
     ui: &mut Ui,
     audience: crate::shell::Audience,
 ) -> Option<crate::shell::Audience> {
-    ui.label(text::label("How will you use TopEmu?"));
+    ui.label(text::label(t!("library-first-run-audience")));
     let mut chosen = None;
     for choice in crate::shell::Audience::ALL {
-        let radio = ui.radio(audience == choice, choice.first_run_label());
+        let label = match choice {
+            crate::shell::Audience::Player => t!("library-first-run-audience-player"),
+            crate::shell::Audience::Developer => t!("library-first-run-audience-developer"),
+        };
+        let radio = ui.radio(audience == choice, label);
         design::focus_ring(ui, &radio);
         if radio.clicked() && audience != choice {
             chosen = Some(choice);
         }
     }
-    ui.label(text::help(
-        "Make or debug games adds the debugger, frame stepping and the developer tools. \
-         You can change this in Settings or the Help menu.",
-    ));
+    ui.label(text::help(t!("library-first-run-audience-help")));
     chosen
 }
 
@@ -2532,8 +2528,9 @@ fn remove_recent_shortcut(ui: &Ui, response: &Response) -> bool {
     let label = remove_recent_shortcut_label(ui);
     ui.ctx().accesskit_node_builder(response.id, |node| {
         node.set_description(format!(
-            "{} Press {label} to remove from Recently played.",
-            node.description().unwrap_or_default()
+            "{} {}",
+            node.description().unwrap_or_default(),
+            t!("library-remove-recent-shortcut", key = label)
         ));
     });
     let mac = ui.ctx().os() == egui::os::OperatingSystem::Mac;
@@ -2546,7 +2543,7 @@ fn remove_recent_shortcut(ui: &Ui, response: &Response) -> bool {
 
 fn remove_recent_button(ui: &mut Ui) -> bool {
     ui.add(
-        egui::Button::new("Remove from Recently played")
+        egui::Button::new(t!("library-remove-recent"))
             .shortcut_text(remove_recent_shortcut_label(ui)),
     )
     .clicked()
@@ -2572,7 +2569,8 @@ fn draw_launching(ui: &Ui, response: &Response, title: &str) {
         design::DARK.surface.gamma_multiply(0.88),
     );
     let font = egui::TextStyle::Body.resolve(ui.style());
-    let label = painter.layout_no_wrap("Loading…".into(), font, design::DARK.strong);
+    let loading = t!("library-loading");
+    let label = painter.layout_no_wrap(loading.clone(), font.clone(), design::DARK.strong);
     let size = (rect.height() - 2. * design::space::XS).clamp(8., 20.);
     let width = size + design::space::SM + label.size().x;
     let left = (rect.center().x - width / 2.).max(rect.left() + design::space::SM);
@@ -2584,19 +2582,19 @@ fn draw_launching(ui: &Ui, response: &Response, title: &str) {
         .size(size)
         .color(design::DARK.accent_text)
         .paint_at(ui, spinner);
-    painter.galley(
-        egui::pos2(
-            spinner.right() + design::space::SM,
-            rect.center().y - label.size().y / 2.,
-        ),
-        label,
+    crate::i18n::paint_text(
+        &painter,
+        egui::pos2(spinner.right() + design::space::SM, rect.center().y),
+        Align2::LEFT_CENTER,
+        loading,
+        font,
         design::DARK.strong,
     );
     ui.ctx().accesskit_node_builder(response.id, |node| {
-        let said = node.description().map_or_else(
-            || format!("Loading {title}…"),
-            |row| format!("Loading {title}… {row}"),
-        );
+        let loading = t!("library-loading-title", title = title);
+        let said = node
+            .description()
+            .map_or_else(|| loading.clone(), |row| format!("{loading} {row}"));
         node.set_description(said);
     });
 }
@@ -2609,6 +2607,7 @@ struct RowStyle<'a> {
     motion: Motion,
 }
 
+#[allow(clippy::too_many_lines)] // Keep the cells of one row in column order.
 fn draw_row(
     ui: &mut Ui,
     game: &Game,
@@ -2647,12 +2646,13 @@ fn draw_row(
 
     let size = game.size_bytes.map(format_size);
     let selected = response.has_focus() || tab_stop;
+    let compatibility_name = compatibility.map(Compat::name);
     describe_row(
         ui,
         &response,
         game,
         size.as_deref(),
-        compatibility.map(Compat::label),
+        compatibility_name.as_deref(),
         selected,
     );
 
@@ -2689,7 +2689,7 @@ fn draw_row(
             return response.on_hover_ui(|ui| {
                 ui.label(&game.title);
                 if let Some(state) = state {
-                    ui.label(state.label());
+                    ui.label(state.name());
                 }
             });
         }
@@ -2736,10 +2736,10 @@ fn table_title_tooltip(response: Response, game: &Game, view: &LibraryView) -> R
                     lines.push(disc.detail.clone());
                 }
                 if let Some(name) = name {
-                    lines.push(format!("Header name: {name}"));
+                    lines.push(t!("library-tooltip-header-name", name = name));
                 }
                 if let Some(archive) = archive {
-                    lines.push(format!("Archive: {archive}"));
+                    lines.push(t!("library-tooltip-archive", archive = archive));
                 }
                 return response.on_hover_text(lines.join("\n"));
             }
@@ -2762,12 +2762,13 @@ pub(crate) fn disc_actions(ui: &mut Ui, game: Option<&Game>) -> Option<DiscChoic
     let paired = game.is_some_and(Game::has_mega_cd_pairing);
     let companion = !s32x && !paired;
     for (visible, label, choice) in [
-        (s32x, "Set up Mega CD pairing…", DiscChoice::Pair32x),
-        (paired, REMOVE_MEGA_CD_PAIRING, DiscChoice::Unpair32x),
-        (companion, "Detect automatically", DiscChoice::Auto),
-        (companion, "Start with CUE…", DiscChoice::File),
-        (companion, "Off", DiscChoice::Off),
+        (s32x, "library-disc-pair-mega-cd", DiscChoice::Pair32x),
+        (paired, "library-disc-unpair-mega-cd", DiscChoice::Unpair32x),
+        (companion, "library-disc-auto", DiscChoice::Auto),
+        (companion, "library-disc-cue", DiscChoice::File),
+        (companion, "library-disc-off", DiscChoice::Off),
     ] {
+        let label = t!(label);
         if visible && ui.button(label).clicked() {
             ui.close();
             return Some(choice);
@@ -2792,39 +2793,49 @@ fn describe_row(
     selected: bool,
 ) {
     let last_played = game.last_played.as_ref().map(|date| date.label.as_str());
-    let system = game.system.as_deref().unwrap_or("Unknown");
-    let region = game.region.as_deref().unwrap_or("Unknown");
-    let played = last_played.unwrap_or("Never");
-    let bytes = size.unwrap_or("Unknown");
+    let unknown = t!("library-value-unknown");
+    let system = game.system.as_deref().unwrap_or(&unknown);
+    let region = game.region.as_deref().unwrap_or(&unknown);
+    let never = t!("library-value-never");
+    let played = last_played.unwrap_or(&never);
+    let bytes = size.unwrap_or(&unknown);
     response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), &game.title));
     ui.ctx().accesskit_node_builder(response.id, |node| {
         node.set_selected(selected);
         node.add_action(accesskit::Action::Focus);
-        let mut description =
-            format!("System: {system}. Region: {region}. Size: {bytes}. Last played: {played}.");
+        let mut description = t!(
+            "library-row-description",
+            system = system,
+            region = region,
+            size = bytes,
+            played = played
+        );
         if game.details.xband {
-            description.push_str(" XBAND peripheral cartridge.");
+            description.push(' ');
+            description.push_str(&t!("library-row-xband"));
         }
         for (label, value) in [
-            ("Header name", distinct_header_name(game)),
-            ("Archive", game.details.archive.as_deref()),
+            ("library-field-header-name", distinct_header_name(game)),
+            ("library-field-archive", game.details.archive.as_deref()),
             (
-                "Companion disc",
+                "library-field-companion-disc",
                 game.details.disc.as_ref().map(|d| d.detail.as_str()),
             ),
-            ("Code", game.details.code.as_deref()),
-            ("Publisher", game.details.publisher.as_deref()),
+            ("library-field-code", game.details.code.as_deref()),
+            ("library-field-publisher", game.details.publisher.as_deref()),
             (
-                "Year",
+                "library-field-year",
                 game.details.year.map(|year| year.to_string()).as_deref(),
             ),
-            ("Compatibility", compatibility),
+            ("library-field-compatibility", compatibility),
         ] {
             if let Some(value) = value {
                 use std::fmt::Write as _;
-                let _ = write!(description, " {label}: {value}.");
+                let field = t!("library-row-field", label = t!(label), value = value);
+                let _ = write!(description, " {field}");
             }
         }
+
         node.set_description(description);
     });
 }

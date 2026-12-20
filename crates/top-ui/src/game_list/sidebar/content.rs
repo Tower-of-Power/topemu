@@ -147,9 +147,9 @@ impl Panel<'_> {
     fn fold_button(&self, ui: &Ui, band: Rect) -> Response {
         let id = self.id.with("fold");
         let text = if self.sheet {
-            "Back"
+            t!("library-details-back")
         } else {
-            "Fold game details"
+            t!("library-details-fold")
         };
         let (sense, accessible) = self.sense(ui, id, false);
         let rect = if self.sheet {
@@ -158,17 +158,18 @@ impl Panel<'_> {
             Rect::from_min_size(band.right_top() + vec2(-38., 8.), vec2(30., 30.))
         };
         let response = ui.interact(rect, id, sense);
-        response.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, text));
+        response.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, &text));
         if response.clicked() || accessible {
             response.request_focus();
         }
         if self.sheet {
             ui.painter()
                 .rect_filled(rect, design::radius::MD, DARK.raised);
-            ui.painter().text(
+            crate::i18n::paint_text(
+                ui.painter(),
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
-                text,
+                text.as_str(),
                 design::text::semibold(design::text::SM),
                 DARK.text,
             );
@@ -186,14 +187,17 @@ impl Panel<'_> {
             let play = ui
                 .add_enabled_ui(!game.details.missing, |ui| {
                     let width = (ui.available_width() - 42. - ui.spacing().item_spacing.x).max(0.);
-                    self.button(ui, "play", Button::primary("Play").min_width(width), true)
+                    let play = t!("library-play");
+                    self.button(ui, "play", Button::primary(&play).min_width(width), true)
                 })
                 .inner;
             if play.clicked() {
                 command = Some(GameListCommand::Launch(game.id));
             }
             let more = self.button(ui, "more", Button::secondary("…").min_width(42.), false);
-            more.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, "More game actions"));
+            more.widget_info(|| {
+                WidgetInfo::labeled(egui::Role::Button, true, t!("library-more-actions"))
+            });
             if self.state.enter && !ui.is_sizing_pass() {
                 self.state.enter = false;
                 if play.enabled() {
@@ -218,12 +222,12 @@ impl Panel<'_> {
             .corner_radius(design::radius::MD)
             .inner_margin(space::MD)
             .show(ui, |ui| {
-                ui.label(text::label("Compatibility"));
+                ui.label(text::label(t!("library-field-compatibility")));
                 if let Some(state) = model.state {
                     let (rect, _) =
                         ui.allocate_exact_size(vec2(ui.available_width(), 22.), Sense::hover());
                     state.paint(ui.painter(), rect.left_center(), true);
-                    ui.label(state.says());
+                    ui.label(state.meaning());
                 }
                 if let Some(record) = record {
                     if let Some(note) = &record.note {
@@ -244,38 +248,38 @@ impl Panel<'_> {
                     .and_then(|record| record.issue_url.as_deref())
                     .filter(|url| games_issue(url));
                 ui.horizontal_wrapped(|ui| {
+                    let view_report = t!("library-compat-view-report");
                     if let Some(url) = issue
                         && self
                             .button(
                                 ui,
                                 "view report",
-                                Button::secondary("View report").small(),
+                                Button::secondary(&view_report).small(),
                                 false,
                             )
                             .clicked()
                     {
                         ui.ctx().open_url(egui::OpenUrl::new_tab(url));
                     }
+                    let report_label = t!("library-compat-report");
                     let report = ui
                         .add_enabled_ui(issue.is_some() || model.hashes.is_some(), |ui| {
                             self.button(
                                 ui,
                                 "report problem",
-                                Button::secondary("Report a problem").small(),
+                                Button::secondary(&report_label).small(),
                                 false,
                             )
                         })
                         .inner;
                     let report = match (issue, model.report_log) {
-                        (None, Some(_)) => report.on_hover_text(
-                            "Open the new-game form and copy the suggested title. Attach the diagnostic log from the Logs folder.",
-                        ),
-                        (None, None) => report.on_hover_text(
-                            "Open the new-game form and copy the suggested issue title",
-                        ),
-                        (Some(_), Some(_)) => report.on_hover_text(
-                            "Open the issue and copy the diagnostic log note for your comment. Attach the file from the Logs folder.",
-                        ),
+                        (None, Some(_)) => {
+                            report.on_hover_text(t!("library-compat-report-new-with-log"))
+                        }
+                        (None, None) => report.on_hover_text(t!("library-compat-report-new")),
+                        (Some(_), Some(_)) => {
+                            report.on_hover_text(t!("library-compat-report-existing-with-log"))
+                        }
                         (Some(_), None) => report,
                     };
                     if report.clicked() {
@@ -406,20 +410,21 @@ impl Panel<'_> {
             ui.spacing_mut().item_spacing.x = space::XS;
             ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
                 node.set_role(egui::Role::TabList);
-                node.set_label("Game details sections");
+                node.set_label(t!("library-details-sections"));
             });
             for tab in Tab::ALL {
                 let active = tab == selected;
-                let id = if active { slot } else { slot.with(tab.label()) };
+                let id = if active { slot } else { slot.with(tab.key()) };
                 let (sense, accessible) = self.sense(ui, id, false);
+                let label = tab.label();
                 let response = ui.add(
-                    Button::secondary(tab.label())
+                    Button::secondary(&label)
                         .small()
                         .compact()
                         .min_width(0.)
                         .interaction(id, if active { sense } else { Sense::CLICK }),
                 );
-                response.widget_info(|| WidgetInfo::labeled(egui::Role::Tab, true, tab.label()));
+                response.widget_info(|| WidgetInfo::labeled(egui::Role::Tab, true, &label));
                 ui.ctx()
                     .accesskit_node_builder(id, |node| node.set_selected(active));
                 if active {
@@ -451,10 +456,12 @@ impl Panel<'_> {
                 _ => Tone::Neutral,
             };
             ui.horizontal_wrapped(|ui| {
-                ui.label(text::help("Support"));
+                ui.label(text::help(t!("library-neogeo-support")));
                 Chip::new(&meta.support, tone).small().show(ui);
                 if meta.aes_only {
-                    Chip::new("AES only", Tone::Neutral).small().show(ui);
+                    Chip::new(&t!("library-neogeo-aes-only"), Tone::Neutral)
+                        .small()
+                        .show(ui);
                 }
             });
             if model.versions.len() > 1 {
@@ -464,14 +471,17 @@ impl Panel<'_> {
                     .find(|v| v.id == game.id)
                     .map_or(meta.set.as_str(), |v| v.label.as_str());
                 ui.horizontal(|ui| {
-                    ui.label(text::help("Version"));
+                    ui.label(text::help(t!("library-neogeo-version")));
                     egui::ComboBox::from_id_salt(self.id.with("neogeo_version"))
                         .selected_text(current_label)
                         .show_ui(ui, |ui| {
                             for version in model.versions {
-                                let prefix = if version.is_parent { "Parent" } else { "Clone" };
-                                let label =
-                                    format!("{} ({prefix} · {})", version.label, version.support);
+                                let label = t!(
+                                    "library-neogeo-version-choice",
+                                    version = version.label.as_str(),
+                                    kind = if version.is_parent { "parent" } else { "clone" },
+                                    support = version.support.as_str()
+                                );
                                 if ui.selectable_label(version.id == game.id, label).clicked()
                                     && version.id != game.id
                                 {
@@ -490,10 +500,15 @@ impl Panel<'_> {
             .map(|played| played.label.as_str());
         // Player-facing facts first; the title, system, region, year,
         // publisher and compatibility sit above the tabs (UX-A5).
+        let size_name = t!("library-column-size");
+        let played_name = t!("library-column-last-played");
         details_grid(
             ui,
             self.id.with("details grid"),
-            &[("Size", size.as_deref()), ("Last played", played)],
+            &[
+                (size_name.as_str(), size.as_deref()),
+                (played_name.as_str(), played),
+            ],
         );
         self.technical(ui, model);
         self.developer_notes(ui, model);
@@ -508,6 +523,13 @@ impl Panel<'_> {
         let crc = model.hashes.map(|hashes| format!("{:08X}", hashes.crc32));
         let sha = game.sha1.map(|hash| hex(&hash));
         let board = model.facts.and_then(|facts| facts.board.as_deref());
+        let names = [
+            t!("library-field-code"),
+            t!("library-field-header-name"),
+            t!("library-field-file"),
+            t!("library-field-board"),
+            t!("library-copy-hashes"),
+        ];
         ui.add_space(space::SM);
         let at = self.controls.len();
         let fold = egui::CollapsingHeader::new(t!("library-details-technical"))
@@ -518,12 +540,12 @@ impl Panel<'_> {
                     ui,
                     self.id.with("technical grid"),
                     &[
-                        ("Code", game.details.code.as_deref()),
-                        ("Header name", game.details.header_name.as_deref()),
-                        ("File", game.details.file.as_deref()),
+                        (names[0].as_str(), game.details.code.as_deref()),
+                        (names[1].as_str(), game.details.header_name.as_deref()),
+                        (names[2].as_str(), game.details.file.as_deref()),
                         ("CRC32", crc.as_deref()),
                         ("SHA-1", sha.as_deref()),
-                        ("Board", board),
+                        (names[3].as_str(), board),
                     ],
                 );
                 if let Some(hashes) = model.hashes
@@ -531,7 +553,7 @@ impl Panel<'_> {
                         .button(
                             ui,
                             "copy hashes",
-                            Button::secondary("Copy hashes").small(),
+                            Button::secondary(&names[4]).small(),
                             false,
                         )
                         .clicked()
@@ -555,7 +577,8 @@ impl Panel<'_> {
             return;
         }
         ui.add_space(space::MD);
-        ui.label(text::label("Notes for developers"));
+        ui.label(text::label(t!("library-developer-notes")));
+        let copy = t!("library-developer-notes-copy");
         for (index, card) in model.developer_notes.iter().enumerate() {
             ui.add_space(space::XS);
             ui.label(text::help(card.title.as_str()));
@@ -563,7 +586,7 @@ impl Panel<'_> {
                 .button(
                     ui,
                     ("copy guest prompt", index),
-                    Button::secondary("Copy prompt").small(),
+                    Button::secondary(&copy).small(),
                     false,
                 )
                 .clicked()
@@ -575,7 +598,7 @@ impl Panel<'_> {
 
     fn hacks(&mut self, ui: &mut Ui, model: &Model<'_>) -> Option<GameListCommand> {
         let Some(database) = model.database.filter(|db| !db.hacks.is_empty()) else {
-            ui.label(text::help("No ROM hacks listed."));
+            ui.label(text::help(t!("library-hacks-none")));
             return None;
         };
         let mut order: Vec<_> = database.hacks.iter().enumerate().collect();
@@ -592,9 +615,9 @@ impl Panel<'_> {
                 action = Some(GameListCommand::FindHack(model.game.id, index));
             }
             ui.label(text::help(if Some(hack.base_sha1) == model.game.sha1 {
-                "Made for your ROM"
+                t!("library-hack-matches")
             } else {
-                "Needs another dump"
+                t!("library-hack-other-dump")
             }));
         }
         action
@@ -602,12 +625,12 @@ impl Panel<'_> {
 
     fn saves(&mut self, ui: &mut Ui, model: &Model<'_>) {
         let Some(facts) = model.facts else {
-            ui.label(text::help("Checking save files…"));
+            ui.label(text::help(t!("library-saves-checking")));
             return;
         };
-        ui.label(format!(
-            "Save RAM   {}",
-            facts.save_ram.as_deref().unwrap_or("—")
+        ui.label(t!(
+            "library-saves-ram",
+            value = facts.save_ram.as_deref().unwrap_or("—")
         ));
         ui.horizontal_wrapped(|ui| {
             for (index, slot) in facts.slots.iter().enumerate() {
@@ -619,7 +642,7 @@ impl Panel<'_> {
                         let texture = self.state.texture(ui.ctx(), 100 + index, &slot.image);
                         paint_picture(ui, texture, rect);
                     }
-                    let label = ui.label(text::help(format!("Slot {}", index + 1)));
+                    let label = ui.label(text::help(t!("library-saves-slot", number = index + 1)));
                     if let Some(saved) = slot.as_ref().and_then(|slot| slot.saved.as_deref()) {
                         label.on_hover_text(saved);
                         ui.label(text::help(saved));
@@ -651,13 +674,13 @@ pub(in crate::game_list) fn disc_target_actions(
         return None;
     }
     let mut target = None;
-    ui.menu_button("Disc system", |ui| {
+    ui.menu_button(t!("library-disc-system"), |ui| {
         for (label, choice) in [
-            ("Detect automatically", DiscTargetChoice::Auto),
-            ("Use Mega CD", DiscTargetChoice::MegaCd),
-            ("Use 32X CD", DiscTargetChoice::X32Cd),
+            ("library-disc-auto", DiscTargetChoice::Auto),
+            ("library-disc-use-mega-cd", DiscTargetChoice::MegaCd),
+            ("library-disc-use-32x-cd", DiscTargetChoice::X32Cd),
         ] {
-            if ui.button(label).clicked() {
+            if ui.button(t!(label)).clicked() {
                 target = Some(choice);
                 ui.close();
             }
@@ -684,7 +707,10 @@ fn more_menu(ui: &Ui, trigger: &Response, model: &Model<'_>) -> Option<GameListC
                 }
                 let mut action = None;
                 if ui
-                    .add_enabled(!game.details.missing, egui::Button::new("Game settings"))
+                    .add_enabled(
+                        !game.details.missing,
+                        egui::Button::new(t!("library-game-settings")),
+                    )
                     .clicked()
                 {
                     action = Some(GameListCommand::GameSettings(game.id));
@@ -698,7 +724,9 @@ fn more_menu(ui: &Ui, trigger: &Response, model: &Model<'_>) -> Option<GameListC
                 {
                     action = Some(GameListCommand::FindHacks(game.id));
                 }
-                if game.supports_game_gear_link() && ui.button("Link two Game Gears").clicked() {
+                if game.supports_game_gear_link()
+                    && ui.button(t!("library-link-game-gears")).clicked()
+                {
                     action = Some(GameListCommand::LinkGameGears(game.id));
                 }
                 if let Some(target) = disc_target_actions(ui, game) {
@@ -711,7 +739,7 @@ fn more_menu(ui: &Ui, trigger: &Response, model: &Model<'_>) -> Option<GameListC
                 }
                 let show = ui.add_enabled(
                     game.details.file.is_some(),
-                    egui::Button::new("Show in folder"),
+                    egui::Button::new(t!("library-show-in-folder")),
                 );
                 if focus_first && game.details.missing && show.enabled() {
                     show.request_focus();
@@ -720,7 +748,7 @@ fn more_menu(ui: &Ui, trigger: &Response, model: &Model<'_>) -> Option<GameListC
                     action = Some(GameListCommand::Reveal(game.id));
                 }
                 if let Some(hashes) = model.hashes
-                    && ui.button("Copy hashes").clicked()
+                    && ui.button(t!("library-copy-hashes")).clicked()
                 {
                     ui.ctx().copy_text(hash_text(hashes));
                     trigger.request_focus();
@@ -749,11 +777,9 @@ fn cheats(ui: &mut Ui, model: &Model<'_>) {
             ui.label(&cheat.name);
         }
     } else {
-        ui.label(text::help("No cheats listed."));
+        ui.label(text::help(t!("library-cheats-none")));
     }
-    ui.label(text::help(
-        "Enable cheats while playing from View, then Cheats.",
-    ));
+    ui.label(text::help(t!("library-cheats-help")));
 }
 
 /// The hero's backdrop band: a soft gradient in the system's colour, the
@@ -829,48 +855,47 @@ pub(super) fn paint_picture(ui: &Ui, texture: &egui::TextureHandle, slot: Rect) 
 fn tested_by(record: &Compatibility) -> Option<String> {
     let short = |build: &str| build.chars().take(7).collect::<String>();
     let token = if record.tested_by.iter().any(|tester| tester == "human") {
-        let build = record
-            .human_build
-            .as_deref()
-            .map_or_else(String::new, |build| format!(" on build {}", short(build)));
-        let date = record
-            .updated_at
-            .as_deref()
-            .map_or_else(String::new, |date| format!(", {}", checked_date(date)));
-        format!("Checked by a person{build}{date}.")
+        let build = record.human_build.as_deref().map(short);
+        let date = record.updated_at.as_deref().map(checked_date);
+        match (build, date) {
+            (Some(build), Some(date)) => {
+                t!(
+                    "library-compat-checked-build-date",
+                    build = build,
+                    date = date
+                )
+            }
+            (Some(build), None) => t!("library-compat-checked-build", build = build),
+            (None, Some(date)) => t!("library-compat-checked-date", date = date),
+            (None, None) => t!("library-compat-checked"),
+        }
     } else if record.tested_by.iter().any(|tester| tester == "ai") || record.auto_build.is_some() {
-        let build = record
-            .auto_build
-            .as_deref()
-            .map_or_else(String::new, |build| format!(", on build {}", short(build)));
-        format!("Automatic check only{build}. Nobody has played it through yet.")
+        match record.auto_build.as_deref().map(short) {
+            Some(build) => t!("library-compat-automatic-build", build = build),
+            None => t!("library-compat-automatic"),
+        }
     } else {
-        return record
-            .auto_stale
-            .then(|| "Automatic result from an older build.".into());
+        return record.auto_stale.then(|| t!("library-compat-stale"));
     };
     Some(if record.auto_stale {
-        format!("{token} Automatic result from an older build.")
+        format!("{token} {}", t!("library-compat-stale"))
     } else {
         token
     })
 }
 
 fn checked_date(date: &str) -> String {
-    const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
     let date = date.split('T').next().unwrap_or(date);
     let mut parts = date.split('-');
     if let (Some(year), Some(month), Some(day)) = (
         parts.next(),
         parts
             .next()
-            .and_then(|month| month.parse::<usize>().ok())
-            .and_then(|month| MONTHS.get(month.checked_sub(1)?)),
+            .and_then(|month| month.parse::<u8>().ok())
+            .filter(|month| (1..=12).contains(month)),
         parts.next().and_then(|day| day.parse::<u8>().ok()),
     ) {
-        format!("{day} {month} {year}")
+        t!("library-compat-date", day = day, month = month, year = year)
     } else {
         date.to_owned()
     }

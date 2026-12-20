@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
+use top_i18n::t;
+
 use super::System;
 
 /// Collection presentation. The configuration stores language-independent keys.
@@ -112,16 +114,19 @@ impl Column {
         }
     }
 
-    pub(super) const fn label(self) -> &'static str {
-        match self {
-            Self::System => "System",
-            Self::Title => "Title",
-            Self::HeaderName => "Header name",
-            Self::Size => "Size",
-            Self::Region => "Region",
-            Self::Compatibility => "Compatibility",
-            Self::LastPlayed => "Last played",
-        }
+    /// The column's name in the interface language: its header, the Sort
+    /// menu and the column picker.
+    pub(super) fn label(self) -> String {
+        let id = match self {
+            Self::System => "library-column-system",
+            Self::Title => "library-column-title",
+            Self::HeaderName => "library-column-header-name",
+            Self::Size => "library-column-size",
+            Self::Region => "library-column-region",
+            Self::Compatibility => "library-column-compatibility",
+            Self::LastPlayed => "library-column-last-played",
+        };
+        t!(id)
     }
 }
 
