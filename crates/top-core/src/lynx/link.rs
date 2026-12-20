@@ -14,7 +14,7 @@ use top_bus::{
 };
 use top_mikey::LcdPixel;
 use top_state::{
-    Form, MachineIdentity, MemBlock, MemClass, MemId, Pod, Put, Scratch, Slot, StateError,
+    Form, Get, MachineIdentity, MemBlock, MemClass, MemId, Pod, Put, Scratch, Slot, StateError,
     Stateful, Synced,
     file::{
         self, Directory, Error, FileMachine, Identity, IdentityField, LoadReport, MediaPolicy,
@@ -24,7 +24,8 @@ use top_state::{
 use top_time::{DomainId, LynxTimebase, Time};
 
 use super::{
-    FIELD_MAX, LYNX_HEIGHT, LYNX_PIXEL_BLANK, LYNX_WIDTH, Lynx, LynxInput, Machine,
+    FIELD_MAX, LYNX_HEIGHT, LYNX_PIXEL_BLANK, LYNX_WIDTH, Lynx, LynxDurableSnapshot, LynxInput,
+    Machine,
     board::HOST_SLOTS,
     lynx_gbr_pixel,
     state::{LynxScalars, Parameters, seat_path},
@@ -37,30 +38,62 @@ use crate::{
     },
 };
 
-const SEATS: usize = LynxSeat::ALL.len();
-const CABLE_MASK: u8 = (1 << SEATS) - 1;
+const PAIR_SEATS: usize = 2;
+const MAX_SEATS: usize = LynxSeat::ALL.len();
 const PANEL_BYTES: usize = LYNX_WIDTH * LYNX_HEIGHT * 2;
 const PANEL_PATH: [u8; 4] = [9, 0, 0, 0];
 const POLICY: &[u8] = b"Lynx/ComLynx/link-v1";
 const ROOT: [u8; 4] = [0; 4];
-static TABLE: ResourceTable = ResourceTable::exact::<
-    { 2 * SEATS },
-    { Resource::Global as usize + 1 },
->(|seed| top_state::xxh64(seed, POLICY));
+static PAIR_TABLE: ResourceTable =
+    ResourceTable::exact::<4, { Resource::Global as usize + 1 }>(|seed| {
+        top_state::xxh64(seed, POLICY)
+    });
+static TABLE: ResourceTable =
+    ResourceTable::exact::<8, { Resource::Global as usize + 1 }>(|seed| {
+        top_state::xxh64(seed, POLICY)
+    });
 
-/// The ordered seats in a local ComLynx pair.
+fn link_table(seats: usize) -> &'static ResourceTable {
+    if seats == PAIR_SEATS {
+        &PAIR_TABLE
+    } else {
+        &TABLE
+    }
+}
+
+fn cable_mask(count: usize) -> u8 {
+    u8::MAX >> (MAX_SEATS - count)
+}
+
+/// A zero-based seat on a local ComLynx link.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u8)]
 pub enum LynxSeat {
     #[default]
     A,
     B,
+    C,
+    D,
+    E,
+    F,
+    G,
+    H,
 }
 
 impl LynxSeat {
-    pub const ALL: [Self; 2] = [Self::A, Self::B];
+    pub const ALL: [Self; 8] = [
+        Self::A,
+        Self::B,
+        Self::C,
+        Self::D,
+        Self::E,
+        Self::F,
+        Self::G,
+        Self::H,
+    ];
 
-    const fn index(self) -> usize {
+    #[must_use]
+    pub const fn index(self) -> usize {
         self as usize
     }
 
@@ -156,7 +189,7 @@ impl Panel {
 }
 
 #[derive(Clone, Copy, Pod)]
-struct LinkState {
+struct LinkState<const N: usize> {
     #[id(1)]
     seat_count: u8,
     #[id(2)]
@@ -166,14 +199,39 @@ struct LinkState {
     #[id(4)]
     wire_high: bool,
     #[id(5)]
-    staged_high: [bool; SEATS],
+    staged_high: [bool; N],
     #[id(6)]
     pending_edge: Option<u64>,
     #[id(7)]
-    panels: [Panel; SEATS],
+    panels: [Panel; N],
 }
 
-impl LinkState {
+// Preserve the #408 Positional and state-hash layout for two seats.
+type PairLinkState = LinkState<PAIR_SEATS>;
+
+impl LinkState<MAX_SEATS> {
+    fn pair(self) -> PairLinkState {
+        PairLinkState {
+            seat_count: self.seat_count,
+            anchor_seat: self.anchor_seat,
+            cable_mask: self.cable_mask,
+            wire_high: self.wire_high,
+            staged_high: [self.staged_high[0], self.staged_high[1]],
+            pending_edge: self.pending_edge,
+            panels: [self.panels[0], self.panels[1]],
+        }
+    }
+
+    fn set_pair(&mut self, pair: PairLinkState) {
+        self.seat_count = pair.seat_count;
+        self.anchor_seat = pair.anchor_seat;
+        self.cable_mask = pair.cable_mask;
+        self.wire_high = pair.wire_high;
+        self.staged_high[..PAIR_SEATS].copy_from_slice(&pair.staged_high);
+        self.pending_edge = pair.pending_edge;
+        self.panels[..PAIR_SEATS].copy_from_slice(&pair.panels);
+    }
+
     const fn connected(self, seat: LynxSeat) -> bool {
         self.cable_mask & seat.mask() != 0
     }
@@ -200,29 +258,47 @@ pub enum LynxLink {}
 
 pub struct LynxLinkConfig {
     anchor: LynxSeat,
-    seats: [Parameters; SEATS],
+    seats: Vec<Parameters>,
 }
 
 #[derive(Clone, Copy, Pod)]
 pub struct LynxLinkScalars {
     #[id(1)]
-    link: LinkState,
+    link: LinkState<MAX_SEATS>,
     #[id(2)]
-    seats: [LynxScalars; SEATS],
+    seats: [LynxScalars; MAX_SEATS],
 }
 
 pub struct LynxLinkMachine {
     config: LynxLinkConfig,
-    link: LinkState,
-    seats: [Machine; SEATS],
-    pictures: [MemBlock; SEATS],
+    link: LinkState<MAX_SEATS>,
+    seats: Vec<Machine>,
+    pictures: Vec<MemBlock>,
 }
 
 impl LynxLinkMachine {
     fn scalars(&self) -> LynxLinkScalars {
+        let mut seats = [self.seats[0].scalars(); MAX_SEATS];
+        for (scalars, seat) in seats[1..].iter_mut().zip(&self.seats[1..]) {
+            *scalars = seat.scalars();
+        }
         LynxLinkScalars {
             link: self.link,
-            seats: self.seats.each_ref().map(Machine::scalars),
+            seats,
+        }
+    }
+
+    fn describe_link<W: Put>(count: usize, w: &mut W) {
+        w.put(&ROOT);
+        w.put(&Self::CHUNK);
+        Self::VERSION.put(w);
+        if count == PAIR_SEATS {
+            PairLinkState::describe(w);
+        } else {
+            LinkState::<MAX_SEATS>::describe(w);
+        }
+        for seat in &LynxSeat::ALL[..count] {
+            LynxScalars::describe_scoped(w, seat.prefix());
         }
     }
 
@@ -233,7 +309,8 @@ impl LynxLinkMachine {
         mut output: Option<&mut impl LynxLinkOutput>,
     ) {
         let mut completed = Vec::new();
-        let mut order = LynxSeat::ALL;
+        let mut seats = LynxSeat::ALL;
+        let order = &mut seats[..self.seats.len()];
         if REVERSE {
             order.reverse();
         }
@@ -243,6 +320,7 @@ impl LynxLinkMachine {
                 .seats
                 .iter()
                 .map(|seat| seat.link_deadline(at))
+                .chain(self.link.pending_edge)
                 .min()
                 .unwrap_or(run.stop_at)
                 .min(run.stop_at);
@@ -253,17 +331,25 @@ impl LynxLinkMachine {
             } else {
                 deadline
             };
-            for seat in order {
+            for &seat in order.iter() {
                 self.advance_seat(run, seat, at..end, output.as_ref().map(|_| &mut completed));
             }
-            self.link.staged_high = self
-                .seats
-                .each_ref()
-                .map(|seat| seat.bus.mikey.tx_pin_drive());
-            self.link.stage_edge(end);
+            let mut pulled_low = 0;
+            for (i, (drive, seat)) in self
+                .link
+                .staged_high
+                .iter_mut()
+                .zip(&self.seats)
+                .enumerate()
+            {
+                *drive = seat.bus.mikey.tx_pin_drive();
+                pulled_low |= u8::from(!*drive) << i;
+            }
+            let next_high = self.link.cable_mask & pulled_low == 0;
+            self.link.pending_edge = (self.link.wire_high != next_high).then_some(end);
             run.verify_cut(end - 1);
             if let Some(output) = &mut output {
-                completed.sort_by_key(|picture| (picture.at, picture.seat.index()));
+                completed.sort_unstable_by_key(|picture| (picture.at, picture.seat.index()));
                 for picture in completed.drain(..) {
                     output.picture(
                         picture.seat,
@@ -287,6 +373,13 @@ impl LynxLinkMachine {
     ) {
         let connected = self.link.connected(seat);
         let wire_high = !connected || self.link.wire_high;
+        // The observer's exact table has eight master slots. A large link
+        // reports both bus users under the seat's shared bus master.
+        let masters = if self.seats.len() <= 4 {
+            (2 * seat as u8, 2 * seat as u8 + 1)
+        } else {
+            (seat as u8, seat as u8)
+        };
         let board = &mut self.seats[seat.index()];
         let panel = &mut self.link.panels[seat.index()];
         let mem = &mut self.pictures[seat.index()];
@@ -295,7 +388,7 @@ impl LynxLinkMachine {
                 panel.clear_back(mem);
             }
             let fields = board.bus.board.fields;
-            if let Some(pixel) = board.link_tick(run, at, wire_high, connected, 2 * (seat as u8)) {
+            if let Some(pixel) = board.link_tick(run, at, wire_high, connected, masters) {
                 panel.write(mem, pixel);
             }
             for _ in 0..board.bus.board.fields.wrapping_sub(fields) {
@@ -336,22 +429,56 @@ impl Stateful for LynxLinkMachine {
     }
 
     fn describe_instances<W: Put>(w: &mut W) {
-        w.put(&ROOT);
-        w.put(&Self::CHUNK);
-        Self::VERSION.put(w);
-        LinkState::describe(w);
-        for seat in LynxSeat::ALL {
-            LynxScalars::describe_scoped(w, seat.prefix());
+        Self::describe_link(MAX_SEATS, w);
+    }
+
+    fn describe_positional<W: Put>(&self, w: &mut W) {
+        Self::describe_link(self.seats.len(), w);
+    }
+
+    fn positional_scalar_len(&self) -> usize {
+        let link = if self.seats.len() == PAIR_SEATS {
+            PairLinkState::WIRE_LEN
+        } else {
+            LinkState::<MAX_SEATS>::WIRE_LEN
+        };
+        link + self.seats.len() * LynxScalars::WIRE_LEN
+    }
+
+    fn put_positional<W: Put>(&self, s: &Self::Scalars, w: &mut W) {
+        if self.seats.len() == PAIR_SEATS {
+            s.link.pair().put(w);
+        } else {
+            s.link.put(w);
+        }
+        for seat in &s.seats[..self.seats.len()] {
+            seat.put(w);
         }
     }
 
+    fn get_positional<R: Get>(&self, s: &mut Self::Scalars, r: &mut R) -> Result<(), StateError> {
+        if self.seats.len() == PAIR_SEATS {
+            let mut pair = s.link.pair();
+            pair.get(r)?;
+            s.link.set_pair(pair);
+        } else {
+            s.link.get(r)?;
+        }
+        for seat in &mut s.seats[..self.seats.len()] {
+            seat.get(r)?;
+        }
+        Ok(())
+    }
+
     fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &Self::Scalars, mut f: F) {
-        f(
-            ROOT,
-            Self::CHUNK,
-            top_state::scalar_hash(ROOT, Self::CHUNK, &s.link),
-        );
-        for (seat, scalars) in LynxSeat::ALL.into_iter().zip(&s.seats) {
+        let count = usize::from(s.link.seat_count);
+        let hash = if count == PAIR_SEATS {
+            top_state::scalar_hash(ROOT, Self::CHUNK, &s.link.pair())
+        } else {
+            top_state::scalar_hash(ROOT, Self::CHUNK, &s.link)
+        };
+        f(ROOT, Self::CHUNK, hash);
+        for (seat, scalars) in LynxSeat::ALL[..count].iter().zip(&s.seats) {
             scalars.hash_scoped(seat.prefix(), &mut f);
         }
     }
@@ -421,15 +548,22 @@ impl Stateful for LynxLinkMachine {
 impl LynxLinkScalars {
     fn validate_link(&self, config: &LynxLinkConfig) -> Result<(), StateError> {
         let link = self.link;
-        if usize::from(link.seat_count) != SEATS
+        let count = config.seats.len();
+        if usize::from(link.seat_count) != count
+            || usize::from(link.anchor_seat) >= count
             || link.anchor_seat != config.anchor as u8
-            || link.cable_mask & !CABLE_MASK != 0
+            || link.cable_mask & !cable_mask(count) != 0
             || link.pending_edge.is_some() != (link.wire_high != link.resolved())
-            || link.staged_high != self.seats.each_ref().map(LynxScalars::tx_drive)
-            || self
-                .seats
+            || self.seats[..count]
                 .iter()
-                .any(|seat| seat.pcm_index() != self.seats[0].pcm_index())
+                .zip(link.staged_high)
+                .any(|(seat, drive)| {
+                    seat.tx_drive() != drive || seat.pcm_index() != self.seats[0].pcm_index()
+                })
+            || link.staged_high[count..].iter().any(|high| !high)
+            || link.panels[count..]
+                .iter()
+                .any(|panel| panel.front || panel.last.is_some())
             || link
                 .panels
                 .iter()
@@ -447,20 +581,29 @@ impl FileMachine for LynxLinkMachine {
     }
 
     fn visit<V: Visitor>(s: &mut Self::Scalars, v: &mut V) -> Result<(), Error> {
-        v.instance(
-            ROOT,
-            &Schema {
-                tag: Self::CHUNK,
-                version: Self::VERSION,
-                previous: None,
-            },
-            &mut s.link,
-        )?;
-        for (seat, scalars) in LynxSeat::ALL.into_iter().zip(&mut s.seats) {
-            scalars.visit_scoped(v, seat.prefix())?;
-        }
-        Ok(())
+        let count = usize::from(s.link.seat_count);
+        visit_link(s, v, count)
     }
+
+    fn visit_configured<V: Visitor>(&self, s: &mut Self::Scalars, v: &mut V) -> Result<(), Error> {
+        visit_link(s, v, self.seats.len())
+    }
+}
+
+fn visit_link<V: Visitor>(s: &mut LynxLinkScalars, v: &mut V, count: usize) -> Result<(), Error> {
+    v.instance(
+        ROOT,
+        &Schema {
+            tag: LynxLinkMachine::CHUNK,
+            version: LynxLinkMachine::VERSION,
+            previous: None,
+        },
+        &mut s.link,
+    )?;
+    for (seat, scalars) in LynxSeat::ALL[..count].iter().zip(&mut s.seats) {
+        scalars.visit_scoped(v, seat.prefix())?;
+    }
+    Ok(())
 }
 
 impl Composition for LynxLink {
@@ -486,20 +629,19 @@ impl Composition for LynxLink {
 
 struct LinkIdentity {
     topology: [u8; 2],
-    seats: [[u8; 16]; SEATS],
-    media: [Medium; 2 * SEATS],
+    seats: Vec<[u8; 16]>,
+    media: Vec<Medium>,
 }
 
 impl LinkIdentity {
     fn new(config: &LynxLinkConfig) -> Self {
-        let mut media = config.seats.iter().flat_map(Parameters::media);
         Self {
             topology: [
-                u8::try_from(SEATS).expect("seat count fits cable mask"),
+                u8::try_from(config.seats.len()).expect("seat count fits cable mask"),
                 config.anchor as u8,
             ],
-            seats: config.seats.each_ref().map(Parameters::fingerprint),
-            media: core::array::from_fn(|_| media.next().expect("two media entries per seat")),
+            seats: config.seats.iter().map(Parameters::fingerprint).collect(),
+            media: config.seats.iter().flat_map(Parameters::media).collect(),
         }
     }
 
@@ -507,7 +649,7 @@ impl LinkIdentity {
         let mut digest = Sha256::new();
         digest.update(POLICY);
         digest.update(self.topology);
-        for seat in self.seats {
+        for seat in &self.seats {
             digest.update(seat);
         }
         let mut fingerprint = [0; 16];
@@ -539,7 +681,7 @@ impl LinkIdentity {
     }
 }
 
-/// Reusable File serializer and decode staging area for a linked pair.
+/// Reusable File serializer and decode staging area for a ComLynx link.
 pub struct LynxLinkFileTools {
     scratch: Scratch<LynxLinkMachine>,
     directory: Directory,
@@ -547,36 +689,41 @@ pub struct LynxLinkFileTools {
 }
 
 impl System<LynxLink> {
-    /// Join two cold Lynx machines with both cables present and seat A as anchor.
+    /// Join two to eight cold Lynx machines, with each cable present and seat A as anchor.
     ///
     /// # Errors
-    /// Rejects provisional or nonzero cuts and unrepresentable state layouts.
+    /// Rejects invalid topology, provisional or nonzero cuts, and invalid state layouts.
     pub fn lynx_link_from_seats(
-        seats: [System<Lynx>; SEATS],
+        seats: impl IntoIterator<Item = System<Lynx>>,
         instance: NonZeroU64,
     ) -> Result<Self, StateError> {
         Self::lynx_link_from_seats_with_anchor(seats, LynxSeat::default(), instance)
     }
 
-    /// Join two cold Lynx machines and select the seat that predicts the frame cut.
+    /// Join two to eight cold Lynx machines and choose the seat that predicts the frame cut.
     ///
     /// # Errors
-    /// Rejects provisional or nonzero cuts and unrepresentable state layouts.
+    /// Rejects invalid topology, provisional or nonzero cuts, and invalid state layouts.
     ///
     /// # Panics
     /// Panics if a seat exposes a block whose byte slice and declared length disagree.
     pub fn lynx_link_from_seats_with_anchor(
-        seats: [System<Lynx>; SEATS],
+        seats: impl IntoIterator<Item = System<Lynx>>,
         anchor: LynxSeat,
         instance: NonZeroU64,
     ) -> Result<Self, StateError> {
+        let seats: Vec<_> = seats.into_iter().take(MAX_SEATS + 1).collect();
+        let count = seats.len();
+        if !(PAIR_SEATS..=MAX_SEATS).contains(&count) || anchor.index() >= count {
+            return Err(StateError::InvalidScalar);
+        }
         for seat in &seats {
             seat.machine.canonical()?;
             if seat.cut() != Time::lynx(0) {
                 return Err(StateError::InvalidScalar);
             }
         }
-        let mut seats = seats.map(|seat| seat.machine.sys);
+        let mut seats: Vec<_> = seats.into_iter().map(|seat| seat.machine.sys).collect();
         for (i, seat) in LynxSeat::ALL.into_iter().zip(&mut seats) {
             seat.blocks_mut(|block| {
                 let old = block.id();
@@ -591,29 +738,36 @@ impl System<LynxLink> {
         }
         let config = LynxLinkConfig {
             anchor,
-            seats: seats.each_ref().map(|seat| seat.parameters.clone()),
+            seats: seats.iter().map(|seat| seat.parameters.clone()).collect(),
         };
         let identity = LinkIdentity::new(&config);
         let mut link = LinkState {
             seat_count: identity.topology[0],
             anchor_seat: identity.topology[1],
-            cable_mask: CABLE_MASK,
+            cable_mask: cable_mask(count),
             wire_high: true,
-            staged_high: seats.each_ref().map(|seat| seat.bus.mikey.tx_pin_drive()),
+            staged_high: core::array::from_fn(|i| {
+                seats
+                    .get(i)
+                    .is_none_or(|seat| seat.bus.mikey.tx_pin_drive())
+            }),
             pending_edge: None,
-            panels: [Panel::COLD; SEATS],
+            panels: [Panel::COLD; MAX_SEATS],
         };
         link.wire_high = link.resolved();
-        let pictures = LynxSeat::ALL.map(|seat| {
-            MemBlock::new(
-                MemId {
-                    path: seat_path(PANEL_PATH, seat.prefix()),
-                    key: 1,
-                },
-                MemClass::Volatile,
-                2 * PANEL_BYTES,
-            )
-        });
+        let pictures = LynxSeat::ALL[..count]
+            .iter()
+            .map(|seat| {
+                MemBlock::new(
+                    MemId {
+                        path: seat_path(PANEL_PATH, seat.prefix()),
+                        key: 1,
+                    },
+                    MemClass::Volatile,
+                    2 * PANEL_BYTES,
+                )
+            })
+            .collect();
         let mut machine = Synced::new(
             LynxLinkMachine {
                 config,
@@ -625,13 +779,96 @@ impl System<LynxLink> {
             &MachineIdentity {
                 fingerprint: identity.fingerprint(),
                 behaviour_epoch: 1,
-                tables: TABLE.fingerprint(),
+                tables: link_table(count).fingerprint(),
                 continuations: &[],
-                host_event_capacity: u16::try_from(SEATS * HOST_SLOTS).unwrap_or_default(),
+                host_event_capacity: u16::try_from(count * HOST_SLOTS)
+                    .expect("bounded Lynx input capacity"),
             },
         )?;
         machine.set_cut(Time::lynx(0));
         Ok(Self::new(machine))
+    }
+
+    #[must_use]
+    pub fn lynx_link_seat_count(&self) -> usize {
+        self.machine.sys.seats.len()
+    }
+
+    #[must_use]
+    pub const fn lynx_link_anchor(&self) -> LynxSeat {
+        self.machine.sys.config.anchor
+    }
+
+    #[must_use]
+    pub fn lynx_link_fingerprint(&self) -> [u8; 16] {
+        LinkIdentity::new(&self.machine.sys.config).fingerprint()
+    }
+
+    #[must_use]
+    pub fn lynx_link_dirty_generation(&self, seat: LynxSeat) -> Option<u64> {
+        self.machine
+            .sys
+            .seats
+            .get(seat.index())?
+            .bus
+            .cart
+            .dirty_generation()
+    }
+
+    #[must_use]
+    pub fn lynx_link_durable_snapshot(&self, seat: LynxSeat) -> Option<LynxDurableSnapshot> {
+        self.machine
+            .sys
+            .seats
+            .get(seat.index())?
+            .bus
+            .cart
+            .durable_snapshot()
+    }
+
+    pub fn lynx_link_confirm_saved(&mut self, seat: LynxSeat, generation: u64) -> bool {
+        self.machine
+            .sys
+            .seats
+            .get_mut(seat.index())
+            .is_some_and(|board| board.bus.cart.confirm_saved(generation))
+    }
+
+    /// Guest flip, left-hand input mode, and Lynx II backlight availability.
+    #[must_use]
+    pub fn lynx_link_display_flags(&self, seat: LynxSeat) -> Option<(bool, bool, bool)> {
+        let board = self.machine.sys.seats.get(seat.index())?;
+        Some((
+            board.bus.mikey.lcd().flipped(),
+            board.bus.suzy.left_hand(),
+            board.parameters.config.model.lynx_ii(),
+        ))
+    }
+
+    /// Write one physical DRAM byte without touching an overlaid device.
+    pub fn lynx_link_write_dram(&mut self, seat: LynxSeat, address: u16, value: u8) -> bool {
+        let Some(board) = self.machine.sys.seats.get_mut(seat.index()) else {
+            return false;
+        };
+        let written = board.bus.dram.set(usize::from(address), value);
+        if written {
+            self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        }
+        written
+    }
+
+    /// Replace the physical ROM patches on one seat.
+    pub fn lynx_link_patch_rom(&mut self, seat: LynxSeat, writes: &[(u8, u8, u16, u8)]) -> bool {
+        let changed = self
+            .machine
+            .sys
+            .seats
+            .get_mut(seat.index())
+            .is_some_and(|board| board.bus.cart.patch_rom(writes));
+        if changed {
+            self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        }
+        changed
     }
 
     /// Predict the next exclusive cut on the designated anchor seat.
@@ -651,6 +888,9 @@ impl System<LynxLink> {
     /// Attach or remove one cable at the current exclusive cut.
     pub fn lynx_link_set_connected(&mut self, seat: LynxSeat, connected: bool) {
         let at = self.cut().edge;
+        if seat.index() >= self.lynx_link_seat_count() {
+            return;
+        }
         let link = &mut self.machine.sys.link;
         link.cable_mask = (link.cable_mask & !seat.mask()) | (u8::from(connected) * seat.mask());
         link.stage_edge(at);
@@ -665,6 +905,9 @@ impl System<LynxLink> {
     }
 
     /// Side-effect-free read of a seat's CPU address space.
+    ///
+    /// # Panics
+    /// Panics if the seat is outside the configured link.
     #[must_use]
     pub fn lynx_link_peek(&self, seat: LynxSeat, address: u16) -> u8 {
         let m = &self.machine.sys;
@@ -678,23 +921,27 @@ impl System<LynxLink> {
     pub fn lynx_link_picture(&self, seat: LynxSeat) -> Option<LynxLinkPicture<'_>> {
         let m = &self.machine.sys;
         let panel = m.link.panels[seat.index()];
+        let mem = m.pictures.get(seat.index())?;
         Some(LynxLinkPicture {
             at: Time::lynx(panel.last?),
-            pixels: panel.front(&m.pictures[seat.index()]),
+            pixels: panel.front(mem),
         })
     }
 
     /// Stamped input for one seat.
     ///
     /// # Errors
-    /// Rejects foreign or past ticks and a full seat queue.
+    /// Rejects absent seats, foreign or past ticks, and full seat queues.
     pub fn submit_lynx_link(
         &mut self,
         seat: LynxSeat,
         at: Time,
         input: LynxInput,
     ) -> Result<(), SubmitError> {
-        if !LynxTimebase.is_live(at) || at.edge == u64::MAX {
+        if seat.index() >= self.lynx_link_seat_count()
+            || !LynxTimebase.is_live(at)
+            || at.edge == u64::MAX
+        {
             return Err(SubmitError::Invalid);
         }
         if at.edge < self.cut().edge {
@@ -742,7 +989,7 @@ impl System<LynxLink> {
                 seat.bus.pcm.arm(seat.bus.mixer.index());
             }
             let mut play = Play;
-            let mut run = Execution::new_reference(&mut play, end, &TABLE);
+            let mut run = Execution::new_reference(&mut play, end, link_table(m.seats.len()));
             m.advance::<Play, REVERSE>(&mut run, at, Some(&mut *output));
             for (seat, board) in LynxSeat::ALL.into_iter().zip(&mut m.seats) {
                 board
@@ -757,7 +1004,7 @@ impl System<LynxLink> {
     }
 
     /// Run with an armed observer and retain the common exclusive stop cut.
-    /// Both boards, their raster prefixes, and the staged wire edge roll back
+    /// All boards, their raster prefixes, and the staged wire edge roll back
     /// together if discovery executes any part of the stopping tick.
     #[allow(clippy::too_many_lines)] // Keep observer and machine rollback in one transaction.
     pub fn run_lynx_link_stoppable<O, R>(
@@ -796,9 +1043,10 @@ impl System<LynxLink> {
                 inspect.resume.clear();
             }
         }
+        let table = link_table(self.lynx_link_seat_count());
         let entry = RunMark::take(inspect);
         self.machine.begin_provisional();
-        let mut run = Execution::new_reference(inspect, target, &TABLE);
+        let mut run = Execution::new_reference(inspect, target, table);
         run.pass = Pass::Armed;
         run.from = from.edge;
         run.with_exact_matches();
@@ -814,7 +1062,7 @@ impl System<LynxLink> {
                 return RunOutcome::StateError(error);
             }
             self.machine.begin_provisional();
-            let mut retain = Execution::new_reference(run.exec, cut, &TABLE);
+            let mut retain = Execution::new_reference(run.exec, cut, table);
             retain.pass = Pass::Retain;
             retain.from = from.edge;
             retain.with_exact_matches();
@@ -835,7 +1083,7 @@ impl System<LynxLink> {
         }
         let mark = RunMark::take(inspect);
         self.machine.begin_provisional();
-        let mut probe = Execution::new_reference(inspect, Time::lynx(cut.edge + 1), &TABLE);
+        let mut probe = Execution::new_reference(inspect, Time::lynx(cut.edge + 1), table);
         probe.pass = Pass::Ties;
         probe.from = cut.edge;
         probe.with_exact_matches();

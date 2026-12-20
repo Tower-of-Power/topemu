@@ -20,7 +20,7 @@ const EVEN_OPEN: u8 = 0x15;
 const TXBRK: u8 = 0x02;
 
 fn pair(codes: [&[u8]; 2], configure: impl Fn(LynxSeat, &mut Mikey)) -> System<LynxLink> {
-    let seats = LynxSeat::ALL.map(|seat| {
+    let seats = [A, B].map(|seat| {
         let model = if seat == A {
             crate::lynx::LynxModel::LynxI
         } else {
@@ -83,7 +83,7 @@ fn positional(s: &System<LynxLink>) -> Vec<u8> {
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Output {
     pictures: Vec<(LynxSeat, Time, u64)>,
-    pcm: [Vec<(u64, [i16; 2])>; 2],
+    pcm: [Vec<(u64, [i16; 2])>; MAX_SEATS],
 }
 
 impl LynxLinkOutput for Output {
@@ -150,7 +150,7 @@ fn lynx_link_reversed_seat_order_invariance() {
 fn lynx_link_wired_and_contention_and_local_echo() {
     let mut aligned = aligned_pair();
     until(&mut aligned, 192);
-    for seat in LynxSeat::ALL {
+    for seat in [A, B] {
         let (status, data) = rx(&aligned, seat);
         assert_eq!(status & (RXRDY | PARERR | FRAMERR | RXBRK | 1), RXRDY);
         assert_eq!(data, 0x88);
@@ -168,7 +168,7 @@ fn lynx_link_wired_and_contention_and_local_echo() {
         .mikey
         .write(0x8d, 0x03, false);
     until(&mut offset, 192);
-    for seat in LynxSeat::ALL {
+    for seat in [A, B] {
         let (status, data) = rx(&offset, seat);
         assert_eq!(
             status & (RXRDY | PARERR | FRAMERR | RXBRK),
@@ -457,4 +457,101 @@ fn lynx_tie_comlynx_wire_snapshot_and_contention() {
     assert_eq!(rx(&split, B).1, 0x88);
     assert_eq!(positional(&straight), positional(&split));
     assert_eq!(whole, pieces);
+}
+
+fn link_with_seats(count: usize, anchor: LynxSeat) -> System<LynxLink> {
+    let cart = vec![0; 65_536];
+    let code = [0xa9, 23, 0x8d, 0x22, 0xfd, 0x80, 0xfe];
+    let boards = LynxSeat::ALL[..count].iter().map(|&seat| {
+        let mut board = boot(super::super::LynxModel::LynxII, 410, &code, &cart);
+        let mut mikey = Mikey::power_on(true, 0);
+        frame_timers(&mut mikey, if seat == anchor { 126 } else { 189 });
+        turbo(&mut mikey, EVEN_OPEN);
+        if matches!(seat, LynxSeat::A | LynxSeat::H) {
+            mikey.write(0x8d, if seat == A { 0xaa } else { 0xcc }, false);
+        }
+        board.machine.sys.bus.mikey = mikey;
+        board
+    });
+    System::lynx_link_from_seats_with_anchor(boards, anchor, NonZeroU64::MIN).unwrap()
+}
+
+#[test]
+fn eight_seats_reverse_order_and_mid_byte_restore() {
+    let make = || link_with_seats(8, LynxSeat::F);
+    let mut straight = make();
+    let mut split = make();
+    let target = straight.next_frame_cut().edge;
+    let (mut whole, mut restored) = (Output::default(), Output::default());
+    advance::<false>(&mut straight, target, &mut whole);
+    advance::<true>(&mut split, 80, &mut restored);
+    let mut slot = split.slot();
+    split.save(&mut slot).unwrap();
+    let checkpoint = positional(&split);
+
+    advance::<true>(&mut split, target, &mut ());
+    assert_eq!(positional(&straight), positional(&split));
+    for seat in LynxSeat::ALL {
+        assert_eq!(rx(&split, seat).1, 0x88);
+    }
+    split.load(&mut slot).unwrap();
+    assert_eq!(positional(&split), checkpoint);
+    advance::<true>(&mut split, target, &mut restored);
+    assert_eq!(whole, restored);
+    assert_eq!(positional(&straight), positional(&split));
+    assert_eq!(restored.pcm[0].len(), restored.pcm[7].len());
+    assert!(!restored.pictures.is_empty());
+
+    let live = positional(&split);
+    let original = split.machine.sys.link;
+    let mut scratch = split.state_scratch();
+    for (count, anchor) in [(7, 5), (9, 5), (8, 4), (8, 8)] {
+        split.machine.sys.link.seat_count = count;
+        split.machine.sys.link.anchor_seat = anchor;
+        let corrupt = positional(&split);
+        split.machine.sys.link = original;
+        assert_eq!(
+            split.lynx_link_decode(&corrupt, &mut scratch),
+            Err(StateError::InvalidScalar)
+        );
+        assert_eq!(positional(&split), live);
+    }
+}
+
+/// Single-thread workload with independent UART echo, independently timed
+/// LCD panels and exact PCM. Run in release mode with output capture disabled.
+#[test]
+#[ignore = "manual release-mode Lynx throughput measurement"]
+fn lynx_link_four_seat_throughput() {
+    extern crate std;
+
+    struct Bench;
+    impl LynxLinkOutput for Bench {
+        fn picture(&mut self, _: LynxSeat, picture: LynxLinkPicture<'_>) {
+            core::hint::black_box(picture.pixels);
+        }
+
+        fn pcm(&mut self, _: LynxSeat, batch: PcmBatch<'_>) {
+            core::hint::black_box(batch.frames);
+        }
+    }
+
+    let mut system = link_with_seats(4, LynxSeat::D);
+    let mut recovery = system.slot();
+    let start = std::time::Instant::now();
+    for _ in 0..120 {
+        let cut = system.next_frame_cut();
+        assert!(matches!(
+            system.run_lynx_link_with_output(cut, &mut recovery, &mut Bench),
+            RunOutcome::Reached(reached) if reached == cut
+        ));
+    }
+    let wall = start.elapsed().as_secs_f64();
+    let ticks = system.cut().edge;
+    #[allow(clippy::cast_precision_loss)]
+    let throughput = ticks as f64 / 16_000_000.0 / wall;
+    std::println!(
+        "ComLynx seats=4 ticks={ticks} wall={wall:.6}s throughput={throughput:.2}x (minimum 1x, target 2x)"
+    );
+    assert!(throughput >= 1.0, "4-seat ComLynx ran below real time");
 }
