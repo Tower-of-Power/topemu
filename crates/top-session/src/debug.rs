@@ -18,6 +18,7 @@ pub(crate) mod gb_apu;
 pub(crate) mod gb_cdl;
 pub(crate) mod gb_console;
 pub(crate) mod gb_events;
+pub(crate) mod gb_export;
 pub(crate) mod gb_faults;
 pub(crate) mod gb_ppu;
 pub(crate) mod gb_profiler;
