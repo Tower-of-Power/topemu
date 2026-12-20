@@ -4,12 +4,14 @@ use top_libretro_abi as abi;
 
 use super::{PORTS, string};
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Registration {
     pub categories: Vec<OptionCategory>,
     pub options: Vec<OptionDef>,
     pub controllers: [Vec<PortDevice>; PORTS],
     pub inputs: Vec<InputDescription>,
+    pub subsystems: Vec<SubsystemDescription>,
+    pub controllers_registered: bool,
 }
 
 /// A name supplied by the core for one `RetroPad` control.
@@ -20,6 +22,56 @@ pub struct InputDescription {
     pub index: u32,
     pub id: u32,
     pub label: String,
+}
+
+/// A subsystem and the content slots it declares.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SubsystemDescription {
+    pub id: u32,
+    pub ident: String,
+    pub description: String,
+    pub roms: Vec<SubsystemRomDescription>,
+}
+
+/// One content slot in a subsystem.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SubsystemRomDescription {
+    pub description: String,
+    pub valid_extensions: String,
+    pub need_fullpath: bool,
+    pub block_extract: bool,
+    pub required: bool,
+    pub memory: Vec<SubsystemMemoryDescription>,
+}
+
+/// Persistent memory associated with a subsystem content slot.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SubsystemMemoryDescription {
+    pub extension: String,
+    pub memory_type: u32,
+}
+
+fn values(rows: &[abi::CoreOptionValue]) -> Vec<OptionValue> {
+    rows.iter()
+        .take_while(|value| !value.value.is_null())
+        .map(|value| OptionValue {
+            key: string(value.value),
+            label: string(value.label),
+        })
+        .collect()
+}
+
+// The borrowed table and its elements must be valid for the call.
+unsafe fn counted<'a, T>(data: *const T, len: u32) -> Option<&'a [T]> {
+    let len = len as usize;
+    if len == 0 {
+        return Some(&[]);
+    }
+    if data.is_null() || len > isize::MAX as usize / size_of::<T>() {
+        return None;
+    }
+    // SAFETY: the trusted core lends this counted array for registration.
+    Some(unsafe { std::slice::from_raw_parts(data, len) })
 }
 
 impl Registration {
@@ -50,15 +102,7 @@ impl Registration {
                 label: string(row.desc),
                 description: string(row.info),
                 category: (!row.category_key.is_null()).then(|| string(row.category_key)),
-                values: row
-                    .values
-                    .iter()
-                    .take_while(|value| !value.value.is_null())
-                    .map(|value| OptionValue {
-                        key: string(value.value),
-                        label: string(value.label),
-                    })
-                    .collect(),
+                values: values(&row.values),
                 default: string(row.default_value),
                 // libretro exposes this information as prose only.
                 takes_effect_on_load: false,
@@ -71,7 +115,102 @@ impl Registration {
         self.options = options;
     }
 
+    pub unsafe fn options_v0(&mut self, mut data: *const abi::Variable) {
+        self.categories.clear();
+        self.options.clear();
+        // SAFETY: the core lends a null-key-terminated option array.
+        while let Some(row) = unsafe { data.as_ref() }.filter(|row| !row.key.is_null()) {
+            let spec = string(row.value);
+            if let Some((label, choices)) = spec.split_once(';') {
+                let mut choices = choices.trim_start().split('|');
+                if let Some(default) = choices.next().filter(|value| !value.is_empty()) {
+                    self.options.push(OptionDef {
+                        key: string(row.key),
+                        label: label.to_owned(),
+                        description: String::new(),
+                        category: None,
+                        values: std::iter::once(default)
+                            .chain(choices)
+                            .map(|value| OptionValue {
+                                key: value.to_owned(),
+                                label: value.to_owned(),
+                            })
+                            .collect(),
+                        default: default.to_owned(),
+                        takes_effect_on_load: false,
+                        enhancement: None,
+                    });
+                }
+            }
+            // SAFETY: a non-terminator is followed by another row.
+            data = unsafe { data.add(1) };
+        }
+    }
+
+    pub unsafe fn options_v1(&mut self, mut data: *const abi::CoreOptionDefinition) {
+        self.categories.clear();
+        self.options.clear();
+        // SAFETY: the core lends a null-key-terminated option array.
+        while let Some(row) = unsafe { data.as_ref() }.filter(|row| !row.key.is_null()) {
+            self.options.push(OptionDef {
+                key: string(row.key),
+                label: string(row.desc),
+                description: string(row.info),
+                category: None,
+                values: values(&row.values),
+                default: string(row.default_value),
+                takes_effect_on_load: false,
+                enhancement: None,
+            });
+            // SAFETY: a non-terminator is followed by another row.
+            data = unsafe { data.add(1) };
+        }
+    }
+
+    pub unsafe fn subsystems(&mut self, mut data: *const abi::SubsystemInfo) -> bool {
+        let mut subsystems = Vec::new();
+        // SAFETY: the core lends a null-description-terminated table.
+        while let Some(row) = unsafe { data.as_ref() }.filter(|row| !row.desc.is_null()) {
+            // SAFETY: all nested tables are borrowed for this call.
+            let Some(roms) = (unsafe { counted(row.roms, row.num_roms) }) else {
+                return false;
+            };
+            let mut slots = Vec::new();
+            for rom in roms {
+                // SAFETY: the same trusted registration owns the memory table.
+                let Some(memory) = (unsafe { counted(rom.memory, rom.num_memory) }) else {
+                    return false;
+                };
+                slots.push(SubsystemRomDescription {
+                    description: string(rom.desc),
+                    valid_extensions: string(rom.valid_extensions),
+                    need_fullpath: rom.need_fullpath,
+                    block_extract: rom.block_extract,
+                    required: rom.required,
+                    memory: memory
+                        .iter()
+                        .map(|region| SubsystemMemoryDescription {
+                            extension: string(region.extension),
+                            memory_type: region.r#type,
+                        })
+                        .collect(),
+                });
+            }
+            subsystems.push(SubsystemDescription {
+                id: row.id,
+                ident: string(row.ident),
+                description: string(row.desc),
+                roms: slots,
+            });
+            // SAFETY: a non-terminator is followed by another row.
+            data = unsafe { data.add(1) };
+        }
+        self.subsystems = subsystems;
+        true
+    }
+
     pub unsafe fn controllers(&mut self, mut data: *const abi::ControllerInfo) {
+        self.controllers_registered = !data.is_null();
         self.controllers = Default::default();
         for port in &mut self.controllers {
             // SAFETY: the trusted core's array has a zero terminator.
