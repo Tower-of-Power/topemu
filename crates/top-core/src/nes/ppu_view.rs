@@ -37,7 +37,8 @@
 //!    `crates/top-cart/src/nes/fme7.rs:316-320`,
 //!    `crates/top-cart/src/nes/mmc24.rs:317-321`,
 //!    `crates/top-cart/src/nes/vrc24.rs:313-325,379-384`,
-//!    `crates/top-cart/src/nes/n163.rs:747-766`.
+//!    `crates/top-cart/src/nes/n163.rs:747-766`,
+//!    `crates/top-cart/src/nes/vrc6.rs:637-659`.
 
 use alloc::{boxed::Box, vec, vec::Vec};
 use top_ppu::{
@@ -328,6 +329,7 @@ pub(super) fn chr_bank_map(machine: &NesMachine) -> NesChrBankMap {
         NesBoard::Mmc24(board) => (CHR_4K, mmc24_chr_map(board, total_1k)),
         NesBoard::Vrc24(board) => (CHR_1K, vrc24_chr_map(board, total_1k)),
         NesBoard::N163(board) => (CHR_1K, n163_chr_map(board, total_1k)),
+        NesBoard::Vrc6(board) => (CHR_1K, vrc6_chr_map(board, total_1k)),
         #[cfg(test)]
         NesBoard::StandInMmc3(_) | NesBoard::StandInMmc5(_) | NesBoard::StandInFds(_) => {
             return NesChrBankMap::STAND_IN;
@@ -420,6 +422,33 @@ fn n163_chr_map(board: &super::N163Board, total_1k: usize) -> [u16; 8] {
         } else {
             wrap_1k_bank(usize::from(bank), total_1k)
         }
+    })
+}
+
+fn vrc6_chr_map(board: &super::Vrc6Board, total_1k: usize) -> [u16; 8] {
+    let state = board.save_state();
+    let regs = &state.chr_banks;
+    let pair_bit = (state.ppu_mode & 0x20) != 0;
+    let pair = |reg: u8, upper: bool| {
+        if pair_bit {
+            if upper { reg | 1 } else { reg & !1 }
+        } else {
+            reg
+        }
+    };
+    core::array::from_fn(|slot| {
+        let bank = match state.ppu_mode & 0x03 {
+            0 => regs[slot],
+            1 => pair(regs[slot >> 1], (slot & 1) != 0),
+            _ => {
+                if slot < 4 {
+                    regs[slot]
+                } else {
+                    pair(regs[4 + ((slot - 4) >> 1)], (slot & 1) != 0)
+                }
+            }
+        };
+        wrap_1k_bank(usize::from(bank), total_1k)
     })
 }
 
@@ -520,7 +549,8 @@ fn map_two_4k(bank_lo: usize, bank_hi: usize, total_1k: usize) -> [u16; 8] {
 mod tests {
     use super::super::{
         Mmc3Board, Mmc3Config, Mmc3Revision, Mmc24Board, Mmc24Config, Mmc24Variant, N163AudioLevel,
-        N163Board, N163Config, Nes, NesBootMedia, NesConfig, Vrc24Board, Vrc24Config, Vrc24Variant,
+        N163Board, N163Config, Nes, NesBootMedia, NesConfig, Vrc6Board, Vrc6Config, Vrc6Variant,
+        Vrc24Board, Vrc24Config, Vrc24Variant,
     };
     use super::*;
     use crate::System;
@@ -976,5 +1006,91 @@ mod tests {
         assert_eq!(high_chr.pattern_tables[CHR_1K], 0xaa);
         assert_eq!(high_chr.pattern_tables[5 * CHR_1K], 0x4e);
         assert_eq!(high_chr.pattern_tables[6 * CHR_1K], 0x4f);
+    }
+
+    fn vrc6_test_system() -> System<Nes> {
+        let mut prg = vec![0xeau8; 0x8000];
+        prg[..3].copy_from_slice(&[0x4c, 0x00, 0x80]);
+        prg[0x7ffc..0x7ffe].copy_from_slice(&[0x00, 0x80]);
+        let mut chr = vec![0u8; 16 * CHR_1K];
+        for bank in 0..16usize {
+            chr[bank * CHR_1K] = u8::try_from(0x60 + bank).unwrap_or(0);
+        }
+        let board = Vrc6Board::new(
+            prg.into_boxed_slice(),
+            chr.into_boxed_slice(),
+            Vrc6Config {
+                variant: Vrc6Variant::Vrc6a,
+                mirroring: Mirroring::Vertical,
+                prg_ram_len: 0,
+                chr_ram_len: 0,
+                battery: false,
+                expansion_audio: true,
+                payload_sha256: [0x66; 32],
+            },
+            None,
+        )
+        .unwrap();
+        System::<Nes>::nes_power_on_board_media(
+            NesConfig::ntsc(),
+            NesBoard::Vrc6(board),
+            NesBootMedia {
+                patch_digests: &[],
+                battery_ram: None,
+            },
+            NonZeroU64::MIN,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn vrc6_chr_bank_map_covers_modes_pair_policy_and_preserves_state_hash() {
+        let mut system = vrc6_test_system();
+        let banks = [3u8, 6, 9, 12, 15, 18, 21, 24];
+        for (idx, &bank) in banks.iter().enumerate() {
+            let reg = if idx < 4 {
+                0xd000 | u16::try_from(idx).unwrap()
+            } else {
+                0xe000 | u16::try_from(idx - 4).unwrap()
+            };
+            system.machine.sys.cart.write_cpu(reg, bank, 0);
+        }
+
+        let cases = [
+            (0x00u8, [3u16, 6, 9, 12, 15, 2, 5, 8]),
+            (0x20, [3, 6, 9, 12, 15, 2, 5, 8]),
+            (0x01, [3, 3, 6, 6, 9, 9, 12, 12]),
+            (0x21, [2, 3, 6, 7, 8, 9, 12, 13]),
+            (0x02, [3, 6, 9, 12, 15, 15, 2, 2]),
+            (0x03, [3, 6, 9, 12, 15, 15, 2, 2]),
+            (0x22, [3, 6, 9, 12, 14, 15, 2, 3]),
+            (0x23, [3, 6, 9, 12, 14, 15, 2, 3]),
+        ];
+        let (mut scratch, mut cache) = system.hash_tools();
+        for (mode, expected) in cases {
+            system.machine.sys.cart.write_cpu(0xb003, mode, 1);
+            let before_hash = system.state_hash(&mut scratch, &mut cache).unwrap();
+            let before_vrc6 = system.machine.sys.cart.save_state().vrc6;
+
+            let view = system.nes_debug_view();
+            let snap = view.ppu_snapshot();
+            assert_eq!(snap.chr_map.bank_size_bytes, CHR_1K);
+            assert_eq!(snap.chr_map.total_1k_banks, 16);
+            assert_eq!(snap.chr_map.mapped_1k_banks, expected, "mode {mode:#04x}");
+            for (slot, &bank) in expected.iter().enumerate() {
+                let tag = u8::try_from(0x60 + usize::from(bank)).unwrap();
+                assert_eq!(snap.pattern_tables[slot * CHR_1K], tag);
+            }
+            assert_eq!(
+                view.peek_chr_bank(NesChrBankSelect::PhysicalBank1k(expected[0]))
+                    .unwrap()[0],
+                u8::try_from(0x60 + usize::from(expected[0])).unwrap()
+            );
+            assert_eq!(system.machine.sys.cart.save_state().vrc6, before_vrc6);
+            assert_eq!(
+                system.state_hash(&mut scratch, &mut cache).unwrap(),
+                before_hash
+            );
+        }
     }
 }

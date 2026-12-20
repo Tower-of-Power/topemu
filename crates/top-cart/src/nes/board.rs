@@ -14,6 +14,7 @@ use super::{
     mmc3::Mmc3State,
     mmc24::Mmc24State,
     n163::N163State,
+    vrc6::Vrc6State,
     vrc24::Vrc24State,
 };
 
@@ -173,14 +174,14 @@ pub const fn ciram_index(addr14: u16, mirroring: Mirroring) -> usize {
 
 /// File chunk holding board-specific latch state.
 pub const NESC_CHUNK: [u8; 4] = *b"NESC";
-/// Cartridge layout including the Namco 163 and Sunsoft `5B` PSG continuations.
-pub const NESC_VERSION: u16 = 8;
+/// Cartridge layout including the Namco 163, Sunsoft `5B`, and Konami `VRC6` continuations.
+pub const NESC_VERSION: u16 = 9;
 
 /// Cartridge continuation, tagged independently of the console's bus state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct NesCartState {
     /// 0 = NROM, 1 = discrete, 2 = mapper 4 or 206, 3 = mapper 1, 4 = mapper 69,
-    /// 5 = mapper 9 or 10, 6 = `VRC2` or `VRC4`, 7 = Namco 163.
+    /// 5 = mapper 9 or 10, 6 = `VRC2` or `VRC4`, 7 = Namco 163, 8 = `VRC6`.
     #[id(1)]
     pub kind: u8,
     #[id(2)]
@@ -199,6 +200,8 @@ pub struct NesCartState {
     pub n163: N163State,
     #[id(9)]
     pub sunsoft5b: Sunsoft5bState,
+    #[id(10)]
+    pub vrc6: Vrc6State,
 }
 
 impl NesCartState {
@@ -215,6 +218,7 @@ impl NesCartState {
             vrc24: Vrc24State::cold(Mirroring::Horizontal),
             n163: N163State::cold(Mirroring::Vertical),
             sunsoft5b: Sunsoft5bState::cold(),
+            vrc6: Vrc6State::cold(Mirroring::Horizontal),
         }
     }
 
@@ -234,6 +238,7 @@ impl NesCartState {
                     && self.vrc24 == cold.vrc24
                     && self.n163 == cold.n163
                     && self.sunsoft5b == cold.sunsoft5b
+                    && self.vrc6 == cold.vrc6
                     && Mirroring::from_u8(self.discrete.mirroring).is_some()
             }
             2 => {
@@ -244,6 +249,7 @@ impl NesCartState {
                     && self.vrc24 == cold.vrc24
                     && self.n163 == cold.n163
                     && self.sunsoft5b == cold.sunsoft5b
+                    && self.vrc6 == cold.vrc6
                     && self.mmc3.valid_shape()
             }
             3 if self.discrete == cold.discrete
@@ -252,7 +258,8 @@ impl NesCartState {
                 && self.mmc24 == cold.mmc24
                 && self.vrc24 == cold.vrc24
                 && self.n163 == cold.n163
-                && self.sunsoft5b == cold.sunsoft5b =>
+                && self.sunsoft5b == cold.sunsoft5b
+                && self.vrc6 == cold.vrc6 =>
             {
                 return self.mmc1.validate();
             }
@@ -263,6 +270,7 @@ impl NesCartState {
                     && self.mmc24 == cold.mmc24
                     && self.vrc24 == cold.vrc24
                     && self.n163 == cold.n163
+                    && self.vrc6 == cold.vrc6
                     && self.fme7.is_valid()
                     && self.sunsoft5b.has_sunsoft_5b_tag()
             }
@@ -274,6 +282,7 @@ impl NesCartState {
                     && self.vrc24 == cold.vrc24
                     && self.n163 == cold.n163
                     && self.sunsoft5b == cold.sunsoft5b
+                    && self.vrc6 == cold.vrc6
                     && self.mmc24.is_structurally_valid()
             }
             6 => {
@@ -284,6 +293,7 @@ impl NesCartState {
                     && self.mmc24 == cold.mmc24
                     && self.n163 == cold.n163
                     && self.sunsoft5b == cold.sunsoft5b
+                    && self.vrc6 == cold.vrc6
                     && self.vrc24.valid_shape()
             }
             7 => {
@@ -294,7 +304,19 @@ impl NesCartState {
                     && self.mmc24 == cold.mmc24
                     && self.vrc24 == cold.vrc24
                     && self.sunsoft5b == cold.sunsoft5b
+                    && self.vrc6 == cold.vrc6
                     && self.n163.valid_shape()
+            }
+            8 => {
+                self.discrete == cold.discrete
+                    && self.mmc3 == cold.mmc3
+                    && self.mmc1 == cold.mmc1
+                    && self.fme7 == cold.fme7
+                    && self.mmc24 == cold.mmc24
+                    && self.vrc24 == cold.vrc24
+                    && self.n163 == cold.n163
+                    && self.sunsoft5b == cold.sunsoft5b
+                    && self.vrc6.valid_shape()
             }
             _ => false,
         };

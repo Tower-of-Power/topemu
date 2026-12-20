@@ -566,6 +566,8 @@ mod state_tests;
 mod tests;
 #[cfg(test)]
 mod vrc24_tests;
+#[cfg(test)]
+mod vrc6_tests;
 
 pub use top_apu::{ExpansionAudioRouting, NES_APU_SOURCE, NesMixerRevision};
 pub use top_cart::nes::{
@@ -578,6 +580,10 @@ pub use top_cart::nes::{
     mmc3::{Mmc3Board, Mmc3Config, Mmc3Revision, Mmc3State},
     mmc24::{Mmc24Board, Mmc24Config, Mmc24State, Mmc24Variant},
     n163::{N163AudioLevel, N163Board, N163Config, N163LoadError, N163State},
+    vrc6::{
+        VRC6_STEP_Q15, Vrc6Board, Vrc6Config, Vrc6LoadError, Vrc6PulseState, Vrc6SawState,
+        Vrc6State, Vrc6Variant,
+    },
     vrc24::{Vrc24Board, Vrc24Config, Vrc24State, Vrc24Variant},
 };
 pub use top_ppu::{
