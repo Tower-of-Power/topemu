@@ -256,6 +256,7 @@ fn vblank_and_timer_playback_are_deterministic_and_select_tracks() {
             second.last().unwrap().pcm_digest()
         );
     }
+    // CGB double speed doubles the TIMA clock (~12 VBlank < ~25 timer < ~51 at 2x per 12 full fields).
     assert!(calls.windows(2).all(|pair| pair[0] < pair[1]), "{calls:?}");
 }
 

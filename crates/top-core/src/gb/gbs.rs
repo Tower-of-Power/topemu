@@ -316,7 +316,7 @@ fn write_jump(rom: &mut [u8], offset: usize, address: u16) {
     write_word(rom, offset + 1, address);
 }
 
-fn mapper(banks: usize) -> (MapperKind, u8) {
+const fn mapper(banks: usize) -> (MapperKind, u8) {
     if banks <= 32 {
         (MapperKind::Mbc1, 0x02)
     } else {
