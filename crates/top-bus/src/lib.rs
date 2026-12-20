@@ -699,6 +699,10 @@ pub enum Event {
         at: u64,
         lba: u32,
     },
+    NgcdAudioSector {
+        at: u64,
+        lba: u32,
+    },
     NgcdCommunication {
         at: u64,
     },
