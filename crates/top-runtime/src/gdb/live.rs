@@ -137,6 +137,10 @@ impl LiveGdb {
 
     /// Poll the listener and active client without blocking.
     pub(crate) fn poll(&mut self, session: &mut dyn GdbTarget, running: bool) -> LivePoll {
+        if !session.permits_gdb() {
+            self.shutdown(session);
+            return LivePoll::idle();
+        }
         if self.client.is_none() {
             let Ok((stream, _)) = self.listener.accept() else {
                 return LivePoll::idle();

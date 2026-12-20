@@ -134,6 +134,36 @@ impl GdbServer {
         session: &mut S,
         config: GdbConfig,
     ) -> io::Result<()> {
+        let mut audio = NullAudio;
+        let mut effects = NullEffects;
+        self.serve_target(session, config, |target| {
+            let outcome = target.run_frame(
+                run_control(),
+                &mut FrameOutputs {
+                    video: VideoOut::None,
+                    audio: &mut audio,
+                    effects: &mut effects,
+                },
+            );
+            Ok(match outcome {
+                RunOutcome::FrameDone => None,
+                RunOutcome::Stopped(reason) => Some(reason),
+            })
+        })
+    }
+
+    pub(super) fn serve_target<S: GdbTarget>(
+        &self,
+        session: &mut S,
+        config: GdbConfig,
+        mut advance: impl FnMut(&mut S) -> io::Result<Option<StopReason>>,
+    ) -> io::Result<()> {
+        if !session.permits_gdb() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "GDB disabled by integrity mode",
+            ));
+        }
         let (stream, _) = self.listener.accept()?;
         let _ = stream.set_nodelay(true);
         let mut conn = Connection::new(stream);
@@ -147,7 +177,7 @@ impl GdbServer {
                             conn.set_ack_mode(false);
                         }),
                         PacketAction::Resume { .. } => {
-                            match run_blocking(&mut handler, &mut conn, session) {
+                            match run_blocking(&mut handler, &mut conn, session, &mut advance) {
                                 Ok(Some(reply)) => conn.send_packet(reply.as_bytes()),
                                 Ok(None) => {
                                     handler.clear_all(session);
@@ -193,13 +223,12 @@ impl GdbServer {
     }
 }
 
-fn run_blocking<S: GdbTarget + CoreSession>(
+fn run_blocking<S: GdbTarget>(
     handler: &mut Handler,
     conn: &mut Connection<TcpStream>,
     session: &mut S,
+    advance: &mut impl FnMut(&mut S) -> io::Result<Option<StopReason>>,
 ) -> io::Result<Option<String>> {
-    let mut audio = NullAudio;
-    let mut effects = NullEffects;
     loop {
         match conn.poll_interrupt()? {
             PollInterrupt::Interrupt => return Ok(Some(handler.finish_interrupt(session))),
@@ -209,17 +238,8 @@ fn run_blocking<S: GdbTarget + CoreSession>(
             }
             PollInterrupt::None => {}
         }
-        let outcome = session.run_frame(
-            run_control(),
-            &mut FrameOutputs {
-                video: VideoOut::None,
-                audio: &mut audio,
-                effects: &mut effects,
-            },
-        );
-        match outcome {
-            RunOutcome::FrameDone => {}
-            RunOutcome::Stopped(reason) => return Ok(Some(handler.finish_stop(session, &reason))),
+        if let Some(reason) = advance(session)? {
+            return Ok(Some(handler.finish_stop(session, &reason)));
         }
     }
 }
@@ -306,6 +326,9 @@ impl Handler {
         payload: &[u8],
         running: bool,
     ) -> PacketAction {
+        if !session.permits_gdb() {
+            return PacketAction::Reply("E30".to_owned());
+        }
         // Binary memory writes (`X`) carry arbitrary unescaped bytes
         // after `:`, so handle them before UTF-8 decoding.
         if let Some(rest) = payload.strip_prefix(b"X") {
@@ -558,7 +581,7 @@ impl Handler {
     }
 
     fn write_single_register(&self, session: &mut dyn GdbTarget, rest: &str) -> String {
-        if !self.config.allow_writes {
+        if !self.config.allow_writes || !session.permits_writes() {
             return "E30".to_owned();
         }
         let Some((reg_text, val_text)) = rest.split_once('=') else {
@@ -579,7 +602,7 @@ impl Handler {
     }
 
     fn write_all_registers(&self, session: &mut dyn GdbTarget, mut rest: &str) -> String {
-        if !self.config.allow_writes {
+        if !self.config.allow_writes || !session.permits_writes() {
             return "E30".to_owned();
         }
         if !rest.is_ascii() {
@@ -619,7 +642,7 @@ impl Handler {
     }
 
     fn memory_write_hex(&self, session: &mut dyn GdbTarget, rest: &str) -> String {
-        if !self.config.allow_writes {
+        if !self.config.allow_writes || !session.permits_writes() {
             return "E30".to_owned();
         }
         let Some((header, data_hex)) = rest.split_once(':') else {
@@ -635,7 +658,7 @@ impl Handler {
     }
 
     fn memory_write_binary(&self, session: &mut dyn GdbTarget, rest: &[u8]) -> String {
-        if !self.config.allow_writes {
+        if !self.config.allow_writes || !session.permits_writes() {
             return "E30".to_owned();
         }
         let Some(colon) = rest.iter().position(|&byte| byte == b':') else {
@@ -785,7 +808,7 @@ impl Handler {
         addr_text: &str,
         step: bool,
     ) -> PacketAction {
-        if !self.config.allow_writes {
+        if !self.config.allow_writes || !session.permits_writes() {
             return PacketAction::Reply("E30".to_owned());
         }
         let arch = session.arch();
