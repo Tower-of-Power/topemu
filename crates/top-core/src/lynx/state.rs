@@ -2,6 +2,7 @@
 use sha2::{Digest, Sha256};
 
 use top_6502::{Cpu, Lines, M65sc02, M65sc02BitOps, Profile, Registers, Snapshot, Timing};
+use top_cart::lynx::{Eeprom, Resolved};
 use top_mikey::{Mikey, MikeyState, UART_CHUNK, UART_VERSION, Uart};
 use top_state::{
     Form, MemBlock, Pod, Put, Scratch, StateError, Stateful,
@@ -16,7 +17,7 @@ use top_time::{DomainId, Time};
 use super::{
     Lynx, LynxBoot, LynxConfig, LynxModel, Machine,
     board::{LynxBoard, MAX_CYCLE, MainCpu, POLICY},
-    cart::{self, Cart, Counter},
+    cart::{self, Counter},
 };
 use crate::System;
 
@@ -33,14 +34,29 @@ const UART_PATH: [u8; 4] = [8, 0, 0, 0];
 pub struct Parameters {
     pub(super) config: LynxConfig,
     media: [Medium; 2],
-    geometry: [u8; 6],
+    geometry: [u8; 35],
 }
 
 impl Parameters {
-    pub(super) fn new(config: LynxConfig, boot: &LynxBoot, cart: &Cart) -> Self {
-        let (pages, payload) = cart.identity();
-        let [a, b] = pages[0].to_le_bytes();
-        let [c, d] = pages[1].to_le_bytes();
+    pub(super) fn new(config: LynxConfig, boot: &LynxBoot, cart: &Resolved<'_>) -> Self {
+        let profile = cart.board();
+        let mut geometry = [0; 35];
+        geometry[0] = config.model as u8;
+        geometry[1] = u8::from(boot.stock);
+        geometry[2] = match profile.eeprom {
+            Eeprom::None => 0,
+            Eeprom::Microwire(chip, org) => chip.lnx_code() | org.lnx_code(),
+        };
+        for ((bytes, bank), offset) in geometry[3..]
+            .chunks_exact_mut(8)
+            .zip(profile.geometry.banks)
+            .zip(cart.rom_offsets())
+        {
+            bytes[..2].copy_from_slice(&bank.page_size.to_le_bytes());
+            bytes[2..4].copy_from_slice(&bank.blocks.to_le_bytes());
+            let offset = u32::try_from(offset).expect("checked Lynx ROM offset");
+            bytes[4..].copy_from_slice(&offset.to_le_bytes());
+        }
         Self {
             config,
             media: [
@@ -49,11 +65,11 @@ impl Parameters {
                     len: 512,
                 },
                 Medium {
-                    hash: Sha256::digest(payload).into(),
-                    len: payload.len() as u64,
+                    hash: cart.payload_sha256(),
+                    len: cart.payload().len() as u64,
                 },
             ],
-            geometry: [config.model as u8, u8::from(boot.stock), a, b, c, d],
+            geometry,
         }
     }
 
@@ -157,7 +173,7 @@ impl Stateful for Machine {
         describe::<Snapshot>(w, CPU_PATH, CPU, 1);
         describe::<MikeyState>(w, MIKEY_PATH, top_mikey::CHUNK, top_mikey::VERSION);
         describe::<Suzy>(w, SUZY_PATH, top_suzy::CHUNK, top_suzy::VERSION);
-        describe::<Counter>(w, CART_PATH, cart::CHUNK, 1);
+        describe::<Counter>(w, CART_PATH, cart::CHUNK, cart::VERSION);
         describe::<Uart>(w, UART_PATH, UART_CHUNK, UART_VERSION);
     }
 
@@ -282,7 +298,7 @@ impl FileMachine for Machine {
             top_suzy::VERSION,
             &mut s.suzy,
         )?;
-        visit(v, CART_PATH, cart::CHUNK, 1, &mut s.cart)?;
+        visit(v, CART_PATH, cart::CHUNK, cart::VERSION, &mut s.cart)?;
         visit(v, UART_PATH, UART_CHUNK, UART_VERSION, &mut s.uart)
     }
 }
