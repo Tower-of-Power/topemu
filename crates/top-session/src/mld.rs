@@ -179,7 +179,7 @@ fn digest(field: &Field<'_>, video: LdVideo<'_>) -> Option<u64> {
         let last = spans.last()?;
         let extent = last
             .start
-            .checked_add(last.period.checked_mul(u32::from(last.count))?)?;
+            .checked_add(last.period.checked_mul(u64::from(last.count))?)?;
         let mut end = 0;
         for run in runs {
             if run.start != end || run.len == 0 {
@@ -187,7 +187,7 @@ fn digest(field: &Field<'_>, video: LdVideo<'_>) -> Option<u64> {
             }
             end = end.checked_add(run.len)?;
         }
-        if u64::from(end) != u64::from(extent).min(field.info.end.checked_sub(line.origin)?) {
+        if u64::from(end) != extent.min(field.info.end.checked_sub(line.origin)?) {
             return None;
         }
         u32::try_from(runs.len()).ok()?.put(&mut h);

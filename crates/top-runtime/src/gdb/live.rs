@@ -240,7 +240,10 @@ impl LiveGdb {
                 }
                 Ok(PollPacket::Event(PacketEvent::Packet(payload))) => {
                     dirty = true;
-                    match client.handler.dispatch(session, &payload) {
+                    match client
+                        .handler
+                        .dispatch_at_prompt(session, &payload, running)
+                    {
                         PacketAction::Reply(reply) => {
                             if client.conn.queue_packet(reply.as_bytes(), false).is_err() {
                                 client.handler.clear_all(session);

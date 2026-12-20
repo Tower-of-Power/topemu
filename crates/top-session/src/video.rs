@@ -277,12 +277,15 @@ impl Surface {
 
     pub(crate) fn field_grid_period(&self, field: &Field<'_>) -> usize {
         field.spans.first().map_or(self.period, |first| {
-            let period = first.period as usize;
+            let Ok(period) = usize::try_from(first.period) else {
+                return FINE;
+            };
             // A stop inside the 24-tick portion of a normal H40 tail can
             // arrive before its stretched dots distinguish it from fast H40.
             if period >= FINE
+                && period <= usize::MAX / 2
                 && !opening_cut_line(field).is_some_and(|(_, cut)| {
-                    cut.line_ticks as usize != self.grid_width(period) * period
+                    cut.line_ticks != (self.grid_width(period) * period) as u64
                 })
                 && field.spans.iter().all(|span| span.period == first.period)
             {
@@ -396,7 +399,7 @@ impl Surface {
         &self,
         field: &Field<'a>,
         period: usize,
-    ) -> Option<(u32, &'a [Span])> {
+    ) -> Option<(u64, &'a [Span])> {
         if self.native_aperture.is_none() || !field.info.aligned || !field.select.is_empty() {
             return None;
         }
@@ -417,15 +420,18 @@ impl Surface {
             .spans
             .get(first.spans.start as usize..first.spans.end as usize)?;
         let head = field.spans.get(last.spans.start as usize..)?;
-        let span_end =
-            |span: &Span| u64::from(span.start) + u64::from(span.count) * u64::from(span.period);
-        if span_end(head.last()?) != head_ticks
-            || span_end(tail.last()?) != tail_ticks
+        let span_end = |span: &Span| {
+            span.period
+                .checked_mul(u64::from(span.count))
+                .and_then(|n| span.start.checked_add(n))
+        };
+        if span_end(head.last()?)? != head_ticks
+            || span_end(tail.last()?)? != tail_ticks
             || head_ticks.checked_add(tail_ticks)? != (self.grid_width(period) * period) as u64
         {
             return None;
         }
-        Some((u32::try_from(head_ticks).ok()?, tail))
+        Some((head_ticks, tail))
     }
 
     pub(crate) fn resolve_grid(&mut self, field: &Field<'_>, profile: DacProfile, period: usize) {
@@ -487,12 +493,12 @@ impl Surface {
                 else {
                     continue;
                 };
-                let dot = span.period as usize;
+                let dot = usize::try_from(span.period).unwrap_or(0);
                 if dot == 0 {
                     continue;
                 }
-                let left = span.start as usize;
-                let right = left.saturating_add(codes.len() * dot);
+                let left = usize::try_from(span.start).unwrap_or(usize::MAX);
+                let right = left.saturating_add(codes.len().saturating_mul(dot));
                 if multiplexed {
                     for run in field
                         .select
@@ -546,12 +552,14 @@ impl Surface {
             for span in spans {
                 let first = span.first as usize;
                 let end = first.saturating_add(usize::from(span.count));
-                let dot = span.period as usize;
+                let dot = usize::try_from(span.period).unwrap_or(0);
                 if let Some(codes) = field.codes.get(first..end)
                     && dot != 0
                 {
-                    let left = (cut.offset as usize).saturating_add(span.start as usize);
-                    let right = left.saturating_add(codes.len() * dot);
+                    let left = usize::try_from(cut.offset)
+                        .unwrap_or(usize::MAX)
+                        .saturating_add(usize::try_from(span.start).unwrap_or(usize::MAX));
+                    let right = left.saturating_add(codes.len().saturating_mul(dot));
                     paint(
                         row,
                         table,
@@ -813,7 +821,10 @@ impl GgComposite {
                 .map_or(0, |(_, x, _)| usize::from(x));
             let spans = &field.spans[line.first_span as usize..][..line.span_count as usize];
             for span in spans {
-                let x = offset + span.start as usize / usize::from(DOT_PERIOD);
+                let Ok(start) = usize::try_from(span.start) else {
+                    continue;
+                };
+                let x = offset + start / usize::from(DOT_PERIOD);
                 let codes = &field.codes[span.first as usize..][..usize::from(span.count)];
                 let left = x.max(usize::from(aperture.x));
                 let right = (x + codes.len()).min(usize::from(aperture.x + aperture.width));
@@ -831,7 +842,7 @@ impl GgComposite {
                     top_core::av::Span {
                         raster: line.raster,
                         start: line.origin
-                            + u64::from(span.start)
+                            + span.start
                             + ((left - x) * usize::from(DOT_PERIOD)) as u64,
                         period: DOT_PERIOD.into(),
                     },
@@ -1034,8 +1045,8 @@ mod tests {
                     spans: 0..1,
                 }],
                 spans: &[Span {
-                    start: u32::try_from(left).unwrap(),
-                    period: u32::try_from(dot).unwrap(),
+                    start: u64::try_from(left).unwrap(),
+                    period: u64::try_from(dot).unwrap(),
                     count: u16::try_from(codes.len()).unwrap(),
                     first: 0,
                 }],

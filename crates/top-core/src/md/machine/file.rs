@@ -398,7 +398,7 @@ fn validate_cpu_cut(
         Mode::Waiting => live,
         Mode::Dormant => !live,
     };
-    let period = u64::from([MAIN_CLOCK, SOUND_CLOCK][i].period.get());
+    let period = [MAIN_CLOCK, SOUND_CLOCK][i].period.get();
     let last = cut.saturating_sub(1) / period * period;
     // A CPU can have charged through the end of one cycle. The longest
     // 68000 response is an 18-clock E-synchronised IACK. A Z80 timing
@@ -413,7 +413,7 @@ fn validate_cpu_cut(
             .max()
             .unwrap_or(0)
             + 3
-            + (3 * u64::from(MAIN_CLOCK.period.get())).div_ceil(period)
+            + (3 * MAIN_CLOCK.period.get()).div_ceil(period)
     };
     let latest = cut.saturating_add(lead * period);
     let granted = matches!(tx.phase(), RecordPhase::Granted | RecordPhase::Effected);

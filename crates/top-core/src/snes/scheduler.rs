@@ -727,7 +727,7 @@ impl Machine {
                         Span {
                             raster,
                             start: master,
-                            period,
+                            period: u64::from(period),
                         },
                         &[PixelCode(code)],
                     );

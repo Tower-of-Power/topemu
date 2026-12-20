@@ -187,9 +187,9 @@ session count it, `crates/top-session/src/memory.rs:36-40`):
   `crates/top-session/src/debug.rs:928-929`; "separate from emulated state
   and savestates", `crates/top-host-api/src/debug.rs:446-449`). Neither
   `debug_epoch` nor any A0-mut record enters a machine save, a File image,
-  or `schema.lock`; a File load starts a new debug history
+  or `schemas/*.lock`; a File load starts a new debug history
   ([ADR-0013 §1](adr/0013-debugger-stop-and-replay.md:92)). No chunk
-  version bump and no `schema.lock` change are needed or permitted for
+  version bump and no `schemas/*.lock` change are needed or permitted for
   A0-mut (`AGENTS.md:20-22`).
 
 Error mapping (design choice, following existing conventions —
@@ -1208,7 +1208,7 @@ Play when the feature is off):
   counts and hot-loop codegen diff on a matched workload (the A0-obs
   §8 method), plus: a session with A0-mut compiled but no mutation ever
   admitted produces savestate bytes, hashes and confirmed output
-  identical to baseline at every common cut; `schema.lock` is untouched
+  identical to baseline at every common cut; `schemas/*.lock` is untouched
   (git diff empty for it and for `crates/top-core/tests/standalone_ids.rs`).
 - Enabled-path costs (mutation latency, freeze application per field)
   are reported separately and must not be charged to Play's budget.
@@ -1257,7 +1257,7 @@ Play when the feature is off):
   rewind, load and reset; `last_writer` unaffected by pokes and never
   reports `Instruction` origin for one (§5.3).
 - [ ] Savestate purity: transcript/locks absent from saves and
-  `schema.lock`; loading a save made before a poke does not resurrect
+  `schemas/*.lock`; loading a save made before a poke does not resurrect
   undo validity (§2.1, §5.2).
 
 ### 7.3 B6b — register pokes and freezes

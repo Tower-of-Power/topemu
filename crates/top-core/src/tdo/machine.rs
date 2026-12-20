@@ -8,6 +8,7 @@ use top_bus::{
     Access, Apply, AsyncIn, Bus, Class, Cycle, CycleKind, CycleReq, CycleStatus, Event, Finish,
     Limit, Master, MasterId, Observer, ProbeEvent, Received, Rewind, SampleAt, Size, SourceId,
     Timing,
+    arbitration::{Deadline, DmaChannel, SharedBus},
     arm::{ArmCycleKind, ArmMeta},
     av::{AudioSink, FrameSink, PixelCode, Span},
 };
@@ -25,7 +26,7 @@ use top_time::{DomainId, TdoTimebase, Time};
 
 use super::{
     audio::TdoAudioState,
-    bus::{CpuTransfer, TdoBus, TdoTarget, pbus_ram},
+    bus::{CpuTransfer, TdoBoardState, TdoBus, TdoTarget, pbus_ram},
     config::{TdoBootError, TdoConfig, TdoFirmware},
     pbus_chain::{TdoController, TdoPbusState},
     state::{TdoParameters, TdoScalars},
@@ -41,25 +42,77 @@ pub(super) const POLICY: &[u8] = b"tdo/epoch-7/tie-7";
 pub(super) const BEHAVIOUR_EPOCH: u32 = 7;
 /// CLIO `INT0` bit 9: MADAM CEL engine completion / pause (`SPR`).
 const CLIO_INT0_SPR: u32 = 1 << 9;
+crate::exec::register_masters!(Slot {
+    Arm,
+    Pbus,
+    XbusDma,
+    MadamSport,
+    MadamVdl,
+    AudioDma,
+    MadamCel,
+});
 /// Observation master ID for the ARM60 CPU.
-pub const ARM_MASTER_ID: MasterId = 0;
+pub const ARM_MASTER_ID: MasterId = Slot::Arm as MasterId;
 /// Physical bus master for MADAM's player-port DMA channel.
-pub const PBUS_MASTER_ID: MasterId = 1;
+pub const PBUS_MASTER_ID: MasterId = Slot::Pbus as MasterId;
 /// Bus master ID attributed to MADAM/CLIO XBUS DMA physical RAM accesses.
-pub const XBUS_DMA_MASTER_ID: MasterId = 2;
+pub const XBUS_DMA_MASTER_ID: MasterId = Slot::XbusDma as MasterId;
 /// Observation master ID for MADAM SPORT VRAM transfers.
-pub const MADAM_SPORT_MASTER_ID: MasterId = 3;
+pub const MADAM_SPORT_MASTER_ID: MasterId = Slot::MadamSport as MasterId;
 /// Observation master ID for MADAM VDL / SAM video DMA reads.
-pub const MADAM_VDL_MASTER_ID: MasterId = 4;
+pub const MADAM_VDL_MASTER_ID: MasterId = Slot::MadamVdl as MasterId;
 /// Physical bus master for MADAM's CLIO audio DMA channels (EI 0..=12, EO 0..=3).
-pub const AUDIO_DMA_MASTER_ID: MasterId = 5;
+pub const AUDIO_DMA_MASTER_ID: MasterId = Slot::AudioDma as MasterId;
 /// Physical bus master for MADAM's CEL engine (CCB fetches and pixel VRAM writes).
-pub const MADAM_CEL_MASTER_ID: MasterId = 6;
+pub const MADAM_CEL_MASTER_ID: MasterId = Slot::MadamCel as MasterId;
 
-pub(super) static TABLE: ResourceTable =
-    ResourceTable::exact::<7, { Resource::Global as usize + 1 }>(|seed| {
-        top_state::xxh64(seed, POLICY)
-    });
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Dma {
+    Pbus,
+    Audio,
+    Cel,
+    Xbus,
+}
+
+// ADR-0026 step 4 service order, independent of master numbering.
+const CHANNELS: [DmaChannel<Dma>; 4] = [
+    DmaChannel {
+        key: Dma::Pbus,
+        master: PBUS_MASTER_ID,
+    },
+    DmaChannel {
+        key: Dma::Audio,
+        master: AUDIO_DMA_MASTER_ID,
+    },
+    DmaChannel {
+        key: Dma::Cel,
+        master: MADAM_CEL_MASTER_ID,
+    },
+    DmaChannel {
+        key: Dma::Xbus,
+        master: XBUS_DMA_MASTER_ID,
+    },
+];
+
+fn pbus_eligible(requested: bool, serial: Option<u64>) -> bool {
+    requested && serial.is_none()
+}
+
+impl TdoBoardState {
+    fn shared_bus(&self, dma_effect: Option<u64>) -> SharedBus {
+        SharedBus {
+            cpu_end: self.in_flight_end,
+            cpu_active: self.in_flight_active,
+            cpu_locked: self.arm_swap_locked,
+            dma_effect,
+        }
+    }
+}
+
+pub(super) static TABLE: ResourceTable = ResourceTable::exact::<
+    { Slot::COUNT },
+    { Resource::Global as usize + 1 },
+>(|seed| top_state::xxh64(seed, POLICY));
 static AUDIT_TABLE: ResourceTable = ResourceTable {
     audit: true,
     ..TABLE
@@ -110,67 +163,44 @@ impl TdoMachine {
 
     /// Computes the next strictly-or-equal non-dot event tick `<= horizon` where
     /// any device (48 kHz audio output, reset, CLIO timer visit, drive
-    /// publication, DSPP/`AUDWS`, PBUS, audio DMA, XBUS DMA, or ARM60 phase)
+    /// publication, DSPP/`AUDWS`, PBUS, audio DMA, CEL, XBUS DMA, or ARM60 phase)
     /// needs service.
     fn next_non_dot_tick(&self, cursor: u64, horizon: u64) -> u64 {
         let board = &self.bus.board;
-        let mut next = horizon;
-
-        next = next.min(self.bus.audio.next_output_tick(self.bus.output_pair));
-        next = next.min(self.bus.audio.next_dac_tick);
-
-        if board.pending_soft_reset {
-            next = next.min(board.soft_reset_at);
-        }
-
-        if let Some(tray_at) = self.bus.drive.next_tray_event() {
-            next = next.min(tray_at);
-        }
+        let mut next = Deadline::new(horizon);
+        next.include(Some(self.bus.audio.next_output_tick(self.bus.output_pair)));
+        next.include(Some(self.bus.audio.next_dac_tick));
+        next.include(board.pending_soft_reset.then_some(board.soft_reset_at));
+        next.include(self.bus.drive.next_tray_event());
 
         let timer_b = self.bus.clio.ticks_until_next_timer_step();
         let next_timer = board
             .b_tick_epoch
             .saturating_add(timer_b.saturating_mul(self.bus.bus_period));
-        next = next.min(next_timer);
+        next.include(Some(next_timer));
 
-        if let Some(pub_at) = self.bus.drive.next_publication() {
-            next = next.min(pub_at);
+        next.include(self.bus.drive.next_publication());
+        next.include(self.bus.pbus.next_beam_edge(
+            &self.bus.clio,
+            board.dot_epoch,
+            self.bus.timebase,
+        ));
+        next.include(self.next_dspp_wakeup());
+        let serial = self.bus.pbus.next_edge();
+        next.include(serial);
+        for channel in CHANNELS {
+            next.include(match channel.key {
+                Dma::Pbus => self.next_pbus_dma_tick(cursor, serial),
+                Dma::Audio => self.next_audio_dma_tick(cursor),
+                Dma::Cel => self.next_cel_tick(cursor),
+                Dma::Xbus => {
+                    let dipir_ok = self.bus.clio.dipir_allows_dma(self.bus.clio.xbus_dev_sel());
+                    self.bus.xbus.next_dma_beat(&self.bus.drive, dipir_ok)
+                }
+            });
         }
-
-        if let Some(edge) =
-            self.bus
-                .pbus
-                .next_beam_edge(&self.bus.clio, board.dot_epoch, self.bus.timebase)
-        {
-            next = next.min(edge);
-        }
-        if let Some(edge) = self.next_dspp_wakeup() {
-            next = next.min(edge);
-        }
-
-        if let Some(edge) = self.bus.pbus.next_edge() {
-            next = next.min(edge);
-        }
-        if let Some(edge) = self.next_pbus_dma_tick(cursor) {
-            next = next.min(edge);
-        }
-        if let Some(edge) = self.next_audio_dma_tick(cursor) {
-            next = next.min(edge);
-        }
-        if let Some(edge) = self.next_cel_tick(cursor) {
-            next = next.min(edge);
-        }
-
-        let dipir_ok = self.bus.clio.dipir_allows_dma(self.bus.clio.xbus_dev_sel());
-        if let Some(dma_at) = self.bus.xbus.next_dma_beat(&self.bus.drive, dipir_ok) {
-            next = next.min(dma_at);
-        }
-
-        if let Some(arm_edge) = self.next_arm_tick() {
-            next = next.min(arm_edge);
-        }
-
-        next
+        next.include(self.next_arm_tick());
+        next.next_at(cursor).unwrap_or(horizon)
     }
 
     fn next_dot_tick(&self) -> u64 {
@@ -213,23 +243,22 @@ impl TdoMachine {
                 .reset_released
                 .map(|released| released.max(self.arm.now()));
         }
-        Some(self.arm.now().max(board.arm_retry_at.unwrap_or(0)))
+        Some(SharedBus::cpu_wakeup(self.arm.now(), board.arm_retry_at))
     }
 
-    fn next_pbus_dma_tick(&self, cursor: u64) -> Option<u64> {
+    fn pbus_request(&self, serial: Option<u64>) -> (SharedBus, bool) {
         let madam = self.bus.madam.state();
-        if let Some(effect) = madam.pbus_effect() {
-            return Some(effect);
-        }
-        (madam.pbus_requested()
-            && self.bus.pbus.next_edge().is_none()
-            && !self.bus.board.arm_swap_locked)
-            .then_some(
-                cursor
-                    .max(self.bus.board.in_flight_end)
-                    .max(madam.audio_effect().unwrap_or(0))
-                    .max(madam.cel_effect().unwrap_or(0)),
-            )
+        let mut bus = self.bus.board.shared_bus(madam.pbus_effect());
+        bus.cpu_end = bus
+            .cpu_end
+            .max(madam.audio_effect().unwrap_or(0))
+            .max(madam.cel_effect().unwrap_or(0));
+        (bus, pbus_eligible(madam.pbus_requested(), serial))
+    }
+
+    fn next_pbus_dma_tick(&self, cursor: u64, serial: Option<u64>) -> Option<u64> {
+        let (bus, eligible) = self.pbus_request(serial);
+        bus.dma_wakeup(cursor, eligible)
     }
 
     fn next_audio_dma_tick(&self, cursor: u64) -> Option<u64> {
@@ -503,14 +532,18 @@ impl TdoMachine {
             self.commit_cel_beat(run, at);
         }
         self.service_cel_internal(run, at);
-        if self.bus.board.in_flight_active
-            || at < self.bus.board.in_flight_end
-            || self.bus.board.arm_swap_locked
-            || self.bus.madam.state().active_dma_effect().is_some()
-        {
+        let madam = self.bus.madam.state();
+        let active_dma = madam.active_dma_effect();
+        let mut bus = self.bus.board.shared_bus(active_dma);
+        bus.cpu_end = bus
+            .cpu_end
+            .max(madam.audio_effect().unwrap_or(0))
+            .max(madam.cel_effect().unwrap_or(0));
+        if bus.cpu_active || at < bus.cpu_end || bus.cpu_locked || bus.dma_effect.is_some() {
             return;
         }
-        if self.next_pbus_dma_tick(at) == Some(at) {
+        let eligible = pbus_eligible(madam.pbus_requested(), self.bus.pbus.next_edge());
+        if bus.can_grant(at, eligible) {
             let effect = at + 2 * self.bus.bus_period;
             let granted = self.bus.madam.grant_pbus(effect);
             debug_assert!(granted);
@@ -656,9 +689,10 @@ impl TdoMachine {
         }
 
         if V::EMIT {
-            const ZERO_CHUNK: [PixelCode; 64] = [PixelCode(0); 64];
+            const ZERO_CHUNK: [PixelCode; 64] =
+                [PixelCode::rgb888(top_bus::av::SourceId::TdoClio, None); 64];
             let raster = self.bus.clio.vcnt();
-            let period = self.bus.timebase.dot();
+            let period = self.bus.dot_period;
             let mut emitted = 0u16;
             while emitted < count {
                 let chunk = (count - emitted).min(64);
@@ -783,7 +817,7 @@ impl TdoMachine {
                 Span {
                     raster: self.bus.clio.vcnt(),
                     start: at,
-                    period: self.bus.timebase.dot(),
+                    period: self.bus.dot_period,
                 },
                 &[code],
             );
@@ -924,7 +958,7 @@ impl TdoMachine {
             // Step 4: commit granted MADAM DMA (PBUS ch 8, CLIO audio, and CEL engine),
             // arbitrate free RAM slots, and step XBUS DMA beats ahead of ARM60.
             self.service_dma(run, at);
-            self.step_xbus_dma(run, at);
+            self.step_xbus_dma(run, at, XBUS_DMA_MASTER_ID);
 
             // Step 5: run ARM60 phases due at `at` (granted strobe, in-cycle sample,
             // internal step, reset transition, or fresh cycle grant) using pre-`at` `nFIQ` history.
@@ -955,12 +989,12 @@ impl TdoMachine {
         }
     }
 
-    fn step_xbus_dma<X: Exec>(&mut self, run: &mut Execution<'_, X>, at: u64) {
+    fn step_xbus_dma<X: Exec>(&mut self, run: &mut Execution<'_, X>, at: u64, master: MasterId) {
         if let Some(beat) = self.bus.step_xbus_dma(at) {
-            run.count(|c| c.masters[usize::from(XBUS_DMA_MASTER_ID)].cycles += 1);
+            run.count(|c| c.masters[usize::from(master)].cycles += 1);
             if X::OBSERVED {
                 run.event(
-                    XBUS_DMA_MASTER_ID,
+                    master,
                     &Event::Cycle {
                         seq: beat.seq,
                         target: beat.target as u16,
@@ -975,7 +1009,7 @@ impl TdoMachine {
                     },
                 );
                 run.probe(&ProbeEvent::After {
-                    master: XBUS_DMA_MASTER_ID,
+                    master,
                     addr: beat.addr,
                     size: Size::Long,
                     pc: None,
@@ -1009,7 +1043,10 @@ impl<X: Exec> Bus for TdoArmBus<'_, '_, X> {
                 end: Some(board.in_flight_end),
             });
         }
-        if let Some(effect) = self.bus.madam.state().active_dma_effect() {
+        if let Some(effect) = board
+            .shared_bus(self.bus.madam.state().active_dma_effect())
+            .cpu_retry()
+        {
             self.bus.board.arm_retry_at = Some(effect);
             return Access::Posted;
         }
@@ -1046,7 +1083,8 @@ impl<X: Exec> Bus for TdoArmBus<'_, '_, X> {
         self.bus.board.in_flight_effect = effect;
         self.bus.board.in_flight_end = end;
 
-        self.run.count(|c| c.masters[0].cycles += 1);
+        self.run
+            .count(|c| c.masters[usize::from(ARM_MASTER_ID)].cycles += 1);
 
         Access::Granted(Timing {
             grant,
@@ -1882,5 +1920,92 @@ impl System<Tdo> {
     #[must_use]
     pub const fn tdo_peek_plut(&self) -> &[u16; 32] {
         self.machine.sys.bus.madam.plut()
+    }
+}
+
+#[cfg(test)]
+mod arbitration_tests {
+    use super::*;
+    use crate::tdo::{TdoProfile, tests::boot_synthetic};
+
+    #[test]
+    fn registration_preserves_identity_and_service_order() {
+        let legacy = ResourceTable::exact::<7, { Resource::Global as usize + 1 }>(|seed| {
+            top_state::xxh64(seed, b"tdo/epoch-7/tie-7")
+        });
+        assert_eq!(TABLE.fingerprint(), legacy.fingerprint());
+        assert_eq!(
+            AUDIT_TABLE.fingerprint(),
+            ResourceTable {
+                audit: true,
+                ..legacy
+            }
+            .fingerprint()
+        );
+        assert!(TABLE.closed(7));
+        assert_eq!(ARM_MASTER_ID, 0);
+        assert_eq!(MADAM_SPORT_MASTER_ID, 3);
+        assert_eq!(MADAM_VDL_MASTER_ID, 4);
+        assert_eq!(
+            CHANNELS.map(|c| (c.key, c.master)),
+            [
+                (Dma::Pbus, 1),
+                (Dma::Audio, 5),
+                (Dma::Cel, 6),
+                (Dma::Xbus, 2),
+            ]
+        );
+    }
+
+    #[test]
+    fn pbus_matches_legacy_wakeup_and_post_commit_grant() {
+        let mut board = TdoBoardState::power_on();
+        board.in_flight_end = 10;
+        for flags in 0..16 {
+            let requested = flags & 1 != 0;
+            let serial = (flags & 2 != 0).then_some(14);
+            board.arm_swap_locked = flags & 4 != 0;
+            board.in_flight_active = flags & 8 != 0;
+            let eligible = pbus_eligible(requested, serial);
+            for cursor in [9, 10, 11] {
+                for effect in [None, Some(8), Some(10), Some(12)] {
+                    // Freeze the pre-refactor truth table independently of SharedBus.
+                    let legacy = effect.or_else(|| {
+                        (requested && serial.is_none() && !board.arm_swap_locked)
+                            .then_some(cursor.max(board.in_flight_end))
+                    });
+                    let bus = board.shared_bus(effect);
+                    assert_eq!(bus.dma_wakeup(cursor, eligible), legacy);
+                    assert_eq!(bus.cpu_retry(), effect);
+                    // An effect at cursor is cleared before the grant check.
+                    if effect != Some(cursor) {
+                        assert_eq!(
+                            bus.can_grant(cursor, eligible),
+                            legacy == Some(cursor) && !board.in_flight_active
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn reset_overrides_stored_retry_after_dma_retires() {
+        let mut system = boot_synthetic(TdoProfile::Fz1Usa, &[]);
+        let machine = &mut system.machine.sys;
+        let now = machine.arm.now();
+        assert_eq!(machine.bus.madam.state().pbus_effect(), None);
+        machine.bus.board.reset_pending_arm = false;
+        machine.bus.board.arm_reset_held = false;
+        machine.bus.board.arm_retry_at = Some(now + 7);
+        assert_eq!(machine.next_arm_tick(), Some(now + 7));
+        machine.bus.board.arm_reset_held = true;
+        machine.bus.board.reset_released = None;
+        assert_eq!(machine.next_arm_tick(), None);
+        machine.bus.board.reset_released = Some(now + 3);
+        assert_eq!(machine.next_arm_tick(), Some(now + 3));
+        machine.bus.board.reset_pending_arm = true;
+        machine.bus.board.reset_since = now + 1;
+        assert_eq!(machine.next_arm_tick(), Some(now + 1));
     }
 }

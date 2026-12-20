@@ -412,7 +412,7 @@
 //! 14. **G14** — [Hardware manual p. 53 graphics-operation-time figure](https://segaretro.org/images/5/51/Mega-CD_Hardware_Manual.pdf#page=60): 80 ns unit, x3 access terms, /192 refresh term `official`; the positive minimum reconstruction is an inference (visible minus signs quoted in the notes).
 use super::{CLOCK, CdPlayView, WordRamProfile, cd, gate::Unknown};
 use crate::{Composition, Exec, Execution};
-use core::num::NonZeroU32;
+use core::num::NonZeroU64;
 use top_bus::{CycleReq, Size};
 use top_state::{MemBlock, pod_enum, pod_struct};
 use top_time::{DomainTimebase, Time, Timebase};
@@ -837,7 +837,7 @@ fn step(coordinate: u32, delta: u16) -> u32 {
 }
 
 pub(super) const OSCILLATOR: top_time::ClockDef = top_time::ClockDef {
-    period: NonZeroU32::MIN,
+    period: NonZeroU64::MIN,
     ..CLOCK
 };
 

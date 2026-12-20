@@ -1237,13 +1237,7 @@ fn unpopulated_vsram_fill_beats_advance_through_the_index_wrap() {
 #[test]
 fn vdp_file_schema_is_registered() {
     let digest = top_state::file::layout::<top_vdp::PortScalars>();
-    let row = format!("56445020 {} {digest:016x}", Ports::VERSION);
-    assert!(
-        include_str!("../../../schema.lock")
-            .lines()
-            .any(|line| line == row),
-        "append schema: {row}"
-    );
+    top_state::file::assert_locked_layout(*b"VDP ", Ports::VERSION, digest);
 }
 
 #[test]

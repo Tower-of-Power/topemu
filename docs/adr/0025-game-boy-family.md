@@ -460,10 +460,10 @@ machine frontier, output cursor, writer and durable file intact.
 Apply equivalent preflight to in-process and wire loads. Only
 regenerate derived views after validation. A change to a chunk or
 behaviour bumps its version or epoch and appends the corresponding
-[schema.lock] and [standalone identity][ids] rows when implemented.
+[schema registry] and [standalone identity][ids] rows when implemented.
 Keep old IDs and rows. #774 PLUMB adds shared tags and routing
 without changing any existing family's `standalone_ids` golden or
-`schema.lock` row, or generating a GB state fixture before CORE1.
+`schemas/*.lock` row, or generating a GB state fixture before CORE1.
 
 ### 6.1 Boot roles and measured handover
 
@@ -838,7 +838,7 @@ or write-phase cases, with their unknown IDs tracked in the
 [firmware/gb-boot]: ../../firmware/gb-boot/README.md
 [top-time]: ../../crates/top-time/src/lib.rs
 [grid]: ../../crates/top-audio/src/lib.rs#L484
-[schema.lock]: ../../schema.lock
+[schema registry]: ../../schemas/
 [ids]: ../../crates/top-core/tests/standalone_ids.rs
 [Game Gear pair precedent]: ../../crates/top-session/src/gg_pair.rs
 [shared observer]: ../../crates/top-session/src/debug/access_observer.rs

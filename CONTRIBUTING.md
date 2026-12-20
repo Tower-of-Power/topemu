@@ -30,3 +30,33 @@ raises the MD scheduler instantiation count above baseline or increases
 `cargo build --release -p top-app --bin topemu` wall time or peak RSS by more
 than 10% must measure and report before/after `/usr/bin/time -v` wall time,
 peak RSS, and scheduler symbol counts in its description.
+
+## Const conversions and masked indexing in chip crates
+
+Keep the workspace lint levels and the Rust 1.85 MSRV. On the pinned
+1.98.1 toolchain, Clippy accepts both examples below without attributes.
+A minimal `no_std` check with `cast_lossless` and `missing_panics_doc` denied
+flagged a non-const `u32 as u64` and a public function calling `unwrap()`,
+but left the const widening and plain masked index alone.
+
+```rust
+const fn ticks(count: u32) -> u64 {
+    count as u64 // From is unavailable in const functions on Rust 1.85.
+}
+
+const RAM_LEN: usize = 512;
+const MASK: usize = RAM_LEN - 1;
+const _: () = assert!(RAM_LEN.is_power_of_two());
+
+pub fn read(ram: &[u8; RAM_LEN], address: usize) -> u8 {
+    ram[address & MASK]
+}
+```
+
+Prefer `From` outside const code. Keep the mask and array length tied
+together, and test the last element and the first wrapped address. Document
+real panic conditions in a `# Panics` section. For new code, reproduce a
+warning under Cargo Clippy before adding an exception. If a proof still
+escapes Clippy, put `#[expect(clippy::lint_name, reason = "...")]` on the
+smallest item and state the proof. A stale expectation fails the warnings
+gate. Revisit existing exceptions as their code changes.
