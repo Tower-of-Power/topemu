@@ -16,11 +16,11 @@ const ALU1: u8 = 1 << 2;
 const ALU2: u8 = 1 << 3;
 const SHIFT: u8 = 1 << 4;
 
-pub(crate) const fn signed_sample(word: u16) -> i16 {
+pub(crate) fn signed_sample(word: u16) -> i16 {
     i16::from_le_bytes(word.to_le_bytes())
 }
 
-pub(crate) const fn sample_word(value: i32) -> u16 {
+pub(crate) fn sample_word(value: i32) -> u16 {
     let [low, high, _, _] = (value >> 4).to_le_bytes();
     u16::from_le_bytes([low, high])
 }

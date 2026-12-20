@@ -130,6 +130,7 @@ impl Dspp {
             p.loader.phase = LoadPhase::BranchWait;
             p.loader.instruction = word;
         } else if word & 0xe000 == CONTROL {
+            // Callers only pass BAC (0x80xx) or conditional branch (0xAxxx..=0xFxxx) words.
             let target = sample_word(p.acc) & ADDRESS_MASK;
             self.take_branch(target);
         } else if alu::branch(word, p.flags) {
@@ -175,15 +176,16 @@ impl Dspp {
             loader.instruction = word;
             return;
         }
-        let destination = match word >> 10 {
-            0x24 => Destination {
+        let destination = if word >> 10 == 0x24 {
+            Destination {
                 address: self.register_address(word & 15),
                 indirect: word & 16 != 0,
-            },
-            _ => Destination {
+            }
+        } else {
+            Destination {
                 address: word & ADDRESS_MASK,
                 indirect: word >> 10 == 0x27,
-            },
+            }
         };
         let loader = &mut self.state.pipeline.loader;
         loader.phase = LoadPhase::Operands;

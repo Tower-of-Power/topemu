@@ -373,6 +373,7 @@ pub struct DsppState {
 
 impl DsppState {
     /// Initializes a cold DSPP with its run gate closed.
+    #[allow(clippy::cast_lossless, reason = "const fn integer widening")]
     #[must_use]
     pub const fn power_on() -> Self {
         Self {

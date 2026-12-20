@@ -16,6 +16,7 @@ pub const FIFO_DEPTH: u8 = 8;
 /// Stereo output channels, in left/right order.
 pub const DAC_CHANNELS: usize = 2;
 const BURST_SAMPLES: u8 = 6;
+#[allow(clippy::cast_lossless, reason = "const integer widening")]
 const DEPTH: usize = FIFO_DEPTH as usize;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
@@ -225,6 +226,9 @@ impl Dspp {
     }
 
     /// Sticky EI underflow and EO overflow bits in CLIO `BADBITS` positions.
+    ///
+    /// # Panics
+    /// Never panics; `RETAIL_EI_CHANNELS` (13) is always within `EI_CHANNELS` (16).
     #[must_use]
     pub fn fifo_errors(&self) -> u32 {
         let mut errors = 0;
@@ -240,6 +244,9 @@ impl Dspp {
     /// Audio DMA requests before CLIO enable gating, in CRC bit order.
     /// Uses space/data for a six-sample burst as the provisional U-1055
     /// watermark. A flush also requests a drain of a nonempty EO queue.
+    ///
+    /// # Panics
+    /// Never panics; `RETAIL_EI_CHANNELS` (13) is always within `EI_CHANNELS` (16).
     #[must_use]
     pub fn fifo_dma_requests(&self) -> u32 {
         let mut requests = 0;

@@ -121,12 +121,18 @@ impl Dspp {
     }
 
     /// Reads the held, already transferred PCM pair without consuming a latch.
+    ///
+    /// # Panics
+    /// Never panics; DAC indices `0` and `1` are always within `DAC_CHANNELS`.
     #[must_use]
     pub const fn peek_pcm(&self) -> [i16; DAC_CHANNELS] {
         [self.state.dac[0].held, self.state.dac[1].held]
     }
 
     /// Reads the number of pending DAC samples per side.
+    ///
+    /// # Panics
+    /// Never panics; DAC indices `0` and `1` are always within `DAC_CHANNELS`.
     #[must_use]
     pub const fn peek_dac_depth(&self) -> [u8; DAC_CHANNELS] {
         [self.state.dac[0].count, self.state.dac[1].count]

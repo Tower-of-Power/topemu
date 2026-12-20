@@ -11,6 +11,9 @@ const I_MASK: u16 = 0xff;
 impl Dspp {
     /// Writes N-memory through its 10-bit word window. The upper half mirrors
     /// the physical 512 words (U-1056). Out-of-window writes are ignored.
+    ///
+    /// # Panics
+    /// Never panics; `address & N_MASK` is always within `N_WORDS`.
     pub fn write_n(&mut self, address: u16, value: u16) {
         if address <= ADDRESS_MASK {
             self.state.n[usize::from(address & N_MASK)] = value;
@@ -28,6 +31,9 @@ impl Dspp {
     }
 
     /// Reads a zero-based I-memory word in either of its two 256-word mirrors.
+    ///
+    /// # Panics
+    /// Never panics; `offset & I_MASK` is always within `I_WORDS`.
     #[must_use]
     pub fn peek_i(&self, offset: u16) -> Option<u16> {
         (offset <= N_MASK).then(|| self.state.i[usize::from(offset & I_MASK)])
@@ -35,6 +41,9 @@ impl Dspp {
 
     /// Writes the normalized host EI window (`0x000..=0x07F`). Writes to a
     /// retail FIFO head override the presented word without enqueueing.
+    ///
+    /// # Panics
+    /// Never panics; each matched arm index is within `EI_WORDS` or `EI_CHANNELS`.
     pub fn write_ei(&mut self, offset: u16, value: u16) {
         match offset {
             0..=0x6f => self.state.ei[usize::from(offset)] = value,
@@ -45,6 +54,9 @@ impl Dspp {
 
     /// Peeks a DSPP-readable 10-bit data address. FIFO-pop addresses return
     /// the same presented word as the corresponding head address.
+    ///
+    /// # Panics
+    /// Never panics; every masked index is within its backing array bounds.
     #[must_use]
     pub fn peek_data(&self, address: u16) -> u16 {
         match address {
@@ -64,6 +76,9 @@ impl Dspp {
     }
 
     /// Peeks EO latches and control readback in the normalized DSP address space.
+    ///
+    /// # Panics
+    /// Never panics; every masked index and active DAC depth is within bounds.
     #[must_use]
     pub fn peek_eo(&self, address: u16) -> u16 {
         match address {
