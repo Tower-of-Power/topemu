@@ -494,7 +494,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     shared_console_note: active_meta.shared_console,
                     shared_controls_note: active_meta.shared_controls,
                     system_note,
-                    global: &*global,
+                    global: &global,
                     per_game: &config.game_options,
                     running_game: self.game.as_ref().map(|game| game.key.as_str()),
                     integrity_mode: status.is_some_and(|status| status.integrity),

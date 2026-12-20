@@ -401,6 +401,7 @@ fn drive_options(config: &Config, key: &str, board: Board, hash: [u8; 32]) -> Ng
     }
 }
 
+#[allow(clippy::result_large_err)] // Cold launch-error path.
 fn resolve(config: &Config, key: &str, inventory: &Inventory) -> Result<Resolved, Problem> {
     let invalid = |field, value| {
         Problem::new(
@@ -588,6 +589,7 @@ struct DiscSet {
 }
 
 impl DiscSet {
+    #[allow(clippy::result_large_err)] // Cold launch-error path.
     fn prepare(choice: Choice, streaming: &StreamOptions) -> Result<Self, Problem> {
         let problem = |summary| Problem::new(summary, "Neo Geo CD disc set");
         let paths = top_runtime::mdcd::disc_set_paths(&choice.path)
@@ -719,7 +721,7 @@ pub(crate) fn stage(
         key: Some(key.clone()),
         choose_system: false,
         disc_choice: None,
-        problem,
+        problem: Box::new(problem),
     };
     let folder = folders.default_bios();
     let inventory =
@@ -730,16 +732,18 @@ pub(crate) fn stage(
         .map_or_else(NeoSidecars::default, |choice| {
             NeoSidecars::discover(&choice.path)
         });
+    #[allow(clippy::result_large_err)] // Cold launch-error path.
+    let prepared = mounted
+        .map(|choice| DiscSet::prepare(choice, &stream_options(folders, config)))
+        .transpose()
+        .map_err(refuse)?
+        .unwrap_or_default();
     let DiscSet {
         discs,
         titles,
         selected,
         notes,
-    } = mounted
-        .map(|choice| DiscSet::prepare(choice, &stream_options(folders, config)))
-        .transpose()
-        .map_err(refuse)?
-        .unwrap_or_default();
+    } = prepared;
     let card = top_session::ngcd_card_filename(resolved.profile);
     let drive = drive_options(
         config,

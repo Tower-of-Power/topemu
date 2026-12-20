@@ -89,6 +89,8 @@ const DATA: &[&str] = &[
     "Tab",
     "Backspace",
     "Delete",
+    // egui's built-in `Panel::resizable` accessibility label.
+    "Resize panel",
 ];
 
 fn xa() -> LocaleSnapshot {
@@ -168,6 +170,11 @@ impl Frame {
     fn strings(&self) -> BTreeSet<String> {
         let mut out = BTreeSet::new();
         for (_, node) in &self.tree.nodes {
+            if node.role() == Role::TextRun {
+                // Multi-line labels emit one TextRun per wrapped line beside
+                // the full Label node; checking TextRun splits pseudo tokens.
+                continue;
+            }
             out.extend(node.label().map(str::to_owned));
             out.extend(node.value().map(str::to_owned));
             out.extend(node.description().map(str::to_owned));
@@ -234,7 +241,8 @@ impl Script {
         };
         let shell = &mut self.shell;
         let bridge = &mut self.bridge;
-        let (out, painted) = record_painted(|| bridge.run(input, events, |ui| draw(shell, ui)));
+        let (mut out, painted) = record_painted(|| bridge.run(input, events, |ui| draw(shell, ui)));
+        out.textures.clear();
         Frame {
             tree: out.accessibility.expect("AccessKit is on"),
             painted,
@@ -526,7 +534,7 @@ fn modal_dialogs_are_translated() {
     let library = library_strings();
     let model = running(&EMPTY);
     let mut script = Script::pseudo();
-    let mut pass = |script: &mut Script| {
+    let pass = |script: &mut Script| {
         script.run([], |shell, ui| {
             let _ = shell.show(ui, model);
             let _ = notice::link_game_gears(ui, "Fixture Game");

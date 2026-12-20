@@ -12,7 +12,7 @@
 //!    desktop library (`PadAction::QuickMenuHold`), the `--living-room`
 //!    flag and the "Start in living room" setting ([`starts_in_living_room`]).
 //! 2. Exit: the Home menu's Switch to desktop (`ShellCommand::SwitchToDesktop`)
-//!    and Quit TopEmu (`ShellCommand::Quit`). A game page's Controllers
+//!    and Quit `TopEmu` (`ShellCommand::Quit`). A game page's Controllers
 //!    and the Home menu's Settings stay in the living room (UX-D4).
 //! 3. Entering remembers whether the window was fullscreen and goes
 //!    fullscreen; leaving restores what it remembered ([`TvWindow`]). The
@@ -318,7 +318,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     shared_console_note: meta.shared_console,
                     shared_controls_note: meta.shared_controls,
                     system_note: None,
-                    global: &**global,
+                    global,
                     per_game: &config.game_options,
                     running_game: None,
                     integrity_mode: false,

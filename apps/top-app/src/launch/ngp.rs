@@ -298,11 +298,13 @@ fn bios_problem(diagnostic: &firmware::Diagnostic) -> Problem {
 }
 
 /// Find, read and verify the BIOS of `role`.
+#[allow(clippy::result_large_err)] // Cold launch-error path.
 fn load_bios(config: &Config, folders: &Folders, role: Role) -> Result<Box<[u8]>, Problem> {
     load_bios_from(config, &folders.path(DataFolder::Bios, config), role)
 }
 
 /// As [`load_bios`], searching `folder` when the player chose no file.
+#[allow(clippy::result_large_err)] // Cold launch-error path.
 fn load_bios_from(config: &Config, folder: &Path, role: Role) -> Result<Box<[u8]>, Problem> {
     let read = find_bios(config, folder, role)
         .map(|path| read_bios(&path).map_err(|error| (path, error)))
@@ -504,7 +506,7 @@ pub(super) fn stage(
         key: Some(key.clone()),
         choose_system,
         disc_choice: None,
-        problem,
+        problem: Box::new(problem),
     };
     let explicit = matches!(
         resolution.provenance,
