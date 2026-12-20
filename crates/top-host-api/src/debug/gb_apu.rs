@@ -64,6 +64,7 @@ const fn set_bit(mask: u8, bit: u8, on: bool) -> u8 {
     if on { mask | bit } else { mask & !bit }
 }
 
+/// Live volume envelope settings and counter for a pulse or noise channel.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct GbApuEnvelope {
     pub initial_volume: u8,
@@ -74,6 +75,7 @@ pub struct GbApuEnvelope {
     pub locked: bool,
 }
 
+/// Pulse 1 sweep settings, counter, and shadow period.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct GbApuSweep {
     pub enabled: bool,
@@ -84,6 +86,7 @@ pub struct GbApuSweep {
     pub shadow: u16,
 }
 
+/// Live generator state for one of the Game Boy's four audio channels.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct GbApuVoice {
     pub active: bool,
@@ -107,6 +110,7 @@ pub struct GbApuScope {
     pub samples: Vec<[u8; 4]>,
 }
 
+/// APU state at the current debugger cut, with monitor controls and scope history.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GbApuView {
     pub powered: bool,

@@ -641,6 +641,15 @@ impl Probe for GbSession {
         Ok(())
     }
 
+    fn gb_ppu_supported(&self) -> bool {
+        true
+    }
+
+    fn gb_ppu_view(&self) -> Result<top_host_api::GbPpuView, DebugError> {
+        self.admit_probe()?;
+        Ok(crate::debug::gb_ppu::snapshot(&self.system))
+    }
+
     fn cpus(&self) -> &[DebugCpu] {
         &CPUS
     }

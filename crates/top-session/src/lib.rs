@@ -58,6 +58,11 @@ pub use gb::GbSession;
 mod gg_pair;
 pub use gg_pair::{GG_AUDIO_FOCUS_KEY, GgPairSession, GgSeatDigests};
 pub use top_core::sms::{GgLinkOptions, GgPairBoard, GgPairSessionIdentity, GgSeat};
+pub mod lynx;
+pub use lynx::{
+    LynxCheckpoint, LynxInitialSaves, LynxLaunchError, LynxMovie, LynxPresentation, LynxSession,
+};
+pub use persistence::LynxSaveStore;
 mod mars;
 mod mars_debug;
 mod sh_listing;
@@ -68,9 +73,12 @@ mod md;
 mod mdcd;
 pub mod mld;
 pub use mld::MldSession;
+pub mod nes;
+pub use nes::NesSession;
 mod neogeo;
 pub mod neogeo_persist;
 mod neogeo_saves;
+pub mod nes_video;
 mod ngcd;
 mod ngcd_video;
 mod ngp;
@@ -92,10 +100,20 @@ pub use neogeo_saves::{
     RtcChoice as NeoGeoRtcChoice, RtcSeed as NeoGeoRtcSeed, cart_ram_boot as neogeo_cart_ram_boot,
     open as neogeo_open_saves,
 };
+pub use nes_video::{
+    NES_ACTIVE_HEIGHT, NES_ACTIVE_WIDTH, NES_DEFAULT_CROP_NTSC, NES_FULL_APERTURE, NES_PAR_NTSC,
+    NES_PAR_PAL, NES_PAR_PAL_APPROX, NES_PAR_SQUARE, NTSC_V1_SHA256, NesAspectMode,
+    NesCustomPalette, NesOverscanCrop, NesPalError, NesPalette, NesPaletteStandard,
+    NesPaletteVersion, NesPresentationSettings, NesPresentedFrame, NesPresenter, NtscFilter,
+    PAL_BASE_BYTES, PAL_BASE_ENTRIES, PAL_EXPANDED_BYTES, PAL_EXPANDED_ENTRIES, PAL_V1_SHA256,
+    display_aspect_ratio as nes_display_aspect_ratio, pixel_aspect_ratio as nes_pixel_aspect_ratio,
+};
 pub use ngcd::{
     NGCD_FAST_CD_WARNING, NGCD_PROTECTION_OPTION_KEY, NGCD_RUN_AHEAD_KEY, NGCD_SPEED_OPTION_KEY,
-    NgcdFirmwareClass, NgcdReplayIdentity, NgcdSession, ResolvedNgcdSettings, ngcd_card_filename,
-    ngcd_default_hypotheses, ngcd_protection_option, ngcd_speed_option,
+    NgcdFirmwareClass, NgcdReplayIdentity, NgcdSession, ResolvedNgcdSettings,
+    UNIVERSE_CDZ_CARD_PREP_FIELDS, UNIVERSE_CDZ_CARD_PREP_INPUTS, UniverseCardPrepError,
+    is_blank_card, ngcd_card_filename, ngcd_default_hypotheses, ngcd_protection_option,
+    ngcd_speed_option, prepare_universe_cdz_card,
 };
 pub use ngcd_video::{NGCD_RGB_REVISION, NgcdPresentation};
 pub use ngp::{

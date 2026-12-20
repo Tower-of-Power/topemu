@@ -3,7 +3,13 @@
 
 use alloc::vec::Vec;
 
-use super::{DmaChannel, Snes, cart::Mapper, machine::BusBeat, witness::RasterWrite};
+use super::{
+    DmaChannel, Snes,
+    cart::{Mapper, mirror},
+    chips::sa1::{HostMap, Sa1Scalars, Target},
+    machine::BusBeat,
+    witness::RasterWrite,
+};
 use crate::System;
 use top_spc700::{Halt as SpcHalt, Registers as SpcRegisters};
 use top_sppu::{BgLayerView, EvaluatedSpritesView, SpriteEntryView, TilemapEntry};
@@ -37,6 +43,7 @@ pub struct SnesAddressMap {
     mapper: Mapper,
     rom_len: usize,
     sram_len: usize,
+    sa1: Option<HostMap>,
 }
 
 impl SnesAddressMap {
@@ -51,6 +58,22 @@ impl SnesAddressMap {
         }
         if system_bank(address) && (0x2000..=0x5fff).contains(&offset16(address)) {
             return Some(SnesLogicalTarget::DevicePort);
+        }
+        if let Some(map) = self.sa1 {
+            return Some(match map.target(address) {
+                Target::Rom(_) if map.vector_register(address).is_some() => {
+                    SnesLogicalTarget::DevicePort
+                }
+                Target::Rom(raw) => SnesLogicalTarget::Rom(mirror(raw, self.rom_len)),
+                Target::Bwram(_) if map.cc1 && self.sram_len != 0 => SnesLogicalTarget::DevicePort,
+                Target::Bwram(raw) if self.sram_len != 0 => {
+                    SnesLogicalTarget::Sram(raw & (self.sram_len - 1))
+                }
+                Target::Register(_) | Target::Iram(_) => SnesLogicalTarget::DevicePort,
+                Target::Bwram(_) | Target::Bitmap(_) | Target::Zero | Target::Open => {
+                    SnesLogicalTarget::Unmapped
+                }
+            });
         }
         let [lo, hi, bank, _] = address.to_le_bytes();
         let offset = usize::from(u16::from_le_bytes([lo, hi]));
@@ -88,7 +111,7 @@ impl SnesAddressMap {
             }
             _ => return Some(SnesLogicalTarget::Unmapped),
         };
-        Some(SnesLogicalTarget::Rom(mirror_rom(raw, self.rom_len)))
+        Some(SnesLogicalTarget::Rom(mirror(raw, self.rom_len)))
     }
 
     /// Resolve a 24-bit S-CPU logical address to its physical backing region and offset.
@@ -236,7 +259,7 @@ impl System<Snes> {
         (address <= 0xff_ffff).then(|| self.machine.sys.peek(address))
     }
 
-    /// Snapshot the static cartridge/board address map for lock-free backing resolution.
+    /// Snapshot the current cartridge/board address map for lock-free backing resolution.
     #[must_use]
     pub fn snes_address_map(&self) -> SnesAddressMap {
         let cart = &self.machine.sys.cart;
@@ -244,7 +267,67 @@ impl System<Snes> {
             mapper: cart.mapper,
             rom_len: cart.rom.len(),
             sram_len: cart.sram.len(),
+            sa1: self
+                .machine
+                .sys
+                .state
+                .sa1
+                .as_ref()
+                .map(Sa1Scalars::host_map),
         }
+    }
+
+    /// Architectural registers for the installed SA-1.
+    #[must_use]
+    pub fn snes_sa1_registers(&self) -> Option<Registers> {
+        self.machine
+            .sys
+            .state
+            .sa1
+            .as_ref()
+            .map(Sa1Scalars::registers)
+    }
+
+    /// Side-effect-free read of the SA-1 CPU's address bus.
+    #[must_use]
+    pub fn snes_sa1_peek(&self, address: u32) -> Option<u8> {
+        let m = &self.machine.sys;
+        let sa1 = m.state.sa1.as_ref()?;
+        let iram = m.sa1_iram.as_ref()?;
+        (address <= 0xff_ffff).then(|| sa1.peek(&m.cart, iram, address))
+    }
+
+    /// Installed internal RAM of the SA-1 cartridge.
+    #[must_use]
+    pub fn snes_sa1_iram(&self) -> Option<&[u8]> {
+        self.machine
+            .sys
+            .sa1_iram
+            .as_ref()
+            .map(top_state::MemBlock::bytes)
+    }
+
+    /// Decode from the SA-1 bus at the live E/M/X widths.
+    #[must_use]
+    pub fn snes_sa1_disassemble(
+        &self,
+        address: u32,
+    ) -> Option<(disassemble::Instruction, [u8; 4])> {
+        if address > 0xff_ffff {
+            return None;
+        }
+        let m = &self.machine.sys;
+        let sa1 = m.state.sa1.as_ref()?;
+        let iram = m.sa1_iram.as_ref()?;
+        let [lo, hi, bank, _] = address.to_le_bytes();
+        let pc = u16::from_le_bytes([lo, hi]);
+        let bytes = [0, 1, 2, 3]
+            .map(|i| sa1.peek(&m.cart, iram, program_address(bank, pc.wrapping_add(i))));
+        let flags = disassemble::WidthFlags::from_registers(sa1.registers());
+        Some((
+            disassemble::decode_with_flags(bytes, pc, bank, flags),
+            bytes,
+        ))
     }
 
     /// Classify a 24-bit S-CPU logical address without side effects.
@@ -766,16 +849,4 @@ fn wram_offset(address: u32) -> Option<usize> {
                     },
             )
         })
-}
-
-fn mirror_rom(mut address: usize, mut len: usize) -> usize {
-    address &= len.next_power_of_two() - 1;
-    let mut base = 0;
-    while address >= len {
-        let half = len.next_power_of_two() / 2;
-        base += half;
-        len -= half;
-        address = (address - half) & (len.next_power_of_two() - 1);
-    }
-    base + address
 }

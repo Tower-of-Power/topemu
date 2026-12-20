@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use egui::{Color32, Pos2, Sense, Shape, Stroke, Ui, vec2};
+use egui::{Button, Color32, Pos2, Sense, Shape, Stroke, Ui, vec2};
 use top_host_api::{GbApuChannel, GbApuMix, GbApuView, GbApuVoice, WorkspaceCommand};
 
 const CHANNEL_NAMES: [&str; 4] = ["CH1 · Pulse", "CH2 · Pulse", "CH3 · Wave", "CH4 · Noise"];
@@ -21,6 +21,16 @@ pub(super) fn show(ui: &mut Ui, view: Option<&GbApuView>) -> Option<WorkspaceCom
         let label = if capture { "Stop scope" } else { "Start scope" };
         if ui.button(label).clicked() {
             action = Some(WorkspaceCommand::GbApuScope(!capture));
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.weak("Monitor only (host playback). Solo overrides mute.");
+        let reset = GbApuMix::default();
+        if ui
+            .add_enabled(view.mix != reset, Button::new("Reset mute/solo"))
+            .clicked()
+        {
+            action = Some(WorkspaceCommand::GbApuMix(reset));
         }
     });
     if let Some(scope) = &view.scope {
@@ -68,10 +78,18 @@ fn mix_controls(ui: &mut Ui, mix: GbApuMix, channel: GbApuChannel) -> Option<GbA
     let mut next = None;
     let muted = mix.muted(channel);
     let soloed = mix.soloed(channel);
-    if ui.selectable_label(muted, "Mute").clicked() {
+    if ui
+        .selectable_label(muted, "M")
+        .on_hover_text("Mute channel (host playback only)")
+        .clicked()
+    {
         next = Some(mix.with_mute(channel, !muted));
     }
-    if ui.selectable_label(soloed, "Solo").clicked() {
+    if ui
+        .selectable_label(soloed, "S")
+        .on_hover_text("Solo channel (overrides mute)")
+        .clicked()
+    {
         next = Some(next.unwrap_or(mix).with_solo(channel, !soloed));
     }
     next

@@ -84,6 +84,7 @@ impl ApuMonitor {
         }
     }
 
+    #[must_use]
     pub(crate) const fn pending_len(&self) -> usize {
         self.pending.len()
     }
