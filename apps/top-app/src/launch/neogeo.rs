@@ -912,7 +912,7 @@ pub(crate) fn scan_file(path: &Path) -> Option<ScanInfo> {
     let store = ZipStore::open(path).ok()?;
     let name = path.file_name()?.to_string_lossy();
     let collection = Collection::new(&name, &store);
-    let mut loader = Importer::new(cat);
+    let mut loader = Importer::new(cat).with_devices(ng_content::SUPPORTED_DEVICES);
     if let Some(inv) = inv {
         loader = loader.with_inventory(inv);
     }
@@ -975,7 +975,7 @@ fn load_cartridge(
         )
     })?;
     let inv = inventory::builtin().ok();
-    let mut loader = Importer::new(cat);
+    let mut loader = Importer::new(cat).with_devices(ng_content::SUPPORTED_DEVICES);
     if let Some(inv) = inv {
         loader = loader.with_inventory(inv);
     }

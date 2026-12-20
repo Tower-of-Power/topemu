@@ -223,6 +223,49 @@ fn content_check_matches_oracle_manifest_and_detects_mismatches() {
 }
 
 #[test]
+fn content_check_accepts_only_zero_padding_after_a_matching_prefix() {
+    let cart = synthetic_prepared(None);
+    let s = cart.s().to_vec();
+    let manifest = format!(
+        "region syn S length={} sha256={}",
+        s.len(),
+        hex_lower(&sha256_bytes(&s))
+    );
+    let mut oracle = OracleRegionHashes::parse(&manifest).expect("parse oracle manifest");
+    oracle.regions.extend(
+        [
+            (Region::P, cart.p()),
+            (Region::M1, cart.m1()),
+            (Region::VA, cart.va()),
+            (Region::C, cart.c()),
+        ]
+        .map(|(region, bytes)| (region, sha256_bytes(bytes))),
+    );
+
+    let mut image = cart.into_image();
+    let mut padded_s = s;
+    padded_s.resize(padded_s.len() * 2, 0);
+    image.set_region(Region::S, padded_s.clone()).unwrap();
+    let cart = PreparedCartridge::from_image(image).unwrap();
+    let (result, _, detail) = check_content_hashes(&cart, &oracle);
+    assert_eq!(result, CheckResult::Pass, "{detail}");
+
+    *padded_s.last_mut().unwrap() = 1;
+    let mut image = cart.into_image();
+    image.set_region(Region::S, padded_s).unwrap();
+    let cart = PreparedCartridge::from_image(image).unwrap();
+    let (result, _, detail) = check_content_hashes(&cart, &oracle);
+    assert_eq!(result, CheckResult::Fail);
+    assert!(detail.contains("S:hash-mismatch"), "{detail}");
+}
+
+#[test]
+fn oracle_manifest_rejects_malformed_region_lengths() {
+    let err = OracleRegionHashes::parse("region syn S length=invalid").unwrap_err();
+    assert!(err.contains("bad length"), "{err}");
+}
+
+#[test]
 fn evidence_hash_and_json_summary_are_deterministic_and_machine_readable() {
     let rec = synthetic_recipe("kof98", &["kof98-overlay"], 0, None);
     let mut row = QualRow::unrun(&rec, "7713cf7196a5f412c206117ce2c0d01320e5379f");
