@@ -310,7 +310,7 @@ fn gb_notice(d: &GuestDiagnostic, label: &dyn Fn(u32) -> String) -> GuestNotice 
         Kind::GbLcdOffOutsideVblank => (
             "LCD switched off outside VBlank",
             format!(
-                "The instruction at {at} cleared LCDC bit 7 while the PPU was outside VBlank. \
+                "The instruction at {writer} cleared LCDC bit 7 while the PPU was outside VBlank. \
                  Nintendo documentation warns that disabling the LCD during active display can \
                  damage monochrome panels and produces a visible bar. Fix: wait until LY reaches \
                  144 (mode 1 VBlank) before clearing LCDC bit 7."
@@ -328,7 +328,7 @@ fn gb_notice(d: &GuestDiagnostic, label: &dyn Fn(u32) -> String) -> GuestNotice 
         Kind::GbOamCorruption => (
             "16-bit register operation triggered DMG OAM corruption",
             format!(
-                "The instruction at {at} drove the 16-bit IDU with an address in $FE00-$FEFF \
+                "The instruction at {writer} drove the 16-bit IDU with an address in $FE00-$FEFF \
                  during mode 2 on monochrome hardware. On DMG and Pocket silicon, that glitches \
                  the OAM rows currently being scanned. Fix: avoid 16-bit INC/DEC and stack \
                  operations with values in $FE00-$FEFF while the LCD is in mode 2."
@@ -348,16 +348,16 @@ fn gb_notice(d: &GuestDiagnostic, label: &dyn Fn(u32) -> String) -> GuestNotice 
             format!(
                 "The instruction at {writer} accessed cartridge RAM at {at} without enabling the \
                  mapper's RAM gate first. Real cartridges ignore writes and return open bus on \
-                 reads while SRAM is disabled. Fix: write $0A to $0000-$1FFF before accessing \
+                 reads while SRAM is disabled. Fix: open the mapper's RAM gate before accessing \
                  $A000-$BFFF, and disable it again afterwards."
             ),
         ),
         Kind::GbSramLeftEnabled => (
             "Cartridge SRAM left enabled",
             format!(
-                "The program left cartridge SRAM enabled after the access at {at}. Leaving SRAM \
-                 enabled risks corrupting battery-backed saves on power-off or stray writes. \
-                 Fix: write $00 to $0000-$1FFF as soon as the save read or write completes."
+                "Cartridge SRAM stayed enabled across a frame boundary after the mapper \
+                 write at {writer}. This exposes battery-backed saves to stray writes or power-off. \
+                 Fix: close the mapper's RAM gate as soon as the save read or write completes."
             ),
         ),
         Kind::GbInvalidSpeedSwitch => (
@@ -365,7 +365,7 @@ fn gb_notice(d: &GuestDiagnostic, label: &dyn Fn(u32) -> String) -> GuestNotice 
             format!(
                 "The STOP instruction at {at} attempted a CGB speed switch without the required \
                  KEY1, IE and JOYP setup. Real CGB hardware can hang or fail to switch speed \
-                 when those registers are misconfigured. Fix: disarm interrupts, select both \
+                 when those registers are misconfigured. Fix: clear IE, deselect both \
                  button groups in P1 ($FF00 = $30), arm KEY1 bit 0 and execute STOP."
             ),
         ),
@@ -373,7 +373,7 @@ fn gb_notice(d: &GuestDiagnostic, label: &dyn Fn(u32) -> String) -> GuestNotice 
             "STOP instruction executed on monochrome hardware",
             format!(
                 "The program executed STOP at {at} on a DMG/MGB console. Real monochrome \
-                 hardware halts the oscillator and blanks the LCD until a joypad line goes low \
+                 hardware can halt the oscillator and blank the LCD until a joypad line goes low \
                  with quirky resume timing. Fix: use HALT for idle loops on DMG and guard CGB \
                  speed-switch STOP behind a colour-hardware check."
             ),
@@ -413,9 +413,9 @@ fn gb_notice(d: &GuestDiagnostic, label: &dyn Fn(u32) -> String) -> GuestNotice 
             ),
         ),
         Kind::GbBankOutOfRange => (
-            "Cartridge bank selected past declared ROM or RAM size",
+            "Cartridge access beyond declared ROM or RAM size",
             format!(
-                "The instruction at {writer} selected a bank beyond the cartridge's declared \
+                "The instruction at {writer} accessed a bank beyond the cartridge's declared \
                  capacity at {at}. Real mappers wrap or ignore upper bank bits depending on PCB \
                  wiring. Fix: keep bank indices within the ROM/RAM size declared in $0148/$0149."
             ),

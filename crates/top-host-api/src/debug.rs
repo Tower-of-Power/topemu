@@ -152,6 +152,14 @@ pub enum StepUnit {
     },
 }
 
+/// Retained Game Boy guest faults from the current debugger capture.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct GbFaultsView {
+    pub found: Vec<crate::guest::GuestDiagnostic>,
+    /// Whether initialisation is known for physical WRAM and HRAM.
+    pub ram_armed: bool,
+}
+
 /// Where a [`StepUnit::Beam`] run ends.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BeamTarget {
@@ -2022,6 +2030,36 @@ pub trait Probe {
     fn clear_a2600_faults(&mut self) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
+    /// Whether this probe supports Game Boy diagnostics and whether they are enabled.
+    fn gb_faults_tracking(&self) -> Option<bool> {
+        None
+    }
+
+    /// Start or stop passive Game Boy diagnostics.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes or `Refused` when debugging is unavailable.
+    fn set_gb_faults(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Read the retained Game Boy fault history.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes, `Refused` when debugging is unavailable
+    /// or `Unavailable` when the detectors are off.
+    fn gb_faults_view(&self) -> Result<GbFaultsView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Clear the findings so each Game Boy detector can report again.
+    ///
+    /// # Errors
+    /// Returns the same admission errors as [`Self::gb_faults_view`].
+    fn clear_gb_faults(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
     /// Whether this probe supports the generic per-CPU profiler and whether it is enabled.
     fn profiler_enabled(&self) -> Option<bool> {
         None

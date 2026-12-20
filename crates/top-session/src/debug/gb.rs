@@ -480,6 +480,7 @@ impl GbDebugger {
         self.observer.clear_rules();
         self.observer.clear_events();
         self.observer.set_collectors(GbCollectorFlags::NONE);
+        self.observer.stop_faults();
         self.observer.set_frame_step(None);
         self.observer.invalidate_history();
         self.mutations.clear();
@@ -488,6 +489,7 @@ impl GbDebugger {
     }
 
     pub(crate) fn timeline_changed(&mut self) {
+        self.observer.invalidate_faults();
         self.cancel_step();
         self.freezes.clear();
         self.observer.invalidate_history();
@@ -508,6 +510,7 @@ impl GbDebugger {
     }
 
     pub(crate) fn mutated(&mut self) {
+        self.observer.invalidate_faults();
         self.cancel_step();
         self.observer.invalidate_history();
     }

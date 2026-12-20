@@ -20,9 +20,10 @@
 //!   equal-cut tie probe as `gb_run_frame_stoppable`, rewinding observer state
 //!   and collector logs whenever a tentative pass is rolled back.
 
-use alloc::vec::Vec;
+use alloc::{boxed::Box, vec::Vec};
 use core::fmt;
 
+use top_bus::guest::GuestDiagnostic;
 use top_state::StateError;
 use top_time::{GbTimebase, Time};
 
@@ -31,6 +32,7 @@ pub use top_sm83::{
     Role as Sm83CycleRole,
 };
 
+use super::fault_probe::{FaultProbe, Mark as FaultMark};
 use super::{
     BootRom, CGB_VRAM_LEN, CGB_WRAM_LEN, CartInspect, DMG_VRAM_LEN, DMG_WRAM_LEN, Gb,
     GbFrameBoundary, GbFrameWorkspace, GbRetain, HRAM_LEN, Machine, MapperKind, OAM_LEN,
@@ -377,6 +379,7 @@ struct PendingHit {
 /// Rewind snapshot for [`GbSharedObserver`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct GbObserverMark {
+    faults: Option<FaultMark>,
     events_len: usize,
     dropped_events: u64,
     last_opcode: Option<u8>,
@@ -390,6 +393,8 @@ pub struct GbObserverMark {
 /// Non-generic concrete observer multiplexer for Game Boy / Game Boy Color.
 #[derive(Debug, Default)]
 pub struct GbSharedObserver {
+    faults: Option<Box<FaultProbe>>,
+    faults_suspended: bool,
     collectors: GbCollectorFlags,
     exec_rules: Vec<GbWatchRule>,
     read_rules: Vec<GbWatchRule>,
@@ -429,6 +434,69 @@ impl GbSharedObserver {
             || !self.write_rules.is_empty()
             || self.step.is_some()
             || self.frame_step.is_some()
+            || (self.faults.is_some() && !self.faults_suspended)
+    }
+
+    /// Turn on passive guest-fault observation.
+    pub fn start_faults(&mut self, system: &System<Gb>) {
+        if self.faults.is_none() {
+            let cold = system.cut().edge == 0 && system.gb_debug_epoch() == 0;
+            self.faults = Some(Box::new(FaultProbe::new(&system.machine.sys, cold)));
+        }
+    }
+
+    /// Stop observing and discard the debugger-side findings.
+    pub fn stop_faults(&mut self) {
+        self.faults = None;
+    }
+
+    /// Whether passive guest-fault observation is enabled.
+    #[must_use]
+    pub const fn faults_enabled(&self) -> bool {
+        self.faults.is_some()
+    }
+
+    /// Skip diagnostics for a host-side speculative run.
+    pub const fn suspend_faults(&mut self, suspended: bool) {
+        self.faults_suspended = suspended;
+    }
+
+    /// Retained findings and whether the read-before-write rule is armed.
+    #[must_use]
+    pub fn faults(&self) -> Option<(&[GuestDiagnostic], bool)> {
+        let probe = self.faults.as_deref()?;
+        Some((probe.found(), probe.ram_armed()))
+    }
+
+    /// Clear the findings and release the report-once mask.
+    pub fn clear_faults(&mut self) {
+        if let Some(probe) = &mut self.faults {
+            probe.rearm();
+        }
+    }
+
+    /// Forget the prior timeline after a load or debugger mutation.
+    pub fn invalidate_faults(&mut self) {
+        if let Some(probe) = &mut self.faults {
+            probe.reset();
+            probe.rearm();
+        }
+    }
+
+    /// Take new findings without clearing the debugger history.
+    #[must_use]
+    pub fn take_faults(&mut self) -> Vec<GuestDiagnostic> {
+        self.faults
+            .as_deref_mut()
+            .map_or_else(Vec::new, FaultProbe::take)
+    }
+
+    pub(super) fn fault_probe(&mut self) -> Option<&mut FaultProbe> {
+        if self.faults_suspended || self.pass == Some(GbPass::Ties) {
+            None
+        } else {
+            self.faults.as_deref_mut()
+        }
     }
 
     #[must_use]
@@ -676,6 +744,9 @@ impl GbSharedObserver {
         regs: Sm83Registers,
         completed_at: Option<u64>,
     ) {
+        if let Some(faults) = self.fault_probe() {
+            faults.instruction(regs.pc);
+        }
         if self.collectors.contains(GbCollectorFlags::INSTRUCTIONS) {
             self.push_event(GbObservedEvent::Insn {
                 at,
@@ -848,6 +919,7 @@ impl Rewind for GbSharedObserver {
 
     fn mark(&mut self) -> Self::Mark {
         GbObserverMark {
+            faults: self.faults.as_deref().map(FaultProbe::mark),
             events_len: self.events.len(),
             dropped_events: self.dropped_events,
             last_opcode: self.last_opcode,
@@ -860,6 +932,9 @@ impl Rewind for GbSharedObserver {
     }
 
     fn rewind(&mut self, to: &Self::Mark) {
+        if let Some((faults, mark)) = self.faults.as_deref_mut().zip(to.faults) {
+            faults.rewind(mark);
+        }
         self.events.truncate(to.events_len);
         self.dropped_events = to.dropped_events;
         self.last_opcode = to.last_opcode;
@@ -1296,6 +1371,21 @@ impl System<Gb> {
                 .filter(|b| b.at > from.edge && b.at == cut.edge),
             GbDebugOutcome::InvalidTarget | GbDebugOutcome::StateError(_) => None,
         };
+        if !observer.faults_suspended
+            && let Some(faults) = &mut observer.faults
+            && matches!(
+                outcome,
+                GbDebugOutcome::Reached(_) | GbDebugOutcome::Stopped { .. }
+            )
+            && self.cut() != from
+        {
+            let cut = self.cut();
+            faults.header(cut.edge);
+            if boundary.is_some() {
+                faults.frame_end(cut.edge);
+            }
+            faults.commit();
+        }
         GbDebugRun { outcome, boundary }
     }
 
@@ -1329,6 +1419,9 @@ impl System<Gb> {
                 || history.cut != from
             {
                 observer.invalidate_history();
+                if !observer.faults_suspended {
+                    observer.invalidate_faults();
+                }
             } else if history.admissions != self.debug_admissions {
                 observer.clear_resume();
             }

@@ -360,7 +360,7 @@ impl GbSession {
                 });
             }
             self.prepare_frame_open(ctl.phase, target);
-            let run = self.run_debug_pass(target);
+            let run = self.run_debug_pass(target, ctl.phase);
             let mut stops = Vec::new();
             match run.outcome {
                 GbDebugOutcome::Reached(_) => {}
@@ -433,7 +433,7 @@ impl GbSession {
                 }));
             }
             self.prepare_frame_open(ExecutionPhase::Retained, horizon);
-            let run = self.run_debug_pass(horizon);
+            let run = self.run_debug_pass(horizon, ExecutionPhase::Retained);
             let mut stops = Vec::new();
             match run.outcome {
                 GbDebugOutcome::Reached(_) => {}
@@ -503,7 +503,7 @@ impl GbSession {
         }
     }
 
-    fn run_debug_pass(&mut self, horizon: Time) -> top_core::gb::GbDebugRun {
+    fn run_debug_pass(&mut self, horizon: Time, phase: ExecutionPhase) -> top_core::gb::GbDebugRun {
         let mut workspace = GbFrameWorkspace {
             recovery: &mut self.states.recovery,
             equality: &mut self.states.equality,
@@ -512,8 +512,10 @@ impl GbSession {
         let observer = &mut self.debug.observer;
         self.capture.with_sink(|sink| {
             let mut staged = StagedAv::new(sink.video);
+            observer.suspend_faults(phase == ExecutionPhase::Speculative);
             let run =
                 system.gb_run_frame_debug(observer, horizon, &mut workspace, Some(&mut staged));
+            observer.suspend_faults(false);
             staged.flush_pcm(sink.audio);
             run
         })
@@ -604,6 +606,27 @@ impl GbSession {
 }
 
 impl Probe for GbSession {
+    fn gb_faults_tracking(&self) -> Option<bool> {
+        self.admit_probe().ok()?;
+        Some(self.debug.faults_enabled())
+    }
+
+    fn set_gb_faults(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.admit_probe()?;
+        self.debug.set_faults(&self.system, enabled);
+        Ok(())
+    }
+
+    fn gb_faults_view(&self) -> Result<top_host_api::GbFaultsView, DebugError> {
+        self.admit_probe()?;
+        self.debug.faults_view()
+    }
+
+    fn clear_gb_faults(&mut self) -> Result<(), DebugError> {
+        self.admit_probe()?;
+        self.debug.clear_faults()
+    }
+
     fn cpus(&self) -> &[DebugCpu] {
         &CPUS
     }

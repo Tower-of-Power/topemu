@@ -186,6 +186,10 @@ impl CoreSession for GbSession {
         }
     }
 
+    fn take_guest_diagnostics(&mut self) -> Vec<top_host_api::guest::GuestDiagnostic> {
+        self.debug.take_faults()
+    }
+
     fn probe(&mut self) -> Option<&mut dyn Probe> {
         None
     }
