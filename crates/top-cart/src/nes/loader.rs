@@ -322,11 +322,11 @@ impl<'a> Parsed<'a> {
             });
         }
         let container = match image.header {
-            Header::INes1 { dirty, .. } => {
+            Header::Ines1 { dirty, .. } => {
                 if dirty {
                     diagnostics.push(Diagnostic::DirtyINesHeader);
                 }
-                NesContainer::INes1
+                NesContainer::Ines1
             }
             Header::Nes2 { .. } => NesContainer::Nes2,
             Header::Unif(_) => NesContainer::Unif,
@@ -449,7 +449,7 @@ fn resolve<'a>(
     container_sha256: [u8; 32],
 ) -> Result<ResolvedCartridge<'a>, LoadError> {
     let source = match input.container {
-        NesContainer::INes1 => Provenance::Ines1Header,
+        NesContainer::Ines1 => Provenance::Ines1Header,
         NesContainer::Nes2 => Provenance::Nes2Header,
         NesContainer::Unif => Provenance::UnifBoard,
         NesContainer::Headerless => Provenance::Default,
@@ -462,7 +462,7 @@ fn resolve<'a>(
         .console
         .or_else(|| fields.default_expansion_device.and_then(device_console));
     // iNES uses one size byte for the PRG memory selected by the battery flag.
-    if input.container == NesContainer::INes1 && fields.battery == Some(true) {
+    if input.container == NesContainer::Ines1 && fields.battery == Some(true) {
         fields.prg_nvram_bytes = fields.prg_ram_bytes.take();
     }
     let inputs = Inputs {
@@ -567,7 +567,7 @@ fn resolve_board(inputs: &Inputs<'_>, input: &Parsed<'_>) -> Result<BoardProfile
         |f| f.submapper,
         Resolved::new(
             0,
-            if input.container == NesContainer::INes1 {
+            if input.container == NesContainer::Ines1 {
                 Provenance::Inferred(Inference::LegacyBoard)
             } else {
                 Provenance::Default
@@ -597,7 +597,7 @@ fn resolve_board(inputs: &Inputs<'_>, input: &Parsed<'_>) -> Result<BoardProfile
             },
         )
     };
-    let legacy_prg = if input.container == NesContainer::INes1
+    let legacy_prg = if input.container == NesContainer::Ines1
         && cap.is_some()
         && (matches!(mapper.value, 1 | 4 | 9 | 10 | 69)
             || (mapper.value, submapper.value) == (34, 1))
@@ -606,7 +606,7 @@ fn resolve_board(inputs: &Inputs<'_>, input: &Parsed<'_>) -> Result<BoardProfile
     } else {
         0
     };
-    let legacy_chr = if matches!(input.container, NesContainer::INes1 | NesContainer::Unif)
+    let legacy_chr = if matches!(input.container, NesContainer::Ines1 | NesContainer::Unif)
         && input.chips.chr_len() == 0
     {
         8 * KIB
@@ -654,17 +654,18 @@ fn default_bus_conflicts(mapper: u16, submapper: Resolved<u8>) -> Resolved<bool>
     match submapper.value {
         1 => Resolved::new(false, submapper.provenance),
         2 => Resolved::new(true, submapper.provenance),
-        _ => Resolved::new(
-            matches!(mapper, 11 | 66),
-            Provenance::Inferred(Inference::SubmapperZero),
-        ),
+        _ => Resolved::new(mapper == 11, Provenance::Inferred(Inference::SubmapperZero)),
     }
 }
 
 const fn default_mirroring(mapper: u16, submapper: u8) -> Nametables {
-    match (mapper, submapper) {
-        (1 | 4 | 7 | 9 | 10 | 21 | 22 | 23 | 25 | 69, _) | (71, 1) => Nametables::MapperControlled,
-        _ => Nametables::Fixed(Mirroring::Horizontal),
+    if matches!(
+        (mapper, submapper),
+        (1 | 4 | 7 | 9 | 10 | 21 | 22 | 23 | 25 | 69, _) | (71, 1)
+    ) {
+        Nametables::MapperControlled
+    } else {
+        Nametables::Fixed(Mirroring::Horizontal)
     }
 }
 
@@ -724,12 +725,11 @@ fn unif_board(name: &str, fields: &mut HardwareFields) {
         _ => return,
     };
     match (board, fields.battery) {
-        ("FKROM", None | Some(true)) => fields.prg_nvram_bytes = Some(prg_ram),
         ("SOROM", Some(true)) => {
             fields.prg_ram_bytes = Some(8 * KIB);
             fields.prg_nvram_bytes = Some(8 * KIB);
         }
-        (_, Some(true)) => fields.prg_nvram_bytes = Some(prg_ram),
+        (_, Some(true)) | ("FKROM", None) => fields.prg_nvram_bytes = Some(prg_ram),
         _ => fields.prg_ram_bytes = Some(prg_ram),
     }
 }
@@ -842,6 +842,7 @@ fn validate_chr(board: &BoardProfile, chr: usize) -> Result<(), LoadError> {
         (9 | 10 | 34, _) => (4, 128, true),
         (1, _) => (4, 128, false),
         (206, _) => (1, 64, true),
+        (21 | 23 | 25, _) => (1, 512, false),
         _ => (1, 256, false),
     };
     if chr > limit * KIB || !chr.is_multiple_of(unit * KIB) || (required_rom && chr == 0) {

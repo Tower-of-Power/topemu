@@ -14,7 +14,7 @@ const DISK_ID: &[u8] = b"\x01*NINTENDO-HVC*";
 /// The cartridge envelope that supplied the evidence.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NesContainer {
-    INes1,
+    Ines1,
     Nes2,
     Unif,
     Headerless,
@@ -79,7 +79,7 @@ pub struct HardwareFields {
 /// Exact envelope evidence, retained even when a higher precedence field wins.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Header<'a> {
-    INes1 { raw: [u8; 16], dirty: bool },
+    Ines1 { raw: [u8; 16], dirty: bool },
     Nes2 { raw: [u8; 16] },
     Unif(UnifHeader<'a>),
 }
@@ -270,7 +270,7 @@ fn parse_ines(bytes: &[u8]) -> Result<CartridgeImage<'_>, ImageError> {
         };
         let prg_units = if raw[4] == 0 { 256 } else { u64::from(raw[4]) };
         (
-            Header::INes1 { raw, dirty },
+            Header::Ines1 { raw, dirty },
             class,
             prg_units * 16 * 1024,
             u64::from(raw[5]) * 8 * 1024,
@@ -292,7 +292,7 @@ fn split_ines<'a>(
         return Err(ImageError::ZeroPrgRom);
     }
     let raw = match header {
-        Header::INes1 { raw, .. } | Header::Nes2 { raw } => raw,
+        Header::Ines1 { raw, .. } | Header::Nes2 { raw } => raw,
         Header::Unif(_) => unreachable!(),
     };
     let start = if raw[6] & 4 == 0 { 16 } else { 528 };
@@ -517,6 +517,9 @@ fn unif_string(data: &[u8]) -> Option<&str> {
 fn disk(bytes: &[u8]) -> Result<OtherMedia, ImageError> {
     const FWNES_SIDE: usize = 65_500;
     const QD_SIDE: usize = 65_536;
+    // S-NES-FDS §6: block 1 occupies 56 bytes, followed by two CRC bytes in QD.
+    const FW_BLOCK2_OFFSET: usize = 56;
+    const QD_BLOCK2_OFFSET: usize = 58;
     if bytes.starts_with(b"FDS\x1a") {
         let raw = prefix::<16>(bytes)?;
         let sides = usize::from(raw[4]);
@@ -528,8 +531,8 @@ fn disk(bytes: &[u8]) -> Result<OtherMedia, ImageError> {
             sides,
         });
     }
-    let fw = bytes.len().is_multiple_of(FWNES_SIDE) && bytes.get(56) == Some(&2);
-    let qd = bytes.len().is_multiple_of(QD_SIDE) && bytes.get(58) == Some(&2);
+    let fw = bytes.len().is_multiple_of(FWNES_SIDE) && bytes.get(FW_BLOCK2_OFFSET) == Some(&2);
+    let qd = bytes.len().is_multiple_of(QD_SIDE) && bytes.get(QD_BLOCK2_OFFSET) == Some(&2);
     let (kind, side_len) = match (fw, qd) {
         (true, false) => (DiskKind::FwNesHeaderless, FWNES_SIDE),
         (false, true) => (DiskKind::Qd, QD_SIDE),

@@ -125,7 +125,7 @@ fn chunk(image: &mut Vec<u8>, id: [u8; 4], bytes: &[u8]) {
 fn clean_ines_defaults_and_legacy_pal_provenance() {
     let mut image = ines(false);
     let ntsc = cart(loader::load(&image, &EMPTY));
-    assert_eq!(ntsc.container, NesContainer::INes1);
+    assert_eq!(ntsc.container, NesContainer::Ines1);
     assert_eq!(ntsc.payload_sha256, SYNTHETIC_HASH);
     assert_eq!(ntsc.console.value, Console::Nes);
     assert_eq!(
@@ -159,7 +159,7 @@ fn dirty_ines_keeps_exact_raw_header_but_sanitizes_bytes_seven_through_fifteen()
         let dirty = cart(loader::load(&image, &EMPTY));
         assert_eq!(
             dirty.header,
-            Some(Header::INes1 {
+            Some(Header::Ines1 {
                 raw: image[..16].try_into().unwrap(),
                 dirty: true
             })
@@ -688,6 +688,52 @@ fn legacy_mapper_34_geometry_and_bus_conflict_hint() {
     let nina = cart(loader::load(&image, &EMPTY));
     assert_eq!(nina.board.submapper.value, 1);
     assert!(!nina.board.bus_conflicts.value);
+}
+
+#[test]
+fn gxrom_submapper_zero_infers_conflict_free_writes() {
+    let mut image = ines(true);
+    image[4] = 2;
+    image[5] = 1;
+    image[6] = 0x20;
+    image[7] = 0x48;
+    image[11] = 0;
+    image.resize(16 + 40 * KIB, 0);
+
+    let resolved = cart(loader::load(&image, &EMPTY));
+    assert_eq!(resolved.board.mapper.value, 66);
+    assert_eq!(resolved.board.submapper.value, 0);
+    assert!(!resolved.board.bus_conflicts.value);
+    assert_eq!(
+        resolved.board.bus_conflicts.provenance,
+        Provenance::Inferred(Inference::SubmapperZero)
+    );
+}
+
+#[test]
+fn vrc4_accepts_512_kib_chr_rom() {
+    let mut image = ines(true);
+    image[4] = 2;
+    image[5] = 64;
+    image[6] = 0x50;
+    image[7] = 0x18;
+    image[8] = 0x10;
+    image[11] = 0;
+    image.resize(16 + (32 + 512) * KIB, 0);
+
+    let resolved = cart(loader::load(&image, &EMPTY));
+    assert_eq!(resolved.board.mapper.value, 21);
+    assert_eq!(resolved.board.submapper.value, 1);
+    assert_eq!(resolved.chips.chr_len(), 512 * KIB);
+
+    image[5] = 65;
+    image.resize(16 + (32 + 520) * KIB, 0);
+    assert_eq!(
+        loader::load(&image, &EMPTY),
+        Err(LoadError::Geometry(GeometryError::ChrRom {
+            bytes: 520 * KIB
+        }))
+    );
 }
 
 #[test]
