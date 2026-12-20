@@ -22,6 +22,11 @@ U-0860 through U-0870 cover [Mega LD](../../crates/top-core/src/mld/bridge.rs) (
 
 U-0920 through U-0924 cover the [M14 music editor](../adr/0018-music-editor.md). U-0920..U-0959 are reserved for M14.
 
+U-1000..U-1079 are reserved for M-3DO (3DO Interactive Multiplayer, epic #422).
+S-3DO-SYS uses U-1000..U-1014, S-ARM60 U-1015..U-1024, S-MADAM
+U-1025..U-1044, S-CLIO-DSPP U-1045..U-1059, S-3DO-CD U-1060..U-1069, and
+S-3DO-IO U-1070..U-1079. The knowledge desk platform tag is `3do`.
+
 U-1100..U-1199 are reserved for M-NES.
 
 U-1300..U-1359 are reserved for M-NGP (Neo Geo Pocket / Pocket Color, epic 350, 2026-12-17): TLCS-900/H CPU U-1300..1311, TMP95C061 peripherals U-1312..1323, system U-1324..1335, K1GE/K2GE U-1336..1345, sound U-1346..1351, cartridge flash U-1352..1355, link cable U-1356..1359. U-1356 was filed for stock BIOS boot audio. U-1357..U-1359 have no files and stay reserved. The Dreamcast cable (#311, 2026-12-18) and the wireless-unit questions (#312) extend U-1320 and do not take new numbers. Some numbers inside the reservation, including U-1308..U-1311 and U-1323, also have no files.
