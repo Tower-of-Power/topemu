@@ -372,7 +372,11 @@ impl Cartridge {
             nec_bus,
             gsu: match mapper {
                 Mapper::SuperFx { revision, .. } => Some(Attachment::new(revision)),
-                Mapper::LoRom { .. } | Mapper::HiRom | Mapper::ExHiRom | Mapper::Sa1 { .. } => None,
+                Mapper::LoRom { .. }
+                | Mapper::HiRom
+                | Mapper::ExHiRom
+                | Mapper::Sa1 { .. }
+                | Mapper::Bsx { .. } => None,
             },
             cheats: top_cheats::Patches::new(),
         }

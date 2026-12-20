@@ -531,3 +531,1312 @@
 //!   state or save change. A successful explicit launch retains the
 //!   ordered slot roles. Swapping slots, changing firmware identity
 //!   or replacing an empty slot causes an old snapshot to be rejected.
+
+use alloc::{boxed::Box, vec};
+use sha1::Sha1;
+use sha2::{Digest, Sha256};
+use top_cart::snes::{
+    BSX_BASE_JP_REV1, BSX_FLASH_BLOCK_BYTES, BSX_FLASH_BYTES, BSX_PSRAM_BYTES, BsxBaseRomError,
+    BsxBaseRomInput, BsxBaseRomSpec, BsxBootProfile, BsxBroadcastStatus, BsxCatalogEntry,
+    BsxClockSeed, BsxDirectEntry, BsxExecutionTarget, BsxPackInput, BsxPackKind, BsxPackMapMode,
+    Mapper, VerifiedBsxBaseRom, classify_bsx_broadcast, verify_bsx_base_rom_with_hasher,
+};
+use top_state::{MemBlock, MemClass, MemId, pod_struct};
+
+use crate::snes::{
+    Board,
+    cart::{Cartridge, mirror},
+};
+
+/// Pre-allocated volatile 512 KiB BS-X PSRAM block ID (`MemId` key `22`).
+pub const BSX_PSRAM_MEM_ID: MemId = MemId {
+    path: [0; 4],
+    key: 22,
+};
+
+/// Pre-allocated 1 MiB BS-X Memory Pack Type 1 flash block ID (`MemId` key `23`).
+pub const BSX_FLASH_MEM_ID: MemId = MemId {
+    path: [0; 4],
+    key: 23,
+};
+
+/// Reset D7 bitmask for MCC registers `$00–$0F` (note 2 table).
+///
+/// Bits set: `$00, $01, $02, $03, $05, $06, $07, $08, $09, $0B` (`0x0BEF`).
+const MCC_RESET_APPLIED: u16 = 0x0BEF;
+
+/// Typed refusal returned when constructing a BS-X offline composition fails.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BsxBootError {
+    /// A BS-X mapper or bare `.bs` pack requires explicit BS-X composition.
+    CompositionRequired,
+    /// User-supplied base cartridge ROM failed role, length, or digest verification.
+    BaseRom(BsxBaseRomError),
+    /// Selected motherboard lacks the 28-pin underside expansion port (`SNN-CPU-01`).
+    ExpansionPortUnavailable(Board),
+    /// Supplied Memory Pack or durable flash backing has an invalid extent.
+    InvalidPackExtent,
+    /// Direct boot was requested without a verified declared entry or with an empty socket.
+    UndeclaredDirectEntry,
+    /// Declared direct-boot entry has an invalid reset vector or execution target.
+    InvalidDirectEntry,
+    /// Supplied UTC clock seed is outside the supported Gregorian calendar range.
+    InvalidClockSeed,
+}
+
+/// Complete explicit BS-X offline composition input (notes 1, 6–8, 12).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BsxComposition<'a> {
+    pub base_rom: BsxBaseRomInput<'a>,
+    pub pack: BsxPackInput<'a>,
+    pub receiver: bool,
+    pub boot: BsxBootProfile,
+    pub clock_seed: BsxClockSeed,
+    pub catalog: &'a [BsxCatalogEntry],
+}
+
+/// Resolved boot identity of an attached BS-X composition (note 12).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BsxBootIdentity {
+    pub base_role_id: &'static str,
+    pub base_sha256: [u8; 32],
+    pub base_stock: bool,
+    pub pack_kind: BsxPackKind,
+    pub pack_source_sha256: [u8; 32],
+    pub pack_source_len: usize,
+    pub pack_durable_save_key: Option<[u8; 32]>,
+    pub receiver: bool,
+    pub direct_entry: Option<BsxDirectEntry>,
+    pub clock_seed: BsxClockSeed,
+}
+
+/// Admit and verify the canonical stock BS-X Japan Rev 1 base ROM (`snes-bsx-jp-rev1`).
+///
+/// # Errors
+/// Returns a typed [`BsxBaseRomError`] when missing, bound to the wrong role,
+/// wrong length, or failing SHA-1 / SHA-256 checks.
+pub fn admit_stock_base_rom(
+    input: BsxBaseRomInput<'_>,
+) -> Result<VerifiedBsxBaseRom, BsxBaseRomError> {
+    admit_base_rom(&BSX_BASE_JP_REV1, true, input)
+}
+
+/// Admit and verify a BS-X base ROM against an explicit specification (e.g. a
+/// synthetic test base ROM or explicit non-stock translation identity).
+///
+/// # Errors
+/// See [`admit_stock_base_rom`].
+pub fn admit_base_rom(
+    expected: &BsxBaseRomSpec,
+    stock: bool,
+    input: BsxBaseRomInput<'_>,
+) -> Result<VerifiedBsxBaseRom, BsxBaseRomError> {
+    verify_bsx_base_rom_with_hasher(expected, stock, input, |bytes| {
+        (Sha1::digest(bytes).into(), Sha256::digest(bytes).into())
+    })
+}
+
+/// Compute a [`BsxBaseRomSpec`] from synthetic base ROM bytes for unit and
+/// integration fixtures without retail firmware.
+#[must_use]
+pub fn digest_base_rom(role_id: &'static str, bytes: &[u8]) -> BsxBaseRomSpec {
+    BsxBaseRomSpec {
+        role_id,
+        bytes: bytes.len(),
+        sha1: Sha1::digest(bytes).into(),
+        sha256: Sha256::digest(bytes).into(),
+    }
+}
+
+/// Build a deterministic 32 KiB synthetic BS-X base ROM containing `program`
+/// at `$00:8000`, `reset_vector` at `$00:FFFC`, and `marker` at `$00:FFE0`.
+#[must_use]
+pub fn synthetic_base_rom(program: &[u8], reset_vector: u16, marker: u8) -> Box<[u8]> {
+    let mut rom = vec![0xEAu8; 0x8000];
+    let copy_len = program.len().min(0x7FA0);
+    rom[..copy_len].copy_from_slice(&program[..copy_len]);
+    rom[0x7FE0] = marker;
+    rom[0x7FFC..0x7FFE].copy_from_slice(&reset_vector.to_le_bytes());
+    rom.into_boxed_slice()
+}
+
+/// Receiver tick period in console master cycles (`floor(master_hz / 1000)`, note 7).
+#[must_use]
+pub const fn receiver_tick_cycles(board: Board) -> u64 {
+    if board.pal() { 21_281 } else { 21_477 }
+}
+
+/// Format the 22-byte offline channel-0 UTC clock reply (note 7).
+#[must_use]
+pub fn format_clock_packet(seed: BsxClockSeed, now_master: u64, pal: bool) -> [u8; 22] {
+    let mut out = [0u8; 22];
+    out[4] = 0x10;
+    out[5] = 0x01;
+    out[6] = 0x01;
+    if let Some(dt) = seed.advance_master(now_master, pal).to_utc() {
+        out[10] = dt.second;
+        out[11] = dt.minute;
+        out[12] = dt.hour;
+        out[13] = dt.weekday;
+        out[14] = dt.day;
+        out[15] = dt.month;
+        let [ylo, yhi] = dt.year.to_le_bytes();
+        out[16] = ylo;
+        out[17] = yhi;
+    }
+    out
+}
+
+/// MCC `$00–$0F` latched and pending D7 register state (note 2).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BsxMccScalars {
+    /// Applied D7 bits for registers `$00–$0D` (bits 14..15 always 0).
+    pub applied: u16,
+    /// Staged pending D7 bits for registers `$00–$0D`.
+    pub pending: u16,
+    /// Bitmask of registers `$00–$0D` carrying an uncommitted pending change.
+    pub dirty: u16,
+}
+
+impl Default for BsxMccScalars {
+    fn default() -> Self {
+        Self::town_reset()
+    }
+}
+
+pod_struct!(BsxMccScalars {
+    1 => applied: u16,
+    2 => pending: u16,
+    3 => dirty: u16,
+});
+
+impl BsxMccScalars {
+    /// Hardware reset MCC state for Town boot (note 2 register table).
+    #[must_use]
+    pub const fn town_reset() -> Self {
+        Self {
+            applied: MCC_RESET_APPLIED,
+            pending: MCC_RESET_APPLIED,
+            dirty: 0,
+        }
+    }
+
+    /// Initial MCC state for a verified direct-boot entry (note 8).
+    #[must_use]
+    pub const fn direct_reset(entry: BsxDirectEntry) -> Self {
+        let mut applied: u16 = 0x0803; // $00=1, $01=1, $0B=1; $07=$08=$09=$0A=0
+        if matches!(entry.map_mode, BsxPackMapMode::HiRom) {
+            applied |= 1 << 2;
+        }
+        if matches!(entry.execution_target, BsxExecutionTarget::Psram) {
+            // Enable PSRAM in both bank groups at base bank $00 ($05=0, $06=0).
+            applied |= (1 << 3) | (1 << 4);
+        }
+        Self {
+            applied,
+            pending: applied,
+            dirty: 0,
+        }
+    }
+
+    /// Validate POD MCC register bitmasks.
+    #[must_use]
+    pub const fn valid(&self) -> bool {
+        (self.applied & 0xC000) == 0 && (self.pending & 0xC000) == 0 && (self.dirty & 0xC000) == 0
+    }
+
+    /// Query applied D7 bit for MCC register `reg` (`0..=15`).
+    #[must_use]
+    pub const fn bit(&self, reg: u8) -> bool {
+        reg < 16 && (self.applied >> reg) & 1 != 0
+    }
+
+    /// Read MCC register at `$00–$0F:$5000`, combining D7 with incoming open bus `mdr`.
+    #[must_use]
+    pub const fn read_reg(&self, bank: u8, mdr: u8) -> u8 {
+        if bank <= 0x0D && self.bit(bank) {
+            0x80 | (mdr & 0x7F)
+        } else {
+            mdr & 0x7F
+        }
+    }
+
+    /// Write MCC register at `$00–$0F:$5000` (note 2 staging and `$0E` commit).
+    pub fn write_reg(&mut self, bank: u8, data: u8) {
+        if bank <= 0x0D {
+            let mask = 1u16 << bank;
+            let bit = (data & 0x80) != 0;
+            let applied = (self.applied & mask) != 0;
+            // Mesen2 only stages D7 when it differs from the applied bit, so a
+            // subsequent write of the applied bit before commit leaves a pending
+            // change intact (note 2).
+            if bit != applied {
+                if bit {
+                    self.pending |= mask;
+                } else {
+                    self.pending &= !mask;
+                }
+                self.dirty |= mask;
+            }
+        } else if bank == 0x0E {
+            let commit_mask = self.dirty & 0x3FFF;
+            self.applied = (self.applied & !commit_mask) | (self.pending & commit_mask);
+            self.pending = self.applied;
+            self.dirty = 0;
+        }
+    }
+}
+
+/// Decoded BS-X cartridge target outside WRAM and console I/O (notes 3–4).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum BsxCartTarget {
+    BaseRom(usize),
+    Psram(usize),
+    Hole,
+    Flash(usize),
+    MaskRom(usize),
+}
+
+/// Side-effect-free MCC cartridge decode implementing the exact priority order:
+/// Base ROM overlay > PSRAM > Memory Hole > Memory Pack (notes 3–4).
+#[must_use]
+pub(super) fn decode_cart_target(
+    mcc: BsxMccScalars,
+    address: u32,
+    base_rom_len: usize,
+    pack_kind: BsxPackKind,
+    pack_len: usize,
+) -> Option<BsxCartTarget> {
+    let [lo, hi, bank, _] = address.to_le_bytes();
+    if matches!(bank, 0x7E | 0x7F) {
+        return None;
+    }
+    let offset = u16::from_le_bytes([lo, hi]);
+    let high_group = (bank & 0x80) != 0;
+    let gb = bank & 0x7F;
+    let hirom = mcc.bit(0x02);
+    let bios_en = if high_group {
+        mcc.bit(0x08)
+    } else {
+        mcc.bit(0x07)
+    };
+    let psram_en = if high_group {
+        mcc.bit(0x04)
+    } else {
+        mcc.bit(0x03)
+    };
+    let psram_sel = (u8::from(mcc.bit(0x06)) << 1) | u8::from(mcc.bit(0x05));
+    let hole_en = if high_group {
+        mcc.bit(0x0A)
+    } else {
+        mcc.bit(0x09)
+    };
+    let hole_sel = mcc.bit(0x0B);
+
+    // Priority 1: Base ROM overlay ($00–$3F / $80–$BF : $8000–$FFFF).
+    if bios_en && gb <= 0x3F && offset >= 0x8000 && base_rom_len != 0 {
+        let raw = usize::from(gb) * 0x8000 + usize::from(offset & 0x7FFF);
+        return Some(BsxCartTarget::BaseRom(mirror(raw, base_rom_len)));
+    }
+
+    // Priority 2: 512 KiB PSRAM.
+    if psram_en && let Some(psram_off) = decode_psram_offset(hirom, psram_sel, gb, offset) {
+        return Some(BsxCartTarget::Psram(psram_off));
+    }
+
+    // Priority 3: Memory hole (undriven unless covered by higher priority).
+    if hole_en && in_memory_hole(hirom, hole_sel, gb, offset) {
+        return Some(BsxCartTarget::Hole);
+    }
+
+    // Priority 4: Memory Pack (Empty contributes no responder).
+    if pack_kind == BsxPackKind::Empty || pack_len == 0 {
+        return None;
+    }
+    let raw = decode_pack_raw(hirom, gb, offset)?;
+    match pack_kind {
+        BsxPackKind::FlashType1 => Some(BsxCartTarget::Flash(raw & (BSX_FLASH_BYTES - 1))),
+        BsxPackKind::MaskRom => Some(BsxCartTarget::MaskRom(mirror(raw, pack_len))),
+        BsxPackKind::Empty => None,
+    }
+}
+
+fn decode_psram_offset(hirom: bool, psram_sel: u8, gb: u8, offset: u16) -> Option<usize> {
+    let mask = BSX_PSRAM_BYTES - 1;
+    if hirom {
+        let base = psram_sel * 0x10;
+        if (base..base + 0x08).contains(&gb) && offset >= 0x8000 {
+            let rel = usize::from(gb - base);
+            return Some((rel * 0x1_0000 + usize::from(offset)) & mask);
+        }
+        let full_base = base + 0x40;
+        if (full_base..full_base + 0x08).contains(&gb) {
+            let rel = usize::from(gb - full_base);
+            return Some((rel * 0x1_0000 + usize::from(offset)) & mask);
+        }
+        if (0x20..=0x3F).contains(&gb) && (0x6000..=0x7FFF).contains(&offset) {
+            let rel = usize::from(gb - 0x20);
+            return Some((0x6000 + rel * 0x2000 + usize::from(offset & 0x1FFF)) & mask);
+        }
+        None
+    } else {
+        let base = psram_sel * 0x20;
+        if (base..base + 0x10).contains(&gb) {
+            let rel = usize::from(gb - base);
+            if base < 0x40 {
+                if offset >= 0x8000 {
+                    return Some((rel * 0x8000 + usize::from(offset & 0x7FFF)) & mask);
+                }
+            } else {
+                return Some((rel * 0x1_0000 + usize::from(offset)) & mask);
+            }
+        }
+        if gb >= 0x70 && offset < 0x8000 {
+            let rel = usize::from(gb - 0x70);
+            return Some((rel * 0x8000 + usize::from(offset)) & mask);
+        }
+        None
+    }
+}
+
+const fn in_memory_hole(hirom: bool, hole_sel: bool, gb: u8, offset: u16) -> bool {
+    if hirom {
+        if hole_sel {
+            (matches!(gb, 0x20..=0x2F) && offset >= 0x8000) || matches!(gb, 0x60..=0x6F)
+        } else {
+            (gb <= 0x0F && offset >= 0x8000) || matches!(gb, 0x40..=0x4F)
+        }
+    } else if hole_sel {
+        matches!(gb, 0x40..=0x5F)
+    } else {
+        gb <= 0x1F && offset >= 0x8000
+    }
+}
+
+fn decode_pack_raw(hirom: bool, gb: u8, offset: u16) -> Option<usize> {
+    if hirom {
+        if gb <= 0x3F {
+            (offset >= 0x8000).then(|| usize::from(gb) * 0x1_0000 + usize::from(offset))
+        } else {
+            Some(usize::from(gb - 0x40) * 0x1_0000 + usize::from(offset))
+        }
+    } else if offset >= 0x8000 {
+        Some(usize::from(gb) * 0x8000 + usize::from(offset & 0x7FFF))
+    } else if gb >= 0x40 {
+        Some(usize::from(gb - 0x40) * 0x8000 + usize::from(offset))
+    } else {
+        None
+    }
+}
+
+/// Decode BS-X Town SRAM window `$10–$1F:$5000–$5FFF` (32 KiB mirrored at `$18–$1F`, note 4).
+#[must_use]
+pub(super) fn decode_town_sram_offset(address: u32) -> Option<usize> {
+    let [lo, hi, bank, _] = address.to_le_bytes();
+    let offset = u16::from_le_bytes([lo, hi]);
+    if (0x10..=0x1F).contains(&bank) && (0x5000..=0x5FFF).contains(&offset) {
+        Some((usize::from(bank & 0x07) << 12) | usize::from(offset & 0x0FFF))
+    } else {
+        None
+    }
+}
+
+/// Type 1 flash Memory Pack command and read-mode state machine (notes 5–6).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct BsxFlashScalars {
+    /// Armed multi-write command (`0` idle, `0x10`/`0x40` program, `0x20` block-0 erase,
+    /// `0xA7` chip erase, `0x77` no-op lock command in baseline).
+    pub armed_cmd: u8,
+    /// One-shot `$70` compatible status read pending (`$80`).
+    pub status_pending: bool,
+    /// `$71` extended status mode active (`$C0` at `$0002`, `$82` at `$0004`).
+    pub ext_status: bool,
+    /// `$75` Type 1 pack information read mode active (`$7F00–$7F13`).
+    pub info_mode: bool,
+}
+
+pod_struct!(BsxFlashScalars {
+    1 => armed_cmd: u8,
+    2 => status_pending: bool,
+    3 => ext_status: bool,
+    4 => info_mode: bool,
+});
+
+impl BsxFlashScalars {
+    /// Validate POD flash state.
+    #[must_use]
+    pub const fn valid(&self) -> bool {
+        matches!(self.armed_cmd, 0 | 0x10 | 0x20 | 0x40 | 0x77 | 0xA7)
+    }
+
+    /// Reset command and read modes to array mode without altering flash bytes.
+    pub const fn reset(&mut self) {
+        self.armed_cmd = 0;
+        self.status_pending = false;
+        self.ext_status = false;
+        self.info_mode = false;
+    }
+
+    /// Side-effect-free peek of a Type 1 flash read at `address` / `pack_offset`.
+    #[must_use]
+    pub fn peek(&self, flash: &MemBlock, address: u32, pack_offset: usize) -> u8 {
+        if let Some(ext) = self.extended_status_byte(pack_offset) {
+            return ext;
+        }
+        if self.status_pending {
+            return 0x80;
+        }
+        if let Some(info) = self.pack_info_byte(address) {
+            return info;
+        }
+        flash.get(pack_offset).unwrap_or(0xFF)
+    }
+
+    /// Guest-visible read of a Type 1 flash address (consumes one-shot `$70` status).
+    pub fn read(&mut self, flash: &MemBlock, address: u32, pack_offset: usize) -> u8 {
+        if let Some(ext) = self.extended_status_byte(pack_offset) {
+            return ext;
+        }
+        if self.status_pending {
+            self.status_pending = false;
+            return 0x80;
+        }
+        if let Some(info) = self.pack_info_byte(address) {
+            return info;
+        }
+        flash.get(pack_offset).unwrap_or(0xFF)
+    }
+
+    /// Guest write to a Type 1 flash address (notes 5–6).
+    pub fn write(&mut self, flash: &mut MemBlock, pack_offset: usize, data: u8) {
+        match self.armed_cmd {
+            0x10 | 0x40 => {
+                // Single-byte program: clears selected 1 bits, never sets 0 bits, disarms.
+                let old = flash.get(pack_offset).unwrap_or(0xFF);
+                let wrote = flash.set(pack_offset, old & data);
+                debug_assert!(wrote);
+                self.armed_cmd = 0;
+            }
+            0x20 => {
+                self.armed_cmd = 0;
+                if pack_offset == 0 && data == 0xD0 {
+                    erase_range(flash, 0, BSX_FLASH_BLOCK_BYTES);
+                }
+            }
+            0xA7 => {
+                self.armed_cmd = 0;
+                if pack_offset == 0 && data == 0xD0 {
+                    erase_range(flash, 0, BSX_FLASH_BYTES);
+                }
+            }
+            0x77 => {
+                // Baseline records no flash block lock state (note 6, U-3048).
+                self.armed_cmd = 0;
+            }
+            _ => {
+                if pack_offset != 0 {
+                    return;
+                }
+                match data {
+                    0x00 | 0xFF => self.reset(),
+                    0x10 | 0x20 | 0x40 | 0x77 | 0xA7 => self.armed_cmd = data,
+                    0x70 => self.status_pending = true,
+                    0x71 => self.ext_status = true,
+                    0x75 => self.info_mode = true,
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    const fn extended_status_byte(&self, pack_offset: usize) -> Option<u8> {
+        if !self.ext_status {
+            return None;
+        }
+        match pack_offset {
+            0x0002 => Some(0xC0),
+            0x0004 => Some(0x82),
+            _ => None,
+        }
+    }
+
+    fn pack_info_byte(&self, address: u32) -> Option<u8> {
+        if !self.info_mode {
+            return None;
+        }
+        let [lo, hi, ..] = address.to_le_bytes();
+        let cpu_lo15 = u16::from_le_bytes([lo, hi]) & 0x7FFF;
+        if !(0x7F00..=0x7F13).contains(&cpu_lo15) {
+            return None;
+        }
+        Some(match cpu_lo15 - 0x7F00 {
+            0x00 => b'M',
+            0x02 => b'P',
+            0x06 => 0x1A, // 8 Mbit Type 1 pack
+            _ => 0x00,
+        })
+    }
+}
+
+fn erase_range(flash: &mut MemBlock, start: usize, len: usize) {
+    const CHUNK: [u8; 256] = [0xFF; 256];
+    let end = start.saturating_add(len).min(flash.len());
+    let mut pos = start;
+    while pos < end {
+        let step = (end - pos).min(CHUNK.len());
+        let wrote = flash.write(pos, &CHUNK[..step]);
+        debug_assert!(wrote);
+        pos += step;
+    }
+}
+
+/// One Satellaview B-bus stream channel (`$2188–$218D` or `$218E–$2193`, note 7).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct BsxStreamScalars {
+    pub channel: u16,
+    pub prefix_latch: bool,
+    pub data_latch: bool,
+    pub prefix_count: u8,
+    pub data_count: u8,
+    pub status: u8,
+    pub last_data: u8,
+    pub reply_ready_at: Option<u64>,
+    pub packet_latched: bool,
+    pub packet_offset: u8,
+    pub packet: [u8; 22],
+}
+
+pod_struct!(BsxStreamScalars {
+    1 => channel: u16,
+    2 => prefix_latch: bool,
+    3 => data_latch: bool,
+    4 => prefix_count: u8,
+    5 => data_count: u8,
+    6 => status: u8,
+    7 => last_data: u8,
+    8 => reply_ready_at: Option<u64>,
+    9 => packet_latched: bool,
+    10 => packet_offset: u8,
+    11 => packet: [u8; 22],
+});
+
+impl BsxStreamScalars {
+    /// Validate POD stream invariants.
+    #[must_use]
+    pub fn valid(&self) -> bool {
+        self.channel <= 0x3FFF
+            && self.prefix_count <= 1
+            && self.data_count <= 22
+            && self.packet_offset <= 22
+            && u16::from(self.packet_offset) + u16::from(self.data_count) <= 22
+            && (!self.packet_latched || self.data_count > 0)
+            && (self.reply_ready_at.is_none() || (self.prefix_count == 0 && self.data_count == 0))
+    }
+
+    fn promote_if_ready(&mut self, now_master: u64) {
+        if let Some(ready_at) = self.reply_ready_at
+            && now_master >= ready_at
+        {
+            self.reply_ready_at = None;
+            self.prefix_count = 1;
+            self.data_count = 22;
+            self.packet_latched = false;
+            self.packet_offset = 0;
+        }
+    }
+
+    fn effective_counts(&self, now_master: u64) -> (u8, u8) {
+        if self
+            .reply_ready_at
+            .is_some_and(|ready_at| now_master >= ready_at)
+        {
+            (1, 22)
+        } else {
+            (self.prefix_count, self.data_count)
+        }
+    }
+
+    fn peek(&self, reg_offset: u8, now_master: u64, board: Board, seed: BsxClockSeed) -> u8 {
+        let (prefix_count, data_count) = self.effective_counts(now_master);
+        match reg_offset {
+            0 => self.channel.to_le_bytes()[0],
+            1 => self.channel.to_le_bytes()[1] & 0x3F,
+            2 => {
+                if self.prefix_latch && self.data_latch {
+                    prefix_count
+                } else {
+                    0
+                }
+            }
+            3 => {
+                if !self.prefix_latch {
+                    0
+                } else if prefix_count > 0 {
+                    0x90
+                } else if self.channel != 0 {
+                    0x0F
+                } else {
+                    0x00
+                }
+            }
+            4 => {
+                if !self.data_latch {
+                    0
+                } else if data_count > 0 {
+                    if self.packet_latched {
+                        self.packet
+                            .get(usize::from(self.packet_offset))
+                            .copied()
+                            .unwrap_or(self.last_data)
+                    } else {
+                        let pkt = format_clock_packet(seed, now_master, board.pal());
+                        pkt[0]
+                    }
+                } else {
+                    self.last_data
+                }
+            }
+            5 => self.status,
+            _ => 0,
+        }
+    }
+
+    fn read(
+        &mut self,
+        reg_offset: u8,
+        now_master: u64,
+        board: Board,
+        seed: BsxClockSeed,
+        clear_status_on_read: bool,
+    ) -> u8 {
+        self.promote_if_ready(now_master);
+        match reg_offset {
+            0 => self.channel.to_le_bytes()[0],
+            1 => self.channel.to_le_bytes()[1] & 0x3F,
+            2 => self.read_prefix_count(now_master, board),
+            3 => self.read_prefix(now_master, board),
+            4 => self.read_data(now_master, board, seed),
+            5 => {
+                let value = self.status;
+                if clear_status_on_read {
+                    self.status = 0;
+                }
+                value
+            }
+            _ => 0,
+        }
+    }
+
+    fn read_prefix_count(&mut self, now_master: u64, board: Board) -> u8 {
+        if !(self.prefix_latch && self.data_latch) {
+            return 0;
+        }
+        if self.prefix_count > 0 {
+            return self.prefix_count;
+        }
+        if self.channel == 0 && self.data_count == 0 && self.reply_ready_at.is_none() {
+            self.reply_ready_at = Some(now_master.saturating_add(receiver_tick_cycles(board)));
+        }
+        0
+    }
+
+    fn read_prefix(&mut self, now_master: u64, board: Board) -> u8 {
+        if !self.prefix_latch {
+            return 0;
+        }
+        if self.prefix_count > 0 {
+            self.prefix_count -= 1;
+            self.status |= 0x90;
+            return 0x90;
+        }
+        if self.channel != 0 {
+            self.status |= 0x0F;
+            return 0x0F;
+        }
+        if self.data_latch && self.data_count == 0 && self.reply_ready_at.is_none() {
+            self.reply_ready_at = Some(now_master.saturating_add(receiver_tick_cycles(board)));
+        }
+        0x00
+    }
+
+    fn read_data(&mut self, now_master: u64, board: Board, seed: BsxClockSeed) -> u8 {
+        if !self.data_latch {
+            return 0;
+        }
+        if self.data_count == 0 {
+            return self.last_data;
+        }
+        if !self.packet_latched {
+            self.packet = format_clock_packet(seed, now_master, board.pal());
+            self.packet_latched = true;
+            self.packet_offset = 0;
+        }
+        let byte = self
+            .packet
+            .get(usize::from(self.packet_offset))
+            .copied()
+            .unwrap_or(self.last_data);
+        self.last_data = byte;
+        self.packet_offset += 1;
+        self.data_count -= 1;
+        if self.data_count == 0 {
+            self.packet_offset = 0;
+            self.packet_latched = false;
+        }
+        byte
+    }
+
+    fn write(&mut self, reg_offset: u8, data: u8) {
+        match reg_offset {
+            0 => {
+                let hi = self.channel.to_le_bytes()[1];
+                self.channel = u16::from_le_bytes([data, hi]);
+            }
+            1 => {
+                let lo = self.channel.to_le_bytes()[0];
+                self.channel = u16::from_le_bytes([lo, data & 0x3F]);
+            }
+            3 => {
+                self.prefix_latch = data != 0;
+                if data != 0 {
+                    self.prefix_count = 0;
+                }
+            }
+            4 => {
+                self.data_latch = data != 0;
+                if data != 0 {
+                    self.data_count = 0;
+                    self.packet_latched = false;
+                    self.packet_offset = 0;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Offline Satellaview underside receiver register state (`$2188–$219F`, note 7).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BsxReceiverScalars {
+    pub streams: [BsxStreamScalars; 2],
+    pub led_control: u8,
+    pub ext_latch: u8,
+}
+
+impl Default for BsxReceiverScalars {
+    fn default() -> Self {
+        Self {
+            streams: [BsxStreamScalars::default(); 2],
+            led_control: 0x00,
+            ext_latch: 0xFF,
+        }
+    }
+}
+
+pod_struct!(BsxReceiverScalars {
+    1 => streams: [BsxStreamScalars; 2],
+    2 => led_control: u8,
+    3 => ext_latch: u8,
+});
+
+impl BsxReceiverScalars {
+    /// Validate both receiver streams.
+    #[must_use]
+    pub fn valid(&self) -> bool {
+        self.streams[0].valid() && self.streams[1].valid()
+    }
+
+    /// Side-effect-free peek of `$2188–$219F`.
+    #[must_use]
+    pub fn peek(&self, reg: u16, now_master: u64, board: Board, seed: BsxClockSeed, mdr: u8) -> u8 {
+        match reg {
+            0x2188..=0x218D => {
+                let off = u8::try_from(reg - 0x2188).unwrap_or(0);
+                self.streams[0].peek(off, now_master, board, seed)
+            }
+            0x218E..=0x2193 => {
+                let off = u8::try_from(reg - 0x218E).unwrap_or(0);
+                self.streams[1].peek(off, now_master, board, seed)
+            }
+            0x2194 => self.led_control,
+            0x2195 => 0x00,
+            0x2196 | 0x219A => 0x10,
+            0x2197 => self.ext_latch,
+            0x2198 => 0x80,
+            0x2199 => 0x01,
+            _ => mdr,
+        }
+    }
+
+    /// Guest read of `$2188–$219F`.
+    pub fn read(
+        &mut self,
+        reg: u16,
+        now_master: u64,
+        board: Board,
+        seed: BsxClockSeed,
+        mdr: u8,
+    ) -> u8 {
+        let clear_status = (self.led_control & 0x01) != 0;
+        match reg {
+            0x2188..=0x218D => {
+                let off = u8::try_from(reg - 0x2188).unwrap_or(0);
+                self.streams[0].read(off, now_master, board, seed, clear_status)
+            }
+            0x218E..=0x2193 => {
+                let off = u8::try_from(reg - 0x218E).unwrap_or(0);
+                self.streams[1].read(off, now_master, board, seed, clear_status)
+            }
+            0x2194 => self.led_control,
+            0x2195 => 0x00,
+            0x2196 | 0x219A => 0x10,
+            0x2197 => self.ext_latch,
+            0x2198 => 0x80,
+            0x2199 => 0x01,
+            _ => mdr,
+        }
+    }
+
+    /// Guest write to `$2188–$219F`.
+    pub fn write(&mut self, reg: u16, data: u8) {
+        match reg {
+            0x2188..=0x218D => {
+                let off = u8::try_from(reg - 0x2188).unwrap_or(0);
+                self.streams[0].write(off, data);
+            }
+            0x218E..=0x2193 => {
+                let off = u8::try_from(reg - 0x218E).unwrap_or(0);
+                self.streams[1].write(off, data);
+            }
+            0x2194 => self.led_control = data,
+            0x2197 => self.ext_latch = data,
+            _ => {}
+        }
+    }
+}
+
+/// Canonical POD scalar state for a BS-X offline composition (`Scalars` tag `34`).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct BsxScalars {
+    pub mcc: BsxMccScalars,
+    pub flash: BsxFlashScalars,
+    pub receiver: Option<BsxReceiverScalars>,
+}
+
+pod_struct!(BsxScalars {
+    1 => mcc: BsxMccScalars,
+    2 => flash: BsxFlashScalars,
+    3 => receiver: Option<BsxReceiverScalars>,
+});
+
+impl BsxScalars {
+    /// Cold power-on BS-X scalar state.
+    #[must_use]
+    pub fn cold(receiver: bool, direct_entry: Option<BsxDirectEntry>) -> Self {
+        Self {
+            mcc: direct_entry.map_or_else(BsxMccScalars::town_reset, BsxMccScalars::direct_reset),
+            flash: BsxFlashScalars::default(),
+            receiver: receiver.then(BsxReceiverScalars::default),
+        }
+    }
+
+    /// Reset MCC, flash command mode, and receiver latches on console warm reset
+    /// (PSRAM, town SRAM, and flash array bytes are preserved).
+    pub fn warm_reset(&mut self, direct_entry: Option<BsxDirectEntry>) {
+        self.mcc = direct_entry.map_or_else(BsxMccScalars::town_reset, BsxMccScalars::direct_reset);
+        self.flash.reset();
+        if let Some(receiver) = &mut self.receiver {
+            *receiver = BsxReceiverScalars::default();
+        }
+    }
+
+    /// Validate POD scalars against `mapper`.
+    #[must_use]
+    pub fn valid(&self, mapper: Mapper) -> bool {
+        let Mapper::Bsx { receiver, .. } = mapper else {
+            return false;
+        };
+        self.mcc.valid()
+            && self.flash.valid()
+            && self.receiver.is_some() == receiver
+            && self.receiver.as_ref().is_none_or(BsxReceiverScalars::valid)
+    }
+}
+
+/// Copyable snapshot of BS-X mapping state for side-effect-free debugger address
+/// classification (`SnesAddressMap`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct BsxAddressMap {
+    pub(super) mcc: BsxMccScalars,
+    pub(super) base_rom_len: usize,
+    pub(super) pack_kind: BsxPackKind,
+    pub(super) pack_len: usize,
+}
+
+/// Mounted BS-X base cartridge + Memory Pack storage and immutable metadata.
+pub(super) struct BsxCartridge {
+    pub(super) psram: MemBlock,
+    pub(super) flash: Option<MemBlock>,
+    pub(super) mask_rom: Option<Box<[u8]>>,
+    pub(super) identity: BsxBootIdentity,
+    pub(super) broadcast_status: BsxBroadcastStatus,
+}
+
+impl BsxCartridge {
+    /// Construct and validate a BS-X composition before mutating machine state.
+    pub(super) fn build(
+        board: Board,
+        base_rom: &VerifiedBsxBaseRom,
+        composition: BsxComposition<'_>,
+    ) -> Result<(Self, BsxScalars, Mapper), BsxBootError> {
+        if composition.receiver && !board.has_expansion_port() {
+            return Err(BsxBootError::ExpansionPortUnavailable(board));
+        }
+        if !composition.clock_seed.valid() {
+            return Err(BsxBootError::InvalidClockSeed);
+        }
+
+        let (pack_kind, flash, mask_rom, pack_source_sha256, pack_source_len, durable_key) =
+            build_pack_storage(composition.pack)?;
+
+        let pack_bytes = flash
+            .as_ref()
+            .map(MemBlock::bytes)
+            .or(mask_rom.as_deref())
+            .unwrap_or(&[]);
+        let direct_entry = validate_direct_entry(composition.boot, pack_kind, pack_bytes)?;
+        let psram = MemBlock::new(BSX_PSRAM_MEM_ID, MemClass::Volatile, BSX_PSRAM_BYTES);
+
+        let broadcast_status = if pack_kind == BsxPackKind::Empty {
+            BsxBroadcastStatus::OfflinePlayable
+        } else {
+            classify_bsx_broadcast(pack_source_sha256, pack_source_len, composition.catalog)
+        };
+
+        let identity = BsxBootIdentity {
+            base_role_id: base_rom.role_id,
+            base_sha256: base_rom.sha256,
+            base_stock: base_rom.stock,
+            pack_kind,
+            pack_source_sha256,
+            pack_source_len,
+            pack_durable_save_key: durable_key,
+            receiver: composition.receiver,
+            direct_entry,
+            clock_seed: composition.clock_seed,
+        };
+        let scalars = BsxScalars::cold(composition.receiver, direct_entry);
+        let mapper = Mapper::Bsx {
+            receiver: composition.receiver,
+            direct: direct_entry.is_some(),
+        };
+        Ok((
+            Self {
+                psram,
+                flash,
+                mask_rom,
+                identity,
+                broadcast_status,
+            },
+            scalars,
+            mapper,
+        ))
+    }
+
+    /// Copy the pack image into PSRAM after cold power-on RAM policy fill when a
+    /// verified direct-boot entry targets PSRAM execution.
+    pub(super) fn init_direct_psram(&mut self) {
+        let Some(entry) = self.identity.direct_entry else {
+            return;
+        };
+        if entry.execution_target != BsxExecutionTarget::Psram {
+            return;
+        }
+        let Some(src) = self.pack_bytes() else {
+            return;
+        };
+        let copy_len = src.len().min(BSX_PSRAM_BYTES);
+        if copy_len != 0 {
+            let bytes = src[..copy_len].to_vec();
+            let wrote = self.psram.write(0, &bytes);
+            debug_assert!(wrote);
+        }
+    }
+
+    #[must_use]
+    pub(super) const fn clock_seed(&self) -> BsxClockSeed {
+        self.identity.clock_seed
+    }
+
+    #[must_use]
+    pub(super) const fn direct_entry(&self) -> Option<BsxDirectEntry> {
+        self.identity.direct_entry
+    }
+
+    #[must_use]
+    pub(super) fn pack_len(&self) -> usize {
+        if let Some(flash) = &self.flash {
+            flash.len()
+        } else if let Some(rom) = &self.mask_rom {
+            rom.len()
+        } else {
+            0
+        }
+    }
+
+    #[must_use]
+    pub(super) fn pack_bytes(&self) -> Option<&[u8]> {
+        if let Some(flash) = &self.flash {
+            Some(flash.bytes())
+        } else {
+            self.mask_rom.as_deref()
+        }
+    }
+
+    #[must_use]
+    pub(super) fn writable_flash_bytes(&self) -> Option<&[u8]> {
+        self.flash.as_ref().map(MemBlock::bytes)
+    }
+
+    #[must_use]
+    pub(super) fn address_map(&self, scalars: &BsxScalars, base_rom_len: usize) -> BsxAddressMap {
+        BsxAddressMap {
+            mcc: scalars.mcc,
+            base_rom_len,
+            pack_kind: self.identity.pack_kind,
+            pack_len: self.pack_len(),
+        }
+    }
+
+    /// Peek MCC `$00–$0F:$5000` or Town SRAM `$10–$1F:$5000–$5FFF`.
+    #[must_use]
+    pub(super) fn peek_mcc_or_sram(
+        scalars: &BsxScalars,
+        sram: &MemBlock,
+        address: u32,
+        mdr: u8,
+    ) -> Option<u8> {
+        let [lo, hi, bank, _] = address.to_le_bytes();
+        let offset = u16::from_le_bytes([lo, hi]);
+        if bank <= 0x0F && offset == 0x5000 {
+            return Some(scalars.mcc.read_reg(bank, mdr));
+        }
+        if let Some(sram_off) = decode_town_sram_offset(address) {
+            return sram.get(sram_off);
+        }
+        None
+    }
+
+    /// Write MCC `$00–$0F:$5000` or Town SRAM `$10–$1F:$5000–$5FFF`.
+    pub(super) fn write_mcc_or_sram(
+        scalars: &mut BsxScalars,
+        sram: &mut MemBlock,
+        address: u32,
+        data: u8,
+    ) -> bool {
+        let [lo, hi, bank, _] = address.to_le_bytes();
+        let offset = u16::from_le_bytes([lo, hi]);
+        if bank <= 0x0F && offset == 0x5000 {
+            scalars.mcc.write_reg(bank, data);
+            return true;
+        }
+        if let Some(sram_off) = decode_town_sram_offset(address) {
+            let wrote = sram.set(sram_off, data);
+            debug_assert!(wrote);
+            return true;
+        }
+        false
+    }
+
+    /// Side-effect-free peek of cartridge space decoded by the MCC.
+    #[must_use]
+    pub(super) fn peek_cart(
+        &self,
+        scalars: &BsxScalars,
+        cart: &Cartridge,
+        address: u32,
+    ) -> Option<u8> {
+        match decode_cart_target(
+            scalars.mcc,
+            address,
+            cart.rom.len(),
+            self.identity.pack_kind,
+            self.pack_len(),
+        )? {
+            BsxCartTarget::BaseRom(off) => cart.read_rom(address, off),
+            BsxCartTarget::Psram(off) => self.psram.get(off),
+            BsxCartTarget::Hole => None,
+            BsxCartTarget::Flash(off) => {
+                let flash = self.flash.as_ref()?;
+                Some(scalars.flash.peek(flash, address, off))
+            }
+            BsxCartTarget::MaskRom(off) => self.mask_rom.as_ref()?.get(off).copied(),
+        }
+    }
+
+    /// Guest read of cartridge space decoded by the MCC (consumes one-shot flash status).
+    pub(super) fn read_cart(
+        &self,
+        scalars: &mut BsxScalars,
+        cart: &Cartridge,
+        address: u32,
+    ) -> Option<u8> {
+        match decode_cart_target(
+            scalars.mcc,
+            address,
+            cart.rom.len(),
+            self.identity.pack_kind,
+            self.pack_len(),
+        )? {
+            BsxCartTarget::BaseRom(off) => cart.read_rom(address, off),
+            BsxCartTarget::Psram(off) => self.psram.get(off),
+            BsxCartTarget::Hole => None,
+            BsxCartTarget::Flash(off) => {
+                let flash = self.flash.as_ref()?;
+                Some(scalars.flash.read(flash, address, off))
+            }
+            BsxCartTarget::MaskRom(off) => self.mask_rom.as_ref()?.get(off).copied(),
+        }
+    }
+
+    /// Guest write to cartridge space decoded by the MCC (PSRAM and Type 1 Flash).
+    pub(super) fn write_cart(
+        &mut self,
+        scalars: &mut BsxScalars,
+        base_rom_len: usize,
+        address: u32,
+        data: u8,
+    ) {
+        let Some(target) = decode_cart_target(
+            scalars.mcc,
+            address,
+            base_rom_len,
+            self.identity.pack_kind,
+            self.pack_len(),
+        ) else {
+            return;
+        };
+        match target {
+            BsxCartTarget::Psram(off) => {
+                let wrote = self.psram.set(off, data);
+                debug_assert!(wrote);
+            }
+            BsxCartTarget::Flash(off) => {
+                if let Some(flash) = &mut self.flash {
+                    scalars.flash.write(flash, off, data);
+                }
+            }
+            BsxCartTarget::BaseRom(_) | BsxCartTarget::Hole | BsxCartTarget::MaskRom(_) => {}
+        }
+    }
+}
+
+fn validate_direct_entry(
+    boot: BsxBootProfile,
+    pack_kind: BsxPackKind,
+    pack_bytes: &[u8],
+) -> Result<Option<BsxDirectEntry>, BsxBootError> {
+    match boot {
+        BsxBootProfile::Town => Ok(None),
+        BsxBootProfile::Direct(None) => Err(BsxBootError::UndeclaredDirectEntry),
+        BsxBootProfile::Direct(Some(entry)) => {
+            if pack_kind == BsxPackKind::Empty {
+                return Err(BsxBootError::UndeclaredDirectEntry);
+            }
+            if entry.reset_vector < 0x8000
+                || matches!(entry.execution_target, BsxExecutionTarget::Invalid(_))
+            {
+                return Err(BsxBootError::InvalidDirectEntry);
+            }
+            let vec_off = match entry.map_mode {
+                BsxPackMapMode::LoRom => 0x7FFC,
+                BsxPackMapMode::HiRom => 0xFFFC,
+            };
+            let actual_vec = pack_bytes
+                .get(vec_off..vec_off + 2)
+                .map(|pair| u16::from_le_bytes([pair[0], pair[1]]));
+            if actual_vec != Some(entry.reset_vector) {
+                return Err(BsxBootError::InvalidDirectEntry);
+            }
+            Ok(Some(entry))
+        }
+    }
+}
+
+type BuiltPack = (
+    BsxPackKind,
+    Option<MemBlock>,
+    Option<Box<[u8]>>,
+    [u8; 32],
+    usize,
+    Option<[u8; 32]>,
+);
+
+fn build_pack_storage(pack: BsxPackInput<'_>) -> Result<BuiltPack, BsxBootError> {
+    match pack {
+        BsxPackInput::Empty => Ok((BsxPackKind::Empty, None, None, [0; 32], 0, None)),
+        BsxPackInput::ErasedFlash { durable } => {
+            let base = vec![0xFFu8; BSX_FLASH_BYTES].into_boxed_slice();
+            let sha256: [u8; 32] = Sha256::digest(&base).into();
+            let mut block = MemBlock::media_backed(BSX_FLASH_MEM_ID, base);
+            let save_key = apply_durable_flash(&mut block, durable)?;
+            Ok((
+                BsxPackKind::FlashType1,
+                Some(block),
+                None,
+                sha256,
+                BSX_FLASH_BYTES,
+                save_key,
+            ))
+        }
+        BsxPackInput::FlashType1 { source, durable } => {
+            if source.is_empty() || source.len() > BSX_FLASH_BYTES {
+                return Err(BsxBootError::InvalidPackExtent);
+            }
+            let source_sha256: [u8; 32] = Sha256::digest(source).into();
+            let mut base = vec![0xFFu8; BSX_FLASH_BYTES];
+            base[..source.len()].copy_from_slice(source);
+            let mut block = MemBlock::media_backed(BSX_FLASH_MEM_ID, base.into_boxed_slice());
+            let save_key = apply_durable_flash(&mut block, durable)?;
+            Ok((
+                BsxPackKind::FlashType1,
+                Some(block),
+                None,
+                source_sha256,
+                source.len(),
+                save_key,
+            ))
+        }
+        BsxPackInput::MaskRom(source) => {
+            if source.is_empty() || source.len() > BSX_FLASH_BYTES {
+                return Err(BsxBootError::InvalidPackExtent);
+            }
+            let source_sha256: [u8; 32] = Sha256::digest(source).into();
+            Ok((
+                BsxPackKind::MaskRom,
+                None,
+                Some(source.to_vec().into_boxed_slice()),
+                source_sha256,
+                source.len(),
+                None,
+            ))
+        }
+    }
+}
+
+fn apply_durable_flash(
+    block: &mut MemBlock,
+    durable: Option<top_cart::snes::BsxDurableFlash<'_>>,
+) -> Result<Option<[u8; 32]>, BsxBootError> {
+    let Some(durable) = durable else {
+        return Ok(None);
+    };
+    if let Some(initial) = durable.initial_bytes {
+        if initial.len() != BSX_FLASH_BYTES {
+            return Err(BsxBootError::InvalidPackExtent);
+        }
+        let wrote = block.write(0, initial);
+        debug_assert!(wrote);
+    }
+    Ok(Some(durable.save_key))
+}
