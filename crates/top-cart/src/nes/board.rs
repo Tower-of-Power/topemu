@@ -7,7 +7,7 @@
 
 use top_state::{Pod, StateError};
 
-use super::discrete::DiscreteState;
+use super::{discrete::DiscreteState, mmc3::Mmc3State};
 
 /// Nametable wiring. The first three discriminants are used by Core1 identities.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -144,17 +144,19 @@ pub const fn ciram_index(addr14: u16, mirroring: Mirroring) -> usize {
 
 /// File chunk holding board-specific latch state.
 pub const NESC_CHUNK: [u8; 4] = *b"NESC";
-/// Initial NROM and discrete cartridge layout.
-pub const NESC_VERSION: u16 = 1;
+/// Cartridge layout including mapper 4 and 206 latches.
+pub const NESC_VERSION: u16 = 2;
 
 /// Cartridge continuation, tagged independently of the console's bus state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct NesCartState {
-    /// 0 = NROM, 1 = discrete.
+    /// 0 = NROM, 1 = discrete, 2 = mapper 4 or 206.
     #[id(1)]
     pub kind: u8,
     #[id(2)]
     pub discrete: DiscreteState,
+    #[id(3)]
+    pub mmc3: Mmc3State,
 }
 
 impl NesCartState {
@@ -164,17 +166,22 @@ impl NesCartState {
         Self {
             kind: 0,
             discrete: DiscreteState::cold(Mirroring::Horizontal),
+            mmc3: Mmc3State::cold(Mirroring::Horizontal),
         }
     }
 
     /// Validate the tag and board-independent shape.
     ///
     /// # Errors
-    /// Refuses unknown kinds, invalid mirroring, and noncanonical NROM state.
+    /// Refuses unknown kinds, invalid latches and noncanonical inactive boards.
     pub fn validate_structural(&self) -> Result<(), StateError> {
         let valid = match self.kind {
             0 => *self == Self::cold_nrom(),
-            1 => Mirroring::from_u8(self.discrete.mirroring).is_some(),
+            1 => {
+                self.mmc3 == Self::cold_nrom().mmc3
+                    && Mirroring::from_u8(self.discrete.mirroring).is_some()
+            }
+            2 => self.discrete == Self::cold_nrom().discrete && self.mmc3.valid_shape(),
             _ => false,
         };
         if valid {
