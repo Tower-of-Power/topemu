@@ -11,11 +11,11 @@ mod a2600_profiler;
 mod access_observer;
 mod audio;
 mod bus_irq;
-mod cdl;
+pub(crate) mod cdl;
 mod dma_fifo;
 mod kdebug;
 pub(crate) mod lspc;
-mod memory_search;
+pub(crate) mod memory_search;
 mod mutation;
 pub(crate) mod neo;
 pub(crate) mod neo_analysis;
@@ -129,7 +129,7 @@ pub enum PaletteEdit {
     ResetLocks,
 }
 
-mod writers;
+pub(crate) mod writers;
 use writers::{WriterObserver, Writers};
 
 // Push one collector layer onto `SharedObserver` and immediately erase its
@@ -2272,6 +2272,15 @@ impl Probe for DebugSession {
     fn memory_len(&self, space: AddressSpace) -> Option<u64> {
         self.admit_debug().ok()?;
         Some(self.physical_storage(space).ok()?.len() as u64)
+    }
+    fn editable_spaces(&self) -> Vec<AddressSpace> {
+        if self.is_pbc() {
+            return Vec::new();
+        }
+        [WORK_RAM, Z80_RAM, VRAM, CRAM, VSRAM, SRAM]
+            .into_iter()
+            .filter(|&space| self.memory_len(space).is_some())
+            .collect()
     }
     fn memory_search_start(
         &mut self,

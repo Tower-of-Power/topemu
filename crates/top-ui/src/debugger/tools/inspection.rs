@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Memory and register transactions, instruction tracing and code/data coverage.
-use super::super::{hex, parse_address};
+use super::super::{hex, parse_address, source_name, space_digits};
+use super::{CdlPage, TraceMeta};
 use egui::{Button, ComboBox, ScrollArea, TextEdit, TextStyle, Ui};
 use top_host_api::{
     AddressSpace, CdlConfig, CdlFlags, CdlSummary, DebugCpu, FreezeEntry, MAX_TRACE_CAPACITY,
@@ -58,32 +59,25 @@ fn bytes(text: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
-fn cpus(ui: &mut Ui, selected: &mut TraceCpuMask, supported: TraceCpuMask) {
-    if supported == TraceCpuMask::TLCS900H {
-        ui.label("TLCS-900/H");
+fn cpus(ui: &mut Ui, probe: &dyn Probe, selected: &mut TraceCpuMask, supported: TraceCpuMask) {
+    let choices = probe.trace_cpu_choices();
+    if choices.is_empty() {
         return;
     }
-    if supported == TraceCpuMask::M6507 {
-        *selected = supported;
-        ui.label("6507");
+    if choices.len() == 1 {
+        let (mask, label) = choices[0];
+        *selected = mask;
+        ui.label(label);
         return;
     }
-    // The Pocket has a TLCS-900/H and a Z80 sound CPU. The Mega Drive family has a 68000.
-    let options = if supported.contains(TraceCpuMask::TLCS900H) {
-        [
-            (supported, "Both CPUs"),
-            (TraceCpuMask::TLCS900H, "TLCS-900/H only"),
-            (TraceCpuMask::Z80, "Z80 only"),
-        ]
+    let all_label = if choices.len() == 2 {
+        "Both CPUs"
     } else {
-        [
-            (TraceCpuMask::BOTH, "Both CPUs"),
-            (TraceCpuMask::M68K, "68000 only"),
-            (TraceCpuMask::Z80, "Z80 only"),
-        ]
+        "All CPUs"
     };
-    for (mask, label) in options {
-        ui.selectable_value(selected, mask, label);
+    ui.selectable_value(selected, supported, all_label);
+    for (mask, label) in choices {
+        ui.selectable_value(selected, mask, format!("{label} only"));
     }
 }
 
@@ -115,11 +109,12 @@ impl Inspection {
         ui.separator();
         ui.strong(format!("Frozen ranges · {}", freezes.len()));
         for freeze in freezes {
+            let digits = space_digits(probe, freeze.space, freeze.address);
             ui.horizontal_wrapped(|ui| {
                 let remove = ui.button("Remove");
                 ui.ctx().accesskit_node_builder(remove.id, |node| {
                     node.set_label(format!(
-                        "Remove freeze #{} · {} ${:06X}",
+                        "Remove freeze #{} · {} ${:0digits$X}",
                         freeze.id,
                         name(probe, freeze.space),
                         freeze.address
@@ -129,7 +124,7 @@ impl Inspection {
                     action = Some(Action::RemoveFreeze(freeze.id));
                 }
                 ui.monospace(format!(
-                    "{} ${:06X} · {} bytes · {}",
+                    "{} ${:0digits$X} · {} bytes · {}",
                     name(probe, freeze.space),
                     freeze.address,
                     freeze.bytes.len(),
@@ -173,12 +168,15 @@ impl Inspection {
                             address,
                             before,
                             after,
-                        } => ui.monospace(format!(
-                            "{} ${address:06X}   {} → {}",
-                            name(probe, *space),
-                            preview(before),
-                            preview(after)
-                        )),
+                        } => {
+                            let digits = space_digits(probe, *space, *address);
+                            ui.monospace(format!(
+                                "{} ${address:0digits$X}   {} → {}",
+                                name(probe, *space),
+                                preview(before),
+                                preview(after)
+                            ))
+                        }
                         MutationChange::Register {
                             master,
                             name,
@@ -186,7 +184,7 @@ impl Inspection {
                             after,
                         } => ui.monospace(format!(
                             "{} {name}   ${before:X} → ${after:X}",
-                            cpu_name(*master)
+                            source_name(probe, *master)
                         )),
                     };
                 }
@@ -197,9 +195,10 @@ impl Inspection {
 
     fn memory(&mut self, ui: &mut Ui, probe: &dyn Probe) -> Option<Action> {
         let editable = probe.editable_spaces();
-        let space = self.space.get_or_insert(AddressSpace(3));
+        let first = *editable.first()?;
+        let space = self.space.get_or_insert(first);
         if !editable.contains(space) {
-            *space = *editable.first()?;
+            *space = first;
         }
         ui.horizontal_wrapped(|ui| {
             ComboBox::new("inspection storage", "Storage")
@@ -287,6 +286,7 @@ impl Inspection {
         ui: &mut Ui,
         probe: &dyn Probe,
         log: &TraceLogView,
+        meta: &TraceMeta,
     ) -> Option<Action> {
         let mut action = None;
         ui.heading("Instruction trace");
@@ -303,7 +303,7 @@ impl Inspection {
         }
         ui.add_enabled_ui(log.config.is_none(), |ui| {
             ui.horizontal_wrapped(|ui| {
-                cpus(ui, &mut self.trace.cpus, supported);
+                cpus(ui, probe, &mut self.trace.cpus, supported);
                 ui.add(
                     egui::DragValue::new(&mut self.trace.capacity)
                         .range(1..=MAX_TRACE_CAPACITY)
@@ -328,42 +328,29 @@ impl Inspection {
                 action = Some(Action::Trace(Some(self.trace)));
             }
         });
-        let mos = supported == TraceCpuMask::M6507;
         let height = ui.text_style_height(&TextStyle::Monospace);
         ScrollArea::both()
             .id_salt("trace records")
             .max_height(440.)
             .show_rows(ui, height, log.entries.len(), |ui, range| {
                 for index in range {
-                    let entry = &log.entries[log.entries.len() - 1 - index];
-                    let raw = entry.instruction_bytes();
-                    let (name, instruction) = if mos {
-                        // The 6507 shares a source number with the 68000, so the probe says.
-                        let line = u16::try_from(entry.pc)
-                            .ok()
-                            .and_then(|pc| top_probe::mos6502::decode(pc, raw));
-                        (
-                            "6507",
-                            line.map_or_else(|| hex(raw), |row| row.text.clone()),
-                        )
-                    } else {
-                        let cpu = if entry.source == SourceId(1) {
-                            Cpu::M68k
-                        } else {
-                            Cpu::Z80
-                        };
-                        (
-                            cpu_name(entry.source),
-                            decode(cpu, entry.pc, raw)
-                                .map_or_else(|| hex(raw), |line| line.instruction),
-                        )
-                    };
+                    let raw_index = log.entries.len() - 1 - index;
+                    let entry = &log.entries[raw_index];
+                    let cpu_info = probe.cpus().iter().find(|c| c.source == entry.source);
+                    let name =
+                        cpu_info.map_or_else(|| source_name(probe, entry.source), |c| c.name);
+                    let digits = cpu_info.map_or(6, |c| c.address_digits);
+                    let (decoded_text, cached_symbol) = meta
+                        .get(raw_index)
+                        .map_or((None, None), |(text, sym)| (text.as_deref(), sym.as_ref()));
+                    let instruction =
+                        decode_trace_instruction(probe, supported, entry, decoded_text);
                     let regs = entry
                         .registers
                         .map_or_else(String::new, |r| format!("  {}", register_summary(r)));
-                    // A program's names, qualified by the bank the byte came from.
-                    let symbol = probe
-                        .symbol_at(entry.source, entry.pc, entry.bank)
+                    let symbol = cached_symbol
+                        .cloned()
+                        .or_else(|| probe.symbol_at(entry.source, entry.pc, entry.bank))
                         .map_or_else(String::new, |(label, offset)| {
                             let bank = entry
                                 .bank
@@ -375,7 +362,7 @@ impl Inspection {
                             }
                         });
                     ui.monospace(format!(
-                        "{:>12}  {name:5}  ${:06X}  {instruction}{regs}{symbol}",
+                        "{:>12}  {name:5}  ${:0digits$X}  {instruction}{regs}{symbol}",
                         entry.cut.edge, entry.pc
                     ));
                 }
@@ -383,9 +370,9 @@ impl Inspection {
         action
     }
 
-    pub(super) fn cdl_request(&self) -> Option<(AddressSpace, u64)> {
+    pub(super) fn cdl_request(&self) -> Option<(Option<AddressSpace>, u64)> {
         Some((
-            self.coverage.unwrap_or(AddressSpace(2)),
+            self.coverage,
             if self.start.is_empty() {
                 0
             } else {
@@ -399,16 +386,20 @@ impl Inspection {
         ui: &mut Ui,
         probe: &dyn Probe,
         summary: &CdlSummary,
-        page: Option<&(AddressSpace, u64, Vec<CdlFlags>)>,
+        page: Option<&CdlPage>,
     ) -> Option<Action> {
         ui.heading("Code and data coverage");
         let mut action = None;
+        let supported = probe.trace_cpus();
+        if !self.cdl.cpus.is_valid_for(supported) && !supported.is_empty() {
+            self.cdl.cpus = supported;
+        }
         if let Some(config) = summary.config {
             self.cdl = config;
         }
         ui.horizontal_wrapped(|ui| {
             ui.add_enabled_ui(summary.config.is_none(), |ui| {
-                cpus(ui, &mut self.cdl.cpus, probe.trace_cpus());
+                cpus(ui, probe, &mut self.cdl.cpus, supported);
             });
             if summary.config.is_some() {
                 if ui.button("Stop and discard").clicked() {
@@ -418,9 +409,7 @@ impl Inspection {
                     action = Some(Action::ClearCdl);
                 }
                 // The Atari 2600 exports what it logged as assembler source.
-                if probe.trace_cpus() == TraceCpuMask::M6507
-                    && ui.button("Copy DASM source").clicked()
-                {
+                if supported == TraceCpuMask::M6507 && ui.button("Copy DASM source").clicked() {
                     self.export_note = match probe.cdl_export_source() {
                         Ok(source) => {
                             let note = format!(
@@ -447,46 +436,23 @@ impl Inspection {
         if !self.export_note.is_empty() {
             ui.label(&self.export_note);
         }
+        let active_space = self
+            .coverage
+            .filter(|s| summary.spaces.iter().any(|row| row.space == *s))
+            .or_else(|| summary.spaces.first().map(|row| row.space));
         for row in &summary.spaces {
-            let selected = self.coverage.unwrap_or(AddressSpace(2)) == row.space;
+            let selected = active_space == Some(row.space);
             if ui.selectable_label(selected,format!("{} · {} code · {} operand · {} read · {} written · {} modified · {} unseen",name(probe,row.space),row.code_bytes,row.operand_bytes,row.data_read_bytes,row.data_write_bytes,row.modified_code_bytes,row.unclassified_bytes)).clicked(){
                 self.coverage=Some(row.space);
                 self.start.clear();
             }
         }
         ui.horizontal(|ui| field(ui, "Hex offset (default 0)", &mut self.start, 92.));
-        if let Some((id, start, flags)) =
-            page.filter(|(id, start, _)| Some((*id, *start)) == self.cdl_request())
-        {
-            let cpus = if probe.trace_cpus() == TraceCpuMask::M6507 {
-                ""
-            } else {
-                ", 6 68000, Z Z80"
-            };
-            ui.label(format!(
-                "{} · C code, O operand, R read, W write, M modified{cpus}",
-                name(probe, *id)
-            ));
-            for (i, chunk) in flags.chunks(8).enumerate() {
-                let cells = chunk
-                    .iter()
-                    .map(|&f| classification(f))
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                let at = start + i as u64 * 8;
-                // The name at the row's first byte, where the system has names.
-                let symbol =
-                    probe
-                        .space_symbol(*id, at)
-                        .map_or_else(String::new, |(label, offset)| {
-                            if offset == 0 {
-                                format!("  {label}")
-                            } else {
-                                format!("  {label}+${offset:X}")
-                            }
-                        });
-                ui.monospace(format!("${at:06X}  {cells}{symbol}"));
-            }
+        let requested_start = self.cdl_request().map(|(_, start)| start);
+        if let Some(page) = page.filter(|(id, start, _, _)| {
+            Some(*id) == active_space && requested_start == Some(*start)
+        }) {
+            show_cdl_page(ui, probe, supported, page);
         } else {
             ui.weak("Choose a valid offset in the selected space.");
         }
@@ -494,8 +460,68 @@ impl Inspection {
     }
 }
 
-fn cpu_name(id: SourceId) -> &'static str {
-    if id == SourceId(1) { "68000" } else { "Z80" }
+fn decode_trace_instruction(
+    probe: &dyn Probe,
+    supported: TraceCpuMask,
+    entry: &top_host_api::TraceEntry,
+    cached: Option<&str>,
+) -> String {
+    if let Some(text) = cached {
+        return text.to_owned();
+    }
+    let raw = entry.instruction_bytes();
+    if let Some(text) = probe.disassemble(entry.source, entry.pc, raw) {
+        return text;
+    }
+    if supported == TraceCpuMask::M6507 {
+        u16::try_from(entry.pc)
+            .ok()
+            .and_then(|pc| top_probe::mos6502::decode(pc, raw))
+            .map_or_else(|| hex(raw), |row| row.text.clone())
+    } else if supported.contains(TraceCpuMask::M68K) && entry.source == SourceId(1) {
+        decode(Cpu::M68k, entry.pc, raw).map_or_else(|| hex(raw), |line| line.instruction)
+    } else if supported.contains(TraceCpuMask::Z80) && entry.source == SourceId(2) {
+        decode(Cpu::Z80, entry.pc, raw).map_or_else(|| hex(raw), |line| line.instruction)
+    } else {
+        hex(raw)
+    }
+}
+
+fn show_cdl_page(ui: &mut Ui, probe: &dyn Probe, supported: TraceCpuMask, page: &CdlPage) {
+    let (id, start, flags, symbols) = page;
+    let markers = cdl_cpu_markers(supported);
+    let cpus = if markers.is_empty() {
+        String::new()
+    } else {
+        let list: Vec<_> = markers.iter().map(|(_, _, label)| *label).collect();
+        format!(", {}", list.join(", "))
+    };
+    ui.label(format!(
+        "{} · C code, O operand, R read, W write, M modified{cpus}",
+        name(probe, *id)
+    ));
+    for (i, chunk) in flags.chunks(8).enumerate() {
+        let cells = chunk
+            .iter()
+            .map(|&f| classification(f, &markers))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let at = start + i as u64 * 8;
+        let digits = space_digits(probe, *id, at);
+        let symbol = symbols
+            .get(i)
+            .and_then(Option::as_ref)
+            .cloned()
+            .or_else(|| probe.space_symbol(*id, at))
+            .map_or_else(String::new, |(label, offset)| {
+                if offset == 0 {
+                    format!("  {label}")
+                } else {
+                    format!("  {label}+${offset:X}")
+                }
+            });
+        ui.monospace(format!("${at:0digits$X}  {cells}{symbol}"));
+    }
 }
 
 fn preview(data: &[u8]) -> String {
@@ -506,19 +532,35 @@ fn preview(data: &[u8]) -> String {
     }
 }
 
-fn classification(flags: CdlFlags) -> String {
-    [
+fn cdl_cpu_markers(supported: TraceCpuMask) -> Vec<(CdlFlags, char, &'static str)> {
+    let mut markers = Vec::new();
+    if supported.contains(TraceCpuMask::M68K) {
+        markers.push((CdlFlags::M68K, '6', "6 68000"));
+    }
+    if supported.contains(TraceCpuMask::TLCS900H) {
+        markers.push((CdlFlags::TLCS900H, 'T', "T TLCS-900/H"));
+    }
+    if supported.contains(TraceCpuMask::Z80) {
+        markers.push((CdlFlags::Z80, 'Z', "Z Z80"));
+    }
+    markers
+}
+
+fn classification(flags: CdlFlags, markers: &[(CdlFlags, char, &'static str)]) -> String {
+    let mut out: String = [
         (CdlFlags::CODE, 'C'),
         (CdlFlags::OPERAND, 'O'),
         (CdlFlags::DATA_READ, 'R'),
         (CdlFlags::DATA_WRITE, 'W'),
         (CdlFlags::MODIFIED_CODE, 'M'),
-        (CdlFlags::M68K, '6'),
-        (CdlFlags::Z80, 'Z'),
     ]
     .into_iter()
     .map(|(bit, c)| if flags.contains(bit) { c } else { '.' })
-    .collect()
+    .collect();
+    for &(bit, c, _) in markers {
+        out.push(if flags.contains(bit) { c } else { '.' });
+    }
+    out
 }
 
 fn register_summary(registers: top_host_api::TraceRegisters) -> String {

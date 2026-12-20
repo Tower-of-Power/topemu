@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Per-CPU emulated time, independent of host performance counters.
+use super::ProfileSymbols;
 use egui::{ScrollArea, TextStyle, Ui};
 use top_host_api::{
     A2600ProfilerView, DebugCpu, MdProfilerView, NgpProfileCpu, NgpProfilerView, Probe,
-    ProfileAddress, ProfileCpu, ProfileLoss, SourceId,
+    ProfileAddress, ProfileCpu, ProfileLoss, ProfilerView, SourceId,
 };
 
-fn location(address: ProfileAddress) -> String {
+fn location(address: ProfileAddress, digits: usize) -> String {
     match address.bank {
-        Some(bank) => format!("bank ${bank:03X} · ${:04X}", address.pc),
-        None => format!("${:06X}", address.pc),
+        Some(bank) => format!("bank ${bank:03X} · ${:0digits$X}", address.pc),
+        None => format!("${:0digits$X}", address.pc),
     }
 }
 
@@ -111,6 +112,46 @@ pub(super) fn show_ngp(
     table(ui, cpu, data, hot, &name);
 }
 
+/// Any family using the generic per-CPU [`ProfilerView`] keyed by [`SourceId`].
+pub(super) fn show_generic(
+    ui: &mut Ui,
+    probe: &dyn Probe,
+    cpu: &DebugCpu,
+    view: &ProfilerView,
+    symbols: &ProfileSymbols,
+    hot: &mut bool,
+) {
+    ui.heading(format!("{} profile", cpu.name));
+    let Some(data) = view.cpu(cpu.source) else {
+        ui.label("No profile data for the selected CPU.");
+        return;
+    };
+    let unit = if view.tick_label.is_empty() {
+        "ticks"
+    } else {
+        view.tick_label
+    };
+    ui.label(format!(
+        "{} instructions · {} {unit} · {} resets · {} gaps",
+        data.total.executions, data.total.ticks, data.resets, view.gaps
+    ));
+    let source = cpu.source;
+    let name = move |address: ProfileAddress| {
+        symbols
+            .get(&(source.0, address))
+            .cloned()
+            .or_else(|| probe.symbol_at(source, address.pc, address.bank))
+            .map(|(name, offset)| {
+                if offset == 0 {
+                    name
+                } else {
+                    format!("{name}+${offset:X}")
+                }
+            })
+    };
+    table(ui, cpu, data, hot, &name);
+}
+
 /// `name` gives the label of a hot address, where the system has names.
 fn table(
     ui: &mut Ui,
@@ -141,6 +182,7 @@ fn table(
         );
         ui.monospace("        Self    Inclusive    Entries   Function");
     }
+    let digits = cpu.address_digits;
     let height = ui.text_style_height(&TextStyle::Monospace);
     ScrollArea::both()
         .id_salt(("profile", cpu.source, *hot))
@@ -155,7 +197,7 @@ fn table(
                         "{:>12} {:>12}   {}{label}",
                         row.cost.ticks,
                         row.cost.executions,
-                        location(row.address),
+                        location(row.address, digits),
                     ));
                 } else {
                     let row = &data.functions[i];
@@ -169,7 +211,7 @@ fn table(
                         row.self_cost.ticks,
                         row.inclusive_cost.ticks,
                         row.entries,
-                        location(row.entry),
+                        location(row.entry, digits),
                         row.symbol.as_deref().unwrap_or("")
                     ));
                 }

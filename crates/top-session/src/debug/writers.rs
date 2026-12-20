@@ -9,13 +9,128 @@ use top_core::{
     Apply, Event, Flow, MdRam, MdRamWrite, Observer, ProbeEvent, Rewind, Time, VdpFifoEvent,
     VdpSpace,
 };
-use top_host_api::{AppliedWrite, LastWriter, SourceId, WriterOrigin};
+use top_host_api::{AddressSpace, AppliedWrite, DebugError, LastWriter, SourceId, WriterOrigin};
 
 const WORK_BYTES: usize = 0x1_0000;
 const SOUND_BYTES: usize = 0x2000;
 pub(super) const VRAM_BYTES: usize = 0x1_0000;
 pub(super) const CRAM_BYTES: usize = 0x80;
 pub(super) const VSRAM_BYTES: usize = 0x50;
+
+struct SpaceWriterTable {
+    space: AddressSpace,
+    bytes: Vec<Option<AppliedWrite>>,
+}
+
+/// Family-agnostic last-writer table over arbitrary physical spaces.
+///
+/// Spaces and lengths come from the family's physical address-space catalog instead of
+/// assuming Mega Drive RAM/VDP layouts.
+pub struct PhysicalWriters {
+    from: Time,
+    through: Time,
+    tables: Vec<SpaceWriterTable>,
+}
+
+impl PhysicalWriters {
+    /// Create empty coverage starting at `cut` for the given `(space, byte_len)` pairs.
+    #[must_use]
+    pub fn new(cut: Time, spaces: &[(AddressSpace, usize)]) -> Self {
+        let tables = spaces
+            .iter()
+            .map(|&(space, len)| SpaceWriterTable {
+                space,
+                bytes: vec![None; len],
+            })
+            .collect();
+        Self {
+            from: cut,
+            through: cut,
+            tables,
+        }
+    }
+
+    /// Discard recorded writes and begin a fresh coverage window at `cut`.
+    pub fn reset(&mut self, cut: Time) {
+        self.from = cut;
+        self.through = cut;
+        for table in &mut self.tables {
+            table.bytes.fill(None);
+        }
+    }
+
+    /// Advance the covered horizon to `cut`.
+    pub const fn retain(&mut self, cut: Time) {
+        self.through = cut;
+    }
+
+    /// Record one applied byte write in `space` at `offset`.
+    pub fn record_byte(&mut self, space: AddressSpace, offset: u64, write: AppliedWrite) {
+        let Ok(index) = usize::try_from(offset) else {
+            return;
+        };
+        let Some(table) = self.tables.iter_mut().find(|table| table.space == space) else {
+            return;
+        };
+        if let Some(slot) = table.bytes.get_mut(index) {
+            *slot = Some(write);
+        }
+    }
+
+    /// Record a multi-byte applied write starting at `offset`, setting each slot's
+    /// `value` to the corresponding written byte.
+    pub fn record_bytes(
+        &mut self,
+        space: AddressSpace,
+        offset: u64,
+        bytes: &[u8],
+        template: AppliedWrite,
+    ) {
+        let Ok(start) = usize::try_from(offset) else {
+            return;
+        };
+        let Some(table) = self.tables.iter_mut().find(|table| table.space == space) else {
+            return;
+        };
+        for (i, &byte) in bytes.iter().enumerate() {
+            if let Some(slot) = start
+                .checked_add(i)
+                .and_then(|index| table.bytes.get_mut(index))
+            {
+                *slot = Some(AppliedWrite {
+                    value: u64::from(byte),
+                    ..template
+                });
+            }
+        }
+    }
+
+    /// Query the last writer for one byte of `space`.
+    ///
+    /// # Errors
+    /// Returns [`DebugError::InvalidTarget`] when `space` is unknown or `offset` is
+    /// out of range.
+    pub fn last_writer(&self, space: AddressSpace, offset: u64) -> Result<LastWriter, DebugError> {
+        let table = self
+            .tables
+            .iter()
+            .find(|table| table.space == space)
+            .ok_or(DebugError::InvalidTarget)?;
+        let index = usize::try_from(offset).map_err(|_| DebugError::InvalidTarget)?;
+        let slot = table.bytes.get(index).ok_or(DebugError::InvalidTarget)?;
+        Ok(slot.map_or(
+            LastWriter::UnknownBeforeCoverage {
+                from: self.from,
+                through: self.through,
+            },
+            |write| LastWriter::Covered {
+                from: self.from,
+                through: self.through,
+                write,
+            },
+        ))
+    }
+}
 
 /// One staged physical VDP commit (M4-1), folded into the VDP tables on
 /// retention in the order the DMA/FIFO pass recorded it.
@@ -422,5 +537,84 @@ mod tests {
         );
         assert_eq!((lo.lanes, lo.value), (3, 0xee));
         assert_eq!(hi.source, SourceId(0));
+    }
+
+    #[test]
+    fn physical_writers_track_custom_spaces_and_32bit_pcs() {
+        const DRAM: AddressSpace = AddressSpace(40);
+        const VRAM: AddressSpace = AddressSpace(41);
+        const RISC32: SourceId = SourceId(10);
+        const DMA: SourceId = SourceId(12);
+
+        let mut writers = PhysicalWriters::new(Time::md(10), &[(DRAM, 64), (VRAM, 32)]);
+        assert_eq!(
+            writers.last_writer(DRAM, 0x10),
+            Ok(LastWriter::UnknownBeforeCoverage {
+                from: Time::md(10),
+                through: Time::md(10),
+            })
+        );
+
+        writers.record_bytes(
+            DRAM,
+            0x10,
+            &[0xde, 0xad, 0xbe, 0xef],
+            AppliedWrite {
+                origin: WriterOrigin::Instruction { pc: 0x8000_1008 },
+                source: RISC32,
+                lanes: 0,
+                value: 0,
+                at: Time::md(50),
+            },
+        );
+        writers.record_byte(
+            VRAM,
+            0x04,
+            AppliedWrite {
+                origin: WriterOrigin::Dma { beat: 7 },
+                source: DMA,
+                lanes: 0,
+                value: 0x42,
+                at: Time::md(60),
+            },
+        );
+        writers.retain(Time::md(65));
+
+        assert_eq!(
+            writers.last_writer(DRAM, 0x10),
+            Ok(LastWriter::Covered {
+                from: Time::md(10),
+                through: Time::md(65),
+                write: AppliedWrite {
+                    origin: WriterOrigin::Instruction { pc: 0x8000_1008 },
+                    source: RISC32,
+                    lanes: 0,
+                    value: 0xde,
+                    at: Time::md(50),
+                },
+            })
+        );
+        assert_eq!(
+            writers.last_writer(VRAM, 0x04),
+            Ok(LastWriter::Covered {
+                from: Time::md(10),
+                through: Time::md(65),
+                write: AppliedWrite {
+                    origin: WriterOrigin::Dma { beat: 7 },
+                    source: DMA,
+                    lanes: 0,
+                    value: 0x42,
+                    at: Time::md(60),
+                },
+            })
+        );
+        assert_eq!(
+            writers.last_writer(AddressSpace(99), 0),
+            Err(DebugError::InvalidTarget)
+        );
+        assert_eq!(
+            writers.last_writer(VRAM, 32),
+            Err(DebugError::InvalidTarget)
+        );
     }
 }
