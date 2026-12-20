@@ -613,7 +613,7 @@ impl Machine {
                 bytes[usize::from(reg - 0x2181)] = data;
                 s.wram_addr = u32::from_le_bytes(bytes) & 0x1ffff;
             }
-            0x4016 => s.io.manual_strobe(data & 1 != 0),
+            0x4016 => s.io.manual_strobe(data & 1 != 0, s.raster.display_end),
             0x4200 => {
                 s.irq_lock |= data & !s.io.enable & 0x80 != 0 && s.io.nmi;
                 s.io.write_enable(data, s.raster, now);
@@ -831,6 +831,7 @@ impl Machine {
             s.ppu
                 .tick_clock(s.raster.inner_mut(), &self.ppu_ram, now, video);
         }
+        s.io.tick_light_gun(&mut s.raster);
         s.io.tick(s.raster, now);
         s.dma
             .sample_hdma(now, s.line_start, s.raster, self.board.cpu());

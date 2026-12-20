@@ -545,6 +545,8 @@ mod fme7_tests;
 #[cfg(test)]
 mod mmc1_tests;
 #[cfg(test)]
+mod mmc24_tests;
+#[cfg(test)]
 mod mmc3_tests;
 #[cfg(test)]
 mod ppu_tests;
@@ -564,6 +566,7 @@ pub use top_cart::nes::{
     loader::{LoadError, ResolvedCartridge},
     mmc1::{Mmc1Board, Mmc1Config, Mmc1State, Mmc1Variant},
     mmc3::{Mmc3Board, Mmc3Config, Mmc3Revision, Mmc3State},
+    mmc24::{Mmc24Board, Mmc24Config, Mmc24State, Mmc24Variant},
 };
 pub use top_ppu::{
     DotClass, NesVideoEvidence, NesVideoMetadata, PpuRevision, carrier_phase_at_dot, nesv_digest,

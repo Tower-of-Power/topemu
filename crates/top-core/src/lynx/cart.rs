@@ -843,6 +843,41 @@ impl Cart {
         data
     }
 
+    /// Classify a rejected or truncated command from the pins and state
+    /// on either side of the real bus strobe.
+    pub(super) fn eeprom_violation_since(
+        &self,
+        before: EepromState,
+    ) -> Option<top_bus::guest::LynxEepromViolation> {
+        use top_bus::guest::LynxEepromViolation as Violation;
+        let Eeprom::Microwire(chip, org) = self.eeprom_kind else {
+            return None;
+        };
+        let after = self.eeprom;
+        if before.prev_cs && !after.prev_cs {
+            return match before.phase {
+                EepromPhase::Command => Some(Violation::CommandAborted),
+                EepromPhase::WriteData => Some(Violation::WriteAborted),
+                _ => None,
+            };
+        }
+        if !after.prev_cs || before.prev_clk || !after.prev_clk {
+            return None;
+        }
+        if before.phase == EepromPhase::Idle && before.busy_polls != 0 && self.counter.audin {
+            return Some(Violation::BusyStart);
+        }
+        if before.readonly && before.bits_remaining == 1 {
+            let cmd = (before.shift_reg << 1) | u16::from(self.counter.audin);
+            if before.phase == EepromPhase::WriteData
+                || (before.phase == EepromPhase::Command && cmd >> chip.address_bits(org) == 3)
+            {
+                return Some(Violation::WriteProtected);
+            }
+        }
+        None
+    }
+
     fn update_eeprom_pins(&mut self) {
         let Eeprom::Microwire(chip, org) = self.eeprom_kind else {
             return;

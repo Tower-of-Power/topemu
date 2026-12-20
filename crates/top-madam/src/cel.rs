@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
-//! MADAM CEL engine (`I-MADAM-CEL1`/`I-MADAM-CEL2`): full CCB list walking,
-//! unpacked and packed coded/uncoded 1/2/4/6/8/16 bpp CEL projection, `PLUT`
-//! and `PLUTA` decoding, `LRFORM` paired rows, clipping, winding,
-//! `SPRSTRT`/`SPRSTOP`/`SPRCNTU`/`SPRPAUS` control, and resumable per-CCB /
-//! per-packet / per-pixel timing (`crates/top-madam/src/lib.rs` notes 4–10,
-//! ADR-0026).
+//! MADAM CEL engine (`I-MADAM-CEL1`/`I-MADAM-CEL2`/`I-MADAM-CEL3`): full CCB
+//! list walking, unpacked and packed coded/uncoded 1/2/4/6/8/16 bpp CEL
+//! projection, `PLUT` and `PLUTA` decoding, `LRFORM` paired rows, full `PIXC`
+//! pixel processing (blending, translucency, shadows, `USEAV`, `PXOR`,
+//! `POVER`, `CFBDSUB`, `FB_LSB_SHIFT`, framebuffer read-modify-write via
+//! `REGCTL2`), clipping, winding, `SPRSTRT`/`SPRSTOP`/`SPRCNTU`/`SPRPAUS`
+//! control, and resumable per-CCB / per-packet / per-pixel / mid-RMW timing
+//! (`crates/top-madam/src/lib.rs` notes 4–10, ADR-0026).
 //!
 //! # Scope and deferred boundaries
 //!
@@ -14,10 +16,9 @@
 //!   `ACW`/`ACCW`/`TWD`, `ACSC`/`ALSC`, `MARIA`, `USEAV`, `PRE0`/`PRE1`),
 //!   `REGCTL0..=3` stride/clipping/bases, `CCOBCTL0` output bit 15 / bit 0 /
 //!   `SWAPHV` / `ASCALL`, unpacked uncoded 8 bpp (`REP8`) and 16 bpp (`TLLSB`,
-//!   `LRFORM`, `SKIPX`) pixel rendering with direct write-through, and
-//!   resumable per-CCB / per-pixel timing with CLIO `INT0` bit 9 (`SPR`)
-//!   completion/pause signaling.
-//! - **Implemented here in CEL2 (`#627`):** coded (`PRE0.LINEAR == 0`)
+//!   `LRFORM`, `SKIPX`) pixel rendering, and resumable per-CCB / per-pixel
+//!   timing with CLIO `INT0` bit 9 (`SPR`) completion/pause signaling.
+//! - **Implemented in CEL2 (`#627`):** coded (`PRE0.LINEAR == 0`)
 //!   1/2/4/6/8/16 bpp `PLUT` decoding (`LDPLUT`, `PLUTA`, `PLUTPOS`, `IPNLSB`,
 //!   `BGND`/`NOBLK`), packed (`CCB_PACKED == 1`) MSB-first packet streams
 //!   (`00` EOL, `01` literal, `10` transparent bypass, `11` repeat,
@@ -27,9 +28,15 @@
 //!   per-packet / per-pixel timing. Reserved `BPP` (`0`, `7`) and reserved
 //!   `PRE0.LINEAR == 1` at 1/2/4/6 bpp (`U-1030`) finish cleanly without
 //!   drawing.
-//! - **Deferred to CEL3 (`#640`):** `PIXC` (`PPMPC`) source selection,
-//!   blending, shadow, `USEAV`, `PXOR`, `POVER`, framebuffer read-modify-write
-//!   via `REGCTL2`, and `CFBDSUB`.
+//! - **Implemented here in CEL3 (`#640`):** full `PIXC` (`PPMPC`) pixel
+//!   processor (`LDPPMP`, `POVER` `00` per-pixel / `01` reserved fallback to
+//!   per-pixel per `U-1031` / `10` forced `0` / `11` forced `1`,
+//!   `1S`/`2S` source selection, `MS` with `PMV`, coded 8/16 `AMV` or `1`,
+//!   and decoded component upper/low bits per note 7 / `U-1031`, `MF`/`DF`,
+//!   `USEAV` secondary divider / 5-bit sign-extend / subtract / wrap vs
+//!   `0..=31` clamp, `2D` halving, `PXOR`, `FB_LSB_SHIFT`, `CFBDSUB`,
+//!   `BGND`/`NOBLK` black promotion, translucency, shadows, and resumable
+//!   timed framebuffer read-modify-write via `REGCTL2` / `REGCTL0[7:0]`).
 //! - **Deferred to CEL4 (`#654`):** MADAM matrix arithmetic (`0x0600..=0x07FC`)
 //!   and subpixel shared-edge perspective refinement (`U-1032`).
 
@@ -60,6 +67,9 @@ const VRAM_BASE: u32 = 0x0020_0000;
 pub const CEL_CCB_FETCH_B_TICKS: u64 = 2;
 /// Vendor nominal CCB setup budget in 25 MHz B-ticks (spec note 10, `U-1033`).
 pub const CEL_CCB_SETUP_B_TICKS: u64 = 44;
+/// Same-page RAM read hold in 25 MHz B-ticks for one PIXC framebuffer RMW read
+/// beat (spec note 10).
+pub const CEL_PIXEL_READ_B_TICKS: u64 = 2;
 /// Vendor ideal paired pixel write hold in 25 MHz B-ticks (spec note 10).
 pub const CEL_PIXEL_WRITE_B_TICKS: u64 = 1;
 /// Pipeline cost in 25 MHz B-ticks for a decoded transparent pixel (spec note 10).
@@ -77,7 +87,7 @@ pub const CEL_PACKED_PKT_HDR_B_TICKS: u64 = 1;
 pub const CEL_PACKED_TRANSPARENT_PKT_B_TICKS: u64 = 1;
 /// Pipeline cost in 25 MHz B-ticks to decode a packed `00` EOL or end of row.
 pub const CEL_PACKED_EOL_B_TICKS: u64 = 1;
-/// Maximum consecutive pixel write beats before yielding to a waiting CPU.
+/// Maximum consecutive pixel memory beats (reads and writes) before yielding to a waiting CPU.
 pub const CEL_BURST_MAX: u8 = 4;
 /// Upper bound in 25 MHz B-ticks on `cel_ready_at - cut` (`44` setup + `16 * 2` PLUT + margin).
 pub const MAX_CEL_DELAY_B_TICKS: u64 = 80;
@@ -148,13 +158,13 @@ pub mod ccb_flags {
     pub const ACE: u32 = 1 << 14;
     /// Bit 12: `MARIA` single-point fill.
     pub const MARIA: u32 = 1 << 12;
-    /// Bit 11: `PXOR` PIXC math mode (CEL3 `#640`).
+    /// Bit 11: `PXOR` PIXC XOR arithmetic mode.
     pub const PXOR: u32 = 1 << 11;
-    /// Bit 10: `USEAV` PIXC secondary math control (CEL3 `#640`).
+    /// Bit 10: `USEAV` PIXC secondary math control.
     pub const USEAV: u32 = 1 << 10;
     /// Bit 9: Packed data stream (`WOFFSET8`/`WOFFSET10` row headers and packet opcodes).
     pub const PACKED: u32 = 1 << 9;
-    /// Bits 8:7: `POVER` PIXC half override (CEL3 `#640`).
+    /// Bits 8:7: `POVER` PIXC half selector (`00`=decoded P, `01`=reserved / falls back to decoded P per `U-1031`, `10`=0, `11`=1).
     pub const POVER_MASK: u32 = 0b11 << 7;
     /// Bit 6: Take output V/H subposition bits from decoded pixel/PLUT.
     pub const PLUTPOS: u32 = 1 << 6;
@@ -176,7 +186,7 @@ pub mod cel_ctl0 {
     pub const SWAPHV: u32 = 1 << 27;
     /// Bit 26: Global super-clipping gate (`ASCALL`).
     pub const ASCALL: u32 = 1 << 26;
-    /// Bit 24: Use framebuffer position bits when framebuffer feeds PIXC (CEL3 `#640`).
+    /// Bit 24: Use framebuffer position bits when framebuffer feeds PIXC (`CFBDSUB`).
     pub const CFBDSUB: u32 = 1 << 24;
     /// Shift of `[23:22]` framebuffer blue LSB selector (`0`=0, `1`=bit 0, `2`=bit 4, `3`=bit 5).
     pub const FB_LSB_SHIFT: u32 = 22;
@@ -229,6 +239,18 @@ pub enum CelPacketMode {
     Repeat = 4,
 }
 
+/// Resumable framebuffer read-modify-write state for PIXC pixel commits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
+#[repr(u8)]
+pub enum CelRmwState {
+    /// No framebuffer read-modify-write in progress (write-only beat if `cel_effect` is `Some`).
+    None = 0,
+    /// Framebuffer read beat is granted on the RAM port (`cel_effect` is `Some`).
+    ReadingFb = 1,
+    /// Framebuffer read committed and PIXC output pixel is latched, awaiting write grant.
+    WriteReady = 2,
+}
+
 /// One physical 32-bit word fetched during CCB setup (for `OBSERVED` probes).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CelFetchWord {
@@ -253,6 +275,19 @@ pub struct CelFetchRecord {
     pub grant: u64,
     /// Number of 32-bit words recorded in the caller's fetch log.
     pub word_count: usize,
+}
+
+/// Metadata for one committed 16-bit PIXC framebuffer read beat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CelFbRead {
+    /// Observation sequence number on `MADAM_CEL_MASTER_ID`.
+    pub seq: u32,
+    /// Physical halfword-aligned DRAM or VRAM read-surface address fetched.
+    pub addr: u32,
+    /// 16-bit big-endian RGB555+P framebuffer pixel read.
+    pub pixel: u16,
+    /// Grant tick of the framebuffer read beat.
+    pub grant: u64,
 }
 
 /// Metadata for one committed 16-bit CEL pixel write.
@@ -288,6 +323,8 @@ pub enum CelCommitOutcome {
     None,
     /// A CCB fetch beat committed at `at`.
     FetchedCcb(CelFetchRecord),
+    /// One 16-bit PIXC framebuffer read committed from RAM at `at`.
+    ReadFbPixel(CelFbRead),
     /// One 16-bit pixel write committed to RAM at `at`.
     WrotePixel(CelPixelCommit),
 }
@@ -296,6 +333,7 @@ pub enum CelCommitOutcome {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CelSnapshot {
     pub phase: CelPhase,
+    pub rmw_state: CelRmwState,
     pub status: u32,
     pub ccb_addr: u32,
     pub next_ccb: u32,
@@ -328,6 +366,7 @@ struct DecodedPixel {
     b: u16,
     pos_v: u16,
     pos_h: u16,
+    amv: [u16; 3],
 }
 
 /// Decodes one 8-bit `REGCTL0` width byte into a pixel stride (`lib.rs` lines 91–95).
@@ -367,7 +406,7 @@ impl MadamState {
         self.cel_ready_at
     }
 
-    /// Number of consecutive pixel writes committed since the last yield check.
+    /// Number of consecutive pixel memory beats (reads and writes) committed since the last yield check.
     #[must_use]
     pub const fn cel_burst_count(&self) -> u8 {
         self.cel_burst_count
@@ -403,6 +442,12 @@ impl MadamState {
         self.cel_pkt_rem
     }
 
+    /// Current PIXC framebuffer read-modify-write continuation state.
+    #[must_use]
+    pub const fn cel_rmw_state(&self) -> CelRmwState {
+        self.cel_rmw_state
+    }
+
     /// Duration in 25 MHz B-ticks of whichever MADAM DMA master currently holds
     /// the physical RAM port (`PBUS`, `Audio DMA`, or `CEL`), or `0` if free.
     #[must_use]
@@ -412,7 +457,13 @@ impl MadamState {
         } else if self.cel_effect.is_some() {
             match self.cel_phase {
                 CelPhase::FetchCcb => CEL_CCB_FETCH_B_TICKS,
-                CelPhase::ScanPixel => CEL_PIXEL_WRITE_B_TICKS,
+                CelPhase::ScanPixel => {
+                    if matches!(self.cel_rmw_state, CelRmwState::ReadingFb) {
+                        CEL_PIXEL_READ_B_TICKS
+                    } else {
+                        CEL_PIXEL_WRITE_B_TICKS
+                    }
+                }
                 CelPhase::Idle | CelPhase::SetupWait | CelPhase::EndCcb => 0,
             }
         } else {
@@ -437,6 +488,11 @@ impl MadamState {
         {
             return false;
         }
+        if !matches!(self.cel_phase, CelPhase::ScanPixel)
+            && !matches!(self.cel_rmw_state, CelRmwState::None)
+        {
+            return false;
+        }
         if matches!(self.cel_phase, CelPhase::Idle)
             && (self.cel_effect.is_some()
                 || self.cel_ready_at != 0
@@ -448,26 +504,52 @@ impl MadamState {
         {
             return false;
         }
-        match self.cel_effect {
-            Some(effect) => {
-                if effect == u64::MAX || self.pbus_effect.is_some() || self.audio_effect.is_some() {
+        let valid_pending =
+            (self.cel_pending_addr & !CEL_HALFWORD_MASK) == 0 && self.cel_pending_addr < RAM_END;
+        let in_quad =
+            self.cel_quad_x < self.cel_quad_x_end && self.cel_quad_y < self.cel_quad_y_end;
+        match self.cel_rmw_state {
+            CelRmwState::ReadingFb => {
+                let Some(effect) = self.cel_effect else {
                     return false;
-                }
-                match self.cel_phase {
-                    CelPhase::FetchCcb => {
-                        self.cel_ccb_addr != 0
-                            && self.cel_pending_addr == 0
-                            && self.cel_pending_pixel == 0
-                    }
-                    CelPhase::ScanPixel => {
-                        (self.cel_pending_addr & !CEL_HALFWORD_MASK) == 0
-                            && self.cel_pending_addr < RAM_END
-                            && !matches!(self.cel_pkt_mode, CelPacketMode::NeedRowHeader)
-                    }
-                    CelPhase::Idle | CelPhase::SetupWait | CelPhase::EndCcb => false,
-                }
+                };
+                effect != u64::MAX
+                    && self.pbus_effect.is_none()
+                    && self.audio_effect.is_none()
+                    && valid_pending
+                    && self.cel_pending_pixel == 0
+                    && in_quad
+                    && !matches!(self.cel_pkt_mode, CelPacketMode::NeedRowHeader)
             }
-            None => self.cel_pending_addr == 0 && self.cel_pending_pixel == 0,
+            CelRmwState::WriteReady => {
+                self.cel_effect.is_none()
+                    && valid_pending
+                    && in_quad
+                    && !matches!(self.cel_pkt_mode, CelPacketMode::NeedRowHeader)
+            }
+            CelRmwState::None => match self.cel_effect {
+                Some(effect) => {
+                    if effect == u64::MAX
+                        || self.pbus_effect.is_some()
+                        || self.audio_effect.is_some()
+                    {
+                        return false;
+                    }
+                    match self.cel_phase {
+                        CelPhase::FetchCcb => {
+                            self.cel_ccb_addr != 0
+                                && self.cel_pending_addr == 0
+                                && self.cel_pending_pixel == 0
+                        }
+                        CelPhase::ScanPixel => {
+                            valid_pending
+                                && !matches!(self.cel_pkt_mode, CelPacketMode::NeedRowHeader)
+                        }
+                        CelPhase::Idle | CelPhase::SetupWait | CelPhase::EndCcb => false,
+                    }
+                }
+                None => self.cel_pending_addr == 0 && self.cel_pending_pixel == 0,
+            },
         }
     }
 
@@ -526,6 +608,7 @@ impl Madam {
         let s = &self.state;
         CelSnapshot {
             phase: s.cel_phase,
+            rmw_state: s.cel_rmw_state,
             status: s.status,
             ccb_addr: s.cel_ccb_addr,
             next_ccb: s.cel_next_ccb,
@@ -642,6 +725,7 @@ impl Madam {
         self.state.cel_pending_addr = 0;
         self.state.cel_pending_pixel = 0;
         self.state.cel_burst_count = 0;
+        self.state.cel_rmw_state = CelRmwState::None;
         self.clear_cel_packed_transient();
     }
 
@@ -657,6 +741,7 @@ impl Madam {
 
     fn enter_end_ccb(&mut self, ready_at: u64) {
         self.clear_cel_packed_transient();
+        self.state.cel_rmw_state = CelRmwState::None;
         self.state.cel_phase = CelPhase::EndCcb;
         self.state.cel_ready_at = ready_at;
     }
@@ -688,8 +773,13 @@ impl Madam {
                 CelCommitOutcome::FetchedCcb(rec)
             }
             CelPhase::ScanPixel => {
-                let px = self.commit_pixel_write(at, bus_period, dram, vram);
-                CelCommitOutcome::WrotePixel(px)
+                if self.state.cel_rmw_state == CelRmwState::ReadingFb {
+                    let rd = self.commit_fb_read(at, bus_period, dram.bytes(), vram.bytes());
+                    CelCommitOutcome::ReadFbPixel(rd)
+                } else {
+                    let px = self.commit_pixel_write(at, bus_period, dram, vram);
+                    CelCommitOutcome::WrotePixel(px)
+                }
             }
             CelPhase::Idle | CelPhase::SetupWait | CelPhase::EndCcb => CelCommitOutcome::None,
         }
@@ -998,6 +1088,9 @@ impl Madam {
     }
 
     fn step_scan_pixel(&mut self, at: u64, bus_period: u64, dram: &[u8], vram: &[u8]) -> bool {
+        if self.state.cel_rmw_state == CelRmwState::WriteReady {
+            return self.grant_rmw_write(at, bus_period);
+        }
         let total_rows = total_source_rows(
             self.state.cel_flags,
             self.state.cel_pre0,
@@ -1220,12 +1313,12 @@ impl Madam {
     }
 
     fn process_decoded_sample(&mut self, raw: u16, at: u64, bus_period: u64) -> bool {
-        let Some(decoded) = self.decode_sample(raw) else {
+        if self.decode_sample(raw).is_none() {
             // Decoded RGB zero with BGND clear: transparent pixel (spec note 10).
             self.advance_source_sample();
             self.charge_pipeline(at, bus_period, CEL_TRANSPARENT_B_TICKS);
             return false;
-        };
+        }
 
         let corners = self.sample_corners();
         let (clip_x, clip_y) = self.clip_bounds();
@@ -1260,7 +1353,7 @@ impl Madam {
             WindingResult::Drawable => {}
         }
 
-        self.state.cel_cur_pixel = self.format_output_pixel(decoded, corners[0]);
+        self.state.cel_cur_pixel = raw;
         self.begin_sample_quad(corners, clip_x, clip_y, at, bus_period)
     }
 
@@ -1412,33 +1505,113 @@ impl Madam {
         false
     }
 
-    fn stage_current_quad_pixel(&mut self, at: u64, bus_period: u64) -> bool {
-        let fb_base = self.state.regctl[3] & CEL_ADDR_MASK;
-        let width_byte = ((self.state.regctl[0] >> 8) & 0xFF).to_le_bytes()[0];
-        let write_width = decode_regctl0_width(width_byte);
-        let x = u32::from(self.state.cel_quad_x);
-        let y = u32::from(self.state.cel_quad_y);
-        let word_offset = (x.saturating_add(write_width.saturating_mul(y >> 1))).saturating_mul(4);
-        let half_offset = (y & 1) << 1;
-        let phys = fb_base
-            .saturating_add(word_offset)
-            .saturating_add(half_offset);
+    fn current_fb_read_addr(&self) -> u32 {
+        let width_byte = (self.state.regctl[0] & 0xFF).to_le_bytes()[0];
+        fb_pixel_addr(
+            self.state.regctl[2],
+            width_byte,
+            self.state.cel_quad_x,
+            self.state.cel_quad_y,
+        )
+    }
 
-        if phys >= RAM_END {
+    fn current_fb_write_addr(&self) -> u32 {
+        let width_byte = ((self.state.regctl[0] >> 8) & 0xFF).to_le_bytes()[0];
+        fb_pixel_addr(
+            self.state.regctl[3],
+            width_byte,
+            self.state.cel_quad_x,
+            self.state.cel_quad_y,
+        )
+    }
+
+    fn grant_rmw_write(&mut self, at: u64, bus_period: u64) -> bool {
+        let effect = at.saturating_add(CEL_PIXEL_WRITE_B_TICKS.saturating_mul(bus_period));
+        if effect == u64::MAX {
+            return false;
+        }
+        self.state.cel_rmw_state = CelRmwState::None;
+        self.state.cel_effect = Some(effect);
+        true
+    }
+
+    fn stage_current_quad_pixel(&mut self, at: u64, bus_period: u64) -> bool {
+        let write_phys = self.current_fb_write_addr();
+        if write_phys >= RAM_END {
             self.record_priv_fault(PRIV_CEL_RANGE);
             self.step_after_pixel_commit(at);
             self.charge_pipeline(at, bus_period, CEL_CLIPPED_B_TICKS);
             return false;
         }
 
+        let decoded = self.decode_sample_raw(self.state.cel_cur_pixel);
+        if pixc_needs_fb(self.state.cel_flags, self.state.ppmpc, decoded.pos_v) {
+            let read_phys = self.current_fb_read_addr();
+            if read_phys >= RAM_END {
+                self.record_priv_fault(PRIV_CEL_RANGE);
+                self.step_after_pixel_commit(at);
+                self.charge_pipeline(at, bus_period, CEL_CLIPPED_B_TICKS);
+                return false;
+            }
+            let effect = at.saturating_add(CEL_PIXEL_READ_B_TICKS.saturating_mul(bus_period));
+            if effect == u64::MAX {
+                return false;
+            }
+            self.state.cel_rmw_state = CelRmwState::ReadingFb;
+            self.state.cel_pending_addr = read_phys & CEL_HALFWORD_MASK;
+            self.state.cel_pending_pixel = 0;
+            self.state.cel_effect = Some(effect);
+            return true;
+        }
+
         let effect = at.saturating_add(CEL_PIXEL_WRITE_B_TICKS.saturating_mul(bus_period));
         if effect == u64::MAX {
             return false;
         }
-        self.state.cel_pending_addr = phys & CEL_HALFWORD_MASK;
-        self.state.cel_pending_pixel = self.state.cel_cur_pixel;
+        let origin = self.sample_corners()[0];
+        let out_pixel = self.evaluate_pixc(decoded, None, origin);
+        self.state.cel_rmw_state = CelRmwState::None;
+        self.state.cel_pending_addr = write_phys & CEL_HALFWORD_MASK;
+        self.state.cel_pending_pixel = out_pixel;
         self.state.cel_effect = Some(effect);
         true
+    }
+
+    fn commit_fb_read(&mut self, at: u64, bus_period: u64, dram: &[u8], vram: &[u8]) -> CelFbRead {
+        let addr = self.state.cel_pending_addr;
+        let fb_raw = read_ram_halfword(addr, dram, vram).unwrap_or(0);
+        let decoded = self.decode_sample_raw(self.state.cel_cur_pixel);
+        let origin = self.sample_corners()[0];
+        let out_pixel = self.evaluate_pixc(decoded, Some(fb_raw), origin);
+
+        self.state.cel_burst_count = self
+            .state
+            .cel_burst_count
+            .saturating_add(1)
+            .min(CEL_BURST_MAX);
+
+        let write_phys = self.current_fb_write_addr();
+        if write_phys >= RAM_END {
+            self.record_priv_fault(PRIV_CEL_RANGE);
+            self.state.cel_rmw_state = CelRmwState::None;
+            self.state.cel_pending_addr = 0;
+            self.state.cel_pending_pixel = 0;
+            self.step_after_pixel_commit(at);
+            self.charge_pipeline(at, bus_period, CEL_CLIPPED_B_TICKS);
+        } else {
+            self.state.cel_rmw_state = CelRmwState::WriteReady;
+            self.state.cel_pending_addr = write_phys & CEL_HALFWORD_MASK;
+            self.state.cel_pending_pixel = out_pixel;
+        }
+
+        let grant = at.saturating_sub(CEL_PIXEL_READ_B_TICKS.saturating_mul(bus_period));
+        let seq = self.next_cel_seq();
+        CelFbRead {
+            seq,
+            addr,
+            pixel: fb_raw,
+            grant,
+        }
     }
 
     fn commit_pixel_write(
@@ -1644,9 +1817,9 @@ impl Madam {
     }
 
     /// Decodes a coded (1/2/4/6/8/16 bpp via `PLUT`/`PLUTA`) or uncoded (8/16 bpp)
-    /// source sample to RGB555 plus decoded `V`/`H` subposition bits (spec note 6).
-    /// Returns `None` if decoded RGB is zero and `CCB_BGND` is clear.
-    fn decode_sample(&self, raw: u16) -> Option<DecodedPixel> {
+    /// source sample to RGB555, `V`/`H` subposition bits, and per-channel AMV
+    /// factors (`1..=8`, spec note 6).
+    fn decode_sample_raw(&self, raw: u16) -> DecodedPixel {
         let flags = self.state.cel_flags;
         let pre0 = self.state.cel_pre0;
         let pre1 = self.state.cel_pre1;
@@ -1654,22 +1827,29 @@ impl Madam {
         let packed = (flags & ccb_flags::PACKED) != 0;
         let linear = (pre0 & PRE0_LINEAR) != 0;
 
-        let (r, g, b, pos_v, pos_h) = if linear {
+        if linear {
             if bpp == BPP_16 {
-                let r5 = (raw >> 10) & 0x1F;
-                let g5 = (raw >> 5) & 0x1F;
+                let r = (raw >> 10) & 0x1F;
+                let g = (raw >> 5) & 0x1F;
                 let lsb_sel = if packed {
                     (self.state.cel_ctl0 >> cel_ctl0::IPNLSB_SHIFT) & 0x3
                 } else {
                     (pre1 >> 12) & 0x3
                 };
-                let b5 = (raw & 0x1E) | select_blue_lsb(raw, lsb_sel);
-                (r5, g5, b5, (raw >> 15) & 1, raw & 1)
+                let b = (raw & 0x1E) | select_blue_lsb(raw, lsb_sel);
+                DecodedPixel {
+                    r,
+                    g,
+                    b,
+                    pos_v: (raw >> 15) & 1,
+                    pos_h: raw & 1,
+                    amv: [1, 1, 1],
+                }
             } else {
                 let r3 = (raw >> 5) & 0x07;
                 let g3 = (raw >> 2) & 0x07;
                 let b2 = raw & 0x03;
-                let (r5, g5, b5) = if (pre0 & PRE0_REP8) != 0 {
+                let (r, g, b) = if (pre0 & PRE0_REP8) != 0 {
                     (
                         (r3 << 2) | (r3 >> 1),
                         (g3 << 2) | (g3 >> 1),
@@ -1679,15 +1859,22 @@ impl Madam {
                     (r3 << 2, g3 << 2, b2 << 3)
                 };
                 // Decoded blue LSB for PLUTPOS H (spec note 8, U-1031).
-                (r5, g5, b5, 0, b5 & 1)
+                DecodedPixel {
+                    r,
+                    g,
+                    b,
+                    pos_v: 0,
+                    pos_h: b & 1,
+                    amv: [1, 1, 1],
+                }
             }
         } else {
             let idx = plut_index(bpp, flags, raw);
             let entry = self.state.plut[idx];
-            let r5 = (entry >> 10) & 0x1F;
-            let g5 = (entry >> 5) & 0x1F;
+            let r = (entry >> 10) & 0x1F;
+            let g = (entry >> 5) & 0x1F;
             let ipnlsb = (self.state.cel_ctl0 >> cel_ctl0::IPNLSB_SHIFT) & 0x3;
-            let b5 = (entry & 0x1E) | select_blue_lsb(entry, ipnlsb);
+            let b = (entry & 0x1E) | select_blue_lsb(entry, ipnlsb);
             // Spec note 6: P comes from PLUT bit 15 for 1/2/4/coded 8 bpp,
             // source bit 5 for coded 6 bpp, and source bit 15 for coded 16 bpp.
             let pos_v = match bpp {
@@ -1695,39 +1882,100 @@ impl Madam {
                 BPP_16 => (raw >> 15) & 1,
                 _ => (entry >> 15) & 1,
             };
-            (r5, g5, b5, pos_v, entry & 1)
-        };
+            // Spec note 6: Coded 8 uses source [7:5] as common AMV; coded 16 uses
+            // [13:11]/[10:8]/[7:5] as R/G/B AMVs; formats without AMV use factor 1.
+            let amv = match bpp {
+                BPP_8 => {
+                    let common = ((raw >> 5) & 0x07) + 1;
+                    [common, common, common]
+                }
+                BPP_16 => [
+                    ((raw >> 11) & 0x07) + 1,
+                    ((raw >> 8) & 0x07) + 1,
+                    ((raw >> 5) & 0x07) + 1,
+                ],
+                _ => [1, 1, 1],
+            };
+            DecodedPixel {
+                r,
+                g,
+                b,
+                pos_v,
+                pos_h: entry & 1,
+                amv,
+            }
+        }
+    }
 
-        if (r | g | b) == 0 && (flags & ccb_flags::BGND) == 0 {
+    /// Decodes a source sample and applies the post-PLUT RGB zero transparency
+    /// test (`BGND` clear drops RGB zero before PIXC, spec notes 6 & 8).
+    fn decode_sample(&self, raw: u16) -> Option<DecodedPixel> {
+        let decoded = self.decode_sample_raw(raw);
+        if (decoded.r | decoded.g | decoded.b) == 0 && (self.state.cel_flags & ccb_flags::BGND) == 0
+        {
             return None;
         }
-        Some(DecodedPixel {
-            r,
-            g,
-            b,
-            pos_v,
-            pos_h,
-        })
+        Some(decoded)
+    }
+
+    /// Decodes a 16-bit framebuffer pixel using `CCOBCTL0.FB_LSB_SHIFT`.
+    fn decode_fb_pixel(&self, fb_raw: u16) -> (u16, u16, u16) {
+        let fb_r = (fb_raw >> 10) & 0x1F;
+        let fb_g = (fb_raw >> 5) & 0x1F;
+        let lsb_sel = (self.state.cel_ctl0 >> cel_ctl0::FB_LSB_SHIFT) & 0x3;
+        let fb_b = (fb_raw & 0x1E) | select_blue_lsb(fb_raw, lsb_sel);
+        (fb_r, fb_g, fb_b)
+    }
+
+    /// Evaluates the full MADAM PIXC pixel processor across R/G/B channels and
+    /// routes corner/PLUT/`CFBDSUB` subposition bits (`lib.rs` notes 7–8, `U-1031`).
+    fn evaluate_pixc(&self, decoded: DecodedPixel, fb_raw: Option<u16>, origin: (i64, i64)) -> u16 {
+        let flags = self.state.cel_flags;
+        let pover = (flags & ccb_flags::POVER_MASK) >> 7;
+        let fb_word = fb_raw.unwrap_or(0);
+        // Spec table (`lib.rs` CCB word 0): 00 per pixel, 01 reserved (falls back
+        // to per-pixel P pending U-1031 hardware capture), 10 force 0, 11 force 1.
+        let p_bit = match pover {
+            0 | 1 => decoded.pos_v,
+            2 => 0,
+            _ => 1,
+        };
+        let pixc = select_pixc_half(self.state.ppmpc, p_bit);
+        let (fb_r, fb_g, fb_b) = self.decode_fb_pixel(fb_word);
+
+        let out_r = eval_pixc_channel(decoded.r, fb_r, decoded.amv[0], pixc, flags);
+        let out_g = eval_pixc_channel(decoded.g, fb_g, decoded.amv[1], pixc, flags);
+        let out_b = eval_pixc_channel(decoded.b, fb_b, decoded.amv[2], pixc, flags);
+
+        let fb_sub = (self.state.cel_ctl0 & cel_ctl0::CFBDSUB) != 0 && pixc_half_reads_fb(pixc);
+        let (pos_v, pos_h) = if fb_sub {
+            ((fb_word >> 15) & 1, fb_word & 1)
+        } else if (flags & ccb_flags::PLUTPOS) != 0 {
+            (decoded.pos_v, decoded.pos_h)
+        } else {
+            (
+                u16::from(((origin.1 >> 19) & 1) != 0),
+                u16::from(((origin.0 >> 19) & 1) != 0),
+            )
+        };
+
+        self.format_output_pixel(out_r, out_g, out_b, pos_v, pos_h)
     }
 
     /// Applies black promotion (`NOBLK`), `CCOBCTL0` bit 15 / bit 0 selection,
     /// and `SWAPHV` / `PRE1.NOSWAP` subposition routing (spec note 8).
-    fn format_output_pixel(&self, decoded: DecodedPixel, origin: (i64, i64)) -> u16 {
-        let mut r = decoded.r;
-        let g = decoded.g;
-        let b = decoded.b;
+    fn format_output_pixel(
+        &self,
+        mut r: u16,
+        g: u16,
+        b: u16,
+        mut pos_v: u16,
+        mut pos_h: u16,
+    ) -> u16 {
         let flags = self.state.cel_flags;
         if (r | g | b) == 0 && (flags & ccb_flags::NOBLK) == 0 {
             r = 1; // Promote output black 0x0000 -> 0x0400 (red bit 0).
         }
-
-        let (mut pos_v, mut pos_h) = if (flags & ccb_flags::PLUTPOS) != 0 {
-            (decoded.pos_v, decoded.pos_h)
-        } else {
-            let v = u16::from(((origin.1 >> 19) & 1) != 0);
-            let h = u16::from(((origin.0 >> 19) & 1) != 0);
-            (v, h)
-        };
 
         let swaphv = (self.state.cel_ctl0 & cel_ctl0::SWAPHV) != 0;
         let noswap = (flags & ccb_flags::PACKED) == 0 && (self.state.cel_pre1 & PRE1_NOSWAP) != 0;
@@ -1746,7 +1994,7 @@ impl Madam {
         let bit0 = match bit0_sel {
             1 => 1u16,
             2 => b & 1,
-            // Emits PLUTPOS/corner H, superseding IPNLSB (U-1031).
+            // Emits PLUTPOS/CFBDSUB/corner H, superseding IPNLSB (U-1031).
             3 => pos_h,
             _ => 0u16,
         };
@@ -1833,6 +2081,128 @@ const fn select_blue_lsb(word: u16, sel: u32) -> u16 {
         2 => (word >> 4) & 1,
         _ => (word >> 5) & 1,
     }
+}
+
+fn select_pixc_half(ppmpc: u32, p_bit: u16) -> u16 {
+    let half = if p_bit != 0 { ppmpc >> 16 } else { ppmpc };
+    let [lo, hi, ..] = half.to_le_bytes();
+    u16::from_le_bytes([lo, hi])
+}
+
+const fn pixc_half_reads_fb(pixc: u16) -> bool {
+    let primary_sel = (pixc >> 15) & 1;
+    let second_sel = (pixc >> 6) & 3;
+    primary_sel == 1 || second_sel == 2
+}
+
+fn pixc_needs_fb(flags: u32, ppmpc: u32, decoded_p: u16) -> bool {
+    let pover = (flags & ccb_flags::POVER_MASK) >> 7;
+    let p_bit = match pover {
+        // POVER=01 is reserved (`lib.rs` CCB table, U-1031) and falls back to
+        // per-pixel P without forcing a framebuffer read.
+        0 | 1 => decoded_p,
+        2 => 0,
+        _ => 1,
+    };
+    pixc_half_reads_fb(select_pixc_half(ppmpc, p_bit))
+}
+
+const fn primary_div_shift(div_code: u16) -> u32 {
+    match div_code & 0x3 {
+        0 => 4, // /16
+        1 => 1, // /2
+        2 => 2, // /4
+        _ => 3, // /8
+    }
+}
+
+fn eval_pixc_channel(src_val: u16, fb_val: u16, amv_factor: u16, pixc: u16, flags: u32) -> u16 {
+    let primary_sel = (pixc >> 15) & 1;
+    let ms_sel = (pixc >> 13) & 3;
+    let mf_bits = (pixc >> 10) & 7;
+    let div_code = (pixc >> 8) & 3;
+    let second_sel = (pixc >> 6) & 3;
+    let av_bits = (pixc >> 1) & 0x1F;
+    let final_halve = (pixc & 1) != 0;
+    let useav = (flags & ccb_flags::USEAV) != 0;
+    let pxor = (flags & ccb_flags::PXOR) != 0;
+
+    let primary_in = if primary_sel != 0 { fb_val } else { src_val };
+    let (mult_factor, pdv_code) = match ms_sel {
+        0 => (mf_bits + 1, div_code),
+        1 => (amv_factor, div_code),
+        // Spec note 7 / U-1031: Opera fallback uses upper 3 decoded bits as MF
+        // and, for MS=2, the low 2 decoded bits as DF.
+        2 => (((src_val >> 2) & 7) + 1, src_val & 3),
+        _ => (((src_val >> 2) & 7) + 1, div_code),
+    };
+    let primary_scaled = i32::from((primary_in * mult_factor) >> primary_div_shift(pdv_code));
+
+    let second_raw = match second_sel {
+        0 => 0,
+        // Spec note 7 / U-1031: AV is an unsigned immediate when USEAV is clear;
+        // under USEAV=1 the AV field carries math controls, so 2S=01 yields 0.
+        1 => {
+            if useav {
+                0
+            } else {
+                av_bits
+            }
+        }
+        2 => fb_val,
+        _ => src_val,
+    };
+
+    let (second_scaled, subtract, wrap_out) = if useav {
+        let sec_div = (av_bits >> 3) & 3;
+        let wrap_out = (av_bits & 4) != 0;
+        let sign_extend = (av_bits & 2) != 0;
+        let subtract = (av_bits & 1) != 0;
+        let second_val = if sign_extend && second_raw >= 16 {
+            i32::from(second_raw) - 32
+        } else {
+            i32::from(second_raw)
+        };
+        let second_shift = match sec_div {
+            0 => 0u32,
+            1 => 1u32,
+            2 => 2u32,
+            // Spec note 7 / U-1031: USEAV secondary divider code 3 derives the
+            // shift factor from the decoded component's low 2 bits (/1, /2, /4, /8).
+            _ => u32::from(src_val & 3),
+        };
+        (second_val >> second_shift, subtract, wrap_out)
+    } else {
+        (i32::from(second_raw), false, false)
+    };
+
+    let combined = if pxor {
+        // Spec note 7 / U-1031: 7-bit primary scaled value XOR 5-bit secondary.
+        (primary_scaled & 0x7F) ^ (second_scaled & 0x1F)
+    } else if subtract {
+        primary_scaled - second_scaled
+    } else {
+        primary_scaled + second_scaled
+    };
+
+    let shifted = if final_halve { combined >> 1 } else { combined };
+    let result = if wrap_out {
+        shifted & 0x1F
+    } else {
+        shifted.clamp(0, 31)
+    };
+    u16::try_from(result).unwrap_or(0)
+}
+
+fn fb_pixel_addr(base: u32, width_code: u8, x: u16, y: u16) -> u32 {
+    let width = decode_regctl0_width(width_code);
+    let x32 = u32::from(x);
+    let y32 = u32::from(y);
+    let word_offset = (x32.saturating_add(width.saturating_mul(y32 >> 1))).saturating_mul(4);
+    let half_offset = (y32 & 1) << 1;
+    (base & CEL_ADDR_MASK)
+        .saturating_add(word_offset)
+        .saturating_add(half_offset)
 }
 
 fn plut_index(bpp: u32, flags: u32, raw: u16) -> usize {

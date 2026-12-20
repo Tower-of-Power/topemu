@@ -59,6 +59,25 @@ pub enum Port {
     Two,
 }
 
+/// One host control bound to one button on a multi-seat console (`seat` in `0..8`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SeatBinding {
+    pub control: Control,
+    pub seat: u8,
+    pub button: Button,
+}
+
+impl SeatBinding {
+    #[must_use]
+    pub const fn new(control: Control, seat: u8, button: Button) -> Self {
+        Self {
+            control,
+            seat,
+            button,
+        }
+    }
+}
+
 /// The desktop's independent controller maps.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Layout {
@@ -78,10 +97,12 @@ pub enum Layout {
     Lynx,
     /// Super Nintendo / Super Famicom: D-pad, B, Y, A, X, L, R, Start, Select.
     Snes,
+    /// Hosted libretro cores with two 12-button `RetroPad` controllers.
+    Libretro,
 }
 
 impl Layout {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::MegaDrive,
         Self::MasterSystem,
         Self::GameGear,
@@ -92,6 +113,7 @@ impl Layout {
         Self::GameBoy,
         Self::Lynx,
         Self::Snes,
+        Self::Libretro,
     ];
 
     #[must_use]
@@ -114,6 +136,7 @@ impl Layout {
             Self::GameBoy => ("gb_bindings", "game_gb_bindings"),
             Self::Lynx => ("lynx_bindings", "game_lynx_bindings"),
             Self::Snes => ("snes_bindings", "game_snes_bindings"),
+            Self::Libretro => ("libretro_bindings", "game_libretro_bindings"),
         }
     }
 
@@ -121,6 +144,9 @@ impl Layout {
     pub fn defaults(self) -> Vec<Binding> {
         if self == Self::MegaDrive {
             return default_bindings();
+        }
+        if self == Self::Libretro {
+            return default_libretro_bindings();
         }
         if self == Self::Snes {
             return default_snes_bindings();
@@ -218,6 +244,21 @@ pub(crate) fn default_snes_bindings() -> Vec<Binding> {
     let mut bindings = default_bindings();
     // Bind Select to R (USB HID 0x15) on Port 1 so all 12 SNES buttons have keyboard defaults.
     bindings.push(Binding::new(Control::Key(0x15), Port::One, Button::Select));
+    bindings
+}
+
+pub(crate) fn default_libretro_bindings() -> Vec<Binding> {
+    let mut bindings = default_snes_bindings();
+    // Port 2 uses IJKL for directions and N/M/comma/period for faces.
+    let keys = [
+        0x10, 0x11, 0x1c, 0x18, 0x0c, 0x0e, 0x0d, 0x0f, 0x37, 0x36, 0x19, 0x05,
+    ];
+    bindings.extend(
+        BUTTONS
+            .into_iter()
+            .zip(keys)
+            .map(|(button, key)| Binding::new(Control::Key(key), Port::Two, button)),
+    );
     bindings
 }
 
@@ -802,6 +843,7 @@ pub struct Input {
     pbc: bool,
     previous_devices: [Option<u32>; 2],
     linked_game_gears: bool,
+    seat_bindings: Option<(u8, Vec<SeatBinding>)>,
     keyboard_capacity: usize,
     adapter_keys: BTreeMap<(usize, u16), u8>,
     atari: atari::State,
@@ -838,6 +880,7 @@ impl Input {
             pbc: false,
             previous_devices: [None; 2],
             linked_game_gears: false,
+            seat_bindings: None,
             keyboard_capacity: 16,
             adapter_keys: BTreeMap::new(),
             atari: atari::State::default(),
@@ -885,6 +928,17 @@ impl Input {
     pub fn with_linked_game_gears(mut self) -> Self {
         self.linked_game_gears = true;
         self
+    }
+
+    /// Route host controls to `2..=8` multi-seat console ports (`0..seats`).
+    #[must_use]
+    pub fn with_seat_bindings(mut self, seats: u8, bindings: Vec<SeatBinding>) -> Self {
+        self.seat_bindings = Some((seats.clamp(2, 8), bindings));
+        self
+    }
+
+    pub(crate) fn set_seat_bindings(&mut self, seats: u8, bindings: Vec<SeatBinding>) {
+        self.seat_bindings = Some((seats.clamp(2, 8), bindings));
     }
 
     /// Sample the converter's independent Pause transitions in poll order.
@@ -938,11 +992,58 @@ impl Input {
         }
         self.last_field = Some(field);
         self.observe_devices(devices);
+        if let Some((seats, seat_bindings)) = &self.seat_bindings {
+            let count = usize::from(*seats).min(8);
+            let seat_masks = |pressed: &BTreeSet<Control>| {
+                let mut masks = [0u16; 8];
+                for binding in seat_bindings {
+                    let seat = usize::from(binding.seat);
+                    if seat < count && pressed.contains(&binding.control) {
+                        masks[seat] |= 1 << (binding.button as u8);
+                    }
+                }
+                masks
+            };
+            let pad = |seat: usize, buttons| HostEvent {
+                at: Some(cut),
+                kind: HostEventKind::Pad {
+                    port: u32::try_from(seat).expect("seat index fits u32"),
+                    buttons,
+                },
+            };
+            let mut levels = seat_masks(&self.pressed);
+            let mut sent = [false; 8];
+            let mut result = Ok(());
+            self.provider.poll(field, &mut |change| {
+                apply_change(&mut self.pressed, change);
+                let next = seat_masks(&self.pressed);
+                for seat in 0..count {
+                    if next[seat] != levels[seat] {
+                        result = result.and_then(|()| push(pad(seat, next[seat])));
+                        sent[seat] = true;
+                    }
+                }
+                levels = next;
+            });
+            result?;
+            for (seat, buttons) in seat_masks(&self.pressed)
+                .into_iter()
+                .take(count)
+                .enumerate()
+            {
+                if !sent[seat] {
+                    push(pad(seat, buttons))?;
+                }
+            }
+            return Ok(());
+        }
         if self.layout == Layout::Atari2600 {
             return self.latch_atari(field, cut, devices, push);
         }
+        // Hosted cores take live pad levels at the next run.
+        let at = (self.layout != Layout::Libretro).then_some(cut);
         let pad = |port: usize, buttons| HostEvent {
-            at: Some(cut),
+            at,
             kind: HostEventKind::Pad {
                 port: [0, 1][port],
                 buttons,
@@ -1303,6 +1404,9 @@ impl Input {
                 }
             }
         }
+        if self.layout == Layout::Snes {
+            self.latch_snes_pointer(cut, devices, &mut push)?;
+        }
         if self.layout == Layout::Snes && devices[1] == Some(top_session::SNES_MULTITAP) {
             let map = self.profiles.devices.get(&(1, Profile::SnesMultitap));
             for socket in 0..4u8 {
@@ -1325,6 +1429,76 @@ impl Input {
                         port: 1,
                         socket,
                         buttons,
+                    },
+                })?;
+            }
+        }
+        Ok(())
+    }
+
+    fn latch_snes_pointer(
+        &mut self,
+        cut: Time,
+        devices: [Option<u32>; 2],
+        mut push: impl FnMut(HostEvent) -> Result<(), EventError>,
+    ) -> Result<(), EventError> {
+        if devices.contains(&Some(top_session::SNES_MOUSE)) {
+            let mouse = self.provider.mouse();
+            for (port, device) in [0, 1].into_iter().zip(devices) {
+                if device == Some(top_session::SNES_MOUSE) {
+                    push(HostEvent {
+                        at: Some(cut),
+                        kind: HostEventKind::Mouse {
+                            port,
+                            dx: i32::from(mouse.delta[0]),
+                            dy: -i32::from(mouse.delta[1]),
+                            buttons: mouse.buttons & 3,
+                        },
+                    })?;
+                }
+            }
+        }
+        let device = devices[1];
+        if matches!(
+            device,
+            Some(
+                top_session::SNES_SUPER_SCOPE
+                    | top_session::SNES_JUSTIFIER
+                    | top_session::SNES_DUAL_JUSTIFIER
+            )
+        ) {
+            let mut input = self.provider.gun().unwrap_or_default();
+            if !input.offscreen {
+                // The first rendered row is PPU scanline 1.
+                input.y = input.y.saturating_add(1);
+            }
+            let dual = device == Some(top_session::SNES_DUAL_JUSTIFIER);
+            let blue = if dual {
+                GunInput {
+                    buttons: input.buttons & 3,
+                    ..input
+                }
+            } else {
+                input
+            };
+            push(HostEvent {
+                at: Some(cut),
+                kind: HostEventKind::Gun {
+                    port: 1,
+                    secondary: false,
+                    input: blue,
+                },
+            })?;
+            if dual {
+                push(HostEvent {
+                    at: Some(cut),
+                    kind: HostEventKind::Gun {
+                        port: 1,
+                        secondary: true,
+                        input: GunInput {
+                            buttons: (input.buttons >> 2) & 3,
+                            ..input
+                        },
                     },
                 })?;
             }
@@ -1475,6 +1649,63 @@ mod tests {
             .filter(|b| b.port == port && b.button == button)
             .map(|b| b.control)
             .collect()
+    }
+
+    #[test]
+    fn libretro_defaults_cover_two_complete_retropads() {
+        let layout = Layout::Libretro;
+        assert!(Layout::ALL.contains(&layout));
+        assert_eq!(layout.ports(), 2);
+        assert_eq!(
+            layout.config_keys(),
+            ("libretro_bindings", "game_libretro_bindings")
+        );
+        let bindings = layout.defaults();
+        assert_eq!(
+            crate::config::Config::default().bindings(layout),
+            bindings.as_slice()
+        );
+        assert_eq!(bindings.len(), 48);
+        let mut keyboard = BTreeSet::new();
+        for (slot, port) in [(0, Port::One), (1, Port::Two)] {
+            for button in BUTTONS {
+                let controls = row(&bindings, port, button);
+                assert_eq!(controls.len(), 2);
+                assert!(controls.contains(&Control::Gamepad(slot, button)));
+                let key = controls
+                    .into_iter()
+                    .find(|control| control.is_key())
+                    .unwrap();
+                assert!(keyboard.insert(key));
+            }
+        }
+    }
+
+    #[test]
+    fn libretro_latches_pad_input_without_timestamps() {
+        let mut provider = ScriptedInput::default();
+        for (slot, button) in [(0, Button::B), (1, Button::R)] {
+            provider.push(
+                0,
+                ControlChange {
+                    control: Control::Gamepad(slot, button),
+                    pressed: true,
+                },
+            );
+        }
+        let layout = Layout::Libretro;
+        let mut input = Input::for_layout(provider, layout.defaults(), layout);
+        let mut pads = [0; 2];
+        input
+            .latch(0, Time::default(), [Some(1); 2], |event| {
+                assert_eq!(event.at, None);
+                if let HostEventKind::Pad { port, buttons } = event.kind {
+                    pads[usize::try_from(port).unwrap()] = buttons;
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(pads, [1 << Button::B as u8, 1 << Button::R as u8]);
     }
 
     /// The reference 342 review's case: a game stores Up before Start. Rebinding
@@ -1835,6 +2066,57 @@ mod gun_tests {
             .unwrap();
         assert_eq!(events.len(), 6);
         assert_eq!(events[5].at, Some(Time::md(100)));
+    }
+
+    #[test]
+    fn multi_seat_bindings_route_controllers_independently_across_eight_seats() {
+        let mut script = ScriptedInput::default();
+        // Press A on gamepad 0 (Seat A), B on key 0x11 (Seat B), and Start on gamepad 7 (Seat H).
+        script.push(
+            0,
+            ControlChange {
+                control: Control::Gamepad(0, Button::A),
+                pressed: true,
+            },
+        );
+        script.push(
+            0,
+            ControlChange {
+                control: Control::Key(0x11),
+                pressed: true,
+            },
+        );
+        script.push(
+            0,
+            ControlChange {
+                control: Control::Gamepad(7, Button::Start),
+                pressed: true,
+            },
+        );
+        let bindings = vec![
+            SeatBinding::new(Control::Gamepad(0, Button::A), 0, Button::A),
+            SeatBinding::new(Control::Key(0x11), 1, Button::B),
+            SeatBinding::new(Control::Gamepad(7, Button::Start), 7, Button::Start),
+        ];
+        let mut input =
+            Input::for_layout(script, Vec::new(), Layout::Lynx).with_seat_bindings(8, bindings);
+        let mut events = Vec::new();
+        input
+            .latch(0, Time::lynx(0), [None; 2], |ev| {
+                events.push(ev);
+                Ok(())
+            })
+            .unwrap();
+        let pad_for = |port: u32| {
+            events.iter().rev().find_map(|ev| match ev.kind {
+                HostEventKind::Pad { port: p, buttons } if p == port => Some(buttons),
+                _ => None,
+            })
+        };
+        assert_eq!(pad_for(0), Some(1 << (Button::A as u8)));
+        assert_eq!(pad_for(1), Some(1 << (Button::B as u8)));
+        assert_eq!(pad_for(2), Some(0));
+        assert_eq!(pad_for(7), Some(1 << (Button::Start as u8)));
     }
 }
 

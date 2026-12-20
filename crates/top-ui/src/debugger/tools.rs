@@ -5,9 +5,9 @@ mod beam;
 mod faults;
 mod gb_apu;
 mod gb_events;
-mod gb_faults;
 mod gb_mapper;
 mod gb_ppu;
+mod guest_faults;
 mod inspection;
 mod lynx_audio;
 mod lynx_events;
@@ -19,15 +19,17 @@ mod profile;
 mod render;
 mod search;
 pub(super) mod tdo_audio;
+pub(super) mod tdo_system;
+pub(super) mod tdo_video;
 pub(super) mod ym2610;
 use super::{Command, Debugger, DebuggerPreset, View, hardware::Hardware};
 use egui::Ui;
 use top_host_api::{
     A2600Debug, A2600EventsView, A2600FaultsView, A2600RenderFrame, A2600RenderOptions,
     AddressSpace, BusIrqView, CdlFlags, CdlSummary, DebugCpu, DebugError, DmaFifoView, FreezeEntry,
-    GbApuView, GbEventsView, GbFaultsView, GbMapperDebug, LspcView, LynxEventsView, MdAudioDebug,
-    NeoBusView, NeoEventsView, NeoSystemDebug, Probe, TraceLogView, TranscriptView, VdpRasterView,
-    WorkspaceCommand as Action, Ym2610Debug, Ym2610VgmCapture,
+    GbApuView, GbEventsView, GbMapperDebug, GuestFaultsView, LspcView, LynxEventsView,
+    MdAudioDebug, NeoBusView, NeoEventsView, NeoSystemDebug, Probe, TraceLogView, TranscriptView,
+    VdpRasterView, WorkspaceCommand as Action, Ym2610Debug, Ym2610VgmCapture,
 };
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
@@ -159,9 +161,11 @@ pub(super) enum Data {
         on: bool,
         view: Option<Box<A2600FaultsView>>,
     },
-    GbFaults {
+    GuestFaults {
         on: bool,
-        view: Option<Box<GbFaultsView>>,
+        view: Option<Box<GuestFaultsView>>,
+        toggle: top_host_api::WorkspaceCommand,
+        clear: top_host_api::WorkspaceCommand,
     },
     /// An Atari 2600 probe on the debug render panel: its options and the frame.
     A2600Render(A2600RenderOptions, Option<Box<A2600RenderFrame>>),
@@ -252,7 +256,10 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
     if probe.neogeo_system_supported() {
         panels.push(Panel::NeoSystem);
     }
-    if probe.a2600_faults_tracking().is_some() || probe.gb_faults_tracking().is_some() {
+    if probe.a2600_faults_tracking().is_some()
+        || probe.gb_faults_tracking().is_some()
+        || probe.lynx_faults_tracking().is_some()
+    {
         panels.push(Panel::Faults);
     }
     if probe.a2600_render().is_some() {
@@ -449,7 +456,20 @@ impl Request {
             Panel::Faults => {
                 if let Some(on) = probe.gb_faults_tracking() {
                     let view = probe.gb_faults_view().ok().map(Box::new);
-                    Data::GbFaults { on, view }
+                    Data::GuestFaults {
+                        on,
+                        view,
+                        toggle: Action::GbFaults(!on),
+                        clear: Action::ClearGbFaults,
+                    }
+                } else if let Some(on) = probe.lynx_faults_tracking() {
+                    let view = probe.lynx_faults_view().ok().map(Box::new);
+                    Data::GuestFaults {
+                        on,
+                        view,
+                        toggle: Action::LynxFaults(!on),
+                        clear: Action::ClearLynxFaults,
+                    }
                 } else {
                     let on = probe.a2600_faults_tracking()?;
                     let view = on
@@ -843,9 +863,15 @@ impl Tools {
                 }
                 None
             }
-            (Panel::Faults, Data::GbFaults { on, view }) => {
-                gb_faults::show(ui, *on, view.as_deref())
-            }
+            (
+                Panel::Faults,
+                Data::GuestFaults {
+                    on,
+                    view,
+                    toggle,
+                    clear,
+                },
+            ) => guest_faults::show(ui, *on, view.as_deref(), toggle.clone(), clear.clone()),
             (Panel::Faults, Data::A2600Faults { on, view }) => {
                 faults::show(ui, *on, view.as_deref())
             }

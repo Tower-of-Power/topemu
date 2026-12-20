@@ -1176,3 +1176,25 @@ fn holy_mapperel_fme7_fixtures_boot() {
         );
     }
 }
+
+const HOLY_MAPPEREL_LATCH_CASES: &[(&str, &str)] = &[
+    (
+        "testroms/nes/holy-mapperel/testroms/M9_P128K_C64K.nes",
+        "19ab7c11d4b68a88e37d76d83c9076785fa87e68da4b21ab5a8f5cd32dac7696",
+    ),
+    (
+        "testroms/nes/holy-mapperel/testroms/M10_P128K_C64K_S8K.nes",
+        "adcb2f6e4b67795a99ea0515cf71e3ef30f1b37e5a42643048342e19a14b33b7",
+    ),
+    (
+        "testroms/nes/holy-mapperel/testroms/M10_P128K_C64K_W8K.nes",
+        "8fd3397559d50f36823ec1b4a15d4795cfa5a43d5334a463e45480cf894e4898",
+    ),
+];
+
+/// Verify the pinned images and execute their initialization frames.
+#[test]
+#[ignore = "requires $TOP_CORPUS_DIR/testroms/nes/holy-mapperel/testroms"]
+fn holy_mapperel_latch_fixtures_boot() {
+    boot_holy_mapperel_fixtures(HOLY_MAPPEREL_LATCH_CASES);
+}
