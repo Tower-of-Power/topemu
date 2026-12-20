@@ -98,9 +98,9 @@
 //!   (song model, pitch and volume ranges).
 
 use crate::{
-    ENGINE, Effect, Expansion, FmInstrument, Id, Instrument, Layout, Note, Operator, PsgInstrument,
-    RenderProfile, RhythmInstrument, Row, SCHEMA, Song, System, TiaInstrument, Ym2413Instrument,
-    format,
+    ENGINE, Effect, Expansion, FmInstrument, Id, Instrument, Layout, LynxInstrument, Note,
+    Operator, PsgInstrument, RenderProfile, RhythmInstrument, Row, SCHEMA, Song, System,
+    TiaInstrument, Ym2413Instrument, format,
 };
 use std::collections::BTreeMap;
 use std::fmt;
@@ -269,7 +269,7 @@ fn is_percussion_channel(target: System, channel: usize) -> bool {
         System::Sms | System::Gg | System::Sg1000 | System::SmsFm => channel == 3,
         System::SmsFmRhythm => channel == 3 || channel >= 10,
         System::Ngcd | System::NeoGeo => channel >= 7,
-        System::A2600 | System::Ngp => false,
+        System::A2600 | System::Ngp | System::Lynx => false,
     }
 }
 
@@ -347,6 +347,7 @@ fn instrument_default_volume(instrument: &Instrument, vol_max: u8) -> u8 {
         Instrument::Ym2413(opll) => opll.volume.min(vol_max),
         Instrument::Rhythm(rhythm) => rhythm.volume.min(vol_max),
         Instrument::Tia(tia) => tia.volume.min(vol_max),
+        Instrument::Lynx(lynx) => lynx.volume.min(vol_max),
     }
 }
 
@@ -1073,13 +1074,24 @@ pub fn import_smf(bytes: &[u8], options: ImportOptions) -> Result<ImportResult, 
 }
 
 fn default_instrument(target: System, channel: usize) -> (u8, Instrument) {
-    // Kind tags: 0 = FM, 1 = PSG, 2 = YM2413, 3 = rhythm, 4 = TIA.
+    // Kind tags: 0 = FM, 1 = PSG, 2 = YM2413, 3 = rhythm, 4 = TIA, 5 = Lynx.
     match target {
         System::A2600 => (
             4,
             Instrument::Tia(TiaInstrument {
                 waveform: 12,
                 volume: 15,
+                macros: BTreeMap::new(),
+            }),
+        ),
+        System::Lynx => (
+            5,
+            Instrument::Lynx(LynxInstrument {
+                feedback: 0x001,
+                shift_init: 0x000,
+                integrate: false,
+                volume: 96,
+                pan: 0xff,
                 macros: BTreeMap::new(),
             }),
         ),

@@ -3745,6 +3745,7 @@ name = "top-sound-rig"
 version = "0.1.0"
 dependencies = [
  "top-audio",
+ "top-mikey",
  "top-ngp",
  "top-opn2",
  "top-opnb",

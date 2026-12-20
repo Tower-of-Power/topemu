@@ -182,6 +182,7 @@ impl Voice {
             Instrument::Fm(fm) => Some(&fm.macros),
             Instrument::Psg(psg) => Some(&psg.macros),
             Instrument::Tia(tia) => Some(&tia.macros),
+            Instrument::Lynx(lynx) => Some(&lynx.macros),
             Instrument::Dac(_)
             | Instrument::Pcm(_)
             | Instrument::Pwm(_)
@@ -334,6 +335,7 @@ impl Voice {
             self.volume = Some(match &song.instruments[&id] {
                 Instrument::Psg(psg) => psg.volume,
                 Instrument::Tia(tia) => tia.volume,
+                Instrument::Lynx(lynx) => lynx.volume,
                 Instrument::Ym2413(opll) => opll.volume,
                 Instrument::Rhythm(drum) => drum.volume,
                 _ => 127,
