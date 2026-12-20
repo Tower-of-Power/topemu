@@ -803,11 +803,7 @@ mod layout_tests {
                 file::layout::<CartOpnb>(),
             ),
         ] {
-            let row = alloc::format!("{:08x} {version} {layout:016x}", u32::from_be_bytes(tag));
-            assert!(
-                file::locked_layout(tag, version) == Some(layout),
-                "schemas/*.lock missing {row}"
-            );
+            file::assert_locked_layout(tag, version, layout);
         }
     }
 }

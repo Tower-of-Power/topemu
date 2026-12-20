@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Retain every File layout from a trusted Git revision across all families."""
+"""Run from the repository root to verify all File layouts against a trusted Git revision."""
 
 import argparse
 from pathlib import Path
