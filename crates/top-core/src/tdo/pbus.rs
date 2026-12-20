@@ -337,7 +337,7 @@
 //!
 //! 1. **Single shared 32-bit shift register and leading sludge word:** MADAM implements
 //!    PBUS with one bidirectional 32-bit shift register serviced by DMA channel 8
-//!    (`0x0330_0570..0x0330_0578`). Each word service writes the shift register to
+//!    (`0x0330_0570..0x0330_057F`). Each word service writes the shift register to
 //!    `PBUS_DST` (`0x0330_0570`) and reloads it from `PBUS_SRC` (`0x0330_0578`). Because
 //!    the first service unloads stale register contents before 32 serial bits have arrived
 //!    from `PBDI`, the first 32-bit word written to `PBUS_DST` is always garbage

@@ -19,7 +19,7 @@ Mixed-device configurations (pads + mouse + light guns + flightsticks + splitter
 - **Panasonic FZ-1 Technical Guide §4-4-2 (p. 4-9) and Main Schematic Sheet 2** (`official`) — specifies up to 8 daisy-chained control pads and shows a 150 kohm pull-up (`R555`) on `PBDIN` producing `0xFF` bytes past the tail device.
 - **Patent WO 94/10636 A1 p. 19** (`official`) — specifies a 250 mA maximum current budget on `PBVCC` and high-capacitance slew-rate-limited data lines.
 - **Portfolio OS** (`bee7b0c8e4287083c73cb5497b658880c9e7af8e`, `src/input/EventBroker.c:1630-1915`, `src/input/SplitterDriver.c:130-165`, `official (vendor source)`) — enforces a 10-frame `POD_LoginLogoutDelay`, reverts to 200-byte frames on any mismatch, and rejects a second splitter chained on arm 1 of an upstream splitter.
-- **Opera libretro (`libopera/pbus.txt:154-156`) and MAME (`src/mame/misc/3do.cpp:303,654`)** (`consensus` on symptom, root cause unverified on retail hardware) — ALG arcade gun titles read Player 2 before Player 1, and Opera notes a single light gun can appear as Player 2 in some titles.
+- **Opera libretro (`ad9d717a44076282f059830ddf52f716bbd844d2`, `libopera/pbus.txt:154-156`) and MAME (`043dda967f580d5d926124c2f866b9e5ce46f663`, `src/mame/misc/3do.cpp:303,654`)** (`consensus` on symptom, root cause unverified on retail hardware) — ALG arcade gun titles read Player 2 before Player 1, and Opera notes a single light gun can appear as Player 2 in some titles.
 
 ## How it could be settled
 
