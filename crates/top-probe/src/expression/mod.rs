@@ -2,6 +2,7 @@
 //! Compile a debugger expression once and evaluate it against an immutable observation or cut.
 //! Language reference: `docs/debug-expressions.md`.
 mod context;
+pub mod gb;
 mod parser;
 mod register;
 mod snes;
