@@ -21,6 +21,7 @@ impl Pane {
         rules: &[(RuleId, Rule)],
     ) -> Option<Command> {
         CollapsingHeader::new("Source")
+            .id_salt("source excerpt")
             .default_open(true)
             .show(ui, |ui| self.excerpt(ui, cpu, current, source, rules))
             .body_returned

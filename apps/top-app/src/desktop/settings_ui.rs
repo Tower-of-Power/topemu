@@ -130,7 +130,31 @@ fn a2600_scheme(
     }
 }
 
+/// The interface language a config value asks for, resolved against the
+/// system locale when it is Auto (ADR-0023).
+pub(super) fn interface_locale(language: &str) -> top_i18n::LocaleSnapshot {
+    top_i18n::LocaleSnapshot::resolve(top_i18n::LanguageSetting::from_config(language))
+}
+
 impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
+    /// Save the interface language and draw the next pass in it. No
+    /// restart: the bridge binds the new snapshot for every later pass.
+    pub(super) fn set_language(&mut self, language: top_i18n::LanguageSetting) {
+        self.diagnostic(format_args!(
+            "Interface language set to {}",
+            match language {
+                top_i18n::LanguageSetting::Auto => "Auto",
+                top_i18n::LanguageSetting::Locale(locale) => locale.tag(),
+            }
+        ));
+        language
+            .config_value()
+            .clone_into(&mut self.config.settings.language);
+        self.save_config();
+        self.bridge
+            .set_locale(interface_locale(&self.config.settings.language));
+    }
+
     pub(super) fn set_master_volume(&mut self, volume: top_runtime::MasterVolume) {
         self.config.settings.master_volume = volume;
         if let Some(game) = &self.game {
@@ -253,6 +277,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 ));
             }
             SettingsEdit::ChangeXbandGame => self.change_xband_game(),
+            SettingsEdit::Language(language) => self.set_language(language),
             SettingsEdit::RewindEnabled(enabled) => {
                 self.playback_edit(playback::REWIND_ENABLED, enabled.to_string());
             }

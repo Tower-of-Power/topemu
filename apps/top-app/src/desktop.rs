@@ -722,7 +722,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             frontend_sleep: Duration::ZERO,
             recording_conversion: Duration::ZERO,
             presenter: Presenter::new(backend),
-            bridge: UiBridge::default(),
+            bridge: {
+                let mut bridge = UiBridge::default();
+                bridge.set_locale(settings_ui::interface_locale(&config.settings.language));
+                bridge
+            },
             shell,
             mouse_capture_request: None,
             saved_view,
@@ -1151,6 +1155,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 }
             }
             ShellCommand::AddLibraryFolder => self.browse_folders(window),
+            ShellCommand::SetLanguage(language) => self.set_language(language),
             ShellCommand::RefreshLibrary => self.refresh_library(),
             ShellCommand::ImportCdBram => self.choose_bram(false, window)?,
             ShellCommand::ExportCdBram => self.choose_bram(true, window)?,

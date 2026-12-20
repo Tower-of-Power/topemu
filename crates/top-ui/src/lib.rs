@@ -7,6 +7,7 @@ pub mod design;
 pub mod events;
 pub mod game_list;
 pub mod hacks;
+pub mod i18n;
 pub mod k2ge;
 pub mod layout_scale;
 mod line_map;

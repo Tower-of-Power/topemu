@@ -679,7 +679,8 @@ fn lane(
     label: &str,
     range: RangeInclusive<i16>,
 ) {
-    ui.push_id(label, |ui| {
+    // The target, not the visible label, keys the lane: labels get translated.
+    ui.push_id(("macro lane", format!("{target:?}")), |ui| {
         let key = format!("{target:?}").to_ascii_lowercase();
         let mut active = macros.contains_key(&target);
         ui.add(Toggle::new(&mut active, label));

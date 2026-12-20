@@ -113,6 +113,11 @@ pub struct Config {
     pub master_volume: crate::MasterVolume,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub save_diagnostic_logs: bool,
+    /// Interface language: a BCP 47 tag such as "pt-BR", or empty for Auto
+    /// (follow the system). Only the desktop host reads it; the runtime
+    /// stores the text and never interprets it (ADR-0023).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub language: String,
     #[serde(default = "default_bindings")]
     pub bindings: Vec<Binding>,
     #[serde(default = "default_sms_bindings")]
@@ -178,6 +183,7 @@ impl Default for Config {
             version: current_version(),
             master_volume: crate::MasterVolume::default(),
             save_diagnostic_logs: false,
+            language: String::new(),
             bindings: default_bindings(),
             sms_bindings: default_sms_bindings(),
             ngcd_bindings: default_ngcd_bindings(),

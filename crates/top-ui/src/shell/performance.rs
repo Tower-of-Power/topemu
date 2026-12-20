@@ -122,6 +122,7 @@ impl PanelData {
             self.presenter(ui);
             ui.separator();
             egui::CollapsingHeader::new("Work per sampled field")
+                .id_salt("work per sampled field")
                 .default_open(true)
                 .show(ui, |ui| {
                     for row in self

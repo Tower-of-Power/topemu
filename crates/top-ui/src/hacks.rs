@@ -151,6 +151,7 @@ impl Browser {
         let mut open = true;
         let mut action = None;
         egui::Window::new("Game hacks")
+            .id(egui::Id::new("game hacks window"))
             .open(&mut open)
             .fade_in(false)
             .collapsible(false)

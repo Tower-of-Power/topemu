@@ -88,7 +88,7 @@ impl Search {
             self.space = *editable.first()?;
         }
         ui.horizontal_wrapped(|ui| {
-            ComboBox::from_label("Storage")
+            ComboBox::new("search storage", "Storage")
                 .selected_text(storage(probe, self.space))
                 .show_ui(ui, |ui| {
                     for id in editable {
