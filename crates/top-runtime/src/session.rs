@@ -1498,6 +1498,10 @@ impl RuntimeSession for top_session::LynxSession {
         self
     }
 
+    fn achievement_memory(&self) -> Option<&dyn top_host_api::AchievementMemory> {
+        Some(self)
+    }
+
     fn cut(&self) -> Time {
         top_session::LynxSession::cut(self)
     }
