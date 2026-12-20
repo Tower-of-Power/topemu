@@ -314,6 +314,10 @@ fn event_loop(
             }
             dirty = true;
         }
+        if app.settings_window.is_open() {
+            // Hot-plug reaches the player cards at once; nothing restarts.
+            dirty |= app.set_connected_pads(platform.connected_pads());
+        }
         dirty |= app.take_capture(&batch.pressed);
         dirty |= !batch.ui.is_empty()
             || !batch.runtime.is_empty()
@@ -559,6 +563,13 @@ struct Desktop<I = SdlInput> {
     controls_layout: input::Layout,
     input_profile: Option<input::Profile>,
     input_profile_port: usize,
+    /// Every controller seen while the settings were open, by controller
+    /// number, with whether it is plugged in now (UX-A10 player cards).
+    known_pads: std::collections::BTreeMap<u8, top_ui::settings::AssignedPad>,
+    /// Controls test mode: the controls of the last press.
+    controls_lit: Vec<input::Control>,
+    /// The last capture moved a control away from another row.
+    controls_conflict: Option<controls::PendingConflict>,
     /// The settings window's schema: the session's and the desktop's rows.
     options: DesktopOptions,
     /// The preset in effect (Q88).
@@ -746,6 +757,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             controls_layout: input::Layout::default(),
             input_profile: None,
             input_profile_port: 0,
+            known_pads: std::collections::BTreeMap::new(),
+            controls_lit: Vec::new(),
+            controls_conflict: None,
             options: DesktopOptions::default(),
             shader: None,
             shader_off: None,

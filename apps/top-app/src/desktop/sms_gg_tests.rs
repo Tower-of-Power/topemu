@@ -344,7 +344,7 @@ fn sms_reset_binding_is_available_without_a_running_game() {
     let cart = eight_bit_cart(4, &[0x76]);
     let path = write(&scratch.0, "test.sms", &cart);
     let key = crate::game_key(&cart);
-    app.binding_edit(BindingEdit::SelectLayout(Layout::MasterSystem as usize));
+    app.controls_layout = Layout::MasterSystem;
     let target = BindingTarget { port: 2, row: 1 };
     let global = Control::Key(0x1d);
     let local = Control::Key(0x18);
@@ -450,7 +450,7 @@ fn sms_gg_desktop_bindings_deliver_pad_pause_and_held_start() {
         (Family::GameGear, Layout::GameGear, "gg", 6, "pad"),
     ] {
         app.config.settings.options.insert(top_session::SMS_PORT_KEYS[0].into(), device.into());
-        app.binding_edit(BindingEdit::SelectLayout(layout as usize));
+        app.controls_layout = layout;
         let console = layout == Layout::MasterSystem;
         let is_pause_or_start = console_binding_target(&app.controls_page(), console);
         let face = BindingTarget { port: 0, row: 4 };

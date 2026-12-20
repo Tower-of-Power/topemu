@@ -6,7 +6,7 @@ use top_runtime::{
     config::Config,
     input::{self, Control, InputProvider, Layout, Profile, ProfileBindings},
 };
-use top_ui::settings::{BindingRow, BindingTarget, DeviceCatalog, PortBindings};
+use top_ui::settings::{BindingRow, BindingTarget, DeviceCatalog, PeripheralChoice, PortBindings};
 
 /// Older SC configs stored USB usages in a separate table. Move each contact to
 /// the same rows the editor and polling code use, preserving disabled contacts.
@@ -264,12 +264,15 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             .filter(|p| profiles.contains(p))
             .map(|profile| self.profile_section(profile, self.profile_port(profile), game));
         DeviceCatalog {
-            ports: self
-                .input_profile
-                .filter(|_| selected.is_some())
-                .map_or_else(Vec::new, |p| ports(p).to_vec()),
             port: self.input_profile.map_or(0, |p| self.profile_port(p)),
-            choices: profiles.into_iter().map(|p| (group(p), p.name())).collect(),
+            choices: profiles
+                .into_iter()
+                .map(|p| PeripheralChoice {
+                    section: group(p),
+                    name: p.name(),
+                    ports: ports(p),
+                })
+                .collect(),
             selected,
         }
     }

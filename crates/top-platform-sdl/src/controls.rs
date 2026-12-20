@@ -507,6 +507,23 @@ impl Controls {
             .any(|(key, pad)| *key == id && pad.has_button(SdlButton::Guide))
     }
 
+    /// The open pads: each one's controller number (the slot its
+    /// bindings name), SDL instance id and reported name, in slot order.
+    pub fn pads(&self) -> Vec<(u8, JoystickId, String)> {
+        self.slots
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, pad)| {
+                let (id, pad) = pad.as_ref()?;
+                Some((
+                    u8::try_from(slot).ok()?,
+                    *id,
+                    pad.name().unwrap_or_default(),
+                ))
+            })
+            .collect()
+    }
+
     /// Lift every controller button, as when the UI takes the pad.
     pub fn release_pads(&mut self) {
         self.release_controls(|control| !matches!(control, Control::Gamepad(..)));

@@ -89,7 +89,7 @@ textures are reused until their size/format changes or the surface is retired.
 
 ## Input settings
 
-Open **Global settings → Input → Configure device** to edit the host controls for a device. In **Game settings → Input**, choose a compatible device to override individual global bindings. A port assignment takes effect during play. The homebrew adapter group includes the Saturn keyboard and both direct PS/2 wirings. Enable **Keyboard Input → Capture keyboard** while playing to type, and use **Ctrl+Alt+Esc** to release capture.
+Open **Global settings → a system → Controls**: each port is a player card. **Assign by press** gives the player the controller you press a button on, **Swap** exchanges two players' controllers, **Set up all buttons** asks for each button in turn, and **Test mode** lights the row of each key or button you press. Pick a **Peripheral** in a card to edit the host controls for a device; its **How to use** card lists the keys and buttons it answers to. In **Game settings → Input**, choose a compatible device to override individual global bindings. A port assignment takes effect during play. The homebrew adapter group includes the Saturn keyboard and both direct PS/2 wirings. Enable **Keyboard Input → Capture keyboard** while playing to type, and use **Ctrl+Alt+Esc** to release capture.
 
 ## Mouse light guns
 
