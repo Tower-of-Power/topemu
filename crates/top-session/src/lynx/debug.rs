@@ -14,9 +14,10 @@ use top_core::{
 use top_host_api::{
     AddressSpace, BeamPosition, DebugCpu, DebugError, DebugStop, LastWriter, ListingLine, Location,
     LynxBufferFlipLog, LynxBufferFollowMode, LynxBufferView, LynxMikeyView, LynxScbLaunch, Probe,
-    Register, Rule, RuleHit, RuleId, RuleSelector, RuleStatus, SourceId, StepUnit, StopDetail,
-    StopReason, Time, TraceConfig, TraceCpuMask, TraceLogView, lynx as api,
+    Register, Rule, RuleHit, RuleId, RuleSelector, RuleStatus, SourceId, SourceView, StepUnit,
+    StopDetail, StopReason, Time, TraceConfig, TraceCpuMask, TraceLogView, lynx as api,
 };
+use top_probe::{listing::Cpu, m65sc02, symbols::Symbols};
 
 use super::{LynxSession, Pcm, state::States};
 use crate::{
@@ -541,6 +542,63 @@ impl LynxSession {
         ]
     }
 
+    /// Read-only view of the session's Atari Lynx symbol and source-line tables.
+    ///
+    /// Symbols are host-only metadata that never arm the debugger observer or
+    /// alter `Play` execution.
+    #[must_use]
+    pub const fn symbols(&self) -> &Symbols {
+        &self.symbols
+    }
+
+    /// Mutable access to the session's Atari Lynx symbol and source-line tables.
+    pub fn symbols_mut(&mut self) -> &mut Symbols {
+        &mut self.symbols
+    }
+
+    /// Replace the session's Atari Lynx symbol and source-line tables, dropping
+    /// any previously bound `SourceLine` rules.
+    pub fn set_symbols(&mut self, symbols: Symbols) {
+        if let Some(debugger) = &mut self.debugger {
+            for id in debugger.obs.drop_source_rules() {
+                debugger.invalidate_rule(id);
+            }
+        }
+        self.symbols = symbols;
+    }
+
+    /// Import `cc65`/`ca65` `ld65 --dbgfile` symbols and C/assembly source lines.
+    ///
+    /// # Errors
+    /// Unsupported versions, malformed records, or debugger size limits.
+    pub fn add_cc65_dbg(&mut self, file: &str, text: &str) -> Result<Vec<String>, String> {
+        self.symbols.add_cc65_dbg(file, text)
+    }
+
+    /// Import `lyxass`/BLL symbol and equate entries.
+    ///
+    /// # Errors
+    /// Malformed records or debugger size limits.
+    pub fn add_lyxass_symbols(&mut self, file: &str, text: &str) -> Result<Vec<String>, String> {
+        self.symbols.add_lyxass_symbols(file, text)
+    }
+
+    /// Import `newcc65` (`link65`) or `ld65 -m` linker `.map` symbols.
+    ///
+    /// # Errors
+    /// Unrecognized formats, malformed records, or debugger size limits.
+    pub fn add_newcc65_map(&mut self, file: &str, text: &str) -> Result<Vec<String>, String> {
+        self.symbols.add_newcc65_map(file, text)
+    }
+
+    /// Cache referenced source text via `read` for source views and interleaved listings.
+    pub fn load_symbol_sources(
+        &mut self,
+        read: impl FnMut(&str, Option<&str>, usize) -> Result<String, String>,
+    ) {
+        self.symbols.load_sources(read);
+    }
+
     /// Install a Lynx 65SC02/bus breakpoint or watchpoint with optional
     /// `top-probe` conditional expression, `every`, `once`, or `Mark` action.
     ///
@@ -549,7 +607,7 @@ impl LynxSession {
     /// invalid address/space targets, or malformed condition syntax.
     pub fn set_lynx_cpu_rule(&mut self, rule: LynxCpuRule) -> Result<RuleId, DebugError> {
         self.allow_mutation()?;
-        let (host_rule, entry) = LynxCpuDebugger::compile_cpu_rule(rule)?;
+        let (host_rule, entry) = LynxCpuDebugger::compile_cpu_rule(rule, &self.symbols)?;
         let id = self.allocate_rule_id()?;
         let debugger = self.ensure_debugger()?;
         debugger.obs.insert_rule(id, host_rule);
@@ -603,13 +661,13 @@ impl LynxSession {
     }
 
     /// Evaluate a side-effect-free `top-probe` expression against live 65SC02,
-    /// Mikey, Suzy, and frame variables.
+    /// Mikey, Suzy, frame variables, and loaded 65SC02 symbols.
     ///
     /// # Errors
     /// Refuses active integrity claims and propagates syntax or evaluation errors.
     pub fn evaluate_lynx_expression(&self, text: &str) -> Result<i64, DebugError> {
         self.allow_mutation()?;
-        lynx_cpu::evaluate_expression(&self.system, text)
+        lynx_cpu::evaluate_expression(&self.system, &self.symbols, text)
     }
 
     /// # Errors
@@ -670,7 +728,7 @@ impl LynxSession {
                             unit: step.unit,
                             fields: STEP_FIELDS,
                         },
-                        location: Some(lynx_cpu::cpu_location(&self.system)),
+                        location: Some(lynx_cpu::cpu_location(&self.system, &self.symbols)),
                         activity: None,
                     });
                     debugger.obs.clear_step();
@@ -709,7 +767,7 @@ fn field_stop(rule_id: RuleId, cut: Time) -> DebugStop {
 impl Probe for LynxSession {
     fn evaluate_address(&self, space: AddressSpace, text: &str) -> Result<u64, DebugError> {
         self.allow_mutation()?;
-        lynx_cpu::evaluate_address(&self.system, space, text)
+        lynx_cpu::evaluate_address(&self.system, &self.symbols, space, text)
     }
 
     fn evaluate_expression(&self, master: SourceId, text: &str) -> Result<i64, DebugError> {
@@ -717,7 +775,7 @@ impl Probe for LynxSession {
         if !matches!(master, api::CPU | api::SUZY | api::MIKEY) {
             return Err(DebugError::InvalidTarget);
         }
-        lynx_cpu::evaluate_expression(&self.system, text)
+        lynx_cpu::evaluate_expression(&self.system, &self.symbols, text)
     }
 
     fn beam(&self) -> Option<BeamPosition> {
@@ -764,7 +822,7 @@ impl Probe for LynxSession {
         if master != api::CPU {
             return Err(DebugError::InvalidTarget);
         }
-        Ok(lynx_cpu::cpu_location(&self.system))
+        Ok(lynx_cpu::cpu_location(&self.system, &self.symbols))
     }
 
     fn listing(
@@ -776,7 +834,7 @@ impl Probe for LynxSession {
         if master != api::CPU {
             return Err(DebugError::InvalidTarget);
         }
-        let lynx_ii = self.lynx_ii();
+        let profile = m65sc02::Profile::from_lynx_ii(self.lynx_ii());
         let mut cursor = u16::try_from(pc & 0xffff).unwrap_or(0);
         let mut out = Vec::with_capacity(rows);
         for _ in 0..rows {
@@ -785,14 +843,21 @@ impl Probe for LynxSession {
                 self.system.lynx_peek(cursor.wrapping_add(1)),
                 self.system.lynx_peek(cursor.wrapping_add(2)),
             ];
-            let (len, text) = disassemble_65sc02(cursor, &raw, lynx_ii)
-                .unwrap_or_else(|| (1, alloc::format!(".BYTE ${:02X}", raw[0])));
+            let (len, text, target) = match m65sc02::decode(cursor, &raw, profile) {
+                Some(row) => (
+                    row.bytes.len(),
+                    row.text,
+                    row.target
+                        .and_then(|addr| lynx_cpu::resolve_symbol(&self.symbols, u32::from(addr))),
+                ),
+                None => (1, alloc::format!(".BYTE ${:02X}", raw[0]), None),
+            };
             out.push(ListingLine {
                 pc: u32::from(cursor),
                 bytes: raw[..len].to_vec(),
-                label: None,
+                label: lynx_cpu::resolve_symbol(&self.symbols, u32::from(cursor)),
                 text,
-                target: None,
+                target,
             });
             cursor = cursor.wrapping_add(u16::try_from(len).unwrap_or(1));
         }
@@ -807,8 +872,61 @@ impl Probe for LynxSession {
         disassemble_65sc02(pc16, bytes, self.lynx_ii()).map(|(_, text)| text)
     }
 
+    fn symbol_at(&self, master: SourceId, pc: u32, _bank: Option<u16>) -> Option<(String, u32)> {
+        if master != api::CPU {
+            return None;
+        }
+        lynx_cpu::resolve_symbol(&self.symbols, pc)
+    }
+
+    fn space_symbol(&self, space: AddressSpace, offset: u64) -> Option<(String, u32)> {
+        match space {
+            api::BUS | api::DRAM => {
+                let pc = u32::try_from(offset).ok().filter(|&addr| addr <= 0xffff)?;
+                lynx_cpu::resolve_symbol(&self.symbols, pc)
+            }
+            api::MIKEY_REGS => {
+                let reg = u32::try_from(offset).ok().filter(|&r| r <= 0xff)?;
+                lynx_cpu::resolve_symbol(&self.symbols, 0xfd00 | reg)
+            }
+            api::SUZY_REGS => {
+                let reg = u32::try_from(offset).ok().filter(|&r| r <= 0xff)?;
+                lynx_cpu::resolve_symbol(&self.symbols, 0xfc00 | reg)
+            }
+            _ => None,
+        }
+    }
+
+    fn source_view(
+        &self,
+        master: SourceId,
+        pc: Option<u32>,
+        interleaved: bool,
+    ) -> Option<SourceView> {
+        self.allow_mutation().ok()?;
+        if master != api::CPU {
+            return None;
+        }
+        let target_pc = pc.or_else(|| Some(u32::from(self.system.lynx_registers().pc)));
+        crate::debug::source::excerpt(
+            self.symbols.source_lines_for(Cpu::M65sc02),
+            target_pc,
+            interleaved,
+            |start, rows| self.listing(api::CPU, start, rows),
+        )
+    }
+
     fn armed(&self) -> bool {
         self.debugger_armed()
+    }
+
+    fn break_at_label(&mut self, name: &str) -> Result<RuleId, DebugError> {
+        self.allow_mutation()?;
+        let pc = lynx_cpu::lookup_symbol(&self.symbols, name).ok_or(DebugError::InvalidTarget)?;
+        self.set_rule(Rule {
+            source: api::CPU,
+            selector: RuleSelector::Instruction { pc },
+        })
     }
 
     fn rule_status(&self, id: RuleId) -> Option<RuleStatus> {
@@ -831,10 +949,13 @@ impl Probe for LynxSession {
 
     fn set_rule(&mut self, rule: Rule) -> Result<RuleId, DebugError> {
         self.allow_mutation()?;
-        let entry = LynxCpuDebugger::compile_host_rule(&rule)?;
+        let (entry, source_pcs) = LynxCpuDebugger::compile_host_rule(&rule, &self.symbols)?;
         let id = self.allocate_rule_id()?;
         let debugger = self.ensure_debugger()?;
-        debugger.obs.insert_rule(id, rule);
+        debugger.obs.insert_rule(id, entry.host_rule.clone());
+        if let Some(pcs) = source_pcs {
+            debugger.obs.insert_source_pcs(id, pcs);
+        }
         debugger.obs.cpu.insert_rule(id, entry);
         Ok(id)
     }
@@ -848,12 +969,15 @@ impl Probe for LynxSession {
         {
             return Err(DebugError::UnknownRule);
         }
-        let entry = LynxCpuDebugger::compile_host_rule(&rule)?;
+        let (entry, source_pcs) = LynxCpuDebugger::compile_host_rule(&rule, &self.symbols)?;
         let next_id = self.allocate_rule_id()?;
         let debugger = self.ensure_debugger()?;
         let _ = debugger.obs.remove_rule(id);
         debugger.invalidate_rule(id);
-        debugger.obs.insert_rule(next_id, rule);
+        debugger.obs.insert_rule(next_id, entry.host_rule.clone());
+        if let Some(pcs) = source_pcs {
+            debugger.obs.insert_source_pcs(next_id, pcs);
+        }
         debugger.obs.cpu.insert_rule(next_id, entry);
         Ok(next_id)
     }
@@ -873,6 +997,7 @@ impl Probe for LynxSession {
     fn step(&mut self, unit: StepUnit) -> Result<RuleId, DebugError> {
         self.allow_mutation()?;
         let regs = self.system.lynx_registers();
+        let mut source_ranges = Vec::new();
         let (goal, bounded) = match unit {
             StepUnit::Instruction { master } => {
                 if master != api::CPU {
@@ -909,9 +1034,25 @@ impl Probe for LynxSession {
                 let target = u16::try_from(pc).map_err(|_| DebugError::InvalidTarget)?;
                 (StepGoal::RunTo { pc: target }, true)
             }
+            StepUnit::Source { master } => {
+                if master != api::CPU {
+                    return Err(DebugError::InvalidTarget);
+                }
+                let table = self.symbols.source_lines_for(Cpu::M65sc02);
+                if let Some((file, line)) = table.line_for(u32::from(regs.pc)) {
+                    if let Some((actual, ranges)) = table.code_at_or_after(file, line)
+                        && actual == line
+                    {
+                        source_ranges.extend(ranges.iter().map(|range| (range.start, range.end)));
+                    }
+                    (StepGoal::Source { origin_pc: regs.pc }, true)
+                } else {
+                    (StepGoal::Instruction, false)
+                }
+            }
             StepUnit::Line => (StepGoal::Line, true),
             StepUnit::Field => (StepGoal::Field, false),
-            StepUnit::Beam(_) | StepUnit::Source { .. } => return Err(DebugError::Unsupported),
+            StepUnit::Beam(_) => return Err(DebugError::Unsupported),
         };
         let id = self.allocate_rule_id()?;
         let start_edge = self.cut().edge;
@@ -922,6 +1063,9 @@ impl Probe for LynxSession {
             goal,
             start_edge,
         }));
+        if !source_ranges.is_empty() {
+            debugger.obs.set_source_step_ranges(source_ranges);
+        }
         debugger.obs.cpu.arm_step_limit(bounded);
         Ok(id)
     }
@@ -1172,6 +1316,7 @@ impl Probe for LynxSession {
 pub(super) fn run(
     system: &mut System<Lynx>,
     inspect: &mut Inspect<Mux>,
+    symbols: &Symbols,
     target: Time,
     states: &mut States,
     writer: &mut FieldWriter<'_>,
@@ -1224,7 +1369,8 @@ pub(super) fn run(
             top_core::RunOutcome::Stopped { cut, stops } => {
                 inspect.obs.commit_pending(cut);
                 inspect.resume.replace(&stops);
-                let mut outcome = lynx_cpu::project_stops(system, &mut inspect.obs, stops, cut);
+                let mut outcome =
+                    lynx_cpu::project_stops(system, &mut inspect.obs, symbols, stops, cut);
                 for disabled_id in outcome.disable_rules {
                     inspect.invalidate_rule(disabled_id);
                 }

@@ -112,6 +112,7 @@ pub struct LynxSession {
     pub(crate) detached: bool,
     movie: Option<LynxMovie>,
     verification: Option<movie::Verification>,
+    symbols: crate::Symbols,
     debugger: Option<Inspect<debug::Mux>>,
     next_rule_id: top_host_api::RuleId,
     pause: PauseHandle,
@@ -205,6 +206,7 @@ impl LynxSession {
             detached: false,
             movie: None,
             verification: None,
+            symbols: crate::Symbols::default(),
             debugger: None,
             next_rule_id: 2,
             pause: PauseHandle::default(),
@@ -445,6 +447,7 @@ impl LynxSession {
             debug::run(
                 &mut self.system,
                 debugger,
+                &self.symbols,
                 target,
                 &mut self.states,
                 &mut writer,

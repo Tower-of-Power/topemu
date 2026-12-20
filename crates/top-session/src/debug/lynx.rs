@@ -218,6 +218,7 @@ pub enum LynxObservedEvent {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum StepGoal {
     Instruction,
+    Source { origin_pc: u16 },
     Over { return_pc: u16, caller_sp: u8 },
     Out { caller_sp: u8 },
     RunTo { pc: u16 },
@@ -263,8 +264,10 @@ pub struct LynxSharedObserver {
     collectors: LynxCollectorFlags,
     lynx_ii: bool,
     rules: BTreeMap<RuleId, Rule>,
+    source_pcs: BTreeMap<RuleId, Vec<u16>>,
     pub(crate) cpu: LynxCpuDebugger,
     step: Option<ArmedStep>,
+    source_step_ranges: Vec<(u32, u32)>,
     scb_step: Option<RuleId>,
     scb: Option<Box<ScbInspector>>,
     last_regs: Option<[u16; 6]>,
@@ -304,8 +307,10 @@ impl LynxSharedObserver {
             collectors: LynxCollectorFlags::NONE,
             lynx_ii,
             rules: BTreeMap::new(),
+            source_pcs: BTreeMap::new(),
             cpu: LynxCpuDebugger::default(),
             step: None,
+            source_step_ranges: Vec::new(),
             scb_step: None,
             scb: None,
             last_regs: None,
@@ -383,7 +388,7 @@ impl LynxSharedObserver {
         }
     }
 
-    pub(crate) const fn set_scb_step(&mut self, id: RuleId) {
+    pub(crate) fn set_scb_step(&mut self, id: RuleId) {
         self.clear_step();
         self.scb_step = Some(id);
     }
@@ -421,17 +426,33 @@ impl LynxSharedObserver {
         self.rules.insert(id, rule);
     }
 
+    pub(crate) fn insert_source_pcs(&mut self, id: RuleId, pcs: Vec<u16>) {
+        self.source_pcs.insert(id, pcs);
+    }
+
+    pub(crate) fn drop_source_rules(&mut self) -> Vec<RuleId> {
+        let ids: Vec<RuleId> = self.source_pcs.keys().copied().collect();
+        for &id in &ids {
+            let _ = self.source_pcs.remove(&id);
+            let _ = self.rules.remove(&id);
+            let _ = self.cpu.remove_rule(id);
+        }
+        ids
+    }
+
     pub(crate) fn remove_rule(&mut self, id: RuleId) -> bool {
         if self.step.is_some_and(|step| step.id == id) || self.scb_step == Some(id) {
             self.clear_step();
             return true;
         }
+        let removed_source = self.source_pcs.remove(&id).is_some();
         let removed_trigger = self.rules.remove(&id).is_some();
         let removed_meta = self.cpu.remove_rule(id);
-        removed_trigger || removed_meta
+        removed_source || removed_trigger || removed_meta
     }
 
     pub(crate) fn disable_rule_trigger(&mut self, id: RuleId) {
+        let _ = self.source_pcs.remove(&id);
         let _ = self.rules.remove(&id);
     }
 
@@ -439,17 +460,29 @@ impl LynxSharedObserver {
         self.step
     }
 
-    pub(crate) const fn set_step(&mut self, step: Option<ArmedStep>) {
+    pub(crate) fn set_step(&mut self, step: Option<ArmedStep>) {
         self.scb_step = None;
         self.step = step;
+        self.source_step_ranges.clear();
         self.saw_return = false;
         self.suzy_done_seen = false;
         self.irq_seq = 0;
     }
 
-    pub(crate) const fn clear_step(&mut self) {
+    pub(crate) fn set_source_step_ranges(&mut self, ranges: Vec<(u32, u32)>) {
+        self.source_step_ranges = ranges;
+    }
+
+    pub(crate) const fn update_step_start_edge(&mut self, start_edge: u64) {
+        if let Some(step) = &mut self.step {
+            step.start_edge = start_edge;
+        }
+    }
+
+    pub(crate) fn clear_step(&mut self) {
         self.scb_step = None;
         self.step = None;
+        self.source_step_ranges.clear();
         self.saw_return = false;
         self.suzy_done_seen = false;
         self.irq_seq = 0;
@@ -960,6 +993,14 @@ impl Observer for LynxSharedObserver {
                         } if (*want & 0xffff) == u32::from(pc16) => {
                             Some(StopDetail::Instruction { pc })
                         }
+                        RuleSelector::SourceLine { .. }
+                            if self
+                                .source_pcs
+                                .get(&rule_id)
+                                .is_some_and(|pcs| pcs.contains(&pc16)) =>
+                        {
+                            Some(StopDetail::Instruction { pc })
+                        }
                         RuleSelector::Access {
                             space,
                             addresses,
@@ -989,6 +1030,16 @@ impl Observer for LynxSharedObserver {
                 {
                     match step.goal {
                         StepGoal::Instruction => {
+                            matches.push(RuleMatch {
+                                rule_id: step.id,
+                                reason: StopDetail::Step(step.unit),
+                            });
+                        }
+                        StepGoal::Source { .. }
+                            if !self.source_step_ranges.iter().any(|&(start, end)| {
+                                u32::from(pc16) >= start && u32::from(pc16) < end
+                            }) =>
+                        {
                             matches.push(RuleMatch {
                                 rule_id: step.id,
                                 reason: StopDetail::Step(step.unit),

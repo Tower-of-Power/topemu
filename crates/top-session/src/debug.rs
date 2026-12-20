@@ -1955,8 +1955,13 @@ impl DebugSession {
             .symbols
             .lookup(name)
             .ok_or(DebugError::InvalidTarget)?;
+        let source = match cpu {
+            Cpu::M68k => M68K,
+            Cpu::Z80 => Z80,
+            Cpu::M65sc02 => return Err(DebugError::InvalidTarget),
+        };
         self.set_rule(Rule {
-            source: if cpu == Cpu::M68k { M68K } else { Z80 },
+            source,
             selector: RuleSelector::Instruction { pc },
         })
     }
