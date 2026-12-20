@@ -38,6 +38,7 @@ fn system_label(disc: Option<ListedDisc>, game: &Listed, paired: bool) -> Option
         Some(ListedDisc::X32Cd) => "32X CD",
         Some(ListedDisc::MegaLd) => crate::launch::mld::NAME,
         Some(ListedDisc::NeoGeoCd) => crate::launch::ngcd::NAME,
+        Some(ListedDisc::Tdo) => "3DO",
         _ if paired && game.family == Some(top_content::Family::S32x) => MODE1_BADGE,
         _ if game.pbc => top_content::PBC_LABEL,
         // The full names do not fit the list's chip; the sidebar keeps them.
@@ -358,7 +359,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         Some(ListedDisc::X32Cd) => System::X32Cd,
                         Some(ListedDisc::MegaLd) => System::MegaLd,
                         Some(ListedDisc::NeoGeoCd) => System::NeoGeoCd,
-                        _ => catalogue_system(game.family, game.pbc),
+                        Some(ListedDisc::Tdo | ListedDisc::Ambiguous) => System::Unidentified,
+                        None => catalogue_system(game.family, game.pbc),
                     },
                     size_bytes: Some(game.size),
                     region: game.region.clone(),
@@ -480,6 +482,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.report("Play this disc to choose its system, then open Game settings.");
             return;
         }
+        if disc == Some(ListedDisc::Tdo) {
+            self.report("3DO launch and settings are not available yet.");
+            return;
+        }
         if let Some(key) = self
             .game
             .as_ref()
@@ -526,7 +532,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     Some(ListedDisc::MegaLd) => {
                         crate::launch::mld::game_key(&source.path).map(|key| (key, source))
                     }
-                    Some(ListedDisc::Ambiguous) => unreachable!("checked before spawning"),
+                    Some(ListedDisc::Ambiguous | ListedDisc::Tdo) => {
+                        unreachable!("checked before spawning")
+                    }
                     None => crate::launch::read(&source)
                         .map(|(bytes, source)| (crate::game_key(&bytes), source)),
                 };

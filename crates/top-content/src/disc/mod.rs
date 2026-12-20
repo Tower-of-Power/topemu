@@ -130,7 +130,8 @@ pub use budget::{
 pub use cue::{cue_bin_members, cue_watch_paths};
 pub use error::{DiscError, ErrorKind};
 pub use family::{
-    DiscEvidence, DiscFamily, DiscIdentification, IsoDiagnostic, SegaDiscTargetHint, identify_disc,
+    DiscCandidates, DiscEvidence, DiscFamily, DiscIdentification, IsoDiagnostic,
+    SegaDiscTargetHint, identify_disc,
 };
 pub use import::{
     DiscFileProbe, ImportOptions, ResidentDisc, StreamOptions, import_cooked_iso, import_cue,
@@ -140,6 +141,10 @@ pub use model::{
     AudioCounts, CANON_SCHEMA, DECODER, DECODER_FEATURES, DECODER_OPTIONS, DiscManifest,
     FileRecord, IndexPoint, ManifestTrack, NORMALIZER_MATH, PCM_POLICY, Provenance, SUBCODE_POLICY,
     TRIM_POLICY, TextRecord, TrimRecord,
+};
+pub use operafs::{
+    OperaAvatar, OperaDiagnostic, OperaDirectoryEntry, OperaIndex, OperaLabelProvenance,
+    OperaProbe, OperaSectorMatch, OperaSectorRole, OperaVolumeLabel, OperaVolumeSummary,
 };
 
 #[cfg(test)]
