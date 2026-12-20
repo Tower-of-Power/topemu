@@ -337,3 +337,26 @@ program RAM, so link it at the address the BIOS loads it to.
 
 Source rows and breakpoints belong to one CPU: a `file:line` of the Z80 program is
 not found in the 68000's table, and the other way round.
+
+# Atari Lynx debugger symbols and source
+
+This section is part of the
+[Atari Lynx debugger guide](debug-atari-lynx.md#names-and-source). The 65SC02
+importers live in `crates/top-probe/src/symbols/` (`cc65.rs`, `lyxass.rs`,
+`newcc65.rs`) and attach to `LynxSession` as host-only metadata without arming
+the observer or altering `Play`.
+
+| Format | Importer | Gives |
+| --- | --- | --- |
+| `cc65` / `ca65` / `ld65 --dbgfile` (v2) | `LynxSession::add_cc65_dbg` | 16-bit 65SC02 symbols (labels before equates, `scope::name`, `parent:@local`, C `csym` aliases) and C/assembly source line spans (`type=1` C lines take precedence over `type=0` assembly; container headers `EXEHDR`/`BLLHDR`/`DIRECTORY` and uninitialized `rw` segments without `ooffs` emit no spans). |
+| `lyxass` / BLL `.equ`, `.sym` | `LynxSession::add_lyxass_symbols` | 16-bit symbols from `name equ $addr`, `name = $addr`, `$addr name`, `name: $addr` and `0400 name`. Values above `$FFFF` are skipped with a warning. |
+| `newcc65` (`link65`/`ra65`) & `ld65 -m` `.map` | `LynxSession::add_newcc65_map` | Validates segment tables and imports exported/global symbols in `$0000`–`$FFFF`. |
+
+Build the project fixture in `testroms/lynx/` with `tools/build-cc65.sh` and
+`OUT_DIR=/tmp/topemu-lynx-mailbox testroms/lynx/build.sh` to emit
+`mailbox.lnx.dbg` and `mailbox.o.dbg` (`ca65 -g`, `ld65 --dbgfile`) without
+changing the binaries. Call `LynxSession::load_symbol_sources` to load source
+text for the **Source** excerpt, **Interleave disassembly**, **Step source**
+(`StepUnit::Source`) and `file:line` breakpoints (`RuleSelector::SourceLine`).
+See [Atari Lynx debugger guide](debug-atari-lynx.md#names-and-source) and
+[ca65 CDL export](debug-atari-lynx.md#export-what-ran-as-ca65-source).

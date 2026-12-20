@@ -60,6 +60,8 @@ Music** editor before listening.
 Choose **Debug → Open debugger**. The [workspace guide](docs/debug-workspace.md)
 covers memory search, edits, CPU profiling, hardware diagnostics and local GDB.
 For an Atari 2600 game, see the [Atari 2600 debugger guide](docs/debug-atari-2600.md).
+For a Game Boy or Game Boy Color game, see the [Game Boy debugger guide](docs/debug-game-boy.md).
+For an Atari Lynx game, see the [Atari Lynx debugger guide](docs/debug-atari-lynx.md).
 
 ## Capture a game in OBS
 
