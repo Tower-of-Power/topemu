@@ -613,6 +613,7 @@
 //!       pre-relocation byte offset `b`:
 //!       - For `b` in `$000000..$0FFFFF`, `P[b] ^= K1[b mod 32]`.
 //!       - For `b` in `$100000..$7FFFFF`, `P[b] ^= K2[b mod 32]`.
+//!
 //!       Bytes in `$800000..$8FFFFF` (9 MiB variants) are **not** XOR-ed with
 //!       `K2`. (`FBNeo` derives `K1` and `K2` from the last 32 bytes of the
 //!       first MiB `$0FFFE0..$0FFFFF` and eighth MiB `$7FFFE0..$7FFFFF`,

@@ -356,7 +356,6 @@ fn scan_folder(folder: &Path) -> Vec<(Entry, PathBuf)> {
 fn region_matches(entry: Entry, region: &str) -> bool {
     let name = entry.name;
     match region {
-        "auto" | "" => true,
         "europe" => name.contains("sp-s") || name == "neo-epo.bin" || name.starts_with("uni-bios"),
         "usa" => name.contains("sp-u") || name.contains("sp-e") || name.contains("sp1-u"),
         "japan" => {
@@ -913,56 +912,53 @@ pub(crate) fn scan_file(path: &Path) -> Option<ScanInfo> {
     let store = ZipStore::open(path).ok()?;
     let name = path.file_name()?.to_string_lossy();
     let collection = Collection::new(&name, &store);
-    let mut importer = Importer::new(cat);
+    let mut loader = Importer::new(cat);
     if let Some(inv) = inv {
-        importer = importer.with_inventory(inv);
+        loader = loader.with_inventory(inv);
     }
-    match importer.identify(None, &collection) {
-        Ok(resolved) => {
-            let r = resolved.recipe;
-            let inv_row = inv.and_then(|inv| inv.sets().iter().find(|s| s.set == r.set));
-            let support = match r.support {
-                recipe::Support::Runnable => "Runnable",
-                recipe::Support::ListedOnly => "Listed only",
-                recipe::Support::Refused => "Refused",
-            };
-            Some(ScanInfo {
-                set: r.set.clone(),
-                parent: r.parent.clone(),
-                support: support.into(),
-                aes_only: recipe_is_aes_only(&r.board),
-                title: inv_row.map_or_else(|| r.set.clone(), |s| s.title.clone()),
-                year: inv_row.and_then(|s| s.year.parse::<u16>().ok()),
-                publisher: inv_row
-                    .filter(|s| !s.manufacturer.is_empty())
-                    .map(|s| s.manufacturer.clone()),
-            })
+    if let Ok(resolved) = loader.identify(None, &collection) {
+        let r = resolved.recipe;
+        let inv_row = inv.and_then(|inv| inv.sets().iter().find(|s| s.set == r.set));
+        let support = match r.support {
+            recipe::Support::Runnable => "Runnable",
+            recipe::Support::ListedOnly => "Listed only",
+            recipe::Support::Refused => "Refused",
+        };
+        Some(ScanInfo {
+            set: r.set.clone(),
+            parent: r.parent.clone(),
+            support: support.into(),
+            aes_only: recipe_is_aes_only(&r.board),
+            title: inv_row.map_or_else(|| r.set.clone(), |s| s.title.clone()),
+            year: inv_row.and_then(|s| s.year.parse::<u16>().ok()),
+            publisher: inv_row
+                .filter(|s| !s.manufacturer.is_empty())
+                .map(|s| s.manufacturer.clone()),
+        })
+    } else {
+        // Only fall back to the inventory row when at least one archive entry
+        // matches a catalogued member's size+CRC32 (avoids misclassifying
+        // unrelated zips that happen to share a set stem name).
+        let stem = path.file_stem()?.to_string_lossy().to_ascii_lowercase();
+        let inv_row = inv?.sets().iter().find(|s| s.set == stem)?;
+        let entries = ng_content::MemberStore::entries(&store);
+        let matches_member = inv_row.members.iter().any(|member| {
+            entries
+                .iter()
+                .any(|entry| entry.size == member.size && member.crc32 == Some(entry.crc32))
+        });
+        if !matches_member {
+            return None;
         }
-        Err(_) => {
-            // Only fall back to the inventory row when at least one archive entry
-            // matches a catalogued member's size+CRC32 (avoids misclassifying
-            // unrelated zips that happen to share a set stem name).
-            let stem = path.file_stem()?.to_string_lossy().to_ascii_lowercase();
-            let inv_row = inv?.sets().iter().find(|s| s.set == stem)?;
-            let entries = ng_content::MemberStore::entries(&store);
-            let matches_member = inv_row.members.iter().any(|member| {
-                entries
-                    .iter()
-                    .any(|entry| entry.size == member.size && member.crc32 == Some(entry.crc32))
-            });
-            if !matches_member {
-                return None;
-            }
-            Some(ScanInfo {
-                set: inv_row.set.clone(),
-                parent: inv_row.parent.clone(),
-                support: "Listed only".into(),
-                aes_only: false,
-                title: inv_row.title.clone(),
-                year: inv_row.year.parse::<u16>().ok(),
-                publisher: (!inv_row.manufacturer.is_empty()).then(|| inv_row.manufacturer.clone()),
-            })
-        }
+        Some(ScanInfo {
+            set: inv_row.set.clone(),
+            parent: inv_row.parent.clone(),
+            support: "Listed only".into(),
+            aes_only: false,
+            title: inv_row.title.clone(),
+            year: inv_row.year.parse::<u16>().ok(),
+            publisher: (!inv_row.manufacturer.is_empty()).then(|| inv_row.manufacturer.clone()),
+        })
     }
 }
 
@@ -979,9 +975,9 @@ fn load_cartridge(
         )
     })?;
     let inv = inventory::builtin().ok();
-    let mut importer = Importer::new(cat);
+    let mut loader = Importer::new(cat);
     if let Some(inv) = inv {
-        importer = importer.with_inventory(inv);
+        loader = loader.with_inventory(inv);
     }
 
     let ext = path
@@ -1014,7 +1010,7 @@ fn load_cartridge(
         } else if let Some(ref dir) = bios_dir_store {
             collection = collection.with_bios("bios", dir);
         }
-        let imported = importer.import_set(None, &collection).map_err(|e| {
+        let imported = loader.import_set(None, &collection).map_err(|e| {
             Problem::new(
                 format!("Could not import {}: {e}", filename(path)),
                 format!("{e:?}"),
@@ -1055,7 +1051,7 @@ fn load_cartridge(
                 format!("exceeds maximum image size of {max_bytes} bytes"),
             ));
         }
-        let imported = importer.import_file(&bytes).map_err(|e| {
+        let imported = loader.import_file(&bytes).map_err(|e| {
             Problem::new(
                 format!("Could not import {}: {e}", filename(path)),
                 format!("{e:?}"),
@@ -1110,6 +1106,7 @@ pub(crate) fn load_cartridge_audio(
 }
 
 /// Stage a Neo Geo AES/MVS cartridge for launch (modelled on `ngcd::stage`).
+#[allow(clippy::too_many_lines)] // Stage firmware, media and saves for one cartridge launch.
 pub(super) fn stage(
     config: &Config,
     folders: &Folders,
@@ -1197,7 +1194,7 @@ pub(super) fn stage(
         };
         refuse(firmware_problem(&diag, failing_path))
     })?;
-    let core_fw = to_core_firmware(board, &resolved_fw)
+    let core_fw = to_core_firmware(board, &resolved_fw.firmware)
         .map_err(|e| refuse(Problem::new(e.to_string(), "firmware conversion")))?;
     let bios_sha256: [u8; 32] = Sha256::digest(resolved_fw.firmware.bios()).into();
     let dips = dip_byte_for_controller(config, &key, controller);
@@ -1282,7 +1279,8 @@ pub(super) fn stage(
 }
 
 /// Stage a user-built multi-slot MVS cabinet (up to 6 games, one backup-RAM image per cabinet).
-pub(super) fn stage_cabinet(
+#[allow(clippy::too_many_lines)] // Stage all cabinet slots with their shared boot configuration.
+pub(crate) fn stage_cabinet(
     config: &Config,
     folders: &Folders,
     cabinet: &SavedCabinet,
@@ -1361,6 +1359,7 @@ pub(super) fn stage_cabinet(
     let bios_pref = option(config, &key, NEOGEO_BIOS_KEY).unwrap_or("auto");
     let region_pref = option(config, &key, NEOGEO_REGION_KEY).unwrap_or("auto");
     let inventory = scan_folder(&bios_dir);
+    let controller = NeoGeoControllerKind::Standard;
     let bios_path = pick_firmware_path(
         config,
         &inventory,
@@ -1368,6 +1367,7 @@ pub(super) fn stage_cabinet(
         Role::Bios,
         region_pref,
         bios_pref,
+        controller,
     );
     let sm1_path = pick_firmware_path(
         config,
@@ -1376,6 +1376,7 @@ pub(super) fn stage_cabinet(
         Role::Sm1,
         region_pref,
         bios_pref,
+        controller,
     );
     let sfix_path = pick_firmware_path(
         config,
@@ -1384,6 +1385,7 @@ pub(super) fn stage_cabinet(
         Role::Sfix,
         region_pref,
         bios_pref,
+        controller,
     );
     let l0_path = pick_firmware_path(
         config,
@@ -1392,6 +1394,7 @@ pub(super) fn stage_cabinet(
         Role::L0,
         region_pref,
         bios_pref,
+        controller,
     );
     let resolved_fw = fw::load(
         Row::Mvs,
@@ -1411,7 +1414,7 @@ pub(super) fn stage_cabinet(
         };
         refuse(firmware_problem(&diag, failing_path))
     })?;
-    let core_fw = to_core_firmware(NeoGeoBoard::Mvs, &resolved_fw)
+    let core_fw = to_core_firmware(NeoGeoBoard::Mvs, &resolved_fw.firmware)
         .map_err(|e| refuse(Problem::new(e.to_string(), "firmware conversion")))?;
     let bios_sha256: [u8; 32] = Sha256::digest(resolved_fw.firmware.bios()).into();
     let dips = dip_byte(config, &key);
@@ -1454,7 +1457,7 @@ pub(super) fn stage_cabinet(
     let start = NeoGeoStart {
         variant,
         cabinet_id: CabinetId(cabinet.id),
-        controller: NeoGeoControllerKind::Standard,
+        controller,
         firmware: core_fw,
         bios_entry: resolved_fw.bios,
         bios_sha256,
@@ -1515,11 +1518,11 @@ mod tests {
         config
             .options
             .insert(NEOGEO_DIP_FREE_PLAY_KEY.into(), "on".into());
-        assert_eq!(dip_byte(&config, "game"), 0xFF & !0x40);
+        assert_eq!(dip_byte(&config, "game"), !0x40);
         config
             .options
             .insert(NEOGEO_DIP_SETTING_KEY.into(), "on".into());
-        assert_eq!(dip_byte(&config, "game"), 0xFF & !0x41);
+        assert_eq!(dip_byte(&config, "game"), !0x41);
     }
 
     #[test]
@@ -1600,7 +1603,7 @@ mod tests {
         );
         assert_eq!(
             dip_byte_for_controller(&config, "g", kiz),
-            0xff & !top_session::NEOGEO_DIP_CABINET
+            !top_session::NEOGEO_DIP_CABINET
         );
 
         config
@@ -1609,7 +1612,7 @@ mod tests {
         let mj = resolve_controller(&config, "g").unwrap();
         assert_eq!(
             dip_byte_for_controller(&config, "g", mj),
-            0xff & !top_session::NEOGEO_DIP_MAHJONG
+            !top_session::NEOGEO_DIP_MAHJONG
         );
         config.game_boards.insert("g".into(), "mv-1fz".into());
         assert!(resolve_variant_for_controller(&config, "g", false, mj).is_err());

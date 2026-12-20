@@ -45,10 +45,9 @@ fn effective_volume(master: MasterVolume, level: u8) -> MasterVolume {
     MasterVolume::new(u16::try_from(percent).unwrap_or(200), master.muted)
 }
 
-fn build_neogeo_track_lists(
-    probed: &[ProbedTrack],
-    names: &[GameTrack],
-) -> (Arc<[AudioTrack]>, Arc<[Option<String>]>, Arc<[Option<u8>]>) {
+type NeoGeoTrackLists = (Arc<[AudioTrack]>, Arc<[Option<String>]>, Arc<[Option<u8>]>);
+
+fn build_neogeo_track_lists(probed: &[ProbedTrack], names: &[GameTrack]) -> NeoGeoTrackLists {
     let mut tracks = Vec::with_capacity(probed.len());
     let mut track_names = Vec::with_capacity(probed.len());
     let mut track_codes = Vec::with_capacity(probed.len());
@@ -253,6 +252,7 @@ impl Player {
         self.view.volume = volume;
     }
 
+    #[allow(clippy::too_many_lines)] // Keep audio setup and startup for each soundtrack backend together.
     fn start(
         &mut self,
         audio: &mut DesktopAudio,
@@ -492,6 +492,7 @@ impl Player {
         Ok(())
     }
 
+    #[allow(clippy::too_many_lines)] // Keep audio delivery and end-of-track handling together.
     fn pump(
         &mut self,
         audio: &mut DesktopAudio,
@@ -764,6 +765,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         Ok(Loading { cancel, result })
     }
 
+    #[allow(clippy::too_many_lines)] // Keep soundtrack polling and its UI transitions together.
     pub(super) fn poll_soundtrack(&mut self) -> bool {
         let (id, command) = self.shell.library.soundtrack_request();
         let blocked = self.game.is_some() || self.music.active;

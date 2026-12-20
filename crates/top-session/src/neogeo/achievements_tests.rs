@@ -181,10 +181,12 @@ fn reads_past_the_end_are_refused_whole() {
 
 #[test]
 fn hardcore_is_admitted_on_both_boards_and_the_map_stays_readable() {
-    for mut session in [
+    for mut session in vec![
         boot_aes(),
         boot_mvs_with_saves(BASE_CAL, NeoGeoRtcOrigin::Default),
-    ] {
+    ]
+    .into_boxed_slice()
+    {
         assert!(session.read_achievement_byte(0).is_some());
         session
             .enter_integrity_claim(IntegrityClaim::Hardcore)

@@ -870,6 +870,7 @@ impl GameList {
         self.pictures.set_plan(plan);
     }
 
+    #[allow(clippy::too_many_lines)] // Keep the selected entry details in display order.
     fn draw_details(
         &mut self,
         ui: &mut Ui,
@@ -1751,6 +1752,7 @@ impl GameList {
     }
 
     /// Rebuild the visible rows after the catalog, the filter, the view or the sort changed.
+    #[allow(clippy::too_many_lines)] // Keep row filtering, sorting and selection in one rebuild.
     fn refresh(&mut self) {
         let recently_played = self.filter.recently_played;
         let in_view = |entry: &Entry| {

@@ -3051,6 +3051,7 @@ fn brezza_cartridge(
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // One cart fixture covers RAM access, reset and state restoration.
 fn jockeygp_cart_ram_8k_rw_unclaimed_reads_reset_and_state_round_trip() {
     let board = Board::Mvs;
     let mut code = Code::default();
@@ -3567,6 +3568,7 @@ fn slot_cart(tag: u8, m1_marker: u8, s_marker: u8, va_marker: u8, c_marker: u8) 
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // One guest program checks switching, displays and per-cart state.
 fn multislot_guest_driven_switch_and_displays_and_per_cart_state() {
     let mut code = Code::default();
     // Enable cartridge vectors (Q1 = 1) and cartridge source (Q5 = 1).
@@ -3979,7 +3981,7 @@ fn mahjong_bus_mux_scans_selected_rows_and_reports_dip3() {
     emit_read_to_work(&mut code, 0x30_0000, 0x05); // all 3 rows ANDed with edge P1
     code.extend_from_slice(&[0x13c0, 0x0030, 0x0001, 0x60fe]); // kick watchdog; BRA.S self
 
-    let dips = 0xff & !mvs::DIP_MAHJONG;
+    let dips = !mvs::DIP_MAHJONG;
     let mut sys =
         boot_controller_program(BoardVariant::Mv1, ControllerKind::Mahjong, dips, &code).unwrap();
     let t = at(Board::Mvs, 0);
@@ -4089,7 +4091,7 @@ fn kizuna4p_bus_mux_selects_pairs_starts_and_presence_test() {
     emit_read_to_work(&mut code, 0x34_0000, 0x09); // P4 with button B forced
     code.extend_from_slice(&[0x13c0, 0x0030, 0x0001, 0x60fe]);
 
-    let dips = 0xff & !mvs::DIP_CABINET;
+    let dips = !mvs::DIP_CABINET;
     let mut sys =
         boot_controller_program(BoardVariant::Mv1C, ControllerKind::Kizuna4p, dips, &code).unwrap();
     let t = at(Board::Mvs, 0);

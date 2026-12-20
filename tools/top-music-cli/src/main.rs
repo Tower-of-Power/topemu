@@ -69,6 +69,7 @@ const STEMS: [(&str, MdChannel); 11] = [
     ("noise", MdChannel::Noise),
 ];
 
+#[allow(clippy::too_many_lines)] // Keep the per-system stem catalog together.
 fn stems_for(song: &Song) -> Vec<(&'static str, Channel)> {
     use top_music::{Expansion, render::ExpansionChannel};
     let target = song.target;
@@ -771,6 +772,7 @@ fn write_atomic(
     Ok(())
 }
 
+#[allow(clippy::too_many_lines)] // Keep the per-target subsong diagnostics together.
 fn check(song: &Song) -> ExitCode {
     let mut status = ExitCode::SUCCESS;
     for index in 0..song.subsongs.len() {

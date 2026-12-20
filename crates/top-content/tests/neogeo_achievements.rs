@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Tests separating Neo Geo `RetroAchievements` identification from TopEmu's
+//! Tests separating Neo Geo `RetroAchievements` identification from `TopEmu`'s
 //! verified set identity (#960).
 //!
 //! Every archive, `.neo`, and prepared image here is synthetic. No ROM, BIOS,
@@ -132,7 +132,7 @@ impl Fixture {
         image.set_region(Region::M1, self.m1.clone()).unwrap();
         image.set_region(Region::VA, self.v1.clone()).unwrap();
         image.set_region(Region::C, self.normalized_c()).unwrap();
-        image.encode().unwrap()
+        image.encode()
     }
 }
 

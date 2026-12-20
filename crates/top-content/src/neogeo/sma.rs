@@ -277,7 +277,7 @@ pub fn descramble_p(p: &mut [u8], variant: SmaVariant) -> Result<(), SmaTransfor
     let params = &SMA_P_TABLE[variant.index()];
 
     // Step (a): pure 16-bit data-line permutation across $100000..=$8FFFFF.
-    for pair in p[ENCRYPTED_START..ENCRYPTED_END].chunks_exact_mut(2) {
+    for pair in p[ENCRYPTED_START..ENCRYPTED_END].as_chunks_mut::<2>().0 {
         let word = u16::from_be_bytes([pair[0], pair[1]]);
         let out = permute_data_word(variant, word);
         let [hi, lo] = out.to_be_bytes();
@@ -420,11 +420,11 @@ mod tests {
         }
 
         // All six variants are pairwise distinct in each of steps (a), (b) and (c).
-        for i in 0..SMA_P_TABLE.len() {
-            for j in (i + 1)..SMA_P_TABLE.len() {
-                assert_ne!(SMA_P_TABLE[i].data_perm, SMA_P_TABLE[j].data_perm);
-                assert_ne!(SMA_P_TABLE[i].addr_b_perm, SMA_P_TABLE[j].addr_b_perm);
-                assert_ne!(SMA_P_TABLE[i].addr_c_perm, SMA_P_TABLE[j].addr_c_perm);
+        for (i, left) in SMA_P_TABLE.iter().enumerate() {
+            for right in &SMA_P_TABLE[i + 1..] {
+                assert_ne!(left.data_perm, right.data_perm);
+                assert_ne!(left.addr_b_perm, right.addr_b_perm);
+                assert_ne!(left.addr_c_perm, right.addr_c_perm);
             }
         }
     }
@@ -435,7 +435,7 @@ mod tests {
         for variant in [SmaVariant::Kof99, SmaVariant::Garou] {
             let params = &SMA_P_TABLE[variant.index()];
             let mut buf = vec![0_u8; P_BYTES];
-            for (word_idx, pair) in buf.chunks_exact_mut(2).enumerate() {
+            for (word_idx, pair) in buf.as_chunks_mut::<2>().0.iter_mut().enumerate() {
                 let [hi, lo] = marker(word_idx).to_be_bytes();
                 pair[0] = hi;
                 pair[1] = lo;

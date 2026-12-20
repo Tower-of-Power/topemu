@@ -136,10 +136,10 @@ fn importer_applies_pcm2_v1_transforms_before_norm_hash_check() {
         let pin = sha256_hex(&expected_va);
         let (text, store, ..) = build_recipe("pcmv1", token, &raw_va, &pin, false);
         let catalogue = Catalogue::parse(&text).unwrap();
-        let importer = Importer::new(&catalogue);
+        let loader = Importer::new(&catalogue);
         let collection = Collection::new("pcmv1.zip", &store);
 
-        let imported = importer.import_set(None, &collection).unwrap();
+        let imported = loader.import_set(None, &collection).unwrap();
         assert_eq!(imported.cartridge.va(), expected_va.as_slice());
         assert_eq!(imported.cartridge.vb(), None);
     }
@@ -152,10 +152,10 @@ fn importer_checks_norm_sha256_against_post_transform_va() {
     let wrong_pin = sha256_hex(&raw_va);
     let (text, store, ..) = build_recipe("pcmbad", "pcm2-v1-8", &raw_va, &wrong_pin, false);
     let catalogue = Catalogue::parse(&text).unwrap();
-    let importer = Importer::new(&catalogue);
+    let loader = Importer::new(&catalogue);
     let collection = Collection::new("pcmbad.zip", &store);
 
-    let err = importer.import_set(None, &collection).unwrap_err();
+    let err = loader.import_set(None, &collection).unwrap_err();
     assert!(matches!(
         err,
         ImportError::NormalizedMismatch { region: "VA", .. }
@@ -169,10 +169,10 @@ fn importer_applies_pcm2_v2_during_set_import() {
         .collect();
     let (text, store, ..) = build_recipe("pcmv2", "pcm2-v2-0", &raw_va, "", false);
     let catalogue = Catalogue::parse(&text).unwrap();
-    let importer = Importer::new(&catalogue);
+    let loader = Importer::new(&catalogue);
     let collection = Collection::new("pcmv2.zip", &store);
 
-    let imported = importer.import_set(None, &collection).unwrap();
+    let imported = loader.import_set(None, &collection).unwrap();
     let va = imported.cartridge.va();
     assert_eq!(va.len(), PCM2_V2_SPAN);
     assert_eq!(imported.cartridge.vb(), None);
@@ -190,10 +190,10 @@ fn importer_still_rejects_unimplemented_transforms_alongside_pcm2() {
     let raw_va = vec![0_u8; 16];
     let (text, store, ..) = build_recipe("combo", "sma-kof99,pcm2-v1-8", &raw_va, "", false);
     let catalogue = Catalogue::parse(&text).unwrap();
-    let importer = Importer::new(&catalogue);
+    let loader = Importer::new(&catalogue);
     let collection = Collection::new("combo.zip", &store);
 
-    let err = importer.import_set(None, &collection).unwrap_err();
+    let err = loader.import_set(None, &collection).unwrap_err();
     assert!(matches!(
         err,
         ImportError::RecipeUnsupported {
@@ -208,8 +208,8 @@ fn importer_rejects_malformed_va_sizes_for_pcm2() {
     let unaligned_va = vec![0xaa_u8; 12];
     let (text, store, ..) = build_recipe("badv1", "pcm2-v1-8", &unaligned_va, "", false);
     let catalogue = Catalogue::parse(&text).unwrap();
-    let importer = Importer::new(&catalogue);
-    let err = importer
+    let loader = Importer::new(&catalogue);
+    let err = loader
         .import_set(None, &Collection::new("badv1.zip", &store))
         .unwrap_err();
     assert!(matches!(err, ImportError::BadRecipe { .. }));
@@ -217,8 +217,8 @@ fn importer_rejects_malformed_va_sizes_for_pcm2() {
     let short_va = vec![0xbb_u8; 32];
     let (text, store, ..) = build_recipe("badv2", "pcm2-v2-1", &short_va, "", false);
     let catalogue = Catalogue::parse(&text).unwrap();
-    let importer = Importer::new(&catalogue);
-    let err = importer
+    let loader = Importer::new(&catalogue);
+    let err = loader
         .import_set(None, &Collection::new("badv2.zip", &store))
         .unwrap_err();
     assert!(matches!(err, ImportError::BadRecipe { .. }));
@@ -232,7 +232,7 @@ fn neo_import_accepts_already_normalized_pcm2_regions_without_retransforming() {
     let (text, _store, p_norm, s, m1, c_norm) =
         build_recipe("pcmneo", "pcm2-v1-8", &raw_va, &va_pin, true);
     let catalogue = Catalogue::parse(&text).unwrap();
-    let importer = Importer::new(&catalogue);
+    let loader = Importer::new(&catalogue);
 
     let neo = NeoFile {
         ngh: 263,
@@ -250,7 +250,7 @@ fn neo_import_accepts_already_normalized_pcm2_regions_without_retransforming() {
     };
     let encoded = neo.encode().unwrap();
 
-    let imported = importer.import_neo(&encoded).unwrap();
+    let imported = loader.import_neo(&encoded).unwrap();
     assert_eq!(imported.via, Some(Via::NormalizedHash));
     assert_eq!(imported.cartridge.va(), norm_va.as_slice());
     assert_eq!(imported.cartridge.vb(), None);

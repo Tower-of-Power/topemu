@@ -959,6 +959,7 @@ impl<'c> Importer<'c> {
         Ok(())
     }
 
+    #[allow(clippy::too_many_lines)] // Resolve and validate one imported set in order.
     fn build(
         &self,
         resolved: Resolved<'_>,

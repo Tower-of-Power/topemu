@@ -783,6 +783,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
     }
 
+    #[allow(clippy::too_many_lines)] // Keep each manager action with its dispatch and feedback.
     fn handle_neogeo_manager(&mut self, action: top_ui::neogeo_manager::ManagerAction) {
         use top_runtime::{Command, NeoGeoCabinetAction};
         use top_session::neogeo_persist::{CardId, Store};

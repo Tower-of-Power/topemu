@@ -290,7 +290,7 @@ fn bios_problem(diagnostic: &firmware::Diagnostic) -> Problem {
     );
     let mut problem = Problem::new(summary, detail);
     problem.firmware = true;
-    problem.firmware_system = Some(match role {
+    problem.firmware_system = Some(match diagnostic.role {
         Role::Ngp => top_ui::game_list::System::NeoGeoPocket,
         Role::Ngpc => top_ui::game_list::System::NeoGeoPocketColor,
     });

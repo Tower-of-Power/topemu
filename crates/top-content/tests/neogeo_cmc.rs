@@ -39,7 +39,7 @@ fn step(name: &str, data: &[u8], op: &str) -> String {
 
 fn synthetic_c_region() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     // 256 KiB total (65,536 groups), split into two 128 KiB lane-interleaved members.
-    let len = 0x1_0000 * 4;
+    let len = 0x1_0000usize * 4;
     let half = len / 2;
     let c1: Vec<u8> = (0..half)
         .map(|i| u8::try_from((i.wrapping_mul(29) ^ (i >> 7)) & 0xff).unwrap_or(0))
@@ -57,7 +57,7 @@ fn synthetic_c_region() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
 
 fn synthetic_m1_crypt_member() -> Vec<u8> {
     // 128 KiB member loaded at offset 0 of a zero-filled 512 KiB M1-crypt region.
-    (0..0x2_0000)
+    (0..0x2_0000usize)
         .map(|i| u8::try_from((i.wrapping_mul(19) ^ (i >> 8) ^ 0x33) & 0xff).unwrap_or(0))
         .collect()
 }
@@ -98,9 +98,9 @@ fn importer_runs_cmc42_c_then_derives_s_from_decrypted_c() {
         .with("c1.c1", &c1)
         .with("c2.c2", &c2);
     let catalogue = Catalogue::parse(&lines.join("\n")).unwrap();
-    let importer = Importer::new(&catalogue);
+    let loader = Importer::new(&catalogue);
 
-    let imported = importer
+    let imported = loader
         .import_set(None, &Collection::new("cmc42s.zip", &store))
         .unwrap();
     assert_eq!(imported.cartridge.c(), expected_c.as_slice());
@@ -146,9 +146,9 @@ fn importer_runs_combined_cmc50_m1_c_s_and_pcm2_recipe() {
         .with("c1.c1", &c1)
         .with("c2.c2", &c2);
     let catalogue = Catalogue::parse(&lines.join("\n")).unwrap();
-    let importer = Importer::new(&catalogue);
+    let loader = Importer::new(&catalogue);
 
-    let imported = importer
+    let imported = loader
         .import_set(None, &Collection::new("cmccombo.zip", &store))
         .unwrap();
     assert_eq!(imported.cartridge.m1(), expected_m1.as_slice());
@@ -286,7 +286,7 @@ fn neo_import_accepts_already_normalized_cmc_regions_without_retransforming() {
         step("c1.c1", &c_norm, "Copy:0:64"),
     ];
     let catalogue = Catalogue::parse(&lines.join("\n")).unwrap();
-    let importer = Importer::new(&catalogue);
+    let loader = Importer::new(&catalogue);
 
     let neo = NeoFile {
         ngh: 257,
@@ -303,7 +303,7 @@ fn neo_import_accepts_already_normalized_cmc_regions_without_retransforming() {
         c: c_norm.clone(),
     };
     let encoded = neo.encode().unwrap();
-    let imported = importer.import_neo(&encoded).unwrap();
+    let imported = loader.import_neo(&encoded).unwrap();
     assert_eq!(imported.via, Some(Via::NormalizedHash));
     assert_eq!(imported.cartridge.s(), s_norm.as_slice());
     assert_eq!(imported.cartridge.m1(), m1_norm.as_slice());

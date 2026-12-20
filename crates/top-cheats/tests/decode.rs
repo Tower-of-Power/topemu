@@ -616,7 +616,7 @@ fn index_entries_are_admitted_whole_or_not_at_all() {
     ));
 }
 
-struct NeoGeoWorkRam([u8; 0x1_0000]);
+struct NeoGeoWorkRam(Box<[u8]>);
 
 impl Memory for NeoGeoWorkRam {
     fn write_byte(&mut self, address: u32, value: u8) {
@@ -657,7 +657,7 @@ fn neo_geo_ram_codes_are_bytes_and_big_endian_words() {
     );
     assert_eq!(validate(System::NeoGeo, word), Ok(()));
     // Words are written big-endian, the 68000's byte order.
-    let mut guest = NeoGeoWorkRam([0; 0x1_0000]);
+    let mut guest = NeoGeoWorkRam(vec![0; 0x1_0000].into_boxed_slice());
     let patches = Patches::from_patches([word, byte]);
     apply_ram(System::NeoGeo, &patches, &mut guest);
     assert_eq!(

@@ -408,6 +408,7 @@ const fn neogeo_mvs_descriptors() -> [abi::InputDescriptor; 25] {
 }
 static NEOGEO_MVS_INPUTS: Descriptors<25> = Descriptors(neogeo_mvs_descriptors());
 
+#[allow(clippy::too_many_lines)] // Register port descriptors for each supported session.
 pub fn register_loaded(environment: Environment, session: &mut Session) {
     let first = match session {
         Session::Md(session) if session.is_pbc() => {
@@ -598,6 +599,7 @@ pub fn sample_frame(
     }
 }
 
+#[allow(clippy::too_many_lines)] // Keep input sampling and translation together for each session.
 pub fn sample(
     session: &mut Session,
     input: abi::InputState,

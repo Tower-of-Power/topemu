@@ -2267,6 +2267,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)] // One playback trace covers both sides of the rewind.
     fn rewind_reanchors_and_replaces_the_audio_epoch() {
         use sha1::{Digest, Sha1};
 

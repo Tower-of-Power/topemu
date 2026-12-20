@@ -469,6 +469,7 @@ const fn name(family: Family) -> &'static str {
         Family::Sg1000 => "sg",
         Family::Sc3000 => "sc",
         Family::Atari2600 => "a26",
+        Family::NeoGeo => "neogeo",
         Family::NeoGeoCd => "ngcd",
         Family::NeoGeoPocket => "ngp",
         Family::NeoGeoPocketColor => "ngpc",
@@ -506,9 +507,10 @@ fn route(path: &Path, image: &[u8], choice: FamilyChoice, pal: bool) -> (Route, 
                 Family::Sg1000 => Route::Sms(run::SmsProfile::Sg1000Ntsc),
                 Family::Sc3000 => Route::Sms(sc),
                 Family::Atari2600 => Route::UnsupportedAtari,
-                Family::NeoGeoCd | Family::NeoGeoPocket | Family::NeoGeoPocketColor => {
-                    Route::LegacyLoadError
-                }
+                Family::NeoGeo
+                | Family::NeoGeoCd
+                | Family::NeoGeoPocket
+                | Family::NeoGeoPocketColor => Route::LegacyLoadError,
             };
             return (route, result.conflicting_hints);
         }

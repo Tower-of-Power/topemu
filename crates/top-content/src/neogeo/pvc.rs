@@ -39,6 +39,7 @@
 //!    pre-relocation byte offset `b`:
 //!    - `$000000..$0FFFFF`: `P[b] ^= K1[b mod 32]`.
 //!    - `$100000..$7FFFFF`: `P[b] ^= K2[b mod 32]`.
+//!
 //!    Bytes in `$800000..$8FFFFF` (9 MiB variants) are not XOR-ed with `K2`.
 //! 4. **Step (2) bit permutation of bits 11..4 (`$100000..$7FFFFF`).** For each
 //!    4-byte group `(b0, b1, b2, b3)` starting at `$100000` through `$7FFFFC`
@@ -344,7 +345,7 @@ pub fn apply_pvc_p(p: &mut [u8], variant: PvcTransform) -> Result<(), PvcError> 
     }
 
     // Step (2): permute bits 11..=4 of (b1 | b2 << 8) in each 4-byte group of $100000..$7FFFFF.
-    for group in p[MIB..STEP_12_END].chunks_exact_mut(4) {
+    for group in p[MIB..STEP_12_END].as_chunks_mut::<4>().0 {
         let v = u16::from_le_bytes([group[1], group[2]]);
         let [new_b1, new_b2] = permute_bits_11_4(v, params.p2).to_le_bytes();
         group[1] = new_b1;

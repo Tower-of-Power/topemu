@@ -101,7 +101,7 @@
 //! \[5] Neo Geo CD confirmed card writer (`crate::ngcd`).
 //! \[6] Neo Geo Pocket PERSIST1 protocol (`top_core::ngp::persist`).
 //!
-//! Provenance. Written from ADR-0021, S-NG-MVS and TopEmu's own NGCD and NGP
+//! Provenance. Written from ADR-0021, S-NG-MVS and `TopEmu`'s own NGCD and NGP
 //! persistence implementations. No external emulator source was read.
 
 mod mem;

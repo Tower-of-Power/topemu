@@ -54,6 +54,7 @@
 //!    - `dest = swap_bits_0_16(i) ^ addr_xor`
 //!    - `src = (i + src_offset) mod 16 MiB`
 //!    - `out[dest] = input[src] ^ data_xor[dest mod 8]`
+//!
 //!    Seven constant sets exist (`V0` through `V6`), taken as hardware facts
 //!    from the cited reference table \[2]. Variants 2 and 3 share one 8-byte
 //!    key, and variants 5 and 6 share one 8-byte key. Confidence: `consensus

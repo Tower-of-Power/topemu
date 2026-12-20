@@ -214,7 +214,7 @@ impl NativeSession<S32xCd> {
             .system
             .load_x32cd_file(bytes, tools)
             .map_err(file_error)?;
-        self.integrity_gate.record_load_report(&report);
+        self.integrity_gate.record_load_report(report);
         self.staging.states.undo = Some((before, self.next_index));
         self.next_index = next;
         self.restore_x32cd_timeline();
@@ -274,7 +274,7 @@ impl NativeSession<S32xCd> {
             .system
             .load_x32cd_file(bytes, tools)
             .map_err(file_error)?;
-        self.integrity_gate.record_load_report(&report);
+        self.integrity_gate.record_load_report(report);
         self.staging.states.undo = None;
         self.restore_x32cd_timeline();
         Ok(())
@@ -411,7 +411,7 @@ impl NativeSession<Md> {
             .map_err(file_error)?;
         self.staging.states.undo = Some((before, self.next_index));
         self.next_index = next;
-        self.integrity_gate.record_load_report(&report);
+        self.integrity_gate.record_load_report(report);
         self.clear_rewind();
         self.restored_timeline(false);
         self.note_user_load();
@@ -544,7 +544,7 @@ impl NativeSession<Md> {
             StateContext::File => {
                 let tools = states.tools(&self.system)?;
                 let report = self.system.load_file(input, tools).map_err(file_error)?;
-                self.integrity_gate.record_load_report(&report);
+                self.integrity_gate.record_load_report(report);
             }
             StateContext::SameInstanceManaged => return Err(StateError::Unsupported),
             _ => {
@@ -666,7 +666,7 @@ impl NativeSession<MdCd> {
             .map_err(file_error)?;
         self.staging.states.undo = Some((before, self.next_index));
         self.next_index = next;
-        self.integrity_gate.record_load_report(&report);
+        self.integrity_gate.record_load_report(report);
         self.restored_timeline(false);
         Ok(report)
     }
@@ -773,7 +773,7 @@ impl NativeSession<MdCd> {
             StateContext::File => {
                 let tools = self.staging.states.tools(&self.system)?;
                 let report = self.system.load_cd_file(input, tools).map_err(file_error)?;
-                self.integrity_gate.record_load_report(&report);
+                self.integrity_gate.record_load_report(report);
             }
             StateContext::SameInstanceManaged => return Err(StateError::Unsupported),
             _ => {
@@ -1039,7 +1039,7 @@ impl crate::SmsSession {
                             }
                             _ => file_error(error),
                         })?;
-                self.integrity_gate.record_load_report(&report);
+                self.integrity_gate.record_load_report(report);
             }
             StateContext::SameInstance | StateContext::SameBinary | StateContext::Netplay => {
                 self.system
@@ -1202,7 +1202,7 @@ impl crate::GgPairSession {
                     .system
                     .gg_pair_load_file(input, tools)
                     .map_err(file_error)?;
-                self.gate.record_load_report(&report);
+                self.gate.record_load_report(report);
             }
             StateContext::SameInstance | StateContext::SameBinary | StateContext::Netplay => {
                 self.system
@@ -1315,7 +1315,7 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
             .map_err(file_error)?;
         self.staging.states.undo = Some((before, self.next_index));
         self.next_index = next;
-        self.integrity_gate.record_load_report(&report);
+        self.integrity_gate.record_load_report(report);
         self.clear_rewind();
         self.restored_timeline();
         Ok(report)
@@ -1407,7 +1407,7 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
             StateContext::File => {
                 let tools = self.staging.states.tools(&self.system)?;
                 let report = self.system.load_file(input, tools).map_err(file_error)?;
-                self.integrity_gate.record_load_report(&report);
+                self.integrity_gate.record_load_report(report);
             }
             StateContext::SameInstanceManaged => return Err(StateError::Unsupported),
             _ => {

@@ -25,8 +25,8 @@ pub use console::{ConsoleReading, ConsoleSwitch};
 use slots::SlotPicker;
 pub use slots::{SLOT_COUNT, SavedSlot, SlotNumber, SlotThumbnail};
 pub use status::{
-    AudioBand, AudioState, BoardReading, BoardSource, DiscKind, DiscReading, ShellStatus,
-    SpeedBand, SpeedReading,
+    AudioBand, AudioState, BoardReading, BoardSource, DiscKind, DiscReading, NeoGeoBoardReading,
+    ShellStatus, SpeedBand, SpeedReading,
 };
 
 #[derive(Clone, Copy, Debug)]

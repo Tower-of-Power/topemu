@@ -188,13 +188,16 @@ fn content_check_matches_oracle_manifest_and_detects_mismatches() {
         (Region::VB, cart.vb().unwrap()),
         (Region::C, cart.c()),
     ] {
-        manifest.push_str(&format!(
-            "region syn {} tag=:cslot1:{} length={} width=8 order=little-endian sha256={}\n",
+        use std::fmt::Write as _;
+        writeln!(
+            manifest,
+            "region syn {} tag=:cslot1:{} length={} width=8 order=little-endian sha256={}",
             region.name(),
             region.name().to_ascii_lowercase(),
             bytes.len(),
             hex_lower(&sha256_bytes(bytes))
-        ));
+        )
+        .unwrap();
     }
     let oracle = OracleRegionHashes::parse(&manifest).expect("parse oracle manifest");
     assert_eq!(oracle.oracle_rev.as_deref(), Some("mame:0.289"));
@@ -261,7 +264,7 @@ fn qualify_catalogue_rows_from_corpus() {
     });
 
     let pool = FirmwarePool::scan(&bios_dir).expect("scan firmware pool");
-    let cat = recipe::builtin().expect("builtin catalogue");
+    let catalogue = recipe::builtin().expect("builtin catalogue");
     let inv = inventory::builtin().ok();
     let matrix = parse_qual_matrix(&qual_matrix_text()).expect("valid neogeo-qual-matrix.tsv");
     let mut failures = Vec::new();
@@ -285,10 +288,10 @@ fn qualify_catalogue_rows_from_corpus() {
             );
             continue;
         };
-        let rec = cat
+        let rec = catalogue
             .recipe(&entry.recipe_id)
             .expect("matrix recipe_id exists in catalogue");
-        let cart = load_cartridge_prepared(&cart_path, cat, inv, bios_zip.as_deref())
+        let cart = load_cartridge_prepared(&cart_path, catalogue, inv, bios_zip.as_deref())
             .expect("load cartridge");
         let oracle = oracle_dir
             .as_ref()

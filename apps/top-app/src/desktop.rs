@@ -806,6 +806,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     }
     /// Take what the file and folder pickers returned, and incremental library results.
     /// Returns whether anything changed.
+    #[allow(clippy::too_many_lines)] // Keep desktop dialog completions and their actions together.
     fn poll_choices(&mut self) -> bool {
         let mut changed = self.poll_config_save(self.clock.now());
         changed |= self.poll_load();

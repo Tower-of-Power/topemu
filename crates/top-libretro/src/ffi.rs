@@ -760,6 +760,7 @@ impl Core {
         *selection = device;
     }
 
+    #[allow(clippy::too_many_lines)] // Keep one frame and its ABI callbacks in order.
     fn run(&mut self) {
         let Some(loaded) = &mut self.loaded else {
             return;
@@ -817,9 +818,10 @@ impl Core {
         // timing before the run, independently of any changes to geometry.
         let mut av = video::av(loaded.session.as_core().av_info());
         let dither_settings = loaded.session.dither_settings(self.environment);
+        let crop_304 = loaded.neogeo_crop_304 && matches!(loaded.session, Session::NeoGeo(_));
         let _ = loaded.session.as_core_mut().run_frame(control, &mut out);
         if let VideoOut::Software(frame) = out.video {
-            let frame = if loaded.neogeo_crop_304 && matches!(loaded.session, Session::NeoGeo(_)) {
+            let frame = if crop_304 {
                 neogeo::crop_304(frame, &mut loaded.neogeo_crop_buf)
             } else {
                 frame

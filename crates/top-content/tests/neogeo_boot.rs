@@ -86,6 +86,7 @@ fn load_optional_cart() -> Option<(top_core::neogeo::Cartridge, [u8; 32])> {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // Keep the firmware matrix and its expected coverage together.
 fn boot_matrix_covers_every_corpus0_bios_row() {
     let text = matrix_text();
     for line in text.lines() {
@@ -354,6 +355,7 @@ fn mvs_unprotected_game_boots() {
 
 #[test]
 #[ignore = "I-NG-BOOT1: requires TOP_CORPUS_DIR with CORPUS0 firmware rows"]
+#[allow(clippy::too_many_lines)] // Keep each firmware row with its expected qualification.
 fn corpus0_firmware_rows_qualify_individually() {
     let pool = FirmwarePool::scan(&corpus_bios_dir()).expect("scan firmware pool");
     let cart = load_optional_cart();

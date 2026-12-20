@@ -2353,7 +2353,7 @@ mod solo_tests {
         let mut prev_ssg = Vec::new();
         while canon_dac.len() < 64 {
             let at = chip.next();
-            let (canon, prev) = chip.service_with_preview(YmClock::NGCD, at, &pcm, mask);
+            let (canon, prev) = chip.service_with_preview(YmClock::NGCD, at, pcm.as_slice(), mask);
             if let Some(dac) = canon.dac {
                 canon_dac.push(dac);
             }

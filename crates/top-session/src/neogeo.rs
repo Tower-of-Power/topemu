@@ -25,11 +25,10 @@
 //!   RAM (`achievements` module, issue #960); content identification stays
 //!   separate in `top-content::neogeo::achievements`.
 
-use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
+use alloc::{boxed::Box, format, vec, vec::Vec};
 use core::num::{NonZeroU8, NonZeroU64};
-use sha2::{Digest, Sha256};
 use top_core::{
-    DiagnosticMachine as _, Play, ProfiledPlay, Slot, SubmitError, System, av,
+    Play, ProfiledPlay, Slot, SubmitError, System, av,
     neogeo::{
         Board, CabinetBoot, CabinetSeal, CardBoot, CardSeal, Cartridge, ControllerKind, Firmware,
         Input, NeoGeo, NeoGeoMachine, NeoGeoMemoryWrite, NeoGeoTimebase, NeoGeoWriteSpace,
@@ -50,7 +49,7 @@ use top_host_api::{
 use crate::{
     FrameDigests, IntegrityClaim, NeoGeoSaves, NeoGeoStart, NgcdPresentation, Pcm,
     debug::neo::NeoDebugger,
-    neogeo_persist::{BiosChangeNotice, Confirm, Lineage, Notice, Outcome},
+    neogeo_persist::{BiosChangeNotice, Confirm, Notice, Outcome},
     neogeo_saves::RtcSeed,
     state::Buffer,
     system::stopped,
@@ -231,7 +230,7 @@ impl ResolvedNeoGeoSettings {
             NeoGeoFirmwareClass::DiagnosticOverride => return Some(DIAGNOSTIC_CLAIM_REFUSAL),
             NeoGeoFirmwareClass::Unqualified => return Some(UNQUALIFIED_CLAIM_REFUSAL),
         }
-        if self.board == Board::Mvs
+        if matches!(self.board, Board::Mvs)
             && matches!(self.rtc_origin, NeoGeoRtcOrigin::UserEntered)
             && !matches!(claim, IntegrityClaim::Verify)
         {
@@ -252,6 +251,7 @@ impl ResolvedNeoGeoSettings {
 /// (SW1–SW6) take effect on load; live-class DIPs (SW7 Free play, SW8 Freeze)
 /// and the 304-px presentation crop apply immediately without restart.
 #[must_use]
+#[allow(clippy::too_many_lines)] // Keep the option definitions in display order.
 pub fn neogeo_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
     let val = |key: &str, label: &str| OptionValue {
         key: key.into(),
@@ -544,6 +544,7 @@ impl NeoGeoMovie {
     }
 }
 
+#[allow(clippy::struct_excessive_bools)] // Independent session, cheat and integrity flags.
 pub struct NeoGeoSession {
     pub(crate) system: System<NeoGeo>,
     pub(crate) states: Box<state::States>,
@@ -581,24 +582,6 @@ pub struct NeoGeoSession {
     pad_pressed: [u8; 4],
     mahjong_rows: [u8; 3],
     dial_prev: [Option<u8>; 2],
-}
-
-impl top_core::DiagnosticMachine for NeoGeoSession {
-    fn set_diagnostics(&mut self, enabled: bool) {
-        self.system.set_diagnostics(enabled);
-    }
-
-    fn suspend_diagnostics(&mut self, suspended: bool) {
-        self.system.suspend_diagnostics(suspended);
-    }
-
-    fn drain_diagnostics(&mut self, sink: &mut dyn FnMut(top_core::DiagnosticEvent)) -> u64 {
-        self.system.drain_diagnostics(sink)
-    }
-
-    fn diagnostic_drive(&self) -> Option<top_core::DriveStatus> {
-        self.system.diagnostic_drive()
-    }
 }
 
 impl NeoGeoSession {
@@ -945,6 +928,8 @@ impl NeoGeoSession {
     }
 
     #[must_use]
+    /// # Panics
+    /// Panics if the board grid has a zero tick rate.
     pub fn ticks_per_second(&self) -> NonZeroU64 {
         NonZeroU64::new(self.grid().ticks_per_second()).expect("nonzero Neo Geo tick rate")
     }
@@ -1484,7 +1469,6 @@ impl NeoGeoSession {
         if self.system.save(&mut prediction.slot).is_err() {
             return false;
         }
-        self.system.suspend_diagnostics(true);
         let complete = (0..depth.get()).all(|_| {
             next_field(board, field, self.system.cut()).is_some_and(|target| {
                 if self.integrity_claim.is_none() {
@@ -1505,7 +1489,6 @@ impl NeoGeoSession {
         self.system
             .load(&mut prediction.slot)
             .expect("restore native Neo Geo prediction");
-        self.system.suspend_diagnostics(false);
         complete
     }
 
@@ -1606,6 +1589,7 @@ impl CoreSession for NeoGeoSession {
         None
     }
 
+    #[allow(clippy::too_many_lines)] // Keep host event dispatch and submission together.
     fn push_event(&mut self, ev: HostEvent) -> Result<(), EventError> {
         let at = ev.at.unwrap_or_else(|| self.cut());
         match ev.kind {

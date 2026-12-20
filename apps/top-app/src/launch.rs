@@ -804,6 +804,7 @@ pub(crate) fn stage_game_traced(
         let key = format!("neogeo-{}", scan.set);
         let resolution = top_content::FamilyResolution {
             family: Family::NeoGeo,
+            conflicting_hints: false,
             provenance: top_content::FamilyProvenance::Header,
         };
         let mut staged = neogeo::stage(config, folders, source.clone(), key, resolution)?;
@@ -1983,10 +1984,8 @@ impl Staged {
                     path: &self.source.path,
                 })
             }
-            // Excluded: no RA console ID (ADR-0022 §4).
-            Launch::Mld(_) => None,
-            // Deferred to #960 (F-NG-RA, ADR-0022 §4).
-            Launch::NeoGeo(_) => None,
+            // ADR-0022 §4: MLD has no RA console ID; Neo Geo is deferred to #960.
+            Launch::Mld(_) | Launch::NeoGeo(_) => None,
             Launch::Md(_) => Some(AchievementMedia::Cartridge {
                 console: if self.family == Family::S32x {
                     AchievementConsole::Sega32x

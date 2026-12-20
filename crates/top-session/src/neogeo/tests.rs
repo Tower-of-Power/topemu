@@ -15,6 +15,7 @@
 use super::*;
 use crate::neogeo_persist::{BiosChangePolicy, CabinetId, CardId, MemFiles, Store};
 use crate::{NeoGeoOpenRequest, NeoGeoRtcChoice, neogeo_open_saves};
+use sha2::{Digest, Sha256};
 use top_core::neogeo::{Cartridge, Firmware, Fit, Input, rtc::Calendar};
 use top_host_api::{EffectSink, PcmBatch, Ym2610MixControl, Ym2610MixSource};
 
@@ -133,8 +134,8 @@ pub(super) fn boot_mvs_with_saves(
 ) -> NeoGeoSession {
     let fw = synthetic_firmware_exec(Board::Mvs);
     let bios_sha256: [u8; 32] = Sha256::digest(fw.bios()).into();
-    let store = Store::new(MemFiles::new());
-    let loaded = store.load(Some(CAB_1), Some(CARD_1), &[]);
+    let mut store = Store::new(MemFiles::default());
+    let loaded = store.load(Some(CAB_1), Some(CARD_1), &[]).unwrap();
     let start = neogeo_open_saves(&NeoGeoOpenRequest {
         board: Board::Mvs,
         bios_sha256,
@@ -524,6 +525,7 @@ fn probe_wires_dbg3_dbg5_and_dbg6_panels() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // One session checks cheats against the same identity and gate.
 fn ram_codes_apply_through_the_session_gate_and_preserve_identity() {
     let rom = [0x3c; 20];
     let codes = ["100010:5a", "100020:1234"];
@@ -696,6 +698,7 @@ fn boot_mvs_variant_controller(
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // Keep special controller inputs beside the observed mux output.
 fn special_controller_ports_and_push_events_route_to_core_mux() {
     use top_core::neogeo::BoardVariant;
 

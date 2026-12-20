@@ -7,7 +7,7 @@
 //! `top-content` is pure Rust and does not depend on `top-rcheevos`
 //! (ADR-0022 §2). This module records which `rcheevos` identification path
 //! applies to each Neo Geo cartridge import path, while keeping achievement
-//! identification strictly separate from TopEmu's verified set identity
+//! identification strictly separate from `TopEmu`'s verified set identity
 //! ([`Cartridge::identity`](super::Cartridge::identity), the manifest SHA-256
 //! over recipe id and normalized regions).
 //!
@@ -43,15 +43,15 @@
 //!      (`size <= header_size`, `hash_rom.c:353`).
 //!    - `rc_hash_neogeo_cart` hashes at most `MAX_BUFFER_SIZE` (64 MiB) of
 //!      post-header payload bytes (`rc_hash_internal.h:26`, `hash_rom.c:359-363`).
-//!    - `rc_hash_arcade` prepends `<parent>_` only for listed FBNeo subsystem
+//!    - `rc_hash_arcade` prepends `<parent>_` only for listed `FBNeo` subsystem
 //!      folders (`hash_rom.c:77-139`); `neogeo` is not in that table, whereas
 //!      `neocd` (console `56`) is. \[1]\[2]\[3]
-//! 3. **Prepared images have no `rcheevos` path.** TopEmu's `TOPNGPI\0`
+//! 3. **Prepared images have no `rcheevos` path.** `TopEmu`'s `TOPNGPI\0`
 //!    container is project-internal. Passing its bytes to
 //!    `hash_from_buffer(ARCADE, ...)` fails the `"NEO\x01"` magic check, and
 //!    passing its filename to `rc_hash_arcade` would invent an unrelated hash.
 //!    [`AchievementIdentity::for_prepared`] marks it [`AchievementSource::Unsupported`].
-//! 4. **Verified set identity stays separate.** TopEmu's verified identity is
+//! 4. **Verified set identity stays separate.** `TopEmu`'s verified identity is
 //!    [`Cartridge::identity`](super::Cartridge::identity) (manifest SHA-256 of
 //!    recipe id, cartridge RAM size, and normalized region SHA-256s).
 //!    Renaming an archive changes [`AchievementSource::ArcadeArchive`] without
@@ -108,7 +108,7 @@ const _: () = {
 
 /// Which `rcheevos` identification path applies to an imported Neo Geo source.
 ///
-/// This is intentionally separate from TopEmu's verified set identity
+/// This is intentionally separate from `TopEmu`'s verified set identity
 /// ([`super::Cartridge::identity`]).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum AchievementSource {
@@ -127,14 +127,14 @@ pub enum AchievementSource {
         /// Maximum payload bytes hashed (64 MiB in `rcheevos` `v12.5.0`).
         max_bytes: usize,
     },
-    /// No `rcheevos` identification method exists (for example, TopEmu's
+    /// No `rcheevos` identification method exists (for example, `TopEmu`'s
     /// internal `TOPNGPI\0` prepared image).
     Unsupported,
 }
 
 /// Achievement-side identification descriptor for a Neo Geo import path.
 ///
-/// Never feeds TopEmu's verified set identity, savestate identity, or replay
+/// Never feeds `TopEmu`'s verified set identity, savestate identity, or replay
 /// identity.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AchievementIdentity {
@@ -175,7 +175,7 @@ impl AchievementIdentity {
         }
     }
 
-    /// Descriptor for TopEmu's prepared image format (`TOPNGPI\0`).
+    /// Descriptor for `TopEmu`'s prepared image format (`TOPNGPI\0`).
     #[must_use]
     pub const fn for_prepared() -> Self {
         Self::for_unsupported()

@@ -45,6 +45,7 @@
 //!      `1.5 * Q` regions (such as 48 MiB) mask `d < Q` with `Q - 1` and
 //!      `d >= Q` into `Q + (E(d) & (Q / 2 - 1))`.
 //!    - `C` keeps its tail bytes so sprite tile codes can read them.
+//!
 //!    Confidence: `consensus (MAME, FBNeo)` \[1]\[2]\[4].
 //! 2. **`CmcS` fix derivation (S-NG-PROT T2, quirks 7-9).** Reads the last
 //!    `s_size` bytes of the *decrypted* `C` region and rearranges each 32-byte
@@ -213,7 +214,6 @@ impl CmcTitle {
     #[must_use]
     pub const fn key(self) -> u8 {
         match self {
-            Self::Kof99 => 0x00,
             Self::Garou => 0x06,
             Self::Mslug3 => 0xad,
             Self::Zupapa => 0xbd,
@@ -223,7 +223,7 @@ impl CmcTitle {
             Self::Bangbead => 0xf8,
             Self::Nitd => 0xff,
             Self::Sengoku3 => 0xfe,
-            Self::Kof2000 => 0x00,
+            Self::Kof99 | Self::Kof2000 => 0x00,
             Self::Kof2001 => 0x1e,
             Self::Mslug4 => 0x31,
             Self::Rotd => 0x3f,
@@ -522,9 +522,8 @@ fn data_pass_group(group: [u8; 4], e: usize, tables: &CmcTables) -> [u8; 4] {
 /// Five-step `CmcC` address scramble `E(d)` on a 24-bit group index (S-NG-PROT T1 quirk 3).
 #[inline]
 fn address_scramble_e(d: usize, tables: &CmcTables, key: u8) -> usize {
-    let mut b0 = ((d & 0xff) as u8) ^ key;
-    let mut b1 = ((d >> 8) & 0xff) as u8;
-    let mut b2 = ((d >> 16) & 0xff) as u8;
+    let [mut b0, mut b1, mut b2, ..] = d.to_le_bytes();
+    b0 ^= key;
 
     b1 ^= tables.a1[usize::from(b2)];
     b1 ^= tables.a2[usize::from(b0)];
@@ -624,7 +623,8 @@ fn m1_key_from_crypt(m1_crypt: &[u8]) -> u16 {
 #[inline]
 fn m1_address_scramble(a: usize, key_xor: u16) -> usize {
     let block = (a >> 16) & 7;
-    let mut w = (a & 0xffff) as u16;
+    let [lo, hi, ..] = a.to_le_bytes();
+    let mut w = u16::from_le_bytes([lo, hi]);
     // Step 1: XOR permuted 16-bit key.
     w ^= key_xor;
     // Step 2: per-block 16-bit permutation.
@@ -1161,7 +1161,7 @@ mod tests {
     #[test]
     fn cmc_c_round_trips_pow2_for_cmc42_and_cmc50() {
         // 0x10000 groups = 256 KiB (minimum power-of-two size where E(d) & (groups - 1) is bijective).
-        let len = 0x1_0000 * 4;
+        let len = 0x1_0000usize * 4;
         let plain: Vec<u8> = (0..len)
             .map(|i| u8::try_from((i.wrapping_mul(37) ^ (i >> 8)) & 0xff).unwrap_or(0))
             .collect();
@@ -1182,7 +1182,7 @@ mod tests {
     #[test]
     fn cmc_c_round_trips_one_and_half_pow2_with_raw_bit16() {
         // 0x30000 groups = 768 KiB = 1.5 * 512 KiB (exercises the 48 MiB split clamp and raw bit 16).
-        let len = 0x3_0000 * 4;
+        let len = 0x3_0000usize * 4;
         let plain: Vec<u8> = (0..len)
             .map(|i| u8::try_from((i.wrapping_mul(53) ^ (i >> 10)) & 0xff).unwrap_or(0))
             .collect();

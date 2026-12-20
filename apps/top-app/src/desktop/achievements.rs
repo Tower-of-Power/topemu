@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Desktop integration bridge connecting `top-achievements`, `top-runtime`'s
-//! [`top_runtime::AchievementHook`], and `top-ui`'s RetroAchievements views.
+//! [`top_runtime::AchievementHook`], and `top-ui`'s `RetroAchievements` views.
 //!
 //! # Threading model
 //!
@@ -32,7 +32,7 @@ use std::{
     sync::{
         Arc, Mutex, RwLock,
         atomic::{AtomicBool, AtomicUsize, Ordering},
-        mpsc::{self, Receiver, Sender, TryRecvError},
+        mpsc::{self, Receiver, Sender},
     },
     thread::{self, JoinHandle},
     time::Duration,
@@ -229,9 +229,9 @@ impl OwnerState {
         }
     }
 
-    fn emit_error(&self, message: String) {
+    fn emit_error(&self, message: &str) {
         let _ = self.event_tx.send(AchievementEvent::GameLoadFailed {
-            message: redact_ra_credentials(&message, &[]),
+            message: redact_ra_credentials(message, &[]),
         });
     }
 
@@ -301,7 +301,7 @@ impl OwnerState {
                     is_patched,
                 };
                 if let Err(err) = self.service.load_cartridge(&req, &media) {
-                    self.emit_error(err.to_string());
+                    self.emit_error(&err.to_string());
                 }
             }
             ServiceCommand::LoadDiscPath {
@@ -312,7 +312,7 @@ impl OwnerState {
                 integrity,
             } => {
                 let Some(path) = disc_paths.get(initial).cloned() else {
-                    self.emit_error("no disc image available for achievements".to_owned());
+                    self.emit_error("no disc image available for achievements");
                     self.sync_and_forward();
                     return true;
                 };
@@ -336,7 +336,7 @@ impl OwnerState {
                     hosted_core: None,
                 };
                 if let Err(err) = self.service.load_disc_path(&req, &path) {
-                    self.emit_error(err.to_string());
+                    self.emit_error(&err.to_string());
                 }
             }
             ServiceCommand::UnloadGame => {
@@ -368,7 +368,7 @@ impl OwnerState {
                         .cloned(),
                 ) && let Err(err) = self.service.change_media_path(console, &path)
                 {
-                    self.emit_error(err.to_string());
+                    self.emit_error(&err.to_string());
                 }
             }
             ServiceCommand::CanPause { reply } => {
@@ -560,7 +560,7 @@ pub(super) struct HardcoreResetPrompt {
     pub reason: String,
 }
 
-/// Result returned when applying a Settings → RetroAchievements edit.
+/// Result returned when applying a Settings → `RetroAchievements` edit.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum EditOutcome {
     None,
@@ -714,7 +714,7 @@ impl DesktopAchievements {
             session_build_id: build_id,
         };
         if let Err(err) = controller.spawn_owner(cache_dir, config) {
-            controller.push_log(format!("RA service unavailable: {err}"));
+            controller.push_log(&format!("RA service unavailable: {err}"));
             controller.settings_error = Some(err);
             return controller;
         }
@@ -722,7 +722,7 @@ impl DesktopAchievements {
         if config.enabled && !config.username.is_empty() && !config.token.is_empty() {
             controller.auth_status = AchievementsAuthStatus::Connecting;
             controller.settings_message = Some("Signing in to RetroAchievements…".to_owned());
-            controller.push_log(format!("RA auto-login started for '{}'", config.username));
+            controller.push_log(&format!("RA auto-login started for '{}'", config.username));
             controller.send(ServiceCommand::LoginWithToken {
                 username: config.username.clone(),
                 token: config.token.clone(),
@@ -856,8 +856,8 @@ impl DesktopAchievements {
         self.send(ServiceCommand::SetSpectator(config.spectator));
     }
 
-    fn push_log(&mut self, message: String) {
-        self.pending_logs.push(redact_ra_credentials(&message, &[]));
+    fn push_log(&mut self, message: &str) {
+        self.pending_logs.push(redact_ra_credentials(message, &[]));
     }
 
     /// Drains redacted diagnostic log lines emitted by the RA controller.
@@ -871,9 +871,10 @@ impl DesktopAchievements {
         self.hardcore_active.load(Ordering::Acquire)
     }
 
-    /// Applies an edit emitted by Settings → RetroAchievements.
+    /// Applies an edit emitted by Settings → `RetroAchievements`.
     ///
     /// Passwords are dropped/wiped immediately and are never saved or logged.
+    #[allow(clippy::too_many_lines)] // Keep each settings edit with its service and UI effects.
     pub(super) fn apply_settings_edit(
         &mut self,
         edit: AchievementsSettingsEdit,
@@ -896,7 +897,7 @@ impl DesktopAchievements {
                 self.auth_status = AchievementsAuthStatus::Connecting;
                 self.settings_error = None;
                 self.settings_message = Some("Signing in to RetroAchievements…".to_owned());
-                self.push_log(format!("RA sign-in requested for '{user}'"));
+                self.push_log(&format!("RA sign-in requested for '{user}'"));
                 // Transfer password once to the owner thread and wipe our copy.
                 let secret = std::mem::take(&mut password);
                 wipe_string(&mut password);
@@ -914,13 +915,13 @@ impl DesktopAchievements {
                 self.settings_error = None;
                 self.last_ineligible_reason = None;
                 self.reset_prompt = None;
-                self.push_log("RA signed out; cleared stored credentials".to_owned());
+                self.push_log("RA signed out; cleared stored credentials");
                 self.send(ServiceCommand::Logout);
                 EditOutcome::SaveConfig
             }
             AchievementsSettingsEdit::SetEnabled(enabled) => {
                 ra.enabled = enabled;
-                self.push_log(format!("RA enabled = {enabled}"));
+                self.push_log(&format!("RA enabled = {enabled}"));
                 if !enabled {
                     self.send(ServiceCommand::UnloadGame);
                 } else if !ra.username.is_empty() && !ra.token.is_empty() {
@@ -936,7 +937,7 @@ impl DesktopAchievements {
                 ra.hardcore = enabled;
                 if enabled {
                     if game_running {
-                        self.push_log("RA Hardcore requested mid-session".to_owned());
+                        self.push_log("RA Hardcore requested mid-session");
                         self.send(ServiceCommand::SetHardcore {
                             enabled: true,
                             allow_pre_game: false,
@@ -957,7 +958,7 @@ impl DesktopAchievements {
                     enabled: false,
                     allow_pre_game: !game_running,
                 });
-                self.push_log("RA Hardcore disabled; switched to Softcore".to_owned());
+                self.push_log("RA Hardcore disabled; switched to Softcore");
                 if game_running {
                     EditOutcome::LeaveHardcore
                 } else {
@@ -1033,7 +1034,7 @@ impl DesktopAchievements {
         let Some(media) = media else {
             self.game_active = false;
             self.hardcore_active.store(false, Ordering::Release);
-            self.push_log("RA skipped: unsupported or deferred system".to_owned());
+            self.push_log("RA skipped: unsupported or deferred system");
             self.send(ServiceCommand::UnloadGame);
             return LaunchPrep {
                 hook: None,
@@ -1056,7 +1057,7 @@ impl DesktopAchievements {
             integrity
                 .enhancements
                 .push(EnhancementClass::MachineAltering);
-            self.push_log(format!("RA Hardcore disqualified at launch: {reason}"));
+            self.push_log(&format!("RA Hardcore disqualified at launch: {reason}"));
             if ra.hardcore {
                 self.last_ineligible_reason = Some(reason.clone());
             }
@@ -1076,7 +1077,7 @@ impl DesktopAchievements {
                 path_hint,
                 is_patched,
             } => {
-                self.push_log(format!(
+                self.push_log(&format!(
                     "RA identifying cartridge (console={}, bytes={}, patched={is_patched})",
                     console.console_id(),
                     bytes.len()
@@ -1099,7 +1100,7 @@ impl DesktopAchievements {
             AchievementMedia::DiscPath { console, path } => {
                 let (disc_paths, initial) = top_runtime::mdcd::disc_set_selection(path)
                     .unwrap_or_else(|_| (vec![path.to_path_buf()], 0));
-                self.push_log(format!(
+                self.push_log(&format!(
                     "RA identifying disc path (console={}, discs={})",
                     console.console_id(),
                     disc_paths.len()
@@ -1179,11 +1180,8 @@ impl DesktopAchievements {
 
         let mut events = Vec::new();
         if let Some(owner) = &self.owner {
-            loop {
-                match owner.event_rx.try_recv() {
-                    Ok(ev) => events.push(ev),
-                    Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
-                }
+            while let Ok(event) = owner.event_rx.try_recv() {
+                events.push(event);
             }
         }
         for event in events {
@@ -1228,7 +1226,7 @@ impl DesktopAchievements {
                 self.settings_message = Some(format!(
                     "Signed in as {display_name} ({score} HC / {score_softcore} SC)."
                 ));
-                self.push_log(format!(
+                self.push_log(&format!(
                     "RA login succeeded for '{username}' (HC={score}, SC={score_softcore})"
                 ));
                 outcome.save_config = true;
@@ -1238,17 +1236,17 @@ impl DesktopAchievements {
                 self.auth_status = AchievementsAuthStatus::Error;
                 self.settings_message = None;
                 self.settings_error = Some(safe.clone());
-                self.push_log(format!("RA login failed: {safe}"));
+                self.push_log(&format!("RA login failed: {safe}"));
             }
             AchievementEvent::LoggedOut => {
                 self.auth_status = AchievementsAuthStatus::SignedOut;
                 self.last_ineligible_reason = None;
                 self.reset_prompt = None;
-                self.push_log("RA logged out".to_owned());
+                self.push_log("RA logged out");
             }
             AchievementEvent::GameLoaded { game } => {
                 self.last_error = None;
-                self.push_log(format!(
+                self.push_log(&format!(
                     "RA game loaded: id={} console={} hash={} title='{}'",
                     game.id, game.console_id, game.hash, game.title
                 ));
@@ -1260,7 +1258,7 @@ impl DesktopAchievements {
             AchievementEvent::GameLoadFailed { message } => {
                 let safe = redact_ra_credentials(&message, &[]);
                 self.last_error = Some(safe.clone());
-                self.push_log(format!("RA game load failed: {safe}"));
+                self.push_log(&format!("RA game load failed: {safe}"));
                 if notifications {
                     self.push_toast(
                         Toast {
@@ -1279,7 +1277,7 @@ impl DesktopAchievements {
             AchievementEvent::GameUnloaded => {
                 self.last_error = None;
                 self.last_ineligible_reason = None;
-                self.push_log("RA game unloaded".to_owned());
+                self.push_log("RA game unloaded");
             }
             AchievementEvent::AchievementUnlocked {
                 achievement,
@@ -1289,7 +1287,7 @@ impl DesktopAchievements {
                 if let Some(url) = achievement.badge_url.as_deref() {
                     self.ensure_badge(&badge_key, url);
                 }
-                self.push_log(format!(
+                self.push_log(&format!(
                     "RA achievement unlocked: id={} hardcore={hardcore} points={}",
                     achievement.id, achievement.points
                 ));
@@ -1309,7 +1307,7 @@ impl DesktopAchievements {
                 }
             }
             AchievementEvent::GameMastered { game_id, hardcore } => {
-                self.push_log(format!(
+                self.push_log(&format!(
                     "RA game mastered: id={game_id} hardcore={hardcore}"
                 ));
                 if notifications {
@@ -1335,7 +1333,7 @@ impl DesktopAchievements {
                 let title = subset
                     .as_ref()
                     .map_or_else(|| "Subset Completed!".to_owned(), |s| s.title.clone());
-                self.push_log(format!("RA subset completed: '{title}'"));
+                self.push_log(&format!("RA subset completed: '{title}'"));
                 if notifications {
                     self.push_toast(
                         Toast {
@@ -1353,19 +1351,19 @@ impl DesktopAchievements {
             }
             AchievementEvent::LeaderboardStarted { leaderboard } => {
                 if let Some(lb) = leaderboard {
-                    self.push_log(format!("RA leaderboard started: id={}", lb.id));
+                    self.push_log(&format!("RA leaderboard started: id={}", lb.id));
                 }
             }
             AchievementEvent::LeaderboardFailed { leaderboard } => {
                 if let Some(lb) = leaderboard {
-                    self.push_log(format!("RA leaderboard failed: id={}", lb.id));
+                    self.push_log(&format!("RA leaderboard failed: id={}", lb.id));
                 }
             }
             AchievementEvent::LeaderboardSubmitted { leaderboard } => {
                 let title = leaderboard
                     .as_ref()
                     .map_or_else(|| "Leaderboard".to_owned(), |lb| lb.title.clone());
-                self.push_log(format!("RA leaderboard submitted: '{title}'"));
+                self.push_log(&format!("RA leaderboard submitted: '{title}'"));
                 if notifications {
                     self.push_toast(
                         Toast {
@@ -1383,28 +1381,23 @@ impl DesktopAchievements {
             }
             AchievementEvent::LeaderboardScoreboard { scoreboard } => {
                 if let Some(board) = scoreboard {
-                    self.push_log(format!(
+                    self.push_log(&format!(
                         "RA leaderboard scoreboard: id={} rank={} best='{}'",
                         board.leaderboard_id, board.new_rank, board.best_score
                     ));
                 }
             }
-            AchievementEvent::ChallengeIndicatorShow { achievement } => {
-                if let Some(url) = achievement.badge_url.as_deref() {
-                    let key = badge_key_for_ach(&achievement.badge_name, false);
-                    self.ensure_badge(&key, url);
-                }
-            }
-            AchievementEvent::ChallengeIndicatorHide { .. } => {}
-            AchievementEvent::ProgressIndicatorShow { achievement }
+            AchievementEvent::ChallengeIndicatorShow { achievement }
+            | AchievementEvent::ProgressIndicatorShow { achievement }
             | AchievementEvent::ProgressIndicatorUpdate { achievement } => {
                 if let Some(url) = achievement.badge_url.as_deref() {
                     let key = badge_key_for_ach(&achievement.badge_name, false);
                     self.ensure_badge(&key, url);
                 }
             }
-            AchievementEvent::ProgressIndicatorHide => {}
-            AchievementEvent::TrackerShow { .. }
+            AchievementEvent::ChallengeIndicatorHide { .. }
+            | AchievementEvent::ProgressIndicatorHide
+            | AchievementEvent::TrackerShow { .. }
             | AchievementEvent::TrackerUpdate { .. }
             | AchievementEvent::TrackerHide { .. } => {}
             AchievementEvent::ResetRequired => {
@@ -1414,7 +1407,7 @@ impl DesktopAchievements {
                 );
             }
             AchievementEvent::Disconnected => {
-                self.push_log("RA server disconnected; unlocks queued offline".to_owned());
+                self.push_log("RA server disconnected; unlocks queued offline");
                 if notifications {
                     self.push_toast(
                         Toast {
@@ -1432,7 +1425,7 @@ impl DesktopAchievements {
                 }
             }
             AchievementEvent::Reconnected => {
-                self.push_log("RA server reconnected".to_owned());
+                self.push_log("RA server reconnected");
             }
             AchievementEvent::ServerError { error } => {
                 let message = error.map_or_else(
@@ -1440,7 +1433,7 @@ impl DesktopAchievements {
                     |err| redact_ra_credentials(&err.error_message, &[]),
                 );
                 self.last_error = Some(message.clone());
-                self.push_log(format!("RA server error: {message}"));
+                self.push_log(&format!("RA server error: {message}"));
                 if notifications {
                     self.push_toast(
                         Toast {
@@ -1459,7 +1452,7 @@ impl DesktopAchievements {
             AchievementEvent::IneligibleFallback { reason } => {
                 let safe = redact_ra_credentials(&reason, &[]);
                 self.hardcore_active.store(false, Ordering::Release);
-                self.push_log(format!("RA Hardcore fallback to Softcore: {safe}"));
+                self.push_log(&format!("RA Hardcore fallback to Softcore: {safe}"));
                 if config.settings.retroachievements.hardcore {
                     self.last_ineligible_reason = Some(safe.clone());
                     if notifications {
@@ -1489,7 +1482,7 @@ impl DesktopAchievements {
             }
             AchievementEvent::BadgeFailed { key, reason } => {
                 let safe = redact_ra_credentials(&reason, &[]);
-                self.push_log(format!("RA badge '{key}' failed: {safe}"));
+                self.push_log(&format!("RA badge '{key}' failed: {safe}"));
                 outcome.changed = false;
             }
         }
@@ -1499,7 +1492,7 @@ impl DesktopAchievements {
     /// Opens the confirmation prompt offering a clean cold reboot into Hardcore
     /// or staying in Softcore.
     pub(super) fn request_cold_boot_prompt(&mut self, reason: String) {
-        self.push_log(format!("RA Hardcore cold reboot required: {reason}"));
+        self.push_log(&format!("RA Hardcore cold reboot required: {reason}"));
         self.reset_prompt = Some(HardcoreResetPrompt { reason });
     }
 
@@ -1512,7 +1505,7 @@ impl DesktopAchievements {
             enabled: false,
             allow_pre_game: false,
         });
-        self.push_log("RA user chose to stay in Softcore".to_owned());
+        self.push_log("RA user chose to stay in Softcore");
     }
 
     /// Routes `CommandError::PauseRateLimited` to a polite non-intrusive
@@ -1562,7 +1555,7 @@ impl DesktopAchievements {
         self.toasts.push((toast, badge_key, now + TOAST_SECONDS));
     }
 
-    /// Builds the view model for Settings → RetroAchievements.
+    /// Builds the view model for Settings → `RetroAchievements`.
     #[must_use]
     pub(super) fn settings_page(
         &self,

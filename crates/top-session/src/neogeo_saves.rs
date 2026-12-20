@@ -216,6 +216,7 @@ pub fn cart_ram_boot(loaded: &Loaded, key: CartRamKey) -> Result<CartRamBoot, Op
 /// # Errors
 /// Returns [`OpenError`] if any member is corrupt, mismatched, claims a newer
 /// generation than the manifest head, or violates AES/MVS cabinet rules.
+#[allow(clippy::too_many_lines)] // Keep the cabinet and card opening steps in transaction order.
 pub fn open(req: &OpenRequest<'_>) -> Result<NeoGeoStart, OpenError> {
     let mut expected = Expected {
         cabinet: None,
