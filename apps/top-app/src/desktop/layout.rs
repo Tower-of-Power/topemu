@@ -28,6 +28,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         top_ui::shell::ShellOutput,
         Vec<SettingsChange>,
     ) {
+        if self.living_room_front(&events) {
+            let (frame, output) = self.layout_living_room(input, events);
+            return (frame, output, Vec::new());
+        }
         let (mut output, mut changes) = Default::default();
         self.shell.set_sc_capture(self.sc_capture());
         self.shell.set_md_keyboard(self.md_keyboard());

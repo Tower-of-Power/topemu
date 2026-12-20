@@ -309,6 +309,8 @@ fn library() -> Vec<Game> {
         },
         region: Some(region.into()),
         size_bytes: Some(size),
+        date_added: None,
+        favourite: false,
         last_played: played.map(|label| LastPlayed {
             unix_seconds: 1_800_000_000 - i64::try_from(id).unwrap(),
             label: label.into(),
@@ -2036,6 +2038,8 @@ fn mega_ld_library_and_open_tray_gallery() {
         catalogue_system: System::MegaLd,
         region: Some("USA".into()),
         size_bytes: Some(12 * 1024 * 1024),
+        date_added: None,
+        favourite: false,
         last_played: None,
     });
     gallery.shell.library.set_games(games);
@@ -2685,6 +2689,8 @@ fn the_pocket_rows_are_distinct_library_systems() {
             catalogue_system: system,
             region: None,
             size_bytes: Some(512 * 1024),
+            date_added: None,
+            favourite: false,
             last_played: None,
         });
     }
@@ -4666,6 +4672,8 @@ fn neogeo_library_and_version_picker_gallery() {
             catalogue_system: System::NeoGeo,
             region: None,
             size_bytes: Some(4 * 1024 * 1024),
+            date_added: None,
+            favourite: false,
             last_played: None,
         },
         Game {
@@ -4686,6 +4694,8 @@ fn neogeo_library_and_version_picker_gallery() {
             catalogue_system: System::NeoGeo,
             region: None,
             size_bytes: Some(4 * 1024 * 1024),
+            date_added: None,
+            favourite: false,
             last_played: None,
         },
     ]);
@@ -4809,6 +4819,8 @@ fn neogeo_music_tab_gallery() {
             catalogue_system: System::NeoGeo,
             region: None,
             size_bytes: Some(4 * 1024 * 1024),
+            date_added: None,
+            favourite: false,
             last_played: None,
         }]);
         list.set_soundtrack(Some((GameId(400), soundtrack)));

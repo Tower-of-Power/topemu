@@ -6,6 +6,7 @@ mod cheats;
 mod compare;
 #[cfg(all(test, unix))]
 mod config_edits;
+mod continue_flow;
 mod controls;
 mod data_folders;
 mod diagnostics;
@@ -25,9 +26,11 @@ mod layout;
 mod library_data;
 mod library_details;
 mod library_media;
+mod library_meta;
 #[cfg(test)]
 mod library_scan_tests;
 mod library_view;
+mod living_room;
 mod loading;
 mod mdplus;
 mod music;
@@ -263,12 +266,13 @@ impl shutdown::Shutdown for Desktop {
         let compare = self.leave_compare();
         self.audio.shutdown();
         let close = Desktop::close(self);
+        let library_meta = self.library_meta.flush();
         self.library_data.finish_hashes();
         let recording = self
             .recording
             .take()
             .map_or(Ok(()), |r| r.finish().map(|_| ()));
-        shutdown::combine_results([config, recovery, compare, close, recording])
+        shutdown::combine_results([config, recovery, compare, close, recording, library_meta])
     }
     fn settle_builds(&mut self, limit: Duration) -> bool {
         self.finish_shader_builds(limit)
@@ -720,6 +724,15 @@ struct Desktop<I = SdlInput> {
     /// The motion preference resolved against the OS (UX-C0), read once at
     /// start: quiet play's bar appears and leaves at once when reduced.
     motion: top_ui::motion::Motion,
+    /// Desktop or living room (UX-D2). The living room draws while no game
+    /// is in front.
+    presentation: top_ui::living_room::Presentation,
+    /// Dates added, favourites and start times (UX-D2).
+    library_meta: library_meta::LibraryMeta,
+    /// A Continue waiting for its game to run.
+    pending_continue: Option<continue_flow::PendingContinue>,
+    /// The game the living room last asked to start, for Try again.
+    living_room_launch: Option<GameId>,
     audio: audio::DesktopAudio,
     music: music::DesktopMusic,
     soundtrack: soundtrack::Player,
@@ -787,6 +800,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let achievements = achievements::DesktopAchievements::new(
             &config.settings.retroachievements,
             ra_cache_dir,
+        );
+        let (library_meta, library_meta_error) = library_meta::LibraryMeta::load(
+            folders
+                .path(DataFolder::Root, &config.settings)
+                .join(library_meta::FILE),
         );
         let mut app = Self {
             database_online: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
@@ -899,6 +917,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             integer_scaling: false,
             audience,
             motion,
+            presentation: top_ui::living_room::Presentation::default(),
+            library_meta,
+            pending_continue: None,
+            living_room_launch: None,
             audio: audio::DesktopAudio::new(audio),
             audio_config: AudioConfig::default(),
             rewind_controller,
@@ -911,6 +933,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             .configure(audio::Wanted::from_config(&app.config.settings));
         app.load_report_logs();
         app.restore_library();
+        if let Some(error) = library_meta_error {
+            app.report(format_args!(
+                "Could not read the library's favourites and dates. {error}"
+            ));
+        }
         app
     }
     /// Take what the file and folder pickers returned, and incremental library results.
@@ -994,6 +1021,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         changed |= self.poll_library_details();
         changed |= self.poll_soundtrack();
         changed |= self.poll_continue_playing();
+        changed |= self.poll_continue();
         changed |= self.poll_library_media();
         let update = self.library.poll_updates();
         if update.rows {
@@ -1259,6 +1287,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             ShellCommand::FindLibraryHack(id, index) => self.find_library_hack(id, index)?,
             ShellCommand::RevealLibraryGame(id) => self.reveal_library_game(id)?,
             ShellCommand::Launch(id) => self.launch(id),
+            ShellCommand::ResumeFromState { game, slot } => self.resume_from_state(game, slot),
+            ShellCommand::ToggleFavourite(id) => self.toggle_favourite(id),
             ShellCommand::RemoveFromRecents(id) => self.remove_xband_recent(id),
             ShellCommand::LinkGameGears(id) => self.offer_link(id),
             ShellCommand::GgSameCartridge => self.link_same_cartridge()?,

@@ -10,6 +10,7 @@ mod presentation;
 mod shelf;
 mod sidebar;
 mod systems;
+mod tv;
 mod view;
 pub use compat::Compat;
 pub use database::{
@@ -22,6 +23,7 @@ pub use media::{
 };
 pub use sidebar::{AudioTrack, SidebarData, SidebarFacts, SidebarSlot, Soundtrack, Transport};
 pub use systems::{System, SystemInfo};
+pub(crate) use tv::{TvPictures, system_gradient};
 pub use view::{Column, ColumnStyle, LibraryView, Sort, TileSize, ViewMode};
 
 use egui::{
@@ -125,6 +127,14 @@ pub struct Game {
     pub catalogue_system: System,
     pub region: Option<String>,
     pub size_bytes: Option<u64>,
+    /// When the game first entered the library, in seconds since the Unix
+    /// epoch, as the host recorded it (UX-D2). The living room's Recently
+    /// added shelf orders by it. `None` when the host keeps no record, as
+    /// for a recent-only XBAND entry.
+    pub date_added: Option<i64>,
+    /// The player marked the game as a favourite (UX-D2). The host keeps
+    /// it across restarts; the living room's Favourites shelf lists it.
+    pub favourite: bool,
     pub last_played: Option<LastPlayed>,
 }
 
@@ -2923,6 +2933,8 @@ mod tests {
             catalogue_system: system,
             region: None,
             size_bytes: None,
+            date_added: None,
+            favourite: false,
             last_played: seconds.map(|unix_seconds| LastPlayed {
                 unix_seconds,
                 label: String::new(),

@@ -1161,6 +1161,8 @@ mod tests {
             system: None,
             region: Some("USA".into()),
             size_bytes: Some(4096),
+            date_added: None,
+            favourite: false,
             last_played: None,
             sha1: None,
             details: CartridgeDetails::default(),

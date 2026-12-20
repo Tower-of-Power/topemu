@@ -12,6 +12,7 @@ pub mod k2ge;
 pub mod layout_scale;
 mod line_map;
 mod list_focus;
+pub mod living_room;
 pub mod lspc;
 pub mod motion;
 pub mod music;
@@ -30,6 +31,7 @@ pub use egui::{
     Ui, accesskit,
 };
 pub use list_focus::ListFocus;
+pub use living_room::Presentation;
 pub use pad::{
     PadAction, PadActionEvent, PadControl, PadDeviceId, PadGlyph, PadGlyphSet, pad_actions,
     pad_glyphs,

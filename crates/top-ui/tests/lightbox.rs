@@ -132,6 +132,8 @@ impl Library {
             catalogue_system: System::MegaDrive,
             region: None,
             size_bytes: Some(1 << 20),
+            date_added: None,
+            favourite: false,
             last_played: None,
         }]);
         let media = |name: &str| MediaFile {

@@ -210,6 +210,8 @@ mod tests {
             catalogue_system: System::MegaDrive,
             region: None,
             size_bytes: None,
+            date_added: None,
+            favourite: false,
             last_played: played.map(|unix_seconds| LastPlayed {
                 unix_seconds,
                 label: String::new(),
