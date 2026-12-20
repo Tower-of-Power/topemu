@@ -20,6 +20,7 @@ pub struct HostedRewindPicture {
 }
 
 impl HostedRewindPicture {
+    /// Borrow the frame with its stored pitch forwarded verbatim.
     #[must_use]
     pub fn as_frame(&self) -> FrameRef<'_> {
         FrameRef {
@@ -124,9 +125,8 @@ impl HostedRewindRing {
         (self.entries.len(), self.bytes, self.memory_limited)
     }
 
-    /// Visible cuts preceding the live cut. Pass the newest captured cut
-    /// or, if capture has yet to run, a newer live cut. In the latter case,
-    /// the newest capture also counts as available.
+    /// Number of rewind steps available from the live cut.
+    /// A newer, uncaptured live cut counts the newest capture as a step.
     #[must_use]
     pub fn available(&self, cut: Time) -> usize {
         let live_is_last = self.entries.back().is_some_and(|last| last.cut == cut);
@@ -193,31 +193,35 @@ impl HostedRewindRing {
         let Payload::Raw(raw) = &entry.payload else {
             return false;
         };
-        let raw_len = raw.len();
         self.bytes = self
             .bytes
-            .saturating_sub(raw_len.saturating_sub(packed.len()));
-        entry.payload = Payload::Packed(packed, raw_len);
+            .saturating_sub(raw.len().saturating_sub(packed.len()));
+        entry.payload = Payload::Packed(packed, raw.len());
         true
     }
 
-    /// Restore a cut relative to the newest captured cut and discard newer
-    /// history. One field restores the cut immediately before the newest
-    /// capture. Use the newest captured cut with [Self::available] for the
-    /// maximum step count accepted here.
+    /// Restore an older cut and discard newer history. One field restores
+    /// the previous capture if `cut` is the newest captured cut, or the
+    /// newest capture if `cut` is newer. [Self::available] gives the maximum
+    /// step count from the same live cut.
     ///
     /// # Errors
     /// Returns [StateError::Invalid] for zero fields, unavailable history,
     /// or a malformed payload. History is preserved on error.
     pub fn rewind(
         &mut self,
+        cut: Time,
         fields: usize,
     ) -> Result<(Time, Vec<u8>, Option<HostedRewindPicture>), StateError> {
-        let older = self.visible().saturating_sub(1).min(self.field_limit);
-        if fields == 0 || fields > older {
+        if fields == 0 || fields > self.available(cut) {
             return Err(StateError::Invalid);
         }
-        let target = self.entries.len().saturating_sub(1).saturating_sub(fields);
+        let live_is_last = self.entries.back().is_some_and(|last| last.cut == cut);
+        let target = self
+            .entries
+            .len()
+            .saturating_sub(usize::from(live_is_last))
+            .saturating_sub(fields);
         let image = self.restore(target)?;
         let entry = &self.entries[target];
         let restored = (entry.cut, image, entry.picture.as_deref().cloned());
@@ -392,7 +396,6 @@ fn apply_delta(mut image: &mut [u8], mut delta: &[u8]) -> Result<(), StateError>
 
 #[cfg(test)]
 mod tests {
-    use alloc::vec;
     use core::num::NonZeroU64;
 
     use super::*;
@@ -435,7 +438,7 @@ mod tests {
         assert_eq!(ring.available(third), 2);
         assert_eq!(ring.available(Time::nes(4)), 3);
         assert_eq!(ring.latest_picture(), None);
-        let (cut, bytes, restored) = ring.rewind(1).unwrap();
+        let (cut, bytes, restored) = ring.rewind(third, 1).unwrap();
         assert_eq!(cut, second);
         assert_eq!(bytes.as_slice(), expected.as_slice());
         assert_eq!(restored.as_ref(), Some(&picture));
@@ -452,10 +455,30 @@ mod tests {
                 field: None,
             }
         );
-        let (cut, bytes, restored) = ring.rewind(1).unwrap();
+        let (cut, bytes, restored) = ring.rewind(second, 1).unwrap();
         assert_eq!(cut, first);
         assert_eq!(bytes.as_slice(), &[0; 512]);
         assert_eq!(restored, None);
+    }
+
+    #[test]
+    fn rewinds_from_an_uncaptured_live_cut() {
+        let mut ring = HostedRewindRing::new(16_384, 3);
+        for edge in 1..=3 {
+            let state = [u8::try_from(edge).unwrap(); 256];
+            assert!(ring.capture(Time::nes(edge), &state, None).is_some());
+        }
+        let live = Time::nes(4);
+        let available = ring.available(live);
+        assert_eq!(available, 3);
+        assert_eq!(ring.rewind(live, available + 1), Err(StateError::Invalid));
+        let (cut, bytes, _) = ring.rewind(live, 1).unwrap();
+        assert_eq!(cut, Time::nes(3));
+        assert_eq!(bytes.as_slice(), &[3; 256]);
+        assert_eq!(ring.available(live), available);
+        let (cut, bytes, _) = ring.rewind(live, available).unwrap();
+        assert_eq!(cut, Time::nes(1));
+        assert_eq!(bytes.as_slice(), &[1; 256]);
     }
 
     #[test]
@@ -474,9 +497,9 @@ mod tests {
         assert_eq!(ring.entries[2].distance, 0);
         assert!(ring.capture(Time::nes(4), &[], None).is_some());
         assert_eq!(ring.entries[3].distance, 0);
-        assert_eq!(ring.rewind(1).unwrap().1.as_slice(), &changed);
-        assert_eq!(ring.rewind(1).unwrap().1.as_slice(), &larger);
-        assert_eq!(ring.rewind(1).unwrap().1.as_slice(), &small);
+        assert_eq!(ring.rewind(Time::nes(4), 1).unwrap().1.as_slice(), &changed);
+        assert_eq!(ring.rewind(Time::nes(3), 1).unwrap().1.as_slice(), &larger);
+        assert_eq!(ring.rewind(Time::nes(2), 1).unwrap().1.as_slice(), &small);
         assert!(encode_delta(&[0; 2], &[0, 1]).is_none());
     }
 
@@ -498,8 +521,14 @@ mod tests {
         state[0] = 1;
         assert!(ring.capture(Time::nes(3), &state, None).is_some());
         assert!(ring.entries[2].distance > 0);
-        assert_eq!(ring.rewind(1).unwrap().1.as_slice(), &expected);
-        assert_eq!(ring.rewind(1).unwrap().1.as_slice(), &[0; 1024]);
+        assert_eq!(
+            ring.rewind(Time::nes(3), 1).unwrap().1.as_slice(),
+            &expected
+        );
+        assert_eq!(
+            ring.rewind(Time::nes(2), 1).unwrap().1.as_slice(),
+            &[0; 1024]
+        );
     }
 
     #[test]
@@ -548,7 +577,8 @@ mod tests {
             );
             assert_eq!(ring.entries[index].distance, index % KEY_INTERVAL);
         }
-        let (cut, bytes, _) = ring.rewind(KEY_INTERVAL + 1).unwrap();
+        let live = Time::nes((2 * KEY_INTERVAL) as u64);
+        let (cut, bytes, _) = ring.rewind(live, KEY_INTERVAL + 1).unwrap();
         assert_eq!(cut, Time::nes((KEY_INTERVAL - 1) as u64));
         assert_eq!(bytes.as_slice(), target.as_slice());
     }
@@ -561,20 +591,20 @@ mod tests {
         }
         assert_eq!(ring.usage().0, 4);
         assert_eq!(ring.available(Time::nes(3)), 1);
-        assert_eq!(ring.rewind(2), Err(StateError::Invalid));
+        assert_eq!(ring.rewind(Time::nes(3), 2), Err(StateError::Invalid));
         assert!(ring.configure(32_768, 3));
         assert_eq!(ring.available(Time::nes(3)), 3);
-        assert_eq!(ring.rewind(3).unwrap().0, Time::nes(0));
+        assert_eq!(ring.rewind(Time::nes(3), 3).unwrap().0, Time::nes(0));
     }
 
     #[test]
     fn handles_disabled_empty_and_oversized_captures() {
         let mut ring = HostedRewindRing::new(512, 2);
         let cut = Time::nes(1);
-        assert_eq!(ring.rewind(1), Err(StateError::Invalid));
+        assert_eq!(ring.rewind(cut, 1), Err(StateError::Invalid));
         assert!(ring.capture(cut, &[0; 128], None).is_some());
-        assert_eq!(ring.rewind(0), Err(StateError::Invalid));
-        assert_eq!(ring.rewind(1), Err(StateError::Invalid));
+        assert_eq!(ring.rewind(cut, 0), Err(StateError::Invalid));
+        assert_eq!(ring.rewind(cut, 1), Err(StateError::Invalid));
         assert!(ring.capture(cut, &[0; 128], None).is_none());
         assert!(ring.capture(Time::nes(2), &[0; 512], None).is_none());
         assert_eq!(ring.usage(), (0, 0, true));
@@ -600,7 +630,7 @@ mod tests {
         let retained = ring.capture(first, &state, None).unwrap();
         assert!(!ring.accept(cleared.compress().unwrap()));
         let discarded = ring.capture(second, &state, None).unwrap();
-        assert_eq!(ring.rewind(1).unwrap().0, first);
+        assert_eq!(ring.rewind(second, 1).unwrap().0, first);
         assert!(!ring.accept(retained.compress().unwrap()));
         let new_key = ring.capture(second, &state, None).unwrap();
         assert_eq!(new_key.bytes(), &state);
@@ -622,7 +652,7 @@ mod tests {
         }
         ring.entries[1].payload = Payload::Packed(Box::new([2, 0]), 2);
         let before = ring.usage();
-        assert_eq!(ring.rewind(1), Err(StateError::Invalid));
+        assert_eq!(ring.rewind(Time::nes(2), 1), Err(StateError::Invalid));
         assert_eq!(ring.usage(), before);
         assert_eq!(ring.available(Time::nes(2)), 2);
     }
