@@ -63,10 +63,21 @@ pub trait Bus {
     /// write, `value` carries the data in the low bits of `cycle.size`. Internal cycles pass
     /// `value = 0` and ignore the result.
     fn cycle(&mut self, cycle: Cycle, value: u32) -> u32;
+
+    /// Perform one cycle and report whether the bus aborted the access
+    /// (e.g. `CycleStatus::BusError` for Prefetch Abort or Data Abort).
+    /// Default implementations forward to [`Self::cycle`] with no fault.
+    fn cycle_checked(&mut self, cycle: Cycle, value: u32) -> (u32, bool) {
+        (self.cycle(cycle, value), false)
+    }
 }
 
 impl<B: Bus + ?Sized> Bus for &mut B {
     fn cycle(&mut self, cycle: Cycle, value: u32) -> u32 {
         (**self).cycle(cycle, value)
+    }
+
+    fn cycle_checked(&mut self, cycle: Cycle, value: u32) -> (u32, bool) {
+        (**self).cycle_checked(cycle, value)
     }
 }
