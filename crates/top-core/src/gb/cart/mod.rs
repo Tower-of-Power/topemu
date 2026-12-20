@@ -391,6 +391,7 @@ pub mod mbc5;
 pub mod mbc6;
 pub mod mbc7;
 pub mod mmm01;
+pub mod sonar;
 pub mod tama5;
 pub mod unlicensed;
 
