@@ -39,6 +39,14 @@ pub use top_cart::snes::{
 };
 
 use crate::patch::{self, PatchError, PatchFormat};
+pub use crate::snes_msu1::{
+    CachedMsu1Source, MSU1_BYTES_PER_FRAME, MSU1_EMPTY_SHA256, MSU1_MAX_DATA_LEN,
+    MSU1_PCM_HEADER_LEN, MSU1_PCM_MAGIC, MSU1_REVISION, MSU1_SAMPLE_RATE, MSU1_SIGNATURE,
+    Msu1ContentError, Msu1DataDescriptor, Msu1LoadedPack, Msu1Manifest, Msu1ManifestError,
+    Msu1PackSelection, Msu1PcmError, Msu1PcmHeader, Msu1ReadError, Msu1Source, Msu1TrackDescriptor,
+    Msu1TrackDiagnostic, ResidentMsu1Source, discover_msu1_companion, load_msu1_companion_pack,
+    load_msu1_explicit_pack, parse_msu1_pcm_header, parse_msu1_track_filename,
+};
 
 /// Explicit byte representation expected or produced by a patch step (D8 §6).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -402,7 +402,9 @@ impl SnesDebugSession {
                 Ok(None)
             }
             StopOutcome::InvalidTarget => Err(DebugError::InvalidTarget),
-            StopOutcome::InvalidResume | StopOutcome::StateError(_) => Err(DebugError::Unavailable),
+            StopOutcome::InvalidResume
+            | StopOutcome::StateError(_)
+            | StopOutcome::MediaFault { .. } => Err(DebugError::Unavailable),
         }
     }
 

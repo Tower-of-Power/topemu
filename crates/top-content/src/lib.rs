@@ -20,6 +20,7 @@ pub mod neogeo;
 pub mod nes;
 pub mod patch;
 pub mod snes;
+mod snes_msu1;
 
 pub use archive::{
     ArchiveError, ArchiveFormat, ArchiveScan, CartridgeKind, MAX_ARCHIVE_ENTRIES,

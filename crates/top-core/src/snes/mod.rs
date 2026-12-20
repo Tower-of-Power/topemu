@@ -38,12 +38,15 @@ pub use fault_probe::{FaultCell, FaultEvent, FaultProbe};
 #[cfg(test)]
 mod apu_tests;
 #[cfg(test)]
+mod msu1_tests;
+#[cfg(test)]
 mod nec_dsp_tests;
 #[cfg(test)]
 mod ppu_tests;
 #[cfg(test)]
 mod tests;
 
+pub use chips::msu1::{Msu1Resume, Msu1Scalars};
 pub use chips::nec_dsp::{
     NEC_DRAM_MEM_ID, NecBootIdentity, NecDspScalars, admit_canonical as snes_nec_admit_canonical,
     admit_firmware as snes_nec_admit_firmware, chip_variant as snes_nec_chip_variant,
@@ -64,10 +67,14 @@ pub use sys::Board;
 pub use top_audio::SnesSample;
 pub use top_bus::av::{PixelCode, Span};
 pub use top_cart::snes::{
-    CANONICAL_NEC_PAIRS, NecBoardSpec, NecBusMap, NecBusTarget, NecChip, NecContainerEncoding,
-    NecDataEncoding, NecFirmwareError, NecFirmwareInput, NecFirmwarePair, NecProgramEncoding,
-    NecRoleExpectation, NecRoleKind, PAIR_DSP1, PAIR_DSP1B, PAIR_DSP2, PAIR_DSP3, PAIR_DSP4,
-    PAIR_ST010, PAIR_ST011, VerifiedNecFirmware, resolve_nec_revision,
+    CANONICAL_NEC_PAIRS, MSU1_BYTES_PER_FRAME, MSU1_EMPTY_SHA256, MSU1_MAX_DATA_LEN,
+    MSU1_PCM_HEADER_LEN, MSU1_PCM_MAGIC, MSU1_REVISION, MSU1_SAMPLE_RATE, MSU1_SIGNATURE,
+    Msu1DataDescriptor, Msu1Manifest, Msu1ManifestError, Msu1PcmError, Msu1PcmHeader,
+    Msu1ReadError, Msu1Source, Msu1TrackDescriptor, NecBoardSpec, NecBusMap, NecBusTarget, NecChip,
+    NecContainerEncoding, NecDataEncoding, NecFirmwareError, NecFirmwareInput, NecFirmwarePair,
+    NecProgramEncoding, NecRoleExpectation, NecRoleKind, PAIR_DSP1, PAIR_DSP1B, PAIR_DSP2,
+    PAIR_DSP3, PAIR_DSP4, PAIR_ST010, PAIR_ST011, ResidentMsu1Source, VerifiedNecFirmware,
+    msu1_compatible_mapper, msu1_compatible_nec, parse_msu1_pcm_header, resolve_nec_revision,
 };
 pub use top_gsu::GsuScalars;
 pub use top_sdsp::SampleStems;

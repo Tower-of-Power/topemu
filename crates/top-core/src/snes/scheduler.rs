@@ -2,8 +2,13 @@
 //! ADR-0028 exclusive cuts and ordered board edges.
 
 use super::{
-    BusBeat, FaultEvent, FaultProbe, Machine, Scalars, Snes, SnesSample, audio::AudioClock,
-    chips::nec_dsp::instruction_budget, fault_probe::BoardBus,
+    BusBeat, FaultEvent, FaultProbe, Machine, Scalars, Snes, SnesSample,
+    audio::AudioClock,
+    chips::{
+        msu1::{SUBTICKS_PER_IN, SUBTICKS_PER_OUT, mix_stereo},
+        nec_dsp::instruction_budget,
+    },
+    fault_probe::BoardBus,
 };
 use crate::{
     System,
@@ -16,6 +21,7 @@ use core::cmp::Ordering;
 use top_bus::av::{
     Aperture, FieldInfo, FrameSink, Parity, PixelCode, SourceId, Span, VideoStandard,
 };
+use top_cart::snes::Msu1ReadError;
 use top_sdsp::SampleStems;
 use top_spc700::Cycle as SpcCycle;
 use top_sppu::PixelSink;
@@ -339,6 +345,12 @@ pub struct DebugStop {
 pub enum StopOutcome {
     Reached(Time),
     Stopped(DebugStop),
+    /// Host MSU-1 media cache miss or I/O failure paused execution cleanly
+    /// before the pending guest effect committed (`cart.rs` §5, ADR-0028 §7).
+    MediaFault {
+        cut: Time,
+        error: Msu1ReadError,
+    },
     InvalidTarget,
     InvalidResume,
     StateError(StateError),
@@ -369,7 +381,7 @@ impl Composition for Snes {
     }
 
     fn run<X: Exec>(machine: &mut Machine, exec: &mut Execution<'_, X>, _: u64) {
-        machine.run(
+        let _ = machine.run(
             Time::snes_master(exec.target),
             DebugRequest::default(),
             &mut ExecObserver(exec),
@@ -385,7 +397,7 @@ impl Composition for Snes {
         _: u64,
         target: Time,
     ) -> Result<(), (Time, RunFault)> {
-        machine.run(
+        let (cut, _, _, fault) = machine.run(
             target,
             DebugRequest::default(),
             &mut ExecObserver(exec),
@@ -393,6 +405,9 @@ impl Composition for Snes {
             None,
             (),
         );
+        if let Some(error) = fault {
+            return Err((cut, RunFault::Media(msu1_media_fault(error))));
+        }
         Ok(())
     }
 }
@@ -532,6 +547,57 @@ impl Machine {
         None
     }
 
+    fn advance_audio_to(
+        &mut self,
+        audio: AudioClock,
+        at: Time,
+        include_boundary: bool,
+        obs: &mut dyn DebugObserver,
+    ) -> Result<(), Msu1ReadError> {
+        if self.msu1.is_none() {
+            audio.publish(&mut self.state.mixer, at, include_boundary, &mut |sample| {
+                obs.pcm(sample);
+            });
+            return Ok(());
+        }
+        let width = u128::from(audio.width());
+        let sub_out = u128::from(SUBTICKS_PER_OUT);
+        let sub_in = u128::from(SUBTICKS_PER_IN);
+        let at_coord = audio.position(at) * sub_out;
+        let dsp_muted = self.apu.dsp.muted();
+        loop {
+            let (Some(msu_state), Some(msu_dev)) = (self.state.msu1.as_mut(), self.msu1.as_ref())
+            else {
+                break;
+            };
+            let out_index = self.state.mixer.index();
+            let next_out_coord = u128::from(out_index + 1) * width * sub_out;
+            let next_msu_coord = u128::from(msu_state.sample_edge) * width * sub_in;
+            let msu_first = next_msu_coord < next_out_coord;
+            let due_coord = if msu_first {
+                next_msu_coord
+            } else {
+                next_out_coord
+            };
+            if due_coord > at_coord || due_coord == at_coord && !include_boundary {
+                break;
+            }
+            if msu_first {
+                let interval_start = u128::from(out_index) * sub_out;
+                let edge_subtick = u128::from(msu_state.sample_edge) * sub_in;
+                let offset = u16::try_from(edge_subtick.saturating_sub(interval_start))
+                    .unwrap_or(SUBTICKS_PER_OUT);
+                msu_state.step_sample_edge(offset, dsp_muted, msu_dev.source())?;
+            } else {
+                let mut sample = self.state.mixer.close(audio.width());
+                let msu_stereo = msu_state.close_output_interval();
+                sample.stereo = mix_stereo(sample.stereo, msu_stereo);
+                obs.pcm(sample);
+            }
+        }
+        Ok(())
+    }
+
     // The loop groups both exact clock domains and ordered board phases at each shared instant.
     #[allow(clippy::too_many_lines)]
     fn run<H: Hooks>(
@@ -542,7 +608,7 @@ impl Machine {
         mut faults: Option<&mut FaultProbe>,
         stop_at_field_end: Option<Time>,
         hooks: H,
-    ) -> (Time, StopReasons, bool) {
+    ) -> (Time, StopReasons, bool, Option<Msu1ReadError>) {
         let grid = self.board.clocks();
         let audio = AudioClock::new(self.board);
         let trace = obs.wants_trace();
@@ -556,9 +622,9 @@ impl Machine {
             if order == Some(Ordering::Greater) || at == SnesTimebase::TERMINAL {
                 break;
             }
-            audio.publish(&mut self.state.mixer, at, false, &mut |sample| {
-                obs.pcm(sample)
-            });
+            if let Err(err) = self.advance_audio_to(audio, at, false, obs) {
+                return (at, StopReasons::default(), false, Some(err));
+            }
             let resetting_now = master
                 && order == Some(Ordering::Less)
                 && self.state.reset == Some(self.state.master);
@@ -566,7 +632,7 @@ impl Machine {
                 && let Some((nec_reasons, nec_pending)) =
                     self.advance_nec_to(at, request, obs, &mut nec_suppress)
             {
-                return (at, nec_reasons, nec_pending);
+                return (at, nec_reasons, nec_pending, None);
             }
             let mut reasons = self.pending_reasons(master, apu, request, &*obs);
             if let Some(resume) = request.resume.filter(|resume| resume.cut == at) {
@@ -590,21 +656,28 @@ impl Machine {
                 }
             }
             if reasons != StopReasons::default() {
-                return (at, reasons, true);
+                return (at, reasons, true, None);
             }
             if let Some(from) = stop_at_field_end
                 && from != at
                 && master
                 && self.next_master_starts_field()
             {
-                return (at, StopReasons::default(), false);
+                return (at, StopReasons::default(), false, None);
             }
             if order != Some(Ordering::Less) {
                 break;
             }
-            audio.publish(&mut self.state.mixer, at, true, &mut |sample| {
-                obs.pcm(sample)
-            });
+            if master
+                && self.will_read_msu1_data(self.state.master)
+                && let Err(err) = self.preflight_msu1_data()
+            {
+                return (at, StopReasons::default(), false, Some(err));
+            }
+            if let Err(err) = self.advance_audio_to(audio, at, true, obs) {
+                self.clear_msu1_preflight();
+                return (at, StopReasons::default(), false, Some(err));
+            }
             if master && self.state.reset == Some(self.state.master) {
                 self.apu.reset(&mut self.state.apu_phase, self.state.apu);
                 audio.change(&mut self.state.mixer, at, [0; 2]);
@@ -721,6 +794,7 @@ impl Machine {
                     &mut pixels,
                     hooks,
                 );
+                self.clear_msu1_preflight();
                 forward_faults(&mut faults, obs);
                 for &(raster, master, period, code) in &pixels.items[..pixels.len] {
                     obs.video(
@@ -780,9 +854,9 @@ impl Machine {
                 || cpu_wake.is_some()
             {
                 let (cut, master, apu) = self.deadline(grid);
-                audio.publish(&mut self.state.mixer, cut, false, &mut |sample| {
-                    obs.pcm(sample)
-                });
+                if let Err(err) = self.advance_audio_to(audio, cut, false, obs) {
+                    return (cut, StopReasons::default(), false, Some(err));
+                }
                 let mut reasons = self.pending_reasons(master, apu, request, &*obs);
                 let pending = reasons != StopReasons::default();
                 reasons.instruction_retired = instruction_retired;
@@ -791,19 +865,38 @@ impl Machine {
                 reasons.apu_access = apu_access;
                 reasons.cpu_interrupt = cpu_interrupt;
                 reasons.cpu_wake = cpu_wake;
-                return (cut, reasons, pending);
+                return (cut, reasons, pending, None);
             }
         }
-        audio.publish(&mut self.state.mixer, target, false, &mut |sample| {
-            obs.pcm(sample)
-        });
+        if let Err(err) = self.advance_audio_to(audio, target, false, obs) {
+            return (target, StopReasons::default(), false, Some(err));
+        }
         if target != SnesTimebase::TERMINAL
             && let Some((nec_reasons, nec_pending)) =
                 self.advance_nec_to(target, request, obs, &mut nec_suppress)
         {
-            return (target, nec_reasons, nec_pending);
+            return (target, nec_reasons, nec_pending, None);
         }
-        (target, StopReasons::default(), false)
+        (target, StopReasons::default(), false, None)
+    }
+}
+
+fn msu1_media_fault(error: Msu1ReadError) -> crate::MediaFault {
+    use alloc::string::ToString;
+    let (frame, code) = match error {
+        Msu1ReadError::DataCacheMiss { offset } => (u32::try_from(offset).unwrap_or(u32::MAX), 1),
+        Msu1ReadError::AudioCacheMiss { frame, .. } => {
+            (u32::try_from(frame).unwrap_or(u32::MAX), 2)
+        }
+        Msu1ReadError::DataIoError { offset } => (u32::try_from(offset).unwrap_or(u32::MAX), 3),
+        Msu1ReadError::AudioIoError { frame, .. } => (u32::try_from(frame).unwrap_or(u32::MAX), 4),
+    };
+    crate::MediaFault {
+        frame,
+        container: "msu1".into(),
+        path: alloc::string::String::new(),
+        code,
+        reason: error.to_string(),
     }
 }
 
@@ -920,7 +1013,7 @@ impl System<Snes> {
         }) {
             return StopOutcome::InvalidResume;
         }
-        let (cut, reasons, pending) = self.machine.sys.run(
+        let (cut, reasons, pending, media_fault) = self.machine.sys.run(
             target,
             request,
             observer,
@@ -932,6 +1025,9 @@ impl System<Snes> {
             self.debug_admissions = self.debug_admissions.wrapping_add(1);
         }
         self.machine.set_cut(cut);
+        if let Some(error) = media_fault {
+            return StopOutcome::MediaFault { cut, error };
+        }
         if reasons == StopReasons::default() {
             StopOutcome::Reached(cut)
         } else {
