@@ -365,7 +365,7 @@ fn lynx_mid_sprite_irq_stop_split_restore() {
 #[ignore = "requires stock firmware, pinned cartridges and reviewed VID2 checkpoints in TOP_CORPUS_DIR"]
 fn lynx_suzy_corpus_milestones() {
     extern crate std;
-    use self::std::{env, fs, path::PathBuf};
+    use std::{env, fs, path::PathBuf};
     use alloc::format;
     use core::num::NonZeroU64;
     use sha1::{Digest, Sha1};

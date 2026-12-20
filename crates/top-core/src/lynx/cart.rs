@@ -613,7 +613,7 @@ impl Cart {
             let mut mem = MemBlock::new(
                 MemId {
                     path: CART_PATH,
-                    key: u16::try_from(index + 1).expect("bank key fits u16"),
+                    key: u8::try_from(index + 1).expect("bank key fits u8"),
                 },
                 class,
                 bank.capacity(),
