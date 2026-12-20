@@ -199,7 +199,10 @@
 //!    discrete profile. The FZ-10E firmware gives evidence for the high
 //!    alias on Anvil. U-1004 tracks absent bank electrical behavior,
 //!    address and phase of switching, and whether both apertures see
-//!    ROM2 on fitted Anvil. See notes 8 and 10 (official pin assignment
+//!    ROM2 on fitted Anvil. The trimmed 933636-byte Kanji alias
+//!    (`acd39a8fee1b9d2950d5ab447846c11fb31af63e`, `PadFfTo1MiB` → K1 in
+//!    `crates/top-content/src/firmware/tdo.rs`) pads trailing `0xFF` to 1 MiB.
+//!    See notes 8 and 10 (official pin assignment
 //!    \[4], consensus for bank selection \[6]\[7], single-source \[9]\[10]
 //!    for the firmware and font observations).
 //!
@@ -283,8 +286,9 @@
 //!    Include the oscillators even where the CPU or serializer uses a
 //!    divided signal. Scanline/field events derive from pixel counts and
 //!    use the same grid, including the half-line. The stock N and A-N
-//!    grids are equal since 540000000 divides
-//!    `lcm(270000000, 50000000)`. P and A-P are equal as well.
+//!    grids are equal because 540000000 divides the full stock NTSC grid
+//!    264600000000 (264600000000 / 540000000 = 490). P and A-P are equal
+//!    as well.
 //!
 //!    Audit every multiplier exposed by pinned Opera as exact rationals.
 //!    In this calculation the effective system root is `S * m` for
@@ -293,17 +297,18 @@
 //!    its CPU option. Retain the stock clock for DSPP and the audio,
 //!    video and CD cadence. The values above stock model
 //!    a scheduler option, with no retail oscillator change implied.
-//!    Stock and all eight other cases are grouped by identical grid
-//!    results.
+//!    Stock and all thirteen other Opera multiplier options
+//!    (`0.5x`–`4.0x`, pinned `libretro_core_options.c:78-91`) are grouped
+//!    by identical grid results.
 //!
 //!    ```text
-//!    Profile   ARM multiplier(s)                         T ticks/s        Pixel ticks     Full line ticks
-//!    N/A-N     1, 6/5, 3/2, 9/5, 2, 3, 4                 264600000000          21560            16816800
-//!    N/A-N     8/5                                       529200000000          43120            33633600
-//!    N/A-N     11/10                                    2910600000000         237160           184984800
-//!    P/A-P     1, 6/5, 3/2, 9/5, 2, 3, 4               15611400000000        1058400           999129600
-//!    P/A-P     8/5                                     31222800000000        2116800          1998259200
-//!    P/A-P     11/10                                  171725400000000       11642400         10990425600
+//!    Profile   ARM multiplier(s)                                     T ticks/s        Pixel ticks     Full line ticks
+//!    N/A-N     1/2, 3/5, 7/10, 4/5, 9/10, 1, 6/5, 3/2, 9/5, 2, 3, 4  264600000000          21560            16816800
+//!    N/A-N     8/5                                                   529200000000          43120            33633600
+//!    N/A-N     11/10                                                2910600000000         237160           184984800
+//!    P/A-P     1/2, 3/5, 7/10, 4/5, 9/10, 1, 6/5, 3/2, 9/5, 2, 3, 4  15611400000000      1058400           999129600
+//!    P/A-P     8/5                                                 31222800000000        2116800          1998259200
+//!    P/A-P     11/10                                              171725400000000       11642400         10990425600
 //!    ```
 //!
 //!    `ClockDef` uses nonzero u32 periods and u32 phases (limit
@@ -357,8 +362,9 @@
 //!    The multiplier table uses exact rational settings. MAME PAL
 //!    has the P grid and full line limit above. A separate exact
 //!    model of Opera's configured raster rate,
-//!    with system and audio roots and no hardware pixel clock, gives
-//!    91121510428200000000 ticks/s at NTSC stock and a line of
+//!    combining system, audio and configured line rates (263x/312x field)
+//!    with no hardware pixel clock, gives
+//!    91121510428200000000 ticks/s at NTSC stock (exceeding `u64::MAX`) and a line of
 //!    5780275200000000. That is a bound for synthesizing the configured
 //!    fraction, not a reconstruction of Opera's rounded accumulator.
 //!    The analogous PAL stock values are 3439800000000 and 220500000,
@@ -468,20 +474,20 @@
 //! 10. **Board and firmware identity.** This is an evidence table for
 //!     stock retail profiles. Every populated ROM SHA-1 in the table
 //!     identifies 1048576 bytes. No image was read for this spec.
-//!     The maintainer's six system ROM hashes are cross-checked against
-//!     MAME's catalogue. The two additional Panasonic hashes are
-//!     catalogue-only. GoldStar's M/P marks remain a provenance
+//!     The maintainer's six system ROM hashes (and K1/K2) match
+//!     `crates/top-content/src/firmware/tdo.rs`. The two rows marked `†`
+//!     are catalogue-only (absent from the verified local pool). GoldStar's M/P marks remain a provenance
 //!     ambiguity. JP denotes market, not a different NTSC clock.
 //!
 //!     ```text
 //!     Board / market             Video     ASIC              ROM1 SHA-1                                 ROM2    Boot inventory
 //!     FZ-1 US                    N         Discrete          34bf189111295f74d7b7dfc1f304d98b8d36325a   —       A
 //!     FZ-1 JP                    N         Discrete          ec7ec62d60ec0459a14ed56ebc66761ef3c80efc   K1      B
-//!     FZ-1 EU                    P         Discrete          1d0db81e171ebc1d07cefc8ce8ab082306186e56   —       C
-//!     FZ-10 US early             N         Discrete          3c912300775d1ad730dc35757e279c274c0acaad   —       B
-//!     FZ-10 US late              A-N       Anvil rev. 4      Unresolved board/ROM1 association          —       C
-//!     FZ-10 EU (FZ-10E)          A-P       Anvil             a900371f0cdcdc03f79557f11d406fd71251a5fd   —       D
-//!     FZ-10 JP early             N         Discrete lead     fe7f9c9c6a98910013bf13f2cf798de9fea52acd   K1?     B
+//!     FZ-1 EU                    P         Discrete               1d0db81e171ebc1d07cefc8ce8ab082306186e56†  —       C
+//!     FZ-10 US early             N         Discrete               3c912300775d1ad730dc35757e279c274c0acaad   —       B
+//!     FZ-10 US late              A-N       Anvil rev. 4           Unresolved board/ROM1 association          —       C
+//!     FZ-10 EU (FZ-10E)          A-P       Anvil                  a900371f0cdcdc03f79557f11d406fd71251a5fd   —       D
+//!     FZ-10 JP early             N         Discrete (provisional) fe7f9c9c6a98910013bf13f2cf798de9fea52acd†  K1?     B
 //!     FZ-10 JP late (FZ-10JA)     A-N       Anvil             Unresolved board/ROM1 association          K2      C
 //!     GoldStar GDO-101M US       N         Discrete          c4a2e5336f77fb5f743de1eea2cda43675ee2de7   —       B
 //!     GoldStar GDO-101P          P?        Unresolved        Same digest attributed to M and P           ?       C
