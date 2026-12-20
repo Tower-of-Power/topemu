@@ -28,6 +28,9 @@ pub(super) struct Io {
     pub(super) pad: [Option<u16>; 2],
     shift: [u16; 2],
     pub(super) joy: [u16; 4],
+    pub(super) multitap: bool,
+    pub(super) tap_pad: [Option<u16>; 4],
+    tap_shift: [u16; 4],
 }
 
 pod_struct!(Io {
@@ -37,6 +40,7 @@ pod_struct!(Io {
     13 => manual: bool, 14 => auto_strobe: bool, 15 => busy: bool,
     16 => joy_at: Option<u64>, 17 => joy_step: u8, 18 => sampled: [u8; 2],
     19 => pad: [Option<u16>; 2], 20 => shift: [u16; 2], 21 => joy: [u16; 4],
+    22 => multitap: bool, 23 => tap_pad: [Option<u16>; 4], 24 => tap_shift: [u16; 4],
 });
 
 impl Default for Io {
@@ -63,6 +67,9 @@ impl Default for Io {
             pad: [Some(0); 2],
             shift: [0; 2],
             joy: [0; 4],
+            multitap: false,
+            tap_pad: [Some(0); 4],
+            tap_shift: [0; 4],
         }
     }
 }
@@ -74,7 +81,7 @@ impl Io {
             && self.h_counter <= 340
             && self.v_counter <= 312
             && self.joy_step <= 34
-            && self.sampled.iter().all(|bit| *bit <= 1)
+            && self.sampled.iter().all(|bits| *bits <= 3)
             && [self.irq_at, self.joy_at]
                 .into_iter()
                 .flatten()
@@ -89,6 +96,9 @@ impl Io {
             joy: self.joy,
             pad: self.pad,
             shift: self.shift,
+            multitap: self.multitap,
+            tap_pad: self.tap_pad,
+            tap_shift: self.tap_shift,
             ..Self::default()
         };
     }
@@ -179,6 +189,7 @@ impl Io {
     fn set_strobe(&mut self, manual: bool, auto: bool) {
         if (self.manual || self.auto_strobe) != (manual || auto) {
             self.shift = self.pad.map(|pad| pad.unwrap_or(0));
+            self.tap_shift = self.tap_pad.map(|pad| pad.unwrap_or(0));
         }
         self.manual = manual;
         self.auto_strobe = auto;
@@ -189,6 +200,16 @@ impl Io {
     }
 
     pub(super) fn bit(&self, port: usize) -> u8 {
+        if port == 1 && self.multitap {
+            if self.manual || self.auto_strobe {
+                // Super Multitap presence ID while OUT0 is high: D1=1, D0=0.
+                return 0x02;
+            }
+            let base = if self.wrio & 0x80 != 0 { 0 } else { 2 };
+            let d0 = self.tap_shift[base].to_be_bytes()[0] >> 7;
+            let d1 = self.tap_shift[base + 1].to_be_bytes()[0] >> 7;
+            return (d1 << 1) | d0;
+        }
         if self.manual || self.auto_strobe {
             self.pad[port].map_or(0, |pad| pad.to_be_bytes()[0] >> 7)
         } else {
@@ -197,6 +218,23 @@ impl Io {
     }
 
     pub(super) fn clock(&mut self, port: usize) -> u8 {
+        if port == 1 && self.multitap {
+            let base = if self.wrio & 0x80 != 0 { 0 } else { 2 };
+            if self.manual || self.auto_strobe {
+                // Provisional rule (ADR-0028 Cross-spec reconciliation, U-1590):
+                // clock the selected pair while keeping OUT0 reload, return ID bits `10`.
+                for idx in [base, base + 1] {
+                    self.tap_shift[idx] = self.tap_pad[idx].unwrap_or(0);
+                }
+                return 0x02;
+            }
+            let bits = self.bit(1);
+            for idx in [base, base + 1] {
+                self.tap_shift[idx] =
+                    (self.tap_shift[idx] << 1) | u16::from(self.tap_pad[idx].is_some());
+            }
+            return bits;
+        }
         let bit = self.bit(port);
         if !(self.manual || self.auto_strobe) {
             self.shift[port] = (self.shift[port] << 1) | u16::from(self.pad[port].is_some());
@@ -222,9 +260,10 @@ impl Io {
             2 => self.set_strobe(self.manual, false),
             odd if odd & 1 != 0 => self.sampled = [self.clock(0), self.clock(1)],
             even => {
-                for (i, word) in self.joy.iter_mut().enumerate() {
-                    *word = (*word << 1) | u16::from(self.sampled.get(i).copied().unwrap_or(0));
-                }
+                self.joy[0] = (self.joy[0] << 1) | u16::from(self.sampled[0] & 1);
+                self.joy[1] = (self.joy[1] << 1) | u16::from(self.sampled[1] & 1);
+                self.joy[2] = (self.joy[2] << 1) | u16::from((self.sampled[0] >> 1) & 1);
+                self.joy[3] = (self.joy[3] << 1) | u16::from((self.sampled[1] >> 1) & 1);
                 if even == 34 {
                     self.finish_poll();
                 }

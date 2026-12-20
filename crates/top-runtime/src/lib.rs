@@ -33,6 +33,7 @@ pub mod performance;
 pub mod pro;
 mod rewind_worker;
 mod session;
+pub mod snes;
 pub mod thread_priority;
 mod video;
 pub mod x32cd;
@@ -65,8 +66,13 @@ pub use top_session::{
     NeoGeoFit, NeoGeoInput, NeoGeoMovie, NeoGeoMovieEntry, NeoGeoOpenError, NeoGeoOpenRequest,
     NeoGeoPeripherals, NeoGeoReplayIdentity, NeoGeoRtcChoice, NeoGeoRtcOrigin, NeoGeoRtcPolicy,
     NeoGeoRtcSeed, NeoGeoSaves, NeoGeoSession, NeoGeoStart, NeoGeoUpd4990a, NgcdFirmwareClass,
-    NgcdReplayIdentity, NgcdSession, ResolvedNeoGeoSettings, ResolvedNgcdSettings,
-    neogeo_open_saves, neogeo_option_schema, ngcd_card_filename,
+    NgcdReplayIdentity, NgcdSession, ResolvedNeoGeoSettings, ResolvedNgcdSettings, SNES_BOARD_KEY,
+    SNES_IPL_KEY, SNES_JOYPAD, SNES_MULTITAP, SNES_PORT2_KEY, SNES_RUN_AHEAD_KEY, SnesBoot,
+    SnesBootError, SnesCheatError, SnesFirmwareClass, SnesInputEvent, SnesMovie, SnesMovieEntry,
+    SnesMovieError, SnesNetplayError, SnesNetplayInput, SnesNetplayMismatch, SnesNetplayOutcome,
+    SnesNetplayPolicy, SnesNetplaySession, SnesPeerIdentity, SnesPort2Input, SnesReplayIdentity,
+    SnesResyncReason, SnesSaveKey, SnesSession, neogeo_open_saves, neogeo_option_schema,
+    ngcd_card_filename, snes_option_schema, snes_pad_from_host_buttons,
 };
 pub use video::FrameReceiver;
 
