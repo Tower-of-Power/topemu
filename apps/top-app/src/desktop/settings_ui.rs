@@ -269,6 +269,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     self.config.settings.master_volume.muted,
                 ));
             }
+            SettingsEdit::AudioDriver(driver) => self.set_audio_driver(driver),
+            SettingsEdit::AudioDevice(device) => self.set_audio_device(device),
+            SettingsEdit::AudioLatency(milliseconds) => self.set_audio_latency(milliseconds),
+            SettingsEdit::Vsync(enabled) => self.set_vsync(enabled),
             SettingsEdit::SaveDiagnosticLogs(enabled) => self.set_diagnostic_logs(enabled),
             SettingsEdit::AudioMuted(muted) => {
                 self.set_master_volume(top_runtime::MasterVolume::new(

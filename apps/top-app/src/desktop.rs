@@ -160,13 +160,36 @@ pub(crate) fn run(launch: crate::DesktopArgs) -> io::Result<()> {
     let mut platform = SdlPlatform::new(&sdl, accessibility)?;
     let mut backend = SdlBackend::default();
     backend.attach_window(create_canvas(&window, None)?);
+    // The Audio page's driver (UX-A9). If it does not start, SDL's
+    // automatic choice does, and the player is told.
+    let chosen_driver = config.settings.audio_driver.clone();
+    top_platform_sdl::prefer_audio_driver(&chosen_driver);
+    let mut driver_fallback = false;
+    let audio_subsystem = sdl.audio().or_else(|error| {
+        if chosen_driver.is_empty() {
+            return Err(error);
+        }
+        warnings.push(top_i18n::t!(
+            "shell-audio-driver-failed",
+            driver = chosen_driver.clone(),
+            error = error.to_string()
+        ));
+        driver_fallback = true;
+        top_platform_sdl::prefer_audio_driver("");
+        sdl.audio()
+    });
     let mut app = Desktop::new(
         config,
         folders,
         backend,
-        sdl.audio().map_err(|error| error.to_string()),
+        audio_subsystem.map_err(|error| error.to_string()),
         platform.input_provider(),
     );
+    if driver_fallback {
+        let mut wanted = audio::Wanted::from_config(&app.config.settings);
+        wanted.driver.clear();
+        app.audio.configure(wanted);
+    }
     let waker: std::sync::Arc<dyn Fn() + Send + Sync> =
         std::sync::Arc::new(top_platform_sdl::repaint_waker(&sdl)?);
     app.library_data.repaint = Some(std::sync::Arc::clone(&waker));
@@ -315,6 +338,7 @@ fn event_loop(
             dirty = true;
         }
         dirty |= app.take_capture(&batch.pressed);
+        dirty |= app.poll_audio(&batch.audio_removed);
         dirty |= !batch.ui.is_empty()
             || !batch.runtime.is_empty()
             || !batch.errors.is_empty()
@@ -566,6 +590,9 @@ struct Desktop<I = SdlInput> {
     /// A preset turned off, and why, until it is chosen again or the shell's
     /// Turn the shader back on (Q88).
     shader_off: Option<(&'static str, String)>,
+    /// VSync is on in the Video page, but the presenter refused it, so
+    /// the timer paces (UX-A9).
+    vsync_refused: bool,
     /// Whether the UI has made its first pass, which makes the font atlas.
     laid_out: bool,
     /// The `gl` presenter, which has the window while a preset is in effect.
@@ -749,6 +776,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             options: DesktopOptions::default(),
             shader: None,
             shader_off: None,
+            vsync_refused: false,
             laid_out: false,
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             gl: None,
@@ -807,6 +835,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             clock: MonotonicClock::default(),
             gdb: None,
         };
+        app.audio
+            .configure(audio::Wanted::from_config(&app.config.settings));
         app.load_report_logs();
         app.restore_library();
         app

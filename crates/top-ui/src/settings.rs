@@ -49,8 +49,8 @@ pub struct SettingsModel<'a> {
     pub systems: &'a [System],
     /// The game's system when the window is open for a single game.
     pub game_system: Option<System>,
-    /// Read-only video renderer description shown on the global Video page.
-    pub video_renderer: Option<&'a str>,
+    /// The global Video page: the renderer in use, read-only, and VSync.
+    pub video: Option<&'a VideoPage>,
     /// Desktop-only guest diagnostics option, shown under Folders → Diagnostics.
     pub guest_diagnostics: Option<&'a OptionDef>,
     /// Whether the active system's Audio tab shows the Enhanced PSG section.
@@ -80,6 +80,8 @@ pub struct SettingsModel<'a> {
     pub cartridge: Option<&'a CartridgePage>,
     pub playback: Option<PlaybackPage<'a>>,
     pub master_volume: Option<MasterVolumePage>,
+    /// The global Audio page's output rows: driver, device and latency.
+    pub audio_output: Option<&'a AudioOutputPage>,
     pub save_diagnostic_logs: Option<bool>,
     pub enhanced_psg_running: Option<bool>,
     /// The "`RetroAchievements`" page of the global settings, if configured.
@@ -95,6 +97,39 @@ pub struct MasterVolumePage {
     pub percent: u16,
     pub muted: bool,
     pub readout: String,
+}
+
+/// The global Audio page's output rows (UX-A9). A row with one possible
+/// choice is shown as read-only text, never as a one-item menu.
+#[derive(Clone, Debug, Default)]
+pub struct AudioOutputPage {
+    /// SDL drivers that make sound, in SDL's order.
+    pub drivers: Vec<String>,
+    /// The chosen driver, or empty for SDL's automatic choice.
+    pub driver: String,
+    /// The driver SDL runs now.
+    pub active_driver: String,
+    /// Playback devices by the names SDL reports.
+    pub devices: Vec<String>,
+    /// The chosen device, or empty for the system default.
+    pub device: String,
+    /// Latency choices in milliseconds; 0 is automatic.
+    pub latency_choices: Vec<u16>,
+    /// The chosen latency in milliseconds; 0 is automatic.
+    pub latency_ms: u16,
+    /// The open device's buffer in sample frames, when one is open.
+    pub buffer_frames: Option<u32>,
+}
+
+/// The global Video page (UX-A9). The renderer is read-only: the desktop
+/// picks it from whether a shader preset is on.
+#[derive(Clone, Debug, Default)]
+pub struct VideoPage {
+    /// What draws the picture now, as a sentence fragment.
+    pub renderer: String,
+    pub vsync: bool,
+    /// Why VSync is not in effect although it is on, if it is not.
+    pub vsync_note: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -220,6 +255,14 @@ pub enum SettingsEdit {
     },
     MasterVolume(u16),
     AudioMuted(bool),
+    /// The SDL audio driver by name, or empty for automatic.
+    AudioDriver(String),
+    /// The output device by name, or empty for the system default.
+    AudioDevice(String),
+    /// Output latency in milliseconds, or 0 for automatic.
+    AudioLatency(u16),
+    /// Lock the picture to the display's refresh.
+    Vsync(bool),
     SaveDiagnosticLogs(bool),
     RewindEnabled(bool),
     RewindSeconds(u32),
@@ -727,7 +770,7 @@ impl OpenSettings {
         if model.master_volume.is_some() {
             pages.push((Page::Audio, "Audio"));
         }
-        if model.video_renderer.is_some() {
+        if model.video.is_some() {
             pages.push((Page::Video, "Video"));
         }
         if model.achievements.is_some() {
@@ -955,18 +998,15 @@ impl OpenSettings {
                 if let Some(volume) = &model.master_volume {
                     master_volume_page(ui, volume, edits);
                 }
+                if let Some(output) = model.audio_output {
+                    audio_output_page(ui, output, edits);
+                }
             }
             (Page::Video, _) => {
                 ui.label(text::title("Video"));
-                ui.label(text::label("Renderer"));
-                ui.label(
-                    model
-                        .video_renderer
-                        .unwrap_or("SDL; OpenGL while a shader is on"),
-                );
-                ui.label(text::help(
-                    "The desktop picks the renderer automatically based on whether a shader preset is active. Renderer and VSync controls will appear here when multiple choices are available.",
-                ));
+                if let Some(video) = model.video {
+                    video_page(ui, video, edits);
+                }
             }
             (Page::Achievements, _) => {
                 if let Some(page) = model.achievements {
@@ -2497,6 +2537,153 @@ fn master_volume_page(ui: &mut Ui, volume: &MasterVolumePage, edits: &mut Vec<Se
     ui.label(text::help(
         "100% uses the default level for each system. Loud peaks are softened to reduce distortion.",
     ));
+}
+
+/// A labelled output choice from `choices`, as (key, shown name). With one
+/// choice or none it is read-only text showing `fallback`'s name, never a
+/// one-item menu. The key chosen, if it changed.
+fn output_choice(
+    ui: &mut Ui,
+    salt: &str,
+    label: &str,
+    current: &str,
+    choices: &[(String, String)],
+    fallback: &str,
+) -> Option<String> {
+    let caption = ui.label(text::label(label));
+    if choices.len() <= 1 {
+        // Read-only: the value is its own text, read after its caption.
+        let shown = choices.first().map_or(fallback, |(_, name)| name.as_str());
+        ui.label(shown);
+        return None;
+    }
+    let shown = choices
+        .iter()
+        .find(|(key, _)| key == current)
+        .map_or(fallback, |(_, name)| name.as_str());
+    let mut picked = current.to_owned();
+    let response = ComboBox::from_id_salt(salt)
+        .selected_text(shown)
+        .show_ui(ui, |ui| {
+            for (key, name) in choices {
+                ui.selectable_value(&mut picked, key.clone(), name.as_str());
+            }
+        })
+        .response
+        .labelled_by(caption.id);
+    focus_ring(ui, &response);
+    (picked != current).then_some(picked)
+}
+
+/// Driver, output device and latency (UX-A9). Each change reopens the
+/// output at once; a running game keeps playing.
+fn audio_output_page(ui: &mut Ui, page: &AudioOutputPage, edits: &mut Vec<SettingsEdit>) {
+    ui.add_space(space::MD);
+    ui.label(text::label(top_i18n::t!("settings-audio-output-heading")));
+    let automatic = top_i18n::t!(
+        "settings-audio-driver-automatic",
+        driver = page.active_driver.clone()
+    );
+    let drivers: Vec<(String, String)> = if page.drivers.len() <= 1 {
+        Vec::new()
+    } else {
+        std::iter::once((String::new(), automatic))
+            .chain(page.drivers.iter().map(|name| (name.clone(), name.clone())))
+            .collect()
+    };
+    if let Some(driver) = output_choice(
+        ui,
+        "settings audio driver",
+        &top_i18n::t!("settings-audio-driver"),
+        &page.driver,
+        &drivers,
+        &page.active_driver,
+    ) {
+        edits.push(SettingsEdit::AudioDriver(driver));
+    }
+
+    let default = top_i18n::t!("settings-audio-device-default");
+    let missing = !page.device.is_empty() && !page.devices.contains(&page.device);
+    let devices: Vec<(String, String)> = if page.devices.len() <= 1 && !missing {
+        page.devices
+            .iter()
+            .map(|name| (name.clone(), name.clone()))
+            .collect()
+    } else {
+        std::iter::once((String::new(), default.clone()))
+            .chain(page.devices.iter().map(|name| (name.clone(), name.clone())))
+            .chain(missing.then(|| {
+                (
+                    page.device.clone(),
+                    top_i18n::t!(
+                        "settings-audio-device-missing",
+                        device = page.device.clone()
+                    ),
+                )
+            }))
+            .collect()
+    };
+    if let Some(device) = output_choice(
+        ui,
+        "settings audio device",
+        &top_i18n::t!("settings-audio-device"),
+        &page.device,
+        &devices,
+        &default,
+    ) {
+        edits.push(SettingsEdit::AudioDevice(device));
+    }
+
+    let latencies: Vec<(String, String)> = page
+        .latency_choices
+        .iter()
+        .map(|&ms| {
+            let name = if ms == 0 {
+                top_i18n::t!("settings-audio-latency-automatic")
+            } else {
+                top_i18n::t!("settings-audio-latency-ms", ms = ms)
+            };
+            (ms.to_string(), name)
+        })
+        .collect();
+    let latency = output_choice(
+        ui,
+        "settings audio latency",
+        &top_i18n::t!("settings-audio-latency"),
+        &page.latency_ms.to_string(),
+        &latencies,
+        &top_i18n::t!("settings-audio-latency-automatic"),
+    );
+    if let Some(ms) = latency.and_then(|ms| ms.parse().ok()) {
+        edits.push(SettingsEdit::AudioLatency(ms));
+    }
+    if let Some(frames) = page.buffer_frames {
+        ui.label(text::help(top_i18n::t!(
+            "settings-audio-buffer",
+            frames = frames
+        )));
+    }
+    ui.label(text::help(top_i18n::t!("settings-audio-output-help")));
+}
+
+/// The renderer in use, read-only, and the VSync toggle (UX-A9).
+fn video_page(ui: &mut Ui, page: &VideoPage, edits: &mut Vec<SettingsEdit>) {
+    // Read-only: the desktop picks the renderer; never a one-item menu.
+    ui.label(text::label(top_i18n::t!("settings-video-renderer-label")));
+    ui.label(page.renderer.as_str());
+    ui.label(text::help(top_i18n::t!("settings-video-renderer-help")));
+    ui.add_space(space::MD);
+    let mut vsync = page.vsync;
+    let caption = top_i18n::t!("settings-video-vsync");
+    let toggle = ui.add(design::Toggle::new(&mut vsync, &caption));
+    focus_ring(ui, &toggle);
+    if toggle.changed() {
+        edits.push(SettingsEdit::Vsync(vsync));
+    }
+    ui.label(text::help(top_i18n::t!("settings-video-vsync-help")));
+    if let Some(note) = &page.vsync_note {
+        ui.label(text::help(note.as_str()));
+    }
 }
 
 /// The footer's "View: Player ▾" selector. Developer adds the debugger,

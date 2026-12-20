@@ -263,7 +263,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let mut mdplus_answer = None;
         let mut mdplus_failure_answer = None;
         let mut ra_reset_answer = None;
-        let gl_active = self.gl_active();
+        // The global Video and Audio pages (UX-A9). Devices are listed only
+        // while the settings window is open.
+        let video_page = self.video_page();
+        let audio_output_page = self
+            .settings_window
+            .is_open()
+            .then(|| self.audio_output_page());
         let mut frame = self.bridge.run(input, events, |ui| {
             if status_model.recording_seconds.is_some() {
                 ui.request_repaint_after(Duration::from_secs(1));
@@ -383,11 +389,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 .settings_window
                 .selected_system()
                 .map(|system| crate::bios::scoped_page(&self.bios.page, system));
-            let video_renderer = if gl_active {
-                "OpenGL (shader preset active)"
-            } else {
-                "SDL; OpenGL while a shader is on"
-            };
             let show_enhanced_psg = if self.settings_window.game().is_some() {
                 self.cartridge_page
                     .as_ref()
@@ -424,7 +425,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     running_options,
                     systems: &System::CATALOG,
                     game_system,
-                    video_renderer: Some(video_renderer),
+                    video: Some(&video_page),
+                    audio_output: audio_output_page.as_ref(),
                     guest_diagnostics: Some(self.options.guest_diagnostics()),
                     show_enhanced_psg,
                     shared_console_note: active_meta.shared_console,

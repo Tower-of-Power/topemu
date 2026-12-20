@@ -52,6 +52,9 @@ pub struct PumpEvents {
     /// page captures from here: SDL's key codes are USB HID usages.
     pub pressed: Vec<Control>,
     pub sc_capture_exited: bool,
+    /// SDL ids of playback devices removed in this pump: a physical device,
+    /// or a logical device opened on one that went away.
+    pub audio_removed: Vec<u32>,
     pub mouse_captured: bool,
     pub quit: bool,
     pub errors: Vec<io::Error>,
@@ -418,6 +421,11 @@ impl<A: AccessibilityAdapter> SdlPlatform<A> {
                 win_event: WindowEvent::MouseLeave,
                 ..
             } => batch.ui.push(UiEvent::PointerGone),
+            Event::AudioDeviceRemoved {
+                which,
+                iscapture: false,
+                ..
+            } => batch.audio_removed.push(which),
             Event::Window {
                 win_event: WindowEvent::FocusLost,
                 ..
