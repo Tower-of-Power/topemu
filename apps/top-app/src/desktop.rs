@@ -1331,6 +1331,17 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 }
             }
             ShellCommand::OpenDebugger => self.toggle_debugger(),
+            // A layout preset from the command palette (UX-A6): the
+            // workspace opens first when it is closed.
+            ShellCommand::DebuggerPreset(preset) => {
+                if !self.show_debugger {
+                    self.toggle_debugger();
+                }
+                self.debugger.apply_preset(preset);
+                if let Some(game) = &mut self.game {
+                    game.refresh = true;
+                }
+            }
             ShellCommand::SetIntegerScaling(enabled) => self.integer_scaling = enabled,
             ShellCommand::RetryShader => self.shader_off = None,
             ShellCommand::About => self.about(),
