@@ -737,11 +737,8 @@ fn ngcd_board_v4_layout_is_locked() {
     assert_eq!(file::layout::<LegacyBoardFile>(), 0x1998_b059_a5f2_0ba7);
     assert_eq!(file::layout::<V2BoardFile>(), 0x8213_5a9c_20f5_d432);
     assert_eq!(file::layout::<V3BoardFile>(), 0xa7c3_9bd1_e50f_6f71);
-    let row = alloc::format!("4e474344 4 {:016x}", file::layout::<BoardFile>());
-    assert!(
-        include_str!("../../../../schema.lock")
-            .lines()
-            .any(|line| line.trim() == row),
-        "schema.lock missing {row}"
+    assert_eq!(
+        top_state::file::locked_layout(*b"NGCD", 4),
+        Some(file::layout::<BoardFile>())
     );
 }

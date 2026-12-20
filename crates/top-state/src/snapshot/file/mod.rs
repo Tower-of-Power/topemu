@@ -425,15 +425,21 @@ pub trait FileMachine: Stateful {
     }
 }
 
+/// Returns the registered File digest for a raw chunk tag and version.
+/// All memory blocks use the tag `*b"MEM "`.
+#[must_use]
+pub fn locked_layout(tag: ChunkId, version: u16) -> Option<u64> {
+    let lookup = (u32::from_be_bytes(tag), version);
+    super::LAYOUTS
+        .binary_search_by_key(&lookup, |e| e.0)
+        .ok()
+        .map(|i| super::LAYOUTS[i].1)
+}
+
 fn locked(key: Key, version: u16, digest: u64) -> Result<(), Error> {
     // All block keys share a single payload schema.
     let tag = if key.kind == 2 { *b"MEM " } else { key.tag };
-    let lookup = (u32::from_be_bytes(tag), version);
-    let known = super::LAYOUTS
-        .binary_search_by_key(&lookup, |e| e.0)
-        .ok()
-        .map(|i| super::LAYOUTS[i].1);
-    if known == Some(digest) {
+    if locked_layout(tag, version) == Some(digest) {
         Ok(())
     } else {
         Err(Error::SchemaDrift(key))

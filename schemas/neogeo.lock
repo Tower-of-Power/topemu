@@ -1,0 +1,17 @@
+# Neo Geo AES and MVS cartridge family: board (NGCT) and cartridge slot (NGCR) (ADR-0021 CORE1)
+4e474354 1 85915108a8f45218
+4e474352 1 2e409573ba568f0d
+# NGCT v2 (ADR-0021 MVS1): the host input source gained Dips; v1 above is the CORE1 layout
+4e474354 2 1dc3a35215d42242
+# Neo Geo MVS cabinet outputs (NGMV) and uPD4990A calendar chip (NGRT) (ADR-0021 MVS1)
+4e474d56 1 aa7a109c15beebe3
+4e475254 1 01e5fc1e3305bc5f
+# NGCT v3 (ADR-0021 CARD1): the host input source gained CardInserted and CardWriteProtect; v2 above is the MVS1 layout
+4e474354 3 259f679ba30d7ca0
+# Neo Geo 2 KiB JEIDA memory-card slot (NGMC) (ADR-0021 CARD1)
+4e474d43 1 79ea8c33497a3837
+# The intermediate fast-mode versions (NGCR v2–v4 and NGCT v4–v5) were
+# never compiled or shipped before the consolidated M-NG check (#1263).
+4e474354 6 d3023d81f31c9901
+4e474352 5 cd538e6eaa94d05a
+4e474d56 2 dd556092922bdcfd

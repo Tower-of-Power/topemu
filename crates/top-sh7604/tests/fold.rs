@@ -962,16 +962,9 @@ fn fold_rejects_unimplemented_round_two_hypotheses() {
 }
 #[test]
 fn spec_derived_layout_lock() {
-    let expected = format!(
-        "53483220 {} {:016x}",
-        Sh7604::VERSION,
-        top_state::file::layout::<top_sh7604::Scalars>()
-    );
-    assert!(
-        include_str!("../../../schema.lock")
-            .lines()
-            .any(|row| row == expected),
-        "{expected}"
+    assert_eq!(
+        top_state::file::locked_layout(*b"SH2 ", Sh7604::VERSION),
+        Some(top_state::file::layout::<top_sh7604::Scalars>())
     );
 }
 #[test]

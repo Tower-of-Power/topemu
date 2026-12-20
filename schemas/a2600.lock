@@ -1,0 +1,30 @@
+# Atari 2600 board, TIA timing, RIOT and flat cartridge (ADR-0020).
+41323630 1 802a2ac0ef168f52
+54494120 1 344ac0afb1ff380e
+52494f54 1 16436f2df8099cd3
+41323643 1 5d48b05d66de8786
+# Atari 2600 cartridge bank selectors and FE latch (ADR-0020).
+41323643 2 1f4bc62555f8b017
+# Atari 2600 object sequencers, motion, latency queue and collision latches.
+54494120 2 58583a5720a23921
+# Atari 2600 controller queue, per-jack circuits, TIA input latches and EEPROM.
+41323630 2 d04db5bf52fdc14c
+4132364a 1 0212ca7325e16f28
+41323649 1 f04d100da41800a3
+41323645 1 3be59809e1e23ceb
+41323649 2 d3dfe2d78623c06e
+41323630 3 02fe70edd48ce3cb
+4132364a 2 846681fe5b3f8545
+# Atari 2600 tier-2 cartridge selectors: 3E family segments, FC staging, MDM lock, multicart slice (ADR-0020, I-CART2).
+41323643 3 5cb74c2da30fcaa3
+# Atari 2600 timed and decoded cartridge latches: WD pending layout, FA2 flash command, 4A50 previous cycle (ADR-0020, I-CART2).
+41323643 4 0141f3d3aa17cb73
+# Atari 2600 TIA audio channels and the 48 kHz mixer (ADR-0020, I-TIA2).
+41323653 1 10c02799fe524ee1
+# Atari 2600 tier-B controllers: pointer, `CompuMate` and `MindLink` input kinds and devices (ADR-0020, I-IO2).
+41323630 4 919f4cd58a3b32dc
+4132364a 3 7b9468f1223d3b00
+# Atari 2600 DPC chip state: fetchers, music oscillator and random-number generator (ADR-0020, I-DPC).
+41323643 5 da389b39e4cde986
+# Atari 2600 ARM boards (DPC+, CDF, CDFJ, CDFJ+): music, registers, ARM time and stall state added to the cartridge chunk (ADR-0020, I-ARMCART).
+41323643 6 b05c877838cb4358

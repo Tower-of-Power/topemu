@@ -8,7 +8,7 @@ use top_clio::{self, ClioState};
 use top_dspp::{self, DsppState};
 use top_madam::{self, AUDIO_INTER_BURST_B_TICKS, MadamState};
 use top_state::{
-    Form, MemBlock, Pod, Put, Scratch, StateError, Stateful,
+    Form, Pod, Put, Scratch, StateError, Stateful,
     file::{
         self, Directory, Error, FileMachine, Identity, IdentityField, LoadReport, MediaPolicy,
         Medium, PowerOn, Schema, Visitor,
@@ -18,7 +18,7 @@ use top_time::{TdoStandard, TdoTimebase, Time};
 
 use super::{
     audio::{AUDIO_CHUNK, AUDIO_VERSION, TdoAudioState},
-    bus::TdoBoardState,
+    bus::{self, TdoBoardState},
     config::{ROM_LEN, TdoConfig, TdoFirmware},
     machine::{BEHAVIOUR_EPOCH, POLICY, Tdo, TdoMachine},
     pbus_chain::{PBUS_CHUNK, PBUS_VERSION, TdoPbusState},
@@ -329,22 +329,13 @@ impl Stateful for TdoMachine {
         s.audio.validate_cut(cut.edge, timebase)
     }
 
-    fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
-        // Strictly ascending (path, key): ([0,0,0,0], 16..=18), ([2,0,0,0], 1), ([5,1,0,0], 1).
-        f(&self.bus.dram);
-        f(&self.bus.vram);
-        f(&self.bus.nvram);
-        f(&self.bus.sam);
-        f(&self.bus.drive_buf);
-    }
-
-    fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
-        f(&mut self.bus.dram);
-        f(&mut self.bus.vram);
-        f(&mut self.bus.nvram);
-        f(&mut self.bus.sam);
-        f(&mut self.bus.drive_buf);
-    }
+    top_state::ordered_blocks!(
+        bus.dram => bus::DRAM_ID,
+        bus.vram => bus::VRAM_ID,
+        bus.nvram => bus::NVRAM_ID,
+        bus.sam => bus::SAM_ID,
+        bus.drive_buf => bus::DRIVE_BUF_ID,
+    );
 }
 
 impl FileMachine for TdoMachine {

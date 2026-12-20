@@ -788,10 +788,9 @@ impl System<NeoGeo> {
 mod layout_tests {
     use super::*;
 
-    /// The current cartridge chunk layouts must appear in the append-only `schema.lock`.
+    /// The current cartridge chunk layouts must appear in the append-only `schemas/*.lock`.
     #[test]
     fn neogeo_chunk_layouts_are_locked() {
-        let lock = include_str!("../../../../schema.lock");
         for (tag, version, layout) in [
             (*b"NGCT", 6u16, file::layout::<BoardFile>()),
             (*b"NGCR", 5, file::layout::<SlotFile>()),
@@ -806,8 +805,8 @@ mod layout_tests {
         ] {
             let row = alloc::format!("{:08x} {version} {layout:016x}", u32::from_be_bytes(tag));
             assert!(
-                lock.lines().any(|line| line.trim() == row),
-                "schema.lock missing {row}"
+                file::locked_layout(tag, version) == Some(layout),
+                "schemas/*.lock missing {row}"
             );
         }
     }

@@ -2788,11 +2788,5 @@ fn hl_pending_uses_the_line_sinks_time_and_only_real_transitions() {
 #[test]
 fn current_clock_schema_is_registered() {
     let digest = top_state::file::layout::<TimingState>();
-    let row = alloc::format!("4d414348 6 {digest:016x}");
-    assert!(
-        include_str!("../../../../schema.lock")
-            .lines()
-            .any(|line| line == row),
-        "append schema: {row}"
-    );
+    assert_eq!(top_state::file::locked_layout(*b"MACH", 6), Some(digest));
 }

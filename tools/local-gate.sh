@@ -232,12 +232,12 @@ tables() {
     python3 tools/extract_vs_vectors.py --skip-absent &&
     cargo run --locked -q -p tablegen &&
     git diff --exit-code -- crates/top-m68000/src/tables.rs crates/top-z80/src/tables.rs \
-        crates/top-sh7604/src/revision.rs schema.lock actions.lock continuations.lock
+        crates/top-sh7604/src/revision.rs schemas/ actions.lock continuations.lock
 }
 
 locks() {
     git show "$base:actions.lock" | cargo run --locked -q -p tablegen -- --check --base-actions &&
-    git show "$base:schema.lock" | python3 tools/check_schema_history.py
+    python3 tools/check_schema_history.py --base "$base"
 }
 
 target_checks() {

@@ -627,7 +627,7 @@ fn lynx_audio_state_roundtrip_and_atomic_rejection() {
     assert_eq!(s.machine.sys.bus.audio, expected_audio);
     assert_eq!(s.machine.sys.bus.mixer, expected_mixer);
 
-    // File roundtrip (SchemaDrift-tolerant until consolidated schema.lock pass).
+    // File roundtrip (SchemaDrift-tolerant until consolidated schemas/lynx.lock pass).
     let mut file_tools = s.lynx_file_tools().unwrap();
     let mut file_buf = vec![0; file_tools.bound];
     match s.lynx_save_file(&mut file_buf, &mut file_tools) {

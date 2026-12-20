@@ -147,12 +147,9 @@ fn step(cpu: &mut Cpu, bus: &mut Memory) -> Stop {
 }
 #[test]
 fn layout_and_continuation() {
-    let row = format!("54394820 3 {:016x}", layout::<CpuImage<Scalars>>());
-    assert!(
-        include_str!("../../../schema.lock")
-            .lines()
-            .any(|r| r == row),
-        "{row}"
+    assert_eq!(
+        top_state::file::locked_layout(*b"T9H ", 3),
+        Some(layout::<CpuImage<Scalars>>())
     );
     let mut cpu = Cpu::default();
     cpu.set_gear(0);

@@ -314,7 +314,7 @@ fn ngp_mcu_and_tlcs_chunk_identity() {
     );
     assert_eq!((Mcu::CHUNK, Mcu::VERSION), (*b"NMCU", 2));
     assert_eq!(file::layout::<Mcu>(), 0xa4f8_b1cb_9371_107c);
-    // NRTC v1 (0x2f36_fb00_35fa_d4ce) kept its row in schema.lock. v2 adds the alarm.
+    // NRTC v1 (0x2f36_fb00_35fa_d4ce) kept its row in schemas/ngp.lock. v2 adds the alarm.
     assert_eq!((Rtc::CHUNK, Rtc::VERSION), (*b"NRTC", 2));
     assert_eq!(file::layout::<Rtc>(), 0xd7d0_9115_f936_9aee);
 }
@@ -625,7 +625,7 @@ fn neogeo_chunk_layouts() {
         (*b"NCMR", 1, 0x1198_5fe9_6a57_18da)
     );
     // I-NG-MVS1: the cabinet outputs (NGMV), the calendar chip (NGRT) and its
-    // calendar field group. Append only, like the rows of schema.lock.
+    // calendar field group. Append only, like the rows of schemas/*.lock.
     assert_eq!(
         layout::<top_core::neogeo::Calendar>(),
         0x68f3_05f0_8a0f_61af

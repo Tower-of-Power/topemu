@@ -427,16 +427,9 @@ fn state_validation_rejects_bad_pcm_continuations() {
         }
         assert!(CdMachine::validate(&bad, &config).is_err());
     }
-    let row = std::format!(
-        "4d434420 {} {:016x}",
-        CdMachine::VERSION,
-        top_state::file::layout::<BoardScalars>()
-    );
-    assert!(
-        include_str!("../../../../schema.lock")
-            .lines()
-            .any(|line| line == row),
-        "missing {row}"
+    assert_eq!(
+        top_state::file::locked_layout(*b"MCD ", CdMachine::VERSION),
+        Some(top_state::file::layout::<BoardScalars>())
     );
 }
 

@@ -3,26 +3,32 @@ use super::*;
 
 #[test]
 fn layout() {
-    let lock = include_str!("../../../../schema.lock");
-    for row in [
-        alloc::format!("4e475020 5 {:016x}", top_state::file::layout::<Board>()),
-        alloc::format!(
-            "4e464c41 1 {:016x}",
-            top_state::file::layout::<top_cart::ngp::Flash>()
+    for (tag, version, digest) in [
+        (*b"NGP ", 5, top_state::file::layout::<Board>()),
+        (
+            *b"NFLA",
+            1,
+            top_state::file::layout::<top_cart::ngp::Flash>(),
         ),
-        alloc::format!("4e525443 2 {:016x}", top_state::file::layout::<Rtc>()),
-        alloc::format!("4e53444e 1 {:016x}", top_state::file::layout::<OffState>()),
-        alloc::format!("4e484c45 1 {:016x}", top_state::file::layout::<HleState>()),
-        alloc::format!(
-            "54365738 1 {:016x}",
-            top_state::file::layout::<top_psg::t6w28::T6w28State>()
+        (*b"NRTC", 2, top_state::file::layout::<Rtc>()),
+        (*b"NSDN", 1, top_state::file::layout::<OffState>()),
+        (*b"NHLE", 1, top_state::file::layout::<HleState>()),
+        (
+            *b"T6W8",
+            1,
+            top_state::file::layout::<top_psg::t6w28::T6w28State>(),
         ),
-        alloc::format!(
-            "4e50414d 1 {:016x}",
-            top_state::file::layout::<top_audio::ngp::NgpMixer>()
+        (
+            *b"NPAM",
+            1,
+            top_state::file::layout::<top_audio::ngp::NgpMixer>(),
         ),
     ] {
-        assert!(lock.lines().any(|l| l == row), "missing {row}");
+        assert_eq!(
+            top_state::file::locked_layout(tag, version),
+            Some(digest),
+            "{tag:?}"
+        );
     }
 }
 

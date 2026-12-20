@@ -709,3 +709,31 @@ fn nvram_power_cycle_uses_only_the_confirmed_profile_image() {
     }
     assert_eq!(reboot(TdoProfile::Fz1Europe).tdo_nvram()[5], b'Z');
 }
+
+#[test]
+fn memory_visitors_preserve_positional_order() {
+    use top_state::Stateful;
+
+    let mut system = boot_synthetic(TdoProfile::Fz1Usa, ROM_MEMORY_MAP);
+    let mut ids = Vec::new();
+    system
+        .machine
+        .sys
+        .blocks(|b| ids.push((b.id().path, b.id().key)));
+    assert_eq!(
+        ids,
+        [
+            ([0; 4], 16),
+            ([0; 4], 17),
+            ([0; 4], 18),
+            ([2, 0, 0, 0], 1),
+            ([5, 1, 0, 0], 1)
+        ]
+    );
+    let mut writable = Vec::new();
+    system
+        .machine
+        .sys
+        .blocks_mut(|b| writable.push((b.id().path, b.id().key)));
+    assert_eq!(writable, ids);
+}

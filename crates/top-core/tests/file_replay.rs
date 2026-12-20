@@ -1776,13 +1776,7 @@ fn fm_reconstruction_survives_partial_frame_file_and_exact_splits() {
         let bytes = image(&source);
         let (chunk, _, _) = locate(&bytes, *b"MACH", &[14]);
         let digest = u64::from_be_bytes(bytes[chunk + 11..chunk + 19].try_into().unwrap());
-        let row = format!("4d414348 6 {digest:016x}");
-        assert!(
-            include_str!("../../../schema.lock")
-                .lines()
-                .any(|line| line == row),
-            "append schema: {row}"
-        );
+        assert_eq!(top_state::file::locked_layout(*b"MACH", 6), Some(digest));
         let mut expected = Streams::default();
         record(&mut source, &mut Play, 2_000_001, &mut expected);
         let mut restored = support::machine(board, &rom, 2);
