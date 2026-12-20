@@ -57,6 +57,8 @@ U-2030 through U-2038 were filed from the [Game Boy APU spec and M-GB × M-GBA c
 
 U-2065 through U-2071 were filed from the [Game Boy link, pair, IR and printer spec](../../crates/top-core/src/gb/pair.rs) (issue #769) on 2026-12-20.
 
+U-2200..U-2269 are reserved for M-LYNX (Atari Lynx, epic #370, 2026-12-20): CPU U-2200..2209, Mikey U-2210..2229, Suzy U-2230..2249, cartridge U-2250..2259, I/O U-2260..2269.
+
 U-2400..U-2479 are reserved for M-NG, the Neo Geo AES / MVS cartridge (epic M-NG, 2026-12-17): system U-2400..2414, cartridge U-2415..2429, protection U-2430..2449, MVS U-2450..2464, audio and video U-2465..2479.
 
 U-2400 through U-2414 were filed from the [Neo Geo cartridge system spec](../../crates/top-neogeo/src/board.rs) (issue #836) on 2026-12-17.
