@@ -1156,7 +1156,7 @@ impl<S: SgbSink> FrameSink for MappedOutput<'_, S> {
             let shade = code.0.to_le_bytes()[0] & 3;
             self.pins.row[usize::from(x)] = shade;
             self.pins.pixels += 1;
-            let at = span.start + u64::from(span.period) * u64::try_from(index).unwrap_or(0);
+            let at = span.start + span.period * u64::try_from(index).unwrap_or(0);
             self.emit(
                 at,
                 SgbSignal::Pixel {

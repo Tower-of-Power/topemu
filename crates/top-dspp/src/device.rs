@@ -154,6 +154,15 @@ impl Dspp {
 
     /// Advances one X25M tick, taking a tied AUDWS edge before issue.
     pub fn tick(&mut self, audws_falling: bool) -> TickEvents {
+        self.tick_observed(audws_falling, &mut ())
+    }
+
+    /// Advances one tick with pipeline observations in strobe order.
+    pub fn tick_observed<O: crate::DsppObserver>(
+        &mut self,
+        audws_falling: bool,
+        observer: &mut O,
+    ) -> TickEvents {
         let frame = if self.state.audlock {
             if audws_falling {
                 self.audws_falling_edge()
@@ -165,6 +174,11 @@ impl Dspp {
         } else {
             None
         };
+        if O::ENABLED {
+            if let Some(frame) = frame {
+                observer.frame(frame.overrun);
+            }
+        }
         self.state.remaining = self.state.remaining.saturating_sub(1);
         // U-1048: a deterministic provisional 16-bit generator advances on
         // each X25M tick. Reads and debug peeks observe the same latched word.
@@ -178,7 +192,7 @@ impl Dspp {
             .each_mut()
             .map(|fifo| fifo.promotion.take());
         let interrupt = if self.state.running {
-            self.issue()
+            self.issue(observer)
         } else {
             None
         };

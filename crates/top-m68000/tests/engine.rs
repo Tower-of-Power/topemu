@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-use std::{collections::BTreeMap, num::NonZeroU32};
+use std::{collections::BTreeMap, num::NonZeroU64};
 
 use top_bus::{
     Access, AsyncIn, Bus, Cycle, CycleKind, CycleReq, CycleStatus, Finish, Limit, Master, Received,
@@ -27,7 +27,7 @@ fn cpu_with(regs: Registers) -> M68000 {
         master: 0,
         clock: ClockDef {
             domain: DomainId::Md,
-            period: NonZeroU32::MIN,
+            period: NonZeroU64::MIN,
             phase: 0,
             cost: Ratio::IDENTITY,
         },

@@ -1498,7 +1498,7 @@ impl Refresh {
             period - (origin - phase)
         };
         if offset < length {
-            u64::from(self.wait) * u64::from(MAIN_CLOCK.period.get())
+            u64::from(self.wait) * MAIN_CLOCK.period.get()
         } else {
             0
         }
@@ -1889,7 +1889,7 @@ impl<const N: usize> Scalars<N> {
                 || !self.reservations[0].holds_open(SOUND)
                 || !self.reservations[1].holds_open(SOUND));
         if invalid_bank
-            || self.bank_resume % u64::from(super::SOUND_CLOCK.period.get()) != 0
+            || self.bank_resume % super::SOUND_CLOCK.period.get() != 0
             || invalid_host
             || invalid_reset
             || self
@@ -2724,15 +2724,8 @@ pub(super) fn resources(route: Route, req: &CycleReq) -> u8 {
 #[cfg(test)]
 #[test]
 fn board_file_schema_and_legacy_budget() {
-    extern crate std;
     use top_state::file::layout;
-    let row = std::format!("4d442020 4 {:016x}", layout::<Scalars<3>>());
-    assert!(
-        include_str!("../../../../schema.lock")
-            .lines()
-            .any(|line| line == row),
-        "missing {row}"
-    );
+    top_state::file::assert_locked_layout(*b"MD  ", 4, layout::<Scalars<3>>());
     assert_eq!(layout::<ScalarsV3<3>>(), 0x0907_5fb5_33b7_0195);
     let mut board = BoardState::new(
         Board::EARLY_NTSC,

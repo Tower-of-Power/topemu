@@ -202,9 +202,10 @@ fn dot_code_at(field: &Field<'_>, raster: u16, dot: u16) -> PixelCode {
     let end = first + line.span_count as usize;
     for span in &field.spans[first..end] {
         let start_dot = span.start / span.period;
-        let end_dot = start_dot + u32::from(span.count);
-        if (start_dot..end_dot).contains(&u32::from(dot)) {
-            let idx = (span.first as usize) + (u32::from(dot) - start_dot) as usize;
+        let end_dot = start_dot + u64::from(span.count);
+        if (start_dot..end_dot).contains(&u64::from(dot)) {
+            let idx = (span.first as usize)
+                + usize::try_from(u64::from(dot) - start_dot).expect("dot index fits usize");
             return field.codes[idx];
         }
     }
@@ -225,29 +226,31 @@ struct GoldenProfile {
 fn assert_rich_field_pixels(field0: &Field<'_>, cfg: &GoldenProfile) {
     let h = cfg.h_start;
     let v = cfg.vdl_start;
-    assert_eq!(dot_code_at(field0, 0, 0), PixelCode(0));
-    assert_eq!(dot_code_at(field0, v, h - 1), PixelCode(0));
+    let blank = PixelCode::rgb888(SourceId::TdoClio, None);
+    let rgb = |r, g, b| PixelCode::rgb888(SourceId::TdoClio, Some([r, g, b]));
+    assert_eq!(dot_code_at(field0, 0, 0), blank);
+    assert_eq!(dot_code_at(field0, v, h - 1), blank);
 
     let col0 = dot_code_at(field0, v, h);
-    assert_eq!(col0, PixelCode(0x0060_6000));
+    assert_eq!(col0, rgb(0x60, 0x60, 0x00));
     assert_eq!(
         pixel_to_rgb8(SourceId::TdoClio, col0),
         Some([0x60, 0x60, 0x00])
     );
     assert_eq!(pixel_to_rgb8(SourceId::GbPpu, col0), None);
-    assert_eq!(dot_code_at(field0, v, h + 2), PixelCode(0x00C0_C000));
-    assert_eq!(dot_code_at(field0, v, h + 3), PixelCode(0x0068_7018));
-    assert_eq!(dot_code_at(field0, v, h + 4), PixelCode(0x0010_2030));
+    assert_eq!(dot_code_at(field0, v, h + 2), rgb(0xC0, 0xC0, 0x00));
+    assert_eq!(dot_code_at(field0, v, h + 3), rgb(0x68, 0x70, 0x18));
+    assert_eq!(dot_code_at(field0, v, h + 4), rgb(0x10, 0x20, 0x30));
 
     let bypass = dot_code_at(field0, v, h + 6);
-    assert_eq!(bypass, PixelCode(0x00FF_8408));
+    assert_eq!(bypass, rgb(0xFF, 0x84, 0x08));
     assert_eq!(
         pixel_to_rgb8(SourceId::TdoClio, bypass),
         Some([0xFF, 0x84, 0x08])
     );
-    assert_eq!(dot_code_at(field0, v, h + cfg.active_dots), PixelCode(0));
-    assert_eq!(dot_code_at(field0, v + 1, h), PixelCode(0x00C0_C000));
-    assert_eq!(dot_code_at(field0, v + 2, h), PixelCode(0x0011_2233));
+    assert_eq!(dot_code_at(field0, v, h + cfg.active_dots), blank);
+    assert_eq!(dot_code_at(field0, v + 1, h), rgb(0xC0, 0xC0, 0x00));
+    assert_eq!(dot_code_at(field0, v + 2, h), rgb(0x11, 0x22, 0x33));
 }
 
 #[test]
@@ -314,7 +317,7 @@ fn ntsc_and_pal_vdl_framebuffer_goldens_clut_bypass_bg_interp_parity_and_vdl_cha
         assert_eq!(field1.lines.len(), usize::from(cfg.odd_lines));
         assert_eq!(
             dot_code_at(&field1, cfg.vdl_start + 1, cfg.h_start),
-            PixelCode(0x0090_9000)
+            PixelCode::rgb888(SourceId::TdoClio, Some([0x90, 0x90, 0x00]))
         );
         let d1 = field1.digest().unwrap();
         assert_ne!(d0, d1, "even and odd interlaced VID2 digests must differ");
@@ -362,7 +365,7 @@ struct DotLog(Vec<(u16, u64, PixelCode)>);
 impl FrameSink for DotLog {
     fn span(&mut self, span: Span, codes: &[PixelCode]) {
         for (i, &code) in codes.iter().enumerate() {
-            let offset = u64::try_from(i).unwrap() * u64::from(span.period);
+            let offset = u64::try_from(i).unwrap() * span.period;
             self.0.push((span.raster, span.start + offset, code));
         }
     }
@@ -443,10 +446,12 @@ fn sport_effect_vs_vdl_sam_capture_and_pcsc_tie_witnesses() {
     let dot = u64::from(tb.dot());
     let line = u64::from(tb.line());
 
+    let red = PixelCode::rgb888(SourceId::TdoClio, Some([0xFF, 0x00, 0x00]));
+    let green = PixelCode::rgb888(SourceId::TdoClio, Some([0x00, 0xFF, 0x00]));
     for (delta, expect_line5, expect_line6) in [
-        (-1i64, PixelCode(0x0000_FF00), PixelCode(0x0000_FF00)),
-        (0i64, PixelCode(0x00FF_0000), PixelCode(0x0000_FF00)),
-        (1i64, PixelCode(0x00FF_0000), PixelCode(0x0000_FF00)),
+        (-1i64, green, green),
+        (0i64, red, green),
+        (1i64, red, green),
     ] {
         let mut sys = setup_sport_tie_machine();
         let t_capture = if delta < 0 {
@@ -638,8 +643,8 @@ fn mid_line_partial_line_slot_positional_and_file_round_trips_match_vid2() {
             partial_spec.start_cut(),
             Some(FieldCut {
                 raster: u16::try_from(cut_line).unwrap(),
-                offset: u32::try_from(cut_dot * dot + sub_tick).unwrap(),
-                line_ticks: tb.line(),
+                offset: cut_dot * dot + sub_tick,
+                line_ticks: line,
             })
         );
         let mut suffix_arena = TdoVideoArena::new();

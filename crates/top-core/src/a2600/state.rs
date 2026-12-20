@@ -576,17 +576,7 @@ mod tests {
             (JACK_CHUNK, file::layout::<Jack>()),
             (SOUND_CHUNK, file::layout::<TiaSound>()),
         ] {
-            let row = alloc::format!(
-                "{:08x} {} {digest:016x}",
-                u32::from_be_bytes(tag),
-                version(tag)
-            );
-            assert!(
-                include_str!("../../../../schema.lock")
-                    .lines()
-                    .any(|line| line == row),
-                "append schema: {row}"
-            );
+            top_state::file::assert_locked_layout(tag, version(tag), digest);
         }
     }
 

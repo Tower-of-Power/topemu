@@ -51,3 +51,8 @@ dialog-mdplus-no = Play without
 dialog-mdplus-choose = Choose a different pack…
 # Context: Title of the dialog asking which console a disc belongs to; $title is the disc's title. Room: one line.
 dialog-choose-system-title = Choose a system for { $title }
+
+# Context: Title of the dialog asking which bank layout an unlisted raw Atari Lynx .lyx file uses; $title is the game's title. Room: one line.
+dialog-lynx-geometry-title = Choose a cartridge geometry for { $title }
+# Context: Body of the Atari Lynx raw geometry dialog; $bytes is the file size in bytes as plain digits. Room: two lines.
+dialog-lynx-geometry-body = This { $bytes }-byte raw .lyx image fits more than one cartridge layout. Choose its layout to start it.

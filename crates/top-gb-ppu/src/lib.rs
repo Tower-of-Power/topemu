@@ -1381,7 +1381,9 @@ impl GbPpu {
         }
     }
 
-    const fn cram_visible(&self) -> bool {
+    /// Whether CGB palette ports are mapped in the current hardware and boot mode.
+    #[must_use]
+    pub const fn cram_visible(&self) -> bool {
         self.model.is_color_family() && (self.cgb.cgb_native || !self.cgb.boot_locked)
     }
 

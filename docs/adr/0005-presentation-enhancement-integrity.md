@@ -11,6 +11,8 @@
   `adr-0005-review-fable.md`
   (accept with changes); this revision applies that review. §16 is the
   disposition.
+  [ADR-0031](0031-wide-timebase-and-video-spans.md) proposes 64-bit
+  span timing and the VID3 extension to §6.
 - Date: 2026-11-30
 - Decider: project owner or delegated orchestrator
 - Authors: gpt-6.2-astra (revision 1), fable-5.2 (review and revision 2)
@@ -215,12 +217,15 @@ the Atari 2600 detector alone.
 
 ```rust
 // top-bus::av
+// See ADR-0031 for the proposed u64 Span.start and Span.period.
 pub struct PixelCode(pub u32);
+//  Legacy layout (source-specific colour and flags)
 //  bits  0..=14  colour, as the source's DAC receives it
 //  bits 16..=17  gain: 0 normal, 1 shadow, 2 highlight
 //  bit  18       blank: no colour is driven
 //  bits 19..=23  flags the source's spec defines (what the output mux samples)
-//  bits 24..=27  SourceId
+//  bits 24..=30  SourceId where tagged, bit 31 clear
+//  RGB888 (ADR-0030) uses bits 0..=23 for RGB, 24..=30 for SourceId, 31 for blank
 
 pub struct Span  { pub start: u32, pub period: u16, pub count: u16, pub first: u32 }
 pub struct Line  { pub source: SourceId, pub raster: u16, pub origin: Time, pub spans: Range<u32> }
@@ -538,6 +543,9 @@ confirmed frames.
 
 Beside the state hash of ADR-0003 §7, the session records two XXH64
 (seed 0) digests per complete field, at its end cut.
+[ADR-0031](0031-wide-timebase-and-video-spans.md) specifies VID3 for
+fields with a referenced span start or period above `u32::MAX`. All
+other fields retain the VID2 encoding below.
 
 ```
 VID2 := "VID2" ‖ parity:u8 ‖ aligned:u8 ‖ nlines:u32
@@ -1137,3 +1145,5 @@ None. This decision fills the core-side contracts reserved by ADR-0006
   the CPU compositor; claims, pace-bound clauses, the pause rule, the
   operation table and the leak inventory; gate C; amendment proposals
   A1–A5. Section numbers changed throughout.
+- r3, 2026-12-20, ADR-0030 expands the §3.1 tag and distinguishes
+  legacy flags from native RGB888. The §6 stream and §7 tap are unchanged.

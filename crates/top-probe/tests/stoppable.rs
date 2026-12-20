@@ -21,13 +21,10 @@ impl FrameSink for Video {
 impl Video {
     fn dots(&self) -> impl Iterator<Item = (u16, u64, PixelCode)> + '_ {
         self.0.iter().flat_map(|(span, codes)| {
-            codes.iter().enumerate().map(|(i, &code)| {
-                (
-                    span.raster,
-                    span.start + i as u64 * u64::from(span.period),
-                    code,
-                )
-            })
+            codes
+                .iter()
+                .enumerate()
+                .map(|(i, &code)| (span.raster, span.start + i as u64 * span.period, code))
         })
     }
 }

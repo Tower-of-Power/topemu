@@ -10,7 +10,7 @@ built from it without reading `crates/top-state`.
   `memory.rs`.
 - An independent implementation of this text, `tools/state_file_format.py`,
   rebuilds the frozen fixture `crates/top-state/tests/fixtures/test-v2.hex`
-  byte for byte and recomputes the fixed layout digests of `schema.lock`
+  byte for byte and recomputes the fixed layout digests of `schemas/*.lock`
   (`tools/tests/test_state_file_format.py`, run by CI). A change to the
   encoder that this text does not describe fails there.
 - Status: **not frozen.** Before 1.0 the only promise is that a file loads
@@ -251,12 +251,29 @@ Three layouts are fixed strings:
 | `"END "` | `count:u32` |
 | every block | `key:u8 class:u8 len:u32 form:u8 bitmap cells` |
 
-`schema.lock` at the repository root lists the digest of every
+The registry in `schemas/*.lock` lists the digest of every
 `(type, version)` ever written, blocks under the type `"MEM "`. A writer
 does not write, and a reader does not read, a chunk whose `(type, version,
 layout)` is not a row of it.
 
+Each visible regular `.lock` file directly under `schemas/` contributes to one
+global table. Append a new tag and version to the owning family's file, creating
+it with the first layout. Use `shared.lock` for reusable chips and `format.lock`
+for framing, block and synthetic fixture layouts. Each row contains an eight-digit hex tag,
+decimal version and 16-digit hex digest separated by whitespace. Comments start with
+`#` on their own line. Duplicate keys across files are errors even if the
+digests match. The history check reads either the legacy root `schema.lock`
+or all partitions at the trusted revision and compares the union by key.
+Filenames and row order have no wire representation.
+
 ## 6. Block chunk
+
+Both `Stateful` visitors must enumerate identical IDs in strictly increasing
+(path, key) order with nonzero keys. `Synced::new` checks both traversals at
+construction. The layout must stay fixed thereafter. For fixed fields, use
+`top_state::ordered_blocks!` as in 3DO to generate both visitors from one
+compile-time checked list. A field bound to the wrong constant panics.
+Optional blocks and delegated subtrees use explicit visitors.
 
 `kind 2`, version 1.
 
@@ -397,12 +414,12 @@ release, and the reader refuses an image where one does.
 |---|---|
 | rename a type or a field; reorder declarations | nothing |
 | regenerate a CPU table; reorder it; change its length | nothing in the chunk. The form digests decide §4.1 |
-| add, remove or retype a field; change a range or an enum's discriminants; change a nested type | a higher chunk `version`, a new row in `schema.lock`, the old struct kept next to the new one, and a migration from it with a fixture. A removed id goes into `#[retired(..)]` and is not used again |
+| add, remove or retype a field; change a range or an enum's discriminants; change a nested type | a higher chunk `version`, a new row in `schemas/*.lock`, the old struct kept next to the new one, and a migration from it with a fixture. A removed id goes into `#[retired(..)]` and is not used again |
 | change what a hand-written action or helper does | the action's `rev` or the CPU's `behaviour_rev` (ADR-0007 §12.1). Every continuation of that CPU is then a new one |
 | change an instruction form's sequence | a new continuation digest. From 1.0, a migration or a legacy sequence for the old one |
 | change any emulation result | the behaviour epoch |
 
-CI holds the first two columns of that table together: `schema.lock` may
+CI holds the first two columns of that table together: `schemas/*.lock` may
 only gain rows relative to the merge base (`tools/check_schema_history.py`),
 and a struct that changed under its version cannot write or read a chunk.
 
@@ -541,7 +558,7 @@ set through the same provider interface (CUE now, CHD when available).
 
 The profiles advance to `mcd-cd-boot-nonstrict-v5` and
 `msu-md-physical-nonstrict-v5`, behaviour epoch **18**. Pre-release v9 and
-earlier identities are refused; there is no migration. Earlier schema.lock
+earlier identities are refused; there is no migration. Earlier schema registry
 rows remain for format history. Positional images require the new layout.
 
 The BIOS CD player fix advances both non-strict identities to v6 and the

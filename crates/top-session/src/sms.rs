@@ -853,12 +853,12 @@ impl SmsSession {
                 display_info.start = Time::md(at);
                 display_info.start_cut = Some(av::FieldCut {
                     raster,
-                    offset: u32::from(x) * board.dot_period(),
-                    line_ticks: u32::from(if board.is_discrete_ti() {
+                    offset: u64::from(x) * u64::from(board.dot_period()),
+                    line_ticks: u64::from(if board.is_discrete_ti() {
                         aperture.width
                     } else {
                         SOURCE_WIDTH
-                    }) * board.dot_period(),
+                    }) * u64::from(board.dot_period()),
                 });
             }
             self.surface.resolve(

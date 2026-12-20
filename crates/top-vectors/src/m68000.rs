@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MPL-2.0
-use std::num::NonZeroU32;
 
 use top_m68000::{Config, Inputs, M68000, Registers, Scalars};
 use top_time::{ClockDef, DomainId, Ratio};
@@ -15,7 +14,7 @@ impl VectorMaster for M68000 {
             master: 0,
             clock: ClockDef {
                 domain: DomainId::Md,
-                period: NonZeroU32::MIN,
+                period: core::num::NonZeroU64::MIN,
                 phase: 0,
                 cost: Ratio::IDENTITY,
             },

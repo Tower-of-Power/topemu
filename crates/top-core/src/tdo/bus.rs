@@ -43,6 +43,27 @@ pub const VRAM_KEY: u8 = 17;
 /// Board memory key for 32 KiB durable NVRAM (`TDOB` path `[0, 0, 0, 0]`, key 18).
 pub const NVRAM_KEY: u8 = 18;
 
+pub(super) const DRAM_ID: MemId = MemId {
+    path: [0; 4],
+    key: DRAM_KEY,
+};
+pub(super) const VRAM_ID: MemId = MemId {
+    path: [0; 4],
+    key: VRAM_KEY,
+};
+pub(super) const NVRAM_ID: MemId = MemId {
+    path: [0; 4],
+    key: NVRAM_KEY,
+};
+pub(super) const SAM_ID: MemId = MemId {
+    path: [2, 0, 0, 0],
+    key: SAM_KEY,
+};
+pub(super) const DRIVE_BUF_ID: MemId = MemId {
+    path: DRIVE_PATH,
+    key: DRIVE_BUF_KEY,
+};
+
 const ANVIL_ROM2_ENABLE: u32 = 1 << 5;
 const CLIO_INT1_PBUS: u32 = 1 << 0;
 const CLIO_INT0_DEXINT: u32 = 1 << 29;
@@ -286,14 +307,7 @@ impl TdoBus {
         let timebase = TdoTimebase::new(config.profile.standard());
         let (arm_p, bus_p) = config.multiplier.arm_bus_periods(timebase);
         let asic = config.profile.asic();
-        let mut nvram = MemBlock::new(
-            MemId {
-                path: [0; 4],
-                key: NVRAM_KEY,
-            },
-            MemClass::Durable,
-            NVRAM_LEN,
-        );
+        let mut nvram = MemBlock::new(NVRAM_ID, MemClass::Durable, NVRAM_LEN);
         format_empty(&mut nvram);
         let drive = match disc {
             Some(mounted) => MeiDrive::power_on_with_disc(mounted),
@@ -301,39 +315,11 @@ impl TdoBus {
         };
         let mut bus = Self {
             board: TdoBoardState::power_on(),
-            dram: MemBlock::new(
-                MemId {
-                    path: [0; 4],
-                    key: DRAM_KEY,
-                },
-                MemClass::Volatile,
-                DRAM_LEN,
-            ),
-            vram: MemBlock::new(
-                MemId {
-                    path: [0; 4],
-                    key: VRAM_KEY,
-                },
-                MemClass::Volatile,
-                VRAM_LEN,
-            ),
+            dram: MemBlock::new(DRAM_ID, MemClass::Volatile, DRAM_LEN),
+            vram: MemBlock::new(VRAM_ID, MemClass::Volatile, VRAM_LEN),
             nvram,
-            drive_buf: MemBlock::new(
-                MemId {
-                    path: DRIVE_PATH,
-                    key: DRIVE_BUF_KEY,
-                },
-                MemClass::Volatile,
-                DRIVE_BUF_LEN,
-            ),
-            sam: MemBlock::new(
-                MemId {
-                    path: [2, 0, 0, 0],
-                    key: SAM_KEY,
-                },
-                MemClass::Volatile,
-                SAM_MEM_LEN,
-            ),
+            drive_buf: MemBlock::new(DRIVE_BUF_ID, MemClass::Volatile, DRIVE_BUF_LEN),
+            sam: MemBlock::new(SAM_ID, MemClass::Volatile, SAM_MEM_LEN),
             madam: Madam::power_on(asic.madam_revision()),
             clio: Clio::power_on(asic.clio_revision(), config.profile.clio_standard()),
             dspp: Dspp::power_on(),

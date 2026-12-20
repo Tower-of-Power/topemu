@@ -545,7 +545,7 @@ impl top_bus::av::FrameSink for Frame {
             if colour == 0 {
                 continue;
             }
-            let x = (span.start - self.origin + i as u64 * u64::from(span.period))
+            let x = (span.start - self.origin + i as u64 * span.period)
                 .checked_sub(u64::from(self.active_start))
                 .unwrap()
                 / 24;

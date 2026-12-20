@@ -1235,7 +1235,7 @@
 //!   `YmClock` and `PcmBus`, with fixtures in `board_tests.rs` written in raw ticks.
 //! - I-NG-OPNB2 (#879): an ADPCM-B engine per §8.3 with the Geolith contract and
 //!   the register-vector fixtures of §8.7. It adds state to the OPNB chunk. At
-//!   implementation time, bump the chunk version or epoch, update `schema.lock`
+//!   implementation time, bump the chunk version or epoch, update `schemas/shared.lock`
 //!   and `crates/top-core/tests/standalone_ids.rs` (AGENTS.md), and keep the NGCD
 //!   profile's B path inert. A debugger mute and solo for the B stem stays outside
 //!   the canonical PCM, as with the A voices.

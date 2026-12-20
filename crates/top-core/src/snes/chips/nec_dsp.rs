@@ -595,3 +595,383 @@
 //!   distinct boot identities (with no automatic choice on ambiguity).
 //!   Verify that the DSP-1A specimen maps to the same canonical pair
 //!   as DSP-1 while retaining the named PCB/part evidence.
+
+use alloc::{boxed::Box, vec::Vec};
+use sha1::Sha1;
+use sha2::{Digest, Sha256};
+use top_cart::snes::{
+    NecBoardSpec, NecBusMap, NecChip, NecFirmwareError, NecFirmwareInput, NecFirmwarePair,
+    VerifiedNecFirmware, verify_nec_firmware_with_hasher,
+};
+use top_state::{MemBlock, MemClass, MemId, pod_struct};
+use top_time::{DomainId, Time};
+use top_upd77c25::{Core, Memory as NecMemory, Variant, unpack_program_word};
+
+use crate::snes::Board;
+
+/// Pre-allocated volatile Data RAM block ID for DSP-n (`uPD7725`).
+///
+/// ST010 / ST011 shared battery RAM uses `cart.sram` (`key: 2`).
+pub const NEC_DRAM_MEM_ID: MemId = MemId {
+    path: [0; 4],
+    key: 12,
+};
+
+/// Map a [`NecChip`] revision to its underlying silicon [`Variant`].
+#[must_use]
+pub const fn chip_variant(chip: NecChip) -> Variant {
+    if chip.is_upd96050() {
+        Variant::Upd96050
+    } else {
+        Variant::Upd7725
+    }
+}
+
+/// Exact reduced rational ratio `(num, den)` converting elapsed console master
+/// clocks to NEC DSP retired instructions (`floor(dt * num / den)`, note 8).
+#[must_use]
+pub const fn clock_ratio(pal: bool, chip: NecChip) -> (u64, u64) {
+    match (pal, chip) {
+        (false, NecChip::St010) => (484, 945),
+        (false, NecChip::St011) => (968, 945),
+        (false, _) => (1_672, 4_725),
+        (true, NecChip::St010) => (100_000, 193_467),
+        (true, NecChip::St011) => (200_000, 193_467),
+        (true, _) => (760_000, 2_128_137),
+    }
+}
+
+/// Exact retired-instruction budget at a live SNES cut `at` within the timing
+/// epoch starting at master edge `epoch_master` (note 8).
+#[must_use]
+pub fn instruction_budget(board: Board, chip: NecChip, epoch_master: u64, at: Time) -> Option<u64> {
+    let (num, den) = clock_ratio(board.pal(), chip);
+    match at.domain {
+        DomainId::SnesMaster => {
+            let dt = at.edge.checked_sub(epoch_master)?;
+            let product = u128::from(dt).checked_mul(u128::from(num))?;
+            u64::try_from(product / u128::from(den)).ok()
+        }
+        DomainId::SnesApu => {
+            let (r, s) = board.clocks().ratio();
+            let at_scaled = u128::from(at.edge) * u128::from(s);
+            let epoch_scaled = u128::from(epoch_master) * u128::from(r);
+            let dt_scaled = at_scaled.checked_sub(epoch_scaled)?;
+            let numerator = dt_scaled.checked_mul(u128::from(num))?;
+            let denominator = u128::from(r) * u128::from(den);
+            u64::try_from(numerator / denominator).ok()
+        }
+        _ => None,
+    }
+}
+
+/// Exact retired-instruction budget at master edge `master` within `epoch_master`.
+#[must_use]
+pub fn instruction_budget_master(
+    board: Board,
+    chip: NecChip,
+    epoch_master: u64,
+    master: u64,
+) -> Option<u64> {
+    instruction_budget(board, chip, epoch_master, Time::snes_master(master))
+}
+
+/// Admit and verify user-supplied NEC DSP firmware against an explicit pair
+/// specification (LLE-only, zero HLE fallback, notes 9–10).
+///
+/// # Errors
+/// Returns a typed [`NecFirmwareError`] identifying the missing role, invalid
+/// length, invalid split, or digest mismatch.
+pub fn admit_firmware(
+    spec: &NecFirmwarePair,
+    input: NecFirmwareInput<'_>,
+) -> Result<VerifiedNecFirmware, NecFirmwareError> {
+    verify_nec_firmware_with_hasher(spec, input, |bytes| {
+        (Sha1::digest(bytes).into(), Sha256::digest(bytes).into())
+    })
+}
+
+/// Admit and verify user-supplied NEC DSP firmware against the canonical
+/// inventory pair for `chip` (`DSP-1A` aliases `DSP-1` canonical digests).
+///
+/// # Errors
+/// See [`admit_firmware`].
+pub fn admit_canonical(
+    chip: NecChip,
+    input: NecFirmwareInput<'_>,
+) -> Result<VerifiedNecFirmware, NecFirmwareError> {
+    admit_firmware(chip.canonical_pair(), input)
+}
+
+/// Compute a [`NecFirmwarePair`] digest descriptor from canonical little-endian
+/// program and data slices (for synthetic test fixtures without retail firmware).
+#[must_use]
+pub fn digest_firmware_pair(
+    stem: &'static str,
+    program_role_id: &'static str,
+    data_role_id: &'static str,
+    program_le: &[u8],
+    data_le: &[u8],
+) -> NecFirmwarePair {
+    let mut concat = Vec::with_capacity(program_le.len() + data_le.len());
+    concat.extend_from_slice(program_le);
+    concat.extend_from_slice(data_le);
+    NecFirmwarePair {
+        stem,
+        program_role_id,
+        data_role_id,
+        program_bytes: program_le.len(),
+        data_bytes: data_le.len(),
+        program_sha1: Sha1::digest(program_le).into(),
+        program_sha256: Sha256::digest(program_le).into(),
+        data_sha1: Sha1::digest(data_le).into(),
+        data_sha256: Sha256::digest(data_le).into(),
+        concat_sha1: Sha1::digest(&concat).into(),
+        concat_sha256: Sha256::digest(&concat).into(),
+    }
+}
+
+/// Resolved boot identity of an attached NEC DSP cartridge board.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NecBootIdentity {
+    pub chip: NecChip,
+    pub bus_map: NecBusMap,
+    pub pcb: Option<&'static str>,
+    pub program_role_id: &'static str,
+    pub data_role_id: &'static str,
+    pub program_sha256: [u8; 32],
+    pub data_sha256: [u8; 32],
+}
+
+/// Canonical POD scalar state for an attached NEC DSP core (stored at `Scalars` tag `26`).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct NecDspScalars {
+    pub chip: NecChip,
+    pub bus_map: NecBusMap,
+    pub core: Core,
+    pub epoch_master: u64,
+    pub retired: u64,
+}
+
+pod_struct!(NecDspScalars {
+    1 => chip: NecChip,
+    2 => bus_map: NecBusMap,
+    3 => core: Core,
+    4 => epoch_master: u64,
+    5 => retired: u64,
+});
+
+impl NecDspScalars {
+    /// Cold power-on state at master epoch `0`.
+    #[must_use]
+    pub const fn cold(chip: NecChip, bus_map: NecBusMap) -> Self {
+        Self {
+            chip,
+            bus_map,
+            core: Core::power_on(),
+            epoch_master: 0,
+            retired: 0,
+        }
+    }
+
+    /// Rebase the timing epoch on a console warm reset while preserving stack backing.
+    pub const fn reset(&mut self, now_master: u64) {
+        self.core.reset();
+        self.epoch_master = now_master;
+        self.retired = 0;
+    }
+
+    /// Validate POD scalars against `board`, master frontier `master`, and optional `cut`.
+    #[must_use]
+    pub fn valid(&self, board: Board, master: u64, cut: Option<Time>) -> bool {
+        let variant = chip_variant(self.chip);
+        if !self.core.valid(variant) {
+            return false;
+        }
+        if self.chip.is_upd96050() != matches!(self.bus_map, NecBusMap::Seta) {
+            return false;
+        }
+        if self.epoch_master > master {
+            return false;
+        }
+        let budget = match cut {
+            Some(at) => instruction_budget(board, self.chip, self.epoch_master, at),
+            None => instruction_budget_master(board, self.chip, self.epoch_master, master),
+        };
+        budget.is_some_and(|limit| self.retired <= limit)
+    }
+}
+
+/// Runtime NEC DSP device owned by [`crate::snes::Machine`].
+pub(crate) struct NecDsp {
+    identity: NecBootIdentity,
+    prog_bytes: Box<[u8]>,
+    prog_words: Box<[u32]>,
+    data_bytes: Box<[u8]>,
+    data_words: Box<[u16]>,
+    /// Volatile Data RAM for DSP-n (`key: 12`, 512 bytes); empty for SETA
+    /// (which uses durable `cart.sram` at `key: 2`).
+    pub(crate) dram: MemBlock,
+}
+
+impl NecDsp {
+    pub(crate) fn from_verified(spec: NecBoardSpec, verified: VerifiedNecFirmware) -> Self {
+        let prog_words: Vec<u32> = verified
+            .program_le
+            .chunks_exact(3)
+            .map(|chunk| unpack_program_word([chunk[0], chunk[1], chunk[2]]))
+            .collect();
+        let data_words: Vec<u16> = verified
+            .data_le
+            .chunks_exact(2)
+            .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]))
+            .collect();
+        let dram_len = if matches!(spec.bus_map, NecBusMap::Seta) {
+            0
+        } else {
+            spec.chip.ram_bytes()
+        };
+        Self {
+            identity: NecBootIdentity {
+                chip: spec.chip,
+                bus_map: spec.bus_map,
+                pcb: spec.pcb,
+                program_role_id: verified.program_role_id,
+                data_role_id: verified.data_role_id,
+                program_sha256: verified.program_sha256,
+                data_sha256: verified.data_sha256,
+            },
+            prog_bytes: verified.program_le.into_boxed_slice(),
+            prog_words: prog_words.into_boxed_slice(),
+            data_bytes: verified.data_le.into_boxed_slice(),
+            data_words: data_words.into_boxed_slice(),
+            dram: MemBlock::new(NEC_DRAM_MEM_ID, MemClass::Volatile, dram_len),
+        }
+    }
+
+    #[must_use]
+    pub(crate) const fn identity(&self) -> NecBootIdentity {
+        self.identity
+    }
+
+    #[must_use]
+    pub(crate) const fn variant(&self) -> Variant {
+        chip_variant(self.identity.chip)
+    }
+
+    #[must_use]
+    pub(crate) fn prog_bytes(&self) -> &[u8] {
+        &self.prog_bytes
+    }
+
+    #[must_use]
+    pub(crate) fn data_bytes(&self) -> &[u8] {
+        &self.data_bytes
+    }
+
+    #[must_use]
+    pub(crate) fn dram_bytes<'a>(&'a self, cart_sram: &'a MemBlock) -> &'a [u8] {
+        if matches!(self.identity.bus_map, NecBusMap::Seta) {
+            cart_sram.bytes()
+        } else {
+            self.dram.bytes()
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn prog_word(&self, pc: u16) -> u32 {
+        let index = usize::from(pc & self.variant().prog_mask());
+        self.prog_words.get(index).copied().unwrap_or(0)
+    }
+
+    #[must_use]
+    pub(crate) fn is_rqm_self_loop(&self, core: &Core, cart_sram: &MemBlock) -> bool {
+        let ram = if matches!(self.identity.bus_map, NecBusMap::Seta) {
+            cart_sram.bytes()
+        } else {
+            self.dram.bytes()
+        };
+        let view = NecMemReadOnly {
+            prog: &self.prog_words,
+            data_rom: &self.data_words,
+            ram,
+        };
+        core.is_rqm_self_loop(self.variant(), &view)
+    }
+
+    pub(crate) fn step_one(&mut self, core: &mut Core, cart_sram: &mut MemBlock) {
+        let variant = self.variant();
+        let ram = if matches!(self.identity.bus_map, NecBusMap::Seta) {
+            cart_sram
+        } else {
+            &mut self.dram
+        };
+        let mut bridge = NecMemBridge {
+            prog: &self.prog_words,
+            data_rom: &self.data_words,
+            ram,
+        };
+        core.step(variant, &mut bridge);
+    }
+}
+
+struct NecMemReadOnly<'a> {
+    prog: &'a [u32],
+    data_rom: &'a [u16],
+    ram: &'a [u8],
+}
+
+impl NecMemory for NecMemReadOnly<'_> {
+    fn read_prog(&self, word_addr: u16) -> u32 {
+        self.prog.get(usize::from(word_addr)).copied().unwrap_or(0)
+    }
+
+    fn read_data_rom(&self, word_addr: u16) -> u16 {
+        self.data_rom
+            .get(usize::from(word_addr))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    fn read_ram(&self, word_addr: u16) -> u16 {
+        let base = usize::from(word_addr) * 2;
+        match self.ram.get(base..base + 2) {
+            Some([lo, hi]) => u16::from_le_bytes([*lo, *hi]),
+            _ => 0,
+        }
+    }
+
+    fn write_ram(&mut self, _word_addr: u16, _value: u16) {}
+}
+
+struct NecMemBridge<'a> {
+    prog: &'a [u32],
+    data_rom: &'a [u16],
+    ram: &'a mut MemBlock,
+}
+
+impl NecMemory for NecMemBridge<'_> {
+    fn read_prog(&self, word_addr: u16) -> u32 {
+        self.prog.get(usize::from(word_addr)).copied().unwrap_or(0)
+    }
+
+    fn read_data_rom(&self, word_addr: u16) -> u16 {
+        self.data_rom
+            .get(usize::from(word_addr))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    fn read_ram(&self, word_addr: u16) -> u16 {
+        let base = usize::from(word_addr) * 2;
+        match self.ram.bytes().get(base..base + 2) {
+            Some([lo, hi]) => u16::from_le_bytes([*lo, *hi]),
+            _ => 0,
+        }
+    }
+
+    fn write_ram(&mut self, word_addr: u16, value: u16) {
+        let base = usize::from(word_addr) * 2;
+        let _ = self.ram.write(base, &value.to_le_bytes());
+    }
+}

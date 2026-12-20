@@ -93,7 +93,7 @@ fn option<'a>(config: &'a Config, key: &str, name: &str) -> Option<&'a str> {
 
 fn infer_region(resolved: &SnesResolvedContent) -> SnesRegion {
     let target = match resolved.board.mapper {
-        Mapper::LoRom { .. } => HeaderLocation::LoRom,
+        Mapper::LoRom { .. } | Mapper::Sa1 { .. } | Mapper::SuperFx { .. } => HeaderLocation::LoRom,
         Mapper::HiRom => HeaderLocation::HiRom,
         Mapper::ExHiRom => HeaderLocation::ExHiRom,
     };
@@ -185,6 +185,8 @@ const fn mapper_name(mapper: Mapper) -> &'static str {
         Mapper::LoRom { .. } => "LoROM",
         Mapper::HiRom => "HiROM",
         Mapper::ExHiRom => "ExHiROM",
+        Mapper::Sa1 { .. } => "SA-1",
+        Mapper::SuperFx { .. } => "Super FX",
     }
 }
 

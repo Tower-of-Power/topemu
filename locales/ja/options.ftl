@@ -353,3 +353,37 @@ option-gb-lcd-blend-three-quarters = 75%
 
 option-shader-for-gb = LCD 表示
     .help = メニューではなく画面上に適用するプリセットです。OpenGL が必要で、無い場合はそのまま描画します。DMG パレット・色補正・フレームブレンドはこのページの別項目です。
+
+## Atari Lynx settings.
+
+option-lynx-model = ハードウェアモデル
+    .help = 自動ではカートリッジが Lynx I を指定しない限り Lynx II を使用します。
+option-lynx-model-auto = 自動 (Lynx II)
+option-lynx-model-lynx1 = Atari Lynx I
+option-lynx-model-lynx2 = Atari Lynx II
+
+option-lynx-bll-direct-load = BLL 直接ロード (HACK-0029)
+    .help = 純正ブート ROM なしで BS93 .o 実行ファイルを DRAM に直接読み込みます。整合性モードでは拒否されます。
+
+option-lynx-rotation = 画面の回転
+    .help = 自動ではカートリッジヘッダーまたはカタログの向きに従います。
+option-lynx-rotation-auto = 自動
+option-lynx-rotation-none = 横向き
+option-lynx-rotation-cw90 = 時計回り (90°)
+option-lynx-rotation-ccw90 = 反時計回り (90°)
+
+option-lynx-lcd-ghosting = LCD 残像
+    .help = パッシブマトリクス LCD の応答に合わせた整数固定小数点の残像表現です。
+
+option-lynx-lcd-dac-profile = パレット / DAC プロファイル
+    .help = 12 ビット Mikey パレットの色変換プロファイルです。
+option-lynx-lcd-dac-profile-linear = リニア 4→8 ビット (rev 1)
+
+option-lynx-lcd-follow-flip = 反転に追従
+    .help = ゲームが左手反転モードを切り替えたときに画面と方向キーを自動で回転します。
+
+option-lynx-lcd-backlight = Lynx II バックライト
+    .help = Lynx II の LCD バックライトを切り替えます。Lynx I には影響しません。
+
+option-shader-for-lynx = LCD 表示
+    .help = メニューではなく画面上に適用するプリセットです。OpenGL が必要で、利用できない場合はそのまま描画されます。回転、残像、反転に追従はこのページの別オプションです。

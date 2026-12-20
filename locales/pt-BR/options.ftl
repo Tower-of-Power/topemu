@@ -353,3 +353,37 @@ option-gb-lcd-blend-three-quarters = 75%
 
 option-shader-for-gb = Apresentação LCD
     .help = Um shader desenhado sobre a tela, nunca sobre os menus. Precisa de OpenGL; sem ele, a imagem é desenhada simples. Paleta DMG, correção de cor e mistura de quadros ficam separadas nesta página.
+
+## Atari Lynx settings.
+
+option-lynx-model = Modelo de hardware
+    .help = Automático usa Lynx II, a menos que o cartucho declare Lynx I.
+option-lynx-model-auto = Automático (Lynx II)
+option-lynx-model-lynx1 = Atari Lynx I
+option-lynx-model-lynx2 = Atari Lynx II
+
+option-lynx-bll-direct-load = Carga direta BLL (HACK-0029)
+    .help = Carrega executáveis BS93 .o diretamente na DRAM sem ROM de inicialização oficial. Recusado em modo de integridade.
+
+option-lynx-rotation = Rotação da tela
+    .help = Automático segue a orientação do cabeçalho ou do catálogo do cartucho.
+option-lynx-rotation-auto = Automático
+option-lynx-rotation-none = Paisagem
+option-lynx-rotation-cw90 = Horário (90°)
+option-lynx-rotation-ccw90 = Anti-horário (90°)
+
+option-lynx-lcd-ghosting = Persistência LCD
+    .help = Persistência de quadro em ponto fixo inteiro correspondente à tela LCD de matriz passiva.
+
+option-lynx-lcd-dac-profile = Perfil de paleta / DAC
+    .help = Perfil de conversão de cores para a paleta Mikey de 12 bits.
+option-lynx-lcd-dac-profile-linear = Linear de 4 para 8 bits (rev 1)
+
+option-lynx-lcd-follow-flip = Seguir inversão
+    .help = Gira a imagem e o direcional automaticamente quando o jogo alterna o modo canhoto.
+
+option-lynx-lcd-backlight = Luz de fundo do Lynx II
+    .help = Alterna a luz de fundo LCD do Lynx II. Sem efeito no Lynx I.
+
+option-shader-for-lynx = Apresentação LCD
+    .help = Uma predefinição desenhada sobre a tela, nunca sobre os menus. Requer OpenGL; sem ele a imagem é desenhada simples. Rotação, persistência e Seguir inversão são opções separadas nesta página.

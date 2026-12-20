@@ -27,6 +27,12 @@ pub const LYNX_APPLY_IRQ_WAKE: u16 = 0x4c04;
 pub const LYNX_APPLY_UART_TICK: u16 = 0x4c05;
 /// `Apply` resource ID: Mikey audio stem transition after tick integration.
 pub const LYNX_APPLY_AUDIO_STEMS: u16 = 0x4c06;
+/// Phase 3 or CPU CTLB clock. Written bytes are the clock and borrow masks,
+/// sampled is the prescaler phase, and order 1 marks a software clock.
+pub const LYNX_APPLY_MIKEY_TIMER: u16 = 0x4c21;
+/// CPU palette change. Order is the pen index, address packs line:pixel,
+/// written is the new GBR value, and sampled is the old GBR value.
+pub const LYNX_APPLY_PALETTE_WRITE: u16 = 0x4c22;
 
 /// Apply resource and record tags for passive Suzy SCB inspection.
 #[doc(hidden)]

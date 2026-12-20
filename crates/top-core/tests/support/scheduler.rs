@@ -102,7 +102,7 @@ impl<const BOARD_ONLY: bool> DmaStub<BOARD_ONLY> {
             && let Some(wait) = wait
             && wait.route.target == Target::VdpData
         {
-            let period = u64::from(Self::RECEIVERS[usize::from(master)].clock.period.get());
+            let period = Self::RECEIVERS[usize::from(master)].clock.period.get();
             wait.grant + 5 * period + 1 + self.stale_deadline.unwrap_or(0)
         } else {
             NEVER
@@ -282,8 +282,7 @@ impl<const BOARD_ONLY: bool> Devices<3> for DmaStub<BOARD_ONLY> {
             } else {
                 0
             };
-            let effect = (at + 1).div_ceil(u64::from(MAIN_CLOCK.period.get()))
-                * u64::from(MAIN_CLOCK.period.get());
+            let effect = (at + 1).div_ceil(MAIN_CLOCK.period.get()) * MAIN_CLOCK.period.get();
             self.observed_view[7] = u64::from(
                 !matches!(self.view_probe, 10 | 11)
                     && edges.ready(MAIN, effect, effect, SampleAt::None, effect),
@@ -299,7 +298,7 @@ impl<const BOARD_ONLY: bool> Devices<3> for DmaStub<BOARD_ONLY> {
         }
         for master in [MAIN, SOUND] {
             if at == self.fifo_ready(edges.open_request(usize::from(master)), master) {
-                let period = u64::from(Self::RECEIVERS[usize::from(master)].clock.period.get());
+                let period = Self::RECEIVERS[usize::from(master)].clock.period.get();
                 let effect = (at + 1).div_ceil(period) * period;
                 let (sample, end, main_end) = if master == MAIN {
                     (SampleAt::None, effect, effect)

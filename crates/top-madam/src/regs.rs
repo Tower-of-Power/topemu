@@ -56,11 +56,6 @@ pub mod mctl {
     pub const HCNT_WRITE_EN: u32 = 1 << 21;
 }
 
-const STATUS_CEL_ON: u32 = 1 << 4;
-const STATUS_CEL_PAUSED: u32 = 1 << 5;
-const STATUS_CEL_END: u32 = 1 << 6;
-const STATUS_PAUSE_REQ: u32 = 1 << 7;
-
 const PRIV_SYSRAM_BITS: u32 = 0x0000_0007;
 
 /// Bus region classified for MADAM wait-state calculation (spec note 2).
@@ -161,26 +156,10 @@ impl Madam {
                 }
             }
             0x0044 => self.state.anvil_feature = value,
-            0x0100 => {
-                // CORE1 stub (full CEL execution lands in #614): complete cleanly
-                // so firmware polling CEL-on does not spin indefinitely.
-                self.state.status &= !(STATUS_CEL_ON | STATUS_CEL_PAUSED | STATUS_PAUSE_REQ);
-                self.state.status |= STATUS_CEL_END;
-            }
-            0x0104 => {
-                // SPRSTOP discards in-flight CEL work and clears busy/pause flags.
-                self.state.status &= !(STATUS_CEL_ON | STATUS_CEL_PAUSED | STATUS_PAUSE_REQ);
-            }
-            0x0108 => {
-                // SPRCNTU clears pause flags and resumes.
-                self.state.status &= !(STATUS_CEL_PAUSED | STATUS_PAUSE_REQ);
-            }
-            0x010C => {
-                // SPRPAUS latches pause request when CEL is active.
-                if self.state.status & STATUS_CEL_ON != 0 {
-                    self.state.status |= STATUS_PAUSE_REQ | STATUS_CEL_PAUSED;
-                }
-            }
+            0x0100 => self.write_sprstrt(),
+            0x0104 => self.write_sprstop(),
+            0x0108 => self.write_sprcntu(),
+            0x010C => self.write_sprpaus(),
             0x0110 => self.state.cel_ctl0 = value,
             0x0120 => self.state.ppmpc = value,
             0x0130..=0x013C => self.state.regctl[((offset - 0x0130) / 4) as usize] = value,
@@ -354,7 +333,7 @@ impl Madam {
     /// Stops CEL and player-port work on software reset while preserving RAM configuration,
     /// fences, DMA descriptors and other registers (`board.rs` note 8).
     pub fn soft_reset(&mut self) {
-        self.state.status &= !(STATUS_CEL_ON | STATUS_CEL_PAUSED | STATUS_PAUSE_REQ);
+        self.reset_cel_for_soft_reset();
         self.state.mctl &= !mctl::PBUS_DMA;
         self.state.pbus_effect = None;
         self.state.audio_channel = AUDIO_DMA_IDLE;

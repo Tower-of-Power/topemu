@@ -13,7 +13,8 @@ use top_core::{
 };
 use top_host_api::{
     AccessKind, AccessSpace, AddressSpace, BeamPosition, DebugCpu, DebugError, DebugStop,
-    LYNX_SCB_STEP_EVENT, LastWriter, ListingLine, Location, LynxScbLaunch, Probe, Register, Rule,
+    LYNX_SCB_STEP_EVENT, LastWriter, ListingLine, Location, LynxBufferFlipLog,
+    LynxBufferFollowMode, LynxBufferView, LynxMikeyView, LynxScbLaunch, Probe, Register, Rule,
     RuleId, RuleSelector, RuleTrigger, SourceId, StepUnit, StopDetail, StopReason, Time,
     TraceConfig, TraceCpuMask, TraceLogView, lynx as api,
 };
@@ -21,9 +22,12 @@ use top_host_api::{
 use super::{LynxSession, Pcm, state::States};
 use crate::{
     PauseHandle,
-    debug::lynx::{
-        self as lynx_dbg, ArmedStep, LynxCollectorFlags, LynxObservedEvent, StepGoal,
-        disassemble_65sc02, instruction_len_65sc02,
+    debug::{
+        lynx::{
+            self as lynx_dbg, ArmedStep, LynxCollectorFlags, LynxObservedEvent, StepGoal,
+            disassemble_65sc02, instruction_len_65sc02,
+        },
+        lynx_mikey,
     },
     system::stopped,
 };
@@ -198,6 +202,34 @@ impl LynxSession {
         }
     }
 
+    /// Open the Mikey panels, leave any active integrity claim, and opt into
+    /// timer and palette history on the shared Lynx observer.
+    ///
+    /// # Errors
+    /// Refuses an active movie recording or speculative lane.
+    pub fn open_lynx_mikey_panels(&mut self) -> Result<(), DebugError> {
+        self.open_debugger_leaving_claim()?;
+        self.set_lynx_collectors(
+            self.lynx_collectors()
+                .union(LynxCollectorFlags::MIKEY_PANELS),
+        )
+    }
+
+    /// Read all Mikey panel values and retained history at the current cut.
+    ///
+    /// # Errors
+    /// Requires an attached debugger outside integrity claims.
+    pub fn lynx_mikey_panels(&self) -> Result<LynxMikeyView, DebugError> {
+        self.allow_mutation()?;
+        let debugger = self.debugger.as_ref().ok_or(DebugError::Refused)?;
+        let history = debugger
+            .obs
+            .collectors()
+            .contains(LynxCollectorFlags::MIKEY_PANELS)
+            .then(|| debugger.obs.mikey.history());
+        Ok(lynx_mikey::snapshot(&self.system, history))
+    }
+
     /// Side-effect-free 65SC02 CPU debug snapshot.
     #[must_use]
     pub fn lynx_cpu_debug(&self) -> LynxCpuDebugView {
@@ -244,6 +276,119 @@ impl LynxSession {
     #[must_use]
     pub fn lynx_cart_debug(&self) -> LynxCartDebugView {
         self.system.lynx_cart_debug()
+    }
+
+    /// Capture a side-effect-free `160 × 102` 4-bpp buffer snapshot (`#419`).
+    ///
+    /// Strictly `&self` and gated on `IntegrityGate` (refused under any
+    /// integrity claim, ADR-0027 §11.3).
+    ///
+    /// # Errors
+    /// Returns [`DebugError::Refused`] while an integrity claim is active.
+    pub fn lynx_buffer_view(
+        &self,
+        mode: LynxBufferFollowMode,
+    ) -> Result<LynxBufferView, DebugError> {
+        self.allow_mutation()?;
+        let tracker = self
+            .debugger
+            .as_ref()
+            .and_then(|debugger| debugger.obs.buffer_tracker());
+        Ok(crate::debug::lynx_buffers::snapshot(
+            &self.system,
+            mode,
+            tracker,
+        ))
+    }
+
+    /// True when opt-in frame-by-frame double-buffer flip tracking is active.
+    #[must_use]
+    pub fn lynx_buffer_flip_tracking(&self) -> bool {
+        self.debugger
+            .as_ref()
+            .is_some_and(|debugger| debugger.obs.buffer_tracking_enabled())
+    }
+
+    /// Enable or disable opt-in frame-by-frame double-buffer flip tracking
+    /// (`DISPADR`, `VIDBAS`, `COLLBAS`) inside [`crate::LynxSharedObserver`].
+    ///
+    /// # Errors
+    /// Refuses enabling tracking under any integrity claim, active movie, or speculative lane.
+    pub fn set_lynx_buffer_flip_tracking(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.allow_mutation()?;
+        if !enabled {
+            if let Some(debugger) = &mut self.debugger {
+                debugger.obs.set_buffer_tracking(false, None);
+            }
+            return Ok(());
+        }
+        if self.movie.is_some() || self.speculative {
+            return Err(DebugError::Refused);
+        }
+        let initial = crate::debug::lynx_buffers::read_addresses(&self.system);
+        self.set_informed_overlays(true)?;
+        let debugger = self.ensure_debugger()?;
+        debugger.obs.set_buffer_tracking(true, Some(initial));
+        Ok(())
+    }
+
+    /// Open the Atari Lynx buffer viewer, leaving any active integrity claim
+    /// (`Hardcore`, `Ranked`, `Verify`) cleanly and recording informed
+    /// presentation (ADR-0027 §11.3).
+    ///
+    /// # Errors
+    /// Refuses an active movie recording or speculative lane.
+    pub fn open_lynx_buffer_viewer_leaving_claim(
+        &mut self,
+        enable_flip_tracking: bool,
+    ) -> Result<(), DebugError> {
+        if self.movie.is_some() || self.speculative {
+            return Err(DebugError::Refused);
+        }
+        self.leave_integrity_claim();
+        self.set_informed_overlays(true)?;
+        let initial =
+            enable_flip_tracking.then(|| crate::debug::lynx_buffers::read_addresses(&self.system));
+        let debugger = self.ensure_debugger()?;
+        if let Some(initial) = initial {
+            debugger.obs.set_buffer_tracking(true, Some(initial));
+        }
+        Ok(())
+    }
+
+    /// Owned snapshot of the bounded frame-by-frame buffer flip history.
+    ///
+    /// # Errors
+    /// Returns [`DebugError::Refused`] under an integrity claim or
+    /// [`DebugError::Unavailable`] when flip tracking is disabled.
+    pub fn lynx_buffer_flips(&self) -> Result<LynxBufferFlipLog, DebugError> {
+        self.allow_mutation()?;
+        self.debugger
+            .as_ref()
+            .and_then(|debugger| debugger.obs.buffer_flip_log())
+            .ok_or(DebugError::Unavailable)
+    }
+
+    /// Clear retained buffer-flip events and bump the discontinuity epoch
+    /// without disabling tracking.
+    ///
+    /// # Errors
+    /// Returns [`DebugError::Refused`] under an integrity claim or
+    /// [`DebugError::Unavailable`] when flip tracking is disabled.
+    pub fn clear_lynx_buffer_flips(&mut self) -> Result<(), DebugError> {
+        self.allow_mutation()?;
+        let Some(debugger) = &mut self.debugger else {
+            return Err(DebugError::Unavailable);
+        };
+        if !debugger.obs.clear_buffer_flips() {
+            return Err(DebugError::Unavailable);
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn enter_claim_for_test(&mut self, claim: crate::IntegrityClaim) {
+        self.gate.enter(claim);
     }
 
     fn cpu_registers(&self) -> Vec<Register> {
@@ -407,7 +552,15 @@ impl LynxSession {
     pub(super) fn finish_field_stops(&mut self, index: u64, cut: Time) -> Option<StopReason> {
         let field_pause = self.pause.take_field_pause();
         let mut stops = Vec::new();
+        let buffer_addresses = self
+            .debugger
+            .as_ref()
+            .is_some_and(|debugger| debugger.obs.buffer_tracking_enabled())
+            .then(|| crate::debug::lynx_buffers::read_addresses(&self.system));
         if let Some(debugger) = &mut self.debugger {
+            if let Some(addresses) = buffer_addresses {
+                debugger.obs.record_buffer_frame(cut, addresses);
+            }
             for (&id, rule) in debugger.obs.rules() {
                 if rule.selector == (RuleSelector::Field { index }) {
                     stops.push(field_stop(id, cut));
@@ -942,6 +1095,30 @@ impl Probe for LynxSession {
         debugger.obs.clear_trace_log();
         Ok(())
     }
+
+    fn lynx_buffers_supported(&self) -> bool {
+        true
+    }
+
+    fn lynx_buffer_view(&self, mode: LynxBufferFollowMode) -> Result<LynxBufferView, DebugError> {
+        Self::lynx_buffer_view(self, mode)
+    }
+
+    fn lynx_buffer_flip_tracking(&self) -> Option<bool> {
+        Some(Self::lynx_buffer_flip_tracking(self))
+    }
+
+    fn set_lynx_buffer_flip_tracking(&mut self, enabled: bool) -> Result<(), DebugError> {
+        Self::set_lynx_buffer_flip_tracking(self, enabled)
+    }
+
+    fn lynx_buffer_flips(&self) -> Result<LynxBufferFlipLog, DebugError> {
+        Self::lynx_buffer_flips(self)
+    }
+
+    fn clear_lynx_buffer_flips(&mut self) -> Result<(), DebugError> {
+        Self::clear_lynx_buffer_flips(self)
+    }
 }
 
 pub(super) fn run(
@@ -957,13 +1134,18 @@ pub(super) fn run(
         .endpoint
         .as_mut()
         .expect("attached Lynx debugger has an endpoint slot");
-    match system.run_lynx_stoppable_with_av(
+    let observe_mikey = inspect
+        .obs
+        .collectors()
+        .contains(LynxCollectorFlags::MIKEY_PANELS);
+    match system.run_lynx_stoppable_with_mikey(
         inspect,
         target,
         &mut states.recovery,
         endpoint,
         writer,
         pcm,
+        observe_mikey,
     ) {
         top_core::RunOutcome::Reached(cut) if cut == target => {
             inspect.obs.commit_pending(cut);
@@ -1008,5 +1190,296 @@ pub(super) fn run(
             inspect.obs.discard_pending();
             Some(stopped(system.cut(), target))
         }
+    }
+}
+
+#[cfg(test)]
+mod mikey_tests {
+    use core::num::NonZeroU64;
+
+    use top_core::{
+        cartridge::lynx::{ResolveOptions, resolve},
+        lynx::LynxConfig,
+    };
+    use top_host_api::{LynxPaletteChange, StateContext};
+    use top_state::Get;
+
+    use super::*;
+    use crate::{IntegrityClaim, lynx::LynxInitialSaves};
+
+    const PALETTE: u16 = 0xfda3;
+    const MARKER: u16 = 0x0081;
+    // Five seven-byte field headers, four bytes, and one u32 per timer.
+    const TIMER_LEN: usize = 5 * 7 + 4 + 4;
+
+    fn fixture() -> LynxSession {
+        let code = [
+            0x78, // Keep the CPU on the fixture while Mikey asserts UART IRQ.
+            0xa9, 0x10, 0x8d, 0x9c, 0xfd, // Turbo UART.
+            0xa9, 0xc4, 0x8d, 0x8c, 0xfd, // RX and TX IRQ enables, TXOPEN.
+            0xa9, 0xa5, 0x8d, 0x8d, 0xfd, // Queue a byte via local loopback.
+            0xa9, 0x0a, 0x8d, 0x8a, 0xfd, // CAD and REST outputs.
+            0x8d, 0x8b, 0xfd, // Both output latches high.
+            0xad, 0x0a, 0xfd, 0xc9, 0x50, 0xd0, 0xf9, // Wait for a visible line.
+            0xad, 0x02, 0xfd, 0xc9, 0x31, 0xb0, 0xf9, // Wait until mid-line.
+            0xa9, 0x5a, 0x8d, 0x8d, 0xfd, // Start a second TX byte.
+            0xea, 0xea, 0xea, // Allow the shifters to start before the palette write.
+            0xa9, 0xc7, 0x8d, 0xa3, 0xfd, // Green nibble changes from 0 to 7.
+            0xa9, 0xd7, 0x8d, 0xa3, 0xfd, // Same effective color.
+            0xa9, 0x02, 0x8d, 0x1a, 0xfd, // TIM6CNT = 2.
+            0x8d, 0x1b, 0xfd, // Clock Timer 6 once through CTLB.
+            0x85, 0x81, // Stop before this marker to inspect the retained writes.
+            0x80, 0xfe,
+        ];
+        let len = u16::try_from(10 + code.len()).unwrap().to_be_bytes();
+        let mut bll = vec![0x80, 8, 2, 0, len[0], len[1], b'B', b'S', b'9', b'3'];
+        bll.extend_from_slice(&code);
+        let cart = resolve(&bll, ResolveOptions::default()).unwrap();
+        LynxSession::boot(
+            &cart,
+            LynxConfig::default(),
+            None,
+            LynxInitialSaves::default(),
+            None,
+            NonZeroU64::MIN,
+        )
+        .unwrap()
+    }
+
+    fn chunk<'a>(file: &'a [u8], tag: &[u8; 4]) -> &'a [u8] {
+        // Skip the 9-byte session prefix and the 22-byte TOPS envelope.
+        let mut rest = &file[31..];
+        loop {
+            let frame = Get::get::<23>(&mut rest).unwrap();
+            let version = u16::from_be_bytes(frame[9..11].try_into().unwrap());
+            let len = u32::from_be_bytes(frame[19..23].try_into().unwrap()) as usize;
+            if &frame[..4] == tag {
+                assert_eq!(version, 1);
+                return &rest[..len];
+            }
+            rest = &rest[len + 8..];
+        }
+    }
+
+    fn scalar(fields: &[u8], id: u16) -> &[u8] {
+        let mut rest = fields;
+        loop {
+            let header = Get::get::<7>(&mut rest).unwrap();
+            let len = u32::from_be_bytes(header[3..7].try_into().unwrap()) as usize;
+            if u16::from_be_bytes([header[0], header[1]]) == id {
+                return &rest[..len];
+            }
+            rest = &rest[len..];
+        }
+    }
+
+    #[allow(clippy::too_many_lines)] // Compare each exposed raw field against its persisted bytes.
+    fn assert_chunks(file: &[u8], panel: &LynxMikeyView) {
+        let miky = chunk(file, b"MIKY");
+        let timers = scalar(miky, 1);
+        assert_eq!(timers.len(), panel.timers.len() * TIMER_LEN);
+        for (row, fields) in panel.timers.iter().zip(timers.chunks_exact(TIMER_LEN)) {
+            assert_eq!(scalar(fields, 1), [row.bkup]);
+            assert_eq!(scalar(fields, 2), [row.ctla]);
+            assert_eq!(scalar(fields, 3), [row.cnt]);
+            assert_eq!(scalar(fields, 4), [row.ctlb]);
+            assert_eq!(scalar(fields, 5), row.queued_links.to_be_bytes());
+        }
+        assert_eq!(scalar(miky, 2), panel.prescaler_phase.to_be_bytes());
+        assert_eq!(scalar(miky, 3), [panel.interrupts.intrst]);
+        assert_eq!(scalar(miky, 3), [panel.interrupts.intset]);
+        assert_eq!(scalar(miky, 4), [panel.interrupts.timer_mask]);
+        assert_eq!(scalar(miky, 5), [panel.gpio.iodir]);
+        assert_eq!(scalar(miky, 6), [panel.gpio.iodat]);
+
+        let lxlc = chunk(file, b"LXLC");
+        let lcd = panel.lcd;
+        for (id, value) in [
+            (1, lcd.dispctl),
+            (2, lcd.pbkup),
+            (12, u8::from(lcd.visible)),
+            (13, lcd.line),
+            (14, lcd.visible_lines),
+            (16, lcd.burst_group),
+            (17, lcd.pixel),
+            (18, u8::from(lcd.rest)),
+            (20, u8::from(lcd.blanked)),
+        ] {
+            assert_eq!(scalar(lxlc, id), [value]);
+        }
+        for (id, value) in [
+            (3, lcd.dispadr),
+            (4, lcd.latched_dispadr),
+            (5, lcd.dma_address),
+        ] {
+            assert_eq!(scalar(lxlc, id), value.to_be_bytes());
+        }
+        assert_eq!(scalar(lxlc, 11), lcd.line_ticks_elapsed.to_be_bytes());
+        for (i, color) in panel.palette.iter().enumerate() {
+            assert_eq!(
+                color.gbr,
+                u16::from_be_bytes([scalar(lxlc, 6)[i], scalar(lxlc, 7)[i]])
+            );
+        }
+
+        let lxua = chunk(file, b"LXUA");
+        let uart = panel.uart;
+        for (id, value) in [
+            (1, uart.control),
+            (2, u8::from(uart.turbo)),
+            (3, uart.divider),
+            (6, uart.tx_ready_delay),
+            (8, u8::from(uart.staged_tx_high)),
+            (9, uart.rx_next),
+            (12, uart.rx_len),
+            (15, u8::from(uart.overrun)),
+        ] {
+            assert_eq!(scalar(lxua, id), [value]);
+        }
+        assert_eq!(scalar(lxua, 4)[0], u8::from(uart.tx_busy));
+        assert_eq!(
+            scalar(lxua, 5),
+            [u8::from(uart.tx_hold.is_some()), uart.tx_hold.unwrap_or(0)]
+        );
+        let head = scalar(lxua, 13);
+        assert_eq!(scalar(head, 1), [uart.serdat]);
+        assert_eq!(scalar(head, 2), [uart.rx_head_flags]);
+        assert_eq!(scalar(head, 3), uart.rx_head_echo_hold.to_be_bytes());
+        let hold = scalar(lxua, 14);
+        assert_eq!(scalar(hold, 1), [uart.rx_hold_data]);
+        assert_eq!(scalar(hold, 2), [uart.rx_hold_flags]);
+    }
+
+    #[test]
+    fn lynx_mikey_panels_match_chunks_and_observe_palette_without_mutation() {
+        let mut plain = fixture();
+        let mut observed = fixture();
+        observed.open_lynx_mikey_panels().unwrap();
+        observed.attach_debugger(PALETTE).unwrap();
+
+        // Advance the reference through the same complete fields before the stop.
+        let stop = (0..3)
+            .find_map(|_| match observed.run_interval() {
+                Ok(_) => {
+                    plain.run_interval().unwrap();
+                    None
+                }
+                Err(stop) => Some(stop),
+            })
+            .expect("fixture reached its timed palette write");
+        assert!(!stop.stops.is_empty());
+
+        let before_state = observed.save_bytes(StateContext::File).unwrap();
+        let before_hash = observed.state_hash().unwrap();
+        let before = observed.lynx_mikey_panels().unwrap();
+        assert_chunks(&before_state, &before);
+        assert!(before.lcd.visible && before.lcd.line > 0);
+        assert!((1..160).contains(&before.lcd.pixel));
+        assert!(before.uart.tx_busy && before.uart.rx_next > 0);
+        assert_eq!(before.uart.serdat, 0xa5);
+        assert_eq!(before.uart.rx_len, 1);
+        assert!(before.history.as_ref().unwrap().palette_changes.is_empty());
+        assert_eq!(observed.lynx_mikey_panels().unwrap(), before);
+        assert_eq!(observed.state_hash().unwrap(), before_hash);
+        assert_eq!(
+            observed.save_bytes(StateContext::File).unwrap(),
+            before_state
+        );
+
+        // Default BLL timing is 159 * 16 ticks per line. Phase 2 executes
+        // before this Phase 7 palette write, including a same-tick pixel.
+        let next_pixel_due = (159 * 16 - 1920) + u32::from(before.lcd.pixel) * 12;
+        let expected = LynxPaletteChange {
+            tick: before.cut.edge,
+            line: before.lcd.line,
+            pixel: before.lcd.pixel + u8::from(before.lcd.line_ticks_elapsed >= next_pixel_due),
+            index: 3,
+            old_gbr: 0,
+            new_gbr: 0x700,
+        };
+        let mut checkpoint = observed.checkpoint().unwrap();
+        observed.attach_debugger(MARKER).unwrap();
+        let stop = observed.run_interval().unwrap_err();
+        assert!(stop.cut.edge > expected.tick);
+        let after = observed.lynx_mikey_panels().unwrap();
+        assert_chunks(&observed.save_bytes(StateContext::File).unwrap(), &after);
+        let history = after.history.unwrap();
+        assert_eq!(history.palette_changes, [expected]);
+        assert_eq!(after.palette[3].rgb888, [0, 119, 0]);
+        assert!(!history.timer_ticks.is_empty());
+        assert!(
+            history
+                .timer_ticks
+                .iter()
+                .all(|sample| sample.tick < after.cut.edge)
+        );
+        assert!(
+            history
+                .timer_ticks
+                .iter()
+                .any(|sample| sample.borrowed & 1 != 0)
+        );
+
+        assert_eq!(after.timers[6].cnt, 1);
+        assert!(
+            history.timer_ticks.iter().any(|sample| {
+                sample.software && sample.clocked == 1 << 6 && sample.borrowed == 0
+            })
+        );
+
+        observed.restore_checkpoint(&mut checkpoint).unwrap();
+        assert!(
+            observed
+                .lynx_mikey_panels()
+                .unwrap()
+                .history
+                .unwrap()
+                .palette_changes
+                .is_empty()
+        );
+        observed.attach_debugger(MARKER).unwrap();
+        let _ = observed.run_interval().unwrap_err();
+        assert_eq!(
+            observed
+                .lynx_mikey_panels()
+                .unwrap()
+                .history
+                .unwrap()
+                .palette_changes,
+            [expected]
+        );
+
+        observed.detach_debugger();
+        observed.open_lynx_mikey_panels().unwrap();
+        plain.run_interval().unwrap();
+        observed.run_interval().unwrap();
+        assert_eq!(observed.cut(), plain.cut());
+        assert!(observed.digests().is_some());
+        assert_eq!(observed.digests(), plain.digests());
+        assert_eq!(observed.state_hash().unwrap(), plain.state_hash().unwrap());
+    }
+
+    #[test]
+    fn lynx_open_mikey_panels_leaves_claim_and_preserves_other_collectors() {
+        let mut session = fixture();
+        session.gate.enter(IntegrityClaim::Hardcore);
+        assert_eq!(session.lynx_mikey_panels(), Err(DebugError::Refused));
+        assert_eq!(
+            session.set_lynx_collectors(LynxCollectorFlags::MIKEY_PANELS),
+            Err(DebugError::Refused)
+        );
+        session.open_lynx_mikey_panels().unwrap();
+        assert!(session.allow_mutation().is_ok());
+        session
+            .set_lynx_collectors(LynxCollectorFlags::BUS_TRACE)
+            .unwrap();
+        assert!(session.lynx_mikey_panels().unwrap().history.is_none());
+        session.open_lynx_mikey_panels().unwrap();
+        assert!(
+            session
+                .lynx_collectors()
+                .contains(LynxCollectorFlags::BUS_TRACE)
+        );
+        assert!(session.lynx_mikey_panels().unwrap().history.is_some());
     }
 }

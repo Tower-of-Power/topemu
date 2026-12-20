@@ -5,11 +5,15 @@ use alloc::{boxed::Box, vec::Vec};
 use core::{convert::Infallible, num::NonZeroU64};
 use top_6502::{DebugPokeError, DebugRegister, Registers};
 use top_bus::{Observer, SourceId, av};
+use top_cart::nes::{
+    container::HardwareFields,
+    loader::{self, Load, LoadError, ResolvedCartridge},
+};
 use top_state::{MachineIdentity, Slot, StateError, Synced};
 use top_time::{DomainId, NesTimebase, Time};
 
 use super::{
-    Nes, NesBoardTrait,
+    Nes, NesBoard, NesBoardTrait,
     dma::{DmaState, DmcTransfer, ScriptedDmcRequester},
     machine::{NesMachine, NesPowerOnError, NesRasterPosition},
     nrom::NromCart,
@@ -126,7 +130,20 @@ impl System<Nes> {
     /// Refuses invalid boot configuration and mismatched battery RAM geometry.
     pub fn nes_power_on_media(
         config: NesConfig,
-        mut cart: NromCart,
+        cart: NromCart,
+        media: NesBootMedia<'_>,
+        instance: NonZeroU64,
+    ) -> Result<Self, NesPowerOnError> {
+        Self::nes_power_on_board_media(config, NesBoard::Nrom(cart), media, instance)
+    }
+
+    /// Power on a mounted NES board with optional patch and battery data.
+    ///
+    /// # Errors
+    /// Refuses invalid boot configurations and incompatible battery RAM.
+    pub fn nes_power_on_board_media(
+        config: NesConfig,
+        mut cart: NesBoard,
         media: NesBootMedia<'_>,
         instance: NonZeroU64,
     ) -> Result<Self, NesPowerOnError> {
@@ -146,7 +163,7 @@ impl System<Nes> {
             .prg_ram_block()
             .filter(|_| cart.battery())
             .map(|block| Box::from(block.bytes()));
-        let mut machine = NesMachine::cold(config, cart)?;
+        let mut machine = NesMachine::cold_with_board(config, cart)?;
         machine.boot_identity = Some(identity);
         machine.initial_battery_ram = initial_battery_ram;
         let mut synced = Synced::new(
@@ -211,16 +228,55 @@ impl System<Nes> {
         Ok(())
     }
 
+    /// Mount a resolved cartridge using the caller's console configuration.
+    ///
+    /// # Errors
+    /// Refuses unimplemented boards, incompatible image or RAM geometry, and
+    /// invalid console configurations.
+    pub fn nes_power_on_resolved(
+        config: NesConfig,
+        resolved: &ResolvedCartridge<'_>,
+        media: NesBootMedia<'_>,
+        instance: NonZeroU64,
+    ) -> Result<Self, NesPowerOnError> {
+        let board = NesBoard::from_resolved(resolved).map_err(NesPowerOnError::Load)?;
+        Self::nes_power_on_board_media(config, board, media, instance)
+    }
+
+    /// Resolve and boot an iNES / NES 2.0 cartridge using `config` for the console.
+    ///
+    /// # Errors
+    /// Refuses non-cartridge media, invalid images, unimplemented boards,
+    /// incompatible RAM geometry and invalid console configurations.
+    pub fn nes_power_on_ines(
+        config: NesConfig,
+        bytes: &[u8],
+        instance: NonZeroU64,
+    ) -> Result<Self, NesPowerOnError> {
+        let resolved = match loader::load(bytes, &HardwareFields::default())
+            .map_err(NesPowerOnError::Load)?
+        {
+            Load::Cartridge(cart) => cart,
+            Load::Other(media) => return Err(NesPowerOnError::Load(LoadError::OtherMedia(media))),
+        };
+        Self::nes_power_on_resolved(
+            config,
+            &resolved,
+            NesBootMedia {
+                patch_digests: &[],
+                battery_ram: None,
+            },
+            instance,
+        )
+    }
+
     /// Working battery RAM at this cut. A session confirms it only after
     /// retained execution.
     #[must_use]
     pub fn nes_battery_ram(&self) -> Option<&[u8]> {
-        self.machine
-            .sys
-            .cart
-            .nrom()
-            .filter(|cart| cart.battery())?
-            .prg_ram_block()
+        let cart = &self.machine.sys.cart;
+        cart.prg_ram_block()
+            .filter(|_| cart.battery())
             .map(top_state::MemBlock::bytes)
     }
 
@@ -371,12 +427,13 @@ impl System<Nes> {
     /// Capture a private deterministic Core1 fixture snapshot at the current cut.
     ///
     /// # Errors
-    /// Refuses capture if the machine is in a provisional state.
+    /// Refuses capture if the machine is in a provisional state or has a
+    /// cartridge other than NROM.
     pub fn nes_capture_core1_snapshot(&self) -> Result<Core1Snapshot, Core1SnapshotError> {
         self.machine
             .canonical()
             .map_err(Core1SnapshotError::InvalidState)?;
-        Ok(Core1Snapshot::capture(&self.machine.sys, self.cut()))
+        Core1Snapshot::capture(&self.machine.sys, self.cut())
     }
 
     /// Validate and atomically restore a private Core1 fixture snapshot.
@@ -726,7 +783,7 @@ fn order_stops<R>(stops: &mut Vec<StopRequest<R>>) {
 
 #[cfg(test)]
 pub(crate) fn compute_fingerprint(config: NesConfig, cart: &NromCart) -> [u8; 16] {
-    BootIdentity::new(config, cart, &[])
+    BootIdentity::new_nrom(config, cart)
         .expect("valid NROM identity")
         .fingerprint()
 }
@@ -738,7 +795,7 @@ pub(crate) fn compute_fingerprint_from_identity(
 ) -> [u8; 16] {
     let profile = super::NesConsoleProfile::from_u8(config_identity[0])
         .expect("valid fixture console profile");
-    BootIdentity::new(NesConfig::new(profile), cart, &[])
+    BootIdentity::new_nrom(NesConfig::new(profile), cart)
         .expect("valid NROM identity")
         .fingerprint_with_config(config_identity)
 }
