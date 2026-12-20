@@ -29,6 +29,7 @@ mod ppu;
 mod scheduler;
 mod state;
 mod video;
+mod xband;
 
 pub mod witness;
 pub use chips::misc::{
@@ -53,6 +54,8 @@ mod nec_dsp_tests;
 mod ppu_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod xband_tests;
 
 pub use chips::bsx_st::{
     BSX_FLASH_MEM_ID, BSX_PSRAM_MEM_ID, BsxBootError, BsxBootIdentity, BsxComposition,
@@ -112,6 +115,12 @@ pub use top_cart::snes::{
     msu1_compatible_nec, pack_data_rom_word as cx4_pack_data_rom_word, parse_bsx_pack_header,
     parse_msu1_pcm_header, resolve_nec_revision, unpack_data_rom_word as cx4_unpack_data_rom_word,
 };
+pub use top_cart::snes::{
+    VerifiedXbandFirmware, XBAND_JP, XBAND_JP_BYTES, XBAND_JP_ROLE_ID, XBAND_SRAM_BYTES,
+    XBAND_US_V101, XBAND_US_V101_BYTES, XBAND_US_V101_ROLE_ID, XbandFirmwareError,
+    XbandFirmwareInput, XbandFirmwareProfile, XbandFirmwareSpec, identify_snes_xband_sha256,
+    snes_xband_header_fingerprint, xband_compatible_game_mapper, xband_compatible_nec,
+};
 pub use top_gsu::GsuScalars;
 pub use top_hg51b::{
     Core as Cx4Core, MAX_LOGICAL_PC as CX4_MAX_LOGICAL_PC, Registers as Cx4Registers,
@@ -140,6 +149,22 @@ pub use top_w65c816::{
 pub use video::{
     SNES_VIDEO_CODES_CAP, SNES_VIDEO_LINES_CAP, SNES_VIDEO_SPANS_CAP, SnesAvPrefix, SnesAvStage,
     SnesField, SnesPresentBuffer, SnesPresentationInfo, SnesPublishedField,
+};
+pub use xband::{
+    KEYBOARD_ID as XBAND_KEYBOARD_ID, KEYBOARD_MAX_PACKET as XBAND_KEYBOARD_MAX_PACKET,
+    KEYBOARD_QUEUE_CAP as XBAND_KEYBOARD_QUEUE_CAP, MAP_BOUNDED_ROM as XBAND_MAP_BOUNDED_ROM,
+    MAP_DUAL_RAM as XBAND_MAP_DUAL_RAM, MAP_FIXED_INTERNAL as XBAND_MAP_FIXED_INTERNAL,
+    MAP_INTERNAL_REGS as XBAND_MAP_INTERNAL_REGS, MAP_MD_EXCEPTIONS as XBAND_MAP_MD_EXCEPTIONS,
+    MAP_SNES_EXCEPTIONS as XBAND_MAP_SNES_EXCEPTIONS,
+    PATCH_ENABLE_TRANSITION as XBAND_PATCH_ENABLE_TRANSITION,
+    PATCH_ENABLE_ZERO_PAGE as XBAND_PATCH_ENABLE_ZERO_PAGE,
+    PATCH_SLOT_COUNT as XBAND_PATCH_SLOT_COUNT,
+    TRANSITION_EXCEPTION_DECODE as XBAND_TRANSITION_EXCEPTION_DECODE,
+    TRANSITION_FORCE as XBAND_TRANSITION_FORCE, TRANSITION_HIDE_GAME as XBAND_TRANSITION_HIDE_GAME,
+    XBAND_SRAM_MEM_ID, XbandBootIdentity, XbandKeyboard, XbandScalars,
+    admit_firmware as snes_xband_admit_firmware,
+    admit_stock_firmware as snes_xband_admit_stock_firmware,
+    digest_firmware as snes_xband_digest_firmware, synthetic_xband_rom as snes_xband_synthetic_rom,
 };
 
 /// Native SNES family marker for [`crate::System`].

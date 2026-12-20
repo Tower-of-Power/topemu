@@ -180,7 +180,7 @@ pub use snes::{
     SnesMovie, SnesMovieEntry, SnesMovieError, SnesNetplayError, SnesNetplayInput,
     SnesNetplayMismatch, SnesNetplayOutcome, SnesNetplayPolicy, SnesNetplaySession,
     SnesPeerIdentity, SnesPort2Input, SnesReplayIdentity, SnesResyncReason, SnesSaveKey,
-    SnesSession, snes_option_schema, snes_pad_from_host_buttons,
+    SnesSession, SnesXbandBoot, snes_option_schema, snes_pad_from_host_buttons,
 };
 pub use top_core::cartridge::sms::{
     BatterySave as SmsBatterySave, BoardChoice as SmsBoardChoice,

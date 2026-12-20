@@ -72,9 +72,12 @@ non-default value is bound to the machine and File identities.
 
 ## XBAND disconnected modem
 
-[HACK-0022](../hacks/HACK-0022-xband-offline-modem.md) provides the two status
-bits exercised by the USA XBAND offline boot and dialing checks. A composed
-cartridge binds the policy into its state identity.
+[HACK-0022](../hacks/HACK-0022-xband-offline-modem.md) provides the two settled
+Rockwell data-pump status bits (index `$1E` D3 high, index `$0B` D7 low)
+exercised by Mega Drive (`$3BC1BD` / `$3BC197`) and SNES (`$FB:C1BC` /
+`$FB:C196`) XBAND offline boot and dialing checks via `top_cart::xband_asic`.
+A composed cartridge binds the policy into its machine and `File` state
+identities and can disable it per launch.
 
 ## Optional 32X cartridge ROM enhancement
 

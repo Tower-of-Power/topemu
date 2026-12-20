@@ -417,3 +417,1069 @@
 //!   persist under its own key and changing one store to leave the others
 //!   intact. Reject a File savestate restore with the wrong firmware,
 //!   game, board, DSP firmware or offline policy before mutating state.
+
+use alloc::{boxed::Box, vec};
+use sha1::Sha1;
+use sha2::{Digest, Sha256};
+use top_cart::{
+    snes::{
+        VerifiedXbandFirmware, XBAND_SRAM_BYTES, XbandFirmwareError, XbandFirmwareInput,
+        XbandFirmwareProfile, XbandFirmwareSpec, verify_stock_xband_firmware_with_hasher,
+        verify_xband_firmware_with_hasher,
+    },
+    xband_asic::{
+        DirectTarget, DirectWindow, MAP_HIGH_ROM, PUMP_REGISTER_COUNT, SlotSelect, Sram,
+        State as AsicState,
+    },
+};
+use top_state::{MemId, pod_struct};
+
+use super::cart::mirror;
+
+/// Pre-allocated durable 64 KiB XBAND SRAM block ID (`MemId` key `27`).
+pub const XBAND_SRAM_MEM_ID: MemId = MemId {
+    path: [0; 4],
+    key: 27,
+};
+
+/// `$FB:FE00` D3: force immediate transition between XBAND and game slots.
+pub const TRANSITION_FORCE: u8 = 0x08;
+/// `$FB:FE00` D2: exception decode latch.
+pub const TRANSITION_EXCEPTION_DECODE: u8 = 0x04;
+/// `$FB:FE00` D0: request game-hidden state (`1` = XBAND owns bus, `0` = game).
+pub const TRANSITION_HIDE_GAME: u8 = 0x01;
+
+/// `$FB:FE02` D0: dual RAM mode.
+pub const MAP_DUAL_RAM: u8 = 0x01;
+/// `$FB:FE02` D1: bounded ROM window enable.
+pub const MAP_BOUNDED_ROM: u8 = 0x02;
+/// `$FB:FE02` D3: ASIC internal register and Rockwell pump decode enable.
+pub const MAP_INTERNAL_REGS: u8 = 0x08;
+/// `$FB:FE02` D4: fixed internal control window (`$FB:FE00/$FE02`) enable.
+pub const MAP_FIXED_INTERNAL: u8 = 0x10;
+/// `$FB:FE02` D5: SNES exception vector qualification enable (note 2).
+pub const MAP_SNES_EXCEPTIONS: u8 = 0x20;
+/// `$FB:FE02` D6: Mega Drive exception decode bit (preserved in register).
+pub const MAP_MD_EXCEPTIONS: u8 = 0x40;
+
+/// `$FB:C0DA` D6 (bit 14 of `patch_enable`): transition address comparator enable.
+pub const PATCH_ENABLE_TRANSITION: u16 = 0x4000;
+/// `$FB:C0DA` D7 (bit 15 of `patch_enable`): zero-page overlay flag.
+pub const PATCH_ENABLE_ZERO_PAGE: u16 = 0x8000;
+
+/// Number of general patch comparator slots (`$FB:C000 + 8*s`, slots `0..=10`).
+pub const PATCH_SLOT_COUNT: usize = 11;
+
+/// Serial identification byte returned by the SNES XBAND keyboard (note 6).
+pub const KEYBOARD_ID: u8 = 0x78;
+/// Maximum scancode bytes buffered in the Port 2 keyboard FIFO.
+pub const KEYBOARD_QUEUE_CAP: usize = 32;
+/// Maximum scancode bytes reported in one 4-bit-counted serial packet (`0..=15`).
+pub const KEYBOARD_MAX_PACKET: usize = 15;
+
+const DEFAULT_MAP_CTRL: u8 = MAP_FIXED_INTERNAL | MAP_INTERNAL_REGS;
+const DEFAULT_TRANSITION_CTRL: u8 = TRANSITION_HIDE_GAME;
+
+const KB_PHASE_IDLE: u8 = 0;
+const KB_PHASE_ID: u8 = 1;
+const KB_PHASE_COUNT: u8 = 2;
+const KB_PHASE_PAYLOAD: u8 = 3;
+
+/// Resolved immutable identity of an attached SNES XBAND cartridge.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct XbandBootIdentity {
+    pub role_id: &'static str,
+    pub profile: XbandFirmwareProfile,
+    pub stock: bool,
+    pub rom_sha256: [u8; 32],
+    pub rom_len: usize,
+    pub offline_modem: bool,
+}
+
+/// Deterministic Controller Port 2 XBAND serial keyboard state (notes 6–7).
+///
+/// Protocol summary:
+/// - Lowering `$4201.7` (Port 2 IOBIT) starts a transaction.
+/// - Each `$4017` read returns two inverted bits on `D1:D0` (`(!pair) & 0x03`)
+///   and clocks the next pair, LSB-pair first (`bits 1:0`, `3:2`, `5:4`, `7:6`).
+/// - Four pairs yield ID `$78`. Raising IOBIT during the ID phase marks an
+///   ID-only probe that finishes `$78` and leaves queued scancodes intact.
+/// - Otherwise two pairs yield the 4-bit count (`0..=15`) of staged scancode
+///   bytes, followed by four pairs per byte (zero count carries no payload).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[allow(clippy::struct_excessive_bools)] // Independent port-2 keyboard latches.
+pub struct XbandKeyboard {
+    pub attached: bool,
+    iobit_high: bool,
+    id_only: bool,
+    caps_led: bool,
+    phase: u8,
+    pair_idx: u8,
+    byte_idx: u8,
+    staged_len: u8,
+    staged: [u8; KEYBOARD_MAX_PACKET],
+    queue_head: u8,
+    queue_len: u8,
+    queue: [u8; KEYBOARD_QUEUE_CAP],
+}
+
+pod_struct!(XbandKeyboard {
+    1 => attached: bool,
+    2 => iobit_high: bool,
+    3 => id_only: bool,
+    4 => caps_led: bool,
+    5 => phase: u8,
+    6 => pair_idx: u8,
+    7 => byte_idx: u8,
+    8 => staged_len: u8,
+    9 => staged: [u8; KEYBOARD_MAX_PACKET],
+    10 => queue_head: u8,
+    11 => queue_len: u8,
+    12 => queue: [u8; KEYBOARD_QUEUE_CAP],
+});
+
+impl Default for XbandKeyboard {
+    fn default() -> Self {
+        Self {
+            attached: false,
+            iobit_high: true,
+            id_only: false,
+            caps_led: false,
+            phase: KB_PHASE_IDLE,
+            pair_idx: 0,
+            byte_idx: 0,
+            staged_len: 0,
+            staged: [0; KEYBOARD_MAX_PACKET],
+            queue_head: 0,
+            queue_len: 0,
+            queue: [0; KEYBOARD_QUEUE_CAP],
+        }
+    }
+}
+
+impl XbandKeyboard {
+    /// Validate POD invariants before accepting a restored savestate.
+    #[must_use]
+    pub fn valid(&self) -> bool {
+        self.phase <= KB_PHASE_PAYLOAD
+            && self.pair_idx < 4
+            && usize::from(self.staged_len) <= KEYBOARD_MAX_PACKET
+            && self.byte_idx <= self.staged_len
+            && usize::from(self.queue_head) < KEYBOARD_QUEUE_CAP
+            && usize::from(self.queue_len) <= KEYBOARD_QUEUE_CAP
+            && (self.phase != KB_PHASE_COUNT || self.pair_idx < 2)
+            && (self.phase != KB_PHASE_PAYLOAD || self.byte_idx < self.staged_len)
+    }
+
+    /// Reset transient serial transfer state across a console warm reset while
+    /// keeping attachment and live +5V IOBIT state.
+    pub fn warm_reset(&mut self) {
+        self.id_only = false;
+        self.phase = KB_PHASE_IDLE;
+        self.pair_idx = 0;
+        self.byte_idx = 0;
+        self.staged_len = 0;
+        self.staged = [0; KEYBOARD_MAX_PACKET];
+    }
+
+    /// Number of scancode bytes currently waiting in the FIFO queue.
+    #[must_use]
+    pub fn queued(&self) -> usize {
+        usize::from(self.queue_len)
+    }
+
+    /// Queue one raw PS/2 set-2-like scancode byte. Returns `false` if full.
+    #[must_use]
+    pub fn push_scancode(&mut self, byte: u8) -> bool {
+        if usize::from(self.queue_len) >= KEYBOARD_QUEUE_CAP {
+            return false;
+        }
+        let tail =
+            (usize::from(self.queue_head) + usize::from(self.queue_len)) % KEYBOARD_QUEUE_CAP;
+        if let Some(slot) = self.queue.get_mut(tail) {
+            *slot = byte;
+        }
+        self.queue_len += 1;
+        true
+    }
+
+    /// Atomically queue a complete scancode sequence (returns `false` without
+    /// mutating the FIFO if insufficient space remains).
+    #[must_use]
+    pub fn push_sequence(&mut self, bytes: &[u8]) -> bool {
+        if usize::from(self.queue_len) + bytes.len() > KEYBOARD_QUEUE_CAP {
+            return false;
+        }
+        for &byte in bytes {
+            let _ = self.push_scancode(byte);
+        }
+        true
+    }
+
+    /// Queue a make transition (`[code]` or `[0xE0, code]` for extended keys).
+    #[must_use]
+    pub fn push_make(&mut self, code: u8, extended: bool) -> bool {
+        if extended {
+            self.push_sequence(&[0xe0, code])
+        } else {
+            self.push_sequence(&[code])
+        }
+    }
+
+    /// Queue a break transition (`[0xF0, code]` or `[0xE0, 0xF0, code]`).
+    #[must_use]
+    pub fn push_break(&mut self, code: u8, extended: bool) -> bool {
+        if extended {
+            self.push_sequence(&[0xe0, 0xf0, code])
+        } else {
+            self.push_sequence(&[0xf0, code])
+        }
+    }
+
+    /// Observe a write to `$4201.7` (Port 2 IOBIT).
+    pub(in crate::snes) fn write_iobit(&mut self, high: bool) {
+        let prev = self.iobit_high;
+        self.iobit_high = high;
+        if !self.attached {
+            return;
+        }
+        if prev && !high {
+            self.phase = KB_PHASE_ID;
+            self.pair_idx = 0;
+            self.byte_idx = 0;
+            self.staged_len = 0;
+            self.id_only = false;
+        } else if !prev && high {
+            match self.phase {
+                KB_PHASE_ID if self.pair_idx > 0 => {
+                    self.id_only = true;
+                }
+                KB_PHASE_ID | KB_PHASE_COUNT | KB_PHASE_PAYLOAD => {
+                    self.phase = KB_PHASE_IDLE;
+                    self.pair_idx = 0;
+                    self.byte_idx = 0;
+                    self.staged_len = 0;
+                    self.id_only = false;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Side-effect-free `$4017.1:0` sample for the current serial clock phase.
+    #[must_use]
+    pub(in crate::snes) fn peek_bits(&self) -> u8 {
+        if !self.attached {
+            return 0;
+        }
+        let shift = self.pair_idx.saturating_mul(2);
+        let logical_pair = match self.phase {
+            KB_PHASE_ID => (KEYBOARD_ID >> shift) & 0x03,
+            KB_PHASE_COUNT => (self.staged_len >> shift) & 0x03,
+            KB_PHASE_PAYLOAD => {
+                let byte = self
+                    .staged
+                    .get(usize::from(self.byte_idx))
+                    .copied()
+                    .unwrap_or(0);
+                (byte >> shift) & 0x03
+            }
+            _ => return 0,
+        };
+        (!logical_pair) & 0x03
+    }
+
+    /// Advance the serial shift state after a guest `$4017` read clock.
+    pub(in crate::snes) fn clock_bits(&mut self) {
+        if !self.attached {
+            return;
+        }
+        match self.phase {
+            KB_PHASE_ID => {
+                if self.pair_idx < 3 {
+                    self.pair_idx += 1;
+                } else if self.id_only || self.iobit_high {
+                    self.phase = KB_PHASE_IDLE;
+                    self.pair_idx = 0;
+                    self.id_only = false;
+                } else {
+                    self.stage_packet();
+                    self.phase = KB_PHASE_COUNT;
+                    self.pair_idx = 0;
+                }
+            }
+            KB_PHASE_COUNT => {
+                if self.pair_idx == 0 {
+                    self.pair_idx = 1;
+                } else if self.staged_len == 0 {
+                    self.phase = KB_PHASE_IDLE;
+                    self.pair_idx = 0;
+                } else {
+                    self.consume_staged();
+                    self.phase = KB_PHASE_PAYLOAD;
+                    self.byte_idx = 0;
+                    self.pair_idx = 0;
+                }
+            }
+            KB_PHASE_PAYLOAD => {
+                if self.pair_idx < 3 {
+                    self.pair_idx += 1;
+                } else if self.byte_idx + 1 < self.staged_len {
+                    self.byte_idx += 1;
+                    self.pair_idx = 0;
+                } else {
+                    self.phase = KB_PHASE_IDLE;
+                    self.pair_idx = 0;
+                    self.byte_idx = 0;
+                    self.staged_len = 0;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn stage_packet(&mut self) {
+        let count = usize::from(self.queue_len).min(KEYBOARD_MAX_PACKET);
+        self.staged = [0; KEYBOARD_MAX_PACKET];
+        let head = usize::from(self.queue_head);
+        for idx in 0..count {
+            let src = (head + idx) % KEYBOARD_QUEUE_CAP;
+            if let (Some(dst), Some(&byte)) = (self.staged.get_mut(idx), self.queue.get(src)) {
+                *dst = byte;
+            }
+        }
+        self.staged_len = u8::try_from(count).unwrap_or(15);
+    }
+
+    fn consume_staged(&mut self) {
+        let count = usize::from(self.staged_len).min(usize::from(self.queue_len));
+        let new_head = (usize::from(self.queue_head) + count) % KEYBOARD_QUEUE_CAP;
+        self.queue_head = u8::try_from(new_head).unwrap_or(0);
+        self.queue_len = self
+            .queue_len
+            .saturating_sub(u8::try_from(count).unwrap_or(0));
+    }
+}
+
+/// Complete POD scalar state for an attached SNES XBAND cartridge (including
+/// shared `top_cart::xband_asic::State`, patch/transition comparators,
+/// exception overlay latch, offline modem diagnostic flag, and Port 2 keyboard).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct XbandScalars {
+    pub asic: AsicState,
+    pub transition_ctrl: u8,
+    pub map_ctrl: u8,
+    pub in_exception: bool,
+    pub patch_addr: [u32; PATCH_SLOT_COUNT],
+    pub transition_addr: u32,
+    pub patch_enable: u16,
+    pub replace_base: u16,
+    pub sram_base: u16,
+    pub sram_limit: u16,
+    pub rom_limit: u8,
+    pub rom_base: u8,
+    pub led_data: u8,
+    pub led_dir: u8,
+    pub pump_soft_reset: bool,
+    pub offline_modem_fired: bool,
+    pub keyboard: XbandKeyboard,
+}
+
+pod_struct!(XbandScalars {
+    1 => asic: AsicState,
+    2 => transition_ctrl: u8,
+    3 => map_ctrl: u8,
+    4 => in_exception: bool,
+    5 => patch_addr: [u32; PATCH_SLOT_COUNT],
+    6 => transition_addr: u32,
+    7 => patch_enable: u16,
+    8 => replace_base: u16,
+    9 => sram_base: u16,
+    10 => sram_limit: u16,
+    11 => rom_limit: u8,
+    12 => rom_base: u8,
+    13 => led_data: u8,
+    14 => led_dir: u8,
+    15 => pump_soft_reset: bool,
+    16 => offline_modem_fired: bool,
+    17 => keyboard: XbandKeyboard,
+});
+
+impl Default for XbandScalars {
+    fn default() -> Self {
+        Self::cold()
+    }
+}
+
+impl XbandScalars {
+    /// Power-on SNES XBAND state: XBAND owns the bus (`SlotSelect::Initial`),
+    /// D2 clear (`$D0/$C0..=$DF` ROM, `$E0` SRAM), fixed and internal windows
+    /// enabled, comparators disabled.
+    #[must_use]
+    pub const fn cold() -> Self {
+        Self {
+            asic: AsicState::reset(),
+            transition_ctrl: DEFAULT_TRANSITION_CTRL,
+            map_ctrl: DEFAULT_MAP_CTRL,
+            in_exception: false,
+            patch_addr: [0; PATCH_SLOT_COUNT],
+            transition_addr: 0,
+            patch_enable: 0,
+            replace_base: 0,
+            sram_base: 0,
+            sram_limit: 0,
+            rom_limit: 0,
+            rom_base: 0,
+            led_data: 0,
+            led_dir: 0,
+            pump_soft_reset: false,
+            offline_modem_fired: false,
+            keyboard: XbandKeyboard {
+                attached: false,
+                iobit_high: true,
+                id_only: false,
+                caps_led: false,
+                phase: KB_PHASE_IDLE,
+                pair_idx: 0,
+                byte_idx: 0,
+                staged_len: 0,
+                staged: [0; KEYBOARD_MAX_PACKET],
+                queue_head: 0,
+                queue_len: 0,
+                queue: [0; KEYBOARD_QUEUE_CAP],
+            },
+        }
+    }
+
+    /// Warm console reset returns the ASIC to its initial XBAND map while
+    /// preserving keyboard attachment and queued host input.
+    pub fn warm_reset(&mut self) {
+        self.asic = AsicState::reset();
+        self.transition_ctrl = DEFAULT_TRANSITION_CTRL;
+        self.map_ctrl = DEFAULT_MAP_CTRL;
+        self.in_exception = false;
+        self.patch_enable = 0;
+        self.pump_soft_reset = false;
+        self.keyboard.warm_reset();
+    }
+
+    /// Validate savestate invariants before accepting a restored scalar image.
+    #[must_use]
+    pub fn valid(&self) -> bool {
+        self.asic.valid()
+            && self.asic.high_rom() == (self.map_ctrl & MAP_HIGH_ROM != 0)
+            && self.patch_addr.iter().all(|&addr| addr <= 0xff_ffff)
+            && self.transition_addr <= 0xff_ffff
+            && self.keyboard.valid()
+    }
+}
+
+/// Outcome of letting XBAND arbitrate an S-CPU cartridge-bus read cycle.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::snes) enum XbandBusRead {
+    /// XBAND drove the bus (ROM, SRAM, ASIC register, offline modem, or open bus).
+    Driven(u8),
+    /// XBAND relinquished the cycle to the fitted game cartridge.
+    PassThrough,
+}
+
+/// Snapshot of XBAND mapping state for side-effect-free debugger address maps.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::snes) struct XbandAddressMap {
+    pub(in crate::snes) asic: AsicState,
+    pub(in crate::snes) map_ctrl: u8,
+    pub(in crate::snes) in_exception: bool,
+    pub(in crate::snes) profile: XbandFirmwareProfile,
+    pub(in crate::snes) patch_enable: u16,
+    pub(in crate::snes) patch_addr: [u32; PATCH_SLOT_COUNT],
+    pub(in crate::snes) sram_base: u16,
+    pub(in crate::snes) sram_limit: u16,
+}
+
+impl XbandAddressMap {
+    /// Whether XBAND claims this non-console 24-bit address instead of passing
+    /// it through to the fitted game cartridge.
+    #[must_use]
+    pub(in crate::snes) fn claims(self, address: u32) -> bool {
+        let addr = address & 0xff_ffff;
+        if self.asic.xband_owns_bus() {
+            return true;
+        }
+        let [lo, hi, bank, _] = addr.to_le_bytes();
+        let offset = u16::from_le_bytes([lo, hi]);
+        if self.in_exception {
+            if bank == 0xfb && matches!(offset, 0xc000..=0xc1be | 0xfe00 | 0xfe02) {
+                return true;
+            }
+            if bank == 0x00 && offset >= 0xffe0 {
+                return true;
+            }
+            if bank == 0xe0 || in_bounded_sram(bank, offset, self.sram_base, self.sram_limit) {
+                return true;
+            }
+            return false;
+        }
+        if (self.map_ctrl & MAP_FIXED_INTERNAL != 0)
+            && bank == 0xfb
+            && matches!(offset, 0xfe00 | 0xfe02)
+        {
+            return true;
+        }
+        if (self.map_ctrl & MAP_SNES_EXCEPTIONS != 0) && bank == 0x00 && offset >= 0xffe0 {
+            return true;
+        }
+        for slot in 0..PATCH_SLOT_COUNT {
+            if (self.patch_enable & (1u16 << slot)) != 0
+                && self.patch_addr.get(slot).copied() == Some(addr)
+            {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+/// Live SNES XBAND pass-through cartridge owning immutable XBAND program ROM
+/// and 64 KiB durable XBAND SRAM (`MemId` key `27`).
+pub(in crate::snes) struct XbandCartridge {
+    pub(in crate::snes) rom: Box<[u8]>,
+    pub(in crate::snes) sram: Sram,
+    pub(in crate::snes) identity: XbandBootIdentity,
+    pub(in crate::snes) offline_modem: bool,
+}
+
+impl XbandCartridge {
+    pub(in crate::snes) fn from_verified(
+        verified: VerifiedXbandFirmware,
+        offline_modem: bool,
+    ) -> Self {
+        let identity = XbandBootIdentity {
+            role_id: verified.role_id,
+            profile: verified.profile,
+            stock: verified.stock,
+            rom_sha256: verified.sha256,
+            rom_len: verified.bytes.len(),
+            offline_modem,
+        };
+        Self {
+            rom: verified.bytes,
+            sram: Sram::new(XBAND_SRAM_MEM_ID),
+            identity,
+            offline_modem,
+        }
+    }
+
+    #[must_use]
+    pub(in crate::snes) fn address_map(&self, scalars: &XbandScalars) -> XbandAddressMap {
+        XbandAddressMap {
+            asic: scalars.asic,
+            map_ctrl: scalars.map_ctrl,
+            in_exception: scalars.in_exception,
+            profile: self.identity.profile,
+            patch_enable: scalars.patch_enable,
+            patch_addr: scalars.patch_addr,
+            sram_base: scalars.sram_base,
+            sram_limit: scalars.sram_limit,
+        }
+    }
+
+    /// Side-effect-free read of a non-console cartridge address.
+    #[must_use]
+    pub(in crate::snes) fn peek(
+        &self,
+        scalars: &XbandScalars,
+        address: u32,
+        mdr: u8,
+    ) -> XbandBusRead {
+        let mut copy = *scalars;
+        self.read_inner(&mut copy, address, mdr, false)
+    }
+
+    /// Guest read of a non-console cartridge address, applying exception entry,
+    /// transition comparator edges, and HACK-0022 diagnostics once per cycle.
+    #[must_use]
+    pub(in crate::snes) fn read(
+        &self,
+        scalars: &mut XbandScalars,
+        address: u32,
+        mdr: u8,
+    ) -> XbandBusRead {
+        self.read_inner(scalars, address, mdr, true)
+    }
+
+    fn read_inner(
+        &self,
+        scalars: &mut XbandScalars,
+        address: u32,
+        mdr: u8,
+        mutate: bool,
+    ) -> XbandBusRead {
+        let addr = address & 0xff_ffff;
+        let [lo, hi, bank, _] = addr.to_le_bytes();
+        let offset = u16::from_le_bytes([lo, hi]);
+        let transition_hit = (scalars.patch_enable & PATCH_ENABLE_TRANSITION != 0)
+            && addr == scalars.transition_addr;
+
+        if scalars.asic.xband_owns_bus() {
+            let value = self.read_xband_bus(scalars, bank, offset, mdr, mutate);
+            if mutate && transition_hit && (scalars.transition_ctrl & TRANSITION_HIDE_GAME == 0) {
+                scalars.asic.set_slot(SlotSelect::Game);
+                scalars.in_exception = false;
+            }
+            return XbandBusRead::Driven(value);
+        }
+
+        if scalars.in_exception {
+            let result = self.read_exception_bus(scalars, bank, offset, mdr, mutate);
+            if mutate && transition_hit {
+                scalars.in_exception = false;
+                if scalars.transition_ctrl & TRANSITION_HIDE_GAME != 0 {
+                    scalars.asic.set_slot(SlotSelect::Xband);
+                }
+            }
+            return result;
+        }
+
+        // Game owns the bus: check patch comparators, SNES exception vectors,
+        // fixed internal control window, and transition comparator.
+        for slot in 0..PATCH_SLOT_COUNT {
+            if (scalars.patch_enable & (1u16 << slot)) != 0
+                && scalars.patch_addr.get(slot).copied() == Some(addr)
+            {
+                let rep = (usize::from(scalars.replace_base).wrapping_mul(32) + slot)
+                    & (XBAND_SRAM_BYTES - 1);
+                return XbandBusRead::Driven(self.sram.read(rep).unwrap_or(mdr));
+            }
+        }
+        if (scalars.map_ctrl & MAP_SNES_EXCEPTIONS != 0) && bank == 0x00 && offset >= 0xffe0 {
+            if mutate {
+                scalars.in_exception = true;
+            }
+            let vec_off = 0xffe0 | usize::from(offset & 0x001f);
+            return XbandBusRead::Driven(self.sram.read(vec_off).unwrap_or(mdr));
+        }
+        if (scalars.map_ctrl & MAP_FIXED_INTERNAL != 0) && bank == 0xfb {
+            match offset {
+                0xfe00 => return XbandBusRead::Driven(scalars.transition_ctrl),
+                0xfe02 => return XbandBusRead::Driven(scalars.map_ctrl),
+                _ => {}
+            }
+        }
+        if mutate && transition_hit && (scalars.transition_ctrl & TRANSITION_HIDE_GAME != 0) {
+            scalars.asic.set_slot(SlotSelect::Xband);
+        }
+        XbandBusRead::PassThrough
+    }
+
+    fn read_xband_bus(
+        &self,
+        scalars: &mut XbandScalars,
+        bank: u8,
+        offset: u16,
+        mdr: u8,
+        mutate: bool,
+    ) -> u8 {
+        if bank == 0xfb {
+            match offset {
+                0xfe00 => return scalars.transition_ctrl,
+                0xfe02 => return scalars.map_ctrl,
+                0xc000..=0xc17f if scalars.map_ctrl & MAP_INTERNAL_REGS != 0 => {
+                    return read_asic_register(scalars, offset, mdr);
+                }
+                0xc180..=0xc1be if scalars.map_ctrl & MAP_INTERNAL_REGS != 0 => {
+                    return self.read_pump_register(scalars, offset, mdr, mutate);
+                }
+                _ => {}
+            }
+        }
+        if let Some(byte) = self.read_direct_windows(scalars.asic, bank, offset) {
+            return byte;
+        }
+        // Standard HiROM boot/execution aperture for XBAND ROM while hidden game is off.
+        let full = bank & 0x40 != 0;
+        if (full || offset >= 0x8000) && !self.rom.is_empty() {
+            let raw = usize::from(bank & 0x3f) * 0x1_0000 + usize::from(offset);
+            if let Some(&byte) = self.rom.get(mirror(raw, self.rom.len())) {
+                return byte;
+            }
+        }
+        mdr
+    }
+
+    fn read_exception_bus(
+        &self,
+        scalars: &mut XbandScalars,
+        bank: u8,
+        offset: u16,
+        mdr: u8,
+        mutate: bool,
+    ) -> XbandBusRead {
+        if bank == 0xfb {
+            match offset {
+                0xfe00 if scalars.map_ctrl & MAP_FIXED_INTERNAL != 0 => {
+                    return XbandBusRead::Driven(scalars.transition_ctrl);
+                }
+                0xfe02 if scalars.map_ctrl & MAP_FIXED_INTERNAL != 0 => {
+                    return XbandBusRead::Driven(scalars.map_ctrl);
+                }
+                0xc000..=0xc17f if scalars.map_ctrl & MAP_INTERNAL_REGS != 0 => {
+                    return XbandBusRead::Driven(read_asic_register(scalars, offset, mdr));
+                }
+                0xc180..=0xc1be if scalars.map_ctrl & MAP_INTERNAL_REGS != 0 => {
+                    return XbandBusRead::Driven(
+                        self.read_pump_register(scalars, offset, mdr, mutate),
+                    );
+                }
+                _ => {}
+            }
+        }
+        if bank == 0x00 && offset >= 0xffe0 {
+            let vec_off = 0xffe0 | usize::from(offset & 0x001f);
+            return XbandBusRead::Driven(self.sram.read(vec_off).unwrap_or(mdr));
+        }
+        if bank == 0xe0 || in_bounded_sram(bank, offset, scalars.sram_base, scalars.sram_limit) {
+            return XbandBusRead::Driven(self.sram.read(usize::from(offset)).unwrap_or(mdr));
+        }
+        XbandBusRead::PassThrough
+    }
+
+    fn read_direct_windows(&self, asic: AsicState, bank: u8, offset: u16) -> Option<u8> {
+        let low_start = self.identity.profile.direct_low_start_bank();
+        if (low_start..=0xdf).contains(&bank) {
+            let linear = usize::from(bank - low_start) * 0x1_0000 + usize::from(offset);
+            return match asic.direct_target(DirectWindow::Low) {
+                DirectTarget::Rom => {
+                    if self.rom.is_empty() {
+                        None
+                    } else {
+                        self.rom.get(mirror(linear, self.rom.len())).copied()
+                    }
+                }
+                DirectTarget::Sram => self.sram.read(linear & (XBAND_SRAM_BYTES - 1)),
+            };
+        }
+        if bank == 0xe0 {
+            let linear = usize::from(offset);
+            return match asic.direct_target(DirectWindow::High) {
+                DirectTarget::Sram => self.sram.read(linear),
+                DirectTarget::Rom => {
+                    if self.rom.is_empty() {
+                        None
+                    } else {
+                        self.rom.get(mirror(linear, self.rom.len())).copied()
+                    }
+                }
+            };
+        }
+        None
+    }
+
+    fn read_pump_register(
+        &self,
+        scalars: &mut XbandScalars,
+        offset: u16,
+        mdr: u8,
+        mutate: bool,
+    ) -> u8 {
+        if offset & 1 != 0 {
+            return mdr;
+        }
+        let Ok(index) = u8::try_from((offset - 0xc180) >> 1) else {
+            return mdr;
+        };
+        if index >= PUMP_REGISTER_COUNT {
+            return mdr;
+        }
+        // In exception mode, allow offline pump checks only when XBAND owns bus
+        // per `xband_asic::State::offline_pump_status`.
+        if let Some(driven) = scalars.asic.offline_pump_status(self.offline_modem, index) {
+            if mutate {
+                scalars.offline_modem_fired = true;
+            }
+            return driven.merge(mdr);
+        }
+        mdr
+    }
+
+    /// Guest write to a non-console cartridge address. Returns `true` if XBAND
+    /// consumed the write, or `false` to pass it through to the fitted game.
+    pub(in crate::snes) fn write(
+        &mut self,
+        scalars: &mut XbandScalars,
+        address: u32,
+        data: u8,
+    ) -> bool {
+        let addr = address & 0xff_ffff;
+        let [lo, hi, bank, _] = addr.to_le_bytes();
+        let offset = u16::from_le_bytes([lo, hi]);
+        let controls_visible = scalars.asic.xband_owns_bus()
+            || scalars.in_exception
+            || (scalars.map_ctrl & MAP_FIXED_INTERNAL != 0);
+
+        if bank == 0xfb && controls_visible {
+            match offset {
+                0xfe00 => {
+                    scalars.transition_ctrl = data
+                        & (TRANSITION_FORCE | TRANSITION_EXCEPTION_DECODE | TRANSITION_HIDE_GAME);
+                    if data & TRANSITION_FORCE != 0 {
+                        scalars.in_exception = false;
+                        if data & TRANSITION_HIDE_GAME != 0 {
+                            scalars.asic.set_slot(SlotSelect::Xband);
+                        } else {
+                            scalars.asic.set_slot(SlotSelect::Game);
+                        }
+                    }
+                    return true;
+                }
+                0xfe02 => {
+                    scalars.map_ctrl = data;
+                    scalars.asic.write_map_control(data);
+                    return true;
+                }
+                _ => {}
+            }
+        }
+
+        if scalars.asic.xband_owns_bus() {
+            if bank == 0xfb && (scalars.map_ctrl & MAP_INTERNAL_REGS != 0) {
+                match offset {
+                    0xc000..=0xc17f => {
+                        write_asic_register(scalars, offset, data);
+                        return true;
+                    }
+                    0xc180..=0xc1be => {
+                        if offset == 0xc188 {
+                            scalars.pump_soft_reset = data & 0x40 != 0;
+                        }
+                        return true;
+                    }
+                    _ => {}
+                }
+            }
+            self.write_direct_sram(scalars.asic, bank, offset, data);
+            return true;
+        }
+
+        if scalars.in_exception {
+            if bank == 0xfb && (scalars.map_ctrl & MAP_INTERNAL_REGS != 0) {
+                match offset {
+                    0xc000..=0xc17f => {
+                        write_asic_register(scalars, offset, data);
+                        return true;
+                    }
+                    0xc180..=0xc1be => {
+                        if offset == 0xc188 {
+                            scalars.pump_soft_reset = data & 0x40 != 0;
+                        }
+                        return true;
+                    }
+                    _ => {}
+                }
+            }
+            if bank == 0xe0 || in_bounded_sram(bank, offset, scalars.sram_base, scalars.sram_limit)
+            {
+                let _ = self.sram.write(usize::from(offset), data);
+                return true;
+            }
+            return false;
+        }
+
+        false
+    }
+
+    fn write_direct_sram(&mut self, asic: AsicState, bank: u8, offset: u16, data: u8) {
+        let low_start = self.identity.profile.direct_low_start_bank();
+        if (low_start..=0xdf).contains(&bank) {
+            if asic.direct_target(DirectWindow::Low) == DirectTarget::Sram {
+                let linear = usize::from(bank - low_start) * 0x1_0000 + usize::from(offset);
+                let _ = self.sram.write(linear & (XBAND_SRAM_BYTES - 1), data);
+            }
+        } else if bank == 0xe0 && asic.direct_target(DirectWindow::High) == DirectTarget::Sram {
+            let _ = self.sram.write(usize::from(offset), data);
+        }
+    }
+}
+
+fn in_bounded_sram(bank: u8, offset: u16, sram_base: u16, sram_limit: u16) -> bool {
+    if bank != 0x00 || sram_base >= sram_limit {
+        return false;
+    }
+    let start = usize::from(sram_base) * 64;
+    let end = (usize::from(sram_limit) * 64).min(XBAND_SRAM_BYTES);
+    let addr = usize::from(offset);
+    (start..end).contains(&addr)
+}
+
+fn read_asic_register(scalars: &XbandScalars, offset: u16, mdr: u8) -> u8 {
+    if (0xc000..0xc058).contains(&offset) {
+        let rel = offset - 0xc000;
+        let slot = usize::from(rel >> 3);
+        let Some(&addr) = scalars.patch_addr.get(slot) else {
+            return mdr;
+        };
+        let [b0, b1, b2, _] = addr.to_le_bytes();
+        return match rel & 7 {
+            0 => b0,
+            2 => b1,
+            4 => b2,
+            _ => mdr,
+        };
+    }
+    let [t0, t1, t2, _] = scalars.transition_addr.to_le_bytes();
+    let [sb0, sb1] = scalars.sram_base.to_le_bytes();
+    let [sl0, sl1] = scalars.sram_limit.to_le_bytes();
+    let [rb0, rb1] = scalars.replace_base.to_le_bytes();
+    let [pe0, pe1] = scalars.patch_enable.to_le_bytes();
+    match offset {
+        0xc070 => t0,
+        0xc072 => t1,
+        0xc074 => t2,
+        0xc0c0 => sb0,
+        0xc0c2 => sb1,
+        0xc0c8 => sl0,
+        0xc0ca => sl1,
+        0xc0d0 => rb0,
+        0xc0d2 => rb1,
+        0xc0d8 => pe0,
+        0xc0da => pe1,
+        0xc0e0 => scalars.rom_limit,
+        0xc0e8 => scalars.rom_base,
+        0xc168 => scalars.led_data,
+        0xc16a => scalars.led_dir,
+        _ => mdr,
+    }
+}
+
+fn write_asic_register(scalars: &mut XbandScalars, offset: u16, data: u8) {
+    if (0xc000..0xc058).contains(&offset) {
+        let rel = offset - 0xc000;
+        let slot = usize::from(rel >> 3);
+        if let Some(addr) = scalars.patch_addr.get_mut(slot) {
+            let mut bytes = addr.to_le_bytes();
+            match rel & 7 {
+                0 => bytes[0] = data,
+                2 => bytes[1] = data,
+                4 => bytes[2] = data,
+                _ => return,
+            }
+            bytes[3] = 0;
+            *addr = u32::from_le_bytes(bytes);
+        }
+        return;
+    }
+    match offset {
+        0xc070 | 0xc072 | 0xc074 => {
+            let mut bytes = scalars.transition_addr.to_le_bytes();
+            match offset {
+                0xc070 => bytes[0] = data,
+                0xc072 => bytes[1] = data,
+                _ => bytes[2] = data,
+            }
+            bytes[3] = 0;
+            scalars.transition_addr = u32::from_le_bytes(bytes);
+        }
+        0xc0c0 => scalars.sram_base = set_lo16(scalars.sram_base, data),
+        0xc0c2 => scalars.sram_base = set_hi16(scalars.sram_base, data),
+        0xc0c8 => scalars.sram_limit = set_lo16(scalars.sram_limit, data),
+        0xc0ca => scalars.sram_limit = set_hi16(scalars.sram_limit, data),
+        0xc0d0 => scalars.replace_base = set_lo16(scalars.replace_base, data),
+        0xc0d2 => scalars.replace_base = set_hi16(scalars.replace_base, data),
+        0xc0d8 => scalars.patch_enable = set_lo16(scalars.patch_enable, data),
+        0xc0da => scalars.patch_enable = set_hi16(scalars.patch_enable, data & 0xc7),
+        0xc0e0 => scalars.rom_limit = data,
+        0xc0e8 => scalars.rom_base = data,
+        0xc168 => scalars.led_data = data,
+        0xc16a => scalars.led_dir = data,
+        _ => {}
+    }
+}
+
+const fn set_lo16(word: u16, lo: u8) -> u16 {
+    u16::from_le_bytes([lo, word.to_le_bytes()[1]])
+}
+
+const fn set_hi16(word: u16, hi: u8) -> u16 {
+    u16::from_le_bytes([word.to_le_bytes()[0], hi])
+}
+
+/// Admit a verified stock SNES XBAND image (`snes-xband-us-v101` or
+/// `snes-xband-jp`) using SHA-1 and SHA-256.
+///
+/// # Errors
+/// Returns [`XbandFirmwareError`] if missing, mismatched, or unrecognized.
+pub fn admit_stock_firmware(
+    input: XbandFirmwareInput<'_>,
+) -> Result<VerifiedXbandFirmware, XbandFirmwareError> {
+    verify_stock_xband_firmware_with_hasher(input, |bytes| {
+        (Sha1::digest(bytes).into(), Sha256::digest(bytes).into())
+    })
+}
+
+/// Admit an SNES XBAND firmware image against an explicit specification
+/// (used by synthetic fixtures and explicit non-stock images).
+///
+/// # Errors
+/// Returns [`XbandFirmwareError`] on missing, wrong-role, wrong-length, or
+/// digest-mismatched inputs.
+pub fn admit_firmware(
+    expected: &XbandFirmwareSpec,
+    stock: bool,
+    input: XbandFirmwareInput<'_>,
+) -> Result<VerifiedXbandFirmware, XbandFirmwareError> {
+    verify_xband_firmware_with_hasher(expected, stock, input, |bytes| {
+        (Sha1::digest(bytes).into(), Sha256::digest(bytes).into())
+    })
+}
+
+/// Compute an [`XbandFirmwareSpec`] for an arbitrary synthetic or custom SNES
+/// XBAND ROM image without embedding any copyrighted firmware bytes.
+#[must_use]
+pub fn digest_firmware(
+    role_id: &'static str,
+    profile: XbandFirmwareProfile,
+    bytes: &[u8],
+) -> XbandFirmwareSpec {
+    XbandFirmwareSpec {
+        role_id,
+        bytes: bytes.len(),
+        sha1: Sha1::digest(bytes).into(),
+        sha256: Sha256::digest(bytes).into(),
+        profile,
+    }
+}
+
+/// Build a synthetic project-authored SNES XBAND ROM for unit/integration
+/// fixtures with `code` placed at `$00:8000` (and HiROM bank tags at offset
+/// `$0000` of every 64 KiB bank) and `reset_vector` at `$00:FFFC..=$00:FFFD`.
+#[must_use]
+pub fn synthetic_xband_rom(
+    profile: XbandFirmwareProfile,
+    code: &[u8],
+    reset_vector: u16,
+    tag_seed: u8,
+) -> Box<[u8]> {
+    let total = profile.rom_bytes();
+    let mut rom = vec![0u8; total];
+    let banks = total / 0x1_0000;
+    for bank in 0..banks {
+        let base = bank * 0x1_0000;
+        let bank_byte = u8::try_from(bank).unwrap_or(0);
+        if let Some(slot) = rom.get_mut(base) {
+            *slot = tag_seed.wrapping_add(bank_byte);
+        }
+    }
+    let copy_len = code.len().min(0x7fc0);
+    if let (Some(dst), Some(src)) = (rom.get_mut(0x8000..0x8000 + copy_len), code.get(..copy_len)) {
+        for (out, &byte) in dst.iter_mut().zip(src.iter()) {
+            *out = byte;
+        }
+    }
+    let [lo, hi] = reset_vector.to_le_bytes();
+    if let Some(slot) = rom.get_mut(0xfffc) {
+        *slot = lo;
+    }
+    if let Some(slot) = rom.get_mut(0xfffd) {
+        *slot = hi;
+    }
+    rom.into_boxed_slice()
+}

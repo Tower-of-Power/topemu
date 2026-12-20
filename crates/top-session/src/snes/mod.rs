@@ -43,8 +43,8 @@ use top_core::{
         Board, BootError, BootMode, DebugRequest, IplIdentity, IplRequest, Machine, Memory,
         Msu1Source, RtcBootPolicy, RtcDirtyState, RtcPersistRecord, SNES_MAX_INTERLACED_HEIGHT,
         SNES_PRESENT_WIDTH, Snes, SnesAvPrefix, SnesAvStage, SnesField, SnesLogicalTarget,
-        SnesMemoryWrite, SnesPresentBuffer, SnesPresentationInfo, StopOutcome,
-        board::PowerOnPolicy, cart::Mapper,
+        SnesMemoryWrite, SnesPresentBuffer, SnesPresentationInfo, StopOutcome, XbandFirmwareInput,
+        XbandFirmwareSpec, board::PowerOnPolicy, cart::Mapper,
     },
 };
 use top_host_api::{
@@ -184,6 +184,31 @@ pub struct SnesBoot<'a> {
     pub machine_altering_options: Vec<String>,
 }
 
+/// Boot parameters for constructing an SNES XBAND + game pass-through [`SnesSession`].
+pub struct SnesXbandBoot<'a> {
+    pub board: Board,
+    pub xband_firmware: XbandFirmwareInput<'a>,
+    /// Enable HACK-0022 disconnected Rockwell modem status (`$FB:C1BC`/`$FB:C196`).
+    pub offline_modem: bool,
+    /// Optional 64 KiB persisted XBAND SRAM image loaded before first guest execution.
+    pub initial_xband_sram: Option<&'a [u8]>,
+    pub game_mapper: Mapper,
+    /// Normalized canonical game PRG bytes (already resolved through D8).
+    pub game_rom: Box<[u8]>,
+    pub game_sram_len: usize,
+    pub game_battery_backed: bool,
+    /// Optional persisted game SRAM image (separate from XBAND SRAM).
+    pub initial_game_sram: Option<&'a [u8]>,
+    pub power: PowerOnPolicy,
+    pub instance: NonZeroU64,
+    pub ipl: IplRequest<'a>,
+    pub mode: BootMode,
+    /// Attach the Port 2 XBAND serial keyboard at cold boot.
+    pub xband_keyboard_port2: bool,
+    /// Any additional machine-altering options active at boot (refused under claims).
+    pub machine_altering_options: Vec<String>,
+}
+
 /// Error constructing a [`SnesSession`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SnesBootError {
@@ -273,6 +298,7 @@ pub struct SnesSession {
     last_audio_complete: bool,
     pub(crate) next_index: u64,
     saves: Option<saves::SnesSaves>,
+    xband_saves: Option<saves::SnesSaves>,
     confirmed_rtc: Option<(RtcPersistRecord, RtcDirtyState)>,
     pending_rtc: Option<(RtcPersistRecord, u64)>,
     initial_sram_sha256: [u8; 32],
@@ -350,6 +376,103 @@ impl SnesSession {
         Self::finish_boot(system, boot)
     }
 
+    /// Construct and boot a stock SNES XBAND + game pass-through session.
+    ///
+    /// # Errors
+    /// Refuses missing/unrecognized XBAND firmware, incompatible game boards or
+    /// extents, invalid IPL, or wrong-length initial XBAND/game SRAM.
+    pub fn boot_with_xband(boot: SnesXbandBoot<'_>) -> Result<Self, SnesBootError> {
+        let system = System::snes_boot_with_xband(
+            boot.board,
+            boot.xband_firmware,
+            boot.offline_modem,
+            boot.game_mapper,
+            boot.game_rom,
+            boot.game_sram_len,
+            boot.power,
+            boot.instance,
+            boot.ipl,
+            boot.mode,
+        )
+        .map_err(SnesBootError::Machine)?;
+        Self::finish_xband_boot(
+            system,
+            boot.offline_modem,
+            boot.initial_xband_sram,
+            boot.game_battery_backed,
+            boot.initial_game_sram,
+            boot.xband_keyboard_port2,
+            boot.machine_altering_options,
+        )
+    }
+
+    /// Construct and boot an SNES XBAND + game session verified against an
+    /// explicit firmware specification (for synthetic fixtures or custom builds).
+    ///
+    /// # Errors
+    /// See [`Self::boot_with_xband`].
+    pub fn boot_with_xband_spec(
+        expected: &XbandFirmwareSpec,
+        stock: bool,
+        boot: SnesXbandBoot<'_>,
+    ) -> Result<Self, SnesBootError> {
+        let system = System::snes_boot_with_xband_spec(
+            boot.board,
+            expected,
+            stock,
+            boot.xband_firmware,
+            boot.offline_modem,
+            boot.game_mapper,
+            boot.game_rom,
+            boot.game_sram_len,
+            boot.power,
+            boot.instance,
+            boot.ipl,
+            boot.mode,
+        )
+        .map_err(SnesBootError::Machine)?;
+        Self::finish_xband_boot(
+            system,
+            boot.offline_modem,
+            boot.initial_xband_sram,
+            boot.game_battery_backed,
+            boot.initial_game_sram,
+            boot.xband_keyboard_port2,
+            boot.machine_altering_options,
+        )
+    }
+
+    fn finish_xband_boot(
+        mut system: System<Snes>,
+        offline_modem: bool,
+        initial_xband_sram: Option<&[u8]>,
+        game_battery_backed: bool,
+        initial_game_sram: Option<&[u8]>,
+        xband_keyboard_port2: bool,
+        mut machine_altering_options: Vec<String>,
+    ) -> Result<Self, SnesBootError> {
+        if let Some(sram) = initial_xband_sram {
+            system
+                .snes_xband_import_sram(sram)
+                .map_err(SnesBootError::InitialSram)?;
+        }
+        if let Some(sram) = initial_game_sram {
+            system
+                .snes_import_initial_sram(sram)
+                .map_err(SnesBootError::InitialSram)?;
+        }
+        if xband_keyboard_port2 {
+            let _ = system.snes_set_xband_keyboard(true);
+        }
+        if offline_modem {
+            machine_altering_options.push(String::from("HACK-0022"));
+        }
+        let mut session = Self::from_system(system, game_battery_backed);
+        session.machine_altering_options = machine_altering_options;
+        session.refresh_identity();
+        Ok(session)
+    }
+
     fn finish_boot(mut system: System<Snes>, boot: SnesBoot<'_>) -> Result<Self, SnesBootError> {
         if let Some(sram) = boot.initial_sram {
             system
@@ -416,6 +539,17 @@ impl SnesSession {
             };
             saves::SnesSaves::new(key, system.snes_sram())
         });
+        let xband_saves = system
+            .snes_xband_boot_identity()
+            .zip(system.snes_xband_sram())
+            .map(|(id, bytes)| {
+                let key = SnesSaveKey {
+                    normalized_prg_sha256: id.rom_sha256,
+                    sram_bytes: bytes.len(),
+                    mapper_family: 0x7c | id.profile.identity(),
+                };
+                saves::SnesSaves::new(key, bytes)
+            });
         let identity = build_identity(&system, initial_sram_sha256, false, false);
         let confirmed_rtc = system.snes_rtc_persistence();
         let (option_categories, option_defs) = snes_option_schema();
@@ -432,6 +566,7 @@ impl SnesSession {
             last_audio_complete: false,
             next_index: 0,
             saves,
+            xband_saves,
             confirmed_rtc,
             pending_rtc: None,
             initial_sram_sha256,
@@ -509,6 +644,36 @@ impl SnesSession {
     #[must_use]
     pub const fn multitap_enabled(&self) -> bool {
         self.system.snes_multitap_enabled()
+    }
+
+    #[must_use]
+    pub const fn has_xband(&self) -> bool {
+        self.system.snes_has_xband()
+    }
+
+    #[must_use]
+    pub fn set_xband_keyboard(&mut self, attached: bool) -> bool {
+        self.system.snes_set_xband_keyboard(attached)
+    }
+
+    #[must_use]
+    pub fn xband_keyboard_attached(&self) -> bool {
+        self.system.snes_xband_keyboard_attached()
+    }
+
+    #[must_use]
+    pub fn xband_keyboard_push_scancode(&mut self, byte: u8) -> bool {
+        self.system.snes_xband_keyboard_push_scancode(byte)
+    }
+
+    #[must_use]
+    pub fn xband_keyboard_push_make(&mut self, code: u8, extended: bool) -> bool {
+        self.system.snes_xband_keyboard_push_make(code, extended)
+    }
+
+    #[must_use]
+    pub fn xband_keyboard_push_break(&mut self, code: u8, extended: bool) -> bool {
+        self.system.snes_xband_keyboard_push_break(code, extended)
     }
 
     #[must_use]

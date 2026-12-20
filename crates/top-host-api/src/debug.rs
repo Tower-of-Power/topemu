@@ -2866,6 +2866,8 @@ pub mod snes {
     pub const CX4_DATA_ROM: AddressSpace = AddressSpace(22);
     pub const BSX_PSRAM: AddressSpace = AddressSpace(26);
     pub const BSX_FLASH: AddressSpace = AddressSpace(27);
+    pub const XBAND_ROM: AddressSpace = AddressSpace(36);
+    pub const XBAND_SRAM: AddressSpace = AddressSpace(37);
     pub const CPU_MASK: TraceCpuMask = TraceCpuMask::from_bits(1 << 4);
     pub const SMP_MASK: TraceCpuMask = TraceCpuMask::from_bits(1 << 5);
     pub const SA1_MASK: TraceCpuMask = TraceCpuMask::from_bits(1 << 6);

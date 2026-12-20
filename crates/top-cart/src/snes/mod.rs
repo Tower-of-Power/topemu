@@ -389,6 +389,7 @@ mod cx4;
 mod msu1;
 mod nec;
 mod resolve;
+mod xband;
 #[cfg(any(feature = "board-exceptions", feature = "identify"))]
 pub use bsx::verify_bsx_base_rom;
 pub use bsx::{
@@ -435,6 +436,15 @@ pub use resolve::{
     SlotMediaRole, SnesResolveError, SramKind, deinterleave, inspect_copier_prefix,
     normalize_layout, resolve_board, resolve_header_fallback, score_headers, slot_media_role,
 };
+pub use xband::{
+    VerifiedXbandFirmware, XBAND_JP, XBAND_JP_BYTES, XBAND_JP_ROLE_ID, XBAND_SRAM_BYTES,
+    XBAND_US_V101, XBAND_US_V101_BYTES, XBAND_US_V101_ROLE_ID, XbandFirmwareError,
+    XbandFirmwareInput, XbandFirmwareProfile, XbandFirmwareSpec, identify_snes_xband_sha256,
+    snes_xband_header_fingerprint, verify_stock_xband_firmware_with_hasher,
+    verify_xband_firmware_with_hasher, xband_compatible_game_mapper, xband_compatible_nec,
+};
+#[cfg(any(feature = "board-exceptions", feature = "identify"))]
+pub use xband::{verify_stock_xband_firmware, verify_xband_firmware};
 
 /// Super FX package selected by the resolved cartridge profile (Super FX §8).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

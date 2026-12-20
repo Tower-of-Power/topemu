@@ -36,14 +36,16 @@ topemu --headless --script FILE\n       \
 topemu --headless-mega-cd BIOS [FIELDS] [--region usa|europe|japan]\n       \
 topemu --headless-cd ROM CUE|- BIOS [FIELDS]\n       \
 topemu --headless ROM --device megasd [--cue PATH] [--firmware 1.03|1.04]\n       \
-topemu --headless ROM --device m92 [--cue PATH] [--fields N]";
+topemu --headless ROM --device m92 [--cue PATH] [--fields N]\n       \
+topemu --headless XBAND --xband-game GAME [--fields N] [--no-offline-modem] [--keyboard]";
 
 const USAGE_INLINE: &str = "usage: topemu [ROM] [--gdb [ADDR]] [--gdb-read-only] [--living-room], \
 topemu --headless --script FILE, \
 topemu --headless-mega-cd BIOS [FIELDS] [--region usa|europe|japan], \
 topemu --headless-cd ROM CUE|- BIOS [FIELDS], \
 topemu --headless ROM --device megasd [--cue PATH] [--firmware 1.03|1.04], \
-or topemu --headless ROM --device m92 [--cue PATH] [--fields N]";
+topemu --headless ROM --device m92 [--cue PATH] [--fields N], \
+or topemu --headless XBAND --xband-game GAME [--fields N] [--no-offline-modem] [--keyboard]";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct GdbLaunch {
@@ -300,8 +302,52 @@ fn run() -> io::Result<()> {
                 fields,
             )
         }
+        [mode, xband, flag, game, rest @ ..] if mode == "--headless" && flag == "--xband-game" => {
+            run_headless_xband_args(xband, game, rest)
+        }
         _ => desktop::run(parse_desktop_args(&args)?),
     }
+}
+
+fn run_headless_xband_args(xband: &OsString, game: &OsString, rest: &[OsString]) -> io::Result<()> {
+    let mut fields = 3u32;
+    let mut offline_modem = true;
+    let mut keyboard = false;
+    let mut idx = 0usize;
+    while idx < rest.len() {
+        match rest[idx].to_str() {
+            Some("--fields") => {
+                let value = rest
+                    .get(idx + 1)
+                    .ok_or_else(|| io::Error::other("Expected number after --fields."))?;
+                fields = value
+                    .to_string_lossy()
+                    .parse()
+                    .map_err(|_| io::Error::other("FIELDS must be a number."))?;
+                idx += 2;
+            }
+            Some("--no-offline-modem") => {
+                offline_modem = false;
+                idx += 1;
+            }
+            Some("--keyboard") => {
+                keyboard = true;
+                idx += 1;
+            }
+            _ => {
+                return Err(io::Error::other(
+                    "Expected [--fields N] [--no-offline-modem] [--keyboard].",
+                ));
+            }
+        }
+    }
+    headless::run_snes_xband(
+        Path::new(xband),
+        Path::new(game),
+        fields,
+        offline_modem,
+        keyboard,
+    )
 }
 
 pub(crate) struct GameRuntime {
