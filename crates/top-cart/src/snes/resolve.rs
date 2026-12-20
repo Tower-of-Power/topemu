@@ -113,7 +113,7 @@ impl BoardProfile {
             && match self.mapper {
                 Mapper::SuperFx { battery, .. } => battery == self.sram.is_battery(),
                 Mapper::Sdd1 => matches!(self.sram, SramKind::None | SramKind::Battery(_)),
-                Mapper::Obc1 { .. } | Mapper::Spc7110 { .. } | Mapper::SharpRtc => {
+                Mapper::Obc1 { .. } | Mapper::Spc7110 { .. } | Mapper::SharpRtc | Mapper::St018 => {
                     self.sram.is_battery()
                 }
                 Mapper::LoRom { .. }
@@ -446,7 +446,11 @@ fn score_header_at(canonical: &[u8], location: HeaderLocation) -> Option<Interna
     if mode_matches {
         score += 1;
     }
-    if cart_type < 0x08
+    if (location == HeaderLocation::LoRom
+        && map_mode == 0x30
+        && cart_type == 0xf5
+        && canonical.get(base - 1) == Some(&0x02))
+        || cart_type < 0x08
         || matches!(
             (mode_base, cart_type),
             (0x23, 0x34 | 0x35)
@@ -518,7 +522,7 @@ pub fn resolve_header_fallback(
         return Err(SnesResolveError::AmbiguousBoard);
     }
     let winner = winners[0];
-    let mapper = mapper_from_header(winner, canonical.len())?;
+    let mapper = mapper_from_header(winner, canonical)?;
     let sram = sram_from_header(winner)?;
     if !mapper.accepts(canonical.len(), sram.bytes()) {
         return Err(SnesResolveError::InconsistentHeader(
@@ -538,7 +542,15 @@ pub fn resolve_header_fallback(
     ))
 }
 
-fn mapper_from_header(winner: InternalHeader, len: usize) -> Result<Mapper, SnesResolveError> {
+fn mapper_from_header(winner: InternalHeader, rom: &[u8]) -> Result<Mapper, SnesResolveError> {
+    let len = rom.len();
+    if winner.location == HeaderLocation::LoRom
+        && winner.map_mode == 0x30
+        && winner.cart_type == 0xf5
+        && rom.get(winner.location.title_offset() - 1) == Some(&0x02)
+    {
+        return Ok(Mapper::St018);
+    }
     if winner.location == HeaderLocation::ExLoRom
         || (winner.mode_base() == 0x22
             && !(winner.location == HeaderLocation::LoRom
@@ -713,6 +725,21 @@ pub fn resolve_board(
             row.canonical_sha256 == canonical_sha256 && row.canonical_len == canonical.len()
         })
         .collect();
+    #[cfg(any(feature = "board-exceptions", feature = "identify"))]
+    if canonical.len() == super::ST018_CART_ROM_BYTES {
+        use sha1::{Digest, Sha1};
+        let digest: [u8; 20] = Sha1::digest(canonical).into();
+        if digest == super::st018::ST018_CART_SHA1 {
+            let profile = super::St018BoardSpec.profile(BoardTier::HashCatalogue);
+            if matches
+                .iter()
+                .any(|entry| !entry.profile.same_hardware(profile))
+            {
+                return Err(SnesResolveError::AmbiguousBoard);
+            }
+            return Ok(profile);
+        }
+    }
     if let Some(first) = matches.first() {
         if matches
             .iter()

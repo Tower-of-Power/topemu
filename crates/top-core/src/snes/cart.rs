@@ -487,6 +487,7 @@ pub(super) fn select(
         return (ram_len != 0).then(|| Select::Sram(raw % ram_len));
     }
     let sram = match mapper {
+        Mapper::St018 if bank & 0x7f >= 0x70 => Some(offset),
         Mapper::LoRom { full_sram, .. } if bank & 0x7f >= 0x70 && (!upper || full_sram) => {
             let stride = if full_sram { 0x10000 } else { 0x8000 };
             Some((bank & 0x0f) * stride + offset)
@@ -505,6 +506,9 @@ pub(super) fn select(
         return Some(Select::Sram(raw & (ram_len - 1)));
     }
     let raw = match mapper {
+        Mapper::St018 if upper || (0x40..=0x6f).contains(&(bank & 0x7f)) => {
+            (bank & 0x7f) * 0x8000 + (offset & 0x7fff)
+        }
         Mapper::LoRom { .. } | Mapper::Obc1 { .. }
             if upper
                 || full

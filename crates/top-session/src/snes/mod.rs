@@ -42,9 +42,9 @@ use top_core::{
     snes::{
         Board, BootError, BootMode, DebugRequest, IplIdentity, IplRequest, Machine, Memory,
         Msu1Source, RtcBootPolicy, RtcDirtyState, RtcPersistRecord, SNES_MAX_INTERLACED_HEIGHT,
-        SNES_PRESENT_WIDTH, Snes, SnesAvPrefix, SnesAvStage, SnesField, SnesLogicalTarget,
-        SnesMemoryWrite, SnesPresentBuffer, SnesPresentationInfo, StopOutcome,
-        board::PowerOnPolicy, cart::Mapper,
+        SNES_PRESENT_WIDTH, ST018_SRAM_BYTES, Snes, SnesAvPrefix, SnesAvStage, SnesField,
+        SnesLogicalTarget, SnesMemoryWrite, SnesPresentBuffer, SnesPresentationInfo,
+        St018FirmwareInput, StopOutcome, board::PowerOnPolicy, cart::Mapper,
     },
 };
 use top_host_api::{
@@ -309,11 +309,14 @@ impl SnesSession {
     ///
     /// # Errors
     /// Refuses invalid firmware, cartridge extents, initial SRAM or clock seed.
-    pub fn boot_with_rtc(boot: SnesBoot<'_>, rtc: RtcBootPolicy) -> Result<Self, SnesBootError> {
+    pub fn boot_with_rtc(
+        mut boot: SnesBoot<'_>,
+        rtc: RtcBootPolicy,
+    ) -> Result<Self, SnesBootError> {
         let system = System::snes_boot_with_rtc(
             boot.board,
             boot.mapper,
-            boot.rom,
+            core::mem::take(&mut boot.rom),
             boot.sram_len,
             boot.power,
             boot.instance,
@@ -332,15 +335,41 @@ impl SnesSession {
     /// Refuses incompatible board combinations, invalid MSU-1 manifests,
     /// missing/invalid IPL, invalid cartridge extents, or wrong-length initial SRAM.
     pub fn boot_with_msu1(
-        boot: SnesBoot<'_>,
+        mut boot: SnesBoot<'_>,
         msu1: Arc<dyn Msu1Source>,
     ) -> Result<Self, SnesBootError> {
         let system = System::snes_boot_with_msu1(
             boot.board,
             boot.mapper,
-            boot.rom,
+            core::mem::take(&mut boot.rom),
             boot.sram_len,
             msu1,
+            boot.power,
+            boot.instance,
+            boot.ipl,
+            boot.mode,
+        )
+        .map_err(SnesBootError::Machine)?;
+        Self::finish_boot(system, boot)
+    }
+
+    /// Boot a resolved ST018 cartridge with explicitly supplied canonical firmware.
+    ///
+    /// # Errors
+    /// Refuses incompatible board wiring, invalid firmware, IPL or initial SRAM.
+    #[must_use = "boot returns the constructed session"]
+    pub fn boot_with_st018(
+        mut boot: SnesBoot<'_>,
+        firmware: St018FirmwareInput<'_>,
+    ) -> Result<Self, SnesBootError> {
+        if boot.mapper != Mapper::St018 || boot.sram_len != ST018_SRAM_BYTES || !boot.battery_backed
+        {
+            return Err(SnesBootError::Machine(BootError::CartridgeExtent));
+        }
+        let system = System::snes_boot_with_st018(
+            boot.board,
+            core::mem::take(&mut boot.rom),
+            firmware,
             boot.power,
             boot.instance,
             boot.ipl,

@@ -52,6 +52,8 @@ mod nec_dsp_tests;
 #[cfg(test)]
 mod ppu_tests;
 #[cfg(test)]
+mod st018_tests;
+#[cfg(test)]
 mod tests;
 
 pub use chips::bsx_st::{
@@ -88,6 +90,7 @@ pub use scheduler::{
 };
 pub use state::BootError;
 pub use sys::Board;
+pub use top_arm::armv3::{Arm60State as St018Registers, ArmInstruction as St018Instruction};
 pub use top_audio::SnesSample;
 pub use top_bus::av::{PixelCode, Span};
 pub use top_cart::snes::{
@@ -111,6 +114,11 @@ pub use top_cart::snes::{
     VerifiedCx4Firmware, VerifiedNecFirmware, classify_bsx_broadcast, msu1_compatible_mapper,
     msu1_compatible_nec, pack_data_rom_word as cx4_pack_data_rom_word, parse_bsx_pack_header,
     parse_msu1_pcm_header, resolve_nec_revision, unpack_data_rom_word as cx4_unpack_data_rom_word,
+};
+pub use top_cart::snes::{
+    CANONICAL_ST018_FIRMWARE, ST018_CART_ROM_BYTES, ST018_COMBINED_ROM_BYTES, ST018_DATA_ROM_BYTES,
+    ST018_PROGRAM_ROM_BYTES, ST018_SRAM_BYTES, St018BoardSpec, St018FirmwareError,
+    St018FirmwareInput, St018FirmwareRole, St018FirmwareSpec, St018RomDigests,
 };
 pub use top_gsu::GsuScalars;
 pub use top_hg51b::{

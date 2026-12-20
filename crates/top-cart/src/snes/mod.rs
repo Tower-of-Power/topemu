@@ -389,6 +389,7 @@ mod cx4;
 mod msu1;
 mod nec;
 mod resolve;
+mod st018;
 #[cfg(any(feature = "board-exceptions", feature = "identify"))]
 pub use bsx::verify_bsx_base_rom;
 pub use bsx::{
@@ -434,6 +435,14 @@ pub use resolve::{
     LayoutCandidateDiagnostic, MAX_EXHIROM, MAX_PLAIN_ROM, ManifestBoard, NormalizedLayout,
     SlotMediaRole, SnesResolveError, SramKind, deinterleave, inspect_copier_prefix,
     normalize_layout, resolve_board, resolve_header_fallback, score_headers, slot_media_role,
+};
+#[cfg(any(feature = "board-exceptions", feature = "identify"))]
+pub use st018::verify_st018_firmware;
+pub use st018::{
+    CANONICAL_ST018_FIRMWARE, ST018_CART_ROM_BYTES, ST018_COMBINED_ROM_BYTES, ST018_DATA_ROM_BYTES,
+    ST018_PROGRAM_ROM_BYTES, ST018_SRAM_BYTES, St018BoardSpec, St018FirmwareError,
+    St018FirmwareInput, St018FirmwareRole, St018FirmwareSpec, St018RomDigests,
+    VerifiedSt018Firmware, verify_st018_firmware_with_hasher,
 };
 
 /// Super FX package selected by the resolved cartridge profile (Super FX §8).
@@ -508,6 +517,8 @@ pub enum Mapper {
     Cx4 {
         two_rom: bool,
     },
+    /// Seta ST018 on the battery-backed SHVC-1DE3B-01 board.
+    St018,
     /// Satellaview (BS-X) MCC cartridge composition (offline profile).
     Bsx {
         receiver: bool,
@@ -538,6 +549,7 @@ impl Mapper {
             return rom > 0 && rom <= 0x20_0000 && sram == 0;
         }
         let rom_ok = match self {
+            Self::St018 => return rom == ST018_CART_ROM_BYTES && sram == ST018_SRAM_BYTES,
             Self::Sdd1 => return rom > 0 && rom <= 0x80_0000 && matches!(sram, 0 | 0x2000),
             Self::Spc7110 { .. } => {
                 return matches!(rom, 0x20_0000 | 0x30_0000 | 0x50_0000) && sram == 0x2000;
@@ -558,6 +570,7 @@ impl Mapper {
             Self::SuperFx { .. }
             | Self::Cx4 { .. }
             | Self::Bsx { .. }
+            | Self::St018
             | Self::Sdd1
             | Self::Spc7110 { .. }
             | Self::Obc1 { .. } => 0,
@@ -573,6 +586,12 @@ impl Mapper {
             0x31 => Some(Self::Cx4 { two_rom: true }),
             _ => None,
         }
+    }
+
+    /// Decode the ST018 board identity.
+    #[must_use]
+    pub const fn from_st018_identity(tag: u8) -> Option<Self> {
+        if tag == 0x78 { Some(Self::St018) } else { None }
     }
 
     /// Decode BS-X wiring identifiers (`0x60..=0x63`) used by movie and state identities.
@@ -632,6 +651,7 @@ impl Mapper {
             Self::Sa1 { battery: true } => 0x21,
             Self::Cx4 { two_rom: false } => 0x30,
             Self::Cx4 { two_rom: true } => 0x31,
+            Self::St018 => 0x78,
             Self::Sdd1 => 0x50,
             Self::Spc7110 { rtc: false } => 0x51,
             Self::Spc7110 { rtc: true } => 0x52,

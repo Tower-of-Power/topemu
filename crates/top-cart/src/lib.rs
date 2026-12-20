@@ -144,6 +144,7 @@
 //! [U-0120]: archived source
 #![no_std]
 #![forbid(unsafe_code)]
+#![deny(clippy::float_arithmetic)]
 
 extern crate alloc;
 

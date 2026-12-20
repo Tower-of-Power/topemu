@@ -981,6 +981,82 @@ impl System<Snes> {
         top_upd77c25::disassemble_bytes(variant, pc, bytes)
     }
 
+    /// Whether the cartridge has an ST018 coprocessor.
+    #[must_use]
+    pub const fn snes_has_st018(&self) -> bool {
+        self.machine.sys.st018.is_some()
+    }
+
+    /// ARMv3 register and processor status snapshot.
+    #[must_use]
+    pub fn snes_st018_registers(&self) -> Option<super::St018Registers> {
+        self.machine.sys.state.st018.as_ref().map(|s| s.arm)
+    }
+
+    /// Current logical ARM instruction address.
+    #[must_use]
+    pub fn snes_st018_pc(&self) -> Option<u32> {
+        self.machine.sys.state.st018.as_ref()?.pc()
+    }
+
+    /// Physical ST018 program ROM.
+    #[must_use]
+    pub fn snes_st018_program_rom(&self) -> Option<&[u8]> {
+        Some(&self.machine.sys.st018.as_ref()?.program)
+    }
+
+    /// Physical ST018 data ROM.
+    #[must_use]
+    pub fn snes_st018_data_rom(&self) -> Option<&[u8]> {
+        Some(&self.machine.sys.st018.as_ref()?.data)
+    }
+
+    /// Physical ST018 volatile work RAM.
+    #[must_use]
+    pub fn snes_st018_ram(&self) -> Option<&[u8]> {
+        Some(self.machine.sys.st018.as_ref()?.ram.bytes())
+    }
+
+    /// Read one ST018 logical byte without affecting the mailbox or clock.
+    #[must_use]
+    pub fn snes_st018_peek(&self, address: u32) -> Option<u8> {
+        let m = &self.machine.sys;
+        let value = m
+            .st018
+            .as_ref()?
+            .peek(m.state.st018.as_ref()?, address, top_arm::Size::Byte);
+        u8::try_from(value).ok()
+    }
+
+    /// Decode one aligned ST018 ARMv3 instruction.
+    #[must_use]
+    pub fn snes_st018_disassemble(&self, address: u32) -> Option<super::St018Instruction> {
+        if address & 3 != 0 {
+            return None;
+        }
+        let m = &self.machine.sys;
+        let s = m.state.st018.as_ref()?;
+        let chip = m.st018.as_ref()?;
+        let opcode = s
+            .prefetched_opcode(address)
+            .unwrap_or_else(|| chip.peek(s, address, top_arm::Size::Word));
+        Some(super::St018Instruction { opcode, address })
+    }
+
+    /// Decode four little-endian bytes as an ST018 ARMv3 instruction.
+    #[must_use]
+    pub fn snes_st018_disassemble_bytes(
+        &self,
+        address: u32,
+        bytes: &[u8],
+    ) -> Option<super::St018Instruction> {
+        if !self.snes_has_st018() || address & 3 != 0 {
+            return None;
+        }
+        let opcode = u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?);
+        Some(super::St018Instruction { opcode, address })
+    }
+
     /// Whether an LLE Capcom Cx4 (`HG51B169`) is attached to the cartridge.
     #[must_use]
     pub const fn snes_has_cx4(&self) -> bool {

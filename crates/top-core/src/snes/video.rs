@@ -550,6 +550,14 @@ impl DebugObserver for StageObserver<'_, '_> {
         self.inner.nec_retired(at, pc, regs)
     }
 
+    fn st018_execute(&self, pc: u32) -> bool {
+        self.inner.st018_execute(pc)
+    }
+
+    fn st018_retired(&mut self, at: Time, pc: u32, regs: &super::St018Registers) -> bool {
+        self.inner.st018_retired(at, pc, regs)
+    }
+
     fn cx4_execute(&self, pc: u32) -> bool {
         self.inner.cx4_execute(pc)
     }
