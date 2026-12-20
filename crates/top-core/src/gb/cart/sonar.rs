@@ -211,3 +211,291 @@
 //!    `src/gb/mbc.c:355–370,424–454`.
 //! 10. ares contributors, [ares](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/mia/medium/game-boy.cpp#L107-L120),
 //!     `mia/medium/game-boy.cpp:107–120`.
+
+use top_state::Pod;
+use top_time::{GbTimebase, Time};
+
+use crate::SubmitError;
+
+/// Maximum owned sample bytes in one water-column profile event.
+pub const SONAR_MAX_PROFILE_BYTES: usize = 256;
+
+/// Fixed capacity of the deterministic pending water-column profile queue.
+pub const SONAR_EVENT_SLOTS: usize = 8;
+
+/// One timestamped Pocket Sonar water-column profile event on `DomainId::Gb`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+pub struct SonarProfileEvent {
+    /// Scheduled delivery tick on `DomainId::Gb`, or `None` when the slot is vacant.
+    #[id(1)]
+    pub at: Option<u64>,
+    /// Monotonic admission sequence number for same-tick tie-breaking.
+    #[id(2)]
+    pub order: u64,
+    /// Number of valid sample bytes (`0..=SONAR_MAX_PROFILE_BYTES`); `0` clears the profile.
+    #[id(3)]
+    pub len: u16,
+    /// Owned echo sample bytes in port-read order, preserving high bits verbatim.
+    #[id(4)]
+    pub samples: [u8; SONAR_MAX_PROFILE_BYTES],
+}
+
+impl SonarProfileEvent {
+    /// Empty queue slot marker.
+    pub const VACANT: Self = Self {
+        at: None,
+        order: 0,
+        len: 0,
+        samples: [0; SONAR_MAX_PROFILE_BYTES],
+    };
+}
+
+/// Deterministic volatile state of the Bandai Pocket Sonar cartridge mapper.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+pub struct SonarRegs {
+    /// `ROMB` (`$2000–$3FFF`): 5-bit switchable ROM bank (`1..=31`; zero maps to 1).
+    #[id(1)]
+    pub rom_bank: u8,
+    /// `$6000–$7FFF` bit 0: sonar mode enable latch.
+    #[id(2)]
+    pub sonar_mode: bool,
+    /// `$4000–$5FFF` bit 0: ping output line latch.
+    #[id(3)]
+    pub ping_high: bool,
+    /// Eight-bit readback latch holding the last returned echo sample (`$00` at reset).
+    #[id(4)]
+    pub sample_latch: u8,
+    /// Length of the current environmental water-column profile (`0..=256`).
+    #[id(5)]
+    pub current_len: u16,
+    /// Current environmental water-column profile (`[current_len..]` zeroed).
+    #[id(6)]
+    pub current_profile: [u8; SONAR_MAX_PROFILE_BYTES],
+    /// Length of the immutable snapshot captured on the last accepted ping (`0..=256`).
+    #[id(7)]
+    pub active_len: u16,
+    /// Read cursor into `active_profile` (`0..=active_len`).
+    #[id(8)]
+    pub active_cursor: u16,
+    /// Immutable snapshot of the water-column profile for the in-flight ping.
+    #[id(9)]
+    pub active_profile: [u8; SONAR_MAX_PROFILE_BYTES],
+    /// Next monotonic admission order for queued profile updates.
+    #[id(10)]
+    pub next_order: u64,
+    /// Number of occupied slots at the front of `events` (`0..=SONAR_EVENT_SLOTS`).
+    #[id(11)]
+    pub event_len: u8,
+    /// Queued host profile updates ordered by `(at, order)`.
+    #[id(12)]
+    pub events: [SonarProfileEvent; SONAR_EVENT_SLOTS],
+}
+
+impl SonarRegs {
+    /// Cold power-on defaults: bank 1, mode disabled, output low, no profile, latch `$00`.
+    #[must_use]
+    pub const fn cold() -> Self {
+        Self {
+            rom_bank: 1,
+            sonar_mode: false,
+            ping_high: false,
+            sample_latch: 0x00,
+            current_len: 0,
+            current_profile: [0; SONAR_MAX_PROFILE_BYTES],
+            active_len: 0,
+            active_cursor: 0,
+            active_profile: [0; SONAR_MAX_PROFILE_BYTES],
+            next_order: 0,
+            event_len: 0,
+            events: [SonarProfileEvent::VACANT; SONAR_EVENT_SLOTS],
+        }
+    }
+
+    /// Validate register domains, slice lengths, padding zeros and event-queue ordering.
+    #[must_use]
+    pub fn valid(&self) -> bool {
+        let current_len = usize::from(self.current_len);
+        let active_len = usize::from(self.active_len);
+        let event_len = usize::from(self.event_len);
+        if !(1..=31).contains(&self.rom_bank)
+            || current_len > SONAR_MAX_PROFILE_BYTES
+            || active_len > SONAR_MAX_PROFILE_BYTES
+            || self.active_cursor > self.active_len
+            || event_len > SONAR_EVENT_SLOTS
+        {
+            return false;
+        }
+        if !self.current_profile[current_len..].iter().all(|&b| b == 0)
+            || !self.active_profile[active_len..].iter().all(|&b| b == 0)
+        {
+            return false;
+        }
+        let mut prev: Option<(u64, u64)> = None;
+        for (idx, ev) in self.events.iter().enumerate() {
+            if idx < event_len {
+                let Some(at) = ev.at else {
+                    return false;
+                };
+                let len = usize::from(ev.len);
+                if at >= GbTimebase::HORIZON
+                    || ev.order >= self.next_order
+                    || len > SONAR_MAX_PROFILE_BYTES
+                    || !ev.samples[len..].iter().all(|&b| b == 0)
+                {
+                    return false;
+                }
+                if prev.is_some_and(|p| p >= (at, ev.order)) {
+                    return false;
+                }
+                prev = Some((at, ev.order));
+            } else if *ev != SonarProfileEvent::VACANT {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Console reset policy: clear mapper and in-flight echo state while preserving
+    /// the current environmental water-column profile and future accepted events.
+    pub const fn reset(&mut self) {
+        self.rom_bank = 1;
+        self.sonar_mode = false;
+        self.ping_high = false;
+        self.sample_latch = 0x00;
+        self.active_len = 0;
+        self.active_cursor = 0;
+        self.active_profile = [0; SONAR_MAX_PROFILE_BYTES];
+    }
+
+    /// Decode and latch a ROM-window control write (`$0000–$7FFF`).
+    pub const fn write_rom(&mut self, addr: u16, value: u8) {
+        match addr {
+            0x2000..=0x3fff => {
+                let bank = value & 0x1f;
+                self.rom_bank = if bank == 0 { 1 } else { bank };
+            }
+            0x4000..=0x5fff => {
+                let was_high = self.ping_high;
+                self.ping_high = (value & 0x01) != 0;
+                if was_high && value == 0x00 && self.sonar_mode {
+                    self.active_profile = self.current_profile;
+                    self.active_len = self.current_len;
+                    self.active_cursor = 0;
+                }
+            }
+            0x6000..=0x7fff => {
+                self.sonar_mode = (value & 0x01) != 0;
+            }
+            _ => {}
+        }
+    }
+
+    /// Perform a real bus read from the `$A000–$BFFF` sample aperture, advancing
+    /// the active sample cursor and holding the last returned byte once exhausted.
+    pub fn read_sample(&mut self) -> u8 {
+        if self.active_cursor < self.active_len
+            && let Some(&byte) = self.active_profile.get(usize::from(self.active_cursor))
+        {
+            self.sample_latch = byte;
+            self.active_cursor += 1;
+        }
+        self.sample_latch
+    }
+
+    /// Side-effect-free peek of the `$A000–$BFFF` sample aperture leaving cursor and latch intact.
+    #[must_use]
+    pub fn peek_sample(&self) -> u8 {
+        if self.active_cursor < self.active_len {
+            self.active_profile
+                .get(usize::from(self.active_cursor))
+                .copied()
+                .unwrap_or(self.sample_latch)
+        } else {
+            self.sample_latch
+        }
+    }
+
+    /// Current environmental water-column profile slice.
+    #[must_use]
+    pub fn current_profile_slice(&self) -> &[u8] {
+        let len = usize::from(self.current_len).min(SONAR_MAX_PROFILE_BYTES);
+        &self.current_profile[..len]
+    }
+
+    /// In-flight ping snapshot slice.
+    #[must_use]
+    pub fn active_profile_slice(&self) -> &[u8] {
+        let len = usize::from(self.active_len).min(SONAR_MAX_PROFILE_BYTES);
+        &self.active_profile[..len]
+    }
+
+    /// Earliest scheduled `DomainId::Gb` tick in the pending profile queue.
+    #[must_use]
+    pub const fn next_event_at(&self) -> Option<u64> {
+        if self.event_len > 0 {
+            self.events[0].at
+        } else {
+            None
+        }
+    }
+
+    /// Admit a timestamped `0..=256`-byte water-column profile event atomically.
+    ///
+    /// Rejects foreign domains, terminal horizon timestamps, past timestamps,
+    /// lengths above 256 bytes, and full queues without mutating state.
+    ///
+    /// # Errors
+    /// Returns [`SubmitError::Invalid`], [`SubmitError::Past`], or [`SubmitError::Full`].
+    pub fn submit_profile(
+        &mut self,
+        at: Time,
+        cut: Time,
+        samples: &[u8],
+    ) -> Result<(), SubmitError> {
+        if !GbTimebase.is_live(at) || samples.len() > SONAR_MAX_PROFILE_BYTES {
+            return Err(SubmitError::Invalid);
+        }
+        if at.edge < cut.edge {
+            return Err(SubmitError::Past);
+        }
+        let used = usize::from(self.event_len);
+        if used >= SONAR_EVENT_SLOTS {
+            return Err(SubmitError::Full);
+        }
+        let order = self.next_order;
+        let next_order = order.checked_add(1).ok_or(SubmitError::Full)?;
+        let len = u16::try_from(samples.len()).map_err(|_| SubmitError::Invalid)?;
+        let mut payload = [0u8; SONAR_MAX_PROFILE_BYTES];
+        payload[..samples.len()].copy_from_slice(samples);
+
+        let pos = self.events[..used]
+            .partition_point(|event| event.at.is_some_and(|tick| tick <= at.edge));
+        self.events[pos..=used].rotate_right(1);
+        self.events[pos] = SonarProfileEvent {
+            at: Some(at.edge),
+            order,
+            len,
+            samples: payload,
+        };
+        self.next_order = next_order;
+        self.event_len += 1;
+        Ok(())
+    }
+
+    /// Apply all profile updates due at or before `at` in `(at, order)` sequence.
+    ///
+    /// Each update replaces the current environmental profile (an empty payload
+    /// clears it) while leaving any in-flight ping snapshot intact.
+    pub fn apply_due_events(&mut self, at: u64) {
+        while self.event_len > 0 && self.events[0].at.is_some_and(|tick| tick <= at) {
+            let used = usize::from(self.event_len);
+            let event = core::mem::replace(&mut self.events[0], SonarProfileEvent::VACANT);
+            self.events[..used].rotate_left(1);
+            self.events[used - 1] = SonarProfileEvent::VACANT;
+            self.event_len -= 1;
+
+            self.current_profile = event.samples;
+            self.current_len = event.len;
+        }
+    }
+}

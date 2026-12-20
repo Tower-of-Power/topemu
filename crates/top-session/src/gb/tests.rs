@@ -603,3 +603,137 @@ fn mbc7_tilt_movie_replays_the_guest_latch_and_state() {
     run(&mut replay, ExecutionPhase::Replay);
     assert_eq!(evidence(&mut replay), evidence(&mut record));
 }
+
+fn boot_sonar_program(program: &[u8]) -> GbSession {
+    let mut rom = vec![0u8; 0x8000];
+    rom[0x147] = 0x01;
+    rom[0x100..0x103].copy_from_slice(&[0xc3, 0x50, 0x01]);
+    rom[0x150..0x150 + program.len()].copy_from_slice(program);
+    rom[0x14d] = rom[0x134..0x14d]
+        .iter()
+        .fold(0u8, |sum, &byte| sum.wrapping_sub(byte).wrapping_sub(1));
+    let cart_config = top_core::gb::GbCartConfig {
+        mapper: top_core::gb::MapperKind::PocketSonar,
+        rom_banks: 2,
+        ram_bytes: 0,
+        battery: false,
+        cgb_flag: 0,
+        header_checksum: rom[0x14d],
+        menu_at_start: false,
+    };
+    let sys = System::gb_power_on_with_cart_config(
+        GbConfig::dmg_handover(),
+        cart_config,
+        rom.into_boxed_slice(),
+        None,
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    GbSession::from_system(sys)
+}
+
+#[test]
+fn barcode_and_sonar_peripheral_movie_tags_and_replay_preserve_payloads() {
+    // Pocket Sonar program: enable sonar mode ($6000=1), ping ($4000=1 then 0),
+    // read 3 samples from $A000..$A002 into WRAM $C000..$C002, then spin.
+    let mut sonar_program = Vec::new();
+    guest_write(&mut sonar_program, 0x6000, 0x01);
+    guest_write(&mut sonar_program, 0x4000, 0x01);
+    guest_write(&mut sonar_program, 0x4000, 0x00);
+    // LD A,($A000); LD ($C000),A; LD A,($A001); LD ($C001),A; LD A,($BFFF); LD ($C002),A; JR -2
+    sonar_program.extend([
+        0xfa, 0x00, 0xa0, 0xea, 0x00, 0xc0, 0xfa, 0x01, 0xa0, 0xea, 0x01, 0xc0, 0xfa, 0xff, 0xbf,
+        0xea, 0x02, 0xc0, 0x18, 0xfe,
+    ]);
+
+    let mut record = boot_sonar_program(&sonar_program);
+    record.begin_movie().unwrap();
+    // Invalid length (>256) and wrong seat are rejected atomically.
+    assert_eq!(
+        record.submit_sonar_profile(None, 0, &[0x07; 257]),
+        Err(EventError::Unsupported)
+    );
+    assert_eq!(
+        record.submit_sonar_profile(None, 1, &[0x07]),
+        Err(EventError::Unsupported)
+    );
+    // Omitted timestamp resolves once at the current cut (0).
+    let resolved = record
+        .submit_sonar_profile(None, 0, &[0x87, 0x01, 0x00])
+        .unwrap();
+    assert_eq!(resolved, Time::gb(0));
+    run(&mut record, ExecutionPhase::Retained);
+    assert_eq!(record.system().gb_peek(0xc000), 0x87);
+    assert_eq!(record.system().gb_peek(0xc001), 0x01);
+    assert_eq!(record.system().gb_peek(0xc002), 0x00);
+
+    let movie = record.finish_movie().unwrap();
+    assert_eq!(movie.peripheral_entries.len(), 1);
+    assert_eq!(movie.peripheral_entries[0].tag, GB_MOVIE_TAG_SONAR_PROFILE);
+    let encoded = movie.encode_peripheral_entries();
+    let decoded = GbMovie::decode_peripheral_entries(&encoded).unwrap();
+    assert_eq!(decoded, movie.peripheral_entries);
+
+    let mut replay = boot_sonar_program(&sonar_program);
+    movie.restore_start(&mut replay).unwrap();
+    let mut cursor = 0;
+    movie
+        .replay_peripherals_due(&mut replay, &mut cursor)
+        .unwrap();
+    assert_eq!(cursor, 1);
+    run(&mut replay, ExecutionPhase::Replay);
+    assert_eq!(evidence(&mut replay), evidence(&mut record));
+
+    // Barcode Boy session attach, timestamp resolution, binary tag round-trip,
+    // checkpoint, save_bytes/load_bytes, and rewind preservation.
+    let mut bc = boot(0, 0, false);
+    assert_eq!(
+        bc.submit_barcode_swipe(None, 0, b"4907892052024"),
+        Err(EventError::Unsupported)
+    );
+    bc.attach_barcode_boy().unwrap();
+    assert!(bc.barcode_boy_attached());
+    assert!(bc.configure_rewind(2_000_000, 8));
+    bc.begin_movie().unwrap();
+    let future = Time::gb(100_000);
+    assert_eq!(
+        bc.submit_barcode_swipe(Some(future), 0, b"4907892052024")
+            .unwrap(),
+        future
+    );
+    assert_eq!(
+        bc.submit_barcode_swipe(None, 0, b"490789205202X"),
+        Err(EventError::Unsupported)
+    );
+    let bc_movie = bc.finish_movie().unwrap();
+    assert_eq!(bc_movie.peripheral_entries.len(), 1);
+    assert_eq!(
+        bc_movie.peripheral_entries[0].tag,
+        GB_MOVIE_TAG_BARCODE_SWIPE
+    );
+    let bc_encoded = bc_movie.encode_peripheral_entries();
+    assert_eq!(
+        GbMovie::decode_peripheral_entries(&bc_encoded).unwrap(),
+        bc_movie.peripheral_entries
+    );
+
+    let saved = bc.save_bytes(StateContext::File).unwrap();
+    let mut checkpoint = bc.checkpoint().unwrap();
+    run(&mut bc, ExecutionPhase::Retained);
+    assert_eq!(bc.system().gb_barcode_boy().pending_swipes(), 0);
+    run(&mut bc, ExecutionPhase::Retained);
+    bc.rewind(2).unwrap();
+    assert!(bc.barcode_boy_attached());
+    assert_eq!(bc.system().gb_barcode_boy().pending_swipes(), 1);
+
+    bc.detach_barcode_boy().unwrap();
+    assert!(!bc.barcode_boy_attached());
+    bc.load_bytes(StateContext::File, &saved).unwrap();
+    assert!(bc.barcode_boy_attached());
+    assert_eq!(bc.system().gb_barcode_boy().pending_swipes(), 1);
+
+    bc.detach_barcode_boy().unwrap();
+    bc.restore_checkpoint(&mut checkpoint).unwrap();
+    assert!(bc.barcode_boy_attached());
+    assert_eq!(bc.system().gb_barcode_boy().pending_swipes(), 1);
+}

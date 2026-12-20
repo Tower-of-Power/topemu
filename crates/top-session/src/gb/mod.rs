@@ -6,6 +6,7 @@
 mod debug;
 mod host;
 mod movie;
+mod peripherals;
 mod saves;
 mod state;
 mod video;
@@ -19,6 +20,10 @@ pub use crate::debug::gb::{
     WRAM as GB_WRAM, format_gb_banked_address,
 };
 pub use movie::{GB_FRAME_CONVENTION, GbMovie, GbMovieEntry};
+pub use peripherals::{
+    GB_MOVIE_TAG_BARCODE_SWIPE, GB_MOVIE_TAG_SONAR_PROFILE, GbPeripheralEventKind,
+    GbPeripheralMovieEntry,
+};
 pub use saves::{
     GbEepromOrder, GbSaveWrite, gb_eeprom_decode, gb_eeprom_encode, gb_eeprom_interchange,
 };
@@ -56,6 +61,7 @@ pub struct GbSession {
     run_ahead: Option<NonZeroU8>,
     prediction: Option<Box<Prediction>>,
     rewind: Option<state::History>,
+    barcode_rewind: Vec<(Time, top_core::gb::BarcodeBoyState)>,
     movie: Option<GbMovie>,
     rtc: RtcInputs,
     saves: saves::Saves,
@@ -130,6 +136,7 @@ impl GbSession {
             run_ahead: None,
             prediction: None,
             rewind: None,
+            barcode_rewind: Vec::new(),
             movie: None,
             rtc: RtcInputs::default(),
             saves: saves::Saves::default(),
@@ -471,6 +478,7 @@ impl GbSession {
                 picture: Picture::new(),
             })
         });
+        let saved_barcode = self.system.gb_barcode_boy_state();
         self.system
             .save(&mut prediction.slot)
             .map_err(crate::state::positional_error)?;
@@ -483,6 +491,9 @@ impl GbSession {
         );
         self.system
             .load(&mut prediction.slot)
+            .map_err(crate::state::positional_error)?;
+        self.system
+            .gb_restore_barcode_boy(&saved_barcode)
             .map_err(crate::state::positional_error)?;
         result
     }

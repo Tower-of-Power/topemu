@@ -2,7 +2,7 @@
 use alloc::{vec, vec::Vec};
 use top_core::{
     Slot, System,
-    gb::{Gb, GbFileTools, Machine},
+    gb::{BARCODE_STATE_LEN, BarcodeBoy, BarcodeBoyState, Gb, GbFileTools, Machine},
 };
 use top_host_api::{StateContext, StateError, Time};
 use top_state::{HashCache, Scratch, StateHash};
@@ -32,6 +32,7 @@ pub(super) struct States {
 /// retained video and PCM before a mid-frame cut.
 pub struct GbCheckpoint {
     slot: Slot<Machine>,
+    barcode: BarcodeBoyState,
     capture: Capture,
     rtc: RtcInputs,
     opening_x: usize,
@@ -85,6 +86,7 @@ impl GbSession {
         self.system.save(&mut slot).map_err(positional_error)?;
         Ok(GbCheckpoint {
             slot,
+            barcode: self.system.gb_barcode_boy_state(),
             capture: self.capture.clone(),
             rtc: self.rtc,
             opening_x: self.states.opening_x,
@@ -99,6 +101,9 @@ impl GbSession {
         self.gate.check().map_err(|_| StateError::Refused)?;
         self.system
             .load(&mut checkpoint.slot)
+            .map_err(positional_error)?;
+        self.system
+            .gb_restore_barcode_boy(&checkpoint.barcode)
             .map_err(positional_error)?;
         self.after_external_load(checkpoint.rtc);
         self.states.opening_x = checkpoint.opening_x;
@@ -118,9 +123,11 @@ impl GbSession {
             }
             StateContext::SameInstanceManaged => return Err(StateError::Unsupported),
         };
-        let mut bytes = vec![0; HEADER_LEN + bound];
-        write_header(&mut bytes, self.rtc);
-        let body = &mut bytes[HEADER_LEN..];
+        let has_barcode = self.system.gb_barcode_boy_attached();
+        let extra = if has_barcode { BARCODE_STATE_LEN } else { 0 };
+        let mut bytes = vec![0; HEADER_LEN + bound + extra];
+        write_header(&mut bytes, self.rtc, has_barcode);
+        let body = &mut bytes[HEADER_LEN..HEADER_LEN + bound];
         let used = if context == StateContext::File {
             let tools = self.states.file(&self.system)?;
             self.system.gb_save_file(body, tools).map_err(file_error)?
@@ -130,7 +137,13 @@ impl GbSession {
                 .map_err(positional_error)?;
             body.len()
         };
-        bytes.truncate(HEADER_LEN + used);
+        if has_barcode {
+            let start = HEADER_LEN + used;
+            self.system
+                .gb_encode_barcode_boy(&mut bytes[start..start + BARCODE_STATE_LEN])
+                .map_err(positional_error)?;
+        }
+        bytes.truncate(HEADER_LEN + used + extra);
         Ok(bytes)
     }
 
@@ -142,18 +155,55 @@ impl GbSession {
     /// under the integrity gate.
     pub fn load_bytes(&mut self, context: StateContext, bytes: &[u8]) -> Result<(), StateError> {
         self.gate.check().map_err(|_| StateError::Refused)?;
-        let rtc = read_header(bytes).ok_or(StateError::Incompatible)?;
-        let body = &bytes[HEADER_LEN..];
+        let (rtc, has_barcode) = read_header(bytes).ok_or(StateError::Incompatible)?;
+        let tail = &bytes[HEADER_LEN..];
+        let (body, barcode_state) = if has_barcode {
+            let split = tail
+                .len()
+                .checked_sub(BARCODE_STATE_LEN)
+                .ok_or(StateError::Invalid)?;
+            let (body, gbbc) = tail.split_at(split);
+            let decoded = BarcodeBoy::decode_bytes(gbbc).map_err(positional_error)?;
+            (body, Some(decoded))
+        } else {
+            (tail, None)
+        };
+        let prev_barcode = self.system.gb_barcode_boy_state();
+        if has_barcode {
+            self.system
+                .save(&mut self.states.recovery)
+                .map_err(positional_error)?;
+        }
         match context {
             StateContext::File => {
                 let tools = self.states.file(&self.system)?;
                 let report = self.system.gb_load_file(body, tools).map_err(file_error)?;
+                if let Some(ref state) = barcode_state
+                    && let Err(error) = self.system.gb_restore_barcode_boy(state)
+                {
+                    let _ = self.system.load(&mut self.states.recovery);
+                    let _ = self.system.gb_restore_barcode_boy(&prev_barcode);
+                    return Err(positional_error(error));
+                }
+                if barcode_state.is_none() {
+                    let _ = self.system.gb_detach_barcode_boy();
+                }
                 self.gate.record_load_report(report);
             }
             StateContext::SameInstance | StateContext::SameBinary | StateContext::Netplay => {
                 self.system
                     .gb_decode(body, &mut self.states.scratch)
                     .map_err(positional_error)?;
+                if let Some(ref state) = barcode_state
+                    && let Err(error) = self.system.gb_restore_barcode_boy(state)
+                {
+                    let _ = self.system.load(&mut self.states.recovery);
+                    let _ = self.system.gb_restore_barcode_boy(&prev_barcode);
+                    return Err(positional_error(error));
+                }
+                if barcode_state.is_none() {
+                    let _ = self.system.gb_detach_barcode_boy();
+                }
             }
             StateContext::SameInstanceManaged => return Err(StateError::Unsupported),
         }
@@ -165,6 +215,7 @@ impl GbSession {
         self.rtc = rtc;
         self.saves.detach();
         self.rewind = None;
+        self.barcode_rewind.clear();
         self.movie = None;
         self.gate.invalidate_cold_boot();
         self.restored();
@@ -175,11 +226,13 @@ impl GbSession {
             return false;
         }
         self.rewind = Some(History::new(byte_limit, fields));
+        self.barcode_rewind.clear();
         true
     }
 
     pub fn disable_rewind(&mut self) {
         self.rewind = None;
+        self.barcode_rewind.clear();
     }
 
     #[must_use]
@@ -211,12 +264,16 @@ impl GbSession {
         }
         let len = self.system.gb_positional_len();
         let index = self.system.gb_video_start().sequence();
-        history.capture(
+        let captured = history.capture(
             &mut self.system,
             &mut self.states.scratch,
             (index, len),
             None,
-        )
+        )?;
+        self.barcode_rewind.retain(|(at, _)| at.edge < cut.edge);
+        self.barcode_rewind
+            .push((cut, self.system.gb_barcode_boy_state()));
+        Ok(captured)
     }
 
     /// Accept a compressor result only if it still belongs to this branch.
@@ -239,6 +296,20 @@ impl GbSession {
                 .gb_decode(bytes, &mut self.states.scratch)
                 .map_err(positional_error)
         })?;
+        let restored_cut = self.cut();
+        self.barcode_rewind
+            .retain(|(at, _)| at.edge <= restored_cut.edge);
+        if let Some((_, state)) = self
+            .barcode_rewind
+            .iter()
+            .rev()
+            .find(|(at, _)| *at == restored_cut)
+            .copied()
+        {
+            self.system
+                .gb_restore_barcode_boy(&state)
+                .map_err(positional_error)?;
+        }
         self.saves.detach();
         self.movie = None;
         self.gate.invalidate_cold_boot();
@@ -247,9 +318,11 @@ impl GbSession {
     }
 }
 
-fn write_header(bytes: &mut [u8], rtc: RtcInputs) {
+fn write_header(bytes: &mut [u8], rtc: RtcInputs, has_barcode: bool) {
     bytes[..HEADER.len()].copy_from_slice(&HEADER);
-    bytes[8] = u8::from(rtc.start.is_some()) | (u8::from(rtc.reopen.is_some()) << 1);
+    bytes[8] = u8::from(rtc.start.is_some())
+        | (u8::from(rtc.reopen.is_some()) << 1)
+        | (u8::from(has_barcode) << 2);
     let (elapsed, anchor) = rtc.reopen.unwrap_or_default();
     for (field, value) in
         bytes[9..HEADER_LEN]
@@ -260,9 +333,12 @@ fn write_header(bytes: &mut [u8], rtc: RtcInputs) {
     }
 }
 
-fn read_header(bytes: &[u8]) -> Option<RtcInputs> {
+fn read_header(bytes: &[u8]) -> Option<(RtcInputs, bool)> {
     let header = bytes.get(..HEADER_LEN)?;
-    if !header.starts_with(&HEADER) || !matches!(header[8], 0 | 1 | 3) {
+    let flags = header[8];
+    let rtc_flags = flags & 0x03;
+    let has_barcode = (flags & 0x04) != 0;
+    if !header.starts_with(&HEADER) || (flags & !0x07) != 0 || !matches!(rtc_flags, 0 | 1 | 3) {
         return None;
     }
     let field = |start: usize| {
@@ -273,16 +349,17 @@ fn read_header(bytes: &[u8]) -> Option<RtcInputs> {
     let start = field(9)?;
     let delta = field(17)?;
     let anchor = field(25)?;
-    match header[8] {
-        0 if start == 0 && delta == 0 && anchor == 0 => Some(RtcInputs::default()),
-        1 if delta == 0 && anchor == 0 => Some(RtcInputs {
+    let rtc = match rtc_flags {
+        0 if start == 0 && delta == 0 && anchor == 0 => RtcInputs::default(),
+        1 if delta == 0 && anchor == 0 => RtcInputs {
             start: Some(start),
             reopen: None,
-        }),
-        3 => Some(RtcInputs {
+        },
+        3 => RtcInputs {
             start: Some(start),
             reopen: Some((delta, anchor)),
-        }),
-        _ => None,
-    }
+        },
+        _ => return None,
+    };
+    Some((rtc, has_barcode))
 }
