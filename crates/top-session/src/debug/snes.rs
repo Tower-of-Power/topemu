@@ -32,10 +32,10 @@ use top_host_api::{
     SourceView, StepUnit, StopDetail, StopReason, TraceConfig, TraceCpuMask, TraceEntry,
     TraceLogView, TraceRegisters, TranscriptView, WriterOrigin,
     snes::{
-        ARAM, CGRAM, CPU, CPU_MASK, DEBUGGER, DSP, GSU, GSU_CACHE, GSU_LOGICAL, GSU_RAM,
-        HDMA_CHANNELS, LOGICAL, MDMA_CHANNELS, NEC_DATA_ROM, NEC_DRAM, NEC_DSP, NEC_PRAM, OAM,
-        PPU_PORTS, ROM, SA1, SA1_BWRAM, SA1_IRAM, SA1_LOGICAL, SA1_MASK, SDSP, SMP, SMP_LOGICAL,
-        SMP_MASK, SRAM, VRAM, WRAM,
+        ARAM, BSX_FLASH, BSX_PSRAM, CGRAM, CPU, CPU_MASK, DEBUGGER, DSP, GSU, GSU_CACHE,
+        GSU_LOGICAL, GSU_RAM, HDMA_CHANNELS, LOGICAL, MDMA_CHANNELS, NEC_DATA_ROM, NEC_DRAM,
+        NEC_DSP, NEC_PRAM, OAM, PPU_PORTS, ROM, SA1, SA1_BWRAM, SA1_IRAM, SA1_LOGICAL, SA1_MASK,
+        SDSP, SMP, SMP_LOGICAL, SMP_MASK, SRAM, VRAM, WRAM,
     },
 };
 use top_probe::snes::{
@@ -859,6 +859,24 @@ impl SnesDebugSession {
         let bytes = slice
             .and_then(|bytes| bytes.get(address..end))
             .ok_or(DebugError::InvalidTarget)?;
+        out.copy_from_slice(bytes);
+        Ok(())
+    }
+
+    fn peek_bsx(
+        &self,
+        space: AddressSpace,
+        address: usize,
+        end: usize,
+        out: &mut [u8],
+    ) -> Result<(), DebugError> {
+        let slice = if space == BSX_PSRAM {
+            self.system.snes_bsx_psram()
+        } else {
+            self.system.snes_bsx_flash()
+        }
+        .ok_or(DebugError::Unavailable)?;
+        let bytes = slice.get(address..end).ok_or(DebugError::InvalidTarget)?;
         out.copy_from_slice(bytes);
         Ok(())
     }
@@ -1788,12 +1806,29 @@ impl Probe for SnesDebugSession {
             (GSU_CACHE, "Super FX instruction cache"),
             (GSU_RAM, "Super FX Game Pak RAM"),
         ];
+        const BSX_SPACES: &[(AddressSpace, &str)] = &[
+            (LOGICAL, "S-CPU"),
+            (WRAM, "WRAM"),
+            (SRAM, "SRAM"),
+            (ROM, "ROM"),
+            (ARAM, "ARAM (physical)"),
+            (SMP_LOGICAL, "SPC700 (logical)"),
+            (DSP, "S-DSP registers"),
+            (VRAM, "VRAM"),
+            (CGRAM, "CGRAM"),
+            (OAM, "OAM"),
+            (PPU_PORTS, "PPU last write strobes"),
+            (BSX_PSRAM, "BS-X PSRAM"),
+            (BSX_FLASH, "BS-X Memory Pack"),
+        ];
         if self.system.snes_gsu().is_some() {
             GSU_SPACES
         } else if self.system.snes_sa1_registers().is_some() {
             SA1_SPACES
         } else if self.system.snes_has_nec_dsp() {
             NEC_SPACES
+        } else if self.system.snes_has_bsx() {
+            BSX_SPACES
         } else {
             &SA1_SPACES[..SA1_SPACES.len() - 3]
         }
@@ -1835,6 +1870,14 @@ impl Probe for SnesDebugSession {
                 self.system.snes_sa1_registers()?;
                 u64::try_from(self.system.snes_memory(Memory::Sram).len()).ok()
             }
+            BSX_PSRAM => self
+                .system
+                .snes_bsx_psram()
+                .and_then(|bytes| u64::try_from(bytes.len()).ok()),
+            BSX_FLASH => self
+                .system
+                .snes_bsx_flash()
+                .and_then(|bytes| u64::try_from(bytes.len()).ok()),
             _ => u64::try_from(self.system.snes_memory(memory(space)?).len()).ok(),
         }
     }
@@ -2110,6 +2153,8 @@ impl Probe for SnesDebugSession {
             }
         } else if matches!(space, NEC_PRAM | NEC_DRAM | NEC_DATA_ROM) {
             return self.peek_nec(space, address, end, out);
+        } else if matches!(space, BSX_PSRAM | BSX_FLASH) {
+            return self.peek_bsx(space, address, end, out);
         } else if space == LOGICAL && end <= 0x100_0000 {
             let start = u32::try_from(address).map_err(|_| DebugError::InvalidTarget)?;
             for (addr, byte) in (start..).zip(out) {

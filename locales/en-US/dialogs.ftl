@@ -56,3 +56,20 @@ dialog-choose-system-title = Choose a system for { $title }
 dialog-lynx-geometry-title = Choose a cartridge geometry for { $title }
 # Context: Body of the Atari Lynx raw geometry dialog; $bytes is the file size in bytes as plain digits. Room: two lines.
 dialog-lynx-geometry-body = This { $bytes }-byte raw .lyx image fits more than one cartridge layout. Choose its layout to start it.
+
+## Hosted libretro core picker dialog (E3.8-2).
+
+# Context: Title of the modal dialog asking which libretro core to launch a ROM with; $title is the ROM title. Room: one line.
+dialog-libretro-picker-title = Choose a libretro core for { $title }
+# Context: Subtitle under the picker title when the file has an extension; $extension is without leading dot (e.g. "nes"). Room: one line.
+dialog-libretro-picker-subtitle = Select a libretro core to open this .{ $extension } file.
+# Context: Subtitle under the picker title when the file has no extension. Room: one line.
+dialog-libretro-picker-subtitle-generic = Select a libretro core to open this file.
+# Context: Empty state in the core picker when no installed core matches the file. Room: two lines.
+dialog-libretro-picker-empty = No matching libretro cores were found. Choose Browse for core… to pick a core file.
+# Context: Checkbox in the core picker to save the selected core as default for this extension; $extension is without leading dot. Room: one line.
+dialog-libretro-picker-remember = Remember this core for .{ $extension } files
+# Context: Secondary button in the core picker that opens a file dialog for a core binary. Room: ~20 characters.
+dialog-libretro-picker-browse = Browse for core…
+# Context: Primary button in the core picker that starts the ROM with the chosen core. Room: ~12 characters.
+dialog-libretro-picker-launch = Launch

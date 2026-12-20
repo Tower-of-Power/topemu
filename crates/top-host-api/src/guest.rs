@@ -165,6 +165,7 @@ pub fn notice(d: &GuestDiagnostic) -> GuestNotice {
     GuestNotice { title, body }
 }
 
+#[allow(clippy::too_many_lines)] // Flat table covering all eight Atari Lynx guest diagnostics.
 fn lynx_notice(d: &GuestDiagnostic) -> GuestNotice {
     use LynxEvidence as E;
     let address = d.address;
@@ -765,6 +766,7 @@ fn md_notice(d: &GuestDiagnostic, at: &str) -> GuestNotice {
 /// offending addresses, the hardware rule, why some emulators accept it,
 /// and the fix pattern.
 #[must_use]
+#[allow(clippy::too_many_lines)] // Single Copy-prompt formatter across all supported system families.
 pub fn prompt(d: &GuestDiagnostic, context: &PromptContext<'_>) -> String {
     if d.kind.is_lynx() {
         let notice = lynx_notice(d);

@@ -1407,9 +1407,11 @@ mod guest_diagnostics {
                 .iter()
                 .any(|d| d.kind == Kind::LynxStackWrap)
         );
-        field(&mut plain, &mut Output::default());
+        let mut plain_audio = Output::default();
+        field(&mut plain, &mut plain_audio);
         assert!(plain.digests().is_some());
         assert_eq!(observed.digests(), plain.digests());
+        assert_eq!(audio.count, plain_audio.count);
         assert_eq!(observed.state_hash().unwrap(), plain.state_hash().unwrap());
     }
 }

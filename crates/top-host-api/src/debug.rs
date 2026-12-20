@@ -14,6 +14,7 @@ mod a2600_render;
 mod audio;
 mod gb_apu;
 mod gb_events;
+mod gb_mapper;
 mod gb_ppu;
 mod lspc;
 mod lynx_buffers;
@@ -34,6 +35,7 @@ pub use a2600_render::*;
 pub use audio::*;
 pub use gb_apu::*;
 pub use gb_events::*;
+pub use gb_mapper::*;
 pub use gb_ppu::*;
 pub use lspc::*;
 pub use lynx_buffers::*;
@@ -857,8 +859,9 @@ pub struct TraceEntry {
     pub source: SourceId,
     /// Architectural PC in the logical address space of the source.
     pub pc: u32,
-    /// The cartridge ROM bank the instruction was fetched from, on boards that report one
-    /// (the Atari 2600). Bank-qualified names need it, since one `PC` is several bytes.
+    /// The memory bank the instruction was fetched from, on boards that report one
+    /// (such as the Atari 2600 and Game Boy / Game Boy Color). Bank-qualified names
+    /// need it, since one `PC` can address multiple banks.
     pub bank: Option<u16>,
     /// Side-effect-free captured instruction bytes (`bytes[..usize::from(len)]`).
     pub bytes: [u8; MAX_TRACE_BYTES],
@@ -2744,6 +2747,19 @@ pub trait Probe {
         Err(DebugError::Unsupported)
     }
 
+    /// Whether this probe has a Game Boy cartridge mapper panel (`#832`).
+    fn gb_mapper_supported(&self) -> bool {
+        false
+    }
+
+    /// Read-only snapshot of the Game Boy cartridge mapper panel via `CartInspect` (`#832`).
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes or `Refused` when detached or under an integrity claim.
+    fn gb_mapper_view(&self) -> Result<GbMapperDebug, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
     /// The program as assembler source, guided by the retained Code/Data Logger
     /// coverage: executed bytes are instructions, the rest is data. A system
     /// that supports it names the dialect in its documentation (the Atari 2600
@@ -2810,6 +2826,8 @@ pub mod snes {
     pub const GSU_LOGICAL: AddressSpace = AddressSpace(17);
     pub const GSU_CACHE: AddressSpace = AddressSpace(18);
     pub const GSU_RAM: AddressSpace = AddressSpace(19);
+    pub const BSX_PSRAM: AddressSpace = AddressSpace(26);
+    pub const BSX_FLASH: AddressSpace = AddressSpace(27);
     pub const CPU_MASK: TraceCpuMask = TraceCpuMask::from_bits(1 << 4);
     pub const SMP_MASK: TraceCpuMask = TraceCpuMask::from_bits(1 << 5);
     pub const SA1_MASK: TraceCpuMask = TraceCpuMask::from_bits(1 << 6);

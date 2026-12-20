@@ -21,6 +21,10 @@ use super::{
     board::PowerOnPolicy,
     cart::{Cartridge, Mapper},
     chips::{
+        bsx_st::{
+            BsxBootError, BsxCartridge, BsxComposition, admit_base_rom, admit_stock_base_rom,
+        },
+        misc::{MiscScalars, RtcBootPolicy, RtcDirtyState, RtcPersistRecord, rtc_kind},
         nec_dsp::{NecDsp, NecDspScalars, admit_canonical, admit_firmware},
         sa1::{IRAM_LEN, Sa1Scalars},
     },
@@ -28,7 +32,10 @@ use super::{
     ipl,
 };
 use crate::System;
-use top_cart::snes::{NecBoardSpec, NecFirmwareError, NecFirmwareInput, NecFirmwarePair};
+use top_cart::snes::{
+    BSX_FLASH_BYTES, BSX_TOWN_SRAM_BYTES, BsxBaseRomSpec, NecBoardSpec, NecFirmwareError,
+    NecFirmwareInput, NecFirmwarePair, VerifiedBsxBaseRom,
+};
 
 const EPOCH: u32 = 2;
 const CONTRACT: [u8; 3] = [1, 1, 2]; // Tie policy, raster timing, board phases.
@@ -37,8 +44,11 @@ pub(super) const WRAM_LEN: usize = 0x2_0000;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BootError {
     CartridgeExtent,
+    /// RTC seed does not match the installed clock or canonical record format.
+    RtcSeed,
     Ipl(IplError),
     NecFirmware(NecFirmwareError),
+    Bsx(BsxBootError),
     State(StateError),
 }
 
@@ -74,6 +84,7 @@ impl Stateful for Machine {
             _ => false,
         };
         if !gsu_valid
+            || !MiscScalars::valid(s.misc.as_ref(), mapper, board)
             || s.wram_addr >= 0x2_0000
             || s.refresh_remaining >= 40
             || s.line_start > s.master
@@ -90,6 +101,8 @@ impl Stateful for Machine {
                 .is_some_and(|cycle| !cycle.valid() || s.dma.phase != Phase::Idle)
             || s.sa1.is_some() != matches!(mapper, Mapper::Sa1 { .. })
             || s.sa1.as_ref().is_some_and(|sa1| !sa1.valid())
+            || s.bsx.is_some() != matches!(mapper, Mapper::Bsx { .. })
+            || s.bsx.as_ref().is_some_and(|bsx| !bsx.valid(mapper))
             || !s.cpu.valid_continuation(s.cycle.map(|cycle| cycle.pins))
             || s.nec_dsp
                 .is_some_and(|nec| !nec.valid(board, s.master, None))
@@ -131,6 +144,12 @@ impl Stateful for Machine {
         if let Some(nec) = self.nec_dsp.as_ref().filter(|nec| !nec.dram.is_empty()) {
             f(&nec.dram);
         }
+        if let Some(bsx) = &self.bsx {
+            f(&bsx.psram);
+            if let Some(flash) = &bsx.flash {
+                f(flash);
+            }
+        }
     }
 
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
@@ -150,6 +169,12 @@ impl Stateful for Machine {
         }
         if let Some(nec) = self.nec_dsp.as_mut().filter(|nec| !nec.dram.is_empty()) {
             f(&mut nec.dram);
+        }
+        if let Some(bsx) = &mut self.bsx {
+            f(&mut bsx.psram);
+            if let Some(flash) = &mut bsx.flash {
+                f(flash);
+            }
         }
     }
 }
@@ -196,8 +221,7 @@ impl System<Snes> {
     /// # Errors
     /// Refuses missing or invalid stock firmware, an ineligible open IPL,
     /// invalid cartridge extents or state layout.
-    // Power-on fills, cartridge extents and the resulting machine identity are assembled together.
-    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    #[allow(clippy::too_many_arguments)]
     pub fn snes_boot_with_ipl(
         board: Board,
         mapper: Mapper,
@@ -208,7 +232,43 @@ impl System<Snes> {
         request: IplRequest<'_>,
         mode: BootMode,
     ) -> Result<Self, BootError> {
+        Self::snes_boot_with_rtc(
+            board,
+            mapper,
+            rom,
+            sram_len,
+            power,
+            instance,
+            request,
+            mode,
+            RtcBootPolicy::FactoryCold,
+        )
+    }
+
+    /// Boot with an explicit cartridge RTC policy. The resolved calendar and
+    /// any deferred offline tick are initialized once, during construction.
+    ///
+    /// # Errors
+    /// Rejects invalid cartridge extents, IPL, RTC seed or state layout.
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    pub fn snes_boot_with_rtc(
+        board: Board,
+        mapper: Mapper,
+        rom: Box<[u8]>,
+        sram_len: usize,
+        power: PowerOnPolicy,
+        instance: NonZeroU64,
+        request: IplRequest<'_>,
+        mode: BootMode,
+        rtc: RtcBootPolicy,
+    ) -> Result<Self, BootError> {
         let (ipl, image) = ipl::resolve(request, mode).map_err(BootError::Ipl)?;
+        if matches!(mapper, Mapper::Bsx { .. }) {
+            return Err(BootError::Bsx(BsxBootError::CompositionRequired));
+        }
+        if !rtc.valid_for(rtc_kind(mapper)) {
+            return Err(BootError::RtcSeed);
+        }
         if !mapper.accepts(rom.len(), sram_len) {
             return Err(BootError::CartridgeExtent);
         }
@@ -225,6 +285,7 @@ impl System<Snes> {
         let mut state = Scalars {
             sa1: matches!(mapper, Mapper::Sa1 { .. }).then(Sa1Scalars::default),
             gsu: cart.gsu.as_ref().map(|_| super::GsuScalars::default()),
+            misc: MiscScalars::new(mapper, rtc),
             ..Scalars::default()
         };
         let mut sa1_iram = state.sa1.is_some().then(|| {
@@ -283,6 +344,8 @@ impl System<Snes> {
             cart,
             sa1_iram,
             nec_dsp: None,
+            bsx: None,
+            rtc_boot: rtc_kind(mapper).map(|_| rtc),
             media_digest,
             power,
         };
@@ -301,6 +364,26 @@ impl System<Snes> {
         .map_err(BootError::State)?;
         synced.set_cut(Time::snes_master(0));
         Ok(Self::new(synced))
+    }
+
+    /// The exact clock policy to reuse for deterministic replay, including any
+    /// one-shot offline delta. Absent on boards without a clock.
+    #[must_use]
+    pub const fn snes_rtc_boot_policy(&self) -> Option<RtcBootPolicy> {
+        self.machine.sys.rtc_boot
+    }
+
+    /// Snapshot the separate RTC battery payload and its flush generation.
+    #[must_use]
+    pub fn snes_rtc_persistence(&self) -> Option<(RtcPersistRecord, RtcDirtyState)> {
+        self.machine.sys.state.misc.as_ref()?.persistence()
+    }
+
+    /// Confirm only the generation captured by a completed durable write.
+    pub fn snes_confirm_rtc_flushed(&mut self, generation: u64) {
+        if let Some(chip) = &mut self.machine.sys.state.misc {
+            chip.confirm(generation);
+        }
     }
 
     /// Boot a SNES board with an LLE-verified NEC DSP (`DSP-1/1A/1B/2/3/4` or
@@ -434,6 +517,158 @@ impl System<Snes> {
             cart,
             sa1_iram: None,
             nec_dsp: Some(nec_dsp),
+            bsx: None,
+            rtc_boot: None,
+            media_digest,
+            power,
+        };
+        let digest = machine.fingerprint();
+        let mut synced = Synced::new(
+            machine,
+            instance,
+            &MachineIdentity {
+                fingerprint: digest,
+                behaviour_epoch: EPOCH,
+                tables: u64::from_le_bytes([CONTRACT[0], CONTRACT[1], CONTRACT[2], 0, 0, 0, 0, 0]),
+                continuations: &[file::layout::<Cpu>()],
+                host_event_capacity: 1,
+            },
+        )
+        .map_err(BootError::State)?;
+        synced.set_cut(Time::snes_master(0));
+        Ok(Self::new(synced))
+    }
+
+    /// Boot a Satellaview (BS-X) offline composition using the canonical verified
+    /// stock Japan Rev 1 base cartridge ROM (`snes-bsx-jp-rev1`).
+    ///
+    /// # Errors
+    /// Refuses missing, wrong-role, or mismatched BS-X base ROMs, boards without
+    /// the 28-pin expansion port when the receiver is enabled, invalid pack or
+    /// direct-boot declarations, invalid clock seeds, IPL errors, or state errors.
+    pub fn snes_boot_with_bsx(
+        board: Board,
+        composition: BsxComposition<'_>,
+        power: PowerOnPolicy,
+        instance: NonZeroU64,
+        request: IplRequest<'_>,
+        mode: BootMode,
+    ) -> Result<Self, BootError> {
+        let verified = admit_stock_base_rom(composition.base_rom)
+            .map_err(|err| BootError::Bsx(BsxBootError::BaseRom(err)))?;
+        Self::snes_boot_with_verified_bsx(
+            board,
+            verified,
+            composition,
+            power,
+            instance,
+            request,
+            mode,
+        )
+    }
+
+    /// Boot a Satellaview (BS-X) offline composition verified against an explicit
+    /// base ROM specification (for synthetic fixtures or explicit non-stock images).
+    ///
+    /// # Errors
+    /// See [`Self::snes_boot_with_bsx`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn snes_boot_with_bsx_spec(
+        board: Board,
+        expected_base: &BsxBaseRomSpec,
+        stock_base: bool,
+        composition: BsxComposition<'_>,
+        power: PowerOnPolicy,
+        instance: NonZeroU64,
+        request: IplRequest<'_>,
+        mode: BootMode,
+    ) -> Result<Self, BootError> {
+        let verified = admit_base_rom(expected_base, stock_base, composition.base_rom)
+            .map_err(|err| BootError::Bsx(BsxBootError::BaseRom(err)))?;
+        Self::snes_boot_with_verified_bsx(
+            board,
+            verified,
+            composition,
+            power,
+            instance,
+            request,
+            mode,
+        )
+    }
+
+    // Power-on fills, BS-X composition media, and resulting identity are assembled together.
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    fn snes_boot_with_verified_bsx(
+        board: Board,
+        base_rom: VerifiedBsxBaseRom,
+        composition: BsxComposition<'_>,
+        power: PowerOnPolicy,
+        instance: NonZeroU64,
+        request: IplRequest<'_>,
+        mode: BootMode,
+    ) -> Result<Self, BootError> {
+        let (ipl, image) = ipl::resolve(request, mode).map_err(BootError::Ipl)?;
+        let (mut bsx, bsx_scalars, mapper) =
+            BsxCartridge::build(board, &base_rom, composition).map_err(BootError::Bsx)?;
+        if !mapper.accepts(base_rom.bytes.len(), BSX_TOWN_SRAM_BYTES) {
+            return Err(BootError::CartridgeExtent);
+        }
+        let media_digest = base_rom.sha256;
+        let cart = Cartridge::new(mapper, base_rom.bytes, BSX_TOWN_SRAM_BYTES);
+        let mut wram = MemBlock::new(
+            MemId {
+                path: [0; 4],
+                key: 1,
+            },
+            MemClass::Volatile,
+            WRAM_LEN,
+        );
+        let mut state = Scalars {
+            bsx: Some(bsx_scalars),
+            ..Scalars::default()
+        };
+        let power = match power {
+            PowerOnPolicy::Zeroed => PowerOn {
+                seed: 0,
+                profile: file::FillProfile::Zeros,
+            },
+            PowerOnPolicy::Seeded(seed) => {
+                seed_power(seed, &mut wram, &mut state);
+                fill_seeded(&mut bsx.psram, &mut (seed ^ 0x5053_524d));
+                PowerOn {
+                    seed,
+                    profile: file::FillProfile::Seeded,
+                }
+            }
+        };
+        bsx.init_direct_psram();
+        let ppu_ram = top_sppu::PpuRam::new(
+            MemId {
+                path: [0; 4],
+                key: 4,
+            },
+            MemId {
+                path: [0; 4],
+                key: 5,
+            },
+            MemId {
+                path: [0; 4],
+                key: 6,
+            },
+        );
+        let machine = Machine {
+            board,
+            state_config: (board, mapper),
+            apu: Apu::new(image),
+            ipl,
+            state,
+            wram,
+            ppu_ram,
+            cart,
+            sa1_iram: None,
+            nec_dsp: None,
+            bsx: Some(bsx),
+            rtc_boot: None,
             media_digest,
             power,
         };
@@ -514,6 +749,28 @@ impl System<Snes> {
             return Err(StateError::InvalidScalar);
         }
         if !bytes.is_empty() && !ram.write(0, bytes) {
+            return Err(StateError::InvalidScalar);
+        }
+        Ok(())
+    }
+
+    /// Seed durable writable BS-X Type 1 flash bytes at cold power-on without
+    /// modifying the immutable imported pack source image (`bsx_st.rs` note 6).
+    ///
+    /// # Errors
+    /// Refuses a non-power-on cut, a machine without a Type 1 flash pack, or a
+    /// byte length other than 1 MiB.
+    pub fn snes_bsx_import_flash(&mut self, bytes: &[u8]) -> Result<(), StateError> {
+        let m = &mut self.machine.sys;
+        if m.state.master != 0 || m.state.apu != 0 || bytes.len() != BSX_FLASH_BYTES {
+            return Err(StateError::InvalidScalar);
+        }
+        let flash = m
+            .bsx
+            .as_mut()
+            .and_then(|bsx| bsx.flash.as_mut())
+            .ok_or(StateError::InvalidScalar)?;
+        if !flash.write(0, bytes) {
             return Err(StateError::InvalidScalar);
         }
         Ok(())
@@ -715,6 +972,55 @@ impl Machine {
                 .chain_update(id.program_sha256)
                 .chain_update(id.data_sha256);
         }
+        if let Some(bsx) = &self.bsx {
+            let id = bsx.identity;
+            let (direct_present, direct_map, direct_target, direct_vec) =
+                id.direct_entry.map_or((0, 0, 0, [0, 0]), |entry| {
+                    (
+                        1,
+                        entry.map_mode.identity(),
+                        entry.execution_target.identity(),
+                        entry.reset_vector.to_le_bytes(),
+                    )
+                });
+            hasher = hasher
+                .chain_update(b"BS-X")
+                .chain_update(id.base_role_id.as_bytes())
+                .chain_update([
+                    u8::from(id.base_stock),
+                    id.pack_kind.identity(),
+                    u8::from(id.receiver),
+                    direct_present,
+                    direct_map,
+                    direct_target,
+                    direct_vec[0],
+                    direct_vec[1],
+                ])
+                .chain_update(id.base_sha256)
+                .chain_update(id.pack_source_sha256)
+                .chain_update(
+                    u64::try_from(id.pack_source_len)
+                        .unwrap_or_default()
+                        .to_le_bytes(),
+                )
+                .chain_update(id.clock_seed.utc_seconds.to_le_bytes());
+        }
+        if let Some(policy) = self.rtc_boot {
+            hasher.update(b"RTC");
+            match policy {
+                RtcBootPolicy::FactoryCold => hasher.update([0]),
+                RtcBootPolicy::FixedEpoch => hasher.update([1]),
+                RtcBootPolicy::ExplicitSeed {
+                    record,
+                    offline_elapsed_secs,
+                } => {
+                    hasher.update([2, record.version, record.chip as u8]);
+                    hasher.update(record.nibbles);
+                    hasher.update(record.subsecond_ticks.to_le_bytes());
+                    hasher.update(offline_elapsed_secs.to_le_bytes());
+                }
+            }
+        }
         let digest = hasher.finalize();
         let mut identity = [0; 16];
         identity.copy_from_slice(&digest[..16]);
@@ -729,6 +1035,7 @@ struct FileConfig {
     media_len: usize,
     ipl_kind: [u8; 1],
     nec_wire: Option<[u8; 2]>,
+    bsx_wire: Option<[u8; 20]>,
 }
 
 impl FileConfig {
@@ -749,6 +1056,7 @@ impl FileConfig {
         ];
         let mut media_len = 2;
         let mut nec_wire = None;
+        let mut bsx_wire = None;
         if let Some(nec) = &machine.nec_dsp {
             let id = nec.identity();
             nec_wire = Some([id.chip.identity(), id.bus_map.identity()]);
@@ -761,6 +1069,46 @@ impl FileConfig {
                 len: u64::try_from(nec.data_bytes().len()).unwrap_or_default(),
             };
             media_len = 4;
+        } else if let Some(bsx) = &machine.bsx {
+            let id = bsx.identity;
+            let role_digest: [u8; 32] = Sha256::digest(id.base_role_id.as_bytes()).into();
+            let (direct_present, direct_map, direct_target, direct_vec) =
+                id.direct_entry.map_or((0, 0, 0, [0, 0]), |entry| {
+                    (
+                        1,
+                        entry.map_mode.identity(),
+                        entry.execution_target.identity(),
+                        entry.reset_vector.to_le_bytes(),
+                    )
+                });
+            let seed = id.clock_seed.utc_seconds.to_le_bytes();
+            bsx_wire = Some([
+                u8::from(id.base_stock),
+                id.pack_kind.identity(),
+                u8::from(id.receiver),
+                direct_present,
+                direct_map,
+                direct_target,
+                direct_vec[0],
+                direct_vec[1],
+                seed[0],
+                seed[1],
+                seed[2],
+                seed[3],
+                seed[4],
+                seed[5],
+                seed[6],
+                seed[7],
+                role_digest[0],
+                role_digest[1],
+                role_digest[2],
+                role_digest[3],
+            ]);
+            media[2] = Medium {
+                hash: id.pack_source_sha256,
+                len: u64::try_from(id.pack_source_len).unwrap_or_default(),
+            };
+            media_len = 3;
         }
         Self {
             wiring: machine.wiring(),
@@ -769,6 +1117,7 @@ impl FileConfig {
             media,
             media_len,
             nec_wire,
+            bsx_wire,
         }
     }
 
@@ -794,6 +1143,31 @@ impl FileConfig {
                     IdentityField {
                         name: "SNES NEC DSP wiring",
                         bytes: nec_bytes,
+                    },
+                ],
+                manifest: &self.media[..self.media_len],
+            })
+        } else if let Some(bsx_bytes) = self.bsx_wire.as_ref() {
+            f(&Identity {
+                major: 1,
+                release: EPOCH,
+                power: self.power,
+                fields: &[
+                    IdentityField {
+                        name: "SNES timing contract",
+                        bytes: &CONTRACT,
+                    },
+                    IdentityField {
+                        name: "SNES board and mapper",
+                        bytes: &self.wiring,
+                    },
+                    IdentityField {
+                        name: "SNES IPL kind",
+                        bytes: &self.ipl_kind,
+                    },
+                    IdentityField {
+                        name: "SNES BS-X composition",
+                        bytes: bsx_bytes,
                     },
                 ],
                 manifest: &self.media[..self.media_len],

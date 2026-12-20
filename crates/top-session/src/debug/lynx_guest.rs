@@ -161,6 +161,7 @@ impl LynxGuest {
         );
     }
 
+    #[allow(clippy::too_many_lines)] // Dispatch table covering all Lynx guest Apply trace tags.
     pub(super) fn apply(&mut self, event: &Apply, pc: Option<u16>) {
         let [lo, hi, _, _] = event.addr.to_le_bytes();
         let address = u16::from_le_bytes([lo, hi]);
@@ -277,5 +278,87 @@ impl LynxGuest {
                 detail: GuestDetail::Lynx { pc, evidence },
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::lynx::{LynxCollectorFlags, LynxSharedObserver};
+    use super::*;
+    use top_core::{ApplyClass, CycleStatus, Observer, Rewind, SourceId, Time};
+    use top_host_api::guest::{PromptContext, notice, prompt};
+
+    fn sleep_event() -> Apply {
+        Apply {
+            source: SourceId::Device(0),
+            class: ApplyClass::Change,
+            at: Time::lynx(123),
+            order: trace::SLEEP,
+            addr: 0xfd91,
+            written: 0,
+            sampled: 0,
+            status: CycleStatus::Ok,
+        }
+    }
+
+    #[test]
+    fn sleep_deadlock_apply_produces_notice_prompt_and_latches_once() {
+        let mut obs = LynxSharedObserver::new(false);
+        obs.set_collectors(LynxCollectorFlags::GUEST_DIAGNOSTICS);
+        let event = sleep_event();
+
+        obs.apply(trace::RESOURCE, &event);
+        let found = obs.take_guest();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].kind, Kind::LynxSleepDeadlock);
+        assert_eq!(found[0].cpu, GuestCpu::M65SC02);
+        assert_eq!(found[0].access, GuestAccess::Write);
+        assert_eq!(found[0].address, 0xfd91);
+        assert_eq!(found[0].at, 123);
+        assert_eq!(
+            found[0].detail,
+            GuestDetail::Lynx {
+                pc: None,
+                evidence: Evidence::Sleep,
+            }
+        );
+        assert_eq!(notice(&found[0]).title, "CPU asleep with no wake source");
+        let text = prompt(
+            &found[0],
+            &PromptContext {
+                rom_sha1: None,
+                symbol: &|_, _| None,
+            },
+        );
+        assert!(text.contains("lynx-sleep-deadlock"));
+        assert!(text.contains("$FD91"));
+
+        // Report-once latch suppresses duplicate SLEEP events.
+        obs.apply(trace::RESOURCE, &event);
+        assert!(obs.take_guest().is_empty());
+    }
+
+    #[test]
+    fn sleep_deadlock_negative_non_sleep_and_rewind_rollback() {
+        let mut obs = LynxSharedObserver::new(false);
+        obs.set_collectors(LynxCollectorFlags::GUEST_DIAGNOSTICS);
+
+        let non_sleep = Apply {
+            source: SourceId::Device(0),
+            class: ApplyClass::Change,
+            at: Time::lynx(10),
+            order: trace::POWER,
+            addr: 0,
+            written: 0x0200,
+            sampled: 0,
+            status: CycleStatus::Ok,
+        };
+        obs.apply(trace::RESOURCE, &non_sleep);
+        assert!(obs.take_guest().is_empty());
+
+        let mark = obs.mark();
+        obs.apply(trace::RESOURCE, &sleep_event());
+        obs.rewind(&mark);
+        assert!(obs.take_guest().is_empty());
     }
 }

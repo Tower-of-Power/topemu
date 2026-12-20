@@ -707,6 +707,12 @@ impl MeiDrive {
         self.state.last_sense
     }
 
+    /// Passive read of the drive's media-access (`MDAFF`) latch without side effects.
+    #[must_use]
+    pub const fn peek_media_access(&self) -> bool {
+        self.state.media_access
+    }
+
     /// Schedules a host tray operation (`TRAY_OP_OPEN`, `TRAY_OP_CLOSE`, or
     /// `TRAY_OP_CLOSE_EMPTY`) to apply in ADR-0026 Step 1 at tick `at`.
     pub fn schedule_tray_op(&mut self, op: u8, at: u64) {
@@ -735,6 +741,7 @@ impl MeiDrive {
         self.state.door_closed = false;
         self.state.disc_present = false;
         self.state.spindle_up = false;
+        self.state.tray_locked = false;
         self.state.motion = DriveMotion::Open;
         self.state.media_access = true;
         self.state.attention = true;
@@ -976,7 +983,7 @@ impl MeiDrive {
             return false;
         }
         let chunk_sectors = self.state.mode_pages[4][0];
-        if chunk_sectors == 0 || self.state.read_remaining == 0 {
+        if chunk_sectors == 0 || self.state.read_remaining == 0 || self.state.read_stalled {
             return true;
         }
         let [w_lo, w_hi] = self.state.read_wire_sector_len.to_le_bytes();
@@ -1208,6 +1215,11 @@ impl MeiDrive {
                 self.stage_reply(&[op, s], ready_at);
             }
             0x06 => {
+                // Provisional choice tied to U-1062/U-1064: reject software eject while 0x0C lock is active.
+                if self.state.tray_locked {
+                    self.stage_error(0x06, SENSE_ILLEGAL_REQ, ready_at);
+                    return;
+                }
                 self.open_tray_now();
                 let s = self.status_byte(false);
                 self.stage_reply(&[0x06, s], ready_at);
@@ -1622,13 +1634,17 @@ impl MeiDrive {
     const fn effective_wire_sector_len(&self, is_audio: bool) -> u16 {
         let p0 = self.state.mode_pages[0];
         let requested = u16::from_be_bytes([p0[1], p0[2]]);
-        if requested != 0 && valid_wire_sector_len(requested) {
-            return requested;
-        }
-        if is_audio || p0[0] == 0x82 {
+        let base = if requested != 0 && valid_wire_sector_len(requested) {
+            requested
+        } else if is_audio || p0[0] == 0x82 {
             2352
         } else {
             2048
+        };
+        if base == 2352 && (p0[3] & 0x40) != 0 {
+            2448
+        } else {
+            base
         }
     }
 
