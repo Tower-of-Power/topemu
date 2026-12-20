@@ -653,7 +653,7 @@ fn play_equals_exact_modes_2_to_7_windows_math_hires_and_interlace() {
     let mut full_sys = ppu_fixture(program);
     seed_vram(&mut full_sys);
     let mut full_stage = SnesAvStage::new();
-    full_stage.begin_field(&full_sys);
+    let _ = full_stage.begin_field(&full_sys);
     assert_eq!(
         full_stage.run_to(&mut full_sys, target, DebugRequest::default(), &mut ()),
         StopOutcome::Reached(target)
@@ -669,7 +669,7 @@ fn play_equals_exact_modes_2_to_7_windows_math_hires_and_interlace() {
     let mut split_sys = ppu_fixture(program);
     seed_vram(&mut split_sys);
     let mut split_stage = SnesAvStage::new();
-    split_stage.begin_field(&split_sys);
+    let _ = split_stage.begin_field(&split_sys);
     for edge in [
         1364 + 93,
         1364 + 95,
@@ -734,7 +734,7 @@ fn mixed_256_512_vid2_presentation_8_7_par_and_interlace_weave() {
     }
 
     let mut stage = SnesAvStage::new();
-    stage.begin_field(&sys);
+    let _ = stage.begin_field(&sys);
     // Line 1: Mode 0 low-res Green.
     let _ = stage.run_to(
         &mut sys,

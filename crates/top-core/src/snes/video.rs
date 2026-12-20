@@ -4,8 +4,8 @@
 
 use alloc::{boxed::Box, vec, vec::Vec};
 use top_bus::av::{
-    Aperture, Field, FieldCut, FieldInfo, FieldPrefix, FieldWriter, FrameSink, Parity, PixelCode,
-    SourceLine, SourceSpan, Span, VideoStandard, audio_digest,
+    Aperture, Field, FieldCut, FieldInfo, FieldPrefix, FieldWriter, Parity, PixelCode, SourceLine,
+    SourceSpan, Span, VideoStandard, audio_digest,
 };
 use top_sppu::{
     PixelAspectRatio, SNES_HIRES_PIXEL_ASPECT_RATIO, SNES_MAX_INTERLACED_HEIGHT,
@@ -273,6 +273,7 @@ impl SnesAvStage {
     ///
     /// If `sys.cut()` is mid-field (`!field.opened_on_edge`), the interval is
     /// marked incomplete (`field.complete == false`), matching ADR-0028 §5.
+    #[must_use]
     pub fn begin_field(&mut self, sys: &System<Snes>) -> SnesField {
         let field = sys.snes_predict_field();
         self.pcm.clear();
@@ -289,6 +290,7 @@ impl SnesAvStage {
     /// Discard any staged A/V prefix and open the first post-restore interval
     /// after an external `File` load. A mid-field restore produces an interval
     /// explicitly marked incomplete (`complete == false`, digests omitted).
+    #[must_use]
     pub fn on_external_file_restore(&mut self, sys: &System<Snes>) -> SnesField {
         self.discard_prefix();
         self.begin_field(sys)
