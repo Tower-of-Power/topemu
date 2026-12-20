@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Compile a condition once, then evaluate it against an immutable MD observation.
+//! Compile a debugger expression once and evaluate it against an immutable observation or cut.
 //! Language reference: `docs/debug-expressions.md`.
 mod context;
 mod parser;
 mod register;
+mod snes;
 #[cfg(test)]
 mod tests;
 
 use crate::{listing::Cpu, symbols::Symbols};
 use alloc::vec::Vec;
 pub use context::{CapturedAddress, CapturedStorage, Context, CpuRegisters, EventOperands};
+pub use snes::SnesCpu;
+use snes::SnesSpace;
 
 /// A Z80 register name of the condition language, for a debugger facet that evaluates
 /// conditions against its own machine state instead of an MD observation.
@@ -42,6 +45,7 @@ pub enum Selector {
     Any,
     Cpu(Cpu),
     Device,
+    Snes(SnesCpu),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,14 +93,30 @@ enum Op {
     Constant(i64),
     Field(context::Field),
     Register(register::Register),
+    SnesRegister(SnesCpu, &'static str),
     Unary(Unary, u8),
     Binary(Binary, u8, u8),
     Peek {
-        space: Cpu,
+        space: PeekSpace,
         width: u8,
         little: bool,
         address: u8,
     },
+}
+
+#[derive(Clone, Copy, Debug)]
+enum PeekSpace {
+    Md(Cpu),
+    Snes(SnesSpace),
+}
+
+impl PeekSpace {
+    fn mask(self) -> u32 {
+        match self {
+            Self::Md(cpu) => cpu.mask(),
+            Self::Snes(space) => space.mask(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -217,6 +237,7 @@ impl Expression {
                 .field(field)
                 .ok_or_else(|| error(Unavailable::NotCaptured)),
             Op::Register(reg) => ctx.register(reg).map_err(error),
+            Op::SnesRegister(source, name) => ctx.snes_register(source, name).map_err(error),
             Op::Unary(op, inner) => Ok(op.apply(child(inner)?)),
             Op::Binary(op, lhs, rhs) => {
                 let left = child(lhs)?;
@@ -243,7 +264,12 @@ impl Expression {
                 }
                 let mut value = 0;
                 for i in 0..width {
-                    let byte = ctx.byte(space, base + u32::from(i)).map_err(error)?;
+                    let address = base + u32::from(i);
+                    let byte = match space {
+                        PeekSpace::Md(cpu) => ctx.byte(cpu, address),
+                        PeekSpace::Snes(space) => ctx.snes_byte(space, address),
+                    }
+                    .map_err(error)?;
                     let shift = if little { i } else { width - 1 - i };
                     value |= i64::from(byte) << (shift * 8);
                 }

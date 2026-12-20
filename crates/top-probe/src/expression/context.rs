@@ -5,6 +5,9 @@ use top_core::{
     observe::{self, Detail, ObservationFact, RasterPosition},
 };
 
+use super::snes::{SnesCpu, SnesSpace};
+use top_core::snes::Snes;
+
 /// Source-local architectural registers sampled at the declared event phase.
 #[derive(Clone, Copy, Debug)]
 pub enum CpuRegisters {
@@ -67,6 +70,10 @@ pub enum Context<'a> {
     Stop {
         system: &'a System<Md>,
         cpu: Cpu,
+    },
+    SnesStop {
+        system: &'a System<Snes>,
+        cpu: SnesCpu,
     },
 }
 
@@ -148,8 +155,25 @@ impl EventOperands<'_> {
 }
 
 impl Context<'_> {
+    pub(super) fn snes_byte(&self, space: SnesSpace, addr: u32) -> Result<u8, Unavailable> {
+        let Self::SnesStop { system, .. } = self else {
+            return Err(Unavailable::WrongCpu);
+        };
+        space.byte(system, addr).ok_or(Unavailable::NotCaptured)
+    }
+
+    pub(super) fn snes_register(&self, source: SnesCpu, name: &str) -> Result<i64, Unavailable> {
+        let Self::SnesStop { system, .. } = self else {
+            return Err(Unavailable::WrongCpu);
+        };
+        source
+            .register(system, name)
+            .ok_or(Unavailable::NotCaptured)
+    }
+
     pub(super) fn byte(&self, space: Cpu, addr: u32) -> Result<u8, Unavailable> {
         match self {
+            Self::SnesStop { .. } => Err(Unavailable::WrongCpu),
             Self::Stop { system, .. } => system
                 .debug_storage_byte(master(space), addr)
                 .map_err(Unavailable::Storage),
@@ -199,6 +223,7 @@ impl Context<'_> {
                 }
                 reg.read(operands.registers.ok_or(Unavailable::NotCaptured)?)
             }
+            Self::SnesStop { .. } => Err(Unavailable::WrongCpu),
             Self::Stop { system, cpu } => {
                 if let Register::Vdp(n) = reg {
                     return Ok(system.debug_vdp().registers[usize::from(n)].into());
@@ -227,6 +252,19 @@ impl Context<'_> {
                 field,
                 operands,
             } => (*fact, *field, operands),
+            Self::SnesStop { system, cpu } => {
+                return match key {
+                    Field::Cpu | Field::Source => Some(match cpu {
+                        SnesCpu::Main => 0,
+                        SnesCpu::Sound => 1,
+                    }),
+                    Field::Pc => cpu.register(system, "PC"),
+                    Field::Tick => Some(signed(system.cut().edge)),
+                    Field::H => Some(i64::from(system.snes_beam().h)),
+                    Field::Line => Some(i64::from(system.snes_beam().v)),
+                    _ => None,
+                };
+            }
             Self::Stop { system, cpu } => {
                 return Some(match key {
                     Field::Cpu => source(*cpu).into(),

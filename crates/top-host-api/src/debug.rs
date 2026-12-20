@@ -359,6 +359,10 @@ pub struct Register {
 pub enum WriterOrigin {
     /// The write was applied while recording, but its instruction started earlier.
     Unknown,
+    /// Storage was changed by an admitted host debugger edit.
+    DebugMutation,
+    /// A DSP echo write to sound RAM.
+    Echo,
     Instruction {
         pc: u32,
     },
@@ -748,6 +752,22 @@ pub enum TraceRegisters {
         sr: u16,
         f_alt: u8,
     },
+    W65c816 {
+        a: u16,
+        x: u16,
+        y: u16,
+        s: u16,
+        d: u16,
+        dbr: u8,
+        p: u8,
+    },
+    Spc700 {
+        a: u8,
+        x: u8,
+        y: u8,
+        sp: u8,
+        psw: u8,
+    },
     /// The 6502 family's registers as an instruction starts. `PC` is the entry's own.
     Mos6502 {
         a: u8,
@@ -756,6 +776,15 @@ pub enum TraceRegisters {
         s: u8,
         p: u8,
     },
+}
+
+/// SNES instruction timing in the entry cut's clock domain (S-CPU master
+/// clocks or SPC700 resonator clocks), from opcode fetch through retirement.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SnesTraceDetail {
+    pub ticks: Option<u64>,
+    /// Live E/M/X pins at S-CPU fetch. SPC700 has fixed operand widths.
+    pub emx: Option<[bool; 3]>,
 }
 
 /// One retained instruction recorded by the bounded trace logger.
@@ -782,6 +811,7 @@ pub struct TraceEntry {
     pub len: u8,
     /// Optional architectural register snapshot (`Some` only when `capture_registers` is true).
     pub registers: Option<TraceRegisters>,
+    pub snes: Option<SnesTraceDetail>,
 }
 
 impl TraceEntry {
@@ -1469,6 +1499,29 @@ pub trait Probe {
         Err(DebugError::Unsupported)
     }
 
+    /// Evaluate a debugger expression against an immutable cut.
+    ///
+    /// # Errors
+    /// The expression or its operands may be unsupported, invalid or unavailable.
+    fn evaluate_expression(&self, _master: SourceId, _text: &str) -> Result<i64, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Evaluate an `eval <expression>` console command in the selected CPU context.
+    ///
+    /// # Errors
+    /// Unknown commands are invalid. Expression errors are forwarded.
+    fn evaluate_console(&self, master: SourceId, command: &str) -> Result<i64, DebugError> {
+        let (verb, text) = command
+            .trim()
+            .split_once(char::is_whitespace)
+            .ok_or(DebugError::InvalidTarget)?;
+        if verb != "eval" {
+            return Err(DebugError::InvalidTarget);
+        }
+        self.evaluate_expression(master, text)
+    }
+
     /// The distinct I/O address space of a CPU with port instructions.
     fn io_space(&self, _master: SourceId) -> Option<AddressSpace> {
         None
@@ -1505,6 +1558,11 @@ pub trait Probe {
     /// probe owns a decoder outside the built-in 68000/Z80/6507 decoders.
     fn disassemble(&self, _master: SourceId, _pc: u32, _bytes: &[u8]) -> Option<String> {
         None
+    }
+
+    /// Decode recorded bytes using any instruction-local trace metadata.
+    fn disassemble_trace(&self, entry: &TraceEntry) -> Option<String> {
+        self.disassemble(entry.source, entry.pc, entry.instruction_bytes())
     }
     /// The name at or below `pc` and the distance from it, for a row of a trace or a
     /// profile. `bank` is the cartridge ROM bank the row was fetched from, when the
@@ -2427,6 +2485,33 @@ pub mod snes {
     pub const ARAM: AddressSpace = AddressSpace(4);
     pub const SMP_LOGICAL: AddressSpace = AddressSpace(5);
     pub const DSP: AddressSpace = AddressSpace(6);
+    pub const VRAM: AddressSpace = AddressSpace(7);
+    pub const CGRAM: AddressSpace = AddressSpace(8);
+    pub const OAM: AddressSpace = AddressSpace(9);
+    /// PPU write-port strobes, indexed from register $2100.
+    pub const PPU_PORTS: AddressSpace = AddressSpace(10);
+    pub const MDMA_CHANNELS: [SourceId; 8] = [
+        SourceId(2),
+        SourceId(3),
+        SourceId(4),
+        SourceId(5),
+        SourceId(6),
+        SourceId(7),
+        SourceId(8),
+        SourceId(9),
+    ];
+    pub const HDMA_CHANNELS: [SourceId; 8] = [
+        SourceId(10),
+        SourceId(11),
+        SourceId(12),
+        SourceId(13),
+        SourceId(14),
+        SourceId(15),
+        SourceId(16),
+        SourceId(17),
+    ];
+    pub const DEBUGGER: SourceId = SourceId(18);
+    pub const SDSP: SourceId = SourceId(19);
     pub const CPU_MASK: TraceCpuMask = TraceCpuMask::from_bits(1 << 4);
     pub const SMP_MASK: TraceCpuMask = TraceCpuMask::from_bits(1 << 5);
 }

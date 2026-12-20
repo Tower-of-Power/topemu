@@ -710,6 +710,7 @@ impl Probe for SyntheticRiscProbe {
                 let mut bytes = [0u8; MAX_TRACE_BYTES];
                 bytes[..4].copy_from_slice(&[0xe3, 0xa0, 0x00, 0x01]);
                 entries.push(TraceEntry {
+                    snes: None,
                     seq: 1,
                     cut: Time::md(10),
                     source: RISC32,
@@ -724,6 +725,7 @@ impl Probe for SyntheticRiscProbe {
                 let mut bytes = [0u8; MAX_TRACE_BYTES];
                 bytes[..2].copy_from_slice(&[0x00, 0x01]);
                 entries.push(TraceEntry {
+                    snes: None,
                     seq: 2,
                     cut: Time::md(20),
                     source: DSPP,
