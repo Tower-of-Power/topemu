@@ -17,15 +17,14 @@ use super::{
     Gb, Machine, System, apu_div_level, apu_variant,
     board::{GbBoardState, GbDmaState, GbProfile},
     boot::{BootClass, BootRole},
-    cart::{GbCartConfig, GbCartScalars},
+    cart::{GbCart, GbCartConfig, GbCartScalars},
     joypad::GbJoypadState,
     ppu_shell::profile_to_ppu_model,
     serial::GbSerialState,
     timer::GbTimerState,
 };
 
-pub(super) const POLICY: &[u8] =
-    b"GB/SM83/DMG-MGB/tie-v1/frame-cut-3/ppu-v1/cart-starter-v1/apu-v1";
+pub(super) const POLICY: &[u8] = b"GB/SM83/DMG-MGB/tie-v1/frame-cut-3/ppu-v1/cart-tier1-v1/apu-v1";
 
 pub(super) const BOARD_PATH: [u8; 4] = [0, 0, 0, 0];
 pub(super) const CPU_PATH: [u8; 4] = [1, 0, 0, 0];
@@ -46,9 +45,9 @@ pub(super) const TIMER_CHUNK: [u8; 4] = GbTimerState::CHUNK;
 pub(super) const JOY_CHUNK: [u8; 4] = GbJoypadState::CHUNK;
 pub(super) const SIO_CHUNK: [u8; 4] = GbSerialState::CHUNK;
 pub(super) const DMA_CHUNK: [u8; 4] = GbDmaState::CHUNK;
-pub(super) const CART_CHUNK: [u8; 4] = GbCartScalars::CHUNK;
+pub(super) const CART_CHUNK: [u8; 4] = GbCart::CHUNK;
 
-pub(super) const BEHAVIOUR_EPOCH: u32 = 1;
+pub(super) const BEHAVIOUR_EPOCH: u32 = 2;
 const CHUNK_VERSION: u16 = 1;
 const MIXER_CHUNK: [u8; 4] = *b"GBMX";
 
@@ -308,7 +307,7 @@ impl Stateful for Machine {
         self.joypad = src.joypad;
         self.serial = src.serial;
         self.dma = src.dma;
-        self.cart.restore(&src.cart);
+        self.cart.load_scalars(&src.cart);
         self.apu.load_scalars(&src.apu);
         self.mixer = src.mixer;
     }
@@ -346,7 +345,7 @@ impl Stateful for Machine {
         GbJoypadState::validate(&s.joypad, &())?;
         GbSerialState::validate(&s.serial, &())?;
         GbDmaState::validate(&s.dma, &())?;
-        GbCartScalars::validate(&s.cart, &params.cart.mapper)?;
+        GbCart::validate(&s.cart, &params.cart)?;
         s.board.validate_board(params.profile)?;
         Apu::validate(&s.apu, &apu_variant(params.profile))?;
         let tap = apu_div_level(s.timer.div_counter, s.board.double_speed);

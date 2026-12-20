@@ -1,0 +1,287 @@
+// SPDX-License-Identifier: MPL-2.0
+
+use alloc::vec;
+use alloc::vec::Vec;
+
+use super::*;
+
+fn image(len: usize, code: u8, flag: u8) -> Vec<u8> {
+    let mut bytes = vec![0; len];
+    bytes[0x143] = flag;
+    bytes[0x147] = code;
+    checksum(&mut bytes);
+    bytes
+}
+
+fn checksum(bytes: &mut [u8]) {
+    bytes[0x14d] = bytes[0x134..0x14d]
+        .iter()
+        .fold(0u8, |sum, &b| sum.wrapping_sub(b).wrapping_sub(1));
+}
+
+fn homebrew(extension: &str) -> Options<'_> {
+    Options {
+        extension: Some(extension),
+        ..Options::default()
+    }
+}
+
+#[test]
+fn explicit_family_ignores_filename_and_nonstandard_flags_are_preserved() {
+    for (flag, label) in [
+        (0, LibraryLabel::GameBoy),
+        (0x80, LibraryLabel::GameBoyColor),
+        (0xc0, LibraryLabel::GameBoyColor),
+        (0x84, LibraryLabel::GameBoy),
+        (0xc4, LibraryLabel::GameBoy),
+        (0x88, LibraryLabel::GameBoy),
+        (0x8c, LibraryLabel::GameBoy),
+        (0x81, LibraryLabel::GameBoyColor),
+        (0xa0, LibraryLabel::GameBoyColor),
+        (0xc1, LibraryLabel::GameBoyColor),
+    ] {
+        let bytes = image(HEAD, 0, flag);
+        for extension in [None, Some("bin"), Some("rom"), Some("gb"), Some("gbc")] {
+            let options = Options {
+                extension,
+                assume_gb: true,
+                ..Options::default()
+            };
+            let result = resolve(Image::Full(&bytes), options).unwrap();
+            assert_eq!(result.label, label);
+            assert_eq!(result.profile.cgb_flag, flag);
+            assert_eq!(
+                result.diagnostics.nonstandard_cgb,
+                flag >= 0x80 && !matches!(flag, 0x80 | 0xc0)
+            );
+        }
+    }
+}
+
+#[test]
+fn custom_logo_prefix_reaches_same_profile_and_raw_digest_at_launch() {
+    let bytes = image(40 * 1024, 0, 0xc0);
+    let options = homebrew("gb");
+    let prefix = Image::Prefix {
+        head: &bytes[..HEAD],
+        len: bytes.len(),
+        tail_header: None,
+        footer: None,
+    };
+    let scan = resolve(prefix, options).unwrap();
+    let launch = resolve(Image::Full(&bytes), options).unwrap();
+    assert_eq!(scan.profile, launch.profile);
+    assert_eq!(scan.digests, None);
+    assert_eq!(
+        launch.digests.unwrap().sha1,
+        <[u8; 20]>::from(Sha1::digest(&bytes))
+    );
+    assert_eq!(launch.profile.mapper, MapperKind::Mbc3);
+    assert_eq!(launch.profile.rom_banks, 4);
+    assert!(launch.diagnostics.contradictory_rom_size);
+    assert_eq!(launch.label, LibraryLabel::GameBoyColor);
+}
+
+#[test]
+fn malformed_foreign_firmware_and_truncated_inputs_are_typed() {
+    for (len, error) in [
+        (0, ResolveError::Empty),
+        (256, ResolveError::Firmware),
+        (1008, ResolveError::Firmware),
+        (2304, ResolveError::Firmware),
+        (320, ResolveError::TruncatedHeader),
+    ] {
+        assert_eq!(
+            resolve(Image::Full(&vec![0; len]), homebrew("gb")),
+            Err(error)
+        );
+    }
+    let mut bytes = image(0x4000, 0, 0);
+    assert_eq!(
+        resolve(Image::Full(&bytes), homebrew("gb"))
+            .unwrap()
+            .profile
+            .rom_banks,
+        2
+    );
+    assert_eq!(
+        resolve(Image::Full(&bytes), Options::default()),
+        Err(ResolveError::Foreign)
+    );
+    bytes[..4].copy_from_slice(b"NES\x1a");
+    assert_eq!(
+        resolve(Image::Full(&bytes), homebrew("gb")),
+        Err(ResolveError::Foreign)
+    );
+    bytes[..4].fill(0);
+    bytes[0x147] = 0x55;
+    checksum(&mut bytes);
+    assert_eq!(
+        resolve(Image::Full(&bytes), homebrew("gb")),
+        Err(ResolveError::UnsupportedMapper(UnsupportedMapper::Header(
+            0x55
+        )))
+    );
+    bytes[0x147] = 1;
+    bytes[0x149] = 0xff;
+    checksum(&mut bytes);
+    assert_eq!(
+        resolve(Image::Full(&bytes), homebrew("gb")),
+        Err(ResolveError::InvalidRamSizeCode(0xff))
+    );
+}
+
+#[test]
+fn explicit_geometry_wins_over_footer_and_bad_header() {
+    let mut bytes = image(HEAD, 0x55, 0x81);
+    bytes[0x148] = 0xff;
+    let mut footer = [0; 64];
+    footer[..4].copy_from_slice(b"MBC5");
+    footer[5] = 1;
+    footer[8..12].copy_from_slice(&0x8000u32.to_be_bytes());
+    footer[12..16].copy_from_slice(&0x8000u32.to_be_bytes());
+    footer[48..52].copy_from_slice(&64u32.to_be_bytes());
+    footer[52..56].copy_from_slice(&1u32.to_be_bytes());
+    footer[60..].copy_from_slice(b"GBX!");
+    let sha1: [u8; 20] = Sha1::digest(&bytes).into();
+    bytes.extend_from_slice(&footer);
+    let gbx = resolve(Image::Full(&bytes), Options::default()).unwrap();
+    assert_eq!(gbx.profile.mapper, MapperKind::Mbc5Rumble);
+    let prefix = Image::Prefix {
+        head: &bytes[..HEAD],
+        len: bytes.len(),
+        tail_header: None,
+        footer: Some(&footer),
+    };
+    assert_eq!(
+        resolve(prefix, Options::default()).unwrap().profile,
+        gbx.profile
+    );
+    assert_eq!(gbx.digests.unwrap().sha1, sha1);
+    let override_board = BoardOverride {
+        mapper: MapperKind::Mbc2,
+        ram_bytes: 512,
+        battery: true,
+    };
+    let options = Options {
+        board_override: Some(override_board),
+        ..Options::default()
+    };
+    let forced = resolve(Image::Full(&bytes), options).unwrap();
+    assert_eq!(
+        forced.profile.require_tier1().unwrap().mapper,
+        MapperKind::Mbc2
+    );
+    let unsupported = Options {
+        board_override: Some(BoardOverride {
+            mapper: MapperKind::Mbc7Wide,
+            ..override_board
+        }),
+        ..options
+    };
+    assert_eq!(
+        resolve(Image::Full(&bytes), unsupported),
+        Err(ResolveError::UnsupportedMapper(UnsupportedMapper::Known(
+            MapperKind::Mbc7Wide
+        )))
+    );
+    assert_eq!(forced.profile.provenance, Provenance::ExplicitOverride);
+    assert!(!forced.capabilities.peripherals.rumble);
+    assert!(forced.diagnostics.bad_header_checksum);
+    assert!(forced.diagnostics.invalid_rom_size_code);
+    bytes[HEAD + 55] = 2;
+    let malformed = resolve(Image::Full(&bytes), options).unwrap();
+    assert!(malformed.diagnostics.malformed_gbx);
+    assert_eq!(malformed.profile.rom_bytes, bytes.len());
+}
+
+#[test]
+fn actual_extent_and_ram_hint_set_wiring_without_relabelling_the_image() {
+    let mut bytes = image(0x20_0000, 1, 0);
+    bytes[0x146] = 3;
+    bytes[0x149] = 3;
+    checksum(&mut bytes);
+    let resolve_bytes = |bytes: &[u8]| resolve(Image::Full(bytes), homebrew("gbc")).unwrap();
+    let result = resolve_bytes(&bytes);
+    assert_eq!(result.profile.mapper, MapperKind::Mbc1);
+    assert_eq!(result.profile.rom_banks, 128);
+    assert_eq!(result.profile.ram_bytes, 32768);
+    assert_eq!(result.label, LibraryLabel::GameBoy);
+    assert!(result.diagnostics.contradictory_ram);
+    assert!(!result.capabilities.sgb);
+    bytes[0x14b] = 0x33;
+    bytes[0x149] = 1;
+    checksum(&mut bytes);
+    let legacy = resolve_bytes(&bytes);
+    assert!(legacy.diagnostics.legacy_2k_ram && legacy.capabilities.sgb);
+    let wide = resolve_bytes(&image(0x40_0000, 0x11, 0));
+    assert_eq!(wide.profile.mapper, MapperKind::Mbc30);
+    assert_eq!(wide.capabilities.rtc, None);
+    let mmm01 = resolve_bytes(&image(24 * 1024, 0x0b, 0));
+    assert_eq!(mmm01.profile.mapper, MapperKind::Mmm01);
+    assert!(mmm01.profile.menu_at_start);
+}
+
+#[test]
+fn every_catalogue_row_parses_and_classifies_in_digest_order() {
+    let mut previous = [0; 20];
+    let mut counts = [0; 3];
+    for result in inventory() {
+        let fact = result.unwrap();
+        assert!(fact.sha1 > previous);
+        previous = fact.sha1;
+        counts[match fact.classification() {
+            Classification::Tier1(_) => 0,
+            Classification::KnownUnsupported(_) => 1,
+            Classification::Unknown => 2,
+        }] += 1;
+    }
+    assert_eq!(counts, [3297, 193, 0]);
+    assert_eq!(classify([0; 20]), Classification::Unknown);
+    let rtc_sha1 = [
+        0xb2, 0xa2, 0x77, 0x43, 0xe8, 0x22, 0x84, 0x27, 0x0d, 0xcf, 0x58, 0x7e, 0x25, 0xe0, 0x32,
+        0x8a, 0xd3, 0x0b, 0x06, 0xc1,
+    ];
+    let rtc = lookup(rtc_sha1).unwrap();
+    assert_eq!(
+        rtc.classification(),
+        Classification::Tier1(MapperKind::Mbc3Rtc)
+    );
+    assert_eq!(rtc.rtc, Some(RtcKind::Mbc3));
+}
+
+#[test]
+fn rtc_footer_round_trip_and_host_time_normalization() {
+    let epoch = 1_800_000_000;
+    let live = [63, 15, 31, 255, 0xbe];
+    let latched = [33, 22, 11, 0, 0xff];
+    let encoded = encode_mbc3_rtc(live, latched, epoch);
+
+    for footer in [encoded.as_slice(), &encoded[..44]] {
+        let import = decode_mbc3_rtc(footer, Some(epoch + 5));
+        assert_eq!(import.live, [63, 15, 31, 255, 0x80]);
+        assert_eq!(import.latched, [33, 22, 11, 0, 0xc1]);
+        assert_eq!(import.elapsed_seconds, 5);
+        assert_eq!(import.anchor, Some(epoch + 5));
+        assert_eq!(import.warning, None);
+    }
+    let backwards = decode_mbc3_rtc(&encoded, Some(epoch - 1));
+    assert_eq!(backwards.elapsed_seconds, 0);
+    assert_eq!(backwards.warning, Some(RtcWarning::ClockRegression));
+    assert_eq!(decode_mbc3_rtc(&encoded, None).elapsed_seconds, 0);
+    assert_eq!(decode_mbc3_rtc(&[], Some(epoch)).live[4], 0xc0);
+    assert_eq!(
+        decode_mbc3_rtc(&[0; 48], Some(epoch)).warning,
+        Some(RtcWarning::MalformedRtcFooter)
+    );
+
+    let mut legacy = [0; 13];
+    legacy[..5].copy_from_slice(&[0xff, 0, 0, 0, 0x40]);
+    legacy[5..].copy_from_slice(&epoch.to_le_bytes());
+    for bytes in [legacy.as_slice(), &legacy[..9]] {
+        let import = decode_mbc3_rtc(bytes, Some(epoch + 5));
+        assert_eq!(import.live, [63, 0, 0, 0, 0x40]);
+        assert_eq!(import.latched, import.live);
+        assert_eq!(import.elapsed_seconds, 0);
+    }
+}

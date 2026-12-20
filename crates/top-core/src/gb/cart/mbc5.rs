@@ -103,3 +103,93 @@
 //!    `ares/gb/cartridge/board/mbc5.cpp:1-88`.
 //! 7. `c-sp`, [gameboy-test-roms v7.0 (`8e1f6d7f3a`)](https://github.com/c-sp/gameboy-test-roms/releases/tag/v7.0),
 //!    `mooneye-test-suite/emulator-only/mbc5/*.gb` in `corpus/testroms/gb.sha1`.
+
+use top_bus::av::{Level, RumbleMotor};
+use top_state::Pod;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+pub(super) struct Registers {
+    #[id(1)]
+    pub ram_enable: bool,
+    #[id(2)]
+    pub rom_bank: u16,
+    #[id(3)]
+    pub ram_bank: u8,
+    #[id(4)]
+    rumble_on: bool,
+    #[id(5)]
+    on_ticks: u64,
+    #[id(6)]
+    total_ticks: u64,
+    #[id(7)]
+    field_strength: u16,
+}
+
+impl Default for Registers {
+    fn default() -> Self {
+        Self {
+            ram_enable: false,
+            rom_bank: 1,
+            ram_bank: 0,
+            rumble_on: false,
+            on_ticks: 0,
+            total_ticks: 0,
+            field_strength: 0,
+        }
+    }
+}
+
+impl Registers {
+    pub fn write(&mut self, addr: u16, value: u8, rumble: bool) {
+        match addr {
+            0..=0x1fff => self.ram_enable = value == 0x0a,
+            0x2000..=0x2fff => self.rom_bank = (self.rom_bank & 0x100) | u16::from(value),
+            0x3000..=0x3fff => self.rom_bank = (self.rom_bank & 0xff) | (u16::from(value & 1) << 8),
+            0x4000..=0x5fff => {
+                self.ram_bank = value & if rumble { 7 } else { 15 };
+                self.rumble_on = rumble && value & 8 != 0;
+            }
+            _ => {}
+        }
+    }
+
+    pub fn tick(&mut self, ticks: u64) {
+        self.total_ticks = self.total_ticks.saturating_add(ticks);
+        if self.rumble_on {
+            self.on_ticks = self.on_ticks.saturating_add(ticks);
+        }
+    }
+
+    pub fn finish_field(&mut self) {
+        let scaled = u128::from(self.on_ticks) * u128::from(u16::MAX);
+        let strength = scaled
+            .checked_div(u128::from(self.total_ticks))
+            .unwrap_or_default();
+        self.field_strength = u16::try_from(strength).unwrap_or(u16::MAX);
+        self.on_ticks = 0;
+        self.total_ticks = 0;
+    }
+
+    pub const fn field_level(self, port: u32) -> Level {
+        Level::Rumble {
+            port,
+            motor: RumbleMotor::Strong,
+            strength: self.field_strength,
+        }
+    }
+
+    pub const fn valid(self, rumble: bool) -> bool {
+        self.rom_bank < 512
+            && self.ram_bank < if rumble { 8 } else { 16 }
+            && self.on_ticks <= self.total_ticks
+            && (rumble || (!self.rumble_on && self.total_ticks == 0 && self.field_strength == 0))
+    }
+
+    pub const fn level(self, port: u32) -> Level {
+        Level::Rumble {
+            port,
+            motor: RumbleMotor::Strong,
+            strength: if self.rumble_on { u16::MAX } else { 0 },
+        }
+    }
+}
