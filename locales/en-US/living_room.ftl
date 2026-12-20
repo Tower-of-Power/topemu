@@ -167,3 +167,76 @@ living-room-folders-up = Up one level
 living-room-folders-folder = Folder
 # Context: Living-room folder browser, what a screen reader adds to a file row. Room: ~12 characters.
 living-room-folders-file = File
+
+## The quick menu over a running game (UX-D3, ADR-0024 §6).
+
+# Context: Living-room button hint on Home and a game page while a game runs in the background: Guide returns to it. Room: ~16 characters.
+living-room-hint-return = Back to game
+# Context: Living-room button hint: the D-pad moves between items. Room: ~10 characters.
+living-room-hint-move = Move
+# Context: Living-room quick menu button hint: closes the menu and plays on. Room: ~10 characters.
+living-room-hint-resume = Resume
+# Context: Living-room save states button hint: the button that saves into the selected slot. Room: ~10 characters.
+living-room-hint-save = Save
+# Context: Living-room save states button hint: the button that loads the selected slot and plays. Room: ~10 characters.
+living-room-hint-load = Load
+# Context: Living-room display options button hint: the buttons that change the selected option. Room: ~10 characters.
+living-room-hint-change = Change
+# Context: Living-room game page button while the game runs in the background: bring it back in front. Room: ~14 characters.
+living-room-action-resume = Resume
+# Context: Living-room quick menu action: close the menu and play on. Room: ~24 characters.
+living-room-quick-resume = Resume
+# Context: Living-room quick menu action: save the game's state into the selected slot. Room: ~24 characters.
+living-room-quick-save-state = Save state
+# Context: Living-room quick menu action: load the selected slot's state and play. Room: ~24 characters.
+living-room-quick-load-state = Load state
+# Context: Living-room quick menu action: open every save slot with its picture. Room: ~24 characters.
+living-room-quick-states = All save states
+# Context: Living-room quick menu action: step the game back one moment. Room: ~24 characters.
+living-room-quick-rewind = Rewind
+# Context: Living-room quick menu action: restart the game, like the console's reset button. Room: ~24 characters.
+living-room-quick-reset = Reset
+# Context: Living-room quick menu action and panel title: which controller each player uses. Room: ~24 characters.
+living-room-quick-controllers = Controllers
+# Context: Living-room quick menu action and panel title: picture options that change while playing. Room: ~24 characters.
+living-room-quick-display = Display
+# Context: Living-room quick menu action: open the full settings over the paused game. Room: ~24 characters.
+living-room-quick-settings = Settings
+# Context: Living-room quick menu action: leave the game paused in the background and show Home. Room: ~24 characters.
+living-room-quick-back-home = Back to Home
+# Context: Living-room quick menu action and confirmation answer: end the game. Room: ~24 characters.
+living-room-quick-quit = Quit game
+# Context: Living-room quick menu subtitle while the game is still pausing; nothing can be chosen yet. Room: ~40 characters.
+living-room-quick-pausing = Pausing…
+# Context: Living-room quick menu subtitle. $facts is the console, year and region line, possibly empty. Room: ~60 characters.
+living-room-quick-paused = Paused · { $facts }
+# Context: Living-room quick menu, label above the running game's name. Room: ~20 characters.
+living-room-quick-now-playing = Now playing
+# Context: Living-room quick menu: a save waits until the game runs again to be written. $number is the slot number. Room: ~60 characters.
+living-room-quick-save-queued = Slot { $number } saves when the game resumes
+# Context: Living-room save state tile: its save waits until the game runs again. Room: ~24 characters.
+living-room-quick-save-queued-short = Saves on resume
+# Context: Living-room save state tile of a slot that holds a state with no known save time. Room: ~16 characters.
+living-room-quick-slot-saved = Saved
+# Context: Living-room save state tile of a slot with no state. Room: ~16 characters.
+living-room-quick-slot-empty = Empty
+# Context: Living-room Controllers panel when the running game has no player rows to change. Room: ~120 characters.
+living-room-quick-controllers-none = This game has no controllers to set here. Use Settings for its controls.
+# Context: Living-room Controllers panel button: give this player the controller that presses it. Room: ~24 characters.
+living-room-quick-use-controller = Use this controller
+# Context: Living-room Controllers panel button: exchange controllers with another player. $player is that player's name, such as "Player 2". Room: ~24 characters.
+living-room-quick-swap = Swap with { $player }
+# Context: Living-room Display panel option: scale the picture by whole multiples only. Room: ~30 characters.
+living-room-quick-integer-scaling = Integer scaling
+# Context: Living-room Display panel option: the picture effect, such as scanlines. Room: ~30 characters.
+living-room-quick-shader = Shader
+# Context: Living-room Display panel value of an option that is on. Room: ~8 characters.
+living-room-quick-value-on = On
+# Context: Living-room Display panel value of an option that is off, and the shader preset Off. Room: ~8 characters.
+living-room-quick-value-off = Off
+# Context: Living-room question before ending a game. $title is the game's name. Room: ~40 characters.
+living-room-quick-quit-title = Quit { $title }?
+# Context: Living-room question before ending a game, its explanation. Room: ~120 characters.
+living-room-quick-quit-message = Progress since your last save will be lost.
+# Context: Living-room answer that keeps the game running instead of quitting. Room: ~24 characters.
+living-room-quick-keep-playing = Keep playing

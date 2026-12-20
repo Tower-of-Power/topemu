@@ -1,21 +1,32 @@
 // SPDX-License-Identifier: MPL-2.0
-//! The living room driven by a pad alone (UX-D2, ADR-0024): every pass
-//! below receives only `UiEvent::PadAction`s, and the tests read what the
-//! living room asks of the host, where its focus is, what the accessibility
-//! tree reports and what the 10-foot measures are.
-use std::path::{Path, PathBuf};
+//! The living room driven by a pad alone (UX-D2, UX-D3, ADR-0024): every
+//! pass below receives only `UiEvent::PadAction`s, and the tests read what
+//! the living room asks of the host, where its focus is, what the
+//! accessibility tree reports and what the 10-foot measures are. A game in
+//! front plays through `Shell::show_living_room_game`, whose quick menu the
+//! host's session flow holds open (UX-A4); the tests play that host.
+use std::{
+    num::NonZeroU64,
+    path::{Path, PathBuf},
+};
 
 use egui::accesskit::TreeUpdate;
+use top_host_api::Ratio;
 use top_ui::{
     PadAction, PadActionEvent, PadDeviceId, PadGlyphSet, UiBridge, UiEvent, UiInput,
     game_list::{CartridgeDetails, Game, GameId, LastPlayed, System},
     layout_scale::{MIN_BODY, MIN_TARGET, UiScale},
     living_room::{
-        FirstRunStep, FolderEntry, FolderPurpose, FolderSource, ItemKey, LivingRoomHook,
-        LivingRoomModel, LivingRoomOutput, PageAction, Recovery, Screen, ShelfKey, Target,
+        DisplayModel, DisplayOption, FirstRunStep, FolderEntry, FolderPurpose, FolderSource,
+        ItemKey, LivingRoomHook, LivingRoomModel, LivingRoomOutput, PageAction, QuickAction,
+        QuickPanel, Recovery, Screen, ShelfKey, Target,
     },
     save_thumbnails::{LatestSave, RecentSave},
-    shell::{Shell, ShellCommand, SlotNumber},
+    settings::{AssignedPad, PlayerCard},
+    shell::{
+        Audience, GameVideo, QuickMenuModel, RunningGame, SLOT_COUNT, SavedSlot, Shell,
+        ShellCommand, ShellModel, ShellOutput, SlotNumber, SlotThumbnail,
+    },
 };
 
 const ADDED: i64 = 1_734_000_000;
@@ -51,6 +62,54 @@ struct Room {
     shell: Shell,
     tick: u32,
     scale: UiScale,
+    /// The game running behind the living room, as the host says.
+    running: Option<GameId>,
+}
+
+/// What the host says of a game in front, played in the living room.
+#[derive(Clone, Copy)]
+struct Front<'a> {
+    game: GameId,
+    /// The session flow's quick menu, while it holds it open.
+    menu: Option<QuickMenuModel>,
+    slots: &'a [Option<SavedSlot<'a>>; SLOT_COUNT],
+    players: &'a [PlayerCard],
+    display: DisplayModel<'a>,
+}
+
+const NO_SLOTS: [Option<SavedSlot<'static>>; SLOT_COUNT] = [None; SLOT_COUNT];
+
+impl Front<'static> {
+    fn new(game: u64) -> Self {
+        Self {
+            game: GameId(game),
+            menu: None,
+            slots: &NO_SLOTS,
+            players: &[],
+            display: DisplayModel::default(),
+        }
+    }
+}
+
+/// The session acknowledged the pause; no save waits.
+const READY: Option<QuickMenuModel> = Some(QuickMenuModel {
+    ready: true,
+    save_queued: false,
+});
+
+fn pad_events(actions: &[PadAction], device: PadDeviceId) -> Vec<UiEvent> {
+    actions
+        .iter()
+        .map(|&action| {
+            UiEvent::PadAction(PadActionEvent {
+                device,
+                glyphs: PadGlyphSet::Xbox,
+                action,
+                repeat: false,
+                pressed: true,
+            })
+        })
+        .collect()
 }
 
 impl Room {
@@ -62,40 +121,117 @@ impl Room {
             shell,
             tick: 0,
             scale: UiScale::DEFAULT,
+            running: None,
         }
+    }
+
+    fn input(&mut self) -> UiInput {
+        self.tick += 1;
+        UiInput {
+            size: [1920, 1080],
+            scale: 1.,
+            time: f64::from(self.tick) / 60.,
+            focused: true,
+        }
+    }
+
+    /// One pass of a game in front with these presses from controller 0.
+    fn play(
+        &mut self,
+        front: Front<'_>,
+        actions: &[PadAction],
+    ) -> (ShellOutput, LivingRoomOutput, TreeUpdate) {
+        self.play_as(front, actions, PadDeviceId(0))
+    }
+
+    /// One pass of a game in front with these presses from `device`.
+    fn play_as(
+        &mut self,
+        front: Front<'_>,
+        actions: &[PadAction],
+        device: PadDeviceId,
+    ) -> (ShellOutput, LivingRoomOutput, TreeUpdate) {
+        let model = ShellModel {
+            game: Some(RunningGame {
+                id: front.game,
+                paused: front.menu.is_some(),
+                slot_ready: true,
+                debug_stop: false,
+                video: Some(GameVideo {
+                    aspect: Ratio {
+                        numerator: 4,
+                        denominator: NonZeroU64::new(3).expect("three"),
+                    },
+                    native_height: 224,
+                }),
+                slots: front.slots,
+            }),
+            audience: Audience::Player,
+            quick_menu: front.menu,
+            ..ShellModel::default()
+        };
+        let living = LivingRoomModel {
+            scale: self.scale,
+            running: Some(front.game),
+            players: front.players,
+            display: front.display,
+            ..LivingRoomModel::default()
+        };
+        let input = self.input();
+        let shell = &mut self.shell;
+        let mut output = None;
+        let frame = self.bridge.run(input, pad_events(actions, device), |ui| {
+            output = Some(shell.show_living_room_game(ui, model, &living));
+        });
+        let (shell_output, living_output) = output.expect("the game drew");
+        (
+            shell_output,
+            living_output,
+            frame.accessibility.expect("an accessibility tree"),
+        )
+    }
+
+    /// Presses Down in the quick menu's actions until `action` has the
+    /// focus.
+    fn reach(&mut self, front: Front<'_>, action: QuickAction) {
+        for _ in 0..QuickAction::ALL.len() {
+            if self.target() == quick_at(action) {
+                return;
+            }
+            self.play(front, &[PadAction::Down]);
+        }
+        assert_eq!(self.target(), quick_at(action), "{action:?} is not listed");
+    }
+
+    fn quick_panel(&self) -> Option<QuickPanel> {
+        self.shell.living_room.quick_panel()
+    }
+
+    /// Whether the last pass drew a run of text holding `words`.
+    fn says(&self, words: &str) -> bool {
+        self.shell
+            .living_room
+            .report()
+            .texts
+            .iter()
+            .any(|run| run.words.contains(words))
     }
 
     /// One pass with these pad presses.
     fn pass(&mut self, actions: &[PadAction]) -> (LivingRoomOutput, TreeUpdate) {
-        self.tick += 1;
-        let events: Vec<UiEvent> = actions
-            .iter()
-            .map(|&action| {
-                UiEvent::PadAction(PadActionEvent {
-                    device: PadDeviceId(0),
-                    glyphs: PadGlyphSet::Xbox,
-                    action,
-                    repeat: false,
-                    pressed: true,
-                })
-            })
-            .collect();
         let model = LivingRoomModel {
             scale: self.scale,
+            running: self.running,
             ..LivingRoomModel::default()
         };
+        let input = self.input();
         let shell = &mut self.shell;
         let mut output = None;
-        let frame = self.bridge.run(
-            UiInput {
-                size: [1920, 1080],
-                scale: 1.,
-                time: f64::from(self.tick) / 60.,
-                focused: true,
-            },
-            events,
-            |ui| output = Some(shell.show_living_room(ui, &model)),
-        );
+        let frame = self
+            .bridge
+            .run(input, pad_events(actions, PadDeviceId(0)), |ui| {
+                output = Some(shell.show_living_room(ui, &model));
+            });
         (
             output.expect("the living room drew"),
             frame.accessibility.expect("an accessibility tree"),
@@ -126,6 +262,14 @@ fn at(shelf: ShelfKey, item: ItemKey) -> Option<Target> {
 
 fn game_at(shelf: ShelfKey, id: u64) -> Option<Target> {
     at(shelf, ItemKey::Game(GameId(id)))
+}
+
+fn quick_at(action: QuickAction) -> Option<Target> {
+    at(ShelfKey::Menu, ItemKey::Quick(action))
+}
+
+fn slot(number: u8) -> SlotNumber {
+    SlotNumber::new(number).expect("a slot number")
 }
 
 #[test]
@@ -571,4 +715,277 @@ fn the_smallest_scale_still_meets_the_minimums() {
         );
     }
     check(&room, &tree, "home at the smallest scale");
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // One journey, from Home to the game and back.
+fn a_pad_alone_plays_saves_a_state_and_goes_back_home() {
+    let mut room = Room::new(library());
+    room.pass(&[]);
+    room.press(&[PadAction::Down, PadAction::Right, PadAction::Confirm]);
+    let out = room.press(&[PadAction::Confirm]);
+    assert_eq!(out.commands, [ShellCommand::Launch(GameId(2))]);
+
+    // The game plays in front: Guide asks the host's flow for the menu.
+    let mut front = Front::new(2);
+    let (shell, ..) = room.play(front, &[]);
+    assert!(shell.commands.is_empty());
+    assert_eq!(room.quick_panel(), None);
+    let (shell, ..) = room.play(front, &[PadAction::QuickMenu]);
+    assert_eq!(shell.commands, [ShellCommand::OpenQuickMenu]);
+
+    // Until the session acknowledges the pause, the menu only says so.
+    front.menu = Some(QuickMenuModel::default());
+    room.play(front, &[]);
+    assert_eq!(room.quick_panel(), Some(QuickPanel::Root));
+    assert_eq!(room.target(), None, "nothing to choose while pausing");
+    assert!(room.says("Pausing"));
+
+    front.menu = READY;
+    let (_, _, tree) = room.play(front, &[]);
+    assert_eq!(room.target(), quick_at(QuickAction::Resume));
+    assert!(room.says("Beta"));
+    check(&room, &tree, "quick menu");
+
+    room.reach(front, QuickAction::States);
+    room.play(front, &[PadAction::Confirm]);
+    assert_eq!(room.quick_panel(), Some(QuickPanel::States));
+    assert_eq!(
+        room.target(),
+        at(ShelfKey::States, ItemKey::Slot(slot(1))),
+        "the carousel opens on the selected slot"
+    );
+    let (_, _, tree) = room.play(front, &[PadAction::Right]);
+    check(&room, &tree, "save states");
+    let (shell, living, _) = room.play(front, &[PadAction::Confirm]);
+    assert_eq!(shell.commands, [ShellCommand::SaveSlot(slot(2))]);
+    assert!(living.hooks.is_empty());
+    assert_eq!(
+        room.quick_panel(),
+        Some(QuickPanel::States),
+        "the menu stays"
+    );
+
+    // The host queues the save until the game runs again (UX-A3).
+    front.menu = Some(QuickMenuModel {
+        ready: true,
+        save_queued: true,
+    });
+    room.play(front, &[]);
+    assert!(room.says("Saves on resume"));
+    room.play(front, &[PadAction::Back]);
+    assert_eq!(room.quick_panel(), Some(QuickPanel::Root));
+    assert_eq!(
+        room.target(),
+        quick_at(QuickAction::States),
+        "Back lands on the action that opened the panel"
+    );
+    assert!(room.says("Slot 2 saves when the game resumes"));
+
+    room.reach(front, QuickAction::BackHome);
+    let (shell, ..) = room.play(front, &[PadAction::Confirm]);
+    assert_eq!(shell.commands, [ShellCommand::BackToLibrary]);
+    assert_eq!(room.quick_panel(), None);
+    assert_eq!(room.screen(), Screen::Home);
+    assert_eq!(
+        room.target(),
+        game_at(ShelfKey::System(System::MegaDrive), 2),
+        "Home is as the player left it"
+    );
+
+    // The game waits behind Home: Guide, or the page's Resume, brings it
+    // back.
+    room.running = Some(GameId(2));
+    let (out, _) = room.pass(&[]);
+    assert!(out.commands.is_empty());
+    assert!(room.says("Back to game"));
+    let (out, _) = room.pass(&[PadAction::QuickMenu]);
+    assert_eq!(out.commands, [ShellCommand::ReturnToGame]);
+    room.press(&[PadAction::Confirm]);
+    assert_eq!(room.screen(), Screen::Game(GameId(2)));
+    assert_eq!(
+        room.target(),
+        at(ShelfKey::Actions, ItemKey::Action(PageAction::Resume)),
+        "a running game's page offers Resume, not Play"
+    );
+    let out = room.press(&[PadAction::Confirm]);
+    assert_eq!(out.commands, [ShellCommand::ReturnToGame]);
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // Every way out of the menu, in order.
+fn the_quick_menu_resumes_loads_and_asks_before_quitting() {
+    let pixels = vec![40_u8; 8 * 6 * 3];
+    let mut slots: [Option<SavedSlot<'_>>; SLOT_COUNT] = [None; SLOT_COUNT];
+    slots[2] = Some(SavedSlot {
+        label: "Slot 3",
+        saved: Some("Today 20:00"),
+        field: 9,
+        thumbnail: SlotThumbnail::from_rgb([8, 6], &pixels),
+    });
+    let mut room = Room::new(library());
+    room.pass(&[]);
+    let front = Front {
+        menu: READY,
+        slots: &slots,
+        ..Front::new(1)
+    };
+    let closed = Front {
+        menu: None,
+        ..front
+    };
+
+    // Resume, Back and Guide all play on.
+    for press in [PadAction::Confirm, PadAction::Back, PadAction::QuickMenu] {
+        room.play(front, &[]);
+        assert_eq!(room.target(), quick_at(QuickAction::Resume));
+        let (shell, ..) = room.play(front, &[press]);
+        assert_eq!(shell.commands, [ShellCommand::CloseQuickMenu], "{press:?}");
+        assert_eq!(room.quick_panel(), None, "{press:?}");
+        room.play(closed, &[]);
+    }
+
+    // Guide resumes from a panel too; Back only steps out of it.
+    room.play(front, &[]);
+    room.reach(front, QuickAction::Display);
+    room.play(front, &[PadAction::Confirm]);
+    assert_eq!(room.quick_panel(), Some(QuickPanel::Display));
+    let (shell, ..) = room.play(front, &[PadAction::QuickMenu]);
+    assert_eq!(shell.commands, [ShellCommand::CloseQuickMenu]);
+    assert_eq!(room.quick_panel(), None);
+    room.play(closed, &[]);
+
+    // West on a held slot loads it and plays.
+    room.play(front, &[]);
+    room.reach(front, QuickAction::States);
+    room.play(front, &[PadAction::Confirm]);
+    room.play(front, &[PadAction::Right, PadAction::Right]);
+    assert_eq!(room.target(), at(ShelfKey::States, ItemKey::Slot(slot(3))));
+    assert!(room.says("Today 20:00"));
+    let (shell, ..) = room.play(front, &[PadAction::Details]);
+    assert_eq!(
+        shell.commands,
+        [
+            ShellCommand::LoadSlot(slot(3)),
+            ShellCommand::CloseQuickMenu
+        ]
+    );
+    room.play(closed, &[]);
+
+    // Quit game asks first, on Keep playing.
+    room.play(front, &[]);
+    assert!(room.says("Slot 3 · Today 20:00"), "the session card's slot");
+    room.reach(front, QuickAction::QuitGame);
+    let (_, _, tree) = room.play(front, &[PadAction::Confirm]);
+    assert_eq!(room.quick_panel(), Some(QuickPanel::Quit));
+    assert_eq!(room.target(), at(ShelfKey::Choices, ItemKey::Choice(1)));
+    let (_, _, tree2) = room.play(front, &[]);
+    check(&room, &tree, "quit question, pass with the press");
+    check(&room, &tree2, "quit question");
+    let (shell, ..) = room.play(front, &[PadAction::Confirm]);
+    assert!(shell.commands.is_empty(), "Keep playing");
+    assert_eq!(room.quick_panel(), Some(QuickPanel::Root));
+    assert_eq!(room.target(), quick_at(QuickAction::QuitGame));
+    room.play(front, &[PadAction::Confirm]);
+    room.play(front, &[PadAction::Up]);
+    let (shell, ..) = room.play(front, &[PadAction::Confirm]);
+    assert_eq!(shell.commands, [ShellCommand::CloseGame]);
+    assert_eq!(room.quick_panel(), None);
+    assert_eq!(room.screen(), Screen::Home);
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // Both panels, press by press.
+fn controllers_and_display_change_the_running_game() {
+    let players = [
+        PlayerCard {
+            port: 0,
+            slot: Some(0),
+            pad: Some(AssignedPad {
+                id: PadDeviceId(0),
+                slot: 0,
+                name: "Arcade stick".into(),
+                connected: true,
+                glyphs: PadGlyphSet::Xbox,
+            }),
+            active: false,
+        },
+        PlayerCard {
+            port: 1,
+            slot: Some(1),
+            pad: None,
+            active: false,
+        },
+    ];
+    let mut room = Room::new(library());
+    room.pass(&[]);
+    let front = Front {
+        menu: READY,
+        players: &players,
+        display: DisplayModel {
+            integer_scaling: false,
+            shader: Some("Scanlines"),
+        },
+        ..Front::new(3)
+    };
+    room.play(front, &[]);
+    room.reach(front, QuickAction::Controllers);
+    room.play(front, &[PadAction::Confirm]);
+    let (_, _, tree) = room.play(front, &[]);
+    assert_eq!(room.quick_panel(), Some(QuickPanel::Controllers));
+    assert_eq!(room.target(), at(ShelfKey::Assign, ItemKey::Player(0)));
+    assert!(room.says("Arcade stick"));
+    check(&room, &tree, "controllers");
+
+    // "Use this controller" names the controller that pressed it.
+    let (shell, living, _) = room.play_as(front, &[PadAction::Confirm], PadDeviceId(7));
+    assert!(shell.commands.is_empty());
+    assert_eq!(
+        living.hooks,
+        [LivingRoomHook::AssignPad {
+            port: 0,
+            device: PadDeviceId(7),
+        }]
+    );
+    room.play(front, &[PadAction::Down]);
+    assert_eq!(room.target(), at(ShelfKey::Swap, ItemKey::Player(0)));
+    let (_, living, _) = room.play(front, &[PadAction::Confirm]);
+    assert_eq!(living.hooks, [LivingRoomHook::SwapPlayers(0, 1)]);
+    room.play(front, &[PadAction::Right]);
+    let (_, living, _) = room.play(front, &[PadAction::Confirm]);
+    assert_eq!(living.hooks, [LivingRoomHook::SwapPlayers(1, 0)]);
+    room.play(front, &[PadAction::Back]);
+    assert_eq!(room.target(), quick_at(QuickAction::Controllers));
+
+    room.reach(front, QuickAction::Display);
+    room.play(front, &[PadAction::Confirm]);
+    let (_, _, tree) = room.play(front, &[]);
+    assert_eq!(room.quick_panel(), Some(QuickPanel::Display));
+    assert_eq!(
+        room.target(),
+        at(
+            ShelfKey::Options,
+            ItemKey::Display(DisplayOption::IntegerScaling)
+        )
+    );
+    assert!(room.says("Scanlines"));
+    check(&room, &tree, "display");
+    let (shell, ..) = room.play(front, &[PadAction::Confirm]);
+    assert_eq!(shell.commands, [ShellCommand::SetIntegerScaling(true)]);
+    room.play(front, &[PadAction::Down]);
+    let (_, living, _) = room.play(front, &[PadAction::Right]);
+    assert_eq!(
+        living.hooks,
+        [LivingRoomHook::CycleShader { forward: true }]
+    );
+    let (_, living, _) = room.play(front, &[PadAction::Left]);
+    assert_eq!(
+        living.hooks,
+        [LivingRoomHook::CycleShader { forward: false }]
+    );
+    assert_eq!(
+        room.target(),
+        at(ShelfKey::Options, ItemKey::Display(DisplayOption::Shader)),
+        "Left and Right change the preset, not the focus"
+    );
 }

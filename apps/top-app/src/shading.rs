@@ -200,6 +200,26 @@ const PRESETS: [(&str, &str); 4] = [
     ("scale4x", "Scale4x"),
 ];
 
+/// The built-in preset after `current` (or before it, going back), wrapping
+/// around. A missing or unknown name counts as Off.
+pub(crate) fn step_preset(current: Option<&str>, forward: bool) -> &'static str {
+    let at = current
+        .and_then(|value| PRESETS.iter().position(|(key, _)| *key == value))
+        .unwrap_or(0);
+    let step = if forward { 1 } else { PRESETS.len() - 1 };
+    PRESETS[(at + step) % PRESETS.len()].0
+}
+
+/// A built-in preset's name, or `None` for Off and for a name this build
+/// does not know.
+pub(crate) fn preset_label(preset: Option<&str>) -> Option<&'static str> {
+    let value = preset?;
+    PRESETS[1..]
+        .iter()
+        .find(|(key, _)| *key == value)
+        .map(|(_, label)| *label)
+}
+
 /// Resolved settings metadata for one library system id.
 /// Used by the global settings list, library games, and the running game.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

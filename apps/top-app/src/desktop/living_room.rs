@@ -7,6 +7,13 @@
 //! (`PadAction::QuickMenuHold`); its Start menu returns to the desktop
 //! until the living room's own Home menu exists.
 //!
+//! A game started from the living room plays full screen through
+//! `Shell::show_living_room_game` (UX-D3, `layout.rs`): the session flow
+//! of UX-A4 is the same, and its quick menu is the living room's. Back home
+//! leaves the game paused behind Home; Guide or the game page's Resume
+//! brings it back. The quick menu's hooks change the running game's
+//! controllers and shader preset at once, never restarting it.
+//!
 //! Host duties: the pad folder browser's file system ([`FsFolders`], never
 //! the operating system's picker), the hooks a `ShellCommand` cannot carry,
 //! and turning a launch-failure dialog into a recovery screen. The media
@@ -22,10 +29,12 @@ use top_ui::{
         FirstRunStep, FolderEntry, FolderPurpose, FolderSource, LivingRoomHook, LivingRoomModel,
         LivingRoomOutput, Presentation, Recovery,
     },
+    settings::{ApplySetting, SettingsChange},
     shell::{ShellCommand, ShellOutput},
 };
 
 use super::{CartridgeChoice, Desktop, visual};
+use crate::shading;
 
 /// The file system as the pad folder browser sees it.
 pub(super) struct FsFolders {
@@ -118,17 +127,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
     }
 
-    /// One living-room pass.
-    pub(super) fn layout_living_room(
-        &mut self,
-        input: UiInput,
-        events: Vec<UiEvent>,
-    ) -> (UiFrame, ShellOutput) {
-        self.sync_cheats();
-        self.dialog_to_recovery();
+    /// What every living-room pass is told: motion, scale, the safe area
+    /// (the television's when none is set), the game starting and the
+    /// game running.
+    pub(super) fn living_room_model(&self) -> LivingRoomModel<'static> {
         let safe = visual::safe_area(&self.config.settings);
-        let cheats = self.cheats.index_enabled().to_vec();
-        let model = LivingRoomModel {
+        LivingRoomModel {
             motion: self.motion,
             scale: visual::ui_scale(&self.config.settings),
             safe: if safe.fraction() > 0. {
@@ -138,7 +142,31 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             },
             launching: self.launch_pending().and_then(|pending| pending.game),
             running: self.game.as_ref().map(|game| game.id),
+            ..LivingRoomModel::default()
+        }
+    }
+
+    /// Whether a game started in the living room is in front: it plays
+    /// through `Shell::show_living_room_game` with the living room's quick
+    /// menu (UX-D3).
+    pub(super) fn living_room_game(&self) -> bool {
+        self.presentation == Presentation::LivingRoom
+            && self.game.is_some()
+            && !self.session.in_library()
+    }
+
+    /// One living-room pass.
+    pub(super) fn layout_living_room(
+        &mut self,
+        input: UiInput,
+        events: Vec<UiEvent>,
+    ) -> (UiFrame, ShellOutput) {
+        self.sync_cheats();
+        self.dialog_to_recovery();
+        let cheats = self.cheats.index_enabled().to_vec();
+        let model = LivingRoomModel {
             cheats: &cheats,
+            ..self.living_room_model()
         };
         let mut result = LivingRoomOutput::default();
         let shell = &mut self.shell;
@@ -163,7 +191,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     }
 
     /// Acts on a hook. Returns commands for the usual command path.
-    fn living_room_hook(&mut self, hook: LivingRoomHook) -> Option<ShellCommand> {
+    pub(super) fn living_room_hook(&mut self, hook: LivingRoomHook) -> Option<ShellCommand> {
         match hook {
             // The living room's search and Home menu come with UX-D3; until
             // then Start returns to the desktop, which has both.
@@ -214,7 +242,61 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 self.dialog = None;
                 None
             }
+            LivingRoomHook::AssignPad { port, device } => {
+                self.living_room_assign(port, device);
+                None
+            }
+            LivingRoomHook::SwapPlayers(a, b) => {
+                self.living_room_swap(a, b);
+                None
+            }
+            LivingRoomHook::CycleShader { forward } => {
+                self.cycle_shader(forward);
+                None
+            }
         }
+    }
+
+    /// The quick menu's Display panel: step the running game's shader
+    /// preset in the layer that decides it now, the game's own or its
+    /// system's, and save. The picture changes at once (`refresh_shader`).
+    fn cycle_shader(&mut self, forward: bool) {
+        let Some(game) = &self.game else {
+            return;
+        };
+        let key = game.key.clone();
+        let system = super::settings_ui::running_system(game);
+        let setting =
+            shading::resolve_shader(&self.config.settings, Some(key.as_str()), Some(system));
+        let next = shading::step_preset(setting.preset(), forward);
+        let change = SettingsChange {
+            game: (setting.layer == shading::ShaderLayer::Game).then_some(key),
+            key: if setting.layer == shading::ShaderLayer::Game {
+                shading::SHADER_KEY.to_owned()
+            } else {
+                shading::shader_key(system).to_owned()
+            },
+            value: Some(next.to_owned()),
+            apply: ApplySetting::Stored,
+        };
+        if let Err(error) = self.apply(change) {
+            self.report(error);
+        }
+        self.save_config();
+    }
+
+    /// What the living room's quick menu shows of the running game's
+    /// display: integer scaling and the shader preset in effect, by name.
+    pub(super) fn living_room_display(&self) -> (bool, String) {
+        let preset = self.game.as_ref().and_then(|game| {
+            let system = super::settings_ui::running_system(game);
+            shading::chosen(&self.config.settings, Some(game.key.as_str()), Some(system))
+        });
+        let shader = shading::preset_label(preset).map_or_else(
+            || top_i18n::t!("living-room-quick-value-off"),
+            str::to_owned,
+        );
+        (self.integer_scaling, shader)
     }
 
     /// Shows a launch-failure dialog as a recovery screen, worded in the

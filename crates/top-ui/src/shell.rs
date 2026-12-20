@@ -961,6 +961,137 @@ impl Shell {
         self.living_room.show(ui, &mut self.library, model)
     }
 
+    /// Draw a game played in the living room within the root UI of a
+    /// `UiBridge::run` pass (UX-D3, ADR-0024 §6): the picture fills the
+    /// window with no menu bar, toolbar or status bar, and the quick menu
+    /// the host's session flow holds open (UX-A4) is the living room's, at
+    /// 10-foot size. Escape and Guide open it, and the hotkeys play, as in
+    /// [`show_with_panels`](Self::show_with_panels). The living room's
+    /// commands join the returned [`ShellOutput`]'s; its hooks are beside
+    /// it. The host draws its own windows over this later in the pass.
+    #[allow(clippy::too_many_lines)] // One pass: the keys, the picture, then the menu.
+    pub fn show_living_room_game(
+        &mut self,
+        ui: &mut Ui,
+        model: ShellModel<'_>,
+        living: &crate::living_room::LivingRoomModel<'_>,
+    ) -> (ShellOutput, crate::living_room::LivingRoomOutput) {
+        use crate::living_room::{LivingRoomOutput, QuickAction, QuickGame};
+
+        self.library.begin_soundtrack_frame();
+        self.library.audience = model.audience;
+        self.library.set_motion(model.motion);
+        self.follow_game(model.game.map(|game| game.id));
+        // The desktop's menu, palette and capture mode belong to the other
+        // presentation.
+        self.quick_menu.close();
+        self.palette.close();
+        self.game_only = false;
+        let mut output = ShellOutput::default();
+        let Some(game) = model.game_in_front() else {
+            self.living_room.close_quick_menu();
+            self.release_playback_keys();
+            return (output, LivingRoomOutput::default());
+        };
+        self.session_keys(ui, &model, &mut output.commands);
+        let shortcuts_available = !self.picker.is_open()
+            && !egui::Popup::is_any_open(ui.ctx())
+            && !ui.ctx().text_edit_focused()
+            && ui.memory(|memory| memory.is_above_modal_layer(ui.layer_id()));
+        if model.quick_menu.is_none() && shortcuts_available {
+            for action in self.pressed_hotkeys(ui, false, model.audience, false) {
+                match action {
+                    Hotkey::RewindHold => self.rewind_key = model.status.rewind_supported(),
+                    Hotkey::FastForwardHold => self.fast_forward_key = true,
+                    _ => self.dispatch(ui, &model, action, &mut output.commands),
+                }
+            }
+            self.rewind_key &= self.hotkey_down(ui, Hotkey::RewindHold);
+            self.fast_forward_key &= self.hotkey_down(ui, Hotkey::FastForwardHold);
+            self.give_keyboard_to_game(ui, true);
+        } else {
+            self.release_playback_keys();
+        }
+        output.rewind_held = self.rewind_key;
+        output.fast_forward_held = self.fast_forward_key;
+        let area = ui.available_rect_before_wrap();
+        output.game_rect = Some(physical_rect(ui, area));
+        output.video_rect = draw_game(
+            ui,
+            area,
+            game.video,
+            model.integer_scaling,
+            model.status.mars_view,
+        );
+        let Some(menu) = model.quick_menu else {
+            self.living_room.close_quick_menu();
+            self.osd(ui, area, model.notice, &mut output.commands);
+            return (output, LivingRoomOutput::default());
+        };
+        let rewind = Hotkey::RewindField.enabled(&model, self.slot) || model.status.rewinding;
+        let enabled = QuickAction::ALL.map(|action| match action {
+            QuickAction::SaveState => Hotkey::SaveSlot.enabled(&model, self.slot),
+            QuickAction::LoadState => Hotkey::LoadSlot.enabled(&model, self.slot),
+            QuickAction::Rewind => rewind,
+            QuickAction::Reset => Hotkey::Reset.enabled(&model, self.slot),
+            QuickAction::Resume
+            | QuickAction::States
+            | QuickAction::Controllers
+            | QuickAction::Display
+            | QuickAction::Settings
+            | QuickAction::BackHome
+            | QuickAction::QuitGame => true,
+        });
+        let quick = QuickGame {
+            id: game.id,
+            menu,
+            slot: self.slot,
+            slots: game.slots,
+            enabled,
+            load_states: !model.status.integrity,
+        };
+        let mut living_output = self.living_room.show_quick_menu(
+            ui,
+            &self.library,
+            living,
+            &quick,
+            !model.host_overlay,
+        );
+        for command in &living_output.commands {
+            match command {
+                ShellCommand::SaveSlot(slot) | ShellCommand::LoadSlot(slot) => self.slot = *slot,
+                ShellCommand::OpenSettings => {
+                    // The settings window returns its focus here when it
+                    // closes; the menu is drawn again under it.
+                    output.settings_opener = Some(ui.interact(
+                        area,
+                        egui::Id::unique("living room quick menu settings"),
+                        egui::Sense::hover(),
+                    ));
+                }
+                _ => {}
+            }
+        }
+        output.commands.append(&mut living_output.commands);
+        (output, living_output)
+    }
+
+    /// Follow the game in the model: a new game starts on the first slot,
+    /// with a fresh slot picker and capture mode off.
+    fn follow_game(&mut self, game: Option<GameId>) {
+        if self.game != game {
+            self.game = game;
+            self.game_only = false;
+            self.slot = SlotNumber::default();
+            self.picker = SlotPicker::default();
+            self.slot_notice_until = 0.;
+            // A host can install a game and receive its first diagnostic
+            // before this pass sees the new id: keep a card for that game.
+            self.guest = self.guest.take().filter(|open| Some(open.game) == game);
+            self.release_playback_keys();
+        }
+    }
+
     /// Draw within the root UI of a `UiBridge::run` pass.
     pub fn show(&mut self, ui: &mut Ui, model: ShellModel<'_>) -> ShellOutput {
         self.show_with_debugger(ui, model, None)
@@ -991,18 +1122,7 @@ impl Shell {
         // The debugger workspace belongs to the Developer view: in Player it
         // neither draws nor takes Continue and Step, whatever the host asks.
         let workspace = workspace.filter(|_| model.audience.is_developer());
-        let game = model.game.map(|game| game.id);
-        if self.game != game {
-            self.game = game;
-            self.game_only = false;
-            self.slot = SlotNumber::default();
-            self.picker = SlotPicker::default();
-            self.slot_notice_until = 0.;
-            // A host can install a game and receive its first diagnostic
-            // before this pass sees the new id: keep a card for that game.
-            self.guest = self.guest.take().filter(|open| Some(open.game) == game);
-            self.release_playback_keys();
-        }
+        self.follow_game(model.game.map(|game| game.id));
 
         if model.quick_menu.is_none() {
             self.quick_menu.close();
