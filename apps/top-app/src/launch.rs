@@ -40,6 +40,7 @@ pub(crate) mod mld;
 pub(crate) mod mode1;
 mod neo_symbols;
 pub(crate) mod neogeo;
+pub(crate) mod nes;
 pub(crate) mod ngcd;
 pub(crate) mod ngp;
 pub(crate) mod snes;
@@ -56,6 +57,7 @@ pub(crate) struct Refusal {
     pub disc_choice: Option<Box<ngcd::Choice>>,
     pub lynx_geometry: Option<Box<lynx::GeometryChoice>>,
     pub libretro_choice: Option<Box<libretro::LibretroChoice>>,
+    pub nes_board: Option<Box<nes::BoardChoicePrompt>>,
     pub problem: Box<Problem>,
 }
 
@@ -68,6 +70,7 @@ impl Refusal {
             disc_choice: None,
             lynx_geometry: None,
             libretro_choice: None,
+            nes_board: None,
             problem: Box::new(problem),
         }
     }
@@ -324,6 +327,7 @@ enum Launch {
     Ngp(Box<ngp::NgpStart>),
     NeoGeo(Box<neogeo::NeoGeoStart>),
     Snes(Box<snes::SnesStart>),
+    Nes(Box<nes::NesStart>),
     Linked(Box<LinkedLaunch>),
     Pbc(Box<PbcStart>),
     Libretro(Box<libretro::LibretroLaunch>),
@@ -680,7 +684,8 @@ pub(crate) fn sms_settings(
         | Family::GameBoy
         | Family::GameBoyColor
         | Family::Lynx
-        | Family::Snes => {
+        | Family::Snes
+        | Family::Nes => {
             return Err(top_session::UnsupportedCartridgeFamily(family.label()));
         }
     };
@@ -903,6 +908,7 @@ pub(crate) fn stage_game_traced(
                 disc_choice: None,
                 lynx_geometry: None,
                 libretro_choice: None,
+                nes_board: None,
                 problem: Box::new(mode1::cartridge_read_problem(paired, &error)),
             });
         }
@@ -945,6 +951,7 @@ pub(crate) fn stage_disc(
         disc_choice: None,
         lynx_geometry: None,
         libretro_choice: None,
+        nes_board: None,
         problem: Box::new(Problem::new(error, "Disc import")),
     };
     let path = top_runtime::mdcd::disc_image_path(&source.path)
@@ -1002,6 +1009,7 @@ pub(crate) fn stage_disc(
         disc_choice: Some(Box::new(choice)),
         lynx_geometry: None,
         libretro_choice: None,
+        nes_board: None,
         problem: Box::new(Problem::new(summary, detail)),
     })
 }
@@ -1455,6 +1463,9 @@ fn stage_bytes_with_key(
     if resolution.family == Family::Snes {
         return snes::stage(config, folders, source, key, bytes, resolution);
     }
+    if resolution.family == Family::Nes {
+        return nes::stage(config, folders, source, key, bytes, resolution);
+    }
     if resolution.family == Family::Lynx {
         return lynx::stage(config, folders, source, key, bytes, resolution);
     }
@@ -1659,6 +1670,7 @@ fn stage_pbc(
         disc_choice: None,
         lynx_geometry: None,
         libretro_choice: None,
+        nes_board: None,
         problem: Box::new(Problem::new(error.to_string(), path.display().to_string())),
     };
     let pbc = PbcStart::new(config, &key).map_err(|error| refuse(&error, &source.path))?;
@@ -1735,6 +1747,7 @@ fn stage_sms(
         disc_choice: None,
         lynx_geometry: None,
         libretro_choice: None,
+        nes_board: None,
         problem: Box::new(problem),
     };
     let rom = &source.path;
@@ -1846,6 +1859,7 @@ fn stage_gg_seat(
                     disc_choice: None,
                     lynx_geometry: None,
                     libretro_choice: None,
+                    nes_board: None,
                     problem: Box::new(load_error::unreadable(&error)),
                 },
             )
@@ -1862,6 +1876,7 @@ fn stage_gg_seat(
                 disc_choice: None,
                 lynx_geometry: None,
                 libretro_choice: None,
+                nes_board: None,
                 problem: Box::new(problem),
             },
         )
@@ -2064,6 +2079,7 @@ impl Staged {
             Launch::Ngp(ngp) => info.region = Some(ngp.console().into()),
             Launch::NeoGeo(ng) => return ng.diagnostic_media(),
             Launch::Snes(snes) => return snes.diagnostic_media(),
+            Launch::Nes(nes) => return nes.diagnostic_media(),
             Launch::Sms(sms) => {
                 info.region = Some(sms.settings.board().label().into());
                 info.firmware
@@ -2189,6 +2205,7 @@ impl Staged {
             Launch::Linked(linked) => &*linked.seats[0].payload,
             Launch::Snes(snes) => &*snes.resolved.rom,
             Launch::Libretro(hosted) => hosted.rom_bytes.as_deref().unwrap_or(&[]),
+            Launch::Nes(nes) => nes.canonical_payload(),
             _ => self.bytes.as_slice(),
         };
         crate::games_index::rom_sha1(bytes)
@@ -2231,7 +2248,11 @@ impl Staged {
                 })
             }
             // ADR-0022 §4: MLD has no RA console ID; Neo Geo is deferred to #960; GB/Lynx RA memory maps land separately (#727).
-            Launch::Mld(_) | Launch::NeoGeo(_) | Launch::Gb(_) | Launch::Lynx(_) => None,
+            Launch::Mld(_)
+            | Launch::NeoGeo(_)
+            | Launch::Gb(_)
+            | Launch::Lynx(_)
+            | Launch::Nes(_) => None,
             Launch::Md(_) => Some(AchievementMedia::Cartridge {
                 console: if self.family == Family::S32x {
                     AchievementConsole::Sega32x
@@ -2361,6 +2382,7 @@ impl Staged {
             | Launch::Ngp(_)
             | Launch::NeoGeo(_)
             | Launch::Snes(_)
+            | Launch::Nes(_)
             | Launch::Pbc(_)
             | Launch::Linked(_)
             | Launch::Libretro(_) => None,
@@ -2386,6 +2408,7 @@ impl Staged {
             | Launch::Ngp(_)
             | Launch::NeoGeo(_)
             | Launch::Snes(_)
+            | Launch::Nes(_)
             | Launch::Pbc(_)
             | Launch::Linked(_)
             | Launch::Libretro(_) => None,
@@ -2515,6 +2538,16 @@ impl Staged {
                 )));
             }
             return snes
+                .spawn(clock, options, save_path)
+                .map_err(|error| self.refusal(&error));
+        }
+        if let Launch::Nes(nes) = &self.launch {
+            if media.is_some() {
+                return Err(self.refusal(&io::Error::other(
+                    "A NES / Famicom cartridge cannot start with a companion disc.",
+                )));
+            }
+            return nes
                 .spawn(clock, options, save_path)
                 .map_err(|error| self.refusal(&error));
         }
@@ -2747,6 +2780,7 @@ impl Staged {
             disc_choice: None,
             lynx_geometry: None,
             libretro_choice: None,
+            nes_board: None,
             problem: Box::new(problem),
         }
     }
@@ -2759,6 +2793,7 @@ impl Staged {
             disc_choice: None,
             lynx_geometry: None,
             libretro_choice: None,
+            nes_board: None,
             problem: Box::new(load_error::from_start(error, &self.files.save)),
         }
     }

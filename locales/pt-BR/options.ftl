@@ -387,3 +387,65 @@ option-lynx-lcd-backlight = Luz de fundo do Lynx II
 
 option-shader-for-lynx = Apresentação LCD
     .help = Uma predefinição desenhada sobre a tela, nunca sobre os menus. Requer OpenGL; sem ele a imagem é desenhada simples. Rotação, persistência e Seguir inversão são opções separadas nesta página.
+
+## NES / Famicom settings (#690).
+
+option-nes-region = Região
+    .help = Relógio do console e padrão de TV (NTSC, PAL ou Dendy).
+option-nes-region-auto = Automático (do cartucho)
+option-nes-region-ntsc = NTSC (60,1 Hz)
+option-nes-region-pal = PAL (50,0 Hz)
+option-nes-region-dendy = Dendy (50,0 Hz)
+
+option-nes-console = Modelo de console
+    .help = Fiação física do console, portas de controle e comportamento de reinício.
+option-nes-console-auto = Automático (do cartucho)
+option-nes-console-nes-001 = NES-001 (Frontal)
+option-nes-console-nes-101 = NES-101 (Superior)
+option-nes-console-famicom = Famicom (HVC-001)
+option-nes-console-av-famicom = AV Famicom (HVC-101)
+option-nes-console-pal-nes = PAL NES
+option-nes-console-dendy = Dendy
+
+option-nes-power-on-ram = RAM ao ligar
+    .help = Padrão determinístico de preenchimento da WRAM na inicialização a frio.
+option-nes-power-on-ram-zero = Tudo zero ($00)
+option-nes-power-on-ram-all-ff = Tudo um ($FF)
+option-nes-power-on-ram-alternating = Alternado 4 bytes ($00/$FF)
+option-nes-power-on-ram-seeded = Semente determinística
+
+option-nes-run-ahead = Run-ahead
+    .help = Prevê campos à frente para reduzir a latência de entrada (suspenso em modo de integridade).
+option-nes-run-ahead-0 = Desligado
+option-nes-run-ahead-1 = 1 campo
+option-nes-run-ahead-2 = 2 campos
+
+option-nes-palette = Paleta
+    .help = Paleta sintetizada integrada ou arquivo .pal importado.
+option-nes-palette-auto = Automático (do padrão de TV)
+option-nes-palette-ntsc-v1 = NTSC V1 (RP2C02G)
+option-nes-palette-pal-v1 = PAL V1 (RP2C07)
+option-nes-palette-custom = Personalizada (arquivo .pal)
+
+option-nes-overscan-crop = Corte de overscan
+    .help = Recorta bordas ocultas de overscan (padrão de 8 linhas em cima e embaixo).
+option-nes-overscan-crop-ntsc-8 = 8 linhas topo e base (256x224)
+option-nes-overscan-crop-off = Imagem ativa completa (256x240)
+option-nes-overscan-crop-all-8 = 8 px em todos os lados (240x224)
+
+option-nes-ntsc-filter = Filtro composto NTSC
+    .help = Demodulação inteira de sinal composto com dot crawl e sangramento de cor.
+option-nes-ntsc-filter-off = Desligado
+option-nes-ntsc-filter-composite = Composto
+
+option-nes-aspect = Proporção de pixel
+    .help = Proporção de exibição dos pixels (8:7 NTSC, Rec. 601 PAL ou quadrado).
+option-nes-aspect-native = Nativa (8:7 NTSC / Rec. 601 PAL)
+option-nes-aspect-pal-11-8 = 11:8 (predefinição PAL)
+option-nes-aspect-square = 1:1 (Pixels quadrados)
+
+option-nes-expansion-audio-mod = Mod de áudio de expansão NES-001
+    .help = Roteia o áudio de expansão do cartucho em um NES-001 modificado (recusado em integridade).
+option-nes-expansion-audio-mod-off = Fiação original do console
+option-nes-expansion-audio-mod-nes001-mod = Mod de áudio NES-001 EXP6
+option-nes-expansion-audio-mod-adapter-passthrough = Passagem de áudio do adaptador

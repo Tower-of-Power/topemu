@@ -263,3 +263,53 @@ pub fn choose_lynx_geometry(
         .or(shown.actions)
         .or_else(|| shown.should_close.then_some(None))
 }
+
+/// Ask the player to choose an explicit NES cartridge board for an ambiguous
+/// legacy iNES 1.0 image (such as Mapper 34 BNROM vs NINA-001 or Mapper 71
+/// BF9093 vs BF9097). Returns `Some(Some(index))` when a board is chosen,
+/// `Some(None)` on cancel/escape (leaving any running game untouched), and
+/// `None` while the dialog remains open.
+#[must_use]
+pub fn choose_nes_board(
+    ui: &Ui,
+    title: &str,
+    body: &str,
+    detail: Option<&str>,
+    choices: &[String],
+) -> Option<Option<usize>> {
+    let mut picked = None;
+    let shown = Dialog::new(Id::unique("choose nes board"), title)
+        .tone(Tone::Warning)
+        .description(body)
+        .show(
+            ui.ctx(),
+            |ui| {
+                ui.label(body);
+                if let Some(detail) = detail {
+                    ui.add_space(space::XS);
+                    ui.label(text::help(detail));
+                }
+                ui.add_space(space::SM);
+                for (index, label) in choices.iter().enumerate() {
+                    let button = if index == 0 {
+                        Button::primary(label)
+                    } else {
+                        Button::secondary(label)
+                    };
+                    if ui.add(button).clicked() {
+                        picked = Some(index);
+                    }
+                }
+            },
+            |ui| {
+                Dialog::focus_first(ui);
+                ui.add(Button::ghost(&t!("dialog-cancel")))
+                    .clicked()
+                    .then_some(None)
+            },
+        );
+    picked
+        .map(Some)
+        .or(shown.actions)
+        .or_else(|| shown.should_close.then_some(None))
+}

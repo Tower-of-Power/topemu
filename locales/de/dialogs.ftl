@@ -67,3 +67,8 @@ dialog-libretro-picker-empty = Keine passenden libretro-Kerne gefunden. Wähle K
 dialog-libretro-picker-remember = Diesen Kern für .{ $extension }-Dateien merken
 dialog-libretro-picker-browse = Kern suchen…
 dialog-libretro-picker-launch = Starten
+
+## NES / Famicom board ambiguity dialog (#690).
+
+dialog-nes-board-title = Modulplatine für { $title } wählen
+dialog-nes-board-body = Dieses ältere Modulabbild passt zu mehr als einer Platinenverdrahtung ({ $reason }). Wähle die Platine zum Starten.

@@ -67,3 +67,8 @@ dialog-libretro-picker-empty = No se encontraron núcleos libretro compatibles. 
 dialog-libretro-picker-remember = Recordar este núcleo para archivos .{ $extension }
 dialog-libretro-picker-browse = Buscar núcleo…
 dialog-libretro-picker-launch = Iniciar
+
+## NES / Famicom board ambiguity dialog (#690).
+
+dialog-nes-board-title = Elegir placa de cartucho para { $title }
+dialog-nes-board-body = Esta imagen antigua de cartucho coincide con más de una placa ({ $reason }). Elige su placa para iniciarlo.

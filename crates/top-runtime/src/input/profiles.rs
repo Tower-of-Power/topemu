@@ -30,10 +30,11 @@ pub enum Profile {
     NeoGeoDial,
     SnesPad,
     SnesMultitap,
+    NesPad,
 }
 
 impl Profile {
-    pub const ALL: [Self; 25] = [
+    pub const ALL: [Self; 26] = [
         Self::Md3,
         Self::Md6,
         Self::TeamPlayer,
@@ -59,6 +60,7 @@ impl Profile {
         Self::NeoGeoDial,
         Self::SnesPad,
         Self::SnesMultitap,
+        Self::NesPad,
     ];
 
     #[must_use]
@@ -89,6 +91,7 @@ impl Profile {
             Self::NeoGeoDial => "Pop 'n Bounce dial",
             Self::SnesPad => "SNES Controller",
             Self::SnesMultitap => "Super Multitap (Players 2–5)",
+            Self::NesPad => "NES / Famicom Controller",
         }
     }
 
@@ -120,6 +123,7 @@ impl Profile {
             Self::NeoGeoDial => "neogeo-dial",
             Self::SnesPad => "snes-pad",
             Self::SnesMultitap => "snes-multitap",
+            Self::NesPad => "nes-pad",
         }
     }
 
@@ -156,6 +160,7 @@ impl Profile {
             (Layout::NeoGeo, Some(top_session::NEOGEO_POPBOUNCE_DIAL)) => Some(Self::NeoGeoDial),
             (Layout::Snes, Some(top_session::SNES_JOYPAD)) => Some(Self::SnesPad),
             (Layout::Snes, Some(top_session::SNES_MULTITAP)) => Some(Self::SnesMultitap),
+            (Layout::Nes, Some(top_session::NES_JOYPAD)) => Some(Self::NesPad),
             _ => None,
         }
     }
@@ -202,6 +207,16 @@ impl Profile {
                     pad(Button::R, "R"),
                     pad(Start, "Start"),
                     pad(Button::Select, "Select"),
+                ]);
+                rows
+            }
+            Self::NesPad => {
+                rows.extend([
+                    pad(Button::B, "B"),
+                    pad(Button::A, "A"),
+                    pad(Button::Select, "Select"),
+                    pad(Start, "Start"),
+                    pad(Button::X, "Mic (P2)"),
                 ]);
                 rows
             }

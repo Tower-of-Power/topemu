@@ -679,6 +679,16 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             );
             return;
         }
+        if let Some(choice) = refusal.nes_board.take() {
+            self.log_launch(format_args!(
+                "Launch waiting for a NES board choice: {} kind={}: {}",
+                refusal.source.path.display(),
+                refusal.problem.log_kind(),
+                refusal.problem.summary
+            ));
+            self.nes_board_prompt = Some((*refusal.source, *choice, *refusal.problem));
+            return;
+        }
         let bios = refusal.problem.firmware;
         let bios_system = refusal
             .problem
@@ -733,6 +743,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.session.reset();
         self.disc_prompt = None;
         self.lynx_geometry_prompt = None;
+        self.nes_board_prompt = None;
         self.import = None;
         self.mdplus_failure = None;
         self.mdplus_prompt = None;

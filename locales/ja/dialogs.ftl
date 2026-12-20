@@ -67,3 +67,8 @@ dialog-libretro-picker-empty = 一致する libretro コアが見つかりませ
 dialog-libretro-picker-remember = .{ $extension } ファイルでこのコアを記憶する
 dialog-libretro-picker-browse = コアを参照…
 dialog-libretro-picker-launch = 起動
+
+## NES / Famicom board ambiguity dialog (#690).
+
+dialog-nes-board-title = { $title } のカートリッジ基板を選択
+dialog-nes-board-body = この旧形式のカートリッジイメージは複数の基板配線に一致します（{ $reason }）。起動する基板を選んでください。

@@ -356,6 +356,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let mut disc_answer = None;
         let mut lynx_geometry_answer = None;
         let mut libretro_picker_answer = None;
+        let mut nes_board_answer = None;
         let mut dialog_outcome = None;
         let mut mdplus_answer = None;
         let mut mdplus_failure_answer = None;
@@ -429,6 +430,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     && self.dialog.is_none()
                     && self.lynx_geometry_prompt.is_none()
                     && !self.libretro.picker.is_open()
+                    && self.nes_board_prompt.is_none()
                     && self.xband_prompt.is_none()
                     && self.mdplus_prompt.is_none()
                     && self.mdplus_import.is_none(),
@@ -716,6 +718,25 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 };
                 libretro_picker_answer = self.libretro.picker.show(ui, &model);
             }
+            if let Some((source, choice, problem)) = &self.nes_board_prompt {
+                let title = top_i18n::t!("dialog-nes-board-title", title = source.title());
+                let body = top_i18n::t!(
+                    "dialog-nes-board-body",
+                    reason = choice.ambiguity.reason()
+                );
+                let choices: Vec<String> = choice
+                    .candidates
+                    .iter()
+                    .map(|candidate| candidate.label().to_owned())
+                    .collect();
+                nes_board_answer = notice::choose_nes_board(
+                    ui,
+                    &title,
+                    &body,
+                    (!problem.detail.is_empty()).then_some(problem.detail.as_str()),
+                    &choices,
+                );
+            }
             if let Some(outcome) = show_dialog(ui, &mut self.dialog, &mut self.settings_window) {
                 dialog_outcome = Some(outcome);
             }
@@ -803,6 +824,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     && self.dialog.is_none()
                     && self.lynx_geometry_prompt.is_none()
                     && !self.libretro.picker.is_open()
+                    && self.nes_board_prompt.is_none()
                     && self.xband_prompt.is_none()
                     && self.mdplus_prompt.is_none()
                     && self.mdplus_import.is_none(),
@@ -860,6 +882,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
         if let Some(answer) = libretro_picker_answer {
             self.handle_libretro_picker_answer(answer);
+        }
+        if let Some(answer) = nes_board_answer {
+            let prompt = self.nes_board_prompt.take();
+            if let Some(((source, choice, _), index)) = prompt.zip(answer)
+                && let Some(&picked) = choice.candidates.get(index)
+            {
+                self.apply_nes_board_choice(&source, &choice.key, picked);
+            }
         }
         if let Some(answer) = mdplus_failure_answer
             && let Err(error) = self.answer_mdplus_failure(answer)

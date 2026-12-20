@@ -457,6 +457,7 @@ pub(super) fn stage(
         disc_choice: None,
         lynx_geometry: None,
         libretro_choice: None,
+        nes_board: None,
         problem: Box::new(problem),
     };
     let resolved =
@@ -500,6 +501,7 @@ pub(crate) fn stage_tape(
         disc_choice: None,
         lynx_geometry: None,
         libretro_choice: None,
+        nes_board: None,
         problem: Box::new(problem),
     };
     let bytes = read_tape(&source.path).map_err(|error| {
@@ -576,6 +578,7 @@ fn finish(
         disc_choice: None,
         lynx_geometry: None,
         libretro_choice: None,
+        nes_board: None,
         problem: Box::new(problem),
     };
     // Power on once now, so that a configuration the machine refuses is

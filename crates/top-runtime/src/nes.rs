@@ -1,0 +1,931 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Shared NES / Famicom runtime loader, typed board-choice & ambiguity
+//! resolution, `.pal` file import, badge projection, and ADR-0005 integrity
+//! enforcement for desktop and headless frontends (ADR-0005, ADR-0029 §§1.2–1.3, 6.2, 9).
+
+use std::{
+    fmt,
+    fs::File,
+    io::{self, Read},
+    num::{NonZeroU8, NonZeroU64},
+    path::Path,
+};
+
+use top_content::nes::{
+    self as content_nes,
+    container::{Console, HardwareFields, NesContainer, Timing},
+    loader::{Load, LoadError, Provenance, ResolvedCartridge},
+};
+use top_core::nes::{
+    ExpansionAudioRouting, NesBootMedia, NesConfig, NesConsoleProfile, NromPrgRamPolicy,
+};
+use top_host_api::DebugError;
+use top_session::{
+    IntegrityClaim, NES_EXPANSION_AUDIO_MOD_KEY, NES_OVERCLOCK_KEY, NES_SPRITE_LIMIT_KEY,
+    NesAspectMode, NesBootError, NesBootOptions, NesConsoleChoice, NesCropPreset, NesCustomPalette,
+    NesPalError, NesPaletteMode, NesPowerOnRamChoice, NesRegionChoice, NesSession, NtscFilter,
+    PAL_EXPANDED_BYTES,
+};
+
+/// Explicit NES cartridge board/submapper override stored in `config.game_boards`.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum NesBoardChoice {
+    #[default]
+    Auto,
+    Nrom,
+    UxromBusConflicts,
+    UxromNoBusConflicts,
+    CnromBusConflicts,
+    CnromNoBusConflicts,
+    AxromBusConflicts,
+    AxromNoBusConflicts,
+    ColorDreams,
+    Gxrom,
+    Nina001,
+    Bnrom,
+    Bf9093,
+    Bf9097,
+    Mmc1,
+    Mmc1Serom,
+    Mmc3Standard,
+    Mmc3Alternate,
+    Mmc3McAcc,
+    Mmc6,
+    DxRom,
+}
+
+impl NesBoardChoice {
+    pub const ALL: [Self; 21] = [
+        Self::Auto,
+        Self::Nrom,
+        Self::UxromBusConflicts,
+        Self::UxromNoBusConflicts,
+        Self::CnromBusConflicts,
+        Self::CnromNoBusConflicts,
+        Self::AxromBusConflicts,
+        Self::AxromNoBusConflicts,
+        Self::ColorDreams,
+        Self::Gxrom,
+        Self::Nina001,
+        Self::Bnrom,
+        Self::Bf9093,
+        Self::Bf9097,
+        Self::Mmc1,
+        Self::Mmc1Serom,
+        Self::Mmc3Standard,
+        Self::Mmc3Alternate,
+        Self::Mmc3McAcc,
+        Self::Mmc6,
+        Self::DxRom,
+    ];
+
+    #[must_use]
+    pub fn parse(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|choice| choice.key() == key)
+    }
+
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Nrom => "nrom",
+            Self::UxromBusConflicts => "uxrom-bc",
+            Self::UxromNoBusConflicts => "uxrom-no-bc",
+            Self::CnromBusConflicts => "cnrom-bc",
+            Self::CnromNoBusConflicts => "cnrom-no-bc",
+            Self::AxromBusConflicts => "axrom-bc",
+            Self::AxromNoBusConflicts => "axrom-no-bc",
+            Self::ColorDreams => "color-dreams",
+            Self::Gxrom => "gxrom",
+            Self::Nina001 => "nina-001",
+            Self::Bnrom => "bnrom",
+            Self::Bf9093 => "bf9093",
+            Self::Bf9097 => "bf9097",
+            Self::Mmc1 => "mmc1",
+            Self::Mmc1Serom => "mmc1-serom",
+            Self::Mmc3Standard => "mmc3-std",
+            Self::Mmc3Alternate => "mmc3-alt",
+            Self::Mmc3McAcc => "mmc3-mcacc",
+            Self::Mmc6 => "mmc6",
+            Self::DxRom => "dxrom",
+        }
+    }
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto (staged loader)",
+            Self::Nrom => "NROM (Mapper 0)",
+            Self::UxromBusConflicts => "UxROM with bus conflicts (Mapper 2.2)",
+            Self::UxromNoBusConflicts => "UxROM without bus conflicts (Mapper 2.1)",
+            Self::CnromBusConflicts => "CNROM with bus conflicts (Mapper 3.2)",
+            Self::CnromNoBusConflicts => "CNROM without bus conflicts (Mapper 3.1)",
+            Self::AxromBusConflicts => "AxROM with bus conflicts (Mapper 7.2)",
+            Self::AxromNoBusConflicts => "AxROM without bus conflicts (Mapper 7.1)",
+            Self::ColorDreams => "Color Dreams (Mapper 11)",
+            Self::Gxrom => "GxROM (Mapper 66)",
+            Self::Nina001 => "AVE NINA-001 (Mapper 34.1, CHR-ROM)",
+            Self::Bnrom => "BNROM (Mapper 34.2, CHR-RAM)",
+            Self::Bf9093 => "Codemasters BF9093 (Mapper 71.0, fixed mirroring)",
+            Self::Bf9097 => "Codemasters BF9097 (Mapper 71.1, 1-screen mirroring)",
+            Self::Mmc1 => "MMC1 / SxROM (Mapper 1)",
+            Self::Mmc1Serom => "MMC1 SEROM fixed-PRG (Mapper 1.5)",
+            Self::Mmc3Standard => "MMC3B/C standard IRQ (Mapper 4.0)",
+            Self::Mmc3Alternate => "MMC3A / NEC alternate IRQ (Mapper 4.4)",
+            Self::Mmc3McAcc => "Acclaim MC-ACC (Mapper 4.3)",
+            Self::Mmc6 => "MMC6 (Mapper 4.1)",
+            Self::DxRom => "NAMCOT-108 / DxROM (Mapper 206)",
+        }
+    }
+
+    /// Populate explicit `HardwareFields` overrides for the staged loader.
+    pub const fn apply(self, fields: &mut HardwareFields) {
+        match self {
+            Self::Auto => {}
+            Self::Nrom => {
+                fields.mapper = Some(0);
+                fields.submapper = Some(0);
+            }
+            Self::UxromBusConflicts => {
+                fields.mapper = Some(2);
+                fields.submapper = Some(2);
+                fields.bus_conflicts = Some(true);
+            }
+            Self::UxromNoBusConflicts => {
+                fields.mapper = Some(2);
+                fields.submapper = Some(1);
+                fields.bus_conflicts = Some(false);
+            }
+            Self::CnromBusConflicts => {
+                fields.mapper = Some(3);
+                fields.submapper = Some(2);
+                fields.bus_conflicts = Some(true);
+            }
+            Self::CnromNoBusConflicts => {
+                fields.mapper = Some(3);
+                fields.submapper = Some(1);
+                fields.bus_conflicts = Some(false);
+            }
+            Self::AxromBusConflicts => {
+                fields.mapper = Some(7);
+                fields.submapper = Some(2);
+                fields.bus_conflicts = Some(true);
+            }
+            Self::AxromNoBusConflicts => {
+                fields.mapper = Some(7);
+                fields.submapper = Some(1);
+                fields.bus_conflicts = Some(false);
+            }
+            Self::ColorDreams => {
+                fields.mapper = Some(11);
+                fields.submapper = Some(0);
+            }
+            Self::Gxrom => {
+                fields.mapper = Some(66);
+                fields.submapper = Some(0);
+            }
+            Self::Nina001 => {
+                fields.mapper = Some(34);
+                fields.submapper = Some(1);
+            }
+            Self::Bnrom => {
+                fields.mapper = Some(34);
+                fields.submapper = Some(2);
+            }
+            Self::Bf9093 => {
+                fields.mapper = Some(71);
+                fields.submapper = Some(0);
+            }
+            Self::Bf9097 => {
+                fields.mapper = Some(71);
+                fields.submapper = Some(1);
+            }
+            Self::Mmc1 => {
+                fields.mapper = Some(1);
+                fields.submapper = Some(0);
+            }
+            Self::Mmc1Serom => {
+                fields.mapper = Some(1);
+                fields.submapper = Some(5);
+            }
+            Self::Mmc3Standard => {
+                fields.mapper = Some(4);
+                fields.submapper = Some(0);
+            }
+            Self::Mmc3Alternate => {
+                fields.mapper = Some(4);
+                fields.submapper = Some(4);
+            }
+            Self::Mmc3McAcc => {
+                fields.mapper = Some(4);
+                fields.submapper = Some(3);
+            }
+            Self::Mmc6 => {
+                fields.mapper = Some(4);
+                fields.submapper = Some(1);
+            }
+            Self::DxRom => {
+                fields.mapper = Some(206);
+                fields.submapper = Some(0);
+            }
+        }
+    }
+}
+
+/// Typed board ambiguity requiring explicit user choice when legacy iNES 1.0
+/// headers omit submapper wiring and no verified hash correction exists.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NesBoardAmbiguity {
+    /// Legacy iNES 1.0 Mapper 34 can wire either BNROM (submapper 2, CHR-RAM)
+    /// or AVE NINA-001 (submapper 1, CHR-ROM).
+    LegacyMapper34 {
+        chr_len: usize,
+        candidates: [NesBoardChoice; 2],
+    },
+    /// Legacy iNES 1.0 Mapper 71 can wire either BF9093 (submapper 0, fixed
+    /// mirroring) or BF9097 (submapper 1, mapper-controlled 1-screen mirroring).
+    LegacyMapper71 { candidates: [NesBoardChoice; 2] },
+}
+
+impl NesBoardAmbiguity {
+    /// Ordered board choices to offer in the ambiguity prompt (recommended first).
+    #[must_use]
+    pub const fn candidates(self) -> [NesBoardChoice; 2] {
+        match self {
+            Self::LegacyMapper34 { candidates, .. } | Self::LegacyMapper71 { candidates } => {
+                candidates
+            }
+        }
+    }
+
+    /// Human-readable technical reason for diagnostics and prompt details.
+    #[must_use]
+    pub const fn reason(self) -> &'static str {
+        match self {
+            Self::LegacyMapper34 { .. } => {
+                "iNES 1.0 Mapper 34 omits submapper wiring (BNROM vs NINA-001)"
+            }
+            Self::LegacyMapper71 { .. } => {
+                "iNES 1.0 Mapper 71 omits submapper wiring (BF9093 vs BF9097)"
+            }
+        }
+    }
+}
+
+/// Detect legacy iNES 1.0 board ambiguities that need an explicit board choice.
+#[must_use]
+pub fn detect_ambiguity(
+    cart: &ResolvedCartridge<'_>,
+    explicit_choice: NesBoardChoice,
+) -> Option<NesBoardAmbiguity> {
+    if !matches!(explicit_choice, NesBoardChoice::Auto) {
+        return None;
+    }
+    if !matches!(cart.container, NesContainer::Ines1) {
+        return None;
+    }
+    let verified = matches!(
+        cart.board.submapper.provenance,
+        Provenance::Explicit
+            | Provenance::HashVerified { .. }
+            | Provenance::CompatibilityException { .. }
+            | Provenance::Nes2Header
+            | Provenance::UnifBoard
+    );
+    if verified {
+        return None;
+    }
+    match (cart.board.mapper.value, cart.board.submapper.value) {
+        (34, 0) => {
+            let chr_len = cart.chips.chr_len();
+            let candidates = if chr_len == 0 {
+                [NesBoardChoice::Bnrom, NesBoardChoice::Nina001]
+            } else {
+                [NesBoardChoice::Nina001, NesBoardChoice::Bnrom]
+            };
+            Some(NesBoardAmbiguity::LegacyMapper34 {
+                chr_len,
+                candidates,
+            })
+        }
+        (71, 0) => Some(NesBoardAmbiguity::LegacyMapper71 {
+            candidates: [NesBoardChoice::Bf9093, NesBoardChoice::Bf9097],
+        }),
+        _ => None,
+    }
+}
+
+/// Console metadata badge displayed beside `"NES / Famicom"` library entries
+/// (ADR-0029 §1.3).
+#[must_use]
+pub const fn console_badge(cart: &ResolvedCartridge<'_>) -> &'static str {
+    match (cart.effective_timing.value, cart.console.value) {
+        (Timing::Dendy, _) => "Dendy",
+        (Timing::Pal, Console::Nes) => "PAL NES",
+        (_, Console::Nes) => "NES-001",
+        (_, Console::Nes101) => "NES-101",
+        (_, Console::Famicom) => "Famicom",
+        (_, Console::AvFamicom) => "AV Famicom",
+    }
+}
+
+/// Timing / region metadata badge displayed on `"NES / Famicom"` library entries.
+#[must_use]
+pub const fn region_badge(cart: &ResolvedCartridge<'_>) -> &'static str {
+    match cart.timing.value {
+        Timing::Ntsc => "NTSC",
+        Timing::Pal => "PAL",
+        Timing::Dendy => "Dendy",
+        Timing::MultiRegion => "Multi-region",
+    }
+}
+
+/// Short human-readable mapper label for status bar and library details.
+#[must_use]
+pub const fn mapper_label(mapper: u16, submapper: u8) -> &'static str {
+    match (mapper, submapper) {
+        (0, _) => "NROM",
+        (1, 5) => "MMC1 (SEROM)",
+        (1, _) => "MMC1 / SxROM",
+        (2, _) => "UxROM",
+        (3, _) => "CNROM",
+        (4, 1) => "MMC6",
+        (4, 3) => "MC-ACC",
+        (4, 4) => "MMC3A / NEC",
+        (4, _) => "MMC3",
+        (7, _) => "AxROM",
+        (9, _) => "MMC2",
+        (10, _) => "MMC4",
+        (11, _) => "Color Dreams",
+        (21 | 22 | 23 | 25, _) => "Konami VRC2/VRC4",
+        (34, 1) => "NINA-001",
+        (34, 2) => "BNROM",
+        (34, _) => "BNROM / NINA-001",
+        (66, _) => "GxROM",
+        (69, _) => "Sunsoft FME-7",
+        (71, 1) => "BF9097",
+        (71, _) => "BF9093",
+        (206, _) => "DxROM",
+        _ => "NES Board",
+    }
+}
+
+/// Error reading or validating an external `.pal` palette file.
+#[derive(Debug)]
+pub enum NesPalFileError {
+    Io(io::Error),
+    Invalid(NesPalError),
+}
+
+impl fmt::Display for NesPalFileError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(error) => fmt::Display::fmt(error, f),
+            Self::Invalid(error) => fmt::Display::fmt(error, f),
+        }
+    }
+}
+
+impl std::error::Error for NesPalFileError {}
+
+/// Load and validate a 192-byte or 1,536-byte external `.pal` file from disk.
+///
+/// # Errors
+/// Returns I/O errors or [`NesPalError::InvalidLength`] for invalid lengths.
+pub fn load_pal_file(path: &Path) -> Result<(Vec<u8>, NesCustomPalette), NesPalFileError> {
+    let file = File::open(path).map_err(NesPalFileError::Io)?;
+    let limit = u64::try_from(PAL_EXPANDED_BYTES)
+        .unwrap_or(u64::MAX)
+        .saturating_add(1);
+    let mut bytes = Vec::with_capacity(PAL_EXPANDED_BYTES);
+    file.take(limit)
+        .read_to_end(&mut bytes)
+        .map_err(NesPalFileError::Io)?;
+    let palette = NesCustomPalette::from_pal_bytes(&bytes).map_err(NesPalFileError::Invalid)?;
+    Ok((bytes, palette))
+}
+
+/// Runtime launch parameters for constructing a [`NesSession`] from staged bytes.
+#[derive(Clone, Debug)]
+pub struct NesLaunch<'a> {
+    pub board_choice: NesBoardChoice,
+    pub region: NesRegionChoice,
+    pub console: NesConsoleChoice,
+    pub power_on_ram: NesPowerOnRamChoice,
+    pub power_on_ram_seed: u64,
+    pub expansion_routing: Option<ExpansionAudioRouting>,
+    pub nrom_prg_ram: NromPrgRamPolicy,
+    pub palette_mode: NesPaletteMode,
+    pub custom_palette: Option<NesCustomPalette>,
+    pub crop: NesCropPreset,
+    pub filter: NtscFilter,
+    pub aspect: NesAspectMode,
+    pub run_ahead: Option<NonZeroU8>,
+    pub initial_battery: Option<&'a [u8]>,
+    pub patch_digests: &'a [[u8; 32]],
+    pub machine_altering_options: Vec<String>,
+    pub claim: Option<IntegrityClaim>,
+    pub instance: NonZeroU64,
+    /// When `true`, legacy iNES 1.0 Mapper 34/71 without an explicit choice
+    /// return [`NesLaunchError::AmbiguousBoard`] instead of falling back.
+    pub require_ambiguity_resolution: bool,
+}
+
+impl Default for NesLaunch<'_> {
+    fn default() -> Self {
+        Self {
+            board_choice: NesBoardChoice::Auto,
+            region: NesRegionChoice::Auto,
+            console: NesConsoleChoice::Auto,
+            power_on_ram: NesPowerOnRamChoice::AllZero,
+            power_on_ram_seed: 0x544f_5045_4d55_0001,
+            expansion_routing: None,
+            nrom_prg_ram: NromPrgRamPolicy::HeaderOnly,
+            palette_mode: NesPaletteMode::Auto,
+            custom_palette: None,
+            crop: NesCropPreset::Ntsc8,
+            filter: NtscFilter::Off,
+            aspect: NesAspectMode::NativePar,
+            run_ahead: None,
+            initial_battery: None,
+            patch_digests: &[],
+            machine_altering_options: Vec::new(),
+            claim: None,
+            instance: NonZeroU64::MIN,
+            require_ambiguity_resolution: true,
+        }
+    }
+}
+
+/// Combined staged-loader, ambiguity, integrity, and boot error for NES launches.
+#[derive(Debug)]
+pub enum NesLaunchError {
+    Load(LoadError),
+    OtherMedia(top_content::nes::container::OtherMedia),
+    AmbiguousBoard(NesBoardAmbiguity),
+    IncompatibleConsoleTiming,
+    Integrity(DebugError),
+    Boot(NesBootError),
+}
+
+impl fmt::Display for NesLaunchError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Load(error) => fmt::Display::fmt(error, f),
+            Self::OtherMedia(media) => write!(
+                f,
+                "This NES media ({media:?}) is not a supported cartridge image in this build."
+            ),
+            Self::AmbiguousBoard(amb) => write!(f, "Ambiguous NES board: {}", amb.reason()),
+            Self::IncompatibleConsoleTiming => f.write_str(
+                "The chosen NES console model and timing region cannot be paired on stock hardware.",
+            ),
+            Self::Integrity(error) => write!(f, "NES integrity gate refused launch: {error:?}"),
+            Self::Boot(error) => fmt::Display::fmt(error, f),
+        }
+    }
+}
+
+impl std::error::Error for NesLaunchError {}
+
+/// Build explicit [`HardwareFields`] from [`NesLaunch`] selections.
+#[must_use]
+pub fn explicit_hardware_fields(launch: &NesLaunch<'_>) -> HardwareFields {
+    let mut fields = HardwareFields::default();
+    launch.board_choice.apply(&mut fields);
+    if let Some(timing) = launch.region.to_timing() {
+        fields.timing = Some(timing);
+    }
+    if let Some(profile) = launch.console.profile() {
+        fields.console = Some(match profile {
+            NesConsoleProfile::Nes001 | NesConsoleProfile::PalNes => Console::Nes,
+            NesConsoleProfile::Nes101 => Console::Nes101,
+            NesConsoleProfile::FamicomRf | NesConsoleProfile::Dendy => Console::Famicom,
+            NesConsoleProfile::AvFamicom => Console::AvFamicom,
+        });
+        if fields.timing.is_none() {
+            fields.timing = match profile {
+                NesConsoleProfile::PalNes => Some(Timing::Pal),
+                NesConsoleProfile::Dendy => Some(Timing::Dendy),
+                _ => None,
+            };
+        }
+    }
+    fields
+}
+
+/// Resolve stock/override [`NesConsoleProfile`] from a resolved cartridge and
+/// launch preferences.
+#[must_use]
+pub const fn resolve_console_profile(
+    cart: &ResolvedCartridge<'_>,
+    region: NesRegionChoice,
+    console: NesConsoleChoice,
+) -> Option<NesConsoleProfile> {
+    if let Some(explicit) = console.profile() {
+        return match region {
+            NesRegionChoice::Auto => Some(explicit),
+            NesRegionChoice::Pal => Some(NesConsoleProfile::PalNes),
+            NesRegionChoice::Dendy => Some(NesConsoleProfile::Dendy),
+            NesRegionChoice::Ntsc => Some(match explicit {
+                NesConsoleProfile::PalNes | NesConsoleProfile::Dendy => NesConsoleProfile::Nes001,
+                ntsc => ntsc,
+            }),
+        };
+    }
+    if let Some(profile) = content_nes::core_profile(cart) {
+        return Some(profile);
+    }
+    match cart.effective_timing.value {
+        Timing::Pal => Some(NesConsoleProfile::PalNes),
+        Timing::Dendy => Some(NesConsoleProfile::Dendy),
+        Timing::Ntsc | Timing::MultiRegion => Some(NesConsoleProfile::Nes001),
+    }
+}
+
+/// Runtime-layer ADR-0005 integrity gate check on [`NesLaunch`] parameters
+/// before constructing a core machine (ADR-0029 §9).
+///
+/// # Errors
+/// Refuses non-stock NES options (`expansion_routing`, `nrom_prg_ram`,
+/// conflicting board overrides, `run_ahead`, `machine_altering_options`)
+/// whenever a claim is requested.
+pub fn check_runtime_integrity(
+    config: NesConfig,
+    conflicting_board_override: bool,
+    launch: &NesLaunch<'_>,
+) -> Result<(), DebugError> {
+    if launch.claim.is_none() {
+        return Ok(());
+    }
+    if config.expansion_routing != config.profile.default_expansion_routing() {
+        return Err(DebugError::IntegrityOption(
+            "Non-stock NES expansion-audio routing mod is refused under Hardcore, Ranked, and Verify.",
+        ));
+    }
+    if config.nrom_prg_ram != NromPrgRamPolicy::HeaderOnly {
+        return Err(DebugError::IntegrityOption(
+            "Non-stock NROM PRG-RAM override is refused under Hardcore, Ranked, and Verify.",
+        ));
+    }
+    if conflicting_board_override {
+        return Err(DebugError::IntegrityOption(
+            "Conflicting NES board override is refused under Hardcore, Ranked, and Verify.",
+        ));
+    }
+    if !launch.machine_altering_options.is_empty() {
+        return Err(DebugError::IntegrityOption(
+            "Non-stock NES machine-altering options are refused under Hardcore, Ranked, and Verify.",
+        ));
+    }
+    if launch.run_ahead.is_some() {
+        return Err(DebugError::IntegrityOption(
+            "NES run-ahead is refused under Hardcore, Ranked, and Verify.",
+        ));
+    }
+    Ok(())
+}
+
+/// Parse non-stock NES option flags from a config option lookup into
+/// `(Option<ExpansionAudioRouting>, Vec<String>)`.
+#[must_use]
+pub fn collect_non_stock_options<'a>(
+    mut get: impl FnMut(&str) -> Option<&'a str>,
+) -> (Option<ExpansionAudioRouting>, Vec<String>) {
+    let expansion_routing = match get(NES_EXPANSION_AUDIO_MOD_KEY) {
+        Some("nes001-mod") => Some(ExpansionAudioRouting::Nes001ExpAudioMod),
+        Some("adapter-passthrough") => Some(ExpansionAudioRouting::AdapterPassthrough),
+        _ => None,
+    };
+    let mut machine_altering = Vec::new();
+    for key in [NES_SPRITE_LIMIT_KEY, NES_OVERCLOCK_KEY] {
+        if get(key) == Some("on") {
+            machine_altering.push(key.to_owned());
+        }
+    }
+    (expansion_routing, machine_altering)
+}
+
+/// Resolve raw NES/Famicom bytes through the shared staged loader and construct
+/// a [`NesSession`], enforcing typed ambiguity detection and the ADR-0005
+/// integrity gate at both runtime and session boundaries.
+///
+/// # Errors
+/// Returns typed loader, ambiguity, integrity, or boot refusals.
+pub fn build_nes_session_from_bytes(
+    bytes: &[u8],
+    launch: &NesLaunch<'_>,
+) -> Result<NesSession, NesLaunchError> {
+    let explicit = explicit_hardware_fields(launch);
+    let resolution = content_nes::resolve(bytes, &explicit).map_err(NesLaunchError::Load)?;
+    let cart = match resolution.media {
+        Load::Cartridge(cart) => cart,
+        Load::Other(other) => return Err(NesLaunchError::OtherMedia(other)),
+    };
+    if launch.require_ambiguity_resolution
+        && let Some(ambiguity) = detect_ambiguity(&cart, launch.board_choice)
+    {
+        return Err(NesLaunchError::AmbiguousBoard(ambiguity));
+    }
+    let profile = resolve_console_profile(&cart, launch.region, launch.console)
+        .ok_or(NesLaunchError::IncompatibleConsoleTiming)?;
+    let mut config = NesConfig::new(profile);
+    config.ram_pattern = launch.power_on_ram.to_pattern(launch.power_on_ram_seed);
+    config.nrom_prg_ram = launch.nrom_prg_ram;
+    if let Some(routing) = launch.expansion_routing {
+        config.expansion_routing = routing;
+    }
+    let conflicting_board_override = !matches!(launch.board_choice, NesBoardChoice::Auto)
+        && (cart.board.mapper.conflicting_hints
+            || cart.board.submapper.conflicting_hints
+            || cart.board.bus_conflicts.conflicting_hints);
+
+    check_runtime_integrity(config, conflicting_board_override, launch)
+        .map_err(NesLaunchError::Integrity)?;
+
+    let boot_opts = NesBootOptions {
+        palette_mode: launch.palette_mode,
+        custom_palette: launch.custom_palette.clone(),
+        crop: launch.crop,
+        filter: launch.filter,
+        aspect: launch.aspect,
+        region_choice: launch.region,
+        console_choice: launch.console,
+        power_on_ram_seed: launch.power_on_ram_seed,
+        run_ahead: launch.run_ahead,
+        conflicting_board_override,
+        machine_altering_options: launch.machine_altering_options.clone(),
+    };
+    NesSession::boot_resolved(
+        config,
+        &cart,
+        Box::from(bytes),
+        explicit,
+        NesBootMedia {
+            patch_digests: launch.patch_digests,
+            battery_ram: launch.initial_battery,
+        },
+        boot_opts,
+        launch.claim,
+        launch.instance,
+    )
+    .map_err(NesLaunchError::Boot)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        Command, CommandError, Event, MonotonicClock, NullAudioDevice, Runtime, RuntimeOptions,
+    };
+    use top_host_api::{HostEvent, HostEventKind};
+    use top_session::{NES_NTSC_FILTER_KEY, NES_OVERSCAN_CROP_KEY, NES_RUN_AHEAD_KEY};
+
+    fn ines_rom(mapper: u8, prg_banks: u8, chr_banks: u8, nes2: bool, timing_byte: u8) -> Vec<u8> {
+        let mut rom =
+            vec![0xeau8; 16 + usize::from(prg_banks) * 16_384 + usize::from(chr_banks) * 8_192];
+        rom[..16].fill(0);
+        rom[..4].copy_from_slice(b"NES\x1a");
+        rom[4] = prg_banks;
+        rom[5] = chr_banks;
+        rom[6] = (mapper & 0x0f) << 4;
+        rom[7] = (mapper & 0xf0) | if nes2 { 0x08 } else { 0x00 };
+        if nes2 {
+            rom[12] = timing_byte;
+        }
+        // Reset vector at top of last PRG bank -> $C000 JMP $C000.
+        let prg_len = usize::from(prg_banks) * 16_384;
+        rom[16] = 0x4c;
+        rom[17] = 0x00;
+        rom[18] = 0xc0;
+        rom[16 + prg_len - 4] = 0x00;
+        rom[16 + prg_len - 3] = 0xc0;
+        rom
+    }
+
+    fn send_and_wait(
+        runtime: &Runtime,
+        tag: u64,
+        cmd: Command,
+    ) -> Result<crate::Reply, CommandError> {
+        runtime.send(tag, cmd).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            for event in runtime.events().drain() {
+                if let Event::Command { tag: got, result } = event
+                    && got == tag
+                {
+                    return result;
+                }
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "runtime command {tag} timed out"
+            );
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn staged_loader_handles_boards_badges_and_typed_ambiguity() {
+        // NROM (0), MMC1 (1), MMC3 (4) open directly without ambiguity prompts.
+        for (mapper, prg, chr) in [(0, 1, 1), (1, 2, 1), (4, 2, 1)] {
+            let rom = ines_rom(mapper, prg, chr, true, 0);
+            let session = build_nes_session_from_bytes(&rom, &NesLaunch::default()).unwrap();
+            assert_eq!(
+                session.system().nes_config().profile,
+                NesConsoleProfile::Nes001
+            );
+        }
+
+        // Badge mapping covers NTSC NES-001, PAL NES, Famicom, and Dendy.
+        let pal = ines_rom(0, 1, 1, true, 1);
+        let Load::Cartridge(pal_cart) = content_nes::resolve(&pal, &HardwareFields::default())
+            .unwrap()
+            .media
+        else {
+            panic!("expected cartridge");
+        };
+        assert_eq!(console_badge(&pal_cart), "PAL NES");
+        assert_eq!(region_badge(&pal_cart), "PAL");
+
+        let dendy = ines_rom(0, 1, 1, true, 3);
+        let Load::Cartridge(dendy_cart) = content_nes::resolve(&dendy, &HardwareFields::default())
+            .unwrap()
+            .media
+        else {
+            panic!("expected cartridge");
+        };
+        assert_eq!(console_badge(&dendy_cart), "Dendy");
+        assert_eq!(region_badge(&dendy_cart), "Dendy");
+
+        // Legacy iNES 1.0 Mapper 34 triggers typed LegacyMapper34 ambiguity, resolved explicitly.
+        let m34 = ines_rom(34, 2, 0, false, 0);
+        let err = build_nes_session_from_bytes(&m34, &NesLaunch::default())
+            .err()
+            .expect("legacy iNES 1.0 mapper 34 must report typed ambiguity");
+        assert!(matches!(
+            err,
+            NesLaunchError::AmbiguousBoard(NesBoardAmbiguity::LegacyMapper34 {
+                candidates: [NesBoardChoice::Bnrom, NesBoardChoice::Nina001],
+                ..
+            })
+        ));
+        let resolved = build_nes_session_from_bytes(
+            &m34,
+            &NesLaunch {
+                board_choice: NesBoardChoice::Bnrom,
+                ..NesLaunch::default()
+            },
+        );
+        assert!(resolved.is_ok());
+
+        // Legacy iNES 1.0 Mapper 71 triggers typed LegacyMapper71 ambiguity, resolved explicitly.
+        let m71 = ines_rom(71, 2, 0, false, 0);
+        assert!(matches!(
+            build_nes_session_from_bytes(&m71, &NesLaunch::default()),
+            Err(NesLaunchError::AmbiguousBoard(
+                NesBoardAmbiguity::LegacyMapper71 { .. }
+            ))
+        ));
+        assert!(
+            build_nes_session_from_bytes(
+                &m71,
+                &NesLaunch {
+                    board_choice: NesBoardChoice::Bf9097,
+                    ..NesLaunch::default()
+                },
+            )
+            .is_ok()
+        );
+
+        // External .pal file loader accepts 192 B and 1,536 B files and refuses invalid lengths.
+        let dir = tempfile::tempdir().unwrap();
+        let p192 = dir.path().join("custom192.pal");
+        let p1536 = dir.path().join("custom1536.pal");
+        let pbad = dir.path().join("bad.pal");
+        std::fs::write(&p192, [0x40u8; 192]).unwrap();
+        std::fs::write(&p1536, [0x80u8; 1536]).unwrap();
+        std::fs::write(&pbad, [0x00u8; 64]).unwrap();
+        assert_eq!(load_pal_file(&p192).unwrap().0.len(), 192);
+        assert_eq!(load_pal_file(&p1536).unwrap().0.len(), 1536);
+        assert!(matches!(
+            load_pal_file(&pbad),
+            Err(NesPalFileError::Invalid(NesPalError::InvalidLength {
+                actual: 64
+            }))
+        ));
+    }
+
+    #[test]
+    fn runtime_launch_refuses_non_stock_nes_options_under_all_claims() {
+        let rom = ines_rom(0, 1, 1, true, 0);
+
+        for claim in [
+            IntegrityClaim::Hardcore,
+            IntegrityClaim::Ranked,
+            IntegrityClaim::Verify,
+        ] {
+            let launch = NesLaunch {
+                expansion_routing: Some(ExpansionAudioRouting::Nes001ExpAudioMod),
+                claim: Some(claim),
+                ..NesLaunch::default()
+            };
+            assert!(matches!(
+                build_nes_session_from_bytes(&rom, &launch),
+                Err(NesLaunchError::Integrity(DebugError::IntegrityOption(_)))
+            ));
+
+            let hack_launch = NesLaunch {
+                machine_altering_options: vec![NES_OVERCLOCK_KEY.into()],
+                claim: Some(claim),
+                ..NesLaunch::default()
+            };
+            assert!(matches!(
+                build_nes_session_from_bytes(&rom, &hack_launch),
+                Err(NesLaunchError::Integrity(DebugError::IntegrityOption(_)))
+            ));
+        }
+
+        // Runtime::send(SetIntegrityMode(true)) refuses a non-stock NES session.
+        let (rt_mod, _frames) = Runtime::spawn_with(
+            MonotonicClock::default(),
+            None,
+            RuntimeOptions {
+                audio_device: Box::new(NullAudioDevice::default()),
+                ..RuntimeOptions::default()
+            },
+            move |_| {
+                build_nes_session_from_bytes(
+                    &rom,
+                    &NesLaunch {
+                        expansion_routing: Some(ExpansionAudioRouting::Nes001ExpAudioMod),
+                        ..NesLaunch::default()
+                    },
+                )
+                .map_err(|err| io::Error::other(err.to_string()))
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            send_and_wait(&rt_mod, 1, Command::SetIntegrityMode(true)),
+            Err(CommandError::Debug(DebugError::IntegrityOption(_)))
+        ));
+        rt_mod.shutdown().unwrap();
+    }
+
+    #[test]
+    fn runtime_driver_enforces_adr0005_integrity_gate_live() {
+        let rom = ines_rom(0, 1, 1, true, 0);
+        let (rt, _frames) = Runtime::spawn_with(
+            MonotonicClock::default(),
+            None,
+            RuntimeOptions {
+                audio_device: Box::new(NullAudioDevice::default()),
+                ..RuntimeOptions::default()
+            },
+            move |_| {
+                build_nes_session_from_bytes(&rom, &NesLaunch::default())
+                    .map_err(|err| io::Error::other(err.to_string()))
+            },
+        )
+        .unwrap();
+        assert!(send_and_wait(&rt, 1, Command::SetIntegrityMode(true)).is_ok());
+        for (tag, key, value) in [
+            (2, NES_EXPANSION_AUDIO_MOD_KEY, "nes001-mod"),
+            (3, NES_SPRITE_LIMIT_KEY, "on"),
+            (4, NES_OVERCLOCK_KEY, "on"),
+            (5, NES_RUN_AHEAD_KEY, "1"),
+        ] {
+            let ev = HostEvent {
+                at: None,
+                kind: HostEventKind::Option {
+                    key: key.into(),
+                    value: value.into(),
+                },
+            };
+            assert!(
+                matches!(
+                    send_and_wait(&rt, tag, Command::Input(ev)),
+                    Err(CommandError::Event(top_host_api::EventError::Refused))
+                ),
+                "runtime must refuse {key}={value} under integrity mode"
+            );
+        }
+        // Final presentation options remain admitted through the runtime driver.
+        for (tag, key, value) in [
+            (6, NES_OVERSCAN_CROP_KEY, "off"),
+            (7, NES_NTSC_FILTER_KEY, "composite"),
+        ] {
+            let ev = HostEvent {
+                at: None,
+                kind: HostEventKind::Option {
+                    key: key.into(),
+                    value: value.into(),
+                },
+            };
+            assert!(send_and_wait(&rt, tag, Command::Input(ev)).is_ok());
+        }
+        rt.shutdown().unwrap();
+    }
+}

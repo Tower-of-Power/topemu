@@ -579,6 +579,20 @@ impl<B: GfxBackend> Runner<'_, B> {
             self.field_step_only = true;
             return Ok(());
         }
+        if resolution.family == top_content::Family::Nes {
+            let config = config.unwrap_or(&defaults).clone();
+            self.game = Some(GameRuntime::new(Runtime::spawn_with(
+                MonotonicClock::default(),
+                None,
+                RuntimeOptions {
+                    audio_device: Box::new(NullAudioDevice::default()),
+                    ..RuntimeOptions::default()
+                },
+                move |_| crate::launch::nes::headless_session(&config, &key, &rom),
+            )?));
+            self.field_step_only = true;
+            return Ok(());
+        }
         if resolution.family != top_content::Family::MegaDrive {
             let config = config.unwrap_or(&defaults);
             let settings = crate::launch::sms_settings(resolution.family, config, &key, &rom)

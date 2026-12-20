@@ -20,11 +20,16 @@ impl NesSaveWrite {
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
     }
+
+    #[must_use]
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.bytes
+    }
 }
 
 pub(super) struct Saves {
     opening: Option<Vec<u8>>,
-    confirmed: Option<Vec<u8>>,
+    pub(super) confirmed: Option<Vec<u8>>,
     queued: Option<NesSaveWrite>,
     in_flight: Option<NesSaveWrite>,
     next_id: u64,

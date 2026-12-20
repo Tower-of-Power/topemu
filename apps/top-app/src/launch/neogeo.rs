@@ -1155,6 +1155,7 @@ pub(super) fn stage(
         disc_choice: None,
         lynx_geometry: None,
         libretro_choice: None,
+        nes_board: None,
         problem: Box::new(problem),
     };
     let bios_dir = folders.path(DataFolder::Bios, config);
@@ -1338,6 +1339,7 @@ pub(crate) fn stage_cabinet(
         disc_choice: None,
         lynx_geometry: None,
         libretro_choice: None,
+        nes_board: None,
         problem: Box::new(problem),
     };
     let Some(variant) = NeoGeoBoardVariant::from_key(&cabinet.variant) else {

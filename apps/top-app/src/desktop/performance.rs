@@ -25,6 +25,7 @@ enum System {
     NeoGeo,
     GameBoy,
     Snes,
+    Nes,
     Lynx,
 }
 
@@ -51,6 +52,7 @@ impl System {
                 Family::NeoGeoPocket | Family::NeoGeoPocketColor => Self::Pocket,
                 Family::GameBoy | Family::GameBoyColor => Self::GameBoy,
                 Family::Snes => Self::Snes,
+                Family::Nes => Self::Nes,
                 Family::Lynx => Self::Lynx,
                 Family::MasterSystem | Family::GameGear | Family::Sg1000 | Family::Sc3000 => {
                     Self::Sega8
@@ -62,16 +64,16 @@ impl System {
     fn includes(self, stage: Stage) -> bool {
         use Stage::{
             BusDecode, CdDrive, CdStamp, Fm, Idle, K2geRender, LspcRender, LspcTiming, M68000,
-            MdContext, MdMaterialize, MdTail, Mix, NgcdDma, NgcdMix, NgcdOutput, NgpMcu, NgpMix,
-            Panel, Presentation, Psg, Recovery, Scheduler, ShMaster, ShSlave, SnesCpu, SnesDsp,
-            SnesPpu, SnesSmp, Sub68000, Svp, T6w28, Tlcs900, Ui, Vdp, Video, XChip, XDevices,
-            XDriver, XPair, XPrefix, XScan, Ym2610, Z80,
+            MdContext, MdMaterialize, MdTail, Mix, NesVideo, NgcdDma, NgcdMix, NgcdOutput, NgpMcu,
+            NgpMix, Panel, Presentation, Psg, Recovery, Scheduler, ShMaster, ShSlave, SnesCpu,
+            SnesDsp, SnesPpu, SnesSmp, Sub68000, Svp, T6w28, Tlcs900, Ui, Vdp, Video, XChip,
+            XDevices, XDriver, XPair, XPrefix, XScan, Ym2610, Z80,
         };
         match stage {
             Presentation | Scheduler | Idle => true,
             Z80 => !matches!(
                 self,
-                Self::Atari2600 | Self::GameBoy | Self::Lynx | Self::Snes
+                Self::Atari2600 | Self::GameBoy | Self::Lynx | Self::Snes | Self::Nes
             ),
             M68000 => matches!(
                 self,
@@ -86,6 +88,7 @@ impl System {
                     | Self::GameBoy
                     | Self::Lynx
                     | Self::Snes
+                    | Self::Nes
             ),
             Fm | Svp => matches!(self, Self::MegaDrive | Self::MegaCd | Self::Mars),
             MdContext | MdTail | MdMaterialize => {
@@ -108,6 +111,7 @@ impl System {
             }
             Tlcs900 | NgpMcu | K2geRender | T6w28 | NgpMix => matches!(self, Self::Pocket),
             SnesCpu | SnesPpu | SnesSmp | SnesDsp => matches!(self, Self::Snes),
+            NesVideo => matches!(self, Self::Nes),
             Ui | Panel | ShMaster | ShSlave => false,
         }
     }
@@ -121,6 +125,7 @@ impl System {
             Stage::Scheduler if matches!(self, Self::GameBoy) => "Console (SM83, PPU, APU)",
             Stage::Scheduler if matches!(self, Self::Lynx) => "Console (65SC02, Mikey, Suzy)",
             Stage::Scheduler if matches!(self, Self::Snes) => "Coordination (board, DMA, audio)",
+            Stage::Scheduler if matches!(self, Self::Nes) => "Console (2A03/2A07, PPU, APU)",
             _ => stage.label(),
         }
     }
@@ -454,6 +459,7 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
                 (Family::GameBoy, _) => "gb",
                 (Family::GameBoyColor, _) => "gbc",
                 (Family::Snes, _) => "snes",
+                (Family::Nes, _) => "nes",
                 (Family::Lynx, _) => "lynx",
             }
         };
@@ -733,6 +739,9 @@ mod tests {
             (System::Snes, Stage::SnesPpu, Stage::Vdp),
             (System::Snes, Stage::SnesSmp, Stage::Z80),
             (System::Snes, Stage::SnesDsp, Stage::Fm),
+            (System::Nes, Stage::NesVideo, Stage::M68000),
+            (System::Nes, Stage::NesVideo, Stage::Vdp),
+            (System::Nes, Stage::NesVideo, Stage::SnesCpu),
         ] {
             let view = History::default().view(system, &Status::default(), Duration::ZERO);
             assert!(view.rows.iter().any(|r| r.name == present.label()));
@@ -744,6 +753,19 @@ mod tests {
                 .rows
                 .iter()
                 .any(|r| r.name == "Coordination (board, DMA, audio)")
+        );
+        let nes_view = History::default().view(System::Nes, &Status::default(), Duration::ZERO);
+        assert!(
+            nes_view
+                .rows
+                .iter()
+                .any(|r| r.name == "Console (2A03/2A07, PPU, APU)")
+        );
+        assert!(
+            nes_view
+                .rows
+                .iter()
+                .any(|r| r.name == Stage::NesVideo.label())
         );
     }
 }

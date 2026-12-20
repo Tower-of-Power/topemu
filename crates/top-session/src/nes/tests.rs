@@ -460,3 +460,292 @@ fn nes_session_refuses_banked_prg_ram_cheats_on_sorom_sxrom_and_fme7() {
         );
     }
 }
+
+struct TestAudio(Vec<[i16; 2]>);
+
+impl top_host_api::AudioSink for TestAudio {
+    fn push(&mut self, batch: top_host_api::PcmBatch<'_>) {
+        self.0.extend_from_slice(batch.frames);
+    }
+}
+
+struct TestEffects;
+
+impl top_host_api::EffectSink for TestEffects {
+    fn stage(&mut self, _: top_host_api::Effect) {}
+}
+
+fn push_opt(session: &mut NesSession, key: &str, value: &str) -> Result<(), EventError> {
+    top_host_api::CoreSession::push_event(
+        session,
+        HostEvent {
+            at: None,
+            kind: HostEventKind::Option {
+                key: key.into(),
+                value: value.into(),
+            },
+        },
+    )
+}
+
+fn boot_desktop_session(
+    rom: &[u8],
+    config: NesConfig,
+    opts: super::NesBootOptions,
+    claim: Option<IntegrityClaim>,
+) -> Result<NesSession, super::NesBootError> {
+    let explicit = top_core::cartridge::nes::container::HardwareFields::default();
+    let top_core::cartridge::nes::loader::Load::Cartridge(cart) =
+        top_core::cartridge::nes::loader::load(rom, &explicit).expect("valid synthetic ROM")
+    else {
+        panic!("expected cartridge");
+    };
+    NesSession::boot_resolved(
+        config,
+        &cart,
+        alloc::boxed::Box::from(rom),
+        explicit,
+        NesBootMedia {
+            patch_digests: &[],
+            battery_ram: None,
+        },
+        opts,
+        claim,
+        NonZeroU64::MIN,
+    )
+}
+
+#[test]
+fn desktop_core_session_defaults_to_8_line_crop_and_live_presentation() {
+    use top_host_api::{
+        CoreSession, ExecutionPhase, FrameOutputs, OptionSet, RunControl, VideoOut,
+    };
+
+    let rom = battery_rom();
+    let mut session = boot_desktop_session(
+        &rom,
+        NesConfig::ntsc(),
+        super::NesBootOptions::default(),
+        None,
+    )
+    .unwrap();
+
+    // Default overscan crop is 8 lines top and bottom (256x224) with 8:7 NTSC PAR -> 64:49 DAR.
+    let av = session.av_info();
+    assert_eq!((av.width, av.height), (256, 224));
+    assert_eq!((av.max_width, av.max_height), (256, 240));
+    assert_eq!(av.aspect.numerator, 64);
+    assert_eq!(av.aspect.denominator.get(), 49);
+    assert_eq!(av.fps.numerator, 39_375_000);
+    assert_eq!(av.fps.denominator.get(), 655_171);
+    assert_eq!(session.ticks_per_second_ratio().numerator, 472_500_000);
+    assert_eq!(session.ticks_per_second_ratio().denominator.get(), 11);
+    assert_eq!(session.value(super::NES_OVERSCAN_CROP_KEY), Some("ntsc-8"));
+
+    // Run one field via CoreSession::run_frame and verify XRGB8888 256x224 + 48 kHz PCM.
+    let mut audio = TestAudio(Vec::new());
+    let mut effects = TestEffects;
+    let mut outputs = FrameOutputs {
+        video: VideoOut::None,
+        audio: &mut audio,
+        effects: &mut effects,
+    };
+    let outcome = CoreSession::run_frame(
+        &mut session,
+        RunControl {
+            video: true,
+            audio: true,
+            audio_never_needed: false,
+            phase: ExecutionPhase::Retained,
+        },
+        &mut outputs,
+    );
+    assert_eq!(outcome, top_host_api::RunOutcome::FrameDone);
+    assert!(!audio.0.is_empty());
+    match outputs.video {
+        VideoOut::Software(frame) => {
+            assert_eq!((frame.width, frame.height), (256, 224));
+            assert_eq!(frame.pixels.len(), 256 * 224 * 4);
+        }
+        _ => panic!("expected software video output"),
+    }
+
+    // Live overscan crop toggle (no restart): full 256x240 and 8 px all sides 240x224.
+    push_opt(&mut session, super::NES_OVERSCAN_CROP_KEY, "off").unwrap();
+    assert_eq!(
+        (session.av_info().width, session.av_info().height),
+        (256, 240)
+    );
+    assert_eq!(session.retained_picture().unwrap().height, 240);
+
+    push_opt(&mut session, super::NES_OVERSCAN_CROP_KEY, "all-8").unwrap();
+    assert_eq!(
+        (session.av_info().width, session.av_info().height),
+        (240, 224)
+    );
+
+    // Live NTSC composite filter toggle and 192-byte .pal import (rejecting invalid lengths).
+    push_opt(&mut session, super::NES_NTSC_FILTER_KEY, "composite").unwrap();
+    assert_eq!(
+        session.presentation().filter,
+        crate::nes_video::NtscFilter::Composite
+    );
+    let pal192 = [0x33u8; crate::nes_video::PAL_BASE_BYTES];
+    push_opt(
+        &mut session,
+        super::NES_PALETTE_DATA_KEY,
+        &super::encode_pal_hex(&pal192),
+    )
+    .unwrap();
+    assert_eq!(session.value(super::NES_PALETTE_KEY), Some("custom"));
+    assert_eq!(
+        push_opt(
+            &mut session,
+            super::NES_PALETTE_DATA_KEY,
+            &super::encode_pal_hex(&[0u8; 10]),
+        ),
+        Err(EventError::Unsupported)
+    );
+}
+
+#[test]
+fn desktop_core_session_live_region_power_on_ram_and_famicom_mic() {
+    use top_core::nes::{NesConsoleProfile, PowerOnRamPattern};
+    use top_host_api::CoreSession;
+
+    let rom = battery_rom();
+    let mut session = boot_desktop_session(
+        &rom,
+        NesConfig::ntsc(),
+        super::NesBootOptions::default(),
+        None,
+    )
+    .unwrap();
+
+    // Live region switch updates console profile and exact PAL tick/FPS ratios.
+    push_opt(&mut session, super::NES_REGION_KEY, "pal").unwrap();
+    assert_eq!(
+        session.system().nes_config().profile,
+        NesConsoleProfile::PalNes
+    );
+    assert_eq!(session.ticks_per_second_ratio().numerator, 53_203_425);
+    assert_eq!(session.ticks_per_second_ratio().denominator.get(), 1);
+    assert_eq!(session.av_info().fps.numerator, 322_445);
+    assert_eq!(session.av_info().fps.denominator.get(), 6_448);
+
+    // Live power-on RAM policy switch reboots WRAM with the requested pattern.
+    push_opt(&mut session, super::NES_POWER_ON_RAM_KEY, "all-ff").unwrap();
+    assert_eq!(
+        session.system().nes_config().ram_pattern,
+        PowerOnRamPattern::AllFf
+    );
+    assert_eq!(session.system().peek_cpu(0x0000), 0xff);
+    assert_eq!(session.system().peek_cpu(0x07ff), 0xff);
+
+    // Live input mapping (standard pad + Famicom RF controller-2 microphone).
+    push_opt(&mut session, super::NES_CONSOLE_KEY, "famicom").unwrap();
+    assert!(
+        CoreSession::push_event(
+            &mut session,
+            HostEvent {
+                at: None,
+                kind: HostEventKind::Pad {
+                    port: 1,
+                    buttons: 1 << 9,
+                },
+            },
+        )
+        .is_ok()
+    );
+}
+
+#[test]
+fn integrity_gate_refuses_nes_specific_non_stock_options_and_admits_presentation() {
+    use top_core::nes::{ExpansionAudioRouting, NromPrgRamPolicy};
+    use top_host_api::DebugError;
+
+    let rom = battery_rom();
+    for claim in [
+        IntegrityClaim::Hardcore,
+        IntegrityClaim::Ranked,
+        IntegrityClaim::Verify,
+    ] {
+        // 1. Non-stock NES-001 expansion audio mod refused at boot.
+        let mod_cfg =
+            NesConfig::ntsc().with_expansion_routing(ExpansionAudioRouting::Nes001ExpAudioMod);
+        assert!(matches!(
+            boot_desktop_session(&rom, mod_cfg, super::NesBootOptions::default(), Some(claim)),
+            Err(super::NesBootError::Integrity(DebugError::IntegrityOption(
+                _
+            )))
+        ));
+
+        // 2. Non-stock NROM PRG-RAM Always8KiB override refused at boot.
+        let mut ram_cfg = NesConfig::ntsc();
+        ram_cfg.nrom_prg_ram = NromPrgRamPolicy::Always8KiB;
+        assert!(matches!(
+            boot_desktop_session(&rom, ram_cfg, super::NesBootOptions::default(), Some(claim)),
+            Err(super::NesBootError::Integrity(DebugError::IntegrityOption(
+                _
+            )))
+        ));
+
+        // 3. Conflicting board override & machine-altering options refused at boot.
+        let conflict_opts = super::NesBootOptions {
+            conflicting_board_override: true,
+            ..super::NesBootOptions::default()
+        };
+        assert!(matches!(
+            boot_desktop_session(&rom, NesConfig::ntsc(), conflict_opts, Some(claim)),
+            Err(super::NesBootError::Integrity(DebugError::IntegrityOption(
+                _
+            )))
+        ));
+        let hack_opts = super::NesBootOptions {
+            machine_altering_options: vec![super::NES_SPRITE_LIMIT_KEY.into()],
+            ..super::NesBootOptions::default()
+        };
+        assert!(matches!(
+            boot_desktop_session(&rom, NesConfig::ntsc(), hack_opts, Some(claim)),
+            Err(super::NesBootError::Integrity(DebugError::IntegrityOption(
+                _
+            )))
+        ));
+
+        // 4. Clean stock session admits presentation options, refuses non-stock options.
+        let mut session = boot_desktop_session(
+            &rom,
+            NesConfig::ntsc(),
+            super::NesBootOptions::default(),
+            Some(claim),
+        )
+        .unwrap();
+        assert_eq!(session.active_integrity_claim(), Some(claim));
+        for (key, value) in [
+            (super::NES_EXPANSION_AUDIO_MOD_KEY, "nes001-mod"),
+            (super::NES_SPRITE_LIMIT_KEY, "on"),
+            (super::NES_OVERCLOCK_KEY, "on"),
+            (super::NES_RUN_AHEAD_KEY, "1"),
+            (super::NES_REGION_KEY, "pal"),
+            (super::NES_CONSOLE_KEY, "famicom"),
+            (super::NES_POWER_ON_RAM_KEY, "all-ff"),
+        ] {
+            assert_eq!(
+                push_opt(&mut session, key, value),
+                Err(EventError::Refused),
+                "claim={claim:?} must refuse {key}={value}"
+            );
+        }
+        for (key, value) in [
+            (super::NES_PALETTE_KEY, "pal-v1"),
+            (super::NES_OVERSCAN_CROP_KEY, "off"),
+            (super::NES_NTSC_FILTER_KEY, "composite"),
+            (super::NES_ASPECT_KEY, "square"),
+        ] {
+            assert!(
+                push_opt(&mut session, key, value).is_ok(),
+                "claim={claim:?} must admit presentation {key}={value}"
+            );
+        }
+    }
+}

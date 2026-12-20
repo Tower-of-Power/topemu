@@ -855,6 +855,11 @@ struct Desktop<I = SdlInput> {
         launch::lynx::GeometryChoice,
         crate::load_error::Problem,
     )>,
+    nes_board_prompt: Option<(
+        top_content::Source,
+        launch::nes::BoardChoicePrompt,
+        crate::load_error::Problem,
+    )>,
     /// Landscape window size remembered before rotating to portrait `av_info`
     /// (for example Atari Lynx `102×160`), restored when returning to landscape.
     saved_landscape_window: Option<[u32; 2]>,
@@ -1074,6 +1079,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             known: HashMap::new(),
             disc_prompt: None,
             lynx_geometry_prompt: None,
+            nes_board_prompt: None,
             saved_landscape_window: None,
             cartridge_sms_board: None,
             cartridge_page: None,
@@ -1140,6 +1146,22 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 top_runtime::launch::lynx::LYNX_GEOMETRY_KEY.into(),
                 top_runtime::launch::lynx::encode_geometry(geometry),
             );
+        self.save_config();
+        self.request_open_source(source);
+    }
+
+    /// Persist a chosen NES / Famicom board for an ambiguous legacy iNES 1.0
+    /// image and retry opening cleanly without disturbing any running session.
+    pub(super) fn apply_nes_board_choice(
+        &mut self,
+        source: &top_content::Source,
+        key: &str,
+        choice: top_runtime::nes::NesBoardChoice,
+    ) {
+        self.config
+            .settings
+            .game_boards
+            .insert(key.to_owned(), choice.key().into());
         self.save_config();
         self.request_open_source(source);
     }

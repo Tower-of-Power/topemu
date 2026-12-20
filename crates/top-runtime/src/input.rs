@@ -99,10 +99,12 @@ pub enum Layout {
     Snes,
     /// Hosted libretro cores with two 12-button `RetroPad` controllers.
     Libretro,
+    /// NES / Famicom: D-pad, B, A, Select, Start (plus Famicom Mic on Port 2).
+    Nes,
 }
 
 impl Layout {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::MegaDrive,
         Self::MasterSystem,
         Self::GameGear,
@@ -114,6 +116,7 @@ impl Layout {
         Self::Lynx,
         Self::Snes,
         Self::Libretro,
+        Self::Nes,
     ];
 
     #[must_use]
@@ -137,6 +140,7 @@ impl Layout {
             Self::Lynx => ("lynx_bindings", "game_lynx_bindings"),
             Self::Snes => ("snes_bindings", "game_snes_bindings"),
             Self::Libretro => ("libretro_bindings", "game_libretro_bindings"),
+            Self::Nes => ("nes_bindings", "game_nes_bindings"),
         }
     }
 
@@ -150,6 +154,9 @@ impl Layout {
         }
         if self == Self::Snes {
             return default_snes_bindings();
+        }
+        if self == Self::Nes {
+            return default_nes_bindings();
         }
         if self == Self::NeoGeoCd {
             return default_ngcd_bindings();
@@ -259,6 +266,47 @@ pub(crate) fn default_libretro_bindings() -> Vec<Binding> {
             .zip(keys)
             .map(|(button, key)| Binding::new(Control::Key(key), Port::Two, button)),
     );
+    bindings
+}
+
+pub(crate) fn default_nes_bindings() -> Vec<Binding> {
+    let buttons = [
+        Button::Up,
+        Button::Down,
+        Button::Left,
+        Button::Right,
+        Button::B,
+        Button::A,
+        Button::Select,
+        Button::Start,
+    ];
+    let mut bindings = Vec::new();
+    for (slot, port, keys) in [
+        // Port 1: Arrow keys, A (B), S (A), R (Select), Enter (Start)
+        (
+            0,
+            Port::One,
+            [0x52, 0x51, 0x50, 0x4f, 0x04, 0x16, 0x15, 0x28],
+        ),
+        // Port 2: I/K/J/L, N (B), M (A), U (Select), O (Start)
+        (
+            1,
+            Port::Two,
+            [0x0c, 0x0e, 0x0d, 0x0f, 0x11, 0x10, 0x18, 0x12],
+        ),
+    ] {
+        for (button, key) in buttons.into_iter().zip(keys) {
+            bindings.push(Binding::new(Control::Gamepad(slot, button), port, button));
+            bindings.push(Binding::new(Control::Key(key), port, button));
+        }
+    }
+    // Famicom controller 2 microphone mapped to X (gamepad) / H (USB HID 0x0b).
+    bindings.push(Binding::new(
+        Control::Gamepad(1, Button::X),
+        Port::Two,
+        Button::X,
+    ));
+    bindings.push(Binding::new(Control::Key(0x0b), Port::Two, Button::X));
     bindings
 }
 

@@ -282,6 +282,7 @@ pub(super) fn paint_list_row(
         .then(|| top_i18n::t!("library-badge-sgb-enhanced"));
     let meta = [
         game.system.as_deref(),
+        game.details.console_badge.as_deref(),
         game.details.xband.then_some("XBAND"),
         sgb.as_deref(),
         year.as_deref(),

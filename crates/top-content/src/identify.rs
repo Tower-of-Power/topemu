@@ -595,4 +595,24 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn nes_extensions_and_headers_are_recognized_for_archive_and_family_routing() {
+        let mut ines = vec![0u8; 16 + 16 * 1024];
+        ines[..4].copy_from_slice(b"NES\x1a");
+        ines[4] = 1;
+        for name in ["game.nes", "game.unf", "game.unif", "GAME.NES"] {
+            let path = Path::new(name);
+            assert!(has_rom_extension(path), "{name}");
+            let candidates = identify_family(Some(path), &ines, ines.len() as u64, None).unwrap();
+            let found = candidates.resolve(FamilyChoice::Auto).unwrap();
+            assert_eq!(found.family, Family::Nes, "{name}");
+            assert_eq!(found.family.frame_cut(), 1);
+            assert_eq!(found.family.label(), "NES / Famicom");
+            assert_eq!(
+                candidates.resolve_launch(FamilyChoice::Auto, true),
+                Err(FamilyError::Foreign(Foreign::OtherSystem("NES / Famicom")))
+            );
+        }
+    }
 }

@@ -694,6 +694,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                             launch::lynx::cartridge_status(config, &key, &bytes);
                     } else if resolution.family == Family::Snes {
                         launch::snes::cartridge_page(&mut page, &source, &bytes);
+                    } else if resolution.family == Family::Nes {
+                        launch::nes::cartridge_page(&mut page, config, &key, &bytes);
                     } else if pbc
                         .as_ref()
                         .is_none_or(|pbc| pbc.as_ref().is_ok_and(|pbc| !pbc.card()))
@@ -903,6 +905,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let lynx_key = change.key.starts_with("lynx.");
         let ngp_key = change.key.starts_with("ngp.");
         let snes_key = change.key.starts_with("snes.");
+        let nes_key = change.key.starts_with("nes.");
         let md_port = top_session::PAD_KEYS.contains(&change.key.as_str());
         let sms_port = top_session::SMS_PORT_KEYS.contains(&change.key.as_str());
         let sms_3d = matches!(
@@ -956,6 +959,30 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }
             return Ok(());
         }
+        if changed_key == top_session::NES_PALETTE_FILE_KEY
+            && let Some(game) = &mut self.game
+            && game.family == Family::Nes
+        {
+            if let Some(path) = launch::nes::option(
+                &self.config.settings,
+                &game.key,
+                top_session::NES_PALETTE_FILE_KEY,
+            )
+            .filter(|path| !path.is_empty())
+            {
+                let (bytes, _) = top_runtime::nes::load_pal_file(std::path::Path::new(path))
+                    .map_err(|error| io::Error::other(error.to_string()))?;
+                game.core.send(Command::Input(top_host_api::HostEvent {
+                    at: None,
+                    kind: top_host_api::HostEventKind::Option {
+                        key: top_session::NES_PALETTE_DATA_KEY.into(),
+                        value: top_session::encode_pal_hex(&bytes),
+                    },
+                }))?;
+                game.refresh = true;
+            }
+            return Ok(());
+        }
         if let ApplySetting::Live(event) | ApplySetting::FinalPresentation(event) = change.apply
             && let Some(game) = &mut self.game
             && self
@@ -969,6 +996,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             && (lynx_key == (game.family == Family::Lynx))
             && (ngp_key == game.family.is_pocket())
             && (snes_key == (game.family == Family::Snes))
+            && (nes_key == (game.family == Family::Nes))
             && (!ngcd_run_ahead || game.ngcd)
             && (!game.ngcd || ngcd_run_ahead)
             && (!sms_aperture
