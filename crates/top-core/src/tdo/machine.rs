@@ -659,7 +659,7 @@ impl TdoMachine {
             const ZERO_CHUNK: [PixelCode; 64] =
                 [PixelCode::rgb888(top_bus::av::SourceId::TdoClio, None); 64];
             let raster = self.bus.clio.vcnt();
-            let period = self.bus.timebase.dot();
+            let period = self.bus.dot_period;
             let mut emitted = 0u16;
             while emitted < count {
                 let chunk = (count - emitted).min(64);
@@ -784,7 +784,7 @@ impl TdoMachine {
                 Span {
                     raster: self.bus.clio.vcnt(),
                     start: at,
-                    period: self.bus.timebase.dot(),
+                    period: self.bus.dot_period,
                 },
                 &[code],
             );

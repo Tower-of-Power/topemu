@@ -304,7 +304,8 @@ impl Tracks {
             let end = line
                 .origin
                 .checked_add(
-                    u64::from(last.start) + u64::from(last.count) * u64::from(last.period),
+                    last.start
+                        .checked_add(u64::from(last.count).checked_mul(last.period)?)?,
                 )?
                 .min(field.info.end);
             let first = self.runs.len();

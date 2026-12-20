@@ -202,9 +202,10 @@ fn dot_code_at(field: &Field<'_>, raster: u16, dot: u16) -> PixelCode {
     let end = first + line.span_count as usize;
     for span in &field.spans[first..end] {
         let start_dot = span.start / span.period;
-        let end_dot = start_dot + u32::from(span.count);
-        if (start_dot..end_dot).contains(&u32::from(dot)) {
-            let idx = (span.first as usize) + (u32::from(dot) - start_dot) as usize;
+        let end_dot = start_dot + u64::from(span.count);
+        if (start_dot..end_dot).contains(&u64::from(dot)) {
+            let idx = (span.first as usize)
+                + usize::try_from(u64::from(dot) - start_dot).expect("dot index fits usize");
             return field.codes[idx];
         }
     }
@@ -364,7 +365,7 @@ struct DotLog(Vec<(u16, u64, PixelCode)>);
 impl FrameSink for DotLog {
     fn span(&mut self, span: Span, codes: &[PixelCode]) {
         for (i, &code) in codes.iter().enumerate() {
-            let offset = u64::try_from(i).unwrap() * u64::from(span.period);
+            let offset = u64::try_from(i).unwrap() * span.period;
             self.0.push((span.raster, span.start + offset, code));
         }
     }
@@ -642,8 +643,8 @@ fn mid_line_partial_line_slot_positional_and_file_round_trips_match_vid2() {
             partial_spec.start_cut(),
             Some(FieldCut {
                 raster: u16::try_from(cut_line).unwrap(),
-                offset: u32::try_from(cut_dot * dot + sub_tick).unwrap(),
-                line_ticks: tb.line(),
+                offset: cut_dot * dot + sub_tick,
+                line_ticks: line,
             })
         );
         let mut suffix_arena = TdoVideoArena::new();

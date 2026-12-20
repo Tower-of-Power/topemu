@@ -158,6 +158,11 @@ impl SnesPresentBuffer {
             // start (`92` for a full line); subsequent lines start at active clock 92.
             let line_clock_bias: u32 = if line_idx == 0 { 0 } else { 92 };
             for span in spans {
+                let (Ok(start), Ok(period)) =
+                    (u32::try_from(span.start), u32::try_from(span.period))
+                else {
+                    continue;
+                };
                 let Some(first_code) = usize::try_from(span.first).ok() else {
                     continue;
                 };
@@ -172,8 +177,8 @@ impl SnesPresentBuffer {
                 }
                 expand_span_to_row_512(
                     &mut row,
-                    span.start.saturating_add(line_clock_bias),
-                    span.period,
+                    start.saturating_add(line_clock_bias),
+                    period,
                     &scratch[..copy_len],
                 );
             }
@@ -375,12 +380,9 @@ impl SnesAvStage {
             .clocks()
             .frontiers(field.start)
             .map_or(field.start.edge, |(m, _)| m);
-        let cut_line_origin = field.start_cut.map(|cut| {
-            (
-                cut.raster,
-                field_start_master.saturating_sub(u64::from(cut.offset)),
-            )
-        });
+        let cut_line_origin = field
+            .start_cut
+            .map(|cut| (cut.raster, field_start_master.saturating_sub(cut.offset)));
 
         let mut writer = FieldWriter::new(&mut self.lines, &mut self.spans, &mut self.codes);
         writer.resume(self.video_prefix);
@@ -633,8 +635,8 @@ impl System<Snes> {
         } else {
             Some(FieldCut {
                 raster: r.v,
-                offset: u32::from(r.h),
-                line_ticks: u32::from(r.line_clocks(pal)),
+                offset: u64::from(r.h),
+                line_ticks: u64::from(r.line_clocks(pal)),
             })
         };
 

@@ -361,13 +361,12 @@ fn strict_vector_byte_stops_before_effect_and_replays() {
 struct Picture(Vec<(u16, u64, u32)>);
 impl crate::av::FrameSink for Picture {
     fn span(&mut self, span: crate::av::Span, codes: &[crate::av::PixelCode]) {
-        self.0.extend(codes.iter().enumerate().map(|(i, c)| {
-            (
-                span.raster,
-                span.start + i as u64 * u64::from(span.period),
-                c.0,
-            )
-        }));
+        self.0.extend(
+            codes
+                .iter()
+                .enumerate()
+                .map(|(i, c)| (span.raster, span.start + i as u64 * span.period, c.0)),
+        );
     }
 }
 

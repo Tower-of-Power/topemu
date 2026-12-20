@@ -1498,7 +1498,7 @@ impl Refresh {
             period - (origin - phase)
         };
         if offset < length {
-            u64::from(self.wait) * u64::from(MAIN_CLOCK.period.get())
+            u64::from(self.wait) * MAIN_CLOCK.period.get()
         } else {
             0
         }
@@ -1889,7 +1889,7 @@ impl<const N: usize> Scalars<N> {
                 || !self.reservations[0].holds_open(SOUND)
                 || !self.reservations[1].holds_open(SOUND));
         if invalid_bank
-            || self.bank_resume % u64::from(super::SOUND_CLOCK.period.get()) != 0
+            || self.bank_resume % super::SOUND_CLOCK.period.get() != 0
             || invalid_host
             || invalid_reset
             || self

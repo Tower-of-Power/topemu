@@ -6,7 +6,7 @@
 //! `validate` and survive the scalar codec, and the run continues from the
 //! decoded copy.
 #![allow(clippy::cast_possible_truncation)]
-use std::num::{NonZeroU32, NonZeroU64};
+use std::num::NonZeroU64;
 
 use top_bus::{
     Access, Bus, Cycle, CycleKind, CycleReq, CycleStatus, Finish, InputKind, Limit, Master,
@@ -433,7 +433,7 @@ fn random_guest_data_and_inputs_never_panic() {
             master: 0,
             clock: ClockDef {
                 domain: DomainId::Md,
-                period: NonZeroU32::new(period as u32).expect("nonzero"),
+                period: NonZeroU64::new(period).expect("nonzero"),
                 phase: 0,
                 cost: Ratio::IDENTITY,
             },
@@ -680,7 +680,7 @@ fn edited_file_images_are_refused_or_run() {
             master: 0,
             clock: ClockDef {
                 domain: DomainId::Md,
-                period: NonZeroU32::new(period as u32).expect("nonzero"),
+                period: NonZeroU64::new(period).expect("nonzero"),
                 phase: 0,
                 cost: Ratio::IDENTITY,
             },

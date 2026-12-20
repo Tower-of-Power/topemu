@@ -103,7 +103,7 @@ impl FrameSink for Video {
         for (i, code) in codes.iter().enumerate() {
             self.0.extend_from_slice(&span.raster.to_be_bytes());
             self.0
-                .extend_from_slice(&(span.start + i as u64 * u64::from(span.period)).to_be_bytes());
+                .extend_from_slice(&(span.start + i as u64 * span.period).to_be_bytes());
             self.0
                 .extend_from_slice(&u16::try_from(span.period).unwrap().to_be_bytes());
             self.0.extend_from_slice(&code.0.to_be_bytes());

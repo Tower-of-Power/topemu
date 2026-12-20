@@ -134,7 +134,12 @@ impl SealedField {
                 });
             if let Some((line, cut)) = opening.filter(|(line, _)| line.raster == raster) {
                 let spans = &field.spans[line.spans.start as usize..line.spans.end as usize];
-                self.compose_cut_row(retained, spans, field.codes, cut.offset as usize);
+                self.compose_cut_row(
+                    retained,
+                    spans,
+                    field.codes,
+                    usize::try_from(cut.offset).unwrap_or(usize::MAX),
+                );
             } else if let Some((old, line)) = retained {
                 self.retain_row(old, line);
             }
@@ -158,7 +163,7 @@ impl SealedField {
         // history and fresh dots travel in one span even after a grid change.
         self.spans.push(Span {
             start: 0,
-            period: u32::try_from(self.period).unwrap(),
+            period: u64::try_from(self.period).unwrap(),
             count: u16::try_from(self.width).unwrap(),
             first: u32::try_from(self.codes.len()).unwrap(),
         });
@@ -201,7 +206,7 @@ impl SealedField {
             let width = self.width;
             self.spans.push(Span {
                 start: 0,
-                period: u32::try_from(self.period).unwrap(),
+                period: u64::try_from(self.period).unwrap(),
                 count: u16::try_from(width).unwrap(),
                 first: u32::try_from(self.codes.len()).unwrap(),
             });
@@ -217,7 +222,9 @@ const BLANK: PixelCode = PixelCode(1 << 18);
 
 fn sample_row(spans: &[Span], codes: &[PixelCode], tick: usize) -> Option<PixelCode> {
     spans.iter().rev().find_map(|span| {
-        let offset = tick.checked_sub(span.start as usize)? / span.period as usize;
+        let offset = tick
+            .checked_sub(usize::try_from(span.start).ok()?)?
+            .checked_div(usize::try_from(span.period).ok()?)?;
         (offset < usize::from(span.count)).then(|| codes[span.first as usize + offset])
     })
 }
@@ -301,7 +308,7 @@ mod tests {
                     lines: &[],
                     spans: &[Span {
                         start: 0,
-                        period: u32::from(period),
+                        period: u64::from(period),
                         count: 1,
                         first: 0,
                     }],
@@ -389,8 +396,8 @@ mod tests {
                 aligned: true,
                 start_cut: Some(FieldCut {
                     raster: 223,
-                    offset: u32::from(head_dots) * 30,
-                    line_ticks: u32::from(line_dots) * 30,
+                    offset: u64::from(head_dots) * 30,
+                    line_ticks: u64::from(line_dots) * 30,
                 }),
                 complete: true,
                 standard: VideoStandard::Ntsc,

@@ -12,14 +12,14 @@ mod support;
 use support::{emit, header, machine, sound_boot, write};
 
 #[derive(Default, Debug, PartialEq, Eq)]
-struct Video(Vec<(u16, u64, u32, u32)>);
+struct Video(Vec<(u16, u64, u64, u32)>);
 
 impl FrameSink for Video {
     fn span(&mut self, span: Span, codes: &[PixelCode]) {
         self.0.extend(codes.iter().enumerate().map(|(i, code)| {
             (
                 span.raster,
-                span.start + i as u64 * u64::from(span.period),
+                span.start + i as u64 * span.period,
                 span.period,
                 code.0,
             )

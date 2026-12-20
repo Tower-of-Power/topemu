@@ -59,7 +59,7 @@ impl FrameSink for Capture {
             return;
         }
         for (i, code) in codes.iter().enumerate() {
-            let offset = span.start + i as u64 * u64::from(span.period) - self.origin;
+            let offset = span.start + i as u64 * span.period - self.origin;
             if self.active.contains(&offset) {
                 self.pending.push(code.0);
             }

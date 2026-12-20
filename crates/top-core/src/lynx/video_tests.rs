@@ -148,13 +148,13 @@ impl AudioSink for Pcm {
 }
 
 #[derive(Default, Debug, Clone, PartialEq, Eq)]
-pub(super) struct VideoLog(Vec<(u16, u64, u32, PixelCode)>);
+pub(super) struct VideoLog(Vec<(u16, u64, u64, PixelCode)>);
 
 impl FrameSink for VideoLog {
     fn span(&mut self, span: Span, codes: &[PixelCode]) {
         assert!(codes.iter().all(|code| code.0 & 0xf000_0000 == 0));
         for (i, &code) in codes.iter().enumerate() {
-            let offset = u64::try_from(i).unwrap() * u64::from(span.period);
+            let offset = u64::try_from(i).unwrap() * span.period;
             self.0
                 .push((span.raster, span.start + offset, span.period, code));
         }

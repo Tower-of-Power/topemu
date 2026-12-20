@@ -179,9 +179,10 @@ impl Capture {
         composite: &mut impl FrameSink,
         md_layer: &mut (impl FrameSink + ?Sized),
     ) {
-        let mars_times = self.spans.iter().flat_map(|(span, count)| {
-            (0..*count).map(|i| span.start + i as u64 * u64::from(span.period))
-        });
+        let mars_times = self
+            .spans
+            .iter()
+            .flat_map(|(span, count)| (0..*count).map(|i| span.start + i as u64 * span.period));
         let mut mars = mars_times.zip(&self.codes).peekable();
         let mut offset = 0;
         for (span, count) in md.spans {
@@ -196,7 +197,7 @@ impl Capture {
             }
             md_layer.span(span, row);
             for (i, code) in row.iter_mut().enumerate() {
-                let t = span.start + i as u64 * u64::from(span.period);
+                let t = span.start + i as u64 * span.period;
                 while mars.peek().is_some_and(|(start, _)| *start < t) {
                     mars.next();
                 }
@@ -230,7 +231,7 @@ impl Capture {
                     let span = Span {
                         raster: line,
                         start: self.cursor + (first * period - phase),
-                        period: dot,
+                        period,
                     };
                     let codes = &row[first as usize..last as usize];
                     self.codes.extend_from_slice(codes);

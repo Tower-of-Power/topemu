@@ -21,7 +21,7 @@ pub const LYNX_WIDTH: usize = 160;
 /// Canonical Atari Lynx LCD height in visible lines.
 pub const LYNX_HEIGHT: usize = 102;
 /// Master ticks (16 MHz) per canonical LCD pixel transfer.
-pub const LYNX_PIXEL_PERIOD: u32 = PIXEL_TICKS;
+pub const LYNX_PIXEL_PERIOD: u64 = PIXEL_TICKS as u64;
 /// Preallocated `SourceLine` capacity per logical frame (ADR-0027 §1.4).
 pub const LYNX_VIDEO_LINES_CAP: usize = 256;
 /// Preallocated `SourceSpan` capacity per logical frame (ADR-0027 §1.4).

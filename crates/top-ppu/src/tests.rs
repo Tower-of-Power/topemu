@@ -769,6 +769,9 @@ fn nesv_v1_encoding_determinism_and_carrier_phase_reconstruction() {
     assert_eq!(raw.0[8], 0); // short_frame
     assert_eq!(raw.0[9], 0); // phase_origin_mod12
     assert_eq!(raw.0[10], 0); // pal_v_polarity
+    // Two line headers, each with one u32 start, period and count.
+    assert_eq!(raw.0.len(), 15 + 2 * (6 + 12 + 341 * 2));
+    assert_eq!(&raw.0[21..33], &[0, 0, 0, 0, 0, 0, 0, 8, 0, 0, 1, 85]);
 
     let digest = nesv_digest(&field, meta).expect("NESV digest");
     let evidence = NesVideoEvidence::from_field(&field, meta).expect("NESV summary");

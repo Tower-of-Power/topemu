@@ -452,7 +452,7 @@ impl M68000 {
         if self.st.run_state == RunState::Running {
             self.st.now
         } else {
-            let period = u64::from(self.cfg.clock.period.get());
+            let period = self.cfg.clock.period.get();
             self.st.now + edge.saturating_sub(self.st.now) / period * period
         }
     }
@@ -461,11 +461,12 @@ impl M68000 {
     /// The composition must first retire any live bus receipt. A buffered
     /// result keeps its sample edge and resumes at the delayed end.
     pub fn delay_execution(&mut self, clocks: u32) {
-        let period = u64::from(self.cfg.clock.period.get());
-        let phase = u64::from(self.cfg.clock.phase);
-        let ticks = u64::from(clocks) * period;
+        let period = self.cfg.clock.period.get();
+        let phase = self.cfg.clock.phase;
+        let ticks = u64::from(clocks).checked_mul(period);
         let delayed = |edge: u64| {
-            edge.checked_add(ticks)
+            ticks
+                .and_then(|n| edge.checked_add(n))
                 .unwrap_or_else(|| u64::MAX - (u64::MAX - phase) % period)
         };
         if let Some(result) = &mut self.st.completed {
@@ -845,7 +846,9 @@ impl M68000 {
     }
 
     fn charge(&mut self, bus: &mut impl Bus, clocks: u16) {
-        let edges = u64::from(bus.charge(clocks)) * u64::from(self.cfg.clock.period.get());
+        // A charge can reach the terminal timestamp. A delayed execution
+        // must remain resumable on a clock edge (see delay_execution).
+        let edges = u64::from(bus.charge(clocks)).saturating_mul(self.cfg.clock.period.get());
         self.st.now = self.st.now.saturating_add(edges);
     }
 
@@ -1641,7 +1644,7 @@ impl Master for M68000 {
 
     fn skip_to(&mut self, edge: u64) {
         if self.st.run_state != RunState::Running {
-            let period = u64::from(self.cfg.clock.period.get());
+            let period = self.cfg.clock.period.get();
             let elapsed = edge.saturating_sub(self.st.now);
             self.st.now += elapsed / period * period;
         }
@@ -1684,7 +1687,7 @@ impl Stateful for M68000 {
             return Err(StateError::InvalidScalar);
         }
         if s.sr & !SR_MASK != 0
-            || s.now % u64::from(cfg.clock.period.get()) != u64::from(cfg.clock.phase)
+            || s.now % cfg.clock.period.get() != cfg.clock.phase
             || (s.pos == Position::InCycle
                 && s.finish_at.is_some()
                 && !(s.inside.state == SampleState::Due && s.sample_edge_known))
@@ -1823,7 +1826,7 @@ impl crate::Scalars {
 
 #[cfg(test)]
 mod tests {
-    use core::num::NonZeroU32;
+    use core::num::NonZeroU64;
 
     use top_state::Stateful;
     use top_time::{ClockDef, DomainId, Ratio};
@@ -1836,7 +1839,7 @@ mod tests {
             master: 0,
             clock: ClockDef {
                 domain: DomainId::Md,
-                period: NonZeroU32::MIN,
+                period: NonZeroU64::MIN,
                 phase: 0,
                 cost: Ratio::IDENTITY,
             },
@@ -1993,11 +1996,21 @@ mod tests {
     }
 
     #[test]
+    fn overflowing_delay_stops_on_the_last_wide_clock_edge() {
+        let (mut cfg, regs) = fixture();
+        cfg.clock.period = NonZeroU64::new(1 << 63).unwrap();
+        cfg.clock.phase = 1 << 34;
+        let mut cpu = M68000::from_registers(cfg, regs, cfg.clock.phase);
+        cpu.delay_execution(2);
+        assert_eq!(cpu.st.now, (1 << 63) + cfg.clock.phase);
+    }
+
+    #[test]
     fn dormant_span_keeps_clock_phase_and_running_eligibility() {
         use crate::state::RunState;
         use top_bus::Master;
         let (mut cfg, regs) = fixture();
-        cfg.clock.period = NonZeroU32::new(21).unwrap();
+        cfg.clock.period = NonZeroU64::new(21).unwrap();
         cfg.clock.phase = 13;
         for state in [
             RunState::Running,

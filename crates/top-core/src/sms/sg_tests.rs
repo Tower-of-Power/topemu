@@ -393,7 +393,7 @@ impl FrameSink for Dots {
         self.0.extend(
             (0..)
                 .zip(codes)
-                .map(|(i, &code)| (span.start + i * u64::from(span.period), span.raster, code)),
+                .map(|(i, &code)| (span.start + i * span.period, span.raster, code)),
         );
     }
 }

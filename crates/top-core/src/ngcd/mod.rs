@@ -154,12 +154,12 @@ const MAIN: u8 = 0;
 const SOUND: u8 = 1;
 const MAIN_CLOCK: ClockDef = ClockDef {
     domain: DomainId::Ngcd,
-    period: Grid::M68000,
+    period: core::num::NonZeroU64::new(Grid::M68000.get() as u64).unwrap(),
     phase: 0,
     cost: Ratio::IDENTITY,
 };
 const SOUND_CLOCK: ClockDef = ClockDef {
-    period: Grid::Z80,
+    period: core::num::NonZeroU64::new(Grid::Z80.get() as u64).unwrap(),
     ..MAIN_CLOCK
 };
 const MAIN_CPU: Config = Config {

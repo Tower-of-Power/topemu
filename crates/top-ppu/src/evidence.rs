@@ -248,8 +248,8 @@ pub fn write_nesv(field: &Field<'_>, meta: NesVideoMetadata, sink: &mut impl Put
             let end_code = first_code.checked_add(usize::from(span.count))?;
             let codes = field.codes.get(first_code..end_code)?;
 
-            span.start.put(sink);
-            span.period.put(sink);
+            u32::try_from(span.start).ok()?.put(sink);
+            u32::try_from(span.period).ok()?.put(sink);
             u32::from(span.count).put(sink);
 
             let mut buf = [0u8; 256];

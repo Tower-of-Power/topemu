@@ -1442,8 +1442,8 @@ impl<H: Hooks, const PRO: bool> DotSink for Dots<'_, H, PRO> {
             let period = u32::from(period);
             if let Some((span, len)) = out.spans.last_mut()
                 && span.raster == line
-                && span.period == period
-                && span.start + (*len as u64) * u64::from(span.period) == at
+                && span.period == u64::from(period)
+                && span.start + (*len as u64) * span.period == at
             {
                 *len += count;
             } else {
@@ -1451,7 +1451,7 @@ impl<H: Hooks, const PRO: bool> DotSink for Dots<'_, H, PRO> {
                     Span {
                         raster: line,
                         start: at,
-                        period,
+                        period: u64::from(period),
                     },
                     count,
                 ));
