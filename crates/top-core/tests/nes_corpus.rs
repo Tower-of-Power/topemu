@@ -1148,3 +1148,31 @@ const HOLY_MAPPEREL_MMC1_CASES: &[(&str, &str)] = &[
 fn holy_mapperel_mmc1_fixtures_boot() {
     boot_holy_mapperel_fixtures(HOLY_MAPPEREL_MMC1_CASES);
 }
+
+const HOLY_MAPPEREL_FME7_CASES: &[(&str, &str)] = &[
+    (
+        "testroms/nes/holy-mapperel/testroms/M69_P128K_C64K_S8K.nes",
+        "c913e1e1c27df0f2cff0d31a1b4310626a77894bb2fdb1e8623f35827ecd153c",
+    ),
+    (
+        "testroms/nes/holy-mapperel/testroms/M69_P128K_C64K_W8K.nes",
+        "212497a73e3164d27b7b43227bc71abb529c07dae09602068761f983e9696f5b",
+    ),
+];
+
+/// Boot the pinned mapper 69 fixtures through their initialization frames.
+#[test]
+#[ignore = "requires $TOP_CORPUS_DIR/testroms/nes/holy-mapperel/testroms"]
+fn holy_mapperel_fme7_fixtures_boot() {
+    for &(path, digest) in HOLY_MAPPEREL_FME7_CASES {
+        let rom = load_verified(path, digest);
+        let mut system = System::<Nes>::nes_power_on_ines(NesConfig::ntsc(), &rom, INSTANCE)
+            .unwrap_or_else(|error| panic!("{path}: {error}"));
+        let target = Time::nes(3 * NTSC_FRAME_TICKS);
+        assert_eq!(
+            system.nes_run_until_video(&mut Play, target, &mut ()),
+            RunOutcome::Reached(target),
+            "{path}"
+        );
+    }
+}
