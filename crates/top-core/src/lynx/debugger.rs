@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 use alloc::vec::Vec;
 
-use top_bus::Observer;
+use top_bus::{Observer, av::AudioSink};
 use top_state::Slot;
 use top_time::Time;
 
-use super::{Lynx, Machine, board::TABLE, frame::publish_pcm};
+use super::{Lynx, Machine, audio::PcmCapture, board::TABLE};
 use crate::{
     Inspect, Rewind, RuleMatch, RunOutcome, System,
     exec::{Composition, DebugHistory, Execution, Pass, RunMark, flatten, site_order, take_ties},
@@ -14,13 +14,42 @@ use crate::{
 impl System<Lynx> {
     /// Run with ADR-0013 exclusive cuts. The caller can waive the pending
     /// rules reported by this run once through `inspect.resume.replace`.
-    #[allow(clippy::too_many_lines)] // Keep the staging and replay transaction in one scope.
     pub fn run_lynx_stoppable<O, R>(
         &mut self,
         inspect: &mut Inspect<O>,
         target: Time,
         recovery: &mut Slot<Machine>,
         endpoint: &mut Slot<Machine>,
+    ) -> RunOutcome<R>
+    where
+        O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+    {
+        self.run_lynx_stop(inspect, target, recovery, endpoint, None)
+    }
+
+    /// Publish the PCM interval retained by the stoppable run.
+    pub fn run_lynx_stoppable_with_audio<O, R>(
+        &mut self,
+        inspect: &mut Inspect<O>,
+        target: Time,
+        recovery: &mut Slot<Machine>,
+        endpoint: &mut Slot<Machine>,
+        sink: &mut impl AudioSink,
+    ) -> RunOutcome<R>
+    where
+        O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+    {
+        self.run_lynx_stop(inspect, target, recovery, endpoint, Some(sink))
+    }
+
+    #[allow(clippy::too_many_lines)] // Keep the staging and replay transaction in one scope.
+    fn run_lynx_stop<O, R>(
+        &mut self,
+        inspect: &mut Inspect<O>,
+        target: Time,
+        recovery: &mut Slot<Machine>,
+        endpoint: &mut Slot<Machine>,
+        audio: Option<&mut dyn AudioSink>,
     ) -> RunOutcome<R>
     where
         O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
@@ -57,6 +86,10 @@ impl System<Lynx> {
             }
         }
         let entry = RunMark::take(inspect);
+        if audio.is_some() {
+            let first = self.machine.sys.bus.mixer.index();
+            self.machine.sys.bus.pcm.arm(first);
+        }
         self.machine.begin_provisional();
         let mut run = Execution::new_reference(inspect, target, &TABLE);
         run.pass = Pass::Armed;
@@ -70,6 +103,7 @@ impl System<Lynx> {
         if run.through.is_some_and(|edge| edge >= cut.edge) {
             entry.restore(run.exec);
             if let Err(error) = top_state::load(&mut self.machine, recovery) {
+                self.machine.sys.bus.pcm.discard();
                 return RunOutcome::StateError(error);
             }
             self.machine.begin_provisional();
@@ -81,6 +115,9 @@ impl System<Lynx> {
             take_ties(&mut retain.requests, cut.edge, &mut ties);
         }
         self.machine.set_cut(cut);
+
+        // Steal retained PCM before the tie probe runs one tick past the cut.
+        let stolen = audio.is_some().then(|| self.machine.sys.bus.pcm.steal());
 
         // A probe due at the returned frontier must be reported without
         // publishing its effects, host inputs, counters, or observer events.
@@ -109,6 +146,10 @@ impl System<Lynx> {
             return RunOutcome::StateError(error);
         }
 
+        if let (Some(sink), Some((first, frames))) = (audio, stolen) {
+            PcmCapture::publish(first, &frames, sink);
+        }
+
         let inspect = test.exec;
         inspect.history = Some(DebugHistory {
             instance: self.machine.instance(),
@@ -127,25 +168,5 @@ impl System<Lynx> {
         } else {
             RunOutcome::Stopped { cut, stops }
         }
-    }
-
-    /// Publish the PCM interval retained by the stoppable run.
-    pub fn run_lynx_stoppable_with_audio<O, R>(
-        &mut self,
-        inspect: &mut Inspect<O>,
-        target: Time,
-        recovery: &mut Slot<Machine>,
-        endpoint: &mut Slot<Machine>,
-        sink: &mut impl top_bus::av::AudioSink,
-    ) -> RunOutcome<R>
-    where
-        O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
-    {
-        let from = self.cut();
-        let outcome = self.run_lynx_stoppable(inspect, target, recovery, endpoint);
-        if matches!(outcome, RunOutcome::Reached(_) | RunOutcome::Stopped { .. }) {
-            publish_pcm(from.edge, self.cut().edge, sink);
-        }
-        outcome
     }
 }

@@ -2,7 +2,7 @@
 use sha2::{Digest, Sha256};
 
 use top_6502::{Cpu, Lines, M65sc02, M65sc02BitOps, Profile, Registers, Snapshot, Timing};
-use top_mikey::Mikey;
+use top_mikey::{Audio, Mikey};
 use top_state::{
     Form, MemBlock, Pod, Put, Scratch, StateError, Stateful,
     file::{
@@ -15,6 +15,7 @@ use top_time::{DomainId, Time};
 
 use super::{
     Lynx, LynxBoot, LynxConfig, LynxModel, Machine,
+    audio::{self, LynxMixer},
     board::{LynxBoard, MAX_CYCLE, MainCpu, POLICY},
     cart::{self, Cart, Counter},
 };
@@ -27,6 +28,8 @@ const CPU_PATH: [u8; 4] = [1, 0, 0, 0];
 const MIKEY_PATH: [u8; 4] = [2, 0, 0, 0];
 const SUZY_PATH: [u8; 4] = [3, 0, 0, 0];
 const CART_PATH: [u8; 4] = [4, 0, 0, 0];
+const AUDIO_PATH: [u8; 4] = [5, 0, 0, 0];
+const MIXER_PATH: [u8; 4] = [6, 0, 0, 0];
 
 pub struct Parameters {
     pub(super) config: LynxConfig,
@@ -104,6 +107,10 @@ pub struct Scalars {
     suzy: top_suzy::Suzy,
     #[id(5)]
     cart: Counter,
+    #[id(6)]
+    audio: top_mikey::Audio,
+    #[id(7)]
+    mixer: LynxMixer,
 }
 
 impl Machine {
@@ -117,6 +124,8 @@ impl Machine {
             mikey: self.bus.mikey,
             suzy: self.bus.suzy,
             cart: self.bus.cart.counter,
+            audio: self.bus.audio,
+            mixer: self.bus.mixer,
         }
     }
 }
@@ -144,6 +153,9 @@ impl Stateful for Machine {
         self.bus.mikey = s.mikey;
         self.bus.suzy = s.suzy;
         self.bus.cart.counter = s.cart;
+        self.bus.audio = s.audio;
+        self.bus.mixer = s.mixer;
+        self.bus.pcm.sync_edge(&s.mixer);
     }
 
     fn describe_instances<W: Put>(w: &mut W) {
@@ -152,6 +164,13 @@ impl Stateful for Machine {
         describe::<Mikey>(w, MIKEY_PATH, top_mikey::CHUNK, top_mikey::VERSION);
         describe::<Suzy>(w, SUZY_PATH, top_suzy::CHUNK, top_suzy::VERSION);
         describe::<Counter>(w, CART_PATH, cart::CHUNK, 1);
+        describe::<Audio>(
+            w,
+            AUDIO_PATH,
+            top_mikey::AUDIO_CHUNK,
+            top_mikey::AUDIO_VERSION,
+        );
+        describe::<LynxMixer>(w, MIXER_PATH, audio::MIXER_CHUNK, audio::MIXER_VERSION);
     }
 
     fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &Scalars, mut f: F) {
@@ -160,6 +179,8 @@ impl Stateful for Machine {
         hash(&mut f, MIKEY_PATH, top_mikey::CHUNK, &s.mikey);
         hash(&mut f, SUZY_PATH, top_suzy::CHUNK, &s.suzy);
         hash(&mut f, CART_PATH, cart::CHUNK, &s.cart);
+        hash(&mut f, AUDIO_PATH, top_mikey::AUDIO_CHUNK, &s.audio);
+        hash(&mut f, MIXER_PATH, audio::MIXER_CHUNK, &s.mixer);
     }
 
     fn validate(s: &Scalars, parameters: &Parameters) -> Result<(), StateError> {
@@ -167,7 +188,10 @@ impl Stateful for Machine {
             LynxModel::LynxI => Cpu::<M65sc02>::validate(&s.cpu, &())?,
             LynxModel::LynxII => Cpu::<M65sc02BitOps>::validate(&s.cpu, &())?,
         }
-        if !s.mikey.valid(parameters.config.model.lynx_ii())
+        let lynx_ii = parameters.config.model.lynx_ii();
+        if !s.mikey.valid(lynx_ii)
+            || !s.audio.valid(lynx_ii, s.mikey.timer7_period())
+            || !s.mixer.valid(s.audio.stems(), s.audio.active_weights())
             || !s.suzy.valid()
             || !s.cart.valid(s.mikey.cart_pins())
             || (s.mikey.sleeping() && (!s.suzy.eligible() || s.mikey.done_pending()))
@@ -181,7 +205,7 @@ impl Stateful for Machine {
 
     fn validate_cut(s: &Scalars, parameters: &Parameters, cut: Time) -> Result<(), StateError> {
         Self::validate(s, parameters)?;
-        if cut.domain != DomainId::Lynx || cut.edge == u64::MAX {
+        if cut.domain != DomainId::Lynx || cut.edge == u64::MAX || !s.mixer.valid_cut(cut.edge) {
             return Err(StateError::InvalidScalar);
         }
         let mut last = Some(cut.edge);
@@ -273,7 +297,21 @@ impl FileMachine for Machine {
             top_suzy::VERSION,
             &mut s.suzy,
         )?;
-        visit(v, CART_PATH, cart::CHUNK, 1, &mut s.cart)
+        visit(v, CART_PATH, cart::CHUNK, 1, &mut s.cart)?;
+        visit(
+            v,
+            AUDIO_PATH,
+            top_mikey::AUDIO_CHUNK,
+            top_mikey::AUDIO_VERSION,
+            &mut s.audio,
+        )?;
+        visit(
+            v,
+            MIXER_PATH,
+            audio::MIXER_CHUNK,
+            audio::MIXER_VERSION,
+            &mut s.mixer,
+        )
     }
 }
 

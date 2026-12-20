@@ -1051,5 +1051,7 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
 
+mod audio;
 mod mikey;
+pub use audio::{AUDIO_CHUNK, AUDIO_VERSION, Audio};
 pub use mikey::{CHUNK, CartPins, Edges, Mikey, VERSION};

@@ -319,14 +319,18 @@
 
 pub mod cart;
 
+mod audio;
 mod board;
 mod debugger;
 mod frame;
 mod state;
 
+pub use audio::MIXER_REV;
 pub use board::{Lynx, LynxBoot, LynxConfig, LynxError, LynxInput, LynxModel, Machine};
 pub use frame::{FIELD_MAX, LynxField};
 pub use state::LynxFileTools;
 
+#[cfg(test)]
+mod audio_tests;
 #[cfg(test)]
 mod tests;

@@ -8,7 +8,7 @@ use top_6502::{
     AccessKind, Cpu, Direction, Lines, M65sc02, M65sc02BitOps, Profile, Proposal, Registers, Timing,
 };
 use top_bus::{CycleKind, CycleStatus, Event, Observer, ProbeEvent, Size};
-use top_mikey::Mikey;
+use top_mikey::{Audio, Mikey};
 use top_state::{
     MachineIdentity, MemBlock, MemClass, MemId, Pod, StateError, Synced, file::PowerOn,
 };
@@ -16,6 +16,7 @@ use top_suzy::Suzy;
 use top_time::{DomainId, LynxTimebase, Time};
 
 use super::{
+    audio::{LynxMixer, PcmCapture},
     cart::{Cart, Counter},
     state::{Parameters, Scalars},
 };
@@ -220,6 +221,9 @@ pub(super) struct Bus {
     pub(super) board: LynxBoard,
     pub(super) dram: MemBlock,
     pub(super) mikey: Mikey,
+    pub(super) audio: Audio,
+    pub(super) mixer: LynxMixer,
+    pub(super) pcm: PcmCapture,
     pub(super) suzy: Suzy,
     pub(super) boot: LynxBoot,
     pub(super) cart: Cart,
@@ -282,6 +286,14 @@ impl Bus {
             config.model.lynx_ii(),
             source.byte(*b"MIKY", config.model as u8, 1, 0),
         );
+        self.audio = Audio::power_on(config.model.lynx_ii());
+        if at == 0 {
+            self.mixer = LynxMixer::power_on(self.audio.active_weights());
+            self.pcm.sync_edge(&self.mixer);
+        } else {
+            self.mixer
+                .set_state(self.audio.stems(), self.audio.active_weights());
+        }
         self.suzy = Suzy::power_on();
         self.cart.counter = Counter::COLD;
         self.board = LynxBoard {
@@ -304,6 +316,7 @@ impl Bus {
             Target::Rom => self.boot.bytes[usize::from(address - 0xfe00)],
             Target::Map if self.model.lynx_ii() => (self.board.map | 0x70) ^ 0x80,
             Target::Map => self.board.map,
+            Target::Mikey if matches!(reg, 0x20..=0x50) => self.audio.read(reg),
             Target::Mikey => self.mikey.read(reg, true, true),
             Target::Suzy if matches!(reg, 0xb2 | 0xb3) => self.cart.peek(reg - 0xb2),
             Target::Suzy => self.suzy.peek(reg),
@@ -389,9 +402,21 @@ impl Bus {
                 if matches!(reg, 0..=3 | 8..=11) && data != self.mikey.read(reg, true, true) {
                     self.board.retime = self.board.retime.wrapping_add(1);
                 }
-                let edges = self.mikey.write(reg, data, self.suzy.eligible());
-                self.board.fields = self.board.fields.wrapping_add(u64::from(edges.field));
-                self.cart.pins(self.mikey.cart_pins());
+                if matches!(reg, 0x20..=0x50) {
+                    if self.audio.write(reg, data, self.mikey.timer7_period()) {
+                        self.mikey.audio3_borrow();
+                    }
+                } else {
+                    let edges = self.mikey.write(reg, data, self.suzy.eligible());
+                    self.board.fields = self.board.fields.wrapping_add(u64::from(edges.field));
+                    if edges.audio0 {
+                        self.audio.link_channel(0);
+                    }
+                    if matches!(reg, 0x04..=0x07 | 0x0c..=0x0f | 0x14..=0x17 | 0x1c..=0x1f) {
+                        self.audio.refresh_ultrasonic(self.mikey.timer7_period());
+                    }
+                    self.cart.pins(self.mikey.cart_pins());
+                }
             }
             Target::Suzy => {
                 if self
@@ -430,14 +455,18 @@ impl Bus {
     ) {
         // Phase 0. The loop excludes the horizon, then applies stamped inputs.
         self.inputs(cpu, at, config);
-        if !self.mikey.powered() {
+        let powered = self.mikey.powered();
+        // Phase 1. Close any 48 kHz sample due at `at` using pre-tick stems.
+        self.pcm.close_due(&mut self.mixer, at, powered);
+        if !powered {
             self.service(cpu, run, at);
+            self.mixer
+                .integrate_tick(at, self.audio.stems(), self.audio.active_weights(), false);
             return;
         }
-        // Phases 1 and 2. PCM is published for the retained cut, and LCD
-        // pixel publication attaches here in #394 before the DMA refill.
-        // Phase 3. Shared domains, then linked slot.
-        if self.mikey.tick_timers().field {
+        // Phase 2. LCD pixel publication attaches here in #394 before DMA refill.
+        // Phase 3. Shared domains, then linked slot across timers and audio 0..=3.
+        if self.mikey.tick_timers_with_audio(&mut self.audio).field {
             self.board.fields = self.board.fields.wrapping_add(1);
         }
         // Phase 4 is reserved for the Timer 4 driven UART.
@@ -468,6 +497,12 @@ impl Bus {
             self.suzy
                 .tick(self.mikey.sleeping() && self.suzy.eligible(), triggered);
         }
+        self.mixer.integrate_tick(
+            at,
+            self.audio.stems(),
+            self.audio.active_weights(),
+            self.mikey.powered(),
+        );
     }
 
     fn service<P: Profile, X: Exec>(
@@ -676,6 +711,9 @@ impl System<Lynx> {
             host_event_capacity: u16::try_from(HOST_SLOTS)
                 .map_err(|_| LynxError::State(StateError::Layout))?,
         };
+        let audio = Audio::power_on(config.model.lynx_ii());
+        let mixer = LynxMixer::power_on(audio.active_weights());
+        let pcm = PcmCapture::new(&mixer);
         let mut bus = Bus {
             board: LynxBoard::COLD,
             dram: MemBlock::new(
@@ -687,6 +725,9 @@ impl System<Lynx> {
                 65536,
             ),
             mikey: Mikey::power_on(config.model.lynx_ii(), 0),
+            audio,
+            mixer,
+            pcm,
             suzy: Suzy::power_on(),
             boot,
             cart,

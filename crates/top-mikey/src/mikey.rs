@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 use top_state::Pod;
 
+use crate::audio::Audio;
+
 const TAPS: [u16; 7] = [1, 17, 56, 120, 120, 376, 897];
 const SELECTOR: u8 = 7;
 const COUNT: u8 = 8;
@@ -371,6 +373,74 @@ impl Mikey {
             7 => edges.audio0 = true,
             _ => {}
         }
+    }
+
+    /// Effective borrow period of Timer 7 in master ticks, walking the odd
+    /// timer chain `T1 -> T3 -> T5 -> T7` for audio ultrasonic cutoff checks.
+    #[must_use]
+    pub fn timer7_period(&self) -> Option<u32> {
+        let mut prev: Option<u32> = None;
+        for slot in [1, 3, 5, 7] {
+            let timer = self.timers[slot];
+            prev = if timer.control & COUNT == 0 {
+                None
+            } else {
+                let src = timer.control & SELECTOR;
+                let base = if src < SELECTOR {
+                    Some(16u32 << src)
+                } else {
+                    prev
+                };
+                base.map(|p| p.saturating_mul(u32::from(timer.backup) + 1))
+            };
+        }
+        prev
+    }
+
+    /// Phase 3 of the board's tick with the four audio channels attached.
+    pub fn tick_timers_with_audio(&mut self, audio: &mut Audio) -> Edges {
+        let mut edges = Edges::default();
+        self.phase = (self.phase + 1) & 1023;
+        for (selector, tap) in (0u8..).zip(TAPS) {
+            if self.phase & ((16 << selector) - 1) == tap {
+                for slot in 0..8 {
+                    if self.timers[slot].control & SELECTOR == selector {
+                        let mut step = Edges::default();
+                        self.clock(slot, false, &mut step);
+                        edges.field |= step.field;
+                        edges.timer4 |= step.timer4;
+                        edges.audio0 |= step.audio0;
+                        if step.audio0 {
+                            audio.link_channel(0);
+                        }
+                    }
+                }
+                if audio.clock_prescaler(selector) {
+                    self.audio3_borrow();
+                }
+            }
+        }
+        let slot = usize::from(self.phase & 15);
+        if let Some(timer) = self.timers.get_mut(slot) {
+            timer.status &= !(IN | OUT);
+            timer.clear_done();
+            if timer.linked != 0 {
+                timer.linked -= 1;
+                if timer.control & SELECTOR == SELECTOR {
+                    let mut step = Edges::default();
+                    self.clock(slot, false, &mut step);
+                    edges.field |= step.field;
+                    edges.timer4 |= step.timer4;
+                    edges.audio0 |= step.audio0;
+                    if step.audio0 {
+                        audio.link_channel(0);
+                    }
+                }
+            }
+        } else if slot < 12 && audio.service_slot(slot - 8) {
+            self.audio3_borrow();
+        }
+        edges
     }
 
     /// Phase 3 of the board's tick.
