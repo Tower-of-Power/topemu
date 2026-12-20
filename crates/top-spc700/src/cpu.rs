@@ -93,6 +93,10 @@ pod_struct!(Cpu {
 
 impl Cpu {
     /// Check the saved micro-operation before using it as a program index.
+    ///
+    /// # Panics
+    ///
+    /// Never panics by construction; `PROGRAMS` has 256 entries indexed by `u8`.
     #[must_use]
     pub fn valid_continuation(&self) -> bool {
         self.opcode.map_or(self.row == 0, |op| {

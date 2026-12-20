@@ -212,6 +212,10 @@ impl Dsp {
     }
 
     /// Read a register without a guest bus effect.
+    ///
+    /// # Panics
+    ///
+    /// Never panics by construction; `address & 0x7f` is always in `0..128`.
     #[must_use]
     pub fn peek_register(&self, address: u8) -> u8 {
         self.registers[usize::from(address & 0x7f)]

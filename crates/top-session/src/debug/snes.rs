@@ -22,10 +22,10 @@ use top_probe::snes::{Decoded, decode, decode_spc, matches_access};
 
 use super::access_observer::SharedObserver;
 
-const SMP: SourceId = CPU + 1;
-const ARAM: AddressSpace = ROM + 1;
-const SMP_LOGICAL: AddressSpace = ARAM + 1;
-const DSP: AddressSpace = SMP_LOGICAL + 1;
+const SMP: SourceId = SourceId(1);
+const ARAM: AddressSpace = AddressSpace(4);
+const SMP_LOGICAL: AddressSpace = AddressSpace(5);
+const DSP: AddressSpace = AddressSpace(6);
 
 #[derive(Clone, Copy)]
 enum Step {

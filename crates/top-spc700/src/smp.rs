@@ -407,7 +407,10 @@ impl<R: Aram> Smp<R> {
     /// Side-effect-free logical memory view. DSP register reads use the
     /// caller's register snapshot, and timer reads leave their counters intact.
     ///
-    /// The decoded ranges constrain every internal array index.
+    /// # Panics
+    ///
+    /// Never panics by construction; the decoded address ranges bound every
+    /// internal array index.
     #[must_use]
     pub fn peek(&self, address: u16, dsp: impl FnOnce(u8) -> u8) -> u8 {
         match address {

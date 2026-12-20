@@ -69,7 +69,7 @@ impl AudioClock {
     }
 
     pub(super) fn change(self, mixer: &mut SnesMixer, at: Time, pair: [i16; 2]) {
-        let elapsed = self.position(at) - self.start(*mixer);
+        let elapsed = self.position(at).saturating_sub(self.start(*mixer));
         mixer.change(u64::try_from(elapsed).unwrap_or_default(), pair);
     }
 

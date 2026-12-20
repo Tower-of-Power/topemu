@@ -4,6 +4,10 @@
 use alloc::{format, string::String};
 
 /// Decode one complete instruction and return the byte count and listing text.
+///
+/// # Panics
+///
+/// Never panics by construction; `TEMPLATES` has 256 entries indexed by `u8`.
 #[must_use]
 pub fn decode(pc: u16, bytes: &[u8]) -> Option<(u8, String)> {
     let (&opcode, operands) = bytes.split_first()?;
