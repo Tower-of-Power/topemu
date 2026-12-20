@@ -1120,7 +1120,7 @@ fn open_cgb_and_agb_dmg_colourisation_covers_all_12_manual_overrides_and_holdoff
     };
 
     for &(mask, expected_triplet) in &tables.manual {
-        let inputs = [(0, mask), (4 * FIELD, 0)];
+        let inputs = [(0, mask), (12 * FIELD, 0)];
         let (sys, _) = boot_color_system(GbProfile::CgbE, &cgb_boot, &spec_43, &inputs);
         assert_color_io_and_apu_common(&sys);
         assert_compat_handover_registers(&sys, GbProfile::CgbE, 0x43);
@@ -1133,7 +1133,7 @@ fn open_cgb_and_agb_dmg_colourisation_covers_all_12_manual_overrides_and_holdoff
         GbProfile::Agb,
         &agb_boot,
         &spec_43,
-        &[(0, gb_buttons::RIGHT | gb_buttons::B), (4 * FIELD, 0)],
+        &[(0, gb_buttons::RIGHT | gb_buttons::B), (12 * FIELD, 0)],
     );
     assert_compat_handover_registers(&agb_sys, GbProfile::Agb, 0x43);
     assert_compat_mode_io_and_palettes(&agb_sys, tables.configs["13/0"]);
@@ -1147,7 +1147,7 @@ fn open_cgb_and_agb_dmg_colourisation_covers_all_12_manual_overrides_and_holdoff
         gb_buttons::A,
         gb_buttons::B,
     ] {
-        let inputs = [(0, bad_mask), (4 * FIELD, 0)];
+        let inputs = [(0, bad_mask), (12 * FIELD, 0)];
         let (sys, _) = boot_color_system(GbProfile::CgbE, &cgb_boot, &spec_43, &inputs);
         assert_compat_mode_io_and_palettes(&sys, tables.configs["0F/3"]);
     }

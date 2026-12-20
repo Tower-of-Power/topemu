@@ -239,8 +239,9 @@ fn barcode_cadence_independent_of_div_cgb_speed_halt_and_exclusive_cut() {
     cgb_prog.extend([0x18, 0xfe]);
 
     let mut cgb = boot_cgb_barcode(&cgb_prog);
-    // Discovery finishes in ~50k ticks at CGB double speed; submit swipe at 120,000.
-    let swipe_at = 120_000;
+    // CGB KEY1 speed switch uses the 131,080 T-cycle pause (~262k GB ticks)
+    // plus ~33k ticks of discovery, so submit the swipe after handover at 400,000.
+    let swipe_at = 400_000;
     cgb.gb_submit_barcode_swipe(Time::gb(swipe_at), 0, BARCODE_SAMPLE)
         .unwrap();
     run_to(&mut cgb, swipe_at);

@@ -393,7 +393,7 @@ fn mbc7_headers_and_catalogue_resolve_eeprom_geometry() {
             Some(MapperKind::Camera) => {
                 assert_eq!(
                     fact.classification(),
-                    Classification::KnownUnsupported(MapperKind::Camera)
+                    Classification::Tier2(MapperKind::Camera)
                 );
             }
             _ => {}
