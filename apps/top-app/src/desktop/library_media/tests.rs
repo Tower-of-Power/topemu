@@ -97,6 +97,7 @@ fn key(id: u8, height: u16) -> MediaKey {
             sha256: None,
         },
         height,
+        effect: MediaEffect::Plain,
     }
 }
 
@@ -396,4 +397,144 @@ fn library_media_cover_shrinking_averages_source_pixels() {
         ],
     );
     assert_eq!(thumbnail(&image, 1).pixels, [Color32::from_gray(128)]);
+}
+
+fn checkerboard(size: usize, cell: usize) -> ColorImage {
+    let pixels = (0..size * size)
+        .map(|index| {
+            let (x, y) = (index % size / cell, index / size / cell);
+            if (x + y).is_multiple_of(2) {
+                Color32::BLACK
+            } else {
+                Color32::WHITE
+            }
+        })
+        .collect();
+    ColorImage::new([size, size], pixels)
+}
+
+#[test]
+fn library_media_pixel_art_shrinks_without_inventing_colours() {
+    // One-pixel cells: box art averages them to grey, pixel art keeps them.
+    let fine = checkerboard(8, 1);
+    let art = render(
+        &fine,
+        &MediaKey {
+            height: 4,
+            ..key(1, 0)
+        },
+    );
+    assert_eq!(art.size, [4, 4]);
+    assert!(
+        art.pixels
+            .iter()
+            .all(|pixel| *pixel == Color32::from_gray(128))
+    );
+    let title = MediaKey {
+        slot: MediaSlot::Title,
+        height: 4,
+        ..key(1, 0)
+    };
+    let pixel_art = render(&fine, &title);
+    assert_eq!(pixel_art.size, [4, 4]);
+    assert!(
+        pixel_art
+            .pixels
+            .iter()
+            .all(|pixel| [Color32::BLACK, Color32::WHITE].contains(pixel))
+    );
+    // A 4×4 picture upscaled 3× and shrunk to 8 rows keeps whole blocks.
+    let blocks = checkerboard(12, 3);
+    let sharp = render(&blocks, &MediaKey { height: 8, ..title });
+    assert_eq!(sharp.size, [8, 8]);
+    for (index, pixel) in sharp.pixels.iter().enumerate() {
+        let (x, y) = (index % 8 / 2, index / 8 / 2);
+        let expected = if (x + y).is_multiple_of(2) {
+            Color32::BLACK
+        } else {
+            Color32::WHITE
+        };
+        assert_eq!(*pixel, expected, "pixel {index}");
+    }
+}
+
+#[test]
+fn library_media_backdrop_is_blurred_dimmed_and_deterministic() {
+    // Left half black, right half white.
+    let pixels = (0..64 * 32)
+        .map(|index| {
+            if index % 64 < 32 {
+                Color32::BLACK
+            } else {
+                Color32::WHITE
+            }
+        })
+        .collect();
+    let image = ColorImage::new([64, 32], pixels);
+    let request = key(1, 0).backdrop(16);
+    assert_eq!(request.variant(), ImageVariant::BackdropBlur);
+    let first = render(&image, &request);
+    assert_eq!(first.size, [32, 16]);
+    assert_eq!(first, render(&image, &request));
+    let bright = u8::try_from(BACKDROP_DIM).unwrap();
+    for row in first.pixels.chunks(32) {
+        assert_eq!(row[0], Color32::BLACK);
+        assert_eq!(
+            row[31],
+            Color32::from_rgba_premultiplied(bright, bright, bright, 255)
+        );
+        // The edge between the halves is smoothed over several pixels.
+        for pixel in &row[15..=16] {
+            assert!(pixel.r() > 0 && pixel.r() < bright, "{pixel:?}");
+            assert_eq!(pixel.a(), 255);
+        }
+        assert!(row.iter().all(|pixel| pixel.r() <= bright));
+    }
+}
+
+#[test]
+fn library_media_worker_delivers_box_backs_and_backdrops_from_one_download() {
+    let temp = tempfile::tempdir().unwrap();
+    let server = Server::new([("/media/1.png".into(), png())].into());
+    let worker = Worker::start(Arc::new(AtomicBool::new(true)), None, server.transport()).unwrap();
+    let back = MediaKey {
+        slot: MediaSlot::BoxBack,
+        ..key(1, 24)
+    };
+    let backdrop = back.backdrop(12);
+    worker.set(Input {
+        root: temp.path().join("media"),
+        plan: MediaPlan {
+            requests: [back.clone(), backdrop.clone()]
+                .into_iter()
+                .zip(1_u64..)
+                .map(|(key, need)| MediaRequest {
+                    key,
+                    online: true,
+                    need: Some(need),
+                })
+                .collect(),
+            ..MediaPlan::default()
+        },
+        online: true,
+        download: true,
+        budget: 1 << 20,
+        ..Input::default()
+    });
+    let mut pictures = HashMap::new();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while pictures.len() < 2 {
+        assert!(
+            Instant::now() < deadline,
+            "the worker delivered {pictures:?}"
+        );
+        if let Ok((_, Output::Picture(key, image))) =
+            worker.results.recv_timeout(Duration::from_millis(50))
+        {
+            pictures.insert(key, image.size);
+        }
+    }
+    assert_eq!(pictures[&back], [16, 24]);
+    assert_eq!(pictures[&backdrop], [8, 12]);
+    assert_eq!(*server.urls.lock().unwrap(), ["/media/1.png"]);
 }

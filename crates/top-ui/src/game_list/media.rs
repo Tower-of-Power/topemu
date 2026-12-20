@@ -37,19 +37,89 @@ impl MediaGame {
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum MediaSlot {
     Front,
+    /// The back of the box, from the index's `back` entry.
+    BoxBack,
     Title,
     Screenshot(u8),
 }
 
 impl MediaSlot {
+    /// The highest screenshot number the library requests.
+    pub const SCREENSHOTS: u8 = 5;
+
     #[must_use]
     pub fn file_stem(self) -> String {
         match self {
             Self::Front => "front".into(),
+            Self::BoxBack => "back".into(),
             Self::Title => "title".into(),
             Self::Screenshot(number) => format!("shot-{number}"),
         }
     }
+
+    /// The inverse of [`Self::file_stem`], for stored preferences.
+    #[must_use]
+    pub fn from_file_stem(stem: &str) -> Option<Self> {
+        match stem {
+            "front" => Some(Self::Front),
+            "back" => Some(Self::BoxBack),
+            "title" => Some(Self::Title),
+            _ => stem
+                .strip_prefix("shot-")?
+                .parse::<u8>()
+                .ok()
+                .filter(|number| (1..=Self::SCREENSHOTS).contains(number))
+                .map(Self::Screenshot),
+        }
+    }
+
+    /// Box art is painted artwork; title screens and screenshots are pixel
+    /// art captured from the machine.
+    #[must_use]
+    pub const fn variant(self) -> ImageVariant {
+        match self {
+            Self::Front | Self::BoxBack => ImageVariant::Art,
+            Self::Title | Self::Screenshot(_) => ImageVariant::PixelArt,
+        }
+    }
+}
+
+/// How the media worker resizes a picture and how the UI samples it.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum ImageVariant {
+    /// Box art: box-filtered downscale, linear sampling when scaled.
+    Art,
+    /// Title screens and screenshots: nearest-neighbour downscale so
+    /// pixel edges stay sharp, and the native picture is sampled nearest
+    /// so the viewer's integer scale shows whole pixels.
+    PixelArt,
+    /// A blurred and dimmed copy for a screen backdrop, made on the media
+    /// worker and sampled linearly.
+    BackdropBlur,
+}
+
+impl ImageVariant {
+    /// The texture filter for this variant. `native` is a picture at its
+    /// original dimensions (`MediaKey::height == 0`). Native pictures are
+    /// sampled nearest and thumbnails linearly, as before this variant
+    /// existed; a backdrop is always linear.
+    #[must_use]
+    pub fn texture_options(self, native: bool) -> TextureOptions {
+        if native && self != Self::BackdropBlur {
+            TextureOptions::NEAREST
+        } else {
+            TextureOptions::LINEAR
+        }
+    }
+}
+
+/// A treatment the worker applies after resizing.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum MediaEffect {
+    #[default]
+    Plain,
+    /// Blur and dim for a backdrop ([`ImageVariant::BackdropBlur`]).
+    Backdrop,
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -59,6 +129,58 @@ pub struct MediaKey {
     pub source: MediaFile,
     /// Zero requests the original at its native dimensions.
     pub height: u16,
+    pub effect: MediaEffect,
+}
+
+impl MediaKey {
+    #[must_use]
+    pub fn variant(&self) -> ImageVariant {
+        match self.effect {
+            MediaEffect::Backdrop => ImageVariant::BackdropBlur,
+            MediaEffect::Plain => self.slot.variant(),
+        }
+    }
+
+    /// The blurred backdrop made from the same picture, `height` pixels
+    /// tall. A zero height is raised to one.
+    #[must_use]
+    pub fn backdrop(&self, height: u16) -> Self {
+        Self {
+            height: height.max(1),
+            effect: MediaEffect::Backdrop,
+            ..self.clone()
+        }
+    }
+}
+
+/// The picture a player chose as a game's backdrop. Stored per game by the
+/// host; the picture viewer's "Set as backdrop" writes it.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum BackdropChoice {
+    /// The screen's own choice (the title screen, else the front cover).
+    #[default]
+    Default,
+    Slot(MediaSlot),
+}
+
+impl BackdropChoice {
+    /// The stable config value.
+    #[must_use]
+    pub fn key(self) -> String {
+        match self {
+            Self::Default => "default".into(),
+            Self::Slot(slot) => slot.file_stem(),
+        }
+    }
+
+    #[must_use]
+    pub fn from_key(key: &str) -> Option<Self> {
+        if key == "default" {
+            Some(Self::Default)
+        } else {
+            MediaSlot::from_file_stem(key).map(Self::Slot)
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -257,11 +379,7 @@ impl Pictures {
             let Some(entry) = self.entries.get_mut(key) else {
                 continue;
             };
-            let filter = if key.height == 0 {
-                TextureOptions::NEAREST
-            } else {
-                TextureOptions::LINEAR
-            };
+            let filter = key.variant().texture_options(key.height == 0);
             entry.texture =
                 Some(ctx.load_texture(key.slot.file_stem(), (*entry.decoded).clone(), filter));
         }
@@ -406,6 +524,7 @@ mod tests {
                 sha256: None,
             },
             height: 24,
+            effect: MediaEffect::Plain,
         };
         let mut pictures = Pictures::default();
         let mut visible = MediaPlan::default();
@@ -433,6 +552,7 @@ mod tests {
                 sha256: None,
             },
             height: 24,
+            effect: MediaEffect::Plain,
         };
         let foreground = make(1);
         let background = make(2);
@@ -472,6 +592,7 @@ mod tests {
                     sha256: None,
                 },
                 height: 24,
+                effect: MediaEffect::Plain,
             })
             .collect();
         let mut pictures = Pictures::default();
@@ -502,5 +623,80 @@ mod tests {
         frame(&mut bridge, &mut pictures, &keys, 0.6);
         assert_eq!(upload_count(&pictures), 4);
         assert_eq!(pictures.entries.len(), 5);
+    }
+
+    #[test]
+    fn box_back_is_art_and_every_slot_round_trips_its_stem() {
+        assert_eq!(MediaSlot::BoxBack.file_stem(), "back");
+        for slot in [
+            MediaSlot::Front,
+            MediaSlot::BoxBack,
+            MediaSlot::Title,
+            MediaSlot::Screenshot(1),
+            MediaSlot::Screenshot(MediaSlot::SCREENSHOTS),
+        ] {
+            assert_eq!(MediaSlot::from_file_stem(&slot.file_stem()), Some(slot));
+        }
+        for stem in ["shot-0", "shot-6", "shot-x", "cart", ""] {
+            assert_eq!(MediaSlot::from_file_stem(stem), None, "{stem}");
+        }
+        assert_eq!(MediaSlot::Front.variant(), ImageVariant::Art);
+        assert_eq!(MediaSlot::BoxBack.variant(), ImageVariant::Art);
+        assert_eq!(MediaSlot::Title.variant(), ImageVariant::PixelArt);
+        assert_eq!(MediaSlot::Screenshot(2).variant(), ImageVariant::PixelArt);
+    }
+
+    #[test]
+    fn backdrop_keys_are_distinct_requests_sampled_linearly() {
+        let key = MediaKey {
+            game: MediaGame {
+                system: "md",
+                sha1: [3; 20],
+            },
+            slot: MediaSlot::Title,
+            source: MediaFile {
+                url: "https://example.invalid/title.png".into(),
+                sha256: None,
+            },
+            height: 0,
+            effect: MediaEffect::Plain,
+        };
+        let backdrop = key.backdrop(0);
+        assert_eq!(backdrop.height, 1);
+        assert_eq!(backdrop.effect, MediaEffect::Backdrop);
+        assert_ne!(backdrop, key);
+        assert_eq!(key.variant(), ImageVariant::PixelArt);
+        assert_eq!(backdrop.variant(), ImageVariant::BackdropBlur);
+        // Sampling is unchanged for existing pictures.
+        assert_eq!(key.variant().texture_options(true), TextureOptions::NEAREST);
+        assert_eq!(key.variant().texture_options(false), TextureOptions::LINEAR);
+        assert_eq!(
+            ImageVariant::Art.texture_options(true),
+            TextureOptions::NEAREST
+        );
+        assert_eq!(
+            ImageVariant::BackdropBlur.texture_options(true),
+            TextureOptions::LINEAR
+        );
+        let mut plan = MediaPlan::default();
+        plan.add(key.clone(), true);
+        plan.add(key.backdrop(270), true);
+        assert_eq!(plan.requests.len(), 2);
+    }
+
+    #[test]
+    fn backdrop_choice_round_trips_its_config_value() {
+        for choice in [
+            BackdropChoice::Default,
+            BackdropChoice::Slot(MediaSlot::Front),
+            BackdropChoice::Slot(MediaSlot::BoxBack),
+            BackdropChoice::Slot(MediaSlot::Title),
+            BackdropChoice::Slot(MediaSlot::Screenshot(3)),
+        ] {
+            assert_eq!(BackdropChoice::from_key(&choice.key()), Some(choice));
+        }
+        assert_eq!(BackdropChoice::default(), BackdropChoice::Default);
+        assert_eq!(BackdropChoice::from_key("shot-9"), None);
+        assert_eq!(BackdropChoice::from_key("future"), None);
     }
 }

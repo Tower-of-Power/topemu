@@ -34,12 +34,14 @@ mod music;
 mod performance;
 mod playback;
 mod presentation;
+mod recent_saves;
 mod screenshots;
 mod settings_ui;
 mod shutdown;
 mod slots;
 mod soundtrack;
 mod vdp;
+mod visual;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 mod window_icon;
 mod xband;
