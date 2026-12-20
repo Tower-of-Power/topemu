@@ -550,6 +550,14 @@ impl DebugObserver for StageObserver<'_, '_> {
         self.inner.nec_retired(at, pc, regs)
     }
 
+    fn cx4_execute(&self, pc: u32) -> bool {
+        self.inner.cx4_execute(pc)
+    }
+
+    fn cx4_retired(&mut self, at: Time, pc: u32, regs: top_hg51b::Registers) -> bool {
+        self.inner.cx4_retired(at, pc, regs)
+    }
+
     fn apu_cycle(&mut self, at: Time, cycle: SpcCycle) {
         self.inner.apu_cycle(at, cycle);
     }

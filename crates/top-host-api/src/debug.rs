@@ -2860,6 +2860,10 @@ pub mod snes {
     pub const GSU_LOGICAL: AddressSpace = AddressSpace(17);
     pub const GSU_CACHE: AddressSpace = AddressSpace(18);
     pub const GSU_RAM: AddressSpace = AddressSpace(19);
+    pub const CX4: SourceId = SourceId(23);
+    pub const CX4_PRAM: AddressSpace = AddressSpace(20);
+    pub const CX4_RAM: AddressSpace = AddressSpace(21);
+    pub const CX4_DATA_ROM: AddressSpace = AddressSpace(22);
     pub const BSX_PSRAM: AddressSpace = AddressSpace(26);
     pub const BSX_FLASH: AddressSpace = AddressSpace(27);
     pub const CPU_MASK: TraceCpuMask = TraceCpuMask::from_bits(1 << 4);

@@ -24,6 +24,10 @@ use super::{
         bsx_st::{
             BsxBootError, BsxCartridge, BsxComposition, admit_base_rom, admit_stock_base_rom,
         },
+        cx4::{
+            Cx4, Cx4Scalars, admit_canonical as admit_cx4_canonical,
+            admit_firmware as admit_cx4_firmware,
+        },
         misc::{MiscScalars, RtcBootPolicy, RtcDirtyState, RtcPersistRecord, rtc_kind},
         msu1::{Msu1Device, Msu1Scalars},
         nec_dsp::{NecDsp, NecDspScalars, admit_canonical, admit_firmware},
@@ -34,9 +38,10 @@ use super::{
 };
 use crate::System;
 use top_cart::snes::{
-    BSX_FLASH_BYTES, BSX_TOWN_SRAM_BYTES, BsxBaseRomSpec, Msu1ManifestError, Msu1Source,
+    BSX_FLASH_BYTES, BSX_TOWN_SRAM_BYTES, BsxBaseRomSpec, CANONICAL_CX4_DATA, Cx4BoardSpec,
+    Cx4FirmwareError, Cx4FirmwareInput, Cx4FirmwareSpec, Msu1ManifestError, Msu1Source,
     NecBoardSpec, NecFirmwareError, NecFirmwareInput, NecFirmwarePair, VerifiedBsxBaseRom,
-    msu1_compatible_mapper, msu1_compatible_nec,
+    VerifiedCx4Firmware, msu1_compatible_mapper, msu1_compatible_nec,
 };
 
 const EPOCH: u32 = 2;
@@ -50,6 +55,7 @@ pub enum BootError {
     RtcSeed,
     Ipl(IplError),
     NecFirmware(NecFirmwareError),
+    Cx4Firmware(Cx4FirmwareError),
     Bsx(BsxBootError),
     Msu1(Msu1ManifestError),
     State(StateError),
@@ -104,6 +110,8 @@ impl Stateful for Machine {
                 .is_some_and(|cycle| !cycle.valid() || s.dma.phase != Phase::Idle)
             || s.sa1.is_some() != matches!(mapper, Mapper::Sa1 { .. })
             || s.sa1.as_ref().is_some_and(|sa1| !sa1.valid())
+            || s.cx4.is_some() != matches!(mapper, Mapper::Cx4 { .. })
+            || s.cx4.is_some_and(|cx4| !cx4.valid(board, s.master, None))
             || s.bsx.is_some() != matches!(mapper, Mapper::Bsx { .. })
             || s.bsx.as_ref().is_some_and(|bsx| !bsx.valid(mapper))
             || !s.cpu.valid_continuation(s.cycle.map(|cycle| cycle.pins))
@@ -124,6 +132,8 @@ impl Stateful for Machine {
             || s.master.saturating_sub(1).saturating_sub(s.line_start) != u64::from(s.raster.h)
             || s.nec_dsp
                 .is_some_and(|nec| !nec.valid(board, s.master, Some(cut)))
+            || s.cx4
+                .is_some_and(|cx4| !cx4.valid(board, s.master, Some(cut)))
             || s.msu1
                 .is_some_and(|msu1| !msu1.valid_cut(board, s.mixer, cut))
         {
@@ -150,6 +160,10 @@ impl Stateful for Machine {
         if let Some(nec) = self.nec_dsp.as_ref().filter(|nec| !nec.dram.is_empty()) {
             f(&nec.dram);
         }
+        if let Some(cx4) = &self.cx4 {
+            f(&cx4.ram);
+            f(&cx4.pram);
+        }
         if let Some(bsx) = &self.bsx {
             f(&bsx.psram);
             if let Some(flash) = &bsx.flash {
@@ -175,6 +189,10 @@ impl Stateful for Machine {
         }
         if let Some(nec) = self.nec_dsp.as_mut().filter(|nec| !nec.dram.is_empty()) {
             f(&mut nec.dram);
+        }
+        if let Some(cx4) = &mut self.cx4 {
+            f(&mut cx4.ram);
+            f(&mut cx4.pram);
         }
         if let Some(bsx) = &mut self.bsx {
             f(&mut bsx.psram);
@@ -320,6 +338,12 @@ impl System<Snes> {
         msu1: Option<Arc<dyn Msu1Source>>,
     ) -> Result<Self, BootError> {
         let (ipl, image) = ipl::resolve(request, mode).map_err(BootError::Ipl)?;
+        if matches!(mapper, Mapper::Cx4 { .. }) {
+            return Err(BootError::Cx4Firmware(Cx4FirmwareError::MissingRole {
+                role_id: CANONICAL_CX4_DATA.role_id,
+                expected_bytes: CANONICAL_CX4_DATA.bytes,
+            }));
+        }
         if matches!(mapper, Mapper::Bsx { .. }) {
             return Err(BootError::Bsx(BsxBootError::CompositionRequired));
         }
@@ -415,6 +439,7 @@ impl System<Snes> {
             cart,
             sa1_iram,
             nec_dsp: None,
+            cx4: None,
             bsx: None,
             msu1: msu1_dev,
             media_digest,
@@ -669,8 +694,150 @@ impl System<Snes> {
             cart,
             sa1_iram: None,
             nec_dsp: Some(nec_dsp),
+            cx4: None,
             bsx: None,
             msu1: msu1_dev,
+            media_digest,
+            power,
+            rtc_boot: None,
+        };
+        let digest = machine.fingerprint();
+        let mut synced = Synced::new(
+            machine,
+            instance,
+            &MachineIdentity {
+                fingerprint: digest,
+                behaviour_epoch: EPOCH,
+                tables: u64::from_le_bytes([CONTRACT[0], CONTRACT[1], CONTRACT[2], 0, 0, 0, 0, 0]),
+                continuations: &[file::layout::<Cpu>()],
+                host_event_capacity: 1,
+            },
+        )
+        .map_err(BootError::State)?;
+        synced.set_cut(Time::snes_master(0));
+        Ok(Self::new(synced))
+    }
+
+    /// Boot a SNES board with an LLE-verified Capcom Cx4 (`HG51B169`) using the
+    /// canonical `snes-cx4-data` firmware specification (D6).
+    ///
+    /// # Errors
+    /// Refuses missing, ambiguous, wrong-sized, or digest-mismatched data ROMs,
+    /// invalid cartridge extents, invalid IPL, or state layout errors.
+    #[allow(clippy::too_many_arguments)]
+    pub fn snes_boot_with_cx4(
+        board: Board,
+        spec: Cx4BoardSpec,
+        rom: Box<[u8]>,
+        firmware: Cx4FirmwareInput<'_>,
+        power: PowerOnPolicy,
+        instance: NonZeroU64,
+        request: IplRequest<'_>,
+        mode: BootMode,
+    ) -> Result<Self, BootError> {
+        let verified = admit_cx4_canonical(firmware).map_err(BootError::Cx4Firmware)?;
+        Self::snes_boot_with_verified_cx4(
+            board, spec, rom, verified, power, instance, request, mode,
+        )
+    }
+
+    /// Boot a SNES board with a Cx4 verified against an explicit data ROM
+    /// specification (used for synthetic unit/integration fixtures without
+    /// retail firmware).
+    ///
+    /// # Errors
+    /// Refuses missing, ambiguous, wrong-sized, or digest-mismatched data ROMs,
+    /// invalid cartridge extents, invalid IPL, or state layout errors.
+    #[allow(clippy::too_many_arguments)]
+    pub fn snes_boot_with_cx4_spec(
+        board: Board,
+        spec: Cx4BoardSpec,
+        rom: Box<[u8]>,
+        expected: &Cx4FirmwareSpec,
+        firmware: Cx4FirmwareInput<'_>,
+        power: PowerOnPolicy,
+        instance: NonZeroU64,
+        request: IplRequest<'_>,
+        mode: BootMode,
+    ) -> Result<Self, BootError> {
+        let verified = admit_cx4_firmware(expected, firmware).map_err(BootError::Cx4Firmware)?;
+        Self::snes_boot_with_verified_cx4(
+            board, spec, rom, verified, power, instance, request, mode,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn snes_boot_with_verified_cx4(
+        board: Board,
+        spec: Cx4BoardSpec,
+        rom: Box<[u8]>,
+        verified: VerifiedCx4Firmware,
+        power: PowerOnPolicy,
+        instance: NonZeroU64,
+        request: IplRequest<'_>,
+        mode: BootMode,
+    ) -> Result<Self, BootError> {
+        let (ipl, image) = ipl::resolve(request, mode).map_err(BootError::Ipl)?;
+        if !spec.valid_geometry(rom.len()) {
+            return Err(BootError::CartridgeExtent);
+        }
+        let mapper = spec.mapper();
+        let media_digest = Sha256::digest(&rom).into();
+        let cart = Cartridge::new(mapper, rom, 0);
+        let cx4 = Cx4::from_verified(spec, verified);
+        let mut wram = MemBlock::new(
+            MemId {
+                path: [0; 4],
+                key: 1,
+            },
+            MemClass::Volatile,
+            WRAM_LEN,
+        );
+        let mut state = Scalars {
+            cx4: Some(Cx4Scalars::cold()),
+            ..Scalars::default()
+        };
+        let power = match power {
+            PowerOnPolicy::Zeroed => PowerOn {
+                seed: 0,
+                profile: file::FillProfile::Zeros,
+            },
+            PowerOnPolicy::Seeded(seed) => {
+                seed_power(seed, &mut wram, &mut state);
+                PowerOn {
+                    seed,
+                    profile: file::FillProfile::Seeded,
+                }
+            }
+        };
+        let ppu_ram = top_sppu::PpuRam::new(
+            MemId {
+                path: [0; 4],
+                key: 4,
+            },
+            MemId {
+                path: [0; 4],
+                key: 5,
+            },
+            MemId {
+                path: [0; 4],
+                key: 6,
+            },
+        );
+        let machine = Machine {
+            board,
+            state_config: (board, mapper),
+            apu: Apu::new(image),
+            ipl,
+            state,
+            wram,
+            ppu_ram,
+            cart,
+            sa1_iram: None,
+            nec_dsp: None,
+            cx4: Some(cx4),
+            bsx: None,
+            msu1: None,
             media_digest,
             power,
             rtc_boot: None,
@@ -820,6 +987,7 @@ impl System<Snes> {
             cart,
             sa1_iram: None,
             nec_dsp: None,
+            cx4: None,
             bsx: Some(bsx),
             msu1: None,
             media_digest,
@@ -1145,6 +1313,14 @@ impl Machine {
                 .chain_update(id.program_sha256)
                 .chain_update(id.data_sha256);
         }
+        if let Some(cx4) = &self.cx4 {
+            let id = cx4.identity();
+            hasher = hasher
+                .chain_update(b"CX4")
+                .chain_update([u8::from(id.two_rom)])
+                .chain_update(id.pcb.unwrap_or("").as_bytes())
+                .chain_update(id.data_sha256);
+        }
         if let Some(bsx) = &self.bsx {
             let id = bsx.identity;
             let (direct_present, direct_map, direct_target, direct_vec) =
@@ -1216,6 +1392,7 @@ struct FileConfig {
     media_len: usize,
     ipl_kind: [u8; 1],
     nec_wire: Option<[u8; 2]>,
+    cx4_wire: Option<[u8; 1]>,
     bsx_wire: Option<[u8; 20]>,
     msu1_wire: Option<[u8; 1]>,
 }
@@ -1239,6 +1416,7 @@ impl FileConfig {
         ];
         let mut media_len = 2;
         let mut nec_wire = None;
+        let mut cx4_wire = None;
         let mut bsx_wire = None;
         if let Some(nec) = &machine.nec_dsp {
             let id = nec.identity();
@@ -1252,6 +1430,14 @@ impl FileConfig {
                 len: u64::try_from(nec.data_bytes().len()).unwrap_or_default(),
             };
             media_len += 2;
+        } else if let Some(cx4) = &machine.cx4 {
+            let id = cx4.identity();
+            cx4_wire = Some([u8::from(id.two_rom)]);
+            media[media_len] = Medium {
+                hash: id.data_sha256,
+                len: u64::try_from(cx4.data_bytes().len()).unwrap_or_default(),
+            };
+            media_len += 1;
         } else if let Some(bsx) = &machine.bsx {
             let id = bsx.identity;
             let role_digest: [u8; 32] = Sha256::digest(id.base_role_id.as_bytes()).into();
@@ -1310,6 +1496,7 @@ impl FileConfig {
             media,
             media_len,
             nec_wire,
+            cx4_wire,
             bsx_wire,
             msu1_wire,
         }
@@ -1338,12 +1525,19 @@ impl FileConfig {
             name: "SNES IPL kind",
             bytes: &self.ipl_kind,
         };
-        let mut fields = [timing, wiring, ipl, timing, timing, timing];
+        let mut fields = [timing, wiring, ipl, timing, timing, timing, timing];
         let mut len = 3;
         if let Some(nec_bytes) = self.nec_wire.as_ref() {
             fields[len] = IdentityField {
                 name: "SNES NEC DSP wiring",
                 bytes: nec_bytes,
+            };
+            len += 1;
+        }
+        if let Some(cx4_bytes) = self.cx4_wire.as_ref() {
+            fields[len] = IdentityField {
+                name: "SNES Cx4 wiring",
+                bytes: cx4_bytes,
             };
             len += 1;
         }

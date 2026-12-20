@@ -6,9 +6,9 @@ use core::ops::RangeInclusive;
 use top_core::{
     ProbeEvent, System, Time,
     snes::{
-        BusBeat, CpuCycleProposal, CpuDormant, CpuRegisters, CpuWidthFlags, DebugObserver,
-        NecRegisters, PixelCode, SampleStems, Snes, SnesSample, Span, SpcCycle, SpcCycleRole,
-        SpcHalt, SpcRegisters, nec_pack_program_word,
+        BusBeat, CX4_MAX_LOGICAL_PC, CpuCycleProposal, CpuDormant, CpuRegisters, CpuWidthFlags,
+        Cx4Registers, DebugObserver, NecRegisters, PixelCode, SampleStems, Snes, SnesSample, Span,
+        SpcCycle, SpcCycleRole, SpcHalt, SpcRegisters, nec_pack_program_word,
     },
 };
 
@@ -86,6 +86,23 @@ pub fn decode_nec(system: &System<Snes>, pc: u32) -> Option<Decoded> {
         pc: u32::from(word_pc),
         next,
         bytes: nec_pack_program_word(word).to_vec(),
+        text,
+        target: None,
+    })
+}
+
+/// Decode one Cx4 16-bit instruction word at 23-bit logical word PC `pc`.
+#[must_use]
+pub fn decode_cx4(system: &System<Snes>, pc: u32) -> Option<Decoded> {
+    if pc > CX4_MAX_LOGICAL_PC {
+        return None;
+    }
+    let (word, text) = system.snes_cx4_disassemble(pc)?;
+    let next = pc.wrapping_add(1) & CX4_MAX_LOGICAL_PC;
+    Some(Decoded {
+        pc,
+        next,
+        bytes: word.to_le_bytes().to_vec(),
         text,
         target: None,
     })
@@ -276,5 +293,13 @@ impl DebugObserver for BusObserver<'_, '_> {
 
     fn nec_retired(&mut self, at: Time, pc: u16, regs: NecRegisters) -> bool {
         self.debugger.nec_retired(at, pc, regs)
+    }
+
+    fn cx4_execute(&self, pc: u32) -> bool {
+        self.debugger.cx4_execute(pc)
+    }
+
+    fn cx4_retired(&mut self, at: Time, pc: u32, regs: Cx4Registers) -> bool {
+        self.debugger.cx4_retired(at, pc, regs)
     }
 }
