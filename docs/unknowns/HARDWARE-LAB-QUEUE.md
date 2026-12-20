@@ -261,6 +261,30 @@ Only the DMA timing item is triaged here so far. The other Neo Geo CD unknowns
 - [U-1356 — stock BIOS boot audio](U-1356-ngp-stock-bios-boot-audio.md). Record the headphone output of both models from a virgin and a configured profile and align it to the power-on and key-press times.
 - [U-1320 — Dreamcast link cable](U-1320-ngp-inputs.md). Open one NEOP-22020 and record both pinouts and whether the mid-cable drivers invert. Log link sense, TX, RX, RTS and CTS with the cable absent, the Dreamcast off and the Dreamcast waiting, on a Color unit and a monochrome unit, and measure the TX bit width against the gear byte during one transfer.
 
+## 3DO (`tdo`)
+
+**Blocked** (M-3DO D13). The maintainer's console is unavailable. Use named
+NTSC and PAL boards, with discrete and Anvil specimens where applicable.
+Keep media identity to hashes and byte lengths.
+
+- [U-1000 — Reset ROM overlay decode](U-1000-reset-overlay.md). Capture reset-vector fetch, overlay drop and first write.
+- [U-1001 — Transient memory sizing decode](U-1001-memory-sizing.md). Trace bank-size probing and mirrors with known patterns.
+- [U-1002 — MMIO subword access and SlowBus lanes](U-1002-bus-widths.md). Sweep byte and word strobes and observe selected lanes.
+- [U-1003 — Unclaimed addresses and physical aliases](U-1003-unclaimed-bus.md). Probe decode boundaries, bus hold, waits and aborts.
+- [U-1004 — Kanji bank population and ROM switching](U-1004-rom2-bank.md). Identify ROM2 by hash and trace ADBIO and ROM select.
+- [U-1005 — Board oscillator and divider inventory](U-1005-clock-sources.md). Record oscillator markings and measure domain rates on each revision.
+- [U-1006 — Raster and VINT parity timing](U-1006-raster-cadence.md). Capture both field parities, line totals and FIQ compare edges.
+- [U-1007 — DSPP, DAC and CD-DA clock phase](U-1007-dspp-clock-phase.md). Correlate DSPP execution markers and serial audio clocks.
+- [U-1008 — Cold and retained state](U-1008-power-on-state.md). Read first register and memory values on cold and warm reset.
+- [U-1009 — Watchdog and in-flight reset domains](U-1009-reset-domains.md). Scope reset, watchdog and DMA ownership across reset classes.
+- [U-1010 — Retail FIQ assertion and acknowledgment](U-1010-firq-edge.md). Correlate enabled pending, CPU clock and FIQ acknowledgment.
+- [U-1011 — XBUS, media and DMA interrupt ordering](U-1011-xbus-interrupt-order.md). Trace normal disc-read DMA and media-change interrupt ordering.
+- [U-1012 — Timer visit, cascade and slack-write semantics](U-1012-timer-slots.md). Sweep count, cascade and slack writes around visits.
+- [U-1013 — Anvil and discrete board identification](U-1013-board-revisions.md). Record PCB, revision registers, strap values and firmware hashes.
+
+[U-1014](U-1014-firmware-module-inventory.md) starts with authorized local
+metadata and period documents. A normal boot trace can confirm the handoff.
+
 ## All compositions
 
 - [U-0059 — Same-edge grant winners, tie priority, and reset clock phase per board](U-0059-all-same-edge-grants-reset-phase.md) (Bus arbitration (all systems); impact high — determinism claims rest on unmeasured ties; E-clock phase shares the U-0085 ROM)
