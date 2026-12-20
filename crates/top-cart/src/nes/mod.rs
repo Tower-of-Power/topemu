@@ -1091,6 +1091,7 @@ pub use board::{NESC_CHUNK, NESC_VERSION, NesCartState};
 pub mod expansion;
 pub mod fds;
 pub mod fme7;
+pub mod n163;
 #[cfg(any(feature = "board-exceptions", feature = "identify"))]
 pub mod nrom;
 
