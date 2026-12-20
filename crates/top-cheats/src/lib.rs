@@ -865,11 +865,12 @@ impl Patches {
 
     /// Iterate over the physical ROM locations of a set validated for Lynx.
     /// Each item carries bank, page, in-page offset and byte, in code order.
+    #[must_use]
     pub fn lynx_rom_writes(&self) -> impl Iterator<Item = (u8, u8, u16, u8)> + '_ {
         self.rom_bytes.iter().map(|&(address, value, _)| {
-            let bank = u8::try_from((address >> 19) & 3).unwrap();
-            let page = u8::try_from((address >> 11) & 255).unwrap();
-            let offset = u16::try_from(address & 2047).unwrap();
+            let bank = u8::try_from((address >> 19) & 3).unwrap_or(0);
+            let page = u8::try_from((address >> 11) & 255).unwrap_or(0);
+            let offset = u16::try_from(address & 2047).unwrap_or(0);
             (bank, page, offset, value)
         })
     }

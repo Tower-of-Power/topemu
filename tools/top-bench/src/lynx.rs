@@ -144,7 +144,7 @@ pub(super) fn run(opts: &Options, cpu: Option<usize>) -> Result<(), String> {
     );
     let report = Report {
         version: 1,
-        target: "lynx".into(),
+        target: format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS),
         cpu,
         sha1: format!("{:x}", Sha1::digest(image)),
         firmware_sha1: None,
