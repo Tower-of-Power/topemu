@@ -23,9 +23,9 @@ use egui::Ui;
 use top_host_api::{
     A2600Debug, A2600EventsView, A2600FaultsView, A2600RenderFrame, A2600RenderOptions,
     AddressSpace, BusIrqView, CdlFlags, CdlSummary, DebugCpu, DebugError, DmaFifoView, FreezeEntry,
-    GbApuView, GbEventsView, GbFaultsView, LspcView, LynxAudioView, MdAudioDebug, NeoBusView,
-    NeoEventsView, NeoSystemDebug, Probe, TraceLogView, TranscriptView, VdpRasterView,
-    WorkspaceCommand as Action, Ym2610Debug, Ym2610VgmCapture,
+    GbApuView, GbEventsView, GbFaultsView, LspcView, MdAudioDebug, NeoBusView, NeoEventsView,
+    NeoSystemDebug, Probe, TraceLogView, TranscriptView, VdpRasterView, WorkspaceCommand as Action,
+    Ym2610Debug, Ym2610VgmCapture,
 };
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
@@ -132,7 +132,7 @@ pub(super) enum Data {
         vgm: Option<Box<Ym2610VgmCapture>>,
     },
     GbApu(Option<Box<GbApuView>>),
-    LynxAudio(Option<Box<LynxAudioView>>),
+    LynxAudio(Option<Box<top_host_api::LynxAudioView>>),
     NeoSystem(Option<Box<NeoSystemDebug>>),
     A2600Events {
         tracking: bool,

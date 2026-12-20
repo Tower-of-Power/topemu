@@ -13,13 +13,16 @@ use top_core::{
 };
 use top_host_api::{
     AccessKind, AccessSpace, AddressSpace, BeamPosition, DebugCpu, DebugError, DebugStop,
-    LYNX_SCB_STEP_EVENT, LastWriter, ListingLine, Location, LynxAudioMix, LynxAudioView,
-    LynxBufferFlipLog, LynxBufferFollowMode, LynxBufferView, LynxMikeyView, LynxScbLaunch, Probe,
-    Register, Rule, RuleId, RuleSelector, RuleTrigger, SourceId, StepUnit, StopDetail, StopReason,
-    Time, TraceConfig, TraceCpuMask, TraceLogView, lynx as api,
+    LYNX_SCB_STEP_EVENT, LastWriter, ListingLine, Location, LynxBufferFlipLog,
+    LynxBufferFollowMode, LynxBufferView, LynxMikeyView, LynxScbLaunch, Probe, Register, Rule,
+    RuleId, RuleSelector, RuleTrigger, SourceId, StepUnit, StopDetail, StopReason, Time,
+    TraceConfig, TraceCpuMask, TraceLogView, lynx as api,
 };
 
+use top_host_api::{LynxAudioMix, LynxAudioView};
+
 use super::{LynxSession, Pcm, state::States};
+use crate::debug::lynx_audio;
 use crate::{
     PauseHandle,
     debug::{
@@ -27,7 +30,7 @@ use crate::{
             self as lynx_dbg, ArmedStep, LynxCollectorFlags, LynxObservedEvent, StepGoal,
             disassemble_65sc02, instruction_len_65sc02,
         },
-        lynx_audio, lynx_mikey,
+        lynx_mikey,
     },
     system::stopped,
 };
@@ -696,34 +699,6 @@ fn validate_rule(rule: &Rule) -> Result<(), DebugError> {
 }
 
 impl Probe for LynxSession {
-    fn lynx_audio_supported(&self) -> bool {
-        true
-    }
-
-    fn lynx_audio_view(&self) -> Result<LynxAudioView, DebugError> {
-        self.lynx_audio_panel()
-    }
-
-    fn set_lynx_audio_panel(&mut self, enabled: bool) -> Result<(), DebugError> {
-        if enabled {
-            return self.open_lynx_audio_panel();
-        }
-        let mut flags = self.lynx_collectors();
-        flags.remove(LynxCollectorFlags::AUDIO_PANEL);
-        self.set_lynx_collectors(flags)
-    }
-
-    fn set_lynx_audio_mix(&mut self, mix: LynxAudioMix) -> Result<(), DebugError> {
-        self.gate.check()?;
-        let monitor = self
-            .debugger
-            .as_mut()
-            .and_then(|debugger| debugger.obs.audio.as_mut())
-            .ok_or(DebugError::Refused)?;
-        monitor.mix = mix;
-        Ok(())
-    }
-
     fn beam(&self) -> Option<BeamPosition> {
         let lcd = self.system.lynx_lcd();
         let map = self.system.lynx_map_debug();
@@ -1146,6 +1121,34 @@ impl Probe for LynxSession {
             return Err(DebugError::Unavailable);
         }
         debugger.obs.clear_trace_log();
+        Ok(())
+    }
+
+    fn lynx_audio_supported(&self) -> bool {
+        true
+    }
+
+    fn lynx_audio_view(&self) -> Result<LynxAudioView, DebugError> {
+        self.lynx_audio_panel()
+    }
+
+    fn set_lynx_audio_panel(&mut self, enabled: bool) -> Result<(), DebugError> {
+        if enabled {
+            return self.open_lynx_audio_panel();
+        }
+        let mut flags = self.lynx_collectors();
+        flags.remove(LynxCollectorFlags::AUDIO_PANEL);
+        self.set_lynx_collectors(flags)
+    }
+
+    fn set_lynx_audio_mix(&mut self, mix: LynxAudioMix) -> Result<(), DebugError> {
+        self.gate.check()?;
+        let monitor = self
+            .debugger
+            .as_mut()
+            .and_then(|debugger| debugger.obs.audio.as_mut())
+            .ok_or(DebugError::Refused)?;
+        monitor.mix = mix;
         Ok(())
     }
 
