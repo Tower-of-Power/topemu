@@ -38,6 +38,7 @@ pub enum System {
     GameBoy,
     GameBoyColor,
     Lynx,
+    Snes,
 }
 
 pub struct SystemInfo {
@@ -65,12 +66,13 @@ const fn info(
 }
 
 impl System {
-    pub const ROWS: [Self; 19] = [
+    pub const ROWS: [Self; 20] = [
         Self::All,
         Self::Atari2600,
         Self::Lynx,
         Self::GameBoy,
         Self::GameBoyColor,
+        Self::Snes,
         Self::S32x,
         Self::X32Cd,
         Self::GameGear,
@@ -119,6 +121,13 @@ impl System {
                 "Game Boy Color",
                 Color32::from_rgb(142, 126, 212),
                 "GBC",
+            ),
+            Self::Snes => info(
+                "nintendo.snes",
+                "Nintendo - Super Nintendo",
+                "Super Nintendo",
+                Color32::from_rgb(126, 112, 204),
+                "SNES",
             ),
             Self::S32x => info("sega.32x", "Sega - 32X", "32X", s32x, "32X"),
             Self::X32Cd => info("sega.32xcd", "Sega - 32X CD", "32X CD", s32x, "32XCD"),
@@ -185,11 +194,12 @@ impl System {
         }
     }
 
-    pub const CATALOG: [Self; 17] = [
+    pub const CATALOG: [Self; 18] = [
         Self::Atari2600,
         Self::Lynx,
         Self::GameBoy,
         Self::GameBoyColor,
+        Self::Snes,
         Self::S32x,
         Self::X32Cd,
         Self::GameGear,

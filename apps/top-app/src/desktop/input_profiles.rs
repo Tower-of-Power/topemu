@@ -26,7 +26,11 @@ pub(super) fn migrate(config: &mut Config) {
 
 fn ports(profile: Profile) -> &'static [usize] {
     match profile {
-        Profile::Menacer | Profile::Justifier | Profile::EaTap | Profile::XbandKeyboard => &[1],
+        Profile::Menacer
+        | Profile::Justifier
+        | Profile::EaTap
+        | Profile::XbandKeyboard
+        | Profile::SnesMultitap => &[1],
         Profile::ScKeyboard
         | Profile::NeoGeoMahjong
         | Profile::NeoGeoIrrMaze
@@ -146,6 +150,7 @@ fn group(profile: Profile) -> &'static str {
         | Profile::NeoGeoIrrMaze
         | Profile::NeoGeoKizuna4p
         | Profile::NeoGeoDial => "Neo Geo",
+        Profile::SnesPad | Profile::SnesMultitap => "Super Nintendo",
         _ => "Master System",
     }
 }
@@ -205,6 +210,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                             | Profile::NeoGeoKizuna4p
                             | Profile::NeoGeoDial
                     ),
+                    System::Snes => matches!(p, Profile::SnesPad | Profile::SnesMultitap),
                     System::NeoGeoCd
                     | System::Atari2600
                     | System::NeoGeoPocket
@@ -241,6 +247,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             Profile::Md3 | Profile::Md6 => Some(Layout::MegaDrive),
             Profile::SmsPad | Profile::SgPad => Some(Layout::MasterSystem),
             Profile::GgPad => Some(Layout::GameGear),
+            Profile::SnesPad => Some(Layout::Snes),
             _ => None,
         }
     }
@@ -248,7 +255,10 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
     // Standard pad profiles use the original per-port storage directly. This
     // preserves multiple controls on a row and per-game overrides in old files.
     fn standard_pad(profile: Profile, port: usize, action: u16) -> Option<(Layout, BindingTarget)> {
-        if !matches!(profile, Profile::Md3 | Profile::SmsPad | Profile::GgPad) {
+        if !matches!(
+            profile,
+            Profile::Md3 | Profile::SmsPad | Profile::GgPad | Profile::SnesPad
+        ) {
             return None;
         }
         let layout = Self::pad_layout(profile)?;
@@ -351,7 +361,9 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                     return pad_row(name, action, port, base, global_pad, overridden);
                 }
                 BindingRow {
-                    action: if matches!(
+                    action: if profile == Profile::SnesMultitap {
+                        format!("Player {} {name}", action / 16 + 2)
+                    } else if matches!(
                         profile,
                         Profile::TeamPlayer
                             | Profile::TenKey

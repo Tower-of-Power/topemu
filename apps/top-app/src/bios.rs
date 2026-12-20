@@ -105,6 +105,39 @@ pub(crate) fn sms_firmware(
     }
 }
 
+/// Resolve and read the verified 64-byte SNES stock S-SMP IPL dump when
+/// present in the BIOS folder or chosen explicitly in Settings → BIOS.
+pub(crate) fn snes_stock_ipl(
+    config: &Config,
+    default_folder: Option<&Path>,
+) -> io::Result<Option<[u8; 64]>> {
+    if let Some(selected) = path(config, Slot::SnesIpl.key()) {
+        let bytes = Slot::SnesIpl.read(selected)?;
+        let ipl = <[u8; 64]>::try_from(bytes).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "SNES stock S-SMP IPL ROM must be exactly 64 bytes.",
+            )
+        })?;
+        return Ok(Some(ipl));
+    }
+    let Some(dir) = path(config, FOLDER).or(default_folder) else {
+        return Ok(None);
+    };
+    let folder = Folder::scan(dir).unwrap_or_default();
+    let Some(found) = folder.resolve(Slot::SnesIpl, None, None) else {
+        return Ok(None);
+    };
+    let bytes = Slot::SnesIpl.read(&found)?;
+    let ipl = <[u8; 64]>::try_from(bytes).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "SNES stock S-SMP IPL ROM must be exactly 64 bytes.",
+        )
+    })?;
+    Ok(Some(ipl))
+}
+
 /// Firmware for one launch. Both the preflight and the runtime use these paths.
 #[derive(Clone, Default)]
 pub(crate) struct MdFirmware {
@@ -578,6 +611,7 @@ pub(crate) fn bios_row_belongs_to(system: top_ui::game_list::System, key: &str) 
         System::NeoGeoCd => ngcd::Slot::from_key(key).is_some(),
         System::Atari2600 => key == a2600::BIOS_KEY,
         System::Lynx => key == Slot::LynxBoot.key(),
+        System::Snes => key == Slot::SnesIpl.key(),
         System::NeoGeoPocket => ngp::bios_role(key) == Some(top_content::firmware::ngp::Role::Ngp),
         System::NeoGeoPocketColor => {
             ngp::bios_role(key) == Some(top_content::firmware::ngp::Role::Ngpc)
@@ -630,6 +664,10 @@ pub(crate) fn slot_label(slot: Slot) -> (&'static str, &'static str) {
         Slot::LynxBoot => (
             "Atari Lynx boot ROM",
             "Required for stock Atari Lynx cartridges.",
+        ),
+        Slot::SnesIpl => (
+            "SNES stock S-SMP IPL ROM",
+            "Optional 64-byte Sony S-SMP IPL dump (snes-smp-ipl). Built-in open IPL is used by default; Stock IPL is required for Hardcore, Ranked, and Verify.",
         ),
     }
 }
@@ -742,6 +780,8 @@ fn page_with_sms_rows(
             if inspected.is_none() {
                 if slot == Slot::Tmss && dump.is_none() {
                     row.status = OPEN_BOOT.into();
+                } else if slot == Slot::SnesIpl && dump.is_none() {
+                    row.status = "Built-in open IPL (default) · Stock IPL absent".into();
                 } else if dump.is_none() && !row.candidates.is_empty() {
                     row.status = if folder
                         .candidates(slot)

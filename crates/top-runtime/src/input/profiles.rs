@@ -28,10 +28,12 @@ pub enum Profile {
     NeoGeoIrrMaze,
     NeoGeoKizuna4p,
     NeoGeoDial,
+    SnesPad,
+    SnesMultitap,
 }
 
 impl Profile {
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 25] = [
         Self::Md3,
         Self::Md6,
         Self::TeamPlayer,
@@ -55,6 +57,8 @@ impl Profile {
         Self::NeoGeoIrrMaze,
         Self::NeoGeoKizuna4p,
         Self::NeoGeoDial,
+        Self::SnesPad,
+        Self::SnesMultitap,
     ];
 
     #[must_use]
@@ -83,6 +87,8 @@ impl Profile {
             Self::NeoGeoIrrMaze => "Irritating Maze trackball",
             Self::NeoGeoKizuna4p => "Kizuna 4P adapter (NEO-FTC1B)",
             Self::NeoGeoDial => "Pop 'n Bounce dial",
+            Self::SnesPad => "SNES Controller",
+            Self::SnesMultitap => "Super Multitap (Players 2–5)",
         }
     }
 
@@ -112,6 +118,8 @@ impl Profile {
             Self::NeoGeoIrrMaze => "neogeo-irrmaze",
             Self::NeoGeoKizuna4p => "neogeo-kizuna4p",
             Self::NeoGeoDial => "neogeo-dial",
+            Self::SnesPad => "snes-pad",
+            Self::SnesMultitap => "snes-multitap",
         }
     }
 
@@ -146,6 +154,8 @@ impl Profile {
             }
             (Layout::NeoGeo, Some(top_session::NEOGEO_KIZUNA_4P)) => Some(Self::NeoGeoKizuna4p),
             (Layout::NeoGeo, Some(top_session::NEOGEO_POPBOUNCE_DIAL)) => Some(Self::NeoGeoDial),
+            (Layout::Snes, Some(top_session::SNES_JOYPAD)) => Some(Self::SnesPad),
+            (Layout::Snes, Some(top_session::SNES_MULTITAP)) => Some(Self::SnesMultitap),
             _ => None,
         }
     }
@@ -177,6 +187,27 @@ impl Profile {
             Self::TeamPlayer | Self::EaTap | Self::NeoGeoKizuna4p => (0..4)
                 .flat_map(|socket| {
                     Self::Md6
+                        .actions()
+                        .into_iter()
+                        .map(move |(action, name, usage)| (16 * socket + action, name, usage))
+                })
+                .collect(),
+            Self::SnesPad => {
+                rows.extend([
+                    pad(Button::B, "B"),
+                    pad(Button::Y, "Y"),
+                    pad(Button::A, "A"),
+                    pad(Button::X, "X"),
+                    pad(Button::L, "L"),
+                    pad(Button::R, "R"),
+                    pad(Start, "Start"),
+                    pad(Button::Select, "Select"),
+                ]);
+                rows
+            }
+            Self::SnesMultitap => (0..4)
+                .flat_map(|socket| {
+                    Self::SnesPad
                         .actions()
                         .into_iter()
                         .map(move |(action, name, usage)| (16 * socket + action, name, usage))

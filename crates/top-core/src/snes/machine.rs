@@ -16,6 +16,7 @@ use super::{
     sys::Board,
     witness::{BusSource, RasterWrite, Witness},
 };
+use crate::profile::{Hooks, Stage};
 use top_sdsp::Dsp;
 use top_spc700::SmpState;
 use top_sppu::{PixelSink, PpuCore, PpuRam};
@@ -412,6 +413,7 @@ impl Machine {
                 faults: None,
             },
             &mut (),
+            (),
         );
     }
 
@@ -419,18 +421,19 @@ impl Machine {
     /// emissions to `video`.
     // Keep bus strobe, refresh and DMA ordering together within the master edge.
     #[allow(clippy::too_many_lines)]
-    pub(super) fn tick_master_video(
+    pub(super) fn tick_master_video<H: Hooks>(
         &mut self,
         now: u64,
         bus: &mut BoardBus<'_>,
         video: &mut dyn PixelSink,
+        hooks: H,
     ) {
         if self.state.reset == Some(now) {
             self.reset(now);
             return;
         }
         let mut lines = self.lines();
-        self.tick_devices(now, video);
+        self.tick_devices(now, video, hooks);
         if self.state.refresh_remaining != 0 {
             self.state.refresh_remaining -= 1;
             return;
@@ -493,13 +496,17 @@ impl Machine {
                 );
             }
             self.sample_nmi(lines);
-            let _ = self.state.cpu.complete_cycle(CycleCompletion {
-                data: pending.data,
-                lines,
-            });
-            if self.state.cpu.at_instruction_boundary() && self.state.instruction_active {
-                self.state.instruction_active = false;
-                self.state.retired = self.state.retired.wrapping_add(1);
+            {
+                let _cpu = hooks.scope(Stage::SnesCpu);
+                let _ = self.state.cpu.complete_cycle(CycleCompletion {
+                    data: pending.data,
+                    lines,
+                });
+                if self.state.cpu.at_instruction_boundary() && self.state.instruction_active {
+                    self.state.instruction_active = false;
+                    self.state.retired = self.state.retired.wrapping_add(1);
+                    hooks.work(Stage::SnesCpu, 1);
+                }
             }
             if start_dma && self.state.dma.mask != 0 {
                 self.state.dma.start(now, pending.speed);
@@ -511,7 +518,11 @@ impl Machine {
         }
         if now >= self.state.startup {
             let lines = self.lines();
-            if let Some(pins) = self.state.cpu.propose_cycle(lines) {
+            let proposed = {
+                let _cpu = hooks.scope(Stage::SnesCpu);
+                self.state.cpu.propose_cycle(lines)
+            };
+            if let Some(pins) = proposed {
                 self.sample_nmi(lines);
                 self.state.instruction_active |= pins.kind == CycleKind::ValidProgramFetch;
                 let speed = u8::from(speed(pins, self.state.fastrom));
@@ -545,7 +556,7 @@ impl Machine {
         )
     }
 
-    fn tick_devices(&mut self, now: u64, video: &mut dyn PixelSink) {
+    fn tick_devices<H: Hooks>(&mut self, now: u64, video: &mut dyn PixelSink, hooks: H) {
         let s = &mut self.state;
         if now != s.line_start {
             s.raster.advance(self.board);
@@ -553,8 +564,14 @@ impl Machine {
                 s.line_start = now;
             }
         }
-        s.ppu
-            .tick_clock(s.raster.inner_mut(), &self.ppu_ram, now, video);
+        {
+            let _ppu = hooks.scope(Stage::SnesPpu);
+            if s.raster.h % 4 == 0 {
+                hooks.work(Stage::SnesPpu, 1);
+            }
+            s.ppu
+                .tick_clock(s.raster.inner_mut(), &self.ppu_ram, now, video);
+        }
         s.io.tick(s.raster, now);
         s.dma
             .sample_hdma(now, s.line_start, s.raster, self.board.cpu());

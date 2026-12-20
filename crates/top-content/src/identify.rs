@@ -575,4 +575,24 @@ mod tests {
             assert_eq!(found.family.frame_cut(), 3);
         }
     }
+
+    #[test]
+    fn snes_extensions_are_recognized_for_archive_and_family_routing() {
+        let mut raw = vec![0u8; 0x8000];
+        raw[0] = 0x78;
+        raw[1] = 0xdb;
+        for name in ["game.sfc", "game.smc", "game.swc", "game.fig", "GAME.SFC"] {
+            let path = Path::new(name);
+            assert!(has_rom_extension(path), "{name}");
+            let candidates = identify_family(Some(path), &raw, raw.len() as u64, None).unwrap();
+            let found = candidates.resolve(FamilyChoice::Auto).unwrap();
+            assert_eq!(found.family, Family::Snes, "{name}");
+            assert_eq!(found.family.frame_cut(), 1);
+            assert_eq!(found.family.label(), "Super Nintendo");
+            assert_eq!(
+                candidates.resolve_launch(FamilyChoice::Auto, true),
+                Err(FamilyError::Foreign(Foreign::OtherSystem("Super Nintendo")))
+            );
+        }
+    }
 }
