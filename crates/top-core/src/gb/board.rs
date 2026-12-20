@@ -845,6 +845,12 @@ impl GbProfile {
         )
     }
 
+    /// Profiles executable in standalone `System<Gb>` (SGB/SGB2 require `#951` ICD2 host).
+    #[must_use]
+    pub const fn supported_standalone(self) -> bool {
+        !matches!(self, Self::Sgb | Self::Sgb2)
+    }
+
     /// Corresponding `top-sm83` CPU silicon family.
     #[must_use]
     pub const fn sm83_model(self) -> Sm83Model {
@@ -1394,10 +1400,270 @@ const fn resolve_oam_dma_conflict(
 }
 
 // ---------------------------------------------------------------------------
-// OAM DMA engine (`GBDM` v1)
+// OAM DMA and CGB VRAM DMA (GDMA / HDMA) engines (`GBDM` v2)
 // ---------------------------------------------------------------------------
 
-/// Deterministic OAM DMA engine state (`$FF46`, chunk `GBDM` v1).
+/// Execution phase of a CGB VRAM DMA (`$FF51–$FF55`) burst (R-PPU §9).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+#[repr(u8)]
+pub enum VramDmaPhase {
+    Idle = 0,
+    /// Burst requested; will seize the CPU at the next M-cycle boundary.
+    PendingStart = 1,
+    /// Two-dot (8-tick) lead-in holding the CPU before the first payload byte.
+    LeadIn = 2,
+    /// Active payload transfer at one byte per two dots (8 Gb ticks).
+    Payload = 3,
+    /// Two-dot (8-tick) normal-speed tail holding the CPU before release.
+    Tail = 4,
+}
+
+/// Deterministic CGB General-Purpose and HBlank VRAM DMA engine state (`$FF51–$FF55`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent HDMA/GDMA arming, HALT and line latches"
+)]
+pub struct GbVramDmaState {
+    /// 16-bit source address counter (low nibble cleared on `HDMA2` write).
+    #[id(1)]
+    pub src: u16,
+    /// 16-bit destination counter (low nibble cleared on `HDMA4` write; low 13 bits address VRAM).
+    #[id(2)]
+    pub dst: u16,
+    /// Low 7 bits reported by `$FF55` (`remaining_blocks - 1`, `$7F` when done, or cancel value).
+    #[id(3)]
+    pub reg_ff55_low: u8,
+    /// Total remaining 16-byte blocks (`0..=128`).
+    #[id(4)]
+    pub blocks_remaining: u16,
+    /// Remaining 16-byte blocks in the current burst (`0..=128`).
+    #[id(5)]
+    pub burst_blocks_left: u16,
+    /// Bytes transferred so far within the current 16-byte block (`0..16`).
+    #[id(6)]
+    pub byte_in_block: u8,
+    /// True while HBlank DMA is armed across scanlines.
+    #[id(7)]
+    pub hdma_armed: bool,
+    /// True while a continuous GDMA burst is pending or active.
+    #[id(8)]
+    pub gdma_mode: bool,
+    /// Current burst execution phase.
+    #[id(9)]
+    pub phase: VramDmaPhase,
+    /// Destination VRAM bank (`VBK.0`) sampled when the current burst started (R-PPU §9).
+    #[id(10)]
+    pub latched_vbk: u8,
+    /// Scheduled `DomainId::Gb` tick for the next burst step (`u64::MAX` when not holding CPU).
+    #[id(11)]
+    pub next_tick_at: u64,
+    /// Whether the CPU entered `HALT` while PPU was already in eligible mode-0 HBlank (R-PPU §9).
+    #[id(12)]
+    pub halt_entered_in_mode0: bool,
+    /// Whether an HDMA block has already been granted on the current visible scanline.
+    #[id(13)]
+    pub hblank_used_on_line: bool,
+}
+
+impl GbVramDmaState {
+    /// Idle power-on VRAM DMA state (`$FF55` reads `$FF`).
+    #[must_use]
+    pub const fn cold() -> Self {
+        Self {
+            src: 0,
+            dst: 0,
+            reg_ff55_low: 0x7f,
+            blocks_remaining: 0,
+            burst_blocks_left: 0,
+            byte_in_block: 0,
+            hdma_armed: false,
+            gdma_mode: false,
+            phase: VramDmaPhase::Idle,
+            latched_vbk: 0,
+            next_tick_at: u64::MAX,
+            halt_entered_in_mode0: false,
+            hblank_used_on_line: false,
+        }
+    }
+
+    /// True while a GDMA or HDMA burst is actively holding the CPU across lead-in/payload/tail.
+    #[must_use]
+    pub const fn holding_cpu(&self) -> bool {
+        matches!(
+            self.phase,
+            VramDmaPhase::LeadIn | VramDmaPhase::Payload | VramDmaPhase::Tail
+        )
+    }
+
+    /// True while HDMA is armed or any VRAM DMA burst is pending/running.
+    #[must_use]
+    pub const fn is_active(&self) -> bool {
+        self.hdma_armed || self.gdma_mode || !matches!(self.phase, VramDmaPhase::Idle)
+    }
+
+    /// Read `$FF55` (`HDMA5`): bit 7 = `0` while armed/running, `1` when idle; bits 6:0 = remaining - 1.
+    #[must_use]
+    pub const fn read_ff55(&self) -> u8 {
+        let inactive = if self.is_active() { 0x00 } else { 0x80 };
+        inactive | (self.reg_ff55_low & 0x7f)
+    }
+
+    /// Write `$FF51` (`HDMA1`). High writes of `$E*` are treated like `$F*` per R-PPU §9.
+    #[allow(clippy::cast_lossless, reason = "const fn integer widening")]
+    pub const fn write_hdma1(&mut self, value: u8) {
+        let hi = if (value & 0xf0) == 0xe0 {
+            value | 0x10
+        } else {
+            value
+        };
+        self.src = ((hi as u16) << 8) | (self.src & 0x00f0);
+    }
+
+    /// Write `$FF52` (`HDMA2`), aligning source down to 16 bytes.
+    #[allow(clippy::cast_lossless, reason = "const fn integer widening")]
+    pub const fn write_hdma2(&mut self, value: u8) {
+        self.src = (self.src & 0xff00) | ((value & 0xf0) as u16);
+    }
+
+    /// Write `$FF53` (`HDMA3`), preserving upper counter bits for 16-bit wrap detection (R-PPU §9).
+    #[allow(clippy::cast_lossless, reason = "const fn integer widening")]
+    pub const fn write_hdma3(&mut self, value: u8) {
+        self.dst = ((value as u16) << 8) | (self.dst & 0x00f0);
+    }
+
+    /// Write `$FF54` (`HDMA4`), aligning destination down to 16 bytes.
+    #[allow(clippy::cast_lossless, reason = "const fn integer widening")]
+    pub const fn write_hdma4(&mut self, value: u8) {
+        self.dst = (self.dst & 0xff00) | ((value & 0xf0) as u16);
+    }
+
+    /// Write `$FF55` (`HDMA5`): start GDMA, arm/reload HDMA, or cancel armed HDMA (R-PPU §9).
+    pub fn write_hdma5(&mut self, value: u8, lcd_enabled: bool, in_hdma_hblank: bool) {
+        let hblank_mode = (value & 0x80) != 0;
+        let count_m1 = value & 0x7f;
+        let blocks = u16::from(count_m1) + 1;
+
+        if self.hdma_armed && !hblank_mode {
+            // Cancel armed HDMA without starting GDMA; retain written low 7 bits (R-PPU §9).
+            self.hdma_armed = false;
+            self.gdma_mode = false;
+            self.blocks_remaining = 0;
+            self.burst_blocks_left = 0;
+            self.byte_in_block = 0;
+            self.reg_ff55_low = count_m1;
+            if matches!(self.phase, VramDmaPhase::PendingStart) {
+                self.phase = VramDmaPhase::Idle;
+            }
+            return;
+        }
+
+        if !hblank_mode {
+            // Start continuous GDMA burst of `blocks` 16-byte blocks.
+            self.hdma_armed = false;
+            self.gdma_mode = true;
+            self.blocks_remaining = blocks;
+            self.burst_blocks_left = blocks;
+            self.byte_in_block = 0;
+            self.reg_ff55_low = count_m1;
+            self.phase = VramDmaPhase::PendingStart;
+        } else {
+            // Arm or reload HBlank DMA; grant an immediate block if LCD is off or already in HBlank.
+            self.gdma_mode = false;
+            self.hdma_armed = true;
+            self.blocks_remaining = blocks;
+            self.reg_ff55_low = count_m1;
+            if !lcd_enabled || in_hdma_hblank {
+                self.burst_blocks_left = 1;
+                self.byte_in_block = 0;
+                self.phase = VramDmaPhase::PendingStart;
+                if in_hdma_hblank {
+                    self.hblank_used_on_line = true;
+                }
+            }
+        }
+    }
+
+    /// Queue a single 16-byte HDMA block burst (from HBlank edge, LCD-off, or HALT wake).
+    pub const fn request_hblank_block(&mut self) {
+        if self.hdma_armed && matches!(self.phase, VramDmaPhase::Idle) && self.blocks_remaining > 0
+        {
+            self.burst_blocks_left = 1;
+            self.byte_in_block = 0;
+            self.phase = VramDmaPhase::PendingStart;
+        }
+    }
+
+    /// Begin the queued burst at CPU boundary `at`, latching `vbk` and scheduling the 2-dot lead-in.
+    pub const fn begin_burst(&mut self, at: u64, vbk: u8) {
+        self.latched_vbk = vbk & 1;
+        self.phase = VramDmaPhase::LeadIn;
+        self.next_tick_at = at.saturating_add(GbTimebase::DOT * 2);
+    }
+
+    /// Advance source and destination counters after transferring one byte.
+    ///
+    /// Ends the transfer immediately on 16-bit destination counter wrap (`$FFFF -> $0000`).
+    /// Returns `true` when no further bytes remain in the current burst.
+    pub fn advance_byte(&mut self) -> bool {
+        self.src = self.src.wrapping_add(1);
+        let (next_dst, wrapped) = self.dst.overflowing_add(1);
+        self.dst = next_dst;
+        self.byte_in_block += 1;
+
+        if wrapped {
+            self.byte_in_block = 0;
+            self.blocks_remaining = 0;
+            self.burst_blocks_left = 0;
+            self.hdma_armed = false;
+            self.gdma_mode = false;
+            self.reg_ff55_low = 0x7f;
+            return true;
+        }
+
+        if self.byte_in_block >= 16 {
+            self.byte_in_block = 0;
+            self.blocks_remaining = self.blocks_remaining.saturating_sub(1);
+            self.burst_blocks_left = self.burst_blocks_left.saturating_sub(1);
+            if self.blocks_remaining == 0 {
+                self.hdma_armed = false;
+                self.gdma_mode = false;
+                self.reg_ff55_low = 0x7f;
+            } else {
+                self.reg_ff55_low = u8::try_from(self.blocks_remaining - 1).unwrap_or(0);
+            }
+            return self.burst_blocks_left == 0;
+        }
+        false
+    }
+
+    /// Validate all VRAM DMA invariants for savestate restore.
+    #[must_use]
+    pub const fn valid(&self) -> bool {
+        if self.reg_ff55_low > 0x7f
+            || self.blocks_remaining > 128
+            || self.burst_blocks_left > self.blocks_remaining
+            || self.byte_in_block >= 16
+            || self.latched_vbk > 1
+            || (self.hdma_armed && self.gdma_mode)
+            || (self.hdma_armed && self.blocks_remaining == 0)
+        {
+            return false;
+        }
+        if self.holding_cpu() {
+            self.next_tick_at < GbTimebase::HORIZON
+        } else if matches!(self.phase, VramDmaPhase::Idle) {
+            self.next_tick_at == u64::MAX
+                && self.burst_blocks_left == 0
+                && self.byte_in_block == 0
+                && !self.gdma_mode
+        } else {
+            self.next_tick_at == u64::MAX && self.burst_blocks_left > 0
+        }
+    }
+}
+
+/// Deterministic OAM DMA (`$FF46`) and CGB VRAM DMA (`$FF51–$FF55`) state (chunk `GBDM` v2).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 pub struct GbDmaState {
     /// Last page written to `$FF46` (readable back from `$FF46`).
@@ -1427,6 +1693,9 @@ pub struct GbDmaState {
     /// Next DMA source address (`raw_source + 1`) used by conflict/alias predicates.
     #[id(9)]
     pub next_source: u16,
+    /// CGB General-Purpose and HBlank VRAM DMA engine (`$FF51–$FF55`).
+    #[id(10)]
+    pub vram: GbVramDmaState,
 }
 
 impl GbDmaState {
@@ -1444,7 +1713,25 @@ impl GbDmaState {
             pending_delay: 0,
             last_driven_source: 0,
             next_source: 0,
+            vram: GbVramDmaState::cold(),
         }
+    }
+
+    /// Advance a concurrent OAM DMA slot during a VRAM DMA byte transfer (R-PPU §10).
+    /// Returns the OAM byte index to overwrite with the competing VRAM-DMA byte, if active.
+    pub const fn advance_during_vram_dma(&mut self) -> Option<u8> {
+        if !self.transferring {
+            return None;
+        }
+        let idx = self.byte_index;
+        self.byte_copied_in_slot = false;
+        if self.byte_index >= 159 {
+            self.transferring = false;
+            self.byte_index = 0;
+        } else {
+            self.byte_index += 1;
+        }
+        Some(idx)
     }
 
     /// Read `$FF46` (`DMA`).
@@ -1533,7 +1820,7 @@ impl Stateful for GbDmaState {
     type Scalars = GbDmaState;
     type Config = ();
     const CHUNK: [u8; 4] = *b"GBDM";
-    const VERSION: u16 = 1;
+    const VERSION: u16 = 2;
 
     fn config(&self) -> &() {
         &()
@@ -1558,6 +1845,7 @@ impl Stateful for GbDmaState {
         if s.byte_index >= 160
             || (!s.transferring && (s.byte_index != 0 || s.byte_copied_in_slot))
             || !pending_ok
+            || !s.vram.valid()
         {
             return Err(StateError::InvalidScalar);
         }
@@ -1634,8 +1922,12 @@ impl GbHostEvent {
     };
 }
 
-/// Board-owned scalars serialized under chunk `GBBD` v1 (ADR-0025 §6).
+/// Board-owned scalars serialized under chunk `GBBD` v2 (ADR-0025 §6).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent hardware board control and IR latches"
+)]
 pub struct GbBoardState {
     /// Interrupt request latch (`$FF0F`, low five bits; upper three read as ones).
     #[id(1)]
@@ -1694,6 +1986,33 @@ pub struct GbBoardState {
     /// Queued host inputs sorted in ascending timestamp and admission order.
     #[id(19)]
     pub events: [GbHostEvent; HOST_EVENT_SLOTS],
+    /// CGB WRAM bank select (`$FF70` low 3 bits; 0 maps to bank 1).
+    #[id(20)]
+    pub svbk: u8,
+    /// CGB infrared port latch (`$FF56`, bits 7:6 enable, bit 0 LED).
+    #[id(21)]
+    pub rp_reg: u8,
+    /// Effective external IR light level at receiver (unconnected `false` standalone; seam for `#818`).
+    #[id(22)]
+    pub ir_rx_light: bool,
+    /// Undocumented CGB scratch register `$FF72`.
+    #[id(23)]
+    pub ff72: u8,
+    /// Undocumented CGB scratch register `$FF73`.
+    #[id(24)]
+    pub ff73: u8,
+    /// Undocumented CGB scratch register `$FF74` (readable in native CGB mode only).
+    #[id(25)]
+    pub ff74: u8,
+    /// Undocumented CGB scratch register `$FF75` (bits 6:4 only).
+    #[id(26)]
+    pub ff75: u8,
+    /// CGB-0 through CGB-D prohibited `$FEA0–$FEFF` extra RAM backing cells (R-SYS §1).
+    #[id(27)]
+    pub extra_oam: [u8; 48],
+    /// Resume tick for an in-progress CGB speed-switch pause (`0` when idle).
+    #[id(28)]
+    pub speed_switch_until: u64,
 }
 
 impl GbBoardState {
@@ -1703,6 +2022,15 @@ impl GbBoardState {
         let mut wave_ram = [0u8; 16];
         for (i, slot) in wave_ram.iter_mut().enumerate() {
             *slot = power_on_byte(seed, profile, RamRegion::WaveRam, i);
+        }
+        let mut extra_oam = [0u8; 48];
+        if matches!(
+            profile,
+            GbProfile::Cgb0 | GbProfile::CgbA | GbProfile::CgbB | GbProfile::CgbC | GbProfile::CgbD
+        ) {
+            for (i, slot) in extra_oam.iter_mut().enumerate() {
+                *slot = power_on_byte(seed, profile, RamRegion::ExtraOam, i);
+            }
         }
         Self {
             if_reg: 0x00,
@@ -1724,6 +2052,15 @@ impl GbBoardState {
             apu_regs: [0; 23],
             wave_ram,
             events: [GbHostEvent::VACANT; HOST_EVENT_SLOTS],
+            svbk: 0,
+            rp_reg: 0,
+            ir_rx_light: false,
+            ff72: 0,
+            ff73: 0,
+            ff74: 0,
+            ff75: 0,
+            extra_oam,
+            speed_switch_until: 0,
         }
     }
 
@@ -1771,6 +2108,123 @@ impl GbBoardState {
     #[must_use]
     pub const fn read_ff50(&self) -> u8 {
         if self.boot_overlay { 0xfe } else { 0xff }
+    }
+
+    /// Effective high-WRAM bank (`1..=7`) for `$D000–$DFFF` and echo `$F000–$FDFF` (R-SYS §3).
+    #[must_use]
+    pub const fn effective_wram_bank(&self) -> u8 {
+        let bank = self.svbk & 0x07;
+        if bank == 0 { 1 } else { bank }
+    }
+
+    /// Read `$FF4D` (`KEY1`/`SPD`): native CGB returns `(speed << 7) | $7E | arm`, else `$FF`.
+    #[must_use]
+    pub const fn read_key1(&self, profile: GbProfile, native_cgb: bool) -> u8 {
+        if !profile.is_color() || !native_cgb {
+            return 0xff;
+        }
+        let speed_bit = if self.double_speed { 0x80 } else { 0x00 };
+        let arm_bit = if self.key1_arm { 0x01 } else { 0x00 };
+        speed_bit | 0x7e | arm_bit
+    }
+
+    /// Write `$FF4D` (`KEY1`/`SPD`): native CGB sets bit 0 speed-switch arm latch.
+    pub const fn write_key1(&mut self, profile: GbProfile, native_cgb: bool, value: u8) {
+        if profile.is_color() && native_cgb {
+            self.key1_arm = (value & 0x01) != 0;
+        }
+    }
+
+    /// Read `$FF70` (`SVBK`/`WBK`): native CGB returns `$F8 | svbk`, else `$FF`.
+    #[must_use]
+    pub const fn read_svbk(&self, profile: GbProfile, native_cgb: bool) -> u8 {
+        if profile.is_color() && native_cgb {
+            0xf8 | (self.svbk & 0x07)
+        } else {
+            0xff
+        }
+    }
+
+    /// Write `$FF70` (`SVBK`/`WBK`): writable in native CGB mode or on colour silicon during boot.
+    pub const fn write_svbk(&mut self, profile: GbProfile, native_cgb: bool, value: u8) {
+        if profile.is_color() && (native_cgb || self.boot_overlay) {
+            self.svbk = value & 0x07;
+        }
+    }
+
+    /// Read `$FF56` (`RP` infrared port): native CGB returns `(latch & $C1) | $2E` with
+    /// bit 4 high except on `CgbE` and bit 1 low only on CGB with bits 7:6 set and light present.
+    #[must_use]
+    pub const fn read_rp(&self, profile: GbProfile, native_cgb: bool) -> u8 {
+        if !profile.is_color() || !native_cgb {
+            return 0xff;
+        }
+        let mut val = (self.rp_reg & 0xc1) | 0x2e;
+        if !matches!(profile, GbProfile::CgbE) {
+            val |= 0x10;
+        }
+        if !matches!(profile, GbProfile::Agb) && (self.rp_reg & 0xc0) == 0xc0 && self.ir_rx_light {
+            val &= !0x02;
+        }
+        val
+    }
+
+    /// Write `$FF56` (`RP` infrared port): colour silicon latches bits 7:6 and bit 0.
+    pub const fn write_rp(&mut self, profile: GbProfile, value: u8) {
+        if profile.is_color() {
+            self.rp_reg = value & 0xc1;
+        }
+    }
+
+    /// Read unblocked prohibited range `$FEA0–$FEFF` per revision rules (R-SYS §1).
+    #[must_use]
+    pub fn read_extra_oam(&self, profile: GbProfile, addr: u16) -> u8 {
+        let low = addr.to_le_bytes()[0];
+        match profile {
+            GbProfile::Cgb0 | GbProfile::CgbA | GbProfile::CgbB | GbProfile::CgbC => {
+                let masked = low & !0x18;
+                let idx = usize::from(((masked.saturating_sub(0xa0)) >> 5) * 8 + (masked & 7));
+                self.extra_oam.get(idx).copied().unwrap_or(0x00)
+            }
+            GbProfile::CgbD => {
+                let idx = if low < 0xc0 {
+                    usize::from(low.saturating_sub(0xa0))
+                } else {
+                    32 + usize::from(low & 0x0f)
+                };
+                self.extra_oam.get(idx).copied().unwrap_or(0x00)
+            }
+            GbProfile::CgbE | GbProfile::Agb => {
+                let hi = low & 0xf0;
+                hi | (hi >> 4)
+            }
+            _ => 0x00,
+        }
+    }
+
+    /// Write unblocked prohibited range `$FEA0–$FEFF` per revision rules (R-SYS §1).
+    pub fn write_extra_oam(&mut self, profile: GbProfile, addr: u16, value: u8) {
+        let low = addr.to_le_bytes()[0];
+        match profile {
+            GbProfile::Cgb0 | GbProfile::CgbA | GbProfile::CgbB | GbProfile::CgbC => {
+                let masked = low & !0x18;
+                let idx = usize::from(((masked.saturating_sub(0xa0)) >> 5) * 8 + (masked & 7));
+                if let Some(slot) = self.extra_oam.get_mut(idx) {
+                    *slot = value;
+                }
+            }
+            GbProfile::CgbD => {
+                let idx = if low < 0xc0 {
+                    usize::from(low.saturating_sub(0xa0))
+                } else {
+                    32 + usize::from(low & 0x0f)
+                };
+                if let Some(slot) = self.extra_oam.get_mut(idx) {
+                    *slot = value;
+                }
+            }
+            _ => {}
+        }
     }
 
     /// Drive a byte onto the external main bus and refresh the open-bus decay deadline.
@@ -1841,7 +2295,21 @@ impl GbBoardState {
     /// Rejects out-of-range registers, non-monotone input queues, or invalid deadlines.
     pub fn validate_board(&self, profile: GbProfile) -> Result<(), StateError> {
         if (self.if_reg & !0x1f) != 0
-            || (profile.is_monochrome() && (self.double_speed || self.key1_arm))
+            || (self.svbk & !0x07) != 0
+            || (self.rp_reg & !0xc1) != 0
+            || (self.ff75 & !0x70) != 0
+            || self.speed_switch_until >= GbTimebase::HORIZON
+            || (profile.is_monochrome()
+                && (self.double_speed
+                    || self.key1_arm
+                    || self.svbk != 0
+                    || self.rp_reg != 0
+                    || self.ir_rx_light
+                    || self.ff72 != 0
+                    || self.ff73 != 0
+                    || self.ff74 != 0
+                    || self.ff75 != 0
+                    || self.speed_switch_until != 0))
             || self.frame_start >= GbTimebase::HORIZON
             || self.frame_deadline > GbTimebase::HORIZON
             || self.frame_deadline

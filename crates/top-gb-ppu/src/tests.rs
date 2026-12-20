@@ -8,7 +8,8 @@ use top_state::{Pod, Put, StateError, Stateful};
 use crate::{
     GB_PIXEL_BLANK, GbPpu, LCDC_BG_ENABLE, LCDC_ENABLE, LCDC_OBJ_ENABLE, LCDC_OBJ_TALL,
     LCDC_TILE_UNSIGNED, LCDC_WIN_ENABLE, LCDC_WIN_MAP, OamCorruptionKind, PpuModel,
-    STAT_HBLANK_INT, STAT_LYC_INT, STAT_OAM_INT, SlicePpuBus, dmg_shade_pixel, oam,
+    STAT_HBLANK_INT, STAT_LYC_INT, STAT_OAM_INT, SlicePpuBus, cgb_rgb555_pixel, dmg_shade_pixel,
+    oam,
 };
 
 #[derive(Default)]
@@ -775,4 +776,240 @@ fn midline_savestate_roundtrip_and_corrupted_rejection() {
         GbPpu::validate(&bad_off, &PpuModel::DmgB),
         Err(StateError::InvalidScalar)
     );
+}
+
+// ===========================================================================
+// 8. CGB Palette RAM, Mode-3 CRAM Lock, Attributes, Priority, OPRI, KEY0
+// ===========================================================================
+
+fn steady_cgb_line1(model: PpuModel, lcdc: u8) -> GbPpu {
+    let mut ppu = GbPpu::handover(model, lcdc, 0x00, 1, 0, 0x00, 0xe4, [0x00, 0x00]);
+    ppu.cgb.fill_bg_white();
+    ppu
+}
+
+#[test]
+fn cgb_cram_autoincrement_mode3_blocking_and_reopen_timing() {
+    let vram = [0u8; 0x4000];
+    let oam_mem = [0u8; 160];
+    let bus = SlicePpuBus {
+        vram: &vram,
+        oam: &oam_mem,
+    };
+    let mut sink = CaptureSink::default();
+
+    let mut ppu = steady_cgb_line1(
+        PpuModel::CgbE,
+        LCDC_ENABLE | LCDC_TILE_UNSIGNED | LCDC_BG_ENABLE,
+    );
+    // Open during mode 0/2: write RGB555 $1234 to BG palette 0 color 0 with auto-increment.
+    ppu.write_bcps(0x80 | 0x3e); // index 62, auto-inc on
+    assert_eq!(ppu.read_bcps(), 0xfe); // bit 6 forced high
+    ppu.write_bcpd(0x34);
+    ppu.write_bcpd(0x12);
+    // Auto-increment wraps modulo 64 back to index 0!
+    assert_eq!(ppu.read_bcps(), 0xc0);
+    // Reads never auto-increment.
+    ppu.write_bcps(0x80 | 0x3e);
+    assert_eq!(ppu.read_bcpd(), 0x34);
+    assert_eq!(ppu.read_bcps(), 0xfe);
+
+    // Advance into Mode 3 past dot 87 (CRAM closed): reads return $FF, writes do not alter CRAM
+    // yet STILL auto-increment BCPS when bit 7 is set (SameSuite blocking_bgpi_increase).
+    while ppu.dot < 100 {
+        let at = ppu.next_dot_at;
+        ppu.step_dot(at, &bus, &mut sink);
+    }
+    assert!(!ppu.cram_open());
+    ppu.write_bcps(0x80 | 0x3e);
+    assert_eq!(ppu.read_bcpd(), 0xff);
+    ppu.write_bcpd(0xaa);
+    assert_eq!(ppu.read_bcps(), 0xff); // incremented 62 -> 63 despite mode-3 block!
+
+    // Advance until Mode 3 finishes: normal speed reopens CRAM at mode3_end + 5.
+    while ppu.mode3_end_dot == 0 {
+        let at = ppu.next_dot_at;
+        ppu.step_dot(at, &bus, &mut sink);
+    }
+    let end_dot = ppu.mode3_end_dot;
+    assert!(!ppu.cram_open());
+    while ppu.dot < end_dot + 4 {
+        let at = ppu.next_dot_at;
+        ppu.step_dot(at, &bus, &mut sink);
+    }
+    assert!(!ppu.cram_open());
+    let at_open = ppu.next_dot_at;
+    ppu.step_dot(at_open, &bus, &mut sink);
+    assert!(ppu.cram_open());
+    // Original byte at index 62 survived the blocked Mode 3 write!
+    ppu.write_bcps(0x3e);
+    assert_eq!(ppu.read_bcpd(), 0x34);
+}
+
+#[test]
+fn cgb_native_tile_attributes_vram_bank1_flips_and_priority() {
+    let mut vram = [0u8; 0x4000];
+    // Tile 1 in VRAM bank 1: row 1 has left pixel color 1, right pixel color 2 (asymmetric for X-flip).
+    // Row 6 has all color 3 (to distinguish Y-flip on scanline 1: flipped row 1 -> row 6).
+    let tile1_b1 = 0x2000 + 16;
+    vram[tile1_b1 + 2] = 0x80; // row 1 lo: pixel 0 -> color 1
+    vram[tile1_b1 + 3] = 0x01; // row 1 hi: pixel 7 -> color 2
+    vram[tile1_b1 + 12] = 0xff; // row 6 lo: color 3
+    vram[tile1_b1 + 13] = 0xff; // row 6 hi: color 3
+    // Tile 2 in VRAM bank 0: solid color 1 for sprite.
+    fill_solid_tile(&mut vram, 2, 1);
+
+    // BG map cell (col 0, row 0) = tile 1, bank-1 attr: palette 3, bank 1 ($08), X-flip ($20), BG-prio ($80).
+    vram[0x1800] = 1;
+    vram[0x2000 + 0x1800] = 0x80 | 0x20 | 0x08 | 0x03;
+    // BG map cell (col 1, row 0) = tile 1, bank-1 attr: palette 3, bank 1 ($08), Y-flip ($40).
+    vram[0x1801] = 1;
+    vram[0x2000 + 0x1801] = 0x40 | 0x08 | 0x03;
+
+    let mut oam_mem = [0u8; 160];
+    // Sprite at screen x=0 (raw X=8), palette 2, in front of BG (flags = 2).
+    put_oam_sprite(&mut oam_mem, 0, 17, 8, 2, 0x02);
+
+    let mut ppu = steady_cgb_line1(
+        PpuModel::CgbE,
+        LCDC_ENABLE | LCDC_TILE_UNSIGNED | LCDC_OBJ_ENABLE | LCDC_BG_ENABLE,
+    );
+    ppu.cgb.set_bg_palette(3, [0x0000, 0x001f, 0x03e0, 0x7c00]);
+    ppu.cgb.set_obj_palette(2, [0x0000, 0x7fff, 0x1111, 0x2222]);
+
+    let sink = run_dots(&mut ppu, &vram, &oam_mem, 456);
+    // With X-flip on col 0: pixel 0 has BG color 2 ($03E0), pixel 7 has BG color 1 ($001F),
+    // and BG-priority bit ($80) + LCDC.0=1 hides the opaque sprite on nonzero BG pixels!
+    assert_eq!(sink.pixels[0].2, cgb_rgb555_pixel(0x03e0));
+    assert_eq!(sink.pixels[1].2, cgb_rgb555_pixel(0x7fff)); // BG color 0 lets sprite show!
+    assert_eq!(sink.pixels[7].2, cgb_rgb555_pixel(0x001f));
+    // Col 1 has Y-flip: scanline 1 samples row 6 -> color 3 ($7C00).
+    assert_eq!(sink.pixels[8].2, cgb_rgb555_pixel(0x7c00));
+
+    // With LCDC.0 = 0 (CGB master priority off), BG STILL displays AND sprite wins over BG-prio!
+    let mut ppu_master_off = steady_cgb_line1(
+        PpuModel::CgbE,
+        LCDC_ENABLE | LCDC_TILE_UNSIGNED | LCDC_OBJ_ENABLE,
+    );
+    ppu_master_off
+        .cgb
+        .set_bg_palette(3, [0x0000, 0x001f, 0x03e0, 0x7c00]);
+    ppu_master_off
+        .cgb
+        .set_obj_palette(2, [0x0000, 0x7fff, 0x1111, 0x2222]);
+    let sink_off = run_dots(&mut ppu_master_off, &vram, &oam_mem, 456);
+    assert_eq!(sink_off.pixels[0].2, cgb_rgb555_pixel(0x7fff)); // sprite beats BG prio!
+    assert_eq!(sink_off.pixels[8].2, cgb_rgb555_pixel(0x7c00)); // BG still visible!
+}
+
+#[test]
+fn cgb_opri_index_vs_coord_priority_and_key0_dmg_compat_lock() {
+    let mut vram = [0u8; 0x4000];
+    fill_solid_tile(&mut vram, 1, 1);
+    fill_solid_tile(&mut vram, 2, 2);
+    let mut oam_mem = [0u8; 160];
+    // Sprite 0 at X=12 (screen x=4..12), color 1; Sprite 1 at X=8 (screen x=0..8), color 2.
+    put_oam_sprite(&mut oam_mem, 0, 17, 12, 1, 0x00);
+    put_oam_sprite(&mut oam_mem, 1, 17, 8, 2, 0x00);
+
+    // Native CGB default OPRI=0 (OAM index order): sprite 0 wins overlap x=4..8 despite larger X!
+    let mut native = steady_cgb_line1(
+        PpuModel::CgbE,
+        LCDC_ENABLE | LCDC_TILE_UNSIGNED | LCDC_OBJ_ENABLE | LCDC_BG_ENABLE,
+    );
+    native
+        .cgb
+        .set_obj_palette(0, [0x0000, 0x001f, 0x7c00, 0x03e0]);
+    native.lock_boot();
+    // Post-boot native OPRI write updates readback latch ONLY, keeping OAM-index priority!
+    native.write_opri(0x01);
+    assert_eq!(native.read_opri(), 0xff);
+    assert!(!native.cgb.opri_coord);
+    let sink_native = run_dots(&mut native, &vram, &oam_mem, 456);
+    assert_eq!(sink_native.pixels[4].2, cgb_rgb555_pixel(0x001f)); // sprite 0 wins!
+
+    // DMG-compatibility boot sequence: KEY0=$04, OPRI=$01, populate BG0/OBJ0 CRAM, then lock_boot.
+    let mut compat = steady_cgb_line1(
+        PpuModel::CgbE,
+        LCDC_ENABLE | LCDC_TILE_UNSIGNED | LCDC_OBJ_ENABLE | LCDC_BG_ENABLE,
+    );
+    compat.write_key0(0x04);
+    compat.write_opri(0x01);
+    compat.write_bcps(0x80);
+    for rgb in [0x7fff_u16, 0x1bef, 0x6180, 0x0000] {
+        let [lo, hi] = rgb.to_le_bytes();
+        compat.write_bcpd(lo);
+        compat.write_bcpd(hi);
+    }
+    compat.write_ocps(0x80);
+    for rgb in [0x7fff_u16, 0x001f, 0x7c00, 0x0000] {
+        let [lo, hi] = rgb.to_le_bytes();
+        compat.write_ocpd(lo);
+        compat.write_ocpd(hi);
+    }
+    compat.lock_boot();
+    // After compat lock: BCPD/OCPD read $FF, ignore writes without increment, VBK write-locked, OPRI write-locked!
+    compat.write_bcps(0x80);
+    assert_eq!(compat.read_bcpd(), 0xff);
+    compat.write_bcpd(0x00);
+    assert_eq!(compat.read_bcps(), 0xc0); // NO increment!
+    compat.write_vbk(1);
+    assert_eq!(compat.read_vbk(), 0xfe);
+    compat.write_opri(0x00);
+    assert_eq!(compat.read_opri(), 0xff); // discarded!
+    compat.obp0 = 0xe4;
+    let sink_compat = run_dots(&mut compat, &vram, &oam_mem, 456);
+    // Coordinate priority (OPRI=1): sprite 1 (smaller X=8) wins overlap x=4..8 -> color 2 ($7C00)!
+    assert_eq!(sink_compat.pixels[4].2, cgb_rgb555_pixel(0x7c00));
+}
+
+#[test]
+fn cgb_double_speed_mode0_release_and_savestate_roundtrip() {
+    let vram = [0u8; 0x4000];
+    let oam_mem = [0u8; 160];
+    let bus = SlicePpuBus {
+        vram: &vram,
+        oam: &oam_mem,
+    };
+    let mut sink = CaptureSink::default();
+
+    let mut ppu = steady_cgb_line1(
+        PpuModel::CgbE,
+        LCDC_ENABLE | LCDC_TILE_UNSIGNED | LCDC_BG_ENABLE,
+    );
+    ppu.cgb.double_speed = true;
+    ppu.write_vbk(1);
+    ppu.write_bcps(0x84);
+    ppu.write_bcpd(0x55);
+
+    while ppu.mode3_end_dot == 0 {
+        let at = ppu.next_dot_at;
+        ppu.step_dot(at, &bus, &mut sink);
+    }
+    // Double speed reports mode 0 and releases VRAM/OAM one dot later (R-PPU §§5, 8)!
+    assert_eq!(ppu.read_stat(false) & 0x03, 3);
+    assert!(!ppu.vram_read_open());
+    assert!(!ppu.oam_write_open());
+
+    let at1 = ppu.next_dot_at;
+    ppu.step_dot(at1, &bus, &mut sink);
+    assert_eq!(ppu.read_stat(false) & 0x03, 0);
+    assert!(ppu.vram_read_open());
+    assert!(ppu.oam_write_open());
+    // Double speed reopens CRAM at end + 3 (2 more dots -> end + 3).
+    assert!(!ppu.cram_open());
+    let at2 = ppu.next_dot_at;
+    ppu.step_dot(at2, &bus, &mut sink);
+    assert!(ppu.cram_open());
+
+    // Round-trip GBPP v2 Pod scalars and validate!
+    let mut buf = VecBuf(Vec::new());
+    ppu.put(&mut buf);
+    assert_eq!(buf.0.len(), GbPpu::WIRE_LEN);
+    let mut restored = GbPpu::cold(PpuModel::CgbE, 0x00, 0x00);
+    let mut slice = buf.0.as_slice();
+    restored.get(&mut slice).unwrap();
+    assert!(slice.is_empty());
+    GbPpu::validate(&restored, &PpuModel::CgbE).unwrap();
+    assert_eq!(restored, ppu);
 }
