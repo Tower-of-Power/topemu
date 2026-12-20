@@ -3659,3 +3659,57 @@ fn first_run_asks_how_topemu_will_be_used() {
         [ShellCommand::SetAudience(Audience::Developer)]
     );
 }
+
+/// A compare left open across a Developer to Player switch keeps its
+/// screens, pause, slots and Leave, but loses rewinding one field and frame
+/// stepping, as the Debug menu does.
+#[test]
+fn the_player_compare_column_has_no_rewind_or_frame_step() {
+    use top_ui::shell::{CompareCommand, CompareModel, CompareSide};
+    const STEPPING: [&str; 4] = [
+        "Screen 1: Rewind (hold)",
+        "Screen 1: Step ahead one frame",
+        "Screen 2: Rewind (hold)",
+        "Screen 2: Step ahead one frame",
+    ];
+    let side = |title: &str| CompareSide {
+        title: title.into(),
+        system: "Mega Drive".into(),
+        can_rewind: true,
+        slot_ready: true,
+        ..CompareSide::default()
+    };
+    let mut script = UiScript::default();
+    script.shell.set_compare(Some(CompareModel {
+        sides: [side("Port A"), side("Port B")],
+        ..CompareModel::default()
+    }));
+    let developer = running(&EMPTY);
+    let player = ShellModel {
+        audience: Audience::Player,
+        ..developer
+    };
+
+    let state = script.frame(developer, []);
+    for name in STEPPING {
+        state.node(Role::Button, name);
+    }
+
+    let state = script.frame(player, []);
+    for name in STEPPING {
+        assert!(state.find(Role::Button, name).is_none(), "{name}");
+    }
+    for name in [
+        "Screen 1: takes the controllers and audio",
+        "Screen 2: give it the controllers and audio",
+        "Screen 1: Pause",
+        "Screen 2: Pause",
+    ] {
+        state.node(Role::Button, name);
+    }
+    let left = script.frame(player, [state.click("Leave compare: close screen 2")]);
+    assert_eq!(
+        left.output.commands,
+        [ShellCommand::Compare(CompareCommand::Leave)]
+    );
+}

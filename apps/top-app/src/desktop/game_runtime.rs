@@ -402,11 +402,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                             })
                     })
                     .flatten();
-                if stop
+                let kdebug_halt = stop
                     .stops
                     .iter()
-                    .any(|hit| hit.detail == top_host_api::StopDetail::KDebugHalt)
-                {
+                    .any(|hit| hit.detail == top_host_api::StopDetail::KDebugHalt);
+                // The debugger workspace is a Developer tool: the Player view
+                // only learns that the game stopped itself.
+                if kdebug_halt && self.audience.is_developer() {
                     self.show_debugger = true;
                 }
                 game.reader = None;
@@ -420,6 +422,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         path.display()
                     ));
                     self.notify(error, 6.);
+                }
+                if kdebug_halt && !self.audience.is_developer() {
+                    self.notify(
+                        "The game stopped itself (KDebug halt). Resume to continue.".into(),
+                        6.,
+                    );
                 }
             }
             Event::SaveFailed(error) => self.report(error),

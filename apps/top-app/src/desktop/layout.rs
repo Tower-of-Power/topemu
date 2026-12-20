@@ -316,6 +316,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }
             if !fullscreen
                 && !status_model.integrity
+                && self.audience.is_developer()
                 && let Some(game) = &self.game
                 && let Some(command) = self.debugger.show_console(ui, &game.view)
             {
@@ -323,6 +324,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }
             if !fullscreen
                 && !status_model.integrity
+                && self.audience.is_developer()
                 && let Some(game) = &self.game
                 && self.debugger.show_memory_windows(ui, &game.view)
             {

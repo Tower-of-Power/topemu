@@ -1142,6 +1142,73 @@ fn the_workspace_follows_the_hotkey_table() {
     );
 }
 
+/// A host that still asks for the workspace in the Player view (a KDebug
+/// halt, a stale flag) gets neither the workspace nor its Continue and Step
+/// keys: the shell gate holds whatever the host passes.
+#[test]
+fn the_player_view_never_draws_the_workspace_or_takes_its_keys() {
+    use top_ui::{
+        game_list::GameId,
+        shell::{Audience, RunningGame, SLOT_COUNT, SavedSlot, Shell, ShellModel},
+    };
+    let mut session = TestPatternSession::new();
+    let mut shell = Shell::default();
+    let mut workspace = Debugger::default();
+    let mut bridge = UiBridge::default();
+    let slots: [Option<SavedSlot<'_>>; SLOT_COUNT] = [const { None }; SLOT_COUNT];
+    let model = ShellModel {
+        game: Some(RunningGame {
+            id: GameId(1),
+            paused: true,
+            slot_ready: true,
+            video: None,
+            slots: &slots,
+        }),
+        audience: Audience::Player,
+        ..Default::default()
+    };
+    let mut tick = 0;
+    let mut press = |key: Key| {
+        tick += 1;
+        let probe = session.probe().unwrap();
+        let mut result = None;
+        let mut out = bridge.run(
+            UiInput {
+                size: SIZE,
+                scale: 1.,
+                time: f64::from(tick) / 60.,
+                focused: true,
+            },
+            [true, false].map(|pressed| UiEvent::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }),
+            |ui| {
+                let output = shell.show_with_debugger(ui, model, Some((&mut workspace, &*probe)));
+                result = Some((output.debug_command, output.commands));
+            },
+        );
+        out.textures.clear();
+        let (command, commands) = result.expect("one pass");
+        (command, commands, out.accessibility.unwrap())
+    };
+    for key in [Key::F5, Key::F10] {
+        let (command, commands, tree) = press(key);
+        assert_eq!(command, None, "{key:?}");
+        assert!(commands.is_empty(), "{key:?}: {commands:?}");
+        let state = State {
+            tree,
+            hash: String::new(),
+            clipboard: None,
+        };
+        assert!(state.find(Role::Button, "Step").is_none(), "{key:?}");
+        assert!(state.find(Role::Button, "Continue").is_none(), "{key:?}");
+    }
+}
+
 /// Every label and value of one pass painted from `probe`.
 fn painted(workspace: &mut Debugger, probe: &dyn Probe) -> Vec<String> {
     let mut bridge = UiBridge::default();

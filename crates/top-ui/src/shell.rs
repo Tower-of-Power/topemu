@@ -721,6 +721,9 @@ impl Shell {
     ) -> ShellOutput {
         self.library.begin_soundtrack_frame();
         self.library.audience = model.audience;
+        // The debugger workspace belongs to the Developer view: in Player it
+        // neither draws nor takes Continue and Step, whatever the host asks.
+        let workspace = workspace.filter(|_| model.audience.is_developer());
         let game = model.game.map(|game| game.id);
         if self.game != game {
             self.game = game;
@@ -842,7 +845,14 @@ impl Shell {
                 let available = ui.available_rect_before_wrap();
                 output.game_rect = Some(physical_rect(ui, available));
                 if self.compare.is_some() {
-                    self.compare_view(ui, available, model.integer_scaling, true, &mut output);
+                    self.compare_view(
+                        ui,
+                        available,
+                        model.integer_scaling,
+                        true,
+                        model.audience,
+                        &mut output,
+                    );
                 } else {
                     output.video_rect = draw_game(
                         ui,
@@ -882,7 +892,14 @@ impl Shell {
         output.game_only = true;
         output.game_rect = Some(physical_rect(ui, area));
         if self.compare.is_some() {
-            self.compare_view(ui, area, model.integer_scaling, false, output);
+            self.compare_view(
+                ui,
+                area,
+                model.integer_scaling,
+                false,
+                model.audience,
+                output,
+            );
             output.game_rect = Some(physical_rect(ui, area));
         } else if let Some(video) = model.game.and_then(|game| game.video) {
             output.video_rect = draw_game(ui, area, Some(video), model.integer_scaling, None);
@@ -927,7 +944,14 @@ impl Shell {
         }
 
         if self.compare.is_some() && model.game.is_some() {
-            self.compare_view(ui, area, model.integer_scaling, true, output);
+            self.compare_view(
+                ui,
+                area,
+                model.integer_scaling,
+                true,
+                model.audience,
+                output,
+            );
         } else if let Some(video) = model.game.and_then(|game| game.video) {
             output.video_rect = draw_game(
                 ui,
