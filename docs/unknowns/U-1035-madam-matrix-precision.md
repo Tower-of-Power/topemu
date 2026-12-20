@@ -1,0 +1,7 @@
+# U-1035 — Matrix banking, rounding and exceptional arithmetic
+
+- **Question** — Which bank and precision are observable during swap, N/Z, narrowing and overflow?
+- **Why it matters** — Fixed-point precision changes transformed positions, especially on overflow or depth zero.
+- **What the references say** — Opera Hardware Specification §3.16 gives signed multiply/accumulate and selectable saturation. Opera opera_madam.c:937–1032 and MAME 3do_madam.cpp:2359–2477 disagree on N/Z intermediate precision and the divide-zero fallback. The period material is official design or board evidence. Emulator-only details are single-source behavior pending a board trace. See the [MADAM spec](../../crates/top-madam/src/lib.rs) for section and line citations. [Opera hardware specification](https://3dodev.com/_media/documentation/hardware/opera/opera_-_specification_1993-08-18_.pdf), [pinned Opera](https://github.com/libretro/opera-libretro/tree/ad9d717a44076282f059830ddf52f716bbd844d2/libopera), [pinned MAME](https://github.com/mamedev/mame/tree/043dda967f580d5d926124c2f866b9e5ce46f663/src/mame/misc).
+- **How it could be settled** — Load distinct bank patterns, run signed fractional operands, overflowing sums, extreme depths and zero Z, and observe all 40 words and status before/after swap.
+- **Current implementation choice** — Use documented common math and the pinned Opera result path for unresolved 3x3/NZ details. The crate currently contains the specification only.

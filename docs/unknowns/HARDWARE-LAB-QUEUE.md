@@ -285,6 +285,29 @@ Keep media identity to hashes and byte lengths.
 [U-1014](U-1014-firmware-module-inventory.md) starts with authorized local
 metadata and period documents. A normal boot trace can confirm the handoff.
 
+The MADAM and VDLP probes are blocked pending console access (M-3DO D13).
+
+- **Blocked** — [U-1025](U-1025-madam-decode.md) Probe aligned word read/write and reset state on Green, Preen and Anvil, then exercise supervisor/user writes on either side of a fence boundary. Record MMIO 0x040/044 and the abort latches.
+- **Blocked** — [U-1026](U-1026-madam-ram-waits.md) Measure MCLK, MREQ, SEQ, RAS, CAS and write enable for paired code fetches, byte and word reads/writes, SWP and alternating DRAM/VRAM sets. Sweep aligned and boundary addresses.
+- **Blocked** — [U-1027](U-1027-madam-refresh.md) Compare DRAM and both VRAM RAS strobes with H sync on idle and bus-loaded NTSC/PAL units. Sweep 512 and 1024 row wrap points as applicable.
+- **Blocked** — [U-1028](U-1028-madam-ccb-list.md) Use paired synthetic CCBs that differ only in SKIP, optional state, address wrap or LAST. Observe the first drawable CEL and DMA stack readback. Run malformed cases with a reset fixture.
+- **Blocked** — [U-1029](U-1029-madam-cel-row-formats.md) Draw distinct row masks for each depth. End streams at a final opcode or partial sample exactly at the DMA row bound, and vary SKIPX with an unpacked paired-row source.
+- **Blocked** — [U-1030](U-1030-madam-plut.md) Seed 32 distinct PLUT values, load each depth with PLUTA patterns, read the whole PIP and draw a following CEL. Probe linear RGB332 under both REP8 settings and the reserved BPP codes.
+- **Blocked** — [U-1031](U-1031-madam-pixc.md) Sweep component/AMV extremes, USEAV divider code 3, 2S=01 under USEAV, XOR with negate/extend, black replacement and XY parity. Observe raw VRAM halfwords on both read/write base selections.
+- **Blocked** — [U-1032](U-1032-madam-cel-coverage.md) Draw adjacent quads with four-bit subpixel slope differences and a cumulative destination blend. Sweep negative and zero-area regions, ACW/ACCW and TWD, paired versus uncoupled engines, and 10/11-bit CWIN limits.
+- **Blocked** — [U-1033](U-1033-madam-cel-latency.md) Trace MCLK/RAS/CAS and the status port with CCBs varying alignment, palette depth, packet lengths, target readback, pause and interrupt phase.
+- **Blocked** — [U-1034](U-1034-madam-vram-visibility.md) Write a tagged word with CEL, CPU and SPORT just before, during and after a VRAM serial transfer, and observe serial, CPU and DMA readers. Re-run each ordering on Green and Anvil.
+- **Blocked** — [U-1035](U-1035-madam-matrix-precision.md) Load distinct bank patterns, run signed fractional operands, overflowing sums, extreme depths and zero Z, and observe all 40 words and status before/after swap.
+- **Blocked** — [U-1036](U-1036-madam-matrix-timing.md) For commands 0..5, 8, 9 and C, record trigger-to-busy, early/real busy, publish edge and bank aliasing. Seed distinct input vectors for the two CCB conversion paths and divide.
+- **Blocked** — [U-1037](U-1037-madam-dma-channels.md) Trace one-beat, reload, negative count and FIFO-empty cases by channel and direction. Compare address readback, last RAM beat, CLIO pending and memory writeback across wrap.
+- **Blocked** — [U-1038](U-1038-madam-dma-arbitration.md) Pair PBUS with refresh, XBUS, DSPP and CEL requests. Capture address strobes, PBDCLK/in/out, MCLK and FIQ at RAM completion and wire completion.
+- **Blocked** — [U-1039](U-1039-madam-sport.md) Capture a source, alter it, and copy with one-bit and full masks. Repeat across sets and at HBlank/VBlank phase boundaries around CLUT and pixel transfers. Check fault/status and next serial data.
+- **Blocked** — [U-1040](U-1040-madam-vdl-sequencing.md) Use numbered color bars for relative and absolute links, counts 0/1/max, 34+ optional words, independent previous pointer, and writes across forced-load phase. Observe the serial bus and RGB output.
+- **Blocked** — [U-1041](U-1041-madam-interpolation.md) Capture encoder input for impulses and odd-valued ramps across two known CLUT banks. Sweep all H/V positions, both parities, edges, path selectors and blue-bit choices.
+- **Blocked** — [U-1042](U-1042-madam-video-overlays.md) Capture RGB and the encoder key signal on repeated cold/warm starts. Vary RANDOMEN, replicate and bypass selection, and supply identified digital or external video test patterns where supported.
+- **Blocked** — [U-1043](U-1043-madam-video-raster.md) Capture pixel clock, display enable, H/V sync and CLIO counters on NTSC and PAL boards across both parities and supported progressive modes. Compare forced fetch and first/last visible dot.
+- **Blocked** — [U-1044](U-1044-madam-video-tap.md) Compare encoder data and keying on a known Anvil board against a discrete FZ-1 using a palette ramp, bypass and blanking. Trace the integrated encoder route if the bus is inaccessible externally.
+
 ## All compositions
 
 - [U-0059 — Same-edge grant winners, tie priority, and reset clock phase per board](U-0059-all-same-edge-grants-reset-phase.md) (Bus arbitration (all systems); impact high — determinism claims rest on unmeasured ties; E-clock phase shares the U-0085 ROM)
