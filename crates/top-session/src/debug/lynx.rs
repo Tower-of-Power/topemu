@@ -29,9 +29,9 @@ use alloc::{
 use top_core::{
     Apply, CycleKind, Event, Flow, Observer, ProbeEvent, Rewind, RuleMatch, Time,
     lynx::{
-        LYNX_APPLY_AUDIO_STEMS, LYNX_APPLY_FIELD_EDGE, LYNX_APPLY_IRQ_WAKE, LYNX_APPLY_LCD_DMA,
-        LYNX_APPLY_MIKEY_TIMER, LYNX_APPLY_PALETTE_WRITE, LYNX_APPLY_SUZY_DONE,
-        LYNX_APPLY_UART_TICK, lynx_scb_trace,
+        LYNX_APPLY_AUDIO_MONITOR, LYNX_APPLY_AUDIO_STEMS, LYNX_APPLY_FIELD_EDGE,
+        LYNX_APPLY_IRQ_WAKE, LYNX_APPLY_LCD_DMA, LYNX_APPLY_MIKEY_TIMER, LYNX_APPLY_PALETTE_WRITE,
+        LYNX_APPLY_SUZY_DONE, LYNX_APPLY_UART_TICK, lynx_scb_trace,
     },
 };
 use top_host_api::{
@@ -41,6 +41,7 @@ use top_host_api::{
     WriterOrigin, lynx as api,
 };
 
+use super::lynx_audio::{AudioMark, AudioMonitor};
 use super::lynx_buffers::{LynxBufferAddresses, LynxBufferFlipTracker};
 use super::lynx_mikey::{HistoryMark, MikeyCollector};
 use super::lynx_scb::ScbInspector;
@@ -97,6 +98,8 @@ impl LynxCollectorFlags {
     pub const SCB_INSPECTOR: Self = Self(1 << 5);
     /// Timer clocks and palette changes for the Mikey panels (#421).
     pub const MIKEY_PANELS: Self = Self(1 << 8);
+    /// Oscilloscope capture and informed audio presentation (#426).
+    pub const AUDIO_PANEL: Self = Self(1 << 10);
     /// Every Lynx collector enabled simultaneously.
     pub const ALL: Self = Self(
         Self::CPU_TRACE.0
@@ -105,7 +108,8 @@ impl LynxCollectorFlags {
             | Self::SUZY_SPRITE.0
             | Self::MIKEY_AUDIO_UART.0
             | Self::SCB_INSPECTOR.0
-            | Self::MIKEY_PANELS.0,
+            | Self::MIKEY_PANELS.0
+            | Self::AUDIO_PANEL.0,
     );
 
     #[must_use]
@@ -236,6 +240,7 @@ pub struct LynxObserverMark {
     pending_events_len: usize,
     pending_scb_len: usize,
     mikey: [HistoryMark; 2],
+    audio: Option<AudioMark>,
     pending_trace_len: usize,
     trace_next_seq: u64,
     trace_expected_len: u8,
@@ -267,6 +272,7 @@ pub struct LynxSharedObserver {
     pending_events: Vec<LynxObservedEvent>,
     dropped_events: u64,
     pub(crate) mikey: MikeyCollector,
+    pub(crate) audio: Option<Box<AudioMonitor>>,
     trace_config: Option<TraceConfig>,
     trace: VecDeque<TraceEntry>,
     pending_trace: Vec<TraceEntry>,
@@ -306,6 +312,7 @@ impl LynxSharedObserver {
             pending_events: Vec::new(),
             dropped_events: 0,
             mikey: MikeyCollector::default(),
+            audio: None,
             trace_config: None,
             trace: VecDeque::new(),
             pending_trace: Vec::new(),
@@ -340,6 +347,11 @@ impl LynxSharedObserver {
             && !flags.contains(LynxCollectorFlags::MIKEY_PANELS)
         {
             self.mikey.clear();
+        }
+        if flags.contains(LynxCollectorFlags::AUDIO_PANEL) {
+            self.audio.get_or_insert_with(Box::default);
+        } else {
+            self.audio = None;
         }
         self.collectors = flags;
         if !flags.contains(LynxCollectorFlags::SCB_INSPECTOR) {
@@ -514,6 +526,9 @@ impl LynxSharedObserver {
     /// Commit staged events and trace entries from a retained stoppable pass.
     pub(crate) fn commit_pending(&mut self, cut: Time) {
         self.mikey.commit();
+        if let Some(audio) = &mut self.audio {
+            audio.commit(cut.edge);
+        }
         if let Some(inspector) = &mut self.scb {
             inspector.commit(cut);
         }
@@ -541,6 +556,9 @@ impl LynxSharedObserver {
     /// Discard staged events after a failed pass.
     pub(crate) fn discard_pending(&mut self) {
         self.mikey.discard();
+        if let Some(audio) = &mut self.audio {
+            audio.discard();
+        }
         if let Some(inspector) = &mut self.scb {
             inspector.rewind(0);
         }
@@ -551,6 +569,9 @@ impl LynxSharedObserver {
     /// Reset transient pass state after a load, rewind, or power reset.
     pub(crate) fn on_timeline_change(&mut self) {
         self.mikey.clear();
+        if let Some(audio) = &mut self.audio {
+            audio.timeline_changed();
+        }
         self.scb = None;
         self.clear_step();
         self.last_regs = None;
@@ -637,6 +658,7 @@ impl Rewind for LynxSharedObserver {
                 .as_ref()
                 .map_or(0, |inspector| inspector.pending_len()),
             mikey: self.mikey.mark(),
+            audio: self.audio.as_deref().map(AudioMonitor::mark),
             pending_trace_len: self.pending_trace.len(),
             trace_next_seq: self.trace_next_seq,
             trace_expected_len: self.trace_expected_len,
@@ -653,6 +675,9 @@ impl Rewind for LynxSharedObserver {
             inspector.rewind(mark.pending_scb_len);
         }
         self.mikey.rewind(mark.mikey);
+        if let (Some(audio), Some(mark)) = (&mut self.audio, mark.audio.as_ref()) {
+            audio.rewind(mark);
+        }
         self.pending_trace.truncate(mark.pending_trace_len);
         self.trace_next_seq = mark.trace_next_seq;
         self.trace_expected_len = mark.trace_expected_len;
@@ -669,6 +694,10 @@ impl Observer for LynxSharedObserver {
     const CPU_REGISTERS: bool = true;
     const BUS_STREAMS: bool = true;
     const CYCLE_FACTS: bool = true;
+
+    fn wants_lynx_audio(&self) -> bool {
+        self.audio.is_some()
+    }
 
     fn wants_cycle_facts(&self) -> bool {
         self.scb.is_some()
@@ -819,6 +848,11 @@ impl Observer for LynxSharedObserver {
                         serctl: u8::try_from(event.written & 0xff).expect("masked SERCTL"),
                         serdat: u8::try_from(event.sampled & 0xff).expect("masked SERDAT"),
                     });
+                }
+            }
+            LYNX_APPLY_AUDIO_MONITOR => {
+                if let Some(audio) = &mut self.audio {
+                    audio.change(event);
                 }
             }
             LYNX_APPLY_AUDIO_STEMS => {

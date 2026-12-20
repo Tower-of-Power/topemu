@@ -47,6 +47,10 @@ pub enum WorkspaceCommand {
     GbApuMix(super::GbApuMix),
     /// Enable or disable the Game Boy oscilloscope.
     GbApuScope(bool),
+    /// Enable or disable Mikey audio capture and host monitoring.
+    LynxAudioPanel(bool),
+    /// Change the Lynx host playback mix.
+    LynxAudioMix(super::LynxAudioMix),
     /// Send a sound command byte directly to the Z80 driver through the session gate.
     Ym2610SendCommand(u8),
     /// Park or release the 68000 for Z80-only sound-command auditioning.
@@ -159,6 +163,8 @@ impl WorkspaceCommand {
             Self::Ym2610Mix(mix) => probe.set_ym2610_mix(mix),
             Self::GbApuMix(mix) => probe.set_gb_apu_mix(mix),
             Self::GbApuScope(enabled) => probe.set_gb_apu_scope(enabled),
+            Self::LynxAudioPanel(enabled) => probe.set_lynx_audio_panel(enabled),
+            Self::LynxAudioMix(mix) => probe.set_lynx_audio_mix(mix),
             Self::Ym2610SendCommand(cmd) => probe.ym2610_send_sound_command(cmd),
             Self::Ym2610Hold68000(held) => probe.ym2610_set_hold_68000(held),
             Self::Ym2610ResetSound => probe.ym2610_reset_sound(),

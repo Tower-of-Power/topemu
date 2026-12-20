@@ -710,12 +710,23 @@ impl CoreSession for LynxSession {
         {
             self.saves.stage(&mut self.system);
         }
+        let monitor = self
+            .debugger
+            .as_mut()
+            .and_then(|debugger| debugger.obs.audio.as_deref_mut());
         if ctl.audio && !self.states.pcm.frames.is_empty() {
+            let pcm = &self.states.pcm;
+            let remix = monitor
+                .as_deref()
+                .and_then(|audio| audio.remix(pcm.first, pcm.frames.len()));
             out.audio.push(PcmBatch {
-                first: self.states.pcm.first,
+                first: pcm.first,
                 rate: PCM_RATE,
-                frames: &self.states.pcm.frames,
+                frames: remix.as_deref().unwrap_or(&pcm.frames),
             });
+        }
+        if let Some(monitor) = monitor {
+            monitor.frame_done();
         }
         if ctl.video {
             if ctl.phase == ExecutionPhase::Retained
@@ -778,7 +789,11 @@ impl CoreSession for LynxSession {
         if self.system.lynx_bll_active() || !self.patches.is_empty() || self.outside_writes() != 0 {
             enhancements.push(EnhancementClass::MachineAltering);
         }
-        if self.informed {
+        if self.informed
+            || self
+                .lynx_collectors()
+                .contains(crate::LynxCollectorFlags::AUDIO_PANEL)
+        {
             enhancements.push(EnhancementClass::InformedPresentation);
         }
         let mut options: Vec<_> = OPTION_KEYS
