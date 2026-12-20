@@ -30,6 +30,7 @@ mod neo_system;
 mod ngp;
 mod profiler;
 mod snes_events;
+mod snes_ppu;
 mod tdo_audio;
 mod tdo_system;
 mod tdo_video;
@@ -56,6 +57,7 @@ pub use neo_system::*;
 pub use ngp::*;
 pub use profiler::*;
 pub use snes_events::*;
+pub use snes_ppu::*;
 pub use tdo_audio::*;
 pub use tdo_system::*;
 pub use tdo_video::*;
@@ -2436,6 +2438,44 @@ pub trait Probe {
     /// # Errors
     /// Returns `Unsupported` on other probes or `Refused` when debugging is unavailable.
     fn gb_ppu_view(&self) -> Result<GbPpuView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Whether this probe provides the SNES PPU viewers (`#959`).
+    fn snes_ppu_supported(&self) -> bool {
+        false
+    }
+
+    /// Read a complete, side-effect-free SNES PPU viewer snapshot at the current cut.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes or `Refused` when debugging is unavailable.
+    fn snes_ppu_view(&self) -> Result<SnesPpuView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Current presentation-only SNES PPU layer visibility mask, if supported.
+    fn snes_ppu_layer_mask(&self) -> Option<SnesPpuLayerMask> {
+        None
+    }
+
+    /// Update the presentation-only SNES PPU layer visibility mask.
+    ///
+    /// Presentation-only: never alters emulation state, savestates, or `VID2` digests.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes or `Refused` when debugging is unavailable.
+    fn set_snes_ppu_layer_mask(&mut self, _mask: SnesPpuLayerMask) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Admit a 15-bit BGR555 CGRAM palette edit (`index` in `0..=255`) through
+    /// the debug mutation contract (`docs/debug-mutation.md`).
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes, `Refused` under an integrity claim,
+    /// `Unavailable` on a provisional cut, or `InvalidTarget` if out of range.
+    fn snes_ppu_edit_cgram(&mut self, _index: u8, _bgr555: u16) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
 

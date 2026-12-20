@@ -19,6 +19,7 @@ mod profile;
 mod render;
 mod search;
 mod snes_events;
+mod snes_ppu;
 pub(super) mod tdo_audio;
 pub(super) mod tdo_system;
 pub(super) mod tdo_video;
@@ -81,6 +82,8 @@ pub(super) enum Panel {
     Hardware,
     /// Game Boy PPU memory and registers.
     GbPpu,
+    /// Super NES PPU viewers (`#959`).
+    SnesPpu,
     /// The Neo Geo Pocket BIOS system-call log.
     Bios,
     /// The Game Boy / Game Boy Color cartridge mapper panel (`#832`).
@@ -119,6 +122,7 @@ pub(super) enum Data {
     A2600Profile(Option<Box<top_host_api::A2600ProfilerView>>),
     NgpProfile(Option<Box<top_host_api::NgpProfilerView>>),
     GbPpu(Result<Box<top_host_api::GbPpuView>, DebugError>),
+    SnesPpu(Result<Box<top_host_api::SnesPpuView>, DebugError>),
     NgpHardware(Result<Box<top_host_api::NgpHardwareView>, DebugError>),
     NgpBios {
         on: bool,
@@ -224,6 +228,9 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
     }
     if probe.gb_ppu_supported() {
         panels.push(Panel::GbPpu);
+    }
+    if probe.snes_ppu_supported() {
+        panels.push(Panel::SnesPpu);
     }
     if probe.ngp_hardware() {
         panels.push(Panel::Hardware);
@@ -378,6 +385,7 @@ impl Request {
             }
             Panel::Profile => Data::Profile(probe.md_profiler_view().ok().map(Box::new)),
             Panel::GbPpu => Data::GbPpu(probe.gb_ppu_view().map(Box::new)),
+            Panel::SnesPpu => Data::SnesPpu(probe.snes_ppu_view().map(Box::new)),
             Panel::Hardware => Data::NgpHardware(probe.ngp_view().map(Box::new)),
             Panel::Bios => {
                 let on = probe.ngp_bios_log_tracking()?;
@@ -517,6 +525,7 @@ pub(super) struct Tools {
     hot_pcs: bool,
     hardware_page: ngp::Page,
     gb_ppu: gb_ppu::Viewer,
+    snes_ppu: snes_ppu::Viewer,
     k2ge: crate::k2ge::Viewer,
     mix: top_host_api::NgpMixControl,
     search: search::Search,
@@ -543,6 +552,7 @@ fn preset_layout(preset: DebuggerPreset, offered: &[Panel]) -> (Panel, Option<ng
             (Panel::Raster, None),
             (Panel::Lspc, None),
             (Panel::GbPpu, None),
+            (Panel::SnesPpu, None),
             (Panel::Hardware, Some(ngp::Page::Graphics)),
             (Panel::Render, None),
             (Panel::Objects, None),
@@ -678,6 +688,7 @@ impl Tools {
                 (Panel::Profile, "Profiler"),
                 (Panel::Hardware, "Hardware"),
                 (Panel::GbPpu, "PPU"),
+                (Panel::SnesPpu, "PPU"),
                 (Panel::Bios, "BIOS calls"),
                 (Panel::GbMapper, "Mapper"),
                 (Panel::Gdb, "GDB"),
@@ -785,6 +796,15 @@ impl Tools {
                     }
                 }
                 None
+            }
+            (Panel::SnesPpu, Data::SnesPpu(view)) => {
+                return match view {
+                    Ok(view) => self.snes_ppu.show(ui, view, running),
+                    Err(_) => {
+                        ui.label("The SNES PPU viewers are unavailable at this cut.");
+                        None
+                    }
+                };
             }
             (Panel::Hardware, Data::NgpHardware(view)) => {
                 if let Ok(view) = view {
