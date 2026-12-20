@@ -18,7 +18,7 @@ use top_bus::{
     av::{self, AudioSink},
     guest::GuestAccess,
 };
-use top_cart::nes::loader::LoadError;
+use top_cart::nes::{fme7::Sunsoft5bState, loader::LoadError};
 use top_state::{MemBlock, MemClass, MemId, Pod, StateError};
 use top_time::Time;
 
@@ -37,6 +37,7 @@ use super::{
     ppu_regs::PpuRegs,
     profile::{NesConfig, NesConsoleProfile},
     state::{BootIdentity, HostInputs, NesHostEvent},
+    sunsoft5b::{Sunsoft5bAudio, scale_sunsoft5b},
 };
 use crate::exec::{Exec, Execution, Resource, Storage};
 
@@ -410,6 +411,7 @@ impl NesMachine {
         debug_assert!(written);
 
         let ppu = PpuRegs::cold(cart.mirroring());
+        let audio = ExpansionAudio::for_board(&cart);
         Ok(Self {
             config,
             cpu: RicohCpu::cold(config.profile),
@@ -421,7 +423,7 @@ impl NesMachine {
             joy: JoyPortsState::cold(),
             cart,
             cheats: top_cheats::Patches::new(),
-            audio: ExpansionAudio::cold(),
+            audio,
             boot_identity: None,
             initial_battery_ram: None,
             host: HostInputs::cold(),
@@ -524,6 +526,12 @@ impl NesMachine {
         self.cart
             .audio_sample()
             .unwrap_or_else(|| self.audio.held_sample())
+    }
+
+    /// Side-effect-free view of the sibling Sunsoft `5B` PSG unit, when mounted.
+    #[must_use]
+    pub const fn sunsoft5b(&self) -> Option<&Sunsoft5bAudio> {
+        self.audio.sunsoft5b()
     }
 
     /// Update the held expansion-audio stem routed through the active console
@@ -1413,14 +1421,18 @@ impl NesMachine {
 
 pub(crate) struct ExpansionAudio {
     held_sample: i16,
+    sunsoft5b: Option<Sunsoft5bAudio>,
     #[cfg(test)]
     last: Option<AudioStrobe>,
 }
 
 impl ExpansionAudio {
-    const fn cold() -> Self {
+    fn for_board(cart: &NesBoard) -> Self {
+        let sunsoft5b = matches!(cart, NesBoard::Fme7(board) if board.has_expansion_audio())
+            .then(Sunsoft5bAudio::cold);
         Self {
-            held_sample: 0,
+            held_sample: cart.audio_sample().unwrap_or(0),
+            sunsoft5b,
             #[cfg(test)]
             last: None,
         }
@@ -1430,23 +1442,79 @@ impl ExpansionAudio {
         self.held_sample
     }
 
+    pub(crate) const fn sunsoft5b(&self) -> Option<&Sunsoft5bAudio> {
+        self.sunsoft5b.as_ref()
+    }
+
     pub(crate) fn set_sample(&mut self, sample: i16) {
         self.held_sample = sample;
     }
 
     fn reset(&mut self) {
-        self.held_sample = 0;
+        if let Some(unit) = &mut self.sunsoft5b {
+            unit.on_console_soft_reset();
+            self.held_sample = unit.audio_sample();
+        } else {
+            self.held_sample = 0;
+        }
+    }
+
+    pub(super) fn save_sunsoft5b(&self) -> Option<Sunsoft5bState> {
+        self.sunsoft5b.as_ref().map(Sunsoft5bAudio::save_state)
+    }
+
+    pub(super) fn validate_sunsoft5b(
+        &self,
+        state: &Sunsoft5bState,
+        expansion_sample: i16,
+    ) -> Result<(), StateError> {
+        if self.sunsoft5b.is_some() {
+            Sunsoft5bAudio::validate_state(state)?;
+            let expected = scale_sunsoft5b(top_ay::AyOutput::from_channels(state.held));
+            if expansion_sample != expected {
+                return Err(StateError::InvalidScalar);
+            }
+            Ok(())
+        } else if *state == Sunsoft5bState::cold() {
+            Ok(())
+        } else {
+            Err(StateError::InvalidScalar)
+        }
+    }
+
+    pub(super) fn restore(&mut self, expansion_sample: i16, state: &Sunsoft5bState) {
+        if let Some(unit) = &mut self.sunsoft5b {
+            unit.load_state(state)
+                .expect("validated Sunsoft 5B snapshot");
+            self.held_sample = unit.audio_sample();
+        } else {
+            self.held_sample = expansion_sample;
+        }
     }
 
     fn forward(&mut self, strobe: Option<AudioStrobe>, sample: Option<i16>) {
         if let Some(sample) = sample {
             self.held_sample = sample;
         }
-        #[cfg(not(test))]
-        let _ = strobe;
         #[cfg(test)]
         if strobe.is_some() {
             self.last = strobe;
+        }
+        let Some(strobe) = strobe else {
+            return;
+        };
+        if let Some(unit) = &mut self.sunsoft5b {
+            match strobe {
+                AudioStrobe::WriteReg { addr, value } => {
+                    unit.write_reg(addr, value);
+                    self.held_sample = unit.audio_sample();
+                }
+                AudioStrobe::TickM2 { .. } => {
+                    unit.tick_m2();
+                    self.held_sample = unit.audio_sample();
+                }
+                AudioStrobe::Mmc5PcmRead { .. } => {}
+            }
         }
     }
 }

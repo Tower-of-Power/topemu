@@ -27,6 +27,7 @@ use super::{
     machine::{NesBoardScalars, NesMachine, NesPowerOnError, RicohCpu},
     ppu_regs::PpuRegState,
     profile::{NesConfig, NesConsoleProfile, PowerOnRamPattern},
+    sunsoft5b::Sunsoft5bAudio,
 };
 
 const CORE1_MAGIC: [u8; 4] = *b"NC1S";
@@ -60,6 +61,10 @@ pub struct NesScalars {
 impl NesMachine {
     #[must_use]
     pub(crate) fn scalars(&self) -> NesScalars {
+        let mut cart = self.cart.save_state();
+        if let Some(sunsoft5b) = self.audio.save_sunsoft5b() {
+            cart.sunsoft5b = sunsoft5b;
+        }
         NesScalars {
             cpu: self.cpu.snapshot(),
             ppu: self.ppu.state,
@@ -69,7 +74,7 @@ impl NesMachine {
             dma: self.dma.state,
             mixer: self.mixer,
             expansion_sample: self.expansion_sample(),
-            cart: self.cart.save_state(),
+            cart,
         }
     }
 }
@@ -113,7 +118,7 @@ impl Stateful for NesMachine {
         r: &mut R,
     ) -> Result<(), StateError> {
         scalars.get(r)?;
-        self.cart.validate_state(&scalars.core.cart)
+        self.validate_cart_and_audio(&scalars.core)
     }
 
     fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
@@ -167,8 +172,16 @@ impl NesMachine {
         self.cart
             .load_state(&src.cart)
             .expect("validated NES cartridge state");
+        self.audio.restore(
+            self.cart.audio_sample().unwrap_or(src.expansion_sample),
+            &src.cart.sunsoft5b,
+        );
+    }
+
+    fn validate_cart_and_audio(&self, core: &NesScalars) -> Result<(), StateError> {
+        self.cart.validate_state(&core.cart)?;
         self.audio
-            .set_sample(self.cart.audio_sample().unwrap_or(src.expansion_sample));
+            .validate_sunsoft5b(&core.cart.sunsoft5b, core.expansion_sample)
     }
 
     fn validate_core(s: &NesScalars, config: &NesConfig) -> Result<(), StateError> {
@@ -183,6 +196,9 @@ impl NesMachine {
         s.joy.validate()?;
         s.dma.validate()?;
         s.cart.validate_structural()?;
+        if s.cart.kind == 4 {
+            Sunsoft5bAudio::validate_state(&s.cart.sunsoft5b)?;
+        }
         Ok(())
     }
 
@@ -722,7 +738,7 @@ impl FileMachine for NesMachine {
         v: &mut V,
     ) -> Result<(), Error> {
         Self::visit(s, v)?;
-        self.cart.validate_state(&s.core.cart)?;
+        self.validate_cart_and_audio(&s.core)?;
         Ok(())
     }
 }
@@ -754,7 +770,7 @@ pub struct NesBootMedia<'a> {
     pub battery_ram: Option<&'a [u8]>,
 }
 
-pub(super) const BEHAVIOUR_EPOCH: u32 = 10;
+pub(super) const BEHAVIOUR_EPOCH: u32 = 11;
 const POLICY: &[u8] = b"NES/RP2A03-RP2A07/tie-v1/frame-cut-1/expmix-1/pcm48000";
 
 #[derive(Clone)]
