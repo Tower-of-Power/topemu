@@ -687,6 +687,7 @@ fn validation_rejects_bad_registers_and_timer_phases_before_loading() {
 #[test]
 fn integrated_vdlp_scanline_hdelay_serial_window_and_v2_validation() {
     use crate::{VdlDmaControl, VdlpDot};
+    use crate::vdlp::TDO_CLIO_SOURCE_ID;
     use top_bus::av::PixelCode;
 
     let mut clio = Clio::power_on(ClioRevision::Green, ClioStandard::Ntsc);
@@ -725,7 +726,10 @@ fn integrated_vdlp_scanline_hdelay_serial_window_and_v2_validation() {
         overlay: None,
     };
     let px = clio.render_current_dot(dot_in);
-    assert_eq!(px, PixelCode(0x0012_3456));
+    assert_eq!(
+        px,
+        PixelCode::rgb888(TDO_CLIO_SOURCE_ID, Some([0x12, 0x34, 0x56]))
+    );
     assert!(clio.validate().is_ok());
 
     // Mid-line checkpoint validation rejects mismatched dot cursor or h_start.

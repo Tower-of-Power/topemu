@@ -376,13 +376,14 @@ fn synthetic_ccb_list_golden_renders_pixel_exact_through_vid2() {
     // Row 1 (raster 6):
     //   col 0 (dot 120): 0x03E0 (R=0,G=31,B=0)   -> 0x0000_F800
     //   col 1 (dot 122): 0x001F (R=0,G=0,B=31)   -> 0x0000_00F8
+    let rgb = |r, g, b| PixelCode::rgb888(SourceId::TdoClio, Some([r, g, b]));
     assert_eq!(field.source, SourceId::TdoClio);
-    assert_eq!(dot_code_at(&field, 5, 120), PixelCode(0x00F8_0000));
-    assert_eq!(dot_code_at(&field, 5, 122), PixelCode(0x0010_2030));
-    assert_eq!(dot_code_at(&field, 5, 124), PixelCode(0x00F8_00F8));
-    assert_eq!(dot_code_at(&field, 5, 126), PixelCode(0x0008_0000));
-    assert_eq!(dot_code_at(&field, 6, 120), PixelCode(0x0000_F800));
-    assert_eq!(dot_code_at(&field, 6, 122), PixelCode(0x0000_00F8));
+    assert_eq!(dot_code_at(&field, 5, 120), rgb(0xF8, 0x00, 0x00));
+    assert_eq!(dot_code_at(&field, 5, 122), rgb(0x10, 0x20, 0x30));
+    assert_eq!(dot_code_at(&field, 5, 124), rgb(0xF8, 0x00, 0xF8));
+    assert_eq!(dot_code_at(&field, 5, 126), rgb(0x08, 0x00, 0x00));
+    assert_eq!(dot_code_at(&field, 6, 120), rgb(0x00, 0xF8, 0x00));
+    assert_eq!(dot_code_at(&field, 6, 122), rgb(0x00, 0x00, 0xF8));
     assert!(field.digest().is_some());
 }
 
@@ -541,10 +542,12 @@ fn tie_witness_a_cel_vram_write_vs_vdl_sam_capture() {
     // delta = -1: CEL commits at t_cap - 1 -> line 5 sees NEW green.
     // delta =  0: CEL commits at t_cap     -> Step 2 SAM capture beats Step 4 CEL -> line 5 sees OLD red, line 6 sees NEW green.
     // delta = +1: CEL commits at t_cap + 1 -> line 5 sees OLD red, line 6 sees NEW green.
+    let red = PixelCode::rgb888(SourceId::TdoClio, Some([0xF8, 0x00, 0x00]));
+    let green = PixelCode::rgb888(SourceId::TdoClio, Some([0x00, 0xF8, 0x00]));
     for (delta, expect_line5, expect_line6) in [
-        (-1i64, PixelCode(0x0000_F800), PixelCode(0x0000_F800)),
-        (0i64, PixelCode(0x00F8_0000), PixelCode(0x0000_F800)),
-        (1i64, PixelCode(0x00F8_0000), PixelCode(0x0000_F800)),
+        (-1i64, green, green),
+        (0i64, red, green),
+        (1i64, red, green),
     ] {
         let mut sys = boot_cel_rom(ROM_CEL_SPR_FIQ);
         setup_single_pixel_cel(&mut sys, 0x03E0);

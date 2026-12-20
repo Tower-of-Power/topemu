@@ -634,10 +634,10 @@
 //!     outputs to the encoder. MAME's MADAM-side VDL sequencer and
 //!     AMY helper divide software responsibilities differently. For
 //!     stock local scanout emit one `PixelCode` per encoder input dot,
-//!     numeric `0x00RRGGBB` with R\[23:16], G\[15:8], B\[7:0], \[31:24]=0.
+//!     RGB888 in bits 23–0, CLIO tag 14 in bits 24–30 and blank in bit 31.
 //!     Sample after CLUT/bypass, digital overlay and H/V
 //!     interpolation, at the CLIO encoder interface. VID2 hashes the
-//!     word big-endian (00, R, G, B) in the emitted span with native
+//!     word big-endian (tag and blank, R, G, B) in the emitted span with native
 //!     raster position, period and field parity. Include borders
 //!     inside the aperture. CVBS, analog gamma, host presentation,
 //!     artificial upscaling and deinterlacing come after this tap. On

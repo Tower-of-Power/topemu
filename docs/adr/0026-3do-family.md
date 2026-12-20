@@ -353,9 +353,11 @@ model both VINT comparisons may fire on both parities. The next cut is pure
 and follows the modeled raster, with the exact silicon phase tracked in
 U-1006/U-1046. Canonical `VID2` hashes each native encoder-input dot after
 VDL, CLUT/bypass, overlay and H/V interpolation as a big-endian
-`0x00RRGGBB` code (CLIO's digital encoder-input bus is the chip's native DAC
+tagged RGB888 code (CLIO's digital encoder-input bus is the chip's native DAC
 input code rather than an analog RGB approximation, per ADR-0005 §3.1),
 together with the existing framing metadata.
+Amended 2026-12-20 by ADR-0030. Driven dots use `0x0eRRGGBB` and
+blank uses `0x8e000000`. This replaces the proposed zero high byte.
 CLIO owns these codes. The renderer uses a versioned host RGB presentation
 table. Host filters apply after the canonical stream and stay outside machine
 identity. Preserve completed spans and their cursors in session output.

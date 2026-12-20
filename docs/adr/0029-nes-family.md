@@ -109,7 +109,7 @@ On current `origin/main` ([`crates/top-time/src/lib.rs`][top-time]), `DomainId` 
 
 **Merge-time tag reservation rule:** This ADR intentionally **does not hardcode tag `10`** for `DomainId::Nes`. Concurrent family epics (such as [ADR-0028], which reserves `SnesMaster = 10` and `SnesApu = 11`) may claim `10` (and `11`) before `#531` merges. **`#531` claims the next free discriminant on `main` at merge time** (`10` if `#531` lands before SNES plumbing, `12` if after) and freezes it permanently across all codecs. The exact same append-only merge-time rule applies to:
 
-- `top_bus::av::SourceId::NesPpu` (currently `0..=9`, ending at `LynxLcd = 9` in [`crates/top-bus/src/av.rs`][av-rs]).
+- `top_bus::av::SourceId::NesPpu` (assigned `12` in [`crates/top-bus/src/av.rs`][av-rs]).
 - `top_bus::guest::GuestCpu::Rp2a03` and `GuestCpu::Rp2a07` (currently `0..=5`, ending at `M65SC02 = 5` in [`crates/top-bus/src/guest.rs`][guest-rs]).
 
 #### 2.2 Profile-local half-master tick grid (`M2-grid: ok`)
@@ -243,7 +243,7 @@ Every collision class below must be verified at exclusive cuts `t − 1`, `t`, a
   - `bit 18`: `PixelCode::SOURCE_BLANK` (`1` = timed blanking interval: HSync/VSync/porch/burst or RP2C07 black encoder gate; `0` = driven colour sample). Per `S-NES-PPU` §10, any driven backdrop or driven forced-blank colour sample keeps `bit 18 == 0`, distinct from timed blanking (`bit 18 == 1`).
   - `bit 19`: `PixelCode::NES_BACKDROP` (`1` = driven backdrop / border / forced-blank palette sample; `0` = active picture pixel; `0` when `SOURCE_BLANK == 1`).
   - `bit 20`: `PixelCode::NES_BORDER_GRAY` (`1` = RP2C02 dot-326 one-dot grayscale backdrop pulse).
-  - `bits 24..=27`: `SourceId::NesPpu as u32` (for `SourceId <= 15`; full `u8` source ID is carried on `Field::source`).
+  - `bits 24..=30`: `SourceId::NesPpu as u32` (ADR-0030). Bit 31 stays clear.
   - **`VID2` invariance guarantee:** `Field::write_vid2` in [`crates/top-bus/src/av.rs`][av-rs] is **never modified**; every existing family's `VID2` byte stream remains byte-for-byte identical.
 - **Versioned NES video evidence format (`NESV` v1, XXH64 seed 0):** Canonical NES video digests hash a dedicated big-endian stream carrying raster timing metadata (so carrier phase and odd-frame skip participate in canonical verification without storing a per-line phase table):
 

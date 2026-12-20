@@ -19,7 +19,7 @@ pub const NESV_MAGIC: [u8; 4] = *b"NESV";
 /// Canonical `NESV` format version (`1`).
 pub const NESV_VERSION: u8 = 1;
 
-const NES_SOURCE_BITS: u32 = (SourceId::NesPpu as u32) << 24;
+const NES_SOURCE_BITS: u32 = SourceId::NesPpu.pixel_tag();
 
 /// Explicit 2-bit dot-class tag carried in `NESV` v1 `dot_code` bits `9..=10`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

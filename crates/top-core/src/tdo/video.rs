@@ -306,8 +306,8 @@ impl System<Tdo> {
         Some(writer.finish_source(info, SourceId::TdoClio, field.video_origin))
     }
 
-    /// Advances in `Play` mode to `target`, emitting canonical `SourceId::TdoClio`
-    /// (`0x00RRGGBB`) spans into `video`.
+    /// Advances in `Play` mode to `target`, emitting canonical tagged
+    /// `SourceId::TdoClio` RGB888 spans (ADR-0030) into `video`.
     pub fn run_tdo_until_video(
         &mut self,
         target: Time,

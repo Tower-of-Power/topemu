@@ -216,11 +216,13 @@ the Atari 2600 detector alone.
 ```rust
 // top-bus::av
 pub struct PixelCode(pub u32);
+//  Legacy layout (source-specific colour and flags)
 //  bits  0..=14  colour, as the source's DAC receives it
 //  bits 16..=17  gain: 0 normal, 1 shadow, 2 highlight
 //  bit  18       blank: no colour is driven
 //  bits 19..=23  flags the source's spec defines (what the output mux samples)
-//  bits 24..=27  SourceId
+//  bits 24..=30  SourceId where tagged, bit 31 clear
+//  RGB888 (ADR-0030) uses bits 0..=23 for RGB, 24..=30 for SourceId, 31 for blank
 
 pub struct Span  { pub start: u32, pub period: u16, pub count: u16, pub first: u32 }
 pub struct Line  { pub source: SourceId, pub raster: u16, pub origin: Time, pub spans: Range<u32> }
@@ -1137,3 +1139,5 @@ None. This decision fills the core-side contracts reserved by ADR-0006
   the CPU compositor; claims, pace-bound clauses, the pause rule, the
   operation table and the leak inventory; gate C; amendment proposals
   A1–A5. Section numbers changed throughout.
+- r3, 2026-12-20, ADR-0030 expands the §3.1 tag and distinguishes
+  legacy flags from native RGB888. The §6 stream and §7 tap are unchanged.

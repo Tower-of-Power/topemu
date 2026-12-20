@@ -656,7 +656,8 @@ impl TdoMachine {
         }
 
         if V::EMIT {
-            const ZERO_CHUNK: [PixelCode; 64] = [PixelCode(0); 64];
+            const ZERO_CHUNK: [PixelCode; 64] =
+                [PixelCode::rgb888(top_bus::av::SourceId::TdoClio, None); 64];
             let raster = self.bus.clio.vcnt();
             let period = self.bus.timebase.dot();
             let mut emitted = 0u16;

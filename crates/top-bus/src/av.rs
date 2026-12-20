@@ -2,13 +2,62 @@
 //! Native video-source observations (ADR-0005 §§3, 7).
 pub mod md_raster;
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
-/// Read the source ID in bits 24–27 before interpreting bits 19–20. MD uses
-/// [`Self::MD_TRANSPARENT`], the 32X VDP uses [`Self::MARS_THROUGH`] and
-/// [`Self::MARS_PRIORITY`], and the NES PPU uses [`Self::NES_BACKDROP`] and
-/// [`Self::NES_BORDER_GRAY`].
+/// Native DAC sample (ADR-0030). Bits 24–30 hold the tag when present.
+/// Use the field or line source to select the format. Legacy SMS, GG and
+/// TI codes can carry tag zero. The public flag masks apply to
+/// legacy sources only. RGB888 owns all 24 low bits.
 pub struct PixelCode(pub u32);
 
 impl PixelCode {
+    const RGB_BLANK: u32 = 1 << 31;
+
+    /// Embedded tag, sufficient to distinguish the mixed MD and MARS stream.
+    #[must_use]
+    pub const fn source_tag(self) -> u8 {
+        self.0.to_be_bytes()[0] & 0x7f
+    }
+
+    /// Encode a native RGB sample. `None` denotes blank.
+    ///
+    /// # Panics
+    /// Panics if the source does not use RGB888.
+    #[must_use]
+    pub const fn rgb888(source: SourceId, sample: Option<[u8; 3]>) -> Self {
+        assert!(source.uses_rgb888(), "expected an RGB888 source");
+        let payload = match sample {
+            Some([r, g, b]) => u32::from_be_bytes([0, r, g, b]),
+            None => Self::RGB_BLANK,
+        };
+        Self(source.pixel_tag() | payload)
+    }
+
+    /// Return the encoder input (black during blanking). Reject mismatched
+    /// tags and noncanonical blank words with a nonzero payload.
+    #[must_use]
+    pub const fn rgb_components(self, source: SourceId) -> Option<[u8; 3]> {
+        let [_, r, g, b] = self.0.to_be_bytes();
+        if !source.uses_rgb888()
+            || self.source_tag() != source as u8
+            || (self.is_blank(source) && r | g | b != 0)
+        {
+            return None;
+        }
+        Some([r, g, b])
+    }
+
+    /// Test blanking in a valid sample from the specified field or line.
+    /// This selects a mask without validating the tag. Use [`Self::rgb_components`]
+    /// to validate RGB input first.
+    #[must_use]
+    pub const fn is_blank(self, source: SourceId) -> bool {
+        let mask = if source.uses_rgb888() {
+            Self::RGB_BLANK
+        } else {
+            Self::SOURCE_BLANK
+        };
+        self.0 & mask != 0
+    }
+
     /// The source is blank. Driven black can have all colour bits clear.
     pub const SOURCE_BLANK: u32 = 1 << 18;
     /// MD colour-index transparency presented to the 32X mux (YS).
@@ -197,6 +246,41 @@ pub enum SourceId {
     /// 3DO CLIO digital encoder-input video scanout.
     TdoClio = 14,
 }
+
+const _: () = assert!(SourceId::TdoClio as u8 <= 0x7f);
+
+impl SourceId {
+    /// Source bits for a tagged pixel. Bit 31 is reserved for RGB blanking.
+    ///
+    /// # Panics
+    /// Panics if a future source exceeds the seven-bit tag space.
+    #[must_use]
+    pub const fn pixel_tag(self) -> u32 {
+        assert!(self as u8 <= 0x7f);
+        (self as u32) << 24
+    }
+
+    const fn uses_rgb888(self) -> bool {
+        match self {
+            Self::TdoClio => true,
+            Self::MegaDrive
+            | Self::MasterSystem
+            | Self::GameGear
+            | Self::MarsVdp
+            | Self::DiscreteTiVdp
+            | Self::ScIoBus
+            | Self::Tia
+            | Self::GbPpu
+            | Self::GbApu
+            | Self::LynxLcd
+            | Self::SnesPpu
+            | Self::SnesApu
+            | Self::NesPpu
+            | Self::NesApu => false,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum VideoStandard {
     Ntsc,
@@ -533,29 +617,66 @@ pub enum RumbleMotor {
 
 #[cfg(test)]
 mod tests {
-    use super::SourceId;
+    use super::{PixelCode, SourceId};
+
+    #[test]
+    fn pixel_tags_and_rgb_blanking_are_disjoint() {
+        assert_eq!(size_of::<PixelCode>(), 4);
+        for tag in [16u8, 19, 127] {
+            for blank in [0, 0x80] {
+                let code = PixelCode(u32::from_be_bytes([tag | blank, 0xff, 0xff, 0xff]));
+                assert_eq!(code.source_tag(), tag);
+            }
+        }
+        let source = SourceId::TdoClio;
+        for red in 0..=255 {
+            let rgb = [red, 255, 255];
+            let code = PixelCode::rgb888(source, Some(rgb));
+            assert_eq!(code.rgb_components(source), Some(rgb));
+            assert!(!code.is_blank(source));
+            assert_eq!(code.rgb_components(SourceId::MegaDrive), None);
+        }
+        let blank = PixelCode::rgb888(source, None);
+        assert_eq!(blank.0, 0x8e00_0000);
+        assert!(blank.is_blank(source));
+        assert_eq!(PixelCode(blank.0 | 1).rgb_components(source), None);
+        assert!(PixelCode(PixelCode::SOURCE_BLANK).is_blank(SourceId::GameGear));
+    }
+
+    #[test]
+    #[should_panic(expected = "expected an RGB888 source")]
+    fn legacy_sources_cannot_encode_rgb888() {
+        let _ = PixelCode::rgb888(SourceId::GbPpu, Some([0; 3]));
+    }
 
     #[test]
     fn native_video_source_ids_are_stable_in_recordings() {
+        const SOURCES: [SourceId; 15] = [
+            SourceId::MegaDrive,
+            SourceId::MasterSystem,
+            SourceId::GameGear,
+            SourceId::MarsVdp,
+            SourceId::DiscreteTiVdp,
+            SourceId::ScIoBus,
+            SourceId::Tia,
+            SourceId::GbPpu,
+            SourceId::GbApu,
+            SourceId::LynxLcd,
+            SourceId::SnesPpu,
+            SourceId::SnesApu,
+            SourceId::NesPpu,
+            SourceId::NesApu,
+            SourceId::TdoClio,
+        ];
+        const {
+            let mut i = 0;
+            while i < SOURCES.len() {
+                assert!(SOURCES[i].pixel_tag() <= 0x7f00_0000);
+                i += 1;
+            }
+        }
         assert_eq!(
-            [
-                SourceId::MegaDrive,
-                SourceId::MasterSystem,
-                SourceId::GameGear,
-                SourceId::MarsVdp,
-                SourceId::DiscreteTiVdp,
-                SourceId::ScIoBus,
-                SourceId::Tia,
-                SourceId::GbPpu,
-                SourceId::GbApu,
-                SourceId::LynxLcd,
-                SourceId::SnesPpu,
-                SourceId::SnesApu,
-                SourceId::NesPpu,
-                SourceId::NesApu,
-                SourceId::TdoClio,
-            ]
-            .map(|source| source as u8),
+            SOURCES.map(|source| source as u8),
             [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
         );
     }
