@@ -4,6 +4,8 @@
 //! Placeholder for M-3DO (epic #422). Research cuts place subsystem hardware
 //! specifications into the submodules below.
 
+pub mod audio;
+mod audio_coeffs;
 pub mod board;
 pub mod bus;
 pub mod config;
@@ -18,12 +20,18 @@ pub mod video;
 pub mod xbus;
 
 #[cfg(test)]
+mod audio_tests;
+#[cfg(test)]
 mod drive_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod video_tests;
 
+pub use audio::{
+    AUDIO_CHUNK, AUDIO_RATE, AUDIO_VERSION, RESAMPLER_DEN, RESAMPLER_NUM, TDO_AUDIO_SOURCE_ID,
+    TdoAudioState,
+};
 pub use bus::{
     DRAM_KEY, DRAM_LEN, NVRAM_KEY, NVRAM_LEN, TdoBoardState, UNCLAIMED_WORD, VRAM_KEY, VRAM_LEN,
 };
@@ -32,8 +40,8 @@ pub use config::{
     TdoFirmware, TdoFirmwareClass, TdoProfile,
 };
 pub use machine::{
-    ARM_MASTER_ID, MADAM_SPORT_MASTER_ID, MADAM_VDL_MASTER_ID, PBUS_MASTER_ID, Tdo, TdoMachine,
-    XBUS_DMA_MASTER_ID,
+    ARM_MASTER_ID, AUDIO_DMA_MASTER_ID, MADAM_SPORT_MASTER_ID, MADAM_VDL_MASTER_ID, PBUS_MASTER_ID,
+    Tdo, TdoMachine, XBUS_DMA_MASTER_ID,
 };
 pub use nvram::{TdoFrameDisposition, TdoNvramProfiles};
 pub use pbus_chain::{PBUS_CHUNK, PBUS_SLOTS, PBUS_VERSION, TdoController, TdoPbusState};

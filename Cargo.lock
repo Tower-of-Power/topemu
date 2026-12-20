@@ -3298,6 +3298,7 @@ dependencies = [
  "top-cart",
  "top-cheats",
  "top-clio",
+ "top-dspp",
  "top-gb-apu",
  "top-gb-ppu",
  "top-io",

@@ -2,6 +2,7 @@
 //! MADAM `0x0000..=0x07FC` register decode, abort latching, fences and wait states.
 
 use crate::Madam;
+use crate::audio_dma::AUDIO_DMA_IDLE;
 use crate::state::{
     ABORT_MASK, DMA_PBUS_LEN_INDEX, DMA_VDL_HEAD_INDEX, HCNT_MASK, MATRIX_CTRL_MASK,
     MATRIX_STATUS_MASK, STATUS_MASK,
@@ -195,8 +196,11 @@ impl Madam {
             0x0238 => self.state.fence[2] = value,
             0x023C => self.state.fence[3] = value,
             0x0300..=0x03FC => self.state.mmu_slots[((offset - 0x0300) / 4) as usize] = value,
+            0x0400..=0x04CC | 0x0500..=0x053C => self.write_audio_dma_word(offset, value),
             0x0570..=0x057C => self.write_pbus_word(offset, value),
-            0x0400..=0x05FC => self.state.dma_stack[((offset - 0x0400) / 4) as usize] = value,
+            0x04D0..=0x04FC | 0x0540..=0x056C | 0x0580..=0x05FC => {
+                self.state.dma_stack[((offset - 0x0400) / 4) as usize] = value;
+            }
             0x0600..=0x069C => self.state.matrix_stack[((offset - 0x0600) / 4) as usize] = value,
             0x07F0 => self.state.matrix_ctrl |= value & MATRIX_CTRL_MASK,
             0x07F4 => self.state.matrix_ctrl &= !(value & MATRIX_CTRL_MASK),
@@ -353,6 +357,10 @@ impl Madam {
         self.state.status &= !(STATUS_CEL_ON | STATUS_CEL_PAUSED | STATUS_PAUSE_REQ);
         self.state.mctl &= !mctl::PBUS_DMA;
         self.state.pbus_effect = None;
+        self.state.audio_channel = AUDIO_DMA_IDLE;
+        self.state.audio_beats_left = 0;
+        self.state.audio_effect = None;
+        self.state.audio_gap_until = 0;
     }
 }
 

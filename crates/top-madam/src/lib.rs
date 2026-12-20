@@ -747,6 +747,7 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
 
+mod audio_dma;
 mod pbus_dma;
 mod regs;
 pub mod sport;
@@ -756,6 +757,10 @@ pub mod vdl_dma;
 #[cfg(test)]
 mod tests;
 
+pub use audio_dma::{
+    AUDIO_BURST_WORDS, AUDIO_DMA_IDLE, AUDIO_INTER_BURST_B_TICKS, AudioDmaBeat, AudioDmaDirection,
+    EI_CHANNEL_COUNT, EO_CHANNEL_COUNT, EO_CRC_BASE, is_audio_crc,
+};
 pub use pbus_dma::PbusBeat;
 pub use regs::{MadamBusRegion, abort, mctl};
 pub use sport::{
@@ -773,7 +778,7 @@ use top_state::StateError;
 /// Savestate chunk tag.
 pub const CHUNK: [u8; 4] = *b"MADA";
 /// Savestate chunk version.
-pub const VERSION: u16 = 3;
+pub const VERSION: u16 = 4;
 /// MADAM register window size in bytes (`0x0330_0000..=0x0330_07FF`).
 pub const WINDOW_SIZE: u32 = 0x800;
 
