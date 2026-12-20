@@ -59,6 +59,7 @@ pub(crate) enum ListedDisc {
     MegaCd,
     X32Cd,
     NeoGeoCd,
+    Tdo,
     MegaLd,
     Ambiguous,
 }
@@ -268,8 +269,11 @@ fn inspect_disc(
         game.disc = match evidence.identification {
             DiscIdentification::Identified(DiscFamily::Sega) => Some(ListedDisc::MegaCd),
             DiscIdentification::Identified(DiscFamily::NeoGeoCd) => Some(ListedDisc::NeoGeoCd),
+            DiscIdentification::Identified(DiscFamily::Tdo) => Some(ListedDisc::Tdo),
             DiscIdentification::Ambiguous { .. } => Some(ListedDisc::Ambiguous),
-            _ => None,
+            DiscIdentification::Unidentified
+            | DiscIdentification::AudioOnly
+            | DiscIdentification::Empty => None,
         };
         if game.disc != Some(ListedDisc::MegaCd) {
             return Ok(game.disc.map(|_| game));
@@ -317,7 +321,7 @@ fn inspect_disc(
         if playlist
             && matches!(
                 evidence.identification,
-                DiscIdentification::Identified(DiscFamily::NeoGeoCd)
+                DiscIdentification::Identified(DiscFamily::NeoGeoCd | DiscFamily::Tdo)
                     | DiscIdentification::Ambiguous { .. }
             )
         {
