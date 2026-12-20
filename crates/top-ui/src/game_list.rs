@@ -657,6 +657,9 @@ impl GameList {
     pub(crate) fn reset_picture_device(&mut self) {
         self.pictures.reset_device();
         self.details.reset_picture_device();
+        // The shelf's textures go with the device; the retained thumbnails
+        // make them again on the next pass.
+        self.shelf_textures.clear();
     }
 
     /// The columns drawn now. The System column steps aside while a single

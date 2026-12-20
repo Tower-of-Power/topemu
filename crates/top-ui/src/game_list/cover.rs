@@ -191,7 +191,7 @@ pub(crate) fn balance_lines(
         }))
         .collect();
     #[allow(clippy::cast_precision_loss)] // A title has few words.
-    let line = |start: usize, end: usize| {
+    let line_width = |start: usize, end: usize| {
         starts[end] - starts[start] + (end - start).saturating_sub(1) as f32 * space
     };
     // best[lines][end]: the shortest longest line splitting words 0..end
@@ -202,7 +202,7 @@ pub(crate) fn balance_lines(
     for lines in 1..=most {
         for end in lines..=words {
             for start in (lines - 1)..end {
-                let longest = best[lines - 1][start].0.max(line(start, end));
+                let longest = best[lines - 1][start].0.max(line_width(start, end));
                 if longest < best[lines][end].0 {
                     best[lines][end] = (longest, start);
                 }
@@ -433,6 +433,7 @@ mod tests {
             System::NeoGeoCd,
             System::MegaLd,
             System::Unidentified,
+            System::All,
         ] {
             assert_eq!(BoxAspect::of(system), BoxAspect::Standard, "{system:?}");
         }
