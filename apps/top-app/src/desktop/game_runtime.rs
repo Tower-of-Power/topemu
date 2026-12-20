@@ -323,6 +323,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         self.debugger.command_result(&game.view, &action, outcome);
                         game.refresh = true;
                     }
+                    (Some(Pending::ExportTdoNvram(path)), Ok(Reply::State(bytes))) => {
+                        match super::tdo_nvram::export_new(&path, &bytes) {
+                            Ok(()) => self.notify(t!("tdo-nvram-exported"), 2.),
+                            Err(error) => self.report(error),
+                        }
+                    }
                     (Some(Pending::ExportBram(path)), Ok(Reply::State(bytes))) => {
                         match atomic_replace(&path, &bytes) {
                             Ok(()) => self.notify("Exported backup RAM".into(), 2.),

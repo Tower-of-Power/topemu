@@ -206,11 +206,17 @@ pub enum ConsoleBoot {
     MegaLdUsa,
     MegaLdJapan,
     NeoGeoCd,
+    Tdo,
 }
 
 impl ConsoleBoot {
     /// Every one, in the order the menus list them.
-    pub const ALL: [Self; 3] = [Self::MegaLdUsa, Self::MegaLdJapan, Self::NeoGeoCd];
+    pub const ALL: [Self; 4] = [
+        Self::MegaLdUsa,
+        Self::MegaLdJapan,
+        Self::NeoGeoCd,
+        Self::Tdo,
+    ];
 
     /// The catalogue message that names the item (`shell.ftl`).
     #[must_use]
@@ -219,6 +225,7 @@ impl ConsoleBoot {
             Self::MegaLdUsa => "shell-menu-console-mega-ld-usa",
             Self::MegaLdJapan => "shell-menu-console-mega-ld-japan",
             Self::NeoGeoCd => "shell-menu-console-neo-geo-cd",
+            Self::Tdo => "tdo-start-console",
         }
     }
 }

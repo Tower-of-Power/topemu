@@ -66,6 +66,7 @@ pub(crate) const fn shader_key(system: System) -> &'static str {
         System::Sg1000 => "shader.sega.sg1000",
         System::NeoGeo => "shader.snk.neogeo",
         System::NeoGeoCd => "shader.snk.ngcd",
+        System::Tdo => "shader.3do.tdo",
         System::NeoGeoPocket => "shader.snk.ngp",
         System::NeoGeoPocketColor => "shader.snk.ngpc",
         System::Unidentified => "shader.unidentified",
@@ -267,6 +268,7 @@ pub(crate) const fn system_for_family(family: top_content::Family) -> System {
 /// never reaches it.
 pub(crate) struct DesktopOptions {
     ngcd: VideoOptions,
+    tdo: VideoOptions,
     md: MdDesktopOptions,
     mars: MdDesktopOptions,
     x32cd: MdDesktopOptions,
@@ -376,6 +378,13 @@ impl Default for DesktopOptions {
         schema.push(guest_diagnostics.clone());
         // Neo Geo CD's own shader row (#1223), on its Video tab; saved
         // globally as `shader.snk.ngcd`, apart from the cartridge systems.
+        let mut tdo_rows = crate::launch::tdo::options();
+        tdo_rows.push(shader.clone());
+        let tdo = VideoOptions {
+            rows: tdo_rows,
+            categories: vec![crate::launch::tdo::category(), video_category.clone()],
+            shader_context: None,
+        };
         let mut ngcd_rows = crate::launch::ngcd::options().to_vec();
         ngcd_rows.push(shader.clone());
         let ngcd = VideoOptions {
@@ -401,6 +410,7 @@ impl Default for DesktopOptions {
             sg1000,
             sc3000: sc_computer,
             ngcd,
+            tdo,
             a2600,
             gb,
             lynx,
@@ -560,6 +570,26 @@ impl DesktopOptions {
         &self.guest_diagnostics
     }
 
+    pub(crate) fn localize_tdo(&mut self, locale: &top_i18n::LocaleSnapshot) {
+        let (mut rows, category) = top_i18n::with_locale(locale, || {
+            (
+                crate::launch::tdo::options(),
+                crate::launch::tdo::category(),
+            )
+        });
+        rows.extend(
+            self.tdo
+                .rows
+                .iter()
+                .filter(|row| row.key == SHADER_KEY)
+                .cloned(),
+        );
+        self.tdo.rows = rows;
+        if let Some(general) = self.tdo.categories.first_mut() {
+            *general = category;
+        }
+    }
+
     pub fn set_ngcd_status(&mut self, status: &crate::launch::ngcd::ProfileStatus) {
         let game = &mut self.ngcd.categories[0];
         if game.description != status.text {
@@ -636,6 +666,7 @@ impl DesktopOptions {
             System::NeoGeo => (&self.neogeo, Layout::NeoGeo, None, None, false),
             System::Nes => (&self.nes, Layout::Nes, None, None, false),
             System::Snes => (&self.snes, Layout::Snes, None, None, false),
+            System::Tdo => (&self.tdo, Layout::Snes, None, None, false),
             System::NeoGeoCd => (&self.ngcd, Layout::NeoGeoCd, None, None, false),
             System::NeoGeoPocket | System::NeoGeoPocketColor => (
                 &self.ngp,

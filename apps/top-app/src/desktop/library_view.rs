@@ -364,7 +364,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         Some(ListedDisc::X32Cd) => System::X32Cd,
                         Some(ListedDisc::MegaLd) => System::MegaLd,
                         Some(ListedDisc::NeoGeoCd) => System::NeoGeoCd,
-                        Some(ListedDisc::Tdo | ListedDisc::Ambiguous) => System::Unidentified,
+                        Some(ListedDisc::Tdo) => System::Tdo,
+                        Some(ListedDisc::Ambiguous) => System::Unidentified,
                         None => catalogue_system(game.family, game.pbc),
                     },
                     size_bytes: Some(game.size),
@@ -483,14 +484,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         };
         let source = game.source.clone();
         let disc = game.disc;
-        if disc == Some(ListedDisc::Ambiguous) {
-            self.report("Play this disc to choose its system, then open Game settings.");
-            return;
-        }
-        if disc == Some(ListedDisc::Tdo) {
-            self.report("3DO launch and settings are not available yet.");
-            return;
-        }
         if let Some(key) = self
             .game
             .as_ref()
@@ -506,6 +499,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             })
         {
             self.show_library_settings(opener, id, key, source);
+            return;
+        }
+        if disc == Some(ListedDisc::Ambiguous) {
+            self.report("Play this disc to choose its system, then open Game settings.");
             return;
         }
         let folders = self.folders.clone();
@@ -527,17 +524,24 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         .map(|staged| (staged.key, staged.source))
                         .map_err(|refusal| io::Error::other(refusal.problem.summary))
                     }
-                    Some(ListedDisc::NeoGeoCd) => crate::launch::ngcd::probe(
+                    Some(ListedDisc::NeoGeoCd | ListedDisc::Tdo) => crate::launch::ngcd::probe(
                         &source.path,
                         &top_content::ImportOptions::new(),
                         &crate::launch::ngcd::stream_options(&folders, &config),
                     )
-                    .map(|probe| (probe.key(), source))
+                    .map(|probe| {
+                        let key = if disc == Some(ListedDisc::Tdo) {
+                            crate::launch::tdo::disc_key(&probe.disc)
+                        } else {
+                            probe.key()
+                        };
+                        (key, source)
+                    })
                     .map_err(io::Error::other),
                     Some(ListedDisc::MegaLd) => {
                         crate::launch::mld::game_key(&source.path).map(|key| (key, source))
                     }
-                    Some(ListedDisc::Ambiguous | ListedDisc::Tdo) => {
+                    Some(ListedDisc::Ambiguous) => {
                         unreachable!("checked before spawning")
                     }
                     None => crate::launch::read(&source)

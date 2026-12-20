@@ -363,6 +363,7 @@ pub enum SettingsEdit {
         action: String,
     },
     PrepareNgcdUniverseCard,
+    OpenTdoNvram,
     /// The interface language from the footer's picker (ADR-0023). The
     /// shell saves it and gives the bridge a new locale snapshot.
     Language(top_i18n::LanguageSetting),
@@ -1758,6 +1759,9 @@ impl OpenSettings {
             }
             if let Some(note) = model.system_note {
                 ui.label(RichText::new(note).color(ui.visuals().warn_fg_color));
+            }
+            if system == System::Tdo && ui.button(t!("tdo-nvram")).clicked() {
+                edits.push(SettingsEdit::OpenTdoNvram);
             }
             if system == System::NeoGeoCd
                 && let Some(prep) = model.ngcd_card_prep

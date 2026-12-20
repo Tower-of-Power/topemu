@@ -344,6 +344,7 @@ pub enum ShellCommand {
     ImportCdBram,
     ExportCdBram,
     OpenNeoGeoCd,
+    OpenTdo,
     OpenMegaLd {
         japan: bool,
     },
@@ -2219,11 +2220,9 @@ impl Shell {
                     menu_role(ui, &picker_button, Role::MenuItem);
                     item_focus(ui, &picker_button);
                     let picker = picker_button.clicked();
-                    if model
-                        .status
-                        .cd
-                        .is_some_and(|disc| disc.kind != DiscKind::NeoGeoCd)
-                    {
+                    if model.status.cd.is_some_and(|disc| {
+                        !matches!(disc.kind, DiscKind::NeoGeoCd | DiscKind::Tdo)
+                    }) {
                         menu_item(
                             ui,
                             &t!("shell-menu-import-backup-ram"),
@@ -2234,6 +2233,19 @@ impl Shell {
                         menu_item(
                             ui,
                             &t!("shell-menu-export-backup-ram"),
+                            true,
+                            ShellCommand::ExportCdBram,
+                            out,
+                        );
+                    }
+                    if model
+                        .status
+                        .cd
+                        .is_some_and(|disc| disc.kind == DiscKind::Tdo)
+                    {
+                        menu_item(
+                            ui,
+                            &t!("tdo-nvram-working-export"),
                             true,
                             ShellCommand::ExportCdBram,
                             out,
@@ -3149,6 +3161,7 @@ const fn console_command(boot: ConsoleBoot) -> ShellCommand {
         ConsoleBoot::MegaLdUsa => ShellCommand::OpenMegaLd { japan: false },
         ConsoleBoot::MegaLdJapan => ShellCommand::OpenMegaLd { japan: true },
         ConsoleBoot::NeoGeoCd => ShellCommand::OpenNeoGeoCd,
+        ConsoleBoot::Tdo => ShellCommand::OpenTdo,
     }
 }
 

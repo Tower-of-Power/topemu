@@ -40,6 +40,7 @@ pub enum System {
     Lynx,
     Nes,
     Snes,
+    Tdo,
 }
 
 pub struct SystemInfo {
@@ -67,8 +68,9 @@ const fn info(
 }
 
 impl System {
-    pub const ROWS: [Self; 21] = [
+    pub const ROWS: [Self; 22] = [
         Self::All,
+        Self::Tdo,
         Self::Atari2600,
         Self::Lynx,
         Self::GameBoy,
@@ -96,6 +98,13 @@ impl System {
         let [md, mcd, s32x, sms, gg, sg] = DARK.system;
         match self {
             Self::All => info("all", "All Games", "All Games", DARK.text, ""),
+            Self::Tdo => info(
+                "3do.tdo",
+                "3DO",
+                "3DO",
+                Color32::from_rgb(221, 175, 85),
+                "3DO",
+            ),
             Self::Atari2600 => info(
                 "atari.2600",
                 "Atari - 2600",
@@ -203,7 +212,8 @@ impl System {
         }
     }
 
-    pub const CATALOG: [Self; 19] = [
+    pub const CATALOG: [Self; 20] = [
+        Self::Tdo,
         Self::Atari2600,
         Self::Lynx,
         Self::GameBoy,

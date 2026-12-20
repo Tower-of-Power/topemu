@@ -1,4 +1,144 @@
 // SPDX-License-Identifier: MPL-2.0
+/// Sample each 3DO screen against its own viewport and published controller devices.
+pub(super) fn tdo_pointer<B>(
+    ui: &Ui,
+    output: &top_ui::shell::ShellOutput,
+    presenter: &crate::presenter::Presenter<B>,
+    main: Option<&super::Running>,
+    compare: Option<&super::compare::Compare>,
+    enabled: bool,
+) {
+    let capture_two = if output.game_only {
+        super::compare::Compare::active_two(compare)
+    } else {
+        None
+    };
+    if let Some(game) = capture_two {
+        send_tdo_pointer(
+            ui,
+            Some(game),
+            output.video_rect,
+            presenter
+                .compare
+                .as_ref()
+                .and_then(|frame| frame.gun_geometry),
+            enabled,
+        );
+        return;
+    }
+    for (game, image, geometry) in [
+        (
+            main,
+            output.video_rect,
+            presenter
+                .picture
+                .as_ref()
+                .and_then(|frame| frame.gun_geometry),
+        ),
+        (
+            compare.map(super::compare::Compare::running),
+            output.compare_rect,
+            presenter
+                .compare
+                .as_ref()
+                .and_then(|frame| frame.gun_geometry),
+        ),
+    ] {
+        send_tdo_pointer(ui, game, image, geometry, enabled);
+    }
+}
+
+fn send_tdo_pointer(
+    ui: &Ui,
+    game: Option<&super::Running>,
+    image: Option<Rect>,
+    geometry: Option<GunGeometry>,
+    enabled: bool,
+) {
+    let Some(game) = game.filter(|game| crate::launch::tdo::game_key(&game.key)) else {
+        return;
+    };
+    let status = game.core.runtime.status();
+    if status.paused {
+        return;
+    }
+    let live =
+        enabled && game.input_gate.is_open() && image.is_some() && !top_ui::blocks_game_input(ui);
+    for (port, device) in [0, 1]
+        .into_iter()
+        .zip([status.port_one_device, status.port_two_device])
+    {
+        if let Some(kind) = tdo_pointer_event(ui, port, device, image, geometry, live) {
+            let _ = game.core.runtime.send(
+                0,
+                top_runtime::Command::Input(top_host_api::HostEvent { at: None, kind }),
+            );
+        }
+    }
+}
+
+fn tdo_pointer_event(
+    ui: &Ui,
+    port: u32,
+    device: Option<u32>,
+    image: Option<Rect>,
+    geometry: Option<GunGeometry>,
+    live: bool,
+) -> Option<top_host_api::HostEventKind> {
+    use top_host_api::HostEventKind;
+    let (point, buttons) = ui.input(|input| {
+        let point = input.pointer.hover_pos();
+        let held =
+            |button| input.pointer.button_down(button) || input.pointer.button_pressed(button);
+        let buttons = u8::from(held(PointerButton::Primary))
+            | (u8::from(held(PointerButton::Secondary)) << 1)
+            | (u8::from(held(PointerButton::Middle)) << 2)
+            | (u8::from(input.key_down(Key::Enter)) << 3)
+            | (u8::from(input.key_down(Key::C)) << 4);
+        (point, buttons)
+    });
+    let point = point
+        .filter(|point| live && !top_ui::game_pointer_blocked(ui, [point.x, point.y]))
+        .map(|point| {
+            let scale = ui.pixels_per_point();
+            [point.x * scale, point.y * scale]
+        });
+    let buttons = if point.is_some() { buttons } else { 0 };
+    match device {
+        Some(2) => {
+            let over = point
+                .zip(image)
+                .is_some_and(|(point, image)| contains(image, point));
+            let motion = if over {
+                trackball(ui, image, buttons)
+            } else {
+                top_host_api::TrackballInput::default()
+            };
+            Some(HostEventKind::Mouse {
+                port,
+                dx: i32::from(motion.delta[0]),
+                dy: -i32::from(motion.delta[1]),
+                buttons: motion.buttons,
+            })
+        }
+        Some(4) => {
+            let mut input = point.zip(image.zip(geometry)).map_or_else(
+                GunInput::default,
+                |(point, (image, geometry))| {
+                    top_gfx::gun_aim(point.map(f64::from), image, geometry)
+                },
+            );
+            input.buttons = buttons;
+            Some(HostEventKind::Gun {
+                port,
+                secondary: false,
+                input,
+            })
+        }
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod corpus;
 

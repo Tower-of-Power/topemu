@@ -299,7 +299,13 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             .library
             .listed()
             .into_iter()
-            .filter_map(|(_, game)| database_system(game.family))
+            .filter_map(|(_, game)| {
+                if game.disc == Some(crate::library::ListedDisc::Tdo) {
+                    Some("tdo")
+                } else {
+                    database_system(game.family)
+                }
+            })
             .collect();
     }
 
@@ -310,11 +316,14 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 .library
                 .listed()
                 .into_iter()
-                .filter(|(_, game)| game.disc.is_none())
+                .filter(|(_, game)| {
+                    matches!(game.disc, None | Some(crate::library::ListedDisc::Tdo))
+                })
                 .map(|(id, game)| hashes::Job {
                     id,
                     source: game.source.clone(),
                     family: game.family,
+                    tdo: game.disc == Some(crate::library::ListedDisc::Tdo),
                     media: hashes::Media::Read,
                 })
                 .collect();

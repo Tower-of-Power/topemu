@@ -66,7 +66,7 @@ pub(crate) enum ListedDisc {
 
 impl Listed {
     pub fn title(&self) -> String {
-        if self.disc == Some(ListedDisc::MegaLd)
+        if matches!(self.disc, Some(ListedDisc::MegaLd | ListedDisc::Tdo))
             && let Some(title) = &self.details.header_name
         {
             return title.clone();
@@ -275,6 +275,9 @@ fn inspect_disc(
             | DiscIdentification::AudioOnly
             | DiscIdentification::Empty => None,
         };
+        if game.disc == Some(ListedDisc::Tdo) {
+            game.details.header_name = crate::launch::tdo::opera_title(evidence);
+        }
         if game.disc != Some(ListedDisc::MegaCd) {
             return Ok(game.disc.map(|_| game));
         }

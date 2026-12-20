@@ -28,6 +28,7 @@ pub(super) struct Job {
     pub id: GameId,
     pub source: Source,
     pub family: Option<Family>,
+    pub tdo: bool,
     pub media: Media,
 }
 
@@ -43,6 +44,8 @@ pub(super) enum Media {
 struct CachedHash {
     stamp: Stamp,
     normalize_md: bool,
+    #[serde(default)]
+    tdo: bool,
     crc32: u32,
     md5: [u8; 16],
     sha1: [u8; 20],
@@ -80,7 +83,16 @@ thread_local! {
     pub(super) static PAYLOAD_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+#[cfg(test)]
 fn lookup(job: &Job, prev: Option<&CachedHash>) -> io::Result<CachedHash> {
+    lookup_with(job, prev, None)
+}
+
+fn lookup_with(
+    job: &Job,
+    prev: Option<&CachedHash>,
+    disc: Option<(&top_content::StreamOptions, &AtomicBool)>,
+) -> io::Result<CachedHash> {
     let stamp = match job.media {
         Media::Read => Stamp::read(&job.source.path),
         Media::Saved(stamp) => stamp,
@@ -90,13 +102,44 @@ fn lookup(job: &Job, prev: Option<&CachedHash>) -> io::Result<CachedHash> {
         job.family,
         Some(Family::MegaDrive | Family::S32x | Family::Snes | Family::Nes)
     );
-    if let Some(prev) =
-        prev.filter(|entry| entry.stamp == stamp && entry.normalize_md == normalize_md)
-    {
+    if let Some(prev) = prev.filter(|entry| {
+        entry.stamp == stamp
+            && entry.normalize_md == normalize_md
+            && entry.tdo == job.tdo
+            // CUE/ISO file stamps only cover the sheet file, not sibling binary tracks,
+            // so `Media::Read` re-probes 3DO discs instead of reusing a single-file stamp.
+            && (!job.tdo || matches!(job.media, Media::Saved(_)))
+    }) {
         return Ok(prev.clone());
     }
     if matches!(job.media, Media::Saved(_)) {
         return Err(io::ErrorKind::NotFound.into());
+    }
+    if job.tdo {
+        let (stream, stop) = disc.ok_or(io::ErrorKind::InvalidInput)?;
+        let cancelled = || stop.load(Ordering::Acquire);
+        let options = top_content::ImportOptions::cancelling(&cancelled);
+        let probe = crate::launch::ngcd::probe(&job.source.path, &options, stream)
+            .map_err(io::Error::other)?;
+        if probe.evidence.identification
+            != top_content::DiscIdentification::Identified(top_content::DiscFamily::Tdo)
+            || Stamp::read(&job.source.path) != Some(stamp)
+        {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let sha1 = probe
+            .disc
+            .data_track_raw_sha1()
+            .ok_or(io::ErrorKind::NotFound)?;
+        return Ok(CachedHash {
+            stamp,
+            normalize_md: false,
+            tdo: true,
+            crc32: 0,
+            md5: [0; 16],
+            sha1,
+            save_key: crate::launch::tdo::disc_key(&probe.disc),
+        });
     }
     #[cfg(test)]
     PAYLOAD_READS.set(PAYLOAD_READS.get() + 1);
@@ -149,6 +192,7 @@ fn lookup(job: &Job, prev: Option<&CachedHash>) -> io::Result<CachedHash> {
     Ok(CachedHash {
         stamp,
         normalize_md,
+        tdo: false,
         crc32,
         md5,
         sha1,
@@ -305,6 +349,7 @@ pub(super) fn run(
     let mut order: VecDeque<_> = jobs.iter().map(|job| job.id).collect();
     let mut pending: HashMap<_, _> = jobs.into_iter().map(|job| (job.id, job)).collect();
     let saves = Saves::read(folders, config);
+    let disc = crate::launch::ngcd::stream_options(folders, config);
     let mut cancelled = false;
     while !pending.is_empty() && !stop.load(Ordering::Acquire) {
         let preferred = priority
@@ -321,7 +366,7 @@ pub(super) fn run(
             break;
         };
         let key = source_key(&job.source);
-        if let Ok(result) = lookup(&job, previous.get(&key)) {
+        if let Ok(result) = lookup_with(&job, previous.get(&key), Some((&disc, stop))) {
             let hashes = CartridgeHashes {
                 crc32: result.crc32,
                 md5: result.md5,
@@ -329,7 +374,7 @@ pub(super) fn run(
             };
             let local = LocalGame {
                 hashes,
-                has_saves: saves.has(&job, &result.save_key),
+                has_saves: !job.tdo && saves.has(&job, &result.save_key),
                 save_key: result.save_key.as_str().into(),
             };
             current.insert(key, result);
@@ -393,6 +438,7 @@ mod tests {
             id: GameId(1),
             source: Source::file(file),
             family: Some(Family::MegaDrive),
+            tdo: false,
             media: Media::Read,
         };
         let loose = job(&loose);
@@ -440,6 +486,7 @@ mod tests {
             id: GameId(1),
             source: Source::file(&path),
             family: Some(Family::MegaDrive),
+            tdo: false,
             media: Media::Read,
         };
         let seeded = lookup(&job, None).unwrap();
@@ -468,6 +515,7 @@ mod cancellation_tests {
                 .map(|id| Job {
                     id: GameId(id),
                     family: None,
+                    tdo: false,
                     media: Media::Read,
                     source: Source::file(temp.path().join(format!("{id}.bin"))),
                 })
@@ -533,6 +581,7 @@ mod cancellation_tests {
             id: GameId(1),
             source,
             family: None,
+            tdo: false,
             media: Media::Read,
         };
         assert!(lookup(&job, None).is_err());

@@ -22,6 +22,7 @@ pub mod notice;
 pub mod pad;
 pub mod save_thumbnails;
 pub mod settings;
+pub mod tdo_nvram;
 pub mod theme;
 pub mod vdp;
 pub mod xband;

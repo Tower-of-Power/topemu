@@ -150,14 +150,21 @@ impl TdoSession {
         })
     }
 
-    pub(super) fn install_reboot(&mut self, system: System<Tdo>, instance: NonZeroU64) {
+    pub(super) fn install_reboot(&mut self, mut system: System<Tdo>, instance: NonZeroU64) {
+        // Power cycling the console leaves the control-port chain attached.
+        for (slot, attached) in (0u8..).zip(self.attached) {
+            let device = self.requested_port(self.cut(), slot).unwrap_or(attached);
+            let _ = system.tdo_set_controller(slot, device.neutral());
+            if let Some(port) = self.attached.get_mut(usize::from(slot)) {
+                *port = device;
+            }
+        }
         self.system = system;
         self.instance = instance;
         self.states = state::Tools::new(&self.system);
         self.slots.clear();
         self.pending.clear();
         self.history.clear();
-        self.attached = initial_ports();
         self.predictor = None;
         self.gate = IntegrityGate::default();
         self.clear_output();
@@ -547,6 +554,15 @@ impl CoreSession for TdoSession {
             } else {
                 Err(EventError::Unsupported)
             };
+        }
+        // A host can poll both pad seats even when a pointer or no device is attached.
+        if let HostEventKind::Pad { port, .. } = event.kind {
+            if matches!(
+                self.requested_port(at, port_slot(port)?),
+                Some(Port::None | Port::Mouse | Port::Gun)
+            ) {
+                return Ok(());
+            }
         }
         let input = self.host_input(at, event.kind)?;
         self.submit_input(at, input)

@@ -363,20 +363,26 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 x32cd: false,
             });
         }
-        let title = staged.mld().map_or_else(
-            || {
-                staged.patch_title.clone().unwrap_or_else(|| {
-                    if let Some(lr) = staged.libretro()
-                        && lr.rom_path.is_none()
-                    {
-                        lr.core_name.clone()
-                    } else {
-                        staged.source.title()
-                    }
-                })
-            },
-            |media| media.title.clone(),
-        );
+        let title = staged
+            .tdo_titles()
+            .and_then(|titles| titles.first())
+            .cloned()
+            .unwrap_or_else(|| {
+                staged.mld().map_or_else(
+                    || {
+                        staged.patch_title.clone().unwrap_or_else(|| {
+                            if let Some(lr) = staged.libretro()
+                                && lr.rom_path.is_none()
+                            {
+                                lr.core_name.clone()
+                            } else {
+                                staged.source.title()
+                            }
+                        })
+                    },
+                    |media| media.title.clone(),
+                )
+            });
         Running {
             live_m92,
             diagnostic_run,
@@ -385,6 +391,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             rom_sha1,
             no_disc: staged.no_disc().is_some()
                 || staged.ngcd_titles().is_some_and(<[String]>::is_empty)
+                || staged.tdo_titles().is_some_and(<[String]>::is_empty)
                 || staged.mld().is_some_and(|media| media.titles.is_empty()),
             ngcd: staged.ngcd_titles().is_some(),
             guest_rom: super::guest::rom(&staged),
@@ -850,7 +857,23 @@ pub(super) fn staged_disc(staged: &launch::Staged) -> Option<super::disc::Mounte
             x32cd: false,
         })
     };
-    sega_cd().or_else(ngcd).or_else(mld)
+    let tdo = || {
+        staged.tdo_titles().map(|titles| super::disc::Mounted {
+            reading: top_ui::shell::DiscReading {
+                kind: top_ui::shell::DiscKind::Tdo,
+                video_fault: false,
+                tray: None,
+                titles: titles.to_vec(),
+                short: staged.board.short.clone(),
+                detail: staged.board.full.clone(),
+            },
+            slot_dir: String::new(),
+            warnings: false,
+            targets: Vec::new(),
+            x32cd: false,
+        })
+    };
+    sega_cd().or_else(ngcd).or_else(mld).or_else(tdo)
 }
 
 /// The MD+ cartridge state a staged launch mounts.

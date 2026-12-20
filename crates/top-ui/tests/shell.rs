@@ -4135,6 +4135,7 @@ fn game_menu_starts_a_console_without_a_game() {
         ("Mega LD (USA)", ShellCommand::OpenMegaLd { japan: false }),
         ("Mega LD (Japan)", ShellCommand::OpenMegaLd { japan: true }),
         ("Neo Geo CD", ShellCommand::OpenNeoGeoCd),
+        ("3DO (no disc)", ShellCommand::OpenTdo),
     ] {
         let mut script = UiScript::default();
         let closed = script.frame(model, []);
@@ -5064,4 +5065,61 @@ fn the_palette_respects_modal_precedence_and_runs_presets() {
         [ShellCommand::DebuggerPreset(DebuggerPreset::Audio)]
     );
     assert!(!script.shell.palette_open());
+}
+
+#[test]
+fn tdo_compare_and_game_only_keep_the_native_picture_area() {
+    use top_ui::shell::{CompareModel, CompareSide, DiscKind, DiscReading, Screen};
+
+    let mut script = UiScript {
+        surface: Some(([1200, 800], 1.)),
+        ..UiScript::default()
+    };
+    let disc = DiscReading {
+        kind: DiscKind::Tdo,
+        video_fault: false,
+        tray: Some((false, 1, 0)),
+        titles: vec!["Synthetic Opera Volume".into()],
+        short: "3DO".into(),
+        detail: "Panasonic FZ-1".into(),
+    };
+    let mut model = running(&EMPTY);
+    model.status.cd = Some(&disc);
+    let video = model.game.and_then(|game| game.video);
+    script.shell.set_compare(Some(CompareModel {
+        sides: [
+            CompareSide {
+                title: "Synthetic Opera Volume".into(),
+                system: "3DO".into(),
+                video,
+                ..CompareSide::default()
+            },
+            CompareSide {
+                title: "Fixture".into(),
+                system: "Mega Drive".into(),
+                video,
+                ..CompareSide::default()
+            },
+        ],
+        active: Screen::One,
+        sync_controllers: false,
+    }));
+    let compared = script.frame(model, []);
+    let left = compared.output.video_rect.unwrap();
+    let right = compared.output.compare_rect.unwrap();
+    assert!(left.x + left.width <= right.x);
+
+    script.shell.set_compare(None);
+    enter_capture(&mut script, model);
+    let capture = script.frame(model, []);
+    assert!(capture.output.game_only);
+    assert_eq!(
+        capture.output.video_rect,
+        Some(Rect {
+            x: 67,
+            y: 0,
+            width: 1066,
+            height: 800
+        })
+    );
 }

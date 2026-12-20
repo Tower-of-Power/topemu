@@ -16,7 +16,7 @@ use top_runtime::{
 use top_session::{MdSettings, SmsBios, SmsBoard, TMSS_KEY};
 use top_ui::settings::{AlternativeBoot, BiosEdit, BiosPage, BiosRow};
 
-use crate::launch::{a2600, gb, neogeo, ngcd, ngp};
+use crate::launch::{a2600, gb, neogeo, ngcd, ngp, tdo};
 
 pub(crate) const FOLDER: &str = "folder";
 const OPEN_BOOT: &str = "Built-in open boot ROM";
@@ -234,6 +234,7 @@ enum Picker {
     Slot(Slot),
     Sms(SmsBoard),
     Ngcd(ngcd::Slot),
+    Tdo(tdo::Slot),
     Pac(PacSlot),
     Supercharger,
     GameBoy(top_content::firmware::gb::Role),
@@ -276,6 +277,20 @@ impl Settings {
         self.default_folder = default_folder;
         self.ngcd_status = None;
         self.page = snapshot(config, &self.default_folder);
+    }
+
+    pub(crate) fn refresh_tdo(&mut self, config: &Config) {
+        let directory = path(config, FOLDER).unwrap_or(&self.default_folder);
+        for row in tdo::bios_rows(config, directory) {
+            if let Some(existing) = self
+                .page
+                .rows
+                .iter_mut()
+                .find(|existing| existing.key == row.key)
+            {
+                *existing = row;
+            }
+        }
     }
 
     pub fn invalidate_ngcd_status(&mut self) {
@@ -330,6 +345,7 @@ impl Settings {
                             .map(Picker::Sms)
                     })
                     .or_else(|| ngcd::Slot::from_key(key).map(Picker::Ngcd))
+                    .or_else(|| tdo::Slot::from_key(key).map(Picker::Tdo))
                     .or_else(|| PacSlot::from_key(key).map(Picker::Pac))
                     .or_else(|| (key == a2600::BIOS_KEY).then_some(Picker::Supercharger))
                     .or_else(|| gb::bios_role(key).map(Picker::GameBoy))
@@ -366,6 +382,7 @@ impl Settings {
             Picker::Slot(_)
             | Picker::Sms(_)
             | Picker::Ngcd(_)
+            | Picker::Tdo(_)
             | Picker::Pac(_)
             | Picker::Supercharger
             | Picker::GameBoy(_)
@@ -393,6 +410,7 @@ impl Settings {
             Picker::Slot(slot) => slot.key(),
             Picker::Sms(board) => board.bios_filename().expect("SMS firmware slot"),
             Picker::Ngcd(slot) => slot.key(),
+            Picker::Tdo(slot) => slot.key(),
             Picker::Pac(slot) => slot.key(),
             Picker::Supercharger => a2600::BIOS_KEY,
             Picker::GameBoy(role) => role.id(),
@@ -406,6 +424,7 @@ impl Settings {
                 .and_then(|dump| dump.check_cd_supported()),
             Picker::Sms(board) => read_sms_bios(board, path).map(|_| ()),
             Picker::Ngcd(slot) => slot.inspect(path).map(|_| ()),
+            Picker::Tdo(slot) => slot.inspect(path),
             Picker::Pac(slot) => top_runtime::firmware::sega_pac_bios(path, slot.0).map(|_| ()),
             Picker::Supercharger => a2600::inspect_bios(path),
             Picker::GameBoy(role) => gb::inspect_bios(role, path),
@@ -446,6 +465,7 @@ impl Settings {
             || ngp::bios_role(key).is_some()
             || neogeo::bios_role(key).is_some()
             || ngcd::Slot::from_key(key).is_some()
+            || tdo::Slot::from_key(key).is_some()
         {
             self.ngcd_status = None;
             self.page = snapshot(&config.settings, &self.default_folder);
@@ -609,6 +629,7 @@ pub(crate) fn bios_row_belongs_to(system: top_ui::game_list::System, key: &str) 
         ),
         System::NeoGeo => neogeo::bios_role(key).is_some(),
         System::NeoGeoCd => ngcd::Slot::from_key(key).is_some(),
+        System::Tdo => tdo::Slot::from_key(key).is_some(),
         System::Atari2600 => key == a2600::BIOS_KEY,
         System::Lynx => key == Slot::LynxBoot.key(),
         System::Snes => key == Slot::SnesIpl.key(),
@@ -699,6 +720,7 @@ fn snapshot(config: &Config, default_folder: &Path) -> BiosPage {
     let directory = path(config, FOLDER).unwrap_or(default_folder);
     page.rows
         .extend(ngcd::Inventory::scan(directory).rows(config));
+    page.rows.extend(tdo::bios_rows(config, directory));
     page.rows.push(a2600::bios_row(config, directory));
     page.rows.extend(gb::bios_rows(config, directory));
     page.rows.extend(ngp::bios_rows(config, directory));

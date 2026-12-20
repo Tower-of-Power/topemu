@@ -334,6 +334,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
         (self.game.is_some() && self.session.front() != super::session_flow::Front::Game)
             || self.settings_window.is_open()
+            || self.tdo_nvram.is_open()
             || self.vdp_viewers.editing_palette()
             || self.import.is_some()
             || self.dialog.is_some()
@@ -352,6 +353,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// (UX-A4, the first step of the Escape and Guide order).
     pub(super) fn host_overlay_open(&self) -> bool {
         self.settings_window.is_open()
+            || self.tdo_nvram.is_open()
             || self.vdp_viewers.editing_palette()
             || self.import.is_some()
             || self.dialog.is_some()
@@ -803,6 +805,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if key.starts_with("neogeo-") {
             return Some(System::NeoGeo);
         }
+        if crate::launch::tdo::game_key(key) {
+            return Some(System::Tdo);
+        }
         if crate::launch::ngcd::game_key(key) {
             return Some(System::NeoGeoCd);
         }
@@ -859,10 +864,22 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// The bindings a game runs with: the global layer and its overrides.
     pub(super) fn binding_layer(&self, layout: Layout, game: Option<&str>) -> Vec<input::Binding> {
         let config = &self.config.settings;
+        if self.tdo_bindings(game) {
+            let stored =
+                game.map_or_else(Vec::new, |key| crate::launch::tdo::overrides(config, key));
+            return input::effective(&crate::launch::tdo::global_bindings(config), &stored);
+        }
         input::effective(
             config.bindings(layout),
             game.and_then(|key| config.game_bindings(layout).get(key))
                 .map_or(&[], Vec::as_slice),
+        )
+    }
+
+    fn tdo_bindings(&self, game: Option<&str>) -> bool {
+        game.map_or_else(
+            || self.selected_settings_system() == Some(System::Tdo),
+            crate::launch::tdo::game_key,
         )
     }
 
@@ -911,10 +928,20 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let selected_system = self.selected_settings_system();
         let layout = self.selected_layout();
         let bindings = game.map(|game| self.binding_layer(layout, Some(game)));
-        let global = self.config.settings.bindings(layout);
-        let stored = game
-            .and_then(|game| self.config.settings.game_bindings(layout).get(game))
-            .map_or(&[][..], Vec::as_slice);
+        let tdo = selected_system == Some(System::Tdo);
+        let tdo_global = tdo.then(|| crate::launch::tdo::global_bindings(&self.config.settings));
+        let tdo_stored = tdo.then(|| {
+            game.map_or_else(Vec::new, |key| {
+                crate::launch::tdo::overrides(&self.config.settings, key)
+            })
+        });
+        let global = tdo_global
+            .as_deref()
+            .unwrap_or_else(|| self.config.settings.bindings(layout));
+        let stored = tdo_stored.as_deref().unwrap_or_else(|| {
+            game.and_then(|game| self.config.settings.game_bindings(layout).get(game))
+                .map_or(&[][..], Vec::as_slice)
+        });
         let hotkey = |usage| self.hotkey(usage);
         let running_board = self.input_board(game);
         let mut page = ControlsPage {
@@ -928,7 +955,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     message: pending.message.clone(),
                     can_swap: !pending.previous.is_empty(),
                 }),
-            options: if layout == Layout::Atari2600 {
+            options: if tdo {
+                top_i18n::with_locale(self.bridge.locale(), crate::launch::tdo::options)
+                    .into_iter()
+                    .filter(|option| crate::launch::tdo::PORTS.contains(&option.key.as_str()))
+                    .collect()
+            } else if layout == Layout::Atari2600 {
                 top_session::a2600_option_schema(true)
                     .1
                     .into_iter()
@@ -975,6 +1007,25 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 layout,
             ),
         };
+        if tdo {
+            let devices =
+                crate::launch::tdo::ports(&self.config.settings, game.unwrap_or_default());
+            for (section, (key, device)) in page
+                .ports
+                .iter_mut()
+                .zip(crate::launch::tdo::PORTS.into_iter().zip(devices))
+            {
+                section.device = Some(key.into());
+                if matches!(device, 0 | 2 | 4) {
+                    section.rows.clear();
+                } else {
+                    top_i18n::with_locale(self.bridge.locale(), || {
+                        describe_tdo_buttons(section, device)
+                    });
+                }
+            }
+            return page;
+        }
         let ea_occupies_ports = self
             .game
             .as_ref()
@@ -1312,6 +1363,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         game: Option<&str>,
         bindings: Vec<input::Binding>,
     ) {
+        if self.tdo_bindings(game) {
+            crate::launch::tdo::save_bindings(&mut self.config.settings, game, &bindings);
+            self.bindings_changed();
+            return;
+        }
         let config = &mut self.config.settings;
         match game {
             None if config.bindings(layout) == bindings => return,
@@ -1356,6 +1412,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let layout = self.selected_layout();
         if !matches!(edit, BindingEdit::ResolveConflict(_)) {
             self.controls_conflict = None;
+        }
+        if self.tdo_bindings(game.as_deref()) && self.reset_tdo_binding(&edit, game.as_deref()) {
+            return;
         }
         match (edit, game) {
             (BindingEdit::SelectPeripheral { port, choice }, _) => {
@@ -1407,6 +1466,34 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             (BindingEdit::ResetGame, Some(game)) => self.reset_game_input(&game, layout),
             _ => {}
         }
+    }
+
+    fn reset_tdo_binding(&mut self, edit: &BindingEdit, game: Option<&str>) -> bool {
+        let layout = Layout::Snes;
+        let mut bindings = self.binding_layer(layout, game);
+        match (edit, game) {
+            (BindingEdit::Reset(port), None) => {
+                if let Some((port, _, _)) = library::binding_section(layout, *port) {
+                    input::reset_layout_rows(&mut bindings, layout, port, |_| true);
+                }
+            }
+            (BindingEdit::UseGlobal(target), Some(_)) => {
+                if let Some((port, button)) = target_binding(layout, *target, None) {
+                    input::clear_row(&mut bindings, port, button);
+                    for binding in crate::launch::tdo::global_bindings(&self.config.settings) {
+                        if (binding.port, binding.button) == (port, button) {
+                            input::assign(&mut bindings, binding.control, port, button);
+                        }
+                    }
+                }
+            }
+            (BindingEdit::ResetGame, Some(_)) => {
+                bindings = crate::launch::tdo::global_bindings(&self.config.settings);
+            }
+            _ => return false,
+        }
+        self.store_layout_bindings(layout, game, bindings);
+        true
     }
 
     fn reset_game_input(&mut self, game: &str, layout: Layout) {
@@ -1552,6 +1639,25 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }
         };
         self.finish_controls_capture(outcome);
+    }
+}
+
+fn describe_tdo_buttons(section: &mut top_ui::settings::PortBindings, device: u32) {
+    for row in &mut section.rows {
+        let label = match (row.action.as_str(), device) {
+            ("X", 5) => t!("tdo-control-fire"),
+            ("X", 513) => t!("tdo-control-coin"),
+            ("X", _) => {
+                row.inactive = true;
+                continue;
+            }
+            ("Y", _) => "A".into(),
+            ("A", _) => "C".into(),
+            ("Select", _) => "X".into(),
+            ("Start", _) if device != 513 => "P".into(),
+            _ => continue,
+        };
+        row.action = label;
     }
 }
 
