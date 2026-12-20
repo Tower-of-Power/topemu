@@ -354,9 +354,12 @@ fn show_writer(
     match write.origin {
         WriterOrigin::Dma { beat } => {
             let who = source_label.unwrap_or("DMA");
-            ui.label(format!(
-                "Last written by {who} DMA beat {beat}, {value_time}"
-            ));
+            ui.label(format!("Last written by {who}, beat {beat}, {value_time}"));
+            None
+        }
+        WriterOrigin::DebugMutation | WriterOrigin::Echo => {
+            let who = source_label.unwrap_or("an unknown source");
+            ui.label(format!("Last written by {who}, {value_time}"));
             None
         }
         WriterOrigin::Unknown => {

@@ -444,6 +444,7 @@ impl TraceLog {
                 });
             }
             self.ring.record(TraceEntry {
+                snes: None,
                 seq,
                 cut: staged.cut,
                 source: if staged.master == 0 { M68K } else { Z80 },

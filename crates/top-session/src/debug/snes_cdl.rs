@@ -23,8 +23,7 @@ const SRAM_IDX: usize = 1;
 const ROM_IDX: usize = 2;
 const ARAM_IDX: usize = 3;
 
-/// Observed 65C816 `(E, M, X)` width states recorded by the CDL at an executed
-/// S-CPU opcode byte.
+/// Observed 65C816 `(E, M, X)` width states recorded by the CDL for a byte.
 ///
 /// Each bit corresponds to one of the five reachable `(E, M, X)` combinations.
 /// When a byte has been executed under a single width combination, listings at
@@ -145,6 +144,7 @@ pub(crate) struct SnesCdl {
     tables: [Vec<CdlFlags>; 4],
     /// Per-byte S-CPU `(E, M, X)` width hints for `[WRAM, SRAM, ROM]`.
     width_hints: [Vec<SnesWidthHint>; 3],
+    access_widths: [Vec<SnesWidthHint>; 3],
     ram_code_writes: u64,
 }
 
@@ -172,6 +172,7 @@ impl SnesCdl {
                 vec![CdlFlags::NONE; rom_cap],
                 vec![CdlFlags::NONE; ARAM_LEN],
             ],
+            access_widths: width_hints.clone(),
             width_hints,
             ram_code_writes: 0,
         }
@@ -213,6 +214,9 @@ impl SnesCdl {
         for hints in &mut self.width_hints {
             hints.fill(SnesWidthHint::NONE);
         }
+        for hints in &mut self.access_widths {
+            hints.fill(SnesWidthHint::NONE);
+        }
         self.ram_code_writes = 0;
         self.epoch = epoch;
     }
@@ -234,9 +238,14 @@ impl SnesCdl {
         if let Some(hint) = self.width_hints[table].get_mut(offset) {
             hint.0 |= SnesWidthHint::from_flags(flags).0;
         }
+        self.record_width(table, offset, Some(flags));
     }
 
-    pub(crate) fn record_cpu_operand(&mut self, backing: Option<(Memory, usize)>) {
+    pub(crate) fn record_cpu_operand(
+        &mut self,
+        backing: Option<(Memory, usize)>,
+        flags: Option<CpuWidthFlags>,
+    ) {
         if !self.config.cpus.contains(CPU_MASK) {
             return;
         }
@@ -246,9 +255,15 @@ impl SnesCdl {
         if let Some(slot) = self.tables[table].get_mut(offset) {
             *slot |= CdlFlags::OPERAND;
         }
+        self.record_width(table, offset, flags);
     }
 
-    pub(crate) fn record_cpu_data(&mut self, backing: Option<(Memory, usize)>, write: bool) {
+    pub(crate) fn record_cpu_data(
+        &mut self,
+        backing: Option<(Memory, usize)>,
+        write: bool,
+        flags: Option<CpuWidthFlags>,
+    ) {
         if !self.config.cpus.contains(CPU_MASK) {
             return;
         }
@@ -270,6 +285,15 @@ impl SnesCdl {
         } else {
             *slot |= CdlFlags::DATA_READ;
         }
+        self.record_width(table, offset, flags);
+    }
+
+    fn record_width(&mut self, table: usize, offset: usize, flags: Option<CpuWidthFlags>) {
+        if let Some(flags) = flags
+            && let Some(hint) = self.access_widths[table].get_mut(offset)
+        {
+            hint.0 |= SnesWidthHint::from_flags(flags).0;
+        }
     }
 
     pub(crate) fn record_spc_cycle(
@@ -277,6 +301,7 @@ impl SnesCdl {
         cycle: SpcCycle,
         role: SpcCycleRole,
         ipl_enabled: bool,
+        aram_writable: bool,
     ) {
         if !self.config.cpus.contains(SMP_MASK) {
             return;
@@ -303,9 +328,7 @@ impl SnesCdl {
                     *slot |= CdlFlags::DATA_READ;
                 }
             }
-            (SpcCycleRole::DataWrite, SpcCycle::Write(addr, _))
-                if !(0x00f0..=0x00ff).contains(&addr) =>
-            {
+            (SpcCycleRole::DataWrite, SpcCycle::Write(addr, _)) if aram_writable => {
                 if let Some(slot) = self.tables[ARAM_IDX].get_mut(usize::from(addr)) {
                     if slot.intersects(CdlFlags::CODE | CdlFlags::OPERAND) {
                         *slot |= CdlFlags::MODIFIED_CODE;
@@ -322,6 +345,13 @@ impl SnesCdl {
     pub(crate) fn width_hint(&self, backing: (Memory, usize)) -> Option<SnesWidthHint> {
         let (table, offset) = cpu_table_index(backing)?;
         let hint = *self.width_hints[table].get(offset)?;
+        (!hint.is_empty()).then_some(hint)
+    }
+
+    #[must_use]
+    pub(crate) fn access_width_hint(&self, backing: (Memory, usize)) -> Option<SnesWidthHint> {
+        let (table, offset) = cpu_table_index(backing)?;
+        let hint = *self.access_widths[table].get(offset)?;
         (!hint.is_empty()).then_some(hint)
     }
 

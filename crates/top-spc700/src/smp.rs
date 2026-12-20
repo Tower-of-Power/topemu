@@ -451,8 +451,14 @@ impl<R: Aram> Smp<R> {
         }
     }
 
+    /// Whether a write at the current SMP cut reaches the underlying ARAM.
+    #[must_use]
+    pub fn aram_writable(&self) -> bool {
+        self.state.test & 2 != 0 && self.disabled_ram_value().is_none()
+    }
+
     fn write(&mut self, address: u16, value: u8, dsp: &mut impl DspPort) {
-        if self.state.test & 2 != 0 && self.disabled_ram_value().is_none() {
+        if self.aram_writable() {
             self.aram.write_byte(address, value);
         }
         match address {

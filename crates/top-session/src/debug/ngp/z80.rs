@@ -400,6 +400,7 @@ impl NgpObserver {
         captured[..len].copy_from_slice(&bytes[..len]);
         let [af, bc, de, hl] = sample.pairs;
         let entry = TraceEntry {
+            snes: None,
             seq: 0,
             cut: top_core::Time::ngp(at),
             source: SOUND_Z80,
