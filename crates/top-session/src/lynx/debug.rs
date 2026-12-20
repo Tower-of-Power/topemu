@@ -13,9 +13,9 @@ use top_core::{
 };
 use top_host_api::{
     AccessKind, AccessSpace, AddressSpace, BeamPosition, DebugCpu, DebugError, DebugStop,
-    LastWriter, ListingLine, Location, Probe, Register, Rule, RuleId, RuleSelector, RuleTrigger,
-    SourceId, StepUnit, StopDetail, StopReason, Time, TraceConfig, TraceCpuMask, TraceLogView,
-    lynx as api,
+    LastWriter, ListingLine, Location, LynxBufferFlipLog, LynxBufferFollowMode, LynxBufferView,
+    Probe, Register, Rule, RuleId, RuleSelector, RuleTrigger, SourceId, StepUnit, StopDetail,
+    StopReason, Time, TraceConfig, TraceCpuMask, TraceLogView, lynx as api,
 };
 
 use super::{LynxSession, Pcm, state::States};
@@ -213,6 +213,119 @@ impl LynxSession {
         self.system.lynx_cart_debug()
     }
 
+    /// Capture a side-effect-free `160 × 102` 4-bpp buffer snapshot (`#419`).
+    ///
+    /// Strictly `&self` and gated on `IntegrityGate` (refused under any
+    /// integrity claim, ADR-0027 §11.3).
+    ///
+    /// # Errors
+    /// Returns [`DebugError::Refused`] while an integrity claim is active.
+    pub fn lynx_buffer_view(
+        &self,
+        mode: LynxBufferFollowMode,
+    ) -> Result<LynxBufferView, DebugError> {
+        self.allow_mutation()?;
+        let tracker = self
+            .debugger
+            .as_ref()
+            .and_then(|debugger| debugger.obs.buffer_tracker());
+        Ok(crate::debug::lynx_buffers::snapshot(
+            &self.system,
+            mode,
+            tracker,
+        ))
+    }
+
+    /// True when opt-in frame-by-frame double-buffer flip tracking is active.
+    #[must_use]
+    pub fn lynx_buffer_flip_tracking(&self) -> bool {
+        self.debugger
+            .as_ref()
+            .is_some_and(|debugger| debugger.obs.buffer_tracking_enabled())
+    }
+
+    /// Enable or disable opt-in frame-by-frame double-buffer flip tracking
+    /// (`DISPADR`, `VIDBAS`, `COLLBAS`) inside [`crate::LynxSharedObserver`].
+    ///
+    /// # Errors
+    /// Refuses enabling tracking under any integrity claim, active movie, or speculative lane.
+    pub fn set_lynx_buffer_flip_tracking(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.allow_mutation()?;
+        if !enabled {
+            if let Some(debugger) = &mut self.debugger {
+                debugger.obs.set_buffer_tracking(false, None);
+            }
+            return Ok(());
+        }
+        if self.movie.is_some() || self.speculative {
+            return Err(DebugError::Refused);
+        }
+        let initial = crate::debug::lynx_buffers::read_addresses(&self.system);
+        self.set_informed_overlays(true)?;
+        let debugger = self.ensure_debugger()?;
+        debugger.obs.set_buffer_tracking(true, Some(initial));
+        Ok(())
+    }
+
+    /// Open the Atari Lynx buffer viewer, leaving any active integrity claim
+    /// (`Hardcore`, `Ranked`, `Verify`) cleanly and recording informed
+    /// presentation (ADR-0027 §11.3).
+    ///
+    /// # Errors
+    /// Refuses an active movie recording or speculative lane.
+    pub fn open_lynx_buffer_viewer_leaving_claim(
+        &mut self,
+        enable_flip_tracking: bool,
+    ) -> Result<(), DebugError> {
+        if self.movie.is_some() || self.speculative {
+            return Err(DebugError::Refused);
+        }
+        self.leave_integrity_claim();
+        self.set_informed_overlays(true)?;
+        let initial =
+            enable_flip_tracking.then(|| crate::debug::lynx_buffers::read_addresses(&self.system));
+        let debugger = self.ensure_debugger()?;
+        if let Some(initial) = initial {
+            debugger.obs.set_buffer_tracking(true, Some(initial));
+        }
+        Ok(())
+    }
+
+    /// Owned snapshot of the bounded frame-by-frame buffer flip history.
+    ///
+    /// # Errors
+    /// Returns [`DebugError::Refused`] under an integrity claim or
+    /// [`DebugError::Unavailable`] when flip tracking is disabled.
+    pub fn lynx_buffer_flips(&self) -> Result<LynxBufferFlipLog, DebugError> {
+        self.allow_mutation()?;
+        self.debugger
+            .as_ref()
+            .and_then(|debugger| debugger.obs.buffer_flip_log())
+            .ok_or(DebugError::Unavailable)
+    }
+
+    /// Clear retained buffer-flip events and bump the discontinuity epoch
+    /// without disabling tracking.
+    ///
+    /// # Errors
+    /// Returns [`DebugError::Refused`] under an integrity claim or
+    /// [`DebugError::Unavailable`] when flip tracking is disabled.
+    pub fn clear_lynx_buffer_flips(&mut self) -> Result<(), DebugError> {
+        self.allow_mutation()?;
+        let Some(debugger) = &mut self.debugger else {
+            return Err(DebugError::Unavailable);
+        };
+        if !debugger.obs.clear_buffer_flips() {
+            return Err(DebugError::Unavailable);
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn enter_claim_for_test(&mut self, claim: crate::IntegrityClaim) {
+        self.gate.enter(claim);
+    }
+
     fn cpu_registers(&self) -> Vec<Register> {
         let regs = self.system.lynx_registers();
         let map = self.system.lynx_map_debug();
@@ -372,7 +485,15 @@ impl LynxSession {
     pub(super) fn finish_field_stops(&mut self, index: u64, cut: Time) -> Option<StopReason> {
         let field_pause = self.pause.take_field_pause();
         let mut stops = Vec::new();
+        let buffer_addresses = self
+            .debugger
+            .as_ref()
+            .is_some_and(|debugger| debugger.obs.buffer_tracking_enabled())
+            .then(|| crate::debug::lynx_buffers::read_addresses(&self.system));
         if let Some(debugger) = &mut self.debugger {
+            if let Some(addresses) = buffer_addresses {
+                debugger.obs.record_buffer_frame(cut, addresses);
+            }
             for (&id, rule) in debugger.obs.rules() {
                 if rule.selector == (RuleSelector::Field { index }) {
                     stops.push(field_stop(id, cut));
@@ -895,6 +1016,30 @@ impl Probe for LynxSession {
         }
         debugger.obs.clear_trace_log();
         Ok(())
+    }
+
+    fn lynx_buffers_supported(&self) -> bool {
+        true
+    }
+
+    fn lynx_buffer_view(&self, mode: LynxBufferFollowMode) -> Result<LynxBufferView, DebugError> {
+        Self::lynx_buffer_view(self, mode)
+    }
+
+    fn lynx_buffer_flip_tracking(&self) -> Option<bool> {
+        Some(Self::lynx_buffer_flip_tracking(self))
+    }
+
+    fn set_lynx_buffer_flip_tracking(&mut self, enabled: bool) -> Result<(), DebugError> {
+        Self::set_lynx_buffer_flip_tracking(self, enabled)
+    }
+
+    fn lynx_buffer_flips(&self) -> Result<LynxBufferFlipLog, DebugError> {
+        Self::lynx_buffer_flips(self)
+    }
+
+    fn clear_lynx_buffer_flips(&mut self) -> Result<(), DebugError> {
+        Self::clear_lynx_buffer_flips(self)
     }
 }
 
