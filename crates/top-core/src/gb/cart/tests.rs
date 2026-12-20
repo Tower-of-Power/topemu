@@ -764,3 +764,173 @@ fn mmm01_multiplex_routes_rom_and_ram_to_different_latches() {
     assert_eq!(device.active_rom_banks(), [32, 33]);
     assert_eq!(device.active_ram_bank(), Some(2));
 }
+
+fn mbc7_axes(device: &GbCart) -> [u16; 2] {
+    [0xa020, 0xa040]
+        .map(|reg| u16::from_le_bytes([device.read_ram(reg, 0), device.read_ram(reg + 0x10, 0)]))
+}
+
+#[test]
+fn mbc7_rom_zero_independent_gates_and_armed_tilt() {
+    let mut device = cart(MapperKind::Mbc7, 128, 256, true);
+    assert_eq!(device.active_rom_banks(), [0, 1]);
+    device.write_rom(0x2000, 0);
+    assert_eq!(device.read_rom(0x4000), 0);
+    device.write_rom(0x3fff, 0xff);
+    assert_eq!(device.active_rom_banks(), [0, 127]);
+
+    device.write_rom(0x5fff, 0x40);
+    device.write_rom(0x1fff, 0x1a);
+    assert_eq!(device.read_ram(0xa020, 0), 0xff);
+    device.write_ram(0xa000, 0x55); // Gate closed.
+    device.write_rom(0x1fff, 0x0a);
+    device.write_rom(0x4000, 0x41);
+    assert!(!device.ram_enabled());
+    device.write_rom(0x4000, 0x40);
+    assert!(device.ram_enabled());
+    device.write_ram(0xa010, 0xaa);
+    assert_eq!(mbc7_axes(&device), [0x8000; 2]);
+
+    device.write_ram(0xaf0f, 0x55);
+    device.write_ram(0xa11b, 0xaa);
+    assert_eq!(mbc7_axes(&device), [0x81d0; 2]);
+    device.set_tilt(8192, -8192);
+    device.write_ram(0xa010, 0xaa);
+    assert_eq!(mbc7_axes(&device), [0x81d0; 2]);
+    device.write_ram(0xa000, 0x55);
+    assert_eq!(mbc7_axes(&device), [0x8000; 2]);
+    device.write_ram(0xa010, 0xaa);
+    assert_eq!(mbc7_axes(&device), [0x8240, 0x8160]);
+    assert_eq!(device.read_ram(0xb020, 0), 0xff);
+    assert_eq!(device.read_ram(0xa060, 0xff), 0);
+    assert_eq!(device.read_ram(0xa080, 0), 1);
+    assert!(!device.battery_dirty());
+    assert_eq!(device.cartridge_features().sram_bytes, 0);
+    assert_eq!(device.cartridge_features().eeprom_bytes, 256);
+}
+
+fn microwire_bits(device: &mut GbCart, bits: u16, count: u8) {
+    for shift in (0..count).rev() {
+        let pins = 0x80 | if bits & (1 << shift) == 0 { 0 } else { 2 };
+        device.write_ram(0xa080, pins);
+        device.write_ram(0xa080, pins | 0x40);
+    }
+}
+
+fn microwire_command(device: &mut GbCart, frame: u16) {
+    device.write_ram(0xa080, 0);
+    microwire_bits(device, 0x400 | frame, 11);
+}
+
+fn microwire_read(device: &mut GbCart, address: u8) -> u16 {
+    microwire_command(device, 0x200 | u16::from(address));
+    let mut word = 0;
+    for _ in 0..16 {
+        microwire_bits(device, 0, 1);
+        word = (word << 1) | u16::from(device.read_ram(0xa080, 0) & 1);
+    }
+    word
+}
+
+fn assert_microwire_busy(device: &mut GbCart) {
+    assert_eq!(device.read_ram(0xa080, 0) & 1, 0);
+    assert_eq!(device.read_ram(0xa080, 0) & 1, 0);
+    microwire_bits(device, 0, 1);
+    assert_eq!(device.read_ram(0xa080, 0) & 1, 1);
+}
+
+#[test]
+fn mbc7_microwire_commands_and_address_width() {
+    for mapper in [MapperKind::Mbc7, MapperKind::Mbc7Wide] {
+        let bytes = mapper.eeprom_bytes();
+        let mut device = cart(mapper, 2, bytes, true);
+        device.write_rom(0, 0x0a);
+        device.write_rom(0x4000, 0x40);
+
+        assert_eq!(microwire_read(&mut device, 0xff), 0xffff);
+        microwire_command(&mut device, 0x1ff); // WRITE while disabled
+        microwire_bits(&mut device, 0x1234, 16);
+        assert_eq!(microwire_read(&mut device, 0xff), 0xffff);
+        assert!(!device.battery_dirty());
+
+        microwire_command(&mut device, 0x0ff); // EWEN, low six bits ignored
+        microwire_command(&mut device, 0x1ff);
+        microwire_bits(&mut device, 0x12, 8);
+        device.write_ram(0xa080, 0); // Abort partial write.
+        assert!(!device.battery_dirty());
+        microwire_command(&mut device, 0x1ff);
+        microwire_bits(&mut device, 0x1234, 16);
+        assert_microwire_busy(&mut device);
+        assert_eq!(microwire_read(&mut device, 0xff), 0x1234);
+        assert_eq!(
+            microwire_read(&mut device, 0x7f),
+            if bytes == 256 { 0x1234 } else { 0xffff }
+        );
+        assert_eq!(&device.ram_bytes()[bytes - 2..], &[0x34, 0x12]);
+
+        microwire_command(&mut device, 0x3ff); // ERASE
+        assert_microwire_busy(&mut device);
+        assert_eq!(microwire_read(&mut device, 0xff), 0xffff);
+        microwire_command(&mut device, 0x040); // WRAL
+        microwire_bits(&mut device, 0xa55a, 16);
+        assert_microwire_busy(&mut device);
+        assert!(
+            device
+                .ram_bytes()
+                .chunks_exact(2)
+                .all(|word| word == [0x5a, 0xa5])
+        );
+
+        microwire_command(&mut device, 0x03f); // EWDS
+        microwire_command(&mut device, 0x3ff);
+        microwire_command(&mut device, 0x040);
+        microwire_bits(&mut device, 0, 16);
+        microwire_command(&mut device, 0x080); // ERAL, disabled
+        assert_eq!(microwire_read(&mut device, 0xff), 0xa55a);
+        assert_eq!(microwire_read(&mut device, 0), 0xa55a);
+
+        microwire_command(&mut device, 0x0c0);
+        microwire_command(&mut device, 0x080); // ERAL, enabled
+        assert_microwire_busy(&mut device);
+        assert!(device.ram_bytes().iter().all(|&byte| byte == 0xff));
+        assert!(device.durable_snapshot().is_some());
+    }
+}
+
+#[test]
+fn mbc7_state_restores_partial_program_and_pending_tilt() {
+    let mut device = cart(MapperKind::Mbc7Wide, 2, 512, true);
+    device.write_rom(0, 0x0a);
+    device.write_rom(0x4000, 0x40);
+    device.set_tilt(i16::MAX, i16::MIN);
+    device.write_ram(0xa000, 0x55);
+    microwire_command(&mut device, 0x0c0);
+    microwire_command(&mut device, 0x1ff);
+    microwire_bits(&mut device, 0x87, 8);
+    let identity = MachineIdentity {
+        fingerprint: [0; 16],
+        behaviour_epoch: 2,
+        tables: 0,
+        continuations: &[],
+        host_event_capacity: 0,
+    };
+    let saved = device.scalars();
+    let mut synced = Synced::new(device, NonZeroU64::MIN, &identity).unwrap();
+    synced.set_cut(Time::gb(0));
+    let mut slot = top_state::Slot::new(&synced, saved);
+    top_state::save(&mut synced, &mut slot).unwrap();
+    microwire_bits(&mut synced.sys, 0x65, 8);
+    let stale = synced.sys.dirty_generation().unwrap();
+    synced.sys.set_tilt(0, 0);
+    synced.sys.write_ram(0xa010, 0xaa);
+
+    top_state::load(&mut synced, &mut slot).unwrap();
+    assert_eq!(synced.sys.scalars(), saved);
+    assert!(!synced.sys.confirm_saved(stale));
+    assert!(!synced.sys.battery_dirty());
+    assert_eq!(&synced.sys.ram_bytes()[510..], &[0xff; 2]);
+    microwire_bits(&mut synced.sys, 0x43, 8);
+    assert_eq!(microwire_read(&mut synced.sys, 0xff), 0x8743);
+    synced.sys.write_ram(0xa010, 0xaa);
+    assert_eq!(mbc7_axes(&synced.sys), [0x8390, 0x8010]);
+}

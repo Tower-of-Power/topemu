@@ -113,12 +113,20 @@ impl Apu {
         &mut self,
         phase: &mut ApuPhase,
         edge: u64,
+        echo_write: Option<&mut dyn FnMut(u16, u8)>,
     ) -> (Option<SampleStems>, Option<Cycle>, bool) {
         let elapsed = edge - phase.origin;
         if elapsed == 0 || elapsed % SLOT_TICKS != 0 {
             return (None, None, false);
         }
-        self.dsp.tick_aram_slot(self.smp.storage_mut());
+        let aram = self.smp.storage_mut();
+        if let Some(record) = echo_write {
+            let mut observed = EchoWrites { aram, record };
+            self.dsp
+                .tick_aram_slot(&mut observed as &mut dyn top_sdsp::Aram);
+        } else {
+            self.dsp.tick_aram_slot(aram);
+        }
         let sample = self.dsp.take_sample();
         if let Some(stems) = sample {
             phase.stems = stems;
@@ -145,6 +153,22 @@ impl Apu {
         {
             phase.sampled_port = Some(self.peek(address));
         }
+    }
+}
+
+struct EchoWrites<'a> {
+    aram: &'a mut top_state::MemBlock,
+    record: &'a mut dyn FnMut(u16, u8),
+}
+
+impl top_sdsp::Aram for EchoWrites<'_> {
+    fn read_byte(&self, address: u16) -> u8 {
+        top_sdsp::Aram::read_byte(self.aram, address)
+    }
+
+    fn write_byte(&mut self, address: u16, value: u8) {
+        top_sdsp::Aram::write_byte(self.aram, address, value);
+        (self.record)(address, value);
     }
 }
 

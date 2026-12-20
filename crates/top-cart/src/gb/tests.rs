@@ -174,7 +174,7 @@ fn explicit_geometry_wins_over_footer_and_bad_header() {
     );
     let unsupported = Options {
         board_override: Some(BoardOverride {
-            mapper: MapperKind::Mbc7Wide,
+            mapper: MapperKind::Camera,
             ..override_board
         }),
         ..options
@@ -182,7 +182,7 @@ fn explicit_geometry_wins_over_footer_and_bad_header() {
     assert_eq!(
         resolve(Image::Full(&bytes), unsupported),
         Err(ResolveError::UnsupportedMapper(UnsupportedMapper::Known(
-            MapperKind::Mbc7Wide
+            MapperKind::Camera
         )))
     );
     assert_eq!(forced.profile.provenance, Provenance::ExplicitOverride);
@@ -237,7 +237,7 @@ fn every_catalogue_row_parses_and_classifies_in_digest_order() {
             Classification::Unknown => 3,
         }] += 1;
     }
-    assert_eq!(counts, [3297, 150, 43, 0]);
+    assert_eq!(counts, [3297, 153, 40, 0]);
     assert_eq!(classify([0; 20]), Classification::Unknown);
     let rtc_sha1 = [
         0xb2, 0xa2, 0x77, 0x43, 0xe8, 0x22, 0x84, 0x27, 0x0d, 0xcf, 0x58, 0x7e, 0x25, 0xe0, 0x32,
@@ -341,4 +341,44 @@ fn mmm01_tail_header_precedes_the_primary_header() {
     assert_eq!(result.profile.ram_bytes, 8192);
     assert_eq!(result.profile.cgb_flag, 0x80);
     assert!(!result.profile.menu_at_start);
+}
+
+#[test]
+fn mbc7_headers_and_catalogue_resolve_eeprom_geometry() {
+    for mapper in [MapperKind::Mbc7, MapperKind::Mbc7Wide] {
+        let mut bytes = image(HEAD, 0x22, 0x80);
+        if mapper == MapperKind::Mbc7Wide {
+            bytes[0x134..0x13b].copy_from_slice(b"CMASTER");
+            bytes[0x13f..0x143].copy_from_slice(b"KCEJ");
+        }
+        checksum(&mut bytes);
+        let result = resolve(Image::Full(&bytes), homebrew("gbc")).unwrap();
+        let profile = result.profile.require_supported().unwrap();
+        assert_eq!(profile.mapper, mapper);
+        assert!(profile.battery);
+        assert_eq!(profile.ram_bytes, mapper.eeprom_bytes());
+        let peripherals = result.capabilities.peripherals;
+        assert_eq!(peripherals.eeprom_bytes, mapper.eeprom_bytes());
+        assert!(peripherals.tilt);
+        assert!(!peripherals.rumble);
+    }
+    let mut capacities = [0; 2];
+    for fact in inventory().map(Result::unwrap) {
+        match fact.mapper {
+            Some(mapper @ (MapperKind::Mbc7 | MapperKind::Mbc7Wide)) => {
+                assert_eq!(fact.classification(), Classification::Tier2(mapper));
+                assert_eq!(fact.ram_bytes, mapper.eeprom_bytes());
+                assert!(fact.battery && fact.peripherals.tilt && !fact.peripherals.rumble);
+                capacities[usize::from(mapper == MapperKind::Mbc7Wide)] += 1;
+            }
+            Some(MapperKind::Camera) => {
+                assert_eq!(
+                    fact.classification(),
+                    Classification::KnownUnsupported(MapperKind::Camera)
+                );
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(capacities, [2, 1]);
 }

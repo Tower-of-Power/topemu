@@ -94,6 +94,7 @@ pub enum HackId {
     NgcdProtectionBypass = 26,
     X32FastCartridgeRom = 27,
     NgMslugxSerialWorkRam = 28,
+    LynxBllDirectLoad = 29,
 }
 
 /// Which of the three HACK-0026 protection-compatibility paths fired (ADR-0016).

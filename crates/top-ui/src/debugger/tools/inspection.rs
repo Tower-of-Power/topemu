@@ -361,8 +361,24 @@ impl Inspection {
                                 format!("  {bank}{label}+${offset:X}")
                             }
                         });
+                    let mut timing = String::new();
+                    if let Some(detail) = entry.snes {
+                        use core::fmt::Write as _;
+                        if let Some([e, m, x]) = detail.emx {
+                            let _ = write!(
+                                timing,
+                                "  E={} M={} X={}",
+                                u8::from(e),
+                                u8::from(m),
+                                u8::from(x)
+                            );
+                        }
+                        if let Some(ticks) = detail.ticks {
+                            let _ = write!(timing, "  {ticks} ticks");
+                        }
+                    }
                     ui.monospace(format!(
-                        "{:>12}  {name:5}  ${:0digits$X}  {instruction}{regs}{symbol}",
+                        "{:>12}  {name:5}  ${:0digits$X}  {instruction}{timing}{regs}{symbol}",
                         entry.cut.edge, entry.pc
                     ));
                 }
@@ -470,7 +486,7 @@ fn decode_trace_instruction(
         return text.to_owned();
     }
     let raw = entry.instruction_bytes();
-    if let Some(text) = probe.disassemble(entry.source, entry.pc, raw) {
+    if let Some(text) = probe.disassemble_trace(entry) {
         return text;
     }
     if supported == TraceCpuMask::M6507 {
@@ -596,6 +612,22 @@ fn register_summary(registers: top_host_api::TraceRegisters) -> String {
             im,
         },
         TraceRegisters::Tlcs900h { sr, f_alt, .. } => return format!("SR={sr:04X} F'={f_alt:02X}"),
+        TraceRegisters::W65c816 {
+            a,
+            x,
+            y,
+            s,
+            d,
+            dbr,
+            p,
+        } => {
+            return format!(
+                "A={a:04X} X={x:04X} Y={y:04X} S={s:04X} D={d:04X} DBR={dbr:02X} P={p:02X}"
+            );
+        }
+        TraceRegisters::Spc700 { a, x, y, sp, psw } => {
+            return format!("A={a:02X} X={x:02X} Y={y:02X} SP={sp:02X} PSW={psw:02X}");
+        }
         TraceRegisters::Mos6502 { a, x, y, s, p } => {
             return format!("A={a:02X} X={x:02X} Y={y:02X} S={s:02X} P={p:02X}");
         }

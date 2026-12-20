@@ -223,6 +223,8 @@ pub enum System {
     /// word is little-endian. The cartridge is flash, so no ROM, Game Genie
     /// or PAR form exists.
     NeoGeoPocket,
+    /// Game Boy and Game Boy Color. GameShark uses the RAM code path.
+    GameBoy,
     /// Super Nintendo / Super Famicom. Game Genie codes (`XXXX-XXXX`) patch
     /// 24-bit logical cartridge ROM reads (including mirrors and DMA). PAR
     /// (`AAAAAAVV`) and raw RAM (`ADDRESS:VALUE`) codes write once per field
@@ -260,7 +262,7 @@ impl Kind {
     pub fn from_key(key: &str) -> Option<Self> {
         match key {
             "game-genie" => Some(Self::GameGenie),
-            "par" => Some(Self::Par),
+            "par" | "game-shark" => Some(Self::Par),
             "ram" => Some(Self::Ram),
             "rom" => Some(Self::Rom),
             _ => None,
@@ -382,7 +384,8 @@ pub fn decode(system: System, kind: Kind, code: &str) -> Result<Patch, DecodeErr
         )
         | (_, Kind::Rom) => Err(DecodeError::OutOfRange("the codes this system uses")),
         (System::MegaDrive, Kind::GameGenie) => decode_md_game_genie(code),
-        (System::MasterSystem, Kind::GameGenie) => decode_sms_game_genie(code),
+        (System::MasterSystem | System::GameBoy, Kind::GameGenie) => decode_8bit_game_genie(code),
+        (System::GameBoy, Kind::Par) => decode_gb_game_shark(code),
         (System::MasterSystem, Kind::Par) => decode_sms_par(code),
         (System::Snes, Kind::GameGenie) => decode_snes_game_genie(code),
         (System::Snes, Kind::Par) => decode_snes_par(code),
@@ -467,6 +470,7 @@ pub fn validate(system: System, patch: Patch) -> Result<(), DecodeError> {
                     || (0x00A0_0000..=last).contains(&address) && last <= 0x00A0_1FFF
             }
             System::MasterSystem => (0xC000..=last).contains(&address) && last <= 0xFFFF,
+            System::GameBoy => last == address && gb_ram_address(address),
             System::Atari2600 => (0x80..=last).contains(&address) && last <= 0xFF,
             // Canonical 68000 work RAM (64 KiB). Mirrors at $110000..=$1FFFFF,
             // MVS backup RAM, cartridge RAM and the separate Z80 space are refused.
@@ -493,6 +497,12 @@ pub fn validate(system: System, patch: Patch) -> Result<(), DecodeError> {
         (System::MasterSystem, Patch::RomByte { address, .. }) => {
             if address >= 0xC000 {
                 return Err(DecodeError::OutOfRange("the ROM window"));
+            }
+            Ok(())
+        }
+        (System::GameBoy, Patch::RomByte { address, .. }) => {
+            if address >= 0x8000 {
+                return Err(DecodeError::OutOfRange("the Game Boy cartridge ROM window"));
             }
             Ok(())
         }
@@ -609,7 +619,7 @@ fn hex_digits(code: &str) -> Result<[u8; 9], DecodeError> {
     Ok(digits)
 }
 
-fn decode_sms_game_genie(code: &str) -> Result<Patch, DecodeError> {
+fn decode_8bit_game_genie(code: &str) -> Result<Patch, DecodeError> {
     let digit_count = code
         .chars()
         .filter(|c| *c != '-' && !c.is_whitespace())
@@ -629,6 +639,43 @@ fn decode_sms_game_genie(code: &str) -> Result<Patch, DecodeError> {
         value,
         compare,
     })
+}
+
+// GameShark SS VV LL HH carries a selector, a value and a little-endian address.
+// Keep the selector in the high byte of the RAM patch address for the GB writer.
+fn decode_gb_game_shark(code: &str) -> Result<Patch, DecodeError> {
+    let mut bytes = [0; 8];
+    let mut count = 0;
+    for c in code.chars().filter(|c| *c != '-' && !c.is_whitespace()) {
+        let digit = bytes.get_mut(count).ok_or(DecodeError::WrongLength)?;
+        *digit = u8::try_from(c.to_digit(16).ok_or(DecodeError::BadHexDigit(c))?)
+            .map_err(|_| DecodeError::BadHexDigit(c))?;
+        count += 1;
+    }
+    if count != bytes.len() {
+        return Err(DecodeError::WrongLength);
+    }
+    let [a, b, c, d, e, f, g, h] = bytes;
+    let [selector, value, low, high] = [a << 4 | b, c << 4 | d, e << 4 | f, g << 4 | h];
+    let patch = Patch::RamByte {
+        address: u32::from_le_bytes([low, high, selector, 0]),
+        value,
+    };
+    validate(System::GameBoy, patch)?;
+    Ok(patch)
+}
+
+fn gb_ram_address(address: u32) -> bool {
+    let [low, high, selector, reserved] = address.to_le_bytes();
+    if reserved != 0 {
+        return false;
+    }
+    match u16::from_le_bytes([low, high]) {
+        0xa000..=0xbfff => matches!(selector, 0..=0xf | 0x80..=0x8f),
+        0xc000..=0xcfff | 0xff80..=0xfffe => matches!(selector, 0 | 1),
+        0xd000..=0xdfff => matches!(selector, 0 | 1 | 0x90..=0x97),
+        _ => false,
+    }
 }
 
 fn decode_sms_par(code: &str) -> Result<Patch, DecodeError> {
@@ -830,7 +877,7 @@ fn decode_raw(system: System, code: &str) -> Result<Patch, DecodeError> {
         System::MegaDrive | System::NeoGeo | System::NeoGeoPocket | System::Snes => {
             !address_text.is_empty() && address_text.len() <= 6
         }
-        System::MasterSystem => address_text.len() == 4,
+        System::MasterSystem | System::GameBoy => address_text.len() == 4,
         System::Atari2600 => !address_text.is_empty() && address_text.len() <= 4,
     };
     if !address_ok {
@@ -922,6 +969,30 @@ impl Patches {
         self.ram.is_empty()
     }
 
+    /// Check the entire enabled set against one console's address map.
+    ///
+    /// # Errors
+    /// Returns the first patch outside the console's supported regions.
+    pub fn validate_for(&self, system: System) -> Result<(), DecodeError> {
+        for &(address, value) in &self.rom_words {
+            validate(system, Patch::RomWord { address, value })?;
+        }
+        for &(address, value, compare) in &self.rom_bytes {
+            validate(
+                system,
+                Patch::RomByte {
+                    address,
+                    value,
+                    compare,
+                },
+            )?;
+        }
+        for &patch in &self.ram {
+            validate(system, patch)?;
+        }
+        Ok(())
+    }
+
     /// Discard kinds the running composition cannot apply.
     pub fn retain_supported(&mut self, support: Support) {
         if !support.rom {
@@ -998,6 +1069,7 @@ pub fn apply_ram(system: System, patches: &Patches, memory: &mut impl Memory) {
                     System::MasterSystem
                     | System::Atari2600
                     | System::NeoGeoPocket
+                    | System::GameBoy
                     | System::Snes => value.to_le_bytes(),
                 };
                 memory.write_word(address, bytes);

@@ -23,6 +23,7 @@
 
 use super::{
     board::CpuStepping,
+    fault_probe::{BoardBus, FaultEvent},
     machine::{BusBeat, Machine, blocked, wram_offset},
     ppu::Raster,
     witness::BusSource,
@@ -251,6 +252,11 @@ impl Dma {
         if let Some((ch, reg)) = Self::register(address) {
             self.channels[ch][reg] = value;
         }
+    }
+
+    #[must_use]
+    pub(super) const fn inidisp_pending(&self) -> bool {
+        self.hdma.inidisp
     }
 
     pub(super) fn arm(&mut self, mask: u8) {
@@ -490,7 +496,7 @@ impl Transfer {
         }
     }
 
-    fn read(self, m: &mut Machine, now: u64, bus: &mut dyn FnMut(BusBeat)) -> u8 {
+    fn read(self, m: &mut Machine, now: u64, bus: &mut BoardBus<'_>) -> u8 {
         if self.reverse {
             if self.wram_conflict() {
                 0xff
@@ -502,24 +508,36 @@ impl Transfer {
         }
     }
 
-    fn write(self, m: &mut Machine, now: u64, bus: &mut dyn FnMut(BusBeat)) -> bool {
-        if self.reverse && blocked(self.a) || !self.reverse && self.wram_conflict() {
+    fn write(self, m: &mut Machine, now: u64, bus: &mut BoardBus<'_>) -> bool {
+        let conflict = self.wram_conflict();
+        if conflict {
+            bus.fault(FaultEvent::WramConflict {
+                at: Time::snes_master(now),
+                source: self.source,
+                a: self.a,
+                reverse: self.reverse,
+            });
+        }
+        if self.reverse && blocked(self.a) || !self.reverse && conflict {
             return false;
         }
         let address = if self.reverse { self.a } else { self.b };
         let data = m.state.dma.data;
-        let raster_write = m.write_from(address, data, now, false, self.source);
-        bus(BusBeat {
-            at: Time::snes_master(now),
-            address,
-            data,
-            write: true,
-            dma: true,
-            kind: None,
-            source: self.source,
-            raster_write,
-            dma_channel: m.dma_channel_at_strobe(self.source),
-        });
+        bus.write(
+            m,
+            BusBeat {
+                at: Time::snes_master(now),
+                address,
+                data,
+                write: true,
+                dma: true,
+                kind: None,
+                source: self.source,
+                raster_write: None,
+                dma_channel: m.dma_channel_at_strobe(self.source),
+            },
+            false,
+        );
         true
     }
 
@@ -538,21 +556,22 @@ impl Machine {
         address: u32,
         source: BusSource,
         now: u64,
-        bus: &mut dyn FnMut(BusBeat),
+        bus: &mut BoardBus<'_>,
     ) -> u8 {
-        let data = self.read(address);
-        bus(BusBeat {
-            at: Time::snes_master(now),
-            address,
-            data,
-            write: false,
-            dma: true,
-            kind: None,
-            source,
-            raster_write: None,
-            dma_channel: self.dma_channel_at_strobe(source),
-        });
-        data
+        bus.read(
+            self,
+            BusBeat {
+                at: Time::snes_master(now),
+                address,
+                data: 0,
+                write: false,
+                dma: true,
+                kind: None,
+                source,
+                raster_write: None,
+                dma_channel: self.dma_channel_at_strobe(source),
+            },
+        )
     }
 
     fn dma_read_a(
@@ -560,7 +579,7 @@ impl Machine {
         address: u32,
         source: BusSource,
         now: u64,
-        bus: &mut dyn FnMut(BusBeat),
+        bus: &mut BoardBus<'_>,
     ) -> u8 {
         if blocked(address) {
             self.state.mdr
@@ -569,7 +588,7 @@ impl Machine {
         }
     }
 
-    pub(super) fn tick_dma(&mut self, now: u64, bus: &mut dyn FnMut(BusBeat)) {
+    pub(super) fn tick_dma(&mut self, now: u64, bus: &mut BoardBus<'_>) {
         let d = &mut self.state.dma;
         if d.phase == Phase::Halt {
             return;
@@ -607,6 +626,11 @@ impl Machine {
                 {
                     d.hdma.pending = None;
                     d.schedule(Phase::Halt, 0);
+                    bus.fault(FaultEvent::DmaHalt {
+                        at: Time::snes_master(now),
+                        board: self.board,
+                        source: transfer.source,
+                    });
                     return;
                 }
             }
@@ -626,7 +650,7 @@ impl Machine {
         Transfer::new(ch, bank_address(ch, 2, 4), d.index, BusSource::Mdma(number))
     }
 
-    fn tick_hdma(&mut self, now: u64, bus: &mut dyn FnMut(BusBeat)) {
+    fn tick_hdma(&mut self, now: u64, bus: &mut BoardBus<'_>) {
         let d = &mut self.state.dma;
         let Some(request) = d.hdma.active else { return };
         match d.hdma.phase {
@@ -641,7 +665,7 @@ impl Machine {
         }
     }
 
-    fn tick_hdma_data(&mut self, now: u64, bus: &mut dyn FnMut(BusBeat)) {
+    fn tick_hdma_data(&mut self, now: u64, bus: &mut BoardBus<'_>) {
         let d = &self.state.dma;
         let index = channel(d.hdma.todo);
         let number = d.hdma.todo.trailing_zeros().to_le_bytes()[0];
@@ -685,7 +709,7 @@ impl Machine {
     fn tick_hdma_table(
         &mut self,
         now: u64,
-        bus: &mut dyn FnMut(BusBeat),
+        bus: &mut BoardBus<'_>,
         request: Request,
         phase: HdmaPhase,
     ) {

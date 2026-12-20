@@ -1005,3 +1005,122 @@ fn snes_board_identity() {
     );
     assert_ne!(ntsc.0, build(Board::Pal3Chip213).snes_state_identity().0);
 }
+
+fn assert_tdo_chunk_layouts() {
+    use top_arm::armv3::Arm60State;
+    use top_clio::ClioState;
+    use top_core::tdo::{
+        ARM_CHUNK, ARM_VERSION, BOARD_CHUNK, BOARD_VERSION, DRIVE_CHUNK, DRIVE_VERSION,
+        EmptyDriveState, PBUS_CHUNK, PBUS_VERSION, Tdo, TdoBoardState, TdoMachine, TdoPbusState,
+        XBUS_CHUNK, XBUS_VERSION, XbusFabricState,
+    };
+    use top_madam::MadamState;
+    use top_state::{Stateful, file};
+
+    assert_eq!(Tdo::REFERENCE_DOMAIN, top_time::DomainId::Tdo);
+    assert_eq!(
+        (TdoMachine::CHUNK, TdoMachine::VERSION),
+        (BOARD_CHUNK, BOARD_VERSION)
+    );
+    let chunks = [
+        (BOARD_CHUNK, BOARD_VERSION, file::layout::<TdoBoardState>()),
+        (ARM_CHUNK, ARM_VERSION, file::layout::<Arm60State>()),
+        (
+            top_madam::CHUNK,
+            top_madam::VERSION,
+            file::layout::<MadamState>(),
+        ),
+        (
+            top_clio::CHUNK,
+            top_clio::VERSION,
+            file::layout::<ClioState>(),
+        ),
+        (XBUS_CHUNK, XBUS_VERSION, file::layout::<XbusFabricState>()),
+        (
+            DRIVE_CHUNK,
+            DRIVE_VERSION,
+            file::layout::<EmptyDriveState>(),
+        ),
+        (PBUS_CHUNK, PBUS_VERSION, file::layout::<TdoPbusState>()),
+    ];
+    assert_eq!(
+        chunks,
+        [
+            (*b"TDOB", 2, 0x193e_2f31_8fe2_d0c3),
+            (*b"ARM6", 1, 0x7b88_2cf7_8d4f_c8ee),
+            (*b"MADA", 2, 0xfc54_7f83_abcd_3679),
+            (*b"CLIO", 1, 0x1679_fef7_2e1a_9df0),
+            (*b"TXBS", 1, 0x6add_0629_081a_fee9),
+            (*b"TDRV", 1, 0xc0c0_4f7e_43c7_7b19),
+            (*b"TPBS", 1, 0xa9ee_2d5c_090d_a101),
+        ]
+    );
+}
+
+#[test]
+fn tdo_board_identity() {
+    use top_core::tdo::{ROM_LEN, Tdo, TdoClockMultiplier, TdoConfig, TdoFirmware, TdoProfile};
+
+    assert_tdo_chunk_layouts();
+
+    let rom_a = vec![0xEA; ROM_LEN].into_boxed_slice();
+    let mut rom_b = vec![0xEA; ROM_LEN];
+    rom_b[0] = 0xE1;
+    let boot = |config, rom1, rom2| {
+        System::<Tdo>::tdo_power_on(
+            config,
+            TdoFirmware::synthetic(rom1, rom2).unwrap(),
+            INSTANCE,
+        )
+        .unwrap()
+    };
+
+    let base = boot(TdoConfig::stock(TdoProfile::Fz1Usa), rom_a.clone(), None);
+    let base_id = base.tdo_state_identity();
+    assert_eq!(base_id.1, 2);
+
+    let pal = boot(
+        TdoConfig::stock(TdoProfile::Fz10EuropeAnvil),
+        rom_a.clone(),
+        None,
+    );
+    let overclock = boot(
+        TdoConfig {
+            multiplier: TdoClockMultiplier::X2,
+            ..TdoConfig::stock(TdoProfile::Fz1Usa)
+        },
+        rom_a.clone(),
+        None,
+    );
+    let reseeded = boot(
+        TdoConfig {
+            seed: 42,
+            ..TdoConfig::stock(TdoProfile::Fz1Usa)
+        },
+        rom_a.clone(),
+        None,
+    );
+    let alt_rom = boot(
+        TdoConfig::stock(TdoProfile::Fz1Usa),
+        rom_b.into_boxed_slice(),
+        None,
+    );
+    let with_rom2 = boot(
+        TdoConfig::stock(TdoProfile::Fz1Usa),
+        rom_a.clone(),
+        Some(vec![0xFF; ROM_LEN].into_boxed_slice()),
+    );
+    for other in [&pal, &overclock, &reseeded, &alt_rom, &with_rom2] {
+        assert_ne!(base_id.0, other.tdo_state_identity().0);
+    }
+
+    let mut tools = base.tdo_file_tools().unwrap();
+    let mut buf = vec![0u8; tools.bound];
+    let len = base.tdo_save_file(&mut buf, &mut tools).unwrap();
+    let mut same = boot(TdoConfig::stock(TdoProfile::Fz1Usa), rom_a, None);
+    same.tdo_load_file(&buf[..len], &mut tools).unwrap();
+
+    let mut other = pal;
+    let mut other_tools = other.tdo_file_tools().unwrap();
+    assert!(other.tdo_load_file(&buf[..len], &mut other_tools).is_err());
+}

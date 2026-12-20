@@ -609,6 +609,46 @@ impl System<Snes> {
         Ok(true)
     }
 
+    /// Apply one debugger register transaction spanning either or both CPUs.
+    ///
+    /// # Errors
+    /// Refuses the transaction if either register replacement cannot be applied
+    /// at this cut. Successful changes share a single debug epoch.
+    pub fn snes_debug_set_registers(
+        &mut self,
+        cpu: Option<Registers>,
+        spc: Option<SpcRegisters>,
+    ) -> Result<bool, SnesMutationError> {
+        let epoch = self.debug_epoch;
+        let old_smp = spc.map(|_| self.machine.sys.apu.smp.state());
+        let spc_changed = match spc {
+            Some(regs) => self.snes_debug_set_spc_registers(regs)?,
+            None => false,
+        };
+        let cpu_changed = match cpu
+            .map(|regs| self.snes_debug_set_cpu_registers(regs))
+            .transpose()
+        {
+            Ok(changed) => changed.unwrap_or(false),
+            Err(error) => {
+                if spc_changed && let Some(old_smp) = old_smp {
+                    self.machine.sys.apu.smp.load_state(old_smp);
+                }
+                self.debug_epoch = epoch;
+                return Err(error);
+            }
+        };
+        let changed = cpu_changed || spc_changed;
+        self.debug_epoch = epoch.wrapping_add(u64::from(changed));
+        Ok(changed)
+    }
+
+    /// Physical WRAM byte selected by the $2180 data port at this cut.
+    #[must_use]
+    pub const fn snes_wram_port_offset(&self) -> u32 {
+        self.machine.sys.state.wram_addr
+    }
+
     /// Set the live data on either standard controller port. Bits 15 to 0
     /// are in serial order. `None` disconnects the port.
     #[must_use]

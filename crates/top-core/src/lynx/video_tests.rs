@@ -24,7 +24,11 @@ fn boot(model: LynxModel, seed: u64, code: &[u8]) -> System<Lynx> {
     rom[..code.len()].copy_from_slice(code);
     rom[0x1fc..0x1fe].copy_from_slice(&0xfe00_u16.to_le_bytes());
     System::lynx_power_on(
-        LynxConfig { model, seed },
+        LynxConfig {
+            model,
+            seed,
+            ..LynxConfig::default()
+        },
         LynxBoot::synthetic(rom),
         &vec![0; 65_536],
         NonZeroU64::MIN,
@@ -32,7 +36,7 @@ fn boot(model: LynxModel, seed: u64, code: &[u8]) -> System<Lynx> {
     .unwrap()
 }
 
-fn fixture(model: LynxModel, code: &[u8]) -> System<Lynx> {
+pub(super) fn fixture(model: LynxModel, code: &[u8]) -> System<Lynx> {
     let mut system = boot(model, 0x394, code);
     system.machine.sys.bus.mikey = Mikey::power_on(model.lynx_ii(), 0);
     system
@@ -46,7 +50,7 @@ fn positional(system: &System<Lynx>) -> Vec<u8> {
     bytes
 }
 
-fn until_video(system: &mut System<Lynx>, edge: u64, video: &mut impl FrameSink) {
+pub(super) fn until_video(system: &mut System<Lynx>, edge: u64, video: &mut impl FrameSink) {
     let mut slot = system.slot();
     assert!(matches!(
         system.run_lynx_until_video(Time::lynx(edge), &mut slot, video),
@@ -54,7 +58,7 @@ fn until_video(system: &mut System<Lynx>, edge: u64, video: &mut impl FrameSink)
     ));
 }
 
-fn set_standard_palette(system: &mut System<Lynx>) {
+pub(super) fn set_standard_palette(system: &mut System<Lynx>) {
     let mikey = &mut system.machine.sys.bus.mikey;
     for pen in 0..16u8 {
         mikey.write(0xa0 + pen, pen, false);
@@ -62,7 +66,7 @@ fn set_standard_palette(system: &mut System<Lynx>) {
     }
 }
 
-fn setup_display(
+pub(super) fn setup_display(
     system: &mut System<Lynx>,
     tim0_bkup: u8,
     pbkup: u8,
@@ -85,7 +89,7 @@ fn setup_display(
 }
 
 #[derive(Default)]
-struct Trace {
+pub(super) struct Trace {
     probes: Vec<ProbeEvent>,
     cycles: Vec<Event>,
     watch: Option<(u32, bool)>,
@@ -133,7 +137,7 @@ impl Rewind for Trace {
 }
 
 #[derive(Default, Debug, PartialEq, Eq)]
-struct Pcm(Vec<(u64, [i16; 2])>);
+pub(super) struct Pcm(Vec<(u64, [i16; 2])>);
 
 impl AudioSink for Pcm {
     fn push(&mut self, batch: PcmBatch<'_>) {
@@ -144,7 +148,7 @@ impl AudioSink for Pcm {
 }
 
 #[derive(Default, Debug, Clone, PartialEq, Eq)]
-struct VideoLog(Vec<(u16, u64, u32, PixelCode)>);
+pub(super) struct VideoLog(Vec<(u16, u64, u32, PixelCode)>);
 
 impl FrameSink for VideoLog {
     fn span(&mut self, span: Span, codes: &[PixelCode]) {
@@ -168,7 +172,7 @@ impl LynxRetain for VideoLog {
     }
 }
 
-fn armed(watch: Option<(u32, bool)>) -> Inspect<Trace> {
+pub(super) fn armed(watch: Option<(u32, bool)>) -> Inspect<Trace> {
     let mut inspect = Inspect::trace(
         Trace {
             watch,
@@ -180,7 +184,7 @@ fn armed(watch: Option<(u32, bool)>) -> Inspect<Trace> {
     inspect
 }
 
-fn capture_av<V: LynxRetain>(
+pub(super) fn capture_av<V: LynxRetain>(
     system: &mut System<Lynx>,
     inspect: &mut Inspect<Trace>,
     edge: u64,
@@ -199,7 +203,7 @@ fn capture_av<V: LynxRetain>(
     )
 }
 
-fn check_video_tie(
+pub(super) fn check_video_tie(
     make: impl Fn() -> System<Lynx>,
     tick: u64,
     check: impl Fn(&System<Lynx>, &VideoLog, bool),
@@ -398,44 +402,6 @@ fn lynx_tie_palette_write_and_lcd_pixel() {
         .unwrap();
     assert_eq!(px_at_t.3, lynx_gbr_pixel(0xfff));
     assert_eq!(px_next.3, lynx_gbr_pixel(0x5ff));
-}
-
-#[test]
-fn lynx_tie_suzy_ram_write_and_lcd_dma_burst() {
-    let make = || {
-        let mut s = fixture(LynxModel::LynxII, IDLE);
-        for addr in 0x2000..0x2008 {
-            assert!(s.machine.sys.bus.dram.set(addr, 0x12));
-        }
-        for addr in 0x2008..0x2010 {
-            assert!(s.machine.sys.bus.dram.set(addr, 0x56));
-        }
-        set_standard_palette(&mut s);
-        setup_display(&mut s, 158, 41, 104, 103, 0x0d, 0x2000);
-        // Put Suzy into sprite-busy + bus-enabled + CPUSLEEP (no IRQs enabled).
-        let bus = &mut s.machine.sys.bus;
-        for (reg, data) in [(0x11, 1), (0x90, 1), (0x91, 1)] {
-            bus.suzy.write(reg, data, |_, _| unreachable!());
-        }
-        bus.mikey.write(0x90, 0, true);
-        bus.mikey.write(0x91, 0, true);
-        assert!(bus.mikey.sleeping());
-        s
-    };
-
-    // Burst k=0 on Line 0 fires at tick 3195, reading pre-Phase-7 DRAM and queuing 28 ticks.
-    check_video_tie(make, 3_195, |s, _, after| {
-        let bus = &s.machine.sys.bus;
-        assert!(bus.mikey.sleeping());
-        assert_eq!(bus.mikey.lcd_ref().burst_group(), u8::from(after));
-        if after {
-            assert_eq!(bus.mikey.lcd_ref().pens()[16], 5);
-            assert_eq!(bus.mikey.lcd_ref().pens()[17], 6);
-            assert_eq!(bus.board.bus_until, 3_195 + 28);
-        } else {
-            assert_eq!(bus.mikey.lcd_ref().pens()[16], 0);
-        }
-    });
 }
 
 #[test]

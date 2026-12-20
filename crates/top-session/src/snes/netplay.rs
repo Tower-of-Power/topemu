@@ -517,8 +517,11 @@ impl SnesNetplaySession {
     /// Apply an authoritative `Netplay` (`Positional`) resync snapshot from a
     /// compatible peer, resetting the rollback window cleanly to `field`.
     ///
+    /// The caller must verify peer compatibility with
+    /// [`SnesPeerIdentity::compatible_with`] before calling this method.
+    ///
     /// # Errors
-    /// Rejects incompatible peer identities or corrupt state snapshots without
+    /// Rejects corrupt or structurally invalid state snapshots without
     /// modifying local state.
     pub fn apply_resync_state(
         &mut self,

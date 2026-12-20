@@ -327,7 +327,11 @@ mod state;
 mod video;
 
 pub use audio::MIXER_REV;
-pub use board::{Lynx, LynxBoot, LynxConfig, LynxError, LynxInput, LynxModel, Machine};
+pub use board::{
+    Lynx, LynxBoot, LynxClaim, LynxConfig, LynxError, LynxInput, LynxModel, Machine,
+    check_lynx_claim,
+};
+pub use cart::{LynxDurableSnapshot, LynxSaveError};
 pub use frame::{FIELD_MAX, LynxField};
 pub use state::LynxFileTools;
 pub use video::{
@@ -337,6 +341,8 @@ pub use video::{
 
 #[cfg(test)]
 mod audio_tests;
+#[cfg(test)]
+mod suzy_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

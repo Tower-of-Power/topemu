@@ -1,8 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 use top_state::Pod;
 
+#[path = "sprite.rs"]
+mod sprite;
+use sprite::Engine;
+pub use sprite::RamAccess;
+
 pub const CHUNK: [u8; 4] = *b"SUZY";
-pub const VERSION: u16 = 1;
+pub const VERSION: u16 = 2;
 
 const SIGN: u8 = 0x80;
 const ACCUMULATE: u8 = 0x40;
@@ -31,6 +36,8 @@ struct Sprite {
     pens: [u8; 16],
     #[id(6)]
     lcd_debt: u64,
+    #[id(7)]
+    engine: Engine,
 }
 
 #[derive(Clone, Copy, Pod)]
@@ -83,6 +90,7 @@ impl Suzy {
                 scb: 0,
                 pens: IDENTITY_PENS,
                 lcd_debt: 0,
+                engine: Engine::COLD,
             },
             math: Math {
                 remaining: 0,
@@ -170,6 +178,7 @@ impl Suzy {
     fn start_sprite(&mut self, data: u8) -> bool {
         self.system &= !STOP;
         self.sprite.go = data & 5;
+        self.sprite.engine = Engine::COLD;
         if data & 1 == 0 {
             self.sprite.lcd_debt = 0;
             return core::mem::take(&mut self.sprite.busy);
@@ -181,22 +190,17 @@ impl Suzy {
         !self.sprite.busy
     }
 
-    /// Timing-only sprite continuation for CORE1. The sprite engine owns this
-    /// queue when it starts issuing work in the next implementation cut.
+    /// Queue the elapsed time of a display burst at its independent LCD read point.
     pub fn queue_lcd_ticks(&mut self, ticks: u8) {
-        if self.sprite.busy {
+        if self.eligible() {
             self.sprite.lcd_debt = self.sprite.lcd_debt.saturating_add(u64::from(ticks));
         }
     }
 
-    /// Advance the phase-7 clock. A command fired on this tick keeps its
-    /// original latency until the next Suzy tick.
-    pub const fn tick(&mut self, owns_bus: bool, triggered: bool) {
+    /// The math clock is independent of sprite bus ownership.
+    pub const fn tick_math(&mut self, triggered: bool) {
         if !triggered {
             self.math.remaining = self.math.remaining.saturating_sub(1);
-        }
-        if owns_bus {
-            self.sprite.lcd_debt = self.sprite.lcd_debt.saturating_sub(1);
         }
     }
 
@@ -305,9 +309,9 @@ impl Suzy {
         self.sprite.go & !5 == 0
             && self.sprite.busy == (self.sprite.go & 1 != 0)
             && (if self.sprite.busy {
-                self.sprite.scb >= 0x100
+                self.sprite.scb >= 0x100 && self.sprite.engine.valid()
             } else {
-                self.sprite.lcd_debt == 0
+                self.sprite.lcd_debt == 0 && self.sprite.engine == Engine::COLD
             })
             && self.sprite.pens.iter().all(|&pen| pen < 16)
             && self.math.remaining <= 400
@@ -341,7 +345,7 @@ mod tests {
         s.read(0x40, |_, _| unreachable!());
         assert_eq!(s.peek(0x92) & 4, 4);
         for _ in 0..54 {
-            s.tick(false, false);
+            s.tick_math(false);
         }
         assert_eq!(s.peek(0x92) & 0x84, 4);
         write(&mut s, 0x52, 2);

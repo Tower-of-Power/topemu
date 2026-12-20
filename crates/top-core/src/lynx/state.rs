@@ -2,7 +2,7 @@
 use sha2::{Digest, Sha256};
 
 use top_6502::{Cpu, Lines, M65sc02, M65sc02BitOps, Profile, Registers, Snapshot, Timing};
-use top_cart::lynx::{Eeprom, Resolved};
+use top_cart::lynx::{BankKind, BootMode, Eeprom, Resolved};
 use top_mikey::{
     Audio, LCD_CHUNK, LCD_VERSION, Lcd, Mikey, MikeyState, UART_CHUNK, UART_VERSION, Uart,
 };
@@ -20,7 +20,7 @@ use super::{
     Lynx, LynxBoot, LynxConfig, LynxModel, Machine,
     audio::{self, LynxMixer},
     board::{LynxBoard, MAX_CYCLE, MainCpu, POLICY},
-    cart::{self, Counter},
+    cart::{self, CART_PATH, CartState},
 };
 use crate::System;
 
@@ -30,45 +30,88 @@ const BOARD_PATH: [u8; 4] = [0; 4];
 const CPU_PATH: [u8; 4] = [1, 0, 0, 0];
 const MIKEY_PATH: [u8; 4] = [2, 0, 0, 0];
 const SUZY_PATH: [u8; 4] = [3, 0, 0, 0];
-const CART_PATH: [u8; 4] = [4, 0, 0, 0];
 const LCD_PATH: [u8; 4] = [5, 0, 0, 0];
 const AUDIO_PATH: [u8; 4] = [6, 0, 0, 0];
 const MIXER_PATH: [u8; 4] = [7, 0, 0, 0];
 const UART_PATH: [u8; 4] = [8, 0, 0, 0];
 
+const fn bank_kind_tag(kind: BankKind) -> u8 {
+    match kind {
+        BankKind::Unused => 0,
+        BankKind::Rom => 1,
+        BankKind::Ram => 2,
+        BankKind::PersistentRam => 3,
+    }
+}
+
 pub struct Parameters {
     pub(super) config: LynxConfig,
+    pub(super) eeprom: Eeprom,
+    pub(super) bll_active: bool,
     media: [Medium; 2],
-    geometry: [u8; 35],
+    geometry: [u8; 45],
 }
 
 impl Parameters {
-    pub(super) fn new(config: LynxConfig, boot: &LynxBoot, cart: &Resolved<'_>) -> Self {
+    pub(super) fn new(config: LynxConfig, boot: Option<&LynxBoot>, cart: &Resolved<'_>) -> Self {
         let profile = cart.board();
-        let mut geometry = [0; 35];
+        let (boot_kind, bll_active, bll_load_addr, bll_payload_len, boot_medium) =
+            match cart.boot_mode() {
+                BootMode::BllDirectLoad {
+                    load_addr,
+                    payload_len,
+                } => (
+                    2u8,
+                    true,
+                    load_addr,
+                    payload_len,
+                    Medium {
+                        hash: [0; 32],
+                        len: 0,
+                    },
+                ),
+                BootMode::StockBootRom => {
+                    let boot = boot.expect("stock Lynx boot requires firmware");
+                    (
+                        u8::from(boot.stock),
+                        false,
+                        0,
+                        0,
+                        Medium {
+                            hash: Sha256::digest(boot.bytes).into(),
+                            len: 512,
+                        },
+                    )
+                }
+            };
+        let mut geometry = [0; 45];
         geometry[0] = config.model as u8;
-        geometry[1] = u8::from(boot.stock);
-        geometry[2] = match profile.eeprom {
+        geometry[1] = boot_kind;
+        geometry[2] = u8::from(config.bll_direct_load);
+        geometry[3] = match profile.eeprom {
             Eeprom::None => 0,
             Eeprom::Microwire(chip, org) => chip.lnx_code() | org.lnx_code(),
         };
-        for ((bytes, bank), offset) in geometry[3..]
-            .chunks_exact_mut(8)
+        geometry[4..6].copy_from_slice(&bll_load_addr.to_le_bytes());
+        geometry[6..8].copy_from_slice(&bll_payload_len.to_le_bytes());
+        geometry[8] = cart.nvram_blank_fill();
+        for ((bytes, bank), offset) in geometry[9..]
+            .chunks_exact_mut(9)
             .zip(profile.geometry.banks)
             .zip(cart.rom_offsets())
         {
-            bytes[..2].copy_from_slice(&bank.page_size.to_le_bytes());
-            bytes[2..4].copy_from_slice(&bank.blocks.to_le_bytes());
+            bytes[0] = bank_kind_tag(bank.kind);
+            bytes[1..3].copy_from_slice(&bank.page_size.to_le_bytes());
+            bytes[3..5].copy_from_slice(&bank.blocks.to_le_bytes());
             let offset = u32::try_from(offset).expect("checked Lynx ROM offset");
-            bytes[4..].copy_from_slice(&offset.to_le_bytes());
+            bytes[5..].copy_from_slice(&offset.to_le_bytes());
         }
         Self {
             config,
+            eeprom: profile.eeprom,
+            bll_active,
             media: [
-                Medium {
-                    hash: Sha256::digest(boot.bytes).into(),
-                    len: 512,
-                },
+                boot_medium,
                 Medium {
                     hash: cart.payload_sha256(),
                     len: cart.payload().len() as u64,
@@ -126,7 +169,7 @@ pub struct Scalars {
     #[id(4)]
     suzy: Suzy,
     #[id(5)]
-    cart: Counter,
+    cart: CartState,
     #[id(6)]
     lcd: Lcd,
     #[id(7)]
@@ -148,7 +191,7 @@ impl Machine {
             },
             mikey,
             suzy: self.bus.suzy,
-            cart: self.bus.cart.counter,
+            cart: self.bus.cart.state(),
             lcd,
             audio: self.bus.audio,
             mixer: self.bus.mixer,
@@ -179,7 +222,7 @@ impl Stateful for Machine {
         self.bus.board = s.board;
         self.bus.mikey = Mikey::from_scalars(s.mikey, s.lcd, s.uart);
         self.bus.suzy = s.suzy;
-        self.bus.cart.counter = s.cart;
+        self.bus.cart.load_state(s.cart);
         self.bus.audio = s.audio;
         self.bus.mixer = s.mixer;
         self.bus.pcm.sync_edge(&s.mixer);
@@ -190,7 +233,7 @@ impl Stateful for Machine {
         describe::<Snapshot>(w, CPU_PATH, CPU, 1);
         describe::<MikeyState>(w, MIKEY_PATH, top_mikey::CHUNK, top_mikey::VERSION);
         describe::<Suzy>(w, SUZY_PATH, top_suzy::CHUNK, top_suzy::VERSION);
-        describe::<Counter>(w, CART_PATH, cart::CHUNK, cart::VERSION);
+        describe::<CartState>(w, CART_PATH, cart::CHUNK, cart::VERSION);
         describe::<Lcd>(w, LCD_PATH, LCD_CHUNK, LCD_VERSION);
         describe::<Audio>(
             w,
@@ -225,7 +268,7 @@ impl Stateful for Machine {
             || !s.audio.valid(lynx_ii, mikey.timer7_period())
             || !s.mixer.valid(s.audio.stems(), s.audio.active_weights())
             || !s.suzy.valid()
-            || !s.cart.valid(mikey.cart_pins())
+            || !s.cart.valid(mikey.cart_pins(), parameters.eeprom)
             || (mikey.sleeping() && (!s.suzy.eligible() || mikey.done_pending()))
             || (!s.board.map_written && s.board.map != 0)
             || s.board.row.is_some_and(|row| row & 15 != 0)
@@ -259,10 +302,12 @@ impl Stateful for Machine {
 
     fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
         f(&self.bus.dram);
+        self.bus.cart.blocks(f);
     }
 
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
         f(&mut self.bus.dram);
+        self.bus.cart.blocks_mut(f);
     }
 }
 
@@ -444,7 +489,8 @@ impl System<Lynx> {
     }
 
     /// # Errors
-    /// Refuses mismatched identity or invalid input before committing state.
+    /// Refuses mismatched identity or invalid continuations before committing
+    /// state, including a partially executed Suzy sprite.
     pub fn lynx_load_file(
         &mut self,
         input: &[u8],
@@ -453,6 +499,8 @@ impl System<Lynx> {
         let parameters = &self.machine.sys.parameters;
         let identity_copy = Parameters {
             config: parameters.config,
+            eeprom: parameters.eeprom,
+            bll_active: parameters.bll_active,
             media: parameters.media.each_ref().map(|medium| Medium {
                 hash: medium.hash,
                 len: medium.len,

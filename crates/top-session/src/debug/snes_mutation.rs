@@ -11,9 +11,11 @@ use top_core::snes::{
     CpuRegisters, Memory, SnesLogicalTarget, SnesMemoryWrite, SnesMutationError, SpcRegisters,
 };
 use top_host_api::{
-    AddressSpace, DebugError, MutationChange, MutationOrigin, RegisterPoke, Time, TranscriptEntry,
-    TranscriptView,
-    snes::{ARAM, CPU, DSP, LOGICAL, ROM, SMP, SMP_LOGICAL, SRAM, WRAM},
+    AddressSpace, AppliedWrite, DebugError, MutationChange, MutationOrigin, RegisterPoke, Time,
+    TranscriptEntry, TranscriptView, WriterOrigin,
+    snes::{
+        ARAM, CGRAM, CPU, DEBUGGER, DSP, LOGICAL, OAM, ROM, SMP, SMP_LOGICAL, SRAM, VRAM, WRAM,
+    },
 };
 
 use super::mutation::{EntryKind, MAX_SINGLE_TXN_BYTES, MutationLog};
@@ -49,21 +51,28 @@ const fn map_error(error: SnesMutationError) -> DebugError {
     }
 }
 
-const fn space_for(region: Memory) -> Option<AddressSpace> {
+#[must_use]
+pub(super) const fn space_for(region: Memory) -> AddressSpace {
     match region {
-        Memory::Wram => Some(WRAM),
-        Memory::Sram => Some(SRAM),
-        Memory::Rom => Some(ROM),
-        Memory::Aram => Some(ARAM),
-        Memory::Vram | Memory::Cgram | Memory::Oam => None,
+        Memory::Wram => WRAM,
+        Memory::Sram => SRAM,
+        Memory::Rom => ROM,
+        Memory::Aram => ARAM,
+        Memory::Vram => VRAM,
+        Memory::Cgram => CGRAM,
+        Memory::Oam => OAM,
     }
 }
 
-const fn region_for(space: AddressSpace) -> Option<Memory> {
+#[must_use]
+pub(super) const fn region_for(space: AddressSpace) -> Option<Memory> {
     match space {
         WRAM => Some(Memory::Wram),
         SRAM => Some(Memory::Sram),
         ARAM => Some(Memory::Aram),
+        VRAM => Some(Memory::Vram),
+        CGRAM => Some(Memory::Cgram),
+        OAM => Some(Memory::Oam),
         _ => None,
     }
 }
@@ -166,40 +175,24 @@ impl SnesDebugSession {
             return Ok(false);
         }
 
-        // Pre-check admissibility of both CPUs before applying either.
-        if let Some(after) = cpu_after
-            && after != cpu_before
-            && !self.system.snes_at_instruction_start()
-        {
-            return Err(DebugError::Unavailable);
-        }
-        if let Some(after) = smp_after
-            && after != smp_before
-        {
-            if !self.system.snes_spc_at_instruction_start() {
-                return Err(DebugError::Unavailable);
-            }
-            if self.system.snes_spc_halted().is_some() && after.pc != smp_before.pc {
-                return Err(DebugError::Unavailable);
-            }
+        let changed = self
+            .system
+            .snes_debug_set_registers(
+                cpu_after.filter(|after| *after != cpu_before),
+                smp_after.filter(|after| *after != smp_before),
+            )
+            .map_err(map_error)?;
+        if !changed {
+            return Ok(false);
         }
 
-        let mut cpu_applied = false;
-        if let Some(after) = cpu_after {
-            cpu_applied = self
-                .system
-                .snes_debug_set_cpu_registers(after)
-                .map_err(map_error)?;
-        }
-        if let Some(after) = smp_after
-            && let Err(error) = self.system.snes_debug_set_spc_registers(after)
-        {
-            if cpu_applied {
-                let _ = self.system.snes_debug_set_cpu_registers(cpu_before);
-            }
-            return Err(map_error(error));
-        }
-
+        self.invalidate_cpu_context(
+            cpu_after.is_some_and(|after| {
+                (after.k, after.pc, after.s, after.e)
+                    != (cpu_before.k, cpu_before.pc, cpu_before.s, cpu_before.e)
+            }),
+            smp_after.is_some_and(|after| (after.pc, after.sp) != (smp_before.pc, smp_before.sp)),
+        );
         self.record_mutation(origin, kind, changes);
         Ok(true)
     }
@@ -301,7 +294,7 @@ impl SnesDebugSession {
         bytes: &[u8],
     ) -> Result<Vec<SnesMemoryWrite>, DebugError> {
         match space {
-            WRAM | SRAM | ARAM => {
+            WRAM | SRAM | ARAM | VRAM | CGRAM | OAM => {
                 let region = region_for(space).ok_or(DebugError::InvalidTarget)?;
                 let offset = usize::try_from(address).map_err(|_| DebugError::InvalidTarget)?;
                 Ok(Vec::from([SnesMemoryWrite {
@@ -371,15 +364,12 @@ impl SnesDebugSession {
         }
     }
 
-    fn apply_memory_writes(
+    pub(super) fn apply_memory_writes(
         &mut self,
         writes: &[SnesMemoryWrite],
         origin: MutationOrigin,
         kind: EntryKind,
     ) -> Result<bool, DebugError> {
-        if writes.iter().any(|write| space_for(write.region).is_none()) {
-            return Err(DebugError::Refused);
-        }
         let applied = self
             .system
             .snes_debug_write_memory(writes)
@@ -389,10 +379,25 @@ impl SnesDebugSession {
         }
         let mut changes = Vec::with_capacity(applied.len());
         for change in applied {
-            let space = space_for(change.region).ok_or(DebugError::Refused)?;
+            let space = space_for(change.region);
+            let address = u64::try_from(change.offset).unwrap_or(u64::MAX);
+            if let Some(writers) = &mut self.tools.writers {
+                writers.record_bytes(
+                    space,
+                    address,
+                    &change.after,
+                    AppliedWrite {
+                        origin: WriterOrigin::DebugMutation,
+                        source: DEBUGGER,
+                        lanes: 1,
+                        value: 0,
+                        at: self.system.cut(),
+                    },
+                );
+            }
             changes.push(MutationChange::Memory {
                 space,
-                address: u64::try_from(change.offset).unwrap_or(u64::MAX),
+                address,
                 before: change.before,
                 after: change.after,
             });
@@ -410,16 +415,36 @@ impl SnesDebugSession {
         self.mutations.outside_writes = self.mutations.outside_writes.saturating_add(1);
         self.resume = None;
         self.step = None;
-        self.mutations.log.append(
-            TranscriptEntry {
-                seq: 0,
-                cut: self.system.cut(),
-                epoch: self.system.snes_debug_epoch(),
-                origin,
-                changes,
-            },
-            kind,
-        );
+        let entry = |changes| TranscriptEntry {
+            seq: 0,
+            cut: self.system.cut(),
+            epoch: self.system.snes_debug_epoch(),
+            origin,
+            changes,
+        };
+        if origin == MutationOrigin::Freeze {
+            let mut entries = Vec::new();
+            let mut chunk = Vec::new();
+            let mut size = 0;
+            for change in changes {
+                let bytes = match &change {
+                    MutationChange::Memory { before, .. } => before.len(),
+                    MutationChange::Register { .. } => 8,
+                };
+                if size + bytes > MAX_SINGLE_TXN_BYTES {
+                    entries.push(entry(core::mem::take(&mut chunk)));
+                    size = 0;
+                }
+                size += bytes;
+                chunk.push(change);
+            }
+            if !chunk.is_empty() {
+                entries.push(entry(chunk));
+            }
+            self.mutations.log.append_batch(entries, kind);
+        } else {
+            self.mutations.log.append(entry(changes), kind);
+        }
     }
 
     fn current_register_value(

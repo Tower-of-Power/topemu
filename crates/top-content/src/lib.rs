@@ -17,6 +17,7 @@ pub mod firmware;
 mod identify;
 pub mod mmi;
 pub mod neogeo;
+pub mod nes;
 pub mod patch;
 pub mod snes;
 

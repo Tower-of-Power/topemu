@@ -288,9 +288,28 @@ impl top_core::snes::DebugObserver for SharedObserver<'_> {
         }
     }
 
+    fn fault(&mut self, event: top_core::snes::FaultEvent) {
+        if let Target::Snes(obs) = &mut self.0 {
+            obs.fault(event);
+        }
+    }
+
     fn apu_cycle(&mut self, at: Time, cycle: top_core::snes::SpcCycle) {
         if let Target::Snes(obs) = &mut self.0 {
             obs.apu_cycle(at, cycle);
+        }
+    }
+
+    fn wants_echo_writes(&self) -> bool {
+        match &self.0 {
+            Target::Md(_) => false,
+            Target::Snes(obs) => obs.wants_echo_writes(),
+        }
+    }
+
+    fn echo_write(&mut self, at: Time, address: u16, value: u8) {
+        if let Target::Snes(obs) = &mut self.0 {
+            obs.echo_write(at, address, value);
         }
     }
 
@@ -393,11 +412,14 @@ impl top_core::snes::DebugObserver for SharedObserver<'_> {
         cycle: top_core::snes::SpcCycle,
         role: top_core::snes::SpcCycleRole,
         ipl_enabled: bool,
+        aram_writable: bool,
         pre_regs: top_core::snes::SpcRegisters,
     ) -> bool {
         match &mut self.0 {
             Target::Md(_) => false,
-            Target::Snes(obs) => obs.apu_access(at, cycle, role, ipl_enabled, pre_regs),
+            Target::Snes(obs) => {
+                obs.apu_access(at, cycle, role, ipl_enabled, aram_writable, pre_regs)
+            }
         }
     }
 

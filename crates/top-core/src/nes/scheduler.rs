@@ -2,7 +2,7 @@
 //! `Composition` for `System<Nes>`, frame cuts, and ADR-0013 stoppable execution.
 
 use alloc::vec::Vec;
-use core::num::NonZeroU64;
+use core::{convert::Infallible, num::NonZeroU64};
 use sha2::{Digest, Sha256};
 use top_6502::{DebugPokeError, DebugRegister, Registers};
 use top_bus::{Observer, SourceId, av};
@@ -18,15 +18,15 @@ use super::{
     state::{Core1Snapshot, Core1SnapshotError, NesScalars},
 };
 use crate::{
-    Inspect, Rewind, RuleMatch, RunOutcome, StopRequest, StopSite, System,
+    Inspect, Play, Rewind, RuleMatch, RunOutcome, StopRequest, StopSite, System,
     exec::{
         Composition, DebugHistory, Exec, Execution, Hit, Pass, Resource, ResourceTable, RunMark,
         TableKind, flatten, site_order, take_ties,
     },
 };
 
-const POLICY: &[u8] = b"NES/RP2A03-RP2A07/tie-v1/frame-cut-1/core1-v1";
-const BEHAVIOUR_EPOCH: u32 = 1;
+const POLICY: &[u8] = b"NES/RP2A03-RP2A07/tie-v1/frame-cut-1/apu-mixer-1";
+const BEHAVIOUR_EPOCH: u32 = 2;
 
 static TABLE: ResourceTable = ResourceTable::exact::<1, { Resource::COUNT }>(|seed| seed);
 
@@ -51,7 +51,7 @@ impl Composition for Nes {
     }
 
     fn run<X: Exec>(machine: &mut NesMachine, exec: &mut Execution<'_, X>, from: u64) {
-        machine.advance(exec, from, false, None);
+        machine.advance(exec, from, false, None, &mut ());
     }
 }
 
@@ -110,6 +110,31 @@ impl System<Nes> {
         .map_err(NesPowerOnError::State)?;
         synced.set_cut(Time::nes(0));
         Ok(Self::new(synced))
+    }
+
+    /// Advance to an exclusive target and emit canonical 48 kHz NES APU PCM.
+    pub fn nes_run_until_audio(
+        &mut self,
+        exec: &mut Play,
+        target: Time,
+        output: &mut impl av::AudioSink,
+    ) -> RunOutcome<Infallible> {
+        let from = self.cut();
+        if Nes::reference_bounds(&self.machine.sys, from, target).is_none() {
+            return RunOutcome::InvalidTarget;
+        }
+        if let Err(error) = self.machine.canonical() {
+            return RunOutcome::StateError(error);
+        }
+        if target != from {
+            self.machine.begin_provisional();
+            let mut run = Execution::new_reference(exec, target, Nes::table(TableKind::Fast));
+            self.machine
+                .sys
+                .advance_with_audio(&mut run, from.edge, false, None, output);
+            self.machine.set_cut(target);
+        }
+        RunOutcome::Reached(target)
     }
 
     /// Apply a console warm reset (`S-NES-SYS` §6).
@@ -179,6 +204,12 @@ impl System<Nes> {
     #[must_use]
     pub fn raster_position(&self) -> NesRasterPosition {
         self.machine.sys.raster_position()
+    }
+
+    /// Canonical `NESV` v1 video metadata for the active/just-completed field.
+    #[must_use]
+    pub const fn nes_video_metadata(&self) -> top_ppu::NesVideoMetadata {
+        self.machine.sys.video_metadata()
     }
 
     /// Side-effect-free peek of the 16-bit CPU address space (`$0000–$FFFF`).
@@ -255,6 +286,69 @@ impl System<Nes> {
         self.machine.set_cut(snapshot.cut);
         self.debug_epoch = self.debug_epoch.wrapping_add(1);
         Ok(())
+    }
+
+    /// Advance to an exact target while emitting canonical `SourceId::NesPpu` dots to `output`.
+    pub fn nes_run_until_video(
+        &mut self,
+        exec: &mut Play,
+        target: Time,
+        output: &mut impl av::FrameSink,
+    ) -> RunOutcome<Infallible> {
+        let from = self.cut();
+        if Nes::reference_bounds(&self.machine.sys, from, target).is_none() {
+            return RunOutcome::InvalidTarget;
+        }
+        if let Err(error) = self.machine.canonical() {
+            return RunOutcome::StateError(error);
+        }
+        if target == from {
+            return RunOutcome::Reached(from);
+        }
+        self.machine.begin_provisional();
+        let mut run = Execution::new_reference(exec, target, &TABLE);
+        self.machine
+            .sys
+            .advance(&mut run, from.edge, false, None, output);
+        self.machine.set_cut(target);
+        RunOutcome::Reached(target)
+    }
+
+    /// Advance up to the next exclusive `VBlank` frame cut or `horizon`, emitting
+    /// canonical `SourceId::NesPpu` dots to `output`.
+    pub fn nes_run_frame_video(
+        &mut self,
+        exec: &mut Play,
+        horizon: Time,
+        workspace: &mut NesFrameWorkspace<'_>,
+        output: &mut impl av::FrameSink,
+    ) -> NesFrameRun<Infallible> {
+        let from = self.cut();
+        let outcome = if Nes::reference_bounds(&self.machine.sys, from, horizon).is_none() {
+            RunOutcome::InvalidTarget
+        } else if let Err(error) = self
+            .machine
+            .canonical()
+            .and_then(|()| workspace.recovery.check(&self.machine))
+        {
+            RunOutcome::StateError(error)
+        } else if horizon == from {
+            RunOutcome::Reached(from)
+        } else {
+            self.machine.begin_provisional();
+            let mut run = Execution::new_reference(exec, horizon, &TABLE);
+            self.machine
+                .sys
+                .advance(&mut run, from.edge, true, None, output);
+            let cut = Time::nes(run.stop_at);
+            self.machine.set_cut(cut);
+            RunOutcome::Reached(cut)
+        };
+        let frame_cut = matches!(
+            outcome,
+            RunOutcome::Reached(cut) if cut.edge > from.edge && self.at_vblank_frame_cut(cut)
+        );
+        NesFrameRun { outcome, frame_cut }
     }
 
     /// Advance with ADR-0013 debugger stop discovery, replay, and tie collection
@@ -357,9 +451,13 @@ impl System<Nes> {
         run.from = from.edge;
         run.with_matches();
         self.machine.begin_provisional();
-        self.machine
-            .sys
-            .advance(&mut run, from.edge, stop_on_frame_cut, stop_on_line);
+        self.machine.sys.advance(
+            &mut run,
+            from.edge,
+            stop_on_frame_cut,
+            stop_on_line,
+            &mut (),
+        );
         let cut = Time::nes(run.stop_at);
         let mut ties = Vec::new();
         take_ties(&mut run.requests, cut.edge, &mut ties);
@@ -374,9 +472,13 @@ impl System<Nes> {
             retain.pass = Pass::Retain;
             retain.from = from.edge;
             retain.with_matches();
-            self.machine
-                .sys
-                .advance(&mut retain, from.edge, stop_on_frame_cut, stop_on_line);
+            self.machine.sys.advance(
+                &mut retain,
+                from.edge,
+                stop_on_frame_cut,
+                stop_on_line,
+                &mut (),
+            );
             ties.retain(|hit| hit.at.edge < cut.edge);
         }
 
@@ -426,7 +528,7 @@ impl System<Nes> {
         self.machine.begin_provisional();
         self.machine
             .sys
-            .advance(&mut instant, cut.edge, false, None);
+            .advance(&mut instant, cut.edge, false, None, &mut ());
         take_ties(&mut instant.requests, cut.edge, ties);
         mark.restore(exec);
         top_state::load(&mut self.machine, equality)
