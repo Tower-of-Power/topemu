@@ -834,6 +834,9 @@ const SNES_ROWS: [(Button, &str); 12] = [
     (Button::Select, "Select"),
 ];
 
+/// Standard 12-button `RetroPad` layout for hosted libretro cores.
+const LIBRETRO_ROWS: [(Button, &str); 12] = SNES_ROWS;
+
 type ButtonRows = &'static [(Button, &'static str)];
 
 pub(crate) fn binding_section(
@@ -857,6 +860,7 @@ pub(crate) fn binding_section(
         Layout::GameBoy => GB_ROWS.as_slice(),
         Layout::Lynx => LYNX_ROWS.as_slice(),
         Layout::Snes => SNES_ROWS.as_slice(),
+        Layout::Libretro => LIBRETRO_ROWS.as_slice(),
     };
     Some((port, port_title(layout, port), rows))
 }
@@ -914,6 +918,8 @@ fn port_title(layout: Layout, port: Port) -> &'static str {
         (Layout::Atari2600, Port::Two) => "Right jack",
         (Layout::Snes, Port::One) => "Port 1",
         (Layout::Snes, Port::Two) => "Port 2",
+        (Layout::Libretro, Port::One) => "Port 1",
+        (Layout::Libretro, Port::Two) => "Port 2",
     }
 }
 
@@ -1060,7 +1066,8 @@ where
                 | Layout::NeoGeo
                 | Layout::NeoGeoPocket
                 | Layout::GameBoy
-                | Layout::Lynx => None,
+                | Layout::Lynx
+                | Layout::Libretro => None,
             };
             let mark_six =
                 layout == Layout::MegaDrive && pbc_md_pad.is_none() && !six_button[index];

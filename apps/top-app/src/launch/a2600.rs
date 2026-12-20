@@ -456,6 +456,7 @@ pub(super) fn stage(
         choose_system,
         disc_choice: None,
         lynx_geometry: None,
+        libretro_choice: None,
         problem: Box::new(problem),
     };
     let resolved =
@@ -498,6 +499,7 @@ pub(crate) fn stage_tape(
         choose_system: false,
         disc_choice: None,
         lynx_geometry: None,
+        libretro_choice: None,
         problem: Box::new(problem),
     };
     let bytes = read_tape(&source.path).map_err(|error| {
@@ -573,6 +575,7 @@ fn finish(
         choose_system: false,
         disc_choice: None,
         lynx_geometry: None,
+        libretro_choice: None,
         problem: Box::new(problem),
     };
     // Power on once now, so that a configuration the machine refuses is

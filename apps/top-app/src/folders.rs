@@ -69,6 +69,10 @@ impl Folders {
         self.root().join(DataFolder::Bios.name())
     }
 
+    pub fn default_cores(&self) -> PathBuf {
+        self.root().join("Cores")
+    }
+
     pub fn path(&self, which: DataFolder, config: &Config) -> PathBuf {
         if which == DataFolder::Root {
             return self.root().to_owned();

@@ -36,10 +36,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             return (recording_changed, None);
         };
         let status = game.core.runtime.status();
+        self.presenter.video_rotation = status.video_rotation;
         if game.core.diagnostic_log.is_some() {
             game.diagnostic_run.sample(&status);
         }
-        if !game.ngcd
+        if game.hosted.is_none()
+            && !game.ngcd
             && game.family == top_content::Family::MegaDrive
             && !game.is_pbc()
             && status.port_two_device.is_some()
@@ -86,6 +88,24 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
         let mut changed =
             recording_changed || new_picture || game.fired_hacks != status.fired_video_hacks;
+        if let Some(hosted) = &mut game.hosted
+            && let Some(rx) = &hosted.snapshot_rx
+        {
+            match rx.try_recv() {
+                Ok(Some(snapshot)) => {
+                    hosted.snapshot_rx = None;
+                    hosted.update_snapshot(snapshot);
+                    if let Some(cd) = &mut game.cd {
+                        cd.reading.titles = hosted.disc_titles();
+                    }
+                    changed = true;
+                }
+                Ok(None) | Err(mpsc::TryRecvError::Disconnected) => {
+                    hosted.snapshot_rx = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
         if let Some(cd) = &mut game.cd {
             let fault = status.mld.is_some_and(|mld| mld.fault.is_some());
             changed |= std::mem::replace(&mut cd.reading.video_fault, fault) != fault;
@@ -176,7 +196,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// The console powered itself off, or its close ran out of time: the game
     /// is over and its save is durable, so return to the library.
     fn console_off(&mut self, off: top_runtime::ConsoleOff) {
+        let hosted = self.game.as_ref().is_some_and(|game| game.hosted.is_some());
         let message = match off {
+            top_runtime::ConsoleOff::PoweredOff if hosted => {
+                "The core shut down. Its save is stored."
+            }
             top_runtime::ConsoleOff::PoweredOff => "The console powered off. Its save is stored.",
             top_runtime::ConsoleOff::Abrupt => {
                 "The console did not shut down in time. The last confirmed save was kept."
@@ -367,7 +391,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         Err(CommandError::Load(top_session::GuardError::Load(
                             top_host_api::StateError::Incompatible,
                         ))),
-                    ) if game.cd.is_some() => {
+                    ) if game.cd.is_some() && game.hosted.is_none() => {
                         let set = game.cd.as_ref().expect("CD session").reading.detail.clone();
                         self.report(format!("Slot {} needs the same ordered disc set, console region, BIOS and machine settings. This session: {set}", slot.get()));
                     }
@@ -553,7 +577,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 return self.debug(debugger::Command::Continue);
             }
             ShellCommand::AdvanceFrame
-                if game.cd.is_some()
+                if game.hosted.is_some()
+                    || game.cd.is_some()
                     || game.linked
                     || matches!(
                         game.family,
