@@ -13,6 +13,7 @@ mod driver;
 mod events;
 pub mod gb;
 pub mod gb_camera;
+pub mod gb_quad;
 pub mod gb_tilt;
 pub mod gdb;
 pub mod launch;

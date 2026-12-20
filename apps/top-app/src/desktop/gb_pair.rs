@@ -10,19 +10,22 @@ use std::{
 use top_core::{
     System,
     gb::{
-        Gb, GbConfig,
+        Gb, GbConfig, GbProfile,
+        dmg07::{Dmg07Options, GbQuad, GbQuadSeat},
         pair::{GbPair, GbPairOptions, GbSeat, IrRoute, SerialTopology},
     },
 };
-use top_host_api::{EffectKind, GbPrintedPage, HostEvent, HostEventKind};
+use top_host_api::{EffectKind, GbPrintedPage, HostEvent, HostEventKind, ResetKind};
 use top_platform_sdl::{SdlAudio, Window};
 use top_runtime::{
     Command, Event, FrameReceiver, MonotonicClock, Runtime, RuntimeOptions,
+    gb_quad::seed_battery,
     input::{Binding, Button, Control, Input, InputProvider, Port},
 };
 use top_session::gb_pair::{
     GB_AUDIO_FOCUS_KEY, GbPairSession, gb_seat_save_filename, printed_page_png, printer_paper,
 };
+use top_session::gb_quad::{GB_QUAD_CABLE_KEYS, GbQuadSession};
 use top_ui::{ColorImage, Ui, game_list::ImageVariant, settings::DataFolder};
 
 use super::{Desktop, FileChoice};
@@ -31,8 +34,10 @@ use super::{Desktop, FileChoice};
 pub(super) struct LinkDesk {
     pub(super) open: bool,
     seats: [Option<PathBuf>; 2],
-    request: Option<GbSeat>,
-    picker: Option<(GbSeat, Receiver<FileChoice>)>,
+    request: Option<PickSeat>,
+    picker: Option<(PickSeat, Receiver<FileChoice>)>,
+    topology: LinkTopology,
+    quad: QuadSetup,
     options: GbPairOptions,
     swap_pads: bool,
     live: Option<Live>,
@@ -45,11 +50,47 @@ pub(super) struct LinkDesk {
     export_result: Option<Receiver<FileChoice>>,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum LinkTopology {
+    #[default]
+    Pair,
+    Quad,
+}
+
+#[derive(Clone, Copy)]
+enum PickSeat {
+    Pair(GbSeat),
+    Quad(GbQuadSeat),
+}
+
+struct QuadSetup {
+    roms: [Option<PathBuf>; 4],
+    copy_rom: [bool; 3],
+    profiles: [GbProfile; 4],
+    cables: [bool; 4],
+    audio: GbQuadSeat,
+    view: Option<GbQuadSeat>,
+}
+
+impl Default for QuadSetup {
+    fn default() -> Self {
+        Self {
+            roms: [None, None, None, None],
+            copy_rom: [false; 3],
+            profiles: [GbProfile::DmgB; 4],
+            cables: [true; 4],
+            audio: GbQuadSeat::A,
+            view: None,
+        }
+    }
+}
+
 struct Live {
     runtime: Runtime,
     frames: FrameReceiver,
     picture: Option<top_gfx::OwnedFrame>,
     _audio: Option<SdlAudio>,
+    battery_notices: Option<Receiver<io::Error>>,
 }
 
 impl LinkDesk {
@@ -73,7 +114,10 @@ impl LinkDesk {
             && let Ok(choice) = receive.try_recv()
         {
             match choice {
-                Ok(Some(path)) => self.seats[*seat as usize] = Some(path),
+                Ok(Some(path)) => match *seat {
+                    PickSeat::Pair(seat) => self.seats[seat as usize] = Some(path),
+                    PickSeat::Quad(seat) => self.quad.roms[seat as usize] = Some(path),
+                },
                 Ok(None) => {}
                 Err(error) => self.notice = Some(error.to_string()),
             }
@@ -86,6 +130,12 @@ impl LinkDesk {
                     live.frames.recycle(old);
                 }
                 dirty = true;
+            }
+            if let Some(notices) = &live.battery_notices {
+                for error in notices.try_iter() {
+                    self.notice = Some(error.to_string());
+                    dirty = true;
+                }
             }
             while let Ok(event) = live.runtime.events().try_recv() {
                 match event {
@@ -160,7 +210,7 @@ impl LinkDesk {
         let mut start = false;
         ui.horizontal_wrapped(|ui| {
             ui.heading("Game Boy Link");
-            if !self.pages.is_empty() {
+            if self.topology == LinkTopology::Pair && !self.pages.is_empty() {
                 let label = if self.showing_pages {
                     "Back to consoles".into()
                 } else {
@@ -186,6 +236,9 @@ impl LinkDesk {
                         self.notice = Some(error.to_string());
                     }
                 }
+                if self.topology == LinkTopology::Quad && ui.button("Reset").clicked() {
+                    self.send_input(HostEventKind::Reset(ResetKind::Soft));
+                }
                 if ui.button("End session").clicked() {
                     self.notice = self.stop().err().map(|error| error.to_string());
                 }
@@ -194,6 +247,33 @@ impl LinkDesk {
             }
         });
         ui.separator();
+
+        if !self.running() {
+            ui.horizontal_wrapped(|ui| {
+                ui.selectable_value(
+                    &mut self.topology,
+                    LinkTopology::Pair,
+                    "2-Player Link / IR / Printer",
+                );
+                ui.selectable_value(
+                    &mut self.topology,
+                    LinkTopology::Quad,
+                    "DMG-07 Four-Player Adapter",
+                );
+            });
+        }
+        if self.topology == LinkTopology::Quad {
+            let start = if self.running() {
+                self.show_live_quad(ui);
+                false
+            } else {
+                self.show_quad_setup(ui)
+            };
+            if let Some(notice) = &self.notice {
+                ui.label(notice);
+            }
+            return start;
+        }
 
         if self.showing_pages && !self.pages.is_empty() {
             self.gallery(ui);
@@ -212,7 +292,7 @@ impl LinkDesk {
             ));
             self.audio_focus(ui);
             if let Some(frame) = self.live.as_ref().and_then(|live| live.picture.as_ref()) {
-                show_screens(ui, frame);
+                show_screens(ui, frame, None);
             } else {
                 ui.label("Starting both consoles…");
             }
@@ -276,7 +356,7 @@ impl LinkDesk {
                 if running || choosing {
                     column.label(filename);
                 } else if column.button(filename).clicked() {
-                    self.request = Some(seat);
+                    self.request = Some(PickSeat::Pair(seat));
                 }
                 let keys = if seat == GbSeat::A {
                     "Arrows · Z / X · C / Enter"
@@ -314,6 +394,157 @@ impl LinkDesk {
         } else {
             ui.label("Choose a cartridge for each seat to start.");
             false
+        }
+    }
+
+    fn send_input(&mut self, kind: HostEventKind) -> bool {
+        let Some(live) = &self.live else { return false };
+        match live
+            .runtime
+            .send(0, Command::Input(HostEvent { at: None, kind }))
+        {
+            Ok(()) => true,
+            Err(error) => {
+                self.notice = Some(error.to_string());
+                false
+            }
+        }
+    }
+
+    fn show_quad_setup(&mut self, ui: &mut Ui) -> bool {
+        let choosing = self.picker.is_some() || self.request.is_some();
+        ui.columns(4, |columns| {
+            for (i, column) in columns.iter_mut().enumerate() {
+                let seat = GbQuadSeat::ALL[i];
+                column.strong(seat.label());
+                let name = self.quad.roms[i]
+                    .as_deref()
+                    .and_then(Path::file_name)
+                    .map_or_else(
+                        || {
+                            if i == 0 {
+                                "Choose ROM (required)".into()
+                            } else {
+                                "Choose ROM (optional)".into()
+                            }
+                        },
+                        |name| name.to_string_lossy(),
+                    );
+                if column
+                    .add_enabled_ui(!choosing, |ui| ui.button(name))
+                    .inner
+                    .clicked()
+                {
+                    self.request = Some(PickSeat::Quad(seat));
+                }
+                if i > 0 {
+                    if self.quad.roms[i].is_some() && column.small_button("Clear ROM").clicked() {
+                        self.quad.roms[i] = None;
+                    }
+                    column.checkbox(&mut self.quad.copy_rom[i - 1], "Select for ROM copy");
+                }
+                let profile = &mut self.quad.profiles[i];
+                column.menu_button(format!("Model · {profile:?}"), |ui| {
+                    for model in [
+                        GbProfile::Dmg0,
+                        GbProfile::DmgA,
+                        GbProfile::DmgB,
+                        GbProfile::DmgC,
+                        GbProfile::Mgb,
+                        GbProfile::Cgb0,
+                        GbProfile::CgbA,
+                        GbProfile::CgbB,
+                        GbProfile::CgbC,
+                        GbProfile::CgbD,
+                        GbProfile::CgbE,
+                        GbProfile::Agb,
+                    ] {
+                        ui.selectable_value(profile, model, format!("{model:?}"));
+                    }
+                });
+            }
+        });
+        let ready = self.quad.roms[0].is_some() && !choosing;
+        if ready
+            && self.quad.copy_rom.contains(&true)
+            && ui.button("Use Seat A ROM for selected seats").clicked()
+        {
+            for (i, selected) in self.quad.copy_rom.into_iter().enumerate() {
+                if selected {
+                    self.quad.roms[i + 1] = self.quad.roms[0].clone();
+                }
+            }
+        }
+        ready && ui.button("Start four-player session").clicked()
+    }
+
+    fn show_live_quad(&mut self, ui: &mut Ui) {
+        let mut audio = self.quad.audio;
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Audio");
+            for seat in GbQuadSeat::ALL {
+                ui.selectable_value(&mut audio, seat, seat.label());
+            }
+        });
+        if audio != self.quad.audio
+            && self.send_input(HostEventKind::Option {
+                key: GB_AUDIO_FOCUS_KEY.into(),
+                value: audio.key().into(),
+            })
+        {
+            self.quad.audio = audio;
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.label("View");
+            ui.selectable_value(&mut self.quad.view, None, "2×2 Grid");
+            for (seat, label) in GbQuadSeat::ALL
+                .into_iter()
+                .zip(["Focus A", "Focus B", "Focus C", "Focus D"])
+            {
+                ui.selectable_value(&mut self.quad.view, Some(seat), label);
+            }
+        });
+        ui.columns(4, |columns| {
+            for (i, column) in columns.iter_mut().enumerate() {
+                let seat = GbQuadSeat::ALL[i];
+                column.strong(seat.label());
+                if self.quad.roms[i].is_none() {
+                    column.label("Empty");
+                    continue;
+                }
+                let mut connected = self.quad.cables[i];
+                let checkbox = column.checkbox(&mut connected, "Connected");
+                let checkbox = if seat == GbQuadSeat::A {
+                    checkbox.on_hover_text("Unplugging Seat A power-cycles the DMG-07.")
+                } else {
+                    checkbox
+                };
+                if checkbox.changed()
+                    && self.send_input(HostEventKind::Option {
+                        key: GB_QUAD_CABLE_KEYS[i].into(),
+                        value: if connected {
+                            "connected"
+                        } else {
+                            "disconnected"
+                        }
+                        .into(),
+                    })
+                {
+                    self.quad.cables[i] = connected;
+                }
+                let keys = [
+                    "Arrows · Z / X · C / Enter",
+                    "WASD · F / G · R / T",
+                    "IJKL · N / M · U / O",
+                    "Numpad 8456 · 1 / 3 · 7 / 9",
+                ][i];
+                column.label(format!("Controller {} · {keys}", i + 1));
+            }
+        });
+        if let Some(frame) = self.live.as_ref().and_then(|live| live.picture.as_ref()) {
+            show_screens(ui, frame, self.quad.view);
+        } else {
+            ui.label("Starting the consoles…");
         }
     }
 
@@ -378,32 +609,13 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
     }
 
     fn start_gb_pair(&mut self) -> io::Result<()> {
-        let [Some(a), Some(b)] = self.gb_pair.seats.each_ref() else {
-            return Ok(());
-        };
         let folder = self.folders.path(DataFolder::Saves, &self.config.settings);
         let epoch = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
-        let seats = [
-            boot_seat(a, GbSeat::A, &folder, epoch)?,
-            boot_seat(b, GbSeat::B, &folder, epoch)?,
-        ];
-        let system =
-            System::<GbPair>::gb_pair_from_seats(seats, self.gb_pair.options, NonZeroU64::MIN)
-                .map_err(|error| {
-                    io::Error::other(format!("Could not join the two consoles. {error:?}"))
-                })?;
-        let mut pair = GbPairSession::from_gb_pair_system(system);
-        pair.set_save_epoch(epoch);
-        pair.set_audio_focus(self.gb_pair.focus);
         self.soundtrack.yield_audio();
         let mut options = RuntimeOptions {
-            input: Some(Input::new(
-                self.input.clone(),
-                bindings(self.gb_pair.swap_pads),
-            )),
             audio: self.audio_config,
             frame_wake: self.frame_wake.clone(),
             ..RuntimeOptions::default()
@@ -423,14 +635,54 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 None
             }
         };
-        let (runtime, frames) =
-            Runtime::spawn_gb_pair(MonotonicClock::default(), pair, &folder, options)?;
+        let (runtime, frames, battery_notices) = match self.gb_pair.topology {
+            LinkTopology::Pair => {
+                let [Some(a), Some(b)] = self.gb_pair.seats.each_ref() else {
+                    return Ok(());
+                };
+                let seats = [
+                    boot_seat(a, GbSeat::A, &folder, epoch)?,
+                    boot_seat(b, GbSeat::B, &folder, epoch)?,
+                ];
+                let system = System::<GbPair>::gb_pair_from_seats(
+                    seats,
+                    self.gb_pair.options,
+                    NonZeroU64::MIN,
+                )
+                .map_err(|error| {
+                    io::Error::other(format!("Could not join the two consoles. {error:?}"))
+                })?;
+                let mut pair = GbPairSession::from_gb_pair_system(system);
+                pair.set_save_epoch(epoch);
+                pair.set_audio_focus(self.gb_pair.focus);
+                options.input = Some(Input::new(
+                    self.input.clone(),
+                    bindings(self.gb_pair.swap_pads),
+                ));
+                let (runtime, frames) =
+                    Runtime::spawn_gb_pair(MonotonicClock::default(), pair, &folder, options)?;
+                (runtime, frames, None)
+            }
+            LinkTopology::Quad => {
+                let quad = boot_quad(&self.gb_pair.quad, &folder, epoch)?;
+                let (runtime, frames, notices) = Runtime::spawn_gb_quad(
+                    MonotonicClock::default(),
+                    quad,
+                    &folder,
+                    self.input.clone(),
+                    options,
+                )?;
+                self.gb_pair.quad.cables = [true; 4];
+                (runtime, frames, Some(notices))
+            }
+        };
         runtime.send(0, Command::Resume)?;
         self.gb_pair.live = Some(Live {
             runtime,
             frames,
             picture: None,
             _audio: audio,
+            battery_notices,
         });
         Ok(())
     }
@@ -449,6 +701,7 @@ const fn serial_label(mode: SerialTopology) -> &'static str {
         SerialTopology::Disconnected => "Cable disconnected",
         SerialTopology::Printer(GbSeat::A) => "Printer on Seat A",
         SerialTopology::Printer(GbSeat::B) => "Printer on Seat B",
+        SerialTopology::FourPlayerAdapter => "DMG-07 Four-Player Adapter",
     }
 }
 
@@ -495,6 +748,38 @@ fn boot_seat(path: &Path, seat: GbSeat, folder: &Path, epoch: u64) -> io::Result
     Ok(system)
 }
 
+fn boot_quad(setup: &QuadSetup, folder: &Path, epoch: u64) -> io::Result<GbQuadSession> {
+    let mut seats = [None, None, None, None];
+    for seat in GbQuadSeat::ALL {
+        let i = seat as usize;
+        let Some(path) = &setup.roms[i] else { continue };
+        let bytes = fs::read(path).map_err(|error| {
+            io::Error::other(format!(
+                "{} could not open the cartridge. {error}",
+                seat.label()
+            ))
+        })?;
+        let config = GbConfig {
+            profile: setup.profiles[i],
+            ..GbConfig::dmg_handover()
+        };
+        let id = NonZeroU64::new(u64::from(seat as u8) + 2).unwrap_or(NonZeroU64::MIN);
+        let mut board =
+            System::gb_power_on(config, bytes.into_boxed_slice(), None, id).map_err(|error| {
+                io::Error::other(format!("{} could not start. {error}", seat.label()))
+            })?;
+        seed_battery(&mut board, seat, folder, epoch)?;
+        seats[i] = Some(board);
+    }
+    let system =
+        System::<GbQuad>::gb_quad_from_seats(seats, Dmg07Options::default(), NonZeroU64::MIN)
+            .map_err(|error| io::Error::other(format!("Could not start the DMG-07. {error:?}")))?;
+    let mut session = GbQuadSession::from_gb_quad_system(system);
+    session.set_save_epoch(epoch);
+    session.set_audio_focus(setup.audio);
+    Ok(session)
+}
+
 fn read_save(path: &Path) -> io::Result<Option<Vec<u8>>> {
     match fs::read(path) {
         Ok(bytes) => Ok(Some(bytes)),
@@ -532,22 +817,33 @@ fn bindings(swapped: bool) -> Vec<Binding> {
     bindings
 }
 
-fn show_screens(ui: &mut Ui, frame: &top_gfx::OwnedFrame) {
+fn show_screens(ui: &mut Ui, frame: &top_gfx::OwnedFrame, focus: Option<GbQuadSeat>) {
     let frame = frame.as_frame();
-    let mut rgb = Vec::with_capacity(frame.pixels.len() / 4 * 3);
-    for bytes in frame.pixels.chunks_exact(4) {
-        let [_, r, g, b] =
-            u32::from_ne_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]).to_be_bytes();
-        rgb.extend_from_slice(&[r, g, b]);
+    let pitch = usize::try_from(frame.pitch).unwrap_or_default();
+    let (x, y, width, height) = if let Some(seat) = focus {
+        let i = seat as usize;
+        (i % 2 * 168, i / 2 * 152, 160, 144)
+    } else {
+        (
+            0,
+            0,
+            usize::try_from(frame.width).unwrap_or_default(),
+            usize::try_from(frame.height).unwrap_or_default(),
+        )
+    };
+    let mut rgb = Vec::with_capacity(width * height * 3);
+    for row in y..y + height {
+        let start = row * pitch + x * 4;
+        for bytes in frame.pixels[start..start + width * 4].chunks_exact(4) {
+            let [_, r, g, b] =
+                u32::from_ne_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]).to_be_bytes();
+            rgb.extend_from_slice(&[r, g, b]);
+        }
     }
-    let size = [
-        usize::try_from(frame.width).unwrap_or_default(),
-        usize::try_from(frame.height).unwrap_or_default(),
-    ];
     draw_image(
         ui,
         "Linked Game Boy screens",
-        ColorImage::from_rgb(size, &rgb),
+        ColorImage::from_rgb([width, height], &rgb),
         4.0,
     );
 }

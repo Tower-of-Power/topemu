@@ -722,3 +722,1279 @@
 //!    `docs/adr/0003-state-model.md`, `docs/adr/0025-game-boy-family.md`
 //!    (§2.1, §3.2, §7.2, §8), `docs/process/CLEAN-ROOM.md`, M-GB epic `#742`
 //!    and issue `#839`.
+
+use core::{convert::Infallible, num::NonZeroU64};
+
+use sha2::{Digest, Sha256};
+use top_bus::av::{Level, PcmBatch};
+use top_state::{
+    Form, Get, MachineIdentity, MemBlock, Pod, Put, Scratch, StateError, Stateful, Synced,
+};
+use top_time::{DomainId, GbTimebase, Time};
+
+use super::{
+    Gb, GbCart, GbFrameBoundary, GbInput, GbParameters, GbScalars, Machine,
+    pair::{
+        GbPairLcd, Panel, PanelState, SeatPanelOutput, describe, hash_scalar, panel_buffers,
+        panel_lcd, queue_input, scoped_copy, seat_path, step_seat,
+    },
+};
+use crate::{
+    Composition, Exec, Execution, Play, ResourceTable, RunOutcome, SubmitError, System, TableKind,
+};
+
+pub use super::pair::LINK_DELAY_TICKS;
+
+pub const QUAD_DELIVERY_TICKS: u64 = GbTimebase::FIELD;
+pub const DMG07_BIT_TICKS: u64 = 268;
+pub const DMG07_BYTE_TICKS: u64 = 8 * DMG07_BIT_TICKS;
+pub const DMG07_PING_BYTE_GAP_TICKS: u64 = 23_824;
+pub const DMG07_PING_DEFAULT_GAP_TICKS: u64 = 206_192;
+const FILE_HEADER: &[u8; 6] = b"GB4P\x00\x01";
+const DEADLINE_NONE: u64 = u64::MAX;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum GbQuadSeat {
+    A = 0,
+    B = 1,
+    C = 2,
+    D = 3,
+}
+
+impl GbQuadSeat {
+    pub const ALL: [Self; 4] = [Self::A, Self::B, Self::C, Self::D];
+
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        ["a", "b", "c", "d"][self as usize]
+    }
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        ["Seat A", "Seat B", "Seat C", "Seat D"][self as usize]
+    }
+
+    const fn mask(self) -> u8 {
+        1 << (self as u8)
+    }
+}
+
+/// Initial cable attachment. Live changes are part of the hub snapshot.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Dmg07Options {
+    /// Low four bits select the initially attached cables, in seat order.
+    /// Bits for absent seats are ignored.
+    pub attached: u8,
+}
+
+impl Default for Dmg07Options {
+    fn default() -> Self {
+        Self { attached: 0x0f }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct GbQuadIdentity {
+    /// The boot digest is included in each occupied seat's parameters.
+    pub seats: [Option<(GbParameters, [u8; 32])>; 4],
+    pub options: Dmg07Options,
+    pub behaviour_epoch: u32,
+    pub schema: u64,
+    pub fingerprint: [u8; 16],
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+#[repr(u8)]
+pub enum Dmg07Phase {
+    Ping = 0,
+    SyncCc = 1,
+    Transmission = 2,
+    RestartFf = 3,
+}
+
+#[must_use]
+pub const fn tx_byte_gap_ticks(rate: u8) -> u64 {
+    14_781 + (rate >> 4) as u64 * 1_764
+}
+
+/// Transmission inter-packet gap for a payload of 1–4 bytes per seat.
+#[must_use]
+pub const fn tx_packet_gap_ticks(rate: u8, size: u8) -> u64 {
+    let size = if size == 0 {
+        1
+    } else if size > 4 {
+        4
+    } else {
+        size
+    };
+    let count = 4 * size as u64;
+    let gap = tx_byte_gap_ticks(rate);
+    let burst = count * DMG07_BYTE_TICKS + (count - 1) * gap;
+    let remainder = (285_213 + (rate & 0x0f) as u64 * 16_777).saturating_sub(burst);
+    let floor = gap + 6_426;
+    if remainder > floor { remainder } else { floor }
+}
+
+/// Clock/data for the seats and the return bits for the hub can share a tick.
+/// Each direction is staged independently and consumed only at delivery.
+#[derive(Clone, Copy, Default, Pod)]
+struct WireDelivery {
+    #[id(1)]
+    clock: u8,
+    #[id(2)]
+    tx: u8,
+    #[id(3)]
+    replies: u8,
+    #[id(4)]
+    rx: u8,
+}
+
+#[derive(Clone, Copy, Default, Pod)]
+struct HubControl {
+    #[id(1)]
+    at: u64,
+    #[id(2)]
+    attached: u8,
+    #[id(3)]
+    reset: bool,
+}
+
+/// DMG-07 bit shifters, packet pipeline and pending causal wire delivery.
+#[derive(Clone, Copy, Pod)]
+pub struct Dmg07Hub {
+    #[id(1)]
+    powered: bool,
+    #[id(2)]
+    port_attached: u8,
+    #[id(3)]
+    presence_mask: u8,
+    #[id(4)]
+    phase: Dmg07Phase,
+    #[id(5)]
+    rate: u8,
+    #[id(6)]
+    pending_rate: u8,
+    #[id(7)]
+    rate_configured: bool,
+    #[id(8)]
+    size: u8,
+    #[id(9)]
+    pending_size: u8,
+    #[id(10)]
+    byte_index: u8,
+    #[id(11)]
+    bit_index: u8,
+    #[id(12)]
+    in_byte: bool,
+    #[id(13)]
+    next_edge_at: u64,
+    #[id(14)]
+    packet_start_at: u64,
+    #[id(15)]
+    ack_stage: [u8; 4],
+    #[id(16)]
+    ff_streak: [u8; 4],
+    #[id(17)]
+    pending_start_xfer: bool,
+    #[id(18)]
+    pending_restart_ping: bool,
+    #[id(19)]
+    tx_buffer: [u8; 16],
+    #[id(20)]
+    rx_gather: [[u8; 4]; 4],
+    #[id(21)]
+    shift_out: [u8; 4],
+    #[id(22)]
+    shift_in: [u8; 4],
+    #[id(23)]
+    wire_queue: Option<WireDelivery>,
+    #[id(24)]
+    wire_at: u64,
+    #[id(25)]
+    byte_ports: u8,
+    #[id(26)]
+    control: Option<HubControl>,
+}
+
+impl Dmg07Hub {
+    const fn new(attached: u8, at: u64) -> Self {
+        let powered = attached & GbQuadSeat::A.mask() != 0;
+        Self {
+            powered,
+            port_attached: attached,
+            presence_mask: 0,
+            phase: Dmg07Phase::Ping,
+            rate: 0,
+            pending_rate: 0,
+            rate_configured: false,
+            size: 1,
+            pending_size: 1,
+            byte_index: 0,
+            bit_index: 0,
+            in_byte: false,
+            next_edge_at: if powered { at } else { DEADLINE_NONE },
+            packet_start_at: at,
+            ack_stage: [0; 4],
+            ff_streak: [0; 4],
+            pending_start_xfer: false,
+            pending_restart_ping: false,
+            tx_buffer: [0; 16],
+            rx_gather: [[0; 4]; 4],
+            shift_out: [0; 4],
+            shift_in: [0; 4],
+            wire_queue: None,
+            wire_at: DEADLINE_NONE,
+            byte_ports: 0,
+            control: None,
+        }
+    }
+
+    #[must_use]
+    pub const fn powered(&self) -> bool {
+        self.powered
+    }
+
+    #[must_use]
+    pub const fn attached(&self, seat: GbQuadSeat) -> bool {
+        self.port_attached & seat.mask() != 0
+    }
+
+    #[must_use]
+    pub const fn presence_mask(&self) -> u8 {
+        self.presence_mask
+    }
+
+    #[must_use]
+    pub const fn phase(&self) -> Dmg07Phase {
+        self.phase
+    }
+
+    #[must_use]
+    pub const fn rate(&self) -> u8 {
+        self.rate
+    }
+
+    #[must_use]
+    pub const fn size(&self) -> u8 {
+        self.size
+    }
+
+    const fn packet_len(&self) -> u8 {
+        match self.phase {
+            Dmg07Phase::Ping | Dmg07Phase::SyncCc => 4,
+            Dmg07Phase::Transmission | Dmg07Phase::RestartFf => 4 * self.size,
+        }
+    }
+
+    const fn ping_gap(&self) -> u64 {
+        if self.rate_configured {
+            204_682 + (self.rate & 0x0f) as u64 * 16_777
+        } else {
+            DMG07_PING_DEFAULT_GAP_TICKS
+        }
+    }
+
+    const fn deadline(&self) -> u64 {
+        let at = if self.next_edge_at < self.wire_at {
+            self.next_edge_at
+        } else {
+            self.wire_at
+        };
+        match self.control {
+            Some(control) if control.at < at => control.at,
+            _ => at,
+        }
+    }
+
+    fn apply_control(&mut self, at: u64) {
+        let Some(control) = self.control.take_if(|control| control.at == at) else {
+            return;
+        };
+        let attached = control.attached;
+        let lost = self.port_attached & !attached;
+        let changed = self.port_attached ^ attached;
+        if control.reset || changed & GbQuadSeat::A.mask() != 0 {
+            *self = Self::new(attached, at);
+            return;
+        }
+        self.port_attached = attached;
+        self.byte_ports &= attached;
+        if let Some(wire) = &mut self.wire_queue {
+            wire.clock &= attached;
+            wire.tx &= attached;
+            wire.replies &= attached;
+            wire.rx &= attached;
+            if wire.clock | wire.replies == 0 {
+                self.wire_queue = None;
+                self.wire_at = DEADLINE_NONE;
+            }
+        }
+        for seat in GbQuadSeat::ALL {
+            if lost & seat.mask() != 0 {
+                let i = seat as usize;
+                self.ack_stage[i] = 0;
+                self.ff_streak[i] = 0;
+                self.shift_out[i] = 0;
+                self.shift_in[i] = 0;
+                self.rx_gather[i] = [0; 4];
+                let size = usize::from(self.size);
+                self.tx_buffer[i * size..(i + 1) * size].fill(0);
+            }
+        }
+        if self.phase == Dmg07Phase::Ping && !self.ack_stage.contains(&4) {
+            self.pending_start_xfer = false;
+        }
+    }
+
+    fn begin_byte(&mut self, at: u64) {
+        if self.byte_index == 0 {
+            self.packet_start_at = at;
+            if self.pending_start_xfer {
+                // Three aligned AA bytes predict the first CC. The fourth
+                // reply is sampled during this same full-duplex transfer.
+                self.phase = Dmg07Phase::SyncCc;
+            }
+        }
+        self.byte_ports = self.port_attached;
+        self.shift_in = [0; 4];
+        self.shift_out = match self.phase {
+            Dmg07Phase::Ping if self.byte_index != 0 => {
+                GbQuadSeat::ALL.map(|seat| (self.presence_mask << 4) | (seat as u8 + 1))
+            }
+            Dmg07Phase::Ping => [0xfe; 4],
+            Dmg07Phase::SyncCc => [0xcc; 4],
+            Dmg07Phase::Transmission => [self.tx_buffer[usize::from(self.byte_index)]; 4],
+            Dmg07Phase::RestartFf => [0xff; 4],
+        };
+        self.in_byte = true;
+    }
+
+    fn step(&mut self, at: u64) {
+        if at != self.next_edge_at {
+            return;
+        }
+        if self.in_byte && self.bit_index == 0 {
+            self.complete_byte(at);
+            return;
+        }
+        if !self.in_byte {
+            self.begin_byte(at);
+        }
+        let tx = self
+            .shift_out
+            .iter_mut()
+            .enumerate()
+            .fold(0, |mask, (i, data)| {
+                let bit = (*data >> 7) << i;
+                *data <<= 1;
+                mask | bit
+            });
+        if self.byte_ports != 0 {
+            self.stage_wire(
+                at,
+                WireDelivery {
+                    clock: self.byte_ports,
+                    tx: tx & self.byte_ports,
+                    ..WireDelivery::default()
+                },
+            );
+        }
+        self.bit_index = (self.bit_index + 1) & 7;
+        self.next_edge_at = at.saturating_add(DMG07_BIT_TICKS);
+    }
+
+    fn stage_wire(&mut self, at: u64, edge: WireDelivery) {
+        self.wire_at = at + LINK_DELAY_TICKS;
+        let wire = self.wire_queue.get_or_insert_with(WireDelivery::default);
+        wire.clock |= edge.clock;
+        wire.tx |= edge.tx;
+        wire.replies |= edge.replies;
+        wire.rx |= edge.rx;
+    }
+
+    fn receive_ping(&mut self) {
+        match self.byte_index {
+            0 => {
+                if self.presence_mask & 1 != 0 && self.shift_in[0] != 0 {
+                    self.pending_size = self.shift_in[0].min(4);
+                    self.size = self.pending_size;
+                }
+                self.ack_stage.fill(0);
+            }
+            1..=3 => {
+                let connected = self.presence_mask & 1 != 0;
+                for seat in GbQuadSeat::ALL {
+                    let i = seat as usize;
+                    let reply = self.shift_in[i];
+                    let stage = &mut self.ack_stage[i];
+                    match (self.byte_index, reply, *stage) {
+                        (1, 0x88, _) => *stage = 1,
+                        (1, 0xaa, _) if connected && self.presence_mask & seat.mask() != 0 => {
+                            *stage = 2
+                        }
+                        (1, _, _) => *stage = 0,
+                        (2, 0xaa, 2) => *stage = 3,
+                        (2, 0x88, 1) => self.presence_mask |= seat.mask(),
+                        (2, _, _) => {
+                            self.presence_mask &= !seat.mask();
+                            *stage = 0;
+                        }
+                        (3, 0xaa, 3) => {
+                            *stage = 4;
+                            self.pending_start_xfer = true;
+                        }
+                        (3, _, 3) => {
+                            self.presence_mask &= !seat.mask();
+                            *stage = 0;
+                        }
+                        (3, rate, 1) if seat == GbQuadSeat::A && rate != 0 => {
+                            self.pending_rate = rate;
+                            self.rate = self.pending_rate;
+                            self.rate_configured = true;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn receive_payload(&mut self) {
+        for seat in GbQuadSeat::ALL {
+            let i = seat as usize;
+            let data = self.shift_in[i];
+            if (1..=self.size).contains(&self.byte_index) {
+                self.rx_gather[i][usize::from(self.byte_index - 1)] = data;
+            }
+            if data == 0xff && self.attached(seat) {
+                self.ff_streak[i] = (self.ff_streak[i] + 1).min(3);
+                self.pending_restart_ping |= self.ff_streak[i] == 3;
+            } else {
+                self.ff_streak[i] = 0;
+            }
+        }
+    }
+
+    const fn byte_gap(&self) -> u64 {
+        match self.phase {
+            Dmg07Phase::Ping | Dmg07Phase::SyncCc => DMG07_PING_BYTE_GAP_TICKS,
+            Dmg07Phase::Transmission | Dmg07Phase::RestartFf => tx_byte_gap_ticks(self.rate),
+        }
+    }
+
+    fn complete_byte(&mut self, at: u64) {
+        self.in_byte = false;
+        self.byte_ports = 0;
+        match self.phase {
+            Dmg07Phase::Ping => self.receive_ping(),
+            Dmg07Phase::SyncCc if self.pending_start_xfer => {
+                self.pending_start_xfer = false;
+                let mut accepted = false;
+                for seat in GbQuadSeat::ALL {
+                    let i = seat as usize;
+                    if self.ack_stage[i] == 4 {
+                        if self.attached(seat) && matches!(self.shift_in[i], 0xaa | 0) {
+                            accepted = true;
+                        } else {
+                            self.presence_mask &= !seat.mask();
+                        }
+                    }
+                }
+                self.ack_stage.fill(0);
+                if !accepted || self.presence_mask & 1 == 0 {
+                    self.phase = Dmg07Phase::Ping;
+                }
+            }
+            Dmg07Phase::Transmission => self.receive_payload(),
+            _ => {}
+        }
+        self.shift_in = [0; 4];
+        if self.byte_index + 1 < self.packet_len() {
+            self.byte_index += 1;
+            self.next_edge_at = at.saturating_add(self.byte_gap());
+            return;
+        }
+
+        self.byte_index = 0;
+        let gap = match self.phase {
+            Dmg07Phase::Ping => self.ping_gap(),
+            Dmg07Phase::SyncCc => {
+                self.phase = Dmg07Phase::Transmission;
+                tx_packet_gap_ticks(self.rate, self.size)
+            }
+            Dmg07Phase::Transmission => {
+                if self.pending_restart_ping {
+                    self.phase = Dmg07Phase::RestartFf;
+                    self.pending_restart_ping = false;
+                    self.ff_streak = [0; 4];
+                }
+                let size = usize::from(self.size);
+                for (i, data) in self.rx_gather.iter().enumerate() {
+                    self.tx_buffer[i * size..(i + 1) * size].copy_from_slice(&data[..size]);
+                }
+                self.rx_gather = [[0; 4]; 4];
+                tx_packet_gap_ticks(self.rate, self.size)
+            }
+            Dmg07Phase::RestartFf => {
+                let size = self.size;
+                *self = Self::new(self.port_attached, at);
+                self.size = size;
+                self.pending_size = size;
+                DMG07_PING_DEFAULT_GAP_TICKS
+            }
+        };
+        self.next_edge_at = at.saturating_add(gap);
+    }
+
+    fn valid(&self, occupied: u8) -> bool {
+        let powered = self.port_attached & 1 != 0;
+        self.powered == powered
+            && self.port_attached & !occupied == 0
+            && self.presence_mask & !occupied == 0
+            && self.byte_ports & !self.port_attached == 0
+            && self
+                .control
+                .is_none_or(|control| control.attached & !occupied == 0)
+            && (1..=4).contains(&self.size)
+            && self.pending_size == self.size
+            && self.pending_rate == self.rate
+            && self.rate_configured == (self.rate != 0)
+            && self.byte_index < self.packet_len()
+            && self.bit_index < 8
+            && (self.in_byte
+                || (self.bit_index == 0 && self.byte_ports == 0 && self.shift_in == [0; 4]))
+            && self.ack_stage.iter().all(|&stage| stage <= 4)
+            && self.ff_streak.iter().all(|&streak| streak <= 3)
+            && (!self.pending_restart_ping || self.phase == Dmg07Phase::Transmission)
+            && (!self.pending_start_xfer
+                || (self.byte_index == 0
+                    && matches!(self.phase, Dmg07Phase::Ping | Dmg07Phase::SyncCc)))
+            && self.wire_queue.is_none_or(|wire| {
+                self.powered
+                    && self.in_byte
+                    && (wire.clock | wire.replies) != 0
+                    && (wire.clock | wire.replies) & !self.byte_ports == 0
+                    && wire.tx & !wire.clock == 0
+                    && wire.rx & !wire.replies == 0
+            })
+            && (self.wire_queue.is_none() == (self.wire_at == DEADLINE_NONE))
+            && self.valid_deadline()
+            && (powered || self.cold_unpowered())
+    }
+
+    fn valid_deadline(&self) -> bool {
+        if let Some(wire) = self.wire_queue {
+            let delay = match (wire.clock != 0, wire.replies != 0) {
+                (true, false) => LINK_DELAY_TICKS,
+                (false, true) => 2 * LINK_DELAY_TICKS,
+                _ => return false,
+            };
+            if self.wire_at.saturating_add(DMG07_BIT_TICKS - delay) != self.next_edge_at {
+                return false;
+            }
+        }
+        // Between packets the prior phase determines the gap. Within a
+        // packet every edge is an exact offset from its first byte.
+        if self.in_byte || self.byte_index != 0 {
+            let bits = if !self.in_byte {
+                0
+            } else if self.bit_index == 0 {
+                8
+            } else {
+                self.bit_index
+            };
+            let offset = u64::from(self.byte_index) * (DMG07_BYTE_TICKS + self.byte_gap())
+                + u64::from(bits) * DMG07_BIT_TICKS;
+            return self.next_edge_at == self.packet_start_at.saturating_add(offset);
+        }
+        true
+    }
+
+    fn cold_unpowered(&self) -> bool {
+        self.phase == Dmg07Phase::Ping
+            && self.next_edge_at == DEADLINE_NONE
+            && self.presence_mask == 0
+            && self.rate == 0
+            && self.size == 1
+            && self.byte_index == 0
+            && !self.in_byte
+            && !self.pending_start_xfer
+            && self.ack_stage == [0; 4]
+            && self.ff_streak == [0; 4]
+            && self.rx_gather == [[0; 4]; 4]
+            && self.tx_buffer == [0; 16]
+    }
+}
+
+/// Output from an exclusive advance. Clock callbacks observe delivery time.
+pub trait GbQuadOutput {
+    fn pcm(&mut self, _seat: GbQuadSeat, _batch: PcmBatch<'_>) {}
+    fn picture(&mut self, _seat: GbQuadSeat, _boundary: GbFrameBoundary, _pixels: &[u8]) {}
+    fn clock(&mut self, _seat: GbQuadSeat, _at: u64, _to_seat: bool, _from_seat: bool) {}
+}
+
+impl GbQuadOutput for () {}
+
+impl<O: GbQuadOutput> SeatPanelOutput<GbQuadSeat> for O {
+    fn pcm(&mut self, seat: GbQuadSeat, batch: PcmBatch<'_>) {
+        GbQuadOutput::pcm(self, seat, batch);
+    }
+
+    fn picture(&mut self, seat: GbQuadSeat, boundary: GbFrameBoundary, pixels: &[u8]) {
+        GbQuadOutput::picture(self, seat, boundary, pixels);
+    }
+}
+
+/// A seeded optional scalar slot. In the positional format, empty seats have
+/// fixed-width zero padding and can only decode another empty slot.
+#[derive(Clone, Copy)]
+struct SeatScalars(Option<GbScalars>);
+
+impl Pod for SeatScalars {
+    const WIRE_LEN: usize = 1 + GbScalars::WIRE_LEN;
+
+    fn put<W: Put>(&self, w: &mut W) {
+        if let Some(scalars) = self.0 {
+            true.put(w);
+            scalars.put(w);
+        } else {
+            w.put(&[0; Self::WIRE_LEN]);
+        }
+    }
+
+    fn get<R: Get>(&mut self, r: &mut R) -> Result<(), StateError> {
+        match (r.get::<1>()?, &mut self.0) {
+            ([1], Some(scalars)) => scalars.get(r),
+            ([0], None) if r.get::<{ GbScalars::WIRE_LEN }>()? == [0; GbScalars::WIRE_LEN] => {
+                Ok(())
+            }
+            _ => Err(StateError::InvalidScalar),
+        }
+    }
+
+    fn describe<W: Put>(w: &mut W) {
+        bool::describe(w);
+        GbScalars::describe(w);
+    }
+}
+
+#[derive(Clone, Copy, Pod)]
+struct AdapterState {
+    #[id(1)]
+    hub: Dmg07Hub,
+    #[id(2)]
+    panels: [PanelState; 4],
+}
+
+#[derive(Clone, Copy, Pod)]
+pub struct GbQuadScalars {
+    #[id(1)]
+    adapter: AdapterState,
+    #[id(2)]
+    boards: [SeatScalars; 4],
+}
+
+pub enum GbQuad {}
+
+pub struct GbQuadMachine {
+    boards: [Option<Machine>; 4],
+    config: [Option<GbParameters>; 4],
+    options: Dmg07Options,
+    hub: Dmg07Hub,
+    panels: [PanelState; 4],
+    pictures: [Option<[MemBlock; 2]>; 4],
+}
+
+impl GbQuadMachine {
+    fn scalars(&self) -> GbQuadScalars {
+        GbQuadScalars {
+            adapter: AdapterState {
+                hub: self.hub,
+                panels: self.panels,
+            },
+            boards: self
+                .boards
+                .each_ref()
+                .map(|board| SeatScalars(board.as_ref().map(Machine::scalars))),
+        }
+    }
+
+    fn advance<X: Exec>(
+        &mut self,
+        exec: &mut Execution<'_, X>,
+        from: u64,
+        out: &mut impl GbQuadOutput,
+    ) {
+        let mut previous = from;
+        let mut rtc = from.saturating_sub(1);
+        loop {
+            let deadlines = self.boards.each_ref().map(|board| {
+                board
+                    .as_ref()
+                    .map_or(DEADLINE_NONE, Machine::next_event_tick)
+            });
+            let at = deadlines.into_iter().fold(self.hub.deadline(), u64::min);
+            let to = at.min(exec.stop_at);
+            let through = if at < exec.stop_at {
+                to
+            } else {
+                to.saturating_sub(1)
+            };
+            for board in self.boards.iter_mut().flatten() {
+                board.cart.tick_rumble(to - previous);
+                board.cart.tick_rtc(through.saturating_sub(rtc));
+            }
+            if at >= exec.stop_at {
+                break;
+            }
+            previous = at;
+            rtc = at;
+            exec.verify_cut(at);
+            self.step(at, deadlines.map(|deadline| deadline == at), exec, out);
+        }
+        for (i, (board, buffers)) in self.boards.iter_mut().zip(&mut self.pictures).enumerate() {
+            if let (Some(board), Some(buffers)) = (board, buffers) {
+                let mut panel = Panel {
+                    seat: GbQuadSeat::ALL[i],
+                    state: &mut self.panels[i],
+                    buffers,
+                    outward: out,
+                };
+                board.advance_audio(exec.stop_at, false, &mut panel);
+            }
+        }
+    }
+
+    fn step<X: Exec>(
+        &mut self,
+        at: u64,
+        due: [bool; 4],
+        exec: &mut Execution<'_, X>,
+        out: &mut impl GbQuadOutput,
+    ) {
+        for (i, (board, buffers)) in self.boards.iter_mut().zip(&mut self.pictures).enumerate() {
+            if due[i]
+                && let (Some(board), Some(buffers)) = (board, buffers)
+            {
+                let mut panel = Panel {
+                    seat: GbQuadSeat::ALL[i],
+                    state: &mut self.panels[i],
+                    buffers,
+                    outward: out,
+                };
+                panel.prepare(board, exec, at);
+            }
+        }
+        self.hub.apply_control(at);
+        self.deliver(at, out);
+        for (i, (board, buffers)) in self.boards.iter_mut().zip(&mut self.pictures).enumerate() {
+            if due[i]
+                && let (Some(board), Some(buffers)) = (board, buffers)
+            {
+                let mut panel = Panel {
+                    seat: GbQuadSeat::ALL[i],
+                    state: &mut self.panels[i],
+                    buffers,
+                    outward: out,
+                };
+                let _ = step_seat(board, at, exec, &mut panel);
+            }
+        }
+        self.hub.step(at);
+    }
+
+    fn deliver(&mut self, at: u64, out: &mut impl GbQuadOutput) {
+        if self.hub.wire_at != at {
+            return;
+        }
+        let Some(wire) = self.hub.wire_queue.take() else {
+            return;
+        };
+        self.hub.wire_at = DEADLINE_NONE;
+        let mut rx = 0;
+        for seat in GbQuadSeat::ALL {
+            let i = seat as usize;
+            let mask = seat.mask();
+            if wire.replies & mask != 0 {
+                self.hub.shift_in[i] = (self.hub.shift_in[i] << 1) | u8::from(wire.rx & mask != 0);
+            }
+            if wire.clock & mask != 0
+                && let Some(board) = &mut self.boards[i]
+            {
+                let incoming = wire.tx & mask != 0;
+                let outgoing =
+                    board
+                        .serial
+                        .clock_external_bit(incoming)
+                        .is_some_and(|(bit, irq)| {
+                            if irq {
+                                board.board.if_reg |= 0x08;
+                            }
+                            bit
+                        });
+                rx |= u8::from(outgoing) << i;
+                out.clock(seat, at, incoming, outgoing);
+            }
+        }
+        if wire.clock != 0 {
+            self.hub.stage_wire(
+                at,
+                WireDelivery {
+                    replies: wire.clock,
+                    rx,
+                    ..WireDelivery::default()
+                },
+            );
+        }
+    }
+}
+
+impl Stateful for GbQuadMachine {
+    type Scalars = GbQuadScalars;
+    type Config = [Option<GbParameters>; 4];
+    const CHUNK: [u8; 4] = *b"GB4P";
+    const VERSION: u16 = 1;
+
+    fn config(&self) -> &Self::Config {
+        &self.config
+    }
+
+    fn save_scalars(&self, out: &mut Self::Scalars) {
+        *out = self.scalars();
+    }
+
+    fn load_scalars(&mut self, src: &Self::Scalars) {
+        for (board, state) in self.boards.iter_mut().zip(src.boards) {
+            if let (Some(board), SeatScalars(Some(scalars))) = (board, state) {
+                board.load_scalars(&scalars);
+            }
+        }
+        self.hub = src.adapter.hub;
+        self.panels = src.adapter.panels;
+    }
+
+    fn describe_instances<W: Put>(w: &mut W) {
+        describe::<AdapterState, _>(w, [0; 4], Self::CHUNK, Self::VERSION);
+        for i in 0..4 {
+            top_state::describe_instance::<Machine, _>([seat_path(i), 0, 0, 0], w);
+        }
+    }
+
+    fn describe_positional<W: Put>(&self, w: &mut W) {
+        Self::describe_instances(w);
+        self.config.each_ref().map(Option::is_some).put(w);
+    }
+
+    fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &Self::Scalars, mut f: F) {
+        hash_scalar(&mut f, [0; 4], Self::CHUNK, &s.adapter);
+        for (i, state) in s.boards.iter().enumerate() {
+            if let Some(board) = &state.0 {
+                hash_scalar(&mut f, [seat_path(i), 0, 0, 0], Machine::CHUNK, board);
+            }
+        }
+    }
+
+    fn validate(s: &Self::Scalars, config: &Self::Config) -> Result<(), StateError> {
+        let mut occupied = 0;
+        for seat in GbQuadSeat::ALL {
+            let i = seat as usize;
+            let panel = s.adapter.panels[i];
+            match (s.boards[i].0.as_ref(), config[i].as_ref()) {
+                (Some(board), Some(params)) if panel.x <= 160 => {
+                    Machine::validate(board, params)?;
+                    occupied |= seat.mask();
+                }
+                (None, None) if panel.x == 0 && !panel.picture => {}
+                _ => return Err(StateError::InvalidScalar),
+            }
+        }
+        if occupied & 1 == 0 || !s.adapter.hub.valid(occupied) {
+            return Err(StateError::InvalidScalar);
+        }
+        Ok(())
+    }
+
+    fn validate_cut(s: &Self::Scalars, config: &Self::Config, cut: Time) -> Result<(), StateError> {
+        Self::validate(s, config)?;
+        let hub = &s.adapter.hub;
+        let index = s.boards[0]
+            .0
+            .as_ref()
+            .ok_or(StateError::InvalidScalar)?
+            .mixer
+            .index;
+        if hub.packet_start_at > cut.edge
+            || hub.next_edge_at < cut.edge
+            || hub.wire_queue.is_some() && hub.wire_at != cut.edge
+            || hub.control.is_some_and(|control| control.at != cut.edge)
+            || u128::from(index) != (u128::from(cut.edge) * 375).saturating_sub(1) / 131_072
+        {
+            return Err(StateError::InvalidScalar);
+        }
+        for (state, params) in s.boards.iter().zip(config) {
+            if let (Some(board), Some(params)) = (&state.0, params) {
+                Machine::validate_timing(board, params, cut)?;
+                if board.mixer.index != index {
+                    return Err(StateError::InvalidScalar);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
+        for (board, buffers) in self.boards.iter().zip(&self.pictures) {
+            if let (Some(board), Some(buffers)) = (board, buffers) {
+                board.blocks(&mut f);
+                buffers.iter().for_each(&mut f);
+            }
+        }
+    }
+
+    fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
+        for (board, buffers) in self.boards.iter_mut().zip(&mut self.pictures) {
+            if let (Some(board), Some(buffers)) = (board, buffers) {
+                board.blocks_mut(&mut f);
+                buffers.iter_mut().for_each(&mut f);
+            }
+        }
+    }
+}
+
+static QUAD_TABLE: ResourceTable =
+    ResourceTable::exact::<1, { crate::Resource::Global as usize + 1 }>(|seed| {
+        top_state::xxh64(seed, b"GB/four-seat/dmg07/one-tick-link/v1")
+    });
+
+impl Composition for GbQuad {
+    type Machine = GbQuadMachine;
+    const REFERENCE_DOMAIN: DomainId = DomainId::Gb;
+
+    fn table(_: TableKind) -> &'static ResourceTable {
+        &QUAD_TABLE
+    }
+
+    fn reference_bounds(_: &GbQuadMachine, from: Time, target: Time) -> Option<(u64, u64)> {
+        GbTimebase.reference_bounds(from, target)
+    }
+
+    fn scalar_seed(m: &GbQuadMachine) -> GbQuadScalars {
+        m.scalars()
+    }
+
+    fn run<X: Exec>(m: &mut GbQuadMachine, exec: &mut Execution<'_, X>, from: u64) {
+        m.advance(exec, from, &mut ());
+    }
+}
+
+impl System<GbQuad> {
+    pub const PRESERVES_STATE_ON_LOAD_FAILURE: bool = true;
+
+    /// Couple the occupied cold-boot seats. A console is required in Seat A.
+    ///
+    /// # Errors
+    /// Rejects advanced seats, invalid options and incompatible layouts.
+    pub fn gb_quad_from_seats(
+        seats: [Option<System<Gb>>; 4],
+        mut options: Dmg07Options,
+        instance: NonZeroU64,
+    ) -> Result<Self, StateError> {
+        if seats[0].is_none() || options.attached & !0x0f != 0 {
+            return Err(StateError::InvalidScalar);
+        }
+        let mut occupied = 0;
+        for seat in GbQuadSeat::ALL {
+            if let Some(system) = &seats[seat as usize] {
+                system.machine.canonical()?;
+                if system.cut() != Time::gb(0) {
+                    return Err(StateError::InvalidScalar);
+                }
+                occupied |= seat.mask();
+            }
+        }
+        options.attached &= occupied;
+        let mut boards = seats.map(|seat| seat.map(|system| system.machine.sys));
+        let mut digest = Sha256::new();
+        digest.update(b"GB four-seat DMG-07 v1");
+        digest.update([occupied, options.attached]);
+        for (i, board) in boards.iter_mut().enumerate() {
+            if let Some(board) = board {
+                digest.update(board.fingerprint(super::state::POLICY, &[]));
+                board.blocks_mut(|block| *block = scoped_copy(i, block));
+            }
+        }
+        let mut fingerprint = [0; 16];
+        fingerprint.copy_from_slice(&digest.finalize()[..16]);
+        let config = boards
+            .each_ref()
+            .map(|board| board.as_ref().map(|board| board.parameters));
+        let pictures = core::array::from_fn(|i| boards[i].as_ref().map(|_| panel_buffers(i)));
+        let mut machine = Synced::new(
+            GbQuadMachine {
+                boards,
+                config,
+                options,
+                hub: Dmg07Hub::new(options.attached, 0),
+                panels: [PanelState::default(); 4],
+                pictures,
+            },
+            instance,
+            &MachineIdentity {
+                fingerprint,
+                behaviour_epoch: super::state::BEHAVIOUR_EPOCH,
+                tables: QUAD_TABLE.fingerprint(),
+                continuations: &[],
+                host_event_capacity: u16::try_from(4 * super::HOST_EVENT_SLOTS + 1)
+                    .unwrap_or_default(),
+            },
+        )?;
+        machine.set_cut(Time::gb(0));
+        Ok(Self::new(machine))
+    }
+
+    #[must_use]
+    pub fn gb_quad_identity(&self) -> GbQuadIdentity {
+        let m = &self.machine.sys;
+        GbQuadIdentity {
+            seats: m
+                .boards
+                .each_ref()
+                .map(|board| board.as_ref().map(|b| (b.parameters, b.medium.hash))),
+            options: m.options,
+            behaviour_epoch: self.behaviour_epoch(),
+            schema: self.machine.schema_digest(),
+            fingerprint: self.machine.identity_fingerprint(),
+        }
+    }
+
+    #[must_use]
+    pub const fn gb_quad_hub(&self) -> &Dmg07Hub {
+        &self.machine.sys.hub
+    }
+
+    #[must_use]
+    pub fn gb_quad_lcd(&self, seat: GbQuadSeat) -> Option<GbPairLcd<'_>> {
+        let m = &self.machine.sys;
+        let i = seat as usize;
+        let board = m.boards[i].as_ref()?;
+        Some(panel_lcd(
+            m.panels[i],
+            m.pictures[i].as_ref()?,
+            board.ppu.line,
+        ))
+    }
+
+    #[must_use]
+    pub fn gb_quad_pcm_positions(&self) -> [Option<u64>; 4] {
+        self.machine
+            .sys
+            .boards
+            .each_ref()
+            .map(|board| board.as_ref().map(|board| board.mixer.index))
+    }
+
+    #[must_use]
+    pub const fn gb_quad_cart(&self, seat: GbQuadSeat) -> Option<&GbCart> {
+        match &self.machine.sys.boards[seat as usize] {
+            Some(board) => Some(&board.cart),
+            None => None,
+        }
+    }
+
+    pub fn gb_quad_confirm_saved(&mut self, seat: GbQuadSeat, generation: u64) -> bool {
+        self.machine.sys.boards[seat as usize]
+            .as_mut()
+            .is_some_and(|board| board.cart.confirm_saved(generation))
+    }
+
+    #[must_use]
+    pub fn gb_quad_rumble(&self, seat: GbQuadSeat) -> Option<Level> {
+        self.gb_quad_cart(seat)?.rumble_level(u32::from(seat as u8))
+    }
+
+    #[must_use]
+    pub fn gb_quad_peek(&self, seat: GbQuadSeat, addr: u16) -> Option<u8> {
+        self.machine.sys.boards[seat as usize]
+            .as_ref()
+            .map(|board| board.peek(addr, self.cut().edge))
+    }
+
+    /// Queue a cable change at the current cut, ahead of any wire delivery.
+    ///
+    /// # Errors
+    /// Rejects an empty seat or a provisional cut.
+    pub fn gb_quad_set_cable(
+        &mut self,
+        seat: GbQuadSeat,
+        attached: bool,
+    ) -> Result<(), StateError> {
+        self.machine.canonical()?;
+        let at = self.cut().edge;
+        let m = &mut self.machine.sys;
+        if m.boards[seat as usize].is_none() {
+            return Err(StateError::InvalidScalar);
+        }
+        let control = m.hub.control.get_or_insert(HubControl {
+            at,
+            attached: m.hub.port_attached,
+            reset: false,
+        });
+        if attached {
+            control.attached |= seat.mask();
+        } else {
+            // An unplug and replug admitted at the same tick still loses power.
+            control.reset |= seat == GbQuadSeat::A && control.attached & seat.mask() != 0;
+            control.attached &= !seat.mask();
+        }
+        Ok(())
+    }
+
+    /// Queue a controller event in timestamp and acceptance order.
+    ///
+    /// # Errors
+    /// Rejects a past/foreign cut or a full queue.
+    pub fn gb_quad_submit(
+        &mut self,
+        seat: GbQuadSeat,
+        at: Time,
+        input: GbInput,
+    ) -> Result<(), SubmitError> {
+        self.check_input_time(at)?;
+        if let Some(board) = &mut self.machine.sys.boards[seat as usize] {
+            queue_input(&mut board.board.events, at.edge, input)?;
+            self.debug_admissions = self.debug_admissions.wrapping_add(1);
+        }
+        Ok(())
+    }
+
+    fn check_input_time(&self, at: Time) -> Result<(), SubmitError> {
+        if !GbTimebase.is_live(at) {
+            return Err(SubmitError::Invalid);
+        }
+        if at.edge < self.cut().edge {
+            return Err(SubmitError::Past);
+        }
+        self.machine.canonical().map_err(|_| SubmitError::Invalid)
+    }
+
+    /// Soft-reset all occupied consoles and the adapter at the current cut.
+    ///
+    /// # Errors
+    /// Rejects a provisional cut or a full seat event queue.
+    pub fn gb_quad_reset(&mut self) -> Result<(), SubmitError> {
+        let at = self.cut();
+        self.check_input_time(at)?;
+        let m = &mut self.machine.sys;
+        if m.boards
+            .iter()
+            .flatten()
+            .any(|board| board.board.events.last().is_some_and(|e| e.at.is_some()))
+        {
+            return Err(SubmitError::Full);
+        }
+        for board in m.boards.iter_mut().flatten() {
+            queue_input(&mut board.board.events, at.edge, GbInput::Reset)?;
+        }
+        let control = m.hub.control.get_or_insert(HubControl {
+            at: at.edge,
+            attached: m.hub.port_attached,
+            reset: false,
+        });
+        control.reset = true;
+        self.debug_admissions = self.debug_admissions.wrapping_add(1);
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn gb_quad_next_cut(&self) -> Time {
+        let start = self.cut().edge / QUAD_DELIVERY_TICKS * QUAD_DELIVERY_TICKS;
+        Time::gb(
+            start
+                .saturating_add(QUAD_DELIVERY_TICKS)
+                .min(GbTimebase::HORIZON - 1),
+        )
+    }
+
+    /// Run to an exclusive target within the current delivery slice.
+    pub fn gb_quad_run(
+        &mut self,
+        exec: &mut Play,
+        horizon: Time,
+        out: &mut impl GbQuadOutput,
+    ) -> RunOutcome<Infallible> {
+        let from = self.cut();
+        if GbQuad::reference_bounds(&self.machine.sys, from, horizon).is_none() {
+            return RunOutcome::InvalidTarget;
+        }
+        if let Err(error) = self.machine.canonical() {
+            return RunOutcome::StateError(error);
+        }
+        let target = Time::gb(horizon.edge.min(self.gb_quad_next_cut().edge));
+        if target != from {
+            self.machine.begin_provisional();
+            let mut run = Execution::new_reference(exec, target, &QUAD_TABLE);
+            self.machine.sys.advance(&mut run, from.edge, out);
+            self.machine.set_cut(target);
+        }
+        RunOutcome::Reached(target)
+    }
+
+    #[must_use]
+    pub const fn gb_quad_state_len(&self) -> usize {
+        FILE_HEADER.len() + top_state::size_bound(&self.machine) + 8
+    }
+
+    /// Encode a complete GB4P v1 image.
+    ///
+    /// # Errors
+    /// Rejects a provisional cut or an incorrectly sized output.
+    pub fn gb_quad_encode(
+        &self,
+        out: &mut [u8],
+        scratch: &mut Scratch<GbQuadMachine>,
+    ) -> Result<(), StateError> {
+        if out.len() != self.gb_quad_state_len() {
+            return Err(StateError::Layout);
+        }
+        let (body, trailer) = out.split_at_mut(out.len() - 8);
+        body[..FILE_HEADER.len()].copy_from_slice(FILE_HEADER);
+        top_state::encode(
+            &self.machine,
+            Form::Positional,
+            &mut body[FILE_HEADER.len()..],
+            scratch,
+        )?;
+        trailer.copy_from_slice(&top_state::xxh64(0, body).to_be_bytes());
+        Ok(())
+    }
+
+    /// Validate the complete GB4P image before changing any seat or the hub.
+    ///
+    /// # Errors
+    /// Rejects corrupted state, mismatched identities and inconsistent cuts.
+    pub fn gb_quad_decode(
+        &mut self,
+        input: &[u8],
+        scratch: &mut Scratch<GbQuadMachine>,
+    ) -> Result<(), StateError> {
+        if input.len() != self.gb_quad_state_len() {
+            return Err(StateError::Layout);
+        }
+        let (body, trailer) = input.split_at(input.len() - 8);
+        if trailer != top_state::xxh64(0, body).to_be_bytes() {
+            return Err(StateError::Envelope);
+        }
+        let payload = body.strip_prefix(FILE_HEADER).ok_or(StateError::Envelope)?;
+        top_state::decode_checked(
+            &mut self.machine,
+            Form::Positional,
+            payload,
+            scratch,
+            GbQuadMachine::validate_cut,
+        )?;
+        self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        Ok(())
+    }
+}
