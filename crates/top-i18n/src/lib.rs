@@ -45,25 +45,44 @@
 //!    [`LocaleSnapshot::for_tag`], never offered in the picker.
 //! 5. Fluent variable names must be Rust identifiers (`$game_title`, not
 //!    `$game-title`), because [`t!`] takes them as `key = value` pairs.
-//! 6. `Auto` negotiates the first system locale against the installed set:
-//!    exact tag first, then the language subtag (`pt` and `pt-PT` pick
-//!    `pt-BR` when it is the only Portuguese catalogue), then `en-US`.
+//! 6. `Auto` negotiates the first system locale against the installed
+//!    `Source` and `Reviewed` catalogues: exact tag first, then the language
+//!    subtag (`pt` and `pt-PT` pick `pt-BR` once it is the only reviewed
+//!    Portuguese catalogue), then `en-US`. A `Preview` translation is
+//!    opt-in: Auto never selects it, the player picks it in the Language
+//!    picker (plan r3 §4.3). An explicit tag ([`LocaleSnapshot::for_tag`],
+//!    the config value) reaches every installed catalogue.
+//! 7. Every translation passes the catalogue gate (`gate.rs`, test-only)
+//!    under `cargo test -p top-i18n`: parse errors and duplicates, id,
+//!    attribute and `$variable` parity with `en-US`, formatting of every
+//!    selector branch with the target's plural rules, the glossary and
+//!    do-not-translate list of `locales/glossary.txt`, and glyph coverage
+//!    by the fonts `top-ui` bundles. Length over about 1.4 times the English
+//!    is reported, never failed. `tools/i18n/sync.py` keeps
+//!    `locales/<tag>/sources.lock` and writes translation batches.
 //!
 //! # Known unknowns
 //!
-//! * The plural and number formatting of Fluent's built-in `NUMBER` for
-//!   locales other than `en-US` is untested until the first translation
-//!   lands (UX-B3).
+//! * `NUMBER` formatting is not locale-aware in `fluent-bundle` 0.16: digits
+//!   and separators stay as the code passes them, so callers format sizes
+//!   and dates themselves. Plural selection does follow the target's CLDR
+//!   rules (checked by the gate).
 //!
 //! # References
 //!
 //! * ADR-0023, `docs/adr/0023-i18n-fluent.md`.
 //! * Project Fluent syntax guide, <https://projectfluent.org/fluent/guide/>.
+//! * Unicode CLDR plural rules,
+//!   <https://www.unicode.org/cldr/charts/latest/supplemental/language_plural_rules.html>.
+//! * `OpenType` `cmap` table (formats 4 and 12),
+//!   <https://learn.microsoft.com/en-us/typography/opentype/spec/cmap>.
 //! * `fluent-bundle` 0.16 API: `concurrent::FluentBundle::new_concurrent`,
 //!   `set_use_isolating`, `set_transform`, `format_pattern`.
 //! * `sys-locale` 0.3 `get_locale`.
 
 mod catalog;
+#[cfg(test)]
+mod gate;
 mod locale;
 mod pseudo;
 mod snapshot;

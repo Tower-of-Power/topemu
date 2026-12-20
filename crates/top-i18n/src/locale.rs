@@ -32,12 +32,20 @@ pub struct InstalledLocale {
 }
 
 /// Catalogues offered in the picker, source first.
-static INSTALLED: &[InstalledLocale] = &[InstalledLocale {
-    tag: SOURCE_LOCALE,
-    endonym: "English",
-    review_status: ReviewStatus::Source,
-    files: catalog::EN_US,
-}];
+static INSTALLED: &[InstalledLocale] = &[
+    InstalledLocale {
+        tag: SOURCE_LOCALE,
+        endonym: "English",
+        review_status: ReviewStatus::Source,
+        files: catalog::EN_US,
+    },
+    InstalledLocale {
+        tag: "pt-BR",
+        endonym: "Português (Brasil)",
+        review_status: ReviewStatus::Preview,
+        files: catalog::PT_BR,
+    },
+];
 
 /// The pseudo-locale: the source text, transformed when formatted.
 static PSEUDO: InstalledLocale = InstalledLocale {
@@ -138,24 +146,35 @@ pub(crate) fn language_of(tag: &str) -> &str {
     tag.split('-').next().unwrap_or(tag)
 }
 
-/// The installed locale that best serves `requested` (a BCP 47 tag or a
+/// The installed locale `Auto` picks for `requested` (a BCP 47 tag or a
 /// POSIX locale name): the exact tag, else the first installed locale with
-/// the same language subtag, else `en-US`. Never the pseudo-locale.
+/// the same language subtag, else `en-US`. Only `Source` and `Reviewed`
+/// catalogues take part: a `Preview` translation is opt-in and never chosen
+/// on the player's behalf (quirk 6). Never the pseudo-locale.
 #[must_use]
 pub fn negotiate(requested: &str) -> LocaleId {
+    negotiate_among(requested, |locale| {
+        locale.review_status != ReviewStatus::Preview
+    })
+}
+
+/// Like [`negotiate`], over every installed locale, `Preview` ones
+/// included: what an explicitly requested tag resolves to.
+pub(crate) fn negotiate_any(requested: &str) -> LocaleId {
+    negotiate_among(requested, |_| true)
+}
+
+fn negotiate_among(requested: &str, eligible: fn(&InstalledLocale) -> bool) -> LocaleId {
     let requested = normalize(requested);
-    if let Some(locale) = INSTALLED
-        .iter()
-        .find(|locale| locale.tag.eq_ignore_ascii_case(&requested))
-    {
+    let candidates = || INSTALLED.iter().filter(move |locale| eligible(locale));
+    if let Some(locale) = candidates().find(|locale| locale.tag.eq_ignore_ascii_case(&requested)) {
         return LocaleId(locale.tag);
     }
     let language = language_of(&requested);
     if language.is_empty() {
         return LocaleId::SOURCE;
     }
-    INSTALLED
-        .iter()
+    candidates()
         .find(|locale| language_of(locale.tag).eq_ignore_ascii_case(language))
         .map_or(LocaleId::SOURCE, |locale| LocaleId(locale.tag))
 }
@@ -174,6 +193,15 @@ mod tests {
         assert_eq!(negotiate("C"), LocaleId::SOURCE);
         // Auto never lands on the pseudo-locale.
         assert_eq!(negotiate("en-XA"), LocaleId::SOURCE);
+        // Nor on a Preview translation, whose choice is the player's.
+        assert_eq!(negotiate("pt-BR"), LocaleId::SOURCE);
+        assert_eq!(negotiate("pt_BR.UTF-8"), LocaleId::SOURCE);
+        assert_eq!(negotiate("pt"), LocaleId::SOURCE);
+        // An explicit tag still finds it, by tag or by language.
+        let portuguese = LocaleId::from_tag("pt_br").expect("pt-BR is installed");
+        assert_eq!(portuguese.tag(), "pt-BR");
+        assert_eq!(negotiate_any("pt-PT"), portuguese);
+        assert_eq!(negotiate_any("xx-YY"), LocaleId::SOURCE);
     }
 
     #[test]
@@ -198,5 +226,15 @@ mod tests {
         assert_eq!(installed()[0].review_status, ReviewStatus::Source);
         assert!(installed().iter().all(|locale| locale.tag != PSEUDO_LOCALE));
         assert_eq!(LocaleId::PSEUDO.info().tag, PSEUDO_LOCALE);
+        let portuguese = installed()
+            .iter()
+            .find(|locale| locale.tag == "pt-BR")
+            .expect("pt-BR is offered");
+        assert_eq!(portuguese.review_status, ReviewStatus::Preview);
+        assert_eq!(portuguese.endonym, "Português (Brasil)");
+        assert_eq!(
+            LanguageSetting::from_config("pt-BR").config_value(),
+            "pt-BR"
+        );
     }
 }

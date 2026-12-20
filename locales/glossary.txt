@@ -1,0 +1,90 @@
+# SPDX-License-Identifier: MPL-2.0
+# Translation glossary and do-not-translate list (ADR-0023, plan r3 §4.3).
+#
+# Read by tools/i18n/sync.py (translation batches) and by the top-i18n
+# catalogue gate (crates/top-i18n/src/gate.rs). The format is deliberately
+# plain so both read it without a parser library:
+#
+#   # comment                 ignored, as are blank lines
+#   [dnt]                     do-not-translate section
+#   Mega Drive                one term per line
+#   [<tag>]                   glossary section of one locale, such as [pt-BR]
+#   english term = canonical | variant | stem
+#
+# Matching rules (identical in both readers):
+#
+# * A DNT term counts as present in an English pattern when it occurs there
+#   case-sensitively on word boundaries: the characters before and after it
+#   are not ASCII letters or digits, so `CD` never matches `ABCD`. A
+#   translation of that pattern must contain the term the same way.
+# * A glossary term counts as present in an English pattern when it occurs
+#   case-insensitively on a word boundary at its start, and at its end
+#   either on a word boundary or followed by a plural `s` / `es` and a word
+#   boundary (`controller` matches `controllers`). The translation must then
+#   contain at least one of the listed forms as a case-insensitive
+#   substring. The first form is the canonical term shown to translators;
+#   the others are stems and inflections that the locale's grammar needs
+#   (gender, number, verb forms).
+#
+# Keep terms that every translation preserves out of the glossary: list them
+# under [dnt] instead.
+
+[dnt]
+TopEmu
+Mega Drive
+Master System
+Game Gear
+Mega CD
+32X
+32X CD
+Mega LD
+SG-1000
+SC-3000
+Neo Geo
+Neo Geo CD
+Neo Geo Pocket
+Atari 2600
+VDP
+YM2612
+YM2610
+PSG
+SH-2
+M68K
+68000
+Z80
+CRC32
+SHA-1
+BRAM
+SRAM
+EEPROM
+RetroAchievements
+XBAND
+TMSS
+SVP
+VSync
+SDL
+OpenGL
+BIOS
+NTSC
+PAL
+
+[pt-BR]
+save state = estado salvo | estados salvos | estado
+settings = configurações | configuração | configurar
+library = biblioteca
+controller = controle
+rewind = retroceder | retrocede | retrocesso | rebobinar
+fast-forward = avanço rápido | avançar rápido | avanço
+cheat = trapaça | trapaças
+soundtrack = trilha sonora | trilhas sonoras
+living room = sala de estar
+accuracy workaround = ajustes de precisão | ajuste de precisão
+ROM hack = ROM hack | ROM hacks
+screenshot = captura de tela | capturas de tela | captura
+achievement = conquista | conquistas
+cartridge = cartucho
+debugger = depurador
+shader = shader
+slot = slot
+frame = quadro
+run-ahead = run-ahead

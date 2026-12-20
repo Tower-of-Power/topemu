@@ -10,6 +10,8 @@ settings-language-label = Language
 settings-language-auto = Auto ({ $language })
 # Context: Language picker, badge after a language whose translation is a preview (machine-assisted or incomplete). Room: ~10 characters.
 settings-language-preview = Preview
+# Context: Language picker tooltip line, added while a preview translation is chosen: what a preview translation is. Room: ~90 characters.
+settings-language-preview-note = Preview translations are machine-assisted drafts that a fluent speaker has not reviewed yet.
 # Context: Settings footer, primary button that closes the window. Changes are already applied. Room: ~10 characters.
 settings-done = Done
 

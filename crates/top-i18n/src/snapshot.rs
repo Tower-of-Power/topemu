@@ -12,6 +12,7 @@ use unic_langid::LanguageIdentifier;
 use crate::FluentArgs;
 use crate::locale::{
     InstalledLocale, LanguageSetting, LocaleId, SOURCE_LOCALE, installed, language_of, negotiate,
+    negotiate_any,
 };
 use crate::pseudo;
 
@@ -101,10 +102,11 @@ impl LocaleSnapshot {
     }
 
     /// The catalogue for a tag: `en-XA` for the pseudo-locale, an installed
-    /// tag exactly, else the negotiated installed locale (quirk 6).
+    /// tag exactly, else the installed locale with its language, `Preview`
+    /// translations included (an explicit request, not Auto; quirk 6).
     #[must_use]
     pub fn for_tag(tag: &str) -> Self {
-        let locale = LocaleId::from_tag(tag).unwrap_or_else(|| negotiate(tag));
+        let locale = LocaleId::from_tag(tag).unwrap_or_else(|| negotiate_any(tag));
         Self::build(LanguageSetting::Locale(locale), locale, LocaleId::SOURCE)
     }
 
@@ -272,10 +274,57 @@ mod tests {
     fn auto_resolves_against_the_system() {
         let auto = LocaleSnapshot::resolve_with_system(LanguageSetting::Auto, Some("pt_BR.UTF-8"));
         assert_eq!(auto.setting(), LanguageSetting::Auto);
-        // Only en-US is installed today: Portuguese falls back to it.
+        // pt-BR is installed but a Preview: Auto falls back to en-US.
         assert_eq!(auto.locale(), LocaleId::SOURCE);
         let none = LocaleSnapshot::resolve_with_system(LanguageSetting::Auto, None);
         assert_eq!(none.locale(), LocaleId::SOURCE);
+    }
+
+    #[test]
+    fn auto_skips_preview_locales_but_an_explicit_choice_selects_them() {
+        let portuguese = LocaleId::from_tag("pt-BR").expect("pt-BR is installed");
+        assert_eq!(
+            portuguese.info().review_status,
+            crate::ReviewStatus::Preview
+        );
+        let auto = LocaleSnapshot::resolve_with_system(LanguageSetting::Auto, Some("pt_BR.UTF-8"));
+        assert_eq!(auto.locale(), LocaleId::SOURCE);
+        assert_eq!(auto.auto_locale(), LocaleId::SOURCE);
+        assert_eq!(auto.t("settings-language-label"), "Language");
+
+        let chosen = LocaleSnapshot::resolve_with_system(
+            LanguageSetting::Locale(portuguese),
+            Some("pt_BR.UTF-8"),
+        );
+        assert_eq!(chosen.locale(), portuguese);
+        assert_eq!(chosen.auto_locale(), LocaleId::SOURCE);
+        assert_eq!(chosen.t("settings-language-label"), "Idioma");
+        assert_eq!(
+            crate::t!(chosen => "shell-chip-game-count", count = 0),
+            "Nenhum jogo"
+        );
+        assert_eq!(
+            crate::t!(chosen => "shell-chip-game-count", count = 1),
+            "1 jogo"
+        );
+        assert_eq!(
+            crate::t!(chosen => "shell-chip-game-count", count = 5),
+            "5 jogos"
+        );
+        // The product name is a term shared with the source.
+        assert_eq!(chosen.t("dialog-about-title"), "Sobre o TopEmu");
+
+        // An explicit tag picks the Preview catalogue, by tag or language.
+        assert_eq!(LocaleSnapshot::for_tag("pt-BR").locale(), portuguese);
+        assert_eq!(LocaleSnapshot::for_tag("pt_PT").locale(), portuguese);
+        assert_eq!(
+            LocaleSnapshot::resolve_with_system(
+                LanguageSetting::from_config("pt-BR"),
+                Some("en_US.UTF-8")
+            )
+            .locale(),
+            portuguese
+        );
     }
 
     #[test]

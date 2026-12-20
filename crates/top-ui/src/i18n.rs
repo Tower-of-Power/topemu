@@ -33,6 +33,14 @@ pub(crate) fn choice_name(choice: LanguageSetting, auto: LocaleId) -> String {
     }
 }
 
+/// The line explaining a preview translation, while `locale` is one: a
+/// machine-assisted draft no fluent speaker has reviewed yet. `None` for
+/// source and reviewed catalogues and for the pseudo-locale.
+pub(crate) fn preview_note(locale: LocaleId) -> Option<String> {
+    (locale.info().review_status == ReviewStatus::Preview && locale != LocaleId::PSEUDO)
+        .then(|| t!("settings-language-preview-note"))
+}
+
 /// The Language control: its label and a combo box with Auto and every
 /// installed locale. The current choice is the active snapshot's setting.
 /// Returns the new setting when the player picks a different one; the host
@@ -58,6 +66,12 @@ pub fn language_picker(ui: &mut Ui, id_salt: &str) -> Option<LanguageSetting> {
         choices.push(current);
     }
     let mut chosen = current;
+    // While a preview translation is active, the tooltip says what that is.
+    let mut tooltip = t!("settings-language-label.tooltip");
+    if let Some(note) = preview_note(active.locale()) {
+        tooltip.push('\n');
+        tooltip.push_str(&note);
+    }
     // Laid out like the View selector beside it (UX-A1): a quiet label,
     // then the combo box it names.
     let label = ui.label(crate::design::text::help(t!("settings-language-label")));
@@ -70,7 +84,7 @@ pub fn language_picker(ui: &mut Ui, id_salt: &str) -> Option<LanguageSetting> {
         })
         .response
         .labelled_by(label.id)
-        .on_hover_text(t!("settings-language-label.tooltip"));
+        .on_hover_text(tooltip);
     crate::design::focus_ring(ui, &response);
     (chosen != current).then_some(chosen)
 }

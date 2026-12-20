@@ -40,6 +40,38 @@ pub(crate) const EN_US: &[(&str, &str)] = &[
     ),
 ];
 
+/// The Brazilian Portuguese catalogue (a `Preview` translation, UX-B4).
+pub(crate) const PT_BR: &[(&str, &str)] = &[
+    (
+        "shell.ftl",
+        include_str!("../../../locales/pt-BR/shell.ftl"),
+    ),
+    (
+        "library.ftl",
+        include_str!("../../../locales/pt-BR/library.ftl"),
+    ),
+    (
+        "settings.ftl",
+        include_str!("../../../locales/pt-BR/settings.ftl"),
+    ),
+    (
+        "dialogs.ftl",
+        include_str!("../../../locales/pt-BR/dialogs.ftl"),
+    ),
+    (
+        "options.ftl",
+        include_str!("../../../locales/pt-BR/options.ftl"),
+    ),
+    (
+        "errors.ftl",
+        include_str!("../../../locales/pt-BR/errors.ftl"),
+    ),
+    (
+        "living_room.ftl",
+        include_str!("../../../locales/pt-BR/living_room.ftl"),
+    ),
+];
+
 /// Problems in one catalogue: parse errors, junk, ids defined twice, and
 /// messages without a `# Context:` comment (ADR-0023 §4).
 fn problems(locale: &InstalledLocale, out: &mut Vec<String>) {
