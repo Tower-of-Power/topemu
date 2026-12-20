@@ -4,7 +4,7 @@ use std::{
     num::NonZeroU64,
     path::{Path, PathBuf},
     sync::mpsc::{self, Receiver},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use top_core::{
@@ -20,7 +20,9 @@ use top_runtime::{
     Command, Event, FrameReceiver, MonotonicClock, Runtime, RuntimeOptions,
     input::{Binding, Button, Control, Input, InputProvider, Port},
 };
-use top_session::gb_pair::{GbPairSession, gb_seat_save_filename, printed_page_png, printer_paper};
+use top_session::gb_pair::{
+    GB_AUDIO_FOCUS_KEY, GbPairSession, gb_seat_save_filename, printed_page_png, printer_paper,
+};
 use top_ui::{ColorImage, Ui, game_list::ImageVariant, settings::DataFolder};
 
 use super::{Desktop, FileChoice};
@@ -245,7 +247,7 @@ impl LinkDesk {
             let event = HostEvent {
                 at: None,
                 kind: HostEventKind::Option {
-                    key: "gb.link.audio".into(),
+                    key: GB_AUDIO_FOCUS_KEY.into(),
                     value: value.into(),
                 },
             };
@@ -305,7 +307,7 @@ impl LinkDesk {
                 ui.selectable_value(&mut self.options.infrared, mode, ir_label(mode));
             }
         });
-        ui.checkbox(&mut self.swap_pads, "Swap controllers between seats");
+        ui.checkbox(&mut self.swap_pads, "Swap gamepads between seats");
         let ready = self.seats.iter().all(Option::is_some) && self.picker.is_none();
         if ready {
             ui.button("Start linked session").clicked()

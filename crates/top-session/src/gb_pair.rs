@@ -15,12 +15,12 @@ use top_core::{
     },
 };
 use top_host_api::{
-    AvInfo, ControlError, CoreInfo, CoreSession, Effect, EffectKind, EffectSink, EventError,
-    ExecutionPhase, FieldInfo, FrameOutputs, FrameRef, GB_PRINTER_MAX_HEIGHT, GB_PRINTER_WIDTH,
-    GbPrintedPage, HostEvent, HostEventKind, IntegrityReport, LayerTap, Level, MediaControl,
-    MemoryDescriptor, MemoryMap, OptionDef, OptionSet, PixelFormat, PortDevice, PortSet, Probe,
-    Ratio, ResetKind, RunControl, RunOutcome, SessionCaps, SourceId, StateContext, StateError,
-    StateSink, StateSource, StateToken, Time, VideoOut,
+    AvInfo, ControlError, CoreInfo, CoreSession, Effect, EffectKind, EffectSink, EnhancementClass,
+    EventError, ExecutionPhase, FieldInfo, FrameOutputs, FrameRef, GB_PRINTER_MAX_HEIGHT,
+    GB_PRINTER_WIDTH, GbPrintedPage, HostEvent, HostEventKind, IntegrityReport, LayerTap, Level,
+    MediaControl, MemoryDescriptor, MemoryMap, OptionDef, OptionSet, OptionValue, PixelFormat,
+    PortDevice, PortSet, Probe, Ratio, ResetKind, RunControl, RunOutcome, SessionCaps, SourceId,
+    StateContext, StateError, StateSink, StateSource, StateToken, Time, VideoOut,
 };
 use top_state::Scratch;
 
@@ -32,7 +32,8 @@ const GAP: usize = 8;
 const COMPOSITE_WIDTH: usize = WIDTH * 2 + GAP;
 const SAMPLE_RATE: Ratio = ratio(48_000, 1);
 const NATIVE_HZ: NonZeroU64 = NonZeroU64::new(16_777_216).unwrap();
-const AUDIO_FOCUS: &str = "gb.link.audio";
+/// Selects which seat is heard through the stereo output.
+pub const GB_AUDIO_FOCUS_KEY: &str = "gb.link.audio";
 // A session's journal starts at cold boot and survives all state loads.
 const TIMELINE_EPOCH: u64 = 0;
 const PRINTER_SOURCE: u32 = u32::from_be_bytes(*b"GBPT");
@@ -114,6 +115,7 @@ pub struct GbPairSession {
     field: Option<FieldInfo>,
     pad: [PortDevice; 1],
     focus: GbSeat,
+    schema: [OptionDef; 1],
     levels: Vec<Level>,
     digests: Option<[FrameDigests; 2]>,
     confirmed: BTreeSet<(u64, u64, u32, u16)>,
@@ -148,6 +150,21 @@ impl GbPairSession {
                 label: "Game Boy controls".into(),
             }],
             focus: GbSeat::A,
+            schema: [OptionDef {
+                key: GB_AUDIO_FOCUS_KEY.into(),
+                label: "Audio focus".into(),
+                description: "Choose the seat heard through the stereo output.".into(),
+                category: None,
+                values: [("a", "Seat A"), ("b", "Seat B")]
+                    .map(|(key, label)| OptionValue {
+                        key: key.into(),
+                        label: label.into(),
+                    })
+                    .into(),
+                default: "a".into(),
+                takes_effect_on_load: false,
+                enhancement: Some(EnhancementClass::FinalPresentation),
+            }],
             levels: Vec::new(),
             digests: None,
             confirmed: BTreeSet::new(),
@@ -404,7 +421,9 @@ impl GbPairSession {
             HostEventKind::Reset(ResetKind::Soft) => {
                 self.system.gb_pair_reset(at).map_err(event_error)
             }
-            HostEventKind::Option { key, value } if at == self.cut() && key == AUDIO_FOCUS => {
+            HostEventKind::Option { key, value }
+                if at == self.cut() && key == GB_AUDIO_FOCUS_KEY =>
+            {
                 self.focus = match value.as_str() {
                     "a" => GbSeat::A,
                     "b" => GbSeat::B,
@@ -627,7 +646,7 @@ impl CoreSession for GbPairSession {
         let at = ev.at.unwrap_or(accepted_at);
         self.dispatch(at, &ev.kind)?;
         if let Some(movie) = &mut self.movie
-            && !matches!(&ev.kind, HostEventKind::Option { key, .. } if key == AUDIO_FOCUS)
+            && !matches!(&ev.kind, HostEventKind::Option { key, .. } if key == GB_AUDIO_FOCUS_KEY)
         {
             movie.entries.push(crate::gb::GbMovieEntry {
                 accepted_at,
@@ -716,10 +735,14 @@ impl OptionSet for GbPairSession {
         &[]
     }
     fn schema(&self) -> &[OptionDef] {
-        &[]
+        &self.schema
     }
-    fn value(&self, _: &str) -> Option<&str> {
-        None
+
+    fn value(&self, key: &str) -> Option<&str> {
+        (key == GB_AUDIO_FOCUS_KEY).then_some(match self.focus {
+            GbSeat::A => "a",
+            GbSeat::B => "b",
+        })
     }
 }
 

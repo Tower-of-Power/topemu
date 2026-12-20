@@ -819,6 +819,7 @@ impl GbSeat {
 }
 
 /// The wired connection. Each configuration reserves at most one printer.
+/// `FourPlayerAdapter` is reserved for R-LINK §2.4 (#839).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SerialTopology {
     Disconnected,
@@ -826,6 +827,7 @@ pub enum SerialTopology {
     Printer(GbSeat),
 }
 
+/// Optical routing. `ExternalEmitter` is reserved for R-LINK §8.3.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum IrRoute {
     Disconnected,
@@ -1106,7 +1108,10 @@ impl Drives {
 
     const fn sample_peer(self, seat: GbSeat) -> bool {
         let p = self.data[seat.peer() as usize];
-        p & Self::INTERNAL != 0 || p & (Self::ARMED | 1) == (Self::ARMED | 1)
+        if p & Self::ARMED == 0 {
+            return false;
+        }
+        p & Self::INTERNAL != 0 || p & 1 != 0
     }
 
     fn valid(self) -> bool {
@@ -1244,6 +1249,7 @@ impl Printer {
         let byte = core::mem::take(&mut self.rx);
         self.packet = match self.packet {
             Packet::Magic | Packet::Sync if byte == 0x88 => {
+                // Clear checksum and packet errors on resync so a malformed packet cannot suppress later PRINTs.
                 self.status &= !0x11;
                 Packet::Sync
             }
@@ -2159,6 +2165,23 @@ impl GbPairMachine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn internal_master_receives_zero_from_a_disarmed_internal_peer() {
+        let drives = Drives {
+            data: [Drives::ARMED | Drives::INTERNAL, Drives::INTERNAL | 1],
+            ..Drives::default()
+        };
+        let mut master = GbSerialState::cold();
+        master.write_sb(0xff);
+        assert!(!master.write_sc(0x81, false));
+        for bit in 0..8 {
+            master.incoming_line = drives.sample_peer(GbSeat::A);
+            assert!(!master.tick_divider_edge());
+            assert_eq!(master.tick_divider_edge(), bit == 7);
+        }
+        assert_eq!(master.read_sb(), 0);
+    }
 
     fn exchange(
         printer: &mut Printer,

@@ -19,7 +19,7 @@ use top_host_api::{
 };
 use top_session::{
     WriteAck,
-    gb_pair::{GbPairSession, printed_page_png, printer_paper},
+    gb_pair::{GB_AUDIO_FOCUS_KEY, GbPairSession, printed_page_png, printer_paper},
 };
 
 fn seat(code: &[u8], cgb: bool, mapper: u8, ram: u8) -> System<Gb> {
@@ -59,6 +59,25 @@ fn link(cgb: bool, sc_a: u8, sc_b: u8) -> System<GbPair> {
         ],
         GbPairOptions::default(),
     )
+}
+
+#[test]
+fn audio_focus_option_reports_the_selected_seat() {
+    let mut session = GbPairSession::from_gb_pair_system(link(false, 0x81, 0x80));
+    let options = session.options();
+    assert_eq!(options.schema()[0].key, GB_AUDIO_FOCUS_KEY);
+    assert_eq!(options.value(GB_AUDIO_FOCUS_KEY), Some("a"));
+
+    session
+        .push_event(HostEvent {
+            at: None,
+            kind: HostEventKind::Option {
+                key: GB_AUDIO_FOCUS_KEY.into(),
+                value: "b".into(),
+            },
+        })
+        .unwrap();
+    assert_eq!(session.options().value(GB_AUDIO_FOCUS_KEY), Some("b"));
 }
 
 fn advance(pair: &mut System<GbPair>, to: u64, output: &mut impl GbPairOutput) {
