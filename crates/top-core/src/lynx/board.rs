@@ -13,7 +13,7 @@ use top_mikey::{Audio, Mikey};
 use top_state::{
     MachineIdentity, MemBlock, MemClass, MemId, Pod, StateError, Synced, file::PowerOn,
 };
-use top_suzy::Suzy;
+use top_suzy::{RamAccess, Suzy};
 use top_time::{DomainId, LynxTimebase, Time};
 
 use super::{
@@ -28,9 +28,10 @@ use crate::{
 };
 
 pub(super) const HOST_SLOTS: usize = 32;
+const SUZY_MASTER: u8 = 1;
 pub(super) const POLICY: &[u8] = b"Lynx/CORE1/seed-v1/tie-v1/frame-cut-v1/mixer-v1";
 pub(super) static TABLE: ResourceTable =
-    ResourceTable::exact::<1, { Resource::Global as usize + 1 }>(|seed| {
+    ResourceTable::exact::<2, { Resource::Global as usize + 1 }>(|seed| {
         top_state::xxh64(seed, POLICY)
     });
 static EXACT: ResourceTable = ResourceTable {
@@ -512,10 +513,13 @@ impl Bus {
         // Phase 6. IRQ takes the bus away from a sleeping Suzy.
         let woke = self.mikey.wake_irq();
         // Phase 7. A granted cycle drains even if its own strobe requests sleep.
+        let sleeping = self.mikey.sleeping();
         let triggered = self.service(cpu, run, at);
         if !woke {
-            self.suzy
-                .tick(self.mikey.sleeping() && self.suzy.eligible(), triggered);
+            self.suzy.tick_math(triggered);
+            if sleeping && self.suzy.eligible() && cpu.in_flight().is_none() {
+                self.suzy_transfer(run, at);
+            }
         }
         self.mixer.integrate_tick(
             at,
@@ -523,6 +527,49 @@ impl Bus {
             self.audio.active_weights(),
             self.mikey.powered(),
         );
+    }
+
+    fn suzy_transfer<X: Exec>(&mut self, run: &mut Execution<'_, X>, at: u64) {
+        let dram = &mut self.dram;
+        let row = &mut self.board.row;
+        if self.suzy.advance_sprites(1, |access| {
+            let (address, kind) = match access {
+                RamAccess::Read(address) => (address, CycleKind::Read),
+                RamAccess::Write(address, _) => (address, CycleKind::Write),
+            };
+            let addr = u32::from(address);
+            if X::OBSERVED {
+                run.probe(&ProbeEvent::Before {
+                    master: SUZY_MASTER,
+                    addr,
+                    kind,
+                    at,
+                });
+            }
+            *row = None;
+            let index = usize::from(address);
+            let data = match access {
+                RamAccess::Read(_) => dram.bytes()[index],
+                RamAccess::Write(_, data) => {
+                    assert!(dram.set(index, data));
+                    data
+                }
+            };
+            if X::OBSERVED {
+                run.probe(&ProbeEvent::After {
+                    master: SUZY_MASTER,
+                    addr,
+                    size: Size::Byte,
+                    pc: None,
+                    data: u32::from(data),
+                    kind,
+                    at,
+                });
+            }
+            data
+        }) {
+            self.mikey.suzy_done();
+        }
     }
 
     fn service<P: Profile, X: Exec>(
