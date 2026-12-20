@@ -478,6 +478,7 @@ fn settings_window_opens_from_the_toolbar() {
         enhanced_psg_running: None,
         ngcd_card_prep: None,
         achievements: None,
+        libretro: None,
     };
     let mut draw = |gallery: &mut Gallery, events: Vec<UiEvent>| {
         gallery.frame(ShellModel::default(), events, |ui, output| {
@@ -1257,6 +1258,7 @@ fn svp_clock_row_is_per_game_svp_only_and_integrity_locked() {
             enhanced_psg_running: None,
             ngcd_card_prep: None,
             achievements: None,
+            libretro: None,
         };
         let mut changes = Vec::new();
         let mut draw = |gallery: &mut Gallery, events: Vec<UiEvent>| {
@@ -2952,6 +2954,7 @@ fn atari_2600_cartridge_page_offers_schemes_and_says_which_one_runs() {
         enhanced_psg_running: None,
         ngcd_card_prep: None,
         achievements: None,
+        libretro: None,
     };
     let mut draw = |gallery: &mut Gallery| {
         gallery.see().page([], |ui| {
@@ -3009,6 +3012,7 @@ fn atari_2600_settings_page_lists_the_console_rows() {
         enhanced_psg_running: None,
         ngcd_card_prep: None,
         achievements: None,
+        libretro: None,
     };
     let mut draw = |gallery: &mut Gallery, events: Vec<UiEvent>| {
         gallery.see().page(events, |ui| {
@@ -3110,6 +3114,7 @@ fn atari_2600_controllers_page_offers_the_pointing_devices_and_the_keyboard() {
         enhanced_psg_running: None,
         ngcd_card_prep: None,
         achievements: None,
+        libretro: None,
     };
     let mut draw = |gallery: &mut Gallery, events: Vec<UiEvent>| {
         gallery.see().page(events, |ui| {
@@ -3261,6 +3266,7 @@ fn the_pocket_bios_settings_controls_and_refusal_screens() {
         enhanced_psg_running: None,
         ngcd_card_prep: None,
         achievements: None,
+        libretro: None,
     };
     for (scene, open) in [
         ("pocket-bios", 0),
@@ -3531,6 +3537,7 @@ fn the_pocket_lcd_settings_are_on_the_console_page() {
         enhanced_psg_running: None,
         ngcd_card_prep: None,
         achievements: None,
+        libretro: None,
     };
     let mut gallery = gallery();
     for (scene, integrity) in [("pocket-lcd-settings", false), ("pocket-lcd-strict", true)] {
@@ -4195,6 +4202,7 @@ fn the_pocket_hle_bios_setting_states_its_limits_and_locks_under_integrity() {
         enhanced_psg_running: None,
         ngcd_card_prep: None,
         achievements: None,
+        libretro: None,
     };
     let mut gallery = gallery();
     for (scene, integrity) in [("pocket-hle-settings", false), ("pocket-hle-strict", true)] {
@@ -4975,6 +4983,7 @@ fn ngcd_universe_card_prep_button_emits_edit_and_respects_busy_and_running_state
         enhanced_psg_running: None,
         ngcd_card_prep,
         achievements: None,
+        libretro: None,
         audience: top_ui::shell::Audience::default(),
     };
 
@@ -5084,6 +5093,7 @@ fn audio_latency_page_renders_fallback_and_emits_target_edit() {
         enhanced_psg_running: None,
         ngcd_card_prep: None,
         achievements: None,
+        libretro: None,
         audience: top_ui::shell::Audience::default(),
     };
 
@@ -5380,6 +5390,7 @@ fn the_game_boy_bios_settings_controls_and_refusal_screens() {
         enhanced_psg_running: None,
         ngcd_card_prep: None,
         achievements: None,
+        libretro: None,
     };
     for (scene, open) in [
         ("game-boy-bios", 0),

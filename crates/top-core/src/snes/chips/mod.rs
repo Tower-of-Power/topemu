@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Attached SNES cartridge devices.
 
+pub(super) mod bsx_st;
+pub(super) mod misc;
 pub(super) mod nec_dsp;
 pub(super) mod sa1;
 pub(super) mod superfx;

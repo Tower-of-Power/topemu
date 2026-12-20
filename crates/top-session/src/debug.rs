@@ -18,6 +18,7 @@ pub(crate) mod gb_apu;
 pub(crate) mod gb_cdl;
 pub(crate) mod gb_console;
 pub(crate) mod gb_events;
+pub(crate) mod gb_export;
 pub(crate) mod gb_faults;
 pub(crate) mod gb_ppu;
 pub(crate) mod gb_profiler;
@@ -26,7 +27,9 @@ pub(crate) mod gb_tools;
 mod kdebug;
 pub(crate) mod lspc;
 pub(crate) mod lynx;
+pub(crate) mod lynx_audio;
 pub(crate) mod lynx_buffers;
+pub(crate) mod lynx_cpu;
 pub(crate) mod lynx_mikey;
 mod lynx_scb;
 pub(crate) mod memory_search;
@@ -81,7 +84,7 @@ use top_probe::{
 
 /// Native debugger driver. Commands use the same machine and output owner as Play.
 pub type DebugSession = crate::NativeSession<Md>;
-const STEP_FIELDS: u8 = 60;
+pub(crate) const STEP_FIELDS: u8 = 60;
 pub const VDP: SourceId = SourceId(0);
 pub const M68K: SourceId = SourceId(1);
 pub const Z80: SourceId = SourceId(2);

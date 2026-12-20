@@ -57,3 +57,13 @@ dialog-choose-system-title = Elige un sistema para { $title }
 
 dialog-lynx-geometry-title = Elegir geometría de cartucho para { $title }
 dialog-lynx-geometry-body = Esta imagen .lyx sin cabecera de { $bytes } bytes encaja con más de una disposición de cartucho. Elige su disposición para iniciarla.
+
+## Hosted libretro core picker dialog (E3.8-2).
+
+dialog-libretro-picker-title = Elegir núcleo libretro para { $title }
+dialog-libretro-picker-subtitle = Selecciona un núcleo libretro para abrir este archivo .{ $extension }.
+dialog-libretro-picker-subtitle-generic = Selecciona un núcleo libretro para abrir este archivo.
+dialog-libretro-picker-empty = No se encontraron núcleos libretro compatibles. Elige Buscar núcleo… para seleccionar un archivo de núcleo.
+dialog-libretro-picker-remember = Recordar este núcleo para archivos .{ $extension }
+dialog-libretro-picker-browse = Buscar núcleo…
+dialog-libretro-picker-launch = Iniciar

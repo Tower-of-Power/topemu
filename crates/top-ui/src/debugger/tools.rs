@@ -9,6 +9,7 @@ mod gb_faults;
 mod gb_mapper;
 mod gb_ppu;
 mod inspection;
+mod lynx_audio;
 mod neo_bus;
 mod neo_events;
 pub(super) mod neo_system;
@@ -60,6 +61,7 @@ pub(super) enum Panel {
     /// The Neo Geo family YM2610 audio panel, sound-command player and VGM capture.
     Ym2610,
     GbApu,
+    LynxAudio,
     /// The Neo Geo cartridge system panel (DIPs, backup RAM, RTC, card, banks/protection, debug DIPs).
     NeoSystem,
     /// Guest-fault detectors for Atari 2600 and Game Boy.
@@ -133,6 +135,7 @@ pub(super) enum Data {
         vgm: Option<Box<Ym2610VgmCapture>>,
     },
     GbApu(Option<Box<GbApuView>>),
+    LynxAudio(Option<Box<top_host_api::LynxAudioView>>),
     NeoSystem(Option<Box<NeoSystemDebug>>),
     A2600Events {
         tracking: bool,
@@ -224,6 +227,9 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
     }
     if probe.lspc_supported() {
         panels.push(Panel::Lspc);
+    }
+    if probe.lynx_audio_supported() {
+        panels.push(Panel::LynxAudio);
     }
     if probe.gb_apu_supported() {
         panels.push(Panel::GbApu);
@@ -386,6 +392,7 @@ impl Request {
                     fix,
                 }
             }
+            Panel::LynxAudio => Data::LynxAudio(probe.lynx_audio_view().ok().map(Box::new)),
             Panel::GbApu => Data::GbApu(probe.gb_apu_view().ok().map(Box::new)),
             Panel::Ym2610 => {
                 let view = probe.ym2610_view().ok().map(Box::new);
@@ -593,6 +600,7 @@ impl Tools {
                 (Panel::Lspc, "LSPC"),
                 (Panel::Ym2610, "YM2610"),
                 (Panel::GbApu, "APU"),
+                (Panel::LynxAudio, "Mikey audio"),
                 (Panel::NeoSystem, "System"),
                 (Panel::Events, "Events"),
                 (Panel::GbEvents, "GB events"),
@@ -773,6 +781,7 @@ impl Tools {
                     fix.as_deref(),
                 );
             }
+            (Panel::LynxAudio, Data::LynxAudio(view)) => lynx_audio::show(ui, view.as_deref()),
             (Panel::GbApu, Data::GbApu(view)) => gb_apu::show(ui, view.as_deref()),
             (Panel::Ym2610, Data::Ym2610 { view, vgm }) => {
                 let Some(view) = view else {

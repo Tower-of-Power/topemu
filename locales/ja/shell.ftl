@@ -953,3 +953,13 @@ shell-audience-developer = 開発者
 shell-audience-play-games = ゲームを遊ぶ
 # Context: First-run answer to "How will you use TopEmu?": the Developer view. Room: ~24 characters.
 shell-audience-make-games = ゲームを作る・デバッグする
+
+## Hosted libretro cores: menu, command palette and status bar (E3.8-2).
+
+shell-menu-open-with-libretro = libretro コアで開く…
+shell-menu-libretro-cores = Libretro コア…
+shell-chip-hosted-core = コア: { $name }
+shell-chip-hosted-core-version = コア: { $name } { $version }
+shell-chip-hosted-core-description = ホストされた libretro コア { $name } で実行中。
+shell-chip-hosted-core-version-description = ホストされた libretro コア { $name } { $version } で実行中。
+shell-chip-hosted-core-serialization = { $base } { $note }

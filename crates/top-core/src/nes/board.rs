@@ -6,8 +6,8 @@ use top_cart::nes::loader::{LoadError, ResolvedCartridge};
 use top_state::{MemBlock, StateError};
 
 use super::{
-    AudioStrobe, CpuBusOp, CpuReadResult, DiscreteBoard, Mirroring, NesBoardTrait, NesCartState,
-    NromCart,
+    AudioStrobe, CpuBusOp, CpuReadResult, DiscreteBoard, Mirroring, Mmc3Board, NesBoardTrait,
+    NesCartState, NromCart,
 };
 
 #[cfg(test)]
@@ -17,6 +17,7 @@ use super::seam_tests::{StandInFds, StandInMmc3, StandInMmc5};
 pub enum NesBoard {
     Nrom(NromCart),
     Discrete(DiscreteBoard),
+    Mmc3(Mmc3Board),
     #[cfg(test)]
     StandInMmc3(StandInMmc3),
     #[cfg(test)]
@@ -30,6 +31,7 @@ macro_rules! board_value {
         match $board {
             Self::Nrom(board) => board.$getter(),
             Self::Discrete(board) => board.$getter(),
+            Self::Mmc3(board) => board.$getter(),
             #[cfg(test)]
             _ => $fallback,
         }
@@ -46,6 +48,7 @@ impl NesBoard {
     pub fn from_resolved(resolved: &ResolvedCartridge<'_>) -> Result<Self, LoadError> {
         match resolved.board.mapper.value {
             0 => resolved.to_nrom().map(Self::Nrom),
+            4 | 206 => resolved.to_mmc3().map(Self::Mmc3),
             2 | 3 | 7 | 11 | 34 | 66 | 71 => resolved.to_discrete().map(Self::Discrete),
             mapper => Err(LoadError::UnsupportedBoard {
                 mapper,
@@ -87,6 +90,7 @@ impl NesBoard {
         match self {
             Self::Nrom(board) => 8192 - board.chr_ram_block().map_or(0, MemBlock::len),
             Self::Discrete(board) => board.chr_len(),
+            Self::Mmc3(board) => board.chr_len(),
             #[cfg(test)]
             _ => 0,
         }
@@ -131,6 +135,7 @@ impl NesBoard {
         match self {
             Self::Nrom(_) => Box::from(NROM_IDENTITY),
             Self::Discrete(board) => Box::from(board.board_identity_bytes().as_slice()),
+            Self::Mmc3(board) => Box::from(board.board_identity_bytes().as_slice()),
             #[cfg(test)]
             _ => Box::from(&b"test board"[..]),
         }
@@ -142,23 +147,28 @@ impl NesBoard {
     }
 
     pub(super) fn cold_mirroring(&self) -> Mirroring {
-        if let Self::Discrete(board) = self {
-            board.cold_mirroring()
-        } else {
-            self.mirroring()
+        match self {
+            Self::Discrete(board) => board.cold_mirroring(),
+            Self::Mmc3(board) => board.cold_mirroring(),
+            _ => self.mirroring(),
         }
     }
 
     #[must_use]
     pub fn save_state(&self) -> NesCartState {
-        if let Self::Discrete(board) = self {
-            NesCartState {
-                kind: 1,
-                discrete: board.save_state(),
+        let mut state = NesCartState::cold_nrom();
+        match self {
+            Self::Discrete(board) => {
+                state.kind = 1;
+                state.discrete = board.save_state();
             }
-        } else {
-            NesCartState::cold_nrom()
+            Self::Mmc3(board) => {
+                state.kind = 2;
+                state.mmc3 = board.save_state();
+            }
+            _ => {}
         }
+        state
     }
 
     /// Validate cartridge latches against the mounted variant and its chips.
@@ -169,7 +179,8 @@ impl NesBoard {
         state.validate_structural()?;
         match (self, state.kind) {
             (Self::Discrete(board), 1) => board.validate_state(&state.discrete),
-            (Self::Discrete(_), _) | (_, 1) => Err(StateError::InvalidScalar),
+            (Self::Mmc3(board), 2) => board.validate_state(state.mmc3),
+            (Self::Discrete(_) | Self::Mmc3(_), _) | (_, 1 | 2) => Err(StateError::InvalidScalar),
             _ => Ok(()),
         }
     }
@@ -180,10 +191,11 @@ impl NesBoard {
     /// Refuses malformed state and incompatible cartridge tags or latches.
     pub fn load_state(&mut self, state: &NesCartState) -> Result<(), StateError> {
         self.validate_state(state)?;
-        if let Self::Discrete(board) = self {
-            board.load_state(&state.discrete)?;
+        match self {
+            Self::Discrete(board) => board.load_state(&state.discrete),
+            Self::Mmc3(board) => board.load_state(state.mmc3),
+            _ => Ok(()),
         }
-        Ok(())
     }
 }
 
@@ -192,6 +204,7 @@ macro_rules! dispatch_board {
         match $self {
             Self::Nrom(board) => NesBoardTrait::$method(board, $($arg),*),
             Self::Discrete(board) => NesBoardTrait::$method(board, $($arg),*),
+            Self::Mmc3(board) => NesBoardTrait::$method(board, $($arg),*),
             #[cfg(test)]
             Self::StandInMmc3(board) => NesBoardTrait::$method(board, $($arg),*),
             #[cfg(test)]

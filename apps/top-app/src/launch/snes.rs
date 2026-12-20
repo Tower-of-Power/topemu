@@ -22,8 +22,9 @@ use top_runtime::{
     Clock, Runtime, RuntimeOptions,
     config::Config,
     snes::{
-        Board, BootMode, IplRequest, PowerOnPolicy, SnesLaunch, build_snes_session,
-        resolve_snes_for_loader,
+        Board, BootMode, IplRequest, PowerOnPolicy, RtcBootPolicy, SnesLaunch, build_snes_session,
+        build_snes_session_with_rtc, cartridge_rtc, persisted_rtc_boot, resolve_snes_for_loader,
+        rtc_host_epoch,
     },
 };
 use top_session::{
@@ -78,6 +79,7 @@ pub(crate) struct SnesStart {
     region_label: &'static str,
     stock_ipl: Option<[u8; 64]>,
     multitap_port2: bool,
+    rtc_path: Option<PathBuf>,
     run_ahead: Option<NonZeroU8>,
 }
 
@@ -93,9 +95,14 @@ fn option<'a>(config: &'a Config, key: &str, name: &str) -> Option<&'a str> {
 
 fn infer_region(resolved: &SnesResolvedContent) -> SnesRegion {
     let target = match resolved.board.mapper {
-        Mapper::LoRom { .. } | Mapper::Sa1 { .. } | Mapper::SuperFx { .. } => HeaderLocation::LoRom,
-        Mapper::HiRom => HeaderLocation::HiRom,
-        Mapper::ExHiRom => HeaderLocation::ExHiRom,
+        Mapper::LoRom { .. }
+        | Mapper::Sa1 { .. }
+        | Mapper::SuperFx { .. }
+        | Mapper::Bsx { .. }
+        | Mapper::Sdd1
+        | Mapper::Obc1 { .. } => HeaderLocation::LoRom,
+        Mapper::HiRom | Mapper::Spc7110 { .. } => HeaderLocation::HiRom,
+        Mapper::ExHiRom | Mapper::SharpRtc => HeaderLocation::ExHiRom,
     };
     let headers = score_headers(&resolved.rom);
     let best = headers
@@ -187,6 +194,12 @@ const fn mapper_name(mapper: Mapper) -> &'static str {
         Mapper::ExHiRom => "ExHiROM",
         Mapper::Sa1 { .. } => "SA-1",
         Mapper::SuperFx { .. } => "Super FX",
+        Mapper::Bsx { .. } => "BS-X Satellaview",
+        Mapper::Sdd1 => "S-DD1",
+        Mapper::Spc7110 { rtc: false } => "SPC7110",
+        Mapper::Spc7110 { rtc: true } => "SPC7110 + RTC-4513",
+        Mapper::Obc1 { .. } => "OBC1",
+        Mapper::SharpRtc => "ExHiROM + S-RTC",
     }
 }
 
@@ -324,8 +337,10 @@ pub(crate) fn stage(
         ))
     })?;
     let board = board_status(&resolved, &settings, resolution);
+    let rtc_path = cartridge_rtc(resolved.board.mapper).map(|_| files.save.with_extension("rtc"));
     let start = SnesStart {
         resolved,
+        rtc_path,
         board: settings.board,
         region_label: settings.region_label,
         stock_ipl: settings.stock_ipl,
@@ -363,32 +378,44 @@ impl SnesStart {
         let stock_ipl = self.stock_ipl;
         let multitap_port2 = self.multitap_port2;
         let run_ahead = self.run_ahead;
-        Runtime::spawn_with(clock, save_path, options, move |save| {
-            if let Some(save) = save.as_deref()
-                && save.len() != resolved.board.sram.bytes()
-            {
-                return Err(io::Error::other(
-                    "The battery save does not fit this cartridge.",
-                ));
-            }
-            let launch = SnesLaunch {
-                board,
-                power: PowerOnPolicy::Zeroed,
-                instance: NonZeroU64::MIN,
-                ipl: match stock_ipl.as_ref() {
-                    Some(rom) => IplRequest::StockIpl(rom),
-                    None => IplRequest::OpenIpl,
-                },
-                mode: BootMode::Play,
-                multitap_port2,
-                initial_sram: save.as_deref(),
-                machine_altering_options: Vec::new(),
-            };
-            let mut session = build_snes_session(&resolved, &launch)
-                .map_err(|err| io::Error::other(format!("Could not boot SNES session: {err:?}")))?;
-            session.set_run_ahead(run_ahead);
-            Ok(session)
-        })
+        Runtime::spawn_snes(
+            clock,
+            save_path,
+            self.rtc_path.clone(),
+            options,
+            move |save, rtc| {
+                if let Some(save) = save.as_deref()
+                    && save.len() != resolved.board.sram.bytes()
+                {
+                    return Err(io::Error::other(
+                        "The battery save does not fit this cartridge.",
+                    ));
+                }
+                let launch = SnesLaunch {
+                    board,
+                    power: PowerOnPolicy::Zeroed,
+                    instance: NonZeroU64::MIN,
+                    ipl: match stock_ipl.as_ref() {
+                        Some(rom) => IplRequest::StockIpl(rom),
+                        None => IplRequest::OpenIpl,
+                    },
+                    mode: BootMode::Play,
+                    multitap_port2,
+                    initial_sram: save.as_deref(),
+                    machine_altering_options: Vec::new(),
+                };
+                let rtc_policy = match cartridge_rtc(resolved.board.mapper) {
+                    Some(chip) => persisted_rtc_boot(chip, rtc, rtc_host_epoch())?,
+                    None => RtcBootPolicy::FactoryCold,
+                };
+                let mut session = build_snes_session_with_rtc(&resolved, &launch, rtc_policy)
+                    .map_err(|err| {
+                        io::Error::other(format!("Could not boot SNES session: {err:?}"))
+                    })?;
+                session.set_run_ahead(run_ahead);
+                Ok(session)
+            },
+        )
         .map(GameRuntime::new)
     }
 

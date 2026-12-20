@@ -4853,6 +4853,7 @@ fn the_palette_lists_exactly_the_commands_of_the_view() {
     let c = A::Command;
     let player_list = vec![
         c(ShellCommand::OpenGame),
+        c(ShellCommand::OpenWithLibretroCore),
         c(ShellCommand::OpenTape),
         c(ShellCommand::TogglePause),
         c(ShellCommand::Reset),
@@ -4868,6 +4869,7 @@ fn the_palette_lists_exactly_the_commands_of_the_view() {
         c(ShellCommand::OpenSettings),
         c(ShellCommand::OpenControls),
         c(ShellCommand::OpenBios),
+        c(ShellCommand::OpenLibretroSettings),
         c(ShellCommand::OpenGameSettings),
         c(ShellCommand::RefreshLibrary),
         A::ToggleToolbar,

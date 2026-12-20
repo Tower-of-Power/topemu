@@ -11,6 +11,7 @@ pub mod boot;
 pub mod cart;
 pub mod debug;
 pub mod debug_events;
+pub mod dmg07;
 mod fault_probe;
 pub mod gbs;
 pub mod joypad;

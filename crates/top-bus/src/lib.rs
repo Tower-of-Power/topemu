@@ -1479,6 +1479,11 @@ pub trait Observer {
         until
     }
 
+    /// Whether this observer captures the standalone Lynx monitor's held audio levels.
+    fn wants_lynx_audio(&self) -> bool {
+        false
+    }
+
     /// Held source level at an exact domain edge. Rewindable observers roll
     /// back these callbacks with the rest of their speculative output.
     fn audio_stem(&mut self, _stem: AudioStem, _at: Time, _level: [i16; 2]) {}
