@@ -76,6 +76,41 @@ shell-chip-game-count = { $count ->
 # Context: Notice over the paused game after the player asked to save the state while no completed picture exists (just after loading a state). The save is written by itself as soon as the game runs again. Room: ~60 characters.
 shell-notice-save-queued = Slot { $slot } is saved when the game resumes.
 
+## Quick menu and background session (UX-A4).
+
+# Context: Game menu item that keeps the running game alive and paused and shows the library in front of it. Also the quick menu's last item. Room: ~24 characters.
+shell-menu-back-to-library = Back to library
+# Context: Game menu item, in place of Back to library while a game waits behind the library: brings it back in front. Room: ~24 characters.
+shell-menu-return-to-game = Return to game
+# Context: Title of the quick menu that Escape or the controller's Guide button opens over the paused game. Room: ~24 characters.
+shell-quick-menu-title = Quick menu
+# Context: Quick menu item that closes the menu and lets the game run again. Room: ~24 characters.
+shell-quick-menu-resume = Resume
+# Context: Quick menu item that restarts the game, as the console's reset button does. Room: ~24 characters.
+shell-quick-menu-reset = Reset
+# Context: Quick menu item that opens the Settings window over the game. Room: ~24 characters.
+shell-quick-menu-settings = Settings
+# Context: Line in the quick menu while the game finishes its picture and pauses, before the items appear (a fraction of a second). Room: ~32 characters.
+shell-quick-menu-pausing = Pausing the game…
+# Context: Line in the quick menu after Save state was chosen when no completed picture existed: the save is written as soon as the game runs again. Room: ~40 characters.
+shell-quick-menu-save-queued = Saving when the game resumes
+# Context: Controller hint at the foot of the quick menu, after the D-pad's name or glyph: moving between items. Room: ~10 characters.
+shell-quick-menu-hint-move = Move
+# Context: Controller hint at the foot of the quick menu, after the South button's glyph: choosing the selected item. Room: ~10 characters.
+shell-quick-menu-hint-select = Select
+# Context: Controller hint at the foot of the quick menu, after the East button's glyph: closing the menu and playing on. Room: ~10 characters.
+shell-quick-menu-hint-resume = Resume
+# Context: What a screen reader says for one controller hint of the quick menu; $control is the control named by its position ("South button"), $action one of the hint words above. Read by screen readers only.
+shell-quick-menu-hint = { $control }: { $action }
+# Context: Label at the start of the strip on top of the library while a game waits behind it, before the game's title. Room: ~16 characters.
+shell-now-playing = Now playing
+# Context: Button of the Now playing strip that brings the waiting game back in front. Room: ~12 characters.
+shell-now-playing-resume = Resume
+# Context: Button of the Now playing strip that ends the waiting game, as Game > Stop does. Room: ~12 characters.
+shell-now-playing-stop = Stop
+# Context: What a screen reader says for the Now playing strip; $title is the waiting game's title. Read by screen readers only.
+shell-now-playing-region = Now playing: { $title }
+
 ## Help menu. Migrated in UX-B1.
 
 # Context: Help menu item that opens the About dialog. Room: ~24 characters.

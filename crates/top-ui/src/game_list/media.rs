@@ -5,6 +5,7 @@ use std::{
 };
 
 use egui::{Color32, ColorImage, Context, Painter, Rect, TextureHandle, TextureOptions, pos2};
+use top_i18n::t;
 
 use super::{Game, MediaFile, System, cover};
 
@@ -18,6 +19,10 @@ pub struct MediaGame {
 }
 
 impl MediaGame {
+    /// Every `system` value [`Self::from_game`] gives, for a host that
+    /// reads a stored game key back.
+    pub const SYSTEMS: [&'static str; 5] = ["md", "32x", "sms", "gg", "sg1000"];
+
     pub(super) fn from_game(game: &Game) -> Option<Self> {
         let system = match game.catalogue_system {
             System::MegaDrive => "md",
@@ -70,6 +75,18 @@ impl MediaSlot {
                 .ok()
                 .filter(|number| (1..=Self::SCREENSHOTS).contains(number))
                 .map(Self::Screenshot),
+        }
+    }
+
+    /// What the picture viewer and the filmstrip call this picture:
+    /// "Front cover", "Box back", "Title screen", "Screenshot 2".
+    #[must_use]
+    pub fn caption(self) -> String {
+        match self {
+            Self::Front => t!("library-picture-front"),
+            Self::BoxBack => t!("library-picture-back"),
+            Self::Title => t!("library-picture-title"),
+            Self::Screenshot(number) => t!("library-picture-screenshot", index = number),
         }
     }
 
@@ -181,6 +198,19 @@ impl BackdropChoice {
             MediaSlot::from_file_stem(key).map(Self::Slot)
         }
     }
+
+    /// The picture the backdrop shows, among the game's `available` ones:
+    /// the chosen one while the game still has it, else the title screen,
+    /// else the front cover. `None` when the game has neither.
+    #[must_use]
+    pub fn resolve(self, available: &[MediaSlot]) -> Option<MediaSlot> {
+        match self {
+            Self::Slot(slot) if available.contains(&slot) => Some(slot),
+            _ => [MediaSlot::Title, MediaSlot::Front]
+                .into_iter()
+                .find(|slot| available.contains(slot)),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -217,25 +247,32 @@ impl Asset {
             Color32::WHITE.gamma_multiply(self.opacity),
         );
     }
-}
 
-impl Asset {
-    /// Paints the picture over the whole of `slot`, cropping the longer
-    /// side evenly: a card's cover keeps its system's box shape, whatever
-    /// the scan's own proportions.
+    /// Paints the picture over the whole of `slot`, centred, cropping what
+    /// does not fit: a backdrop fills its band whatever its shape.
     pub fn paint_fill(self, painter: &Painter, slot: Rect) {
-        paint_fill(
-            painter,
-            slot,
+        if self.size.x <= 0. || self.size.y <= 0. {
+            return;
+        }
+        let scale = (slot.width() / self.size.x).max(slot.height() / self.size.y);
+        let shown = slot.size() / (self.size * scale);
+        painter.image(
             self.texture,
-            self.size,
+            slot,
+            Rect::from_center_size(pos2(0.5, 0.5), shown),
             Color32::WHITE.gamma_multiply(self.opacity),
         );
+    }
+
+    /// Width over height, or `None` for an empty picture.
+    pub fn aspect(self) -> Option<f32> {
+        (self.size.x > 0. && self.size.y > 0.).then_some(self.size.x / self.size.y)
     }
 }
 
 /// Paints the texture of `size` over the whole of `slot`, cropping the
-/// longer side evenly.
+/// longer side evenly: the Continue playing shelf's save thumbnails, which
+/// are textures of their own rather than an [`Asset`] (UX-C2).
 pub(super) fn paint_fill(
     painter: &Painter,
     slot: Rect,
@@ -746,5 +783,38 @@ mod tests {
         assert_eq!(BackdropChoice::default(), BackdropChoice::Default);
         assert_eq!(BackdropChoice::from_key("shot-9"), None);
         assert_eq!(BackdropChoice::from_key("future"), None);
+    }
+
+    #[test]
+    fn backdrop_choice_falls_back_to_the_title_screen_then_the_cover() {
+        let all = [
+            MediaSlot::Front,
+            MediaSlot::BoxBack,
+            MediaSlot::Title,
+            MediaSlot::Screenshot(1),
+        ];
+        let shot = BackdropChoice::Slot(MediaSlot::Screenshot(1));
+        assert_eq!(shot.resolve(&all), Some(MediaSlot::Screenshot(1)));
+        assert_eq!(
+            BackdropChoice::Default.resolve(&all),
+            Some(MediaSlot::Title)
+        );
+        // A chosen picture the game no longer has gives way to the default.
+        let gone = BackdropChoice::Slot(MediaSlot::Screenshot(4));
+        assert_eq!(gone.resolve(&all), Some(MediaSlot::Title));
+        assert_eq!(
+            BackdropChoice::Default.resolve(&[MediaSlot::Front, MediaSlot::BoxBack]),
+            Some(MediaSlot::Front)
+        );
+        assert_eq!(BackdropChoice::Default.resolve(&[MediaSlot::BoxBack]), None);
+        assert_eq!(shot.resolve(&[]), None);
+    }
+
+    #[test]
+    fn picture_captions_name_each_slot() {
+        assert_eq!(MediaSlot::Front.caption(), "Front cover");
+        assert_eq!(MediaSlot::BoxBack.caption(), "Box back");
+        assert_eq!(MediaSlot::Title.caption(), "Title screen");
+        assert_eq!(MediaSlot::Screenshot(2).caption(), "Screenshot 2");
     }
 }

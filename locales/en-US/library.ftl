@@ -40,3 +40,37 @@ library-continue-card = Continue { $title }
 library-continue-saved = Saved { $time }
 # Context: Library, Continue playing shelf: one line under a card's title when the game has no save state, so its cover is shown instead of a save picture. Room: ~24 characters, elided.
 library-continue-no-save = No save state yet
+
+## Game details hero, picture filmstrip and picture viewer. Added in UX-C3.
+
+# Context: Game details sidebar, label above the horizontal strip of game pictures. Room: ~20 characters.
+library-pictures = Pictures
+# Context: Caption of the front of the game's box, in the picture strip (accessible name) and the picture viewer. Room: ~24 characters.
+library-picture-front = Front cover
+# Context: Caption of the back of the game's box, in the picture strip (accessible name) and the picture viewer. Room: ~24 characters.
+library-picture-back = Box back
+# Context: Caption of the game's title screen picture, in the picture strip (accessible name) and the picture viewer. Room: ~24 characters.
+library-picture-title = Title screen
+# Context: Caption of a screenshot, in the picture strip (accessible name) and the picture viewer. $index is the screenshot's number, 1 to 5. Room: ~24 characters.
+library-picture-screenshot = Screenshot { $index }
+# Context: Picture viewer, bottom bar: which picture is shown out of how many. $index is the picture's position, $total the number of pictures. Room: ~8 characters.
+library-viewer-counter = { $index } / { $total }
+# Context: Accessible name of the full-screen picture viewer. Read by screen readers only.
+library-viewer = Game picture viewer
+# Context: Picture viewer, round arrow button over the left edge of the picture. Accessible name only. Read by screen readers.
+library-viewer-previous = Previous picture
+# Context: Picture viewer, round arrow button over the right edge of the picture. Accessible name only. Read by screen readers.
+library-viewer-next = Next picture
+# Context: Picture viewer, bottom bar button that closes the viewer. Room: ~16 characters.
+library-viewer-close = Close picture
+# Context: Picture viewer, bottom bar toggle button for title screens and screenshots: show the picture at a whole-number scale, with sharp pixels. Room: ~16 characters.
+library-viewer-integer-scale = Integer scale
+    .tooltip = Show the picture at a whole-number scale, with sharp pixels
+# Context: Picture viewer, bottom bar button that makes the shown picture the game's backdrop at the top of its details. Room: ~20 characters.
+library-viewer-set-backdrop = Set as backdrop
+# Context: Picture viewer, bottom bar tag shown instead of "Set as backdrop" when the shown picture is already the game's backdrop. Also read by screen readers on that picture in the strip. Room: ~20 characters.
+library-viewer-current-backdrop = Current backdrop
+# Context: Picture viewer, shown in place of the picture while it downloads. Room: ~24 characters.
+library-viewer-loading = Loading…
+# Context: Picture viewer, shown in place of the picture when it cannot be downloaded or read. Room: ~24 characters.
+library-viewer-unavailable = Picture unavailable

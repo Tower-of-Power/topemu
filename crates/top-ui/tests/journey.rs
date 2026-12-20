@@ -3634,7 +3634,10 @@ fn game_sidebar_is_the_next_zone_in_every_view() {
         frame(vec![]);
         frame(key(Key::ArrowDown, Modifiers::NONE).into());
         let pictures = frame(vec![]).0;
-        assert_eq!(pictures.tree.focus, pictures.node(Role::Button, "Cover").0);
+        assert_eq!(
+            pictures.tree.focus,
+            pictures.node(Role::Button, "Front cover").0
+        );
         frame(key(Key::ArrowDown, Modifiers::NONE).into());
         frame(vec![]);
         frame(key(Key::ArrowRight, Modifiers::NONE).into());
@@ -3687,7 +3690,11 @@ fn game_sidebar_sheet_and_picture_viewer_keep_pad_tab_inside() {
     frame(pad(Key::Tab, Modifiers::NONE));
     let sheet = frame(vec![]);
     assert_eq!(sheet.tree.focus, sheet.node(Role::Button, "Play").0);
-    frame(vec![sheet.action(Role::Button, "Cover", Action::Click)]);
+    frame(vec![sheet.action(
+        Role::Button,
+        "Front cover",
+        Action::Click,
+    )]);
     let viewer = frame(vec![]);
     let close = viewer.node(Role::Button, "Close picture").0;
     assert_eq!(viewer.tree.focus, close);
@@ -3697,7 +3704,7 @@ fn game_sidebar_sheet_and_picture_viewer_keep_pad_tab_inside() {
     }
     frame(pad(Key::Escape, Modifiers::NONE));
     let sheet = frame(vec![]);
-    assert_eq!(sheet.tree.focus, sheet.node(Role::Button, "Cover").0);
+    assert_eq!(sheet.tree.focus, sheet.node(Role::Button, "Front cover").0);
     frame(pad(Key::Escape, Modifiers::NONE));
     let collection = frame(vec![]);
     assert_eq!(

@@ -15,12 +15,29 @@
 //! a menu is open and while Alt is held. The status bar then lists only
 //! what is abnormal or active. The `Developer` view keeps every bar and
 //! every chip.
+//!
+//! Quick menu and background session (UX-A4, #1035, plan r3 §2.6 K1–K3,
+//! ADR-0024 §6). The host owns the session flow: it opens the quick menu
+//! ([`ShellModel::quick_menu`]), owns the pause it takes, and keeps a game
+//! sent "Back to library" in the model ([`ShellModel::background`]) while
+//! the library is drawn in front with a "Now playing" strip. Escape and
+//! Guide follow one order while a game is in front:
+//!
+//! 1. A host window or dialog ([`ShellModel::host_overlay`]), a menu or
+//!    popup, the slot picker or a focused text field takes them first.
+//! 2. Then "Hide interface (for capture)" is left.
+//! 3. Then the quick menu opens ([`ShellCommand::OpenQuickMenu`]); with it
+//!    open, they resume ([`ShellCommand::CloseQuickMenu`]).
+//!
+//! Escape never leaves fullscreen while a game runs: the Fullscreen hotkey
+//! (F11, and Alt+Enter or Ctrl+Cmd+F on macOS) does.
 
 mod audience;
 pub mod cheats;
 mod compare;
 mod console;
 pub mod performance;
+mod quick_menu;
 mod slots;
 mod status;
 mod tape;
@@ -39,6 +56,7 @@ use crate::motion::Motion;
 pub use audience::Audience;
 pub use compare::{CompareCommand, CompareModel, CompareSide, Screen};
 pub use console::{ConsoleReading, ConsoleSwitch};
+pub use quick_menu::{QuickMenu, QuickMenuChoice, QuickMenuItem, QuickMenuModel};
 use slots::SlotPicker;
 pub use slots::{SLOT_COUNT, SavedSlot, SlotNumber, SlotThumbnail};
 pub use status::{
@@ -107,6 +125,18 @@ pub struct ShellModel<'a> {
     /// The player's resolved motion preference. Quiet play's bars appear
     /// and leave at once with reduced motion.
     pub motion: Motion,
+    /// The host's quick menu is open over the game (UX-A4). The host owns
+    /// it and the pause it holds; the shell draws it and reports choices.
+    pub quick_menu: Option<QuickMenuModel>,
+    /// The game went "Back to library": it stays in [`Self::game`] (paused,
+    /// alive, shared with every command and the status line) while the
+    /// library is drawn in front with a "Now playing" strip naming this
+    /// title. Its picture is not drawn.
+    pub background: Option<&'a str>,
+    /// A window or dialog the host draws later in the pass (settings, a
+    /// prompt) is open. Escape and the controller are its first, so the
+    /// shell neither opens nor drives the quick menu (UX-A4).
+    pub host_overlay: bool,
 }
 
 impl ShellModel<'_> {
@@ -114,7 +144,9 @@ impl ShellModel<'_> {
     /// The toolbar is off and the menu bar shows only when asked for.
     #[must_use]
     pub fn quiet_play(&self) -> bool {
-        !self.audience.is_developer() && self.game.is_some_and(|game| !game.paused)
+        !self.audience.is_developer()
+            && self.background.is_none()
+            && self.game.is_some_and(|game| !game.paused)
     }
 
     /// The game is stopped inside a field in the Developer view: a save has
@@ -127,6 +159,14 @@ impl ShellModel<'_> {
             && self
                 .game
                 .is_some_and(|game| game.paused && !game.slot_ready && game.debug_stop)
+    }
+}
+
+impl<'a> ShellModel<'a> {
+    /// The running game when it is in front: not sent back to the library.
+    #[must_use]
+    pub fn game_in_front(&self) -> Option<RunningGame<'a>> {
+        self.game.filter(|_| self.background.is_none())
     }
 }
 
@@ -214,7 +254,17 @@ pub struct GgPresentation {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ShellCommand {
     OpenMusic,
+    /// Bring the game running in the background back in front (UX-A4):
+    /// the "Now playing" strip's Resume and the Game menu's Return to game.
     ReturnToGame,
+    /// Escape or Guide over a game in front with nothing else to close:
+    /// open the quick menu, which pauses the game (UX-A4).
+    OpenQuickMenu,
+    /// Leave the quick menu: Resume, Escape, East or Guide. The host
+    /// restores the pause the player had before it opened.
+    CloseQuickMenu,
+    /// Keep the session alive and paused and show the library in front.
+    BackToLibrary,
     CdTray(bool),
     CdDisc(u32),
     ImportCdBram,
@@ -305,6 +355,9 @@ pub enum ShellCommand {
     CompareWithGame,
     /// A command of the compare view's middle column.
     Compare(CompareCommand),
+    /// Store the backdrop the player chose for a library game in the
+    /// picture viewer (UX-C3), in `[library_view.backdrops]`.
+    SetLibraryBackdrop(GameId, crate::game_list::BackdropChoice),
 }
 
 fn is_function_key(key: egui::Key) -> bool {
@@ -328,6 +381,7 @@ fn library_command(command: GameListCommand) -> ShellCommand {
         GameListCommand::Language(language) => ShellCommand::SetLanguage(language),
         GameListCommand::SetAudience(audience) => ShellCommand::SetAudience(audience),
         GameListCommand::StartConsole(boot) => console_command(boot),
+        GameListCommand::SetBackdrop(id, choice) => ShellCommand::SetLibraryBackdrop(id, choice),
     }
 }
 
@@ -388,11 +442,39 @@ pub enum Hotkey {
     NeoGeoTest,
     /// Neo Geo MVS Service button (no default key).
     NeoGeoService,
+    /// Enter or leave fullscreen (UX-A4): F11, and the platform's own
+    /// shortcuts besides ([`fullscreen_aliases`]). Escape never does it
+    /// while a game runs: Escape opens the quick menu.
+    Fullscreen,
+}
+
+/// Shortcuts that toggle fullscreen besides the [`Hotkey::Fullscreen`]
+/// binding: Alt+Enter everywhere, and Ctrl+Cmd+F on macOS, as the system's
+/// own apps do. A binding of another action to one of them wins; the
+/// aliases are fixed and listed nowhere else (UX-A4, plan r3 §2.6 K3).
+#[must_use]
+pub fn fullscreen_aliases() -> Vec<KeyboardShortcut> {
+    let mut aliases = vec![KeyboardShortcut::new(
+        egui::Modifiers::ALT,
+        egui::Key::Enter,
+    )];
+    if cfg!(target_os = "macos") {
+        aliases.push(KeyboardShortcut::new(
+            egui::Modifiers {
+                ctrl: true,
+                mac_cmd: true,
+                command: true,
+                ..egui::Modifiers::NONE
+            },
+            egui::Key::F,
+        ));
+    }
+    aliases
 }
 
 impl Hotkey {
     /// Every action, in the order menus and the Hotkeys page list them.
-    pub const ALL: [Self; 28] = [
+    pub const ALL: [Self; 29] = [
         Self::Reset,
         Self::TogglePause,
         Self::AdvanceFrame,
@@ -421,6 +503,7 @@ impl Hotkey {
         Self::NeoGeoCoin2,
         Self::NeoGeoTest,
         Self::NeoGeoService,
+        Self::Fullscreen,
     ];
 
     /// A stable name for the config file.
@@ -440,6 +523,7 @@ impl Hotkey {
             Self::NeoGeoCoin2 => "neogeo_coin2",
             Self::NeoGeoTest => "neogeo_test",
             Self::NeoGeoService => "neogeo_service",
+            Self::Fullscreen => "fullscreen",
             Self::VolumeDown => "volume_down",
             Self::Reset => "reset",
             Self::TogglePause => "toggle_pause",
@@ -475,6 +559,7 @@ impl Hotkey {
             Self::NeoGeoCoin2 => "Neo Geo Coin 2",
             Self::NeoGeoTest => "Neo Geo Test switch",
             Self::NeoGeoService => "Neo Geo Service button",
+            Self::Fullscreen => "Fullscreen",
             Self::VolumeDown => "Volume down",
             Self::Reset => "Reset",
             Self::TogglePause => "Pause / Resume",
@@ -578,7 +663,7 @@ impl Default for Hotkeys {
                     return Some(KeyboardShortcut::new(egui::Modifiers::SHIFT, Key::F8));
                 }
                 Hotkey::VolumeDown => Key::Minus,
-                Hotkey::Reset => Key::Tab,
+                Hotkey::Fullscreen => Key::F11,
                 Hotkey::TogglePause => Key::P,
                 Hotkey::AdvanceFrame => Key::Period,
                 Hotkey::RewindField => Key::Comma,
@@ -591,7 +676,10 @@ impl Default for Hotkeys {
                 Hotkey::Screenshot => Key::F12,
                 Hotkey::RewindHold => Key::Backspace,
                 Hotkey::FastForwardHold => Key::Space,
-                Hotkey::FastForwardToggle
+                // Reset has no key (UX-A4): a stray press must not restart
+                // a game, and plain Tab stays focus traversal.
+                Hotkey::Reset
+                | Hotkey::FastForwardToggle
                 | Hotkey::PocketPower
                 | Hotkey::NeoGeoCoin1
                 | Hotkey::NeoGeoCoin2
@@ -677,7 +765,6 @@ impl Hotkeys {
 #[derive(Default)]
 #[allow(clippy::struct_excessive_bools)] // Independent shell actions and host capture modes.
 pub struct Shell {
-    pub background_game: bool,
     pub library: GameList,
     pub hotkeys: Hotkeys,
     game: Option<GameId>,
@@ -702,6 +789,8 @@ pub struct Shell {
     /// The bars are drawn over the picture this pass (quiet play), not as
     /// panels that take room from it.
     bars_overlay: bool,
+    /// The quick menu's selection while the host has it open (UX-A4).
+    quick_menu: QuickMenu,
 }
 
 /// How long quiet play's menu bar stays after play starts or resumes, or
@@ -813,10 +902,24 @@ impl Shell {
             self.release_playback_keys();
         }
 
+        if model.quick_menu.is_none() {
+            self.quick_menu.close();
+        }
+        // The game in front of the library: a game sent "Back to library"
+        // stays in the model, but the library is drawn (UX-A4).
+        let in_front = model.game_in_front();
+        if in_front.is_none() || model.quick_menu.is_some() {
+            // The quick menu and the library are never captured.
+            self.game_only = false;
+        }
         let mut output = ShellOutput::default();
+        self.session_keys(ui, &model, &mut output.commands);
+        // A game in the background is laid out as the library, which has
+        // no fullscreen view of its own.
+        let fullscreen = model.fullscreen && model.background.is_none();
         // Quiet play is the windowed view's: capture shows no bars at all and
         // fullscreen has its own reveal at the top edge.
-        let quiet = !model.fullscreen && !self.game_only && model.quiet_play();
+        let quiet = !fullscreen && !self.game_only && model.quiet_play();
         if !quiet {
             self.quiet = QuietChrome::default();
         }
@@ -829,10 +932,9 @@ impl Shell {
         if shortcuts_available && self.refresh_pressed(ui, &model) {
             output.commands.push(ShellCommand::RefreshLibrary);
         }
-        if model.game.is_some() && shortcuts_available {
-            for action in
-                self.pressed_hotkeys(ui, workspace.is_some() && !model.fullscreen, model.audience)
-            {
+        let debugger_open = workspace.is_some() && !model.fullscreen;
+        if in_front.is_some() && model.quick_menu.is_none() && shortcuts_available {
+            for action in self.pressed_hotkeys(ui, debugger_open, model.audience, false) {
                 match action {
                     Hotkey::RewindHold => self.rewind_key = model.status.rewind_supported(),
                     Hotkey::FastForwardHold => self.fast_forward_key = true,
@@ -844,21 +946,31 @@ impl Shell {
             self.give_keyboard_to_game(ui, model.fullscreen);
         } else {
             self.release_playback_keys();
+            // Fullscreen is the window's, not the session's: it still
+            // toggles with no game in front (UX-A4), so Back to library
+            // from fullscreen never traps the player there.
+            if model.quick_menu.is_none() && shortcuts_available {
+                let toggles = self.pressed_hotkeys(ui, debugger_open, model.audience, true);
+                if !toggles.is_empty() {
+                    output.commands.push(ShellCommand::ToggleFullscreen);
+                }
+            }
         }
         output.rewind_held = self.rewind_key;
         output.fast_forward_held = self.fast_forward_key;
         if self.game_only && self.capture_view(ui, &model, &mut output) {
             return output;
         }
-        if model.fullscreen {
+        if fullscreen {
             self.fullscreen(ui, &model, workspace.is_some(), &mut output);
+            self.show_quick_menu(ui, &model, &mut output);
             return output;
         }
         if self.fullscreen_cursor_until.take().is_some() {
             self.fullscreen_overlay_bottom = None;
             egui::Popup::close_all(ui.ctx());
         }
-        if model.game.is_none() {
+        if in_front.is_none() {
             self.library.select_initial_game();
         }
         if self.launching.is_some() {
@@ -874,7 +986,13 @@ impl Shell {
         if !quiet {
             self.menu(ui, &model, debugger_open, &mut output);
             if self.library.view.toolbar {
-                self.toolbar(ui, &model, &mut output);
+                // Behind the library the toolbar keeps the library's few
+                // commands; the session's are in the "Now playing" strip.
+                let toolbar = ShellModel {
+                    game: in_front,
+                    ..model
+                };
+                self.toolbar(ui, &toolbar, &mut output);
             }
         }
         let chips = status::chips(
@@ -895,12 +1013,15 @@ impl Shell {
                 .exact_size(height)
                 .show(ui, |ui| output.commands.extend(status::show(ui, lines)));
         }
-        if model.game.is_some() {
+        if in_front.is_some() {
             self.console_bar(ui, &model, &mut output.commands);
             Self::tape_bar(ui, &model, &mut output.commands);
         }
 
-        let Some(game) = model.game else {
+        let Some(game) = in_front else {
+            if let Some(title) = model.background {
+                now_playing(ui, title, &mut output.commands);
+            }
             egui::CentralPanel::default()
                 .frame(Frame::new())
                 .show(ui, |ui| {
@@ -984,7 +1105,122 @@ impl Shell {
         }
         self.picker
             .show(ui, game.slots, &mut self.slot, &model, &mut output.commands);
+        self.show_quick_menu(ui, &model, &mut output);
         output
+    }
+
+    /// Escape and Guide over a game in front, in the UX-A4 order (module
+    /// notes): whatever is open takes them first, then capture mode is
+    /// left, then the quick menu opens. With the menu open its own input
+    /// handles them ([`QuickMenu::show`]).
+    fn session_keys(&mut self, ui: &Ui, model: &ShellModel<'_>, out: &mut Vec<ShellCommand>) {
+        if model.game_in_front().is_none() || model.quick_menu.is_some() || model.host_overlay {
+            return;
+        }
+        let guide = crate::pad::pad_actions(ui.ctx()).iter().any(|event| {
+            event.pressed && !event.repeat && event.action == crate::pad::PadAction::QuickMenu
+        });
+        // The emulated computer's keyboard types Escape into the guest;
+        // Guide stays the way out there.
+        let guest_keyboard = self.md_keyboard && self.sc_capture == Some(true);
+        let escape = !guest_keyboard
+            && ui.input(|input| {
+                input.focused
+                    && input.events.iter().any(|event| {
+                        matches!(
+                            event,
+                            egui::Event::Key {
+                                key: egui::Key::Escape,
+                                pressed: true,
+                                repeat: false,
+                                modifiers,
+                                ..
+                            } if modifiers.is_none()
+                        )
+                    })
+            });
+        if !guide && !escape {
+            return;
+        }
+        // 1. A menu, a popup, the slot picker or a text field: Escape is
+        // theirs; Guide closes them.
+        let covered = egui::Popup::is_any_open(ui.ctx())
+            || self.picker.is_open()
+            || ui.ctx().text_edit_focused()
+            || !ui.memory(|memory| memory.is_above_modal_layer(ui.layer_id()));
+        if covered {
+            if guide {
+                egui::Popup::close_all(ui.ctx());
+                self.picker.close();
+                ui.ctx().request_repaint();
+            }
+            return;
+        }
+        // 2. Capture mode: `capture_view` takes Escape; Guide leaves it here.
+        if self.game_only {
+            if guide {
+                self.game_only = false;
+                self.fullscreen_overlay_bottom = None;
+                self.fullscreen_cursor_until = None;
+                ui.ctx().request_repaint();
+            }
+            return;
+        }
+        // 3. The quick menu.
+        if escape {
+            ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        }
+        out.push(ShellCommand::OpenQuickMenu);
+    }
+
+    /// The host's quick menu over the game in front, and what was chosen.
+    fn show_quick_menu(&mut self, ui: &Ui, model: &ShellModel<'_>, output: &mut ShellOutput) {
+        let Some(menu) = model.quick_menu else {
+            return;
+        };
+        if model.game_in_front().is_none() {
+            return;
+        }
+        let rewind = Hotkey::RewindField.enabled(model, self.slot) || model.status.rewinding;
+        let enabled = QuickMenuItem::ALL.map(|item| match item {
+            QuickMenuItem::Resume
+            | QuickMenuItem::Controls
+            | QuickMenuItem::Settings
+            | QuickMenuItem::BackToLibrary => true,
+            QuickMenuItem::SaveState => Hotkey::SaveSlot.enabled(model, self.slot),
+            QuickMenuItem::LoadState => Hotkey::LoadSlot.enabled(model, self.slot),
+            QuickMenuItem::Rewind => rewind,
+            QuickMenuItem::Reset => Hotkey::Reset.enabled(model, self.slot),
+        });
+        let Some(choice) = self.quick_menu.show(ui, menu, enabled, !model.host_overlay) else {
+            return;
+        };
+        let out = &mut output.commands;
+        let slot = self.slot;
+        match choice.item {
+            QuickMenuItem::Resume => out.push(ShellCommand::CloseQuickMenu),
+            // The menu stays: the save is written now, or once the game
+            // resumes, and the menu says which (UX-A3).
+            QuickMenuItem::SaveState => out.push(ShellCommand::SaveSlot(slot)),
+            // A loaded state or a reset is played at once.
+            QuickMenuItem::LoadState => {
+                out.extend([ShellCommand::LoadSlot(slot), ShellCommand::CloseQuickMenu]);
+            }
+            QuickMenuItem::Reset => {
+                out.extend([ShellCommand::Reset, ShellCommand::CloseQuickMenu]);
+            }
+            QuickMenuItem::Rewind => out.push(ShellCommand::RewindField),
+            // Settings open over the menu, which is there again after them.
+            QuickMenuItem::Controls => out.push(ShellCommand::OpenControls),
+            QuickMenuItem::Settings => out.push(ShellCommand::OpenSettings),
+            QuickMenuItem::BackToLibrary => out.push(ShellCommand::BackToLibrary),
+        }
+        if matches!(
+            choice.item,
+            QuickMenuItem::Controls | QuickMenuItem::Settings
+        ) {
+            output.settings_opener = choice.response;
+        }
     }
 
     /// Quiet play's menu bar this pass, as an opacity where 0 is hidden
@@ -1168,7 +1404,10 @@ impl Shell {
                 model.status.mars_view,
             );
         }
+        // With a game, Escape opens the quick menu instead (UX-A4): only
+        // the Fullscreen hotkey leaves.
         let exit = focused
+            && model.game.is_none()
             && !self.picker.is_open()
             && !ui.ctx().text_edit_focused()
             && ui.memory(|memory| memory.is_above_modal_layer(ui.layer_id()))
@@ -1277,9 +1516,9 @@ impl Shell {
             })
         });
         [
-            // With a game open, F5 belongs to the Continue hotkey.
+            // With a game in front, F5 belongs to the Continue hotkey.
             model
-                .game
+                .game_in_front()
                 .is_none()
                 .then_some(KeyboardShortcut::new(Modifiers::NONE, Key::F5)),
             (!r_is_bound).then_some(KeyboardShortcut::new(Modifiers::COMMAND, Key::R)),
@@ -1350,10 +1589,22 @@ impl Shell {
         });
     }
 
-    fn pressed_hotkeys(&self, ui: &Ui, debugger_open: bool, audience: Audience) -> Vec<Hotkey> {
+    /// The hotkeys pressed this pass, consumed. `window_only` keeps just
+    /// [`Hotkey::Fullscreen`] (the one action without a game in front) and
+    /// leaves every other key alone.
+    fn pressed_hotkeys(
+        &self,
+        ui: &Ui,
+        debugger_open: bool,
+        audience: Audience,
+        window_only: bool,
+    ) -> Vec<Hotkey> {
         ui.input_mut(|input| {
             let mut actions = Vec::new();
-            if !input.focused || (self.md_keyboard && self.sc_capture == Some(true)) {
+            // The emulated keyboard owns every key, but only while its game
+            // is in front.
+            let guest_keyboard = !window_only && self.md_keyboard && self.sc_capture == Some(true);
+            if !input.focused || guest_keyboard {
                 return actions;
             }
             input.events.retain(|event| {
@@ -1367,7 +1618,17 @@ impl Shell {
                 else {
                     return true;
                 };
-                let Some(action) = Hotkey::ALL.into_iter().find(|action| {
+                let pressed = KeyboardShortcut::new(*modifiers, *key);
+                let matches = |binding: KeyboardShortcut| {
+                    let shortcut = volume_alias(pressed);
+                    shortcut.logical_key == binding.logical_key
+                        && shortcut.modifiers.matches_exact(binding.modifiers)
+                };
+                // The debugger workspace steps over and out on F11.
+                let debugger_key = |binding: KeyboardShortcut| {
+                    debugger_open && binding.logical_key == egui::Key::F11
+                };
+                let bound = Hotkey::ALL.into_iter().find(|action| {
                     if debugger_open && matches!(action, Hotkey::Continue | Hotkey::StepInstruction)
                     {
                         return false;
@@ -1378,13 +1639,23 @@ impl Shell {
                         return false;
                     }
                     self.hotkeys.binding(*action).is_some_and(|binding| {
-                        let shortcut = volume_alias(KeyboardShortcut::new(*modifiers, *key));
-                        shortcut.logical_key == binding.logical_key
-                            && shortcut.modifiers.matches_exact(binding.modifiers)
+                        matches(binding)
+                            && !(*action == Hotkey::Fullscreen && debugger_key(binding))
                     })
-                }) else {
+                });
+                // Fullscreen's fixed aliases, unless an action holds them.
+                let alias = || {
+                    fullscreen_aliases()
+                        .into_iter()
+                        .any(|alias| matches(alias) && !debugger_key(alias))
+                        .then_some(Hotkey::Fullscreen)
+                };
+                let Some(action) = bound.or_else(alias) else {
                     return true;
                 };
+                if window_only && action != Hotkey::Fullscreen {
+                    return true;
+                }
                 if !repeat || matches!(action, Hotkey::VolumeUp | Hotkey::VolumeDown) {
                     actions.push(action);
                 }
@@ -1454,6 +1725,7 @@ impl Shell {
             Hotkey::NeoGeoTest => ShellCommand::NeoGeoTest,
             Hotkey::NeoGeoService => ShellCommand::NeoGeoService,
             Hotkey::Reset => ShellCommand::Reset,
+            Hotkey::Fullscreen => ShellCommand::ToggleFullscreen,
             Hotkey::TogglePause => ShellCommand::TogglePause,
             Hotkey::AdvanceFrame => ShellCommand::AdvanceFrame,
             Hotkey::RewindField => ShellCommand::RewindField,
@@ -1589,6 +1861,24 @@ impl Shell {
                     // The one Screenshot item (M8); the toolbar has the button.
                     self.hotkey_item(ui, model, Hotkey::Screenshot, out);
                     ui.separator();
+                    // The slot UX-A2 kept for the background session (UX-A4).
+                    if model.background.is_some() {
+                        menu_item(
+                            ui,
+                            &t!("shell-menu-return-to-game"),
+                            true,
+                            ShellCommand::ReturnToGame,
+                            out,
+                        );
+                    } else {
+                        menu_item(
+                            ui,
+                            &t!("shell-menu-back-to-library"),
+                            model.game.is_some(),
+                            ShellCommand::BackToLibrary,
+                            out,
+                        );
+                    }
                     menu_item(
                         ui,
                         "Stop",
@@ -1647,9 +1937,6 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
                 let tools = bar_menu(ui, "Tools", |ui| {
                     if developer {
                         menu_item(ui, "Music", !model.status.integrity, ShellCommand::OpenMusic, out);
-                    }
-                    if self.background_game {
-                        menu_item(ui, "Return to Running Game", true, ShellCommand::ReturnToGame, out);
                     }
                     // Fan-made ROM hacks; the emulator's own approximations
                     // are Accuracy workarounds (M6).
@@ -2351,6 +2638,38 @@ fn mars_view_menu(ui: &mut Ui, model: &ShellModel<'_>, out: &mut Vec<ShellComman
 
 /// A bar along the window's top: a panel, or with `overlay` a frame laid
 /// over the picture (fullscreen and quiet play).
+/// The "Now playing" strip at the top of the library while a game runs in
+/// the background (UX-A4): its title, Resume and Stop.
+fn now_playing(ui: &mut Ui, title: &str, out: &mut Vec<ShellCommand>) {
+    Panel::top("shell now playing")
+        .frame(design::bar(ui))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
+                    node.set_role(Role::Group);
+                    node.set_label(t!("shell-now-playing-region", title = title));
+                });
+                ui.label(design::text::help(t!("shell-now-playing")));
+                let name = ui.label(RichText::new(title).strong());
+                ui.ctx()
+                    .accesskit_node_builder(name.id, |node| node.set_live(Live::Polite));
+                ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                    // Right to left: Stop sits at the edge, Resume leads.
+                    let stop = t!("shell-now-playing-stop");
+                    let stop = ui.add(design::Button::secondary(&stop));
+                    if stop.clicked() {
+                        out.push(ShellCommand::CloseGame);
+                    }
+                    let resume = t!("shell-now-playing-resume");
+                    let resume = ui.add(design::Button::primary(&resume));
+                    if resume.clicked() {
+                        out.push(ShellCommand::ReturnToGame);
+                    }
+                });
+            });
+        });
+}
+
 fn top_bar(ui: &mut Ui, overlay: bool, id: &'static str, contents: impl FnOnce(&mut Ui)) {
     if overlay {
         // A Panel clips to its previous height. The overlay needs to draw

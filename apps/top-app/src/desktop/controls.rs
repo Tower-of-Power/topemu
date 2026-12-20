@@ -319,7 +319,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if self.shell.game_only() && self.game.is_some() {
             return false;
         }
-        self.shell.background_game
+        (self.game.is_some() && self.session.front() != super::session_flow::Front::Game)
             || self.settings_window.is_open()
             || self.vdp_viewers.editing_palette()
             || self.import.is_some()
@@ -329,6 +329,25 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             || self.link_picker.is_some()
             || self.xband_prompt.is_some()
             || self.shell.owns_input(&self.bridge)
+    }
+
+    /// A window or dialog drawn after the shell in the same pass is open:
+    /// Escape and the controller are its own before the quick menu's
+    /// (UX-A4, the first step of the Escape and Guide order).
+    pub(super) fn host_overlay_open(&self) -> bool {
+        self.settings_window.is_open()
+            || self.vdp_viewers.editing_palette()
+            || self.import.is_some()
+            || self.dialog.is_some()
+            || self.disc_prompt.is_some()
+            || self.link_prompt.is_some()
+            || self.link_picker.is_some()
+            || self.xband_prompt.is_some()
+            || self.mdplus_prompt.is_some()
+            || self.mdplus_failure.is_some()
+            || self.mdplus_import.is_some()
+            || self.neogeo_manager.is_open()
+            || self.achievements.reset_prompt.is_some()
     }
 
     /// A binding row waits for the next key or controller button: give it

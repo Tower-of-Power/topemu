@@ -116,6 +116,16 @@ impl SlotPicker {
         self.open
     }
 
+    /// Put the picker away without a choice, as Escape does: Guide over the
+    /// game closes it (UX-A4).
+    pub(super) fn close(&mut self) {
+        if self.open {
+            self.open = false;
+            self.confirm = None;
+            self.reset_texture();
+        }
+    }
+
     pub(super) fn restore_focus(&mut self, ui: &Ui, opener: Id) {
         if !self.open && self.return_to == Some(opener) {
             // The modal's layer is still active on the pass after dismissal.
