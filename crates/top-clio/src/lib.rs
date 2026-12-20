@@ -599,11 +599,15 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
 
+mod clut;
 mod interrupt;
+pub mod present;
 mod regs;
 pub mod state;
 mod sync;
 mod timers;
+mod vdl;
+mod vdlp;
 mod xbus;
 
 #[cfg(test)]
@@ -612,6 +616,8 @@ mod tests;
 pub use regs::{ClioReadOutcome, ClioWriteOutcome, DsppResetKind};
 pub use state::{ClioRevision, ClioStandard, ClioState};
 pub use sync::ClioSyncEvents;
+pub use vdl::{VdlCommand, VdlDmaControl, VdlHeader, VdlpError};
+pub use vdlp::{TDO_CLIO_SOURCE_ID, Vdlp, VdlpDot, VdlpLine, VdlpState};
 pub use xbus::{XbusCpuReadOp, XbusCpuWriteOp};
 
 use top_state::StateError;
