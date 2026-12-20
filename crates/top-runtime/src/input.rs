@@ -97,10 +97,12 @@ pub enum Layout {
     Lynx,
     /// Super Nintendo / Super Famicom: D-pad, B, Y, A, X, L, R, Start, Select.
     Snes,
+    /// Hosted libretro cores with two 12-button `RetroPad` controllers.
+    Libretro,
 }
 
 impl Layout {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::MegaDrive,
         Self::MasterSystem,
         Self::GameGear,
@@ -111,6 +113,7 @@ impl Layout {
         Self::GameBoy,
         Self::Lynx,
         Self::Snes,
+        Self::Libretro,
     ];
 
     #[must_use]
@@ -133,6 +136,7 @@ impl Layout {
             Self::GameBoy => ("gb_bindings", "game_gb_bindings"),
             Self::Lynx => ("lynx_bindings", "game_lynx_bindings"),
             Self::Snes => ("snes_bindings", "game_snes_bindings"),
+            Self::Libretro => ("libretro_bindings", "game_libretro_bindings"),
         }
     }
 
@@ -140,6 +144,9 @@ impl Layout {
     pub fn defaults(self) -> Vec<Binding> {
         if self == Self::MegaDrive {
             return default_bindings();
+        }
+        if self == Self::Libretro {
+            return default_libretro_bindings();
         }
         if self == Self::Snes {
             return default_snes_bindings();
@@ -237,6 +244,21 @@ pub(crate) fn default_snes_bindings() -> Vec<Binding> {
     let mut bindings = default_bindings();
     // Bind Select to R (USB HID 0x15) on Port 1 so all 12 SNES buttons have keyboard defaults.
     bindings.push(Binding::new(Control::Key(0x15), Port::One, Button::Select));
+    bindings
+}
+
+pub(crate) fn default_libretro_bindings() -> Vec<Binding> {
+    let mut bindings = default_snes_bindings();
+    // Port 2 uses IJKL for directions and N/M/comma/period for faces.
+    let keys = [
+        0x10, 0x11, 0x1c, 0x18, 0x0c, 0x0e, 0x0d, 0x0f, 0x37, 0x36, 0x19, 0x05,
+    ];
+    bindings.extend(
+        BUTTONS
+            .into_iter()
+            .zip(keys)
+            .map(|(button, key)| Binding::new(Control::Key(key), Port::Two, button)),
+    );
     bindings
 }
 
@@ -1018,8 +1040,10 @@ impl Input {
         if self.layout == Layout::Atari2600 {
             return self.latch_atari(field, cut, devices, push);
         }
+        // Hosted cores take live pad levels at the next run.
+        let at = (self.layout != Layout::Libretro).then_some(cut);
         let pad = |port: usize, buttons| HostEvent {
-            at: Some(cut),
+            at,
             kind: HostEventKind::Pad {
                 port: [0, 1][port],
                 buttons,
@@ -1552,6 +1576,63 @@ mod tests {
             .filter(|b| b.port == port && b.button == button)
             .map(|b| b.control)
             .collect()
+    }
+
+    #[test]
+    fn libretro_defaults_cover_two_complete_retropads() {
+        let layout = Layout::Libretro;
+        assert!(Layout::ALL.contains(&layout));
+        assert_eq!(layout.ports(), 2);
+        assert_eq!(
+            layout.config_keys(),
+            ("libretro_bindings", "game_libretro_bindings")
+        );
+        let bindings = layout.defaults();
+        assert_eq!(
+            crate::config::Config::default().bindings(layout),
+            bindings.as_slice()
+        );
+        assert_eq!(bindings.len(), 48);
+        let mut keyboard = BTreeSet::new();
+        for (slot, port) in [(0, Port::One), (1, Port::Two)] {
+            for button in BUTTONS {
+                let controls = row(&bindings, port, button);
+                assert_eq!(controls.len(), 2);
+                assert!(controls.contains(&Control::Gamepad(slot, button)));
+                let key = controls
+                    .into_iter()
+                    .find(|control| control.is_key())
+                    .unwrap();
+                assert!(keyboard.insert(key));
+            }
+        }
+    }
+
+    #[test]
+    fn libretro_latches_pad_input_without_timestamps() {
+        let mut provider = ScriptedInput::default();
+        for (slot, button) in [(0, Button::B), (1, Button::R)] {
+            provider.push(
+                0,
+                ControlChange {
+                    control: Control::Gamepad(slot, button),
+                    pressed: true,
+                },
+            );
+        }
+        let layout = Layout::Libretro;
+        let mut input = Input::for_layout(provider, layout.defaults(), layout);
+        let mut pads = [0; 2];
+        input
+            .latch(0, Time::default(), [Some(1); 2], |event| {
+                assert_eq!(event.at, None);
+                if let HostEventKind::Pad { port, buttons } = event.kind {
+                    pads[usize::try_from(port).unwrap()] = buttons;
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(pads, [1 << Button::B as u8, 1 << Button::R as u8]);
     }
 
     /// The reference 342 review's case: a game stores Up before Start. Rebinding

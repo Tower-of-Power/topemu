@@ -350,10 +350,17 @@ const fn decode_mapper(tag: u8) -> Result<Mapper, SnesMovieError> {
         0x53 => Ok(Mapper::Obc1 { mirrors: false }),
         0x54 => Ok(Mapper::Obc1 { mirrors: true }),
         0x55 => Ok(Mapper::SharpRtc),
-        other => match Mapper::from_super_fx_identity(other) {
-            Some(mapper) => Ok(mapper),
-            None => Err(SnesMovieError::InvalidMapper(other)),
-        },
+        other => {
+            if let Some(mapper) = Mapper::from_cx4_identity(other) {
+                Ok(mapper)
+            } else if let Some(mapper) = Mapper::from_super_fx_identity(other) {
+                Ok(mapper)
+            } else if let Some(mapper) = Mapper::from_bsx_identity(other) {
+                Ok(mapper)
+            } else {
+                Err(SnesMovieError::InvalidMapper(other))
+            }
+        }
     }
 }
 
@@ -510,6 +517,8 @@ mod tests {
             }
         }
         for mapper in [
+            Mapper::Cx4 { two_rom: false },
+            Mapper::Cx4 { two_rom: true },
             Mapper::Sdd1,
             Mapper::Spc7110 { rtc: false },
             Mapper::Spc7110 { rtc: true },

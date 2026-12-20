@@ -94,3 +94,5 @@ Enabling integrity mode from the desktop also stops the server.
 The workspace also opens on an Atari 2600 game and stops the 6507. Its panels,
 steps, event viewer, debug render, detectors, symbols and integrity effects are
 in the [Atari 2600 debugger guide](debug-atari-2600.md).
+
+See the [Game Boy and Game Boy Color debugger guide](debug-game-boy.md) for the SM83 workspace and homebrew workflows.

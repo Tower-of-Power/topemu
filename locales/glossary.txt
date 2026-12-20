@@ -67,6 +67,8 @@ OpenGL
 BIOS
 NTSC
 PAL
+libretro
+RetroPad
 
 [pt-BR]
 save state = estado salvo | estados salvos | estado

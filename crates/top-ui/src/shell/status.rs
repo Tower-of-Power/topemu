@@ -36,6 +36,14 @@ pub struct AudioState {
     pub muted: bool,
 }
 
+/// Active hosted libretro core metadata shown in the status bar.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct HostedCoreReading<'a> {
+    pub name: &'a str,
+    pub version: &'a str,
+    pub serialization_note: Option<&'a str>,
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 #[allow(clippy::struct_excessive_bools)] // Independent indicators can appear together.
 pub struct ShellStatus<'a> {
@@ -75,6 +83,8 @@ pub struct ShellStatus<'a> {
     pub shader_off: Option<&'a str>,
     /// Compact `RetroAchievements` status bar pill reading, if configured.
     pub achievements: Option<&'a crate::achievements::StatusPill<'a>>,
+    /// Compact hosted libretro core chip reading, when a hosted core is active.
+    pub hosted_core: Option<HostedCoreReading<'a>>,
 }
 
 impl ShellStatus<'_> {
@@ -338,11 +348,56 @@ pub(super) fn chips(
         }) {
             out.push(board_chip(board));
         }
+        if let Some(hosted) = status.hosted_core {
+            out.push(hosted_core_chip(hosted));
+        }
         if let Some(pill) = status.achievements {
             out.push(achievements_chip(pill));
         }
     }
     out
+}
+
+fn hosted_core_chip(hosted: HostedCoreReading<'_>) -> Chip {
+    let label = if hosted.version.is_empty() {
+        t!("shell-chip-hosted-core", name = hosted.name)
+    } else {
+        t!(
+            "shell-chip-hosted-core-version",
+            name = hosted.name,
+            version = hosted.version
+        )
+    };
+    let base = if hosted.version.is_empty() {
+        t!("shell-chip-hosted-core-description", name = hosted.name)
+    } else {
+        t!(
+            "shell-chip-hosted-core-version-description",
+            name = hosted.name,
+            version = hosted.version
+        )
+    };
+    let description = match hosted.serialization_note {
+        Some(note) => t!(
+            "shell-chip-hosted-core-serialization",
+            base = base.as_str(),
+            note = note
+        ),
+        None => base,
+    };
+    let short = (!hosted.name.is_empty() && label != hosted.name).then(|| hosted.name.to_owned());
+    let tone = if hosted.serialization_note.is_some() {
+        Tone::Warning
+    } else {
+        Tone::Primary
+    };
+    Chip {
+        label,
+        short,
+        description,
+        tone,
+        command: None,
+    }
 }
 
 fn achievements_chip(pill: &crate::achievements::StatusPill<'_>) -> Chip {

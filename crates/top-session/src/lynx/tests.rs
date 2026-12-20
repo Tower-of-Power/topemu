@@ -1137,3 +1137,413 @@ fn lynx_scb_inspection_and_steps_preserve_canonical_digests() {
     assert_eq!(inspected.state_hash().unwrap(), play.state_hash().unwrap());
     assert_eq!(inspected_pcm.count, play_pcm.count);
 }
+
+mod guest_diagnostics {
+    use super::*;
+    use top_host_api::guest::{
+        GuestDetail, GuestDiagnostic, GuestDiagnosticKind as Kind, LynxEepromViolation,
+        LynxEvidence, LynxRamReader, PromptContext, prompt,
+    };
+
+    const LOOP: [u8; 2] = [0x80, 0xfe];
+
+    fn finding(session: &mut LynxSession, kind: Kind) -> Option<GuestDiagnostic> {
+        session.open_lynx_guest_diagnostics().unwrap();
+        field(session, &mut Output::default());
+        let mut found = session
+            .take_guest_diagnostics()
+            .into_iter()
+            .filter(|d| d.kind == kind);
+        let first = found.next();
+        assert!(found.next().is_none());
+        assert!(session.take_guest_diagnostics().is_empty());
+        first
+    }
+
+    fn detail(diagnostic: GuestDiagnostic) -> LynxEvidence {
+        let GuestDetail::Lynx { evidence, .. } = diagnostic.detail else {
+            panic!("missing evidence for {:?}", diagnostic.kind);
+        };
+        evidence
+    }
+
+    #[test]
+    fn clipped_and_wrapping_draw_buffers() {
+        for base in [0x4000_u16, 0xffff] {
+            let mut code = observer_fixture_code();
+            for register in [0x08, 0x09] {
+                let patch = code
+                    .windows(5)
+                    .position(|bytes| bytes[0] == 0xa9 && bytes[2..] == [0x8d, register, 0xfc])
+                    .unwrap();
+                code[patch + 1] = base.to_le_bytes()[usize::from(register - 0x08)];
+            }
+            // Place the 8-pixel visible sprite starting at x=2.
+            code[0x1000 - 0x0200 + 7] = 2;
+            let found = finding(&mut session(&code), Kind::LynxDrawBufferOverrun);
+            if base == 0xffff {
+                let d = found.unwrap();
+                assert_eq!(d.address, 0);
+                assert!(matches!(
+                    detail(d),
+                    LynxEvidence::Draw {
+                        base: 0xffff,
+                        collision: false,
+                        ..
+                    }
+                ));
+            } else {
+                assert!(found.is_none());
+            }
+        }
+    }
+
+    // One session with ERASE while locked, one issuing EWEN before ERASE.
+    #[test]
+    fn eeprom_erase_requires_write_enable() {
+        for enabled in [false, true] {
+            let mut code = Vec::new();
+            store(&mut code, 0xfd8a, 0x10); // AUDIN is an output.
+            if enabled {
+                microwire(&mut code, 0b100_110000);
+            }
+            microwire(&mut code, 0b111_000000);
+            code.extend_from_slice(&LOOP);
+            let image = bll(&code);
+            let cart = resolve(
+                &image,
+                ResolveOptions {
+                    eeprom: Some(Eeprom::Microwire(EepromChip::C46, EepromOrg::X16)),
+                    ..ResolveOptions::default()
+                },
+            )
+            .unwrap();
+            let mut lynx = LynxSession::boot(
+                &cart,
+                LynxConfig::default(),
+                None,
+                LynxInitialSaves::default(),
+                None,
+                NonZeroU64::MIN,
+            )
+            .unwrap();
+            let found = finding(&mut lynx, Kind::LynxEepromProtocol);
+            if enabled {
+                assert!(found.is_none());
+                assert_ne!(lynx.system.lynx_cart_debug().eeprom_busy_polls, 0);
+            } else {
+                assert_eq!(
+                    detail(found.unwrap()),
+                    LynxEvidence::Eeprom {
+                        reason: LynxEepromViolation::WriteProtected,
+                        remaining: 1,
+                    }
+                );
+            }
+        }
+    }
+
+    fn microwire(code: &mut Vec<u8>, bits: u16) {
+        store(code, 0xfd87, 3);
+        store(code, 0xfd87, 2);
+        store(code, 0xfd8b, 0);
+        for _ in 0..128 {
+            code.extend_from_slice(&[0xad, 0xb2, 0xfc]);
+        }
+        for bit in (0..9).rev() {
+            store(code, 0xfd8b, if bits & (1 << bit) == 0 { 0 } else { 0x10 });
+            for _ in 0..4 {
+                code.extend_from_slice(&[0xad, 0xb2, 0xfc]);
+            }
+        }
+        store(code, 0xfd87, 3); // CS low.
+        store(code, 0xfd87, 2);
+    }
+
+    #[test]
+    fn stack_push_and_pull_distinguish_wrap_from_ordinary_access() {
+        for (stack, opcode, expected) in [
+            (0, 0x48, Some((0, 0xff))),
+            (1, 0x48, None),
+            (0xff, 0x68, Some((0xff, 0))),
+            (0xfe, 0x68, None),
+        ] {
+            let code = [0xa2, stack, 0x9a, opcode, LOOP[0], LOOP[1]];
+            let finding = finding(&mut session(&code), Kind::LynxStackWrap);
+            assert_eq!(
+                finding.map(detail),
+                expected.map(|(before, after)| LynxEvidence::Stack { before, after })
+            );
+        }
+    }
+
+    #[test]
+    fn math_result_reads_while_busy_and_after_completion() {
+        for wait in [false, true] {
+            let mut code = Vec::new();
+            store(&mut code, 0xfc52, 7);
+            store(&mut code, 0xfc54, 6);
+            store(&mut code, 0xfc55, 0);
+            if wait {
+                // LDA SPRSYS; BMI back to LDA while math owns the registers.
+                code.extend_from_slice(&[0xad, 0x92, 0xfc, 0x30, 0xfb]);
+            }
+            code.extend_from_slice(&[0xad, 0x60, 0xfc, LOOP[0], LOOP[1]]);
+            let found = finding(&mut session(&code), Kind::LynxMathResultBusy);
+            if wait {
+                assert!(found.is_none());
+            } else {
+                let d = found.unwrap();
+                assert_eq!(d.address, 0xfc60);
+                assert!(matches!(detail(d), LynxEvidence::Math { remaining, .. } if remaining > 0));
+                let rendered = prompt(
+                    &d,
+                    &PromptContext {
+                        rom_sha1: Some("synthetic"),
+                        symbol: &|_, _| Some("read_product".into()),
+                    },
+                );
+                for expected in [
+                    "Lynx",
+                    "lynx-math-result-busy",
+                    "$FC60",
+                    "Master tick",
+                    "SPRSYS",
+                    "read_product",
+                ] {
+                    assert!(rendered.contains(expected), "{rendered}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn scb_run_detects_a_repeated_address_and_accepts_a_terminal_link() {
+        for next_hi in [0x10, 0x00] {
+            let mut code = observer_fixture_code();
+            // The one SCB is skipped, followed by itself or a terminal link.
+            code[0x1000 - 0x0200 + 1] |= 4;
+            code[0x1000 - 0x0200 + 4] = next_hi;
+            let found = finding(&mut session(&code), Kind::LynxScbChain);
+            assert_eq!(
+                found.map(detail),
+                (next_hi != 0).then_some(LynxEvidence::Scb {
+                    first: 0x1000,
+                    count: 2,
+                    repeated: true
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn dram_read_before_write_respects_bll_and_data_stores() {
+        for initialized in [false, true] {
+            let mut code = Vec::new();
+            store(&mut code, 0xfd92, 0); // CPU is the only DRAM reader in this fixture.
+            if initialized {
+                store(&mut code, 0x2800, 0x2a);
+            }
+            code.extend_from_slice(&[0xad, 0x00, 0x28, LOOP[0], LOOP[1]]);
+            let found = finding(&mut session(&code), Kind::LynxUninitialisedRam);
+            if initialized {
+                assert!(found.is_none());
+            } else {
+                let d = found.unwrap();
+                assert_eq!(d.address, 0x2800);
+                assert_eq!(
+                    detail(d),
+                    LynxEvidence::Ram {
+                        source: LynxRamReader::Cpu,
+                        value: 0
+                    }
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn uart_turbo_loopback_overruns_only_when_serdat_is_left_unread() {
+        for drain in [false, true] {
+            let mut code = Vec::new();
+            store(&mut code, 0xfd9c, 0x10);
+            store(&mut code, 0xfd8c, 0x04);
+            for byte in [0x9a, 0x65, 0x12] {
+                store(&mut code, 0xfd8d, byte);
+                // Wait for TXEMPTY, then give local RX enough time to finish.
+                code.extend_from_slice(&[0xad, 0x8c, 0xfd, 0x29, 0x20, 0xf0, 0xf9]);
+                code.extend_from_slice(&[0xea; 32]);
+                if drain {
+                    code.extend_from_slice(&[0xad, 0x8d, 0xfd]);
+                }
+            }
+            code.extend_from_slice(&LOOP);
+            let found = finding(&mut session(&code), Kind::LynxUartOverrun);
+            if drain {
+                assert!(found.is_none());
+            } else {
+                assert!(
+                    matches!(detail(found.unwrap()), LynxEvidence::Uart { status } if status & 8 != 0)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn lynx_guest_diagnostics_preserve_digests_and_rollback_at_a_watchpoint() {
+        let code = [0xa2, 0, 0x9a, 0x48, LOOP[0], LOOP[1]];
+        let (mut plain, mut observed) = (session(&code), session(&code));
+        observed.gate.enter(IntegrityClaim::Hardcore);
+        observed.open_lynx_guest_diagnostics().unwrap();
+        assert_eq!(observed.active_integrity_claim(), None);
+        observed.attach_debugger(0x0100).unwrap();
+        assert!(observed.run_interval().is_err());
+        assert!(observed.take_guest_diagnostics().is_empty());
+        let mut audio = Output::default();
+        field(&mut observed, &mut audio);
+        assert!(
+            observed
+                .take_guest_diagnostics()
+                .iter()
+                .any(|d| d.kind == Kind::LynxStackWrap)
+        );
+        let mut plain_audio = Output::default();
+        field(&mut plain, &mut plain_audio);
+        assert!(plain.digests().is_some());
+        assert_eq!(observed.digests(), plain.digests());
+        assert_eq!(audio.count, plain_audio.count);
+        assert_eq!(observed.state_hash().unwrap(), plain.state_hash().unwrap());
+    }
+}
+
+fn lynx_audio_program() -> Vec<u8> {
+    let mut code = Vec::new();
+    for (address, value) in [
+        (0xfd20, 48), // A: alternating LFSR output, ±48.
+        (0xfd21, 1),
+        (0xfd24, 99),
+        (0xfd26, 99),
+        (0xfd25, 0x19), // 32 master ticks per count, 100 counts per shift.
+        (0xfd2a, 32),   // B: held DAC level 32, full gain on both ears.
+        (0xfd40, 0x57), // A: gain 5 on the left, right disabled.
+        (0xfd44, 0x10),
+        (0xfd50, 0x01),
+    ] {
+        store(&mut code, address, value);
+    }
+    code.extend_from_slice(&[0xa5, 0x80, 0x80, 0xfc]); // LDA $80; BRA back.
+    code
+}
+
+#[test]
+fn lynx_audio_monitor_mute_solo_preserves_pcm_digest_and_state() {
+    use top_host_api::{LynxAudioMix, WorkspaceCommand};
+
+    #[derive(Default)]
+    struct Playback(Vec<[i16; 2]>);
+    impl top_host_api::AudioSink for Playback {
+        fn push(&mut self, batch: PcmBatch<'_>) {
+            assert_eq!(batch.rate, PCM_RATE);
+            self.0.extend_from_slice(batch.frames);
+        }
+    }
+
+    fn playback(session: &mut LynxSession, audio: &mut Playback) -> RunOutcome {
+        audio.0.clear();
+        session.run_frame(
+            CONTROL,
+            &mut FrameOutputs {
+                video: VideoOut::None,
+                audio,
+                effects: &mut Effects,
+            },
+        )
+    }
+
+    let code = lynx_audio_program();
+    let (mut plain, mut monitored) = (session(&code), session(&code));
+    let (mut canonical, mut presented) = (Playback::default(), Playback::default());
+    monitored.gate.enter(IntegrityClaim::Hardcore);
+    assert_eq!(monitored.lynx_audio_panel(), Err(DebugError::Refused));
+    assert_eq!(monitored.lynx_collectors(), crate::LynxCollectorFlags::NONE);
+    monitored.open_lynx_audio_panel().unwrap();
+    assert_eq!(monitored.active_integrity_claim(), None);
+    assert!(
+        monitored
+            .integrity()
+            .enhancements
+            .contains(&EnhancementClass::InformedPresentation)
+    );
+
+    for mix in [
+        LynxAudioMix::default(),
+        LynxAudioMix {
+            muted: [true, false, false, false],
+            ..LynxAudioMix::default()
+        },
+        LynxAudioMix {
+            muted: [true, false, false, false],
+            solo: [true, false, false, false],
+        },
+    ] {
+        WorkspaceCommand::LynxAudioMix(mix)
+            .apply(&mut monitored)
+            .unwrap();
+        assert_eq!(playback(&mut plain, &mut canonical), RunOutcome::FrameDone);
+        if mix.solo[0] {
+            monitored.attach_debugger(0x80).unwrap();
+            let edge = monitored.cut().edge;
+            monitored.debugger.as_mut().unwrap().obs.after = edge + 16_000;
+            assert!(matches!(
+                playback(&mut monitored, &mut presented),
+                RunOutcome::Stopped(_)
+            ));
+            assert!(presented.0.is_empty());
+            monitored
+                .debugger
+                .as_mut()
+                .unwrap()
+                .obs
+                .set_watch_before(None);
+        }
+        assert_eq!(
+            playback(&mut monitored, &mut presented),
+            RunOutcome::FrameDone
+        );
+        assert!(plain.digests().is_some());
+        assert_eq!(plain.digests(), monitored.digests());
+        assert_eq!(plain.state_hash().unwrap(), monitored.state_hash().unwrap());
+        assert_eq!(plain.states.pcm.frames, monitored.states.pcm.frames);
+        assert_eq!(canonical.0.len(), presented.0.len());
+
+        if mix.solo[0] {
+            assert_ne!(presented.0, canonical.0);
+            assert!(presented.0.iter().all(|sample| sample[1] == 0));
+            assert!(presented.0.contains(&[960, 0]));
+            assert!(presented.0.contains(&[-960, 0]));
+        } else if mix.muted[0] {
+            assert_ne!(presented.0, canonical.0);
+            assert!(presented.0.iter().all(|&sample| sample == [1_920; 2]));
+        } else {
+            assert_eq!(presented.0, canonical.0);
+        }
+    }
+
+    let panel = monitored.lynx_audio_panel().unwrap();
+    assert_eq!(panel.voices[0].tap_mask, 1);
+    assert_eq!(panel.voices[0].shift_millihz, Some(5_000_000));
+    assert_eq!(panel.voices[0].pattern_millihz, Some(2_500_000));
+    assert_eq!(panel.weights[0], [5, 15, 15, 15]);
+    assert_eq!(panel.weights[1], [0, 15, 15, 15]);
+    let scope = panel.scope.unwrap();
+    assert_eq!(scope.samples.len(), 1_536);
+    assert_eq!(scope.first + 1_536, monitored.system.lynx_pcm_index());
+    assert!(scope.samples.contains(&[48, 32, 0, 0]));
+    assert!(scope.samples.contains(&[-48, 32, 0, 0]));
+
+    WorkspaceCommand::LynxAudioPanel(false)
+        .apply(&mut monitored)
+        .unwrap();
+    assert!(!monitored.debugger_armed());
+    assert!(monitored.lynx_audio_panel().unwrap().scope.is_none());
+}

@@ -33,6 +33,68 @@ pub const LYNX_APPLY_MIKEY_TIMER: u16 = 0x4c21;
 /// CPU palette change. Order is the pen index, address packs line:pixel,
 /// written is the new GBR value, and sampled is the old GBR value.
 pub const LYNX_APPLY_PALETTE_WRITE: u16 = 0x4c22;
+/// `Apply` resource ID: Lynx event viewer bus-ownership, line-start, and sleep transitions (`#424`).
+pub const LYNX_APPLY_EVENT_BUS: u16 = 0x4c24;
+/// `Apply` resource ID: Lynx event viewer per-timer and ComLynx UART IRQ latches (`#424`).
+pub const LYNX_APPLY_EVENT_IRQ: u16 = 0x4c25;
+
+/// Apply resource and record tags for passive Lynx event viewer & frame budget capture (`#424`).
+#[doc(hidden)]
+pub mod lynx_event_trace {
+    pub const RESOURCE_BUS: u16 = super::LYNX_APPLY_EVENT_BUS;
+    pub const RESOURCE_IRQ: u16 = super::LYNX_APPLY_EVENT_IRQ;
+    pub const LINE_START: u8 = 0;
+    pub const BUS_CLAIM: u8 = 1;
+    pub const SLEEP_ENTER: u8 = 2;
+    pub const SUZY_LCD_GRANT: u8 = 3;
+    pub const POWER_CHANGE: u8 = 4;
+
+    pub const TARGET_RAM: u16 = super::super::board::Target::Ram as u16;
+    pub const TARGET_ROM: u16 = super::super::board::Target::Rom as u16;
+    pub const TARGET_MAP: u16 = super::super::board::Target::Map as u16;
+    pub const TARGET_MIKEY: u16 = super::super::board::Target::Mikey as u16;
+    pub const TARGET_SUZY: u16 = super::super::board::Target::Suzy as u16;
+}
+/// Post-tick audio levels for the Lynx monitor, held starting at the event edge.
+/// Written packs four signed stem bytes. Sampled packs four left then four
+/// right weight nibbles, least significant nibble first.
+pub const LYNX_APPLY_AUDIO_MONITOR: u16 = 0x4c26;
+/// `Apply` resource ID: 65SC02 bus cycle classification for CDL, trace, last writer,
+/// and per-function profiling (`#429`).
+///
+/// - `order`: [`top_6502::AccessKind`] discriminant (`0..=9`).
+/// - `addr`: 16-bit logical/pin bus address.
+/// - `written`: `byte | (target << 8)` where `target` is the live `MAPCTL` decode
+///   (`0=DRAM, 1=BootRom, 2=MapCtl, 3=Mikey, 4=Suzy`).
+/// - `sampled`: elapsed wait ticks (`effect - grant`).
+pub const LYNX_APPLY_CPU_CYCLE: u16 = 0x4c28;
+/// `Apply` resource ID: cartridge ROM, Bank-1 NVRAM, or Microwire EEPROM access
+/// triggered through `RCART0`/`RCART1` (`#429`).
+///
+/// - `order`: `space_tag | (u8::from(is_write) << 4)` where `space_tag` is
+///   `0` (`CART_ROM`), `1` (`CART_NVRAM`), or `2` (`EEPROM`).
+/// - `addr`: physical byte offset in the target space.
+/// - `written`: transferred byte value.
+/// - `sampled`: bank index (`0..=3`) for ROM/NVRAM, or `0` for EEPROM.
+pub const LYNX_APPLY_CART_ACCESS: u16 = 0x4c29;
+
+/// Passive guest-diagnostic facts. Only the opted-in Lynx observer consumes these.
+#[doc(hidden)]
+pub mod lynx_guest_trace {
+    pub const RESOURCE: u16 = 0x4c2a;
+    pub const POWER: u8 = 0;
+    pub const SLEEP: u8 = 1;
+    pub const VIDEO_WRITE: u8 = 2;
+    pub const COLLISION_WRITE: u8 = 3;
+    pub const EEPROM: u8 = 4;
+    pub const PUSH_WRAP: u8 = 5;
+    pub const PULL_WRAP: u8 = 6;
+    pub const MATH_READ: u8 = 7;
+    pub const DRAM_READ: u8 = 8;
+    pub const DRAM_FETCH: u8 = 9;
+    pub const DRAM_WRITE: u8 = 10;
+    pub const UART_OVERRUN: u8 = 11;
+}
 
 /// Apply resource and record tags for passive Suzy SCB inspection.
 #[doc(hidden)]
@@ -116,6 +178,12 @@ pub struct LynxCartDebugView {
 }
 
 impl System<Lynx> {
+    /// Physical DRAM range populated by the direct loader at power-on.
+    #[must_use]
+    pub fn lynx_bll_dram_range(&self) -> core::ops::Range<usize> {
+        self.machine.sys.bus.bll_dram_range()
+    }
+
     /// Side-effect-free 65SC02 CPU registers, hold/sleep status, and IRQ line snapshot.
     #[must_use]
     pub fn lynx_cpu_debug(&self) -> LynxCpuDebugView {
@@ -128,6 +196,12 @@ impl System<Lynx> {
             sleeping: machine.bus.mikey.sleeping(),
             irq_low: machine.bus.mikey.irq(),
         }
+    }
+
+    /// Grant tick of the currently in-flight 65SC02 bus cycle, if any, without side effects.
+    #[must_use]
+    pub fn lynx_in_flight_grant(&self) -> Option<u64> {
+        self.machine.sys.cpu.in_flight_grant()
     }
 
     /// Side-effect-free view of the full 64 KiB physical DRAM (`$0000..=$FFFF`),
@@ -283,6 +357,34 @@ impl System<Lynx> {
     #[must_use]
     pub fn lynx_cart_rom_bytes(&self) -> &[u8] {
         self.machine.sys.bus.cart.payload()
+    }
+
+    /// Byte offsets into [`Self::lynx_cart_rom_bytes`] for each cartridge bank
+    /// (`Bank0`, `Bank0A`, `Bank1`, `Bank1A`).
+    #[must_use]
+    pub const fn lynx_cart_rom_offsets(&self) -> [usize; 4] {
+        self.machine.sys.bus.cart.rom_offsets()
+    }
+
+    /// Side-effect-free read of cartridge ROM or bank RAM by bank (`0..4`),
+    /// page (`0..bank.blocks`), and byte offset within that page.
+    ///
+    /// Never advances the `74HC4040` ripple counter or clocks EEPROM pins.
+    /// Returns the number of bytes copied into `out`, or `None` when the bank
+    /// is unused or coordinates are out of range.
+    #[must_use]
+    pub fn lynx_peek_cart_page(
+        &self,
+        bank: u8,
+        page: u16,
+        offset: u16,
+        out: &mut [u8],
+    ) -> Option<usize> {
+        self.machine
+            .sys
+            .bus
+            .cart
+            .peek_bank_page(usize::from(bank), page, offset, out)
     }
 
     /// Side-effect-free read-only slice of cartridge bank RAM / persistent NVRAM (`bank` in `0..4`).

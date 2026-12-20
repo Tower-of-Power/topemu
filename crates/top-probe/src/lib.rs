@@ -7,7 +7,9 @@ extern crate alloc;
 pub mod a2600;
 pub mod access;
 pub mod expression;
+pub use expression::nes::{NesExpression, NesExpressionContext};
 pub mod gb;
+pub mod gb_export;
 pub mod gb_symbols;
 pub mod listing;
 pub mod m65sc02;
@@ -19,6 +21,7 @@ pub mod snes_symbols;
 pub mod stack;
 pub mod symbols;
 pub mod tdo;
+pub mod tdo_symbols;
 pub mod trace;
 pub mod writes;
 

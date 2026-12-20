@@ -7,13 +7,15 @@ use alloc::vec::Vec;
 use top_state::{MemBlock, MemClass, MemId, Pod, Put, StateError};
 
 use crate::{
-    CEL_BURST_MAX, CEL_CCB_FETCH_B_TICKS, CEL_CCB_SETUP_B_TICKS, CEL_PIXEL_WRITE_B_TICKS,
+    CEL_BURST_MAX, CEL_CCB_FETCH_B_TICKS, CEL_CCB_SETUP_B_TICKS, CEL_CLIPPED_B_TICKS,
+    CEL_PACKED_EOL_B_TICKS, CEL_PACKED_PKT_HDR_B_TICKS, CEL_PACKED_ROW_HDR_B_TICKS,
+    CEL_PACKED_TRANSPARENT_PKT_B_TICKS, CEL_PIXEL_READ_B_TICKS, CEL_PIXEL_WRITE_B_TICKS,
     CEL_TRANSPARENT_B_TICKS, CHUNK, COLD_MSYSBITS, COLD_PBUS_LEN, CelCommitOutcome, CelEndRecord,
-    CelFetchWord, CelPhase, MAX_CEL_FETCH_WORDS, MAX_VDL_ENTRY_WORDS, Madam, MadamBusRegion,
-    MadamRevision, MadamState, PRIV_SPORT_RANGE, SAM_KEY, SAM_MEM_LEN, SAM_PAGE_BYTES,
-    SAM_VDL_CURR_OFFSET, SAM_VDL_PREV_OFFSET, SportFunction, SportOutcome, SportRequest, VERSION,
-    WINDOW_SIZE, abort, ccb_flags, cel_ctl0, cel_status, decode_regctl0_width, mctl,
-    read_sam_row_pixel,
+    CelFetchWord, CelPacketMode, CelPhase, CelRmwState, MAX_CEL_FETCH_WORDS, MAX_VDL_ENTRY_WORDS,
+    Madam, MadamBusRegion, MadamRevision, MadamState, PRIV_CEL_RANGE, PRIV_SPORT_RANGE, SAM_KEY,
+    SAM_MEM_LEN, SAM_PAGE_BYTES, SAM_VDL_CURR_OFFSET, SAM_VDL_PREV_OFFSET, SportFunction,
+    SportOutcome, SportRequest, VERSION, WINDOW_SIZE, abort, ccb_flags, cel_ctl0, cel_status,
+    decode_regctl0_width, mctl, read_sam_row_pixel,
 };
 
 struct ByteSink(Vec<u8>);
@@ -27,7 +29,7 @@ impl Put for ByteSink {
 #[test]
 fn cold_defaults_match_retail_board_spec() {
     assert_eq!(CHUNK, *b"MADA");
-    assert_eq!(VERSION, 5);
+    assert_eq!(VERSION, 7);
     assert_eq!(WINDOW_SIZE, 0x800);
 
     let green = Madam::power_on(MadamRevision::Green);
@@ -740,6 +742,7 @@ fn cel_regctl0_width_decode_and_unpacked_16bpp_and_8bpp_rendering() {
     let mut vram = new_vram();
 
     // Configure 320-wide LRFORM framebuffer at VRAM 0x0020_0000, clip [0..=319, 0..=239].
+    madam.write_word(0x0120, 0x1F00_1F00);
     madam.write_word(0x0130, 0x0000_1414);
     madam.write_word(0x0134, (239 << 16) | 319);
     madam.write_word(0x013C, 0x0020_0000);
@@ -813,6 +816,7 @@ fn cel_unpacked_8bpp_rep8_bgnd_and_noblk_rendering() {
     let mut madam = Madam::power_on(MadamRevision::Green);
     let mut dram = new_dram();
     let mut vram = new_vram();
+    madam.write_word(0x0120, 0x1F00_1F00);
     madam.write_word(0x0130, 0x0000_1414);
     madam.write_word(0x0134, (239 << 16) | 319);
     madam.write_word(0x013C, 0x0020_0000);
@@ -1058,6 +1062,1727 @@ fn cel_state_validation_rejects_malformed_states() {
         },
         |s| s.cel_ready_at = u64::MAX,
         |s| s.cel_ready_at = 50, // non-zero while Idle
+    ];
+    for mutate in mutations {
+        let mut bad = *madam.state();
+        mutate(&mut bad);
+        assert_eq!(
+            Madam::from_state(bad).err(),
+            Some(StateError::InvalidScalar)
+        );
+    }
+}
+
+#[test]
+fn cel_packed_state_validation_rejects_malformed_states() {
+    let madam = Madam::power_on(MadamRevision::Green);
+    let packed_mutations: [fn(&mut MadamState); 11] = [
+        |s| s.cel_pkt_mode = CelPacketMode::NeedRowHeader,
+        |s| {
+            s.cel_phase = CelPhase::ScanPixel;
+            s.cel_flags = ccb_flags::PACKED;
+            s.cel_pkt_mode = CelPacketMode::Inactive;
+        },
+        |s| {
+            s.cel_phase = CelPhase::ScanPixel;
+            s.cel_flags = 0;
+            s.cel_pkt_mode = CelPacketMode::NeedRowHeader;
+        },
+        |s| {
+            s.cel_phase = CelPhase::ScanPixel;
+            s.cel_flags = ccb_flags::PACKED;
+            s.cel_pkt_mode = CelPacketMode::NeedRowHeader;
+            s.cel_pkt_row_addr = 0x0000_1002;
+        },
+        |s| {
+            s.cel_phase = CelPhase::ScanPixel;
+            s.cel_flags = ccb_flags::PACKED;
+            s.cel_pkt_mode = CelPacketMode::NeedPacket;
+            s.cel_pkt_row_bits = 32;
+        },
+        |s| {
+            s.cel_phase = CelPhase::ScanPixel;
+            s.cel_flags = ccb_flags::PACKED;
+            s.cel_pkt_mode = CelPacketMode::NeedPacket;
+            s.cel_pkt_row_bits = 72;
+        },
+        |s| {
+            s.cel_phase = CelPhase::ScanPixel;
+            s.cel_flags = ccb_flags::PACKED;
+            s.cel_pkt_mode = CelPacketMode::NeedPacket;
+            s.cel_pkt_row_bits = 64;
+            s.cel_pkt_bit_pos = 65;
+        },
+        |s| {
+            s.cel_phase = CelPhase::ScanPixel;
+            s.cel_flags = ccb_flags::PACKED;
+            s.cel_pkt_mode = CelPacketMode::Literal;
+            s.cel_pkt_row_bits = 64;
+            s.cel_pkt_rem = 0;
+        },
+        |s| {
+            s.cel_phase = CelPhase::ScanPixel;
+            s.cel_flags = ccb_flags::PACKED;
+            s.cel_pkt_mode = CelPacketMode::Literal;
+            s.cel_pkt_row_bits = 64;
+            s.cel_pkt_rem = 65;
+        },
+        |s| {
+            s.cel_phase = CelPhase::ScanPixel;
+            s.cel_flags = ccb_flags::PACKED;
+            s.cel_pkt_mode = CelPacketMode::NeedPacket;
+            s.cel_pkt_row_bits = 64;
+            s.cel_pkt_skip_rem = 16;
+        },
+        |s| {
+            s.cel_phase = CelPhase::ScanPixel;
+            s.cel_flags = ccb_flags::PACKED;
+            s.cel_pkt_mode = CelPacketMode::NeedRowHeader;
+            s.cel_effect = Some(100);
+            s.cel_pending_addr = 0x0020_0000;
+        },
+    ];
+    for mutate in packed_mutations {
+        let mut bad = *madam.state();
+        mutate(&mut bad);
+        assert_eq!(
+            Madam::from_state(bad).err(),
+            Some(StateError::InvalidScalar)
+        );
+    }
+}
+
+/// MSB-first bit packer for synthetic unpacked sub-byte and packed CEL fixtures.
+struct BitWriter {
+    bytes: Vec<u8>,
+    bit_pos: usize,
+}
+
+impl BitWriter {
+    fn new() -> Self {
+        Self {
+            bytes: Vec::new(),
+            bit_pos: 0,
+        }
+    }
+
+    fn push(&mut self, value: u32, width: u8) {
+        for shift in (0..width).rev() {
+            let bit = ((value >> shift) & 1) != 0;
+            let byte_idx = self.bit_pos >> 3;
+            let bit_in_byte = 7 - (self.bit_pos & 7);
+            if byte_idx >= self.bytes.len() {
+                self.bytes.push(0);
+            }
+            if bit {
+                self.bytes[byte_idx] |= 1 << bit_in_byte;
+            }
+            self.bit_pos += 1;
+        }
+    }
+
+    fn finish_words(mut self, min_words: usize) -> Vec<u32> {
+        let target_bytes = self.bytes.len().div_ceil(4).max(min_words) * 4;
+        self.bytes.resize(target_bytes, 0);
+        self.bytes
+            .chunks_exact(4)
+            .map(|c| u32::from_be_bytes([c[0], c[1], c[2], c[3]]))
+            .collect()
+    }
+}
+
+fn setup_cel_fb(madam: &mut Madam) {
+    madam.write_word(0x0120, 0x1F00_1F00);
+    madam.write_word(0x0130, 0x0000_1414);
+    madam.write_word(0x0134, (239 << 16) | 319);
+    madam.write_word(0x0138, 0x0020_0000);
+    madam.write_word(0x013C, 0x0020_0000);
+    // Output bit 0 = math blue LSB, FB_LSB = bit 0, IPNLSB = source bit 0, ASCALL enabled.
+    madam.write_word(
+        0x0110,
+        (2 << cel_ctl0::BIT0_SHIFT)
+            | (1 << cel_ctl0::FB_LSB_SHIFT)
+            | (1 << cel_ctl0::IPNLSB_SHIFT)
+            | cel_ctl0::ASCALL,
+    );
+}
+
+fn build_unit_ccb(
+    flags: u32,
+    src_ptr: u32,
+    plut_ptr: u32,
+    x: u32,
+    y: u32,
+    pre0: u32,
+    pre1: Option<u32>,
+) -> Vec<u32> {
+    let mut words = alloc::vec![
+        flags
+            | ccb_flags::LAST
+            | ccb_flags::SPABS
+            | ccb_flags::PPABS
+            | ccb_flags::LDSIZE
+            | ccb_flags::CCBPRE
+            | ccb_flags::YOXY,
+        0,
+        src_ptr,
+        plut_ptr,
+        x << 16,
+        y << 16,
+        1 << 20,
+        0,
+        0,
+        1 << 16,
+        pre0,
+    ];
+    if let Some(p1) = pre1 {
+        words.push(p1);
+    }
+    words
+}
+
+fn run_single_ccb(
+    madam: &mut Madam,
+    dram: &mut MemBlock,
+    vram: &mut MemBlock,
+    ccb_addr: usize,
+    ccb_words: &[u32],
+    start_at: u64,
+) -> (u64, Vec<CelEndRecord>) {
+    write_words(dram, ccb_addr, ccb_words);
+    madam.write_word(0x05A4, u32::try_from(ccb_addr).unwrap());
+    madam.write_word(0x0100, 1);
+    drive_cel_to_stop(madam, dram, vram, 10, start_at, 200_000)
+}
+
+fn seed_32_entry_plut(madam: &mut Madam, dram: &mut MemBlock, addr: usize) -> [u16; 32] {
+    let mut entries = [0u16; 32];
+    for (idx, slot) in entries.iter_mut().enumerate() {
+        let code = u16::try_from(idx + 1).unwrap();
+        *slot = ((code & 0x1F) << 10) | (((code * 3) & 0x1F) << 5) | (code & 0x1F);
+    }
+    entries[28] = 0x0000;
+    let mut words = [0u32; 16];
+    for i in 0..16usize {
+        words[i] = (u32::from(entries[i * 2]) << 16) | u32::from(entries[i * 2 + 1]);
+        madam.write_word(0x0180 + u32::try_from(i * 4).unwrap(), words[i]);
+    }
+    write_words(dram, addr, &words);
+    entries
+}
+
+#[test]
+fn cel_coded_unpacked_1_2_4_bpp_plut_pluta_and_cycle_costs() {
+    let mut madam = Madam::power_on(MadamRevision::Green);
+    let mut dram = new_dram();
+    let mut vram = new_vram();
+    setup_cel_fb(&mut madam);
+    let plut_entries = seed_32_entry_plut(&mut madam, &mut dram, 0x0800);
+
+    // 1 bpp coded unpacked (PLUTA = 0x0D -> indices 26, 27; LDPLUT = 4 words = +8 B-ticks).
+    let mut w1 = BitWriter::new();
+    w1.push(0, 1);
+    w1.push(1, 1);
+    write_words(&mut dram, 0x1000, &w1.finish_words(2));
+    let ccb1 = build_unit_ccb(
+        ccb_flags::ACW | ccb_flags::LDPLUT | 0x0D,
+        0x1000,
+        0x0800,
+        0,
+        0,
+        1,
+        Some(1),
+    );
+    let (end1, _) = run_single_ccb(&mut madam, &mut dram, &mut vram, 0x0200, &ccb1, 0);
+    assert_eq!(
+        end1,
+        (CEL_CCB_SETUP_B_TICKS + 4 * 2 + 2 * CEL_PIXEL_WRITE_B_TICKS) * 10
+    );
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 0, 0), plut_entries[26]);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 1, 0), plut_entries[27]);
+
+    // 2 bpp coded unpacked (PLUTA = 0x0F masked by 0x0E -> 28..=31; entry 28 = transp).
+    assert!(vram.write(2, &0x5A5A_u16.to_be_bytes()));
+    let mut w2 = BitWriter::new();
+    for v in 0..4u32 {
+        w2.push(v, 2);
+    }
+    write_words(&mut dram, 0x1040, &w2.finish_words(2));
+    let ccb2 = build_unit_ccb(
+        ccb_flags::ACW | ccb_flags::LDPLUT | 0x0F,
+        0x1040,
+        0x0800,
+        0,
+        1,
+        2,
+        Some(3),
+    );
+    let (end2, _) = run_single_ccb(&mut madam, &mut dram, &mut vram, 0x0240, &ccb2, 10_000);
+    assert_eq!(
+        end2 - 10_000,
+        (CEL_CCB_SETUP_B_TICKS + 4 * 2 + 3 * CEL_PIXEL_WRITE_B_TICKS + CEL_TRANSPARENT_B_TICKS)
+            * 10
+    );
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 0, 1), 0x5A5A);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 1, 1), plut_entries[29]);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 2, 1), plut_entries[30]);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 3, 1), plut_entries[31]);
+
+    // 4 bpp coded unpacked (PLUTA=0x0F -> 16..=31; SKIPX=1, VCNT=1 (2 rows), WOFFSET8=1 (12B)).
+    let mut w4_r0 = BitWriter::new();
+    for v in [0u32, 1, 2, 3] {
+        w4_r0.push(v, 4);
+    }
+    let mut w4_r1 = BitWriter::new();
+    for v in [0u32, 4, 5, 6] {
+        w4_r1.push(v, 4);
+    }
+    write_words(&mut dram, 0x1080, &w4_r0.finish_words(3));
+    write_words(&mut dram, 0x108C, &w4_r1.finish_words(3));
+    let ccb4 = build_unit_ccb(
+        ccb_flags::ACW | ccb_flags::LDPLUT | 0x0F,
+        0x1080,
+        0x0800,
+        0,
+        2,
+        (1 << 24) | (1 << 6) | 3, // SKIPX=1, VCNT=1 (2 rows), coded 4bpp
+        Some((1 << 24) | 3),      // WOFFSET8=1 (12B stride), TLHPCNT=3 -> 3 retained/row
+    );
+    let (end4, _) = run_single_ccb(&mut madam, &mut dram, &mut vram, 0x0280, &ccb4, 20_000);
+    assert_eq!(
+        end4 - 20_000,
+        (CEL_CCB_SETUP_B_TICKS + 8 * 2 + 6 * CEL_PIXEL_WRITE_B_TICKS) * 10
+    );
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 0, 2), plut_entries[17]);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 2, 2), plut_entries[19]);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 0, 3), plut_entries[20]);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 2, 3), plut_entries[22]);
+}
+
+#[test]
+fn cel_coded_unpacked_6_8_16_bpp_and_cycle_costs() {
+    let mut madam = Madam::power_on(MadamRevision::Green);
+    let mut dram = new_dram();
+    let mut vram = new_vram();
+    setup_cel_fb(&mut madam);
+    let plut_entries = seed_32_entry_plut(&mut madam, &mut dram, 0x0800);
+
+    // 6 bpp coded unpacked (crosses byte and 32-bit word boundaries; PLUTA ignored).
+    let mut w6 = BitWriter::new();
+    for v in [0x01u32, 0x22, 0x03, 0x24, 0x05, 0x26] {
+        w6.push(v, 6);
+    }
+    write_words(&mut dram, 0x10C0, &w6.finish_words(2));
+    let ccb6 = build_unit_ccb(
+        ccb_flags::ACW | ccb_flags::LDPLUT | 0x0F,
+        0x10C0,
+        0x0800,
+        0,
+        3,
+        4,
+        Some(5),
+    );
+    let (end6, _) = run_single_ccb(&mut madam, &mut dram, &mut vram, 0x02C0, &ccb6, 0);
+    assert_eq!(
+        end6,
+        (CEL_CCB_SETUP_B_TICKS + 16 * 2 + 6 * CEL_PIXEL_WRITE_B_TICKS) * 10
+    );
+    for col in 0..6usize {
+        assert_eq!(read_fb_pixel(&vram, 0, 320, col, 3), plut_entries[col + 1]);
+    }
+
+    // 8 bpp and 16 bpp coded unpacked (high AMV/P bits ignored for PLUT index [4:0]).
+    write_words(&mut dram, 0x1100, &[0xE7_A9_0000, 0]);
+    let ccb8 = build_unit_ccb(ccb_flags::ACW | 0x0F, 0x1100, 0, 0, 4, 5, Some(1));
+    let (end8, _) = run_single_ccb(&mut madam, &mut dram, &mut vram, 0x0300, &ccb8, 10_000);
+    assert_eq!(
+        end8 - 10_000,
+        (CEL_CCB_SETUP_B_TICKS + 2 * CEL_PIXEL_WRITE_B_TICKS) * 10
+    );
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 0, 4), plut_entries[7]);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 1, 4), plut_entries[9]);
+
+    write_words(&mut dram, 0x1140, &[0x92AB_3F0C, 0]);
+    let ccb16 = build_unit_ccb(ccb_flags::ACW | 0x0F, 0x1140, 0, 0, 5, 6, Some(1));
+    let (end16, _) = run_single_ccb(&mut madam, &mut dram, &mut vram, 0x0340, &ccb16, 20_000);
+    assert_eq!(
+        end16 - 20_000,
+        (CEL_CCB_SETUP_B_TICKS + 2 * CEL_PIXEL_WRITE_B_TICKS) * 10
+    );
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 0, 5), plut_entries[0x0B]);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 1, 5), plut_entries[0x0C]);
+}
+
+#[test]
+fn cel_coded_plutpos_ipnlsb_bgnd_and_noblk() {
+    let mut madam = Madam::power_on(MadamRevision::Green);
+    let mut dram = new_dram();
+    let mut vram = new_vram();
+    setup_cel_fb(&mut madam);
+
+    // Entry 0 = 0x8000 (P/V=1, RGB=0), Entry 1 = 0x8421 (V=1, R=1, G=1, B=1, H=1),
+    // Entry 2 = 0x0010 (V=0, R=0, G=0, B=16, H=0 -> bit 4 = 1).
+    madam.write_word(0x0180, 0x8000_8421);
+    madam.write_word(0x0184, 0x0010_0000);
+    write_words(&mut dram, 0x1000, &[0x00_01_02_00, 0]);
+
+    // Select bit15 = pos_v (3), bit0 = pos_h (3), IPNLSB = bit 4 (2), PLUTPOS = 1, BGND = 1.
+    madam.write_word(
+        0x0110,
+        (3 << cel_ctl0::BIT15_SHIFT) | (3 << cel_ctl0::BIT0_SHIFT) | (2 << cel_ctl0::IPNLSB_SHIFT),
+    );
+    let ccb = build_unit_ccb(
+        ccb_flags::ACW | ccb_flags::PLUTPOS | ccb_flags::BGND,
+        0x1000,
+        0,
+        0,
+        0,
+        5, // coded 8bpp
+        Some(2),
+    );
+    let _ = run_single_ccb(&mut madam, &mut dram, &mut vram, 0x0200, &ccb, 0);
+    // Entry 0: black promoted to R=1 (0x0400), PLUTPOS V=1/H=0 -> 0x8400.
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 0, 0), 0x8400);
+    // Entry 1: R=1, G=1, B=(0|bit4=0)=0, PLUTPOS V=1/H=1 -> 0x8421.
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 1, 0), 0x8421);
+    // Entry 2: B=16|bit4=17, bit0=pos_h=0 -> 0x0010.
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 2, 0), 0x0010);
+
+    // Same entries with bit0 = math blue LSB (2), IPNLSB = bit 4 (2), BGND + NOBLK.
+    madam.write_word(
+        0x0110,
+        (2 << cel_ctl0::BIT0_SHIFT) | (2 << cel_ctl0::IPNLSB_SHIFT),
+    );
+    let ccb_noblk = build_unit_ccb(
+        ccb_flags::ACW | ccb_flags::BGND | ccb_flags::NOBLK,
+        0x1000,
+        0,
+        0,
+        1,
+        5,
+        Some(2),
+    );
+    let _ = run_single_ccb(&mut madam, &mut dram, &mut vram, 0x0240, &ccb_noblk, 10_000);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 0, 1), 0x0000);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 2, 1), 0x0011);
+}
+
+#[test]
+fn cel_packed_woffset8_packets_skipx_and_cycle_costs() {
+    let mut madam = Madam::power_on(MadamRevision::Green);
+    let mut dram = new_dram();
+    let mut vram = new_vram();
+    setup_cel_fb(&mut madam);
+
+    // PLUT: 0 = 0x0000 (decoded transparent), 1 = 0x7C00, 2 = 0x03E0, 3 = 0x001F, 4 = 0x7FE0.
+    madam.write_word(0x0180, 0x0000_7C00);
+    madam.write_word(0x0184, 0x03E0_001F);
+    madam.write_word(0x0188, 0x7FE0_0000);
+    // Sentinel at (2, 0) and (3, 0) to prove `10` transparent packet bypasses BGND=1.
+    assert!(vram.write(4 * 2, &0x4242_u16.to_be_bytes()));
+    assert!(vram.write(4 * 3, &0x4343_u16.to_be_bytes()));
+
+    // Coded 4 bpp packed (`WOFFSET8` = 0 -> 8B/row, 2 rows):
+    // Row 0: lit(2): [1, 2], transp(2), rep(3): 3, eol(00).
+    let mut r0 = BitWriter::new();
+    r0.push(0, 8); // WOFFSET8 = 0 (2 words = 8 bytes)
+    r0.push(1, 2);
+    r0.push(1, 6); // lit count=2
+    r0.push(1, 4);
+    r0.push(2, 4);
+    r0.push(2, 2);
+    r0.push(1, 6); // transp count=2
+    r0.push(3, 2);
+    r0.push(2, 6); // rep count=3
+    r0.push(3, 4);
+    r0.push(0, 2); // EOL
+    // Row 1: rep(1): 0 (decoded black, BGND=1 -> 0x0400), lit(1): [4], eol(00).
+    let mut r1 = BitWriter::new();
+    r1.push(0, 8); // WOFFSET8 = 0
+    r1.push(3, 2);
+    r1.push(0, 6); // rep count=1
+    r1.push(0, 4);
+    r1.push(1, 2);
+    r1.push(0, 6); // lit count=1
+    r1.push(4, 4);
+    r1.push(0, 2); // EOL
+    write_words(&mut dram, 0x1000, &r0.finish_words(2));
+    write_words(&mut dram, 0x1008, &r1.finish_words(2));
+
+    let ccb = build_unit_ccb(
+        ccb_flags::ACW | ccb_flags::PACKED | ccb_flags::BGND,
+        0x1000,
+        0,
+        0,
+        0,
+        (1 << 6) | 3, // VCNT=1 (2 rows), coded 4bpp
+        None,
+    );
+    let (end_at, _) = run_single_ccb(&mut madam, &mut dram, &mut vram, 0x0200, &ccb, 0);
+    let row0_ticks = CEL_PACKED_ROW_HDR_B_TICKS
+        + CEL_PACKED_PKT_HDR_B_TICKS
+        + 2 * CEL_PIXEL_WRITE_B_TICKS
+        + CEL_PACKED_TRANSPARENT_PKT_B_TICKS
+        + CEL_PACKED_PKT_HDR_B_TICKS
+        + 3 * CEL_PIXEL_WRITE_B_TICKS
+        + CEL_PACKED_EOL_B_TICKS;
+    let row1_ticks = CEL_PACKED_ROW_HDR_B_TICKS
+        + CEL_PACKED_PKT_HDR_B_TICKS
+        + CEL_PIXEL_WRITE_B_TICKS
+        + CEL_PACKED_PKT_HDR_B_TICKS
+        + CEL_PIXEL_WRITE_B_TICKS
+        + CEL_PACKED_EOL_B_TICKS;
+    assert_eq!(
+        end_at,
+        (CEL_CCB_SETUP_B_TICKS + row0_ticks + row1_ticks) * 10
+    );
+
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 0, 0), 0x7C00);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 1, 0), 0x03E0);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 2, 0), 0x4242);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 3, 0), 0x4343);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 4, 0), 0x001F);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 5, 0), 0x001F);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 6, 0), 0x001F);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 0, 1), 0x0400);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 1, 1), 0x7FE0);
+}
+
+#[test]
+fn cel_packed_inline_pre0_skipx_and_1_2_6_bpp() {
+    let mut madam = Madam::power_on(MadamRevision::Green);
+    let mut dram = new_dram();
+    let mut vram = new_vram();
+    setup_cel_fb(&mut madam);
+    madam.write_word(0x0180, 0x0000_7C00);
+    madam.write_word(0x0184, 0x03E0_001F);
+    madam.write_word(0x0188, 0x7FE0_7C1F);
+
+    // Packed SKIPX=2 with CCBPRE=0 (inline PRE0 at SOURCEPTR, data starts at +4).
+    let mut rs = BitWriter::new();
+    rs.push(0, 8);
+    rs.push(1, 2);
+    rs.push(2, 6); // lit count=3: [1, 2, 4] -> skip 1 & 2, draw 4 at (0, 2)
+    rs.push(1, 4);
+    rs.push(2, 4);
+    rs.push(4, 4);
+    rs.push(0, 2);
+    let mut inline_src = alloc::vec![(2 << 24) | 3]; // PRE0: SKIPX=2, coded 4bpp
+    inline_src.extend_from_slice(&rs.finish_words(2));
+    write_words(&mut dram, 0x1040, &inline_src);
+    let ccb_skip: [u32; 10] = [
+        ccb_flags::LAST
+            | ccb_flags::SPABS
+            | ccb_flags::LDSIZE
+            | ccb_flags::YOXY
+            | ccb_flags::ACW
+            | ccb_flags::PACKED,
+        0,
+        0x1040,
+        0,
+        0,
+        2 << 16,
+        1 << 20,
+        0,
+        0,
+        1 << 16,
+    ];
+    let (end_skip, _) = run_single_ccb(&mut madam, &mut dram, &mut vram, 0x0240, &ccb_skip, 0);
+    assert_eq!(
+        end_skip,
+        (CEL_CCB_SETUP_B_TICKS
+            + CEL_PACKED_ROW_HDR_B_TICKS
+            + CEL_PACKED_PKT_HDR_B_TICKS
+            + 2 * CEL_CLIPPED_B_TICKS
+            + CEL_PIXEL_WRITE_B_TICKS
+            + CEL_PACKED_EOL_B_TICKS)
+            * 10
+    );
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 0, 2), 0x7FE0);
+
+    // Packed 1 bpp (`WOFFSET8`, PLUTA=0x01 -> entries 2, 3) and 6 bpp (`WOFFSET8`).
+    let mut r1 = BitWriter::new();
+    r1.push(0, 8);
+    r1.push(1, 2);
+    r1.push(1, 6); // lit count=2: [0, 1] -> entries 2, 3
+    r1.push(0, 1);
+    r1.push(1, 1);
+    r1.push(0, 2);
+    write_words(&mut dram, 0x1080, &r1.finish_words(2));
+    let ccb_1p = build_unit_ccb(
+        ccb_flags::ACW | ccb_flags::PACKED | 0x01,
+        0x1080,
+        0,
+        0,
+        3,
+        1,
+        None,
+    );
+    let _ = run_single_ccb(&mut madam, &mut dram, &mut vram, 0x0280, &ccb_1p, 10_000);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 0, 3), 0x03E0);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 1, 3), 0x001F);
+
+    let mut r6 = BitWriter::new();
+    r6.push(0, 8);
+    r6.push(1, 2);
+    r6.push(2, 6); // lit count=3: [1, 0x24 (idx 4), 5]
+    r6.push(1, 6);
+    r6.push(0x24, 6);
+    r6.push(5, 6);
+    r6.push(0, 2);
+    write_words(&mut dram, 0x10C0, &r6.finish_words(2));
+    let ccb_6p = build_unit_ccb(ccb_flags::ACW | ccb_flags::PACKED, 0x10C0, 0, 0, 4, 4, None);
+    let _ = run_single_ccb(&mut madam, &mut dram, &mut vram, 0x02C0, &ccb_6p, 20_000);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 0, 4), 0x7C00);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 1, 4), 0x7FE0);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 2, 4), 0x7C1F);
+}
+
+#[test]
+fn cel_packed_woffset10_8bpp_16bpp_rep8_and_transparent_bypass_cost() {
+    let mut madam = Madam::power_on(MadamRevision::Green);
+    let mut dram = new_dram();
+    let mut vram = new_vram();
+    setup_cel_fb(&mut madam);
+
+    // Packed uncoded 8 bpp (`WOFFSET10` 2-byte header) with REP8=1: lit(2) [0xE3, 0x1C], EOL.
+    let mut r8 = BitWriter::new();
+    r8.push(0, 16); // WOFFSET10 = 0 (8 bytes)
+    r8.push(1, 2);
+    r8.push(1, 6);
+    r8.push(0xE3, 8);
+    r8.push(0x1C, 8);
+    r8.push(0, 2);
+    write_words(&mut dram, 0x1000, &r8.finish_words(2));
+    let ccb8 = build_unit_ccb(
+        ccb_flags::ACW | ccb_flags::PACKED,
+        0x1000,
+        0,
+        0,
+        0,
+        (1 << 4) | (1 << 3) | 5, // LINEAR, REP8=1, 8bpp
+        None,
+    );
+    let _ = run_single_ccb(&mut madam, &mut dram, &mut vram, 0x0200, &ccb8, 0);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 0, 0), 0x7C1F);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 1, 0), 0x03E0);
+
+    // Packed uncoded 16 bpp (`WOFFSET10` = 1 -> 12 bytes, IPNLSB=1): rep(2) 0x7C01, lit(1) 0x001F, EOL.
+    let mut r16 = BitWriter::new();
+    r16.push(1, 16); // WOFFSET10 = 1 (3 words = 12 bytes)
+    r16.push(3, 2);
+    r16.push(1, 6); // rep count=2
+    r16.push(0x7C01, 16);
+    r16.push(1, 2);
+    r16.push(0, 6); // lit count=1
+    r16.push(0x001F, 16);
+    r16.push(0, 2);
+    write_words(&mut dram, 0x1040, &r16.finish_words(3));
+    let ccb16 = build_unit_ccb(
+        ccb_flags::ACW | ccb_flags::PACKED,
+        0x1040,
+        0,
+        0,
+        1,
+        (1 << 4) | 6, // LINEAR, 16bpp
+        None,
+    );
+    let _ = run_single_ccb(&mut madam, &mut dram, &mut vram, 0x0240, &ccb16, 10_000);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 0, 1), 0x7C01);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 1, 1), 0x7C01);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 2, 1), 0x001F);
+}
+
+#[test]
+fn cel_packed_transparent_bypass_beats_decoded_transparent_cost() {
+    let mut madam = Madam::power_on(MadamRevision::Green);
+    let mut dram = new_dram();
+    let mut vram = new_vram();
+    setup_cel_fb(&mut madam);
+
+    // Compare 8-pixel transparent packet (`10`) vs 8 decoded-zero pixels (`11` of 0x00).
+    let mut fast_t = BitWriter::new();
+    fast_t.push(0, 16);
+    fast_t.push(2, 2);
+    fast_t.push(7, 6); // transparent count=8
+    fast_t.push(0, 2);
+    write_words(&mut dram, 0x1080, &fast_t.finish_words(2));
+    let ccb_fast = build_unit_ccb(
+        ccb_flags::ACW | ccb_flags::PACKED,
+        0x1080,
+        0,
+        0,
+        2,
+        (1 << 4) | 5,
+        None,
+    );
+    let (end_fast, _) = run_single_ccb(&mut madam, &mut dram, &mut vram, 0x0280, &ccb_fast, 0);
+
+    let mut slow_t = BitWriter::new();
+    slow_t.push(0, 16);
+    slow_t.push(3, 2);
+    slow_t.push(7, 6); // repeat count=8 of 0x00
+    slow_t.push(0, 8);
+    slow_t.push(0, 2);
+    write_words(&mut dram, 0x10C0, &slow_t.finish_words(2));
+    let ccb_slow = build_unit_ccb(
+        ccb_flags::ACW | ccb_flags::PACKED,
+        0x10C0,
+        0,
+        0,
+        2,
+        (1 << 4) | 5,
+        None,
+    );
+    let (end_slow, _) = run_single_ccb(&mut madam, &mut dram, &mut vram, 0x02C0, &ccb_slow, 10_000);
+
+    assert_eq!(
+        end_fast,
+        (CEL_CCB_SETUP_B_TICKS
+            + CEL_PACKED_ROW_HDR_B_TICKS
+            + CEL_PACKED_TRANSPARENT_PKT_B_TICKS
+            + CEL_PACKED_EOL_B_TICKS)
+            * 10
+    );
+    assert_eq!(
+        end_slow - 10_000,
+        (CEL_CCB_SETUP_B_TICKS
+            + CEL_PACKED_ROW_HDR_B_TICKS
+            + CEL_PACKED_PKT_HDR_B_TICKS
+            + 8 * CEL_TRANSPARENT_B_TICKS
+            + CEL_PACKED_EOL_B_TICKS)
+            * 10
+    );
+    assert!(end_fast < end_slow - 10_000);
+}
+
+#[test]
+fn cel_lrform_coded_16bpp_sub16bpp_and_stale_pre1_isolation() {
+    let mut madam = Madam::power_on(MadamRevision::Green);
+    let mut dram = new_dram();
+    let mut vram = new_vram();
+    setup_cel_fb(&mut madam);
+
+    // PLUT entries 1..=8.
+    let colors: [u16; 9] = [
+        0x0000, 0x7C00, 0x03E0, 0x001F, 0x7FE0, 0x7C1F, 0x03FF, 0x4210, 0x7FFF,
+    ];
+    for i in 0..4usize {
+        madam.write_word(
+            0x0180 + u32::try_from(i * 4).unwrap(),
+            (u32::from(colors[i * 2]) << 16) | u32::from(colors[i * 2 + 1]),
+        );
+    }
+    madam.write_word(0x0190, u32::from(colors[8]) << 16);
+
+    // 4 bpp coded LRFORM (1 row pair = 2 rows, 6 pixels wide -> spans 2 words per row pair).
+    // Word 0: even=[1,2,3,4] (0x1234), odd=[5,6,7,8] (0x5678).
+    // Word 1: even=[8,7,0,0] (0x8700), odd=[4,3,0,0] (0x4300).
+    write_words(&mut dram, 0x1000, &[0x1234_5678, 0x8700_4300]);
+    let ccb_4_lr = build_unit_ccb(
+        ccb_flags::ACW,
+        0x1000,
+        0,
+        0,
+        0,
+        3,                   // VCNT=0 (1 pair = 2 rows), coded 4bpp
+        Some((1 << 11) | 5), // LRFORM=1, TLHPCNT=5 (6 px)
+    );
+    let _ = run_single_ccb(&mut madam, &mut dram, &mut vram, 0x0200, &ccb_4_lr, 0);
+    for (col, idx) in [1usize, 2, 3, 4, 8, 7].into_iter().enumerate() {
+        assert_eq!(read_fb_pixel(&vram, 0, 320, col, 0), colors[idx]);
+    }
+    for (col, idx) in [5usize, 6, 7, 8, 4, 3].into_iter().enumerate() {
+        assert_eq!(read_fb_pixel(&vram, 0, 320, col, 1), colors[idx]);
+    }
+
+    // 6 bpp coded LRFORM (3 pixels per row: pixel 2 crosses word 0 -> word 1 lane boundary!).
+    // Even lane 18 bits: [1 (000001), 2 (000010), 3 (000011)] -> 0000_0100_0010_0000 | 1100_0000...
+    //   word0 high = 0x0420, word1 high = 0xC000.
+    // Odd lane 18 bits:  [4 (000100), 5 (000101), 6 (000110)] -> 0001_0000_0101_0001 | 1000_0000...
+    //   word0 low  = 0x1051, word1 low  = 0x8000.
+    write_words(&mut dram, 0x1040, &[0x0420_1051, 0xC000_8000]);
+    let ccb_6_lr = build_unit_ccb(
+        ccb_flags::ACW,
+        0x1040,
+        0,
+        0,
+        2,
+        4,                   // VCNT=0 (1 pair = 2 rows), coded 6bpp
+        Some((1 << 11) | 2), // LRFORM=1, TLHPCNT=2 (3 px)
+    );
+    let _ = run_single_ccb(&mut madam, &mut dram, &mut vram, 0x0240, &ccb_6_lr, 10_000);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 0, 2), colors[1]);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 1, 2), colors[2]);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 2, 2), colors[3]);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 0, 3), colors[4]);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 1, 3), colors[5]);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 2, 3), colors[6]);
+
+    // Follow immediately with a 1-row packed CCB (inheriting stale PRE1 with LRFORM=1!).
+    // Must draw ONLY 1 row (row 4), NOT 2 rows (row 5 stays 0)!
+    let mut rp = BitWriter::new();
+    rp.push(0, 8);
+    rp.push(1, 2);
+    rp.push(0, 6);
+    rp.push(1, 4);
+    rp.push(0, 2);
+    write_words(&mut dram, 0x1080, &rp.finish_words(2));
+    write_words(&mut dram, 0x1088, &rp.finish_words(2)); // would draw row 5 if LRFORM leaked
+    let ccb_p = build_unit_ccb(ccb_flags::ACW | ccb_flags::PACKED, 0x1080, 0, 0, 4, 3, None);
+    let _ = run_single_ccb(&mut madam, &mut dram, &mut vram, 0x0280, &ccb_p, 20_000);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 0, 4), colors[1]);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 0, 5), 0x0000);
+}
+
+#[test]
+fn cel_twd_acw_accw_winding_and_packed_super_clipping() {
+    let mut madam = Madam::power_on(MadamRevision::Green);
+    let mut dram = new_dram();
+    let mut vram = new_vram();
+    setup_cel_fb(&mut madam);
+
+    // 2x2 unpacked 16bpp source: all 0x7C00 (row 0 col 0 opaque).
+    write_words(
+        &mut dram,
+        0x1000,
+        &[0x7C00_7C00, 0x0000_0000, 0x03E0_03E0, 0x0000_0000],
+    );
+    // Perspective bow-tie: row 0 has HDX=-1 (CCW), HDDX=+2 flips row 1 to HDX=+1 (CW).
+    // Spec note 9 / FLAGS table: TWD terminates on wrong winding of first renderable region
+    // (residual U-1032 subtlety: whether a later bow-tie flip after a drawn first region also
+    // terminates or only the first renderable region is tested).
+    let make_twd_ccb = |extra_flags: u32, src: u32, y_pos: u32| -> [u32; 14] {
+        [
+            ccb_flags::LAST
+                | ccb_flags::SPABS
+                | ccb_flags::LDSIZE
+                | ccb_flags::LDPRS
+                | ccb_flags::CCBPRE
+                | ccb_flags::YOXY
+                | extra_flags,
+            0,
+            src,
+            0,
+            10 << 16,
+            y_pos << 16,
+            0xFFF0_0000, // HDX = -1.0 (Q12.20)
+            0,
+            0,
+            1 << 16, // VDY = +1.0 (Q16.16)
+            2 << 20, // HDDX = +2.0 (flips row 1 to HDX = +1.0)
+            0,
+            (1 << 6) | (1 << 4) | 6, // VCNT=1 (2 rows), LINEAR, 16bpp
+            (1 << 12) | 1,           // TLLSB=01, TLHPCNT=1 (2 px)
+        ]
+    };
+
+    // Case A: ACW + TWD -> terminates immediately on row 0 col 0, row 1 NOT drawn.
+    let ccb_twd_on = make_twd_ccb(ccb_flags::ACW | ccb_flags::TWD, 0x1000, 10);
+    let (end_a, _) = run_single_ccb(&mut madam, &mut dram, &mut vram, 0x0200, &ccb_twd_on, 0);
+    assert_eq!(end_a, CEL_CCB_SETUP_B_TICKS * 10);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 10, 11), 0x0000);
+
+    // Case B: ACW without TWD -> skips row 0 wrong-winding samples, draws row 1 (CW).
+    let ccb_twd_off = make_twd_ccb(ccb_flags::ACW, 0x1000, 10);
+    let (end_b, _) = run_single_ccb(
+        &mut madam,
+        &mut dram,
+        &mut vram,
+        0x0240,
+        &ccb_twd_off,
+        10_000,
+    );
+    assert_eq!(
+        end_b - 10_000,
+        (CEL_CCB_SETUP_B_TICKS + 2 * CEL_CLIPPED_B_TICKS + 2 * CEL_PIXEL_WRITE_B_TICKS) * 10
+    );
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 10, 11), 0x03E0);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 11, 11), 0x03E0);
+
+    // Case C: leading transparent pixel on row 0 col 0, opaque wrong-winding on col 1 with TWD.
+    write_words(
+        &mut dram,
+        0x1040,
+        &[0x0000_7C00, 0x0000_0000, 0x03E0_03E0, 0x0000_0000],
+    );
+    let ccb_lead_t = make_twd_ccb(ccb_flags::ACW | ccb_flags::TWD, 0x1040, 20);
+    let (end_c, _) = run_single_ccb(
+        &mut madam,
+        &mut dram,
+        &mut vram,
+        0x0280,
+        &ccb_lead_t,
+        20_000,
+    );
+    assert_eq!(
+        end_c - 20_000,
+        (CEL_CCB_SETUP_B_TICKS + CEL_TRANSPARENT_B_TICKS) * 10
+    );
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 10, 21), 0x0000);
+
+    // Case D: ACCW only -> draws row 0 (CCW, spanning x = 9 and x = 8) and skips row 1 (CW).
+    let ccb_accw = make_twd_ccb(ccb_flags::ACCW, 0x1000, 30);
+    let _ = run_single_ccb(&mut madam, &mut dram, &mut vram, 0x02C0, &ccb_accw, 30_000);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 9, 30), 0x7C00);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 8, 30), 0x7C00);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 10, 31), 0x0000);
+}
+
+#[test]
+fn cel_packed_alsc_super_clipping() {
+    let mut madam = Madam::power_on(MadamRevision::Green);
+    let mut dram = new_dram();
+    let mut vram = new_vram();
+    setup_cel_fb(&mut madam);
+
+    // Packed ALSC (source line super-clipping) skips remainder of clipped row 0.
+    madam.write_word(0x0134, (39 << 16) | 20); // clip [0..=20, 0..=39]
+    let mut pr0 = BitWriter::new();
+    pr0.push(0, 16);
+    pr0.push(3, 2);
+    pr0.push(15, 6); // 16 opaque pixels starting past CLIPX (x = 25)
+    pr0.push(0xFF, 8);
+    pr0.push(0, 2);
+    write_words(&mut dram, 0x1080, &pr0.finish_words(2));
+    let ccb_alsc = build_unit_ccb(
+        ccb_flags::ACW | ccb_flags::PACKED | ccb_flags::ALSC,
+        0x1080,
+        0,
+        25,
+        35,
+        (1 << 4) | 5,
+        None,
+    );
+    let (end_alsc, _) = run_single_ccb(&mut madam, &mut dram, &mut vram, 0x0300, &ccb_alsc, 0);
+    // Row 0 terminates on first sample via ALSC (1 B-tick) instead of 16 clipped samples!
+    assert_eq!(
+        end_alsc,
+        (CEL_CCB_SETUP_B_TICKS
+            + CEL_PACKED_ROW_HDR_B_TICKS
+            + CEL_PACKED_PKT_HDR_B_TICKS
+            + CEL_CLIPPED_B_TICKS)
+            * 10
+    );
+}
+
+#[test]
+fn cel_reserved_bpp_and_linear_low_bpp_finish_cleanly() {
+    let mut madam = Madam::power_on(MadamRevision::Green);
+    let mut dram = new_dram();
+    let mut vram = new_vram();
+    setup_cel_fb(&mut madam);
+
+    // Reserved BPP (0, 7) and reserved LINEAR=1 with 1/2/4/6 bpp (U-1030) finish cleanly.
+    for (idx, pre0) in [
+        0u32,
+        7,
+        (1 << 4) | 1,
+        (1 << 4) | 2,
+        (1 << 4) | 3,
+        (1 << 4) | 4,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let ccb = build_unit_ccb(ccb_flags::ACW, 0x1000, 0, 0, 0, pre0, Some(1));
+        let (_, ends) = run_single_ccb(
+            &mut madam,
+            &mut dram,
+            &mut vram,
+            0x0200,
+            &ccb,
+            u64::try_from(idx).unwrap() * 10_000,
+        );
+        assert_eq!(ends.len(), 1);
+        assert!(ends[0].raise_spr_irq);
+    }
+}
+
+#[test]
+fn cel_malformed_packed_streams_no_panic_or_hang() {
+    let mut madam = Madam::power_on(MadamRevision::Green);
+    let mut dram = new_dram();
+    let mut vram = new_vram();
+    setup_cel_fb(&mut madam);
+
+    // 1. Malformed packed row with missing EOL (all 1s -> repeat/literal hitting DMA bound).
+    write_words(&mut dram, 0x1100, &[0x00FF_FFFF, 0xFFFF_FFFF]);
+    let ccb_no_eol = build_unit_ccb(ccb_flags::ACW | ccb_flags::PACKED, 0x1100, 0, 0, 0, 3, None);
+    let (_, ends_mal) = run_single_ccb(&mut madam, &mut dram, &mut vram, 0x0240, &ccb_no_eol, 0);
+    assert_eq!(ends_mal.len(), 1);
+    assert!(madam.validate().is_ok());
+
+    // 2. Truncated 16-bit repeat payload right at the 64-bit DMA row boundary.
+    let mut trunc = BitWriter::new();
+    trunc.push(0, 16); // WOFFSET10 = 0 (64 bits)
+    for _ in 0..5 {
+        trunc.push(2, 2);
+        trunc.push(0, 6);
+    }
+    trunc.push(3, 2);
+    trunc.push(0, 6); // repeat header ends at bit 64 with 0 payload bits left!
+    write_words(&mut dram, 0x1140, &trunc.finish_words(2));
+    let ccb_trunc = build_unit_ccb(
+        ccb_flags::ACW | ccb_flags::PACKED,
+        0x1140,
+        0,
+        0,
+        0,
+        (1 << 4) | 6,
+        None,
+    );
+    let (_, ends_trunc) =
+        run_single_ccb(&mut madam, &mut dram, &mut vram, 0x0280, &ccb_trunc, 10_000);
+    assert_eq!(ends_trunc.len(), 1);
+    assert!(madam.validate().is_ok());
+
+    // 3. Transparent flood (> 2048 pixels in one packed row) caps safely at MAX_CEL_EXTENT.
+    let mut flood = BitWriter::new();
+    flood.push(10, 8); // WOFFSET8 = 10 (48 bytes = 384 bits)
+    for _ in 0..40 {
+        flood.push(2, 2);
+        flood.push(63, 6); // 40 * 64 = 2560 > 2048 transparent pixels!
+    }
+    flood.push(0, 2);
+    write_words(&mut dram, 0x1180, &flood.finish_words(12));
+    let ccb_flood = build_unit_ccb(ccb_flags::ACW | ccb_flags::PACKED, 0x1180, 0, 0, 0, 3, None);
+    let (_, ends_flood) =
+        run_single_ccb(&mut madam, &mut dram, &mut vram, 0x02C0, &ccb_flood, 20_000);
+    assert_eq!(ends_flood.len(), 1);
+    assert!(madam.validate().is_ok());
+
+    // 4. Out-of-range packed row address latches PRIV_CEL_RANGE and ends cleanly.
+    let ccb_oob = build_unit_ccb(
+        ccb_flags::ACW | ccb_flags::PACKED,
+        0x0030_0000,
+        0,
+        0,
+        0,
+        3,
+        None,
+    );
+    let (_, ends_oob) = run_single_ccb(&mut madam, &mut dram, &mut vram, 0x0300, &ccb_oob, 30_000);
+    assert_eq!(ends_oob.len(), 1);
+    assert_eq!(madam.peek_word(0x0024) & PRIV_CEL_RANGE, PRIV_CEL_RANGE);
+}
+
+#[test]
+fn cel_coded_6_and_16_bpp_plutpos_source_p_and_uncoded_8_pos_h() {
+    let mut madam = Madam::power_on(MadamRevision::Green);
+    let mut dram = new_dram();
+    let mut vram = new_vram();
+    setup_cel_fb(&mut madam);
+
+    // Entry 1 = 0x0420 (PLUT P=0, R=1, G=1, B=0), Entry 2 = 0x8420 (PLUT P=1, R=1, G=1, B=0).
+    madam.write_word(0x0180, 0x0000_0420);
+    madam.write_word(0x0184, 0x8420_0000);
+    madam.write_word(
+        0x0110,
+        (3 << cel_ctl0::BIT15_SHIFT) | (3 << cel_ctl0::BIT0_SHIFT),
+    );
+
+    // Coded 6 bpp: sample 0 = 0x21 (src P=1, idx=1 -> 0x8420), sample 1 = 0x02 (src P=0, idx=2 -> 0x0420).
+    write_words(&mut dram, 0x1000, &[0x8420_0000, 0]);
+    let ccb6 = build_unit_ccb(
+        ccb_flags::ACW | ccb_flags::PLUTPOS,
+        0x1000,
+        0,
+        0,
+        0,
+        4, // coded 6 bpp
+        Some(1),
+    );
+    let _ = run_single_ccb(&mut madam, &mut dram, &mut vram, 0x0200, &ccb6, 0);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 0, 0), 0x8420);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 1, 0), 0x0420);
+
+    // Coded 16 bpp: sample 0 = 0x8001 (src P=1, idx=1 -> 0x8420), sample 1 = 0x0002 (src P=0, idx=2 -> 0x0420).
+    write_words(&mut dram, 0x1020, &[0x8001_0002, 0]);
+    let ccb16 = build_unit_ccb(
+        ccb_flags::ACW | ccb_flags::PLUTPOS,
+        0x1020,
+        0,
+        0,
+        1,
+        6, // coded 16 bpp
+        Some(1),
+    );
+    let _ = run_single_ccb(&mut madam, &mut dram, &mut vram, 0x0240, &ccb16, 10_000);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 0, 1), 0x8420);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 1, 1), 0x0420);
+
+    // Uncoded 8 bpp REP8=1: 0x02 -> B5=0x15 (pos_h=1), 0x01 -> B5=0x0A (pos_h=0).
+    write_words(&mut dram, 0x1040, &[0x0201_0000, 0]);
+    let ccb8 = build_unit_ccb(
+        ccb_flags::ACW | ccb_flags::PLUTPOS,
+        0x1040,
+        0,
+        0,
+        2,
+        (1 << 4) | (1 << 3) | 5, // LINEAR, REP8, 8 bpp
+        Some(1),
+    );
+    let _ = run_single_ccb(&mut madam, &mut dram, &mut vram, 0x0280, &ccb8, 20_000);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 0, 2), 0x0015);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 1, 2), 0x000A);
+}
+
+#[test]
+fn cel_packed_skipx_across_transparent_run() {
+    let mut madam = Madam::power_on(MadamRevision::Green);
+    let mut dram = new_dram();
+    let mut vram = new_vram();
+    setup_cel_fb(&mut madam);
+
+    madam.write_word(0x0180, 0x0000_7C00);
+    assert!(vram.write(0, &0x4242_u16.to_be_bytes()));
+
+    // Coded 4 bpp packed with SKIPX=2: transp(3) discards 2 and advances X to 1, lit(1) writes 0x7C00.
+    let mut row = BitWriter::new();
+    row.push(0, 8); // WOFFSET8 = 0
+    row.push(2, 2);
+    row.push(2, 6); // transp count = 3
+    row.push(1, 2);
+    row.push(0, 6); // lit count = 1
+    row.push(1, 4); // PLUT entry 1 = 0x7C00
+    row.push(0, 2); // EOL
+    write_words(&mut dram, 0x1000, &row.finish_words(2));
+
+    let ccb = build_unit_ccb(
+        ccb_flags::ACW | ccb_flags::PACKED,
+        0x1000,
+        0,
+        0,
+        0,
+        (2 << 24) | 3, // SKIPX=2, coded 4 bpp
+        None,
+    );
+    let _ = run_single_ccb(&mut madam, &mut dram, &mut vram, 0x0200, &ccb, 0);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 0, 0), 0x4242);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 1, 0), 0x7C00);
+}
+
+fn write_fb_pixel(vram: &mut MemBlock, base_off: usize, width: usize, x: usize, y: usize, px: u16) {
+    let off = base_off + 4 * (x + width * (y >> 1)) + 2 * (y & 1);
+    assert!(vram.write(off, &px.to_be_bytes()));
+}
+
+const fn rgb555(r: u16, g: u16, b: u16) -> u16 {
+    ((r & 0x1F) << 10) | ((g & 0x1F) << 5) | (b & 0x1F)
+}
+
+const fn pixc_half(
+    primary_sel: u16,
+    ms_sel: u16,
+    mf_bits: u16,
+    div_code: u16,
+    second_sel: u16,
+    av_bits: u16,
+    halve: u16,
+) -> u16 {
+    ((primary_sel & 1) << 15)
+        | ((ms_sel & 3) << 13)
+        | ((mf_bits & 7) << 10)
+        | ((div_code & 3) << 8)
+        | ((second_sel & 3) << 6)
+        | ((av_bits & 0x1F) << 1)
+        | (halve & 1)
+}
+
+fn build_pixc_ccb(
+    flags: u32,
+    src_ptr: u32,
+    x: u32,
+    y: u32,
+    ppmpc: u32,
+    pre0: u32,
+    pre1: u32,
+) -> Vec<u32> {
+    alloc::vec![
+        flags
+            | ccb_flags::LAST
+            | ccb_flags::SPABS
+            | ccb_flags::LDSIZE
+            | ccb_flags::LDPPMP
+            | ccb_flags::CCBPRE
+            | ccb_flags::YOXY
+            | ccb_flags::ACW,
+        0,
+        src_ptr,
+        0,
+        x << 16,
+        y << 16,
+        1 << 20,
+        0,
+        0,
+        1 << 16,
+        ppmpc,
+        pre0,
+        pre1,
+    ]
+}
+
+#[test]
+fn cel_pixc_mf_df_truncation_halving_clamp_and_wrap() {
+    let mut madam = Madam::power_on(MadamRevision::Green);
+    let mut dram = new_dram();
+    let mut vram = new_vram();
+    setup_cel_fb(&mut madam);
+
+    // Source pixel: R=31, G=29, B=17.
+    let src = rgb555(31, 29, 17);
+    write_words(&mut dram, 0x1000, &[u32::from(src) << 16, 0]);
+    let pre0 = (1 << 4) | 6; // 1x1 linear 16 bpp
+    let pre1 = 1 << 12; // TLLSB=01
+
+    // Sweep every MF (0..=7 => *1..=*8) and DF (0=/16, 1=/2, 2=/4, 3=/8) with clamp.
+    let mut tick = 0u64;
+    for mult_code in 0..8u16 {
+        for div_code in 0..4u16 {
+            let half = pixc_half(0, 0, mult_code, div_code, 0, 0, 0);
+            let ppmpc = (u32::from(half) << 16) | u32::from(half);
+            let col = u32::from(mult_code * 4 + div_code);
+            let ccb = build_pixc_ccb(ccb_flags::NOBLK, 0x1000, col, 0, ppmpc, pre0, pre1);
+            let _ = run_single_ccb(&mut madam, &mut dram, &mut vram, 0x0200, &ccb, tick);
+            tick += 5_000;
+
+            let shift = match div_code {
+                0 => 4u32,
+                1 => 1u32,
+                2 => 2u32,
+                _ => 3u32,
+            };
+            let factor = mult_code + 1;
+            let exp_r = ((31 * factor) >> shift).min(31);
+            let exp_g = ((29 * factor) >> shift).min(31);
+            let exp_b = ((17 * factor) >> shift).min(31);
+            assert_eq!(
+                read_fb_pixel(&vram, 0, 320, usize::from(mult_code * 4 + div_code), 0),
+                rgb555(exp_r, exp_g, exp_b),
+                "mf={mult_code} df={div_code}"
+            );
+        }
+    }
+
+    // Overflow with 2D=1 halves BEFORE clamping: 31*8/2 = 124 -> >>1 = 62 -> clamp 31;
+    // 17*8/2 = 68 -> >>1 = 34 -> clamp 31; 15*4/2 = 30 -> >>1 = 15; 15*8/2 = 60 -> >>1 = 30!
+    let src_mid = rgb555(15, 31, 17);
+    write_words(&mut dram, 0x1020, &[u32::from(src_mid) << 16, 0]);
+    let half_div2 = pixc_half(0, 0, 7, 1, 0, 0, 1); // *8 /2 -> *4, then 2D=/2 -> *2
+    let ccb_halve = build_pixc_ccb(0, 0x1020, 0, 1, u32::from(half_div2), pre0, pre1);
+    let _ = run_single_ccb(&mut madam, &mut dram, &mut vram, 0x0200, &ccb_halve, tick);
+    tick += 5_000;
+    // R=15*4=60 >>1 = 30, G=31*4=124 >>1 = 62 -> clamp 31, B=17*4=68 >>1 = 34 -> clamp 31.
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 0, 1), rgb555(30, 31, 31));
+
+    // Same *8/2 without 2D, with USEAV wrap=1 (av=0b00100): 15*4=60&31=28, 31*4=124&31=28, 17*4=68&31=4.
+    let half_wrap = pixc_half(0, 0, 7, 1, 0, 0b00100, 0);
+    let ccb_wrap = build_pixc_ccb(
+        ccb_flags::USEAV,
+        0x1020,
+        1,
+        1,
+        u32::from(half_wrap),
+        pre0,
+        pre1,
+    );
+    let _ = run_single_ccb(&mut madam, &mut dram, &mut vram, 0x0200, &ccb_wrap, tick);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 1, 1), rgb555(28, 28, 4));
+}
+
+#[test]
+fn cel_pixc_2s_av_immediate_and_useav_subtract_clamp_wrap() {
+    let mut madam = Madam::power_on(MadamRevision::Green);
+    let mut dram = new_dram();
+    let mut vram = new_vram();
+    setup_cel_fb(&mut madam);
+    let pre0 = (1 << 4) | 6;
+    let pre1 = 1 << 12;
+
+    // 1. 2S=01 with USEAV=0: unsigned AV immediate = 10 added to src=(25, 10, 0) -> (31, 20, 10).
+    write_words(&mut dram, 0x1000, &[u32::from(rgb555(25, 10, 0)) << 16, 0]);
+    let p_av = pixc_half(0, 0, 7, 3, 1, 10, 0);
+    let ccb_av = build_pixc_ccb(0, 0x1000, 0, 0, u32::from(p_av), pre0, pre1);
+    let _ = run_single_ccb(&mut madam, &mut dram, &mut vram, 0x0200, &ccb_av, 0);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 0, 0), rgb555(31, 20, 10));
+
+    // 2. 2S=01 with USEAV=1 yields 0 secondary (U-1031): src=(25, 10, 0) + 0 = (25, 10, 0).
+    let p_av_useav = pixc_half(0, 0, 7, 3, 1, 0b01000, 0);
+    let ccb_av_u = build_pixc_ccb(
+        ccb_flags::USEAV,
+        0x1000,
+        1,
+        0,
+        u32::from(p_av_useav),
+        pre0,
+        pre1,
+    );
+    let _ = run_single_ccb(&mut madam, &mut dram, &mut vram, 0x0200, &ccb_av_u, 10_000);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 1, 0), rgb555(25, 10, 0));
+
+    // 3. USEAV subtract with clamp vs wrap: src=(25, 10, 8), fb=(10, 20, 8).
+    write_words(&mut dram, 0x1020, &[u32::from(rgb555(25, 10, 8)) << 16, 0]);
+    write_fb_pixel(&mut vram, 0, 320, 2, 0, rgb555(10, 20, 8));
+    write_fb_pixel(&mut vram, 0, 320, 3, 0, rgb555(10, 20, 8));
+    let p_sub_clamp = pixc_half(0, 0, 7, 3, 2, 0b00001, 0); // sub=1, wrap=0
+    let ccb_sub_clamp = build_pixc_ccb(
+        ccb_flags::USEAV,
+        0x1020,
+        2,
+        0,
+        u32::from(p_sub_clamp),
+        pre0,
+        pre1,
+    );
+    let _ = run_single_ccb(
+        &mut madam,
+        &mut dram,
+        &mut vram,
+        0x0200,
+        &ccb_sub_clamp,
+        20_000,
+    );
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 2, 0), rgb555(15, 0, 0));
+
+    let p_sub_wrap = pixc_half(0, 0, 7, 3, 2, 0b00101, 0); // sub=1, wrap=1
+    let ccb_sub_wrap = build_pixc_ccb(
+        ccb_flags::USEAV,
+        0x1020,
+        3,
+        0,
+        u32::from(p_sub_wrap),
+        pre0,
+        pre1,
+    );
+    let _ = run_single_ccb(
+        &mut madam,
+        &mut dram,
+        &mut vram,
+        0x0200,
+        &ccb_sub_wrap,
+        30_000,
+    );
+    // (25-10)&31=15, (10-20)&31=22, (8-8)&31=0.
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 3, 0), rgb555(15, 22, 0));
+}
+
+#[test]
+fn cel_pixc_useav_sign_extend_sdv_and_2s_decoded() {
+    let mut madam = Madam::power_on(MadamRevision::Green);
+    let mut dram = new_dram();
+    let mut vram = new_vram();
+    setup_cel_fb(&mut madam);
+    let pre0 = (1 << 4) | 6;
+    let pre1 = 1 << 12;
+
+    // 1. USEAV sign-extend + sdv=1 (/2): src=(20, 20, 20), fb=(28=-4, 10=+10, 16=-16)
+    //    -> (20 + (-2), 20 + 5, 20 + (-8)) = (18, 25, 12).
+    write_words(&mut dram, 0x1040, &[u32::from(rgb555(20, 20, 20)) << 16, 0]);
+    write_fb_pixel(&mut vram, 0, 320, 4, 0, rgb555(28, 10, 16));
+    let p_sext = pixc_half(0, 0, 7, 3, 2, (1 << 3) | 2, 0);
+    let ccb_se = build_pixc_ccb(
+        ccb_flags::USEAV,
+        0x1040,
+        4,
+        0,
+        u32::from(p_sext),
+        pre0,
+        pre1,
+    );
+    let _ = run_single_ccb(&mut madam, &mut dram, &mut vram, 0x0200, &ccb_se, 0);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 4, 0), rgb555(18, 25, 12));
+
+    // 2. USEAV sign-extend + sub=1 + wrap=1: src=(2, 2, 2), fb=(30=-2, 10=+10, 0=0) -> (4, 24, 2).
+    write_words(&mut dram, 0x1060, &[u32::from(rgb555(2, 2, 2)) << 16, 0]);
+    write_fb_pixel(&mut vram, 0, 320, 5, 0, rgb555(30, 10, 0));
+    let p_ssw = pixc_half(0, 0, 7, 3, 2, 0b00111, 0);
+    let ccb_ssw = build_pixc_ccb(ccb_flags::USEAV, 0x1060, 5, 0, u32::from(p_ssw), pre0, pre1);
+    let _ = run_single_ccb(&mut madam, &mut dram, &mut vram, 0x0200, &ccb_ssw, 10_000);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 5, 0), rgb555(4, 24, 2));
+
+    // 3. USEAV sdv=3 (decoded low 2 bits: 0->/1, 1->/2, 2->/4, 3->/8).
+    write_words(
+        &mut dram,
+        0x1080,
+        &[
+            (u32::from(rgb555(4, 5, 6)) << 16) | u32::from(rgb555(7, 0, 0)),
+            0,
+        ],
+    );
+    write_fb_pixel(&mut vram, 0, 320, 6, 0, rgb555(16, 16, 16));
+    write_fb_pixel(&mut vram, 0, 320, 7, 0, rgb555(16, 16, 16));
+    let p_sdv3 = pixc_half(0, 0, 7, 3, 2, 3 << 3, 0);
+    let ccb_sdv3 = build_pixc_ccb(
+        ccb_flags::USEAV,
+        0x1080,
+        6,
+        0,
+        u32::from(p_sdv3),
+        pre0,
+        pre1 | 1,
+    );
+    let _ = run_single_ccb(&mut madam, &mut dram, &mut vram, 0x0200, &ccb_sdv3, 20_000);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 6, 0), rgb555(20, 13, 10));
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 7, 0), rgb555(9, 16, 16));
+
+    // 4. 2S=11 (decoded CEL) with 1S=1 (framebuffer): fb*4/8 + src -> (20, 31, 10).
+    write_words(&mut dram, 0x10A0, &[u32::from(rgb555(10, 25, 3)) << 16, 0]);
+    write_fb_pixel(&mut vram, 0, 320, 8, 0, rgb555(20, 20, 15));
+    let p_2s11 = pixc_half(1, 0, 3, 3, 3, 0, 0);
+    let ccb_2s11 = build_pixc_ccb(0, 0x10A0, 8, 0, u32::from(p_2s11), pre0, pre1);
+    let _ = run_single_ccb(&mut madam, &mut dram, &mut vram, 0x0200, &ccb_2s11, 30_000);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 8, 0), rgb555(20, 31, 10));
+}
+
+#[test]
+fn cel_pixc_ms_amv_coded_8_16_and_decoded_ms2_ms3() {
+    let mut madam = Madam::power_on(MadamRevision::Green);
+    let mut dram = new_dram();
+    let mut vram = new_vram();
+    setup_cel_fb(&mut madam);
+
+    // PLUT[1] = rgb555(24, 24, 24).
+    madam.write_word(0x0180, u32::from(rgb555(24, 24, 24)));
+
+    // 1. Coded 8 bpp common AMV in [7:5]: code 3 (*4) with DF=3 (/8) -> (12, 12, 12);
+    //    code 5 (*6) -> (18, 18, 18).
+    let p_amv = pixc_half(0, 1, 0, 3, 0, 0, 0); // 1S=src, MS=AMV, DF=/8
+    write_words(&mut dram, 0x1000, &[((0x61u32 << 24) | (0xA1u32 << 16)), 0]);
+    let ccb_c8 = build_pixc_ccb(0, 0x1000, 0, 0, u32::from(p_amv), 5, 1);
+    let _ = run_single_ccb(&mut madam, &mut dram, &mut vram, 0x0200, &ccb_c8, 0);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 0, 0), rgb555(12, 12, 12));
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 1, 0), rgb555(18, 18, 18));
+
+    // 2. Coded 16 bpp separate R/G/B AMVs [13:11]=7 (*8), [10:8]=3 (*4), [7:5]=1 (*2), idx=1.
+    let raw_c16: u16 = (7 << 11) | (3 << 8) | (1 << 5) | 1;
+    write_words(&mut dram, 0x1020, &[u32::from(raw_c16) << 16, 0]);
+    let ccb_c16 = build_pixc_ccb(0, 0x1020, 2, 0, u32::from(p_amv), 6, 0);
+    let _ = run_single_ccb(&mut madam, &mut dram, &mut vram, 0x0200, &ccb_c16, 10_000);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 2, 0), rgb555(24, 12, 6));
+
+    // 3. Format without AMV (uncoded 16 bpp) defaults AMV to factor 1: 24 * 1 / 2 = 12.
+    let p_amv_div2 = pixc_half(0, 1, 0, 1, 0, 0, 0);
+    write_words(&mut dram, 0x1040, &[u32::from(rgb555(24, 16, 8)) << 16, 0]);
+    let ccb_noamv = build_pixc_ccb(
+        0,
+        0x1040,
+        3,
+        0,
+        u32::from(p_amv_div2),
+        (1 << 4) | 6,
+        1 << 12,
+    );
+    let _ = run_single_ccb(&mut madam, &mut dram, &mut vram, 0x0200, &ccb_noamv, 20_000);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 3, 0), rgb555(12, 8, 4));
+
+    // 4. MS=2 (decoded upper 3 bits MF, low 2 bits DF) and MS=3 (decoded MF, PIXC DF=/8).
+    //    src=(23, 13, 28), fb=(16, 10, 20) -> MS=2: (12, 20, 10), MS=3: (12, 5, 20).
+    write_words(&mut dram, 0x1060, &[u32::from(rgb555(23, 13, 28)) << 16, 0]);
+    write_fb_pixel(&mut vram, 0, 320, 4, 0, rgb555(16, 10, 20));
+    write_fb_pixel(&mut vram, 0, 320, 5, 0, rgb555(16, 10, 20));
+    let p_ms2 = pixc_half(1, 2, 0, 0, 0, 0, 0);
+    let ccb_ms2 = build_pixc_ccb(0, 0x1060, 4, 0, u32::from(p_ms2), (1 << 4) | 6, 1 << 12);
+    let _ = run_single_ccb(&mut madam, &mut dram, &mut vram, 0x0200, &ccb_ms2, 30_000);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 4, 0), rgb555(12, 20, 10));
+
+    let p_ms3 = pixc_half(1, 3, 0, 3, 0, 0, 0);
+    let ccb_ms3 = build_pixc_ccb(0, 0x1060, 5, 0, u32::from(p_ms3), (1 << 4) | 6, 1 << 12);
+    let _ = run_single_ccb(&mut madam, &mut dram, &mut vram, 0x0200, &ccb_ms3, 40_000);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 5, 0), rgb555(12, 5, 20));
+}
+
+#[test]
+fn cel_pixc_pxor_and_pover_half_selection() {
+    let mut madam = Madam::power_on(MadamRevision::Green);
+    let mut dram = new_dram();
+    let mut vram = new_vram();
+    setup_cel_fb(&mut madam);
+    let pre0 = (1 << 4) | 6;
+    let pre1 = 1 << 12;
+
+    // 1. PXOR mode: src^fb -> (16, 31, 0), and equal src^fb -> black promoted to 0x0400.
+    write_words(
+        &mut dram,
+        0x1000,
+        &[
+            (u32::from(rgb555(31, 0, 15)) << 16) | u32::from(rgb555(15, 31, 15)),
+            0,
+        ],
+    );
+    write_fb_pixel(&mut vram, 0, 320, 0, 0, rgb555(15, 31, 15));
+    write_fb_pixel(&mut vram, 0, 320, 1, 0, rgb555(15, 31, 15));
+    let p_xor = pixc_half(0, 0, 7, 3, 2, 0, 0);
+    let ccb_xor = build_pixc_ccb(
+        ccb_flags::PXOR,
+        0x1000,
+        0,
+        0,
+        u32::from(p_xor),
+        pre0,
+        pre1 | 1,
+    );
+    let _ = run_single_ccb(&mut madam, &mut dram, &mut vram, 0x0200, &ccb_xor, 0);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 0, 0), rgb555(16, 31, 0));
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 1, 0), 0x0400);
+
+    // 2. POVER modes: low half = opaque (0x1F00), high half = 50/50 translucent (0x1F81).
+    let dual_ppmpc = (0x1F81u32 << 16) | 0x1F00u32;
+    write_words(&mut dram, 0x1020, &[0x03E0_83E0, 0]);
+    for col in 0..6usize {
+        let fb = if (col & 1) != 0 { 0xFC00 } else { 0x7C00 };
+        write_fb_pixel(&mut vram, 0, 320, col, 1, fb);
+    }
+    // POVER=00 (decoded P): col 0 opaque green, col 1 translucent (15,15,0).
+    let ccb_p0 = build_pixc_ccb(0, 0x1020, 0, 1, dual_ppmpc, pre0, pre1 | 1);
+    let _ = run_single_ccb(&mut madam, &mut dram, &mut vram, 0x0200, &ccb_p0, 10_000);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 0, 1), 0x03E0);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 1, 1), 0x3DE0);
+
+    // POVER=10 (force p=0): both opaque green.
+    let ccb_p2 = build_pixc_ccb(2 << 7, 0x1020, 2, 1, dual_ppmpc, pre0, pre1 | 1);
+    let _ = run_single_ccb(&mut madam, &mut dram, &mut vram, 0x0200, &ccb_p2, 20_000);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 2, 1), 0x03E0);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 3, 1), 0x03E0);
+
+    // POVER=11 (force p=1): both translucent.
+    let ccb_p3 = build_pixc_ccb(3 << 7, 0x1020, 4, 1, dual_ppmpc, pre0, pre1 | 1);
+    let _ = run_single_ccb(&mut madam, &mut dram, &mut vram, 0x0200, &ccb_p3, 30_000);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 4, 1), 0x3DE0);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 5, 1), 0x3DE0);
+
+    // POVER=01 (reserved, U-1031): falls back to per-pixel decoded P without forcing an FB read.
+    // Source [0x03E0 (P=0), 0x83E0 (P=1)]; col 6 FB bit15=1 (0xFC00) still draws opaque green,
+    // col 7 FB bit15=0 (0x7C00) draws translucent (15,15,0) via RMW.
+    write_fb_pixel(&mut vram, 0, 320, 6, 1, 0xFC00);
+    write_fb_pixel(&mut vram, 0, 320, 7, 1, 0x7C00);
+    let ccb_p1 = build_pixc_ccb(1 << 7, 0x1020, 6, 1, dual_ppmpc, pre0, pre1 | 1);
+    let (end_p1, _) = run_single_ccb(&mut madam, &mut dram, &mut vram, 0x0200, &ccb_p1, 40_000);
+    assert_eq!(
+        end_p1 - 40_000,
+        (CEL_CCB_SETUP_B_TICKS
+            + CEL_PIXEL_WRITE_B_TICKS
+            + CEL_PIXEL_READ_B_TICKS
+            + CEL_PIXEL_WRITE_B_TICKS)
+            * 10
+    );
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 6, 1), 0x03E0);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 7, 1), 0x3DE0);
+}
+
+#[test]
+fn cel_pixc_fb_lsb_cfbsub_swaphv_and_dual_surfaces() {
+    let mut madam = Madam::power_on(MadamRevision::Green);
+    let mut dram = new_dram();
+    let mut vram = new_vram();
+    setup_cel_fb(&mut madam);
+    let pre0 = (1 << 4) | 6;
+    let pre1 = 1 << 12;
+
+    // FB at read surface 0x0024_0000 (stride 384 = 0x24): V=1, R=0, G=1 (bit5=1), B=16 (bit4=1, bit0=0).
+    write_fb_pixel(&mut vram, 0x0004_0000, 384, 0, 2, 0x8030);
+    madam.write_word(0x0130, 0x0000_1424); // write width=320 (0x14), read width=384 (0x24)
+    madam.write_word(0x0138, 0x0024_0000); // REGCTL2 read base
+    madam.write_word(0x013C, 0x0020_0000); // REGCTL3 write base
+    write_words(&mut dram, 0x1060, &[0x0400_0000, 0]);
+    let p_fb_copy = pixc_half(1, 0, 7, 3, 0, 0, 0); // copy FB directly (1S=FB *8/8)
+
+    for (sel, exp_b0) in [(0u32, 0u16), (1, 0), (2, 1), (3, 1)] {
+        madam.write_word(
+            0x0110,
+            (2 << cel_ctl0::BIT0_SHIFT) | (sel << cel_ctl0::FB_LSB_SHIFT),
+        );
+        let ccb_lsb = build_pixc_ccb(0, 0x1060, 0, 2, u32::from(p_fb_copy), pre0, pre1);
+        let _ = run_single_ccb(
+            &mut madam,
+            &mut dram,
+            &mut vram,
+            0x0200,
+            &ccb_lsb,
+            u64::from(sel) * 5_000,
+        );
+        assert_eq!(read_fb_pixel(&vram, 0, 320, 0, 2), 0x0030 | exp_b0);
+    }
+
+    // CFBDSUB routes FB bit15/bit0 (V=1, H=0) to output bit15/bit0 with BIT15=3, BIT0=3.
+    madam.write_word(
+        0x0110,
+        (3 << cel_ctl0::BIT15_SHIFT)
+            | (3 << cel_ctl0::BIT0_SHIFT)
+            | cel_ctl0::CFBDSUB
+            | (1 << cel_ctl0::FB_LSB_SHIFT),
+    );
+    let ccb_cfb = build_pixc_ccb(0, 0x1060, 0, 2, u32::from(p_fb_copy), pre0, pre1);
+    let _ = run_single_ccb(&mut madam, &mut dram, &mut vram, 0x0200, &ccb_cfb, 30_000);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 0, 2), 0x8030);
+
+    // With SWAPHV enabled and NOSWAP clear, CFBDSUB (V=1, H=0) swaps to (V=0, H=1) -> 0x0031.
+    madam.write_word(
+        0x0110,
+        (3 << cel_ctl0::BIT15_SHIFT)
+            | (3 << cel_ctl0::BIT0_SHIFT)
+            | cel_ctl0::SWAPHV
+            | cel_ctl0::CFBDSUB
+            | (1 << cel_ctl0::FB_LSB_SHIFT),
+    );
+    let _ = run_single_ccb(&mut madam, &mut dram, &mut vram, 0x0200, &ccb_cfb, 40_000);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 0, 2), 0x0031);
+}
+
+#[test]
+fn cel_pixc_translucency_shadows_scaled_quad_and_rmw_timing() {
+    let mut madam = Madam::power_on(MadamRevision::Green);
+    let mut dram = new_dram();
+    let mut vram = new_vram();
+    setup_cel_fb(&mut madam);
+
+    // Seed a 2x2 patch at (0,0)..(1,1) with 4 distinct colors for a scaled 2x2 shadow quad.
+    write_fb_pixel(&mut vram, 0, 320, 0, 0, 0x7FFF); // white -> 50% shadow 0x3DEF
+    write_fb_pixel(&mut vram, 0, 320, 1, 0, 0x7C00); // red   -> 50% shadow 0x3C00
+    write_fb_pixel(&mut vram, 0, 320, 0, 1, 0x03E0); // green -> 50% shadow 0x01E0
+    write_fb_pixel(&mut vram, 0, 320, 1, 1, 0x001F); // blue  -> 50% shadow 0x000F
+
+    // 1x1 black source with BGND=1 scaled 2x2 (HDX=2.0, VDY=2.0), shadow PIXC = 0x8F00.
+    write_words(&mut dram, 0x1000, &[0x0000_0000, 0]);
+    let ccb_shadow: [u32; 13] = [
+        ccb_flags::LAST
+            | ccb_flags::SPABS
+            | ccb_flags::LDSIZE
+            | ccb_flags::LDPPMP
+            | ccb_flags::CCBPRE
+            | ccb_flags::YOXY
+            | ccb_flags::ACW
+            | ccb_flags::BGND,
+        0,
+        0x1000,
+        0,
+        0,
+        0,
+        2 << 20, // HDX = 2.0
+        0,
+        0,
+        2 << 16, // VDY = 2.0
+        0x8F00_8F00,
+        (1 << 4) | 6,
+        1 << 12,
+    ];
+    write_words(&mut dram, 0x0200, &ccb_shadow);
+    madam.write_word(0x05A4, 0x0200);
+    madam.write_word(0x0100, 1);
+
+    // Manually step and record every ReadFbPixel / WrotePixel outcome to verify ordering & timing.
+    let bus_p = 10u64;
+    let mut at = 0u64;
+    let mut read_count = 0usize;
+    let mut write_count = 0usize;
+    while madam.cel_active() && at < 50_000 {
+        match madam.commit_cel(at, bus_p, &mut dram, &mut vram, None) {
+            CelCommitOutcome::ReadFbPixel(_) => {
+                assert_eq!(read_count, write_count, "each FB read precedes its write");
+                assert_eq!(madam.state().cel_rmw_state(), CelRmwState::WriteReady);
+                read_count += 1;
+            }
+            CelCommitOutcome::WrotePixel(_) => {
+                assert_eq!(read_count, write_count + 1);
+                assert_eq!(madam.state().cel_rmw_state(), CelRmwState::None);
+                write_count += 1;
+            }
+            CelCommitOutcome::FetchedCcb(_) | CelCommitOutcome::None => {}
+        }
+        let _ = madam.advance_cel_internal(at);
+        if madam.cel_active() && madam.state().cel_effect().is_none() {
+            let _ = madam.grant_cel(at, bus_p, &dram, &vram, false);
+            if madam.state().cel_phase() == CelPhase::EndCcb {
+                let _ = madam.advance_cel_internal(at);
+            }
+        }
+        at = if let Some(eff) = madam.state().cel_effect() {
+            eff
+        } else if madam.cel_active() {
+            madam.state().cel_ready_at().max(at + bus_p)
+        } else {
+            break;
+        };
+    }
+
+    assert_eq!((read_count, write_count), (4, 4));
+    assert_eq!(
+        at,
+        (CEL_CCB_SETUP_B_TICKS + 4 * (CEL_PIXEL_READ_B_TICKS + CEL_PIXEL_WRITE_B_TICKS)) * bus_p
+    );
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 0, 0), 0x3DEF);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 1, 0), 0x3C00);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 0, 1), 0x01E0);
+    assert_eq!(read_fb_pixel(&vram, 0, 320, 1, 1), 0x000F);
+}
+
+#[test]
+fn cel_rmw_state_validation_rejects_malformed_states() {
+    let madam = Madam::power_on(MadamRevision::Green);
+    let mutations: [fn(&mut MadamState); 10] = [
+        |s| s.cel_rmw_state = CelRmwState::ReadingFb,
+        |s| s.cel_rmw_state = CelRmwState::WriteReady,
+        |s| {
+            s.cel_phase = CelPhase::ScanPixel;
+            s.cel_rmw_state = CelRmwState::ReadingFb;
+            s.cel_quad_x_end = 1;
+            s.cel_quad_y_end = 1;
+            // Missing cel_effect while ReadingFb.
+        },
+        |s| {
+            s.cel_phase = CelPhase::ScanPixel;
+            s.cel_rmw_state = CelRmwState::ReadingFb;
+            s.cel_effect = Some(100);
+            s.cel_pending_addr = 0x0020_0000;
+            s.cel_pending_pixel = 1; // must be 0 while ReadingFb
+            s.cel_quad_x_end = 1;
+            s.cel_quad_y_end = 1;
+        },
+        |s| {
+            s.cel_phase = CelPhase::ScanPixel;
+            s.cel_rmw_state = CelRmwState::ReadingFb;
+            s.cel_effect = Some(100);
+            s.cel_pending_addr = 0x0020_0000;
+            // Not inside an active quad (quad_x_end == 0).
+        },
+        |s| {
+            s.cel_phase = CelPhase::ScanPixel;
+            s.cel_rmw_state = CelRmwState::ReadingFb;
+            s.cel_effect = Some(100);
+            s.cel_pending_addr = 0x0030_0000; // out of RAM range
+            s.cel_quad_x_end = 1;
+            s.cel_quad_y_end = 1;
+        },
+        |s| {
+            s.cel_phase = CelPhase::ScanPixel;
+            s.cel_rmw_state = CelRmwState::WriteReady;
+            s.cel_effect = Some(100); // must be None while WriteReady
+            s.cel_pending_addr = 0x0020_0000;
+            s.cel_quad_x_end = 1;
+            s.cel_quad_y_end = 1;
+        },
+        |s| {
+            s.cel_phase = CelPhase::ScanPixel;
+            s.cel_rmw_state = CelRmwState::WriteReady;
+            s.cel_pending_addr = 0x0020_0001; // unaligned
+            s.cel_quad_x_end = 1;
+            s.cel_quad_y_end = 1;
+        },
+        |s| {
+            s.cel_phase = CelPhase::ScanPixel;
+            s.cel_rmw_state = CelRmwState::WriteReady;
+            s.cel_pending_addr = 0x0020_0000;
+            // Not inside an active quad.
+        },
+        |s| {
+            s.cel_phase = CelPhase::ScanPixel;
+            s.cel_flags = ccb_flags::PACKED;
+            s.cel_pkt_mode = CelPacketMode::NeedRowHeader;
+            s.cel_rmw_state = CelRmwState::WriteReady;
+            s.cel_pending_addr = 0x0020_0000;
+            s.cel_quad_x_end = 1;
+            s.cel_quad_y_end = 1;
+        },
     ];
     for mutate in mutations {
         let mut bad = *madam.state();

@@ -41,7 +41,7 @@ struct Span {
 /// Source coordinates and breakpoint addresses for one CPU.
 #[derive(Clone, Debug, Default)]
 pub struct SourceLines {
-    z80: bool,
+    bus_16bit: bool,
     files: Vec<SourceFile>,
     paths: BTreeMap<String, usize>,
     spans: Vec<Span>,
@@ -53,7 +53,14 @@ pub struct SourceLines {
 impl SourceLines {
     pub(super) fn z80() -> Self {
         Self {
-            z80: true,
+            bus_16bit: true,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn m65sc02() -> Self {
+        Self {
+            bus_16bit: true,
             ..Self::default()
         }
     }
@@ -61,7 +68,7 @@ impl SourceLines {
     /// The preceding row that covers this bus address, bounded by its sequence.
     #[must_use]
     pub fn line_for(&self, pc: u32) -> Option<(&str, u32)> {
-        let pc = if self.z80 {
+        let pc = if self.bus_16bit {
             u32::from(u16::try_from(pc).ok()?)
         } else {
             pc & (BUS_SIZE - 1)
@@ -179,7 +186,7 @@ impl SourceLines {
             return Err("too many source files".into());
         }
         self.row_count += added.row_count;
-        self.z80 = added.z80;
+        self.bus_16bit = added.bus_16bit;
         let mut ids = Vec::new();
         for file in added.files {
             let id = self.file_id(&file.path, file.comp_dir)?;

@@ -1167,6 +1167,7 @@ impl NeoDebugger {
         let source = match cpu {
             Cpu::M68k => NEO_M68K,
             Cpu::Z80 => NEO_Z80,
+            Cpu::M65sc02 => return Err(DebugError::InvalidTarget),
         };
         self.install(
             Rule {

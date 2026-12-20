@@ -3,7 +3,8 @@
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, HashSet},
-    ffi::{CStr, CString, c_int, c_void},
+    ffi::{CStr, CString, c_char, c_int, c_void},
+    fmt,
     marker::PhantomData,
     num::NonZeroU64,
     path::Path,
@@ -14,20 +15,29 @@ use std::{
 
 use libloading::Library;
 use top_host_api::{
-    AddressSpace, AvInfo, ControlError, CoreInfo, CoreSession, EventError, FrameOutputs, FrameRef,
-    HostEvent, HostEventKind, IntegrityReport, LayerTap, Level, MediaControl, MemoryDescriptor,
-    MemoryMap, OptionCategory, OptionDef, OptionSet, PcmBatch, PixelFormat, PortDevice, PortSet,
-    Probe, Ratio, ResetKind, RunControl, RunOutcome, SessionCaps, StateContext, StateError,
-    StateSink, StateSource, StateToken, VideoOut,
+    AddressSpace, AvInfo, ControlError, CoreInfo, CoreSession, EventError, ExecutionPhase,
+    FrameOutputs, FrameRef, HostEvent, HostEventKind, IntegrityReport, LayerTap, Level,
+    MediaControl, MemoryDescriptor, MemoryMap, OptionCategory, OptionDef, OptionSet, PcmBatch,
+    PixelFormat, PortDevice, PortSet, Probe, Ratio, ResetKind, RunControl, RunOutcome, SessionCaps,
+    StateContext, StateError, StateSink, StateSource, StateToken, VideoOut,
 };
 use top_libretro_abi as abi;
 
-mod registration;
-pub use registration::InputDescription;
-use registration::Registration;
+use crate::SerializationQuirks;
 
-const PORTS: usize = 2;
-const PORT_COUNT: u32 = 2;
+mod frontend;
+mod input;
+mod registration;
+mod vfs;
+use frontend::ffi_boundary;
+use input::{Pointer, PortInput};
+use registration::Registration;
+pub use registration::{
+    InputDescription, SubsystemDescription, SubsystemMemoryDescription, SubsystemRomDescription,
+};
+
+const PORT_COUNT: u32 = 8;
+const PORTS: usize = PORT_COUNT as usize;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum AudioMode {
@@ -51,6 +61,11 @@ pub struct HostConfig {
     pub disable_input_bitmask: bool,
     pub options_without_categories: bool,
     pub variables: BTreeMap<String, CString>,
+    pub username: Option<CString>,
+    pub target_refresh_rate: Option<f32>,
+    pub target_sample_rate: Option<f32>,
+    pub throttle_mode: u32,
+    pub throttle_rate: f32,
     /// Optional synchronous log listener. It must accept the libretro C
     /// variadic signature and remain live until the session is dropped.
     pub log: Option<abi::Log>,
@@ -98,6 +113,43 @@ pub enum LoadError {
     ContentNeedsData,
     ContentRefused,
     InvalidAvInfo,
+    HardwareRenderUnsupported(String),
+}
+
+impl fmt::Display for LoadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Path(error) => write!(f, "Could not resolve the libretro core path: {error}"),
+            Self::PathContainsNul => f.write_str("The libretro core path contains a NUL byte"),
+            Self::Library(error) => write!(f, "Could not open the libretro core library: {error}"),
+            Self::Symbol(name, error) => write!(f, "Could not resolve {name}: {error}"),
+            Self::Version(version) => write!(f, "Unsupported libretro API version {version}"),
+            Self::ImageInUse => {
+                f.write_str("This libretro core library is already hosting a session")
+            }
+            Self::NoGameUnsupported => f.write_str("This libretro core requires content"),
+            Self::ContentNeedsPath => f.write_str("This libretro core requires a content path"),
+            Self::ContentNeedsData => f.write_str("This libretro core requires content bytes"),
+            Self::ContentRefused => f.write_str("The libretro core refused to load the content"),
+            Self::InvalidAvInfo => {
+                f.write_str("The libretro core supplied invalid video or audio parameters")
+            }
+            Self::HardwareRenderUnsupported(api) => write!(
+                f,
+                "The libretro core requires {api}. This host supports software rendering."
+            ),
+        }
+    }
+}
+
+impl std::error::Error for LoadError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Path(error) => Some(error),
+            Self::Library(error) | Self::Symbol(_, error) => Some(error),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -124,7 +176,7 @@ pub struct InputStats {
     pub button_reads: usize,
 }
 
-/// One `SET_MESSAGE_EXT` call, copied when it arrived.
+/// One message registration, with duration in milliseconds.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Message {
     pub text: String,
@@ -186,19 +238,38 @@ struct Callbacks {
     // Start of each contiguous sample-rate interval in this run.
     audio_spans: Vec<(usize, Ratio)>,
     audio_stats: AudioStats,
-    pending_pad: [u16; PORTS],
-    latched_pad: [u16; PORTS],
+    pending_input: [PortInput; PORTS],
+    latched_input: [PortInput; PORTS],
+    menacer: [bool; PORTS],
+    keyboard: Option<abi::KeyboardEvent>,
     devices: [u32; PORTS],
     input_stats: InputStats,
     registration: Registration,
     variables_changed: bool,
+    option_defaults: BTreeMap<String, CString>,
+    option_visibility: BTreeMap<String, bool>,
+    option_display: abi::CoreOptionsUpdateDisplayCallback,
+    updating_option_display: bool,
+    option_schema_changed: bool,
+    quirks: SerializationQuirks,
+    rotation: u32,
+    performance_level: Option<u32>,
+    perf_samples: BTreeMap<String, (u64, u64)>,
+    frame_time: abi::FrameTimeCallback,
+    audio_buffer_status: abi::AudioBufferStatusCallback,
+    min_audio_latency_ms: u32,
+    fastforward_override: Option<abi::FastForwardingOverride>,
+    levels: Vec<Level>,
+    leds: BTreeMap<i32, i32>,
+    hw_render_requested: Option<String>,
     diagnostics: Vec<Diagnostic>,
     messages: Vec<Message>,
+    pending_messages: Vec<top_host_api::Message>,
     memory_map: Option<Vec<MemoryRegion>>,
     proc_address: Option<abi::GetProcAddress>,
     content_overrides: BTreeMap<String, bool>,
     extended_game: *const abi::GameInfoExt,
-    disk: Option<abi::DiskControlCallback>,
+    disk: Option<abi::DiskControlExtCallback>,
 }
 
 impl Callbacks {
@@ -221,20 +292,81 @@ impl Callbacks {
             pcm: Vec::new(),
             audio_spans: Vec::new(),
             audio_stats: AudioStats::default(),
-            pending_pad: [0; PORTS],
-            latched_pad: [0; PORTS],
+            pending_input: [PortInput::default(); PORTS],
+            latched_input: [PortInput::default(); PORTS],
+            menacer: [false; PORTS],
+            keyboard: None,
             devices: [abi::RETRO_DEVICE_JOYPAD; PORTS],
             input_stats: InputStats::default(),
             registration: Registration::default(),
             variables_changed: false,
+            option_defaults: BTreeMap::new(),
+            option_visibility: BTreeMap::new(),
+            option_display: abi::CoreOptionsUpdateDisplayCallback { callback: None },
+            updating_option_display: false,
+            option_schema_changed: false,
+            quirks: SerializationQuirks::default(),
+            rotation: 0,
+            performance_level: None,
+            perf_samples: BTreeMap::new(),
+            frame_time: abi::FrameTimeCallback::default(),
+            audio_buffer_status: abi::AudioBufferStatusCallback::default(),
+            min_audio_latency_ms: 0,
+            fastforward_override: None,
+            levels: Vec::new(),
+            leds: BTreeMap::new(),
+            hw_render_requested: None,
             diagnostics: Vec::new(),
             messages: Vec::new(),
+            pending_messages: Vec::new(),
             memory_map: None,
             proc_address: None,
             content_overrides: BTreeMap::new(),
             extended_game: ptr::null(),
             disk: None,
         }
+    }
+
+    fn rebuild_option_defaults(&mut self) {
+        self.option_schema_changed = true;
+        self.option_defaults = self
+            .registration
+            .options
+            .iter()
+            .filter_map(|option| {
+                CString::new(option.default.as_str())
+                    .ok()
+                    .map(|value| (option.key.clone(), value))
+            })
+            .collect();
+    }
+
+    fn set_variable(&mut self, key: String, value: CString) -> bool {
+        let valid = self.registration.options.iter().any(|option| {
+            option.key == key
+                && option
+                    .values
+                    .iter()
+                    .any(|row| row.key.as_bytes() == value.as_bytes())
+        });
+        if !valid {
+            return false;
+        }
+        let current = self
+            .config
+            .variables
+            .get(&key)
+            .or_else(|| self.option_defaults.get(&key));
+        self.variables_changed |= current != Some(&value);
+        self.config.variables.insert(key, value);
+        true
+    }
+
+    fn fastforwarding(&self) -> bool {
+        self.fastforward_override.map_or(
+            self.config.throttle_mode == abi::RETRO_THROTTLE_FAST_FORWARD,
+            |state| state.fastforward,
+        )
     }
 
     fn note(&mut self, diagnostic: Diagnostic) {
@@ -294,13 +426,15 @@ fn in_core<T>(callbacks: &RefCell<Callbacks>, phase: abi::Phase, call: impl FnOn
 }
 
 fn callback<T>(default: T, f: impl FnOnce(&mut Callbacks) -> T) -> T {
-    let current = ACTIVE.get();
-    // SAFETY: in_core installs a live RefCell for this thread until its scope
-    // ends. A callback outside that scope sees null; try_borrow_mut rejects reentry.
-    let Some(cell) = (unsafe { current.as_ref() }) else {
-        return default;
-    };
-    cell.try_borrow_mut().map_or(default, |mut ctx| f(&mut ctx))
+    ffi_boundary(None, || {
+        let current = ACTIVE.get();
+        // SAFETY: in_core installs a live RefCell for this thread until its scope
+        // ends. A callback outside that scope sees null; try_borrow_mut rejects reentry.
+        let cell = unsafe { current.as_ref() }?;
+        let mut ctx = cell.try_borrow_mut().ok()?;
+        Some(f(&mut ctx))
+    })
+    .unwrap_or(default)
 }
 
 /// Reduce the positive double's exact binary value to an integer numerator
@@ -407,7 +541,27 @@ unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> bool {
         if ctx.config.decline_environment {
             return false;
         }
-        if !abi::classify(command).is_some_and(|row| row.accepts(ctx.phase)) {
+        if command == abi::RETRO_ENVIRONMENT_SET_HW_RENDER {
+            // SAFETY: a non-null payload is the published hardware render request.
+            if let Some(request) = unsafe { data.cast::<abi::HwRenderCallback>().as_ref() } {
+                ctx.hw_render_requested = Some(frontend::hardware_name(*request));
+            }
+            return false;
+        }
+        // The visibility callback runs outside retro_run. It may read options
+        // and rebuild the menu from the core's current settings.
+        let menu_call = ctx.updating_option_display
+            && matches!(
+                command,
+                abi::RETRO_ENVIRONMENT_GET_VARIABLE
+                    | abi::RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION
+                    | abi::RETRO_ENVIRONMENT_SET_VARIABLES
+                    | abi::RETRO_ENVIRONMENT_SET_CORE_OPTIONS
+                    | abi::RETRO_ENVIRONMENT_SET_CORE_OPTIONS_INTL
+                    | abi::RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2
+                    | abi::RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2_INTL
+            );
+        if !menu_call && !abi::classify(command).is_some_and(|row| row.accepts(ctx.phase)) {
             ctx.note(Diagnostic::Environment {
                 command,
                 phase: ctx.phase,
@@ -444,9 +598,9 @@ unsafe fn dispatch(ctx: &mut Callbacks, command: u32, data: *mut c_void) -> bool
         }
         RETRO_ENVIRONMENT_GET_INPUT_BITMASKS => !ctx.config.disable_input_bitmask,
         RETRO_ENVIRONMENT_GET_INPUT_MAX_USERS => write(data, PORT_COUNT),
-        RETRO_ENVIRONMENT_GET_JIT_CAPABLE | RETRO_ENVIRONMENT_GET_FASTFORWARDING => {
-            write(data, false)
-        }
+        RETRO_ENVIRONMENT_GET_JIT_CAPABLE => write(data, false),
+        RETRO_ENVIRONMENT_GET_FASTFORWARDING => write(data, ctx.fastforwarding()),
+        RETRO_ENVIRONMENT_GET_INPUT_DEVICE_CAPABILITIES => write(data, input::CAPABILITIES),
         RETRO_ENVIRONMENT_GET_LIBRETRO_PATH => write(data, ctx.library_path.as_ptr()),
         RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY
         | RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY
@@ -470,11 +624,22 @@ unsafe fn dispatch(ctx: &mut Callbacks, command: u32, data: *mut c_void) -> bool
             ctx.shutdown = true;
             true
         }
-        RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2 => {
-            // SAFETY: the trusted core's v2 registration is borrowed by this call.
-            unsafe { ctx.registration.options(data.cast()) };
-            !ctx.config.options_without_categories
+        RETRO_ENVIRONMENT_SET_VARIABLES
+        | RETRO_ENVIRONMENT_SET_CORE_OPTIONS
+        | RETRO_ENVIRONMENT_SET_CORE_OPTIONS_INTL
+        | RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2
+        | RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2_INTL => {
+            // SAFETY: the core lends the selected version's registration, or null.
+            unsafe { register_options(ctx, command, data) }
         }
+        RETRO_ENVIRONMENT_SET_CORE_OPTIONS_UPDATE_DISPLAY_CALLBACK => {
+            // SAFETY: the core lends a readable callback table, or null to unset it.
+            ctx.option_display.callback =
+                unsafe { data.cast::<CoreOptionsUpdateDisplayCallback>().as_ref() }
+                    .and_then(|table| table.callback);
+            true
+        }
+        RETRO_ENVIRONMENT_SET_VARIABLE if data.is_null() => true,
         RETRO_ENVIRONMENT_GET_VARIABLE => {
             // SAFETY: the nullable payload is a writable variable with an input key.
             if let Some(variable) = unsafe { data.cast::<Variable>().as_mut() } {
@@ -483,11 +648,126 @@ unsafe fn dispatch(ctx: &mut Callbacks, command: u32, data: *mut c_void) -> bool
                     .config
                     .variables
                     .get(&key)
+                    .or_else(|| ctx.option_defaults.get(&key))
                     .map_or(ptr::null(), |value| value.as_ptr());
             }
             true
         }
         _ if data.is_null() => false,
+        RETRO_ENVIRONMENT_SET_SERIALIZATION_QUIRKS => {
+            // SAFETY: the command lends a writable 64-bit flag word.
+            let flags = unsafe { &mut *data.cast::<u64>() };
+            ctx.quirks = SerializationQuirks::from_bits(*flags);
+            *flags = ctx.quirks.to_bits();
+            if ctx.quirks.core_variable_size {
+                *flags |= RETRO_SERIALIZATION_QUIRK_FRONT_VARIABLE_SIZE;
+            }
+            true
+        }
+        RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY => {
+            // SAFETY: this command lends one option visibility record.
+            let display = unsafe { &*data.cast::<CoreOptionDisplay>() };
+            if display.key.is_null() {
+                return false;
+            }
+            ctx.option_visibility
+                .insert(string(display.key), display.visible);
+            true
+        }
+        RETRO_ENVIRONMENT_SET_VARIABLE => {
+            // SAFETY: the command lends one variable with two C strings.
+            let variable = unsafe { &*data.cast::<Variable>() };
+            if variable.key.is_null() || variable.value.is_null() {
+                return false;
+            }
+            // SAFETY: both checked pointers name NUL-terminated strings for this call.
+            let (key, value) =
+                unsafe { (CStr::from_ptr(variable.key), CStr::from_ptr(variable.value)) };
+            let Ok(key) = key.to_str() else { return false };
+            !key.is_empty()
+                && !value.is_empty()
+                && ctx.set_variable(key.to_owned(), value.to_owned())
+        }
+        RETRO_ENVIRONMENT_SET_KEYBOARD_CALLBACK => {
+            // SAFETY: the core lends a readable callback table.
+            ctx.keyboard = unsafe { data.cast::<KeyboardCallback>().read() }.callback;
+            true
+        }
+        RETRO_ENVIRONMENT_SET_ROTATION => {
+            // SAFETY: the core lends a readable C unsigned integer.
+            let rotation = unsafe { data.cast::<u32>().read() };
+            if rotation > 3 {
+                return false;
+            }
+            ctx.rotation = rotation;
+            true
+        }
+        RETRO_ENVIRONMENT_SET_PERFORMANCE_LEVEL => {
+            // SAFETY: the core lends a readable C unsigned integer.
+            ctx.performance_level = Some(unsafe { data.cast::<u32>().read() });
+            true
+        }
+        RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE => write(
+            data,
+            RumbleInterface {
+                set_rumble_state: Some(frontend::set_rumble_state),
+            },
+        ),
+        RETRO_ENVIRONMENT_GET_LED_INTERFACE => write(
+            data,
+            LedInterface {
+                set_led_state: Some(frontend::set_led_state),
+            },
+        ),
+        RETRO_ENVIRONMENT_GET_TARGET_REFRESH_RATE => {
+            write(data, ctx.config.target_refresh_rate.unwrap_or(60.0))
+        }
+        RETRO_ENVIRONMENT_GET_TARGET_SAMPLE_RATE => {
+            write(data, ctx.config.target_sample_rate.unwrap_or(48_000.0))
+        }
+        RETRO_ENVIRONMENT_GET_THROTTLE_STATE => write(
+            data,
+            ThrottleState {
+                mode: ctx.config.throttle_mode,
+                rate: ctx.config.throttle_rate,
+            },
+        ),
+        RETRO_ENVIRONMENT_SET_FASTFORWARDING_OVERRIDE => {
+            // SAFETY: the core lends a readable override record.
+            ctx.fastforward_override =
+                Some(unsafe { data.cast::<FastForwardingOverride>().read() });
+            true
+        }
+        RETRO_ENVIRONMENT_SET_AUDIO_BUFFER_STATUS_CALLBACK => {
+            // SAFETY: the core lends a readable callback table.
+            ctx.audio_buffer_status = unsafe { data.cast::<AudioBufferStatusCallback>().read() };
+            true
+        }
+        RETRO_ENVIRONMENT_SET_MINIMUM_AUDIO_LATENCY => {
+            // SAFETY: the core lends a readable C unsigned integer.
+            ctx.min_audio_latency_ms = unsafe { data.cast::<u32>().read() };
+            true
+        }
+        RETRO_ENVIRONMENT_GET_USERNAME => write(
+            data,
+            ctx.config.username.as_deref().unwrap_or(c"Player").as_ptr(),
+        ),
+        RETRO_ENVIRONMENT_SET_FRAME_TIME_CALLBACK => {
+            // SAFETY: the core lends a readable callback table.
+            ctx.frame_time = unsafe { data.cast::<FrameTimeCallback>().read() };
+            true
+        }
+        RETRO_ENVIRONMENT_GET_PERF_INTERFACE => write(data, frontend::PERF),
+        RETRO_ENVIRONMENT_GET_VFS_INTERFACE => {
+            // SAFETY: the command lends a writable negotiation structure.
+            let info = unsafe { &mut *data.cast::<VfsInterfaceInfo>() };
+            if info.required_interface_version > 3 {
+                return false;
+            }
+            info.required_interface_version = 3;
+            info.iface = ptr::from_ref(&vfs::INTERFACE).cast_mut();
+            true
+        }
         RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION => write(data, 2u32),
         RETRO_ENVIRONMENT_GET_LOG_INTERFACE => ctx
             .config
@@ -500,6 +780,10 @@ unsafe fn dispatch(ctx: &mut Callbacks, command: u32, data: *mut c_void) -> bool
             // SAFETY: the trusted core supplies a terminated array.
             unsafe { ctx.registration.controllers(data.cast()) };
             true
+        }
+        RETRO_ENVIRONMENT_SET_SUBSYSTEM_INFO => {
+            // SAFETY: the core supplies a terminated table with counted subtables.
+            unsafe { ctx.registration.subsystems(data.cast()) }
         }
         RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS => {
             // SAFETY: the trusted core supplies a terminated array.
@@ -527,9 +811,25 @@ unsafe fn dispatch(ctx: &mut Callbacks, command: u32, data: *mut c_void) -> bool
         RETRO_ENVIRONMENT_GET_GAME_INFO_EXT => {
             !ctx.extended_game.is_null() && write(data, ctx.extended_game)
         }
+        RETRO_ENVIRONMENT_GET_DISK_CONTROL_INTERFACE_VERSION => write(data, 1u32),
         RETRO_ENVIRONMENT_SET_DISK_CONTROL_INTERFACE => {
-            // SAFETY: the core passes a readable callback table.
-            ctx.disk = Some(unsafe { data.cast::<DiskControlCallback>().read() });
+            // SAFETY: the core lends a readable v0 callback table.
+            let disk = unsafe { data.cast::<DiskControlCallback>().read() };
+            ctx.disk = Some(DiskControlExtCallback {
+                set_eject_state: disk.set_eject_state,
+                get_eject_state: disk.get_eject_state,
+                get_image_index: disk.get_image_index,
+                set_image_index: disk.set_image_index,
+                get_num_images: disk.get_num_images,
+                replace_image_index: disk.replace_image_index,
+                add_image_index: disk.add_image_index,
+                ..DiskControlExtCallback::default()
+            });
+            true
+        }
+        RETRO_ENVIRONMENT_SET_DISK_CONTROL_EXT_INTERFACE => {
+            // SAFETY: the core lends a readable v1 callback table.
+            ctx.disk = Some(unsafe { data.cast::<DiskControlExtCallback>().read() });
             true
         }
         RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME => {
@@ -570,20 +870,40 @@ unsafe fn dispatch(ctx: &mut Callbacks, command: u32, data: *mut c_void) -> bool
                 .is_some_and(|av| geometry(request, av).is_some())
         }
         RETRO_ENVIRONMENT_GET_MESSAGE_INTERFACE_VERSION => write(data, 1u32),
+        RETRO_ENVIRONMENT_SET_MESSAGE => {
+            // SAFETY: the core lends a legacy message and its text.
+            let raw = unsafe { data.cast::<LegacyMessage>().read() };
+            frontend::queue_message(
+                ctx,
+                Message {
+                    text: string(raw.msg),
+                    duration: frontend::duration_ms(raw.frames, ctx.av),
+                    priority: 0,
+                    level: 1,
+                    target: RETRO_MESSAGE_TARGET_OSD,
+                    kind: RETRO_MESSAGE_TYPE_NOTIFICATION,
+                    progress: -1,
+                },
+            );
+            true
+        }
         RETRO_ENVIRONMENT_SET_MESSAGE_EXT => {
             // SAFETY: the non-null payload is a readable retro_message_ext
             // whose string lives for the call. Its enum members are read as
             // the integers they are.
             let raw = unsafe { data.cast::<MessageExt>().read() };
-            ctx.messages.push(Message {
-                text: string(raw.msg),
-                duration: raw.duration,
-                priority: raw.priority,
-                level: raw.level.0,
-                target: raw.target.0,
-                kind: raw.kind.0,
-                progress: raw.progress,
-            });
+            frontend::queue_message(
+                ctx,
+                Message {
+                    text: string(raw.msg),
+                    duration: raw.duration,
+                    priority: raw.priority,
+                    level: raw.level.0,
+                    target: raw.target.0,
+                    kind: raw.kind.0,
+                    progress: raw.progress,
+                },
+            );
             true
         }
         RETRO_ENVIRONMENT_SET_MEMORY_MAPS => {
@@ -635,6 +955,38 @@ unsafe fn dispatch(ctx: &mut Callbacks, command: u32, data: *mut c_void) -> bool
         }
         _ => false,
     }
+}
+
+unsafe fn register_options(ctx: &mut Callbacks, command: u32, data: *mut c_void) -> bool {
+    // SAFETY: each command borrows the corresponding ABI table from the core.
+    unsafe {
+        match command {
+            abi::RETRO_ENVIRONMENT_SET_VARIABLES => ctx.registration.options_v0(data.cast()),
+            abi::RETRO_ENVIRONMENT_SET_CORE_OPTIONS => ctx.registration.options_v1(data.cast()),
+            abi::RETRO_ENVIRONMENT_SET_CORE_OPTIONS_INTL => {
+                let us = data
+                    .cast::<abi::CoreOptionsIntl>()
+                    .as_ref()
+                    .map_or(ptr::null(), |row| row.us.cast_const());
+                ctx.registration.options_v1(us);
+            }
+            abi::RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2 => ctx.registration.options(data.cast()),
+            abi::RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2_INTL => {
+                let us = data
+                    .cast::<abi::CoreOptionsV2Intl>()
+                    .as_ref()
+                    .map_or(ptr::null(), |row| row.us.cast_const());
+                ctx.registration.options(us);
+            }
+            _ => return false,
+        }
+    }
+    ctx.rebuild_option_defaults();
+    !matches!(
+        command,
+        abi::RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2
+            | abi::RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2_INTL
+    ) || !ctx.config.options_without_categories
 }
 
 unsafe extern "C" fn video(data: *const c_void, width: u32, height: u32, pitch: usize) {
@@ -741,7 +1093,10 @@ unsafe extern "C" fn input_poll() {
     callback((), |ctx| {
         if ctx.control.is_some() {
             if ctx.input_stats.polls == 0 {
-                ctx.latched_pad = ctx.pending_pad;
+                ctx.latched_input = ctx.pending_input;
+                ctx.pending_input
+                    .iter_mut()
+                    .for_each(PortInput::clear_motion);
             }
             ctx.input_stats.polls += 1;
         }
@@ -751,24 +1106,25 @@ unsafe extern "C" fn input_poll() {
 unsafe extern "C" fn input_state(port: u32, device: u32, index: u32, id: u32) -> i16 {
     callback(0, |ctx| {
         let port = port as usize;
-        if ctx.control.is_none()
-            || ctx.input_stats.polls == 0
-            || device != abi::RETRO_DEVICE_JOYPAD
-            || index != 0
-            || ctx
-                .devices
-                .get(port)
-                .is_none_or(|device| device & 255 != abi::RETRO_DEVICE_JOYPAD)
-        {
+        if ctx.control.is_none() || ctx.input_stats.polls == 0 || port >= PORTS {
             return 0;
         }
-        let buttons = ctx.latched_pad[port];
+        let device = device & 0xff;
+        let input = ctx.latched_input[port];
+        if device != abi::RETRO_DEVICE_JOYPAD {
+            return ctx
+                .av
+                .map_or(0, |av| input.read(device, index, id, av, ctx.menacer[port]));
+        }
+        if index != 0 || ctx.devices[port] & 0xff != abi::RETRO_DEVICE_JOYPAD {
+            return 0;
+        }
         if id == abi::RETRO_DEVICE_ID_JOYPAD_MASK {
             ctx.input_stats.mask_reads += 1;
-            i16::from_ne_bytes(buttons.to_ne_bytes())
+            i16::from_ne_bytes(input.pad.to_ne_bytes())
         } else {
             ctx.input_stats.button_reads += 1;
-            i16::from(buttons.checked_shr(id).unwrap_or_default() & 1 != 0)
+            i16::from(input.pad.checked_shr(id).unwrap_or_default() & 1 != 0)
         }
     })
 }
@@ -812,6 +1168,8 @@ core_functions! {
     serialize_size: SerializeSize,
     serialize: Serialize,
     unserialize: Unserialize,
+    cheat_reset: CheatReset,
+    cheat_set: CheatSet,
     reset: Reset,
     unload_game: UnloadGame,
     deinit: Deinit,
@@ -864,6 +1222,9 @@ pub struct LibretroSession {
     selected: BTreeMap<String, String>,
     content: Content,
     pcm_index: u64,
+    frame_index: u64,
+    initial_state_size: Option<usize>,
+    levels: Vec<Level>,
     memory: Vec<MemoryDescriptor>,
     _library: Library,
     _image: ImageLease,
@@ -879,6 +1240,62 @@ fn string(ptr: *const std::ffi::c_char) -> String {
     unsafe { CStr::from_ptr(ptr) }
         .to_string_lossy()
         .into_owned()
+}
+
+fn read_system_info(
+    api_version: abi::ApiVersion,
+    get_system_info: abi::GetSystemInfo,
+) -> Result<(CoreInfo, bool), LoadError> {
+    // SAFETY: the live trusted library supplies the libretro entry point.
+    let version = unsafe { api_version() };
+    if version != abi::RETRO_API_VERSION {
+        return Err(LoadError::Version(version));
+    }
+    let mut raw = abi::SystemInfo {
+        library_name: ptr::null(),
+        library_version: ptr::null(),
+        valid_extensions: ptr::null(),
+        need_fullpath: false,
+        block_extract: false,
+    };
+    // SAFETY: raw is writable for the duration of this call.
+    unsafe { get_system_info(&raw mut raw) };
+    let info = CoreInfo {
+        name: string(raw.library_name),
+        version: string(raw.library_version),
+        build_id: String::new(),
+        systems: Vec::new(),
+        content_types: string(raw.valid_extensions)
+            .split('|')
+            .filter(|extension| !extension.is_empty())
+            .map(str::to_owned)
+            .collect(),
+    };
+    Ok((info, raw.need_fullpath))
+}
+
+const API_VERSION_SYMBOL: &str = "retro_api_version";
+const SYSTEM_INFO_SYMBOL: &str = "retro_get_system_info";
+
+/// Reads core metadata without initializing a session or loading content.
+///
+/// # Safety
+/// The caller must trust the library as native code. Its metadata functions
+/// must follow the libretro signatures and supply valid strings.
+///
+/// # Errors
+/// Returns path, library, symbol, or API version errors from the probe.
+pub unsafe fn probe_info(path: &Path) -> Result<CoreInfo, LoadError> {
+    let path = path.canonicalize().map_err(LoadError::Path)?;
+    // SAFETY: the caller accepts loading the trusted native library.
+    let library = unsafe { Library::new(path) }.map_err(LoadError::Library)?;
+    // SAFETY: the trusted library exports this symbol at its ABI type.
+    let api = unsafe { library.get::<abi::ApiVersion>(API_VERSION_SYMBOL.as_bytes()) }
+        .map_err(|error| LoadError::Symbol(API_VERSION_SYMBOL, error))?;
+    // SAFETY: the trusted library exports this symbol at its ABI type.
+    let info = unsafe { library.get::<abi::GetSystemInfo>(SYSTEM_INFO_SYMBOL.as_bytes()) }
+        .map_err(|error| LoadError::Symbol(SYSTEM_INFO_SYMBOL, error))?;
+    read_system_info(*api, *info).map(|(info, _)| info)
 }
 
 impl LibretroSession {
@@ -903,53 +1320,42 @@ impl LibretroSession {
         let library = unsafe { Library::new(path) }.map_err(LoadError::Library)?;
         let functions = Functions::load(&library)?;
         let image = ImageLease::acquire(&functions)?;
-        // SAFETY: the published entry point takes no arguments and is callable before init.
-        let version = unsafe { (functions.api_version)() };
-        if version != abi::RETRO_API_VERSION {
-            return Err(LoadError::Version(version));
-        }
-        let mut raw = abi::SystemInfo {
-            library_name: ptr::null(),
-            library_version: ptr::null(),
-            valid_extensions: ptr::null(),
-            need_fullpath: false,
-            block_extract: false,
-        };
-        // SAFETY: raw is writable for the duration of this call.
-        unsafe { (functions.get_system_info)(&raw mut raw) };
-        let info = CoreInfo {
-            name: string(raw.library_name),
-            version: string(raw.library_version),
-            build_id: String::new(),
-            systems: Vec::new(),
-            content_types: string(raw.valid_extensions)
-                .split('|')
-                .filter(|extension| !extension.is_empty())
-                .map(str::to_owned)
-                .collect(),
-        };
-        let selected = config
-            .variables
-            .iter()
-            .filter_map(|(key, value)| Some((key.clone(), value.to_str().ok()?.to_owned())))
-            .collect();
+        let (info, need_fullpath) =
+            read_system_info(functions.api_version, functions.get_system_info)?;
         let mut session = Self {
             functions,
             lifecycle: Lifecycle::New,
             callbacks: RefCell::new(Callbacks::new(config, c_path)),
             info,
             registration: Registration::default(),
-            selected,
+            selected: BTreeMap::new(),
             content,
             pcm_index: 0,
+            frame_index: 0,
+            initial_state_size: None,
+            levels: Vec::new(),
             memory: Vec::new(),
             _library: library,
             _image: image,
             _thread: PhantomData,
         };
         // SAFETY: the table stays live and handlers use the ABI signatures.
-        unsafe { session.boot(raw.need_fullpath)? };
-        session.registration = std::mem::take(&mut session.callbacks.get_mut().registration);
+        unsafe { session.boot(need_fullpath)? };
+        let ctx = session.callbacks.get_mut();
+        session.registration = ctx.registration.clone();
+        ctx.option_schema_changed = false;
+        let _ = session.refresh_option_display();
+        // Remember the first nonzero size once the core is ready. Some cores
+        // report zero until they have run, so a failed query stays retryable.
+        let initial_context = if session.serialization_quirks().single_session {
+            StateContext::SameInstance
+        } else {
+            StateContext::File
+        };
+        let _ = session.state_size(initial_context);
+        session
+            .levels
+            .clone_from(&session.callbacks.get_mut().levels);
         session.memory = session.memory_descriptors();
         Ok(session)
     }
@@ -1001,7 +1407,7 @@ impl LibretroSession {
             }
             _ => {}
         }
-        if need_fullpath && let Some(game) = game.as_mut() {
+        if let Some(game) = game.as_mut().filter(|_| need_fullpath) {
             game.data = ptr::null();
             game.size = 0;
         }
@@ -1031,7 +1437,10 @@ impl LibretroSession {
         });
         self.callbacks.get_mut().extended_game = ptr::null();
         if !loaded {
-            return Err(LoadError::ContentRefused);
+            return Err(self.callbacks.get_mut().hw_render_requested.take().map_or(
+                LoadError::ContentRefused,
+                LoadError::HardwareRenderUnsupported,
+            ));
         }
         self.lifecycle = Lifecycle::Loaded;
         let mut raw = abi::SystemAvInfo::default();
@@ -1040,10 +1449,191 @@ impl LibretroSession {
             unsafe { (functions.get_system_av_info)(&raw mut raw) };
         });
         self.callbacks.get_mut().av = Some(av_info(raw).ok_or(LoadError::InvalidAvInfo)?);
-        for port in 0..PORT_COUNT {
+        let registration = &self.callbacks.get_mut().registration;
+        let initial_ports = if registration.controllers_registered {
+            registration
+                .controllers
+                .iter()
+                .filter(|devices| !devices.is_empty())
+                .count()
+                .clamp(1, PORTS)
+        } else {
+            2
+        };
+        for port in 0..u32::try_from(initial_ports).unwrap_or(PORT_COUNT) {
             self.set_port(port, abi::RETRO_DEVICE_JOYPAD);
         }
         Ok(())
+    }
+
+    #[must_use]
+    pub fn serialization_quirks(&self) -> SerializationQuirks {
+        self.callbacks.borrow().quirks
+    }
+
+    #[must_use]
+    pub fn can_save_to_file(&mut self) -> bool {
+        !self.serialization_quirks().single_session && self.state_size(StateContext::File).is_ok()
+    }
+
+    #[must_use]
+    pub fn can_rewind(&mut self) -> bool {
+        self.state_size(StateContext::SameInstance).is_ok()
+    }
+
+    #[must_use]
+    pub fn rewind_inexact(&self) -> bool {
+        self.serialization_quirks().incomplete
+    }
+
+    #[must_use]
+    pub fn can_run_ahead(&mut self) -> bool {
+        !self.rewind_inexact() && self.can_rewind()
+    }
+
+    #[must_use]
+    pub fn is_option_visible(&self, key: &str) -> bool {
+        self.callbacks
+            .borrow()
+            .option_visibility
+            .get(key)
+            .copied()
+            .unwrap_or(true)
+    }
+
+    /// Asks the core to recompute dynamic option visibility.
+    pub fn refresh_option_display(&mut self) -> bool {
+        let callback = self.callbacks.get_mut().option_display.callback;
+        let changed = callback.is_some_and(|callback| {
+            self.callbacks.get_mut().updating_option_display = true;
+            // SAFETY: the callback belongs to the loaded image and runs between frames.
+            let changed = in_core(&self.callbacks, abi::Phase::Ready, || unsafe { callback() });
+            self.callbacks.get_mut().updating_option_display = false;
+            changed
+        });
+        self.sync_options();
+        changed
+    }
+
+    fn sync_options(&mut self) {
+        let ctx = self.callbacks.get_mut();
+        if std::mem::take(&mut ctx.option_schema_changed) {
+            self.registration
+                .categories
+                .clone_from(&ctx.registration.categories);
+            self.registration
+                .options
+                .clone_from(&ctx.registration.options);
+        }
+        self.selected = ctx
+            .config
+            .variables
+            .iter()
+            .filter_map(|(key, value)| Some((key.clone(), value.to_str().ok()?.to_owned())))
+            .collect();
+    }
+
+    /// Sets the pending stick axes for the next input latch.
+    ///
+    /// # Errors
+    /// Returns unsupported for an out-of-range port or stick index.
+    pub fn set_analog(&mut self, port: u32, index: u32, x: i16, y: i16) -> Result<(), EventError> {
+        let stick = self
+            .pending_port(port)?
+            .analog
+            .get_mut(index as usize)
+            .ok_or(EventError::Unsupported)?;
+        *stick = [x, y];
+        Ok(())
+    }
+
+    /// Delivers a keyboard transition to the callback registered by the core.
+    pub fn send_key(&mut self, down: bool, keycode: u32, character: u32, modifiers: u16) -> bool {
+        let Some(callback) = self.callbacks.get_mut().keyboard else {
+            return false;
+        };
+        in_core(&self.callbacks, abi::Phase::Ready, || {
+            // SAFETY: the callback belongs to the loaded image and runs between frames.
+            unsafe { callback(down, keycode, character, modifiers) };
+        });
+        true
+    }
+
+    /// Sets one libretro pointer sample in normalized screen coordinates.
+    ///
+    /// # Errors
+    /// Returns unsupported for an out-of-range port.
+    pub fn set_pointer(
+        &mut self,
+        port: u32,
+        x: i16,
+        y: i16,
+        pressed: bool,
+    ) -> Result<(), EventError> {
+        self.pending_port(port)?.pointer = Some(Pointer { x, y, pressed });
+        Ok(())
+    }
+
+    fn pending_port(&mut self, port: u32) -> Result<&mut PortInput, EventError> {
+        self.callbacks
+            .get_mut()
+            .pending_input
+            .get_mut(port as usize)
+            .ok_or(EventError::Unsupported)
+    }
+
+    #[must_use]
+    pub fn rotation(&self) -> u32 {
+        self.callbacks.borrow().rotation
+    }
+
+    #[must_use]
+    pub fn led_state(&self, led: i32) -> i32 {
+        self.callbacks
+            .borrow()
+            .leds
+            .get(&led)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    #[must_use]
+    pub fn performance_level(&self) -> Option<u32> {
+        self.callbacks.borrow().performance_level
+    }
+
+    #[must_use]
+    pub fn subsystems(&self) -> &[SubsystemDescription] {
+        &self.registration.subsystems
+    }
+
+    #[must_use]
+    pub fn disc_label(&self, index: u32) -> Option<String> {
+        let get = self.callbacks.borrow().disk?.get_image_label?;
+        self.disc_text(index, get)
+    }
+
+    #[must_use]
+    pub fn disc_path(&self, index: u32) -> Option<String> {
+        let get = self.callbacks.borrow().disk?.get_image_path?;
+        self.disc_text(index, get)
+    }
+
+    fn disc_text(
+        &self,
+        index: u32,
+        get: unsafe extern "C" fn(u32, *mut c_char, usize) -> bool,
+    ) -> Option<String> {
+        let mut buffer = vec![0_u8; 4096];
+        let success = in_core(&self.callbacks, abi::Phase::Ready, || {
+            // SAFETY: the callback belongs to the loaded image and buffer is writable.
+            unsafe { get(index, buffer.as_mut_ptr().cast(), buffer.len()) }
+        });
+        if !success {
+            return None;
+        }
+        let text = CStr::from_bytes_until_nul(&buffer).ok()?;
+        Some(text.to_string_lossy().into_owned())
     }
 
     #[must_use]
@@ -1076,7 +1666,7 @@ impl LibretroSession {
         self.callbacks.borrow().shutdown
     }
 
-    /// Every `SET_MESSAGE_EXT` call since the library was opened.
+    /// Every legacy or extended message since the library was opened.
     #[must_use]
     pub fn messages(&self) -> Vec<Message> {
         self.callbacks.borrow().messages.clone()
@@ -1116,8 +1706,10 @@ impl LibretroSession {
             .iter()
             .map(|option| (option.key.clone(), option.default.clone()))
             .collect();
-        for (key, value) in &self.selected {
-            snapshot.insert(key.clone(), value.clone());
+        for (key, value) in &self.callbacks.borrow().config.variables {
+            if let Ok(value) = value.to_str() {
+                snapshot.insert(key.clone(), value.to_owned());
+            }
         }
         snapshot.into_iter().collect()
     }
@@ -1180,6 +1772,38 @@ impl LibretroSession {
         Some(unsafe { std::slice::from_raw_parts_mut(data.cast::<u8>(), size) })
     }
 
+    pub fn save_ram(&mut self) -> Option<&[u8]> {
+        self.memory_data(abi::RETRO_MEMORY_SAVE_RAM)
+            .map(|bytes| &*bytes)
+    }
+
+    pub fn load_save_ram(&mut self, bytes: &[u8]) -> bool {
+        let Some(dst) = self.memory_data(abi::RETRO_MEMORY_SAVE_RAM) else {
+            return false;
+        };
+        let len = dst.len().min(bytes.len());
+        dst[..len].copy_from_slice(&bytes[..len]);
+        true
+    }
+
+    pub fn cheat_reset(&mut self) {
+        in_core(&self.callbacks, abi::Phase::Ready, || {
+            // SAFETY: content is loaded and the call runs between frames.
+            unsafe { (self.functions.cheat_reset)() };
+        });
+    }
+
+    pub fn cheat_set(&mut self, index: u32, enabled: bool, code: &str) -> bool {
+        let Ok(code) = CString::new(code) else {
+            return false;
+        };
+        in_core(&self.callbacks, abi::Phase::Ready, || {
+            // SAFETY: content is loaded and code lives through the call.
+            unsafe { (self.functions.cheat_set)(index, enabled, code.as_ptr()) };
+        });
+        true
+    }
+
     /// `top_ext_query`, resolved through the interface the core registered
     /// with `SET_PROC_ADDRESS_CALLBACK` (ADR-0006 §1.4).
     #[must_use]
@@ -1223,7 +1847,11 @@ impl LibretroSession {
     }
 
     fn set_port(&mut self, port: u32, device: u32) {
-        self.callbacks.get_mut().devices[port as usize] = device;
+        let ctx = self.callbacks.get_mut();
+        ctx.devices[port as usize] = device;
+        ctx.menacer[port as usize] = ctx.registration.controllers[port as usize]
+            .iter()
+            .any(|entry| entry.id == device && entry.label.eq_ignore_ascii_case("Menacer"));
         in_core(&self.callbacks, abi::Phase::Ready, || {
             // SAFETY: boot completed and the port and device are supported.
             unsafe { (self.functions.set_controller_port_device)(port, device) };
@@ -1240,9 +1868,12 @@ impl LibretroSession {
     /// `retro_serialize_size` as the core answers it in `state`'s context.
     ///
     /// # Errors
-    /// Returns unsupported for managed states and for a core that reports 0.
+    /// Returns unsupported for managed states, single-session state files,
+    /// or a core that reports 0. Returns invalid if a fixed-size state grows.
     pub fn state_size(&mut self, state: StateContext) -> Result<usize, StateError> {
-        if state == StateContext::SameInstanceManaged {
+        if state == StateContext::SameInstanceManaged
+            || (state == StateContext::File && self.serialization_quirks().single_session)
+        {
             return Err(StateError::Unsupported);
         }
         let size = self.in_state(state, |f| {
@@ -1251,6 +1882,10 @@ impl LibretroSession {
         });
         if size == 0 {
             return Err(StateError::Unsupported);
+        }
+        let initial = *self.initial_state_size.get_or_insert(size);
+        if size > initial && !self.serialization_quirks().core_variable_size {
+            return Err(StateError::Invalid);
         }
         Ok(size)
     }
@@ -1360,6 +1995,13 @@ impl MediaControl for LibretroSession {
     }
 }
 
+fn event_control_error(error: ControlError) -> EventError {
+    match error {
+        ControlError::Invalid | ControlError::Unsupported => EventError::Unsupported,
+        ControlError::Refused => EventError::Refused,
+    }
+}
+
 impl CoreSession for LibretroSession {
     fn info(&self) -> &CoreInfo {
         &self.info
@@ -1378,6 +2020,7 @@ impl CoreSession for LibretroSession {
         self.callbacks.borrow().av.expect("loaded AV info")
     }
     fn options(&mut self) -> &mut dyn OptionSet {
+        self.sync_options();
         self
     }
     fn ports(&mut self) -> &mut dyn PortSet {
@@ -1390,7 +2033,7 @@ impl CoreSession for LibretroSession {
         self
     }
     fn levels(&self) -> Option<&[Level]> {
-        Some(&[])
+        Some(&self.levels)
     }
     fn integrity(&self) -> IntegrityReport {
         IntegrityReport::default()
@@ -1408,31 +2051,37 @@ impl CoreSession for LibretroSession {
         }
         match event.kind {
             HostEventKind::Pad { port, buttons } => {
-                let pad = self
-                    .callbacks
-                    .get_mut()
-                    .pending_pad
-                    .get_mut(port as usize)
-                    .ok_or(EventError::Unsupported)?;
-                *pad = buttons;
+                self.pending_port(port)?.pad = buttons;
+                Ok(())
+            }
+            HostEventKind::Mouse {
+                port,
+                dx,
+                dy,
+                buttons,
+            } => {
+                self.pending_port(port)?.mouse.add_motion(dx, dy, buttons);
+                Ok(())
+            }
+            HostEventKind::Gun {
+                port,
+                secondary,
+                input,
+            } => {
+                self.pending_port(port)?.guns[usize::from(secondary)] = input;
                 Ok(())
             }
             HostEventKind::Reset(kind) => self.reset(kind),
+            HostEventKind::DiscEjected(open) => self.set_ejected(open).map_err(event_control_error),
+            HostEventKind::DiscIndex(index) => {
+                self.set_image_index(index).map_err(event_control_error)
+            }
             HostEventKind::Option { key, value } => {
-                let option = self
-                    .registration
-                    .options
-                    .iter()
-                    .find(|row| row.key == key)
-                    .ok_or(EventError::Unsupported)?;
-                if !option.values.iter().any(|row| row.key == value) {
+                let c_value = CString::new(value).map_err(|_| EventError::Unsupported)?;
+                if !self.callbacks.get_mut().set_variable(key, c_value) {
                     return Err(EventError::Unsupported);
                 }
-                let ctx = self.callbacks.get_mut();
-                let c_value = CString::new(value.as_str()).map_err(|_| EventError::Unsupported)?;
-                ctx.config.variables.insert(key.clone(), c_value);
-                self.selected.insert(key, value);
-                ctx.variables_changed = true;
+                let _ = self.refresh_option_display();
                 Ok(())
             }
             _ => Err(EventError::Unsupported),
@@ -1452,12 +2101,46 @@ impl CoreSession for LibretroSession {
         ctx.audio_stats = AudioStats::default();
         ctx.audio_spans.clear();
         ctx.pcm.clear();
+        let speculative = ctl.phase == ExecutionPhase::Speculative;
+        let saved_outputs =
+            speculative.then(|| (ctx.levels.clone(), ctx.leds.clone(), ctx.pending_input));
+        let frame_time = ctx.frame_time;
+        let audio_status = ctx.audio_buffer_status.callback;
+        let usec = frontend::frame_time(ctx.av, frame_time.reference);
         in_core(&self.callbacks, abi::Phase::Run, || {
-            // SAFETY: content is loaded, on its owning thread.
-            unsafe { (self.functions.run)() };
+            // SAFETY: content is loaded, on its owning thread. The headless
+            // host forwards PCM synchronously, with no asynchronous audio queue.
+            unsafe {
+                if let Some(status) = audio_status {
+                    status(false, 0, false);
+                }
+                if let Some(time) = frame_time.callback {
+                    time(usec);
+                }
+                (self.functions.run)();
+            }
         });
         let ctx = self.callbacks.get_mut();
         ctx.control = None;
+        if let Some((levels, leds, inputs)) = saved_outputs {
+            ctx.levels = levels;
+            ctx.leds = leds;
+            ctx.pending_input = inputs;
+        } else {
+            ctx.pending_input
+                .iter_mut()
+                .for_each(PortInput::clear_motion);
+            self.levels.clone_from(&ctx.levels);
+        }
+        frontend::stage_messages(
+            &mut ctx.pending_messages,
+            ctl.phase,
+            self.frame_index,
+            out.effects,
+        );
+        if !speculative {
+            self.frame_index = self.frame_index.saturating_add(1);
+        }
         if ctl.video && ctx.video_calls == 0 {
             ctx.note(Diagnostic::MissingVideo);
         } else if ctx.video_calls > 1 {
@@ -1504,7 +2187,9 @@ impl CoreSession for LibretroSession {
         let StateSource::Bytes(bytes) = src else {
             return Err(StateError::Unsupported);
         };
-        if ctx == StateContext::SameInstanceManaged {
+        if ctx == StateContext::SameInstanceManaged
+            || (ctx == StateContext::File && self.serialization_quirks().single_session)
+        {
             return Err(StateError::Unsupported);
         }
         let done = self.in_state(ctx, |f| {

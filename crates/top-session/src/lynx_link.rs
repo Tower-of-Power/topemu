@@ -31,6 +31,11 @@ use crate::{
     system::stopped,
 };
 
+mod netplay;
+pub use netplay::{
+    LynxNetplayError, LynxNetplayInput, LynxNetplayOutcome, LynxNetplaySession, LynxPeerIdentity,
+};
+
 const HZ: u32 = 48_000;
 const LINK_HZ: NonZeroU64 = NonZeroU64::new(16_000_000).unwrap();
 const NOMINAL_FPS: Ratio = ratio(200_000, 3_339);
@@ -741,6 +746,19 @@ impl LynxLinkSession {
     fn run_frame_into(&mut self, sink: Option<&mut dyn AudioSink>) -> Result<Time, EventError> {
         self.feed_playback()?;
         let end = self.advance(true).map_err(|_| EventError::Refused)?;
+        self.update_digests();
+        if !self.detached && self.active_integrity_claim() != Some(IntegrityClaim::Verify) {
+            for (seat, host) in LynxSeat::ALL.into_iter().zip(&mut self.seats) {
+                host.stage(&mut self.system, seat);
+            }
+        }
+        if let Some(sink) = sink {
+            self.deliver_pcm(sink);
+        }
+        Ok(end)
+    }
+
+    fn update_digests(&mut self) {
         for (seat, digest) in LynxSeat::ALL.into_iter().zip(&mut self.digests) {
             let pcm = &self.pcm[seat.index()];
             *digest = LynxLinkDigests {
@@ -753,22 +771,17 @@ impl LynxLinkSession {
                     .flatten(),
             };
         }
-        if !self.detached && self.active_integrity_claim() != Some(IntegrityClaim::Verify) {
-            for (seat, host) in LynxSeat::ALL.into_iter().zip(&mut self.seats) {
-                host.stage(&mut self.system, seat);
-            }
+    }
+
+    fn deliver_pcm(&self, sink: &mut dyn AudioSink) {
+        let pcm = &self.pcm[self.focus.index()];
+        if !pcm.frames.is_empty() {
+            sink.push(PcmBatch {
+                first: pcm.first,
+                rate: RATE,
+                frames: &pcm.frames,
+            });
         }
-        if let Some(sink) = sink {
-            let pcm = &self.pcm[self.focus.index()];
-            if !pcm.frames.is_empty() {
-                sink.push(PcmBatch {
-                    first: pcm.first,
-                    rate: RATE,
-                    frames: &pcm.frames,
-                });
-            }
-        }
-        Ok(end)
     }
 
     fn advance(&mut self, retained: bool) -> Result<Time, StateError> {
@@ -1162,15 +1175,25 @@ struct MovieEntry {
 }
 
 fn admit(system: &mut System<LynxLink>, entry: MovieEntry) -> Result<(), EventError> {
+    submit_input(
+        system,
+        entry.seat,
+        entry.at,
+        LynxInput::Pad {
+            buttons: entry.buttons,
+            pause: entry.pause,
+        },
+    )
+}
+
+fn submit_input(
+    system: &mut System<LynxLink>,
+    seat: LynxSeat,
+    at: Time,
+    input: LynxInput,
+) -> Result<(), EventError> {
     system
-        .submit_lynx_link(
-            entry.seat,
-            entry.at,
-            LynxInput::Pad {
-                buttons: entry.buttons,
-                pause: entry.pause,
-            },
-        )
+        .submit_lynx_link(seat, at, input)
         .map_err(|error| match error {
             SubmitError::Past => EventError::Past,
             SubmitError::Full => EventError::Full,
@@ -1645,26 +1668,88 @@ mod tests {
         }
     }
 
-    #[test]
-    #[allow(clippy::too_many_lines)]
-    fn lynx_link_eight_seat_split_restore_and_isolated_saves() {
-        let image = fixture();
-        let sha256 = Sha256::digest(&image).into();
+    fn fixture_cart(image: &[u8]) -> Resolved<'_> {
         let mut geometry = Geometry::EMPTY;
         geometry.banks[2] = Bank {
             kind: BankKind::PersistentRam,
             blocks: 256,
             page_size: 32,
         };
-        let cart = resolve(
-            &image,
+        resolve(
+            image,
             ResolveOptions {
                 geometry: Some(geometry),
                 eeprom: Some(Eeprom::Microwire(EepromChip::C46, EepromOrg::X16)),
                 ..ResolveOptions::default()
             },
         )
-        .unwrap();
+        .unwrap()
+    }
+
+    #[test]
+    fn netplay_eight_seat_rollback_keeps_writes_in_the_guest() {
+        let image = fixture();
+        let cart = fixture_cart(&image);
+        let sha256 = Sha256::digest(&image).into();
+        let seats = LynxSeat::ALL.map(|_| LynxLinkSeatBoot {
+            cart: &cart,
+            image_sha256: sha256,
+            config: LynxConfig::default(),
+            boot: None,
+            initial: LynxInitialSaves::default(),
+        });
+        let session = LynxLinkSession::boot(seats, LynxSeat::A, None, NonZeroU64::MIN).unwrap();
+        let mut netplay = LynxNetplaySession::new(session, 1).unwrap();
+        let opening = netplay.export_resync_state().unwrap();
+        for seat in &LynxSeat::ALL[..7] {
+            netplay
+                .receive_input(*seat, 0, LynxNetplayInput::default())
+                .unwrap();
+        }
+        let mut sink = Sink::default();
+        assert_eq!(netplay.step_field(&mut sink).unwrap(), Some(0));
+        assert_eq!(netplay.export_resync_state().unwrap(), opening);
+        assert_eq!(netplay.confirmed_cut().0, 0);
+        let h = LynxSeat::H;
+        assert_eq!(
+            netplay.receive_input(
+                h,
+                0,
+                LynxNetplayInput {
+                    buttons: 1,
+                    ..LynxNetplayInput::default()
+                }
+            ),
+            Ok(LynxNetplayOutcome::RolledBack { from_field: 0 })
+        );
+        assert_eq!(netplay.confirmed_cut().0, 1);
+        let session = netplay.session();
+        let guest = session.system.lynx_link_durable_snapshot(h).unwrap();
+        for (store, written, prefix) in [
+            (EEPROM, guest.eeprom, &[0x3c, 0xa5][..]),
+            (NVRAM, guest.nvram, &[0x5a][..]),
+        ] {
+            let written = written.unwrap();
+            assert!(written.starts_with(prefix));
+            let persisted = session.persisted_save(h, store).unwrap();
+            assert_ne!(written.as_ref(), persisted);
+            assert_eq!(session.persisted_save(LynxSeat::A, store), Some(persisted));
+        }
+        assert!(
+            session
+                .system
+                .lynx_link_durable_snapshot(LynxSeat::A)
+                .is_none()
+        );
+        assert!(session.seats.iter().all(|host| host.staged.is_none()));
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn lynx_link_eight_seat_split_restore_and_isolated_saves() {
+        let image = fixture();
+        let sha256 = Sha256::digest(&image).into();
+        let cart = fixture_cart(&image);
         let boot = || LynxLinkSeatBoot {
             cart: &cart,
             image_sha256: sha256,

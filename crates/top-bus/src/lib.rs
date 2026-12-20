@@ -44,6 +44,7 @@ mod line;
 pub mod observe;
 mod record;
 pub mod sync;
+pub mod tdo_observe;
 
 pub use line::{EdgeRule, Filter, Received, Receiver, Receiving};
 pub use record::{Cost, RecordPhase, Transaction};
@@ -1414,6 +1415,10 @@ pub enum CycleRole {
 pub trait Observer {
     type Reason;
     const ENABLED: bool;
+    /// Subscribe to 3DO system telemetry. Default off for existing observers.
+    const TDO_SYSTEM: bool = false;
+    fn tdo_system(&mut self, _: tdo_observe::TdoRasterStamp, _: tdo_observe::TdoSystemEvent) {}
+
     /// Whether this observer consumes VDP FIFO/DMA telemetry events
     /// (`md_vdp_fifo`). Default false: Play and shipping observers pay
     /// nothing and the deferred quiet-dot batching is preserved.
@@ -1479,6 +1484,11 @@ pub trait Observer {
         until
     }
 
+    /// Whether this observer captures the standalone Lynx monitor's held audio levels.
+    fn wants_lynx_audio(&self) -> bool {
+        false
+    }
+
     /// Held source level at an exact domain edge. Rewindable observers roll
     /// back these callbacks with the rest of their speculative output.
     fn audio_stem(&mut self, _stem: AudioStem, _at: Time, _level: [i16; 2]) {}
@@ -1509,6 +1519,10 @@ pub trait Observer {
         _role: CycleRole,
         _backing: Option<CycleBacking>,
     ) {
+    }
+    /// Whether to sample the passive Atari Lynx guest diagnostic stream.
+    fn wants_lynx_guest_facts(&self) -> bool {
+        false
     }
     /// Whether this observer wants the facts about a bus cycle that no bus signal shows
     /// (`cycle_fact`). Default off, so Play and shipping observers pay nothing.

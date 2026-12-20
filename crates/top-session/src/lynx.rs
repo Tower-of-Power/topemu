@@ -112,7 +112,10 @@ pub struct LynxSession {
     pub(crate) detached: bool,
     movie: Option<LynxMovie>,
     verification: Option<movie::Verification>,
+    symbols: crate::Symbols,
     debugger: Option<Inspect<debug::Mux>>,
+    guest_ram_origin: Option<Time>,
+    memory_tools: Box<crate::debug::lynx_memory::LynxEditState>,
     next_rule_id: top_host_api::RuleId,
     pause: PauseHandle,
     informed: bool,
@@ -205,7 +208,10 @@ impl LynxSession {
             detached: false,
             movie: None,
             verification: None,
+            symbols: crate::Symbols::default(),
             debugger: None,
+            guest_ram_origin: Some(Time::lynx(0)),
+            memory_tools: Box::default(),
             next_rule_id: 2,
             pause: PauseHandle::default(),
             informed: false,
@@ -278,11 +284,13 @@ impl LynxSession {
             || self.informed
             || self.prediction.is_some()
             || self.movie.is_some()
+            || self.memory_tools.has_freezes()
         {
             return Err(DebugError::Refused);
         }
         check_stock(&self.system, self.verified_cart, self.model_compatible)
             .map_err(|_| DebugError::Refused)?;
+        self.memory_tools.on_enter_claim();
         self.gate.enter(claim);
         self.disable_rewind();
         Ok(())
@@ -418,7 +426,18 @@ impl LynxSession {
     }
 
     fn open_capture(&mut self) -> Capture {
-        apply_ram(&mut self.system, &self.patches);
+        if !self.patches.ram_is_empty() {
+            self.guest_ram_origin = None;
+            let guest = self.debugger.as_mut().map(|debugger| &mut debugger.obs);
+            top_cheats::apply_ram(
+                top_cheats::System::Lynx,
+                &self.patches,
+                &mut Dram {
+                    system: &mut self.system,
+                    guest,
+                },
+            );
+        }
         Capture {
             field: self.system.lynx_field(),
             prefix: None,
@@ -445,6 +464,7 @@ impl LynxSession {
             debug::run(
                 &mut self.system,
                 debugger,
+                &self.symbols,
                 target,
                 &mut self.states,
                 &mut writer,
@@ -472,6 +492,9 @@ impl LynxSession {
             .expect("runner reached the selected Lynx cut");
         field.info.complete &= !core::mem::take(&mut self.incomplete);
         let info = Self::project(field.info);
+        if let Some(debugger) = &mut self.debugger {
+            debugger.obs.finish_event_frame(info.index, info.end);
+        }
         let aud1 = av::audio_digest(capture.pcm.first, &capture.pcm.frames);
         self.digests = field
             .digest()
@@ -489,16 +512,19 @@ impl LynxSession {
     }
 
     fn after_restore(&mut self) {
+        self.guest_ram_origin = None;
         self.capture = None;
         self.incomplete = false;
         self.speculative = false;
         self.movie = None;
         self.digests = None;
         self.picture.invalidate();
+        let cut = self.cut();
         if let Some(debugger) = &mut self.debugger {
             debugger.invalidate_history();
-            debugger.obs.on_timeline_change();
+            debugger.obs.on_timeline_change(cut);
         }
+        self.memory_tools.on_timeline_change();
         self.gate.invalidate_cold_boot();
         self.restore_rate();
     }
@@ -549,20 +575,18 @@ const fn fps(period: u64) -> Ratio {
     ratio(HZ.get() / a, period / a)
 }
 
-struct Dram<'a>(&'a mut System<Lynx>);
+struct Dram<'a> {
+    system: &'a mut System<Lynx>,
+    guest: Option<&'a mut debug::Mux>,
+}
 
 impl top_cheats::Memory for Dram<'_> {
     fn write_byte(&mut self, address: u32, value: u8) {
-        self.0.lynx_write_dram(
-            u16::try_from(address).expect("validated physical DRAM"),
-            value,
-        );
-    }
-}
-
-fn apply_ram(system: &mut System<Lynx>, patches: &top_cheats::Patches) {
-    if !patches.ram_is_empty() {
-        top_cheats::apply_ram(top_cheats::System::Lynx, patches, &mut Dram(system));
+        let address = u16::try_from(address).expect("validated physical DRAM");
+        self.system.lynx_write_dram(address, value);
+        if let Some(guest) = &mut self.guest {
+            guest.guest_external_write(address);
+        }
     }
 }
 
@@ -710,12 +734,23 @@ impl CoreSession for LynxSession {
         {
             self.saves.stage(&mut self.system);
         }
+        let monitor = self
+            .debugger
+            .as_mut()
+            .and_then(|debugger| debugger.obs.audio.as_deref_mut());
         if ctl.audio && !self.states.pcm.frames.is_empty() {
+            let pcm = &self.states.pcm;
+            let remix = monitor
+                .as_deref()
+                .and_then(|audio| audio.remix(pcm.first, pcm.frames.len()));
             out.audio.push(PcmBatch {
-                first: self.states.pcm.first,
+                first: pcm.first,
                 rate: PCM_RATE,
-                frames: &self.states.pcm.frames,
+                frames: remix.as_deref().unwrap_or(&pcm.frames),
             });
+        }
+        if let Some(monitor) = monitor {
+            monitor.frame_done();
         }
         if ctl.video {
             if ctl.phase == ExecutionPhase::Retained
@@ -728,6 +763,13 @@ impl CoreSession for LynxSession {
                 .picture
                 .frame()
                 .map_or(VideoOut::None, VideoOut::Software);
+        }
+        if ctl.phase == ExecutionPhase::Retained
+            && !self.speculative
+            && self.movie.is_none()
+            && self.allow_mutation().is_ok()
+        {
+            self.reassert_freezes();
         }
         if ctl.phase == ExecutionPhase::Retained
             && let Some(stop) = self.finish_field_stops(info.index, info.end)
@@ -769,6 +811,11 @@ impl CoreSession for LynxSession {
         self.system.lynx_reset();
         self.clear_rewind();
         self.after_restore();
+        self.guest_ram_origin = Some(self.cut());
+        let loaded = self.system.lynx_bll_dram_range();
+        if let Some(debugger) = &mut self.debugger {
+            debugger.obs.guest_power_on(loaded);
+        }
         self.incomplete = false;
         Ok(())
     }
@@ -778,7 +825,11 @@ impl CoreSession for LynxSession {
         if self.system.lynx_bll_active() || !self.patches.is_empty() || self.outside_writes() != 0 {
             enhancements.push(EnhancementClass::MachineAltering);
         }
-        if self.informed {
+        if self.informed
+            || self
+                .lynx_collectors()
+                .contains(crate::LynxCollectorFlags::AUDIO_PANEL)
+        {
             enhancements.push(EnhancementClass::InformedPresentation);
         }
         let mut options: Vec<_> = OPTION_KEYS
@@ -798,6 +849,12 @@ impl CoreSession for LynxSession {
             },
             enhancements,
         }
+    }
+
+    fn take_guest_diagnostics(&mut self) -> Vec<top_host_api::guest::GuestDiagnostic> {
+        self.debugger
+            .as_mut()
+            .map_or_else(Vec::new, |debugger| debugger.obs.take_guest())
     }
 
     fn probe(&mut self) -> Option<&mut dyn Probe> {

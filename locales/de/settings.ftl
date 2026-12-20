@@ -723,3 +723,37 @@ settings-ngcd-prepare-card-help = Startet Universe BIOS im Hintergrund, wählt C
 ## Atari Lynx boot ROM (Settings → BIOS).
 
 settings-bios-slot-lynx-boot = Atari Lynx Boot-ROM
+
+## Libretro cores page and hosted core options (E3.8-2).
+
+settings-page-libretro = Libretro-Kerne
+settings-libretro-intro = Externe libretro-Kerne, Kernordner und Dateiendungszuordnungen verwalten.
+settings-libretro-folders-heading = Kernordner
+settings-libretro-default-dir = Standardordner: { $path }
+settings-libretro-no-folders = Keine weiteren Kernordner hinzugefügt.
+settings-libretro-remove-folder = Entfernen
+settings-libretro-remove-folder-for = { $path } entfernen
+settings-libretro-add-folder = Ordner hinzufügen…
+settings-libretro-rescan = Neu suchen
+settings-libretro-scanning = Suche läuft…
+settings-libretro-rescan-scanning = Neu suchen, Suche läuft
+settings-libretro-cores-heading = Installierte Kerne
+settings-libretro-no-cores = Keine libretro-Kerne gefunden. Füge einen Ordner hinzu oder lege Kerne im Standardordner ab und wähle Neu suchen.
+settings-libretro-info-badge = Info
+settings-libretro-no-info-badge = Keine .info
+settings-libretro-extensions = Endungen: { $extensions }
+settings-libretro-firmware = Firmware: { $summary }
+settings-libretro-launch = Starten
+settings-libretro-launch-for = { $core } ohne Spiel starten
+settings-libretro-open-rom = ROM öffnen…
+settings-libretro-open-rom-for = ROM mit { $core } öffnen
+settings-libretro-assoc-heading = Dateiendungen
+settings-libretro-assoc-help = Standard-libretro-Kern je Dateiendung wählen oder auf Auto / Fragen lassen.
+settings-libretro-no-assoc = Keine Dateiendungen zugeordnet.
+settings-libretro-assoc-auto = Auto / Fragen
+settings-libretro-assoc-for = Standard-libretro-Kern für { $extension }-Dateien
+settings-libretro-options-heading = Kernoptionen
+settings-libretro-options-general = Allgemein
+settings-libretro-option-default = Standard: { $value }
+settings-libretro-option-reset = Zurücksetzen
+settings-libretro-option-reset-for = { $option } zurücksetzen

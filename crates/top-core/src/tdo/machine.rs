@@ -11,15 +11,17 @@ use top_bus::{
     arbitration::{Deadline, DmaChannel, SharedBus},
     arm::{ArmCycleKind, ArmMeta},
     av::{AudioSink, FrameSink, PixelCode, Span},
+    tdo_observe::{TdoMeiPacket, TdoRasterStamp, TdoSystemEvent, TdoTransferSource},
 };
 use top_clio::{Clio, VdlpDot};
 use top_dspp::{Dspp, FIFO_DEPTH};
 use top_madam::{
     AUDIO_BURST_WORDS, AUDIO_INTER_BURST_B_TICKS, AudioDmaDirection, CEL_BURST_MAX,
-    CelCommitOutcome, CelEndRecord, CelFetchRecord, CelFetchWord, CelPhase, CelPixelCommit,
-    CelSnapshot, EO_CRC_BASE, MAX_CEL_FETCH_WORDS, MAX_VDL_ENTRY_WORDS, Madam, SAM_LINE_BYTES,
-    SAM_PAGE_BYTES, SAM_PAGE_WORDS, SAM_SPORT_OFFSET, SAM_VDL_CURR_OFFSET, SAM_VDL_PREV_OFFSET,
-    SportOutcome, VdlDmaSnapshot, VdlFetchRecord, VdlRowCapture, read_sam_row_pixel,
+    CelCommitOutcome, CelEndRecord, CelFbRead, CelFetchRecord, CelFetchWord, CelPhase,
+    CelPixelCommit, CelSnapshot, EO_CRC_BASE, MAX_CEL_FETCH_WORDS, MAX_VDL_ENTRY_WORDS, Madam,
+    SAM_LINE_BYTES, SAM_PAGE_BYTES, SAM_PAGE_WORDS, SAM_SPORT_OFFSET, SAM_VDL_CURR_OFFSET,
+    SAM_VDL_PREV_OFFSET, SportOutcome, VdlDmaSnapshot, VdlFetchRecord, VdlRowCapture,
+    read_sam_row_pixel,
 };
 use top_state::{MachineIdentity, Slot, Synced};
 use top_time::{DomainId, TdoTimebase, Time};
@@ -38,8 +40,8 @@ use crate::{
     exec::{Composition, Exec, Execution, Resource, ResourceTable, TableKind},
 };
 
-pub(super) const POLICY: &[u8] = b"tdo/epoch-7/tie-7";
-pub(super) const BEHAVIOUR_EPOCH: u32 = 7;
+pub(super) const POLICY: &[u8] = b"tdo/epoch-9/tie-9";
+pub(super) const BEHAVIOUR_EPOCH: u32 = 9;
 /// CLIO `INT0` bit 9: MADAM CEL engine completion / pause (`SPR`).
 const CLIO_INT0_SPR: u32 = 1 << 9;
 crate::exec::register_masters!(Slot {
@@ -96,6 +98,118 @@ const CHANNELS: [DmaChannel<Dma>; 4] = [
 
 fn pbus_eligible(requested: bool, serial: Option<u64>) -> bool {
     requested && serial.is_none()
+}
+
+#[derive(Clone, Copy)]
+struct DebugSignals {
+    irq: [u32; 2],
+    cel_busy: bool,
+    vblank: bool,
+}
+
+impl DebugSignals {
+    fn read(bus: &TdoBus) -> Self {
+        Self {
+            irq: [
+                bus.clio.int0_pending_effective(),
+                bus.clio.int1_pending_effective(),
+            ],
+            cel_busy: bus.madam.cel_busy(),
+            vblank: !bus.clio.is_active_display_line(),
+        }
+    }
+
+    fn emit_changes<X: Exec>(
+        before: &mut Option<Self>,
+        bus: &TdoBus,
+        run: &mut Execution<'_, X>,
+        at: u64,
+    ) {
+        if !(X::OBSERVED && X::Obs::TDO_SYSTEM) {
+            return;
+        }
+        let Some(before) = before else { return };
+        let after = Self::read(bus);
+        let stamp = raster_stamp(&bus.clio, at);
+        if after.irq != before.irq {
+            run.tdo_system(
+                stamp,
+                TdoSystemEvent::Interrupts {
+                    before: before.irq,
+                    after: after.irq,
+                },
+            );
+        }
+        if after.cel_busy != before.cel_busy {
+            run.tdo_system(stamp, TdoSystemEvent::CelBusy(after.cel_busy));
+        }
+        if after.vblank != before.vblank {
+            run.tdo_system(stamp, TdoSystemEvent::VBlank(after.vblank));
+        }
+        *before = after;
+    }
+}
+
+fn raster_stamp(clio: &Clio, tick: u64) -> TdoRasterStamp {
+    TdoRasterStamp {
+        tick,
+        field: clio.field_index(),
+        line: clio.vcnt(),
+        dot: clio.hcnt(),
+    }
+}
+
+fn debug_transfer<X: Exec>(
+    run: &mut Execution<'_, X>,
+    stamp: TdoRasterStamp,
+    source: TdoTransferSource,
+    kind: CycleKind,
+    address: u32,
+    data: u32,
+) {
+    if X::OBSERVED && X::Obs::TDO_SYSTEM {
+        run.tdo_system(
+            stamp,
+            TdoSystemEvent::Transfer {
+                source,
+                kind,
+                address,
+                data,
+            },
+        );
+    }
+}
+
+/// A command is accepted only at the unit-zero command port and on a
+/// successful CPU strobe. The final byte is still in the bus data word.
+fn debug_mei_command(
+    bus: &TdoBus,
+    kind: CycleKind,
+    address: u32,
+    data: u32,
+) -> Option<TdoMeiPacket> {
+    if !kind.is_write()
+        || !(0x0340_0580..=0x0340_05bf).contains(&address)
+        || bus.clio.xbus_dev_sel() & 0x0f != 0
+    {
+        return None;
+    }
+    let drive = bus.drive.state();
+    let byte = data.to_le_bytes()[0];
+    let mut bytes = [0; 32];
+    let len = match drive.cmd_len {
+        0 if byte == 0x08 => {
+            bytes[0] = byte;
+            1
+        }
+        6 => {
+            bytes[..7].copy_from_slice(&drive.cmd_buf);
+            bytes[6] = byte;
+            7
+        }
+        _ => return None,
+    };
+    Some(TdoMeiPacket { bytes, len })
 }
 
 impl TdoBoardState {
@@ -479,6 +593,16 @@ impl TdoMachine {
             .advance(at, u64::from(self.bus.timebase.dspp()));
         if let Some(beat) = self.bus.madam.commit_pbus(at) {
             let data = self.bus.exchange_pbus(at, beat);
+            if B::OBSERVED && B::Obs::TDO_SYSTEM && pbus_ram(beat.destination).is_some() {
+                debug_transfer(
+                    run,
+                    raster_stamp(&self.bus.clio, at),
+                    TdoTransferSource::Pbus,
+                    CycleKind::Write,
+                    beat.destination,
+                    data,
+                );
+            }
             if B::OBSERVED && pbus_ram(beat.destination).is_some() {
                 run.apply(
                     Resource::Board as u16,
@@ -505,9 +629,23 @@ impl TdoMachine {
             }
         } else if let Some(beat) = self.bus.madam.commit_audio_dma(at, self.bus.bus_period) {
             let data = self.bus.apply_audio_dma_beat(beat);
+            if B::OBSERVED && B::Obs::TDO_SYSTEM && pbus_ram(beat.address).is_some() {
+                let kind = match beat.direction {
+                    AudioDmaDirection::RamToDspp => CycleKind::Read,
+                    AudioDmaDirection::DsppToRam => CycleKind::Write,
+                };
+                debug_transfer(
+                    run,
+                    raster_stamp(&self.bus.clio, at),
+                    TdoTransferSource::Audio,
+                    kind,
+                    beat.address,
+                    data,
+                );
+            }
             if B::OBSERVED && pbus_ram(beat.address).is_some() {
                 let (class, written, sampled, kind) = match beat.direction {
-                    AudioDmaDirection::RamToDspp => (Class::Observe, 0, data, CycleKind::Read),
+                    AudioDmaDirection::RamToDspp => (Class::Sample, 0, data, CycleKind::Read),
                     AudioDmaDirection::DsppToRam => (Class::Change, data, 0, CycleKind::Write),
                 };
                 run.apply(
@@ -580,6 +718,12 @@ impl TdoMachine {
                 run.count(|c| c.masters[usize::from(MADAM_CEL_MASTER_ID)].cycles += 1);
                 if B::OBSERVED {
                     emit_cel_fetch_obs(run, rec, &fetch_words[..rec.word_count], at);
+                }
+            }
+            CelCommitOutcome::ReadFbPixel(rd) => {
+                run.count(|c| c.masters[usize::from(MADAM_CEL_MASTER_ID)].cycles += 1);
+                if B::OBSERVED {
+                    emit_cel_fb_read_obs(run, rd, at);
                 }
             }
             CelCommitOutcome::WrotePixel(px) => {
@@ -748,6 +892,16 @@ impl TdoMachine {
         if X::OBSERVED {
             if let Some(rec) = fetch {
                 emit_vdl_entry_obs(run, rec, &entry_buf[..rec.word_count], at);
+                if X::Obs::TDO_SYSTEM {
+                    debug_transfer(
+                        run,
+                        raster_stamp(&self.bus.clio, at),
+                        TdoTransferSource::Vdl,
+                        CycleKind::Read,
+                        rec.addr,
+                        entry_buf[0],
+                    );
+                }
             }
         }
 
@@ -764,6 +918,17 @@ impl TdoMachine {
                 .capture_vdl_rows(width, &self.bus.vram, &mut self.bus.sam);
             if X::OBSERVED {
                 emit_vdl_row_obs(run, cap, self.bus.sam.bytes(), at);
+                if X::Obs::TDO_SYSTEM {
+                    let pixel = read_sam_row_pixel(self.bus.sam.bytes(), SAM_VDL_CURR_OFFSET, 0);
+                    debug_transfer(
+                        run,
+                        raster_stamp(&self.bus.clio, at),
+                        TdoTransferSource::Vdl,
+                        CycleKind::Read,
+                        cap.curr_addr,
+                        u32::from(pixel),
+                    );
+                }
             }
         }
         self.bus.madam.consume_vdl_line();
@@ -780,6 +945,18 @@ impl TdoMachine {
     ) {
         if self.bus.clio.dot_emitted() {
             let events = self.bus.clio.advance_dots(1);
+            if X::OBSERVED && X::Obs::TDO_SYSTEM {
+                let stamp = raster_stamp(&self.bus.clio, at);
+                if events.field_end {
+                    run.tdo_system(stamp, TdoSystemEvent::FieldStart);
+                }
+                if events.vint0 {
+                    run.tdo_system(stamp, TdoSystemEvent::Vint(0));
+                }
+                if events.vint1 {
+                    run.tdo_system(stamp, TdoSystemEvent::Vint(1));
+                }
+            }
             self.bus.board.dot_epoch = at;
             if events.pcsc {
                 self.bus.madam.on_pcsc();
@@ -880,6 +1057,93 @@ impl TdoMachine {
         }
     }
 
+    fn service_tray(&mut self, at: u64) {
+        if self.bus.drive.apply_due_tray(at) {
+            self.bus.fence_xbus_dma();
+            self.bus
+                .clio
+                .set_exint(self.bus.xbus.exint_asserted(&self.bus.drive));
+        }
+    }
+
+    fn service_drive<X: Exec>(&mut self, run: &mut Execution<'_, X>, at: u64) {
+        let before = if X::OBSERVED && X::Obs::TDO_SYSTEM {
+            let drive = self.bus.drive.state();
+            Some((
+                drive.status_published,
+                drive.read_next_frame,
+                drive.data_len,
+                drive.double_speed && !drive.read_is_audio,
+            ))
+        } else {
+            None
+        };
+        self.bus
+            .drive
+            .publish_due(at, &mut self.bus.drive_buf, self.bus.timebase);
+        if X::OBSERVED && X::Obs::TDO_SYSTEM {
+            if let Some((published, next_frame, data_len, double_speed)) = before {
+                self.observe_drive_publication(
+                    run,
+                    at,
+                    published,
+                    next_frame,
+                    data_len,
+                    double_speed,
+                );
+            }
+        }
+        self.bus
+            .clio
+            .set_exint(self.bus.xbus.exint_asserted(&self.bus.drive));
+    }
+
+    fn observe_drive_publication<X: Exec>(
+        &self,
+        run: &mut Execution<'_, X>,
+        at: u64,
+        published: bool,
+        next_frame: u32,
+        data_len: u16,
+        double_speed: bool,
+    ) {
+        if !(X::OBSERVED && X::Obs::TDO_SYSTEM) {
+            return;
+        }
+        let drive = self.bus.drive.state();
+        let stamp = raster_stamp(&self.bus.clio, at);
+        if drive.status_published && (!published || drive.reply_ready_at == at) {
+            let mut bytes = [0; 32];
+            for (offset, out) in bytes
+                .iter_mut()
+                .take(usize::from(drive.status_len))
+                .enumerate()
+            {
+                let index = (usize::from(drive.status_head) + offset) % drive.status_fifo.len();
+                *out = drive.status_fifo[index];
+            }
+            run.tdo_system(
+                stamp,
+                TdoSystemEvent::MeiResponse(TdoMeiPacket {
+                    bytes,
+                    len: drive.status_len,
+                }),
+            );
+        }
+        let acquired =
+            drive.data_len > data_len && drive.read_next_frame == next_frame.saturating_add(1);
+        if let Some(disc) = self.bus.drive.disc().filter(|_| acquired) {
+            run.tdo_system(
+                stamp,
+                TdoSystemEvent::MeiSector {
+                    frame: next_frame,
+                    double_speed,
+                    media: disc.manifest_digest(),
+                },
+            );
+        }
+    }
+
     pub(super) fn run_with_video<X: Exec>(
         &mut self,
         run: &mut Execution<'_, X>,
@@ -920,72 +1184,106 @@ impl TdoMachine {
                 return horizon;
             }
             let at = next.max(cursor);
-
-            // Step 1: close preceding held audio coverage through `at`, then apply
-            // deferred soft reset and scheduled host tray/media changes due at `at`
-            // before autonomous device work (ADR-0026 step 1).
-            if self.bus.audio.next_output_tick(self.bus.output_pair) == at {
-                let frame = self.bus.audio.emit_sample(at);
-                self.bus.pcm.record(frame);
-            }
-            if self.bus.board.pending_soft_reset && self.bus.board.soft_reset_at <= at {
-                self.catch_up_dspp_before(at, debug);
-                self.apply_reset_at(at, false);
-            }
-            if self.bus.drive.apply_due_tray(at) {
-                self.bus.fence_xbus_dma();
-                self.bus
-                    .clio
-                    .set_exint(self.bus.xbus.exint_asserted(&self.bus.drive));
-            }
-
-            // Step 2: advance CLIO timers, VINT comparators, PCSC -> MADAM HCNT = 1,
-            // VDL/SAM capture (before tied SPORT/RAM stores), dot scanout, and watchdog expiry.
-            self.advance_clio_timers_to(at, true);
-            if self.next_dot_tick() <= at {
-                self.step_video_dot(run, at, video, debug);
-            }
-
-            // Sample the settled raster before a PBUS Load at this edge.
-            if self.bus.board.dot_epoch == at {
-                self.bus
-                    .pbus
-                    .capture_beam(&self.bus.clio, self.bus.timebase);
-            }
-
-            // Step 3: publish due drive status/sectors/audio for surviving generation,
-            // then advance DSPP X25M ticks and AUDWS frame/DAC edges before MADAM DMA.
-            let timebase = self.bus.timebase;
-            self.bus
-                .drive
-                .publish_due(at, &mut self.bus.drive_buf, timebase);
-            self.bus
-                .clio
-                .set_exint(self.bus.xbus.exint_asserted(&self.bus.drive));
-            self.advance_dspp_and_audws(at, debug);
-
-            // Step 4: commit granted MADAM DMA (PBUS ch 8, CLIO audio, and CEL engine),
-            // arbitrate free RAM slots, and step XBUS DMA beats ahead of ARM60.
-            self.service_dma(run, at);
-            self.step_xbus_dma(run, at, XBUS_DMA_MASTER_ID);
-
-            // Step 5: run ARM60 phases due at `at` (granted strobe, in-cycle sample,
-            // internal step, reset transition, or fresh cycle grant) using pre-`at` `nFIQ` history.
-            self.run_arm_edge(run, at, debug);
-
-            // Step 6: recompute `nFIQ` from settled state; visible on next legal edge.
-            self.settle_fiq(at);
-
-            if X::OBSERVED {
-                run.verify_cut(at);
-            }
-
+            self.service_scheduled_edge(run, at, video, debug);
             cursor = at.saturating_add(1);
             if D::ENABLED && cursor >= debug.ceiling(run.stop_at) {
                 return cursor;
             }
         }
         run.stop_at
+    }
+
+    fn service_scheduled_edge<X: Exec, V: VideoOut, D: super::debug::Tap>(
+        &mut self,
+        run: &mut Execution<'_, X>,
+        at: u64,
+        video: &mut V,
+        debug: &mut D,
+    ) {
+        let mut debug_signals =
+            (X::OBSERVED && X::Obs::TDO_SYSTEM).then(|| DebugSignals::read(&self.bus));
+
+        // Step 1: close preceding held audio coverage through `at`, then apply
+        // deferred soft reset and scheduled host tray/media changes due at `at`
+        // before autonomous device work (ADR-0026 step 1).
+        if self.bus.audio.next_output_tick(self.bus.output_pair) == at {
+            let frame = self.bus.audio.emit_sample(at);
+            self.bus.pcm.record(frame);
+        }
+        if self.bus.board.pending_soft_reset && self.bus.board.soft_reset_at <= at {
+            self.catch_up_dspp_before(at, debug);
+            self.apply_reset_at(at, false);
+        }
+        self.service_tray(at);
+        if X::OBSERVED && X::Obs::TDO_SYSTEM {
+            DebugSignals::emit_changes(&mut debug_signals, &self.bus, run, at);
+        }
+
+        // Step 2: advance CLIO timers, VINT comparators, PCSC -> MADAM HCNT = 1,
+        // VDL/SAM capture (before tied SPORT/RAM stores), dot scanout, and watchdog expiry.
+        self.advance_clio_timers_to(at, true);
+        if X::OBSERVED && X::Obs::TDO_SYSTEM {
+            DebugSignals::emit_changes(&mut debug_signals, &self.bus, run, at);
+        }
+        if self.next_dot_tick() <= at {
+            self.step_video_dot(run, at, video, debug);
+        }
+        if X::OBSERVED && X::Obs::TDO_SYSTEM {
+            DebugSignals::emit_changes(&mut debug_signals, &self.bus, run, at);
+        }
+
+        // Sample the settled raster before a PBUS Load at this edge.
+        if self.bus.board.dot_epoch == at {
+            self.bus
+                .pbus
+                .capture_beam(&self.bus.clio, self.bus.timebase);
+        }
+
+        // Step 3: publish due drive status/sectors/audio for surviving generation,
+        // then advance DSPP X25M ticks and AUDWS frame/DAC edges before MADAM DMA.
+        self.service_drive(run, at);
+        if X::OBSERVED && X::Obs::TDO_SYSTEM {
+            DebugSignals::emit_changes(&mut debug_signals, &self.bus, run, at);
+        }
+        self.advance_dspp_and_audws(at, debug);
+        if X::OBSERVED && X::Obs::TDO_SYSTEM {
+            DebugSignals::emit_changes(&mut debug_signals, &self.bus, run, at);
+        }
+
+        // Step 4: commit granted MADAM DMA (PBUS ch 8, CLIO audio, and CEL engine),
+        // arbitrate free RAM slots, and step XBUS DMA beats ahead of ARM60.
+        self.service_dma(run, at);
+        self.step_xbus_dma(run, at, XBUS_DMA_MASTER_ID);
+        if X::OBSERVED && X::Obs::TDO_SYSTEM {
+            DebugSignals::emit_changes(&mut debug_signals, &self.bus, run, at);
+        }
+
+        // Step 5: run ARM60 phases due at `at` (granted strobe, in-cycle sample,
+        // internal step, reset transition, or fresh cycle grant) using pre-`at` `nFIQ` history.
+        self.run_arm_edge(run, at, debug);
+        if X::OBSERVED && X::Obs::TDO_SYSTEM {
+            DebugSignals::emit_changes(&mut debug_signals, &self.bus, run, at);
+        }
+
+        // Step 6: recompute `nFIQ` from settled state; visible on next legal edge.
+        let was_fiq = X::OBSERVED && X::Obs::TDO_SYSTEM && self.bus.board.fiq_line;
+        self.settle_fiq(at);
+        if X::OBSERVED && X::Obs::TDO_SYSTEM {
+            DebugSignals::emit_changes(&mut debug_signals, &self.bus, run, at);
+        }
+        if X::OBSERVED && X::Obs::TDO_SYSTEM && was_fiq != self.bus.board.fiq_line {
+            run.tdo_system(
+                raster_stamp(&self.bus.clio, at),
+                TdoSystemEvent::Fiq {
+                    asserted: self.bus.board.fiq_line,
+                    visible_at: self.bus.board.fiq_since,
+                },
+            );
+        }
+
+        if X::OBSERVED {
+            run.verify_cut(at);
+        }
     }
 
     pub(super) fn debug_edge_due(&self, edge: u64) -> bool {
@@ -1021,6 +1319,16 @@ impl TdoMachine {
     fn step_xbus_dma<X: Exec>(&mut self, run: &mut Execution<'_, X>, at: u64, master: MasterId) {
         if let Some(beat) = self.bus.step_xbus_dma(at) {
             run.count(|c| c.masters[usize::from(master)].cycles += 1);
+            if X::OBSERVED && X::Obs::TDO_SYSTEM {
+                debug_transfer(
+                    run,
+                    raster_stamp(&self.bus.clio, at),
+                    TdoTransferSource::Xbus,
+                    beat.kind,
+                    beat.addr,
+                    beat.word,
+                );
+            }
             if X::OBSERVED {
                 run.event(
                     master,
@@ -1133,6 +1441,11 @@ impl<X: Exec, D: super::debug::Tap> Bus for TdoArmBus<'_, '_, X, D> {
         let size = decode_size(b.in_flight_size);
         let privileged = ArmMeta::from_fc(b.in_flight_fc).is_none_or(|meta| meta.privileged);
         let target = self.bus.classify_target(b.in_flight_addr, kind.is_write());
+        let mei = if X::OBSERVED && X::Obs::TDO_SYSTEM {
+            debug_mei_command(self.bus, kind, b.in_flight_addr, b.in_flight_data)
+        } else {
+            None
+        };
         let (data, status, sport) = self.bus.apply_cpu_transfer(CpuTransfer {
             kind,
             size,
@@ -1163,6 +1476,15 @@ impl<X: Exec, D: super::debug::Tap> Bus for TdoArmBus<'_, '_, X, D> {
                 b.in_flight_effect,
                 status,
             );
+        }
+
+        if X::OBSERVED && X::Obs::TDO_SYSTEM {
+            if let Some(packet) = mei.filter(|_| status == CycleStatus::Ok) {
+                self.run.tdo_system(
+                    raster_stamp(&self.bus.clio, b.in_flight_effect),
+                    TdoSystemEvent::MeiCommand(packet),
+                );
+            }
         }
 
         if X::OBSERVED {
@@ -1471,6 +1793,59 @@ fn emit_cel_fetch_obs<X: Exec>(
     }
 }
 
+fn emit_cel_fb_read_obs<X: Exec>(run: &mut Execution<'_, X>, rd: CelFbRead, at: u64) {
+    if X::OBSERVED {
+        let target = if rd.addr < 0x0020_0000 {
+            TdoTarget::Dram
+        } else {
+            TdoTarget::Vram
+        };
+        run.event(
+            MADAM_CEL_MASTER_ID,
+            &Event::Cycle {
+                seq: rd.seq,
+                target: target as u16,
+                kind: CycleKind::Read,
+                addr: rd.addr,
+                data: u32::from(rd.pixel),
+                status: CycleStatus::Ok,
+                request: rd.grant,
+                grant: rd.grant,
+                effect: at,
+                end: at,
+            },
+        );
+        run.apply(
+            Resource::Board as u16,
+            &Apply {
+                source: SourceId::Master(MADAM_CEL_MASTER_ID),
+                class: Class::Sample,
+                at: Time::tdo(at),
+                order: 4,
+                addr: rd.addr,
+                written: 0,
+                sampled: u32::from(rd.pixel),
+                status: CycleStatus::Ok,
+            },
+        );
+        run.probe(&ProbeEvent::Before {
+            master: MADAM_CEL_MASTER_ID,
+            addr: rd.addr,
+            kind: CycleKind::Read,
+            at,
+        });
+        run.probe(&ProbeEvent::After {
+            master: MADAM_CEL_MASTER_ID,
+            addr: rd.addr,
+            size: Size::Word,
+            pc: None,
+            data: u32::from(rd.pixel),
+            kind: CycleKind::Read,
+            at,
+        });
+    }
+}
+
 fn emit_cel_pixel_obs<X: Exec>(run: &mut Execution<'_, X>, px: CelPixelCommit, at: u64) {
     if X::OBSERVED {
         let target = if px.addr < 0x0020_0000 {
@@ -1566,6 +1941,16 @@ fn emit_sport_cycle_obs<X: Exec>(
             }
         };
         let phys_base = 0x0020_0000_u32.wrapping_add(u32::try_from(vram_offset).unwrap_or(0));
+        if X::Obs::TDO_SYSTEM {
+            debug_transfer(
+                run,
+                raster_stamp(&bus.clio, b.in_flight_effect),
+                TdoTransferSource::Sport,
+                kind,
+                phys_base,
+                first_word,
+            );
+        }
         run.event(
             MADAM_SPORT_MASTER_ID,
             &Event::Cycle {
@@ -1983,7 +2368,7 @@ mod arbitration_tests {
     #[test]
     fn registration_preserves_identity_and_service_order() {
         let legacy = ResourceTable::exact::<7, { Resource::Global as usize + 1 }>(|seed| {
-            top_state::xxh64(seed, b"tdo/epoch-7/tie-7")
+            top_state::xxh64(seed, POLICY)
         });
         assert_eq!(TABLE.fingerprint(), legacy.fingerprint());
         assert_eq!(

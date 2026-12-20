@@ -9,8 +9,8 @@ use std::{
 };
 use top_gfx::FramePacket;
 use top_host_api::{
-    DebugError, Effect, EffectSink, ExecutionPhase, FrameOutputs, HostEvent, HostEventKind, Level,
-    Probe, RunControl, RunOutcome, StateError, VideoOut,
+    ControlError, DebugError, Effect, EffectSink, EventError, ExecutionPhase, FrameOutputs,
+    HostEvent, HostEventKind, Level, Probe, RunControl, RunOutcome, StateError, VideoOut,
 };
 use top_session::{EffectJournal, GgSeat, GuardError, PauseHandle, WriteAck};
 
@@ -257,6 +257,7 @@ fn setup<S: RuntimeSession + 'static>(
         meganet,
         live_gdb: None,
         gdb_paused: false,
+        shutdown_reported: false,
         achievement_idle_due: None,
     };
     if let Some(input) = &driver.io.input {
@@ -311,6 +312,7 @@ struct Driver<'a> {
     live_gdb: Option<crate::gdb::LiveGdb>,
     /// True when the current pause was initiated by `live_gdb` (attach, break, Ctrl-C).
     gdb_paused: bool,
+    shutdown_reported: bool,
     /// Next virtual-clock deadline to call `AchievementHook::on_idle` while paused.
     achievement_idle_due: Option<Duration>,
 }
@@ -470,6 +472,20 @@ impl Driver<'_> {
         result
     }
 
+    fn report_core_shutdown(&mut self) -> bool {
+        if self.shutdown_reported || !self.session.core_shutdown_requested() {
+            return false;
+        }
+        self.shutdown_reported = true;
+        self.pause();
+        if let Err(error) = self.commit_saves() {
+            self.emit(Event::SaveFailed(error));
+        }
+        self.publish_status();
+        self.emit(Event::ConsoleOff(crate::ConsoleOff::PoweredOff));
+        true
+    }
+
     fn close_saves(&mut self, commit: bool) -> io::Result<()> {
         // A console with its own profile is brought down first, so its last
         // confirmed images are what the files keep.
@@ -540,6 +556,9 @@ impl Driver<'_> {
                         .presenter_session()
                         .and_then(top_session::DebugSession::read_observation);
                     let _ = reply.send(packet);
+                }
+                Ok(Message::HostedSnapshot(reply)) => {
+                    let _ = reply.send(self.session.hosted_snapshot());
                 }
                 Ok(Message::Inspect(read)) => {
                     let core = self.session.core();
@@ -761,6 +780,9 @@ impl Driver<'_> {
             Command::Pause => return self.pause_command(false),
             Command::UserPause => return self.pause_command(true),
             Command::NoticePause => return self.notice_pause(),
+            Command::Resume if self.shutdown_reported => {
+                return Err(CommandError::Input(EventError::Refused));
+            }
             Command::Resume => self.resume(),
             Command::SetBindings(bindings) => {
                 self.update_input(|input| input.set_bindings(bindings));
@@ -782,6 +804,7 @@ impl Driver<'_> {
             Command::SetPlayback(playback) => self.set_playback(playback),
             Command::RewindHold(enabled) => self.rewind_hold(enabled)?,
             Command::Input(event) => self.input(event)?,
+            Command::SetPortDevice { port, device } => self.set_port_device(port, device)?,
             Command::Console(action) => self.update_input(|input| input.console_action(action)),
             Command::NeoGeoCabinet(action) => return self.session.neogeo_cabinet(action),
             Command::ExportCdBram => return self.cd_bram(None),
@@ -822,6 +845,9 @@ impl Driver<'_> {
                 self.anchor(Discontinuity::Rewind);
             }
             Command::RunField => {
+                if self.shutdown_reported {
+                    return Err(CommandError::State(StateError::Refused));
+                }
                 if self.integrity_active() {
                     return Err(CommandError::Debug(DebugError::Refused));
                 }
@@ -1013,6 +1039,22 @@ impl Driver<'_> {
             }
             Some(crate::gdb::live::StopOutcome::Ignored) | None => {}
         }
+    }
+
+    fn set_port_device(&mut self, port: u32, device: u32) -> Result<(), CommandError> {
+        self.session
+            .set_port_device(port, device)
+            .map_err(|error| {
+                CommandError::Input(match error {
+                    ControlError::Invalid | ControlError::Unsupported => EventError::Unsupported,
+                    ControlError::Refused => EventError::Refused,
+                })
+            })?;
+        if let Some(input) = &mut self.io.input {
+            let ports = self.session.core().ports();
+            input.observe_devices([ports.device(0), ports.device(1)]);
+        }
+        Ok(())
     }
 
     fn input(&mut self, event: HostEvent) -> Result<(), CommandError> {
@@ -1221,23 +1263,30 @@ impl Driver<'_> {
             return false;
         }
         self.status.av_info = Some(av);
-        self.status.content_rate = Some(av.fps);
-        self.field_period = field_period(av.fps);
+        if self.status.content_rate != Some(av.fps) {
+            self.status.content_rate = Some(av.fps);
+            self.field_period = field_period(av.fps);
+        }
         self.fixed = fixed;
         true
     }
 
     fn refresh_av(&mut self) -> bool {
         let old_rate = self.status.content_rate;
+        let old_fixed = self.fixed;
         if !self.update_av_config() {
             return false;
         }
-        self.cadence.clear();
-        self.cadence_locked = false;
         if old_rate != self.status.content_rate {
+            self.cadence.clear();
+            self.cadence_locked = false;
+            self.anchor(Discontinuity::PacingChanged);
             self.configure_rewind();
+        } else if old_fixed != self.fixed {
+            self.cadence.clear();
+            self.cadence_locked = false;
+            self.update_cadence_pacing(self.clock.now());
         }
-        self.update_cadence_pacing(self.clock.now());
         true
     }
 
@@ -1383,6 +1432,11 @@ impl Driver<'_> {
             || matches!(&outcome, RunOutcome::Stopped(reason) if reason.field_finalized);
         let av_changed = completed && self.refresh_av();
         self.debug_status();
+        let rotation = self.session.video_rotation();
+        if av_changed || self.status.video_rotation != rotation {
+            self.status.cut = self.session.cut();
+            self.publish_status();
+        }
         let ticket = started
             .filter(|_| !av_changed && matches!(outcome, RunOutcome::FrameDone))
             .map(|start| {
@@ -1419,6 +1473,9 @@ impl Driver<'_> {
         self.status.cut = self.session.cut();
         self.status.dropped_frames = self.io.video.dropped();
         self.status.duplicated_frames = self.io.video.duplicated;
+        if self.report_core_shutdown() {
+            return;
+        }
         if let RunOutcome::Stopped(reason) = outcome {
             if !reason.step_pending {
                 self.stepping = None;
@@ -1445,9 +1502,6 @@ impl Driver<'_> {
             self.audio.poll(self.clock.now());
             self.audio.submit(None, &self.pcm);
             self.report_audio();
-            if av_changed {
-                self.publish_status();
-            }
         } else {
             let now = self.clock.now();
             let pacing_changed = self.pace(now, cadence);
@@ -1583,6 +1637,9 @@ impl Driver<'_> {
         }
         if let Delivery::Packet(Picture::Frame(FramePacket::Software(frame))) = &mut packet {
             frame.gun_geometry = self.session.software_gun_geometry();
+        }
+        if finished {
+            self.session.finish_field();
         }
         // The modem exchanges with the guest's UART at the field boundary.
         if finished
@@ -1878,6 +1935,7 @@ impl Driver<'_> {
     }
 
     fn publish_status(&mut self) {
+        self.status.video_rotation = self.session.video_rotation();
         if self.status.event_version.is_some() {
             self.status.event_version = self
                 .session

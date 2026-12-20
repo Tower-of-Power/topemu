@@ -1,0 +1,505 @@
+// SPDX-License-Identifier: MPL-2.0
+//! One NES observer for conditional stop rules and retained execution analysis.
+
+use alloc::{
+    collections::{BTreeMap, VecDeque},
+    vec,
+    vec::Vec,
+};
+use core::ops::RangeInclusive;
+use top_core::{
+    Flow, Inspect, Observer, ProbeEvent, Rewind, RuleMatch, Time,
+    nes::{NesCpuAccess, NesCpuRegisters, NesDebugEvent, NesDebugView, NesMemory},
+};
+use top_host_api::{DebugError, RuleId};
+use top_probe::{NesExpression, NesExpressionContext};
+
+use super::nes_cpu::instruction_bytes;
+
+const TRACE_LIMIT: usize = 16_384;
+const HISTORY_LIMIT: usize = 131_072;
+
+/// Watch direction, including real instruction fetches.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NesAccess {
+    Execute,
+    Read,
+    Write,
+}
+
+/// A NES debugger rule selector.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum NesBreak {
+    Memory {
+        space: NesMemory,
+        range: RangeInclusive<usize>,
+        access: NesAccess,
+    },
+    PpuRegister {
+        range: RangeInclusive<u16>,
+        access: NesAccess,
+    },
+    MapperRegister {
+        range: RangeInclusive<u16>,
+        access: NesAccess,
+    },
+    Raster {
+        scanline: u16,
+        dot: Option<u16>,
+    },
+    Nmi,
+    Irq,
+    SpriteZero,
+}
+
+/// Units exposed by forward stepping.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NesStep {
+    Instruction,
+    Scanline,
+    Frame,
+}
+
+/// Reason carried by each retained scheduler stop.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NesStop {
+    Hit(NesDebugEvent),
+    Step(NesStep),
+}
+
+/// One retained instruction start. Bytes are peeked in the mapping at the start.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NesTraceEntry {
+    pub at: Time,
+    pub pc: u16,
+    pub prg_offset: Option<usize>,
+    pub registers: NesCpuRegisters,
+    pub bytes: [u8; 3],
+    pub len: u8,
+}
+
+/// Accumulated instruction starts and elapsed M2 cycles per code location.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct NesProfileEntry {
+    pub instructions: u64,
+    pub cycles: u64,
+}
+
+/// Logical CPU address and optional physical PRG offset.
+pub type NesProfileKey = (u16, Option<usize>);
+
+/// Standard headerless FCEUX CDL format. One flag byte per PRG-ROM byte,
+/// followed by one flag byte per CHR-ROM byte. Legacy PRG-only imports are
+/// accepted. Reference: <https://fceux.com/web/help/CodeDataLogger.html>.
+#[derive(Clone, Debug)]
+pub struct NesCdl {
+    prg: Vec<u8>,
+    chr: Vec<u8>,
+}
+
+impl NesCdl {
+    pub(crate) fn new(view: NesDebugView<'_>) -> Self {
+        Self {
+            prg: vec![0; view.memory_len(NesMemory::PrgRom)],
+            chr: vec![0; view.memory_len(NesMemory::ChrRom)],
+        }
+    }
+
+    /// Return the complete raw PRG and CHR flag image.
+    #[must_use]
+    pub fn export(&self) -> Vec<u8> {
+        let mut bytes = self.prg.clone();
+        bytes.extend_from_slice(&self.chr);
+        bytes
+    }
+
+    /// Replace the current log. Imported flags, including extension bits, round-trip.
+    ///
+    /// # Errors
+    /// Refuses a length inconsistent with the mounted ROM.
+    pub fn import(&mut self, bytes: &[u8]) -> Result<(), DebugError> {
+        let prg = self.prg.len();
+        if bytes.len() == prg {
+            self.prg.copy_from_slice(bytes);
+            self.chr.fill(0);
+        } else if bytes.len() == prg + self.chr.len() {
+            self.prg.copy_from_slice(&bytes[..prg]);
+            self.chr.copy_from_slice(&bytes[prg..]);
+        } else {
+            return Err(DebugError::InvalidTarget);
+        }
+        Ok(())
+    }
+
+    fn record(&mut self, fact: Fact) {
+        match fact {
+            Fact::Prg {
+                offset,
+                flags,
+                address,
+            } => {
+                if let Some(byte) = self.prg.get_mut(offset) {
+                    let window = u8::try_from((address >> 11) & 0x0c).unwrap_or(0);
+                    *byte = (*byte & !0x0c) | window | flags;
+                }
+            }
+            Fact::Chr { offset, flags } => {
+                if let Some(byte) = self.chr.get_mut(offset) {
+                    *byte |= flags;
+                }
+            }
+            Fact::Instruction { .. } => {}
+        }
+    }
+}
+
+pub(crate) struct Rule {
+    pub(crate) select: NesBreak,
+    pub(crate) condition: Option<NesExpression>,
+}
+
+#[derive(Clone, Copy)]
+enum Fact {
+    Instruction {
+        entry: NesTraceEntry,
+        cycle: u64,
+    },
+    Prg {
+        offset: usize,
+        flags: u8,
+        address: u16,
+    },
+    Chr {
+        offset: usize,
+        flags: u8,
+    },
+}
+
+pub(crate) struct NesSharedObserver {
+    pub(crate) rules: BTreeMap<RuleId, Rule>,
+    pub(crate) step: Option<(RuleId, NesStep, Time)>,
+    pub(crate) trace: VecDeque<NesTraceEntry>,
+    pub(crate) tracing: bool,
+    pub(crate) cdl: Option<NesCdl>,
+    pub(crate) profiling: bool,
+    pub(crate) profile: BTreeMap<NesProfileKey, NesProfileEntry>,
+    pub(crate) history: VecDeque<Time>,
+    previous: Option<(NesProfileKey, u64)>,
+    pending: Vec<(u64, Fact)>,
+    matches: Vec<RuleMatch<NesStop>>,
+}
+
+impl NesSharedObserver {
+    pub(crate) fn new() -> Self {
+        Self {
+            rules: BTreeMap::new(),
+            step: None,
+            trace: VecDeque::new(),
+            tracing: false,
+            cdl: None,
+            profiling: false,
+            profile: BTreeMap::new(),
+            history: VecDeque::new(),
+            previous: None,
+            pending: Vec::new(),
+            matches: Vec::new(),
+        }
+    }
+
+    pub(crate) fn reset_profile_span(&mut self) {
+        self.previous = None;
+    }
+
+    pub(crate) fn commit(&mut self, cut: Time) {
+        let mut pending = core::mem::take(&mut self.pending);
+        for &(_, fact) in pending.iter().take_while(|(edge, _)| *edge < cut.edge) {
+            if let Some(cdl) = self.cdl.as_mut() {
+                cdl.record(fact);
+            }
+            if let Fact::Instruction { entry, cycle } = fact {
+                self.commit_instruction(entry, cycle);
+            }
+        }
+        pending.clear();
+        self.pending = pending;
+        self.matches.clear();
+    }
+
+    fn commit_instruction(&mut self, entry: NesTraceEntry, cycle: u64) {
+        push_bounded(&mut self.history, entry.at, HISTORY_LIMIT);
+        if self.tracing {
+            push_bounded(&mut self.trace, entry, TRACE_LIMIT);
+        }
+        if self.profiling {
+            let key = (entry.pc, entry.prg_offset);
+            if let Some((previous, started)) = self.previous.replace((key, cycle)) {
+                let profile = self.profile.entry(previous).or_default();
+                profile.cycles = profile.cycles.saturating_add(cycle.saturating_sub(started));
+            }
+            let profile = self.profile.entry(key).or_default();
+            profile.instructions = profile.instructions.saturating_add(1);
+        }
+    }
+
+    fn collect(&mut self, view: NesDebugView<'_>, event: NesDebugEvent, at: u64) {
+        let fact = if let NesDebugEvent::Instruction(pc) = event {
+            let prg_offset = offset(view.cpu_storage(pc, false), NesMemory::PrgRom);
+            let bytes = if self.tracing {
+                instruction_bytes(view, pc)
+            } else {
+                [0; 3]
+            };
+            let len = if self.tracing {
+                u8::try_from(top_probe::mos6502::instruction_len(bytes[0])).unwrap_or(0)
+            } else {
+                0
+            };
+            Some(Fact::Instruction {
+                entry: NesTraceEntry {
+                    at: Time::nes(at),
+                    pc,
+                    prg_offset,
+                    registers: view.registers(),
+                    bytes,
+                    len,
+                },
+                cycle: view.cpu_cycle(),
+            })
+        } else if self.cdl.is_some() {
+            cdl_fact(view, event)
+        } else {
+            None
+        };
+        if let Some(fact) = fact {
+            self.pending.push((at, fact));
+        }
+    }
+
+    pub(crate) fn observe(
+        inspect: &mut Inspect<Self>,
+        view: NesDebugView<'_>,
+        event: NesDebugEvent,
+        at: u64,
+    ) -> bool {
+        let obs = &mut inspect.obs;
+        obs.matches.clear();
+        obs.collect(view, event, at);
+        for (&rule_id, rule) in &obs.rules {
+            if rule.select.matches(view, event)
+                && rule.condition.as_ref().is_none_or(|expr| {
+                    expr.evaluate(NesExpressionContext {
+                        view,
+                        tick: at,
+                        event: Some(event),
+                    })
+                    .is_ok_and(|value| value != 0)
+                })
+            {
+                obs.matches.push(RuleMatch {
+                    rule_id,
+                    reason: NesStop::Hit(event),
+                });
+            }
+        }
+        if let Some((rule_id, NesStep::Instruction, start)) = obs.step
+            && at > start.edge
+            && matches!(event, NesDebugEvent::Instruction(_))
+        {
+            obs.matches.push(RuleMatch {
+                rule_id,
+                reason: NesStop::Step(NesStep::Instruction),
+            });
+        }
+        !obs.matches.is_empty()
+    }
+}
+
+fn push_bounded<T>(queue: &mut VecDeque<T>, value: T, limit: usize) {
+    if queue.len() == limit {
+        queue.pop_front();
+    }
+    queue.push_back(value);
+}
+
+fn offset(location: Option<(NesMemory, usize)>, space: NesMemory) -> Option<usize> {
+    location
+        .filter(|&(mapped, _)| mapped == space)
+        .map(|(_, offset)| offset)
+}
+
+fn cdl_fact(view: NesDebugView<'_>, event: NesDebugEvent) -> Option<Fact> {
+    match event {
+        NesDebugEvent::Cpu {
+            address,
+            write: false,
+            access,
+            ..
+        } => {
+            let flags = match access {
+                Some(NesCpuAccess::Opcode | NesCpuAccess::Operand) => 1,
+                Some(NesCpuAccess::DiscardedOpcode | NesCpuAccess::DummyRead) => return None,
+                _ => 2,
+            };
+            let offset = offset(view.cpu_storage(address, false), NesMemory::PrgRom)?;
+            Some(Fact::Prg {
+                offset,
+                flags,
+                address,
+            })
+        }
+        NesDebugEvent::Dmc { address, .. } => {
+            let offset = offset(view.cpu_storage(address, false), NesMemory::PrgRom)?;
+            Some(Fact::Prg {
+                offset,
+                flags: 0x42,
+                address,
+            })
+        }
+        NesDebugEvent::Ppu {
+            address,
+            write: false,
+            render,
+            ..
+        } => {
+            let offset = offset(view.ppu_storage(address), NesMemory::ChrRom)?;
+            Some(Fact::Chr {
+                offset,
+                flags: if render { 1 } else { 2 },
+            })
+        }
+        _ => None,
+    }
+}
+
+impl NesBreak {
+    pub(crate) fn matches(&self, view: NesDebugView<'_>, event: NesDebugEvent) -> bool {
+        use NesDebugEvent as E;
+        match (self, event) {
+            (
+                Self::Memory {
+                    space,
+                    range,
+                    access,
+                },
+                _,
+            ) => memory_access(view, event, *space, *access).is_some_and(|at| range.contains(&at)),
+            (
+                Self::PpuRegister { range, access },
+                E::Cpu {
+                    address: address @ 0x2000..=0x3fff,
+                    write,
+                    ..
+                },
+            ) => range.contains(&(0x2000 | (address & 7))) && *access == direction(write),
+            (
+                Self::MapperRegister { range, access },
+                E::Cpu {
+                    address: address @ 0x4020..=0xffff,
+                    write,
+                    ..
+                },
+            ) => range.contains(&address) && *access == direction(write),
+            (
+                Self::MapperRegister {
+                    range,
+                    access: NesAccess::Read,
+                },
+                E::Dmc { address, .. },
+            ) => range.contains(&address),
+            (Self::Raster { scanline, dot }, E::Raster { line, dot: actual }) => {
+                *scanline == line && dot.unwrap_or(0) == actual
+            }
+            (Self::Nmi, E::Signals(bits)) => bits & 2 != 0,
+            (Self::Irq, E::Signals(bits)) => bits & 1 != 0,
+            (Self::SpriteZero, E::Signals(bits)) => bits & 4 != 0,
+            _ => false,
+        }
+    }
+}
+
+const fn direction(write: bool) -> NesAccess {
+    if write {
+        NesAccess::Write
+    } else {
+        NesAccess::Read
+    }
+}
+
+fn memory_access(
+    view: NesDebugView<'_>,
+    event: NesDebugEvent,
+    space: NesMemory,
+    access: NesAccess,
+) -> Option<usize> {
+    use NesDebugEvent as E;
+    match event {
+        E::Instruction(address) if access == NesAccess::Execute => {
+            cpu_offset(view, address, false, space)
+        }
+        E::Cpu { address, write, .. } if direction(write) == access => {
+            cpu_offset(view, address, write, space)
+        }
+        E::Dmc { address, .. } if access == NesAccess::Read => {
+            cpu_offset(view, address, false, space)
+        }
+        E::Ppu { address, write, .. } if direction(write) == access => {
+            if space == NesMemory::PpuBus {
+                Some(usize::from(address))
+            } else {
+                // A PPUDATA palette read has a separate external nametable refill strobe.
+                let mapped = if !write && address >= 0x3f00 {
+                    address & !0x1000
+                } else {
+                    address
+                };
+                offset(view.ppu_storage(mapped), space)
+            }
+        }
+        E::Storage {
+            space: actual,
+            offset,
+            write,
+            ..
+        } if actual == space && direction(write) == access => Some(offset),
+        _ => None,
+    }
+}
+
+fn cpu_offset(
+    view: NesDebugView<'_>,
+    address: u16,
+    write: bool,
+    space: NesMemory,
+) -> Option<usize> {
+    if space == NesMemory::CpuBus {
+        Some(usize::from(address))
+    } else {
+        offset(view.cpu_storage(address, write), space)
+    }
+}
+
+impl Rewind for NesSharedObserver {
+    type Mark = usize;
+    fn mark(&mut self) -> Self::Mark {
+        self.pending.len()
+    }
+    fn rewind(&mut self, mark: &Self::Mark) {
+        self.pending.truncate(*mark);
+        self.matches.clear();
+    }
+}
+
+impl Observer for NesSharedObserver {
+    type Reason = Vec<RuleMatch<NesStop>>;
+    const ENABLED: bool = true;
+
+    fn event(&mut self, _: u8, _: &top_core::Event) {}
+    fn apply(&mut self, _: u16, _: &top_core::Apply) {}
+    fn probe(&mut self, _: &ProbeEvent, _: bool) -> Flow<Self::Reason> {
+        if self.matches.is_empty() {
+            Flow::Continue
+        } else {
+            Flow::Stop(core::mem::take(&mut self.matches))
+        }
+    }
+}

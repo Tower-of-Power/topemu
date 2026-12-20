@@ -93,9 +93,9 @@ fn label(symbols: Option<&top_session::Symbols>, cpu: GuestCpu, address: u32) ->
     // VDP DMA sources are 68000 bus addresses.
     let cpu = match cpu {
         GuestCpu::M68000 | GuestCpu::VdpDma => top_session::SymbolCpu::M68k,
+        GuestCpu::M65SC02 => top_session::SymbolCpu::M65sc02,
         GuestCpu::M6507
         | GuestCpu::Sm83
-        | GuestCpu::M65SC02
         | GuestCpu::W65C816
         | GuestCpu::Spc700
         | GuestCpu::Rp2a03

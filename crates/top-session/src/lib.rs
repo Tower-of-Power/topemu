@@ -53,6 +53,11 @@ pub use debug::ngp::{
     TLCS900H_SPACE, VIDEO as NGP_VIDEO, WORK_RAM as NGP_WORK_RAM,
 };
 pub use debug::tdo_audio::tdo_audio_view;
+pub use debug::tdo_system::{
+    TdoOperaIndex, TdoSystemCapture, TdoSystemCaptureMark, parse_tdo_nvram, tdo_nvram_view,
+    tdo_pbus_view,
+};
+pub use debug::tdo_video::{TdoVideoObserver, tdo_video_view};
 pub use debug::writers::PhysicalWriters;
 pub use debug::ym2610::{cartridge_ym2610_vgm_capture, cartridge_ym2610_view};
 pub use debug::{DebugSession, M68K, M68K_SPACE, PaletteEdit, PauseHandle, VDP, Z80, Z80_SPACE};
@@ -73,6 +78,7 @@ mod lynx_link;
 pub use lynx_link::{
     LYNX_LINK_AUDIO_FOCUS_KEY, LYNX_LINK_GRID_GAP, LynxLinkDigests, LynxLinkGridLayout,
     LynxLinkLaunchError, LynxLinkMovie, LynxLinkSeatBoot, LynxLinkSeatRect, LynxLinkSession,
+    LynxNetplayError, LynxNetplayInput, LynxNetplayOutcome, LynxNetplaySession, LynxPeerIdentity,
     lynx_link_grid_columns, lynx_link_grid_layout, lynx_link_save_filename, lynx_seat_key,
     lynx_seat_label, parse_lynx_seat_key,
 };
@@ -89,7 +95,7 @@ mod mdcd;
 pub mod mld;
 pub use mld::MldSession;
 pub mod nes;
-pub use nes::NesSession;
+pub use nes::{NesBreak, NesMemory, NesSession, NesStep, NesStop};
 mod neogeo;
 pub mod neogeo_persist;
 mod neogeo_saves;

@@ -17,7 +17,9 @@ mod gb_events;
 mod gb_mapper;
 mod gb_ppu;
 mod lspc;
+mod lynx_audio;
 mod lynx_buffers;
+mod lynx_events;
 mod lynx_mikey;
 mod lynx_scb;
 mod memory_search;
@@ -28,6 +30,8 @@ mod neo_system;
 mod ngp;
 mod profiler;
 mod tdo_audio;
+mod tdo_system;
+mod tdo_video;
 mod ym2610;
 pub use a2600::*;
 pub use a2600_events::*;
@@ -38,7 +42,9 @@ pub use gb_events::*;
 pub use gb_mapper::*;
 pub use gb_ppu::*;
 pub use lspc::*;
+pub use lynx_audio::*;
 pub use lynx_buffers::*;
+pub use lynx_events::*;
 pub use lynx_mikey::*;
 pub use lynx_scb::*;
 pub use memory_search::*;
@@ -49,6 +55,8 @@ pub use neo_system::*;
 pub use ngp::*;
 pub use profiler::*;
 pub use tdo_audio::*;
+pub use tdo_system::*;
+pub use tdo_video::*;
 pub use ym2610::*;
 
 pub type RuleId = u64;
@@ -168,13 +176,16 @@ pub enum StepUnit {
     },
 }
 
-/// Retained Game Boy guest faults from the current debugger capture.
+/// Retained guest findings from an opt-in debugger capture.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct GbFaultsView {
+pub struct GuestFaultsView {
     pub found: Vec<crate::guest::GuestDiagnostic>,
-    /// Whether initialisation is known for physical WRAM and HRAM.
+    /// Whether the collector can identify unwritten bytes of physical RAM.
     pub ram_armed: bool,
 }
+
+/// Retained Game Boy guest faults from the current debugger capture.
+pub type GbFaultsView = GuestFaultsView;
 
 /// Where a [`StepUnit::Beam`] run ends.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1497,6 +1508,35 @@ pub trait Probe {
         Err(DebugError::Unsupported)
     }
 
+    /// Whether this probe supports the Lynx audio monitor.
+    fn lynx_audio_supported(&self) -> bool {
+        false
+    }
+
+    /// Read the Lynx audio snapshot and optional scope.
+    ///
+    /// # Errors
+    /// Refuses restricted sessions or unsupported families.
+    fn lynx_audio_view(&self) -> Result<LynxAudioView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Enable or disable Lynx audio capture and monitoring.
+    ///
+    /// # Errors
+    /// Refuses restricted sessions or unsupported families.
+    fn set_lynx_audio_panel(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Change which channels are heard in Lynx host playback.
+    ///
+    /// # Errors
+    /// Refuses when monitoring is unavailable.
+    fn set_lynx_audio_mix(&mut self, _mix: LynxAudioMix) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
     /// Whether this probe offers the Game Boy APU viewer.
     fn gb_apu_supported(&self) -> bool {
         false
@@ -2218,6 +2258,36 @@ pub trait Probe {
         Err(DebugError::Unsupported)
     }
 
+    /// Whether this probe supports Lynx guest faults, and whether collection is active.
+    fn lynx_faults_tracking(&self) -> Option<bool> {
+        None
+    }
+
+    /// Start or stop passive Lynx diagnostics.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes or `Refused` when debugging is unavailable.
+    fn set_lynx_faults(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// View retained findings from the active Lynx collector.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes, `Refused` under a claim,
+    /// or `Unavailable` with the detectors off.
+    fn lynx_faults_view(&self) -> Result<GuestFaultsView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Allow each Lynx detector to report again while retaining write history.
+    ///
+    /// # Errors
+    /// Returns the same admission errors as [`Self::lynx_faults_view`].
+    fn clear_lynx_faults(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
     /// Whether this probe supports the generic per-CPU profiler and whether it is enabled.
     fn profiler_enabled(&self) -> Option<bool> {
         None
@@ -2383,6 +2453,40 @@ pub trait Probe {
     /// Returns `Unsupported` on other probes, `Refused` in integrity mode, or
     /// `Unavailable` when flip tracking is disabled.
     fn clear_lynx_buffer_flips(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Whether this probe supports the Atari Lynx event viewer and frame-budget
+    /// collector (`#424`), and whether capture is currently enabled.
+    fn lynx_events_tracking(&self) -> Option<bool> {
+        None
+    }
+
+    /// Enable or disable opt-in Atari Lynx event viewer and frame-budget capture.
+    /// Disabling releases retained history and restores zero-overhead `Play` execution.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes or `Refused` in integrity mode.
+    fn set_lynx_events(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Owned snapshot of the retained Atari Lynx event frames, bus-ownership timelines,
+    /// and 16 MHz frame budget.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes, `Refused` in integrity mode, or
+    /// `Unavailable` when capture is disabled.
+    fn lynx_events_view(&self) -> Result<LynxEventsView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Clear captured Atari Lynx event frames and bump the capture epoch without disabling.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes, `Refused` in integrity mode, or
+    /// `Unavailable` when capture is disabled.
+    fn clear_lynx_events(&mut self) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
 
@@ -2793,6 +2897,12 @@ pub mod snes {
     pub const GSU_LOGICAL: AddressSpace = AddressSpace(17);
     pub const GSU_CACHE: AddressSpace = AddressSpace(18);
     pub const GSU_RAM: AddressSpace = AddressSpace(19);
+    pub const CX4: SourceId = SourceId(23);
+    pub const CX4_PRAM: AddressSpace = AddressSpace(20);
+    pub const CX4_RAM: AddressSpace = AddressSpace(21);
+    pub const CX4_DATA_ROM: AddressSpace = AddressSpace(22);
+    pub const BSX_PSRAM: AddressSpace = AddressSpace(26);
+    pub const BSX_FLASH: AddressSpace = AddressSpace(27);
     pub const CPU_MASK: TraceCpuMask = TraceCpuMask::from_bits(1 << 4);
     pub const SMP_MASK: TraceCpuMask = TraceCpuMask::from_bits(1 << 5);
     pub const SA1_MASK: TraceCpuMask = TraceCpuMask::from_bits(1 << 6);

@@ -5,6 +5,7 @@ use top_core::{
     observe::{self, Detail, ObservationFact, RasterPosition},
 };
 
+use super::nes::{NesExpressionContext, NesOperand};
 use super::snes::{SnesCpu, SnesSpace};
 use top_core::snes::Snes;
 
@@ -71,6 +72,7 @@ pub enum Context<'a> {
         system: &'a System<Md>,
         cpu: Cpu,
     },
+    Nes(NesExpressionContext<'a>),
     SnesStop {
         system: &'a System<Snes>,
         cpu: SnesCpu,
@@ -131,17 +133,19 @@ impl Field {
     }
 }
 
-fn master(cpu: Cpu) -> MasterSlot {
+fn master(cpu: Cpu) -> Option<MasterSlot> {
     match cpu {
-        Cpu::M68k => MasterSlot::M68000,
-        Cpu::Z80 => MasterSlot::Z80,
+        Cpu::M68k => Some(MasterSlot::M68000),
+        Cpu::Z80 => Some(MasterSlot::Z80),
+        Cpu::M65sc02 => None,
     }
 }
 
-fn source(cpu: Cpu) -> u16 {
+fn source(cpu: Cpu) -> Option<u16> {
     match cpu {
-        Cpu::M68k => observe::SOURCE_M68000,
-        Cpu::Z80 => observe::SOURCE_Z80,
+        Cpu::M68k => Some(observe::SOURCE_M68000),
+        Cpu::Z80 => Some(observe::SOURCE_Z80),
+        Cpu::M65sc02 => None,
     }
 }
 
@@ -173,9 +177,9 @@ impl Context<'_> {
 
     pub(super) fn byte(&self, space: Cpu, addr: u32) -> Result<u8, Unavailable> {
         match self {
-            Self::SnesStop { .. } => Err(Unavailable::WrongCpu),
+            Self::SnesStop { .. } | Self::Nes(_) => Err(Unavailable::WrongCpu),
             Self::Stop { system, .. } => system
-                .debug_storage_byte(master(space), addr)
+                .debug_storage_byte(master(space).ok_or(Unavailable::WrongCpu)?, addr)
                 .map_err(Unavailable::Storage),
             Self::Event { operands, .. } => {
                 let storage = operands.storage.ok_or(Unavailable::NotCaptured)?;
@@ -194,6 +198,7 @@ impl Context<'_> {
                             CapturedAddress::Z80Banked { address, bank }
                         }
                     }
+                    Cpu::M65sc02 => return Err(Unavailable::WrongCpu),
                 };
                 storage.byte(address)
             }
@@ -218,12 +223,12 @@ impl Context<'_> {
                     }
                     return Err(Unavailable::NotCaptured);
                 }
-                if reg.cpu().map(source) != Some(fact.source) {
+                if reg.cpu().and_then(source) != Some(fact.source) {
                     return Err(Unavailable::WrongCpu);
                 }
                 reg.read(operands.registers.ok_or(Unavailable::NotCaptured)?)
             }
-            Self::SnesStop { .. } => Err(Unavailable::WrongCpu),
+            Self::SnesStop { .. } | Self::Nes(_) => Err(Unavailable::WrongCpu),
             Self::Stop { system, cpu } => {
                 if let Register::Vdp(n) = reg {
                     return Ok(system.debug_vdp().registers[usize::from(n)].into());
@@ -239,10 +244,32 @@ impl Context<'_> {
                             .map(|_| system.main_debug_pc()),
                     },
                     Cpu::Z80 => CpuRegisters::Z80(system.sound_registers()),
+                    Cpu::M65sc02 => return Err(Unavailable::WrongCpu),
                 };
                 reg.read(&regs)
             }
         }
+    }
+
+    pub(super) fn nes_operand(&self, operand: NesOperand) -> Result<i64, Unavailable> {
+        let Self::Nes(ctx) = self else {
+            return Err(Unavailable::WrongCpu);
+        };
+        operand.read(*ctx).ok_or(Unavailable::NotCaptured)
+    }
+
+    pub(super) fn nes_byte(
+        &self,
+        space: top_core::nes::NesMemory,
+        address: u32,
+    ) -> Result<u8, Unavailable> {
+        let Self::Nes(ctx) = self else {
+            return Err(Unavailable::WrongCpu);
+        };
+        let offset = usize::try_from(address).map_err(|_| Unavailable::NotCaptured)?;
+        ctx.view
+            .peek(space, offset)
+            .ok_or(Unavailable::Storage(top_core::PeekError::Unmapped))
     }
 
     pub(super) fn field(&self, key: Field) -> Option<i64> {
@@ -252,6 +279,7 @@ impl Context<'_> {
                 field,
                 operands,
             } => (*fact, *field, operands),
+            Self::Nes(_) => return None,
             Self::SnesStop { system, cpu } => {
                 return match key {
                     Field::Cpu | Field::Source => Some(match cpu {
@@ -267,8 +295,8 @@ impl Context<'_> {
             }
             Self::Stop { system, cpu } => {
                 return Some(match key {
-                    Field::Cpu => source(*cpu).into(),
-                    Field::Pc => system.debug_location(master(*cpu))?.into(),
+                    Field::Cpu => source(*cpu)?.into(),
+                    Field::Pc => system.debug_location(master(*cpu)?)?.into(),
                     Field::Tick => signed(system.cut().edge),
                     Field::H => system.debug_vdp().raster[0].into(),
                     Field::Line => system.debug_vdp().raster[1].into(),
@@ -302,7 +330,7 @@ impl Context<'_> {
             Field::Target => fact.receiver?.into(),
             Field::Sequence => signed(field?),
             Field::Tick => signed(fact.at.edge),
-            Field::Cpu => source(cpu?).into(),
+            Field::Cpu => source(cpu?)?.into(),
             Field::Pc => (ctx.start?.pc & cpu?.mask()).into(),
             Field::Bank => beat?.bank?.into(),
             Field::InstructionBank => {
