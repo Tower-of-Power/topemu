@@ -27,6 +27,20 @@ pub struct NesMovie {
 }
 
 impl NesMovie {
+    pub(super) fn from_parts(
+        checkpoint: Vec<u8>,
+        identity: NesPeerIdentity,
+        seed: u64,
+        entries: Vec<NesMovieEntry>,
+    ) -> Self {
+        Self {
+            checkpoint,
+            identity,
+            seed,
+            entries,
+        }
+    }
+
     /// Load the initial machine state, including inputs already pending then.
     ///
     /// # Errors
