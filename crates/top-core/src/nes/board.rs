@@ -7,7 +7,7 @@ use top_state::{MemBlock, StateError};
 
 use super::{
     AudioStrobe, CpuBusOp, CpuReadResult, DiscreteBoard, Fme7Board, Mirroring, Mmc1Board,
-    Mmc3Board, NesBoardTrait, NesCartState, NromCart,
+    Mmc3Board, Mmc24Board, NesBoardTrait, NesCartState, NromCart,
 };
 
 #[cfg(test)]
@@ -20,6 +20,7 @@ pub enum NesBoard {
     Mmc3(Mmc3Board),
     Mmc1(Mmc1Board),
     Fme7(Fme7Board),
+    Mmc24(Mmc24Board),
     #[cfg(test)]
     StandInMmc3(StandInMmc3),
     #[cfg(test)]
@@ -36,6 +37,7 @@ macro_rules! board_value {
             Self::Mmc3(board) => board.$getter(),
             Self::Mmc1(board) => board.$getter(),
             Self::Fme7(board) => board.$getter(),
+            Self::Mmc24(board) => board.$getter(),
             #[cfg(test)]
             _ => $fallback,
         }
@@ -56,6 +58,7 @@ impl NesBoard {
             4 | 206 => resolved.to_mmc3().map(Self::Mmc3),
             2 | 3 | 7 | 11 | 34 | 66 | 71 => resolved.to_discrete().map(Self::Discrete),
             69 => resolved.to_fme7().map(Self::Fme7),
+            9 | 10 => resolved.to_mmc24().map(Self::Mmc24),
             mapper => Err(LoadError::UnsupportedBoard {
                 mapper,
                 submapper: resolved.board.submapper.value,
@@ -99,6 +102,7 @@ impl NesBoard {
             Self::Mmc3(board) => board.chr_len(),
             Self::Mmc1(board) => board.chr_len(),
             Self::Fme7(board) => board.chr_len(),
+            Self::Mmc24(board) => board.chr_len(),
             #[cfg(test)]
             _ => 0,
         }
@@ -129,12 +133,32 @@ impl NesBoard {
     }
 
     #[must_use]
+    #[cfg_attr(test, allow(clippy::match_same_arms))]
     pub fn chr_ram_block(&self) -> Option<&MemBlock> {
-        board_value!(self, chr_ram_block, None)
+        match self {
+            Self::Nrom(board) => board.chr_ram_block(),
+            Self::Discrete(board) => board.chr_ram_block(),
+            Self::Mmc3(board) => board.chr_ram_block(),
+            Self::Mmc1(board) => board.chr_ram_block(),
+            Self::Fme7(board) => board.chr_ram_block(),
+            Self::Mmc24(_) => None,
+            #[cfg(test)]
+            Self::StandInMmc3(_) | Self::StandInMmc5(_) | Self::StandInFds(_) => None,
+        }
     }
 
+    #[cfg_attr(test, allow(clippy::match_same_arms))]
     pub fn chr_ram_block_mut(&mut self) -> Option<&mut MemBlock> {
-        board_value!(self, chr_ram_block_mut, None)
+        match self {
+            Self::Nrom(board) => board.chr_ram_block_mut(),
+            Self::Discrete(board) => board.chr_ram_block_mut(),
+            Self::Mmc3(board) => board.chr_ram_block_mut(),
+            Self::Mmc1(board) => board.chr_ram_block_mut(),
+            Self::Fme7(board) => board.chr_ram_block_mut(),
+            Self::Mmc24(_) => None,
+            #[cfg(test)]
+            Self::StandInMmc3(_) | Self::StandInMmc5(_) | Self::StandInFds(_) => None,
+        }
     }
 
     pub(super) const fn extra_prg_ram_block(&self) -> Option<&MemBlock> {
@@ -162,6 +186,7 @@ impl NesBoard {
             Self::Mmc3(board) => Box::from(board.board_identity_bytes().as_slice()),
             Self::Mmc1(board) => Box::from(board.board_identity_bytes().as_slice()),
             Self::Fme7(board) => Box::from(board.board_identity_bytes().as_slice()),
+            Self::Mmc24(board) => Box::from(board.board_identity_bytes().as_slice()),
             #[cfg(test)]
             _ => Box::from(&b"test board"[..]),
         }
@@ -180,6 +205,7 @@ impl NesBoard {
             Self::Mmc1(board) => board.cold_mirroring(),
             Self::Nrom(board) => board.mirroring(),
             Self::Fme7(board) => board.cold_mirroring(),
+            Self::Mmc24(board) => board.cold_mirroring(),
             #[cfg(test)]
             Self::StandInMmc3(_) | Self::StandInMmc5(_) | Self::StandInFds(_) => self.mirroring(),
         }
@@ -206,6 +232,10 @@ impl NesBoard {
                 state.kind = 4;
                 state.fme7 = board.save_state();
             }
+            Self::Mmc24(board) => {
+                state.kind = 5;
+                state.mmc24 = board.save_state();
+            }
             Self::Nrom(_) => {}
             #[cfg(test)]
             Self::StandInMmc3(_) | Self::StandInMmc5(_) | Self::StandInFds(_) => {}
@@ -225,10 +255,23 @@ impl NesBoard {
             (Self::Mmc3(board), 2) => board.validate_state(state.mmc3),
             (Self::Mmc1(board), 3) => board.validate_state(state.mmc1),
             (Self::Fme7(board), 4) => board.validate_state(&state.fme7),
+            (Self::Mmc24(board), 5) => board.validate_state(state.mmc24),
             (Self::Nrom(_), 0) => Ok(()),
             #[cfg(test)]
             (Self::StandInMmc3(_) | Self::StandInMmc5(_) | Self::StandInFds(_), 0) => Ok(()),
-            _ => Err(StateError::InvalidScalar),
+            (
+                Self::Nrom(_)
+                | Self::Discrete(_)
+                | Self::Mmc3(_)
+                | Self::Mmc1(_)
+                | Self::Fme7(_)
+                | Self::Mmc24(_),
+                _,
+            ) => Err(StateError::InvalidScalar),
+            #[cfg(test)]
+            (Self::StandInMmc3(_) | Self::StandInMmc5(_) | Self::StandInFds(_), _) => {
+                Err(StateError::InvalidScalar)
+            }
         }
     }
 
@@ -244,6 +287,7 @@ impl NesBoard {
             Self::Mmc3(board) => board.load_state(state.mmc3),
             Self::Mmc1(board) => board.load_state(state.mmc1),
             Self::Fme7(board) => board.load_state(&state.fme7),
+            Self::Mmc24(board) => board.load_state(state.mmc24),
             Self::Nrom(_) => Ok(()),
             #[cfg(test)]
             Self::StandInMmc3(_) | Self::StandInMmc5(_) | Self::StandInFds(_) => Ok(()),
@@ -259,6 +303,7 @@ macro_rules! dispatch_board {
             Self::Mmc3(board) => NesBoardTrait::$method(board, $($arg),*),
             Self::Mmc1(board) => NesBoardTrait::$method(board, $($arg),*),
             Self::Fme7(board) => NesBoardTrait::$method(board, $($arg),*),
+            Self::Mmc24(board) => NesBoardTrait::$method(board, $($arg),*),
             #[cfg(test)]
             Self::StandInMmc3(board) => NesBoardTrait::$method(board, $($arg),*),
             #[cfg(test)]
