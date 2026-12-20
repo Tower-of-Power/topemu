@@ -143,6 +143,29 @@ pub trait RuntimeSession {
     fn diagnostic_epoch(&self) -> Option<u32> {
         None
     }
+    /// Rotation requested by the core for presentation.
+    fn video_rotation(&self) -> top_gfx::Rotation {
+        top_gfx::Rotation::R0
+    }
+
+    fn core_shutdown_requested(&self) -> bool {
+        false
+    }
+
+    fn hosted_snapshot(&mut self) -> Option<crate::libretro::HostedCoreSnapshot> {
+        None
+    }
+
+    /// # Errors
+    /// Returns an error for an unknown port or unsupported device.
+    fn set_port_device(
+        &mut self,
+        port: u32,
+        device: u32,
+    ) -> Result<(), top_host_api::ControlError> {
+        self.core().ports().set_device(port, device)
+    }
+
     fn cd_tray(&mut self) -> Option<crate::CdTrayStatus> {
         None
     }
@@ -232,6 +255,9 @@ pub trait RuntimeSession {
     ) -> top_host_api::RunOutcome {
         journal.run_frame(index, self.core(), control, out)
     }
+
+    /// Finish retained-frame bookkeeping after the driver releases the output borrow.
+    fn finish_field(&mut self) {}
 
     fn cut(&self) -> Time;
     fn ticks_per_second(&self) -> NonZeroU64;
@@ -563,7 +589,7 @@ impl RuntimeSession for top_session::SnesSession {
     }
 }
 
-struct StateBytes(Vec<u8>);
+pub(crate) struct StateBytes(pub(crate) Vec<u8>);
 
 impl StateSink for StateBytes {
     fn write(&mut self, bytes: &[u8]) -> Result<(), StateError> {

@@ -16,6 +16,7 @@ pub mod gb_camera;
 pub mod gb_tilt;
 pub mod gdb;
 pub mod launch;
+pub mod libretro;
 pub use top_content::firmware;
 mod bram_backup;
 pub mod input;
@@ -120,6 +121,11 @@ pub enum Command {
     SetAudioBufferTarget(AudioBufferTarget),
     RewindHold(bool),
     Input(HostEvent),
+    /// Change the device attached to a zero-based core port.
+    SetPortDevice {
+        port: u32,
+        device: u32,
+    },
     /// Press or flip an Atari 2600 console switch from the next field cut.
     Console(input::ConsoleAction),
     /// Perform an MVS cabinet or memory-card action on a running Neo Geo cartridge session.
@@ -343,6 +349,7 @@ pub struct Status {
     pub content_rate: Option<top_host_api::Ratio>,
     /// Current software geometry and exact A/V rates.
     pub av_info: Option<top_host_api::AvInfo>,
+    pub video_rotation: top_gfx::Rotation,
     pub pacing: PacingMode,
     /// Emulated seconds per host second, over the trailing host second.
     pub speed: f64,
@@ -429,6 +436,7 @@ enum Message {
     Inspect(Inspection),
     Mld(MldOperation),
     ReadEvents(mpsc::Sender<Option<EventPacket>>),
+    HostedSnapshot(mpsc::Sender<Option<libretro::HostedCoreSnapshot>>),
     SetVsync(Option<top_host_api::Ratio>),
     Presented(u64, top_gfx::PresentFeedback),
     CommitSave(mpsc::Sender<io::Result<()>>),
@@ -533,6 +541,28 @@ impl Runtime {
             options,
             move |save, _| create(save),
         )
+    }
+
+    /// Load a trusted libretro core on the core thread and start paused.
+    /// The save path, when supplied, holds the core's raw save RAM.
+    ///
+    /// # Errors
+    /// Reports startup errors, including the wrapped libretro load error.
+    #[cfg(any(unix, windows))]
+    pub fn spawn_libretro(
+        clock: impl Clock + Send + 'static,
+        save_path: Option<PathBuf>,
+        options: RuntimeOptions,
+        launch: libretro::HostedLaunch,
+    ) -> io::Result<(Self, FrameReceiver, libretro::HostedCoreSnapshot)> {
+        let (send, receive) = mpsc::channel();
+        let (runtime, frames) = Self::spawn_with(clock, save_path, options, move |initial| {
+            let mut session = libretro::HostedRuntimeSession::open(&launch, initial)?;
+            let _ = send.send(session.snapshot());
+            Ok(session)
+        })?;
+        let snapshot = receive.recv().map_err(io_worker::worker_gone)?;
+        Ok((runtime, frames, snapshot))
     }
 
     /// Start a CD composition with independent cartridge and regional BRAM stores.
@@ -811,6 +841,19 @@ impl Runtime {
             core.thread().unpark();
         }
         Ok(())
+    }
+
+    /// Read live hosted options and media information at a command boundary.
+    /// Native sessions reply with no snapshot.
+    ///
+    /// # Errors
+    /// Returns an error if the core thread has exited.
+    pub fn hosted_snapshot(
+        &self,
+    ) -> io::Result<mpsc::Receiver<Option<libretro::HostedCoreSnapshot>>> {
+        let (send, receive) = mpsc::channel();
+        self.send_message(Message::HostedSnapshot(send))?;
+        Ok(receive)
     }
 
     /// Poll the retained journal at a command boundary, including while paused.
