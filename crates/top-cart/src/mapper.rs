@@ -901,7 +901,7 @@ impl Latches {
                 .flatten()
                 .all(|pad| pad <= 0x3f)
             && match mapper {
-                Mapper::Xband => self.control & !4 == 0 && self.select <= 2,
+                Mapper::Xband => crate::xband_asic::State::valid_raw(self.control, self.select),
                 Mapper::RealtecPins => self.d <= 3 && self.f <= 3,
                 Mapper::RealtecSpan => self.d <= 31 && self.f <= 7 && self.control <= 3,
                 Mapper::Multicart1800 { .. } => self.select <= 15,
@@ -913,18 +913,26 @@ impl Latches {
             }
     }
 
+    pub(crate) const fn xband_asic(self) -> crate::xband_asic::State {
+        crate::xband_asic::State::from_raw_lossy(self.control, self.select)
+    }
+
+    pub(crate) fn set_xband_asic(&mut self, asic: crate::xband_asic::State) {
+        let (control, select) = asic.to_raw();
+        self.control = control;
+        self.select = select;
+    }
+
     pub(crate) fn select_xband_game(&mut self, beat: Beat) {
         if beat.addr == 0x3b_fe02 && beat.low() {
-            self.select = if beat.low_byte() == 0 { 1 } else { 2 };
+            let mut asic = self.xband_asic();
+            asic.select_game_on_zero(beat.low_byte());
+            self.set_xband_asic(asic);
         }
     }
 
     pub(crate) const fn xband_game_selected(self) -> bool {
-        self.select == 1
-    }
-
-    pub(crate) const fn xband_reset_map(self) -> bool {
-        self.select == 0
+        self.xband_asic().is_game_selected()
     }
 
     pub(crate) const fn megasd_pcm(self) -> bool {
@@ -1081,7 +1089,9 @@ impl Latches {
                 }
             }
             Mapper::Xband if beat.addr == 0x3b_fe02 && beat.low() => {
-                self.control = beat.low_byte() & 4;
+                let mut asic = self.xband_asic();
+                asic.write_map_control(beat.low_byte());
+                self.set_xband_asic(asic);
             }
             Mapper::Golden250 if (0x8_0000..0x9_0000).contains(&beat.addr) => {
                 self.select = ((value & 1) << 2) | (value >> 6 & 3);

@@ -87,3 +87,202 @@
 //! 5. Joonas Javanainen, [Mooneye Test Suite](https://github.com/Gekkio/mooneye-test-suite/tree/8d742b9d55055f6878a2f3017e0ccf2234cd692c)
 //!    at `8d742b9d55055f6878a2f3017e0ccf2234cd692c`,
 //!    `acceptance/serial/boot_sclk_align-dmgABCmgb.s:21–30`.
+
+use top_state::{MemBlock, Pod, StateError, Stateful};
+
+/// Deterministic state of the standalone Game Boy serial endpoint (`SB`/`SC`).
+///
+/// External clock events (`clock_external_bit`) and `incoming_line` provide the
+/// clean seam for `#818` pair link and printer attachments.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+pub struct GbSerialState {
+    /// Live 8-bit shift register (`$FF01`).
+    #[id(1)]
+    pub sb: u8,
+    /// Control latch (`$FF02`): bit 7 arm, bit 1 CGB fast clock, bit 0 internal clock.
+    #[id(2)]
+    pub sc: u8,
+    /// Local divider-derived serial clock flip-flop (toggles on selected divider falling edges).
+    #[id(3)]
+    pub clock_phase: bool,
+    /// Number of bits shifted in the active transfer (`0..=7`).
+    #[id(4)]
+    pub bits_shifted: u8,
+    /// In-flight MSB-first transmitted bits for pair link / test inspection.
+    #[id(5)]
+    pub outgoing_byte: u8,
+    /// Most recent completed transmitted byte.
+    #[id(6)]
+    pub last_completed_tx: u8,
+    /// Total completed 8-bit transfers since reset.
+    #[id(7)]
+    pub completed_count: u64,
+    /// Current incoming `SIN` level (`true` when disconnected/idle high, shifting in `$FF`).
+    #[id(8)]
+    pub incoming_line: bool,
+}
+
+impl GbSerialState {
+    /// Cold power-on serial state (disconnected port pulls `SIN` high).
+    #[must_use]
+    pub const fn cold() -> Self {
+        Self {
+            sb: 0x00,
+            sc: 0x00,
+            clock_phase: false,
+            bits_shifted: 0,
+            outgoing_byte: 0x00,
+            last_completed_tx: 0x00,
+            completed_count: 0,
+            incoming_line: true,
+        }
+    }
+
+    /// Post-boot handover serial state with divider-aligned `clock_phase`.
+    #[must_use]
+    pub const fn handover(clock_phase: bool) -> Self {
+        Self {
+            sb: 0x00,
+            sc: 0x00,
+            clock_phase,
+            bits_shifted: 0,
+            outgoing_byte: 0x00,
+            last_completed_tx: 0x00,
+            completed_count: 0,
+            incoming_line: true,
+        }
+    }
+
+    /// Read `$FF01` (`SB`).
+    #[must_use]
+    pub const fn read_sb(&self) -> u8 {
+        self.sb
+    }
+
+    /// Write `$FF01` (`SB`).
+    pub const fn write_sb(&mut self, value: u8) {
+        self.sb = value;
+    }
+
+    /// Read `$FF02` (`SC`), applying the monochrome/compat (`$7E`) or native CGB (`$7C`) mask.
+    #[must_use]
+    pub const fn read_sc(&self, native_cgb: bool) -> u8 {
+        if native_cgb {
+            0x7c | (self.sc & 0x83)
+        } else {
+            0x7e | (self.sc & 0x81)
+        }
+    }
+
+    /// Whether the endpoint currently selects the CGB fast serial divider tap (bit 2).
+    #[must_use]
+    pub const fn fast_clock(&self, native_cgb: bool) -> bool {
+        native_cgb && (self.sc & 0x02) != 0
+    }
+
+    /// Whether an internal-clock transfer is armed (`SC.7` and `SC.0` both set).
+    #[must_use]
+    pub const fn internal_armed(&self) -> bool {
+        (self.sc & 0x81) == 0x81
+    }
+
+    /// Whether an external-clock transfer is armed (`SC.7` set and `SC.0` clear).
+    #[must_use]
+    pub const fn external_armed(&self) -> bool {
+        (self.sc & 0x81) == 0x80
+    }
+
+    /// Write `$FF02` (`SC`) per quirk 3 and ADR-0025 §3.2 step 2.
+    ///
+    /// Preserves divider phase, resets `bits_shifted`, forces a high local
+    /// `clock_phase` low under the **old** `SC` control (which may shift one
+    /// bit of an armed old internal transfer), and then latches the new `SC`.
+    /// Returns `true` if that forced toggle completed a byte and requests `IF.3`.
+    pub fn write_sc(&mut self, value: u8, native_cgb: bool) -> bool {
+        self.bits_shifted = 0;
+        let mut irq = false;
+        if self.clock_phase {
+            self.clock_phase = false;
+            if self.internal_armed() {
+                irq = self.shift_one_bit(self.incoming_line).1;
+            }
+        }
+        self.sc = if native_cgb {
+            value & 0x83
+        } else {
+            value & 0x81
+        };
+        irq
+    }
+
+    /// Consume a falling edge on the selected internal divider tap (bit 7 slow, bit 2 fast).
+    ///
+    /// Toggles `clock_phase` even when idle or externally clocked; shifts one bit
+    /// on a `true -> false` transition while armed for internal clock.
+    /// Returns `true` when the eighth bit completes and requests `IF.3`.
+    pub fn tick_divider_edge(&mut self) -> bool {
+        let was_high = self.clock_phase;
+        self.clock_phase = !was_high;
+        if was_high && self.internal_armed() {
+            self.shift_one_bit(self.incoming_line).1
+        } else {
+            false
+        }
+    }
+
+    /// Seam for `#818` pair link / printer: supply one external shift clock edge.
+    ///
+    /// Returns `Some((outgoing_bit, completed_if3))` if armed in external clock mode,
+    /// or `None` if idle or internally clocked.
+    pub fn clock_external_bit(&mut self, incoming: bool) -> Option<(bool, bool)> {
+        if !self.external_armed() {
+            return None;
+        }
+        Some(self.shift_one_bit(incoming))
+    }
+
+    fn shift_one_bit(&mut self, incoming: bool) -> (bool, bool) {
+        let out_bit = (self.sb & 0x80) != 0;
+        self.outgoing_byte = (self.outgoing_byte << 1) | u8::from(out_bit);
+        self.sb = (self.sb << 1) | u8::from(incoming);
+        self.bits_shifted += 1;
+        if self.bits_shifted >= 8 {
+            self.bits_shifted = 0;
+            self.sc &= !0x80;
+            self.last_completed_tx = self.outgoing_byte;
+            self.completed_count = self.completed_count.wrapping_add(1);
+            (out_bit, true)
+        } else {
+            (out_bit, false)
+        }
+    }
+}
+
+impl Stateful for GbSerialState {
+    type Scalars = GbSerialState;
+    type Config = ();
+    const CHUNK: [u8; 4] = *b"GBSI";
+    const VERSION: u16 = 1;
+
+    fn config(&self) -> &() {
+        &()
+    }
+
+    fn save_scalars(&self, out: &mut Self) {
+        *out = *self;
+    }
+
+    fn load_scalars(&mut self, src: &Self) {
+        *self = *src;
+    }
+
+    fn blocks<F: FnMut(&MemBlock)>(&self, _f: F) {}
+    fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, _f: F) {}
+
+    fn validate(s: &Self, (): &()) -> Result<(), StateError> {
+        if (s.sc & !0x83) != 0 || s.bits_shifted >= 8 {
+            return Err(StateError::InvalidScalar);
+        }
+        Ok(())
+    }
+}

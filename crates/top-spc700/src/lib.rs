@@ -608,7 +608,7 @@
 //! Nominal datasheet / MAME          24,576,000       1,024,000       32,000.0           official (nominal part spec)
 //! Reference emulators (Mesen2 UI,   24,606,720       1,025,280       32,040.0           consensus (Mesen2 UI, ares,
 //!   ares, bsnes v115)                                                                     bsnes v115)
-//! Community hw survey (smpspeed):                                                       hw-measured [6][9]
+//! Community hw survey (smpspeed):                                                       hw-measured \[6]\[9]
 //!   - 1CHIP NTSC (cold -> warm)     ~24,603,648..    ~1,025,152..    ~32,036 -> 32,043
 //!   - 1/1/1 SFC (cold -> warm)      ~24,637,440..    ~1,026,560..    ~32,080 -> 32,090
 //!   - PAL 1CHIP (cold -> warm)      ~24,639,744..    ~1,026,656..    ~32,083 -> 32,091
@@ -784,3 +784,16 @@
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
+
+extern crate alloc;
+
+mod alu;
+mod cpu;
+mod decode;
+mod smp;
+
+pub use cpu::{Access, Bus, Cpu, Cycle, Halt, Registers};
+pub use smp::{DspPort, RamDisable, Smp, Timing};
+
+#[cfg(test)]
+mod tests;
