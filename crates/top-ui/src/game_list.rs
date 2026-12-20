@@ -15,7 +15,10 @@ pub use database::{
     CartridgeHashes, Compatibility, DatabaseGame, DatabaseHack, GameCheat, GameMedia, GameTrack,
     MediaFile,
 };
-pub use media::{MediaGame, MediaKey, MediaPlan, MediaRequest, MediaSlot};
+pub use media::{
+    BackdropChoice, ImageVariant, MediaEffect, MediaGame, MediaKey, MediaPlan, MediaRequest,
+    MediaSlot,
+};
 pub use sidebar::{AudioTrack, SidebarData, SidebarFacts, SidebarSlot, Soundtrack, Transport};
 pub use systems::{System, SystemInfo};
 pub use view::{Column, ColumnStyle, LibraryView, Sort, TileSize, ViewMode};
@@ -276,6 +279,7 @@ impl Entry {
             slot: MediaSlot::Front,
             source: source.clone(),
             height,
+            effect: MediaEffect::Plain,
         })
     }
 
@@ -287,14 +291,16 @@ impl Entry {
             .database(database)
             .map_or(&[][..], |game| game.media.as_slice());
         let front = media.iter().find_map(|media| media.front.as_ref());
+        let back = media.iter().find_map(|media| media.back.as_ref());
         let title = media.iter().find_map(|media| media.title.as_ref());
         let shots = media
             .iter()
             .flat_map(|media| media.screenshots.iter())
-            .zip(1..=5);
+            .zip(1..=MediaSlot::SCREENSHOTS);
         front
             .into_iter()
             .map(|file| (MediaSlot::Front, file))
+            .chain(back.into_iter().map(|file| (MediaSlot::BoxBack, file)))
             .chain(title.into_iter().map(|file| (MediaSlot::Title, file)))
             .chain(shots.map(|(file, number)| (MediaSlot::Screenshot(number), file)))
     }
@@ -317,6 +323,7 @@ impl Entry {
             slot,
             source: file.clone(),
             height: 0,
+            effect: MediaEffect::Plain,
         })
     }
 }
@@ -842,6 +849,7 @@ impl GameList {
                             slot,
                             source: file.clone(),
                             height: sidebar_height(ui, slot),
+                            effect: MediaEffect::Plain,
                         },
                         true,
                     );
@@ -907,12 +915,14 @@ impl GameList {
                     slot,
                     source: file.clone(),
                     height,
+                    effect: MediaEffect::Plain,
                 };
                 if slot == MediaSlot::Front {
                     cover = self.pictures.get(ui.ctx(), &key);
                 } else if sidebar_open {
                     pictures.push(sidebar::SidebarPicture {
                         label: match slot {
+                            MediaSlot::BoxBack => "Box back".into(),
                             MediaSlot::Title => "Title screen".into(),
                             MediaSlot::Screenshot(number) => format!("Screenshot {number}"),
                             MediaSlot::Front => unreachable!(),

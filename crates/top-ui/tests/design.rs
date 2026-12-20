@@ -1969,7 +1969,7 @@ fn assert_viewer_corners(viewer: &State) {
 fn hosted_picture(slot: top_ui::game_list::MediaSlot) -> egui::ColorImage {
     use top_ui::game_list::MediaSlot;
     let (size, colour) = match slot {
-        MediaSlot::Front => ([66, 94], egui::Color32::from_rgb(41, 161, 130)),
+        MediaSlot::Front | MediaSlot::BoxBack => ([66, 94], egui::Color32::from_rgb(41, 161, 130)),
         MediaSlot::Title => ([160, 112], egui::Color32::from_rgb(181, 85, 104)),
         MediaSlot::Screenshot(_) => ([160, 112], egui::Color32::from_rgb(70, 125, 196)),
     };

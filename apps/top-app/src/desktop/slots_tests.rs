@@ -201,3 +201,76 @@ fn desktop_persists_wide_ssf_32x_sram_with_rv_clear() {
         assert_eq!(fs::read(save).unwrap(), expected);
     }
 }
+
+/// The recent-saves query (UX-C0) answers in the order asked, within its
+/// bound, with the newest slot that decodes; absent and corrupt slot files
+/// never fail the batch.
+#[test]
+fn recent_save_thumbnails_take_the_newest_readable_slot_in_request_order() {
+    use std::time::{Duration, UNIX_EPOCH};
+    use top_ui::save_thumbnails::MAX_RECENT_SAVES;
+
+    let scratch = Scratch::new("recent-saves");
+    let mut app = desktop(&scratch.0.join("config"));
+    let cart = write(&scratch.0, "Recent.md", &counter(b'R'));
+    app.open(&cart).unwrap();
+    let (snapshot, _) = settle(&mut app);
+    app.close().unwrap();
+    let states = scratch.0.join("states");
+    fs::create_dir_all(&states).unwrap();
+    let at = |name: &str, bytes: &[u8], seconds: u64| {
+        let path = states.join(name);
+        fs::write(&path, bytes).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_secs(seconds))
+            .unwrap();
+        path
+    };
+    let older = at("a.slot1.state", &snapshot, 100);
+    let corrupt = at("a.slot2.state", b"not a state", 300);
+    let newer = at("a.slot3.state", &snapshot, 200);
+    let absent = states.join("a.slot4.state");
+    let only_corrupt = at("c.slot1.state", b"broken", 400);
+    let a = (GameId(1), vec![older, corrupt, newer, absent]);
+    let b = (GameId(2), vec![states.join("b.slot1.state")]);
+    let c = (GameId(3), vec![only_corrupt]);
+
+    let answer = super::recent_saves::latest_save_thumbnails(
+        &[c.clone(), a.clone(), b.clone(), a.clone()],
+        10,
+    );
+    let games: Vec<_> = answer.iter().map(|save| save.game).collect();
+    assert_eq!(games, [GameId(3), GameId(1), GameId(2)]);
+    let [c_save, a_save, b_save] = &answer[..] else {
+        panic!("three answers");
+    };
+    assert!(!c_save.valid());
+    assert_eq!(c_save.unreadable, 1);
+    assert!(!b_save.valid());
+    assert_eq!(b_save.unreadable, 0);
+    let latest = a_save.latest.as_ref().expect("slot 3 decodes");
+    assert_eq!(latest.slot, SlotNumber::new(3).unwrap());
+    assert_eq!(latest.unix_seconds, Some(200));
+    assert!(latest.saved.is_some());
+    let (width, height) = top_session::SlotInfo::THUMBNAIL_SIZE;
+    assert_eq!(latest.thumbnail.size, [width, height]);
+    // The newer slot 2 is corrupt and was skipped on the way to slot 3.
+    assert_eq!(a_save.unreadable, 1);
+
+    let cut = super::recent_saves::latest_save_thumbnails(&[c.clone(), a.clone(), b], 2);
+    assert_eq!(cut.len(), 2);
+    assert_eq!(cut[1].game, GameId(1));
+    let many: Vec<_> = (0..40).map(|id| (GameId(id), Vec::new())).collect();
+    let bounded = super::recent_saves::latest_save_thumbnails(&many, usize::MAX);
+    assert_eq!(bounded.len(), MAX_RECENT_SAVES);
+    assert!(bounded.iter().all(|save| !save.valid() && save.unreadable == 0));
+
+    // Through the desktop, unknown games answer on the worker without saves.
+    let results = app.request_recent_saves(&[GameId(77), GameId(78)], 4).unwrap();
+    let answer = results.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(answer.len(), 2);
+    assert!(answer.iter().all(|save| !save.valid()));
+}

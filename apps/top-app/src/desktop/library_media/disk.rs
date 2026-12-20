@@ -13,7 +13,8 @@ use top_ui::game_list::{MediaGame, MediaKey};
 
 use super::PICTURE_LIMIT;
 
-const THUMBNAIL_VERSION: u8 = 2;
+// Version 3: title screens and screenshots shrink nearest-neighbour (UX-C0).
+const THUMBNAIL_VERSION: u8 = 3;
 const INDEX_INTERVAL: Duration = Duration::from_secs(60);
 
 type Manifest = BTreeMap<String, File>;
@@ -431,7 +432,7 @@ fn valid_slot(slot: &str) -> bool {
         .map_or((slot, None), |(original, height)| (original, Some(height)));
     matches!(
         original,
-        "front" | "title" | "shot-1" | "shot-2" | "shot-3" | "shot-4" | "shot-5"
+        "front" | "back" | "title" | "shot-1" | "shot-2" | "shot-3" | "shot-4" | "shot-5"
     ) && height.is_none_or(|height| {
         height
             .parse::<u16>()
@@ -486,7 +487,7 @@ fn removed(result: io::Result<()>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use top_ui::game_list::{MediaFile, MediaSlot};
+    use top_ui::game_list::{MediaEffect, MediaFile, MediaSlot};
 
     fn key(id: u8, height: u16) -> MediaKey {
         MediaKey {
@@ -500,6 +501,7 @@ mod tests {
                 sha256: None,
             },
             height,
+            effect: MediaEffect::Plain,
         }
     }
 
@@ -586,5 +588,33 @@ mod tests {
         assert!(disk.original(&game).is_err());
         assert_eq!(disk.status(), (0, false));
         assert!(!file.exists());
+    }
+
+    #[test]
+    fn library_media_keeps_box_back_pictures_and_their_thumbnails() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("media");
+        let back = MediaKey {
+            slot: MediaSlot::BoxBack,
+            ..key(7, 0)
+        };
+        let thumb = MediaKey {
+            height: 64,
+            ..back.clone()
+        };
+        let mut disk = Disk::open(root.clone(), 1000);
+        assert!(disk.store_original(&back, b"box back"));
+        disk.store_thumbnail(&thumb, b"thumb", &digest(b"box back"));
+        drop(disk);
+        assert!(valid_slot("back") && valid_slot("back.64"));
+        let mut disk = Disk::open(root, 1000);
+        assert_eq!(
+            disk.original(&back).unwrap().as_deref(),
+            Some(&b"box back"[..])
+        );
+        assert_eq!(
+            disk.thumbnail(&thumb).unwrap().as_deref(),
+            Some(&b"thumb"[..])
+        );
     }
 }
