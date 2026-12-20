@@ -317,6 +317,9 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
     /// restarting the game: its stream moves to the reopened output.
     pub(super) fn reopen_audio(&mut self) {
         let wanted = Wanted::from_config(&self.config.settings);
+        // A navigation cue still playing would keep the old output open
+        // and the driver busy (UX-D5).
+        self.nav_sounds.close();
         // Library playback pauses with its album and position (UX-C4) and
         // resumes on the new output when played again.
         self.soundtrack.yield_audio();
@@ -342,6 +345,8 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
     /// notices from outputs opened elsewhere. Whether anything was shown.
     pub(super) fn poll_audio(&mut self, removed: &[u32]) -> bool {
         for &which in removed {
+            // The cue's stream would keep the removed output open (UX-D5).
+            self.nav_sounds.close();
             let game = self
                 .game
                 .as_mut()

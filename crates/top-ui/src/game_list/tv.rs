@@ -76,10 +76,12 @@ impl GameList {
         self.selected_game()
     }
 
-    /// Selects a listed game in the desktop list and reveals it on its
-    /// next pass, as the living room hands the selection back (UX-D5).
+    /// Selects a game listed under the current filters and reveals it on
+    /// its next pass, as the living room hands the selection back (UX-D5).
+    /// A game the filters hide keeps the current selection, as
+    /// [`Self::selection`] would not report it.
     pub fn select(&mut self, id: GameId) {
-        if self.entries.contains_key(&id) {
+        if self.rows.contains(&id) {
             self.focus.request(id);
         }
     }

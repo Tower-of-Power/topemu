@@ -292,6 +292,8 @@ pub(crate) fn run(launch: crate::DesktopArgs) -> io::Result<()> {
     // `--living-room` or "Start in living room" (UX-D5): full screen from
     // the first pass.
     if living_room::starts_in_living_room(launch.living_room, &app.config.settings) {
+        // Leaving restores the window as it opened, not windowed.
+        app.tv_window.seen(is_fullscreen(&window));
         app.enter_living_room();
         app.apply_window_request(&window);
     }

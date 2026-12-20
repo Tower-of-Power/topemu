@@ -189,6 +189,13 @@ impl NavSounds {
         Ok(())
     }
 
+    /// Drops the stream now, cue or not. A live stream holds the output
+    /// open and counts as busy, so this comes before every reopen or
+    /// driver switch (UX-A9).
+    pub(super) fn close(&mut self) {
+        self.stream = None;
+    }
+
     /// Drops the stream once it has played everything, or when the output
     /// it was made on is no longer the open one.
     pub(super) fn tick(&mut self, audio: &DesktopAudio) {
@@ -229,6 +236,26 @@ mod tests {
         NavSound::Back,
         NavSound::Error,
     ];
+
+    #[test]
+    fn closing_drops_a_cue_still_playing() {
+        let _sdl_guard = crate::SDL_TEST_LOCK.lock().unwrap();
+        let _headless = top_platform_sdl::init_headless().unwrap();
+        let sdl = top_platform_sdl::init().unwrap();
+        let mut audio = DesktopAudio::new(Ok(sdl.audio().unwrap()));
+        let mut sounds = NavSounds::default();
+        let full = MasterVolume::new(100, false);
+        sounds
+            .queue(&mut audio, &[NavSound::Select], true, full)
+            .unwrap();
+        assert!(sounds.stream.is_some(), "the cue holds a stream");
+        sounds.close();
+        assert!(sounds.stream.is_none(), "closing lets the output go");
+        // Closing twice, or with nothing open, is harmless.
+        sounds.close();
+        sounds.tick(&audio);
+        assert!(sounds.stream.is_none());
+    }
 
     #[test]
     fn every_cue_is_short_finite_bounded_and_deterministic() {
