@@ -379,6 +379,7 @@ impl Pod for DomainId {
             6 => Self::NgAes,
             7 => Self::Gb,
             8 => Self::Tdo,
+            9 => Self::Lynx,
             _ => return Err(StateError::InvalidScalar),
         };
         Ok(())
@@ -493,6 +494,7 @@ mod domain_tests {
             (6, DomainId::NgAes),
             (7, DomainId::Gb),
             (8, DomainId::Tdo),
+            (9, DomainId::Lynx),
         ] {
             let mut out = VecWriter(Vec::new());
             domain.put(&mut out);
@@ -503,12 +505,13 @@ mod domain_tests {
             assert_eq!(decoded, domain);
             assert!(slice.is_empty());
         }
-        // Scalar Drive=2 stays invalid; tags above 8 stay invalid.
-        for tag in core::iter::once(2u8).chain(9..=255) {
+        // Scalar Drive=2 stays invalid; tags above 9 stay invalid.
+        for tag in core::iter::once(2u8).chain(10..=255) {
             let mut decoded = DomainId::Md;
             let bytes = [tag];
             let mut slice = bytes.as_slice();
             assert_eq!(decoded.get(&mut slice), Err(StateError::InvalidScalar));
+            assert_eq!(decoded, DomainId::Md);
         }
         let mut domain_desc = VecWriter(Vec::new());
         let mut pin_desc = VecWriter(Vec::new());

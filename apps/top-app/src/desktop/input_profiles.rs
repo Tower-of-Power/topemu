@@ -211,6 +211,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                     | System::NeoGeoPocketColor
                     | System::GameBoy
                     | System::GameBoyColor
+                    | System::Lynx
                     | System::All
                     | System::Unidentified => false,
                 }

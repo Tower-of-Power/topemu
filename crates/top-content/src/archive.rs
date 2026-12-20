@@ -918,6 +918,35 @@ mod tests {
     use zip::{ZipWriter, write::SimpleFileOptions};
 
     #[test]
+    fn library_archive_skips_objects_without_the_bll_signature() {
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let path = dir.path().join("objects.zip");
+        let bll = [
+            0x80, 0x08, 0x04, 0x00, 0x00, 0x0b, b'B', b'S', b'9', b'3', 0x00,
+        ];
+        let mut zip = ZipWriter::new(File::create(&path).unwrap());
+        for (name, bytes) in [
+            ("generic.o", b"\x7fELFobject".as_slice()),
+            ("lynx.O", bll.as_slice()),
+        ] {
+            zip.start_file(name, SimpleFileOptions::default()).unwrap();
+            zip.write_all(bytes).unwrap();
+        }
+        zip.finish().unwrap();
+
+        let scan = ArchiveFormat::Zip
+            .scan_library(File::open(&path).unwrap(), || false)
+            .unwrap();
+        assert_eq!(scan.members.len(), 1);
+        let (bytes, selected, resolved) = Source::file(path)
+            .read_family(FamilyChoice::Auto, None)
+            .unwrap();
+        assert_eq!(bytes, bll);
+        assert_eq!(selected.member, Some(scan.members[0].id.clone()));
+        assert_eq!(resolved.family, crate::Family::Lynx);
+    }
+
+    #[test]
     fn atari_mapper_suffix_is_an_archive_candidate() {
         assert!(rom_member("nested/title.F8s"));
         let bytes = [0x02; 8192];
