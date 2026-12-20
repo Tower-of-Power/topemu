@@ -2724,15 +2724,8 @@ pub(super) fn resources(route: Route, req: &CycleReq) -> u8 {
 #[cfg(test)]
 #[test]
 fn board_file_schema_and_legacy_budget() {
-    extern crate std;
     use top_state::file::layout;
-    let row = std::format!("4d442020 4 {:016x}", layout::<Scalars<3>>());
-    assert!(
-        include_str!("../../../../schema.lock")
-            .lines()
-            .any(|line| line == row),
-        "missing {row}"
-    );
+    top_state::file::assert_locked_layout(*b"MD  ", 4, layout::<Scalars<3>>());
     assert_eq!(layout::<ScalarsV3<3>>(), 0x0907_5fb5_33b7_0195);
     let mut board = BoardState::new(
         Board::EARLY_NTSC,

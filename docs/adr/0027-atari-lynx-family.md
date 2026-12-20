@@ -64,7 +64,7 @@ Add append-only `DomainId::Lynx` to [`crates/top-time/src/lib.rs`][top-time], wh
 | `top-cart::Family` | Append `Family::Lynx` (label `"Atari Lynx"`, `frame_cut() = 1`); register extensions `lnx`, `lyx`, and `o` (`.o` accepted **only** with valid `[$80, $08]` + `"BS93"` header). `top-content` re-exports them. |
 | `top-host-api` | Expose Option 1, Option 2, and Pause inputs; `top-libretro` declines Lynx without advertising its extensions until `#449`/`#275`. |
 | `top-content::firmware::Slot` | Add `Slot::LynxBoot` (key `"lynx-boot"`, exact length 512 bytes; §9). |
-| Exhaustive matches | Update all cross-crate matches with typed `Unsupported` errors (never `panic!`/`todo!`) until behaviour cuts land. Preserve every non-Lynx family's `schema.lock` and `standalone_ids.rs` rows byte-for-byte. |
+| Exhaustive matches | Update all cross-crate matches with typed `Unsupported` errors (never `panic!`/`todo!`) until behaviour cuts land. Preserve every non-Lynx family's `schemas/*.lock` and `standalone_ids.rs` rows byte-for-byte. |
 
 ### 1.3 Local `LynxTimebase` per ADR-0016 (`#389`, `#393`)
 
@@ -357,13 +357,13 @@ Follow [ADR-0003]. Compatibility identity binds:
 | `LXCT` | `1` | `#396`/`#401` | `74HC164` shifter, `74HC4040` ripple counter, `AUDIN` latch, keyed Bank-1 NVRAM / `LNX2` RAM blocks, `93Cxx` Microwire FSM + keyed EEPROM block + 100-poll busy counter. |
 | `LXLK` | `1` | `#408`/`#410` | Link topology (`seat_count`, `anchor_seat`, cable mask), `wire_level`, per-seat staged TX intents, next wire edge, and `N` ordered seat subtrees. |
 
-### 8.2 `Slot`, `Positional`, `File`, atomic rejection, and append-only `schema.lock`
+### 8.2 `Slot`, `Positional`, `File`, atomic rejection, and append-only `schemas/*.lock`
 
 - **`Slot`:** Same-instance scalar continuations + stamped DRAM/NVRAM/EEPROM pages at any exclusive cut (mid-hold, mid-SCB, mid-line, mid-UART-byte).
 - **`Positional`:** Fixed-size per resolved machine for rewind and run-ahead.
 - **`File`:** Compatibility identity header first, versioned chunks by stable instance path and block key, checksums, immutable ROM/boot ROM referenced by SHA-256 only (zero copyrighted bytes in state files).
 - **Atomic rejection (`caps().preserves_state_on_load_failure == true`):** Stage and validate full decode — machine tag, media/firmware digests, epoch, chunk versions, lengths, checksums, domain/cut, phase invariants (`prescaler < 1024`, `phase_rem < 3`, `pixel <= 160`, valid CPU/Suzy/UART continuation states, link seat count and anchor bounds) — **before** mutating live state. Any error leaves live machine state, output cursors, observer state, and durable saves completely untouched.
-- **Append-only `schema.lock` & `standalone_ids.rs`:** Each chunk introduction or layout change appends to [`schema.lock`][schema-lock] and refreshes [`standalone_ids.rs`][standalone-ids] (bump chunk version for layout changes, bump `behaviour_epoch` for semantic changes). Non-Lynx families' entries remain byte-for-byte identical. `I-LYNX-PLUMB` (`#389`) adds zero rows to `schema.lock` or `standalone_ids.rs`.
+- **Append-only `schemas/*.lock` & `standalone_ids.rs`:** Each chunk introduction or layout change appends to [`schemas/*.lock`][schema-lock] and refreshes [`standalone_ids.rs`][standalone-ids] (bump chunk version for layout changes, bump `behaviour_epoch` for semantic changes). Non-Lynx families' entries remain byte-for-byte identical. `I-LYNX-PLUMB` (`#389`) adds zero rows to `schemas/*.lock` or `standalone_ids.rs`.
 
 ### 8.3 Deterministic cold power-on (`#393`)
 
@@ -377,7 +377,7 @@ Power is the only machine reset (`ResetKind::PowerOn`; `ResetKind::Soft` returns
 - `lynx_state_slot_positional_file_roundtrip` (`#393`, extended in `#394`, `#398`, `#400`, `#401`, `#403`, `#408`): round-trips all three state forms at mid-hold, mid-line, mid-SCB, mid-sample, and mid-UART-byte cuts.
 - `lynx_state_atomic_rejection_preserves_live_state` (`#393`, `#408`): feeds corrupt checksum, truncated chunk, wrong model/ROM digest, out-of-range phase, and wrong seat count into `load_state` and asserts live state, outputs, and durable buffers remain byte-identical.
 - `lynx_cold_power_on_deterministic_seed` (`#393`): asserts identical seeds produce identical cold boot traces and different seeds differ only in documented undefined inputs.
-- `lynx_plumb_preserves_non_lynx_standalone_ids` (`#389`, `#393`): confirms pre-existing families' `standalone_ids` goldens and `schema.lock` rows are unchanged byte-for-byte.
+- `lynx_plumb_preserves_non_lynx_standalone_ids` (`#389`, `#393`): confirms pre-existing families' `standalone_ids` goldens and `schemas/*.lock` rows are unchanged byte-for-byte.
 
 ---
 
@@ -548,7 +548,7 @@ Every decision in Sections 1–12 maps to an explicit owning M-LYNX issue and te
 - **`top-6502`:** Frozen `bus.rs` protocol is preserved without breaking M-A26 (`M6507`), M-NES (`Rp2a03`/`Rp2a07`), or reserved Sally (`#447`). `M65sc02` and `M65sc02BitOps` are additive monomorphized profiles; existing NMOS vector results must remain 100% unchanged.
 - **`top-cart` / `top-content`:** `.o` is admitted ONLY with strict `[$80, $08]` + `"BS93"` header verification so generic object files never false-positive as Lynx media; `catalogue.tsv` and `lynx-boot` SHA-1 checks never alter MD/CD/32X/SMS/GG/NGCD/NGP/A2600/NeoGeo/GB probing.
 - **`top-core` / `top-session` / `top-runtime`:** Dynamic `AvInfo::fps` refresh in `top-runtime::driver` operates strictly through `CoreSession::av_info()` and is a no-op for families whose `av_info().fps` is constant. `LynxSharedObserver` is isolated from MD's `SharedObserver` and preserves MD's baseline scheduler instantiation count.
-- **`schema.lock` / `standalone_ids.rs`:** Strictly append-only; zero edits to pre-existing family rows.
+- **`schemas/*.lock` / `standalone_ids.rs`:** Strictly append-only; zero edits to pre-existing family rows.
 
 ### 12.5 Open unknowns (`U-2200..U-2269`)
 
@@ -608,7 +608,7 @@ Per [clean-room policy], unknowns record hardware details awaiting silicon/logic
 [driver]: ../../crates/top-runtime/src/driver.rs
 [gg-pair]: ../../crates/top-session/src/gg_pair.rs
 [shared-observer]: ../../crates/top-session/src/debug/access_observer.rs
-[schema-lock]: ../../schema.lock
+[schema-lock]: ../../schemas/
 [standalone-ids]: ../../crates/top-core/tests/standalone_ids.rs
 [contributing]: ../../CONTRIBUTING.md
 [arch_lint]: ../../tools/arch_lint.py

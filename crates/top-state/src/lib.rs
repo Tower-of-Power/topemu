@@ -63,7 +63,9 @@ pub trait Stateful {
         Self::validate(scalars, config)
     }
 
-    /// Visits all blocks in stable (path, key) order.
+    /// Visit a fixed set of blocks in strictly increasing (path, key) order.
+    /// Both methods must yield identical IDs throughout the machine's lifetime.
+    /// [`Synced::new`] checks this at construction, including dynamic compositions.
     fn blocks<F: FnMut(&MemBlock)>(&self, f: F);
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, f: F);
 
@@ -144,3 +146,35 @@ fn zeros(w: &mut impl Put, mut count: usize) {
     }
 }
 pub use snapshot::file;
+
+/// Generate both [`Stateful`] visitors for a fixed list of fields, including
+/// dotted field paths. IDs must be constants independent of `Self` and generics.
+/// Use ordinary visitors for optional blocks or delegated traversals.
+/// A field constructed with the wrong ID is a programming error and panics.
+///
+/// ```compile_fail
+/// use top_state::{MemId, MemBlock, ordered_blocks};
+/// struct Ram { a: MemBlock, b: MemBlock }
+/// const A: MemId = MemId { path: [0; 4], key: 1 };
+/// const B: MemId = MemId { path: [0; 4], key: 2 };
+/// impl Ram { ordered_blocks!(b => B, a => A); }
+/// ```
+#[macro_export]
+macro_rules! ordered_blocks {
+    ($($($field:ident).+ => $id:expr),+ $(,)?) => {
+        fn blocks<F: FnMut(&$crate::MemBlock)>(&self, mut f: F) {
+            const _: () = assert!($crate::MemId::ordered(&[$($id),+]), "unordered memory block IDs");
+            $(
+                assert_eq!(self.$($field).+.id(), $id);
+                f(&self.$($field).+);
+            )+
+        }
+
+        fn blocks_mut<F: FnMut(&mut $crate::MemBlock)>(&mut self, mut f: F) {
+            $(
+                assert_eq!(self.$($field).+.id(), $id);
+                f(&mut self.$($field).+);
+            )+
+        }
+    };
+}

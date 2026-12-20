@@ -758,7 +758,7 @@ fn verify_midline_lxlc_roundtrip(split: &mut System<Lynx>, mid_line: u64) {
             );
             assert_eq!(positional(split), mid_pos);
         }
-        // Consolidated epic verification pass registers Lynx layouts in schema.lock.
+        // Consolidated epic verification pass registers Lynx layouts in schemas/lynx.lock.
         Err(Error::SchemaDrift(key)) => assert_eq!(key.tag, *b"LXBD"),
         Err(error) => panic!("unexpected File error: {error:?}"),
     }

@@ -17,18 +17,7 @@ fn file_schema_is_locked() {
             schema: &Schema<T>,
             _: &mut T,
         ) -> Result<(), file::Error> {
-            let row = format!(
-                "{:08x} {} {:016x}",
-                u32::from_be_bytes(schema.tag),
-                schema.version,
-                file::layout::<T>()
-            );
-            assert!(
-                include_str!("../../../../schema.lock")
-                    .lines()
-                    .any(|line| line == row),
-                "missing {row}"
-            );
+            top_state::file::assert_locked_layout(schema.tag, schema.version, file::layout::<T>());
             Ok(())
         }
     }

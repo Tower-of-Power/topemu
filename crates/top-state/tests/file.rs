@@ -986,3 +986,9 @@ fn session_chunks_are_keyed_as_session_data_and_read_without_a_machine() {
     assert_eq!(lent.collect::<Vec<_>>(), [meta, thumb]);
     assert_eq!(digest(&mut dst), digest(&mut machine(v2(), 1, 1)));
 }
+
+#[test]
+#[should_panic(expected = "expected schema row: 54455354 1 000000000000000a")]
+fn registration_failure_reports_the_expected_row() {
+    assert_locked_layout(*b"TEST", 1, 10);
+}
