@@ -27,6 +27,8 @@ span-coverage = ["top-vdp/span-coverage"]
 psg-coverage = ["top-psg/path-coverage"]
 
 [dependencies]
+top-mikey = { path = "../top-mikey" }
+top-suzy = { path = "../top-suzy" }
 top-6502 = { path = "../top-6502" }
 top-w65c816 = { path = "../top-w65c816" }
 top-spc700 = { path = "../top-spc700" }
@@ -41,6 +43,7 @@ sha1 = { version = "0.10", default-features = false }
 sha2 = { version = "0.10", default-features = false }
 top-bus = { path = "../top-bus" }
 top-audio = { path = "../top-audio" }
+top-gb-apu = { path = "../top-gb-apu" }
 top-m68000 = { path = "../top-m68000" }
 top-state = { path = "../top-state" }
 top-time = { path = "../top-time" }
