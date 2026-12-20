@@ -4766,7 +4766,7 @@ fn neogeo_music_tab_gallery() {
     });
     let probing = probing_gallery
         .see()
-        .page([initial.click(Role::Tab, "Music")], |ui| {
+        .page([initial.click(Role::Tab, "Soundtrack")], |ui| {
             probing_list.show(ui);
         });
     probing.node(Role::Label, "Probing sound commands…");
@@ -4804,9 +4804,11 @@ fn neogeo_music_tab_gallery() {
     let first = gallery.see().page([], |ui| {
         list.show(ui);
     });
-    let state = gallery.see().page([first.click(Role::Tab, "Music")], |ui| {
-        list.show(ui);
-    });
+    let state = gallery
+        .see()
+        .page([first.click(Role::Tab, "Soundtrack")], |ui| {
+            list.show(ui);
+        });
     state.node(Role::Label, "Title Theme   ·   $02 · YM2610");
     state.node(Role::Button, "01. Title Theme     1:30");
     state.node(Role::Button, "Track 02 ($05)     1:00");

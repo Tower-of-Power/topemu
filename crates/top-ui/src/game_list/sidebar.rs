@@ -31,32 +31,35 @@ pub(super) struct Sidebar {
     textures: std::collections::HashMap<usize, TextureHandle>,
 }
 
+/// The game details sections, player-first (UX-A5): what the game is,
+/// then its music, then the player's own files, then the extras. The
+/// declaration order is the on-screen order; `step` relies on it.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum Tab {
     #[default]
     Details,
-    Music,
-    Hacks,
-    Cheats,
+    Soundtrack,
     Saves,
+    Cheats,
+    Hacks,
 }
 
 impl Tab {
     const ALL: [Self; 5] = [
         Self::Details,
-        Self::Music,
-        Self::Hacks,
-        Self::Cheats,
+        Self::Soundtrack,
         Self::Saves,
+        Self::Cheats,
+        Self::Hacks,
     ];
     const fn label(self) -> &'static str {
         match self {
             Self::Details => "Details",
-            Self::Music => "Music",
+            Self::Soundtrack => "Soundtrack",
+            Self::Saves => "Saves",
+            Self::Cheats => "Cheats",
             // Fan-made ROM hacks, not the emulator's Accuracy workarounds.
             Self::Hacks => "ROM hacks",
-            Self::Cheats => "Cheats",
-            Self::Saves => "Saves",
         }
     }
 
@@ -77,7 +80,7 @@ impl Tab {
         match self {
             Self::Details => Some(SidebarData::Board),
             Self::Saves => Some(SidebarData::Saves),
-            Self::Music | Self::Hacks | Self::Cheats => None,
+            Self::Soundtrack | Self::Hacks | Self::Cheats => None,
         }
     }
 }
@@ -122,6 +125,9 @@ pub(super) struct Model<'a> {
     pub versions: &'a [VersionChoice],
     /// Guest diagnostics this game reported in this session (UX-A1).
     pub developer_notes: &'a [crate::shell::GuestCard],
+    /// The interface's view: the Technical section starts folded in the
+    /// Player view and open in the Developer view (UX-A5).
+    pub audience: crate::shell::Audience,
 }
 
 #[derive(Default)]

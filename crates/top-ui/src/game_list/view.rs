@@ -187,6 +187,24 @@ impl Default for LibraryView {
 }
 
 impl LibraryView {
+    /// The view a fresh library starts with for this audience (UX-A5).
+    /// Player: covers in the Grid, and the Size column off should the
+    /// Table be chosen. Developer: the Table, with the Header name column
+    /// shown beside Size; the hashes stay in the details' Technical
+    /// section. A choice the player saves overrides these.
+    #[must_use]
+    pub fn for_audience(audience: crate::shell::Audience) -> Self {
+        let mut view = Self::default();
+        if audience.is_developer() {
+            view.mode = ViewMode::Table;
+            view.columns[Column::HeaderName as usize].visible = true;
+        } else {
+            view.mode = ViewMode::Grid;
+            view.columns[Column::Size as usize].visible = false;
+        }
+        view
+    }
+
     pub const WIDTH_RANGE: std::ops::RangeInclusive<u16> = 42..=1200;
     pub const DETAILS_WIDTH_RANGE: std::ops::RangeInclusive<u16> = 320..=420;
 
@@ -203,5 +221,26 @@ impl LibraryView {
             let style = self.columns[column as usize];
             style.visible.then_some((column, f32::from(style.width)))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shell::Audience;
+
+    /// UX-A5: players start on covers without the Size column; developers
+    /// start on the table with Header name beside Size.
+    #[test]
+    fn library_defaults_differ_by_audience() {
+        let player = LibraryView::for_audience(Audience::Player);
+        assert_eq!(player.mode, ViewMode::Grid);
+        assert!(!player.columns[Column::Size as usize].visible);
+        assert!(player.columns[Column::Title as usize].visible);
+        let developer = LibraryView::for_audience(Audience::Developer);
+        assert_eq!(developer.mode, ViewMode::Table);
+        assert!(developer.columns[Column::Size as usize].visible);
+        assert!(developer.columns[Column::HeaderName as usize].visible);
+        assert!(developer.columns[Column::System as usize].visible);
     }
 }

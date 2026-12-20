@@ -194,6 +194,8 @@ impl System {
 pub(super) struct Counts {
     pub present: [usize; System::ROWS.len()],
     pub matching: [usize; System::ROWS.len()],
+    /// Games with a last-played date, the Recently played entry's count.
+    pub recent: usize,
 }
 
 impl Counts {
@@ -235,6 +237,9 @@ pub(super) struct Sidebar {
 pub(super) enum Action {
     Toggle,
     Select(System),
+    /// The Recently played entry under All Games (UX-A5): it narrows the
+    /// list to played games, whichever system is shown.
+    Recent,
     Collection,
     /// The context menu's "Start console without a game" items.
     StartConsole(ConsoleBoot),
@@ -253,12 +258,16 @@ impl Sidebar {
         ui.memory(|m| m.has_focus(id.with("fold")) || m.has_focus(Self::row_id(id, system)))
     }
 
+    pub fn recent_id(id: Id) -> Id {
+        id.with("recently played")
+    }
+
     pub fn draw(
         &mut self,
         ui: &mut Ui,
         id: Id,
         counts: &Counts,
-        system: System,
+        (system, recent): (System, bool),
         rail: bool,
     ) -> Option<Action> {
         let (selected, mut action) = self.navigate(ui, id, counts, system);
@@ -339,6 +348,14 @@ impl Sidebar {
                 if response.clicked() || (response.has_focus() && row != selected) {
                     self.fold_focus = false;
                     action = Some(Action::Select(row));
+                }
+                if row == System::All {
+                    // Like a store's library: Recently played sits right
+                    // under All Games, before the systems.
+                    if recent_row(ui, Self::recent_id(id), counts.recent, recent, rail) {
+                        self.fold_focus = false;
+                        action = Some(Action::Recent);
+                    }
                 }
                 if row == System::All && counts.rows().nth(1).is_some() {
                     let y = ui.cursor().top() + space::XS;
@@ -459,6 +476,66 @@ fn start_console_items(ui: &mut Ui) -> Option<ConsoleBoot> {
         }
     }
     chosen
+}
+
+/// The Recently played entry: a toggle in the Tab order, spoken as
+/// "Recently played" with its on or off state. Returns whether it was
+/// clicked.
+fn recent_row(ui: &mut Ui, id: Id, count: usize, active: bool, rail: bool) -> bool {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.), Sense::hover());
+    let rect = rect.shrink2(vec2(if rail { 6. } else { space::SM }, 0.));
+    let label = t!("library-recently-played");
+    let response = control(ui, rect, id, true, &label, None);
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        node.set_toggled(if active {
+            egui::accesskit::Toggled::True
+        } else {
+            egui::accesskit::Toggled::False
+        });
+    });
+    let painter = ui.painter();
+    let fill = if active {
+        DARK.accent_subtle
+    } else if response.hovered() {
+        DARK.hover
+    } else {
+        Color32::TRANSPARENT
+    };
+    painter.rect_filled(rect, radius::MD, fill);
+    let ink = if active { DARK.accent_text } else { DARK.text };
+    let at = if rail {
+        rect.center()
+    } else {
+        rect.left_center() + vec2(space::LG + 4., 0.)
+    };
+    // A clock face: a ring and two hands.
+    let stroke = Stroke::new(1.5, ink);
+    painter.circle_stroke(at, 5.5, stroke);
+    painter.line_segment([at, at + vec2(0., -3.5)], stroke);
+    painter.line_segment([at, at + vec2(2.5, 0.)], stroke);
+    if !rail {
+        let number = painter.text(
+            rect.right_center() - vec2(space::LG, 0.),
+            Align2::RIGHT_CENTER,
+            count.to_string(),
+            text::regular(text::SM),
+            DARK.muted,
+        );
+        let left = at.x + 4. + space::LG;
+        let mut job = LayoutJob::default();
+        job.append(
+            &label,
+            0.,
+            TextFormat::simple(text::regular(text::BASE), ink),
+        );
+        job.wrap = TextWrapping::truncate_at_width((number.left() - space::MD - left).max(0.));
+        let galley = painter.layout_job(job);
+        painter.galley(pos2(left, at.y - galley.size().y / 2.), galley, ink);
+    }
+    if response.has_focus() {
+        design::focus_ring_at(ui, rect, radius::MD);
+    }
+    response.clicked()
 }
 
 fn control(

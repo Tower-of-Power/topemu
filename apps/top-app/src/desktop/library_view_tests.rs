@@ -443,6 +443,8 @@ fn library_shoulders_follow_physical_tab_through_the_shell() {
     write(&roms, "Beta.md", &synthetic_cartridge());
     let mut app = desktop(&scratch.0.join("config"));
     app.config.settings.add_content_path(roms);
+    // The Player view opens on covers (UX-A5); this walk is through the table.
+    app.shell.library.view.mode = top_ui::game_list::ViewMode::Table;
     rescan(&mut app);
 
     let focus_event = |frame: &UiFrame, name, action| {
@@ -467,17 +469,18 @@ fn library_shoulders_follow_physical_tab_through_the_shell() {
         );
     };
 
+    // Recently played sits under All Games in the systems sidebar, and the
+    // Player view leaves Size out of the table (UX-A5).
     let stops = [
         "Open settings",
         "All Games, 1 game",
-        "Filter",
         "Recently played",
+        "Filter",
         "Filters",
         "Table view",
         "Refresh library",
         "System",
         "Title",
-        "Size",
         "Region",
         "Compatibility",
         "Beta",
@@ -664,7 +667,7 @@ fn library_soundtrack_opens_and_stops_without_a_running_game() {
         })
     };
     let frame = pass(&mut app, vec![]).0;
-    pass(&mut app, vec![click(&frame, Role::Tab, "Music")]);
+    pass(&mut app, vec![click(&frame, Role::Tab, "Soundtrack")]);
     wait_for("the soundtrack list", || {
         app.poll_choices();
         pass(&mut app, vec![]).0.accessibility.unwrap().nodes.iter()
@@ -721,4 +724,44 @@ fn audience_is_stored_with_the_presentation_preferences() {
         .library_view
         .insert("audience".into(), "tester".into());
     assert_eq!(library_view::audience(&app.config.settings), Audience::Player);
+}
+
+/// UX-A5: a library file that went missing is a typed problem: the dialog
+/// offers Locate file… and Remove from library, and Remove drops its row.
+#[test]
+fn a_missing_library_file_offers_locate_and_remove() {
+    let scratch = Scratch::new("library-missing-file");
+    let roms = scratch.0.join("roms");
+    fs::create_dir(&roms).unwrap();
+    let beta = write(&roms, "Beta.md", &synthetic_cartridge());
+    let mut app = desktop(&scratch.0.join("config"));
+    app.config.settings.add_content_path(roms);
+    rescan(&mut app);
+    let (id, source) = app
+        .library
+        .listed()
+        .into_iter()
+        .map(|(id, game)| (id, game.source.clone()))
+        .next()
+        .expect("Beta is listed");
+
+    fs::remove_file(&beta).unwrap();
+    app.launch(id);
+    wait_for("cartridge load", || {
+        app.poll_choices();
+        app.loading.is_none()
+    });
+    let dialog = app.dialog.take().expect("a launch-failure dialog");
+    let missing = dialog.missing_file.expect("a missing-file recovery");
+    assert!(missing.source == source);
+    assert!(missing.in_library);
+
+    app.remove_missing_file(&missing.source);
+    assert!(app.library.source_of(id).is_none());
+    assert!(
+        app.library
+            .listed()
+            .iter()
+            .all(|(_, game)| game.source != source)
+    );
 }
