@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Synthetic vectors for the single-source format contracts in `crates/top-content/src/patch.rs`.
-use sha1::{Digest, Sha1};
+use sha1::Sha1;
+use sha2::{Digest, Sha256};
 use top_content::patch::{
-    HashSubject, MAX_OUTPUT_BYTES, PatchError, PatchFormat, apply, apply_verified, detect,
+    HashSubject, MAX_OUTPUT_BYTES, PatchError, PatchFormat, apply, apply_verified,
+    apply_verified_sha256, detect,
 };
 
 fn integer(mut value: u64, out: &mut Vec<u8>) {
@@ -230,6 +232,43 @@ fn verified_hashes_and_order() {
     }
     assert_eq!(
         apply_verified(b"", b"?", digest(b"?"), digest(b""), digest(b"")),
+        Err(PatchError::UnknownFormat)
+    );
+}
+
+#[test]
+fn verified_sha256_hashes_and_order() {
+    let source = b"abc";
+    let patch = b"PATCHEOF";
+    let digest = |bytes: &[u8]| <[u8; 32]>::from(Sha256::digest(bytes));
+    let hashes = [digest(patch), digest(source), digest(source)];
+    assert_eq!(
+        apply_verified_sha256(source, patch, Some(hashes[0]), hashes[1], Some(hashes[2])).unwrap(),
+        source
+    );
+    assert_eq!(
+        apply_verified_sha256(source, patch, None, hashes[1], None).unwrap(),
+        source
+    );
+    for (i, subject) in [HashSubject::Patch, HashSubject::Base, HashSubject::Result]
+        .into_iter()
+        .enumerate()
+    {
+        let mut tampered = hashes;
+        tampered[i][0] ^= 1;
+        assert_eq!(
+            apply_verified_sha256(
+                source,
+                patch,
+                Some(tampered[0]),
+                tampered[1],
+                Some(tampered[2])
+            ),
+            Err(PatchError::Sha256Mismatch(subject))
+        );
+    }
+    assert_eq!(
+        apply_verified_sha256(b"", b"?", Some(digest(b"?")), digest(b""), None),
         Err(PatchError::UnknownFormat)
     );
 }

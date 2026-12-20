@@ -28,7 +28,9 @@ use top_probe::{
         Unavailable,
         lynx::{LynxExpression, LynxExpressionContext},
     },
+    listing::Cpu,
     m65sc02::{Profile, instruction_len},
+    symbols::Symbols,
 };
 
 use super::{
@@ -233,7 +235,10 @@ impl LynxCpuDebugger {
     ///
     /// # Errors
     /// Rejects unsupported selectors/spaces, out-of-range addresses, or invalid expressions.
-    pub(crate) fn compile_host_rule(rule: &Rule) -> Result<RuleEntry, DebugError> {
+    pub(crate) fn compile_host_rule(
+        rule: &Rule,
+        symbols: &Symbols,
+    ) -> Result<(RuleEntry, Option<Vec<u16>>), DebugError> {
         if !matches!(
             rule.source,
             api::CPU | api::SUZY | api::MIKEY | ANY_EVENT_SOURCE
@@ -245,13 +250,16 @@ impl LynxCpuDebugger {
                 if rule.source != api::CPU || *pc > 0xffff {
                     return Err(DebugError::InvalidTarget);
                 }
-                Ok(RuleEntry {
-                    host_rule: rule.clone(),
-                    space_filter: None,
-                    condition: None,
-                    options: RuleOptions::default(),
-                    status: RuleStatus::default(),
-                })
+                Ok((
+                    RuleEntry {
+                        host_rule: rule.clone(),
+                        space_filter: None,
+                        condition: None,
+                        options: RuleOptions::default(),
+                        status: RuleStatus::default(),
+                    },
+                    None,
+                ))
             }
             RuleSelector::Conditional { trigger, options } => {
                 if rule.source != api::CPU {
@@ -261,29 +269,37 @@ impl LynxCpuDebugger {
                     RuleTrigger::Pc(pc) if *pc <= 0xffff => {}
                     _ => return Err(DebugError::InvalidTarget),
                 }
-                let condition = compile_condition(options.condition.as_deref())?;
-                Ok(RuleEntry {
-                    host_rule: rule.clone(),
-                    space_filter: None,
-                    condition,
-                    options: options.clone(),
-                    status: RuleStatus::default(),
-                })
+                let condition = compile_condition(options.condition.as_deref(), symbols)?;
+                Ok((
+                    RuleEntry {
+                        host_rule: rule.clone(),
+                        space_filter: None,
+                        condition,
+                        options: options.clone(),
+                        status: RuleStatus::default(),
+                    },
+                    None,
+                ))
             }
-            RuleSelector::Access { .. } => compile_host_access_rule(rule),
+            RuleSelector::Access { .. } => Ok((compile_host_access_rule(rule)?, None)),
             RuleSelector::Field { .. } => {
                 if rule.source != api::MIKEY {
                     return Err(DebugError::InvalidTarget);
                 }
-                Ok(RuleEntry {
-                    host_rule: rule.clone(),
-                    space_filter: None,
-                    condition: None,
-                    options: RuleOptions::default(),
-                    status: RuleStatus::default(),
-                })
+                Ok((
+                    RuleEntry {
+                        host_rule: rule.clone(),
+                        space_filter: None,
+                        condition: None,
+                        options: RuleOptions::default(),
+                        status: RuleStatus::default(),
+                    },
+                    None,
+                ))
             }
-            RuleSelector::SourceLine { .. } => Err(DebugError::Unsupported),
+            RuleSelector::SourceLine { file, line, .. } => {
+                compile_source_line_rule(rule.source, file, *line, symbols)
+            }
         }
     }
 
@@ -291,7 +307,10 @@ impl LynxCpuDebugger {
     ///
     /// # Errors
     /// Rejects invalid spaces, sources, address ranges, value filters, or condition syntax.
-    pub(crate) fn compile_cpu_rule(spec: LynxCpuRule) -> Result<(Rule, RuleEntry), DebugError> {
+    pub(crate) fn compile_cpu_rule(
+        spec: LynxCpuRule,
+        symbols: &Symbols,
+    ) -> Result<(Rule, RuleEntry), DebugError> {
         if !matches!(
             spec.source,
             api::CPU | api::SUZY | api::MIKEY | ANY_EVENT_SOURCE
@@ -316,7 +335,7 @@ impl LynxCpuDebugger {
         } else if spec.phase == AccessPhase::Pre && spec.value.is_some() {
             return Err(DebugError::InvalidTarget);
         }
-        let condition = compile_condition(spec.options.condition.as_deref())?;
+        let condition = compile_condition(spec.options.condition.as_deref(), symbols)?;
         let start = *spec.addresses.start();
         let end = *spec.addresses.end();
         let selector = match spec.kind {
@@ -505,6 +524,47 @@ impl LynxCpuDebugger {
     }
 }
 
+fn compile_source_line_rule(
+    source: SourceId,
+    file: &str,
+    line: u32,
+    symbols: &Symbols,
+) -> Result<(RuleEntry, Option<Vec<u16>>), DebugError> {
+    if source != api::CPU || line == 0 {
+        return Err(DebugError::InvalidTarget);
+    }
+    let table = symbols.source_lines_for(Cpu::M65sc02);
+    let path = table.resolve_file(file).ok_or(DebugError::InvalidTarget)?;
+    let (actual, ranges) = table
+        .code_at_or_after(path, line)
+        .ok_or(DebugError::InvalidTarget)?;
+    let pcs: Vec<u16> = ranges
+        .iter()
+        .filter_map(|range| u16::try_from(range.start).ok())
+        .collect();
+    if pcs.is_empty() {
+        return Err(DebugError::InvalidTarget);
+    }
+    let host_rule = Rule {
+        source,
+        selector: RuleSelector::SourceLine {
+            file: String::from(path),
+            line,
+            bound_line: Some(actual),
+        },
+    };
+    Ok((
+        RuleEntry {
+            host_rule,
+            space_filter: None,
+            condition: None,
+            options: RuleOptions::default(),
+            status: RuleStatus::default(),
+        },
+        Some(pcs),
+    ))
+}
+
 fn compile_host_access_rule(rule: &Rule) -> Result<RuleEntry, DebugError> {
     let RuleSelector::Access {
         space,
@@ -556,9 +616,12 @@ fn compile_host_access_rule(rule: &Rule) -> Result<RuleEntry, DebugError> {
     })
 }
 
-fn compile_condition(source: Option<&str>) -> Result<Option<LynxExpression>, DebugError> {
+fn compile_condition(
+    source: Option<&str>,
+    symbols: &Symbols,
+) -> Result<Option<LynxExpression>, DebugError> {
     source
-        .map(LynxExpression::compile)
+        .map(|text| LynxExpression::compile_with_symbols(text, Some(symbols)))
         .transpose()
         .map_err(|diag| DebugError::InvalidCondition {
             offset: diag.offset,
@@ -662,9 +725,27 @@ pub(crate) fn space_matches(
     }
 }
 
+/// Resolve the nearest 65SC02 label at or below `pc` and its byte offset.
+#[must_use]
+pub(crate) fn resolve_symbol(symbols: &Symbols, pc: u32) -> Option<(String, u32)> {
+    symbols
+        .resolve(Cpu::M65sc02, pc & 0xffff)
+        .map(|(name, offset)| (String::from(name), offset))
+}
+
+/// Resolve a unique 65SC02 symbol by name, accepting optional `65sc02:` or `lynx:` qualification.
+#[must_use]
+pub(crate) fn lookup_symbol(symbols: &Symbols, name: &str) -> Option<u32> {
+    let bare = name
+        .strip_prefix("65sc02:")
+        .or_else(|| name.strip_prefix("lynx:"))
+        .unwrap_or(name);
+    symbols.lookup_cpu(Cpu::M65sc02, bare)
+}
+
 /// Side-effect-free 65SC02 [`Location`] at the current PC.
 #[must_use]
-pub(crate) fn cpu_location(system: &System<Lynx>) -> Location {
+pub(crate) fn cpu_location(system: &System<Lynx>, symbols: &Symbols) -> Location {
     let profile = Profile::from_lynx_model(system.lynx_config().model);
     let pc = system.lynx_registers().pc;
     let opcode = system.lynx_peek(pc);
@@ -679,7 +760,7 @@ pub(crate) fn cpu_location(system: &System<Lynx>) -> Location {
         pc: u32::from(pc),
         bytes,
         complete: true,
-        label: None,
+        label: resolve_symbol(symbols, u32::from(pc)),
     }
 }
 
@@ -703,6 +784,7 @@ pub(crate) fn line_stop(rule_id: RuleId, cut: Time, system: &System<Lynx>) -> De
 fn project_step_stop(
     system: &System<Lynx>,
     obs: &mut LynxSharedObserver,
+    symbols: &Symbols,
     request: &StopRequest<StopDetail>,
 ) -> Option<DebugStop> {
     let step = obs.step()?;
@@ -725,7 +807,7 @@ fn project_step_stop(
                     kind: LYNX_EVENT_SUZY_DONE,
                     claim: LYNX_CLAIM_SUZY_DONE,
                 },
-                location: Some(cpu_location(system)),
+                location: Some(cpu_location(system, symbols)),
                 activity: None,
             })
         }
@@ -745,7 +827,27 @@ fn project_step_stop(
                     pc: u32::from(system.lynx_registers().pc),
                     accepted_at: None,
                 },
-                location: Some(cpu_location(system)),
+                location: Some(cpu_location(system, symbols)),
+                activity: None,
+            })
+        }
+        StepGoal::Source { origin_pc } => {
+            let table = symbols.source_lines_for(Cpu::M65sc02);
+            let start = table.line_for(u32::from(origin_pc));
+            let current = table.line_for(u32::from(system.lynx_registers().pc));
+            if start.is_some() && (current.is_none() || current == start) {
+                obs.update_step_start_edge(request.at.edge);
+                return None;
+            }
+            obs.clear_step();
+            Some(DebugStop {
+                source: api::CPU,
+                at: request.at,
+                occurrence: request.occurrence,
+                rule_id: step.id,
+                pending: request.pending,
+                detail: StopDetail::Step(step.unit),
+                location: Some(cpu_location(system, symbols)),
                 activity: None,
             })
         }
@@ -761,7 +863,7 @@ fn project_step_stop(
                 rule_id: step.id,
                 pending: request.pending,
                 detail: StopDetail::Step(step.unit),
-                location: Some(cpu_location(system)),
+                location: Some(cpu_location(system, symbols)),
                 activity: None,
             })
         }
@@ -772,6 +874,7 @@ fn project_step_stop(
 fn project_rule_stop(
     system: &System<Lynx>,
     obs: &mut LynxSharedObserver,
+    symbols: &Symbols,
     request: &StopRequest<StopDetail>,
     master: u8,
     source: SourceId,
@@ -827,7 +930,7 @@ fn project_rule_stop(
                 rule_id: request.rule_id,
                 pending: request.pending,
                 detail: request.reason,
-                location: (source == api::CPU).then(|| cpu_location(system)),
+                location: (source == api::CPU).then(|| cpu_location(system, symbols)),
                 activity: None,
             })
         }
@@ -840,6 +943,7 @@ fn project_rule_stop(
 pub(crate) fn project_stops(
     system: &System<Lynx>,
     obs: &mut LynxSharedObserver,
+    symbols: &Symbols,
     raw_stops: Vec<StopRequest<StopDetail>>,
     cut: Time,
 ) -> ProjectedStops {
@@ -859,7 +963,7 @@ pub(crate) fn project_stops(
             continue;
         }
         if obs.step().is_some_and(|step| step.id == request.rule_id) {
-            if let Some(stop) = project_step_stop(system, obs, &request) {
+            if let Some(stop) = project_step_stop(system, obs, symbols, &request) {
                 projected.push(stop);
             }
             continue;
@@ -869,9 +973,15 @@ pub(crate) fn project_stops(
             _ => (2, api::MIKEY),
         };
         if obs.cpu.contains_rule(request.rule_id) {
-            if let Some(stop) =
-                project_rule_stop(system, obs, &request, master, source, &mut disable_rules)
-            {
+            if let Some(stop) = project_rule_stop(
+                system,
+                obs,
+                symbols,
+                &request,
+                master,
+                source,
+                &mut disable_rules,
+            ) {
                 projected.push(stop);
             }
             continue;
@@ -893,7 +1003,7 @@ pub(crate) fn project_stops(
             rule_id: request.rule_id,
             pending: request.pending,
             detail: request.reason,
-            location: (source == api::CPU).then(|| cpu_location(system)),
+            location: (source == api::CPU).then(|| cpu_location(system, symbols)),
             activity: None,
         });
     }
@@ -909,9 +1019,15 @@ pub(crate) fn project_stops(
 /// # Errors
 /// Maps parse diagnostics to [`DebugError::InvalidCondition`] and evaluation failures
 /// to [`DebugError::Unavailable`].
-pub(crate) fn evaluate_expression(system: &System<Lynx>, text: &str) -> Result<i64, DebugError> {
-    let expr = LynxExpression::compile(text).map_err(|diag| DebugError::InvalidCondition {
-        offset: diag.offset,
+pub(crate) fn evaluate_expression(
+    system: &System<Lynx>,
+    symbols: &Symbols,
+    text: &str,
+) -> Result<i64, DebugError> {
+    let expr = LynxExpression::compile_with_symbols(text, Some(symbols)).map_err(|diag| {
+        DebugError::InvalidCondition {
+            offset: diag.offset,
+        }
     })?;
     LynxExpressionContext::evaluate_system(&expr, system, None).map_err(|_| DebugError::Unavailable)
 }
@@ -922,6 +1038,7 @@ pub(crate) fn evaluate_expression(system: &System<Lynx>, text: &str) -> Result<i
 /// Rejects unsupported spaces, invalid syntax, unavailable operands, or out-of-range results.
 pub(crate) fn evaluate_address(
     system: &System<Lynx>,
+    symbols: &Symbols,
     space: AddressSpace,
     text: &str,
 ) -> Result<u64, DebugError> {
@@ -930,7 +1047,7 @@ pub(crate) fn evaluate_address(
         api::MIKEY_REGS | api::SUZY_REGS => 256u64,
         _ => return Err(DebugError::Unsupported),
     };
-    let value = evaluate_expression(system, text)?;
+    let value = evaluate_expression(system, symbols, text)?;
     let addr = u64::try_from(value).map_err(|_| DebugError::InvalidTarget)?;
     if addr >= limit {
         return Err(DebugError::InvalidTarget);

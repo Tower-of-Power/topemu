@@ -108,6 +108,19 @@ pub fn decode_cx4(system: &System<Snes>, pc: u32) -> Option<Decoded> {
     })
 }
 
+/// Decode one ST018 ARMv3 instruction at an aligned logical byte address.
+#[must_use]
+pub fn decode_st018(system: &System<Snes>, pc: u32) -> Option<Decoded> {
+    let instruction = system.snes_st018_disassemble(pc)?;
+    Some(Decoded {
+        pc,
+        next: pc.wrapping_add(4),
+        bytes: instruction.opcode.to_le_bytes().to_vec(),
+        text: instruction.to_string(),
+        target: instruction.branch_target(),
+    })
+}
+
 /// Match an execute-range breakpoint against a 24-bit S-CPU or 16-bit SPC700 PC.
 #[must_use]
 pub fn matches_execute(pc: u32, range: &RangeInclusive<u64>) -> bool {
@@ -293,6 +306,14 @@ impl DebugObserver for BusObserver<'_, '_> {
 
     fn nec_retired(&mut self, at: Time, pc: u16, regs: NecRegisters) -> bool {
         self.debugger.nec_retired(at, pc, regs)
+    }
+
+    fn st018_execute(&self, pc: u32) -> bool {
+        self.debugger.st018_execute(pc)
+    }
+
+    fn st018_retired(&mut self, at: Time, pc: u32, regs: &top_core::snes::St018Registers) -> bool {
+        self.debugger.st018_retired(at, pc, regs)
     }
 
     fn cx4_execute(&self, pc: u32) -> bool {

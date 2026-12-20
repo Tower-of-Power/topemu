@@ -21,11 +21,14 @@ mkdir -p -- "$out"
 work=$(mktemp -d "$out/.lynx-mailbox.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 
-"$prefix/bin/ca65" -t lynx -D CART=1 -o "$work/cart.obj" "$here/mailbox.s"
-"$prefix/bin/ld65" -C "$here/cart.cfg" -o "$work/mailbox.lnx" \
-    "$work/cart.obj" "$prefix/share/cc65/lib/lynx.lib"
-"$prefix/bin/ca65" -t lynx -o "$work/bll.obj" "$here/mailbox.s"
-"$prefix/bin/ld65" -C "$here/bll.cfg" -o "$work/mailbox.o" "$work/bll.obj"
+(cd "$here" && "$prefix/bin/ca65" -g -t lynx -D CART=1 -o "$work/cart.obj" mailbox.s)
+"$prefix/bin/ld65" -C "$here/cart.cfg" --dbgfile "$work/mailbox.lnx.dbg" \
+    -o "$work/mailbox.lnx" "$work/cart.obj" "$prefix/share/cc65/lib/lynx.lib"
+(cd "$here" && "$prefix/bin/ca65" -g -t lynx -o "$work/bll.obj" mailbox.s)
+"$prefix/bin/ld65" -C "$here/bll.cfg" --dbgfile "$work/mailbox.o.dbg" \
+    -o "$work/mailbox.o" "$work/bll.obj"
 
 mv -fT -- "$work/mailbox.lnx" "$out/mailbox.lnx"
+mv -fT -- "$work/mailbox.lnx.dbg" "$out/mailbox.lnx.dbg"
 mv -fT -- "$work/mailbox.o" "$out/mailbox.o"
+mv -fT -- "$work/mailbox.o.dbg" "$out/mailbox.o.dbg"

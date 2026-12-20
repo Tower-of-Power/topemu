@@ -357,7 +357,9 @@ use sha1::{Digest, Sha1};
 use sha2::Sha256;
 use top_state::Pod;
 
-pub use facts::{Classification, Fact, classify, inventory, lookup};
+pub use facts::{
+    Classification, Fact, POCKET_SONAR_ROM_BYTES, POCKET_SONAR_SHA1, classify, inventory, lookup,
+};
 pub use save::{
     MBC6_FLASH_BYTES, MBC6_HIDDEN_BYTES, MBC6_SAVE_BYTES, MBC6_SRAM_BYTES, Mbc3RtcImport,
     Mbc6Import, RtcWarning, Tier2RtcImport, decode_huc3_rtc, decode_mbc3_rtc, decode_mbc6_save,
@@ -416,6 +418,7 @@ pub enum MapperKind {
     Ems = 45,
     Bung = 46,
     TfBoot = 47,
+    PocketSonar = 48,
 }
 
 impl MapperKind {
@@ -441,6 +444,7 @@ impl MapperKind {
                 | Self::Huc3
                 | Self::Tama5
                 | Self::Mmm01
+                | Self::PocketSonar
         ) || self.is_unlicensed_tier2()
     }
 
@@ -802,8 +806,11 @@ pub fn resolve(image: Image<'_>, options: Options<'_>) -> Result<Resolution, Res
         battery: wiring.battery,
         cgb_flag: header.cgb_flag,
         header_checksum: header.checksum,
-        preferred_model: fact
-            .map_or_else(|| header.preferred_model(sgb), |fact| fact.preferred_model),
+        preferred_model: if wiring.mapper == MapperKind::PocketSonar {
+            PreferredModel::Dmg
+        } else {
+            fact.map_or_else(|| header.preferred_model(sgb), |fact| fact.preferred_model)
+        },
         provenance,
         menu_at_start: wiring.mapper == MapperKind::Mmm01
             && tail.is_none()

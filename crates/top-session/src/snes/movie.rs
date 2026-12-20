@@ -16,15 +16,21 @@ use top_host_api::{
     CoreSession, DomainId, EventError, StateContext, StateError, StateSource, Time,
 };
 
-use super::{SnesFirmwareClass, SnesReplayIdentity, SnesSession};
+use super::{
+    SnesFirmwareClass, SnesGunInput, SnesMouseInput, SnesPeripheral, SnesReplayIdentity,
+    SnesSession,
+};
 
 const MAGIC: &[u8; 8] = b"TOPSNESM";
-const VERSION: u16 = 1;
+const VERSION: u16 = 2;
 
 const TAG_PAD: u8 = 0x01;
 const TAG_PORT2_MULTITAP: u8 = 0x02;
 const TAG_MULTITAP_PAD: u8 = 0x03;
 const TAG_RESET: u8 = 0x04;
+const TAG_PERIPHERAL: u8 = 0x05;
+const TAG_MOUSE: u8 = 0x06;
+const TAG_GUN: u8 = 0x07;
 
 /// One deterministic guest-visible SNES input event with explicit stable wire tags.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -35,6 +41,15 @@ pub enum SnesInputEvent {
     Port2Multitap { enabled: bool },
     /// Pad plugged into Port-2 Super Multitap sub-port `0..4` (`None` = disconnected).
     MultitapPad { subport: u8, buttons: Option<u16> },
+    /// Select a physical device on port 0 or 1.
+    Peripheral { port: u8, kind: SnesPeripheral },
+    /// Add raw mouse motion and update its button levels.
+    Mouse { port: u8, input: SnesMouseInput },
+    /// Set aim and buttons for a Port-2 gun.
+    Gun {
+        secondary: bool,
+        input: SnesGunInput,
+    },
     /// Console warm reset button.
     Reset,
 }
@@ -96,7 +111,11 @@ impl SnesMovie {
         session: &mut SnesSession,
         cursor: &mut usize,
     ) -> Result<(), EventError> {
-        if self.identity != *session.replay_identity() {
+        // The checkpoint verifies the starting topology. Entries may change it.
+        let mut current = session.replay_identity().clone();
+        current.multitap_port2 = self.identity.multitap_port2;
+        current.peripherals = self.identity.peripherals;
+        if self.identity != current {
             return Err(EventError::Refused);
         }
         let cut = session.cut();
@@ -148,10 +167,10 @@ impl SnesMovie {
             return Err(SnesMovieError::BadMagic);
         }
         let version = r.u16()?;
-        if version != VERSION {
+        if !matches!(version, 1 | VERSION) {
             return Err(SnesMovieError::UnsupportedVersion(version));
         }
-        let identity = decode_identity(&mut r)?;
+        let identity = decode_identity(&mut r, version)?;
         let cp_len = usize::try_from(r.u32()?).map_err(|_| SnesMovieError::Truncated)?;
         let checkpoint = r.take(cp_len)?.to_vec();
         let count = usize::try_from(r.u32()?).map_err(|_| SnesMovieError::Truncated)?;
@@ -159,7 +178,7 @@ impl SnesMovie {
         for _ in 0..count {
             let cut = decode_time(&mut r)?;
             let at = decode_time(&mut r)?;
-            let event = decode_event(&mut r)?;
+            let event = decode_event(&mut r, version)?;
             entries.push(SnesMovieEntry { cut, at, event });
         }
         if r.pos != r.bytes.len() {
@@ -190,6 +209,7 @@ fn encode_identity(id: &SnesReplayIdentity, out: &mut Vec<u8>) {
     out.extend_from_slice(&id.normalized_media_sha256);
     out.extend_from_slice(&id.initial_sram_sha256);
     out.push(u8::from(id.multitap_port2));
+    out.extend(id.peripherals.map(encode_peripheral));
     out.push(u8::from(id.cheats_active));
     out.push(u8::from(id.machine_altering_active));
     if let Some(policy) = id.rtc_boot {
@@ -197,7 +217,7 @@ fn encode_identity(id: &SnesReplayIdentity, out: &mut Vec<u8>) {
     }
 }
 
-fn decode_identity(r: &mut Reader<'_>) -> Result<SnesReplayIdentity, SnesMovieError> {
+fn decode_identity(r: &mut Reader<'_>, version: u16) -> Result<SnesReplayIdentity, SnesMovieError> {
     let mut machine_fingerprint = [0u8; 16];
     machine_fingerprint.copy_from_slice(r.take(16)?);
     let behaviour_epoch = r.u32()?;
@@ -222,6 +242,26 @@ fn decode_identity(r: &mut Reader<'_>) -> Result<SnesReplayIdentity, SnesMovieEr
     let mut initial_sram_sha256 = [0u8; 32];
     initial_sram_sha256.copy_from_slice(r.take(32)?);
     let multitap_port2 = decode_bool(r.u8()?)?;
+    let peripherals = if version >= 2 {
+        let a = decode_peripheral(r.u8()?)?;
+        let b = decode_peripheral(r.u8()?)?;
+        if !matches!(a, SnesPeripheral::Pad | SnesPeripheral::Mouse) {
+            return Err(SnesMovieError::InvalidTag(encode_peripheral(a)));
+        }
+        if (b == SnesPeripheral::Multitap) != multitap_port2 {
+            return Err(SnesMovieError::InvalidTag(encode_peripheral(b)));
+        }
+        [a, b]
+    } else {
+        [
+            SnesPeripheral::Pad,
+            if multitap_port2 {
+                SnesPeripheral::Multitap
+            } else {
+                SnesPeripheral::Pad
+            },
+        ]
+    };
     let cheats_active = decode_bool(r.u8()?)?;
     let machine_altering_active = decode_bool(r.u8()?)?;
     let rtc_boot = match mapper {
@@ -243,6 +283,7 @@ fn decode_identity(r: &mut Reader<'_>) -> Result<SnesReplayIdentity, SnesMovieEr
         initial_sram_sha256,
         rtc_boot,
         multitap_port2,
+        peripherals,
         cheats_active,
         machine_altering_active,
     })
@@ -355,7 +396,11 @@ const fn decode_mapper(tag: u8) -> Result<Mapper, SnesMovieError> {
                 Ok(mapper)
             } else if let Some(mapper) = Mapper::from_super_fx_identity(other) {
                 Ok(mapper)
+            } else if let Some(mapper) = Mapper::from_st018_identity(other) {
+                Ok(mapper)
             } else if let Some(mapper) = Mapper::from_bsx_identity(other) {
+                Ok(mapper)
+            } else if let Some(mapper) = Mapper::from_sufami_turbo_identity(other) {
                 Ok(mapper)
             } else {
                 Err(SnesMovieError::InvalidMapper(other))
@@ -427,10 +472,21 @@ fn encode_event(event: SnesInputEvent, out: &mut Vec<u8>) {
             encode_opt_u16(buttons, out);
         }
         SnesInputEvent::Reset => out.push(TAG_RESET),
+        SnesInputEvent::Peripheral { port, kind } => {
+            out.extend([TAG_PERIPHERAL, port, encode_peripheral(kind)]);
+        }
+        SnesInputEvent::Mouse { port, input } => {
+            out.extend([TAG_MOUSE, port]);
+            encode_mouse(input, out);
+        }
+        SnesInputEvent::Gun { secondary, input } => {
+            out.extend([TAG_GUN, u8::from(secondary)]);
+            encode_gun(input, out);
+        }
     }
 }
 
-fn decode_event(r: &mut Reader<'_>) -> Result<SnesInputEvent, SnesMovieError> {
+fn decode_event(r: &mut Reader<'_>, version: u16) -> Result<SnesInputEvent, SnesMovieError> {
     match r.u8()? {
         TAG_PAD => Ok(SnesInputEvent::Pad {
             port: r.u8()?,
@@ -444,16 +500,84 @@ fn decode_event(r: &mut Reader<'_>) -> Result<SnesInputEvent, SnesMovieError> {
             buttons: decode_opt_u16(r)?,
         }),
         TAG_RESET => Ok(SnesInputEvent::Reset),
+        TAG_PERIPHERAL if version >= 2 => Ok(SnesInputEvent::Peripheral {
+            port: r.u8()?,
+            kind: decode_peripheral(r.u8()?)?,
+        }),
+        TAG_MOUSE if version >= 2 => Ok(SnesInputEvent::Mouse {
+            port: r.u8()?,
+            input: r.mouse()?,
+        }),
+        TAG_GUN if version >= 2 => Ok(SnesInputEvent::Gun {
+            secondary: decode_bool(r.u8()?)?,
+            input: r.gun()?,
+        }),
         other => Err(SnesMovieError::InvalidTag(other)),
     }
 }
 
-struct Reader<'a> {
-    bytes: &'a [u8],
-    pos: usize,
+const fn encode_peripheral(kind: SnesPeripheral) -> u8 {
+    match kind {
+        SnesPeripheral::Pad => 0,
+        SnesPeripheral::Multitap => 1,
+        SnesPeripheral::Mouse => 2,
+        SnesPeripheral::SuperScope => 3,
+        SnesPeripheral::Justifier => 4,
+        SnesPeripheral::DualJustifier => 5,
+    }
+}
+
+const fn decode_peripheral(tag: u8) -> Result<SnesPeripheral, SnesMovieError> {
+    match tag {
+        0 => Ok(SnesPeripheral::Pad),
+        1 => Ok(SnesPeripheral::Multitap),
+        2 => Ok(SnesPeripheral::Mouse),
+        3 => Ok(SnesPeripheral::SuperScope),
+        4 => Ok(SnesPeripheral::Justifier),
+        5 => Ok(SnesPeripheral::DualJustifier),
+        other => Err(SnesMovieError::InvalidTag(other)),
+    }
+}
+
+pub(super) fn encode_mouse(input: SnesMouseInput, out: &mut Vec<u8>) {
+    out.extend(input.dx.to_be_bytes());
+    out.extend(input.dy.to_be_bytes());
+    out.push(input.buttons);
+}
+
+pub(super) fn encode_gun(input: SnesGunInput, out: &mut Vec<u8>) {
+    out.push(input.buttons);
+    out.push(u8::from(input.aim.is_some()));
+    if let Some([x, y]) = input.aim {
+        out.extend(x.to_be_bytes());
+        out.extend(y.to_be_bytes());
+    }
+}
+
+pub(super) struct Reader<'a> {
+    pub(super) bytes: &'a [u8],
+    pub(super) pos: usize,
 }
 
 impl<'a> Reader<'a> {
+    pub(super) fn mouse(&mut self) -> Result<SnesMouseInput, SnesMovieError> {
+        Ok(SnesMouseInput {
+            dx: i32::from_be_bytes(self.u32()?.to_be_bytes()),
+            dy: i32::from_be_bytes(self.u32()?.to_be_bytes()),
+            buttons: self.u8()?,
+        })
+    }
+
+    pub(super) fn gun(&mut self) -> Result<SnesGunInput, SnesMovieError> {
+        let buttons = self.u8()?;
+        let aim = if decode_bool(self.u8()?)? {
+            Some([self.u16()?, self.u16()?])
+        } else {
+            None
+        };
+        Ok(SnesGunInput { aim, buttons })
+    }
+
     fn take(&mut self, len: usize) -> Result<&'a [u8], SnesMovieError> {
         let end = self.pos.checked_add(len).ok_or(SnesMovieError::Truncated)?;
         let slice = self
@@ -519,12 +643,29 @@ mod tests {
         for mapper in [
             Mapper::Cx4 { two_rom: false },
             Mapper::Cx4 { two_rom: true },
+            Mapper::St018,
             Mapper::Sdd1,
             Mapper::Spc7110 { rtc: false },
             Mapper::Spc7110 { rtc: true },
             Mapper::Obc1 { mirrors: false },
             Mapper::Obc1 { mirrors: true },
             Mapper::SharpRtc,
+            Mapper::SufamiTurbo {
+                slot_a: false,
+                slot_b: false,
+            },
+            Mapper::SufamiTurbo {
+                slot_a: true,
+                slot_b: false,
+            },
+            Mapper::SufamiTurbo {
+                slot_a: false,
+                slot_b: true,
+            },
+            Mapper::SufamiTurbo {
+                slot_a: true,
+                slot_b: true,
+            },
         ] {
             assert_eq!(decode_mapper(mapper.identity()), Ok(mapper));
         }

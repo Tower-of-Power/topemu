@@ -65,6 +65,13 @@ impl Presentation {
                     } else {
                         None
                     }
+                } else if game.family == top_content::Family::Snes {
+                    match status.port_two_device {
+                        Some(top_session::SNES_SUPER_SCOPE) => Some("super-scope".into()),
+                        Some(top_session::SNES_JUSTIFIER) => Some("justifier".into()),
+                        Some(top_session::SNES_DUAL_JUSTIFIER) => Some("dual-justifier".into()),
+                        _ => None,
+                    }
                 } else {
                     match status.port_two_device {
                         Some(260) => Some("menacer".into()),
@@ -266,7 +273,8 @@ pub(super) fn sample(
             state.last_aim[index] = position.map(|point| (point, aim));
         }
     }
-    let trigger = |index| index == 0 || device == "menacer" && index == 1;
+    let trigger =
+        |index| index == 0 || matches!(device, "menacer" | "dual-justifier") && index == 1;
     // Prefer a picture-origin trigger over an off-screen secondary button.
     // If every active trigger started off-screen, publish an off-screen aim.
     let owner = (0..3)
@@ -368,12 +376,21 @@ fn press(owners: &mut [bool; 3], index: usize, down: bool, inside: bool, enabled
 }
 
 fn buttons(device: &str, [left, right, middle, start, c]: [bool; 5]) -> u8 {
-    if device == "menacer" {
-        u8::from(middle) | u8::from(left || right) << 1 | u8::from(c) << 2 | u8::from(start) << 3
-    } else if device == "justifier" {
-        u8::from(left) | u8::from(start || right) << 1
-    } else {
-        u8::from(left)
+    match device {
+        "menacer" => {
+            u8::from(middle)
+                | u8::from(left || right) << 1
+                | u8::from(c) << 2
+                | u8::from(start) << 3
+        }
+        "justifier" => u8::from(left) | u8::from(start || right) << 1,
+        "super-scope" => {
+            u8::from(left) | u8::from(right) << 1 | u8::from(middle) << 2 | u8::from(start) << 3
+        }
+        "dual-justifier" => {
+            u8::from(left) | u8::from(start) << 1 | u8::from(right) << 2 | u8::from(c) << 3
+        }
+        _ => u8::from(left),
     }
 }
 

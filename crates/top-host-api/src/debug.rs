@@ -30,6 +30,8 @@ mod neo_system;
 mod ngp;
 mod profiler;
 mod tdo_audio;
+mod tdo_system;
+mod tdo_video;
 mod ym2610;
 pub use a2600::*;
 pub use a2600_events::*;
@@ -53,6 +55,8 @@ pub use neo_system::*;
 pub use ngp::*;
 pub use profiler::*;
 pub use tdo_audio::*;
+pub use tdo_system::*;
+pub use tdo_video::*;
 pub use ym2610::*;
 
 pub type RuleId = u64;
@@ -172,13 +176,16 @@ pub enum StepUnit {
     },
 }
 
-/// Retained Game Boy guest faults from the current debugger capture.
+/// Retained guest findings from an opt-in debugger capture.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct GbFaultsView {
+pub struct GuestFaultsView {
     pub found: Vec<crate::guest::GuestDiagnostic>,
-    /// Whether initialisation is known for physical WRAM and HRAM.
+    /// Whether the collector can identify unwritten bytes of physical RAM.
     pub ram_armed: bool,
 }
+
+/// Retained Game Boy guest faults from the current debugger capture.
+pub type GbFaultsView = GuestFaultsView;
 
 /// Where a [`StepUnit::Beam`] run ends.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -2251,6 +2258,36 @@ pub trait Probe {
         Err(DebugError::Unsupported)
     }
 
+    /// Whether this probe supports Lynx guest faults, and whether collection is active.
+    fn lynx_faults_tracking(&self) -> Option<bool> {
+        None
+    }
+
+    /// Start or stop passive Lynx diagnostics.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes or `Refused` when debugging is unavailable.
+    fn set_lynx_faults(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// View retained findings from the active Lynx collector.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes, `Refused` under a claim,
+    /// or `Unavailable` with the detectors off.
+    fn lynx_faults_view(&self) -> Result<GuestFaultsView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Allow each Lynx detector to report again while retaining write history.
+    ///
+    /// # Errors
+    /// Returns the same admission errors as [`Self::lynx_faults_view`].
+    fn clear_lynx_faults(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
     /// Whether this probe supports the generic per-CPU profiler and whether it is enabled.
     fn profiler_enabled(&self) -> Option<bool> {
         None
@@ -2866,6 +2903,15 @@ pub mod snes {
     pub const CX4_DATA_ROM: AddressSpace = AddressSpace(22);
     pub const BSX_PSRAM: AddressSpace = AddressSpace(26);
     pub const BSX_FLASH: AddressSpace = AddressSpace(27);
+    pub const ST_SLOT_A_ROM: AddressSpace = AddressSpace(28);
+    pub const ST_SLOT_A_SRAM: AddressSpace = AddressSpace(29);
+    pub const ST_SLOT_B_ROM: AddressSpace = AddressSpace(30);
+    pub const ST_SLOT_B_SRAM: AddressSpace = AddressSpace(31);
+    pub const ST018: SourceId = SourceId(25);
+    pub const ST018_PROG_ROM: AddressSpace = AddressSpace(32);
+    pub const ST018_DATA_ROM: AddressSpace = AddressSpace(33);
+    pub const ST018_RAM: AddressSpace = AddressSpace(34);
+    pub const ST018_LOGICAL: AddressSpace = AddressSpace(35);
     pub const XBAND_ROM: AddressSpace = AddressSpace(36);
     pub const XBAND_SRAM: AddressSpace = AddressSpace(37);
     pub const CPU_MASK: TraceCpuMask = TraceCpuMask::from_bits(1 << 4);

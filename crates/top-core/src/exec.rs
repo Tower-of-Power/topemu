@@ -1755,6 +1755,19 @@ impl<X: Exec> Execution<'_, X> {
         }
     }
 
+    pub(crate) fn tdo_system(
+        &mut self,
+        stamp: top_bus::tdo_observe::TdoRasterStamp,
+        event: top_bus::tdo_observe::TdoSystemEvent,
+    ) {
+        if !(X::OBSERVED && X::Obs::TDO_SYSTEM) {
+            return;
+        }
+        if let Some(obs) = self.exec.observer() {
+            obs.tdo_system(stamp, event);
+        }
+    }
+
     /// Whether the observer consumes Neo Geo bus and interrupt telemetry. A call site
     /// reads and builds a fact only when this is true, so an observer that does not
     /// subscribe costs nothing and can never see a difference.

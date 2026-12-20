@@ -39,7 +39,7 @@ use top_bus::{
 use top_gb_apu::{Apu, BusContext, Variant};
 use top_sm83::{Completion, Dormant, Effect, Inputs, Kind, Proposal, Registers, Sm83, Timing};
 use top_state::{
-    MachineIdentity, MemBlock, MemClass, MemId, Slot, StateError, Synced, file::PowerOn,
+    MachineIdentity, MemBlock, MemClass, MemId, Slot, StateError, Stateful, Synced, file::PowerOn,
 };
 use top_time::{DomainId, GbTimebase, Time};
 
@@ -49,6 +49,11 @@ use crate::{
     exec::{DebugHistory, Hit, Pass, RunMark, flatten, site_order, take_ties},
 };
 
+pub use barcode::{
+    BARCODE_BIT_PERIOD_TICKS, BARCODE_DIGITS, BARCODE_EVENT_SLOTS, BARCODE_FRAME_BYTES,
+    BARCODE_STATE_LEN, BarcodeBoy, BarcodeBoyState, BarcodePhase, BarcodeSwipeEvent,
+    gs1_check_digit, valid_barcode_digits, valid_gs1_check_digit,
+};
 pub use board::{
     ArbitrationStrobe, Bus, BusOwner, CpuAccessDecision, GbBoardState, GbCutReason, GbDmaState,
     GbFrameBoundary, GbHostEvent, GbHostInputKind, GbProfile, GbVramDmaState, HOST_EVENT_SLOTS,
@@ -60,13 +65,14 @@ pub use boot::{
     MONO_BOOT_LEN, OFFICIAL_CATALOG, OfficialBootEntry, handover_state, resolve_official,
 };
 pub use cart::{
-    CartError, CartFeatures, CartInspect, DurableExtra, DurableImport, DurableSnapshot, GbCart,
-    GbCartConfig, GbCartScalars, GbMapperKind, MapperKind, RtcSnapshot, SramImport,
-    UnsupportedMapper,
+    CartError, CartFeatures, CartInspect, CartSonarInspect, DurableExtra, DurableImport,
+    DurableSnapshot, GbCart, GbCartConfig, GbCartScalars, GbMapperKind, MapperKind, RtcSnapshot,
+    SramImport, UnsupportedMapper,
     camera::{
         CameraRegs, FRAME_HEIGHT as GB_CAMERA_HEIGHT, FRAME_PIXELS as GB_CAMERA_PIXELS,
         FRAME_WIDTH as GB_CAMERA_WIDTH,
     },
+    sonar::{SONAR_EVENT_SLOTS, SONAR_MAX_PROFILE_BYTES, SonarProfileEvent, SonarRegs},
 };
 pub use debug::{
     GbAccessKind, GbArmedStep, GbBankedAddress, GbBeam, GbCollectorFlags, GbDebugOutcome,
@@ -336,6 +342,7 @@ pub struct Machine {
     pub(super) timer: GbTimerState,
     pub(super) joypad: GbJoypadState,
     pub(super) serial: GbSerialState,
+    pub(super) barcode: BarcodeBoy,
     pub(super) dma: GbDmaState,
     pub(super) cart: GbCart,
     cheats: top_cheats::Patches,
@@ -402,11 +409,26 @@ impl System<Gb> {
         save_ram: Option<&[u8]>,
         instance: NonZeroU64,
     ) -> Result<Self, GbPowerOnError> {
-        let boot = Self::gb_boot(config.profile, config.boot)?;
         if profile.rom_bytes != rom.len() {
             return Err(GbPowerOnError::Cart(CartError::InvalidGeometry));
         }
-        let cart = GbCart::with_config(profile.into(), rom, save_ram, CART_RAM_ID)
+        Self::gb_power_on_with_cart_config(config, profile.into(), rom, save_ram, instance)
+    }
+
+    /// Power on with an explicit [`GbCartConfig`] and immutable ROM bytes.
+    ///
+    /// # Errors
+    /// Rejects unsupported profiles, invalid boot ROMs, invalid cartridge geometry,
+    /// save-RAM mismatches, and invalid state layouts.
+    pub fn gb_power_on_with_cart_config(
+        config: GbConfig,
+        cart_config: GbCartConfig,
+        rom: Box<[u8]>,
+        save_ram: Option<&[u8]>,
+        instance: NonZeroU64,
+    ) -> Result<Self, GbPowerOnError> {
+        let boot = Self::gb_boot(config.profile, config.boot)?;
+        let cart = GbCart::with_config(cart_config, rom, save_ram, CART_RAM_ID)
             .map_err(GbPowerOnError::Cart)?;
         Self::gb_mount(config.profile, config.seed, boot, cart, instance)
     }
@@ -566,6 +588,128 @@ impl System<Gb> {
     /// atomically at the next `CAPTURE` `0 -> 1` edge.
     pub fn gb_set_camera_frame(&mut self, frame: &[u8; cart::camera::FRAME_PIXELS]) {
         self.machine.sys.cart.set_camera_frame(frame);
+    }
+
+    /// Attach and power on the standalone Barcode Boy serial endpoint on seat 0.
+    ///
+    /// # Errors
+    /// Rejects a provisional machine cut.
+    pub fn gb_attach_barcode_boy(&mut self) -> Result<(), SubmitError> {
+        self.machine.canonical().map_err(|_| SubmitError::Invalid)?;
+        self.machine.sys.barcode.attach(0);
+        self.machine.sys.serial.incoming_line = self.machine.sys.barcode.incoming_line();
+        self.debug_admissions = self.debug_admissions.wrapping_add(1);
+        Ok(())
+    }
+
+    /// Unplug the standalone Barcode Boy serial endpoint, cancelling any active
+    /// send and releasing the serial input line back to idle high.
+    ///
+    /// # Errors
+    /// Rejects a provisional machine cut.
+    pub fn gb_detach_barcode_boy(&mut self) -> Result<(), SubmitError> {
+        self.machine.canonical().map_err(|_| SubmitError::Invalid)?;
+        self.machine.sys.barcode.detach();
+        self.machine.sys.serial.incoming_line = true;
+        self.debug_admissions = self.debug_admissions.wrapping_add(1);
+        Ok(())
+    }
+
+    /// Inspect the standalone Barcode Boy serial peripheral endpoint.
+    #[must_use]
+    pub const fn gb_barcode_boy(&self) -> &BarcodeBoy {
+        &self.machine.sys.barcode
+    }
+
+    /// Whether the standalone Barcode Boy serial peripheral is currently attached.
+    #[must_use]
+    pub const fn gb_barcode_boy_attached(&self) -> bool {
+        self.machine.sys.barcode.is_attached()
+    }
+
+    /// Copy the deterministic `GBBC` v1 Barcode Boy peripheral state at the current cut.
+    #[must_use]
+    pub const fn gb_barcode_boy_state(&self) -> BarcodeBoyState {
+        self.machine.sys.barcode.state()
+    }
+
+    /// Validate and atomically restore `GBBC` v1 Barcode Boy peripheral state at
+    /// the current canonical cut.
+    ///
+    /// # Errors
+    /// Rejects provisional cuts or invalid/past peripheral state without mutating state.
+    pub fn gb_restore_barcode_boy(&mut self, state: &BarcodeBoyState) -> Result<(), StateError> {
+        self.machine.canonical()?;
+        BarcodeBoy::validate_cut(state, &(), self.cut())?;
+        self.machine.sys.barcode.load_scalars(state);
+        if state.attached {
+            self.machine.sys.serial.incoming_line = state.driven_level;
+        }
+        self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        Ok(())
+    }
+
+    /// Encode the standalone `GBBC` v1 Barcode Boy state record (`BARCODE_STATE_LEN` bytes).
+    ///
+    /// # Errors
+    /// Rejects provisional cuts or short output buffers.
+    pub fn gb_encode_barcode_boy(&self, out: &mut [u8]) -> Result<usize, StateError> {
+        self.machine.canonical()?;
+        self.machine.sys.barcode.encode_bytes(out)
+    }
+
+    /// Decode, validate against the current cut, and atomically restore a `GBBC` v1
+    /// Barcode Boy state record.
+    ///
+    /// # Errors
+    /// Rejects provisional cuts and malformed or inconsistent state records.
+    pub fn gb_decode_barcode_boy(&mut self, bytes: &[u8]) -> Result<(), StateError> {
+        self.machine.canonical()?;
+        let state = BarcodeBoy::decode_bytes(bytes)?;
+        self.gb_restore_barcode_boy(&state)
+    }
+
+    /// Enqueue a timestamped 13-digit ASCII Barcode Boy swipe event on `DomainId::Gb`.
+    ///
+    /// # Errors
+    /// Atomically rejects foreign domains, terminal horizon timestamps, past timestamps,
+    /// provisional cuts, detached/wrong-seat topologies, invalid payloads, and full queues.
+    pub fn gb_submit_barcode_swipe(
+        &mut self,
+        at: Time,
+        seat: u8,
+        digits: &[u8],
+    ) -> Result<(), SubmitError> {
+        self.machine.canonical().map_err(|_| SubmitError::Invalid)?;
+        self.machine
+            .sys
+            .barcode
+            .submit_swipe(at, self.cut(), seat, digits)?;
+        self.debug_admissions = self.debug_admissions.wrapping_add(1);
+        Ok(())
+    }
+
+    /// Enqueue a timestamped `0..=256`-byte Pocket Sonar water-column profile on `DomainId::Gb`.
+    ///
+    /// # Errors
+    /// Atomically rejects non-sonar cartridges, wrong seat, foreign/terminal/past timestamps,
+    /// provisional cuts, lengths above 256 bytes, and full queues.
+    pub fn gb_submit_sonar_profile(
+        &mut self,
+        at: Time,
+        seat: u8,
+        samples: &[u8],
+    ) -> Result<(), SubmitError> {
+        if seat != 0 {
+            return Err(SubmitError::Invalid);
+        }
+        self.machine.canonical().map_err(|_| SubmitError::Invalid)?;
+        self.machine
+            .sys
+            .cart
+            .submit_sonar_profile(at, self.cut(), samples)?;
+        self.debug_admissions = self.debug_admissions.wrapping_add(1);
+        Ok(())
     }
 
     /// Seed mapper-specific persistent storage at the initial machine cut.
@@ -859,6 +1003,7 @@ impl System<Gb> {
             }
         }
 
+        let saved_barcode = self.machine.sys.barcode;
         let table = Gb::table(exec.table);
         let entry = RunMark::take(exec);
         let mut run = Execution::new_reference(exec, horizon, table);
@@ -884,6 +1029,7 @@ impl System<Gb> {
             if let Err(e) = top_state::load(&mut self.machine, workspace.recovery) {
                 return RunOutcome::StateError(e);
             }
+            self.machine.sys.barcode = saved_barcode;
             self.machine.begin_provisional();
             let mut retain = Execution::new_reference(run.exec, cut, table);
             retain.pass = Pass::Retain;
@@ -910,6 +1056,9 @@ impl System<Gb> {
             }
             return RunOutcome::StateError(
                 top_state::load(&mut self.machine, workspace.recovery)
+                    .map(|()| {
+                        self.machine.sys.barcode = saved_barcode;
+                    })
                     .err()
                     .unwrap_or(error),
             );
@@ -939,6 +1088,7 @@ impl System<Gb> {
         if cut.edge >= GbTimebase::HORIZON - 1 {
             return Ok(());
         }
+        let saved_barcode = self.machine.sys.barcode;
         self.save(equality)?;
         let mark = RunMark::take(exec);
         let table = Gb::table(exec.table);
@@ -952,7 +1102,11 @@ impl System<Gb> {
             .advance(&mut instant, cut.edge, false, &mut ());
         take_ties(&mut instant.requests, cut.edge, ties);
         mark.restore(exec);
-        top_state::load(&mut self.machine, equality)
+        let result = top_state::load(&mut self.machine, equality);
+        if result.is_ok() {
+            self.machine.sys.barcode = saved_barcode;
+        }
+        result
     }
 
     fn frame_stops<R>(
@@ -1401,6 +1555,7 @@ impl Machine {
             timer,
             joypad,
             serial,
+            barcode: BarcodeBoy::detached(),
             dma,
             cart,
             cheats: top_cheats::Patches::new(),
@@ -1587,6 +1742,12 @@ impl Machine {
         if let Some(host_at) = self.board.events[0].at {
             next = next.min(host_at);
         }
+        if let Some(barcode_at) = self.barcode.next_deadline() {
+            next = next.min(barcode_at);
+        }
+        if let Some(sonar_at) = self.cart.next_sonar_event_at() {
+            next = next.min(sonar_at);
+        }
         if !self.ppu.lcd_enabled() && self.ppu.blank_span_pending() {
             next = next.min(self.board.frame_start);
         }
@@ -1705,6 +1866,8 @@ impl Machine {
                 faults.reset();
             }
             self.apply_inputs(exec, at);
+            self.cart.apply_sonar_events(at);
+            self.step_barcode_wire(at);
 
             // Step 0c: Wake a stopped CPU if host input pulled a selected joypad line low.
             self.check_stop_wake(at);
@@ -1847,9 +2010,43 @@ impl Machine {
         } else {
             edges.serial_slow_fall
         };
-        if sio_fall && self.serial.tick_divider_edge() {
-            self.board.if_reg |= 0x08;
+        if sio_fall {
+            if self.barcode.is_attached() {
+                self.serial.incoming_line = self.barcode.incoming_line();
+            }
+            let before = self.serial;
+            if self.serial.tick_divider_edge() {
+                self.board.if_reg |= 0x08;
+            }
+            if self.barcode.is_attached()
+                && before.internal_armed()
+                && before.clock_phase
+                && !self.serial.clock_phase
+            {
+                self.barcode.on_console_bit((before.sb & 0x80) != 0);
+                self.serial.incoming_line = self.barcode.incoming_line();
+            }
         }
+    }
+
+    fn step_barcode_wire(&mut self, at: u64) {
+        if !self.barcode.is_attached() {
+            return;
+        }
+        self.barcode.consume_due_events(at);
+        if let Some(bit) = self.barcode.take_due_edge(at) {
+            self.serial.incoming_line = bit;
+            if self
+                .serial
+                .clock_external_bit(bit)
+                .is_some_and(|(_, completed_if3)| completed_if3)
+            {
+                self.board.if_reg |= 0x08;
+            }
+        }
+        self.barcode
+            .maybe_launch_byte(at, self.serial.external_armed());
+        self.serial.incoming_line = self.barcode.incoming_line();
     }
 
     fn apply_inputs<X: Exec>(&mut self, exec: &mut Execution<'_, X>, at: u64) {
@@ -1929,6 +2126,10 @@ impl Machine {
         self.timer = timer;
         self.joypad = joypad;
         self.serial = serial;
+        self.barcode.reset();
+        if self.barcode.is_attached() {
+            self.serial.incoming_line = self.barcode.incoming_line();
+        }
         self.dma = dma;
     }
 
@@ -2413,7 +2614,7 @@ impl Machine {
                     self.read_cheated_rom(src)
                 }
             }
-            0xa000..=0xbfff => self.cart.read_ram(src, self.board.sample_open_bus(at)),
+            0xa000..=0xbfff => self.cart.read_ram_bus(src, self.board.sample_open_bus(at)),
             0xc000..=0xdfff => self.wram.get(self.wram_offset(src)).unwrap_or(0xff),
             // Invalid VRAM/high sources use the CPU data-bus latch (R-PPU §9).
             _ => self.board.sample_open_bus(at),
@@ -2665,7 +2866,7 @@ impl Machine {
                 let off = self.vram_offset(self.ppu.cgb.vbk, eff);
                 self.vram.get(off).unwrap_or(0xff)
             }
-            0xa000..=0xbfff => self.cart.read_ram(addr, self.board.sample_open_bus(at)),
+            0xa000..=0xbfff => self.cart.read_ram_bus(addr, self.board.sample_open_bus(at)),
             0xc000..=0xdfff => self.wram.get(self.wram_offset(addr)).unwrap_or(0xff),
             _ => 0xff,
         };
@@ -2747,7 +2948,7 @@ impl Machine {
             }
             0xa000..=0xbfff => {
                 let open = self.board.sample_open_bus(at);
-                if let Some(byte) = self.cart.read_ram_driven(addr) {
+                if let Some(byte) = self.cart.read_ram_bus_driven(addr) {
                     self.board.drive_data_bus(byte, at);
                     byte
                 } else {
@@ -2891,8 +3092,20 @@ impl Machine {
             }
             0xff01 => self.serial.write_sb(value),
             0xff02 => {
+                if self.barcode.is_attached() {
+                    self.serial.incoming_line = self.barcode.incoming_line();
+                }
+                let before = self.serial;
                 if self.serial.write_sc(value, native) {
                     self.board.if_reg |= 0x08;
+                }
+                if self.barcode.is_attached() {
+                    if before.internal_armed() && before.clock_phase && !self.serial.clock_phase {
+                        self.barcode.on_console_bit((before.sb & 0x80) != 0);
+                    }
+                    self.barcode
+                        .maybe_launch_byte(at, self.serial.external_armed());
+                    self.serial.incoming_line = self.barcode.incoming_line();
                 }
             }
             0xff04 => self.timer.stage_div_reset(),

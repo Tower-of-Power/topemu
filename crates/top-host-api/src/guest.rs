@@ -9,7 +9,7 @@ use core::fmt::Write;
 
 pub use top_bus::guest::{
     GuestAccess, GuestCause, GuestCpu, GuestDetail, GuestDiagnostic, GuestDiagnosticKind,
-    GuestLatch, SnesFaultSource,
+    GuestLatch, LynxEepromViolation, LynxEvidence, LynxRamReader, SnesFaultSource,
 };
 
 /// The first message, for every player: no jargon.
@@ -158,8 +158,115 @@ pub fn notice(d: &GuestDiagnostic) -> GuestNotice {
         | Kind::MdTmssVdpLocked
         | Kind::MdVramCopyWithoutCd4 => return md_notice(d, &format!("${at:06X}")),
         kind if kind.is_snes() => return snes_notice(d),
+        kind if kind.is_lynx() => return lynx_notice(d),
         kind if kind.is_gb() => return gb_notice(d, &|address| format!("${address:04X}")),
         _ => return a2600_notice(d, &|address| format!("${address:04X}")),
+    };
+    GuestNotice { title, body }
+}
+
+#[allow(clippy::too_many_lines)] // Flat table covering all eight Atari Lynx guest diagnostics.
+fn lynx_notice(d: &GuestDiagnostic) -> GuestNotice {
+    use LynxEvidence as E;
+    let address = d.address;
+    let (title, body) = match d.detail {
+        GuestDetail::Lynx { evidence, .. } => match evidence {
+            E::Sleep => (
+                "CPU asleep with no wake source",
+                String::from(
+                    "CPUSLEEP was active with no timer or UART IRQ enabled and Suzy idle. Enable a wake source or avoid sleeping at this point.",
+                ),
+            ),
+            E::Draw {
+                base,
+                collision,
+                value,
+            } => {
+                let register = if collision { "COLLBAS" } else { "VIDBAS" };
+                (
+                    "Suzy write outside its draw buffer",
+                    format!(
+                        "Suzy wrote ${value:02X} to ${address:04X} outside the 8,160-byte buffer declared by {register}=${base:04X}. Place the entire buffer below the end of physical DRAM."
+                    ),
+                )
+            }
+            E::Eeprom { reason, remaining } => {
+                let problem = match reason {
+                    LynxEepromViolation::CommandAborted => "CS fell before the command finished",
+                    LynxEepromViolation::WriteAborted => {
+                        "CS fell before the write payload finished"
+                    }
+                    LynxEepromViolation::WriteProtected => {
+                        "a write or erase completed while write protection was enabled"
+                    }
+                    LynxEepromViolation::BusyStart => {
+                        "a start bit arrived while the device was busy"
+                    }
+                };
+                (
+                    "EEPROM protocol violation",
+                    format!(
+                        "On the ${address:04X} bus cycle, {problem} ({remaining} bits pending before the cycle). Check CS framing, issue EWEN before writing, and poll Ready before starting another command."
+                    ),
+                )
+            }
+            E::Stack { before, after } => (
+                "Page-one stack wrapped",
+                format!(
+                    "The stack access at ${address:04X} moved S from ${before:02X} to ${after:02X}. Check stack depth and match pushes, calls and interrupts with their corresponding returns or pulls."
+                ),
+            ),
+            E::Math {
+                status,
+                remaining,
+                value,
+            } => (
+                "Suzy math result read while busy",
+                format!(
+                    "The CPU read ${value:02X} from ${address:04X} with SPRSYS=${status:02X} and {remaining} math ticks remaining. Wait for SPRSYS.7 to clear before reading the result."
+                ),
+            ),
+            E::Scb {
+                first,
+                count,
+                repeated,
+            } => {
+                let condition = if repeated {
+                    "revisited a descriptor at"
+                } else {
+                    "exceeded 1,024 descriptors at"
+                };
+                (
+                    "Long or looping Suzy SCB chain",
+                    format!(
+                        "The SPRGO run starting at ${first:04X} {condition} ${address:04X} on entry {count}. Check the SCBNEXT pointers and the terminating link."
+                    ),
+                )
+            }
+            E::Ram { source, value } => {
+                let reader = match source {
+                    LynxRamReader::Cpu => "The 65SC02",
+                    LynxRamReader::Suzy => "Suzy",
+                    LynxRamReader::Lcd => "LCD DMA",
+                };
+                (
+                    "DRAM read before initialisation",
+                    format!(
+                        "{reader} read ${value:02X} from physical DRAM ${address:04X} before its first write after power-on. Initialise that byte before use."
+                    ),
+                )
+            }
+            E::Uart { status } => (
+                "ComLynx receive overrun",
+                format!(
+                    "The receive pipeline lost a byte and raised SERCTL.3 (SERCTL=${status:02X}). Drain SERDAT earlier or pace incoming bytes, and handle overruns when they occur."
+                ),
+            ),
+        },
+        _ => (
+            "Atari Lynx guest diagnostic",
+            format!("TopEmu recorded a finding at ${address:04X}."),
+        ),
     };
     GuestNotice { title, body }
 }
@@ -659,7 +766,34 @@ fn md_notice(d: &GuestDiagnostic, at: &str) -> GuestNotice {
 /// offending addresses, the hardware rule, why some emulators accept it,
 /// and the fix pattern.
 #[must_use]
+#[allow(clippy::too_many_lines)] // Single Copy-prompt formatter across all supported system families.
 pub fn prompt(d: &GuestDiagnostic, context: &PromptContext<'_>) -> String {
+    if d.kind.is_lynx() {
+        let notice = lynx_notice(d);
+        let mut text = format!(
+            "I am developing an Atari Lynx game. TopEmu reported {}.\nRule: {}\nAddress: ${:04X}\nMaster tick: {}\n",
+            notice.title,
+            d.kind.id(),
+            d.address,
+            d.at,
+        );
+        if let Some(sha1) = context.rom_sha1 {
+            let _ = writeln!(text, "ROM SHA-1: {sha1}");
+        }
+        if let GuestDetail::Lynx { pc: Some(pc), .. } = d.detail {
+            let _ = writeln!(
+                text,
+                "Last CPU instruction: {}.",
+                context.at(d.cpu, u32::from(pc))
+            );
+        }
+        let _ = write!(
+            text,
+            "\n{}\n\nPlease help me verify this observation and adjust the code if needed.",
+            notice.body
+        );
+        return text;
+    }
     if d.kind.is_md() {
         let mut text = String::from(
             "I am developing a Mega Drive game and want help checking this hardware issue.\n\n\

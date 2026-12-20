@@ -25,6 +25,7 @@ mod io;
 mod ipl;
 mod machine;
 mod math;
+mod peripheral;
 mod ppu;
 mod scheduler;
 mod state;
@@ -53,6 +54,10 @@ mod nec_dsp_tests;
 #[cfg(test)]
 mod ppu_tests;
 #[cfg(test)]
+mod st018_tests;
+#[cfg(test)]
+mod st_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod xband_tests;
@@ -80,17 +85,26 @@ pub use chips::nec_dsp::{
     clock_ratio as snes_nec_clock_ratio, digest_firmware_pair as snes_nec_digest_firmware_pair,
     instruction_budget as snes_nec_instruction_budget,
 };
+pub use chips::sufami_turbo::{
+    SUFAMI_SLOT_A_SRAM_MEM_ID, SUFAMI_SLOT_B_SRAM_MEM_ID, SufamiBootError, SufamiBootIdentity,
+    SufamiComposition, SufamiSlotIdentity, SufamiTurboScalars, admit_bios as snes_st_admit_bios,
+    admit_stock_bios as snes_st_admit_stock_bios, digest_bios as snes_st_digest_bios,
+    save_key as snes_st_save_key, synthetic_bios as snes_st_synthetic_bios,
+    synthetic_mini_cart as snes_st_synthetic_mini_cart,
+};
 pub use debug::{
     Beam, Memory, SnesAddressMap, SnesLogicalTarget, SnesMemoryChange, SnesMemoryWrite,
     SnesMutationError, logical_access,
 };
 pub use ipl::{BootMode, IplError, IplIdentity, IplRequest};
 pub use machine::{BusBeat, Machine, Scalars};
+pub use peripheral::{SnesGunInput, SnesMouseInput, SnesPeripheral};
 pub use scheduler::{
     DebugObserver, DebugRequest, DebugStop, Resume, SNES_VIDEO_SOURCE, StopOutcome, StopReasons,
 };
 pub use state::BootError;
 pub use sys::Board;
+pub use top_arm::armv3::{Arm60State as St018Registers, ArmInstruction as St018Instruction};
 pub use top_audio::SnesSample;
 pub use top_bus::av::{PixelCode, Span};
 pub use top_cart::snes::{
@@ -110,10 +124,22 @@ pub use top_cart::snes::{
     Msu1TrackDescriptor, NecBoardSpec, NecBusMap, NecBusTarget, NecChip, NecContainerEncoding,
     NecDataEncoding, NecFirmwareError, NecFirmwareInput, NecFirmwarePair, NecProgramEncoding,
     NecRoleExpectation, NecRoleKind, PAIR_DSP1, PAIR_DSP1B, PAIR_DSP2, PAIR_DSP3, PAIR_DSP4,
-    PAIR_ST010, PAIR_ST011, ResidentMsu1Source, STOCK_BROADCAST_TITLES, VerifiedBsxBaseRom,
-    VerifiedCx4Firmware, VerifiedNecFirmware, classify_bsx_broadcast, msu1_compatible_mapper,
-    msu1_compatible_nec, pack_data_rom_word as cx4_pack_data_rom_word, parse_bsx_pack_header,
-    parse_msu1_pcm_header, resolve_nec_revision, unpack_data_rom_word as cx4_unpack_data_rom_word,
+    PAIR_ST010, PAIR_ST011, ResidentMsu1Source, STOCK_BROADCAST_TITLES, SUFAMI_BIOS_BYTES,
+    SUFAMI_BIOS_JP, SUFAMI_BIOS_JP_ROLE_ID, SUFAMI_HEADER_SRAM_UNITS_OFFSET,
+    SUFAMI_MINI_HEADER_LEN, SUFAMI_ROM_PAGE_BYTES, SUFAMI_SLOT_MAX_ROM_BYTES,
+    SUFAMI_SLOT_MAX_SRAM_BYTES, SUFAMI_SLOT_SRAM_UNIT_BYTES, SufamiBiosError, SufamiBiosInput,
+    SufamiBiosSpec, SufamiSlotError, SufamiSlotHeader, SufamiSlotId, SufamiSlotInput,
+    SufamiSlotSave, SufamiSramPolicy, ValidatedSufamiSlot, VerifiedBsxBaseRom, VerifiedCx4Firmware,
+    VerifiedNecFirmware, VerifiedSufamiBios, classify_bsx_broadcast, is_valid_sufami_rom_len,
+    is_valid_sufami_sram_len, msu1_compatible_mapper, msu1_compatible_nec,
+    pack_data_rom_word as cx4_pack_data_rom_word, parse_bsx_pack_header, parse_msu1_pcm_header,
+    parse_sufami_slot_header, resolve_nec_revision,
+    unpack_data_rom_word as cx4_unpack_data_rom_word, validate_sufami_slot,
+};
+pub use top_cart::snes::{
+    CANONICAL_ST018_FIRMWARE, ST018_CART_ROM_BYTES, ST018_COMBINED_ROM_BYTES, ST018_DATA_ROM_BYTES,
+    ST018_PROGRAM_ROM_BYTES, ST018_SRAM_BYTES, St018BoardSpec, St018FirmwareError,
+    St018FirmwareInput, St018FirmwareRole, St018FirmwareSpec, St018RomDigests,
 };
 pub use top_cart::snes::{
     VerifiedXbandFirmware, XBAND_JP, XBAND_JP_BYTES, XBAND_JP_ROLE_ID, XBAND_SRAM_BYTES,

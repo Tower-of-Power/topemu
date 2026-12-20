@@ -24,6 +24,7 @@ use top_time::Time;
 use super::{
     AudioStrobe, CpuBusOp, NesBoard, NesBoardTrait,
     apu_stub::{self, ApuFrameState},
+    debug::{NesDebugEvent, NesDebugHook, NesDebugView, ppu_register_effect},
     dma::{
         DmaArbiter, DmaBusContext, DmaState, DmaStepOutcome, DmcRequestKind, DmcTransfer,
         NES_MASTER_DMC_DMA, NES_MASTER_OAM_DMA, ScriptedDmcRequester, contiguous_controller_oe,
@@ -367,6 +368,7 @@ pub struct NesMachine {
     pub(crate) dma: DmaArbiter,
     pub(crate) joy: JoyPortsState,
     pub(crate) cart: NesBoard,
+    pub(crate) cheats: top_cheats::Patches,
     pub(crate) audio: ExpansionAudio,
     pub(super) boot_identity: Option<BootIdentity>,
     pub(super) initial_battery_ram: Option<Box<[u8]>>,
@@ -416,6 +418,7 @@ impl NesMachine {
             dma: DmaArbiter::cold(),
             joy: JoyPortsState::cold(),
             cart,
+            cheats: top_cheats::Patches::new(),
             audio: ExpansionAudio::cold(),
             boot_identity: None,
             initial_battery_ram: None,
@@ -626,14 +629,6 @@ impl NesMachine {
         Time::nes(edge)
     }
 
-    /// Advance the machine along `DomainId::Nes` following ADR-0029 §4's tie order.
-    ///
-    /// Stops strictly before `exec.stop_at`, or at the exclusive start of a
-    /// `VBlank` frame cut / requested `LineStart` raster line when armed.
-    #[allow(
-        clippy::too_many_lines,
-        reason = "The loop keeps the ordered CPU, PPU, DMA and audio edges together."
-    )]
     pub(crate) fn advance<X: Exec>(
         &mut self,
         exec: &mut Execution<'_, X>,
@@ -641,6 +636,27 @@ impl NesMachine {
         stop_on_frame_cut: bool,
         stop_on_line: Option<u16>,
         output: &mut impl av::FrameSink,
+    ) {
+        self.advance_debug(exec, from, stop_on_frame_cut, stop_on_line, output, None);
+    }
+
+    /// Advance the machine along `DomainId::Nes` following ADR-0029 §4's tie order.
+    ///
+    /// Stops strictly before `exec.stop_at`, or at the exclusive start of a
+    /// `VBlank` frame cut / requested `LineStart` raster line when armed.
+    #[allow(
+        clippy::too_many_lines,
+        clippy::too_many_arguments,
+        reason = "The loop keeps the ordered CPU, PPU, DMA and audio edges together."
+    )]
+    pub(super) fn advance_debug<X: Exec>(
+        &mut self,
+        exec: &mut Execution<'_, X>,
+        from: u64,
+        stop_on_frame_cut: bool,
+        stop_on_line: Option<u16>,
+        output: &mut impl av::FrameSink,
+        hook: Option<NesDebugHook<X>>,
     ) {
         let timing = self.config.profile.timing();
         let tb = self.config.profile.timebase();
@@ -653,6 +669,7 @@ impl NesMachine {
         let level = self.mixed_audio_level(stems);
         self.mixer.hold(level);
 
+        let mut debug_ppu_accesses = alloc::vec::Vec::new();
         loop {
             let ppu_at = self.board.next_ppu_dot_at;
             let cpu_at = self.board.next_cpu_cycle_at;
@@ -691,6 +708,13 @@ impl NesMachine {
 
             exec.verify_cut(at);
 
+            let signals = hook.map_or(0, |_| NesDebugView(self).state().signals);
+            if at == ppu_at
+                && let Some(hook) = hook
+            {
+                self.debug_raster(exec, hook, at);
+            }
+
             // Close samples on the old DAC levels before any APU mutation at this edge.
             let apu_edge = at == effect_at || at == cpu_at || at == host_at;
             if apu_edge {
@@ -706,13 +730,17 @@ impl NesMachine {
 
             // Phase 2: PPU dot edge.
             if at == ppu_at {
-                let ev = self.ppu.tick_dot_with_sink(
-                    timing,
-                    at,
-                    &mut self.cart,
-                    self.board.m2_cycle,
-                    output,
-                );
+                let ev = if let Some(hook) = hook {
+                    self.debug_dot(exec, hook, at, output, &mut debug_ppu_accesses)
+                } else {
+                    self.ppu.tick_dot_with_sink(
+                        timing,
+                        at,
+                        &mut self.cart,
+                        self.board.m2_cycle,
+                        output,
+                    )
+                };
                 self.board.next_ppu_dot_at = ppu_at.saturating_add(ppu_dot_ticks);
                 if ev.frame_cut {
                     self.board.frame_cut_seq = self.board.frame_cut_seq.wrapping_add(1);
@@ -744,15 +772,21 @@ impl NesMachine {
             // Phase 4b: CPU or DMA bus effect edge.
             if at == effect_at {
                 if let Some((req, grant, _)) = self.cpu.in_flight() {
-                    self.step_cpu_effect(exec, req, grant, at);
+                    self.step_cpu_effect(exec, req, grant, at, hook, &mut debug_ppu_accesses);
                 } else if self.board.held_cycle() {
-                    self.step_dma_effect(exec, at, cpu_ticks);
+                    self.step_dma_effect(exec, at, cpu_ticks, hook);
                 }
             }
 
             // Phase 3 & Phase 4c: CPU cycle completion, APU/DMA/OUT tick, and next arbitration.
             if at == cpu_at {
-                self.step_cpu_boundary(exec, at, cpu_ticks, phi2_edge);
+                self.step_cpu_boundary(exec, at, cpu_ticks, phi2_edge, hook);
+            }
+            if let Some(hook) = hook {
+                let raised = NesDebugView(self).state().signals & !signals;
+                if raised != 0 {
+                    self.debug_after(exec, hook, at, NesDebugEvent::Signals(raised));
+                }
             }
             if apu_edge {
                 let next = self.apu.stems();
@@ -833,9 +867,27 @@ impl NesMachine {
         req: Proposal,
         grant: u64,
         at: u64,
+        hook: Option<NesDebugHook<X>>,
+        journal: &mut alloc::vec::Vec<NesDebugEvent>,
     ) {
-        let transfer = self.execute_cpu_effect(req, at);
+        let transfer = self.execute_cpu_effect(req, at, hook.is_some().then_some(&mut *journal));
         self.board.set_flag(BOARD_FLAG_EFFECT_TAKEN, true);
+        if let Some(hook) = hook {
+            self.debug_after(
+                exec,
+                hook,
+                at,
+                NesDebugEvent::Cpu {
+                    address: req.pin_address,
+                    value: transfer.data,
+                    write: matches!(req.direction, Direction::Write(_)),
+                    access: Some(req.kind),
+                },
+            );
+            for event in journal.drain(..) {
+                self.debug_after(exec, hook, at, event);
+            }
+        }
         if X::OBSERVED {
             let addr = u32::from(req.logical_address);
             let kind = cycle_kind(req);
@@ -890,6 +942,7 @@ impl NesMachine {
         at: u64,
         cpu_ticks: u64,
         phi2_edge: u64,
+        hook: Option<NesDebugHook<X>>,
     ) {
         let mut completed_at = None;
         if let Some((req, _, _)) = self.cpu.in_flight() {
@@ -947,6 +1000,7 @@ impl NesMachine {
                 phi2_edge,
                 next_end,
                 completed_at,
+                hook,
             );
         }
     }
@@ -982,6 +1036,7 @@ impl NesMachine {
         phi2_edge: u64,
         next_end: u64,
         completed_at: Option<u64>,
+        hook: Option<NesDebugHook<X>>,
     ) {
         let cycle_timing = Timing::timed(
             at.saturating_add(cpu_ticks - 1),
@@ -1007,6 +1062,14 @@ impl NesMachine {
                 });
             }
             if proposal.kind == AccessKind::Opcode {
+                if let Some(hook) = hook {
+                    hook(
+                        exec.exec,
+                        NesDebugView(self),
+                        NesDebugEvent::Instruction(proposal.logical_address),
+                        at,
+                    );
+                }
                 exec.probe_committed(
                     &ProbeEvent::Insn {
                         master: 0,
@@ -1048,8 +1111,14 @@ impl NesMachine {
         }
     }
 
-    fn execute_cpu_effect(&mut self, req: Proposal, at: u64) -> Transfer {
+    fn execute_cpu_effect<'a>(
+        &'a mut self,
+        req: Proposal,
+        at: u64,
+        journal: Option<&'a mut alloc::vec::Vec<NesDebugEvent>>,
+    ) -> Transfer {
         let (cpu, mut bus) = self.cpu_bus();
+        bus.journal = journal;
         cpu.effect(req.id, at, |proposal| {
             let addr = proposal.pin_address;
             match proposal.direction {
@@ -1074,12 +1143,14 @@ impl NesMachine {
                 dma: &mut self.dma,
                 joy: &mut self.joy,
                 cart: &mut self.cart,
+                cheats: &self.cheats,
                 audio: &mut self.audio,
                 open_bus: &mut self.board.open_bus,
                 m2_cycle: self.board.m2_cycle,
                 profile: self.config.profile,
                 is_put,
                 connected: self.host.connected,
+                journal: None,
             },
         )
     }
@@ -1094,7 +1165,21 @@ impl NesMachine {
         clippy::too_many_lines,
         reason = "The DMA transaction and its observer events share the driven byte."
     )]
-    fn step_dma_effect<X: Exec>(&mut self, exec: &mut Execution<'_, X>, at: u64, cpu_ticks: u64) {
+    fn step_dma_effect<X: Exec>(
+        &mut self,
+        exec: &mut Execution<'_, X>,
+        at: u64,
+        cpu_ticks: u64,
+        hook: Option<NesDebugHook<X>>,
+    ) {
+        let ppu_before = hook.map(|_| {
+            let state = &self.ppu.state;
+            (
+                state.v & 0x3fff,
+                state.oam_addr,
+                state.ppudata_read_cooldown,
+            )
+        });
         let profile = self.config.profile;
         let mut ctx = DmaBusContext {
             profile,
@@ -1201,6 +1286,31 @@ impl NesMachine {
                 ),
                 DmaStepOutcome::CpuGranted => return,
             };
+            if let Some(hook) = hook {
+                let event = if let DmaStepOutcome::DmcRead(transfer) = outcome {
+                    NesDebugEvent::Dmc {
+                        address: transfer.address,
+                        value: transfer.byte,
+                    }
+                } else {
+                    NesDebugEvent::Cpu {
+                        address: addr,
+                        value: bus_byte,
+                        write: kind.is_write(),
+                        access: None,
+                    }
+                };
+                self.debug_after(exec, hook, at, event);
+                if let Some(before) = ppu_before {
+                    for event in self
+                        .dma_ppu_accesses(before, addr, bus_byte, kind.is_write())
+                        .into_iter()
+                        .flatten()
+                    {
+                        self.debug_after(exec, hook, at, event);
+                    }
+                }
+            }
             let addr32 = u32::from(addr);
             let grant = self.board.next_cpu_cycle_at.saturating_sub(cpu_ticks);
             exec.apply(
@@ -1280,12 +1390,14 @@ pub(super) struct NesCpuBus<'a> {
     dma: &'a mut DmaArbiter,
     joy: &'a mut JoyPortsState,
     cart: &'a mut NesBoard,
+    cheats: &'a top_cheats::Patches,
     audio: &'a mut ExpansionAudio,
     open_bus: &'a mut u8,
     m2_cycle: u64,
     profile: NesConsoleProfile,
     is_put: bool,
     connected: [bool; 2],
+    journal: Option<&'a mut alloc::vec::Vec<NesDebugEvent>>,
 }
 
 impl NesCpuBus<'_> {
@@ -1302,10 +1414,7 @@ impl NesCpuBus<'_> {
         let mut cycle_oe = 0u8;
         let value = match addr {
             0x0000..=0x1fff => self.wram.get(usize::from(addr & 0x07ff)).unwrap_or(0),
-            0x2000..=0x3fff => {
-                self.ppu
-                    .read_reg_on_bus(addr, self.profile.timing(), self.cart, self.m2_cycle)
-            }
+            0x2000..=0x3fff => self.ppu_port(addr, Direction::Read),
             0x4016 | 0x4017 if !oam_dma => {
                 let port = usize::from(addr == 0x4017);
                 let byte = if contiguous_controller_oe(self.profile) {
@@ -1320,7 +1429,7 @@ impl NesCpuBus<'_> {
             0x4020..=0xffff => {
                 let read = self.cart.read_cpu(addr, *self.open_bus, self.m2_cycle);
                 self.audio.forward(self.cart.audio_strobe());
-                read.resolve(*self.open_bus)
+                super::cheats::intercept_cpu_read(self.cheats, addr, read, *self.open_bus)
             }
         };
         *self.open_bus = value;
@@ -1337,13 +1446,9 @@ impl NesCpuBus<'_> {
                 let written = self.wram.set(usize::from(addr & 0x07ff), value);
                 debug_assert!(written);
             }
-            0x2000..=0x3fff => self.ppu.write_reg_on_bus(
-                addr,
-                value,
-                self.profile.timing(),
-                self.cart,
-                self.m2_cycle,
-            ),
+            0x2000..=0x3fff => {
+                self.ppu_port(addr, Direction::Write(value));
+            }
             0x4014 => self.dma.arm_oam(value),
             0x4015 => {
                 self.apu.write_reg(addr, value, self.is_put);
@@ -1362,6 +1467,30 @@ impl NesCpuBus<'_> {
                 .forward(self.cart.write_cpu(addr, value, self.m2_cycle)),
         }
         self.dma.finish_cycle_oe(self.joy, self.profile, 0);
+    }
+    fn ppu_port(&mut self, addr: u16, action: Direction) -> u8 {
+        let timing = self.profile.timing();
+        if let Some(journal) = self.journal.as_deref_mut() {
+            return ppu_register_effect(
+                self.ppu,
+                self.cart,
+                self.m2_cycle,
+                timing,
+                addr,
+                action,
+                journal,
+            );
+        }
+        match action {
+            Direction::Read => self
+                .ppu
+                .read_reg_on_bus(addr, timing, self.cart, self.m2_cycle),
+            Direction::Write(value) => {
+                self.ppu
+                    .write_reg_on_bus(addr, value, timing, self.cart, self.m2_cycle);
+                value
+            }
+        }
     }
 }
 

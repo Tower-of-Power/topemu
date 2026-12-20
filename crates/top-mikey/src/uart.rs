@@ -207,6 +207,10 @@ impl Uart {
             | self.rx_head.flags
     }
 
+    pub(crate) const fn overrun(&self) -> bool {
+        self.overrun
+    }
+
     pub(crate) const fn irq_enabled(&self) -> bool {
         self.control & (TXINTEN | RXINTEN) != 0
     }

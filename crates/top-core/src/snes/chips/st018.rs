@@ -685,69 +685,241 @@
 //!      post-restore mailbox bytes, status history, and final ARM/S-CPU state
 //!      hash against an uninterrupted reference run.
 
-/// Size of the ST018 internal ARM program ROM in bytes (128 KiB) \[2]\[3]\[11].
-pub const ST018_PROGRAM_ROM_BYTES: usize = 128 * 1024;
+use alloc::boxed::Box;
+use top_arm::{
+    Bus, Cycle, Dir, Kind, Lines, Size,
+    armv3::{Arm60, Arm60Config, Arm60State},
+};
+use top_bus::Master;
+pub(in crate::snes) use top_cart::snes::St018FirmwareError;
+use top_cart::snes::{St018FirmwareSpec, VerifiedSt018Firmware};
+use top_state::{MemBlock, MemClass, MemId, Pod, Stateful};
 
-/// Size of the ST018 internal ARM data ROM in bytes (32 KiB) \[2]\[3]\[11].
-pub const ST018_DATA_ROM_BYTES: usize = 32 * 1024;
+use crate::snes::machine::{offset, system_bank};
 
-/// Size of the ST018 internal volatile ARM work RAM in bytes (16 KiB) \[2]\[3]\[7].
-pub const ST018_WORK_RAM_BYTES: usize = 16 * 1024;
+const MASTER: top_bus::MasterId = 0;
+const CONFIG: Arm60Config = Arm60Config::st018(MASTER);
+const RAM_BYTES: usize = 0x4000;
+const ARM_TO_CPU: u8 = 0x01;
+const SIGNAL: u8 = 0x04;
+const CPU_TO_ARM: u8 = 0x08;
+const READY: u8 = 0x80;
 
-/// Combined size of the program + data ROM container in bytes (160 KiB) \[2]\[5]\[11].
-pub const ST018_COMBINED_ROM_BYTES: usize = ST018_PROGRAM_ROM_BYTES + ST018_DATA_ROM_BYTES;
+const RAM_ID: MemId = MemId {
+    path: [0; 4],
+    key: 26,
+};
 
-/// Discrete on-board oscillator frequency marked `[M]21440C` on `SHVC-1DE3B-01`
-/// (`21.44 MHz`, U-1576) \[3]\[4]\[5]\[7]\[8].
-pub const ST018_OSCILLATOR_HZ: u32 = 21_440_000;
-
-/// Bit masks for the shared ST018 status register (`$3804.R` / `$4000_0020.R`)
-/// (consensus \[2]\[3]\[4]\[5]\[7]).
-pub mod status_bits {
-    /// Bit 0: ARM wrote `$4000_0000`, unread by S-CPU at `$3800`.
-    pub const ARM_TO_CPU_READY: u8 = 1 << 0;
-    /// Bit 2: ARM wrote `$4000_0010`, unacknowledged by S-CPU read at `$3802`.
-    pub const SIGNAL_FLAG: u8 = 1 << 2;
-    /// Bit 3: S-CPU wrote `$3802`, unread by ARM at `$4000_0010`.
-    pub const CPU_TO_ARM_READY: u8 = 1 << 3;
-    /// Bit 7: ARM core ready (clear while held in reset / booting).
-    pub const ARM_READY: u8 = 1 << 7;
+/// ARM continuation, bridge latches and the next console master cycle.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+pub(in crate::snes) struct St018Scalars {
+    #[id(1)]
+    pub(in crate::snes) arm: Arm60State,
+    #[id(2)]
+    pub(in crate::snes) next_cycle: u64,
+    #[id(3)]
+    held: bool,
+    #[id(4)]
+    flags: u8,
+    #[id(5)]
+    cpu_to_arm: u8,
+    #[id(6)]
+    arm_to_cpu: u8,
 }
 
-/// Clock cadence selection for the ST018 ARMv3 domain (see note 2 and U-1576).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[repr(u8)]
-pub enum St018ClockProfile {
-    /// 1-to-1 console master clock baseline (`21.477 MHz` NTSC nominal,
-    /// Mesen2 differential baseline) \[2].
-    ConsoleMaster = 0,
-    /// Dedicated `21.44 MHz` `SHVC-1DE3B-01` PCB oscillator (`X1`) \[3]\[4]\[5]\[7].
-    BoardOscillator21_44Mhz = 1,
+impl Default for St018Scalars {
+    fn default() -> Self {
+        Self::cold(0)
+    }
 }
 
-/// Typed diagnostics for ST018 firmware role verification (Epic #651 D6) \[1]\[10].
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum St018FirmwareError {
-    /// Required 128 KiB program ROM (`snes-st018-program`) is missing.
-    MissingProgramRom,
-    /// Required 32 KiB data ROM (`snes-st018-data`) is missing.
-    MissingDataRom,
-    /// Program ROM length does not equal [`ST018_PROGRAM_ROM_BYTES`].
-    InvalidProgramRomLength { actual: usize },
-    /// Data ROM length does not equal [`ST018_DATA_ROM_BYTES`].
-    InvalidDataRomLength { actual: usize },
-    /// Program ROM digest does not match the verified `snes-st018-program` hash.
-    ProgramRomDigestMismatch,
-    /// Data ROM digest does not match the verified `snes-st018-data` hash.
-    DataRomDigestMismatch,
+impl St018Scalars {
+    #[must_use]
+    pub(in crate::snes) const fn cold(master: u64) -> Self {
+        Self {
+            arm: Arm60::power_on(CONFIG),
+            next_cycle: master,
+            held: false,
+            flags: 0,
+            cpu_to_arm: 0,
+            arm_to_cpu: 0,
+        }
+    }
+
+    #[must_use]
+    pub(in crate::snes) fn valid(&self, master: u64) -> bool {
+        // A whole instruction may cross the cut. Allow a 16-register transfer
+        // or a full Booth multiply, plus the initial/branch refill.
+        (master.saturating_sub(1)..=master.saturating_add(20)).contains(&self.next_cycle)
+            && self.arm.cpsr & 0x10 != 0
+            && self.flags & !(ARM_TO_CPU | SIGNAL | CPU_TO_ARM) == 0
+            && Arm60::from_st018_state(MASTER, self.arm).now() <= self.next_cycle
+            && Arm60::validate(&self.arm, &CONFIG).is_ok()
+            && self.pc().is_some()
+    }
+
+    #[must_use]
+    pub(in crate::snes) const fn pc(&self) -> Option<u32> {
+        Arm60::from_st018_state(MASTER, self.arm).synchronous_pc()
+    }
+
+    #[must_use]
+    pub(in crate::snes) fn prefetched_opcode(&self, address: u32) -> Option<u32> {
+        let arm = Arm60::from_st018_state(MASTER, self.arm);
+        if arm.synchronous_pc() == Some(address) {
+            arm.synchronous_opcode()
+        } else {
+            None
+        }
+    }
+
+    #[must_use]
+    pub(in crate::snes) fn runnable(&mut self, target: u64) -> bool {
+        if self.held {
+            self.next_cycle = self.next_cycle.max(target);
+        }
+        self.next_cycle < target
+    }
+
+    const fn status(&self) -> u8 {
+        self.flags | if self.held { 0 } else { READY }
+    }
+
+    #[must_use]
+    pub(in crate::snes) const fn peek_host(&self, reg: u16, mdr: u8) -> u8 {
+        match reg & 6 {
+            0 => self.arm_to_cpu,
+            4 => self.status(),
+            _ => mdr,
+        }
+    }
+
+    #[must_use]
+    pub(in crate::snes) fn read_host(&mut self, reg: u16, mdr: u8) -> u8 {
+        let data = self.peek_host(reg, mdr);
+        match reg & 6 {
+            0 => self.flags &= !ARM_TO_CPU,
+            2 => self.flags &= !SIGNAL,
+            _ => {}
+        }
+        data
+    }
+
+    pub(in crate::snes) fn write_host(&mut self, reg: u16, data: u8) {
+        match reg & 6 {
+            2 => {
+                self.cpu_to_arm = data;
+                self.flags |= CPU_TO_ARM;
+            }
+            4 => {
+                if self.held && data == 0 {
+                    self.arm = Arm60::power_on(CONFIG);
+                }
+                self.held = data != 0;
+            }
+            _ => {}
+        }
+    }
 }
 
-/// Stage 1 compiling skeleton for the ST018 coprocessor device.
-///
-/// Implementation logic belongs exclusively to `#939` (`X8-SNES-ST018`),
-/// authored by an agent with no Stage 1 reference-source exposure \[1].
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct St018Config {
-    /// Clock domain cadence used when advancing the ARMv3 core.
-    pub clock_profile: Option<St018ClockProfile>,
+#[must_use]
+pub(in crate::snes) fn is_host_window(address: u32) -> bool {
+    system_bank(address) && offset(address) & 0xff00 == 0x3800
+}
+
+pub(in crate::snes) struct St018 {
+    pub(in crate::snes) ram: MemBlock,
+    pub(in crate::snes) program: Box<[u8]>,
+    pub(in crate::snes) data: Box<[u8]>,
+    pub(in crate::snes) identity: St018FirmwareSpec,
+}
+
+impl St018 {
+    #[must_use]
+    pub(in crate::snes) fn new(firmware: VerifiedSt018Firmware) -> Self {
+        let (program, data, identity) = firmware.into_parts();
+        Self {
+            ram: MemBlock::new(RAM_ID, MemClass::Volatile, RAM_BYTES),
+            program,
+            data,
+            identity,
+        }
+    }
+
+    pub(in crate::snes) fn step(&mut self, s: &mut St018Scalars) {
+        let mut arm = Arm60::from_st018_state(MASTER, s.arm);
+        let before = arm.now();
+        arm.step_bus(&mut ArmBus { chip: self, s }, Lines::default());
+        s.next_cycle = s.next_cycle.saturating_add(arm.now() - before);
+        s.arm = *arm.state();
+    }
+
+    #[must_use]
+    pub(in crate::snes) fn peek(&self, s: &St018Scalars, address: u32, size: Size) -> u32 {
+        match address >> 28 {
+            0x0 => read_mirrored(&self.program, address, size),
+            0x4 => match address & 0x3f {
+                0x10 => u32::from(s.cpu_to_arm),
+                0x20 => u32::from(s.status()),
+                _ => 0,
+            },
+            0xa => read_mirrored(&self.data, address, size),
+            0xe => read_mirrored(self.ram.bytes(), address, size),
+            _ => 0,
+        }
+    }
+}
+
+fn read_mirrored(bytes: &[u8], address: u32, size: Size) -> u32 {
+    // All three memories have nonzero power-of-two extents of at least four
+    // bytes. Address alignment ensures multi-byte accesses never straddle.
+    let width = usize::from(size as u8);
+    let at = usize::try_from(address & 0x1_ffff).unwrap_or_default() & (bytes.len() - 1);
+    let start = at & !(width - 1);
+    let mut word = [0; 4];
+    word[..width].copy_from_slice(&bytes[start..start + width]);
+    u32::from_le_bytes(word)
+}
+
+struct ArmBus<'a> {
+    chip: &'a mut St018,
+    s: &'a mut St018Scalars,
+}
+
+impl Bus for ArmBus<'_> {
+    fn cycle(&mut self, cycle: Cycle, value: u32) -> u32 {
+        if cycle.kind == Kind::I {
+            return 0;
+        }
+        let width = usize::from(cycle.size as u8);
+        let address = cycle.address & !(u32::from(cycle.size as u8) - 1);
+        let io = address >> 28 == 4;
+        let port = address & 0x3f;
+        match cycle.dir {
+            Dir::Read => {
+                let value = self.chip.peek(self.s, address, cycle.size);
+                if io && port == 0x10 {
+                    self.s.flags &= !CPU_TO_ARM;
+                }
+                value
+            }
+            Dir::Write => {
+                let bytes = value.to_le_bytes();
+                if io {
+                    match port {
+                        0 => {
+                            self.s.arm_to_cpu = bytes[0];
+                            self.s.flags |= ARM_TO_CPU;
+                        }
+                        0x10 => self.s.flags |= SIGNAL,
+                        _ => {}
+                    }
+                } else if address >> 28 == 0xe {
+                    let at = usize::from(u16::try_from(address & 0x3fff).unwrap_or_default());
+                    let _ = self.chip.ram.write(at, &bytes[..width]);
+                }
+                0
+            }
+        }
+    }
 }

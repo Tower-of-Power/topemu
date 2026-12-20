@@ -61,6 +61,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 Vec::new(),
             );
         }
+        if self.lynx_link.open {
+            return (
+                self.layout_lynx_link(input, events),
+                Default::default(),
+                Vec::new(),
+            );
+        }
         self.nav_sounds.tick(&self.audio);
         if self.living_room_front(&events) {
             return self.layout_living_room(input, events);
@@ -346,9 +353,17 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             .is_open()
             .then(|| self.audio_output_page());
         let mut frame = self.bridge.run(input, events, |ui| {
-            if self.game.is_none() && !living_game && ui.button("Link Game Boys…").clicked() {
-                self.gb_pair.open = true;
-                ui.ctx().request_repaint();
+            if self.game.is_none() && !living_game {
+                ui.horizontal(|ui| {
+                    if ui.button("Link Game Boys…").clicked() {
+                        self.gb_pair.open = true;
+                        ui.ctx().request_repaint();
+                    }
+                    if ui.button("Link Atari Lynxes…").clicked() {
+                        self.lynx_link.open = true;
+                        ui.ctx().request_repaint();
+                    }
+                });
             }
             if status_model.recording_seconds.is_some() {
                 ui.request_repaint_after(Duration::from_secs(1));

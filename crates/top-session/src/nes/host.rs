@@ -10,7 +10,7 @@ use top_host_api::{EventError, HostEvent, HostEventKind, ResetKind, Time};
 use super::{NesMovieEntry, NesSession};
 
 /// Canonical source spans and contiguous PCM from a retained or predicted field.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct NesOutput {
     spans: Vec<(Span, usize)>,
     pixels: Vec<PixelCode>,
@@ -140,6 +140,9 @@ impl NesSession {
                 at,
                 event,
             });
+        }
+        if let Some(debug) = &mut self.debugger {
+            debug.admitted_event();
         }
         self.invalidate_prediction();
         Ok(())

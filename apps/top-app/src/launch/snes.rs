@@ -28,7 +28,8 @@ use top_runtime::{
     },
 };
 use top_session::{
-    SNES_BOARD_KEY, SNES_IPL_KEY, SNES_PORT2_KEY, SNES_REGION_KEY, SNES_RUN_AHEAD_KEY, SnesSession,
+    SNES_BOARD_KEY, SNES_IPL_KEY, SNES_PORT_KEYS, SNES_REGION_KEY, SNES_RUN_AHEAD_KEY,
+    SnesPeripheral, SnesSession, snes_peripheral_from_option,
 };
 use top_ui::{
     game_list::System,
@@ -68,7 +69,7 @@ struct ResolvedSettings {
     board: Board,
     region_label: &'static str,
     stock_ipl: Option<[u8; 64]>,
-    multitap_port2: bool,
+    peripherals: [SnesPeripheral; 2],
     run_ahead: Option<NonZeroU8>,
 }
 
@@ -78,7 +79,7 @@ pub(crate) struct SnesStart {
     board: Board,
     region_label: &'static str,
     stock_ipl: Option<[u8; 64]>,
-    multitap_port2: bool,
+    peripherals: [SnesPeripheral; 2],
     rtc_path: Option<PathBuf>,
     run_ahead: Option<NonZeroU8>,
 }
@@ -99,7 +100,9 @@ fn infer_region(resolved: &SnesResolvedContent) -> SnesRegion {
         | Mapper::Sa1 { .. }
         | Mapper::SuperFx { .. }
         | Mapper::Cx4 { .. }
+        | Mapper::St018
         | Mapper::Bsx { .. }
+        | Mapper::SufamiTurbo { .. }
         | Mapper::Sdd1
         | Mapper::Obc1 { .. } => HeaderLocation::LoRom,
         Mapper::HiRom | Mapper::Spc7110 { .. } => HeaderLocation::HiRom,
@@ -173,7 +176,11 @@ fn resolve_settings(
     } else {
         None
     };
-    let multitap_port2 = option(config, key, SNES_PORT2_KEY) == Some("multitap");
+    let peripherals = [0, 1].map(|port| {
+        option(config, key, SNES_PORT_KEYS[port])
+            .and_then(|value| snes_peripheral_from_option(port, value))
+            .unwrap_or_default()
+    });
     let run_ahead = match option(config, key, SNES_RUN_AHEAD_KEY) {
         Some("1") => NonZeroU8::new(1),
         Some("2") => NonZeroU8::new(2),
@@ -183,7 +190,7 @@ fn resolve_settings(
         board,
         region_label,
         stock_ipl,
-        multitap_port2,
+        peripherals,
         run_ahead,
     })
 }
@@ -196,7 +203,9 @@ const fn mapper_name(mapper: Mapper) -> &'static str {
         Mapper::Sa1 { .. } => "SA-1",
         Mapper::SuperFx { .. } => "Super FX",
         Mapper::Cx4 { .. } => "Cx4",
+        Mapper::St018 => "ST018",
         Mapper::Bsx { .. } => "BS-X Satellaview",
+        Mapper::SufamiTurbo { .. } => "Sufami Turbo",
         Mapper::Sdd1 => "S-DD1",
         Mapper::Spc7110 { rtc: false } => "SPC7110",
         Mapper::Spc7110 { rtc: true } => "SPC7110 + RTC-4513",
@@ -328,7 +337,7 @@ pub(crate) fn stage(
             None => IplRequest::OpenIpl,
         },
         mode: BootMode::Play,
-        multitap_port2: settings.multitap_port2,
+        peripherals: settings.peripherals,
         initial_sram: on_disk.as_deref(),
         machine_altering_options: Vec::new(),
     };
@@ -346,7 +355,7 @@ pub(crate) fn stage(
         board: settings.board,
         region_label: settings.region_label,
         stock_ipl: settings.stock_ipl,
-        multitap_port2: settings.multitap_port2,
+        peripherals: settings.peripherals,
         run_ahead: settings.run_ahead,
     };
     Ok(Staged {
@@ -378,7 +387,7 @@ impl SnesStart {
         let resolved = self.resolved.clone();
         let board = self.board;
         let stock_ipl = self.stock_ipl;
-        let multitap_port2 = self.multitap_port2;
+        let peripherals = self.peripherals;
         let run_ahead = self.run_ahead;
         Runtime::spawn_snes(
             clock,
@@ -402,7 +411,7 @@ impl SnesStart {
                         None => IplRequest::OpenIpl,
                     },
                     mode: BootMode::Play,
-                    multitap_port2,
+                    peripherals,
                     initial_sram: save.as_deref(),
                     machine_altering_options: Vec::new(),
                 };
@@ -473,7 +482,7 @@ pub(crate) fn headless_session(
             None => IplRequest::OpenIpl,
         },
         mode: BootMode::Play,
-        multitap_port2: settings.multitap_port2,
+        peripherals: settings.peripherals,
         initial_sram: None,
         machine_altering_options: Vec::new(),
     };
@@ -524,7 +533,7 @@ pub(crate) fn headless_xband_session(
                 None => IplRequest::OpenIpl,
             },
             mode: BootMode::Play,
-            multitap_port2: false,
+            peripherals: settings.peripherals,
             initial_sram: None,
             machine_altering_options: Vec::new(),
         },

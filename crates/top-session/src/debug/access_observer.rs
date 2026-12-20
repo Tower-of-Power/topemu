@@ -475,6 +475,20 @@ impl top_core::snes::DebugObserver for SharedObserver<'_> {
         }
     }
 
+    fn st018_execute(&self, pc: u32) -> bool {
+        match &self.0 {
+            Target::Md(_) => false,
+            Target::Snes(obs) => obs.st018_execute(pc),
+        }
+    }
+
+    fn st018_retired(&mut self, at: Time, pc: u32, regs: &top_core::snes::St018Registers) -> bool {
+        match &mut self.0 {
+            Target::Md(_) => false,
+            Target::Snes(obs) => obs.st018_retired(at, pc, regs),
+        }
+    }
+
     fn cx4_execute(&self, pc: u32) -> bool {
         match &self.0 {
             Target::Md(_) => false,

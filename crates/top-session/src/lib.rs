@@ -53,27 +53,40 @@ pub use debug::ngp::{
     TLCS900H_SPACE, VIDEO as NGP_VIDEO, WORK_RAM as NGP_WORK_RAM,
 };
 pub use debug::tdo_audio::tdo_audio_view;
+pub use debug::tdo_system::{
+    TdoOperaIndex, TdoSystemCapture, TdoSystemCaptureMark, parse_tdo_nvram, tdo_nvram_view,
+    tdo_pbus_view,
+};
+pub use debug::tdo_video::{TdoVideoObserver, tdo_video_view};
 pub use debug::writers::PhysicalWriters;
 pub use debug::ym2610::{cartridge_ym2610_vgm_capture, cartridge_ym2610_view};
 pub use debug::{DebugSession, M68K, M68K_SPACE, PaletteEdit, PauseHandle, VDP, Z80, Z80_SPACE};
 mod effects;
 pub mod gb;
 pub mod gb_pair;
+pub mod gb_quad;
 pub use gb::GbSession;
 mod gg_pair;
 pub use gg_pair::{GG_AUDIO_FOCUS_KEY, GgPairSession, GgSeatDigests};
 mod hosted_rewind;
 pub use hosted_rewind::{HostedRewindPicture, HostedRewindRing};
 pub use top_core::sms::{GgLinkOptions, GgPairBoard, GgPairSessionIdentity, GgSeat};
+pub mod tdo;
+pub use tdo::{
+    TDO_RGB_REVISION, TdoCheckpoint, TdoInput, TdoLaunchError, TdoMovie, TdoMovieEntry,
+    TdoNvramProfiles, TdoNvramStatus, TdoPresentation, TdoSession, tdo_nvram_filename,
+};
 pub mod lynx;
 pub use lynx::{
     LynxCheckpoint, LynxInitialSaves, LynxLaunchError, LynxMovie, LynxPresentation, LynxSession,
 };
 mod lynx_link;
 pub use lynx_link::{
-    LynxLinkDigests, LynxLinkLaunchError, LynxLinkMovie, LynxLinkSeatBoot, LynxLinkSession,
+    LYNX_LINK_AUDIO_FOCUS_KEY, LYNX_LINK_GRID_GAP, LynxLinkDigests, LynxLinkGridLayout,
+    LynxLinkLaunchError, LynxLinkMovie, LynxLinkSeatBoot, LynxLinkSeatRect, LynxLinkSession,
     LynxNetplayError, LynxNetplayInput, LynxNetplayOutcome, LynxNetplaySession, LynxPeerIdentity,
-    lynx_link_save_filename,
+    lynx_link_grid_columns, lynx_link_grid_layout, lynx_link_save_filename, lynx_seat_key,
+    lynx_seat_label, parse_lynx_seat_key,
 };
 pub use persistence::LynxSaveStore;
 pub use top_core::lynx::link::LynxSeat;
@@ -88,7 +101,7 @@ mod mdcd;
 pub mod mld;
 pub use mld::MldSession;
 pub mod nes;
-pub use nes::NesSession;
+pub use nes::{NesBreak, NesMemory, NesSession, NesStep, NesStop};
 mod neogeo;
 pub mod neogeo_persist;
 mod neogeo_saves;
@@ -175,12 +188,14 @@ mod snes;
 mod state;
 pub use sms::{SmsSession, SmsStaging};
 pub use snes::{
-    SNES_BOARD_KEY, SNES_IPL_KEY, SNES_JOYPAD, SNES_MULTITAP, SNES_PORT2_KEY, SNES_REGION_KEY,
-    SNES_RUN_AHEAD_KEY, SnesBoot, SnesBootError, SnesCheatError, SnesFirmwareClass, SnesInputEvent,
-    SnesMovie, SnesMovieEntry, SnesMovieError, SnesNetplayError, SnesNetplayInput,
-    SnesNetplayMismatch, SnesNetplayOutcome, SnesNetplayPolicy, SnesNetplaySession,
-    SnesPeerIdentity, SnesPort2Input, SnesReplayIdentity, SnesResyncReason, SnesSaveKey,
-    SnesSession, SnesXbandBoot, snes_option_schema, snes_pad_from_host_buttons,
+    SNES_BOARD_KEY, SNES_DUAL_JUSTIFIER, SNES_IPL_KEY, SNES_JOYPAD, SNES_JUSTIFIER, SNES_MOUSE,
+    SNES_MULTITAP, SNES_PORT_KEYS, SNES_PORT1_KEY, SNES_PORT2_KEY, SNES_REGION_KEY,
+    SNES_RUN_AHEAD_KEY, SNES_SUPER_SCOPE, SnesBoot, SnesBootError, SnesCheatError,
+    SnesFirmwareClass, SnesGunInput, SnesInputEvent, SnesMouseInput, SnesMovie, SnesMovieEntry,
+    SnesMovieError, SnesNetplayError, SnesNetplayInput, SnesNetplayMismatch, SnesNetplayOutcome,
+    SnesNetplayPolicy, SnesNetplaySession, SnesPeerIdentity, SnesPeripheral, SnesPort1Input,
+    SnesPort2Input, SnesReplayIdentity, SnesResyncReason, SnesSaveKey, SnesSession, SnesXbandBoot,
+    snes_option_schema, snes_pad_from_host_buttons, snes_peripheral_from_option,
 };
 pub use top_core::cartridge::sms::{
     BatterySave as SmsBatterySave, BoardChoice as SmsBoardChoice,

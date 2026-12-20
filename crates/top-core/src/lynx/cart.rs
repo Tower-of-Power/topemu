@@ -843,6 +843,41 @@ impl Cart {
         data
     }
 
+    /// Classify a rejected or truncated command from the pins and state
+    /// on either side of the real bus strobe.
+    pub(super) fn eeprom_violation_since(
+        &self,
+        before: EepromState,
+    ) -> Option<top_bus::guest::LynxEepromViolation> {
+        use top_bus::guest::LynxEepromViolation as Violation;
+        let Eeprom::Microwire(chip, org) = self.eeprom_kind else {
+            return None;
+        };
+        let after = self.eeprom;
+        if before.prev_cs && !after.prev_cs {
+            return match before.phase {
+                EepromPhase::Command => Some(Violation::CommandAborted),
+                EepromPhase::WriteData => Some(Violation::WriteAborted),
+                _ => None,
+            };
+        }
+        if !after.prev_cs || before.prev_clk || !after.prev_clk {
+            return None;
+        }
+        if before.phase == EepromPhase::Idle && before.busy_polls != 0 && self.counter.audin {
+            return Some(Violation::BusyStart);
+        }
+        if before.readonly && before.bits_remaining == 1 {
+            let cmd = (before.shift_reg << 1) | u16::from(self.counter.audin);
+            if before.phase == EepromPhase::WriteData
+                || (before.phase == EepromPhase::Command && cmd >> chip.address_bits(org) == 3)
+            {
+                return Some(Violation::WriteProtected);
+            }
+        }
+        None
+    }
+
     fn update_eeprom_pins(&mut self) {
         let Eeprom::Microwire(chip, org) = self.eeprom_kind else {
             return;
@@ -1041,8 +1076,173 @@ impl Cart {
     }
 
     #[must_use]
+    pub(super) const fn rom_offsets(&self) -> [usize; 4] {
+        self.offsets
+    }
+
+    #[must_use]
     pub(super) fn payload(&self) -> &[u8] {
         &self.payload
+    }
+
+    /// Side-effect-free read of cartridge ROM or bank RAM by bank index (`0..4`),
+    /// page (`0..bank.blocks`), and byte offset within the page.
+    /// Returns the number of bytes copied into `out`, or `None` when the bank is
+    /// unused or the coordinates are out of range.
+    #[must_use]
+    pub(super) fn peek_bank_page(
+        &self,
+        bank_index: usize,
+        page: u16,
+        offset: u16,
+        out: &mut [u8],
+    ) -> Option<usize> {
+        let bank = *self.banks.get(bank_index)?;
+        if bank.kind == BankKind::Unused || page >= bank.blocks || offset > bank.page_size {
+            return None;
+        }
+        let avail = usize::from(bank.page_size) - usize::from(offset);
+        let len = out.len().min(avail);
+        let base = usize::from(page) * usize::from(bank.page_size) + usize::from(offset);
+        match bank.kind {
+            BankKind::Unused => return None,
+            BankKind::Rom => {
+                let rom_base = self.offsets[bank_index] + base;
+                for (i, slot) in out[..len].iter_mut().enumerate() {
+                    *slot = self.payload.get(rom_base + i).copied().unwrap_or(0xff);
+                }
+            }
+            BankKind::Ram | BankKind::PersistentRam => {
+                let bytes = self.bank_rams[bank_index].as_ref().map(MemBlock::bytes);
+                for (i, slot) in out[..len].iter_mut().enumerate() {
+                    *slot = bytes
+                        .and_then(|slice| slice.get(base + i).copied())
+                        .unwrap_or(0xff);
+                }
+            }
+        }
+        Some(len)
+    }
+
+    fn nvram_bank_offset(&self, target_bank: usize) -> Option<usize> {
+        let mut cursor = 0usize;
+        for (index, (bank, slot)) in self.banks.iter().zip(self.bank_rams.iter()).enumerate() {
+            if bank.kind == BankKind::PersistentRam
+                && let Some(mem) = slot
+            {
+                if index == target_bank {
+                    return Some(cursor);
+                }
+                cursor += mem.len();
+            }
+        }
+        None
+    }
+
+    /// Side-effect-free physical storage coordinates of the byte that an
+    /// `RCART0` (`port == 0`) or `RCART1` (`port == 1`) access targets at the
+    /// current `(block, offset, audin)` position.
+    ///
+    /// Returns `(space_tag, bank_index, physical_offset)` where `space_tag` is
+    /// `0` for `CART_ROM` and `1` for `CART_NVRAM`.
+    #[must_use]
+    pub(super) fn current_access_backing(&self, port: u8) -> Option<(u8, u8, u32)> {
+        let index = self.select_bank(port);
+        let bank_tag = u8::try_from(index).ok()?;
+        match self.banks[index].kind {
+            BankKind::Rom => {
+                let addr = self.offsets[index] + self.bank_address(index);
+                (addr < self.payload.len())
+                    .then(|| u32::try_from(addr).ok())
+                    .flatten()
+                    .map(|offset| (0, bank_tag, offset))
+            }
+            BankKind::PersistentRam => {
+                let base = self.nvram_bank_offset(index)?;
+                let addr = base + self.bank_address(index);
+                (addr < self.nvram_len())
+                    .then(|| u32::try_from(addr).ok())
+                    .flatten()
+                    .map(|offset| (1, bank_tag, offset))
+            }
+            BankKind::Unused | BankKind::Ram => None,
+        }
+    }
+
+    #[must_use]
+    pub(super) fn read_nvram_slice(&self, start: usize, len: usize) -> Option<Vec<u8>> {
+        let end = start.checked_add(len)?;
+        if end > self.nvram_len() {
+            return None;
+        }
+        let mut out = Vec::with_capacity(len);
+        let mut cursor = 0usize;
+        for (bank, slot) in self.banks.iter().zip(self.bank_rams.iter()) {
+            if bank.kind != BankKind::PersistentRam {
+                continue;
+            }
+            let Some(mem) = slot else {
+                continue;
+            };
+            let block_len = mem.len();
+            let block_end = cursor + block_len;
+            if end > cursor && start < block_end {
+                let lo = start.saturating_sub(cursor);
+                let hi = end.min(block_end) - cursor;
+                out.extend_from_slice(&mem.bytes()[lo..hi]);
+            }
+            cursor = block_end;
+        }
+        Some(out)
+    }
+
+    pub(super) fn debug_write_nvram(&mut self, start: usize, bytes: &[u8]) -> bool {
+        let Some(end) = start.checked_add(bytes.len()) else {
+            return false;
+        };
+        if end > self.nvram_len() {
+            return false;
+        }
+        if bytes.is_empty() {
+            return true;
+        }
+        let mut cursor = 0usize;
+        let mut written = 0usize;
+        for (bank, slot) in self.banks.iter().zip(self.bank_rams.iter_mut()) {
+            if bank.kind != BankKind::PersistentRam {
+                continue;
+            }
+            let Some(mem) = slot else {
+                continue;
+            };
+            let block_len = mem.len();
+            let block_end = cursor + block_len;
+            if end > cursor && start < block_end {
+                let lo = start.saturating_sub(cursor);
+                let hi = end.min(block_end) - cursor;
+                let chunk = hi - lo;
+                if !mem.write(lo, &bytes[written..written + chunk]) {
+                    return false;
+                }
+                written += chunk;
+            }
+            cursor = block_end;
+        }
+        self.mark_dirty();
+        true
+    }
+
+    pub(super) fn debug_write_eeprom(&mut self, start: usize, bytes: &[u8]) -> bool {
+        let Some(mem) = &mut self.eeprom_mem else {
+            return false;
+        };
+        if !mem.write(start, bytes) {
+            return false;
+        }
+        if !bytes.is_empty() {
+            self.mark_dirty();
+        }
+        true
     }
 
     #[must_use]

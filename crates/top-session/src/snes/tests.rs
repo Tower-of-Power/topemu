@@ -30,8 +30,8 @@ use crate::{
     snes::{
         SNES_JOYPAD, SNES_MULTITAP, SnesBoot, SnesBootError, SnesCheatError, SnesInputEvent,
         SnesMovie, SnesNetplayInput, SnesNetplayMismatch, SnesNetplayOutcome, SnesNetplayPolicy,
-        SnesNetplaySession, SnesPort2Input, SnesResyncReason, SnesSession,
-        snes_pad_from_host_buttons,
+        SnesNetplaySession, SnesPeripheral, SnesPort1Input, SnesPort2Input, SnesResyncReason,
+        SnesSession, snes_pad_from_host_buttons,
     },
     state::Buffer,
 };
@@ -223,7 +223,14 @@ fn boot_session(
         instance: INSTANCE,
         ipl: IplRequest::OpenIpl,
         mode: BootMode::Play,
-        multitap_port2,
+        peripherals: [
+            SnesPeripheral::Pad,
+            if multitap_port2 {
+                SnesPeripheral::Multitap
+            } else {
+                SnesPeripheral::Pad
+            },
+        ],
         machine_altering_options: Vec::new(),
     })
     .unwrap()
@@ -568,7 +575,7 @@ fn netplay_loopback_with_multitap_forced_rollback_and_resync() {
 
     // 1. Wire encoding round-trip for 2-pad and 5-player multitap inputs.
     let two_pad = SnesNetplayInput {
-        port1: Some(0x8000),
+        port1: SnesPort1Input::Standard(Some(0x8000)),
         port2: SnesPort2Input::Standard(Some(0x4000)),
         warm_reset: false,
     };
@@ -577,7 +584,7 @@ fn netplay_loopback_with_multitap_forced_rollback_and_resync() {
         two_pad
     );
     let five_pad = SnesNetplayInput {
-        port1: Some(0x8000),
+        port1: SnesPort1Input::Standard(Some(0x8000)),
         port2: SnesPort2Input::Multitap([Some(0x4000), Some(0x2000), Some(0x1000), None]),
         warm_reset: true,
     };
@@ -627,22 +634,22 @@ fn netplay_loopback_forced_rollback_and_resync_converge() {
     let mut peer_b = SnesNetplaySession::new(peer_b_sess, policy);
 
     let auth_0 = SnesNetplayInput {
-        port1: Some(0x8000),
+        port1: SnesPort1Input::Standard(Some(0x8000)),
         port2: SnesPort2Input::Multitap([Some(0x4000), Some(0x2000), Some(0), Some(0)]),
         warm_reset: false,
     };
     let auth_1 = SnesNetplayInput {
-        port1: Some(0x8000),
+        port1: SnesPort1Input::Standard(Some(0x8000)),
         port2: SnesPort2Input::Multitap([Some(0x9000), Some(0x5000), Some(0), Some(0)]),
         warm_reset: false,
     };
     let wrong_pred_1 = SnesNetplayInput {
-        port1: Some(0x8000),
+        port1: SnesPort1Input::Standard(Some(0x8000)),
         port2: SnesPort2Input::Multitap([Some(0x0000), Some(0x0000), Some(0), Some(0)]),
         warm_reset: false,
     };
     let auth_2 = SnesNetplayInput {
-        port1: Some(0x1000),
+        port1: SnesPort1Input::Standard(Some(0x1000)),
         port2: SnesPort2Input::Multitap([Some(0x9000), Some(0x5000), Some(0), Some(0)]),
         warm_reset: false,
     };
@@ -839,7 +846,7 @@ fn claim_gates_refuse_open_ipl_machine_altering_options_and_enforce_cold_boot() 
             instance: INSTANCE,
             ipl: IplRequest::OpenIpl,
             mode,
-            multitap_port2: false,
+            peripherals: [SnesPeripheral::Pad; 2],
             machine_altering_options: Vec::new(),
         });
         assert!(matches!(
@@ -875,7 +882,7 @@ fn claim_gates_refuse_open_ipl_machine_altering_options_and_enforce_cold_boot() 
         instance: INSTANCE,
         ipl: IplRequest::OpenIpl,
         mode: BootMode::Play,
-        multitap_port2: false,
+        peripherals: [SnesPeripheral::Pad; 2],
         machine_altering_options: vec![String::from("snes.no_sprite_limit")],
     })
     .unwrap();
@@ -986,4 +993,163 @@ fn verify_hardcore_and_ranked_claim_gates_from_cold_boot() {
     assert_eq!(snes_pad_from_host_buttons(0x0001), 0x8000);
     assert_eq!(snes_pad_from_host_buttons(0x0030), 0x0000); // Up+Down suppressed
     assert_eq!(snes_pad_from_host_buttons(0x00C0), 0x0000); // Left+Right suppressed
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // Exercise all device variants through the same fixture.
+fn snes_peripheral_movies_round_trip_and_replay_hot_swaps() {
+    use crate::{SnesGunInput, SnesMouseInput};
+
+    let mouse = SnesMouseInput {
+        dx: -23,
+        dy: 17,
+        buttons: 3,
+    };
+    let blue = SnesGunInput {
+        aim: Some([39, 43]),
+        buttons: 3,
+    };
+    let pink = SnesGunInput {
+        aim: Some([155, 110]),
+        buttons: 2,
+    };
+    for (port, kind, input, secondary) in [
+        (
+            0,
+            SnesPeripheral::Mouse,
+            SnesInputEvent::Mouse {
+                port: 0,
+                input: mouse,
+            },
+            None,
+        ),
+        (
+            1,
+            SnesPeripheral::Mouse,
+            SnesInputEvent::Mouse {
+                port: 1,
+                input: mouse,
+            },
+            None,
+        ),
+        (
+            1,
+            SnesPeripheral::SuperScope,
+            SnesInputEvent::Gun {
+                secondary: false,
+                input: blue,
+            },
+            None,
+        ),
+        (
+            1,
+            SnesPeripheral::Justifier,
+            SnesInputEvent::Gun {
+                secondary: false,
+                input: blue,
+            },
+            None,
+        ),
+        (
+            1,
+            SnesPeripheral::DualJustifier,
+            SnesInputEvent::Gun {
+                secondary: false,
+                input: blue,
+            },
+            Some(pink),
+        ),
+    ] {
+        let rom = all_devices_lorom();
+        let mut recorder =
+            boot_session(Board::Ntsc3Chip213, LOROM, rom.clone(), 0x2000, true, false);
+        let mut player = boot_session(Board::Ntsc3Chip213, LOROM, rom, 0x2000, true, false);
+        recorder.begin_movie().unwrap();
+        let cut = recorder.cut();
+        recorder
+            .submit_input(cut, SnesInputEvent::Peripheral { port, kind })
+            .unwrap();
+        recorder.submit_input(cut, input).unwrap();
+        if let Some(input) = secondary {
+            recorder
+                .submit_input(
+                    cut,
+                    SnesInputEvent::Gun {
+                        secondary: true,
+                        input,
+                    },
+                )
+                .unwrap();
+        }
+        let _ = step_field(&mut recorder, ExecutionPhase::Retained);
+        for context in [StateContext::File, StateContext::Netplay] {
+            let mut state = Buffer(Vec::new());
+            recorder.save_state(context, &mut state).unwrap();
+            player
+                .load_state(context, StateSource::Bytes(&state.0))
+                .unwrap();
+            assert_eq!(
+                player.system().snes_peripheral(usize::from(port)),
+                Some(kind)
+            );
+            assert_eq!(player.state_hash().unwrap(), recorder.state_hash().unwrap());
+        }
+        let cut = recorder.cut();
+        recorder
+            .submit_input(
+                cut,
+                SnesInputEvent::Peripheral {
+                    port,
+                    kind: SnesPeripheral::Pad,
+                },
+            )
+            .unwrap();
+        let _ = step_field(&mut recorder, ExecutionPhase::Retained);
+        let movie = recorder.finish_movie().unwrap();
+        let decoded = SnesMovie::decode(&movie.encode()).unwrap();
+        assert_eq!(decoded, movie);
+
+        player.set_device(u32::from(port), SNES_JOYPAD).unwrap();
+        decoded.restore_start(&mut player).unwrap();
+        let mut cursor = 0;
+        for _ in 0..2 {
+            decoded.replay_due(&mut player, &mut cursor).unwrap();
+            let _ = step_field(&mut player, ExecutionPhase::Replay);
+        }
+        assert_eq!(cursor, decoded.entries.len());
+        assert_eq!(player.state_hash().unwrap(), recorder.state_hash().unwrap());
+    }
+}
+
+#[test]
+fn snes_netplay_round_trips_new_peripheral_inputs() {
+    use crate::{SnesGunInput, SnesMouseInput};
+    let mouse = SnesMouseInput {
+        dx: i32::MIN,
+        dy: 127,
+        buttons: 3,
+    };
+    let aimed = SnesGunInput {
+        aim: Some([44, 217]),
+        buttons: 3,
+    };
+    let offscreen = SnesGunInput {
+        aim: None,
+        buttons: 1,
+    };
+    for port2 in [
+        SnesPort2Input::Mouse(mouse),
+        SnesPort2Input::SuperScope(aimed),
+        SnesPort2Input::Justifier(offscreen),
+        SnesPort2Input::DualJustifier([aimed, offscreen]),
+    ] {
+        let input = SnesNetplayInput {
+            port1: SnesPort1Input::Mouse(mouse),
+            port2,
+            warm_reset: false,
+        };
+        let wire = input.encode();
+        assert_eq!(SnesNetplayInput::decode(&wire), Ok(input));
+        assert!(SnesNetplayInput::decode(&wire[..wire.len() - 1]).is_err());
+    }
 }

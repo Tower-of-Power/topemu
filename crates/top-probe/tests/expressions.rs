@@ -12,6 +12,7 @@ fn port(cpu: Cpu) -> ObservationFact {
     let (master, source, address) = match cpu {
         Cpu::M68k => (0, SOURCE_M68000, 0xc0_0004),
         Cpu::Z80 => (1, SOURCE_Z80, 0x8004),
+        Cpu::M65sc02 => unreachable!("MD-only test helper"),
     };
     let beat = Beat {
         request: CycleReq {

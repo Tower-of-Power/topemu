@@ -169,6 +169,11 @@ impl<'a> Parser<'a> {
                 let space = SnesSpace::parse(name)
                     .ok_or_else(|| self.error(ParseError::Expected("SNES address space")))?;
                 PeekSpace::Snes(space)
+            } else if self.selector == Selector::Nes {
+                PeekSpace::Nes(
+                    super::nes::space(name)
+                        .ok_or_else(|| self.error(ParseError::Expected("NES address space")))?,
+                )
             } else {
                 PeekSpace::Md(match name {
                     "m68k" => Cpu::M68k,
@@ -240,6 +245,11 @@ impl<'a> Parser<'a> {
             let n = u64::from_str_radix(digits, radix)
                 .map_err(|_| error(ParseError::InvalidLiteral))?;
             Op::Constant(i64::from_ne_bytes(n.to_ne_bytes()))
+        } else if self.selector == Selector::Nes {
+            Op::NesOperand(
+                super::nes::NesOperand::parse(token)
+                    .ok_or_else(|| error(ParseError::UnknownName))?,
+            )
         } else if let Selector::Snes(cpu) = self.selector {
             if let Some((source, name)) = register(cpu, token) {
                 Op::SnesRegister(source, name)
