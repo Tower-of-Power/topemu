@@ -30,12 +30,10 @@
 //!    across a keyed/opaque pair extend the opaque color. An unsubstituted
 //!    keyed result keeps its local RGB payload. The encoder key and analog
 //!    composite path are outside the RGB tap (U-1042, U-1044). \[2]\[3]
-//! 4. A CLIO `PixelCode` is exactly `0x00RRGGBB` (R in bits 23:16,
-//!    G in 15:8, B in 7:0). All high bits are zero. The field carries
-//!    [`SourceId::TdoClio`] (14), which `write_vid2` serializes
-//!    ahead of the line's RGB words. Bit 18 is red data and never
-//!    interpreted as `SOURCE_BLANK`; null and raster blank emit zero RGB.
-//!    Blank and driven black therefore have the same canonical code. \[3]\[4]
+//! 4. CLIO tags each RGB888 dot with [`SourceId::TdoClio`] in bits
+//!    24–30. Bit 18 is red data. Null and raster blank emit bit 31
+//!    with zero RGB, distinct from driven black. VID2 includes the
+//!    complete word and the line source. \[3]\[4]
 //!
 //! # Known unknowns
 //!
@@ -54,7 +52,7 @@
 //! 2. Merged transfer and pixel spec, `crates/top-madam/src/lib.rs:214`
 //!    and notes 15–19 at `crates/top-madam/src/lib.rs:536`.
 //! 3. Native digital video contract, `docs/adr/0026-3do-family.md:348`.
-//! 4. Field framing and digest, `crates/top-bus/src/av.rs:415` (`Field::write_vid2`).
+//! 4. Field framing and digest, `crates/top-bus/src/av.rs:504` (`Field::write_vid2`).
 
 use top_bus::av::{PixelCode, SourceId};
 use top_state::{Pod, StateError};
@@ -64,7 +62,7 @@ use crate::regs::next_rand;
 use crate::state::INITIAL_SEED;
 use crate::vdl::{VdlCommand, VdlDmaControl, VdlHeader, VdlpError};
 
-/// Source of the untagged native RGB codes in a CLIO field.
+/// Source of the tagged native RGB codes in a CLIO field.
 pub const TDO_CLIO_SOURCE_ID: SourceId = SourceId::TdoClio;
 
 const MAX_LINE_DOTS: u16 = 944;
@@ -310,13 +308,13 @@ impl Vdlp {
         state.dot += 1;
         state.random = next_rand(state.random);
         let rgb = if state.line.blank || state.display & NULL != 0 {
-            [0; 3]
+            None
         } else if state.bitmap {
-            state.filter(input, x, h)
+            Some(state.filter(input, x, h))
         } else {
-            background(&state.current, state.display, input.overlay).rgb
+            Some(background(&state.current, state.display, input.overlay).rgb)
         };
-        Some(PixelCode(u32::from_be_bytes([0, rgb[0], rgb[1], rgb[2]])))
+        Some(PixelCode::rgb888(TDO_CLIO_SOURCE_ID, rgb))
     }
 }
 

@@ -566,7 +566,7 @@ impl Tia {
         } else {
             u32::from(self.colour(sources, pos, rev))
         };
-        (PixelCode((SourceId::Tia as u32) << 24 | code), sources)
+        (PixelCode(SourceId::Tia.pixel_tag() | code), sources)
     }
 
     /// Ticks before an object decode, when no draw is live or moving.
@@ -689,7 +689,7 @@ impl Tia {
                 } else {
                     u32::from(self.colour(sources, h, rev))
                 };
-                return PixelCode((SourceId::Tia as u32) << 24 | code);
+                return PixelCode(SourceId::Tia.pixel_tag() | code);
             }
         }
         self.settle(lean);
@@ -738,7 +738,7 @@ impl Tia {
                 }
             }
         }
-        let tia = (SourceId::Tia as u32) << 24;
+        let tia = SourceId::Tia.pixel_tag();
         let background = u32::from(self.colours[3]);
         let out = &mut out[..usize::from(n)];
         if video_blank {

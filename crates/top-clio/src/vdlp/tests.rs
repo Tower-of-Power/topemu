@@ -7,7 +7,8 @@ use super::{
 };
 use crate::present::{PRESENTATION_LUT_VERSION, pixel_to_rgb8};
 use top_bus::av::{
-    Aperture, Field, FieldInfo, Parity, PixelCode, SourceId, SourceLine, SourceSpan, VideoStandard,
+    Aperture, Field, FieldInfo, FieldWriter, FrameSink, Parity, PixelCode, SourceId, SourceLine,
+    SourceSpan, Span, VideoStandard,
 };
 use top_state::{Pod, Put, StateError};
 
@@ -37,7 +38,9 @@ fn input(word: u16) -> VdlpDot {
 }
 
 fn dot(vdlp: &mut Vdlp, input: VdlpDot) -> u32 {
-    vdlp.render_dot(input).unwrap().0
+    let code = vdlp.render_dot(input).unwrap();
+    let [r, g, b] = code.rgb_components(TDO_CLIO_SOURCE_ID).unwrap();
+    u32::from_be_bytes([0, r, g, b])
 }
 
 #[test]
@@ -334,11 +337,11 @@ fn overlay_and_blanking_produce_native_rgb() {
     let mut blank = line(1);
     blank.blank = true;
     vdlp.begin_line(blank, None).unwrap();
-    assert_eq!(dot(&mut vdlp, keyed), 0);
+    assert_eq!(vdlp.render_dot(keyed), Some(PixelCode(0x8e00_0000)));
 
     words[6] |= NULL;
     vdlp.begin_line(line(1), Some(&words)).unwrap();
-    assert_eq!(dot(&mut vdlp, keyed), 0);
+    assert_eq!(vdlp.render_dot(keyed), Some(PixelCode(0x8e00_0000)));
     words[6] = 0xc000_0000;
     entry(&mut words, false);
     vdlp.begin_line(line(1), Some(&words)).unwrap();
@@ -527,7 +530,13 @@ fn vid2_serializes_source_and_unmodified_rgb_payload() {
     entry(&mut words, false);
     vdlp.begin_line(line(1), Some(&words)).unwrap();
     let code = vdlp.render_dot(input(0)).unwrap();
-    assert_ne!(code.0 & PixelCode::SOURCE_BLANK, 0);
+    assert_eq!(code.0, 0x0e04_5678);
+    assert!(!code.is_blank(TDO_CLIO_SOURCE_ID));
+    assert_eq!(pixel_to_rgb8(TDO_CLIO_SOURCE_ID, PixelCode(0)), None);
+    assert_eq!(
+        pixel_to_rgb8(TDO_CLIO_SOURCE_ID, PixelCode(0x1e04_5678)),
+        None
+    );
     assert_eq!(PRESENTATION_LUT_VERSION, 1);
     assert_eq!(
         pixel_to_rgb8(TDO_CLIO_SOURCE_ID, code),
@@ -562,13 +571,53 @@ fn vid2_serializes_source_and_unmodified_rgb_payload() {
         codes: &[code],
         select: &[],
     };
+    let driven = PixelCode::rgb888(TDO_CLIO_SOURCE_ID, Some([0; 3]));
+    let blank = PixelCode::rgb888(TDO_CLIO_SOURCE_ID, None);
+    assert_eq!(pixel_to_rgb8(TDO_CLIO_SOURCE_ID, blank), Some([0; 3]));
+    assert_ne!(
+        Field {
+            codes: &[driven],
+            ..field
+        }
+        .digest(),
+        Field {
+            codes: &[blank],
+            ..field
+        }
+        .digest()
+    );
+    let mut lines = [SourceLine::default()];
+    let mut spans = [SourceSpan::default()];
+    let mut codes = [PixelCode(0); 2];
+    let mut writer = FieldWriter::new(&mut lines, &mut spans, &mut codes);
+    for (start, sample) in [(0, driven), (1, blank)] {
+        writer.span(
+            Span {
+                raster: 0,
+                start,
+                period: 1,
+            },
+            &[sample],
+        );
+    }
+    let merged = writer.finish_source(
+        FieldInfo {
+            end: 2,
+            ..field.info
+        },
+        TDO_CLIO_SOURCE_ID,
+        0,
+    );
+    assert!(merged.info.complete);
+    assert_eq!(merged.spans.len(), 1);
+    assert_eq!(merged.codes, [driven, blank]);
     let mut bytes = Bytes::<64>::new();
     assert_eq!(field.write_vid2(&mut bytes), Some(()));
     assert_eq!(
         bytes.as_slice(),
         &[
             b'V', b'I', b'D', b'2', 1, 1, 0, 0, 0, 1, 14, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1,
-            0, 0, 0, 1, 0, 4, 0x56, 0x78, 0, 0, 0, 0,
+            0, 0, 0, 1, 14, 4, 0x56, 0x78, 0, 0, 0, 0,
         ]
     );
 }

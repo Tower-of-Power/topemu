@@ -22,6 +22,12 @@ use super::{
 };
 use crate::{Inspect, Play, RunOutcome, Silent, System, TableKind};
 
+#[test]
+fn snes_pixel_layout_matches_bus() {
+    assert_eq!(top_sppu::SNES_PPU_SOURCE_ID, SourceId::SnesPpu as u32);
+    assert_eq!(top_sppu::SOURCE_BLANK_BIT, PixelCode::SOURCE_BLANK);
+}
+
 #[derive(Default, Debug, Eq, PartialEq)]
 struct VideoCapture {
     lines: Vec<(u16, Vec<PixelCode>)>,
@@ -29,6 +35,7 @@ struct VideoCapture {
 
 impl FrameSink for VideoCapture {
     fn span(&mut self, span: Span, codes: &[PixelCode]) {
+        assert!(codes.iter().all(|code| code.0 & 0xf000_0000 == 0));
         if let Some((_, buf)) = self
             .lines
             .last_mut()

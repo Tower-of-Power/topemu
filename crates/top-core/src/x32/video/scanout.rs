@@ -88,7 +88,7 @@
 //! `run_serial_with_sources` accepts separate MD and MARS frame sinks. Both use
 //! absolute MD reference ticks and the same exclusive run cut. The MARS sink
 //! receives 320 active dots per complete progressive active row, including blank
-//! bitmap rows. Each code has source ID 3 in bits 24–27. Runs can split inside a
+//! bitmap rows. Each code has source ID 3 in bits 24–30. Runs can split inside a
 //! row or a dot period at a debugger cut. Concatenating the timestamped dots
 //! across calls reproduces an uninterrupted capture. The first omitted active
 //! span is reported as U-0051 for unsupported raster phase or U-0055 for a
@@ -306,7 +306,7 @@ impl Video {
         }
         let mode = self.regs.line_mode & 3;
         let flags =
-            (SourceId::MarsVdp as u32) << 24 | u32::from(self.regs.line_mode & 0x80 != 0) << 20;
+            SourceId::MarsVdp.pixel_tag() | u32::from(self.regs.line_mode & 0x80 != 0) << 20;
         let mut pixels = [PixelCode(flags | (1 << 18)); 320];
         if mode == 0 {
             return Some(pixels);

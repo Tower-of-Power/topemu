@@ -226,7 +226,9 @@ impl MarsPicture {
                         let left = cells(tick, period).saturating_sub(x).min(width);
                         tick += dot;
                         let right = cells(tick, period).saturating_sub(x).min(width);
-                        let rgb = if code.0 >> 24 & 15 == top_core::av::SourceId::MarsVdp as u32 {
+                        let rgb = if u32::from(code.source_tag())
+                            == top_core::av::SourceId::MarsVdp as u32
+                        {
                             // Through/priority select the mux winner; neither
                             // removes the colour from the unoccluded source.
                             if !is_composite && code.0 & top_core::av::PixelCode::SOURCE_BLANK != 0

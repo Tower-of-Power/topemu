@@ -85,6 +85,7 @@ impl DotCapture {
 
 impl FrameSink for DotCapture {
     fn span(&mut self, span: Span, codes: &[PixelCode]) {
+        assert!(codes.iter().all(|code| code.0 & 0xf000_0000 == 0));
         for &code in codes {
             self.dots.push((span.raster, code));
         }

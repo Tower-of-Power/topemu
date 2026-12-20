@@ -31,14 +31,14 @@ pub const LYNX_VIDEO_CODES_CAP: usize = 32_768;
 
 /// Canonical blank pixel code on `SourceId::LynxLcd` for Lynx I forced-low `REST`.
 pub const LYNX_PIXEL_BLANK: PixelCode =
-    PixelCode(((SourceId::LynxLcd as u32) << 24) | PixelCode::SOURCE_BLANK);
+    PixelCode(SourceId::LynxLcd.pixel_tag() | PixelCode::SOURCE_BLANK);
 
 /// Encode a resolved 12-bit `$GBR` colour (`bits 11..8 = G`, `7..4 = B`,
 /// `3..0 = R`) on `SourceId::LynxLcd`.
 #[must_use]
 #[allow(clippy::cast_lossless, reason = "const fn integer widening")]
 pub const fn lynx_gbr_pixel(gbr: u16) -> PixelCode {
-    PixelCode(((SourceId::LynxLcd as u32) << 24) | ((gbr & 0x0fff) as u32))
+    PixelCode(SourceId::LynxLcd.pixel_tag() | ((gbr & 0x0fff) as u32))
 }
 
 pub(super) fn emit_pixel(pixel: LcdPixel, at: u64, sink: &mut impl FrameSink) {

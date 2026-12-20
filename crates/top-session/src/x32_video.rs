@@ -138,7 +138,7 @@ impl<S: av::FrameSink> av::FrameSink for Winners<'_, S> {
         let end = u32::try_from(self.end - origin).unwrap_or(u32::MAX);
         for code in codes {
             let len = period.min(end - start);
-            let pass = SourceId((code.0 >> 24) & 15);
+            let pass = SourceId(u32::from(code.source_tag()));
             if let Some(run) = self.select.last_mut()
                 && run.pass == pass
                 && run.raster == span.raster
@@ -748,10 +748,12 @@ mod tests {
                 RunOutcome::Reached(_)
             ));
             assert_eq!(on.cut(), off.cut());
+            assert!(a.codes.iter().all(|code| code.0 & 0xf000_0000 == 0));
             assert_eq!(a.codes, b.codes);
             assert_eq!(a.spans, b.spans);
             let host: &dyn LayerTap = &tap;
             let f = host.field().unwrap();
+            assert!(f.codes.iter().all(|code| code.0 & 0xf000_0000 == 0));
             assert!(f.info.complete);
             assert_eq!(f.info.index, index);
             assert!(f.lines.iter().any(|l| l.source == crate::MD_VIDEO));

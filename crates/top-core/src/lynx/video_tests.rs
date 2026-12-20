@@ -152,6 +152,7 @@ pub(super) struct VideoLog(Vec<(u16, u64, u32, PixelCode)>);
 
 impl FrameSink for VideoLog {
     fn span(&mut self, span: Span, codes: &[PixelCode]) {
+        assert!(codes.iter().all(|code| code.0 & 0xf000_0000 == 0));
         for (i, &code) in codes.iter().enumerate() {
             let offset = u64::try_from(i).unwrap() * u64::from(span.period);
             self.0
