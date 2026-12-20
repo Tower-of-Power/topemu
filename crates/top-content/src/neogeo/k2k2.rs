@@ -252,7 +252,12 @@ mod tests {
     /// Build a synthetic `P` buffer where every 512 KiB block carries its own
     /// block index and intra-block offset tag, without any ROM data.
     fn fill_block_markers(buf: &mut [u8]) {
-        for (block_idx, block) in buf.chunks_exact_mut(K2K2_BLOCK_BYTES).enumerate() {
+        for (block_idx, block) in buf
+            .as_chunks_mut::<K2K2_BLOCK_BYTES>()
+            .0
+            .iter_mut()
+            .enumerate()
+        {
             let id = u8::try_from(block_idx & 0xff).unwrap_or(0);
             block.fill(id ^ 0xa0);
             block[0] = id;

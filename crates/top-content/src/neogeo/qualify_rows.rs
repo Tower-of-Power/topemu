@@ -882,6 +882,7 @@ pub struct QualEvalInput<'a> {
 /// # Errors
 /// Returns an error if the firmware pool cannot resolve the board row or the
 /// boot gate aborts unexpectedly.
+#[allow(clippy::too_many_lines)] // Keep the qualification checks and their report together.
 pub fn evaluate_qual_row(input: QualEvalInput<'_>) -> Result<QualRow, String> {
     let QualEvalInput {
         recipe,
@@ -931,8 +932,8 @@ pub fn evaluate_qual_row(input: QualEvalInput<'_>) -> Result<QualRow, String> {
     };
 
     // Check 2: boot check (reuses BOOT1 Gate::MvsGameBoot / Gate::AesCartTitle).
-    let (boot_check, boot_report): (CheckResult, Option<GateReport>) = match (cart, firmware_pool) {
-        (Some((_, core_cart, cart_id)), Some(pool)) => {
+    let (boot_check, boot_report): (CheckResult, Option<GateReport>) =
+        if let (Some((_, core_cart, cart_id)), Some(pool)) = (cart, firmware_pool) {
             let resolved = pool.resolve_default(board_row)?;
             let gate = match board_row {
                 Row::Mvs | Row::MvsGame => Gate::MvsGameBoot,
@@ -952,12 +953,10 @@ pub fn evaluate_qual_row(input: QualEvalInput<'_>) -> Result<QualRow, String> {
             };
             details.push(format!("boot={}:{}", gate.key(), report.detail));
             (res, Some(report))
-        }
-        _ => {
+        } else {
             details.push("boot=unrun".to_owned());
             (CheckResult::Unrun, None)
-        }
-    };
+        };
 
     // Check 3: synthetic device + reset/restore vectors.
     let device_report = evaluate_device_checks(recipe);

@@ -70,7 +70,7 @@ pub const STABLE_FIELDS: u64 = 16;
 /// Minimum non-blank fields observed after entering cartridge code.
 pub const MIN_TITLE_NONBLANK_FIELDS: u64 = 30;
 /// Standard Neo Geo cartridge `USER` entry point (called by the BIOS).
-pub const USER_ENTRY_PC: u32 = 0x000122;
+pub const USER_ENTRY_PC: u32 = 0x00_0122;
 /// Hard DIP byte with bit 0 (settings mode) active low for MVS service menu.
 pub const SETTINGS_MODE_DIPS: u8 = 0xfe;
 /// Minimum 5-bit channel brightness (0..=31) to count a pixel as a grid line.
@@ -575,10 +575,10 @@ pub fn load_cartridge_prepared(
         FileKind::Neo => {
             let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
             let importer = Importer::new(catalogue);
-            let imported = importer.import_neo(&bytes).map_err(|e| e.to_string())?;
-            let id = imported.cartridge.identity();
-            let core = imported.cartridge.to_core_cartridge(Some(catalogue));
-            Ok((imported.cartridge, core, id))
+            let result = importer.import_neo(&bytes).map_err(|e| e.to_string())?;
+            let id = result.cartridge.identity();
+            let core = result.cartridge.to_core_cartridge(Some(catalogue));
+            Ok((result.cartridge, core, id))
         }
         FileKind::Other => {
             let set_store = ZipStore::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -602,12 +602,12 @@ pub fn load_cartridge_prepared(
             if let Some(inv) = inventory {
                 importer = importer.with_inventory(inv);
             }
-            let imported = importer
+            let result = importer
                 .import_set(None, &collection)
                 .map_err(|e| e.to_string())?;
-            let id = imported.cartridge.identity();
-            let core = imported.cartridge.to_core_cartridge(Some(catalogue));
-            Ok((imported.cartridge, core, id))
+            let id = result.cartridge.identity();
+            let core = result.cartridge.to_core_cartridge(Some(catalogue));
+            Ok((result.cartridge, core, id))
         }
     }
 }
@@ -646,8 +646,8 @@ impl CrosshatchMetrics {
     /// dark background.
     #[must_use]
     pub const fn is_crosshatch(self) -> bool {
-        (8..=32).contains(&self.horizontal_lines)
-            && (10..=40).contains(&self.vertical_lines)
+        matches!(self.horizontal_lines, 8..=32)
+            && matches!(self.vertical_lines, 10..=40)
             && self.dark_pct >= MIN_DARK_PCT
     }
 }
@@ -805,7 +805,7 @@ impl Observer for BootObserver {
             if pc == USER_ENTRY_PC {
                 self.user_entry_field.get_or_insert(at / self.field_ticks);
             }
-            if (0x000080..0x10_0000).contains(&pc) {
+            if (0x00_0080..0x10_0000).contains(&pc) {
                 self.first_cart_pc.get_or_insert(pc);
                 self.cart_insns = self.cart_insns.saturating_add(1);
             }
@@ -1253,7 +1253,8 @@ fn run_mvs_service_menu(
     }
 
     let edit_end = max_fields.min(nav_start.saturating_add(360));
-    for field in fields_run..edit_end {
+    let edit_start = fields_run;
+    for field in edit_start..edit_end {
         let target = time_at(board, (field + 1) * field_ticks);
         audio.clear();
         let outcome = sys.run_neogeo_with_audio(&mut Play, target, &mut slot, &mut audio);
