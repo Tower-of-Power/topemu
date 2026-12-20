@@ -34,6 +34,7 @@ mod library_scan_tests;
 mod library_view;
 mod living_room;
 mod loading;
+mod lynx_link;
 mod mdplus;
 mod music;
 mod nav_sounds;
@@ -342,6 +343,7 @@ impl shutdown::Shutdown for Desktop {
         self.close_music_scene();
         let compare = self.leave_compare();
         let gb_pair = self.gb_pair.stop();
+        let lynx_link = self.lynx_link.stop();
         self.audio.shutdown();
         let close = Desktop::close(self);
         let library_meta = self.library_meta.flush();
@@ -355,6 +357,7 @@ impl shutdown::Shutdown for Desktop {
             recovery,
             compare,
             gb_pair,
+            lynx_link,
             close,
             recording,
             library_meta,
@@ -390,7 +393,10 @@ fn event_loop(
     loop {
         let captures_keys = app.ui_owns_input();
         platform.set_pad_navigation(
-            !app.gb_pair.running() && app.pad_drives_ui() && app.sc_capture() != Some(true),
+            !app.gb_pair.running()
+                && !app.lynx_link.running()
+                && app.pad_drives_ui()
+                && app.sc_capture() != Some(true),
         );
         // The quick menu opening or closing returns every pad to neutral
         // (ADR-0024 §5.1).
@@ -426,6 +432,7 @@ fn event_loop(
                 }
             }
         }
+        platform.set_aux_windows(&app.lynx_link.window_ids());
         let (batch, music_events) = platform.pump_with_tool(
             window,
             &app.bridge,
@@ -499,6 +506,12 @@ fn event_loop(
         let files = batch.dropped_files;
         let mut choice_dirty = app.poll_choices();
         choice_dirty |= app.gb_pair.pump(window);
+        choice_dirty |= app.lynx_link.pump(
+            window,
+            &batch.closed_windows,
+            &batch.aux_render,
+            batch.focused_window,
+        );
         if choice_dirty {
             redraw_state.request_immediate();
         }
@@ -517,7 +530,10 @@ fn event_loop(
                 redraw_state.request_immediate();
             }
         }
-        if let Some(path) = files.first().filter(|_| !app.gb_pair.open) {
+        if let Some(path) = files
+            .first()
+            .filter(|_| !app.gb_pair.open && !app.lynx_link.open)
+        {
             app.request_open(path);
             // The new runtime did not exist during this iteration's pump.
             redraw_state.request_immediate();
@@ -723,6 +739,7 @@ struct Desktop<I = SdlInput> {
     hack_browser: Option<hack_browser::Browser>,
     game: Option<Running>,
     gb_pair: gb_pair::LinkDesk,
+    lynx_link: lynx_link::LinkDesk,
     /// The compare view's screen 2, beside `game` (issue #291).
     compare: Option<compare::Compare>,
     compare_picker: Option<Receiver<FileChoice>>,
@@ -962,6 +979,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             hack_browser: None,
             game: None,
             gb_pair: gb_pair::LinkDesk::default(),
+            lynx_link: lynx_link::LinkDesk::default(),
             compare: None,
             compare_picker: None,
             gates: compare::Gates::default(),

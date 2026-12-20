@@ -47,6 +47,7 @@ pub(crate) enum AuxiliarySave {
     CdBram,
     XbandGame,
     LynxNvram,
+    LynxLink(top_session::LynxSeat, top_session::LynxSaveStore),
     SnesRtc,
 }
 
@@ -176,6 +177,21 @@ fn setup<S: RuntimeSession + 'static>(
                     }
                     return Err(error);
                 }
+            }
+        }
+    }
+    for (seat, store, path) in session.lynx_link_save_paths() {
+        match SaveWorker::start_writing(path) {
+            Ok(worker) => {
+                let mut save = SaveRam::new(GgSeat::A, worker);
+                save.auxiliary = Some(AuxiliarySave::LynxLink(seat, store));
+                saves.push(save);
+            }
+            Err(error) => {
+                for save in saves {
+                    let _ = save.worker.close();
+                }
+                return Err(error);
             }
         }
     }
@@ -770,6 +786,9 @@ impl Driver<'_> {
             Command::Resume => self.resume(),
             Command::SetBindings(bindings) => {
                 self.update_input(|input| input.set_bindings(bindings));
+            }
+            Command::SetSeatBindings { seats, bindings } => {
+                self.update_input(|input| input.set_seat_bindings(seats, bindings));
             }
             Command::ConfigureInput(bindings, profiles) => {
                 self.update_input(|input| input.configure(bindings, profiles));
@@ -1934,6 +1953,7 @@ impl Driver<'_> {
             tape: self.session.tape(),
             slot_ready: self.session.slot_ready(),
             gg_audio_focus: self.session.gg_audio_focus(),
+            lynx_audio_focus: self.session.lynx_audio_focus(),
             neogeo: self.session.neogeo_status(),
             ..self.status
         };
@@ -2059,6 +2079,9 @@ impl SaveRam {
             Some(AuxiliarySave::LynxNvram) => session
                 .lynx_nvram_write()
                 .map(|(id, bytes)| (id, bytes, false)),
+            Some(AuxiliarySave::LynxLink(seat, store)) => session
+                .lynx_link_save_write(seat, store)
+                .map(|(id, bytes)| (id, bytes, false)),
             None => session
                 .save_ram_write_at(self.seat)
                 .map(|(id, bytes)| (id, bytes, false)),
@@ -2091,6 +2114,9 @@ impl SaveRam {
                 Some(AuxiliarySave::CdBram) => session.acknowledge_cd_bram(id, ack),
                 Some(AuxiliarySave::XbandGame) => session.acknowledge_xband_game(id, ack),
                 Some(AuxiliarySave::LynxNvram) => session.acknowledge_lynx_nvram(id, ack),
+                Some(AuxiliarySave::LynxLink(seat, store)) => {
+                    session.acknowledge_lynx_link_save(seat, store, id, ack);
+                }
                 Some(AuxiliarySave::SnesRtc) => session.acknowledge_snes_rtc(id, ack),
                 None => session.acknowledge_save_ram_at(self.seat, id, ack),
             }

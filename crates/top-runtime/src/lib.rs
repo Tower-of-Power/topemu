@@ -153,6 +153,11 @@ pub enum Command {
     /// Replace the bindings the input view samples, from the next field.
     /// Without an input view this does nothing.
     SetBindings(Vec<input::Binding>),
+    /// Replace multi-seat host control routing (`2..=8` seats) from the next field.
+    SetSeatBindings {
+        seats: u8,
+        bindings: Vec<input::SeatBinding>,
+    },
     ConfigureInput(Vec<input::Binding>, input::ProfileBindings),
     /// Run to the next field boundary or debugger stop while host-paused.
     /// The reply follows frame publication and any stop notification.
@@ -334,6 +339,7 @@ pub struct Status {
     pub digests: Option<top_session::FrameDigests>,
     pub mld: Option<mld::Status>,
     pub gg_audio_focus: Option<top_session::GgSeat>,
+    pub lynx_audio_focus: Option<top_session::LynxSeat>,
     pub integrity: bool,
     /// External/debug writes have been admitted in this session. Sticky across loads and rewind.
     pub debug_modified: bool,

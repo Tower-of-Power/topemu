@@ -59,6 +59,25 @@ pub enum Port {
     Two,
 }
 
+/// One host control bound to one button on a multi-seat console (`seat` in `0..8`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SeatBinding {
+    pub control: Control,
+    pub seat: u8,
+    pub button: Button,
+}
+
+impl SeatBinding {
+    #[must_use]
+    pub const fn new(control: Control, seat: u8, button: Button) -> Self {
+        Self {
+            control,
+            seat,
+            button,
+        }
+    }
+}
+
 /// The desktop's independent controller maps.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Layout {
@@ -824,6 +843,7 @@ pub struct Input {
     pbc: bool,
     previous_devices: [Option<u32>; 2],
     linked_game_gears: bool,
+    seat_bindings: Option<(u8, Vec<SeatBinding>)>,
     keyboard_capacity: usize,
     adapter_keys: BTreeMap<(usize, u16), u8>,
     atari: atari::State,
@@ -860,6 +880,7 @@ impl Input {
             pbc: false,
             previous_devices: [None; 2],
             linked_game_gears: false,
+            seat_bindings: None,
             keyboard_capacity: 16,
             adapter_keys: BTreeMap::new(),
             atari: atari::State::default(),
@@ -907,6 +928,17 @@ impl Input {
     pub fn with_linked_game_gears(mut self) -> Self {
         self.linked_game_gears = true;
         self
+    }
+
+    /// Route host controls to `2..=8` multi-seat console ports (`0..seats`).
+    #[must_use]
+    pub fn with_seat_bindings(mut self, seats: u8, bindings: Vec<SeatBinding>) -> Self {
+        self.seat_bindings = Some((seats.clamp(2, 8), bindings));
+        self
+    }
+
+    pub(crate) fn set_seat_bindings(&mut self, seats: u8, bindings: Vec<SeatBinding>) {
+        self.seat_bindings = Some((seats.clamp(2, 8), bindings));
     }
 
     /// Sample the converter's independent Pause transitions in poll order.
@@ -960,6 +992,51 @@ impl Input {
         }
         self.last_field = Some(field);
         self.observe_devices(devices);
+        if let Some((seats, seat_bindings)) = &self.seat_bindings {
+            let count = usize::from(*seats).min(8);
+            let seat_masks = |pressed: &BTreeSet<Control>| {
+                let mut masks = [0u16; 8];
+                for binding in seat_bindings {
+                    let seat = usize::from(binding.seat);
+                    if seat < count && pressed.contains(&binding.control) {
+                        masks[seat] |= 1 << (binding.button as u8);
+                    }
+                }
+                masks
+            };
+            let pad = |seat: usize, buttons| HostEvent {
+                at: Some(cut),
+                kind: HostEventKind::Pad {
+                    port: u32::try_from(seat).expect("seat index fits u32"),
+                    buttons,
+                },
+            };
+            let mut levels = seat_masks(&self.pressed);
+            let mut sent = [false; 8];
+            let mut result = Ok(());
+            self.provider.poll(field, &mut |change| {
+                apply_change(&mut self.pressed, change);
+                let next = seat_masks(&self.pressed);
+                for seat in 0..count {
+                    if next[seat] != levels[seat] {
+                        result = result.and_then(|()| push(pad(seat, next[seat])));
+                        sent[seat] = true;
+                    }
+                }
+                levels = next;
+            });
+            result?;
+            for (seat, buttons) in seat_masks(&self.pressed)
+                .into_iter()
+                .take(count)
+                .enumerate()
+            {
+                if !sent[seat] {
+                    push(pad(seat, buttons))?;
+                }
+            }
+            return Ok(());
+        }
         if self.layout == Layout::Atari2600 {
             return self.latch_atari(field, cut, devices, push);
         }
@@ -1916,6 +1993,57 @@ mod gun_tests {
             .unwrap();
         assert_eq!(events.len(), 6);
         assert_eq!(events[5].at, Some(Time::md(100)));
+    }
+
+    #[test]
+    fn multi_seat_bindings_route_controllers_independently_across_eight_seats() {
+        let mut script = ScriptedInput::default();
+        // Press A on gamepad 0 (Seat A), B on key 0x11 (Seat B), and Start on gamepad 7 (Seat H).
+        script.push(
+            0,
+            ControlChange {
+                control: Control::Gamepad(0, Button::A),
+                pressed: true,
+            },
+        );
+        script.push(
+            0,
+            ControlChange {
+                control: Control::Key(0x11),
+                pressed: true,
+            },
+        );
+        script.push(
+            0,
+            ControlChange {
+                control: Control::Gamepad(7, Button::Start),
+                pressed: true,
+            },
+        );
+        let bindings = vec![
+            SeatBinding::new(Control::Gamepad(0, Button::A), 0, Button::A),
+            SeatBinding::new(Control::Key(0x11), 1, Button::B),
+            SeatBinding::new(Control::Gamepad(7, Button::Start), 7, Button::Start),
+        ];
+        let mut input =
+            Input::for_layout(script, Vec::new(), Layout::Lynx).with_seat_bindings(8, bindings);
+        let mut events = Vec::new();
+        input
+            .latch(0, Time::lynx(0), [None; 2], |ev| {
+                events.push(ev);
+                Ok(())
+            })
+            .unwrap();
+        let pad_for = |port: u32| {
+            events.iter().rev().find_map(|ev| match ev.kind {
+                HostEventKind::Pad { port: p, buttons } if p == port => Some(buttons),
+                _ => None,
+            })
+        };
+        assert_eq!(pad_for(0), Some(1 << (Button::A as u8)));
+        assert_eq!(pad_for(1), Some(1 << (Button::B as u8)));
+        assert_eq!(pad_for(2), Some(0));
+        assert_eq!(pad_for(7), Some(1 << (Button::Start as u8)));
     }
 }
 
