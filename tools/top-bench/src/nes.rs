@@ -714,11 +714,11 @@ pub(super) fn run(scenario: Scenario, opts: &Options, cpu: Option<usize>) -> Res
 
     let play = measure_play(&mut sys, opts, &mut arenas)?;
 
-    sys.load(&checkpoint)
+    sys.load(&mut checkpoint)
         .map_err(|err| Error::Bench(format!("NES restore slot for AUD1: {err:?}")))?;
     let audio = verify_audio_replay(&mut sys, &play.frame_cuts, play.end_cut, play.state_hash)?;
 
-    sys.load(&checkpoint)
+    sys.load(&mut checkpoint)
         .map_err(|err| Error::Bench(format!("NES restore slot for Inspect trace: {err:?}")))?;
     let trace = measure_inspect_trace(
         &mut sys,
@@ -728,7 +728,7 @@ pub(super) fn run(scenario: Scenario, opts: &Options, cpu: Option<usize>) -> Res
         play.state_hash,
     )?;
 
-    sys.load(&checkpoint)
+    sys.load(&mut checkpoint)
         .map_err(|err| Error::Bench(format!("NES restore slot for Inspect armed-miss: {err:?}")))?;
     let armed = measure_inspect_armed_miss(&mut sys, opts, play.end_cut, play.state_hash)?;
 
@@ -855,7 +855,7 @@ mod tests {
                 assert!(sys.peek_cpu(fixture::SCROLL_X_ADDR) >= 3);
             }
 
-            sys.load(&checkpoint).unwrap();
+            sys.load(&mut checkpoint).unwrap();
             let audio =
                 verify_audio_replay(&mut sys, &play.frame_cuts, play.end_cut, play.state_hash)
                     .unwrap();
@@ -864,7 +864,7 @@ mod tests {
                 assert!(audio.non_silent, "DMC DMA scene must emit non-silent PCM");
             }
 
-            sys.load(&checkpoint).unwrap();
+            sys.load(&mut checkpoint).unwrap();
             let trace = measure_inspect_trace(
                 &mut sys,
                 &opts,
@@ -875,7 +875,7 @@ mod tests {
             .unwrap();
             assert!(trace.work > 0);
 
-            sys.load(&checkpoint).unwrap();
+            sys.load(&mut checkpoint).unwrap();
             let armed =
                 measure_inspect_armed_miss(&mut sys, &opts, play.end_cut, play.state_hash).unwrap();
             assert_eq!(armed.work, trace.work);

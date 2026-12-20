@@ -495,7 +495,7 @@ fn assemble_heavy_oam_dmc_dma() -> (Vec<u8>, u16, u16) {
         .sta_zp(ZP_READY);
 
     // Main loop: after each NMI, run 16 full 8-bit strobe/shift polls of $4016
-    // and $4017 (~2,560 cycles) so rate-$F DMC DMA overlaps controller reads
+    // and $4017 (~3,745 cycles) so rate-$F DMC DMA overlaps controller reads
     // multiple times per frame.
     asm.label("wait_nmi");
     asm.lda_zp(ZP_NMI_FLAG)
