@@ -21,7 +21,8 @@ use super::{
     machine::{BEHAVIOUR_EPOCH, POLICY, Tdo, TdoMachine},
     pbus_chain::{PBUS_CHUNK, PBUS_VERSION, TdoPbusState},
     xbus::{
-        DRIVE_CHUNK, DRIVE_VERSION, EmptyDriveState, XBUS_CHUNK, XBUS_VERSION, XbusFabricState,
+        DRIVE_CHUNK, DRIVE_VERSION, MeiDriveState, TdoDisc, XBUS_CHUNK, XBUS_VERSION,
+        XbusFabricState,
     },
 };
 use crate::System;
@@ -48,20 +49,26 @@ const MAX_CPU_B_TICKS: u64 = 4 * (0x1F + 2);
 /// Construction-bound machine identity parameters for `TdoMachine`.
 pub struct TdoParameters {
     pub(super) config: TdoConfig,
-    media: [Medium; 2],
+    pub(super) has_disc: bool,
+    pub(super) disc_lead_out: u32,
+    media: [Medium; 3],
     media_len: usize,
-    identity_bytes: [u8; 80],
+    identity_bytes: [u8; 113],
 }
 
 impl TdoParameters {
     #[must_use]
-    pub(super) fn new(config: TdoConfig, firmware: &TdoFirmware) -> Self {
+    pub(super) fn new(config: TdoConfig, firmware: &TdoFirmware, disc: Option<&TdoDisc>) -> Self {
         let timebase = TdoTimebase::new(config.profile.standard());
         let standard_tag = match config.profile.standard() {
             TdoStandard::Ntsc => 0,
             TdoStandard::Pal => 1,
         };
-        let mut identity_bytes = [0u8; 80];
+        let (has_disc, disc_lead_out, disc_hash) = match disc {
+            Some(mounted) => (true, mounted.lead_out(), mounted.manifest_digest()),
+            None => (false, 0, [0; 32]),
+        };
+        let mut identity_bytes = [0u8; 113];
         identity_bytes[0] = config.profile as u8;
         identity_bytes[1] = config.profile.asic() as u8;
         identity_bytes[2] = standard_tag;
@@ -73,36 +80,38 @@ impl TdoParameters {
         let rom2_hash = firmware.rom2_sha256().unwrap_or([0; 32]);
         identity_bytes[46..78].copy_from_slice(&rom2_hash);
         // Bytes 78..80 reserved zero for tie policy / future extensions.
+        identity_bytes[80] = u8::from(has_disc);
+        identity_bytes[81..113].copy_from_slice(&disc_hash);
 
-        let rom1_medium = Medium {
+        let mut media = core::array::from_fn(|_| Medium {
+            hash: [0; 32],
+            len: 0,
+        });
+        let mut media_len = 0;
+        media[media_len] = Medium {
             hash: firmware.rom1_sha256(),
             len: ROM_LEN as u64,
         };
-        let (media, media_len) = match firmware.rom2_sha256() {
-            Some(hash) => (
-                [
-                    rom1_medium,
-                    Medium {
-                        hash,
-                        len: ROM_LEN as u64,
-                    },
-                ],
-                2,
-            ),
-            None => (
-                [
-                    rom1_medium,
-                    Medium {
-                        hash: [0; 32],
-                        len: 0,
-                    },
-                ],
-                1,
-            ),
-        };
+        media_len += 1;
+        if let Some(hash) = firmware.rom2_sha256() {
+            media[media_len] = Medium {
+                hash,
+                len: ROM_LEN as u64,
+            };
+            media_len += 1;
+        }
+        if has_disc {
+            media[media_len] = Medium {
+                hash: disc_hash,
+                len: u64::from(disc_lead_out).saturating_mul(2352),
+            };
+            media_len += 1;
+        }
 
         Self {
             config,
+            has_disc,
+            disc_lead_out,
             media,
             media_len,
             identity_bytes,
@@ -149,7 +158,8 @@ impl TdoParameters {
     }
 }
 
-/// Complete scalar snapshot of a [`TdoMachine`], including the PBUS link.
+/// Complete scalar snapshot of a [`TdoMachine`], covering all seven
+/// ADR-0026 chunks (`TDOB`, `ARM6`, `MADA`, `CLIO`, `TXBS`, `TDRV`, `TPBS`).
 ///
 /// Deliberately does NOT implement `Default` (ADR-0007 C6).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
@@ -165,7 +175,7 @@ pub struct TdoScalars {
     #[id(5)]
     pub xbus: XbusFabricState,
     #[id(6)]
-    pub drive: EmptyDriveState,
+    pub drive: MeiDriveState,
     /// Control-port link and joypad latches.
     #[id(7)]
     pub pbus: TdoPbusState,
@@ -219,7 +229,7 @@ impl Stateful for TdoMachine {
         self.bus
             .drive
             .load_state(src.drive)
-            .expect("validated empty drive state");
+            .expect("validated MEI drive state");
     }
 
     fn describe_instances<W: Put>(w: &mut W) {
@@ -228,7 +238,7 @@ impl Stateful for TdoMachine {
         describe::<MadamState>(w, MADAM_PATH, top_madam::CHUNK, top_madam::VERSION);
         describe::<ClioState>(w, CLIO_PATH, top_clio::CHUNK, top_clio::VERSION);
         describe::<XbusFabricState>(w, XBUS_PATH, XBUS_CHUNK, XBUS_VERSION);
-        describe::<EmptyDriveState>(w, DRIVE_PATH, DRIVE_CHUNK, DRIVE_VERSION);
+        describe::<MeiDriveState>(w, DRIVE_PATH, DRIVE_CHUNK, DRIVE_VERSION);
         describe::<TdoPbusState>(w, PBUS_PATH, PBUS_CHUNK, PBUS_VERSION);
     }
 
@@ -242,13 +252,14 @@ impl Stateful for TdoMachine {
         hash(&mut f, PBUS_PATH, PBUS_CHUNK, &s.pbus);
     }
 
-    fn validate(s: &TdoScalars, _config: &TdoParameters) -> Result<(), StateError> {
+    fn validate(s: &TdoScalars, config: &TdoParameters) -> Result<(), StateError> {
         s.board.validate()?;
         Arm60::validate(&s.arm, &Self::arm_config())?;
         s.madam.validate()?;
         s.clio.validate()?;
         s.xbus.validate()?;
-        s.drive.validate()?;
+        s.drive
+            .validate_with_disc(config.has_disc, config.disc_lead_out)?;
         s.pbus.validate()?;
         let grant = s.madam.pbus_effect();
         if (s.pbus.frame_open() && !s.madam.pbus_requested())
@@ -259,6 +270,9 @@ impl Stateful for TdoMachine {
             || (s.board.arm_retry_at.is_some() && s.board.arm_retry_at != grant)
             || ((s.board.in_flight_active || s.board.arm_swap_locked)
                 && s.board.arm_swap_locked != matches!(s.board.in_flight_kind, 6 | 7))
+            || (s.xbus.dma_active
+                && !s.xbus.dma_write
+                && s.xbus.dma_generation != s.drive.media_generation)
         {
             return Err(StateError::InvalidScalar);
         }
@@ -291,16 +305,18 @@ impl Stateful for TdoMachine {
     }
 
     fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
-        // Strictly ascending (path, key): ([0,0,0,0], 16..=18).
+        // Strictly ascending (path, key): ([0,0,0,0], 16..=18), ([5,1,0,0], 1).
         f(&self.bus.dram);
         f(&self.bus.vram);
         f(&self.bus.nvram);
+        f(&self.bus.drive_buf);
     }
 
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
         f(&mut self.bus.dram);
         f(&mut self.bus.vram);
         f(&mut self.bus.nvram);
+        f(&mut self.bus.drive_buf);
     }
 }
 
@@ -440,6 +456,8 @@ impl System<Tdo> {
         let params = &self.machine.sys.parameters;
         let identity_copy = TdoParameters {
             config: params.config,
+            has_disc: params.has_disc,
+            disc_lead_out: params.disc_lead_out,
             media: params.media.each_ref().map(|medium| Medium {
                 hash: medium.hash,
                 len: medium.len,
