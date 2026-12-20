@@ -2402,6 +2402,7 @@ mod guest_sleep_tests {
         // The modeled CPUSLEEP strobe checks Suzy eligibility. Inject the
         // sleeping latch directly through Mikey to exercise the state the
         // watchdog is meant to catch, with Suzy idle on the board.
+        bus.mikey.write(0x90, 0, false); // SDONEACK clears power-on done latch.
         bus.mikey.write(0x91, 0, true);
         assert!(bus.sleep_without_wake_source());
 

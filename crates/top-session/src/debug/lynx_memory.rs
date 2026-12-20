@@ -1626,6 +1626,7 @@ impl LynxEditState {
 
 #[cfg(test)]
 mod tests {
+    use alloc::vec;
     use core::num::NonZeroU64;
 
     use top_core::{
@@ -1640,8 +1641,9 @@ mod tests {
         DebugError, Effect, EffectSink, EnhancementClass, ExecutionPhase, FrameOutputs, LastWriter,
         MemorySearchEndian, MemorySearchFormat, MemorySearchInitial, MemorySearchRefinement,
         MemorySearchRequest, MemorySearchSignedness, MemorySearchWidth, MutationChange,
-        MutationOrigin, PcmBatch, Probe, RegisterPoke, Rule, RuleAction, RuleSelector, RunControl,
-        RunOutcome, Time, TraceConfig, VideoOut, WriterOrigin, lynx as api,
+        MutationOrigin, PcmBatch,
+        RegisterPoke, Rule, RuleAction, RuleSelector, RunControl, RunOutcome, Time, TraceConfig,
+        VideoOut, WriterOrigin, lynx as api,
     };
 
     use crate::{IntegrityClaim, LynxCollectorFlags, LynxInitialSaves, LynxSession};

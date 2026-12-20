@@ -326,6 +326,8 @@ pub struct FieldPrefix {
     lines: usize,
     spans: usize,
     codes: usize,
+    last_line_spans: u32,
+    last_span_count: u16,
     complete: bool,
 }
 
@@ -377,6 +379,16 @@ impl<'a> FieldWriter<'a> {
             lines: self.nl,
             spans: self.ns,
             codes: self.nc,
+            last_line_spans: if self.nl != 0 {
+                self.lines[self.nl - 1].span_count
+            } else {
+                0
+            },
+            last_span_count: if self.ns != 0 {
+                self.spans[self.ns - 1].count
+            } else {
+                0
+            },
             complete: self.complete,
         }
     }
@@ -386,6 +398,12 @@ impl<'a> FieldWriter<'a> {
         self.nl = prefix.lines.min(self.lines.len());
         self.ns = prefix.spans.min(self.spans.len());
         self.nc = prefix.codes.min(self.codes.len());
+        if self.nl != 0 && self.nl == prefix.lines {
+            self.lines[self.nl - 1].span_count = prefix.last_line_spans;
+        }
+        if self.ns != 0 && self.ns == prefix.spans {
+            self.spans[self.ns - 1].count = prefix.last_span_count;
+        }
         self.complete = prefix.complete
             && (self.nl, self.ns, self.nc) == (prefix.lines, prefix.spans, prefix.codes);
     }
@@ -852,5 +870,87 @@ mod tests {
             SOURCES.map(|source| source as u8),
             [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
         );
+    }
+
+    #[test]
+    fn mid_span_resume_restores_merged_counts_and_line_span_count() {
+        let mut lines = [SourceLine::default(); 2];
+        let mut spans = [SourceSpan::default(); 4];
+        let mut codes = [PixelCode(0); 8];
+        let mut ref_lines = [SourceLine::default(); 2];
+        let mut ref_spans = [SourceSpan::default(); 4];
+        let mut ref_codes = [PixelCode(0); 8];
+
+        let mut writer = FieldWriter::new(&mut lines, &mut spans, &mut codes);
+        writer.span(
+            Span {
+                raster: 0,
+                start: 100,
+                period: 12,
+            },
+            &[PixelCode(1), PixelCode(2)],
+        );
+        let prefix = writer.prefix();
+        // Append contiguous pixels that merge into span 0, then a second span on the same line.
+        writer.span(
+            Span {
+                raster: 0,
+                start: 124,
+                period: 12,
+            },
+            &[PixelCode(3), PixelCode(4)],
+        );
+        writer.span(
+            Span {
+                raster: 0,
+                start: 200,
+                period: 12,
+            },
+            &[PixelCode(5)],
+        );
+        // Rewind back to prefix and replay the exact remaining suffix.
+        writer.resume(prefix);
+        writer.span(
+            Span {
+                raster: 0,
+                start: 124,
+                period: 12,
+            },
+            &[PixelCode(3), PixelCode(4)],
+        );
+        writer.span(
+            Span {
+                raster: 0,
+                start: 200,
+                period: 12,
+            },
+            &[PixelCode(5)],
+        );
+        let resumed = writer.finish_source(INFO, SourceId::LynxLcd, 100);
+
+        let mut reference = FieldWriter::new(&mut ref_lines, &mut ref_spans, &mut ref_codes);
+        reference.span(
+            Span {
+                raster: 0,
+                start: 100,
+                period: 12,
+            },
+            &[PixelCode(1), PixelCode(2), PixelCode(3), PixelCode(4)],
+        );
+        reference.span(
+            Span {
+                raster: 0,
+                start: 200,
+                period: 12,
+            },
+            &[PixelCode(5)],
+        );
+        let straight = reference.finish_source(INFO, SourceId::LynxLcd, 100);
+
+        assert_eq!(resumed.lines, straight.lines);
+        assert_eq!(resumed.spans, straight.spans);
+        assert_eq!(resumed.codes, straight.codes);
+        assert_eq!(resumed.digest(), straight.digest());
+        assert!(resumed.digest().is_some());
     }
 }

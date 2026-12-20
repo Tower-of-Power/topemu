@@ -61,7 +61,7 @@ mod snes_mutation;
 pub(crate) mod snes_stack;
 pub(crate) mod snes_symbols;
 mod snes_tools;
-mod source;
+pub(crate) mod source;
 pub(crate) mod tdo_audio;
 pub(crate) mod tdo_system;
 pub(crate) mod tdo_video;

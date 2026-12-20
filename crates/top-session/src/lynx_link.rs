@@ -398,7 +398,7 @@ impl LynxLinkSession {
     ///
     /// # Errors
     /// Refuses invalid topology, invalid media or saves, and unqualified claims.
-    pub fn boot<'a, 'rom>(
+    pub fn boot<'a, 'rom: 'a>(
         seats: impl IntoIterator<Item = LynxLinkSeatBoot<'a, 'rom>>,
         anchor: LynxSeat,
         claim: Option<IntegrityClaim>,

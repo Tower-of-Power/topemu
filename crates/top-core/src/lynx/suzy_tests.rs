@@ -211,6 +211,7 @@ fn lynx_tie_suzy_ram_write_and_lcd_dma_burst() {
         // Keep the CPU at a grant boundary when injecting the sleep request.
         s.machine.sys.bus.board.bus_until = 3_101;
         until(&mut s, 3_101);
+        s.machine.sys.bus.board.bus_until = 3_101;
         prepare(&mut s, 4);
         launch(&mut s);
         s

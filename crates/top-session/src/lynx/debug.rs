@@ -13,14 +13,13 @@ use top_core::{
     },
 };
 use top_host_api::{
-    AccessKind, AccessSpace, AddressSpace, BeamPosition, CdlConfig, CdlFlags, CdlSummary, DebugCpu,
-    DebugError, DebugStop, FreezeEntry, LYNX_SCB_STEP_EVENT, LastWriter, ListingLine, Location,
-    LynxAudioMix, LynxAudioView, LynxBufferFlipLog, LynxBufferFollowMode, LynxBufferView,
-    LynxEventsView, LynxMikeyView, LynxScbLaunch, MemorySearchPage, MemorySearchRefinement,
-    MemorySearchRequest, MemorySearchRevision, MemorySearchSummary, MutationOrigin, Probe,
-    ProfilerView, Register, RegisterPoke, Rule, RuleHit, RuleId, RuleSelector, RuleStatus,
-    RuleTrigger, SourceId, SourceView, StepUnit, StopDetail, StopReason, Time, TraceConfig,
-    TraceCpuMask, TraceLogView, TranscriptView, lynx as api,
+    AddressSpace, BeamPosition, CdlConfig, CdlFlags, CdlSummary, DebugCpu, DebugError, DebugStop,
+    FreezeEntry, LastWriter, ListingLine, Location, LynxAudioMix, LynxAudioView, LynxBufferFlipLog,
+    LynxBufferFollowMode, LynxBufferView, LynxEventsView, LynxMikeyView, LynxScbLaunch,
+    MemorySearchPage, MemorySearchRefinement, MemorySearchRequest, MemorySearchRevision,
+    MemorySearchSummary, MutationOrigin, Probe, ProfilerView, Register, RegisterPoke, Rule,
+    RuleHit, RuleId, RuleSelector, RuleStatus, SourceId, SourceView, StepUnit, StopDetail,
+    StopReason, Time, TraceConfig, TraceCpuMask, TraceLogView, TranscriptView, lynx as api,
 };
 use top_probe::{listing::Cpu, m65sc02, symbols::Symbols};
 
@@ -289,7 +288,7 @@ impl LynxSession {
     /// # Errors
     /// Refuses an active integrity claim.
     pub fn lynx_audio_panel(&self) -> Result<LynxAudioView, DebugError> {
-        self.gate.check()?;
+        self.gate.check().map_err(|_| DebugError::Refused)?;
         let monitor = self
             .debugger
             .as_ref()
@@ -1872,7 +1871,7 @@ impl Probe for LynxSession {
     }
 
     fn set_lynx_audio_mix(&mut self, mix: LynxAudioMix) -> Result<(), DebugError> {
-        self.gate.check()?;
+        self.gate.check().map_err(|_| DebugError::Refused)?;
         let monitor = self
             .debugger
             .as_mut()
