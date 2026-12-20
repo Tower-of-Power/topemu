@@ -108,7 +108,7 @@ pub struct MasterVolumePage {
 pub struct AudioLatencyPage {
     pub requested_ms: u32,
     pub effective_ms: Option<u32>,
-    pub fallback_note: Option<String>,
+    pub fallback_note: Option<&'static str>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -2532,19 +2532,28 @@ fn master_volume_page(ui: &mut Ui, volume: &MasterVolumePage, edits: &mut Vec<Se
 }
 
 fn audio_latency_page(ui: &mut Ui, latency: &AudioLatencyPage, edits: &mut Vec<SettingsEdit>) {
-    const CHOICES: [(u32, &str); 3] = [(60, "60 ms (default)"), (40, "40 ms"), (30, "30 ms")];
+    const DEFAULT_MS: u32 = 60;
+    const TARGETS: [u32; 3] = [60, 40, 30];
+    let label_for = |ms: u32| {
+        if ms == DEFAULT_MS {
+            format!("{ms} ms (default)")
+        } else {
+            format!("{ms} ms")
+        }
+    };
     let mut target = latency.requested_ms;
-    let selected = CHOICES
-        .iter()
-        .find_map(|&(ms, label)| (ms == target).then_some(label))
-        .unwrap_or(CHOICES[0].1);
+    let selected = label_for(if TARGETS.contains(&target) {
+        target
+    } else {
+        DEFAULT_MS
+    });
     ui.add_space(12.);
     ui.label(text::label("Buffer target"));
     let choice = ComboBox::from_id_salt("audio buffer target")
         .selected_text(selected)
         .show_ui(ui, |ui| {
-            for (ms, label) in CHOICES {
-                ui.selectable_value(&mut target, ms, label);
+            for ms in TARGETS {
+                ui.selectable_value(&mut target, ms, label_for(ms));
             }
         });
     focus_ring(ui, &choice.response);
@@ -2553,7 +2562,7 @@ fn audio_latency_page(ui: &mut Ui, latency: &AudioLatencyPage, edits: &mut Vec<S
     }
     if let Some(effective) = latency.effective_ms {
         ui.label(format!("Active target: {effective} ms"));
-        if let Some(note) = &latency.fallback_note {
+        if let Some(note) = latency.fallback_note {
             ui.colored_label(ui.visuals().warn_fg_color, note);
         }
     }

@@ -154,17 +154,17 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     fn set_audio_buffer_target(&mut self, target: AudioBufferTarget) {
         self.config.settings.audio_buffer_target = target;
         self.audio_config.buffer_target = target;
-        let mut error = None;
+        let mut errors = Vec::new();
         for game in self.game.iter_mut().chain(
             self.compare
                 .iter_mut()
                 .map(super::compare::Compare::running_mut),
         ) {
             if let Err(failed) = game.core.send(Command::SetAudioBufferTarget(target)) {
-                error = Some(failed);
+                errors.push(failed);
             }
         }
-        if let Some(error) = error {
+        for error in errors {
             self.report(error);
         }
         self.defer_config_save();

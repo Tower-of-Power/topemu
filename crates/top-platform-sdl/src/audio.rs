@@ -146,6 +146,7 @@ impl SdlAudioOutput {
 /// Keeps SDL audio alive on the main thread while the runtime owns the consumer.
 pub struct SdlAudio {
     playback: Shared,
+    /// Device buffer size reported by `SDL_GetAudioDeviceFormat`, in sample frames.
     buffer_samples: Option<u32>,
     output: SdlAudioOutput,
 }
@@ -287,6 +288,7 @@ impl SdlAudio {
         self.output.0.subsystem.current_audio_driver()
     }
 
+    /// Device buffer size reported by SDL, in sample frames despite the legacy name.
     #[must_use]
     pub const fn buffer_samples(&self) -> Option<u32> {
         self.buffer_samples

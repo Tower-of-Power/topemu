@@ -46,6 +46,12 @@ pub fn save_prepared_ngcd_card_if_blank(
     profile: Profile,
     image: &[u8; CARD_LEN],
 ) -> io::Result<PathBuf> {
+    if !ngcd_card_is_blank(save_dir, profile)? {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "Neo Geo CD memory card is not blank",
+        ));
+    }
     let path = card_path(save_dir, profile);
     let (mut card, _) = ProfileCard::open(&path)?;
     card.replace_if_blank(&path, image)?;

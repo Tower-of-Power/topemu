@@ -111,6 +111,9 @@ pub fn is_blank_card(bytes: &[u8]) -> bool {
 /// [`UNIVERSE_CDZ_CARD_PREP_INPUTS`] so Universe BIOS CD writes `SYSTEM = CDZ`
 /// itself. Never patches card bytes directly.
 ///
+/// The caller is responsible for verifying that `firmware` is Universe BIOS CD
+/// 3.2 or 3.3 before calling this helper.
+///
 /// # Errors
 /// Reports a non-CDZ profile, boot or input failure, an early run stop, or a
 /// player run whose resulting card does not have the CDZ bit saved.

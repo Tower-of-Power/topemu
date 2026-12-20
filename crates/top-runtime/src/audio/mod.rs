@@ -245,9 +245,7 @@ pub enum AudioBand {
 }
 
 /// Nominal average fill of the host playback ring.
-#[derive(
-    Clone, Copy, Debug, Default, Eq, PartialEq, Ord, PartialOrd, serde::Deserialize, serde::Serialize,
-)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub enum AudioBufferTarget {
     #[default]
     #[serde(rename = "60")]
@@ -346,7 +344,7 @@ impl AudioConfig {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct AudioStatus {
     pub device_rate: u32,
     pub band: AudioBand,
@@ -363,6 +361,28 @@ pub struct AudioStatus {
     pub device_buffer_frames: Option<u32>,
 }
 
+impl Default for AudioStatus {
+    fn default() -> Self {
+        let default_ms = AudioBufferTarget::default().ms();
+        Self {
+            device_rate: 0,
+            band: AudioBand::default(),
+            fill: 0,
+            target: 0,
+            capacity: 0,
+            primed: false,
+            underruns: 0,
+            requested_target_ms: default_ms,
+            effective_target_ms: default_ms,
+            fallback: None,
+            device_buffer_frames: None,
+        }
+    }
+}
+
+const UNDERRUN_WINDOW: Duration = Duration::from_secs(2);
+const CLEAN_STEP_DOWN: Duration = Duration::from_secs(30);
+
 fn target_frames(rate: NonZeroU32, target: AudioBufferTarget) -> usize {
     usize::try_from((u64::from(rate.get()) * u64::from(target.ms())).div_ceil(1000)).unwrap()
 }
@@ -370,7 +390,7 @@ fn target_frames(rate: NonZeroU32, target: AudioBufferTarget) -> usize {
 fn min_safe_target_frames(rate: NonZeroU32, pull_frames: u32) -> u64 {
     let rate = u64::from(rate.get());
     // Reserve half a 60 Hz field and 2 ms of scheduling headroom.
-    u64::from(pull_frames) + rate / 120 + rate / 500
+    u64::from(pull_frames) + rate.div_ceil(120) + rate.div_ceil(500)
 }
 
 fn validate_target(
@@ -511,7 +531,7 @@ impl Audio {
             self.clean_since = None;
             if self
                 .underrun_window_start
-                .is_none_or(|start| now.saturating_sub(start) > Duration::from_secs(2))
+                .is_none_or(|start| now.saturating_sub(start) > UNDERRUN_WINDOW)
             {
                 self.underrun_window_start = Some(now);
                 self.underrun_window_count = 0;
@@ -527,7 +547,7 @@ impl Audio {
             }
         } else if self.effective_target != self.validated_target {
             let clean = *self.clean_since.get_or_insert(now);
-            if now.saturating_sub(clean) >= Duration::from_secs(30) {
+            if now.saturating_sub(clean) >= CLEAN_STEP_DOWN {
                 // Every temporary increase is at least one tier above validation.
                 let next = if self.effective_target == AudioBufferTarget::Ms60 {
                     AudioBufferTarget::Ms40
@@ -717,6 +737,7 @@ impl PcmQueue {
 
     #[allow(clippy::cast_precision_loss)] // Host estimate only. Resampler phase remains exact.
     fn expected_output(&self, device_rate: NonZeroU32, base: f64) -> f64 {
+        // Excludes the live ±0.5% rate correction intentionally; it is second-order.
         if base <= 0.0 {
             return 0.0;
         }

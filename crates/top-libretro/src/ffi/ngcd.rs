@@ -493,6 +493,7 @@ impl Core {
                     self.diagnostic(abi::LogLevel::Info, &format!("For a card shared across games, use the Neo Geo CD console + disc subsystem or set the frontend save path to {key}."));
                 }
                 if universe_cdz_hint {
+                    // Intentionally ungated here because the libretro frontend owns card persistence.
                     self.diagnostic(abi::LogLevel::Info, UNIVERSE_CDZ_HINT);
                 }
                 true

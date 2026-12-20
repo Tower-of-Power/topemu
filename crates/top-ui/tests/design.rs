@@ -4915,3 +4915,99 @@ fn ngcd_universe_card_prep_button_emits_edit_and_respects_busy_and_running_state
     let state = draw(&mut gallery, &mut window, &hidden, vec![]);
     assert!(state.find(Role::Button, "Prepare card for Universe BIOS on CDZ").is_none());
 }
+
+#[test]
+fn audio_latency_page_renders_fallback_and_emits_target_edit() {
+    use top_ui::settings::{AudioLatencyPage, SettingsEdit};
+
+    fn draw(
+        gallery: &mut Gallery,
+        window: &mut SettingsWindow,
+        model: &SettingsModel<'_>,
+        events: Vec<UiEvent>,
+    ) -> State {
+        gallery.page(events, |ui| {
+            let opener = ui.button("Open");
+            if !window.is_open() {
+                window.open_global(&opener);
+            }
+            window.show(ui, model);
+        })
+    }
+
+    let options = A2600Rows(Vec::new(), Vec::new());
+    let (global, per_game) = (BTreeMap::new(), BTreeMap::new());
+    let model = SettingsModel {
+        options: &options,
+        running_options: None,
+        systems: &[top_ui::game_list::System::MegaDrive],
+        game_system: None,
+        video_renderer: None,
+        guest_diagnostics: None,
+        show_enhanced_psg: false,
+        shared_console_note: None,
+        shared_controls_note: None,
+        system_note: None,
+        global: &global,
+        per_game: &per_game,
+        running_game: None,
+        integrity_mode: false,
+        cartridge: None,
+        folders: None,
+        library: None,
+        bios: None,
+        controls: None,
+        hotkeys: None,
+        playback: None,
+        master_volume: None,
+        audio_latency: Some(AudioLatencyPage {
+            requested_ms: 30,
+            effective_ms: Some(60),
+            fallback_note: Some("The audio device needs a larger buffer."),
+        }),
+        save_diagnostic_logs: None,
+        enhanced_psg_running: None,
+        ngcd_card_prep: None,
+        achievements: None,
+    };
+
+    let mut gallery = gallery();
+    let mut window = SettingsWindow::default();
+    let state = draw(&mut gallery, &mut window, &model, vec![]);
+    let state = draw(
+        &mut gallery,
+        &mut window,
+        &model,
+        vec![state.click(Role::Button, "Audio")],
+    );
+    let state = draw(&mut gallery, &mut window, &model, vec![]);
+    assert!(state.find(Role::Label, "Buffer target").is_some());
+    assert!(state.find(Role::Label, "Active target: 60 ms").is_some());
+    assert!(
+        state
+            .find(Role::Label, "The audio device needs a larger buffer.")
+            .is_some()
+    );
+    let (combo_id, _) = state
+        .find(Role::ComboBox, "30 ms")
+        .expect("buffer target combo box");
+    draw(
+        &mut gallery,
+        &mut window,
+        &model,
+        vec![UiEvent::Accessibility(ActionRequest {
+            action: Action::Click,
+            target_node: combo_id,
+            target_tree: TreeId::ROOT,
+            data: None,
+        })],
+    );
+    let menu = draw(&mut gallery, &mut window, &model, vec![]);
+    draw(
+        &mut gallery,
+        &mut window,
+        &model,
+        vec![menu.click(Role::Button, "40 ms")],
+    );
+    assert_eq!(window.take_edits(), vec![SettingsEdit::AudioBufferTarget(40)]);
+}

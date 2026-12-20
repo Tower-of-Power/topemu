@@ -477,7 +477,7 @@ fn audio_probe_inserts_sync_and_reports_failed_blocks_until_disabled() {
             run(&mut sys, &mut trace, at + 1, &mut slot);
             let m = &mut sys.machine.sys;
             assert_eq!(dec_read(m, 1), 0xfd, "CTRL1={ctrl1:#04x}");
-            assert_eq!([8, 9].map(|i| dec_read(m, i)), [0, 0]);
+            assert_eq!([8, 9].map(|i| dec_read(m, i)), [0, 0], "CTRL1={ctrl1:#04x}");
         }
         dec_write(&mut sys.machine.sys, 11, 0xf0);
         for n in 3..=4 {

@@ -384,7 +384,8 @@ fn event_loop(
             redraw_state.request_immediate();
         }
         let now = app.clock.now();
-        let deadline_due = Instant::now() >= redraw;
+        let now_instant = Instant::now();
+        let deadline_due = now_instant >= redraw;
         let should_paint = redraw_state.should_paint(
             now,
             synced,
@@ -392,7 +393,8 @@ fn event_loop(
             ticket.is_some(),
             deadline_due,
         );
-        if drawable && should_paint {
+        let painted = drawable && should_paint;
+        if painted {
             redraw_state.mark_painted(now);
             let (output, settings, recovered) = app.measure_paint(|app| {
                 let layout_span = app.presenter.load_trace.repeated("ui_layout");
@@ -428,11 +430,12 @@ fn event_loop(
         // The synchronized swap already waited. Wait on SDL events instead of
         // sleeping blindly so OS input and newly posted frames wake at once.
         if !synced || ticket.is_none() {
+            let wait_instant = if painted { Instant::now() } else { now_instant };
             let max_wait = if drawable && !awaiting_field {
                 redraw_state.wait_cap(
                     app.clock.now(),
                     synced,
-                    redraw.saturating_duration_since(Instant::now()),
+                    redraw.saturating_duration_since(wait_instant),
                 )
             } else {
                 None

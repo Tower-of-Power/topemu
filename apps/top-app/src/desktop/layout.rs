@@ -437,7 +437,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                                     "The target increased after repeated underruns."
                                 }
                             }
-                            .to_owned()
                         }),
                     }),
                     options: active_options,
