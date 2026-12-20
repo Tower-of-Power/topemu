@@ -1,0 +1,157 @@
+# SPDX-License-Identifier: MPL-2.0
+### Japanese (ja) translation of locales/en-US/errors.ftl.
+### Review status: Preview (machine-assisted, not yet reviewed by a fluent
+### speaker). Ids, attributes, $variables and selector keys match en-US; the
+### comments are the source catalogue's and stay in English (ADR-0023).
+
+# Context: Dialog line when a game file cannot be opened; $detail is the system's error text. Room: a paragraph.
+error-open-game = ゲームを開けませんでした。{ $detail }
+# Context: Dialog line when the settings file cannot be saved; $detail is the system's error text. Room: a paragraph.
+error-save-settings = 設定を保存できませんでした。{ $detail }
+
+## Launch-failure dialog (UX-B3): its title, buttons and notes. The lines
+## below come from typed failures and are worded again on every frame, so
+## a language switch reaches an open dialog.
+
+# Context: Launch-failure dialog title; $game is the game's title. Room: one line.
+error-launch-title = 「{ $game }」を起動できませんでした
+# Context: Launch-failure dialog title when the library entry no longer names a game. Room: one line.
+error-launch-title-unknown = ゲームを起動できませんでした
+# Context: Launch-failure dialog, note under the reason when the disc can be started as Mega CD instead. Room: one line.
+error-mega-cd-retry-note = Mega CD として起動すると、このディスクまたはプレイリストのシステムとしても保存されます。
+# Context: Launch-failure dialog button: start the refused disc as a Mega CD disc. Room: ~20 characters.
+error-action-start-mega-cd = Mega CD として起動
+# Context: Launch-failure dialog button: open the game's settings at its cartridge board menu. Room: ~28 characters.
+error-action-choose-board = カートリッジ基板を選ぶ…
+# Context: Launch-failure dialog button: open the game's settings at its cartridge system menu. Room: ~28 characters.
+error-action-choose-system = カートリッジのシステムを選ぶ…
+# Context: Launch-failure dialog button: open the BIOS settings page. Room: ~24 characters.
+error-action-open-bios = BIOS 設定を開く
+# Context: Launch-failure line for one Game Gear of a linked pair; $seat is "Game Gear A" or "Game Gear B", $message the reason (already translated). Room: a paragraph.
+error-seat-could-not-start = { $seat } を起動できませんでした。{ $message }
+
+## Why a game did not start: the library, the loader's preparation and the
+## desktop's bookkeeping.
+
+# Context: Launch-failure reason: the library entry has no file any more. Room: a paragraph.
+error-not-in-library = このゲームはもうライブラリにありません。「ライブラリを更新」を選んでから、もう一度開いてください。
+# Context: Launch-failure reason: the background loader could not be started. Room: a paragraph.
+error-queue-failed = { -product-name } はこのゲームの読み込みを開始できませんでした。もう一度開いてください。繰り返し起きる場合は { -product-name } を再起動してください。
+# Context: Launch-failure reason: the background loader crashed. Room: a paragraph.
+error-worker-stopped = このファイルを読み込めませんでした。読み取り中に { -product-name } で内部エラーが発生しました。診断ログを添えて報告してください。
+# Context: Launch-failure reason: a step before the start failed. $step selects it; $path is the disc description file for attach-disc. Room: a paragraph.
+error-launch-setup = { -product-name } は{ $step ->
+        [mega-cd-system] Mega CD をこのディスクのシステムとして保存
+        [mega-cd-pairing] Mega CD の組み合わせを保存
+        [attach-disc] { $path } の接続
+        [megasd-firmware] このゲームの MegaSD ファームウェア設定の適用
+       *[mdplus-pack] MD+ パックの選択を保存
+    }できなかったため、ゲームを起動しませんでした。ゲームのファイルが読み取れること、{ -product-name } の設定フォルダーに書き込めることを確認して、もう一度お試しください。
+# Context: Launch-failure reason: settings changed during loading. Room: a paragraph.
+error-settings-changed = このゲームの読み込み中に設定が変更されたため、起動しませんでした。新しい設定で起動するには、もう一度開いてください。
+# Context: Launch-failure reason: a data folder moved during loading. Room: a paragraph.
+error-data-folders-changed = このゲームの読み込み中にデータフォルダーが変更されたため、起動しませんでした。もう一度開いてください。
+# Context: Launch-failure reason when nothing more specific is known. Room: a paragraph.
+error-could-not-start = { -product-name } はこのゲームを起動できませんでした。
+# Context: Launch-failure reason: the running game's save could not be written, so the new file was not opened; $folder is the save folder. Room: a paragraph.
+error-save-kept = 実行中のゲームの進行状況を保存できなかったため、そのゲームは実行を続けており、このファイルは開いていません。このフォルダーに書き込めることを確認してから、ファイルをもう一度開いてください: { $folder }
+
+## The file itself.
+
+# Context: Launch-failure reason: the file is gone (the dialog offers Locate file… and Remove from library). Room: a paragraph.
+error-file-missing = ファイルが見つかりません。移動または名前の変更が行われた可能性があります。
+# Context: Launch-failure reason: the system refuses to let the app read the file. Room: a paragraph.
+error-permission-denied = { -product-name } にはこのファイルを読み取る権限がありません。ファイルのアクセス権を確認してください。
+# Context: Launch-failure reason: a folder was opened as a game. Room: a paragraph.
+error-folder = これはフォルダーです。「設定 → ゲームリスト」でライブラリに追加してください。
+# Context: Launch-failure reason: any other read failure. Room: a paragraph.
+error-unreadable = ファイルを読み取れませんでした。
+# Context: Launch-failure reason: the file has no bytes. Room: a paragraph.
+error-empty-file = ファイルが空です。コピーが完了していない可能性があります。もう一度コピーしてください。
+# Context: Launch-failure reason: the file is not a Mega Drive cartridge. Room: a paragraph.
+error-not-cartridge = このファイルは Mega Drive のカートリッジではありません。
+# Context: Launch-failure reason: the file is a console's firmware (BIOS), not a game. Room: a paragraph.
+error-firmware-file = このファイルはゲーム機のファームウェアです。
+# Context: Launch-failure reason: an archive; $format is its format's name, such as ZIP or 7z. Room: a paragraph.
+error-archive = これは { $format } アーカイブです。{ -product-name } はこの形式を開けません。中のカートリッジを展開してから、そのファイルを開いてください。
+# Context: Launch-failure reason: a Mega CD disc opened alone. Room: a paragraph.
+error-mega-cd-disc = これは Mega CD のディスクです。Mega CD 単体での起動には対応していません。サウンドトラックを使うには、組み合わせるカートリッジを開いてください。
+# Context: Launch-failure reason: a disc description file; $format is its type, such as cue or CHD. Room: a paragraph.
+error-disc-file = これはディスクファイル（{ $format }）です。Mega CD 単体での起動には対応していません。サウンドトラックを使うには、組み合わせるカートリッジを開いてください。
+# Context: Launch-failure reason: a 32X cartridge opened as a Mega Drive one. Room: a paragraph.
+error-needs-32x = このカートリッジには 32X アダプターが必要です。カートリッジのシステムを自動検出にしてください。
+# Context: Launch-failure reason: another console's image; $system is that console's name. Room: a paragraph.
+error-other-system = これは { $system } のイメージです。このビルドで動くのは Mega Drive、32X、Master System、Game Gear、SG-1000、SC-3000 のカートリッジです。
+# Context: Launch-failure reason: the cartridge fits two systems; $first and $second are their names. Room: a paragraph.
+error-ambiguous-family = このカートリッジは { $first } 用か { $second } 用か判別できません。カートリッジのシステムを選んでから、もう一度開いてください。
+# Context: Launch-failure reason: no system recognises the cartridge. Room: a paragraph.
+error-unidentified = { -product-name } はこのカートリッジを識別できませんでした。対応するシステムがわかる場合は、カートリッジのシステムを選んでもう一度開いてください。
+# Context: Launch-failure reason: the battery save file is the wrong size; $path is that file. Room: a paragraph.
+error-battery-size = バッテリーセーブがこのカートリッジに合いません。{ $path } を別の場所に移すと、セーブなしで起動できます。
+# Context: Launch-failure reason: the SVP internal ROM file chosen cannot be used; $path is that file. Room: a paragraph.
+error-svp-irom-file = { $path } にある 2,048 バイトの SVP 内蔵 ROM を使用できませんでした。「設定 → BIOS」でファイルを選んでください。
+
+## The cartridge loader's refusals. $feature names what the header leaves
+## open: serial-eeprom, extended-mapper, known-unresolved or another board.
+
+# Context: Launch-failure reason: a ROM too large for the widest supported mapper. Room: a paragraph.
+error-board-wide-ssf-capacity = この ROM は Wide SSF 互換マッパーの容量 128 MiB を超えています。
+# Context: Launch-failure reason: a ROM larger than any board this build has. Room: a paragraph.
+error-board-large-image = このカートリッジは標準のマッパーを超える 32 MiB 以上の ROM を使用しています。このビルドには対応するカートリッジ基板がないため、このゲームを起動できません。これほど大きなイメージは、通常フラッシュカートリッジ独自のマッパー向けに作られています。そのマッパーを追加できるよう、ファイルを報告してください。
+# Context: Launch-failure reason: the cartridge needs a board this build lacks; $feature selects what it uses. Room: a paragraph.
+error-board-unsupported = このカートリッジは{ $feature ->
+        [serial-eeprom] シリアル EEPROM のセーブチップ（T-5740 基板）
+        [extended-mapper] 拡張バンク切り替えマッパー（SSF）
+        [large-image] 標準のマッパーを超える 32 MiB 以上の ROM
+        [wide-ssf] 128 MiB を超える ROM
+       *[known-unresolved] 既知の未解決の基板
+    }を使用しています。このビルドには対応するカートリッジ基板がないため、このゲームを起動できません。
+# Context: Launch-failure reason: the player must choose a board in the game's settings (a button opens them); $feature selects what the cartridge uses. Room: a paragraph.
+error-board-needs-profile = このカートリッジは{ $feature ->
+        [serial-eeprom] シリアル EEPROM のセーブチップ（T-5740 基板）
+        [large-image] 標準のマッパーを超える 32 MiB 以上の ROM
+        [wide-ssf] 128 MiB を超える ROM
+        [known-unresolved] 既知の未解決の基板
+       *[extended-mapper] 拡張バンク切り替えマッパー（SSF）
+    }を使用していますが、ヘッダーに十分な記述がないため、ローダーには基板プロファイルが必要です。このゲームの設定でカートリッジ基板を選んでください。
+# Context: Launch-failure reason: Virtua Racing's SVP internal ROM is needed. Room: a paragraph.
+error-svp-irom = 現在の設定では、このカートリッジに 2,048 バイトの SVP 内蔵 ROM が必要です。「設定 → BIOS」でファイルを選んでください。
+# Context: Launch-failure reason: a damaged SMD or MDX copier image. Room: a paragraph.
+error-image-container = このファイルはコピー機イメージ（SMD または MDX）のようですが、内容が壊れています。ゲームの別のコピーをお試しください。
+# Context: Launch-failure reason: one part of a split copier image. Room: a paragraph.
+error-image-part-chain = これは分割されたコピー機イメージの一部です。このビルドは 1 つのファイルからしかゲームを開けないため、分割イメージは起動できません。1 ファイルにまとまったゲームのコピーを使ってください。
+# Context: Launch-failure reason: out of memory. Room: a paragraph.
+error-image-allocation = このファイルを読み込むためのメモリが足りませんでした。
+# Context: Launch-failure reason: the saved game does not fit the cartridge's save memory; $path is the save file. Room: a paragraph.
+error-save-length = このカートリッジのセーブデータがセーブメモリに収まらないため、ゲームを起動しませんでした。セーブなしで起動するには、このファイルを別の場所に移してください: { $path }
+# Context: Launch-failure reason: the chosen board is too small; $bytes and $capacity are byte counts written as plain digits. Room: a paragraph.
+error-image-too-large = このカートリッジは { $bytes } バイトですが、選択した基板は { $capacity } バイトまでしか扱えません。このゲームの設定でより大きな基板を選んでください。
+# Context: Launch-failure reason: the chosen board needs a header that declares SRAM. The quoted text is the board's name in the board menu. Room: a paragraph.
+error-board-mismatch = カートリッジ基板がこのカートリッジに合いません。"SRAM at the header's range" には SRAM を宣言したヘッダーが必要です。このゲームの設定で別の基板を選んでください。
+# Context: Launch-failure reason: the console profile has no cartridge slot. Room: a paragraph.
+error-no-native-interface = このゲーム機プロファイルには Mega Drive のネイティブなカートリッジインターフェースがありません。
+# Context: Launch-failure reason: the XBAND modem image is not the USA one. Room: a paragraph.
+error-xband-modem-image = モデムイメージは XBAND（USA）でなければなりません。
+# Context: Launch-failure reason: the game paired with XBAND uses an unsupported board. Room: a paragraph.
+error-xband-game-board = XBAND に装着するゲームは、対応する Mega Drive のリニア基板を使う必要があります。
+# Context: Launch-failure reason: the emulated console could not be built from the settings. Room: a paragraph.
+error-machine-setup = 現在の設定ではゲーム機を準備できませんでした。「設定 → 本体」と「入力」を確認するか、既定値に戻してください。
+
+## 32X CD firmware. $slot is a BIOS slot's name as the BIOS page shows it.
+
+# Context: Launch-failure reason: a 32X CD firmware file is missing; $slot names it. Room: a paragraph.
+error-x32cd-firmware-missing = 「設定 → BIOS」で { $slot } を選んでください。
+# Context: Launch-failure reason: the chosen 32X CD firmware file is unusable; $slot names it. Room: a paragraph.
+error-x32cd-firmware-invalid = 32X CD で選択した { $slot } を使用できませんでした。「設定 → BIOS」でファイルを確認してください。
+# Context: Launch-failure reason: the Japanese console board cannot run 32X CD at PAL. Room: a paragraph.
+error-x32cd-unsupported-board = 日本の基板で 32X CD を使うには NTSC が必要です。「設定 → 本体」で NTSC を選ぶか、PAL のままにするには輸出用基板を選んでください。
+# Context: Launch-failure reason: the Mega CD BIOS is for another region. $actual is the BIOS's region and $expected the console's: japan, usa or europe. Room: a paragraph.
+error-x32cd-region-mismatch = Mega CD の BIOS は{ $actual ->
+        [japan] 日本
+        [usa] 北米
+       *[europe] 欧州
+    }用です。「設定 → BIOS」で{ $expected ->
+        [japan] 日本
+        [usa] 北米
+       *[europe] 欧州
+    }用の BIOS を選んでください。

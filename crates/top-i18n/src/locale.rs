@@ -45,6 +45,24 @@ static INSTALLED: &[InstalledLocale] = &[
         review_status: ReviewStatus::Preview,
         files: catalog::PT_BR,
     },
+    InstalledLocale {
+        tag: "es",
+        endonym: "Español",
+        review_status: ReviewStatus::Preview,
+        files: catalog::ES,
+    },
+    InstalledLocale {
+        tag: "ja",
+        endonym: "日本語",
+        review_status: ReviewStatus::Preview,
+        files: catalog::JA,
+    },
+    InstalledLocale {
+        tag: "de",
+        endonym: "Deutsch",
+        review_status: ReviewStatus::Preview,
+        files: catalog::DE,
+    },
 ];
 
 /// The pseudo-locale: the source text, transformed when formatted.
@@ -202,6 +220,17 @@ mod tests {
         assert_eq!(portuguese.tag(), "pt-BR");
         assert_eq!(negotiate_any("pt-PT"), portuguese);
         assert_eq!(negotiate_any("xx-YY"), LocaleId::SOURCE);
+        // The UX-B5 previews: opt-in too, reachable by tag or language.
+        for (requested, tag) in [
+            ("es-MX", "es"),
+            ("es_ES.UTF-8", "es"),
+            ("ja_JP.UTF-8", "ja"),
+            ("de-AT", "de"),
+            ("de_CH", "de"),
+        ] {
+            assert_eq!(negotiate(requested), LocaleId::SOURCE, "{requested}");
+            assert_eq!(negotiate_any(requested).tag(), tag, "{requested}");
+        }
     }
 
     #[test]
@@ -236,5 +265,13 @@ mod tests {
             LanguageSetting::from_config("pt-BR").config_value(),
             "pt-BR"
         );
+        let tags: Vec<&str> = installed().iter().map(|locale| locale.tag).collect();
+        assert_eq!(tags, ["en-US", "pt-BR", "es", "ja", "de"]);
+        for (tag, endonym) in [("es", "Español"), ("ja", "日本語"), ("de", "Deutsch")] {
+            let locale = LocaleId::from_tag(tag).expect("installed").info();
+            assert_eq!(locale.endonym, endonym);
+            assert_eq!(locale.review_status, ReviewStatus::Preview);
+            assert_eq!(LanguageSetting::from_config(tag).config_value(), tag);
+        }
     }
 }

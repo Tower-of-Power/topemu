@@ -153,6 +153,27 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.save_config();
         self.bridge
             .set_locale(interface_locale(&self.config.settings.language));
+        self.refresh_font_fallbacks();
+    }
+
+    /// Install the CJK fallback faces for the interface locale: the system
+    /// faces with the locale's script first, and a verified font pack from
+    /// `<data root>/fonts/packs/` when the host lacks that script. Offline:
+    /// nothing is downloaded, and a missing or rejected pack leaves the
+    /// bundled Japanese face and the system faces in place.
+    pub(super) fn refresh_font_fallbacks(&self) {
+        let tag = self.bridge.locale().locale().tag();
+        let dir = self
+            .folders
+            .path(top_ui::settings::DataFolder::Root, &self.config.settings)
+            .join("fonts")
+            .join("packs");
+        let packs = super::fonts::PackCache::new(dir, &super::fonts::Offline);
+        let (faces, problem) = super::fonts::cjk_fallbacks(tag, &packs);
+        self.bridge.set_font_fallbacks(faces);
+        if let Some(problem) = problem {
+            self.diagnostic(format_args!("CJK font pack: {problem}"));
+        }
     }
 
     pub(super) fn set_master_volume(&mut self, volume: top_runtime::MasterVolume) {

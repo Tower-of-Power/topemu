@@ -18,7 +18,9 @@
 //!   as German. The game sidebar's tab strip at its default 360 pt, the
 //!   Settings footer and page list, and the library toolbar in a 900 pt
 //!   window keep every control inside its container and apart from the
-//!   others.
+//!   others. The same bounds run again with the real German catalogue
+//!   (UX-B5), which also keeps the living room's Home at 1080p inside its
+//!   safe area.
 //! * `whole_app_report` never fails: it prints what is still English.
 //! * A live switch (`en-US` to `en-XA`) keeps windows open and widget ids
 //!   unchanged.
@@ -215,11 +217,16 @@ impl Default for Script {
 impl Script {
     /// A script in `en-XA` with a window of `size` points.
     fn pseudo(size: [u32; 2]) -> Self {
+        Self::in_locale(pseudo(), size)
+    }
+
+    /// A script in `locale` with a window of `size` points.
+    fn in_locale(locale: LocaleSnapshot, size: [u32; 2]) -> Self {
         let mut script = Self {
             size,
             ..Self::default()
         };
-        script.bridge.set_locale(pseudo());
+        script.bridge.set_locale(locale);
         script
     }
 
@@ -245,6 +252,11 @@ impl Script {
 
 fn pseudo() -> LocaleSnapshot {
     LocaleSnapshot::for_tag("en-XA")
+}
+
+/// German: among the longest real translations (UX-B5).
+fn german() -> LocaleSnapshot {
+    LocaleSnapshot::for_tag("de")
 }
 
 /// Settings window with the footer, opened on the first pass.
@@ -767,8 +779,12 @@ struct LibraryScene {
 
 impl LibraryScene {
     fn new(size: [u32; 2]) -> Self {
+        Self::in_locale(pseudo(), size)
+    }
+
+    fn in_locale(locale: LocaleSnapshot, size: [u32; 2]) -> Self {
         Self {
-            script: Script::pseudo(size),
+            script: Script::in_locale(locale, size),
             list: library(),
         }
     }
@@ -898,8 +914,11 @@ fn game_sidebar_tabs_and_viewer_are_translated_in_pseudo_locale() {
 /// default 360 pt, clear of each other.
 #[test]
 fn game_sidebar_tab_strip_fits_360_pt_in_pseudo_locale() {
-    let xa = pseudo();
-    let mut scene = LibraryScene::new([1440, 800]);
+    game_sidebar_tab_strip_fits_360_pt(&pseudo());
+}
+
+fn game_sidebar_tab_strip_fits_360_pt(xa: &LocaleSnapshot) {
+    let mut scene = LibraryScene::in_locale(xa.clone(), [1440, 800]);
     let details = scene.open_details();
     let tabs: Vec<_> = [
         "library-tab-details",
@@ -918,8 +937,12 @@ fn game_sidebar_tab_strip_fits_360_pt_in_pseudo_locale() {
 /// a 900 pt window, clear of each other.
 #[test]
 fn library_toolbar_fits_a_900_pt_window_in_pseudo_locale() {
-    let xa = pseudo();
-    let mut scene = LibraryScene::new([900, 600]);
+    let frame = library_toolbar_fits_a_900_pt_window(&pseudo());
+    assert_translated("library at 900 pt", &frame.strings(), &library_data());
+}
+
+fn library_toolbar_fits_a_900_pt_window(xa: &LocaleSnapshot) -> Frame {
+    let mut scene = LibraryScene::in_locale(xa.clone(), [900, 600]);
     scene.list.view.mode = ViewMode::Table;
     let frame = scene.settle(Vec::new());
     let toolbar = [
@@ -934,7 +957,7 @@ fn library_toolbar_fits_a_900_pt_window_in_pseudo_locale() {
         &laid_out(&frame, &toolbar),
         window([900, 600]),
     );
-    assert_translated("library at 900 pt", &frame.strings(), &library_data());
+    frame
 }
 
 // ---------------------------------------------------------------------
@@ -1168,8 +1191,12 @@ struct SettingsScene {
 
 impl SettingsScene {
     fn new(opener: Opener) -> Self {
+        Self::in_locale(pseudo(), opener)
+    }
+
+    fn in_locale(locale: LocaleSnapshot, opener: Opener) -> Self {
         Self {
-            script: Script::pseudo([1280, 800]),
+            script: Script::in_locale(locale, [1280, 800]),
             window: SettingsWindow::default(),
             opener: Some(opener),
         }
@@ -1274,9 +1301,12 @@ fn settings_controls_bios_guided_setup_and_conflict_are_translated_in_pseudo_loc
 /// Settings window, clear of each other.
 #[test]
 fn settings_footer_and_page_list_fit_in_pseudo_locale() {
-    let xa = pseudo();
+    settings_footer_and_page_list_fit(&pseudo());
+}
+
+fn settings_footer_and_page_list_fit(xa: &LocaleSnapshot) {
     let fixture = SettingsFixture::new();
-    let mut scene = SettingsScene::new(Opener::Global);
+    let mut scene = SettingsScene::in_locale(xa.clone(), Opener::Global);
     scene.pass(&fixture, Vec::new());
     let frame = scene.settle(&fixture, Vec::new());
     let dialog = bounds(frame.node(Role::Dialog, &xa.t("settings-title")).1);
@@ -1310,6 +1340,10 @@ struct RoomScene {
 
 impl RoomScene {
     fn new() -> Self {
+        Self::in_locale(pseudo())
+    }
+
+    fn in_locale(locale: LocaleSnapshot) -> Self {
         let mut shell = Shell::default();
         let game = |id, title: &str, system| Game {
             id: GameId(id),
@@ -1329,7 +1363,7 @@ impl RoomScene {
             game(2, ORBIT, System::MasterSystem),
         ]);
         Self {
-            script: Script::pseudo([1920, 1080]),
+            script: Script::in_locale(locale, [1920, 1080]),
             shell,
         }
     }
@@ -1384,4 +1418,68 @@ fn living_room_home_game_page_and_menu_are_translated_in_pseudo_locale() {
     let menu = room.press(&[PadAction::Menu]);
     assert_eq!(room.screen(), Screen::Menu);
     assert_translated("living room Home menu", &menu, &data);
+}
+
+// ---------------------------------------------------------------------
+// German layout bounds (UX-B5, #1043): the pseudo-locale bounds above with
+// the real `de` catalogue, and the living room's Home at 1080p.
+// ---------------------------------------------------------------------
+
+#[test]
+fn game_sidebar_tab_strip_fits_360_pt_in_german() {
+    game_sidebar_tab_strip_fits_360_pt(&german());
+}
+
+#[test]
+fn library_toolbar_fits_a_900_pt_window_in_german() {
+    let _ = library_toolbar_fits_a_900_pt_window(&german());
+}
+
+#[test]
+fn settings_footer_and_page_list_fit_in_german() {
+    settings_footer_and_page_list_fit(&german());
+}
+
+/// German Home at 1080p: every text run and focus target the living room
+/// draws stays inside its safe area, and its top bar is German.
+#[test]
+fn living_room_home_fits_1080p_in_german() {
+    let de = german();
+    let mut room = RoomScene::in_locale(de.clone());
+    room.pass(&[]);
+    let strings = room.pass(&[]);
+    assert_eq!(room.screen(), Screen::Home);
+    // The top bar names the screen in German, not English.
+    let home = LocaleSnapshot::source().t("living-room-home");
+    assert!(strings.contains(&de.t("living-room-home")), "{strings:?}");
+    assert!(!strings.contains(&home), "{strings:?}");
+    let report = room.shell.living_room.report();
+    assert!(!report.texts.is_empty() && !report.targets.is_empty());
+    let safe = report.safe.expand(0.5);
+    assert!(
+        window([1920, 1080]).expand(0.5).contains_rect(safe),
+        "{safe:?}"
+    );
+    for run in &report.texts {
+        assert!(
+            safe.contains_rect(run.rect),
+            "{:?} at {:?} leaves the safe area {safe:?}",
+            run.words,
+            run.rect
+        );
+    }
+    for target in &report.targets {
+        assert!(
+            target.rect.width() >= 1. && target.rect.height() >= 1.,
+            "{:?} has no room: {:?}",
+            target.label,
+            target.rect
+        );
+        assert!(
+            safe.contains_rect(target.rect),
+            "{:?} at {:?} leaves the safe area {safe:?}",
+            target.label,
+            target.rect
+        );
+    }
 }
