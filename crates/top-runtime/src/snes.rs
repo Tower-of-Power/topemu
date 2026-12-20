@@ -12,7 +12,7 @@ pub use top_core::snes::{
     Board, BootMode, IplRequest, RtcBootPolicy, RtcChipKind, board::PowerOnPolicy,
 };
 use top_core::snes::{RtcPersistRecord, cart::Mapper};
-use top_session::{SnesBoot, SnesBootError, SnesSession};
+use top_session::{SnesBoot, SnesBootError, SnesPeripheral, SnesSession};
 
 /// Parameters for launching a resolved SNES cartridge into a [`SnesSession`].
 #[derive(Clone, Debug)]
@@ -22,7 +22,7 @@ pub struct SnesLaunch<'a> {
     pub instance: NonZeroU64,
     pub ipl: IplRequest<'a>,
     pub mode: BootMode,
-    pub multitap_port2: bool,
+    pub peripherals: [SnesPeripheral; 2],
     pub initial_sram: Option<&'a [u8]>,
     pub machine_altering_options: Vec<String>,
 }
@@ -35,7 +35,7 @@ impl Default for SnesLaunch<'_> {
             instance: NonZeroU64::MIN,
             ipl: IplRequest::OpenIpl,
             mode: BootMode::Play,
-            multitap_port2: false,
+            peripherals: [SnesPeripheral::Pad; 2],
             initial_sram: None,
             machine_altering_options: Vec::new(),
         }
@@ -139,7 +139,7 @@ pub fn build_snes_session_with_rtc(
             instance: launch.instance,
             ipl: launch.ipl,
             mode: launch.mode,
-            multitap_port2: launch.multitap_port2,
+            peripherals: launch.peripherals,
             machine_altering_options: launch.machine_altering_options.clone(),
         },
         rtc,

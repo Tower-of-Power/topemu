@@ -459,6 +459,10 @@ pub trait RuntimeSession {
 }
 
 impl RuntimeSession for top_session::SnesSession {
+    fn software_gun_geometry(&self) -> Option<top_host_api::GunGeometry> {
+        self.gun_geometry()
+    }
+
     fn set_cheats(&mut self, patches: top_cheats::Patches) -> top_cheats::Support {
         top_session::SnesSession::set_cheats(self, patches)
     }

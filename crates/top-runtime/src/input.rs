@@ -1303,6 +1303,9 @@ impl Input {
                 }
             }
         }
+        if self.layout == Layout::Snes {
+            self.latch_snes_pointer(cut, devices, &mut push)?;
+        }
         if self.layout == Layout::Snes && devices[1] == Some(top_session::SNES_MULTITAP) {
             let map = self.profiles.devices.get(&(1, Profile::SnesMultitap));
             for socket in 0..4u8 {
@@ -1325,6 +1328,76 @@ impl Input {
                         port: 1,
                         socket,
                         buttons,
+                    },
+                })?;
+            }
+        }
+        Ok(())
+    }
+
+    fn latch_snes_pointer(
+        &mut self,
+        cut: Time,
+        devices: [Option<u32>; 2],
+        mut push: impl FnMut(HostEvent) -> Result<(), EventError>,
+    ) -> Result<(), EventError> {
+        if devices.contains(&Some(top_session::SNES_MOUSE)) {
+            let mouse = self.provider.mouse();
+            for (port, device) in [0, 1].into_iter().zip(devices) {
+                if device == Some(top_session::SNES_MOUSE) {
+                    push(HostEvent {
+                        at: Some(cut),
+                        kind: HostEventKind::Mouse {
+                            port,
+                            dx: i32::from(mouse.delta[0]),
+                            dy: -i32::from(mouse.delta[1]),
+                            buttons: mouse.buttons & 3,
+                        },
+                    })?;
+                }
+            }
+        }
+        let device = devices[1];
+        if matches!(
+            device,
+            Some(
+                top_session::SNES_SUPER_SCOPE
+                    | top_session::SNES_JUSTIFIER
+                    | top_session::SNES_DUAL_JUSTIFIER
+            )
+        ) {
+            let mut input = self.provider.gun().unwrap_or_default();
+            if !input.offscreen {
+                // The first rendered row is PPU scanline 1.
+                input.y = input.y.saturating_add(1);
+            }
+            let dual = device == Some(top_session::SNES_DUAL_JUSTIFIER);
+            let blue = if dual {
+                GunInput {
+                    buttons: input.buttons & 3,
+                    ..input
+                }
+            } else {
+                input
+            };
+            push(HostEvent {
+                at: Some(cut),
+                kind: HostEventKind::Gun {
+                    port: 1,
+                    secondary: false,
+                    input: blue,
+                },
+            })?;
+            if dual {
+                push(HostEvent {
+                    at: Some(cut),
+                    kind: HostEventKind::Gun {
+                        port: 1,
+                        secondary: true,
+                        input: GunInput {
+                            buttons: (input.buttons >> 2) & 3,
+                            ..input
+                        },
                     },
                 })?;
             }

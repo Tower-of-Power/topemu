@@ -1052,7 +1052,9 @@ where
                 Layout::Atari2600 => top_session::A2600_PORT_KEYS
                     .get(index)
                     .map(|key| (*key).into()),
-                Layout::Snes => (index == 1).then(|| top_session::SNES_PORT2_KEY.into()),
+                Layout::Snes => top_session::SNES_PORT_KEYS
+                    .get(index)
+                    .map(|key| (*key).into()),
                 Layout::GameGear
                 | Layout::NeoGeoCd
                 | Layout::NeoGeo

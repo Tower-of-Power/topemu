@@ -403,7 +403,7 @@ fn event_loop(
         platform.set_sc_capture(app.sc_capture() == Some(true));
         platform.set_mouse_enabled(
             window,
-            app.md_mouse() && !captures_keys && window.has_input_focus(),
+            app.relative_mouse() && !captures_keys && window.has_input_focus(),
         );
         platform.set_mouse_start(app.mega_mouse_start_available());
         if let Some(capture) = app.mouse_capture_request
@@ -448,7 +448,7 @@ fn event_loop(
         }
         previous_mouse_capture = batch.mouse_captured;
         app.shell
-            .set_mouse_capture(app.md_mouse().then_some(batch.mouse_captured));
+            .set_mouse_capture(app.relative_mouse().then_some(batch.mouse_captured));
         if batch.quit {
             if app.music_can_close() {
                 break;

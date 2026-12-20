@@ -7,8 +7,9 @@ use top_content::{
 use top_host_api::{HostEvent, HostEventKind, OptionSet};
 use top_runtime::{RuntimeSession, snes::resolve_snes_for_loader};
 use top_session::{
-    SNES_BOARD_KEY, SNES_IPL_KEY, SNES_JOYPAD, SNES_MULTITAP, SNES_PORT2_KEY, SNES_REGION_KEY,
-    SNES_RUN_AHEAD_KEY,
+    SNES_BOARD_KEY, SNES_DUAL_JUSTIFIER, SNES_IPL_KEY, SNES_JOYPAD, SNES_JUSTIFIER, SNES_MOUSE,
+    SNES_MULTITAP, SNES_PORT1_KEY, SNES_PORT2_KEY, SNES_REGION_KEY, SNES_RUN_AHEAD_KEY,
+    SNES_SUPER_SCOPE,
 };
 use top_ui::{
     CursorIcon, Key, Modifiers, UiEvent,
@@ -110,7 +111,7 @@ fn snes_library_scan_identifies_all_extensions_and_canonical_hashes() {
 }
 
 #[test]
-fn snes_settings_live_port2_swap_and_next_start_machine_settings() {
+fn snes_settings_live_port_swaps_and_next_start_machine_settings() {
     let scratch = Scratch::new("snes-settings");
     let raw = synthetic_snes_lorom(0x01, true);
     let path = write(&scratch.0, "settings.sfc", &raw);
@@ -128,7 +129,12 @@ fn snes_settings_live_port2_swap_and_next_start_machine_settings() {
             "{load_key} must require next boot"
         );
     }
-    for live_key in [SNES_PORT2_KEY, SNES_RUN_AHEAD_KEY, SHADER_KEY] {
+    for live_key in [
+        SNES_PORT1_KEY,
+        SNES_PORT2_KEY,
+        SNES_RUN_AHEAD_KEY,
+        SHADER_KEY,
+    ] {
         let def = schema
             .iter()
             .find(|def| def.key == live_key)
@@ -144,46 +150,40 @@ fn snes_settings_live_port2_swap_and_next_start_machine_settings() {
         Some(SNES_JOYPAD)
     );
 
-    // Live controller swap to Port-2 5-player Super Multitap without restart.
-    app.apply(SettingsChange {
-        game: Some(key.clone()),
-        key: SNES_PORT2_KEY.into(),
-        value: Some("multitap".into()),
-        apply: ApplySetting::Live(HostEvent {
-            at: None,
-            kind: HostEventKind::Option {
-                key: SNES_PORT2_KEY.into(),
-                value: "multitap".into(),
-            },
-        }),
-    })
-    .unwrap();
-    barrier(&mut app);
-    assert_eq!(game(&mut app).key, key);
-    assert_eq!(
-        game(&mut app).core.runtime.status().port_two_device,
-        Some(SNES_MULTITAP)
-    );
-
-    // Swap back to standard pad live.
-    app.apply(SettingsChange {
-        game: Some(key.clone()),
-        key: SNES_PORT2_KEY.into(),
-        value: Some("pad".into()),
-        apply: ApplySetting::Live(HostEvent {
-            at: None,
-            kind: HostEventKind::Option {
-                key: SNES_PORT2_KEY.into(),
-                value: "pad".into(),
-            },
-        }),
-    })
-    .unwrap();
-    barrier(&mut app);
-    assert_eq!(
-        game(&mut app).core.runtime.status().port_two_device,
-        Some(SNES_JOYPAD)
-    );
+    for (port_key, value, expected) in [
+        (SNES_PORT1_KEY, "mouse", SNES_MOUSE),
+        (SNES_PORT2_KEY, "mouse", SNES_MOUSE),
+        (SNES_PORT2_KEY, "super-scope", SNES_SUPER_SCOPE),
+        (SNES_PORT2_KEY, "justifier", SNES_JUSTIFIER),
+        (SNES_PORT2_KEY, "dual-justifier", SNES_DUAL_JUSTIFIER),
+        (SNES_PORT2_KEY, "multitap", SNES_MULTITAP),
+        (SNES_PORT2_KEY, "pad", SNES_JOYPAD),
+        (SNES_PORT1_KEY, "pad", SNES_JOYPAD),
+    ] {
+        app.apply(SettingsChange {
+            game: Some(key.clone()),
+            key: port_key.into(),
+            value: Some(value.into()),
+            apply: ApplySetting::Live(HostEvent {
+                at: None,
+                kind: HostEventKind::Option {
+                    key: port_key.into(),
+                    value: value.into(),
+                },
+            }),
+        })
+        .unwrap();
+        barrier(&mut app);
+        let running = game(&mut app);
+        assert_eq!(running.key, key);
+        let status = running.core.runtime.status();
+        let actual = if port_key == SNES_PORT1_KEY {
+            status.port_one_device
+        } else {
+            status.port_two_device
+        };
+        assert_eq!(actual, Some(expected));
+    }
 
     // Machine-defining board change persists for the next boot.
     app.apply(SettingsChange {
