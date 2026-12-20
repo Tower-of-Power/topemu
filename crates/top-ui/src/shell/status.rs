@@ -129,14 +129,15 @@ impl DiscKind {
         !matches!(self, Self::MegaCd | Self::X32Cd { .. })
     }
 
-    pub(super) const fn debugger_notice(self) -> Option<&'static str> {
-        match self {
-            Self::MegaCd => Some("Rewind, run-ahead and debugger unavailable."),
-            Self::X32Cd { exact: true } => Some("Rewind and run-ahead unavailable."),
-            Self::X32Cd { exact: false } => Some("The 32X CD debugger requires Exact."),
-            Self::MegaLd => Some("Mega LD debugger unavailable."),
-            Self::NeoGeoCd => None,
-        }
+    pub(super) fn debugger_notice(self) -> Option<String> {
+        let id = match self {
+            Self::MegaCd => "shell-debugger-notice-mega-cd",
+            Self::X32Cd { exact: true } => "shell-debugger-notice-32x-cd",
+            Self::X32Cd { exact: false } => "shell-debugger-notice-32x-cd-exact",
+            Self::MegaLd => "shell-debugger-notice-mega-ld",
+            Self::NeoGeoCd => return None,
+        };
+        Some(t!(id))
     }
 }
 
@@ -196,37 +197,32 @@ pub enum BoardSource {
 }
 
 impl BoardSource {
-    #[must_use]
-    pub const fn label(self) -> &'static str {
+    /// The message id of the reading's source; `-description` follows it
+    /// for the chip's description.
+    const fn message_id(self) -> &'static str {
         match self {
-            Self::CartridgeFiles => "Cartridge files",
-            Self::Linear => "Plain linear",
-            Self::Header => "Inferred from header",
-            Self::Unverified => "Unverified",
-            Self::SaveDisabled => "Saves disabled",
-            Self::Exception => "Known exception",
-            Self::Revision => "Verified revision",
-            Self::Explicit | Self::Converter => "Explicit",
-            Self::Catalogue => "Catalogue",
-            Self::FileName => "File name",
-            Self::Detected => "Detected",
+            Self::CartridgeFiles => "shell-board-source-cartridge-files",
+            Self::Linear => "shell-board-source-linear",
+            Self::Header => "shell-board-source-header",
+            Self::Unverified => "shell-board-source-unverified",
+            Self::SaveDisabled => "shell-board-source-save-disabled",
+            Self::Exception => "shell-board-source-exception",
+            Self::Revision => "shell-board-source-revision",
+            Self::Explicit | Self::Converter => "shell-board-source-explicit",
+            Self::Catalogue => "shell-board-source-catalogue",
+            Self::FileName => "shell-board-source-file-name",
+            Self::Detected => "shell-board-source-detected",
         }
     }
 
-    const fn description(self) -> &'static str {
-        match self {
-            Self::CartridgeFiles => "identified from cartridge configuration files",
-            Self::Linear => "plain linear board",
-            Self::Header => "inferred from the cartridge's header",
-            Self::Unverified => "unverified board, using the ordinary header rules",
-            Self::SaveDisabled => "save hardware unknown — saves disabled",
-            Self::Exception => "matched a known board exception",
-            Self::Revision => "matched a verified board revision",
-            Self::Explicit | Self::Converter => "chosen in this game's settings",
-            Self::Catalogue => "named by the cartridge catalogue",
-            Self::FileName => "named by the file name",
-            Self::Detected => "read from the cartridge image",
-        }
+    /// Where the reading came from, in the interface language.
+    #[must_use]
+    pub fn label(self) -> String {
+        t!(self.message_id())
+    }
+
+    fn description(self) -> String {
+        t!(&format!("{}-description", self.message_id()))
     }
 
     const fn tone(self) -> Tone {
@@ -295,40 +291,34 @@ pub(super) fn chips(
         }
         if status.save_failures > 0 {
             let count = status.save_failures;
-            let (label, said) = if count == 1 {
-                (
-                    "Save RAM: 1 failed write".to_owned(),
-                    "The last write of save RAM failed. It will be retried.".to_owned(),
-                )
-            } else {
-                (
-                    format!("Save RAM: {count} failed writes"),
-                    format!("The last {count} writes of save RAM failed. They will be retried."),
-                )
-            };
-            chip(out, label, said, Tone::Error);
+            chip(
+                out,
+                t!("shell-chip-save-failures", count = count),
+                t!("shell-chip-save-failures-description", count = count),
+                Tone::Error,
+            );
         }
         if let Some(reason) = status.shader_off {
             chip(
                 out,
-                "Shader off",
-                format!("{reason} View, Turn the shader back on, tries it again."),
+                t!("shell-chip-shader-off"),
+                t!("shell-chip-shader-off-description", reason = reason),
                 Tone::Warning,
             );
         }
         if status.audio_enhanced {
             chip(
                 out,
-                "Audio mix",
-                "An alternate mix profile or source mute is active.",
+                t!("shell-chip-audio-mix"),
+                t!("shell-chip-audio-mix-description"),
                 Tone::Primary,
             );
         }
         if status.integrity {
             chip(
                 out,
-                "Integrity mode",
-                "Loads, rewind and hack changes are refused.",
+                t!("shell-chip-integrity"),
+                t!("shell-chip-integrity-description"),
                 Tone::Primary,
             );
         }
@@ -337,8 +327,8 @@ pub(super) fn chips(
         if model.game.is_some() && !player {
             chip(
                 out,
-                format!("Slot {}", slot.get()),
-                "The selected save slot.",
+                t!("shell-chip-slot", slot = slot.get()),
+                t!("shell-chip-slot-description"),
                 Tone::Quiet,
             );
         }
@@ -357,7 +347,8 @@ pub(super) fn chips(
 
 fn achievements_chip(pill: &crate::achievements::StatusPill<'_>) -> Chip {
     let label = pill.pill_text();
-    let short = (label != pill.state.pill_label()).then(|| pill.state.pill_label().to_owned());
+    let name = pill.state.pill_name();
+    let short = (label != name).then_some(name);
     Chip {
         label,
         short,
@@ -377,15 +368,15 @@ fn video(out: &mut Vec<Chip>, status: &ShellStatus<'_>, player: bool) {
         if status.video_fallback {
             chip(
                 out,
-                format!("Video {backend} (fallback)"),
-                format!("The preferred video backend failed. Drawing with {backend}."),
+                t!("shell-chip-video-fallback", backend = backend),
+                t!("shell-chip-video-fallback-description", backend = backend),
                 Tone::Warning,
             );
         } else if !player {
             out.push(Chip {
-                label: format!("Video {backend}"),
+                label: t!("shell-chip-video", backend = backend),
                 short: Some(backend.to_owned()),
-                description: format!("Drawing with {backend}."),
+                description: t!("shell-chip-video-description", backend = backend),
                 tone: Tone::Quiet,
                 command: None,
             });
@@ -397,10 +388,9 @@ fn launching_chip(launching: &super::Launching) -> Chip {
     Chip {
         label: super::launching_label(launching),
         short: None,
-        description: format!(
-            "TopEmu is preparing {}. It starts as soon as it is ready, \
-             or a dialog says why it could not.",
-            launching.title
+        description: t!(
+            "shell-chip-loading-description",
+            title = launching.title.as_str()
         ),
         tone: Tone::Primary,
         command: None,
@@ -417,18 +407,26 @@ fn board_chip(board: &BoardReading<'_>) -> Chip {
         label: if converter {
             board.short.to_owned()
         } else if scheme {
-            format!("Scheme {} · {}", board.short, board.source.label())
+            t!(
+                "shell-chip-scheme",
+                short = board.short,
+                source = board.source.label()
+            )
         } else {
-            format!("Board {} · {}", board.short, board.source.label())
+            t!(
+                "shell-chip-board",
+                short = board.short,
+                source = board.source.label()
+            )
         },
         short: matches!(tone, Tone::Quiet).then(|| board.short.to_owned()),
         description: if converter || scheme {
             board.full.to_owned()
         } else {
-            format!(
-                "Cartridge board: {}, {}.",
-                board.full,
-                board.source.description()
+            t!(
+                "shell-chip-board-description",
+                board = board.full,
+                source = board.source.description()
             )
         },
         tone,
@@ -440,16 +438,16 @@ fn debug_status(out: &mut Vec<Chip>, model: &ShellModel<'_>) {
     if model.debug_modified {
         chip(
             out,
-            "Debug-modified",
-            "External debug edits have changed this session.",
+            t!("shell-chip-debug-modified"),
+            t!("shell-chip-debug-modified-description"),
             Tone::Warning,
         );
     }
     if model.status.debugger_armed {
         chip(
             out,
-            "DBG",
-            "The debugger is armed: a breakpoint or a step can stop the game.",
+            t!("shell-chip-debugger-armed"),
+            t!("shell-chip-debugger-armed-description"),
             Tone::Warning,
         );
     }
@@ -462,22 +460,20 @@ fn playback(out: &mut Vec<Chip>, model: &ShellModel<'_>) {
     if let Some(seconds) = status.rewind_seconds.filter(|_| {
         model.audience.is_developer() || status.rewinding || status.rewind_memory_limited
     }) {
-        let verb = if status.rewinding {
-            "Rewinding"
-        } else {
-            "Rewind"
-        };
         let limited = status.rewind_memory_limited;
+        let label = match (status.rewinding, limited) {
+            (false, false) => "shell-chip-rewind",
+            (true, false) => "shell-chip-rewinding",
+            (false, true) => "shell-chip-rewind-limited",
+            (true, true) => "shell-chip-rewinding-limited",
+        };
         chip(
             out,
-            format!(
-                "{verb} {seconds:.1} s{}",
-                if limited { " · RAM limit" } else { "" }
-            ),
+            t!(label, seconds = format!("{seconds:.1}")),
             if limited {
-                "The rewind RAM budget has shortened the available history."
+                t!("shell-chip-rewind-limited-description")
             } else {
-                "Rewind time remaining."
+                t!("shell-chip-rewind-description")
             },
             if limited { Tone::Warning } else { Tone::Quiet },
         );
@@ -491,13 +487,18 @@ fn playback(out: &mut Vec<Chip>, model: &ShellModel<'_>) {
             cap.map_or_else(
                 || {
                     status.speed.filter(|speed| speed.ratio > 0.0).map_or_else(
-                        || "FF Unlimited".into(),
-                        |speed| format!("FF ×{:.1}", speed.ratio),
+                        || t!("shell-chip-fast-forward-unlimited"),
+                        |speed| {
+                            t!(
+                                "shell-chip-fast-forward",
+                                speed = format!("{:.1}", speed.ratio)
+                            )
+                        },
                     )
                 },
-                |cap| format!("FF ×{cap}"),
+                |cap| t!("shell-chip-fast-forward", speed = cap.to_string()),
             ),
-            "Fast-forward is on.",
+            t!("shell-chip-fast-forward-description"),
             Tone::Primary,
         );
     }
@@ -520,9 +521,7 @@ fn hacks(out: &mut Vec<Chip>, fired: &[(&str, &str)]) {
         } else {
             t!("shell-chip-accuracy-workarounds")
         },
-        format!(
-            "The emulator used approximations for behavior that still needs to be measured on real hardware. {names}."
-        ),
+        t!("shell-chip-accuracy-workarounds-description", names = names),
         Tone::Quiet,
     );
 }
@@ -534,12 +533,22 @@ fn speed(out: &mut Vec<Chip>, model: &ShellModel<'_>, games: usize) {
         (None, _) if player => chip(
             out,
             t!("shell-chip-game-count", count = games),
-            "No game is running.",
+            t!("shell-chip-idle-description"),
             Tone::Quiet,
         ),
-        (None, _) => chip(out, "Ready", "No game is running.", Tone::Quiet),
+        (None, _) => chip(
+            out,
+            t!("shell-chip-ready"),
+            t!("shell-chip-idle-description"),
+            Tone::Quiet,
+        ),
         (Some(game), _) if game.paused => {
-            chip(out, "Paused", "The game is paused.", Tone::Primary);
+            chip(
+                out,
+                t!("shell-chip-paused"),
+                t!("shell-chip-paused-description"),
+                Tone::Primary,
+            );
         }
         _ if model.status.rewinding => {}
         // Full speed is the healthy reading the Player view leaves out.
@@ -553,46 +562,63 @@ fn speed(out: &mut Vec<Chip>, model: &ShellModel<'_>, games: usize) {
         (_, Some(SpeedReading { ratio, band })) => {
             let percent = format!("{:.0} %", ratio * 100.);
             let (tone, said) = match band {
-                SpeedBand::Full => (Tone::Quiet, "full speed"),
-                SpeedBand::Slow => (Tone::Warning, "below full speed"),
+                SpeedBand::Full => (Tone::Quiet, "shell-chip-speed-full-description"),
+                SpeedBand::Slow => (Tone::Warning, "shell-chip-speed-slow-description"),
             };
             chip(
                 out,
-                format!("Speed {percent}"),
-                format!("Running at {percent}, {said}."),
+                t!("shell-chip-speed", percent = percent.as_str()),
+                t!(said, percent = percent.as_str()),
                 tone,
             );
         }
         _ if player => {}
-        _ => chip(out, "Speed …", "Measuring the speed.", Tone::Quiet),
+        _ => chip(
+            out,
+            t!("shell-chip-speed-measuring"),
+            t!("shell-chip-speed-measuring-description"),
+            Tone::Quiet,
+        ),
     }
 }
 
 fn audio(out: &mut Vec<Chip>, audio: AudioState, rewinding: bool, player: bool) {
     let (label, said, tone) = match (audio.band, audio.muted) {
-        (AudioBand::Muted, _) => ("Audio muted", "Audio playback is off.", Tone::Error),
-        (_, true) if rewinding => ("Audio muted", "Audio is silent during rewind.", Tone::Quiet),
+        (AudioBand::Muted, _) => (
+            "shell-chip-audio-muted",
+            "shell-chip-audio-off-description",
+            Tone::Error,
+        ),
+        (_, true) if rewinding => (
+            "shell-chip-audio-muted",
+            "shell-chip-audio-rewind-description",
+            Tone::Quiet,
+        ),
         (_, true) => (
-            "Audio muted",
-            "Audio is silent while paused or starting.",
+            "shell-chip-audio-muted",
+            "shell-chip-audio-paused-description",
             Tone::Quiet,
         ),
         (AudioBand::PitchChanging, false) => (
-            "Audio slowed",
-            "Audio is slowed to match, so it sounds lower.",
+            "shell-chip-audio-slowed",
+            "shell-chip-audio-slowed-description",
             Tone::Warning,
         ),
         (AudioBand::Recovering, false) => (
-            "Audio recovering",
-            "Game speed is back in range. Audio is settling.",
+            "shell-chip-audio-recovering",
+            "shell-chip-audio-recovering-description",
             Tone::Quiet,
         ),
         (AudioBand::SpeedingUp, false) => (
-            "Audio sped up",
-            "Audio runs faster with the game, so it sounds higher.",
+            "shell-chip-audio-sped-up",
+            "shell-chip-audio-sped-up-description",
             Tone::Quiet,
         ),
-        (AudioBand::Dynamic, false) => ("Audio on", "Audio is playing.", Tone::Quiet),
+        (AudioBand::Dynamic, false) => (
+            "shell-chip-audio-on",
+            "shell-chip-audio-on-description",
+            Tone::Quiet,
+        ),
     };
     // Muted playback is an Error tone and stays. The quiet readings
     // (audio on, silent while paused or rewinding, settling) are what the
@@ -600,7 +626,7 @@ fn audio(out: &mut Vec<Chip>, audio: AudioState, rewinding: bool, player: bool) 
     if player && matches!(tone, Tone::Quiet) {
         return;
     }
-    chip(out, label, said, tone);
+    chip(out, t!(label), t!(said), tone);
 }
 
 pub(super) struct Chip {
@@ -631,22 +657,24 @@ impl Chip {
 fn media_chips(out: &mut Vec<Chip>, status: &ShellStatus<'_>) {
     if let Some(disc) = status.cd {
         let label = match disc.tray {
-            Some((true, _, _)) => "Tray open".into(),
-            Some((false, count, index)) if count == index => "No disc".into(),
+            Some((true, _, _)) => t!("shell-chip-tray-open"),
+            Some((false, count, index)) if count == index => t!("shell-menu-no-disc"),
             Some((false, _, index)) if disc.kind == DiscKind::MegaLd => disc
                 .titles
                 .get(index as usize)
                 .unwrap_or(&disc.short)
                 .clone(),
-            Some((false, count, index)) if count > 1 => format!("Disc {}", index + 1),
+            Some((false, count, index)) if count > 1 => {
+                t!("shell-menu-disc-number", number = index + 1)
+            }
             _ => disc.short.clone(),
         };
         chip(out, label, &disc.detail, Tone::Primary);
         if disc.video_fault {
             chip(
                 out,
-                "LaserDisc video unavailable",
-                "The requested LaserDisc picture could not be decoded.",
+                t!("shell-chip-laserdisc-video"),
+                t!("shell-chip-laserdisc-video-description"),
                 Tone::Warning,
             );
         }

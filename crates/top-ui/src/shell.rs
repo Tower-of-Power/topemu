@@ -107,8 +107,12 @@ pub struct RunningGame<'a> {
 /// (UX-A3); only the Developer view's stop inside the debugger, where the
 /// next field waits for Advance frame, refuses it with this reason. The
 /// menu item and a host's notice for the save key say it.
+///
+/// This is the `en-US` text of `shell-save-needs-picture`; the shell draws
+/// the message in the interface language (UX-B1).
 pub const SAVE_NEEDS_PICTURE: &str = "Save needs a completed picture. Choose Advance frame first.";
-/// The same reason, inside the slot picker.
+/// The same reason, inside the slot picker: the `en-US` text of
+/// `shell-save-needs-picture-in-picker`.
 pub const SAVE_NEEDS_PICTURE_IN_PICKER: &str =
     "Save needs a completed picture. Close this dialog and choose Advance frame.";
 
@@ -266,9 +270,13 @@ pub fn launching_label(launching: &Launching) -> String {
         // Truncation: the counter shows completed seconds.
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let seconds = launching.elapsed as u64;
-        format!("Loading {}… {seconds} s", launching.title)
+        t!(
+            "shell-chip-loading-seconds",
+            title = launching.title.as_str(),
+            seconds = seconds
+        )
     } else {
-        format!("Loading {}…", launching.title)
+        t!("shell-chip-loading", title = launching.title.as_str())
     }
 }
 
@@ -625,7 +633,46 @@ impl Hotkey {
         }
     }
 
-    /// The action's name, as a binding table lists it.
+    /// The action's name in the interface language (UX-B1): the menus, the
+    /// command palette and the Hotkeys page. [`Self::title`] stays the
+    /// stable English name for logs and the host's notices.
+    #[must_use]
+    pub fn name(self) -> String {
+        t!(match self {
+            Self::JustifierReload => "shell-hotkey-justifier-reload",
+            Self::VolumeUp => "shell-hotkey-volume-up",
+            Self::CycleMarsView => "shell-hotkey-cycle-32x-view",
+            Self::GameReset => "shell-hotkey-console-game-reset",
+            Self::ConsoleSelect => "shell-hotkey-console-select",
+            Self::ConsoleColour => "shell-hotkey-console-tv-type",
+            Self::LeftDifficulty => "shell-hotkey-console-left-difficulty",
+            Self::RightDifficulty => "shell-hotkey-console-right-difficulty",
+            Self::PocketPower => "shell-hotkey-pocket-power",
+            Self::NeoGeoCoin1 => "shell-hotkey-neogeo-coin1",
+            Self::NeoGeoCoin2 => "shell-hotkey-neogeo-coin2",
+            Self::NeoGeoTest => "shell-hotkey-neogeo-test",
+            Self::NeoGeoService => "shell-hotkey-neogeo-service",
+            Self::Fullscreen => "shell-hotkey-fullscreen",
+            Self::VolumeDown => "shell-hotkey-volume-down",
+            Self::Reset => "shell-hotkey-reset",
+            Self::TogglePause => "shell-hotkey-toggle-pause",
+            Self::AdvanceFrame => "shell-hotkey-advance-frame",
+            Self::RewindField => "shell-hotkey-rewind-field",
+            Self::RewindHold => "shell-hotkey-rewind-hold",
+            Self::FastForwardHold => "shell-hotkey-fast-forward-hold",
+            Self::FastForwardToggle => "shell-hotkey-fast-forward-toggle",
+            Self::LoadSlot => "shell-hotkey-load-slot",
+            Self::SaveSlot => "shell-hotkey-save-slot",
+            Self::PreviousSlot => "shell-hotkey-previous-slot",
+            Self::NextSlot => "shell-hotkey-next-slot",
+            Self::Continue => "shell-hotkey-continue",
+            Self::StepInstruction => "shell-hotkey-step-instruction",
+            Self::Screenshot => "shell-hotkey-screenshot",
+        })
+    }
+
+    /// The action's stable English name, as logs and the host's notices
+    /// give it. The interface shows [`Self::name`].
     #[must_use]
     pub const fn title(self) -> &'static str {
         match self {
@@ -685,16 +732,19 @@ impl Hotkey {
     /// The menu item's text, which names the state it acts on.
     fn menu_label(self, model: &ShellModel<'_>) -> String {
         match self {
-            Self::TogglePause if model.game.is_some_and(|game| game.paused) => "Resume".into(),
-            Self::TogglePause => "Pause".into(),
-            Self::Reset if model.status.console().is_some() => "Power".into(),
+            // The toolbar's names too (UX-A2): one message each.
+            Self::TogglePause if model.game.is_some_and(|game| game.paused) => {
+                t!("shell-menu-resume")
+            }
+            Self::TogglePause => t!("shell-menu-pause"),
+            Self::Reset if model.status.console().is_some() => t!("shell-menu-power"),
             // The toolbar's names (UX-A2): the slot is the item's
             // description.
             Self::LoadSlot => t!("shell-menu-load-state"),
             Self::SaveSlot => t!("shell-menu-save-state"),
             Self::FastForwardToggle => t!("shell-menu-fast-forward"),
             Self::Screenshot => t!("shell-menu-screenshot"),
-            _ => self.title().into(),
+            _ => self.name(),
         }
     }
 
@@ -2059,8 +2109,20 @@ impl Shell {
                 // One Game menu (UX-A2, plan r3 §2.2 M1): opening, the
                 // session, states, Achievements and Quit.
                 let game_menu = bar_menu(ui, &t!("shell-menu-game"), |ui| {
-                    menu_item(ui, &t!("shell-menu-open-game"), true, ShellCommand::OpenGame, out);
-                    menu_item(ui, "Open tape…", true, ShellCommand::OpenTape, out);
+                    menu_item(
+                        ui,
+                        &t!("shell-menu-open-game"),
+                        true,
+                        ShellCommand::OpenGame,
+                        out,
+                    );
+                    menu_item(
+                        ui,
+                        &t!("shell-palette-open-tape"),
+                        true,
+                        ShellCommand::OpenTape,
+                        out,
+                    );
                     ui.menu_button(t!("shell-menu-start-console"), |ui| {
                         start_console_items(ui, out);
                     });
@@ -2082,9 +2144,9 @@ impl Shell {
                             game.catalogue_system == crate::game_list::System::S32x
                                 || game.has_mega_cd_pairing()
                         }) {
-                            "Mega CD pairing"
+                            t!("shell-menu-mega-cd-pairing")
                         } else {
-                            "Companion disc"
+                            t!("shell-menu-companion-disc")
                         };
                         ui.menu_button(label, |ui| {
                             if let Some(choice) = crate::game_list::disc_actions(ui, selected) {
@@ -2118,7 +2180,7 @@ impl Shell {
                     if model.status.neogeo() {
                         menu_item(
                             ui,
-                            "Memory card & cabinet…",
+                            &t!("shell-palette-neo-geo-manager"),
                             true,
                             ShellCommand::OpenNeoGeoManager,
                             out,
@@ -2135,17 +2197,21 @@ impl Shell {
                     menu_role(ui, &picker_button, Role::MenuItem);
                     item_focus(ui, &picker_button);
                     let picker = picker_button.clicked();
-                    if model.status.cd.is_some_and(|disc| disc.kind != DiscKind::NeoGeoCd) {
+                    if model
+                        .status
+                        .cd
+                        .is_some_and(|disc| disc.kind != DiscKind::NeoGeoCd)
+                    {
                         menu_item(
                             ui,
-                            "Import backup RAM…",
+                            &t!("shell-menu-import-backup-ram"),
                             true,
                             ShellCommand::ImportCdBram,
                             out,
                         );
                         menu_item(
                             ui,
-                            "Export backup RAM…",
+                            &t!("shell-menu-export-backup-ram"),
                             true,
                             ShellCommand::ExportCdBram,
                             out,
@@ -2176,7 +2242,7 @@ impl Shell {
                     }
                     menu_item(
                         ui,
-                        "Stop",
+                        &t!("shell-palette-stop"),
                         model.game.is_some(),
                         ShellCommand::CloseGame,
                         out,
@@ -2194,16 +2260,38 @@ impl Shell {
                 menu_title(ui, &game_menu);
                 self.console_menu(ui, model, out);
 
-                let menu = bar_menu(ui, "Settings", |ui| {
-                    menu_item(ui, "Open settings…", true, ShellCommand::OpenSettings, out);
-                    menu_item(ui, &t!("shell-menu-controls"), true, ShellCommand::OpenControls, out);
-                    menu_item(ui, "BIOS…", true, ShellCommand::OpenBios, out);
+                let menu = bar_menu(ui, &t!("shell-menu-settings"), |ui| {
+                    menu_item(
+                        ui,
+                        &t!("shell-menu-open-settings"),
+                        true,
+                        ShellCommand::OpenSettings,
+                        out,
+                    );
+                    menu_item(
+                        ui,
+                        &t!("shell-menu-controls"),
+                        true,
+                        ShellCommand::OpenControls,
+                        out,
+                    );
+                    menu_item(
+                        ui,
+                        &t!("shell-palette-bios"),
+                        true,
+                        ShellCommand::OpenBios,
+                        out,
+                    );
                     // A running game decides: the library selection is not looked up.
-let selected = model.game.is_none().then(|| self.library.selected_game()).flatten();
+                    let selected = model
+                        .game
+                        .is_none()
+                        .then(|| self.library.selected_game())
+                        .flatten();
                     if !model.status.no_disc {
                         menu_item(
                             ui,
-                            "Game settings…",
+                            &t!("shell-palette-game-settings"),
                             model.game.is_some() || selected.is_some(),
                             selected.map_or(
                                 ShellCommand::OpenGameSettings,
@@ -2229,9 +2317,15 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
                 self.sc_input_menu(ui, out);
                 self.view_menu(ui, model, out);
                 let developer = model.audience.is_developer();
-                let tools = bar_menu(ui, "Tools", |ui| {
+                let tools = bar_menu(ui, &t!("shell-menu-tools"), |ui| {
                     if developer {
-                        menu_item(ui, "Music", !model.status.integrity, ShellCommand::OpenMusic, out);
+                        menu_item(
+                            ui,
+                            &t!("shell-palette-music"),
+                            !model.status.integrity,
+                            ShellCommand::OpenMusic,
+                            out,
+                        );
                     }
                     // Fan-made ROM hacks; the emulator's own approximations
                     // are Accuracy workarounds (M6).
@@ -2249,7 +2343,7 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
                         ui.separator();
                         menu_item(
                             ui,
-                            "Leave compare",
+                            &t!("shell-palette-leave-compare"),
                             true,
                             ShellCommand::Compare(CompareCommand::Leave),
                             out,
@@ -2258,7 +2352,7 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
                         ui.separator();
                         menu_item(
                             ui,
-                            "Compare with another game…",
+                            &t!("shell-palette-compare"),
                             model.game.is_some(),
                             ShellCommand::CompareWithGame,
                             out,
@@ -2269,20 +2363,18 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
                 if developer {
                     self.debug_menu(ui, model, debugger_open, out);
                 }
-                let menu = bar_menu(ui, "Help", |ui| {
-                    menu_item(ui, "About TopEmu", true, ShellCommand::About, out);
+                let menu = bar_menu(ui, &t!("shell-menu-help"), |ui| {
+                    menu_item(ui, &t!("shell-menu-about"), true, ShellCommand::About, out);
                     ui.separator();
                     // The one place besides Settings and the first run that
                     // switches the view.
                     let mut checked = developer;
                     let toggle = design::menu_indent(ui, |ui| {
-                        ui.checkbox(&mut checked, "Developer tools")
+                        ui.checkbox(&mut checked, t!("shell-menu-developer-tools"))
                     });
                     menu_role(ui, &toggle, Role::MenuItemCheckBox);
                     ui.ctx().accesskit_node_builder(toggle.id, |node| {
-                        node.set_description(
-                            "Show the debugger, frame stepping, the viewers and the developer tools.",
-                        );
+                        node.set_description(t!("shell-menu-developer-tools-description"));
                     });
                     item_focus(ui, &toggle);
                     if toggle.clicked() {
@@ -2297,54 +2389,51 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
 
     fn sc_input_menu(&mut self, ui: &mut Ui, out: &mut Vec<ShellCommand>) {
         if let Some(captured) = self.mouse_capture {
-            let menu = bar_menu(
-                ui,
-                if captured {
-                    "Mouse captured"
+            let title = if captured {
+                t!("shell-menu-mouse-captured")
+            } else {
+                t!("shell-menu-mouse-input")
+            };
+            let menu = bar_menu(ui, &title, |ui| {
+                ui.label(crate::design::text::help(if captured {
+                    t!("shell-mouse-release-help")
                 } else {
-                    "Mouse Input"
-                },
-                |ui| {
-                    ui.label(crate::design::text::help(if captured {
-                        "Ctrl+Shift+M releases the mouse."
+                    t!("shell-mouse-capture-help")
+                }));
+                ui.label(crate::design::text::help(t!("shell-mouse-buttons-help")));
+                menu_item(
+                    ui,
+                    &if captured {
+                        t!("shell-menu-release-mouse")
                     } else {
-                        "Ctrl+Shift+M captures the mouse in this window."
-                    }));
-                    ui.label(crate::design::text::help("Left and right click are the mouse buttons. Mega Mouse also uses middle click. Enter presses Start when no pad uses that key."));
-                    menu_item(
-                        ui,
-                        if captured {
-                            "Release mouse"
-                        } else {
-                            "Capture mouse"
-                        },
-                        true,
-                        ShellCommand::MouseCapture(!captured),
-                        out,
-                    );
-                },
-            );
+                        t!("shell-menu-capture-mouse")
+                    },
+                    true,
+                    ShellCommand::MouseCapture(!captured),
+                    out,
+                );
+            });
             menu_title(ui, &menu);
         }
         if let Some(capture) = self.sc_capture {
             let title = if self.md_keyboard {
                 if capture {
-                    "Keyboard captured"
+                    t!("shell-menu-keyboard-captured")
                 } else {
-                    "Keyboard Input"
+                    t!("shell-menu-keyboard-input")
                 }
             } else {
-                "SC-3000 Input"
+                t!("shell-menu-sc3000-input")
             };
-            let menu = bar_menu(ui, title, |ui| {
+            let menu = bar_menu(ui, &title, |ui| {
                 menu_item(
                     ui,
-                    if capture && self.md_keyboard {
-                        "Release keyboard (Ctrl+Alt+Esc)"
+                    &if capture && self.md_keyboard {
+                        t!("shell-menu-release-keyboard-md")
                     } else if capture {
-                        "Release keyboard (Esc)"
+                        t!("shell-menu-release-keyboard")
                     } else {
-                        "Capture keyboard"
+                        t!("shell-menu-capture-keyboard")
                     },
                     true,
                     ShellCommand::ScKeyboardCapture(!capture),
@@ -2367,17 +2456,18 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
         if model.status.can_link_gg || selected.is_some() {
             menu_item(
                 ui,
-                "Link two Game Gears",
+                &t!("shell-menu-link-game-gears"),
                 true,
                 ShellCommand::LinkGameGears(selected),
                 out,
             );
         }
         if let Some(linked) = model.status.linked_gg {
-            ui.menu_button("Audio focus", |ui| {
-                for (seat_b, label) in
-                    [(false, "Game Gear A (left)"), (true, "Game Gear B (right)")]
-                {
+            ui.menu_button(t!("shell-menu-audio-focus"), |ui| {
+                for (seat_b, label) in [
+                    (false, t!("shell-menu-game-gear-a-left")),
+                    (true, t!("shell-menu-game-gear-b-right")),
+                ] {
                     let chosen = linked.audio_b == seat_b;
                     if design::menu_indent(ui, |ui| ui.radio(chosen, label)).clicked() {
                         out.push(ShellCommand::GgAudioFocus { seat_b });
@@ -2392,12 +2482,12 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
         let label = t!("shell-menu-hide-interface");
         let capture = ui.add_enabled(
             running,
-            Button::new(label.as_str()).shortcut_text("Esc to exit"),
+            Button::new(label.as_str()).shortcut_text(t!("shell-menu-hide-interface-shortcut")),
         );
         menu_role(ui, &capture, Role::MenuItem);
         ui.ctx().accesskit_node_builder(capture.id, |node| {
             node.set_label(label);
-            node.set_description("Hide the interface for capture. Press Escape to restore it.");
+            node.set_description(t!("shell-menu-hide-interface-description"));
         });
         item_focus(ui, &capture);
         if capture.clicked() {
@@ -2409,17 +2499,18 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
     }
 
     fn view_menu(&mut self, ui: &mut Ui, model: &ShellModel<'_>, out: &mut Vec<ShellCommand>) {
-        let menu = bar_menu(ui, "View", |ui| {
+        let menu = bar_menu(ui, &t!("shell-menu-view"), |ui| {
             let shortcut = self
                 .refresh_shortcuts(model)
                 .map(|key| ui.ctx().format_shortcut(&key))
                 .collect::<Vec<_>>()
                 .join(" / ");
-            let button = Button::new("Refresh library").shortcut_text(&shortcut);
+            let refresh = t!("shell-palette-refresh-library");
+            let button = Button::new(refresh.as_str()).shortcut_text(&shortcut);
             let response = ui.add_enabled(!self.library.scanning(), button);
             menu_role(ui, &response, Role::MenuItem);
             ui.ctx().accesskit_node_builder(response.id, |node| {
-                node.set_label("Refresh library");
+                node.set_label(refresh);
                 if !shortcut.is_empty() {
                     node.set_keyboard_shortcut(shortcut);
                 }
@@ -2431,7 +2522,7 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
             }
             ui.separator();
             let toggle = design::menu_indent(ui, |ui| {
-                ui.checkbox(&mut self.library.view.toolbar, "Toolbar")
+                ui.checkbox(&mut self.library.view.toolbar, t!("shell-menu-toolbar"))
             });
             menu_role(ui, &toggle, Role::MenuItemCheckBox);
             item_focus(ui, &toggle);
@@ -2439,7 +2530,7 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
                 ui.close();
             }
             let toggle = design::menu_indent(ui, |ui| {
-                ui.checkbox(&mut self.library.view.cheats, "Cheats")
+                ui.checkbox(&mut self.library.view.cheats, t!("shell-menu-cheats"))
             });
             menu_role(ui, &toggle, Role::MenuItemCheckBox);
             item_focus(ui, &toggle);
@@ -2448,7 +2539,10 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
             }
             if model.audience.is_developer() {
                 let toggle = design::menu_indent(ui, |ui| {
-                    ui.checkbox(&mut self.library.view.performance, "Performance")
+                    ui.checkbox(
+                        &mut self.library.view.performance,
+                        t!("shell-menu-performance"),
+                    )
                 });
                 menu_role(ui, &toggle, Role::MenuItemCheckBox);
                 item_focus(ui, &toggle);
@@ -2456,7 +2550,13 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
                     ui.close();
                 }
             }
-            menu_item(ui, "Fullscreen", true, ShellCommand::ToggleFullscreen, out);
+            menu_item(
+                ui,
+                &t!("shell-palette-fullscreen"),
+                true,
+                ShellCommand::ToggleFullscreen,
+                out,
+            );
             menu_item(
                 ui,
                 &t!("shell-menu-living-room"),
@@ -2467,11 +2567,11 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
             self.capture_menu_item(ui, model.game.is_some());
             mars_view_menu(ui, model, out);
             if let Some(linked) = model.status.linked_gg {
-                ui.menu_button("Game Gear screens", |ui| {
+                ui.menu_button(t!("shell-menu-game-gear-screens"), |ui| {
                     for (view, label) in [
-                        (GgView::SideBySide, "Side by side"),
-                        (GgView::AOnly, "Game Gear A only"),
-                        (GgView::BOnly, "Game Gear B only"),
+                        (GgView::SideBySide, t!("shell-menu-side-by-side")),
+                        (GgView::AOnly, t!("shell-menu-game-gear-a-only")),
+                        (GgView::BOnly, t!("shell-menu-game-gear-b-only")),
                     ] {
                         let chosen = linked.view == view;
                         if design::menu_indent(ui, |ui| ui.radio(chosen, label)).clicked() {
@@ -2481,7 +2581,10 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
                     }
                 });
             }
-            let scaling = ui.add(Button::selectable(model.integer_scaling, "Integer scaling"));
+            let scaling = ui.add(Button::selectable(
+                model.integer_scaling,
+                t!("shell-palette-integer-scaling"),
+            ));
             menu_role(ui, &scaling, Role::MenuItemCheckBox);
             ui.ctx().accesskit_node_builder(scaling.id, |node| {
                 node.set_toggled(if model.integer_scaling {
@@ -2499,7 +2602,7 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
             if model.status.shader_off.is_some() {
                 menu_item(
                     ui,
-                    "Turn the shader back on",
+                    &t!("shell-palette-retry-shader"),
                     true,
                     ShellCommand::RetryShader,
                     out,
@@ -2516,13 +2619,13 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
         debugger_open: bool,
         out: &mut Vec<ShellCommand>,
     ) {
-        let menu = bar_menu(ui, "Debug", |ui| {
+        let menu = bar_menu(ui, &t!("shell-menu-debug"), |ui| {
             menu_item(
                 ui,
-                if model.status.recording_seconds.is_some() {
-                    "Stop performance recording"
+                &if model.status.recording_seconds.is_some() {
+                    t!("shell-palette-stop-recording")
                 } else {
-                    "Record performance (120 s)"
+                    t!("shell-palette-record-performance")
                 },
                 model.game.is_some(),
                 ShellCommand::TogglePerformanceRecording,
@@ -2530,19 +2633,16 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
             );
             if let Some(seconds) = model.status.recording_seconds {
                 design::menu_indent(ui, |ui| {
-                    ui.colored_label(
-                        design::DARK.danger_text,
-                        format!("● {seconds:.0} s / 120 s"),
-                    )
+                    ui.colored_label(design::DARK.danger_text, recording_progress(seconds))
                 });
             }
 
             menu_item(
                 ui,
-                if debugger_open {
-                    "Close debugger"
+                &if debugger_open {
+                    t!("shell-palette-close-debugger")
                 } else {
-                    "Open debugger"
+                    t!("shell-palette-open-debugger")
                 },
                 model.debugger_available(),
                 ShellCommand::OpenDebugger,
@@ -2553,13 +2653,13 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
                 design::menu_indent(ui, |ui| ui.weak(notice));
             }
             let text = if model.status.integrity {
-                "Disable integrity mode"
+                t!("shell-palette-integrity-off")
             } else {
-                "Enable integrity mode"
+                t!("shell-palette-integrity-on")
             };
             menu_item(
                 ui,
-                text,
+                &text,
                 model.integrity_available(),
                 ShellCommand::SetIntegrityMode(!model.status.integrity),
                 out,
@@ -2577,7 +2677,7 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
         if self.memory_windows.is_some() {
             menu_item(
                 ui,
-                "Memory",
+                &t!("shell-palette-memory"),
                 !model.status.integrity,
                 ShellCommand::OpenMemoryWindow,
                 out,
@@ -2585,10 +2685,10 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
         }
         menu_item(
             ui,
-            if model.status.events_open {
-                "Close event viewer"
+            &if model.status.events_open {
+                t!("shell-palette-close-event-viewer")
             } else {
-                "Event viewer"
+                t!("shell-palette-event-viewer")
             },
             model.events_available(),
             ShellCommand::OpenEvents,
@@ -2597,11 +2697,7 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
         for viewer in crate::vdp::Viewer::ALL {
             menu_item(
                 ui,
-                if model.status.sms_vdp {
-                    viewer.sms_title()
-                } else {
-                    viewer.title()
-                },
+                &viewer_title(viewer, model.status.sms_vdp),
                 model.vdp_available(viewer),
                 ShellCommand::OpenVdpViewer(viewer),
                 out,
@@ -2632,13 +2728,13 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
         let reason = (!enabled
             && action == Hotkey::SaveSlot
             && model.game.is_some_and(|game| game.video.is_some()))
-        .then_some(SAVE_NEEDS_PICTURE);
-        if let Some(reason) = reason {
-            response = response.on_disabled_hover_text(reason);
+        .then(|| t!("shell-save-needs-picture"));
+        if let Some(reason) = &reason {
+            response = response.on_disabled_hover_text(reason.as_str());
         }
         // Save state and Load state act on the selected slot, which the
         // previous and next slot keys change.
-        let reason = reason.map(str::to_owned).or_else(|| {
+        let reason = reason.or_else(|| {
             matches!(action, Hotkey::LoadSlot | Hotkey::SaveSlot)
                 .then(|| t!("shell-menu-state-slot", slot = self.slot.get()))
         });
@@ -2661,7 +2757,7 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
         }
     }
 
-    fn capture_hint(ui: &mut Ui, label: &str, hint: &str, tone: design::Tone) {
+    fn capture_hint(ui: &mut Ui, label: &str, hint: String, tone: design::Tone) {
         design::toast(design::Tone::Neutral).show(ui, |ui| {
             // This overlay stacks upward from the picture's bottom edge.
             ui.label(design::text::help(hint));
@@ -2693,15 +2789,15 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
                     if let Some(captured) = mouse {
                         Self::capture_hint(
                             ui,
-                            if captured {
-                                "Mouse captured"
+                            &if captured {
+                                t!("shell-capture-mouse-captured")
                             } else {
-                                "Mouse available"
+                                t!("shell-capture-mouse-available")
                             },
                             if captured {
-                                "Ctrl+Shift+M releases the mouse"
+                                t!("shell-capture-mouse-release-hint")
                             } else {
-                                "Ctrl+Shift+M captures the mouse"
+                                t!("shell-capture-mouse-capture-hint")
                             },
                             if captured {
                                 design::Tone::Accent
@@ -2713,8 +2809,8 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
                     if keyboard {
                         Self::capture_hint(
                             ui,
-                            "Keyboard captured",
-                            "Ctrl+Alt+Esc releases the keyboard",
+                            &t!("shell-capture-keyboard-captured"),
+                            t!("shell-capture-keyboard-release-hint"),
                             design::Tone::Accent,
                         );
                     }
@@ -2733,7 +2829,7 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
         self.input_hints(ui, area);
         let now = ui.input(|input| input.time);
         let slot_message =
-            (self.slot_notice_until > now).then(|| format!("Slot {}", self.slot.get()));
+            (self.slot_notice_until > now).then(|| t!("shell-chip-slot", slot = self.slot.get()));
         let notice = notice.filter(|notice| notice.until.is_finite() && notice.until > now);
         let message = notice.or_else(|| {
             slot_message.as_deref().map(|message| Notice {
@@ -2763,7 +2859,10 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
                         );
                         if reveal_screenshot
                             && ui
-                                .add(design::Button::secondary("Show in folder").small())
+                                .add(
+                                    design::Button::secondary(&t!("shell-notice-show-in-folder"))
+                                        .small(),
+                                )
                                 .clicked()
                         {
                             commands.push(ShellCommand::RevealScreenshot);
@@ -2827,7 +2926,6 @@ impl Shell {
     /// game keeps running and keeps its input. The Player view draws
     /// nothing over the game: its note waits in the game's Details.
     fn guest_toast(&mut self, ui: &mut Ui, area: egui::Rect, audience: Audience) {
-        use top_host_api::guest::PROMPT_OFFER;
         if !audience.is_developer() {
             return;
         }
@@ -2856,18 +2954,23 @@ impl Shell {
                     ui.ctx()
                         .accesskit_node_builder(title.id, |node| node.set_live(Live::Polite));
                     ui.label(card.body.as_str());
-                    ui.label(design::text::help(PROMPT_OFFER));
+                    // The chrome is translated; the prompt it copies stays in
+                    // English on purpose (plan r3 §4.1).
+                    ui.label(design::text::help(t!("shell-guest-prompt-offer")));
                     ui.horizontal(|ui| {
                         if ui
-                            .add(design::Button::primary("Copy prompt").small())
+                            .add(design::Button::primary(&t!("shell-guest-copy-prompt")).small())
                             .clicked()
                         {
                             ui.ctx().copy_text(card.prompt.clone());
                             copied_until = now + 2.;
                         }
-                        close = ui.add(design::Button::secondary("Close").small()).clicked();
+                        close = ui
+                            .add(design::Button::secondary(&t!("shell-guest-close")).small())
+                            .clicked();
                         if copied_until > now {
-                            design::Chip::new("Copied", design::Tone::Success).show(ui);
+                            design::Chip::new(&t!("shell-guest-copied"), design::Tone::Success)
+                                .show(ui);
                             if let Ok(delay) =
                                 std::time::Duration::try_from_secs_f64(copied_until - now)
                             {
@@ -2890,20 +2993,22 @@ impl Shell {
 /// check box while two panes are shown.
 fn mars_view_menu(ui: &mut Ui, model: &ShellModel<'_>, out: &mut Vec<ShellCommand>) {
     ui.add_enabled_ui(model.status.mars_view.is_some(), |ui| {
-        ui.menu_button("32X video view", |ui| {
+        ui.menu_button(t!("shell-menu-mars-view"), |ui| {
             for view in top_host_api::S32xView::ALL {
                 let chosen = model.status.mars_view.is_some_and(|active| {
                     active == view || active.panes() == 3 && view.panes() == 2
                 });
-                if design::menu_indent(ui, |ui| ui.radio(chosen, view.label())).clicked() {
+                if design::menu_indent(ui, |ui| ui.radio(chosen, mars_view_name(view))).clicked() {
                     out.push(ShellCommand::MarsView(view));
                     ui.close();
                 }
             }
             if let Some(active) = model.status.mars_view.filter(|view| view.panes() >= 2) {
                 let mut on = active.panes() == 3;
-                if design::menu_indent(ui, |ui| ui.checkbox(&mut on, "Side by side + composite"))
-                    .changed()
+                if design::menu_indent(ui, |ui| {
+                    ui.checkbox(&mut on, t!("shell-mars-view-composite-pane"))
+                })
+                .changed()
                 {
                     out.push(ShellCommand::MarsView(if on {
                         top_host_api::S32xView::SideBySideComposite
@@ -3023,15 +3128,31 @@ fn disc_items(
     (open, count, selected): (bool, u32, u32),
     out: &mut Vec<ShellCommand>,
 ) {
-    menu_item(ui, "Open tray", !open, ShellCommand::CdTray(true), out);
-    menu_item(ui, "Close tray", open, ShellCommand::CdTray(false), out);
+    menu_item(
+        ui,
+        &t!("shell-menu-open-tray"),
+        !open,
+        ShellCommand::CdTray(true),
+        out,
+    );
+    menu_item(
+        ui,
+        &t!("shell-menu-close-tray"),
+        open,
+        ShellCommand::CdTray(false),
+        out,
+    );
     if disc.kind == DiscKind::MegaLd {
         if count > 1 {
             ui.add_enabled_ui(open, |ui| {
-                ui.menu_button("Flip side", |ui| {
+                ui.menu_button(t!("shell-menu-flip-side"), |ui| {
                     for (index, label) in disc.titles.iter().enumerate() {
                         let index = u32::try_from(index).expect("bounded side count");
-                        let label = format!("{label}{}", if index == selected { " ✓" } else { "" });
+                        let label = if index == selected {
+                            t!("shell-menu-disc-selected", title = label.as_str())
+                        } else {
+                            label.clone()
+                        };
                         menu_item(
                             ui,
                             &label,
@@ -3042,7 +3163,7 @@ fn disc_items(
                     }
                 })
                 .response
-                .on_disabled_hover_text("Open the tray to change sides.");
+                .on_disabled_hover_text(t!("shell-menu-flip-side-closed"));
             });
         } else if let Some(side) = disc.titles.first() {
             menu_item(
@@ -3056,33 +3177,41 @@ fn disc_items(
         if count > 0 {
             menu_item(
                 ui,
-                "No disc",
+                &t!("shell-menu-no-disc"),
                 open && selected != count,
                 ShellCommand::CdDisc(count),
                 out,
             );
         } else {
-            let response = ui.add_enabled(false, Button::new("Disc…"));
+            let response = ui.add_enabled(false, Button::new(t!("shell-menu-disc-placeholder")));
             menu_role(ui, &response, Role::MenuItem);
-            response.on_disabled_hover_text("Open an MMI file to play a LaserDisc.");
+            response.on_disabled_hover_text(t!("shell-menu-disc-mega-ld-hint"));
         }
     } else if count == 0 {
-        let response = ui.add_enabled(false, Button::new("Disc…"));
+        let response = ui.add_enabled(false, Button::new(t!("shell-menu-disc-placeholder")));
         menu_role(ui, &response, Role::MenuItem);
-        response.on_disabled_hover_text(
-            "Open a disc image or M3U playlist to start a new Mega CD session with that disc set.",
-        );
+        response.on_disabled_hover_text(t!("shell-menu-disc-mega-cd-hint"));
     } else {
         for index in 0..count {
             let title = disc
                 .titles
                 .get(index as usize)
                 .cloned()
-                .unwrap_or_else(|| format!("Disc {}", index + 1));
-            let label = format!("{title}{}", if index == selected { " ✓" } else { "" });
+                .unwrap_or_else(|| t!("shell-menu-disc-number", number = index + 1));
+            let label = if index == selected {
+                t!("shell-menu-disc-selected", title = title.as_str())
+            } else {
+                title
+            };
             menu_item(ui, &label, open, ShellCommand::CdDisc(index), out);
         }
-        menu_item(ui, "No disc", open, ShellCommand::CdDisc(count), out);
+        menu_item(
+            ui,
+            &t!("shell-menu-no-disc"),
+            open,
+            ShellCommand::CdDisc(count),
+            out,
+        );
     }
 }
 
@@ -3090,23 +3219,23 @@ fn disc_items(
 fn achievements_item(ui: &mut Ui, model: &ShellModel<'_>, out: &mut Vec<ShellCommand>) {
     let (label, enabled, reason) = match model.status.achievements {
         None => (
-            "Achievements (Unavailable)",
+            t!("shell-menu-achievements-unavailable"),
             false,
-            Some("RetroAchievements is not available in this session."),
+            Some(t!("shell-menu-achievements-unavailable-reason")),
         ),
         Some(pill) if pill.state == crate::achievements::AchievementsState::SignedOut => (
-            "Achievements (Signed out)",
+            t!("shell-menu-achievements-signed-out"),
             true,
-            Some("Sign in under Settings → RetroAchievements."),
+            Some(t!("shell-menu-achievements-signed-out-reason")),
         ),
-        Some(_) => ("Achievements", true, None),
+        Some(_) => (t!("shell-palette-achievements"), true, None),
     };
     let mut response = ui.add_enabled(enabled, Button::new(label));
-    if let Some(reason) = reason {
+    if let Some(reason) = &reason {
         response = if enabled {
-            response.on_hover_text(reason)
+            response.on_hover_text(reason.as_str())
         } else {
-            response.on_disabled_hover_text(reason)
+            response.on_disabled_hover_text(reason.as_str())
         };
     }
     menu_role(ui, &response, Role::MenuItem);
@@ -3120,6 +3249,44 @@ fn achievements_item(ui: &mut Ui, model: &ShellModel<'_>, out: &mut Vec<ShellCom
         out.push(ShellCommand::OpenAchievements);
         ui.close();
     }
+}
+
+/// The line under Record performance while a recording runs: whole seconds
+/// of the 120 the recording takes. The Debug menu and the performance panel
+/// say it alike.
+pub(crate) fn recording_progress(seconds: f64) -> String {
+    t!(
+        "shell-recording-progress",
+        seconds = format!("{seconds:.0}")
+    )
+}
+
+/// A VDP viewer's name in the Debug menu and the command palette. The
+/// Master System's VDP names its tables differently.
+pub(crate) fn viewer_title(viewer: crate::vdp::Viewer, sms: bool) -> String {
+    use crate::vdp::Viewer;
+    t!(match (viewer, sms) {
+        (Viewer::Palette, _) => "shell-viewer-palette",
+        (Viewer::Tiles, false) => "shell-viewer-tiles",
+        (Viewer::Tiles, true) => "shell-viewer-sms-tiles",
+        (Viewer::Planes, false) => "shell-viewer-planes",
+        (Viewer::Planes, true) => "shell-viewer-sms-planes",
+        (Viewer::Sprites, _) => "shell-viewer-sprites",
+        (Viewer::Registers, false) => "shell-viewer-registers",
+        (Viewer::Registers, true) => "shell-viewer-sms-registers",
+    })
+}
+
+/// A 32X video view's name in View → 32X video view. Both side-by-side
+/// views are one radio item; the composite pane is its check box.
+fn mars_view_name(view: top_host_api::S32xView) -> String {
+    use top_host_api::S32xView;
+    t!(match view {
+        S32xView::Composite => "shell-mars-view-composite",
+        S32xView::MegaDrive => "shell-mars-view-mega-drive",
+        S32xView::Mars => "shell-mars-view-mars",
+        S32xView::SideBySide | S32xView::SideBySideComposite => "shell-mars-view-side-by-side",
+    })
 }
 
 fn menu_role(ui: &Ui, response: &Response, role: Role) {
@@ -3168,20 +3335,25 @@ fn draw_game(
     let Some(video) = video.filter(|video| video.aspect.numerator > 0) else {
         ui.painter().rect_filled(area, 0., Color32::BLACK);
         ui.centered_and_justified(|ui| {
-            ui.label(RichText::new("Waiting for the first frame…").strong())
+            ui.label(RichText::new(t!("shell-waiting-first-frame")).strong())
         });
         return None;
     };
     // The displayed field may precede the menu selection while paused or
     // rewinding. The adapter picture reports a 4:3 aspect for each pane.
-    let labels: &[&str] = match (
+    // Mega Drive and 32X are system names, never translated (plan r3 §4.1).
+    let labels: Vec<String> = match (
         view.is_some(),
         video.aspect.numerator,
         video.aspect.denominator.get(),
     ) {
-        (true, 8, 3) => &["Mega Drive", "32X"],
-        (true, 12, 3) => &["Mega Drive", "32X", "Composite"],
-        _ => &[],
+        (true, 8, 3) => vec!["Mega Drive".to_owned(), "32X".to_owned()],
+        (true, 12, 3) => vec![
+            "Mega Drive".to_owned(),
+            "32X".to_owned(),
+            t!("shell-mars-pane-composite"),
+        ],
+        _ => Vec::new(),
     };
     let font = egui::TextStyle::Body.resolve(ui.style());
     let mut picture_area = area;
@@ -3211,10 +3383,13 @@ fn draw_game(
     }
     for (i, label) in labels.iter().enumerate() {
         let center = dst.x as f32 + dst.width as f32 * (i as f32 + 0.5) / labels.len() as f32;
-        ui.painter().text(
+        // Painted text has no AccessKit node: `paint_text` lets the
+        // pseudo-locale report see it (ADR-0023).
+        crate::i18n::paint_text(
+            ui.painter(),
             egui::pos2(center / scale, dst.y as f32 / scale - 2.),
             egui::Align2::CENTER_BOTTOM,
-            label,
+            label.as_str(),
             font.clone(),
             Color32::WHITE,
         );

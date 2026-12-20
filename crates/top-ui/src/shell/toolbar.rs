@@ -5,15 +5,12 @@ use egui::{
     Color32, PointerButton, Pos2, Rect, Role, Sense, Shape, Stroke, Ui, WidgetInfo,
     accesskit::Toggled, pos2, vec2,
 };
+use top_i18n::t;
 
 /// The toolbar's groups: file, session, playback, state, window and
 /// settings. Each number is the index of a group's first command.
 const GROUPS: [usize; 5] = [1, 4, 6, 9, 10];
 const GAP: f32 = 2. * space::XS + 1.;
-
-/// Why Game Settings is disabled: no running game and no library selection.
-const GAME_SETTINGS_NEEDS_GAME: &str =
-    "Start a game or select one in the library to change its settings.";
 
 /// The commands the toolbar keeps in the library, with no game running
 /// (UX-A3, plan r3 §2.1 F1): there is nothing to pause, reset, rewind,
@@ -176,29 +173,36 @@ impl Icon {
     }
 }
 
-/// The reason a disabled Game Settings button gives.
-fn game_settings_hint(model: &ShellModel<'_>, command: ShellCommand) -> Option<&'static str> {
+/// The reason a disabled Game Settings button gives: a disc player with no
+/// disc, or no running game and no library selection.
+fn game_settings_hint(model: &ShellModel<'_>, command: ShellCommand) -> Option<String> {
     matches!(
         command,
         ShellCommand::OpenGameSettings | ShellCommand::OpenLibraryGameSettings(_)
     )
-    .then_some(if model.status.no_disc {
-        "A player without a disc has no game settings."
-    } else {
-        GAME_SETTINGS_NEEDS_GAME
+    .then(|| {
+        if model.status.no_disc {
+            t!("shell-toolbar-game-settings-no-disc")
+        } else {
+            t!("shell-toolbar-game-settings-needs-game")
+        }
     })
 }
 
-fn pause_button(game: Option<RunningGame<'_>>) -> (&'static str, Icon, bool, ShellCommand) {
+/// One toolbar command: its name, icon, whether it can act, and what it
+/// sends. The names are the menus' (UX-A2), from one message each.
+type Tool = (String, Icon, bool, ShellCommand);
+
+fn pause_button(game: Option<RunningGame<'_>>) -> Tool {
     match game {
         Some(game) if !game.paused => (
-            "Pause",
+            t!("shell-menu-pause"),
             Icon::Glyph('\u{f4c4}'),
             true,
             ShellCommand::TogglePause,
         ),
         _ => (
-            "Resume",
+            t!("shell-menu-resume"),
             Icon::Glyph('\u{f4f5}'),
             game.is_some(),
             ShellCommand::Continue,
@@ -223,6 +227,8 @@ impl Shell {
             .filter(|(_, (.., command))| model.game.is_some() || library_tool(*command))
             .collect::<Vec<_>>();
         let overlay = model.fullscreen || self.bars_overlay;
+        // Pause and Resume share a slot: the wider name is reserved.
+        let resume = t!("shell-menu-resume");
         top_bar(ui, overlay, "shell toolbar", |ui| {
             // Work in logical points. The system scale already applies to the
             // icons and hit targets. Reserve the wider Pause/Resume state.
@@ -235,9 +241,9 @@ impl Shell {
             let compact = row_width(
                 tools
                     .iter()
-                    .map(|(_, (title, ..))| {
-                        ToolButton::new(if *title == "Pause" { "Resume" } else { title })
-                            .labeled_width(ui)
+                    .map(|(_, (title, _, _, command))| {
+                        let pause = *command == Cmd::TogglePause;
+                        ToolButton::new(if pause { &resume } else { title }).labeled_width(ui)
                             + space::XXS
                     })
                     .sum(),
@@ -248,7 +254,7 @@ impl Shell {
             ui.horizontal_wrapped(|ui| {
                 ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
                     node.set_role(Role::Toolbar);
-                    node.set_label("Emulator commands");
+                    node.set_label(t!("shell-toolbar-region"));
                 });
                 ui.spacing_mut().item_spacing = vec2(space::XXS, space::XXS);
                 for (index, (title, icon, enabled, command)) in tools {
@@ -261,22 +267,22 @@ impl Shell {
                         _ => None,
                     };
                     let response = ui.add_enabled(enabled, |ui: &mut Ui| {
-                        toolbar_button(ui, title, icon, command, selected, compact)
+                        toolbar_button(ui, &title, icon, command, selected, compact)
                     });
-                    let response = if !model.status.rewind_supported()
-                        && command == Cmd::RewindField
-                    {
-                        let hint = "Rewind is unavailable with a companion disc.";
-                        ui.ctx()
-                            .accesskit_node_builder(response.id, |node| node.set_description(hint));
-                        response.on_disabled_hover_text(hint)
-                    } else {
-                        self.toolbar_hint(ui, response, title, command, compact)
-                    };
+                    let response =
+                        if !model.status.rewind_supported() && command == Cmd::RewindField {
+                            let hint = t!("shell-toolbar-rewind-unavailable");
+                            ui.ctx().accesskit_node_builder(response.id, |node| {
+                                node.set_description(hint.as_str());
+                            });
+                            response.on_disabled_hover_text(hint)
+                        } else {
+                            self.toolbar_hint(ui, response, &title, command, compact)
+                        };
                     let response = match game_settings_hint(model, command) {
                         Some(hint) if !enabled => {
                             ui.ctx().accesskit_node_builder(response.id, |node| {
-                                node.set_description(hint);
+                                node.set_description(hint.as_str());
                             });
                             response.on_disabled_hover_text(hint)
                         }
@@ -286,10 +292,11 @@ impl Shell {
                         && matches!(command, Cmd::SaveSlot(_))
                         && model.game.is_some_and(|game| game.video.is_some())
                     {
+                        let hint = t!("shell-save-needs-picture");
                         ui.ctx().accesskit_node_builder(response.id, |node| {
-                            node.set_description(super::SAVE_NEEDS_PICTURE);
+                            node.set_description(hint.as_str());
                         });
-                        response.on_disabled_hover_text(super::SAVE_NEEDS_PICTURE)
+                        response.on_disabled_hover_text(hint)
                     } else {
                         response
                     };
@@ -319,78 +326,83 @@ impl Shell {
         });
     }
 
-    fn toolbar_tools(
-        &self,
-        model: &ShellModel<'_>,
-    ) -> [(&'static str, Icon, bool, ShellCommand); 12] {
+    fn toolbar_tools(&self, model: &ShellModel<'_>) -> [Tool; 12] {
         use ShellCommand as Cmd;
         let enabled = |key: Hotkey| key.enabled(model, self.slot);
         [
-            ("Open game", Icon::Glyph('\u{f3d8}'), true, Cmd::OpenGame),
+            (
+                t!("shell-toolbar-open-game"),
+                Icon::Glyph('\u{f3d8}'),
+                true,
+                Cmd::OpenGame,
+            ),
             pause_button(model.game),
             (
+                // The Game menu's names for the same command (UX-A2).
                 if model.status.console().is_some() {
-                    "Power"
+                    t!("shell-menu-power")
                 } else {
-                    "Reset"
+                    Hotkey::Reset.name()
                 },
                 Icon::Glyph('\u{f117}'),
                 model.game.is_some(),
                 Cmd::Reset,
             ),
             (
-                "Stop",
+                t!("shell-palette-stop"),
                 Icon::Glyph('\u{f592}'), // Bootstrap Icons: stop-fill
                 model.game.is_some(),
                 Cmd::CloseGame,
             ),
             (
-                "Rewind",
+                t!("shell-menu-rewind"),
                 Icon::Rewind,
                 enabled(Hotkey::RewindField) || model.status.rewinding,
                 Cmd::RewindField,
             ),
             (
-                "Fast-forward",
+                t!("shell-menu-fast-forward"),
                 Icon::FastForward,
                 enabled(Hotkey::FastForwardToggle),
                 Cmd::ToggleFastForward,
             ),
             (
-                "Screenshot",
+                t!("shell-menu-screenshot"),
                 Icon::Glyph('\u{f220}'),
                 enabled(Hotkey::Screenshot),
                 Cmd::Screenshot,
             ),
             (
-                "Load state",
+                t!("shell-menu-load-state"),
                 Icon::LoadState,
                 enabled(Hotkey::LoadSlot),
                 Cmd::LoadSlot(self.slot),
             ),
             (
-                "Save state",
+                t!("shell-menu-save-state"),
                 Icon::SaveState,
                 enabled(Hotkey::SaveSlot),
                 Cmd::SaveSlot(self.slot),
             ),
             (
-                "Fullscreen",
+                t!("shell-palette-fullscreen"),
                 Icon::Glyph('\u{f3df}'),
                 true,
                 Cmd::ToggleFullscreen,
             ),
             self.game_settings_button(model),
-            ("Settings", Icon::Glyph('\u{f3e5}'), true, Cmd::OpenSettings),
+            (
+                t!("shell-toolbar-settings"),
+                Icon::Glyph('\u{f3e5}'),
+                true,
+                Cmd::OpenSettings,
+            ),
         ]
     }
 
     /// The running game's settings, else the library selection's, as the
     /// Settings → Game settings… menu item chooses.
-    fn game_settings_button(
-        &self,
-        model: &ShellModel<'_>,
-    ) -> (&'static str, Icon, bool, ShellCommand) {
+    fn game_settings_button(&self, model: &ShellModel<'_>) -> Tool {
         // A running game decides: the library selection is not looked up.
         let selected = model
             .game
@@ -398,7 +410,7 @@ impl Shell {
             .then(|| self.library.selected_game())
             .flatten();
         (
-            "Game settings",
+            t!("shell-toolbar-game-settings"),
             Icon::Glyph('\u{f2d4}'), // Bootstrap Icons: controller
             !model.status.no_disc && (model.game.is_some() || selected.is_some()),
             selected.map_or(
@@ -427,9 +439,9 @@ impl Shell {
         if let Some(shortcut) = hotkey.and_then(|key| self.hotkeys.binding(key)) {
             let key = ui.ctx().format_shortcut(&shortcut);
             let hint = if matches!(command, Cmd::RewindField | Cmd::ToggleFastForward) {
-                format!("{title} (hold {key})")
+                t!("shell-toolbar-hint-hold", title = title, key = key)
             } else {
-                format!("{title} ({key})")
+                t!("shell-toolbar-hint-key", title = title, key = key)
             };
             response.on_hover_text(&hint).on_disabled_hover_text(hint)
         } else if compact {
@@ -462,11 +474,11 @@ fn toolbar_button(
             Role::Button,
             ui.is_enabled(),
             match command {
-                ShellCommand::OpenSettings => "Open settings",
+                ShellCommand::OpenSettings => t!("shell-toolbar-open-settings-name"),
                 ShellCommand::OpenGameSettings | ShellCommand::OpenLibraryGameSettings(_) => {
-                    "Open game settings"
+                    t!("shell-toolbar-open-game-settings-name")
                 }
-                _ => title,
+                _ => title.to_owned(),
             },
         )
     });
@@ -478,7 +490,7 @@ fn toolbar_button(
                 Toggled::False
             });
             if command == ShellCommand::RewindField {
-                node.set_description("Hold to rewind. Activate with Enter to go back one field.");
+                node.set_description(t!("shell-rewind-hold-description"));
             }
         });
     }
@@ -534,13 +546,14 @@ mod tests {
                         ..Default::default()
                     };
                     for (title, icon, _, command) in shell.toolbar_tools(&model) {
+                        let title = title.as_str();
                         if matches!(
                             command,
                             ShellCommand::TogglePause
                                 | ShellCommand::Continue
                                 | ShellCommand::CloseGame
                         ) {
-                            session_labels.insert(title);
+                            session_labels.insert(title.to_owned());
                         }
                         // Exercise the same painting path with either enabled state, even
                         // for commands which are always enabled in the current toolbar.
@@ -602,7 +615,7 @@ mod tests {
         }
         assert_eq!(
             session_labels,
-            std::collections::BTreeSet::from(["Pause", "Resume", "Stop"])
+            std::collections::BTreeSet::from(["Pause", "Resume", "Stop"].map(str::to_owned))
         );
     }
 
@@ -639,7 +652,7 @@ mod tests {
         ] {
             let (actual_label, icon, actual_enabled, actual_command) = pause_button(game);
             assert_eq!(
-                (actual_label, actual_enabled, actual_command),
+                (actual_label.as_str(), actual_enabled, actual_command),
                 (label, enabled, command)
             );
             assert!(matches!(icon, Icon::Glyph(actual) if actual == glyph));
