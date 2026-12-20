@@ -492,7 +492,9 @@ struct Outstanding {
 
 /// Drive ARM60 cycles on the 3DO clock grid. Use [`Self::transfer`] directly.
 /// The boolean fault bit in [`crate::Bus`] cannot represent a suspension.
-/// Keep this bridge alive across retries. For independently scheduled phases
+/// Keep this bridge alive until the posted or granted request retires.
+/// Dropping it leaves the bus record live, and a replacement bridge starts
+/// again at sequence zero. For independently scheduled phases
 /// use [`arm60_issue_cycle`] and [`arm60_finish_cycle`] instead.
 pub struct Arm60BusBridge<'a, B: top_bus::Bus> {
     bus: &'a mut B,
@@ -546,6 +548,8 @@ impl<'a, B: top_bus::Bus> Arm60BusBridge<'a, B> {
     }
 
     /// Update the `nTRANS` privilege state for subsequent cycles.
+    /// Retries require the privilege of the original request. A change yields
+    /// [`Arm60TransferError::RequestChanged`] until that privilege is restored.
     pub fn set_privileged(&mut self, privileged: bool) {
         self.privileged = privileged;
     }
@@ -563,6 +567,7 @@ impl<'a, B: top_bus::Bus> Arm60BusBridge<'a, B> {
     }
 
     /// Abort recorded by the most recent [`Self::transfer`] call, if any.
+    /// Success, suspension and request mismatch all clear an earlier abort.
     #[must_use]
     pub fn last_abort(&self) -> Option<Arm60Abort> {
         self.last_abort

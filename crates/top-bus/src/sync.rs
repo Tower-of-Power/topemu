@@ -2,6 +2,8 @@
 //! Bounded synchronous transfers for masters with no intervening sample or
 //! asynchronous capture duties (ADR-0002 §4.2). The caller owns scheduling.
 //! Keep the continuation across cuts and resume it on the same bus.
+//! This adapter holds transient state only. Masters that can save mid-cycle
+//! must persist their own request and phase and use [`Bus`] directly.
 
 use crate::{Access, Bus, Cycle, CycleReq, CycleStatus, Finish};
 
@@ -87,12 +89,16 @@ mod tests {
         issues: u8,
         finishes: u8,
         request: CycleReq,
+        inline: Option<Cycle>,
     }
 
     impl Bus for Script {
         fn cycle(&mut self, req: &CycleReq) -> Access {
             assert_eq!(req, &self.request);
             self.issues += 1;
+            if let Some(done) = self.inline {
+                return Access::Done(done);
+            }
             match self.issues {
                 1 => Access::Posted,
                 2 => Access::Granted(Timing {
@@ -140,6 +146,30 @@ mod tests {
     }
 
     #[test]
+    fn inline_success_preserves_payload_and_occupancy_past_the_bound() {
+        for status in [CycleStatus::Ok, CycleStatus::OpenBus] {
+            let request = CycleReq::default();
+            let done = Cycle {
+                grant: 0,
+                sample: SampleAt::None,
+                effect: 1,
+                end: 6,
+                data: 42,
+                status,
+            };
+            let mut bus = Script {
+                until: 2,
+                issues: 0,
+                finishes: 0,
+                request,
+                inline: Some(done),
+            };
+            assert_eq!(Transfer::start(&mut bus, request).unwrap(), done);
+            assert_eq!((bus.issues, bus.finishes), (1, 0));
+        }
+    }
+
+    #[test]
     fn only_a_retired_error_is_a_fault() {
         let request = CycleReq {
             master: 3,
@@ -151,6 +181,7 @@ mod tests {
             issues: 0,
             finishes: 0,
             request,
+            inline: None,
         };
         let Err(SyncError::Suspended(Suspension::HorizonReached, fresh)) =
             Transfer::start(&mut bus, request)

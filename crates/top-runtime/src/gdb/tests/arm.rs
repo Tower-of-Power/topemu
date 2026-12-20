@@ -149,6 +149,7 @@ struct ArmTarget {
     memory_write_attempts: usize,
     history: Option<Vec<(Time, u32)>>,
     reverse_continue: bool,
+    reverse_error: Option<DebugError>,
 }
 
 impl ArmTarget {
@@ -169,6 +170,7 @@ impl ArmTarget {
             memory_write_attempts: 0,
             history: None,
             reverse_continue: false,
+            reverse_error: None,
         }
     }
 
@@ -242,6 +244,9 @@ impl Probe for ArmTarget {
         }
         if self.integrity_claim {
             return Err(DebugError::Refused);
+        }
+        if let Some(error) = self.reverse_error {
+            return Err(error);
         }
         // Only PC and cut vary along this synthetic instruction trace.
         while let Some((cut, pc)) = self.history.as_mut().unwrap().pop() {
@@ -777,5 +782,34 @@ fn live_reverse_step_only_respects_integrity() {
         "reverse detach",
     );
     client.join().unwrap();
+    assert_eq!(target.cut, Time::md(20));
+}
+
+#[test]
+fn reverse_errors_leave_history_and_forward_step_intact() {
+    let mut handler = Handler::new(GdbConfig::default());
+    let mut target = ArmTarget::new(ByteOrder::Big);
+    target.history = Some(vec![(Time::md(20), HIGH)]);
+    for (error, reply) in [
+        (DebugError::InvalidTarget, "E22"),
+        (DebugError::Unavailable, "E01"),
+        (DebugError::RefusedBecause("integrity"), "E30"),
+        (DebugError::IntegrityRequiresColdBoot, "E30"),
+        (DebugError::Unsupported, ""),
+    ] {
+        target.reverse_error = Some(error);
+        assert_eq!(ask(&mut handler, &mut target, "bs"), reply);
+    }
+    target.reverse_error = None;
+    assert!(matches!(
+        handler.dispatch(&mut target, b"s"),
+        PacketAction::Resume { step: true }
+    ));
+    let step = target.step.unwrap();
+    assert_eq!(ask(&mut handler, &mut target, "bs"), "E30");
+    assert_eq!(target.step, Some(step));
+    assert_eq!(target.cut, Time::md(21));
+    handler.clear_all(&mut target);
+    assert_eq!(ask(&mut handler, &mut target, "bs"), "T05thread:1;");
     assert_eq!(target.cut, Time::md(20));
 }

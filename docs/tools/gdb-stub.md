@@ -18,7 +18,9 @@ history. They advertise neither capability and reply empty to `bs` and
 `bc`. Only the synthetic ARM test target currently exercises navigation.
 A production implementation (#605) needs instruction checkpoints and
 matching debugger metadata. It must coordinate with the live driver to
-exclude concurrent playback and user rewind.
+exclude concurrent playback and user rewind. Session and UI wrappers
+must forward both `Probe::supports_reverse` and `Probe::reverse` or they inherit
+the forward-only defaults.
 
 At a stopped prompt, `bs` restores the previous instruction boundary and
 `bc` searches backward under the current stop rules. Both are allowed
