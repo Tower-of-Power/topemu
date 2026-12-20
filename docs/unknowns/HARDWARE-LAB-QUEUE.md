@@ -285,6 +285,16 @@ Keep media identity to hashes and byte lengths.
 [U-1014](U-1014-firmware-module-inventory.md) starts with authorized local
 metadata and period documents. A normal boot trace can confirm the handoff.
 
+- [U-1015 — ARM60 C flag after MULS and MLAS](U-1015-arm60-mul-c-flag.md) (ARM60 2-bit Booth multiplier; impact low — self-measuring CD-R probe logging `CPSR` via `MRS` across `MULS`/`MLAS` operands with `C` pre-set to 0 and 1 on FZ-1 and GoldStar)
+- [U-1016 — Unaligned word accesses: MADAM BWACC abort versus ARM60 rotation](U-1016-arm60-unaligned-word-bwacc-abort.md) (ARM60 / MADAM; impact high — Data Abort handler CD-R probing `LDR`/`STR`/`LDM`/`STM`/`SWP` at `A[1:0] = 01, 10, 11` across DRAM, VRAM, ROM, and MMIO on FZ-1 and FZ-10, logging `AbortBits` and loaded register values)
+- [U-1017 — ARM60 silicon behaviour on unallocated encodings and unpredictable corners](U-1017-arm60-unallocated-and-unpredictable-ops.md) (ARM60 ISA corners; impact low — single-instruction probe CD-R with an Undefined handler testing multiply holes, `BX`, `System` mode, empty `LDM`/`STM`, `MLA Rd==Rm`, User `SPSR`/`TEQP`, and `MSR` `s`/`x` masks; batches with U-1015)
+- [U-1018 — Undefined instruction and absent-coprocessor trap cycle count](U-1018-arm60-undef-copro-cycle-count.md) (ARM60 trap timing; impact low — compare tight Undefined/coprocessor trap loop against `SWI` loop via CLIO timer on FZ-1 and FZ-10; optional logic-analyser capture on `nMREQ`/`SEQ`/`nCPI` on FZ-1)
+- [U-1019 — LATEABT strapping on non-Panasonic boards and MADAM BITE abort](U-1019-arm60-lateabt-and-abort-wiring.md) (ARM60 / MADAM abort; impact medium — pin-16 continuity check on GoldStar/Sanyo/Blaster plus abort-handler CD-R checking post-indexed `LDR`/`STR` `Rn` unwind and `STRB` to MADAM/CLIO `AbortBits`; batches with U-1016)
+- [U-1020 — MADAM/ANVIL MCLK stretching, merged I-S, and nFIQ synchroniser edges](U-1020-arm60-madam-mclk-stretch-and-is-merge.md) (ARM60 / MADAM bus timing; impact high — CLIO-timed instruction-class benchmark CD-R (`ADD`, shift-by-reg, `LDR`, `STR`, `LDM`/`STM`, `MUL` across `Rs` ranges, `SWP`, timer `FIQ`) plus logic-analyser capture of `MCLK`, `nMREQ`, `SEQ`, and `FIRQ#` on FZ-1 and FZ-10)
+- [U-1021 — ARM60 R14_svc and SPSR_svc state across CLIO soft and DIPIR reset](U-1021-arm60-soft-reset-saved-pc-cpsr.md) (ARM60 soft reset; impact medium — trigger controlled CLIO soft reset from known RAM PC/CPSR and capture `R14_svc` and `SPSR_svc` on FZ-1 and FZ-10)
+
+[U-1022](U-1022-arm60-mode26-and-st018-pin-strapping.md) is settled offline for 3DO via BIOS/corpus audit and under SNES epic #353 for ST018.
+
 The MADAM and VDLP probes are blocked pending console access (M-3DO D13).
 
 - **Blocked** — [U-1025](U-1025-madam-decode.md) Probe aligned word read/write and reset state on Green, Preen and Anvil, then exercise supervisor/user writes on either side of a fence boundary. Record MMIO 0x040/044 and the abort latches.
@@ -331,6 +341,17 @@ The MADAM and VDLP probes are blocked pending console access (M-3DO D13).
 - **Blocked** — [U-1067, stock boot](U-1067-3do-stock-boot-observations.md). Record normal transfer and handoff milestones with known-good authenticated media for each firmware profile.
 
 U-1068 and U-1069 start with period documentation and filesystem metadata.
+
+All items below are **blocked** until real 3DO hardware (FZ-1 Green, FZ-10 Anvil, retail peripherals, and FMV cartridge) is available in the lab (M-3DO decision D13).
+
+- [U-1070 — PBUS DMA serial timing and outgoing buffer latency](U-1070-tdo-pbus-dma-timing-and-outgoing.md) (**blocked**; Control Port PBUS; impact high — logic analyser on `PBCLK`, `PBDO`, `PBDI`, and VSync on FZ-1 and FZ-10 while sweeping `PBUS_LEN` 4..196 bytes, polling `PLAYXEN`/`VCNT` at `INT1_PLYINT`, and aborting mid-transfer)
+- [U-1071 — PBUS hot-plug, pull-up noise, and mixed-chain limits](U-1071-tdo-pbus-hotplug-and-mixed-chains.md) (**blocked**; Control Port topology; impact medium — PBUS sniffer with mixed pad/mouse/flightstick/light-gun/splitter chains, `PBVCC` current draw, hot-plug transient bytes, and 1-gun vs 2-gun enumeration in *Crime Patrol* / *Mad Dog II*)
+- [U-1072 — 3DO Light Gun oscillator, reset edge, luminance threshold, and PAL constants](U-1072-tdo-lightgun-timer-and-optics.md) (**blocked**; Light Gun `0x4D`, companion to [U-0014](U-0014-md-light-gun-latch-timing.md); impact medium — NTSC and PAL console calibration disc with original GameGun aimed at a CRT or synced LED fixture, logging 5-byte PBUS packets across white/blue/black frames and with/without a splitter)
+- [U-1073 — Analog Flightstick calibration/output, Mouse overflow/sign, and 6-button/arcade IDs](U-1073-tdo-flightstick-mouse-arcade-edges.md) (**blocked**; PBUS peripherals; impact low — capture raw PBUS packets from CH Products Flightstick Pro, Panasonic 3DO Mouse `FZ-JM1`, Capcom 6-button pad, and Hori Fighting Stick 3DO)
+- [U-1074 — NVRAM Slow Bus byte-lane accesses, aborts, and factory format bytes](U-1074-tdo-nvram-lanes-aborts-and-format.md) (**blocked**; NVRAM SRAM; impact medium — privileged ARM60 probe running `LDR`/`STR` and `LDRB`/`STRB` across all four byte lanes of `0x0314_0000` while logging `MADAM.Abortbits` and wait cycles; dump virgin SRAM right after retail BIOS format)
+- [U-1075 — Kanji ROM Anvil decode, `ADBIO` readback, and Sanyo TRY dump](U-1075-tdo-kanji-rom-anvil-and-adbio.md) (**blocked**; Kanji ROM; impact medium — probe `0x0300_0000`, `0x0380_0000`, `0x0600_0000`, `ADBIO`, and `MADAM.AnvilFeature` bit 5 on `FZ-1J`, `FZ-10JA`, US `FZ-1`, and Sanyo `IMP-21J`; hash authentic Sanyo TRY Kanji ROM)
+- [U-1076 — Control Port `HC4066` audio passthrough truth table and attenuation](U-1076-tdo-pbus-audio-passthrough.md) (**blocked**; Control Port audio; impact low — send outgoing codes `00`..`11` to `FZ-JP1X` and GoldStar pads with distinct L/R tones and measure headphone jack routing across 1..8 chained pads)
+- [U-1077 — FMV cartridge absent-slot timeout, variant IDs, and DMA thresholds](U-1077-tdo-fmv-cartridge-survey.md) (**blocked**; post-demo #903; impact low — capture `CREADY-` / `ABT_CLIOT` timing on an empty slot, then record `FMVID`, `LFSRREG` ROM reads, and CL450/AV110 DMA bursts on `FZ-FV1`, `FZ-FV10`, and GoldStar DVM)
 
 ## All compositions
 
