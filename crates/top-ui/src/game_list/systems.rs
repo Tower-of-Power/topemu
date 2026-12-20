@@ -6,6 +6,9 @@ use egui::{
     vec2,
 };
 
+use top_i18n::t;
+
+use super::ConsoleBoot;
 use crate::design::{self, DARK, radius, size, space, text};
 
 pub(super) const OPEN_WIDTH: f32 = 272.;
@@ -103,7 +106,7 @@ impl System {
             Self::MegaCd => info(
                 "sega.mcd",
                 "Sega - Mega CD & Sega CD",
-                "Mega-CD",
+                "Mega CD",
                 mcd,
                 "MCD",
             ),
@@ -233,6 +236,8 @@ pub(super) enum Action {
     Toggle,
     Select(System),
     Collection,
+    /// The context menu's "Start console without a game" items.
+    StartConsole(ConsoleBoot),
 }
 
 impl Sidebar {
@@ -322,6 +327,11 @@ impl Sidebar {
                     Some(row == selected),
                 );
                 draw_row(ui, &response, row, count, row == selected, rail);
+                design::context_menu(&response, |ui| {
+                    if let Some(boot) = start_console_items(ui) {
+                        action = Some(Action::StartConsole(boot));
+                    }
+                });
                 if response.gained_focus() {
                     self.fold_focus = false;
                     response.scroll_to_me(None);
@@ -432,6 +442,23 @@ impl Sidebar {
             m.request_focus(Self::row_id(id, system));
         });
     }
+}
+
+/// Start console without a game: the Game menu's list (UX-A2), which
+/// sends the same commands.
+fn start_console_items(ui: &mut Ui) -> Option<ConsoleBoot> {
+    design::menu_indent(ui, |ui| ui.weak(t!("shell-menu-start-console")));
+    let mut chosen = None;
+    for boot in ConsoleBoot::ALL {
+        let response = ui.button(t!(boot.message_id()));
+        ui.ctx()
+            .accesskit_node_builder(response.id, |node| node.set_role(Role::MenuItem));
+        if response.clicked() {
+            chosen = Some(boot);
+            ui.close();
+        }
+    }
+    chosen
 }
 
 fn control(

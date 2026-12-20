@@ -51,7 +51,7 @@ For an Atari 2600 game, see the [Atari 2600 debugger guide](docs/debug-atari-260
 
 ## Capture a game in OBS
 
-Start a game and choose **View → Game only (OBS)**. In OBS, add **Game Capture**,
+Start a game and choose **View → Hide interface (for capture)**. In OBS, add **Game Capture**,
 choose **Capture specific window**, and select TopEmu. Turn off cursor capture
 in OBS if needed. The game keeps its aspect ratio and scaling settings.
 

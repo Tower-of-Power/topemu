@@ -4,7 +4,7 @@
 //! The deck has Play, Stop and Rewind, and a load chooser for a tape that
 //! holds several games or levels. The bar shows the deck as the running
 //! machine reports it, so a loaded state or a rewind cannot leave it out of
-//! step. Opening another recording starts a new session from the System menu.
+//! step. Opening another recording starts a new session from the Game menu.
 use egui::{Panel, Role, Ui, accesskit::Toggled};
 use top_host_api::{TapeKey, TapeStatus};
 

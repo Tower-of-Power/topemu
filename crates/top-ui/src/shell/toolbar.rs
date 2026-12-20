@@ -192,7 +192,7 @@ impl Shell {
         use ShellCommand as Cmd;
         let enabled = |key: Hotkey| key.enabled(model, self.slot);
         [
-            ("Start File", Icon::Glyph('\u{f3d8}'), true, Cmd::OpenGame),
+            ("Open game", Icon::Glyph('\u{f3d8}'), true, Cmd::OpenGame),
             pause_button(model.game),
             (
                 if model.status.console().is_some() {
@@ -229,13 +229,13 @@ impl Shell {
                 Cmd::Screenshot,
             ),
             (
-                "Load State",
+                "Load state",
                 Icon::Glyph('\u{f1bc}'),
                 enabled(Hotkey::LoadSlot),
                 Cmd::LoadSlot(self.slot),
             ),
             (
-                "Save State",
+                "Save state",
                 Icon::Glyph('\u{f1c6}'),
                 enabled(Hotkey::SaveSlot),
                 Cmd::SaveSlot(self.slot),
@@ -264,7 +264,7 @@ impl Shell {
             .then(|| self.library.selected_game())
             .flatten();
         (
-            "Game Settings",
+            "Game settings",
             Icon::Glyph('\u{f2d4}'), // Bootstrap Icons: controller
             !model.status.no_disc && (model.game.is_some() || selected.is_some()),
             selected.map_or(

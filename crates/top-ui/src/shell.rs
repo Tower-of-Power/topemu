@@ -25,7 +25,7 @@ use top_gfx::{Rect, Rotation, Scaling, viewport};
 use top_host_api::Ratio;
 
 use crate::design;
-use crate::game_list::{GameId, GameList, GameListCommand};
+use crate::game_list::{ConsoleBoot, GameId, GameList, GameListCommand};
 pub use audience::Audience;
 pub use compare::{CompareCommand, CompareModel, CompareSide, Screen};
 pub use console::{ConsoleReading, ConsoleSwitch};
@@ -35,6 +35,7 @@ pub use status::{
     AudioBand, AudioState, BoardReading, BoardSource, DiscKind, DiscReading, NeoGeoBoardReading,
     ShellStatus, SpeedBand, SpeedReading,
 };
+use top_i18n::t;
 
 #[derive(Clone, Copy, Debug)]
 pub struct GameVideo {
@@ -285,6 +286,7 @@ fn library_command(command: GameListCommand) -> ShellCommand {
         GameListCommand::Refresh => ShellCommand::RefreshLibrary,
         GameListCommand::Language(language) => ShellCommand::SetLanguage(language),
         GameListCommand::SetAudience(audience) => ShellCommand::SetAudience(audience),
+        GameListCommand::StartConsole(boot) => console_command(boot),
     }
 }
 
@@ -461,13 +463,17 @@ impl Hotkey {
     }
 
     /// The menu item's text, which names the state it acts on.
-    fn menu_label(self, model: &ShellModel<'_>, slot: SlotNumber) -> String {
+    fn menu_label(self, model: &ShellModel<'_>) -> String {
         match self {
             Self::TogglePause if model.game.is_some_and(|game| game.paused) => "Resume".into(),
             Self::TogglePause => "Pause".into(),
             Self::Reset if model.status.console().is_some() => "Power".into(),
-            Self::LoadSlot => format!("Load slot {}", slot.get()),
-            Self::SaveSlot => format!("Save slot {}", slot.get()),
+            // The toolbar's names (UX-A2): the slot is the item's
+            // description.
+            Self::LoadSlot => t!("shell-menu-load-state"),
+            Self::SaveSlot => t!("shell-menu-save-state"),
+            Self::FastForwardToggle => t!("shell-menu-fast-forward"),
+            Self::Screenshot => t!("shell-menu-screenshot"),
             _ => self.title().into(),
         }
     }
@@ -1284,52 +1290,20 @@ impl Shell {
                 .style(design::menu_style)
                 .config(config);
             bar.ui(ui, |ui| {
-                let system = bar_menu(ui, "System", |ui| {
-                    menu_item(ui, "Open game…", true, ShellCommand::OpenGame, out);
+                // One Game menu (UX-A2, plan r3 §2.2 M1): opening, the
+                // session, states, Achievements and Quit.
+                let game_menu = bar_menu(ui, &t!("shell-menu-game"), |ui| {
+                    menu_item(ui, &t!("shell-menu-open-game"), true, ShellCommand::OpenGame, out);
                     menu_item(ui, "Open tape…", true, ShellCommand::OpenTape, out);
-                    ui.menu_button("Mega LD (no disc)", |ui| {
-                        menu_item(ui, "USA", true, ShellCommand::OpenMegaLd { japan: false }, out);
-                        menu_item(ui, "Japan", true, ShellCommand::OpenMegaLd { japan: true }, out);
+                    ui.menu_button(t!("shell-menu-start-console"), |ui| {
+                        start_console_items(ui, out);
                     });
-                    menu_item(ui, "Neo Geo CD (no disc)", true, ShellCommand::OpenNeoGeoCd, out);
                     if let Some(disc) = model.status.cd
                         && let Some((open, count, selected)) = disc.tray
                     {
-                        menu_item(ui, "Open tray", !open, ShellCommand::CdTray(true), out);
-                        menu_item(ui, "Close tray", open, ShellCommand::CdTray(false), out);
-                        if disc.kind == DiscKind::MegaLd {
-                            if count > 1 {
-                                ui.add_enabled_ui(open, |ui| {
-                                    ui.menu_button("Flip side", |ui| {
-                                        for (index, label) in disc.titles.iter().enumerate() {
-                                            let index = u32::try_from(index).expect("bounded side count");
-                                            let label = format!("{label}{}", if index == selected { " ✓" } else { "" });
-                                            menu_item(ui, &label, index != selected, ShellCommand::CdDisc(index), out);
-                                        }
-                                    }).response.on_disabled_hover_text("Open the tray to change sides.");
-                                });
-                            } else if let Some(side) = disc.titles.first() {
-                                menu_item(ui, side, open && selected != 0, ShellCommand::CdDisc(0), out);
-                            }
-                            if count > 0 {
-                                menu_item(ui, "No disc", open && selected != count, ShellCommand::CdDisc(count), out);
-                            } else {
-                                let response = ui.add_enabled(false, Button::new("Disc…"));
-                                menu_role(ui, &response, Role::MenuItem);
-                                response.on_disabled_hover_text("Open an MMI file to play a LaserDisc.");
-                            }
-                        } else if count == 0 {
-                            let response = ui.add_enabled(false, Button::new("Disc…"));
-                            menu_role(ui, &response, Role::MenuItem);
-                            response.on_disabled_hover_text("Open a disc image or M3U playlist to start a new Mega CD session with that disc set.");
-                        } else {
-                            for index in 0..count {
-                                let title = model.status.cd.and_then(|cd| cd.titles.get(index as usize)).cloned().unwrap_or_else(|| format!("Disc {}", index + 1));
-                                let label = format!("{title}{}", if index == selected { " ✓" } else { "" });
-                                menu_item(ui, &label, open, ShellCommand::CdDisc(index), out);
-                            }
-                            menu_item(ui, "No disc", open, ShellCommand::CdDisc(count), out);
-                        }
+                        ui.menu_button(t!("shell-menu-disc"), |ui| {
+                            disc_items(ui, disc, (open, count, selected), out);
+                        });
                     }
                     self.gg_system_menu(ui, model, out);
                     let selected = model
@@ -1352,15 +1326,20 @@ impl Shell {
                             }
                         });
                     }
+                    ui.separator();
+                    self.hotkey_item(ui, model, Hotkey::TogglePause, out);
+                    self.hotkey_item(ui, model, Hotkey::Reset, out);
+                    // Rewinding is held on the toolbar or its key; the item
+                    // steps back as the toolbar button does from the keyboard.
+                    // Advance frame and Rewind one field are in Debug.
                     menu_item(
                         ui,
-                        "Stop",
-                        model.game.is_some(),
-                        ShellCommand::CloseGame,
+                        &t!("shell-menu-rewind"),
+                        Hotkey::RewindField.enabled(model, self.slot) || model.status.rewinding,
+                        ShellCommand::RewindField,
                         out,
                     );
-                    ui.separator();
-                    self.hotkey_item(ui, model, Hotkey::Reset, out);
+                    self.hotkey_item(ui, model, Hotkey::FastForwardToggle, out);
                     if model.status.pocket() {
                         self.hotkey_item(ui, model, Hotkey::PocketPower, out);
                     }
@@ -1379,10 +1358,17 @@ impl Shell {
                             out,
                         );
                     }
-                    self.hotkey_item(ui, model, Hotkey::TogglePause, out);
-                    // Advance frame and Rewind one field are in Debug.
-                    self.hotkey_item(ui, model, Hotkey::FastForwardToggle, out);
                     ui.separator();
+                    // Previous slot and Next slot stay keys only (M5).
+                    self.hotkey_item(ui, model, Hotkey::SaveSlot, out);
+                    self.hotkey_item(ui, model, Hotkey::LoadSlot, out);
+                    let picker_button = ui.add_enabled(
+                        model.game.is_some(),
+                        Button::new(t!("shell-menu-state-slots")),
+                    );
+                    menu_role(ui, &picker_button, Role::MenuItem);
+                    item_focus(ui, &picker_button);
+                    let picker = picker_button.clicked();
                     if model.status.cd.is_some_and(|disc| disc.kind != DiscKind::NeoGeoCd) {
                         menu_item(
                             ui,
@@ -1399,75 +1385,34 @@ impl Shell {
                             out,
                         );
                     }
-                    let picker_button =
-                        ui.add_enabled(model.game.is_some(), Button::new("Save slots…"));
-                    menu_role(ui, &picker_button, Role::MenuItem);
-                    item_focus(ui, &picker_button);
-                    let picker = picker_button.clicked();
-                    for action in [
-                        Hotkey::LoadSlot,
-                        Hotkey::SaveSlot,
-                        Hotkey::PreviousSlot,
-                        Hotkey::NextSlot,
-                    ] {
-                        self.hotkey_item(ui, model, action, out);
-                    }
                     ui.separator();
-                    menu_item(ui, "Quit", true, ShellCommand::Quit, out);
+                    achievements_item(ui, model, out);
+                    // The one Screenshot item (M8); the toolbar has the button.
+                    self.hotkey_item(ui, model, Hotkey::Screenshot, out);
+                    ui.separator();
+                    menu_item(
+                        ui,
+                        "Stop",
+                        model.game.is_some(),
+                        ShellCommand::CloseGame,
+                        out,
+                    );
+                    menu_item(ui, &t!("shell-menu-quit"), true, ShellCommand::Quit, out);
                     if picker {
                         ui.close();
                     }
                     picker
                 });
-                if system.inner == Some(true) {
-                    self.picker.open(system.response.id, self.slot);
+                if game_menu.inner == Some(true) {
+                    self.picker.open(game_menu.response.id, self.slot);
                 }
-                self.picker.restore_focus(ui, system.response.id);
-                menu_title(ui, &system);
-                let game_menu = bar_menu(ui, "Game", |ui| {
-                    let (label, enabled, reason) = match model.status.achievements {
-                        None => (
-                            "Achievements (Unavailable)",
-                            false,
-                            Some("RetroAchievements is not available in this session."),
-                        ),
-                        Some(pill)
-                            if pill.state == crate::achievements::AchievementsState::SignedOut =>
-                        {
-                            (
-                                "Achievements (Signed out)",
-                                true,
-                                Some("Sign in under Settings → RetroAchievements."),
-                            )
-                        }
-                        Some(_) => ("Achievements", true, None),
-                    };
-                    let mut response = ui.add_enabled(enabled, Button::new(label));
-                    if let Some(reason) = reason {
-                        response = if enabled {
-                            response.on_hover_text(reason)
-                        } else {
-                            response.on_disabled_hover_text(reason)
-                        };
-                    }
-                    menu_role(ui, &response, Role::MenuItem);
-                    if let Some(reason) = reason {
-                        ui.ctx().accesskit_node_builder(response.id, |node| {
-                            node.set_description(reason);
-                        });
-                    }
-                    item_focus(ui, &response);
-                    if response.clicked() {
-                        out.push(ShellCommand::OpenAchievements);
-                        ui.close();
-                    }
-                });
+                self.picker.restore_focus(ui, game_menu.response.id);
                 menu_title(ui, &game_menu);
                 self.console_menu(ui, model, out);
 
                 let menu = bar_menu(ui, "Settings", |ui| {
                     menu_item(ui, "Open settings…", true, ShellCommand::OpenSettings, out);
-                    menu_item(ui, "Controls…", true, ShellCommand::OpenControls, out);
+                    menu_item(ui, &t!("shell-menu-controls"), true, ShellCommand::OpenControls, out);
                     menu_item(ui, "BIOS…", true, ShellCommand::OpenBios, out);
                     // A running game decides: the library selection is not looked up.
 let selected = model.game.is_none().then(|| self.library.selected_game()).flatten();
@@ -1507,16 +1452,17 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
                     if self.background_game {
                         menu_item(ui, "Return to Running Game", true, ShellCommand::ReturnToGame, out);
                     }
+                    // Fan-made ROM hacks; the emulator's own approximations
+                    // are Accuracy workarounds (M6).
                     if !model.status.no_disc {
                         menu_item(
                             ui,
-                            "Find hacks for this game",
+                            &t!("shell-menu-rom-hacks"),
                             model.game.is_some(),
                             ShellCommand::FindHacks(None),
                             out,
                         );
                     }
-                    self.hotkey_item(ui, model, Hotkey::Screenshot, out);
                     if self.compare.is_some() {
                         // A compare open when the view changed can still be left.
                         ui.separator();
@@ -1662,13 +1608,14 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
     }
 
     fn capture_menu_item(&mut self, ui: &mut Ui, running: bool) {
+        let label = t!("shell-menu-hide-interface");
         let capture = ui.add_enabled(
             running,
-            Button::new("Game only (OBS)").shortcut_text("Esc to exit"),
+            Button::new(label.as_str()).shortcut_text("Esc to exit"),
         );
         menu_role(ui, &capture, Role::MenuItem);
         ui.ctx().accesskit_node_builder(capture.id, |node| {
-            node.set_label("Game only (OBS)");
+            node.set_label(label);
             node.set_description("Hide the interface for capture. Press Escape to restore it.");
         });
         item_focus(ui, &capture);
@@ -1760,14 +1707,16 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
                 out.push(ShellCommand::SetIntegerScaling(!model.integer_scaling));
                 ui.close();
             }
-            self.hotkey_item(ui, model, Hotkey::Screenshot, out);
-            menu_item(
-                ui,
-                "Turn the shader back on",
-                model.status.shader_off.is_some(),
-                ShellCommand::RetryShader,
-                out,
-            );
+            // Only offered while the shader is off (M8).
+            if model.status.shader_off.is_some() {
+                menu_item(
+                    ui,
+                    "Turn the shader back on",
+                    true,
+                    ShellCommand::RetryShader,
+                    out,
+                );
+            }
         });
         menu_title(ui, &menu);
     }
@@ -1905,7 +1854,7 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
             .hotkeys
             .binding(action)
             .map(|key| ui.ctx().format_shortcut(&key));
-        let label = action.menu_label(model, self.slot);
+        let label = action.menu_label(model);
         let button = Button::new(label.as_str());
         let button = if let Some(text) = &shortcut {
             button.shortcut_text(text.as_str())
@@ -1921,6 +1870,12 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
         if let Some(reason) = reason {
             response = response.on_disabled_hover_text(reason);
         }
+        // Save state and Load state act on the selected slot, which the
+        // previous and next slot keys change.
+        let reason = reason.map(str::to_owned).or_else(|| {
+            matches!(action, Hotkey::LoadSlot | Hotkey::SaveSlot)
+                .then(|| t!("shell-menu-state-slot", slot = self.slot.get()))
+        });
         menu_role(ui, &response, Role::MenuItem);
         // `shortcut_text` appends the key to the accessible label; a screen
         // reader gets the key as the item's shortcut instead.
@@ -2240,6 +2195,129 @@ fn menu_item(
     item_focus(ui, &response);
     if response.clicked() {
         out.push(command);
+        ui.close();
+    }
+}
+
+/// The BIOS-only boots, in Game → Start console without a game. The
+/// systems sidebar's context menu offers the same list (UX-A2, plan r3
+/// §2.2 M3), and each sends the command the old "(no disc)" items sent.
+fn start_console_items(ui: &mut Ui, out: &mut Vec<ShellCommand>) {
+    for boot in ConsoleBoot::ALL {
+        menu_item(ui, &t!(boot.message_id()), true, console_command(boot), out);
+    }
+}
+
+const fn console_command(boot: ConsoleBoot) -> ShellCommand {
+    match boot {
+        ConsoleBoot::MegaLdUsa => ShellCommand::OpenMegaLd { japan: false },
+        ConsoleBoot::MegaLdJapan => ShellCommand::OpenMegaLd { japan: true },
+        ConsoleBoot::NeoGeoCd => ShellCommand::OpenNeoGeoCd,
+    }
+}
+
+/// Game → Disc: the tray and the discs or LaserDisc sides it can hold.
+fn disc_items(
+    ui: &mut Ui,
+    disc: &DiscReading,
+    (open, count, selected): (bool, u32, u32),
+    out: &mut Vec<ShellCommand>,
+) {
+    menu_item(ui, "Open tray", !open, ShellCommand::CdTray(true), out);
+    menu_item(ui, "Close tray", open, ShellCommand::CdTray(false), out);
+    if disc.kind == DiscKind::MegaLd {
+        if count > 1 {
+            ui.add_enabled_ui(open, |ui| {
+                ui.menu_button("Flip side", |ui| {
+                    for (index, label) in disc.titles.iter().enumerate() {
+                        let index = u32::try_from(index).expect("bounded side count");
+                        let label = format!("{label}{}", if index == selected { " ✓" } else { "" });
+                        menu_item(
+                            ui,
+                            &label,
+                            index != selected,
+                            ShellCommand::CdDisc(index),
+                            out,
+                        );
+                    }
+                })
+                .response
+                .on_disabled_hover_text("Open the tray to change sides.");
+            });
+        } else if let Some(side) = disc.titles.first() {
+            menu_item(
+                ui,
+                side,
+                open && selected != 0,
+                ShellCommand::CdDisc(0),
+                out,
+            );
+        }
+        if count > 0 {
+            menu_item(
+                ui,
+                "No disc",
+                open && selected != count,
+                ShellCommand::CdDisc(count),
+                out,
+            );
+        } else {
+            let response = ui.add_enabled(false, Button::new("Disc…"));
+            menu_role(ui, &response, Role::MenuItem);
+            response.on_disabled_hover_text("Open an MMI file to play a LaserDisc.");
+        }
+    } else if count == 0 {
+        let response = ui.add_enabled(false, Button::new("Disc…"));
+        menu_role(ui, &response, Role::MenuItem);
+        response.on_disabled_hover_text(
+            "Open a disc image or M3U playlist to start a new Mega CD session with that disc set.",
+        );
+    } else {
+        for index in 0..count {
+            let title = disc
+                .titles
+                .get(index as usize)
+                .cloned()
+                .unwrap_or_else(|| format!("Disc {}", index + 1));
+            let label = format!("{title}{}", if index == selected { " ✓" } else { "" });
+            menu_item(ui, &label, open, ShellCommand::CdDisc(index), out);
+        }
+        menu_item(ui, "No disc", open, ShellCommand::CdDisc(count), out);
+    }
+}
+
+/// Game → Achievements (E10.1), with the reason when it cannot open.
+fn achievements_item(ui: &mut Ui, model: &ShellModel<'_>, out: &mut Vec<ShellCommand>) {
+    let (label, enabled, reason) = match model.status.achievements {
+        None => (
+            "Achievements (Unavailable)",
+            false,
+            Some("RetroAchievements is not available in this session."),
+        ),
+        Some(pill) if pill.state == crate::achievements::AchievementsState::SignedOut => (
+            "Achievements (Signed out)",
+            true,
+            Some("Sign in under Settings → RetroAchievements."),
+        ),
+        Some(_) => ("Achievements", true, None),
+    };
+    let mut response = ui.add_enabled(enabled, Button::new(label));
+    if let Some(reason) = reason {
+        response = if enabled {
+            response.on_hover_text(reason)
+        } else {
+            response.on_disabled_hover_text(reason)
+        };
+    }
+    menu_role(ui, &response, Role::MenuItem);
+    if let Some(reason) = reason {
+        ui.ctx().accesskit_node_builder(response.id, |node| {
+            node.set_description(reason);
+        });
+    }
+    item_focus(ui, &response);
+    if response.clicked() {
+        out.push(ShellCommand::OpenAchievements);
         ui.close();
     }
 }

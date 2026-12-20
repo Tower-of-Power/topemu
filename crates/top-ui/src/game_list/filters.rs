@@ -22,7 +22,7 @@ impl Filter {
         match self {
             Self::Region(region) => region,
             Self::State(state) => state.label(),
-            Self::Hacks => "Has hacks",
+            Self::Hacks => "Has ROM hacks",
             Self::Cheats => "Has cheats",
             Self::Saves => "Has saves",
         }

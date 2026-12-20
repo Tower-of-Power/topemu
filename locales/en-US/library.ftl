@@ -16,3 +16,11 @@ library-collection = Game collection
 
 # Context: Library toolbar button that rescans every library folder. Room: ~12 characters.
 library-refresh = Refresh
+
+## ROM hacks: fan-made versions of a game. Never the emulator's own
+## approximations, which are Accuracy workarounds (UX-A2).
+
+# Context: Library game details (Overview) and the game's context menu: looks up ROM hacks for this game. Room: ~24 characters.
+library-find-rom-hacks = Find ROM hacks…
+# Context: Title of the ROM hacks browser window. Room: ~24 characters.
+library-rom-hacks-title = ROM hacks

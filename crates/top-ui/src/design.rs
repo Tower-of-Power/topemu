@@ -206,7 +206,7 @@ pub struct Palette {
     /// the same (frontend.md, "The compatibility badge").
     pub compat: [Color32; 6],
     /// One colour per system, for a generated cover and the mark beside a
-    /// system's name: Mega Drive, Mega-CD, 32X, Master System, Game Gear,
+    /// system's name: Mega Drive, Mega CD, 32X, Master System, Game Gear,
     /// SG-1000.
     pub system: [Color32; 6],
 

@@ -199,7 +199,7 @@ impl Cache {
         let cached = || {
             if metadata.is_none() {
                 return Err(io::Error::other(
-                    "The online game database is off. Turn it on in Settings › Library to look for hacks.",
+                    "The online game database is off. Turn it on in Settings › Library to look for ROM hacks.",
                 ));
             }
             let mut bytes = Vec::new();

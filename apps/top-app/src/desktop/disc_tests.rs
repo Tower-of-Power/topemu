@@ -106,10 +106,10 @@ fn companion_moves_variants_and_headless_share_prepared_content() {
     assert!(game(&mut app).event_feed.is_none());
     app.events.open = false;
     let (frame, _) = pass(&mut app, vec![]);
-    pass(&mut app, sms_ui_click(&frame.accessibility.unwrap(), "System"));
+    pass(&mut app, sms_ui_click(&frame.accessibility.unwrap(), "Game"));
     let (frame, _) = pass(&mut app, vec![]);
     assert!(frame.accessibility.as_ref().unwrap().nodes.iter().any(|(_, node)| node.label() == Some("Companion disc")));
-    pass(&mut app, sms_ui_click(&frame.accessibility.unwrap(), "System"));
+    pass(&mut app, sms_ui_click(&frame.accessibility.unwrap(), "Game"));
     let id = game(&mut app).core.media.unwrap();
     let variant = game(&mut app).slot_path(SlotNumber::default());
     assert_ne!(plain, variant);
@@ -518,7 +518,10 @@ fn disc_image_launches_bios_and_system_menu_selects_prepared_members() {
     app.game_command(ShellCommand::CdTray(false)).unwrap();
     wait_for("close tray", || game(&mut app).core.runtime.status().cd_tray.map(top_runtime::CdTrayStatus::state) == Some((false, 2, 1)));
     let (frame, _) = pass(&mut app, vec![]);
-    pass(&mut app, sms_ui_click(&frame.accessibility.unwrap(), "System"));
+    pass(&mut app, sms_ui_click(&frame.accessibility.unwrap(), "Game"));
+    let (frame, _) = pass(&mut app, vec![]);
+    // The tray and the discs are in Game → Disc (UX-A2).
+    pass(&mut app, sms_ui_click(&frame.accessibility.unwrap(), "Disc"));
     let (frame, _) = pass(&mut app, vec![]);
     for label in ["Open tray", "Close tray", "Set (Disc 1)", "Set (Disc 2) ✓", "No disc"] {
         assert!(frame.accessibility.as_ref().unwrap().nodes.iter().any(|(_, node)| node.label() == Some(label)), "missing {label}");

@@ -1,7 +1,7 @@
 # TopEmu desktop app
 
 `cargo run -p top-app -- [ROM]` opens the desktop shell. Choose a cartridge
-from the library, use **System → Open game**, or drop a cartridge onto the
+from the library, use **Game → Open game…**, or drop a cartridge onto the
 window. Add library folders with the library's first-run button or
 **Settings → Game list**; they are saved as `content_paths` in `config.toml`.
 A cartridge whose header does not describe its board can be given one in
@@ -149,7 +149,7 @@ BIOS, and region. Top loader selects the early CDM3 board. Universe BIOS CD
 3.3 supports all three choices, and 3.2 requires CDZ. Install the matching
 system ROM and `000-lo.lo` in **Settings → BIOS**. The app checks both files
 against its firmware catalogue. Model, BIOS and region take effect on the next
-launch. Select **System → Neo Geo CD (no disc)** to start the
+launch. Select **Game → Start console without a game → Neo Geo CD** to start the
 player without media. Game Settings can override the global profile for a disc.
 
 **First start with Universe BIOS on CDZ.** A fresh card defaults to **TOPLOAD**
@@ -171,13 +171,14 @@ session. Reopen the console to return to the shared card.
 
 Add a folder containing `.mmi` files to the library, then choose
 **Sega - Mega LD (LaserActive)** in the sidebar and press Enter to play.
-**System → Open game…** also accepts an MMI file. **Settings → BIOS**
+**Game → Open game…** also accepts an MMI file. **Settings → BIOS**
 lists the verified Sega PAC images for USA and Japan. The app prefers
 US 1.04 or JP 1.02 and also accepts US 1.02 or JP 1.05. The disc's
 MediaInfo region hint selects the BIOS region when present.
 
-Choose **System → Mega LD (no disc)** and a region to use the empty player.
-To change sides in a loaded set, choose **Open tray**, select a side under
+Choose **Game → Start console without a game → Mega LD (USA)** or
+**Mega LD (Japan)** to use the empty player. To change sides in a loaded set,
+open **Game → Disc**, choose **Open tray**, select a side under
 **Flip side**, then choose **Close tray**. To load another set, open its
 MMI file. Launch validates the disc using staging files under the app's
 data folder in `Cache/mega-ld`. **View → Performance** shows the field
@@ -204,7 +205,7 @@ inserted. CHD uses the same importer when available. A raw BIN needs its
 same-stem CUE. Numbered `(Disc N)` siblings form an ordered set; M3U entries
 use playlist order. Select the regional BIOS in Settings → BIOS first.
 
-System → Open tray / Close tray / Disc N controls the prepared set. Selecting
+Game → Disc → Open tray / Close tray / Disc N controls the prepared set. Selecting
 a member or No disc requires an open tray. The set stays fixed for that
 session, and a state can restore any selected member of that same ordered set.
 MSU-MD keeps a one-member set and has no tray menu.
@@ -232,7 +233,7 @@ the regional Mega CD BIOS in **Settings → BIOS**. Launching the cartridge
 imports the soundtrack in the background. A failed automatic import starts
 the cartridge alone and shows the reason.
 
-Right-click the cartridge row or open **System → Companion disc** to choose
+Right-click the cartridge row or open **Game → Companion disc** to choose
 a different CUE or turn pairing off. The selected CUE stays assigned to the cartridge
 until you select **Detect automatically** or **Off**. A failed explicit attachment keeps the
 current game running. Cartridge save RAM and settings follow the ROM across

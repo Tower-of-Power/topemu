@@ -7,7 +7,7 @@
 //! The `SaveKey` and `AtariVox` image is one file for the whole profile.
 //!
 //! A Supercharger cassette starts the same way from a multi-load `.a26` image
-//! in the library and from a `.wav` recording chosen with System → Open tape.
+//! in the library and from a `.wav` recording chosen with Game → Open tape.
 //! Both need the BIOS, which is looked up by its SHA-1 in Settings → BIOS.
 use std::{
     fs,
@@ -45,7 +45,7 @@ pub(crate) const BIOS_KEY: &str = "a2600_supercharger_bios";
 const BIOS_LABEL: &str = "Supercharger BIOS";
 const BIOS_FILES: &str = "The 2 KiB Starpath Supercharger BIOS (NTSC). TopEmu identifies it by its SHA-1, not by its name.";
 /// What a recording is told when it is opened as a game.
-pub(crate) const TAPE_ELSEWHERE: &str = "This is a tape recording, not a cartridge. To play a Supercharger tape, choose System → Open tape.";
+pub(crate) const TAPE_ELSEWHERE: &str = "This is a tape recording, not a cartridge. To play a Supercharger tape, choose Game → Open tape.";
 
 /// A RIFF/WAVE file, or a `.wav` name: a recording, never a cartridge.
 pub(crate) fn looks_like_tape(source: &Source, bytes: &[u8]) -> bool {
@@ -313,7 +313,7 @@ pub(crate) fn scheme_label(scheme: Scheme) -> String {
 pub(crate) fn resolve_problem(error: ResolveError) -> Problem {
     match error {
         ResolveError::NotCartridge => Problem::new(
-            "This is not an Atari 2600 cartridge image. Tape audio and empty files cannot start here. To play a Supercharger tape, choose System → Open tape.",
+            "This is not an Atari 2600 cartridge image. Tape audio and empty files cannot start here. To play a Supercharger tape, choose Game → Open tape.",
             error.to_string(),
         ),
         ResolveError::UnresolvedScheme => Problem::new(
@@ -483,7 +483,7 @@ pub(super) fn stage(
 }
 
 /// Start a Supercharger from a tape recording the player chose with
-/// System → Open tape. This is the only path that reads a `.wav` as a game.
+/// Game → Open tape. This is the only path that reads a `.wav` as a game.
 pub(crate) fn stage_tape(
     config: &Config,
     folders: &Folders,

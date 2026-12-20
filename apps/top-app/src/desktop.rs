@@ -622,7 +622,7 @@ struct Desktop<I = SdlInput> {
     link_picker: Option<(crate::launch::GgInsert, Receiver<FileChoice>)>,
     xband_prompt: Option<xband::Prompt>,
     xband_file_picker: Option<Receiver<FileChoice>>,
-    /// The recording being chosen for System → Open tape.
+    /// The recording being chosen for Game → Open tape.
     tape_picker: Option<Receiver<FileChoice>>,
     recent_xband: HashMap<GameId, top_content::Source>,
     notice: Option<(String, f64)>,
