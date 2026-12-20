@@ -2,6 +2,7 @@
 //! Game Boy family savestate layout, validation and portable File tools (ADR-0025 §6).
 
 use top_gb_apu::{Apu, PsgStems};
+use top_gb_ppu::GbPpu;
 use top_sm83::{Dormant, Registers, Sm83};
 use top_state::{
     Form, MemBlock, Pod, Put, Scratch, StateError, Stateful,
@@ -18,13 +19,13 @@ use super::{
     boot::{BootClass, BootRole},
     cart::{GbCartConfig, GbCartScalars},
     joypad::GbJoypadState,
-    ppu_shell::GbPpuShellState,
+    ppu_shell::profile_to_ppu_model,
     serial::GbSerialState,
     timer::GbTimerState,
 };
 
 pub(super) const POLICY: &[u8] =
-    b"GB/SM83/DMG-MGB/tie-v1/frame-cut-3/ppu-shell-v1/cart-starter-v1/apu-v1";
+    b"GB/SM83/DMG-MGB/tie-v1/frame-cut-3/ppu-v1/cart-starter-v1/apu-v1";
 
 pub(super) const BOARD_PATH: [u8; 4] = [0, 0, 0, 0];
 pub(super) const CPU_PATH: [u8; 4] = [1, 0, 0, 0];
@@ -40,7 +41,7 @@ const MIXER_PATH: [u8; 4] = [9, 0, 0, 0];
 
 pub(super) const BOARD_CHUNK: [u8; 4] = *b"GBBD";
 pub(super) const CPU_CHUNK: [u8; 4] = Sm83::CHUNK;
-pub(super) const PPU_CHUNK: [u8; 4] = GbPpuShellState::CHUNK;
+pub(super) const PPU_CHUNK: [u8; 4] = GbPpu::CHUNK;
 pub(super) const TIMER_CHUNK: [u8; 4] = GbTimerState::CHUNK;
 pub(super) const JOY_CHUNK: [u8; 4] = GbJoypadState::CHUNK;
 pub(super) const SIO_CHUNK: [u8; 4] = GbSerialState::CHUNK;
@@ -215,7 +216,7 @@ pub struct GbScalars {
     #[id(2)]
     pub cpu: top_sm83::Snapshot,
     #[id(3)]
-    pub ppu: GbPpuShellState,
+    pub ppu: GbPpu,
     #[id(4)]
     pub timer: GbTimerState,
     #[id(5)]
@@ -315,7 +316,7 @@ impl Stateful for Machine {
     fn describe_instances<W: Put>(w: &mut W) {
         describe::<GbBoardState, _>(w, BOARD_PATH, BOARD_CHUNK);
         describe::<top_sm83::Snapshot, _>(w, CPU_PATH, CPU_CHUNK);
-        describe::<GbPpuShellState, _>(w, PPU_PATH, PPU_CHUNK);
+        describe::<GbPpu, _>(w, PPU_PATH, PPU_CHUNK);
         describe::<GbTimerState, _>(w, TIMER_PATH, TIMER_CHUNK);
         describe::<GbJoypadState, _>(w, JOY_PATH, JOY_CHUNK);
         describe::<GbSerialState, _>(w, SIO_PATH, SIO_CHUNK);
@@ -340,7 +341,7 @@ impl Stateful for Machine {
 
     fn validate(s: &GbScalars, params: &GbParameters) -> Result<(), StateError> {
         Sm83::validate(&s.cpu, &params.profile.sm83_model())?;
-        GbPpuShellState::validate(&s.ppu, &())?;
+        GbPpu::validate(&s.ppu, &profile_to_ppu_model(params.profile))?;
         GbTimerState::validate(&s.timer, &())?;
         GbJoypadState::validate(&s.joypad, &())?;
         GbSerialState::validate(&s.serial, &())?;
