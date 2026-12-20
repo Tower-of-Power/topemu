@@ -76,8 +76,8 @@ pub const fn expand_gbr_palette_rgb888(palette_gbr: &[u16; 16]) -> [[u8; 3]; 16]
 
 /// Deterministic high-contrast RGB888 colour for Suzy collision number `id & 0x0F`.
 #[must_use]
-pub const fn collision_id_rgb888(id: u8) -> [u8; 3] {
-    LYNX_COLLISION_PALETTE[(id & 0x0f) as usize]
+pub fn collision_id_rgb888(id: u8) -> [u8; 3] {
+    LYNX_COLLISION_PALETTE[usize::from(id & 0x0f)]
 }
 
 /// Which 64 KiB physical DRAM region the Atari Lynx buffer viewer inspects.

@@ -71,19 +71,19 @@ pub(crate) fn read_addresses(system: &System<Lynx>) -> LynxBufferAddresses {
 /// pixel (`x & 1 == 0`) and low nibble (`byte & 0x0F`) is the odd pixel
 /// (`x & 1 == 1`).
 #[must_use]
-pub fn decode_4bpp_rgba(raw: &[u8], palette_rgb: &[[u8; 3]; 16]) -> Box<[u8]> {
+pub(crate) fn decode_4bpp_rgba(raw: &[u8], palette_rgb: &[[u8; 3]; 16]) -> Box<[u8]> {
     let mut rgba = vec![0u8; LYNX_BUF_PIXELS * 4];
     for (byte_idx, &byte) in raw.iter().take(LYNX_BUF_BYTES).enumerate() {
-        let [er, eg, eb] = palette_rgb[usize::from(byte >> 4)];
-        let [or, og, ob] = palette_rgb[usize::from(byte & 0x0f)];
+        let [even_r, even_g, even_b] = palette_rgb[usize::from(byte >> 4)];
+        let [odd_r, odd_g, odd_b] = palette_rgb[usize::from(byte & 0x0f)];
         let dst = byte_idx * 8;
-        rgba[dst] = er;
-        rgba[dst + 1] = eg;
-        rgba[dst + 2] = eb;
+        rgba[dst] = even_r;
+        rgba[dst + 1] = even_g;
+        rgba[dst + 2] = even_b;
         rgba[dst + 3] = 0xff;
-        rgba[dst + 4] = or;
-        rgba[dst + 5] = og;
-        rgba[dst + 6] = ob;
+        rgba[dst + 4] = odd_r;
+        rgba[dst + 5] = odd_g;
+        rgba[dst + 6] = odd_b;
         rgba[dst + 7] = 0xff;
     }
     rgba.into_boxed_slice()
