@@ -970,3 +970,358 @@ fn snes_par_and_raw_ram_decode_validate_and_write_little_endian() {
     apply_ram(System::Snes, &patches, &mut mem);
     assert_eq!((mem.0[0x100], mem.0[0x101]), (0x34, 0x12));
 }
+
+#[test]
+fn nes_game_genie_decodes_known_codes_and_round_trips_all_bits() {
+    assert_eq!(System::Nes.key(), "nes");
+    assert_eq!(System::from_key("nes"), Some(System::Nes));
+
+    // Classic 6-letter worked examples: SXIOPO ($91D9 = $AD), AATOZE ($906A = $08),
+    // and GOSSIP ($D1DD = $14, where n[2] bit 3 is set and ignored on 6-letter decode).
+    assert_eq!(
+        decode(System::Nes, Kind::GameGenie, "SXIOPO"),
+        Ok(Patch::RomByte {
+            address: 0x91D9,
+            value: 0xAD,
+            compare: None,
+        })
+    );
+    assert_eq!(
+        top_cheats::nes_encode_game_genie_6(0x91D9, 0xAD),
+        Some(*b"SXIOPO")
+    );
+    assert_eq!(
+        decode(System::Nes, Kind::GameGenie, "AATOZE"),
+        Ok(Patch::RomByte {
+            address: 0x906A,
+            value: 0x08,
+            compare: None,
+        })
+    );
+    assert_eq!(
+        decode(System::Nes, Kind::GameGenie, "GOSSIP"),
+        Ok(Patch::RomByte {
+            address: 0xD1DD,
+            value: 0x14,
+            compare: None,
+        })
+    );
+
+    // Classic 8-letter worked examples: SLXPLOVS ($9123 = $BD, compare $DE)
+    // and GZLAAZEI ($8230 = $24, compare $D0).
+    assert_eq!(
+        decode(System::Nes, Kind::GameGenie, "SLXPLOVS"),
+        Ok(Patch::RomByte {
+            address: 0x9123,
+            value: 0xBD,
+            compare: Some(0xDE),
+        })
+    );
+    assert_eq!(
+        top_cheats::nes_encode_game_genie_8(0x9123, 0xBD, 0xDE),
+        Some(*b"SLXPLOVS")
+    );
+    assert_eq!(
+        decode(System::Nes, Kind::GameGenie, "GZLAAZEI"),
+        Ok(Patch::RomByte {
+            address: 0x8230,
+            value: 0x24,
+            compare: Some(0xD0),
+        })
+    );
+    // Lowercase, hyphen, and whitespace tolerance.
+    assert_eq!(
+        decode(System::Nes, Kind::GameGenie, " slxp-lovs "),
+        decode(System::Nes, Kind::GameGenie, "SLXPLOVS")
+    );
+}
+
+#[test]
+fn nes_game_genie_round_trips_every_bit_and_rejects_malformed_codes() {
+    // Every single address, value, and compare bit round-trips cleanly.
+    for bit in 0..15u32 {
+        let addr = 0x8000 | (1u32 << bit);
+        let short_bytes = top_cheats::nes_encode_game_genie_6(addr, 0).unwrap();
+        let short_str = core::str::from_utf8(&short_bytes).unwrap();
+        assert_eq!(
+            decode(System::Nes, Kind::GameGenie, short_str),
+            Ok(Patch::RomByte {
+                address: addr,
+                value: 0,
+                compare: None,
+            }),
+            "6-letter addr bit {bit} ({short_str})"
+        );
+        let long_bytes = top_cheats::nes_encode_game_genie_8(addr, 0, 0).unwrap();
+        let long_str = core::str::from_utf8(&long_bytes).unwrap();
+        assert_eq!(
+            decode(System::Nes, Kind::GameGenie, long_str),
+            Ok(Patch::RomByte {
+                address: addr,
+                value: 0,
+                compare: Some(0),
+            }),
+            "8-letter addr bit {bit} ({long_str})"
+        );
+    }
+    for bit in 0..8u8 {
+        let val = 1u8 << bit;
+        let short_bytes = top_cheats::nes_encode_game_genie_6(0x8000, val).unwrap();
+        let short_str = core::str::from_utf8(&short_bytes).unwrap();
+        assert_eq!(
+            decode(System::Nes, Kind::GameGenie, short_str),
+            Ok(Patch::RomByte {
+                address: 0x8000,
+                value: val,
+                compare: None,
+            }),
+            "6-letter val bit {bit} ({short_str})"
+        );
+        let long_bytes = top_cheats::nes_encode_game_genie_8(0x8000, val, 0).unwrap();
+        let long_str = core::str::from_utf8(&long_bytes).unwrap();
+        assert_eq!(
+            decode(System::Nes, Kind::GameGenie, long_str),
+            Ok(Patch::RomByte {
+                address: 0x8000,
+                value: val,
+                compare: Some(0),
+            }),
+            "8-letter val bit {bit} ({long_str})"
+        );
+        let cmp_bytes = top_cheats::nes_encode_game_genie_8(0x8000, 0, val).unwrap();
+        let cmp_str = core::str::from_utf8(&cmp_bytes).unwrap();
+        assert_eq!(
+            decode(System::Nes, Kind::GameGenie, cmp_str),
+            Ok(Patch::RomByte {
+                address: 0x8000,
+                value: 0,
+                compare: Some(val),
+            }),
+            "8-letter cmp bit {bit} ({cmp_str})"
+        );
+    }
+
+    // Out-of-range ROM addresses and malformed codes.
+    assert_eq!(top_cheats::nes_encode_game_genie_6(0x7FFF, 0x00), None);
+    assert_eq!(top_cheats::nes_encode_game_genie_8(0x1_0000, 0, 0), None);
+}
+
+#[test]
+fn nes_game_genie_validates_rom_window_and_refuses_bad_input() {
+    assert_eq!(
+        decode(System::Nes, Kind::GameGenie, "SXIOP"),
+        Err(DecodeError::WrongLength)
+    );
+    assert_eq!(
+        decode(System::Nes, Kind::GameGenie, "SXIOPOA"),
+        Err(DecodeError::WrongLength)
+    );
+    assert_eq!(
+        decode(System::Nes, Kind::GameGenie, "SLXPLOVSA"),
+        Err(DecodeError::WrongLength)
+    );
+    assert_eq!(
+        decode(System::Nes, Kind::GameGenie, "SXIOPB"),
+        Err(DecodeError::BadCharacter('B'))
+    );
+    assert!(
+        validate(
+            System::Nes,
+            Patch::RomByte {
+                address: 0x7FFF,
+                value: 0xEA,
+                compare: None,
+            }
+        )
+        .is_err()
+    );
+    assert!(
+        validate(
+            System::Nes,
+            Patch::RomByte {
+                address: 0x1_0000,
+                value: 0xEA,
+                compare: None,
+            }
+        )
+        .is_err()
+    );
+    assert_eq!(
+        validate(
+            System::Nes,
+            Patch::RomByte {
+                address: 0x8000,
+                value: 0xEA,
+                compare: None,
+            }
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        validate(
+            System::Nes,
+            Patch::RomByte {
+                address: 0xFFFF,
+                value: 0xEA,
+                compare: Some(0x00),
+            }
+        ),
+        Ok(())
+    );
+    // Raw ROM kind is refused (NES uses Game Genie for ROM overrides).
+    assert!(decode(System::Nes, Kind::Rom, "8000:EA").is_err());
+}
+
+#[test]
+fn nes_par_decodes_and_validates_address_window() {
+    // PAR: 8-hex-digit 00AAAAVV.
+    assert_eq!(
+        decode(System::Nes, Kind::Par, "00075A09"),
+        Ok(Patch::RamByte {
+            address: 0x075A,
+            value: 0x09,
+        })
+    );
+    assert_eq!(
+        decode(System::Nes, Kind::Par, "006000-42"),
+        Ok(Patch::RamByte {
+            address: 0x6000,
+            value: 0x42,
+        })
+    );
+    assert_eq!(
+        decode(System::Nes, Kind::Par, "00075A0"),
+        Err(DecodeError::WrongLength)
+    );
+    assert_eq!(
+        decode(System::Nes, Kind::Par, "00075A0G"),
+        Err(DecodeError::BadHexDigit('G'))
+    );
+    // Non-zero high byte fails validation rather than silently aliasing into 16-bit space.
+    let bad_prefix = decode(System::Nes, Kind::Par, "01075A09").unwrap();
+    assert!(validate(System::Nes, bad_prefix).is_err());
+
+    // Canonical WRAM ($0000..=$07FF), WRAM mirrors ($0800..=$1FFF), and PRG-RAM ($6000..=$7FFF).
+    for addr in [0x0000, 0x07FF, 0x0800, 0x1FFF, 0x6000, 0x7FFF] {
+        assert_eq!(
+            validate(
+                System::Nes,
+                Patch::RamByte {
+                    address: addr,
+                    value: 0x55,
+                }
+            ),
+            Ok(()),
+            "{addr:#x}"
+        );
+    }
+    assert_eq!(top_cheats::nes_canonical_wram(0x1810), Some(0x0010));
+    assert_eq!(top_cheats::nes_canonical_wram(0x2000), None);
+    // PPU/APU/I/O ($2000..=$5FFF) and ROM ($8000..=$FFFF) are refused for PAR/RAM.
+    for rejected in [0x2000, 0x2007, 0x4014, 0x4016, 0x5FFF, 0x8000, 0xFFFF] {
+        assert!(
+            validate(
+                System::Nes,
+                Patch::RamByte {
+                    address: rejected,
+                    value: 0x55,
+                }
+            )
+            .is_err(),
+            "{rejected:#x}"
+        );
+    }
+}
+
+#[test]
+fn nes_raw_ram_validates_mirrors_words_and_little_endian_writes() {
+    // Raw RAM byte and little-endian word, plus 2 KiB mirror boundary refusal.
+    let word = decode(System::Nes, Kind::Ram, "0010:1234").unwrap();
+    assert_eq!(
+        word,
+        Patch::RamWord {
+            address: 0x0010,
+            value: 0x1234,
+        }
+    );
+    assert_eq!(validate(System::Nes, word), Ok(()));
+    assert_eq!(
+        decode(System::Nes, Kind::Ram, "10000:00"),
+        Err(DecodeError::AddressTooWide)
+    );
+    for boundary in [0x07FF, 0x0FFF, 0x17FF, 0x1FFF, 0x7FFF] {
+        assert!(
+            validate(
+                System::Nes,
+                Patch::RamWord {
+                    address: boundary,
+                    value: 0x1234,
+                }
+            )
+            .is_err(),
+            "boundary {boundary:#x}"
+        );
+    }
+    struct NesWram([u8; 0x800]);
+    impl Memory for NesWram {
+        fn write_byte(&mut self, address: u32, value: u8) {
+            if let Some(off) = top_cheats::nes_canonical_wram(address)
+                && let Ok(idx) = usize::try_from(off)
+            {
+                self.0[idx] = value;
+            }
+        }
+    }
+    let mut mem = NesWram([0; 0x800]);
+    let patches = Patches::from_patches([word]);
+    apply_ram(System::Nes, &patches, &mut mem);
+    assert_eq!((mem.0[0x10], mem.0[0x11]), (0x34, 0x12));
+}
+
+#[test]
+fn nes_index_entries_validate_per_rom_hash() {
+    // Per-ROM hash validation via games index (`admit_index_entry`).
+    let rom = [0xAB; 20];
+    let other = [0xCD; 20];
+    let gg_codes = ["SXIOPO", "SLXPLOVS"];
+    let gg_entry = IndexEntry {
+        served_for: rom,
+        validated: Some(rom),
+        kind: "game-genie",
+        codes: &gg_codes,
+    };
+    assert_eq!(
+        admit_index_entry(System::Nes, &rom, &gg_entry),
+        Ok(vec![
+            Patch::RomByte {
+                address: 0x91D9,
+                value: 0xAD,
+                compare: None,
+            },
+            Patch::RomByte {
+                address: 0x9123,
+                value: 0xBD,
+                compare: Some(0xDE),
+            },
+        ])
+    );
+    assert_eq!(
+        admit_index_entry(System::Nes, &other, &gg_entry),
+        Err(AdmitError::HashMismatch)
+    );
+    assert_eq!(
+        admit_index_entry(System::Nes, &[0u8; 20], &gg_entry),
+        Err(AdmitError::PlaceholderHash)
+    );
+    let par_codes = ["00075A09", "002000FF"];
+    let bad_par = IndexEntry {
+        served_for: rom,
+        validated: Some(rom),
+        kind: "par",
+        codes: &par_codes,
+    };
+    assert_eq!(
+        admit_index_entry(System::Nes, &rom, &bad_par),
+        Err(AdmitError::Code(DecodeError::OutOfRange("RAM")))
+    );
+}

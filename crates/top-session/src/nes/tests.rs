@@ -230,3 +230,233 @@ fn refused_load_keeps_output_queue_and_confirmed_memory() {
     assert_eq!(session.retained_output().pcm().unwrap().1, retained_samples);
     assert_eq!(session.take_save_write().unwrap().bytes(), confirmed);
 }
+
+fn cheat_test_rom(prg_ram: bool) -> Vec<u8> {
+    let mut image = vec![0xea; 16 + 0x4000];
+    image[..16].fill(0);
+    image[..4].copy_from_slice(b"NES\x1a");
+    image[4] = 1;
+    if prg_ram {
+        image[6] = 2;
+        image[7] = 8;
+        image[10] = 0x70;
+        image[11] = 7;
+    }
+    // Wait for VBlank, read $8100 into $0010, overwrite $0020 with $01, loop at $C010.
+    let code: [u8; 19] = [
+        0x2c, 0x02, 0x20, 0x10, 0xfb, // $C000: BIT $2002; BPL $C000
+        0xad, 0x00, 0x81, 0x8d, 0x10, 0x00, // $C005: LDA $8100; STA $0010
+        0xa9, 0x01, 0x8d, 0x20, 0x00, // $C00B: LDA #$01; STA $0020
+        0x4c, 0x10, 0xc0, // $C010: JMP $C010
+    ];
+    image[16..16 + code.len()].copy_from_slice(&code);
+    image[16 + 0x0100] = 0x33;
+    image[16 + 0x3ffa..16 + 0x4000].copy_from_slice(&[0x10, 0xc0, 0x00, 0xc0, 0x10, 0xc0]);
+    image
+}
+
+#[test]
+fn nes_session_cheats_apply_game_genie_par_ram_and_index_hash_checks() {
+    let rom = cheat_test_rom(true);
+    let mut session = NesSession::boot(NesConfig::ntsc(), &rom, NonZeroU64::MIN).unwrap();
+    let rom_sha1 = session.rom_sha1().unwrap();
+    assert_ne!(rom_sha1, [0; 20]);
+
+    let gg8 = top_cheats::nes_encode_game_genie_8(0x8100, 0x77, 0x33).unwrap();
+    let gg_text = core::str::from_utf8(&gg8).unwrap();
+    let codes = [gg_text];
+    let wrong_entry = top_cheats::IndexEntry {
+        served_for: [0x11; 20],
+        validated: Some([0x11; 20]),
+        kind: "game-genie",
+        codes: &codes,
+    };
+    assert_eq!(
+        session.set_index_cheats(&wrong_entry),
+        Err(super::NesCheatError::Admit(
+            top_cheats::AdmitError::HashMismatch
+        ))
+    );
+
+    let good_entry = top_cheats::IndexEntry {
+        served_for: rom_sha1,
+        validated: Some(rom_sha1),
+        kind: "game-genie",
+        codes: &codes,
+    };
+    assert_eq!(
+        session.set_index_cheats(&good_entry),
+        Ok(top_cheats::Support::FULL)
+    );
+
+    let par_wram =
+        top_cheats::decode(top_cheats::System::Nes, top_cheats::Kind::Par, "00002099").unwrap();
+    let par_prg =
+        top_cheats::decode(top_cheats::System::Nes, top_cheats::Kind::Par, "00600455").unwrap();
+    let gg_patch = top_cheats::decode(
+        top_cheats::System::Nes,
+        top_cheats::Kind::GameGenie,
+        gg_text,
+    )
+    .unwrap();
+    let patches = top_cheats::Patches::from_patches([gg_patch, par_wram, par_prg]);
+    assert_eq!(
+        session.set_cheats_checked(patches),
+        Ok(top_cheats::Support::FULL)
+    );
+
+    // Frame 1 ends just before VBlank; Frame 2 reads $8100 (patched to $77) and overwrites $0020 to $01.
+    // Frame 3 reapplies PAR ($0020 = $99) before the guest runs in its $C010 idle loop.
+    session.run_frame().unwrap();
+    session.run_frame().unwrap();
+    assert_eq!(session.system().peek_cpu(0x0010), 0x77);
+    assert_eq!(session.system().peek_cpu(0x8100), 0x33);
+    assert_eq!(session.system().peek_cpu(0x0020), 0x01);
+    assert_eq!(session.system().peek_cpu(0x6004), 0x55);
+    session.run_frame().unwrap();
+    assert_eq!(session.system().peek_cpu(0x0020), 0x99);
+    assert_eq!(session.system().peek_cpu(0x6004), 0x55);
+
+    // PRG-RAM cheat is refused on a PRG-RAM-less cartridge.
+    let no_ram_rom = cheat_test_rom(false);
+    let mut no_ram = NesSession::boot(NesConfig::ntsc(), &no_ram_rom, NonZeroU64::MIN).unwrap();
+    assert_eq!(
+        no_ram.set_cheats_checked(top_cheats::Patches::from_patches([par_prg])),
+        Err(super::NesCheatError::NoPrgRam)
+    );
+}
+
+#[test]
+fn nes_session_cheats_track_outside_writes_and_respect_integrity_claims() {
+    let rom = cheat_test_rom(false);
+    let gg = top_cheats::decode(
+        top_cheats::System::Nes,
+        top_cheats::Kind::GameGenie,
+        "SXIOPO",
+    )
+    .unwrap();
+    let rom_only = top_cheats::Patches::from_patches([gg]);
+
+    // Installing even a ROM-only Game Genie set taints cold boot via outside_writes.
+    let mut tainted = NesSession::boot(NesConfig::ntsc(), &rom, NonZeroU64::MIN).unwrap();
+    assert_eq!(
+        tainted.set_cheats_checked(rom_only.clone()),
+        Ok(top_cheats::Support::FULL)
+    );
+    assert_eq!(
+        tainted.enter_integrity_claim(IntegrityClaim::Hardcore),
+        Err(top_host_api::DebugError::IntegrityOption(
+            "NES cheats are enabled."
+        ))
+    );
+    assert_eq!(
+        tainted.set_cheats_checked(top_cheats::Patches::new()),
+        Ok(top_cheats::Support::FULL)
+    );
+    // Even after clearing cheats at cut 0, the recorded outside write blocks claims.
+    assert_eq!(
+        tainted.enter_integrity_claim(IntegrityClaim::Hardcore),
+        Err(top_host_api::DebugError::IntegrityRequiresColdBoot)
+    );
+
+    // Active integrity claims refuse cheat installation atomically.
+    let mut claimed = NesSession::boot(NesConfig::ntsc(), &rom, NonZeroU64::MIN).unwrap();
+    claimed
+        .enter_integrity_claim(IntegrityClaim::Verify)
+        .unwrap();
+    assert_eq!(
+        claimed.set_cheats_checked(rom_only.clone()),
+        Err(super::NesCheatError::RefusedByClaim)
+    );
+    assert_eq!(claimed.set_cheats(rom_only), top_cheats::Support::NONE);
+    assert!(claimed.cheats().is_empty());
+}
+
+fn banked_board_rom(mapper: u8, prg_ram_byte: u8) -> Vec<u8> {
+    const PRG_LEN: usize = 32 * 1024;
+    let mut image = vec![0; 16 + PRG_LEN];
+    image[..4].copy_from_slice(b"NES\x1a");
+    image[4] = 2; // 32 KiB PRG (top 8 KiB fixed at $E000..=$FFFF on MMC1 and FME-7)
+    image[6] = ((mapper & 0x0f) << 4) | 0x02;
+    image[7] = (mapper & 0xf0) | 0x08;
+    image[10] = prg_ram_byte;
+    image[11] = 0x07;
+    // $E000: BIT $2002; BPL $E000; LDA $E100; STA $0010; JMP $E00B
+    let code: [u8; 14] = [
+        0x2c, 0x02, 0x20, 0x10, 0xfb, 0xad, 0x00, 0xe1, 0x8d, 0x10, 0x00, 0x4c, 0x0b, 0xe0,
+    ];
+    let fixed = 16 + 0x6000;
+    image[fixed..fixed + code.len()].copy_from_slice(&code);
+    image[fixed + 0x0100] = 0x44;
+    image[16 + PRG_LEN - 6..16 + PRG_LEN].copy_from_slice(&[0x0b, 0xe0, 0x00, 0xe0, 0x0b, 0xe0]);
+    image
+}
+
+#[test]
+fn nes_session_refuses_banked_prg_ram_cheats_on_sorom_sxrom_and_fme7() {
+    let gg8 = top_cheats::nes_encode_game_genie_8(0xe100, 0xbb, 0x44).unwrap();
+    let gg_patch = top_cheats::decode(
+        top_cheats::System::Nes,
+        top_cheats::Kind::GameGenie,
+        core::str::from_utf8(&gg8).unwrap(),
+    )
+    .unwrap();
+    let par_wram =
+        top_cheats::decode(top_cheats::System::Nes, top_cheats::Kind::Par, "000020AA").unwrap();
+    let prg_byte =
+        top_cheats::decode(top_cheats::System::Nes, top_cheats::Kind::Par, "006005CC").unwrap();
+    let prg_word =
+        top_cheats::decode(top_cheats::System::Nes, top_cheats::Kind::Ram, "6004:1234").unwrap();
+
+    // SOROM (mapper 1, 8 KiB NVRAM + 8 KiB RAM), SXROM (mapper 1, 32 KiB NVRAM),
+    // and FME-7 (mapper 69, 32 KiB NVRAM).
+    for (mapper, ram_byte) in [(1, 0x77), (1, 0x90), (69, 0x90)] {
+        let rom = banked_board_rom(mapper, ram_byte);
+        let system =
+            System::<Nes>::nes_power_on_ines(NesConfig::ntsc(), &rom, NonZeroU64::MIN).unwrap();
+        let mut session = NesSession::from_system(system);
+
+        assert!(matches!(
+            session.set_cheats_checked(top_cheats::Patches::from_patches([prg_byte])),
+            Err(super::NesCheatError::UnsupportedTarget {
+                address: 0x6005,
+                ..
+            })
+        ));
+        assert!(matches!(
+            session.set_cheats_checked(top_cheats::Patches::from_patches([prg_word])),
+            Err(super::NesCheatError::UnsupportedTarget {
+                address: 0x6004,
+                ..
+            })
+        ));
+        assert!(
+            session
+                .system()
+                .nes_battery_ram()
+                .unwrap()
+                .iter()
+                .all(|&byte| byte == 0)
+        );
+
+        // Infallible setter filters out the banked PRG-RAM code while keeping Game Genie + WRAM.
+        assert_eq!(
+            session.set_cheats(top_cheats::Patches::from_patches([
+                gg_patch, par_wram, prg_byte
+            ])),
+            top_cheats::Support::FULL
+        );
+        session.run_frame().unwrap();
+        session.run_frame().unwrap();
+        assert_eq!(session.system().peek_cpu(0x0010), 0xbb);
+        assert_eq!(session.system().peek_cpu(0x0020), 0xaa);
+        assert!(
+            session
+                .system()
+                .nes_battery_ram()
+                .unwrap()
+                .iter()
+                .all(|&byte| byte == 0)
+        );
+    }
+}

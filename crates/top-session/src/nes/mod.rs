@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Standalone NES session on the exclusive NES grid (ADR-0029 §§7–9).
 
+mod cheats;
 mod debug;
 mod fm2;
 mod host;
@@ -20,6 +21,7 @@ pub use crate::debug::{
     },
     nes_cpu::{NesCpuView, NesListingRow},
 };
+pub use cheats::NesCheatError;
 pub use debug::NesEditRecord;
 pub use fm2::{Fm2Error, Fm2Frame, Fm2Header, Fm2Movie, Fm2Unsupported, import_fm2, parse_fm2};
 pub use host::NesOutput;
@@ -50,6 +52,8 @@ pub struct NesSession {
     run_ahead: Option<NonZeroU8>,
     movie: Option<NesMovie>,
     saves: saves::Saves,
+    cheats: top_cheats::Patches,
+    rom_sha1: Option<[u8; 20]>,
     gate: IntegrityGate,
     observed_field: bool,
     debugger: Option<Box<debug::Debugger>>,
@@ -65,7 +69,9 @@ impl NesSession {
         rom: &[u8],
         instance: NonZeroU64,
     ) -> Result<Self, NesPowerOnError> {
-        System::nes_power_on(config, rom, instance).map(Self::from_system)
+        let mut session = System::nes_power_on(config, rom, instance).map(Self::from_system)?;
+        session.rom_sha1 = System::<Nes>::nes_payload_sha1(rom);
+        Ok(session)
     }
 
     /// Take ownership of a powered NES, including its resolved media identity.
@@ -84,6 +90,8 @@ impl NesSession {
             prediction: None,
             run_ahead: None,
             movie: None,
+            cheats: top_cheats::Patches::new(),
+            rom_sha1: None,
             gate: IntegrityGate::default(),
             observed_field: false,
             debugger: None,
@@ -105,6 +113,9 @@ impl NesSession {
     /// # Errors
     /// Refuses a tainted timeline or enabled disallowed features.
     pub fn enter_integrity_claim(&mut self, claim: IntegrityClaim) -> Result<(), DebugError> {
+        if !self.cheats.is_empty() {
+            return Err(DebugError::IntegrityOption("NES cheats are enabled."));
+        }
         self.gate.check_entry(self.cut().edge)?;
         if self.run_ahead.is_some()
             || self.rewind.is_some()
@@ -159,10 +170,13 @@ impl NesSession {
             }
             return Ok(completed);
         }
-        if self.cut() == self.opening {
-            self.capture_rewind()?;
-        }
         let from = self.cut();
+        if from == self.opening {
+            self.capture_rewind()?;
+            if horizon.domain == from.domain && horizon.edge > from.edge {
+                self.apply_cheats_at_cut();
+            }
+        }
         let result = self.system.nes_run_frame_video(
             &mut Play,
             horizon,
@@ -215,6 +229,9 @@ impl NesSession {
     {
         self.gate.check().map_err(|_| StateError::Refused)?;
         let from = self.cut();
+        if from == self.opening && horizon.domain == from.domain && horizon.edge > from.edge {
+            self.apply_cheats_at_cut();
+        }
         let result = self.system.nes_run_frame_stoppable_av(
             exec,
             horizon,
@@ -280,6 +297,7 @@ impl NesSession {
             .map_err(positional_error)?;
         let result = (0..depth.get()).try_for_each(|_| {
             prediction.output.clear();
+            self.apply_cheats_speculative();
             let horizon = horizon(&self.system)?;
             let result = self.system.nes_run_frame_video(
                 &mut Play,
