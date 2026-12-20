@@ -93,7 +93,11 @@ fn label(symbols: Option<&top_session::Symbols>, cpu: GuestCpu, address: u32) ->
     // VDP DMA sources are 68000 bus addresses.
     let cpu = match cpu {
         GuestCpu::M68000 | GuestCpu::VdpDma => top_session::SymbolCpu::M68k,
-        GuestCpu::M6507 | GuestCpu::Sm83 | GuestCpu::M65SC02 => return None,
+        GuestCpu::M6507
+        | GuestCpu::Sm83
+        | GuestCpu::M65SC02
+        | GuestCpu::W65C816
+        | GuestCpu::Spc700 => return None,
         GuestCpu::Z80 => top_session::SymbolCpu::Z80,
     };
     let (name, offset) = symbols?.resolve(cpu, address)?;

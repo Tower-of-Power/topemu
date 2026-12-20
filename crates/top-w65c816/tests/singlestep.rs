@@ -103,7 +103,7 @@ fn run_case(initial: &str, final_image: &str, trace: &str) -> Check<()> {
             .ok_or("CPU went dormant inside the trace")?;
 
         // The outstanding transfer and resume point must survive a snapshot.
-        let mut restored = core.clone();
+        let mut restored = core;
         if restored.propose_cycle(lines) != Some(cycle) {
             return Err(format!("snapshot changed proposal at cycle {}", index + 1));
         }

@@ -316,3 +316,97 @@
 //!   stalled provider. Compare the same register/effect sequence and
 //!   audio stream after the host resumes. Repeat with empty data and
 //!   a supported chip combination.
+
+use alloc::boxed::Box;
+pub use top_cart::snes::Mapper;
+use top_state::{MemBlock, MemClass, MemId};
+
+/// Resolved physical cartridge region selected by an A-bus address.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Select {
+    Rom(usize),
+    Sram(usize),
+}
+
+pub(super) struct Cartridge {
+    pub(super) rom: Box<[u8]>,
+    pub(super) sram: MemBlock,
+    pub(super) mapper: Mapper,
+}
+
+impl Cartridge {
+    pub(super) fn new(mapper: Mapper, rom: Box<[u8]>, sram: usize) -> Self {
+        Self {
+            rom,
+            sram: MemBlock::new(
+                MemId {
+                    path: [0; 4],
+                    key: 2,
+                },
+                MemClass::Durable,
+                sram,
+            ),
+            mapper,
+        }
+    }
+
+    pub(super) fn select(&self, address: u32) -> Option<Select> {
+        let [lo, hi, bank, _] = address.to_le_bytes();
+        let offset = usize::from(u16::from_le_bytes([lo, hi]));
+        let upper = offset >= 0x8000;
+        let bank = usize::from(bank);
+        let full = bank & 0x40 != 0;
+        if matches!(bank, 0x7e | 0x7f) {
+            return None;
+        }
+        let sram = match self.mapper {
+            Mapper::LoRom { full_sram, .. } if bank & 0x7f >= 0x70 && (!upper || full_sram) => {
+                let stride = if full_sram { 0x10000 } else { 0x8000 };
+                Some((bank & 0x0f) * stride + offset)
+            }
+            Mapper::HiRom if bank & 0x60 == 0x20 && (0x6000..0x8000).contains(&offset) => {
+                Some((bank & 0x1f) * 0x2000 + (offset & 0x1fff))
+            }
+            Mapper::ExHiRom
+                if (0x80..0xc0).contains(&bank) && (0x6000..0x8000).contains(&offset) =>
+            {
+                Some((bank & 0x3f) * 0x2000 + (offset & 0x1fff))
+            }
+            _ => None,
+        };
+        if let Some(raw) = sram.filter(|_| !self.sram.is_empty()) {
+            return Some(Select::Sram(raw & (self.sram.len() - 1)));
+        }
+        let raw = match self.mapper {
+            Mapper::LoRom { lower_rom, .. } if upper || full && lower_rom => {
+                (bank & 0x7f) * 0x8000 + (offset & 0x7fff)
+            }
+            Mapper::HiRom if full || upper => (bank & 0x3f) * 0x10000 + offset,
+            Mapper::ExHiRom if full || upper => {
+                (bank & 0x3f) * 0x10000 + offset + if bank < 0x80 { 0x40_0000 } else { 0 }
+            }
+            _ => return None,
+        };
+        Some(Select::Rom(mirror(raw, self.rom.len())))
+    }
+
+    pub(super) fn read(&self, address: u32) -> Option<u8> {
+        match self.select(address)? {
+            Select::Rom(offset) => self.rom.get(offset).copied(),
+            Select::Sram(offset) => self.sram.bytes().get(offset).copied(),
+        }
+    }
+}
+
+/// Fold binary-decoded tails before selecting the physical byte (cart §2).
+fn mirror(mut address: usize, mut len: usize) -> usize {
+    address &= len.next_power_of_two() - 1;
+    let mut base = 0;
+    while address >= len {
+        let half = len.next_power_of_two() / 2;
+        base += half;
+        len -= half;
+        address = (address - half) & (len.next_power_of_two() - 1);
+    }
+    base + address
+}

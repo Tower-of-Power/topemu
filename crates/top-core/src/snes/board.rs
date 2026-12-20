@@ -804,6 +804,15 @@
 //!                                                                                       $4200/$420B/$420C/$420D.
 //! ```
 //!
+//! ## Board 1 implementation
+//!
+//! The composition uses the contiguous 40-clock refresh interval and clocks
+//! the arithmetic unit on completed S-CPU cycles (U-1504, U-1508). IRQ flag,
+//! pin and sample stages advance independently (U-1509). Its deterministic
+//! startup wait includes the cold CPU reset sequence in the nominal
+//! 186-clock budget (U-1512). General DMA uses the provisional A-bus decode
+//! and WRAM conflict value described in §3.2 (U-1506).
+//!
 //! # Known unknowns
 //!
 //! - [U-1504] — 5A22 WRAM refresh 5-3 burst pattern, rev 1 vs rev 2 position, and ALU ticking during refresh.
