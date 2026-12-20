@@ -9,7 +9,7 @@ use alloc::{
 };
 use top_core::{
     Inspect, Play, RuleMatch, RunOutcome, TableKind,
-    nes::{NesEditError, NesFrameRun, NesMachine, NesMemory, NesMemoryChange},
+    nes::{NesChrBankSelect, NesEditError, NesFrameRun, NesMachine, NesMemory, NesMemoryChange},
 };
 use top_host_api::{
     DebugError, MemorySearchPage, MemorySearchRefinement, MemorySearchRequest,
@@ -22,14 +22,23 @@ use top_probe::{
 use top_state::Slot;
 
 use super::{NesOutput, NesSession, horizon};
-use crate::debug::{
-    memory_search::Search,
-    nes::{
-        NesAccess, NesBreak, NesCdl, NesProfileEntry, NesProfileKey, NesSharedObserver, NesStep,
-        NesStop, NesTraceEntry, Rule,
+use crate::{
+    debug::{
+        memory_search::Search,
+        nes::{
+            NesAccess, NesBreak, NesCdl, NesProfileEntry, NesProfileKey, NesSharedObserver,
+            NesStep, NesStop, NesTraceEntry, Rule,
+        },
+        nes_cpu::{NesCpuView, NesListingRow},
+        nes_events::NesEventsView,
+        nes_ppu::{
+            NesChrPaletteSelect, NesChrView, NesNametableView, NesOamView, NesPaletteView,
+            NesPpuView, build_chr_view, build_nametable_view, build_oam_view, build_palette_view,
+            build_ppu_view,
+        },
+        nes_symbols::Symbols,
     },
-    nes_cpu::{NesCpuView, NesListingRow},
-    nes_symbols::Symbols,
+    nes_video::NesPalette,
 };
 
 const MAX_RULES: usize = 256;
@@ -85,11 +94,19 @@ impl Debugger {
         Ok(id)
     }
 
+    fn has_active_state(&self) -> bool {
+        self.inspect.obs.has_active_tools()
+            || !self.freeze.is_empty()
+            || !self.edits.is_empty()
+            || self.search.is_some()
+    }
+
     pub(super) fn timeline_change(&mut self) {
         self.anchor = None;
         self.inspect.obs.history.clear();
         self.inspect.obs.step = None;
         self.inspect.obs.reset_profile_span();
+        self.inspect.obs.discontinuity_events();
         self.inspect.invalidate_history();
         self.search = None;
         self.last_run = None;
@@ -406,7 +423,11 @@ impl NesSession {
             _ => return Err(StateError::Invalid),
         };
 
-        debug.inspect.obs.commit(cut);
+        let frame_seq = self.system.raster_position().frame;
+        debug
+            .inspect
+            .obs
+            .commit(from, cut, result.frame_cut, frame_seq);
         if cut != from {
             self.observed_field = true;
             self.invalidate_prediction();
@@ -468,6 +489,7 @@ impl NesSession {
             .retain(|row| row.at.edge < target.edge);
         debug.inspect.obs.step = None;
         debug.inspect.obs.reset_profile_span();
+        debug.inspect.obs.truncate_events_from(target);
         debug.inspect.invalidate_history();
         self.invalidate_prediction();
         Ok(target)
@@ -769,6 +791,156 @@ impl NesSession {
         self.debugger
             .as_ref()
             .map(|debug| &debug.inspect.obs.profile)
+    }
+
+    /// Peek-only palette viewer covering all 32 palette RAM entries (`$3F00–$3F1F`),
+    /// grayscale masking, and normalized emphasis preview via the `#683` RGB888 palette.
+    ///
+    /// # Errors
+    /// Refuses active `ADR-0005` integrity claims and movie recording.
+    pub fn nes_palette_view(
+        &self,
+        palette: Option<&NesPalette>,
+    ) -> Result<NesPaletteView, DebugError> {
+        self.debug_admit()?;
+        let snapshot = self.system.nes_debug_view().ppu_snapshot();
+        Ok(build_palette_view(&snapshot, palette))
+    }
+
+    /// Peek-only 4-nametable viewer with active mirroring, fine/coarse scroll-window
+    /// overlay (`v`/`t`/`x`/`w`), and attribute-table grids.
+    ///
+    /// # Errors
+    /// Refuses active `ADR-0005` integrity claims and movie recording.
+    pub fn nes_nametable_view(
+        &self,
+        palette: Option<&NesPalette>,
+    ) -> Result<NesNametableView, DebugError> {
+        self.debug_admit()?;
+        let snapshot = self.system.nes_debug_view().ppu_snapshot();
+        Ok(build_nametable_view(&snapshot, palette))
+    }
+
+    /// Peek-only CHR pattern-table viewer by mapped window or physical bank and
+    /// selectable palette, without clocking `MMC2`/`MMC4` latches or `MMC3` `A12` filters.
+    ///
+    /// # Errors
+    /// Refuses active `ADR-0005` integrity claims, movie recording, out-of-range
+    /// selectors, and unmapped physical CHR-ROM banks.
+    pub fn nes_chr_view(
+        &self,
+        selection: NesChrBankSelect,
+        palette_select: NesChrPaletteSelect,
+        palette: Option<&NesPalette>,
+    ) -> Result<NesChrView, DebugError> {
+        self.debug_admit()?;
+        let invalid_selection = matches!(
+            selection,
+            NesChrBankSelect::MappedPatternTable(table) if table >= 2
+        ) || matches!(
+            selection,
+            NesChrBankSelect::MappedSlot1k(slot) if slot >= 8
+        );
+        let invalid_palette = matches!(
+            palette_select,
+            NesChrPaletteSelect::Background(idx) | NesChrPaletteSelect::Sprite(idx) if idx >= 4
+        );
+        if invalid_selection || invalid_palette {
+            return Err(DebugError::InvalidTarget);
+        }
+        build_chr_view(
+            self.system.nes_debug_view(),
+            selection,
+            palette_select,
+            palette,
+        )
+        .ok_or(DebugError::Unavailable)
+    }
+
+    /// Peek-only OAM / sprite viewer for all 64 sprites (8×8 and 8×16 modes) plus
+    /// per-scanline sprite counts and `> 8` overflow markers.
+    ///
+    /// # Errors
+    /// Refuses active `ADR-0005` integrity claims and movie recording.
+    pub fn nes_oam_view(&self, palette: Option<&NesPalette>) -> Result<NesOamView, DebugError> {
+        self.debug_admit()?;
+        let snapshot = self.system.nes_debug_view().ppu_snapshot();
+        Ok(build_oam_view(&snapshot, palette))
+    }
+
+    /// Combined peek-only snapshot of all four NES PPU viewers (nametables,
+    /// CHR tables 0 and 1, OAM/sprites, and palette RAM).
+    ///
+    /// # Errors
+    /// Refuses active `ADR-0005` integrity claims and movie recording.
+    pub fn nes_ppu_view(&self, palette: Option<&NesPalette>) -> Result<NesPpuView, DebugError> {
+        self.debug_admit()?;
+        let snapshot = self.system.nes_debug_view().ppu_snapshot();
+        Ok(build_ppu_view(&snapshot, palette))
+    }
+
+    /// Enable or disable the opt-in per-field NES event viewer on the profile-sized
+    /// dot grid (`341×262` NTSC, `341×312` PAL/Dendy).
+    ///
+    /// Disabling clears retained events and detaches the debugger when no other
+    /// debugger tools are active so subsequent frames run in zero-overhead `Play`.
+    ///
+    /// # Errors
+    /// Refuses active `ADR-0005` integrity claims and movie recording.
+    pub fn nes_events_enabled(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.debug_admit()?;
+        let timing = self.system.nes_config().profile.timing();
+        let cut = self.cut();
+        if enabled {
+            self.attach_debug()?
+                .inspect
+                .obs
+                .set_events_enabled(true, timing, cut);
+        } else if let Some(debug) = self.debugger.as_mut() {
+            debug.inspect.obs.set_events_enabled(false, timing, cut);
+            if !debug.has_active_state() {
+                self.debugger = None;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the opt-in NES event viewer is currently collecting events.
+    #[must_use]
+    pub fn nes_events_active(&self) -> bool {
+        self.debugger
+            .as_ref()
+            .is_some_and(|debug| debug.inspect.obs.events_enabled())
+    }
+
+    /// Owned snapshot of finalized and live partial fields captured by the NES event viewer.
+    ///
+    /// # Errors
+    /// Refuses active `ADR-0005` integrity claims, movie recording, or disabled collection.
+    pub fn nes_events_view(&self) -> Result<NesEventsView, DebugError> {
+        self.debug_admit()?;
+        let cut = self.cut();
+        self.debugger
+            .as_ref()
+            .ok_or(DebugError::Unavailable)?
+            .inspect
+            .obs
+            .events_view(cut)
+    }
+
+    /// Clear retained event-viewer fields and advance the capture epoch.
+    ///
+    /// # Errors
+    /// Refuses active `ADR-0005` integrity claims, movie recording, or disabled collection.
+    pub fn nes_clear_events(&mut self) -> Result<(), DebugError> {
+        self.debug_admit()?;
+        let cut = self.cut();
+        self.debugger
+            .as_mut()
+            .ok_or(DebugError::Unavailable)?
+            .inspect
+            .obs
+            .clear_events(cut)
     }
 }
 
