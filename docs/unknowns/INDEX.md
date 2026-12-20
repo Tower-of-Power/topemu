@@ -64,6 +64,8 @@ U-2065 through U-2071 were filed from the [Game Boy link, pair, IR and printer s
 
 U-2200..U-2269 are reserved for M-LYNX (Atari Lynx, epic #370, 2026-12-20): CPU U-2200..2209, Mikey U-2210..2229, Suzy U-2230..2249, cartridge U-2250..2259, I/O U-2260..2269.
 
+U-2260 through U-2269 were filed from the [Atari Lynx board I/O specification](../../crates/top-core/src/lynx/mod.rs) (issue #386) on 2026-12-20.
+
 U-2400..U-2479 are reserved for M-NG, the Neo Geo AES / MVS cartridge (epic M-NG, 2026-12-17): system U-2400..2414, cartridge U-2415..2429, protection U-2430..2449, MVS U-2450..2464, audio and video U-2465..2479.
 
 U-2400 through U-2414 were filed from the [Neo Geo cartridge system spec](../../crates/top-neogeo/src/board.rs) (issue #836) on 2026-12-17.
@@ -709,6 +711,16 @@ U-2450 through U-2464 were filed from the Neo Geo MVS specification ([`mvs.rs`](
 | [U-2069](U-2069-gb-printer-status-timeouts-and-edge-commands.md) | gb | Game Boy Printer (`MGB-007`) | What are the exact `MGB-007` status bits `7..4`, packet/inter-byte timeouts (100 ms vs SameBoy's 256 s), empty-`DATA` prerequisite, partial `DATA`, `sheets`, `palette == $00` and CGB fast-clock behaviour? | medium — Printer error reporting, retry loops and non-standard drivers |
 | [U-2070](U-2070-gb-printer-timing-margins-and-exposure.md) | gb | Game Boy Printer (`MGB-007`) | What are the physical `MGB-007` print duration formula, margin-unit pixel scale and thermal exposure reflectance curve across `$00..$7F`? | low — Printer busy polling timeouts and presentation-layer thermal rendering |
 | [U-2071](U-2071-gb-pair-crystal-drift-and-propagation.md) | gb | Pair timing (`System<GbPair>`) | Does any linked title or symmetric 2-player IR handshake rely on crystal drift (±20–50 ppm) to break exact-step symmetry, and is the 1-tick causal propagation delay observable? | low — Deterministic replay and tight 2-player-init IR handshakes |
+| [U-2260](U-2260-pad-opposite-contacts.md) | lynx | Pad contacts | Can a stock pad close opposite contacts and when does the register see a transition? | medium — synthetic opposites and sub-frame input polling |
+| [U-2261](U-2261-pause-and-switches.md) | lynx | Pause and switch readback | What do held Pause at cold start and the inactive strobe bits read? | low — early input and full-byte polling |
+| [U-2262](U-2262-handedness-and-live-flip.md) | lynx | Handedness and display flip | When do physical direction readback and active DMA reflect writes to their flip controls? | medium — guest controls and mid-raster output |
+| [U-2263](U-2263-comlynx-contention-and-break.md) | lynx | ComLynx receive contention | Which bytes and receive flags result from overlapped frames and different break lengths? | medium — collision recovery and receiver timing |
+| [U-2264](U-2264-comlynx-connector-load.md) | lynx | ComLynx electrical loading | How do TXOPEN, cable insertion and powered-off peers affect the line and NOEXP? | medium — power transitions, connection changes and multi-seat loading |
+| [U-2265](U-2265-cold-start-state.md) | lynx | Cold-start state | Which undocumented reset defaults and CPU/timer phases are stable across cold cycles? | medium — startup and deterministic replay |
+| [U-2266](U-2266-board-revision-timing.md) | lynx | Board revision timing | Which chip and PCB revisions match the two reference profiles, and are further timing differences measurable? | medium — board selection and cycle timing |
+| [U-2267](U-2267-lcd-optical-response.md) | lynx | LCD optical response | Which stock panels shipped and what optical rise/fall curves do they exhibit? | low — presentation ghosting only |
+| [U-2268](U-2268-lcd-measured-colour.md) | lynx | LCD colour calibration | How do digital channel levels map to measured light on stock I and II panels? | low — presentation colour only |
+| [U-2269](U-2269-power-latch-and-backlight.md) | lynx | Power and backlight | How do power hold, inactivity cutoff and the backlight interact by board and supply? | medium — power events and replay across reset |
 | [U-2400](U-2400-neogeo-cart-wait-states.md) | neogeo | Cartridge and card wait states | Which wait states do the ROMWAIT, PWAIT0, PWAIT1 and PDTACT cartridge lines add to 68000 accesses of the P ROM, the port window and the bank window, which jumper... | medium |
 | [U-2401](U-2401-neogeo-open-bus-and-empty-slot.md) | neogeo | Open bus, empty slot and unmapped writes | What does the 68000 read from an unmapped range (360000, 3A0000, 3E0000, E00000 and above, the AES battery-RAM range, the card window with no card), from an empty... | medium |
 | [U-2402](U-2402-neogeo-irq-instants-and-timer-phase.md) | neogeo | Interrupt instants and raster timer phase | At which master clock after the rising edge of /HSYNC is the VBlank request set, what is the exact period of the raster timer (reload value or reload plus one dots),... | high |
