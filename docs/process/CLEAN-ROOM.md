@@ -68,7 +68,7 @@ When manuals are silent or incomplete:
   that a hardware test should confirm later. It never blocks implementation
   when an emulator already models the behaviour.
 
-Reference emulators (owner, 2026-12-09; Neo Geo CD row added by the orchestrator under the owner's delegation, 2026-12-11; Neo Geo Pocket and NES / Famicom / Famicom Disk System rows added the same way, 2026-12-17; Atari 2600 row added the same way, 2026-12-17; Neo Geo AES / MVS cartridge row added the same way, 2026-12-17; Game Boy row added the same way, 2026-12-17). The 3DO row was added under the same delegation on 2026-12-20 (#423).
+Reference emulators (owner, 2026-12-09; Neo Geo CD row added by the orchestrator under the owner's delegation, 2026-12-11; Neo Geo Pocket and NES / Famicom / Famicom Disk System rows added the same way, 2026-12-17; Atari 2600 row added the same way, 2026-12-17; Neo Geo AES / MVS cartridge row added the same way, 2026-12-17; Game Boy row added the same way, 2026-12-17; 3DO row added the same way, 2026-12-20, #423):
 
 | Scope | Reference | Then compare with |
 |---|---|---|
@@ -82,7 +82,7 @@ Reference emulators (owner, 2026-12-09; Neo Geo CD row added by the orchestrator
 | Atari 2600 (6507, TIA, RIOT and cartridge schemes) | Stella (https://github.com/stella-emu/stella) | Gopher2600, MAME (`a2600`). CPU vectors: SingleStepTests `6502` (NMOS, decimal mode). Supercharger with its real BIOS and tape signal: MAME and hardware documentation, because Stella loads Supercharger images at a high level. |
 | Neo Geo AES / MVS cartridge (cartridge board, protection, encryption, MVS-only parts) | MAME ([`7713cf7196a5f412c206117ce2c0d01320e5379f`](https://github.com/mamedev/mame/commit/7713cf7196a5f412c206117ce2c0d01320e5379f): `src/mame/snk/neogeo.cpp`, `neopcb.cpp`, the `neogeo` software list). Shared Neo Geo chips (68000, Z80, LSPC2, YM2610) follow the Neo Geo CD row: Geolith ([`b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43`](https://github.com/libretro/geolith-libretro/commit/b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43)). | FBNeo as the third voice ([`c6e0c6995e71524e90757740645c857257cefd44`](https://github.com/finalburnneo/FBNeo/commit/c6e0c6995e71524e90757740645c857257cefd44)), with named revisions. Runnable oracle: MAME-for-ai ([`38d342ae00aeed50494d00697b8ca14d56c7bdc1`](https://github.com/paulomanrique/mame-for-ai/commit/38d342ae00aeed50494d00697b8ca14d56c7bdc1)). The MAME build it runs, its command line and the machine options are fixed per trace by ORACLE0 (M-NG plan, phase 0). Geolith runs only `.neo` files we export, so it confirms reproduction and never decryption. |
 | Game Boy / Game Boy Color (SM83, DMG/CGB PPU and APU, cartridges). Super Game Boy is a later phase. | [SameBoy](https://github.com/LIJI32/SameBoy) | Gambatte, mGBA, Mesen2, ares. CPU vectors: SingleStepTests `sm83`. Super Game Boy: Mesen2 and ares (LLE with the SNES side). BGB and Emulicious count only as public feature documentation for the debugger, never as behaviour authority. |
-| 3DO Interactive Multiplayer | [Opera libretro](https://github.com/libretro/opera-libretro) ([`ad9d717a44076282f059830ddf52f716bbd844d2`](https://github.com/libretro/opera-libretro/commit/ad9d717a44076282f059830ddf52f716bbd844d2)), with per-game hacks off. Where Opera simplifies CEL engine or DSPP timing, period vendor documentation and hardware measurements take precedence and Opera serves as a comparison (M-3DO decision D1). | MAME `3do` ([`043dda967f580d5d926124c2f866b9e5ce46f663`](https://github.com/mamedev/mame/commit/043dda967f580d5d926124c2f866b9e5ce46f663), [`src/mame/misc/3do.cpp`](https://github.com/mamedev/mame/blob/043dda967f580d5d926124c2f866b9e5ce46f663/src/mame/misc/3do.cpp)), FreeDO/4DO, and Phoenix (closed-source, black-box behaviour oracle only). |
+| 3DO Interactive Multiplayer (ARM60, MADAM, CLIO/DSPP, XBUS/CD, PBUS) | [Opera libretro](https://github.com/libretro/opera-libretro) ([`ad9d717a44076282f059830ddf52f716bbd844d2`](https://github.com/libretro/opera-libretro/commit/ad9d717a44076282f059830ddf52f716bbd844d2)); the pinned revision exposes no per-game hack switches. Where Opera simplifies CEL engine or DSPP timing, period vendor documentation and hardware measurements take precedence and Opera serves as a comparison (M-3DO decision D1). | MAME `3do` ([`043dda967f580d5d926124c2f866b9e5ce46f663`](https://github.com/mamedev/mame/commit/043dda967f580d5d926124c2f866b9e5ce46f663), [`src/mame/misc/3do.cpp`](https://github.com/mamedev/mame/blob/043dda967f580d5d926124c2f866b9e5ce46f663/src/mame/misc/3do.cpp)), FreeDO/4DO, and Phoenix (closed-source, black-box behaviour oracle only). |
 | Cross-system composition (the "tower": MD + CD + 32X together) | ares | the per-system references above |
 
 The per-system reference decides behaviour inside one system. ares decides how
@@ -107,12 +107,16 @@ list the following switches, all off by default.
 - `opera_hack_timing_6` adjusted timing for Alone in the Dark.
 - `opera_hack_graphics_step_y` adjusted vertical CEL stepping for Samurai Shodown.
 
-Keep these switches off on revisions that expose them. Record the revision and
-hack settings in each reference trace. Behaviour seen only with a hack enabled
-never becomes part of the contract.
+Keep these switches off on revisions that expose them. Record the revision,
+hack settings, and accuracy-relevant core options in each reference trace
+(using a fixed `opera_random_seed` rather than the time-based `random` default,
+and confirming stock settings for CPU overclock, `opera_cel_speed`,
+`opera_cd_speed`, `opera_swi_hle`, `opera_madam_matrix_engine`, and video/CLUT
+options). Behaviour seen only with a hack or non-stock override enabled never
+becomes part of the contract.
 
 3dodev.com collects the period [Panasonic FZ-1 Technical Guide](https://3dodev.com/documentation/manuals_and_schematics),
-[ARM60 datasheets](https://www.3dodev.com/documentation/hardware/opera/arm),
+[ARM60 datasheets](https://3dodev.com/documentation/hardware/opera/arm),
 [3DO SDK documentation](https://3dodev.com/documentation/development/opera/pf25/welcome)
 and [patents](https://3dodev.com/documentation/patents), along with
 [Opera hardware pages](https://3dodev.com/documentation/hardware).
