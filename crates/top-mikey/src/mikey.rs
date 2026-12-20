@@ -363,8 +363,19 @@ impl Mikey {
 
     #[must_use]
     pub const fn irq(&self) -> bool {
-        let mask = self.state.irq_mask | if self.uart.irq_enabled() { IRQ_BIT } else { 0 };
-        self.state.irq_pending & mask != 0
+        self.state.irq_pending & self.enabled_irq_mask() != 0
+    }
+
+    /// Timer and UART sources that can assert the board IRQ line.
+    #[must_use]
+    pub const fn enabled_irq_mask(&self) -> u8 {
+        self.state.irq_mask | if self.uart.irq_enabled() { IRQ_BIT } else { 0 }
+    }
+
+    /// The receive overrun latch, sampled without reading or draining SERDAT.
+    #[must_use]
+    pub const fn uart_overrun(&self) -> bool {
+        self.uart.overrun()
     }
 
     #[must_use]

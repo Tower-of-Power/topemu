@@ -140,10 +140,31 @@ impl LynxSession {
             return Ok(());
         }
         let cut = self.cut();
+        let arm_ram = self.guest_ram_origin == Some(cut)
+            && flags.contains(LynxCollectorFlags::GUEST_DIAGNOSTICS)
+            && !self
+                .lynx_collectors()
+                .contains(LynxCollectorFlags::GUEST_DIAGNOSTICS);
+        let loaded = arm_ram.then(|| self.system.lynx_bll_dram_range());
         let debugger = self.ensure_debugger()?;
         debugger.obs.set_collectors(flags);
+        if let Some(loaded) = loaded {
+            debugger.obs.guest_power_on(loaded);
+        }
         debugger.obs.prepare_scb(cut);
         Ok(())
+    }
+
+    /// Open the guest detectors, leaving any active integrity claim.
+    ///
+    /// # Errors
+    /// Refuses an active movie recording or speculative lane.
+    pub fn open_lynx_guest_diagnostics(&mut self) -> Result<(), DebugError> {
+        self.open_debugger_leaving_claim()?;
+        self.set_lynx_collectors(
+            self.lynx_collectors()
+                .union(LynxCollectorFlags::GUEST_DIAGNOSTICS),
+        )
     }
 
     /// Open SCB inspection, leaving any active integrity claim.
@@ -540,10 +561,12 @@ impl LynxSession {
             return Err(DebugError::Refused);
         }
         self.system.lynx_write_dram(address, value);
+        self.guest_ram_origin = None;
         let cut = self.cut();
         if let Some(debugger) = &mut self.debugger {
             debugger.invalidate_history();
             debugger.obs.scb_external_write(address, value, cut);
+            debugger.obs.guest_external_write(address);
         }
         self.gate.record_outside_write();
         Ok(())
@@ -1038,12 +1061,14 @@ impl Probe for LynxSession {
                 self.system.lynx_write_dram(addr, byte);
                 if let Some(debugger) = &mut self.debugger {
                     debugger.obs.scb_external_write(addr, byte, cut);
+                    debugger.obs.guest_external_write(addr);
                 }
                 changed = true;
             }
             addr = addr.wrapping_add(1);
         }
         if changed {
+            self.guest_ram_origin = None;
             if let Some(debugger) = &mut self.debugger {
                 debugger.invalidate_history();
             }
@@ -1094,6 +1119,40 @@ impl Probe for LynxSession {
         }
         debugger.obs.clear_trace_log();
         Ok(())
+    }
+
+    fn lynx_faults_tracking(&self) -> Option<bool> {
+        Some(
+            self.lynx_collectors()
+                .contains(LynxCollectorFlags::GUEST_DIAGNOSTICS),
+        )
+    }
+
+    fn set_lynx_faults(&mut self, enabled: bool) -> Result<(), DebugError> {
+        if enabled {
+            self.open_lynx_guest_diagnostics()
+        } else {
+            let mut flags = self.lynx_collectors();
+            flags.remove(LynxCollectorFlags::GUEST_DIAGNOSTICS);
+            self.set_lynx_collectors(flags)
+        }
+    }
+
+    fn lynx_faults_view(&self) -> Result<top_host_api::GuestFaultsView, DebugError> {
+        self.allow_mutation()?;
+        self.debugger
+            .as_ref()
+            .and_then(|debugger| debugger.obs.guest_view())
+            .ok_or(DebugError::Unavailable)
+    }
+
+    fn clear_lynx_faults(&mut self) -> Result<(), DebugError> {
+        self.allow_mutation()?;
+        self.debugger
+            .as_mut()
+            .ok_or(DebugError::Unavailable)?
+            .obs
+            .clear_guest()
     }
 
     fn lynx_buffers_supported(&self) -> bool {

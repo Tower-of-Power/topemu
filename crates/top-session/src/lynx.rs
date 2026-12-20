@@ -113,6 +113,7 @@ pub struct LynxSession {
     movie: Option<LynxMovie>,
     verification: Option<movie::Verification>,
     debugger: Option<Inspect<debug::Mux>>,
+    guest_ram_origin: Option<Time>,
     next_rule_id: top_host_api::RuleId,
     pause: PauseHandle,
     informed: bool,
@@ -206,6 +207,7 @@ impl LynxSession {
             movie: None,
             verification: None,
             debugger: None,
+            guest_ram_origin: Some(Time::lynx(0)),
             next_rule_id: 2,
             pause: PauseHandle::default(),
             informed: false,
@@ -418,7 +420,18 @@ impl LynxSession {
     }
 
     fn open_capture(&mut self) -> Capture {
-        apply_ram(&mut self.system, &self.patches);
+        if !self.patches.ram_is_empty() {
+            self.guest_ram_origin = None;
+            let guest = self.debugger.as_mut().map(|debugger| &mut debugger.obs);
+            top_cheats::apply_ram(
+                top_cheats::System::Lynx,
+                &self.patches,
+                &mut Dram {
+                    system: &mut self.system,
+                    guest,
+                },
+            );
+        }
         Capture {
             field: self.system.lynx_field(),
             prefix: None,
@@ -489,6 +502,7 @@ impl LynxSession {
     }
 
     fn after_restore(&mut self) {
+        self.guest_ram_origin = None;
         self.capture = None;
         self.incomplete = false;
         self.speculative = false;
@@ -549,20 +563,18 @@ const fn fps(period: u64) -> Ratio {
     ratio(HZ.get() / a, period / a)
 }
 
-struct Dram<'a>(&'a mut System<Lynx>);
+struct Dram<'a> {
+    system: &'a mut System<Lynx>,
+    guest: Option<&'a mut debug::Mux>,
+}
 
 impl top_cheats::Memory for Dram<'_> {
     fn write_byte(&mut self, address: u32, value: u8) {
-        self.0.lynx_write_dram(
-            u16::try_from(address).expect("validated physical DRAM"),
-            value,
-        );
-    }
-}
-
-fn apply_ram(system: &mut System<Lynx>, patches: &top_cheats::Patches) {
-    if !patches.ram_is_empty() {
-        top_cheats::apply_ram(top_cheats::System::Lynx, patches, &mut Dram(system));
+        let address = u16::try_from(address).expect("validated physical DRAM");
+        self.system.lynx_write_dram(address, value);
+        if let Some(guest) = &mut self.guest {
+            guest.guest_external_write(address);
+        }
     }
 }
 
@@ -769,6 +781,11 @@ impl CoreSession for LynxSession {
         self.system.lynx_reset();
         self.clear_rewind();
         self.after_restore();
+        self.guest_ram_origin = Some(self.cut());
+        let loaded = self.system.lynx_bll_dram_range();
+        if let Some(debugger) = &mut self.debugger {
+            debugger.obs.guest_power_on(loaded);
+        }
         self.incomplete = false;
         Ok(())
     }
@@ -798,6 +815,12 @@ impl CoreSession for LynxSession {
             },
             enhancements,
         }
+    }
+
+    fn take_guest_diagnostics(&mut self) -> Vec<top_host_api::guest::GuestDiagnostic> {
+        self.debugger
+            .as_mut()
+            .map_or_else(Vec::new, |debugger| debugger.obs.take_guest())
     }
 
     fn probe(&mut self) -> Option<&mut dyn Probe> {

@@ -42,6 +42,7 @@ use top_host_api::{
 };
 
 use super::lynx_buffers::{LynxBufferAddresses, LynxBufferFlipTracker};
+use super::lynx_guest::LynxGuest;
 use super::lynx_mikey::{HistoryMark, MikeyCollector};
 use super::lynx_scb::ScbInspector;
 
@@ -97,6 +98,8 @@ impl LynxCollectorFlags {
     pub const SCB_INSPECTOR: Self = Self(1 << 5);
     /// Timer clocks and palette changes for the Mikey panels (#421).
     pub const MIKEY_PANELS: Self = Self(1 << 8);
+    /// Passive guest fault and diagnostic detectors (#437).
+    pub const GUEST_DIAGNOSTICS: Self = Self(1 << 12);
     /// Every Lynx collector enabled simultaneously.
     pub const ALL: Self = Self(
         Self::CPU_TRACE.0
@@ -105,7 +108,8 @@ impl LynxCollectorFlags {
             | Self::SUZY_SPRITE.0
             | Self::MIKEY_AUDIO_UART.0
             | Self::SCB_INSPECTOR.0
-            | Self::MIKEY_PANELS.0,
+            | Self::MIKEY_PANELS.0
+            | Self::GUEST_DIAGNOSTICS.0,
     );
 
     #[must_use]
@@ -231,8 +235,9 @@ pub(crate) struct ArmedStep {
 }
 
 /// Rewind mark for [`LynxSharedObserver`], restoring every tentative pass or tie probe.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct LynxObserverMark {
+    guest: Option<Box<LynxGuest>>,
     pending_events_len: usize,
     pending_scb_len: usize,
     mikey: [HistoryMark; 2],
@@ -259,6 +264,7 @@ pub struct LynxSharedObserver {
     step: Option<ArmedStep>,
     scb_step: Option<RuleId>,
     scb: Option<Box<ScbInspector>>,
+    guest: Option<Box<LynxGuest>>,
     last_regs: Option<[u16; 6]>,
     last_pc: Option<u16>,
     saw_return: bool,
@@ -298,6 +304,7 @@ impl LynxSharedObserver {
             step: None,
             scb_step: None,
             scb: None,
+            guest: None,
             last_regs: None,
             last_pc: None,
             saw_return: false,
@@ -342,9 +349,48 @@ impl LynxSharedObserver {
             self.mikey.clear();
         }
         self.collectors = flags;
+        if flags.contains(LynxCollectorFlags::GUEST_DIAGNOSTICS) {
+            self.guest.get_or_insert_with(Box::default);
+        } else {
+            self.guest = None;
+        }
         if !flags.contains(LynxCollectorFlags::SCB_INSPECTOR) {
             self.scb = None;
             self.scb_step = None;
+        }
+    }
+
+    pub(crate) fn guest_power_on(&mut self, loaded: core::ops::Range<usize>) {
+        if let Some(guest) = &mut self.guest {
+            guest.power_on(loaded);
+        }
+    }
+
+    pub(crate) fn guest_view(&self) -> Option<top_host_api::GuestFaultsView> {
+        let guest = self.guest.as_ref()?;
+        Some(top_host_api::GuestFaultsView {
+            found: guest.found().to_vec(),
+            ram_armed: guest.ram_armed(),
+        })
+    }
+
+    pub(crate) fn take_guest(&mut self) -> Vec<top_host_api::guest::GuestDiagnostic> {
+        self.guest
+            .as_mut()
+            .map_or_else(Vec::new, |guest| guest.take())
+    }
+
+    pub(crate) fn clear_guest(&mut self) -> Result<(), top_host_api::DebugError> {
+        self.guest
+            .as_mut()
+            .ok_or(top_host_api::DebugError::Unavailable)?
+            .clear();
+        Ok(())
+    }
+
+    pub(crate) fn guest_external_write(&mut self, address: u16) {
+        if let Some(guest) = &mut self.guest {
+            guest.write_dram(address);
         }
     }
 
@@ -552,6 +598,9 @@ impl LynxSharedObserver {
     pub(crate) fn on_timeline_change(&mut self) {
         self.mikey.clear();
         self.scb = None;
+        if let Some(guest) = &mut self.guest {
+            guest.forget_timeline();
+        }
         self.clear_step();
         self.last_regs = None;
         self.last_pc = None;
@@ -631,6 +680,7 @@ impl Rewind for LynxSharedObserver {
 
     fn mark(&mut self) -> Self::Mark {
         LynxObserverMark {
+            guest: self.guest.clone(),
             pending_events_len: self.pending_events.len(),
             pending_scb_len: self
                 .scb
@@ -648,6 +698,7 @@ impl Rewind for LynxSharedObserver {
     }
 
     fn rewind(&mut self, mark: &Self::Mark) {
+        self.guest.clone_from(&mark.guest);
         self.pending_events.truncate(mark.pending_events_len);
         if let Some(inspector) = &mut self.scb {
             inspector.rewind(mark.pending_scb_len);
@@ -671,7 +722,11 @@ impl Observer for LynxSharedObserver {
     const CYCLE_FACTS: bool = true;
 
     fn wants_cycle_facts(&self) -> bool {
-        self.scb.is_some()
+        self.scb.is_some() || self.guest.is_some()
+    }
+
+    fn wants_lynx_guest_facts(&self) -> bool {
+        self.guest.is_some()
     }
 
     fn cpu_registers(&mut self, master: u8, _pc: u32, registers: [u16; 6]) {
@@ -733,6 +788,14 @@ impl Observer for LynxSharedObserver {
     }
 
     fn apply(&mut self, resource: u16, event: &Apply) {
+        if let Some(guest) = &mut self.guest {
+            match resource {
+                top_core::lynx::lynx_guest_trace::RESOURCE => guest.apply(event, self.last_pc),
+                lynx_scb_trace::RESOURCE => guest.scb(event),
+                LYNX_APPLY_SUZY_DONE => guest.end_chain(),
+                _ => {}
+            }
+        }
         match resource {
             lynx_scb_trace::RESOURCE => {
                 if let Some(inspector) = &mut self.scb {
