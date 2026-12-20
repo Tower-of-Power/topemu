@@ -475,6 +475,26 @@ fn cartridge(source: Source, head: &[u8], size: u64, system: Option<&str>) -> Op
     let mut game = listed(source, size, family, raw.as_ref());
     game.pbc = pbc;
     game.details.xband = top_content::is_xband(head, size);
+    if family.is_some_and(Family::is_game_boy) {
+        let ext = game
+            .source
+            .game_path()
+            .extension()
+            .and_then(std::ffi::OsStr::to_str);
+        if let Some(info) = top_runtime::launch::gb::inspect_prefix(head, size, ext) {
+            if system.is_none() {
+                game.family = Some(if info.library_label_color {
+                    Family::GameBoyColor
+                } else {
+                    Family::GameBoy
+                });
+            }
+            game.details.sgb_enhanced = info.sgb_enhanced;
+            if game.details.header_name.is_none() {
+                game.details.header_name = info.header_name;
+            }
+        }
+    }
     Some(game)
 }
 
@@ -715,6 +735,18 @@ const NGP_ROWS: [(Button, &str); 7] = [
     (Button::Start, "Option"),
 ];
 
+/// Game Boy and Game Boy Color pad: D-pad, `B`, `A`, `Select`, and `Start`.
+const GB_ROWS: [(Button, &str); 8] = [
+    SMS_ROWS[0],
+    SMS_ROWS[1],
+    SMS_ROWS[2],
+    SMS_ROWS[3],
+    (Button::B, "B"),
+    (Button::A, "A"),
+    (Button::Select, "Select"),
+    (Button::Start, "Start"),
+];
+
 const NGCD_ROWS: [(Button, &str); 10] = [
     SMS_ROWS[0],
     SMS_ROWS[1],
@@ -778,6 +810,7 @@ pub(crate) fn binding_section(
         Layout::NeoGeoCd | Layout::NeoGeo => NGCD_ROWS.as_slice(),
         Layout::Atari2600 => A26_ROWS.as_slice(),
         Layout::NeoGeoPocket => NGP_ROWS.as_slice(),
+        Layout::GameBoy => GB_ROWS.as_slice(),
         Layout::Snes => SNES_ROWS.as_slice(),
     };
     Some((port, port_title(layout, port), rows))
@@ -828,6 +861,7 @@ fn port_title(layout: Layout, port: Port) -> &'static str {
         (Layout::MasterSystem, Port::Two) => "Pad 2",
         (Layout::GameGear, _) => "Game Gear pad",
         (Layout::NeoGeoPocket, _) => "Pocket pad",
+        (Layout::GameBoy, _) => "Game Boy pad",
         (Layout::NeoGeoCd | Layout::NeoGeo, Port::One) => "Player 1",
         (Layout::NeoGeoCd | Layout::NeoGeo, Port::Two) => "Player 2",
         (Layout::Atari2600, Port::One) => "Left jack",
@@ -973,7 +1007,11 @@ where
                     .get(index)
                     .map(|key| (*key).into()),
                 Layout::Snes => (index == 1).then(|| top_session::SNES_PORT2_KEY.into()),
-                Layout::GameGear | Layout::NeoGeoCd | Layout::NeoGeo | Layout::NeoGeoPocket => None,
+                Layout::GameGear
+                | Layout::NeoGeoCd
+                | Layout::NeoGeo
+                | Layout::NeoGeoPocket
+                | Layout::GameBoy => None,
             };
             let mark_six =
                 layout == Layout::MegaDrive && pbc_md_pad.is_none() && !six_button[index];
@@ -1249,6 +1287,86 @@ pub(crate) mod tests {
                 "{name} has a default binding"
             );
         }
+    }
+
+    #[test]
+    fn the_game_boy_pad_lists_every_direction_and_button_in_pad_order() {
+        let (_, title, rows) = binding_section(Layout::GameBoy, 0).expect("the Game Boy pad");
+        assert_eq!(title, "Game Boy pad");
+        let names: Vec<_> = rows.iter().map(|(_, name)| *name).collect();
+        assert_eq!(
+            names,
+            ["Up", "Down", "Left", "Right", "B", "A", "Select", "Start"]
+        );
+        // One pad: no second port and no console section.
+        assert!(binding_section(Layout::GameBoy, 1).is_none());
+        // Every default binding drives one of these rows.
+        let defaults = Layout::GameBoy.defaults();
+        for (button, name) in rows {
+            assert!(
+                defaults.iter().any(|binding| binding.button == *button),
+                "{name} has a default binding"
+            );
+        }
+    }
+
+    #[test]
+    fn game_boy_cartridge_scan_sets_system_and_sgb_enhanced_flag() {
+        let make_gb = |title: &str, cgb: u8, sgb: bool| {
+            let mut rom = vec![0_u8; 0x8000];
+            rom[0x100] = 0x18;
+            rom[0x101] = 0xFE;
+            rom[0x104..0x134].copy_from_slice(&[
+                0xCE, 0xED, 0x66, 0x66, 0xCC, 0x0D, 0x00, 0x0B, 0x03, 0x73, 0x00, 0x83, 0x00, 0x0C,
+                0x00, 0x0D, 0x00, 0x08, 0x11, 0x1F, 0x88, 0x89, 0x00, 0x0E, 0xDC, 0xCC, 0x6E, 0xE6,
+                0xDD, 0xDD, 0xD9, 0x99, 0xBB, 0xBB, 0x67, 0x63, 0x6E, 0x0E, 0xEC, 0xCC, 0xDD, 0xDC,
+                0x99, 0x9F, 0xBB, 0xB9, 0x33, 0x3E,
+            ]);
+            let bytes = title.as_bytes();
+            let len = bytes.len().min(15);
+            rom[0x134..0x134 + len].copy_from_slice(&bytes[..len]);
+            rom[0x143] = cgb;
+            if sgb {
+                rom[0x146] = 0x03;
+                rom[0x14B] = 0x33;
+            }
+            let mut sum = 0_u8;
+            for &byte in &rom[0x134..=0x14C] {
+                sum = sum.wrapping_sub(byte).wrapping_sub(1);
+            }
+            rom[0x14D] = sum;
+            rom
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let dmg_sgb = dir.path().join("SgbTitle.gb");
+        let dual_gb = dir.path().join("DualBlackCart.gb");
+        let cgb_only = dir.path().join("ColorOnly.gbc");
+        fs::write(&dmg_sgb, make_gb("SGB DEMO", 0x00, true)).unwrap();
+        fs::write(&dual_gb, make_gb("DUAL DEMO", 0x80, true)).unwrap();
+        fs::write(&cgb_only, make_gb("CGB DEMO", 0xC0, false)).unwrap();
+
+        let stop = AtomicBool::new(false);
+        let options = ScanOptions::default();
+        let dmg_row = inspect(&dmg_sgb, &stop, &open, &options, None);
+        assert_eq!(dmg_row.games.len(), 1);
+        assert_eq!(dmg_row.games[0].family, Some(Family::GameBoy));
+        assert!(dmg_row.games[0].details.sgb_enhanced);
+        assert_eq!(
+            dmg_row.games[0].details.header_name.as_deref(),
+            Some("SGB DEMO")
+        );
+
+        // Dual-mode cartridges with a .gb extension still file under Game Boy Color.
+        let dual_row = inspect(&dual_gb, &stop, &open, &options, None);
+        assert_eq!(dual_row.games.len(), 1);
+        assert_eq!(dual_row.games[0].family, Some(Family::GameBoyColor));
+        assert!(dual_row.games[0].details.sgb_enhanced);
+
+        let gbc_row = inspect(&cgb_only, &stop, &open, &options, None);
+        assert_eq!(gbc_row.games.len(), 1);
+        assert_eq!(gbc_row.games[0].family, Some(Family::GameBoyColor));
+        assert!(!gbc_row.games[0].details.sgb_enhanced);
     }
 
     #[test]

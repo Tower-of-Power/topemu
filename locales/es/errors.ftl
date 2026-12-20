@@ -155,3 +155,15 @@ error-x32cd-region-mismatch = La BIOS de Mega CD es de { $actual ->
         [usa] EE. UU.
        *[europe] Europa
     } en Ajustes → BIOS.
+
+## Game Boy / Game Boy Color firmware.
+
+error-gb-firmware-missing = { $fallback ->
+        [open] No se encontró { $role }. Añade la imagen oficial en Ajustes → BIOS, o cambia ROM de arranque a Automático para jugar con la ROM abierta.
+       *[handover] No se encontró { $role }. Añade la imagen oficial en Ajustes → BIOS, o cambia ROM de arranque a Automático para jugar sin volcado.
+    }
+error-gb-firmware-wrong-length = El archivo seleccionado para { $role } mide { $found } bytes, pero se necesitan { $expected } bytes. Elige la imagen correcta en Ajustes → BIOS.
+error-gb-firmware-unknown = El archivo seleccionado para { $role } no coincide con un SHA-1 conocido. Elige una imagen verificada en Ajustes → BIOS.
+error-gb-firmware-wrong-role = Este archivo es { $found }, no { $role }. Elige la imagen correspondiente en Ajustes → BIOS.
+error-gb-firmware-open-not-official = El archivo seleccionado para { $role } es la ROM de arranque abierta, pero el modo oficial está activo. Elige un volcado oficial en Ajustes → BIOS o cambia a Automático.
+error-gb-firmware-unreadable = { -product-name } no pudo leer { $role }. Revisa el archivo en Ajustes → BIOS. { $detail }

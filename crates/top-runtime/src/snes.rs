@@ -117,7 +117,7 @@ pub fn build_snes_session(
         mapper: resolved.board.mapper,
         rom: resolved.rom.clone(),
         sram_len: resolved.board.sram.bytes(),
-        battery_backed: resolved.board.sram.is_battery(),
+        battery_backed: resolved.board.battery_bytes() != 0,
         initial_sram: launch.initial_sram,
         power: launch.power,
         instance: launch.instance,

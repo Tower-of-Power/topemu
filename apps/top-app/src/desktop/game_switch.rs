@@ -641,6 +641,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
     }
     pub(super) fn close(&mut self) -> io::Result<()> {
+        self.rumble = (0, 0);
         self.input.release_sc_capture();
         if self.loading.is_some()
             || self.import.is_some()
@@ -683,6 +684,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.xband_file_picker = None;
         self.tape_picker = None;
         self.game.take().map_or(Ok(()), |mut game| {
+            let was_ngcd = game.ngcd;
             let closed = if let Some(log) = game.core.diagnostic_log.take() {
                 let (mut status, closed) = game.core.runtime.shutdown_with_status();
                 status.dropped_frames = game.core.frames.dropped();
@@ -699,6 +701,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             } else {
                 game.core.runtime.shutdown()
             };
+            if was_ngcd {
+                self.bios.invalidate_ngcd_status();
+            }
             self.library_data.check_saves();
             self.invalidate_library_details();
             closed

@@ -747,23 +747,38 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
 
+mod audio_dma;
 mod pbus_dma;
 mod regs;
+pub mod sport;
 pub mod state;
+pub mod vdl_dma;
 
 #[cfg(test)]
 mod tests;
 
+pub use audio_dma::{
+    AUDIO_BURST_WORDS, AUDIO_DMA_IDLE, AUDIO_INTER_BURST_B_TICKS, AudioDmaBeat, AudioDmaDirection,
+    EI_CHANNEL_COUNT, EO_CHANNEL_COUNT, EO_CRC_BASE, is_audio_crc,
+};
 pub use pbus_dma::PbusBeat;
 pub use regs::{MadamBusRegion, abort, mctl};
+pub use sport::{
+    PRIV_SPORT_RANGE, SAM_KEY, SAM_LINE_BYTES, SAM_LINE_PIXELS, SAM_MEM_LEN, SAM_PAGE_BYTES,
+    SAM_PAGE_WORDS, SAM_SPORT_OFFSET, SAM_VDL_CURR_OFFSET, SAM_VDL_PREV_OFFSET, SportFunction,
+    SportOutcome, SportRequest, VRAM_PAGE_COUNT,
+};
 pub use state::{COLD_MSYSBITS, COLD_PBUS_LEN, MadamRevision, MadamState};
+pub use vdl_dma::{
+    MAX_VDL_ENTRY_WORDS, VdlDmaSnapshot, VdlFetchRecord, VdlRowCapture, read_sam_row_pixel,
+};
 
 use top_state::StateError;
 
 /// Savestate chunk tag.
 pub const CHUNK: [u8; 4] = *b"MADA";
 /// Savestate chunk version.
-pub const VERSION: u16 = 2;
+pub const VERSION: u16 = 4;
 /// MADAM register window size in bytes (`0x0330_0000..=0x0330_07FF`).
 pub const WINDOW_SIZE: u32 = 0x800;
 

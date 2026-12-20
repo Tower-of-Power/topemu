@@ -2,26 +2,36 @@
 //! `Stateful` implementation for [`NesMachine`] and private deterministic Core1
 //! snapshot fixture (`Core1Snapshot`) for split/restore tests.
 //!
-//! Public File codecs, `schema.lock`, and `standalone_ids.rs` rows belong to `#678`.
+//! Portable and positional images use the NESB family (ADR-0029 §7).
 
 use alloc::{boxed::Box, vec::Vec};
 use core::fmt;
+use sha2::{Digest, Sha256};
 use top_6502::{Cpu, Rp2a03, Rp2a07, Snapshot as CpuSnapshot};
-use top_apu::{ApuState, Resampler};
-use top_state::{Get, MemBlock, Pod, Put, StateError, Stateful, Xxh64};
+use top_apu::{ApuState, ExpansionAudioRouting, NesMixerRevision, Resampler};
+use top_state::{
+    Form, Get, MemBlock, Pod, Put, Scratch, StateError, Stateful, Xxh64,
+    file::{
+        self, Directory, Error, FileMachine, Identity, IdentityField, LoadReport, MediaPolicy,
+        PowerOn, Schema, Visitor,
+    },
+};
 use top_time::{DomainId, NesTimebase, Time};
 
+use crate::System;
+
 use super::{
-    apu_stub,
+    Nes, apu_stub,
     dma::DmaState,
     joy::JoyPortsState,
-    machine::{NesBoardScalars, NesMachine},
+    machine::{NesBoardScalars, NesMachine, NesPowerOnError, RicohCpu},
+    nrom::NromCart,
     ppu_regs::PpuRegState,
-    profile::{NesConfig, NesConsoleProfile},
+    profile::{NesConfig, NesConsoleProfile, PowerOnRamPattern},
 };
 
 const CORE1_MAGIC: [u8; 4] = *b"NC1S";
-const CORE1_VERSION: u16 = 2;
+const CORE1_VERSION: u16 = 3;
 
 /// Complete scalar snapshot of a Core1 [`NesMachine`].
 ///
@@ -42,6 +52,8 @@ pub struct NesScalars {
     pub dma: DmaState,
     #[id(7)]
     pub mixer: Resampler,
+    #[id(8)]
+    pub expansion_sample: i16,
 }
 
 impl NesMachine {
@@ -55,60 +67,42 @@ impl NesMachine {
             board: self.board,
             dma: self.dma.state,
             mixer: self.mixer,
+            expansion_sample: self.audio.held_sample(),
         }
     }
 }
 
 impl Stateful for NesMachine {
-    type Scalars = NesScalars;
+    type Scalars = NesContinuation;
     type Config = NesConfig;
     const CHUNK: [u8; 4] = *b"NESB";
-    const VERSION: u16 = 2;
+    const VERSION: u16 = 4;
 
     fn config(&self) -> &NesConfig {
         &self.config
     }
 
-    fn save_scalars(&self, out: &mut NesScalars) {
-        *out = self.scalars();
+    fn save_scalars(&self, out: &mut NesContinuation) {
+        *out = self.continuation();
     }
 
-    fn load_scalars(&mut self, src: &NesScalars) {
-        self.cpu
-            .restore(&src.cpu)
-            .expect("validated Ricoh CPU snapshot");
-        self.ppu.state = src.ppu;
-        self.apu
-            .restore(&src.apu)
-            .expect("validated NES APU snapshot");
-        self.mixer = src.mixer;
-        self.joy = src.joy;
-        self.board = src.board;
-        self.dma.state = src.dma;
+    fn load_scalars(&mut self, src: &NesContinuation) {
+        self.load_core_scalars(&src.core);
+        self.host = src.host;
     }
 
-    fn validate(s: &NesScalars, config: &NesConfig) -> Result<(), StateError> {
-        if config.profile.is_pal_cpu() {
-            Cpu::<Rp2a07>::validate(&s.cpu, &())?;
-        } else {
-            Cpu::<Rp2a03>::validate(&s.cpu, &())?;
-        }
-        s.ppu.validate(config.profile.timing())?;
-        s.apu.validate(apu_stub::revision(config.profile))?;
-        s.mixer.validate(config.profile.timing())?;
-        s.joy.validate()?;
-        s.dma.validate()?;
-        Ok(())
+    fn validate(s: &NesContinuation, config: &NesConfig) -> Result<(), StateError> {
+        Self::validate_core(&s.core, config)?;
+        s.host.validate(config.profile)
     }
 
-    fn validate_cut(s: &NesScalars, config: &NesConfig, cut: Time) -> Result<(), StateError> {
-        Self::validate(s, config)?;
-        let tb = NesTimebase::new(config.profile.timing());
-        if !tb.is_live(cut) || s.mixer.at() != cut.edge {
+    fn validate_cut(s: &NesContinuation, config: &NesConfig, cut: Time) -> Result<(), StateError> {
+        s.host.validate(config.profile)?;
+        if s.host.next_edge() < cut.edge {
             return Err(StateError::InvalidScalar);
         }
-        s.board.validate(cut.edge)?;
-        Ok(())
+        Self::validate_core_cut(&s.core, config, cut)?;
+        validate_receipt(&s.core, *config, cut.edge)
     }
 
     fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
@@ -141,6 +135,47 @@ impl Stateful for NesMachine {
                 f(chr_ram);
             }
         }
+    }
+}
+
+impl NesMachine {
+    fn load_core_scalars(&mut self, src: &NesScalars) {
+        self.cpu
+            .restore(&src.cpu)
+            .expect("validated Ricoh CPU snapshot");
+        self.ppu.state = src.ppu;
+        self.apu
+            .restore(&src.apu)
+            .expect("validated NES APU snapshot");
+        self.mixer = src.mixer;
+        self.audio.set_sample(src.expansion_sample);
+        self.joy = src.joy;
+        self.board = src.board;
+        self.dma.state = src.dma;
+    }
+
+    fn validate_core(s: &NesScalars, config: &NesConfig) -> Result<(), StateError> {
+        if config.profile.is_pal_cpu() {
+            Cpu::<Rp2a07>::validate(&s.cpu, &())?;
+        } else {
+            Cpu::<Rp2a03>::validate(&s.cpu, &())?;
+        }
+        s.ppu.validate(config.profile.timing())?;
+        s.apu.validate(apu_stub::revision(config.profile))?;
+        s.mixer.validate(config.profile.timing())?;
+        s.joy.validate()?;
+        s.dma.validate()?;
+        Ok(())
+    }
+
+    fn validate_core_cut(s: &NesScalars, config: &NesConfig, cut: Time) -> Result<(), StateError> {
+        Self::validate_core(s, config)?;
+        let tb = NesTimebase::new(config.profile.timing());
+        if !tb.is_live(cut) || s.mixer.at() != cut.edge {
+            return Err(StateError::InvalidScalar);
+        }
+        s.board.validate(cut.edge)?;
+        Ok(())
     }
 }
 
@@ -177,6 +212,8 @@ impl core::error::Error for Core1SnapshotError {}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Core1Snapshot {
     pub profile: NesConsoleProfile,
+    pub expansion_routing: ExpansionAudioRouting,
+    pub mixer_revision: NesMixerRevision,
     pub cut: Time,
     pub payload_sha256: [u8; 32],
     pub scalars: NesScalars,
@@ -204,6 +241,8 @@ impl Core1Snapshot {
         let cart = machine.cart.nrom().expect("Core1 NROM snapshot");
         Self {
             profile: machine.config.profile,
+            expansion_routing: machine.config.expansion_routing,
+            mixer_revision: machine.config.mixer_revision,
             cut,
             payload_sha256: cart.payload_sha256(),
             scalars: machine.scalars(),
@@ -227,6 +266,8 @@ impl Core1Snapshot {
         out.put(&CORE1_MAGIC);
         CORE1_VERSION.put(&mut out);
         (self.profile as u8).put(&mut out);
+        self.expansion_routing.wire_id().put(&mut out);
+        self.mixer_revision.wire_id().put(&mut out);
         (self.cut.domain as u8).put(&mut out);
         self.cut.edge.put(&mut out);
         out.put(&self.payload_sha256);
@@ -272,6 +313,12 @@ impl Core1Snapshot {
         let [profile_tag] = reader.get().map_err(|_| Core1SnapshotError::Truncated)?;
         let profile =
             NesConsoleProfile::from_u8(profile_tag).ok_or(Core1SnapshotError::InvalidEnvelope)?;
+        let [routing_tag] = reader.get().map_err(|_| Core1SnapshotError::Truncated)?;
+        let expansion_routing = ExpansionAudioRouting::from_u8(routing_tag)
+            .ok_or(Core1SnapshotError::InvalidEnvelope)?;
+        let [mixer_rev_tag] = reader.get().map_err(|_| Core1SnapshotError::Truncated)?;
+        let mixer_revision =
+            NesMixerRevision::from_u8(mixer_rev_tag).ok_or(Core1SnapshotError::InvalidEnvelope)?;
         let [domain_tag] = reader.get().map_err(|_| Core1SnapshotError::Truncated)?;
         if domain_tag != DomainId::Nes as u8 {
             return Err(Core1SnapshotError::InvalidState(StateError::InvalidScalar));
@@ -299,6 +346,8 @@ impl Core1Snapshot {
 
         Ok(Self {
             profile,
+            expansion_routing,
+            mixer_revision,
             cut,
             payload_sha256,
             scalars,
@@ -328,6 +377,8 @@ impl Core1Snapshot {
             .nrom()
             .ok_or(Core1SnapshotError::IdentityMismatch)?;
         if self.profile != machine.config.profile
+            || self.expansion_routing != machine.config.expansion_routing
+            || self.mixer_revision != machine.config.mixer_revision
             || self.payload_sha256 != cart.payload_sha256()
             || self.wram.len() != machine.wram.len()
             || self.ciram.len() != machine.ppu.ciram.len()
@@ -338,10 +389,11 @@ impl Core1Snapshot {
         {
             return Err(Core1SnapshotError::IdentityMismatch);
         }
-        NesMachine::validate_cut(&self.scalars, &machine.config, self.cut)
+        NesMachine::validate_core_cut(&self.scalars, &machine.config, self.cut)
             .map_err(Core1SnapshotError::InvalidState)?;
 
-        machine.load_scalars(&self.scalars);
+        machine.load_core_scalars(&self.scalars);
+        machine.host = HostInputs::cold();
         let ok_wram = machine.wram.write(0, &self.wram);
         let ok_ciram = machine.ppu.ciram.write(0, &self.ciram);
         let ok_oam = machine.ppu.oam.write(0, &self.oam);
@@ -374,6 +426,7 @@ fn seed_scalars(profile: NesConsoleProfile) -> NesScalars {
         board: NesBoardScalars::cold(config),
         dma: DmaState::cold(),
         mixer: Resampler::cold(),
+        expansion_sample: 0,
     }
 }
 
@@ -400,4 +453,573 @@ fn xxh64_slice(bytes: &[u8]) -> u64 {
     let mut hasher = Xxh64::new(0);
     hasher.put(bytes);
     hasher.finish()
+}
+
+pub(super) const HOST_EVENT_CAPACITY: u16 = 32;
+const HOST_QUEUE_LEN: usize = HOST_EVENT_CAPACITY as usize;
+
+/// Timestamped input supported by the stock console ports.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NesHostEvent {
+    /// Complete NES button mask, in serial order.
+    Pad { port: u8, buttons: u8 },
+    /// RF Famicom controller 2 microphone level.
+    Microphone(bool),
+    /// Console reset button.
+    Reset,
+    /// Connect or disconnect a standard pad on an exposed port.
+    Attach { port: u8, connected: bool },
+}
+
+/// Host input admission failure.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NesHostEventError {
+    Past,
+    Full,
+    Unsupported,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
+struct QueuedEvent {
+    #[id(1)]
+    edge: u64,
+    #[id(2)]
+    tag: u8,
+    #[id(3)]
+    port: u8,
+    #[id(4)]
+    value: u8,
+}
+
+impl QueuedEvent {
+    const EMPTY: Self = Self {
+        edge: 0,
+        tag: 0,
+        port: 0,
+        value: 0,
+    };
+
+    fn new(edge: u64, event: NesHostEvent) -> Self {
+        let (tag, port, value) = match event {
+            NesHostEvent::Pad { port, buttons } => (1, port, buttons),
+            NesHostEvent::Microphone(active) => (2, 0, u8::from(active)),
+            NesHostEvent::Reset => (3, 0, 0),
+            NesHostEvent::Attach { port, connected } => (4, port, u8::from(connected)),
+        };
+        Self {
+            edge,
+            tag,
+            port,
+            value,
+        }
+    }
+
+    fn event(self, profile: NesConsoleProfile) -> Option<NesHostEvent> {
+        match (self.tag, self.port, self.value) {
+            (1, port @ 0..=1, buttons) => Some(NesHostEvent::Pad { port, buttons }),
+            (2, 0, value @ 0..=1) if profile.has_pad2_mic() => {
+                Some(NesHostEvent::Microphone(value != 0))
+            }
+            (3, 0, 0) => Some(NesHostEvent::Reset),
+            (4, port @ 0..=1, value @ 0..=1) if profile != NesConsoleProfile::FamicomRf => {
+                Some(NesHostEvent::Attach {
+                    port,
+                    connected: value != 0,
+                })
+            }
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
+pub(super) struct HostInputs {
+    #[id(1)]
+    events: [QueuedEvent; HOST_QUEUE_LEN],
+    #[id(2)]
+    len: u8,
+    #[id(3)]
+    pub(super) connected: [bool; 2],
+}
+
+impl HostInputs {
+    pub(super) const fn cold() -> Self {
+        Self {
+            events: [QueuedEvent::EMPTY; HOST_QUEUE_LEN],
+            len: 0,
+            connected: [true; 2],
+        }
+    }
+
+    pub(super) fn admit(
+        &mut self,
+        at: Time,
+        cut: Time,
+        event: NesHostEvent,
+        profile: NesConsoleProfile,
+    ) -> Result<(), NesHostEventError> {
+        let event = QueuedEvent::new(at.edge, event);
+        if !profile.timebase().is_live(at) || event.event(profile).is_none() {
+            return Err(NesHostEventError::Unsupported);
+        }
+        if at.edge < cut.edge {
+            return Err(NesHostEventError::Past);
+        }
+        let len = usize::from(self.len);
+        if len == HOST_QUEUE_LEN {
+            return Err(NesHostEventError::Full);
+        }
+        let index = self.events[..len].partition_point(|other| other.edge <= at.edge);
+        self.events.copy_within(index..len, index + 1);
+        self.events[index] = event;
+        self.len += 1;
+        Ok(())
+    }
+
+    pub(super) const fn next_edge(&self) -> u64 {
+        if self.len == 0 {
+            u64::MAX
+        } else {
+            self.events[0].edge
+        }
+    }
+
+    pub(super) fn pop(&mut self, edge: u64, profile: NesConsoleProfile) -> Option<NesHostEvent> {
+        if self.len == 0 || self.next_edge() != edge {
+            return None;
+        }
+        let event = self.events[0].event(profile);
+        self.len -= 1;
+        let len = usize::from(self.len);
+        self.events.copy_within(1..len + 1, 0);
+        self.events[len] = QueuedEvent::EMPTY;
+        event
+    }
+
+    fn validate(&self, profile: NesConsoleProfile) -> Result<(), StateError> {
+        let (pending, unused) = self
+            .events
+            .split_at_checked(usize::from(self.len))
+            .ok_or(StateError::InvalidScalar)?;
+        let timebase = profile.timebase();
+        if pending
+            .iter()
+            .any(|e| !timebase.is_live(Time::nes(e.edge)) || e.event(profile).is_none())
+            || pending.windows(2).any(|w| w[0].edge > w[1].edge)
+            || unused.iter().any(|e| *e != QueuedEvent::EMPTY)
+            || (profile == NesConsoleProfile::FamicomRf && self.connected != [true; 2])
+        {
+            return Err(StateError::InvalidScalar);
+        }
+        Ok(())
+    }
+}
+
+/// Canonical continuation for Slot, Positional and File state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
+pub struct NesContinuation {
+    #[id(1)]
+    core: NesScalars,
+    #[id(2)]
+    host: HostInputs,
+}
+
+impl NesMachine {
+    pub(super) fn continuation(&self) -> NesContinuation {
+        NesContinuation {
+            core: self.scalars(),
+            host: self.host,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Pod)]
+struct NesBoardFile {
+    #[id(1)]
+    clock: NesBoardScalars,
+    #[id(2)]
+    joy: JoyPortsState,
+    #[id(3)]
+    dma: DmaState,
+    #[id(4)]
+    host: HostInputs,
+    #[id(5)]
+    expansion_sample: i16,
+}
+
+impl FileMachine for NesMachine {
+    fn visit<V: Visitor>(s: &mut NesContinuation, v: &mut V) -> Result<(), Error> {
+        let mut board = NesBoardFile {
+            clock: s.core.board,
+            joy: s.core.joy,
+            dma: s.core.dma,
+            host: s.host,
+            expansion_sample: s.core.expansion_sample,
+        };
+        visit(v, [0; 4], Self::CHUNK, Self::VERSION, &mut board)?;
+        visit(
+            v,
+            [1, 0, 0, 0],
+            Cpu::<Rp2a03>::CHUNK,
+            Cpu::<Rp2a03>::VERSION,
+            &mut s.core.cpu,
+        )?;
+        visit(v, [2, 0, 0, 0], *b"NESP", 1, &mut s.core.ppu)?;
+        visit(v, [4, 0, 0, 0], *b"NESA", 1, &mut s.core.apu)?;
+        visit(v, [5, 0, 0, 0], *b"NESM", 1, &mut s.core.mixer)?;
+        s.core.board = board.clock;
+        s.core.joy = board.joy;
+        s.core.dma = board.dma;
+        s.host = board.host;
+        s.core.expansion_sample = board.expansion_sample;
+        Ok(())
+    }
+}
+
+fn visit<T: Pod, V: Visitor>(
+    v: &mut V,
+    path: [u8; 4],
+    tag: [u8; 4],
+    version: u16,
+    value: &mut T,
+) -> Result<(), Error> {
+    v.instance(
+        path,
+        &Schema {
+            tag,
+            version,
+            previous: None,
+        },
+        value,
+    )
+}
+
+/// Resolved host inputs to cartridge boot. The cartridge contains the final
+/// patched image and the digest chain is in application order.
+#[derive(Clone, Copy)]
+pub struct NesBootMedia<'a> {
+    pub patch_digests: &'a [[u8; 32]],
+    /// Initial raw battery RAM, if supplied by the host.
+    pub battery_ram: Option<&'a [u8]>,
+}
+
+pub(super) const BEHAVIOUR_EPOCH: u32 = 3;
+const POLICY: &[u8] = b"NES/RP2A03-RP2A07/tie-v1/frame-cut-1/expmix-1/pcm48000";
+const BOARD: &[u8] = b"NROM/mapper-0/submapper-0/no-bus-conflicts/no-board-audio/pads-1-2";
+
+#[derive(Clone)]
+pub(super) struct BootIdentity {
+    config_identity: [u8; 15],
+    geometry: [u8; 12],
+    power: PowerOn,
+    media_hash: [u8; 32],
+    media_len: u64,
+    patches: Box<[[u8; 32]]>,
+    durable: [u8; 32],
+}
+
+impl BootIdentity {
+    pub(super) fn new(
+        config: NesConfig,
+        cart: &NromCart,
+        patch_digests: &[[u8; 32]],
+    ) -> Result<Self, NesPowerOnError> {
+        let battery = cart.battery();
+        let durable = cart
+            .prg_ram_block()
+            .filter(|_| battery)
+            .map_or(&[][..], MemBlock::bytes);
+        let prg_size = u16::try_from(cart.prg_len())
+            .map_err(|_| NesPowerOnError::State(StateError::Layout))?;
+        let prg_ram = u32::try_from(cart.prg_ram_len())
+            .map_err(|_| NesPowerOnError::State(StateError::Layout))?;
+        let chr_ram = if cart.has_chr_ram() { 8192u16 } else { 0 };
+        let mut geometry = [0; 12];
+        geometry[..4].copy_from_slice(&[
+            config.profile.timing() as u8,
+            apu_stub::revision(config.profile) as u8,
+            cart.mirroring() as u8,
+            u8::from(battery),
+        ]);
+        geometry[4..6].copy_from_slice(&prg_size.to_be_bytes());
+        geometry[6..10].copy_from_slice(&prg_ram.to_be_bytes());
+        geometry[10..12].copy_from_slice(&chr_ram.to_be_bytes());
+        let power = match config.ram_pattern {
+            PowerOnRamPattern::AllZero => PowerOn {
+                seed: 0,
+                profile: file::FillProfile::Zeros,
+            },
+            PowerOnRamPattern::AllFf => PowerOn {
+                seed: 0,
+                profile: file::FillProfile::Ones,
+            },
+            PowerOnRamPattern::Alternating4Bytes => PowerOn {
+                seed: 0,
+                profile: file::FillProfile::Seeded,
+            },
+            PowerOnRamPattern::DeterministicPattern(seed) => PowerOn {
+                seed,
+                profile: file::FillProfile::Seeded,
+            },
+        };
+        Ok(Self {
+            config_identity: config.identity_bytes(),
+            geometry,
+            power,
+            media_hash: cart.payload_sha256(),
+            media_len: u64::from(prg_size) + u64::from(8192 - chr_ram),
+            patches: Box::from(patch_digests),
+            durable: Sha256::digest(durable).into(),
+        })
+    }
+
+    pub(super) fn fingerprint(&self) -> [u8; 16] {
+        self.fingerprint_with_config(self.config_identity)
+    }
+
+    pub(super) fn fingerprint_with_config(&self, config_identity: [u8; 15]) -> [u8; 16] {
+        let digest = Sha256::new()
+            .chain_update(POLICY)
+            .chain_update(BOARD)
+            .chain_update(BEHAVIOUR_EPOCH.to_be_bytes())
+            .chain_update(NesMachine::VERSION.to_be_bytes())
+            .chain_update(config_identity)
+            .chain_update(self.geometry)
+            .chain_update(self.media_hash)
+            .chain_update(self.durable)
+            .chain_update(self.patches.as_flattened())
+            .finalize();
+        let mut fingerprint = [0; 16];
+        fingerprint.copy_from_slice(&digest[..16]);
+        fingerprint
+    }
+
+    fn with_file<T>(&self, f: impl FnOnce(&Identity<'_>) -> T) -> T {
+        f(&Identity {
+            major: 1,
+            release: BEHAVIOUR_EPOCH,
+            power: self.power,
+            fields: &[
+                IdentityField {
+                    name: "composition and audio model",
+                    bytes: POLICY,
+                },
+                IdentityField {
+                    name: "cartridge board and default wiring",
+                    bytes: BOARD,
+                },
+                IdentityField {
+                    name: "console and mixer configuration",
+                    bytes: &self.config_identity,
+                },
+                IdentityField {
+                    name: "silicon, timing and memory geometry",
+                    bytes: &self.geometry,
+                },
+                IdentityField {
+                    name: "ordered patch digests",
+                    bytes: self.patches.as_flattened(),
+                },
+                IdentityField {
+                    name: "initial battery RAM digest",
+                    bytes: &self.durable,
+                },
+            ],
+            manifest: &[file::Medium {
+                hash: self.media_hash,
+                len: self.media_len,
+            }],
+        })
+    }
+}
+
+/// Reusable File staging and directory for an NES console.
+pub struct NesFileTools {
+    scratch: Scratch<NesMachine>,
+    directory: Directory,
+    pub bound: usize,
+}
+
+impl NesFileTools {
+    #[must_use]
+    pub const fn size_bound(&self) -> usize {
+        self.bound
+    }
+}
+
+impl System<Nes> {
+    /// Peer compatibility tuple (boot fingerprint, behaviour epoch, Positional schema).
+    #[must_use]
+    pub const fn nes_state_identity(&self) -> ([u8; 16], u32, u64) {
+        (
+            self.machine.identity_fingerprint(),
+            self.machine.behaviour_epoch(),
+            self.machine.schema_digest(),
+        )
+    }
+
+    /// Initial battery RAM used in the boot identity.
+    #[must_use]
+    pub fn nes_initial_battery_ram(&self) -> Option<&[u8]> {
+        self.machine.sys.initial_battery_ram.as_deref()
+    }
+
+    /// Recorded power-on RAM seed.
+    #[must_use]
+    pub const fn nes_seed(&self) -> u64 {
+        let bytes = self.nes_config().ram_pattern.identity_bytes();
+        let [_, a, b, c, d, e, f, g, h] = bytes;
+        u64::from_le_bytes([a, b, c, d, e, f, g, h])
+    }
+
+    /// Allocate the tools required to stage portable files.
+    ///
+    /// # Errors
+    /// Refuses unrepresentable buffers or an unsupported cartridge.
+    pub fn nes_file_tools(&self) -> Result<NesFileTools, Error> {
+        let mut scratch = self.state_scratch();
+        let identity = self
+            .machine
+            .sys
+            .boot_identity
+            .as_ref()
+            .ok_or(Error::Identity("NES cartridge"))?;
+        let (bound, chunks) =
+            identity.with_file(|id| file::buffer_requirements(&self.machine, id, &mut scratch))?;
+        Ok(NesFileTools {
+            scratch,
+            directory: Directory::try_new(chunks)?,
+            bound,
+        })
+    }
+
+    /// Encode a portable File snapshot at the current cut.
+    ///
+    /// # Errors
+    /// Refuses short buffers, provisional state and unregistered layouts.
+    pub fn nes_save_file(&self, out: &mut [u8], tools: &mut NesFileTools) -> Result<usize, Error> {
+        let identity = self
+            .machine
+            .sys
+            .boot_identity
+            .as_ref()
+            .ok_or(Error::Identity("NES cartridge"))?;
+        identity.with_file(|id| file::encode(&self.machine, id, out, &mut tools.scratch))
+    }
+
+    /// Validate and atomically install a portable File snapshot.
+    ///
+    /// # Errors
+    /// Refuses malformed images and incompatible identity or continuations.
+    pub fn nes_load_file(
+        &mut self,
+        bytes: &[u8],
+        tools: &mut NesFileTools,
+    ) -> Result<LoadReport, Error> {
+        if file::image_epoch(bytes)? != BEHAVIOUR_EPOCH {
+            return Err(Error::Identity("NES behaviour epoch"));
+        }
+        let identity = self
+            .machine
+            .sys
+            .boot_identity
+            .clone()
+            .ok_or(Error::Identity("NES cartridge"))?;
+        let report = identity.with_file(|id| {
+            file::decode(
+                &mut self.machine,
+                id,
+                bytes,
+                &mut tools.scratch,
+                &mut tools.directory,
+                MediaPolicy::Require,
+            )
+        })?;
+        self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        Ok(report)
+    }
+
+    #[must_use]
+    pub const fn nes_positional_len(&self) -> usize {
+        top_state::size_bound(&self.machine)
+    }
+
+    /// Encode a fixed-size Positional snapshot.
+    ///
+    /// # Errors
+    /// Refuses provisional cuts or short buffers.
+    pub fn nes_encode(
+        &self,
+        out: &mut [u8],
+        scratch: &mut Scratch<NesMachine>,
+    ) -> Result<(), StateError> {
+        top_state::encode(&self.machine, Form::Positional, out, scratch)
+    }
+
+    /// Validate and install a Positional snapshot.
+    ///
+    /// # Errors
+    /// Refuses mismatched lengths or invalid or incompatible state.
+    pub fn nes_decode(
+        &mut self,
+        bytes: &[u8],
+        scratch: &mut Scratch<NesMachine>,
+    ) -> Result<(), StateError> {
+        if bytes.len() != self.nes_positional_len() {
+            return Err(StateError::Layout);
+        }
+        top_state::decode_checked(
+            &mut self.machine,
+            Form::Positional,
+            bytes,
+            scratch,
+            NesMachine::validate_cut,
+        )?;
+        self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        Ok(())
+    }
+}
+
+fn validate_receipt(s: &NesScalars, config: NesConfig, edge: u64) -> Result<(), StateError> {
+    let board = s.board;
+    let tb = config.profile.timebase();
+    if board.next_cpu_cycle_at - edge >= tb.cpu_ticks()
+        || board.next_ppu_dot_at - edge >= tb.ppu_dot_ticks()
+    {
+        return Err(StateError::InvalidScalar);
+    }
+    let mut cpu = RicohCpu::cold(config.profile);
+    cpu.restore(&s.cpu)?;
+    let end = board.next_cpu_cycle_at;
+    let start = end.saturating_sub(tb.cpu_ticks());
+    let effect = start.saturating_add(tb.cpu_ticks() - 1);
+    let sample = start.saturating_add(tb.phi2_edge());
+    let flags_match = |cycle: bool| {
+        board.sample_taken() == (cycle && sample < edge)
+            && board.effect_taken() == (cycle && effect < edge)
+    };
+    if let Some((request, grant, timing)) = cpu.in_flight() {
+        if board.held_cycle()
+            || grant != start
+            || grant >= edge
+            || timing != top_6502::Timing::timed(effect, sample, end)
+            || !flags_match(true)
+            || cpu
+                .sample(request.id, sample, top_6502::Lines::default())
+                .is_ok()
+                == board.sample_taken()
+            || cpu.effect(request.id, effect, |_| 0).is_ok() == board.effect_taken()
+        {
+            return Err(StateError::InvalidScalar);
+        }
+    } else if !flags_match(board.held_cycle())
+        || (board.held_cycle()
+            && (start >= edge
+                || cpu
+                    .proposal()
+                    .is_none_or(|p| p.direction != top_6502::Direction::Read)))
+    {
+        return Err(StateError::InvalidScalar);
+    }
+    Ok(())
 }

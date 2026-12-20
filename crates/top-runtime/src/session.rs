@@ -342,6 +342,12 @@ pub trait RuntimeSession {
         None
     }
 
+    fn lynx_nvram_write(&mut self) -> Option<(u64, Vec<u8>)> {
+        None
+    }
+
+    fn acknowledge_lynx_nvram(&mut self, _id: u64, _ack: WriteAck) {}
+
     fn pcb_battery_pending(&self) -> bool {
         false
     }
@@ -1488,5 +1494,207 @@ impl RuntimeSession for top_session::GbSession {
     fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), top_host_api::DebugError> {
         top_session::GbSession::set_integrity_mode(self, enabled);
         Ok(())
+    }
+}
+
+impl RuntimeSession for top_session::LynxSession {
+    fn core(&mut self) -> &mut dyn CoreSession {
+        self
+    }
+
+    fn cut(&self) -> Time {
+        top_session::LynxSession::cut(self)
+    }
+
+    fn ticks_per_second(&self) -> NonZeroU64 {
+        top_session::LynxSession::ticks_per_second()
+    }
+
+    fn fixed_vsync_field(&self) -> Option<FixedVsyncField> {
+        Some(FixedVsyncField {
+            ticks: self.fixed_field_ticks(),
+            tolerance: 1,
+        })
+    }
+
+    fn take_field_cadence(&mut self) -> Option<FieldCadence> {
+        let (ticks, aligned) = top_session::LynxSession::take_field_cadence(self)?;
+        Some(FieldCadence { ticks, aligned })
+    }
+
+    fn active_lines(&self) -> Option<u32> {
+        Some(self.av_info().height)
+    }
+
+    fn port_one_device(&self) -> Option<u32> {
+        Some(1)
+    }
+
+    fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
+        self.retained_picture()
+    }
+
+    fn rewind_session(&mut self) -> Option<&mut dyn RuntimeRewind> {
+        Some(self)
+    }
+
+    fn frame_digests(&mut self) -> Option<top_session::FrameDigests> {
+        self.digests()
+    }
+
+    fn set_cheats(&mut self, patches: top_cheats::Patches) -> top_cheats::Support {
+        if self.set_patches(patches).is_ok() {
+            top_cheats::Support::FULL
+        } else {
+            top_cheats::Support::NONE
+        }
+    }
+
+    fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), top_host_api::DebugError> {
+        if enabled {
+            self.enter_integrity_claim(top_session::IntegrityClaim::Hardcore)
+        } else {
+            self.leave_integrity_claim();
+            Ok(())
+        }
+    }
+
+    fn debugger_status(&mut self) -> (bool, bool) {
+        (
+            self.active_integrity_claim().is_some(),
+            self.outside_writes() != 0,
+        )
+    }
+
+    fn save_ram_write(&mut self) -> Option<(u64, Vec<u8>)> {
+        let store = top_session::LynxSaveStore::Eeprom;
+        let write = self.save_write(store)?.clone();
+        Some(save_image(&write, self.persisted_save(store)))
+    }
+
+    fn acknowledge_save_ram(&mut self, id: u64, ack: WriteAck) {
+        self.acknowledge_save(top_session::LynxSaveStore::Eeprom, id, ack);
+    }
+
+    fn lynx_nvram_write(&mut self) -> Option<(u64, Vec<u8>)> {
+        let store = top_session::LynxSaveStore::Nvram;
+        let write = self.save_write(store)?.clone();
+        Some(save_image(&write, self.persisted_save(store)))
+    }
+
+    fn acknowledge_lynx_nvram(&mut self, id: u64, ack: WriteAck) {
+        self.acknowledge_save(top_session::LynxSaveStore::Nvram, id, ack);
+    }
+}
+
+impl RuntimeRewind for top_session::LynxSession {
+    fn integrity_mode(&self) -> bool {
+        self.active_integrity_claim().is_some()
+    }
+
+    fn configure_rewind(&mut self, bytes: usize, fields: usize) -> bool {
+        top_session::LynxSession::configure_rewind(self, bytes, fields)
+    }
+
+    fn disable_rewind(&mut self) {
+        top_session::LynxSession::disable_rewind(self);
+    }
+
+    fn rewind_available(&self) -> usize {
+        top_session::LynxSession::rewind_available(self)
+    }
+
+    fn rewind_storage(&self) -> (usize, usize, bool) {
+        top_session::LynxSession::rewind_storage(self)
+    }
+
+    fn capture_rewind(&mut self) -> Result<Option<top_session::RewindCapture>, StateError> {
+        top_session::LynxSession::capture_rewind(self)
+    }
+
+    fn accept_rewind(&mut self, result: top_session::RewindResult) -> bool {
+        top_session::LynxSession::accept_rewind(self, result)
+    }
+
+    fn rewind(&mut self, fields: usize) -> Result<(), StateError> {
+        top_session::LynxSession::rewind(self, fields)
+    }
+}
+
+struct LinkedGbSession {
+    pair: top_session::gb_pair::GbPairSession,
+    saves: [Option<PathBuf>; 2],
+}
+
+impl crate::Runtime {
+    /// Start a paused pair with an independent durable worker for each battery slot.
+    ///
+    /// # Errors
+    /// Returns runtime startup or battery-slot errors.
+    pub fn spawn_gb_pair(
+        clock: impl crate::Clock + Send + 'static,
+        pair: top_session::gb_pair::GbPairSession,
+        folder: &Path,
+        options: crate::RuntimeOptions,
+    ) -> io::Result<(Self, crate::FrameReceiver)> {
+        use top_core::gb::pair::GbSeat;
+        let saves = GbSeat::ALL.map(|seat| {
+            pair.battery_save_filename(seat)
+                .map(|name| folder.join(name))
+        });
+        Self::spawn_with(clock, None, options, move |_| {
+            Ok(LinkedGbSession { pair, saves })
+        })
+    }
+}
+
+impl RuntimeSession for LinkedGbSession {
+    fn core(&mut self) -> &mut dyn CoreSession {
+        &mut self.pair
+    }
+
+    fn cut(&self) -> Time {
+        self.pair.cut()
+    }
+
+    fn ticks_per_second(&self) -> NonZeroU64 {
+        self.pair.ticks_per_second()
+    }
+
+    fn port_one_device(&self) -> Option<u32> {
+        Some(1)
+    }
+
+    fn port_two_device(&self) -> Option<u32> {
+        Some(1)
+    }
+
+    fn diagnostic_epoch(&self) -> Option<u32> {
+        Some(self.pair.session_identity().behaviour_epoch)
+    }
+
+    fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
+        Some(self.pair.picture())
+    }
+
+    fn linked_save_path(&self, seat: GgSeat) -> Option<&Path> {
+        self.saves[seat as usize].as_deref()
+    }
+
+    fn save_ram_write_at(&mut self, seat: GgSeat) -> Option<(u64, Vec<u8>)> {
+        let write = self.pair.take_save_write(gb_seat(seat))?;
+        Some((write.id, write.bytes))
+    }
+
+    fn acknowledge_save_ram_at(&mut self, seat: GgSeat, id: u64, ack: WriteAck) {
+        self.pair.acknowledge_save(gb_seat(seat), id, ack);
+    }
+}
+
+const fn gb_seat(seat: GgSeat) -> top_core::gb::pair::GbSeat {
+    use top_core::gb::pair::GbSeat;
+    match seat {
+        GgSeat::A => GbSeat::A,
+        GgSeat::B => GbSeat::B,
     }
 }

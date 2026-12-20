@@ -2,6 +2,7 @@
 mod a2600;
 mod gb;
 mod gdb;
+mod lynx;
 #[cfg(feature = "serial-measurement")]
 mod measurement;
 mod neogeo;
@@ -519,6 +520,9 @@ fn dispatch(args: impl Iterator<Item = OsString>) -> Result<(), String> {
     if args.next_if(|arg| arg == "--gb").is_some() {
         return gb::dispatch(args);
     }
+    if args.next_if(|arg| arg == "--lynx").is_some() {
+        return lynx::dispatch(args);
+    }
     if args.next_if(|arg| arg == "--a2600").is_some() {
         return a2600::dispatch(args);
     }
@@ -581,13 +585,14 @@ fn dispatch(args: impl Iterator<Item = OsString>) -> Result<(), String> {
 fn main() -> ExitCode {
     if env::args_os().nth(1).is_some_and(|arg| arg == "--help") {
         println!(
-            "{USAGE}\n       {}\n       {}\n       {}\n       {}\n       {}\n       {}",
+            "{USAGE}\n       {}\n       {}\n       {}\n       {}\n       {}\n       {}\n       {}",
             ngcd::USAGE,
             neogeo::USAGE,
             neogeo_qualify::USAGE,
             x32cd::USAGE,
             a2600::USAGE,
-            gb::USAGE
+            gb::USAGE,
+            lynx::USAGE
         );
         return ExitCode::SUCCESS;
     }

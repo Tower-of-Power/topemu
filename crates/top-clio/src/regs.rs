@@ -289,6 +289,7 @@ impl Clio {
             0x0038 => {
                 self.state.seed = value;
                 self.state.rand = if value == 0 { INITIAL_SEED } else { value };
+                self.state.vdlp.seed_dither(value);
             }
             0x0040 => self.raise_int0(value),
             0x0044 => self.clear_int0(value),

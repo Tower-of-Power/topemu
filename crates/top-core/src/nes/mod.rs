@@ -536,13 +536,17 @@ mod apu_tests;
 #[cfg(test)]
 mod dma_tests;
 #[cfg(test)]
+mod expmix_tests;
+#[cfg(test)]
 mod ppu_tests;
 #[cfg(test)]
 mod seam_tests;
 #[cfg(test)]
+mod state_tests;
+#[cfg(test)]
 mod tests;
 
-pub use top_apu::NES_APU_SOURCE;
+pub use top_apu::{ExpansionAudioRouting, NES_APU_SOURCE, NesMixerRevision};
 pub use top_cart::nes::board::{AudioStrobe, CpuBusOp, CpuReadResult, NesBoardTrait};
 pub use top_ppu::{
     DotClass, NesVideoEvidence, NesVideoMetadata, PpuRevision, carrier_phase_at_dot, nesv_digest,
@@ -560,8 +564,11 @@ pub use machine::{NesMachine, NesPowerOnError, NesRasterPosition, RicohCpu};
 pub use nrom::{Mirroring, NromCart, NromLoadError, NromPrgRamPolicy};
 pub use ppu_regs::PpuRegState;
 pub use profile::{NesConfig, NesConsoleProfile, PowerOnRamPattern};
-pub use scheduler::{NesFrameRun, NesFrameWorkspace};
-pub use state::{Core1Snapshot, Core1SnapshotError};
+pub use scheduler::{NesFrameRun, NesFrameSteps, NesFrameWorkspace};
+pub use state::{
+    Core1Snapshot, Core1SnapshotError, NesBootMedia, NesContinuation, NesFileTools, NesHostEvent,
+    NesHostEventError,
+};
 
 /// Native NES / Famicom / Dendy family marker for [`crate::System`].
 pub struct Nes;

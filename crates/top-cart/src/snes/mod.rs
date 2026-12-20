@@ -393,7 +393,7 @@ pub use resolve::{
     normalize_layout, resolve_board, resolve_header_fallback, score_headers, slot_media_role,
 };
 
-/// Plain cartridge wiring resolved before construction of the SNES board.
+/// Cartridge wiring resolved before construction of the SNES board.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Mapper {
     /// LoROM with explicitly selected lower ROM mirrors and SRAM aperture.
@@ -403,14 +403,19 @@ pub enum Mapper {
     },
     HiRom,
     ExHiRom,
+    /// SA-1 Super MMC wiring. A battery with no BW-RAM backs the 2 KiB I-RAM.
+    Sa1 {
+        battery: bool,
+    },
 }
 
 impl Mapper {
-    /// Extents accepted by the plain maps. This accepts normalized bytes only.
+    /// Extents accepted by the cartridge maps. This accepts normalized bytes only.
     #[must_use]
     pub const fn accepts(self, rom: usize, sram: usize) -> bool {
         let rom_ok = match self {
             Self::LoRom { .. } | Self::HiRom => rom > 0 && rom <= 0x40_0000,
+            Self::Sa1 { .. } => rom > 0 && rom <= 0x80_0000,
             Self::ExHiRom => rom > 0x40_0000 && rom <= 0x80_0000,
         };
         let maximum_sram = match self {
@@ -418,7 +423,7 @@ impl Mapper {
                 full_sram: true, ..
             } => 0x10_0000,
             Self::LoRom { .. } | Self::ExHiRom => 0x8_0000,
-            Self::HiRom => 0x4_0000,
+            Self::HiRom | Self::Sa1 { .. } => 0x4_0000,
         };
         rom_ok && (sram == 0 || sram.is_power_of_two() && sram <= maximum_sram)
     }
@@ -438,6 +443,8 @@ impl Mapper {
             },
             Self::HiRom => 4,
             Self::ExHiRom => 5,
+            Self::Sa1 { battery: false } => 0x20,
+            Self::Sa1 { battery: true } => 0x21,
         }
     }
 }

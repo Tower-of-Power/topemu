@@ -154,3 +154,21 @@ error-x32cd-region-mismatch = The Mega CD BIOS is for { $actual ->
         [usa] USA
        *[europe] Europe
     } in Settings → BIOS.
+
+## Game Boy / Game Boy Color firmware. $role is a BIOS role's name as the BIOS page shows it.
+
+# Context: Launch-failure reason: Official boot ROM mode is selected, and the official boot ROM for $role was not found. $fallback is open or handover. Room: a paragraph.
+error-gb-firmware-missing = { $fallback ->
+        [open] { $role } was not found. Add the official image in Settings → BIOS, or switch Boot ROM to Auto to play with the open boot ROM.
+       *[handover] { $role } was not found. Add the official image in Settings → BIOS, or switch Boot ROM to Auto to play without a dump.
+    }
+# Context: Launch-failure reason: chosen Game Boy boot ROM has the wrong byte count; $role names it, $expected and $found are plain numbers. Room: a paragraph.
+error-gb-firmware-wrong-length = The file selected for { $role } is { $found } bytes, but { $expected } bytes are required. Choose the matching image in Settings → BIOS.
+# Context: Launch-failure reason: chosen Game Boy boot ROM SHA-1 is not in the catalogue; $role names it. Room: a paragraph.
+error-gb-firmware-unknown = The file selected for { $role } does not match a known SHA-1 digest. Choose a verified image in Settings → BIOS.
+# Context: Launch-failure reason: chosen file belongs to another Game Boy boot ROM role; $role is expected, $found is actual. Room: a paragraph.
+error-gb-firmware-wrong-role = This file is the { $found }, not the { $role }. Choose the matching image in Settings → BIOS.
+# Context: Launch-failure reason: user chose Official boot ROM mode, but the selected file is the project open boot ROM; $role names it. Room: a paragraph.
+error-gb-firmware-open-not-official = The file selected for { $role } is the open boot ROM, but Official boot ROM mode is enabled. Choose an official dump in Settings → BIOS, or switch Boot ROM to Auto.
+# Context: Launch-failure reason: chosen Game Boy boot ROM file could not be read; $role names it, $detail is the OS error. Room: a paragraph.
+error-gb-firmware-unreadable = { -product-name } could not read { $role }. Check the file in Settings → BIOS. { $detail }

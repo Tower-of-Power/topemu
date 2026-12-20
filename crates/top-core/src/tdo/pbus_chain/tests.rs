@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 use top_madam::{COLD_PBUS_LEN, mctl};
 use top_state::{StateError, xxh64};
+use top_time::{TdoStandard, TdoTimebase};
 
-use super::{BIT_CLOCKS, LOAD_CLOCKS, Phase, TdoPbusState, pad_buttons};
+use super::{BIT_CLOCKS, LOAD_CLOCKS, Phase, TdoController, TdoPbusState, devices::pad_buttons};
 use crate::{
     System,
     tdo::{
@@ -11,6 +12,7 @@ use crate::{
     },
 };
 
+const NTSC: TdoTimebase = TdoTimebase::new(TdoStandard::Ntsc);
 const LOOP: &[(u32, u32)] = &[(0, 0xEAFF_FFFE)];
 const DST: u32 = 0x100;
 const SRC: u32 = 0x200;
@@ -35,13 +37,19 @@ fn standard_pads_shift_msb_first_and_latch_at_load() {
         assert_eq!(pad_buttons(host), wire);
     }
     let mut link = TdoPbusState::power_on();
-    assert!(link.set_pad(4, Some((1 << 0) | (1 << 10))));
-    assert!(!link.set_pad(8, None));
+    assert!(link.set_controller(
+        4,
+        Some(TdoController::Pad {
+            buttons: (1 << 0) | (1 << 10)
+        }),
+        NTSC
+    ));
+    assert!(!link.set_controller(8, None, NTSC));
     assert_eq!(link.exchange_word(0, 1, 0x6000_0000, false), u32::MAX);
     link.advance(LOAD_CLOCKS, 1);
     // Disconnect and change input after Load. The in-flight packets survive.
-    assert!(link.set_pad(0, Some(u16::MAX)));
-    assert!(link.set_pad(4, None));
+    assert!(link.set_controller(0, Some(TdoController::Pad { buttons: u16::MAX }), NTSC));
+    assert!(link.set_controller(4, None, NTSC));
     for bit in 1..=32 {
         link.advance(LOAD_CLOCKS + bit * BIT_CLOCKS, 1);
         assert_eq!(u64::from(link.bits_shifted()), bit % 32);
@@ -54,16 +62,16 @@ fn standard_pads_shift_msb_first_and_latch_at_load() {
     let next = next + 32 * BIT_CLOCKS;
     assert_eq!(link.exchange_word(next, 1, 0, true), u32::MAX);
     link.advance(next + LOAD_CLOCKS, 1);
-    assert_eq!(link.packets[0], 0x9FFC);
-    assert_eq!(link.audio[0], 2);
-    assert_eq!(link.audio[4], 0);
-    assert!(link.validate().is_ok());
+    assert_eq!(link.latched[0].packet[..2], [0x9F, 0xFC]);
+    assert_eq!(link.output_command(0), Some(2));
+    assert_eq!(link.output_command(4), None);
+    assert!(link.validate(NTSC).is_ok());
 }
 
 #[test]
 fn empty_chain_returns_pulled_up_bits() {
     let mut link = TdoPbusState::power_on();
-    assert!(link.set_pad(0, None));
+    assert!(link.set_controller(0, None, NTSC));
     let _ = link.exchange_word(0, 1, 0, true);
     for _ in 0..33 {
         link.advance(link.next_edge().unwrap(), 1);
@@ -417,3 +425,5 @@ fn dma_writes_are_attributed_to_channel_eight_and_watched_once() {
     run_to(&mut unobserved, end.edge);
     assert_eq!(digest(&unobserved), before);
 }
+
+mod devices;

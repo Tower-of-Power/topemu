@@ -92,8 +92,8 @@ fn system_of(system: &str) -> System {
         "Mega Drive" | "Genesis" => System::MegaDrive,
         "Mega LD" => System::MegaLd,
         "Atari 2600" => System::Atari2600,
-        "Game Boy" => System::GameBoy,
-        "Game Boy Color" => System::GameBoyColor,
+        "Game Boy" | "GB" => System::GameBoy,
+        "Game Boy Color" | "GBC" => System::GameBoyColor,
         "Super Nintendo" | "Super Famicom" | "SNES" | "Nintendo - Super Nintendo" => System::Snes,
         "Atari - Lynx" | "Atari Lynx" => System::Lynx,
         "Neo Geo" => System::NeoGeo,
@@ -406,6 +406,10 @@ mod tests {
             ("Game Gear", (gg, "GG")),
             ("SG-1000", (sg, "SG")),
             ("SC-3000", (sg, "SC")),
+            ("Game Boy", (System::GameBoy.info().color, "GB")),
+            ("GB", (System::GameBoy.info().color, "GB")),
+            ("Game Boy Color", (System::GameBoyColor.info().color, "GBC")),
+            ("GBC", (System::GameBoyColor.info().color, "GBC")),
             ("Super Nintendo", (System::Snes.info().color, "SNES")),
         ] {
             assert_eq!(system_mark(name), expected, "{name}");

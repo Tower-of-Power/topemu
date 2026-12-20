@@ -13,6 +13,8 @@ mod audio;
 mod bus_irq;
 pub(crate) mod cdl;
 mod dma_fifo;
+pub(crate) mod gb;
+pub(crate) mod gb_ppu;
 mod kdebug;
 pub(crate) mod lspc;
 pub(crate) mod memory_search;

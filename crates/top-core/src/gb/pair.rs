@@ -765,3 +765,1506 @@
 //!    `docs/adr/0003-state-model.md` (§10),
 //!    `docs/adr/0006-frontend-core-contract-and-video-backends.md` (§1.7),
 //!    `docs/process/CLEAN-ROOM.md`, M-GB epic `#742` and issue `#769`.
+
+use alloc::{vec, vec::Vec};
+use core::{convert::Infallible, num::NonZeroU64};
+
+use sha2::{Digest, Sha256};
+use top_bus::av::{FrameSink, Level, PcmBatch, PixelCode, Span};
+use top_state::{
+    Form, MachineIdentity, MemBlock, MemClass, MemId, Pod, Put, Scratch, StateError, Stateful,
+    Synced,
+};
+use top_time::{DomainId, GbTimebase, Time};
+
+use super::{
+    GB_PIXEL_BLANK, Gb, GbCart, GbFrameBoundary, GbHostEvent, GbHostInputKind, GbInput, GbOutput,
+    GbParameters, GbProfile, GbScalars, GbSerialState, Machine, MapperKind,
+};
+use crate::{
+    Composition, Exec, Execution, Play, ResourceTable, RunOutcome, SubmitError, System, TableKind,
+};
+
+/// Fixed delivery grid, independent of both LCDs.
+pub const PAIR_DELIVERY_TICKS: u64 = 280_896;
+const LINK_DELAY_TICKS: u64 = 1;
+const PANEL_WIDTH: usize = 160;
+const PANEL_HEIGHT: usize = 144;
+const PIXEL_BYTES: usize = 4;
+const PANEL_BYTES: usize = PANEL_WIDTH * PANEL_HEIGHT * PIXEL_BYTES;
+static BLANK_PANEL: [[u8; PIXEL_BYTES]; PANEL_WIDTH * PANEL_HEIGHT] =
+    [GB_PIXEL_BLANK.0.to_le_bytes(); PANEL_WIDTH * PANEL_HEIGHT];
+const PRINTER_RAM: usize = 8192;
+const PRINTER_IMAGE: usize = 8000;
+const PRINTER_BAND: usize = 640;
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
+#[repr(u8)]
+pub enum GbSeat {
+    #[default]
+    A = 0,
+    B = 1,
+}
+
+impl GbSeat {
+    pub const ALL: [Self; 2] = [Self::A, Self::B];
+
+    #[must_use]
+    pub const fn peer(self) -> Self {
+        match self {
+            Self::A => Self::B,
+            Self::B => Self::A,
+        }
+    }
+}
+
+/// The wired connection. Each configuration reserves at most one printer.
+/// `FourPlayerAdapter` is reserved for R-LINK §2.4 (#839).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SerialTopology {
+    Disconnected,
+    PeerConsole,
+    Printer(GbSeat),
+}
+
+/// Optical routing. `ExternalEmitter` is reserved for R-LINK §8.3.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum IrRoute {
+    Disconnected,
+    PairFacing,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct GbPairOptions {
+    pub serial: SerialTopology,
+    pub infrared: IrRoute,
+    pub ambient_light: bool,
+}
+
+impl Default for GbPairOptions {
+    fn default() -> Self {
+        Self {
+            serial: SerialTopology::PeerConsole,
+            infrared: IrRoute::Disconnected,
+            ambient_light: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CartIr {
+    None,
+    HuC1,
+    HuC3,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct IrCapabilities {
+    pub cgb_rp: bool,
+    pub cartridge: CartIr,
+}
+
+fn capabilities(board: &Machine) -> IrCapabilities {
+    IrCapabilities {
+        cgb_rp: board.is_native_cgb() && board.profile() != GbProfile::Agb,
+        cartridge: match board.cart.config().mapper {
+            MapperKind::Huc1 => CartIr::HuC1,
+            MapperKind::Huc3 => CartIr::HuC3,
+            _ => CartIr::None,
+        },
+    }
+}
+
+/// Core print payload emitted at the last trailing byte, with a seat-scoped source.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PrintedPage {
+    pub at: Time,
+    pub seat: GbSeat,
+    pub height: u16,
+    pub pixels: Vec<u8>,
+    pub sheets: u8,
+    pub margins: u8,
+    pub palette: u8,
+    pub exposure: u8,
+}
+
+/// Callbacks for output belonging to this advance. The core retains both LCDs.
+pub trait GbPairOutput {
+    fn pcm(&mut self, _seat: GbSeat, _batch: PcmBatch<'_>) {}
+    fn picture(&mut self, _seat: GbSeat, _boundary: GbFrameBoundary, _pixels: &[u8]) {}
+    fn printed(&mut self, _page: PrintedPage) {}
+}
+
+impl GbPairOutput for () {}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LcdState {
+    Blanked,
+    Picture,
+}
+
+pub struct GbPairLcd<'a> {
+    pub state: LcdState,
+    /// Row-major canonical pixel codes as little-endian u32 words.
+    pub pixels: &'a [u8],
+    pub raster: u8,
+    pub pixels_on_line: u16,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct GbPairIdentity {
+    pub seats: [(GbParameters, [u8; 32]); 2],
+    pub options: GbPairOptions,
+    pub behaviour_epoch: u32,
+    pub schema: u64,
+    pub fingerprint: [u8; 16],
+}
+
+#[derive(Clone, Copy, Default, Pod)]
+struct PanelState {
+    #[id(1)]
+    x: u16,
+    #[id(2)]
+    picture: bool,
+}
+
+struct Panel<'a, O> {
+    seat: GbSeat,
+    state: &'a mut PanelState,
+    buffers: &'a mut [MemBlock; 2],
+    outward: &'a mut O,
+}
+
+impl<O: GbPairOutput> Panel<'_, O> {
+    fn boundary(&mut self, boundary: GbFrameBoundary) {
+        if boundary.blanked {
+            self.state.picture = false;
+        } else if boundary.reason.is_real() {
+            let [working, retained] = &mut *self.buffers;
+            let written = retained.write(0, working.bytes());
+            debug_assert!(written);
+            self.state.picture = true;
+        }
+        if boundary.reason.is_real() {
+            let pixels = if self.state.picture {
+                self.buffers[1].bytes()
+            } else {
+                BLANK_PANEL.as_flattened()
+            };
+            self.outward.picture(self.seat, boundary, pixels);
+        }
+    }
+}
+
+impl<O: GbPairOutput> FrameSink for Panel<'_, O> {
+    fn span(&mut self, span: Span, codes: &[PixelCode]) {
+        let y = usize::from(span.raster);
+        if y >= PANEL_HEIGHT {
+            return;
+        }
+        for code in codes {
+            let x = usize::from(self.state.x);
+            if x == PANEL_WIDTH {
+                break;
+            }
+            let at = (y * PANEL_WIDTH + x) * PIXEL_BYTES;
+            let written = self.buffers[0].write(at, &code.0.to_le_bytes());
+            debug_assert!(written);
+            self.state.x += 1;
+        }
+    }
+
+    fn pcm(&mut self, batch: PcmBatch<'_>) {
+        self.outward.pcm(self.seat, batch);
+    }
+}
+
+impl<O: GbPairOutput> GbOutput for Panel<'_, O> {
+    fn raster_start(&mut self, _: u64, _: u8) {
+        self.state.x = 0;
+    }
+
+    fn lcd_enable(&mut self, _: u64, enabled: bool) {
+        if !enabled {
+            self.state.picture = false;
+            self.state.x = 0;
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default, Pod)]
+struct IrReceiver {
+    #[id(1)]
+    warm: u32,
+    #[id(2)]
+    fade: u32,
+}
+
+impl IrReceiver {
+    fn advance(&mut self, dt: u32, enabled: bool, lit: bool) {
+        fn move_counter(value: u32, dt: u32, up: bool, ceiling: u32) -> u32 {
+            if up {
+                value.saturating_add(dt).min(ceiling)
+            } else {
+                value.saturating_sub(dt)
+            }
+        }
+        self.warm = move_counter(self.warm, dt, enabled, 68_096);
+        self.fade = move_counter(self.fade, dt, lit, 96_096);
+    }
+
+    fn senses(self, lit: bool, noise: u32) -> bool {
+        lit && self.warm >= 64_000
+            && self.fade < 50_096
+            && noise < (self.warm - 64_000)
+            && noise < (50_096 - self.fade)
+    }
+
+    const fn valid(self) -> bool {
+        self.warm <= 68_096 && self.fade <= 96_096
+    }
+}
+
+#[derive(Clone, Copy, Default, Pod)]
+struct IrMedium {
+    #[id(1)]
+    receivers: [[IrReceiver; 2]; 2],
+    #[id(2)]
+    light: [u8; 2],
+}
+
+impl IrMedium {
+    fn advance(&mut self, boards: &[Machine; 2], options: GbPairOptions, dt: u64) {
+        let dt = u32::try_from(dt).unwrap_or(u32::MAX);
+        for (i, board) in boards.iter().enumerate() {
+            let caps = capabilities(board);
+            let peer = options.infrared == IrRoute::PairFacing && self.light[i ^ 1] != 0;
+            let ambient = options.ambient_light || peer;
+            let [body, cart] = &mut self.receivers[i];
+            body.advance(
+                dt,
+                caps.cgb_rp && board.board.rp_reg & 0xc0 == 0xc0,
+                ambient || self.light[i] & 1 != 0,
+            );
+            cart.advance(
+                dt,
+                caps.cartridge != CartIr::None,
+                ambient || self.light[i] & 2 != 0,
+            );
+        }
+    }
+
+    fn receive(&self, boards: &mut [Machine; 2], options: GbPairOptions) {
+        for (i, board) in boards.iter_mut().enumerate() {
+            let caps = capabilities(board);
+            if !caps.cgb_rp && caps.cartridge == CartIr::None {
+                continue;
+            }
+            let beam = options.ambient_light
+                || (options.infrared == IrRoute::PairFacing && self.light[i ^ 1] != 0);
+            let [body, cart] = self.receivers[i];
+            let counters = (u64::from(board.timer.div_counter) << 16)
+                | (u64::from(board.ppu.line) << 8)
+                | u64::from(board.ppu.dot);
+            let noise = top_state::xxh64(counters, &[0]) & 4095;
+            let noise = u32::try_from(noise).unwrap_or_default();
+            board.board.ir_rx_light =
+                caps.cgb_rp && body.senses(beam || self.light[i] & 1 != 0, noise);
+            board
+                .cart
+                .set_ir_input(cart.senses(beam || self.light[i] & 2 != 0, noise));
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default, Pod)]
+struct Drives {
+    #[id(1)]
+    data: [u8; 2],
+    #[id(2)]
+    light: [u8; 2],
+    #[id(3)]
+    clocks: [Option<bool>; 2],
+}
+
+impl Drives {
+    const INTERNAL: u8 = 2;
+    const ARMED: u8 = 4;
+
+    fn sample(boards: &[Machine; 2], clocks: [Option<bool>; 2]) -> Self {
+        Self {
+            data: boards.each_ref().map(|b| {
+                u8::from(b.serial.sb & 0x80 != 0)
+                    | ((b.serial.sc & 1) << 1)
+                    | ((b.serial.sc & 0x80) >> 5)
+            }),
+            light: boards.each_ref().map(|b| {
+                (u8::from(capabilities(b).cgb_rp) * (b.board.rp_reg & 1))
+                    | (u8::from(b.cart.ir_output().unwrap_or(false)) << 1)
+            }),
+            clocks,
+        }
+    }
+
+    const fn sample_peer(self, seat: GbSeat) -> bool {
+        let p = self.data[seat.peer() as usize];
+        if p & Self::ARMED == 0 {
+            return false;
+        }
+        p & Self::INTERNAL != 0 || p & 1 != 0
+    }
+
+    fn valid(self) -> bool {
+        self.data.into_iter().all(|v| v < 8) && self.light.into_iter().all(|v| v < 4)
+    }
+}
+
+#[derive(Clone, Copy, Default, Pod)]
+struct WireDelivery {
+    #[id(1)]
+    at: u64,
+    #[id(2)]
+    drives: Drives,
+}
+
+#[derive(Clone, Copy, Default, Pod)]
+struct Bridge {
+    #[id(1)]
+    drives: Drives,
+    #[id(2)]
+    pending: Option<WireDelivery>,
+    #[id(3)]
+    cable_unplugged: bool,
+}
+
+#[derive(Clone, Copy, Default, Eq, PartialEq, Pod)]
+#[repr(u8)]
+enum Packet {
+    #[default]
+    Magic = 0,
+    Sync = 1,
+    Command = 2,
+    Compression = 3,
+    LengthLow = 4,
+    LengthHigh = 5,
+    Payload = 6,
+    CheckLow = 7,
+    CheckHigh = 8,
+    Ack = 9,
+    Status = 10,
+}
+
+#[derive(Clone, Copy, Pod)]
+struct Printer {
+    #[id(1)]
+    packet: Packet,
+    #[id(2)]
+    command: u8,
+    #[id(3)]
+    compression: u8,
+    #[id(4)]
+    left: u16,
+    #[id(5)]
+    sum: u16,
+    #[id(6)]
+    expected: u16,
+    #[id(7)]
+    status: u8,
+    #[id(8)]
+    rx: u8,
+    #[id(9)]
+    bits: u8,
+    #[id(10)]
+    band: [u8; PRINTER_BAND],
+    #[id(11)]
+    decoded: u16,
+    #[id(12)]
+    saved: u16,
+    #[id(13)]
+    run: u8,
+    #[id(14)]
+    repeat: bool,
+    #[id(15)]
+    printing_until: Option<u64>,
+    #[id(16)]
+    idle_until: Option<u64>,
+    #[id(17)]
+    tx: u8,
+}
+
+impl Printer {
+    fn deadline(&self) -> u64 {
+        self.idle_until
+            .unwrap_or(u64::MAX)
+            .min(self.printing_until.unwrap_or(u64::MAX))
+    }
+
+    fn advance(&mut self, at: u64) {
+        if self.printing_until == Some(at) {
+            self.printing_until = None;
+            self.status &= !2;
+        }
+        if self.idle_until == Some(at) {
+            self.idle_until = None;
+            self.packet = Packet::Magic;
+            self.bits = 0;
+            self.rx = 0;
+        }
+    }
+
+    const fn reply_byte(&self) -> u8 {
+        match self.packet {
+            Packet::Ack => 0x81,
+            Packet::Status => self.status,
+            _ => 0,
+        }
+    }
+
+    fn reply(&self) -> bool {
+        let byte = if self.bits == 0 {
+            self.reply_byte()
+        } else {
+            self.tx
+        };
+        byte & (0x80 >> self.bits) != 0
+    }
+
+    fn shift(
+        &mut self,
+        bit: bool,
+        at: u64,
+        seat: GbSeat,
+        image: &mut MemBlock,
+    ) -> Option<PrintedPage> {
+        self.idle_until = Some(at.saturating_add(1 << 32));
+        if self.bits == 0 {
+            self.tx = self.reply_byte();
+        }
+        self.rx = (self.rx << 1) | u8::from(bit);
+        self.bits += 1;
+        if self.bits < 8 {
+            return None;
+        }
+        self.bits = 0;
+        let byte = core::mem::take(&mut self.rx);
+        self.packet = match self.packet {
+            Packet::Magic | Packet::Sync if byte == 0x88 => {
+                // Clear checksum and packet errors on resync so a malformed packet cannot suppress later PRINTs.
+                self.status &= !0x11;
+                Packet::Sync
+            }
+            Packet::Sync if byte == 0x33 => Packet::Command,
+            Packet::Magic | Packet::Sync => Packet::Magic,
+            Packet::Command => {
+                self.command = byte;
+                self.sum = u16::from(byte);
+                self.decoded = 0;
+                self.run = 0;
+                self.repeat = false;
+                Packet::Compression
+            }
+            Packet::Compression => {
+                self.compression = byte;
+                self.add(byte);
+                Packet::LengthLow
+            }
+            Packet::LengthLow => {
+                self.left = u16::from(byte);
+                self.add(byte);
+                Packet::LengthHigh
+            }
+            Packet::LengthHigh => {
+                self.left |= u16::from(byte) << 8;
+                self.add(byte);
+                if self.left == 0 {
+                    Packet::CheckLow
+                } else {
+                    Packet::Payload
+                }
+            }
+            Packet::Payload => {
+                self.add(byte);
+                self.decode(byte);
+                self.left -= 1;
+                if self.left == 0 {
+                    Packet::CheckLow
+                } else {
+                    Packet::Payload
+                }
+            }
+            Packet::CheckLow => {
+                self.expected = u16::from(byte);
+                Packet::CheckHigh
+            }
+            Packet::CheckHigh => {
+                self.expected |= u16::from(byte) << 8;
+                self.accept(image);
+                Packet::Ack
+            }
+            Packet::Ack => Packet::Status,
+            Packet::Status => {
+                self.packet = Packet::Magic;
+                if self.command == 2 && self.status & 0x11 == 0 {
+                    return Some(self.print(at, seat, image.bytes()));
+                }
+                return None;
+            }
+        };
+        None
+    }
+
+    fn add(&mut self, byte: u8) {
+        self.sum = self.sum.wrapping_add(u16::from(byte));
+    }
+
+    fn decode(&mut self, byte: u8) {
+        if self.compression & 1 == 0 {
+            self.append(byte, 1);
+        } else if self.run == 0 {
+            self.repeat = byte & 0x80 != 0;
+            self.run = (byte & 0x7f) + if self.repeat { 2 } else { 1 };
+        } else if self.repeat {
+            self.append(byte, self.run);
+            self.run = 0;
+        } else {
+            self.append(byte, 1);
+            self.run -= 1;
+        }
+    }
+
+    fn append(&mut self, byte: u8, count: u8) {
+        let start = usize::from(self.decoded);
+        let end = (start + usize::from(count)).min(PRINTER_BAND);
+        self.band[start..end].fill(byte);
+        self.decoded = u16::try_from(end).unwrap_or_default();
+    }
+
+    fn accept(&mut self, image: &mut MemBlock) {
+        if self.sum != self.expected {
+            self.status |= 1;
+            return;
+        }
+        if self.run != 0 {
+            self.status |= 0x10;
+            return;
+        }
+        match (self.command, self.decoded) {
+            (1, 0) => {
+                self.saved = 0;
+                self.status = 0;
+                self.printing_until = None;
+            }
+            (2, 4) | (4 | 15, 0) => {}
+            (4, len) => {
+                let start = usize::from(self.saved);
+                let count = usize::from(len).min(PRINTER_IMAGE - start);
+                let written = image.write(start, &self.band[..count]);
+                debug_assert!(written);
+                self.saved += u16::try_from(count).unwrap_or_default();
+                if self.saved != 0 {
+                    self.status |= 8;
+                }
+            }
+            _ => self.status |= 0x10,
+        }
+    }
+
+    fn print(&mut self, at: u64, seat: GbSeat, image: &[u8]) -> PrintedPage {
+        let sheets = self.band[0];
+        let height = if sheets == 0 { 0 } else { self.saved / 320 * 8 };
+        let palette = self.band[2];
+        let mut pixels = vec![0; PANEL_WIDTH * usize::from(height)];
+        for (y, row) in pixels.chunks_exact_mut(PANEL_WIDTH).enumerate() {
+            for (x, pixel) in row.iter_mut().enumerate() {
+                let index = (y / 8 * 20 + x / 8) * 16 + (y % 8) * 2;
+                let shift = 7 - x % 8;
+                let colour = (image[index] >> shift & 1) | ((image[index + 1] >> shift & 1) << 1);
+                *pixel = palette >> (colour * 2) & 3;
+            }
+        }
+        self.saved = 0;
+        self.status = 6;
+        self.printing_until = Some(at.saturating_add((u64::from(height) * 2_097_152).max(1024)));
+        PrintedPage {
+            at: Time::gb(at),
+            seat,
+            height,
+            pixels,
+            sheets,
+            margins: self.band[1],
+            palette,
+            exposure: self.band[3] & 0x7f,
+        }
+    }
+
+    fn valid(&self, at: u64) -> bool {
+        self.bits < 8
+            && self.status & !0x1f == 0
+            && (self.status & 2 != 0) == self.printing_until.is_some()
+            && usize::from(self.decoded) <= PRINTER_BAND
+            && usize::from(self.saved) <= PRINTER_IMAGE
+            && self.run <= 129
+            && (self.packet != Packet::Payload || self.left != 0)
+            && self
+                .printing_until
+                .is_none_or(|t| t >= at && t - at <= 419_430_400)
+            && self.idle_until.is_none_or(|t| t >= at && t - at <= 1 << 32)
+    }
+}
+
+impl Default for Printer {
+    fn default() -> Self {
+        Self {
+            packet: Packet::Magic,
+            command: 0,
+            compression: 0,
+            left: 0,
+            sum: 0,
+            expected: 0,
+            status: 0,
+            rx: 0,
+            bits: 0,
+            band: [0; PRINTER_BAND],
+            decoded: 0,
+            saved: 0,
+            run: 0,
+            repeat: false,
+            printing_until: None,
+            idle_until: None,
+            tx: 0,
+        }
+    }
+}
+
+pub enum GbPair {}
+
+#[derive(Clone, Copy, Pod)]
+struct PairState {
+    #[id(1)]
+    bridge: Bridge,
+    #[id(2)]
+    panels: [PanelState; 2],
+}
+
+#[derive(Clone, Copy, Pod)]
+pub struct GbPairScalars {
+    #[id(1)]
+    pair: PairState,
+    #[id(2)]
+    boards: [GbScalars; 2],
+    #[id(3)]
+    infrared: IrMedium,
+    #[id(4)]
+    printer: Printer,
+}
+
+pub struct GbPairMachine {
+    boards: [Machine; 2],
+    config: ([GbParameters; 2], GbPairOptions),
+    bridge: Bridge,
+    infrared: IrMedium,
+    panels: [PanelState; 2],
+    pictures: [[MemBlock; 2]; 2],
+    printer: Printer,
+    image: Option<MemBlock>,
+}
+
+impl Stateful for GbPairMachine {
+    type Scalars = GbPairScalars;
+    type Config = ([GbParameters; 2], GbPairOptions);
+    const CHUNK: [u8; 4] = *b"GBPR";
+    const VERSION: u16 = 1;
+
+    fn config(&self) -> &Self::Config {
+        &self.config
+    }
+
+    fn save_scalars(&self, out: &mut Self::Scalars) {
+        *out = self.scalars();
+    }
+
+    fn load_scalars(&mut self, src: &Self::Scalars) {
+        for (board, state) in self.boards.iter_mut().zip(&src.boards) {
+            board.load_scalars(state);
+        }
+        self.bridge = src.pair.bridge;
+        self.infrared = src.infrared;
+        self.panels = src.pair.panels;
+        self.printer = src.printer;
+    }
+
+    fn describe_instances<W: Put>(w: &mut W) {
+        describe::<PairState, _>(w, [0; 4], Self::CHUNK, Self::VERSION);
+        for prefix in [b'A', b'B'] {
+            top_state::describe_instance::<Machine, _>([prefix, 0, 0, 0], w);
+        }
+        describe::<IrMedium, _>(w, *b"IR\0\0", *b"GBIR", 1);
+        describe::<Printer, _>(w, *b"PT\0\0", *b"GBPT", 1);
+    }
+
+    fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &Self::Scalars, mut f: F) {
+        hash_scalar(&mut f, [0; 4], Self::CHUNK, &s.pair);
+        for (prefix, board) in [b'A', b'B'].into_iter().zip(&s.boards) {
+            hash_scalar(&mut f, [prefix, 0, 0, 0], Machine::CHUNK, board);
+        }
+        hash_scalar(&mut f, *b"IR\0\0", *b"GBIR", &s.infrared);
+        hash_scalar(&mut f, *b"PT\0\0", *b"GBPT", &s.printer);
+    }
+
+    fn validate(s: &Self::Scalars, config: &Self::Config) -> Result<(), StateError> {
+        for (board, params) in s.boards.iter().zip(&config.0) {
+            Machine::validate(board, params)?;
+        }
+        if !s.pair.bridge.drives.valid()
+            || s.pair.bridge.drives.clocks != [None; 2]
+            || s.infrared.light != s.pair.bridge.drives.light
+            || !s
+                .infrared
+                .receivers
+                .into_iter()
+                .flatten()
+                .all(IrReceiver::valid)
+            || s.pair
+                .panels
+                .iter()
+                .any(|panel| usize::from(panel.x) > PANEL_WIDTH)
+            || (s.pair.bridge.cable_unplugged && config.1.serial != SerialTopology::PeerConsole)
+        {
+            return Err(StateError::InvalidScalar);
+        }
+        Ok(())
+    }
+
+    fn validate_cut(s: &Self::Scalars, config: &Self::Config, cut: Time) -> Result<(), StateError> {
+        Self::validate(s, config)?;
+        for (board, params) in s.boards.iter().zip(&config.0) {
+            Machine::validate_timing(board, params, cut)?;
+        }
+        if s.boards[0].mixer.index != s.boards[1].mixer.index
+            || s.pair
+                .bridge
+                .pending
+                .is_some_and(|p| p.at != cut.edge || !p.drives.valid())
+            || !s.printer.valid(cut.edge)
+            || (!matches!(config.1.serial, SerialTopology::Printer(_))
+                && (s.printer.packet != Packet::Magic || s.printer.deadline() != u64::MAX))
+        {
+            return Err(StateError::InvalidScalar);
+        }
+        Ok(())
+    }
+
+    fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
+        for (board, pictures) in self.boards.iter().zip(&self.pictures) {
+            board.blocks(&mut f);
+            pictures.iter().for_each(&mut f);
+        }
+        self.image.iter().for_each(f);
+    }
+
+    fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
+        for (board, pictures) in self.boards.iter_mut().zip(&mut self.pictures) {
+            board.blocks_mut(&mut f);
+            pictures.iter_mut().for_each(&mut f);
+        }
+        self.image.iter_mut().for_each(f);
+    }
+}
+
+fn describe<P: Pod, W: Put>(w: &mut W, path: [u8; 4], tag: [u8; 4], version: u16) {
+    w.put(&path);
+    w.put(&tag);
+    version.put(w);
+    P::describe(w);
+}
+
+fn hash_scalar<P: Pod>(
+    f: &mut impl FnMut([u8; 4], [u8; 4], u64),
+    path: [u8; 4],
+    tag: [u8; 4],
+    state: &P,
+) {
+    f(path, tag, top_state::scalar_hash(path, tag, state));
+}
+
+const fn seat_path(i: usize) -> u8 {
+    if i == 0 { b'A' } else { b'B' }
+}
+
+fn scoped_copy(i: usize, block: &MemBlock) -> MemBlock {
+    let old = block.id();
+    let id = MemId {
+        path: [seat_path(i), old.path[0], old.path[1], old.path[2]],
+        key: old.key,
+    };
+    let mut scoped = MemBlock::new(id, block.class(), block.len());
+    let written = scoped.write(0, block.bytes());
+    debug_assert!(written);
+    scoped
+}
+
+static PAIR_TABLE: ResourceTable =
+    ResourceTable::exact::<1, { crate::Resource::Global as usize + 1 }>(|seed| {
+        top_state::xxh64(seed, b"GB/two-seat/one-tick-link/v1")
+    });
+
+impl Composition for GbPair {
+    type Machine = GbPairMachine;
+    const REFERENCE_DOMAIN: DomainId = DomainId::Gb;
+
+    fn table(_: TableKind) -> &'static ResourceTable {
+        &PAIR_TABLE
+    }
+
+    fn reference_bounds(_: &GbPairMachine, from: Time, target: Time) -> Option<(u64, u64)> {
+        GbTimebase.reference_bounds(from, target)
+    }
+
+    fn scalar_seed(m: &GbPairMachine) -> GbPairScalars {
+        m.scalars()
+    }
+
+    fn run<X: Exec>(m: &mut GbPairMachine, exec: &mut Execution<'_, X>, from: u64) {
+        m.advance(exec, from, &mut ());
+    }
+}
+
+impl GbPairMachine {
+    fn scalars(&self) -> GbPairScalars {
+        GbPairScalars {
+            boards: self.boards.each_ref().map(Machine::scalars),
+            pair: PairState {
+                bridge: self.bridge,
+                panels: self.panels,
+            },
+            infrared: self.infrared,
+            printer: self.printer,
+        }
+    }
+
+    const fn topology(&self) -> SerialTopology {
+        if self.bridge.cable_unplugged {
+            SerialTopology::Disconnected
+        } else {
+            self.config.1.serial
+        }
+    }
+
+    fn advance<X: Exec>(
+        &mut self,
+        exec: &mut Execution<'_, X>,
+        from: u64,
+        out: &mut impl GbPairOutput,
+    ) {
+        let mut previous = from;
+        let mut rtc = from.saturating_sub(1);
+        loop {
+            let deadlines = self.boards.each_ref().map(Machine::next_event_tick);
+            let wire = self.bridge.pending.map_or(u64::MAX, |p| p.at);
+            let at = deadlines[0]
+                .min(deadlines[1])
+                .min(wire)
+                .min(self.printer.deadline());
+            let to = at.min(exec.stop_at);
+            self.infrared
+                .advance(&self.boards, self.config.1, to - previous);
+            for board in &mut self.boards {
+                board.cart.tick_rumble(to - previous);
+                let through = if at < exec.stop_at {
+                    to
+                } else {
+                    to.saturating_sub(1)
+                };
+                board.cart.tick_rtc(through.saturating_sub(rtc));
+            }
+            if at >= exec.stop_at {
+                break;
+            }
+            previous = at;
+            rtc = at;
+            exec.verify_cut(at);
+            self.step(at, deadlines, exec, out);
+        }
+        for (i, board) in self.boards.iter_mut().enumerate() {
+            let mut panel = Panel {
+                seat: GbSeat::ALL[i],
+                state: &mut self.panels[i],
+                buffers: &mut self.pictures[i],
+                outward: out,
+            };
+            board.advance_audio(exec.stop_at, false, &mut panel);
+        }
+    }
+
+    fn step<X: Exec>(
+        &mut self,
+        at: u64,
+        deadlines: [u64; 2],
+        exec: &mut Execution<'_, X>,
+        out: &mut impl GbPairOutput,
+    ) {
+        let due = deadlines.map(|deadline| deadline == at);
+        for (i, board) in self.boards.iter_mut().enumerate() {
+            if !due[i] {
+                continue;
+            }
+            let mut panel = Panel {
+                seat: GbSeat::ALL[i],
+                state: &mut self.panels[i],
+                buffers: &mut self.pictures[i],
+                outward: out,
+            };
+            if board.check_frame_boundary(at) {
+                if let Some(boundary) = board.board.last_boundary {
+                    panel.boundary(boundary);
+                }
+            }
+            board.advance_audio(at, true, &mut panel);
+            if board.board.events[0].at == Some(at)
+                && board
+                    .board
+                    .events
+                    .iter()
+                    .take_while(|ev| ev.at == Some(at))
+                    .any(|ev| ev.kind == GbHostInputKind::Reset)
+            {
+                panel.lcd_enable(at, false);
+            }
+            board.apply_inputs(exec, at);
+        }
+        self.deliver(at, out);
+        self.printer.advance(at);
+        self.infrared.receive(&mut self.boards, self.config.1);
+        let topology = self.topology();
+        let drives = self.bridge.drives;
+        let mut clocks = [None; 2];
+        for (i, board) in self.boards.iter_mut().enumerate() {
+            let seat = GbSeat::ALL[i];
+            board.serial.incoming_line = match topology {
+                SerialTopology::PeerConsole => drives.sample_peer(seat),
+                SerialTopology::Printer(attached) if attached == seat => self.printer.reply(),
+                SerialTopology::Disconnected | SerialTopology::Printer(_) => true,
+            };
+            if due[i] {
+                let mut panel = Panel {
+                    seat,
+                    state: &mut self.panels[i],
+                    buffers: &mut self.pictures[i],
+                    outward: out,
+                };
+                clocks[i] = step_seat(board, at, exec, &mut panel);
+            }
+        }
+        let driven = Drives::sample(&self.boards, clocks);
+        if driven.data != drives.data || driven.light != drives.light || clocks != [None; 2] {
+            self.bridge.pending = Some(WireDelivery {
+                at: at + LINK_DELAY_TICKS,
+                drives: driven,
+            });
+        }
+    }
+
+    fn deliver(&mut self, at: u64, out: &mut impl GbPairOutput) {
+        if !self.bridge.pending.is_some_and(|p| p.at == at) {
+            return;
+        }
+        let Some(delivery) = self.bridge.pending.take() else {
+            return;
+        };
+        let topology = self.topology();
+        self.bridge.drives = delivery.drives;
+        self.bridge.drives.clocks = [None; 2];
+        self.infrared.light = delivery.drives.light;
+        for (seat, clock) in GbSeat::ALL.into_iter().zip(delivery.drives.clocks) {
+            let Some(bit) = clock else { continue };
+            match topology {
+                SerialTopology::PeerConsole => {
+                    let peer = &mut self.boards[seat.peer() as usize];
+                    if peer
+                        .serial
+                        .clock_external_bit(bit)
+                        .is_some_and(|(_, irq)| irq)
+                    {
+                        peer.board.if_reg |= 0x08;
+                    }
+                }
+                SerialTopology::Printer(attached) if attached == seat => {
+                    if let Some(image) = &mut self.image {
+                        if let Some(page) = self.printer.shift(bit, at, seat, image) {
+                            out.printed(page);
+                        }
+                    }
+                }
+                SerialTopology::Disconnected | SerialTopology::Printer(_) => {}
+            }
+        }
+    }
+}
+
+fn step_seat<X: Exec>(
+    board: &mut Machine,
+    at: u64,
+    exec: &mut Execution<'_, X>,
+    panel: &mut impl GbOutput,
+) -> Option<bool> {
+    board.check_stop_wake(at);
+    board.step_devices_phase1(at, panel);
+    let initial = board.serial;
+    board.step_cpu_strobe(exec, at, panel);
+    let after_strobe = board.serial;
+
+    let (vblank, stat) = board.ppu.flush_irqs();
+    board.board.if_reg |= u8::from(vblank) | (u8::from(stat) << 1);
+    if !board.timer.stopped && board.board.next_div_tick_at == at {
+        let tap_before = board.apu_div_level();
+        let edges = board.timer.tick_t_cycle(board.board.double_speed);
+        board.apply_divider_edges(edges, tap_before);
+        board.board.next_div_tick_at = at.saturating_add(board.board.cpu_t_ticks());
+    }
+    let after_divider = board.serial;
+    board.step_cpu_boundary_and_grant(exec, at);
+    shifted(initial, after_strobe)
+        .or_else(|| shifted(after_strobe, after_divider))
+        .or_else(|| shifted(after_divider, board.serial))
+}
+
+fn shifted(before: GbSerialState, after: GbSerialState) -> Option<bool> {
+    // Includes forced clock toggles from SC writes and divider resets.
+    (before.internal_armed() && before.clock_phase && !after.clock_phase)
+        .then_some(before.sb & 0x80 != 0)
+}
+
+impl System<GbPair> {
+    pub const PRESERVES_STATE_ON_LOAD_FAILURE: bool = true;
+
+    /// Couple two already resolved cold-boot GB machines on a common cut.
+    ///
+    /// # Errors
+    /// Rejects advanced or provisional seats and incompatible state layouts.
+    pub fn gb_pair_from_seats(
+        seats: [System<Gb>; 2],
+        options: GbPairOptions,
+        instance: NonZeroU64,
+    ) -> Result<Self, StateError> {
+        for seat in &seats {
+            seat.machine.canonical()?;
+            if seat.cut() != Time::gb(0) {
+                return Err(StateError::InvalidScalar);
+            }
+        }
+        let mut boards = seats.map(|seat| seat.machine.sys);
+        let mut digest = Sha256::new();
+        digest.update(b"GB pair v1");
+        for (i, board) in boards.iter_mut().enumerate() {
+            digest.update(board.fingerprint(super::state::POLICY, &[]));
+            // Standalone memory remains at its original paths. Each pair seat
+            // gets a disjoint subtree including identical cartridge geometries.
+            board.blocks_mut(|block| *block = scoped_copy(i, block));
+        }
+        let topology = match options.serial {
+            SerialTopology::Disconnected => 0,
+            SerialTopology::PeerConsole => 1,
+            SerialTopology::Printer(GbSeat::A) => 2,
+            SerialTopology::Printer(GbSeat::B) => 3,
+        };
+        digest.update([
+            topology,
+            u8::from(options.infrared == IrRoute::PairFacing),
+            u8::from(options.ambient_light),
+        ]);
+        let mut fingerprint = [0; 16];
+        fingerprint.copy_from_slice(&digest.finalize()[..16]);
+        let machine = GbPairMachine::new(boards, options);
+        let mut machine = Synced::new(
+            machine,
+            instance,
+            &MachineIdentity {
+                fingerprint,
+                behaviour_epoch: super::state::BEHAVIOUR_EPOCH,
+                tables: PAIR_TABLE.fingerprint(),
+                continuations: &[],
+                host_event_capacity: u16::try_from(2 * super::HOST_EVENT_SLOTS).unwrap_or_default(),
+            },
+        )?;
+        machine.set_cut(Time::gb(0));
+        Ok(Self::new(machine))
+    }
+
+    #[must_use]
+    pub fn gb_pair_identity(&self) -> GbPairIdentity {
+        GbPairIdentity {
+            seats: self
+                .machine
+                .sys
+                .boards
+                .each_ref()
+                .map(|b| (b.parameters, b.medium.hash)),
+            options: self.machine.sys.config.1,
+            behaviour_epoch: self.behaviour_epoch(),
+            schema: self.machine.schema_digest(),
+            fingerprint: self.machine.identity_fingerprint(),
+        }
+    }
+
+    #[must_use]
+    pub const fn gb_pair_topology(&self) -> SerialTopology {
+        self.machine.sys.topology()
+    }
+
+    /// Set cable presence at the current cut. Printer and optical wiring are fixed.
+    ///
+    /// # Errors
+    /// Rejects a provisional cut or a pair with a different configured accessory.
+    pub fn gb_pair_set_cable(&mut self, connected: bool) -> Result<(), StateError> {
+        self.machine.canonical()?;
+        let m = &mut self.machine.sys;
+        if m.config.1.serial != SerialTopology::PeerConsole {
+            return Err(StateError::InvalidScalar);
+        }
+        if m.bridge.cable_unplugged == connected {
+            m.bridge.cable_unplugged = !connected;
+            if let Some(pending) = &mut m.bridge.pending {
+                pending.drives.clocks = [None; 2];
+            }
+        }
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn gb_pair_ir(&self, seat: GbSeat) -> IrCapabilities {
+        capabilities(&self.machine.sys.boards[seat as usize])
+    }
+
+    #[must_use]
+    pub fn gb_pair_lcd(&self, seat: GbSeat) -> GbPairLcd<'_> {
+        let i = seat as usize;
+        let m = &self.machine.sys;
+        let state = if m.panels[i].picture {
+            LcdState::Picture
+        } else {
+            LcdState::Blanked
+        };
+        GbPairLcd {
+            state,
+            pixels: if state == LcdState::Picture {
+                m.pictures[i][1].bytes()
+            } else {
+                BLANK_PANEL.as_flattened()
+            },
+            raster: m.boards[i].ppu.line,
+            pixels_on_line: m.panels[i].x,
+        }
+    }
+
+    #[must_use]
+    pub fn gb_pair_pcm_positions(&self) -> [u64; 2] {
+        self.machine
+            .sys
+            .boards
+            .each_ref()
+            .map(|board| board.mixer.index)
+    }
+
+    #[must_use]
+    pub fn gb_pair_peek(&self, seat: GbSeat, addr: u16) -> u8 {
+        self.machine.sys.boards[seat as usize].peek(addr, self.cut().edge)
+    }
+
+    #[must_use]
+    pub const fn gb_pair_cart(&self, seat: GbSeat) -> &GbCart {
+        &self.machine.sys.boards[seat as usize].cart
+    }
+
+    pub fn gb_pair_confirm_saved(&mut self, seat: GbSeat, generation: u64) -> bool {
+        self.machine.sys.boards[seat as usize]
+            .cart
+            .confirm_saved(generation)
+    }
+
+    #[must_use]
+    pub fn gb_pair_rumble(&self, seat: GbSeat) -> Option<Level> {
+        self.gb_pair_cart(seat).rumble_level(u32::from(seat as u8))
+    }
+
+    /// Queue a seat's input in timestamp and acceptance order.
+    ///
+    /// # Errors
+    /// Rejects a foreign domain, provisional cut, past tick or full queue.
+    pub fn gb_pair_submit(
+        &mut self,
+        seat: GbSeat,
+        at: Time,
+        input: GbInput,
+    ) -> Result<(), SubmitError> {
+        if !GbTimebase.is_live(at) {
+            return Err(SubmitError::Invalid);
+        }
+        if at.edge < self.cut().edge {
+            return Err(SubmitError::Past);
+        }
+        self.machine.canonical().map_err(|_| SubmitError::Invalid)?;
+        let events = &mut self.machine.sys.boards[seat as usize].board.events;
+        let free = events
+            .iter()
+            .position(|event| event.at.is_none())
+            .ok_or(SubmitError::Full)?;
+        let pos = events[..free].partition_point(|event| event.at.is_some_and(|t| t <= at.edge));
+        let (kind, value) = match input {
+            GbInput::Buttons(mask) => (GbHostInputKind::Buttons, mask),
+            GbInput::Reset => (GbHostInputKind::Reset, 0),
+        };
+        events[pos..=free].rotate_right(1);
+        events[pos] = GbHostEvent {
+            at: Some(at.edge),
+            kind,
+            value,
+        };
+        self.debug_admissions = self.debug_admissions.wrapping_add(1);
+        Ok(())
+    }
+
+    /// Queue one reset for both seats with all-or-nothing admission.
+    ///
+    /// # Errors
+    /// Rejects invalid timestamps and full queues.
+    pub fn gb_pair_reset(&mut self, at: Time) -> Result<(), SubmitError> {
+        if self
+            .machine
+            .sys
+            .boards
+            .iter()
+            .any(|b| b.board.events.last().is_some_and(|e| e.at.is_some()))
+        {
+            return Err(SubmitError::Full);
+        }
+        self.gb_pair_submit(GbSeat::A, at, GbInput::Reset)?;
+        self.gb_pair_submit(GbSeat::B, at, GbInput::Reset)
+    }
+
+    #[must_use]
+    pub fn gb_pair_next_cut(&self) -> Time {
+        let start = self.cut().edge / PAIR_DELIVERY_TICKS * PAIR_DELIVERY_TICKS;
+        Time::gb(
+            start
+                .saturating_add(PAIR_DELIVERY_TICKS)
+                .min(GbTimebase::HORIZON - 1),
+        )
+    }
+
+    /// Run to an exclusive target, capped by the current pair delivery slice.
+    pub fn gb_pair_run(
+        &mut self,
+        exec: &mut Play,
+        horizon: Time,
+        out: &mut impl GbPairOutput,
+    ) -> RunOutcome<Infallible> {
+        let from = self.cut();
+        if GbPair::reference_bounds(&self.machine.sys, from, horizon).is_none() {
+            return RunOutcome::InvalidTarget;
+        }
+        if let Err(error) = self.machine.canonical() {
+            return RunOutcome::StateError(error);
+        }
+        let target = Time::gb(horizon.edge.min(self.gb_pair_next_cut().edge));
+        if target != from {
+            self.machine.begin_provisional();
+            let mut run = Execution::new_reference(exec, target, &PAIR_TABLE);
+            self.machine.sys.advance(&mut run, from.edge, out);
+            self.machine.set_cut(target);
+        }
+        RunOutcome::Reached(target)
+    }
+
+    #[must_use]
+    pub const fn gb_pair_state_len(&self) -> usize {
+        top_state::size_bound(&self.machine)
+    }
+
+    /// Encode the ordered pair in the positional state envelope.
+    ///
+    /// # Errors
+    /// Rejects a provisional cut or an undersized output buffer.
+    pub fn gb_pair_encode(
+        &self,
+        out: &mut [u8],
+        scratch: &mut Scratch<GbPairMachine>,
+    ) -> Result<(), StateError> {
+        top_state::encode(&self.machine, Form::Positional, out, scratch)
+    }
+
+    /// Validate both seat state trees and peripheral state before changing either.
+    ///
+    /// # Errors
+    /// Rejects incompatible identity, schema, malformed data or inconsistent cuts.
+    pub fn gb_pair_decode(
+        &mut self,
+        bytes: &[u8],
+        scratch: &mut Scratch<GbPairMachine>,
+    ) -> Result<(), StateError> {
+        if bytes.len() != self.gb_pair_state_len() {
+            return Err(StateError::Layout);
+        }
+        top_state::decode_checked(
+            &mut self.machine,
+            Form::Positional,
+            bytes,
+            scratch,
+            GbPairMachine::validate_cut,
+        )?;
+        self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        Ok(())
+    }
+}
+
+impl GbPairMachine {
+    fn new(boards: [Machine; 2], options: GbPairOptions) -> Self {
+        let params = boards.each_ref().map(|board| board.parameters);
+        let drives = Drives::sample(&boards, [None; 2]);
+        Self {
+            config: (params, options),
+            boards,
+            bridge: Bridge {
+                drives,
+                ..Bridge::default()
+            },
+            infrared: IrMedium {
+                light: drives.light,
+                ..IrMedium::default()
+            },
+            panels: [PanelState::default(); 2],
+            pictures: core::array::from_fn(|i| {
+                core::array::from_fn(|key| {
+                    let mut buffer = MemBlock::new(
+                        MemId {
+                            path: [seat_path(i), 0xff, 0, 0],
+                            key: if key == 0 { 1 } else { 2 },
+                        },
+                        MemClass::Volatile,
+                        PANEL_BYTES,
+                    );
+                    let written = buffer.write(0, BLANK_PANEL.as_flattened());
+                    debug_assert!(written);
+                    buffer
+                })
+            }),
+            printer: Printer::default(),
+            image: matches!(options.serial, SerialTopology::Printer(_)).then(|| {
+                MemBlock::new(
+                    MemId {
+                        path: *b"PT\0\0",
+                        key: 1,
+                    },
+                    MemClass::Volatile,
+                    PRINTER_RAM,
+                )
+            }),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn internal_master_receives_zero_from_a_disarmed_internal_peer() {
+        let drives = Drives {
+            data: [Drives::ARMED | Drives::INTERNAL, Drives::INTERNAL | 1],
+            ..Drives::default()
+        };
+        let mut master = GbSerialState::cold();
+        master.write_sb(0xff);
+        assert!(!master.write_sc(0x81, false));
+        for bit in 0..8 {
+            master.incoming_line = drives.sample_peer(GbSeat::A);
+            assert!(!master.tick_divider_edge());
+            assert_eq!(master.tick_divider_edge(), bit == 7);
+        }
+        assert_eq!(master.read_sb(), 0);
+    }
+
+    fn exchange(
+        printer: &mut Printer,
+        image: &mut MemBlock,
+        at: &mut u64,
+        byte: u8,
+    ) -> (u8, Option<PrintedPage>) {
+        let mut reply = 0;
+        let mut page = None;
+        for shift in (0..8).rev() {
+            reply = (reply << 1) | u8::from(printer.reply());
+            *at += 2048;
+            let printed = printer.shift(byte >> shift & 1 != 0, *at, GbSeat::A, image);
+            page = page.or(printed);
+        }
+        (reply, page)
+    }
+
+    fn packet(
+        printer: &mut Printer,
+        image: &mut MemBlock,
+        at: &mut u64,
+        payload: &[u8],
+        corrupt: bool,
+    ) -> (u8, Option<PrintedPage>) {
+        for byte in [0x88, 0x88, 0x33] {
+            assert_eq!(exchange(printer, image, at, byte).0, 0);
+        }
+        let sum = payload.iter().map(|&b| u16::from(b)).sum::<u16>() ^ u16::from(corrupt);
+        for &byte in payload.iter().chain(&sum.to_le_bytes()) {
+            assert_eq!(exchange(printer, image, at, byte).0, 0);
+        }
+        assert_eq!(exchange(printer, image, at, 0).0, 0x81);
+        exchange(printer, image, at, 0)
+    }
+
+    #[test]
+    fn printer_rejects_bad_checksum_and_maps_rle_tiles_at_the_status_byte() {
+        let mut printer = Printer::default();
+        let mut image = MemBlock::new(
+            MemId {
+                path: *b"PT\0\0",
+                key: 1,
+            },
+            MemClass::Volatile,
+            PRINTER_RAM,
+        );
+        let mut at = 0;
+        let data = [4, 1, 6, 0, 0xff, 0xff, 0xff, 0xff, 0xbc, 0xff];
+        assert_eq!(
+            packet(&mut printer, &mut image, &mut at, &data, true),
+            (1, None)
+        );
+        assert_eq!(printer.saved, 0);
+        assert_eq!(
+            packet(&mut printer, &mut image, &mut at, &data, false),
+            (8, None)
+        );
+        let print = [2, 0, 4, 0, 1, 0x12, 0xe4, 0x40];
+        let (reply, page) = packet(&mut printer, &mut image, &mut at, &print, false);
+        assert_eq!(reply, 8);
+        let page = page.unwrap();
+        assert_eq!(
+            (page.at, page.height, page.margins),
+            (Time::gb(at), 8, 0x12)
+        );
+        assert_eq!(page.pixels, vec![3; 160 * 8]);
+        assert_eq!(printer.status, 6);
+        printer.advance(at + 16_777_216);
+        assert_eq!(printer.status, 4);
+    }
+
+    #[test]
+    fn ir_receivers_keep_warmup_and_fade_independent() {
+        let mut body = IrReceiver::default();
+        let mut cart = IrReceiver::default();
+        body.advance(68_096, true, false);
+        cart.advance(68_096, true, true);
+        assert!(body.senses(true, 4095));
+        assert!(!cart.senses(true, 0));
+        cart.advance(68_096, true, false);
+        assert!(cart.senses(true, 4095));
+        body.advance(68_096, false, false);
+        assert!(!body.senses(true, 0));
+    }
+}

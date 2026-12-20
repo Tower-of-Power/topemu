@@ -518,6 +518,11 @@ impl<B: GfxBackend> Runner<'_, B> {
             let explicit = resolution.provenance != top_content::FamilyProvenance::Header;
             return self.open_pocket(config, &key, rom, explicit);
         }
+        if resolution.family.is_game_boy() {
+            let config = config.unwrap_or(&defaults);
+            let explicit = resolution.provenance != top_content::FamilyProvenance::Header;
+            return self.open_gb(config, &key, rom, explicit);
+        }
         if resolution.family == top_content::Family::Snes {
             let config = config.unwrap_or(&defaults).clone();
             let path = path.to_path_buf();
@@ -591,6 +596,24 @@ impl<B: GfxBackend> Runner<'_, B> {
         explicit: bool,
     ) -> io::Result<()> {
         let desktop = crate::launch::ngp::headless(config, key, rom, explicit)?;
+        self.game = Some(GameRuntime::new(Runtime::spawn_with(
+            MonotonicClock::default(),
+            None,
+            RuntimeOptions::default(),
+            move |_| Ok(desktop),
+        )?));
+        self.field_step_only = true;
+        Ok(())
+    }
+
+    fn open_gb(
+        &mut self,
+        config: &top_runtime::config::Config,
+        key: &str,
+        rom: Vec<u8>,
+        explicit: bool,
+    ) -> io::Result<()> {
+        let desktop = crate::launch::gb::headless(config, key, rom, explicit)?;
         self.game = Some(GameRuntime::new(Runtime::spawn_with(
             MonotonicClock::default(),
             None,

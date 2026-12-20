@@ -487,3 +487,90 @@ fn pass_smoke<I: input::InputProvider + Clone + 'static>(app: &mut Desktop<I>) {
     );
     frame.textures.clear();
 }
+
+#[test]
+fn ngcd_universe_card_prep_guards_and_completion_notices() {
+    use top_content::firmware::ngcd::{Board, Profile, Region};
+
+    let root = Scratch::new("ngcd-card-prep");
+    let saves = root.0.join("saves");
+    let cdz_jp = Profile {
+        board: Board::Cdz,
+        region: Region::Japan,
+    };
+    assert!(top_runtime::ngcd_card_is_blank(&saves, cdz_jp).unwrap());
+
+    let mut prepared = [0u8; top_core::ngcd::CARD_LEN];
+    prepared[2] = 0x02;
+    let card_path =
+        top_runtime::save_prepared_ngcd_card_if_blank(&saves, cdz_jp, &prepared).unwrap();
+    assert_eq!(
+        card_path.file_name().and_then(|name| name.to_str()),
+        Some("ngcd-cdz-jp.srm")
+    );
+    assert!(!top_runtime::ngcd_card_is_blank(&saves, cdz_jp).unwrap());
+    let refused =
+        top_runtime::save_prepared_ngcd_card_if_blank(&saves, cdz_jp, &prepared).unwrap_err();
+    assert_eq!(refused.kind(), io::ErrorKind::AlreadyExists);
+
+    let mut app = desktop(&root.0.join("config"));
+    app.config
+        .settings
+        .options
+        .insert("ngcd_model".into(), "cdz".into());
+    app.config
+        .settings
+        .options
+        .insert("ngcd_bios".into(), "universe".into());
+    let bios_dir = root.0.join("empty-bios");
+    fs::create_dir_all(&bios_dir).unwrap();
+    let staged = launch::ngcd::stage_universe_card_prep(
+        &app.config.settings,
+        "",
+        &bios_dir,
+        root.0.join("fresh-saves"),
+    );
+    assert!(staged.is_err());
+
+    // Refuse duplicate start while a preparation job is in flight.
+    let (tx, rx) = mpsc::channel();
+    app.ngcd_card_prep = Some(rx);
+    app.settings_edit(SettingsEdit::PrepareNgcdUniverseCard, &[]);
+    assert!(
+        app.notice
+            .as_ref()
+            .is_some_and(|(msg, _)| msg.contains("already in progress"))
+    );
+
+    // Delivering success clears the job and reports the prepared card name.
+    tx.send(Ok(card_path)).unwrap();
+    assert!(app.poll_choices());
+    assert!(app.ngcd_card_prep.is_none());
+    assert!(app.notice.as_ref().is_some_and(|(msg, _)| {
+        msg.contains("ngcd-cdz-jp.srm") && msg.contains("Universe BIOS on CDZ")
+    }));
+
+    // Delivering an error clears the job and reports the failure message.
+    let (tx, rx) = mpsc::channel();
+    app.ngcd_card_prep = Some(rx);
+    tx.send(Err("card was modified".into())).unwrap();
+    assert!(app.poll_choices());
+    assert!(app.ngcd_card_prep.is_none());
+    assert!(
+        app.notice
+            .as_ref()
+            .is_some_and(|(msg, _)| msg.contains("card was modified"))
+    );
+
+    // Dropping the worker channel clears the job and reports an unexpected stop.
+    let (tx, rx) = mpsc::channel();
+    app.ngcd_card_prep = Some(rx);
+    drop(tx);
+    assert!(app.poll_choices());
+    assert!(app.ngcd_card_prep.is_none());
+    assert!(
+        app.notice
+            .as_ref()
+            .is_some_and(|(msg, _)| msg.contains("stopped unexpectedly"))
+    );
+}

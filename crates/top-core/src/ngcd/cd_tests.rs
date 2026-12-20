@@ -269,6 +269,7 @@ impl Observer for CdTrace {
             event,
             Event::NgcdCdda { .. }
                 | Event::NgcdSector { .. }
+                | Event::NgcdAudioSector { .. }
                 | Event::NgcdCommunication { .. }
                 | Event::NgcdResponse { .. }
         ) {
@@ -436,7 +437,7 @@ fn audio_disc_probe_is_silent_until_the_player_starts_track_one() {
             Event::NgcdCdda { sample, .. } if *sample != [0; 2]
         )));
         let blocks = trace.obs.0.iter().filter_map(|e| match e {
-            Event::NgcdSector { lba, .. } => Some(*lba),
+            Event::NgcdAudioSector { lba, .. } => Some(*lba),
             _ => None,
         });
         assert!(blocks.eq([13, 14]));
@@ -459,33 +460,37 @@ fn audio_disc_probe_is_silent_until_the_player_starts_track_one() {
 
 #[test]
 fn audio_probe_inserts_sync_and_reports_failed_blocks_until_disabled() {
-    // the NGCD drive spec (`crates/top-core/src/ngcd/drive.rs`) §2.3. SYDEN alone hunts for a real pattern. SYIEN adds
-    // periodic boundaries even when the input never contained one.
+    // See decoder.rs §2.3. SYDEN alone hunts for a real pattern. With SYDEN
+    // and SYIEN both set, protected sync adds periodic boundaries.
     for board in [Board::Front, Board::EarlyTop, Board::Cdz] {
         let (mut sys, _) = cd_boot(board, &STOP_CPU, false);
         let mut slot = sys.slot();
+        let mut trace = Inspect::trace(CdTrace::default(), TableKind::Fast);
         let m = &mut sys.machine.sys;
         write(m, 0xff_0002, Size::Word, 0x0550);
         dec_write(m, 1, 0xe2);
         dec_write(m, 10, 0xa7);
-        dec_write(m, 11, 0x70);
         send(m, [3, 0, 0, 0, 0, 2, 1, 3, 0, 0], 0);
-        run(&mut sys, &mut Play, Grid::CDDA_SECTOR + 1, &mut slot);
-        let m = &mut sys.machine.sys;
-        assert_eq!(dec_read(m, 1), 0xfd);
-        assert_eq!(dec_read(m, 8), 0);
-        dec_write(m, 11, 0xf0);
-        for n in 2..=3 {
+        for (n, ctrl1) in [(1, 0x70), (2, 0xb0)] {
+            dec_write(&mut sys.machine.sys, 11, ctrl1);
             let at = n * Grid::CDDA_SECTOR;
-            run(&mut sys, &mut Play, at, &mut slot);
+            run(&mut sys, &mut trace, at + 1, &mut slot);
+            let m = &mut sys.machine.sys;
+            assert_eq!(dec_read(m, 1), 0xfd, "CTRL1={ctrl1:#04x}");
+            assert_eq!([8, 9].map(|i| dec_read(m, i)), [0, 0], "CTRL1={ctrl1:#04x}");
+        }
+        dec_write(&mut sys.machine.sys, 11, 0xf0);
+        for n in 3..=4 {
+            let at = n * Grid::CDDA_SECTOR;
+            run(&mut sys, &mut trace, at, &mut slot);
             assert_eq!(dec_read(&mut sys.machine.sys, 1), 0xfd);
-            run(&mut sys, &mut Play, at + 1, &mut slot);
+            run(&mut sys, &mut trace, at + 1, &mut slot);
             let m = &mut sys.machine.sys;
             assert_eq!(m.controls.irq.acknowledge(2), Some(0x15));
             assert_eq!(dec_read(m, 1), 0xdd);
             assert_eq!(dec_read(m, 12), 0x21); // NOSYNC + UCEBLK, no ILSYNC or CRCOK
             let pt = u16::from_le_bytes([dec_read(m, 8), dec_read(m, 9)]);
-            assert_eq!(pt, u16::try_from(n - 1).unwrap() * 2352);
+            assert_eq!(pt, u16::try_from(n - 2).unwrap() * 2352);
             let frame = FIRST + 12 + u32::try_from(n).unwrap();
             let [left, right] = audio_at(frame, 3);
             // ECMA-130 Annex B starts with 01 80 00 60 at byte 12.
@@ -503,8 +508,29 @@ fn audio_probe_inserts_sync_and_reports_failed_blocks_until_disabled() {
             write(m, 0xff_000f, Size::Byte, 0x20);
         }
         dec_write(&mut sys.machine.sys, 10, 0);
-        run(&mut sys, &mut Play, 4 * Grid::CDDA_SECTOR + 1, &mut slot);
+        run(&mut sys, &mut trace, 5 * Grid::CDDA_SECTOR + 1, &mut slot);
         assert_eq!(dec_read(&mut sys.machine.sys, 1), 0xfd);
+
+        let publications: Vec<_> = trace
+            .obs
+            .0
+            .iter()
+            .copied()
+            .filter(|e| matches!(e, Event::NgcdAudioSector { .. } | Event::NgcdSector { .. }))
+            .collect();
+        assert_eq!(
+            publications,
+            [
+                Event::NgcdAudioSector {
+                    at: 3 * Grid::CDDA_SECTOR,
+                    lba: 15,
+                },
+                Event::NgcdAudioSector {
+                    at: 4 * Grid::CDDA_SECTOR,
+                    lba: 16,
+                },
+            ]
+        );
     }
 }
 
@@ -647,6 +673,39 @@ fn playback_seek_skip_pause_and_file_restore_keep_native_cursor_and_mix() {
 }
 
 #[test]
+fn mode1_publication_is_independent_of_sync_insertion() {
+    let raw = mode1();
+    let mut expected_ram = vec![0; decoder::DECODER_LEN];
+    let start = 0x0930 - 12; // Initial WA points to the header, after the sync field.
+    expected_ram[start..start + raw.len()].copy_from_slice(&raw);
+
+    for ctrl1 in [0x30, 0x70, 0xf0] {
+        let (mut sys, _) = cd_boot(Board::EarlyTop, &STOP_CPU, true);
+        let mut slot = sys.slot();
+        let m = &mut sys.machine.sys;
+        dec_write(m, 1, 0xe2);
+        dec_write(m, 10, 0xa7);
+        dec_write(m, 11, ctrl1);
+        send(m, track_cmd(1), 0);
+        run(&mut sys, &mut Play, Grid::DATA_SECTOR + 1, &mut slot);
+
+        let m = &mut sys.machine.sys;
+        assert_eq!(
+            m.memory.ram[board::DECODER_RAM].bytes(),
+            expected_ram.as_slice(),
+            "CTRL1={ctrl1:#04x}"
+        );
+        assert_eq!(dec_read(m, 1), 0xdd); // Active-low DECI before reading STAT3.
+        assert_eq!([4, 5, 6, 7].map(|i| dec_read(m, i)), [0, 2, 0, 1]);
+        assert_eq!([8, 9].map(|i| dec_read(m, i)), [0x30, 0x09]);
+        assert_eq!([10, 11].map(|i| dec_read(m, i)), [0x60, 0x12]);
+        let status = [12, 13, 14, 15].map(|i| dec_read(m, i));
+        assert_eq!(status, [0x80, 0, 0x10, 0]);
+        assert_eq!(dec_read(m, 1), 0xfd);
+    }
+}
+
+#[test]
 fn decoder_owns_wrapped_publication_transfer_and_irq_lifetimes() {
     let (mut sys, _) = cd_boot(Board::Cdz, &STOP_CPU, true);
     let mut slot = sys.slot();
@@ -781,7 +840,9 @@ fn open_wins_over_sector_and_sample_with_ordered_manifest_swaps() {
                 pcm_to(&mut sys, &mut trace, &mut slot, t, &mut pcm);
                 pcm_to(&mut sys, &mut trace, &mut slot, t + 1, &mut pcm);
                 let event_on_t = trace.obs.0.iter().any(|e| match e {
-                    Event::NgcdCdda { at, .. } | Event::NgcdSector { at, .. } => *at == t,
+                    Event::NgcdCdda { at, .. }
+                    | Event::NgcdSector { at, .. }
+                    | Event::NgcdAudioSector { at, .. } => *at == t,
                     _ => false,
                 });
                 assert_eq!(event_on_t, open > t);
@@ -997,6 +1058,7 @@ fn event_at(event: Event) -> u64 {
         Event::NgcdResponse { at, .. }
         | Event::NgcdCommunication { at }
         | Event::NgcdCdda { at, .. }
+        | Event::NgcdAudioSector { at, .. }
         | Event::NgcdSector { at, .. } => at,
         _ => unreachable!("CD trace only records drive events"),
     }

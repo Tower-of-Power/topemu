@@ -1,21 +1,23 @@
 // SPDX-License-Identifier: MPL-2.0
 //! `Composition` for `System<Nes>`, frame cuts, and ADR-0013 stoppable execution.
 
-use alloc::vec::Vec;
+use alloc::{boxed::Box, vec::Vec};
 use core::{convert::Infallible, num::NonZeroU64};
-use sha2::{Digest, Sha256};
 use top_6502::{DebugPokeError, DebugRegister, Registers};
 use top_bus::{Observer, SourceId, av};
 use top_state::{MachineIdentity, Slot, StateError, Synced};
 use top_time::{DomainId, NesTimebase, Time};
 
 use super::{
-    Nes,
+    Nes, NesBoardTrait,
     dma::{DmaState, DmcTransfer, ScriptedDmcRequester},
     machine::{NesMachine, NesPowerOnError, NesRasterPosition},
     nrom::NromCart,
     profile::NesConfig,
-    state::{Core1Snapshot, Core1SnapshotError, NesScalars},
+    state::{
+        BEHAVIOUR_EPOCH, BootIdentity, Core1Snapshot, Core1SnapshotError, HOST_EVENT_CAPACITY,
+        NesBootMedia, NesContinuation, NesHostEvent, NesHostEventError,
+    },
 };
 use crate::{
     Inspect, Play, Rewind, RuleMatch, RunOutcome, StopRequest, StopSite, System,
@@ -24,9 +26,6 @@ use crate::{
         TableKind, flatten, site_order, take_ties,
     },
 };
-
-const POLICY: &[u8] = b"NES/RP2A03-RP2A07/tie-v1/frame-cut-1/apu-mixer-1";
-const BEHAVIOUR_EPOCH: u32 = 2;
 
 static TABLE: ResourceTable = ResourceTable::exact::<1, { Resource::COUNT }>(|seed| seed);
 
@@ -46,8 +45,8 @@ impl Composition for Nes {
             .reference_bounds(from, target)
     }
 
-    fn scalar_seed(machine: &NesMachine) -> NesScalars {
-        machine.scalars()
+    fn scalar_seed(machine: &NesMachine) -> NesContinuation {
+        machine.continuation()
     }
 
     fn run<X: Exec>(machine: &mut NesMachine, exec: &mut Execution<'_, X>, from: u64) {
@@ -59,6 +58,22 @@ impl Composition for Nes {
 pub struct NesFrameWorkspace<'a> {
     pub recovery: &'a mut Slot<NesMachine>,
     pub equality: &'a mut Slot<NesMachine>,
+}
+
+/// Optional line-start and field-end stop rules.
+pub type NesFrameSteps<R> = (Option<(u16, RuleMatch<R>)>, Option<RuleMatch<R>>);
+
+struct DiscardOutput;
+
+impl av::FrameSink for DiscardOutput {
+    fn span(&mut self, _: av::Span, _: &[av::PixelCode]) {}
+}
+
+impl Rewind for DiscardOutput {
+    type Mark = ();
+
+    fn mark(&mut self) {}
+    fn rewind(&mut self, (): &()) {}
 }
 
 /// Result of a bounded NES frame run.
@@ -94,8 +109,46 @@ impl System<Nes> {
         cart: NromCart,
         instance: NonZeroU64,
     ) -> Result<Self, NesPowerOnError> {
-        let fingerprint = compute_fingerprint(config, &cart);
-        let machine = NesMachine::cold(config, cart)?;
+        Self::nes_power_on_media(
+            config,
+            cart,
+            NesBootMedia {
+                patch_digests: &[],
+                battery_ram: None,
+            },
+            instance,
+        )
+    }
+
+    /// Power on with the resolved patch chain and optional initial battery RAM.
+    ///
+    /// # Errors
+    /// Refuses invalid boot configuration and mismatched battery RAM geometry.
+    pub fn nes_power_on_media(
+        config: NesConfig,
+        mut cart: NromCart,
+        media: NesBootMedia<'_>,
+        instance: NonZeroU64,
+    ) -> Result<Self, NesPowerOnError> {
+        if let Some(bytes) = media.battery_ram {
+            let battery = cart.battery();
+            let ram = cart
+                .prg_ram_block_mut()
+                .filter(|ram| battery && ram.len() == bytes.len())
+                .ok_or(NesPowerOnError::State(StateError::Layout))?;
+            let written = ram.write(0, bytes);
+            debug_assert!(written);
+            cart.clear_nvram_dirty();
+        }
+        let identity = BootIdentity::new(config, &cart, media.patch_digests)?;
+        let fingerprint = identity.fingerprint();
+        let initial_battery_ram = cart
+            .prg_ram_block()
+            .filter(|_| cart.battery())
+            .map(|block| Box::from(block.bytes()));
+        let mut machine = NesMachine::cold(config, cart)?;
+        machine.boot_identity = Some(identity);
+        machine.initial_battery_ram = initial_battery_ram;
         let mut synced = Synced::new(
             machine,
             instance,
@@ -104,7 +157,7 @@ impl System<Nes> {
                 behaviour_epoch: BEHAVIOUR_EPOCH,
                 tables: TABLE.fingerprint(),
                 continuations: &[],
-                host_event_capacity: 0,
+                host_event_capacity: HOST_EVENT_CAPACITY,
             },
         )
         .map_err(NesPowerOnError::State)?;
@@ -129,12 +182,46 @@ impl System<Nes> {
         if target != from {
             self.machine.begin_provisional();
             let mut run = Execution::new_reference(exec, target, Nes::table(TableKind::Fast));
+            let mut sink = av::AvSink {
+                video: &mut (),
+                audio: output,
+            };
             self.machine
                 .sys
-                .advance_with_audio(&mut run, from.edge, false, None, output);
+                .advance(&mut run, from.edge, false, None, &mut sink);
             self.machine.set_cut(target);
         }
         RunOutcome::Reached(target)
+    }
+
+    /// Admit a host input on the NES grid. Equal timestamps execute in
+    /// admission order at phase zero, before any guest edge at that tick.
+    ///
+    /// # Errors
+    /// Refuses unsupported ports or controls, foreign or past cuts, and a full queue.
+    pub fn nes_push_event(
+        &mut self,
+        at: Time,
+        event: NesHostEvent,
+    ) -> Result<(), NesHostEventError> {
+        let cut = self.cut();
+        let m = &mut self.machine.sys;
+        m.host.admit(at, cut, event, m.config.profile)?;
+        self.debug_admissions = self.debug_admissions.wrapping_add(1);
+        Ok(())
+    }
+
+    /// Working battery RAM at this cut. A session confirms it only after
+    /// retained execution.
+    #[must_use]
+    pub fn nes_battery_ram(&self) -> Option<&[u8]> {
+        self.machine
+            .sys
+            .cart
+            .nrom()
+            .filter(|cart| cart.battery())?
+            .prg_ram_block()
+            .map(top_state::MemBlock::bytes)
     }
 
     /// Apply a console warm reset (`S-NES-SYS` §6).
@@ -166,6 +253,24 @@ impl System<Nes> {
     #[must_use]
     pub const fn nes_config(&self) -> NesConfig {
         self.machine.sys.config()
+    }
+
+    /// Current held pre-routing expansion-audio stem (signed Q15).
+    #[must_use]
+    pub const fn nes_expansion_sample(&self) -> i16 {
+        self.machine.sys.expansion_sample()
+    }
+
+    /// Update the held expansion-audio stem routed through the console's
+    /// expansion-audio profile and versioned mixer (ADR-0029 §5.2).
+    pub fn nes_set_expansion_sample(&mut self, sample: i16) {
+        self.machine.sys.set_expansion_sample(sample);
+    }
+
+    /// 128-bit compatibility identity fingerprint bound into `MachineIdentity`.
+    #[must_use]
+    pub const fn nes_identity_fingerprint(&self) -> [u8; 16] {
+        self.machine.identity_fingerprint()
     }
 
     /// Active Ricoh 6502 registers.
@@ -362,7 +467,14 @@ impl System<Nes> {
     where
         O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
     {
-        self.run_observed(exec, target, workspace, false, None, None)
+        self.run_observed(
+            exec,
+            target,
+            workspace,
+            false,
+            (None, None),
+            &mut DiscardOutput,
+        )
     }
 
     /// Advance up to the next exclusive `VBlank` frame cut or `horizon`,
@@ -379,8 +491,29 @@ impl System<Nes> {
     where
         O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
     {
+        self.nes_run_frame_stoppable_av(
+            exec,
+            horizon,
+            workspace,
+            (line_step, frame_step),
+            &mut DiscardOutput,
+        )
+    }
+
+    /// Stoppable field execution with a rewindable A/V output journal.
+    pub fn nes_run_frame_stoppable_av<O, R>(
+        &mut self,
+        exec: &mut Inspect<O>,
+        horizon: Time,
+        workspace: &mut NesFrameWorkspace<'_>,
+        steps: NesFrameSteps<R>,
+        output: &mut (impl av::FrameSink + Rewind),
+    ) -> NesFrameRun<R>
+    where
+        O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+    {
         let from = self.cut();
-        let outcome = self.run_observed(exec, horizon, workspace, true, line_step, frame_step);
+        let outcome = self.run_observed(exec, horizon, workspace, true, steps, output);
         let frame_cut = match &outcome {
             RunOutcome::Reached(cut) | RunOutcome::Stopped { cut, .. } => {
                 cut.edge > from.edge && self.at_vblank_frame_cut(*cut)
@@ -403,14 +536,18 @@ impl System<Nes> {
         m.board.next_ppu_dot_at == cut.edge && m.ppu.state.line == raster && m.ppu.state.dot == 0
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "The transactional passes share one entry mark."
+    )]
     fn run_observed<O, R>(
         &mut self,
         exec: &mut Inspect<O>,
         horizon: Time,
         workspace: &mut NesFrameWorkspace<'_>,
         stop_on_frame_cut: bool,
-        line_step: Option<(u16, RuleMatch<R>)>,
-        frame_step: Option<RuleMatch<R>>,
+        (line_step, frame_step): NesFrameSteps<R>,
+        output: &mut (impl av::FrameSink + Rewind),
     ) -> RunOutcome<R>
     where
         O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
@@ -443,27 +580,25 @@ impl System<Nes> {
             }
         }
 
-        let stop_on_line = line_step.as_ref().map(|&(raster, _)| raster);
+        let stop_on_line = line_step.as_ref().map(|(raster, _)| *raster);
         let table = Nes::table(exec.table);
         let entry = RunMark::take(exec);
+        let output_mark = output.mark();
         let mut run = Execution::new_reference(exec, horizon, table);
         run.pass = Pass::Armed;
         run.from = from.edge;
         run.with_matches();
         self.machine.begin_provisional();
-        self.machine.sys.advance(
-            &mut run,
-            from.edge,
-            stop_on_frame_cut,
-            stop_on_line,
-            &mut (),
-        );
+        self.machine
+            .sys
+            .advance(&mut run, from.edge, stop_on_frame_cut, stop_on_line, output);
         let cut = Time::nes(run.stop_at);
         let mut ties = Vec::new();
         take_ties(&mut run.requests, cut.edge, &mut ties);
 
         if run.through.is_some_and(|at| at >= cut.edge) {
             entry.restore(run.exec);
+            output.rewind(&output_mark);
             if let Err(err) = top_state::load(&mut self.machine, workspace.recovery) {
                 return RunOutcome::StateError(err);
             }
@@ -477,7 +612,7 @@ impl System<Nes> {
                 from.edge,
                 stop_on_frame_cut,
                 stop_on_line,
-                &mut (),
+                output,
             );
             ties.retain(|hit| hit.at.edge < cut.edge);
         }
@@ -486,6 +621,7 @@ impl System<Nes> {
         let exec = run.exec;
         if let Err(error) = self.equal_cut(exec, cut, workspace.equality, &mut ties) {
             entry.restore(exec);
+            output.rewind(&output_mark);
             return RunOutcome::StateError(
                 top_state::load(&mut self.machine, workspace.recovery)
                     .err()
@@ -571,11 +707,7 @@ impl System<Nes> {
                 activity: None,
             });
         }
-        stops.sort_by_key(|s| (s.at.edge, site_order(s.site), s.occurrence, s.rule_id));
-        stops.dedup_by(|a, b| {
-            (a.source, a.at, a.site, a.occurrence, a.rule_id)
-                == (b.source, b.at, b.site, b.occurrence, b.rule_id)
-        });
+        order_stops(&mut stops);
         if stops.is_empty() {
             RunOutcome::Reached(cut)
         } else {
@@ -584,32 +716,29 @@ impl System<Nes> {
     }
 }
 
-fn compute_fingerprint(config: NesConfig, cart: &NromCart) -> [u8; 16] {
-    let digest = Sha256::new()
-        .chain_update(POLICY)
-        .chain_update([
-            config.profile as u8,
-            u8::from(config.initial_put_phase),
-            config.initial_ppu_alignment,
-            config.nrom_prg_ram as u8,
-            cart.mirroring() as u8,
-            u8::from(cart.battery()),
-            u8::from(cart.has_chr_ram()),
-        ])
-        .chain_update(config.ram_pattern.identity_bytes())
-        .chain_update(
-            u64::try_from(cart.prg_len())
-                .unwrap_or_default()
-                .to_le_bytes(),
-        )
-        .chain_update(
-            u64::try_from(cart.prg_ram_len())
-                .unwrap_or_default()
-                .to_le_bytes(),
-        )
-        .chain_update(cart.payload_sha256())
-        .finalize();
-    let mut out = [0u8; 16];
-    out.copy_from_slice(&digest[..16]);
-    out
+fn order_stops<R>(stops: &mut Vec<StopRequest<R>>) {
+    stops.sort_by_key(|s| (s.at.edge, site_order(s.site), s.occurrence, s.rule_id));
+    stops.dedup_by(|a, b| {
+        (a.source, a.at, a.site, a.occurrence, a.rule_id)
+            == (b.source, b.at, b.site, b.occurrence, b.rule_id)
+    });
+}
+
+#[cfg(test)]
+pub(crate) fn compute_fingerprint(config: NesConfig, cart: &NromCart) -> [u8; 16] {
+    BootIdentity::new(config, cart, &[])
+        .expect("valid NROM identity")
+        .fingerprint()
+}
+
+#[cfg(test)]
+pub(crate) fn compute_fingerprint_from_identity(
+    config_identity: [u8; 15],
+    cart: &NromCart,
+) -> [u8; 16] {
+    let profile = super::NesConsoleProfile::from_u8(config_identity[0])
+        .expect("valid fixture console profile");
+    BootIdentity::new(NesConfig::new(profile), cart, &[])
+        .expect("valid NROM identity")
+        .fingerprint_with_config(config_identity)
 }

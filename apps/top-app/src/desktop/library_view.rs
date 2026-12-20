@@ -45,6 +45,8 @@ fn system_label(disc: Option<ListedDisc>, game: &Listed, paired: bool) -> Option
         _ if game.family == Some(top_content::Family::NeoGeo) => "Neo Geo",
         _ if game.family == Some(top_content::Family::NeoGeoPocket) => "Pocket",
         _ if game.family == Some(top_content::Family::NeoGeoPocketColor) => "Pocket Color",
+        _ if game.family == Some(top_content::Family::GameBoy) => "GB",
+        _ if game.family == Some(top_content::Family::GameBoyColor) => "GBC",
         _ => top_runtime::content::family_label(game.family?),
     };
     Some(label.into())

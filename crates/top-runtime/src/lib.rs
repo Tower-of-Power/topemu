@@ -15,6 +15,7 @@ pub mod gb;
 pub mod gb_camera;
 pub mod gb_tilt;
 pub mod gdb;
+pub mod launch;
 pub use top_content::firmware;
 mod bram_backup;
 pub mod input;
@@ -40,12 +41,14 @@ pub mod x32cd;
 
 pub use achievements::AchievementHook;
 pub use audio::{
-    AudioBand, AudioConfig, AudioDevice, AudioFamily, AudioMonitor, AudioOutput, AudioStatus,
-    MasterVolume, NullAudioDevice, StereoFrame,
+    AudioBand, AudioBufferTarget, AudioConfig, AudioDevice, AudioFamily, AudioMonitor, AudioOutput,
+    AudioStatus, AudioTargetFallback, MasterVolume, NullAudioDevice, StereoFrame,
 };
 pub use clock::{Clock, MonotonicClock};
 pub use events::EventReceiver;
-pub use io_worker::{atomic_replace, save_error_path};
+pub use io_worker::{
+    atomic_replace, ngcd_card_is_blank, save_error_path, save_prepared_ngcd_card_if_blank,
+};
 pub use mdcd::{MdCdLaunch, PreparedMdCd, build_mdcd_session, companion_cue};
 pub use ngp_desktop::{
     CartridgeFacts as NgpCartridgeFacts, CartridgeProblem as NgpCartridgeProblem, ConsoleOff,
@@ -113,6 +116,8 @@ pub enum Command {
     SetPlayback(PlaybackConfig),
     /// Change final device output gain, including audio already queued.
     SetMasterVolume(MasterVolume),
+    /// Change the requested host ring target without restarting playback.
+    SetAudioBufferTarget(AudioBufferTarget),
     RewindHold(bool),
     Input(HostEvent),
     /// Press or flip an Atari 2600 console switch from the next field cut.
@@ -336,6 +341,8 @@ pub struct Status {
     pub deadline: Option<Duration>,
     /// Content cadence reported by the running session.
     pub content_rate: Option<top_host_api::Ratio>,
+    /// Current software geometry and exact A/V rates.
+    pub av_info: Option<top_host_api::AvInfo>,
     pub pacing: PacingMode,
     /// Emulated seconds per host second, over the trailing host second.
     pub speed: f64,
@@ -546,6 +553,35 @@ impl Runtime {
             auxiliary,
             options,
             create,
+        )
+    }
+
+    /// Start a Lynx with independent per-profile EEPROM and NVRAM files.
+    /// The factory imports both files before the runtime publishes the session.
+    ///
+    /// # Errors
+    /// Reports save I/O, invalid audio settings or launch errors.
+    pub fn spawn_lynx(
+        clock: impl Clock + Send + 'static,
+        eeprom: Option<PathBuf>,
+        nvram: Option<PathBuf>,
+        options: RuntimeOptions,
+        create: impl FnOnce(top_session::LynxInitialSaves<'_>) -> io::Result<top_session::LynxSession>
+        + Send
+        + 'static,
+    ) -> io::Result<(Self, FrameReceiver)> {
+        if eeprom.is_some() && eeprom == nvram {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Lynx EEPROM and NVRAM require separate files",
+            ));
+        }
+        Self::spawn_with_auxiliary(
+            clock,
+            eeprom.map(driver::SavePath::Regular),
+            nvram.map(|path| (path, driver::AuxiliarySave::LynxNvram)),
+            options,
+            move |eeprom, nvram| create(top_session::LynxInitialSaves { eeprom, nvram }),
         )
     }
 

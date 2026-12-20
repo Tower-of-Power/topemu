@@ -271,6 +271,7 @@ impl SdlAudioOutput {
         let device = SdlAudioDevice {
             playback: owner.playback.clone(),
             rate,
+            buffer_frames: owner.buffer_samples,
         };
         Ok((owner, device))
     }
@@ -338,6 +339,7 @@ impl SdlAudioOutput {
 /// Keeps SDL audio alive on the main thread while the runtime owns the consumer.
 pub struct SdlAudio {
     playback: Shared,
+    /// Device buffer size reported by `SDL_GetAudioDeviceFormat`, in sample frames.
     buffer_samples: Option<u32>,
     /// The logical device the stream is on; `None` while suspended.
     output: Option<SdlAudioOutput>,
@@ -351,6 +353,7 @@ pub struct SdlAudio {
 pub struct SdlAudioDevice {
     playback: Shared,
     rate: NonZeroU32,
+    buffer_frames: Option<u32>,
 }
 
 /// Editor transport and its callback stream. The stream is retired before
@@ -512,6 +515,7 @@ impl SdlAudio {
         active_audio_driver()
     }
 
+    /// Device buffer size reported by SDL, in sample frames despite the legacy name.
     #[must_use]
     pub const fn buffer_samples(&self) -> Option<u32> {
         self.buffer_samples
@@ -689,6 +693,10 @@ impl SdlAudio {
 impl AudioDevice for SdlAudioDevice {
     fn sample_rate(&self) -> NonZeroU32 {
         self.rate
+    }
+
+    fn buffer_frames(&self) -> Option<u32> {
+        self.buffer_frames
     }
 
     fn start(&mut self, output: AudioOutput) {

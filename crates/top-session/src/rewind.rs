@@ -117,6 +117,18 @@ impl<P: RewindPicture> Ring<P> {
         }
     }
 
+    pub(crate) fn resize_limits(&mut self, bytes: usize, fields: usize) {
+        self.byte_limit = bytes;
+        self.field_limit = fields;
+        while self.bytes > self.byte_limit {
+            self.evict_for_memory();
+            if self.entries.is_empty() {
+                self.fork();
+            }
+        }
+        self.trim_length();
+    }
+
     pub(crate) fn clear(&mut self) {
         self.entries.clear();
         self.bytes = 0;

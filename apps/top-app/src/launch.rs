@@ -33,6 +33,7 @@ use crate::{
 };
 
 pub(crate) mod a2600;
+pub(crate) mod gb;
 pub(crate) mod mld;
 pub(crate) mod mode1;
 mod neo_symbols;
@@ -302,6 +303,7 @@ enum Launch {
     Md(Box<MdLaunch>),
     Sms(SmsLaunch),
     A2600(Box<a2600::A2600Launch>),
+    Gb(Box<gb::GbStart>),
     Ngp(Box<ngp::NgpStart>),
     NeoGeo(Box<neogeo::NeoGeoStart>),
     Snes(Box<snes::SnesStart>),
@@ -1291,10 +1293,13 @@ fn stage_bytes_with_key(
     if resolution.family.is_pocket() {
         return ngp::stage(config, folders, source, key, bytes, resolution);
     }
+    if resolution.family.is_game_boy() {
+        return gb::stage(config, folders, source, key, bytes, resolution);
+    }
     if resolution.family == Family::Snes {
         return snes::stage(config, folders, source, key, bytes, resolution);
     }
-    if resolution.family.is_game_boy() || resolution.family == Family::Lynx {
+    if resolution.family == Family::Lynx {
         return Err(refuse(
             Some(&key),
             load_error::unsupported_family(top_session::UnsupportedCartridgeFamily(
@@ -1889,6 +1894,10 @@ impl Staged {
             Launch::Ngcd(media) => return media.diagnostic_media(),
             Launch::Mld(media) => return media.diagnostic_media(),
             Launch::A2600(a2600) => info.region = Some(a2600.region()),
+            Launch::Gb(gb) => {
+                info.region = Some(gb.console().into());
+                info.firmware.push(gb.diagnostic_firmware());
+            }
             Launch::Ngp(ngp) => info.region = Some(ngp.console().into()),
             Launch::NeoGeo(ng) => return ng.diagnostic_media(),
             Launch::Snes(snes) => return snes.diagnostic_media(),
@@ -2044,8 +2053,8 @@ impl Staged {
                     path: &self.source.path,
                 })
             }
-            // ADR-0022 §4: MLD has no RA console ID; Neo Geo is deferred to #960.
-            Launch::Mld(_) | Launch::NeoGeo(_) => None,
+            // ADR-0022 §4: MLD has no RA console ID; Neo Geo is deferred to #960; GB RA memory map lands separately.
+            Launch::Mld(_) | Launch::NeoGeo(_) | Launch::Gb(_) => None,
             Launch::Md(_) => Some(AchievementMedia::Cartridge {
                 console: if self.family == Family::S32x {
                     AchievementConsole::Sega32x
@@ -2160,6 +2169,7 @@ impl Staged {
             | Launch::Mld(_)
             | Launch::Sms(_)
             | Launch::A2600(_)
+            | Launch::Gb(_)
             | Launch::Ngp(_)
             | Launch::NeoGeo(_)
             | Launch::Snes(_)
@@ -2182,6 +2192,7 @@ impl Staged {
             | Launch::Mld(_)
             | Launch::Md(_)
             | Launch::A2600(_)
+            | Launch::Gb(_)
             | Launch::Ngp(_)
             | Launch::NeoGeo(_)
             | Launch::Snes(_)
@@ -2249,6 +2260,17 @@ impl Staged {
                 )));
             }
             return a2600
+                .spawn(clock, options, save_path, bytes)
+                .map(GameRuntime::new)
+                .map_err(|error| self.refusal(&error));
+        }
+        if let Launch::Gb(gb) = &self.launch {
+            if media.is_some() {
+                return Err(self.refusal(&io::Error::other(
+                    "A Game Boy cartridge cannot start with a companion disc.",
+                )));
+            }
+            return gb
                 .spawn(clock, options, save_path, bytes)
                 .map(GameRuntime::new)
                 .map_err(|error| self.refusal(&error));

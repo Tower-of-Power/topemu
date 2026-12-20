@@ -1,11 +1,16 @@
 // SPDX-License-Identifier: MPL-2.0
-//! CORE1 raster timing and the watchdog baseline (CLIO §§3, 5).
+//! Raster timing, VDLP scanline/dot synchronization and watchdog baseline (CLIO §§3, 5).
+
+use top_bus::av::PixelCode;
 
 use crate::Clio;
-use crate::state::LINE_MASK;
+use crate::state::{ClioStandard, LINE_MASK};
+use crate::vdlp::{VdlpDot, VdlpLine, VdlpState};
 
 const VINT_FIRST_DOT: u16 = 4;
 const VINT_LAST_DOT: u16 = 6;
+const DISPLAY_PAL_SELECT: u32 = 1 << 27;
+const DISPLAY_SPECIAL_640: u32 = 1 << 26;
 pub(crate) const WDOG_EXPIRY: u8 = 10;
 
 /// Pulses observed during a raster advance. Batched advances combine pulses
@@ -42,6 +47,12 @@ impl ClioSyncEvents {
 }
 
 impl Clio {
+    /// Configured video standard (`Ntsc` or `Pal`).
+    #[must_use]
+    pub const fn standard(&self) -> ClioStandard {
+        self.state.standard
+    }
+
     /// Returns the number of dots in each line of the configured standard.
     #[must_use]
     pub const fn line_dots(&self) -> u16 {
@@ -54,9 +65,229 @@ impl Clio {
         self.state.standard.field_lines(self.state.f0_odd)
     }
 
+    /// Current horizontal dot counter (`HCNT`, `0..line_dots`).
+    #[must_use]
+    pub const fn hcnt(&self) -> u16 {
+        self.state.hcnt
+    }
+
+    /// Current vertical line counter (`VCNT[10:0]`).
+    #[must_use]
+    pub const fn vcnt(&self) -> u16 {
+        self.state.vcnt
+    }
+
+    /// Current interlaced field parity (`false` = even, `true` = odd).
+    #[must_use]
+    pub const fn f0_odd(&self) -> bool {
+        self.state.f0_odd
+    }
+
+    /// Current `HDELAY` (`0x0080`) register byte.
+    #[must_use]
+    pub const fn hdelay(&self) -> u8 {
+        self.state.hdelay
+    }
+
+    /// Whether the encoder dot at the current `(vcnt, hcnt)` has been emitted.
+    #[must_use]
+    pub const fn dot_emitted(&self) -> bool {
+        self.state.dot_emitted
+    }
+
+    /// Whether `VINT` has already been evaluated on the current scanline.
+    #[must_use]
+    pub const fn vint_sampled(&self) -> bool {
+        self.state.vint_sampled
+    }
+
+    /// Monotonic field counter incremented on every modeled field-start wrap.
+    #[must_use]
+    pub const fn field_index(&self) -> u64 {
+        self.state.field_index
+    }
+
+    /// Counter incremented on diagnostic `HCNT`/`VCNT` writes for field alignment tracking.
+    #[must_use]
+    pub const fn raster_retime(&self) -> u32 {
+        self.state.raster_retime
+    }
+
+    /// Passive, side-effect-free view of the integrated VDLP state.
+    #[must_use]
+    pub const fn vdlp_state(&self) -> &VdlpState {
+        &self.state.vdlp
+    }
+
+    /// Current VDLP display control word with retain selectors resolved.
+    #[must_use]
+    pub const fn vdlp_display_control(&self) -> u32 {
+        self.state.vdlp.display_control()
+    }
+
+    /// Last loaded 10-bit VDLP encoder control latch.
+    #[must_use]
+    pub const fn vdlp_encoder_control(&self) -> u16 {
+        self.state.vdlp.encoder_control()
+    }
+
+    /// Whether the current scanline has an active VDL-driven VDLP line open.
+    #[must_use]
+    pub const fn vdlp_line_active(&self) -> bool {
+        self.state.vdlp_line_active
+    }
+
+    /// Latched active-pixel horizontal start dot for the current scanline.
+    #[must_use]
+    pub const fn vdlp_h_start(&self) -> u16 {
+        self.state.vdlp_h_start
+    }
+
+    /// Number of active encoder dots on the current open VDLP line (`0` when inactive).
+    #[must_use]
+    pub const fn vdlp_active_dots(&self) -> u16 {
+        if self.state.vdlp_line_active {
+            self.state.vdlp.line_dots()
+        } else {
+            0
+        }
+    }
+
+    /// Whether `VCNT` lies in the modeled VDL-driven scanline region
+    /// (`5..261` NTSC, `8..312` PAL).
+    #[must_use]
+    pub const fn is_active_display_line(&self) -> bool {
+        let (start, end) = self.state.standard.vdl_line_range();
+        self.state.vcnt >= start && self.state.vcnt < end
+    }
+
+    /// Whether `VCNT` is the forced VDL transfer start line (`5` NTSC, `8` PAL).
+    #[must_use]
+    pub const fn is_vdl_start_line(&self) -> bool {
+        let (start, _) = self.state.standard.vdl_line_range();
+        self.state.vcnt == start
+    }
+
+    /// Returns whether VRAM serial scanout clocks are actively shifting bitmap
+    /// pixels on the current dot, making CPU SPORT transfers illegal (`ABORT` bit 8).
+    #[must_use]
+    pub const fn serial_clocks_active(&self) -> bool {
+        if !self.state.vdlp_line_active
+            || !self.state.vdlp.bitmap_enabled()
+            || self.state.vdlp.line_blank()
+        {
+            return false;
+        }
+        let end = self.state.vdlp_h_start + self.state.vdlp.line_dots();
+        self.state.hcnt >= self.state.vdlp_h_start && self.state.hcnt < end
+    }
+
+    /// Starts a scanline on the integrated VDLP at `hcnt == 0`, latching
+    /// geometry, `HDELAY` horizontal start, and any MADAM-transferred VDL entry.
+    ///
+    /// Returns `(source_width, bitmap_active)` so MADAM knows whether and how
+    /// many SAM pixels to capture from VRAM for this scanline.
+    pub fn begin_vdl_scanline(
+        &mut self,
+        entry: Option<&[u32]>,
+        video_dma_enabled: bool,
+        force_blank: bool,
+    ) -> (u16, bool) {
+        if !self.is_active_display_line() || force_blank {
+            self.state.vdlp_line_active = false;
+            self.state.vdlp_h_start = 0;
+            self.state.vdlp.finish_line();
+            return (0, false);
+        }
+        let eff_display = self.state.vdlp.preview_display(entry);
+        let (width, double_horizontal) = if (eff_display & DISPLAY_SPECIAL_640) != 0 {
+            (640, false)
+        } else if self.state.standard == ClioStandard::Pal
+            && (eff_display & DISPLAY_PAL_SELECT) != 0
+        {
+            (384, true)
+        } else {
+            (320, true)
+        };
+        let line = VdlpLine {
+            width,
+            double_horizontal,
+            odd: self.state.f0_odd,
+            blank: false,
+        };
+        self.state.vdlp.finish_line();
+        if self.state.vdlp.begin_line(line, entry).is_err() {
+            self.state.vdlp_line_active = false;
+            self.state.vdlp_h_start = 0;
+            self.state.vdlp.finish_line();
+            return (0, false);
+        }
+        self.state.vdlp.set_bitmap_gate(video_dma_enabled);
+        let active_dots = self.state.vdlp.line_dots();
+        let max_start = self.line_dots().saturating_sub(active_dots);
+        let h_start = self
+            .state
+            .standard
+            .base_h_start()
+            .saturating_add(u16::from(self.state.hdelay))
+            .min(max_start);
+        self.state.vdlp_line_active = true;
+        self.state.vdlp_h_start = h_start;
+        self.resync_vdlp_cursor();
+        (width, self.state.vdlp.bitmap_enabled())
+    }
+
+    /// Source column needed from SAM for the current dot, or `None` when the
+    /// current dot is in blanking or has already been emitted.
+    #[must_use]
+    pub const fn vdlp_source_column(&self) -> Option<u16> {
+        if self.state.vdlp_line_active
+            && !self.state.dot_emitted
+            && self.state.hcnt >= self.state.vdlp_h_start
+        {
+            self.state.vdlp.source_column()
+        } else {
+            None
+        }
+    }
+
+    /// Renders and marks the current encoder dot using the supplied SAM and
+    /// overlay samples. Emits `PixelCode(0)` during blanking.
+    #[must_use]
+    pub fn render_current_dot(&mut self, input: VdlpDot) -> PixelCode {
+        let code = if self.state.vdlp_line_active
+            && !self.state.dot_emitted
+            && self.state.hcnt >= self.state.vdlp_h_start
+        {
+            self.state.vdlp.render_dot(input).unwrap_or(PixelCode(0))
+        } else {
+            PixelCode(0)
+        };
+        self.state.dot_emitted = true;
+        code
+    }
+
+    /// Marks a blank (VBlank or HBlank) dot as emitted and returns `PixelCode(0)`.
+    #[must_use]
+    pub fn render_blank_dot(&mut self) -> PixelCode {
+        self.state.dot_emitted = true;
+        PixelCode(0)
+    }
+
+    /// Advances `hcnt` across `dots` contiguous already-known blank dots on the
+    /// same scanline (strictly before VINT, active display start, and line end).
+    pub fn skip_blank_dots(&mut self, dots: u16) {
+        self.state.hcnt += dots;
+        self.state.dot_emitted = true;
+    }
+
     /// Writes the diagnostic horizontal count, normalizing it to the line.
     pub fn set_hcnt(&mut self, count: u16) {
         self.state.hcnt = (count & LINE_MASK) % self.line_dots();
+        self.state.raster_retime = self.state.raster_retime.wrapping_add(1);
+        if self.state.vdlp_line_active {
+            self.resync_vdlp_cursor();
+        }
     }
 
     /// Writes the diagnostic vertical count and parity from the `VCNT` word.
@@ -64,6 +295,7 @@ impl Clio {
     pub fn set_vcnt(&mut self, value: u16) {
         self.state.f0_odd = value & (1 << 11) != 0;
         self.state.vcnt = (value & LINE_MASK).min(self.field_lines() + 3);
+        self.state.raster_retime = self.state.raster_retime.wrapping_add(1);
     }
 
     /// Advances directly to the next line, evaluating its VINT compares.
@@ -94,11 +326,17 @@ impl Clio {
             };
             let advance = dots.min(u32::from(deadline - hcnt));
             self.state.hcnt += u16::try_from(advance).unwrap_or(u16::MAX);
+            self.state.dot_emitted = false;
             dots -= advance;
             if self.state.hcnt == self.line_dots() {
                 events.merge(self.start_line());
-            } else if compare && self.state.hcnt == deadline {
-                events.merge(self.compare_vint());
+            } else {
+                if self.state.vdlp_line_active {
+                    self.resync_vdlp_cursor();
+                }
+                if compare && self.state.hcnt == deadline {
+                    events.merge(self.compare_vint());
+                }
             }
         }
         events
@@ -108,14 +346,31 @@ impl Clio {
         self.force_watchdog() || self.state.wdog_count == WDOG_EXPIRY
     }
 
+    fn resync_vdlp_cursor(&mut self) {
+        let dots_passed = if self.state.dot_emitted {
+            self.state.hcnt + 1
+        } else {
+            self.state.hcnt
+        };
+        let expected = dots_passed
+            .saturating_sub(self.state.vdlp_h_start)
+            .min(self.state.vdlp.line_dots());
+        self.state.vdlp.resync_dot(expected);
+    }
+
     fn start_line(&mut self) -> ClioSyncEvents {
         self.state.hcnt = 0;
         self.state.vint_sampled = false;
+        self.state.dot_emitted = false;
+        self.state.vdlp_line_active = false;
+        self.state.vdlp_h_start = 0;
+        self.state.vdlp.finish_line();
         self.state.vcnt += 1;
         let field_end = self.state.vcnt >= self.field_lines();
         let watchdog_reset = if field_end {
             self.state.vcnt = 0;
             self.state.f0_odd = !self.state.f0_odd;
+            self.state.field_index = self.state.field_index.wrapping_add(1);
             self.step_watchdog()
         } else {
             false

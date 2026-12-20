@@ -297,3 +297,59 @@ option-guest-diagnostics = 自作ソフトの診断
 
 # Context: Audio tab, the Enhanced PSG sound enhancement; "Enhanced PSG" is a feature name. Room: ~28 characters.
 option-sms-enhanced-psg = Enhanced PSG（拡張）
+
+## Game Boy / Game Boy Color settings.
+
+option-gb-model = ハードウェアモデル
+    .help = 自動では Game Boy Color 専用および両対応ソフトを CGB、モノクロ専用ソフトを DMG で実行します。
+option-gb-model-auto = 自動
+option-gb-model-dmg = Game Boy (DMG-B)
+option-gb-model-mgb = Game Boy Pocket (MGB)
+option-gb-model-cgb = Game Boy Color (CGB-E)
+option-gb-model-agb = Game Boy Advance (AGB)
+option-gb-model-dmg0 = Game Boy (DMG-0・初期)
+option-gb-model-cgb0 = Game Boy Color (CGB-0・初期)
+
+option-gb-prefer-cgb = Game Boy Color を優先
+    .help = ハードウェアモデルが自動のとき、モノクロの Game Boy ソフトも DMG 着色付きで Game Boy Color で実行します。
+
+option-gb-boot-mode = ブート ROM
+    .help = 自動では検証済み公式ブート ROM があれば使い、なければオープンブート ROM または引き継ぎで起動します。
+option-gb-boot-mode-auto = 自動（公式があれば公式、なければオープン）
+option-gb-boot-mode-official = 公式ブート ROM 必須
+option-gb-boot-mode-open = オープンブート ROM
+option-gb-boot-mode-fast = 高速起動（ロゴ省略）
+
+option-gb-power-on-random = 電源投入時のランダム化
+    .help = 開発者向け: コールドブートごとに未初期化 RAM へ新しい乱数シードを使い、決定的な既定値を置き換えます。
+
+option-gb-run-ahead = 先読み (Run-ahead)
+    .help = 1〜2 フレーム先を投機実行して入力遅延を抑えます。ハードコアモードでは無効です。
+option-gb-run-ahead-0 = オフ
+option-gb-run-ahead-1 = 1 フレーム
+option-gb-run-ahead-2 = 2 フレーム
+
+option-gb-palette = DMG パレット
+    .help = モノクロ Game Boy 出力に使うカラーパレットです。
+option-gb-palette-auto = 自動（本体に合わせる）
+option-gb-palette-green = クラシック DMG グリーン
+option-gb-palette-pocket = Pocket グレー
+option-gb-palette-amber = ウォームアンバー
+option-gb-palette-classic = クラシックオリーブ
+option-gb-palette-custom = ユーザーパレット
+
+option-gb-lcd-correction = LCD 色補正
+    .help = Game Boy Color や Game Boy Advance の反射型液晶に合わせた整数カラーマトリクスです。
+option-gb-lcd-correction-off = オフ
+option-gb-lcd-correction-cgb = Game Boy Color
+option-gb-lcd-correction-agb = Game Boy Advance
+
+option-gb-lcd-blend = フレームブレンド
+    .help = 浮動小数点を使わない整数固定小数点 LCD ブレンドで点滅表現を滑らかにします。
+option-gb-lcd-blend-off = オフ
+option-gb-lcd-blend-quarter = 25%
+option-gb-lcd-blend-half = 50%
+option-gb-lcd-blend-three-quarters = 75%
+
+option-shader-for-gb = LCD 表示
+    .help = メニューではなく画面上に適用するプリセットです。OpenGL が必要で、無い場合はそのまま描画します。DMG パレット・色補正・フレームブレンドはこのページの別項目です。
