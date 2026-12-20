@@ -5,9 +5,9 @@ use top_state::{MemBlock, Pod, StateError, Stateful};
 
 use crate::{
     AccessKind, Direction, Lines, Proposal,
-    alu::{I, LIVE, V},
+    alu::{D, I, LIVE, V},
     bus::Receipt,
-    decode::{Mode, NMOS, Op, RICOH, Tail},
+    decode::{CMOS_65SC02, CMOS_65SC02_BITOPS, Mode, NMOS, Op, RICOH, Tail},
 };
 
 pub(crate) mod sealed {
@@ -15,15 +15,18 @@ pub(crate) mod sealed {
 
     pub trait Sealed {
         const OPCODES: [(Op, Mode); 256];
+        const CMOS: bool = false;
+        const NMI: bool = true;
     }
 }
 
 /// A static CPU profile with its own address, pin and instruction behavior.
 ///
-/// The current profiles use the NMOS §10 rules for line sampling and
-/// interrupt acceptance during a hold. Sally (#447) and Lynx must supply
-/// their own hold policy. This trait is sealed so that policy can be added
-/// without changing the board API.
+/// The NMOS profiles use the §10 rules for line sampling and interrupt
+/// acceptance during a hold. The Lynx `65SC02` profiles (`M65sc02` and
+/// `M65sc02BitOps`) allow pre-grant holds on both reads and writes and select
+/// level `IRQ` at the completed opcode fetch. Sally (#447) will supply its own
+/// hold policy through this sealed trait without changing the board API.
 pub trait Profile: sealed::Sealed {
     /// Stable profile identity stored and checked in CPU snapshots.
     const ID: u8;
@@ -31,7 +34,7 @@ pub trait Profile: sealed::Sealed {
     const ADDRESS_MASK: u16;
     /// Whether the D flag selects decimal arithmetic.
     const DECIMAL: bool;
-    /// Whether IRQ and NMI inputs are connected.
+    /// Whether IRQ (and, when enabled, NMI) inputs are connected.
     const INTERRUPTS: bool;
     /// Whether the SO input is connected.
     const SO: bool;
@@ -62,10 +65,33 @@ macro_rules! profile {
     };
 }
 
+macro_rules! cmos_profile {
+    ($name:ident, $id:literal, $table:ident) => {
+        pub struct $name;
+        impl sealed::Sealed for $name {
+            const OPCODES: [(Op, Mode); 256] = $table;
+            const CMOS: bool = true;
+            const NMI: bool = false;
+        }
+        impl Profile for $name {
+            const ID: u8 = $id;
+            const ADDRESS_MASK: u16 = 0xffff;
+            const DECIMAL: bool = true;
+            const INTERRUPTS: bool = true;
+            const SO: bool = false;
+            const SYNC: bool = false;
+            const HOLD_WRITES: bool = true;
+            const UNSTABLE_MAGIC: u8 = 0xee;
+        }
+    };
+}
+
 profile!(M6502, 1, NMOS, 0xffff, true, true, true, true);
 profile!(M6507, 2, NMOS, 0x1fff, true, false, false, false);
 profile!(Rp2a03, 3, RICOH, 0xffff, false, true, false, false);
 profile!(Rp2a07, 4, RICOH, 0xffff, false, true, false, false);
+cmos_profile!(M65sc02, 5, CMOS_65SC02);
+cmos_profile!(M65sc02BitOps, 6, CMOS_65SC02_BITOPS);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Pod)]
 pub struct Registers {
@@ -284,30 +310,45 @@ impl Snapshot {
         }
     }
 
+    fn valid_entry_phase<P: Profile>(&self) -> bool {
+        #[allow(clippy::enum_glob_use)]
+        use Phase::*;
+        let has_nmi = P::INTERRUPTS && P::NMI;
+        match self.entry {
+            Entry::Reset => match self.phase {
+                Fetch | EntryDummy => true,
+                ResetStack => self.reset_reads < 3 && self.vector == 0xfffc,
+                VectorLow | VectorHigh => self.vector == 0xfffc,
+                _ => false,
+            },
+            Entry::Irq | Entry::Nmi | Entry::Brk => {
+                if !has_nmi && self.entry == Entry::Nmi {
+                    return false;
+                }
+                match self.phase {
+                    Fetch => self.entry != Entry::Brk,
+                    EntryDummy | PushHigh | PushLow => true,
+                    PushStatus | VectorLow | VectorHigh => {
+                        if has_nmi {
+                            matches!(self.vector, 0xfffa | 0xfffe)
+                        } else {
+                            self.vector == 0xfffe
+                        }
+                    }
+                    _ => false,
+                }
+            }
+            Entry::None => false,
+        }
+    }
+
     fn valid_phase<P: Profile>(&self) -> bool {
         #[allow(clippy::enum_glob_use)]
         use Phase::*;
-        let (op, mode) = P::OPCODES[usize::from(self.opcode)];
-        match self.entry {
-            Entry::Reset => {
-                return match self.phase {
-                    Fetch | EntryDummy => true,
-                    ResetStack => self.reset_reads < 3 && self.vector == 0xfffc,
-                    VectorLow | VectorHigh => self.vector == 0xfffc,
-                    _ => false,
-                };
-            }
-            Entry::Irq | Entry::Nmi | Entry::Brk => {
-                return match self.phase {
-                    Fetch => self.entry != Entry::Brk,
-                    EntryDummy | PushHigh | PushLow => true,
-                    PushStatus | VectorLow | VectorHigh => matches!(self.vector, 0xfffa | 0xfffe),
-                    _ => false,
-                };
-            }
-            Entry::None => {}
+        if self.entry != Entry::None {
+            return self.valid_entry_phase::<P>();
         }
-
+        let (op, mode) = P::OPCODES[usize::from(self.opcode)];
         let memory = matches!(
             mode,
             Mode::Zero
@@ -318,21 +359,29 @@ impl Snapshot {
                 | Mode::AbsoluteY
                 | Mode::IndirectX
                 | Mode::IndirectY
+                | Mode::ZeroIndirect
         ) && !matches!(op, Op::Jmp | Op::Jsr);
         match self.phase {
             Fetch => true,
             Operand => !matches!(mode, Mode::Implied | Mode::Accumulator),
             AbsoluteHigh => matches!(
                 mode,
-                Mode::Absolute | Mode::AbsoluteX | Mode::AbsoluteY | Mode::Indirect
+                Mode::Absolute
+                    | Mode::AbsoluteX
+                    | Mode::AbsoluteY
+                    | Mode::Indirect
+                    | Mode::IndirectAbsoluteX
+                    | Mode::ZeroRelative
             ),
-            ZpIndex => matches!(mode, Mode::ZeroX | Mode::ZeroY | Mode::IndirectX),
-            PointerLow | PointerHigh => matches!(mode, Mode::IndirectX | Mode::IndirectY),
-            IndexDummy => {
-                matches!(mode, Mode::AbsoluteX | Mode::AbsoluteY | Mode::IndirectY)
-                    && (!self.indexed_dummy_held || op.unstable_store())
+            ZpIndex => matches!(
+                mode,
+                Mode::ZeroX | Mode::ZeroY | Mode::IndirectX | Mode::ZeroRelative
+            ),
+            PointerLow | PointerHigh => {
+                matches!(mode, Mode::IndirectX | Mode::IndirectY | Mode::ZeroIndirect)
             }
-            Data => memory && op.tail() != Tail::Store,
+            IndexDummy => self.valid_index_dummy::<P>(op, mode),
+            Data => (memory && op.tail() != Tail::Store) || mode == Mode::ZeroRelative,
             OldWrite | NewWrite => memory && op.tail() == Tail::Modify,
             Store => {
                 memory
@@ -341,19 +390,45 @@ impl Snapshot {
             }
             Implied => {
                 matches!(mode, Mode::Implied | Mode::Accumulator)
-                    && !matches!(op, Op::Brk | Op::Jam)
+                    && !matches!(op, Op::Brk | Op::Jam | Op::Nop1)
             }
-            BranchDummy | BranchFix => mode == Mode::Relative,
-            IndirectLow | IndirectHigh => mode == Mode::Indirect,
-            StackDummy => matches!(op, Op::Jsr | Op::Pla | Op::Plp | Op::Rti | Op::Rts),
+            BranchDummy | BranchFix => matches!(mode, Mode::Relative | Mode::ZeroRelative),
+            IndirectLow | IndirectHigh => matches!(mode, Mode::Indirect | Mode::IndirectAbsoluteX),
+            StackDummy => matches!(
+                op,
+                Op::Jsr | Op::Pla | Op::Plp | Op::Plx | Op::Ply | Op::Rti | Op::Rts
+            ),
             PushHigh | PushLow => op == Op::Jsr,
-            PushValue => matches!(op, Op::Pha | Op::Php),
+            PushValue => matches!(op, Op::Pha | Op::Php | Op::Phx | Op::Phy),
             PullStatus => op == Op::Rti,
             PullLow | PullHigh => matches!(op, Op::Rti | Op::Rts),
-            PullValue => matches!(op, Op::Pla | Op::Plp),
-            RtsDummy => op == Op::Rts,
+            PullValue => matches!(op, Op::Pla | Op::Plp | Op::Plx | Op::Ply),
+            RtsDummy => {
+                op == Op::Rts
+                    || (P::CMOS
+                        && op == Op::Nop5c
+                        && self.reset_reads < 4
+                        && self.effective == 0xffff)
+                    || (P::CMOS
+                        && matches!(op, Op::Adc | Op::Sbc)
+                        && P::DECIMAL
+                        && self.registers.test(D))
+            }
             JamPc | JamFirst | JamLowFirst | JamLowSecond | Jammed => op == Op::Jam,
             PushStatus | EntryDummy | ResetStack | VectorLow | VectorHigh => false,
+        }
+    }
+
+    fn valid_index_dummy<P: Profile>(&self, op: Op, mode: Mode) -> bool {
+        if P::CMOS {
+            !self.indexed_dummy_held
+                && ((matches!(mode, Mode::AbsoluteX | Mode::AbsoluteY | Mode::IndirectY)
+                    && (op.tail() == Tail::Store || matches!(op, Op::Inc | Op::Dec)))
+                    || (op == Op::Jmp && matches!(mode, Mode::Indirect | Mode::IndirectAbsoluteX))
+                    || (op == Op::Nop && mode == Mode::Absolute))
+        } else {
+            matches!(mode, Mode::AbsoluteX | Mode::AbsoluteY | Mode::IndirectY)
+                && (!self.indexed_dummy_held || op.unstable_store())
         }
     }
 }
@@ -532,6 +607,7 @@ impl<P: Profile> Cpu<P> {
             Op::Sta => r.a,
             Op::Stx | Op::Shx => r.x,
             Op::Sty | Op::Shy => r.y,
+            Op::Stz => 0,
             Op::Sax | Op::Sha | Op::Tas => r.a & r.x,
             _ => unreachable!("store operation"),
         };
@@ -552,80 +628,114 @@ impl<P: Profile> Cpu<P> {
         )
     }
 
-    pub(crate) fn current_request(&self) -> Proposal {
+    fn index_dummy_address(&self, op: Op, mode: Mode) -> u16 {
+        let s = &self.state;
+        if P::CMOS {
+            match (op, mode) {
+                (Op::Jmp, Mode::Indirect) => wrong_page(s.base, s.base.wrapping_add(1)),
+                (Op::Jmp, Mode::IndirectAbsoluteX) => s.registers.pc.wrapping_sub(2),
+                _ => s.registers.pc.wrapping_sub(1),
+            }
+        } else {
+            wrong_page(s.base, s.effective)
+        }
+    }
+
+    fn indirect_address(&self, mode: Mode, high: bool) -> u16 {
+        let s = &self.state;
+        match (mode, high) {
+            (Mode::IndirectAbsoluteX, false) => s.effective,
+            (Mode::IndirectAbsoluteX, true) => s.effective.wrapping_add(1),
+            (_, false) => s.base,
+            (_, true) if P::CMOS => s.base.wrapping_add(1),
+            (_, true) => wrong_page(s.base, s.base.wrapping_add(1)),
+        }
+    }
+
+    fn push_value(&self, op: Op) -> u8 {
+        let r = self.state.registers;
+        match op {
+            Op::Pha => r.a,
+            Op::Phx => r.x,
+            Op::Phy => r.y,
+            _ => r.p | 0x30,
+        }
+    }
+
+    fn request_access(&self) -> (u16, Direction, AccessKind) {
+        use AccessKind as K;
         #[allow(clippy::enum_glob_use)]
         use Phase::*;
         let s = &self.state;
         let pc = s.registers.pc;
-        let (op, _) = self.instruction();
+        let (op, mode) = self.instruction();
         let k = self.stack();
         let read = Direction::Read;
-        let (logical_address, direction, kind) = match s.phase {
+        let nop_kind = |normal| {
+            if P::CMOS && matches!(op, Op::Nop | Op::Nop5c) {
+                K::DummyRead
+            } else {
+                normal
+            }
+        };
+        match s.phase {
             Fetch => (
                 pc,
                 read,
                 if s.entry == Entry::None {
-                    AccessKind::Opcode
+                    K::Opcode
                 } else {
-                    AccessKind::DiscardedOpcode
+                    K::DiscardedOpcode
                 },
             ),
-            Operand | AbsoluteHigh => (pc, read, AccessKind::Operand),
-            ZpIndex => (u16::from(s.zp), read, AccessKind::DummyRead),
-            PointerLow => (u16::from(s.zp), read, AccessKind::DataRead),
-            PointerHigh => (u16::from(s.zp.wrapping_add(1)), read, AccessKind::DataRead),
-            IndexDummy => (wrong_page(s.base, s.effective), read, AccessKind::DummyRead),
-            Data => (s.effective, read, AccessKind::DataRead),
-            OldWrite => (
-                s.effective,
-                Direction::Write(s.data),
-                AccessKind::DummyWrite,
-            ),
-            NewWrite => (
-                s.effective,
-                Direction::Write(s.rmw_result),
-                AccessKind::DataWrite,
-            ),
+            Operand | AbsoluteHigh => (pc, read, nop_kind(K::Operand)),
+            ZpIndex => (u16::from(s.zp), read, K::DummyRead),
+            PointerLow => (u16::from(s.zp), read, K::DataRead),
+            PointerHigh => (u16::from(s.zp.wrapping_add(1)), read, K::DataRead),
+            IndexDummy => (self.index_dummy_address(op, mode), read, K::DummyRead),
+            Data => (s.effective, read, nop_kind(K::DataRead)),
+            OldWrite if P::CMOS => (s.effective, read, K::DummyRead),
+            OldWrite => (s.effective, Direction::Write(s.data), K::DummyWrite),
+            NewWrite => (s.effective, Direction::Write(s.rmw_result), K::DataWrite),
             Store => {
                 let (address, data) = self.store(op);
-                (address, Direction::Write(data), AccessKind::DataWrite)
+                (address, Direction::Write(data), K::DataWrite)
             }
-            Implied | BranchDummy | EntryDummy | JamPc => (pc, read, AccessKind::DummyRead),
-            BranchFix => (wrong_page(pc, s.effective), read, AccessKind::DummyRead),
-            IndirectLow => (s.base, read, AccessKind::DataRead),
-            IndirectHigh => (
-                wrong_page(s.base, s.base.wrapping_add(1)),
+            Implied | BranchDummy | EntryDummy | JamPc => (pc, read, K::DummyRead),
+            BranchFix => (
+                if mode == Mode::ZeroRelative {
+                    pc
+                } else {
+                    wrong_page(pc, s.effective)
+                },
                 read,
-                AccessKind::DataRead,
+                K::DummyRead,
             ),
-            StackDummy | ResetStack => (k, read, AccessKind::DummyRead),
-            PushHigh => (k, Direction::Write((pc >> 8) as u8), AccessKind::StackPush),
-            PushLow => (
-                k,
-                Direction::Write(pc.to_le_bytes()[0]),
-                AccessKind::StackPush,
-            ),
+            IndirectLow => (self.indirect_address(mode, false), read, K::DataRead),
+            IndirectHigh => (self.indirect_address(mode, true), read, K::DataRead),
+            StackDummy | ResetStack => (k, read, K::DummyRead),
+            PushHigh => (k, Direction::Write((pc >> 8) as u8), K::StackPush),
+            PushLow => (k, Direction::Write(pc.to_le_bytes()[0]), K::StackPush),
             PushStatus => (
                 k,
                 Direction::Write(s.registers.p | if s.entry == Entry::Brk { 0x30 } else { 0x20 }),
-                AccessKind::StackPush,
+                K::StackPush,
             ),
-            PushValue => {
-                let value = if op == Op::Pha {
-                    s.registers.a
-                } else {
-                    s.registers.p | 0x30
-                };
-                (k, Direction::Write(value), AccessKind::StackPush)
-            }
-            PullStatus | PullLow | PullHigh | PullValue => (k, read, AccessKind::StackPull),
-            RtsDummy => (s.effective, read, AccessKind::DummyRead),
-            VectorLow => (s.vector, read, AccessKind::Vector),
-            VectorHigh => (s.vector + 1, read, AccessKind::Vector),
-            JamFirst | Jammed => (0xffff, read, AccessKind::DummyRead),
-            JamLowFirst | JamLowSecond => (0xfffe, read, AccessKind::DummyRead),
-        };
-        let pins = if s.phase == IndexDummy && s.indexed_dummy_held {
+            PushValue => (k, Direction::Write(self.push_value(op)), K::StackPush),
+            PullStatus | PullLow | PullHigh | PullValue => (k, read, K::StackPull),
+            RtsDummy => (s.effective, read, K::DummyRead),
+            VectorLow => (s.vector, read, K::Vector),
+            VectorHigh => (s.vector + 1, read, K::Vector),
+            JamFirst | Jammed => (0xffff, read, K::DummyRead),
+            JamLowFirst | JamLowSecond => (0xfffe, read, K::DummyRead),
+        }
+    }
+
+    pub(crate) fn current_request(&self) -> Proposal {
+        let s = &self.state;
+        let (op, _) = self.instruction();
+        let (logical_address, direction, kind) = self.request_access();
+        let pins = if s.phase == Phase::IndexDummy && s.indexed_dummy_held {
             self.store(op).0
         } else {
             logical_address
@@ -657,7 +767,7 @@ impl<P: Profile> Cpu<P> {
 
     fn sample_lines(&mut self, lines: Lines) {
         let s = &mut self.state;
-        if P::INTERRUPTS {
+        if P::INTERRUPTS && P::NMI {
             s.nmi_pending |= !s.nmi_low && lines.nmi_low;
             s.nmi_low = lines.nmi_low;
         }
@@ -679,7 +789,7 @@ impl<P: Profile> Cpu<P> {
     }
 
     fn poll(&self, lines: Lines) -> Entry {
-        if self.state.nmi_pending {
+        if P::INTERRUPTS && P::NMI && self.state.nmi_pending {
             Entry::Nmi
         } else if P::INTERRUPTS && lines.irq_low && !self.state.registers.test(I) {
             Entry::Irq
@@ -692,6 +802,9 @@ impl<P: Profile> Cpu<P> {
         s.entry = poll;
         if poll == Entry::Nmi {
             s.nmi_pending = false;
+        }
+        if P::CMOS {
+            s.previous_poll = Entry::None;
         }
         s.indexed_dummy_held = false;
         s.branch_poll = Entry::None;
@@ -707,7 +820,13 @@ impl<P: Profile> Cpu<P> {
 
     fn indexed(s: &mut Snapshot, op: Op, index: u8) -> Phase {
         s.effective = s.base.wrapping_add(u16::from(index));
-        if op.tail() != Tail::Read || crosses(s.base, s.effective) {
+        if P::CMOS {
+            if op.tail() == Tail::Store || matches!(op, Op::Inc | Op::Dec) {
+                Phase::IndexDummy
+            } else {
+                Self::tail(op)
+            }
+        } else if op.tail() != Tail::Read || crosses(s.base, s.effective) {
             Phase::IndexDummy
         } else {
             Phase::Data
@@ -724,8 +843,9 @@ impl<P: Profile> Cpu<P> {
         #[allow(clippy::enum_glob_use)]
         use Phase::*;
         self.sample_lines(lines);
-        // Keep the sample from the preceding cycle. This also keeps old I
-        // for CLI, SEI and PLP, which update P in their final cycle.
+        // Keep the sample from the preceding cycle on NMOS, or from the
+        // completed opcode fetch on CMOS 65SC02. Both keep old I for CLI,
+        // SEI and PLP, which update P in their final cycle.
         let poll = self.poll(lines);
         let previous = self.state.previous_poll;
         let (op, mode) = self.instruction();
@@ -733,32 +853,56 @@ impl<P: Profile> Cpu<P> {
         let r = &mut s.registers;
         s.id = s.id.wrapping_add(1);
         s.held = false;
-        s.previous_poll = poll;
+        if !P::CMOS {
+            s.previous_poll = poll;
+        }
         s.phase = match s.phase {
             Fetch if s.entry != Entry::None => EntryDummy,
             Fetch => {
                 s.opcode = data;
                 r.pc = r.pc.wrapping_add(1);
                 match P::OPCODES[usize::from(data)] {
+                    (Op::Nop1, _) => Self::finish(s, Entry::None),
                     (Op::Brk, _) => {
+                        if P::CMOS {
+                            s.previous_poll = poll;
+                        }
                         s.entry = Entry::Brk;
                         EntryDummy
                     }
                     (Op::Jam, _) => JamPc,
-                    (_, Mode::Implied | Mode::Accumulator) => Implied,
-                    _ => Operand,
+                    (_, Mode::Implied | Mode::Accumulator) => {
+                        if P::CMOS {
+                            s.previous_poll = poll;
+                        }
+                        Implied
+                    }
+                    _ => {
+                        if P::CMOS {
+                            s.previous_poll = poll;
+                        }
+                        Operand
+                    }
                 }
             }
             Operand => {
                 r.pc = r.pc.wrapping_add(1);
                 match (op, mode) {
                     (_, Mode::Immediate) => {
-                        r.read(op, data, P::DECIMAL, P::UNSTABLE_MAGIC);
-                        Self::finish(s, previous)
+                        if P::CMOS && matches!(op, Op::Adc | Op::Sbc) && P::DECIMAL && r.test(D) {
+                            s.data = data;
+                            s.effective = if op == Op::Adc { 0x007f } else { 0x0000 };
+                            RtsDummy
+                        } else {
+                            r.read(op, data, P::DECIMAL, P::CMOS, P::UNSTABLE_MAGIC);
+                            Self::finish(s, previous)
+                        }
                     }
                     (_, Mode::Relative) => {
                         if r.branch(op) {
-                            s.branch_poll = previous;
+                            if !P::CMOS {
+                                s.branch_poll = previous;
+                            }
                             s.effective =
                                 r.pc.wrapping_add_signed(i16::from(i8::from_ne_bytes([data])));
                             BranchDummy
@@ -774,11 +918,16 @@ impl<P: Profile> Cpu<P> {
                         s.effective = u16::from(data);
                         Self::tail(op)
                     }
+                    (_, Mode::ZeroRelative) => {
+                        s.zp = data;
+                        s.effective = u16::from(data);
+                        Data
+                    }
                     (_, Mode::ZeroX | Mode::ZeroY | Mode::IndirectX) => {
                         s.zp = data;
                         ZpIndex
                     }
-                    (_, Mode::IndirectY) => {
+                    (_, Mode::IndirectY | Mode::ZeroIndirect) => {
                         s.zp = data;
                         PointerLow
                     }
@@ -788,6 +937,7 @@ impl<P: Profile> Cpu<P> {
                     }
                 }
             }
+            ZpIndex if mode == Mode::ZeroRelative => AbsoluteHigh,
             ZpIndex => {
                 let index = if mode == Mode::ZeroY { r.y } else { r.x };
                 s.zp = s.zp.wrapping_add(index);
@@ -802,6 +952,16 @@ impl<P: Profile> Cpu<P> {
                 s.low = data;
                 PointerHigh
             }
+            AbsoluteHigh if mode == Mode::ZeroRelative => {
+                r.pc = r.pc.wrapping_add(1);
+                if Registers::bit_branch(op, s.data) {
+                    s.effective =
+                        r.pc.wrapping_add_signed(i16::from(i8::from_ne_bytes([data])));
+                    BranchDummy
+                } else {
+                    Self::finish(s, previous)
+                }
+            }
             PointerHigh | AbsoluteHigh => {
                 s.base = word(s.low, data);
                 if s.phase == AbsoluteHigh {
@@ -809,9 +969,19 @@ impl<P: Profile> Cpu<P> {
                 }
                 match (op, mode) {
                     (Op::Jmp, Mode::Indirect) => IndirectLow,
+                    (Op::Jmp, Mode::IndirectAbsoluteX) => {
+                        s.effective = s.base.wrapping_add(u16::from(r.x));
+                        IndexDummy
+                    }
                     (Op::Jmp | Op::Jsr, _) => {
                         r.pc = s.base;
                         Self::finish(s, previous)
+                    }
+                    (Op::Nop, Mode::Absolute) if P::CMOS => IndexDummy,
+                    (Op::Nop5c, _) => {
+                        s.effective = 0xff00 | u16::from(s.low);
+                        s.reset_reads = 0;
+                        Data
                     }
                     (_, Mode::AbsoluteX) => {
                         let index = r.x;
@@ -827,13 +997,32 @@ impl<P: Profile> Cpu<P> {
                     }
                 }
             }
+            IndexDummy if P::CMOS => match (op, mode) {
+                (Op::Nop, Mode::Absolute) => Self::finish(s, previous),
+                (Op::Jmp, Mode::Indirect) => IndirectHigh,
+                (Op::Jmp, Mode::IndirectAbsoluteX) => IndirectLow,
+                _ => Self::tail(op),
+            },
             IndexDummy => Self::tail(op),
+            Data if mode == Mode::ZeroRelative => {
+                s.data = data;
+                ZpIndex
+            }
+            Data if op == Op::Nop5c => {
+                s.effective = 0xffff;
+                s.reset_reads = 0;
+                RtsDummy
+            }
             Data if op.tail() == Tail::Modify => {
                 s.data = data;
                 OldWrite
             }
+            Data if P::CMOS && matches!(op, Op::Adc | Op::Sbc) && P::DECIMAL && r.test(D) => {
+                s.data = data;
+                RtsDummy
+            }
             Data => {
-                r.read(op, data, P::DECIMAL, P::UNSTABLE_MAGIC);
+                r.read(op, data, P::DECIMAL, P::CMOS, P::UNSTABLE_MAGIC);
                 Self::finish(s, previous)
             }
             OldWrite => {
@@ -841,7 +1030,7 @@ impl<P: Profile> Cpu<P> {
                 NewWrite
             }
             NewWrite => {
-                r.modify(op, s.data, s.rmw_result, P::DECIMAL);
+                r.modify(op, s.data, s.rmw_result, P::DECIMAL, P::CMOS);
                 Self::finish(s, previous)
             }
             Store => {
@@ -851,13 +1040,13 @@ impl<P: Profile> Cpu<P> {
                 Self::finish(s, previous)
             }
             Implied => match op {
-                Op::Pha | Op::Php => PushValue,
-                Op::Pla | Op::Plp | Op::Rti | Op::Rts => StackDummy,
+                Op::Pha | Op::Php | Op::Phx | Op::Phy => PushValue,
+                Op::Pla | Op::Plp | Op::Plx | Op::Ply | Op::Rti | Op::Rts => StackDummy,
                 _ => {
                     if mode == Mode::Accumulator {
                         let old = r.a;
                         r.a = r.modified(op, old);
-                        r.modify(op, old, r.a, P::DECIMAL);
+                        r.modify(op, old, r.a, P::DECIMAL, P::CMOS);
                     } else {
                         r.implied(op);
                     }
@@ -865,16 +1054,22 @@ impl<P: Profile> Cpu<P> {
                 }
             },
             BranchDummy if crosses(r.pc, s.effective) => {
-                s.branch_poll = s.branch_poll.merge_polls(poll);
+                if !P::CMOS {
+                    s.branch_poll = s.branch_poll.merge_polls(poll);
+                }
                 BranchFix
             }
             BranchDummy | BranchFix => {
                 r.pc = s.effective;
-                Self::finish(s, s.branch_poll)
+                Self::finish(s, if P::CMOS { previous } else { s.branch_poll })
             }
             IndirectLow => {
                 s.low = data;
-                IndirectHigh
+                if P::CMOS && mode == Mode::Indirect {
+                    IndexDummy
+                } else {
+                    IndirectHigh
+                }
             }
             IndirectHigh => {
                 r.pc = word(s.low, data);
@@ -895,7 +1090,7 @@ impl<P: Profile> Cpu<P> {
                     PushHigh => PushLow,
                     PushLow if s.entry == Entry::None => AbsoluteHigh,
                     PushLow => {
-                        if s.entry != Entry::Nmi && s.nmi_pending {
+                        if P::INTERRUPTS && P::NMI && s.entry != Entry::Nmi && s.nmi_pending {
                             s.vector = 0xfffa;
                             s.nmi_pending = false;
                         } else {
@@ -907,7 +1102,13 @@ impl<P: Profile> Cpu<P> {
                         }
                         PushStatus
                     }
-                    PushStatus => VectorLow,
+                    PushStatus => {
+                        if P::CMOS {
+                            r.set(D, false);
+                            r.set(I, true);
+                        }
+                        VectorLow
+                    }
                     _ => Self::finish(s, previous),
                 }
             }
@@ -925,19 +1126,37 @@ impl<P: Profile> Cpu<P> {
                 s.effective = word(s.low, data);
                 RtsDummy
             }
-            PullHigh | RtsDummy => {
-                r.pc = if s.phase == RtsDummy {
-                    s.effective.wrapping_add(1)
+            PullHigh => {
+                r.pc = word(s.low, data);
+                let next = if P::CMOS && P::INTERRUPTS && lines.irq_low && !r.test(I) {
+                    Entry::Irq
                 } else {
-                    word(s.low, data)
+                    previous
                 };
-                Self::finish(s, previous)
+                Self::finish(s, next)
+            }
+            RtsDummy => {
+                if P::CMOS && op == Op::Nop5c {
+                    s.reset_reads += 1;
+                    if s.reset_reads == 4 {
+                        s.reset_reads = 0;
+                        Self::finish(s, previous)
+                    } else {
+                        RtsDummy
+                    }
+                } else if P::CMOS && matches!(op, Op::Adc | Op::Sbc) {
+                    r.read(op, s.data, P::DECIMAL, P::CMOS, P::UNSTABLE_MAGIC);
+                    Self::finish(s, previous)
+                } else {
+                    r.pc = s.effective.wrapping_add(1);
+                    Self::finish(s, previous)
+                }
             }
             PullValue => {
                 if op == Op::Plp {
                     r.p = data & LIVE;
                 } else {
-                    r.read(op, data, P::DECIMAL, P::UNSTABLE_MAGIC);
+                    r.read(op, data, P::DECIMAL, P::CMOS, P::UNSTABLE_MAGIC);
                 }
                 Self::finish(s, previous)
             }
@@ -957,6 +1176,10 @@ impl<P: Profile> Cpu<P> {
                 r.s = r.s.wrapping_sub(1);
                 s.reset_reads += 1;
                 if s.reset_reads == 3 {
+                    if P::CMOS {
+                        r.set(D, false);
+                        r.set(I, true);
+                    }
                     VectorLow
                 } else {
                     ResetStack
@@ -969,7 +1192,12 @@ impl<P: Profile> Cpu<P> {
             }
             VectorHigh => {
                 r.pc = word(s.low, data);
-                Self::finish(s, Entry::None)
+                let next = if P::CMOS && s.entry == Entry::Brk {
+                    previous
+                } else {
+                    Entry::None
+                };
+                Self::finish(s, next)
             }
             JamPc => JamFirst,
             JamFirst => JamLowFirst,
@@ -1017,12 +1245,15 @@ impl<P: Profile> Stateful for Cpu<P> {
         if s.profile != P::ID {
             return Err(StateError::Identity);
         }
+        let has_nmi = P::INTERRUPTS && P::NMI;
         if s.registers.p & !LIVE != 0
-            || !P::INTERRUPTS
+            || !P::INTERRUPTS && (s.previous_poll != Entry::None || s.branch_poll != Entry::None)
+            || !has_nmi
                 && (s.nmi_low
                     || s.nmi_pending
-                    || s.previous_poll != Entry::None
-                    || s.branch_poll != Entry::None)
+                    || s.entry == Entry::Nmi
+                    || s.previous_poll == Entry::Nmi
+                    || s.branch_poll == Entry::Nmi)
             || !P::SO && s.so_low
             || s.reset_pending && s.receipt.is_none()
             || s.reset_low && s.receipt.is_none() && s.entry != Entry::Reset
@@ -1031,7 +1262,7 @@ impl<P: Profile> Stateful for Cpu<P> {
             || matches!(s.previous_poll, Entry::Brk | Entry::Reset)
             || matches!(s.branch_poll, Entry::Brk | Entry::Reset)
             || s.branch_poll != Entry::None
-                && !matches!(s.phase, Phase::BranchDummy | Phase::BranchFix)
+                && (P::CMOS || !matches!(s.phase, Phase::BranchDummy | Phase::BranchFix))
             || s.indexed_dummy_held && !matches!(s.phase, Phase::IndexDummy | Phase::Store)
             || s.receipt.is_some_and(|receipt| {
                 !receipt.timing.valid(receipt.grant)
