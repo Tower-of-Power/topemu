@@ -253,6 +253,9 @@ pub struct DsppInstruction {
 
 /// Decode a DSPP instruction word. Use [dspp_operand] on following
 /// operand words, whose count depends on the active operand mask.
+///
+/// # Panics
+/// Never panics; `word >> 10` in `0x28..=0x3f` maps to `0..24`, matching the 24-entry branch mnemonic table.
 #[must_use]
 pub fn dspp(word: u16) -> DsppInstruction {
     use DsppFlow as F;

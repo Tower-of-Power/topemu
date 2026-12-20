@@ -995,6 +995,9 @@ impl Debugger {
     ///
     /// # Errors
     /// Refuses integrity sessions.
+    ///
+    /// # Panics
+    /// Never panics; index 15 is always within `[u32; 16]`.
     pub fn arm_registers(&self) -> Result<([u32; 16], u32), Error> {
         self.permit()?;
         let state = self.system.tdo_registers();
@@ -1022,15 +1025,15 @@ impl Debugger {
             }
             Space::Program => u16::try_from(address)
                 .ok()
-                .and_then(|addr| bus.dspp.peek_n(addr))
+                .and_then(|word_addr| bus.dspp.peek_n(word_addr))
                 .map(u32::from)
                 .ok_or(Error::Unavailable),
             Space::Data if address <= 0x3ff => {
-                let addr = u16::try_from(address).map_err(|_| Error::Unavailable)?;
+                let word_addr = u16::try_from(address).map_err(|_| Error::Unavailable)?;
                 let word = if address < 0x300 {
-                    bus.dspp.peek_data(addr)
+                    bus.dspp.peek_data(word_addr)
                 } else {
-                    bus.dspp.peek_eo(addr)
+                    bus.dspp.peek_eo(word_addr)
                 };
                 Ok(u32::from(word))
             }

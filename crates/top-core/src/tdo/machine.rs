@@ -1061,7 +1061,7 @@ struct TdoArmBus<'a, 'b, X: Exec, D> {
 
 impl<X: Exec, D: super::debug::Tap> Bus for TdoArmBus<'_, '_, X, D> {
     const OBSERVED: bool = X::OBSERVED || D::ENABLED;
-    const ACCESS_PROBES: bool = Self::OBSERVED;
+    const ACCESS_PROBES: bool = X::OBSERVED;
 
     fn cycle(&mut self, req: &CycleReq) -> Access {
         let board = &self.bus.board;

@@ -319,13 +319,13 @@ impl Probe for ArmSession {
         if space != ARM60_SPACE {
             return Err(DebugError::InvalidTarget);
         }
-        let mut addr = word(address)?;
+        let mut cursor = word(address)?;
         let mut iter = out.iter_mut().peekable();
         while let Some(byte) = iter.next() {
-            *byte = u8::try_from(self.debug.peek(Space::Arm, addr).map_err(map_error)?)
+            *byte = u8::try_from(self.debug.peek(Space::Arm, cursor).map_err(map_error)?)
                 .map_err(|_| DebugError::Unavailable)?;
             if iter.peek().is_some() {
-                addr = addr.checked_add(1).ok_or(DebugError::InvalidTarget)?;
+                cursor = cursor.checked_add(1).ok_or(DebugError::InvalidTarget)?;
             }
         }
         Ok(())
