@@ -117,14 +117,19 @@
 //!
 //! On PPU reset, control, mask, t, x, w and the memory read buffer clear.
 //! Reset restarts raster, divider, parity and video phase. v and the
-//! palette retain their contents on reset. OAMADDR is retained by the
-//! reset signal and can change through rendering. Cold v and OAMADDR
-//! start at zero, while initial VBlank, palette, OAM and external RAM
+//! palette retain their contents on reset. Cold v and OAMADDR start
+//! at zero, while initial VBlank, palette, OAM and external RAM
 //! contents have unspecified portions. The NES-001 reset button resets
 //! the PPU and CPU. The NES-101 and Famicom buttons reset the CPU while
 //! the PPU continues. See S-NES-SYS for board wiring. Use deterministic
 //! power-on values for unspecified state (hw-measured reset observations
 //! \[1]\[5]\[10]\[12]).
+//!
+//! Clear OAMADDR to zero on a PPU reset in the emulation contract
+//! (the pinned Mesen2 and ares reset paths agree \[1]\[5]).
+//! Blargg's NTSC reset measurements report OAMADDR retention across
+//! PPU reset, with normal rendering free to change the pointer
+//! afterward (hw-measured \[10], revision and reset timing in U-1112).
 //!
 //! The warm-up gate ignores $2000/$2001/$2005/$2006 writes, including
 //! the toggle effects of the latter two, until first pre-render. Port
@@ -373,10 +378,13 @@
 //! v in $3F00–$3FFF (using its external 14-bit address) selects that
 //! palette entry as the driven colour. Otherwise drive backdrop.
 //! PPUMASK.0 applies a bitwise AND with $30 to the emitted colour
-//! and to palette readback without changing stored RAM. PPUMASK
-//! bits 5, 6, 7 mean R, G, B emphasis on RP2C02G and G, R, B on
-//! RP2C07 and the Dendy baseline. The bits choose carrier attenuation
-//! phases (consensus \[2]\[3]\[6]\[8]\[16]\[17]).
+//! and to palette readback without changing stored RAM (consensus
+//! \[2]\[3]\[6]\[8]). PPUMASK bits 5, 6, 7 select the carrier
+//! attenuation phases for R, G, B on RP2C02G and G, R, B on
+//! RP2C07 and the UA6538 Dendy baseline (hw-measured \[16]\[17]).
+//! Mesen2 applies this regional mapping (single-source (Mesen2)
+//! \[2]). The pinned ares PPU carries the bits in register order
+//! through a shared colour decoder (comparison \[6]).
 //! Rendering-disable palette corruption at certain fetch phases is
 //! reported, with full alignments tracked in U-1113 (hw-measured
 //! RP2C02 observations \[22]).
@@ -453,6 +461,8 @@
 //! variants need separate border captures (U-1117). Use the RP2C07
 //! encoder geometry as a provisional PAL profile (hw-measured
 //! output timing \[13]\[16]\[17], emulator comparison \[1]\[6]).
+//! This choice applies only to composite scanout. Dendy raster,
+//! register and mapper timing follow their own rules in §§1–9.
 //!
 //! In the encoder timing reference of \[16] and \[17], RP2C02
 //! picture lines drive visible data on dots 1–256, backdrop on
@@ -524,7 +534,7 @@
 //!
 //! - U-1110 — Warm-up release phase and Dendy reset behavior.
 //! - U-1111 — PAL/Dendy status and NMI sampling races.
-//! - U-1112 — I/O latch and OAM physical retention.
+//! - U-1112 — I/O latch and OAM retention, including OAMADDR at reset.
 //! - U-1113 — PPUDATA collisions, palette read alignment and corruption.
 //! - U-1114 — Scroll-transfer collisions at specific CPU/PPU phases.
 //! - U-1115 — Sub-dot bus timing and clone/dummy-fetch traces.
@@ -536,13 +546,14 @@
 //! \[1] Mesen2, Sour and contributors, regional clocks, reset, NMI, scanout
 //! and deferred events, pinned
 //! [`b9fa69ddc6d0a331fb103fdb5eef6904305703c2`](https://github.com/SourMesen/Mesen2/commit/b9fa69ddc6d0a331fb103fdb5eef6904305703c2).
-//! `Core/NES/NesPpu.cpp:30–129,163–199,1178–1198,1249–1258,1335–1511`,
-//! `Core/NES/NesCpu.cpp:550–568`, `Core/NES/NesConstants.h:6–12`.
+//! `Core/NES/NesPpu.cpp:30–129,163–199,1178–1198,1249–1258,1335–1511`
+//! (OAMADDR clear at line 103), `Core/NES/NesCpu.cpp:550–568`,
+//! `Core/NES/NesConstants.h:6–12`.
 //!
 //! \[2] Mesen2, Sour and contributors, CPU-visible ports, buffered data,
 //! scroll writes and latch age, pinned
 //! [`b9fa69ddc6d0a331fb103fdb5eef6904305703c2`](https://github.com/SourMesen/Mesen2/commit/b9fa69ddc6d0a331fb103fdb5eef6904305703c2).
-//! `Core/NES/NesPpu.cpp:201–259,332–594`,
+//! `Core/NES/NesPpu.cpp:201–259,332–552,553–580,585–594`,
 //! `Core/Shared/SettingTypes.h:645–660`.
 //!
 //! \[3] Mesen2, Sour and contributors, scroll increments, fetch schedule,
@@ -560,12 +571,13 @@
 //! \[5] ares, ares contributors, regional raster, interrupt sequence and
 //! reset, comparison
 //! [`f14ca4059b788e1f8e57ccafa98d70b0bdfcb558`](https://github.com/ares-emulator/ares/commit/f14ca4059b788e1f8e57ccafa98d70b0bdfcb558).
-//! `ares/fc/ppu/ppu.hpp:22–25`; `ares/fc/ppu/ppu.cpp:48–90,118–134`.
+//! `ares/fc/ppu/ppu.hpp:22–25,175–186`, `ares/fc/ppu/ppu.cpp:48–90,118–134`.
 //!
 //! \[6] ares, ares contributors, video memory, ports, scroll, sprite and
 //! dot scheduling, comparison
 //! [`f14ca4059b788e1f8e57ccafa98d70b0bdfcb558`](https://github.com/ares-emulator/ares/commit/f14ca4059b788e1f8e57ccafa98d70b0bdfcb558).
-//! `ares/fc/ppu/memory.cpp:1–190`; `ares/fc/ppu/render.cpp:1–202`,
+//! `ares/fc/ppu/memory.cpp:1–190`, `ares/fc/ppu/render.cpp:1–202`,
+//! `ares/fc/ppu/color.cpp:1–39`,
 //! `ares/fc/ppu/sprite.cpp:1–93`, `ares/fc/ppu/scroll.cpp:1–79`.
 //!
 //! \[7] [Cycle reference chart](https://www.nesdev.org/wiki/Cycle_reference_chart),
@@ -578,8 +590,9 @@
 //! NESdev Wiki contributors, live/staged address and scroll clock rules.
 //!
 //! \[10] [PPU power up state](https://www.nesdev.org/wiki/PPU_power_up_state),
-//! NESdev Wiki contributors, NTSC measurements by blargg and PAL follow-up
-//! by nocash and contributors.
+//! NESdev Wiki contributors, initial register values table and OAMADDR
+//! note 1, NTSC measurements by blargg and PAL follow-up by nocash and
+//! contributors.
 //!
 //! \[11] [PPU frame timing](https://www.nesdev.org/wiki/PPU_frame_timing),
 //! NESdev Wiki contributors, RP2C02 frame shortening and status-read tests.
@@ -598,8 +611,10 @@
 //! [PPU programmer reference](https://www.nesdev.org/wiki/PPU_programmer_reference),
 //! NESdev Wiki contributors, OAM port restrictions and PAL refresh measurements.
 //!
-//! \[16] [NTSC video](https://www.nesdev.org/wiki/NTSC_video),
-//! NESdev Wiki contributors, RP2C02 waveform, border and phase.
+//! \[16] [NTSC video](https://www.nesdev.org/wiki/NTSC_video) and
+//! [Colour emphasis](https://www.nesdev.org/wiki/Colour_emphasis),
+//! NESdev Wiki contributors, RP2C02 waveform, border, phase and
+//! PAL/Dendy emphasis measurements.
 //!
 //! \[17] [PAL video](https://www.nesdev.org/wiki/PAL_video),
 //! NESdev Wiki contributors, RP2C07-0 decoder analysis and 6538 capture.

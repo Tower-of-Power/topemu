@@ -15,7 +15,9 @@ Per-dot full-raster output and PAL decoding depend on the distinction between dr
 
 ## What the references say
 
-[PAL video](https://www.nesdev.org/wiki/PAL_video) gives the RP2C07-0 decoder timing and points to a 6538 waveform capture. Mesen2 (`b9fa69ddc6d0a331fb103fdb5eef6904305703c2`, `Core/NES/NesPpu.cpp:1184–1198`) publishes an active frame with a two-phase PAL/Dendy approximation. ares (`f14ca4059b788e1f8e57ccafa98d70b0bdfcb558`, `ares/fc/ppu/render.cpp:19–79`, `ares/fc/ppu/ppu.hpp:22–25`) applies a separate picture crop only to its PAL profile and swaps emphasis for both PAL and Dendy.
+[PAL video](https://www.nesdev.org/wiki/PAL_video) gives the RP2C07-0 decoder timing and points to a 6538 waveform capture. [Colour emphasis](https://www.nesdev.org/wiki/Colour_emphasis) documents the PAL and Dendy red/green swap. Mesen2 (`b9fa69ddc6d0a331fb103fdb5eef6904305703c2`, `Core/NES/NesPpu.cpp:564–573,1184–1198`) applies that swap and publishes an active frame with a two-phase PAL/Dendy approximation.
+
+ares (`f14ca4059b788e1f8e57ccafa98d70b0bdfcb558`, `ares/fc/ppu/memory.cpp:99–107`, `ares/fc/ppu/render.cpp:19–29,68–85`, `ares/fc/ppu/color.cpp:21–29`) applies a separate picture crop only to its PAL profile and feeds the same register-order emphasis bits to its colour decoder across all regions.
 
 ## How it could be settled
 
