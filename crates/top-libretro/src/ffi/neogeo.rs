@@ -73,7 +73,7 @@
 //!    middle 304×224 pixels are copied into a contiguous `304 * 4` pitch buffer
 //!    so frontends that read `height * pitch` linearly never overrun the frame
 //!    slice.
-//! 4. **RC_CONSOLE_ARCADE (27) has no built-in region table in `rcheevos`
+//! 4. **`RC_CONSOLE_ARCADE` (27) has no built-in region table in `rcheevos`
 //!    v12.5.0.** `RetroAchievements` byte order for published arcade sets
 //!    remains unconfirmed; `Work` stays raw ascending guest big-endian bytes,
 //!    matching `crates/top-session/src/neogeo/achievements.rs`.
@@ -121,9 +121,7 @@ use top_core::{
     System,
     neogeo::{
         Board, BoardVariant, CabinetBoot, CardBoot, Firmware, RtcPolicy, Upd4990a, VIDEO_HEIGHT,
-        VIDEO_WIDTH,
-        board::{BACKUP_RAM_BYTES, MEMCARD_BYTES},
-        mvs::BACKUP_RAM_BASE,
+        VIDEO_WIDTH, mvs::BACKUP_RAM_BASE,
     },
 };
 use top_host_api::{
@@ -157,10 +155,6 @@ pub(super) const WORK_RAM_START: usize = NEOGEO_ACHIEVEMENT_GUEST_BASE as usize;
 pub(super) const WORK_RAM_LEN: usize = NEOGEO_ACHIEVEMENT_LEN as usize;
 /// MVS battery-backed cabinet RAM base (`$D00000..=$D0FFFF`).
 pub(super) const BACKUP_RAM_START: usize = BACKUP_RAM_BASE as usize;
-/// MVS battery-backed cabinet RAM length (64 KiB).
-pub(super) const BACKUP_RAM_LEN: usize = BACKUP_RAM_BYTES;
-/// JEIDA memory-card length (2 KiB).
-pub(super) const CARD_LEN: usize = MEMCARD_BYTES;
 /// Presentation-only 304-px horizontal crop width (trims 8 px per side).
 const CROP_WIDTH: usize = 304;
 const CROP_MARGIN_PX: usize = (VIDEO_WIDTH - CROP_WIDTH) / 2;
@@ -352,12 +346,12 @@ fn is_neogeo_zip(path: &Path) -> bool {
         .unwrap_or(path.as_os_str())
         .to_string_lossy();
     let collection = Collection::new(&name, &store);
-    let mut importer = Importer::new(cat);
+    let mut loader = Importer::new(cat);
     if let Ok(inv) = inventory::builtin() {
-        importer = importer.with_inventory(inv);
+        loader = loader.with_inventory(inv);
     }
     !matches!(
-        importer.identify(None, &collection),
+        loader.identify(None, &collection),
         Err(ng_content::ImportError::NotIdentified)
     )
 }
@@ -458,7 +452,6 @@ fn resolve_variant(raw: Option<&str>, aes_only: bool) -> Result<BoardVariant, St
 fn region_matches(entry: Entry, region: &str) -> bool {
     let name = entry.name;
     match region {
-        "auto" | "" => true,
         "europe" => name.contains("sp-s") || name == "neo-epo.bin" || name.starts_with("uni-bios"),
         "usa" => name.contains("sp-u") || name.contains("sp-e") || name.contains("sp1-u"),
         "japan" => {
@@ -627,6 +620,7 @@ fn load_firmware(
     Ok((firmware, resolved.bios, bios_sha256))
 }
 
+#[allow(clippy::too_many_lines)] // Keep the content loading paths and fallback order together.
 fn load_cartridge(
     environment: Environment,
     content: &ngcd::Content<'_>,
@@ -634,14 +628,14 @@ fn load_cartridge(
     let cat = recipe::builtin()
         .map_err(|e| format!("Built-in Neo Geo recipe catalogue failed to load: {e}"))?;
     let inv = inventory::builtin().ok();
-    let mut importer = Importer::new(cat);
+    let mut loader = Importer::new(cat);
     if let Some(inv) = inv {
-        importer = importer.with_inventory(inv);
+        loader = loader.with_inventory(inv);
     }
 
     let kind = file_kind(&content.bytes[..content.bytes.len().min(8)]);
     if !content.bytes.is_empty() && matches!(kind, FileKind::Neo | FileKind::Prepared) {
-        let imported = importer
+        let imported = loader
             .import_file(content.bytes)
             .map_err(|e| format!("Could not import Neo Geo image: {e}"))?;
         let (aes_only, supported) =
@@ -706,7 +700,7 @@ fn load_cartridge(
             collection = collection.with_bios("bios", dir);
         }
 
-        let parent_zip = importer
+        let parent_zip = loader
             .identify(None, &collection)
             .ok()
             .and_then(|resolved| resolved.recipe.parent.clone())
@@ -722,7 +716,7 @@ fn load_cartridge(
             collection = collection.with_parent(parent_name, parent_store);
         }
 
-        let imported = importer
+        let imported = loader
             .import_set(None, &collection)
             .map_err(|e| format!("Could not import {}: {e}", path.display()))?;
         let (aes_only, supported) =
@@ -752,7 +746,7 @@ fn load_cartridge(
             path.display()
         ));
     }
-    let imported = importer
+    let imported = loader
         .import_file(&bytes)
         .map_err(|e| format!("Could not import {}: {e}", path.display()))?;
     let (aes_only, supported) =
@@ -873,6 +867,7 @@ impl Core {
         }
     }
 
+    #[allow(clippy::too_many_lines)] // Keep firmware and persistence setup together for a boot.
     fn resolve_neogeo(
         &self,
         content: Option<&ngcd::Content<'_>>,
@@ -1012,6 +1007,7 @@ mod tests {
     use std::cell::RefCell;
     use std::ffi::{CStr, c_void};
     use std::ptr;
+    use top_core::neogeo::board::{BACKUP_RAM_BYTES, MEMCARD_BYTES};
 
     thread_local! {
         static VARS: RefCell<Vec<(&'static str, &'static CStr)>> = const { RefCell::new(Vec::new()) };
@@ -1188,12 +1184,22 @@ mod tests {
         for (variant, expected_card, expected_backup, expected_fps) in [
             (
                 BoardVariant::Mv1,
-                CARD_LEN,
-                BACKUP_RAM_LEN,
+                MEMCARD_BYTES,
+                BACKUP_RAM_BYTES,
                 15_625.0_f64 / 264.0,
             ),
-            (BoardVariant::Aes, CARD_LEN, 0, 8_055_943.0_f64 / 135_168.0),
-            (BoardVariant::Mv1Fz, 0, BACKUP_RAM_LEN, 15_625.0_f64 / 264.0),
+            (
+                BoardVariant::Aes,
+                MEMCARD_BYTES,
+                0,
+                8_055_943.0_f64 / 135_168.0,
+            ),
+            (
+                BoardVariant::Mv1Fz,
+                0,
+                BACKUP_RAM_BYTES,
+                15_625.0_f64 / 264.0,
+            ),
         ] {
             let board = variant.board();
             let firmware = synthetic_firmware(board);

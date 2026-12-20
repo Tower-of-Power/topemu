@@ -132,6 +132,7 @@ impl Gallery {
         self
     }
 
+    #[allow(clippy::large_types_passed_by_value)] // The gallery mirrors the shell’s by-value model.
     fn frame(
         &mut self,
         model: ShellModel<'_>,
@@ -244,6 +245,7 @@ impl Gallery {
     }
 
     /// The same model twice: panels and modals settle on their second pass.
+    #[allow(clippy::large_types_passed_by_value)] // The gallery mirrors the shell’s by-value model.
     fn settled(&mut self, model: ShellModel<'_>) -> State {
         self.frame(model, [], |_, _| {});
         self.see().frame(model, [], |_, _| {})
@@ -1160,6 +1162,7 @@ fn guest_cards_lead_with_their_primary_button() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // One settings fixture exercises availability and integrity.
 fn svp_clock_row_is_per_game_svp_only_and_integrity_locked() {
     use top_host_api::{OptionCategory, OptionDef, OptionSet};
     use top_ui::settings::{ApplySetting, CartridgeCoprocessor, CartridgePage};
@@ -1892,6 +1895,7 @@ const CORNERS: [[u8; 3]; 4] = [
     [237, 191, 55],
 ];
 
+#[allow(clippy::large_types_passed_by_value)] // The gallery mirrors the shell’s by-value model.
 fn render_hosted_viewer(gallery: &mut Gallery, model: ShellModel<'_>) {
     use top_ui::game_list::MediaSlot;
     let loading = gallery.frame(model, [], |_, _| {});
@@ -2519,6 +2523,7 @@ const POCKET_BOARD: BoardReading<'_> = BoardReading {
 };
 
 /// Open the System menu of a running game and return its settled frame.
+#[allow(clippy::large_types_passed_by_value)] // The gallery mirrors the shell’s by-value model.
 fn system_menu(
     gallery: &mut Gallery,
     model: ShellModel<'_>,
@@ -3468,6 +3473,7 @@ fn the_pocket_lcd_settings_are_on_the_console_page() {
     }
 }
 
+#[allow(clippy::too_many_lines)] // Keep the YM2610 fixture fields together.
 fn ym2610_sample(cartridge: bool) -> top_host_api::Ym2610Debug {
     use top_host_api::{
         MdFmChannel, MdFmEnvelopeStage, MdFmOperator, MdFmPitch, MdFmTimer, Time,

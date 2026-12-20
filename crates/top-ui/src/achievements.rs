@@ -1137,6 +1137,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)] // One fixture exercises the drawer across all filter states.
     fn drawer_grouping_filtering_and_empty_states() {
         let ctx = Context::default();
         design::install(&ctx);

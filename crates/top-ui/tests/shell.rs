@@ -103,12 +103,14 @@ impl State {
 }
 
 impl UiScript {
+    #[allow(clippy::large_types_passed_by_value)] // Test driver mirrors the shell’s by-value model.
     fn frame(&mut self, model: ShellModel<'_>, events: impl IntoIterator<Item = UiEvent>) -> State {
         self.frame_with(model, events, |_| {})
     }
 
     /// A pass that also draws `extra` after the shell, as a host draws a
     /// debugger or settings window in the same context.
+    #[allow(clippy::large_types_passed_by_value)] // Test driver mirrors the shell’s by-value model.
     fn frame_with(
         &mut self,
         model: ShellModel<'_>,
@@ -203,10 +205,12 @@ impl UiScript {
         }
     }
 
+    #[allow(clippy::large_types_passed_by_value)] // Test driver mirrors the shell’s by-value model.
     fn press(&mut self, model: ShellModel<'_>, key: Key) -> State {
         self.frame(model, [key_event(key, true), key_event(key, false)])
     }
 
+    #[allow(clippy::large_types_passed_by_value)] // Test driver mirrors the shell’s by-value model.
     fn open_picker(&mut self, model: ShellModel<'_>) -> State {
         let state = self.frame(model, []);
         self.frame(model, [state.click("System")]);
@@ -3173,6 +3177,7 @@ fn scaled_sram_game_keeps_controls_and_status_on_single_rows() {
     }
 }
 
+#[allow(clippy::large_types_passed_by_value)] // Test driver mirrors the shell’s by-value model.
 fn enter_capture(script: &mut UiScript, model: ShellModel<'_>) {
     let shown = script.frame(model, []);
     script.frame(model, [shown.click("View")]);

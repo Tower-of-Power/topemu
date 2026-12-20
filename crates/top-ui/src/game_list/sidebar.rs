@@ -526,6 +526,7 @@ pub struct AudioTrack {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)] // Independent view and filter flags.
 pub struct Soundtrack {
     pub tracks: std::sync::Arc<[AudioTrack]>,
     /// Optional per-track display names aligned with `tracks` (e.g. from the `games` repository).
