@@ -922,3 +922,374 @@
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
+
+mod channels;
+mod regs;
+
+use channels::{Envelope, Noise, Pulse, Sweep, Voice, Wave};
+use top_state::{Pod, StateError, Stateful, pod_struct};
+
+/// PSG silicon and host-mode selection. Native AGB register extensions are reserved.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+#[repr(u8)]
+pub enum Variant {
+    Dmg = 0,
+    Mgb = 1,
+    Cgb0 = 2,
+    CgbA = 3,
+    CgbB = 4,
+    CgbC = 5,
+    CgbD = 6,
+    CgbE = 7,
+    AgbGbHost = 8,
+    AgbNative = 9,
+}
+
+impl Variant {
+    /// Default color hardware profile.
+    pub const CGB: Self = Self::CgbE;
+
+    const fn monochrome(self) -> bool {
+        matches!(self, Self::Dmg | Self::Mgb)
+    }
+
+    const fn agb(self) -> bool {
+        matches!(self, Self::AgbGbHost | Self::AgbNative)
+    }
+
+    const fn early_envelope(self) -> bool {
+        matches!(
+            self,
+            Self::Dmg | Self::Mgb | Self::Cgb0 | Self::CgbA | Self::CgbB | Self::CgbC
+        )
+    }
+
+    const fn early_length(self) -> bool {
+        matches!(self, Self::Cgb0 | Self::CgbA | Self::CgbB)
+    }
+}
+
+/// Read-only context supplied by the bus owner at the register strobe.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct BusContext {
+    pub address_bus_low: u8,
+    pub pc_low: u8,
+    pub during_div_write: bool,
+}
+
+/// Levels held over an APU span. Stereo pairs are ordered left, right.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PsgStems {
+    pub digital: [u8; 4],
+    pub dac_enabled: u8,
+    pub active: u8,
+    pub routing: u8,
+    pub volumes: [u8; 2],
+    pub channels: [[i16; 2]; 4],
+    pub vin: [i16; 2],
+}
+
+/// Four-channel PSG running on host-supplied 2,097,152 Hz ticks and DIV edges.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent power, divider and host latches"
+)]
+pub struct Apu {
+    variant: Variant,
+    powered: bool,
+    skip_edge: bool,
+    divider_high: bool,
+    double_speed: bool,
+    stopped: bool,
+    step: u8,
+    phase: u8,
+    regs: [u8; 22],
+    wave_ram: [u8; 16],
+    voices: [Voice; 4],
+    envelopes: [Envelope; 3],
+    pulses: [Pulse; 2],
+    sweep: Sweep,
+    wave: Wave,
+    noise: Noise,
+}
+
+pod_struct!(Apu {
+    1 => variant: Variant, 2 => powered: bool, 3 => skip_edge: bool, 4 => divider_high: bool,
+    5 => double_speed: bool, 6 => stopped: bool, 7 => step: u8, 8 => phase: u8,
+    9 => regs: [u8; 22], 10 => wave_ram: [u8; 16], 11 => voices: [Voice; 4],
+    12 => envelopes: [Envelope; 3], 13 => pulses: [Pulse; 2], 14 => sweep: Sweep,
+    15 => wave: Wave, 16 => noise: Noise,
+});
+
+const ENVELOPES: [(usize, usize); 3] = [(0, 2), (1, 7), (3, 17)];
+const CONTROLS: [usize; 4] = [4, 9, 14, 19];
+
+impl Apu {
+    #[must_use]
+    pub fn power_on(variant: Variant, initial_wave_ram: [u8; 16]) -> Self {
+        Self {
+            variant,
+            powered: false,
+            skip_edge: false,
+            divider_high: false,
+            double_speed: false,
+            stopped: false,
+            step: 0,
+            phase: 0,
+            regs: [0; 22],
+            wave_ram: initial_wave_ram,
+            voices: [Voice::default(); 4],
+            envelopes: [Envelope::default(); 3],
+            pulses: [Pulse::default(); 2],
+            sweep: Sweep::default(),
+            wave: Wave::default(),
+            noise: Noise::default(),
+        }
+    }
+
+    pub fn hard_reset(&mut self, initial_wave_ram: [u8; 16]) {
+        *self = Self::power_on(self.variant, initial_wave_ram);
+    }
+
+    pub const fn set_div_apu_level(&mut self, high: bool) {
+        self.divider_high = high;
+    }
+
+    pub const fn set_double_speed(&mut self, double_speed: bool) {
+        self.double_speed = double_speed;
+    }
+
+    pub const fn set_stopped(&mut self, stopped: bool) {
+        self.stopped = stopped;
+    }
+
+    #[must_use]
+    pub const fn host_signals_match(&self, tap: bool, double_speed: bool, stopped: bool) -> bool {
+        self.divider_high == tap && self.double_speed == double_speed && self.stopped == stopped
+    }
+
+    pub fn div_apu_rising_edge(&mut self) {
+        self.divider_high = true;
+        if self.powered && !self.skip_edge && self.step == 7 {
+            for (env, (channel, reg)) in self.envelopes.iter_mut().zip(ENVELOPES) {
+                if self.voices[channel].active {
+                    env.rise(self.regs[reg]);
+                }
+            }
+        }
+    }
+
+    pub fn div_apu_falling_edge(&mut self) {
+        self.divider_high = false;
+        if !self.powered || core::mem::take(&mut self.skip_edge) {
+            return;
+        }
+        if self.step & 1 == 0 {
+            for (voice, reg) in self.voices.iter_mut().zip(CONTROLS) {
+                if self.regs[reg] & 0x40 != 0 {
+                    voice.clock_length();
+                }
+            }
+        }
+        let frequency = if self.step & 3 == 2 {
+            self.sweep.clock(self.regs[0], &mut self.voices[0])
+        } else {
+            None
+        };
+        if let Some(frequency) = frequency {
+            let [low, high] = frequency.to_le_bytes();
+            self.regs[3] = low;
+            self.regs[4] = (self.regs[4] & 0x40) | high;
+        }
+        // The countdown occurs on step 6, so a trigger after step 6
+        // misses that decrement even when it precedes the step-7 volume edge.
+        for (env, (channel, reg)) in self.envelopes.iter_mut().zip(ENVELOPES) {
+            if self.voices[channel].active {
+                match self.step {
+                    6 => env.count_down(),
+                    7 => env.clock(self.regs[reg]),
+                    _ => {}
+                }
+            }
+        }
+        self.step = (self.step + 1) & 7;
+        self.stop_disabled_timers();
+    }
+
+    fn frequency(&self, channel: usize) -> u16 {
+        let high = CONTROLS[channel];
+        u16::from_le_bytes([self.regs[high - 1], self.regs[high] & 7])
+    }
+
+    fn stop_disabled_timers(&mut self) {
+        if !self.variant.monochrome() {
+            for (pulse, voice) in self.pulses.iter_mut().zip(self.voices) {
+                if !voice.active {
+                    pulse.remaining = 0;
+                }
+            }
+        }
+        if !self.voices[2].active {
+            self.wave.remaining = 0;
+            self.wave.fetch_window = false;
+        }
+        if !self.voices[3].active {
+            self.noise.remaining = 0;
+        }
+        for (envelope, (channel, _)) in self.envelopes.iter_mut().zip(ENVELOPES) {
+            if !self.voices[channel].active {
+                envelope.clock_high = false;
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn next_transition_apu_ticks(&self) -> u64 {
+        if !self.powered || self.stopped && self.variant.monochrome() {
+            return u64::MAX;
+        }
+        [
+            self.pulses[0].remaining,
+            self.pulses[1].remaining,
+            if self.wave.fetch_window {
+                1
+            } else {
+                self.wave.remaining
+            },
+            self.noise.remaining,
+        ]
+        .into_iter()
+        .filter(|&remaining| remaining != 0)
+        .map(u64::from)
+        .min()
+        .unwrap_or(u64::MAX)
+    }
+
+    /// Advance while publishing the levels held before each internal transition.
+    pub fn advance_apu_ticks(&mut self, mut ticks: u64, mut on_span: impl FnMut(u64, PsgStems)) {
+        while ticks != 0 {
+            let edge = self.next_transition_apu_ticks();
+            let elapsed = ticks.min(edge);
+            on_span(elapsed, self.current_stems([0; 2]));
+            if self.powered && !(self.stopped && self.variant.monochrome()) {
+                self.phase = (self.phase + elapsed.to_le_bytes()[0] % 4) % 4;
+            }
+            if edge != u64::MAX {
+                self.elapse(u16::try_from(elapsed).unwrap_or(0));
+            }
+            ticks -= elapsed;
+        }
+    }
+
+    fn elapse(&mut self, ticks: u16) {
+        let periods = [self.frequency(0), self.frequency(1), self.frequency(2)]
+            .map(|frequency| 2048 - frequency);
+        self.pulses[0].elapse(ticks, 2 * periods[0], self.regs[1] >> 6);
+        self.pulses[1].elapse(ticks, 2 * periods[1], self.regs[6] >> 6);
+        self.wave.elapse(ticks, periods[2], &self.wave_ram);
+        self.noise
+            .elapse(ticks, self.regs[18], self.variant.monochrome());
+    }
+
+    #[must_use]
+    pub fn active_mask(&self) -> u8 {
+        let [a, b, c, d] = self.voices.map(|voice| u8::from(voice.active));
+        a | (b << 1) | (c << 2) | (d << 3)
+    }
+
+    #[must_use]
+    pub fn dac_enabled_mask(&self) -> u8 {
+        let [a, b, c, d] = core::array::from_fn(|ch| u8::from(self.dac(ch)));
+        a | (b << 1) | (c << 2) | (d << 3)
+    }
+
+    #[must_use]
+    pub fn digital_outputs(&self) -> [u8; 4] {
+        let mut levels = [
+            self.envelopes[0].volume * u8::from(self.pulses[0].latch),
+            self.envelopes[1].volume * u8::from(self.pulses[1].latch),
+            self.wave.output((self.regs[12] >> 5) & 3),
+            self.envelopes[2].volume * u8::from(self.noise.shift_register & 1 != 0),
+        ];
+        for (level, voice) in levels.iter_mut().zip(self.voices) {
+            *level *= u8::from(voice.active);
+        }
+        levels
+    }
+
+    #[must_use]
+    pub fn current_stems(&self, vin: [i16; 2]) -> PsgStems {
+        let digital = self.digital_outputs();
+        let dac_enabled = self.dac_enabled_mask();
+        let routing = self.regs[21];
+        let master = self.regs[20];
+        let volumes = [((master >> 4) & 7) + 1, (master & 7) + 1];
+        let channels = core::array::from_fn(|channel| {
+            let value = digital[channel];
+            let level = if self.variant.agb() {
+                i16::from(if self.variant == Variant::AgbGbHost && channel == 2 {
+                    value ^ 15
+                } else {
+                    value
+                })
+            } else if dac_enabled & (1 << channel) != 0 {
+                15 - 2 * i16::from(value)
+            } else {
+                0
+            };
+            [channel + 4, channel].map(|bit| if routing & (1 << bit) == 0 { 0 } else { level })
+        });
+        let vin = if self.variant.agb() {
+            [0; 2]
+        } else {
+            [
+                vin[0] * i16::from(master & 0x80 != 0),
+                vin[1] * i16::from(master & 8 != 0),
+            ]
+        };
+        PsgStems {
+            digital,
+            dac_enabled,
+            active: self.active_mask(),
+            routing,
+            volumes,
+            channels,
+            vin,
+        }
+    }
+}
+
+impl Stateful for Apu {
+    type Scalars = Self;
+    type Config = Variant;
+    const CHUNK: [u8; 4] = *b"GBAP";
+    const VERSION: u16 = 1;
+
+    fn config(&self) -> &Variant {
+        &self.variant
+    }
+
+    fn save_scalars(&self, out: &mut Self) {
+        *out = *self;
+    }
+
+    fn load_scalars(&mut self, src: &Self) {
+        *self = *src;
+    }
+
+    fn blocks<F: FnMut(&top_state::MemBlock)>(&self, _f: F) {}
+
+    fn blocks_mut<F: FnMut(&mut top_state::MemBlock)>(&mut self, _f: F) {}
+
+    fn validate(s: &Self, variant: &Variant) -> Result<(), StateError> {
+        if s.valid(*variant) {
+            Ok(())
+        } else {
+            Err(StateError::InvalidScalar)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
