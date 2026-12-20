@@ -24,3 +24,14 @@ Decapping and optically reading the 2048 × 8-bit mask ROM of the `TMP47C243M` (
 ## Current implementation choice
 
 Implement the 4-page `TC8521AM` BCD calendar RTC + 32-byte TAMA6 internal RAM HLE (fixing the mGBA page-read bug and ares calendar bugs) with deterministic core-clock ticking and immediate `$F1` readiness once `$0A` is selected.
+
+## CART2 implementation findings
+
+Mode `$2` commands `$06/$07` return BCD minutes and hours as listed in the
+command table. The `$06` readout-cursor alternative remains unverified.
+The spec gives the size of the legacy split RTC file without specifying the
+15-byte field layout or epoch convention. The core accepts bare 32-byte RAM
+and the canonical 40-byte RTC suffix. It reports other trailing lengths as
+malformed RTC metadata and preserves the internal save RAM. Alarm enable
+and page registers are retained while physical alarm signaling remains
+undocumented.

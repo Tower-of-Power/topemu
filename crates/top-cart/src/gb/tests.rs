@@ -225,18 +225,19 @@ fn actual_extent_and_ram_hint_set_wiring_without_relabelling_the_image() {
 #[test]
 fn every_catalogue_row_parses_and_classifies_in_digest_order() {
     let mut previous = [0; 20];
-    let mut counts = [0; 3];
+    let mut counts = [0; 4];
     for result in inventory() {
         let fact = result.unwrap();
         assert!(fact.sha1 > previous);
         previous = fact.sha1;
         counts[match fact.classification() {
             Classification::Tier1(_) => 0,
-            Classification::KnownUnsupported(_) => 1,
-            Classification::Unknown => 2,
+            Classification::Tier2(_) => 1,
+            Classification::KnownUnsupported(_) => 2,
+            Classification::Unknown => 3,
         }] += 1;
     }
-    assert_eq!(counts, [3297, 193, 0]);
+    assert_eq!(counts, [3297, 150, 43, 0]);
     assert_eq!(classify([0; 20]), Classification::Unknown);
     let rtc_sha1 = [
         0xb2, 0xa2, 0x77, 0x43, 0xe8, 0x22, 0x84, 0x27, 0x0d, 0xcf, 0x58, 0x7e, 0x25, 0xe0, 0x32,
@@ -284,4 +285,60 @@ fn rtc_footer_round_trip_and_host_time_normalization() {
         assert_eq!(import.latched, import.live);
         assert_eq!(import.elapsed_seconds, 0);
     }
+}
+
+#[test]
+fn huc3_save_accepts_legacy_clock_and_rejects_bad_epochs() {
+    let epoch = 1_800_000_000u64;
+    let mut legacy = [0; 17];
+    legacy[..8].copy_from_slice(&epoch.to_le_bytes());
+    legacy[8..].copy_from_slice(&[0x67, 0x05, 0x34, 0x12, 0x21, 0x04, 0x43, 0x65, 1]);
+    let decoded = decode_huc3_rtc(&legacy, Some(epoch + 60));
+    assert_eq!(decoded.registers[0x10..0x17], [7, 6, 5, 4, 3, 2, 1]);
+    assert_eq!(decoded.registers[0x58..0x60], [1, 2, 4, 3, 4, 5, 6, 1]);
+    assert_eq!(decoded.elapsed_seconds, 60);
+    let canonical = encode_huc3_rtc(&decoded.registers, epoch);
+    let without_host = decode_huc3_rtc(&canonical, None);
+    assert_eq!(without_host.registers, decoded.registers);
+    assert_eq!(without_host.elapsed_seconds, 0);
+    let rejected = decode_huc3_rtc(&encode_huc3_rtc(&decoded.registers, 1), Some(epoch));
+    assert_eq!(rejected.warning, Some(RtcWarning::MalformedRtcFooter));
+    assert_eq!(rejected.registers[0x10..0x17], [15; 7]);
+}
+
+#[test]
+fn mbc6_legacy_and_native_save_arrays_have_exact_boundaries() {
+    let mut legacy = vec![0x75; MBC6_SRAM_BYTES + MBC6_FLASH_BYTES];
+    legacy[MBC6_SRAM_BYTES..].fill(0xa3);
+    let decoded = decode_mbc6_save(&legacy).unwrap();
+    assert_eq!(decoded.sram.len(), MBC6_SRAM_BYTES);
+    assert_eq!(decoded.flash[0], 0xa3);
+    assert_eq!(decoded.hidden, None);
+    assert!(!decoded.sector_zero_protected);
+    let mut extended = decoded.flash.to_vec();
+    extended.extend([0x33; MBC6_HIDDEN_BYTES]);
+    let mut canonical = encode_mbc6_save(decoded.sram, &extended, true).unwrap();
+    let decoded = decode_mbc6_save(&canonical).unwrap();
+    assert!(decoded.sector_zero_protected);
+    assert_eq!(decoded.sram[0], 0x75);
+    assert_eq!(decoded.hidden.unwrap(), [0x33; MBC6_HIDDEN_BYTES]);
+    *canonical.last_mut().unwrap() = 2;
+    assert_eq!(decode_mbc6_save(&canonical), None);
+}
+
+#[test]
+fn mmm01_tail_header_precedes_the_primary_header() {
+    let mut rom = image(4 * HEAD, 0x0b, 0);
+    let start = rom.len() - HEAD;
+    // Synthetic CRC preimage for the resolver's 24-byte prefix check.
+    rom[start + 0x118..start + 0x11c].copy_from_slice(&0xdc336a2cu32.to_le_bytes());
+    rom[start + 0x143] = 0x80;
+    rom[start + 0x147] = 0x0c;
+    rom[start + 0x149] = 2;
+    checksum(&mut rom[start..]);
+    let result = resolve(Image::Full(&rom), homebrew("gb")).unwrap();
+    assert_eq!(result.profile.mapper, MapperKind::Mmm01);
+    assert_eq!(result.profile.ram_bytes, 8192);
+    assert_eq!(result.profile.cgb_flag, 0x80);
+    assert!(!result.profile.menu_at_start);
 }

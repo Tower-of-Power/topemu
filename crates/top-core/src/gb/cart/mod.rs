@@ -394,12 +394,13 @@ pub mod mmm01;
 pub mod tama5;
 pub mod unlicensed;
 
-use alloc::boxed::Box;
+use alloc::{boxed::Box, vec::Vec};
 use top_bus::av::Level;
 use top_cart::gb::{self as resolver, BoardProfile, Image, Options, ResolveError};
 use top_state::{MemBlock, MemClass, MemId, Pod, StateError, Stateful};
 
 pub use mbc3::RtcSnapshot;
+pub use resolver::RtcWarning;
 pub use top_cart::gb::MapperKind as GbMapperKind;
 pub use top_cart::gb::{MapperKind, UnsupportedMapper};
 
@@ -419,6 +420,7 @@ pub enum CartError {
     InvalidRtcPhase,
     InvalidRtcCut,
     InvalidImportCut,
+    InvalidDurableSave,
 }
 
 /// Immutable resolved cartridge geometry bound into machine identity.
@@ -430,6 +432,7 @@ pub struct GbCartConfig {
     pub battery: bool,
     pub cgb_flag: u8,
     pub header_checksum: u8,
+    pub menu_at_start: bool,
 }
 
 impl From<BoardProfile> for GbCartConfig {
@@ -441,6 +444,7 @@ impl From<BoardProfile> for GbCartConfig {
             battery: profile.battery,
             cgb_flag: profile.cgb_flag,
             header_checksum: profile.header_checksum,
+            menu_at_start: profile.menu_at_start,
         }
     }
 }
@@ -459,7 +463,7 @@ impl GbCartConfig {
     }
 
     fn validate(self, rom_len: usize) -> Result<(), CartError> {
-        if !self.mapper.tier1() {
+        if !self.mapper.supported() {
             return Err(CartError::UnsupportedMapper(UnsupportedMapper::Known(
                 self.mapper,
             )));
@@ -468,17 +472,26 @@ impl GbCartConfig {
             MapperKind::RomOnly => self.ram_bytes == 0,
             MapperKind::RomRam => matches!(self.ram_bytes, 0 | 2048 | 8192),
             MapperKind::Mbc2 => self.ram_bytes == 512,
+            MapperKind::Mbc6 => self.ram_bytes == resolver::MBC6_SRAM_BYTES && self.battery,
+            MapperKind::Tama5 => self.ram_bytes == 32 && self.battery,
+            MapperKind::WisdomTree | MapperKind::M161 | MapperKind::SachenMmc1 => {
+                self.ram_bytes == 0
+            }
             _ => matches!(self.ram_bytes, 0 | 2048 | 8192 | 32768 | 65536 | 131_072),
         };
         let expected_banks = rom_len.div_ceil(0x4000).max(2).checked_next_power_of_two();
-        if !ram_valid || expected_banks != Some(usize::from(self.rom_banks)) || rom_len == 0 {
+        if !ram_valid
+            || (self.menu_at_start && self.mapper != MapperKind::Mmm01)
+            || expected_banks != Some(usize::from(self.rom_banks))
+            || rom_len == 0
+        {
             return Err(CartError::InvalidGeometry);
         }
         Ok(())
     }
 }
 
-/// Mutable cartridge hardware state serialized under `GBCT` v1.
+/// Mutable cartridge hardware state serialized under `GBCT` v2.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 #[retired(3)]
 pub struct GbCartScalars {
@@ -497,6 +510,16 @@ pub struct GbCartScalars {
     rtc: RtcSnapshot,
     #[id(8)]
     rtc_start: Option<RtcSnapshot>,
+    #[id(9)]
+    huc: huc::Registers,
+    #[id(10)]
+    tama5: tama5::Registers,
+    #[id(11)]
+    mbc6: mbc6::Registers,
+    #[id(12)]
+    mmm01: mmm01::Registers,
+    #[id(13)]
+    unlicensed: unlicensed::Registers,
 }
 
 impl GbCartScalars {
@@ -510,11 +533,16 @@ impl GbCartScalars {
             mbc5: mbc5::Registers::default(),
             rtc: RtcSnapshot::default(),
             rtc_start: None,
+            huc: huc::Registers::default(),
+            tama5: tama5::Registers::default(),
+            mbc6: mbc6::Registers::default(),
+            mmm01: mmm01::Registers::default(),
+            unlicensed: unlicensed::Registers::cold(mapper),
         }
     }
 
-    fn valid(self, expected: MapperKind) -> bool {
-        if self.mapper != expected || !expected.tier1() {
+    fn valid(&self, expected: MapperKind) -> bool {
+        if self.mapper != expected || !expected.supported() {
             return false;
         }
         let cold = Self::cold(expected);
@@ -535,16 +563,55 @@ impl GbCartScalars {
                 .valid(expected.is_mbc30(), expected.has_mbc3_clock())
         } else {
             self.mbc3 == cold.mbc3
-        }) && (if matches!(expected, MapperKind::Mbc5 | MapperKind::Mbc5Rumble) {
-            self.mbc5.valid(expected == MapperKind::Mbc5Rumble)
+        }) && (if uses_mbc5_registers(expected) {
+            self.mbc5.valid(has_rumble(expected))
         } else {
             self.mbc5 == cold.mbc5
         }) && (if expected.has_mbc3_clock() {
             self.rtc.valid() && self.rtc_start.is_none_or(RtcSnapshot::valid)
         } else {
             self.rtc == cold.rtc && self.rtc_start.is_none()
-        })
+        }) && self.valid_tier2(expected, &cold)
     }
+
+    fn valid_tier2(&self, expected: MapperKind, cold: &Self) -> bool {
+        (if matches!(expected, MapperKind::Huc1 | MapperKind::Huc3) {
+            self.huc.valid(expected)
+        } else {
+            self.huc == cold.huc
+        }) && (if expected == MapperKind::Tama5 {
+            self.tama5.valid()
+        } else {
+            self.tama5 == cold.tama5
+        }) && (if expected == MapperKind::Mbc6 {
+            self.mbc6.valid()
+        } else {
+            self.mbc6 == cold.mbc6
+        }) && (if expected == MapperKind::Mmm01 {
+            self.mmm01.valid()
+        } else {
+            self.mmm01 == cold.mmm01
+        }) && self.unlicensed.valid(expected)
+    }
+}
+
+const fn has_rumble(mapper: MapperKind) -> bool {
+    matches!(mapper, MapperKind::Mbc5Rumble | MapperKind::NtOld2)
+}
+
+const fn uses_mbc5_registers(mapper: MapperKind) -> bool {
+    matches!(
+        mapper,
+        MapperKind::Mbc5
+            | MapperKind::Mbc5Rumble
+            | MapperKind::LiCheng
+            | MapperKind::Bbd
+            | MapperKind::Hitek
+            | MapperKind::NtOld1
+            | MapperKind::NtOld2
+            | MapperKind::NtNew
+            | MapperKind::Sintax
+    )
 }
 
 /// Cartridge register and wiring information for inspection tools.
@@ -570,6 +637,8 @@ pub struct CartFeatures {
     pub tilt: bool,
     pub camera: bool,
     pub flash_bytes: usize,
+    pub infrared: bool,
+    pub speaker: bool,
 }
 
 /// Detached save payload and its writer confirmation token.
@@ -578,6 +647,62 @@ pub struct DurableSnapshot {
     pub generation: u64,
     pub sram: Box<[u8]>,
     pub rtc: Option<RtcSnapshot>,
+    pub extra: DurableExtra,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum DurableExtra {
+    None,
+    Huc3(Box<[u8; 256]>),
+    Tama5([u8; 64]),
+    Mbc6 {
+        flash_and_hidden: Box<[u8]>,
+        protected: bool,
+    },
+}
+
+impl DurableSnapshot {
+    /// Encode detached data with an epoch supplied by the confirmed writer.
+    ///
+    /// # Errors
+    /// Rejects inconsistent MBC6 snapshot geometry.
+    pub fn encode(&self, epoch: u64) -> Result<Vec<u8>, CartError> {
+        if let DurableExtra::Mbc6 {
+            flash_and_hidden,
+            protected,
+        } = &self.extra
+        {
+            return resolver::encode_mbc6_save(&self.sram, flash_and_hidden, *protected)
+                .ok_or(CartError::InvalidDurableSave);
+        }
+        let mut bytes = self.sram.to_vec();
+        match &self.extra {
+            DurableExtra::None => {
+                if let Some(rtc) = self.rtc {
+                    bytes.extend_from_slice(&resolver::encode_mbc3_rtc(
+                        rtc.live,
+                        rtc.latched,
+                        epoch,
+                    ));
+                }
+            }
+            DurableExtra::Huc3(registers) => {
+                bytes.extend_from_slice(&resolver::encode_huc3_rtc(registers, epoch))
+            }
+            DurableExtra::Tama5(pages) => {
+                bytes.extend_from_slice(&resolver::encode_tama5_rtc(pages, epoch))
+            }
+            DurableExtra::Mbc6 { .. } => unreachable!(),
+        }
+        Ok(bytes)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DurableImport {
+    pub sram: SramImport,
+    pub anchor: Option<u64>,
+    pub warning: Option<RtcWarning>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -596,6 +721,7 @@ pub struct GbCart {
     confirmed: u64,
     saved_sram: Box<[u8]>,
     saved_rtc: Option<RtcSnapshot>,
+    saved_extra: DurableExtra,
 }
 
 impl GbCart {
@@ -632,6 +758,10 @@ impl GbCart {
     ) -> Result<Self, CartError> {
         config.validate(rom.len())?;
         if let Some(bytes) = save_ram
+            && !matches!(
+                config.mapper,
+                MapperKind::Huc3 | MapperKind::Tama5 | MapperKind::Mbc6
+            )
             && bytes.len() != config.ram_bytes
             && !(config.mapper == MapperKind::Mbc2 && bytes.len() == 256)
         {
@@ -648,7 +778,14 @@ impl GbCart {
                 } else {
                     MemClass::Volatile
                 },
-                config.ram_bytes,
+                // Keep both MBC6 arrays in the cartridge memory instance so
+                // board snapshots capture pending flash and SRAM together.
+                config.ram_bytes
+                    + if config.mapper == MapperKind::Mbc6 {
+                        resolver::MBC6_FLASH_BYTES + resolver::MBC6_HIDDEN_BYTES
+                    } else {
+                        0
+                    },
             )
         });
         let mut cart = Self {
@@ -663,8 +800,16 @@ impl GbCart {
                 .mapper
                 .has_mbc3_clock()
                 .then_some(RtcSnapshot::default()),
+            saved_extra: DurableExtra::None,
         };
-        cart.import_sram(save_ram.unwrap_or(&[]));
+        if matches!(
+            config.mapper,
+            MapperKind::Huc3 | MapperKind::Tama5 | MapperKind::Mbc6
+        ) {
+            cart.import_durable(save_ram.unwrap_or(&[]), None)?;
+        } else {
+            cart.import_sram(save_ram.unwrap_or(&[]));
+        }
         Ok(cart)
     }
 
@@ -698,6 +843,11 @@ impl GbCart {
         self.scalars = GbCartScalars::cold(self.config.mapper);
         self.scalars.rtc = previous.rtc;
         self.scalars.rtc_start = previous.rtc_start;
+        self.scalars.huc = previous.huc;
+        self.scalars.huc.reset();
+        self.scalars.tama5.clock = previous.tama5.clock;
+        self.scalars.mbc6 = previous.mbc6;
+        self.scalars.mbc6.reset();
         if !self.config.battery
             && let Some(ram) = &mut self.ram
         {
@@ -722,7 +872,9 @@ impl GbCart {
 
     #[must_use]
     pub fn ram_bytes(&self) -> &[u8] {
-        self.ram.as_ref().map_or(&[], MemBlock::bytes)
+        self.ram
+            .as_ref()
+            .map_or(&[], |ram| &ram.bytes()[..self.config.ram_bytes])
     }
 
     #[must_use]
@@ -746,6 +898,7 @@ impl GbCart {
             generation: self.dirty_generation()?,
             sram: self.export_sram(),
             rtc: self.rtc_snapshot(),
+            extra: self.durable_extra(),
         })
     }
 
@@ -762,7 +915,145 @@ impl GbCart {
     pub fn confirm_battery(&mut self) {
         self.saved_sram = self.export_sram();
         self.saved_rtc = self.rtc_snapshot();
+        self.saved_extra = self.durable_extra();
         self.confirmed = self.generation;
+    }
+
+    fn durable_extra(&self) -> DurableExtra {
+        match self.config.mapper {
+            MapperKind::Huc3 => DurableExtra::Huc3(Box::new(self.scalars.huc.mcu)),
+            MapperKind::Tama5 => DurableExtra::Tama5(self.scalars.tama5.clock.pages),
+            MapperKind::Mbc6 => DurableExtra::Mbc6 {
+                flash_and_hidden: Box::from(self.flash_and_hidden()),
+                protected: self.scalars.mbc6.protected,
+            },
+            _ => DurableExtra::None,
+        }
+    }
+
+    fn flash_and_hidden(&self) -> &[u8] {
+        self.ram
+            .as_ref()
+            .map_or(&[], |ram| &ram.bytes()[self.config.ram_bytes..])
+    }
+
+    fn extra_matches_saved(&self) -> bool {
+        match &self.saved_extra {
+            DurableExtra::None => !matches!(
+                self.config.mapper,
+                MapperKind::Mbc6 | MapperKind::Huc3 | MapperKind::Tama5
+            ),
+            DurableExtra::Huc3(mcu) => **mcu == self.scalars.huc.mcu,
+            DurableExtra::Tama5(pages) => *pages == self.scalars.tama5.clock.pages,
+            DurableExtra::Mbc6 {
+                flash_and_hidden,
+                protected,
+            } => {
+                flash_and_hidden.as_ref() == self.flash_and_hidden()
+                    && *protected == self.scalars.mbc6.protected
+            }
+        }
+    }
+
+    /// Seed durable cartridge data using an optional caller-provided epoch.
+    ///
+    /// # Errors
+    /// Rejects invalid MBC6 container metadata and incompatible geometry.
+    pub fn import_durable(
+        &mut self,
+        data: &[u8],
+        host_epoch: Option<u64>,
+    ) -> Result<DurableImport, CartError> {
+        if self.config.mapper == MapperKind::Mbc6 {
+            return self.import_mbc6(data);
+        }
+        if !self.config.mapper.has_rtc_clock() {
+            return Ok(DurableImport {
+                sram: self.import_sram(data),
+                anchor: None,
+                warning: None,
+            });
+        }
+        let (ram, footer) = data.split_at(data.len().min(self.config.ram_bytes));
+        let sram = self.import_sram(ram);
+        let (anchor, elapsed, warning) = match self.config.mapper {
+            MapperKind::Huc3 => {
+                let import = resolver::decode_huc3_rtc(footer, host_epoch);
+                self.scalars.huc.import(import.registers);
+                (import.anchor, import.elapsed_seconds, import.warning)
+            }
+            MapperKind::Tama5 => {
+                let import =
+                    resolver::decode_tama5_rtc(footer, host_epoch, tama5::Clock::default().pages);
+                self.scalars.tama5.clock.import(import.registers);
+                (import.anchor, import.elapsed_seconds, import.warning)
+            }
+            _ => {
+                let import = resolver::decode_mbc3_rtc(footer, host_epoch);
+                self.set_rtc_start(RtcSnapshot {
+                    live: import.live,
+                    latched: import.latched,
+                    ..RtcSnapshot::default()
+                })?;
+                (import.anchor, import.elapsed_seconds, import.warning)
+            }
+        };
+        self.confirm_battery();
+        self.advance_rtc_offline(elapsed);
+        Ok(DurableImport {
+            sram,
+            anchor,
+            warning,
+        })
+    }
+
+    fn import_mbc6(&mut self, data: &[u8]) -> Result<DurableImport, CartError> {
+        let import = resolver::decode_mbc6_save(data);
+        if import.is_none() && data.len() > self.config.ram_bytes {
+            return Err(CartError::InvalidDurableSave);
+        }
+        self.seed_mbc6(data, import)
+    }
+
+    /// Seed MBC6 from exact-size split SRAM and flash arrays.
+    ///
+    /// # Errors
+    /// Rejects another mapper or incorrectly sized arrays.
+    pub fn import_mbc6_split(
+        &mut self,
+        sram: &[u8],
+        flash: &[u8],
+    ) -> Result<DurableImport, CartError> {
+        if self.config.mapper != MapperKind::Mbc6 {
+            return Err(CartError::InvalidGeometry);
+        }
+        let import =
+            resolver::Mbc6Import::from_split(sram, flash).ok_or(CartError::InvalidDurableSave)?;
+        self.seed_mbc6(sram, Some(import))
+    }
+
+    fn seed_mbc6(
+        &mut self,
+        data: &[u8],
+        import: Option<resolver::Mbc6Import<'_>>,
+    ) -> Result<DurableImport, CartError> {
+        let sram = self.import_sram(import.map_or(data, |save| save.sram));
+        let mem = self.ram.as_mut().ok_or(CartError::InvalidGeometry)?;
+        let offset = self.config.ram_bytes;
+        let _ = mem.fill(offset, mem.len() - offset, 0xff);
+        if let Some(save) = import {
+            let _ = mem.write(offset, save.flash);
+            if let Some(hidden) = save.hidden {
+                let _ = mem.write(offset + resolver::MBC6_FLASH_BYTES, hidden);
+            }
+        }
+        self.scalars.mbc6.protected = import.is_some_and(|save| save.sector_zero_protected);
+        self.confirm_battery();
+        Ok(DurableImport {
+            sram,
+            anchor: None,
+            warning: None,
+        })
     }
 
     fn export_sram(&self) -> Box<[u8]> {
@@ -841,13 +1132,25 @@ impl GbCart {
     }
 
     pub fn advance_rtc_offline(&mut self, elapsed_seconds: u64) {
-        if self.config.mapper.has_mbc3_clock() && self.scalars.rtc.advance(elapsed_seconds) {
+        let changed = match self.config.mapper {
+            MapperKind::Huc3 => self.scalars.huc.advance(elapsed_seconds),
+            MapperKind::Tama5 => self.scalars.tama5.clock.advance(elapsed_seconds),
+            mapper if mapper.has_mbc3_clock() => self.scalars.rtc.advance(elapsed_seconds),
+            _ => false,
+        };
+        if changed {
             self.mark_dirty();
         }
     }
 
     pub fn tick_rtc(&mut self, gb_ticks: u64) {
-        if self.config.mapper.has_mbc3_clock() && self.scalars.rtc.tick(gb_ticks) {
+        let changed = match self.config.mapper {
+            MapperKind::Huc3 => self.scalars.huc.tick(gb_ticks),
+            MapperKind::Tama5 => self.scalars.tama5.clock.tick(gb_ticks),
+            mapper if mapper.has_mbc3_clock() => self.scalars.rtc.tick(gb_ticks),
+            _ => false,
+        };
+        if changed {
             self.mark_dirty();
         }
     }
@@ -866,7 +1169,7 @@ impl GbCart {
             .saved_rtc
             .zip(self.rtc_snapshot())
             .is_none_or(|(saved, rtc)| saved.live == rtc.live && saved.latched == rtc.latched);
-        if same_sram && same_rtc {
+        if same_sram && same_rtc && self.extra_matches_saved() {
             self.confirmed = self.generation;
         }
     }
@@ -881,8 +1184,41 @@ impl GbCart {
 
     #[must_use]
     pub fn read_rom(&self, addr: u16) -> u8 {
-        let bank = self.rom_bank(addr >= 0x4000);
-        self.peek_rom_raw((usize::from(bank) << 14) | usize::from(addr & 0x3fff))
+        let mapper = self.config.mapper;
+        if mapper == MapperKind::Mbc6 && (0x4000..=0x7fff).contains(&addr) {
+            let (window, offset) = self.scalars.mbc6.window(addr);
+            if let Some(byte) = self
+                .ram
+                .as_ref()
+                .and_then(|mem| self.scalars.mbc6.flash_read(mem, window, offset))
+            {
+                return byte;
+            }
+            let mask = usize::from(self.config.rom_banks) * 0x4000 - 1;
+            return self.peek_rom_raw(offset & mask);
+        }
+        let bank = usize::from(self.rom_bank(addr >= 0x4000));
+        if mapper.is_unlicensed_tier2() {
+            let offset = self.scalars.unlicensed.rom_offset(
+                mapper,
+                addr,
+                bank,
+                usize::from(self.config.rom_banks),
+            );
+            return self
+                .scalars
+                .unlicensed
+                .read(mapper, addr, self.peek_rom_raw(offset));
+        }
+        let offset = usize::from(addr & 0x3fff);
+        if mapper == MapperKind::Mmm01 && self.config.menu_at_start {
+            let size = usize::from(self.config.rom_banks) * 0x4000;
+            return self.peek_rom_raw((bank * 0x4000 + offset + 0x8000) & (size - 1));
+        }
+        if mapper == MapperKind::Mmm01 && !self.scalars.mmm01.locked() {
+            return self.peek_rom_raw(self.rom.len().saturating_sub(0x8000) + usize::from(addr));
+        }
+        self.peek_rom_raw(bank * 0x4000 + offset)
     }
 
     fn rom_bank(&self, upper: bool) -> u16 {
@@ -898,7 +1234,16 @@ impl GbCart {
                     self.scalars.mbc1.rom0_bank(mbc1m, banks)
                 }
             }
+            MapperKind::Mmm01 => self.scalars.mmm01.rom_bank(upper, banks),
+            mapper if mapper.is_unlicensed_tier2() => {
+                self.scalars
+                    .unlicensed
+                    .rom_bank(mapper, upper, self.scalars.mbc5)
+            }
             _ if !upper => 0,
+            MapperKind::Huc1 | MapperKind::Huc3 => u16::from(self.scalars.huc.rom_bank),
+            MapperKind::Tama5 => u16::from(self.scalars.tama5.rom_bank),
+            MapperKind::Mbc6 => u16::from(self.scalars.mbc6.rom_banks[0] / 2),
             MapperKind::Mbc2 => self.scalars.mbc2.bank(),
             MapperKind::Mbc3 | MapperKind::Mbc3Rtc | MapperKind::Mbc30 | MapperKind::Mbc30Rtc => {
                 self.scalars.mbc3.bank()
@@ -931,13 +1276,60 @@ impl GbCart {
                     .mbc5
                     .write(addr, value, mapper == MapperKind::Mbc5Rumble)
             }
+            MapperKind::Huc1 | MapperKind::Huc3 => self.scalars.huc.write_rom(mapper, addr, value),
+            MapperKind::Mmm01 => self.scalars.mmm01.write(addr, value),
+            MapperKind::Mbc6 => {
+                if let Some(mem) = &mut self.ram
+                    && self.scalars.mbc6.write(mem, addr, value)
+                {
+                    self.mark_dirty();
+                }
+            }
+            mapper if mapper.is_unlicensed_tier2() => {
+                self.scalars
+                    .unlicensed
+                    .write(&mut self.scalars.mbc5, mapper, addr, value);
+            }
             _ => {}
         }
     }
 
-    fn ram_offset(&self, addr: u16) -> Option<usize> {
-        if !(0xa000..=0xbfff).contains(&addr) || !self.ram_enabled() {
+    /// Deliver a live bus access to the Sachen logo sequencer.
+    pub(super) fn observe_bus(&mut self, addr: u16, read: bool) {
+        self.scalars.unlicensed.observe(addr, read);
+    }
+
+    /// Supply the optical signal from a connected peer. The default is dark.
+    pub fn set_ir_input(&mut self, light: bool) {
+        if matches!(self.config.mapper, MapperKind::Huc1 | MapperKind::Huc3) {
+            self.scalars.huc.ir_in = light;
+        }
+    }
+
+    /// Current cartridge LED drive, if this mapper has an IR port.
+    #[must_use]
+    pub const fn ir_output(&self) -> Option<bool> {
+        if matches!(self.config.mapper, MapperKind::Huc1 | MapperKind::Huc3) {
+            Some(self.scalars.huc.ir_out)
+        } else {
+            None
+        }
+    }
+
+    /// Consume the pending HuC3 piezo tone selection, if any.
+    pub fn take_tone(&mut self) -> Option<u8> {
+        self.scalars.huc.tone.take()
+    }
+
+    fn ram_offset(&self, addr: u16, read: bool) -> Option<usize> {
+        let read_only =
+            read && self.config.mapper == MapperKind::Huc3 && self.scalars.huc.mode == 0;
+        if !(0xa000..=0xbfff).contains(&addr) || !(self.ram_enabled() || read_only) {
             return None;
+        }
+        if self.config.mapper == MapperKind::Mbc6 {
+            let bank = self.scalars.mbc6.ram_banks[usize::from(addr >= 0xb000)];
+            return Some(usize::from(bank) * 0x1000 + usize::from(addr & 0xfff));
         }
         let bank = self.active_ram_bank()?;
         let raw = (usize::from(bank) << 13) | usize::from(addr & 0x1fff);
@@ -955,10 +1347,22 @@ impl GbCart {
     /// Return the byte driven by the cartridge, if any.
     #[must_use]
     pub fn read_ram_driven(&self, addr: u16) -> Option<u8> {
+        if !(0xa000..=0xbfff).contains(&addr) {
+            return None;
+        }
+        match self.config.mapper {
+            MapperKind::Huc1 | MapperKind::Huc3 => {
+                if let Some(value) = self.scalars.huc.read_port(self.config.mapper) {
+                    return Some(value);
+                }
+            }
+            MapperKind::Tama5 => return Some(self.scalars.tama5.read(addr)),
+            _ => {}
+        }
         if let Some(register) = self.rtc_register(addr) {
             return Some(self.scalars.rtc.latched[register]);
         }
-        let byte = self.ram.as_ref()?.get(self.ram_offset(addr)?)?;
+        let byte = self.ram.as_ref()?.get(self.ram_offset(addr, true)?)?;
         Some(if self.config.mapper == MapperKind::Mbc2 {
             0xf0 | (byte & 0x0f)
         } else {
@@ -972,13 +1376,33 @@ impl GbCart {
     }
 
     pub fn write_ram(&mut self, addr: u16, value: u8) {
+        if !(0xa000..=0xbfff).contains(&addr) {
+            return;
+        }
+        let changed = match self.config.mapper {
+            MapperKind::Huc1 | MapperKind::Huc3 if !self.ram_enabled() => {
+                Some(self.scalars.huc.write_port(value))
+            }
+            MapperKind::Tama5 => Some(
+                self.ram
+                    .as_mut()
+                    .is_some_and(|ram| self.scalars.tama5.write(ram, addr, value)),
+            ),
+            _ => None,
+        };
+        if let Some(changed) = changed {
+            if changed {
+                self.mark_dirty();
+            }
+            return;
+        }
         if let Some(register) = self.rtc_register(addr) {
             if self.scalars.rtc.write(register, value) {
                 self.mark_dirty();
             }
             return;
         }
-        let Some(offset) = self.ram_offset(addr) else {
+        let Some(offset) = self.ram_offset(addr, false) else {
             return;
         };
         let value = if self.config.mapper == MapperKind::Mbc2 {
@@ -996,13 +1420,13 @@ impl GbCart {
     }
 
     pub(super) fn tick_rumble(&mut self, elapsed: u64) {
-        if self.config.mapper == MapperKind::Mbc5Rumble {
+        if has_rumble(self.config.mapper) {
             self.scalars.mbc5.tick(elapsed);
         }
     }
 
     pub(super) fn finish_rumble_field(&mut self) {
-        if self.config.mapper == MapperKind::Mbc5Rumble {
+        if has_rumble(self.config.mapper) {
             self.scalars.mbc5.finish_field();
         }
     }
@@ -1010,13 +1434,13 @@ impl GbCart {
     /// Retained motor duty level for the last completed logical field.
     #[must_use]
     pub fn rumble_field_level(&self, port: u32) -> Option<Level> {
-        (self.config.mapper == MapperKind::Mbc5Rumble).then(|| self.scalars.mbc5.field_level(port))
+        has_rumble(self.config.mapper).then(|| self.scalars.mbc5.field_level(port))
     }
 
     /// Current retained motor level for the outward effect sink.
     #[must_use]
     pub fn rumble_level(&self, port: u32) -> Option<Level> {
-        (self.config.mapper == MapperKind::Mbc5Rumble).then(|| self.scalars.mbc5.level(port))
+        has_rumble(self.config.mapper).then(|| self.scalars.mbc5.level(port))
     }
 }
 
@@ -1029,7 +1453,7 @@ fn resolve_rom(rom: &[u8], options: Options<'_>) -> Result<resolver::Resolution,
     })?;
     resolution
         .profile
-        .require_tier1()
+        .require_supported()
         .map_err(CartError::UnsupportedMapper)?;
     Ok(resolution)
 }
@@ -1057,7 +1481,11 @@ impl CartInspect for GbCart {
             MapperKind::Mbc3 | MapperKind::Mbc3Rtc | MapperKind::Mbc30 | MapperKind::Mbc30Rtc => {
                 self.scalars.mbc3.ram_bank(self.config.mapper.is_mbc30())?
             }
-            MapperKind::Mbc5 | MapperKind::Mbc5Rumble => self.scalars.mbc5.ram_bank,
+            MapperKind::Huc1 | MapperKind::Huc3 => self.scalars.huc.ram_bank,
+            MapperKind::Mmm01 => self.scalars.mmm01.ram_bank(),
+            MapperKind::Mbc6 => return Some(self.scalars.mbc6.ram_banks[0]),
+            MapperKind::SachenMmc2 => 0,
+            mapper if uses_mbc5_registers(mapper) => self.scalars.mbc5.ram_bank,
             _ => return None,
         };
         Some(bank & ((bytes / 0x2000).max(1) - 1).to_le_bytes()[0])
@@ -1071,7 +1499,12 @@ impl CartInspect for GbCart {
             MapperKind::Mbc3 | MapperKind::Mbc3Rtc | MapperKind::Mbc30 | MapperKind::Mbc30Rtc => {
                 self.scalars.mbc3.ram_enable
             }
-            MapperKind::Mbc5 | MapperKind::Mbc5Rumble => self.scalars.mbc5.ram_enable,
+            MapperKind::Huc1 => self.scalars.huc.mode == 0,
+            MapperKind::Huc3 => self.scalars.huc.mode == 0xa,
+            MapperKind::Mmm01 => self.scalars.mmm01.ram_enabled(),
+            MapperKind::Mbc6 => self.scalars.mbc6.ram_enabled,
+            MapperKind::SachenMmc2 => self.config.ram_bytes != 0,
+            mapper if uses_mbc5_registers(mapper) => self.scalars.mbc5.ram_enable,
             _ => false,
         }
     }
@@ -1087,12 +1520,18 @@ impl CartInspect for GbCart {
         CartFeatures {
             battery: self.config.battery,
             sram_bytes: self.config.ram_bytes,
-            rtc: self.config.mapper.has_mbc3_clock(),
-            rumble: self.config.mapper == MapperKind::Mbc5Rumble,
+            rtc: self.config.mapper.has_rtc_clock(),
+            rumble: has_rumble(self.config.mapper),
             eeprom_bytes: 0,
             tilt: false,
             camera: false,
-            flash_bytes: 0,
+            flash_bytes: if self.config.mapper == MapperKind::Mbc6 {
+                resolver::MBC6_FLASH_BYTES
+            } else {
+                0
+            },
+            infrared: matches!(self.config.mapper, MapperKind::Huc1 | MapperKind::Huc3),
+            speaker: self.config.mapper == MapperKind::Huc3,
         }
     }
 }
@@ -1101,7 +1540,7 @@ impl Stateful for GbCart {
     type Scalars = GbCartScalars;
     type Config = GbCartConfig;
     const CHUNK: [u8; 4] = *b"GBCT";
-    const VERSION: u16 = 1;
+    const VERSION: u16 = 2;
 
     fn config(&self) -> &GbCartConfig {
         &self.config
