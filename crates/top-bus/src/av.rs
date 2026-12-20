@@ -4,7 +4,7 @@ pub mod md_raster;
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 /// Native DAC sample (ADR-0030). Bits 24–30 hold the tag when present.
 /// Use the field or line source to select the format. Legacy SMS, GG and
-/// TI codes can carry tag zero. All masks below except `RGB_BLANK` are for
+/// TI codes can carry tag zero. The public flag masks apply to
 /// legacy sources only. RGB888 owns all 24 low bits.
 pub struct PixelCode(pub u32);
 
@@ -45,7 +45,9 @@ impl PixelCode {
         Some([r, g, b])
     }
 
-    /// Test blanking in a sample from the specified field or line.
+    /// Test blanking in a valid sample from the specified field or line.
+    /// This selects a mask without validating the tag. Use [`Self::rgb_components`]
+    /// to validate RGB input first.
     #[must_use]
     pub const fn is_blank(self, source: SourceId) -> bool {
         let mask = if source.uses_rgb888() {
@@ -627,26 +629,39 @@ mod tests {
     }
 
     #[test]
+    #[should_panic(expected = "expected an RGB888 source")]
+    fn legacy_sources_cannot_encode_rgb888() {
+        let _ = PixelCode::rgb888(SourceId::GbPpu, Some([0; 3]));
+    }
+
+    #[test]
     fn native_video_source_ids_are_stable_in_recordings() {
+        const SOURCES: [SourceId; 15] = [
+            SourceId::MegaDrive,
+            SourceId::MasterSystem,
+            SourceId::GameGear,
+            SourceId::MarsVdp,
+            SourceId::DiscreteTiVdp,
+            SourceId::ScIoBus,
+            SourceId::Tia,
+            SourceId::GbPpu,
+            SourceId::GbApu,
+            SourceId::LynxLcd,
+            SourceId::SnesPpu,
+            SourceId::SnesApu,
+            SourceId::NesPpu,
+            SourceId::NesApu,
+            SourceId::TdoClio,
+        ];
+        const {
+            let mut i = 0;
+            while i < SOURCES.len() {
+                assert!(SOURCES[i].pixel_tag() <= 0x7f00_0000);
+                i += 1;
+            }
+        }
         assert_eq!(
-            [
-                SourceId::MegaDrive,
-                SourceId::MasterSystem,
-                SourceId::GameGear,
-                SourceId::MarsVdp,
-                SourceId::DiscreteTiVdp,
-                SourceId::ScIoBus,
-                SourceId::Tia,
-                SourceId::GbPpu,
-                SourceId::GbApu,
-                SourceId::LynxLcd,
-                SourceId::SnesPpu,
-                SourceId::SnesApu,
-                SourceId::NesPpu,
-                SourceId::NesApu,
-                SourceId::TdoClio,
-            ]
-            .map(|source| source as u8),
+            SOURCES.map(|source| source as u8),
             [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
         );
     }

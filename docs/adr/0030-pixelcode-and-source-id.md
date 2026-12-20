@@ -1,7 +1,10 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0030 — Pixel codes and source identity
 
-Proposed 2026-12-20. Amends ADR-0005 §3.1 and ADR-0026.
+- Status: Proposed
+- Date: 2026-12-20
+- Deciders: Project owner or delegated orchestrator
+- Scope: Native pixel codes and source identity. Amends ADR-0005 §3.1 and ADR-0026.
 
 ## Decision
 
@@ -34,6 +37,9 @@ Use `is_blank(source)` on valid samples. RGB extraction checks the format
 and exact tag and rejects nonzero payloads on blank. A zeroed arena slot
 is invalid for CLIO. Its driven black is `0x0e000000` and both NULL and
 raster blank are `0x8e000000`. Presentation maps both to black.
+When wiring 3DO into the session, dispatch on the field source before
+entering the legacy video or sealed paths. Their bit 18 checks would
+mistake red data for blanking. Use CLIO's `pixel_to_rgb8` instead.
 
 ## Storage and integrity
 
