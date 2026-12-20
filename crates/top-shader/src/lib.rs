@@ -20,6 +20,8 @@ pub use librashader::runtime::{Size, Viewport, gl};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Preset {
     BuiltIn(BuiltIn),
+    /// LCD pixel grid aligned to the input Game Boy panel texels.
+    GbPixelGrid,
     File(PathBuf),
 }
 
@@ -32,6 +34,11 @@ impl Preset {
     pub fn load(&self) -> Result<ShaderPresetPack, String> {
         match self {
             Self::BuiltIn(builtin) => Ok(builtin.pack()),
+            Self::GbPixelGrid => Ok(pack(
+                include_str!("../presets/gb-pixel-grid.slang"),
+                1,
+                None,
+            )),
             Self::File(path) => {
                 let preset = ShaderPreset::try_parse_with_driver_context(
                     path,
@@ -65,6 +72,7 @@ impl fmt::Display for Preset {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::BuiltIn(builtin) => out.write_str(builtin.name()),
+            Self::GbPixelGrid => out.write_str("gb-pixel-grid"),
             Self::File(path) => write!(out, "{}", path.display()),
         }
     }
@@ -92,49 +100,52 @@ impl BuiltIn {
 
     fn pack(self) -> ShaderPresetPack {
         let scale2x = include_str!("../presets/scale2x.slang");
-        let (source, pass_count) = match self {
-            Self::Scanlines => (include_str!("../presets/scanlines.slang"), 1),
-            Self::Scale2x => (scale2x, 1),
-            Self::Scale4x => (scale2x, 2),
-        };
-        let (common, stages) = source.split_once("#pragma stage vertex\n").unwrap();
-        let (vertex, fragment) = stages.split_once("#pragma stage fragment\n").unwrap();
-        let stage_source = ShaderSource {
-            vertex: format!("{common}{vertex}"),
-            fragment: format!("{common}{fragment}"),
-            name: None,
-            parameters: FastHashMap::default(),
-            format: ImageFormat::R8G8B8A8Unorm,
-        };
-        let double_input = Scaling {
-            scale_type: ScaleType::Input,
-            factor: ScaleFactor::Float(2.0),
-        };
-        ShaderPresetPack {
-            language: ShaderSourceLanguage::Glsl,
-            pass_count,
-            passes: (0..pass_count)
-                .map(|index| PassResource {
-                    meta: PassMeta {
-                        id: index,
-                        alias: None,
-                        filter: FilterMode::Nearest,
-                        wrap_mode: WrapMode::ClampToEdge,
-                        frame_count_mod: 0,
-                        srgb_framebuffer: false,
-                        float_framebuffer: false,
-                        mipmap_input: false,
-                        scaling: Scale2D {
-                            valid: index + 1 < pass_count,
-                            x: double_input.clone(),
-                            y: double_input.clone(),
-                        },
-                    },
-                    data: stage_source.clone(),
-                })
-                .collect(),
-            textures: Vec::new(),
-            parameters: Vec::new(),
+        match self {
+            Self::Scanlines => pack(include_str!("../presets/scanlines.slang"), 1, None),
+            Self::Scale2x => pack(scale2x, 1, Some(2.0)),
+            Self::Scale4x => pack(scale2x, 2, Some(2.0)),
         }
+    }
+}
+
+fn pack(source: &str, pass_count: i32, input_scale: Option<f32>) -> ShaderPresetPack {
+    let (common, stages) = source.split_once("#pragma stage vertex\n").unwrap();
+    let (vertex, fragment) = stages.split_once("#pragma stage fragment\n").unwrap();
+    let stage_source = ShaderSource {
+        vertex: format!("{common}{vertex}"),
+        fragment: format!("{common}{fragment}"),
+        name: None,
+        parameters: FastHashMap::default(),
+        format: ImageFormat::R8G8B8A8Unorm,
+    };
+    let double_input = Scaling {
+        scale_type: ScaleType::Input,
+        factor: ScaleFactor::Float(input_scale.unwrap_or(1.0)),
+    };
+    ShaderPresetPack {
+        language: ShaderSourceLanguage::Glsl,
+        pass_count,
+        passes: (0..pass_count)
+            .map(|index| PassResource {
+                meta: PassMeta {
+                    id: index,
+                    alias: None,
+                    filter: FilterMode::Nearest,
+                    wrap_mode: WrapMode::ClampToEdge,
+                    frame_count_mod: 0,
+                    srgb_framebuffer: false,
+                    float_framebuffer: false,
+                    mipmap_input: false,
+                    scaling: Scale2D {
+                        valid: index + 1 < pass_count,
+                        x: double_input.clone(),
+                        y: double_input.clone(),
+                    },
+                },
+                data: stage_source.clone(),
+            })
+            .collect(),
+        textures: Vec::new(),
+        parameters: Vec::new(),
     }
 }
