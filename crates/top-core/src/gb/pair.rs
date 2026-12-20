@@ -1,0 +1,767 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Game Boy / Game Boy Color link cable (SIO), two-console pair timing,
+//! infrared transceivers (`RP`, HuC1, HuC3) and Game Boy Printer (`MGB-007`).
+//!
+//! # Used in
+//!
+//! - **DMG** (`DMG-01` through `DMG-CPU-C`), **MGB / MGL** (Game Boy Pocket and
+//!   Light) and **SGB2** (Super Game Boy 2): wired 6-pin serial link port
+//!   (`SB`/`SC`); no built-in infrared transceiver. SGB1 omits the link port
+//!   connector. \[2]\[3]
+//! - **CGB** (`CGB-0` through `CGB-E`): wired serial link port with CGB fast
+//!   serial mode (`SC` bit 1) and double-speed scaling (`KEY1`), plus the
+//!   built-in top-edge infrared transceiver (`RP`, `$FF56`). \[1]\[2]
+//! - **AGB / AGS / GBP** (Game Boy Advance, SP and Game Boy Player in Game Boy
+//!   compatibility mode): wired serial link port present; built-in infrared
+//!   hardware physically absent (`RP` sensing never asserts). \[1]
+//! - **Cartridge infrared transceivers**: Hudson Soft **HuC1** and **HuC3**
+//!   cartridges carry an on-board IR LED and photodiode accessible through
+//!   `$A000–$BFFF` in mode `$0E` (cross-referenced with R-CART `#762`). \[1]\[2]\[3]
+//! - **Serial peripherals**: Nintendo / Seiko Instruments **Game Boy Printer**
+//!   (`MGB-007`) attached as an in-core external-clock serial slave on a single
+//!   console's link port. \[1]\[2]
+//! - **Reserved future extensions (out of scope here)**: `DMG-07` four-player
+//!   adapter (`#839`), network link cable (`#841`), Mobile Adapter GB (`#842`),
+//!   Barcode Boy / Pocket Sonar (`#821`), and non-console IR emitters (TV
+//!   remotes, Pocket Pikachu 2, Pocket Sakura, Full Changer).
+//!
+//! Single-console register decode and local board wiring belong to R-SYS
+//! (`crates/top-core/src/gb/serial.rs`, `#761`); cartridge ROM/RAM banking and
+//! RTC commands belong to R-CART (`crates/top-core/src/gb/cart.rs`, `#762`).
+//! This header specifies two-console pair composition (`System<GbPair>`),
+//! cross-seat serial and optical protocols, bounded delivery cuts, savestate
+//! and save-RAM contracts, and the in-core Game Boy Printer device.
+//!
+//! # Overview
+//!
+//! Link communication spans three **strictly separate** hardware domains that
+//! must never be conflated in state, routing or host configuration:
+//!
+//! 1. **Wired serial link (`SIO`)** — synchronous full-duplex 8-bit shift
+//!    exchange over crossed data lines (`SOUT` ↔ `SIN`) and a shared shift
+//!    clock (`SCK`), controlled by `SB` (`$FF01`) and `SC` (`$FF02`) and
+//!    signalling completion through `IF` bit 3 (`$0058`). \[1]\[2] (consensus)
+//! 2. **Optical infrared link (`IR`)** — unclocked, interrupt-free baseband
+//!    light path (~940 nm) between per-endpoint LEDs and photodiodes (`CGB RP`,
+//!    `HuC1`, `HuC3`). Software bit-bangs arbitrary pulse-width protocols
+//!    against its own CPU cycles or timers. \[1]\[2]\[4] (consensus)
+//! 3. **In-core serial accessories (`MGB-007` Printer)** — occupies a single
+//!    seat's serial port as an external-clock slave speaking a half-duplex
+//!    packet protocol and emitting canonical thermal print jobs as confirmed,
+//!    deduplicated host edge effects. \[1]\[2]\[7]
+//!
+//! **Shared pair time domain.** Both seats of `System<GbPair>`, the serial
+//! cable bridge, the optical IR medium and any attached printer share the
+//! `2^24 Hz` (`16,777,216` ticks/s) Game Boy family domain (`DomainId::Gb`,
+//! M-GB plan D2) \[7]. All scheduling, wire delivery, printer timers and audio
+//! integration use exact integer arithmetic in this domain (zero wall-clock
+//! reads, zero host randomness, zero floating point inside `top-core`).
+//!
+//! ```text
+//! Event / rate                                  Frequency / ratio        2^24 Hz ticks
+//! --------------------------------------------  -----------------------  ----------------------
+//! Family scheduler tick (DomainId::Gb)          16,777,216 Hz            1 (~59.605 ns)
+//! Base system crystal (DMG / MGB / CGB)         4,194,304 Hz (2^22 Hz)   4 per T-cycle (16 / M)
+//! CGB double-speed CPU clock                    8,388,608 Hz (2^23 Hz)   2 per T-cycle (8 / M)
+//! Nominal LCD frame (154 × 456 base T-cycles)   70,224 base T-cycles     280,896 (~59.7275 Hz)
+//! Bounded pair delivery slice                   1 nominal LCD frame      280,896 (fixed)
+//! Canonical 48 kHz stereo PCM sample            48,000 Hz                131,072 / 375 (exact)
+//! SIO internal clock: normal, 1× CPU            8,192 Hz                 2,048 / bit (16,384 / B)
+//! SIO internal clock: normal, 2× CGB CPU        16,384 Hz                1,024 / bit (8,192 / B)
+//! SIO internal clock: CGB fast, 1× CPU          262,144 Hz               64 / bit (512 / B)
+//! SIO internal clock: CGB fast, 2× CGB CPU      524,288 Hz               32 / bit (256 / B)
+//! Printer internal countdown tick               16,384 Hz                1,024 (~61.035 us)
+//! Causal wire / optical delivery step (rev 1)   —                        1 tick (~59.605 ns)
+//! ```
+//!
+//! Evidence tags follow `docs/process/CLEAN-ROOM.md` \[7]: **hw-measured**
+//! (real-hardware measurement or capture), **official** (vendor specification),
+//! **consensus** (two or more independent accuracy-focused references agree),
+//! **single-source (SameBoy)** (reference authority D1 where sources differ or
+//! only SameBoy models a detail) and **unknown** (recorded under `U-2065`..`U-2071`).
+//!
+//! # Register / port map
+//!
+//! ## Physical link connector (DMG-04 / MGB-008 / CGB-003)
+//!
+//! ```text
+//! Pin  Name  Cable wiring (2-player)       Direction / role
+//! ---  ----  ----------------------------  -----------------------------------------
+//! 1    VCC   Not linked in standard cable  +5 V DC (powers DMG-07 P1 only)
+//! 2    SOUT  Crossed to peer pin 3 (SIN)   Serial data out (MSB shifted out first)
+//! 3    SIN   Crossed to peer pin 2 (SOUT)  Serial data in (shifted into SB bit 0)
+//! 4    P14   Not used                      Unconnected on standard link cables
+//! 5    SCK   Straight through to peer 5    Shift clock (driven by master, SC.0 = 1)
+//! 6    GND   Straight through to peer 6    Common ground reference
+//! ```
+//!
+//! Physical pinout and cable crossing are consensus \[2]\[3].
+//!
+//! ## Serial I/O registers
+//!
+//! ```text
+//! Addr   Name  Bits   Access  Reset (DMG / CGB)  Meaning
+//! -----  ----  -----  ------  -----------------  ------------------------------------------
+//! $FF01  SB    7..0   R/W     $00                Serial shift register (MSB out, LSB in)
+//! $FF02  SC    7      R/W     0                  Transfer start / active (cleared on bit 8)
+//!              6..2   R       11111              Unused; always read 1
+//!              1      R/W*    1 (DMG) / 0 (CGB)  CGB fast clock (0 = 1×, 1 = 32×); DMG R=1
+//!              0      R/W     0                  Clock select (0 = external, 1 = internal)
+//! $FF0F  IF    3      R/W     0                  Serial transfer-complete IRQ flag ($0058)
+//! $FFFF  IE    3      R/W     0                  Serial interrupt enable
+//! $FF04  DIV   7..0   R/W*    (board)            Upper 8 bits of 16-bit internal divider;
+//!                                                any write clears divider (can clock SIO)
+//! $FF4D  KEY1  7      R       0                  CGB double-speed active (doubles SIO clock)
+//! ```
+//!
+//! Register addresses and field roles are consensus \[1]\[2]\[4]\[5]\[6].
+//! SameBoy initializes `SC` to `$7E` at reset and forces bit 1 to `1` on writes
+//! whenever CGB mode is inactive (`single-source (SameBoy)` \[1]).
+//!
+//! ## Serial internal clock matrix
+//!
+//! ```text
+//! Mode                 CGB mode  SC.1  KEY1.7  DIV bit  Bit rate    CPU T/bit  2^24 ticks/bit  2^24 ticks/byte
+//! -------------------  --------  ----  ------  -------  ----------  ---------  --------------  ---------------
+//! DMG / normal         no        (1)   0       bit 7    8,192 Hz    512        2,048           16,384
+//! CGB normal 1×        yes       0     0       bit 7    8,192 Hz    512        2,048           16,384
+//! CGB normal 2×        yes       0     1       bit 7    16,384 Hz   512        1,024           8,192
+//! CGB fast 1×          yes       1     0       bit 2    262,144 Hz  16         64              512
+//! CGB fast 2×          yes       1     1       bit 2    524,288 Hz  16         32              256
+//! ```
+//!
+//! All four CGB rates and the DMG 8,192 Hz rate are consensus \[1]\[2]\[4]\[5].
+//!
+//! ## Infrared registers (strictly separate from SIO)
+//!
+//! ```text
+//! Device    Addr         Select / condition     Bits  Access  Polarity / semantics
+//! --------  -----------  ---------------------  ----  ------  ----------------------------------------
+//! CGB RP    $FF56        CGB mode only          7..6  R/W     Read enable (11 = enabled, else off)
+//!                        (DMG / compat: R=$FF,  5..2  R       Unused: 1111 on CGB-0..D / AGB;
+//!                         writes ignored)                     bit 4 reads 0 on CGB-E (U-2067)
+//!                                               1     R       Sensor input, ACTIVE-LOW (0 = IR seen
+//!                                                             when bits 7..6 = 11 on CGB-0..E; always
+//!                                                             1 on AGB/AGS/GBP or when disabled)
+//!                                               0     R/W     IR LED output (1 = emit, 0 = off)
+//! HuC1 IR   $0000-$1FFF  write low nibble $E    3..0  W       Selects IR mode at $A000-$BFFF
+//!           $A000-$BFFF  while in IR mode       7..0  W       Bit 0 = IR LED output (1 = emit, 0 = off)
+//!                                               7..0  R       $C1 = IR seen (ACTIVE-HIGH), $C0 = dark
+//! HuC3 IR   $0000-$1FFF  write low nibble $E    3..0  W       Selects IR mode at $A000-$BFFF
+//!           $A000-$BFFF  while in IR mode       7..0  W       Bit 0 = IR LED output (1 = emit, 0 = off)
+//!                                               7..0  R       Bit 0 = IR seen (ACTIVE-HIGH); upper
+//!                                                             bits unresolved (U-2068)
+//! ```
+//!
+//! `RP` bit 0, bit 1 active-low, bits 7..6 enable and HuC1 `$C0`/`$C1` active-high
+//! are consensus \[1]\[2]\[4]. CGB-E bit 4 readback and AGB physical IR absence
+//! are `single-source (SameBoy)` \[1].
+//!
+//! ## Game Boy Printer (`MGB-007`) wire packet and status map
+//!
+//! ```text
+//! Field          Bytes  GB -> Printer       Printer -> GB  Included in checksum?
+//! -------------  -----  ------------------  -------------  ---------------------
+//! Magic          2      $88, $33            $00, $00       No
+//! Command ID     1      $01/$02/$04/$0F     $00            Yes
+//! Compression    1      $00 raw / $01 RLE   $00            Yes
+//! Data length    2      len_lo, len_hi (LE) $00, $00       Yes
+//! Payload        N      command-specific    $00 × N        Yes (wire bytes)
+//! Checksum       2      sum_lo, sum_hi (LE) $00, $00       No
+//! Keep-alive ACK 1      $00                 $81            No
+//! Status         1      $00                 status byte    No
+//!
+//! Command  ID   Length  Payload / effect
+//! -------  ---  ------  --------------------------------------------------------------
+//! INIT     $01  0       Clear image RAM buffer; reset status to $00
+//! PRINT    $02  4       [0] sheets (0 = feed only, 1..255); [1] margins (hi=top, lo=bot);
+//!                       [2] 2bpp palette ($E4 default); [3] exposure bits 6..0 ($40 mid)
+//! DATA     $04  0..$280 2bpp 16-byte GB tiles (max $0280 = 640 B = 160×16 px band per
+//!                       packet; length 0 = end-of-data sentinel before PRINT)
+//! INQUIRY  $0F  0       No-op status poll and presence probe (ACK = $81)
+//!
+//! Status bit  Mask  Name              Meaning (Pan Docs / SameBoy contract)
+//! ----------  ----  ----------------  ------------------------------------------------
+//! 7           $80   Low battery       Supply voltage below threshold
+//! 6           $40   Other error       Thermal / voltage fault
+//! 5           $20   Paper jam         Motor encoder reported no motion
+//! 4           $10   Packet error      Malformed packet / framing / timeout error
+//! 3           $08   Unprocessed data  Image data buffered and ready to print
+//! 2           $04   Image data full   Print requested / completed band state
+//! 1           $02   Printing          Thermal head actively burning paper
+//! 0           $01   Checksum error    Received 16-bit LE checksum mismatched sum
+//! ```
+//!
+//! Packet framing, command IDs, `PRINT` payload fields and lower status bits
+//! 3..0 are consensus \[1]\[2]\[5]. Upper status bits 7..4 follow Pan Docs \[2];
+//! mGBA assigns bits 7..4 differently (see §11 and `U-2069`).
+//!
+//! # Behaviour and quirks
+//!
+//! ## 1. SIO transfer mechanics, clock ownership and divider coupling
+//!
+//! 1. **Bit-by-bit shift exchange.** A transfer exchanges 8 bits MSB-first.
+//!    Before each shift edge the outgoing bit is `SB` bit 7 (`SOUT`). On each
+//!    shift edge, `SB` shifts left by 1, the sampled peer input (`SIN`) enters
+//!    `SB` bit 0, and the local bit counter increments from 0 toward 8. On the
+//!    8th shift edge, the bit counter resets to 0, `SC` bit 7 clears, and the
+//!    board sets `IF` bit 3 (Serial interrupt, vector `$0058`). During a
+//!    transfer, reading `SB` observes the partially shifted mix of remaining
+//!    outgoing bits in the upper positions and received bits in the lower
+//!    positions (consensus \[1]\[2]\[4]).
+//! 2. **Internal clock (`SC.0 = 1`) and `DIV` divider coupling.** The master's
+//!    shift clock is not an independent free timer: it is derived from the
+//!    falling edge of a selected bit of the 16-bit internal system divider
+//!    (`DIV` counter, incremented by 4 every CPU M-cycle) driving a ÷2
+//!    master-clock flip-flop (`single-source (SameBoy)` \[1]
+//!    `Core/timing.c:238–294`). Bit 7 (`$0080`) is selected in normal SIO mode
+//!    and bit 2 (`$0004`) in CGB fast mode (`SC.1 = 1` with CGB mode active).
+//!    Each falling edge of the selected divider bit toggles the ÷2 flip-flop;
+//!    every `1 -> 0` transition of that flip-flop while `(SC & $81) == $81`
+//!    shifts one bit and drives the next outgoing MSB onto `SOUT`. Because the
+//!    divider ticks at the CPU clock rate, CGB double speed (`KEY1.7 = 1`)
+//!    halves the wall-time period of both normal and fast serial modes, giving
+//!    the four rates in the register table (consensus \[1]\[2]\[4]\[5]).
+//! 3. **`DIV`-write and `SC`-write phase quirks.** Writing any value to `DIV`
+//!    (`$FF04`) clears the 16-bit internal divider to 0; if the currently
+//!    selected serial divider bit was `1`, the resulting `1 -> 0` edge clocks
+//!    the ÷2 serial flip-flop immediately, analogous to the `TIMA` rapid-toggle
+//!    glitch (`single-source (SameBoy)` \[1] `Core/memory.c:1583–1590`,
+//!    `Core/timing.c:271–281`, `U-2066`). Writing `SC` (`$FF02`) resets the
+//!    local bit counter to 0; if the master-clock flip-flop is currently high
+//!    it toggles once before committing the new `SC` value; unused bits 6..2
+//!    read `1` (and bit 1 is forced to `1` outside CGB mode); the divider tap
+//!    mask updates to bit 2 or bit 7; and if `(value & $81) == $81`, bit 7 of
+//!    `SB` is driven onto `SOUT` immediately (`single-source (SameBoy)` \[1]
+//!    `Core/memory.c:1747–1763`, `U-2065`).
+//! 4. **External clock (`SC.0 = 0`).** An externally clocked console never
+//!    generates `SCK` edges and waits indefinitely while `SC.7 = 1` (even
+//!    across arbitrarily many frames or irregular clock intervals) until 8
+//!    external `SCK` pulses arrive from the peer or accessory (consensus
+//!    \[1]\[2]\[3]). On each external shift pulse while `SC.7 = 1` and
+//!    `SC.0 = 0`, the console drives its current `SB` bit 7 onto `SOUT`, shifts
+//!    `SB` left by 1 with the incoming `SIN` bit at bit 0, and increments its
+//!    bit counter; on pulse 8 it clears `SC.7`, sets `IF.3` and resets its bit
+//!    counter to 0 (consensus \[1]\[2]\[4]).
+//! 5. **Slave disabled (`SC.7 = 0`) when clocked externally.** In the SameBoy
+//!    reference contract, if the peer clocks a console whose `SC.7 = 0`, the
+//!    idle slave presents `0` on `SOUT` (not `1` and not `SB` bit 7), does not
+//!    shift `SB`, does not advance its bit counter and does not set `IF.3`
+//!    (`single-source (SameBoy)` \[1] `Core/gb.c:1350–1370`, `U-2065`).
+//!
+//! ## 2. Dual-master collisions, mixed speeds, disconnects and `DMG-07` hook
+//!
+//! 1. **Both seats set to internal clock simultaneously (`SC.0 = 1` on A and
+//!    B).** On real hardware, both consoles actively drive the single shared
+//!    `SCK` wire, creating electrical contention with unmeasured edge
+//!    corruption (`U-2065`). TopEmu adopts the SameBoy baseline contract for
+//!    deterministic emulation: when a console with `SC.0 = 1` clocks its peer
+//!    and the peer also has `SC.0 = 1`, the peer refuses the incoming external
+//!    clock edge and returns `1` as its sampled data bit (`single-source
+//!    (SameBoy)` \[1] `Core/gb.c:1357–1361,1372–1376`). Consequently, each
+//!    seat shifts out on its own internal divider schedule, shifts in `1` bits
+//!    (`$FF` across 8 bits if contention persists for the whole byte), and
+//!    completes at its own selected rate even under a bit-rate mismatch.
+//! 2. **DMG ↔ CGB mixed links and speed switches.** Because the externally
+//!    clocked console shifts directly from the peer's `SCK` pin rather than its
+//!    own oscillator (`gb-ctr` \[3] `chapter/console/clocks.typ:10`), a DMG
+//!    master at 8,192 Hz clocks a CGB slave identically in either 1× or 2× CPU
+//!    speed, and a CGB master at 8,192 Hz, 16,384 Hz or 262,144 Hz clocks a DMG
+//!    slave directly (Pan Docs \[2] reports DMG accepts external clocks up to
+//!    ~500 kHz). CGB double-speed fast mode (524,288 Hz) into a DMG slave sits
+//!    above that ~500 kHz figure and is unverified on hardware (`U-2065`); the
+//!    baseline contract clocks the DMG slave at the master's edge rate. If one
+//!    CGB seat executes a `KEY1` speed switch (`STOP`), its own CPU and `DIV`
+//!    pause (SM83 spec §9, `U-2001`), while the peer continues advancing in the
+//!    shared `2^24 Hz` domain and may still deliver external `SCK` pulses.
+//! 3. **Disconnected cable.** With no peer or accessory attached, `SIN` floats
+//!    high (`1`). An internal-clock master shifts in `$FF` over 8 edges, clears
+//!    `SC.7` and sets `IF.3`; an external-clock slave stays armed indefinitely
+//!    (`SC.7 = 1`) (consensus \[1]\[2]\[4]\[5]\[6]). Pan Docs \[2]
+//!    (`Serial_Data_Transfer_(Link_Cable).md:91–94`) records a ~20 µs pull-up
+//!    decay on a CGB rev E when physically unplugged mid-byte (allowing `0`
+//!    bits to linger across more than one byte at 524,288 Hz); no reference
+//!    emulator models this RC decay, and TopEmu treats disconnect as immediate
+//!    pull-up (`U-2066`).
+//! 4. **Extension point for `DMG-07` four-player adapter (`#839`).** Serial
+//!    attachment is modelled behind an explicit core topology enum
+//!    (`Disconnected`, `PeerConsole`, `Printer`, reserved `FourPlayerAdapter`)
+//!    rather than hard-coding two-console callbacks into `SB`/`SC`. The future
+//!    `DMG-07` adapter acts as the sole external `SCK` master (~62.66 kHz,
+//!    15.95 µs period, Ping and Transmission phases across up to four seats)
+//!    \[2] (`Four_Player_Adapter.md:18–56`), plugging into the same bit-edge
+//!    port interface without altering the single-console SIO state machine.
+//!
+//! ## 3. Mid-byte savestate restore and causal wire delivery
+//!
+//! 1. **Exact mid-byte state.** A savestate cut may fall at any `2^24 Hz` tick,
+//!    including between bits 1 and 7 of an active serial transfer or between a
+//!    master's `SOUT` assertion and its shift edge. To resume identically with
+//!    no lost, duplicated or phase-shifted bits, state must capture:
+//!    - **Per seat**: `SB`, `SC`, bit shift counter (`0..=7`), the internal
+//!      master-clock ÷2 flip-flop (`bool`), the active `DIV` tap mask
+//!      (`$0080` or `$0004`), the full 16-bit internal divider counter, pending
+//!      `IF` bit 3, and `KEY1` speed / speed-switch pause state. \[1]
+//!    - **On the serial bridge**: per-seat latched outgoing `SOUT` bit, any
+//!      in-flight scheduled wire edge (`at`, driving seat, data bit, clock
+//!      edge), and the attached topology / accessory state (including the full
+//!      printer state machine when `MGB-007` is attached). \[7]
+//! 2. **Causal wire propagation (`LINK_DELAY_TICKS = 1`).** Following the
+//!    paired Game Gear cable convention (`crates/top-sms/src/link.rs`,
+//!    ADR-0002 \[7]), wire transitions driven at tick `t` are batched and
+//!    delivered to the peer at `t + 1` tick (~59.6 ns). At every active tick
+//!    `t`:
+//!    1. Apply accepted host inputs due at `t` in canonical seat order (`A`,
+//!       then `B`).
+//!    2. Deliver all serial and IR transitions scheduled for `t`, forming one
+//!       immutable wire snapshot for `t`.
+//!    3. Step whichever seat(s) have a deadline at `t` against that snapshot in
+//!       canonical order (`A`, then `B`).
+//!    4. Resolve newly driven `SCK`/`SOUT` and IR LED changes and schedule
+//!       delivery at `t + 1`.
+//!    Because 1 tick is 32× shorter than the fastest CGB double-speed serial
+//!    bit (32 ticks) and >60,000× shorter than IR warm-up, no software can tell
+//!    it from instantaneous wire travel (`U-2071`), while guaranteeing that
+//!    swapping internal `A`/`B` step order at equal ticks cannot change any
+//!    observed read (traversal-order and split invariance, `U-0059`).
+//!
+//! ## 4. Pair delivery clock (`System<GbPair>` vs `GgPair`)
+//!
+//! 1. **Why Game Boy pairs diverge from `GgPair`.** In
+//!    `crates/top-session/src/gg_pair.rs` and `crates/top-core/src/sms/pair.rs`
+//!    \[7], both NTSC Game Gear VDPs share a constant 262-line field
+//!    (`FIELD_TICKS = 2,688,120` MD ticks) anchored to one common `reset_at`
+//!    origin, so `pair_interval` cuts both seats simultaneously on exact frame
+//!    boundaries (`first_a == first_b` and synchronized VBlanks). Game Boy
+//!    consoles violate that invariant in four ways:
+//!    - Software on either seat may disable (`LCDC.7 = 0`) and re-enable
+//!      (`LCDC.7 = 1`) its LCD at any M-cycle, restarting line 0 from that
+//!      exact tick and permanently shifting its VBlank phase relative to its
+//!      peer (consensus \[1]\[2]).
+//!    - Mixed pairs (for example DMG + CGB, or differing boot ROM lengths /
+//!      boot-skip configurations) reach their first active frame at different
+//!      ticks.
+//!    - CGB `STOP` + `KEY1` speed switches freeze or realign one seat's PPU
+//!      independently of the peer (`U-2001`).
+//!    - Either seat may keep its LCD off for many nominal frames (loading
+//!      tiles or waiting on a link menu) while the peer renders live frames.
+//! 2. **Rejection of wait-for-both-VBlanks loops.** Stepping two consoles
+//!    until both have hit VBlank (as in SameBoy `libretro/libretro.c:1486–1493`
+//!    \[1]) can stretch a delivery slice well beyond one frame when rasters are
+//!    out of phase, and deadlocks or stalls audio if one seat keeps `LCDC.7 = 0`.
+//! 3. **Bounded common exclusive cut (`PAIR_DELIVERY_TICKS = 280,896`).**
+//!    `System<GbPair>` runs both seats, the serial bridge and the IR medium in
+//!    one exclusive-cut scheduler on `DomainId::Gb` (`2^24 Hz`). The session
+//!    delivery cadence is a fixed, bounded tick grid anchored at cold boot
+//!    `t = 0`:
+//!    - Delivery slice `k` spans the half-open interval
+//!      `[k × 280_896, (k + 1) × 280_896)` ticks (exactly one nominal 154-line
+//!      GB frame, `70,224` base T-cycles, ~16.7427 ms, ~59.7275 Hz).
+//!    - If a debugger stop, host event or external load pauses execution at an
+//!      interior cut `c` inside slice `k`, the resumed call targets the same
+//!      slice end `(k + 1) × 280_896`, preserving the slice prefix identically.
+//!    - Inside `[from, target)`, the scheduler loop advances directly to
+//!      `at = min(next_a, next_b, cable_deadline, ir_deadline)` until
+//!      `at >= target`.
+//! 4. **Split-invariance guarantee (ADR-0002 \[7]).** Advancing `System<GbPair>`
+//!    across `[t0, t2)` in one call and advancing `[t0, t1)` then `[t1, t2)`
+//!    for any `t0 <= t1 <= t2` (including mid-byte SIO, mid-IR-pulse, mid-line
+//!    PPU, or mid-sample APU cuts) must yield byte-identical machine state
+//!    hashes, identical serial and IR event timelines, identical per-seat video
+//!    pixels and identical indexed 48 kHz PCM samples.
+//!
+//! ## 5. Per-seat video, LCD-blanked state and 48 kHz integer-rational PCM
+//!
+//! 1. **Per-seat video contribution.** Because each seat's PPU phase is
+//!    independent of the common `[start, end)` delivery cut, a full `280,896`-
+//!    tick slice may contain **0**, **1**, or (if a seat hits VBlank early in
+//!    the slice, briefly toggles `LCDC.7` off/on and finishes 144 active lines
+//!    = `262,656` ticks before `end`) **2** VBlank completions for that seat:
+//!    - Each seat maintains its own `160 × 144` working raster buffer across
+//!      slice cuts so partial scanlines drawn before `end` are retained cleanly
+//!      and never torn or dropped at slice boundaries.
+//!    - Whenever a seat enters VBlank (line 144) inside `[start, end)`, it
+//!      commits its completed `160 × 144` picture to its retained presentation
+//!      buffer and records its per-frame digest.
+//!    - **Canonical LCD-blanked state.** When a seat's `LCDC.7 = 0` persists
+//!      past one frame without a VBlank commit (or immediately upon LCD-off
+//!      blanking per R-PPU `#755`), that seat reports `LcdState::Blanked` and
+//!      publishes the canonical blank panel color (DMG off-white / CGB `$7FFF`
+//!      white) rather than freezing stale pixels indefinitely.
+//!    - At the slice cut `end`, the pair presenter composites Seat A and Seat B
+//!      side-by-side (or per host layout option) from each seat's latest
+//!      completed picture (or canonical blank panel), while preserving each
+//!      seat's independent `partial_scanlines` state for the debugger and the
+//!      next slice.
+//! 2. **Integer-rational 48 kHz PCM (`131,072 / 375` ticks/sample).**
+//!    `16,777,216 / 48,000` reduces in lowest terms (`÷ 128`) to the exact
+//!    rational `131,072 / 375` ticks per stereo sample (`~349.5253` ticks).
+//!    Each seat's APU resampler holds an integer accumulator `phase` (`0..131_072`)
+//!    and monotonic `sample_index: u64` starting at `0` at cold boot:
+//!    - Over any elapsed tick span `dt`, add `dt × 375` to `phase`; emit one
+//!      stereo 48 kHz sample and increment `sample_index` each time
+//!      `phase >= 131_072`, subtracting `131_072`.
+//!    - One full `280,896`-tick delivery slice yields `280,896 × 375 / 131,072`
+//!      `= 803.64990234375` samples — strictly **803 or 804** stereo frames per
+//!      slice, with zero long-term drift and exact split-invariance.
+//!    - Both seats always advance their own APUs and resamplers across the
+//!      identical `[start, end)` tick interval regardless of DMG vs CGB model
+//!      or double-speed switches, keeping `sample_index_a == sample_index_b` at
+//!      every cut (`first_a == first_b`, `end_a == end_b`). Changing host audio
+//!      focus (Seat A, Seat B, or presentation-only stereo mix) is therefore
+//!      glitch-free and never drops, duplicates or skews sample indices. \[7]
+//!
+//! ## 6. Ordered seat identity, atomic savestates and separate durable saves
+//!
+//! 1. **Ordered seat identity.** Seats are strictly ordered `GbSeat::A` (`0`)
+//!    and `GbSeat::B` (`1`). The pair session manifest records, in `[A, B]`
+//!    order: each seat's console model profile, boot ROM digest (or open boot
+//!    identity), full cartridge payload SHA-256, resolved mapper wiring, RTC
+//!    presence, plus the pair's link topology, IR routing mode, behaviour epoch
+//!    and positional schema digest (following `GgPairSessionIdentity` in
+//!    `crates/top-core/src/sms/pair.rs:58–90` \[7]). Swapping Seat A and Seat B
+//!    produces a distinct manifest.
+//! 2. **Atomic two-seat savestate restore.** `System<GbPair>` enforces
+//!    `PRESERVES_STATE_ON_LOAD_FAILURE = true`. One pair snapshot (`GBPR` chunk
+//!    plus both `[A, B]` seat chunks, serial bridge scalars, optical IR medium
+//!    scalars, and any attached printer state) is decoded and validated in
+//!    staging — checking manifest, behaviour epoch, schema digest, mid-byte
+//!    serial invariants, IR counters and matching cut timestamps — before
+//!    mutating live state. A partial or mismatched snapshot fails atomically
+//!    without modifying either seat or flushing save RAM. \[7]
+//! 3. **Separate durable saves per seat (identical-ROM safe).** Following
+//!    `PairSaves` (`crates/top-session/src/persistence.rs:661–687` \[7]), Seat
+//!    A and Seat B own independent battery SRAM and RTC durable save slots even
+//!    when both seats mount the **exact same cartridge SHA-1 / SHA-256** (for
+//!    example two instances of the same Pokémon title trading over link cable):
+//!    - Seat A binds to the cartridge's normal standalone save slot (`<stem>.sav`
+//!      / RTC companion).
+//!    - Seat B binds to a distinct seat-qualified slot (`<stem>-link-b.sav` /
+//!      RTC companion). On first boot, if Seat B's `-link-b` slot does not yet
+//!      exist, it may be seeded read-only from Seat B's standalone save image
+//!      (creating `-link-b` only once a confirmed frame modifies it).
+//!    - Both seats flush to disk strictly on confirmed frames (ADR-0003 §10
+//!      \[7]); speculative run-ahead, rewind, and savestate loads never write
+//!      to disk.
+//!
+//! ## 7. Infrared link: CGB `RP` (`$FF56`)
+//!
+//! 1. **Strict separation from `SIO`.** The optical infrared port shares no
+//!    wires, clock, shift register or interrupt with `$FF01`/`$FF02`. Enabling,
+//!    disconnecting or transferring over the link cable has zero effect on `RP`
+//!    or cartridge IR, and vice versa (consensus \[1]\[2]\[4]).
+//! 2. **Register readback and model gating.**
+//!    - Outside CGB mode (DMG, MGB, SGB, or CGB running in DMG compatibility
+//!      mode): reads from `$FF56` return `$FF` and writes are ignored
+//!      (consensus \[1]\[2]\[4]).
+//!    - In CGB mode on `CGB-0` through `CGB-D`: reads return
+//!      `(written & $C1) | $3E` when dark or sensing disabled (`bits 7..6 != 11`),
+//!      clearing bit 1 (`& !$02`) when sensing is enabled (`bits 7..6 == 11`)
+//!      and effective IR input is high (`consensus` for bits 7..6, 1, 0
+//!      \[1]\[2]\[4]).
+//!    - On `CGB-E`: bit 4 reads `0` instead of `1`, yielding
+//!      `(written & $C1) | $2E` before clearing bit 1 (`single-source (SameBoy)`
+//!      \[1] `Core/memory.c:724–727`, `U-2067`).
+//!    - On `AGB` / `AGS` / `GBP` in CGB mode: `RP` stores bits 7..6 and 0 like
+//!      CGB-0..D, but no physical IR transceiver exists, so bit 1 always reads
+//!      `1` regardless of peer optical output (`single-source (SameBoy)` \[1]
+//!      `Core/memory.c:728`, `Core/timing.c:145`).
+//! 3. **Self-reflection, warm-up, continuous-signal fade and noise.**
+//!    - On real CGB hardware, turning on the local LED (`RP.0 = 1`) illuminates
+//!      the local photodiode as well as the peer's (`single-source (SameBoy)`
+//!      \[1] `Core/memory.c:723`, `Core/timing.c:150`).
+//!    - Photodiode warm-up and AC-coupled signal fade (Pan Docs \[2]
+//!      `IR.md:47–63` reports ~3 ms fade at 3–3.5 inches and a settling delay
+//!      after writing `$C0`): SameBoy (`Core/timing.c:127–194` \[1], `single-source
+//!      (SameBoy)`, `U-2067`) models both deterministically in 8,388,608 Hz
+//!      units (converted below to exact `2^24 Hz` ticks by `× 2`):
+//!      - **Warm-up counter** (`0..=68,096` ticks): advances by `+dt` while
+//!        sensing is enabled and decays by `-dt` (clamped at `0`) while
+//!        disabled. Below `64,000` ticks (~3.815 ms) the receiver outputs dark;
+//!        in `[64,000, 68,096)` ticks (~0.244 ms band) it gates input against
+//!        a deterministic hash of the console's own divider and display
+//!        counters (zero host RNG); at `68,096` ticks it senses steadily.
+//!      - **Signal-fade counter** (`0..=96,096` ticks): advances by `+dt` while
+//!        receiving light and decays by `-dt` (clamped at `0`) while dark.
+//!        Below `46,000` ticks (~2.742 ms) light reads steadily; in
+//!        `[46,000, 50,096)` ticks it transitions through the same
+//!        deterministic noise window; at `>= 50,096` ticks (~2.986 ms) the
+//!        sustained signal fades back to dark (`RP.1 = 1`) until the beam turns
+//!        off long enough to recover.
+//!    - **Read-enable wake glitch.** Pan Docs \[2] (`IR.md:53–63`) documents
+//!      that writing `$00` then `$C0` to `RP` under ambient or bright room
+//!      light can momentarily pull `RP.1` low. No reference emulator models
+//!      room lighting automatically (`U-2067`); TopEmu defaults to dark ambient
+//!      and permits an optional deterministic host ambient-light preset without
+//!      introducing non-determinism.
+//!
+//! ## 8. Cartridge IR (`HuC1` / `HuC3`), capability model and optical routing
+//!
+//! 1. **HuC1 IR port (cross-ref R-CART `#762`).** Writing a byte whose low
+//!    nibble is `$E` to `$0000–$1FFF` maps the HuC1 IR register over
+//!    `$A000–$BFFF`; any other low nibble maps cartridge RAM (consensus \[1]\[2]
+//!    `SameBoy Core/memory.c:940–945`, Pan Docs `HuC1.md:18–22`). In IR mode:
+//!    - Writes to `$A000–$BFFF` drive the cartridge IR LED from bit 0 (`1` = on,
+//!      `0` = off) \[1]\[2].
+//!    - Reads from `$A000–$BFFF` return `$C1` when IR light is sensed and `$C0`
+//!      when dark — **active-HIGH** bit 0, opposite to CGB `RP` bit 1 (consensus
+//!      \[1]\[2] `SameBoy Core/memory.c:409–410`).
+//! 2. **HuC3 IR port (cross-ref R-CART `#762`).** Writing `$0E` (low nibble
+//!    `$E`) to `$0000–$1FFF` selects IR mode at `$A000–$BFFF` (consensus
+//!    \[1]\[2] `SameBoy Core/memory.c:947–956`, Pan Docs `HuC3.md:30–40`). In
+//!    IR mode:
+//!    - Writes to `$A000–$BFFF` drive the cartridge IR LED from bit 0 (`1` = on,
+//!      `0` = off) (`single-source (SameBoy)` \[1] `Core/memory.c:1095–1102`,
+//!      Pan Docs `HuC3.md:83–85`).
+//!    - Reads from `$A000–$BFFF` return bit 0 = `1` when IR light is sensed and
+//!      `0` when dark (**active-HIGH**). Upper bits `7..1` are unverified on
+//!      hardware (Pan Docs notes `D7` is unconnected/open-bus; SameBoy returns
+//!      `$00`/`$01` with a `TODO` at `Core/memory.c:371`; `U-2068`). Baseline
+//!      contract follows SameBoy (`$00`/`$01`).
+//! 3. **Per-endpoint capability model and bidirectional optical routing.**
+//!    Unlike SameBoy — whose single shared IR warm-up/fade state breaks if CGB
+//!    `RP` and a HuC1/HuC3 cartridge are used simultaneously (`Core/timing.c:144`
+//!    \[1]) — TopEmu gives each seat an explicit capability set with
+//!    independent transceiver states:
+//!    - **Console body transceiver**: `None` (DMG, MGB, SGB, SGB2, AGB, AGS,
+//!      GBP) or `CgbRp` (CGB-0..CGB-E in CGB mode).
+//!    - **Cartridge transceiver**: `None`, `HuC1`, or `HuC3` (determined by
+//!      resolved cartridge hardware).
+//!    - **Optical peer / routing mode** (host-configured, independent of link
+//!      cable attachment): `Disconnected` (facing away; peer beam = `0`,
+//!      ambient = deterministic dark or explicit preset), `PairFacing` (Seat A
+//!      and Seat B facing each other across `IrMedium`), or reserved
+//!      `ExternalEmitter` (future remote / Pocket Pikachu 2 / Full Changer).
+//!    - **Optical combining.** All GB/CGB/HuC IR ports emit and sense baseband
+//!      ~940 nm light, so in `PairFacing` mode any active emitter on Seat A
+//!      (`CgbRp` LED OR cartridge `HuC1`/`HuC3` LED) illuminates Seat B's
+//!      active receiver(s) after the causal `1`-tick delivery step, and vice
+//!      versa — supporting `CgbRp ↔ CgbRp`, `HuC1 ↔ HuC1`, `HuC3 ↔ HuC3`, and
+//!      cross-type `CgbRp ↔ HuC1/HuC3` sessions seamlessly. Each receiver runs
+//!      its own warm-up and signal-fade filter (`U-2068`).
+//!
+//! ## 9. Game Boy Printer (`MGB-007`) protocol and emulated timing
+//!
+//! 1. **Serial attachment and framing.** The printer attaches to one console's
+//!    link port as an external-clock slave (`SC.0 = 0` on the printer side);
+//!    the Game Boy clocks every byte using internal clock (`SC = $81`). While
+//!    receiving magic, header, payload and checksum bytes, the printer shifts
+//!    out `$00` on every byte. After the high checksum byte, the Game Boy sends
+//!    two trailing `$00` bytes: the printer replies with keep-alive ACK `$81`
+//!    on the first and its 8-bit `status` byte on the second (consensus
+//!    \[1]\[2]\[5]).
+//! 2. **Magic synchronization and checksum.** The parser waits for `$88`
+//!    followed by `$33`. If `$88` is followed by another `$88`, it remains in
+//!    the post-`$88` state so a `$88 $88 $33` stream still synchronizes
+//!    (`single-source (SameBoy)` \[1] `Core/printer.c:89–95`). The 16-bit
+//!    little-endian checksum is the modulo-`2^16` sum of command ID,
+//!    compression flag, `len_lo`, `len_hi`, and all `length` **wire** payload
+//!    bytes (including compressed run headers/data when compression = `1`),
+//!    excluding `$88 $33` and the checksum bytes themselves (consensus
+//!    \[1]\[2]\[5]). A checksum mismatch sets status bit 0 (`$01`), still
+//!    replies `$81` + status, and suppresses command execution (`Core/printer.c:146–164`
+//!    \[1]); the next `$88` magic byte clears bit 0.
+//! 3. **Command semantics and RLE decompression.**
+//!    - `INIT` (`$01`, length `0`): clears the image buffer cursor to `0`,
+//!      resets status to `$00` (cancelling/aborting buffered data). In SameBoy,
+//!      the status reply of a valid `INIT` packet itself already returns `$00`
+//!      (`Core/printer.c:150–153` \[1]).
+//!    - `DATA` (`$04`, length `0..$0280`): carries 2bpp 16-byte Game Boy tiles
+//!      (2 bytes per 8-pixel row, low bitplane first, MSB leftmost) ordered
+//!      left-to-right across 20 tiles (160 px wide). One full packet holds 40
+//!      tiles = `640` bytes (`$0280`) = two 8-pixel tile rows (`160 × 16` px).
+//!      Standard software sends up to 9 bands (`5,760` bytes = `160 × 144` px);
+//!      the printer's 8 KiB SRAM holds up to `160 × 200` px (`8,000` bytes =
+//!      25 tile rows = 12.5 bands) (consensus \[1]\[2]).
+//!    - **RLE compression** (`compression & 1 == 1`, consensus \[1]\[5]
+//!      `SameBoy Core/printer.c:113–135`, `mGBA src/gb/sio/printer.c:115–148`):
+//!      the wire payload is decoded as runs headed by byte `H`:
+//!      - `H & $80 == 0` (**literal run**): copy the next `(H & $7F) + 1` bytes
+//!        (`1..=128` bytes).
+//!      - `H & $80 != 0` (**repeat run**): read one byte `V` and emit `V`
+//!        `(H & $7F) + 2` times (`2..=129` bytes).
+//!      Decoded bytes beyond `$0280` (640 bytes) in a single packet are
+//!      discarded while all remaining wire bytes are still consumed and summed
+//!      into the checksum (`single-source (SameBoy)` \[1]).
+//!    - **Empty `DATA` (`length == 0`)**: conventional end-of-data marker sent
+//!      before `PRINT` (Pan Docs \[2] states real hardware ignores `PRINT`
+//!      without it; SameBoy executes `PRINT` without enforcing it; tracked in
+//!      `U-2069`). Leaving the accumulated buffer cursor and status `$08`
+//!      intact when `length == 0` satisfies both conforming ROMs and SameBoy.
+//!    - `PRINT` (`$02`, length `4`): reads `(sheets, margins, palette, exposure)`.
+//!      On completion of the `PRINT` packet's status byte, status transitions
+//!      to `$06` (`printing | image_full`, clearing `unprocessed` `$08`), the
+//!      canonical print job is staged for the host (§10), the buffer cursor
+//!      resets to `0`, and the emulated print timer starts (`single-source
+//!      (SameBoy)` \[1] `Core/printer.c:21–43,155–163`).
+//!    - `INQUIRY` (`$0F`, length `0`): returns current status byte without side
+//!      effects; used to detect `$81` presence and poll `$06` → `$04`.
+//! 4. **Status transitions, printing time and timeouts.**
+//!    - Typical sequence: `INIT` → `$00`; `DATA` (640 B) → `$08` (ready /
+//!      unprocessed); empty `DATA` → `$08`; `PRINT` → returns `$08` on its own
+//!      status byte then enters `$06` (printing); `INQUIRY` polls `$06` until
+//!      printing finishes, then transitions to `$04` (done / full) \[1]\[2].
+//!    - **Emulated print duration.** Following SameBoy (`Core/timing.c:215–234`,
+//!      `Core/printer.c:25` \[1], `single-source (SameBoy)`, `U-2070`), the
+//!      printer ticks at `16,384 Hz` (1 printer tick = `1,024` `2^24 Hz` ticks),
+//!      scheduling `max(1, height_px × 2,048)` printer ticks =
+//!      `max(1,024, height_px × 2,097,152)` `2^24 Hz` ticks — exactly **1.0 s
+//!      per 8-pixel tile row** (2.0 s per 16-pixel band, 18.0 s for a 144-pixel
+//!      full screen; `1,024` ticks for a 0-height feed-only job).
+//!    - **Interrupts.** The printer never asserts unsolicited interrupts; the
+//!      Game Boy receives its ordinary `IF.3` (Serial) interrupt after each
+//!      8-bit byte it clocks out.
+//!    - **Inactivity timeout discrepancy (`U-2069`).** Pan Docs \[2]
+//!      (`Gameboy_Printer.md:119–125`) documents a ~100 ms packet inactivity
+//!      timeout (~`1,677,722` `2^24 Hz` ticks) that resets both link framing
+//!      and image RAM, plus an undocumented inter-byte timeout. SameBoy
+//!      (`Core/printer.c:187–191` \[1]) checks its `16,384 Hz` idle counter
+//!      against `4,194,304` (accidentally 256 s, resetting only parser framing
+//!      and bit count). Baseline adopts SameBoy's framing reset and tracks
+//!      hardware confirmation of the 100 ms buffer-clearing timeout in `U-2069`.
+//!
+//! ## 10. Game Boy Printer output contract and confirmed host effects
+//!
+//! 1. **Canonical integer output payload.** When `PRINT` executes inside
+//!    `top-core`, it stages an immutable, deterministic print job record:
+//!    - `width`: fixed `160` pixels.
+//!    - `height`: `0..=200` pixels (multiple of 8; `0` for feed-only / margin
+//!      advance).
+//!    - `pixels`: `width × height` canonical 2-bit shade indices (`0..=3`),
+//!      already mapped through the `PRINT` packet's 2bpp `palette` byte (`0` =
+//!      paper white, `1` = light grey, `2` = dark grey, `3` = black).
+//!    - `sheets: u8`, `top_margin: u8` (`0..=15`), `bottom_margin: u8`
+//!      (`0..=15`), `palette: u8`, `exposure: u8` (`0..=127`).
+//!    No RGB encoding or floating-point thermal curve runs inside `top-core`.
+//! 2. **Exposure mapping and strip stitching (presentation layer).**
+//!    `top-session` / host presentation maps `(shade, exposure)` to 8-bit
+//!    grayscale (nominal `$40` maps shades `0..=3` to `$FF, $AA, $55, $00`,
+//!    modulated across the documented −25% at `$00` to +25% darkness at `$7F`;
+//!    exact hardware curve tracked in `U-2070`). When consecutive confirmed
+//!    jobs carry `bottom_margin == 0` followed by `top_margin == 0` (continuous
+//!    multi-band Game Boy Camera prints), the host paper-roll presenter may
+//!    stitch them onto one continuous strip without altering core semantics.
+//! 3. **Confirmed, deduplicated host effect (ADR-0003 §10, ADR-0006 §1.7 \[7]).**
+//!    - The core holds **no** print-output queue in machine state; machine
+//!      state holds only the printer's internal hardware state (parser state,
+//!      bit shift latches, 8 KiB image RAM, buffer write cursor, status flags,
+//!      print countdown timer, inactivity counter, sub-tick prescaler, and RLE
+//!      run counters), making job emission a pure function of state and serial
+//!      inputs.
+//!    - Each `PRINT` command emits a core **edge effect** stamped with
+//!      `(time: Time, source: SourceId, ordinal: u32)` into the host effect
+//!      sink.
+//!    - During speculative execution (run-ahead, rollback prediction), the
+//!      session discards staged print edge effects and **never** delivers them
+//!      to the host UI or filesystem.
+//!    - On retained confirmation, `top-session` deduplicates against its
+//!      confirmed-effect journal by `(time, source, ordinal)` (plus timeline
+//!      epoch), guaranteeing that rewind, replay, savestate reload and
+//!      run-ahead **never double-print** a strip.
+//!
+//! ## 11. Where the references disagree
+//!
+//! ```text
+//! Topic                     SameBoy (contract) [1]             Gambatte [4] / mGBA [5] / ares [6]
+//! ------------------------  ---------------------------------  ---------------------------------------------
+//! SIO clock & DIV coupling  Derived from 16-bit DIV falling    Gambatte: aligns end time to cc mask (~0xFF /
+//!                           edge + ÷2 flip-flop; DIV write     ~0x07), no DIV-write glitch. mGBA: independent
+//!                           can trigger master edge            512/16 event timer. ares: DIV low-9-bit wrap
+//!                                                              (8,192 Hz only, ignores SC.1 fast mode).
+//! Dual-master (SC.0=1 on    Each master clocks itself, reads   mGBA: atomic master claim lets first writer
+//! both seats)               1 ($FF) from peer, ignores peer    own lockstep; second fails claim. Gambatte:
+//!                           external edges                     broadcasts clock message; applies if armed.
+//!                                                              ares: single-console only (shifts in 1s).
+//! Disabled slave (SC.7=0)   Returns 0 bit; no shift, no IF.3   mGBA: lockstep only shifts if SC.7 set;
+//! when clocked                                                 staged peer byte holds last SB write ($FF
+//!                                                              default). Gambatte: armed state gates receive.
+//! CGB fast / double-speed   All 4 rates (8/16/262/524 kHz);    Gambatte & mGBA: all 4 rates supported.
+//! SIO                       DMG forces SC.1 = 1                ares: stores SC.1 bit but only clocks 8,192 Hz.
+//! Pair stepping / cut       libretro loops until both hit      mGBA: multi-threaded 512-cycle lockstep
+//!                           VBlank; Cocoa alternates by        quantum. Gambatte: horizon-based async link
+//!                           frequency-scaled delta             bus (32/2048 ticks). ares: no 2-console link.
+//!                           (TopEmu uses fixed 280,896 cut)
+//! CGB RP ($FF56) readback   CGB-0..D: (RP&$C1)|$3E; CGB-E:     Gambatte: (RP|$3E) with bit 1 cleared by
+//! & AGB absence             bit 4 = 0 ($2E); AGB: bit 1 = 1    IR callback; no CGB-E/AGB split. mGBA:
+//!                           always (no physical IR)            RP unimplemented (stubbed). ares: returns $02.
+//! IR warmup, fade &         Warmup 64k ticks, fade 46k ticks,  Gambatte: ideal zero-fade beam with 128-tick
+//! self-reflection           4,096-tick noise window; local     bus latency (no warmup/fade). mGBA & ares:
+//!                           LED reflects into local sensor     not modelled.
+//! HuC1 / HuC3 cart IR       Both wired to IR callback; HuC1    Gambatte: HuC3 returns synthetic 40 kHz Sony
+//!                           R=$C0|$C1, HuC3 R=$00|$01          remote pulse; HuC1 IR absent. mGBA & ares:
+//!                           (shares state with CGB RP)         neither HuC1 nor HuC3 IR implemented.
+//! Game Boy Printer status   Pan Docs bits 7..0; RLE +1/+2;     mGBA: bits 4..7 swapped ($10 low bat, $20
+//! bits, RLE & print time    1.0 s per 8-px row; 160×200 RAM;   timeout, $40 jam, $80 temp); immediate print
+//!                           idle reset at 4,194,304 ticks      completion driven by host callback; 11,520 B
+//!                           (256 s unit mismatch vs 100 ms)    raw buffer. Gambatte & ares: no printer.
+//! ```
+//!
+//! # Known unknowns
+//!
+//! - U-2065 — Real-hardware dual-master (`SC.0 = 1`) `SCK` contention, mid-transfer
+//!   `SC` writes and zombie slave clocking, `SOUT` level when `SC.7 = 0`, and
+//!   exact DMG external-clock ceiling at 524,288 Hz. Use §1–§2 (SameBoy baseline).
+//! - U-2066 — `DIV`-write serial clock glitch across console revisions, mid-transfer
+//!   `SB` writes, and hot-disconnect `SIN` pull-up decay (~20 µs on CGB rev E).
+//!   Use §1.3 and §2.3 (SameBoy baseline, immediate pull-up).
+//! - U-2067 — CGB `RP` (`$FF56`) warm-up, continuous-signal fade curve,
+//!   `$00 -> $C0` ambient/bright wake glitch, enclosure self-reflection and
+//!   CGB-E bit 4 readback. Use §7 (SameBoy parameters, dark ambient default).
+//! - U-2068 — HuC3 IR upper readback bits (`7..1`), HuC1/HuC3 photodiode fade
+//!   vs DC sensing, and simultaneous CGB `RP` + cartridge IR behaviour. Use §8
+//!   (independent per-endpoint transceivers, HuC3 `$00`/`$01` baseline).
+//! - U-2069 — `MGB-007` Printer upper status bits (`7..4`), packet and inter-byte
+//!   inactivity timeouts (100 ms vs SameBoy's 256 s), empty-`DATA` prerequisite
+//!   enforcement, `palette == $00`, `sheets != 1`, and fast CGB serial clock
+//!   acceptance. Use §9 (Pan Docs status map, SameBoy framing/command baseline).
+//! - U-2070 — `MGB-007` Printer physical print duration by height/sheets/margins/
+//!   exposure, margin-unit pixel scale, and thermal exposure reflectance curve.
+//!   Use §9.4 and §10 (1.0 s per 8-pixel row; presentation-layer exposure map).
+//! - U-2071 — Independent quartz crystal tolerance (±20–50 ppm) between linked
+//!   consoles, tight symmetric IR handshakes under exact-step lockstep, and
+//!   observability of the 1-tick causal wire propagation delay. Use §3.2 and §4
+//!   (common `2^24 Hz` crystal, `LINK_DELAY_TICKS = 1`).
+//!
+//! # References
+//!
+//! 1. Lior Halphon, [SameBoy at ea667ad79aa2](https://github.com/LIJI32/SameBoy/tree/ea667ad79aa28409f034b1fd6da7304e1844750d),
+//!    reference authority (plan D1). `Core/timing.c:127–194` (IR warm-up, fade
+//!    and noise), `215–235` (printer tick countdown), `238–294` (SIO master
+//!    clock edge and `DIV` counter coupling), `522–560` (cycle dispatch);
+//!    `Core/memory.c:361–373,409–411,940–956,1095–1102,1274–1282` (HuC1/HuC3 IR),
+//!    `665–668,721–731,1441–1447,1583–1590,1745–1777` (`SB`, `SC`, `DIV`, `RP`);
+//!    `Core/gb.c:1321–1396,1742–1744` (external serial shift API, disconnect,
+//!    reset); `Core/printer.h:6–62`, `Core/printer.c:13–222` (Game Boy Printer);
+//!    `libretro/libretro.c:338–370,1483–1494` and `Cocoa/Document.m:549–556,2661–2686`
+//!    (two-console link and IR hookup).
+//! 2. gbdev, [Pan Docs at 728441ad5455](https://github.com/gbdev/pandocs/tree/728441ad545534989550d3f6c39782af43800b3b),
+//!    `src/Serial_Data_Transfer_(Link_Cable).md:1–111`,
+//!    `src/External_Connectors.md:22–38`, `src/IR.md:1–65`,
+//!    `src/Gameboy_Printer.md:1–135`, `src/Four_Player_Adapter.md:1–120`,
+//!    `src/HuC1.md:1–53`, `src/HuC3.md:1–166`, `src/CGB_Registers.md:97–110`.
+//! 3. Joonas Javanainen, [Game Boy: Complete Technical Reference at 8a7a0128e6cf](https://github.com/Gekkio/gb-ctr/tree/8a7a0128e6cf3ca59cdfdf802d08cf9c53c01d21),
+//!    `chapter/console/clocks.typ:8–22` (secondary external serial clock domain),
+//!    `chapter/cartridges/huc1.typ:1–8`, `chapter/cartridges/huc3.typ:1–9`.
+//! 4. Gambatte authors, [gambatte-libretro at c29be25df4e6](https://github.com/libretro/gambatte-libretro/tree/c29be25df4e65241cb91830f138e2ef93a4cbdbd),
+//!    `libgambatte/src/gambatte-memory.cpp:78–141,192–315,630–689,782–811,1174–1183`,
+//!    `libgambatte/src/serial_io.h:1–81`, `libgambatte/src/infrared_io.h:1–73`,
+//!    `libgambatte/src/mem/huc3.cpp:75–120`,
+//!    `libgambatte/libretro/link_serial.cpp:1–200`,
+//!    `libgambatte/libretro/link_infrared.cpp:1–150`.
+//! 5. mGBA authors, [mGBA at 568c431e0dbd](https://github.com/mgba-emu/mgba/tree/568c431e0dbd32c1a1ef24230a423d6414178195),
+//!    `src/gb/sio.c:1–106`, `src/gb/sio/lockstep.c:1–284`,
+//!    `src/gb/sio/printer.c:1–237`, `include/mgba/internal/gb/sio/printer.h:1–74`,
+//!    `src/gb/io.c:75–77,200–210`, `src/gb/mbc/licensed.c:58–83`,
+//!    `src/gb/mbc/huc-3.c:118–178`.
+//! 6. ares authors, [ares at f14ca4059b78](https://github.com/ares-emulator/ares/tree/f14ca4059b788e1f8e57ccafa98d70b0bdfcb558),
+//!    `ares/gb/cpu/io.cpp:50–60,104–108,162–173,261–264`,
+//!    `ares/gb/cpu/timing.cpp:20–51`, `ares/gb/cartridge/board/huc1.cpp:1–85`,
+//!    `ares/gb/cartridge/board/huc3.cpp:1–77`.
+//! 7. Tower of Power, `crates/top-session/src/gg_pair.rs:1–400`,
+//!    `crates/top-core/src/sms/pair.rs:1–758`, `crates/top-sms/src/link.rs:1–80`,
+//!    `crates/top-session/src/persistence.rs:661–706`,
+//!    `crates/top-session/src/system.rs:726–739`,
+//!    `docs/adr/0002-timebase-and-scheduling.md`,
+//!    `docs/adr/0003-state-model.md` (§10),
+//!    `docs/adr/0006-frontend-core-contract-and-video-backends.md` (§1.7),
+//!    `docs/process/CLEAN-ROOM.md`, M-GB epic `#742` and issue `#769`.
