@@ -373,8 +373,9 @@ impl LynxLinkMachine {
     ) {
         let connected = self.link.connected(seat);
         let wire_high = !connected || self.link.wire_high;
-        // The observer's exact table has eight master slots. A large link
-        // reports both bus users under the seat's shared bus master.
+        // The observer's exact table has four master slots for pairs and eight
+        // for larger links. A large link reports both bus users under the
+        // seat's shared bus master.
         let masters = if self.seats.len() <= 4 {
             (2 * seat as u8, 2 * seat as u8 + 1)
         } else {

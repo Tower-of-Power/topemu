@@ -361,7 +361,7 @@ fn lynx_link_mid_byte_stop_and_restore() {
                     .is_err()
             );
         }
-        // The coordinated schema registration is outside #408's file scope.
+        // The coordinated schema registration is outside #410's file scope.
         Err(Error::SchemaDrift(key)) => assert_eq!(key.tag, *b"LXLK"),
         Err(error) => panic!("unexpected File encode error: {error:?}"),
     }
@@ -548,7 +548,7 @@ fn lynx_link_four_seat_throughput() {
     }
     let wall = start.elapsed().as_secs_f64();
     let ticks = system.cut().edge;
-    #[allow(clippy::cast_precision_loss)]
+    #[allow(clippy::cast_precision_loss, clippy::float_arithmetic)]
     let throughput = ticks as f64 / 16_000_000.0 / wall;
     std::println!(
         "ComLynx seats=4 ticks={ticks} wall={wall:.6}s throughput={throughput:.2}x (minimum 1x, target 2x)"
