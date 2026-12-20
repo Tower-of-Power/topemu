@@ -12,6 +12,7 @@ use super::{
             decode_cart_target, decode_town_sram_offset,
         },
         misc::{MiscMap, MiscScalars},
+        msu1::{Msu1Device, Msu1Scalars},
         nec_dsp::{NecBootIdentity, NecDsp},
         sa1::{HostMap, Sa1Scalars, Target},
     },
@@ -19,7 +20,7 @@ use super::{
     witness::RasterWrite,
 };
 use crate::System;
-use top_cart::snes::{BsxBroadcastStatus, NecChip};
+use top_cart::snes::{BsxBroadcastStatus, Msu1Manifest, NecChip};
 use top_spc700::{Halt as SpcHalt, Registers as SpcRegisters};
 use top_sppu::{BgLayerView, EvaluatedSpritesView, SpriteEntryView, TilemapEntry};
 use top_upd77c25::{Registers as NecRegisters, Variant as NecVariant};
@@ -973,6 +974,24 @@ impl System<Snes> {
     pub fn snes_nec_disassemble_bytes(&self, pc: u16, bytes: &[u8]) -> Option<String> {
         let variant = self.snes_nec_variant()?;
         top_upd77c25::disassemble_bytes(variant, pc, bytes)
+    }
+
+    /// Whether an FXPAK revision 2 MSU-1 cartridge device is attached.
+    #[must_use]
+    pub const fn snes_has_msu1(&self) -> bool {
+        self.machine.sys.msu1.is_some()
+    }
+
+    /// Immutable manifest of the attached MSU-1 pack, if present.
+    #[must_use]
+    pub fn snes_msu1_manifest(&self) -> Option<&Msu1Manifest> {
+        self.machine.sys.msu1.as_ref().map(Msu1Device::manifest)
+    }
+
+    /// Side-effect-free snapshot of the attached MSU-1 scalar state, if present.
+    #[must_use]
+    pub const fn snes_msu1_state(&self) -> Option<Msu1Scalars> {
+        self.machine.sys.state.msu1
     }
 
     /// Whether a Satellaview (BS-X) offline composition is mounted.

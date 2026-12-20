@@ -385,6 +385,7 @@
 //!   before construction. Bare `.bs` and `.st` require the named host.
 
 mod bsx;
+mod msu1;
 mod nec;
 mod resolve;
 #[cfg(any(feature = "board-exceptions", feature = "identify"))]
@@ -399,6 +400,13 @@ pub use bsx::{
     BsxDirectEntry, BsxDurableFlash, BsxExecutionTarget, BsxPackHeader, BsxPackInput, BsxPackKind,
     BsxPackMapMode, BsxUtcDateTime, STOCK_BROADCAST_TITLES, VerifiedBsxBaseRom,
     classify_bsx_broadcast, parse_bsx_pack_header, verify_bsx_base_rom_with_hasher,
+};
+pub use msu1::{
+    MSU1_BYTES_PER_FRAME, MSU1_EMPTY_SHA256, MSU1_MAX_DATA_LEN, MSU1_PCM_HEADER_LEN,
+    MSU1_PCM_MAGIC, MSU1_REVISION, MSU1_SAMPLE_RATE, MSU1_SIGNATURE, Msu1DataDescriptor,
+    Msu1Manifest, Msu1ManifestError, Msu1PcmError, Msu1PcmHeader, Msu1ReadError, Msu1Source,
+    Msu1TrackDescriptor, ResidentMsu1Source, msu1_compatible_mapper, msu1_compatible_nec,
+    parse_msu1_pcm_header,
 };
 #[cfg(any(feature = "board-exceptions", feature = "identify"))]
 pub use nec::verify_nec_firmware;

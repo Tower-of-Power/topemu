@@ -34,14 +34,14 @@
 //! - `docs/adr/0005-presentation-enhancement-integrity.md` §§8–10.
 //! - `crates/top-core/src/snes/video.rs` (`SnesAvStage`, `SnesPresentBuffer`).
 
-use alloc::{boxed::Box, string::String, vec, vec::Vec};
+use alloc::{boxed::Box, string::String, sync::Arc, vec, vec::Vec};
 use core::num::{NonZeroU8, NonZeroU64};
 use sha2::{Digest, Sha256};
 use top_core::{
     Slot, System,
     snes::{
         Board, BootError, BootMode, DebugRequest, IplIdentity, IplRequest, Machine, Memory,
-        RtcBootPolicy, RtcDirtyState, RtcPersistRecord, SNES_MAX_INTERLACED_HEIGHT,
+        Msu1Source, RtcBootPolicy, RtcDirtyState, RtcPersistRecord, SNES_MAX_INTERLACED_HEIGHT,
         SNES_PRESENT_WIDTH, Snes, SnesAvPrefix, SnesAvStage, SnesField, SnesLogicalTarget,
         SnesMemoryWrite, SnesPresentBuffer, SnesPresentationInfo, StopOutcome,
         board::PowerOnPolicy, cart::Mapper,
@@ -310,7 +310,7 @@ impl SnesSession {
     /// # Errors
     /// Refuses invalid firmware, cartridge extents, initial SRAM or clock seed.
     pub fn boot_with_rtc(boot: SnesBoot<'_>, rtc: RtcBootPolicy) -> Result<Self, SnesBootError> {
-        let mut system = System::snes_boot_with_rtc(
+        let system = System::snes_boot_with_rtc(
             boot.board,
             boot.mapper,
             boot.rom,
@@ -322,6 +322,35 @@ impl SnesSession {
             rtc,
         )
         .map_err(SnesBootError::Machine)?;
+        Self::finish_boot(system, boot)
+    }
+
+    /// Construct and boot a native SNES session with an attached FXPAK MSU-1
+    /// cartridge device bound to immutable host media (`cart.rs` §§4–8).
+    ///
+    /// # Errors
+    /// Refuses incompatible board combinations, invalid MSU-1 manifests,
+    /// missing/invalid IPL, invalid cartridge extents, or wrong-length initial SRAM.
+    pub fn boot_with_msu1(
+        boot: SnesBoot<'_>,
+        msu1: Arc<dyn Msu1Source>,
+    ) -> Result<Self, SnesBootError> {
+        let system = System::snes_boot_with_msu1(
+            boot.board,
+            boot.mapper,
+            boot.rom,
+            boot.sram_len,
+            msu1,
+            boot.power,
+            boot.instance,
+            boot.ipl,
+            boot.mode,
+        )
+        .map_err(SnesBootError::Machine)?;
+        Self::finish_boot(system, boot)
+    }
+
+    fn finish_boot(mut system: System<Snes>, boot: SnesBoot<'_>) -> Result<Self, SnesBootError> {
         if let Some(sram) = boot.initial_sram {
             system
                 .snes_import_initial_sram(sram)
@@ -1091,6 +1120,9 @@ impl SnesSession {
             StopOutcome::Reached(_) => {}
             StopOutcome::Stopped(stop) => {
                 return RunOutcome::Stopped(stopped(stop.cut, target));
+            }
+            StopOutcome::MediaFault { cut, .. } => {
+                return RunOutcome::Stopped(stopped(cut, target));
             }
             StopOutcome::InvalidTarget
             | StopOutcome::InvalidResume

@@ -10,6 +10,7 @@ use super::{
     chips::{
         bsx_st::{BsxCartridge, BsxScalars},
         misc::{MiscScalars, RtcBootPolicy},
+        msu1::{Msu1Device, Msu1Scalars},
         nec_dsp::{NecDsp, NecDspScalars, instruction_budget_master},
         sa1::{Sa1Cycle, Sa1Scalars},
     },
@@ -94,6 +95,7 @@ pub struct Scalars {
     pub(super) nec_dsp: Option<NecDspScalars>,
     pub(super) gsu: Option<GsuScalars>,
     pub(super) misc: Option<MiscScalars>,
+    pub(super) msu1: Option<Msu1Scalars>,
     pub(super) bsx: Option<BsxScalars>,
 }
 
@@ -109,6 +111,7 @@ pod_struct!(Scalars {
     26 => nec_dsp: Option<NecDspScalars>,
     27 => gsu: Option<GsuScalars>,
     29 => misc: Option<MiscScalars>,
+    33 => msu1: Option<Msu1Scalars>,
     34 => bsx: Option<BsxScalars>,
 });
 
@@ -143,6 +146,7 @@ impl Default for Scalars {
             nec_dsp: None,
             gsu: None,
             misc: None,
+            msu1: None,
             bsx: None,
         }
     }
@@ -174,6 +178,7 @@ pub struct Machine {
     pub(super) sa1_iram: Option<MemBlock>,
     pub(super) nec_dsp: Option<NecDsp>,
     pub(super) bsx: Option<BsxCartridge>,
+    pub(super) msu1: Option<Msu1Device>,
     pub(super) media_digest: [u8; 32],
     pub(super) power: top_state::file::PowerOn,
     pub(super) rtc_boot: Option<RtcBootPolicy>,
@@ -213,6 +218,12 @@ impl Machine {
         let reg = offset(address);
         if system_bank(address) {
             match reg {
+                0x2000..=0x2007 => {
+                    if let Some(msu1) = &self.state.msu1 {
+                        return msu1.peek(reg);
+                    }
+                    return self.state.mdr;
+                }
                 0x2100..=0x213f => {
                     return self.state.ppu.peek(
                         self.state.raster.inner(),
@@ -366,6 +377,17 @@ impl Machine {
         }
         if system_bank(address) {
             let reg = offset(address);
+            if (0x2000..=0x2007).contains(&reg)
+                && let (Some(msu1), Some(dev)) = (&mut self.state.msu1, &mut self.msu1)
+            {
+                let value = if reg == 0x2001 {
+                    dev.read_data(msu1)
+                } else {
+                    msu1.peek(reg)
+                };
+                self.state.mdr = value;
+                return value;
+            }
             if (0x2100..=0x213f).contains(&reg) {
                 let value = self.state.ppu.read(
                     self.state.raster.inner_mut(),
@@ -556,6 +578,11 @@ impl Machine {
     fn write_io(&mut self, reg: u16, data: u8, now: u64, math_finished: bool) {
         let s = &mut self.state;
         match reg {
+            0x2000..=0x2007 => {
+                if let (Some(msu1), Some(dev)) = (&mut s.msu1, &self.msu1) {
+                    msu1.write_register(reg, data, dev.manifest());
+                }
+            }
             0x2100..=0x213f => s
                 .ppu
                 .write(s.raster.inner_mut(), &mut self.ppu_ram, reg, data),
@@ -803,6 +830,37 @@ impl Machine {
                 == u64::from(refresh_offset(self.board, self.state.line_start))
     }
 
+    /// Whether the upcoming master edge `now` will perform a guest CPU or
+    /// DMA/HDMA A-bus read of the MSU-1 data port (`$2001` in a system bank).
+    pub(super) fn will_read_msu1_data(&self, now: u64) -> bool {
+        if self.msu1.is_none() || self.state.reset == Some(now) || self.refresh_at(now) {
+            return false;
+        }
+        let addr = if self.state.dma.phase != Phase::Idle {
+            self.state.dma.pending_a_bus_read()
+        } else if let Some(pending) = self.state.cycle {
+            let external = pending.pins.valid_address() || pending.pins.is_write();
+            (external && !pending.pins.is_write() && pending.clocks == 5)
+                .then_some(pending.pins.addr)
+        } else {
+            None
+        };
+        addr.is_some_and(|a| system_bank(a) && offset(a) == 0x2001)
+    }
+
+    pub(super) fn preflight_msu1_data(&mut self) -> Result<(), top_cart::snes::Msu1ReadError> {
+        if let (Some(msu1), Some(dev)) = (&self.state.msu1, &mut self.msu1) {
+            dev.preflight_data_read(msu1)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn clear_msu1_preflight(&mut self) {
+        if let Some(dev) = &mut self.msu1 {
+            dev.clear_preflight();
+        }
+    }
+
     fn lines(&self) -> InterruptLines {
         let s = &self.state;
         InterruptLines {
@@ -852,6 +910,10 @@ impl Machine {
         }
         if let Some(nec) = &mut s.nec_dsp {
             nec.reset(now);
+        }
+        if let (Some(msu1), Some(dev)) = (&mut s.msu1, &mut self.msu1) {
+            msu1.reset(dev.manifest());
+            dev.clear_preflight();
         }
         if let (Some(bsx_scalars), Some(bsx)) = (&mut s.bsx, &self.bsx) {
             bsx_scalars.warm_reset(bsx.direct_entry());

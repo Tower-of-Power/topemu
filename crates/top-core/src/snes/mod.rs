@@ -44,6 +44,8 @@ mod apu_tests;
 #[cfg(test)]
 mod bsx_tests;
 #[cfg(test)]
+mod msu1_tests;
+#[cfg(test)]
 mod nec_dsp_tests;
 #[cfg(test)]
 mod ppu_tests;
@@ -60,6 +62,7 @@ pub use chips::bsx_st::{
     receiver_tick_cycles as snes_bsx_receiver_tick_cycles,
     synthetic_base_rom as snes_bsx_synthetic_base_rom,
 };
+pub use chips::msu1::{Msu1Resume, Msu1Scalars};
 pub use chips::nec_dsp::{
     NEC_DRAM_MEM_ID, NecBootIdentity, NecDspScalars, admit_canonical as snes_nec_admit_canonical,
     admit_firmware as snes_nec_admit_firmware, chip_variant as snes_nec_chip_variant,
@@ -87,12 +90,16 @@ pub use top_cart::snes::{
     BSX_REQ_ZELDA_MAPS, BSX_TOWN_SRAM_BYTES, BsxBaseRomError, BsxBaseRomInput, BsxBaseRomSpec,
     BsxBootProfile, BsxBroadcastRequirement, BsxBroadcastStatus, BsxCatalogEntry, BsxClockSeed,
     BsxDirectEntry, BsxDurableFlash, BsxExecutionTarget, BsxPackHeader, BsxPackInput, BsxPackKind,
-    BsxPackMapMode, BsxUtcDateTime, CANONICAL_NEC_PAIRS, NecBoardSpec, NecBusMap, NecBusTarget,
-    NecChip, NecContainerEncoding, NecDataEncoding, NecFirmwareError, NecFirmwareInput,
-    NecFirmwarePair, NecProgramEncoding, NecRoleExpectation, NecRoleKind, PAIR_DSP1, PAIR_DSP1B,
-    PAIR_DSP2, PAIR_DSP3, PAIR_DSP4, PAIR_ST010, PAIR_ST011, STOCK_BROADCAST_TITLES,
-    VerifiedBsxBaseRom, VerifiedNecFirmware, classify_bsx_broadcast, parse_bsx_pack_header,
-    resolve_nec_revision,
+    BsxPackMapMode, BsxUtcDateTime, CANONICAL_NEC_PAIRS, MSU1_BYTES_PER_FRAME, MSU1_EMPTY_SHA256,
+    MSU1_MAX_DATA_LEN, MSU1_PCM_HEADER_LEN, MSU1_PCM_MAGIC, MSU1_REVISION, MSU1_SAMPLE_RATE,
+    MSU1_SIGNATURE, Msu1DataDescriptor, Msu1Manifest, Msu1ManifestError, Msu1PcmError,
+    Msu1PcmHeader, Msu1ReadError, Msu1Source, Msu1TrackDescriptor, NecBoardSpec, NecBusMap,
+    NecBusTarget, NecChip, NecContainerEncoding, NecDataEncoding, NecFirmwareError,
+    NecFirmwareInput, NecFirmwarePair, NecProgramEncoding, NecRoleExpectation, NecRoleKind,
+    PAIR_DSP1, PAIR_DSP1B, PAIR_DSP2, PAIR_DSP3, PAIR_DSP4, PAIR_ST010, PAIR_ST011,
+    ResidentMsu1Source, STOCK_BROADCAST_TITLES, VerifiedBsxBaseRom, VerifiedNecFirmware,
+    classify_bsx_broadcast, msu1_compatible_mapper, msu1_compatible_nec, parse_bsx_pack_header,
+    parse_msu1_pcm_header, resolve_nec_revision,
 };
 pub use top_gsu::GsuScalars;
 pub use top_sdsp::SampleStems;
