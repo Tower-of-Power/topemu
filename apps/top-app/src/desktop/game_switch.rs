@@ -671,7 +671,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 choice.extension,
                 choice.candidates.len()
             ));
-            self.open_libretro_picker(*refusal.source, choice.extension, &choice.candidates);
+            self.open_libretro_picker(
+                *refusal.source,
+                choice.extension,
+                &choice.candidates,
+                choice.preloaded,
+            );
             return;
         }
         let bios = refusal.problem.firmware;

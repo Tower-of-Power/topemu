@@ -870,26 +870,28 @@ pub(crate) fn stage_game_traced(
                         staged.trace = trace.clone();
                         return Ok(staged);
                     }
-                    let catalog = libretro::scan_catalog(folders, config);
-                    if !catalog.cores().is_empty() {
-                        match libretro::resolve_core_for_extension(&catalog, config, &ext) {
-                            libretro::CoreResolution::Selected(core_path) => {
-                                let mut staged = libretro::stage_explicit(
-                                    config,
-                                    folders,
-                                    &core_path,
-                                    Some(source),
-                                    None,
-                                )?;
-                                staged.trace = trace.clone();
-                                return Ok(staged);
+                    if libretro::has_existing_catalog_dir(folders, config) {
+                        let catalog = libretro::scan_catalog(folders, config);
+                        if !catalog.cores().is_empty() {
+                            match libretro::resolve_core_for_extension(&catalog, config, &ext) {
+                                libretro::CoreResolution::Selected(core_path) => {
+                                    let mut staged = libretro::stage_explicit(
+                                        config,
+                                        folders,
+                                        &core_path,
+                                        Some(source),
+                                        None,
+                                    )?;
+                                    staged.trace = trace.clone();
+                                    return Ok(staged);
+                                }
+                                libretro::CoreResolution::Ambiguous(candidates) => {
+                                    return Err(libretro::picker_refusal(
+                                        source, ext, candidates, None,
+                                    ));
+                                }
+                                libretro::CoreResolution::NoMatch => {}
                             }
-                            libretro::CoreResolution::Ambiguous(candidates) => {
-                                return Err(libretro::picker_refusal(
-                                    source, None, ext, candidates,
-                                ));
-                            }
-                            libretro::CoreResolution::NoMatch => {}
                         }
                     }
                 }
@@ -1381,35 +1383,37 @@ fn stage_bytes_with_key(
                             Some((key, bytes)),
                         );
                     }
-                    let catalog = libretro::scan_catalog(folders, config);
-                    if !catalog.cores().is_empty() {
-                        match libretro::resolve_core_for_extension(&catalog, config, &ext) {
-                            libretro::CoreResolution::Selected(core_path) => {
-                                return libretro::stage_explicit(
-                                    config,
-                                    folders,
-                                    &core_path,
-                                    Some(&source),
-                                    Some((key, bytes)),
-                                );
-                            }
-                            libretro::CoreResolution::Ambiguous(candidates) => {
-                                return Err(libretro::picker_refusal(
-                                    &source,
-                                    Some(key),
-                                    ext,
-                                    candidates,
-                                ));
-                            }
-                            libretro::CoreResolution::NoMatch => {
-                                if matches!(
-                                    error,
-                                    FamilyError::Foreign(top_content::Foreign::OtherSystem(_))
-                                ) {
-                                    return Err(refuse(
-                                        Some(&key),
-                                        load_error::libretro_no_core(&ext),
+                    if libretro::has_existing_catalog_dir(folders, config) {
+                        let catalog = libretro::scan_catalog(folders, config);
+                        if !catalog.cores().is_empty() {
+                            match libretro::resolve_core_for_extension(&catalog, config, &ext) {
+                                libretro::CoreResolution::Selected(core_path) => {
+                                    return libretro::stage_explicit(
+                                        config,
+                                        folders,
+                                        &core_path,
+                                        Some(&source),
+                                        Some((key, bytes)),
+                                    );
+                                }
+                                libretro::CoreResolution::Ambiguous(candidates) => {
+                                    return Err(libretro::picker_refusal(
+                                        &source,
+                                        ext,
+                                        candidates,
+                                        Some((key, bytes)),
                                     ));
+                                }
+                                libretro::CoreResolution::NoMatch => {
+                                    if matches!(
+                                        error,
+                                        FamilyError::Foreign(top_content::Foreign::OtherSystem(_))
+                                    ) {
+                                        return Err(refuse(
+                                            Some(&key),
+                                            load_error::libretro_no_core(&ext),
+                                        ));
+                                    }
                                 }
                             }
                         }

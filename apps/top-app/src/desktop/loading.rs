@@ -359,13 +359,19 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         &mut self,
         core_path: std::path::PathBuf,
         rom: Option<Source>,
+        preloaded: Option<(String, Vec<u8>)>,
     ) {
         let source = rom
             .clone()
             .unwrap_or_else(|| Source::file(core_path.clone()));
         self.request_disc(source, move |config, folders, _, trace| {
-            let mut staged =
-                launch::libretro::stage_explicit(config, folders, &core_path, rom.as_ref(), None)?;
+            let mut staged = launch::libretro::stage_explicit(
+                config,
+                folders,
+                &core_path,
+                rom.as_ref(),
+                preloaded,
+            )?;
             staged.trace = trace.clone();
             Ok(staged)
         });

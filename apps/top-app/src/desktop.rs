@@ -302,7 +302,7 @@ pub(crate) fn run(launch: crate::DesktopArgs) -> io::Result<()> {
         app.apply_window_request(&window);
     }
     if let Some(core_path) = launch.core {
-        app.request_open_libretro(core_path, launch.rom.map(top_content::Source::file));
+        app.request_open_libretro(core_path, launch.rom.map(top_content::Source::file), None);
     } else if let Some(path) = launch.rom {
         app.request_open(&path);
     }

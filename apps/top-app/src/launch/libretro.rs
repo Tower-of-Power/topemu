@@ -31,6 +31,9 @@ use super::{BoardStatus, Launch, Refusal, Staged};
 pub(crate) struct LibretroChoice {
     pub extension: String,
     pub candidates: Vec<CoreDescriptor>,
+    /// Unpacked `(game_key, bytes)` preserved from staging so picking or
+    /// browsing a core does not re-read an outer archive path as ROM data.
+    pub preloaded: Option<(String, Vec<u8>)>,
 }
 
 /// Resolution result for matching a file extension against configured and
@@ -105,6 +108,13 @@ pub(crate) fn catalog_dirs(folders: &Folders, config: &Config) -> Vec<PathBuf> {
         }
     }
     dirs
+}
+
+/// Cheap check for whether `<DataRoot>/Cores` or any configured core directory
+/// exists on disk before paying for catalog scanning.
+#[must_use]
+pub(crate) fn has_existing_catalog_dir(folders: &Folders, config: &Config) -> bool {
+    folders.default_cores().is_dir() || config.libretro.cores_dirs.iter().any(|dir| dir.is_dir())
 }
 
 /// Scan `<DataRoot>/Cores` and all configured `cores_dirs` for libretro cores.
@@ -266,12 +276,22 @@ pub(crate) fn stage_explicit(
     {
         let ext = normalized_extension(rom_source.game_path());
         let is_disc = is_disc_extension(&ext);
+        if rom_source.member.is_some() && (needs_fullpath || is_disc) {
+            return Err(Refusal::new(
+                rom_source,
+                preloaded.map(|(key, _)| key),
+                load_error::libretro_load_game(
+                    "This libretro core requires a direct file path and cannot load a member inside an archive. Extract the file first.",
+                ),
+            ));
+        }
         if let Some((key, bytes)) = preloaded {
+            let game_path = rom_source.game_path().to_path_buf();
             let content = if needs_fullpath || is_disc {
                 HostedContent::Path(rom_source.path.clone())
             } else {
                 HostedContent::Data {
-                    path: Some(rom_source.path.clone()),
+                    path: Some(game_path.clone()),
                     bytes: bytes.clone(),
                 }
             };
@@ -282,7 +302,7 @@ pub(crate) fn stage_explicit(
                 key,
                 content,
                 Some(bytes),
-                Some(rom_source.path.clone()),
+                Some(game_path),
             )
         } else if needs_fullpath || is_disc {
             if let Err(error) = fs::metadata(&rom_source.path) {
@@ -306,6 +326,24 @@ pub(crate) fn stage_explicit(
                 HostedContent::Path(rom_source.path.clone()),
                 None,
                 Some(rom_source.path.clone()),
+            )
+        } else if rom_source.member.is_some() {
+            let (bytes, resolved_source) = super::read(rom_source)
+                .map_err(|error| Refusal::new(rom_source, None, load_error::unreadable(&error)))?;
+            let key = game_key(&bytes);
+            let game_path = resolved_source.game_path().to_path_buf();
+            let content = HostedContent::Data {
+                path: Some(game_path.clone()),
+                bytes: bytes.clone(),
+            };
+            (
+                resolved_source,
+                ext,
+                is_disc,
+                key,
+                content,
+                Some(bytes),
+                Some(game_path),
             )
         } else {
             let bytes = fs::read(&rom_source.path)
@@ -402,10 +440,11 @@ pub(crate) fn stage_explicit(
 /// `LibretroPickerWindow`.
 pub(crate) fn picker_refusal(
     source: &Source,
-    key: Option<String>,
     extension: String,
     candidates: Vec<CoreDescriptor>,
+    preloaded: Option<(String, Vec<u8>)>,
 ) -> Refusal {
+    let key = preloaded.as_ref().map(|(key, _)| key.clone());
     let mut refusal = Refusal::new(
         source,
         key,
@@ -417,6 +456,170 @@ pub(crate) fn picker_refusal(
     refusal.libretro_choice = Some(Box::new(LibretroChoice {
         extension,
         candidates,
+        preloaded,
     }));
     refusal
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn archive_member_picker_refusal_preserves_preloaded_bytes_through_stage_explicit() {
+        let dir = tempfile::tempdir().unwrap();
+        let folders = Folders::legacy(dir.path().to_path_buf());
+        let config = Config::default();
+
+        let cores_dir = folders.default_cores();
+        fs::create_dir_all(&cores_dir).unwrap();
+        let ext = CoreCatalog::platform_core_extension();
+        let core_a = cores_dir.join(format!("alpha_libretro{ext}"));
+        let core_b = cores_dir.join(format!("beta_libretro{ext}"));
+        fs::write(&core_a, b"").unwrap();
+        fs::write(&core_b, b"").unwrap();
+        fs::write(
+            cores_dir.join("alpha_libretro.info"),
+            "display_name = \"Alpha GBA\"\n\
+             corename = \"Alpha\"\n\
+             supported_extensions = \"gba\"\n\
+             needs_fullpath = \"false\"\n",
+        )
+        .unwrap();
+        fs::write(
+            cores_dir.join("beta_libretro.info"),
+            "display_name = \"Beta GBA\"\n\
+             corename = \"Beta\"\n\
+             supported_extensions = \"gba\"\n\
+             needs_fullpath = \"false\"\n",
+        )
+        .unwrap();
+
+        let archive_path = dir.path().join("bundle.zip");
+        fs::write(&archive_path, b"PK\x03\x04outer-archive-sentinel").unwrap();
+        let source = Source::archive_member(archive_path, 0, "inner_game.gba".into());
+        let member_bytes = b"UNPACKED-MEMBER-ROM-PAYLOAD".to_vec();
+        let key = game_key(&member_bytes);
+
+        let catalog = scan_catalog(&folders, &config);
+        let candidates: Vec<CoreDescriptor> = catalog
+            .cores_for_extension("gba")
+            .into_iter()
+            .cloned()
+            .collect();
+        assert_eq!(candidates.len(), 2);
+
+        let refusal = picker_refusal(
+            &source,
+            "gba".into(),
+            candidates,
+            Some((key.clone(), member_bytes.clone())),
+        );
+        assert_eq!(refusal.key.as_deref(), Some(key.as_str()));
+        let choice = refusal
+            .libretro_choice
+            .expect("picker refusal must carry LibretroChoice");
+        assert_eq!(choice.preloaded, Some((key.clone(), member_bytes.clone())));
+
+        let staged = stage_explicit(&config, &folders, &core_a, Some(&source), choice.preloaded)
+            .expect("staging archive member with preloaded bytes must succeed");
+        assert_eq!(staged.key, key);
+        assert_eq!(staged.source, source);
+        let Launch::Libretro(hosted) = staged.launch else {
+            panic!("expected Launch::Libretro");
+        };
+        assert_eq!(hosted.rom_bytes.as_deref(), Some(member_bytes.as_slice()));
+        assert_eq!(
+            hosted.rom_path.as_deref(),
+            Some(Path::new("inner_game.gba"))
+        );
+        assert_eq!(
+            hosted.hosted.content,
+            HostedContent::Data {
+                path: Some(PathBuf::from("inner_game.gba")),
+                bytes: member_bytes,
+            }
+        );
+    }
+
+    #[test]
+    fn stage_explicit_guards_archive_members_without_reading_outer_archive() {
+        let dir = tempfile::tempdir().unwrap();
+        let folders = Folders::legacy(dir.path().to_path_buf());
+        let config = Config::default();
+
+        let cores_dir = folders.default_cores();
+        fs::create_dir_all(&cores_dir).unwrap();
+        let ext = CoreCatalog::platform_core_extension();
+        let fullpath_core = cores_dir.join(format!("fullpath_libretro{ext}"));
+        let data_core = cores_dir.join(format!("data_libretro{ext}"));
+        fs::write(&fullpath_core, b"").unwrap();
+        fs::write(&data_core, b"").unwrap();
+        fs::write(
+            cores_dir.join("fullpath_libretro.info"),
+            "display_name = \"Fullpath Core\"\n\
+             corename = \"Fullpath\"\n\
+             supported_extensions = \"gba\"\n\
+             needs_fullpath = \"true\"\n",
+        )
+        .unwrap();
+        fs::write(
+            cores_dir.join("data_libretro.info"),
+            "display_name = \"Data Core\"\n\
+             corename = \"Data\"\n\
+             supported_extensions = \"gba\"\n\
+             needs_fullpath = \"false\"\n",
+        )
+        .unwrap();
+
+        let archive_path = dir.path().join("outer.zip");
+        fs::write(&archive_path, b"not-a-valid-zip-sentinel").unwrap();
+        let source = Source::archive_member(archive_path, 0, "inner_game.gba".into());
+        let member_bytes = b"UNPACKED-MEMBER-ROM".to_vec();
+        let key = game_key(&member_bytes);
+
+        let fullpath_preloaded = stage_explicit(
+            &config,
+            &folders,
+            &fullpath_core,
+            Some(&source),
+            Some((key.clone(), member_bytes)),
+        )
+        .err()
+        .expect("needs_fullpath core must refuse archive members even with preloaded bytes");
+        assert_eq!(fullpath_preloaded.problem.log_kind(), "libretro_load_game");
+        assert_eq!(fullpath_preloaded.key.as_deref(), Some(key.as_str()));
+
+        let fullpath_none = stage_explicit(&config, &folders, &fullpath_core, Some(&source), None)
+            .err()
+            .expect("needs_fullpath core must refuse archive members without preloaded bytes");
+        assert_eq!(fullpath_none.problem.log_kind(), "libretro_load_game");
+
+        let unextractable = stage_explicit(&config, &folders, &data_core, Some(&source), None)
+            .err()
+            .expect("non-preloaded archive member must not fall back to raw outer archive bytes");
+        assert_eq!(unextractable.source.as_ref(), &source);
+    }
+
+    #[test]
+    fn has_existing_catalog_dir_checks_default_and_configured_dirs() {
+        let dir = tempfile::tempdir().unwrap();
+        let folders = Folders::legacy(dir.path().to_path_buf());
+        let mut config = Config::default();
+
+        assert!(!has_existing_catalog_dir(&folders, &config));
+
+        let extra = dir.path().join("extra-cores");
+        config.libretro.cores_dirs.push(extra.clone());
+        assert!(!has_existing_catalog_dir(&folders, &config));
+
+        fs::create_dir_all(&extra).unwrap();
+        assert!(has_existing_catalog_dir(&folders, &config));
+
+        config.libretro.cores_dirs.clear();
+        assert!(!has_existing_catalog_dir(&folders, &config));
+
+        fs::create_dir_all(folders.default_cores()).unwrap();
+        assert!(has_existing_catalog_dir(&folders, &config));
+    }
 }

@@ -964,6 +964,18 @@ pub(crate) fn libretro_load_error(error: &top_libretro_host::LoadError) -> Probl
     }
 }
 
+/// Refusal when hosted libretro content cannot be prepared for the core.
+pub(crate) fn libretro_load_game(detail: impl Into<String>) -> Problem {
+    let detail = detail.into();
+    Problem::typed(
+        ProblemKind::LibretroLoadGame {
+            detail: detail.clone(),
+        },
+        "",
+        detail,
+    )
+}
+
 /// Refusal when no installed hosted libretro core supports a file's extension.
 pub(crate) fn libretro_no_core(extension: &str) -> Problem {
     let ext = extension.trim().trim_start_matches('.').to_owned();

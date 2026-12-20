@@ -126,12 +126,20 @@ pub(crate) fn serialization_note(quirks: SerializationQuirks) -> Option<String> 
     (!notes.is_empty()).then(|| notes.join("; "))
 }
 
+/// Pending ROM target for the "Browse for core…" file dialog, carrying any
+/// unpacked `(game_key, bytes)` from an archive-member ROM.
+pub(super) struct BrowseCoreTarget {
+    pub source: Source,
+    pub preloaded: Option<(String, Vec<u8>)>,
+}
+
 /// Data backing an open [`LibretroPickerWindow`] modal.
 pub(super) struct PickerContext {
     pub source: Source,
     pub rom_title: String,
     pub extension: String,
     pub cores: Vec<LibretroCoreRow>,
+    pub preloaded: Option<(String, Vec<u8>)>,
 }
 
 /// Desktop-owned hosted libretro catalog, picker modal and pending file dialogs.
@@ -142,10 +150,10 @@ pub(super) struct DesktopLibretro {
     pub picker: LibretroPickerWindow,
     pub picker_context: Option<PickerContext>,
     pub add_dir_picker: Option<Receiver<FileChoice>>,
-    pub browse_core_picker: Option<(Option<Source>, Receiver<FileChoice>)>,
+    pub browse_core_picker: Option<(BrowseCoreTarget, Receiver<FileChoice>)>,
     pub rom_for_core_picker: Option<(Option<PathBuf>, Receiver<FileChoice>)>,
     pub request_add_dir: bool,
-    pub request_browse_core: Option<Option<Source>>,
+    pub request_browse_core: Option<BrowseCoreTarget>,
     pub request_rom_for_core: Option<Option<PathBuf>>,
 }
 
@@ -281,7 +289,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 );
             }
             LibretroSettingsEdit::LaunchCoreNoGame(core_path) => {
-                self.request_open_libretro(core_path, None);
+                self.request_open_libretro(core_path, None, None);
             }
             LibretroSettingsEdit::OpenRomWithCore(core_path) => {
                 self.libretro.request_rom_for_core = Some(Some(core_path));
@@ -325,6 +333,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         source: Source,
         extension: String,
         candidates: &[CoreDescriptor],
+        preloaded: Option<(String, Vec<u8>)>,
     ) {
         let cores = candidates.iter().map(descriptor_to_row).collect();
         self.libretro.picker_context = Some(PickerContext {
@@ -332,6 +341,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             source,
             extension,
             cores,
+            preloaded,
         });
         self.libretro.picker.open();
     }
@@ -360,10 +370,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         self.save_config();
                     }
                 }
-                self.request_open_libretro(core_path, Some(context.source));
+                self.request_open_libretro(core_path, Some(context.source), context.preloaded);
             }
             LibretroPickerAnswer::BrowseCore => {
-                self.libretro.request_browse_core = Some(Some(context.source));
+                self.libretro.request_browse_core = Some(BrowseCoreTarget {
+                    source: context.source,
+                    preloaded: context.preloaded,
+                });
             }
             LibretroPickerAnswer::Cancel => {}
         }
@@ -372,19 +385,21 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     pub(super) fn show_libretro_pickers(&mut self, window: &Window) {
         if std::mem::take(&mut self.libretro.request_add_dir) {
             let (send, receive) = mpsc::channel();
+            // `choose_folder` returns `()` and delivers any dialog error
+            // asynchronously through `choice`, handled in `poll_libretro`.
             top_platform_sdl::choose_folder(window, move |choice| {
                 let _ = send.send(choice);
             });
             self.libretro.add_dir_picker = Some(receive);
         }
-        if let Some(source) = self.libretro.request_browse_core.take() {
+        if let Some(target) = self.libretro.request_browse_core.take() {
             let (send, receive) = mpsc::channel();
             if let Err(error) = top_platform_sdl::choose_firmware(window, move |choice| {
                 let _ = send.send(choice);
             }) {
                 self.report(error);
             } else {
-                self.libretro.browse_core_picker = Some((source, receive));
+                self.libretro.browse_core_picker = Some((target, receive));
             }
         }
         if let Some(core_path) = self.libretro.request_rom_for_core.take() {
@@ -434,10 +449,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if let Some((_, receiver)) = &self.libretro.browse_core_picker {
             match receiver.try_recv() {
                 Ok(choice) => {
-                    let (source, _) = self.libretro.browse_core_picker.take().unwrap();
+                    let (target, _) = self.libretro.browse_core_picker.take().unwrap();
                     match choice {
                         Ok(Some(core_path)) => {
-                            self.request_open_libretro(core_path, source);
+                            self.request_open_libretro(
+                                core_path,
+                                Some(target.source),
+                                target.preloaded,
+                            );
                         }
                         Ok(None) => {}
                         Err(error) => self.report(error),
@@ -460,7 +479,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         Ok(Some(rom_path)) => {
                             let source = Source::file(rom_path);
                             if let Some(core_path) = core_path {
-                                self.request_open_libretro(core_path, Some(source));
+                                self.request_open_libretro(core_path, Some(source), None);
                             } else {
                                 self.rescan_libretro_cores();
                                 let ext = launch_libretro::normalized_extension(source.game_path());
@@ -476,7 +495,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                                 } else {
                                     matching
                                 };
-                                self.open_libretro_picker(source, ext, &candidates);
+                                self.open_libretro_picker(source, ext, &candidates, None);
                             }
                         }
                         Ok(None) => {}
