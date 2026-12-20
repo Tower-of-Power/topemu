@@ -1,0 +1,173 @@
+# schema: topemu-lynx-facts/v1
+# Atari Lynx cartridge & test-ROM SHA-1 fact table (S-LYNX-CART, issue #384, epic #370).
+# Each row maps a complete uncompressed image SHA-1 (lowercase hex, unique, sorted
+# lexicographically) to TopEmu-reviewed cartridge hardware facts and source provenance.
+#
+# Sources (clean-room factual media metadata only; zero ROM bytes):
+#   M:lynx/<sw>/cart          -- MAME hash/lynx.xml (CC0-1.0, commit 043dda967f580d5d926124c2f866b9e5ce46f663, sha256:ced2ff12267d2aedef06bf880fb2fbee0023c75189555be4b8c192e745103333)
+#   G:game_db                 -- Gearlynx src/game_db.h (commit 29d44b8045c45575d1b587188a3d3d2b8dc56ea9), used only for CRC32-matched hardware corroboration
+#   T:lynx-tests-1.4.9/<file> -- drhelius/lynx-tests v1.4.9 (commit b583dc43d532d3c41563a6fa35420614fbcead89, corpus/testroms/lynx.sha1)
+#   T:programming-tutorial/*  -- AtariLynx/programming-tutorial (commit 04b6c588370d8bd41a01a1f5379d7c8ea8e8b6e3, corpus/testroms/lynx.sha1)
+#   doc:manual                -- Published Atari Lynx game manual / release ComLynx player limit
+#
+# Coverage: 119 MAME LYX entries + 19 lynx-tests 1.4.9 LNX + 3 programming-tutorial LNX = 141 unique SHA-1 rows.
+# Honest coverage limits (see U-2259):
+#   - No-Intro 'Atari - Lynx' (including Aftermarket and Private DATs) and standalone BLL .o
+#     community digests are not present on the research host and cannot be bundled under
+#     clean-room third-party data rules; those digests await owner-corpus ingestion.
+#   - The 512-byte stock boot ROM digests (e4ed47fae31693e016b081c6bda48da5b70d7ccb and
+#     de60f2263851bbe10e5801ef8f6c357a4bc077e6) are system firmware (Foreign::Firmware),
+#     not cartridges, and are deliberately excluded from this cartridge table.
+#   - Per-title runtime LCD frame rates (Mikey Timer 0/2) are marked 'unknown' pending
+#     live owner-corpus / stock-boot-ROM oracle capture (except refresh-rate.lnx default 59.90 Hz).
+#   - Unverified homebrew/prototype EEPROM usage and unverified ComLynx player counts are
+#     marked 'unknown' rather than guessed.
+#
+# Rotation convention (geometric display transform, eliminating Handy left/right naming ambiguity):
+#   none  = 0 deg landscape (160x102; LNX header byte $3A = 0)
+#   cw90  = 90 deg clockwise display rotation (102x160; LNX $3A = 1; MAME/Gearlynx RIGHT; e.g. Klax, Gauntlet)
+#   ccw90 = 90 deg counter-clockwise display rotation (102x160; LNX $3A = 2; MAME/Gearlynx LEFT; e.g. NFL Football, Lexis)
+#
+# Columns: sha1, id, title, format, size_bytes, bank0_page_size, bank1_page_size, bank1_nvram_bytes, audin, eeprom, rotation, comlynx_players, frame_rate_hz, evidence, confidence
+sha1	id	title	format	size_bytes	bank0_page_size	bank1_page_size	bank1_nvram_bytes	audin	eeprom	rotation	comlynx_players	frame_rate_hz	evidence	confidence
+04048aa47c0ff99647608d4d1ccf48ba881a0f89	mame:robotron	Robotron: 2084 (Europe, USA)	lyx	131072	512	0	0	0	none	none	unknown	unknown	M:lynx/robotron/cart+G:game_db	consensus
+0ad58a1c0dc5154d7e7456552944fe51d6494ed1	test:lynx-tests-1.4.9/sprites3.lnx	lynx-tests 1.4.9 (sprites3)	lnx	6890	1024	0	0	0	none	none	1	unknown	T:lynx-tests-1.4.9/sprites3.lnx	official
+0b304f14d0fdc1387e51b2c8a8546c88e5e12d11	mame:geoduel	Geoduel (prototype)	lyx	262144	1024	0	0	0	none	none	unknown	unknown	M:lynx/geoduel/cart	single-source(MAME)
+0c590b277413af55d799127276bfe8d4234ed58e	test:lynx-tests-1.4.9/timers.lnx	lynx-tests 1.4.9 (timers)	lnx	6291	1024	0	0	0	none	none	1	unknown	T:lynx-tests-1.4.9/timers.lnx	official
+0dad2286934c6a317407db066f00233c27f54bbe	mame:dinolymp	Dinolympics (Europe, USA)	lyx	262144	1024	0	0	0	none	none	unknown	unknown	M:lynx/dinolymp/cart+G:game_db	consensus
+1186b3216830c5bbeac6b39aab1039eef27f0785	mame:turbosub	Turbo Sub (Europe, USA)	lyx	131072	512	0	0	0	none	none	2	unknown	M:lynx/turbosub/cart+G:game_db+doc:manual	consensus
+13890f1c7b00bdffde216ca68b8bc7071b938a28	test:lynx-tests-1.4.9/audio2.lnx	lynx-tests 1.4.9 (audio2)	lnx	6725	1024	0	0	0	none	none	1	unknown	T:lynx-tests-1.4.9/audio2.lnx	official
+144e4aa67babc8f3e24c5547f8664c3c6cff8601	mame:robosqua	Robo-Squash (Europe, USA)	lyx	131072	512	0	0	0	none	none	2	unknown	M:lynx/robosqua/cart+G:game_db+doc:manual	consensus
+1ad5386f43f60d848a40ee1237e5bd153faea23f	mame:powfactr	Power Factor (Europe, USA)	lyx	262144	1024	0	0	0	none	none	unknown	unknown	M:lynx/powfactr/cart+G:game_db	consensus
+1c51149cd07d0587d54298bd92f23333433f0c57	test:lynx-tests-1.4.9/sprites1.lnx	lynx-tests 1.4.9 (sprites1)	lnx	7111	1024	0	0	0	none	none	1	unknown	T:lynx-tests-1.4.9/sprites1.lnx	official
+20233381f12a48bc61b2c4b7a8f602a2c8ebc8ba	mame:roadblst	RoadBlasters (Europe, USA)	lyx	262144	1024	0	0	0	none	none	unknown	unknown	M:lynx/roadblst/cart+G:game_db	consensus
+20e9011c922f06d9c8823f15c71e005ac2268295	mame:krazyace	Krazy Ace - Miniature Golf (Europe, USA)	lyx	262144	1024	0	0	0	none	none	unknown	unknown	M:lynx/krazyace/cart+G:game_db	consensus
+242fee76ea2ae263511df5d8bd3f7b0ddc81757d	mame:toki	Toki (Europe, USA)	lyx	262144	1024	0	0	0	none	none	unknown	unknown	M:lynx/toki/cart+G:game_db	consensus
+256d55e8e9478c53e340321c858df6710a9f69a6	mame:switchb2	Switchblade II (Europe, USA)	lyx	262144	1024	0	0	0	none	none	unknown	unknown	M:lynx/switchb2/cart+G:game_db	consensus
+25f24e0de8f384ac0966e1d97fac00111f4c0da4	test:lynx-tests-1.4.9/audio.lnx	lynx-tests 1.4.9 (audio)	lnx	6505	1024	0	0	0	none	none	1	unknown	T:lynx-tests-1.4.9/audio.lnx	official
+26b18b706359b093d0b1bbca4dba9cd2d73e0372	mame:marlboro	Marlboro Go! (Europe, prototype)	lyx	262144	1024	0	0	0	none	none	unknown	unknown	M:lynx/marlboro/cart+G:game_db	consensus
+2723c29b4e00dd76402e9fc4dc50cb59b673b507	mame:zaku	Zaku	lyx	524288	2048	0	0	0	unknown	none	unknown	unknown	M:lynx/zaku/cart	single-source(MAME)
+27427ed186d034d71e100cbff5d0072a717af9e0	mame:avsp	Alien vs Predator (USA, prototype)	lyx	262144	1024	0	0	0	none	none	unknown	unknown	M:lynx/avsp/cart+G:game_db	consensus
+298163cf4355d0e8aaba264cd7dcd828b1fc6bec	mame:gordo106	Gordo 106 - The Mutated Lab Monkey (Europe, USA)	lyx	262144	1024	0	0	0	none	none	unknown	unknown	M:lynx/gordo106/cart+G:game_db	consensus
+2aba7cc0506a040c97fb58e77b7f7393d60b9983	mame:spacewar	Spacewar (prototype)	lyx	131072	512	0	0	0	none	none	unknown	unknown	M:lynx/spacewar/cart	single-source(MAME)
+2b9c665456d17726ea57fd06ce2754a14382dc99	mame:slimew	Todd's Adventures in Slime World (Europe, USA)	lyx	131072	512	0	0	0	none	none	8	unknown	M:lynx/slimew/cart+G:game_db+doc:manual	consensus
+2beb2d2c8ea53ba299c0b10450a05e26276042da	mame:ramcart	Ram Cart (prototype)	lyx	131072	512	0	0	0	unknown	none	unknown	unknown	M:lynx/ramcart/cart	single-source(MAME)
+2c376581ac20fb5de8538b51820e1f007cca8260	mame:warbirds	Warbirds (Europe, USA)	lyx	131072	512	0	0	0	none	none	4	unknown	M:lynx/warbirds/cart+G:game_db+doc:manual	consensus
+2dc5253385ceb6b4c98b96253463a39b5aff80b5	test:lynx-tests-1.4.9/sprites2.lnx	lynx-tests 1.4.9 (sprites2)	lnx	6981	1024	0	0	0	none	none	1	unknown	T:lynx-tests-1.4.9/sprites2.lnx	official
+2e25b17a221d4d9598811fbf84ab0da3016f26e4	mame:batmanrn	Batman Returns (Europe, USA)	lyx	262144	1024	0	0	0	none	none	unknown	unknown	M:lynx/batmanrn/cart+G:game_db	consensus
+2f15242d1d144ec8970b6700630932def0e4203a	mame:poker	Poker (France, prototype)	lyx	131072	512	0	0	0	none	none	unknown	unknown	M:lynx/poker/cart	single-source(MAME)
+30b8369ea396347d4847990691d880c313aacae7	mame:qix	Qix (Europe, USA)	lyx	131072	512	0	0	0	none	none	unknown	unknown	M:lynx/qix/cart+G:game_db	consensus
+30f8c7acf41a988578768b251e88b636462752cb	mame:pitfight	Pit-Fighter - The Ultimate Competition (Europe, USA)	lyx	524288	2048	0	0	0	none	none	2	unknown	M:lynx/pitfight/cart+G:game_db+doc:manual	consensus
+3149d8ba5661fd61dc94d518a0cb6d7b3a8f319f	mame:dstrike	Desert Strike - Return to the Gulf (Europe, USA)	lyx	262144	1024	0	0	0	none	none	unknown	unknown	M:lynx/dstrike/cart+G:game_db	consensus
+31cadc20427c6be236db6024bcd280fc1661c235	mame:gsod	Guardians Storm Over Doria (prototype)	lyx	262144	1024	0	0	0	none	none	unknown	unknown	M:lynx/gsod/cart	single-source(MAME)
+3254f5c3d347d444dc1bf4cdb07523cc0241d979	mame:ponx	Ponx	lyx	262144	1024	0	0	0	unknown	none	unknown	unknown	M:lynx/ponx/cart	single-source(MAME)
+3364bde38508c5c4fed5575295cc80c6f72edebe	mame:cmines2	Crystal Mines II (Europe, USA)	lyx	131072	512	0	0	0	none	none	unknown	unknown	M:lynx/cmines2/cart+G:game_db	consensus
+37861cc3025d9addbace8d07c8f65961cba29eaa	mame:ngaiden3	Ninja Gaiden III - The Ancient Ship of Doom (Europe, USA)	lyx	524288	2048	0	0	0	none	none	unknown	unknown	M:lynx/ngaiden3/cart+G:game_db	consensus
+38c66613487f63583627a7bca85e06289b5aac37	test:programming-tutorial/math/tutorial-math.lnx	AtariLynx tutorial (math)	lnx	6767	1024	0	0	0	none	none	1	unknown	T:programming-tutorial/math/tutorial-math.lnx	official
+3a9ce2f7ef7889a993c9a8690d66e651b2a118d4	mame:rthunder	Rolling Thunder (prototype)	lyx	262144	1024	0	0	0	none	none	unknown	unknown	M:lynx/rthunder/cart	single-source(MAME)
+3c3a0729bb4ddecf5e5fd2d9ced4671d2e0e702e	mame:rampart	Rampart (Europe, USA)	lyx	262144	1024	0	0	0	none	none	2	unknown	M:lynx/rampart/cart+G:game_db+doc:manual	consensus
+3d1330e3c4e246492e162fe64cc57c10d8a8d14c	test:lynx-tests-1.4.9/uart2.lnx	lynx-tests 1.4.9 (uart2)	lnx	7398	1024	0	0	0	none	none	1	unknown	T:lynx-tests-1.4.9/uart2.lnx	official
+40100a0db681b4efca4a491c88bf76a19105336f	mame:wcsoccer	World Class Soccer (Europe, USA)	lyx	262144	1024	0	0	0	none	none	2	unknown	M:lynx/wcsoccer/cart+G:game_db+doc:manual	consensus
+41d27f0717a93d05a9d3d1110f571f791d330f55	mame:gauntlet	Gauntlet - The Third Encounter (Europe, USA)	lyx	131072	512	0	0	0	none	cw90	4	unknown	M:lynx/gauntlet/cart+G:game_db+doc:manual	consensus
+4577550d20a22cb685d51b411396d5085a852be6	mame:bwheels	Battle Wheels (Europe, USA)	lyx	131072	512	0	0	0	none	none	6	unknown	M:lynx/bwheels/cart+G:game_db+doc:manual	consensus
+457a97a914ad90f11b6fcbe6eda11d29d9d4e016	mame:pitfightp	Pit-Fighter - The Ultimate Competition (prototype 19921013)	lyx	524288	2048	0	0	0	none	none	unknown	unknown	M:lynx/pitfightp/cart	single-source(MAME)
+46ae8e1504e2944525d535280a3ed32e0873788a	mame:bsktbrwl	Basketbrawl (Europe, USA)	lyx	131072	512	0	0	0	none	none	2	unknown	M:lynx/bsktbrwl/cart+G:game_db+doc:manual	consensus
+47c32e4d816dde797b6bba2019f2e296bdad02dd	mame:viking	Viking Child (Europe, USA)	lyx	262144	1024	0	0	0	none	none	unknown	unknown	M:lynx/viking/cart+G:game_db	consensus
+4b82a9bc02330c9213c2bbd74d547d520c4e6fa3	mame:lcasino	Lynx Casino (Europe, USA)	lyx	262144	1024	0	0	0	none	none	2	unknown	M:lynx/lcasino/cart+G:game_db+doc:manual	consensus
+4bd08d8edd5f551782eedc4d32cf627b9fb16c8b	mame:daemongta	Daemonsgate (USA, prototype, alt)	lyx	262144	1024	0	0	0	none	none	unknown	unknown	M:lynx/daemongta/cart	single-source(MAME)
+4d430b1aacf207a631f81b2089688b82267d0394	mame:lemmings	Lemmings (Europe, USA)	lyx	262144	1024	0	0	0	none	none	unknown	unknown	M:lynx/lemmings/cart+G:game_db	consensus
+4eb4d3eb29231b2e36d8ef6ede64a568f469c5fe	mame:gatezend	Gates of Zendocon (Europe, USA)	lyx	131072	512	0	0	0	none	none	unknown	unknown	M:lynx/gatezend/cart+G:game_db	consensus
+4efef172e6e6f303962633d5a3ba4bf94a1986d5	test:lynx-tests-1.4.9/uart.lnx	lynx-tests 1.4.9 (uart)	lnx	6615	1024	0	0	0	none	none	1	unknown	T:lynx-tests-1.4.9/uart.lnx	official
+530ea8c0a820746425017cbcc9f766531f5c6333	mame:zakud	Zaku (demo)	lyx	262144	1024	0	0	0	unknown	none	unknown	unknown	M:lynx/zakud/cart	single-source(MAME)
+537bae2c336dc9925f10505d4040965ca7434f5d	mame:paperboy	Paperboy (Europe, USA)	lyx	131072	512	0	0	0	none	none	unknown	unknown	M:lynx/paperboy/cart+G:game_db	consensus
+5470950f9348c8edcab4f5063cf20d3252443ac0	mame:othello	Lynx Othello	lyx	524288	2048	0	0	0	unknown	none	unknown	unknown	M:lynx/othello/cart	single-source(MAME)
+57ece74ac94d65d86a960a44d9896e17b816bbde	mame:bluelghtd	Blue Lightning (USA, demo)	lyx	131072	512	0	0	0	none	none	unknown	unknown	M:lynx/bluelghtd/cart+G:game_db	consensus
+58b57835703e3145a54e1c0ada38c9218bf4cd3d	mame:pacland	Pac-Land (Europe, USA)	lyx	131072	512	0	0	0	none	none	unknown	unknown	M:lynx/pacland/cart+G:game_db	consensus
+59729bfb801dc39f8633a2270a1891e256230259	test:lynx-tests-1.4.9/page-mode.lnx	lynx-tests 1.4.9 (page-mode)	lnx	7786	1024	0	0	0	none	none	1	unknown	T:lynx-tests-1.4.9/page-mode.lnx	official
+597522f2ab79f2b78a78db3f67e7b83bd729e067	test:lynx-tests-1.4.9/sdoneack.lnx	lynx-tests 1.4.9 (sdoneack)	lnx	6785	1024	0	0	0	none	none	1	unknown	T:lynx-tests-1.4.9/sdoneack.lnx	official
+59a5185203e3550b1cad7b28489915bc8de80851	mame:centiped	Centipede (USA, prototype)	lyx	131072	512	0	0	0	none	ccw90	unknown	unknown	M:lynx/centiped/cart+G:game_db	consensus
+5a3a21eb5de37367d294e057f70a1f325bf23c4a	mame:daemongt	Daemonsgate (USA, prototype)	lyx	262144	1024	0	0	0	none	none	unknown	unknown	M:lynx/daemongt/cart+G:game_db	consensus
+5bd6614bc98a882ec2f465278fe4f1ed6a4e972b	mame:electroc	Electrocop (Europe, USA)	lyx	131072	512	0	0	0	none	none	unknown	unknown	M:lynx/electroc/cart+G:game_db	consensus
+5ff3c39a6919db6d2270bb22e80e7680550c47ba	mame:xybots	Xybots (Europe, USA)	lyx	262144	1024	0	0	0	none	none	2	unknown	M:lynx/xybots/cart+G:game_db+doc:manual	consensus
+63978dfd86782acc101266d7bab8677e32d7ea8f	mame:roadriot	Road Riot 4WD (USA, prototype)	lyx	262144	1024	0	0	0	none	none	unknown	unknown	M:lynx/roadriot/cart+G:game_db	consensus
+6419332f565cf090313044c1815e540c72d8dd8a	mame:fullcp	Full Court Press (prototype)	lyx	262144	1024	0	0	0	none	none	unknown	unknown	M:lynx/fullcp/cart	single-source(MAME)
+65bd91b47c34e0faedacc5ebd1c9e7e136b6549c	test:programming-tutorial/serial/tutorial-serial.lnx	AtariLynx tutorial (serial)	lnx	5631	1024	0	0	0	none	none	2	unknown	T:programming-tutorial/serial/tutorial-serial.lnx	official
+65c0517a59e0e93bad91245ee8085b3483428707	mame:eyebehola	Advanced Dungeons & Dragons - Eye of the Beholder (USA, prototype, early)	lyx	131072	512	32	8192	0	none	none	unknown	unknown	M:lynx/eyebehola/cart+G:game_db	single-source(Gearlynx)
+69f51159b6b4c1a454ddf78bd3cef94548f4db49	mame:ninjanerd	Ninja Nerd (prototype)	lyx	262144	1024	0	0	0	none	none	unknown	unknown	M:lynx/ninjanerd/cart	single-source(MAME)
+6a90e6627086e13d99bacbcaafea7ab2f6aba8a0	mame:chipchal	Chip's Challenge (Europe, USA)	lyx	131072	512	0	0	0	none	none	unknown	unknown	M:lynx/chipchal/cart+G:game_db	consensus
+6d33abd50d46f900e8762d6e64b51e647ea98b07	mame:harddriv	Hard Drivin' (Europe, USA)	lyx	131072	512	0	0	0	none	none	unknown	unknown	M:lynx/harddriv/cart+G:game_db	consensus
+7005cdfa0a2e4a9611266ce50493cbb32351e069	mame:zarlor	Zarlor Mercenary (Europe, USA)	lyx	131072	512	0	0	0	none	none	4	unknown	M:lynx/zarlor/cart+G:game_db+doc:manual	consensus
+707af2b63c75b777ec519b63f0b8e86565356357	mame:hockey	Hockey (Europe, USA)	lyx	262144	1024	0	0	0	none	none	2	unknown	M:lynx/hockey/cart+G:game_db+doc:manual	consensus
+74441b96ce5bf2be68945fbe93bda259f97816b7	mame:awesomeg	Awesome Golf (Europe, USA)	lyx	262144	1024	0	0	0	none	none	4	unknown	M:lynx/awesomeg/cart+G:game_db+doc:manual	consensus
+750014090b3a74b1d65c7706097ed5268f6fa331	mame:vindictr	Vindicators (prototype)	lyx	131072	512	0	0	0	none	none	unknown	unknown	M:lynx/vindictr/cart	single-source(MAME)
+766ed1a28528535338e176559a145afaffacf3ef	mame:fatbobby	Fat Bobby (Europe, USA)	lyx	262144	1024	0	0	0	none	none	unknown	unknown	M:lynx/fatbobby/cart+G:game_db	consensus
+771dbf246386da37670324d34066671f3f43ac0e	mame:rampage	Rampage (Europe, USA)	lyx	262144	1024	0	0	0	none	none	4	unknown	M:lynx/rampage/cart+G:game_db+doc:manual	consensus
+773946365ecf3c862cfa21167750140e4b1adad2	mame:steeltal	Steel Talons (Europe, USA)	lyx	262144	1024	0	0	0	none	none	unknown	unknown	M:lynx/steeltal/cart+G:game_db	consensus
+77649c82e5aad890676700025976bcba0c1eff09	mame:pounce	Pounce! (prototype)	lyx	262144	1024	0	0	0	none	none	unknown	unknown	M:lynx/pounce/cart	single-source(MAME)
+779238dd18c824388f9254184f818b8b83ed2851	test:lynx-tests-1.4.9/sprites5.lnx	lynx-tests 1.4.9 (sprites5)	lnx	7079	1024	0	0	0	none	none	1	unknown	T:lynx-tests-1.4.9/sprites5.lnx	official
+78ab610f29e97b111cfe4c48b681a416d5e79d42	mame:yastuna1	Yastuna Vol.1 - The Alchemy of Cubes	lyx	262144	1024	0	0	0	unknown	none	unknown	unknown	M:lynx/yastuna1/cart	single-source(MAME)
+78c295af3a57b5bd7d7e1d13ab13ad67885c4e89	mame:ishido	Ishido - The Way of Stones (Europe, USA)	lyx	131072	512	0	0	0	none	none	unknown	unknown	M:lynx/ishido/cart+G:game_db	consensus
+7fc3663bec878b138cfc51f14154823f9701c9e7	mame:ddragon	Double Dragon (Europe, USA)	lyx	262144	1024	0	0	0	none	none	2	unknown	M:lynx/ddragon/cart+G:game_db+doc:manual	consensus
+817255677a2279bc23062b740576ce3058811fb4	test:lynx-tests-1.4.9/memio.lnx	lynx-tests 1.4.9 (memio)	lnx	6333	1024	0	0	0	none	none	1	unknown	T:lynx-tests-1.4.9/memio.lnx	official
+8743769af583af681fd1d96aadb533d26b1b510d	mame:rygar	Rygar - Legendary Warrior (Europe, USA)	lyx	262144	1024	0	0	0	none	none	unknown	unknown	M:lynx/rygar/cart+G:game_db	consensus
+87b683653dfe76af02a1920582b6362ee11a3715	mame:conquest	Conquest of Zow	lyx	262144	1024	0	0	0	unknown	none	unknown	unknown	M:lynx/conquest/cart	single-source(MAME)
+8b1daca1ee1dc1839950f88c8055833896829c82	test:lynx-tests-1.4.9/cpu.lnx	lynx-tests 1.4.9 (cpu)	lnx	7541	1024	0	0	0	none	none	1	unknown	T:lynx-tests-1.4.9/cpu.lnx	official
+8b891b5dafba71740294c8dc818717d3b00be3a5	mame:beast	Shadow of the Beast (Europe, USA)	lyx	262144	1024	0	0	0	none	none	unknown	unknown	M:lynx/beast/cart+G:game_db	consensus
+8f393f0fa8ce832e6298db72f539ce4b961700e2	mame:dracula	Dracula the Undead (Europe, USA)	lyx	262144	1024	0	0	0	none	none	unknown	unknown	M:lynx/dracula/cart+G:game_db	consensus
+9a6b92eeca38c5333b1025730055190fe3be4b64	mame:roadriota	Road Riot 4WD (USA, prototype, alt)	lyx	262144	1024	0	0	0	none	none	unknown	unknown	M:lynx/roadriota/cart	single-source(MAME)
+9bf10edfedde85467f159afb48d02f1ca43be8f4	mame:superoff	Super Off-Road (Europe, USA)	lyx	262144	1024	0	0	0	none	none	4	unknown	M:lynx/superoff/cart+G:game_db+doc:manual	consensus
+9c3d8037d347c0ff23d941eff8b575a4f2f051da	mame:malibu	Malibu Bikini Volleyball (Europe, USA)	lyx	262144	1024	0	0	0	none	none	4	unknown	M:lynx/malibu/cart+G:game_db+doc:manual	consensus
+9e67e05545934a7d375597b0e8c469468c5748a4	mame:shanghai	Shanghai (Europe, USA)	lyx	131072	512	0	0	0	none	none	2	unknown	M:lynx/shanghai/cart+G:game_db+doc:manual	consensus
+9f02145a5640c4c373f45dcb5566e5ac36f32851	mame:gsoda	Guardians Storm Over Doria (prototype, alt)	lyx	262144	1024	0	0	0	none	none	unknown	unknown	M:lynx/gsoda/cart	single-source(MAME)
+9f8fc37178ed2843aee5a8e6acdefd71111ebc1a	test:lynx-tests-1.4.9/refresh-rate.lnx	lynx-tests 1.4.9 (refresh-rate)	lnx	2399	1024	0	0	0	none	none	1	59.90	T:lynx-tests-1.4.9/refresh-rate.lnx	official
+a1b4f7a4697310cafea1271bd4b41eeafae60ffa	mame:xenophob	Xenophobe (Europe, USA)	lyx	131072	512	0	0	0	none	none	4	unknown	M:lynx/xenophob/cart+G:game_db+doc:manual	consensus
+a1d2dc0771f4a30e539ab3261a21cc71adc71550	mame:klax	Klax (Europe, USA)	lyx	262144	1024	0	0	0	none	cw90	unknown	unknown	M:lynx/klax/cart+G:game_db	consensus
+a40b5dabff9c2f6114fdbc587c72312704d7fabb	mame:ngaiden	Ninja Gaiden (Europe, USA)	lyx	262144	1024	0	0	0	none	none	unknown	unknown	M:lynx/ngaiden/cart+G:game_db	consensus
+aa570dbbf4682da3297286fc69617c3c9aca2f18	mame:stunrun	S.T.U.N. Runner (Europe, USA)	lyx	262144	1024	0	0	0	none	none	unknown	unknown	M:lynx/stunrun/cart+G:game_db	consensus
+aa76d5a1add0f047a59d88e5b9d31bf01e4469a2	test:lynx-tests-1.4.9/uart3.lnx	lynx-tests 1.4.9 (uart3)	lnx	6855	1024	0	0	0	none	none	1	unknown	T:lynx-tests-1.4.9/uart3.lnx	official
+ae177cf76953b7e0a56b03096bb5c9c9c9051177	mame:blockout	Block Out (Europe, USA)	lyx	131072	512	0	0	0	none	none	unknown	unknown	M:lynx/blockout/cart+G:game_db	consensus
+ae1bd18b30dd9ae67472c4c532f4d65d23324555	mame:kungfood	Kung Food (Europe, USA)	lyx	262144	1024	0	0	0	none	none	unknown	unknown	M:lynx/kungfood/cart+G:game_db	consensus
+b240d29a1912c15c3962ed08c7e27fada9022bc3	test:lynx-tests-1.4.9/math.lnx	lynx-tests 1.4.9 (math)	lnx	6952	1024	0	0	0	none	none	1	unknown	T:lynx-tests-1.4.9/math.lnx	official
+b30a1fe12dc3e69e1a179a5e4d1799d93996fc24	mame:bbheroes	Baseball Heroes (Europe, USA)	lyx	262144	1024	0	0	0	none	none	2	unknown	M:lynx/bbheroes/cart+G:game_db+doc:manual	consensus
+b43b0841a5d315d8e515ceaece29875ba6f9afbb	mame:loopz	Loopz (USA, prototype, 19921105)	lyx	262144	1024	0	0	0	none	none	unknown	unknown	M:lynx/loopz/cart+G:game_db	consensus
+b6cb710964a5fdd0a236bf38069be40aa4037b6b	mame:klaxp	Klax (prototype)	lyx	262144	1024	0	0	0	none	cw90	unknown	unknown	M:lynx/klaxp/cart+G:game_db	consensus
+b973cee4a58dbae5ab2d540b38db90aae78ba323	mame:lexis	Lexis (Europe, USA)	lyx	262144	1024	0	0	0	none	ccw90	unknown	unknown	M:lynx/lexis/cart+G:game_db	consensus
+be08076586f76db368db1769380dcbb6de2a6513	mame:bluelght	Blue Lightning (Europe, USA)	lyx	131072	512	0	0	0	none	none	unknown	unknown	M:lynx/bluelght/cart+G:game_db	consensus
+c06fc630278f618b09388ebf05e4f131cb3b8794	mame:eyebehol	Advanced Dungeons & Dragons - Eye of the Beholder (USA, prototype)	lyx	524288	2048	32	8192	0	none	none	unknown	unknown	M:lynx/eyebehol/cart+G:game_db	single-source(Gearlynx)
+c0977ce9f22b0182b332af96290a36f0e7b8fbe6	mame:cmines2bt	Crystal Mines II - Buried Treasure (Europe, USA)	lyx	262144	1024	0	0	0	unknown	none	unknown	unknown	M:lynx/cmines2bt/cart	single-source(MAME)
+c0d35fcfac44437cf3d6d56e6f8cea0dcb12a296	mame:lynx2tst	Lynx II Production Test Program V0.02 (prototype)	lyx	262144	1024	0	0	0	unknown	none	unknown	unknown	M:lynx/lynx2tst/cart+G:game_db	consensus
+c2bf00de769895cbed03c056eb9c8fa1a7ea59ef	mame:apb	A.P.B. (Europe, USA)	lyx	262144	1024	0	0	0	none	none	unknown	unknown	M:lynx/apb/cart+G:game_db	consensus
+c961b618021e37cf71104f4f7a04f5ea3e0ccb06	mame:megapak	MegaPak 1 (Europe, USA)	lyx	262144	1024	0	0	0	93c46:16	none	unknown	unknown	M:lynx/megapak/cart+G:game_db	single-source(Gearlynx)
+ca856dc880663d7f105ae5aa2ff160b9fc209f92	mame:dirtylar	Dirty Larry - Renegade Cop (Europe, USA)	lyx	262144	1024	0	0	0	none	none	unknown	unknown	M:lynx/dirtylar/cart+G:game_db	consensus
+caea445bddcf75bcbe13920718279220d1acb869	mame:nflfoot	NFL Football (Europe, USA)	lyx	262144	1024	0	0	0	none	ccw90	2	unknown	M:lynx/nflfoot/cart+G:game_db+doc:manual	consensus
+cb9f78ffb02216979a03abb66301e4d3a8f01bfe	mame:bubtroub	Bubble Trouble (Europe, USA)	lyx	262144	1024	0	0	0	none	none	unknown	unknown	M:lynx/bubtroub/cart+G:game_db	consensus
+d15c7382346cae6296e83ef494a8aec3adaf949c	mame:supaster	Super Asteroids - Missile Command (Europe, USA)	lyx	131072	512	0	0	0	none	none	unknown	unknown	M:lynx/supaster/cart+G:game_db	consensus
+d264636e8f174cda0afce773d82b1ef88417cbf3	test:lynx-tests-1.4.9/sprites4.lnx	lynx-tests 1.4.9 (sprites4)	lnx	7066	1024	0	0	0	none	none	1	unknown	T:lynx-tests-1.4.9/sprites4.lnx	official
+d3fc3ff1843c3ad431ad053ade9dbbe4a8f34822	mame:marlborog	Marlboro Go! (Germany, prototype)	lyx	262144	1024	0	0	0	none	none	unknown	unknown	M:lynx/marlborog/cart	single-source(MAME)
+d6c18bf5e625cbac7434ef0d600ad0da667f24cd	mame:supskwek	Super Skweek (Europe, USA)	lyx	262144	1024	0	0	0	none	none	2	unknown	M:lynx/supskwek/cart+G:game_db+doc:manual	consensus
+d792813ce2f752a2f583c54d056703506c5acedc	mame:friendly	Friendly (prototype)	lyx	131072	512	0	0	0	none	none	unknown	unknown	M:lynx/friendly/cart	single-source(MAME)
+d9c4220653b2dfbd6b26c0a0c81c40cb3108ee85	mame:connors	Jimmy Connors' Tennis (Europe, USA)	lyx	524288	2048	0	0	0	none	none	4	unknown	M:lynx/connors/cart+G:game_db+doc:manual	consensus
+d9d112806aa11e6d6a7b995c726079daf494b5cd	mame:robotronp	Robotron: 2084 (prototype)	lyx	131072	512	0	0	0	none	none	unknown	unknown	M:lynx/robotronp/cart	single-source(MAME)
+d9f911dc35a6b70ba38569d47c96da25ffc7f40e	mame:pinballj	Pinball Jam (Europe, USA)	lyx	262144	1024	0	0	0	none	none	unknown	unknown	M:lynx/pinballj/cart+G:game_db	consensus
+dbba003684efe249b6f17a070b3b008b09c67d3f	mame:weltensc	Weltenschlächter	lyx	524288	2048	0	0	0	unknown	none	unknown	unknown	M:lynx/weltensc/cart	single-source(MAME)
+df48f69a7257a40844812e5b0bda9efdf093b7f6	mame:raiden	Raiden (USA, CES Version, v3.0, bootleg?)	lyx	262144	1024	0	0	0	none	ccw90	2	unknown	M:lynx/raiden/cart+G:game_db+doc:manual	consensus
+df57cd7f119fa6af8f9b24942f0f12314b301075	mame:scrapdog	Scrapyard Dog (Europe, USA)	lyx	262144	1024	0	0	0	none	none	unknown	unknown	M:lynx/scrapdog/cart+G:game_db	consensus
+e38728654920868905e2a7b1e98985acaa9d21ae	mame:yastuna2	Yastuna Vol.2 - The Space Incident	lyx	262144	1024	0	0	0	unknown	none	unknown	unknown	M:lynx/yastuna2/cart	single-source(MAME)
+e63cc54e34840a4e3c1aa5bbce4e406895e44534	mame:tcyberbl	Tournament Cyberball 2072 (Europe, USA)	lyx	262144	1024	0	0	0	none	none	4	unknown	M:lynx/tcyberbl/cart+G:game_db+doc:manual	consensus
+e7acc3d4f69f31028c0df7b9da1a434baf60e8e8	mame:cabal	Cabal (prototype)	lyx	262144	1024	0	0	0	none	none	unknown	unknown	M:lynx/cabal/cart	single-source(MAME)
+ead01f532bcaf535065dfd66b26d04b484d0066e	mame:joust	Joust (Europe, USA)	lyx	131072	512	0	0	0	none	none	2	unknown	M:lynx/joust/cart+G:game_db+doc:manual	consensus
+eaefa72c184c010aa32e1cdc60fae9acf543cda1	mame:wolfman	Wolfman Slideshow (prototype, 19920319)	lyx	262144	1024	0	0	0	none	none	unknown	unknown	M:lynx/wolfman/cart	single-source(MAME)
+ebf56ab5940a286ec87a01b94493442958786b5b	test:lynx-tests-1.4.9/uart4.lnx	lynx-tests 1.4.9 (uart4)	lnx	6858	1024	0	0	0	none	none	2	unknown	T:lynx-tests-1.4.9/uart4.lnx	official
+f09ce08d93a479feaceceb79eb48b337aff49fae	mame:billted	Bill & Ted's Excellent Adventure (Europe, USA)	lyx	262144	1024	0	0	0	none	none	2	unknown	M:lynx/billted/cart+G:game_db+doc:manual	consensus
+f115bb5f98992d98c8d11b1daa68bb1961b59660	mame:chekflag	Checkered Flag (Europe, USA)	lyx	262144	1024	0	0	0	none	none	6	unknown	M:lynx/chekflag/cart+G:game_db+doc:manual	consensus
+f13e010102ca527a9c393acb52bb949a1ba93e3e	mame:calgames	California Games (Europe, USA)	lyx	131072	512	0	0	0	none	none	4	unknown	M:lynx/calgames/cart+G:game_db+doc:manual	consensus
+f1d0390a36055ef2b7cb5f7ce44f622a63d82e80	mame:eurosocc	European Soccer Challenge (Europe, USA)	lyx	131072	512	0	0	0	none	none	2	unknown	M:lynx/eurosocc/cart+G:game_db+doc:manual	consensus
+f5f91ff2df8bfad24c26bbfb7310cfc28f3c2b9f	test:programming-tutorial/interrupts/tutorial-interrupts.lnx	AtariLynx tutorial (interrupts)	lnx	4623	1024	0	0	0	none	none	1	unknown	T:programming-tutorial/interrupts/tutorial-interrupts.lnx	official
+f6afa50f161fffe5975cf5688a9314b8039d940f	mame:fidelity	The Fidelity Ultimate Chess Challenge (Europe, USA)	lyx	131072	512	0	0	0	none	none	unknown	unknown	M:lynx/fidelity/cart+G:game_db	consensus
+f9e2ece48ed2eab61743836922fa8805c3332b89	mame:loopza	Loopz (USA, prototype, 19920916)	lyx	262144	1024	0	0	0	none	none	unknown	unknown	M:lynx/loopza/cart	single-source(MAME)
+fa86c714cc34a4818480d56f26a9bdd75488d348	test:lynx-tests-1.4.9/timers2.lnx	lynx-tests 1.4.9 (timers2)	lnx	10649	1024	0	0	0	none	none	1	unknown	T:lynx-tests-1.4.9/timers2.lnx	official
+fb50ddee638aa316c7eae6d50961e3b69b112c4f	mame:bzone2k	Battlezone 2000 (Europe, USA)	lyx	262144	1024	0	0	0	none	none	4	unknown	M:lynx/bzone2k/cart+G:game_db+doc:manual	consensus
+fb71ad96f0730f88acd7d51eaa761e475a015d6c	mame:alpineg	Alpine Games	lyx	524288	1024	0	0	1	93c46:16	none	unknown	unknown	M:lynx/alpineg/cart+G:game_db	consensus;eeprom=single-source(Gearlynx)
+fc0c7cabf3a2ee821f7441b71d19d52205f97721	mame:hydra	Hydra (Europe, USA)	lyx	262144	1024	0	0	0	none	none	unknown	unknown	M:lynx/hydra/cart+G:game_db	consensus
+fc802b8b6a62312e6f68065881d0e4f23a967451	mame:dragnet	Dragnet Sound Demo	lyx	262144	1024	0	0	0	unknown	none	unknown	unknown	M:lynx/dragnet/cart	single-source(MAME)
+ff644034cd840f8c13b643c44ec2c685290e0326	mame:mspacman	Ms. Pac-Man (Europe, USA)	lyx	131072	512	0	0	0	none	none	unknown	unknown	M:lynx/mspacman/cart+G:game_db	consensus
