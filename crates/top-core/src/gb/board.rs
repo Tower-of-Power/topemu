@@ -758,3 +758,1125 @@
 //! 17. alloncm, [MagenTests 0.5.0](https://github.com/alloncm/MagenTests/tree/3f9c090f16e5a721db776febb9ba7d773e1c819c)
 //!     at `3f9c090f16e5a721db776febb9ba7d773e1c819c`, `README.md:7–25,61–69`,
 //!     `src/key0_lock_after_boot/main.asm:41–60`, `images/hardware_screenshot.jpg`.
+
+use top_sm83::{BusEvent, Kind, Model as Sm83Model};
+use top_state::{MemBlock, Pod, StateError, Stateful};
+use top_time::GbTimebase;
+
+use crate::gb::boot::BootRole;
+
+/// Fixed capacity of the board's deterministic host-input event queue.
+pub const HOST_EVENT_SLOTS: usize = 32;
+
+/// Open-bus decay duration on the external main bus (12 half-T at 8 MHz = 24 Gb ticks).
+pub const DATA_BUS_DECAY_TICKS: u64 = 24;
+
+/// Fixed-one readback OR masks for `$FF10–$FF26` (provisional APU register bank
+/// until `#788` APU1 replaces it).
+pub const APU_READ_OR_MASK: [u8; 23] = [
+    0x80, 0x3f, 0x00, 0xff, 0xbf, // FF10..FF14 (NR10..NR14)
+    0xff, // FF15 unmapped
+    0x3f, 0x00, 0xff, 0xbf, // FF16..FF19 (NR21..NR24)
+    0x7f, 0xff, 0x9f, 0xff, 0xbf, // FF1A..FF1E (NR30..NR34)
+    0xff, // FF1F unmapped
+    0xff, 0x00, 0x00, 0xbf, // FF20..FF23 (NR41..NR44)
+    0x00, 0x00, 0x70, // FF24..FF26 (NR50..NR52)
+];
+
+/// Frozen Game Boy family silicon/host profile discriminants (ADR-0025 §1).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+#[repr(u8)]
+pub enum GbProfile {
+    Dmg0 = 0,
+    DmgA = 1,
+    DmgB = 2,
+    DmgC = 3,
+    Mgb = 4,
+    Cgb0 = 5,
+    CgbA = 6,
+    CgbB = 7,
+    CgbC = 8,
+    CgbD = 9,
+    CgbE = 10,
+    Agb = 11,
+    Sgb = 12,
+    Sgb2 = 13,
+}
+
+impl GbProfile {
+    /// Default DMG silicon revision (ADR-0025 §1).
+    pub const DEFAULT_DMG: Self = Self::DmgB;
+    /// Default CGB silicon revision (ADR-0025 §1).
+    pub const DEFAULT_CGB: Self = Self::CgbE;
+
+    /// Monochrome shared-main-bus silicon (DMG 0/A/B/C, MGB, SGB, SGB2).
+    #[must_use]
+    pub const fn is_monochrome(self) -> bool {
+        matches!(
+            self,
+            Self::Dmg0 | Self::DmgA | Self::DmgB | Self::DmgC | Self::Mgb | Self::Sgb | Self::Sgb2
+        )
+    }
+
+    /// Colour split-bus silicon (CGB 0–E and AGB compatibility host).
+    #[must_use]
+    pub const fn is_color(self) -> bool {
+        !self.is_monochrome()
+    }
+
+    /// DMG-family silicon exhibiting DMG `STAT`-write and OAM corruption rules.
+    #[must_use]
+    pub const fn is_dmg_family(self) -> bool {
+        self.is_monochrome()
+    }
+
+    /// Whether this profile is Game Boy Pocket (`CPU MGB`).
+    #[must_use]
+    pub const fn is_mgb(self) -> bool {
+        matches!(self, Self::Mgb)
+    }
+
+    /// Profiles executable in `#782` CORE1 (CGB/AGB land in `#795`, SGB in `#951`).
+    #[must_use]
+    pub const fn supported_core1(self) -> bool {
+        matches!(
+            self,
+            Self::Dmg0 | Self::DmgA | Self::DmgB | Self::DmgC | Self::Mgb
+        )
+    }
+
+    /// Corresponding `top-sm83` CPU silicon family.
+    #[must_use]
+    pub const fn sm83_model(self) -> Sm83Model {
+        match self {
+            Self::Dmg0 | Self::DmgA | Self::DmgB | Self::DmgC => Sm83Model::Dmg,
+            Self::Mgb => Sm83Model::Mgb,
+            Self::Sgb => Sm83Model::Sgb,
+            Self::Sgb2 => Sm83Model::Sgb2,
+            Self::Cgb0 | Self::CgbA | Self::CgbB | Self::CgbC | Self::CgbD | Self::CgbE => {
+                Sm83Model::Cgb
+            }
+            Self::Agb => Sm83Model::Agb,
+        }
+    }
+
+    /// Default boot-ROM firmware role for this profile (ADR-0025 §1).
+    #[must_use]
+    pub const fn default_boot_role(self) -> BootRole {
+        match self {
+            Self::Dmg0 => BootRole::Dmg0,
+            Self::DmgA | Self::DmgB | Self::DmgC => BootRole::Dmg,
+            Self::Mgb => BootRole::Mgb,
+            Self::Cgb0 => BootRole::Cgb0,
+            Self::CgbA | Self::CgbB | Self::CgbC | Self::CgbD | Self::CgbE => BootRole::Cgb,
+            Self::Agb => BootRole::Agb,
+            Self::Sgb => BootRole::Sgb,
+            Self::Sgb2 => BootRole::Sgb2,
+        }
+    }
+}
+
+/// Physical volatile memory regions for deterministic power-on seeding (R-SYS §6).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum RamRegion {
+    Wram = 1,
+    Hram = 2,
+    Oam = 3,
+    Vram = 4,
+    WaveRam = 5,
+    ExtraOam = 6,
+}
+
+const fn mix64(x: u64) -> u64 {
+    let z = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    let z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    let z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
+const fn seeded_draw(
+    seed: u64,
+    profile: GbProfile,
+    region: RamRegion,
+    offset: u64,
+    draw: u8,
+) -> u8 {
+    // Version tag 1 for the frozen R-SYS §6 power-on byte stream.
+    let key = u64::from_be_bytes([b'G', b'B', 1, profile as u8, region as u8, draw, 0, 0]);
+    mix64(mix64(mix64(seed) ^ key) ^ offset).to_be_bytes()[0]
+}
+
+/// Deterministic power-on memory byte per R-SYS §6 distributions.
+///
+/// Keyed by `(seed, profile, region, physical_offset, draw)` with zero host
+/// randomness or wall-clock input. Aliased CPU addresses share the same physical cell.
+#[must_use]
+pub fn power_on_byte(seed: u64, profile: GbProfile, region: RamRegion, offset: usize) -> u8 {
+    let i = u64::try_from(offset).unwrap_or(u64::MAX);
+    let d = |draw| seeded_draw(seed, profile, region, i, draw);
+    match region {
+        RamRegion::Vram => 0x00,
+        RamRegion::ExtraOam => d(0),
+        RamRegion::Wram => match profile {
+            GbProfile::Dmg0
+            | GbProfile::DmgA
+            | GbProfile::DmgB
+            | GbProfile::DmgC
+            | GbProfile::Sgb => {
+                if (offset & 0x100) == 0 {
+                    d(0) | d(1) // p = 3/4
+                } else {
+                    d(0) & d(1) // p = 1/4
+                }
+            }
+            GbProfile::Mgb | GbProfile::CgbE | GbProfile::Agb => d(0),
+            GbProfile::Sgb2 => 0x55 ^ (d(0) & d(1) & d(2)), // flip each bit with p = 1/8
+            GbProfile::Cgb0 | GbProfile::CgbA | GbProfile::CgbB | GbProfile::CgbC => {
+                let bit3 = (offset >> 3) & 1;
+                let bit11 = (offset >> 11) & 1;
+                if bit3 != bit11 {
+                    0x00
+                } else {
+                    d(0) | d(1) | d(2) | d(3) | d(4) // p = 31/32
+                }
+            }
+            GbProfile::CgbD => {
+                if (offset & 0x800) == 0 {
+                    d(0) | d(1)
+                } else {
+                    d(0) & d(1)
+                }
+            }
+        },
+        RamRegion::Hram => {
+            if profile.is_monochrome() {
+                if (offset & 1) == 0 {
+                    d(0) & d(1) & d(2) // p = 1/8
+                } else {
+                    d(0) | d(1) | d(2) // p = 7/8
+                }
+            } else {
+                d(0)
+            }
+        }
+        RamRegion::Oam => {
+            if profile.is_monochrome() {
+                if (offset & 2) == 0 {
+                    d(0) | d(1) | d(2) // p = 7/8
+                } else {
+                    d(0) & d(1) & d(2) // p = 1/8
+                }
+            } else {
+                0x00
+            }
+        }
+        RamRegion::WaveRam => match profile {
+            GbProfile::Dmg0
+            | GbProfile::DmgA
+            | GbProfile::DmgB
+            | GbProfile::DmgC
+            | GbProfile::Sgb
+            | GbProfile::Sgb2 => {
+                if (offset & 1) == 0 {
+                    d(0) | d(1) | d(2) // p = 7/8
+                } else {
+                    d(0) & d(1) & d(2) // p = 1/8
+                }
+            }
+            GbProfile::Mgb => {
+                if (offset & 1) == 0 {
+                    d(0) | d(1) // p = 3/4
+                } else {
+                    d(0) & d(1) // p = 1/4
+                }
+            }
+            GbProfile::Cgb0
+            | GbProfile::CgbA
+            | GbProfile::CgbB
+            | GbProfile::CgbC
+            | GbProfile::CgbD
+            | GbProfile::CgbE
+            | GbProfile::Agb => 0x00,
+        },
+    }
+}
+
+/// Fill a volatile `MemBlock` with its deterministic power-on distribution.
+pub fn seed_mem_block(seed: u64, profile: GbProfile, region: RamRegion, block: &mut MemBlock) {
+    for offset in 0..block.len() {
+        let byte = power_on_byte(seed, profile, region, offset);
+        let written = block.set(offset, byte);
+        debug_assert!(written, "seeded offset in bounds");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Explicit pure bus-ownership predicates (ADR-0025 §3.1, R-PPU §10)
+// Reusable by `#786` PPU1 and `#838` guest-fault detectors.
+// ---------------------------------------------------------------------------
+
+/// Physical Game Boy bus decoded from `(GbProfile, addr)`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Bus {
+    Cartridge,
+    Wram,
+    Main,
+    Vram,
+    Oam,
+    Internal,
+}
+
+/// Active owner of a physical bus at a sampled strobe.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BusOwner {
+    Cpu,
+    Ppu,
+    OamDma,
+    VramDma,
+    Contended,
+}
+
+/// Secondary OAM byte perturbation produced by a conflicting CPU write during OAM DMA.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OamWriteEffect {
+    None,
+    Zero,
+    AndWithCpu,
+    ReplaceWithCpu,
+}
+
+/// Pure board arbitration decision for a CPU bus cycle (R-PPU §10).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CpuAccessDecision {
+    Grant,
+    Hold,
+    ReadFf,
+    Drop,
+    ReadAt(u16),
+    WriteAt(u16),
+    DmaConflict {
+        source_addr: u16,
+        oam_effect: OamWriteEffect,
+        also_write_at: Option<u16>,
+    },
+}
+
+/// Pure board arbitration decision for a PPU VRAM/OAM fetch (R-PPU §10).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PpuAccessDecision {
+    Grant,
+    Constant(u8),
+    ReadAt(u16),
+}
+
+/// Qualified DMG OAM corruption event derived from a CPU `BusEvent` (R-PPU §§8, 10).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OamCorruptionEvent {
+    None,
+    Write(u8),
+    Read(u8),
+}
+
+/// Immutable board/PPU/DMA snapshot sampled at one bus strobe.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent physical bus gate and DMA phase predicates"
+)]
+pub struct ArbitrationStrobe {
+    pub profile: GbProfile,
+    pub double_speed: bool,
+    pub ppu_mode: u8,
+    pub ppu_vram_read_open: bool,
+    pub ppu_vram_write_open: bool,
+    pub ppu_oam_read_open: bool,
+    pub ppu_oam_write_open: bool,
+    pub ppu_oam_row: Option<u8>,
+    pub oam_dma_transferring: bool,
+    pub oam_dma_warmup_oam_write_blocked: bool,
+    pub oam_dma_source_bus_addr: u16,
+    pub oam_dma_next_source: u16,
+    pub vram_dma_holding_cpu: bool,
+    pub vram_dma_source_addr: u16,
+    pub ppu_fetching_vram: bool,
+    pub ppu_fetching_oam: bool,
+}
+
+/// Decode the physical bus for `addr` on `profile` (R-PPU §10).
+#[must_use]
+pub const fn bus_of(profile: GbProfile, addr: u16) -> Bus {
+    if addr >= 0xff00 {
+        Bus::Internal
+    } else if addr >= 0xfe00 {
+        Bus::Oam
+    } else if matches!(addr, 0x8000..=0x9fff) {
+        Bus::Vram
+    } else if profile.is_monochrome() {
+        Bus::Main
+    } else if matches!(addr, 0xc000..=0xfdff) {
+        Bus::Wram
+    } else {
+        Bus::Cartridge
+    }
+}
+
+/// Whether a granted VRAM DMA burst currently holds the CPU globally.
+#[must_use]
+pub const fn cpu_held(strobe: &ArbitrationStrobe) -> bool {
+    strobe.vram_dma_holding_cpu
+}
+
+/// Whether `addr` collides with the active OAM DMA source bus (R-PPU §10).
+#[must_use]
+pub const fn same_source_bus(strobe: &ArbitrationStrobe, addr: u16) -> bool {
+    if !strobe.oam_dma_transferring || strobe.vram_dma_holding_cpu {
+        return false;
+    }
+    let cpu_bus = bus_of(strobe.profile, addr);
+    if matches!(cpu_bus, Bus::Oam | Bus::Internal) {
+        return false;
+    }
+    let next = strobe.oam_dma_next_source;
+    if addr == next {
+        return false;
+    }
+    if strobe.profile.is_monochrome() {
+        if next >= 0xe000 && addr == (next & !0x2000) {
+            return false;
+        }
+        let dma_eff = if next >= 0xe000 { next & !0x2000 } else { next };
+        bus_eq(bus_of(strobe.profile, dma_eff), cpu_bus)
+    } else {
+        let dma_is_vram = matches!(next, 0x8000..=0x9fff);
+        if matches!(cpu_bus, Bus::Wram) {
+            return !dma_is_vram;
+        }
+        if next >= 0xe000 && matches!(cpu_bus, Bus::Cartridge) {
+            return true;
+        }
+        bus_eq(bus_of(strobe.profile, next), cpu_bus)
+    }
+}
+
+/// Active owner of `bus` at `strobe` (ADR-0025 §3.1, R-PPU §10).
+#[must_use]
+pub const fn owner(strobe: &ArbitrationStrobe, bus: Bus) -> BusOwner {
+    if matches!(bus, Bus::Internal) {
+        return BusOwner::Cpu;
+    }
+    let vram_dma_owns_src = strobe.vram_dma_holding_cpu
+        && bus_eq(bus_of(strobe.profile, strobe.vram_dma_source_addr), bus);
+    let oam_dma_owns_src = strobe.oam_dma_transferring
+        && !matches!(bus, Bus::Oam)
+        && oam_dma_uses_source_bus(strobe, bus);
+
+    match bus {
+        Bus::Oam => {
+            if strobe.oam_dma_transferring && strobe.ppu_fetching_oam {
+                BusOwner::Contended
+            } else if strobe.oam_dma_transferring {
+                BusOwner::OamDma
+            } else if !strobe.ppu_oam_read_open || !strobe.ppu_oam_write_open {
+                BusOwner::Ppu
+            } else {
+                BusOwner::Cpu
+            }
+        }
+        Bus::Vram => {
+            let ppu_vram = strobe.ppu_fetching_vram || !strobe.ppu_vram_read_open;
+            if strobe.vram_dma_holding_cpu && ppu_vram {
+                BusOwner::Contended
+            } else if strobe.vram_dma_holding_cpu {
+                BusOwner::VramDma
+            } else if oam_dma_owns_src && ppu_vram {
+                BusOwner::Contended
+            } else if oam_dma_owns_src {
+                BusOwner::OamDma
+            } else if ppu_vram {
+                BusOwner::Ppu
+            } else {
+                BusOwner::Cpu
+            }
+        }
+        Bus::Cartridge | Bus::Wram | Bus::Main => {
+            if vram_dma_owns_src {
+                BusOwner::VramDma
+            } else if oam_dma_owns_src {
+                BusOwner::OamDma
+            } else {
+                BusOwner::Cpu
+            }
+        }
+        Bus::Internal => BusOwner::Cpu,
+    }
+}
+
+/// Pure CPU access arbitration decision at `strobe` (ADR-0025 §3.1, R-PPU §10).
+#[must_use]
+pub const fn cpu_access(strobe: &ArbitrationStrobe, kind: Kind, addr: u16) -> CpuAccessDecision {
+    if strobe.vram_dma_holding_cpu {
+        return CpuAccessDecision::Hold;
+    }
+    let is_write = matches!(kind, Kind::Write);
+    let bus = bus_of(strobe.profile, addr);
+    match bus {
+        Bus::Internal => CpuAccessDecision::Grant,
+        Bus::Oam => {
+            if is_write {
+                if strobe.oam_dma_transferring
+                    || strobe.oam_dma_warmup_oam_write_blocked
+                    || !strobe.ppu_oam_write_open
+                {
+                    CpuAccessDecision::Drop
+                } else {
+                    CpuAccessDecision::Grant
+                }
+            } else if strobe.oam_dma_transferring || !strobe.ppu_oam_read_open {
+                CpuAccessDecision::ReadFf
+            } else {
+                CpuAccessDecision::Grant
+            }
+        }
+        Bus::Vram => {
+            if is_write && !strobe.ppu_vram_write_open {
+                return CpuAccessDecision::Drop;
+            }
+            if !is_write && !strobe.ppu_vram_read_open {
+                return CpuAccessDecision::ReadFf;
+            }
+            if same_source_bus(strobe, addr) {
+                resolve_oam_dma_conflict(strobe, is_write, addr)
+            } else {
+                CpuAccessDecision::Grant
+            }
+        }
+        Bus::Cartridge | Bus::Wram | Bus::Main => {
+            if same_source_bus(strobe, addr) {
+                resolve_oam_dma_conflict(strobe, is_write, addr)
+            } else {
+                CpuAccessDecision::Grant
+            }
+        }
+    }
+}
+
+/// Pure PPU access arbitration decision for VRAM/OAM fetches (R-PPU §10).
+#[must_use]
+pub const fn ppu_access(strobe: &ArbitrationStrobe, bus: Bus, addr: u16) -> PpuAccessDecision {
+    match bus {
+        Bus::Vram => {
+            if strobe.vram_dma_holding_cpu {
+                PpuAccessDecision::Constant(0x00)
+            } else if strobe.oam_dma_transferring
+                && matches!(strobe.oam_dma_source_bus_addr, 0x8000..=0x9fff)
+            {
+                let low13 = if strobe.profile.is_monochrome() {
+                    (addr | strobe.oam_dma_source_bus_addr) & 0x1fff
+                } else {
+                    (addr & strobe.oam_dma_source_bus_addr) & 0x1fff
+                };
+                PpuAccessDecision::ReadAt(0x8000 | low13)
+            } else {
+                PpuAccessDecision::Grant
+            }
+        }
+        Bus::Oam => {
+            if strobe.oam_dma_transferring {
+                PpuAccessDecision::Constant(0xff)
+            } else {
+                PpuAccessDecision::Grant
+            }
+        }
+        _ => PpuAccessDecision::Grant,
+    }
+}
+
+/// Pure DMG OAM corruption classifier for a CPU `BusEvent` (R-PPU §§8, 10).
+#[must_use]
+pub const fn oam_corruption(strobe: &ArbitrationStrobe, event: BusEvent) -> OamCorruptionEvent {
+    if !strobe.profile.is_dmg_family()
+        || strobe.oam_dma_transferring
+        || !matches!(event.addr, 0xfe00..=0xfeff)
+    {
+        return OamCorruptionEvent::None;
+    }
+    let Some(row) = strobe.ppu_oam_row else {
+        return OamCorruptionEvent::None;
+    };
+    match event.kind {
+        Kind::Write | Kind::Internal => OamCorruptionEvent::Write(row),
+        Kind::Read | Kind::Fetch => OamCorruptionEvent::Read(row),
+    }
+}
+
+const fn bus_eq(a: Bus, b: Bus) -> bool {
+    a as u8 == b as u8
+}
+
+const fn oam_dma_uses_source_bus(strobe: &ArbitrationStrobe, bus: Bus) -> bool {
+    let next = strobe.oam_dma_next_source;
+    if strobe.profile.is_monochrome() {
+        let eff = if next >= 0xe000 { next & !0x2000 } else { next };
+        bus_eq(bus_of(strobe.profile, eff), bus)
+    } else if next >= 0xe000 {
+        matches!(bus, Bus::Cartridge | Bus::Wram)
+    } else if matches!(bus, Bus::Wram) {
+        !matches!(next, 0x8000..=0x9fff)
+    } else {
+        bus_eq(bus_of(strobe.profile, next), bus)
+    }
+}
+
+const fn resolve_oam_dma_conflict(
+    strobe: &ArbitrationStrobe,
+    is_write: bool,
+    addr: u16,
+) -> CpuAccessDecision {
+    let cpu_bus = bus_of(strobe.profile, addr);
+    if strobe.profile.is_color() {
+        if strobe.oam_dma_next_source >= 0xe000 && matches!(cpu_bus, Bus::Cartridge) {
+            return if is_write {
+                CpuAccessDecision::Drop
+            } else {
+                CpuAccessDecision::ReadFf
+            };
+        }
+        if matches!(cpu_bus, Bus::Wram) && !matches!(strobe.oam_dma_next_source, 0xc000..=0xdfff) {
+            let alias =
+                0xc000 | (strobe.oam_dma_next_source.wrapping_sub(1) & 0x1000) | (addr & 0x0fff);
+            return if is_write {
+                CpuAccessDecision::WriteAt(alias)
+            } else {
+                CpuAccessDecision::ReadAt(alias)
+            };
+        }
+    }
+
+    let src = strobe.oam_dma_source_bus_addr;
+    if !is_write {
+        return CpuAccessDecision::ReadAt(src);
+    }
+
+    if strobe.profile.is_monochrome() {
+        if src < 0xa000 {
+            CpuAccessDecision::WriteAt(src)
+        } else {
+            CpuAccessDecision::DmaConflict {
+                source_addr: src,
+                oam_effect: OamWriteEffect::AndWithCpu,
+                also_write_at: None,
+            }
+        }
+    } else if src < 0xa000 {
+        let also_write_at = if matches!(strobe.profile, GbProfile::CgbE | GbProfile::Agb) {
+            Some(src)
+        } else {
+            None
+        };
+        CpuAccessDecision::DmaConflict {
+            source_addr: src,
+            oam_effect: OamWriteEffect::Zero,
+            also_write_at,
+        }
+    } else {
+        let oam_effect = match strobe.profile {
+            GbProfile::CgbB => OamWriteEffect::AndWithCpu,
+            GbProfile::Cgb0 | GbProfile::CgbA | GbProfile::Agb => OamWriteEffect::ReplaceWithCpu,
+            _ => OamWriteEffect::None,
+        };
+        CpuAccessDecision::DmaConflict {
+            source_addr: src,
+            oam_effect,
+            also_write_at: None,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// OAM DMA engine (`GBDM` v1)
+// ---------------------------------------------------------------------------
+
+/// Deterministic OAM DMA engine state (`$FF46`, chunk `GBDM` v1).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+pub struct GbDmaState {
+    /// Last page written to `$FF46` (readable back from `$FF46`).
+    #[id(1)]
+    pub reg_ff46: u8,
+    /// Active transfer's source high byte (`page << 8`).
+    #[id(2)]
+    pub active_page: u8,
+    /// True during the 160 active transfer M-cycles (M2..=M161).
+    #[id(3)]
+    pub transferring: bool,
+    /// Byte index (`0..160`) being copied in the current transfer M-cycle.
+    #[id(4)]
+    pub byte_index: u8,
+    /// Whether step 1 already copied `byte_index` for the current M-cycle.
+    #[id(5)]
+    pub byte_copied_in_slot: bool,
+    /// Staged source page from a recent `$FF46` write awaiting M2 handover.
+    #[id(6)]
+    pub pending_page: Option<u8>,
+    /// Remaining M-cycle boundaries before `pending_page` takes over (`2` in M0, `1` in M1).
+    #[id(7)]
+    pub pending_delay: u8,
+    /// Effective source address driven by DMA in the current byte slot.
+    #[id(8)]
+    pub last_driven_source: u16,
+    /// Next DMA source address (`raw_source + 1`) used by conflict/alias predicates.
+    #[id(9)]
+    pub next_source: u16,
+}
+
+impl GbDmaState {
+    /// Cold power-on / handover DMA state (`$FF` monochrome, `$00` colour, idle).
+    #[must_use]
+    pub const fn cold(profile: GbProfile) -> Self {
+        let reg = if profile.is_monochrome() { 0xff } else { 0x00 };
+        Self {
+            reg_ff46: reg,
+            active_page: 0,
+            transferring: false,
+            byte_index: 0,
+            byte_copied_in_slot: false,
+            pending_page: None,
+            pending_delay: 0,
+            last_driven_source: 0,
+            next_source: 0,
+        }
+    }
+
+    /// Read `$FF46` (`DMA`).
+    #[must_use]
+    pub const fn read_ff46(&self) -> u8 {
+        self.reg_ff46
+    }
+
+    /// Write `$FF46` (`DMA`): stages a new transfer taking over at M2 (preserving
+    /// any active transfer during M0 and M1).
+    pub const fn write_ff46(&mut self, page: u8) {
+        self.reg_ff46 = page;
+        self.pending_page = Some(page);
+        self.pending_delay = 2;
+    }
+
+    /// True during M1 warm-up of a fresh DMA when OAM writes are denied while OAM reads remain open.
+    #[must_use]
+    pub const fn warmup_oam_write_blocked(&self) -> bool {
+        self.pending_delay == 1 && !self.transferring
+    }
+
+    /// Resolve the physical source address for `(page, index)`.
+    /// Monochrome mirrors `$E000–$FFFF` down by `$2000`; colour returns `None` (`$FF` fill).
+    #[must_use]
+    pub fn effective_source_addr(profile: GbProfile, page: u8, index: u8) -> Option<u16> {
+        let raw = (u16::from(page) << 8) | u16::from(index);
+        if raw >= 0xe000 {
+            if profile.is_monochrome() {
+                Some(raw & !0x2000)
+            } else {
+                None
+            }
+        } else {
+            Some(raw)
+        }
+    }
+
+    /// Step 1 of an active transfer M-cycle: latch source addresses and return
+    /// `(effective_source_addr, oam_dest_index)` for the byte copy.
+    pub fn begin_slot_copy(&mut self, profile: GbProfile) -> Option<(Option<u16>, u8)> {
+        if !self.transferring || self.byte_copied_in_slot {
+            return None;
+        }
+        let raw = (u16::from(self.active_page) << 8) | u16::from(self.byte_index);
+        let eff = Self::effective_source_addr(profile, self.active_page, self.byte_index);
+        self.last_driven_source = eff.unwrap_or(raw);
+        self.next_source = raw.wrapping_add(1);
+        self.byte_copied_in_slot = true;
+        Some((eff, self.byte_index))
+    }
+
+    /// Release the half-open slot at M-cycle end and advance pending start/restart delay.
+    ///
+    /// Pauses active byte transfer during `HALT`/`STOP` per R-SYS §7 and R-PPU §9.
+    pub fn end_m_cycle(&mut self, cpu_dormant: bool) {
+        if cpu_dormant {
+            return;
+        }
+        if self.transferring && self.byte_copied_in_slot {
+            self.byte_copied_in_slot = false;
+            if self.byte_index >= 159 {
+                self.transferring = false;
+                self.byte_index = 0;
+            } else {
+                self.byte_index += 1;
+            }
+        }
+        if self.pending_delay > 0 {
+            self.pending_delay -= 1;
+            if self.pending_delay == 0 {
+                if let Some(page) = self.pending_page.take() {
+                    self.active_page = page;
+                    self.transferring = true;
+                    self.byte_index = 0;
+                    self.byte_copied_in_slot = false;
+                    self.last_driven_source = u16::from(page) << 8;
+                    self.next_source = self.last_driven_source;
+                }
+            }
+        }
+    }
+}
+
+impl Stateful for GbDmaState {
+    type Scalars = GbDmaState;
+    type Config = ();
+    const CHUNK: [u8; 4] = *b"GBDM";
+    const VERSION: u16 = 1;
+
+    fn config(&self) -> &() {
+        &()
+    }
+
+    fn save_scalars(&self, out: &mut Self) {
+        *out = *self;
+    }
+
+    fn load_scalars(&mut self, src: &Self) {
+        *self = *src;
+    }
+
+    fn blocks<F: FnMut(&MemBlock)>(&self, _f: F) {}
+    fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, _f: F) {}
+
+    fn validate(s: &Self, (): &()) -> Result<(), StateError> {
+        let pending_ok = match s.pending_page {
+            Some(_) => matches!(s.pending_delay, 1 | 2),
+            None => s.pending_delay == 0,
+        };
+        if s.byte_index >= 160
+            || (!s.transferring && (s.byte_index != 0 || s.byte_copied_in_slot))
+            || !pending_ok
+        {
+            return Err(StateError::InvalidScalar);
+        }
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Frame-cut detector and board scalars (`GBBD` v1)
+// ---------------------------------------------------------------------------
+
+/// Reason a bounded Game Boy logical frame ended (ADR-0025 §4).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
+#[repr(u8)]
+pub enum GbCutReason {
+    /// Physical entry to line 144 with the LCD running (normal drawn picture).
+    #[default]
+    RealVBlank = 0,
+    /// Physical entry to line 144 on the suppressed first frame after LCD-on (`LcdBlanked`).
+    RealVBlankSuppressed = 1,
+    /// Synthetic blank cut at `off_at + k * 280_896` while the LCD is disabled.
+    SyntheticBlank = 2,
+    /// Hard `F + 280_896` ceiling reached before any real or synthetic cut.
+    Ceiling = 3,
+}
+
+impl GbCutReason {
+    #[must_use]
+    pub const fn is_real(self) -> bool {
+        matches!(self, Self::RealVBlank | Self::RealVBlankSuppressed)
+    }
+}
+
+/// Recorded metadata of the most recently recognized logical frame boundary.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
+pub struct GbFrameBoundary {
+    #[id(1)]
+    pub at: u64,
+    #[id(2)]
+    pub sequence: u64,
+    #[id(3)]
+    pub reason: GbCutReason,
+    #[id(4)]
+    pub blanked: bool,
+    #[id(5)]
+    pub aligned: bool,
+}
+
+/// Kind of queued host input event stamped on `DomainId::Gb`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+#[repr(u8)]
+pub enum GbHostInputKind {
+    Vacant = 0,
+    Buttons = 1,
+    Reset = 2,
+}
+
+/// One slot in the deterministic board host-input queue.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+pub struct GbHostEvent {
+    #[id(1)]
+    pub at: Option<u64>,
+    #[id(2)]
+    pub kind: GbHostInputKind,
+    #[id(3)]
+    pub value: u8,
+}
+
+impl GbHostEvent {
+    pub const VACANT: Self = Self {
+        at: None,
+        kind: GbHostInputKind::Vacant,
+        value: 0,
+    };
+}
+
+/// Board-owned scalars serialized under chunk `GBBD` v1 (ADR-0025 §6).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+pub struct GbBoardState {
+    /// Interrupt request latch (`$FF0F`, low five bits; upper three read as ones).
+    #[id(1)]
+    pub if_reg: u8,
+    /// Interrupt enable register (`$FFFF`, all eight bits R/W).
+    #[id(2)]
+    pub ie_reg: u8,
+    /// Boot ROM overlay enabled latch (`$FF50` bit 0 clears once until reset).
+    #[id(3)]
+    pub boot_overlay: bool,
+    /// CGB double-speed active flag (`KEY1.7`; always false on DMG/MGB).
+    #[id(4)]
+    pub double_speed: bool,
+    /// CGB speed-switch armed flag (`KEY1.0`; always false on DMG/MGB).
+    #[id(5)]
+    pub key1_arm: bool,
+    /// Main external bus capacitor latch for open-bus reads.
+    #[id(6)]
+    pub data_bus: u8,
+    /// Tick at which `data_bus` decays to `$FF` (`u64::MAX` when already decayed).
+    #[id(7)]
+    pub data_bus_decay_at: u64,
+    /// Next M-cycle boundary for CPU grant or HALT polling.
+    #[id(8)]
+    pub cpu_next_at: u64,
+    /// Mid-cycle HALT sample edge on DMG/MGB (`u64::MAX` when none pending).
+    #[id(9)]
+    pub halt_sample_at: u64,
+    /// Next CPU T-cycle divider tick.
+    #[id(10)]
+    pub next_div_tick_at: u64,
+    /// Next base T-cycle joypad settling tick (`u64::MAX` when idle).
+    #[id(11)]
+    pub joypad_settle_at: u64,
+    /// Accumulated `DIV-APU` falling edges (seam for `#788` APU1).
+    #[id(12)]
+    pub div_apu_edges: u64,
+    /// Accepted start cut `F` of the current logical frame (ADR-0025 §4).
+    #[id(13)]
+    pub frame_start: u64,
+    /// Hard deadline `D = F + 280_896` for the current logical frame.
+    #[id(14)]
+    pub frame_deadline: u64,
+    /// Timestamp of the last effective LCD-off strobe for synthetic blank cuts.
+    #[id(15)]
+    pub lcd_off_at: Option<u64>,
+    /// Most recent recognized frame boundary (prevents duplicate cuts at `at`).
+    #[id(16)]
+    pub last_boundary: Option<GbFrameBoundary>,
+    /// Provisional `$FF10–$FF26` APU register latches until `#788` APU1.
+    #[id(17)]
+    pub apu_regs: [u8; 23],
+    /// Provisional `$FF30–$FF3F` wave RAM bytes until `#788` APU1.
+    #[id(18)]
+    pub wave_ram: [u8; 16],
+    /// Queued host inputs sorted in ascending timestamp and admission order.
+    #[id(19)]
+    pub events: [GbHostEvent; HOST_EVENT_SLOTS],
+}
+
+impl GbBoardState {
+    /// Initial board scalars for cold boot (`boot_overlay = true`, LCD off at `0`).
+    #[must_use]
+    pub fn cold(seed: u64, profile: GbProfile) -> Self {
+        let mut wave_ram = [0u8; 16];
+        for (i, slot) in wave_ram.iter_mut().enumerate() {
+            *slot = power_on_byte(seed, profile, RamRegion::WaveRam, i);
+        }
+        Self {
+            if_reg: 0x00,
+            ie_reg: 0x00,
+            boot_overlay: true,
+            double_speed: false,
+            key1_arm: false,
+            data_bus: 0xff,
+            data_bus_decay_at: u64::MAX,
+            cpu_next_at: 0,
+            halt_sample_at: u64::MAX,
+            next_div_tick_at: 0,
+            joypad_settle_at: u64::MAX,
+            div_apu_edges: 0,
+            frame_start: 0,
+            frame_deadline: GbTimebase::FIELD,
+            lcd_off_at: Some(0),
+            last_boundary: None,
+            apu_regs: [0; 23],
+            wave_ram,
+            events: [GbHostEvent::VACANT; HOST_EVENT_SLOTS],
+        }
+    }
+
+    /// Initial board scalars for deterministic post-boot handover at tick `0`.
+    #[must_use]
+    pub fn handover(
+        seed: u64,
+        profile: GbProfile,
+        if_reg: u8,
+        ie_reg: u8,
+        apu_regs: [u8; 23],
+    ) -> Self {
+        let mut state = Self::cold(seed, profile);
+        state.if_reg = if_reg & 0x1f;
+        state.ie_reg = ie_reg;
+        state.boot_overlay = false;
+        state.lcd_off_at = None;
+        state.apu_regs = apu_regs;
+        state
+    }
+
+    /// CPU T-cycle length in `DomainId::Gb` ticks (4 normal, 2 double).
+    #[must_use]
+    pub const fn cpu_t_ticks(&self) -> u64 {
+        if self.double_speed {
+            GbTimebase::DOUBLE_T_CYCLE
+        } else {
+            GbTimebase::T_CYCLE
+        }
+    }
+
+    /// CPU M-cycle length in `DomainId::Gb` ticks (16 normal, 8 double).
+    #[must_use]
+    pub const fn cpu_m_ticks(&self) -> u64 {
+        self.cpu_t_ticks() * 4
+    }
+
+    /// Read `$FF0F` (`IF`, upper three bits forced high).
+    #[must_use]
+    pub const fn read_if(&self) -> u8 {
+        0xe0 | (self.if_reg & 0x1f)
+    }
+
+    /// Read `$FF50` (`BOOT`, bits 7:1 forced high, bit 0 reflects overlay disabled).
+    #[must_use]
+    pub const fn read_ff50(&self) -> u8 {
+        if self.boot_overlay { 0xfe } else { 0xff }
+    }
+
+    /// Drive a byte onto the external main bus and refresh the open-bus decay deadline.
+    pub const fn drive_data_bus(&mut self, value: u8, at: u64) {
+        self.data_bus = value;
+        self.data_bus_decay_at = at.saturating_add(DATA_BUS_DECAY_TICKS);
+    }
+
+    /// Sample the external main bus value at `at` (returns `$FF` once decayed).
+    #[must_use]
+    pub const fn sample_open_bus(&self, at: u64) -> u8 {
+        if at >= self.data_bus_decay_at {
+            0xff
+        } else {
+            self.data_bus
+        }
+    }
+
+    /// Read a provisional APU register at `$FF10–$FF26`.
+    #[must_use]
+    pub fn read_apu_reg(&self, addr: u16) -> u8 {
+        let idx = usize::from(addr - 0xff10);
+        if idx == 22 {
+            // NR52: bit 7 power, bits 6:4 fixed 1, bits 3:0 status.
+            0x70 | (self.apu_regs[22] & 0x8f)
+        } else {
+            self.apu_regs[idx] | APU_READ_OR_MASK[idx]
+        }
+    }
+
+    /// Write a provisional APU register at `$FF10–$FF26`.
+    pub fn write_apu_reg(&mut self, addr: u16, value: u8) {
+        let idx = usize::from(addr - 0xff10);
+        if idx == 22 {
+            let power_on = (value & 0x80) != 0;
+            if power_on {
+                self.apu_regs[22] = (self.apu_regs[22] & 0x0f) | 0x80;
+            } else {
+                self.apu_regs = [0; 23];
+            }
+        } else if (self.apu_regs[22] & 0x80) != 0 {
+            self.apu_regs[idx] = value;
+        }
+    }
+
+    /// Next synthetic blank cut `off_at + k * 280_896` (`k >= 1`) strictly greater than `frame_start`.
+    #[must_use]
+    pub const fn next_synthetic_cut(&self) -> Option<u64> {
+        let Some(off_at) = self.lcd_off_at else {
+            return None;
+        };
+        let k = if self.frame_start < off_at {
+            1
+        } else {
+            (self.frame_start - off_at) / GbTimebase::FIELD + 1
+        };
+        let candidate = off_at.saturating_add(k.saturating_mul(GbTimebase::FIELD));
+        if candidate >= GbTimebase::HORIZON {
+            None
+        } else {
+            Some(candidate)
+        }
+    }
+
+    /// Validate board scalar invariants for savestate restore.
+    ///
+    /// # Errors
+    /// Rejects out-of-range registers, non-monotone input queues, or invalid deadlines.
+    pub fn validate_board(&self, profile: GbProfile) -> Result<(), StateError> {
+        if (self.if_reg & !0x1f) != 0
+            || (profile.is_monochrome() && (self.double_speed || self.key1_arm))
+            || self.frame_start >= GbTimebase::HORIZON
+            || self.frame_deadline > GbTimebase::HORIZON
+            || self.frame_deadline
+                != self
+                    .frame_start
+                    .saturating_add(GbTimebase::FIELD)
+                    .min(GbTimebase::HORIZON - 1)
+        {
+            return Err(StateError::InvalidScalar);
+        }
+        if let Some(off_at) = self.lcd_off_at {
+            if off_at >= GbTimebase::HORIZON {
+                return Err(StateError::InvalidScalar);
+            }
+        }
+        if let Some(boundary) = self.last_boundary {
+            if boundary.at > self.frame_start || boundary.at >= GbTimebase::HORIZON {
+                return Err(StateError::InvalidScalar);
+            }
+        }
+        let mut prev: Option<u64> = Some(0);
+        for event in self.events {
+            let ok = match event.at {
+                Some(tick) => {
+                    prev.is_some_and(|p| tick >= p)
+                        && tick < GbTimebase::HORIZON
+                        && !matches!(event.kind, GbHostInputKind::Vacant)
+                }
+                None => matches!(event.kind, GbHostInputKind::Vacant) && event.value == 0,
+            };
+            if !ok {
+                return Err(StateError::InvalidScalar);
+            }
+            prev = event.at;
+        }
+        Ok(())
+    }
+}

@@ -3183,7 +3183,9 @@ version = "0.1.0"
 name = "top-arm"
 version = "0.1.0"
 dependencies = [
+ "top-bus",
  "top-state",
+ "top-time",
 ]
 
 [[package]]
@@ -3292,6 +3294,7 @@ dependencies = [
  "top-psg",
  "top-riot",
  "top-sh7604",
+ "top-sm83",
  "top-sms",
  "top-sound-rig",
  "top-state",
