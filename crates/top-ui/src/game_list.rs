@@ -115,6 +115,9 @@ pub struct CartridgeDetails {
     pub recent_only: bool,
     pub missing: bool,
     pub disc: Option<DiscBadge>,
+    /// Console form-factor badge shown alongside the system chip (e.g.
+    /// `"NES-001"`, `"Famicom"`, `"Dendy"` on `"NES / Famicom"`, ADR-0029 §1.3).
+    pub console_badge: Option<String>,
     pub header_name: Option<String>,
     pub archive: Option<String>,
     pub file: Option<String>,
@@ -203,11 +206,17 @@ pub enum ConsoleBoot {
     MegaLdUsa,
     MegaLdJapan,
     NeoGeoCd,
+    Tdo,
 }
 
 impl ConsoleBoot {
     /// Every one, in the order the menus list them.
-    pub const ALL: [Self; 3] = [Self::MegaLdUsa, Self::MegaLdJapan, Self::NeoGeoCd];
+    pub const ALL: [Self; 4] = [
+        Self::MegaLdUsa,
+        Self::MegaLdJapan,
+        Self::NeoGeoCd,
+        Self::Tdo,
+    ];
 
     /// The catalogue message that names the item (`shell.ftl`).
     #[must_use]
@@ -216,6 +225,7 @@ impl ConsoleBoot {
             Self::MegaLdUsa => "shell-menu-console-mega-ld-usa",
             Self::MegaLdJapan => "shell-menu-console-mega-ld-japan",
             Self::NeoGeoCd => "shell-menu-console-neo-geo-cd",
+            Self::Tdo => "tdo-start-console",
         }
     }
 }

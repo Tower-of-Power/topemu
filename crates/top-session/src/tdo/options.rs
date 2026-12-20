@@ -1,0 +1,279 @@
+// SPDX-License-Identifier: MPL-2.0
+//! 3DO ADR-0005 option schema, replay identity, and integrity claim policy (ADR-0026).
+
+use alloc::{format, vec, vec::Vec};
+use top_core::{
+    System,
+    tdo::{
+        Tdo, TdoCdSpeed, TdoCdSpeedQualification, TdoCelSpeed, TdoClockMultiplier, TdoConfig,
+        TdoDisc, TdoFirmware, TdoFirmwareClass, TdoProfile, tdo_cd_speed_qualification,
+    },
+};
+use top_host_api::{EnhancementClass, OptionCategory, OptionDef, OptionValue};
+
+use crate::IntegrityClaim;
+
+/// Stable option key for 3DO flow-controlled CD speed (ADR-0026).
+pub const TDO_CD_SPEED_KEY: &str = "tdo_cd_speed";
+/// Stable option key for 3DO ARM60 + bus clock multiplier (ADR-0026).
+pub const TDO_ARM_CLOCK_KEY: &str = "tdo_arm_clock";
+/// Stable option key for 3DO MADAM CEL timing policy (ADR-0026).
+pub const TDO_CEL_SPEED_KEY: &str = "tdo_cel_speed";
+
+/// Informational note shown beside flow-controlled Fast CD options.
+pub const TDO_FAST_CD_WARNING: &str = "Flow-controlled Fast CD accelerates data sector production only; MSF/TOC stay in 75-frame units and CD-DA keeps native 1× cadence.";
+
+/// Explicit claim refusal reason when flow-controlled Fast CD is enabled.
+pub const TDO_CD_SPEED_CLAIM_REFUSAL: &str = "Flow-controlled Fast CD is a machine-altering enhancement and is refused under Hardcore, Ranked, and Verify.";
+/// Explicit claim refusal reason when an admitted ARM60 overclock is enabled.
+pub const TDO_ARM_OVERCLOCK_CLAIM_REFUSAL: &str = "ARM60 overclock is a machine-altering enhancement and is refused under Hardcore, Ranked, and Verify.";
+/// Explicit claim refusal reason when Fast CEL is enabled (even with zero CEL draws).
+pub const TDO_FAST_CEL_CLAIM_REFUSAL: &str = "Fast CEL is a machine-altering enhancement and is refused under Hardcore, Ranked, and Verify even before any CEL draw occurs.";
+/// Explicit claim refusal reason when `-norsa` patched firmware is loaded.
+pub const TDO_PATCHED_NORSA_CLAIM_REFUSAL: &str = "PatchedNoRsa firmware is machine-altering for claim admission and is refused under Hardcore, Ranked, and Verify.";
+/// Explicit claim refusal reason when non-stock `OpenFirmware` / synthetic firmware is loaded.
+pub const TDO_OPEN_FIRMWARE_CLAIM_REFUSAL: &str = "OpenFirmware is a separate non-stock machine identity and is refused for stock Hardcore, Ranked, and Verify claims.";
+/// Explicit claim refusal reason when run-ahead, movies, or a detached/private timeline is active.
+pub const TDO_RUN_AHEAD_CLAIM_REFUSAL: &str =
+    "3DO stock claims require a live timeline without prediction or movies.";
+
+/// Immutable cold-boot settings resolved for a live 3DO session (ADR-0026, ADR-0005).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ResolvedTdoSettings {
+    pub profile: TdoProfile,
+    pub firmware_class: TdoFirmwareClass,
+    pub cd_speed: TdoCdSpeed,
+    pub multiplier: TdoClockMultiplier,
+    pub cel_speed: TdoCelSpeed,
+    pub cd_qualification: TdoCdSpeedQualification,
+}
+
+impl ResolvedTdoSettings {
+    /// Resolves settings and per-board CD speed qualification from `config` and `firmware_class`.
+    #[must_use]
+    pub const fn from_config(config: TdoConfig, firmware_class: TdoFirmwareClass) -> Self {
+        Self {
+            profile: config.profile,
+            firmware_class,
+            cd_speed: config.cd_speed,
+            multiplier: config.multiplier,
+            cel_speed: config.cel_speed,
+            cd_qualification: tdo_cd_speed_qualification(config.profile, firmware_class),
+        }
+    }
+
+    /// Checks ADR-0005 / ADR-0026 claim eligibility for `Hardcore`, `Ranked`, or `Verify`.
+    ///
+    /// Returns `None` when the resolved configuration is stock-eligible (`Native` CD,
+    /// `1×` ARM, `Exact` CEL, `Stock` firmware), or the explicit refusal reason for
+    /// the first disqualifying machine-altering or non-stock option.
+    #[must_use]
+    pub const fn claim_refusal_reason(&self, _claim: IntegrityClaim) -> Option<&'static str> {
+        if self.cd_speed.is_enhanced() {
+            return Some(TDO_CD_SPEED_CLAIM_REFUSAL);
+        }
+        if self.multiplier.is_overclock() {
+            return Some(TDO_ARM_OVERCLOCK_CLAIM_REFUSAL);
+        }
+        if self.cel_speed.is_fast() {
+            return Some(TDO_FAST_CEL_CLAIM_REFUSAL);
+        }
+        match self.firmware_class {
+            TdoFirmwareClass::Stock => None,
+            TdoFirmwareClass::PatchedNoRsa => Some(TDO_PATCHED_NORSA_CLAIM_REFUSAL),
+            TdoFirmwareClass::OpenFirmware => Some(TDO_OPEN_FIRMWARE_CLAIM_REFUSAL),
+        }
+    }
+
+    /// Collects every active claim refusal reason across all resolved options.
+    #[must_use]
+    pub fn all_claim_refusal_reasons(&self) -> Vec<&'static str> {
+        let mut reasons = Vec::new();
+        if self.cd_speed.is_enhanced() {
+            reasons.push(TDO_CD_SPEED_CLAIM_REFUSAL);
+        }
+        if self.multiplier.is_overclock() {
+            reasons.push(TDO_ARM_OVERCLOCK_CLAIM_REFUSAL);
+        }
+        if self.cel_speed.is_fast() {
+            reasons.push(TDO_FAST_CEL_CLAIM_REFUSAL);
+        }
+        match self.firmware_class {
+            TdoFirmwareClass::Stock => {}
+            TdoFirmwareClass::PatchedNoRsa => reasons.push(TDO_PATCHED_NORSA_CLAIM_REFUSAL),
+            TdoFirmwareClass::OpenFirmware => reasons.push(TDO_OPEN_FIRMWARE_CLAIM_REFUSAL),
+        }
+        reasons
+    }
+
+    /// Builds the option schema for this resolved session, marking active
+    /// machine-altering options with [`EnhancementClass::MachineAltering`].
+    #[must_use]
+    pub fn option_schema(&self) -> (Vec<OptionCategory>, Vec<OptionDef>) {
+        let (categories, mut defs) = tdo_option_schema(self.profile, self.firmware_class);
+        for def in &mut defs {
+            let is_enhanced = match def.key.as_str() {
+                TDO_CD_SPEED_KEY => self.cd_speed.is_enhanced(),
+                TDO_ARM_CLOCK_KEY => self.multiplier.is_overclock(),
+                TDO_CEL_SPEED_KEY => self.cel_speed.is_fast(),
+                _ => false,
+            };
+            if is_enhanced {
+                def.enhancement = Some(EnhancementClass::MachineAltering);
+            }
+        }
+        (categories, defs)
+    }
+
+    /// Looks up the active option value key for `OptionSet::value`.
+    #[must_use]
+    pub fn value(&self, key: &str) -> Option<&'static str> {
+        match key {
+            TDO_CD_SPEED_KEY => Some(self.cd_speed.key()),
+            TDO_ARM_CLOCK_KEY => Some(self.multiplier.key()),
+            TDO_CEL_SPEED_KEY => Some(self.cel_speed.key()),
+            _ => None,
+        }
+    }
+}
+
+/// Immutable movie, replay, and netplay compatibility identity for a 3DO session (ADR-0026).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TdoReplayIdentity {
+    pub machine: [u8; 16],
+    pub behaviour_epoch: u32,
+    pub schema: u64,
+    pub profile: TdoProfile,
+    pub firmware_class: TdoFirmwareClass,
+    pub rom1_sha256: [u8; 32],
+    pub rom2_sha256: Option<[u8; 32]>,
+    pub disc_manifest_sha256: Option<[u8; 32]>,
+    pub cd_speed: TdoCdSpeed,
+    pub multiplier: TdoClockMultiplier,
+    pub cel_speed: TdoCelSpeed,
+}
+
+impl TdoReplayIdentity {
+    /// Captures the complete replay/netplay identity from a booted system and media.
+    #[must_use]
+    pub const fn from_parts(
+        system: &System<Tdo>,
+        firmware: &TdoFirmware,
+        disc: Option<&TdoDisc>,
+    ) -> Self {
+        let (machine, behaviour_epoch, schema) = system.tdo_state_identity();
+        let config = system.tdo_config();
+        let disc_manifest_sha256 = match disc {
+            Some(mounted) => Some(mounted.manifest_digest()),
+            None => None,
+        };
+        Self {
+            machine,
+            behaviour_epoch,
+            schema,
+            profile: config.profile,
+            firmware_class: firmware.class(),
+            rom1_sha256: firmware.rom1_sha256(),
+            rom2_sha256: firmware.rom2_sha256(),
+            disc_manifest_sha256,
+            cd_speed: config.cd_speed,
+            multiplier: config.multiplier,
+            cel_speed: config.cel_speed,
+        }
+    }
+}
+
+/// Shared 3DO option schema for desktop and headless hosts (ADR-0026, ADR-0005).
+#[must_use]
+pub fn tdo_option_schema(
+    profile: TdoProfile,
+    firmware_class: TdoFirmwareClass,
+) -> (Vec<OptionCategory>, Vec<OptionDef>) {
+    let categories = vec![OptionCategory {
+        key: "general".into(),
+        label: "General".into(),
+        description:
+            "3DO CD speed, ARM60 clock multiplier, and MADAM CEL timing (changes require reboot)."
+                .into(),
+    }];
+    let defs = vec![
+        tdo_cd_speed_option(profile, firmware_class),
+        tdo_arm_clock_option(),
+        tdo_cel_speed_option(),
+    ];
+    (categories, defs)
+}
+
+/// Option definition for flow-controlled 3DO CD speed, bounded to the resolved board's ceiling.
+#[must_use]
+pub fn tdo_cd_speed_option(profile: TdoProfile, firmware_class: TdoFirmwareClass) -> OptionDef {
+    let qual = tdo_cd_speed_qualification(profile, firmware_class);
+    let values = qual
+        .qualified
+        .iter()
+        .map(|&speed| OptionValue {
+            key: speed.key().into(),
+            label: speed.label().into(),
+        })
+        .collect();
+    let description = match qual.restriction_reason {
+        Some(reason) => {
+            format!("{TDO_FAST_CD_WARNING} {reason} Hardcore, Ranked, and Verify require Native.")
+        }
+        None => format!("{TDO_FAST_CD_WARNING} Hardcore, Ranked, and Verify require Native."),
+    };
+    OptionDef {
+        key: TDO_CD_SPEED_KEY.into(),
+        label: "CD speed".into(),
+        description,
+        category: Some("general".into()),
+        values,
+        default: TdoCdSpeed::Native.key().into(),
+        takes_effect_on_load: true,
+        enhancement: Some(EnhancementClass::Configuration),
+    }
+}
+
+/// Option definition for the ADR-0026 admitted ARM60 + bus clock multipliers (`1×`, `6/5`..`4×`).
+#[must_use]
+pub fn tdo_arm_clock_option() -> OptionDef {
+    let values = TdoClockMultiplier::ALL
+        .iter()
+        .map(|&mult| OptionValue {
+            key: mult.key().into(),
+            label: mult.label().into(),
+        })
+        .collect();
+    OptionDef {
+        key: TDO_ARM_CLOCK_KEY.into(),
+        label: "ARM60 clock".into(),
+        description: "Scales the ARM60 and MADAM/CLIO system-bus clocks together while keeping DSPP, raster, CD, and audio clocks stock. Hardcore, Ranked, and Verify require 1×.".into(),
+        category: Some("general".into()),
+        values,
+        default: TdoClockMultiplier::X1.key().into(),
+        takes_effect_on_load: true,
+        enhancement: Some(EnhancementClass::Configuration),
+    }
+}
+
+/// Option definition for MADAM CEL timing (`Exact` stock vs `Fast` reduced latency).
+#[must_use]
+pub fn tdo_cel_speed_option() -> OptionDef {
+    let values = TdoCelSpeed::ALL
+        .iter()
+        .map(|&speed| OptionValue {
+            key: speed.key().into(),
+            label: speed.label().into(),
+        })
+        .collect();
+    OptionDef {
+        key: TDO_CEL_SPEED_KEY.into(),
+        label: "CEL timing".into(),
+        description: "Exact uses stock per-CCB/packet/pixel/RMW timing. Fast reduces guest-visible CEL setup, pipeline, and pixel write latency while preserving pixel output. Hardcore, Ranked, and Verify require Exact.".into(),
+        category: Some("general".into()),
+        values,
+        default: TdoCelSpeed::Exact.key().into(),
+        takes_effect_on_load: true,
+        enhancement: Some(EnhancementClass::Configuration),
+    }
+}

@@ -165,7 +165,7 @@ identify requirements for the broader frontend integration.
    `crates/top-libretro-host/src/ffi.rs:1936-1996`. VFS table and seek in
    `crates/top-libretro-host/src/ffi/vfs.rs:20-40` and `crates/top-libretro-host/src/ffi/vfs.rs:143-163`.
    Rumble, LEDs and perf in `crates/top-libretro-host/src/ffi/frontend.rs:128-248`.
-6. Quirk decoding in `crates/top-libretro-host/src/ffi/quirks.rs:4-46`. Negotiation
+6. Quirk decoding in `crates/top-libretro-host/src/ffi/quirks.rs:4-41`. Negotiation
    and state policy in `crates/top-libretro-host/src/ffi.rs:657-666`,
    `crates/top-libretro-host/src/ffi.rs:1470-1492`, `crates/top-libretro-host/src/ffi.rs:1873-1916`
    and `crates/top-libretro-host/src/ffi.rs:2170-2200`. Rewind retry in

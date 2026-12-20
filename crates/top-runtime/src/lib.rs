@@ -28,6 +28,7 @@ pub mod mdcd;
 pub mod meganet;
 pub mod megasd;
 pub mod mld;
+pub mod nes;
 pub mod ngp_desktop;
 pub mod ngp_store;
 mod observe;
@@ -79,8 +80,8 @@ pub use top_session::{
     SnesFirmwareClass, SnesInputEvent, SnesMovie, SnesMovieEntry, SnesMovieError, SnesNetplayError,
     SnesNetplayInput, SnesNetplayMismatch, SnesNetplayOutcome, SnesNetplayPolicy,
     SnesNetplaySession, SnesPeerIdentity, SnesPort2Input, SnesReplayIdentity, SnesResyncReason,
-    SnesSaveKey, SnesSession, neogeo_open_saves, neogeo_option_schema, ngcd_card_filename,
-    snes_option_schema, snes_pad_from_host_buttons,
+    SnesSaveKey, SnesSession, neogeo_open_saves, neogeo_option_schema, nes_option_schema,
+    ngcd_card_filename, snes_option_schema, snes_pad_from_host_buttons,
 };
 pub use video::FrameReceiver;
 

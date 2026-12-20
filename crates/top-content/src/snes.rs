@@ -938,6 +938,9 @@ impl SnesXbandFingerprints {
 
     /// Match a batch of library candidate fingerprints in a single linear pass
     /// over the loaded XBAND modem ROM and SRAM.
+    ///
+    /// # Panics
+    /// Never panics: every window has length 4 and `first_byte` covers all 256 `u8` values.
     #[must_use]
     pub fn match_candidates(
         &self,

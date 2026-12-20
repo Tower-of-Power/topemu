@@ -889,6 +889,8 @@ pub(crate) fn stage(
         choose_system: false,
         disc_choice: None,
         lynx_geometry: None,
+        libretro_choice: None,
+        nes_board: None,
         problem: Box::new(problem),
     };
     let folder = folders.default_bios();

@@ -31,6 +31,15 @@ mod board_choice;
 mod debug;
 pub use debug::snes::SnesDebugSession;
 pub use debug::snes_cdl::SnesWidthHint;
+pub use debug::snes_ppu::{
+    encode_rgba_png as snes_ppu_encode_png, export_oam_sheet_png as snes_ppu_export_oam_sheet_png,
+    export_palette_png as snes_ppu_export_palette_png,
+    export_tilemap_png as snes_ppu_export_tilemap_png,
+    export_tiles_png as snes_ppu_export_tiles_png,
+    render_oam_sheet_rgba as snes_ppu_oam_sheet_rgba, render_palette_rgba as snes_ppu_palette_rgba,
+    render_sprite_rgba as snes_ppu_sprite_rgba, render_tilemap_rgba as snes_ppu_tilemap_rgba,
+    render_tiles_rgba as snes_ppu_tiles_rgba,
+};
 pub use debug::snes_stack::{SnesCallFrame, SnesCallKind};
 mod palette;
 pub use debug::cdl::{PhysicalCdl, PhysicalCdlSpace};
@@ -73,8 +82,17 @@ pub use hosted_rewind::{HostedRewindPicture, HostedRewindRing};
 pub use top_core::sms::{GgLinkOptions, GgPairBoard, GgPairSessionIdentity, GgSeat};
 pub mod tdo;
 pub use tdo::{
-    TDO_RGB_REVISION, TdoCheckpoint, TdoInput, TdoLaunchError, TdoMovie, TdoMovieEntry,
-    TdoNvramProfiles, TdoNvramStatus, TdoPresentation, TdoSession, tdo_nvram_filename,
+    ResolvedTdoSettings, TDO_ARM_CLOCK_KEY, TDO_ARM_OVERCLOCK_CLAIM_REFUSAL,
+    TDO_CD_SPEED_CLAIM_REFUSAL, TDO_CD_SPEED_KEY, TDO_CEL_SPEED_KEY, TDO_FAST_CD_WARNING,
+    TDO_FAST_CEL_CLAIM_REFUSAL, TDO_OPEN_FIRMWARE_CLAIM_REFUSAL, TDO_PATCHED_NORSA_CLAIM_REFUSAL,
+    TDO_RGB_REVISION, TDO_RUN_AHEAD_CLAIM_REFUSAL, TdoCheckpoint, TdoInput, TdoLaunchError,
+    TdoMovie, TdoMovieEntry, TdoNvramProfiles, TdoNvramStatus, TdoPresentation, TdoReplayIdentity,
+    TdoSession, tdo_arm_clock_option, tdo_cd_speed_option, tdo_cel_speed_option,
+    tdo_nvram_filename, tdo_option_schema,
+};
+pub use top_core::tdo::{
+    TdoCdSpeed, TdoCdSpeedQualification, TdoCelSpeed, TdoClockMultiplier, TdoClockMultiplierError,
+    qualified_tdo_cd_speeds, tdo_cd_speed_native_only_reason, tdo_cd_speed_qualification,
 };
 pub mod lynx;
 pub use lynx::{
@@ -101,7 +119,16 @@ mod mdcd;
 pub mod mld;
 pub use mld::MldSession;
 pub mod nes;
-pub use nes::{NesBreak, NesMemory, NesSession, NesStep, NesStop};
+pub use nes::{
+    NES_ASPECT_KEY, NES_CONSOLE_KEY, NES_EXPANSION_AUDIO_MOD_KEY, NES_JOYPAD, NES_NTSC_FILTER_KEY,
+    NES_OVERCLOCK_KEY, NES_OVERSCAN_CROP_KEY, NES_PALETTE_DATA_KEY, NES_PALETTE_FILE_KEY,
+    NES_PALETTE_KEY, NES_POWER_ON_RAM_KEY, NES_REGION_KEY, NES_RUN_AHEAD_KEY, NES_SPRITE_LIMIT_KEY,
+    NesBootError, NesBootOptions, NesBreak, NesChrBankMap, NesChrBankSelect, NesChrPaletteSelect,
+    NesChrView, NesConsoleChoice, NesCropPreset, NesEventFrame, NesEventGrid, NesEventKind,
+    NesEventsView, NesFrameEvent, NesMemory, NesNametableView, NesOamView, NesPaletteMode,
+    NesPaletteView, NesPowerOnRamChoice, NesPpuSnapshot, NesPpuView, NesRegionChoice, NesSession,
+    NesStep, NesStop, encode_pal_hex, nes_option_schema,
+};
 mod neogeo;
 pub mod neogeo_persist;
 mod neogeo_saves;

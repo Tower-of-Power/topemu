@@ -32,7 +32,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 },
                 |media| media.bios.region.bram_filename().into(),
             );
-            top_platform_sdl::choose_export(window, &name, "brm", finished)
+            if crate::launch::tdo::game_key(&game.key) {
+                top_platform_sdl::choose_export(window, "3do-working.nvram", "nvram", finished)
+            } else {
+                top_platform_sdl::choose_export(window, &name, "brm", finished)
+            }
         } else {
             top_platform_sdl::choose_firmware(window, finished)
         }
@@ -52,8 +56,20 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             return Ok(());
         };
         if export {
+            let tdo = crate::launch::tdo::game_key(&game.key);
+            if tdo && same_destination(&path, &game.files.save) {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    top_i18n::t!("tdo-nvram-export-profile"),
+                ));
+            }
             let tag = game.core.send(Command::ExportCdBram)?;
-            game.pending.insert(tag, Pending::ExportBram(path));
+            let pending = if tdo {
+                Pending::ExportTdoNvram(path)
+            } else {
+                Pending::ExportBram(path)
+            };
+            game.pending.insert(tag, pending);
         } else {
             let image = top_runtime::mdcd::NoDiscMedia::check_bram(&path)?
                 .ok_or(io::ErrorKind::NotFound)?;
@@ -61,4 +77,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
         Ok(())
     }
+}
+
+fn same_destination(path: &std::path::Path, profile: &std::path::Path) -> bool {
+    path.file_name() == profile.file_name()
+        && path.parent().and_then(|dir| dir.canonicalize().ok())
+            == profile.parent().and_then(|dir| dir.canonicalize().ok())
 }

@@ -29,6 +29,39 @@ symbols beyond physical RAM (`$0000–$1FFF`) carry a note. Bank-window actions
 use the currently mapped bank. Values above `$FFFF` are visible in the list
 with their full value.
 
+# NES debugger symbols and source
+
+Place sidecars beside the cartridge image. For `game.nes`, the native session
+looks for these names through the host reader passed to
+`NesSession::nes_load_symbols`.
+
+| Sidecar | What it imports |
+| --- | --- |
+| `game.mlb` | Mesen and Mesen 2 labels and comments for CPU registers, internal RAM, PRG-ROM, work RAM, and save RAM |
+| `game.nes.ram.nl`, `game.nes.N.nl` | FCEUX NameLists with CPU RAM and register addresses, or a hexadecimal 16 KiB PRG page number in place of `N` |
+| `game.dbg` | ld65 `--dbgfile` v2 labels, scopes, and assembly and cc65 C lines |
+| `game.elf` or `game.nes.elf` | llvm-mos linked ELF32 names and uncompressed DWARF lines |
+| `game.lst` | asm6 or NESASM listing labels and locations |
+
+A missing sidecar is normal. The loader reports individual import errors and
+continues with the other files. The host resolves recorded source paths within
+the image directory. asm6 omits source filenames and line numbers, so its
+excerpt uses the listing itself. NESASM uses the source filenames and line
+numbers when the listing includes file markers.
+
+The debugger resolves PRG names and lines through the current physical mapping,
+so banks can use the same CPU address. Logical CPU names fill in when there is
+no applicable physical name. Address ranges and comments are available in
+the disassembly and symbol table. The source view can interleave the currently
+mapped instructions. Sidecar imports and queries use the session's immutable
+debugger view.
+
+Pass the original iNES header so that ld65 output offsets account for a trainer
+and Mesen cartridge RAM names use the image's RAM type. For NES 2.0 images with
+both kinds of cartridge RAM, the symbol table retains both address spaces for
+lookup by name. CPU-address projection of those cartridge RAM names requires
+a debugger view that distinguishes the two kinds of RAM.
+
 # Atari 2600 debugger symbols and source
 
 This page is part of the [Atari 2600 debugger guide](debug-atari-2600.md#names-and-source).
@@ -304,3 +337,26 @@ program RAM, so link it at the address the BIOS loads it to.
 
 Source rows and breakpoints belong to one CPU: a `file:line` of the Z80 program is
 not found in the 68000's table, and the other way round.
+
+# Atari Lynx debugger symbols and source
+
+This section is part of the
+[Atari Lynx debugger guide](debug-atari-lynx.md#names-and-source). The 65SC02
+importers live in `crates/top-probe/src/symbols/` (`cc65.rs`, `lyxass.rs`,
+`newcc65.rs`) and attach to `LynxSession` as host-only metadata without arming
+the observer or altering `Play`.
+
+| Format | Importer | Gives |
+| --- | --- | --- |
+| `cc65` / `ca65` / `ld65 --dbgfile` (v2) | `LynxSession::add_cc65_dbg` | 16-bit 65SC02 symbols (labels before equates, `scope::name`, `parent:@local`, C `csym` aliases) and C/assembly source line spans (`type=1` C lines take precedence over `type=0` assembly; container headers `EXEHDR`/`BLLHDR`/`DIRECTORY` and uninitialized `rw` segments without `ooffs` emit no spans). |
+| `lyxass` / BLL `.equ`, `.sym` | `LynxSession::add_lyxass_symbols` | 16-bit symbols from `name equ $addr`, `name = $addr`, `$addr name`, `name: $addr` and `0400 name`. Values above `$FFFF` are skipped with a warning. |
+| `newcc65` (`link65`/`ra65`) & `ld65 -m` `.map` | `LynxSession::add_newcc65_map` | Validates segment tables and imports exported/global symbols in `$0000`–`$FFFF`. |
+
+Build the project fixture in `testroms/lynx/` with `tools/build-cc65.sh` and
+`OUT_DIR=/tmp/topemu-lynx-mailbox testroms/lynx/build.sh` to emit
+`mailbox.lnx.dbg` and `mailbox.o.dbg` (`ca65 -g`, `ld65 --dbgfile`) without
+changing the binaries. Call `LynxSession::load_symbol_sources` to load source
+text for the **Source** excerpt, **Interleave disassembly**, **Step source**
+(`StepUnit::Source`) and `file:line` breakpoints (`RuleSelector::SourceLine`).
+See [Atari Lynx debugger guide](debug-atari-lynx.md#names-and-source) and
+[ca65 CDL export](debug-atari-lynx.md#export-what-ran-as-ca65-source).

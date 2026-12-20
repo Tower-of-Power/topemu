@@ -796,7 +796,9 @@ pub use ppu::{
 };
 pub use raster::{PpuProfile, Raster};
 pub use view::{
-    BgLayerView, EvaluatedSpritesView, SpriteEntryView, TileBpp, TilemapEntry, decode_mode7_tile,
-    decode_tile_2bpp, decode_tile_4bpp, decode_tile_8bpp, palette_bgr555, palette_rgb8,
-    palette_scaled_5bit,
+    BgLayerView, BgTileFormat, EvaluatedSpritesView, LayerMask, Mode7View, PpuStateView,
+    SpriteEntryView, TileBpp, TilemapEntry, TilemapGeometry, WindowLogic, WindowTargetView,
+    WindowView, bg_pixel_bgr555, bg_tile_format, decode_mode7_tile, decode_tile_2bpp,
+    decode_tile_4bpp, decode_tile_8bpp, decode_tile_entry_pixel, decode_tile_pixel, palette_bgr555,
+    palette_rgb8, palette_scaled_5bit, render_presentation_line_rgb8,
 };

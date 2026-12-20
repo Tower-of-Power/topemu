@@ -1156,7 +1156,7 @@ fn snes_netplay_round_trips_new_peripheral_inputs() {
     }
 }
 
-fn synth_snes_xband_fixture() -> (Vec<u8>, XbandFirmwareSpec, Vec<u8>) {
+fn synth_snes_xband_fixture() -> (Box<[u8]>, XbandFirmwareSpec, Box<[u8]>) {
     let xband_rom =
         snes_xband_synthetic_rom(XbandFirmwareProfile::UsaV101, &[0x78, 0xdb], 0x8000, 0x10);
     let spec = snes_xband_digest_firmware(

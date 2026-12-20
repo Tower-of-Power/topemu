@@ -20,6 +20,7 @@ mod audio;
 mod chips;
 mod debug;
 mod dma;
+mod events;
 mod fault_probe;
 mod io;
 mod ipl;
@@ -39,6 +40,7 @@ pub use chips::misc::{
 };
 pub use chips::sa1::Sa1Cycle;
 pub use dma::DmaChannel;
+pub use events::{EventAccess, EventBeam, EventOrigin, LatchSource, RasterEvent, RasterEventKind};
 pub use fault_probe::{FaultCell, FaultEvent, FaultProbe};
 
 #[cfg(test)]
@@ -158,9 +160,13 @@ pub use top_spc700::{
     disassemble as spc_disassemble,
 };
 pub use top_sppu::{
-    BgLayerView, EvaluatedSpritesView, PixelAspectRatio, SNES_HIRES_PIXEL_ASPECT_RATIO,
+    BgLayerView, BgTileFormat, EvaluatedSpritesView, LayerMask, Mode7View,
+    PRESENTATION_RGB8_LUT_V1, PixelAspectRatio, PpuStateView, SNES_HIRES_PIXEL_ASPECT_RATIO,
     SNES_MAX_INTERLACED_HEIGHT, SNES_MAX_PROGRESSIVE_HEIGHT, SNES_PIXEL_ASPECT_RATIO,
-    SNES_PRESENT_WIDTH, SpriteEntryView, TileBpp, TilemapEntry,
+    SNES_PRESENT_WIDTH, SpriteEntryView, TileBpp, TilemapEntry, TilemapGeometry, WindowLogic,
+    WindowTargetView, WindowView, bg_pixel_bgr555, bg_tile_format, decode_mode7_tile,
+    decode_tile_2bpp, decode_tile_4bpp, decode_tile_8bpp, decode_tile_entry_pixel,
+    decode_tile_pixel, palette_bgr555, palette_rgb8,
 };
 pub use top_upd77c25::{
     Core as NecCore, Flags as NecFlags, Registers as NecRegisters, Variant as NecVariant,

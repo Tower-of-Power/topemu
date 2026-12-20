@@ -9,12 +9,17 @@ use alloc::{
 use core::ops::RangeInclusive;
 use top_core::{
     Flow, Inspect, Observer, ProbeEvent, Rewind, RuleMatch, Time,
-    nes::{NesCpuAccess, NesCpuRegisters, NesDebugEvent, NesDebugView, NesMemory},
+    nes::{
+        NesCpuAccess, NesCpuRegisters, NesDebugEvent, NesDebugView, NesMemory, NesTimingProfile,
+    },
 };
 use top_host_api::{DebugError, RuleId};
 use top_probe::{NesExpression, NesExpressionContext};
 
-use super::nes_cpu::instruction_bytes;
+use super::{
+    nes_cpu::instruction_bytes,
+    nes_events::{NesEventsLog, NesEventsView, PendingNesEvent, classify_event},
+};
 
 const TRACE_LIMIT: usize = 16_384;
 const HISTORY_LIMIT: usize = 131_072;
@@ -184,8 +189,11 @@ pub(crate) struct NesSharedObserver {
     pub(crate) profiling: bool,
     pub(crate) profile: BTreeMap<NesProfileKey, NesProfileEntry>,
     pub(crate) history: VecDeque<Time>,
+    events: Option<NesEventsLog>,
+    events_epoch: u64,
     previous: Option<(NesProfileKey, u64)>,
     pending: Vec<(u64, Fact)>,
+    pending_events: Vec<(u64, PendingNesEvent)>,
     matches: Vec<RuleMatch<NesStop>>,
 }
 
@@ -200,17 +208,83 @@ impl NesSharedObserver {
             profiling: false,
             profile: BTreeMap::new(),
             history: VecDeque::new(),
+            events: None,
+            events_epoch: 0,
             previous: None,
             pending: Vec::new(),
+            pending_events: Vec::new(),
             matches: Vec::new(),
         }
+    }
+
+    pub(crate) const fn events_enabled(&self) -> bool {
+        self.events.is_some()
+    }
+
+    pub(crate) fn has_active_tools(&self) -> bool {
+        !self.rules.is_empty()
+            || self.step.is_some()
+            || self.tracing
+            || self.cdl.is_some()
+            || self.profiling
+            || self.events.is_some()
+    }
+
+    pub(crate) fn set_events_enabled(
+        &mut self,
+        enabled: bool,
+        timing: NesTimingProfile,
+        cut: Time,
+    ) {
+        if enabled {
+            if self.events.is_none() {
+                self.events_epoch = self.events_epoch.wrapping_add(1);
+                self.events = Some(NesEventsLog::new(self.events_epoch, timing, cut));
+                self.pending_events.clear();
+            }
+        } else if self.events.take().is_some() {
+            self.events_epoch = self.events_epoch.wrapping_add(1);
+            self.pending_events.clear();
+        }
+    }
+
+    pub(crate) fn clear_events(&mut self, cut: Time) -> Result<(), DebugError> {
+        let Some(log) = self.events.as_mut() else {
+            return Err(DebugError::Unavailable);
+        };
+        self.events_epoch = self.events_epoch.wrapping_add(1);
+        log.clear(self.events_epoch, cut);
+        self.pending_events.clear();
+        Ok(())
+    }
+
+    pub(crate) fn discontinuity_events(&mut self) {
+        self.pending_events.clear();
+        if let Some(log) = self.events.as_mut() {
+            self.events_epoch = self.events_epoch.wrapping_add(1);
+            log.discontinuity(self.events_epoch);
+        }
+    }
+
+    pub(crate) fn truncate_events_from(&mut self, target: Time) {
+        self.pending_events.clear();
+        if let Some(log) = self.events.as_mut() {
+            log.truncate_from(target);
+        }
+    }
+
+    pub(crate) fn events_view(&self, cut: Time) -> Result<NesEventsView, DebugError> {
+        self.events
+            .as_ref()
+            .map(|log| log.view(cut))
+            .ok_or(DebugError::Unavailable)
     }
 
     pub(crate) fn reset_profile_span(&mut self) {
         self.previous = None;
     }
 
-    pub(crate) fn commit(&mut self, cut: Time) {
+    pub(crate) fn commit(&mut self, from: Time, cut: Time, frame_cut: bool, frame_seq: u64) {
         let mut pending = core::mem::take(&mut self.pending);
         for &(_, fact) in pending.iter().take_while(|(edge, _)| *edge < cut.edge) {
             if let Some(cdl) = self.cdl.as_mut() {
@@ -222,6 +296,17 @@ impl NesSharedObserver {
         }
         pending.clear();
         self.pending = pending;
+
+        let mut pending_events = core::mem::take(&mut self.pending_events);
+        if let Some(log) = self.events.as_mut() {
+            log.retain_pass(from, cut, &pending_events);
+            if frame_cut {
+                log.finish_frame(frame_seq, cut);
+            }
+        }
+        pending_events.clear();
+        self.pending_events = pending_events;
+
         self.matches.clear();
     }
 
@@ -242,6 +327,9 @@ impl NesSharedObserver {
     }
 
     fn collect(&mut self, view: NesDebugView<'_>, event: NesDebugEvent, at: u64) {
+        if self.events.is_some() {
+            classify_event(view, event, &mut self.pending_events, at);
+        }
         let fact = if let NesDebugEvent::Instruction(pc) = event {
             let prg_offset = offset(view.cpu_storage(pc, false), NesMemory::PrgRom);
             let bytes = if self.tracing {
@@ -479,12 +567,13 @@ fn cpu_offset(
 }
 
 impl Rewind for NesSharedObserver {
-    type Mark = usize;
+    type Mark = (usize, usize);
     fn mark(&mut self) -> Self::Mark {
-        self.pending.len()
+        (self.pending.len(), self.pending_events.len())
     }
-    fn rewind(&mut self, mark: &Self::Mark) {
-        self.pending.truncate(*mark);
+    fn rewind(&mut self, &(facts, events): &Self::Mark) {
+        self.pending.truncate(facts);
+        self.pending_events.truncate(events);
         self.matches.clear();
     }
 }

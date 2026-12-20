@@ -871,8 +871,11 @@ impl Debugger {
                 .auto_shrink(false)
                 .show(ui, |ui| self.tools.show(ui, probe, cpu, self.running))
                 .inner;
-            if let Some(pc) = self.tools.take_jump() {
-                self.listing_at = Some((cpu.source, pc));
+            if let Some((source, pc)) = self.tools.take_jump(cpu.source)
+                && let Some(index) = cpus.iter().position(|cpu| cpu.source == source)
+            {
+                self.cpu = index;
+                self.listing_at = Some((source, pc));
                 self.listing_focus.request(pc);
             }
             return cmd.or(action);

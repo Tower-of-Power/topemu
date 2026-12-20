@@ -313,16 +313,24 @@ impl FaultProbe {
 pub(super) struct BoardBus<'a> {
     pub(super) strobe: &'a mut dyn FnMut(BusBeat),
     pub(super) faults: Option<&'a mut FaultProbe>,
+    pub(super) events: Option<&'a mut alloc::vec::Vec<super::RasterEvent>>,
 }
 
 impl BoardBus<'_> {
     pub(super) fn read(&mut self, m: &mut Machine, mut beat: BusBeat) -> u8 {
+        let before = self
+            .events
+            .as_ref()
+            .map(|_| super::events::EventIo::from(&m.state.io));
         if let Some(probe) = self.faults.as_deref_mut() {
             let sample = probe.sample(m, beat);
             beat.data = m.read_from(beat.address, beat.at.edge, beat.source);
             probe.finish(m, beat, sample);
         } else {
             beat.data = m.read_from(beat.address, beat.at.edge, beat.source);
+        }
+        if let (Some(events), Some(before)) = (self.events.as_deref_mut(), before) {
+            m.emit_bus_events(beat, before, events);
         }
         (self.strobe)(beat);
         beat.data
@@ -338,12 +346,19 @@ impl BoardBus<'_> {
                 beat.source,
             );
         };
+        let before = self
+            .events
+            .as_ref()
+            .map(|_| super::events::EventIo::from(&m.state.io));
         if let Some(probe) = self.faults.as_deref_mut() {
             let sample = probe.sample(m, beat);
             write(m, &mut beat);
             probe.finish(m, beat, sample);
         } else {
             write(m, &mut beat);
+        }
+        if let (Some(events), Some(before)) = (self.events.as_deref_mut(), before) {
+            m.emit_bus_events(beat, before, events);
         }
         (self.strobe)(beat);
     }

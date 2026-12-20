@@ -411,30 +411,40 @@ impl NesBoardTrait for Fme7Board {
         self.state.irq_pending
     }
 
-    fn peek_cpu(&self, addr: u16, _open_bus: u8) -> CpuReadResult {
+    fn prg_rom_len(&self) -> usize {
+        self.prg_len()
+    }
+
+    fn prg_rom_byte(&self, offset: usize) -> Option<u8> {
+        self.prg_rom.get(offset).copied()
+    }
+
+    fn prg_rom_offset(&self, addr: u16) -> Option<usize> {
         let offset = match addr {
-            0x6000..=0x7fff => {
-                let offset = self.window_offset(addr);
-                if self.state.prg_window & RAM_SELECT != 0 {
-                    return self
-                        .prg_ram
-                        .as_ref()
-                        .filter(|_| self.state.prg_window & RAM_ENABLE != 0)
-                        .and_then(|ram| ram.get(offset % ram.len()))
-                        .map_or(CpuReadResult::OpenBus, CpuReadResult::Driven);
-                }
-                offset
-            }
+            0x6000..=0x7fff if self.state.prg_window & RAM_SELECT == 0 => self.window_offset(addr),
             0x8000..=0xdfff => {
                 let slot = usize::from(addr - 0x8000) / PRG_BANK_BYTES;
                 prg_offset(self.state.prg_banks[slot], addr)
             }
             0xe000..=0xffff => {
-                self.prg_rom.len() - PRG_BANK_BYTES + (usize::from(addr) & (PRG_BANK_BYTES - 1))
+                self.prg_rom_len() - PRG_BANK_BYTES + (usize::from(addr) & (PRG_BANK_BYTES - 1))
             }
-            _ => return CpuReadResult::OpenBus,
+            _ => return None,
         };
-        CpuReadResult::Driven(self.prg_rom[offset % self.prg_rom.len()])
+        Some(offset % self.prg_rom_len())
+    }
+
+    fn peek_cpu(&self, addr: u16, _open_bus: u8) -> CpuReadResult {
+        let byte = if (0x6000..=0x7fff).contains(&addr) && self.state.prg_window & RAM_SELECT != 0 {
+            self.prg_ram
+                .as_ref()
+                .filter(|_| self.state.prg_window & RAM_ENABLE != 0)
+                .and_then(|ram| ram.get(self.window_offset(addr) % ram.len()))
+        } else {
+            self.prg_rom_offset(addr)
+                .and_then(|offset| self.prg_rom_byte(offset))
+        };
+        byte.map_or(CpuReadResult::OpenBus, CpuReadResult::Driven)
     }
 
     fn peek_ppu(&self, addr14: u16, ciram: &[u8; 2048]) -> u8 {

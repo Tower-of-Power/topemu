@@ -6,7 +6,7 @@ use core::fmt;
 use sha1::{Digest as _, Sha1};
 use sha2::Sha256;
 use top_clio::{ClioRevision, ClioStandard};
-use top_madam::MadamRevision;
+use top_madam::{CelTimingPolicy, MadamRevision};
 use top_state::StateError;
 use top_time::{Ratio, TdoStandard, TdoTimebase};
 
@@ -188,6 +188,56 @@ pub enum TdoFirmwareClass {
     OpenFirmware = 2,
 }
 
+/// Typed validation error for [`TdoClockMultiplier`] construction (ADR-0026).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TdoClockMultiplierError {
+    /// Zero numerator or denominator is not a valid rational multiplier.
+    InvalidRatio,
+    /// Underclocks (`< 1×`, including `0.5×–0.9×`) are excluded by ADR-0026 policy.
+    UnderclockNotAdmitted { num: u32, den: u32 },
+    /// Multiplier exceeds the ADR-0026 `4×` upper bound.
+    ExceedsMaximum { num: u32, den: u32 },
+    /// Multiplier does not lie in the ADR-0026 admitted integer-grid set (e.g. `11/10`).
+    UnsupportedRatio { num: u32, den: u32 },
+    /// Option key string is not recognized as a numeric or rational multiplier.
+    UnknownKey,
+}
+
+impl fmt::Display for TdoClockMultiplierError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::InvalidRatio => f.write_str("3DO ARM clock ratio requires non-zero parts"),
+            Self::UnderclockNotAdmitted { num, den } => {
+                write!(
+                    f,
+                    "3DO ARM underclock {num}/{den}× is excluded by ADR-0026 policy"
+                )
+            }
+            Self::ExceedsMaximum { num, den } => {
+                write!(f, "3DO ARM clock {num}/{den}× exceeds the ADR-0026 4× cap")
+            }
+            Self::UnsupportedRatio { num, den } => {
+                write!(
+                    f,
+                    "3DO ARM clock {num}/{den}× is outside the ADR-0026 admitted grid set"
+                )
+            }
+            Self::UnknownKey => f.write_str("unrecognized 3DO ARM clock option key"),
+        }
+    }
+}
+
+impl core::error::Error for TdoClockMultiplierError {}
+
+const fn gcd_u32(mut a: u32, mut b: u32) -> u32 {
+    while b != 0 {
+        let rem = a % b;
+        a = b;
+        b = rem;
+    }
+    a
+}
+
 /// Admitted exact rational ARM60 + bus clock multipliers (ADR-0026 table).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[repr(u8)]
@@ -212,6 +262,141 @@ pub enum TdoClockMultiplier {
 }
 
 impl TdoClockMultiplier {
+    /// All eight ADR-0026 admitted ARM60 clock multipliers in ascending order.
+    pub const ALL: [Self; 8] = [
+        Self::X1,
+        Self::X6_5,
+        Self::X3_2,
+        Self::X8_5,
+        Self::X9_5,
+        Self::X2,
+        Self::X3,
+        Self::X4,
+    ];
+
+    /// Validates an arbitrary rational `(num, den)` against the ADR-0026 admitted
+    /// multiplier set (`1×`, `6/5`, `3/2`, `8/5`, `9/5`, `2×`, `3×`, `4×`).
+    ///
+    /// # Errors
+    /// Rejects zero parts, underclocks (`0.5×–0.9×`), ratios above `4×`, and
+    /// non-admitted grid ratios such as `11/10`.
+    pub const fn try_from_parts(num: u32, den: u32) -> Result<Self, TdoClockMultiplierError> {
+        if num == 0 || den == 0 {
+            return Err(TdoClockMultiplierError::InvalidRatio);
+        }
+        let divisor = gcd_u32(num, den);
+        let p = num / divisor;
+        let q = den / divisor;
+        match (p, q) {
+            (1, 1) => Ok(Self::X1),
+            (6, 5) => Ok(Self::X6_5),
+            (3, 2) => Ok(Self::X3_2),
+            (8, 5) => Ok(Self::X8_5),
+            (9, 5) => Ok(Self::X9_5),
+            (2, 1) => Ok(Self::X2),
+            (3, 1) => Ok(Self::X3),
+            (4, 1) => Ok(Self::X4),
+            _ if p < q => Err(TdoClockMultiplierError::UnderclockNotAdmitted { num: p, den: q }),
+            _ if p / q > 4 || (p / q == 4 && p % q != 0) => {
+                Err(TdoClockMultiplierError::ExceedsMaximum { num: p, den: q })
+            }
+            _ => Err(TdoClockMultiplierError::UnsupportedRatio { num: p, den: q }),
+        }
+    }
+
+    /// Validates a [`Ratio`] against the ADR-0026 admitted multiplier set.
+    ///
+    /// # Errors
+    /// Rejects underclocks, out-of-range ratios, and non-admitted ratios such as `11/10`.
+    pub fn try_from_ratio(ratio: Ratio) -> Result<Self, TdoClockMultiplierError> {
+        let (p, q) = ratio.parts();
+        Self::try_from_parts(u32::from(p), u32::from(q))
+    }
+
+    /// Parses a stable option key or rational/decimal string (e.g. `"1x"`, `"6/5"`,
+    /// `"1.5x"`, `"2x"`). Also accepts `"stock"` as an alias for [`Self::X1`].
+    ///
+    /// # Errors
+    /// Returns a typed [`TdoClockMultiplierError`] for unrecognized strings,
+    /// underclocks (`"0.5x"`–`"0.9x"`), `"11/10"` / `"1.1x"`, or ratios above `4×`.
+    pub fn from_key(key: &str) -> Result<Self, TdoClockMultiplierError> {
+        if key == "stock" {
+            return Ok(Self::X1);
+        }
+        let trimmed = key.strip_suffix(['x', 'X']).unwrap_or(key);
+        if let Some((lhs, rhs)) = trimmed.split_once('/') {
+            let num = lhs
+                .parse::<u32>()
+                .map_err(|_| TdoClockMultiplierError::UnknownKey)?;
+            let den = rhs
+                .parse::<u32>()
+                .map_err(|_| TdoClockMultiplierError::UnknownKey)?;
+            return Self::try_from_parts(num, den);
+        }
+        if let Some((whole_str, frac_str)) = trimmed.split_once('.') {
+            if frac_str.is_empty()
+                || frac_str.len() > 4
+                || !frac_str.bytes().all(|b| b.is_ascii_digit())
+            {
+                return Err(TdoClockMultiplierError::UnknownKey);
+            }
+            let whole = whole_str
+                .parse::<u32>()
+                .map_err(|_| TdoClockMultiplierError::UnknownKey)?;
+            let frac = frac_str
+                .parse::<u32>()
+                .map_err(|_| TdoClockMultiplierError::UnknownKey)?;
+            let exp =
+                u32::try_from(frac_str.len()).map_err(|_| TdoClockMultiplierError::UnknownKey)?;
+            let scale = 10u32.pow(exp);
+            let num = whole
+                .checked_mul(scale)
+                .and_then(|v| v.checked_add(frac))
+                .ok_or(TdoClockMultiplierError::UnknownKey)?;
+            return Self::try_from_parts(num, scale);
+        }
+        let num = trimmed
+            .parse::<u32>()
+            .map_err(|_| TdoClockMultiplierError::UnknownKey)?;
+        Self::try_from_parts(num, 1)
+    }
+
+    /// Stable option key for settings persistence and session schemas.
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::X1 => "1x",
+            Self::X6_5 => "6/5",
+            Self::X3_2 => "3/2",
+            Self::X8_5 => "8/5",
+            Self::X9_5 => "9/5",
+            Self::X2 => "2x",
+            Self::X3 => "3x",
+            Self::X4 => "4x",
+        }
+    }
+
+    /// Human-readable label naming both the multiplier and ARM60 clock rate.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::X1 => "1× (12.5 MHz · Stock)",
+            Self::X6_5 => "6/5× (15.0 MHz)",
+            Self::X3_2 => "3/2× (18.75 MHz)",
+            Self::X8_5 => "8/5× (20.0 MHz)",
+            Self::X9_5 => "9/5× (22.5 MHz)",
+            Self::X2 => "2× (25.0 MHz)",
+            Self::X3 => "3× (37.5 MHz)",
+            Self::X4 => "4× (50.0 MHz)",
+        }
+    }
+
+    /// Returns `true` when this multiplier alters ARM60/bus timing above stock 1×.
+    #[must_use]
+    pub const fn is_overclock(self) -> bool {
+        !matches!(self, Self::X1)
+    }
+
     /// Exact rational `(p, q)` multiplier for [`TdoTimebase::arm_bus_periods`].
     ///
     /// # Panics
@@ -244,6 +429,304 @@ impl TdoClockMultiplier {
     }
 }
 
+/// Emulated CD-ROM data sector production speed (ADR-0026, ADR-0005, ADR-0016 precedent).
+///
+/// Accelerates data-track sector production only. MSF/TOC addresses remain in
+/// 75-frame Red Book units and CD-DA audio playback/reads always keep the
+/// native 1× (75 sectors/s) cadence.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(u8)]
+pub enum TdoCdSpeed {
+    /// Native retail drive timing (2× ceiling = 150 sectors/s; honors guest 1× = 75 sectors/s).
+    #[default]
+    Native = 0,
+    /// Flow-controlled 4× data rate (2× native ceiling = 300 sectors/s).
+    Fast4x = 1,
+    /// Flow-controlled 8× data rate (4× native ceiling = 600 sectors/s).
+    Fast8x = 2,
+    /// Flow-controlled 16× data rate (8× native ceiling = 1,200 sectors/s).
+    Fast16x = 3,
+    /// Flow-controlled maximum data production rate bounded by 32 KiB buffer/DMA handoffs.
+    Max = 4,
+}
+
+impl TdoCdSpeed {
+    /// All defined CD-ROM data speed policies in ascending order.
+    pub const ALL: [Self; 5] = [
+        Self::Native,
+        Self::Fast4x,
+        Self::Fast8x,
+        Self::Fast16x,
+        Self::Max,
+    ];
+
+    /// Above-native flow-controlled Fast CD options.
+    pub const FLOW_CONTROLLED: [Self; 4] = [Self::Fast4x, Self::Fast8x, Self::Fast16x, Self::Max];
+
+    /// Returns `true` when data production exceeds the native 2× ceiling.
+    #[must_use]
+    pub const fn is_enhanced(self) -> bool {
+        !matches!(self, Self::Native)
+    }
+
+    /// Returns `true` when flow-controlled above-native delivery is active.
+    #[must_use]
+    pub const fn flow_controlled(self) -> bool {
+        !matches!(self, Self::Native)
+    }
+
+    /// Stable option key for settings persistence and session schemas.
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Native => "native",
+            Self::Fast4x => "4x",
+            Self::Fast8x => "8x",
+            Self::Fast16x => "16x",
+            Self::Max => "max",
+        }
+    }
+
+    /// Parses a stable CD speed option key. Also accepts `"2x"` (native 3DO CD
+    /// speed, distinct from ARM `"2x"`) as an alias for [`Self::Native`], and
+    /// `"fast4x"`, `"fast8x"`, and `"fast16x"` for the accelerated speeds.
+    #[must_use]
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "native" | "2x" => Some(Self::Native),
+            "4x" | "fast4x" => Some(Self::Fast4x),
+            "8x" | "fast8x" => Some(Self::Fast8x),
+            "16x" | "fast16x" => Some(Self::Fast16x),
+            "max" => Some(Self::Max),
+            _ => None,
+        }
+    }
+
+    /// Human-readable label describing the data sector cadence.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Native => "Native (2× · 150 sectors/s)",
+            Self::Fast4x => "4× (Fast · 300 sectors/s)",
+            Self::Fast8x => "8× (Fast · 600 sectors/s)",
+            Self::Fast16x => "16× (Fast · 1,200 sectors/s)",
+            Self::Max => "As fast as possible (Fast)",
+        }
+    }
+
+    /// Exact integer data-sector production period in `TdoTimebase` ticks.
+    ///
+    /// Both `sector_150()` (`1_764_000_000` NTSC / `104_076_000_000` PAL) and
+    /// `sector_75()` are exact multiples of `256`, keeping every Fast CD period
+    /// exact on both timebase grids and independent of ARM60 overclock.
+    #[must_use]
+    pub const fn data_sector_period(self, double_speed: bool, timebase: TdoTimebase) -> u64 {
+        let native = if double_speed {
+            timebase.sector_150()
+        } else {
+            timebase.sector_75()
+        };
+        match self {
+            Self::Native => native,
+            Self::Fast4x => native / 2,
+            Self::Fast8x => native / 4,
+            Self::Fast16x => native / 8,
+            Self::Max => native / 256,
+        }
+    }
+}
+
+/// Per-board / firmware CD speed qualification record (ADR-0026, `U-1060`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TdoCdSpeedQualification {
+    /// Console row this ceiling applies to.
+    pub profile: TdoProfile,
+    /// Highest admitted flow-controlled data speed for this console row.
+    pub ceiling: TdoCdSpeed,
+    /// Admitted speeds in ascending order (always begins with `TdoCdSpeed::Native`).
+    pub qualified: &'static [TdoCdSpeed],
+    /// Explicit reason when speeds above `ceiling` (or all Fast rates) are refused.
+    pub restriction_reason: Option<&'static str>,
+}
+
+impl TdoCdSpeedQualification {
+    /// Returns `true` if `speed` does not exceed the qualified ceiling.
+    #[must_use]
+    pub const fn admits(self, speed: TdoCdSpeed) -> bool {
+        (speed as u8) <= (self.ceiling as u8)
+    }
+
+    /// Returns the explicit native-only explanation when no Fast CD rate is qualified.
+    #[must_use]
+    pub const fn native_only_reason(self) -> Option<&'static str> {
+        if matches!(self.ceiling, TdoCdSpeed::Native) {
+            self.restriction_reason
+        } else {
+            None
+        }
+    }
+}
+
+const QUALIFIED_NATIVE_ONLY: [TdoCdSpeed; 1] = [TdoCdSpeed::Native];
+const QUALIFIED_UP_TO_8X: [TdoCdSpeed; 3] =
+    [TdoCdSpeed::Native, TdoCdSpeed::Fast4x, TdoCdSpeed::Fast8x];
+
+const REASON_GOLDSTAR_8X_CEILING: &str =
+    "GoldStar GDO-101M is qualified up to 8× flow-controlled Fast CD (U-1060/U-1061).";
+const REASON_SANYO_NATIVE_ONLY: &str = "Sanyo TRY IMP-21J uses a provisional drive profile; above-native CD speeds await qualification (U-1060/U-1061).";
+const REASON_ANVIL_NATIVE_ONLY: &str = "Anvil boards use provisional LCCD drive timing; above-native CD speeds await qualification (U-1060/U-1061).";
+const REASON_FZ1E_NATIVE_ONLY: &str =
+    "Panasonic FZ-1E has no qualified stock ROM1; above-native CD speeds are unavailable (U-1060).";
+
+/// Resolves the per-board/BIOS qualified flow-controlled Fast CD ceiling (ADR-0026, `U-1060`).
+///
+/// `firmware_class` is currently reserved and ignored pending per-ROM qualification (`U-1060`).
+#[must_use]
+pub const fn tdo_cd_speed_qualification(
+    profile: TdoProfile,
+    firmware_class: TdoFirmwareClass,
+) -> TdoCdSpeedQualification {
+    let _ = firmware_class;
+    match profile {
+        TdoProfile::Fz1Usa | TdoProfile::Fz1Japan | TdoProfile::Fz10UsaEarly => {
+            TdoCdSpeedQualification {
+                profile,
+                ceiling: TdoCdSpeed::Max,
+                qualified: &TdoCdSpeed::ALL,
+                restriction_reason: None,
+            }
+        }
+        TdoProfile::GoldStarGdo101mUsa => TdoCdSpeedQualification {
+            profile,
+            ceiling: TdoCdSpeed::Fast8x,
+            qualified: &QUALIFIED_UP_TO_8X,
+            restriction_reason: Some(REASON_GOLDSTAR_8X_CEILING),
+        },
+        TdoProfile::SanyoTryJapan => TdoCdSpeedQualification {
+            profile,
+            ceiling: TdoCdSpeed::Native,
+            qualified: &QUALIFIED_NATIVE_ONLY,
+            restriction_reason: Some(REASON_SANYO_NATIVE_ONLY),
+        },
+        TdoProfile::Fz10EuropeAnvil | TdoProfile::Fz10JapanAnvil => TdoCdSpeedQualification {
+            profile,
+            ceiling: TdoCdSpeed::Native,
+            qualified: &QUALIFIED_NATIVE_ONLY,
+            restriction_reason: Some(REASON_ANVIL_NATIVE_ONLY),
+        },
+        TdoProfile::Fz1Europe => TdoCdSpeedQualification {
+            profile,
+            ceiling: TdoCdSpeed::Native,
+            qualified: &QUALIFIED_NATIVE_ONLY,
+            restriction_reason: Some(REASON_FZ1E_NATIVE_ONLY),
+        },
+    }
+}
+
+/// Qualified CD-ROM speeds in ascending order for `(profile, firmware_class)`.
+#[must_use]
+pub const fn qualified_tdo_cd_speeds(
+    profile: TdoProfile,
+    firmware_class: TdoFirmwareClass,
+) -> &'static [TdoCdSpeed] {
+    tdo_cd_speed_qualification(profile, firmware_class).qualified
+}
+
+/// Explicit native-only reason when `(profile, firmware_class)` admits `Native` alone.
+#[must_use]
+pub const fn tdo_cd_speed_native_only_reason(
+    profile: TdoProfile,
+    firmware_class: TdoFirmwareClass,
+) -> Option<&'static str> {
+    tdo_cd_speed_qualification(profile, firmware_class).native_only_reason()
+}
+
+/// Validates that `speed` is within the qualified ceiling for `(profile, firmware_class)`.
+///
+/// # Errors
+/// Returns [`TdoBootError::UnsupportedCdSpeed`] when `speed` exceeds the row's ceiling.
+pub const fn validate_tdo_cd_speed(
+    profile: TdoProfile,
+    firmware_class: TdoFirmwareClass,
+    speed: TdoCdSpeed,
+) -> Result<(), TdoBootError> {
+    let qual = tdo_cd_speed_qualification(profile, firmware_class);
+    if qual.admits(speed) {
+        Ok(())
+    } else {
+        let reason = match qual.restriction_reason {
+            Some(text) => text,
+            None => "Requested CD speed exceeds the board's qualified ceiling (U-1060).",
+        };
+        Err(TdoBootError::UnsupportedCdSpeed {
+            profile,
+            requested: speed,
+            ceiling: qual.ceiling,
+            reason,
+        })
+    }
+}
+
+/// MADAM CEL engine timing policy exposed as a construction-bound 3DO option (ADR-0026, `U-1033`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum TdoCelSpeed {
+    /// Stock per-CCB, per-packet, per-pixel, and PIXC RMW hardware timing.
+    #[default]
+    Exact = 0,
+    /// Machine-altering fast-CEL policy with reduced setup, pipeline, and write latency.
+    Fast = 1,
+}
+
+impl TdoCelSpeed {
+    /// Both CEL timing policies in option-schema order (`Exact`, `Fast`).
+    pub const ALL: [Self; 2] = [Self::Exact, Self::Fast];
+
+    /// Returns `true` when the machine-altering fast-CEL policy is active.
+    #[must_use]
+    pub const fn is_fast(self) -> bool {
+        matches!(self, Self::Fast)
+    }
+
+    /// Matching `top-madam` CEL timing policy.
+    #[must_use]
+    pub const fn madam_policy(self) -> CelTimingPolicy {
+        match self {
+            Self::Exact => CelTimingPolicy::Exact,
+            Self::Fast => CelTimingPolicy::Fast,
+        }
+    }
+
+    /// Stable option key for settings persistence and session schemas.
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Exact => "exact",
+            Self::Fast => "fast",
+        }
+    }
+
+    /// Parses a stable CEL speed option key. Also accepts `"stock"` as an alias
+    /// for [`Self::Exact`].
+    #[must_use]
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "exact" | "stock" => Some(Self::Exact),
+            "fast" => Some(Self::Fast),
+            _ => None,
+        }
+    }
+
+    /// Human-readable option label.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Exact => "Exact (Stock)",
+            Self::Fast => "Fast (Reduced latency)",
+        }
+    }
+}
+
 /// Construction-bound 3DO machine configuration.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TdoConfig {
@@ -251,19 +734,59 @@ pub struct TdoConfig {
     pub profile: TdoProfile,
     /// ARM60 + MADAM/CLIO B-clock multiplier (defaults to stock 1×).
     pub multiplier: TdoClockMultiplier,
+    /// Emulated CD-ROM data sector production speed (defaults to Native 2× ceiling).
+    pub cd_speed: TdoCdSpeed,
+    /// MADAM CEL engine timing policy (defaults to Exact hardware timing).
+    pub cel_speed: TdoCelSpeed,
     /// Durable power-on seed bound into machine identity.
     pub seed: u64,
 }
 
 impl TdoConfig {
-    /// Stock 1× configuration for `profile` with the default deterministic seed.
+    /// Stock 1× configuration for `profile` with Native CD, Exact CEL, and the
+    /// default deterministic seed.
     #[must_use]
     pub const fn stock(profile: TdoProfile) -> Self {
         Self {
             profile,
             multiplier: TdoClockMultiplier::X1,
+            cd_speed: TdoCdSpeed::Native,
+            cel_speed: TdoCelSpeed::Exact,
             seed: DEFAULT_SEED,
         }
+    }
+
+    /// Returns a copy with an ADR-0026 range-checked ARM60 clock multiplier.
+    ///
+    /// # Errors
+    /// Propagates [`TdoClockMultiplierError`] for underclocks, `11/10`, or
+    /// out-of-range ratios.
+    pub fn with_multiplier_ratio(mut self, ratio: Ratio) -> Result<Self, TdoClockMultiplierError> {
+        self.multiplier = TdoClockMultiplier::try_from_ratio(ratio)?;
+        Ok(self)
+    }
+
+    /// Returns a copy with `cd_speed` selected.
+    #[must_use]
+    pub const fn with_cd_speed(mut self, cd_speed: TdoCdSpeed) -> Self {
+        self.cd_speed = cd_speed;
+        self
+    }
+
+    /// Returns a copy with `cel_speed` selected.
+    #[must_use]
+    pub const fn with_cel_speed(mut self, cel_speed: TdoCelSpeed) -> Self {
+        self.cel_speed = cel_speed;
+        self
+    }
+
+    /// Validates construction-bound options against the console profile and firmware class.
+    ///
+    /// # Errors
+    /// Rejects a CD speed above the profile's qualified ceiling with
+    /// [`TdoBootError::UnsupportedCdSpeed`].
+    pub const fn validate(self, firmware_class: TdoFirmwareClass) -> Result<(), TdoBootError> {
+        validate_tdo_cd_speed(self.profile, firmware_class, self.cd_speed)
     }
 }
 
@@ -292,6 +815,13 @@ pub enum TdoBootError {
     Rom1DigestMismatch,
     /// ROM2 SHA-1 digest did not match the selected profile's Kanji bank.
     Rom2DigestMismatch,
+    /// Requested CD speed exceeds the profile/firmware qualified ceiling.
+    UnsupportedCdSpeed {
+        profile: TdoProfile,
+        requested: TdoCdSpeed,
+        ceiling: TdoCdSpeed,
+        reason: &'static str,
+    },
     /// Underlying `top-state` container validation error.
     State(StateError),
 }
@@ -319,6 +849,15 @@ impl fmt::Display for TdoBootError {
             }
             Self::Rom1DigestMismatch => f.write_str("3DO ROM1 SHA-1 does not match profile"),
             Self::Rom2DigestMismatch => f.write_str("3DO ROM2 SHA-1 does not match profile"),
+            Self::UnsupportedCdSpeed {
+                profile,
+                requested,
+                ceiling,
+                reason,
+            } => write!(
+                f,
+                "3DO CD speed {requested:?} is unsupported on {profile:?} (ceiling {ceiling:?}): {reason}"
+            ),
             Self::State(err) => write!(f, "3DO state error: {err:?}"),
         }
     }

@@ -1,0 +1,6 @@
+                                .org $C000
+0C000                           Reset:
+0C000 A9 01                       lda #1
+0C002                           @next:
+0C002 4C 02 C0                    jmp @next
+0C005

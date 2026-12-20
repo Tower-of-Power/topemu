@@ -31,21 +31,25 @@ use std::{
 use top_runtime::{Event, FrameReceiver, Runtime, config::Config};
 use top_session::{DebugSession, Format, MdLoadError, MdSettings};
 
-const USAGE_HELP: &str = "Usage: topemu [ROM] [--gdb [ADDR]] [--gdb-read-only] [--living-room]\n       \
+const USAGE_HELP: &str = "Usage: topemu [ROM] [--gdb [ADDR]] [--gdb-read-only] [--living-room] [--core PATH]\n       \
 topemu --headless --script FILE\n       \
+topemu --headless-libretro CORE [ROM] [--fields N]\n       \
 topemu --headless-mega-cd BIOS [FIELDS] [--region usa|europe|japan]\n       \
 topemu --headless-cd ROM CUE|- BIOS [FIELDS]\n       \
 topemu --headless ROM --device megasd [--cue PATH] [--firmware 1.03|1.04]\n       \
 topemu --headless ROM --device m92 [--cue PATH] [--fields N]\n       \
 topemu --headless XBAND --xband-game GAME [--fields N] [--no-offline-modem] [--keyboard]";
 
-const USAGE_INLINE: &str = "usage: topemu [ROM] [--gdb [ADDR]] [--gdb-read-only] [--living-room], \
+const USAGE_INLINE: &str = "usage: topemu [ROM] [--gdb [ADDR]] [--gdb-read-only] [--living-room] [--core PATH], \
 topemu --headless --script FILE, \
+topemu --headless-libretro CORE [ROM] [--fields N], \
 topemu --headless-mega-cd BIOS [FIELDS] [--region usa|europe|japan], \
 topemu --headless-cd ROM CUE|- BIOS [FIELDS], \
 topemu --headless ROM --device megasd [--cue PATH] [--firmware 1.03|1.04], \
 topemu --headless ROM --device m92 [--cue PATH] [--fields N], \
 or topemu --headless XBAND --xband-game GAME [--fields N] [--no-offline-modem] [--keyboard]";
+
+const DEFAULT_HEADLESS_LIBRETRO_FIELDS: u32 = 60;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct GdbLaunch {
@@ -56,6 +60,7 @@ pub(crate) struct GdbLaunch {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct DesktopArgs {
     pub rom: Option<PathBuf>,
+    pub core: Option<PathBuf>,
     pub gdb: Option<GdbLaunch>,
     /// `--living-room`: start in the living room, full screen (UX-D5,
     /// ADR-0024 §10), whatever the "Start in living room" setting says.
@@ -106,6 +111,7 @@ pub(crate) fn parse_desktop_args(args: &[OsString]) -> io::Result<DesktopArgs> {
     }
 
     let mut rom: Option<PathBuf> = None;
+    let mut core: Option<PathBuf> = None;
     let mut gdb_seen = false;
     let mut gdb_addr: Option<SocketAddr> = None;
     let mut gdb_read_only = false;
@@ -116,6 +122,30 @@ pub(crate) fn parse_desktop_args(args: &[OsString]) -> io::Result<DesktopArgs> {
         let arg = &args[index];
         index += 1;
         if let Some(text) = arg.to_str() {
+            if text == "--core" {
+                if core.is_some() {
+                    return Err(io::Error::other("core: --core may only be specified once"));
+                }
+                let Some(next) = args.get(index) else {
+                    return Err(io::Error::other("core: --core requires a path"));
+                };
+                if next.to_string_lossy().starts_with('-') {
+                    return Err(io::Error::other("core: --core requires a path"));
+                }
+                core = Some(PathBuf::from(next));
+                index += 1;
+                continue;
+            }
+            if let Some(path_text) = text.strip_prefix("--core=") {
+                if core.is_some() {
+                    return Err(io::Error::other("core: --core may only be specified once"));
+                }
+                if path_text.is_empty() {
+                    return Err(io::Error::other("core: --core requires a path"));
+                }
+                core = Some(PathBuf::from(path_text));
+                continue;
+            }
             if text == "--gdb" {
                 if gdb_seen {
                     return Err(io::Error::other("gdb: --gdb may only be specified once"));
@@ -196,9 +226,66 @@ pub(crate) fn parse_desktop_args(args: &[OsString]) -> io::Result<DesktopArgs> {
     };
     Ok(DesktopArgs {
         rom,
+        core,
         gdb,
         living_room,
     })
+}
+
+pub(crate) fn parse_headless_libretro_args(
+    args: &[OsString],
+) -> io::Result<(PathBuf, Option<PathBuf>, u32)> {
+    let mut core: Option<PathBuf> = None;
+    let mut rom: Option<PathBuf> = None;
+    let mut fields: Option<u32> = None;
+    let mut index = 0;
+    while index < args.len() {
+        let arg = &args[index];
+        index += 1;
+        if let Some(text) = arg.to_str() {
+            if text == "--fields" {
+                if fields.is_some() {
+                    return Err(io::Error::other("--fields may only be specified once"));
+                }
+                let Some(value) = args.get(index) else {
+                    return Err(io::Error::other("--fields requires a number"));
+                };
+                index += 1;
+                let parsed = value
+                    .to_string_lossy()
+                    .parse()
+                    .map_err(|_| io::Error::other("FIELDS must be a number"))?;
+                fields = Some(parsed);
+                continue;
+            }
+            if let Some(value) = text.strip_prefix("--fields=") {
+                if fields.is_some() {
+                    return Err(io::Error::other("--fields may only be specified once"));
+                }
+                let parsed = value
+                    .parse()
+                    .map_err(|_| io::Error::other("FIELDS must be a number"))?;
+                fields = Some(parsed);
+                continue;
+            }
+            if text.starts_with('-') {
+                return Err(io::Error::other("Expected CORE [ROM] [--fields N]"));
+            }
+        }
+        if core.is_none() {
+            core = Some(PathBuf::from(arg));
+        } else if rom.is_none() {
+            rom = Some(PathBuf::from(arg));
+        } else {
+            return Err(io::Error::other("Expected CORE [ROM] [--fields N]"));
+        }
+    }
+    let core = core.ok_or_else(|| io::Error::other("Expected CORE [ROM] [--fields N]"))?;
+    Ok((
+        core,
+        rom,
+        fields.unwrap_or(DEFAULT_HEADLESS_LIBRETRO_FIELDS),
+    ))
 }
 
 fn main() -> ExitCode {
@@ -229,6 +316,10 @@ fn run() -> io::Result<()> {
         }
         [mode, option, path] if mode == "--headless" && option == "--script" => {
             headless::run(Path::new(path))
+        }
+        [mode, rest @ ..] if mode == "--headless-libretro" => {
+            let (core, rom, fields) = parse_headless_libretro_args(rest)?;
+            headless::run_libretro(&core, rom.as_deref(), fields)
         }
         [mode, bios, rest @ ..] if mode == "--headless-mega-cd" => {
             let (fields, region) = match rest {
@@ -356,6 +447,7 @@ pub(crate) struct GameRuntime {
     tag: u64,
     diagnostic_log: Option<diagnostic_log::Log>,
     media: Option<top_session::MountedMedia>,
+    hosted_snapshot: Option<top_runtime::libretro::HostedCoreSnapshot>,
 }
 
 impl GameRuntime {
@@ -366,6 +458,25 @@ impl GameRuntime {
             tag: 0,
             diagnostic_log: None,
             media: None,
+            hosted_snapshot: None,
+        }
+    }
+
+    #[cfg(any(unix, windows))]
+    fn new_libretro(
+        (runtime, frames, snapshot): (
+            Runtime,
+            FrameReceiver,
+            top_runtime::libretro::HostedCoreSnapshot,
+        ),
+    ) -> Self {
+        Self {
+            runtime,
+            frames,
+            tag: 0,
+            diagnostic_log: None,
+            media: None,
+            hosted_snapshot: Some(snapshot),
         }
     }
 
@@ -513,6 +624,7 @@ mod cli_tests {
             parse(&["game.md"]).unwrap(),
             DesktopArgs {
                 rom: Some(PathBuf::from("game.md")),
+                core: None,
                 gdb: None,
                 living_room: false,
             }
@@ -526,6 +638,7 @@ mod cli_tests {
             parse(&["game.md", "--gdb"]).unwrap(),
             DesktopArgs {
                 rom: Some(PathBuf::from("game.md")),
+                core: None,
                 gdb: Some(GdbLaunch {
                     addr: default_addr,
                     config: GdbConfig { allow_writes: true },
@@ -537,6 +650,7 @@ mod cli_tests {
             parse(&["--gdb"]).unwrap(),
             DesktopArgs {
                 rom: None,
+                core: None,
                 gdb: Some(GdbLaunch {
                     addr: default_addr,
                     config: GdbConfig { allow_writes: true },
@@ -548,6 +662,7 @@ mod cli_tests {
             parse(&["game.md", "--gdb", "127.0.0.1:0", "--gdb-read-only"]).unwrap(),
             DesktopArgs {
                 rom: Some(PathBuf::from("game.md")),
+                core: None,
                 gdb: Some(GdbLaunch {
                     addr: "127.0.0.1:0".parse().unwrap(),
                     config: GdbConfig {
@@ -561,6 +676,7 @@ mod cli_tests {
             parse(&["--gdb", "127.0.0.1:2345", "game.md"]).unwrap(),
             DesktopArgs {
                 rom: Some(PathBuf::from("game.md")),
+                core: None,
                 gdb: Some(GdbLaunch {
                     addr: default_addr,
                     config: GdbConfig { allow_writes: true },
@@ -572,6 +688,7 @@ mod cli_tests {
             parse(&["--gdb", "game.md"]).unwrap(),
             DesktopArgs {
                 rom: Some(PathBuf::from("game.md")),
+                core: None,
                 gdb: Some(GdbLaunch {
                     addr: default_addr,
                     config: GdbConfig { allow_writes: true },
@@ -583,6 +700,7 @@ mod cli_tests {
             parse(&["--gdb", "--gdb-read-only", "game.md"]).unwrap(),
             DesktopArgs {
                 rom: Some(PathBuf::from("game.md")),
+                core: None,
                 gdb: Some(GdbLaunch {
                     addr: default_addr,
                     config: GdbConfig {
@@ -596,6 +714,7 @@ mod cli_tests {
             parse(&["--gdb=[::1]:0", "game.md"]).unwrap(),
             DesktopArgs {
                 rom: Some(PathBuf::from("game.md")),
+                core: None,
                 gdb: Some(GdbLaunch {
                     addr: "[::1]:0".parse().unwrap(),
                     config: GdbConfig { allow_writes: true },
@@ -634,6 +753,7 @@ mod cli_tests {
             parse(&["--living-room"]).unwrap(),
             DesktopArgs {
                 rom: None,
+                core: None,
                 gdb: None,
                 living_room: true,
             }
@@ -642,6 +762,7 @@ mod cli_tests {
             parse(&["game.md", "--living-room"]).unwrap(),
             DesktopArgs {
                 rom: Some(PathBuf::from("game.md")),
+                core: None,
                 gdb: None,
                 living_room: true,
             }
@@ -661,5 +782,91 @@ mod cli_tests {
         assert!(USAGE_HELP.contains("topemu [ROM] [--gdb [ADDR]] [--gdb-read-only]"));
         assert!(USAGE_INLINE.contains("--gdb [ADDR]"));
         assert!(USAGE_INLINE.contains("--gdb-read-only"));
+        assert!(USAGE_HELP.contains("[--core PATH]"));
+        assert!(USAGE_INLINE.contains("[--core PATH]"));
+        assert!(USAGE_HELP.contains("--headless-libretro CORE [ROM] [--fields N]"));
+        assert!(USAGE_INLINE.contains("--headless-libretro CORE [ROM] [--fields N]"));
+    }
+
+    #[test]
+    fn desktop_args_core_flag_and_headless_libretro_parsing() {
+        assert_eq!(
+            parse(&["--core", "cores/example.so"]).unwrap(),
+            DesktopArgs {
+                rom: None,
+                core: Some(PathBuf::from("cores/example.so")),
+                gdb: None,
+                living_room: false,
+            }
+        );
+        assert_eq!(
+            parse(&["--core", "cores/example.so", "game.rom"]).unwrap(),
+            DesktopArgs {
+                rom: Some(PathBuf::from("game.rom")),
+                core: Some(PathBuf::from("cores/example.so")),
+                gdb: None,
+                living_room: false,
+            }
+        );
+        assert_eq!(
+            parse(&["--core=cores/example.so", "game.rom"]).unwrap(),
+            DesktopArgs {
+                rom: Some(PathBuf::from("game.rom")),
+                core: Some(PathBuf::from("cores/example.so")),
+                gdb: None,
+                living_room: false,
+            }
+        );
+        for bad in [
+            &["--core"][..],
+            &["--core="],
+            &["--core", "--living-room"],
+            &["--core", "a.so", "--core", "b.so"],
+        ] {
+            assert!(parse(bad).is_err(), "expected error for {bad:?}");
+        }
+
+        let parse_hl = |items: &[&str]| {
+            let args: Vec<OsString> = items.iter().map(OsString::from).collect();
+            parse_headless_libretro_args(&args)
+        };
+        assert_eq!(
+            parse_hl(&["core.so"]).unwrap(),
+            (
+                PathBuf::from("core.so"),
+                None,
+                DEFAULT_HEADLESS_LIBRETRO_FIELDS
+            )
+        );
+        assert_eq!(
+            parse_hl(&["core.so", "game.bin"]).unwrap(),
+            (
+                PathBuf::from("core.so"),
+                Some(PathBuf::from("game.bin")),
+                DEFAULT_HEADLESS_LIBRETRO_FIELDS,
+            )
+        );
+        assert_eq!(
+            parse_hl(&["core.so", "game.bin", "--fields", "12"]).unwrap(),
+            (
+                PathBuf::from("core.so"),
+                Some(PathBuf::from("game.bin")),
+                12
+            )
+        );
+        assert_eq!(
+            parse_hl(&["core.so", "--fields=5"]).unwrap(),
+            (PathBuf::from("core.so"), None, 5)
+        );
+        for bad in [
+            &[][..],
+            &["core.so", "--fields"],
+            &["core.so", "--fields", "abc"],
+            &["core.so", "--fields", "1", "--fields", "2"],
+            &["core.so", "a.bin", "b.bin"],
+            &["core.so", "--unknown"],
+        ] {
+            assert!(parse_hl(bad).is_err(), "expected error for {bad:?}");
+        }
     }
 }

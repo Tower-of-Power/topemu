@@ -529,6 +529,7 @@ mod joy;
 mod machine;
 mod nrom;
 mod ppu_regs;
+mod ppu_view;
 mod profile;
 mod scheduler;
 mod state;
@@ -575,6 +576,7 @@ pub use top_cart::nes::{
 pub use top_ppu::{
     DotClass, NesVideoEvidence, NesVideoMetadata, PpuRevision, carrier_phase_at_dot, nesv_digest,
 };
+pub use top_time::NesTimingProfile;
 
 pub use apu_stub::ApuFrameState;
 pub use board::NesBoard;
@@ -591,6 +593,7 @@ pub use joy::{JoyButton, JoyPortsState};
 pub use machine::{NesMachine, NesPowerOnError, NesRasterPosition, RicohCpu};
 pub use nrom::{Mirroring, NromCart, NromLoadError, NromPrgRamPolicy};
 pub use ppu_regs::PpuRegState;
+pub use ppu_view::{NesChrBankMap, NesChrBankSelect, NesPpuSnapshot, physical_nametable_pages};
 pub use profile::{NesConfig, NesConsoleProfile, PowerOnRamPattern};
 pub use scheduler::{NesFrameRun, NesFrameSteps, NesFrameWorkspace};
 pub use state::{

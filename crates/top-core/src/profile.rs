@@ -49,10 +49,11 @@ pub enum Stage {
     SnesPpu,
     SnesSmp,
     SnesDsp,
+    NesVideo,
 }
 
 impl Stage {
-    pub const ALL: [Self; 44] = [
+    pub const ALL: [Self; 45] = [
         Self::M68000,
         Self::Z80,
         Self::Video,
@@ -97,6 +98,7 @@ impl Stage {
         Self::SnesPpu,
         Self::SnesSmp,
         Self::SnesDsp,
+        Self::NesVideo,
     ];
 
     #[must_use]
@@ -146,6 +148,7 @@ impl Stage {
             Self::SnesPpu => "S-PPU",
             Self::SnesSmp => "S-SMP (SPC700)",
             Self::SnesDsp => "S-DSP",
+            Self::NesVideo => "NES video (palette, crop, NTSC)",
         }
     }
 
@@ -165,7 +168,7 @@ impl Stage {
             Self::Fm => "operator slots",
             Self::Psg => "master ticks",
             Self::Mix | Self::NgcdMix | Self::NgpMix => "PCM frames",
-            Self::LspcRender | Self::K2geRender => "scanlines",
+            Self::LspcRender | Self::K2geRender | Self::NesVideo => "scanlines",
             Self::T6w28 => "PSG visits",
             Self::NgpMcu => "device updates",
             Self::Svp => "DSP edges",

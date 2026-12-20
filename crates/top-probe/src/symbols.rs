@@ -14,7 +14,9 @@ use gimli::{Dwarf, EndianSlice, RunTimeEndian, Section};
 
 mod asm68k;
 mod cc65;
+pub(crate) mod ld65;
 mod lyxass;
+pub mod nes;
 mod newcc65;
 mod sdcc;
 mod source;
@@ -23,6 +25,7 @@ mod z80;
 pub use source::SourceLines;
 
 type DwarfReader<'a> = EndianSlice<'a, RunTimeEndian>;
+pub(crate) const EM_MOS: u16 = 0x1966;
 const MAX_LINE_SECTION: usize = 4 * 1024 * 1024;
 const DWARF32_TOMBSTONE: u64 = u32::MAX as u64 - 1;
 
@@ -600,13 +603,18 @@ impl Symbols {
                 .is_some();
         let mut lines = Ok(SourceLines::default());
         let elf_entries = entries.len();
-        let imported = dwarf_symbols(elf, gather_lines.then_some(&mut lines), |address, name| {
-            if discarded_dwarf_address(address, zero_is_mapped) {
-                Ok(())
-            } else {
-                add_entry(entries, cpu, address, name)
-            }
-        });
+        let imported = dwarf_symbols(
+            elf,
+            gather_lines.then_some(&mut lines),
+            Some,
+            |address, name| {
+                if discarded_dwarf_address(address, zero_is_mapped) {
+                    Ok(())
+                } else {
+                    add_entry(entries, cpu, address, name)
+                }
+            },
+        );
         if !gather_lines {
             imported?;
             self.set_source_diagnostic(None);
@@ -680,6 +688,7 @@ fn compressed_dwarf_section<'a>(elf: &ElfBytes<'a, AnyEndian>) -> Result<Option<
 fn dwarf_symbols(
     elf: &ElfBytes<AnyEndian>,
     mut lines: Option<&mut Result<SourceLines, String>>,
+    project_line: impl Fn((u32, u32)) -> Option<(u32, u32)>,
     mut add: impl FnMut(u64, &str) -> Result<(), String>,
 ) -> Result<(), String> {
     let endian = match elf.ehdr.endianness {
@@ -705,7 +714,7 @@ fn dwarf_symbols(
             && let Ok(table) = result
             && let Some(program) = unit.line_program.take()
             && programs.insert(program.header().offset().0)
-            && let Err(error) = table.read_program(&dwarf, &unit, program)
+            && let Err(error) = table.read_program(&dwarf, &unit, program, &project_line)
         {
             **result = Err(error);
         }

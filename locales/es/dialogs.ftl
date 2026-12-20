@@ -60,10 +60,22 @@ dialog-lynx-geometry-body = Esta imagen .lyx sin cabecera de { $bytes } bytes en
 
 ## Hosted libretro core picker dialog (E3.8-2).
 
+# Context: Title of the modal dialog asking which libretro core to launch a ROM with; $title is the ROM title. Room: one line.
 dialog-libretro-picker-title = Elegir núcleo libretro para { $title }
+# Context: Subtitle under the picker title when the file has an extension; $extension is without leading dot (e.g. "nes"). Room: one line.
 dialog-libretro-picker-subtitle = Selecciona un núcleo libretro para abrir este archivo .{ $extension }.
+# Context: Subtitle under the picker title when the file has no extension. Room: one line.
 dialog-libretro-picker-subtitle-generic = Selecciona un núcleo libretro para abrir este archivo.
+# Context: Empty state in the core picker when no installed core matches the file. Room: two lines.
 dialog-libretro-picker-empty = No se encontraron núcleos libretro compatibles. Elige Buscar núcleo… para seleccionar un archivo de núcleo.
+# Context: Checkbox in the core picker to save the selected core as default for this extension; $extension is without leading dot. Room: one line.
 dialog-libretro-picker-remember = Recordar este núcleo para archivos .{ $extension }
+# Context: Secondary button in the core picker that opens a file dialog for a core binary. Room: ~20 characters.
 dialog-libretro-picker-browse = Buscar núcleo…
+# Context: Primary button in the core picker that starts the ROM with the chosen core. Room: ~12 characters.
 dialog-libretro-picker-launch = Iniciar
+
+## NES / Famicom board ambiguity dialog (#690).
+
+dialog-nes-board-title = Elegir placa de cartucho para { $title }
+dialog-nes-board-body = Esta imagen antigua de cartucho coincide con más de una placa ({ $reason }). Elige su placa para iniciarlo.

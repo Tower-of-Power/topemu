@@ -121,7 +121,26 @@ fn tdo_and_three_way_ambiguity_surface_cleanly_in_library_and_open() {
         .stage(&top_content::Source::file(&tdo_iso))
         .err()
         .unwrap();
-    assert!(tdo_refusal.problem.summary.contains("3DO disc launch"));
+    assert_eq!(
+        tdo_refusal.problem.firmware_system,
+        Some(top_ui::game_list::System::Tdo)
+    );
+    assert!(tdo_refusal.problem.summary.contains("panafz1.bin"));
+    let row = scan
+        .games
+        .iter()
+        .find(|row| row.source.path == tdo_iso)
+        .unwrap();
+    assert_eq!(row.title(), "APP3DO");
+    let game_key = tdo_refusal.key.as_deref().unwrap();
+    assert!(crate::launch::tdo::game_key(game_key));
+    let probe = crate::launch::ngcd::probe(
+        &tdo_iso,
+        &top_content::ImportOptions::new(),
+        &crate::launch::ngcd::stream_options(&app.folders, &app.config.settings),
+    )
+    .unwrap();
+    assert_eq!(crate::launch::tdo::disc_key(&probe.disc), game_key);
 
     app.open(&triple_iso).unwrap();
     let (source, imported, problem) = app.disc_prompt.take().unwrap();
@@ -132,7 +151,7 @@ fn tdo_and_three_way_ambiguity_surface_cleanly_in_library_and_open() {
         app.loading.is_none()
     });
     assert!(app.disc_prompt.is_none());
-    assert!(app.dialog.as_ref().unwrap().lines[0].contains("3DO disc launch"));
+    assert!(app.dialog.as_ref().unwrap().lines[0].contains("panafz1.bin"));
 }
 
 #[test]

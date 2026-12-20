@@ -123,6 +123,9 @@ impl Panel<'_> {
                 ui.label(text::HEADING.paragraph(&game.title));
                 ui.horizontal_wrapped(|ui| {
                     Chip::new(short, Tone::Neutral).small().show(ui);
+                    if let Some(console) = &game.details.console_badge {
+                        Chip::new(console, Tone::Accent).small().show(ui);
+                    }
                     if game.details.sgb_enhanced {
                         let sgb = t!("library-badge-sgb-enhanced");
                         Chip::new(&sgb, Tone::Accent).small().show(ui);
@@ -942,9 +945,11 @@ fn report_system(system: System) -> (&'static str, &'static str) {
         System::Atari2600 => ("2600", ""),
         System::GameBoy => ("GB", "sys:gb"),
         System::GameBoyColor => ("GBC", "sys:gbc"),
+        System::Nes => ("NES", "sys:nes"),
         System::Snes => ("SNES", "sys:snes"),
         System::Lynx => ("LYNX", "sys:lynx"),
         System::NeoGeo => ("NEO", "sys:neogeo"),
+        System::Tdo => ("3DO", "sys:tdo"),
         System::NeoGeoCd => ("NGCD", "sys:ngcd"),
         System::NeoGeoPocket => ("NGP", "sys:ngp"),
         System::NeoGeoPocketColor => ("NGPC", "sys:ngpc"),
@@ -1032,6 +1037,11 @@ mod tests {
     #[test]
     fn snes_reports_use_the_games_repository_label() {
         assert_eq!(report_system(System::Snes), ("SNES", "sys:snes"));
+    }
+
+    #[test]
+    fn nes_reports_use_the_games_repository_label() {
+        assert_eq!(report_system(System::Nes), ("NES", "sys:nes"));
     }
 
     #[test]

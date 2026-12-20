@@ -741,6 +741,7 @@ impl Machine {
             &mut BoardBus {
                 strobe: bus,
                 faults: None,
+                events: None,
             },
             &mut (),
             (),
@@ -763,6 +764,12 @@ impl Machine {
         }
         if self.state.reset == Some(now) {
             self.reset(now);
+            if let Some(events) = bus.events.as_deref_mut() {
+                events.push(
+                    self.event_beam()
+                        .event(Time::snes_master(now), super::RasterEventKind::Reset),
+                );
+            }
             return;
         }
         self.catch_up_nec_master(now);
@@ -773,7 +780,7 @@ impl Machine {
         if let (Some(gsu), Some(mut chip_bus)) = (&mut self.state.gsu, self.cart.gsu_bus_mut()) {
             gsu.tick(&mut chip_bus);
         }
-        self.tick_devices(now, video, hooks);
+        self.tick_devices(now, video, hooks, bus.events.as_deref_mut());
         if self.state.refresh_remaining != 0 {
             self.state.refresh_remaining -= 1;
             return;
@@ -896,7 +903,14 @@ impl Machine {
         )
     }
 
-    fn tick_devices<H: Hooks>(&mut self, now: u64, video: &mut dyn PixelSink, hooks: H) {
+    fn tick_devices<H: Hooks>(
+        &mut self,
+        now: u64,
+        video: &mut dyn PixelSink,
+        hooks: H,
+        events: Option<&mut alloc::vec::Vec<super::RasterEvent>>,
+    ) {
+        use super::{RasterEventKind, events::EventBeam};
         let s = &mut self.state;
         if now != s.line_start {
             s.raster.advance(self.board);
@@ -904,6 +918,7 @@ impl Machine {
                 s.line_start = now;
             }
         }
+        let external = events.is_some() && s.ppu.external_latch_due(&s.raster);
         {
             let _ppu = hooks.scope(Stage::SnesPpu);
             if s.raster.h % 4 == 0 {
@@ -912,8 +927,34 @@ impl Machine {
             s.ppu
                 .tick_clock(s.raster.inner_mut(), &self.ppu_ram, now, video);
         }
-        s.io.tick_light_gun(&mut s.raster);
+        let gun = s.io.tick_light_gun(&mut s.raster);
+        let before = events.as_ref().map(|_| (s.io.nmi_pending, s.io.irq_pin));
         s.io.tick(s.raster, now);
+        if let (Some(events), Some((nmi, irq))) = (events, before) {
+            let mut emit = |kind| {
+                let beam = EventBeam::new(s.raster, self.board.pal());
+                events.push(beam.event(Time::snes_master(now), kind));
+            };
+            if s.raster.h == 0 {
+                match s.raster.v {
+                    0 => emit(RasterEventKind::FieldStart),
+                    1 => emit(RasterEventKind::FieldTiming),
+                    _ => {}
+                }
+            }
+            for _ in 0..(u8::from(external) + u8::from(gun)) {
+                emit(RasterEventKind::Latch {
+                    source: super::LatchSource::External,
+                    access: None,
+                });
+            }
+            if !nmi && s.io.nmi_pending {
+                emit(RasterEventKind::NmiAssert(None));
+            }
+            if !irq && s.io.irq_pin {
+                emit(RasterEventKind::IrqAssert);
+            }
+        }
         s.dma
             .sample_hdma(now, s.line_start, s.raster, self.board.cpu());
         if s.raster.h == refresh_offset(self.board, s.line_start) {

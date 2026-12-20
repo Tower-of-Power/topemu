@@ -17,6 +17,8 @@ pub enum WorkspaceCommand {
     ClearNeoFaults,
     NeoEvents(bool),
     ClearNeoEvents,
+    SnesEvents(bool),
+    ClearSnesEvents,
     A2600Events(bool),
     ClearA2600Events,
     A2600Faults(bool),
@@ -82,6 +84,13 @@ pub enum WorkspaceCommand {
     ClearLynxEvents,
     /// Configure opt-in Game Boy homebrew debug console hooks (`ld b,b` / `ld d,d`).
     GbConsole(super::GbConsoleConfig),
+    /// Presentation-only SNES PPU layer visibility mask (`#959`).
+    SnesPpuLayerMask(super::SnesPpuLayerMask),
+    /// Admitted 15-bit BGR555 CGRAM palette edit through `docs/debug-mutation.md` (`#959`).
+    SnesPpuEditCgram {
+        index: u8,
+        bgr555: u16,
+    },
 }
 
 impl WorkspaceCommand {
@@ -99,6 +108,7 @@ impl WorkspaceCommand {
                 | Self::Search(_)
                 | Self::Refine(_)
                 | Self::NeoSystemDebugDips(_)
+                | Self::SnesPpuEditCgram { .. }
         )
     }
 
@@ -140,6 +150,8 @@ impl WorkspaceCommand {
             Self::ClearNeoFaults => probe.clear_neo_faults(),
             Self::NeoEvents(on) => probe.set_neo_events(on),
             Self::ClearNeoEvents => probe.clear_neo_events(),
+            Self::SnesEvents(on) => probe.set_snes_events(on),
+            Self::ClearSnesEvents => probe.clear_snes_events(),
             Self::A2600Events(on) => probe.set_a2600_events(on),
             Self::ClearA2600Events => probe.clear_a2600_events(),
             Self::GbEvents(on) => probe.set_gb_events(on),
@@ -181,6 +193,8 @@ impl WorkspaceCommand {
             Self::ClearYm2610VgmCapture => probe.clear_ym2610_vgm_capture(),
             Self::NeoSystemLiveDips(dips) => probe.neogeo_set_live_dips(dips),
             Self::NeoSystemDebugDips(values) => probe.neogeo_write_debug_dips(values),
+            Self::SnesPpuLayerMask(mask) => probe.set_snes_ppu_layer_mask(mask),
+            Self::SnesPpuEditCgram { index, bgr555 } => probe.snes_ppu_edit_cgram(index, bgr555),
         }
     }
 }

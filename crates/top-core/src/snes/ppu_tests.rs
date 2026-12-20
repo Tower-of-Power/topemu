@@ -1042,3 +1042,47 @@ fn av_prefix_staging_internal_stop_replay_vs_incomplete_external_file_restore() 
     assert!(f1_pub.video_digest.is_some());
     assert!(f1_pub.audio_digest.is_some());
 }
+
+#[test]
+fn raster_capture_preserves_field_digests_and_observes_an_external_latch() {
+    use crate::snes::{DebugObserver, LatchSource, RasterEvent, RasterEventKind};
+
+    #[derive(Default)]
+    struct Capture(Vec<RasterEvent>);
+
+    impl DebugObserver for Capture {
+        fn wants_raster_events(&self) -> bool {
+            true
+        }
+
+        fn raster_event(&mut self, event: RasterEvent) {
+            self.0.push(event);
+        }
+    }
+
+    let run = |observer: &mut dyn DebugObserver| {
+        let mut system = ppu_fixture(&[0xdb]);
+        assert!(system.snes_schedule_external_latch(2, 400));
+        let mut stage = SnesAvStage::new();
+        assert!(matches!(
+            stage.run_field(&mut system, DebugRequest::default(), observer),
+            StopOutcome::Reached(_)
+        ));
+        let field = stage.finish(&system).unwrap();
+        (
+            field.video_digest.unwrap(),
+            field.audio_digest.unwrap(),
+            positional_bytes(&system),
+        )
+    };
+    let mut capture = Capture::default();
+    assert_eq!(run(&mut ()), run(&mut capture));
+    assert!(capture.0.iter().any(|event| {
+        event.kind
+            == RasterEventKind::Latch {
+                source: LatchSource::External,
+                access: None,
+            }
+            && (event.beam.line, event.beam.dot) == (2, 100)
+    }));
+}
