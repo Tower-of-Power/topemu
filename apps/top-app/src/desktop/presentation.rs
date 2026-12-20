@@ -19,8 +19,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
     }
 
-    /// Follow the preset in effect for the running game, or the global one.
-    /// The event loop moves the window between presenters (Q88).
+    /// Follow the preset in effect for the running game on its system, or
+    /// the legacy global one with no game (#1223: the one resolver the
+    /// settings window reads too). The event loop moves the window between
+    /// presenters (Q88).
     pub(super) fn refresh_shader(&mut self) {
         let game = self.game.as_ref().map(|game| game.key.as_str());
         let family = self.game.as_ref().filter(|game| !game.ngcd).map(|game| {
@@ -36,7 +38,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         } else {
             shading::dither_chosen(&self.config.settings, game, family)
         };
-        let choice = shading::chosen(&self.config.settings, game);
+        let system = self.game.as_ref().map(super::settings_ui::running_system);
+        let choice = shading::chosen(&self.config.settings, game, system);
         if choice != self.shader {
             self.shader = choice;
             self.shader_off = None;

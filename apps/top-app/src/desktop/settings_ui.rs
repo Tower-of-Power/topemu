@@ -18,7 +18,7 @@ use top_ui::{
 };
 
 use super::{Desktop, Running, playback};
-use crate::{launch, load_error, settings, shading::SHADER_KEY};
+use crate::{launch, load_error, settings, shading};
 
 fn cartridge_board(
     page: &mut CartridgePage,
@@ -678,14 +678,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         } else {
             &mut self.config.settings.options
         };
-        let shader = matches!(
-            change.key.as_str(),
-            SHADER_KEY
-                | crate::shading::DITHER_MD
-                | crate::shading::DITHER_SMS
-                | crate::shading::DITHER_32X
-                | crate::shading::DITHER_GG
-        );
+        // `shader`, a system's `shader.<system id>` (#1223) and the dither
+        // rows are the desktop's own presentation choices.
+        let shader = shading::is_shader_key(&change.key)
+            || matches!(
+                change.key.as_str(),
+                shading::DITHER_MD | shading::DITHER_SMS | shading::DITHER_32X | shading::DITHER_GG
+            );
         let ngcd_run_ahead = change.key == top_session::NGCD_RUN_AHEAD_KEY;
         let neogeo_crop = change.key == top_session::NEOGEO_CROP_304_KEY;
         let neogeo_dip_bit = match change.key.as_str() {
@@ -720,7 +719,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.publish_library();
         }
         if shader {
-            // The desktop draws it; the session has no such option.
+            // The desktop draws it; the session has no such option. The
+            // running game re-reads its own system's entry, so an edit for
+            // another system leaves its picture as it is.
             self.refresh_shader();
             return Ok(());
         }
@@ -859,7 +860,7 @@ pub(super) fn running_system(game: &Running) -> System {
     } else if game.is_pbc() {
         System::MegaDrive
     } else {
-        crate::shading::system_for_family(game.family)
+        shading::system_for_family(game.family)
     }
 }
 
