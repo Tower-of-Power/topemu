@@ -19,9 +19,9 @@ use top_madam::{
     AUDIO_BURST_WORDS, AUDIO_INTER_BURST_B_TICKS, AudioDmaDirection, CEL_BURST_MAX,
     CelCommitOutcome, CelEndRecord, CelFbRead, CelFetchRecord, CelFetchWord, CelPhase,
     CelPixelCommit, CelSnapshot, EO_CRC_BASE, MAX_CEL_FETCH_WORDS, MAX_VDL_ENTRY_WORDS, Madam,
-    SAM_LINE_BYTES, SAM_PAGE_BYTES, SAM_PAGE_WORDS, SAM_SPORT_OFFSET, SAM_VDL_CURR_OFFSET,
-    SAM_VDL_PREV_OFFSET, SportOutcome, VdlDmaSnapshot, VdlFetchRecord, VdlRowCapture,
-    read_sam_row_pixel,
+    MatrixSnapshot, SAM_LINE_BYTES, SAM_PAGE_BYTES, SAM_PAGE_WORDS, SAM_SPORT_OFFSET,
+    SAM_VDL_CURR_OFFSET, SAM_VDL_PREV_OFFSET, SportOutcome, VdlDmaSnapshot, VdlFetchRecord,
+    VdlRowCapture, read_sam_row_pixel,
 };
 use top_state::{MachineIdentity, Slot, Synced};
 use top_time::{DomainId, TdoTimebase, Time};
@@ -40,8 +40,8 @@ use crate::{
     exec::{Composition, Exec, Execution, Resource, ResourceTable, TableKind},
 };
 
-pub(super) const POLICY: &[u8] = b"tdo/epoch-9/tie-9";
-pub(super) const BEHAVIOUR_EPOCH: u32 = 9;
+pub(super) const POLICY: &[u8] = b"tdo/epoch-10/tie-10";
+pub(super) const BEHAVIOUR_EPOCH: u32 = 10;
 /// CLIO `INT0` bit 9: MADAM CEL engine completion / pause (`SPR`).
 const CLIO_INT0_SPR: u32 = 1 << 9;
 crate::exec::register_masters!(Slot {
@@ -300,6 +300,7 @@ impl TdoMachine {
             self.bus.timebase,
         ));
         next.include(self.next_dspp_wakeup());
+        next.include(self.bus.madam.next_matrix_edge());
         let serial = self.bus.pbus.next_edge();
         next.include(serial);
         for channel in CHANNELS {
@@ -1250,8 +1251,10 @@ impl TdoMachine {
             DebugSignals::emit_changes(&mut debug_signals, &self.bus, run, at);
         }
 
-        // Step 4: commit granted MADAM DMA (PBUS ch 8, CLIO audio, and CEL engine),
-        // arbitrate free RAM slots, and step XBUS DMA beats ahead of ARM60.
+        // Step 4: advance MADAM matrix engine edges, commit granted MADAM DMA
+        // (PBUS ch 8, CLIO audio, and CEL engine), arbitrate free RAM slots,
+        // and step XBUS DMA beats ahead of ARM60.
+        let _ = self.bus.madam.advance_matrix(at);
         self.service_dma(run, at);
         self.step_xbus_dma(run, at, XBUS_DMA_MASTER_ID);
         if X::OBSERVED && X::Obs::TDO_SYSTEM {
@@ -2357,6 +2360,18 @@ impl System<Tdo> {
     #[must_use]
     pub const fn tdo_peek_plut(&self) -> &[u16; 32] {
         self.machine.sys.bus.madam.plut()
+    }
+
+    /// Passive read-only view of MADAM's matrix engine state.
+    #[must_use]
+    pub const fn tdo_peek_matrix_state(&self) -> MatrixSnapshot {
+        self.machine.sys.bus.madam.peek_matrix_state()
+    }
+
+    /// Reports whether MADAM's matrix engine currently has an operation in flight.
+    #[must_use]
+    pub const fn tdo_matrix_busy(&self) -> bool {
+        self.machine.sys.bus.madam.matrix_busy()
     }
 }
 

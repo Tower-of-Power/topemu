@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
-//! MADAM CEL engine (`I-MADAM-CEL1`/`I-MADAM-CEL2`/`I-MADAM-CEL3`): full CCB
-//! list walking, unpacked and packed coded/uncoded 1/2/4/6/8/16 bpp CEL
+//! MADAM CEL engine (`I-MADAM-CEL1`/`I-MADAM-CEL2`/`I-MADAM-CEL3`/`I-MADAM-CEL4`):
+//! full CCB list walking, unpacked and packed coded/uncoded 1/2/4/6/8/16 bpp CEL
 //! projection, `PLUT` and `PLUTA` decoding, `LRFORM` paired rows, full `PIXC`
 //! pixel processing (blending, translucency, shadows, `USEAV`, `PXOR`,
 //! `POVER`, `CFBDSUB`, `FB_LSB_SHIFT`, framebuffer read-modify-write via
-//! `REGCTL2`), clipping, winding, `SPRSTRT`/`SPRSTOP`/`SPRCNTU`/`SPRPAUS`
-//! control, and resumable per-CCB / per-packet / per-pixel / mid-RMW timing
-//! (`crates/top-madam/src/lib.rs` notes 4–10, ADR-0026).
+//! `REGCTL2`), subpixel Q16.20 shared-edge perspective scan conversion,
+//! coupled/dual corner engines (`LCE`/`ACE`), degenerate/bowtie winding with
+//! `ACW`/`ACCW`/`TWD` and `MARIA`, four-edge `REGCTL1` clipping and
+//! `ACSC`/`ALSC`/`ASCALL` super-clipping, `SPRSTRT`/`SPRSTOP`/`SPRCNTU`/
+//! `SPRPAUS` control, and resumable per-CCB / per-packet / per-pixel / mid-RMW
+//! timing (`crates/top-madam/src/lib.rs` notes 4–10, ADR-0026).
 //!
 //! # Scope and deferred boundaries
 //!
@@ -37,8 +40,14 @@
 //!   `0..=31` clamp, `2D` halving, `PXOR`, `FB_LSB_SHIFT`, `CFBDSUB`,
 //!   `BGND`/`NOBLK` black promotion, translucency, shadows, and resumable
 //!   timed framebuffer read-modify-write via `REGCTL2` / `REGCTL0[7:0]`).
-//! - **Deferred to CEL4 (`#654`):** MADAM matrix arithmetic (`0x0600..=0x07FC`)
-//!   and subpixel shared-edge perspective refinement (`U-1032`).
+//! - **Implemented here in CEL4 (`#654`):** full Q16.20 subpixel edge
+//!   accumulation and half-open shared-edge scan conversion (zero gaps and zero
+//!   double-draws across adjacent CELs and perspective quads), coupled/dual
+//!   corner-engine tracking (`LCE`/`ACE` + `LRFORM` forced coupling),
+//!   degenerate/pinched/bowtie quads with per-lobe `ACW`/`ACCW` and
+//!   first-region `TWD`, row-start and per-line `ACSC`/`ALSC`/`ASCALL`
+//!   super-clipping across all four `REGCTL1` bounds, and the resumable MADAM
+//!   matrix engine (`crates/top-madam/src/matrix.rs`).
 
 use top_state::{MemBlock, Pod};
 
@@ -206,6 +215,32 @@ const BPP_4: u32 = 3;
 const BPP_6: u32 = 4;
 const BPP_8: u32 = 5;
 const BPP_16: u32 = 6;
+
+/// Effective corner-engine pairing mode derived from `CCB.FLAGS` (`ACE`/`LCE`)
+/// and `PRE1.LRFORM` (spec notes 5 & 9).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CelCornerEngineMode {
+    /// Single corner engine active (`ACE == 0` and not `LRFORM`).
+    Single,
+    /// Dual corner engines active without lockstep coupling (`ACE == 1`, `LCE == 0`, not `LRFORM`).
+    DualUncoupled,
+    /// Dual corner engines locked in step (`ACE == 1` and `LCE == 1`, or forced by `LRFORM`).
+    DualCoupled,
+}
+
+/// Derives the effective corner-engine mode from `CCB.FLAGS` and `PRE1`.
+#[must_use]
+pub const fn cel_corner_engine_mode(flags: u32, pre1: u32) -> CelCornerEngineMode {
+    if is_lrform(flags, pre1) {
+        CelCornerEngineMode::DualCoupled
+    } else if (flags & ccb_flags::ACE) == 0 {
+        CelCornerEngineMode::Single
+    } else if (flags & ccb_flags::LCE) != 0 {
+        CelCornerEngineMode::DualCoupled
+    } else {
+        CelCornerEngineMode::DualUncoupled
+    }
+}
 
 /// Resumable state-machine phase of MADAM's CEL engine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
@@ -448,6 +483,12 @@ impl MadamState {
         self.cel_rmw_state
     }
 
+    /// Whether the active CCB has already accepted a first renderable region (`TWD` gate).
+    #[must_use]
+    pub const fn cel_rendered_any(&self) -> bool {
+        self.cel_rendered_any
+    }
+
     /// Duration in 25 MHz B-ticks of whichever MADAM DMA master currently holds
     /// the physical RAM port (`PBUS`, `Audio DMA`, or `CEL`), or `0` if free.
     #[must_use]
@@ -490,6 +531,13 @@ impl MadamState {
         }
         if !matches!(self.cel_phase, CelPhase::ScanPixel)
             && !matches!(self.cel_rmw_state, CelRmwState::None)
+        {
+            return false;
+        }
+        if matches!(
+            self.cel_phase,
+            CelPhase::Idle | CelPhase::FetchCcb | CelPhase::SetupWait
+        ) && self.cel_rendered_any
         {
             return false;
         }
@@ -652,6 +700,12 @@ impl Madam {
         &self.state.plut
     }
 
+    /// Effective corner-engine pairing mode of the active or most recent CCB.
+    #[must_use]
+    pub const fn corner_engine_mode(&self) -> CelCornerEngineMode {
+        cel_corner_engine_mode(self.state.cel_flags, self.state.cel_pre1)
+    }
+
     /// Handles a CPU write to `SPRSTRT` (`0x0100`).
     ///
     /// Per spec note 10, `SPRSTRT` is ignored while `SPRON` is already set.
@@ -726,6 +780,7 @@ impl Madam {
         self.state.cel_pending_pixel = 0;
         self.state.cel_burst_count = 0;
         self.state.cel_rmw_state = CelRmwState::None;
+        self.state.cel_rendered_any = false;
         self.clear_cel_packed_transient();
     }
 
@@ -1033,43 +1088,19 @@ impl Madam {
         }
 
         let (pos_x, pos_y) = unpack_q16_pair(self.state.cel_geom[0], self.state.cel_geom[1]);
-        let (vd_x, vd_y) = unpack_q16_pair(self.state.cel_geom[2], self.state.cel_geom[3]);
         let hd_x = bits_to_i32(self.state.cel_geom[4]);
         let hd_y = bits_to_i32(self.state.cel_geom[5]);
-        let dd_x = bits_to_i32(self.state.cel_geom[6]);
-        let dd_y = bits_to_i32(self.state.cel_geom[7]);
 
-        let ox = i64::from(pos_x) << 4;
-        let oy = i64::from(pos_y) << 4;
-        let dx = i64::from(hd_x);
-        let dy = i64::from(hd_y);
+        self.state.cel_row_ox = i64::from(pos_x) << 4;
+        self.state.cel_row_oy = i64::from(pos_y) << 4;
+        self.state.cel_row_dx = i64::from(hd_x);
+        self.state.cel_row_dy = i64::from(hd_y);
 
         // Entire-CEL super-clipping (ACSC, gated by CCOBCTL0.ASCALL; bypassed on LRFORM per spec).
-        let ascall = (self.state.cel_ctl0 & cel_ctl0::ASCALL) != 0;
-        let lrform = is_lrform(flags, pre1);
-        if ascall && !lrform && (flags & ccb_flags::ACSC) != 0 {
-            let (clip_x, clip_y) = self.clip_bounds();
-            let vdx_20 = i64::from(vd_x) << 4;
-            let vdy_20 = i64::from(vd_y) << 4;
-            let super_x = (ox < 0 && dx <= 0 && vdx_20 <= 0 && i64::from(dd_x) <= 0)
-                || ((ox >> 20) > i64::from(clip_x)
-                    && dx >= 0
-                    && vdx_20 >= 0
-                    && i64::from(dd_x) >= 0);
-            let super_y = (oy < 0 && dy <= 0 && vdy_20 <= 0 && i64::from(dd_y) <= 0)
-                || ((oy >> 20) > i64::from(clip_y)
-                    && dy >= 0
-                    && vdy_20 >= 0
-                    && i64::from(dd_y) >= 0);
-            if super_x || super_y {
-                return Some(self.finish_ccb(at));
-            }
+        if self.is_cel_super_clipped() {
+            return Some(self.finish_ccb(at));
         }
 
-        self.state.cel_row_ox = ox;
-        self.state.cel_row_oy = oy;
-        self.state.cel_row_dx = dx;
-        self.state.cel_row_dy = dy;
         self.state.cel_src_y = 0;
         self.state.cel_src_x = 0;
         self.state.cel_quad_x = 0;
@@ -1078,6 +1109,7 @@ impl Madam {
         self.state.cel_quad_y_end = 0;
         self.state.cel_cur_pixel = 0;
         self.state.cel_burst_count = 0;
+        self.state.cel_rendered_any = false;
         self.clear_cel_packed_transient();
         if packed {
             self.state.cel_pkt_mode = CelPacketMode::NeedRowHeader;
@@ -1105,6 +1137,13 @@ impl Madam {
             return self.stage_current_quad_pixel(at, bus_period);
         }
         if self.state.cel_src_y >= total_rows {
+            self.enter_end_ccb(at);
+            return false;
+        }
+        if self.state.cel_src_x == 0
+            && self.state.cel_quad_y_end == 0
+            && self.is_cel_super_clipped()
+        {
             self.enter_end_ccb(at);
             return false;
         }
@@ -1350,11 +1389,37 @@ impl Madam {
                 self.charge_pipeline(at, bus_period, CEL_CLIPPED_B_TICKS);
                 return false;
             }
-            WindingResult::Drawable => {}
+            WindingResult::Drawable => {
+                self.state.cel_rendered_any = true;
+            }
         }
 
         self.state.cel_cur_pixel = raw;
         self.begin_sample_quad(corners, clip_x, clip_y, at, bus_period)
+    }
+
+    fn is_cel_super_clipped(&self) -> bool {
+        let flags = self.state.cel_flags;
+        let ascall = (self.state.cel_ctl0 & cel_ctl0::ASCALL) != 0;
+        let lrform = is_lrform(flags, self.state.cel_pre1);
+        if !ascall || lrform || (flags & ccb_flags::ACSC) == 0 {
+            return false;
+        }
+        let (clip_x, clip_y) = self.clip_bounds();
+        let (vd_x, vd_y) = unpack_q16_pair(self.state.cel_geom[2], self.state.cel_geom[3]);
+        let dd_x = i64::from(bits_to_i32(self.state.cel_geom[6]));
+        let dd_y = i64::from(bits_to_i32(self.state.cel_geom[7]));
+        let vdx_20 = i64::from(vd_x) << 4;
+        let vdy_20 = i64::from(vd_y) << 4;
+        let ox = self.state.cel_row_ox;
+        let oy = self.state.cel_row_oy;
+        let dx = self.state.cel_row_dx;
+        let dy = self.state.cel_row_dy;
+        let super_x = (ox < 0 && dx <= 0 && vdx_20 <= 0 && dd_x <= 0)
+            || ((ox >> 20) > i64::from(clip_x) && dx >= 0 && vdx_20 >= 0 && dd_x >= 0);
+        let super_y = (oy < 0 && dy <= 0 && vdy_20 <= 0 && dd_y <= 0)
+            || ((oy >> 20) > i64::from(clip_y) && dy >= 0 && vdy_20 >= 0 && dd_y >= 0);
+        super_x || super_y
     }
 
     fn is_line_super_clipped(&self, corners: [(i64, i64); 4], clip_x: u16, clip_y: u16) -> bool {
@@ -1385,27 +1450,44 @@ impl Madam {
         if (flags & ccb_flags::MARIA) != 0 {
             return WindingResult::Drawable;
         }
-        let ux = i128::from(corners[1].0 - corners[0].0);
-        let uy = i128::from(corners[1].1 - corners[0].1);
-        let vx = i128::from(corners[3].0 - corners[0].0);
-        let vy = i128::from(corners[3].1 - corners[0].1);
-        let cross = ux * vy - uy * vx;
-        if cross == 0 {
+        let cross_tl = corner_cross(corners[0], corners[1], corners[3]);
+        let cross_br = corner_cross(corners[2], corners[3], corners[1]);
+        let cross_tr = corner_cross(corners[1], corners[2], corners[0]);
+        let cross_bl = corner_cross(corners[3], corners[0], corners[2]);
+
+        let primary = if cross_tl != 0 {
+            cross_tl
+        } else if cross_br != 0 {
+            cross_br
+        } else if cross_tr != 0 {
+            cross_tr
+        } else {
+            cross_bl
+        };
+        if primary == 0 {
             return WindingResult::SkipSample;
         }
-        let wrong = if cross > 0 {
-            (flags & ccb_flags::ACW) == 0
-        } else {
-            (flags & ccb_flags::ACCW) == 0
-        };
-        if wrong {
-            if (flags & ccb_flags::TWD) != 0 {
-                WindingResult::TerminateCel
-            } else {
-                WindingResult::SkipSample
-            }
-        } else {
+
+        let acw = (flags & ccb_flags::ACW) != 0;
+        let accw = (flags & ccb_flags::ACCW) != 0;
+        let primary_allowed = if primary > 0 { acw } else { accw };
+        if primary_allowed {
+            return WindingResult::Drawable;
+        }
+
+        // Spec note 9: TWD terminates on wrong winding of the first renderable region.
+        if (flags & ccb_flags::TWD) != 0 && !self.state.cel_rendered_any {
+            return WindingResult::TerminateCel;
+        }
+
+        // A self-intersecting bowtie quad can contain a secondary lobe of opposite
+        // winding; admit it to scan conversion so only allowed-winding spans draw.
+        let has_cw = cross_tl > 0 || cross_br > 0 || cross_tr > 0 || cross_bl > 0;
+        let has_ccw = cross_tl < 0 || cross_br < 0 || cross_tr < 0 || cross_bl < 0;
+        if (has_cw && acw) || (has_ccw && accw) {
             WindingResult::Drawable
+        } else {
+            WindingResult::SkipSample
         }
     }
 
@@ -1434,11 +1516,18 @@ impl Madam {
             return false;
         }
 
-        let verts = int_vertices(corners);
-        let y_min = verts[0].1.min(verts[1].1).min(verts[2].1).min(verts[3].1);
-        let y_max = verts[0].1.max(verts[1].1).max(verts[2].1).max(verts[3].1);
-        let y_start = y_min.max(0);
-        let y_end = y_max.min(i64::from(clip_y) + 1);
+        let y_min_fp = corners[0]
+            .1
+            .min(corners[1].1)
+            .min(corners[2].1)
+            .min(corners[3].1);
+        let y_max_fp = corners[0]
+            .1
+            .max(corners[1].1)
+            .max(corners[2].1)
+            .max(corners[3].1);
+        let y_start = ceil_q20(y_min_fp).max(0);
+        let y_end = ceil_q20(y_max_fp).min(i64::from(clip_y) + 1);
         if y_start >= y_end {
             self.advance_source_sample();
             self.charge_pipeline(at, bus_period, CEL_CLIPPED_B_TICKS);
@@ -1450,7 +1539,7 @@ impl Madam {
         self.state.cel_quad_x = 0;
         self.state.cel_quad_x_end = 0;
 
-        if self.find_scanline_span(verts, clip_x) {
+        if self.find_scanline_span(corners, clip_x) {
             self.stage_current_quad_pixel(at, bus_period)
         } else {
             self.advance_source_sample();
@@ -1466,17 +1555,31 @@ impl Madam {
         if self.state.cel_quad_y_end == 0 {
             return false;
         }
+        let corners = self.sample_corners();
+        let (clip_x, _) = self.clip_bounds();
+        if (self.state.cel_flags & ccb_flags::MARIA) == 0 {
+            if let Some((x_lo, x_hi)) = scanline_next_span(
+                corners,
+                i64::from(self.state.cel_quad_y),
+                self.state.cel_quad_x_end,
+                clip_x,
+                self.state.cel_flags,
+            ) {
+                self.state.cel_quad_x = x_lo;
+                self.state.cel_quad_x_end = x_hi;
+                return true;
+            }
+        }
         self.state.cel_quad_y = self.state.cel_quad_y.saturating_add(1);
         if self.state.cel_quad_y >= self.state.cel_quad_y_end {
             self.state.cel_quad_y = 0;
             self.state.cel_quad_y_end = 0;
             self.state.cel_quad_x = 0;
             self.state.cel_quad_x_end = 0;
+            self.advance_source_sample();
             return false;
         }
-        let verts = int_vertices(self.sample_corners());
-        let (clip_x, _) = self.clip_bounds();
-        if self.find_scanline_span(verts, clip_x) {
+        if self.find_scanline_span(corners, clip_x) {
             true
         } else {
             self.state.cel_quad_y = 0;
@@ -1488,10 +1591,12 @@ impl Madam {
         }
     }
 
-    fn find_scanline_span(&mut self, verts: [(i64, i64); 4], clip_x: u16) -> bool {
+    fn find_scanline_span(&mut self, corners: [(i64, i64); 4], clip_x: u16) -> bool {
         while self.state.cel_quad_y < self.state.cel_quad_y_end {
             let y = i64::from(self.state.cel_quad_y);
-            if let Some((x_lo, x_hi)) = scanline_x_range(verts, y, clip_x) {
+            if let Some((x_lo, x_hi)) =
+                scanline_next_span(corners, y, 0, clip_x, self.state.cel_flags)
+            {
                 self.state.cel_quad_x = x_lo;
                 self.state.cel_quad_x_end = x_hi;
                 return true;
@@ -1652,21 +1757,34 @@ impl Madam {
 
     fn step_after_pixel_commit(&mut self, at: u64) {
         self.state.cel_quad_x = self.state.cel_quad_x.saturating_add(1);
-        if self.state.cel_quad_x >= self.state.cel_quad_x_end
-            && self.state.cel_quad_y.saturating_add(1) >= self.state.cel_quad_y_end
-        {
-            self.state.cel_quad_y = 0;
-            self.state.cel_quad_y_end = 0;
-            self.state.cel_quad_x = 0;
-            self.state.cel_quad_x_end = 0;
-            self.advance_source_sample();
-            let total_rows = total_source_rows(
-                self.state.cel_flags,
-                self.state.cel_pre0,
-                self.state.cel_pre1,
-            );
-            if self.state.cel_src_y >= total_rows {
-                self.enter_end_ccb(at);
+        if self.state.cel_quad_x >= self.state.cel_quad_x_end {
+            let has_more_on_row = (self.state.cel_flags & ccb_flags::MARIA) == 0 && {
+                let (clip_x, _) = self.clip_bounds();
+                scanline_next_span(
+                    self.sample_corners(),
+                    i64::from(self.state.cel_quad_y),
+                    self.state.cel_quad_x_end,
+                    clip_x,
+                    self.state.cel_flags,
+                )
+                .is_some()
+            };
+            if !has_more_on_row
+                && self.state.cel_quad_y.saturating_add(1) >= self.state.cel_quad_y_end
+            {
+                self.state.cel_quad_y = 0;
+                self.state.cel_quad_y_end = 0;
+                self.state.cel_quad_x = 0;
+                self.state.cel_quad_x_end = 0;
+                self.advance_source_sample();
+                let total_rows = total_source_rows(
+                    self.state.cel_flags,
+                    self.state.cel_pre0,
+                    self.state.cel_pre1,
+                );
+                if self.state.cel_src_y >= total_rows {
+                    self.enter_end_ccb(at);
+                }
             }
         }
     }
@@ -2258,56 +2376,109 @@ fn bits_to_i32(bits: u32) -> i32 {
     i32::from_be_bytes(bits.to_be_bytes())
 }
 
-fn int_vertices(corners: [(i64, i64); 4]) -> [(i64, i64); 4] {
-    [
-        (corners[0].0 >> 20, corners[0].1 >> 20),
-        (corners[1].0 >> 20, corners[1].1 >> 20),
-        (corners[2].0 >> 20, corners[2].1 >> 20),
-        (corners[3].0 >> 20, corners[3].1 >> 20),
-    ]
+fn corner_cross(origin: (i64, i64), edge_a: (i64, i64), edge_b: (i64, i64)) -> i128 {
+    let ax = i128::from(edge_a.0 - origin.0);
+    let ay = i128::from(edge_a.1 - origin.1);
+    let bx = i128::from(edge_b.0 - origin.0);
+    let by = i128::from(edge_b.1 - origin.1);
+    ax * by - ay * bx
 }
 
-/// Computes the half-open clipped horizontal pixel run `[x_lo, x_hi)` on
-/// scanline `y` for the quad `verts`, using top-to-bottom oriented edges so
-/// shared edges between adjacent source quads never double-draw or crack.
-fn scanline_x_range(verts: [(i64, i64); 4], y: i64, clip_x: u16) -> Option<(u16, u16)> {
-    let mut x_min = i64::MAX;
-    let mut x_max = i64::MIN;
-    let mut hits = 0u8;
+const fn ceil_q20(value: i64) -> i64 {
+    value.saturating_add((1 << 20) - 1) >> 20
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct EdgeCrossing {
+    x_fp: i64,
+    going_down: bool,
+}
+
+/// Computes the next half-open clipped horizontal pixel run `[x_lo, x_hi)` with
+/// `x_lo >= min_x` on scanline `y` directly in Q16.20 fixed-point precision.
+///
+/// Every non-horizontal edge is canonically oriented top-to-bottom (`top.1 < bot.1`)
+/// with half-open vertical membership `top.1 <= (y << 20) < bot.1` and ceiling
+/// horizontal conversion, guaranteeing zero gaps and zero double-draws across any
+/// shared edge between adjacent source samples or adjacent CELs, while gating each
+/// span's lobe winding against `ACW`/`ACCW`.
+fn scanline_next_span(
+    corners: [(i64, i64); 4],
+    y: i64,
+    min_x: u16,
+    clip_x: u16,
+    flags: u32,
+) -> Option<(u16, u16)> {
+    let y_fp = y << 20;
+    let mut crossings = [EdgeCrossing {
+        x_fp: 0,
+        going_down: false,
+    }; 4];
+    let mut count = 0usize;
 
     for edge in 0..4usize {
-        let a = verts[edge];
-        let b = verts[(edge + 1) & 3];
-        let (top, bot) = if a.1 < b.1 {
-            (a, b)
+        let a = corners[edge];
+        let b = corners[(edge + 1) & 3];
+        let (top, bot, going_down) = if a.1 < b.1 {
+            (a, b, true)
         } else if b.1 < a.1 {
-            (b, a)
+            (b, a, false)
         } else {
             continue;
         };
-        if y < top.1 || y >= bot.1 {
+        if y_fp < top.1 || y_fp >= bot.1 {
             continue;
         }
-        let dy = bot.1 - top.1;
-        let dx = bot.0 - top.0;
-        let x = top.0 + ((y - top.1) * dx).div_euclid(dy);
-        x_min = x_min.min(x);
-        x_max = x_max.max(x);
-        hits += 1;
+        let dy = i128::from(bot.1 - top.1);
+        let dx = i128::from(bot.0 - top.0);
+        let step = (i128::from(y_fp - top.1) * dx).div_euclid(dy);
+        let x_fp = top.0.saturating_add(i64::try_from(step).unwrap_or(0));
+        crossings[count] = EdgeCrossing { x_fp, going_down };
+        count += 1;
     }
 
-    if hits < 2 || x_min >= x_max {
+    if count < 2 {
         return None;
     }
-    let lo = x_min.max(0);
-    let hi = x_max.min(i64::from(clip_x) + 1);
-    if lo >= hi {
-        return None;
+
+    for i in 1..count {
+        let key = crossings[i];
+        let mut j = i;
+        while j > 0 && crossings[j - 1].x_fp > key.x_fp {
+            crossings[j] = crossings[j - 1];
+            j -= 1;
+        }
+        crossings[j] = key;
     }
-    Some((
-        u16::try_from(lo).unwrap_or(0),
-        u16::try_from(hi).unwrap_or(0),
-    ))
+
+    let acw = (flags & ccb_flags::ACW) != 0;
+    let accw = (flags & ccb_flags::ACCW) != 0;
+    let clip_hi = i64::from(clip_x) + 1;
+    let min_x_i64 = i64::from(min_x);
+
+    let mut pair = 0usize;
+    while pair + 1 < count {
+        let left = crossings[pair];
+        let right = crossings[pair + 1];
+        pair += 2;
+        if left.x_fp >= right.x_fp {
+            continue;
+        }
+        let span_cw = !left.going_down && right.going_down;
+        let span_ccw = left.going_down && !right.going_down;
+        if !((span_cw && acw) || (span_ccw && accw)) {
+            continue;
+        }
+        let x_lo = ceil_q20(left.x_fp).max(0);
+        let x_hi = ceil_q20(right.x_fp).min(clip_hi);
+        if x_lo < x_hi && x_lo >= min_x_i64 {
+            return Some((
+                u16::try_from(x_lo).unwrap_or(0),
+                u16::try_from(x_hi).unwrap_or(0),
+            ));
+        }
+    }
+    None
 }
 
 fn read_ram_word(addr: u32, dram: &[u8], vram: &[u8]) -> Option<u32> {
