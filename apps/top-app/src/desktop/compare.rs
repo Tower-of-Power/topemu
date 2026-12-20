@@ -319,6 +319,7 @@ fn system_name(running: &Running) -> &'static str {
         Family::GameBoy => "Game Boy",
         Family::GameBoyColor => "Game Boy Color",
         Family::Snes => Family::Snes.label(),
+        Family::Nes => Family::Nes.label(),
         Family::Lynx => Family::Lynx.label(),
     }
 }

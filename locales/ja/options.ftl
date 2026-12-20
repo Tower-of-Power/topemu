@@ -387,3 +387,65 @@ option-lynx-lcd-backlight = Lynx II バックライト
 
 option-shader-for-lynx = LCD 表示
     .help = メニューではなく画面上に適用するプリセットです。OpenGL が必要で、利用できない場合はそのまま描画されます。回転、残像、反転に追従はこのページの別オプションです。
+
+## NES / Famicom settings (#690).
+
+option-nes-region = リージョン
+    .help = 本体のクロックとテレビ方式（NTSC、PAL、または Dendy）。
+option-nes-region-auto = 自動（カートリッジから）
+option-nes-region-ntsc = NTSC (60.1 Hz)
+option-nes-region-pal = PAL (50.0 Hz)
+option-nes-region-dendy = Dendy (50.0 Hz)
+
+option-nes-console = 本体モデル
+    .help = 物理本体の配線、コントローラーポート、およびリセット動作。
+option-nes-console-auto = 自動（カートリッジから）
+option-nes-console-nes-001 = NES-001（フロントローダー）
+option-nes-console-nes-101 = NES-101（トップローダー）
+option-nes-console-famicom = Famicom (HVC-001)
+option-nes-console-av-famicom = AV Famicom (HVC-101)
+option-nes-console-pal-nes = PAL NES
+option-nes-console-dendy = Dendy
+
+option-nes-power-on-ram = 電源投入時 RAM
+    .help = コールドブート時に適用する決定論的 WRAM 初期化パターン。
+option-nes-power-on-ram-zero = 全ゼロ ($00)
+option-nes-power-on-ram-all-ff = 全 1 ($FF)
+option-nes-power-on-ram-alternating = 4 バイト交互 ($00/$FF)
+option-nes-power-on-ram-seeded = 決定論的シード
+
+option-nes-run-ahead = ランアヘッド
+    .help = 入力遅延を減らすために先のフィールドを予測します（整合性モードでは停止）。
+option-nes-run-ahead-0 = オフ
+option-nes-run-ahead-1 = 1 フィールド
+option-nes-run-ahead-2 = 2 フィールド
+
+option-nes-palette = パレット
+    .help = 内蔵の信号合成パレットまたは読み込んだ .pal ファイル。
+option-nes-palette-auto = 自動（テレビ方式に従う）
+option-nes-palette-ntsc-v1 = NTSC V1 (RP2C02G)
+option-nes-palette-pal-v1 = PAL V1 (RP2C07)
+option-nes-palette-custom = カスタム（.pal ファイル）
+
+option-nes-overscan-crop = オーバースキャン切り抜き
+    .help = 見えないオーバースキャン領域を切り抜きます（既定は上下 8 ライン）。
+option-nes-overscan-crop-ntsc-8 = 上下 8 ライン (256x224)
+option-nes-overscan-crop-off = 有効画面全体 (256x240)
+option-nes-overscan-crop-all-8 = 四辺 8 px (240x224)
+
+option-nes-ntsc-filter = NTSC コンポジットフィルター
+    .help = ドットクロールと色のにじみを再現する整数コンポジット復調。
+option-nes-ntsc-filter-off = オフ
+option-nes-ntsc-filter-composite = コンポジット
+
+option-nes-aspect = ピクセル縦横比
+    .help = 表示ピクセル縦横比（8:7 NTSC、Rec. 601 PAL、または正方形）。
+option-nes-aspect-native = ネイティブ (8:7 NTSC / Rec. 601 PAL)
+option-nes-aspect-pal-11-8 = 11:8 (PAL プリセット)
+option-nes-aspect-square = 1:1（正方形ピクセル）
+
+option-nes-expansion-audio-mod = NES-001 拡張音源改造
+    .help = 改造済み NES-001 でカートリッジ拡張音源を接続します（整合性モードでは拒否）。
+option-nes-expansion-audio-mod-off = 標準本体配線
+option-nes-expansion-audio-mod-nes001-mod = NES-001 EXP6 音声改造
+option-nes-expansion-audio-mod-adapter-passthrough = アダプター音声パススルー

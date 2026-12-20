@@ -25,7 +25,7 @@ pub struct NesPeerIdentity {
 pub(super) struct States {
     recovery: Slot<NesMachine>,
     pub(super) at_ceiling: Slot<NesMachine>,
-    scratch: Scratch<NesMachine>,
+    pub(super) scratch: Scratch<NesMachine>,
     hash: HashCache,
     file: Option<NesFileTools>,
 }
@@ -209,5 +209,7 @@ impl NesSession {
         self.movie = None;
         self.observed_field = false;
         self.saves.reset_field(self.system.nes_battery_ram());
+        self.desktop.clear_picture();
+        self.desktop.sync_wram_mirror(&self.system);
     }
 }

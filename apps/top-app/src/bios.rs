@@ -588,7 +588,7 @@ pub(crate) fn bios_row_belongs_to(system: top_ui::game_list::System, key: &str) 
         .iter()
         .any(|board| board.bios_filename() == Some(key)),
         System::GameGear => SmsBoard::GameGear3155378Ntsc.bios_filename() == Some(key),
-        System::Sc3000 | System::Sg1000 | System::All | System::Unidentified => false,
+        System::Sc3000 | System::Sg1000 | System::All | System::Unidentified | System::Nes => false,
         System::GameBoy => matches!(
             gb::bios_role(key),
             Some(

@@ -73,3 +73,10 @@ dialog-libretro-picker-remember = Remember this core for .{ $extension } files
 dialog-libretro-picker-browse = Browse for core…
 # Context: Primary button in the core picker that starts the ROM with the chosen core. Room: ~12 characters.
 dialog-libretro-picker-launch = Launch
+
+## NES / Famicom board ambiguity dialog (#690).
+
+# Context: Title of the dialog asking which board wiring an ambiguous legacy iNES 1.0 cartridge uses; $title is the game's title. Room: one line.
+dialog-nes-board-title = Choose a cartridge board for { $title }
+# Context: Body of the NES / Famicom board ambiguity dialog; $reason explains why the header is ambiguous. Room: two lines.
+dialog-nes-board-body = This legacy cartridge image matches more than one board wiring ({ $reason }). Choose its board to start it.

@@ -88,7 +88,7 @@ fn lookup(job: &Job, prev: Option<&CachedHash>) -> io::Result<CachedHash> {
     .ok_or(io::ErrorKind::NotFound)?;
     let normalize_md = matches!(
         job.family,
-        Some(Family::MegaDrive | Family::S32x | Family::Snes)
+        Some(Family::MegaDrive | Family::S32x | Family::Snes | Family::Nes)
     );
     if let Some(prev) =
         prev.filter(|entry| entry.stamp == stamp && entry.normalize_md == normalize_md)
@@ -121,6 +121,23 @@ fn lookup(job: &Job, prev: Option<&CachedHash>) -> io::Result<CachedHash> {
             Ok(resolved) => Cow::Owned(resolved.rom.into_vec()),
             Err(_) => Cow::Borrowed(&bytes),
         }
+    } else if job.family == Some(Family::Nes) {
+        match top_content::nes::resolve(
+            &bytes,
+            &top_content::nes::container::HardwareFields::default(),
+        ) {
+            Ok(resolved) => match resolved.media {
+                top_content::nes::loader::Load::Cartridge(cart) => {
+                    let mut raw = Vec::with_capacity(cart.chips.prg_len() + cart.chips.chr_len());
+                    for chip in cart.chips.prg.iter().chain(&cart.chips.chr) {
+                        raw.extend_from_slice(chip);
+                    }
+                    Cow::Owned(raw)
+                }
+                top_content::nes::loader::Load::Other(_) => Cow::Borrowed(&bytes),
+            },
+            Err(_) => Cow::Borrowed(&bytes),
+        }
     } else {
         Cow::Borrowed(&bytes)
     };
@@ -144,6 +161,7 @@ struct Saves<'a> {
     config: &'a Config,
     named: HashMap<String, String>,
     battery: HashSet<(String, String)>,
+    nes_battery: HashSet<String>,
     gb_battery: HashSet<String>,
     lynx_saves: HashSet<String>,
     states: HashSet<(String, String)>,
@@ -160,6 +178,21 @@ fn hashed_saves(dir: &Path, extension: &str, separator: char) -> HashSet<(String
             let (system, tail) = name.to_str()?.strip_suffix(extension)?.split_once('-')?;
             let (key, _) = tail.split_once(separator)?;
             (key.len() == 64).then(|| (system.to_owned(), key.to_owned()))
+        })
+        .collect()
+}
+
+fn nes_battery_saves(dir: &Path) -> HashSet<String> {
+    fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let stem = name.to_str()?.strip_suffix(".sav")?.strip_prefix("nes-")?;
+            let key = stem.split_once('-').map_or(stem, |(k, _)| k);
+            (key.len() == 64).then(|| key.to_owned())
         })
         .collect()
 }
@@ -205,6 +238,7 @@ impl<'a> Saves<'a> {
             config,
             named: folders.library_save_names(config),
             battery: hashed_saves(&saves_dir, ".srm", '-'),
+            nes_battery: nes_battery_saves(&saves_dir),
             gb_battery: gb_battery_saves(&saves_dir),
             lynx_saves: lynx_durable_saves(&saves_dir),
             states: hashed_saves(&folders.path(DataFolder::States, config), ".state", '.'),
@@ -235,6 +269,10 @@ impl<'a> Saves<'a> {
             Some(Family::Snes) => {
                 let identity = ("snes".to_owned(), key.to_owned());
                 self.battery.contains(&identity) || self.states.contains(&identity)
+            }
+            Some(Family::Nes) => {
+                self.nes_battery.contains(key)
+                    || self.states.contains(&("nes".to_owned(), key.to_owned()))
             }
             _ => self.folders.library_has_save(
                 self.config,

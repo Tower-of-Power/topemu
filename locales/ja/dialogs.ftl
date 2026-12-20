@@ -74,3 +74,8 @@ dialog-libretro-picker-remember = .{ $extension } ファイルでこのコアを
 dialog-libretro-picker-browse = コアを参照…
 # Context: Primary button in the core picker that starts the ROM with the chosen core. Room: ~12 characters.
 dialog-libretro-picker-launch = 起動
+
+## NES / Famicom board ambiguity dialog (#690).
+
+dialog-nes-board-title = { $title } のカートリッジ基板を選択
+dialog-nes-board-body = この旧形式のカートリッジイメージは複数の基板配線に一致します（{ $reason }）。起動する基板を選んでください。

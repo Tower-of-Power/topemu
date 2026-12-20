@@ -52,6 +52,7 @@ pub(crate) const fn shader_key(system: System) -> &'static str {
         System::Atari2600 => "shader.atari.2600",
         System::GameBoy => "shader.nintendo.gb",
         System::GameBoyColor => "shader.nintendo.gbc",
+        System::Nes => "shader.nintendo.nes",
         System::Snes => "shader.nintendo.snes",
         System::Lynx => "shader.atari.lynx",
         System::S32x => "shader.sega.32x",
@@ -255,6 +256,7 @@ pub(crate) const fn system_for_family(family: top_content::Family) -> System {
         Family::NeoGeoPocketColor => System::NeoGeoPocketColor,
         Family::GameBoy => System::GameBoy,
         Family::GameBoyColor => System::GameBoyColor,
+        Family::Nes => System::Nes,
         Family::Snes => System::Snes,
         Family::Lynx => System::Lynx,
     }
@@ -278,6 +280,7 @@ pub(crate) struct DesktopOptions {
     ngp: VideoOptions,
     neogeo: VideoOptions,
     snes: VideoOptions,
+    nes: VideoOptions,
     guest_diagnostics: OptionDef,
 }
 
@@ -361,6 +364,7 @@ impl Default for DesktopOptions {
         let ngp = ngp_options(&shader);
         let neogeo = neogeo_options(&shader);
         let snes = snes_options(&shader, video_category.clone());
+        let nes = nes_options(&shader);
         let mut mars = MdSettings::default();
         mars.add_s32x_hacks();
         let mut mars_schema = mars.schema().to_vec();
@@ -403,6 +407,7 @@ impl Default for DesktopOptions {
             ngp,
             neogeo,
             snes,
+            nes,
             guest_diagnostics,
         }
     }
@@ -505,6 +510,19 @@ fn snes_options(shader: &OptionDef, video_category: OptionCategory) -> VideoOpti
     if !categories.iter().any(|category| category.key == "video") {
         categories.push(video_category);
     }
+    rows.push(shader.clone());
+    VideoOptions {
+        rows,
+        categories,
+        shader_context: None,
+    }
+}
+
+/// NES / Famicom settings: region, console model, power-on RAM policy,
+/// run-ahead, palette (including `.pal`), overscan crop, NTSC composite
+/// filter, aspect ratio, expansion-audio mod, and shader preset.
+fn nes_options(shader: &OptionDef) -> VideoOptions {
+    let (categories, mut rows) = top_session::nes_option_schema();
     rows.push(shader.clone());
     VideoOptions {
         rows,
@@ -616,6 +634,7 @@ impl DesktopOptions {
                 false,
             ),
             System::NeoGeo => (&self.neogeo, Layout::NeoGeo, None, None, false),
+            System::Nes => (&self.nes, Layout::Nes, None, None, false),
             System::Snes => (&self.snes, Layout::Snes, None, None, false),
             System::NeoGeoCd => (&self.ngcd, Layout::NeoGeoCd, None, None, false),
             System::NeoGeoPocket | System::NeoGeoPocketColor => (

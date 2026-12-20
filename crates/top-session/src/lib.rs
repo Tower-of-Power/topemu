@@ -101,7 +101,14 @@ mod mdcd;
 pub mod mld;
 pub use mld::MldSession;
 pub mod nes;
-pub use nes::{NesBreak, NesMemory, NesSession, NesStep, NesStop};
+pub use nes::{
+    NES_ASPECT_KEY, NES_CONSOLE_KEY, NES_EXPANSION_AUDIO_MOD_KEY, NES_JOYPAD, NES_NTSC_FILTER_KEY,
+    NES_OVERCLOCK_KEY, NES_OVERSCAN_CROP_KEY, NES_PALETTE_DATA_KEY, NES_PALETTE_FILE_KEY,
+    NES_PALETTE_KEY, NES_POWER_ON_RAM_KEY, NES_REGION_KEY, NES_RUN_AHEAD_KEY, NES_SPRITE_LIMIT_KEY,
+    NesBootError, NesBootOptions, NesBreak, NesConsoleChoice, NesCropPreset, NesMemory,
+    NesPaletteMode, NesPowerOnRamChoice, NesRegionChoice, NesSession, NesStep, NesStop,
+    encode_pal_hex, nes_option_schema,
+};
 mod neogeo;
 pub mod neogeo_persist;
 mod neogeo_saves;

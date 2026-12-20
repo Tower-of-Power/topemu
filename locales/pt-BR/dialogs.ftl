@@ -74,3 +74,8 @@ dialog-libretro-picker-remember = Lembrar este núcleo para arquivos .{ $extensi
 dialog-libretro-picker-browse = Procurar núcleo…
 # Context: Primary button in the core picker that starts the ROM with the chosen core. Room: ~12 characters.
 dialog-libretro-picker-launch = Iniciar
+
+## NES / Famicom board ambiguity dialog (#690).
+
+dialog-nes-board-title = Escolher placa de cartucho para { $title }
+dialog-nes-board-body = Esta imagem antiga de cartucho corresponde a mais de uma fiação de placa ({ $reason }). Escolha a placa para iniciar.

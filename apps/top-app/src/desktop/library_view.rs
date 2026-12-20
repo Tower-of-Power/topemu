@@ -238,6 +238,7 @@ fn catalogue_system(family: Option<top_content::Family>, pbc: bool) -> System {
         (Some(Family::NeoGeoPocketColor), false) => System::NeoGeoPocketColor,
         (Some(Family::GameBoy), false) => System::GameBoy,
         (Some(Family::GameBoyColor), false) => System::GameBoyColor,
+        (Some(Family::Nes), false) => System::Nes,
         (Some(Family::Snes), false) => System::Snes,
         (Some(Family::Lynx), false) => System::Lynx,
         (None, false) => System::Unidentified,
