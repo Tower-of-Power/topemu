@@ -18,7 +18,7 @@ Field timeout per gate: **3,600 fields** (ADR-0021).
 
 | Gate key | Board row | Media | Pass criterion |
 |---|---|---|---|
-| `aes-empty` | `aes`, `aes-dev` | empty slot | Runs without fault to non-blank stable video (16 consecutive identical frames, >= 2 palette words). |
+| `aes-empty` | `aes`, `aes-dev` | empty slot | Runs without fault to stable non-blank, non-black video (16 consecutive identical frames; non-zero solid pass backdrop when empty AES has no fix ROM, or >= 2 palette words). |
 | `aes-cart-title` | `aes` | unprotected cart | 68000 reaches cartridge `USER` entry (`$000122`) and produces >= 30 non-blank frames with >= 2 distinct frames or >= 4 palette words. |
 | `mvs-empty-crosshatch` | `mvs`, `mvs-game` | empty slot | `detect_crosshatch` detects the grid (8–32 H lines, 10–40 V lines, >= 50% dark background) held for 16 consecutive fields. |
 | `mvs-service-menu` | `mvs`, `mvs-game` | empty slot, DIP 1 ON (`0xfe`) | Backup RAM initializes from zeros, changes after menu input, and at least half of the modified bytes survive a fresh reboot. |
@@ -156,6 +156,14 @@ Re-run without `--print` to check against pinned values.
 
 ## Open calibration notes for the cleanup pass
 
+- Empty AES (`aes-empty`) calibrated against MAME 0.289: stock AES
+  (`neo-epo.bin` / `neo-po.bin` / `neodebug.rom`) displays solid blue
+  (`0x000e`, `PC=0xc15186..0xc1518a`) and UniBIOS displays solid white/colored
+  backdrop (`0x0fff`, `PC=0xc05822..0xc0582a`), because AES motherboards carry
+  no SFIX ROM.
+- UniBIOS 2.0–4.0 on empty MVS with DIP 1 ON (`mvs-service-menu`) routes to
+  Hardware Test crosshatch (`PC=0xc1871c`, verified against MAME 0.289) rather
+  than SNK Setting Mode; those 10 rows remain `unqualified` with `-` digests.
 - `service_menu_inputs` in `crates/top-content/src/neogeo/qualify.rs` uses a
   deterministic placeholder button sequence (Start / A / Down / A / Right / B).
   Verify exact field timing against the real MVS BIOS menu screens and adjust
