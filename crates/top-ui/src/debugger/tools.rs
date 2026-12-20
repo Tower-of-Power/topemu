@@ -11,6 +11,7 @@ mod ngp;
 mod profile;
 mod render;
 mod search;
+pub(super) mod tdo_audio;
 pub(super) mod ym2610;
 use super::{Command, Debugger, DebuggerPreset, View, hardware::Hardware};
 use egui::Ui;
