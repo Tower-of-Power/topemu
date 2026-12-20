@@ -7,7 +7,7 @@ use top_state::{Pod, Put, StateError, Stateful, file, scalar_hash};
 
 use crate::{
     AccessKind::{self, *},
-    alu::{C, D, I, V, Z},
+    alu::{C, D, I, N, V, Z},
     *,
 };
 
@@ -77,17 +77,27 @@ fn check<P: Profile>(proposal: Proposal, expected: Step) {
 }
 
 fn cycle<P: Profile>(cpu: &mut Cpu<P>, tick: u64, data: u8, lines: Lines) {
-    let id = cpu.proposal().unwrap().id;
+    let proposal = cpu.proposal().unwrap();
+    let id = proposal.id;
     cpu.grant(id, tick, Timing::timed(tick + 1, tick, tick + 3))
         .unwrap();
     *cpu = reload(cpu);
     cpu.sample(id, tick, lines).unwrap();
     *cpu = reload(cpu);
     let transfer = cpu.effect(id, tick + 1, |_| data).unwrap();
+    assert_eq!(transfer.proposal, proposal);
     assert_eq!(transfer.data, data);
     *cpu = reload(cpu);
     assert_eq!(cpu.complete(id, tick + 3), Ok(3));
     assert_eq!(cpu.complete(id, tick + 3), Err(BusError::WrongRequest));
+}
+
+fn run_steps<P: Profile>(cpu: &mut Cpu<P>, tick: &mut u64, script: &[Step]) {
+    for &expected in script {
+        check::<P>(cpu.proposal().unwrap(), expected);
+        cycle(cpu, *tick, expected.data, Lines::default());
+        *tick += 3;
+    }
 }
 
 fn trace<P: Profile>(
@@ -516,12 +526,11 @@ fn held_nmi_latches_and_held_irq_uses_release_level() {
     held_interrupt::<Rp2a07>(irq, false);
 }
 
-#[test]
-fn branches_poll_on_fetch_and_crossing_dummy_only() {
+fn check_branches<P: Profile>() {
     for case in 0..3 {
         for pulse in 0..4 {
             let pc = if case == 2 { 0x12fd } else { 0x0200 };
-            let mut cpu = Cpu::<M6502>::new(Registers {
+            let mut cpu = Cpu::<P>::new(Registers {
                 pc,
                 p: if case == 0 { Z } else { 0 },
                 ..AT
@@ -538,16 +547,23 @@ fn branches_poll_on_fetch_and_crossing_dummy_only() {
                 );
             }
             let accepted = pulse == 0 || case == 2 && pulse == 2;
-            assert_eq!(
-                cpu.proposal().unwrap().kind,
-                if accepted { DiscardedOpcode } else { Opcode }
+            let target = [0x0202, 0x0204, 0x1301][case];
+            check::<P>(
+                cpu.proposal().unwrap(),
+                step(target, if accepted { DiscardedOpcode } else { Opcode }, 0),
             );
         }
     }
 }
 
 #[test]
-fn mask_changes_poll_the_specified_i() {
+fn branches_poll_on_fetch_and_crossing_dummy_only() {
+    check_branches::<M6502>();
+    check_branches::<Rp2a03>();
+    check_branches::<Rp2a07>();
+}
+
+fn check_mask_changes<P: Profile>() {
     for (bytes, initial, vectors) in [
         (&[0x58, 0][..], I, false),
         (&[0x78, 0][..], 0, true),
@@ -556,7 +572,7 @@ fn mask_changes_poll_the_specified_i() {
         (&[0x40, 0, 0, 0, 0, 2][..], I, true),
         (&[0x40, 0, 0, I, 0, 2][..], 0, false),
     ] {
-        let mut cpu = Cpu::<M6502>::new(Registers { p: initial, ..AT });
+        let mut cpu = Cpu::<P>::new(Registers { p: initial, ..AT });
         for (index, &data) in bytes.iter().enumerate() {
             cycle(
                 &mut cpu,
@@ -568,18 +584,25 @@ fn mask_changes_poll_the_specified_i() {
                 },
             );
         }
-        assert_eq!(
-            cpu.proposal().unwrap().kind,
-            if vectors { DiscardedOpcode } else { Opcode }
+        let target = if bytes[0] == 0x40 { 0x0200 } else { 0x0201 };
+        check::<P>(
+            cpu.proposal().unwrap(),
+            step(target, if vectors { DiscardedOpcode } else { Opcode }, 0),
         );
     }
 }
 
 #[test]
-fn nmi_cutoff_preserves_vector_pair_and_frame() {
+fn mask_changes_poll_the_specified_i() {
+    check_mask_changes::<M6502>();
+    check_mask_changes::<Rp2a03>();
+    check_mask_changes::<Rp2a07>();
+}
+
+fn check_nmi_cutoff<P: Profile>(p: u8) {
     for irq in [false, true] {
         for pulse in [4, 5] {
-            let mut cpu = Cpu::<M6502>::new(AT);
+            let mut cpu = Cpu::<P>::new(Registers { p, ..AT });
             if irq {
                 cycle(
                     &mut cpu,
@@ -600,12 +623,12 @@ fn nmi_cutoff_preserves_vector_pair_and_frame() {
                 step(if irq { entry_pc } else { entry_pc + 1 }, DummyRead, 0),
                 step(0x0100, StackPush, (return_pc >> 8) as u8),
                 step(0x01ff, StackPush, return_pc.to_le_bytes()[0]),
-                step(0x01fe, StackPush, if irq { 0x20 } else { 0x30 }),
+                step(0x01fe, StackPush, p | if irq { 0x20 } else { 0x30 }),
                 step(vector, Vector, 0x00),
                 step(vector + 1, Vector, 0x80),
             ];
             for (index, expected) in script.into_iter().enumerate() {
-                check::<M6502>(cpu.proposal().unwrap(), expected);
+                check::<P>(cpu.proposal().unwrap(), expected);
                 cycle(
                     &mut cpu,
                     6 + index as u64 * 3,
@@ -617,14 +640,288 @@ fn nmi_cutoff_preserves_vector_pair_and_frame() {
                 );
             }
             assert_eq!(cpu.registers().pc, 0x8000);
-            cycle(&mut cpu, 27, 0xea, Lines::default());
-            cycle(&mut cpu, 30, 0xea, Lines::default());
-            assert_eq!(
-                cpu.proposal().unwrap().kind,
-                if pulse == 5 { DiscardedOpcode } else { Opcode }
+            assert_eq!(cpu.registers().p, p | I);
+            let mut tick = 27;
+            run_steps(
+                &mut cpu,
+                &mut tick,
+                &[step(0x8000, Opcode, 0xea), step(0x8001, DummyRead, 0xea)],
             );
+            if pulse == 5 {
+                run_steps(
+                    &mut cpu,
+                    &mut tick,
+                    &[
+                        step(0x8001, DiscardedOpcode, 0),
+                        step(0x8001, DummyRead, 0),
+                        step(0x01fd, StackPush, 0x80),
+                        step(0x01fc, StackPush, 0x01),
+                        step(0x01fb, StackPush, 0x20 | p | I),
+                        step(0xfffa, Vector, 0x40),
+                        step(0xfffb, Vector, 0x90),
+                    ],
+                );
+                check::<P>(cpu.proposal().unwrap(), step(0x9040, Opcode, 0xea));
+            } else {
+                check::<P>(cpu.proposal().unwrap(), step(0x8001, Opcode, 0xea));
+            }
         }
     }
+}
+
+#[test]
+fn nmi_cutoff_preserves_vector_pair_and_frame() {
+    check_nmi_cutoff::<M6502>(0);
+    check_nmi_cutoff::<Rp2a03>(0);
+    check_nmi_cutoff::<Rp2a07>(0);
+}
+
+fn check_decimal_immediate<P: Profile>(op: u8, input: (u8, u8, u8), expected: (u8, u8)) {
+    let (a, operand, carry) = input;
+    let (result, flags) = expected;
+    let mut cpu = Cpu::<P>::new(Registers {
+        a,
+        p: D | carry,
+        ..AT
+    });
+    let mut tick = 0;
+    run_steps(
+        &mut cpu,
+        &mut tick,
+        &[step(0x0200, Opcode, op), step(0x0201, Operand, operand)],
+    );
+    assert!(cpu.at_instruction_boundary());
+    assert_eq!((cpu.registers().a, cpu.registers().p), (result, D | flags));
+}
+
+fn check_ricoh_decimal<P: Profile>() {
+    let mut cpu = Cpu::<P>::new(AT);
+    let mut tick = 0;
+    for (script, flags) in [
+        (
+            &[step(0x0200, Opcode, 0xf8), step(0x0201, DummyRead, 0)][..],
+            D,
+        ),
+        (
+            &[
+                step(0x0201, Opcode, 0x08),
+                step(0x0202, DummyRead, 0),
+                step(0x0100, StackPush, 0x38),
+            ][..],
+            D,
+        ),
+        (
+            &[step(0x0202, Opcode, 0xd8), step(0x0203, DummyRead, 0)][..],
+            0,
+        ),
+        (
+            &[
+                step(0x0203, Opcode, 0x28),
+                step(0x0204, DummyRead, 0),
+                step(0x01ff, DummyRead, 0),
+                step(0x0100, StackPull, 0x38),
+            ][..],
+            D,
+        ),
+    ] {
+        run_steps(&mut cpu, &mut tick, script);
+        assert_eq!(cpu.registers().p, flags);
+    }
+    check_nmi_cutoff::<P>(D);
+
+    check_decimal_immediate::<P>(0x69, (0x79, 0x00, C), (0x7a, 0));
+    check_decimal_immediate::<P>(0xe9, (0xba, 0x1b, 0), (0x9e, N | C));
+    check_decimal_immediate::<P>(0x6b, (0x7f, 0x7f, C), (0xbf, N | V));
+
+    // RRA shifts out a zero carry before ADC. ISC increments $FE before SBC.
+    for (op, a, carry, old, new, result, flags) in [
+        (0x67, 0x79, C, 0x02, 0x81, 0xfa, N),
+        (0xe7, 0x00, 0, 0xfe, 0xff, 0x00, Z),
+    ] {
+        let mut cpu = Cpu::<P>::new(Registers {
+            a,
+            p: D | carry,
+            ..AT
+        });
+        let mut tick = 0;
+        run_steps(
+            &mut cpu,
+            &mut tick,
+            &[
+                step(0x0200, Opcode, op),
+                step(0x0201, Operand, 0x10),
+                step(0x0010, DataRead, old),
+                step(0x0010, DummyWrite, old),
+                step(0x0010, DataWrite, new),
+            ],
+        );
+        assert!(cpu.at_instruction_boundary());
+        assert_eq!((cpu.registers().a, cpu.registers().p), (result, D | flags));
+    }
+}
+
+#[test]
+fn ricoh_ignores_decimal_flag_while_preserving_d_bit() {
+    check_ricoh_decimal::<Rp2a03>();
+    check_ricoh_decimal::<Rp2a07>();
+    check_decimal_immediate::<M6502>(0x69, (0x79, 0x00, C), (0x80, N | V));
+    check_decimal_immediate::<M6502>(0xe9, (0xba, 0x1b, 0), (0x98, N | C));
+}
+
+fn hold_ricoh_read<P: Profile>(cpu: &mut Cpu<P>, tick: &mut u64, retry_pin: u16) {
+    let initial = cpu.proposal().unwrap();
+    assert!(initial.hold_eligible);
+    assert_eq!(initial.pin_sync, None);
+    assert_eq!(initial.pin_address, initial.logical_address);
+    let registers = cpu.registers();
+    for _ in 0..2 {
+        let pending = cpu.proposal().unwrap();
+        assert!(pending.would_read_now());
+        cpu.hold(pending.id, Lines::default()).unwrap();
+        *tick += 3;
+        *cpu = reload(cpu);
+        assert_eq!(
+            cpu.proposal(),
+            Some(Proposal {
+                pin_address: retry_pin,
+                ..initial
+            })
+        );
+        assert_eq!(cpu.registers(), registers);
+        assert!(cpu.was_held());
+        assert!(cpu.in_flight().is_none());
+    }
+}
+
+fn complete_ricoh_write<P: Profile>(cpu: &mut Cpu<P>, tick: u64, expected: Step) {
+    let proposal = cpu.proposal().unwrap();
+    check::<P>(proposal, expected);
+    assert!(!proposal.hold_eligible && !proposal.would_read_now());
+    #[cfg(not(debug_assertions))]
+    {
+        let before = cpu.snapshot();
+        assert_eq!(
+            cpu.hold(proposal.id, Lines::default()),
+            Err(BusError::IneligibleHold)
+        );
+        assert_eq!(cpu.snapshot(), before);
+    }
+    cycle(cpu, tick, expected.data, Lines::default());
+}
+
+fn check_ricoh_dma<P: Profile>() {
+    // A pending DMA request must let both INC writes and every stack push
+    // proceed. It can stop the following opcode, pull or vector read.
+    let script = [
+        step(0x0200, Opcode, 0xe6),
+        step(0x0201, Operand, 0x10),
+        step(0x0010, DataRead, 0x7f),
+        step(0x0010, DummyWrite, 0x7f),
+        step(0x0010, DataWrite, 0x80),
+        step(0x0202, Opcode, 0x48),
+        step(0x0203, DummyRead, 0),
+        step(0x0100, StackPush, 0x55),
+        step(0x0203, Opcode, 0x68),
+        step(0x0204, DummyRead, 0),
+        step(0x01ff, DummyRead, 0),
+        step(0x0100, StackPull, 0x55),
+        step(0x0204, Opcode, 0x00),
+        step(0x0205, DummyRead, 0),
+        step(0x0100, StackPush, 0x02),
+        step(0x01ff, StackPush, 0x06),
+        step(0x01fe, StackPush, 0x30),
+        step(0xfffe, Vector, 0x00),
+        step(0xffff, Vector, 0x80),
+    ];
+    let mut cpu = Cpu::<P>::new(AT);
+    let mut tick = 0;
+    for expected in script {
+        if is_write(expected.kind) {
+            complete_ricoh_write(&mut cpu, tick, expected);
+        } else {
+            check::<P>(cpu.proposal().unwrap(), expected);
+            hold_ricoh_read(&mut cpu, &mut tick, expected.address);
+            cycle(&mut cpu, tick, expected.data, Lines::default());
+        }
+        tick += 3;
+        assert!(!cpu.was_held());
+    }
+    check::<P>(cpu.proposal().unwrap(), step(0x8000, Opcode, 0xea));
+    let (baseline, baseline_ticks) = trace(Cpu::<P>::new(AT), &script, |_| 0);
+    assert_eq!(cpu.snapshot(), baseline);
+    assert_eq!(tick, baseline_ticks + 13 * 2 * 3);
+}
+
+fn check_ricoh_dma_unstable_stores<P: Profile>() {
+    // U-1402 / section 8 (medium for Ricoh revisions). Split A and X so
+    // an X-only mask would drive a different destination for SHA and TAS.
+    for (op, x, y) in [
+        (0x93, 0x3f, 1),
+        (0x9b, 0x3f, 1),
+        (0x9c, 1, 0x1d),
+        (0x9e, 0x1d, 1),
+        (0x9f, 0x3f, 1),
+    ] {
+        for hold_dummy in [false, true] {
+            let mut cpu = Cpu::<P>::new(Registers {
+                a: 0x5d,
+                x,
+                y,
+                p: V | C,
+                ..AT
+            });
+            let (prefix, operand) = if op == 0x93 {
+                (
+                    &[
+                        step(0x0200, Opcode, op),
+                        step(0x0201, Operand, 0x80),
+                        step(0x0080, DataRead, 0xff),
+                        step(0x0081, DataRead, 0x12),
+                    ][..],
+                    0x0201,
+                )
+            } else {
+                (
+                    &[
+                        step(0x0200, Opcode, op),
+                        step(0x0201, Operand, 0xff),
+                        step(0x0202, Operand, 0x12),
+                    ][..],
+                    0x0202,
+                )
+            };
+            let mut tick = 0;
+            for &expected in prefix {
+                check::<P>(cpu.proposal().unwrap(), expected);
+                if !hold_dummy && expected.address == operand {
+                    hold_ricoh_read(&mut cpu, &mut tick, operand);
+                }
+                cycle(&mut cpu, tick, expected.data, Lines::default());
+                tick += 3;
+            }
+
+            let dummy = cpu.proposal().unwrap();
+            check::<P>(dummy, step(0x1200, DummyRead, 0));
+            assert!(dummy.would_read_now());
+            if hold_dummy {
+                hold_ricoh_read(&mut cpu, &mut tick, 0x1100);
+            }
+            cycle(&mut cpu, tick, 0, Lines::default());
+            let value = if hold_dummy { 0x1d } else { 0x11 };
+            complete_ricoh_write(&mut cpu, tick + 3, step(0x1100, DataWrite, value));
+            assert!(cpu.at_instruction_boundary());
+            assert_eq!(cpu.registers().s, if op == 0x9b { 0x1d } else { AT.s });
+            assert_eq!(cpu.registers().p, V | C);
+        }
+    }
+}
+
+#[test]
+fn ricoh_dma_holds_reads_only_and_preserves_contract() {
+    check_ricoh_dma::<Rp2a03>();
+    check_ricoh_dma::<Rp2a07>();
+    check_ricoh_dma_unstable_stores::<Rp2a03>();
+    check_ricoh_dma_unstable_stores::<Rp2a07>();
 }
 
 #[test]

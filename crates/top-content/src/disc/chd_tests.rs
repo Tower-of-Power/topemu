@@ -1104,3 +1104,51 @@ fn library_probe_does_not_decode_an_unrelated_chd_hunk() {
     assert!(open(&path).is_err());
     assert_eq!(probe_disc_file(&path, &options).unwrap().evidence, evidence);
 }
+
+#[test]
+fn library_probe_identifies_3do_chd_with_open_parity() {
+    use crate::{DiscFamily, DiscIdentification, identify_disc, operafs, probe_disc_file};
+
+    let dir = tempfile::tempdir().unwrap();
+    let cue = dir.path().join("opera.cue");
+    let path = dir.path().join("opera.chd");
+    let mut sectors = vec![0u8; 40 * 2048];
+    sectors[0x00] = operafs::LABEL_RECORD_TYPE;
+    sectors[0x01..0x06].copy_from_slice(&operafs::LABEL_SYNC);
+    sectors[0x06] = operafs::LABEL_VERSION;
+    sectors[0x28..0x2E].copy_from_slice(b"CHD3DO");
+    sectors[0x48..0x4C].copy_from_slice(&0x003D_0002_u32.to_be_bytes());
+    sectors[0x4C..0x50].copy_from_slice(&operafs::VOLUME_BLOCK_BYTES.to_be_bytes());
+    sectors[0x50..0x54].copy_from_slice(&40_u32.to_be_bytes());
+    sectors[0x54..0x58].copy_from_slice(&1_u32.to_be_bytes());
+    sectors[0x58..0x5C].copy_from_slice(&1_u32.to_be_bytes());
+    sectors[0x5C..0x60].copy_from_slice(&operafs::VOLUME_BLOCK_BYTES.to_be_bytes());
+    sectors[0x60..0x64].copy_from_slice(&0_u32.to_be_bytes());
+    sectors[0x64..0x68].copy_from_slice(&1_u32.to_be_bytes());
+    // Empty single-block root directory at sector 1.
+    let root = &mut sectors[2048..4096];
+    root[0x00..0x04].copy_from_slice(&(-1_i32).to_be_bytes());
+    root[0x04..0x08].copy_from_slice(&(-1_i32).to_be_bytes());
+    let header_len = u32::try_from(operafs::DIR_HEADER_BYTES).unwrap();
+    root[0x0C..0x10].copy_from_slice(&header_len.to_be_bytes());
+    root[0x10..0x14].copy_from_slice(&header_len.to_be_bytes());
+    fs::write(dir.path().join("opera.bin"), sectors).unwrap();
+    fs::write(
+        &cue,
+        "FILE \"opera.bin\" BINARY\nTRACK 01 MODE1/2048\nINDEX 01 00:00:00\n",
+    )
+    .unwrap();
+    if !chdman(&cue, &path, "cdzl") {
+        return;
+    }
+    let full = open(&path).unwrap();
+    let evidence = probe_disc_file(&path, &ImportOptions::new())
+        .unwrap()
+        .evidence;
+    assert_eq!(evidence, identify_disc(Some(&full)).unwrap());
+    assert_eq!(
+        evidence.identification,
+        DiscIdentification::Identified(DiscFamily::Tdo)
+    );
+    assert!(evidence.opera.is_valid());
+}

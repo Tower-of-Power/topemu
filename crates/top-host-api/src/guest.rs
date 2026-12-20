@@ -40,7 +40,7 @@ impl PromptContext<'_> {
             GuestCpu::VdpDma => GuestCpu::M68000,
             _ => cpu,
         };
-        let width = if matches!(cpu, GuestCpu::M6507 | GuestCpu::Sm83) {
+        let width = if matches!(cpu, GuestCpu::M6507 | GuestCpu::Sm83 | GuestCpu::M65SC02) {
             4
         } else {
             6

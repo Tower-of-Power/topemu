@@ -166,6 +166,8 @@ pub enum SourceId {
     Tia = 6,
     GbPpu = 7,
     GbApu = 8,
+    /// Atari Lynx LCD scanout.
+    LynxLcd = 9,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum VideoStandard {
@@ -518,9 +520,10 @@ mod tests {
                 SourceId::Tia,
                 SourceId::GbPpu,
                 SourceId::GbApu,
+                SourceId::LynxLcd,
             ]
             .map(|source| source as u8),
-            [0, 1, 2, 3, 4, 5, 6, 7, 8]
+            [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
         );
     }
 }

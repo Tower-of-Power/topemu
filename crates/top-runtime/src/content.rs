@@ -17,13 +17,14 @@ use top_session::{GgPairBootError, GgSeat};
 
 pub const CARTRIDGE_SYSTEM: &str = "cartridge_system";
 pub const CARTRIDGE_SYSTEM_PREFIX: &str = "cartridge_system_prefix";
-pub const CARTRIDGE_SYSTEMS: [(&str, &str); 21] = [
+pub const CARTRIDGE_SYSTEMS: [(&str, &str); 22] = [
     ("auto", "Auto"),
     ("md", "Mega Drive"),
     (PBC_KEY, PBC_LABEL),
     ("sms", "Master System"),
     ("gg", "Game Gear"),
     ("a26", Family::Atari2600.label()),
+    ("lynx", Family::Lynx.label()),
     ("gb", Family::GameBoy.label()),
     ("gbc", Family::GameBoyColor.label()),
     ("neogeo", Family::NeoGeo.label()),
@@ -61,6 +62,7 @@ pub const fn family_key(family: Family) -> &'static str {
         Family::NeoGeo => "neogeo",
         Family::GameBoy => "gb",
         Family::GameBoyColor => "gbc",
+        Family::Lynx => "lynx",
     }
 }
 
@@ -96,6 +98,7 @@ pub fn family_choice(choice: Option<&str>) -> FamilyChoice {
         Some("neogeo") => FamilyChoice::Explicit(Family::NeoGeo),
         Some("gb") => FamilyChoice::Explicit(Family::GameBoy),
         Some("gbc") => FamilyChoice::Explicit(Family::GameBoyColor),
+        Some("lynx") => FamilyChoice::Explicit(Family::Lynx),
         Some("sc") => FamilyChoice::Explicit(Family::Sc3000),
         Some(key) => top_session::SmsBoard::SMS_PROFILES
             .into_iter()

@@ -312,6 +312,7 @@
 //! 5. Machine identity and core inputs for the resolved BIOS: `crates/top-core/src/mcd/bios.rs`. BRAM contract: `crates/top-core/src/mcd/bram.rs`.
 pub mod a2600;
 pub mod gb;
+pub mod lynx;
 pub mod neogeo;
 pub mod ngcd;
 pub mod ngp;
@@ -336,6 +337,7 @@ pub enum Slot {
     CdEurope,
     CdJapan,
     Svp,
+    LynxBoot,
 }
 
 impl Slot {
@@ -348,7 +350,7 @@ impl Slot {
         }
     }
 
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Tmss,
         Self::Mars68k,
         Self::MarsMaster,
@@ -357,6 +359,7 @@ impl Slot {
         Self::CdEurope,
         Self::CdJapan,
         Self::Svp,
+        Self::LynxBoot,
     ];
 
     #[must_use]
@@ -370,6 +373,7 @@ impl Slot {
             Self::CdEurope => "mega_cd_europe",
             Self::CdJapan => "mega_cd_japan",
             Self::Svp => "svp",
+            Self::LynxBoot => "lynx-boot",
         }
     }
 
@@ -378,6 +382,7 @@ impl Slot {
         match self {
             Self::Mars68k => 256,
             Self::MarsSlave => 1024,
+            Self::LynxBoot => lynx::BOOT_ROM_LEN,
             Self::Tmss | Self::MarsMaster | Self::Svp => 2048,
             Self::CdUsa | Self::CdEurope | Self::CdJapan => 131_072,
         }
@@ -801,7 +806,8 @@ impl Dump {
         let known = catalog
             .iter()
             .find(|entry| entry.slot.size() == size && entry.sha1 == hash)
-            .copied();
+            .copied()
+            .or_else(|| lynx::identify(size, &hash));
         let pac = known
             .filter(|row| row.cd.is_some_and(|cd| cd.model == CdClass::LaserActive))
             .and_then(|_| SegaPacBios::identify(Sha256::digest(bytes).into()));
@@ -815,6 +821,12 @@ impl Dump {
     }
 
     fn validate_slot(&self, slot: Slot) -> io::Result<()> {
+        if slot == Slot::LynxBoot && self.known.is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("Unknown Atari Lynx boot ROM SHA-1 {}.", self.sha1),
+            ));
+        }
         if let Some(known) = self.known.filter(|known| known.slot != slot) {
             return Err(io::Error::other(format!(
                 "{} is verified for {}, but {} is selected.",
@@ -883,12 +895,12 @@ impl Folder {
         Ok(Self { dumps })
     }
 
-    /// Unknown size matches are candidates for every slot of that size.
+    /// Unknown size matches are candidates for slots that accept unverified dumps.
     /// Verified images are only considered for the slot they identify.
     pub fn candidates(&self, slot: Slot) -> impl Iterator<Item = &Dump> {
         self.dumps.iter().filter(move |dump| {
             dump.size == slot.size()
-                && dump.known.is_none_or(|known| {
+                && dump.known.map_or(slot != Slot::LynxBoot, |known| {
                     known.slot == slot
                         && known
                             .cd

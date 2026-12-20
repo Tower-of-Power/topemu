@@ -318,6 +318,7 @@ fn system_name(running: &Running) -> &'static str {
         Family::NeoGeoPocketColor => "Neo Geo Pocket Color",
         Family::GameBoy => "Game Boy",
         Family::GameBoyColor => "Game Boy Color",
+        Family::Lynx => Family::Lynx.label(),
     }
 }
 

@@ -201,7 +201,11 @@ pub(super) fn input_layout_or_default(family: Option<top_content::Family>) -> La
 
 const fn input_layout(family: top_content::Family) -> Layout {
     match family {
-        top_content::Family::S32x | top_content::Family::MegaDrive => Layout::MegaDrive,
+        top_content::Family::S32x
+        | top_content::Family::MegaDrive
+        | top_content::Family::GameBoy
+        | top_content::Family::GameBoyColor
+        | top_content::Family::Lynx => Layout::MegaDrive,
         top_content::Family::MasterSystem
         | top_content::Family::Sg1000
         | top_content::Family::Sc3000 => Layout::MasterSystem,
@@ -212,7 +216,6 @@ const fn input_layout(family: top_content::Family) -> Layout {
         top_content::Family::NeoGeoPocket | top_content::Family::NeoGeoPocketColor => {
             Layout::NeoGeoPocket
         }
-        top_content::Family::GameBoy | top_content::Family::GameBoyColor => Layout::MegaDrive,
     }
 }
 

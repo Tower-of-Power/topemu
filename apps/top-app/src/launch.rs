@@ -656,7 +656,8 @@ pub(crate) fn sms_settings(
         | Family::NeoGeoPocketColor
         | Family::NeoGeo
         | Family::GameBoy
-        | Family::GameBoyColor => {
+        | Family::GameBoyColor
+        | Family::Lynx => {
             return Err(top_session::UnsupportedCartridgeFamily(family.label()));
         }
     };
@@ -874,6 +875,13 @@ pub(crate) fn stage_disc(
             "This disc identifies as Neo Geo CD. Open it again to choose its system.".into(),
         ));
     }
+    if retry_mega_cd
+        && probe.evidence.identification == DiscIdentification::Identified(DiscFamily::Tdo)
+    {
+        return Err(refuse(
+            "This disc identifies as 3DO. Open it again to choose its system.".into(),
+        ));
+    }
     let family = probe
         .evidence
         .identification
@@ -895,11 +903,9 @@ pub(crate) fn stage_disc(
         return stage_selected_disc(config, folders, source, Some(choice), family, trace);
     }
     let summary = match choice.probe.evidence.identification {
-        DiscIdentification::Ambiguous { .. } => {
-            "This disc contains both Sega and Neo Geo CD boot signatures."
-        }
-        DiscIdentification::AudioOnly => "This audio disc has no console boot signature.",
-        _ => "This disc has no recognized console boot signature.",
+        DiscIdentification::Ambiguous { candidates } => ambiguous_disc_summary(candidates),
+        DiscIdentification::AudioOnly => "This audio disc has no console boot signature.".into(),
+        _ => "This disc has no recognized console boot signature.".into(),
     };
     let detail = ngcd::disc_details(&choice.probe.evidence);
     Err(Refusal {
@@ -909,6 +915,26 @@ pub(crate) fn stage_disc(
         disc_choice: Some(Box::new(choice)),
         problem: Box::new(Problem::new(summary, detail)),
     })
+}
+
+fn ambiguous_disc_summary(candidates: top_content::DiscCandidates) -> String {
+    use top_content::DiscFamily;
+
+    match candidates.as_slice() {
+        [DiscFamily::Sega, DiscFamily::NeoGeoCd] => {
+            "This disc contains both Sega and Neo Geo CD boot signatures.".into()
+        }
+        [DiscFamily::Sega, DiscFamily::Tdo] => {
+            "This disc contains both Sega and 3DO boot signatures.".into()
+        }
+        [DiscFamily::NeoGeoCd, DiscFamily::Tdo] => {
+            "This disc contains both Neo Geo CD and 3DO boot signatures.".into()
+        }
+        [DiscFamily::Sega, DiscFamily::NeoGeoCd, DiscFamily::Tdo] => {
+            "This disc contains Sega, Neo Geo CD, and 3DO boot signatures.".into()
+        }
+        _ => "This disc contains multiple console boot signatures.".into(),
+    }
 }
 
 pub(crate) fn stage_selected_disc(
@@ -923,6 +949,21 @@ pub(crate) fn stage_selected_disc(
         top_content::DiscFamily::NeoGeoCd => ngcd::stage(config, folders, source, imported, trace),
         top_content::DiscFamily::Sega => {
             stage_sega_disc_set(config, folders, source, imported, trace)
+        }
+        top_content::DiscFamily::Tdo => {
+            let detail = imported
+                .as_ref()
+                .map(|choice| ngcd::disc_details(&choice.probe.evidence))
+                .filter(|detail| !detail.is_empty())
+                .unwrap_or_else(|| "3DO native session support arrives in Phase 4.".into());
+            Err(Refusal::new(
+                source,
+                None,
+                Problem::new(
+                    "3DO disc launch is not available in this build yet.",
+                    detail,
+                ),
+            ))
         }
     }
 }
@@ -960,7 +1001,7 @@ fn stage_sega_disc_set(
         if !explicit
             && matches!(
                 probe.evidence.identification,
-                DiscIdentification::Identified(DiscFamily::NeoGeoCd)
+                DiscIdentification::Identified(DiscFamily::NeoGeoCd | DiscFamily::Tdo)
                     | DiscIdentification::Ambiguous { .. }
             )
         {
@@ -1247,7 +1288,7 @@ fn stage_bytes_with_key(
     if resolution.family.is_pocket() {
         return ngp::stage(config, folders, source, key, bytes, resolution);
     }
-    if resolution.family.is_game_boy() {
+    if resolution.family.is_game_boy() || resolution.family == Family::Lynx {
         return Err(refuse(
             Some(&key),
             load_error::unsupported_family(top_session::UnsupportedCartridgeFamily(
@@ -3138,6 +3179,24 @@ pub(crate) mod tests {
         let staged = stage(&config, &root, &cart).unwrap();
         assert_eq!(staged.board.source, BoardSource::Explicit);
         assert_eq!(staged.board.short, "EEPROM");
+    }
+
+    #[test]
+    fn opening_lynx_media_reports_an_unsupported_family() {
+        let scratch = Scratch::new("lynx");
+        let cart = scratch.0.join("game.lnx");
+        let mut bytes = [0; 65];
+        bytes[..4].copy_from_slice(b"LYNX");
+        fs::write(&cart, bytes).unwrap();
+
+        let refusal = stage(&Config::default(), &scratch.0.join("config"), &cart)
+            .err()
+            .expect("Lynx launch should be refused");
+        assert!(matches!(
+            refusal.problem.kind,
+            crate::load_error::ProblemKind::UnsupportedFamily
+        ));
+        assert!(refusal.problem.summary.contains("Atari Lynx"));
     }
 
     #[test]

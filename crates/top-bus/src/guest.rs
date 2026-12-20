@@ -236,6 +236,7 @@ pub enum GuestCpu {
     VdpDma,
     M6507,
     Sm83,
+    M65SC02,
 }
 
 impl GuestCpu {
@@ -247,6 +248,7 @@ impl GuestCpu {
             Self::VdpDma => "VDP DMA",
             Self::M6507 => "6507",
             Self::Sm83 => "SM83",
+            Self::M65SC02 => "65SC02",
         }
     }
 }
@@ -393,5 +395,11 @@ mod tests {
             assert!(latch.fire(kind));
         }
         assert_eq!(GuestCpu::Sm83.name(), "SM83");
+    }
+
+    #[test]
+    fn lynx_guest_cpu_appends_the_65sc02() {
+        assert_eq!(GuestCpu::M65SC02 as u8, 5);
+        assert_eq!(GuestCpu::M65SC02.name(), "65SC02");
     }
 }

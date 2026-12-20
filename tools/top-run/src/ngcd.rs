@@ -194,14 +194,22 @@ pub(super) fn dispatch(args: impl Iterator<Item = OsString>, explicit: bool) -> 
         Some(DiscFamily::Sega) => {
             return Err("Sega disc detected. Use a Mega CD / 32X CD host.".into());
         }
-        None if matches!(
-            evidence.identification,
-            DiscIdentification::Ambiguous { .. }
-        ) =>
-        {
-            return Err("Both Sega and Neo Geo CD signatures found. Select a family explicitly with --ngcd or a Sega disc host.".into());
+        Some(DiscFamily::Tdo) => {
+            return Err("3DO disc detected. 3DO launch is not wired in this host yet.".into());
         }
-        None => return Err("Select --ngcd to use the Neo Geo CD player.".into()),
+        None => {
+            if let DiscIdentification::Ambiguous { candidates } = evidence.identification {
+                let labels = candidates
+                    .iter()
+                    .map(DiscFamily::label)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return Err(format!(
+                    "Multiple disc-family signatures found ({labels}). Select a family explicitly with --ngcd or another disc host."
+                ));
+            }
+            return Err("Select --ngcd to use the Neo Geo CD player.".into());
+        }
     }
     let resolved = load(request, bios.as_deref(), zoom.as_deref())
         .map_err(|error| format!("NGCD firmware: {error:?}"))?;
