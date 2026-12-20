@@ -1,2 +1,3 @@
+# Append only. See docs/specs/STATE-FILE-FORMAT.md §5 for the row format.
 534e4553 1 5a2b53bb714f48ee
 # SNES v2 adds the APU continuation, ARAM, HDMA, raster witness, and PPU2 state. Pin its digest in the consolidated M-SNES check.

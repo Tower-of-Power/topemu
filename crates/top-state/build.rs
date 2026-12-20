@@ -39,6 +39,14 @@ fn main() {
             let [tag, version, digest] = columns.as_slice() else {
                 panic!("invalid schema row at {location}: {line}")
             };
+            assert!(
+                tag.len() == 8
+                    && tag.bytes().all(|b| b.is_ascii_hexdigit())
+                    && version.bytes().all(|b| b.is_ascii_digit())
+                    && digest.len() == 16
+                    && digest.bytes().all(|b| b.is_ascii_hexdigit()),
+                "invalid schema row at {location}: {line}"
+            );
             let key = (
                 u32::from_str_radix(tag, 16).expect(&location),
                 version.parse::<u16>().expect(&location),

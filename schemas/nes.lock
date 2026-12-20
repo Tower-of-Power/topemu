@@ -1,3 +1,4 @@
+# Append only. See docs/specs/STATE-FILE-FORMAT.md §5 for the row format.
 # NES state family (ADR-0029, #678). The Ricoh CPU shares 6502 v1 in shared.lock.
 4e455342 4 3713c9889adeed15
 4e455350 1 ea1c21b4d8bb721a

@@ -95,6 +95,10 @@ class History(unittest.TestCase):
         self.check(base)
         self.a.write_text("# empty\n")
         self.check(base, "no File schema")
-        for bad in ("not a row", "01 65536 00", "01 -1 00", "01 2 00 extra"):
+        for bad in (
+            "not a row", FIRST[1:], FIRST.strip()[:-1], FIRST + "extra",
+            FIRST.replace(" 3 ", " 65536 "), FIRST.replace(" 3 ", " -1 "),
+            FIRST.replace(" 3 ", " +3 "), FIRST.strip() + " extra",
+        ):
             self.a.write_text(bad)
             self.check(base, "invalid schema")

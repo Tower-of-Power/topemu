@@ -576,10 +576,7 @@ mod tests {
             (JACK_CHUNK, file::layout::<Jack>()),
             (SOUND_CHUNK, file::layout::<TiaSound>()),
         ] {
-            assert_eq!(
-                top_state::file::locked_layout(tag, version(tag)),
-                Some(digest)
-            );
+            top_state::file::assert_locked_layout(tag, version(tag), digest);
         }
     }
 

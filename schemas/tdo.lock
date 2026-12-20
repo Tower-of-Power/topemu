@@ -1,3 +1,4 @@
+# Append only. See docs/specs/STATE-FILE-FORMAT.md §5 for the row format.
 # 3DO Interactive Multiplayer (ADR-0026 CORE1, #590)
 54444f42 1 dfb6bff80b5150d0
 4d414441 1 fe24d264395ccb91

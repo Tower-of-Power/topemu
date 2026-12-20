@@ -17,10 +17,7 @@ fn file_schema_is_locked() {
             schema: &Schema<T>,
             _: &mut T,
         ) -> Result<(), file::Error> {
-            assert_eq!(
-                top_state::file::locked_layout(schema.tag, schema.version),
-                Some(file::layout::<T>())
-            );
+            top_state::file::assert_locked_layout(schema.tag, schema.version, file::layout::<T>());
             Ok(())
         }
     }

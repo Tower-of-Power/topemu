@@ -259,8 +259,8 @@ layout)` is not a row of it.
 Each visible regular `.lock` file directly under `schemas/` contributes to one
 global table. Append a new tag and version to the owning family's file, creating
 it with the first layout. Use `shared.lock` for reusable chips and `format.lock`
-for framing, block and synthetic fixture layouts. Each row contains a hex tag,
-decimal version and hex digest separated by whitespace. Comments start with
+for framing, block and synthetic fixture layouts. Each row contains an eight-digit hex tag,
+decimal version and 16-digit hex digest separated by whitespace. Comments start with
 `#` on their own line. Duplicate keys across files are errors even if the
 digests match. The history check reads either the legacy root `schema.lock`
 or all partitions at the trusted revision and compares the union by key.

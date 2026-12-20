@@ -1,3 +1,4 @@
+# Append only. See docs/specs/STATE-FILE-FORMAT.md §5 for the row format.
 # Neo Geo AES and MVS cartridge family: board (NGCT) and cartridge slot (NGCR) (ADR-0021 CORE1)
 4e474354 1 85915108a8f45218
 4e474352 1 2e409573ba568f0d

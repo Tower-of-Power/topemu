@@ -436,6 +436,20 @@ pub fn locked_layout(tag: ChunkId, version: u16) -> Option<u64> {
         .map(|i| super::LAYOUTS[i].1)
 }
 
+/// Check a File layout in a registration test.
+///
+/// # Panics
+/// Reports the expected registry row when the layout is missing or differs.
+#[track_caller]
+pub fn assert_locked_layout(tag: ChunkId, version: u16, digest: u64) {
+    assert_eq!(
+        locked_layout(tag, version),
+        Some(digest),
+        "expected schema row: {:08x} {version} {digest:016x}",
+        u32::from_be_bytes(tag)
+    );
+}
+
 fn locked(key: Key, version: u16, digest: u64) -> Result<(), Error> {
     // All block keys share a single payload schema.
     let tag = if key.kind == 2 { *b"MEM " } else { key.tag };

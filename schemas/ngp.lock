@@ -1,3 +1,4 @@
+# Append only. See docs/specs/STATE-FILE-FORMAT.md §5 for the row format.
 4e4d4355 1 91bc63f497496791
 # Neo Geo Pocket board (ADR-0019 CORE1)
 4e475020 1 3bc06aea002cdc42

@@ -2725,10 +2725,7 @@ pub(super) fn resources(route: Route, req: &CycleReq) -> u8 {
 #[test]
 fn board_file_schema_and_legacy_budget() {
     use top_state::file::layout;
-    assert_eq!(
-        top_state::file::locked_layout(*b"MD  ", 4),
-        Some(layout::<Scalars<3>>())
-    );
+    top_state::file::assert_locked_layout(*b"MD  ", 4, layout::<Scalars<3>>());
     assert_eq!(layout::<ScalarsV3<3>>(), 0x0907_5fb5_33b7_0195);
     let mut board = BoardState::new(
         Board::EARLY_NTSC,

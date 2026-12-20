@@ -1,3 +1,4 @@
+# Append only. See docs/specs/STATE-FILE-FORMAT.md §5 for the row format.
 # Atari 2600 board, TIA timing, RIOT and flat cartridge (ADR-0020).
 41323630 1 802a2ac0ef168f52
 54494120 1 344ac0afb1ff380e

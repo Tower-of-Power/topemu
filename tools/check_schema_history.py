@@ -47,7 +47,7 @@ def layouts(sources):
         for number, line in enumerate(contents.splitlines(), 1):
             if not line.strip() or line.lstrip().startswith("#"):
                 continue
-            row = re.fullmatch(r"\s*([0-9a-fA-F]{1,8})\s+([0-9]+)\s+([0-9a-fA-F]{1,16})\s*", line)
+            row = re.fullmatch(r"\s*([0-9a-fA-F]{8})\s+([0-9]+)\s+([0-9a-fA-F]{16})\s*", line)
             if not row or int(row[2]) > 65535:
                 raise ValueError(f"{path}:{number}: invalid schema row {line}")
             key = int(row[1], 16), int(row[2])

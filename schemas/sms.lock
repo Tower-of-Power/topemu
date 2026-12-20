@@ -1,3 +1,4 @@
+# Append only. See docs/specs/STATE-FILE-FORMAT.md §5 for the row format.
 534d5320 1 5ef84b6fe58ebd18
 534d5320 2 4f2ee7542b522d51
 534d5320 3 fc8bbc73e7dd9a34

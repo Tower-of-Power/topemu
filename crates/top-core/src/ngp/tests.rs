@@ -24,11 +24,7 @@ fn layout() {
             top_state::file::layout::<top_audio::ngp::NgpMixer>(),
         ),
     ] {
-        assert_eq!(
-            top_state::file::locked_layout(tag, version),
-            Some(digest),
-            "{tag:?}"
-        );
+        top_state::file::assert_locked_layout(tag, version, digest);
     }
 }
 
