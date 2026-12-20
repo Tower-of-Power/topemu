@@ -167,3 +167,188 @@ living-room-folders-up = Up one level
 living-room-folders-folder = Folder
 # Context: Living-room folder browser, what a screen reader adds to a file row. Room: ~12 characters.
 living-room-folders-file = File
+
+# Context: Living-room button hint: the button that steps a setting to its next value. Room: ~10 characters.
+living-room-hint-change = Change
+# Context: Living-room button hint: the D-pad steps the focused setting left or right. Room: ~10 characters.
+living-room-hint-adjust = Adjust
+# Context: Living-room button hint: the shoulder buttons show the next tab of settings. Room: ~10 characters.
+living-room-hint-tabs = Tabs
+# Context: Living-room button hint: Guide cancels the wait for a button press. Room: ~10 characters.
+living-room-hint-cancel = Cancel
+# Context: Living-room button hint: Guide leaves the controller test. Room: ~12 characters.
+living-room-hint-stop-test = Stop test
+# Context: Living-room button hint: the shoulder buttons show the next player's buttons. Room: ~10 characters.
+living-room-hint-player = Next player
+# Context: Living-room button hint: the shoulder buttons move between player cards. Room: ~10 characters.
+living-room-hint-players = Players
+# Context: Living-room button hint: the button that types the focused key of the on-screen keyboard. Room: ~10 characters.
+living-room-hint-type = Type
+# Context: Living-room button hint: the button that deletes the last character typed. Room: ~10 characters.
+living-room-hint-delete = Delete
+# Context: Living-room button hint: the button that types a space. Room: ~10 characters.
+living-room-hint-space = Space
+# Context: Living-room button hint: the triggers jump to the games of the next or previous letter. Room: ~12 characters.
+living-room-hint-letter = Jump to letter
+
+# Context: Living-room Settings screen title. Room: ~20 characters.
+living-room-settings-title = Settings
+# Context: Living-room Settings, the value of a setting that is on. Room: ~8 characters.
+living-room-settings-on = On
+# Context: Living-room Settings, the value of a setting that is off. Room: ~8 characters.
+living-room-settings-off = Off
+# Context: Living-room Settings, a value in percent, such as a volume or an interface scale. Room: ~8 characters.
+living-room-settings-percent = { $percent }%
+# Context: Living-room Settings, a duration in milliseconds, such as the audio latency. Room: ~10 characters.
+living-room-settings-milliseconds = { $milliseconds } ms
+# Context: Living-room Settings page: the game folders and pictures. Room: ~20 characters.
+living-room-settings-page-library = Library
+# Context: Living-room Settings page: volume and audio output. Room: ~20 characters.
+living-room-settings-page-audio = Audio
+# Context: Living-room Settings page: video output. Room: ~20 characters.
+living-room-settings-page-video = Video
+# Context: Living-room Settings page: interface size, TV margins, motion and language. Room: ~20 characters.
+living-room-settings-page-display = Display
+# Context: Living-room Settings, motion value: follow the operating system's reduce-motion setting. Room: ~20 characters.
+living-room-settings-motion-os = Follow the system
+# Context: Living-room Settings, motion value: all animations. Room: ~20 characters.
+living-room-settings-motion-full = Full
+# Context: Living-room Settings, motion value: fewer animations. Room: ~20 characters.
+living-room-settings-motion-reduced = Reduced
+# Context: Living-room Settings row that adds a games folder with the controller folder browser. Room: ~30 characters.
+living-room-settings-add-folder = Add a games folder
+# Context: Living-room Settings help line for adding a games folder. Room: ~90 characters.
+living-room-settings-add-folder-help = Choose a folder of games with the controller. Its games join the library.
+# Context: Living-room Settings row that scans the games folders again. Room: ~30 characters.
+living-room-settings-rescan = Scan folders again
+# Context: Living-room Settings, the value shown while the folders are being scanned. Room: ~16 characters.
+living-room-settings-scanning = Scanning…
+# Context: Living-room Settings help line for scanning the folders again. Room: ~90 characters.
+living-room-settings-rescan-help = Looks for games added to or removed from your folders.
+# Context: Living-room Settings row: download box art and screenshots from the internet. Room: ~30 characters.
+living-room-settings-pictures = Download pictures
+# Context: Living-room Settings help line for downloading pictures. Room: ~90 characters.
+living-room-settings-pictures-help = Box art, screenshots and backgrounds for your games, kept on this computer.
+# Context: Living-room Settings row: look games up in the online games database. Room: ~30 characters.
+living-room-settings-online = Online game details
+# Context: Living-room Settings help line for the online games database. Room: ~90 characters.
+living-room-settings-online-help = Looks up names, years and pictures of your games online.
+# Context: Living-room Settings, a folder row's value after the first press: the next press removes it. Room: ~24 characters.
+living-room-settings-remove-again = Press again to remove
+# Context: Living-room Settings help line for a games folder row. Room: ~90 characters.
+living-room-settings-folder-help = Press twice to remove this folder from the library. Its files stay where they are.
+# Context: Living-room Settings row: the volume of everything TopEmu plays. Room: ~30 characters.
+living-room-settings-volume = Volume
+# Context: Living-room Settings help line for the volume. Room: ~90 characters.
+living-room-settings-volume-help = Left and right turn it down and up.
+# Context: Living-room Settings row: silence all sound. Room: ~30 characters.
+living-room-settings-mute = Mute
+# Context: Living-room Settings help line for mute. Room: ~90 characters.
+living-room-settings-mute-help = Silences every game and the interface.
+# Context: Living-room Settings row: the speakers or headphones sound plays on. Room: ~30 characters.
+living-room-settings-device = Audio output
+# Context: Living-room Settings, audio output value: the operating system's default device. Room: ~24 characters.
+living-room-settings-device-default = System default
+# Context: Living-room Settings help line for the audio output. Room: ~90 characters.
+living-room-settings-device-help = Where the sound plays. It changes at once.
+# Context: Living-room Settings row: how far ahead sound is prepared. Room: ~30 characters.
+living-room-settings-latency = Audio latency
+# Context: Living-room Settings, audio latency value: chosen automatically. Room: ~16 characters.
+living-room-settings-latency-auto = Automatic
+# Context: Living-room Settings help line for the audio latency. Room: ~90 characters.
+living-room-settings-latency-help = Lower is more responsive; raise it if the sound crackles.
+# Context: Living-room Settings row: wait for the display before showing each frame. Room: ~30 characters.
+living-room-settings-vsync = Vertical sync
+# Context: Living-room Settings help line for vertical sync. Room: ~90 characters.
+living-room-settings-vsync-help = Stops picture tearing. Turn it off only if games feel slow to respond.
+# Context: Living-room Settings row: how large text and buttons are. Room: ~30 characters.
+living-room-settings-scale = Interface size
+# Context: Living-room Settings help line for the interface size. Room: ~90 characters.
+living-room-settings-scale-help = Makes text and buttons larger or smaller on this screen.
+# Context: Living-room Settings row: the empty margin kept around the edges of the TV. Room: ~30 characters.
+living-room-settings-safe-area = TV margins
+# Context: Living-room Settings help line for the TV margins. Room: ~90 characters.
+living-room-settings-safe-area-help = Raise it if the edges of the screen are cut off on your TV.
+# Context: Living-room Settings row: how much the interface animates. Room: ~30 characters.
+living-room-settings-motion = Motion
+# Context: Living-room Settings help line for motion. Room: ~90 characters.
+living-room-settings-motion-help = Reduced keeps the interface still: no growing tiles or sliding shelves.
+# Context: Living-room Settings row: the language of the interface. Room: ~30 characters.
+living-room-settings-language = Language
+# Context: Living-room Settings help line for the language. Room: ~90 characters.
+living-room-settings-language-help = Changes the interface language at once.
+# Context: Living-room Settings row that opens the controllers screen of a console. Room: ~30 characters.
+living-room-settings-controllers = Controllers and buttons
+# Context: Living-room Settings help line for the controllers row; $system is a console name. Room: ~90 characters.
+living-room-settings-controllers-help = Choose who plays with which controller on { $system }, and set its buttons.
+# Context: Living-room Settings help line for a setting that cannot change now; $help is the setting's own help. Room: ~90 characters.
+living-room-settings-locked = Locked: { $help }
+# Context: Living-room Settings, a page with nothing to set. Room: ~90 characters.
+living-room-settings-empty = Nothing to set here.
+
+# Context: Living-room Controllers screen title; $system is a console name. Room: ~40 characters.
+living-room-controllers-title = Controllers · { $system }
+# Context: Living-room Controllers row: give this player the controller of the next button pressed. Room: ~30 characters.
+living-room-controllers-assign = Assign by pressing
+# Context: Living-room Controllers help for assigning by press; $player is "Player 1" and so on. Room: ~90 characters.
+living-room-controllers-assign-help = Press a button on the controller { $player } should use.
+# Context: Living-room Controllers, full-screen prompt while waiting to assign a controller; $player is "Player 1" and so on. Room: ~60 characters.
+living-room-controllers-assign-prompt = Press any button on the controller for { $player }
+# Context: Living-room Controllers row: exchange controllers with another player; $player is "Player 2" and so on. Room: ~30 characters.
+living-room-controllers-swap = Swap with { $player }
+# Context: Living-room Controllers help for swapping players; $player is "Player 2" and so on. Room: ~90 characters.
+living-room-controllers-swap-help = This player and { $player } exchange controllers.
+# Context: Living-room Controllers row: set every button one by one. Room: ~30 characters.
+living-room-controllers-guided = Set up all buttons
+# Context: Living-room Controllers help for setting up all buttons. Room: ~90 characters.
+living-room-controllers-guided-help = Press each button when asked. Guide stops; buttons already set stay set.
+# Context: Living-room Controllers, under the prompt during "Set up all buttons": which button of how many. Room: ~60 characters.
+living-room-controllers-guided-progress = Button { $step } of { $steps }. Guide stops; buttons already set stay set.
+# Context: Living-room Controllers row: light up the buttons each press drives. Room: ~30 characters.
+living-room-controllers-test = Test buttons
+# Context: Living-room Controllers help for testing buttons. Room: ~90 characters.
+living-room-controllers-test-help = Press buttons to see what they do. Guide ends the test.
+# Context: Living-room Controllers row: return a player's buttons to the defaults. Room: ~30 characters.
+living-room-controllers-reset = Reset to defaults
+# Context: Living-room Controllers help for the reset; $player is "Player 1" and so on. Room: ~90 characters.
+living-room-controllers-reset-help = { $player } gets the default buttons back.
+# Context: Living-room Controllers help for a button row. Room: ~90 characters.
+living-room-controllers-binding-help = Select it, then press the button you want for it.
+# Context: Living-room Controllers, full-screen prompt while waiting for a button; $action is the console's button, such as "Start"; $player is "Player 1". Room: ~60 characters.
+living-room-controllers-press = Press the button for { $action } on { $player }
+# Context: Living-room Controllers, under the prompt: how to cancel. Room: ~60 characters.
+living-room-controllers-cancel-help = Press Guide to cancel.
+# Context: Living-room Controllers, the note after a wait was cancelled. Room: ~60 characters.
+living-room-controllers-cancelled = Cancelled. Nothing changed.
+# Context: Living-room Controllers, a button row's value while it waits for a press. Room: ~20 characters.
+living-room-controllers-waiting = Waiting…
+# Context: Living-room Controllers, conflict answer: the other button takes this one's old control. Room: ~30 characters.
+living-room-controllers-conflict-swap = Swap the two buttons
+# Context: Living-room Controllers, conflict answer: one control presses both buttons. Room: ~30 characters.
+living-room-controllers-conflict-keep = Keep both
+# Context: Living-room Controllers when the console has no player ports. Room: ~90 characters.
+living-room-controllers-empty = This console has no controllers to set.
+
+# Context: Living-room Search screen title. Room: ~20 characters.
+living-room-search-title = Search
+# Context: Living-room Search, the query box before anything is typed. Room: ~30 characters.
+living-room-search-placeholder = Type a game's name
+# Context: Living-room Search, on-screen keyboard key that types a space. Room: ~10 characters.
+living-room-search-space = Space
+# Context: Living-room Search, on-screen keyboard key that deletes the last character. Room: ~8 characters.
+living-room-search-delete = Delete
+# Context: Living-room Search, on-screen keyboard key that empties the query. Room: ~8 characters.
+living-room-search-clear = Clear
+# Context: Living-room Search, on-screen keyboard key that moves to the results. Room: ~8 characters.
+living-room-search-done = Done
+# Context: Living-room Search, how many games match. Room: ~24 characters.
+living-room-search-count =
+    { $count ->
+        [0] No games
+        [one] 1 game
+       *[other] { $count } games
+    }
+# Context: Living-room Search, what a screen reader adds to each key: the query so far and how many games match. Room: ~90 characters.
+living-room-search-key-help = Search: { $query }. { $count }.
+# Context: Living-room Search when no game matches. Room: ~90 characters.
+living-room-search-empty = No game's name holds what you typed. Delete a letter or try another word.

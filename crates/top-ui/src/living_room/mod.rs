@@ -28,20 +28,32 @@
 //!   each a list of answers a pad can give.
 //! * Folders: a pad folder browser over an injected [`FolderSource`]. The
 //!   living room never opens the operating system's file picker.
+//! * Settings (UX-D4): the desktop's settings tree as large lists, for the
+//!   Player audience (`settings`).
+//! * Controllers (UX-D4): a console's player cards and buttons, assigned
+//!   and remapped by pressing (`controllers`). The game page's Controllers
+//!   action and the Controls tab of a console's settings open it.
+//! * Search (UX-D4): an on-screen keyboard beside the matching games,
+//!   opened with North from Home (`search`).
 //!
 //! Input is semantic: [`PadAction`]s from the bridge, plus the arrow keys,
-//! Enter, Escape and Backspace. Each pass resets egui's own focus movement,
-//! so the focus the living room asks for is the focus the accessibility
-//! tree reports.
+//! Enter, Escape and Backspace. Search also takes typed text. A key event
+//! the bridge made from a pad press (it has no physical key) is dropped
+//! when the pass has pad actions, so one press acts once. Each pass resets
+//! egui's own focus movement, so the focus the living room asks for is the
+//! focus the accessibility tree reports.
 //!
 //! References: `docs/adr/0024-living-room.md` §2–§5 and §9;
 //! `crates/top-ui/tests/living_room_mockups.rs` (the reviewed layouts).
+mod controllers;
 mod focus;
 mod folder_browser;
 mod game_page;
 mod home;
 mod paint;
 mod recovery;
+mod search;
+mod settings;
 
 use std::{collections::HashMap, fmt, path::PathBuf};
 
@@ -53,17 +65,20 @@ pub use focus::{
 };
 pub use folder_browser::{FolderEntry, FolderPurpose, FolderSource, NoFolders};
 pub use recovery::{FirstRunStep, Recovery};
+pub use settings::TvSettings;
 
 use crate::{
-    game_list::{GameId, GameList, TvPictures},
+    game_list::{GameId, GameList, System, TvPictures},
     layout_scale::{SafeArea, UiScale},
-    motion::Motion,
+    motion::{Motion, MotionPreference},
     pad::{PadAction, pad_actions, pad_glyphs},
+    settings::{SettingsChange, SettingsEdit},
     shell::{ShellCommand, SlotNumber},
 };
 use folder_browser::{Browser, Row, Up};
 use paint::{Tv, fit, token};
 use recovery::Choice;
+use search::Typed;
 
 /// Which presentation root the host draws (ADR-0024 §2).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -88,6 +103,9 @@ pub struct LivingRoomModel<'a> {
     /// Whether each cheat of the running game is on, in the games
     /// database's order.
     pub cheats: &'a [bool],
+    /// The settings and controls the Settings and Controllers screens
+    /// show. The host fills it while [`LivingRoom::settings_shown`].
+    pub settings: Option<&'a TvSettings<'a>>,
 }
 
 impl Default for LivingRoomModel<'_> {
@@ -99,6 +117,7 @@ impl Default for LivingRoomModel<'_> {
             launching: None,
             running: None,
             cheats: &[],
+            settings: None,
         }
     }
 }
@@ -106,12 +125,14 @@ impl Default for LivingRoomModel<'_> {
 /// A request a [`ShellCommand`] cannot carry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LivingRoomHook {
-    /// North: open search.
-    Search,
     /// Start: open the Home menu.
     Menu,
-    /// The game page's Controllers action.
-    ControllerSetup(GameId),
+    /// Settings · Display: the interface scale, in percent.
+    SetUiScale(u16),
+    /// Settings · Display: the safe area, in percent of each side.
+    SetSafeArea(u8),
+    /// Settings · Display: the motion preference.
+    SetMotion(MotionPreference),
     /// Turn a cheat of the running game on or off.
     ToggleCheat {
         game: GameId,
@@ -140,6 +161,12 @@ pub enum LivingRoomHook {
 pub struct LivingRoomOutput {
     pub commands: Vec<ShellCommand>,
     pub hooks: Vec<LivingRoomHook>,
+    /// Settings: schema option changes, as the settings window returns
+    /// them. The host applies them live.
+    pub changes: Vec<SettingsChange>,
+    /// Settings and Controllers: edits of the library, audio, video and
+    /// bindings, as the settings window returns them.
+    pub edits: Vec<SettingsEdit>,
 }
 
 /// One run of text a pass drew, for layout checks.
@@ -189,6 +216,16 @@ struct Fit {
     cards: usize,
     /// Rows of a list.
     rows: usize,
+    /// Settings: rows of the pages column.
+    pages: usize,
+    /// Settings: rows of a page.
+    lines: usize,
+    /// Controllers: player cards across.
+    players: usize,
+    /// Controllers: rows under the cards.
+    controls: usize,
+    /// Search: results down.
+    results: usize,
 }
 
 /// How far the right stick scrolls a shelf per pass at full deflection, in
@@ -208,6 +245,9 @@ pub struct LivingRoom {
     clicked: Option<(Screen, Target)>,
     /// The right stick's unspent scroll, in items.
     scroll: f32,
+    settings: settings::State,
+    controllers: controllers::State,
+    search: search::State,
     report: LayoutReport,
 }
 
@@ -221,6 +261,9 @@ impl Default for LivingRoom {
             slot_textures: HashMap::new(),
             clicked: None,
             scroll: 0.,
+            settings: settings::State::default(),
+            controllers: controllers::State::default(),
+            search: search::State::default(),
             report: LayoutReport::default(),
         }
     }
@@ -231,6 +274,8 @@ impl fmt::Debug for LivingRoom {
         f.debug_struct("LivingRoom")
             .field("focus", &self.focus)
             .field("recovery", &self.recovery)
+            .field("settings", &self.settings)
+            .field("search", &self.search)
             .finish_non_exhaustive()
     }
 }
@@ -311,6 +356,8 @@ impl LivingRoom {
         let ctx = ui.ctx().clone();
         library.tv_begin(&ctx);
         let mut tv = Tv::new(ui, model.scale, model.safe, model.motion, pad_glyphs(&ctx));
+        let (pages, lines) = settings::fit_lists(&tv);
+        let (players, controls) = controllers::fit_lists(&tv);
         let fit = Fit {
             cards: fit(
                 tv.safe.width() - tv.px(2. * token::GUTTER),
@@ -322,6 +369,11 @@ impl LivingRoom {
                 tv.px(token::TARGET),
                 tv.px(recovery::ROW_GAP),
             ),
+            pages,
+            lines,
+            players,
+            controls,
+            results: search::fit_results(&tv),
         };
         self.close_missing(library);
         let mut out = LivingRoomOutput::default();
@@ -334,9 +386,21 @@ impl LivingRoom {
                 actions.push(PadAction::Confirm);
             }
         }
-        actions.extend(inputs(&ctx));
+        let typing = self.focus.screen() == Screen::Search;
+        let (pressed, typed) = inputs(&ctx, typing);
+        actions.extend(pressed);
+        if self.controllers_swallow() {
+            // The press that ended a capture reaches the screen now.
+            actions.clear();
+        }
+        if typing {
+            self.search_type(typed);
+        }
         for action in actions {
             self.act(action, library, model, fit, &mut out);
+        }
+        if let Screen::Controllers(system) = self.focus.screen() {
+            self.controllers_sync(system, model.settings, fit);
         }
         let shelves = self.shelves(library, model, fit);
         self.focus.validate(&shelves);
@@ -358,6 +422,18 @@ impl LivingRoom {
             }
             Screen::Viewer(id) => game_page::viewer(&mut tv, library, &self.focus, id),
             Screen::Recovery | Screen::Folders => self.draw_list(&mut tv, &shelves),
+            Screen::Settings => (
+                TvPictures::default(),
+                self.draw_settings(&mut tv, model.settings, &shelves),
+            ),
+            Screen::Controllers(system) => (
+                TvPictures::default(),
+                self.draw_controllers(&mut tv, system, model.settings, &shelves),
+            ),
+            Screen::Search => (
+                TvPictures::default(),
+                self.draw_search(&mut tv, library, &shelves),
+            ),
         };
         if let Some(target) = clicked {
             self.clicked = Some((screen, target));
@@ -439,6 +515,9 @@ impl LivingRoom {
                 vec![recovery::shelf(count, fit.rows)]
             }
             Screen::Folders => vec![recovery::shelf(self.browser.rows().len(), fit.rows)],
+            Screen::Settings => self.settings_shelves(model.settings, fit),
+            Screen::Controllers(system) => self.controllers_shelves(system, model.settings, fit),
+            Screen::Search => self.search_shelves(library, fit),
         }
     }
 
@@ -450,6 +529,17 @@ impl LivingRoom {
         fit: Fit,
         out: &mut LivingRoomOutput,
     ) {
+        let handled = match self.focus.screen() {
+            Screen::Settings => self.settings_act(action, model.settings, fit, out),
+            Screen::Controllers(system) => {
+                self.controllers_act(action, system, model.settings, fit, out)
+            }
+            Screen::Search => self.search_act(action, library, model, fit),
+            _ => false,
+        };
+        if handled {
+            return;
+        }
         let shelves = self.shelves(library, model, fit);
         self.focus.validate(&shelves);
         let screen = self.focus.screen();
@@ -473,7 +563,11 @@ impl LivingRoom {
                 }
             }
             PadAction::Back => self.back(library, model, fit, out),
-            PadAction::Search => out.hooks.push(LivingRoomHook::Search),
+            PadAction::Search => {
+                if screen == Screen::Home {
+                    self.open_search();
+                }
+            }
             PadAction::Menu => out.hooks.push(LivingRoomHook::Menu),
             PadAction::PrevTab | PadAction::NextTab => {
                 if screen == Screen::Home {
@@ -529,20 +623,7 @@ impl LivingRoom {
             return;
         };
         match (self.focus.screen(), target.item) {
-            (Screen::Home, ItemKey::Game(id)) => {
-                self.focus.push(Screen::Game(id));
-                let shelves = self.shelves(library, model, fit);
-                let first = if library.latest_save(id).is_some() {
-                    PageAction::Continue
-                } else {
-                    PageAction::Play
-                };
-                let target = Target {
-                    shelf: ShelfKey::Actions,
-                    item: ItemKey::Action(first),
-                };
-                self.focus.set_target(target, &shelves);
-            }
+            (Screen::Home, ItemKey::Game(id)) => self.open_page(id, library, model, fit),
             (Screen::Game(game), ItemKey::Action(action)) => match action {
                 PageAction::Continue => {
                     out.commands
@@ -550,7 +631,15 @@ impl LivingRoom {
                 }
                 PageAction::Play => out.commands.push(ShellCommand::Launch(game)),
                 PageAction::Favourite => out.commands.push(ShellCommand::ToggleFavourite(game)),
-                PageAction::Controllers => out.hooks.push(LivingRoomHook::ControllerSetup(game)),
+                PageAction::Controllers => {
+                    let system = library
+                        .tv_game(game)
+                        .map_or(System::MegaDrive, |game| game.catalogue_system);
+                    self.open_controllers(match system {
+                        System::All | System::Unidentified => System::MegaDrive,
+                        system => system,
+                    });
+                }
             },
             (Screen::Game(game), ItemKey::Slot(slot)) => {
                 out.commands.push(ShellCommand::ResumeFromState {
@@ -626,10 +715,31 @@ impl LivingRoom {
                     }
                 }
             },
-            Screen::Game(_) | Screen::Viewer(_) => {
+            Screen::Game(_)
+            | Screen::Viewer(_)
+            | Screen::Settings
+            | Screen::Controllers(_)
+            | Screen::Search => {
                 self.focus.pop();
             }
         }
+    }
+
+    /// Opens a game's page with its first action focused: Continue when
+    /// the game has a latest save state, else Play.
+    fn open_page(&mut self, id: GameId, library: &GameList, model: &LivingRoomModel<'_>, fit: Fit) {
+        self.focus.push(Screen::Game(id));
+        let shelves = self.shelves(library, model, fit);
+        let first = if library.latest_save(id).is_some() {
+            PageAction::Continue
+        } else {
+            PageAction::Play
+        };
+        let target = Target {
+            shelf: ShelfKey::Actions,
+            item: ItemKey::Action(first),
+        };
+        self.focus.set_target(target, &shelves);
     }
 
     /// A recovery screen's answer.
@@ -730,33 +840,51 @@ impl LivingRoom {
     }
 }
 
-/// This pass's actions: the pad's, then the keyboard's.
-fn inputs(ctx: &Context) -> Vec<PadAction> {
+/// This pass's actions, the pad's then the keyboard's, and, while
+/// `typing`, the text typed. Backspace deletes while typing and goes back
+/// otherwise.
+fn inputs(ctx: &Context, typing: bool) -> (Vec<PadAction>, Vec<Typed>) {
     let mut actions: Vec<PadAction> = pad_actions(ctx)
         .into_iter()
         .filter(|event| event.pressed)
         .map(|event| event.action)
         .collect();
+    // A pad press also reaches egui as a key without a physical key; the
+    // pad action already stands for it.
+    let from_pad = !actions.is_empty();
+    let mut typed = Vec::new();
     ctx.input(|input| {
         for event in &input.events {
-            let Event::Key {
-                key, pressed: true, ..
-            } = event
-            else {
-                continue;
-            };
-            actions.push(match key {
-                Key::ArrowUp => PadAction::Up,
-                Key::ArrowDown => PadAction::Down,
-                Key::ArrowLeft => PadAction::Left,
-                Key::ArrowRight => PadAction::Right,
-                Key::Enter => PadAction::Confirm,
-                Key::Escape | Key::Backspace => PadAction::Back,
-                _ => continue,
-            });
+            match event {
+                Event::Text(text) if typing => typed.push(Typed::Text(text.clone())),
+                Event::Key {
+                    key,
+                    physical_key,
+                    pressed: true,
+                    ..
+                } => {
+                    if from_pad && physical_key.is_none() {
+                        continue;
+                    }
+                    actions.push(match key {
+                        Key::ArrowUp => PadAction::Up,
+                        Key::ArrowDown => PadAction::Down,
+                        Key::ArrowLeft => PadAction::Left,
+                        Key::ArrowRight => PadAction::Right,
+                        Key::Enter => PadAction::Confirm,
+                        Key::Backspace if typing => {
+                            typed.push(Typed::Delete);
+                            continue;
+                        }
+                        Key::Escape | Key::Backspace => PadAction::Back,
+                        _ => continue,
+                    });
+                }
+                _ => {}
+            }
         }
     });
-    actions
+    (actions, typed)
 }
 
 /// A whole number of scroll steps.

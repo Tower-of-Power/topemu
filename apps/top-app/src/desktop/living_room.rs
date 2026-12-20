@@ -12,17 +12,26 @@
 //! and turning a launch-failure dialog into a recovery screen. The media
 //! choice hooks have no host prompt behind them yet; the disc and board
 //! prompts stay on the desktop.
+//!
+//! Settings and Controllers (UX-D4): while either is in front the host
+//! fills [`TvSettings`] with the settings window's own model for the
+//! global layer and the Player audience, resolved for the console the
+//! living room asks about. Their edits and changes take the settings
+//! window's path, applied live; captures, test presses and their notes go
+//! to the living room instead of the window (`controls`).
 use std::path::{Path, PathBuf};
 
 use top_runtime::{config::Config, input};
 use top_ui::{
     PadAction, UiEvent, UiFrame, UiInput,
-    layout_scale::SafeArea,
+    game_list::System,
+    layout_scale::{SafeArea, UiScale},
     living_room::{
         FirstRunStep, FolderEntry, FolderPurpose, FolderSource, LivingRoomHook, LivingRoomModel,
-        LivingRoomOutput, Presentation, Recovery,
+        LivingRoomOutput, Presentation, Recovery, TvSettings,
     },
-    shell::{ShellCommand, ShellOutput},
+    settings::{MasterVolumePage, SettingsChange, SettingsModel},
+    shell::{Audience, ShellCommand, ShellOutput},
 };
 
 use super::{CartridgeChoice, Desktop, visual};
@@ -118,16 +127,91 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
     }
 
-    /// One living-room pass.
+    /// Whether the living room's Controllers screen is in front: captures,
+    /// test presses and their notes go to it instead of the settings
+    /// window.
+    pub(super) fn living_room_controls(&self) -> bool {
+        self.presentation == Presentation::LivingRoom
+            && (self.game.is_none() || self.session.in_library())
+            && self.shell.living_room.controllers_open()
+    }
+
+    /// The console the living room's Settings or Controllers screen shows,
+    /// while it is in front.
+    pub(super) fn living_room_settings_system(&self) -> Option<System> {
+        (self.presentation == Presentation::LivingRoom
+            && (self.game.is_none() || self.session.in_library()))
+        .then(|| self.shell.living_room.settings_system())
+        .flatten()
+    }
+
+    /// One living-room pass. Returns the settings changes of its Settings
+    /// screen, applied as the settings window's are.
+    #[allow(clippy::too_many_lines)] // One pass: the model, the draw, then its requests.
     pub(super) fn layout_living_room(
         &mut self,
         input: UiInput,
         events: Vec<UiEvent>,
-    ) -> (UiFrame, ShellOutput) {
+    ) -> (UiFrame, ShellOutput, Vec<SettingsChange>) {
         self.sync_cheats();
         self.dialog_to_recovery();
         let safe = visual::safe_area(&self.config.settings);
         let cheats = self.cheats.index_enabled().to_vec();
+        // Settings and Controllers: the settings window's model for the
+        // global layer, resolved for the console shown.
+        let shown = self.shell.living_room.settings_shown();
+        let settings_system = self.shell.living_room.settings_system();
+        let system = settings_system.unwrap_or(System::MegaDrive);
+        let controls = shown.then(|| self.controls_page());
+        let folders = shown.then(|| self.library_folders_page());
+        let video_page = shown.then(|| self.video_page());
+        let audio_output_page = shown.then(|| self.audio_output_page());
+        let config = &self.config.settings;
+        let global = shown.then(|| crate::shading::settings_global_view(&config.options, system));
+        let (options, meta) = self.options.resolve(system);
+        let shader_key = meta.shader_key;
+        let tv_settings = match (&controls, &folders, &video_page, &global) {
+            (Some(controls), Some(folders), Some(video_page), Some(global)) => Some(TvSettings {
+                model: SettingsModel {
+                    options,
+                    running_options: None,
+                    systems: &System::CATALOG,
+                    game_system: None,
+                    video: Some(video_page),
+                    guest_diagnostics: Some(self.options.guest_diagnostics()),
+                    show_enhanced_psg: false,
+                    shared_console_note: meta.shared_console,
+                    shared_controls_note: meta.shared_controls,
+                    system_note: None,
+                    global: &**global,
+                    per_game: &config.game_options,
+                    running_game: None,
+                    integrity_mode: false,
+                    folders: None,
+                    library: Some(folders),
+                    bios: None,
+                    controls: Some(controls),
+                    hotkeys: None,
+                    cartridge: None,
+                    playback: None,
+                    master_volume: Some(MasterVolumePage {
+                        percent: config.master_volume.percent(),
+                        muted: config.master_volume.muted,
+                        readout: config.master_volume.readout(),
+                    }),
+                    audio_output: audio_output_page.as_ref(),
+                    save_diagnostic_logs: None,
+                    enhanced_psg_running: None,
+                    achievements: None,
+                    audience: Audience::Player,
+                },
+                system: settings_system,
+                motion: visual::motion_preference(config),
+                scale: visual::ui_scale(config),
+                safe,
+            }),
+            _ => None,
+        };
         let model = LivingRoomModel {
             motion: self.motion,
             scale: visual::ui_scale(&self.config.settings),
@@ -139,12 +223,19 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             launching: self.launch_pending().and_then(|pending| pending.game),
             running: self.game.as_ref().map(|game| game.id),
             cheats: &cheats,
+            settings: tv_settings.as_ref(),
         };
         let mut result = LivingRoomOutput::default();
         let shell = &mut self.shell;
         let frame = self.bridge.run(input, events, |ui| {
             result = shell.show_living_room(ui, &model);
         });
+        let mut changes = result.changes;
+        crate::shading::scope_shader_changes(&mut changes, shader_key);
+        if !result.edits.is_empty() {
+            // The living room never asks for the system folder picker.
+            self.settings_edits(result.edits);
+        }
         let mut commands = result.commands;
         for command in &commands {
             if let ShellCommand::Launch(game) | ShellCommand::ResumeFromState { game, .. } = command
@@ -159,22 +250,36 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             commands,
             ..ShellOutput::default()
         };
-        (frame, output)
+        (frame, output, changes)
     }
 
     /// Acts on a hook. Returns commands for the usual command path.
     fn living_room_hook(&mut self, hook: LivingRoomHook) -> Option<ShellCommand> {
         match hook {
-            // The living room's search and Home menu come with UX-D3; until
-            // then Start returns to the desktop, which has both.
-            LivingRoomHook::Search | LivingRoomHook::FirstRunDone => None,
+            LivingRoomHook::FirstRunDone => None,
+            // The living room's Home menu comes with UX-D3; until then
+            // Start returns to the desktop, which has one.
             LivingRoomHook::Menu => {
                 self.presentation = Presentation::Desktop;
                 None
             }
-            LivingRoomHook::ControllerSetup(_) => {
-                self.presentation = Presentation::Desktop;
-                Some(ShellCommand::OpenControls)
+            LivingRoomHook::SetUiScale(percent) => {
+                let scale = UiScale::new(f32::from(percent) / 100.);
+                visual::store_ui_scale(&mut self.config.settings, scale);
+                self.save_config();
+                None
+            }
+            LivingRoomHook::SetSafeArea(percent) => {
+                let safe = SafeArea::new(f32::from(percent) / 100.);
+                visual::store_safe_area(&mut self.config.settings, safe);
+                self.save_config();
+                None
+            }
+            LivingRoomHook::SetMotion(preference) => {
+                visual::store_motion_preference(&mut self.config.settings, preference);
+                self.motion = visual::resolve_motion(&self.config.settings);
+                self.save_config();
+                None
             }
             LivingRoomHook::ToggleCheat {
                 game,

@@ -17,6 +17,7 @@ pub use achievements::{
     AchievementsAuthStatus, AchievementsSettingsEdit, AchievementsSettingsPage,
 };
 pub use bios::{AlternativeBoot, BiosEdit, BiosPage, BiosRow};
+pub(crate) use controls::State as ControlsState;
 pub use controls::{
     BindingEdit, BindingRow, BindingTarget, ControlsPage, DeviceCatalog, HotkeyRow,
     PROFILE_BINDINGS, PortBindings,
@@ -2958,5 +2959,116 @@ fn diagnostic_logs_row(ui: &mut Ui, mut enabled: bool, edits: &mut Vec<SettingsE
     ui.label(text::help("Saves one log per game run in the Logs folder. Paths in your home folder are shown as ~. Attach a log when reporting a problem."));
     if response.changed() {
         edits.push(SettingsEdit::SaveDiagnosticLogs(enabled));
+    }
+}
+
+/// The global settings tree without its window, as the living room's
+/// Settings screen lists it (UX-D4, ADR-0024 §2): the window's tab order,
+/// option filters, current values and live-apply rules, over the global
+/// layer and the Player audience. Advanced options and accuracy
+/// workarounds stay in the desktop window, where their folds live.
+pub(crate) struct GlobalTree<'m, 'a> {
+    model: &'m SettingsModel<'a>,
+    open: OpenSettings,
+}
+
+impl<'m, 'a> GlobalTree<'m, 'a> {
+    pub(crate) fn new(model: &'m SettingsModel<'a>) -> Self {
+        Self {
+            model,
+            open: OpenSettings {
+                game: None,
+                return_focus: None,
+                page: Page::Library,
+                tab: SettingsTab::General,
+                nav: None,
+                first_pass: false,
+                pinned: false,
+                focus_bios: false,
+                cartridge_only: false,
+                library: library::State::default(),
+                controls: controls::State::default(),
+                achievements: achievements::State::default(),
+            },
+        }
+    }
+
+    /// A system's tabs that have rows a player can change, in the window's
+    /// order. Controls is there whenever the console has ports.
+    pub(crate) fn tabs(&self) -> Vec<SettingsTab> {
+        SettingsTab::ALL
+            .into_iter()
+            .filter(|tab| {
+                (*tab == SettingsTab::Controls
+                    && self
+                        .model
+                        .controls
+                        .is_some_and(|page| !page.ports.is_empty()))
+                    || !self.options(*tab).is_empty()
+            })
+            .collect()
+    }
+
+    /// The tab's options a player changes from the sofa: the window's
+    /// visible rows without the advanced fold and the accuracy workarounds.
+    /// The Controls tab adds the ports' device rows.
+    pub(crate) fn options(&self, tab: SettingsTab) -> Vec<&'m OptionDef> {
+        let mut options: Vec<&'m OptionDef> = self
+            .open
+            .visible_options(self.model, tab)
+            .into_iter()
+            .filter(|option| {
+                !is_advanced_option(&option.key) && option.category.as_deref() != Some("hacks")
+            })
+            .collect();
+        if tab == SettingsTab::Controls
+            && let Some(page) = self.model.controls
+        {
+            for option in &page.options {
+                if !options.iter().any(|shown| shown.key == option.key) {
+                    options.push(option);
+                }
+            }
+        }
+        options
+    }
+
+    /// The value the global layer uses now.
+    pub(crate) fn current<'o>(&self, option: &'o OptionDef) -> Option<&'o OptionValue> {
+        global_choice(self.model, option)
+    }
+
+    /// Whether the option cannot change now: integrity mode locks it, or
+    /// it offers a single choice.
+    pub(crate) fn locked(&self, option: &OptionDef) -> bool {
+        (self.model.integrity_mode && !option.allowed_in_integrity_mode())
+            || option.values.len() < 2
+    }
+
+    /// Sets the global value of `option` to `value`, as the window's row
+    /// does: the change, with its live-apply decision, then the dependent
+    /// rows the schema seeds.
+    pub(crate) fn set(&self, option: &OptionDef, value: &str) -> Vec<SettingsChange> {
+        let seeds = self
+            .current(option)
+            .map(|from| {
+                self.model
+                    .options
+                    .dependent_edits(&option.key, &from.key, value)
+            })
+            .unwrap_or_default();
+        let mut changes = vec![self.open.change(self.model, option, Some(value.to_owned()))];
+        for (key, seed) in seeds {
+            if let Some(def) = self
+                .model
+                .options
+                .schema()
+                .iter()
+                .find(|def| def.key == key)
+            {
+                changes.push(self.open.change(self.model, def, Some(seed)));
+            }
+        }
+        changes
     }
 }
