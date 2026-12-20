@@ -35,7 +35,10 @@ pub use debug::snes_stack::{SnesCallFrame, SnesCallKind};
 mod palette;
 pub use debug::cdl::{PhysicalCdl, PhysicalCdlSpace};
 pub use debug::lspc::cartridge_lspc_view;
-pub use debug::lynx::{LynxCollectorFlags, LynxObservedEvent, LynxSharedObserver};
+pub use debug::lynx::{
+    LYNX_CLAIM_SUZY_DONE, LYNX_EVENT_SUZY_DONE, LynxCollectorFlags, LynxCpuRule, LynxObservedEvent,
+    LynxSharedObserver,
+};
 pub use debug::memory_search::Search as PhysicalMemorySearch;
 pub use debug::neo::{
     NEO_M68K, NEO_M68K_SPACE, NEO_Z80, NEO_Z80_SPACE, NeoMapAccess, NeoMapRegion,

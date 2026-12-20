@@ -10,6 +10,7 @@ pub mod expression;
 pub mod gb;
 pub mod gb_symbols;
 pub mod listing;
+pub mod m65sc02;
 pub mod mos6502;
 pub mod ngp;
 pub mod rules;

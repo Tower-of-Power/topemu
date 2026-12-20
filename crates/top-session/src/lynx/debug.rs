@@ -12,18 +12,21 @@ use top_core::{
     },
 };
 use top_host_api::{
-    AccessKind, AccessSpace, AddressSpace, BeamPosition, DebugCpu, DebugError, DebugStop,
-    LastWriter, ListingLine, Location, Probe, Register, Rule, RuleId, RuleSelector, RuleTrigger,
-    SourceId, StepUnit, StopDetail, StopReason, Time, TraceConfig, TraceCpuMask, TraceLogView,
-    lynx as api,
+    AddressSpace, BeamPosition, DebugCpu, DebugError, DebugStop, LastWriter, ListingLine, Location,
+    Probe, Register, Rule, RuleHit, RuleId, RuleSelector, RuleStatus, SourceId, StepUnit,
+    StopDetail, StopReason, Time, TraceConfig, TraceCpuMask, TraceLogView, lynx as api,
 };
 
 use super::{LynxSession, Pcm, state::States};
 use crate::{
     PauseHandle,
-    debug::lynx::{
-        self as lynx_dbg, ArmedStep, LynxCollectorFlags, LynxObservedEvent, StepGoal,
-        disassemble_65sc02, instruction_len_65sc02,
+    debug::{
+        STEP_FIELDS,
+        lynx::{
+            self as lynx_dbg, ArmedStep, LynxCollectorFlags, LynxObservedEvent, StepGoal,
+            disassemble_65sc02,
+        },
+        lynx_cpu::{self, INTERNAL_TIMER0_RETIME_ID, LynxCpuDebugger, LynxCpuRule},
     },
     system::stopped,
 };
@@ -40,8 +43,16 @@ impl LynxSession {
 
     fn allocate_rule_id(&mut self) -> Result<RuleId, DebugError> {
         let id = self.next_rule_id;
+        if id >= INTERNAL_TIMER0_RETIME_ID {
+            return Err(DebugError::QueueFull);
+        }
         self.next_rule_id = id.checked_add(1).ok_or(DebugError::QueueFull)?;
         Ok(id)
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn enter_test_claim(&mut self, claim: crate::IntegrityClaim) {
+        self.gate.enter(claim);
     }
 
     fn ensure_debugger(&mut self) -> Result<&mut Inspect<Mux>, DebugError> {
@@ -354,6 +365,77 @@ impl LynxSession {
         ]
     }
 
+    /// Install a Lynx 65SC02/bus breakpoint or watchpoint with optional
+    /// `top-probe` conditional expression, `every`, `once`, or `Mark` action.
+    ///
+    /// # Errors
+    /// Refuses active integrity claims, movie recording, speculative lanes,
+    /// invalid address/space targets, or malformed condition syntax.
+    pub fn set_lynx_cpu_rule(&mut self, rule: LynxCpuRule) -> Result<RuleId, DebugError> {
+        self.allow_mutation()?;
+        let (host_rule, entry) = LynxCpuDebugger::compile_cpu_rule(rule)?;
+        let id = self.allocate_rule_id()?;
+        let debugger = self.ensure_debugger()?;
+        debugger.obs.insert_rule(id, host_rule);
+        debugger.obs.cpu.insert_rule(id, entry);
+        Ok(id)
+    }
+
+    /// Arm a step that runs until Suzy completes its active sprite list and
+    /// returns bus control to the 65SC02 (exact first post-Suzy instruction).
+    ///
+    /// # Errors
+    /// Refuses active integrity claims, movie recording, speculative lanes, or
+    /// exhausted rule IDs.
+    pub fn step_until_suzy_done(&mut self) -> Result<RuleId, DebugError> {
+        self.allow_mutation()?;
+        let id = self.allocate_rule_id()?;
+        let start_edge = self.cut().edge;
+        let debugger = self.ensure_debugger()?;
+        debugger.obs.set_step(Some(ArmedStep {
+            id,
+            unit: StepUnit::Instruction { master: api::CPU },
+            goal: StepGoal::SuzyDone,
+            start_edge,
+        }));
+        debugger.obs.cpu.arm_step_limit(true);
+        Ok(id)
+    }
+
+    /// Arm a step that runs until Mikey Timer `timer` (`0..=7`) triggers an IRQ
+    /// and the 65SC02 enters the IRQ handler at `*($FFFE..=$FFFF)`.
+    ///
+    /// # Errors
+    /// Refuses active integrity claims, movie recording, speculative lanes,
+    /// `timer > 7`, or exhausted rule IDs.
+    pub fn step_until_timer_irq(&mut self, timer: u8) -> Result<RuleId, DebugError> {
+        self.allow_mutation()?;
+        if timer > 7 {
+            return Err(DebugError::InvalidTarget);
+        }
+        let id = self.allocate_rule_id()?;
+        let start_edge = self.cut().edge;
+        let debugger = self.ensure_debugger()?;
+        debugger.obs.set_step(Some(ArmedStep {
+            id,
+            unit: StepUnit::Instruction { master: api::CPU },
+            goal: StepGoal::TimerIrq { timer },
+            start_edge,
+        }));
+        debugger.obs.cpu.arm_step_limit(true);
+        Ok(id)
+    }
+
+    /// Evaluate a side-effect-free `top-probe` expression against live 65SC02,
+    /// Mikey, Suzy, and frame variables.
+    ///
+    /// # Errors
+    /// Refuses active integrity claims and propagates syntax or evaluation errors.
+    pub fn evaluate_lynx_expression(&self, text: &str) -> Result<i64, DebugError> {
+        self.allow_mutation()?;
+        lynx_cpu::evaluate_expression(&self.system, text)
+    }
+
     /// # Errors
     /// Refuses claims and writes while a movie is recording.
     pub fn debug_write_dram(&mut self, address: u16, value: u8) -> Result<(), DebugError> {
@@ -378,20 +460,35 @@ impl LynxSession {
                     stops.push(field_stop(id, cut));
                 }
             }
-            if let Some(step) = debugger.obs.step()
-                && step.goal == StepGoal::Field
-            {
-                stops.push(DebugStop {
-                    source: api::MIKEY,
-                    at: cut,
-                    occurrence: 0,
-                    rule_id: step.id,
-                    pending: false,
-                    detail: StopDetail::Step(StepUnit::Field),
-                    location: None,
-                    activity: None,
-                });
-                debugger.obs.clear_step();
+            if let Some(step) = debugger.obs.step() {
+                if step.goal == StepGoal::Field {
+                    stops.push(DebugStop {
+                        source: api::MIKEY,
+                        at: cut,
+                        occurrence: 0,
+                        rule_id: step.id,
+                        pending: false,
+                        detail: StopDetail::Step(StepUnit::Field),
+                        location: None,
+                        activity: None,
+                    });
+                    debugger.obs.clear_step();
+                } else if debugger.obs.cpu.tick_step_limit() {
+                    stops.push(DebugStop {
+                        source: api::CPU,
+                        at: cut,
+                        occurrence: 0,
+                        rule_id: step.id,
+                        pending: false,
+                        detail: StopDetail::StepLimit {
+                            unit: step.unit,
+                            fields: STEP_FIELDS,
+                        },
+                        location: Some(lynx_cpu::cpu_location(&self.system)),
+                        activity: None,
+                    });
+                    debugger.obs.clear_step();
+                }
             }
             if !stops.is_empty() || field_pause {
                 stops.sort_unstable_by_key(|stop| stop.rule_id);
@@ -423,66 +520,20 @@ fn field_stop(rule_id: RuleId, cut: Time) -> DebugStop {
     }
 }
 
-fn validate_rule(rule: &Rule) -> Result<(), DebugError> {
-    if !matches!(rule.source, api::CPU | api::SUZY | api::MIKEY) {
-        return Err(DebugError::InvalidTarget);
-    }
-    match &rule.selector {
-        RuleSelector::Instruction { pc } => {
-            if rule.source != api::CPU || *pc > 0xffff {
-                return Err(DebugError::InvalidTarget);
-            }
-        }
-        RuleSelector::Conditional { trigger, options } => {
-            if rule.source != api::CPU || options.condition.is_some() {
-                return Err(DebugError::Unsupported);
-            }
-            match trigger {
-                RuleTrigger::Pc(pc) if *pc <= 0xffff => {}
-                _ => return Err(DebugError::InvalidTarget),
-            }
-        }
-        RuleSelector::Access {
-            space,
-            addresses,
-            kind,
-            lanes,
-            value,
-            status,
-            ..
-        } => {
-            if addresses.is_empty()
-                || *addresses.end() > 0xffff
-                || status.is_some()
-                || value.is_some_and(|v| v > 0xff)
-            {
-                return Err(DebugError::InvalidTarget);
-            }
-            match space {
-                AccessSpace::Architectural(
-                    api::BUS | api::DRAM | api::MIKEY_REGS | api::SUZY_REGS,
-                ) => {}
-                _ => return Err(DebugError::Unsupported),
-            }
-            if *kind == AccessKind::Execute {
-                if rule.source != api::CPU || *lanes != 0 || value.is_some() {
-                    return Err(DebugError::InvalidTarget);
-                }
-            } else if *lanes > 1 {
-                return Err(DebugError::InvalidTarget);
-            }
-        }
-        RuleSelector::Field { .. } => {
-            if rule.source != api::MIKEY {
-                return Err(DebugError::InvalidTarget);
-            }
-        }
-        RuleSelector::SourceLine { .. } => return Err(DebugError::Unsupported),
-    }
-    Ok(())
-}
-
 impl Probe for LynxSession {
+    fn evaluate_address(&self, space: AddressSpace, text: &str) -> Result<u64, DebugError> {
+        self.allow_mutation()?;
+        lynx_cpu::evaluate_address(&self.system, space, text)
+    }
+
+    fn evaluate_expression(&self, master: SourceId, text: &str) -> Result<i64, DebugError> {
+        self.allow_mutation()?;
+        if !matches!(master, api::CPU | api::SUZY | api::MIKEY) {
+            return Err(DebugError::InvalidTarget);
+        }
+        lynx_cpu::evaluate_expression(&self.system, text)
+    }
+
     fn beam(&self) -> Option<BeamPosition> {
         let lcd = self.system.lynx_lcd();
         let map = self.system.lynx_map_debug();
@@ -527,21 +578,7 @@ impl Probe for LynxSession {
         if master != api::CPU {
             return Err(DebugError::InvalidTarget);
         }
-        let pc = self.system.lynx_registers().pc;
-        let opcode = self.system.lynx_peek(pc);
-        let len = usize::from(instruction_len_65sc02(opcode, self.lynx_ii()));
-        let mut bytes = Vec::with_capacity(len);
-        let mut addr = pc;
-        for _ in 0..len {
-            bytes.push(self.system.lynx_peek(addr));
-            addr = addr.wrapping_add(1);
-        }
-        Ok(Location {
-            pc: u32::from(pc),
-            bytes,
-            complete: true,
-            label: None,
-        })
+        Ok(lynx_cpu::cpu_location(&self.system))
     }
 
     fn listing(
@@ -588,23 +625,31 @@ impl Probe for LynxSession {
         self.debugger_armed()
     }
 
+    fn rule_status(&self, id: RuleId) -> Option<RuleStatus> {
+        self.debugger
+            .as_ref()
+            .and_then(|debugger| debugger.obs.cpu.rule_status(id))
+    }
+
+    fn rule_hits(&self) -> Vec<RuleHit> {
+        self.debugger
+            .as_ref()
+            .map_or_else(Vec::new, |debugger| debugger.obs.cpu.rule_hits())
+    }
+
     fn rules(&self) -> Vec<(RuleId, Rule)> {
-        self.debugger.as_ref().map_or_else(Vec::new, |debugger| {
-            debugger
-                .obs
-                .rules()
-                .iter()
-                .map(|(&id, rule)| (id, rule.clone()))
-                .collect()
-        })
+        self.debugger
+            .as_ref()
+            .map_or_else(Vec::new, |debugger| debugger.obs.cpu.rules())
     }
 
     fn set_rule(&mut self, rule: Rule) -> Result<RuleId, DebugError> {
         self.allow_mutation()?;
-        validate_rule(&rule)?;
+        let entry = LynxCpuDebugger::compile_host_rule(&rule)?;
         let id = self.allocate_rule_id()?;
         let debugger = self.ensure_debugger()?;
         debugger.obs.insert_rule(id, rule);
+        debugger.obs.cpu.insert_rule(id, entry);
         Ok(id)
     }
 
@@ -613,16 +658,17 @@ impl Probe for LynxSession {
         if !self
             .debugger
             .as_ref()
-            .is_some_and(|debugger| debugger.obs.rules().contains_key(&id))
+            .is_some_and(|debugger| debugger.obs.cpu.contains_rule(id))
         {
             return Err(DebugError::UnknownRule);
         }
-        validate_rule(&rule)?;
+        let entry = LynxCpuDebugger::compile_host_rule(&rule)?;
         let next_id = self.allocate_rule_id()?;
         let debugger = self.ensure_debugger()?;
         let _ = debugger.obs.remove_rule(id);
         debugger.invalidate_rule(id);
         debugger.obs.insert_rule(next_id, rule);
+        debugger.obs.cpu.insert_rule(next_id, entry);
         Ok(next_id)
     }
 
@@ -641,41 +687,44 @@ impl Probe for LynxSession {
     fn step(&mut self, unit: StepUnit) -> Result<RuleId, DebugError> {
         self.allow_mutation()?;
         let regs = self.system.lynx_registers();
-        let goal = match unit {
+        let (goal, bounded) = match unit {
             StepUnit::Instruction { master } => {
                 if master != api::CPU {
                     return Err(DebugError::InvalidTarget);
                 }
-                StepGoal::Instruction
+                (StepGoal::Instruction, false)
             }
             StepUnit::Over { master } => {
                 if master != api::CPU {
                     return Err(DebugError::InvalidTarget);
                 }
                 if self.system.lynx_peek(regs.pc) == 0x20 {
-                    StepGoal::Over {
-                        return_pc: regs.pc.wrapping_add(3),
-                        caller_sp: regs.s,
-                    }
+                    (
+                        StepGoal::Over {
+                            return_pc: regs.pc.wrapping_add(3),
+                            caller_sp: regs.s,
+                        },
+                        true,
+                    )
                 } else {
-                    StepGoal::Instruction
+                    (StepGoal::Instruction, false)
                 }
             }
             StepUnit::Out { master } => {
                 if master != api::CPU {
                     return Err(DebugError::InvalidTarget);
                 }
-                StepGoal::Out { caller_sp: regs.s }
+                (StepGoal::Out { caller_sp: regs.s }, true)
             }
             StepUnit::RunTo { master, pc } => {
                 if master != api::CPU {
                     return Err(DebugError::InvalidTarget);
                 }
                 let target = u16::try_from(pc).map_err(|_| DebugError::InvalidTarget)?;
-                StepGoal::RunTo { pc: target }
+                (StepGoal::RunTo { pc: target }, true)
             }
-            StepUnit::Line => StepGoal::Line,
-            StepUnit::Field => StepGoal::Field,
+            StepUnit::Line => (StepGoal::Line, true),
+            StepUnit::Field => (StepGoal::Field, false),
             StepUnit::Beam(_) | StepUnit::Source { .. } => return Err(DebugError::Unsupported),
         };
         let id = self.allocate_rule_id()?;
@@ -687,6 +736,7 @@ impl Probe for LynxSession {
             goal,
             start_edge,
         }));
+        debugger.obs.cpu.arm_step_limit(bounded);
         Ok(id)
     }
 
@@ -910,50 +960,72 @@ pub(super) fn run(
         .endpoint
         .as_mut()
         .expect("attached Lynx debugger has an endpoint slot");
-    match system.run_lynx_stoppable_with_av(
-        inspect,
-        target,
-        &mut states.recovery,
-        endpoint,
-        writer,
-        pcm,
-    ) {
-        top_core::RunOutcome::Reached(cut) if cut == target => {
-            inspect.obs.commit_pending();
-            None
-        }
-        top_core::RunOutcome::Stopped { cut, stops } => {
-            inspect.obs.commit_pending();
-            if stops
-                .iter()
-                .any(|stop| matches!(stop.reason, StopDetail::Step(_)))
-            {
-                inspect.obs.clear_step();
+    loop {
+        let line_goal = inspect.obs.step().and_then(|step| {
+            (step.goal == StepGoal::Line)
+                .then(|| lynx_cpu::predict_next_line_edge(system).map(|edge| (step, edge)))
+                .flatten()
+        });
+        let run_target = match line_goal {
+            Some((_, line_cut)) if line_cut.edge <= target.edge => line_cut,
+            _ => target,
+        };
+        match system.run_lynx_stoppable_with_av(
+            inspect,
+            run_target,
+            &mut states.recovery,
+            endpoint,
+            writer,
+            pcm,
+        ) {
+            top_core::RunOutcome::Reached(cut) => {
+                inspect.obs.commit_pending();
+                if let Some((step, line_cut)) = line_goal
+                    && cut == line_cut
+                    && cut.edge > step.start_edge
+                {
+                    inspect.obs.clear_step();
+                    let mut reason = stopped(cut, target);
+                    reason.step_pending = false;
+                    reason.stops.push(lynx_cpu::line_stop(step.id, cut, system));
+                    return Some(reason);
+                }
+                if cut == target {
+                    return None;
+                }
             }
-            inspect.resume.replace(&stops);
-            let mut reason = stopped(cut, target);
-            reason.step_pending = inspect.obs.step().is_some();
-            reason.stops = stops
-                .into_iter()
-                .map(|request| DebugStop {
-                    source: match request.source {
-                        top_core::SourceId::Master(id) => SourceId(u32::from(id)),
-                        _ => api::MIKEY,
-                    },
-                    at: request.at,
-                    occurrence: request.occurrence,
-                    rule_id: request.rule_id,
-                    pending: request.pending,
-                    detail: request.reason,
-                    location: None,
-                    activity: None,
-                })
-                .collect();
-            Some(reason)
-        }
-        _ => {
-            inspect.obs.discard_pending();
-            Some(stopped(system.cut(), target))
+            top_core::RunOutcome::Stopped { cut, stops } => {
+                inspect.obs.commit_pending();
+                inspect.resume.replace(&stops);
+                let mut outcome = lynx_cpu::project_stops(system, &mut inspect.obs, stops, cut);
+                for disabled_id in outcome.disable_rules {
+                    inspect.invalidate_rule(disabled_id);
+                }
+                if let Some((step, line_cut)) = line_goal
+                    && cut == line_cut
+                    && cut.edge > step.start_edge
+                    && inspect.obs.step().is_some_and(|s| s.id == step.id)
+                {
+                    inspect.obs.clear_step();
+                    outcome
+                        .stops
+                        .push(lynx_cpu::line_stop(step.id, cut, system));
+                }
+                if !outcome.stops.is_empty() {
+                    outcome.stops.sort_unstable_by_key(|stop| stop.rule_id);
+                    let mut reason = stopped(cut, target);
+                    reason.step_pending = inspect.obs.step().is_some();
+                    reason.stops = outcome.stops;
+                    return Some(reason);
+                }
+                if cut == target {
+                    return None;
+                }
+            }
+            _ => {
+                inspect.obs.discard_pending();
+                return Some(stopped(system.cut(), target));
+            }
         }
     }
 }

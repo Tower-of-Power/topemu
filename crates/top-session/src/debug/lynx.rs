@@ -33,10 +33,14 @@ use top_core::{
     },
 };
 use top_host_api::{
-    AccessKind, AccessPhase, AddressSpace, DebugCpu, MAX_TRACE_BYTES, Rule, RuleId, RuleSelector,
-    RuleTrigger, SourceId, StepUnit, StopDetail, TraceConfig, TraceEntry, TraceLogView,
-    TraceRegisters, lynx as api,
+    ANY_EVENT_SOURCE, AccessKind, AccessPhase, AccessSpace, AddressSpace, DebugCpu,
+    MAX_TRACE_BYTES, Rule, RuleId, RuleSelector, RuleTrigger, SourceId, StepUnit, StopDetail,
+    TraceConfig, TraceEntry, TraceLogView, TraceRegisters, lynx as api,
 };
+use top_probe::m65sc02;
+
+use super::lynx_cpu::{INTERNAL_TIMER0_RETIME_ID, LynxCpuDebugger};
+pub use super::lynx_cpu::{LYNX_CLAIM_SUZY_DONE, LYNX_EVENT_SUZY_DONE, LynxCpuRule};
 
 /// Maximum number of retained non-trace events in [`LynxSharedObserver`].
 pub const MAX_OBSERVED_EVENTS: usize = 16_384;
@@ -206,6 +210,8 @@ pub(crate) enum StepGoal {
     RunTo { pc: u16 },
     Line,
     Field,
+    SuzyDone,
+    TimerIrq { timer: u8 },
 }
 
 /// Active step record tracked across passes and frames.
@@ -227,7 +233,8 @@ pub struct LynxObserverMark {
     last_regs: Option<[u16; 6]>,
     last_pc: Option<u16>,
     saw_return: bool,
-    line_crossed: bool,
+    suzy_done_seen: bool,
+    irq_seq: u8,
 }
 
 /// Single concrete, non-generic observer multiplexer for Atari Lynx (`#414`, ADR-0027 §12.2).
@@ -241,11 +248,13 @@ pub struct LynxSharedObserver {
     collectors: LynxCollectorFlags,
     lynx_ii: bool,
     rules: BTreeMap<RuleId, Rule>,
+    pub(crate) cpu: LynxCpuDebugger,
     step: Option<ArmedStep>,
     last_regs: Option<[u16; 6]>,
     last_pc: Option<u16>,
     saw_return: bool,
-    line_crossed: bool,
+    suzy_done_seen: bool,
+    irq_seq: u8,
     events: VecDeque<LynxObservedEvent>,
     pending_events: Vec<LynxObservedEvent>,
     dropped_events: u64,
@@ -275,11 +284,13 @@ impl LynxSharedObserver {
             collectors: LynxCollectorFlags::NONE,
             lynx_ii,
             rules: BTreeMap::new(),
+            cpu: LynxCpuDebugger::default(),
             step: None,
             last_regs: None,
             last_pc: None,
             saw_return: false,
-            line_crossed: false,
+            suzy_done_seen: false,
+            irq_seq: 0,
             events: VecDeque::new(),
             pending_events: Vec::new(),
             dropped_events: 0,
@@ -347,7 +358,13 @@ impl LynxSharedObserver {
             self.clear_step();
             return true;
         }
-        self.rules.remove(&id).is_some()
+        let removed_trigger = self.rules.remove(&id).is_some();
+        let removed_meta = self.cpu.remove_rule(id);
+        removed_trigger || removed_meta
+    }
+
+    pub(crate) fn disable_rule_trigger(&mut self, id: RuleId) {
+        let _ = self.rules.remove(&id);
     }
 
     pub(crate) const fn step(&self) -> Option<ArmedStep> {
@@ -357,13 +374,24 @@ impl LynxSharedObserver {
     pub(crate) const fn set_step(&mut self, step: Option<ArmedStep>) {
         self.step = step;
         self.saw_return = false;
-        self.line_crossed = false;
+        self.suzy_done_seen = false;
+        self.irq_seq = 0;
     }
 
     pub(crate) const fn clear_step(&mut self) {
         self.step = None;
         self.saw_return = false;
-        self.line_crossed = false;
+        self.suzy_done_seen = false;
+        self.irq_seq = 0;
+        self.cpu.clear_step_limit();
+    }
+
+    pub(crate) const fn clear_suzy_done_seen(&mut self) {
+        self.suzy_done_seen = false;
+    }
+
+    pub(crate) const fn clear_irq_seq(&mut self) {
+        self.irq_seq = 0;
     }
 
     pub(crate) const fn trace_config(&self) -> Option<TraceConfig> {
@@ -437,6 +465,9 @@ impl LynxSharedObserver {
         self.pending_events.clear();
         self.pending_trace.clear();
         self.trace_expected_len = 0;
+        for (id, rule) in self.cpu.on_timeline_change() {
+            self.rules.insert(id, rule);
+        }
         if self.trace_config.is_some() {
             self.clear_trace_log();
         }
@@ -452,6 +483,7 @@ impl LynxSharedObserver {
 
     fn match_access_rules(
         &self,
+        master: u8,
         addr: u32,
         kind: CycleKind,
         phase: AccessPhase,
@@ -463,8 +495,17 @@ impl LynxSharedObserver {
             CycleKind::Write | CycleKind::IoWrite | CycleKind::RmwWrite => AccessKind::Write,
             CycleKind::Fetch | CycleKind::Iack | CycleKind::Pin => return,
         };
-        let addr64 = u64::from(addr);
+        let addr16 = u16::try_from(addr & 0xffff).expect("masked 16-bit Lynx address");
         for (&rule_id, rule) in &self.rules {
+            let source_ok = match rule.source {
+                api::CPU => master == 0,
+                api::SUZY => master == 1,
+                api::MIKEY | ANY_EVENT_SOURCE => true,
+                _ => false,
+            };
+            if !source_ok {
+                continue;
+            }
             let RuleSelector::Access {
                 space,
                 addresses,
@@ -476,8 +517,24 @@ impl LynxSharedObserver {
             else {
                 continue;
             };
-            if *wanted_kind != access_kind || *wanted_phase != phase || !addresses.contains(&addr64)
-            {
+            if *wanted_kind != access_kind || *wanted_phase != phase {
+                continue;
+            }
+            let matched_addr = match space {
+                AccessSpace::Architectural(api::BUS | api::DRAM) => u64::from(addr16),
+                AccessSpace::Architectural(api::MIKEY_REGS)
+                    if master == 0 && matches!(addr16, 0xfd00..=0xfdff) =>
+                {
+                    u64::from(addr16 & 0xff)
+                }
+                AccessSpace::Architectural(api::SUZY_REGS)
+                    if master == 0 && matches!(addr16, 0xfc00..=0xfcff) =>
+                {
+                    u64::from(addr16 & 0xff)
+                }
+                _ => continue,
+            };
+            if !addresses.contains(&matched_addr) {
                 continue;
             }
             if let Some(expected) = wanted_value
@@ -489,7 +546,7 @@ impl LynxSharedObserver {
                 rule_id,
                 reason: StopDetail::Access {
                     space: *space,
-                    address: addr64,
+                    address: matched_addr,
                     kind: access_kind,
                     lanes: 1,
                     phase,
@@ -513,7 +570,8 @@ impl Rewind for LynxSharedObserver {
             last_regs: self.last_regs,
             last_pc: self.last_pc,
             saw_return: self.saw_return,
-            line_crossed: self.line_crossed,
+            suzy_done_seen: self.suzy_done_seen,
+            irq_seq: self.irq_seq,
         }
     }
 
@@ -525,7 +583,8 @@ impl Rewind for LynxSharedObserver {
         self.last_regs = mark.last_regs;
         self.last_pc = mark.last_pc;
         self.saw_return = mark.saw_return;
-        self.line_crossed = mark.line_crossed;
+        self.suzy_done_seen = mark.suzy_done_seen;
+        self.irq_seq = mark.irq_seq;
     }
 }
 
@@ -572,16 +631,6 @@ impl Observer for LynxSharedObserver {
     fn apply(&mut self, resource: u16, event: &Apply) {
         match resource {
             LYNX_APPLY_LCD_DMA => {
-                if matches!(
-                    self.step,
-                    Some(ArmedStep {
-                        goal: StepGoal::Line,
-                        ..
-                    })
-                ) && event.order != 0
-                {
-                    self.line_crossed = true;
-                }
                 if self.collectors.contains(LynxCollectorFlags::RASTER_LCD_DMA) {
                     self.stage_event(LynxObservedEvent::LcdDma {
                         at: event.at.edge,
@@ -593,15 +642,6 @@ impl Observer for LynxSharedObserver {
                 }
             }
             LYNX_APPLY_FIELD_EDGE => {
-                if matches!(
-                    self.step,
-                    Some(ArmedStep {
-                        goal: StepGoal::Line,
-                        ..
-                    })
-                ) {
-                    self.line_crossed = true;
-                }
                 if self.collectors.contains(LynxCollectorFlags::RASTER_LCD_DMA) {
                     self.stage_event(LynxObservedEvent::FieldEdge {
                         at: event.at.edge,
@@ -622,6 +662,15 @@ impl Observer for LynxSharedObserver {
                 }
             }
             LYNX_APPLY_SUZY_DONE => {
+                if matches!(
+                    self.step,
+                    Some(ArmedStep {
+                        goal: StepGoal::SuzyDone,
+                        ..
+                    })
+                ) {
+                    self.suzy_done_seen = true;
+                }
                 if self.collectors.contains(LynxCollectorFlags::SUZY_SPRITE) {
                     self.stage_event(LynxObservedEvent::SuzyDone {
                         at: event.at.edge,
@@ -742,30 +791,68 @@ impl Observer for LynxSharedObserver {
                 }
 
                 let saw_return = core::mem::take(&mut self.saw_return);
-                let line_crossed = core::mem::take(&mut self.line_crossed);
+                let suzy_done_seen = core::mem::take(&mut self.suzy_done_seen);
+                let entered_irq = core::mem::replace(&mut self.irq_seq, 0) == 3;
                 if let Some(step) = self.step
                     && at > step.start_edge
                 {
-                    let reached = match step.goal {
-                        StepGoal::Instruction => true,
-                        StepGoal::RunTo { pc: target } => pc16 == target,
+                    match step.goal {
+                        StepGoal::Instruction => {
+                            matches.push(RuleMatch {
+                                rule_id: step.id,
+                                reason: StopDetail::Step(step.unit),
+                            });
+                        }
+                        StepGoal::RunTo { pc: target } if pc16 == target => {
+                            matches.push(RuleMatch {
+                                rule_id: step.id,
+                                reason: StopDetail::Step(step.unit),
+                            });
+                        }
                         StepGoal::Over {
                             return_pc,
                             caller_sp,
-                        } => pc16 == return_pc && stack_at_or_above(s, caller_sp),
-                        StepGoal::Out { caller_sp } => saw_return && stack_above(s, caller_sp),
-                        StepGoal::Line => line_crossed,
-                        StepGoal::Field => false,
-                    };
-                    if reached {
-                        matches.push(RuleMatch {
-                            rule_id: step.id,
-                            reason: StopDetail::Step(step.unit),
-                        });
+                        } if pc16 == return_pc && stack_at_or_above(s, caller_sp) => {
+                            matches.push(RuleMatch {
+                                rule_id: step.id,
+                                reason: StopDetail::Step(step.unit),
+                            });
+                        }
+                        StepGoal::Out { caller_sp } if saw_return && stack_above(s, caller_sp) => {
+                            matches.push(RuleMatch {
+                                rule_id: step.id,
+                                reason: StopDetail::Step(step.unit),
+                            });
+                        }
+                        StepGoal::SuzyDone if suzy_done_seen => {
+                            matches.push(RuleMatch {
+                                rule_id: step.id,
+                                reason: StopDetail::Event {
+                                    kind: LYNX_EVENT_SUZY_DONE,
+                                    claim: LYNX_CLAIM_SUZY_DONE,
+                                },
+                            });
+                        }
+                        StepGoal::TimerIrq { .. } if entered_irq => {
+                            matches.push(RuleMatch {
+                                rule_id: step.id,
+                                reason: StopDetail::HandlerEntry {
+                                    pc,
+                                    accepted_at: None,
+                                },
+                            });
+                        }
+                        _ => {}
                     }
                 }
             }
-            ProbeEvent::Before { addr, kind, at, .. } => {
+            ProbeEvent::Before {
+                master,
+                addr,
+                kind,
+                at,
+                ..
+            } => {
                 if self.watch_before == Some(addr) && at >= self.after {
                     matches.push(RuleMatch {
                         rule_id: 1,
@@ -775,7 +862,7 @@ impl Observer for LynxSharedObserver {
                         },
                     });
                 }
-                self.match_access_rules(addr, kind, AccessPhase::Pre, None, &mut matches);
+                self.match_access_rules(master, addr, kind, AccessPhase::Pre, None, &mut matches);
             }
             ProbeEvent::After {
                 master,
@@ -789,6 +876,50 @@ impl Observer for LynxSharedObserver {
                 let byte = u8::try_from(data & 0xff).expect("masked Lynx byte");
 
                 if master == 0 {
+                    if matches!(
+                        self.step,
+                        Some(ArmedStep {
+                            goal: StepGoal::TimerIrq { .. },
+                            ..
+                        })
+                    ) {
+                        self.irq_seq = match (self.irq_seq, kind, addr16, byte) {
+                            (0 | 1, CycleKind::Write, 0x0100..=0x01ff, b) if (b & 0x30) == 0x20 => {
+                                1
+                            }
+                            (1, CycleKind::Read, 0xfffe, _) => 2,
+                            (2, CycleKind::Read, 0xffff, _) => 3,
+                            _ => 0,
+                        };
+                    }
+                    if kind == CycleKind::Write {
+                        if matches!(
+                            self.step,
+                            Some(ArmedStep {
+                                goal: StepGoal::SuzyDone,
+                                ..
+                            })
+                        ) && addr16 == 0xfc91
+                        {
+                            self.suzy_done_seen = true;
+                        }
+                        if matches!(
+                            self.step,
+                            Some(ArmedStep {
+                                goal: StepGoal::Line,
+                                ..
+                            })
+                        ) && matches!(addr16, 0xfd00..=0xfd03)
+                        {
+                            matches.push(RuleMatch {
+                                rule_id: INTERNAL_TIMER0_RETIME_ID,
+                                reason: StopDetail::Event {
+                                    kind: 0,
+                                    claim: "lynx.timer0.retime",
+                                },
+                            });
+                        }
+                    }
                     if kind == CycleKind::Fetch {
                         if matches!(
                             self.step,
@@ -853,7 +984,14 @@ impl Observer for LynxSharedObserver {
                     });
                 }
 
-                self.match_access_rules(addr, kind, AccessPhase::Post, Some(byte), &mut matches);
+                self.match_access_rules(
+                    master,
+                    addr,
+                    kind,
+                    AccessPhase::Post,
+                    Some(byte),
+                    &mut matches,
+                );
             }
             _ => {}
         }
@@ -875,309 +1013,22 @@ const fn stack_above(current: u8, caller: u8) -> bool {
     diff > 0 && diff < 0x80
 }
 
-#[derive(Clone, Copy)]
-enum Mode65sc02 {
-    Imp,
-    Acc,
-    Imm,
-    Rel,
-    Zp,
-    ZpX,
-    ZpY,
-    ZpInd,
-    Abs,
-    AbsX,
-    AbsY,
-    IndX,
-    IndY,
-    Ind,
-    AbsIndX,
-    ZpRel,
-}
-
-impl Mode65sc02 {
-    const fn len(self) -> u8 {
-        match self {
-            Self::Imp | Self::Acc => 1,
-            Self::Imm
-            | Self::Rel
-            | Self::Zp
-            | Self::ZpX
-            | Self::ZpY
-            | Self::ZpInd
-            | Self::IndX
-            | Self::IndY => 2,
-            Self::Abs | Self::AbsX | Self::AbsY | Self::Ind | Self::AbsIndX | Self::ZpRel => 3,
-        }
-    }
-}
-
-#[allow(clippy::too_many_lines)] // Complete 65SC02 opcode decode table.
-fn decode_65sc02_opcode(opcode: u8, lynx_ii: bool) -> (&'static str, Mode65sc02) {
-    use Mode65sc02::{
-        Abs, AbsIndX, AbsX, AbsY, Acc, Imm, Imp, Ind, IndX, IndY, Rel, Zp, ZpInd, ZpRel, ZpX, ZpY,
-    };
-    if lynx_ii {
-        match opcode & 0x0f {
-            0x07 => {
-                let mnemonics = [
-                    "RMB0", "RMB1", "RMB2", "RMB3", "RMB4", "RMB5", "RMB6", "RMB7", "SMB0", "SMB1",
-                    "SMB2", "SMB3", "SMB4", "SMB5", "SMB6", "SMB7",
-                ];
-                return (mnemonics[usize::from(opcode >> 4)], Zp);
-            }
-            0x0f => {
-                let mnemonics = [
-                    "BBR0", "BBR1", "BBR2", "BBR3", "BBR4", "BBR5", "BBR6", "BBR7", "BBS0", "BBS1",
-                    "BBS2", "BBS3", "BBS4", "BBS5", "BBS6", "BBS7",
-                ];
-                return (mnemonics[usize::from(opcode >> 4)], ZpRel);
-            }
-            _ => {}
-        }
-    }
-    match opcode {
-        0x00 => ("BRK", Imm),
-        0x01 => ("ORA", IndX),
-        0x04 => ("TSB", Zp),
-        0x05 => ("ORA", Zp),
-        0x06 => ("ASL", Zp),
-        0x08 => ("PHP", Imp),
-        0x09 => ("ORA", Imm),
-        0x0a => ("ASL", Acc),
-        0x0c => ("TSB", Abs),
-        0x0d => ("ORA", Abs),
-        0x0e => ("ASL", Abs),
-        0x10 => ("BPL", Rel),
-        0x11 => ("ORA", IndY),
-        0x12 => ("ORA", ZpInd),
-        0x14 => ("TRB", Zp),
-        0x15 => ("ORA", ZpX),
-        0x16 => ("ASL", ZpX),
-        0x18 => ("CLC", Imp),
-        0x19 => ("ORA", AbsY),
-        0x1a => ("INC", Acc),
-        0x1c => ("TRB", Abs),
-        0x1d => ("ORA", AbsX),
-        0x1e => ("ASL", AbsX),
-        0x20 => ("JSR", Abs),
-        0x21 => ("AND", IndX),
-        0x24 => ("BIT", Zp),
-        0x25 => ("AND", Zp),
-        0x26 => ("ROL", Zp),
-        0x28 => ("PLP", Imp),
-        0x29 => ("AND", Imm),
-        0x2a => ("ROL", Acc),
-        0x2c => ("BIT", Abs),
-        0x2d => ("AND", Abs),
-        0x2e => ("ROL", Abs),
-        0x30 => ("BMI", Rel),
-        0x31 => ("AND", IndY),
-        0x32 => ("AND", ZpInd),
-        0x34 => ("BIT", ZpX),
-        0x35 => ("AND", ZpX),
-        0x36 => ("ROL", ZpX),
-        0x38 => ("SEC", Imp),
-        0x39 => ("AND", AbsY),
-        0x3a => ("DEC", Acc),
-        0x3c => ("BIT", AbsX),
-        0x3d => ("AND", AbsX),
-        0x3e => ("ROL", AbsX),
-        0x40 => ("RTI", Imp),
-        0x41 => ("EOR", IndX),
-        0x45 => ("EOR", Zp),
-        0x46 => ("LSR", Zp),
-        0x48 => ("PHA", Imp),
-        0x49 => ("EOR", Imm),
-        0x4a => ("LSR", Acc),
-        0x4c => ("JMP", Abs),
-        0x4d => ("EOR", Abs),
-        0x4e => ("LSR", Abs),
-        0x50 => ("BVC", Rel),
-        0x51 => ("EOR", IndY),
-        0x52 => ("EOR", ZpInd),
-        0x55 => ("EOR", ZpX),
-        0x56 => ("LSR", ZpX),
-        0x58 => ("CLI", Imp),
-        0x59 => ("EOR", AbsY),
-        0x5a => ("PHY", Imp),
-        0x5d => ("EOR", AbsX),
-        0x5e => ("LSR", AbsX),
-        0x60 => ("RTS", Imp),
-        0x61 => ("ADC", IndX),
-        0x64 => ("STZ", Zp),
-        0x65 => ("ADC", Zp),
-        0x66 => ("ROR", Zp),
-        0x68 => ("PLA", Imp),
-        0x69 => ("ADC", Imm),
-        0x6a => ("ROR", Acc),
-        0x6c => ("JMP", Ind),
-        0x6d => ("ADC", Abs),
-        0x6e => ("ROR", Abs),
-        0x70 => ("BVS", Rel),
-        0x71 => ("ADC", IndY),
-        0x72 => ("ADC", ZpInd),
-        0x74 => ("STZ", ZpX),
-        0x75 => ("ADC", ZpX),
-        0x76 => ("ROR", ZpX),
-        0x78 => ("SEI", Imp),
-        0x79 => ("ADC", AbsY),
-        0x7a => ("PLY", Imp),
-        0x7c => ("JMP", AbsIndX),
-        0x7d => ("ADC", AbsX),
-        0x7e => ("ROR", AbsX),
-        0x80 => ("BRA", Rel),
-        0x81 => ("STA", IndX),
-        0x84 => ("STY", Zp),
-        0x85 => ("STA", Zp),
-        0x86 => ("STX", Zp),
-        0x88 => ("DEY", Imp),
-        0x89 => ("BIT", Imm),
-        0x8a => ("TXA", Imp),
-        0x8c => ("STY", Abs),
-        0x8d => ("STA", Abs),
-        0x8e => ("STX", Abs),
-        0x90 => ("BCC", Rel),
-        0x91 => ("STA", IndY),
-        0x92 => ("STA", ZpInd),
-        0x94 => ("STY", ZpX),
-        0x95 => ("STA", ZpX),
-        0x96 => ("STX", ZpY),
-        0x98 => ("TYA", Imp),
-        0x99 => ("STA", AbsY),
-        0x9a => ("TXS", Imp),
-        0x9c => ("STZ", Abs),
-        0x9d => ("STA", AbsX),
-        0x9e => ("STZ", AbsX),
-        0xa0 => ("LDY", Imm),
-        0xa1 => ("LDA", IndX),
-        0xa2 => ("LDX", Imm),
-        0xa4 => ("LDY", Zp),
-        0xa5 => ("LDA", Zp),
-        0xa6 => ("LDX", Zp),
-        0xa8 => ("TAY", Imp),
-        0xa9 => ("LDA", Imm),
-        0xaa => ("TAX", Imp),
-        0xac => ("LDY", Abs),
-        0xad => ("LDA", Abs),
-        0xae => ("LDX", Abs),
-        0xb0 => ("BCS", Rel),
-        0xb1 => ("LDA", IndY),
-        0xb2 => ("LDA", ZpInd),
-        0xb4 => ("LDY", ZpX),
-        0xb5 => ("LDA", ZpX),
-        0xb6 => ("LDX", ZpY),
-        0xb8 => ("CLV", Imp),
-        0xb9 => ("LDA", AbsY),
-        0xba => ("TSX", Imp),
-        0xbc => ("LDY", AbsX),
-        0xbd => ("LDA", AbsX),
-        0xbe => ("LDX", AbsY),
-        0xc0 => ("CPY", Imm),
-        0xc1 => ("CMP", IndX),
-        0xc4 => ("CPY", Zp),
-        0xc5 => ("CMP", Zp),
-        0xc6 => ("DEC", Zp),
-        0xc8 => ("INY", Imp),
-        0xc9 => ("CMP", Imm),
-        0xca => ("DEX", Imp),
-        0xcc => ("CPY", Abs),
-        0xcd => ("CMP", Abs),
-        0xce => ("DEC", Abs),
-        0xd0 => ("BNE", Rel),
-        0xd1 => ("CMP", IndY),
-        0xd2 => ("CMP", ZpInd),
-        0xd5 => ("CMP", ZpX),
-        0xd6 => ("DEC", ZpX),
-        0xd8 => ("CLD", Imp),
-        0xd9 => ("CMP", AbsY),
-        0xda => ("PHX", Imp),
-        0xdd => ("CMP", AbsX),
-        0xde => ("DEC", AbsX),
-        0xe0 => ("CPX", Imm),
-        0xe1 => ("SBC", IndX),
-        0xe4 => ("CPX", Zp),
-        0xe5 => ("SBC", Zp),
-        0xe6 => ("INC", Zp),
-        0xe8 => ("INX", Imp),
-        0xe9 => ("SBC", Imm),
-        0xec => ("CPX", Abs),
-        0xed => ("SBC", Abs),
-        0xee => ("INC", Abs),
-        0xf0 => ("BEQ", Rel),
-        0xf1 => ("SBC", IndY),
-        0xf2 => ("SBC", ZpInd),
-        0xf5 => ("SBC", ZpX),
-        0xf6 => ("INC", ZpX),
-        0xf8 => ("SED", Imp),
-        0xf9 => ("SBC", AbsY),
-        0xfa => ("PLX", Imp),
-        0xfd => ("SBC", AbsX),
-        0xfe => ("INC", AbsX),
-        // Multi-byte CMOS reserved NOPs (per crates/top-6502/src/lib.rs).
-        0x02 | 0x22 | 0x42 | 0x62 | 0x82 | 0xc2 | 0xe2 | 0x44 | 0x54 | 0xd4 | 0xf4 => ("NOP", Imm),
-        0x5c | 0xdc | 0xfc => ("NOP", Abs),
-        // $EA and 1-byte CMOS reserved NOPs.
-        _ => ("NOP", Imp),
-    }
-}
-
 /// Byte length (`1..=3`) of a 65SC02 instruction for Lynx I (`lynx_ii == false`)
-/// or Lynx II (`lynx_ii == true`).
+/// or Lynx II (`lynx_ii == true`), delegating to the shared `top-probe` decoder.
 #[must_use]
 pub fn instruction_len_65sc02(opcode: u8, lynx_ii: bool) -> u8 {
-    decode_65sc02_opcode(opcode, lynx_ii).1.len()
+    let profile = m65sc02::Profile::from_lynx_ii(lynx_ii);
+    u8::try_from(m65sc02::instruction_len(opcode, profile)).expect("65SC02 length fits in u8")
 }
 
-/// Disassemble one 65SC02 instruction from `bytes` at `pc`, returning `(length, text)`.
+/// Disassemble one 65SC02 instruction from `bytes` at `pc`, returning `(length, text)`
+/// via the shared `top-probe` decoder.
 #[must_use]
 pub fn disassemble_65sc02(pc: u16, bytes: &[u8], lynx_ii: bool) -> Option<(usize, String)> {
     let &opcode = bytes.first()?;
-    let (mnem, mode) = decode_65sc02_opcode(opcode, lynx_ii);
-    let len = usize::from(mode.len());
-    if bytes.len() < len {
-        return Some((1, format!(".BYTE ${opcode:02X}")));
+    let profile = m65sc02::Profile::from_lynx_ii(lynx_ii);
+    match m65sc02::decode(pc, bytes, profile) {
+        Some(row) => Some((row.bytes.len(), row.text)),
+        None => Some((1, format!(".BYTE ${opcode:02X}"))),
     }
-    let text = match mode {
-        Mode65sc02::Imp => String::from(mnem),
-        Mode65sc02::Acc => format!("{mnem} A"),
-        Mode65sc02::Imm => format!("{mnem} #${:02X}", bytes[1]),
-        Mode65sc02::Rel => {
-            let offset = i16::from(i8::from_le_bytes([bytes[1]]));
-            let target = pc.wrapping_add(2).wrapping_add_signed(offset);
-            format!("{mnem} ${target:04X}")
-        }
-        Mode65sc02::Zp => format!("{mnem} ${:02X}", bytes[1]),
-        Mode65sc02::ZpX => format!("{mnem} ${:02X},X", bytes[1]),
-        Mode65sc02::ZpY => format!("{mnem} ${:02X},Y", bytes[1]),
-        Mode65sc02::ZpInd => format!("{mnem} (${:02X})", bytes[1]),
-        Mode65sc02::IndX => format!("{mnem} (${:02X},X)", bytes[1]),
-        Mode65sc02::IndY => format!("{mnem} (${:02X}),Y", bytes[1]),
-        Mode65sc02::Abs => {
-            let addr = u16::from_le_bytes([bytes[1], bytes[2]]);
-            format!("{mnem} ${addr:04X}")
-        }
-        Mode65sc02::AbsX => {
-            let addr = u16::from_le_bytes([bytes[1], bytes[2]]);
-            format!("{mnem} ${addr:04X},X")
-        }
-        Mode65sc02::AbsY => {
-            let addr = u16::from_le_bytes([bytes[1], bytes[2]]);
-            format!("{mnem} ${addr:04X},Y")
-        }
-        Mode65sc02::Ind => {
-            let addr = u16::from_le_bytes([bytes[1], bytes[2]]);
-            format!("{mnem} (${addr:04X})")
-        }
-        Mode65sc02::AbsIndX => {
-            let addr = u16::from_le_bytes([bytes[1], bytes[2]]);
-            format!("{mnem} (${addr:04X},X)")
-        }
-        Mode65sc02::ZpRel => {
-            let offset = i16::from(i8::from_le_bytes([bytes[2]]));
-            let target = pc.wrapping_add(3).wrapping_add_signed(offset);
-            format!("{mnem} ${:02X},${target:04X}", bytes[1])
-        }
-    };
-    Some((len, text))
 }
