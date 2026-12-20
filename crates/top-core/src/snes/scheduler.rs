@@ -154,7 +154,18 @@ pub trait DebugObserver {
     fn cx4_retired(&mut self, _at: Time, _pc: u32, _regs: top_hg51b::Registers) -> bool {
         false
     }
+
+    /// Pre-effect execute check at an aligned ST018 ARM instruction address.
+    fn st018_execute(&self, _pc: u32) -> bool {
+        false
+    }
+
+    /// Fired after an ST018 instruction or exception entry completes.
+    fn st018_retired(&mut self, _at: Time, _pc: u32, _regs: &super::St018Registers) -> bool {
+        false
+    }
 }
+
 impl DebugObserver for () {}
 
 #[derive(Default)]
@@ -298,6 +309,14 @@ impl DebugObserver for VideoObserver<'_> {
     fn nec_retired(&mut self, at: Time, pc: u16, regs: top_upd77c25::Registers) -> bool {
         self.inner.nec_retired(at, pc, regs)
     }
+    fn st018_execute(&self, pc: u32) -> bool {
+        self.inner.st018_execute(pc)
+    }
+
+    fn st018_retired(&mut self, at: Time, pc: u32, regs: &super::St018Registers) -> bool {
+        self.inner.st018_retired(at, pc, regs)
+    }
+
     fn cx4_execute(&self, pc: u32) -> bool {
         self.inner.cx4_execute(pc)
     }
@@ -319,6 +338,8 @@ pub struct DebugRequest<'a> {
     pub nec_step: bool,
     pub cx4_pcs: &'a [u32],
     pub cx4_step: bool,
+    pub st018_pcs: &'a [u32],
+    pub st018_step: bool,
     pub resume: Option<Resume>,
 }
 
@@ -333,6 +354,8 @@ pub struct StopReasons {
     pub nec_instruction_retired: Option<Time>,
     pub cx4_pc: Option<u32>,
     pub cx4_instruction_retired: Option<Time>,
+    pub st018_pc: Option<u32>,
+    pub st018_instruction_retired: Option<Time>,
     pub master: Option<Time>,
     pub apu: Option<Time>,
     pub instruction_retired: Option<Time>,
@@ -617,6 +640,49 @@ impl Machine {
         None
     }
 
+    fn advance_st018_to(
+        &mut self,
+        at: Time,
+        request: DebugRequest<'_>,
+        obs: &mut dyn DebugObserver,
+        suppress: &mut Option<(Time, u32)>,
+    ) -> Option<(StopReasons, bool)> {
+        let (Some(st018), Some(s)) = (&mut self.st018, &mut self.state.st018) else {
+            return None;
+        };
+        // At a canonical cut this is the first unprocessed master edge,
+        // including a cut in the APU domain between two master edges.
+        let budget = self.state.master;
+        let trace = obs.wants_trace();
+        while s.runnable(budget) {
+            let pc = s.pc()?;
+            if (request.st018_pcs.contains(&pc) || obs.st018_execute(pc))
+                && *suppress != Some((at, pc))
+            {
+                return Some((
+                    StopReasons {
+                        st018_pc: Some(pc),
+                        ..StopReasons::default()
+                    },
+                    true,
+                ));
+            }
+            st018.step(s);
+            *suppress = None;
+            let obs_stop = trace && obs.st018_retired(at, pc, &s.arm);
+            if request.st018_step || obs_stop {
+                return Some((
+                    StopReasons {
+                        st018_instruction_retired: Some(at),
+                        ..StopReasons::default()
+                    },
+                    false,
+                ));
+            }
+        }
+        None
+    }
+
     fn advance_audio_to(
         &mut self,
         audio: AudioClock,
@@ -689,6 +755,9 @@ impl Machine {
         let mut cx4_suppress = request
             .resume
             .and_then(|resume| resume.reasons.cx4_pc.map(|pc| (resume.cut, pc)));
+        let mut st018_suppress = request
+            .resume
+            .and_then(|resume| resume.reasons.st018_pc.map(|pc| (resume.cut, pc)));
         loop {
             let (at, master, apu) = self.deadline(grid);
             let order = grid.compare(at, target);
@@ -712,6 +781,11 @@ impl Machine {
                     self.advance_cx4_to(at, request, obs, &mut cx4_suppress)
             {
                 return (at, cx4_reasons, cx4_pending, None);
+            }
+            if let Some((reasons, pending)) =
+                self.advance_st018_to(at, request, obs, &mut st018_suppress)
+            {
+                return (at, reasons, pending, None);
             }
             let mut reasons = self.pending_reasons(master, apu, request, &*obs);
             if let Some(resume) = request.resume.filter(|resume| resume.cut == at) {
@@ -937,7 +1011,14 @@ impl Machine {
                     return (cut, StopReasons::default(), false, Some(err));
                 }
                 let mut reasons = self.pending_reasons(master, apu, request, &*obs);
-                let pending = reasons != StopReasons::default();
+                let mut pending = reasons != StopReasons::default();
+                if let Some((st018, st018_pending)) =
+                    self.advance_st018_to(cut, request, obs, &mut st018_suppress)
+                {
+                    reasons.st018_pc = st018.st018_pc;
+                    reasons.st018_instruction_retired = st018.st018_instruction_retired;
+                    pending |= st018_pending;
+                }
                 reasons.instruction_retired = instruction_retired;
                 reasons.apu_instruction_retired = apu_instruction_retired;
                 reasons.access = access;
@@ -961,6 +1042,11 @@ impl Machine {
                 self.advance_cx4_to(target, request, obs, &mut cx4_suppress)
         {
             return (target, cx4_reasons, cx4_pending, None);
+        }
+        if let Some((reasons, pending)) =
+            self.advance_st018_to(target, request, obs, &mut st018_suppress)
+        {
+            return (target, reasons, pending, None);
         }
         (target, StopReasons::default(), false, None)
     }
@@ -1084,6 +1170,7 @@ impl System<Snes> {
             || request.edges.iter().any(|edge| !grid.is_live(*edge))
             || request.pcs.iter().any(|&pc| pc > 0xff_ffff)
             || request.nec_pcs.iter().any(|&pc| pc > max_nec_pc)
+            || request.st018_pcs.iter().any(|pc| pc & 3 != 0)
             || request
                 .cx4_pcs
                 .iter()

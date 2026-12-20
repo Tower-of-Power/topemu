@@ -2907,6 +2907,11 @@ pub mod snes {
     pub const ST_SLOT_A_SRAM: AddressSpace = AddressSpace(29);
     pub const ST_SLOT_B_ROM: AddressSpace = AddressSpace(30);
     pub const ST_SLOT_B_SRAM: AddressSpace = AddressSpace(31);
+    pub const ST018: SourceId = SourceId(25);
+    pub const ST018_PROG_ROM: AddressSpace = AddressSpace(32);
+    pub const ST018_DATA_ROM: AddressSpace = AddressSpace(33);
+    pub const ST018_RAM: AddressSpace = AddressSpace(34);
+    pub const ST018_LOGICAL: AddressSpace = AddressSpace(35);
     pub const CPU_MASK: TraceCpuMask = TraceCpuMask::from_bits(1 << 4);
     pub const SMP_MASK: TraceCpuMask = TraceCpuMask::from_bits(1 << 5);
     pub const SA1_MASK: TraceCpuMask = TraceCpuMask::from_bits(1 << 6);

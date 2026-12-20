@@ -396,6 +396,8 @@ const fn decode_mapper(tag: u8) -> Result<Mapper, SnesMovieError> {
                 Ok(mapper)
             } else if let Some(mapper) = Mapper::from_super_fx_identity(other) {
                 Ok(mapper)
+            } else if let Some(mapper) = Mapper::from_st018_identity(other) {
+                Ok(mapper)
             } else if let Some(mapper) = Mapper::from_bsx_identity(other) {
                 Ok(mapper)
             } else if let Some(mapper) = Mapper::from_sufami_turbo_identity(other) {
@@ -641,6 +643,7 @@ mod tests {
         for mapper in [
             Mapper::Cx4 { two_rom: false },
             Mapper::Cx4 { two_rom: true },
+            Mapper::St018,
             Mapper::Sdd1,
             Mapper::Spc7110 { rtc: false },
             Mapper::Spc7110 { rtc: true },

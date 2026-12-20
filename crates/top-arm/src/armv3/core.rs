@@ -127,7 +127,7 @@ impl Arm60Config {
                 big_endian: false,
                 prog32: true,
                 data32: true,
-                late_abort: true,
+                late_abort: false,
             },
             master,
             undef_handshake_i: false,
@@ -388,6 +388,7 @@ impl Arm60Observer for () {}
 pub struct Arm60 {
     pub(super) s: Arm60State,
     pub(super) config: Arm60Config,
+    permit_26bit: bool,
 }
 
 impl Arm60 {
@@ -432,13 +433,57 @@ impl Arm60 {
     /// Restore scalars of this configuration and the corresponding bus record.
     #[must_use]
     pub const fn from_state(config: Arm60Config, state: Arm60State) -> Self {
-        Self { s: state, config }
+        Self {
+            s: state,
+            config,
+            permit_26bit: true,
+        }
+    }
+
+    /// Restore the ST018 profile, which stays in the 32-bit register modes.
+    #[must_use]
+    pub const fn from_st018_state(master: MasterId, state: Arm60State) -> Self {
+        Self {
+            s: state,
+            config: Arm60Config::st018(master),
+            permit_26bit: false,
+        }
     }
 
     /// Borrow the CPU's scalars at the current cut.
     #[must_use]
     pub const fn state(&self) -> &Arm60State {
         &self.s
+    }
+
+    /// Address of the next instruction at a synchronous step boundary,
+    /// including the initial reset-vector refill.
+    ///
+    /// # Panics
+    /// Never panics by construction: register 15 is in the fixed register array.
+    #[must_use]
+    pub const fn synchronous_pc(&self) -> Option<u32> {
+        if !matches!(self.s.pending.receipt, Receipt::Idle) {
+            return None;
+        }
+        match (self.s.stage, self.s.refill) {
+            (Stage::Boundary, _) => Some(self.pc(self.s.r[15].wrapping_sub(8))),
+            (Stage::RefillFirst, Refill::Initial) => Some(self.s.refill_pc),
+            _ => None,
+        }
+    }
+
+    /// Return the prefetched instruction at a synchronous boundary.
+    ///
+    /// # Panics
+    /// Never panics by construction: the execution slot is index 0 of a two-word pipeline.
+    #[must_use]
+    pub const fn synchronous_opcode(&self) -> Option<u32> {
+        if matches!(self.s.stage, Stage::Boundary) {
+            Some(self.s.pipe[0])
+        } else {
+            None
+        }
     }
 
     /// Current mode.
@@ -512,7 +557,9 @@ impl Arm60 {
 
     pub(super) fn set_cpsr(&mut self, value: u32) {
         let current = self.mode();
-        let next = Arm60Mode::from_bits(value).unwrap_or(current);
+        let next = Arm60Mode::from_bits(value)
+            .filter(|mode| self.permit_26bit || !mode.is_26bit())
+            .unwrap_or(current);
         let old_slot = current.bank_slot();
         let new_slot = next.bank_slot();
         if old_slot != new_slot {

@@ -100,6 +100,7 @@ fn infer_region(resolved: &SnesResolvedContent) -> SnesRegion {
         | Mapper::Sa1 { .. }
         | Mapper::SuperFx { .. }
         | Mapper::Cx4 { .. }
+        | Mapper::St018
         | Mapper::Bsx { .. }
         | Mapper::SufamiTurbo { .. }
         | Mapper::Sdd1
@@ -202,6 +203,7 @@ const fn mapper_name(mapper: Mapper) -> &'static str {
         Mapper::Sa1 { .. } => "SA-1",
         Mapper::SuperFx { .. } => "Super FX",
         Mapper::Cx4 { .. } => "Cx4",
+        Mapper::St018 => "ST018",
         Mapper::Bsx { .. } => "BS-X Satellaview",
         Mapper::SufamiTurbo { .. } => "Sufami Turbo",
         Mapper::Sdd1 => "S-DD1",

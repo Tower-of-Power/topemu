@@ -32,6 +32,7 @@ use super::{
         msu1::{Msu1Device, Msu1Scalars},
         nec_dsp::{NecDsp, NecDspScalars, admit_canonical, admit_firmware},
         sa1::{IRAM_LEN, Sa1Scalars},
+        st018::{St018, St018FirmwareError, St018Scalars},
         sufami_turbo::{
             SufamiBootError, SufamiBootIdentity, SufamiComposition, SufamiTurboCartridge,
             admit_bios, admit_stock_bios,
@@ -42,11 +43,12 @@ use super::{
 };
 use crate::System;
 use top_cart::snes::{
-    BSX_FLASH_BYTES, BSX_TOWN_SRAM_BYTES, BsxBaseRomSpec, CANONICAL_CX4_DATA, Cx4BoardSpec,
-    Cx4FirmwareError, Cx4FirmwareInput, Cx4FirmwareSpec, Msu1ManifestError, Msu1Source,
-    NecBoardSpec, NecFirmwareError, NecFirmwareInput, NecFirmwarePair, SufamiBiosSpec,
-    SufamiSlotId, VerifiedBsxBaseRom, VerifiedCx4Firmware, VerifiedSufamiBios,
-    msu1_compatible_mapper, msu1_compatible_nec,
+    BSX_FLASH_BYTES, BSX_TOWN_SRAM_BYTES, BsxBaseRomSpec, CANONICAL_CX4_DATA,
+    CANONICAL_ST018_FIRMWARE, Cx4BoardSpec, Cx4FirmwareError, Cx4FirmwareInput, Cx4FirmwareSpec,
+    Msu1ManifestError, Msu1Source, NecBoardSpec, NecFirmwareError, NecFirmwareInput,
+    NecFirmwarePair, ST018_SRAM_BYTES, St018FirmwareInput, St018FirmwareRole, St018FirmwareSpec,
+    SufamiBiosSpec, SufamiSlotId, VerifiedBsxBaseRom, VerifiedCx4Firmware, VerifiedSt018Firmware,
+    VerifiedSufamiBios, msu1_compatible_mapper, msu1_compatible_nec, verify_st018_firmware,
 };
 
 const EPOCH: u32 = 2;
@@ -61,6 +63,7 @@ pub enum BootError {
     Ipl(IplError),
     NecFirmware(NecFirmwareError),
     Cx4Firmware(Cx4FirmwareError),
+    St018Firmware(St018FirmwareError),
     Bsx(BsxBootError),
     SufamiTurbo(SufamiBootError),
     Msu1(Msu1ManifestError),
@@ -118,6 +121,8 @@ impl Stateful for Machine {
             || s.sa1.as_ref().is_some_and(|sa1| !sa1.valid())
             || s.cx4.is_some() != matches!(mapper, Mapper::Cx4 { .. })
             || s.cx4.is_some_and(|cx4| !cx4.valid(board, s.master, None))
+            || s.st018.is_some() != matches!(mapper, Mapper::St018)
+            || s.st018.as_ref().is_some_and(|st018| !st018.valid(s.master))
             || s.bsx.is_some() != matches!(mapper, Mapper::Bsx { .. })
             || s.bsx.as_ref().is_some_and(|bsx| !bsx.valid(mapper))
             || s.sufami_turbo.is_some() != matches!(mapper, Mapper::SufamiTurbo { .. })
@@ -172,6 +177,9 @@ impl Stateful for Machine {
             f(&cx4.ram);
             f(&cx4.pram);
         }
+        if let Some(st018) = &self.st018 {
+            f(&st018.ram);
+        }
         if let Some(bsx) = &self.bsx {
             f(&bsx.psram);
             if let Some(flash) = &bsx.flash {
@@ -209,6 +217,9 @@ impl Stateful for Machine {
         if let Some(cx4) = &mut self.cx4 {
             f(&mut cx4.ram);
             f(&mut cx4.pram);
+        }
+        if let Some(st018) = &mut self.st018 {
+            f(&mut st018.ram);
         }
         if let Some(bsx) = &mut self.bsx {
             f(&mut bsx.psram);
@@ -311,7 +322,7 @@ impl System<Snes> {
         rtc: RtcBootPolicy,
     ) -> Result<Self, BootError> {
         Self::snes_boot_inner(
-            board, mapper, rom, sram_len, power, instance, request, mode, rtc, None,
+            board, mapper, rom, sram_len, power, instance, request, mode, rtc, None, None,
         )
     }
 
@@ -344,6 +355,7 @@ impl System<Snes> {
             mode,
             RtcBootPolicy::FactoryCold,
             Some(msu1),
+            None,
         )
     }
 
@@ -360,6 +372,7 @@ impl System<Snes> {
         mode: BootMode,
         rtc: RtcBootPolicy,
         msu1: Option<Arc<dyn Msu1Source>>,
+        st018: Option<VerifiedSt018Firmware>,
     ) -> Result<Self, BootError> {
         let (ipl, image) = ipl::resolve(request, mode).map_err(BootError::Ipl)?;
         if matches!(mapper, Mapper::Cx4 { .. }) {
@@ -367,6 +380,11 @@ impl System<Snes> {
                 role_id: CANONICAL_CX4_DATA.role_id,
                 expected_bytes: CANONICAL_CX4_DATA.bytes,
             }));
+        }
+        if matches!(mapper, Mapper::St018) && st018.is_none() {
+            return Err(BootError::St018Firmware(St018FirmwareError::MissingRole(
+                St018FirmwareRole::Program,
+            )));
         }
         if matches!(mapper, Mapper::Bsx { .. }) {
             return Err(BootError::Bsx(BsxBootError::CompositionRequired));
@@ -401,7 +419,9 @@ impl System<Snes> {
             MemClass::Volatile,
             WRAM_LEN,
         );
+        let mut st018 = st018.map(St018::new);
         let mut state = Scalars {
+            st018: st018.as_ref().map(|_| St018Scalars::cold(0)),
             sa1: matches!(mapper, Mapper::Sa1 { .. }).then(Sa1Scalars::default),
             gsu: cart.gsu.as_ref().map(|_| super::GsuScalars::default()),
             misc: MiscScalars::new(mapper, rtc),
@@ -427,6 +447,9 @@ impl System<Snes> {
             },
             PowerOnPolicy::Seeded(seed) => {
                 seed_power(seed, &mut wram, &mut state);
+                if let Some(st018) = &mut st018 {
+                    fill_seeded(&mut st018.ram, &mut (seed ^ 0x5354_3031_3800_0000));
+                }
                 if let Some(iram) = &mut sa1_iram {
                     if !cart.iram_is_battery() {
                         fill_seeded(iram, &mut (seed ^ 0x4952_414d));
@@ -467,6 +490,7 @@ impl System<Snes> {
             sa1_iram,
             nec_dsp: None,
             cx4: None,
+            st018,
             bsx: None,
             sufami_turbo: None,
             msu1: msu1_dev,
@@ -723,6 +747,7 @@ impl System<Snes> {
             sa1_iram: None,
             nec_dsp: Some(nec_dsp),
             cx4: None,
+            st018: None,
             bsx: None,
             sufami_turbo: None,
             msu1: msu1_dev,
@@ -865,6 +890,7 @@ impl System<Snes> {
             sa1_iram: None,
             nec_dsp: None,
             cx4: Some(cx4),
+            st018: None,
             bsx: None,
             sufami_turbo: None,
             msu1: None,
@@ -887,6 +913,65 @@ impl System<Snes> {
         .map_err(BootError::State)?;
         synced.set_cut(Time::snes_master(0));
         Ok(Self::new(synced))
+    }
+
+    /// Boot an ST018 cartridge using the two canonical firmware roles.
+    ///
+    /// # Errors
+    /// Returns firmware, cartridge extent, IPL or state layout diagnostics.
+    #[must_use = "boot returns the constructed system"]
+    pub fn snes_boot_with_st018(
+        board: Board,
+        rom: Box<[u8]>,
+        firmware: St018FirmwareInput<'_>,
+        power: PowerOnPolicy,
+        instance: NonZeroU64,
+        request: IplRequest<'_>,
+        mode: BootMode,
+    ) -> Result<Self, BootError> {
+        Self::snes_boot_with_st018_spec(
+            board,
+            rom,
+            &CANONICAL_ST018_FIRMWARE,
+            firmware,
+            power,
+            instance,
+            request,
+            mode,
+        )
+    }
+
+    /// Boot an ST018 with a declared firmware identity, including synthetic images.
+    ///
+    /// # Errors
+    /// Returns firmware, cartridge extent, IPL or state layout diagnostics.
+    #[allow(clippy::too_many_arguments)] // The firmware spec accompanies the normal board boot inputs.
+    #[must_use = "boot returns the constructed system"]
+    pub fn snes_boot_with_st018_spec(
+        board: Board,
+        rom: Box<[u8]>,
+        expected: &St018FirmwareSpec,
+        firmware: St018FirmwareInput<'_>,
+        power: PowerOnPolicy,
+        instance: NonZeroU64,
+        request: IplRequest<'_>,
+        mode: BootMode,
+    ) -> Result<Self, BootError> {
+        let verified =
+            verify_st018_firmware(expected, firmware).map_err(BootError::St018Firmware)?;
+        Self::snes_boot_inner(
+            board,
+            Mapper::St018,
+            rom,
+            ST018_SRAM_BYTES,
+            power,
+            instance,
+            request,
+            mode,
+            RtcBootPolicy::FactoryCold,
+            None,
+            Some(verified),
+        )
     }
 
     /// Boot a Satellaview (BS-X) offline composition using the canonical verified
@@ -1018,6 +1103,7 @@ impl System<Snes> {
             sa1_iram: None,
             nec_dsp: None,
             cx4: None,
+            st018: None,
             bsx: Some(bsx),
             sufami_turbo: None,
             msu1: None,
@@ -1167,6 +1253,7 @@ impl System<Snes> {
             sa1_iram: None,
             nec_dsp: None,
             cx4: None,
+            st018: None,
             bsx: None,
             sufami_turbo: Some(st),
             msu1: None,
@@ -1527,6 +1614,13 @@ impl Machine {
                 .chain_update(id.pcb.unwrap_or("").as_bytes())
                 .chain_update(id.data_sha256);
         }
+        if let Some(st018) = &self.st018 {
+            hasher = hasher
+                .chain_update(b"ST018")
+                .chain_update(ST018_WIRING)
+                .chain_update(st018.identity.program.sha256)
+                .chain_update(st018.identity.data.sha256);
+        }
         if let Some(bsx) = &self.bsx {
             let id = bsx.identity;
             let (direct_present, direct_map, direct_target, direct_vec) =
@@ -1594,6 +1688,9 @@ impl Machine {
     }
 }
 
+// ARMv3 bridge revision, console-master clock profile.
+const ST018_WIRING: [u8; 2] = [1, 0];
+
 struct FileConfig {
     wiring: [u8; 2],
     power: PowerOn,
@@ -1602,6 +1699,7 @@ struct FileConfig {
     ipl_kind: [u8; 1],
     nec_wire: Option<[u8; 2]>,
     cx4_wire: Option<[u8; 1]>,
+    st018_wire: Option<[u8; 2]>,
     bsx_wire: Option<[u8; 20]>,
     st_wire: Option<[u8; 19]>,
     msu1_wire: Option<[u8; 1]>,
@@ -1629,6 +1727,7 @@ impl FileConfig {
         let mut media_len = 2;
         let mut nec_wire = None;
         let mut cx4_wire = None;
+        let mut st018_wire = None;
         let mut bsx_wire = None;
         let mut st_wire = None;
         if let Some(nec) = &machine.nec_dsp {
@@ -1651,6 +1750,17 @@ impl FileConfig {
                 len: u64::try_from(cx4.data_bytes().len()).unwrap_or_default(),
             };
             media_len += 1;
+        } else if let Some(st018) = &machine.st018 {
+            st018_wire = Some(ST018_WIRING);
+            media[media_len] = Medium {
+                hash: st018.identity.program.sha256,
+                len: u64::try_from(st018.program.len()).unwrap_or_default(),
+            };
+            media[media_len + 1] = Medium {
+                hash: st018.identity.data.sha256,
+                len: u64::try_from(st018.data.len()).unwrap_or_default(),
+            };
+            media_len += 2;
         } else if let Some(bsx) = &machine.bsx {
             let id = bsx.identity;
             let role_digest: [u8; 32] = Sha256::digest(id.base_role_id.as_bytes()).into();
@@ -1722,6 +1832,7 @@ impl FileConfig {
             media_len,
             nec_wire,
             cx4_wire,
+            st018_wire,
             bsx_wire,
             st_wire,
             msu1_wire,
@@ -1751,7 +1862,9 @@ impl FileConfig {
             name: "SNES IPL kind",
             bytes: &self.ipl_kind,
         };
-        let mut fields = [timing, wiring, ipl, timing, timing, timing, timing];
+        let mut fields = [
+            timing, wiring, ipl, timing, timing, timing, timing, timing, timing,
+        ];
         let mut len = 3;
         if let Some(nec_bytes) = self.nec_wire.as_ref() {
             fields[len] = IdentityField {
@@ -1764,6 +1877,13 @@ impl FileConfig {
             fields[len] = IdentityField {
                 name: "SNES Cx4 wiring",
                 bytes: cx4_bytes,
+            };
+            len += 1;
+        }
+        if let Some(st018_bytes) = self.st018_wire.as_ref() {
+            fields[len] = IdentityField {
+                name: "SNES ST018 wiring",
+                bytes: st018_bytes,
             };
             len += 1;
         }
