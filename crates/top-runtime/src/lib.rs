@@ -356,6 +356,7 @@ pub struct Status {
 
 /// Live Neo Geo cabinet and memory-card snapshot published in [`Status`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[allow(clippy::struct_excessive_bools)] // Independent cabinet and card status flags.
 pub struct NeoGeoStatus {
     pub is_mvs: bool,
     pub has_card_slot: bool,

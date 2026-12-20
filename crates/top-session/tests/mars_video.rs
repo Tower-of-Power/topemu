@@ -208,6 +208,7 @@ fn isolated_mars_pixels_survive_through_bits_and_side_by_side() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // One replay fixture covers all of the gate checks.
 fn gate_p_conformance_s32x() {
     use top_host_api::{
         DebugError, EventError, HostEvent, HostEventKind, Probe, Rule, RuleSelector, StateContext,

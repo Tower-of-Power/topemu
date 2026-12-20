@@ -983,10 +983,6 @@ impl RuntimeSession for top_session::NeoGeoSession {
         Some(self)
     }
 
-    fn diagnostic_machine(&mut self) -> Option<&mut dyn top_core::DiagnosticMachine> {
-        Some(self)
-    }
-
     fn diagnostic_epoch(&self) -> Option<u32> {
         Some(self.replay_identity().behaviour_epoch)
     }
@@ -1085,6 +1081,7 @@ impl RuntimeSession for top_session::NeoGeoSession {
         })
     }
 
+    #[allow(clippy::too_many_lines)] // Keep cabinet command outcomes with their respective actions.
     fn neogeo_cabinet(
         &mut self,
         action: crate::NeoGeoCabinetAction,

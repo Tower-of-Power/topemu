@@ -486,6 +486,7 @@ pub(crate) struct NeoMark {
 /// The board-independent rule set: instruction and access rules, one step, the
 /// stack journal and the pass-local write log.
 #[derive(Default)]
+#[allow(clippy::struct_excessive_bools)] // Independent debugger control flags.
 pub(crate) struct NeoObserver {
     rules: BTreeMap<RuleId, Rule>,
     /// The addresses of each source-line rule, sorted by the line's code.

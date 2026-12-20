@@ -453,6 +453,8 @@ pub struct Store<F> {
     files: F,
 }
 
+type LoadedCard = (Option<Vec<u8>>, u64, Vec<Warning>);
+
 impl<F: Files> Store<F> {
     #[must_use]
     pub const fn new(files: F) -> Self {
@@ -499,10 +501,7 @@ impl<F: Files> Store<F> {
     ///
     /// # Errors
     /// Returns [`LoadError`] if the manifest or every retained transaction is corrupt.
-    pub fn load_card(
-        &mut self,
-        card: CardId,
-    ) -> Result<(Option<Vec<u8>>, u64, Vec<Warning>), LoadError> {
+    pub fn load_card(&mut self, card: CardId) -> Result<LoadedCard, LoadError> {
         self.locked(|files| {
             let loaded = load(files, None, Some(card), &[])?;
             let head = loaded.expected.card_head(&card);
@@ -528,6 +527,7 @@ impl<F: Files> Store<F> {
     ///
     /// # Errors
     /// Returns [`CommitError`] on head conflict, corrupt manifest or I/O error.
+    #[allow(clippy::result_large_err)] // Keep the retry attempt inline in the public error.
     pub fn commit(&mut self, commit: &Commit<'_>) -> Result<Committed, CommitError> {
         self.locked(|files| publish(files, commit))
     }
@@ -594,6 +594,7 @@ fn complete(files: &mut impl Files, txn: &Txn) -> Result<Option<VerifiedTxn>, Fi
     }))
 }
 
+#[allow(clippy::too_many_lines)] // Validate the manifest and recover one retained transaction.
 fn load(
     files: &mut impl Files,
     cabinet_id: Option<CabinetId>,
@@ -775,6 +776,7 @@ fn rebased_expected(commit: &Commit<'_>, id: u64) -> Expected {
     next
 }
 
+#[allow(clippy::result_large_err)] // Keep the retry attempt inline in the public error.
 fn publish(files: &mut impl Files, commit: &Commit<'_>) -> Result<Committed, CommitError> {
     if commit
         .cart_rams

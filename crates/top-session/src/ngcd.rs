@@ -731,6 +731,7 @@ impl NgcdSession {
         self.profiling = hooks;
     }
 
+    #[allow(clippy::too_many_lines)] // Keep field execution and output publication together.
     fn advance_field(&mut self, ctl: RunControl, sink: &mut dyn AudioSink) -> RunOutcome {
         let cut = self.cut();
         let Some(target) = next_field(cut) else {

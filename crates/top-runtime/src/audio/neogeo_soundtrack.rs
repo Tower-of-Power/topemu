@@ -704,7 +704,7 @@ mod tests {
 
         // CP $0A; JR NZ, reply
         nmi.extend_from_slice(&[0xfe, 0x0a, 0x20, 0x00]);
-        let j_0a = nmi.len() - 1;
+        let skip_silence = nmi.len() - 1;
         // Silence SSG A: R8 = 0
         nmi.extend_from_slice(&[0x3e, 0x08, 0xd3, 0x04, 0x3e, 0x00, 0xd3, 0x05]);
         // JR reply
@@ -720,7 +720,7 @@ mod tests {
         nmi.extend_from_slice(&[0x3e, 0x08, 0xd3, 0x04, 0x3e, 0x0f, 0xd3, 0x05]);
 
         let reply = nmi.len();
-        nmi[j_0a] = u8::try_from(reply - (j_0a + 1)).unwrap();
+        nmi[skip_silence] = u8::try_from(reply - (skip_silence + 1)).unwrap();
         nmi[j_reply] = u8::try_from(reply - (j_reply + 1)).unwrap();
         // LD A, B; XOR $80; OUT ($0C), A; RETN
         nmi.extend_from_slice(&[0x78, 0xee, 0x80, 0xd3, 0x0c, 0xed, 0x45]);

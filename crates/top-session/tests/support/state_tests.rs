@@ -2204,6 +2204,7 @@ fn a5_dense_marks_retain_order_across_batches() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // One replay fixture covers all of the gate checks.
 fn gate_p_conformance_md() {
     use crate::{IntegrityClaim, PaletteEdit};
     use top_host_api::{DebugError, Rule, RuleSelector};
