@@ -3,6 +3,7 @@
 mod a2600;
 mod beam;
 mod faults;
+mod gb_apu;
 mod gb_ppu;
 mod inspection;
 mod neo_bus;
@@ -18,8 +19,9 @@ use egui::Ui;
 use top_host_api::{
     A2600Debug, A2600EventsView, A2600FaultsView, A2600RenderFrame, A2600RenderOptions,
     AddressSpace, BusIrqView, CdlFlags, CdlSummary, DebugCpu, DebugError, DmaFifoView, FreezeEntry,
-    LspcView, MdAudioDebug, NeoBusView, NeoEventsView, NeoSystemDebug, Probe, TraceLogView,
-    TranscriptView, VdpRasterView, WorkspaceCommand as Action, Ym2610Debug, Ym2610VgmCapture,
+    GbApuView, LspcView, MdAudioDebug, NeoBusView, NeoEventsView, NeoSystemDebug, Probe,
+    TraceLogView, TranscriptView, VdpRasterView, WorkspaceCommand as Action, Ym2610Debug,
+    Ym2610VgmCapture,
 };
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +53,7 @@ pub(super) enum Panel {
     Lspc,
     /// The Neo Geo family YM2610 audio panel, sound-command player and VGM capture.
     Ym2610,
+    GbApu,
     /// The Neo Geo cartridge system panel (DIPs, backup RAM, RTC, card, banks/protection, debug DIPs).
     NeoSystem,
     /// The Atari 2600 guest-fault detectors.
@@ -120,6 +123,7 @@ pub(super) enum Data {
         view: Option<Box<Ym2610Debug>>,
         vgm: Option<Box<Ym2610VgmCapture>>,
     },
+    GbApu(Option<Box<GbApuView>>),
     NeoSystem(Option<Box<NeoSystemDebug>>),
     A2600Events {
         tracking: bool,
@@ -197,6 +201,9 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
     }
     if probe.lspc_supported() {
         panels.push(Panel::Lspc);
+    }
+    if probe.gb_apu_supported() {
+        panels.push(Panel::GbApu);
     }
     if probe.ym2610_supported() {
         panels.push(Panel::Ym2610);
@@ -353,6 +360,7 @@ impl Request {
                     fix,
                 }
             }
+            Panel::GbApu => Data::GbApu(probe.gb_apu_view().ok().map(Box::new)),
             Panel::Ym2610 => {
                 let view = probe.ym2610_view().ok().map(Box::new);
                 let vgm = self
@@ -428,6 +436,7 @@ fn preset_layout(preset: DebuggerPreset, offered: &[Panel]) -> (Panel, Option<ng
         ],
         DebuggerPreset::Audio => &[
             (Panel::Audio, None),
+            (Panel::GbApu, None),
             (Panel::Ym2610, None),
             (Panel::Hardware, Some(ngp::Page::Sound)),
             (Panel::Sound, None),
@@ -536,6 +545,7 @@ impl Tools {
                 (Panel::NeoEvents, "Events"),
                 (Panel::Lspc, "LSPC"),
                 (Panel::Ym2610, "YM2610"),
+                (Panel::GbApu, "APU"),
                 (Panel::NeoSystem, "System"),
                 (Panel::Events, "Events"),
                 (Panel::Faults, "Guest faults"),
@@ -702,6 +712,7 @@ impl Tools {
                     fix.as_deref(),
                 );
             }
+            (Panel::GbApu, Data::GbApu(view)) => gb_apu::show(ui, view.as_deref()),
             (Panel::Ym2610, Data::Ym2610 { view, vgm }) => {
                 let Some(view) = view else {
                     ui.label("YM2610 is unavailable at this cut.");
