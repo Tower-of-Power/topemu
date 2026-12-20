@@ -203,12 +203,15 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             });
         self.shell.set_launching(launching);
         self.shell.set_compare(self.compare_model());
+        // The game stays in the model behind the library (UX-A4): only its
+        // picture is left out, by the shell.
+        let quick_menu = self.quick_menu_model();
+        let host_overlay = self.host_overlay_open();
         let model = ShellModel {
             debug_modified: status.is_some_and(|s| s.debug_modified),
             game: self
                 .game
                 .as_ref()
-                .filter(|_| !self.shell.background_game)
                 .zip(status)
                 .map(|(game, status)| match screen_two {
                     Some(two) => RunningGame {
@@ -236,6 +239,15 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             notice,
             audience: self.audience,
             motion: self.motion,
+            quick_menu,
+            // Field by field, not a method on `self`: the pass below
+            // borrows the other fields mutably.
+            background: self
+                .game
+                .as_ref()
+                .filter(|_| self.session.in_library())
+                .map(|game| game.title.as_str()),
+            host_overlay,
         };
         self.vdp_viewers.set_capture_ready(
             self.presenter

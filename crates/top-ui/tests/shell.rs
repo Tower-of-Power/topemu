@@ -272,12 +272,10 @@ fn fullscreen_picture_and_overlay() {
     frame.node(Role::Button, "Fullscreen");
     frame.text("Slot 1");
     assert!(frame.output.video_rect.unwrap().height < 540);
-    assert!(
-        script
-            .press(windowed, Key::Escape)
-            .output
-            .commands
-            .is_empty()
+    // Escape over the game opens the quick menu (UX-A4).
+    assert_eq!(
+        script.press(windowed, Key::Escape).output.commands,
+        [ShellCommand::OpenQuickMenu]
     );
 
     let mut fullscreen = ShellModel {
@@ -352,7 +350,11 @@ fn fullscreen_picture_and_overlay() {
     frame.no_text("Slot 1");
     script.tick += 61;
     script.frame(fullscreen, []).no_text("Saved state");
-    let exit = script.press(fullscreen, Key::Escape);
+    // Escape never leaves fullscreen while a game runs: it opens the quick
+    // menu, and F11 leaves (UX-A4).
+    let menu = script.press(fullscreen, Key::Escape);
+    assert_eq!(menu.output.commands, [ShellCommand::OpenQuickMenu]);
+    let exit = script.press(fullscreen, Key::F11);
     assert_eq!(exit.output.commands, [ShellCommand::ToggleFullscreen]);
     script.frame(windowed, []).text("Slot 1");
 }
@@ -665,8 +667,9 @@ fn all_default_hotkeys_emit_their_commands_and_can_be_rebound() {
     assert!(script.press(model, Key::Comma).output.commands.is_empty());
     model.status.rewind_fields = 1;
     model.game.as_mut().unwrap().paused = true;
+    assert!(script.press(model, Key::Tab).output.commands.is_empty());
     for (key, command) in [
-        (Key::Tab, ShellCommand::Reset),
+        (Key::F11, ShellCommand::ToggleFullscreen),
         (Key::P, ShellCommand::TogglePause),
         (Key::Period, ShellCommand::AdvanceFrame),
         (Key::Comma, ShellCommand::RewindField),
@@ -1267,8 +1270,12 @@ fn menus_name_their_items_and_keys() {
     script.frame(model, [closed.click("Game")]);
     let open = script.frame(model, []);
     assert_eq!(open.node(Role::Button, "Game").1.is_expanded(), Some(true));
+    // Reset has no default key (UX-A4): Tab stays focus traversal.
+    assert_eq!(
+        open.node(Role::MenuItem, "Reset").1.keyboard_shortcut(),
+        None
+    );
     for (name, key) in [
-        ("Reset", "Tab"),
         ("Pause", "P"),
         ("Load state", "F1"),
         ("Save state", "F2"),
@@ -2453,12 +2460,8 @@ fn gameplay_keys_do_not_navigate_or_activate_after_toolbar_click() {
     ] {
         let pressed = script.frame(model, [key_event(key, true)]);
         assert_eq!(pressed.tree.focus, idle.tree.focus, "{key:?}");
-        let expected = if key == Key::Tab {
-            vec![ShellCommand::Reset]
-        } else {
-            vec![]
-        };
-        assert_eq!(pressed.output.commands, expected, "{key:?}");
+        // Tab is no hotkey (UX-A4): it reaches neither Reset nor focus.
+        assert!(pressed.output.commands.is_empty(), "{key:?}");
         assert_eq!(pressed.output.fast_forward_held, key == Key::Space);
         assert_eq!(pressed.output.rewind_held, key == Key::Backspace);
         let released = script.frame(model, [key_event(key, false)]);
@@ -3667,7 +3670,7 @@ fn the_player_view_hides_the_developer_commands_and_their_keys() {
     }
     for (key, command) in [
         (Key::P, ShellCommand::TogglePause),
-        (Key::Tab, ShellCommand::Reset),
+        (Key::F11, ShellCommand::ToggleFullscreen),
         (Key::F2, ShellCommand::SaveSlot(slot(1))),
         (Key::F12, ShellCommand::Screenshot),
     ] {
@@ -4191,4 +4194,298 @@ fn save_without_a_picture_is_offered_outside_a_developer_stop() {
     let (_, save) = shown.node(Role::Button, "Save state");
     assert!(save.is_disabled());
     assert_eq!(save.description(), Some(SAVE_NEEDS_PICTURE));
+}
+
+/// A screen reader's click on the node with exactly this role and name.
+fn click_role(state: &State, role: Role, name: &str) -> UiEvent {
+    let (target_node, node) = state.node(role, name);
+    assert!(node.supports_action(Action::Click), "{name}");
+    UiEvent::Accessibility(ActionRequest {
+        action: Action::Click,
+        target_node,
+        target_tree: TreeId::ROOT,
+        data: None,
+    })
+}
+
+/// One press of a controller action, as the pad router sends it.
+fn pad_press(action: top_ui::PadAction) -> UiEvent {
+    UiEvent::PadAction(top_ui::PadActionEvent {
+        device: top_ui::PadDeviceId(0),
+        glyphs: top_ui::PadGlyphSet::Xbox,
+        action,
+        repeat: false,
+        pressed: true,
+    })
+}
+
+/// UX-A4: the quick menu lists its eight items in order, waits for the
+/// pause to be acknowledged, skips what cannot be used, and answers the
+/// keyboard and the controller alike. A pad press that also arrives as the
+/// keyboard adapter's key moves once.
+#[test]
+fn quick_menu_lists_its_items_and_follows_keys_and_pads() {
+    use top_ui::{
+        PadAction,
+        shell::{QuickMenuItem, QuickMenuModel},
+    };
+    let mut script = UiScript::default();
+    let mut model = running(&EMPTY);
+    model.game.as_mut().unwrap().paused = true;
+    model.quick_menu = Some(QuickMenuModel {
+        ready: false,
+        save_queued: false,
+    });
+    let pausing = script.frame(model, []);
+    pausing.text("Pausing the game…");
+    assert!(pausing.find(Role::MenuItem, "Resume").is_none());
+    // Escape resumes even before the pause is acknowledged.
+    assert_eq!(
+        script.press(model, Key::Escape).output.commands,
+        [ShellCommand::CloseQuickMenu]
+    );
+
+    model.quick_menu = Some(QuickMenuModel {
+        ready: true,
+        save_queued: false,
+    });
+    let shown = script.frame(model, []);
+    assert_eq!(
+        QuickMenuItem::ALL.map(QuickMenuItem::label),
+        [
+            "Resume",
+            "Save state",
+            "Load state",
+            "Rewind",
+            "Reset",
+            "Controls",
+            "Settings",
+            "Back to library"
+        ]
+    );
+    for item in QuickMenuItem::ALL {
+        shown.node(Role::MenuItem, &item.label());
+    }
+    assert_eq!(
+        shown.node(Role::MenuItem, "Resume").1.is_selected(),
+        Some(true)
+    );
+    // No saved slot and no rewind history.
+    assert!(shown.node(Role::MenuItem, "Load state").1.is_disabled());
+    assert!(shown.node(Role::MenuItem, "Rewind").1.is_disabled());
+    // The hints name each control by position for a screen reader.
+    shown.text("South button: Select");
+    shown.text("East button: Resume");
+
+    let moved = script.frame(
+        model,
+        [
+            key_event(Key::ArrowDown, true),
+            pad_press(PadAction::Down),
+            key_event(Key::ArrowDown, false),
+        ],
+    );
+    assert_eq!(
+        moved.node(Role::MenuItem, "Save state").1.is_selected(),
+        Some(true),
+        "one press, one step"
+    );
+    let skipped = script.frame(model, [pad_press(PadAction::Down)]);
+    assert_eq!(
+        skipped.node(Role::MenuItem, "Reset").1.is_selected(),
+        Some(true),
+        "Load state and Rewind are skipped"
+    );
+    assert_eq!(
+        script
+            .frame(model, [pad_press(PadAction::Confirm)])
+            .output
+            .commands,
+        [ShellCommand::Reset, ShellCommand::CloseQuickMenu]
+    );
+    script.press(model, Key::ArrowUp);
+    assert_eq!(
+        script.press(model, Key::Enter).output.commands,
+        [ShellCommand::SaveSlot(slot(1))],
+        "the menu stays for the save"
+    );
+    // Guide, East and Escape resume.
+    for action in [PadAction::QuickMenu, PadAction::Back] {
+        assert_eq!(
+            script.frame(model, [pad_press(action)]).output.commands,
+            [ShellCommand::CloseQuickMenu],
+            "{action:?}"
+        );
+    }
+    assert_eq!(
+        script.press(model, Key::Escape).output.commands,
+        [ShellCommand::CloseQuickMenu]
+    );
+    // Settings open over the menu and return the keyboard to it.
+    let shown = script.frame(model, []);
+    let settings = script.frame(model, [click_role(&shown, Role::MenuItem, "Settings")]);
+    assert_eq!(settings.output.commands, [ShellCommand::OpenSettings]);
+    assert!(settings.output.settings_opener.is_some());
+    let shown = script.frame(model, []);
+    assert_eq!(
+        script
+            .frame(
+                model,
+                [click_role(&shown, Role::MenuItem, "Back to library")]
+            )
+            .output
+            .commands,
+        [ShellCommand::BackToLibrary]
+    );
+    // A window the host draws later keeps the keys.
+    model.host_overlay = true;
+    assert!(script.press(model, Key::Escape).output.commands.is_empty());
+    model.host_overlay = false;
+    // A save waiting for the next field is named.
+    model.quick_menu = Some(QuickMenuModel {
+        ready: true,
+        save_queued: true,
+    });
+    script.frame(model, []).text("Saving when the game resumes");
+}
+
+/// UX-A4: Escape and Guide open the quick menu over a game in front, after
+/// an open menu, a host window and capture mode have had them.
+#[test]
+fn escape_and_guide_open_the_quick_menu_after_whatever_is_open() {
+    let mut script = UiScript::default();
+    let mut model = running(&EMPTY);
+    assert_eq!(
+        script.press(model, Key::Escape).output.commands,
+        [ShellCommand::OpenQuickMenu]
+    );
+    assert_eq!(
+        script
+            .frame(model, [pad_press(top_ui::PadAction::QuickMenu)])
+            .output
+            .commands,
+        [ShellCommand::OpenQuickMenu]
+    );
+    // An open menu takes Escape.
+    let shown = script.frame(model, []);
+    script.frame(model, [shown.click("Game")]);
+    script.frame(model, []);
+    assert!(script.press(model, Key::Escape).output.commands.is_empty());
+    script.frame(model, []);
+    // So does a host window.
+    model.host_overlay = true;
+    assert!(script.press(model, Key::Escape).output.commands.is_empty());
+    model.host_overlay = false;
+    // The library in front has no quick menu.
+    model.background = Some("Aurora Circuit");
+    assert!(script.press(model, Key::Escape).output.commands.is_empty());
+}
+
+/// UX-A4: Back to library keeps the game in the model and draws the
+/// library with a "Now playing" strip whose Resume and Stop act on it.
+#[test]
+fn back_to_library_shows_the_now_playing_strip() {
+    let mut script = UiScript::default();
+    let mut model = running(&EMPTY);
+    let shown = script.frame(model, []);
+    script.frame(model, [shown.click("Game")]);
+    let menu = script.frame(model, []);
+    assert_eq!(
+        script
+            .frame(
+                model,
+                [click_role(&menu, Role::MenuItem, "Back to library")]
+            )
+            .output
+            .commands,
+        [ShellCommand::BackToLibrary]
+    );
+
+    model.game.as_mut().unwrap().paused = true;
+    model.background = Some("Aurora Circuit");
+    script.frame(model, []);
+    let library = script.frame(model, []);
+    library.node(Role::Group, "Now playing: Aurora Circuit");
+    library.text("Aurora Circuit");
+    assert_eq!(library.output.video_rect, None, "the picture is hidden");
+    assert_eq!(library.output.game_rect, None);
+    // The session's keys stay with the game it belongs to.
+    assert!(script.press(model, Key::P).output.commands.is_empty());
+    let library = script.frame(model, []);
+    assert_eq!(
+        script
+            .frame(model, [click_role(&library, Role::Button, "Resume")])
+            .output
+            .commands,
+        [ShellCommand::ReturnToGame]
+    );
+    let library = script.frame(model, []);
+    assert_eq!(
+        script
+            .frame(model, [click_role(&library, Role::Button, "Stop")])
+            .output
+            .commands,
+        [ShellCommand::CloseGame]
+    );
+    let library = script.frame(model, []);
+    script.frame(model, [library.click("Game")]);
+    let menu = script.frame(model, []);
+    assert!(menu.find(Role::MenuItem, "Back to library").is_none());
+    assert_eq!(
+        script
+            .frame(model, [click_role(&menu, Role::MenuItem, "Return to game")])
+            .output
+            .commands,
+        [ShellCommand::ReturnToGame]
+    );
+}
+
+/// UX-A4: Reset has no default key, so Tab is free; Fullscreen is F11, and
+/// Alt+Enter (and Ctrl+Cmd+F on macOS) besides, unless an action holds it.
+#[test]
+fn reset_is_unbound_and_fullscreen_is_f11_or_alt_enter() {
+    use top_ui::shell::{Hotkeys, fullscreen_aliases};
+    let defaults = Hotkeys::default();
+    assert_eq!(defaults.binding(Hotkey::Reset), None);
+    assert_eq!(
+        defaults.binding(Hotkey::Fullscreen),
+        Some(KeyboardShortcut::new(Modifiers::NONE, Key::F11))
+    );
+    let tab = KeyboardShortcut::new(Modifiers::NONE, Key::Tab);
+    assert_eq!(defaults.action(tab), None);
+    let alt_enter = KeyboardShortcut::new(Modifiers::ALT, Key::Enter);
+    assert!(fullscreen_aliases().contains(&alt_enter));
+    assert_eq!(
+        fullscreen_aliases().len(),
+        if cfg!(target_os = "macos") { 2 } else { 1 }
+    );
+
+    let mut script = UiScript::default();
+    let model = running(&EMPTY);
+    assert!(script.press(model, Key::Tab).output.commands.is_empty());
+    assert_eq!(
+        script.press(model, Key::F11).output.commands,
+        [ShellCommand::ToggleFullscreen]
+    );
+    let alt = |pressed| UiEvent::Key {
+        key: Key::Enter,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: Modifiers::ALT,
+    };
+    assert_eq!(
+        script.frame(model, [alt(true), alt(false)]).output.commands,
+        [ShellCommand::ToggleFullscreen]
+    );
+    // A binding wins over the alias.
+    script
+        .shell
+        .hotkeys
+        .bind(Hotkey::Screenshot, Some(alt_enter))
+        .unwrap();
+    assert_eq!(
+        script.frame(model, [alt(true), alt(false)]).output.commands,
+        [ShellCommand::Screenshot]
+    );
 }

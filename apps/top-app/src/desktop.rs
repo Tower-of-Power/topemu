@@ -36,6 +36,7 @@ mod playback;
 mod presentation;
 mod recent_saves;
 mod screenshots;
+mod session_flow;
 mod settings_ui;
 mod shutdown;
 mod slots;
@@ -292,11 +293,19 @@ fn event_loop(
     let mut redraw = Instant::now();
     let mut previous_input = None;
     let mut previous_mouse_capture = false;
+    let mut previous_overlay = false;
     let mut dirty = false;
     let mut ui_events = Vec::new();
     loop {
         let captures_keys = app.ui_owns_input();
         platform.set_pad_navigation(app.pad_drives_ui() && app.sc_capture() != Some(true));
+        // The quick menu opening or closing returns every pad to neutral
+        // (ADR-0024 §5.1).
+        let overlay = app.session.quick_menu_open();
+        if overlay != previous_overlay {
+            previous_overlay = overlay;
+            platform.set_pad_overlay(overlay);
+        }
         platform.set_md_keyboard(app.md_keyboard());
         platform.set_sc_capture(app.sc_capture() == Some(true));
         platform.set_mouse_enabled(
@@ -604,6 +613,8 @@ struct Desktop<I = SdlInput> {
     presenter: Presenter<SdlBackend>,
     bridge: UiBridge,
     shell: Shell,
+    /// What is in front of the running game and who owns its pause (UX-A4).
+    session: session_flow::SessionFlow,
     mouse_capture_request: Option<bool>,
     debugger: Debugger,
     show_debugger: bool,
@@ -803,6 +814,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 bridge
             },
             shell,
+            session: session_flow::SessionFlow::default(),
             mouse_capture_request: None,
             saved_view,
             debugger: Debugger::default(),
@@ -1228,7 +1240,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 );
             }
             ShellCommand::OpenMusic => self.music.requested = true,
-            ShellCommand::ReturnToGame => self.shell.background_game = false,
+            ShellCommand::OpenQuickMenu
+            | ShellCommand::CloseQuickMenu
+            | ShellCommand::BackToLibrary
+            | ShellCommand::ReturnToGame => {
+                self.session_command(command)?;
+            }
             ShellCommand::DiscTarget(id, target) => self.set_disc_target(id, target)?,
             ShellCommand::Disc(id, choice) => self.choose_disc(id, choice, window)?,
             ShellCommand::FindHacks(id) => self.find_hacks(id)?,
