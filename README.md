@@ -31,6 +31,17 @@ and Arm64) are published on the
 without the pre-release mark are the stable builds. macOS builds are not
 notarized: open the app the first time with right-click > Open.
 
+## Libretro cores
+
+Put compatible libretro libraries in TopEmu's `Cores` folder, or add a core
+folder and rescan in **Settings → Libretro cores**. Use **Open with libretro
+core…** to open a game, or run `topemu --core PATH [ROM]`. For headless use,
+run `topemu --headless-libretro CORE [ROM] [--fields N]`.
+
+TopEmu hosts software-rendered cores. GPU hardware rendering (Tier H2) is
+deferred. See the [libretro host spec](docs/specs/libretro-host.md) for
+compatibility, discovery and save behaviour.
+
 ## Listen to a game soundtrack
 
 Select a game in the library and open **Music** between **Details** and
