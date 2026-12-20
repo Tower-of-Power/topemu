@@ -91,7 +91,7 @@ mod desktop {
     };
     use top_test_pattern::TestPatternSession;
     use top_ui::{
-        Key, ScrollUnit, UiBridge, UiEvent, UiFrame, UiInput,
+        Key, PadAction, PadActionEvent, ScrollUnit, UiBridge, UiEvent, UiFrame, UiInput,
         accesskit::{Action, ActionRequest, Role, TreeId, TreeUpdate},
     };
 
@@ -364,6 +364,8 @@ mod desktop {
         // While the UI owns the input (Q97), the pad moves its focus through
         // translated PadKey events (08517e80) and the game sees only the
         // release of what was held, keys included (reference 342 review).
+        // The device-aware path (ADR-0024 §5) follows with its semantic
+        // actions after the pump's frame tick.
         platform.set_pad_navigation(true);
         for event in [
             Event::GamepadButtonDown {
@@ -394,6 +396,17 @@ mod desktop {
                         pressed: false,
                         ..
                     },
+                    UiEvent::PadAction(PadActionEvent {
+                        action: PadAction::Down,
+                        pressed: true,
+                        repeat: false,
+                        ..
+                    }),
+                    UiEvent::PadAction(PadActionEvent {
+                        action: PadAction::Down,
+                        pressed: false,
+                        ..
+                    }),
                 ]
             ),
             "{:?}",

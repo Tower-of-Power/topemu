@@ -13,6 +13,7 @@ mod controls;
 pub use cocoa_gl::{CocoaDrawable, GlWindow};
 mod events;
 mod ime;
+mod pad_router;
 
 #[cfg(target_os = "linux")]
 pub use accessibility::AtSpi;
