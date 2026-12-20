@@ -68,7 +68,7 @@ When manuals are silent or incomplete:
   that a hardware test should confirm later. It never blocks implementation
   when an emulator already models the behaviour.
 
-Reference emulators (owner, 2026-12-09; Neo Geo CD row added by the orchestrator under the owner's delegation, 2026-12-11; Neo Geo Pocket and NES / Famicom / Famicom Disk System rows added the same way, 2026-12-17; Atari 2600 row added the same way, 2026-12-17; Neo Geo AES / MVS cartridge row added the same way, 2026-12-17; Game Boy row added the same way, 2026-12-17; 3DO row added the same way, 2026-12-20, #423):
+Reference emulators (owner, 2026-12-09; Neo Geo CD row added by the orchestrator under the owner's delegation, 2026-12-11; Neo Geo Pocket and NES / Famicom / Famicom Disk System rows added the same way, 2026-12-17; Atari 2600 row added the same way, 2026-12-17; Neo Geo AES / MVS cartridge row added the same way, 2026-12-17; Game Boy row added the same way, 2026-12-17; 3DO row added the same way, 2026-12-20, #423; Atari Lynx row added the same way, 2026-12-20, #375):
 
 | Scope | Reference | Then compare with |
 |---|---|---|
@@ -83,6 +83,7 @@ Reference emulators (owner, 2026-12-09; Neo Geo CD row added by the orchestrator
 | Neo Geo AES / MVS cartridge (cartridge board, protection, encryption, MVS-only parts) | MAME ([`7713cf7196a5f412c206117ce2c0d01320e5379f`](https://github.com/mamedev/mame/commit/7713cf7196a5f412c206117ce2c0d01320e5379f): `src/mame/snk/neogeo.cpp`, `neopcb.cpp`, the `neogeo` software list). Shared Neo Geo chips (68000, Z80, LSPC2, YM2610) follow the Neo Geo CD row: Geolith ([`b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43`](https://github.com/libretro/geolith-libretro/commit/b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43)). | FBNeo as the third voice ([`c6e0c6995e71524e90757740645c857257cefd44`](https://github.com/finalburnneo/FBNeo/commit/c6e0c6995e71524e90757740645c857257cefd44)), with named revisions. Runnable oracle: MAME-for-ai ([`38d342ae00aeed50494d00697b8ca14d56c7bdc1`](https://github.com/paulomanrique/mame-for-ai/commit/38d342ae00aeed50494d00697b8ca14d56c7bdc1)). The MAME build it runs, its command line and the machine options are fixed per trace by ORACLE0 (M-NG plan, phase 0). Geolith runs only `.neo` files we export, so it confirms reproduction and never decryption. |
 | Game Boy / Game Boy Color (SM83, DMG/CGB PPU and APU, cartridges). Super Game Boy is a later phase. | [SameBoy](https://github.com/LIJI32/SameBoy) | Gambatte, mGBA, Mesen2, ares. CPU vectors: SingleStepTests `sm83`. Super Game Boy: Mesen2 and ares (LLE with the SNES side). BGB and Emulicious count only as public feature documentation for the debugger, never as behaviour authority. |
 | 3DO Interactive Multiplayer (ARM60, MADAM, CLIO/DSPP, XBUS/CD, PBUS) | [Opera libretro](https://github.com/libretro/opera-libretro) ([`ad9d717a44076282f059830ddf52f716bbd844d2`](https://github.com/libretro/opera-libretro/commit/ad9d717a44076282f059830ddf52f716bbd844d2)); the pinned revision exposes no per-game hack switches. Where Opera simplifies CEL engine or DSPP timing, period vendor documentation and hardware measurements take precedence and Opera serves as a comparison (M-3DO decision D1). | MAME `3do` ([`043dda967f580d5d926124c2f866b9e5ce46f663`](https://github.com/mamedev/mame/commit/043dda967f580d5d926124c2f866b9e5ce46f663), [`src/mame/misc/3do.cpp`](https://github.com/mamedev/mame/blob/043dda967f580d5d926124c2f866b9e5ce46f663/src/mame/misc/3do.cpp)), FreeDO/4DO, and Phoenix (closed-source, black-box behaviour oracle only). |
+| Atari Lynx I / II (65SC02, Mikey, Suzy, ComLynx UART, cartridges and EEPROM) | [Gearlynx](https://github.com/drhelius/Gearlynx) ([`29d44b8045c45575d1b587188a3d3d2b8dc56ea9`](https://github.com/drhelius/Gearlynx/commit/29d44b8045c45575d1b587188a3d3d2b8dc56ea9)), with its accurate sprite-engine FSM (`LegacySpriteRendering=false`) and explicit Lynx I / Lynx II model selection. Because Gearlynx's author also wrote [`lynx-tests`](https://github.com/drhelius/lynx-tests) ([`a920f01164d37edff94939993fbc0551e5b7000b`](https://github.com/drhelius/lynx-tests/commit/a920f01164d37edff94939993fbc0551e5b7000b)), disputed claims need independent corroboration (see below). Headless automation oracle (research-side only): [LYNX-ORACLE.md](../tools/LYNX-ORACLE.md). | [Felix](https://github.com/laoo/Felix) ([`f5a9cda3d056ac5484fc0a3600dae4d574c62dc9`](https://github.com/laoo/Felix/commit/f5a9cda3d056ac5484fc0a3600dae4d574c62dc9), Windows-only; useful second voice on bus-cycle and Suzy coroutine timing, disqualified as primary due to pinned-revision audio/timer/display-flip defects), [Holani](https://github.com/LLeny/holani) ([`7871f5cc6a26cf458f1adaaf54c4ccbd3ab3e338`](https://github.com/LLeny/holani/commit/7871f5cc6a26cf458f1adaaf54c4ccbd3ab3e338), Rust — research-only comparison because transliteration risk is high, and lacks Lynx I/II model separation). Legacy comparison only: Mednafen `lynx` (1.32.1, Handy-derived) and MAME `lynx` ([`043dda967f580d5d926124c2f866b9e5ce46f663`](https://github.com/mamedev/mame/commit/043dda967f580d5d926124c2f866b9e5ce46f663)). CPU vectors: SingleStepTests `65x02` (`wdc65c02`, accounting for Lynx I omitting Rockwell bit instructions). |
 | Cross-system composition (the "tower": MD + CD + 32X together) | ares | the per-system references above |
 
 The per-system reference decides behaviour inside one system. ares decides how
@@ -124,6 +125,42 @@ Period source code follows the [original vendor source rule](#original-vendor-so
 It is for research only, nothing from it is copied, and anyone who reads it
 never implements the component they read about. Use `3do` as the knowledge
 desk platform tag.
+
+### Atari Lynx reference settings and sources
+
+Gearlynx ([`29d44b8045c45575d1b587188a3d3d2b8dc56ea9`](https://github.com/drhelius/Gearlynx/commit/29d44b8045c45575d1b587188a3d3d2b8dc56ea9))
+is the behavioural reference across both Atari Lynx I and Lynx II because it is
+the only qualified candidate that separates the two hardware models (Rockwell
+bit instructions on the CPU, `MAPCTL` bit-7 readback inversion, `MIKEYHREV`,
+and Lynx I mono versus Lynx II stereo attenuation) and backs its CPU page-mode,
+display DMA, `PBKUP`, and Suzy timing rules with published 100 MHz
+logic-analyzer captures (`tests/logic-analyzer/*.dsl` and `*.vcd` in the pinned
+repository).
+
+Keep stock accuracy settings for every reference inspection and oracle capture:
+
+- `LegacySpriteRendering=false` (never derive timing or behaviour from the
+  optional bulk sprite renderer).
+- `ConsoleType=1` (Lynx I) or `ConsoleType=2` (Lynx II), recorded explicitly
+  per trace rather than relying on `Auto`.
+- `RunAhead=0` and `SoftPatching=false`, with an owner-supplied stock 512-byte
+  boot ROM (`lynxboot.img`, SHA-1 `e4ed47fae31693e016b081c6bda48da5b70d7ccb` or
+  its byte-`$1F9` alternate dump `de60f2263851bbe10e5801ef8f6c357a4bc077e6`,
+  normalized CRC32 `0D973C9D`).
+
+Single-author corroboration rule: because Gearlynx's author also maintains
+`drhelius/lynx-tests`, agreement between Gearlynx and `lynx-tests` alone does
+not qualify as `consensus`. Record claims backed by published hardware captures
+or real-console run logs as `hw-measured`, claims corroborated by an
+independent emulator (Felix or Holani) as `consensus`, and Gearlynx-only rules
+without independent capture confirmation as `single-source (Gearlynx)` (with a
+known unknown when hardware confirmation is still wanted).
+
+Holani is written in Rust, so transliteration risk is high: only Stage 1
+research agents may read Holani as a comparison voice, and Stage 2 implementers
+never open Holani, Felix, or Gearlynx source or run the Gearlynx oracle. See
+[docs/tools/LYNX-ORACLE.md](../tools/LYNX-ORACLE.md) for the pinned oracle
+build and run recipe.
 
 ## Original vendor source (owner, 2026-12-11)
 
