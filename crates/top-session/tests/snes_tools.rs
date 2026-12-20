@@ -28,6 +28,10 @@ const MAPPER: Mapper = Mapper::LoRom {
 const SPACES: [top_host_api::AddressSpace; 6] = [WRAM, SRAM, ARAM, VRAM, CGRAM, OAM];
 
 fn boot(program: &[u8], data: &[(usize, &[u8])]) -> SnesDebugSession {
+    boot_on(Board::default(), program, data)
+}
+
+fn boot_on(board: Board, program: &[u8], data: &[(usize, &[u8])]) -> SnesDebugSession {
     let mut image = vec![0; 0x8000];
     image[..program.len()].copy_from_slice(program);
     image[0x7ffc..0x7ffe].copy_from_slice(&0x8000u16.to_le_bytes());
@@ -36,7 +40,7 @@ fn boot(program: &[u8], data: &[(usize, &[u8])]) -> SnesDebugSession {
     }
     SnesDebugSession::new(
         System::<Snes>::snes_boot(
-            Board::default(),
+            board,
             MAPPER,
             image.into_boxed_slice(),
             0x2000,
@@ -502,4 +506,234 @@ fn mixed_cpu_register_transaction_increments_the_epoch_once() {
     assert_eq!(session.system().snes_debug_epoch(), epoch + 2);
     assert_eq!(session.system().snes_registers(), old_cpu);
     assert_eq!(session.system().snes_spc_registers(), old_smp);
+}
+
+fn raster_event_fixture() -> SnesDebugSession {
+    let mut code = Vec::new();
+    for (register, value) in [(0x2100, 0x0f), (0x4016, 1), (0x4201, 0x80), (0x2140, 0x5a)] {
+        store(&mut code, register, value);
+    }
+    code.extend([0xad, 0x37, 0x21, 0xad, 0x41, 0x21]); // SLHV and APU reads
+    store(&mut code, 0x4201, 0);
+    for channel in 0..8 {
+        for (reg, value) in [0, 0x26, 0, 0x82, 0, 1, 0].into_iter().enumerate() {
+            store(
+                &mut code,
+                0x4300 + channel * 16 + u16::try_from(reg).unwrap(),
+                value,
+            );
+        }
+    }
+    store(&mut code, 0x420b, 0xff);
+    // Let MDMA finish before changing the A1T address for HDMA.
+    for channel in 0..8 {
+        store(&mut code, 0x4302 + channel * 16, 0x10);
+    }
+    store(&mut code, 0x420c, 0xff);
+    store(&mut code, 0x4209, 2);
+    store(&mut code, 0x420a, 0);
+    store(&mut code, 0x4200, 0xa0); // NMI and vertical timer IRQ
+    code.extend([0xad, 0x11, 0x42, 0x80, 0xfb]); // Poll and acknowledge IRQ.
+    let mut session = boot(
+        &code,
+        &[
+            (0x200, &[0x39]),
+            (0x210, &[1, 0x76, 0]),
+            (0x300, &[0xad, 0x10, 0x42, 0x40]), // Acknowledge NMI and RTI.
+            (0x7ffa, &[0, 0x83]),
+        ],
+    );
+    start_spc(&mut session, &[0xe8, 0xa5, 0xc4, 0xf4, 0xe4, 0xf5, 0xff]);
+    session
+}
+
+#[test]
+fn snes_event_capture_projects_both_cpus_and_all_dma_channels() {
+    use top_host_api::{
+        AccessKind, AccessPhase, AccessSpace, RuleAction, SnesEventKind as Kind, SnesEventLatch,
+        SnesEventTarget,
+    };
+
+    let mut session = raster_event_fixture();
+    WorkspaceCommand::SnesEvents(true)
+        .apply(&mut session)
+        .unwrap();
+    let rule = session
+        .set_rule(Rule {
+            source: CPU,
+            selector: RuleSelector::Access {
+                space: AccessSpace::Architectural(LOGICAL),
+                addresses: 0x2126..=0x2126,
+                kind: AccessKind::Write,
+                lanes: 1,
+                phase: AccessPhase::Post,
+                value: None,
+                status: None,
+                action: RuleAction::Stop,
+            },
+        })
+        .unwrap();
+    let mut dma_beats = Vec::new();
+    let stop = session
+        .run_until_observed(Time::snes_master(380_000), &mut |beat| {
+            if beat.dma {
+                dma_beats.push(beat);
+            }
+        })
+        .unwrap();
+    assert!(stop.is_none(), "physical DMA must not trip the CPU watch");
+    session.clear_rule(rule).unwrap();
+    let view = session.snes_events_view().unwrap();
+    assert_eq!(view.fields.len(), 2);
+    let first = &view.fields[0];
+    assert!(first.complete);
+    assert_eq!((first.dots, first.lines), (340, 262));
+    let events: Vec<_> = view.fields.iter().flat_map(|field| &field.events).collect();
+    for kind in [
+        Kind::PpuWrite,
+        Kind::CpuIoWrite,
+        Kind::ApuPort,
+        Kind::Dma,
+        Kind::Hdma,
+        Kind::NmiAssert,
+        Kind::NmiAck,
+        Kind::IrqAssert,
+        Kind::IrqAck,
+        Kind::CounterLatch(SnesEventLatch::Slhv),
+        Kind::CounterLatch(SnesEventLatch::Wrio),
+    ] {
+        assert!(events.iter().any(|event| event.kind == kind), "{kind:?}");
+    }
+    assert!(events.iter().any(|event| {
+        event.kind == Kind::ApuPort
+            && event.target.instruction() == Some((SMP, 0x0202))
+            && event.access.is_some_and(|access| {
+                access.write && access.address == 0xf4 && access.value == 0xa5
+            })
+    }));
+    assert!(events.iter().any(|event| {
+        event.kind == Kind::ApuPort
+            && event.target.instruction() == Some((CPU, 0x8011))
+            && event.access.is_some_and(|access| {
+                access.write && access.address == 0x2140 && access.value == 0x5a
+            })
+    }));
+    for (hdma, kind) in [(false, Kind::Dma), (true, Kind::Hdma)] {
+        for channel in 0..8 {
+            assert!(
+                events.iter().any(|event| {
+                    event.kind == kind
+                        && event
+                            .access
+                            .is_some_and(|access| access.write && access.address == 0x2126)
+                        && event.target
+                            == SnesEventTarget::Dma {
+                                hdma,
+                                channel,
+                                registers: dma_beats
+                                    .iter()
+                                    .find(|beat| {
+                                        beat.at == event.at && beat.write && beat.address == 0x2126
+                                    })
+                                    .and_then(|beat| beat.dma_channel)
+                                    .map(|snapshot| snapshot.registers),
+                            }
+                        && matches!(
+                            event.target,
+                            SnesEventTarget::Dma {
+                                registers: Some(_),
+                                ..
+                            }
+                        )
+                        && event.target.instruction().is_none()
+                }),
+                "{kind:?} channel {channel}"
+            );
+        }
+    }
+    assert!(
+        dma_beats
+            .iter()
+            .all(|beat| top_core::snes::logical_access(*beat).is_none())
+    );
+
+    WorkspaceCommand::ClearSnesEvents
+        .apply(&mut session)
+        .unwrap();
+    let cleared = session.snes_events_view().unwrap();
+    assert!(cleared.fields.is_empty());
+    assert_ne!(cleared.epoch, view.epoch);
+    assert_eq!(cleared.cut, view.cut);
+    assert_eq!(session.snes_events_tracking(), Some(true));
+    WorkspaceCommand::SnesEvents(false)
+        .apply(&mut session)
+        .unwrap();
+    assert!(!session.is_observing());
+    assert_eq!(session.snes_events_view(), Err(DebugError::Unavailable));
+}
+
+#[test]
+fn snes_event_capture_preserves_machine_state_and_instruction_trace() {
+    let mut plain = raster_event_fixture();
+    let mut captured = raster_event_fixture();
+    let target = Time::snes_master(380_000);
+    assert!(!plain.is_observing());
+    captured.set_snes_events(true).unwrap();
+    for session in [&mut plain, &mut captured] {
+        assert!(session.run_until(target).unwrap().is_none());
+    }
+    assert_eq!(positional(&plain), positional(&captured));
+
+    for session in [&mut plain, &mut captured] {
+        session
+            .set_trace_logging(Some(TraceConfig::for_cpus(session.trace_cpus())))
+            .unwrap();
+        assert!(
+            session
+                .run_until(Time::snes_master(385_000))
+                .unwrap()
+                .is_none()
+        );
+    }
+    let trace = plain.trace_log().unwrap();
+    assert!(!trace.entries.is_empty());
+    assert_eq!(trace.entries, captured.trace_log().unwrap().entries);
+    assert_eq!(positional(&plain), positional(&captured));
+}
+
+#[test]
+fn snes_event_capture_uses_pal_field_parity_and_geometry() {
+    let mut progressive = boot_on(Board::Pal3Chip213, &[0xdb], &[]);
+    progressive.set_snes_events(true).unwrap();
+    assert!(
+        progressive
+            .run_until(Time::snes_master(3_000))
+            .unwrap()
+            .is_none()
+    );
+    let view = progressive.snes_events_view().unwrap();
+    let field = &view.fields[0];
+    assert_eq!(
+        (field.interlace, field.lines, field.dots),
+        (false, 312, 340)
+    );
+
+    // Enable SETINI.0 before the end of line 0, then halt.
+    let mut interlace = boot_on(Board::Pal3Chip213, &[0xa9, 1, 0x8d, 0x33, 0x21, 0xdb], &[]);
+    interlace.set_snes_events(true).unwrap();
+    assert!(
+        interlace
+            .run_until(Time::snes_master(900_000))
+            .unwrap()
+            .is_none()
+    );
+    let view = interlace.snes_events_view().unwrap();
+    let [even, odd, open] = view.fields.as_slice() else {
+        panic!("expected two complete fields and an open field");
+    };
+    assert!(even.complete && even.interlace && !even.odd);
+    assert_eq!((even.lines, even.dots), (313, 340));
+    assert!(odd.complete && odd.interlace && odd.odd);
+    assert_eq!((odd.lines, odd.dots), (312, 341));
+    assert!(!open.complete);
 }

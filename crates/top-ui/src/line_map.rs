@@ -72,8 +72,13 @@ impl LineMap<'_> {
 
     /// Draw the plot and its caption.
     pub(crate) fn show(&self, ui: &mut Ui) -> Shown {
+        self.show_with_height(ui, HEIGHT)
+    }
+
+    /// Draw a taller plot for rasters with more scanlines.
+    pub(crate) fn show_with_height(&self, ui: &mut Ui, height: f32) -> Shown {
         let (rect, response) = ui.allocate_exact_size(
-            egui::vec2(ui.available_width(), HEIGHT),
+            egui::vec2(ui.available_width(), height),
             egui::Sense::click(),
         );
         let name = self.name;
