@@ -92,11 +92,11 @@
 //! contribute 64, 128, unspecified, 1024. Select up to one term per
 //! group. 0x14 denotes 320 pixels. Opera assigns 256 to bit 6 and
 //! sums every selected term. MAME accepts bit 6 for 256 but rejects bits
-//! 1 and 7 and multiple terms in a group. CCOBCTL0 [31:30] selects output bit 15
-//! (0, 1, reserved, position), [29:28] selects output bit 0 (0, 1, math,
+//! 1 and 7 and multiple terms in a group. CCOBCTL0 \[31:30] selects output bit 15
+//! (0, 1, reserved, position), \[29:28] selects output bit 0 (0, 1, math,
 //! position), \[27] swaps H/V, \[26] gates super-clipping, \[24] selects
-//! framebuffer position bits when the framebuffer feeds PIXC, [23:22]
-//! selects framebuffer blue bit 0 and [21:20] source blue bit 0.
+//! framebuffer position bits when the framebuffer feeds PIXC, \[23:22]
+//! selects framebuffer blue bit 0 and \[21:20] source blue bit 0.
 //! Each blue selector encodes zero, bit 0, bit 4 or bit 5, in that order.
 //! \[2]\[3]\[7]\[8]
 //!
@@ -178,7 +178,7 @@
 //!
 //! DMA group = four words at base + 0, +4, +8, +C. By default these are
 //! current address and length, then reload address and length. The
-//! vendor map describes a 22-bit store accessed in bus bits [23:2].
+//! vendor map describes a 22-bit store accessed in bus bits \[23:2].
 //! Special groups override the normal slot meanings. \[2]\[3]
 //!
 //! ```text
@@ -341,15 +341,15 @@
 //! 6. **Palette and linear decode (official).** Coded sources address
 //!    up to 32 entries of RGB555 plus P at bit 15. For <=4 bpp append
 //!    high bits from PLUTA to form the five-bit index. For >=6 bpp
-//!    use source bits [4:0] alone. The PLUTA index prefix masks are
+//!    use source bits \[4:0] alone. The PLUTA index prefix masks are
 //!    0xF, 0xE and 0x8 at 1, 2 and 4 bpp respectively, then shifted
 //!    left one bit before combining with the source index. P comes
 //!    from the PLUT for 1/2/4 and coded 8 bpp, from source bit 5
 //!    for 6 bpp, and source bit 15
-//!    for 16 bpp. Coded 8 uses source [7:5] as a common AMV code.
-//!    Coded 16 gives R/G/B separate AMVs at [13:11]/[10:8]/[7:5],
+//!    for 16 bpp. Coded 8 uses source \[7:5] as a common AMV code.
+//!    Coded 16 gives R/G/B separate AMVs at \[13:11]/\[10:8]/\[7:5],
 //!    with bit 14 unused. Uncoded 16 passes RGB555 and P directly.
-//!    Uncoded 8 uses R[7:5], G[4:2], B[1:0] as upper bits of 5-bit
+//!    Uncoded 8 uses R\[7:5], G\[4:2], B\[1:0] as upper bits of 5-bit
 //!    channels. REP8 fills low bits from the high bits (R/G abcab,
 //!    B ababa) or zero fills (abc00 / ab000). The decoded zero test
 //!    follows palette lookup, separate from the transparent packet
@@ -405,7 +405,7 @@
 //!    row j+1. Keep the 20 fraction bits through edge accumulation
 //!    pending the internal width probe. Opera discards four low slope
 //!    bits before stepping. CLIPX/CLIPY form an inclusive zero-based
-//!    clipping window (CWIN here is that rectangle, with no separately
+//!    clipping window (referred to in this spec as the clip window, with no separately
 //!    documented port). ACSC and ALSC require ASCALL. A corner outside
 //!    a bound and the relevant slopes all pointing farther away can
 //!    terminate a CEL at row start or skip the rest of a source row.
@@ -634,7 +634,7 @@
 //!     outputs to the encoder. MAME's MADAM-side VDL sequencer and
 //!     AMY helper divide software responsibilities differently. For
 //!     stock local scanout emit one `PixelCode` per encoder input dot,
-//!     numeric `0x00RRGGBB` with R[23:16], G[15:8], B[7:0], [31:24]=0.
+//!     numeric `0x00RRGGBB` with R\[23:16], G\[15:8], B\[7:0], \[31:24]=0.
 //!     Sample after CLUT/bypass, digital overlay and H/V
 //!     interpolation, at the CLIO encoder interface. VID2 hashes the
 //!     word big-endian (00, R, G, B) in the emitted span with native
@@ -663,7 +663,7 @@
 //! - U-1037 — DMA register masks, reload and completion semantics.
 //! - U-1038 — Grant ties and PBUS serial completion.
 //! - U-1039 — SPORT gate timing and SAM semantics.
-//! - U-1040 — VDL revision differences, fetch phase and control latches.
+//! - U-1040 — VDL zero persistence, fetch phase and control latches.
 //! - U-1041 — Cornerweight interpolation coefficients and rounding.
 //! - U-1042 — Bypass PRNG and SlipStream/key behavior.
 //! - U-1043 — Raster apertures and parity boundaries.
