@@ -368,6 +368,7 @@ pub struct NesMachine {
     pub(crate) dma: DmaArbiter,
     pub(crate) joy: JoyPortsState,
     pub(crate) cart: NesBoard,
+    pub(crate) cheats: top_cheats::Patches,
     pub(crate) audio: ExpansionAudio,
     pub(super) boot_identity: Option<BootIdentity>,
     pub(super) initial_battery_ram: Option<Box<[u8]>>,
@@ -417,6 +418,7 @@ impl NesMachine {
             dma: DmaArbiter::cold(),
             joy: JoyPortsState::cold(),
             cart,
+            cheats: top_cheats::Patches::new(),
             audio: ExpansionAudio::cold(),
             boot_identity: None,
             initial_battery_ram: None,
@@ -1141,6 +1143,7 @@ impl NesMachine {
                 dma: &mut self.dma,
                 joy: &mut self.joy,
                 cart: &mut self.cart,
+                cheats: &self.cheats,
                 audio: &mut self.audio,
                 open_bus: &mut self.board.open_bus,
                 m2_cycle: self.board.m2_cycle,
@@ -1387,6 +1390,7 @@ pub(super) struct NesCpuBus<'a> {
     dma: &'a mut DmaArbiter,
     joy: &'a mut JoyPortsState,
     cart: &'a mut NesBoard,
+    cheats: &'a top_cheats::Patches,
     audio: &'a mut ExpansionAudio,
     open_bus: &'a mut u8,
     m2_cycle: u64,
@@ -1425,7 +1429,7 @@ impl NesCpuBus<'_> {
             0x4020..=0xffff => {
                 let read = self.cart.read_cpu(addr, *self.open_bus, self.m2_cycle);
                 self.audio.forward(self.cart.audio_strobe());
-                read.resolve(*self.open_bus)
+                super::cheats::intercept_cpu_read(self.cheats, addr, read, *self.open_bus)
             }
         };
         *self.open_bus = value;

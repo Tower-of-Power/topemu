@@ -522,6 +522,7 @@
 
 mod apu_stub;
 mod board;
+mod cheats;
 mod debug;
 mod dma;
 mod joy;
