@@ -23,6 +23,7 @@ use super::{
     },
     machine::BusBeat,
     witness::RasterWrite,
+    xband::{XbandAddressMap, XbandBootIdentity, XbandScalars},
 };
 use crate::System;
 use top_cart::snes::{BsxBroadcastStatus, Msu1Manifest, NecChip, SufamiSlotId};
@@ -65,6 +66,7 @@ pub struct SnesAddressMap {
     bsx: Option<BsxAddressMap>,
     sufami_turbo: Option<SufamiAddressMap>,
     misc: Option<MiscMap>,
+    xband: Option<XbandAddressMap>,
 }
 
 impl SnesAddressMap {
@@ -84,6 +86,9 @@ impl SnesAddressMap {
             {
                 return Some(SnesLogicalTarget::Sram(offset));
             }
+            return Some(SnesLogicalTarget::DevicePort);
+        }
+        if self.xband.is_some_and(|xband| xband.claims(address)) {
             return Some(SnesLogicalTarget::DevicePort);
         }
         if let Some(map) = self.sa1 {
@@ -367,6 +372,13 @@ impl System<Snes> {
                 .sufami_turbo
                 .as_ref()
                 .map(|st| st.address_map(cart.rom.len())),
+            xband: self
+                .machine
+                .sys
+                .xband
+                .as_ref()
+                .zip(self.machine.sys.state.xband.as_ref())
+                .map(|(xband, scalars)| xband.address_map(scalars)),
         }
     }
 
@@ -907,6 +919,11 @@ impl System<Snes> {
             }
             _ => return false,
         }
+        if port == 1
+            && let Some(xband) = &mut self.machine.sys.state.xband
+        {
+            xband.keyboard.attached = false;
+        }
         self.debug_epoch = self.debug_epoch.wrapping_add(1);
         true
     }
@@ -1344,6 +1361,122 @@ impl System<Snes> {
             .sufami_turbo
             .as_ref()
             .and_then(|st| st.slot_sram(slot))
+    }
+
+    /// Whether a Catapult SNES XBAND pass-through cartridge is mounted.
+    #[must_use]
+    pub const fn snes_has_xband(&self) -> bool {
+        self.machine.sys.xband.is_some()
+    }
+
+    /// Resolved boot identity of the attached SNES XBAND cartridge, if present.
+    #[must_use]
+    pub fn snes_xband_boot_identity(&self) -> Option<XbandBootIdentity> {
+        self.machine.sys.xband.as_ref().map(|xband| xband.identity)
+    }
+
+    /// Side-effect-free snapshot of the attached SNES XBAND scalar state.
+    #[must_use]
+    pub const fn snes_xband_scalars(&self) -> Option<&XbandScalars> {
+        self.machine.sys.state.xband.as_ref()
+    }
+
+    /// Immutable program ROM bytes of the attached SNES XBAND cartridge.
+    #[must_use]
+    pub fn snes_xband_rom(&self) -> Option<&[u8]> {
+        self.machine.sys.xband.as_ref().map(|xband| &*xband.rom)
+    }
+
+    /// Battery-backed 64 KiB SRAM bytes owned by the SNES XBAND cartridge
+    /// (separate from [`Self::snes_sram`], which holds the fitted game's SRAM).
+    #[must_use]
+    pub fn snes_xband_sram(&self) -> Option<&[u8]> {
+        self.machine
+            .sys
+            .xband
+            .as_ref()
+            .map(|xband| xband.sram.export())
+    }
+
+    /// Whether HACK-0022 drove an offline Rockwell modem status read.
+    #[must_use]
+    pub fn snes_xband_offline_modem_fired(&self) -> bool {
+        self.machine
+            .sys
+            .state
+            .xband
+            .as_ref()
+            .is_some_and(|xband| xband.offline_modem_fired)
+    }
+
+    /// Attach or detach the Controller Port 2 XBAND serial keyboard.
+    ///
+    /// Returns `false` if no XBAND cartridge is mounted. Attaching the keyboard
+    /// detaches any Port-2 Super Multitap, resets Port-2 peripheral kind to
+    /// [`SnesPeripheral::Pad`], and disconnects the Port-2 pad per `xband.rs` note 6.
+    #[must_use]
+    pub fn snes_set_xband_keyboard(&mut self, attached: bool) -> bool {
+        let Some(xband) = &mut self.machine.sys.state.xband else {
+            return false;
+        };
+        xband.keyboard.attached = attached;
+        if attached {
+            let io = &mut self.machine.sys.state.io;
+            io.multitap = false;
+            io.peripherals[1].set_kind(SnesPeripheral::Pad);
+            io.pad[1] = None;
+        }
+        self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        true
+    }
+
+    /// Whether the Controller Port 2 XBAND serial keyboard is attached.
+    #[must_use]
+    pub fn snes_xband_keyboard_attached(&self) -> bool {
+        self.machine
+            .sys
+            .state
+            .xband
+            .as_ref()
+            .is_some_and(|xband| xband.keyboard.attached)
+    }
+
+    /// Queue one raw scancode byte onto the Port 2 XBAND keyboard FIFO.
+    #[must_use]
+    pub fn snes_xband_keyboard_push_scancode(&mut self, byte: u8) -> bool {
+        let Some(xband) = &mut self.machine.sys.state.xband else {
+            return false;
+        };
+        xband.keyboard.push_scancode(byte)
+    }
+
+    /// Queue a make transition (`[code]` or `[0xE0, code]`) on the Port 2 XBAND keyboard.
+    #[must_use]
+    pub fn snes_xband_keyboard_push_make(&mut self, code: u8, extended: bool) -> bool {
+        let Some(xband) = &mut self.machine.sys.state.xband else {
+            return false;
+        };
+        xband.keyboard.push_make(code, extended)
+    }
+
+    /// Queue a break transition (`[0xF0, code]` or `[0xE0, 0xF0, code]`) on the Port 2 XBAND keyboard.
+    #[must_use]
+    pub fn snes_xband_keyboard_push_break(&mut self, code: u8, extended: bool) -> bool {
+        let Some(xband) = &mut self.machine.sys.state.xband else {
+            return false;
+        };
+        xband.keyboard.push_break(code, extended)
+    }
+
+    /// Number of scancode bytes currently queued in the Port 2 XBAND keyboard FIFO.
+    #[must_use]
+    pub fn snes_xband_keyboard_queued(&self) -> usize {
+        self.machine
+            .sys
+            .state
+            .xband
+            .as_ref()
+            .map_or(0, |xband| xband.keyboard.queued())
     }
 }
 

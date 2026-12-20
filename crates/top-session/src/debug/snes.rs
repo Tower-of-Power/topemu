@@ -37,7 +37,7 @@ use top_host_api::{
         NEC_DATA_ROM, NEC_DRAM, NEC_DSP, NEC_PRAM, OAM, PPU_PORTS, ROM, SA1, SA1_BWRAM, SA1_IRAM,
         SA1_LOGICAL, SA1_MASK, SDSP, SMP, SMP_LOGICAL, SMP_MASK, SRAM, ST_SLOT_A_ROM,
         ST_SLOT_A_SRAM, ST_SLOT_B_ROM, ST_SLOT_B_SRAM, ST018, ST018_DATA_ROM, ST018_LOGICAL,
-        ST018_PROG_ROM, ST018_RAM, VRAM, WRAM,
+        ST018_PROG_ROM, ST018_RAM, VRAM, WRAM, XBAND_ROM, XBAND_SRAM,
     },
 };
 use top_probe::snes::{
@@ -1097,6 +1097,24 @@ impl SnesDebugSession {
             ST_SLOT_B_ROM => self.system.snes_sufami_slot_rom(SufamiSlotId::SlotB),
             ST_SLOT_B_SRAM => self.system.snes_sufami_slot_sram(SufamiSlotId::SlotB),
             _ => None,
+        }
+        .ok_or(DebugError::Unavailable)?;
+        let bytes = slice.get(address..end).ok_or(DebugError::InvalidTarget)?;
+        out.copy_from_slice(bytes);
+        Ok(())
+    }
+
+    fn peek_xband(
+        &self,
+        space: AddressSpace,
+        address: usize,
+        end: usize,
+        out: &mut [u8],
+    ) -> Result<(), DebugError> {
+        let slice = if space == XBAND_ROM {
+            self.system.snes_xband_rom()
+        } else {
+            self.system.snes_xband_sram()
         }
         .ok_or(DebugError::Unavailable)?;
         let bytes = slice.get(address..end).ok_or(DebugError::InvalidTarget)?;
@@ -2234,6 +2252,41 @@ const SUFAMI_TURBO_SPACES: &[(AddressSpace, &str)] = &[
     (ST_SLOT_B_SRAM, "Sufami Turbo Slot B SRAM"),
 ];
 
+const XBAND_SPACES: &[(AddressSpace, &str)] = &[
+    (LOGICAL, "S-CPU"),
+    (WRAM, "WRAM"),
+    (SRAM, "SRAM"),
+    (ROM, "ROM"),
+    (ARAM, "ARAM (physical)"),
+    (SMP_LOGICAL, "SPC700 (logical)"),
+    (DSP, "S-DSP registers"),
+    (VRAM, "VRAM"),
+    (CGRAM, "CGRAM"),
+    (OAM, "OAM"),
+    (PPU_PORTS, "PPU last write strobes"),
+    (XBAND_ROM, "XBAND ROM"),
+    (XBAND_SRAM, "XBAND SRAM"),
+];
+
+const XBAND_NEC_SPACES: &[(AddressSpace, &str)] = &[
+    (LOGICAL, "S-CPU"),
+    (WRAM, "WRAM"),
+    (SRAM, "SRAM"),
+    (ROM, "ROM"),
+    (ARAM, "ARAM (physical)"),
+    (SMP_LOGICAL, "SPC700 (logical)"),
+    (DSP, "S-DSP registers"),
+    (VRAM, "VRAM"),
+    (CGRAM, "CGRAM"),
+    (OAM, "OAM"),
+    (PPU_PORTS, "PPU last write strobes"),
+    (NEC_PRAM, "NEC DSP program ROM"),
+    (NEC_DRAM, "NEC DSP data RAM"),
+    (NEC_DATA_ROM, "NEC DSP data ROM"),
+    (XBAND_ROM, "XBAND ROM"),
+    (XBAND_SRAM, "XBAND SRAM"),
+];
+
 impl Probe for SnesDebugSession {
     fn call_history(&self, master: SourceId) -> Option<CallHistory> {
         if !self.call_stack_enabled {
@@ -2279,7 +2332,13 @@ impl Probe for SnesDebugSession {
     }
 
     fn address_spaces(&self) -> &[(AddressSpace, &'static str)] {
-        if self.system.snes_gsu().is_some() {
+        if self.system.snes_has_xband() {
+            if self.system.snes_has_nec_dsp() {
+                XBAND_NEC_SPACES
+            } else {
+                XBAND_SPACES
+            }
+        } else if self.system.snes_gsu().is_some() {
             GSU_SPACES
         } else if self.system.snes_sa1_registers().is_some() {
             SA1_SPACES
@@ -2373,6 +2432,14 @@ impl Probe for SnesDebugSession {
             ST_SLOT_B_SRAM => self
                 .system
                 .snes_sufami_slot_sram(SufamiSlotId::SlotB)
+                .and_then(|bytes| u64::try_from(bytes.len()).ok()),
+            XBAND_ROM => self
+                .system
+                .snes_xband_rom()
+                .and_then(|bytes| u64::try_from(bytes.len()).ok()),
+            XBAND_SRAM => self
+                .system
+                .snes_xband_sram()
                 .and_then(|bytes| u64::try_from(bytes.len()).ok()),
             _ => u64::try_from(self.system.snes_memory(memory(space)?).len()).ok(),
         }
@@ -2681,6 +2748,8 @@ impl Probe for SnesDebugSession {
             ST_SLOT_A_ROM | ST_SLOT_A_SRAM | ST_SLOT_B_ROM | ST_SLOT_B_SRAM
         ) {
             return self.peek_sufami_turbo(space, address, end, out);
+        } else if matches!(space, XBAND_ROM | XBAND_SRAM) {
+            return self.peek_xband(space, address, end, out);
         } else if space == LOGICAL && end <= 0x100_0000 {
             let start = u32::try_from(address).map_err(|_| DebugError::InvalidTarget)?;
             for (addr, byte) in (start..).zip(out) {

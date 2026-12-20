@@ -107,6 +107,12 @@ enum Action {
         device: Option<String>,
         cue: Option<PathBuf>,
         firmware: Option<String>,
+        #[serde(default)]
+        xband_game: Option<PathBuf>,
+        #[serde(default)]
+        xband_keyboard: bool,
+        #[serde(default)]
+        xband_no_offline_modem: bool,
     },
     VideoView {
         view: String,
@@ -358,6 +364,7 @@ fn report_cd_import(prepared: &top_runtime::PreparedMdCd) {
 }
 
 impl<B: GfxBackend> Runner<'_, B> {
+    #[allow(clippy::too_many_lines)] // Dispatches all scripted headless actions in one match.
     fn configured_action(
         &mut self,
         action: Action,
@@ -373,8 +380,30 @@ impl<B: GfxBackend> Runner<'_, B> {
                 device,
                 cue,
                 firmware,
+                xband_game,
+                xband_keyboard,
+                xband_no_offline_modem,
             } => {
                 let path = base.join(rom);
+                if let Some(game) = xband_game {
+                    if adapter.is_some()
+                        || symbols.is_some()
+                        || device.is_some()
+                        || cue.is_some()
+                        || firmware.is_some()
+                    {
+                        return Err(io::Error::other(
+                            "SNES --xband-game cannot be combined with adapter, device, cue, firmware, or symbols.",
+                        ));
+                    }
+                    return self.open_snes_xband(
+                        &path,
+                        &base.join(game),
+                        !xband_no_offline_modem,
+                        xband_keyboard,
+                        config,
+                    );
+                }
                 if device.as_deref() == Some("megasd") {
                     if adapter.is_some() || symbols.is_some() {
                         return Err(io::Error::other(
@@ -617,6 +646,50 @@ impl<B: GfxBackend> Runner<'_, B> {
             None,
             RuntimeOptions::default(),
             move |_| Ok(desktop),
+        )?));
+        self.field_step_only = true;
+        Ok(())
+    }
+
+    fn open_snes_xband(
+        &mut self,
+        xband_path: &Path,
+        game_path: &Path,
+        offline_modem: bool,
+        keyboard_port2: bool,
+        config: Option<&top_runtime::config::Config>,
+    ) -> io::Result<()> {
+        if self.shutdown || self.game.is_some() {
+            return Err(io::Error::other(
+                "open requires a script with no loaded cartridge",
+            ));
+        }
+        let (xband_rom, _) = crate::launch::read(&top_content::Source::file(xband_path))?;
+        let (game_rom, _) = crate::launch::read(&top_content::Source::file(game_path))?;
+        let defaults = top_runtime::config::Config::default();
+        let config = config.unwrap_or(&defaults).clone();
+        let game_key = crate::game_key(&game_rom);
+        let xband_path = xband_path.to_path_buf();
+        let game_path = game_path.to_path_buf();
+        self.game = Some(GameRuntime::new(Runtime::spawn_with(
+            MonotonicClock::default(),
+            None,
+            RuntimeOptions {
+                audio_device: Box::new(NullAudioDevice::default()),
+                ..RuntimeOptions::default()
+            },
+            move |_| {
+                crate::launch::snes::headless_xband_session(
+                    &config,
+                    &xband_path,
+                    &xband_rom,
+                    &game_path,
+                    &game_key,
+                    &game_rom,
+                    offline_modem,
+                    keyboard_port2,
+                )
+            },
         )?));
         self.field_step_only = true;
         Ok(())
@@ -1560,6 +1633,48 @@ pub(crate) fn run_cartridge_device(
                     device: Some(device.into()),
                     cue: cue.map(Path::to_owned),
                     firmware: firmware.map(str::to_owned),
+                    xband_game: None,
+                    xband_keyboard: false,
+                    xband_no_offline_modem: false,
+                },
+                Action::Play {
+                    fields,
+                    input: Vec::new(),
+                },
+                Action::Quit,
+            ],
+        },
+        Presenter::new(Reference::default()),
+        "Reference",
+    )
+}
+
+/// Explicit command-line SNES XBAND + game pass-through launch mirroring MD `--xband-game`.
+pub(crate) fn run_snes_xband(
+    xband: &Path,
+    game: &Path,
+    fields: u32,
+    offline_modem: bool,
+    keyboard: bool,
+) -> io::Result<()> {
+    run_on(
+        Path::new("."),
+        Script {
+            config: None,
+            synthetic_dac: false,
+            #[cfg(target_os = "linux")]
+            opengl: None,
+            commands: vec![
+                Action::Open {
+                    rom: xband.into(),
+                    symbols: None,
+                    adapter: None,
+                    device: None,
+                    cue: None,
+                    firmware: None,
+                    xband_game: Some(game.into()),
+                    xband_keyboard: keyboard,
+                    xband_no_offline_modem: !offline_modem,
                 },
                 Action::Play {
                     fields,

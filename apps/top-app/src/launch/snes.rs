@@ -15,16 +15,16 @@ use top_content::{
     Family, FamilyResolution, Source,
     snes::{
         CopierHeaderKind, HeaderLocation, Mapper, SnesLoadOptions, SnesLoaderKind,
-        SnesResolvedContent, SramKind, score_headers,
+        SnesResolvedContent, SramKind, normalize_layout, score_headers,
     },
 };
 use top_runtime::{
     Clock, Runtime, RuntimeOptions,
     config::Config,
     snes::{
-        Board, BootMode, IplRequest, PowerOnPolicy, RtcBootPolicy, SnesLaunch, build_snes_session,
-        build_snes_session_with_rtc, cartridge_rtc, persisted_rtc_boot, resolve_snes_for_loader,
-        rtc_host_epoch,
+        Board, BootMode, IplRequest, PowerOnPolicy, RtcBootPolicy, SnesLaunch, SnesXbandLaunch,
+        build_snes_session, build_snes_session_with_rtc, build_snes_xband_session, cartridge_rtc,
+        identify_snes_xband_sha256, persisted_rtc_boot, resolve_snes_for_loader, rtc_host_epoch,
     },
 };
 use top_session::{
@@ -488,6 +488,61 @@ pub(crate) fn headless_session(
     };
     let mut session = build_snes_session(&resolved, &launch)
         .map_err(|err| io::Error::other(format!("Could not boot SNES session: {err:?}")))?;
+    session.set_run_ahead(settings.run_ahead);
+    Ok(session)
+}
+
+/// Build a headless SNES XBAND + game pass-through session, mirroring MD's
+/// `--xband-game` flow through the shared D8 SNES game resolver.
+pub(crate) fn headless_xband_session(
+    config: &Config,
+    xband_path: &Path,
+    xband_bytes: &[u8],
+    game_path: &Path,
+    game_key: &str,
+    game_bytes: &[u8],
+    offline_modem: bool,
+    keyboard_port2: bool,
+) -> io::Result<SnesSession> {
+    use sha2::{Digest, Sha256};
+
+    let xband_ext = xband_path.extension().and_then(|ext| ext.to_str());
+    let normalized_xband = normalize_layout(xband_bytes, xband_ext, None, |candidate| {
+        let digest: [u8; 32] = Sha256::digest(candidate).into();
+        identify_snes_xband_sha256(candidate.len(), digest).map(|_| Mapper::HiRom)
+    })
+    .map_err(|err| io::Error::other(format!("Could not normalize SNES XBAND ROM: {err}")))?;
+    let game_opts = SnesLoadOptions {
+        file_name: game_path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(ToOwned::to_owned),
+        ..SnesLoadOptions::default()
+    };
+    let resolved_game = resolve_snes_for_loader(game_bytes, &game_opts, SnesLoaderKind::Headless)
+        .map_err(|err| io::Error::other(err.to_string()))?;
+    let settings = resolve_settings(config, game_key, &resolved_game, None)
+        .map_err(|problem| io::Error::other(problem.summary))?;
+    let launch = SnesXbandLaunch {
+        base: SnesLaunch {
+            board: settings.board,
+            power: PowerOnPolicy::Zeroed,
+            instance: NonZeroU64::MIN,
+            ipl: match settings.stock_ipl.as_ref() {
+                Some(rom) => IplRequest::StockIpl(rom),
+                None => IplRequest::OpenIpl,
+            },
+            mode: BootMode::Play,
+            peripherals: settings.peripherals,
+            initial_sram: None,
+            machine_altering_options: Vec::new(),
+        },
+        offline_modem,
+        initial_xband_sram: None,
+        xband_keyboard_port2: keyboard_port2,
+    };
+    let mut session = build_snes_xband_session(&normalized_xband.prg, &resolved_game, &launch)
+        .map_err(|err| io::Error::other(format!("Could not boot SNES XBAND session: {err:?}")))?;
     session.set_run_ahead(settings.run_ahead);
     Ok(session)
 }

@@ -391,6 +391,7 @@ mod nec;
 mod resolve;
 mod st018;
 mod sufami_turbo;
+mod xband;
 #[cfg(any(feature = "board-exceptions", feature = "identify"))]
 pub use bsx::verify_bsx_base_rom;
 pub use bsx::{
@@ -456,6 +457,15 @@ pub use sufami_turbo::{
     is_valid_sufami_rom_len, is_valid_sufami_sram_len, parse_sufami_slot_header,
     validate_sufami_slot, verify_sufami_bios_with_hasher,
 };
+pub use xband::{
+    VerifiedXbandFirmware, XBAND_JP, XBAND_JP_BYTES, XBAND_JP_ROLE_ID, XBAND_SRAM_BYTES,
+    XBAND_US_V101, XBAND_US_V101_BYTES, XBAND_US_V101_ROLE_ID, XbandFirmwareError,
+    XbandFirmwareInput, XbandFirmwareProfile, XbandFirmwareSpec, identify_snes_xband_sha256,
+    snes_xband_header_fingerprint, verify_stock_xband_firmware_with_hasher,
+    verify_xband_firmware_with_hasher, xband_compatible_game_mapper, xband_compatible_nec,
+};
+#[cfg(any(feature = "board-exceptions", feature = "identify"))]
+pub use xband::{verify_stock_xband_firmware, verify_xband_firmware};
 
 /// Super FX package selected by the resolved cartridge profile (Super FX §8).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

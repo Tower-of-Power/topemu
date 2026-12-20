@@ -40,6 +40,10 @@ use super::{
     },
     dma::Phase,
     ipl,
+    xband::{
+        XbandCartridge, XbandScalars, admit_firmware as admit_xband_firmware,
+        admit_stock_firmware as admit_xband_stock_firmware,
+    },
 };
 use crate::System;
 use top_cart::snes::{
@@ -47,8 +51,10 @@ use top_cart::snes::{
     CANONICAL_ST018_FIRMWARE, Cx4BoardSpec, Cx4FirmwareError, Cx4FirmwareInput, Cx4FirmwareSpec,
     Msu1ManifestError, Msu1Source, NecBoardSpec, NecFirmwareError, NecFirmwareInput,
     NecFirmwarePair, ST018_SRAM_BYTES, St018FirmwareInput, St018FirmwareRole, St018FirmwareSpec,
-    SufamiBiosSpec, SufamiSlotId, VerifiedBsxBaseRom, VerifiedCx4Firmware, VerifiedSt018Firmware,
-    VerifiedSufamiBios, msu1_compatible_mapper, msu1_compatible_nec, verify_st018_firmware,
+    SufamiBiosSpec, SufamiSlotId, VerifiedBsxBaseRom, VerifiedCx4Firmware, VerifiedNecFirmware,
+    VerifiedSt018Firmware, VerifiedSufamiBios, VerifiedXbandFirmware, XBAND_SRAM_BYTES,
+    XbandFirmwareError, XbandFirmwareInput, XbandFirmwareSpec, msu1_compatible_mapper,
+    msu1_compatible_nec, verify_st018_firmware, xband_compatible_game_mapper, xband_compatible_nec,
 };
 
 const EPOCH: u32 = 2;
@@ -67,6 +73,7 @@ pub enum BootError {
     Bsx(BsxBootError),
     SufamiTurbo(SufamiBootError),
     Msu1(Msu1ManifestError),
+    Xband(XbandFirmwareError),
     State(StateError),
 }
 
@@ -131,6 +138,7 @@ impl Stateful for Machine {
             || s.nec_dsp
                 .is_some_and(|nec| !nec.valid(board, s.master, None))
             || s.msu1.is_some_and(|msu1| !msu1.valid(s.master))
+            || s.xband.as_ref().is_some_and(|xband| !xband.valid())
         {
             return Err(StateError::InvalidScalar);
         }
@@ -194,6 +202,9 @@ impl Stateful for Machine {
                 f(sram);
             }
         }
+        if let Some(xband) = &self.xband {
+            f(xband.sram.block());
+        }
     }
 
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
@@ -234,6 +245,9 @@ impl Stateful for Machine {
             if let Some(sram) = st.slot_b.as_mut().and_then(|slot| slot.sram.as_mut()) {
                 f(sram);
             }
+        }
+        if let Some(xband) = &mut self.xband {
+            f(xband.sram.block_mut());
         }
     }
 }
@@ -494,6 +508,7 @@ impl System<Snes> {
             bsx: None,
             sufami_turbo: None,
             msu1: msu1_dev,
+            xband: None,
             media_digest,
             power,
             rtc_boot: rtc_kind(mapper).map(|_| rtc),
@@ -751,6 +766,7 @@ impl System<Snes> {
             bsx: None,
             sufami_turbo: None,
             msu1: msu1_dev,
+            xband: None,
             media_digest,
             power,
             rtc_boot: None,
@@ -894,6 +910,7 @@ impl System<Snes> {
             bsx: None,
             sufami_turbo: None,
             msu1: None,
+            xband: None,
             media_digest,
             power,
             rtc_boot: None,
@@ -1107,6 +1124,7 @@ impl System<Snes> {
             bsx: Some(bsx),
             sufami_turbo: None,
             msu1: None,
+            xband: None,
             media_digest,
             power,
             rtc_boot: None,
@@ -1257,6 +1275,286 @@ impl System<Snes> {
             bsx: None,
             sufami_turbo: Some(st),
             msu1: None,
+            xband: None,
+            media_digest,
+            power,
+            rtc_boot: None,
+        };
+        let digest = machine.fingerprint();
+        let mut synced = Synced::new(
+            machine,
+            instance,
+            &MachineIdentity {
+                fingerprint: digest,
+                behaviour_epoch: EPOCH,
+                tables: u64::from_le_bytes([CONTRACT[0], CONTRACT[1], CONTRACT[2], 0, 0, 0, 0, 0]),
+                continuations: &[file::layout::<Cpu>()],
+                host_event_capacity: 1,
+            },
+        )
+        .map_err(BootError::State)?;
+        synced.set_cut(Time::snes_master(0));
+        Ok(Self::new(synced))
+    }
+
+    /// Boot a stock SNES XBAND cartridge (USA v1.0.1 or Japan) composed over a
+    /// compatible plain pass-through game (`LoROM`, `HiROM`, or `ExHiROM`).
+    ///
+    /// # Errors
+    /// Refuses missing/unrecognized XBAND firmware, incompatible game boards or
+    /// extents, invalid IPL, or state layout errors.
+    #[allow(clippy::too_many_arguments)]
+    pub fn snes_boot_with_xband(
+        board: Board,
+        xband_firmware: XbandFirmwareInput<'_>,
+        offline_modem: bool,
+        game_mapper: Mapper,
+        game_rom: Box<[u8]>,
+        game_sram_len: usize,
+        power: PowerOnPolicy,
+        instance: NonZeroU64,
+        request: IplRequest<'_>,
+        mode: BootMode,
+    ) -> Result<Self, BootError> {
+        let verified = admit_xband_stock_firmware(xband_firmware).map_err(BootError::Xband)?;
+        Self::snes_boot_with_verified_xband(
+            board,
+            verified,
+            offline_modem,
+            game_mapper,
+            game_rom,
+            game_sram_len,
+            None,
+            power,
+            instance,
+            request,
+            mode,
+        )
+    }
+
+    /// Boot an SNES XBAND cartridge verified against an explicit firmware
+    /// specification (for synthetic fixtures or custom builds) over a plain
+    /// pass-through game (`LoROM`, `HiROM`, or `ExHiROM`).
+    ///
+    /// # Errors
+    /// See [`Self::snes_boot_with_xband`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn snes_boot_with_xband_spec(
+        board: Board,
+        expected_xband: &XbandFirmwareSpec,
+        stock_xband: bool,
+        xband_firmware: XbandFirmwareInput<'_>,
+        offline_modem: bool,
+        game_mapper: Mapper,
+        game_rom: Box<[u8]>,
+        game_sram_len: usize,
+        power: PowerOnPolicy,
+        instance: NonZeroU64,
+        request: IplRequest<'_>,
+        mode: BootMode,
+    ) -> Result<Self, BootError> {
+        let verified = admit_xband_firmware(expected_xband, stock_xband, xband_firmware)
+            .map_err(BootError::Xband)?;
+        Self::snes_boot_with_verified_xband(
+            board,
+            verified,
+            offline_modem,
+            game_mapper,
+            game_rom,
+            game_sram_len,
+            None,
+            power,
+            instance,
+            request,
+            mode,
+        )
+    }
+
+    /// Boot a stock SNES XBAND cartridge over a verified LLE NEC DSP game
+    /// (for example Super Mario Kart on HiROM + DSP-1/DSP-1B; `xband.rs` note 4).
+    ///
+    /// # Errors
+    /// Refuses missing/invalid XBAND or NEC DSP firmware, unsupported board
+    /// combinations, invalid extents, or IPL/state errors.
+    #[allow(clippy::too_many_arguments)]
+    pub fn snes_boot_with_xband_and_nec(
+        board: Board,
+        xband_firmware: XbandFirmwareInput<'_>,
+        offline_modem: bool,
+        game_spec: NecBoardSpec,
+        game_rom: Box<[u8]>,
+        nec_firmware: NecFirmwareInput<'_>,
+        power: PowerOnPolicy,
+        instance: NonZeroU64,
+        request: IplRequest<'_>,
+        mode: BootMode,
+    ) -> Result<Self, BootError> {
+        let verified_xband =
+            admit_xband_stock_firmware(xband_firmware).map_err(BootError::Xband)?;
+        let verified_nec =
+            admit_canonical(game_spec.chip, nec_firmware).map_err(BootError::NecFirmware)?;
+        Self::snes_boot_with_verified_xband(
+            board,
+            verified_xband,
+            offline_modem,
+            game_spec.mapper,
+            game_rom,
+            game_spec.sram_bytes,
+            Some((game_spec, verified_nec)),
+            power,
+            instance,
+            request,
+            mode,
+        )
+    }
+
+    /// Boot an SNES XBAND cartridge verified against explicit XBAND and NEC DSP
+    /// firmware specifications (used by synthetic coprocessor pass-through
+    /// fixtures without retail ROM or firmware bytes).
+    ///
+    /// # Errors
+    /// See [`Self::snes_boot_with_xband_and_nec`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn snes_boot_with_xband_spec_and_nec_pair(
+        board: Board,
+        expected_xband: &XbandFirmwareSpec,
+        stock_xband: bool,
+        xband_firmware: XbandFirmwareInput<'_>,
+        offline_modem: bool,
+        game_spec: NecBoardSpec,
+        game_rom: Box<[u8]>,
+        expected_nec: &NecFirmwarePair,
+        nec_firmware: NecFirmwareInput<'_>,
+        power: PowerOnPolicy,
+        instance: NonZeroU64,
+        request: IplRequest<'_>,
+        mode: BootMode,
+    ) -> Result<Self, BootError> {
+        let verified_xband = admit_xband_firmware(expected_xband, stock_xband, xband_firmware)
+            .map_err(BootError::Xband)?;
+        let verified_nec =
+            admit_firmware(expected_nec, nec_firmware).map_err(BootError::NecFirmware)?;
+        Self::snes_boot_with_verified_xband(
+            board,
+            verified_xband,
+            offline_modem,
+            game_spec.mapper,
+            game_rom,
+            game_spec.sram_bytes,
+            Some((game_spec, verified_nec)),
+            power,
+            instance,
+            request,
+            mode,
+        )
+    }
+
+    // Power-on fills, dual-cart XBAND + game/NEC assembly, and identity are built together.
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    fn snes_boot_with_verified_xband(
+        board: Board,
+        verified_xband: VerifiedXbandFirmware,
+        offline_modem: bool,
+        game_mapper: Mapper,
+        game_rom: Box<[u8]>,
+        game_sram_len: usize,
+        nec: Option<(NecBoardSpec, VerifiedNecFirmware)>,
+        power: PowerOnPolicy,
+        instance: NonZeroU64,
+        request: IplRequest<'_>,
+        mode: BootMode,
+    ) -> Result<Self, BootError> {
+        let (ipl, image) = ipl::resolve(request, mode).map_err(BootError::Ipl)?;
+        let (main_rom, nec_dsp, nec_scalars, nec_bus) = if let Some((spec, verified_nec)) = nec {
+            if !xband_compatible_nec(spec.chip, spec.bus_map, spec.mapper) {
+                return Err(BootError::Xband(XbandFirmwareError::UnsupportedGameBoard));
+            }
+            let stripped: Box<[u8]> = if let Some(main_len) = verified_nec.stripped_main_rom_len {
+                let Some(head) = game_rom.get(..main_len) else {
+                    return Err(BootError::Xband(XbandFirmwareError::GameExtent));
+                };
+                head.to_vec().into_boxed_slice()
+            } else {
+                game_rom
+            };
+            if !spec.valid_geometry(stripped.len()) {
+                return Err(BootError::Xband(XbandFirmwareError::GameExtent));
+            }
+            (
+                stripped,
+                Some(NecDsp::from_verified(spec, verified_nec)),
+                Some(NecDspScalars::cold(spec.chip, spec.bus_map)),
+                Some(spec.bus_map),
+            )
+        } else {
+            if !xband_compatible_game_mapper(game_mapper) {
+                return Err(BootError::Xband(XbandFirmwareError::UnsupportedGameBoard));
+            }
+            if !game_mapper.accepts(game_rom.len(), game_sram_len) {
+                return Err(BootError::Xband(XbandFirmwareError::GameExtent));
+            }
+            (game_rom, None, None, None)
+        };
+        let media_digest = Sha256::digest(&main_rom).into();
+        let cart = Cartridge::new_with_nec(game_mapper, main_rom, game_sram_len, nec_bus);
+        let xband = XbandCartridge::from_verified(verified_xband, offline_modem);
+        let mut wram = MemBlock::new(
+            MemId {
+                path: [0; 4],
+                key: 1,
+            },
+            MemClass::Volatile,
+            WRAM_LEN,
+        );
+        let mut state = Scalars {
+            nec_dsp: nec_scalars,
+            xband: Some(XbandScalars::cold()),
+            ..Scalars::default()
+        };
+        let power = match power {
+            PowerOnPolicy::Zeroed => PowerOn {
+                seed: 0,
+                profile: file::FillProfile::Zeros,
+            },
+            PowerOnPolicy::Seeded(seed) => {
+                seed_power(seed, &mut wram, &mut state);
+                PowerOn {
+                    seed,
+                    profile: file::FillProfile::Seeded,
+                }
+            }
+        };
+        let ppu_ram = top_sppu::PpuRam::new(
+            MemId {
+                path: [0; 4],
+                key: 4,
+            },
+            MemId {
+                path: [0; 4],
+                key: 5,
+            },
+            MemId {
+                path: [0; 4],
+                key: 6,
+            },
+        );
+        let machine = Machine {
+            board,
+            state_config: (board, game_mapper),
+            apu: Apu::new(image),
+            ipl,
+            state,
+            wram,
+            ppu_ram,
+            cart,
+            sa1_iram: None,
+            nec_dsp,
+            cx4: None,
+            st018: None,
+            bsx: None,
+            sufami_turbo: None,
+            msu1: None,
+            xband: Some(xband),
             media_digest,
             power,
             rtc_boot: None,
@@ -1408,6 +1706,24 @@ impl System<Snes> {
             return Err(StateError::InvalidScalar);
         }
         Ok(())
+    }
+
+    /// Seed durable 64 KiB XBAND SRAM at cold power-on without affecting the
+    /// fitted pass-through game's separate battery SRAM (`xband.rs` note 10).
+    ///
+    /// # Errors
+    /// Refuses a non-power-on cut, a machine without XBAND attached, or a byte
+    /// length other than 64 KiB.
+    pub fn snes_xband_import_sram(&mut self, bytes: &[u8]) -> Result<(), StateError> {
+        let m = &mut self.machine.sys;
+        if m.state.master != 0 || m.state.apu != 0 || bytes.len() != XBAND_SRAM_BYTES {
+            return Err(StateError::InvalidScalar);
+        }
+        let xband = m.xband.as_mut().ok_or(StateError::InvalidScalar)?;
+        xband
+            .sram
+            .import(bytes)
+            .map_err(|_| StateError::InvalidScalar)
     }
 
     #[must_use]
@@ -1581,6 +1897,7 @@ impl Machine {
         [self.board as u8, self.cart.mapper.identity()]
     }
 
+    #[allow(clippy::too_many_lines)] // Hashes every SNES board, coprocessor, and composition identity field.
     fn fingerprint(&self) -> [u8; 16] {
         let (kind, ipl_hash) = self.ipl.wire();
         let mut hasher = Sha256::new()
@@ -1681,6 +1998,19 @@ impl Machine {
                 .chain_update(manifest.digest())
                 .chain_update(manifest.data().len.to_le_bytes());
         }
+        if let Some(xband) = &self.xband {
+            let id = xband.identity;
+            hasher = hasher
+                .chain_update(b"XBAND")
+                .chain_update(id.role_id.as_bytes())
+                .chain_update([
+                    id.profile.identity(),
+                    u8::from(id.stock),
+                    u8::from(id.offline_modem),
+                ])
+                .chain_update(id.rom_sha256)
+                .chain_update(u64::try_from(id.rom_len).unwrap_or_default().to_le_bytes());
+        }
         let digest = hasher.finalize();
         let mut identity = [0; 16];
         identity.copy_from_slice(&digest[..16]);
@@ -1694,7 +2024,7 @@ const ST018_WIRING: [u8; 2] = [1, 0];
 struct FileConfig {
     wiring: [u8; 2],
     power: PowerOn,
-    media: [Medium; 5],
+    media: [Medium; 7],
     media_len: usize,
     ipl_kind: [u8; 1],
     nec_wire: Option<[u8; 2]>,
@@ -1703,6 +2033,7 @@ struct FileConfig {
     bsx_wire: Option<[u8; 20]>,
     st_wire: Option<[u8; 19]>,
     msu1_wire: Option<[u8; 1]>,
+    xband_wire: Option<[u8; 7]>,
 }
 
 impl FileConfig {
@@ -1720,6 +2051,8 @@ impl FileConfig {
                 len: u64::try_from(machine.cart.rom.len()).unwrap_or_default(),
             },
             Medium { hash, len: 64 },
+            EMPTY,
+            EMPTY,
             EMPTY,
             EMPTY,
             EMPTY,
@@ -1824,6 +2157,25 @@ impl FileConfig {
             };
             media_len += 1;
         }
+        let mut xband_wire = None;
+        if let Some(xband) = &machine.xband {
+            let id = xband.identity;
+            let role_digest: [u8; 32] = Sha256::digest(id.role_id.as_bytes()).into();
+            xband_wire = Some([
+                id.profile.identity(),
+                u8::from(id.stock),
+                u8::from(id.offline_modem),
+                role_digest[0],
+                role_digest[1],
+                role_digest[2],
+                role_digest[3],
+            ]);
+            media[media_len] = Medium {
+                hash: id.rom_sha256,
+                len: u64::try_from(id.rom_len).unwrap_or_default(),
+            };
+            media_len += 1;
+        }
         Self {
             wiring: machine.wiring(),
             power: machine.power,
@@ -1836,6 +2188,7 @@ impl FileConfig {
             bsx_wire,
             st_wire,
             msu1_wire,
+            xband_wire,
         }
     }
 
@@ -1863,7 +2216,7 @@ impl FileConfig {
             bytes: &self.ipl_kind,
         };
         let mut fields = [
-            timing, wiring, ipl, timing, timing, timing, timing, timing, timing,
+            timing, wiring, ipl, timing, timing, timing, timing, timing, timing, timing,
         ];
         let mut len = 3;
         if let Some(nec_bytes) = self.nec_wire.as_ref() {
@@ -1905,6 +2258,13 @@ impl FileConfig {
             fields[len] = IdentityField {
                 name: "SNES MSU-1 profile",
                 bytes: msu1_bytes,
+            };
+            len += 1;
+        }
+        if let Some(xband_bytes) = self.xband_wire.as_ref() {
+            fields[len] = IdentityField {
+                name: "SNES XBAND composition",
+                bytes: xband_bytes,
             };
             len += 1;
         }

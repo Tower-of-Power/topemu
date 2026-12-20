@@ -24,6 +24,7 @@ use super::{
     ppu::{self, Raster},
     sys::Board,
     witness::{BusSource, RasterWrite, Witness},
+    xband::{XbandBusRead, XbandCartridge, XbandScalars},
 };
 use crate::profile::{Hooks, Stage};
 use top_gsu::GsuScalars;
@@ -103,6 +104,7 @@ pub struct Scalars {
     pub(super) msu1: Option<Msu1Scalars>,
     pub(super) bsx: Option<BsxScalars>,
     pub(super) sufami_turbo: Option<SufamiTurboScalars>,
+    pub(super) xband: Option<XbandScalars>,
 }
 
 pod_struct!(Scalars {
@@ -122,6 +124,7 @@ pod_struct!(Scalars {
     34 => bsx: Option<BsxScalars>,
     35 => sufami_turbo: Option<SufamiTurboScalars>,
     36 => st018: Option<St018Scalars>,
+    38 => xband: Option<XbandScalars>,
 });
 
 impl Default for Scalars {
@@ -160,6 +163,7 @@ impl Default for Scalars {
             msu1: None,
             bsx: None,
             sufami_turbo: None,
+            xband: None,
         }
     }
 }
@@ -194,6 +198,7 @@ pub struct Machine {
     pub(super) bsx: Option<BsxCartridge>,
     pub(super) sufami_turbo: Option<SufamiTurboCartridge>,
     pub(super) msu1: Option<Msu1Device>,
+    pub(super) xband: Option<XbandCartridge>,
     pub(super) media_digest: [u8; 32],
     pub(super) power: top_state::file::PowerOn,
     pub(super) rtc_boot: Option<RtcBootPolicy>,
@@ -208,6 +213,7 @@ impl Machine {
         }
     }
 
+    #[allow(clippy::too_many_lines)] // Side-effect-free SNES A-bus, B-bus, and cartridge decode.
     pub(super) fn peek(&self, address: u32) -> u8 {
         if let (Some(sa1), Some(iram)) = (&self.state.sa1, &self.sa1_iram) {
             if let Some(value) = sa1.host_peek(&self.cart, iram, address, self.state.mdr) {
@@ -267,12 +273,29 @@ impl Machine {
                     return self.peek_bsx_io(address, reg).unwrap_or(self.state.mdr);
                 }
                 0x4016 => return (self.state.mdr & 0xfc) | self.state.io.bit(0),
-                0x4017 => return (self.state.mdr & 0xe0) | 0x1c | self.state.io.bit(1),
+                0x4017 => {
+                    let bits = if let Some(xband) = self
+                        .state
+                        .xband
+                        .as_ref()
+                        .filter(|xband| xband.keyboard.attached)
+                    {
+                        xband.keyboard.peek_bits()
+                    } else {
+                        self.state.io.bit(1)
+                    };
+                    return (self.state.mdr & 0xe0) | 0x1c | bits;
+                }
                 0x4210..=0x421f => return self.cpu_io(reg),
                 0x4300..=0x437f => return self.state.dma.peek(reg, self.state.mdr),
                 0x2000..=0x5fff => return self.state.mdr,
                 _ => {}
             }
+        }
+        if let (Some(xband_scalars), Some(xband)) = (&self.state.xband, &self.xband)
+            && let XbandBusRead::Driven(value) = xband.peek(xband_scalars, address, self.state.mdr)
+        {
+            return value;
         }
         if cx4_host_window(address)
             && let (Some(cx4), Some(scalars)) = (&self.cx4, &self.state.cx4)
@@ -386,6 +409,7 @@ impl Machine {
         self.read_from(address, self.state.master, BusSource::Cpu)
     }
 
+    #[allow(clippy::too_many_lines)] // Full SNES A-bus, B-bus, and cartridge read decode with side effects.
     pub(super) fn read_from(&mut self, address: u32, now: u64, source: BusSource) -> u8 {
         self.sa1_bus_access(address, source);
         if let (Some(sa1), Some(iram)) = (&mut self.state.sa1, &mut self.sa1_iram) {
@@ -443,6 +467,14 @@ impl Machine {
                 return value;
             }
         }
+        if wram_offset(address).is_none()
+            && !(system_bank(address) && (0x2000..=0x5fff).contains(&offset(address)))
+            && let (Some(xband_scalars), Some(xband)) = (&mut self.state.xband, &self.xband)
+            && let XbandBusRead::Driven(value) = xband.read(xband_scalars, address, self.state.mdr)
+        {
+            self.state.mdr = value;
+            return value;
+        }
         if let Some(target) = self.cart.nec_target(address) {
             let value = match target {
                 NecBusTarget::Dr => self
@@ -481,8 +513,15 @@ impl Machine {
             let s = &mut self.state;
             match reg {
                 0x2180 => s.wram_addr = (s.wram_addr + 1) & 0x1ffff,
-                0x4016..=0x4017 => {
-                    s.io.clock(usize::from(reg & 1));
+                0x4016 => {
+                    s.io.clock(0);
+                }
+                0x4017 => {
+                    if let Some(xband) = s.xband.as_mut().filter(|xband| xband.keyboard.attached) {
+                        xband.keyboard.clock_bits();
+                    } else {
+                        s.io.clock(1);
+                    }
                 }
                 0x4210
                     if !(s.raster.v == s.raster.display_end && (2..=5).contains(&s.raster.h)) =>
@@ -572,6 +611,10 @@ impl Machine {
                     .witness
                     .record(self.state.raster, now, register, data, source);
             }
+        } else if let (Some(xband_scalars), Some(xband)) = (&mut self.state.xband, &mut self.xband)
+            && xband.write(xband_scalars, address, data)
+        {
+            return None;
         } else if cx4_host_window(address)
             && let (Some(cx4), Some(scalars)) = (&mut self.cx4, &mut self.state.cx4)
         {
@@ -658,6 +701,9 @@ impl Machine {
                     s.raster.latch();
                 }
                 s.io.wrio = data;
+                if let Some(xband) = &mut s.xband {
+                    xband.keyboard.write_iobit(data & 0x80 != 0);
+                }
             }
             0x4202 => s.math.factor = data,
             0x4203 => s.math.multiply(data, math_finished),
@@ -976,6 +1022,9 @@ impl Machine {
         }
         if let (Some(bsx_scalars), Some(bsx)) = (&mut s.bsx, &self.bsx) {
             bsx_scalars.warm_reset(bsx.direct_entry());
+        }
+        if let Some(xband_scalars) = &mut s.xband {
+            xband_scalars.warm_reset();
         }
     }
 

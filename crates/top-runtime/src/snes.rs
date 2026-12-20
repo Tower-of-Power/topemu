@@ -9,10 +9,12 @@ use top_content::snes::{
     resolve_snes_file,
 };
 pub use top_core::snes::{
-    Board, BootMode, IplRequest, RtcBootPolicy, RtcChipKind, board::PowerOnPolicy,
+    Board, BootMode, IplRequest, RtcBootPolicy, RtcChipKind, XBAND_JP, XBAND_US_V101,
+    XbandFirmwareInput, XbandFirmwareProfile, XbandFirmwareSpec, board::PowerOnPolicy,
+    identify_snes_xband_sha256,
 };
 use top_core::snes::{RtcPersistRecord, cart::Mapper};
-use top_session::{SnesBoot, SnesBootError, SnesPeripheral, SnesSession};
+use top_session::{SnesBoot, SnesBootError, SnesPeripheral, SnesSession, SnesXbandBoot};
 
 /// Parameters for launching a resolved SNES cartridge into a [`SnesSession`].
 #[derive(Clone, Debug)]
@@ -143,6 +145,97 @@ pub fn build_snes_session_with_rtc(
             machine_altering_options: launch.machine_altering_options.clone(),
         },
         rtc,
+    )
+}
+
+/// Parameters for launching an SNES XBAND + game pass-through session.
+#[derive(Clone, Debug)]
+pub struct SnesXbandLaunch<'a> {
+    pub base: SnesLaunch<'a>,
+    /// Enable HACK-0022 disconnected Rockwell modem status (default `true`).
+    pub offline_modem: bool,
+    /// Optional 64 KiB persisted XBAND SRAM image.
+    pub initial_xband_sram: Option<&'a [u8]>,
+    /// Attach the Port 2 XBAND serial keyboard at cold boot.
+    pub xband_keyboard_port2: bool,
+}
+
+impl Default for SnesXbandLaunch<'_> {
+    fn default() -> Self {
+        Self {
+            base: SnesLaunch::default(),
+            offline_modem: true,
+            initial_xband_sram: None,
+            xband_keyboard_port2: false,
+        }
+    }
+}
+
+/// Build an SNES XBAND + game [`SnesSession`] from normalized stock XBAND
+/// firmware bytes and a D8-resolved pass-through game.
+///
+/// # Errors
+/// Reports XBAND firmware verification, incompatible game board/extent, IPL,
+/// or initial SRAM errors.
+pub fn build_snes_xband_session(
+    xband_rom: &[u8],
+    game: &SnesResolvedContent,
+    launch: &SnesXbandLaunch<'_>,
+) -> Result<SnesSession, SnesBootError> {
+    SnesSession::boot_with_xband(SnesXbandBoot {
+        board: launch.base.board,
+        xband_firmware: XbandFirmwareInput::StockBytes(xband_rom),
+        offline_modem: launch.offline_modem,
+        initial_xband_sram: launch.initial_xband_sram,
+        game_mapper: game.board.mapper,
+        game_rom: game.rom.clone(),
+        game_sram_len: game.board.sram.bytes(),
+        game_battery_backed: game.board.battery_bytes() != 0,
+        initial_game_sram: launch.base.initial_sram,
+        power: launch.base.power,
+        instance: launch.base.instance,
+        ipl: launch.base.ipl,
+        mode: launch.base.mode,
+        xband_keyboard_port2: launch.xband_keyboard_port2,
+        machine_altering_options: launch.base.machine_altering_options.clone(),
+    })
+}
+
+/// Build an SNES XBAND + game [`SnesSession`] verified against an explicit
+/// firmware specification (for synthetic fixtures or custom builds).
+///
+/// # Errors
+/// See [`build_snes_xband_session`].
+pub fn build_snes_xband_session_with_spec(
+    expected: &XbandFirmwareSpec,
+    stock: bool,
+    xband_rom: &[u8],
+    game: &SnesResolvedContent,
+    launch: &SnesXbandLaunch<'_>,
+) -> Result<SnesSession, SnesBootError> {
+    SnesSession::boot_with_xband_spec(
+        expected,
+        stock,
+        SnesXbandBoot {
+            board: launch.base.board,
+            xband_firmware: XbandFirmwareInput::Image {
+                role_id: expected.role_id,
+                bytes: xband_rom,
+            },
+            offline_modem: launch.offline_modem,
+            initial_xband_sram: launch.initial_xband_sram,
+            game_mapper: game.board.mapper,
+            game_rom: game.rom.clone(),
+            game_sram_len: game.board.sram.bytes(),
+            game_battery_backed: game.board.battery_bytes() != 0,
+            initial_game_sram: launch.base.initial_sram,
+            power: launch.base.power,
+            instance: launch.base.instance,
+            ipl: launch.base.ipl,
+            mode: launch.base.mode,
+            xband_keyboard_port2: launch.xband_keyboard_port2,
+            machine_altering_options: launch.base.machine_altering_options.clone(),
+        },
     )
 }
 
