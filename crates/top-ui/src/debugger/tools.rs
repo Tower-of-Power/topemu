@@ -66,23 +66,29 @@ pub(super) enum Panel {
 pub(super) struct Request {
     panel: Panel,
     offset: usize,
-    cdl: Option<(AddressSpace, u64)>,
+    cdl: Option<(Option<AddressSpace>, u64)>,
     lspc_sprite: u32,
     lspc_fix: u16,
     lspc_fix_bank: u8,
     ym2610_export_vgm: bool,
 }
 
+pub(super) type TraceMeta = Vec<(Option<String>, Option<(String, u32)>)>;
+pub(super) type CdlPage = (AddressSpace, u64, Vec<CdlFlags>, Vec<Option<(String, u32)>>);
+pub(super) type ProfileSymbols =
+    std::collections::BTreeMap<(u32, top_host_api::ProfileAddress), (String, u32)>;
+
 pub(super) enum Data {
     Cpu,
     Search(usize, Option<top_host_api::MemorySearchPage>),
     Edits(TranscriptView, Vec<FreezeEntry>),
-    Trace(TraceLogView),
-    Cdl(CdlSummary, Option<(AddressSpace, u64, Vec<CdlFlags>)>),
+    Trace(TraceLogView, TraceMeta),
+    Cdl(CdlSummary, Option<CdlPage>),
     Dma(Option<DmaFifoView>),
     Bus(Option<Box<BusIrqView>>),
     Raster(Option<VdpRasterView>),
     Profile(Option<Box<top_host_api::MdProfilerView>>),
+    GenericProfile(Option<Box<top_host_api::ProfilerView>>, ProfileSymbols),
     A2600Profile(Option<Box<top_host_api::A2600ProfilerView>>),
     NgpProfile(Option<Box<top_host_api::NgpProfilerView>>),
     NgpHardware(Result<Box<top_host_api::NgpHardwareView>, DebugError>),
@@ -144,7 +150,12 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
     }
     let mut panels = vec![Panel::Cpu];
     if probe.mutation_transcript().is_some() {
-        panels.extend([Panel::Edits, Panel::Search]);
+        panels.push(Panel::Edits);
+    }
+    if probe.mutation_transcript().is_some()
+        || !matches!(probe.memory_search_page(0, 1), Err(DebugError::Unsupported))
+    {
+        panels.push(Panel::Search);
     }
     if !probe.trace_cpus().is_empty() {
         panels.push(Panel::Trace);
@@ -152,7 +163,11 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
     if probe.cdl_summary().is_ok() {
         panels.push(Panel::Cdl);
     }
-    if probe.a2600_profiler_enabled().is_some() || probe.ngp_profiler_enabled().is_some() {
+    if probe.profiler_enabled().is_some()
+        || probe.md_profiler_enabled().is_some()
+        || probe.a2600_profiler_enabled().is_some()
+        || probe.ngp_profiler_enabled().is_some()
+    {
         panels.push(Panel::Profile);
     }
     if probe.ngp_hardware() {
@@ -221,21 +236,64 @@ impl Request {
                 probe.memory_search_page(self.offset, search::PAGE).ok(),
             ),
             Panel::Edits => Data::Edits(probe.mutation_transcript()?, probe.freezes()),
-            Panel::Trace => Data::Trace(probe.trace_log().ok()?),
+            Panel::Trace => {
+                let log = probe.trace_log().ok()?;
+                let meta = log
+                    .entries
+                    .iter()
+                    .map(|entry| {
+                        (
+                            probe.disassemble(entry.source, entry.pc, entry.instruction_bytes()),
+                            probe.symbol_at(entry.source, entry.pc, entry.bank),
+                        )
+                    })
+                    .collect();
+                Data::Trace(log, meta)
+            }
             Panel::Cdl => {
                 let summary = probe.cdl_summary().ok()?;
-                let page = self.cdl.and_then(|(space, address)| {
-                    let len = probe.memory_len(space)?.checked_sub(address)?.min(64);
+                let page = self.cdl.and_then(|(requested, address)| {
+                    let space = requested
+                        .filter(|s| summary.spaces.iter().any(|row| row.space == *s))
+                        .or_else(|| summary.spaces.first().map(|row| row.space))?;
+                    let space_len = probe.memory_len(space).or_else(|| {
+                        summary
+                            .spaces
+                            .iter()
+                            .find(|row| row.space == space)
+                            .map(|row| row.total_bytes)
+                    })?;
+                    let len = space_len.checked_sub(address)?.min(64);
                     let flags = probe
                         .cdl_read(space, address, usize::try_from(len).ok()?)
                         .ok()?;
-                    Some((space, address, flags))
+                    let symbols = (0..flags.len())
+                        .step_by(8)
+                        .map(|offset| probe.space_symbol(space, address + offset as u64))
+                        .collect();
+                    Some((space, address, flags, symbols))
                 });
                 Data::Cdl(summary, page)
             }
             Panel::Dma => Data::Dma(probe.dma_fifo_view().ok()),
             Panel::Bus => Data::Bus(probe.bus_irq_view().ok().map(Box::new)),
             Panel::Raster => Data::Raster(probe.vdp_raster_view().ok()),
+            Panel::Profile if probe.profiler_enabled().is_some() => {
+                let view = probe.profiler_view().ok().map(Box::new);
+                let mut symbols = ProfileSymbols::new();
+                if let Some(view) = view.as_deref() {
+                    for (source, cpu) in &view.cpus {
+                        for row in &cpu.pcs {
+                            if let Some(sym) =
+                                probe.symbol_at(*source, row.address.pc, row.address.bank)
+                            {
+                                symbols.insert((source.0, row.address), sym);
+                            }
+                        }
+                    }
+                }
+                Data::GenericProfile(view, symbols)
+            }
             Panel::Profile if probe.ngp_profiler_enabled().is_some() => {
                 Data::NgpProfile(probe.ngp_profiler_view().ok().map(Box::new))
             }
@@ -536,6 +594,13 @@ impl Tools {
                 }
                 cmd
             }
+            (Panel::Profile, Data::GenericProfile(view, symbols)) => {
+                let cmd = tracking(ui, view.is_some(), Action::Profiler, Action::ClearProfile);
+                if let Some(view) = view {
+                    profile::show_generic(ui, probe, cpu, view, symbols, &mut self.hot_pcs);
+                }
+                cmd
+            }
             (Panel::Audio, Data::Audio(view)) => {
                 if let Some(view) = view {
                     self.hardware.audio(ui, view);
@@ -590,7 +655,7 @@ impl Tools {
             (Panel::Edits, Data::Edits(log, freezes)) => {
                 self.inspection.edits(ui, probe, cpu, running, log, freezes)
             }
-            (Panel::Trace, Data::Trace(log)) => self.inspection.trace(ui, probe, log),
+            (Panel::Trace, Data::Trace(log, meta)) => self.inspection.trace(ui, probe, log, meta),
             (Panel::Cdl, Data::Cdl(summary, page)) => {
                 self.inspection.cdl(ui, probe, summary, page.as_ref())
             }

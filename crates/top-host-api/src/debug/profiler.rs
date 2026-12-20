@@ -3,7 +3,7 @@
 
 use alloc::{string::String, vec::Vec};
 
-use crate::Time;
+use crate::{SourceId, Time};
 
 /// Distinct PC keys admitted per CPU, including bank identity.
 pub const MAX_PROFILE_PCS: usize = 4096;
@@ -179,4 +179,31 @@ pub struct A2600ProfilerView {
     /// instruction and the stack context.
     pub gaps: u64,
     pub m6507: ProfileCpu,
+}
+
+/// Bounded per-CPU profiling totals keyed by [`SourceId`], for systems
+/// beyond the dedicated Mega Drive, Neo Geo Pocket and Atari 2600 views.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ProfilerView {
+    /// Changes on enable, clear and replacement of the emulated timeline.
+    pub epoch: u64,
+    /// Latest retained cut seen by this capture, if any.
+    pub through: Option<Time>,
+    /// Intervals skipped or invalidated between retained runs.
+    pub gaps: u64,
+    /// Unit label for ticks (for example `"ticks"` or `"master ticks"`).
+    /// Empty defaults to `"ticks"`.
+    pub tick_label: &'static str,
+    /// Retained per-CPU profile tables keyed by the probe's [`SourceId`].
+    pub cpus: Vec<(SourceId, ProfileCpu)>,
+}
+
+impl ProfilerView {
+    /// The profile rows of one CPU source, if present.
+    #[must_use]
+    pub fn cpu(&self, source: SourceId) -> Option<&ProfileCpu> {
+        self.cpus
+            .iter()
+            .find_map(|(id, cpu)| (*id == source).then_some(cpu))
+    }
 }

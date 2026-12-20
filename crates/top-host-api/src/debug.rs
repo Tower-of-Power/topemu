@@ -491,6 +491,23 @@ pub struct DebugCpu {
     pub ram_start: u32,
 }
 
+impl DebugCpu {
+    /// Highest logical address representable by `self.address_digits` hex digits.
+    #[must_use]
+    pub const fn address_mask(self) -> u64 {
+        let bits = if self.address_digits >= 16 {
+            64
+        } else {
+            self.address_digits * 4
+        };
+        if bits == 64 {
+            u64::MAX
+        } else {
+            (1u64 << bits) - 1
+        }
+    }
+}
+
 /// Operations are admitted between runs. Refused mutations leave the cut
 /// and rules untouched.
 ///
@@ -1360,13 +1377,17 @@ pub trait Probe {
     }
 
     /// The physical views the editor, the freezes and the search accept, in the order the
-    /// desktop lists them. The default is the Mega Drive family's writable storage, the
-    /// spaces numbered 3 to 8 that exist.
+    /// desktop lists them. The default returns every non-CPU space in [`Self::address_spaces`]
+    /// that reports a non-zero [`Self::memory_len`]. Systems with read-only physical spaces
+    /// (such as ROM) override this to list only writable spaces.
     fn editable_spaces(&self) -> Vec<AddressSpace> {
         self.address_spaces()
             .iter()
             .map(|&(id, _)| id)
-            .filter(|id| (3..=8).contains(&id.0) && self.memory_len(*id).is_some())
+            .filter(|&id| {
+                !self.cpus().iter().any(|cpu| cpu.space == id)
+                    && self.memory_len(id).is_some_and(|len| len != 0)
+            })
             .collect()
     }
 
@@ -1479,6 +1500,11 @@ pub trait Probe {
         _rows: usize,
     ) -> Result<Vec<ListingLine>, DebugError> {
         Err(DebugError::Unsupported)
+    }
+    /// Disassemble captured raw instruction bytes for `master` at `pc`, when this
+    /// probe owns a decoder outside the built-in 68000/Z80/6507 decoders.
+    fn disassemble(&self, _master: SourceId, _pc: u32, _bytes: &[u8]) -> Option<String> {
+        None
     }
     /// The name at or below `pc` and the distance from it, for a row of a trace or a
     /// profile. `bank` is the cartridge ROM bank the row was fetched from, when the
@@ -1938,6 +1964,30 @@ pub trait Probe {
     fn clear_a2600_faults(&mut self) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
+    /// Whether this probe supports the generic per-CPU profiler and whether it is enabled.
+    fn profiler_enabled(&self) -> Option<bool> {
+        None
+    }
+    /// Enable or disable the generic per-CPU profiler. Disabling releases the capture.
+    /// # Errors
+    /// Returns `Unsupported` on other probes, or `Refused` if integrity mode denies access.
+    fn set_profiler(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// Read the retained generic profiling totals and bounded tables.
+    /// # Errors
+    /// Returns `Unsupported` on other probes, `Refused` in integrity mode, or
+    /// `Unavailable` when profiling is disabled.
+    fn profiler_view(&self) -> Result<ProfilerView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// Clear generic profiler totals and start a new capture epoch.
+    /// # Errors
+    /// Returns `Unsupported` on other probes, `Refused` in integrity mode, or
+    /// `Unavailable` when profiling is disabled.
+    fn clear_profiler(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
     /// Whether this probe supports the two-CPU (68000 and Z80) profiler and whether it is
     /// enabled. Stand-alone MD and the Neo Geo family (T-NEO-DBG7) share this view.
     fn md_profiler_enabled(&self) -> Option<bool> {
@@ -2230,6 +2280,37 @@ pub trait Probe {
     /// CPU families available for instruction tracing on this probe.
     fn trace_cpus(&self) -> TraceCpuMask {
         TraceCpuMask::NONE
+    }
+
+    /// Named single-CPU trace and CDL selections supported by this probe, in UI order.
+    /// Defaults to matching the known mask bits against [`Self::trace_cpus`] and pairing
+    /// any custom high bits (`4..8`) with [`Self::cpus`] entries starting at index 0;
+    /// probes mixing known and custom bits should override this method.
+    fn trace_cpu_choices(&self) -> Vec<(TraceCpuMask, &'static str)> {
+        let supported = self.trace_cpus();
+        let mut out = Vec::new();
+        for (mask, name) in [
+            (TraceCpuMask::M68K, "68000"),
+            (TraceCpuMask::TLCS900H, "TLCS-900/H"),
+            (TraceCpuMask::M6507, "6507"),
+            (TraceCpuMask::Z80, "Z80"),
+        ] {
+            if supported.contains(mask) {
+                out.push((mask, name));
+            }
+        }
+        let custom = supported.bits() & !0x0f;
+        if custom != 0 {
+            let mut cpu_iter = self.cpus().iter();
+            for bit in 4..8 {
+                let mask = TraceCpuMask::from_bits(1 << bit);
+                if supported.contains(mask) {
+                    let name = cpu_iter.next().map_or("CPU", |cpu| cpu.name);
+                    out.push((mask, name));
+                }
+            }
+        }
+        out
     }
 
     /// Default instruction trace configuration for this probe, when supported.
