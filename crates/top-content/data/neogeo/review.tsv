@@ -15,3 +15,65 @@
 # A set with no `support` line stays listed-only: known, not supported (quirk 9).
 # A set with no `qual` line stays identified-by-catalogue with `-` evidence hash.
 # Support rises only through I-NG-QUAL, one line at a time.
+
+# Representative sets across every Neo Geo transform and protection family (I-NG-QUAL, #1263).
+support joyjoy runnable mng-check 2026-12-20
+
+support lbowling runnable mng-check 2026-12-20
+board lbowling linkable
+device lbowling link
+
+support fatfury2 runnable mng-check 2026-12-20
+device fatfury2 pro-ct0
+
+support zupapa runnable mng-check 2026-12-20
+board zupapa fix-bank-1
+transform zupapa cmc42-c-bd
+transform zupapa cmc-s
+
+support jockeygp runnable mng-check 2026-12-20
+board jockeygp fix-bank-1
+cartram jockeygp 8192
+transform jockeygp cmc50-m1
+transform jockeygp cmc50-c-ac
+transform jockeygp cmc-s
+device jockeygp cart-ram-8k
+
+support pnyaa runnable mng-check 2026-12-20
+board pnyaa fix-bank-1
+transform pnyaa cmc50-m1
+transform pnyaa cmc50-c-2e
+transform pnyaa cmc-s
+transform pnyaa pcm2-v1-4
+
+support mslugx runnable mng-check 2026-12-20
+device mslugx mslugx-serial
+
+support kof98 runnable mng-check 2026-12-20
+transform kof98 kof98-p
+device kof98 kof98-overlay
+
+support kof2000 runnable mng-check 2026-12-20
+board kof2000 fix-bank-2
+transform kof2000 sma-p-kof2000
+transform kof2000 cmc50-m1
+transform kof2000 cmc50-c-00
+transform kof2000 cmc-s
+device kof2000 sma-kof2000
+
+support samsh5sp runnable mng-check 2026-12-20
+board samsh5sp fix-bank-1
+transform samsh5sp k2k2-p-c
+transform samsh5sp cmc50-m1
+transform samsh5sp cmc50-c-0d
+transform samsh5sp cmc-s
+transform samsh5sp pcm2-v2-6
+
+support mslug5 runnable mng-check 2026-12-20
+board mslug5 fix-bank-1
+transform mslug5 pvc-p-mslug5
+transform mslug5 pcm2-v2-2
+transform mslug5 cmc50-m1
+transform mslug5 cmc50-c-19
+transform mslug5 cmc-s
+device mslug5 pvc
