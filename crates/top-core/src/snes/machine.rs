@@ -8,6 +8,7 @@ use super::{
     board::{BusSpeed, CpuStepping},
     cart::{Cartridge, Select},
     dma::{Dma, DmaChannel, Phase},
+    fault_probe::BoardBus,
     io::Io,
     math::Math,
     ppu::{self, Raster},
@@ -358,7 +359,14 @@ impl Machine {
     /// debugger and unobserved execution.
     #[cfg(test)]
     pub(super) fn tick_master(&mut self, now: u64, bus: &mut dyn FnMut(BusBeat)) {
-        self.tick_master_video(now, bus, &mut ());
+        self.tick_master_video(
+            now,
+            &mut BoardBus {
+                strobe: bus,
+                faults: None,
+            },
+            &mut (),
+        );
     }
 
     /// Retire the board work at one master edge, forwarding canonical PPU pixel
@@ -366,7 +374,7 @@ impl Machine {
     pub(super) fn tick_master_video(
         &mut self,
         now: u64,
-        bus: &mut dyn FnMut(BusBeat),
+        bus: &mut BoardBus<'_>,
         video: &mut dyn PixelSink,
     ) {
         let mut lines = self.lines();
@@ -397,18 +405,20 @@ impl Machine {
             let pins = pending.pins;
             let external = pins.valid_address() || pins.is_write();
             if external && !pins.is_write() && pending.clocks == 4 {
-                pending.data = self.read(pins.addr);
-                bus(BusBeat {
-                    at: Time::snes_master(now),
-                    address: pins.addr,
-                    data: pending.data,
-                    write: false,
-                    dma: false,
-                    kind: Some(pins.kind),
-                    source: BusSource::Cpu,
-                    raster_write: None,
-                    dma_channel: None,
-                });
+                pending.data = bus.read(
+                    self,
+                    BusBeat {
+                        at: Time::snes_master(now),
+                        address: pins.addr,
+                        data: 0,
+                        write: false,
+                        dma: false,
+                        kind: Some(pins.kind),
+                        source: BusSource::Cpu,
+                        raster_write: None,
+                        dma_channel: None,
+                    },
+                );
             }
             if pending.clocks != 0 {
                 self.state.cycle = Some(pending);
@@ -418,19 +428,21 @@ impl Machine {
             let start_dma = self.state.dma.mask != 0;
             self.state.irq_lock = false;
             if pins.is_write() {
-                let raster_write =
-                    self.write_from(pins.addr, pins.data, now, finished, BusSource::Cpu);
-                bus(BusBeat {
-                    at: Time::snes_master(now),
-                    address: pins.addr,
-                    data: pins.data,
-                    write: true,
-                    dma: false,
-                    kind: Some(pins.kind),
-                    source: BusSource::Cpu,
-                    raster_write,
-                    dma_channel: None,
-                });
+                bus.write(
+                    self,
+                    BusBeat {
+                        at: Time::snes_master(now),
+                        address: pins.addr,
+                        data: pins.data,
+                        write: true,
+                        dma: false,
+                        kind: Some(pins.kind),
+                        source: BusSource::Cpu,
+                        raster_write: None,
+                        dma_channel: None,
+                    },
+                    finished,
+                );
             }
             self.sample_nmi(lines);
             let _ = self.state.cpu.complete_cycle(CycleCompletion {
@@ -553,11 +565,11 @@ pub(super) fn speed(pins: CycleProposal, fastrom: bool) -> BusSpeed {
     }
 }
 
-fn system_bank(address: u32) -> bool {
+pub(super) fn system_bank(address: u32) -> bool {
     address & 0x40_0000 == 0
 }
 
-fn offset(address: u32) -> u16 {
+pub(super) fn offset(address: u32) -> u16 {
     let [lo, hi, ..] = address.to_le_bytes();
     u16::from_le_bytes([lo, hi])
 }

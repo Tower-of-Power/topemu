@@ -32,6 +32,7 @@ mod profiler;
 pub(crate) mod snes;
 mod snes_capture;
 pub(crate) mod snes_cdl;
+mod snes_faults;
 mod snes_mutation;
 pub(crate) mod snes_stack;
 pub(crate) mod snes_symbols;

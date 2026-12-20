@@ -19,6 +19,7 @@ mod apu;
 mod audio;
 mod debug;
 mod dma;
+mod fault_probe;
 mod io;
 mod ipl;
 mod machine;
@@ -30,6 +31,7 @@ mod video;
 
 pub mod witness;
 pub use dma::DmaChannel;
+pub use fault_probe::{FaultCell, FaultEvent, FaultProbe};
 
 #[cfg(test)]
 mod apu_tests;

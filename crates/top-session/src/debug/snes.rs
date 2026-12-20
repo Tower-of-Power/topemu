@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Full native SNES CPU debugger for the S-CPU (65C816) and SPC700.
 //!
-//! Tools are opt-in. When no rule, step, or observation-based tool is active,
-//! `run_until` runs with the no-op `()`
+//! Tools are opt-in. When no rule, step, observation-based tool, or guest-fault
+//! collector is active, `run_until` runs with the no-op `()`
 //! observer. Armed runs route through the shared non-generic [`SharedObserver`]
 //! path with zero new generic scheduler instantiations. Logical CPU watches stay
 //! strictly separate from physical DMA/HDMA beats, peeks are side-effect-free,
@@ -18,9 +18,9 @@ use top_core::{
     ProbeEvent, System, Time,
     snes::{
         BusBeat, CpuCycleKind, CpuCycleProposal, CpuDormant, CpuRegisters, CpuWidthFlags,
-        DebugObserver, DebugRequest, DebugStop as CoreStop, DmaChannel, Memory, Resume, Snes,
-        SnesAddressMap, SpcCycle, SpcCycleRole, SpcHalt, SpcRegisters, StopOutcome, logical_access,
-        spc_disassemble,
+        DebugObserver, DebugRequest, DebugStop as CoreStop, DmaChannel, FaultEvent, Memory, Resume,
+        Snes, SnesAddressMap, SpcCycle, SpcCycleRole, SpcHalt, SpcRegisters, StopOutcome,
+        logical_access, spc_disassemble,
     },
 };
 use top_host_api::{
@@ -47,6 +47,7 @@ use super::memory_search::Search;
 use super::mutation::EntryKind;
 use super::snes_capture::{SnesProfiler, SnesTrace, trace_entry};
 use super::snes_cdl::{SnesCdl, SnesWidthHint};
+use super::snes_faults::{Collector as FaultCollector, Faults};
 use super::snes_mutation::{SnesMutations, region_for, space_for};
 use super::snes_stack::{
     SnesCallFrame, SnesCallKind, SnesCallStack, stack_above_cpu, stack_above_spc,
@@ -120,6 +121,7 @@ pub struct SnesDebugSession {
     pub(super) symbols: SnesSymbols,
     pub(super) mutations: SnesMutations,
     pub(super) tools: SnesTools,
+    pub(super) faults: Option<Box<Faults>>,
     cpu_pending_fetch: Option<CpuFetch>,
     cpu_pending_hw_irq: Option<(u32, u16)>,
     smp_pending_fetch: Option<SpcFetch>,
@@ -142,6 +144,7 @@ impl SnesDebugSession {
             symbols: SnesSymbols::default(),
             mutations: SnesMutations::default(),
             tools: SnesTools::default(),
+            faults: None,
             cpu_pending_fetch: None,
             cpu_pending_hw_irq: None,
             smp_pending_fetch: None,
@@ -168,6 +171,7 @@ impl SnesDebugSession {
             || self.tools.writers.is_some()
             || self.tools.trace.is_some()
             || self.tools.profiler.is_some()
+            || self.faults.is_some()
     }
 
     /// Whether opt-in observed call-stack tracking is currently enabled.
@@ -298,6 +302,7 @@ impl SnesDebugSession {
         target: Time,
         strobe: Option<&mut dyn FnMut(BusBeat)>,
     ) -> Result<Option<StopReason>, DebugError> {
+        self.sync_guest_diagnostics();
         if self.tools.freezes.is_empty() {
             return self.run_once(target, strobe, false);
         }
@@ -466,6 +471,9 @@ impl SnesDebugSession {
             resume: self.resume,
             ..DebugRequest::default()
         };
+        let (probe, faults) = self.faults.as_deref_mut().map_or((None, None), |faults| {
+            (Some(&mut faults.probe), Some(&mut faults.collector))
+        });
         let mut observer = SnesObserver {
             rules: &self.rules,
             step: self.step.map(|(_, step)| step),
@@ -483,6 +491,7 @@ impl SnesDebugSession {
             cpu_pending_hw_irq: &mut self.cpu_pending_hw_irq,
             smp_pending_fetch: &mut self.smp_pending_fetch,
             has_smp_data_watch,
+            faults,
         };
         if !observer.wants_trace() {
             *observer.cpu_pending_fetch = None;
@@ -491,9 +500,9 @@ impl SnesDebugSession {
         }
         let mut debugger = SharedObserver::snes(&mut observer);
         let run = if field_end {
-            System::<Snes>::run_snes_to_field_end
+            System::<Snes>::run_snes_to_field_end_with_fault_probe
         } else {
-            System::<Snes>::run_snes
+            System::<Snes>::run_snes_with_fault_probe
         };
         if let Some(strobe) = strobe {
             run(
@@ -504,9 +513,10 @@ impl SnesDebugSession {
                     debugger: &mut debugger,
                     strobe,
                 },
+                probe,
             )
         } else {
-            run(&mut self.system, target, request, &mut debugger)
+            run(&mut self.system, target, request, &mut debugger, probe)
         }
     }
 
@@ -785,6 +795,7 @@ struct SnesObserver<'a> {
     profile_epoch: u64,
     writers: Option<&'a mut PhysicalWriters>,
     wram_port: u32,
+    faults: Option<&'a mut FaultCollector>,
 }
 
 impl DebugObserver for SnesObserver<'_> {
@@ -796,6 +807,7 @@ impl DebugObserver for SnesObserver<'_> {
             || self.trace.is_some()
             || self.profile.is_some()
             || self.writers.is_some()
+            || self.faults.is_some()
     }
 
     fn cpu_execute(&self, pc: u32) -> bool {
@@ -858,6 +870,12 @@ impl DebugObserver for SnesObserver<'_> {
         }
     }
 
+    fn fault(&mut self, event: FaultEvent) {
+        if let Some(faults) = self.faults.as_deref_mut() {
+            faults.board(event);
+        }
+    }
+
     fn wants_echo_writes(&self) -> bool {
         self.writers.is_some()
     }
@@ -895,6 +913,9 @@ impl DebugObserver for SnesObserver<'_> {
         pins: CpuCycleProposal,
         pre_regs: CpuRegisters,
     ) {
+        if let Some(faults) = self.faults.as_deref_mut() {
+            faults.cpu_fetch(pc);
+        }
         let flags = CpuWidthFlags {
             e: pins.emulation,
             m: pins.m_flag,
@@ -1097,6 +1118,9 @@ impl DebugObserver for SnesObserver<'_> {
         if let Some(cdl) = self.cdl.as_deref_mut() {
             cdl.record_spc_cycle(cycle, role, ipl_enabled, aram_writable);
         }
+        if let Some(faults) = self.faults.as_deref_mut() {
+            faults.spc(at, cycle, role, ipl_enabled, aram_writable);
+        }
         match (role, cycle) {
             (SpcCycleRole::OpcodeFetch, SpcCycle::Read(pc, opcode)) => {
                 if let Some(trace) = self.trace.as_deref_mut() {
@@ -1228,6 +1252,9 @@ impl DebugObserver for SnesObserver<'_> {
     }
 
     fn apu_reset(&mut self, _at: Time) {
+        if let Some(faults) = self.faults.as_deref_mut() {
+            faults.reset();
+        }
         *self.cpu_pending_fetch = None;
         *self.cpu_pending_hw_irq = None;
         *self.smp_pending_fetch = None;
