@@ -27,6 +27,7 @@ use crate::{
         evaluate_gb_expression, gb_beam_position, gb_listing, gb_location, gb_registers,
         peek_physical_byte, physical_len,
     },
+    debug::gb_apu::ApuTap,
     system::stopped,
 };
 
@@ -333,8 +334,9 @@ impl GbSession {
                 return RunOutcome::Stopped(stopped(self.cut(), target));
             }
             if ctl.audio && ctl.phase != ExecutionPhase::Speculative {
-                self.capture.pcm.deliver(out.audio);
+                self.deliver_audio(out.audio);
             }
+            self.debug.apu.frame_done();
             self.capture.reset(self.system.gb_video_start());
             if ctl.video {
                 self.present_debug_frame(ctl.phase);
@@ -360,7 +362,7 @@ impl GbSession {
                 });
             }
             self.prepare_frame_open(ctl.phase, target);
-            let run = self.run_debug_pass(target);
+            let run = self.run_debug_pass(target, ctl.phase);
             let mut stops = Vec::new();
             match run.outcome {
                 GbDebugOutcome::Reached(_) => {}
@@ -433,7 +435,7 @@ impl GbSession {
                 }));
             }
             self.prepare_frame_open(ExecutionPhase::Retained, horizon);
-            let run = self.run_debug_pass(horizon);
+            let run = self.run_debug_pass(horizon, ExecutionPhase::Retained);
             let mut stops = Vec::new();
             match run.outcome {
                 GbDebugOutcome::Reached(_) => {}
@@ -455,6 +457,7 @@ impl GbSession {
                     self.checkpoint_rewind();
                     self.refresh_levels(true);
                 }
+                self.debug.apu.frame_done();
                 self.capture.reset(self.system.gb_video_start());
                 self.display.invalidate();
                 self.debug
@@ -503,20 +506,27 @@ impl GbSession {
         }
     }
 
-    fn run_debug_pass(&mut self, horizon: Time) -> top_core::gb::GbDebugRun {
+    fn run_debug_pass(&mut self, horizon: Time, phase: ExecutionPhase) -> top_core::gb::GbDebugRun {
         let mut workspace = GbFrameWorkspace {
             recovery: &mut self.states.recovery,
             equality: &mut self.states.equality,
         };
         let system = &mut self.system;
         let observer = &mut self.debug.observer;
-        self.capture.with_sink(|sink| {
+        let apu = &mut self.debug.apu;
+        let sample_start = apu.pending_len();
+        let run = self.capture.with_sink(|sink| {
             let mut staged = StagedAv::new(sink.video);
-            let run =
-                system.gb_run_frame_debug(observer, horizon, &mut workspace, Some(&mut staged));
+            let mut tap = ApuTap::new(
+                &mut staged,
+                apu.capture(phase != ExecutionPhase::Speculative),
+            );
+            let run = system.gb_run_frame_debug(observer, horizon, &mut workspace, Some(&mut tap));
             staged.flush_pcm(sink.audio);
             run
-        })
+        });
+        apu.retain_scope(sample_start);
+        run
     }
 
     fn seal_debug_frame(
@@ -545,8 +555,9 @@ impl GbSession {
             }
         }
         if ctl.audio && ctl.phase != ExecutionPhase::Speculative {
-            self.capture.pcm.deliver(audio);
+            self.deliver_audio(audio);
         }
+        self.debug.apu.frame_done();
         self.capture.reset(self.system.gb_video_start());
         if ctl.video {
             self.present_debug_frame(ctl.phase);
@@ -604,6 +615,32 @@ impl GbSession {
 }
 
 impl Probe for GbSession {
+    fn gb_apu_supported(&self) -> bool {
+        true
+    }
+
+    fn gb_apu_view(&self) -> Result<top_host_api::GbApuView, DebugError> {
+        self.apu_debug_allowed()
+            .then(|| self.debug.apu.view(self.system.gb_apu_inspect()))
+            .ok_or(DebugError::Refused)
+    }
+
+    fn set_gb_apu_mix(&mut self, mix: top_host_api::GbApuMix) -> Result<(), DebugError> {
+        if !self.apu_debug_allowed() {
+            return Err(DebugError::Refused);
+        }
+        self.debug.apu.set_mix(mix);
+        Ok(())
+    }
+
+    fn set_gb_apu_scope(&mut self, enabled: bool) -> Result<(), DebugError> {
+        if !self.apu_debug_allowed() {
+            return Err(DebugError::Refused);
+        }
+        self.debug.apu.set_scope(enabled);
+        Ok(())
+    }
+
     fn cpus(&self) -> &[DebugCpu] {
         &CPUS
     }

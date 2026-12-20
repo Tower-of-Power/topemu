@@ -12,6 +12,7 @@ mod a2600;
 mod a2600_events;
 mod a2600_render;
 mod audio;
+mod gb_apu;
 mod lspc;
 mod memory_search;
 mod neo_bus;
@@ -25,6 +26,7 @@ pub use a2600::*;
 pub use a2600_events::*;
 pub use a2600_render::*;
 pub use audio::*;
+pub use gb_apu::*;
 pub use lspc::*;
 pub use memory_search::*;
 pub use neo_bus::*;
@@ -1398,6 +1400,35 @@ pub trait Probe {
     /// `Unsupported` outside an Atari 2600 session. `Refused` when debugger
     /// access is disallowed by integrity mode.
     fn a2600_view(&self) -> Result<A2600Debug, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Whether this probe offers the Game Boy APU viewer.
+    fn gb_apu_supported(&self) -> bool {
+        false
+    }
+
+    /// Read live channel latches and retained oscilloscope samples.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` without a Game Boy APU and `Refused` under integrity.
+    fn gb_apu_view(&self) -> Result<GbApuView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Set the mute/solo mix for host audio.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` without a Game Boy APU and `Refused` under integrity.
+    fn set_gb_apu_mix(&mut self, _mix: GbApuMix) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Enable or disable retained per-channel oscilloscope sampling.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` without a Game Boy APU and `Refused` under integrity.
+    fn set_gb_apu_scope(&mut self, _enabled: bool) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
 
