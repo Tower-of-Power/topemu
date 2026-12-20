@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0
-"""Run the C ABI oracle and the H0 dynamic-core gate.
+"""Run the C ABI oracle and the H0 and H1 dynamic-core gates.
 
 Optional TOP_LIBRETRO_HEADER_CACHE points to an offline cache with
 stable/libretro.h and dev/libretro.h. Both bytestrings are verified before
@@ -120,6 +120,16 @@ def host_gate(cc, tree):
     run(
         ["cargo", "test", "--locked", "-p", "top-libretro-host", "--test", "h0", "--", "--ignored"],
         env={**os.environ, "TOP_F5_CORE": str(first), "TOP_F5_SECOND_CORE": str(second)},
+    )
+    h1 = tree / f"h1{suffix}"
+    run([
+        *cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-fPIC", flag,
+        "-I", tree / "stable", ROOT / "crates/top-libretro-host/tests/h1_core.c",
+        "-o", h1,
+    ])
+    run(
+        ["cargo", "test", "--locked", "-p", "top-libretro-host", "--test", "h1", "--", "--ignored"],
+        env={**os.environ, "TOP_H1_CORE": str(h1)},
     )
 
 
