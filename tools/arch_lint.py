@@ -134,6 +134,8 @@ CHIP_CRATES = {
     "top-ppu", "top-apu",
     # Game Boy / Game Boy Color chips (M-GB): foundation deps only.
     "top-sm83", "top-gb-ppu", "top-gb-apu",
+    # Atari Lynx chips (M-LYNX): foundation deps only.
+    "top-mikey", "top-suzy",
 }
 
 # Crates at or below top-core: no_std, no unsafe, no std-only dependencies.
