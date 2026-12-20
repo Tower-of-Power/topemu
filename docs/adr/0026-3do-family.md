@@ -119,7 +119,7 @@ Reserve `top_bus::guest::GuestCpu::Arm60` in `GuestCpu`, whose current
 variants are `M68000`, `Z80`, `VdpDma`, `M6507` and `Sm83`.
 [top-time], [bus], [A/V], [guest].
 
-After Lynx (`9`), SNES (`10..=11`, `6..=7`), and NES (`12..=13`, `8..=9`)
+After Lynx (`9`, `5`), SNES (`10..=11`, `6..=7`), and NES (`12..=13`, `8..=9`)
 landed on `main`, the actual merged 3DO IDs are `SourceId::TdoClio = 14` and
 `GuestCpu::Arm60 = 10` (`DomainId::Tdo` remains `8`).
 

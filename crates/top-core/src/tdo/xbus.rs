@@ -139,7 +139,7 @@ impl EmptyDriveState {
             status_fifo: [0; 32],
             status_head: 0,
             status_len: 0,
-            mode_pages: [[0; 5]; 6],
+            mode_pages: [[0; 5], [0; 5], [0; 5], [0x80, 0, 0, 0, 0], [0; 5], [0; 5]],
             media_generation: 0,
             reply_ready_at: 0,
             status_published: false,
@@ -418,8 +418,9 @@ impl EmptyDrive {
         let op = cmd[0];
         match op {
             0x83 => {
-                // Tagged native MEI Read-ID (12 bytes; drive.rs note 1):
-                // tag 0x83, mfr 0x0010, dev 0x0001, rev 0x0001, flags 0x0000, drv 0x0000, S.
+                // Tagged native MEI Read-ID (12 bytes): mfr 0x0010, dev 0x0001 and
+                // field meanings come from drive.rs note 1; rev 0x0001, flags 0x0000,
+                // and drv 0x0000 are provisional CORE1 defaults pending U-1061/U-1062.
                 let s = self.status_byte(false);
                 self.stage_reply(
                     &[
@@ -446,7 +447,9 @@ impl EmptyDrive {
                 );
             }
             0x04 | 0x05 | 0x0B | 0x0C => {
-                // Diagnostics, no-op, flush, lock.
+                // Diagnostics, no-op, flush, lock: tagged two-byte S replies follow
+                // the Panasonic FZ-1 Technical Guide table rows as a deliberate CORE1
+                // profile choice (drive.rs note 3 records Opera's rejections/padding).
                 let s = self.status_byte(false);
                 self.stage_reply(&[op, s], ready_at);
             }
@@ -502,7 +505,8 @@ impl EmptyDrive {
                 }
             }
             // Media commands fail with error bit 0x10 and sense 0x15 (disc absent).
-            0x01 | 0x02 | 0x03 | 0x0E | 0x0F | 0x10 | 0x85 | 0x87 | 0x8A | 0x8B | 0x8C | 0x8D => {
+            0x01 | 0x02 | 0x03 | 0x0E | 0x0F | 0x10 | 0x85 | 0x86 | 0x87 | 0x88 | 0x89 | 0x8A
+            | 0x8B | 0x8C | 0x8D => {
                 self.state.last_sense = SENSE_DISC_ABSENT;
                 let s = self.status_byte(true);
                 self.stage_reply(&[op, s], ready_at);

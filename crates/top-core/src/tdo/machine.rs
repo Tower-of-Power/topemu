@@ -59,7 +59,9 @@ impl TdoMachine {
         let board = &self.bus.board;
         Arm60Inputs {
             reset: AsyncIn {
-                level: u8::from(board.reset_edge_id != 0 && board.reset_released.is_none()),
+                // Arm60::reset_decision consumes edge_id/since/released; CORE1 pulses
+                // always set reset_released, so level stays 0.
+                level: 0,
                 edge_id: board.reset_edge_id,
                 since: board.reset_since,
                 released: board.reset_released,
@@ -163,6 +165,7 @@ impl TdoMachine {
     /// or cold-like watchdog reset before autonomous work.
     fn apply_reset_at(&mut self, at: u64, watchdog: bool) {
         if watchdog {
+            // CORE1 reuses MADAM/XBUS soft-reset scope pending board.rs note 8 and U-1008/U-1009.
             self.bus.clio.watchdog_reset();
             self.bus.madam.soft_reset();
             self.bus.xbus.soft_reset();

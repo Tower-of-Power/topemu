@@ -352,6 +352,9 @@ impl TdoBus {
     }
 
     /// Side-effect-free aligned big-endian word peek across the full 3DO map.
+    ///
+    /// Peeking CLIO `CmdStat`/`Data` returns CLIO's latched register view
+    /// rather than the drive FIFO head.
     #[must_use]
     pub(crate) fn peek_word(&self, addr: u32) -> u32 {
         let aligned = addr & !3;
