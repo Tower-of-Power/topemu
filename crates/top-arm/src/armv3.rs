@@ -1238,6 +1238,11 @@ impl<'a, B: top_bus::Bus> Arm60BusBridge<'a, B> {
     /// returning the right-justified read payload (or `0` for writes and `I`
     /// cycles).
     ///
+    /// This synchronous adapter requires a synchronously-retiring bus; buses
+    /// with deferred grants or scheduling cut stops should use
+    /// [`arm60_issue_cycle`], [`arm60_finish_cycle`], and
+    /// [`run_arm60_internal_work`] instead.
+    ///
     /// # Errors
     /// - Returns [`Arm60Abort::AddressException`] when `cycle.address` exceeds
     ///   26 bits under `!PROG32` (fetch) or `!DATA32` (data).
