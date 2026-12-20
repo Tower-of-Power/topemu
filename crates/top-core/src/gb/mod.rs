@@ -8,6 +8,7 @@
 pub mod board;
 pub mod boot;
 pub mod cart;
+pub mod gbs;
 pub mod joypad;
 pub mod pair;
 pub mod ppu_shell;
