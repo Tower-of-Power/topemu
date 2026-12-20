@@ -112,7 +112,54 @@ pub struct Uart {
     overrun: bool,
 }
 
+/// Side-effect-free ComLynx UART debug snapshot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)] // Independent UART debug latches.
+pub struct UartDebugView {
+    pub control: u8,
+    pub status: u8,
+    pub turbo: bool,
+    pub divider: u8,
+    pub tx_busy: bool,
+    pub tx_hold: Option<u8>,
+    pub tx_ready_delay: u8,
+    pub staged_tx_high: bool,
+    pub rx_next: u8,
+    pub rx_len: u8,
+    pub rx_head_data: u8,
+    pub rx_head_flags: u8,
+    pub rx_head_echo_hold: u16,
+    pub rx_hold_data: u8,
+    pub rx_hold_flags: u8,
+    pub overrun: bool,
+    pub irq_level: bool,
+}
+
 impl Uart {
+    /// Read-only snapshot of ComLynx UART state without popping `SERDAT`.
+    #[must_use]
+    pub fn debug_view(&self) -> UartDebugView {
+        UartDebugView {
+            control: self.control,
+            status: self.status(),
+            turbo: self.turbo,
+            divider: self.divider,
+            tx_busy: self.tx.is_some(),
+            tx_hold: self.tx_hold,
+            tx_ready_delay: self.tx_ready_delay,
+            staged_tx_high: self.staged_tx_high,
+            rx_next: self.rx_next,
+            rx_len: self.rx_len,
+            rx_head_data: self.rx_head.data,
+            rx_head_flags: self.rx_head.flags,
+            rx_head_echo_hold: self.rx_head.echo_hold,
+            rx_hold_data: self.rx_hold.data,
+            rx_hold_flags: self.rx_hold.flags,
+            overrun: self.overrun,
+            irq_level: self.irq_level(),
+        }
+    }
+
     pub(crate) const COLD: Self = Self {
         control: 0,
         turbo: false,

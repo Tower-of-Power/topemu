@@ -98,15 +98,25 @@ pub struct SettingsModel<'a> {
     pub cartridge: Option<&'a CartridgePage>,
     pub playback: Option<PlaybackPage<'a>>,
     pub master_volume: Option<MasterVolumePage>,
+    pub audio_latency: Option<AudioLatencyPage>,
     /// The global Audio page's output rows: driver, device and latency.
     pub audio_output: Option<&'a AudioOutputPage>,
     pub save_diagnostic_logs: Option<bool>,
     pub enhanced_psg_running: Option<bool>,
+    /// Opt-in Universe BIOS on CDZ blank-card preparation state, when applicable.
+    pub ngcd_card_prep: Option<NgcdCardPrepPage>,
     /// The "`RetroAchievements`" page of the global settings, if configured.
     pub achievements: Option<&'a AchievementsSettingsPage>,
     /// The interface's view, chosen in the footer. Developer opens the
     /// advanced folds, such as "Accuracy workarounds", by default.
     pub audience: Audience,
+}
+
+/// State of the opt-in Universe BIOS on CDZ card preparation action.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct NgcdCardPrepPage {
+    pub busy: bool,
+    pub blocked_by_running_game: bool,
 }
 
 /// Global host output controls shown on the Audio page.
@@ -115,6 +125,21 @@ pub struct MasterVolumePage {
     pub percent: u16,
     pub muted: bool,
     pub readout: String,
+}
+
+/// Why the runtime raised the active ring buffer target above the preference.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AudioBufferFallback {
+    DeviceBufferTooLarge,
+    RecurrentUnderruns,
+}
+
+/// Host audio buffer target controls shown on the Audio page.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AudioLatencyPage {
+    pub requested_ms: u32,
+    pub effective_ms: Option<u32>,
+    pub fallback: Option<AudioBufferFallback>,
 }
 
 /// The global Audio page's output rows (UX-A9). A row with one possible
@@ -291,6 +316,7 @@ pub enum SettingsEdit {
     },
     MasterVolume(u16),
     AudioMuted(bool),
+    AudioBufferTarget(u32),
     /// The SDL audio driver by name, or empty for automatic.
     AudioDriver(String),
     /// The output device by name, or empty for the system default.
@@ -326,6 +352,7 @@ pub enum SettingsEdit {
         game: String,
         action: String,
     },
+    PrepareNgcdUniverseCard,
     /// The interface language from the footer's picker (ADR-0023). The
     /// shell saves it and gives the bridge a new locale snapshot.
     Language(top_i18n::LanguageSetting),
@@ -922,7 +949,10 @@ impl OpenSettings {
         if model.hotkeys.is_some() || model.playback.is_some() {
             pages.push((Page::Hotkeys, t!("settings-page-hotkeys")));
         }
-        if model.master_volume.is_some() {
+        if model.master_volume.is_some()
+            || model.audio_output.is_some()
+            || model.audio_latency.is_some()
+        {
             pages.push((Page::Audio, t!("settings-page-audio")));
         }
         if model.video.is_some() {
@@ -1163,6 +1193,9 @@ impl OpenSettings {
                 if let Some(output) = model.audio_output {
                     audio_output_page(ui, output, edits);
                 }
+                if let Some(latency) = &model.audio_latency {
+                    audio_latency_page(ui, latency, edits);
+                }
             }
             (Page::Video, _) => {
                 ui.label(text::title(t!("settings-page-video")));
@@ -1347,6 +1380,7 @@ impl OpenSettings {
         let has_general = (self.game.is_some() && model.cartridge.is_some())
             || (self.game.is_none() && model.bios.is_some_and(|bios| !bios.rows.is_empty()))
             || model.system_note.is_some()
+            || model.ngcd_card_prep.is_some()
             || !self.visible_options(model, SettingsTab::General).is_empty();
         if has_general {
             tabs.push(SettingsTab::General);
@@ -1518,6 +1552,7 @@ impl OpenSettings {
         if category_desc.is_some()
             || model.system_note.is_some()
             || model.shared_console_note.is_some()
+            || (system == System::NeoGeoCd && model.ngcd_card_prep.is_some())
             || !console.is_empty()
             || !run_ahead.is_empty()
             || !advanced.is_empty()
@@ -1531,6 +1566,11 @@ impl OpenSettings {
             }
             if let Some(note) = model.system_note {
                 ui.label(RichText::new(note).color(ui.visuals().warn_fg_color));
+            }
+            if system == System::NeoGeoCd
+                && let Some(prep) = model.ngcd_card_prep
+            {
+                ngcd_card_prep_section(ui, prep, edits);
             }
             if let Some(note) = model.shared_console_note {
                 ui.label(text::help(note));
@@ -2097,6 +2137,25 @@ impl OpenSettings {
             apply,
         }
     }
+}
+
+fn ngcd_card_prep_section(ui: &mut Ui, prep: NgcdCardPrepPage, edits: &mut Vec<SettingsEdit>) {
+    ui.add_space(space::XS);
+    let enabled = !prep.busy && !prep.blocked_by_running_game;
+    let label = t!("settings-ngcd-prepare-card");
+    let button = ui.add_enabled(enabled, Button::new(&label));
+    focus_ring(ui, &button);
+    if button.clicked() {
+        edits.push(SettingsEdit::PrepareNgcdUniverseCard);
+    }
+    let help = if prep.busy {
+        t!("settings-ngcd-prepare-card-busy")
+    } else if prep.blocked_by_running_game {
+        t!("settings-ngcd-prepare-card-blocked")
+    } else {
+        t!("settings-ngcd-prepare-card-help")
+    };
+    ui.label(text::help(&help));
 }
 
 /// A game's Cartridge page: the board in use, and the menu that chooses it.
@@ -3043,6 +3102,52 @@ fn audience_selector(ui: &mut Ui, current: Audience, edits: &mut Vec<SettingsEdi
     if audience != current {
         edits.push(SettingsEdit::Audience(audience));
     }
+}
+
+fn audio_latency_page(ui: &mut Ui, latency: &AudioLatencyPage, edits: &mut Vec<SettingsEdit>) {
+    const DEFAULT_MS: u32 = 60;
+    const TARGETS: [u32; 3] = [60, 40, 30];
+    let label_for = |ms: u32| {
+        if ms == DEFAULT_MS {
+            t!("settings-audio-buffer-target-default", ms = ms)
+        } else {
+            t!("settings-audio-latency-ms", ms = ms)
+        }
+    };
+    let mut target = latency.requested_ms;
+    let selected = label_for(if TARGETS.contains(&target) {
+        target
+    } else {
+        DEFAULT_MS
+    });
+    ui.add_space(12.);
+    ui.label(text::label(t!("settings-audio-buffer-target")));
+    let choice = ComboBox::from_id_salt("audio buffer target")
+        .selected_text(selected)
+        .show_ui(ui, |ui| {
+            for ms in TARGETS {
+                ui.selectable_value(&mut target, ms, label_for(ms));
+            }
+        });
+    focus_ring(ui, &choice.response);
+    if target != latency.requested_ms {
+        edits.push(SettingsEdit::AudioBufferTarget(target));
+    }
+    if let Some(effective) = latency.effective_ms {
+        ui.label(t!("settings-audio-buffer-target-active", ms = effective));
+        if let Some(reason) = latency.fallback {
+            let note = match reason {
+                AudioBufferFallback::DeviceBufferTooLarge => {
+                    t!("settings-audio-buffer-target-fallback-device")
+                }
+                AudioBufferFallback::RecurrentUnderruns => {
+                    t!("settings-audio-buffer-target-fallback-underruns")
+                }
+            };
+            ui.colored_label(ui.visuals().warn_fg_color, note);
+        }
+    }
+    ui.label(text::help(t!("settings-audio-buffer-target-help")));
 }
 
 fn diagnostic_logs_row(ui: &mut Ui, mut enabled: bool, edits: &mut Vec<SettingsEdit>) {

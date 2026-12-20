@@ -12,12 +12,15 @@ use top_core::{
     },
 };
 use top_host_api::{
-    AddressSpace, BeamPosition, DebugCpu, DebugError, ExecutionPhase, FrameOutputs, FreezeEntry,
-    LastWriter, ListingLine, Location, MutationOrigin, Probe, Register, RegisterPoke, Rule,
-    RuleHit, RuleId, RuleStatus, RunControl, RunOutcome, SourceId, StepUnit, StopReason, Time,
-    TranscriptView, VideoOut,
+    AddressSpace, BeamPosition, ConsoleView, DebugCpu, DebugError, ExecutionPhase, FrameOutputs,
+    FreezeEntry, GbConsoleConfig, LastWriter, ListingLine, Location, MutationOrigin, Probe,
+    Register, RegisterPoke, Rule, RuleHit, RuleId, RuleStatus, RunControl, RunOutcome, SourceId,
+    SourceView, StepUnit, StopReason, Time, TranscriptView, VideoOut,
 };
-use top_probe::gb::{self as probe_gb, GbDisassembled};
+use top_probe::{
+    gb::{self as probe_gb, GbDisassembled},
+    gb_symbols::{GbSymbols, ImportError, ImportReport, SourceResolver},
+};
 
 use super::{GbSession, apply_cheats, panel_x, state};
 use crate::{
@@ -27,6 +30,8 @@ use crate::{
         evaluate_gb_expression, gb_beam_position, gb_listing, gb_location, gb_registers,
         peek_physical_byte, physical_len,
     },
+    debug::gb_apu::ApuTap,
+    debug::gb_symbols,
     system::stopped,
 };
 
@@ -118,6 +123,41 @@ impl GbRetain for StagedAv<'_, '_> {
 }
 
 impl GbSession {
+    /// Cartridge symbols and source metadata available to the debugger.
+    #[must_use]
+    pub const fn symbols(&self) -> &GbSymbols {
+        &self.debug.symbols
+    }
+
+    /// Replace the cartridge's debugger metadata.
+    pub fn set_symbols(&mut self, symbols: GbSymbols) {
+        self.debug.cancel_source_step();
+        self.debug.symbols = symbols;
+    }
+
+    /// Import a cartridge sidecar into the debugger's symbol tables.
+    ///
+    /// # Errors
+    /// Invalid or unsupported sidecars, and data exceeding debugger limits,
+    /// return an import error.
+    pub fn add_symbol_sidecar(
+        &mut self,
+        origin: &str,
+        text: &str,
+    ) -> Result<ImportReport, ImportError> {
+        let report = self.debug.symbols.add_sidecar(origin, text)?;
+        if report.source_rows != 0 {
+            self.debug.cancel_source_step();
+        }
+        Ok(report)
+    }
+
+    /// Resolve referenced source files and return unavailable paths.
+    #[must_use]
+    pub fn load_symbol_sources(&mut self, resolver: &mut dyn SourceResolver) -> Vec<String> {
+        self.debug.symbols.load_sources(resolver)
+    }
+
     /// Attach the debugger to this session.
     ///
     /// Requires an explicit claim exit first: while an integrity claim or
@@ -333,8 +373,9 @@ impl GbSession {
                 return RunOutcome::Stopped(stopped(self.cut(), target));
             }
             if ctl.audio && ctl.phase != ExecutionPhase::Speculative {
-                self.capture.pcm.deliver(out.audio);
+                self.deliver_audio(out.audio);
             }
+            self.debug.apu.frame_done();
             self.capture.reset(self.system.gb_video_start());
             if ctl.video {
                 self.present_debug_frame(ctl.phase);
@@ -455,6 +496,7 @@ impl GbSession {
                     self.checkpoint_rewind();
                     self.refresh_levels(true);
                 }
+                self.debug.apu.frame_done();
                 self.capture.reset(self.system.gb_video_start());
                 self.display.invalidate();
                 self.debug
@@ -510,15 +552,22 @@ impl GbSession {
         };
         let system = &mut self.system;
         let observer = &mut self.debug.observer;
-        self.capture.with_sink(|sink| {
+        let apu = &mut self.debug.apu;
+        let sample_start = apu.pending_len();
+        let run = self.capture.with_sink(|sink| {
             let mut staged = StagedAv::new(sink.video);
+            let mut tap = ApuTap::new(
+                &mut staged,
+                apu.capture(phase != ExecutionPhase::Speculative),
+            );
             observer.suspend_faults(phase == ExecutionPhase::Speculative);
-            let run =
-                system.gb_run_frame_debug(observer, horizon, &mut workspace, Some(&mut staged));
+            let run = system.gb_run_frame_debug(observer, horizon, &mut workspace, Some(&mut tap));
             observer.suspend_faults(false);
             staged.flush_pcm(sink.audio);
             run
-        })
+        });
+        apu.retain_scope(sample_start);
+        run
     }
 
     fn seal_debug_frame(
@@ -547,8 +596,9 @@ impl GbSession {
             }
         }
         if ctl.audio && ctl.phase != ExecutionPhase::Speculative {
-            self.capture.pcm.deliver(audio);
+            self.deliver_audio(audio);
         }
+        self.debug.apu.frame_done();
         self.capture.reset(self.system.gb_video_start());
         if ctl.video {
             self.present_debug_frame(ctl.phase);
@@ -625,6 +675,41 @@ impl Probe for GbSession {
     fn clear_gb_faults(&mut self) -> Result<(), DebugError> {
         self.admit_probe()?;
         self.debug.clear_faults()
+    }
+
+    fn gb_apu_supported(&self) -> bool {
+        true
+    }
+
+    fn gb_apu_view(&self) -> Result<top_host_api::GbApuView, DebugError> {
+        self.apu_debug_allowed()
+            .then(|| self.debug.apu.view(self.system.gb_apu_inspect()))
+            .ok_or(DebugError::Refused)
+    }
+
+    fn set_gb_apu_mix(&mut self, mix: top_host_api::GbApuMix) -> Result<(), DebugError> {
+        if !self.apu_debug_allowed() {
+            return Err(DebugError::Refused);
+        }
+        self.debug.apu.set_mix(mix);
+        Ok(())
+    }
+
+    fn set_gb_apu_scope(&mut self, enabled: bool) -> Result<(), DebugError> {
+        if !self.apu_debug_allowed() {
+            return Err(DebugError::Refused);
+        }
+        self.debug.apu.set_scope(enabled);
+        Ok(())
+    }
+
+    fn gb_ppu_supported(&self) -> bool {
+        true
+    }
+
+    fn gb_ppu_view(&self) -> Result<top_host_api::GbPpuView, DebugError> {
+        self.admit_probe()?;
+        Ok(crate::debug::gb_ppu::snapshot(&self.system))
     }
 
     fn cpus(&self) -> &[DebugCpu] {
@@ -742,7 +827,11 @@ impl Probe for GbSession {
         if master != SM83 {
             return Err(DebugError::InvalidTarget);
         }
-        Ok(gb_location(&self.system, self.system.gb_registers().pc))
+        Ok(gb_location(
+            &self.system,
+            self.symbols(),
+            self.system.gb_registers().pc,
+        ))
     }
 
     fn listing(
@@ -756,7 +845,40 @@ impl Probe for GbSession {
             return Err(DebugError::InvalidTarget);
         }
         let start = u16::try_from(pc).map_err(|_| DebugError::InvalidTarget)?;
-        Ok(gb_listing(&self.system, start, rows))
+        Ok(gb_listing(&self.system, self.symbols(), start, rows))
+    }
+
+    fn symbol_at(&self, master: SourceId, pc: u32, bank: Option<u16>) -> Option<(String, u32)> {
+        self.admit_probe().ok()?;
+        if master != SM83 {
+            return None;
+        }
+        gb_symbols::bus_symbol(&self.system, self.symbols(), u16::try_from(pc).ok()?, bank)
+    }
+
+    fn source_view(
+        &self,
+        master: SourceId,
+        pc: Option<u32>,
+        interleaved: bool,
+    ) -> Option<SourceView> {
+        self.admit_probe().ok()?;
+        if master != SM83 {
+            return None;
+        }
+        let pc = pc.map_or(Some(self.system.gb_registers().pc), |pc| {
+            u16::try_from(pc).ok()
+        })?;
+        gb_symbols::source_view(&self.system, self.symbols(), pc, interleaved)
+    }
+
+    fn break_at_label(&mut self, name: &str) -> Result<RuleId, DebugError> {
+        self.admit_probe()?;
+        let label = self
+            .symbols()
+            .lookup(name)
+            .ok_or(DebugError::InvalidTarget)?;
+        self.set_banked_rule(gb_symbols::label_rule(&self.system, label))
     }
 
     fn disassemble(&self, master: SourceId, pc: u32, bytes: &[u8]) -> Option<String> {
@@ -784,6 +906,11 @@ impl Probe for GbSession {
         }
         probe_gb::parse_banked_address(text)
             .map(|(_, addr)| u64::from(addr))
+            .or_else(|| {
+                self.symbols()
+                    .lookup(text)
+                    .map(|label| u64::from(label.addr))
+            })
             .ok_or(DebugError::InvalidTarget)
     }
 
@@ -923,6 +1050,37 @@ impl Probe for GbSession {
     fn clear_freezes(&mut self) -> Result<(), DebugError> {
         self.admit_freeze()?;
         self.debug.clear_freezes();
+        Ok(())
+    }
+
+    fn kdebug_console(&self) -> Option<ConsoleView> {
+        self.admit_probe().ok()?;
+        Some(self.debug.console_view())
+    }
+
+    fn set_kdebug_console(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.admit_probe()?;
+        self.debug.set_console_config(if enabled {
+            GbConsoleConfig::ALL
+        } else {
+            GbConsoleConfig::OFF
+        });
+        Ok(())
+    }
+
+    fn clear_kdebug_console(&mut self) -> Result<(), DebugError> {
+        self.admit_probe()?;
+        self.debug.clear_console()
+    }
+
+    fn gb_console_config(&self) -> Option<GbConsoleConfig> {
+        self.admit_probe().ok()?;
+        Some(self.debug.console_config())
+    }
+
+    fn set_gb_console(&mut self, config: GbConsoleConfig) -> Result<(), DebugError> {
+        self.admit_probe()?;
+        self.debug.set_console_config(config);
         Ok(())
     }
 }

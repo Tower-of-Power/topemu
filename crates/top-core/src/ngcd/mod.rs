@@ -61,6 +61,95 @@ pub use top_opnb::{OpnbSnapshot, StemMask};
 
 pub use top_time::NgcdTimebase;
 
+/// Player-menu input schedule `(field, duration, pad, start_select)` that
+/// selects `SYSTEM = CDZ` and saves it from a blank card under Universe BIOS
+/// CD 3.2 and 3.3 (see `board.rs` §6.2, reference 747).
+pub const UNIVERSE_CDZ_CARD_PREP_INPUTS: [(u64, u64, u8, u8); 5] = [
+    (180, 10, 0x10, 1), // Skip the intro with A + Start.
+    (400, 20, 0, 2),    // Select opens Universe settings.
+    (500, 4, 0x02, 0),  // Down to SYSTEM.
+    (550, 4, 0x08, 0),  // Right to CDZ.
+    (600, 4, 0x40, 0),  // C saves and restarts the player.
+];
+
+/// Field count to run the empty CDZ player when preparing a blank card for
+/// Universe BIOS ([`UNIVERSE_CDZ_CARD_PREP_INPUTS`]).
+pub const UNIVERSE_CDZ_CARD_PREP_FIELDS: u64 = 650;
+
+/// Failure preparing a blank CDZ memory card through the Universe BIOS player.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum UniverseCardPrepError {
+    NotCdzBoard,
+    Boot(StateError),
+    Input,
+    StoppedEarly,
+    DidNotSaveCdz,
+}
+
+impl core::fmt::Display for UniverseCardPrepError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::NotCdzBoard => f.write_str("Universe BIOS card preparation requires a CDZ board"),
+            Self::Boot(error) => write!(f, "CDZ player boot failed: {error:?}"),
+            Self::Input => f.write_str("failed to queue CDZ player setup input"),
+            Self::StoppedEarly => f.write_str("CDZ player setup stopped before completion"),
+            Self::DidNotSaveCdz => f.write_str("Universe player did not save SYSTEM = CDZ"),
+        }
+    }
+}
+
+impl core::error::Error for UniverseCardPrepError {}
+
+/// Returns `true` when `bytes` is a full 8 KiB Neo Geo CD memory card with
+/// every byte zeroed.
+#[must_use]
+pub fn is_blank_card(bytes: &[u8]) -> bool {
+    bytes.len() == CARD_LEN && bytes.iter().all(|&b| b == 0)
+}
+
+/// Boot an empty CDZ player on a blank card and replay
+/// [`UNIVERSE_CDZ_CARD_PREP_INPUTS`] so Universe BIOS CD writes `SYSTEM = CDZ`
+/// itself. Never patches card bytes directly.
+///
+/// The caller is responsible for verifying that `firmware` is Universe BIOS CD
+/// 3.2 or 3.3 before calling this helper.
+///
+/// # Errors
+/// Reports a non-CDZ profile, boot or input failure, an early run stop, or a
+/// player run whose resulting card does not have the CDZ bit saved.
+pub fn prepare_universe_cdz_card(
+    profile: Profile,
+    firmware: Firmware,
+) -> Result<[u8; CARD_LEN], UniverseCardPrepError> {
+    if profile.board != Board::Cdz {
+        return Err(UniverseCardPrepError::NotCdzBoard);
+    }
+    let mut player = System::ngcd_boot(profile, firmware, None, NonZeroU64::MIN)
+        .map_err(UniverseCardPrepError::Boot)?;
+    for (field, duration, pad, start_select) in UNIVERSE_CDZ_CARD_PREP_INPUTS {
+        for (at, buttons, switches) in [(field, pad, start_select), (field + duration, 0, 0)] {
+            player
+                .submit_ngcd_pad(Time::ngcd(at * Grid::FIELD), 0, buttons, switches)
+                .map_err(|_| UniverseCardPrepError::Input)?;
+        }
+    }
+    let mut slot = player.slot();
+    let target = Time::ngcd(UNIVERSE_CDZ_CARD_PREP_FIELDS * Grid::FIELD);
+    let outcome = player.run_until(&mut crate::Play, target, &mut slot);
+    if !matches!(outcome, RunOutcome::Reached(cut) if cut == target) {
+        return Err(UniverseCardPrepError::StoppedEarly);
+    }
+    let card: [u8; CARD_LEN] = player
+        .ngcd_card()
+        .try_into()
+        .map_err(|_| UniverseCardPrepError::DidNotSaveCdz)?;
+    // System §6.2, reference 747. Never patch a card if the menu sequence failed.
+    if card[2] & 2 == 0 {
+        return Err(UniverseCardPrepError::DidNotSaveCdz);
+    }
+    Ok(card)
+}
+
 const MAIN: u8 = 0;
 const SOUND: u8 = 1;
 const MAIN_CLOCK: ClockDef = ClockDef {

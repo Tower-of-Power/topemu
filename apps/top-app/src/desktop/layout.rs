@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
 use std::time::Duration;
 use top_platform_sdl::key_label;
-use top_runtime::{AudioConfig, Clock as _, input};
+use top_runtime::{AudioConfig, AudioTargetFallback, Clock as _, input};
 use top_ui::{
     game_list::System,
     living_room::{DisplayModel, LivingRoomModel, LivingRoomOutput},
     notice::{self, Answer, Message},
-    settings::{DataFolder, SettingsChange, SettingsModel, SettingsWindow},
+    settings::{
+        AudioBufferFallback, AudioLatencyPage, DataFolder, NgcdCardPrepPage, SettingsChange,
+        SettingsModel, SettingsWindow,
+    },
     shell::{Audience, BoardReading, Notice, RunningGame, SLOT_COUNT, ShellCommand, ShellModel},
 };
 
@@ -78,12 +81,19 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let active_system = game_system
             .or_else(|| self.settings_window.selected_system())
             .unwrap_or(System::MegaDrive);
-        if self.settings_window.is_open() && active_system == System::NeoGeoCd {
-            self.options.set_ngcd_status(self.bios.ngcd_status(
-                &self.config.settings,
-                self.settings_window.game().unwrap_or_default(),
-            ));
-        }
+        let save_dir = self.folders.path(DataFolder::Saves, &self.config.settings);
+        let ngcd_universe_cdz_blank_card =
+            if self.settings_window.is_open() && active_system == System::NeoGeoCd {
+                let status = self.bios.ngcd_status(
+                    &self.config.settings,
+                    self.settings_window.game().unwrap_or_default(),
+                    &save_dir,
+                );
+                self.options.set_ngcd_status(status);
+                status.universe_cdz_blank_card
+            } else {
+                false
+            };
         let controls = self.controls_page();
         let hotkeys = self.hotkey_rows();
         let locations =
@@ -484,15 +494,35 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             let ra_settings = self
                 .achievements
                 .settings_page(&config.retroachievements, self.game.is_some());
+            let ngcd_card_prep = ngcd_universe_cdz_blank_card.then_some(NgcdCardPrepPage {
+                busy: self.ngcd_card_prep.is_some(),
+                blocked_by_running_game: self.game.as_ref().is_some_and(|game| game.ngcd),
+            });
+            let audio = screen_two.or(status).map(|status| status.audio);
             changes = self.settings_window.show(
                 ui,
                 &SettingsModel {
                     save_diagnostic_logs: Some(config.save_diagnostic_logs),
                     enhanced_psg_running: self.game.as_ref().and_then(|game| game.enhanced_psg),
+                    ngcd_card_prep,
                     master_volume: Some(top_ui::settings::MasterVolumePage {
                         percent: config.master_volume.percent(),
                         muted: config.master_volume.muted,
                         readout: config.master_volume.readout(),
+                    }),
+                    audio_latency: Some(AudioLatencyPage {
+                        requested_ms: config.audio_buffer_target.ms(),
+                        effective_ms: audio.map(|audio| audio.effective_target_ms),
+                        fallback: audio.and_then(|audio| audio.fallback).map(|reason| {
+                            match reason {
+                                AudioTargetFallback::DeviceBufferTooLarge => {
+                                    AudioBufferFallback::DeviceBufferTooLarge
+                                }
+                                AudioTargetFallback::RecurrentUnderruns => {
+                                    AudioBufferFallback::RecurrentUnderruns
+                                }
+                            }
+                        }),
                     }),
                     options: active_options,
                     running_options,

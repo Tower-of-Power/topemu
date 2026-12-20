@@ -523,6 +523,21 @@ impl<B: GfxBackend> Runner<'_, B> {
             let explicit = resolution.provenance != top_content::FamilyProvenance::Header;
             return self.open_gb(config, &key, rom, explicit);
         }
+        if resolution.family == top_content::Family::Snes {
+            let config = config.unwrap_or(&defaults).clone();
+            let path = path.to_path_buf();
+            self.game = Some(GameRuntime::new(Runtime::spawn_with(
+                MonotonicClock::default(),
+                None,
+                RuntimeOptions {
+                    audio_device: Box::new(NullAudioDevice::default()),
+                    ..RuntimeOptions::default()
+                },
+                move |_| crate::launch::snes::headless_session(&config, &path, &key, &rom),
+            )?));
+            self.field_step_only = true;
+            return Ok(());
+        }
         if resolution.family != top_content::Family::MegaDrive {
             let config = config.unwrap_or(&defaults);
             let settings = crate::launch::sms_settings(resolution.family, config, &key, &rom)

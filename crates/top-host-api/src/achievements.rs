@@ -21,6 +21,8 @@ pub enum AchievementConsole {
     Sega32x = 10,
     /// Sega Master System and Power Base Converter (`RC_CONSOLE_MASTER_SYSTEM`).
     MasterSystem = 11,
+    /// Atari Lynx (`RC_CONSOLE_ATARI_LYNX` in the vendored `rc_consoles.h`).
+    AtariLynx = 13,
     /// Neo Geo Pocket / Pocket Color (`RC_CONSOLE_NEOGEO_POCKET`).
     NeoGeoPocket = 14,
     /// Sega Game Gear (`RC_CONSOLE_GAME_GEAR`).
@@ -80,6 +82,7 @@ mod tests {
         assert_eq!(AchievementConsole::SegaCd.console_id(), 9);
         assert_eq!(AchievementConsole::Sega32x.console_id(), 10);
         assert_eq!(AchievementConsole::MasterSystem.console_id(), 11);
+        assert_eq!(AchievementConsole::AtariLynx.console_id(), 13);
         assert_eq!(AchievementConsole::NeoGeoPocket.console_id(), 14);
         assert_eq!(AchievementConsole::GameGear.console_id(), 15);
         assert_eq!(AchievementConsole::Atari2600.console_id(), 25);

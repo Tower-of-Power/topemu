@@ -12,6 +12,8 @@ mod a2600;
 mod a2600_events;
 mod a2600_render;
 mod audio;
+mod gb_apu;
+mod gb_ppu;
 mod lspc;
 mod memory_search;
 mod neo_bus;
@@ -25,6 +27,8 @@ pub use a2600::*;
 pub use a2600_events::*;
 pub use a2600_render::*;
 pub use audio::*;
+pub use gb_apu::*;
+pub use gb_ppu::*;
 pub use lspc::*;
 pub use memory_search::*;
 pub use neo_bus::*;
@@ -331,6 +335,36 @@ pub struct ConsoleView {
     pub enabled: bool,
     pub lines: alloc::sync::Arc<[ConsoleLine]>,
     pub dropped: u64,
+}
+
+/// Opt-in Game Boy homebrew debug console settings (`ld b,b` source
+/// breakpoints and `ld d,d` debug messages).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct GbConsoleConfig {
+    /// Stop execution on SM83 `ld b,b` (`$40`) source breakpoints.
+    pub ld_bb_break: bool,
+    /// Capture and decode `ld d,d` (`$52`) homebrew debug messages.
+    pub ld_dd_messages: bool,
+}
+
+impl GbConsoleConfig {
+    /// Both `ld b,b` breakpoints and `ld d,d` debug messages disabled.
+    pub const OFF: Self = Self {
+        ld_bb_break: false,
+        ld_dd_messages: false,
+    };
+
+    /// Both `ld b,b` breakpoints and `ld d,d` debug messages enabled.
+    pub const ALL: Self = Self {
+        ld_bb_break: true,
+        ld_dd_messages: true,
+    };
+
+    /// True when either homebrew debug hook is enabled.
+    #[must_use]
+    pub const fn any(self) -> bool {
+        self.ld_bb_break || self.ld_dd_messages
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1409,6 +1443,35 @@ pub trait Probe {
         Err(DebugError::Unsupported)
     }
 
+    /// Whether this probe offers the Game Boy APU viewer.
+    fn gb_apu_supported(&self) -> bool {
+        false
+    }
+
+    /// Read live channel latches and retained oscilloscope samples.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` without a Game Boy APU and `Refused` under integrity.
+    fn gb_apu_view(&self) -> Result<GbApuView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Set the mute/solo mix for host audio.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` without a Game Boy APU and `Refused` under integrity.
+    fn set_gb_apu_mix(&mut self, _mix: GbApuMix) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Enable or disable retained per-channel oscilloscope sampling.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` without a Game Boy APU and `Refused` under integrity.
+    fn set_gb_apu_scope(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
     /// Length of a physical debugger memory view in bytes, when supported.
     fn memory_len(&self, _space: AddressSpace) -> Option<u64> {
         None
@@ -1685,6 +1748,20 @@ pub trait Probe {
     /// # Errors
     /// Returns an error if the `KDebug` console is unavailable or admission is refused.
     fn clear_kdebug_console(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// Active Game Boy homebrew debug console configuration, if supported.
+    fn gb_console_config(&self) -> Option<GbConsoleConfig> {
+        None
+    }
+    /// Configure opt-in Game Boy homebrew debug hooks (`ld b,b` breakpoints and
+    /// `ld d,d` debug messages). Disabling both clears retained console history
+    /// and restores zero-cost execution.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes or `Refused` when detached or under
+    /// an integrity claim.
+    fn set_gb_console(&mut self, _config: GbConsoleConfig) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
     /// Resolve a byte in a debugger memory view to its last-writer query key.
@@ -2168,6 +2245,19 @@ pub trait Probe {
     fn clear_ngp_profiler(&mut self) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
+    /// Whether this probe provides the Game Boy PPU viewers.
+    fn gb_ppu_supported(&self) -> bool {
+        false
+    }
+
+    /// Read the Game Boy PPU memory and registers at the current cut.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes or `Refused` when debugging is unavailable.
+    fn gb_ppu_view(&self) -> Result<GbPpuView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
     /// Whether this probe has the Pocket hardware viewers.
     ///
     /// This is the cheap check the panel list uses. [`Self::ngp_view`] copies the chips.
@@ -2550,6 +2640,43 @@ pub mod snes {
     ];
     pub const DEBUGGER: SourceId = SourceId(18);
     pub const SDSP: SourceId = SourceId(19);
+    pub const SA1: SourceId = SourceId(20);
+    pub const SA1_LOGICAL: AddressSpace = AddressSpace(11);
+    pub const SA1_IRAM: AddressSpace = AddressSpace(12);
+    pub const SA1_BWRAM: AddressSpace = AddressSpace(13);
     pub const CPU_MASK: TraceCpuMask = TraceCpuMask::from_bits(1 << 4);
     pub const SMP_MASK: TraceCpuMask = TraceCpuMask::from_bits(1 << 5);
+    pub const SA1_MASK: TraceCpuMask = TraceCpuMask::from_bits(1 << 6);
+}
+
+/// 65SC02, Suzy, and Mikey sources, address spaces, and CPU masks of the native Atari Lynx probe (`#414`).
+pub mod lynx {
+    use super::{AddressSpace, SourceId, TraceCpuMask};
+
+    /// 65SC02 CPU inside Mikey (`master == 0`).
+    pub const CPU: SourceId = SourceId(0);
+    /// Suzy sprite blitter and math coprocessor (`master == 1`).
+    pub const SUZY: SourceId = SourceId(1);
+    /// Mikey timers, LCD DMA, audio, and ComLynx UART.
+    pub const MIKEY: SourceId = SourceId(2);
+
+    /// Logical 16-bit 65SC02 bus mapped through `MAPCTL` (side-effect-free).
+    pub const BUS: AddressSpace = AddressSpace(0);
+    /// Physical 64 KiB DRAM (`$0000..=$FFFF`), bypassing `MAPCTL` overlays.
+    pub const DRAM: AddressSpace = AddressSpace(1);
+    /// Direct Mikey MMIO register space (`$FD00..=$FDFF`, side-effect-free).
+    pub const MIKEY_REGS: AddressSpace = AddressSpace(2);
+    /// Direct Suzy MMIO register space (`$FC00..=$FCFF`, side-effect-free).
+    pub const SUZY_REGS: AddressSpace = AddressSpace(3);
+    /// 512-byte boot ROM image (`$FE00..=$FFFF`), when mounted.
+    pub const BOOT_ROM: AddressSpace = AddressSpace(4);
+    /// Raw cartridge ROM payload bytes (side-effect-free).
+    pub const CART_ROM: AddressSpace = AddressSpace(5);
+    /// Cartridge Bank-1 NVRAM / `LNX2` persistent RAM bytes.
+    pub const CART_NVRAM: AddressSpace = AddressSpace(6);
+    /// Serial Microwire `93Cxx` EEPROM bytes (side-effect-free).
+    pub const EEPROM: AddressSpace = AddressSpace(7);
+
+    /// Trace CPU mask selecting the Lynx 65SC02 CPU.
+    pub const CPU_MASK: TraceCpuMask = TraceCpuMask::from_bits(1 << 4);
 }

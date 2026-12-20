@@ -1453,8 +1453,10 @@ mod settings {
                     ui,
                     &SettingsModel {
                         enhanced_psg_running: None,
+                        ngcd_card_prep: None,
                         achievements: None,
                         master_volume: self.master_volume.clone(),
+                        audio_latency: None,
                         save_diagnostic_logs: None,
                         folders: None,
                         options: &self.schema,

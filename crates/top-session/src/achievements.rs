@@ -95,8 +95,8 @@ use top_core::{
 use top_host_api::{AchievementConsole, AchievementMemory};
 
 use crate::{
-    A2600Session, GgPairSession, MldSession, NGP_ACHIEVEMENT_LEN, NativeSession, NgcdSession,
-    NgpSession, SmsSession, SnesSession,
+    A2600Session, GgPairSession, LynxSession, MldSession, NGP_ACHIEVEMENT_LEN, NativeSession,
+    NgcdSession, NgpSession, SmsSession, SnesSession,
 };
 
 const SNES_WRAM_LEN: u32 = 0x2_0000;
@@ -413,6 +413,27 @@ impl AchievementMemory for A2600Session {
     }
 }
 
+/// The published `RetroAchievements` Atari Lynx map (ADR-0027 §11.3) exposes
+/// 64 KiB of physical DRAM at `$0000..=$FFFF`, bypassing the `MAPCTL` hardware
+/// and boot ROM overlays. Reads at speculative or incomplete cuts copy zero bytes.
+impl AchievementMemory for LynxSession {
+    fn achievement_console(&self) -> Option<AchievementConsole> {
+        Some(AchievementConsole::AtariLynx)
+    }
+
+    fn read_achievement_memory(&self, address: u32, out: &mut [u8]) -> usize {
+        let Ok(start) = usize::try_from(address) else {
+            return 0;
+        };
+        let Some(remaining) = self.confirmed_lynx_ram().and_then(|ram| ram.get(start..)) else {
+            return 0;
+        };
+        let count = out.len().min(remaining.len());
+        out[..count].copy_from_slice(&remaining[..count]);
+        count
+    }
+}
+
 impl AchievementMemory for NgcdSession {
     fn achievement_console(&self) -> Option<AchievementConsole> {
         Some(AchievementConsole::NeoGeoCd)
@@ -475,6 +496,140 @@ mod tests {
         read_with,
     };
     use alloc::vec;
+
+    fn run_lynx_ra_frame(session: &mut crate::LynxSession, phase: top_host_api::ExecutionPhase) {
+        use top_host_api::{
+            AudioSink, CoreSession, Effect, EffectSink, ExecutionPhase, FrameOutputs, PcmBatch,
+            RunControl, RunOutcome, VideoOut,
+        };
+
+        struct Discard;
+
+        impl AudioSink for Discard {
+            fn push(&mut self, _: PcmBatch<'_>) {}
+        }
+
+        impl EffectSink for Discard {
+            fn stage(&mut self, _: Effect) {}
+        }
+
+        let control = RunControl {
+            video: phase == ExecutionPhase::Retained,
+            audio: false,
+            audio_never_needed: false,
+            phase,
+        };
+        let mut out = FrameOutputs {
+            video: VideoOut::None,
+            audio: &mut Discard,
+            effects: &mut Discard,
+        };
+        assert_eq!(session.run_frame(control, &mut out), RunOutcome::FrameDone);
+    }
+
+    #[test]
+    fn lynx_ra_memory_map_reads_confirmed_dram() {
+        use core::num::{NonZeroU8, NonZeroU64};
+        use top_core::{
+            cartridge::lynx::{ResolveOptions, resolve},
+            lynx::{LynxBoot, LynxConfig, LynxModel},
+        };
+        use top_host_api::{
+            AchievementConsole, AchievementMemory, CoreSession, ExecutionPhase, HostEvent,
+            HostEventKind,
+        };
+
+        let image = vec![0x11; 65_536];
+        let cart = resolve(&image, ResolveOptions::default()).unwrap();
+        let mut boot = [0xea; 512];
+        let program = [
+            0xad, 0xb0, 0xfc, // LDA JOYSTICK
+            0x29, 0x01, // AND #A
+            0xf0, 0xf9, // BEQ $FE00
+            0xa9, 0xa5, // LDA #$A5
+            0x85, 0x80, // STA $80
+            0x80, 0xfe, // BRA *
+        ];
+        boot[..program.len()].copy_from_slice(&program);
+        boot[0x1fc..0x1fe].copy_from_slice(&0xfe00_u16.to_le_bytes());
+        let mut session = crate::LynxSession::boot(
+            &cart,
+            LynxConfig {
+                model: LynxModel::LynxI,
+                ..LynxConfig::default()
+            },
+            Some(LynxBoot::synthetic(boot)),
+            crate::LynxInitialSaves::default(),
+            None,
+            NonZeroU64::MIN,
+        )
+        .unwrap();
+        let overlays = [
+            (0xfc00, 0x11),
+            (0xfd00, 0x22),
+            (0xfe00, 0x33),
+            (0xfff9, 0x44),
+            (0xfffe, 0x55),
+            (0xffff, 0x66),
+        ];
+        for (address, value) in overlays {
+            session.system.lynx_write_dram(address, value);
+        }
+        session.system.lynx_write_dram(0x80, 0x5a);
+        assert_eq!(session.system.lynx_peek(0xfff9), 0);
+        let before = session.state_hash().unwrap();
+        let cut = session.cut();
+        let claim = session.active_integrity_claim();
+        let writes = session.outside_writes();
+
+        let console = session.achievement_console();
+        assert_eq!(console, Some(AchievementConsole::AtariLynx));
+        assert_eq!(console.unwrap().console_id(), 13);
+        for (address, value) in overlays {
+            assert_ne!(session.system.lynx_peek(address), value);
+            assert_eq!(
+                session.read_achievement_byte(u32::from(address)),
+                Some(value)
+            );
+        }
+        let mut tail = [0x99; 3];
+        assert_eq!(session.read_achievement_memory(0xfffe, &mut tail), 2);
+        assert_eq!(tail, [0x55, 0x66, 0x99]);
+        for address in [0x1_0000, u32::MAX] {
+            assert_eq!(session.read_achievement_memory(address, &mut tail), 0);
+            assert_eq!(session.read_achievement_byte(address), None);
+        }
+        assert_eq!(tail, [0x55, 0x66, 0x99]);
+        assert_eq!(session.state_hash().unwrap(), before);
+        assert_eq!(session.cut(), cut);
+        assert_eq!(session.active_integrity_claim(), claim);
+        assert_eq!(session.outside_writes(), writes);
+
+        // The pad edge falls into the prediction after the first retained cut.
+        session.set_run_ahead(NonZeroU8::new(1)).unwrap();
+        session
+            .push_event(HostEvent {
+                at: Some(session.system.next_frame_cut()),
+                kind: HostEventKind::Pad {
+                    port: 0,
+                    buttons: 1 << 8,
+                },
+            })
+            .unwrap();
+        run_lynx_ra_frame(&mut session, ExecutionPhase::Retained);
+        assert_eq!(session.read_achievement_byte(0x80), Some(0x5a));
+
+        let mut checkpoint = session.checkpoint().unwrap();
+        run_lynx_ra_frame(&mut session, ExecutionPhase::Speculative);
+        assert_eq!(session.system.lynx_ram()[0x80], 0xa5);
+        assert_eq!(session.read_achievement_memory(0x80, &mut tail), 0);
+        assert_eq!(tail, [0x55, 0x66, 0x99]);
+        assert_eq!(session.read_achievement_byte(0x80), None);
+        session.restore_checkpoint(&mut checkpoint).unwrap();
+        assert_eq!(session.read_achievement_byte(0x80), Some(0x5a));
+        run_lynx_ra_frame(&mut session, ExecutionPhase::Retained);
+        assert_eq!(session.read_achievement_byte(0x80), Some(0xa5));
+    }
 
     #[test]
     fn md_swaps_work_ram_and_keeps_save_ram_linear_across_seam() {

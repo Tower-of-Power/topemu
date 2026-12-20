@@ -97,8 +97,10 @@ fn model<'a>(
         cartridge: None,
         playback: None,
         master_volume: None,
+        audio_latency: None,
         save_diagnostic_logs: None,
         enhanced_psg_running: None,
+        ngcd_card_prep: None,
         achievements: None,
         audience: top_ui::shell::Audience::default(),
     }
@@ -1180,8 +1182,10 @@ impl SettingsFixture {
                 muted: false,
                 readout: MASTER_VOLUME.into(),
             }),
+            audio_latency: None,
             save_diagnostic_logs: Some(false),
             enhanced_psg_running: None,
+            ngcd_card_prep: None,
             achievements: Some(&self.achievements),
             audience: top_ui::shell::Audience::Player,
         }
