@@ -156,6 +156,52 @@ impl TdoPbusState {
         (slot.device != Device::Empty).then_some(slot.command)
     }
 
+    /// Incoming bit index within the currently latched chain.
+    #[must_use]
+    pub const fn incoming_bit_index(&self) -> u16 {
+        self.incoming_bit
+    }
+
+    /// The current mixed transmit/receive word and raw outgoing history.
+    #[must_use]
+    pub const fn peek_wire(&self) -> (u32, &[u32; OUT_WORDS]) {
+        (self.shift_word, &self.outgoing)
+    }
+
+    /// Whether the next serial edge is the device `Load` pulse.
+    #[must_use]
+    pub fn load_pending(&self) -> bool {
+        self.phase == Phase::Load
+    }
+
+    /// Current host input encoded as a preview packet. The light-gun
+    /// optical hit is determined only by the actual `Load` and beam timing.
+    /// Returns device code, valid packet length and the padded packet.
+    #[must_use]
+    pub fn peek_live_packet(&self, slot: usize) -> Option<(u8, usize, [u8; PACKET_BYTES])> {
+        let mut host = *self.host.get(slot)?;
+        Some((
+            host.device as u8,
+            host.device.input_bytes(),
+            host.load(None),
+        ))
+    }
+
+    /// Latched device code, valid packet length and padded input packet.
+    #[must_use]
+    pub fn peek_latched_packet(&self, slot: usize) -> Option<(u8, usize, [u8; PACKET_BYTES])> {
+        let slot = self.latched.get(slot)?;
+        Some((slot.device as u8, slot.device.input_bytes(), slot.packet))
+    }
+
+    /// Pending aim target, armed target, and captured hit in gun counter units.
+    #[must_use]
+    pub fn peek_gun_counters(&self, slot: usize) -> Option<[Option<u32>; 3]> {
+        let host = self.host.get(slot)?;
+        let latched = self.latched.get(slot)?;
+        Some([host.gun_target, latched.gun.armed, latched.gun.hit])
+    }
+
     pub(super) const fn frame_open(&self) -> bool {
         self.frame_open
     }

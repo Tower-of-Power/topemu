@@ -14,6 +14,7 @@ mod tools;
 mod view;
 pub use tools::neo_system::NeoSystemPanel;
 pub use tools::tdo_audio::TdoAudioPanel;
+pub use tools::tdo_system::TdoSystemPanels;
 pub use tools::ym2610::Ym2610Panel;
 pub use view::{View, ViewRequest};
 
