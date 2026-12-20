@@ -894,16 +894,7 @@ impl CdPlayView<'_> {
             &mut self.c.pac.as_mut().unwrap().sound.inputs,
             self.config.drive.0,
             changes.drain(..).map(|(at, levels)| {
-                let epoch = match at.domain {
-                    top_time::DomainId::Md => super::MD_EPOCH,
-                    top_time::DomainId::Cd => self.config.epoch,
-                    top_time::DomainId::Drive => self.config.drive.0,
-                    top_time::DomainId::Ngcd
-                    | top_time::DomainId::Ngp
-                    | top_time::DomainId::NgMvs
-                    | top_time::DomainId::NgAes
-                    | top_time::DomainId::Gb => unreachable!(),
-                };
+                let epoch = self.config.epoch_at(at).expect("live PAC audio edge");
                 (at.edge, epoch, levels)
             }),
         );

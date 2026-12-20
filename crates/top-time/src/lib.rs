@@ -1,5 +1,24 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Absolute clock-domain edges and exact ordering (ADR-0002 §2).
+//!
+//! ## 3DO time grid
+//!
+//! Discrete and Anvil boards share one integer grid per video standard.
+//! This layer models nominal timing and has no registers.
+//!
+//! 1. ARM and system-bus overclocks share the stock grid and the fixed DSPP
+//!    issue cadence. The admitted ratios and grid periods follow \[1].
+//! 2. Live edges exclude the terminal horizon. Field and sector deadlines
+//!    stay wide while primitive clocks and line-local offsets are bounded \[1].
+//!
+//! Known unknowns are the physical clock phase (U-1005) and raster detail
+//! (U-1006).
+//!
+//! ## References
+//!
+//! 1. `docs/adr/0026-3do-family.md:122–220`, adopted timing and wire contract.
+//! 2. `crates/top-core/src/tdo/board.rs:210–347`, nominal board clocks and
+//!    range audit. The ratios admitted here follow the ADR.
 #![no_std]
 #![forbid(unsafe_code)]
 
@@ -48,6 +67,8 @@ pub enum DomainId {
     NgAes = 6,
     /// Game Boy / Game Boy Color family board grid (ADR-0025): 2^24 Hz ticks.
     Gb = 7,
+    /// 3DO family board grid with a rate selected by video standard (ADR-0026).
+    Tdo = 8,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -57,6 +78,14 @@ pub struct Time {
 }
 
 impl Time {
+    #[must_use]
+    pub const fn tdo(edge: u64) -> Self {
+        Self {
+            domain: DomainId::Tdo,
+            edge,
+        }
+    }
+
     #[must_use]
     pub const fn gb(edge: u64) -> Self {
         Self {
@@ -383,32 +412,26 @@ impl DomainTimebase {
     pub const fn is_live(self, t: Time) -> bool {
         match t.domain {
             DomainId::Md => true,
-            DomainId::Ngcd | DomainId::Ngp | DomainId::NgMvs | DomainId::NgAes | DomainId::Gb => {
-                false
-            }
             DomainId::Cd => t.edge >= self.cd.edge_origin,
             DomainId::Drive => matches!(self.drive, Some(d) if t.edge >= d.0.edge_origin),
+            _ => false,
         }
     }
 
     fn rational(self, t: Time) -> (u128, u128) {
         match t.domain {
             DomainId::Md => (t.edge.into(), 1),
-            DomainId::Ngcd | DomainId::Ngp | DomainId::NgMvs | DomainId::NgAes | DomainId::Gb => {
-                unreachable!("foreign time on the Sega grid")
-            }
             DomainId::Cd => self.cd.rational(t.edge),
             DomainId::Drive => self.drive.expect("live drive domain").0.rational(t.edge),
+            _ => unreachable!("foreign time on the Sega grid"),
         }
     }
 
     fn align(self, clock: &ClockDef, at: Time, strict: bool) -> u64 {
         assert!(self.is_live(at), "timestamp outside the Sega grid");
         assert!(
-            !matches!(
-                clock.domain,
-                DomainId::Ngcd | DomainId::Ngp | DomainId::NgMvs | DomainId::NgAes | DomainId::Gb
-            ) && (clock.domain != DomainId::Drive || self.drive.is_some()),
+            matches!(clock.domain, DomainId::Md | DomainId::Cd)
+                || clock.domain == DomainId::Drive && self.drive.is_some(),
             "clock outside the Sega grid"
         );
         if clock.domain == at.domain {
@@ -418,9 +441,6 @@ impl DomainTimebase {
         let phase = u128::from(clock.phase);
         let (num, den) = match clock.domain {
             DomainId::Md => self.rational(at),
-            DomainId::Ngcd | DomainId::Ngp | DomainId::NgMvs | DomainId::NgAes | DomainId::Gb => {
-                unreachable!("foreign clock on the Sega grid")
-            }
             DomainId::Cd | DomainId::Drive => {
                 let epoch = if clock.domain == DomainId::Cd {
                     self.cd
@@ -438,6 +458,7 @@ impl DomainTimebase {
                 let num = u128::from(epoch.num) * at_den;
                 (u128::from(epoch.edge_origin) * num + (target - origin), num)
             }
+            _ => unreachable!("foreign clock on the Sega grid"),
         };
         if num < phase * den {
             return u64::from(clock.phase);
@@ -856,6 +877,318 @@ impl Timebase for GbTimebase {
     }
 }
 
+/// Video standard that selects a native 3DO reference grid (ADR-0026).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TdoStandard {
+    Ntsc,
+    Pal,
+}
+
+/// Single-domain integer grid shared by discrete and Anvil 3DO boards of one
+/// video standard. Edges are relative to zero and live below [`Self::HORIZON`].
+///
+/// The clock periods follow ADR-0026's nominal profiles. Physical clock
+/// phase (U-1005) and raster cadence details (U-1006) remain open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TdoTimebase {
+    standard: TdoStandard,
+}
+
+impl TdoTimebase {
+    /// Exclusive terminal edge; live timestamps satisfy `edge < HORIZON`.
+    pub const HORIZON: u64 = u64::MAX;
+    /// Largest admitted primitive `ClockDef` period (PAL 44.1 kHz).
+    pub const MAX_CLOCK_PERIOD: u32 = 354_000_000;
+    /// Largest admitted `FieldCut::line_ticks` (PAL 944-dot line).
+    pub const MAX_LINE_TICKS: u32 = 999_129_600;
+    /// Largest admitted dot period (`Span::period` / `SourceSpan::period`).
+    pub const MAX_DOT_PERIOD: u32 = 1_058_400;
+    /// Maximum dots per line span (PAL 944-dot line).
+    pub const MAX_SPAN_DOTS: u16 = 944;
+    /// Maximum total pixel codes per field (`313 * 944`).
+    pub const MAX_FIELD_CODES: u32 = 313 * Self::MAX_SPAN_DOTS as u32;
+
+    #[must_use]
+    pub const fn new(standard: TdoStandard) -> Self {
+        Self { standard }
+    }
+
+    #[must_use]
+    pub const fn standard(self) -> TdoStandard {
+        self.standard
+    }
+
+    const fn select<T: Copy>(self, ntsc: T, pal: T) -> T {
+        match self.standard {
+            TdoStandard::Ntsc => ntsc,
+            TdoStandard::Pal => pal,
+        }
+    }
+
+    #[must_use]
+    pub const fn ticks_per_second(self) -> u64 {
+        self.select(264_600_000_000, 15_611_400_000_000)
+    }
+
+    /// System oscillator S (50 MHz in both standards).
+    #[must_use]
+    pub const fn system_root(self) -> u32 {
+        self.select(5_292, 312_228)
+    }
+
+    /// Stock B period and fixed DSPP issue period.
+    #[must_use]
+    pub const fn dspp(self) -> u32 {
+        2 * self.system_root()
+    }
+
+    /// Unstretched stock ARM60 period.
+    #[must_use]
+    pub const fn arm60(self) -> u32 {
+        2 * self.dspp()
+    }
+
+    /// Video oscillator period, including the Anvil NTSC root.
+    #[must_use]
+    pub const fn video_root(self, anvil: bool) -> u32 {
+        self.select(if anvil { 5_390 } else { 10_780 }, 264_600)
+    }
+
+    #[must_use]
+    pub const fn video_bus(self) -> u32 {
+        self.dot() / 2
+    }
+
+    /// Encoder-input pixel period.
+    #[must_use]
+    pub const fn dot(self) -> u32 {
+        self.select(21_560, 1_058_400)
+    }
+
+    #[must_use]
+    pub const fn line(self) -> u32 {
+        self.select(780u32, 944) * self.dot()
+    }
+
+    #[must_use]
+    pub const fn half_line(self) -> u32 {
+        self.line() / 2
+    }
+
+    #[must_use]
+    pub const fn xaclk(self) -> u32 {
+        self.select(15_625, 921_875)
+    }
+
+    /// Stock DAC and CD-DA stereo pair period (44.1 kHz).
+    #[must_use]
+    pub const fn cdda_pair(self) -> u32 {
+        384 * self.xaclk()
+    }
+
+    /// Canonical stereo pair period (48 kHz).
+    #[must_use]
+    pub const fn output_pair(self) -> u32 {
+        self.select(5_512_500, 325_237_500)
+    }
+
+    #[must_use]
+    pub const fn field(self) -> u64 {
+        self.ticks_per_second() / self.select(60_000u64, 50) * self.select(1_001u64, 1)
+    }
+
+    /// Audio or data sector period at 75 sectors per second.
+    #[must_use]
+    pub const fn sector_75(self) -> u64 {
+        self.ticks_per_second() / 75
+    }
+
+    /// Data sector period at 150 sectors per second.
+    #[must_use]
+    pub const fn sector_150(self) -> u64 {
+        self.ticks_per_second() / 150
+    }
+
+    /// Unstretched ARM60 and effective MADAM/CLIO bus periods for an admitted
+    /// multiplier. The other clocks, including DSPP issue, keep their stock periods.
+    #[must_use]
+    pub fn arm_bus_periods(self, multiplier: Ratio) -> Option<(u32, u32)> {
+        let (p, q) = multiplier.parts();
+        let (p, q) = (u64::from(p), u64::from(q));
+        let divisor = gcd(p, q);
+        let bus = match (p / divisor, q / divisor) {
+            (1, 1) => self.dspp(),
+            (6, 5) => self.select(8_820, 520_380),
+            (3, 2) => self.select(7_056, 416_304),
+            (8, 5) => self.select(6_615, 390_285),
+            (9, 5) => self.select(5_880, 346_920),
+            (2, 1) => self.select(5_292, 312_228),
+            (3, 1) => self.select(3_528, 208_152),
+            (4, 1) => self.select(2_646, 156_114),
+            _ => return None,
+        };
+        Some((2 * bus, bus))
+    }
+
+    /// Validate raw primitive clock fields before constructing a [`ClockDef`].
+    #[must_use]
+    pub const fn valid_clock_fields(period: u64, phase: u64) -> bool {
+        period != 0 && period <= Self::MAX_CLOCK_PERIOD as u64 && phase < period
+    }
+
+    /// Validate a raw line length and line-local field cut before narrowing.
+    #[must_use]
+    pub const fn valid_field_cut(line_ticks: u64, offset: u64) -> bool {
+        line_ticks <= Self::MAX_LINE_TICKS as u64 && offset <= line_ticks
+    }
+
+    /// Validate the line-local extent of a frame span or source span before
+    /// narrowing. The start includes any retained prefix.
+    #[must_use]
+    pub const fn valid_span(line_ticks: u64, start: u64, count: u64, period: u64) -> bool {
+        if count > Self::MAX_SPAN_DOTS as u64 || period > Self::MAX_DOT_PERIOD as u64 {
+            return false;
+        }
+        // The caps above bound the product. The caller's start is still wide.
+        match start.checked_add(count * period) {
+            Some(end) => Self::valid_field_cut(line_ticks, end),
+            None => false,
+        }
+    }
+
+    /// Validate the total code count of a field before narrowing source indices.
+    #[must_use]
+    pub const fn valid_field_codes(count: u64) -> bool {
+        count <= Self::MAX_FIELD_CODES as u64
+    }
+
+    #[must_use]
+    pub const fn is_live(self, t: Time) -> bool {
+        matches!(t.domain, DomainId::Tdo) && t.edge < Self::HORIZON
+    }
+
+    /// Checked bounds for an ordered family-local interval `[from, target)`.
+    #[must_use]
+    pub const fn reference_bounds(self, from: Time, target: Time) -> Option<(u64, u64)> {
+        if self.is_live(from) && self.is_live(target) && from.edge <= target.edge {
+            Some((from.edge, target.edge))
+        } else {
+            None
+        }
+    }
+
+    /// Checked local deadline, rejecting foreign, terminal and overflowing edges.
+    #[must_use]
+    pub const fn checked_deadline(self, from: Time, delta: u64) -> Option<Time> {
+        if !self.is_live(from) {
+            return None;
+        }
+        let Some(end) = from.edge.checked_add(delta) else {
+            return None;
+        };
+        if end < Self::HORIZON {
+            Some(Time::tdo(end))
+        } else {
+            None
+        }
+    }
+
+    /// Strict reference successor within the live grid.
+    #[must_use]
+    pub const fn strict_successor(self, at: Time) -> Option<Time> {
+        self.checked_deadline(at, 1)
+    }
+
+    fn align(self, clock: &ClockDef, at: Time, strict: bool) -> u64 {
+        assert!(
+            self.is_live(at) && clock.domain == DomainId::Tdo && clock.phase < clock.period.get(),
+            "timestamp or clock outside the 3DO grid"
+        );
+        align_local(clock, at.edge, strict)
+    }
+}
+
+const _: () = {
+    assert!(TdoTimebase::MAX_CLOCK_PERIOD < u32::MAX);
+    assert!(TdoTimebase::MAX_LINE_TICKS < u32::MAX);
+    assert!(TdoTimebase::MAX_DOT_PERIOD < u32::MAX);
+    assert!(TdoTimebase::MAX_SPAN_DOTS < u16::MAX);
+    assert!(TdoTimebase::MAX_FIELD_CODES < u32::MAX);
+    let ntsc = TdoTimebase::new(TdoStandard::Ntsc);
+    let pal = TdoTimebase::new(TdoStandard::Pal);
+    assert!(pal.cdda_pair() == TdoTimebase::MAX_CLOCK_PERIOD);
+    assert!(pal.dot() == TdoTimebase::MAX_DOT_PERIOD);
+    assert!(pal.line() == TdoTimebase::MAX_LINE_TICKS);
+    let grids = [ntsc, pal];
+    let mut i = 0;
+    while i < grids.len() {
+        let grid = grids[i];
+        let periods = [
+            grid.system_root(),
+            grid.dspp(),
+            grid.arm60(),
+            grid.video_root(false),
+            grid.video_root(true),
+            grid.video_bus(),
+            grid.dot(),
+            grid.xaclk(),
+            grid.cdda_pair(),
+            grid.output_pair(),
+        ];
+        let mut j = 0;
+        while j < periods.len() {
+            assert!(TdoTimebase::valid_clock_fields(periods[j] as u64, 0));
+            j += 1;
+        }
+        i += 1;
+    }
+    assert!(TdoTimebase::valid_span(
+        ntsc.line() as u64,
+        0,
+        780,
+        ntsc.dot() as u64,
+    ));
+    assert!(TdoTimebase::valid_span(
+        pal.line() as u64,
+        0,
+        TdoTimebase::MAX_SPAN_DOTS as u64,
+        pal.dot() as u64,
+    ));
+};
+
+impl Timebase for TdoTimebase {
+    /// # Panics
+    /// Either timestamp is outside the live 3DO grid.
+    fn cmp(&self, a: Time, b: Time) -> Ordering {
+        assert!(
+            self.is_live(a) && self.is_live(b),
+            "timestamp outside the 3DO grid"
+        );
+        a.edge.cmp(&b.edge)
+    }
+
+    /// # Panics
+    /// The timestamp is outside the live 3DO grid, or the clock has a foreign
+    /// tag or an invalid phase.
+    fn align_up(&self, clock: &ClockDef, at: Time) -> u64 {
+        self.align(clock, at, false)
+    }
+
+    /// # Panics
+    /// The timestamp is outside the live 3DO grid, or the clock has a foreign
+    /// tag or an invalid phase.
+    fn align_after(&self, clock: &ClockDef, at: Time) -> u64 {
+        self.align(clock, at, true)
+    }
+
+    /// # Panics
+    /// The timestamp is outside the live 3DO grid.
+    fn to_ref_floor(&self, t: Time) -> u64 {
+        assert!(self.is_live(t), "timestamp outside the 3DO grid");
+        t.edge
+    }
+}
+
 fn align_local(clock: &ClockDef, edge: u64, strict: bool) -> u64 {
     let phase = u64::from(clock.phase);
     let period = u64::from(clock.period.get());
@@ -916,6 +1249,266 @@ impl Timebase for DomainTimebase {
         assert!(self.is_live(t), "timestamp outside the Sega grid");
         let (num, den) = self.rational(t);
         u64::try_from(num / den).unwrap_or(u64::MAX)
+    }
+}
+
+#[cfg(test)]
+mod tdo_tests {
+    extern crate std;
+
+    use super::*;
+    use std::panic::{RefUnwindSafe, catch_unwind};
+
+    const NTSC: TdoTimebase = TdoTimebase::new(TdoStandard::Ntsc);
+    const PAL: TdoTimebase = TdoTimebase::new(TdoStandard::Pal);
+    const FOREIGN: [DomainId; 8] = [
+        DomainId::Md,
+        DomainId::Cd,
+        DomainId::Drive,
+        DomainId::Ngcd,
+        DomainId::Ngp,
+        DomainId::NgMvs,
+        DomainId::NgAes,
+        DomainId::Gb,
+    ];
+    const CLOCK: ClockDef = ClockDef {
+        domain: DomainId::Tdo,
+        period: NonZeroU32::new(4).unwrap(),
+        phase: 1,
+        cost: Ratio::IDENTITY,
+    };
+
+    #[test]
+    fn domain_tags_are_append_only() {
+        for (tag, domain) in FOREIGN.into_iter().chain([DomainId::Tdo]).enumerate() {
+            assert_eq!(usize::from(domain as u8), tag);
+        }
+        assert_eq!(Time::tdo(42).edge_on(DomainId::Tdo), Ok(42));
+    }
+
+    #[test]
+    fn stock_periods_match_adr_0026() {
+        assert_eq!(NTSC.standard(), TdoStandard::Ntsc);
+        assert_eq!(PAL.standard(), TdoStandard::Pal);
+        assert_eq!(
+            (NTSC.ticks_per_second(), PAL.ticks_per_second()),
+            (264_600_000_000, 15_611_400_000_000)
+        );
+        assert_eq!((NTSC.system_root(), PAL.system_root()), (5_292, 312_228));
+        assert_eq!((NTSC.dspp(), PAL.dspp()), (10_584, 624_456));
+        assert_eq!((NTSC.arm60(), PAL.arm60()), (21_168, 1_248_912));
+        assert_eq!(
+            (NTSC.video_root(false), PAL.video_root(false)),
+            (10_780, 264_600)
+        );
+        assert_eq!(
+            (NTSC.video_root(true), PAL.video_root(true)),
+            (5_390, 264_600)
+        );
+        assert_eq!((NTSC.video_bus(), PAL.video_bus()), (10_780, 529_200));
+        assert_eq!((NTSC.dot(), PAL.dot()), (21_560, 1_058_400));
+        assert_eq!((NTSC.line(), PAL.line()), (16_816_800, 999_129_600));
+        assert_eq!(
+            (NTSC.half_line(), PAL.half_line()),
+            (8_408_400, 499_564_800)
+        );
+        assert_eq!((NTSC.xaclk(), PAL.xaclk()), (15_625, 921_875));
+        assert_eq!(
+            (NTSC.cdda_pair(), PAL.cdda_pair()),
+            (6_000_000, 354_000_000)
+        );
+        assert_eq!(
+            (NTSC.output_pair(), PAL.output_pair()),
+            (5_512_500, 325_237_500)
+        );
+        assert_eq!(
+            (NTSC.field(), PAL.field()),
+            (4_414_410_000, 312_228_000_000)
+        );
+        assert_eq!(
+            (NTSC.sector_75(), PAL.sector_75()),
+            (3_528_000_000, 208_152_000_000)
+        );
+        assert_eq!(
+            (NTSC.sector_150(), PAL.sector_150()),
+            (1_764_000_000, 104_076_000_000)
+        );
+    }
+
+    #[test]
+    fn only_admitted_arm_overclocks_scale_arm_and_bus() {
+        for (p, q, ntsc, pal) in [
+            (1, 1, (21_168, 10_584), (1_248_912, 624_456)),
+            (6, 5, (17_640, 8_820), (1_040_760, 520_380)),
+            (3, 2, (14_112, 7_056), (832_608, 416_304)),
+            (8, 5, (13_230, 6_615), (780_570, 390_285)),
+            (9, 5, (11_760, 5_880), (693_840, 346_920)),
+            (2, 1, (10_584, 5_292), (624_456, 312_228)),
+            (3, 1, (7_056, 3_528), (416_304, 208_152)),
+            (4, 1, (5_292, 2_646), (312_228, 156_114)),
+        ] {
+            let ratio = Ratio::new(p, q).unwrap();
+            assert_eq!(NTSC.arm_bus_periods(ratio), Some(ntsc));
+            assert_eq!(PAL.arm_bus_periods(ratio), Some(pal));
+        }
+        for grid in [NTSC, PAL] {
+            assert_eq!(
+                grid.arm_bus_periods(Ratio::new(12, 10).unwrap()),
+                grid.arm_bus_periods(Ratio::new(6, 5).unwrap())
+            );
+            for (p, q) in [
+                (1, 2),
+                (3, 5),
+                (7, 10),
+                (4, 5),
+                (9, 10),
+                (11, 10),
+                (5, 1),
+                (12_001, 10_000),
+            ] {
+                assert_eq!(grid.arm_bus_periods(Ratio::new(p, q).unwrap()), None);
+            }
+        }
+    }
+
+    #[test]
+    fn validates_narrow_fields_before_conversion() {
+        let period = u64::from(TdoTimebase::MAX_CLOCK_PERIOD);
+        assert!(TdoTimebase::valid_clock_fields(period, period - 1));
+        assert!(!TdoTimebase::valid_clock_fields(period, period));
+        assert!(!TdoTimebase::valid_clock_fields(period + 1, 0));
+        assert!(!TdoTimebase::valid_clock_fields(0, 0));
+        assert!(!TdoTimebase::valid_clock_fields(u64::MAX, 0));
+
+        let line = u64::from(TdoTimebase::MAX_LINE_TICKS);
+        assert!(TdoTimebase::valid_field_cut(line, line));
+        assert!(!TdoTimebase::valid_field_cut(line, line + 1));
+        assert!(!TdoTimebase::valid_field_cut(line + 1, 0));
+        assert!(!TdoTimebase::valid_field_cut(10_990_425_600, 0));
+        assert!(!TdoTimebase::valid_field_cut(u64::MAX, 0));
+
+        let dot = u64::from(TdoTimebase::MAX_DOT_PERIOD);
+        let count = u64::from(TdoTimebase::MAX_SPAN_DOTS);
+        assert!(TdoTimebase::valid_span(line, 0, count, dot));
+        assert!(TdoTimebase::valid_span(line, dot, count - 1, dot));
+        assert!(!TdoTimebase::valid_span(line, 1, count, dot));
+        assert!(!TdoTimebase::valid_span(line, 0, count + 1, 1));
+        assert!(!TdoTimebase::valid_span(line, 0, 1, dot + 1));
+        assert!(!TdoTimebase::valid_span(line, 0, u64::MAX, dot));
+        assert!(!TdoTimebase::valid_span(line, 0, count, u64::MAX));
+        assert!(!TdoTimebase::valid_span(line, u64::MAX, count, dot));
+        assert!(TdoTimebase::valid_field_codes(295_472));
+        assert!(!TdoTimebase::valid_field_codes(295_473));
+        assert!(!TdoTimebase::valid_field_codes(u64::MAX));
+    }
+
+    #[test]
+    fn local_times_round_trip_and_alignment_saturates() {
+        for grid in [NTSC, PAL] {
+            let end = Time::tdo(u64::MAX - 1);
+            let horizon = Time::tdo(u64::MAX);
+            assert!(grid.is_live(end));
+            assert!(!grid.is_live(horizon));
+            for edge in [0, 1, 16, u64::MAX - 1] {
+                let at = Time::tdo(edge);
+                assert_eq!(grid.to_ref_floor(at), edge);
+                assert_eq!(grid.cmp(at, at), Ordering::Equal);
+            }
+            assert_eq!(grid.cmp(Time::tdo(0), end), Ordering::Less);
+            assert_eq!(grid.cmp(end, Time::tdo(0)), Ordering::Greater);
+            assert_eq!(
+                grid.reference_bounds(Time::tdo(3), Time::tdo(8)),
+                Some((3, 8))
+            );
+            assert_eq!(
+                grid.reference_bounds(Time::tdo(3), Time::tdo(3)),
+                Some((3, 3))
+            );
+            assert_eq!(grid.reference_bounds(Time::tdo(8), Time::tdo(3)), None);
+            assert_eq!(grid.reference_bounds(end, horizon), None);
+            assert_eq!(grid.reference_bounds(horizon, horizon), None);
+            assert_eq!(grid.checked_deadline(Time::tdo(3), 5), Some(Time::tdo(8)));
+            assert_eq!(grid.checked_deadline(end, 2), None);
+            assert_eq!(grid.checked_deadline(horizon, 0), None);
+            assert_eq!(grid.strict_successor(Time::tdo(3)), Some(Time::tdo(4)));
+            assert_eq!(grid.strict_successor(end), None);
+
+            for (edge, up, after) in [(0, 1, 1), (1, 1, 5), (2, 5, 5), (5, 5, 9)] {
+                assert_eq!(grid.align_up(&CLOCK, Time::tdo(edge)), up);
+                assert_eq!(grid.align_after(&CLOCK, Time::tdo(edge)), after);
+            }
+            assert_eq!(grid.align_up(&CLOCK, end), u64::MAX);
+            assert_eq!(grid.align_after(&CLOCK, end), u64::MAX);
+            let terminal = ClockDef { phase: 3, ..CLOCK };
+            assert_eq!(grid.align_up(&terminal, end), u64::MAX);
+            assert_eq!(grid.align_after(&terminal, end), u64::MAX);
+            let last_live = ClockDef { phase: 2, ..CLOCK };
+            assert_eq!(grid.align_up(&last_live, end), u64::MAX - 1);
+            assert_eq!(grid.align_after(&last_live, end), u64::MAX);
+        }
+    }
+
+    #[test]
+    fn foreign_and_terminal_times_are_rejected_before_fast_paths() {
+        let local = Time::tdo(4);
+        let horizon = Time::tdo(u64::MAX);
+        for grid in [NTSC, PAL] {
+            for invalid in FOREIGN
+                .into_iter()
+                .map(|domain| Time { domain, edge: 4 })
+                .chain([horizon])
+            {
+                assert!(!grid.is_live(invalid));
+                assert_eq!(grid.reference_bounds(invalid, local), None);
+                assert_eq!(grid.reference_bounds(local, invalid), None);
+                assert_eq!(grid.checked_deadline(invalid, 0), None);
+                assert!(catch_unwind(|| grid.to_ref_floor(invalid)).is_err());
+                assert!(catch_unwind(|| grid.align_up(&CLOCK, invalid)).is_err());
+                assert!(catch_unwind(|| grid.align_after(&CLOCK, invalid)).is_err());
+                for (a, b) in [(local, invalid), (invalid, local), (invalid, invalid)] {
+                    assert!(catch_unwind(|| grid.cmp(a, b)).is_err());
+                }
+            }
+            for domain in FOREIGN {
+                let clock = ClockDef { domain, ..CLOCK };
+                assert!(catch_unwind(|| grid.align_up(&clock, local)).is_err());
+                assert!(catch_unwind(|| grid.align_after(&clock, local)).is_err());
+            }
+            let bad_phase = ClockDef {
+                phase: CLOCK.period.get(),
+                ..CLOCK
+            };
+            assert!(catch_unwind(|| grid.align_up(&bad_phase, local)).is_err());
+            assert!(catch_unwind(|| grid.align_after(&bad_phase, local)).is_err());
+        }
+    }
+
+    #[test]
+    fn existing_timebases_reject_tdo_timestamps_and_clocks() {
+        let sega = DomainTimebase::new(Epoch::NTSC_CD);
+        let grids: [(&(dyn Timebase + RefUnwindSafe), Time); 6] = [
+            (&sega, Time::md(4)),
+            (&NgcdTimebase, Time::ngcd(4)),
+            (&NgpTimebase, Time::ngp(4)),
+            (&NeoGeoTimebase::MVS, Time::ng_mvs(4)),
+            (&NeoGeoTimebase::AES, Time::ng_aes(4)),
+            (&GbTimebase, Time::gb(4)),
+        ];
+        let foreign = Time::tdo(4);
+        for (grid, local) in grids {
+            for (a, b) in [(local, foreign), (foreign, local), (foreign, foreign)] {
+                assert!(catch_unwind(|| grid.cmp(a, b)).is_err());
+            }
+            assert!(catch_unwind(|| grid.to_ref_floor(foreign)).is_err());
+            let local_clock = ClockDef {
+                domain: local.domain,
+                ..CLOCK
+            };
+            for (clock, at) in [(&CLOCK, local), (&local_clock, foreign), (&CLOCK, foreign)] {
+                assert!(catch_unwind(|| grid.align_up(clock, at)).is_err());
+                assert!(catch_unwind(|| grid.align_after(clock, at)).is_err());
+            }
+        }
     }
 }
 
