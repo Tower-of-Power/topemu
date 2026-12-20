@@ -1055,7 +1055,7 @@ fn assert_tdo_chunk_layouts() {
             (*b"CLIO", 2, 0x032c_bd80_c1f7_56b2),
             (*b"DSPP", 1, 0x369f_b4a1_f2fa_564b),
             (*b"TXBS", 2, 0xdf34_da47_0354_c4ad),
-            (*b"TDRV", 2, 0x884f_784e_5a55_4f33),
+            (*b"TDRV", 3, 0x3692_cd71_61a6_ce09),
             (*b"TPBS", 2, 0x7da4_2e00_204b_0185),
             (*b"TAUD", 1, 0x17e8_ffe5_7231_fdf9),
         ]
@@ -1064,7 +1064,10 @@ fn assert_tdo_chunk_layouts() {
 
 #[test]
 fn tdo_board_identity() {
-    use top_core::tdo::{ROM_LEN, Tdo, TdoClockMultiplier, TdoConfig, TdoFirmware, TdoProfile};
+    use top_core::tdo::{
+        ROM_LEN, Tdo, TdoCdSpeed, TdoCelSpeed, TdoClockMultiplier, TdoConfig, TdoFirmware,
+        TdoProfile,
+    };
 
     assert_tdo_chunk_layouts();
 
@@ -1082,7 +1085,7 @@ fn tdo_board_identity() {
 
     let base = boot(TdoConfig::stock(TdoProfile::Fz1Usa), rom_a.clone(), None);
     let base_id = base.tdo_state_identity();
-    assert_eq!(base_id.1, 10);
+    assert_eq!(base_id.1, 11);
 
     let pal = boot(
         TdoConfig::stock(TdoProfile::Fz10EuropeAnvil),
@@ -1092,6 +1095,22 @@ fn tdo_board_identity() {
     let overclock = boot(
         TdoConfig {
             multiplier: TdoClockMultiplier::X2,
+            ..TdoConfig::stock(TdoProfile::Fz1Usa)
+        },
+        rom_a.clone(),
+        None,
+    );
+    let fast_cd = boot(
+        TdoConfig {
+            cd_speed: TdoCdSpeed::Fast8x,
+            ..TdoConfig::stock(TdoProfile::Fz1Usa)
+        },
+        rom_a.clone(),
+        None,
+    );
+    let fast_cel = boot(
+        TdoConfig {
+            cel_speed: TdoCelSpeed::Fast,
             ..TdoConfig::stock(TdoProfile::Fz1Usa)
         },
         rom_a.clone(),
@@ -1115,7 +1134,9 @@ fn tdo_board_identity() {
         rom_a.clone(),
         Some(vec![0xFF; ROM_LEN].into_boxed_slice()),
     );
-    for other in [&pal, &overclock, &reseeded, &alt_rom, &with_rom2] {
+    for other in [
+        &pal, &overclock, &fast_cd, &fast_cel, &reseeded, &alt_rom, &with_rom2,
+    ] {
         assert_ne!(base_id.0, other.tdo_state_identity().0);
     }
 

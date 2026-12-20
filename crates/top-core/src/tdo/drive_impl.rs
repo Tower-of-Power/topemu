@@ -11,12 +11,13 @@ use sha2::{Digest as _, Sha256};
 use top_state::{MemBlock, Pod, StateError};
 use top_time::TdoTimebase;
 
+use super::config::TdoCdSpeed;
 use crate::{CdMedia, CdTrack, Frame, MediaFault};
 
 /// Savestate chunk tag for the MEI CD-ROM drive.
 pub const DRIVE_CHUNK: [u8; 4] = *b"TDRV";
-/// Savestate chunk version for `TDRV` (v2 adds full MEI mechanism and transport).
-pub const DRIVE_VERSION: u16 = 2;
+/// Savestate chunk version for `TDRV` (v3 adds bounded-buffer overrun counter for Fast CD).
+pub const DRIVE_VERSION: u16 = 3;
 
 /// Companion `MemBlock` key under path `[5, 1, 0, 0]` for the 32 KiB staged
 /// sector ring buffer (ADR-0026).
@@ -317,7 +318,7 @@ pub enum DriveMotion {
     Paused = 6,
 }
 
-/// Scalar continuation for the native MEI CD-ROM drive (`TDRV` v2, path
+/// Scalar continuation for the native MEI CD-ROM drive (`TDRV` v3, path
 /// `[5, 1, 0, 0]`).
 ///
 /// Staged read sector bytes live in the companion 32 KiB `MemBlock` at
@@ -404,6 +405,8 @@ pub struct MeiDriveState {
     pub pending_tray_op: u8,
     #[id(37)]
     pub pending_tray_at: u64,
+    #[id(38)]
+    pub read_overruns: u32,
 }
 
 impl MeiDriveState {
@@ -454,6 +457,7 @@ impl MeiDriveState {
             play_generation: 0,
             pending_tray_op: TRAY_OP_NONE,
             pending_tray_at: 0,
+            read_overruns: 0,
         }
     }
 
@@ -587,38 +591,86 @@ impl MeiDriveState {
 pub struct MeiDrive {
     state: MeiDriveState,
     disc: Option<TdoDisc>,
+    cd_speed: TdoCdSpeed,
 }
 
 impl MeiDrive {
-    /// Initializes a cold closed, empty MEI drive.
+    /// Initializes a cold closed, empty MEI drive at native speed.
     #[must_use]
     pub const fn power_on() -> Self {
         Self {
             state: MeiDriveState::power_on(false),
             disc: None,
+            cd_speed: TdoCdSpeed::Native,
         }
     }
 
-    /// Initializes a cold closed MEI drive with `disc` loaded and spinning.
+    /// Initializes a cold closed MEI drive with `disc` loaded and spinning at native speed.
     #[must_use]
     pub fn power_on_with_disc(disc: TdoDisc) -> Self {
         Self {
             state: MeiDriveState::power_on(true),
             disc: Some(disc),
+            cd_speed: TdoCdSpeed::Native,
         }
     }
 
-    /// Constructs a drive from validated scalar state and optional disc backing.
+    /// Initializes a cold closed MEI drive with optional `disc` and `cd_speed`.
+    #[must_use]
+    pub fn power_on_with_speed(disc: Option<TdoDisc>, cd_speed: TdoCdSpeed) -> Self {
+        Self {
+            state: MeiDriveState::power_on(disc.is_some()),
+            disc,
+            cd_speed,
+        }
+    }
+
+    /// Constructs a drive from validated scalar state and optional disc backing at native speed.
     ///
     /// # Errors
     /// Returns [`StateError::InvalidScalar`] if `state` violates queue, cursor,
     /// generation, or disc-extent invariants.
     pub fn from_state(state: MeiDriveState, disc: Option<TdoDisc>) -> Result<Self, StateError> {
+        Self::from_state_with_speed(state, disc, TdoCdSpeed::Native)
+    }
+
+    /// Constructs a drive from validated scalar state, optional disc backing, and `cd_speed`.
+    ///
+    /// # Errors
+    /// Returns [`StateError::InvalidScalar`] if `state` violates queue, cursor,
+    /// generation, or disc-extent invariants.
+    pub fn from_state_with_speed(
+        state: MeiDriveState,
+        disc: Option<TdoDisc>,
+        cd_speed: TdoCdSpeed,
+    ) -> Result<Self, StateError> {
         let (has_disc, lead_out) = disc
             .as_ref()
             .map_or((false, 0), |mounted| (true, mounted.lead_out()));
         state.validate_with_disc(has_disc, lead_out)?;
-        Ok(Self { state, disc })
+        Ok(Self {
+            state,
+            disc,
+            cd_speed,
+        })
+    }
+
+    /// Returns the construction-bound CD-ROM data speed policy.
+    #[must_use]
+    pub const fn cd_speed(&self) -> TdoCdSpeed {
+        self.cd_speed
+    }
+
+    /// Passive read of whether bounded 32 KiB buffer backpressure is currently active.
+    #[must_use]
+    pub const fn peek_read_stalled(&self) -> bool {
+        self.state.read_stalled
+    }
+
+    /// Passive read of cumulative bounded-buffer overrun / backpressure stall events.
+    #[must_use]
+    pub const fn peek_read_overruns(&self) -> u32 {
+        self.state.read_overruns
     }
 
     /// Replaces drive scalar state after validating against the current disc.
@@ -779,6 +831,7 @@ impl MeiDrive {
         self.state.cmd_len = 0;
         self.state.attention = false;
         self.state.last_sense = SENSE_RESET;
+        self.state.read_overruns = 0;
     }
 
     /// Deadline of the next scheduled host tray event, if any (ADR-0026 step 1).
@@ -863,8 +916,9 @@ impl MeiDrive {
         let wire_len = usize::from(self.state.read_wire_sector_len);
         let free = DRIVE_BUF_LEN.saturating_sub(usize::from(self.state.data_len));
         if free < wire_len {
-            // Bounded backpressure: retain unread sectors without overwrite.
+            // Bounded backpressure: retain unread sectors without overwrite and record overrun.
             self.state.read_stalled = true;
+            self.state.read_overruns = self.state.read_overruns.saturating_add(1);
             return;
         }
         let frame_idx = self.state.read_next_frame;
@@ -1649,10 +1703,11 @@ impl MeiDrive {
     }
 
     const fn optical_sector_period(&self, is_audio: bool, timebase: TdoTimebase) -> u64 {
-        if is_audio || !self.state.double_speed {
+        if is_audio {
             timebase.sector_75()
         } else {
-            timebase.sector_150()
+            self.cd_speed
+                .data_sector_period(self.state.double_speed, timebase)
         }
     }
 

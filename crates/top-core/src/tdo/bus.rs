@@ -309,10 +309,7 @@ impl TdoBus {
         let asic = config.profile.asic();
         let mut nvram = MemBlock::new(NVRAM_ID, MemClass::Durable, NVRAM_LEN);
         format_empty(&mut nvram);
-        let drive = match disc {
-            Some(mounted) => MeiDrive::power_on_with_disc(mounted),
-            None => MeiDrive::power_on(),
-        };
+        let drive = MeiDrive::power_on_with_speed(disc, config.cd_speed);
         let mut bus = Self {
             board: TdoBoardState::power_on(),
             dram: MemBlock::new(DRAM_ID, MemClass::Volatile, DRAM_LEN),
@@ -320,7 +317,10 @@ impl TdoBus {
             nvram,
             drive_buf: MemBlock::new(DRIVE_BUF_ID, MemClass::Volatile, DRIVE_BUF_LEN),
             sam: MemBlock::new(SAM_ID, MemClass::Volatile, SAM_MEM_LEN),
-            madam: Madam::power_on(asic.madam_revision()),
+            madam: Madam::power_on_with_cel_timing(
+                asic.madam_revision(),
+                config.cel_speed.madam_policy(),
+            ),
             clio: Clio::power_on(asic.clio_revision(), config.profile.clio_standard()),
             dspp: Dspp::power_on(),
             xbus: XbusFabric::power_on(),
