@@ -66,6 +66,8 @@ pub enum WorkspaceCommand {
     /// Pocket BIOS system-call log.
     NgpBios(bool),
     ClearNgpBios,
+    /// Configure opt-in Game Boy homebrew debug console hooks (`ld b,b` / `ld d,d`).
+    GbConsole(super::GbConsoleConfig),
 }
 
 impl WorkspaceCommand {
@@ -116,6 +118,7 @@ impl WorkspaceCommand {
             Self::NgpIterations(on) => probe.set_ngp_iterations(on),
             Self::NgpBios(on) => probe.set_ngp_bios_log(on),
             Self::ClearNgpBios => probe.clear_ngp_bios_log(),
+            Self::GbConsole(config) => probe.set_gb_console(config),
             Self::ClearRaster => probe.clear_vdp_raster_history(),
             Self::NeoBus(on) => probe.set_neo_bus(on),
             Self::ClearNeoBus => probe.clear_neo_bus(),

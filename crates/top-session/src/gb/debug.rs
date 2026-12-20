@@ -12,10 +12,10 @@ use top_core::{
     },
 };
 use top_host_api::{
-    AddressSpace, BeamPosition, DebugCpu, DebugError, ExecutionPhase, FrameOutputs, FreezeEntry,
-    LastWriter, ListingLine, Location, MutationOrigin, Probe, Register, RegisterPoke, Rule,
-    RuleHit, RuleId, RuleStatus, RunControl, RunOutcome, SourceId, StepUnit, StopReason, Time,
-    TranscriptView, VideoOut,
+    AddressSpace, BeamPosition, ConsoleView, DebugCpu, DebugError, ExecutionPhase, FrameOutputs,
+    FreezeEntry, GbConsoleConfig, LastWriter, ListingLine, Location, MutationOrigin, Probe,
+    Register, RegisterPoke, Rule, RuleHit, RuleId, RuleStatus, RunControl, RunOutcome, SourceId,
+    StepUnit, StopReason, Time, TranscriptView, VideoOut,
 };
 use top_probe::gb::{self as probe_gb, GbDisassembled};
 
@@ -946,6 +946,37 @@ impl Probe for GbSession {
     fn clear_freezes(&mut self) -> Result<(), DebugError> {
         self.admit_freeze()?;
         self.debug.clear_freezes();
+        Ok(())
+    }
+
+    fn kdebug_console(&self) -> Option<ConsoleView> {
+        self.admit_probe().ok()?;
+        Some(self.debug.console_view())
+    }
+
+    fn set_kdebug_console(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.admit_probe()?;
+        self.debug.set_console_config(if enabled {
+            GbConsoleConfig::ALL
+        } else {
+            GbConsoleConfig::OFF
+        });
+        Ok(())
+    }
+
+    fn clear_kdebug_console(&mut self) -> Result<(), DebugError> {
+        self.admit_probe()?;
+        self.debug.clear_console()
+    }
+
+    fn gb_console_config(&self) -> Option<GbConsoleConfig> {
+        self.admit_probe().ok()?;
+        Some(self.debug.console_config())
+    }
+
+    fn set_gb_console(&mut self, config: GbConsoleConfig) -> Result<(), DebugError> {
+        self.admit_probe()?;
+        self.debug.set_console_config(config);
         Ok(())
     }
 }

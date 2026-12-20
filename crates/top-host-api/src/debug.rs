@@ -329,6 +329,36 @@ pub struct ConsoleView {
     pub dropped: u64,
 }
 
+/// Opt-in Game Boy homebrew debug console settings (`ld b,b` source
+/// breakpoints and `ld d,d` debug messages).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct GbConsoleConfig {
+    /// Stop execution on SM83 `ld b,b` (`$40`) source breakpoints.
+    pub ld_bb_break: bool,
+    /// Capture and decode `ld d,d` (`$52`) homebrew debug messages.
+    pub ld_dd_messages: bool,
+}
+
+impl GbConsoleConfig {
+    /// Both `ld b,b` breakpoints and `ld d,d` debug messages disabled.
+    pub const OFF: Self = Self {
+        ld_bb_break: false,
+        ld_dd_messages: false,
+    };
+
+    /// Both `ld b,b` breakpoints and `ld d,d` debug messages enabled.
+    pub const ALL: Self = Self {
+        ld_bb_break: true,
+        ld_dd_messages: true,
+    };
+
+    /// True when either homebrew debug hook is enabled.
+    #[must_use]
+    pub const fn any(self) -> bool {
+        self.ld_bb_break || self.ld_dd_messages
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DeviceFault {
     pub source: SourceId,
@@ -1710,6 +1740,20 @@ pub trait Probe {
     /// # Errors
     /// Returns an error if the `KDebug` console is unavailable or admission is refused.
     fn clear_kdebug_console(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// Active Game Boy homebrew debug console configuration, if supported.
+    fn gb_console_config(&self) -> Option<GbConsoleConfig> {
+        None
+    }
+    /// Configure opt-in Game Boy homebrew debug hooks (`ld b,b` breakpoints and
+    /// `ld d,d` debug messages). Disabling both clears retained console history
+    /// and restores zero-cost execution.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes or `Refused` when detached or under
+    /// an integrity claim.
+    fn set_gb_console(&mut self, _config: GbConsoleConfig) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
     /// Resolve a byte in a debugger memory view to its last-writer query key.
