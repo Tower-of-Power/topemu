@@ -231,7 +231,7 @@ These steps require a live RetroAchievements account, real media supplied locall
   - Attempting save-state load, rewind, cheats, debugger writes, palette edits, GDB writes, or `RunField` returns an explicit refusal without dropping Hardcore.
   - Creating a save state succeeds without carrying Hardcore authority.
   - Rapid pause/resume hits `CommandError::PauseRateLimited` and shows remaining frames.
-  - Toggling `View → Game only (OBS)` hides overlays/toasts cleanly while leaving achievement evaluation active.
+  - Toggling `View → Hide interface (for capture)` hides overlays/toasts cleanly while leaving achievement evaluation active.
 - [ ] **`Warning: Unknown Emulator` & `User-Agent` check:** Before whitelisting, confirm server/UI shows `Warning: Unknown Emulator` as expected for an unapproved client and verify the exact wire header matches `TopEmu/<version> (<os>) rcheevos/12.5` (upstream `rc_version.h` omits `.0` when `RCHEEVOS_VERSION_PATCH == 0`).
 - [ ] **Patched-content check:** Load a soft-patched ROM (e.g., translation/hack) and confirm it hashes the resolved output bytes and never inherits the unpatched base game's set.
 - [ ] **Privacy, licensing & monetization package:** Confirm privacy policy link (direct RA communication only, no telemetry), `NOTICE` FOSS inventory (including vendored MIT `rcheevos 12.5.0`), and monetization disclosure (none / free MPL-2.0 software).

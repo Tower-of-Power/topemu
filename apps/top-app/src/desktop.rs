@@ -1238,7 +1238,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             .is_some_and(|cd| cd.reading.kind == top_ui::shell::DiscKind::X32Cd { exact: false })
         {
             self.show_notice(
-                "The 32X CD debugger requires Exact. Choose Exact under Machine in Game Settings, then reopen the disc.".into(),
+                "The 32X CD debugger requires Exact. Choose Exact under Machine in Game settings, then reopen the disc.".into(),
                 8.0,
             );
             return;

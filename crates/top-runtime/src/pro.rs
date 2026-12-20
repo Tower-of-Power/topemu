@@ -108,7 +108,7 @@ pub fn cartridge_model(
     let model = ProFpgaModel::from_sha1(digest.into());
     if model == ProFpgaModel::Ssf && !standard_pro {
         return Err(io::Error::other(format!(
-            "Unrecognized mega-pro.rbf (SHA-1 {digest:x}). Custom FPGA engines need a supported model. Only for standard SSF, select Mega EverDrive PRO in Game Settings."
+            "Unrecognized mega-pro.rbf (SHA-1 {digest:x}). Custom FPGA engines need a supported model. Only for standard SSF, select Mega EverDrive PRO in Game settings."
         )));
     }
     Ok(Some(model))
