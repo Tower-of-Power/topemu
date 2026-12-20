@@ -88,7 +88,7 @@
 //! `run_serial_with_sources` accepts separate MD and MARS frame sinks. Both use
 //! absolute MD reference ticks and the same exclusive run cut. The MARS sink
 //! receives 320 active dots per complete progressive active row, including blank
-//! bitmap rows. Each code has source ID 3 in bits 24–27. Runs can split inside a
+//! bitmap rows. Each code has source ID 3 in bits 24–30. Runs can split inside a
 //! row or a dot period at a debugger cut. Concatenating the timestamped dots
 //! across calls reproduces an uninterrupted capture. The first omitted active
 //! span is reported as U-0051 for unsupported raster phase or U-0055 for a
@@ -179,9 +179,10 @@ impl Capture {
         composite: &mut impl FrameSink,
         md_layer: &mut (impl FrameSink + ?Sized),
     ) {
-        let mars_times = self.spans.iter().flat_map(|(span, count)| {
-            (0..*count).map(|i| span.start + i as u64 * u64::from(span.period))
-        });
+        let mars_times = self
+            .spans
+            .iter()
+            .flat_map(|(span, count)| (0..*count).map(|i| span.start + i as u64 * span.period));
         let mut mars = mars_times.zip(&self.codes).peekable();
         let mut offset = 0;
         for (span, count) in md.spans {
@@ -196,7 +197,7 @@ impl Capture {
             }
             md_layer.span(span, row);
             for (i, code) in row.iter_mut().enumerate() {
-                let t = span.start + i as u64 * u64::from(span.period);
+                let t = span.start + i as u64 * span.period;
                 while mars.peek().is_some_and(|(start, _)| *start < t) {
                     mars.next();
                 }
@@ -230,7 +231,7 @@ impl Capture {
                     let span = Span {
                         raster: line,
                         start: self.cursor + (first * period - phase),
-                        period: dot,
+                        period,
                     };
                     let codes = &row[first as usize..last as usize];
                     self.codes.extend_from_slice(codes);
@@ -306,7 +307,7 @@ impl Video {
         }
         let mode = self.regs.line_mode & 3;
         let flags =
-            (SourceId::MarsVdp as u32) << 24 | u32::from(self.regs.line_mode & 0x80 != 0) << 20;
+            SourceId::MarsVdp.pixel_tag() | u32::from(self.regs.line_mode & 0x80 != 0) << 20;
         let mut pixels = [PixelCode(flags | (1 << 18)); 320];
         if mode == 0 {
             return Some(pixels);

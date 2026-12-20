@@ -31,6 +31,10 @@ mod state;
 mod video;
 
 pub mod witness;
+pub use chips::misc::{
+    MiscChipKind, Obc1, Rtc4513, RtcBootPolicy, RtcChipKind, RtcDirtyState, RtcPersistRecord, Sdd1,
+    SharpRtc, Spc7110,
+};
 pub use chips::sa1::Sa1Cycle;
 pub use dma::DmaChannel;
 pub use fault_probe::{FaultCell, FaultEvent, FaultProbe};

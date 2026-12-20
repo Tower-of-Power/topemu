@@ -24,6 +24,7 @@ use super::{
         bsx_st::{
             BsxBootError, BsxCartridge, BsxComposition, admit_base_rom, admit_stock_base_rom,
         },
+        misc::{MiscScalars, RtcBootPolicy, RtcDirtyState, RtcPersistRecord, rtc_kind},
         nec_dsp::{NecDsp, NecDspScalars, admit_canonical, admit_firmware},
         sa1::{IRAM_LEN, Sa1Scalars},
     },
@@ -43,6 +44,8 @@ pub(super) const WRAM_LEN: usize = 0x2_0000;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BootError {
     CartridgeExtent,
+    /// RTC seed does not match the installed clock or canonical record format.
+    RtcSeed,
     Ipl(IplError),
     NecFirmware(NecFirmwareError),
     Bsx(BsxBootError),
@@ -81,6 +84,7 @@ impl Stateful for Machine {
             _ => false,
         };
         if !gsu_valid
+            || !MiscScalars::valid(s.misc.as_ref(), mapper, board)
             || s.wram_addr >= 0x2_0000
             || s.refresh_remaining >= 40
             || s.line_start > s.master
@@ -217,8 +221,7 @@ impl System<Snes> {
     /// # Errors
     /// Refuses missing or invalid stock firmware, an ineligible open IPL,
     /// invalid cartridge extents or state layout.
-    // Power-on fills, cartridge extents and the resulting machine identity are assembled together.
-    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    #[allow(clippy::too_many_arguments)]
     pub fn snes_boot_with_ipl(
         board: Board,
         mapper: Mapper,
@@ -229,9 +232,42 @@ impl System<Snes> {
         request: IplRequest<'_>,
         mode: BootMode,
     ) -> Result<Self, BootError> {
+        Self::snes_boot_with_rtc(
+            board,
+            mapper,
+            rom,
+            sram_len,
+            power,
+            instance,
+            request,
+            mode,
+            RtcBootPolicy::FactoryCold,
+        )
+    }
+
+    /// Boot with an explicit cartridge RTC policy. The resolved calendar and
+    /// any deferred offline tick are initialized once, during construction.
+    ///
+    /// # Errors
+    /// Rejects invalid cartridge extents, IPL, RTC seed or state layout.
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    pub fn snes_boot_with_rtc(
+        board: Board,
+        mapper: Mapper,
+        rom: Box<[u8]>,
+        sram_len: usize,
+        power: PowerOnPolicy,
+        instance: NonZeroU64,
+        request: IplRequest<'_>,
+        mode: BootMode,
+        rtc: RtcBootPolicy,
+    ) -> Result<Self, BootError> {
         let (ipl, image) = ipl::resolve(request, mode).map_err(BootError::Ipl)?;
         if matches!(mapper, Mapper::Bsx { .. }) {
             return Err(BootError::Bsx(BsxBootError::CompositionRequired));
+        }
+        if !rtc.valid_for(rtc_kind(mapper)) {
+            return Err(BootError::RtcSeed);
         }
         if !mapper.accepts(rom.len(), sram_len) {
             return Err(BootError::CartridgeExtent);
@@ -249,6 +285,7 @@ impl System<Snes> {
         let mut state = Scalars {
             sa1: matches!(mapper, Mapper::Sa1 { .. }).then(Sa1Scalars::default),
             gsu: cart.gsu.as_ref().map(|_| super::GsuScalars::default()),
+            misc: MiscScalars::new(mapper, rtc),
             ..Scalars::default()
         };
         let mut sa1_iram = state.sa1.is_some().then(|| {
@@ -308,6 +345,7 @@ impl System<Snes> {
             sa1_iram,
             nec_dsp: None,
             bsx: None,
+            rtc_boot: rtc_kind(mapper).map(|_| rtc),
             media_digest,
             power,
         };
@@ -326,6 +364,26 @@ impl System<Snes> {
         .map_err(BootError::State)?;
         synced.set_cut(Time::snes_master(0));
         Ok(Self::new(synced))
+    }
+
+    /// The exact clock policy to reuse for deterministic replay, including any
+    /// one-shot offline delta. Absent on boards without a clock.
+    #[must_use]
+    pub const fn snes_rtc_boot_policy(&self) -> Option<RtcBootPolicy> {
+        self.machine.sys.rtc_boot
+    }
+
+    /// Snapshot the separate RTC battery payload and its flush generation.
+    #[must_use]
+    pub fn snes_rtc_persistence(&self) -> Option<(RtcPersistRecord, RtcDirtyState)> {
+        self.machine.sys.state.misc.as_ref()?.persistence()
+    }
+
+    /// Confirm only the generation captured by a completed durable write.
+    pub fn snes_confirm_rtc_flushed(&mut self, generation: u64) {
+        if let Some(chip) = &mut self.machine.sys.state.misc {
+            chip.confirm(generation);
+        }
     }
 
     /// Boot a SNES board with an LLE-verified NEC DSP (`DSP-1/1A/1B/2/3/4` or
@@ -460,6 +518,7 @@ impl System<Snes> {
             sa1_iram: None,
             nec_dsp: Some(nec_dsp),
             bsx: None,
+            rtc_boot: None,
             media_digest,
             power,
         };
@@ -609,6 +668,7 @@ impl System<Snes> {
             sa1_iram: None,
             nec_dsp: None,
             bsx: Some(bsx),
+            rtc_boot: None,
             media_digest,
             power,
         };
@@ -944,6 +1004,22 @@ impl Machine {
                         .to_le_bytes(),
                 )
                 .chain_update(id.clock_seed.utc_seconds.to_le_bytes());
+        }
+        if let Some(policy) = self.rtc_boot {
+            hasher.update(b"RTC");
+            match policy {
+                RtcBootPolicy::FactoryCold => hasher.update([0]),
+                RtcBootPolicy::FixedEpoch => hasher.update([1]),
+                RtcBootPolicy::ExplicitSeed {
+                    record,
+                    offline_elapsed_secs,
+                } => {
+                    hasher.update([2, record.version, record.chip as u8]);
+                    hasher.update(record.nibbles);
+                    hasher.update(record.subsecond_ticks.to_le_bytes());
+                    hasher.update(offline_elapsed_secs.to_le_bytes());
+                }
+            }
         }
         let digest = hasher.finalize();
         let mut identity = [0; 16];

@@ -9,6 +9,7 @@ use super::{
     cart::{Cartridge, Mapper, NecBusTarget, Select},
     chips::{
         bsx_st::{BsxCartridge, BsxScalars},
+        misc::{MiscScalars, RtcBootPolicy},
         nec_dsp::{NecDsp, NecDspScalars, instruction_budget_master},
         sa1::{Sa1Cycle, Sa1Scalars},
     },
@@ -92,6 +93,7 @@ pub struct Scalars {
     pub(super) sa1: Option<Sa1Scalars>,
     pub(super) nec_dsp: Option<NecDspScalars>,
     pub(super) gsu: Option<GsuScalars>,
+    pub(super) misc: Option<MiscScalars>,
     pub(super) bsx: Option<BsxScalars>,
 }
 
@@ -106,6 +108,7 @@ pod_struct!(Scalars {
     25 => sa1: Option<Sa1Scalars>,
     26 => nec_dsp: Option<NecDspScalars>,
     27 => gsu: Option<GsuScalars>,
+    29 => misc: Option<MiscScalars>,
     34 => bsx: Option<BsxScalars>,
 });
 
@@ -139,6 +142,7 @@ impl Default for Scalars {
             sa1: None,
             nec_dsp: None,
             gsu: None,
+            misc: None,
             bsx: None,
         }
     }
@@ -172,6 +176,7 @@ pub struct Machine {
     pub(super) bsx: Option<BsxCartridge>,
     pub(super) media_digest: [u8; 32],
     pub(super) power: top_state::file::PowerOn,
+    pub(super) rtc_boot: Option<RtcBootPolicy>,
 }
 
 impl Machine {
@@ -196,6 +201,14 @@ impl Machine {
                 .get(offset)
                 .copied()
                 .unwrap_or(self.state.mdr);
+        }
+        if let Some(value) = self
+            .state
+            .misc
+            .as_ref()
+            .and_then(|chip| chip.peek(&self.cart, address))
+        {
+            return value;
         }
         let reg = offset(address);
         if system_bank(address) {
@@ -342,6 +355,15 @@ impl Machine {
                 return value;
             }
         }
+        if let Some(value) = self
+            .state
+            .misc
+            .as_mut()
+            .and_then(|chip| chip.read(self.board, &self.cart, address))
+        {
+            self.state.mdr = value;
+            return value;
+        }
         if system_bank(address) {
             let reg = offset(address);
             if (0x2100..=0x213f).contains(&reg) {
@@ -445,6 +467,14 @@ impl Machine {
                 return None;
             }
         }
+        if self
+            .state
+            .misc
+            .as_mut()
+            .is_some_and(|chip| chip.write(self.board, &mut self.cart, address, data))
+        {
+            return None;
+        }
         if let Some(offset) = wram_offset(address) {
             let _ = self.wram.write(offset, &[data]);
         } else if system_bank(address) && (0x2000..=0x5fff).contains(&offset(address)) {
@@ -502,8 +532,7 @@ impl Machine {
                 .as_ref()
                 .is_some_and(GsuScalars::ram_conflict)
         }) {
-            let wrote = self.cart.sram.set(offset, data);
-            debug_assert!(wrote);
+            self.cart.write_sram(offset, data);
         }
         None
     }
@@ -607,6 +636,9 @@ impl Machine {
         video: &mut dyn PixelSink,
         hooks: H,
     ) {
+        if let Some(chip) = &mut self.state.misc {
+            chip.tick(self.board);
+        }
         if self.state.reset == Some(now) {
             self.reset(now);
             return;
@@ -791,6 +823,9 @@ impl Machine {
 
     fn reset(&mut self, now: u64) {
         let s = &mut self.state;
+        if let Some(chip) = &mut s.misc {
+            chip.reset();
+        }
         if let Some(gsu) = &mut s.gsu {
             *gsu = GsuScalars::default();
         }

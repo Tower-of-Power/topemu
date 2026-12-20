@@ -1442,8 +1442,8 @@ impl<H: Hooks, const PRO: bool> DotSink for Dots<'_, H, PRO> {
             let period = u32::from(period);
             if let Some((span, len)) = out.spans.last_mut()
                 && span.raster == line
-                && span.period == period
-                && span.start + (*len as u64) * u64::from(span.period) == at
+                && span.period == u64::from(period)
+                && span.start + (*len as u64) * span.period == at
             {
                 *len += count;
             } else {
@@ -1451,7 +1451,7 @@ impl<H: Hooks, const PRO: bool> DotSink for Dots<'_, H, PRO> {
                     Span {
                         raster: line,
                         start: at,
-                        period,
+                        period: u64::from(period),
                     },
                     count,
                 ));
@@ -2788,11 +2788,5 @@ fn hl_pending_uses_the_line_sinks_time_and_only_real_transitions() {
 #[test]
 fn current_clock_schema_is_registered() {
     let digest = top_state::file::layout::<TimingState>();
-    let row = alloc::format!("4d414348 6 {digest:016x}");
-    assert!(
-        include_str!("../../../../schema.lock")
-            .lines()
-            .any(|line| line == row),
-        "append schema: {row}"
-    );
+    top_state::file::assert_locked_layout(*b"MACH", 6, digest);
 }

@@ -5,7 +5,7 @@ use top_bus::av::PixelCode;
 
 use crate::Clio;
 use crate::state::{ClioStandard, LINE_MASK};
-use crate::vdlp::{VdlpDot, VdlpLine, VdlpState};
+use crate::vdlp::{TDO_CLIO_SOURCE_ID, VdlpDot, VdlpLine, VdlpState};
 
 const VINT_FIRST_DOT: u16 = 4;
 const VINT_LAST_DOT: u16 = 6;
@@ -252,26 +252,27 @@ impl Clio {
     }
 
     /// Renders and marks the current encoder dot using the supplied SAM and
-    /// overlay samples. Emits `PixelCode(0)` during blanking.
+    /// overlay samples. Emits tagged RGB888 blank during blanking (ADR-0030).
     #[must_use]
     pub fn render_current_dot(&mut self, input: VdlpDot) -> PixelCode {
+        let blank = PixelCode::rgb888(TDO_CLIO_SOURCE_ID, None);
         let code = if self.state.vdlp_line_active
             && !self.state.dot_emitted
             && self.state.hcnt >= self.state.vdlp_h_start
         {
-            self.state.vdlp.render_dot(input).unwrap_or(PixelCode(0))
+            self.state.vdlp.render_dot(input).unwrap_or(blank)
         } else {
-            PixelCode(0)
+            blank
         };
         self.state.dot_emitted = true;
         code
     }
 
-    /// Marks a blank (VBlank or HBlank) dot as emitted and returns `PixelCode(0)`.
+    /// Marks a blank (VBlank or HBlank) dot as emitted and returns tagged RGB888 blank.
     #[must_use]
     pub fn render_blank_dot(&mut self) -> PixelCode {
         self.state.dot_emitted = true;
-        PixelCode(0)
+        PixelCode::rgb888(TDO_CLIO_SOURCE_ID, None)
     }
 
     /// Advances `hcnt` across `dots` contiguous already-known blank dots on the

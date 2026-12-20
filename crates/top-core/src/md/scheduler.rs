@@ -76,10 +76,10 @@ const fn align_period(period: u64, edge: u64) -> u64 {
 }
 
 const fn align_clock(clock: top_time::ClockDef, edge: u64) -> u64 {
-    let phase = clock.phase as u64;
+    let phase = clock.phase;
     // Keep the two common divisors constant even with a runtime clock.
     let relative = edge.saturating_sub(phase);
-    phase.saturating_add(match clock.period.get() as u64 {
+    phase.saturating_add(match clock.period.get() {
         M => align_period(M, relative),
         Z => align_period(Z, relative),
         other => align_period(other, relative),
@@ -5319,13 +5319,7 @@ impl<E: PortResponses<N>, X: Exec, const N: usize, const SLOT: usize> Port<'_, '
                     self.extension
                         .response(route, req, at)
                         .unwrap_or_else(|| {
-                            timing(
-                                self.board,
-                                route,
-                                req,
-                                at,
-                                u64::from(self.clock().period.get()),
-                            )
+                            timing(self.board, route, req, at, self.clock().period.get())
                         })
                         .1
                 } else {
@@ -5334,13 +5328,8 @@ impl<E: PortResponses<N>, X: Exec, const N: usize, const SLOT: usize> Port<'_, '
                 let main_end = if req.master == SOUND && route.uses(Resource::Main) {
                     // The adapter receipt carries the outer Z80 cycle. Keep
                     // the MD main-bus overlap separate on this path as well.
-                    let (_, _, overlap) = timing(
-                        self.board,
-                        route,
-                        req,
-                        at,
-                        u64::from(self.clock().period.get()),
-                    );
+                    let (_, _, overlap) =
+                        timing(self.board, route, req, at, self.clock().period.get());
                     overlap
                         .zip(receipt.effect)
                         .map(|(end, effect)| end.max(effect))
@@ -5354,13 +5343,7 @@ impl<E: PortResponses<N>, X: Exec, const N: usize, const SLOT: usize> Port<'_, '
         };
         let (mut timing, charged, mut main_end, refresh_wait) = match response {
             Some((timing, charged, main_end)) => (timing, charged, main_end, 0),
-            None => timing_with_refresh(
-                self.board,
-                route,
-                req,
-                at,
-                u64::from(self.clock().period.get()),
-            ),
+            None => timing_with_refresh(self.board, route, req, at, self.clock().period.get()),
         };
         let fifo_wait = self.extension.fifo_wait(route, req);
         if fifo_wait {
@@ -5469,13 +5452,7 @@ impl<E: PortResponses<N>, X: Exec, const N: usize, const SLOT: usize> Port<'_, '
             self.measure_start(req, route, timing, at);
         }
         if req.master == SOUND && req.addr >= 0x8000 && route.uses(Resource::Main) {
-            let projected = self::timing(
-                self.board,
-                route,
-                req,
-                at,
-                u64::from(self.clock().period.get()),
-            );
+            let projected = self::timing(self.board, route, req, at, self.clock().period.get());
             let open_memory = timing.end.is_none()
                 && projected.0.end.is_some()
                 && ordinary_bank(route, req)

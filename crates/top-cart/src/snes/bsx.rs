@@ -344,6 +344,9 @@ impl BsxPackHeader {
 ///
 /// Returns `None` if `bytes` does not cover the header and emulation reset vector,
 /// or if `$xFD8` low nibble does not match `map_mode`.
+///
+/// # Panics
+/// Never panics by construction: `slice` is bounds-checked to `0x50` bytes before indexing.
 #[must_use]
 pub fn parse_bsx_pack_header(bytes: &[u8], map_mode: BsxPackMapMode) -> Option<BsxPackHeader> {
     let base = map_mode.header_offset();

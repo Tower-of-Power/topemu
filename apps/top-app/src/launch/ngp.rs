@@ -506,6 +506,7 @@ pub(super) fn stage(
         key: Some(key.clone()),
         choose_system,
         disc_choice: None,
+        lynx_geometry: None,
         problem: Box::new(problem),
     };
     let explicit = matches!(

@@ -2835,8 +2835,8 @@ impl Raster {
     pub(crate) const fn pbc_field_cut() -> FieldCut {
         FieldCut {
             raster: super::pbc::HEIGHT - 1,
-            offset: H32_TIMING.cut_offset as u32,
-            line_ticks: H32_TIMING.line_ticks as u32,
+            offset: H32_TIMING.cut_offset as u64,
+            line_ticks: H32_TIMING.line_ticks as u64,
         }
     }
 }
@@ -2854,8 +2854,8 @@ impl Raster {
         let timing = self.horizontal_timing();
         FieldCut {
             raster: self.active_lines() - 1,
-            offset: u32::from(timing.cut_offset),
-            line_ticks: u32::from(timing.line_ticks),
+            offset: u64::from(timing.cut_offset),
+            line_ticks: u64::from(timing.line_ticks),
         }
     }
 }

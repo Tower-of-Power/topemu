@@ -11,6 +11,7 @@ use super::{
             BsxAddressMap, BsxBootIdentity, BsxCartTarget, BsxCartridge, BsxScalars,
             decode_cart_target, decode_town_sram_offset,
         },
+        misc::{MiscMap, MiscScalars},
         nec_dsp::{NecBootIdentity, NecDsp},
         sa1::{HostMap, Sa1Scalars, Target},
     },
@@ -55,6 +56,7 @@ pub struct SnesAddressMap {
     sram_len: usize,
     sa1: Option<HostMap>,
     bsx: Option<BsxAddressMap>,
+    misc: Option<MiscMap>,
 }
 
 impl SnesAddressMap {
@@ -122,6 +124,19 @@ impl SnesAddressMap {
                     Some(BsxCartTarget::Hole) | None => SnesLogicalTarget::Unmapped,
                 },
             );
+        }
+        if let Some(map) = self.misc {
+            if map.device_port(self.mapper, address) {
+                return Some(SnesLogicalTarget::DevicePort);
+            }
+            if let Some(Select::Rom(offset)) = map.select(self.mapper, self.rom_len, address) {
+                return Some(SnesLogicalTarget::Rom(offset));
+            }
+        }
+        if super::chips::misc::static_sram(self.mapper, address).is_some_and(|offset| {
+            matches!(self.mapper, Mapper::Obc1 { .. }) && (0x1ff0..=0x1ff4).contains(&offset)
+        }) {
+            return Some(SnesLogicalTarget::DevicePort);
         }
         let ram_len = if matches!(self.nec_bus, Some(NecBusMap::Seta)) {
             0
@@ -291,6 +306,13 @@ impl System<Snes> {
             nec_bus: cart.nec_bus,
             rom_len: cart.rom.len(),
             sram_len: cart.sram.len(),
+            misc: self
+                .machine
+                .sys
+                .state
+                .misc
+                .as_ref()
+                .map(MiscScalars::mapping),
             sa1: self
                 .machine
                 .sys

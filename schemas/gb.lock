@@ -1,0 +1,3 @@
+# Append only. See docs/specs/STATE-FILE-FORMAT.md §5 for the row format.
+47424354 1 a22c65306d62473f
+# GBCT v2 adds tier-2 mapper state (HuC1/HuC3/TAMA5/MBC6/MMM01/unlicensed). Pin its digest in the consolidated M-GB check.

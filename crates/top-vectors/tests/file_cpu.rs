@@ -63,7 +63,7 @@ fn m68000_reset_sequence() {
         master: 0,
         clock: ClockDef {
             domain: DomainId::Md,
-            period: NonZeroU32::MIN,
+            period: core::num::NonZeroU64::MIN,
             phase: 0,
             cost: Ratio::IDENTITY,
         },

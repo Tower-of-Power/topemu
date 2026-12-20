@@ -214,3 +214,52 @@ pub fn mdplus_pairing(ui: &Ui, game: &str, cue: &str) -> Option<MdPlusAnswer> {
         .actions
         .or_else(|| shown.should_close.then_some(MdPlusAnswer::Cancel))
 }
+
+/// Ask the player to choose an explicit cartridge geometry for an unlisted
+/// raw `.lyx` image. Returns `Some(Some(index))` when a geometry is chosen,
+/// `Some(None)` on cancel/escape (leaving any running game untouched), and
+/// `None` while the dialog remains open.
+#[must_use]
+pub fn choose_lynx_geometry(
+    ui: &Ui,
+    title: &str,
+    body: &str,
+    detail: Option<&str>,
+    choices: &[String],
+) -> Option<Option<usize>> {
+    let mut picked = None;
+    let shown = Dialog::new(Id::unique("choose lynx geometry"), title)
+        .tone(Tone::Warning)
+        .description(body)
+        .show(
+            ui.ctx(),
+            |ui| {
+                ui.label(body);
+                if let Some(detail) = detail {
+                    ui.add_space(space::XS);
+                    ui.label(text::help(detail));
+                }
+                ui.add_space(space::SM);
+                for (index, label) in choices.iter().enumerate() {
+                    let button = if index == 0 {
+                        Button::primary(label)
+                    } else {
+                        Button::secondary(label)
+                    };
+                    if ui.add(button).clicked() {
+                        picked = Some(index);
+                    }
+                }
+            },
+            |ui| {
+                Dialog::focus_first(ui);
+                ui.add(Button::ghost(&t!("dialog-cancel")))
+                    .clicked()
+                    .then_some(None)
+            },
+        );
+    picked
+        .map(Some)
+        .or(shown.actions)
+        .or_else(|| shown.should_close.then_some(None))
+}

@@ -21,11 +21,10 @@ use top_time::{DomainId, NesTimebase, Time};
 use crate::System;
 
 use super::{
-    Nes, apu_stub,
+    NESC_CHUNK, NESC_VERSION, Nes, NesBoard, NesCartState, apu_stub,
     dma::DmaState,
     joy::JoyPortsState,
     machine::{NesBoardScalars, NesMachine, NesPowerOnError, RicohCpu},
-    nrom::NromCart,
     ppu_regs::PpuRegState,
     profile::{NesConfig, NesConsoleProfile, PowerOnRamPattern},
 };
@@ -54,6 +53,8 @@ pub struct NesScalars {
     pub mixer: Resampler,
     #[id(8)]
     pub expansion_sample: i16,
+    #[id(9)]
+    pub cart: top_cart::nes::NesCartState,
 }
 
 impl NesMachine {
@@ -68,6 +69,7 @@ impl NesMachine {
             dma: self.dma.state,
             mixer: self.mixer,
             expansion_sample: self.audio.held_sample(),
+            cart: self.cart.save_state(),
         }
     }
 }
@@ -105,6 +107,15 @@ impl Stateful for NesMachine {
         validate_receipt(&s.core, *config, cut.edge)
     }
 
+    fn get_positional<R: Get>(
+        &self,
+        scalars: &mut NesContinuation,
+        r: &mut R,
+    ) -> Result<(), StateError> {
+        scalars.get(r)?;
+        self.cart.validate_state(&scalars.core.cart)
+    }
+
     fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
         // Strictly ascending `(path, key)` order:
         // ([0,0,0,0], 1) < ([2,0,0,0], 1..=3) < ([3,0,0,0], 1..=2).
@@ -112,13 +123,11 @@ impl Stateful for NesMachine {
         f(&self.ppu.ciram);
         f(&self.ppu.oam);
         f(&self.ppu.palette);
-        if let Some(cart) = self.cart.nrom() {
-            if let Some(prg_ram) = cart.prg_ram_block() {
-                f(prg_ram);
-            }
-            if let Some(chr_ram) = cart.chr_ram_block() {
-                f(chr_ram);
-            }
+        if let Some(prg_ram) = self.cart.prg_ram_block() {
+            f(prg_ram);
+        }
+        if let Some(chr_ram) = self.cart.chr_ram_block() {
+            f(chr_ram);
         }
     }
 
@@ -127,13 +136,11 @@ impl Stateful for NesMachine {
         f(&mut self.ppu.ciram);
         f(&mut self.ppu.oam);
         f(&mut self.ppu.palette);
-        if let Some(cart) = self.cart.nrom_mut() {
-            if let Some(prg_ram) = cart.prg_ram_block_mut() {
-                f(prg_ram);
-            }
-            if let Some(chr_ram) = cart.chr_ram_block_mut() {
-                f(chr_ram);
-            }
+        if let Some(prg_ram) = self.cart.prg_ram_block_mut() {
+            f(prg_ram);
+        }
+        if let Some(chr_ram) = self.cart.chr_ram_block_mut() {
+            f(chr_ram);
         }
     }
 }
@@ -152,6 +159,9 @@ impl NesMachine {
         self.joy = src.joy;
         self.board = src.board;
         self.dma.state = src.dma;
+        self.cart
+            .load_state(&src.cart)
+            .expect("validated NES cartridge state");
     }
 
     fn validate_core(s: &NesScalars, config: &NesConfig) -> Result<(), StateError> {
@@ -165,6 +175,7 @@ impl NesMachine {
         s.mixer.validate(config.profile.timing())?;
         s.joy.validate()?;
         s.dma.validate()?;
+        s.cart.validate_structural()?;
         Ok(())
     }
 
@@ -235,11 +246,15 @@ impl Put for VecPut {
 
 impl Core1Snapshot {
     /// Capture the full deterministic Core1 machine state at `cut`.
-    /// This NROM-only fixture panics on test stand-ins.
-    #[must_use]
-    pub(crate) fn capture(machine: &NesMachine, cut: Time) -> Self {
-        let cart = machine.cart.nrom().expect("Core1 NROM snapshot");
-        Self {
+    ///
+    /// # Errors
+    /// Refuses boards outside the Core1 fixture format.
+    pub(crate) fn capture(machine: &NesMachine, cut: Time) -> Result<Self, Core1SnapshotError> {
+        let cart = machine
+            .cart
+            .nrom()
+            .ok_or(Core1SnapshotError::IdentityMismatch)?;
+        Ok(Self {
             profile: machine.config.profile,
             expansion_routing: machine.config.expansion_routing,
             mixer_revision: machine.config.mixer_revision,
@@ -256,7 +271,7 @@ impl Core1Snapshot {
             chr_ram: cart
                 .chr_ram_block()
                 .map_or_else(|| Box::<[u8]>::from(&[][..]), |b| Box::from(b.bytes())),
-        }
+        })
     }
 
     /// Encode this snapshot deterministically into bytes with a trailing XXH64 checksum.
@@ -271,7 +286,14 @@ impl Core1Snapshot {
         (self.cut.domain as u8).put(&mut out);
         self.cut.edge.put(&mut out);
         out.put(&self.payload_sha256);
-        self.scalars.put(&mut out);
+        self.scalars.cpu.put(&mut out);
+        self.scalars.ppu.put(&mut out);
+        self.scalars.apu.put(&mut out);
+        self.scalars.joy.put(&mut out);
+        self.scalars.board.put(&mut out);
+        self.scalars.dma.put(&mut out);
+        self.scalars.mixer.put(&mut out);
+        self.scalars.expansion_sample.put(&mut out);
         put_block(&self.wram, &mut out);
         put_block(&self.ciram, &mut out);
         put_block(&self.oam, &mut out);
@@ -330,9 +352,7 @@ impl Core1Snapshot {
         let payload_sha256: [u8; 32] = reader.get().map_err(|_| Core1SnapshotError::Truncated)?;
 
         let mut scalars = seed_scalars(profile);
-        scalars
-            .get(&mut reader)
-            .map_err(Core1SnapshotError::InvalidState)?;
+        read_core1_scalars(&mut scalars, &mut reader).map_err(Core1SnapshotError::InvalidState)?;
 
         let wram = get_block(&mut reader)?;
         let ciram = get_block(&mut reader)?;
@@ -390,6 +410,7 @@ impl Core1Snapshot {
             return Err(Core1SnapshotError::IdentityMismatch);
         }
         NesMachine::validate_core_cut(&self.scalars, &machine.config, self.cut)
+            .and_then(|()| machine.cart.validate_state(&self.scalars.cart))
             .map_err(Core1SnapshotError::InvalidState)?;
 
         machine.load_core_scalars(&self.scalars);
@@ -427,7 +448,19 @@ fn seed_scalars(profile: NesConsoleProfile) -> NesScalars {
         dma: DmaState::cold(),
         mixer: Resampler::cold(),
         expansion_sample: 0,
+        cart: NesCartState::cold_nrom(),
     }
+}
+
+fn read_core1_scalars<R: Get>(s: &mut NesScalars, r: &mut R) -> Result<(), StateError> {
+    s.cpu.get(r)?;
+    s.ppu.get(r)?;
+    s.apu.get(r)?;
+    s.joy.get(r)?;
+    s.board.get(r)?;
+    s.dma.get(r)?;
+    s.mixer.get(r)?;
+    s.expansion_sample.get(r)
 }
 
 fn put_block(bytes: &[u8], out: &mut VecPut) {
@@ -665,6 +698,7 @@ impl FileMachine for NesMachine {
             &mut s.core.cpu,
         )?;
         visit(v, [2, 0, 0, 0], *b"NESP", 1, &mut s.core.ppu)?;
+        visit(v, [3, 0, 0, 0], NESC_CHUNK, NESC_VERSION, &mut s.core.cart)?;
         visit(v, [4, 0, 0, 0], *b"NESA", 1, &mut s.core.apu)?;
         visit(v, [5, 0, 0, 0], *b"NESM", 1, &mut s.core.mixer)?;
         s.core.board = board.clock;
@@ -672,6 +706,16 @@ impl FileMachine for NesMachine {
         s.core.dma = board.dma;
         s.host = board.host;
         s.core.expansion_sample = board.expansion_sample;
+        Ok(())
+    }
+
+    fn visit_configured<V: Visitor>(
+        &self,
+        s: &mut NesContinuation,
+        v: &mut V,
+    ) -> Result<(), Error> {
+        Self::visit(s, v)?;
+        self.cart.validate_state(&s.core.cart)?;
         Ok(())
     }
 }
@@ -703,14 +747,14 @@ pub struct NesBootMedia<'a> {
     pub battery_ram: Option<&'a [u8]>,
 }
 
-pub(super) const BEHAVIOUR_EPOCH: u32 = 3;
+pub(super) const BEHAVIOUR_EPOCH: u32 = 4;
 const POLICY: &[u8] = b"NES/RP2A03-RP2A07/tie-v1/frame-cut-1/expmix-1/pcm48000";
-const BOARD: &[u8] = b"NROM/mapper-0/submapper-0/no-bus-conflicts/no-board-audio/pads-1-2";
 
 #[derive(Clone)]
 pub(super) struct BootIdentity {
     config_identity: [u8; 15],
-    geometry: [u8; 12],
+    geometry: [u8; 20],
+    board: Box<[u8]>,
     power: PowerOn,
     media_hash: [u8; 32],
     media_len: u64,
@@ -718,32 +762,91 @@ pub(super) struct BootIdentity {
     durable: [u8; 32],
 }
 
+struct BootCart<'a> {
+    board: Box<[u8]>,
+    geometry: [usize; 4],
+    mirroring: u8,
+    battery: bool,
+    payload: [u8; 32],
+    durable: &'a [u8],
+}
+
 impl BootIdentity {
     pub(super) fn new(
         config: NesConfig,
-        cart: &NromCart,
+        cart: &NesBoard,
         patch_digests: &[[u8; 32]],
     ) -> Result<Self, NesPowerOnError> {
         let battery = cart.battery();
-        let durable = cart
-            .prg_ram_block()
-            .filter(|_| battery)
-            .map_or(&[][..], MemBlock::bytes);
-        let prg_size = u16::try_from(cart.prg_len())
-            .map_err(|_| NesPowerOnError::State(StateError::Layout))?;
-        let prg_ram = u32::try_from(cart.prg_ram_len())
-            .map_err(|_| NesPowerOnError::State(StateError::Layout))?;
-        let chr_ram = if cart.has_chr_ram() { 8192u16 } else { 0 };
-        let mut geometry = [0; 12];
+        let geometry = [
+            cart.prg_len(),
+            cart.chr_len(),
+            cart.prg_ram_len(),
+            cart.chr_ram_len(),
+        ];
+        Self::from_geometry(
+            config,
+            BootCart {
+                board: cart.board_identity_bytes(),
+                geometry,
+                mirroring: cart.cold_mirroring() as u8,
+                battery,
+                payload: cart.payload_sha256(),
+                durable: cart
+                    .prg_ram_block()
+                    .filter(|_| battery)
+                    .map_or(&[][..], MemBlock::bytes),
+            },
+            patch_digests,
+        )
+    }
+
+    #[cfg(test)]
+    pub(super) fn new_nrom(
+        config: NesConfig,
+        cart: &super::NromCart,
+    ) -> Result<Self, NesPowerOnError> {
+        let battery = cart.battery();
+        let chr_ram = cart.chr_ram_block().map_or(0, MemBlock::len);
+        Self::from_geometry(
+            config,
+            BootCart {
+                board: Box::from(NesBoard::nrom_identity_bytes()),
+                geometry: [cart.prg_len(), 8192 - chr_ram, cart.prg_ram_len(), chr_ram],
+                mirroring: cart.mirroring() as u8,
+                battery,
+                payload: cart.payload_sha256(),
+                durable: cart
+                    .prg_ram_block()
+                    .filter(|_| battery)
+                    .map_or(&[][..], MemBlock::bytes),
+            },
+            &[],
+        )
+    }
+
+    fn from_geometry(
+        config: NesConfig,
+        cart: BootCart<'_>,
+        patch_digests: &[[u8; 32]],
+    ) -> Result<Self, NesPowerOnError> {
+        let [prg, chr, prg_ram, chr_ram] = cart.geometry.map(u32::try_from);
+        let size_error = |_| NesPowerOnError::State(StateError::Layout);
+        let prg = prg.map_err(size_error)?;
+        let chr = chr.map_err(size_error)?;
+        let prg_ram = prg_ram.map_err(size_error)?;
+        let chr_ram = chr_ram.map_err(size_error)?;
+        let mut geometry = [0; 20];
         geometry[..4].copy_from_slice(&[
             config.profile.timing() as u8,
             apu_stub::revision(config.profile) as u8,
-            cart.mirroring() as u8,
-            u8::from(battery),
+            cart.mirroring,
+            u8::from(cart.battery),
         ]);
-        geometry[4..6].copy_from_slice(&prg_size.to_be_bytes());
-        geometry[6..10].copy_from_slice(&prg_ram.to_be_bytes());
-        geometry[10..12].copy_from_slice(&chr_ram.to_be_bytes());
+        geometry[4..8].copy_from_slice(&prg.to_be_bytes());
+        geometry[8..12].copy_from_slice(&chr.to_be_bytes());
+        geometry[12..16].copy_from_slice(&prg_ram.to_be_bytes());
+        geometry[16..20].copy_from_slice(&chr_ram.to_be_bytes());
         let power = match config.ram_pattern {
             PowerOnRamPattern::AllZero => PowerOn {
                 seed: 0,
@@ -765,11 +868,12 @@ impl BootIdentity {
         Ok(Self {
             config_identity: config.identity_bytes(),
             geometry,
+            board: cart.board,
             power,
-            media_hash: cart.payload_sha256(),
-            media_len: u64::from(prg_size) + u64::from(8192 - chr_ram),
+            media_hash: cart.payload,
+            media_len: u64::from(prg) + u64::from(chr),
             patches: Box::from(patch_digests),
-            durable: Sha256::digest(durable).into(),
+            durable: Sha256::digest(cart.durable).into(),
         })
     }
 
@@ -780,7 +884,7 @@ impl BootIdentity {
     pub(super) fn fingerprint_with_config(&self, config_identity: [u8; 15]) -> [u8; 16] {
         let digest = Sha256::new()
             .chain_update(POLICY)
-            .chain_update(BOARD)
+            .chain_update(&self.board)
             .chain_update(BEHAVIOUR_EPOCH.to_be_bytes())
             .chain_update(NesMachine::VERSION.to_be_bytes())
             .chain_update(config_identity)
@@ -806,7 +910,7 @@ impl BootIdentity {
                 },
                 IdentityField {
                     name: "cartridge board and default wiring",
-                    bytes: BOARD,
+                    bytes: &self.board,
                 },
                 IdentityField {
                     name: "console and mixer configuration",

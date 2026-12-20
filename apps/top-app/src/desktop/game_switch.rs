@@ -611,6 +611,16 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.disc_prompt = Some((*refusal.source, *choice, *refusal.problem));
             return;
         }
+        if let Some(choice) = refusal.lynx_geometry.take() {
+            self.log_launch(format_args!(
+                "Launch waiting for a Lynx geometry choice: {} kind={}: {}",
+                refusal.source.path.display(),
+                refusal.problem.log_kind(),
+                refusal.problem.summary
+            ));
+            self.lynx_geometry_prompt = Some((*refusal.source, *choice, *refusal.problem));
+            return;
+        }
         let bios = refusal.problem.firmware;
         let bios_system = refusal
             .problem
@@ -664,6 +674,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         // end with the game (UX-A4).
         self.session.reset();
         self.disc_prompt = None;
+        self.lynx_geometry_prompt = None;
         self.import = None;
         self.mdplus_failure = None;
         self.mdplus_prompt = None;

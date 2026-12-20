@@ -113,14 +113,12 @@ impl NeoBeamGrid {
 
     /// Ticks per line.
     #[must_use]
-    #[allow(clippy::cast_lossless)] // `u64::from` is not `const`.
     pub const fn line_ticks(&self) -> u64 {
         self.dot_ticks * self.dots as u64
     }
 
     /// Ticks per field.
     #[must_use]
-    #[allow(clippy::cast_lossless)] // `u64::from` is not `const`.
     pub const fn field_ticks(&self) -> u64 {
         self.line_ticks() * self.lines as u64
     }

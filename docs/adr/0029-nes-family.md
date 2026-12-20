@@ -109,7 +109,7 @@ On current `origin/main` ([`crates/top-time/src/lib.rs`][top-time]), `DomainId` 
 
 **Merge-time tag reservation rule:** This ADR intentionally **does not hardcode tag `10`** for `DomainId::Nes`. Concurrent family epics (such as [ADR-0028], which reserves `SnesMaster = 10` and `SnesApu = 11`) may claim `10` (and `11`) before `#531` merges. **`#531` claims the next free discriminant on `main` at merge time** (`10` if `#531` lands before SNES plumbing, `12` if after) and freezes it permanently across all codecs. The exact same append-only merge-time rule applies to:
 
-- `top_bus::av::SourceId::NesPpu` (currently `0..=9`, ending at `LynxLcd = 9` in [`crates/top-bus/src/av.rs`][av-rs]).
+- `top_bus::av::SourceId::NesPpu` (assigned `12` in [`crates/top-bus/src/av.rs`][av-rs]).
 - `top_bus::guest::GuestCpu::Rp2a03` and `GuestCpu::Rp2a07` (currently `0..=5`, ending at `M65SC02 = 5` in [`crates/top-bus/src/guest.rs`][guest-rs]).
 
 #### 2.2 Profile-local half-master tick grid (`M2-grid: ok`)
@@ -243,7 +243,7 @@ Every collision class below must be verified at exclusive cuts `t − 1`, `t`, a
   - `bit 18`: `PixelCode::SOURCE_BLANK` (`1` = timed blanking interval: HSync/VSync/porch/burst or RP2C07 black encoder gate; `0` = driven colour sample). Per `S-NES-PPU` §10, any driven backdrop or driven forced-blank colour sample keeps `bit 18 == 0`, distinct from timed blanking (`bit 18 == 1`).
   - `bit 19`: `PixelCode::NES_BACKDROP` (`1` = driven backdrop / border / forced-blank palette sample; `0` = active picture pixel; `0` when `SOURCE_BLANK == 1`).
   - `bit 20`: `PixelCode::NES_BORDER_GRAY` (`1` = RP2C02 dot-326 one-dot grayscale backdrop pulse).
-  - `bits 24..=27`: `SourceId::NesPpu as u32` (for `SourceId <= 15`; full `u8` source ID is carried on `Field::source`).
+  - `bits 24..=30`: `SourceId::NesPpu as u32` (ADR-0030). Bit 31 stays clear.
   - **`VID2` invariance guarantee:** `Field::write_vid2` in [`crates/top-bus/src/av.rs`][av-rs] is **never modified**; every existing family's `VID2` byte stream remains byte-for-byte identical.
 - **Versioned NES video evidence format (`NESV` v1, XXH64 seed 0):** Canonical NES video digests hash a dedicated big-endian stream carrying raster timing metadata (so carrier phase and odd-frame skip participate in canonical verification without storing a per-line phase table):
 
@@ -336,7 +336,7 @@ Following [ADR-0003], compatibility identity binds:
 - **`File`:** Compatibility identity header first, versioned 4-byte chunks by stable instance path and memory block key, checksums, ROM/BIOS/FDS bases referenced by SHA-256 only (zero copyrighted bytes in state files).
 - **Staged atomic rejection (`preserves_state_on_load_failure == true`):** Decode and validate identity, timing/console profile match, epoch, chunk versions, lengths, checksums, `DomainId::Nes` cut bounds, CPU/DMA/PPU/APU/mixer/VRC7 phase invariants (`phase_origin_mod12 < 12`, `mixer.phase_rem < 44` or `< 640`, `vrc7.phase_rem < Q_step`, valid `top-6502` receipt edges, valid board bank indices) **before** mutating any live machine field, output cursor, observer state, or durable save buffer.
 
-Proposed append-only 4-byte chunk family (verified distinct from all 58 tags in [`schema.lock`][schema-lock] and every existing ADR; `top-6502` reuses its existing frozen `6502` v1 chunk):
+Proposed append-only 4-byte chunk family (verified distinct from all 58 tags in [`schemas/*.lock`][schema-lock] and every existing ADR; `top-6502` reuses its existing frozen `6502` v1 chunk):
 
 | Chunk tag | Ver | Owner / cut | Persisted state and stamped memory blocks |
 | --- | ---: | --- | --- |
@@ -350,7 +350,7 @@ Proposed append-only 4-byte chunk family (verified distinct from all 58 tags in 
 | `NEXP` | `1` | `#749` (`#757` / `#768` / `#775` / `#792` / `#799`) | Sibling expansion-audio synth state (`Sunsoft5b`, `Vrc6`, `N163`, `Mmc5`, `FdsAudio`). |
 | `NFDS` | `1` | `#855` (provisional pending `#853`) | FDS RAM adapter registers, disk IRQ timer, motor/head/byte cursor, mounted side, keyed `32 KiB` PRG-RAM, `8 KiB` CHR-RAM, and working disk-side delta blocks. |
 
-**Non-NES preservation rule:** [`schema.lock`][schema-lock] (currently covering MD, 32X, MCD, SMS/GG, A2600, NGP, NGCD, and Neo Geo) and [`crates/top-core/tests/standalone_ids.rs`][standalone-ids] (currently covering MD, 32X, MCD, A2600, NGP, NGCD, Neo Geo, and shared `top-6502`) remain byte-for-byte identical for all existing families. NES rows append only as each chunk lands (`#678` and per-device cuts).
+**Non-NES preservation rule:** [`schemas/*.lock`][schema-lock] (currently covering MD, 32X, MCD, SMS/GG, A2600, NGP, NGCD, and Neo Geo) and [`crates/top-core/tests/standalone_ids.rs`][standalone-ids] (currently covering MD, 32X, MCD, A2600, NGP, NGCD, Neo Geo, and shared `top-6502`) remain byte-for-byte identical for all existing families. NES rows append only as each chunk lands (`#678` and per-device cuts).
 
 #### 7.3 Movies, rewind, run-ahead, and durable-write isolation
 
@@ -421,7 +421,7 @@ Supported flags for NES scenarios: `--warmup FIELDS` (minimum `6` frames for fix
 
 | ADR section / Plan r2 scope | Owning issue(s) | Verification gate |
 | --- | --- | --- |
-| §2, §4, §8 `I-NES-CORE1`: `System<Nes>`, `DomainId::Nes`, `NesTimebase`, rational `top-runtime` pacing, NROM, PPU registers, probe sites, `S-NES-SYS` §6 `$4017` erratum fix | `#531` | Foreign-domain & cross-profile rejection in both orders; codec round-trips; `nestest`, `instr_*`, `cpu_dummy_reads`; witness row 12; non-NES `standalone_ids.rs` / `schema.lock` unchanged |
+| §2, §4, §8 `I-NES-CORE1`: `System<Nes>`, `DomainId::Nes`, `NesTimebase`, rational `top-runtime` pacing, NROM, PPU registers, probe sites, `S-NES-SYS` §6 `$4017` erratum fix | `#531` | Foreign-domain & cross-profile rejection in both orders; codec round-trips; `nestest`, `instr_*`, `cpu_dummy_reads`; witness row 12; non-NES `standalone_ids.rs` / `schemas/*.lock` unchanged |
 | §4, §7 `I-NES-DMA1`: shared OAM/DMC DMA arbiter, `$4000–$401F` split decode, controller `/OE`, `SHX`/`SHY`/`SHA`/`TAS` holds (`NESB`) | `#591` | Witness rows 4–7 at `t−1 / t / t+1`; `sprdma_and_dmc_dma`, `dmc_dma_during_read4`, `read_joy3` |
 | §6.1 `I-NES-SEAM1`: closed-enum board contract proven with MMC3, MMC5, and FDS stand-ins | `#596` | Full CPU (`$2000–$2002`) & PPU (`observe_ppu_addr` raw `$3000–$3EFF`) observation seam, side-effect-free `peek`, `audio_strobe()` |
 | §4, §5.1, §7 `I-NES-PPU1`: PPU rendering, scroll/OAM pipeline, `NESV` v1 evidence encoding, `frame_cut = 1` (`NESP`) | `#604` | Witness rows 1–3 & 12 at `t−1 / t / t+1`; `ppu_vbl_nmi`, `ppu_open_bus`, `ppu_read_buffer`, `oam_stress`, `sprite_hit`/`sprite_overflow`; `VID2` unchanged |
@@ -434,7 +434,7 @@ Supported flags for NES scenarios: `--warmup FIELDS` (minimum `6` frames for fix
 | §6.1 `I-NES-BOARD-LATCH`: `MMC2` and `MMC4` post-fetch tile latches (`NESC`) | `#656` | `Holy Mapperel` v0.02 M9/M10 + exact `$0FD8`/`$0FE8` vs `$1FD8–$1FDF` latch tests |
 | §4, §6.1 `I-NES-BOARD-VRC24`: Konami `VRC2` and `VRC4` (`21`, `22`, `23`, `25`, `NESC`) | `#661` | Witness row 10 (VRC4 scanline/cycle IRQ) at `t−1 / t / t+1`; submapper pin-wiring matrix |
 | §4, §6.1 `I-NES-BOARD-FME7`: Sunsoft `FME-7` (mapper 69 control/PRG/CHR/WRAM/IRQ only, `NESC`) | `#667` | Witness row 10 (FME-7 `$0000 -> $FFFF` IRQ) at `t−1 / t / t+1`; `Holy Mapperel` M69; silent `expansion_audio == false` gating |
-| §7, §9 `F-NES-STATE`: savestates (`Slot`/`Positional`/`File`), rewind, run-ahead, timestamped movies, peer identity, ADR-0005 gate | `#678` | Atomic load rejection, non-NES `schema.lock`/`standalone_ids.rs` invariance, timestamped movie replay, confirmed-only durable writes |
+| §7, §9 `F-NES-STATE`: savestates (`Slot`/`Positional`/`File`), rewind, run-ahead, timestamped movies, peer identity, ADR-0005 gate | `#678` | Atomic load rejection, non-NES `schemas/*.lock`/`standalone_ids.rs` invariance, timestamped movie replay, confirmed-only durable writes |
 | §5.1 `F-NES-PALETTE`: versioned presentation palette, `.pal` import, NTSC composite filter | `#683` | `NESV` v1 digest invariance across palette/composite/crop presentation changes |
 | §1.3, §2.4 `F-NES-DESK`: `"NES / Famicom"` & `"Famicom Disk System"` library entries, desktop integration | `#690` | Shared D6 loader across scan/open/headless; console & region badges |
 | §6.2, §9 `F-NES-CHEATS`: Game Genie, PAR, RAM cheats, header-aware `IPS`/`BPS`/`UPS` soft patches | `#694` | Header-aware patch validation (re-entering D6 Stage 1); ADR-0005 claim refusal on active cheats |
@@ -449,7 +449,7 @@ Supported flags for NES scenarios: `--warmup FIELDS` (minimum `6` frames for fix
 ## Consequences
 
 - **Exact, drift-free timing on every regional profile:** The profile-local half-master grid places NTSC (`15/24`), PAL (`19/32`), and Dendy (`15+15`) CPU, `M2`, and PPU dot edges on integer ticks with zero off-grid edges, while rational `top-runtime` pacing and rational VRC7 step accumulation avoid LCM horizon collapse and floating-point drift.
-- **Zero disruption to existing families:** `VID2` bytes, `DomainId` tags `0..=9`, `top-6502` NMOS profiles, `schema.lock`, `standalone_ids.rs`, and MD scheduler instantiation counts remain untouched.
+- **Zero disruption to existing families:** `VID2` bytes, `DomainId` tags `0..=9`, `top-6502` NMOS profiles, `schemas/*.lock`, `standalone_ids.rs`, and MD scheduler instantiation counts remain untouched.
 - **Clean-room modularity:** Closed-enum board dispatch and sibling expansion-audio units satisfy `tools/arch_lint.py` and keep `MMC3`, `MMC5`, and `FDS` support first-class without per-access dynamic dispatch.
 - **Explicit trade-off:** Provisional choices backed by Mesen2 (`b9fa69dd`) remain bound to `behaviour_epoch = 1`; settling high-impact unknowns via hardware logic-analyzer captures will bump `behaviour_epoch` and refresh goldens cleanly under [ADR-0003].
 
@@ -500,7 +500,7 @@ Open unknowns record hardware questions awaiting silicon or logic-analyzer confi
 [nes-manifest]: ../../corpus/testroms/nes.sha256
 [contributing]: ../../CONTRIBUTING.md
 [arch-lint]: ../../tools/arch_lint.py
-[schema-lock]: ../../schema.lock
+[schema-lock]: ../../schemas/
 [standalone-ids]: ../../crates/top-core/tests/standalone_ids.rs
 [6502 / Ricoh CPU spec]: ../../crates/top-6502/src/lib.rs
 [frozen CPU bus contract]: ../../crates/top-6502/src/bus.rs

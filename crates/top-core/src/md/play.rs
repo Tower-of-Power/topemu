@@ -2045,7 +2045,7 @@ mod tests {
             for (i, c) in codes.iter().enumerate() {
                 self.0.push((
                     span.raster,
-                    span.start + u64::try_from(i).unwrap() * u64::from(span.period),
+                    span.start + u64::try_from(i).unwrap() * span.period,
                     c.0,
                 ));
             }

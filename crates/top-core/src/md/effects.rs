@@ -265,7 +265,7 @@ const fn minimum_lead(clock: top_time::ClockDef, nominal: u16) -> u64 {
     let (p, q) = clock.cost.parts();
     let scaled = nominal as u64 * p as u64 / q as u64;
     let clocks = if scaled == 0 { 1 } else { scaled };
-    clocks * clock.period.get() as u64
+    clocks * clock.period.get()
 }
 
 pub(super) fn fingerprint(mut seed: u64) -> u64 {
@@ -679,7 +679,7 @@ mod tests {
                 cost: ratio,
                 ..MAIN_CLOCK
             };
-            let ticks = u64::from(clock.period.get());
+            let ticks = clock.period.get();
             let lead = minimum_lead(clock, 4);
             let mut cost = top_bus::Cost::default();
             for _ in 0..q {

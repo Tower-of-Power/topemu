@@ -72,7 +72,7 @@ EarlyTop/Japan: the NGCD table fingerprint, the Fast/Exact/Audit trace digest
 and the File hash. It also pins `ngcd_state_identity()` (configuration
 fingerprint, behaviour epoch, schema digest) for four board and region
 profiles. Savestate identity is append-only: an intentional change follows the
-rules in `AGENTS.md` (bump the chunk version or epoch, update `schema.lock`)
+rules in `AGENTS.md` (bump the chunk version or epoch, update `schemas/*.lock`)
 and re-pins here.
 
 ## Private media matrix

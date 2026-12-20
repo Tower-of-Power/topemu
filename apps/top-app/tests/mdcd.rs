@@ -1130,7 +1130,7 @@ impl top_core::av::FrameSink for StreamingVideo {
         self.0.extend(codes.iter().enumerate().map(|(i, value)| {
             (
                 span.raster,
-                span.start + u64::try_from(i).unwrap() * u64::from(span.period),
+                span.start + u64::try_from(i).unwrap() * span.period,
                 value.0,
             )
         }));

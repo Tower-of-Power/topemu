@@ -1,0 +1,1588 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Session-owned 3DO debugging at ADR-0013 exclusive cuts.
+//!
+//! DSPP addresses are word addresses in separate program and data spaces.
+//! An execute stop leaves the entire tied edge pending. An access watch
+//! reports the actual strobe and returns at its strict successor. Provisional
+//! runs cannot publish trace, profile, pixels or samples.
+//!
+//! ARM function attribution follows taken link branches and software
+//! interrupts. DSPP instruments follow the hardware's single SUBR level;
+//! each completed sample reports its actual X25M issue budget. Partial
+//! samples at the start of capture are omitted.
+
+use alloc::{collections::BTreeMap, vec::Vec};
+use core::ops::RangeInclusive;
+
+use top_arm::armv3::{Arm60, Arm60State};
+pub use top_arm::armv3::{Armv3Class, class_of};
+use top_bus::{
+    CycleKind, CycleStatus, ProbeEvent, Size,
+    av::{AudioSink, FrameSink, PixelCode, Span},
+};
+use top_dspp::{DsppObserver, PipelineState};
+use top_state::{Slot, StateError};
+use top_time::Time;
+
+use super::{
+    Tdo, TdoMachine,
+    bus::TdoTarget,
+    machine::{TABLE, VideoOut},
+    video::{NoVideo, SinkOut},
+};
+use crate::{
+    Play, RunOutcome, System,
+    exec::{Composition, Execution},
+};
+
+pub(super) trait Tap: DsppObserver {
+    fn dspp_tick(&mut self, _at: u64) {}
+    fn arm_context(&mut self, _arm: &Arm60State) {}
+    fn arm_probe(&mut self, _event: ProbeEvent) {}
+    fn arm_boundary(&mut self, _at: u64, _handler: Option<u32>, _commit: u64) {}
+    fn arm_transfer(
+        &mut self,
+        _kind: CycleKind,
+        _size: Size,
+        _addr: u32,
+        _value: u32,
+        _at: u64,
+        _status: CycleStatus,
+    ) {
+    }
+    fn ceiling(&self, target: u64) -> u64 {
+        target
+    }
+}
+
+impl Tap for () {}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub enum Cpu {
+    Arm,
+    Dspp,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub enum Space {
+    Arm,
+    Program,
+    Data,
+}
+
+impl Space {
+    #[must_use]
+    pub const fn cpu(self) -> Cpu {
+        match self {
+            Self::Arm => Cpu::Arm,
+            Self::Program | Self::Data => Cpu::Dspp,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Access {
+    Execute,
+    Read,
+    Write,
+    Fetch,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ArmFlow {
+    Plain,
+    Branch,
+    Call,
+    Return,
+    SoftwareInterrupt,
+    Undefined,
+}
+
+/// Classify control flow independently of the current condition flags.
+#[must_use]
+pub fn arm_flow(word: u32) -> ArmFlow {
+    use Armv3Class as C;
+    match class_of(word) {
+        C::Swi => ArmFlow::SoftwareInterrupt,
+        C::Branch if word & (1 << 24) != 0 => ArmFlow::Call,
+        C::Branch => ArmFlow::Branch,
+        C::DpReg | C::DpImm if word & 0xf000 == 0xf000 && !matches!((word >> 21) & 15, 8..=11) => {
+            let from_link = match class_of(word) {
+                C::DpReg => word & 15 == 14 || (word >> 16) & 15 == 14,
+                _ => (word >> 16) & 15 == 14,
+            };
+            if from_link || word & (1 << 20) != 0 {
+                ArmFlow::Return
+            } else {
+                ArmFlow::Branch
+            }
+        }
+        C::Mul if word & 0x000f_0000 == 0x000f_0000 => ArmFlow::Branch,
+        C::Swp if word & 0xf000 == 0xf000 => ArmFlow::Branch,
+        C::Single if word & 0x0010_f000 == 0x0010_f000 => {
+            if (word >> 16) & 15 == 13 {
+                ArmFlow::Return
+            } else {
+                ArmFlow::Branch
+            }
+        }
+        C::Single if word & 0x000f_0000 == 0x000f_0000 && word & 0x0120_0000 != 0x0100_0000 => {
+            ArmFlow::Branch
+        }
+        C::Block if word & 0x0010_8000 == 0x0010_8000 || word & 0x0010_ffff == 0x0010_0000 => {
+            if (word >> 16) & 15 == 13 || word & (1 << 22) != 0 {
+                ArmFlow::Return
+            } else {
+                ArmFlow::Branch
+            }
+        }
+        C::Block if word & 0x002f_0000 == 0x002f_0000 => ArmFlow::Branch,
+        C::Mrs if word & 0x0fbf_0fff != 0x010f_0000 || word & 0xf000 == 0xf000 => {
+            ArmFlow::Undefined
+        }
+        C::MsrReg if word & 0x0fb0_fff0 != 0x0120_f000 || word & 15 == 15 => ArmFlow::Undefined,
+        C::MsrImm if word & 0x0fb0_f000 != 0x0320_f000 => ArmFlow::Undefined,
+        C::Coprocessor | C::Undefined => ArmFlow::Undefined,
+        _ => ArmFlow::Plain,
+    }
+}
+
+fn condition(word: u32, cpsr: u32) -> bool {
+    let n = cpsr >> 31 != 0;
+    let z = cpsr & (1 << 30) != 0;
+    let c = cpsr & (1 << 29) != 0;
+    let v = cpsr & (1 << 28) != 0;
+    let code = word >> 28;
+    let test = match code >> 1 {
+        0 => z,
+        1 => c,
+        2 => n,
+        3 => v,
+        4 => c && !z,
+        5 => n == v,
+        6 => !z && n == v,
+        _ => true,
+    };
+    test != (code & 1 != 0)
+}
+
+/// An instruction issue or an applied bus/pipeline access.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Trace {
+    pub at: Time,
+    pub space: Space,
+    pub access: Access,
+    pub address: u32,
+    /// Number of addressed units (bytes on ARM, words on DSPP).
+    pub units: u8,
+    pub value: u32,
+    pub status: Option<CycleStatus>,
+}
+
+/// Execute stops are pre-phase. Access rules may select either side of the
+/// actual ARM bus strobe or DSPP pipeline tick.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Phase {
+    Pre,
+    Post,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Rule {
+    pub space: Space,
+    pub access: Access,
+    pub addresses: RangeInclusive<u32>,
+    pub phase: Phase,
+    pub value: Option<u32>,
+    pub status: Option<CycleStatus>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Step {
+    Into,
+    Over,
+    Out,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Stop {
+    pub rule: u64,
+    pub occurrence: u64,
+    pub pending: bool,
+    pub event: Trace,
+    pub step: Option<Step>,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub enum Outcome {
+    Reached(Time),
+    Stopped { cut: Time, stops: Vec<Stop> },
+}
+
+#[derive(Debug)]
+pub enum Error {
+    Integrity,
+    InvalidTarget,
+    InvalidRule,
+    UnknownRule,
+    Unavailable,
+    State(StateError),
+}
+
+impl From<StateError> for Error {
+    fn from(error: StateError) -> Self {
+        Self::State(error)
+    }
+}
+
+/// Stable code/data log bits.
+pub const CODE: u8 = 1;
+pub const READ: u8 = 2;
+pub const WRITE: u8 = 4;
+pub const FETCH: u8 = 8;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SampleProfile {
+    pub end: Time,
+    pub budget: u64,
+    pub instructions: u64,
+    pub overrun: bool,
+    pub instruments: BTreeMap<u16, u64>,
+}
+
+/// Debug history, keyed by ARM byte address or DSPP word address.
+pub struct History {
+    pub trace: Vec<Trace>,
+    pub cdl: BTreeMap<(Space, u32), u8>,
+    pub arm_hot_pcs: BTreeMap<u32, u64>,
+    pub arm_functions: BTreeMap<u32, u64>,
+    pub dspp_samples: Vec<SampleProfile>,
+    sample: BTreeMap<u16, u64>,
+    sample_start: Option<u64>,
+}
+
+impl History {
+    const fn new() -> Self {
+        Self {
+            trace: Vec::new(),
+            cdl: BTreeMap::new(),
+            arm_hot_pcs: BTreeMap::new(),
+            arm_functions: BTreeMap::new(),
+            dspp_samples: Vec::new(),
+            sample: BTreeMap::new(),
+            sample_start: None,
+        }
+    }
+
+    fn record(&mut self, item: Journal, period: u64) {
+        match item {
+            Journal::Trace(event, function) => self.record_trace(event, function),
+            Journal::Frame(end, overrun) => {
+                let start = self.sample_start.replace(end);
+                let instruments = core::mem::take(&mut self.sample);
+                if let Some(start) = start {
+                    self.dspp_samples.push(SampleProfile {
+                        end: Time::tdo(end),
+                        budget: end.div_ceil(period) - start.div_ceil(period),
+                        instructions: instruments.values().sum(),
+                        instruments,
+                        overrun,
+                    });
+                }
+            }
+        }
+    }
+
+    fn record_trace(&mut self, event: Trace, function: Option<u32>) {
+        self.trace.push(event);
+        let flag = match event.access {
+            Access::Execute => CODE,
+            Access::Read => READ,
+            Access::Write => WRITE,
+            Access::Fetch => FETCH,
+        };
+        let start = if event.space == Space::Arm && event.units == 4 {
+            event.address & !3
+        } else {
+            event.address
+        };
+        for offset in 0..u32::from(event.units) {
+            *self.cdl.entry((event.space, start + offset)).or_insert(0) |= flag;
+        }
+        if event.access != Access::Execute {
+            return;
+        }
+        match event.space {
+            Space::Arm => {
+                *self.arm_hot_pcs.entry(event.address).or_insert(0) += 1;
+                if let Some(entry) = function {
+                    *self.arm_functions.entry(entry).or_insert(0) += 1;
+                }
+            }
+            Space::Program => {
+                let entry = function.and_then(|pc| u16::try_from(pc).ok()).unwrap_or(0);
+                *self.sample.entry(entry).or_insert(0) += 1;
+            }
+            Space::Data => {}
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Journal {
+    Trace(Trace, Option<u32>),
+    Frame(u64, bool),
+}
+
+#[derive(Clone, Copy)]
+struct Call {
+    entry: u32,
+    back: u32,
+}
+
+#[derive(Clone, Copy)]
+struct Goal {
+    id: u64,
+    cpu: Cpu,
+    mode: Step,
+    started: bool,
+    back: Option<u32>,
+    depth: usize,
+}
+
+#[derive(Clone)]
+struct Navigation {
+    goal: Option<Goal>,
+    arm_stack: Vec<Call>,
+    arm_root: Option<u32>,
+    arm_current: Option<u32>,
+    arm_returned: bool,
+    arm_boundary: Option<(u64, Option<u32>)>,
+    dspp_call: Option<Call>,
+    dspp_returned: bool,
+    dspp_slot_owner: Option<u32>,
+}
+
+impl Navigation {
+    const fn new() -> Self {
+        Self {
+            goal: None,
+            arm_stack: Vec::new(),
+            arm_root: None,
+            arm_current: None,
+            arm_returned: false,
+            arm_boundary: None,
+            dspp_call: None,
+            dspp_returned: false,
+            dspp_slot_owner: None,
+        }
+    }
+}
+
+struct Pass<'a> {
+    rules: &'a BTreeMap<u64, Rule>,
+    resume: &'a [Stop],
+    at_entry: u64,
+    matching: bool,
+    recording: bool,
+    nav: Navigation,
+    journal: Vec<Journal>,
+    candidate: Option<u64>,
+    stops: Vec<Stop>,
+    ordinal_at: [Option<u64>; 2],
+    ordinal: [u64; 2],
+    dspp_at: u64,
+    arm_word: u32,
+    arm_flags: u32,
+}
+
+impl<'a> Pass<'a> {
+    fn new(
+        rules: &'a BTreeMap<u64, Rule>,
+        resume: &'a [Stop],
+        nav: Navigation,
+        recording: bool,
+        at_entry: u64,
+        matching: bool,
+    ) -> Self {
+        Self {
+            rules,
+            resume,
+            at_entry,
+            matching,
+            recording,
+            nav,
+            journal: Vec::new(),
+            candidate: None,
+            stops: Vec::new(),
+            ordinal_at: [None; 2],
+            ordinal: [0; 2],
+            dspp_at: 0,
+            arm_word: 0,
+            arm_flags: 0,
+        }
+    }
+
+    fn observe(&mut self, event: Trace, function: Option<u32>, step: Option<Goal>) {
+        if self.recording {
+            self.journal.push(Journal::Trace(event, function));
+        }
+        self.match_stops(event, step);
+    }
+
+    fn match_stops(&mut self, event: Trace, step: Option<Goal>) {
+        if !self.matching {
+            return;
+        }
+        let edge = event.at.edge;
+        let index = event.space.cpu() as usize;
+        if self.ordinal_at[index] != Some(edge) {
+            self.ordinal_at[index] = Some(edge);
+            self.ordinal[index] = 0;
+        }
+        let occurrence = self.ordinal[index];
+        self.ordinal[index] += 1;
+        if let Some(goal) = step {
+            self.hit(
+                edge,
+                Stop {
+                    rule: goal.id,
+                    occurrence,
+                    pending: true,
+                    event,
+                    step: Some(goal.mode),
+                },
+            );
+        }
+        for (&id, rule) in self.rules {
+            if rule_matches(rule, event) {
+                let pending = rule.phase == Phase::Pre;
+                let cut = edge.saturating_add(u64::from(!pending));
+                self.hit(
+                    cut,
+                    Stop {
+                        rule: id,
+                        occurrence,
+                        pending,
+                        event,
+                        step: None,
+                    },
+                );
+            }
+        }
+    }
+
+    fn hit(&mut self, cut: u64, stop: Stop) {
+        if cut < self.at_entry || self.candidate.is_some_and(|earlier| earlier < cut) {
+            return;
+        }
+        if stop.pending && cut == self.at_entry && self.resume.contains(&stop) {
+            return;
+        }
+        if self.candidate != Some(cut) {
+            self.stops.clear();
+            self.candidate = Some(cut);
+        }
+        self.stops.push(stop);
+    }
+
+    fn execute_arm(&mut self, pc: u32, at: u64) {
+        self.nav.arm_current = Some(pc);
+        let flow = if condition(self.arm_word, self.arm_flags) {
+            arm_flow(self.arm_word)
+        } else {
+            ArmFlow::Plain
+        };
+        if self.nav.arm_returned {
+            if let Some(index) = self.nav.arm_stack.iter().rposition(|call| call.back == pc) {
+                self.nav.arm_stack.truncate(index);
+            }
+        }
+        let depth = self.nav.arm_stack.len();
+        let boundary = self.nav.arm_boundary.take();
+        let step = self.arm_goal(pc, depth, flow, boundary);
+        let root = *self.nav.arm_root.get_or_insert(pc);
+        let function = self.nav.arm_stack.last().map_or(root, |call| call.entry);
+        self.observe(
+            instruction(Space::Arm, pc, at, self.arm_word),
+            Some(function),
+            step,
+        );
+        if matches!(flow, ArmFlow::Call | ArmFlow::SoftwareInterrupt) {
+            let entry = if flow == ArmFlow::Call {
+                arm_branch_target(pc, self.arm_word)
+            } else {
+                8
+            };
+            let back = arm_pc(pc.wrapping_add(4), self.arm_flags);
+            self.nav.arm_stack.push(Call { entry, back });
+        }
+        self.nav.arm_returned = flow == ArmFlow::Return;
+    }
+
+    fn arm_goal(
+        &mut self,
+        pc: u32,
+        depth: usize,
+        flow: ArmFlow,
+        boundary: Option<(u64, Option<u32>)>,
+    ) -> Option<Goal> {
+        let goal = self.nav.goal.as_mut().filter(|goal| goal.cpu == Cpu::Arm)?;
+        let complete = match (goal.mode, goal.started) {
+            (Step::Into, _) => boundary.is_some(),
+            (Step::Over, true) => goal
+                .back
+                .map_or(boundary.is_some(), |back| depth <= goal.depth && pc == back),
+            (Step::Out, true) => goal.back.map_or(self.nav.arm_returned, |back| {
+                depth < goal.depth && pc == back
+            }),
+            _ => false,
+        };
+        if complete {
+            return Some(*goal);
+        }
+        if !goal.started {
+            goal.started = true;
+            goal.depth = depth;
+            goal.back = match goal.mode {
+                Step::Over if matches!(flow, ArmFlow::Call | ArmFlow::SoftwareInterrupt) => {
+                    Some(arm_pc(pc.wrapping_add(4), self.arm_flags))
+                }
+                Step::Out => self.nav.arm_stack.last().map(|call| call.back),
+                _ => None,
+            };
+        }
+        None
+    }
+
+    fn access(&mut self, space: Space, access: Access, address: u32, value: u32) {
+        self.observe(
+            Trace {
+                at: Time::tdo(self.dspp_at),
+                space,
+                access,
+                address,
+                units: 1,
+                value,
+                status: None,
+            },
+            None,
+            None,
+        );
+    }
+}
+
+fn arm_pc(address: u32, status: u32) -> u32 {
+    if status & 0x10 == 0 {
+        address & 0x03ff_fffc
+    } else {
+        address
+    }
+}
+
+/// Decode the signed ARM branch displacement at the full architectural PC.
+#[must_use]
+pub fn arm_branch_target(pc: u32, word: u32) -> u32 {
+    let shifted = i32::from_ne_bytes((word << 8).to_ne_bytes()) >> 6;
+    pc.wrapping_add(8).wrapping_add_signed(shifted)
+}
+
+fn rule_matches(rule: &Rule, event: Trace) -> bool {
+    let base = if event.space == Space::Arm && event.units == 4 {
+        event.address & !3
+    } else {
+        event.address
+    };
+    let end = base.saturating_add(u32::from(event.units) - 1);
+    let same_access = rule.access == event.access
+        || (rule.space == Space::Program
+            && rule.access == Access::Read
+            && event.access == Access::Fetch);
+    rule.space == event.space
+        && same_access
+        && *rule.addresses.start() <= end
+        && *rule.addresses.end() >= base
+        && rule.value.is_none_or(|value| value == event.value)
+        && rule
+            .status
+            .is_none_or(|status| Some(status) == event.status)
+}
+
+fn instruction(space: Space, address: u32, at: u64, value: u32) -> Trace {
+    Trace {
+        at: Time::tdo(at),
+        space,
+        access: Access::Execute,
+        address,
+        units: if space == Space::Arm { 4 } else { 1 },
+        value,
+        status: None,
+    }
+}
+
+impl Tap for Pass<'_> {
+    fn dspp_tick(&mut self, at: u64) {
+        self.dspp_at = at;
+    }
+
+    fn arm_context(&mut self, arm: &Arm60State) {
+        self.arm_word = arm.pipe[0];
+        self.arm_flags = arm.cpsr;
+    }
+
+    fn arm_probe(&mut self, event: ProbeEvent) {
+        if let ProbeEvent::Insn { pc, at, .. } = event {
+            self.execute_arm(pc, at);
+        }
+    }
+
+    fn arm_boundary(&mut self, at: u64, handler: Option<u32>, commit: u64) {
+        self.nav.arm_boundary = Some((at.max(commit.saturating_add(1)), handler));
+    }
+
+    fn arm_transfer(
+        &mut self,
+        kind: CycleKind,
+        size: Size,
+        address: u32,
+        value: u32,
+        at: u64,
+        status: CycleStatus,
+    ) {
+        let access = match kind {
+            CycleKind::Fetch => Access::Fetch,
+            CycleKind::Read | CycleKind::RmwRead => Access::Read,
+            CycleKind::Write | CycleKind::RmwWrite => Access::Write,
+            _ => return,
+        };
+        self.observe(
+            Trace {
+                at: Time::tdo(at),
+                space: Space::Arm,
+                access,
+                address,
+                units: if size == Size::Byte { 1 } else { 4 },
+                value,
+                status: Some(status),
+            },
+            None,
+            None,
+        );
+    }
+
+    fn ceiling(&self, target: u64) -> u64 {
+        self.candidate
+            .map_or(target, |cut| target.min(cut.saturating_add(1)))
+    }
+}
+
+impl DsppObserver for Pass<'_> {
+    fn instruction(&mut self, pc: u16, word: u16, delay_slot: bool, subr: u16) {
+        let address = u32::from(pc);
+        let returned = self.nav.dspp_returned && !delay_slot;
+        if returned {
+            self.nav.dspp_call = None;
+            self.nav.dspp_returned = false;
+        }
+        let step = self.dspp_goal(pc, word, delay_slot, subr, returned);
+        let active = self.nav.dspp_call.map_or(0, |call| call.entry);
+        let entry = if delay_slot {
+            self.nav.dspp_slot_owner.take().unwrap_or(active)
+        } else {
+            active
+        };
+        self.observe(
+            instruction(Space::Program, address, self.dspp_at, u32::from(word)),
+            Some(entry),
+            step,
+        );
+        if word >> 10 == 0x22 && !delay_slot {
+            self.nav.dspp_slot_owner = Some(active);
+            self.nav.dspp_call = Some(Call {
+                entry: u32::from(word & 0x3ff),
+                back: u32::from((pc + 1) & 0x3ff),
+            });
+        } else if word & 0xff80 == 0x8200 {
+            self.nav.dspp_returned = true;
+        }
+    }
+
+    fn program_read(&mut self, address: u16, word: u16) {
+        self.access(
+            Space::Program,
+            Access::Fetch,
+            u32::from(address),
+            u32::from(word),
+        );
+    }
+
+    fn data_read(&mut self, address: u16, word: u16) {
+        self.access(
+            Space::Data,
+            Access::Read,
+            u32::from(address),
+            u32::from(word),
+        );
+    }
+
+    fn data_write(&mut self, address: u16, word: u16) {
+        self.access(
+            Space::Data,
+            Access::Write,
+            u32::from(address),
+            u32::from(word),
+        );
+    }
+
+    fn frame(&mut self, overrun: bool) {
+        self.nav.dspp_call = None;
+        self.nav.dspp_returned = false;
+        self.nav.dspp_slot_owner = None;
+        if self.recording {
+            self.journal.push(Journal::Frame(self.dspp_at, overrun));
+        }
+    }
+}
+
+impl Pass<'_> {
+    fn dspp_goal(
+        &mut self,
+        pc: u16,
+        word: u16,
+        delay_slot: bool,
+        subr: u16,
+        returned: bool,
+    ) -> Option<Goal> {
+        let goal = self
+            .nav
+            .goal
+            .as_mut()
+            .filter(|goal| goal.cpu == Cpu::Dspp)?;
+        if goal.started {
+            let at_destination = goal
+                .back
+                .is_none_or(|back| returned && u32::from(pc) == back);
+            return at_destination.then_some(*goal);
+        }
+        goal.started = true;
+        goal.back = match goal.mode {
+            Step::Over if word >> 10 == 0x22 && !delay_slot => Some(u32::from((pc + 1) & 0x3ff)),
+            Step::Out => Some(u32::from(subr)),
+            _ => None,
+        };
+        None
+    }
+    fn finish(mut self) -> PassResult {
+        self.stops.sort_by_key(|stop| {
+            (
+                stop.event.space.cpu(),
+                stop.event.at.edge,
+                stop.occurrence,
+                stop.rule,
+            )
+        });
+        PassResult {
+            nav: self.nav,
+            journal: self.journal,
+            candidate: self.candidate,
+            stops: self.stops,
+        }
+    }
+}
+
+struct PassResult {
+    nav: Navigation,
+    journal: Vec<Journal>,
+    candidate: Option<u64>,
+    stops: Vec<Stop>,
+}
+
+impl Default for NoVideo {
+    fn default() -> Self {
+        Self
+    }
+}
+
+#[derive(Default)]
+struct VideoJournal {
+    spans: Vec<(Span, usize)>,
+    codes: Vec<PixelCode>,
+}
+
+impl VideoOut for VideoJournal {
+    const EMIT: bool = true;
+
+    fn span(&mut self, span: Span, codes: &[PixelCode]) {
+        self.codes.extend_from_slice(codes);
+        self.spans.push((span, self.codes.len()));
+    }
+}
+
+impl VideoJournal {
+    fn publish(self, sink: &mut impl FrameSink) {
+        let mut start = 0;
+        for (span, end) in self.spans {
+            sink.span(span, &self.codes[start..end]);
+            start = end;
+        }
+    }
+}
+
+/// Non-generic controller for an owned 3DO system. Integrity is fixed at
+/// attachment so every view, mutation and debugger command shares the gate.
+pub struct Debugger {
+    system: System<Tdo>,
+    integrity: bool,
+    recording: bool,
+    rules: BTreeMap<u64, Rule>,
+    nav: Navigation,
+    resume: Vec<Stop>,
+    history: History,
+    recovery: Option<Slot<TdoMachine>>,
+    equality: Option<Slot<TdoMachine>>,
+    next_id: u64,
+    arm_stop_pc: Option<u32>,
+}
+
+impl Debugger {
+    #[must_use]
+    pub const fn new(system: System<Tdo>, integrity: bool) -> Self {
+        Self {
+            system,
+            integrity,
+            recording: false,
+            rules: BTreeMap::new(),
+            nav: Navigation::new(),
+            resume: Vec::new(),
+            history: History::new(),
+            recovery: None,
+            equality: None,
+            next_id: 1,
+            arm_stop_pc: None,
+        }
+    }
+
+    #[must_use]
+    pub const fn cut(&self) -> Time {
+        self.system.cut()
+    }
+
+    #[must_use]
+    pub const fn integrity(&self) -> bool {
+        self.integrity
+    }
+
+    #[must_use]
+    pub fn armed(&self) -> bool {
+        !self.integrity && (!self.rules.is_empty() || self.nav.goal.is_some())
+    }
+
+    #[must_use]
+    pub const fn step_pending(&self) -> bool {
+        !self.integrity && self.nav.goal.is_some()
+    }
+
+    #[must_use]
+    pub fn next_field_cut(&self) -> Time {
+        self.system.next_tdo_field_cut()
+    }
+
+    fn permit(&self) -> Result<(), Error> {
+        if self.integrity {
+            Err(Error::Integrity)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn allocate_id(&mut self) -> Result<u64, Error> {
+        let id = self.next_id;
+        self.next_id = id.checked_add(1).ok_or(Error::Unavailable)?;
+        Ok(id)
+    }
+
+    /// # Errors
+    /// Refuses integrity sessions or selectors outside the CPU's address space.
+    pub fn set_rule(&mut self, rule: Rule) -> Result<u64, Error> {
+        self.permit()?;
+        let valid = match (rule.space, rule.access) {
+            (Space::Arm, _) => true,
+            (Space::Data, Access::Read | Access::Write)
+            | (Space::Program, Access::Execute | Access::Read | Access::Fetch) => {
+                *rule.addresses.end() <= 0x3ff
+            }
+            _ => false,
+        };
+        let phase_valid = if rule.access == Access::Execute {
+            rule.phase == Phase::Pre
+        } else {
+            rule.phase == Phase::Post
+                || (rule.status.is_none() && (rule.access == Access::Write || rule.value.is_none()))
+        };
+        if !valid || !phase_valid || rule.addresses.is_empty() {
+            return Err(Error::InvalidRule);
+        }
+        let id = self.allocate_id()?;
+        self.rules.insert(id, rule);
+        Ok(id)
+    }
+
+    /// # Errors
+    /// Refuses integrity sessions or unknown IDs.
+    pub fn clear_rule(&mut self, rule: u64) -> Result<(), Error> {
+        self.permit()?;
+        if self.nav.goal.is_some_and(|goal| goal.id == rule) {
+            self.nav.goal = None;
+        } else if self.rules.remove(&rule).is_none() {
+            return Err(Error::UnknownRule);
+        }
+        self.resume.retain(|stop| stop.rule != rule);
+        Ok(())
+    }
+
+    /// # Errors
+    /// Refuses integrity sessions or exhausted rule IDs.
+    pub fn step(&mut self, cpu: Cpu, mode: Step) -> Result<u64, Error> {
+        self.permit()?;
+        let id = self.allocate_id()?;
+        if self
+            .nav
+            .arm_boundary
+            .is_some_and(|(at, _)| at <= self.cut().edge)
+        {
+            self.nav.arm_boundary = None;
+        }
+        self.nav.goal = Some(Goal {
+            id,
+            cpu,
+            mode,
+            started: false,
+            back: None,
+            depth: 0,
+        });
+        Ok(id)
+    }
+
+    /// # Errors
+    /// Refuses integrity sessions.
+    pub fn record(&mut self, enabled: bool) -> Result<(), Error> {
+        self.permit()?;
+        if enabled != self.recording {
+            self.history.sample_start = None;
+            self.history.sample.clear();
+        }
+        self.recording = enabled;
+        Ok(())
+    }
+
+    /// # Errors
+    /// Refuses integrity sessions.
+    pub fn history(&self) -> Result<&History, Error> {
+        self.permit()?;
+        Ok(&self.history)
+    }
+
+    /// # Errors
+    /// Refuses integrity sessions.
+    pub fn dspp_registers(&self) -> Result<&PipelineState, Error> {
+        self.permit()?;
+        Ok(self.system.tdo_dspp().peek_pipeline())
+    }
+
+    /// Returns the visible registers and the current instruction address
+    /// when the debugger has observed it. An attachment at an unobserved
+    /// cut initially has only the raw fetch address.
+    ///
+    /// # Errors
+    /// Refuses integrity sessions.
+    ///
+    /// # Panics
+    /// Never panics; index 15 is always within `[u32; 16]`.
+    pub fn arm_registers(&self) -> Result<([u32; 16], u32), Error> {
+        self.permit()?;
+        let state = self.system.tdo_registers();
+        let mut regs = state.r;
+        let pc = self.arm_stop_pc.or_else(|| match self.nav.arm_boundary {
+            Some((at, handler)) if at <= self.cut().edge => {
+                handler.or_else(|| Some(arm_pc(regs[15].wrapping_sub(8), state.cpsr)))
+            }
+            _ => self.nav.arm_current,
+        });
+        if let Some(pc) = pc {
+            regs[15] = pc;
+        }
+        Ok((regs, state.cpsr))
+    }
+
+    /// # Errors
+    /// Refuses integrity sessions and unavailable logical addresses.
+    pub fn peek(&self, space: Space, address: u32) -> Result<u32, Error> {
+        self.permit()?;
+        let bus = &self.system.machine.sys.bus;
+        match space {
+            Space::Arm if bus.classify_target(address, false) != TdoTarget::Unclaimed => {
+                Ok(u32::from(bus.peek_byte(address)))
+            }
+            Space::Program => u16::try_from(address)
+                .ok()
+                .and_then(|word_addr| bus.dspp.peek_n(word_addr))
+                .map(u32::from)
+                .ok_or(Error::Unavailable),
+            Space::Data if address <= 0x3ff => {
+                let word_addr = u16::try_from(address).map_err(|_| Error::Unavailable)?;
+                let word = if address < 0x300 {
+                    bus.dspp.peek_data(word_addr)
+                } else {
+                    bus.dspp.peek_eo(word_addr)
+                };
+                Ok(u32::from(word))
+            }
+            _ => Err(Error::Unavailable),
+        }
+    }
+
+    /// Edit a contiguous range in directly readable ARM RAM.
+    ///
+    /// # Errors
+    /// Refuses integrity mode, overlay-covered RAM and unmapped or read-only addresses.
+    pub fn write_arm_ram(&mut self, address: u32, bytes: &[u8]) -> Result<(), Error> {
+        self.permit()?;
+        let bus = &mut self.system.machine.sys.bus;
+        if bus.board.overlay_active {
+            return Err(Error::Unavailable);
+        }
+        let (block, offset) = match address {
+            0..=0x001f_ffff => (&mut bus.dram, address as usize),
+            0x0020_0000..=0x002f_ffff => (&mut bus.vram, (address - 0x0020_0000) as usize),
+            _ => return Err(Error::Unavailable),
+        };
+        let end = offset
+            .checked_add(bytes.len())
+            .ok_or(Error::InvalidTarget)?;
+        let before = block.bytes().get(offset..end).ok_or(Error::InvalidTarget)?;
+        if before != bytes {
+            if !block.write(offset, bytes) {
+                return Err(Error::InvalidTarget);
+            }
+            self.resume.clear();
+            self.nav.goal = None;
+        }
+        Ok(())
+    }
+
+    /// Edit a DSPP program word. A prefetched branch slot retains its
+    /// already latched opcode until it issues.
+    ///
+    /// # Errors
+    /// Refuses integrity sessions and addresses outside the N-memory window.
+    pub fn write_dspp_program(&mut self, address: u16, word: u16) -> Result<(), Error> {
+        self.permit()?;
+        let dspp = &mut self.system.machine.sys.bus.dspp;
+        let old = dspp.peek_n(address).ok_or(Error::InvalidTarget)?;
+        if old != word {
+            dspp.write_n(address, word);
+            self.resume.clear();
+            self.nav.goal = None;
+        }
+        Ok(())
+    }
+
+    /// Apply a complete ARM register batch atomically. Mode switches and
+    /// edits to reserved CPSR bits are refused.
+    ///
+    /// # Errors
+    /// Refuses integrity mode, invalid registers, unaligned PCs, unsupported
+    /// status changes and PC changes during an outstanding transfer.
+    pub fn poke_arm(&mut self, values: &[(usize, u32)]) -> Result<(), Error> {
+        self.permit()?;
+        let mut next = *self.system.tdo_registers();
+        let mut pc = None;
+        for &(index, value) in values {
+            match index {
+                0..=14 => *next.r.get_mut(index).ok_or(Error::InvalidTarget)? = value,
+                15 if value & 3 == 0 && arm_pc(value, next.cpsr) == value => pc = Some(value),
+                16 if (next.cpsr ^ value) & !0xf000_00c0 == 0 => next.cpsr = value,
+                _ => return Err(Error::InvalidTarget),
+            }
+        }
+        let mut arm = Arm60::from_state(TdoMachine::arm_config(), next);
+        if let Some(pc) = pc {
+            if !arm.jump_to(pc) {
+                return Err(Error::Unavailable);
+            }
+        }
+        if arm.state() != self.system.tdo_registers() {
+            self.system.machine.sys.arm = arm;
+            self.resume.clear();
+            self.nav = Navigation::new();
+            self.arm_stop_pc = pc;
+        }
+        Ok(())
+    }
+
+    /// Advance the system and discard audiovisual output.
+    ///
+    /// # Errors
+    /// Returns a target or state error if the requested cut cannot be reached.
+    pub fn run_until(&mut self, target: Time) -> Result<Outcome, Error> {
+        self.run(target, &mut NoVideo, &mut (), Capture::None)
+    }
+
+    /// Advance with instruction tracking for an attached ARM debugger.
+    ///
+    /// # Errors
+    /// Refuses integrity sessions or an invalid target or state.
+    pub fn run_for_arm_debugger(&mut self, target: Time) -> Result<Outcome, Error> {
+        self.permit()?;
+        self.run(target, &mut NoVideo, &mut (), Capture::ArmPc)
+    }
+
+    /// Advance and publish only retained pixels and indexed audio.
+    ///
+    /// # Errors
+    /// Returns a target or state error if the requested cut cannot be reached.
+    pub fn run_with_sinks(
+        &mut self,
+        target: Time,
+        video: &mut impl FrameSink,
+        audio: &mut impl AudioSink,
+    ) -> Result<Outcome, Error> {
+        if !self.armed() && !self.recording {
+            let from = self.validate_target(target)?;
+            if from != target {
+                self.play(from, target, &mut SinkOut(video), audio, true);
+            }
+            return Ok(Outcome::Reached(target));
+        }
+        let mut journal = VideoJournal::default();
+        let outcome = self.run(target, &mut journal, audio, Capture::Pcm)?;
+        journal.publish(video);
+        Ok(outcome)
+    }
+
+    fn validate_target(&self, target: Time) -> Result<Time, Error> {
+        let from = self.cut();
+        if Tdo::reference_bounds(&self.system.machine.sys, from, target).is_none() {
+            return Err(Error::InvalidTarget);
+        }
+        self.system.machine.canonical()?;
+        Ok(from)
+    }
+
+    fn play(
+        &mut self,
+        from: Time,
+        target: Time,
+        video: &mut impl VideoOut,
+        audio: &mut impl AudioSink,
+        pcm: bool,
+    ) {
+        drive(&mut self.system, from, target, video, pcm, &mut ());
+        self.nav = Navigation::new();
+        self.arm_stop_pc = None;
+        self.system.machine.sys.bus.pcm.finish(pcm, audio);
+    }
+
+    fn run<V: VideoOut + Default>(
+        &mut self,
+        target: Time,
+        video: &mut V,
+        audio: &mut impl AudioSink,
+        capture: Capture,
+    ) -> Result<Outcome, Error> {
+        let pcm = matches!(capture, Capture::Pcm);
+        let from = self.validate_target(target)?;
+        if from == target {
+            return Ok(Outcome::Reached(from));
+        }
+
+        let armed = self.armed();
+        let observed = armed || self.recording || matches!(capture, Capture::ArmPc);
+        if !observed {
+            self.play(from, target, video, audio, pcm);
+            return Ok(Outcome::Reached(target));
+        }
+        if armed {
+            let slot = self.recovery.get_or_insert_with(|| self.system.slot());
+            top_state::save(&mut self.system.machine, slot)?;
+        }
+
+        let mut result = self.pass(from, target, video, pcm, armed);
+        let mut cut = target;
+        let mut stops = Vec::new();
+        if let Some(candidate) = result.candidate {
+            cut = Time::tdo(candidate.min(target.edge));
+            stops = core::mem::take(&mut result.stops);
+            if self.cut() != cut {
+                let slot = self.recovery.as_mut().ok_or(Error::Unavailable)?;
+                top_state::load(&mut self.system.machine, slot)?;
+                *video = V::default();
+                result = self.pass(from, cut, video, pcm, false);
+            }
+        }
+
+        if armed
+            && cut == target
+            && self.system.machine.sys.debug_edge_due(target.edge)
+            && !stops.iter().any(|stop| stop.pending)
+        {
+            let ties = match self.check_ceiling(from, target, &result.nav) {
+                Ok(ties) => ties,
+                Err(error) => {
+                    let slot = self.recovery.as_mut().ok_or(Error::Unavailable)?;
+                    top_state::load(&mut self.system.machine, slot)?;
+                    self.system.machine.sys.bus.pcm.finish(false, audio);
+                    return Err(error);
+                }
+            };
+            stops.extend(ties);
+        }
+        let period = self.system.machine.sys.bus.dspp_period;
+        for item in result.journal {
+            self.history.record(item, period);
+        }
+        self.system.machine.sys.bus.pcm.finish(pcm, audio);
+        self.nav = result.nav;
+        self.arm_stop_pc = stops
+            .iter()
+            .find(|stop| {
+                stop.pending
+                    && stop.event.space == Space::Arm
+                    && stop.event.access == Access::Execute
+            })
+            .map(|stop| stop.event.address);
+        if from != cut {
+            self.resume.clear();
+        }
+        self.resume
+            .extend(stops.iter().filter(|stop| stop.pending).cloned());
+        if stops.iter().any(|stop| stop.step.is_some()) {
+            self.nav.goal = None;
+        }
+        if stops.is_empty() {
+            Ok(Outcome::Reached(cut))
+        } else {
+            Ok(Outcome::Stopped { cut, stops })
+        }
+    }
+
+    fn pass(
+        &mut self,
+        from: Time,
+        target: Time,
+        video: &mut impl VideoOut,
+        pcm: bool,
+        matching: bool,
+    ) -> PassResult {
+        let mut pass = Pass::new(
+            &self.rules,
+            &self.resume,
+            self.nav.clone(),
+            self.recording,
+            from.edge,
+            matching,
+        );
+        // Borrow the session configuration and machine independently.
+        drive(&mut self.system, from, target, video, pcm, &mut pass);
+        pass.finish()
+    }
+
+    fn check_ceiling(
+        &mut self,
+        from: Time,
+        target: Time,
+        nav: &Navigation,
+    ) -> Result<Vec<Stop>, Error> {
+        let Some(next) = target.edge.checked_add(1) else {
+            return Ok(Vec::new());
+        };
+        let slot = self.equality.get_or_insert_with(|| self.system.slot());
+        top_state::save(&mut self.system.machine, slot)?;
+        // Keep the retained PCM batch armed. The equality pass can append to
+        // it, so lend a fresh capture while probing the single speculative edge.
+        let mut pcm = core::mem::replace(
+            &mut self.system.machine.sys.bus.pcm,
+            super::audio::TdoPcmCapture::new(),
+        );
+        let mut pass = Pass::new(
+            &self.rules,
+            &self.resume,
+            nav.clone(),
+            false,
+            from.edge,
+            true,
+        );
+        drive(
+            &mut self.system,
+            target,
+            Time::tdo(next),
+            &mut NoVideo,
+            false,
+            &mut pass,
+        );
+        let result = pass.finish();
+        let slot = self.equality.as_mut().ok_or(Error::Unavailable)?;
+        let restored = top_state::load(&mut self.system.machine, slot);
+        core::mem::swap(&mut self.system.machine.sys.bus.pcm, &mut pcm);
+        restored?;
+        Ok(if result.candidate == Some(target.edge) {
+            result.stops
+        } else {
+            Vec::new()
+        })
+    }
+}
+
+enum Capture {
+    None,
+    ArmPc,
+    Pcm,
+}
+
+fn drive(
+    system: &mut System<Tdo>,
+    from: Time,
+    target: Time,
+    video: &mut impl VideoOut,
+    pcm: bool,
+    tap: &mut impl Tap,
+) {
+    if pcm {
+        let bus = &mut system.machine.sys.bus;
+        bus.pcm.arm(bus.audio.output_index);
+    }
+    system.machine.begin_provisional();
+    let mut play = Play;
+    let mut run = Execution::new_reference(&mut play, target, &TABLE);
+    let reached = system.machine.sys.run_loop(&mut run, from.edge, video, tap);
+    system.machine.set_cut(Time::tdo(reached));
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::vec;
+    use core::num::NonZeroU64;
+
+    use super::*;
+    use crate::tdo::{ROM_LEN, TdoConfig, TdoFirmware, TdoProfile};
+
+    const ROM_PC: u32 = 0x0300_0040;
+    const HORIZON: Time = Time::tdo(32_000_000);
+
+    fn fixture() -> System<Tdo> {
+        let mut rom = vec![0; ROM_LEN].into_boxed_slice();
+        for (offset, word) in [
+            (0, 0xe59f_f010_u32), // ldr pc, [pc, #16]
+            (8, 0xe1b0_f00e),     // movs pc, lr
+            (0x18, ROM_PC),
+            (0x40, 0xef00_000b), // swi #11
+            (0x44, 0xe3a0_0007), // mov r0, #7
+            (0x48, 0xeaff_fffe), // b .
+        ] {
+            rom[offset..offset + 4].copy_from_slice(&word.to_be_bytes());
+        }
+        let firmware = TdoFirmware::synthetic(rom, None).unwrap();
+        System::tdo_power_on(
+            TdoConfig::stock(TdoProfile::Fz1Usa),
+            firmware,
+            NonZeroU64::MIN,
+        )
+        .unwrap()
+    }
+
+    fn rule(space: Space, access: Access, address: u32) -> Rule {
+        Rule {
+            space,
+            access,
+            addresses: address..=address,
+            phase: if access == Access::Execute {
+                Phase::Pre
+            } else {
+                Phase::Post
+            },
+            value: None,
+            status: None,
+        }
+    }
+
+    fn stopped(outcome: Outcome) -> (Time, Vec<Stop>) {
+        match outcome {
+            Outcome::Stopped { cut, stops } => (cut, stops),
+            Outcome::Reached(cut) => panic!("expected debugger stop at or before {cut:?}"),
+        }
+    }
+
+    #[test]
+    fn exclusive_swi_step_over_and_tied_one_use_resume() {
+        let mut debug = Debugger::new(fixture(), false);
+        debug.record(true).unwrap();
+        let bp = debug
+            .set_rule(rule(Space::Arm, Access::Execute, ROM_PC))
+            .unwrap();
+        let (cut, hits) = stopped(debug.run_until(HORIZON).unwrap());
+        assert_eq!(
+            (hits[0].rule, hits[0].event.at, hits[0].pending),
+            (bp, cut, true)
+        );
+        assert_eq!(debug.arm_registers().unwrap().0[15], ROM_PC);
+        assert!(!debug.history().unwrap().arm_hot_pcs.contains_key(&ROM_PC));
+        assert_eq!(debug.run_until(cut).unwrap(), Outcome::Reached(cut));
+
+        let added = debug
+            .set_rule(rule(Space::Arm, Access::Execute, ROM_PC))
+            .unwrap();
+        let (same, hits) = stopped(debug.run_until(HORIZON).unwrap());
+        assert_eq!((same, hits.len(), hits[0].rule), (cut, 1, added));
+
+        let step = debug.step(Cpu::Arm, Step::Over).unwrap();
+        let (_, hits) = stopped(debug.run_until(HORIZON).unwrap());
+        assert_eq!((hits[0].rule, hits[0].event.address), (step, ROM_PC + 4));
+        assert_eq!(debug.arm_registers().unwrap().0[0], 0);
+        let history = debug.history().unwrap();
+        assert_eq!(history.arm_hot_pcs.get(&ROM_PC), Some(&1));
+        assert_eq!(history.arm_functions.get(&8), Some(&1));
+    }
+
+    #[test]
+    fn swi_step_into_and_out_stand_before_the_next_instruction() {
+        let mut debug = Debugger::new(fixture(), false);
+        debug
+            .set_rule(rule(Space::Arm, Access::Execute, ROM_PC))
+            .unwrap();
+        let _ = stopped(debug.run_until(HORIZON).unwrap());
+        debug.step(Cpu::Arm, Step::Into).unwrap();
+        let (_, handler) = stopped(debug.run_until(HORIZON).unwrap());
+        assert_eq!(handler[0].event.address, 8);
+        debug.step(Cpu::Arm, Step::Out).unwrap();
+        let (_, resumed) = stopped(debug.run_until(HORIZON).unwrap());
+        assert_eq!(resumed[0].event.address, ROM_PC + 4);
+        assert_eq!(debug.arm_registers().unwrap().0[0], 0);
+    }
+
+    fn dsp_fixture() -> System<Tdo> {
+        let mut system = fixture();
+        let dspp = &mut system.machine.sys.bus.dspp;
+        for (pc, word) in [(0, 0x9920), (1, 0xc05a), (2, 0x8380)] {
+            dspp.write_n(pc, word);
+        }
+        dspp.set_running(true);
+        dspp.set_reload(10);
+        system
+    }
+
+    #[test]
+    fn dspp_write_watch_retains_one_strobe_and_matches_play_at_the_cut() {
+        let mut debug = Debugger::new(dsp_fixture(), false);
+        debug.record(true).unwrap();
+        let execute = debug
+            .set_rule(rule(Space::Program, Access::Execute, 0))
+            .unwrap();
+        let write = debug
+            .set_rule(rule(Space::Data, Access::Write, 0x120))
+            .unwrap();
+        let (entry, stops) = stopped(debug.run_until(HORIZON).unwrap());
+        assert_eq!(stops[0].rule, execute);
+        assert_eq!(debug.peek(Space::Data, 0x120).unwrap(), 0);
+
+        let (cut, stops) = stopped(debug.run_until(HORIZON).unwrap());
+        assert!(cut.edge > entry.edge);
+        assert_eq!(cut.edge, stops[0].event.at.edge + 1);
+        assert_eq!(
+            (stops[0].rule, stops[0].event.value, stops[0].pending),
+            (write, 0x5a, false)
+        );
+        assert_eq!(debug.peek(Space::Data, 0x120).unwrap(), 0x5a);
+        let history = debug.history().unwrap();
+        assert_eq!(history.cdl.get(&(Space::Data, 0x120)), Some(&WRITE));
+
+        let mut play = dsp_fixture();
+        let mut recovery = play.slot();
+        assert_eq!(
+            play.run_until(&mut Play, cut, &mut recovery),
+            RunOutcome::Reached(cut)
+        );
+        let (mut scratch, mut cache) = play.hash_tools();
+        let (mut debug_scratch, mut debug_cache) = debug.system.hash_tools();
+        assert_eq!(
+            play.state_hash(&mut scratch, &mut cache).unwrap(),
+            debug
+                .system
+                .state_hash(&mut debug_scratch, &mut debug_cache)
+                .unwrap(),
+        );
+    }
+
+    #[test]
+    fn exclusive_horizon_collects_all_rules_without_retaining_the_issue() {
+        let mut finder = Debugger::new(fixture(), false);
+        finder
+            .set_rule(rule(Space::Arm, Access::Execute, ROM_PC))
+            .unwrap();
+        let (horizon, _) = stopped(finder.run_until(HORIZON).unwrap());
+
+        let mut debug = Debugger::new(fixture(), false);
+        debug.record(true).unwrap();
+        let first = debug
+            .set_rule(rule(Space::Arm, Access::Execute, ROM_PC))
+            .unwrap();
+        let second = debug
+            .set_rule(rule(Space::Arm, Access::Execute, ROM_PC))
+            .unwrap();
+        let (cut, hits) = stopped(debug.run_until(horizon).unwrap());
+        assert_eq!(horizon, cut);
+        assert!(hits.iter().all(|hit| hit.pending));
+        assert_eq!(
+            hits.iter().map(|hit| hit.rule).collect::<Vec<_>>(),
+            [first, second]
+        );
+        assert!(!debug.history().unwrap().arm_hot_pcs.contains_key(&ROM_PC));
+    }
+
+    #[test]
+    fn dspp_sample_profiler_counts_subroutine_issues_against_the_reload_budget() {
+        let mut system = dsp_fixture();
+        let dspp = &mut system.machine.sys.bus.dspp;
+        for (pc, word) in [
+            (0, 0x8804),
+            (1, 0x8000),
+            (2, 0x8380),
+            (4, 0x8200),
+            (5, 0x8000),
+        ] {
+            dspp.write_n(pc, word);
+        }
+        let mut debug = Debugger::new(system, false);
+        debug.record(true).unwrap();
+        assert_eq!(debug.run_until(HORIZON).unwrap(), Outcome::Reached(HORIZON));
+        let sample = debug.history().unwrap().dspp_samples.last().unwrap();
+        assert_eq!(sample.budget, 13);
+        assert!(!sample.overrun);
+        assert!(sample.instruments.get(&4).is_some_and(|&issues| issues > 0));
+        assert_eq!(
+            sample.instructions,
+            sample.instruments.values().sum::<u64>()
+        );
+    }
+
+    #[test]
+    fn integrity_refuses_debug_operations_and_allows_ordinary_execution() {
+        let mut debug = Debugger::new(fixture(), true);
+        assert!(matches!(
+            debug.set_rule(rule(Space::Arm, Access::Execute, ROM_PC)),
+            Err(Error::Integrity)
+        ));
+        assert!(matches!(
+            debug.step(Cpu::Dspp, Step::Into),
+            Err(Error::Integrity)
+        ));
+        assert!(matches!(debug.record(true), Err(Error::Integrity)));
+        assert!(matches!(
+            debug.peek(Space::Arm, ROM_PC),
+            Err(Error::Integrity)
+        ));
+        assert!(matches!(debug.poke_arm(&[(0, 1)]), Err(Error::Integrity)));
+        assert!(matches!(debug.dspp_registers(), Err(Error::Integrity)));
+        assert_eq!(debug.run_until(HORIZON).unwrap(), Outcome::Reached(HORIZON));
+        assert!(debug.recovery.is_none() && debug.equality.is_none());
+    }
+}

@@ -148,12 +148,13 @@ impl AudioSink for Pcm {
 }
 
 #[derive(Default, Debug, Clone, PartialEq, Eq)]
-pub(super) struct VideoLog(Vec<(u16, u64, u32, PixelCode)>);
+pub(super) struct VideoLog(Vec<(u16, u64, u64, PixelCode)>);
 
 impl FrameSink for VideoLog {
     fn span(&mut self, span: Span, codes: &[PixelCode]) {
+        assert!(codes.iter().all(|code| code.0 & 0xf000_0000 == 0));
         for (i, &code) in codes.iter().enumerate() {
-            let offset = u64::try_from(i).unwrap() * u64::from(span.period);
+            let offset = u64::try_from(i).unwrap() * span.period;
             self.0
                 .push((span.raster, span.start + offset, span.period, code));
         }
@@ -758,7 +759,7 @@ fn verify_midline_lxlc_roundtrip(split: &mut System<Lynx>, mid_line: u64) {
             );
             assert_eq!(positional(split), mid_pos);
         }
-        // Consolidated epic verification pass registers Lynx layouts in schema.lock.
+        // Consolidated epic verification pass registers Lynx layouts in schemas/lynx.lock.
         Err(Error::SchemaDrift(key)) => assert_eq!(key.tag, *b"LXBD"),
         Err(error) => panic!("unexpected File error: {error:?}"),
     }

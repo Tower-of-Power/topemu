@@ -1011,6 +1011,11 @@ mod tests {
     }
 
     #[test]
+    fn lynx_reports_use_the_lynx_system_label() {
+        assert_eq!(report_system(System::Lynx), ("LYNX", "sys:lynx"));
+    }
+
+    #[test]
     fn pocket_reports_use_the_games_repository_labels() {
         assert_eq!(report_system(System::NeoGeoPocket), ("NGP", "sys:ngp"));
         assert_eq!(

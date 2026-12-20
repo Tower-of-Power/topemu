@@ -63,8 +63,8 @@ same-continuation reason on that action's row in `actions.txt`.
 
 `continuations.lock` records the ordered steps, flags, edges, latch roles,
 commit stages and action revisions in each form digest. It distinguishes
-development records from released continuations. `schema.lock` starts empty
-because this step defines no File-form state chunks.
+development records from released continuations. This step defines no
+File-form state chunks and adds no rows to `schemas/shared.lock`.
 
 Tablegen also generates the Group 0 address-error lookup from the specification's
 `m68000-fault-paths.tsv`. The lookup uses the instruction form and the ordinal
