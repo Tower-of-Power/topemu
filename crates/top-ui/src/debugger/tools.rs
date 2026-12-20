@@ -18,6 +18,7 @@ mod ngp;
 mod profile;
 mod render;
 mod search;
+mod snes_events;
 pub(super) mod tdo_audio;
 pub(super) mod tdo_system;
 pub(super) mod tdo_video;
@@ -28,8 +29,9 @@ use top_host_api::{
     A2600Debug, A2600EventsView, A2600FaultsView, A2600RenderFrame, A2600RenderOptions,
     AddressSpace, BusIrqView, CdlFlags, CdlSummary, DebugCpu, DebugError, DmaFifoView, FreezeEntry,
     GbApuView, GbEventsView, GbMapperDebug, GuestFaultsView, LspcView, LynxEventsView,
-    MdAudioDebug, NeoBusView, NeoEventsView, NeoSystemDebug, Probe, TraceLogView, TranscriptView,
-    VdpRasterView, WorkspaceCommand as Action, Ym2610Debug, Ym2610VgmCapture,
+    MdAudioDebug, NeoBusView, NeoEventsView, NeoSystemDebug, Probe, SnesEventsView, SourceId,
+    TraceLogView, TranscriptView, VdpRasterView, WorkspaceCommand as Action, Ym2610Debug,
+    Ym2610VgmCapture,
 };
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,6 +63,8 @@ pub(super) enum Panel {
     NeoBus,
     /// The Neo Geo family line × dot event viewer.
     NeoEvents,
+    /// The SNES line × dot event viewer.
+    SnesEvents,
     /// The Neo Geo family LSPC viewer.
     Lspc,
     /// The Neo Geo family YM2610 audio panel, sound-command player and VGM capture.
@@ -130,6 +134,10 @@ pub(super) enum Data {
     NeoEvents {
         on: bool,
         view: Option<Box<NeoEventsView>>,
+    },
+    SnesEvents {
+        on: bool,
+        view: Option<Box<SnesEventsView>>,
     },
     Lspc {
         view: Option<Box<LspcView>>,
@@ -240,6 +248,9 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
     }
     if probe.neo_events_tracking().is_some() {
         panels.push(Panel::NeoEvents);
+    }
+    if probe.snes_events_tracking().is_some() {
+        panels.push(Panel::SnesEvents);
     }
     if probe.lspc_supported() {
         panels.push(Panel::Lspc);
@@ -393,6 +404,13 @@ impl Request {
                     .flatten();
                 Data::NeoEvents { on, view }
             }
+            Panel::SnesEvents => {
+                let on = probe.snes_events_tracking()?;
+                let view = on
+                    .then(|| probe.snes_events_view().ok().map(Box::new))
+                    .flatten();
+                Data::SnesEvents { on, view }
+            }
             Panel::Lspc => {
                 let view = probe.lspc();
                 let (sprite, fix) = if view.is_some() {
@@ -494,6 +512,7 @@ pub(super) struct Tools {
     gb_events: gb_events::GbEvents,
     lynx_events: lynx_events::LynxEvents,
     neo_events: neo_events::NeoEvents,
+    snes_events: snes_events::SnesEvents,
     render: render::Render,
     hot_pcs: bool,
     hardware_page: ngp::Page,
@@ -644,6 +663,7 @@ impl Tools {
                 (Panel::Riot, "RIOT"),
                 (Panel::NeoBus, "Bus / IRQ"),
                 (Panel::NeoEvents, "Events"),
+                (Panel::SnesEvents, "Events"),
                 (Panel::Lspc, "LSPC"),
                 (Panel::Ym2610, "YM2610"),
                 (Panel::GbApu, "APU"),
@@ -677,14 +697,18 @@ impl Tools {
 
     /// The instruction the event viewer asked to open in the listing. Leaves the
     /// tool panel so that the listing shows.
-    pub(super) fn take_jump(&mut self) -> Option<u32> {
+    pub(super) fn take_jump(&mut self, source: SourceId) -> Option<(SourceId, u32)> {
+        if let Some(jump) = self.snes_events.take_jump() {
+            self.panel = Panel::Cpu;
+            return Some(jump);
+        }
         let pc = self
             .beam
             .take_jump()
             .or_else(|| self.gb_events.take_jump())
             .or_else(|| self.lynx_events.take_jump())?;
         self.panel = Panel::Cpu;
-        Some(pc)
+        Some((source, pc))
     }
 
     #[allow(clippy::too_many_lines)] // One arm per debugger panel.
@@ -829,6 +853,17 @@ impl Tools {
             (Panel::NeoBus, Data::NeoBus { on, view }) => neo_bus::panel(ui, *on, view.as_deref()),
             (Panel::NeoEvents, Data::NeoEvents { on, view }) => {
                 self.neo_events.show(ui, *on, view.as_deref())
+            }
+            (Panel::SnesEvents, Data::SnesEvents { on, view }) => {
+                let cmd = tracking(ui, *on, Action::SnesEvents, Action::ClearSnesEvents);
+                if let Some(view) = view {
+                    self.snes_events.show(ui, view);
+                } else if *on {
+                    ui.label("Reading session…");
+                } else {
+                    self.snes_events.reset_selection();
+                }
+                cmd
             }
             (Panel::Lspc, Data::Lspc { view, sprite, fix }) => {
                 return lspc_page(

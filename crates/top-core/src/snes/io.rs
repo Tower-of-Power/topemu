@@ -111,7 +111,7 @@ impl Io {
         };
     }
 
-    pub(super) fn tick_light_gun(&self, raster: &mut Raster) {
+    pub(super) fn tick_light_gun(&self, raster: &mut Raster) -> bool {
         // Calibrated targets are before the long dots; H is in master clocks.
         if self.wrio & 0x80 != 0
             && raster.h % 4 == 0
@@ -119,6 +119,9 @@ impl Io {
                 == Some([raster.h / 4, raster.v])
         {
             raster.latch();
+            true
+        } else {
+            false
         }
     }
 

@@ -562,6 +562,16 @@ impl PpuCore {
         true
     }
 
+    /// Whether the pending external counter latch will fire at this coordinate.
+    #[must_use]
+    pub fn external_latch_due(&self, raster: &Raster) -> bool {
+        self.ext_latch
+            == Some(ExternalLatch {
+                v: raster.v,
+                h: raster.h,
+            })
+    }
+
     /// Execute any autonomous PPU work due at master clock `now` for the current `raster`
     /// coordinate (Order 2 of ADR-0028 §1: runs before any CPU/DMA/HDMA strobe at `now`).
     pub fn tick_clock(
@@ -571,12 +581,7 @@ impl PpuCore {
         now: u64,
         sink: &mut dyn PixelSink,
     ) {
-        if self.ext_latch
-            == Some(ExternalLatch {
-                v: raster.v,
-                h: raster.h,
-            })
-        {
+        if self.external_latch_due(raster) {
             raster.latch();
             self.ext_latch = None;
         }

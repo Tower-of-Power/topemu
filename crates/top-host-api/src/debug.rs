@@ -29,6 +29,7 @@ mod neo_faults;
 mod neo_system;
 mod ngp;
 mod profiler;
+mod snes_events;
 mod tdo_audio;
 mod tdo_system;
 mod tdo_video;
@@ -54,6 +55,7 @@ pub use neo_faults::*;
 pub use neo_system::*;
 pub use ngp::*;
 pub use profiler::*;
+pub use snes_events::*;
 pub use tdo_audio::*;
 pub use tdo_system::*;
 pub use tdo_video::*;
@@ -2174,6 +2176,34 @@ pub trait Probe {
     fn clear_a2600_events(&mut self) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
+    /// Whether this probe supports the SNES event viewer and whether it is enabled.
+    fn snes_events_tracking(&self) -> Option<bool> {
+        None
+    }
+    /// Enable or disable passive SNES event capture.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes or `Refused` when debugging is unavailable.
+    fn set_snes_events(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// Owned SNES event history at the current cut.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes, `Refused` when debugging is unavailable,
+    /// or `Unavailable` while capture is disabled.
+    fn snes_events_view(&self) -> Result<SnesEventsView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// Clear SNES capture history.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes, `Refused` when debugging is unavailable,
+    /// or `Unavailable` while capture is disabled.
+    fn clear_snes_events(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
     /// Whether this probe supports the Game Boy / Game Boy Color 456 × 154
     /// event viewer and per-line PPU mode timeline (`#828`), and whether
     /// capture is enabled.
